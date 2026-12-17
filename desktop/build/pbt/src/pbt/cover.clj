@@ -59,7 +59,9 @@
                  pairs (partition 2 clauses)
                  default (when (odd? (count clauses)) [(arm :default (last clauses))])]
              (concat ['case (i e)] (mapcat (fn [[c x]] [c (arm :case x)]) pairs) default))
-      (and or) (let [[_ x & more] form] (concat [(first form) (i x)] (map #(arm :operand %) more)))
+      (and or) (if (next form)
+                 (let [[_ x & more] form] (concat [(first form) (i x)] (map #(arm :operand %) more)))
+                 form)
       (fn fn*) (let [[f & tail] form [nm tail] (if (symbol? (first tail)) [[(first tail)] (rest tail)] [[] tail])]
                  (concat [f] nm (fn-arities ctx :fn tail)))
       (defn defn-) (let [[d nm & tail] form

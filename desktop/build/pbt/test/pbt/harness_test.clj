@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.test.check.generators :as gen]
             [pbt.cover :as cover]
+            [pbt.guard :as guard]
             [pbt.harness :as h]
             [pbt.mbt :as mbt]
             [pbt.fixture :as fx]
@@ -57,11 +58,14 @@
 
 (deftest the-guard-refuses-files-outside-the-generators
   (let [s (h/suite :brygga-connection)]
-    (is (empty? (h/guard-problems s ["desktop/build/brygga/test/brygga/gens/connection.clj"])))
-    (is (= [[:outside-allowlist "desktop/build/brygga/test/brygga/connection_test.clj"]]
-           (vec (filter #(= :outside-allowlist (first %))
-                        (h/guard-problems s ["desktop/build/brygga/test/brygga/gens/connection.clj"
-                                             "desktop/build/brygga/test/brygga/connection_test.clj"])))))))
+    (with-redefs [h/accepted (constantly {:property-sha (h/property-sha s)})]
+      (is (empty? (h/guard-problems s ["desktop/build/brygga/test/brygga/gens/connection.clj"])))
+      (is (= [[:outside-allowlist "desktop/build/brygga/test/brygga/connection_test.clj"]]
+             (vec (h/guard-problems s ["desktop/build/brygga/test/brygga/gens/connection.clj"
+                                       "desktop/build/brygga/test/brygga/connection_test.clj"])))))
+    (with-redefs [h/accepted (constantly {:property-sha "0000000000000000"})]
+      (is (some #(= :properties-changed (first %))
+                (h/guard-problems s ["desktop/build/brygga/test/brygga/gens/connection.clj"]))))))
 
 (deftest quint-traces-replay-on-the-real-code
   (let [spec (fn [id] (update (:mbt (h/suite id)) :file #(str h/repo "/" %)))]
@@ -70,3 +74,23 @@
     (testing "a connect-failed that does nothing diverges"
       (with-redefs [brygga.model/connect-failed (fn [m _ _ _] [m []])]
         (is (seq (:divergences (mbt/replay (spec :brygga-connect-mbt) 8 :seed 2))))))))
+
+(deftest cover-instr-preserves-zero-arg-and-or
+  (let [ctx {:ns 'pbt.harness-test :n (atom 0)}]
+    (is (true? (eval (cover/instr ctx '(and)))))
+    (is (nil? (eval (cover/instr ctx '(or)))))))
+
+(deftest guard-finds-ns-after-comment-and-expands-prefix-lists
+  (let [dir (babashka.fs/create-temp-dir {:prefix "guard-test-"})
+        gen-f (str dir "/gen.clj")
+        prop-f (str dir "/prop.clj")]
+    (try
+      (spit gen-f "(comment \"header\")\n(ns fake.gen (:require [clojure.test :as t]))\n")
+      (spit prop-f "(comment \"header\")\n(ns fake.prop (:require [clojure.test.check [generators :as gen] [properties :as prop]]))\n")
+      (let [suites {:fake {:generators [gen-f] :properties [prop-f]}}
+            probs (vec (guard/separation-problems suites))]
+        (is (some #(clojure.string/includes? % "requires clojure.test") probs)
+            (str "expected leading comment + clojure.test caught, got: " (pr-str probs)))
+        (is (some #(clojure.string/includes? % "requires clojure.test.check.generators") probs)
+            (str "expected prefix-list generators caught, got: " (pr-str probs))))
+      (finally (babashka.fs/delete-tree dir)))))

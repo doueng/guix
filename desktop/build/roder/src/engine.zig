@@ -137,7 +137,10 @@ pub const Engine = struct {
     }
 
     fn emit(e: *Engine, code: u16, down: bool) void {
-        assert(e.out_len < max_out);
+        if (e.out_len >= max_out) {
+            e.dropped += 1;
+            return;
+        }
         e.out[e.out_len] = .{ .code = code, .down = down };
         e.out_len += 1;
     }
@@ -209,7 +212,7 @@ pub const Engine = struct {
             .tap_hold => {
                 assert(e.pending == null);
                 e.held[k] = .{ .state = .pending };
-                e.pending = .{ .key = k, .deadline = e.now + e.cfg.hold_ms + 1, .action = a };
+                e.pending = .{ .key = k, .deadline = e.now +| e.cfg.hold_ms +| 1, .action = a };
             },
             else => {
                 const leaf = e.resolve(a);
@@ -256,9 +259,12 @@ pub const Engine = struct {
             .chord => for (e.cfg.span(act.list)) |x| e.outPress(x),
             .while_held => {
                 e.outPress(act.key);
-                assert(e.stack_len < max_stack);
-                e.stack[e.stack_len] = .{ .key = k, .layer = act.layer };
-                e.stack_len += 1;
+                if (e.stack_len < max_stack) {
+                    e.stack[e.stack_len] = .{ .key = k, .layer = act.layer };
+                    e.stack_len += 1;
+                } else {
+                    e.dropped += 1;
+                }
             },
             .unmod => {
                 var mask: u8 = 0;
@@ -340,7 +346,7 @@ pub const Engine = struct {
                     e.dropped += 1;
                     return;
                 }
-                e.delayed[e.delayed_len] = .{ .due = e.now + step.ms, .action = a, .step = i + 1 };
+                e.delayed[e.delayed_len] = .{ .due = e.now +| step.ms, .action = a, .step = i + 1 };
                 e.delayed_len += 1;
                 return;
             }

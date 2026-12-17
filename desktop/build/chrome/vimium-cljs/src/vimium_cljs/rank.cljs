@@ -308,7 +308,7 @@
   "One item per URL (ignoring scheme, www., trailing slash and #fragment), placed where
   its first item was: the open tab if there is one, else a bookmark, else the first."
   [items]
-  (let [k #(str/replace (item-key %) #"#.*$" "")
+  (let [k #(-> (item-key %) (str/replace #"#.*$" "") (str/replace #"/$" ""))
         best (reduce (fn [m i] (update m (k i) #(if (and % (<= (type-rank (:type %) 3) (type-rank (:type i) 3))) % i)))
                      {} items)]
     (second (reduce (fn [[seen acc] i]
@@ -344,8 +344,8 @@
 (defn engine-of
   "[keyword engine rest] when QUERY starts with an engine keyword and a space."
   [query engines]
-  (let [[_ kw more] (re-find #"^\s*(\S+)\s+(.*)$" (or query ""))]
-    (when-let [e (and kw (get engines kw))] [kw e more])))
+  (let [[_ kw more] (re-find #"^\s*(\S+)\s+(\S.*)$" (or query ""))]
+    (when-let [e (and kw (get engines kw))] [kw e (str/trim more)])))
 
 (def ^:private schemes #{"http" "https" "ftp" "file" "chrome" "chrome-extension" "about" "view-source" "data"})
 

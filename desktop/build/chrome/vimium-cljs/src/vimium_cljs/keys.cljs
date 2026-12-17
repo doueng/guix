@@ -68,11 +68,11 @@
     (if (empty? s)
       acc
       (if-let [[_ inner rest] (re-find special-key-re s)]
-        (let [parts (str/split inner #"-" -1)
-              k (last parts)
-              k (if (= 1 (count k)) k (str/lower-case k))
-              mods (sort (map str/lower-case (butlast parts)))]
-          (recur rest (conj acc (str "<" (str/join "-" (concat mods [k])) ">"))))
+        (if-let [[_ mods-str k] (re-find #"^((?:[a-zA-Z]-)+)(.+)$" inner)]
+          (let [k (if (= 1 (count k)) k (str/lower-case k))
+                mods (sort (map #(str/lower-case (subs % 0 1)) (re-seq #"[a-zA-Z]-" mods-str)))]
+            (recur rest (conj acc (str "<" (str/join "-" (concat mods [k])) ">"))))
+          (recur rest (conj acc (str "<" (str/lower-case inner) ">"))))
         (recur (subs s 1) (conj acc (subs s 0 1)))))))
 
 (defn parse-options
@@ -96,9 +96,10 @@
        (remove #(or (empty? %) (#{\# \"} (first %))))))
 
 (defn- bad-modifier [k]
-  (when-let [[_ m] (re-find #"^<([^>-]+)-." k)]
-    (when-not (#{"a" "c" "m" "s"} m)
-      (str k " has an invalid modifier; valid modifiers are a, c, m, s"))))
+  (when-let [[_ mods-str] (re-find #"^<((?:[a-zA-Z]-)+)(.+)>$" k)]
+    (let [mods (map #(str/lower-case (subs % 0 1)) (re-seq #"[a-zA-Z]-" mods-str))]
+      (when (some #(not (#{"a" "c" "m" "s"} %)) mods)
+        (str k " has an invalid modifier; valid modifiers are a, c, m, s")))))
 
 (defn parse-mappings
   "Parses Vimium key-mapping TEXT (map, unmap, unmapAll, mapkey). Returns
@@ -123,12 +124,13 @@
                  (not info) (update acc :errors conj (str "\"" cmd "\" is not a valid command in the line: " line))
                  (seq errs) (update acc :errors into errs)
                  (seq unknown) (update acc :errors conj (str "Command " cmd " does not support option " (first unknown)))
-                 :else (cond-> (assoc-in acc [:entries k] {:keys ks :command cmd :options opts})
-                         (not (contains? entries k)) (update :order conj k))))
+                 :else (let [nk (apply str ks)]
+                         (cond-> (assoc-in acc [:entries nk] {:keys ks :command cmd :options opts})
+                           (not (contains? entries nk)) (update :order conj nk)))))
          "unmap"
          (if (not= 2 (count tokens))
            (update acc :errors conj (str "Incorrect usage for unmap in the line: " line))
-           (let [k (second tokens)]
+           (let [k (apply str (parse-key-sequence (second tokens)))]
              (-> acc
                  (update :entries dissoc k)
                  (update :mapkeys dissoc k)
@@ -187,11 +189,16 @@
 
 (defn reset-state? [{:keys [states count]}] (and (nil? states) (zero? count)))
 
+(defn pass-key-match?
+  "Whether key string K is listed in PASS-KEYS (parsed as key sequences, not raw substrings)."
+  [pass-keys k]
+  (boolean (and (seq pass-keys) (some #(= % k) (parse-key-sequence (str/replace pass-keys #"\s+" ""))))))
+
 (defn- pass-key? [trie st pass-keys k]
   (and (seq pass-keys)
        (zero? (:count st))
        (not-any? #(and (not (identical? % trie)) (contains? % k)) (states trie st))
-       (str/includes? pass-keys k)))
+       (pass-key-match? pass-keys k)))
 
 (defn step
   "Feeds key string K (and whether it was an escape) to state ST. Returns

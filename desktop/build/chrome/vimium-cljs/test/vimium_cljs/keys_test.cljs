@@ -34,7 +34,9 @@
   (is (= ["<a-c-x>"] (k/parse-key-sequence "<c-a-x>")) "modifiers sorted")
   (is (= ["<left>"] (k/parse-key-sequence "<Left>")))
   (is (= ["<space>" "x"] (k/parse-key-sequence "<Space>x")))
-  (is (= ["<" "<"] (k/parse-key-sequence "<<")) "<< is two keys"))
+  (is (= ["<" "<"] (k/parse-key-sequence "<<")) "<< is two keys")
+  (is (= ["<c-->"] (k/parse-key-sequence "<c-->")) "modified minus")
+  (is (= ["<a-c-->"] (k/parse-key-sequence "<C-A-->")) "multi-modified minus"))
 
 (deftest config-entries-as-text
   (is (= "map j scrollDown count=3\nmap r reload hard\nunmap J"
@@ -72,7 +74,11 @@
     (is (empty? (:entries m))))
   (is (= {"n" "j"} (:mapkeys (k/parse-mappings "mapkey n j"))))
   (is (empty? (:entries (k/parse-mappings "map j scrollDown\nunmapAll"))))
-  (is (= ["j"] (:order (k/parse-mappings "\" comment\nmap j \\\nscrollDown"))) "comments and continuations"))
+  (is (= ["j"] (:order (k/parse-mappings "\" comment\nmap j \\\nscrollDown"))) "comments and continuations")
+  (let [m (k/parse-mappings "map <c-z-a> scrollDown")]
+    (is (= 1 (count (:errors m))) "second invalid modifier after sort is rejected")
+    (is (empty? (:entries m))))
+  (is (empty? (:entries (k/parse-mappings "map <c-a> scrollDown\nunmap <C-a>"))) "unmap normalizes key casing"))
 
 (defn- run [trie keys & {:keys [pass]}]
   (reduce (fn [[st out] key]
@@ -99,7 +105,10 @@
     (let [t (k/trie (k/effective-mappings ""))]
       (is (= [:pass] (second (run t ["j"] :pass "jk")))))
     (let [t (k/trie (k/effective-mappings ""))]
-      (is (= [:pending ["nextTab" nil]] (second (run t ["g" "t"] :pass "t"))) "never inside a sequence"))))
+      (is (= [:pending ["nextTab" nil]] (second (run t ["g" "t"] :pass "t"))) "never inside a sequence"))
+    (let [t (k/trie (k/parse-mappings "map j scrollDown\nmap <c-j> scrollUp"))]
+      (is (= [["scrollDown" nil]] (second (run t ["j"] :pass "<c-j>"))) "pass-keys matches parsed keys, not substrings")
+      (is (= [:pass] (second (run t ["<c-j>"] :pass "<c-j>")))))))
 
 (deftest trie-priority
   (let [t (k/trie (k/parse-mappings "map g scrollDown\nmap gg scrollToTop"))]

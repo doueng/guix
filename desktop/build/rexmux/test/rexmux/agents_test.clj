@@ -59,3 +59,15 @@
   (let [s (a/report a/empty-state {:block "b1" :record {:state "working"}})]
     (is (= s (a/report s {:block "b1" :record {:state "sleeping"}})))
     (is (= a/empty-state (a/report s {:block "b1" :record {:state "clear"}})))))
+
+(deftest unfocused-transition-to-done-resets-seen-and-status-tiebreaks-deterministically
+  (let [s (-> a/empty-state
+              (a/report {:block "b1" :id "1" :record {:state "working"}})
+              (a/focused "b1")
+              (a/focused "b2")
+              (a/report {:block "b1" :id "1" :record {:state "done"}}))]
+    (is (= ["b1"] (map :block (a/attention s))) "unfocused block transitioning to done requests attention"))
+  (let [r1 {"a" {:state "blocked" :msg "first"} "b" {:state "blocked" :msg "second"}}
+        r2 (array-map "b" {:state "blocked" :msg "second"} "a" {:state "blocked" :msg "first"})]
+    (is (= (a/status {:records r1}) (a/status {:records r2})) "status tie-breaker is independent of map order"))
+  (is (string? (a/line {:state "done" :app "pi" :msg 42 :block "block:123456"})) "non-string :msg does not throw"))

@@ -22,6 +22,9 @@
        (and (:enum schema) (not (some #(= % v) (:enum schema))))
        [{:path path :error (str "must be one of " (str/join ", " (:enum schema)))}]
 
+       (and (number? v) (Double/isNaN (double v)))
+       [{:path path :error "must be a valid number"}]
+
        (and (number? v) (:minimum schema) (< v (:minimum schema)))
        [{:path path :error (str "must be at least " (:minimum schema))}]
 
@@ -54,7 +57,10 @@
 
 (defn coerce [spec text]
   (let [ts (types spec) t (str/trim (str text))]
-    (cond (and (contains? ts "integer") (re-matches #"-?\d+" t)) (parse-long t)
-          (and (contains? ts "number") (re-matches #"-?\d+(\.\d+)?" t)) (parse-double t)
+    (cond (and (contains? ts "integer") (re-matches #"-?\d+" t))
+          (if-some [n (parse-long t)] n text)
+          (and (contains? ts "number") (re-matches #"-?\d+(\.\d+)?" t))
+          (let [d (parse-double t)]
+            (if (and (some? d) (not (Double/isNaN d)) (not= d ##Inf) (not= d ##-Inf)) d text))
           (and (contains? ts "boolean") (#{"true" "false" "yes" "no"} t)) (contains? #{"true" "yes"} t)
           :else text)))

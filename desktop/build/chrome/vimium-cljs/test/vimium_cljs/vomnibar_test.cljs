@@ -40,3 +40,20 @@
 
 (deftest bookmarks
   (is (= ["https://clojure.org/api"] (urls (v/rows cands "bookmarks" "clo" now opts)))))
+
+(deftest step-stale-pick-reset-and-select
+  (let [rows-fn (fn [cs q] (mapv #(assoc % :q q) cs))
+        v1 (-> v/initial
+               (v/step [:cands 0 [{:url "https://old.example/"} {:url "https://second.example/"}]] rows-fn)
+               (v/step [:show] rows-fn)
+               (v/step [:select 1] rows-fn))]
+    (is (= 1 (:selected v1)))
+    (is (= 1 (:selected (v/step v1 [:select nil] rows-fn))) "non-int select is ignored")
+    (is (= 1 (:selected (v/step v1 [:select 1.5] rows-fn))) "float select is ignored")
+    (is (= 1 (:selected (v/step v1 [:select "0"] rows-fn))) "string select is ignored")
+    (let [v-stale (v/step v1 [:cands 0 [{:url "https://fresh.example/"}]] rows-fn)
+          v-picked (v/step v-stale [:pick] rows-fn)]
+      (is (= "https://fresh.example/" (:url (v/picked v-picked))) ":pick refreshes stale candidates"))
+    (let [v-closed (v/step v1 [:escape] rows-fn)
+          v-reset (v/step v-closed [:reset] rows-fn)]
+      (is (= 0 (:selected v-reset)) ":reset clears :selected"))))

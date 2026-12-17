@@ -20,11 +20,15 @@
 
 (defn parse [chord]
   (let [plus? (or (= chord "+") (str/ends-with? chord "++"))
-        parts (str/split chord #"\+")
-        [mods key] (if plus? [(drop-last 1 parts) "+"] [(butlast parts) (last parts)])
+        parts (if plus?
+                (if (= chord "+") [] (str/split (subs chord 0 (- (count chord) 2)) #"\+" -1))
+                (str/split chord #"\+" -1))
+        [mods raw-key] (if plus? [parts "+"] [(butlast parts) (last parts)])
+        key (str raw-key)
+        upper? (and (= 1 (count key)) (Character/isUpperCase (first key)))
         k (reduce (fn [k m] (case m "ctrl" (assoc k :ctrl true) "alt" (assoc k :alt true)
                                  "shift" (assoc k :shift true) ("super" "cmd") (assoc k :super true) k))
-                  {:key (str/lower-case (str key))} mods)
+                  (cond-> {:key (str/lower-case key)} upper? (assoc :shift true)) mods)
         k (if-let [base (unshifted (:key k))] (assoc k :key base :shift true) k)]
     (cond-> k (not (or (:ctrl k) (:alt k) (:super k))) (assoc :text (typed (:key k) (:shift k))))))
 
@@ -78,11 +82,16 @@
     (and (nil? (:text k)) (not (or (:ctrl k) (:alt k) (:super k)))) (assoc :text (typed (:key k) (:shift k)))
     (or (:ctrl k) (:alt k) (:super k)) (dissoc :text)))
 
+(defn- valid-cp? [cp]
+  (and (some? cp) (<= 0 cp 0x10FFFF)))
+
 (defn- kitty-key [params]
   (let [[kp mp tp] (str/split params #";" -1)
         code (parse-long (first (str/split (or kp "") #":")))
         [m ev] (map parse-long (str/split (or (not-empty mp) "1") #":"))
-        text (when (not-empty tp) (apply str (map #(String. (Character/toChars (parse-long %))) (str/split tp #":"))))]
+        cps (when (not-empty tp) (map parse-long (str/split tp #":" -1)))
+        text (when (and (seq cps) (every? valid-cp? cps))
+               (apply str (map #(String. (Character/toChars (int %))) cps)))]
     (when (and code (not= 3 ev))
       (let [key (or (kitty-named code)
                     (when (and (< code 57344) (> code 32)) (str/lower-case (String. (Character/toChars code)))))]
@@ -125,8 +134,11 @@
                 (if (> (- (count s) i) 32) (recur (+ i 2) out) [out (subs s i)])
                 (let [[whole lead params fin] m
                       ev (cond
-                           (= lead "<") (let [[b x y] (map parse-long (str/split params #";"))]
-                                           [:mouse {:button b :x (dec x) :y (dec y) :kind (if (= fin "M") :press :release)}])
+                           (= lead "<") (when (#{"M" "m"} fin)
+                                          (let [parts (str/split params #";" -1)
+                                                [b x y] (when (= 3 (count parts)) (map parse-long parts))]
+                                            (when (and b x y)
+                                              [:mouse {:button b :x (dec x) :y (dec y) :kind (if (= fin "M") :press :release)}])))
                            (and (= fin "u") (= lead "")) (some->> (kitty-key params) (vector :key))
                            (= fin "I") [:focus true]
                            (= fin "O") [:focus false]

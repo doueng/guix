@@ -4,12 +4,25 @@
             [edamame.core :as e]
             [pbt.harness :as h]))
 
+(defn- expand-spec
+  [spec]
+  (cond
+    (symbol? spec) [spec]
+    (sequential? spec)
+    (let [[head & tail] spec]
+      (if (and (seq tail) (not (keyword? (first tail))))
+        (mapcat (fn [child] (for [sub (expand-spec child)] (symbol (str head "." sub)))) tail)
+        [head]))
+    :else []))
+
 (defn- requires
   [file]
-  (let [[_ _ & clauses] (first (e/parse-string-all (slurp file) {:all true :auto-resolve name :readers (fn [_] identity)}))]
+  (let [forms (e/parse-string-all (slurp file) {:all true :auto-resolve name :readers (fn [_] identity)})
+        [_ _ & clauses] (some #(when (and (seq? %) (= 'ns (first %))) %) forms)]
     (set (for [c clauses :when (and (seq? c) (= :require (first c)))
-               spec (rest c)]
-           (if (sequential? spec) (first spec) spec)))))
+               spec (rest c)
+               sym (expand-spec spec)]
+           sym))))
 
 (def ^:private test-nss '#{clojure.test clojure.test.check clojure.test.check.properties})
 

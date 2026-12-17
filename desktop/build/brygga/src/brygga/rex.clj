@@ -71,7 +71,9 @@
            (let [body (+ i (count marker))
                  j (str/index-of s "\u001b\\" body)]
              (if j
-               (let [m (try (json/parse-string (String. (.getBytes (subs s body j) latin1) "UTF-8") true) (catch Exception _ nil))]
+               (let [m (try (let [v (json/parse-string (String. (.getBytes (subs s body j) latin1) "UTF-8") true)]
+                              (when (map? v) v))
+                            (catch Exception _ nil))]
                  (recur (subs s (+ j 2)) (cond-> (vt parts (subs s 0 i)) m (conj m))))
                (do (reset! pending (subs s i)) (vt parts (subs s 0 i)))))
            (let [cut (- (count s) (partial-suffix s marker))]

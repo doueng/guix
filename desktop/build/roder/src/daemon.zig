@@ -645,8 +645,9 @@ fn reload(st: *State, msg: []u8) []const u8 {
     const src = main.mapFile(st.o.config_path) catch |err|
         return std.fmt.bufPrint(msg, "error: {s}: {s}", .{ st.o.config_path, @errorName(err) }) catch "error";
     spare_doc.parse(src) catch |err| {
+        const line = main.lineOf(src, spare_doc.err_at);
         std.posix.munmap(@alignCast(@constCast(src)));
-        return std.fmt.bufPrint(msg, "error: line {d}: {s}", .{ main.lineOf(src, spare_doc.err_at), @errorName(err) }) catch "error";
+        return std.fmt.bufPrint(msg, "error: line {d}: {s}", .{ line, @errorName(err) }) catch "error";
     };
     config.compile(&spare_cfg, &spare_doc) catch {
         const m = std.fmt.bufPrint(msg, "error: line {d}: {s}", .{ main.lineOf(src, spare_cfg.err_at), spare_cfg.errorMessage() }) catch "error";
@@ -912,4 +913,25 @@ test "io_uring proactive read, fixed files, batched write, and ext-arg timeout" 
     const nr = linux.read(p_out[0], &out_buf, out_buf.len);
     try std.testing.expectEqual(@as(usize, msg.len), nr);
     try std.testing.expectEqualStrings(msg, out_buf[0..nr]);
+}
+
+test "reload reports parse error line without use-after-munmap" {
+    const path = "/tmp/roder-reload-parse-err-test.edn";
+    const fd: i32 = @intCast(try sys.check(linux.openat(linux.AT.FDCWD, path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o600)));
+    defer _ = linux.unlink(path);
+    {
+        defer sys.close(fd);
+        try sys.writeAll(fd, "{:escape [:lctl :spc :esc]\n :layers ]}\n");
+    }
+    var d: edn.Doc = .{ .src = "" };
+    var c: config.Config = .{};
+    var e = engine.Engine.init(&c);
+    var st = State{
+        .o = .{ .config_path = path, .doc = &d, .cfg = &c, .eng = &e, .args = &.{} },
+        .ring = undefined,
+        .socket_path = "",
+    };
+    var msg: [160]u8 = undefined;
+    const resp = reload(&st, &msg);
+    try std.testing.expect(std.mem.startsWith(u8, resp, "error: line 2:"));
 }

@@ -4,20 +4,41 @@ import sys
 import threading
 
 
-def pump(a, b):
+def _close_quiet(s):
+    try:
+        s.close()
+    except OSError:
+        pass
+
+
+def pump(a, b, state=None):
+    errored = False
     try:
         while True:
             d = a.recv(65536)
             if not d:
-                b.shutdown(socket.SHUT_WR)
+                try:
+                    b.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
                 return
             b.sendall(d)
     except OSError:
-        for s in (a, b):
-            try:
-                s.close()
-            except OSError:
-                pass
+        errored = True
+        _close_quiet(a)
+        _close_quiet(b)
+    finally:
+        if not errored:
+            if state is None:
+                _close_quiet(a)
+                _close_quiet(b)
+            else:
+                with state[1]:
+                    state[0] -= 1
+                    close_now = state[0] <= 0
+                if close_now:
+                    _close_quiet(a)
+                    _close_quiet(b)
 
 
 def serve(lsock, connect):
@@ -28,8 +49,9 @@ def serve(lsock, connect):
         except OSError:
             c.close()
             continue
-        threading.Thread(target=pump, args=(c, v), daemon=True).start()
-        threading.Thread(target=pump, args=(v, c), daemon=True).start()
+        state = [2, threading.Lock()]
+        threading.Thread(target=pump, args=(c, v, state), daemon=True).start()
+        threading.Thread(target=pump, args=(v, c, state), daemon=True).start()
 
 
 def main(mode, a, b):

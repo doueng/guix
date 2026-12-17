@@ -394,7 +394,8 @@
   {:name "rex-netem"
    :paths ["desktop/build/rex-netem/**" "desktop/build/netem/**" "docs/rex-netem.html"]
    :checks ["make lint"
-            "python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' desktop/build/rex-netem/rex_netem/*.py desktop/build/rex-netem/test_rex_netem.py desktop/build/netem/netem/*.py"]
+            "python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' desktop/build/rex-netem/rex_netem/*.py desktop/build/rex-netem/test_rex_netem.py desktop/build/netem/netem/*.py desktop/build/netem/test_netem.py"
+            "python3 -I -m unittest discover -s desktop/build/netem"]
    :slow ["snabb desktop/build/rex-netem/run.bb self-test"]}
   {:name "varv-netem"
    :paths ["desktop/build/varv-netem/**" "desktop/build/rex-netem/rex_netem/links.py" "desktop/build/netem/**" "docs/varv-netem.html"]

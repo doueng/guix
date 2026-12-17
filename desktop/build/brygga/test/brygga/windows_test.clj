@@ -201,7 +201,10 @@
         [t payload] (w/read-frame in)]
     (is (= \d t))
     (is (= "héllo" (String. ^bytes payload "UTF-8")))
-    (is (nil? (w/read-frame in)) "the end reads as nil")))
+    (is (nil? (w/read-frame in)) "the end reads as nil"))
+  (let [neg (byte-array [(byte (int \d)) (byte -1) (byte -1) (byte -1) (byte -1)])
+        in (java.io.DataInputStream. (java.io.ByteArrayInputStream. neg))]
+    (is (nil? (w/read-frame in)) "negative frame length returns nil safely")))
 
 (deftest a-title-has-no-control-characters
   (is (= "\u001b]2;1 a b\u0007" (String. (w/title-bytes "1 a\u001bb") "UTF-8"))))
@@ -316,6 +319,10 @@
     (is (= {:key (str n) :ctrl true} (w/chord-key ch)))
     (is (= ch (brygga.keys/chord (w/chord-key ch))) "named back as the keymap names it"))
   (is (= {:key "x" :ctrl true :alt true} (w/chord-key "ctrl+alt+x")))
+  (is (= {:key "=" :shift true} (w/chord-key "+")))
+  (is (= {:key "=" :ctrl true :shift true} (w/chord-key "ctrl++")))
+  (is (= {:key "a" :ctrl true :shift true} (w/chord-key "ctrl+A")))
+  (is (= "ctrl++" (brygga.keys/chord (w/chord-key "ctrl++"))))
   (is (nil? (w/chord-key "hyper+1")))
   (is (nil? (w/chord-key ""))))
 

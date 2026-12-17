@@ -18,9 +18,14 @@
   (is (= [[:direction]] (map :path (s/errors split {:session_id "s" :direction "up"}))))
   (is (= [[:ratio]] (map :path (s/errors split {:session_id "s" :direction "left" :ratio 0}))))
   (is (= [[:ratio]] (map :path (s/errors split {:session_id "s" :direction "left" :ratio "30"}))))
-  (is (= [[:bogus]] (map :path (s/errors split {:session_id "s" :direction "left" :bogus 1})))))
+  (is (= [[:bogus]] (map :path (s/errors split {:session_id "s" :direction "left" :bogus 1}))))
+  (is (seq (s/errors {:type "number" :minimum 0 :maximum 10} Double/NaN)) "NaN is rejected for number bounds"))
 
 (deftest minibuffer-text-is-read-as-the-argument-type
   (is (= 30 (s/coerce {:type "integer"} "30")))
   (is (true? (s/coerce {:type "boolean"} "yes")))
-  (is (= "left" (s/coerce {:type "string"} "left"))))
+  (is (= "left" (s/coerce {:type "string"} "left")))
+  (let [huge "999999999999999999999999999999"
+        huge-num (apply str (repeat 400 \9))]
+    (is (= huge (s/coerce {:type "integer"} huge)) "integer overflow preserves original text")
+    (is (= huge-num (s/coerce {:type "number"} huge-num)) "double overflow preserves original text")))

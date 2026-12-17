@@ -75,11 +75,12 @@
                              (let [best (if (= orient (:direction sp)) sp best)]
                                (or (some #(when (contains (get sp %)) (find (get sp %) best)) [:before :after]) best))
                              best))]
-      (when-let [sp (find layout nil)]
-        (let [b (first-leaf (:before sp)) a (first-leaf (:after sp))]
-          (when (and b a)
-            {:direction orient :before_block_id b :after_block_id a
-             :ratio (-> (+ (or (:ratio sp) 0.5) (* sign delta)) (max 0.1) (min 0.9))}))))))
+      (when (and (contains layout) (not (nil? layout)))
+        (when-let [sp (find layout nil)]
+          (let [b (first-leaf (:before sp)) a (first-leaf (:after sp))]
+            (when (and b a)
+              {:direction orient :before_block_id b :after_block_id a
+               :ratio (-> (+ (or (:ratio sp) 0.5) (* sign delta)) (max 0.1) (min 0.9))})))))))
 
 (defn new-model
   [servers & [opts]]
@@ -694,7 +695,7 @@
 
 (defn retry-ms
   [n]
-  (min 4000 (* 250 (bit-shift-left 1 (min n 4)))))
+  (min 4000 (* 250 (bit-shift-left 1 (min (max 0 (or n 0)) 4)))))
 
 (defn- failed
   [m srv why]

@@ -73,11 +73,29 @@ pub fn parse(q: *Queue, verb: []const u8, arg: []const u8, now: u64) Error!void 
     if (std.mem.eql(u8, verb, "chord")) {
         var codes: [8]u16 = undefined;
         var n: usize = 0;
-        var it = std.mem.splitScalar(u8, std.mem.trim(u8, arg, " "), '+');
-        while (it.next()) |name| {
+        const trimmed = std.mem.trim(u8, arg, " ");
+        var pos: usize = 0;
+        while (true) {
             if (n == codes.len) return error.BadEvent;
+            const start = pos;
+            const name = if (std.mem.indexOfScalarPos(u8, trimmed, start, '+')) |p| blk: {
+                const with_plus = trimmed[start .. p + 1];
+                if (config.keyCode(with_plus) != null and (p + 1 == trimmed.len or trimmed[p + 1] == '+')) {
+                    pos = p + 1;
+                    break :blk with_plus;
+                }
+                pos = p;
+                break :blk trimmed[start..p];
+            } else blk: {
+                pos = trimmed.len;
+                break :blk trimmed[start..];
+            };
             codes[n] = config.keyCode(name) orelse return error.UnknownKey;
             n += 1;
+            if (pos == trimmed.len) break;
+            assert(trimmed[pos] == '+');
+            pos += 1;
+            if (pos == trimmed.len) return error.UnknownKey;
         }
         try q.room(2 * n);
         for (codes[0..n]) |c| q.push(.{ .kind = .key, .code = c, .down = true }, now);
@@ -141,13 +159,16 @@ pub fn pointer(verb: []const u8, arg: []const u8, out: *[8]sys.InputEvent) Error
         out[1] = syn;
         return 2;
     }
-    const name = it.next() orelse "left";
-    const code: u16 = if (std.mem.eql(u8, name, "left")) sys.BTN_LEFT else if (std.mem.eql(u8, name, "right")) sys.BTN_RIGHT else if (std.mem.eql(u8, name, "middle")) sys.BTN_MIDDLE else return error.BadPointer;
-    out[0] = .{ .type = sys.EV_KEY, .code = code, .value = 1 };
-    out[1] = syn;
-    out[2] = .{ .type = sys.EV_KEY, .code = code, .value = 0 };
-    out[3] = syn;
-    return 4;
+    if (std.mem.eql(u8, verb, "click")) {
+        const name = it.next() orelse "left";
+        const code: u16 = if (std.mem.eql(u8, name, "left")) sys.BTN_LEFT else if (std.mem.eql(u8, name, "right")) sys.BTN_RIGHT else if (std.mem.eql(u8, name, "middle")) sys.BTN_MIDDLE else return error.BadPointer;
+        out[0] = .{ .type = sys.EV_KEY, .code = code, .value = 1 };
+        out[1] = syn;
+        out[2] = .{ .type = sys.EV_KEY, .code = code, .value = 0 };
+        out[3] = syn;
+        return 4;
+    }
+    return error.UnknownRequest;
 }
 
 test "a chord presses in order and releases in reverse, paced" {
@@ -172,4 +193,30 @@ test "type refuses what a US keyboard cannot type, queueing nothing" {
     try std.testing.expectEqual(@as(u16, 0), q.len);
     try parse(&q, "type", "Hi!", 0);
     try std.testing.expectEqual(@as(u16, 10), q.len);
+}
+
+test "chord parses kp+ and rejects trailing +" {
+    var q: Queue = .{};
+    try parse(&q, "chord", "kp+", 0);
+    try std.testing.expectEqual(@as(u16, 2), q.len);
+    try std.testing.expectEqual(@as(u16, 78), q.next(10).?.code);
+    try std.testing.expectEqual(@as(u16, 78), q.next(10).?.code);
+
+    try parse(&q, "chord", "ctrl+kp+", 0);
+    try std.testing.expectEqual(@as(u16, 4), q.len);
+    try std.testing.expectEqual(@as(u16, 29), q.next(10).?.code);
+    try std.testing.expectEqual(@as(u16, 78), q.next(10).?.code);
+    try std.testing.expectEqual(@as(u16, 78), q.next(10).?.code);
+    try std.testing.expectEqual(@as(u16, 29), q.next(10).?.code);
+
+    try parse(&q, "chord", "ctrl+kp++a", 0);
+    try std.testing.expectEqual(@as(u16, 6), q.len);
+    try std.testing.expectError(error.UnknownKey, parse(&q, "chord", "ctrl+", 0));
+    try std.testing.expectError(error.UnknownKey, parse(&q, "chord", "kp++", 0));
+}
+
+test "pointer rejects unknown verbs" {
+    var evs: [8]sys.InputEvent = undefined;
+    try std.testing.expectError(error.UnknownRequest, pointer("bogus", "", &evs));
+    try std.testing.expectEqual(@as(usize, 4), try pointer("click", "left", &evs));
 }

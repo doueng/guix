@@ -50,22 +50,22 @@
     :exit    [_ mode]  Escape left MODE for normal mode; undo what MODE left behind
     :handler [_ mode]  MODE's own handler reads the key."
   [{:keys [trie pass-keys enabled] :or {pass-keys "" enabled true}} {:keys [mode suspended] :as st} focus {:keys [ks esc? text?]}]
-  (let [suspended (and suspended (= focus :catcher))]
+  (let [suspended (and suspended (= focus :catcher))
+        st (if (= focus :catcher) st (assoc st :suspended false))]
     (cond
       (and esc? (not= mode :normal)) {:state (cond-> (normal st) (= focus :catcher) (assoc :suspended true))
                                       :effect [:exit mode]}
       (own-handlers mode) {:state st :effect [:handler mode]}
       (= :find mode) {:state st :effect [:pass]}
       (nil? ks) {:state st :effect [:pass]}
+      (not enabled) {:state (normal st) :effect [:pass]}
 
       (and (= focus :field) esc?) {:state (normal st) :effect [:blur]}
       (= focus :field) {:state st :effect [:type]}
       (and (= focus :app-field) esc?) {:state (normal st) :effect [:pass]}
       (= focus :app-field) {:state st :effect [:type]}
-      (and (= focus :catcher) (not enabled)) {:state st :effect [:pass]}
       (and (= focus :catcher) (not suspended) esc?) {:state (assoc (normal st) :suspended true) :effect [:suspend]}
       (and (= focus :catcher) (not suspended)) {:state st :effect [:type]}
-      (not enabled) {:state st :effect [:pass]}
 
       :else
       (let [{ks-state :state :keys [result] :as r} (keys/step trie (:keys st) ks esc? pass-keys)
@@ -77,7 +77,7 @@
           :pending {:state st :effect [:pending]}
           :reset {:state st :effect [:reset]}
           :pass (cond esc? {:state st :effect [:escape]}
-                      (and suspended text? (not (and (seq pass-keys) (str/includes? pass-keys ks))))
+                      (and suspended text? (not (keys/pass-key-match? pass-keys ks)))
                       {:state st :effect [:swallow]}
                       :else {:state st :effect [:pass]}))))))
 

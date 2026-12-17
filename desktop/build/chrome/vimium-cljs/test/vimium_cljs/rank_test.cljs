@@ -79,6 +79,8 @@
     (is (= [url] (filter #(= "news.ycombinator.com" (r/display-url (:url %))) (r/omni-list "x" url ranked 10)))
         "a typed URL replaces its duplicate"))
   (is (= 2 (count (r/dedupe-urls [{:url "https://a.com/"} {:url "http://www.a.com#x"} {:url "https://b.com"}]))))
+  (is (= 1 (count (r/dedupe-urls [{:url "https://example.com/"} {:url "https://example.com/#top"}])))
+      "trailing slash before fragment matches bare slash URL")
   (is (= ["tab" "bookmark"]
          (map :type (r/dedupe-urls [{:type "history" :url "https://a.com" :score 3} {:type "history" :url "https://b.com"}
                                     {:type "bookmark" :url "https://b.com"} {:type "tab" :url "https://a.com/" :tabId 1 :score 2}])))
@@ -93,6 +95,7 @@
   (let [engines {"w" {:url "https://w.example/?s=%s" :name "Wikipedia"}}]
     (is (= ["w" (engines "w") "cats"] (r/engine-of "w cats" engines)))
     (is (nil? (r/engine-of "w" engines)))
+    (is (nil? (r/engine-of "w " engines)) "trailing space without search terms is not an engine query")
     (is (nil? (r/engine-of "wiki cats" engines)))))
 
 (deftest latency

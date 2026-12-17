@@ -94,7 +94,7 @@
       :show (if (:ended v) v (show v rows-fn))
       :move (let [n (count (:items v))]
               (if (pos? n) (update v :selected #(mod (+ % a) n)) v))
-      :select (if (< -1 a (count (:items v))) (assoc v :selected a) v)
-      :pick (-> (if (= (:query v) (:for v)) v (show v rows-fn)) (assoc :ended :picked))
+      :select (if (and (int? a) (< -1 a (count (:items v)))) (assoc v :selected a) v)
+      :pick (-> (show v rows-fn) (assoc :ended :picked))
       :escape (assoc v :ended :closed)
-      :reset (-> v (assoc :ended nil :query "") (show rows-fn)))))
+      :reset (-> v (assoc :ended nil :query "" :selected 0) (show rows-fn)))))

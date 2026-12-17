@@ -176,7 +176,7 @@ const Compiler = struct {
         if (c.n(v).count != want) return c.fail(c.n(v).at, "[:{s} ...] takes {d} arguments", .{ form, want - 1 });
     }
 
-    const Ctx = enum { top, choice, leaf };
+    const Ctx = enum { top, choice, leaf, macro_step };
 
     fn act(c: *Compiler, i: u16, depth: u8, ctx: Ctx) CompileError!u16 {
         const node = c.n(i);
@@ -201,6 +201,7 @@ const Compiler = struct {
             return c.push(node.at, .{ .tag = .tap_hold, .a = tap, .b = hold });
         }
         if (std.mem.eql(u8, form, "while-held")) {
+            if (ctx == .macro_step) return c.fail(node.at, "a macro cannot hold a layer", .{});
             try c.arity(i, 3, form);
             const layer_node = c.n(c.nth(i, 2));
             const layer = c.cfg.layerNamed(layer_node.text) orelse
@@ -243,7 +244,7 @@ const Compiler = struct {
             return c.push(node.at, .{ .tag = .app, .a = default, .list = .{ .start = start, .len = count } });
         }
         if (std.mem.eql(u8, form, "macro")) {
-            if (ctx == .leaf) return c.fail(node.at, "a macro cannot be a tap-hold branch or a macro step", .{});
+            if (ctx == .leaf or ctx == .macro_step) return c.fail(node.at, "a macro cannot be a tap-hold branch or a macro step", .{});
             var built: [32]Step = undefined;
             var count: u16 = 0;
             var it = head.next;
@@ -254,8 +255,7 @@ const Compiler = struct {
                     if (ms <= 0 or ms > 5000) return c.fail(c.n(it).at, "a macro pause is 1 to 5000 ms", .{});
                     built[count] = .{ .ms = @intCast(ms) };
                 } else {
-                    const a = try c.act(it, depth + 1, .leaf);
-                    if (c.cfg.actions[a].tag == .while_held) return c.fail(c.n(it).at, "a macro cannot hold a layer", .{});
+                    const a = try c.act(it, depth + 1, .macro_step);
                     built[count] = .{ .action = a };
                 }
                 count += 1;
@@ -355,7 +355,11 @@ pub fn compile(cfg: *Config, doc: *const edn.Doc) CompileError!void {
 }
 
 fn branch(ctx: Compiler.Ctx) Compiler.Ctx {
-    return if (ctx == .leaf) .leaf else .choice;
+    return switch (ctx) {
+        .leaf => .leaf,
+        .macro_step => .macro_step,
+        .top, .choice => .choice,
+    };
 }
 
 fn field(doc: *const edn.Doc, m: u16, key: []const u8, kind: edn.Kind) ?u16 {

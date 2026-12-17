@@ -103,8 +103,19 @@ class Shaper:
                 p.queue = [(now, d, f) for _, d, f in p.queue]
                 p.next_free = now
 
+    def _close_queue_fds(self, pipe):
+        for _, _, fds in pipe.queue:
+            for fd in fds:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        pipe.queue.clear()
+
     def reset_all(self):
         with self.lock:
+            for p in self.pipes:
+                self._close_queue_fds(p)
             for a, b in self.conns:
                 for s in (a, b):
                     try:
@@ -218,7 +229,7 @@ class Shaper:
             except (BlockingIOError, InterruptedError):
                 return
             except OSError:
-                pipe.queue.clear()
+                self._close_queue_fds(pipe)
                 pipe.eof = True
                 return
             for fd in fds:
@@ -234,7 +245,6 @@ class Shaper:
                 now = time.monotonic()
                 self._accept()
                 rs = [self.lsock] + [p.src for p in self.pipes if not p.eof and p.src.fileno() >= 0]
-                waits = [q[0][0] for q in (p.queue for p in self.pipes) if q]
                 for p in self.pipes:
                     if p.src.fileno() >= 0 and p.dst.fileno() >= 0:
                         self._write(p, now)
@@ -245,11 +255,22 @@ class Shaper:
                     self.conns.remove((c, v))
                     c.close()
                     v.close()
+                ws = []
+                waits = []
+                for p in self.pipes:
+                    if not p.queue:
+                        continue
+                    due = max(p.queue[0][0], self.partitioned_until)
+                    if due <= now:
+                        if p.dst.fileno() >= 0:
+                            ws.append(p.dst)
+                    else:
+                        waits.append(due)
             timeout = 0.05
             if waits:
-                timeout = max(0.0, min(timeout, min(waits) - time.monotonic()))
+                timeout = max(0.001, min(timeout, min(waits) - time.monotonic()))
             try:
-                r, _, _ = select.select([s for s in rs if s.fileno() >= 0], [], [], timeout)
+                r, _, _ = select.select([s for s in rs if s.fileno() >= 0], [s for s in ws if s.fileno() >= 0], [], timeout)
             except (OSError, ValueError):
                 continue
             with self.lock:
@@ -276,6 +297,9 @@ class KernelNetem:
         sh(*self.ns, 'ip', 'link', 'set', 'vn1', 'up')
         sh(*self.ns, 'ip', 'link', 'set', 'lo', 'up')
         self.profile = None
+        self._timer = None
+        self._closed = False
+        self._lock = threading.Lock()
         self.set_profile(profile)
         here = os.path.dirname(os.path.abspath(__file__))
         relay = [os.environ.get('PYTHON', 'python3'), '-I', os.path.join(here, 'relay.py')]
@@ -286,16 +310,41 @@ class KernelNetem:
                 break
             time.sleep(0.05)
 
-    def set_profile(self, p):
+    def _apply_profile(self, p):
         verb = 'add' if self.profile is None else 'change'
         for pre, dev in (([], 'vn0'), (self.ns, 'vn1')):
             subprocess.run(pre + ['tc', 'qdisc', verb, 'dev', dev, 'root'] + p.tc_args(),
                            check=True, capture_output=True)
         self.profile = p
 
+    def _cancel_timer(self):
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+
+    def set_profile(self, p):
+        with self._lock:
+            self._cancel_timer()
+            if not self._closed:
+                self._apply_profile(p)
+
     def partition(self, ms):
-        self.set_profile(Profile(loss_pct=100))
-        threading.Timer(ms / 1000.0, lambda: self.set_profile(CLEAN)).start()
+        with self._lock:
+            self._cancel_timer()
+            if self._closed:
+                return
+            self._apply_profile(Profile(loss_pct=100))
+
+            def _restore():
+                with self._lock:
+                    self._timer = None
+                    if not self._closed:
+                        self._apply_profile(CLEAN)
+
+            t = threading.Timer(ms / 1000.0, _restore)
+            t.daemon = True
+            self._timer = t
+            t.start()
 
     def heal(self):
         self.set_profile(CLEAN)
@@ -304,7 +353,11 @@ class KernelNetem:
         return True
 
     def close(self):
+        with self._lock:
+            self._closed = True
+            self._cancel_timer()
         for p in (self.client, self.server, self.holder):
-            p.kill()
-            p.wait()
+            if p is not None:
+                p.kill()
+                p.wait()
         subprocess.run(['ip', 'link', 'del', 'vn0'], capture_output=True)

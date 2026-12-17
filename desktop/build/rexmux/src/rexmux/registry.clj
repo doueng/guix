@@ -149,23 +149,33 @@
 
 (defn invoke
   "Returns {:effects [...]}, {:prompt [specs] :partial args}, or {:error text :invalid [...]}."
-  [registry ctx id args]
-  (if-let [cmd (get registry id)]
-    (let [missing-ctx (remove #(some? (get ctx %)) (:needs cmd))
-          args (fill cmd ctx args)
-          errs (when (:schema cmd) (schema/errors (:schema cmd) args))
-          absent (filter #(= "is required" (:error %)) errs)
-          other (remove #(= "is required" (:error %)) errs)]
-      (cond (seq missing-ctx) {:error (str (id-str id) " needs " (str/join ", " (map name missing-ctx))) :invalid []}
-            (seq other) {:error (str "invalid arguments for " (id-str id)) :invalid (vec other)}
-            (seq absent) {:prompt (vec (for [{[k] :path} absent] (some #(when (= k (:name %)) %) (:args cmd))))
-                          :partial args}
-            (and (:when cmd) (not ((:when cmd) ctx))) {:error (str (id-str id) " is not available here") :invalid []}
-            :else (let [effects ((:run cmd) ctx args)]
-                    (if-let [[_ alias aargs] (first (filter #(= :invoke (first %)) effects))]
-                      (invoke registry ctx alias aargs)
-                      {:effects (vec effects)}))))
-    {:error (str "no command " (id-str id)) :invalid []}))
+  ([registry ctx id args] (invoke registry ctx id args #{}))
+  ([registry ctx id args seen]
+   (if (contains? seen id)
+     {:error (str "cyclic command " (id-str id)) :invalid []}
+     (if-let [cmd (get registry id)]
+       (let [missing-ctx (remove #(some? (get ctx %)) (:needs cmd))
+             args (fill cmd ctx args)
+             errs (when (:schema cmd) (schema/errors (:schema cmd) args))
+             absent (filter #(= "is required" (:error %)) errs)
+             other (remove #(= "is required" (:error %)) errs)]
+         (cond (seq missing-ctx) {:error (str (id-str id) " needs " (str/join ", " (map name missing-ctx))) :invalid []}
+               (and (:when cmd) (not ((:when cmd) ctx))) {:error (str (id-str id) " is not available here") :invalid []}
+               (seq other) {:error (str "invalid arguments for " (id-str id)) :invalid (vec other)}
+               (seq absent) {:prompt (vec (for [{[k] :path} absent] (some #(when (= k (:name %)) %) (:args cmd))))
+                             :partial args}
+               :else (let [effects ((:run cmd) ctx args)
+                           seen (conj seen id)]
+                       (reduce (fn [acc eff]
+                                 (if (= :invoke (first eff))
+                                   (let [[_ alias aargs] eff
+                                         res (invoke registry ctx alias aargs seen)]
+                                     (if (:effects res)
+                                       (update acc :effects into (:effects res))
+                                       (reduced res)))
+                                   (update acc :effects conj eff)))
+                               {:effects []} effects))))
+       {:error (str "no command " (id-str id)) :invalid []}))))
 
 (defn describe [registry id]
   (when-let [c (get registry id)]

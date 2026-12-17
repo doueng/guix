@@ -8,11 +8,12 @@
 (def empty-state {:blocks {}})
 
 (defn status [{:keys [records]}]
-  (first (sort-by #(rank (:state %) 99) (vals records))))
+  (second (first (sort-by (fn [[id r]] [(rank (:state r) 99) (str id)]) records))))
 
 (defn report [state {:keys [session server block id record]}]
   (let [id (or id "")
-        st (:state record)]
+        st (:state record)
+        prev-st (get-in state [:blocks block :records id :state])]
     (cond
       (or (nil? record) (= "clear" st))
       (let [s (update-in state [:blocks block :records] dissoc id)]
@@ -25,12 +26,16 @@
           (assoc-in [:blocks block :session] session)
           (cond-> server (assoc-in [:blocks block :server] server))
           (assoc-in [:blocks block :records id] (select-keys record [:state :kind :app :msg :title :updated_at]))
-          (update-in [:blocks block] #(cond-> % (not= "done" st) (assoc :seen? false)))))))
+          (update-in [:blocks block] #(cond-> %
+                                        (or (not= "done" st)
+                                            (and (not= "done" prev-st) (not= block (:focused state))))
+                                        (assoc :seen? false)))))))
 
 (defn block-closed [state block] (update state :blocks dissoc block))
 
 (defn focused [state block]
-  (if (get-in state [:blocks block]) (assoc-in state [:blocks block :seen?] true) state))
+  (cond-> (assoc state :focused block)
+    (get-in state [:blocks block]) (assoc-in [:blocks block :seen?] true)))
 
 (defn wants-attention? [{:keys [seen?] :as entry}]
   (let [st (:state (status entry))]
@@ -62,10 +67,11 @@
   (next-in (attention state) current))
 
 (defn line [{:keys [state kind app msg block]}]
-  (str (icon state "?") " " (or app "agent")
-       (when kind (str " (" kind ")"))
-       (when-not (str/blank? msg) (str ": " (str/replace msg #"\s+" " ")))
-       "  " (subs (str block) (max 0 (- (count (str block)) 6)))))
+  (let [m (when (some? msg) (str msg))]
+    (str (icon state "?") " " (or app "agent")
+         (when kind (str " (" kind ")"))
+         (when-not (str/blank? m) (str ": " (str/replace m #"\s+" " ")))
+         "  " (subs (str block) (max 0 (- (count (str block)) 6))))))
 
 (defn from-event [msg]
   (let [sid (get-in msg [:payload :session_id])

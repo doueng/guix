@@ -1,6 +1,7 @@
 ;; Vimium's exclusions.js (MIT).
 (ns vimium-cljs.exclusions
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [vimium-cljs.keys :as keys]))
 
 (defn pattern->regex [pattern]
   (try (js/RegExp. (str "^" (str/replace pattern "*" ".*") "$"))
@@ -17,4 +18,4 @@
       (empty? hits) nil
       (some #(str/blank? (:pass-keys %)) hits) {:enabled false :pass-keys ""}
       :else {:enabled true
-             :pass-keys (apply str (distinct (str/replace (apply str (map :pass-keys hits)) #"\s+" "")))})))
+             :pass-keys (apply str (distinct (keys/parse-key-sequence (str/replace (apply str (map :pass-keys hits)) #"\s+" ""))))})))

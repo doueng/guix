@@ -28,12 +28,16 @@
         (str/ends-with? file ".zig") :zig))
 
 (defn- in-string?
-  [line i]
+  [lang line i]
   (loop [j 0 in? false]
     (if (>= j i)
       in?
       (let [c (.charAt line j)]
-        (cond (= c \\) (recur (+ j 2) in?)
+        (cond (and in? (= c \\)) (recur (+ j 2) true)
+              (and (not in?) (= lang :clojure) (= c \\)) (recur (+ j 2) false)
+              (and (not in?) (= lang :zig) (= c \'))
+              (let [k (or (str/index-of line "'" (+ j (if (= \\ (get line (inc j))) 3 2))) j)]
+                (recur (inc k) false))
               (= c \") (recur (inc j) (not in?))
               :else (recur (inc j) in?))))))
 
@@ -52,7 +56,9 @@
                 (= c \") (recur (inc i) line (not in-str?) false acc)
                 (and (not in-str?) (str/starts-with? (subs text i (min (count text) (+ i (count comment)))) comment))
                 (let [j (or (str/index-of text "\n" i) (count text))] (recur j line false false acc))
-                (and (not in-str?) (= c \\)) (recur (+ i 2) line false false acc)
+                (and (= lang :zig) (not in-str?) (str/starts-with? (subs text i (min (count text) (+ i 2))) "\\\\"))
+                (let [j (or (str/index-of text "\n" i) (count text))] (recur j line false false acc))
+                (and (= lang :clojure) (not in-str?) (= c \\)) (recur (+ i 2) line false false acc)
                 (and (= lang :zig) (not in-str?) (= c \')) ; a Zig char literal, which may hold a quote
                 (recur (inc (or (str/index-of text "'" (+ i (if (= \\ (get text (inc i))) 3 2))) i)) line false false acc)
                 (= c \newline) (recur (inc i) (inc line) in-str? true acc)
@@ -63,10 +69,10 @@
     (loop [acc []] (if (.find m) (recur (conj acc [(.start m 1) (.group m 1)])) acc))))
 
 (defn- int-mutants
-  [line]
+  [lang line]
   (for [m (re-seq-pos #"(?<![\w.$-])(\d{1,4})(?![\w.])" line)
         :let [[i s] m n (parse-long s)]
-        :when (not (in-string? line i))
+        :when (not (in-string? lang line i))
         to [(inc n) (dec n)] :when (>= to 0)]
     {:col i :from s :to (str to) :op (str s "->" to)}))
 
@@ -74,11 +80,15 @@
   [lang line]
   (let [marker (case lang :zig "//" ";")
         ;; a Zig line string (\\ to the end of the line) is text, like a comment
-        line-string (when (= lang :zig) (str/index-of line "\\\\"))]
+        line-string (when (= lang :zig)
+                      (loop [from 0]
+                        (if-let [i (str/index-of line "\\\\" from)]
+                          (if (in-string? lang line i) (recur (+ i 2)) i)
+                          (count line))))]
     (min (or line-string (count line))
          (loop [from 0]
            (if-let [i (str/index-of line marker from)]
-             (if (in-string? line i) (recur (inc i)) i)
+             (if (in-string? lang line i) (recur (inc i)) i)
              (count line))))))
 
 (defn line-mutants
@@ -90,9 +100,9 @@
               (concat
                (for [[from to] ops
                      i (loop [i 0 acc []] (if-let [j (str/index-of line from i)] (recur (inc j) (conj acc j)) acc))
-                     :when (not (in-string? line i))]
+                     :when (not (in-string? lang line i))]
                  {:col i :from from :to to :op (str (str/trim from) " -> " (str/trim to))})
-               (int-mutants line))))))
+               (int-mutants lang line))))))
 
 (defn- clip-tail [s n] (let [s (str s)] (subs s (max 0 (- (count s) n)))))
 
@@ -105,7 +115,10 @@
                                         :else (when-let [j (str/index-of text "\n" off)] (recur (inc j) (inc n)))))
           end (when start (or (str/index-of text "\n" start) (count text)))
           l (when start (subs text start end))
-          i (when l (if col (when (= from (subs l (min col (count l)) (min (count l) (+ col (count from))))) col) (str/index-of l from)))]
+          i (when l
+              (if col
+                (when (and (>= col 0) (<= (+ col (count from)) (count l)) (= from (subs l col (+ col (count from))))) col)
+                (str/index-of l from)))]
       (when i
         (str (subs text 0 (+ start i)) to (subs text (+ start i (count from))))))
     (when-let [i (str/index-of text from)]
@@ -263,10 +276,21 @@
   [diff prefix]
   (if (str/blank? prefix)
     diff
-    (let [prefix (str (str/replace prefix #"/$" "") "/")]
+    (let [prefix (str (str/replace prefix #"/$" "") "/")
+          strip-header (fn [l]
+                         (cond
+                           (str/starts-with? l "diff --git ")
+                           (-> l
+                               (str/replace-first (str " a/" prefix) " a/")
+                               (str/replace-first (str " b/" prefix) " b/"))
+                           (str/starts-with? l (str "--- a/" prefix))
+                           (str "--- a/" (subs l (+ 6 (count prefix))))
+                           (str/starts-with? l (str "+++ b/" prefix))
+                           (str "+++ b/" (subs l (+ 6 (count prefix))))
+                           :else l))]
       (->> (str/split (str "\n" diff) #"\n(?=diff --git )")
            (filter #(str/starts-with? % (str "diff --git a/" prefix)))
-           (map #(-> % (str/replace (str "a/" prefix) "a/") (str/replace (str "b/" prefix) "b/")))
+           (map #(str/join "\n" (map strip-header (str/split % #"\n" -1))))
            (str/join "\n")))))
 
 (defn- diff-text

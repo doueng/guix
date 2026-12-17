@@ -137,7 +137,10 @@
   (testing "pass keys of an exclusion still reach a suspended editor"
     (is (= [:pass] (:effect (d/decide (assoc ctx :pass-keys "j") (assoc d/initial :suspended true) :catcher (key-of {:key "j"}))))))
   (testing "an excluded page's editor is left alone"
-    (is (= [:pass] (:effect (d/decide (assoc ctx :enabled false) d/initial :catcher (key-of {:key "Escape"}))))))
+    (is (= [:pass] (:effect (d/decide (assoc ctx :enabled false) d/initial :catcher (key-of {:key "Escape"})))))
+    (is (= [:pass] (:effect (d/decide (assoc ctx :enabled false) d/initial :field (key-of {:key "Escape"}))))))
+  (testing "leaving a catcher clears :suspended"
+    (is (false? (:suspended (:state (d/decide ctx (assoc d/initial :suspended true) :page (key-of {:key "j"})))))))
   (testing "what counts as text"
     (is (d/edits-text? {:key "a"}))
     (is (d/edits-text? {:key "Enter"}))

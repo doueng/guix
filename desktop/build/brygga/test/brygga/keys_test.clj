@@ -5,8 +5,10 @@
 (defn- keys-of [s] (mapv second (first (k/read-input s))))
 
 (deftest chords-round-trip
-  (doseq [c ["ctrl+b" "alt+x" "shift+n" "%" "enter" "ctrl+shift+u" "super+y" "?"]]
-    (is (= c (k/chord (k/parse c))))))
+  (doseq [c ["ctrl+b" "alt+x" "shift+n" "%" "enter" "ctrl+shift+u" "super+y" "?" "+" "ctrl++"]]
+    (is (= c (k/chord (k/parse c)))))
+  (is (= {:key "=" :ctrl true :shift true} (k/parse "ctrl++")) "ctrl++ preserves :ctrl")
+  (is (= {:key "a" :shift true :text "A"} (k/parse "A")) "uppercase A preserves :shift"))
 
 (deftest kitty-keys-read-as-rex-names
   (is (= ["ctrl+b" "%" "shift+u" "alt+x" "enter" "escape" "a"]
@@ -23,7 +25,11 @@
 (deftest mouse-paste-and-focus
   (let [[evs more] (k/read-input "\u001b[<0;10;5M\u001b[200~hi\nthere\u001b[201~\u001b[I\u001b[")]
     (is (= [[:mouse {:button 0 :x 9 :y 4 :kind :press}] [:paste "hi\nthere"] [:focus true]] evs))
-    (is (= "\u001b[" more) "an unfinished sequence waits for the next read")))
+    (is (= "\u001b[" more) "an unfinished sequence waits for the next read"))
+  (doseq [bad ["\u001b[<0;1M" "\u001b[<;;M" "\u001b[<0;1;1A" "\u001b[97;1;:u" "\u001b[97;1;99999999u"]]
+    (let [[evs more] (k/read-input bad)]
+      (is (vector? evs) (str "malformed CSI does not throw: " (pr-str bad)))
+      (is (= "" more)))))
 
 (deftest client-key-names-the-physical-key
   (is (= {:key "digit_5" :mods "shift" :text "%" :consumed_mods "shift"}

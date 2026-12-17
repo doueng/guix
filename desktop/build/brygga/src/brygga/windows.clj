@@ -5,6 +5,7 @@
             [clojure.string :as str]
             [brygga.external :as external]
             [brygga.hints :as hints]
+            [brygga.keys :as keys]
             [brygga.place :as place]
             [brygga.main :as main]
             [brygga.model :as model]
@@ -45,13 +46,22 @@
 
 (defn chord-key
   [s]
-  (let [parts (str/split (str s) #"\+")
-        mods (set (butlast parts))
-        k (last parts)]
-    (when (and (seq k) (every? #{"ctrl" "alt" "shift" "super"} mods))
-      (cond-> {:key k}
-        (mods "ctrl") (assoc :ctrl true) (mods "alt") (assoc :alt true)
-        (mods "shift") (assoc :shift true) (mods "super") (assoc :super true)))))
+  (let [s (str s)
+        plus? (or (= s "+") (str/ends-with? s "++"))
+        parts (if plus?
+                (if (= s "+") [] (str/split (subs s 0 (- (count s) 2)) #"\+" -1))
+                (str/split s #"\+" -1))
+        mods (if plus? (set parts) (set (butlast parts)))
+        raw-k (if plus? "+" (last parts))]
+    (when (and (seq raw-k) (every? #{"ctrl" "alt" "shift" "super"} mods))
+      (let [upper? (and (= 1 (count raw-k)) (Character/isUpperCase (first raw-k)))
+            k (str/lower-case raw-k)
+            base (keys/unshifted k)]
+        (cond-> {:key (or base k)}
+          (mods "ctrl") (assoc :ctrl true)
+          (mods "alt") (assoc :alt true)
+          (or (mods "shift") upper? (some? base)) (assoc :shift true)
+          (mods "super") (assoc :super true))))))
 
 (defn frame-bytes ^bytes [type ^bytes payload]
   (let [n (alength payload)
@@ -72,10 +82,11 @@
 (defn read-frame
   [^DataInputStream in]
   (try (let [t (.readUnsignedByte in)
-             n (.readInt in)
-             b (byte-array n)]
-         (.readFully in b)
-         [(char t) b])
+             n (.readInt in)]
+         (when (and (>= n 0) (<= n (* 64 1024 1024)))
+           (let [b (byte-array n)]
+             (.readFully in b)
+             [(char t) b])))
        (catch java.io.IOException _ nil)))
 
 (defn title-bytes

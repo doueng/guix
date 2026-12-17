@@ -7,6 +7,7 @@
             [clojure.test.check.properties :as prop]
             [rexmux.commands :as commands]
             [rexmux.props :refer [trials]]
+            [rexmux.proto :as proto]
             [rexmux.registry :as reg]
             [rexmux.schema :as schema]))
 
@@ -200,3 +201,22 @@
   (testing "renaming a tab names the focused window"
     (is (= [[:rex/call "session.set_window_label" {:session_id "session:1" :window_id "window:1" :label "logs"}]]
            (:effects (reg/invoke registry ctx :tab/rename {:label "logs"}))))))
+
+(deftest invoke-guards-cycles-preserves-siblings-checks-when-before-prompt-and-proto-direction
+  (let [r (reg/merge-sources
+           [{:id :test/loop-a :run (fn [_ _] [[:invoke :test/loop-b {}]])}
+            {:id :test/loop-b :run (fn [_ _] [[:invoke :test/loop-a {}]])}
+            {:id :test/leaf :run (fn [_ _] [[:ui/message "leaf"]])}
+            {:id :test/combo :run (fn [_ _] [[:ui/message "before"] [:invoke :test/leaf {}] [:ui/message "after"]])}
+            {:id :test/gated
+             :when (constantly false)
+             :schema {:type "object" :properties {:x {:type "string"}} :required ["x"]}
+             :args [{:name :x :required true :type "string"}]
+             :run (fn [_ _] [])}])]
+    (is (string? (:error (reg/invoke r ctx :test/loop-a {}))) "cyclic :invoke returns error instead of StackOverflowError")
+    (is (= [[:ui/message "before"] [:ui/message "leaf"] [:ui/message "after"]]
+           (:effects (reg/invoke r ctx :test/combo {}))) "non-:invoke sibling effects are preserved")
+    (let [res (reg/invoke r ctx :test/gated {})]
+      (is (string? (:error res)) ":when is checked before :prompt")
+      (is (nil? (:prompt res)))))
+  (is (false? (proto/op-ok? :bogus :ready)) "unknown direction is rejected"))

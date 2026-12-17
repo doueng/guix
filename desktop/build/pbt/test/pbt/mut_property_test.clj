@@ -134,7 +134,20 @@
 
 (deftest a-zig-line-string-is-not-code
   (is (empty? (mut/line-mutants :zig "    \\\\ if (a < b) return 1;")))
-  (is (= [" < "] (map :from (filter #(= " < " (:from %)) (mut/line-mutants :zig "x < y, \\\\ a < b"))))))
+  (is (= [" < "] (map :from (filter #(= " < " (:from %)) (mut/line-mutants :zig "x < y, \\\\ a < b")))))
+  (is (= #{1 2 3} (mut/code-lines :zig "const s =\n    \\\\hello \"unclosed\n;"))
+      "Zig line string containing quote does not corrupt code-lines")
+  (is (some #(= " < " (:from %)) (mut/line-mutants :zig "const s = \"\\\\\"; if (a < b) {}"))
+      "Zig string containing escaped backslash does not hide trailing code")
+  (is (some #(= " < " (:from %)) (mut/line-mutants :zig "if (c == '\"' and a < b) {}"))
+      "Zig char literal quote does not corrupt in-string?")
+  (is (nil? (mut/apply-mutant "abc\n" {:line 1 :col -1 :from "a" :to "b"}))
+      "negative :col returns nil instead of throwing")
+  (let [d "diff --git a/sub/f.clj b/sub/f.clj\n--- a/sub/f.clj\n+++ b/sub/f.clj\n@@ -1 +1 @@\n-const x = \"a/sub/keep\";\n+const y = \"b/sub/keep\";\n"
+        out (mut/local-diff d "sub")]
+    (is (str/includes? out "+++ b/f.clj"))
+    (is (str/includes? out "\"a/sub/keep\"") "hunk body is not rewritten by local-diff")
+    (is (str/includes? out "\"b/sub/keep\"") "hunk body is not rewritten by local-diff")))
 
 (deftest a-gate-file-that-sets-only-part-of-land-keeps-the-other-defaults
   (let [dir (str (fs/create-temp-dir))]

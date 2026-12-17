@@ -322,3 +322,12 @@
         "Panes: close on a tab's only pane, with the window's id M-x filled in")
     (is (= [["session.close_window" {:session_id "other" :window_id "w1"}]]
            (calls [:rex/call "session.close_window" {:session_id "other" :window_id "w1"}])) "another session's call goes as it is")))
+
+(deftest resize-request-returns-nil-when-block-is-absent-and-retry-ms-guards-negatives
+  (let [layout {:split {:direction "horizontal" :ratio 0.5
+                        :before {:block_id "b1"}
+                        :after {:block_id "b2"}}}]
+    (is (some? (m/resize-request layout "b1" "right" 0.1)))
+    (is (nil? (m/resize-request layout "missing" "right" 0.1)) "absent block must not return root split"))
+  (is (= 250 (m/retry-ms -1)) "negative attempt clamps to 0")
+  (is (= 250 (m/retry-ms -100))))
