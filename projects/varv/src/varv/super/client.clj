@@ -78,16 +78,98 @@
        (when (seq stale) (str "; stale: " (str/join ", " stale)))
        (when earlyoom-last (str "; last earlyoom kill: " earlyoom-last))))
 
-(defn- print-list! [{:keys [badge sections machine]}]
-  (println (format "%d need you" badge))
-  (println (version/status-line (data-dir)))
-  (when machine (println (machine-line machine)))
-  (doseq [{:keys [title threads]} sections]
-    (println)
-    (println (str/upper-case title))
-    (doseq [{:keys [id title line came-back model]} threads]
-      (println (format "  %-4s %s%s%s" id title (if came-back "  (came back)" "") (if model (str "  [" model "]") "")))
-      (when line (println (str "       " line))))))
+(def list-limit
+  "How many threads `varv super list` shows per section unless --limit or
+  --all says otherwise."
+  10)
+
+(defn list-opts
+  "The options of `varv super list ARGS`: {:all bool :limit n}. Throws on a
+  flag it does not know."
+  [args]
+  (loop [[a & more] args opts {:all false :limit list-limit}]
+    (cond (nil? a) opts
+          (= "--all" a) (recur more (assoc opts :all true))
+          (= "--limit" a) (let [n (some-> (first more) parse-long)]
+                            (when-not (and n (pos? n)) (throw (ex-info "varv super list: --limit takes a positive number" {:error :invalid})))
+                            (recur (rest more) (assoc opts :limit n)))
+          :else (throw (ex-info (str "varv super list: unknown argument " a "; usage: varv super list [--limit N] [--all]") {:error :invalid})))))
+
+(defn list-text
+  "What `varv super list` prints for the :sections read RESPONSE. By default
+  it is short whatever the history: one line per thread (id, status, title),
+  at most LIMIT per section, and archived threads only counted. ALL lists
+  every thread with its summary line, as the Inbox does."
+  [{:keys [badge sections machine]} {:keys [all limit] :or {limit list-limit}} status-line]
+  (str/join
+   "\n"
+   (concat
+    [(format "%d need you" badge) status-line]
+    (when machine [(machine-line machine)])
+    (mapcat (fn [{:keys [section title threads]}]
+              (let [n (count threads)
+                    shown (cond all threads (= :archived section) [] :else (take limit threads))
+                    hidden (- n (count shown))]
+                (concat ["" (str (str/upper-case title) (when (and (not all) (= :archived section)) (format " (%d)" n)))]
+                        (for [{:keys [id title status line came-back model]} shown
+                              row (cons (format "  %-5s %-8s %s%s%s" id (some-> status name) title
+                                                (if came-back "  (came back)" "") (if (and all model) (str "  [" model "]") ""))
+                                        (when (and all line) [(str "        " line)]))]
+                          row)
+                        (when (pos? hidden) [(format "  ... %d more (--all%s)" hidden (if (= :archived section) "" " or --limit N"))]))))
+            sections)
+    (when-not all ["" "One thread in full: varv super thread '{:id \"T12\"}'"]))))
+
+(defn- print-list! [response opts]
+  (println (list-text response opts (version/status-line (data-dir)))))
+
+(def wait-kinds
+  "The event kinds `varv super wait` returns by default: what someone watching
+  Workers must look at."
+  #{:worker-finished :ask-opened :milestone :followup-filed :session-paused :thread-resolved})
+
+(defn- brief-event
+  "Event E without the bulky data (briefs, checks) a watcher does not read."
+  [e]
+  (update e :data #(if (map? %) (dissoc % :brief :check :token-hash :policy) %)))
+
+(defn wait!
+  "Block until an event of KINDS (default `wait-kinds`) lands on THREADS (or
+  :thread; every thread when neither) after seq AFTER, or TIMEOUT-S passes.
+  Returns {:events [...] :cursor seq} or {:events [] :cursor seq :timeout true}.
+  CALL! sends one request and returns the response. The cursor is a seq in
+  the controller's event log, so a watcher that loses its own timer, as on a
+  restart, calls wait again with its last cursor and gets what it missed at
+  once; without AFTER it starts from now. Nothing wakes a watcher by itself:
+  it must run wait again, so keep the cursor where a restart leaves it. While the controller is down or
+  restarting, wait keeps trying until the timeout."
+  [call! {:keys [thread threads after kinds timeout-s poll-ms] :or {timeout-s 600 poll-ms 2000}}]
+  (let [threads (set (or (seq threads) (when thread [thread])))
+        ;; One read per poll: a cursor taken across separate per-thread reads could pass an event that landed between them.
+        query (if (= 1 (count threads)) {:thread (first threads)} {})
+        watched? (if (seq threads) (comp threads :thread) any?)
+        kinds (if (seq kinds) (set kinds) wait-kinds)
+        deadline (+ (System/currentTimeMillis) (* 1000 timeout-s))
+        try-call (fn [req]
+                   (let [r (try (call! req) (catch Exception e {:error :down :message (ex-message e)}))]
+                     (cond (contains? r :ok) (:ok r)
+                           (#{:down} (:error r)) ::down
+                           :else (throw (ex-info (str "varv super wait: " (name (:error r)) " " (:message r)) r)))))
+        over? #(>= (System/currentTimeMillis) deadline)
+        pause #(Thread/sleep (long (max 0 (min poll-ms (- deadline (System/currentTimeMillis))))))]
+    (loop [cursor after]
+      (if (nil? cursor)
+        (let [c (try-call {:command :cursor})]
+          (cond (not= ::down c) (recur c)
+                (over?) {:events [] :cursor nil :timeout true}
+                :else (do (pause) (recur nil))))
+        (let [batch (try-call {:command :events :args (assoc query :after cursor)})
+              seen (if (= ::down batch) [] batch)
+              cursor' (reduce max cursor (map :seq seen))
+              hits (vec (sort-by :seq (filter #(and (watched? %) (kinds (:kind %))) seen)))]
+          (cond (seq hits) {:events (mapv brief-event hits) :cursor cursor'}
+                (over?) {:events [] :cursor cursor' :timeout true}
+                :else (do (pause) (recur cursor'))))))))
 
 (defn open-router!
   "The Router session of CONVERSATION with TOKEN, MODEL (default Sonnet 5.5)
@@ -110,6 +192,19 @@
     (when error (throw (ex-info (str "register-router!: " (name error) " " message) {:error error})))
     (open-router! {:conversation "router" :token (:token ok)})))
 
+(defn command-help
+  "What `varv super help COMMAND` prints: how the REPL verbs that send COMMAND
+  (\"thread!\" or :thread!) are called and what they return, or nil when no
+  verb sends it."
+  [command]
+  (let [k (keyword (str/replace (name command) #"^:" ""))
+        specs (sort-by key (into {} (filter #(= k (:command (val %)))) (merge @(requiring-resolve 'varv.super.verbs/router)
+                                                                               @(requiring-resolve 'varv.super.verbs/worker))))]
+    (when (seq specs)
+      (str/join "\n" (concat [(str "varv super " (name k) " [EDN-ARGS]   prints {:ok RESULT}, or exits 1 with the error on stderr")]
+                             (for [[sym spec] specs]
+                               (str "  " ((requiring-resolve 'varv.super.verbs/usage) sym spec) "\n    " (:doc spec))))))))
+
 (defn -main
   "varv super serve, varv super list, or varv super COMMAND [EDN-ARGS] [--id ID].
   Only serve loads the store."
@@ -118,21 +213,36 @@
     "serve" ((requiring-resolve 'varv.super/-main))
     "host" ((requiring-resolve 'varv.super.host/serve!))
     "start-router" (prn (start-router! (super-dir)))
+    "wait" (let [r (try (wait! call! (some-> (first args) edn/read-string))
+                        (catch clojure.lang.ExceptionInfo e (binding [*out* *err*] (println (ex-message e))) (System/exit 1)))]
+             (prn {:ok r}))
     "notify-test" (let [critical (some #{"--critical"} args) [t ask] (remove #{"--critical"} args)]
                     ((requiring-resolve 'varv.super.notify/manual-check!) t ask 60000 (if critical :critical :normal)))
-    (nil "help" "--help")
-    (println (str/join "\n" ["usage: varv super serve"
-                               "       varv super list"
+    ("help" "--help" nil)
+    (if-let [text (if (= "wait" (first args)) (:doc (meta #'wait!)) (some-> (first args) command-help))]
+      (println text)
+      (println (str/join "\n" ["usage: varv super serve"
+                               "       varv super list [--limit N] [--all]"
                                "       varv super start-router"
+                               "       varv super wait ['{:threads [\"T12\"] :after CURSOR :timeout-s 600}']   block until a Worker on those threads finishes, asks, files a follow-up or marks a milestone"
                                "       varv super notify-test [--critical] [T [ASK]]   send one real notification; a click opens the Inbox there"
                                "       varv super COMMAND [EDN-ARGS] [--id ID]"
                                "commands: thread! start-worker! finish-worker! steer! cancel! health say! ask! reply! dismiss! archive! sweep! note! milestone! answered! threads thread events sections"
-                               "example: varv super thread! '{:title \"Alt+W closes windows\"}'"]))
-    (let [[edn-args & more] (if (= "list" command) (cons nil args) args)
+                               "Every COMMAND prints {:ok RESULT} or exits 1. RESULT is the command's own value, not always a map:"
+                               "  varv super thread! '{:title \"Alt+W closes windows\"}'   =>  {:ok \"T12\"}   (the new thread's id)"
+                               "  varv super thread '{:id \"T12\"}'                       =>  {:ok {:id \"T12\" :title ... :workers [...]}}"
+                               "varv super help COMMAND shows a command's arguments and result."
+                               "wait prints {:ok {:events [...] :cursor N}} (:timeout true when none came). Pass :after N next time: the cursor lives in the"
+                               "  controller's event log, so a watcher whose own timer was lost (a restart) runs wait again with it and gets what it missed."
+                               "list is short by default: active sections, id/status/title, at most 10 per section; --limit N or --all for more."])))
+    (let [list-opts (when (= "list" command)
+                      (try (list-opts args)
+                           (catch clojure.lang.ExceptionInfo e (binding [*out* *err*] (println (ex-message e))) (System/exit 2))))
+          [edn-args & more] (if (= "list" command) [nil] args)
           id (second (drop-while #(not= "--id" %) more))
           response (try (call! {:command (if (= "list" command) :sections (keyword command))
                                 :args (when edn-args (edn/read-string edn-args)) :id id})
                         (catch clojure.lang.ExceptionInfo e {:error (or (:error (ex-data e)) :failed) :message (ex-message e)}))]
       (cond (:error response) (do (binding [*out* *err*] (println "varv super:" (name (:error response)) (or (:message response) ""))) (System/exit 1))
-            (= "list" command) (print-list! (:ok response))
+            (= "list" command) (print-list! (:ok response) list-opts)
             :else (prn response)))))

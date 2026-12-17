@@ -65,6 +65,11 @@
            (sq/query db ["select * from events where seq > ? and thread = ? and kind != 'snapshot' order by seq" after thread])
            (sq/query db ["select * from events where seq > ? and kind != 'snapshot' order by seq" after])))))
 
+(defn last-seq
+  "The seq of DB's newest event: a cursor for `events` that skips the past."
+  [db]
+  (:seq (first (sq/query db "select coalesce(max(seq), 0) as seq from events"))))
+
 (defn replay
   "The state of DB: its newest snapshot, if any, with every later event folded in."
   [db]

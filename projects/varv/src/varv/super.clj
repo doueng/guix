@@ -399,7 +399,9 @@
                 (when t (assoc (with-final c st true t) :asks (of :asks :seq) :replies (of :replies :seq) :workers (of :workers :generation)
                                :followups (model/followups-view st {:thread id :now ((:now c))}))))
       :followups (model/followups-view st (assoc args :now ((:now c))))
-      :events (store/events db (or (:after args) 0) (:thread args))
+      ;; Under the commit lock, so a read never sees a transaction's events before it commits.
+      :events (locking db (store/events db (or (:after args) 0) (:thread args)))
+      :cursor (locking db (store/last-seq db))
       :ask (model/linked st :asks (:id args))
       :reply (model/linked st :replies (:id args))
       :worker (model/linked st :workers (:id args))
