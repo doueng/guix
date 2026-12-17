@@ -206,7 +206,7 @@ pub const SavedCursorState = struct {
     gl_is_g1: bool = false,
 };
 
-const SCROLLBACK_LINES: usize = 256;
+const SCROLLBACK_LINES: usize = 4096;
 const SCROLLBACK_MAX_COLS: usize = 256;
 
 pub const AgentStatus = enum(u8) {
@@ -250,7 +250,7 @@ pub const Pane = struct {
     gl_is_g1: bool = false,
     last_printed_cp: u32 = 0,
     mode_app_cursor: bool = false, // DECCKM ?1
-    mode_mouse_track: bool = false, // ?1000/?1002/?1003
+    mode_mouse_mask: u8 = 0, // bit 0=?1000, bit 1=?1002, bit 2=?1003
     mode_mouse_sgr: bool = false, // ?1006
     mode_alt_scroll: bool = true, // ?1007 (alternate scroll mode, Ghostty default on)
     mode_bracketed_paste: bool = false, // ?2004
@@ -305,7 +305,12 @@ pub const Pane = struct {
     cell_h: u16 = 34,
     asc: u16 = 26,
 
-    // Scrollback ring (allocated lazily on first scroll to keep unit tests tiny)
+    // Tern pair metadata (T415): when pair_owner_id != 0, this pane is a bottom
+    // glass window stacked under pair_owner_id (not its own tab in TabStrip).
+    pair_owner_id: u32 = 0,
+    pair_rows: u16 = 0,
+
+    // Scrollback ring (allocated per pane; rows zeroed lazily on push)
     scrollback: ?[]sgtg2.TermCell = null,
     sb_cols: u16 = 0,
     sb_head: usize = 0,
@@ -495,11 +500,21 @@ pub const Pane = struct {
                 break;
             }
         }
-        if (total > 0 and self.scroll_offset > 0) {
-            self.scroll_offset = 0;
-            self.full_dirty = true;
-        }
         return total > 0;
+    }
+
+    pub fn modeMouseTrack(self: *const Pane) bool {
+        return self.mode_mouse_mask != 0;
+    }
+
+    /// Logical pixel height for a Tern pair pane requesting `rows` visible rows
+    /// (matched to `resizeFromPixels` so the bottom window gets at least `rows` rows).
+    pub fn pairLogicalPx(self: *const Pane, rows: u16) u32 {
+        const r: u32 = @max(@as(u32, rows), 2);
+        const sc: u32 = @max(@as(u32, self.scale_120), 60);
+        const phys_need: u32 = r * @as(u32, self.cell_h) + 2 * @as(u32, self.pad_y);
+        const logical_px: u32 = (phys_need * 120 + sc - 1) / sc + 2;
+        return std.math.clamp(logical_px, 48, 800);
     }
 
     pub fn writeInput(self: *Pane, bytes: []const u8) void {
@@ -572,7 +587,7 @@ pub const Pane = struct {
         if (lines == 0) return;
         const up = lines > 0;
         const steps: usize = @min(@as(usize, @intCast(@abs(lines))), 16);
-        if (self.mode_mouse_track and self.pty_master_fd >= 0) {
+        if (self.modeMouseTrack() and self.pty_master_fd >= 0) {
             const cell = self.pixelToCell(x_256, y_256);
             const col1 = @as(u32, cell.col) + 1;
             const row1 = @as(u32, cell.row) + 1;
@@ -755,7 +770,7 @@ pub const Pane = struct {
     fn visibleCellAt(self: *const Pane, row: usize, col: usize) sgtg2.TermCell {
         const c_usize: usize = self.cur.cols;
         if (row >= self.cur.rows or col >= c_usize) return self.blankCell();
-        const sb_off = if (self.cur.alt_screen) 0 else @min(self.scroll_offset, self.sb_count);
+        const sb_off = if (self.cur.alt_screen or self.scrollback == null) 0 else @min(self.scroll_offset, self.sb_count);
         if (sb_off > 0 and row < sb_off) {
             const sb = self.scrollback orelse return self.blankCell();
             const dist_from_head = sb_off - row;
@@ -1072,8 +1087,9 @@ pub const Pane = struct {
 
     pub fn enableScrollback(self: *Pane, gpa: std.mem.Allocator) void {
         if (self.scrollback != null) return;
+        // Rows are cleared lazily in pushScrollbackRow before sb_count advances,
+        // keeping untouched ring pages unmapped / zero-RSS until needed.
         self.scrollback = gpa.alloc(sgtg2.TermCell, SCROLLBACK_LINES * SCROLLBACK_MAX_COLS) catch null;
-        if (self.scrollback) |sb| self.clearSlice(sb);
     }
 
     fn pushScrollbackRow(self: *Pane, row_cells: []const sgtg2.TermCell) void {
@@ -1085,6 +1101,10 @@ pub const Pane = struct {
         @memcpy(dst[0..copy_n], row_cells[0..copy_n]);
         self.sb_head = (self.sb_head + 1) % SCROLLBACK_LINES;
         if (self.sb_count < SCROLLBACK_LINES) self.sb_count += 1;
+        if (self.scroll_offset > 0) {
+            self.scroll_offset = @min(self.scroll_offset + 1, self.sb_count);
+            self.full_dirty = true;
+        }
     }
 
     pub fn title(self: *const Pane) []const u8 {
@@ -1308,9 +1328,12 @@ pub const Pane = struct {
                 self.g1_charset = .ascii;
                 self.gl_is_g1 = false;
                 self.mode_app_cursor = false;
-                self.mode_mouse_track = false;
+                self.mode_mouse_mask = 0;
                 self.mode_mouse_sgr = false;
                 self.mode_alt_scroll = true;
+                self.sb_head = 0;
+                self.sb_count = 0;
+                self.scroll_offset = 0;
                 self.mode_bracketed_paste = false;
                 self.mode_grapheme = false;
                 self.mode_report_visibility = false;
@@ -1339,6 +1362,15 @@ pub const Pane = struct {
         const start = @as(usize, top) * c;
         const end = (@as(usize, bottom) + 1) * c;
         if (end > grid.len) return;
+        // Record scrolled-off primary-screen lines into scrollback history
+        if (!self.cur.alt_screen and top == 0 and self.scrollback != null) {
+            for (0..n) |ri| {
+                const roff = ri * c;
+                if (roff + c <= grid.len) {
+                    self.pushScrollbackRow(grid[roff .. roff + c]);
+                }
+            }
+        }
         const shift = n * c;
         if (shift < end - start) {
             std.mem.copyForwards(sgtg2.TermCell, grid[start .. end - shift], grid[start + shift .. end]);
@@ -1356,6 +1388,15 @@ pub const Pane = struct {
         const start = @as(usize, top) * c;
         const end = (@as(usize, bottom) + 1) * c;
         if (end > grid.len) return;
+        // Record scrolled-off primary-screen lines into scrollback history
+        if (!self.cur.alt_screen and top == 0 and self.scrollback != null) {
+            for (0..n) |ri| {
+                const roff = ri * c;
+                if (roff + c <= grid.len) {
+                    self.pushScrollbackRow(grid[roff .. roff + c]);
+                }
+            }
+        }
         const shift = n * c;
         if (shift < end - start) {
             std.mem.copyBackwards(sgtg2.TermCell, grid[start + shift .. end], grid[start .. end - shift]);
@@ -1382,7 +1423,9 @@ pub const Pane = struct {
                     7 => if (self.cur.auto_wrap) 1 else 2,
                     25 => if (self.cur.cursor_visible) 1 else 2,
                     47, 1047, 1049 => if (self.cur.alt_screen) 1 else 2,
-                    1000, 1002, 1003 => if (self.mode_mouse_track) 1 else 2,
+                    1000 => if ((self.mode_mouse_mask & 1) != 0) 1 else 2,
+                    1002 => if ((self.mode_mouse_mask & 2) != 0) 1 else 2,
+                    1003 => if ((self.mode_mouse_mask & 4) != 0) 1 else 2,
                     1006 => if (self.mode_mouse_sgr) 1 else 2,
                     1007 => if (self.mode_alt_scroll) 1 else 2,
                     2004 => if (self.mode_bracketed_paste) 1 else 2,
@@ -1429,7 +1472,15 @@ pub const Pane = struct {
                         6 => vt.cursor_set_origin_mode(&self.cur, enable),
                         7 => self.cur.auto_wrap = enable,
                         25 => self.cur.cursor_visible = enable,
-                        1000, 1002, 1003 => self.mode_mouse_track = enable,
+                        1000 => {
+                            if (enable) self.mode_mouse_mask |= 1 else self.mode_mouse_mask &= ~@as(u8, 1);
+                        },
+                        1002 => {
+                            if (enable) self.mode_mouse_mask |= 2 else self.mode_mouse_mask &= ~@as(u8, 2);
+                        },
+                        1003 => {
+                            if (enable) self.mode_mouse_mask |= 4 else self.mode_mouse_mask &= ~@as(u8, 4);
+                        },
                         1006 => self.mode_mouse_sgr = enable,
                         1007 => self.mode_alt_scroll = enable,
                         2004 => self.mode_bracketed_paste = enable,
@@ -1654,8 +1705,16 @@ pub const Pane = struct {
                         self.clearSlice(grid[0..end]);
                         self.full_dirty = true;
                     },
-                    2, 3 => {
+                    2 => {
                         self.clearSlice(grid);
+                        self.full_dirty = true;
+                    },
+                    3 => {
+                        if (!self.cur.alt_screen) {
+                            self.sb_head = 0;
+                            self.sb_count = 0;
+                            self.scroll_offset = 0;
+                        }
                         self.full_dirty = true;
                     },
                     else => {},
@@ -2018,7 +2077,7 @@ pub const Pane = struct {
         slot.meta.row_dirty = if (self.full_dirty) @splat(std.math.maxInt(u64)) else self.dirty_rows;
 
         // Publish rows (supporting scrollback view when scroll_offset > 0) with ARGB->RGBA + dim + attr conversion
-        const sb_off = if (self.cur.alt_screen) 0 else @min(self.scroll_offset, self.sb_count);
+        const sb_off = if (self.cur.alt_screen or self.scrollback == null) 0 else @min(self.scroll_offset, self.sb_count);
         for (0..r_usize) |row| {
             const dst_row = row * c_usize;
             if (dst_row + c_usize > n) break;

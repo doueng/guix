@@ -84,6 +84,7 @@ const Daemon = struct {
     last_meta_ms: i64 = 0,
     reconcile_due_ms: i64 = 0,
     reconcile_raise: bool = false,
+    reconcile_focus_pane: u32 = 0,
 
     fn init(gpa: std.mem.Allocator) !Daemon {
         var d: Daemon = .{ .gpa = gpa };
@@ -148,8 +149,8 @@ const Daemon = struct {
         self.saveCheckpoint();
         for (&self.panes) |*p| {
             if (p.used) {
-                self.segel.detachPane(p.id);
                 if (self.wl) |*wl| wl.destroyWindow(p.id);
+                self.segel.detachPane(p.id);
                 p.deinit(self.gpa);
             }
         }
@@ -245,6 +246,63 @@ const Daemon = struct {
         return error.TooManyPanes;
     }
 
+    fn findPairForOwner(self: *Daemon, owner_id: u32) ?*vt_pane.Pane {
+        if (owner_id == 0) return null;
+        for (&self.panes) |*p| if (p.used and p.pair_owner_id == owner_id) return p;
+        return null;
+    }
+
+    fn destroyPairPane(self: *Daemon, pair_id: u32) bool {
+        const p = self.findPane(pair_id) orelse return false;
+        if (p.pair_owner_id == 0) return false;
+        if (self.wl) |*wl| wl.destroyWindow(pair_id);
+        self.segel.detachPane(pair_id);
+        p.deinit(self.gpa);
+        self.publishWindowsAndScheduleReconcile(false);
+        return true;
+    }
+
+    /// Create a bottom Tern pair pane (T415) stacked under `owner_id` via segel `:below`.
+    /// Not added to `TabStrip` and not persisted to `checkpoint.edn`.
+    fn createPairPane(self: *Daemon, owner_id: u32, rows_in: u16, argv: []const []const u8) !u32 {
+        const owner = self.findPane(owner_id) orelse return error.NoOwnerPane;
+        if (owner.pair_owner_id != 0) return error.NestedPairNotAllowed;
+        const init_cols = owner.cols;
+        const cwd = owner.cwd_buf[0..owner.cwd_len];
+        const rows: u16 = std.math.clamp(rows_in, 2, 64);
+
+        // Close any leftover pair for this owner before creating a new one
+        if (self.findPairForOwner(owner_id)) |old| {
+            _ = self.destroyPairPane(old.id);
+        }
+
+        for (&self.panes) |*p| {
+            if (!p.used) {
+                const id = self.next_pane_id;
+                self.next_pane_id += 1;
+                try p.initPtyVt(self.gpa, id, init_cols, rows);
+                p.enableScrollback(self.gpa);
+                p.pair_owner_id = owner_id;
+                p.pair_rows = rows;
+                p.setTitle("tern-pair");
+                p.explicit_title = true;
+                p.spawnPty(cwd, argv) catch {};
+                _ = p.publishIfDue(nowMs());
+                _ = self.segel.attachPane(id, 0, p.slab_fd, p.wake_fd);
+                if (self.wl) |*wl| {
+                    if (wl.createWindow(id, p.title())) |surf_id| {
+                        p.wl_surface_id = surf_id;
+                        _ = self.segel.attachPane(id, surf_id, p.slab_fd, p.wake_fd);
+                        wl.reassertTag(id);
+                    }
+                }
+                self.publishWindowsAndScheduleReconcile(false);
+                return id;
+            }
+        }
+        return error.TooManyPanes;
+    }
+
     fn closePaneByIndex(self: *Daemon, tab_idx: usize, force: bool) bool {
         if (tab_idx >= self.strip.count) return false;
         const pid = self.strip.pane_ids[tab_idx];
@@ -253,9 +311,15 @@ const Daemon = struct {
         }
         if (!tabs.strip_close(&self.strip, tab_idx, force)) return false;
 
+        if (self.findPairForOwner(pid)) |pair| {
+            const pair_id = pair.id;
+            if (self.wl) |*wl| wl.destroyWindow(pair_id);
+            self.segel.detachPane(pair_id);
+            pair.deinit(self.gpa);
+        }
         if (self.findPane(pid)) |p| {
-            self.segel.detachPane(pid);
             if (self.wl) |*wl| wl.destroyWindow(pid);
+            self.segel.detachPane(pid);
             p.deinit(self.gpa);
         }
         self.publishWindowsAndScheduleReconcile(true);
@@ -284,11 +348,19 @@ const Daemon = struct {
         for (0..self.strip.count) |i| {
             const pid = self.strip.pane_ids[i];
             const p = self.findPane(pid) orelse continue;
+            var pair_id: u32 = 0;
+            var pair_px: u32 = 0;
+            if (self.findPairForOwner(pid)) |pair| {
+                pair_id = pair.id;
+                pair_px = p.pairLogicalPx(pair.pair_rows);
+            }
             out[n] = .{
                 .pane_id = pid,
                 .title = p.title(),
                 .cwd = p.cwd_buf[0..p.cwd_len],
                 .guard = p.closeGuard(),
+                .pair_pane_id = pair_id,
+                .pair_px = pair_px,
             };
             n += 1;
         }
@@ -307,9 +379,10 @@ const Daemon = struct {
         var snaps: [limits.tabs_max]segel_ipc.TabSnapshot = undefined;
         const list = self.buildTabSnapshots(&snaps);
         segel_ipc.SegelIpc.writeWindowsEdn(self.rdir_buf[0..self.rdir_len], self.strip.active, list);
-        _ = self.segel.reconcileTabs(self.strip.active, list, raise);
+        _ = self.segel.reconcileTabs(self.strip.active, list, raise, self.reconcile_focus_pane);
         self.reconcile_due_ms = 0;
         self.reconcile_raise = false;
+        self.reconcile_focus_pane = 0;
     }
 
     fn saveCheckpoint(self: *Daemon) void {
@@ -359,15 +432,19 @@ const Daemon = struct {
                 .close => |cl| {
                     if (self.findTabIndex(cl.pane_id)) |idx| {
                         _ = self.closePaneByIndex(idx, true);
+                    } else {
+                        _ = self.destroyPairPane(cl.pane_id);
                     }
                 },
                 .focus => |f| {
+                    var owner_for_tab: u32 = f.pane_id;
                     if (self.findPane(f.pane_id)) |p| {
                         p.setFocused(f.focused);
                         _ = p.publishIfDue(nowMs());
+                        if (p.pair_owner_id != 0) owner_for_tab = p.pair_owner_id;
                     }
                     if (f.focused) {
-                        if (self.findTabIndex(f.pane_id)) |idx| {
+                        if (self.findTabIndex(owner_for_tab)) |idx| {
                             if (self.strip.active != idx) {
                                 self.strip.active = idx;
                                 var snaps: [limits.tabs_max]segel_ipc.TabSnapshot = undefined;
@@ -457,12 +534,17 @@ const Daemon = struct {
                 const mode = if (p) |pp| @tagName(pp.mode) else "pty_vt";
                 const guard = if (p) |pp| pp.closeGuard() else 0;
                 const st = if (p) |pp| @tagName(pp.agent_status) else "idle";
+                const sb_count = if (p) |pp| pp.sb_count else 0;
+                const scroll_offset = if (p) |pp| pp.scroll_offset else 0;
+                const pair = self.findPairForOwner(pid);
+                const pair_id: u32 = if (pair) |pr| pr.id else 0;
+                const pair_rows: u16 = if (pair) |pr| pr.pair_rows else 0;
                 w.print("{{\"id\":{d},\"tag\":\"kaj-pane-{d}\",\"title\":\"", .{ pid, pid }) catch {};
                 writeJsonEscaped(&w, title) catch {};
                 w.writeAll("\",\"cwd\":\"") catch {};
                 writeJsonEscaped(&w, cwd) catch {};
-                w.print("\",\"cols\":{d},\"rows\":{d},\"mode\":\"{s}\",\"guard\":{d},\"status\":\"{s}\"}}", .{
-                    cols, rows, mode, guard, st,
+                w.print("\",\"cols\":{d},\"rows\":{d},\"mode\":\"{s}\",\"guard\":{d},\"status\":\"{s}\",\"sb_count\":{d},\"scroll_offset\":{d},\"pair_id\":{d},\"pair_rows\":{d}}}", .{
+                    cols, rows, mode, guard, st, sb_count, scroll_offset, pair_id, pair_rows,
                 }) catch {};
             }
             w.writeAll("]}\n") catch {};
@@ -606,6 +688,62 @@ const Daemon = struct {
             }
             w.writeAll("]}\n") catch {};
             return w.written();
+        } else if (std.mem.startsWith(u8, trimmed, "pair.open ")) {
+            // `pair.open <owner_id> <rows> [--] <exe> [args...]`
+            var it = std.mem.tokenizeAny(u8, trimmed["pair.open ".len..], " \t");
+            const owner_s = it.next() orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
+            const rows_s = it.next() orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
+            const owner_id = std.fmt.parseInt(u32, owner_s, 10) catch return "{\"ok\":false,\"error\":\"bad-owner\"}\n";
+            const rows = std.fmt.parseInt(u16, rows_s, 10) catch return "{\"ok\":false,\"error\":\"bad-rows\"}\n";
+            var argv: [8][]const u8 = undefined;
+            var argc: usize = 0;
+            while (it.next()) |tok| {
+                if (argc == 0 and std.mem.eql(u8, tok, "--")) continue;
+                if (argc < argv.len) {
+                    argv[argc] = tok;
+                    argc += 1;
+                }
+            }
+            if (argc == 0) return "{\"ok\":false,\"error\":\"missing-cmd\"}\n";
+            const pair_id = self.createPairPane(owner_id, rows, argv[0..argc]) catch |e| {
+                return std.fmt.bufPrint(reply_buf, "{{\"ok\":false,\"error\":\"{s}\"}}\n", .{@errorName(e)}) catch "{\"ok\":false}\n";
+            };
+            return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"owner_id\":{d},\"rows\":{d}}}\n", .{ pair_id, owner_id, rows }) catch "{\"ok\":true}\n";
+        } else if (std.mem.startsWith(u8, trimmed, "pair.rows ")) {
+            // `pair.rows <pair_id> <rows>`
+            var it = std.mem.tokenizeAny(u8, trimmed["pair.rows ".len..], " \t");
+            const id_s = it.next() orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
+            const rows_s = it.next() orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
+            const pid = std.fmt.parseInt(u32, id_s, 10) catch return "{\"ok\":false,\"error\":\"bad-id\"}\n";
+            const rows = std.fmt.parseInt(u16, rows_s, 10) catch return "{\"ok\":false,\"error\":\"bad-rows\"}\n";
+            const p = self.findPane(pid) orelse return "{\"ok\":false,\"error\":\"no-pane\"}\n";
+            if (p.pair_owner_id == 0) return "{\"ok\":false,\"error\":\"not-pair\"}\n";
+            p.pair_rows = std.math.clamp(rows, 2, 64);
+            self.reconcileNow(false);
+            return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"rows\":{d}}}\n", .{ pid, p.pair_rows }) catch "{\"ok\":true}\n";
+        } else if (std.mem.startsWith(u8, trimmed, "pair.focus ")) {
+            // `pair.focus <pane_id>` (focuses either owner or its bottom pair pane)
+            const pid = std.fmt.parseInt(u32, std.mem.trim(u8, trimmed["pair.focus ".len..], " \t"), 10) catch return "{\"ok\":false,\"error\":\"bad-id\"}\n";
+            const p = self.findPane(pid) orelse return "{\"ok\":false,\"error\":\"no-pane\"}\n";
+            const tab_owner = if (p.pair_owner_id != 0) p.pair_owner_id else pid;
+            if (self.findTabIndex(tab_owner)) |idx| {
+                self.strip.active = idx;
+            }
+            self.reconcile_focus_pane = pid;
+            self.reconcileNow(true);
+            return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d}}}\n", .{pid}) catch "{\"ok\":true}\n";
+        } else if (std.mem.startsWith(u8, trimmed, "pair.close ")) {
+            // `pair.close <pair_or_owner_id>`
+            const pid = std.fmt.parseInt(u32, std.mem.trim(u8, trimmed["pair.close ".len..], " \t"), 10) catch return "{\"ok\":false,\"error\":\"bad-id\"}\n";
+            if (self.destroyPairPane(pid)) {
+                return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d}}}\n", .{pid}) catch "{\"ok\":true}\n";
+            }
+            if (self.findPairForOwner(pid)) |pr| {
+                const pair_id = pr.id;
+                _ = self.destroyPairPane(pair_id);
+                return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d}}}\n", .{pair_id}) catch "{\"ok\":true}\n";
+            }
+            return "{\"ok\":false,\"error\":\"no-pair\"}\n";
         } else if (std.mem.startsWith(u8, trimmed, "phone.frame ")) {
             const pid = std.fmt.parseInt(u32, std.mem.trim(u8, trimmed["phone.frame ".len..], " \t"), 10) catch 0;
             const p = self.findPane(pid) orelse return "{\"ok\":false,\"error\":\"no-pane\"}\n";
@@ -708,6 +846,8 @@ const Daemon = struct {
             for (closed_panes[0..closed_n]) |pid| {
                 if (self.findTabIndex(pid)) |idx| {
                     _ = self.closePaneByIndex(idx, true);
+                } else {
+                    _ = self.destroyPairPane(pid);
                 }
             }
 
@@ -760,7 +900,11 @@ const Daemon = struct {
                     }
                 }
                 for (dead_ids[0..dead_n]) |pid| {
-                    if (self.findTabIndex(pid)) |idx| _ = self.closePaneByIndex(idx, true);
+                    if (self.findTabIndex(pid)) |idx| {
+                        _ = self.closePaneByIndex(idx, true);
+                    } else {
+                        _ = self.destroyPairPane(pid);
+                    }
                 }
                 if (any_title_changed) {
                     self.publishWindowsAndScheduleReconcile(false);

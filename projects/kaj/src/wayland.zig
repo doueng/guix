@@ -354,6 +354,8 @@ pub const ScrollAccumulator = struct {
     axis_src: u32 = 1,
     axis_notches: i32 = 0,
     axis_v120: i32 = 0,
+    pending_axis_fixed: i32 = 0,
+    has_pending_axis: bool = false,
     acc: f64 = 0.0,
 
     pub fn onAxisSource(self: *ScrollAccumulator, src: u32) void {
@@ -368,13 +370,40 @@ pub const ScrollAccumulator = struct {
         self.axis_v120 +|= v120;
     }
 
+    /// Buffer a vertical `wl_pointer.axis` delta until `commitFrame` (Wayland v5+ pointer frame).
+    pub fn queueAxis(self: *ScrollAccumulator, val_fixed: i32) void {
+        if (val_fixed == 0) return;
+        self.pending_axis_fixed +|= val_fixed;
+        self.has_pending_axis = true;
+    }
+
+    /// Commit any axis/discrete/v120 events accumulated in this `wl_pointer.frame`.
+    pub fn commitFrame(self: *ScrollAccumulator, step_px_logical: f64) i32 {
+        const had_axis = self.has_pending_axis;
+        const val_fixed = self.pending_axis_fixed;
+        self.pending_axis_fixed = 0;
+        self.has_pending_axis = false;
+        if (!had_axis and self.axis_notches == 0 and self.axis_v120 == 0) {
+            return 0;
+        }
+        const effective_val: i32 = if (had_axis) val_fixed else if (self.axis_v120 != 0) self.axis_v120 else self.axis_notches * 256;
+        const out = self.onAxis(effective_val, step_px_logical);
+        self.axis_notches = 0;
+        self.axis_v120 = 0;
+        return out;
+    }
+
     pub fn onFrame(self: *ScrollAccumulator) void {
+        self.pending_axis_fixed = 0;
+        self.has_pending_axis = false;
         self.axis_notches = 0;
         self.axis_v120 = 0;
     }
 
     pub fn onStop(self: *ScrollAccumulator) void {
         self.acc = 0.0;
+        self.pending_axis_fixed = 0;
+        self.has_pending_axis = false;
         self.axis_notches = 0;
         self.axis_v120 = 0;
     }
@@ -384,7 +413,7 @@ pub const ScrollAccumulator = struct {
     /// scroll lines (positive = up into history, negative = down toward bottom).
     pub fn onAxis(self: *ScrollAccumulator, val_fixed: i32, cell_h_logical: f64) i32 {
         if (val_fixed == 0) return 0;
-        const step_px: f64 = if (cell_h_logical >= 4.0) cell_h_logical else 17.0;
+        const step_px: f64 = if (cell_h_logical >= 4.0) cell_h_logical else 12.0;
         var delta_lines: f64 = 0.0;
         if (self.axis_src == 0) {
             // Discrete mouse wheel: 3 lines per detent (120 v120 units or 1 discrete notch)
@@ -400,7 +429,7 @@ pub const ScrollAccumulator = struct {
                 delta_lines = -(val_px / 15.0) * 3.0;
             }
         } else {
-            // Touchpad / continuous scroll: 1 line per logical cell height (smooth 1:1 with fingers)
+            // Touchpad / continuous scroll: smooth fractional line accumulator
             const val_px = @as(f64, @floatFromInt(val_fixed)) / 256.0;
             delta_lines = -(val_px / step_px);
         }
@@ -432,6 +461,7 @@ pub const WaylandClient = struct {
     tag_mgr_id: u32 = 0,
     frac_mgr_id: u32 = 0,
     seat_id: u32 = 0,
+    seat_ver: u32 = 1,
     keyboard_id: u32 = 0,
     pointer_id: u32 = 0,
 
@@ -968,7 +998,8 @@ pub const WaylandClient = struct {
                 self.sendBind(name, iface, 1, self.frac_mgr_id);
             } else if (std.mem.eql(u8, iface, "wl_seat") and self.seat_id == 0) {
                 self.seat_id = self.allocId();
-                self.sendBind(name, iface, @min(ver, 8), self.seat_id);
+                self.seat_ver = @min(ver, 8);
+                self.sendBind(name, iface, self.seat_ver, self.seat_id);
             }
             return;
         }
@@ -1135,19 +1166,33 @@ pub const WaylandClient = struct {
                         const axis = readU32(body, 4);
                         const val_fixed = readI32(body, 8);
                         if (axis == 0 and val_fixed != 0) { // vertical scroll
-                            const lines = self.ptr_scroll.onAxis(val_fixed, 17.0);
-                            if (lines != 0) {
-                                self.pushEvent(.{ .scroll = .{
-                                    .pane_id = self.ptr_focus_pane,
-                                    .lines = lines,
-                                    .x_256 = self.ptr_x_256,
-                                    .y_256 = self.ptr_y_256,
-                                } });
+                            if (self.seat_ver >= 5) {
+                                self.ptr_scroll.queueAxis(val_fixed);
+                            } else {
+                                const lines = self.ptr_scroll.onAxis(val_fixed, 12.0);
+                                if (lines != 0) {
+                                    self.pushEvent(.{ .scroll = .{
+                                        .pane_id = self.ptr_focus_pane,
+                                        .lines = lines,
+                                        .x_256 = self.ptr_x_256,
+                                        .y_256 = self.ptr_y_256,
+                                    } });
+                                }
                             }
                         }
                     }
                 },
-                5 => self.ptr_scroll.onFrame(), // frame
+                5 => { // frame: commit axis + axis_source + axis_discrete/value120 atomically
+                    const lines = self.ptr_scroll.commitFrame(12.0);
+                    if (lines != 0 and self.ptr_focus_pane != 0) {
+                        self.pushEvent(.{ .scroll = .{
+                            .pane_id = self.ptr_focus_pane,
+                            .lines = lines,
+                            .x_256 = self.ptr_x_256,
+                            .y_256 = self.ptr_y_256,
+                        } });
+                    }
+                },
                 6 => { // axis_source(source)
                     if (body.len >= 4) self.ptr_scroll.onAxisSource(readU32(body, 0));
                 },

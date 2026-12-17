@@ -516,6 +516,72 @@ test "pty.spawn strips SGTG2_SOCKET and KAJ_NATIVE_FD so tern/varv inbox runs in
     try std.testing.expect(std.mem.indexOf(u8, out[0..total], "S=unset;K=unset") != null);
 }
 
+test "Primary-screen scrollback records scrolled lines, pins viewport on PTY output, and resets on keystroke" {
+    const gpa = std.testing.allocator;
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 11, 40, 5);
+    defer pane.deinit(gpa);
+    pane.enableScrollback(gpa);
+
+    // Emit 12 lines into a 5-row screen -> at least 7 lines pushed into scrollback
+    for (1..13) |i| {
+        var line: [32]u8 = undefined;
+        const s = try std.fmt.bufPrint(&line, "line-{d}\r\n", .{i});
+        pane.feedVt(s, 0);
+    }
+    try std.testing.expect(pane.sb_count >= 7);
+    try std.testing.expectEqual(@as(usize, 0), pane.scroll_offset);
+
+    // Wheel up scrolls viewport into scrollback
+    pane.handleWheel(4, 0, 0);
+    try std.testing.expectEqual(@as(usize, 4), pane.scroll_offset);
+
+    // New PTY output arriving via scroll keeps scrolled-up viewport pinned instead of snapping to 0
+    pane.feedVt("line-13\r\n", 0);
+    try std.testing.expectEqual(@as(usize, 5), pane.scroll_offset);
+
+    // User typing snaps back to bottom
+    pane.writeInput("a");
+    try std.testing.expectEqual(@as(usize, 0), pane.scroll_offset);
+
+    // CSI 3 J clears scrollback
+    pane.feedVt("\x1b[3J", 0);
+    try std.testing.expectEqual(@as(usize, 0), pane.sb_count);
+}
+
+test "Mouse tracking modes ?1000/?1002/?1003 are independent bits and ScrollAccumulator commits on frame" {
+    const gpa = std.testing.allocator;
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 12, 40, 10);
+    defer pane.deinit(gpa);
+
+    // Enabling ?1002 and then clearing ?1003 must NOT disable ?1002
+    pane.feedVt("\x1b[?1002h\x1b[?1003l\x1b[?1006h", 0);
+    try std.testing.expect(pane.modeMouseTrack());
+    try std.testing.expect(pane.mode_mouse_sgr);
+    pane.feedVt("\x1b[?1002l", 0);
+    try std.testing.expect(!pane.modeMouseTrack());
+
+    // Wayland v5+ frame commit: axis queued BEFORE axis_source/value120 commits cleanly on frame
+    var acc: wayland.ScrollAccumulator = .{};
+    acc.queueAxis(-15 * 256);
+    acc.onAxisSource(0); // wheel
+    acc.onAxisValue120(-120);
+    try std.testing.expectEqual(@as(i32, 3), acc.commitFrame(12.0));
+    try std.testing.expectEqual(@as(i32, 0), acc.commitFrame(12.0));
+
+    // pairLogicalPx yields enough height for requested rows across 1x, 1.5x, 2x scales
+    for ([_]u32{ 120, 180, 240 }) |sc| {
+        try pane.resizeFromPixels(gpa, 960, 640, sc);
+        const px = pane.pairLogicalPx(11);
+        var pair_p: vt_pane.Pane = .{};
+        try pair_p.initPtyVt(gpa, 13, 40, 11);
+        defer pair_p.deinit(gpa);
+        try pair_p.resizeFromPixels(gpa, 960, px, sc);
+        try std.testing.expect(pair_p.rows >= 11);
+    }
+}
+
 comptime {
     _ = @import("ghostty_vt_tests.zig");
 }
