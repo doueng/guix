@@ -24,7 +24,10 @@
      "guix-builder: reader (wrangler dev) on 127.0.0.1:8787, reader-suggester, reader-serve")
     ("Second brain" "https://guix-builder.tailbf68ad.ts.net:8443/"
      "The second brain's page, refreshed nightly."
-     "guix-builder: second-brain on 127.0.0.1:8790, second-brain-serve")))
+     "guix-builder: second-brain on 127.0.0.1:8790, second-brain-serve")
+    ("Builder status" "https://guix-builder.tailbf68ad.ts.net:10000/"
+     "guix-builder live: daemon, builds, load, store and the Zig projects it builds."
+     "guix-builder: builder-site on 127.0.0.1:8791, builder-site-serve")))
 
 (define %https-port 443)
 (define %directory "/var/lib/tailnet-index")

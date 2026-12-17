@@ -1,6 +1,7 @@
 (define-module (engstrand system builder)
   #:use-module (engstrand services tailscale)
   #:use-module (engstrand system builder-keys)
+  #:use-module (engstrand system builder-site)
   #:use-module (engstrand system reader)
   #:use-module (engstrand system second-brain)
   #:use-module (engstrand topology)
@@ -180,6 +181,7 @@ public SSH on port 22 for initial deploy before Tailscale is up."
               (append
                %reader-services
                %brain-services
+               %builder-site-services
                (modify-services (operating-system-user-services base)
                 (delete openssh-service-type)
                 (guix-service-type
