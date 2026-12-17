@@ -260,6 +260,8 @@ pub const Pane = struct {
     slab_fd: i32 = -1,
     wake_fd: i32 = -1,
     input_fd: i32 = -1,
+    /// RW mapping of `input_fd` while `.native_sgtg2`; kaj pushes only input segel never sees.
+    input_ring: ?*sgtg2.InputRing = null,
     slab_rw: ?*sgtg2.Sgtg2Slab = null,
     slab_ro: ?*const sgtg2.Sgtg2Slab = null,
     writer: sgtg2.SlabWriter = undefined,
@@ -1447,6 +1449,11 @@ pub const Pane = struct {
     /// Keeps `vt_slab_fd`/`vt_wake_fd`/`vt_slab_rw` intact so detaching cleanly restores `.pty_vt`.
     pub fn bindNativeSgtg2(self: *Pane, slab_fd: i32, wake_fd: i32, input_fd: i32) !void {
         const ro = try sgtg2.mmapSlabReadOnly(slab_fd);
+        const ring: ?*sgtg2.InputRing = if (input_fd >= 0) sgtg2.mmapInputRing(input_fd, true) catch |err| {
+            sgtg2.munmapSlab(ro);
+            return err;
+        } else null;
+        self.releaseInputRing();
         if (self.mode == .native_sgtg2) {
             if (self.slab_ro) |s| {
                 if (self.vt_slab_rw == null or @intFromPtr(s) != @intFromPtr(self.vt_slab_rw.?)) {
@@ -1462,8 +1469,62 @@ pub const Pane = struct {
         self.slab_fd = slab_fd;
         self.wake_fd = wake_fd;
         self.input_fd = input_fd;
+        self.input_ring = ring;
         self.slab_rw = null;
         self.slab_ro = ro;
+    }
+
+    fn releaseInputRing(self: *Pane) void {
+        if (self.input_ring) |r| sgtg2.munmapInputRing(r);
+        self.input_ring = null;
+    }
+
+    /// Input that kaj itself originates (`kaj ctl input`, phone input): bytes go to the PTY,
+    /// which tern/skal read, and the same text is mirrored as structured key events into the
+    /// native InputRing. Wayland key input must use `writeInput` alone: segel already pushes
+    /// those keys into the ring, so mirroring them here would deliver each key twice.
+    pub fn writeKajInput(self: *Pane, bytes: []const u8) void {
+        self.writeInput(bytes);
+        self.pushNativeText(bytes);
+    }
+
+    /// Mirror text into the InputRing as `.key` press events carrying up to 16 UTF-8 bytes each,
+    /// never splitting a code point. Drops silently when the ring is full or absent.
+    pub fn pushNativeText(self: *Pane, bytes: []const u8) void {
+        const ring = self.input_ring orelse return;
+        if (self.mode != .native_sgtg2) return;
+        var i: usize = 0;
+        while (i < bytes.len) {
+            var n = @min(bytes.len - i, 16);
+            if (i + n < bytes.len) {
+                var cut = n;
+                while (cut > 0 and (bytes[i + cut] & 0xC0) == 0x80) cut -= 1;
+                if (cut > 0) n = cut;
+            }
+            var ev: sgtg2.InputEvent = .{
+                .kind = @intFromEnum(sgtg2.InputKind.key),
+                .state = 1,
+                .utf8_len = @intCast(n),
+            };
+            @memcpy(ev.utf8[0..n], bytes[i .. i + n]);
+            if (!ring.push(ev)) return;
+            i += n;
+        }
+    }
+
+    /// Mirror a wheel step (`lines > 0` = up into history) as `.pointer_scroll`; segel only
+    /// forwards keys, so kaj is the sole source of scroll events for native children.
+    /// `dy_px` follows Wayland's axis sign (positive = down).
+    pub fn pushNativeScroll(self: *Pane, lines: i32, x_256: i32, y_256: i32) void {
+        const ring = self.input_ring orelse return;
+        if (self.mode != .native_sgtg2 or lines == 0) return;
+        const ch: f32 = @floatFromInt(@max(self.cell_h, 1));
+        _ = ring.push(.{
+            .kind = @intFromEnum(sgtg2.InputKind.pointer_scroll),
+            .x_px = @as(f32, @floatFromInt(x_256)) / 256.0,
+            .y_px = @as(f32, @floatFromInt(y_256)) / 256.0,
+            .dy_px = -@as(f32, @floatFromInt(lines)) * ch,
+        });
     }
 
     /// Revert from `.native_sgtg2` back to `.pty_vt`, restoring the intact VT slab.
@@ -1476,6 +1537,7 @@ pub const Pane = struct {
         }
         if (self.slab_fd >= 0 and self.slab_fd != self.vt_slab_fd) _ = linux.close(self.slab_fd);
         if (self.wake_fd >= 0 and self.wake_fd != self.vt_wake_fd) _ = linux.close(self.wake_fd);
+        self.releaseInputRing();
         if (self.input_fd >= 0) _ = linux.close(self.input_fd);
 
         self.mode = .pty_vt;
@@ -1616,6 +1678,7 @@ pub const Pane = struct {
         }
         if (self.slab_fd >= 0) _ = linux.close(self.slab_fd);
         if (self.wake_fd >= 0) _ = linux.close(self.wake_fd);
+        self.releaseInputRing();
         if (self.input_fd >= 0) _ = linux.close(self.input_fd);
         if (self.pty_master_fd >= 0) _ = linux.close(self.pty_master_fd);
         if (self.native_ctrl_fd >= 0) _ = linux.close(self.native_ctrl_fd);

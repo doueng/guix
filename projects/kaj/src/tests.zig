@@ -790,6 +790,112 @@ test "KAJ_NATIVE_FD socketpair native_bind, attach/drop_image surface_id rewrite
     try std.testing.expectEqual(@as(u32, 0), att.flags);
 }
 
+test "native_bind maps input_fd; kaj-originated input reaches PTY and InputRing once; detach_surface unmaps and reverts" {
+    const gpa = std.testing.allocator;
+    const linux = std.os.linux;
+
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 43, 80, 24);
+    defer pane.deinit(gpa);
+
+    // PTY stand-in: kaj writes the master side; the native child reads the other end.
+    var pty_pipe: [2]i32 = .{ -1, -1 };
+    try std.testing.expect(@as(isize, @bitCast(linux.pipe2(&pty_pipe, .{ .NONBLOCK = true, .CLOEXEC = true }))) == 0);
+    defer _ = linux.close(pty_pipe[0]);
+    pane.pty_master_fd = pty_pipe[1];
+
+    var segel_sv: [2]i32 = .{ -1, -1 };
+    try std.testing.expect(@as(isize, @bitCast(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0, &segel_sv))) == 0);
+    defer _ = linux.close(segel_sv[1]);
+    var segel: segel_ipc.SegelIpc = .{ .sgtg_fd = segel_sv[0] };
+    defer segel.deinit();
+
+    var native_sv: [2]i32 = .{ -1, -1 };
+    try std.testing.expect(@as(isize, @bitCast(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0, &native_sv))) == 0);
+    pane.native_ctrl_fd = native_sv[0];
+    defer _ = linux.close(native_sv[1]);
+
+    const n_slab = try sgtg2.createSealedMemfd("test-native-slab2", @sizeOf(sgtg2.Sgtg2Slab));
+    defer _ = linux.close(n_slab);
+    const n_wake = try sgtg2.createWakeEventfd();
+    defer _ = linux.close(n_wake);
+    const n_input = try sgtg2.createSealedMemfd("test-native-input2", @sizeOf(sgtg2.InputRing));
+    defer _ = linux.close(n_input);
+    const child_ring = try sgtg2.mmapInputRing(n_input, true);
+    defer sgtg2.munmapInputRing(child_ring);
+    child_ring.* = .{};
+
+    try sgtg2.sendMsgWithFds(native_sv[1], .{ .opcode = @intFromEnum(sgtg2.KajOp.native_bind) }, &.{}, &.{ n_slab, n_wake, n_input });
+    try std.testing.expect(pane.handleNativeControl(gpa, &segel, "", 100));
+    try std.testing.expectEqual(vt_pane.PaneMode.native_sgtg2, pane.mode);
+    try std.testing.expect(pane.input_ring != null);
+
+    var r_fds: [sgtg2.MAX_CTRL_FDS]i32 = @splat(-1);
+    const bind_msg = try sgtg2.recvMsgWithFdsAlloc(segel_sv[1], gpa, 4096, &r_fds);
+    gpa.free(bind_msg.payload);
+    for (0..bind_msg.fd_count) |k| _ = linux.close(r_fds[k]);
+    try std.testing.expectEqual(@as(usize, 3), bind_msg.fd_count);
+
+    // kaj ctl / phone input: the PTY gets the bytes once, the ring gets the same text as key
+    // events that never split a code point ("é" straddles the 16-byte boundary).
+    const text = "0123456789abcde\xc3\xa9 tail";
+    pane.writeKajInput(text);
+    var pty_buf: [64]u8 = undefined;
+    const got: isize = @bitCast(linux.read(pty_pipe[0], &pty_buf, pty_buf.len));
+    try std.testing.expectEqualStrings(text, pty_buf[0..@intCast(got)]);
+
+    var joined: [64]u8 = undefined;
+    var jlen: usize = 0;
+    var events: usize = 0;
+    while (child_ring.pop()) |ev| : (events += 1) {
+        try std.testing.expectEqual(@intFromEnum(sgtg2.InputKind.key), ev.kind);
+        try std.testing.expectEqual(@as(u8, 1), ev.state);
+        const chunk = ev.utf8[0..ev.utf8_len];
+        try std.testing.expect(std.unicode.utf8ValidateSlice(chunk));
+        @memcpy(joined[jlen .. jlen + chunk.len], chunk);
+        jlen += chunk.len;
+    }
+    try std.testing.expectEqual(@as(usize, 2), events);
+    try std.testing.expectEqualStrings(text, joined[0..jlen]);
+
+    // Wayland keys reach the PTY only; segel already pushes them into the ring.
+    pane.writeInput("x");
+    try std.testing.expect(child_ring.pop() == null);
+    const got_x: isize = @bitCast(linux.read(pty_pipe[0], &pty_buf, pty_buf.len));
+    try std.testing.expectEqualStrings("x", pty_buf[0..@intCast(got_x)]);
+
+    // Wheel up two lines -> one pointer_scroll event with Wayland sign (negative = up).
+    pane.pushNativeScroll(2, 10 * 256, 5 * 256);
+    const sc = child_ring.pop() orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@intFromEnum(sgtg2.InputKind.pointer_scroll), sc.kind);
+    try std.testing.expect(sc.dy_px < 0);
+    try std.testing.expectEqual(@as(f32, 10), sc.x_px);
+    try std.testing.expectEqual(@as(f32, 5), sc.y_px);
+
+    // detach_surface: back to .pty_vt, ring unmapped, VT slab re-attached to segel without input fd.
+    try sgtg2.sendMsgWithFds(native_sv[1], .{ .opcode = @intFromEnum(sgtg2.KajOp.detach_surface) }, &.{}, &.{});
+    try std.testing.expect(pane.handleNativeControl(gpa, &segel, "", 110));
+    try std.testing.expectEqual(vt_pane.PaneMode.pty_vt, pane.mode);
+    try std.testing.expect(pane.input_ring == null);
+    try std.testing.expectEqual(@as(i32, -1), pane.input_fd);
+    try std.testing.expectEqual(pane.vt_slab_fd, pane.slab_fd);
+    try std.testing.expectEqual(pane.vt_wake_fd, pane.wake_fd);
+    try std.testing.expect(pane.slab_rw != null and pane.slab_rw == pane.vt_slab_rw);
+
+    r_fds = @splat(-1);
+    const det_msg = try sgtg2.recvMsgWithFdsAlloc(segel_sv[1], gpa, 4096, &r_fds);
+    defer gpa.free(det_msg.payload);
+    defer for (0..det_msg.fd_count) |k| {
+        _ = linux.close(r_fds[k]);
+    };
+    try std.testing.expectEqual(@intFromEnum(sgtg2.KajOp.attach_surface), det_msg.hdr.opcode);
+    try std.testing.expectEqual(@as(usize, 2), det_msg.fd_count);
+
+    // After detach, kaj input goes to the PTY only.
+    pane.writeKajInput("y");
+    try std.testing.expect(child_ring.pop() == null);
+}
+
 test "Checkpoint :values-path format + parse round-trip" {
     var buf: [2048]u8 = undefined;
     const edn = try checkpoint.formatCheckpointEdn(0, &.{

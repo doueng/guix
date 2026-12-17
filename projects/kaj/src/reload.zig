@@ -460,6 +460,7 @@ pub fn deserializeFromFd(
             if (p.mode == .native_sgtg2 and p.slab_fd >= 0) {
                 p.slab_ro = sgtg2.mmapSlabReadOnly(p.slab_fd) catch null;
                 p.slab_rw = null;
+                if (p.input_fd >= 0) p.input_ring = sgtg2.mmapInputRing(p.input_fd, true) catch null;
             } else {
                 p.slab_rw = p.vt_slab_rw;
                 p.slab_ro = p.vt_slab_rw;

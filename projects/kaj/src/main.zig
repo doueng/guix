@@ -609,11 +609,13 @@ const Daemon = struct {
                 },
                 .input => |inp| {
                     if (self.findPane(inp.pane_id)) |p| {
+                        // PTY only: segel already pushes these keys into a native InputRing.
                         p.writeInput(inp.data[0..inp.len]);
                     }
                 },
                 .scroll => |sc| {
                     if (self.findPane(sc.pane_id)) |p| {
+                        p.pushNativeScroll(sc.lines, sc.x_256, sc.y_256);
                         p.handleWheel(sc.lines, sc.x_256, sc.y_256);
                         _ = p.publishIfDue(nowMs());
                     }
@@ -793,7 +795,7 @@ const Daemon = struct {
             const dec_len = std.base64.standard.Decoder.calcSizeForSlice(b64) catch return "{\"ok\":false,\"error\":\"bad-b64\"}\n";
             if (dec_len > dec_buf.len) return "{\"ok\":false,\"error\":\"too-large\"}\n";
             std.base64.standard.Decoder.decode(dec_buf[0..dec_len], b64) catch return "{\"ok\":false,\"error\":\"bad-b64\"}\n";
-            p.writeInput(dec_buf[0..dec_len]);
+            p.writeKajInput(dec_buf[0..dec_len]);
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"bytes\":{d}}}\n", .{dec_len}) catch "{\"ok\":true}\n";
         } else if (std.mem.startsWith(u8, trimmed, "paste ")) {
             // `paste <pane_id> <base64>` (honors DEC ?2004 bracketed paste atomically)
@@ -1032,7 +1034,7 @@ const Daemon = struct {
                 if (hdr.opcode == @intFromEnum(sgtg2.KajOp.phone_sub)) {
                     sub.client.onAck(hdr.req_id);
                 } else if (hdr.opcode == @intFromEnum(sgtg2.KajOp.phone_input)) {
-                    if (self.findPane(sub.pane_id)) |p| p.writeInput(payload);
+                    if (self.findPane(sub.pane_id)) |p| p.writeKajInput(payload);
                 }
                 consumed += total;
             } else if (std.mem.indexOfScalar(u8, rem, '\n')) |nl| {
