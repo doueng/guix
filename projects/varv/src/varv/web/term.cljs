@@ -18,6 +18,7 @@
          :table nil
          :sort-col nil
          :sort-desc false
+         :input ""
          :error nil}))
 
 (defn- b64->bytes [b64]
@@ -107,6 +108,22 @@
       (.then (fn [_] (sync-status!)))
       (.catch (fn [e] (swap! tstate assoc :error (str e))))))
 
+(defn send-input! [text]
+  (let [pid (:pane-id @tstate)]
+    (-> (js/fetch "/api/kaj/input"
+                  #js {:method "POST"
+                       :credentials "same-origin"
+                       :headers #js {"content-type" "application/json"}
+                       :body (js/JSON.stringify #js {:pane_id pid :text text})})
+        (.then (fn [_]
+                 (js/setTimeout #(fetch-json! (str "/api/kaj/pane/" pid "/frame") apply-frame!) 60)))
+        (.catch (fn [e] (swap! tstate assoc :error (str e)))))))
+
+(defn- send-line! []
+  (let [txt (:input @tstate)]
+    (swap! tstate assoc :input "")
+    (send-input! (str txt "\r"))))
+
 (defn- sorted-table [{:keys [cols rows]} sort-col sort-desc]
   (if (and sort-col (seq rows))
     (let [cmp (fn [a b] (compare (str (nth a sort-col "")) (str (nth b sort-col ""))))
@@ -170,9 +187,25 @@
      (when-let [err (:error ts)] [:p.empty err])
      (table-view ts)
      [:pre.kaj-grid {:style {:overflow-x "auto" :font-family "ui-monospace,monospace" :font-size "12px"
-                             :background "#141820" :color "#e5e9f0" :padding "10px" :border-radius "8px"}}
+                             :background "#1e1e2e" :color "#cdd6f4" :padding "10px" :border-radius "8px"}}
       (let [txt (grid-text (:grid ts) (:rows ts))]
-        (if (str/blank? txt) "Waiting for SGTG v2 / kaj frame…" txt))]]))
+        (if (str/blank? txt) "Waiting for SGTG v2 / kaj frame…" txt))]
+     [:div.chips {:style {:margin-top "8px"}}
+      (for [[lbl seq-str] [["Esc" "\u001b"] ["Tab" "\t"] ["Ctrl+C" "\u0003"] ["Ctrl+D" "\u0004"]
+                           ["↑" "\u001b[A"] ["↓" "\u001b[B"] ["Enter" "\r"]]]
+        [:button.chip {:key lbl :on {:click (fn [_] (send-input! seq-str))}} lbl])]
+     [:form {:style {:display "flex" :gap "8px" :margin-top "8px"}
+             :on {:submit (fn [e] (.preventDefault e) (send-line!))}}
+      [:input {:type "text"
+               :value (:input ts)
+               :placeholder "Type command to send to pane…"
+               :autocomplete "off"
+               :autocapitalize "off"
+               :spellcheck false
+               :style {:flex "1" :padding "8px 10px" :border-radius "8px"
+                       :background "#181825" :color "#cdd6f4" :border "1px solid #45475a"}
+               :on {:input (fn [e] (swap! tstate assoc :input (.. e -target -value)))}}]
+      [:button.chip {:type "submit"} "Send"]]]))
 
 (defn route! [_sub]
   (sync-status!))
@@ -182,6 +215,13 @@
     (.addEventListener js/document "visibilitychange"
                        (fn [_] (when (= "visible" (.-visibilityState js/document)) (sync-status!))))
     (.addEventListener js/window "online" (fn [_] (sync-status!)))
+    (js/setInterval
+     (fn []
+       (when (and (= :term (first (:view @app/state)))
+                  (= "visible" (.-visibilityState js/document)))
+         (let [pid (:pane-id @tstate)]
+           (fetch-json! (str "/api/kaj/pane/" pid "/frame") apply-frame!))))
+     500)
     (add-watch tstate ::render (fn [_ _ _ _] (swap! app/state assoc :kaj-tick (js/Date.now))))
     true))
 

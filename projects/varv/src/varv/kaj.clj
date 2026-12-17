@@ -79,10 +79,23 @@
          (assoc res :table tbl)
          res)))))
 
+(defn send-input!
+  "Forward UTF-8 / VT key bytes to PANE-ID's PTY via `kaj ctl input <id> <b64>`."
+  ([pane-id text] (send-input! (socket-path) pane-id text))
+  ([path pane-id text]
+   (cond
+     (not (valid-pane-id? pane-id)) {:ok false :error "invalid pane-id"}
+     (not (string? text)) {:ok false :error "invalid text"}
+     (> (count text) 2048) {:ok false :error "input too large"}
+     :else
+     (let [b64 (.encodeToString (java.util.Base64/getEncoder) (.getBytes ^String text "UTF-8"))]
+       (send-command path (str "input " pane-id " " b64))))))
+
 (defn ctl!
   ([op] (ctl! (socket-path) op))
   ([path {:keys [op arg]}]
-   (let [allowed #{"tab.new" "tab.close" "tab.next" "tab.prev" "tab.select" "checkpoint"}]
+   (let [allowed #{"tab.new" "tab.close" "tab.next" "tab.prev" "tab.select"
+                   "tab.move_left" "tab.move_right" "tab.rename" "focus" "checkpoint"}]
      (cond (not (contains? allowed op))
            {:ok false :error (str "unsupported op: " op)}
            (and (some? arg) (re-find #"[\r\n\u0000]" (str arg)))

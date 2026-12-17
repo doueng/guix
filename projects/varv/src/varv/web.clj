@@ -631,6 +631,10 @@
                                (cond
                                  (= "frame" (:type req))
                                  (server/send! ch (json/generate-string (kaj/pane-frame (or (:pane_id req) pane-id))))
+                                 (= "input" (:type req))
+                                 (do
+                                   (kaj/send-input! (or (:pane_id req) pane-id) (str (:text req)))
+                                   (server/send! ch (json/generate-string (kaj/pane-frame (or (:pane_id req) pane-id)))))
                                  (= "ctl" (:type req))
                                  (server/send! ch (json/generate-string (kaj/ctl! req)))))
                              (catch Throwable _ nil)))}))))
@@ -638,6 +642,15 @@
     (and (re-matches #"/api/kaj/pane/\d+/frame" uri) (= :get request-method))
     (let [[_ pid] (re-matches #"/api/kaj/pane/(\d+)/frame" uri)]
       (json-response 200 (kaj/pane-frame pid)))
+
+    (= uri "/api/kaj/input")
+    (cond (not= :post request-method) (json-response 405 {:error "Method not allowed"})
+          (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
+          :else (let [body (try (json/parse-string (slurp (:body request)) true)
+                                (catch Exception _ nil))]
+                  (if (and (map? body) (some? (:pane_id body)) (string? (:text body)))
+                    (json-response 200 (kaj/send-input! (:pane_id body) (:text body)))
+                    (json-response 400 {:error "Invalid JSON body"}))))
 
     (= uri "/api/kaj/ctl")
     (cond (not= :post request-method) (json-response 405 {:error "Method not allowed"})
