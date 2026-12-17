@@ -17,6 +17,7 @@
 
 (def segel-bin (or (arg "--segel") (System/getenv "SEGEL_BIN") "segel"))
 (def kaj-bin (or (arg "--kaj") (System/getenv "KAJ_BIN") "kaj"))
+(def tern-bin (or (arg "--tern") (System/getenv "TERN_BIN")))
 (def root (let [parent (str (fs/absolutize (or (arg "--root") (str (fs/create-temp-dir {:prefix "kaj-tty-"})))))]
             (fs/create-dirs parent)
             (str (fs/create-temp-dir {:dir parent :prefix "run-"}))))
@@ -122,8 +123,14 @@
     (let [wl (segel-ctl "(segel.core/socket-name)")]
       (when-not (string? wl)
         (throw (ex-info (str "headless segel failed to report socket-name: " (pr-str wl)) {})))
-      (let [sgtg2 (str runtime "/segel-sgtg2-" wl ".sock")]
+      (let [sgtg2 (str runtime "/segel-sgtg2-" wl ".sock")
+            extra-bins (remove nil? [(when (str/includes? kaj-bin "/") (str (fs/parent (fs/absolutize kaj-bin))))
+                                     (when (and tern-bin (str/includes? tern-bin "/")) (str (fs/parent (fs/absolutize tern-bin))))])
+            path-env (if (seq extra-bins)
+                       (str (str/join ":" extra-bins) ":" (get segel-env "PATH" ""))
+                       (get segel-env "PATH" ""))]
         (reset! kaj-env* (assoc segel-env
+                                "PATH" path-env
                                 "WAYLAND_DISPLAY" wl
                                 "SGTG2_SOCKET" sgtg2
                                 "KAJ_SOCKET" kaj-sock
@@ -150,7 +157,9 @@
             (Thread/sleep 50)
             (recur (inc i))))))
     (Thread/sleep 350)
-    (segel-ctl "(segel.core/reset-frame-audit!)")))
+    ;; Place cursor inside the main Kaj viewport once; subsequent scrolls after keyboard
+    ;; tab switches rely on segel refreshing pointer focus on axis events.
+    (segel-ctl "(do (segel.core/inject-pointer! 400 300) (segel.core/reset-frame-audit!) :ok)")))
 
 (defn live-tabs []
   (let [st (kaj-ctl "status")]
@@ -158,9 +167,12 @@
 
 (defn active-tab [st]
   (let [tabs (:tabs st)
-        idx (or (:active st) 0)]
-    (when (and (seq tabs) (< idx (count tabs)))
-      (nth tabs idx))))
+        seg-tag (segel-ctl "(let [st @segel.main/wm] (get-in st [:windows (:focused st) :tag]))")]
+    (or (when (string? seg-tag)
+          (some #(when (= seg-tag (:tag %)) %) tabs))
+        (let [idx (or (:active st) 0)]
+          (when (and (seq tabs) (< idx (count tabs)))
+            (nth tabs idx))))))
 
 (defn wait-read [pane-id pred timeout-ms]
   (let [deadline (+ (System/currentTimeMillis) timeout-ms)]
@@ -171,10 +183,22 @@
           (< (System/currentTimeMillis) deadline) (do (Thread/sleep 50) (recur))
           :else {:ok false :text (str text)})))))
 
+(defn pane-of [st pid]
+  (some #(when (= pid (:id %)) %) (:tabs st)))
+
 (defn exit-inbox-if-open! []
   (when-let [pid @inbox-pane-id]
-    (kaj-ctl "input" (str pid) (b64 "q"))
-    (Thread/sleep 150)
+    ;; Send Escape separately so Tern parses <Esc> + ':' instead of Alt-:
+    (kaj-ctl "input" (str pid) (b64 "\u001b"))
+    (Thread/sleep 60)
+    (kaj-ctl "input" (str pid) (b64 ":qa!\r"))
+    ;; Wait for pair pane to close and shell prompt to return
+    (loop [i 0]
+      (let [p (pane-of (live-tabs) pid)]
+        (when (and (< i 25) (pos? (or (:pair_id p) 0)))
+          (Thread/sleep 80)
+          (recur (inc i)))))
+    (Thread/sleep 120)
     (reset! inbox-pane-id nil)))
 
 (defn act-new-tab! []
@@ -260,23 +284,45 @@
       (= (:id t) @inbox-pane-id) "scroll skip-inbox"
       :else
       (let [pid (:id t)
-            ;; Generate enough scrollback lines with unique markers
+            ;; Generate enough scrollback lines on the primary screen (like agy / skal)
             _ (kaj-ctl "input" (str pid) (b64 "seq 1 90\r"))
             _ (wait-read pid #(str/includes? % "\n90") 2000)
-            before (:text (kaj-ctl "read" (str pid)))
-            ;; Move pointer into active pane and inject 4 sub-cell touchpad events (-3.0 logical px each;
-            ;; after segel's 0.5 factor = -6.0 px total < 17 px cell_h -> MUST NOT jump scrollback!).
-            _ (segel-ctl "(do (segel.core/warp-cursor! 400 300) (dotimes [_ 4] (segel.core/inject-scroll! -3.0)) :ok)")
-            _ (Thread/sleep 80)
-            after-tiny (:text (kaj-ctl "read" (str pid)))
-            ;; Reset scroll gesture
-            _ (segel-ctl "(segel.core/inject-scroll! 0.0)")]
-        (swap! reached update :scroll inc)
-        (if (and (str/includes? (str before) "90")
-                 (not (str/includes? (str after-tiny) "90")))
-          (do (record-bad! "scroll-oversensitive" "4 tiny -3px touchpad ticks jumped viewport off line 90")
-              "scroll oversensitive")
-          "scroll ok")))))
+            st0 (live-tabs)
+            p0 (pane-of st0 pid)
+            sb0 (or (:sb_count p0) 0)]
+        (if (<= sb0 0)
+          (do (record-bad! "scrollback-empty" (str "pane=" pid " sb_count=" sb0))
+              "scrollback empty")
+          (let [;; 1) 3 tiny sub-threshold touchpad ticks (-2.0 * 0.5 = -1.0 px each -> -3 px < 12 px)
+                ;;    MUST NOT jump scrollback (not oversensitive).
+                ;;    Do NOT call inject-pointer! here so we also prove segel updates pointer focus
+                ;;    on axis events after keyboard tab switches!
+                r1 (segel-ctl "(do (dotimes [_ 3] (segel.core/scroll! -2.0)) :ok)")
+                _ (Thread/sleep 60)
+                off-tiny (or (:scroll_offset (pane-of (live-tabs) pid)) 0)
+                ;; 2) Real two-finger scroll-up swipe: 8 ticks of -10.0 px (-40 px after 0.5x -> ~3 lines up)
+                r2 (segel-ctl "(do (dotimes [_ 8] (segel.core/scroll! -10.0)) (segel.core/scroll! 0.0) :ok)")
+                _ (Thread/sleep 80)
+                off-up (or (:scroll_offset (pane-of (live-tabs) pid)) 0)
+                ;; 3) Scroll back down to bottom
+                r3 (segel-ctl "(do (dotimes [_ 12] (segel.core/scroll! 10.0)) (segel.core/scroll! 0.0) :ok)")
+                _ (Thread/sleep 80)
+                off-down (or (:scroll_offset (pane-of (live-tabs) pid)) 0)]
+            (swap! reached update :scroll inc)
+            (cond
+              (or (not= :ok r1) (not= :ok r2) (not= :ok r3))
+              (do (record-bad! "scroll-did-not-move" (str "segel-ctl error: " (pr-str [r1 r2 r3])))
+                  "scroll ctl-err")
+              (pos? off-tiny)
+              (do (record-bad! "scroll-oversensitive" (str "3 tiny -2px ticks moved scroll_offset=" off-tiny))
+                  "scroll oversensitive")
+              (<= off-up 0)
+              (do (record-bad! "scroll-did-not-move" (str "pane=" pid " sb=" sb0 " off_up=" off-up))
+                  "scroll stuck")
+              (> off-down 0)
+              (do (record-bad! "scroll-did-not-return" (str "pane=" pid " off_down=" off-down))
+                  "scroll no-return")
+              :else (str "scroll ok sb=" sb0 " up=" off-up))))))))
 
 (defn act-varv-inbox! []
   (let [st (live-tabs)
@@ -286,10 +332,10 @@
       (let [pid (:id t)]
         (if (= pid @inbox-pane-id)
           (do (exit-inbox-if-open!) "inbox closed")
-          ;; Run real `tern` with TERN_VARV=inbox (same exec as `varv inbox`, proving SGTG2_SOCKET was stripped
-          ;; and two-panel Tern renders cleanly inside kaj without stalling!).
+          ;; Run real `varv inbox` -> Tern in PTY mode + kaj pair.open -> two separate
+          ;; dev.engstrand.KajPane glass windows stacked vertically with a compositor gap!
           (let [_ (kaj-ctl "input" (str pid) (b64 "TERN_LEADER=/dev/null varv inbox\r"))
-                ;; Wait for Tern alt-screen / split Inbox UI (not just the echoed command!)
+                ;; Wait for Tern alt-screen / split Inbox UI AND its bottom glass pair window
                 {:keys [ok text]} (wait-read pid
                                              #(and (not (str/includes? % "TERN_LEADER=/dev/null varv inbox"))
                                                    (or (str/includes? % "varv inbox")
@@ -298,17 +344,41 @@
                                                        (str/includes? % "no controller")
                                                        (re-find #"(?m)^[ \t]*[•✓*]" %)))
                                              5000)]
-            (if ok
-              (do (reset! inbox-pane-id pid)
-                  (swap! reached update :inbox inc)
-                  ;; Verify alt-screen scroll doesn't crash Tern, then quit cleanly
-                  (segel-ctl "(do (segel.core/warp-cursor! 400 300) (dotimes [_ 5] (segel.core/inject-scroll! 10.0)) (segel.core/inject-scroll! 0.0) :ok)")
-                  (Thread/sleep 100)
-                  (exit-inbox-if-open!)
-                  "inbox ok")
+            (if-not ok
               (do (record-bad! "varv-inbox-stalled" (str "pane=" pid " screen=" (subs text 0 (min 160 (count text)))))
                   (kaj-ctl "input" (str pid) (b64 "\u0003"))
-                  "inbox stalled"))))))))
+                  "inbox stalled")
+              ;; Wait up to 3s for Tern's pair bottom window to attach and stack below in segel
+              (let [pair-res
+                    (loop [i 0]
+                      (let [p (pane-of (live-tabs) pid)
+                            pr-id (or (:pair_id p) 0)
+                            placed (when (pos? pr-id)
+                                     (segel-ctl (format "(let [st @segel.main/wm ws (:active-ws st) wins (:windows st) by-tag (into {} (keep (fn [[id w]] (when-let [tg (:tag w)] [tg id])) wins)) tid (by-tag \"kaj-pane-%d\") bid (by-tag \"kaj-pane-%d\") solved (:windows (segel.state/solve-ws st ws)) by-id (into {} (map (juxt :id identity) solved))] {:top (by-id tid) :bottom (by-id bid)})" pid pr-id)))
+                            top (:top placed)
+                            bot (:bottom placed)]
+                        (cond
+                          (and top bot (>= (:y bot) (+ (:y top) (:h top) 4)))
+                          {:ok true :pair-id pr-id :top top :bottom bot}
+                          (< i 30) (do (Thread/sleep 100) (recur (inc i)))
+                          :else {:ok false :pair-id pr-id :placed placed})))]
+                (reset! inbox-pane-id pid)
+                ;; Verify alt-screen scroll doesn't crash Tern, then quit cleanly
+                (segel-ctl "(do (dotimes [_ 5] (segel.core/scroll! 10.0)) (segel.core/scroll! 0.0) :ok)")
+                (Thread/sleep 100)
+                (exit-inbox-if-open!)
+                (let [leftover (or (:pair_id (pane-of (live-tabs) pid)) 0)]
+                  (cond
+                    (not (:ok pair-res))
+                    (do (record-bad! "varv-inbox-no-glass-pair" (pr-str pair-res))
+                        "inbox no-pair")
+                    (pos? leftover)
+                    (do (record-bad! "varv-inbox-pair-leak" (str "pair_id=" leftover " lingered after :qa!"))
+                        "inbox pair-leak")
+                    :else
+                    (do (swap! reached update :inbox inc)
+                        (str "inbox glass-pair ok pair=" (:pair-id pair-res)
+                             " gap=" (- (:y (:bottom pair-res)) (+ (:y (:top pair-res)) (:h (:top pair-res))))))))))))))))
 
 (defn act! [k]
   (case k
@@ -340,7 +410,8 @@
       (when (pos? (or (:blank-pane audit) 0))
         (conj! bad ["blank-pane" (str "frames=" (:blank-pane audit))])))
     (when (and (:ok st) (vector? segel-wins))
-      (let [kaj-n (count (:tabs st))
+      (let [pair-n (count (filter #(pos? (or (:pair_id %) 0)) (:tabs st)))
+            kaj-n (+ (count (:tabs st)) pair-n)
             seg-n (count (filter #(= "dev.engstrand.KajPane" (:class %)) segel-wins))]
         (when (not= kaj-n seg-n)
           (conj! bad ["tab-mismatch" (str "kaj=" kaj-n " segel=" seg-n)]))))

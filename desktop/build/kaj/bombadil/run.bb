@@ -43,7 +43,9 @@
         trace (str root "/trace.bin")
         segel (resolve-bin "SEGEL_BIN" "/run/current-system/profile/bin/segel" "(@ (engstrand packages segel) segel)")
         kaj (resolve-bin "KAJ_BIN" (str (System/getProperty "user.home") "/.guix-home/profile/bin/kaj") "(@ (engstrand packages kaj) kaj)")
-        sut ["snabb" (str here "/kaj-tty.bb") "--segel" segel "--kaj" kaj "--root" (str root "/tty") "--seed" seed]
+        tern (System/getenv "TERN_BIN")
+        sut (cond-> ["snabb" (str here "/kaj-tty.bb") "--segel" segel "--kaj" kaj "--root" (str root "/tty") "--seed" seed]
+              tern (conj "--tern" tern))
         common ["--specification" (str here "/kaj-tty.ts") "--columns" "140" "--rows" "40" "--quiescence-timeout-ms" "350"]
         cmd (if shrink
               (concat ["bombadil" "terminal" "shrink" "--trace" shrink "--output-path" trace
@@ -61,17 +63,19 @@
         text (str (:out r) "\n" (:err r))
         report (->> (str/split-lines text)
                     (remove #(str/blank? (str/trim %)))
-                    (drop-while #(not (re-find #"was violated|Exited|Shrink|shrunk|smallest" %))))]
+                    (drop-while #(not (re-find #"was violated|Exited|Shrink|shrunk|smallest" %))))
+        crashed? (boolean (re-find #"Exited as process terminated" text))
+        ok? (and (zero? (:exit r)) (not crashed?))]
     (spit (str root "/bombadil.log") text)
     (println (str/join "\n" (take-last 60 report)))
     (println "last keys:" (str/join " " (tail-keys (str root "/tty") 40)))
-    (if (zero? (:exit r))
+    (if ok?
       (do (when-not (flag? "--keep") (fs/delete-tree root))
           (println "kaj bombadil: no violation in" time-s "s"))
       (do (println "trace:" trace)
           (println "logs:" (str root "/tty") "(tty.log, segel.err, kaj.err)")
           (println "reproduce: snabb" (str here "/run.bb") "--reproduce" trace "--seed" seed)
           (println "shrink:    snabb" (str here "/run.bb") "--shrink" trace "--seed" seed)))
-    (System/exit (:exit r))))
+    (System/exit (if ok? 0 (if (zero? (:exit r)) 1 (:exit r))))))
 
 (-main)

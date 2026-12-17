@@ -61,7 +61,13 @@ export const noPartialDamageMismatch = always(() => !has("damage-mismatch"));
 export const noBlankPane = always(() => !has("blank-pane"));
 export const pasteIsAtomicBracketed = always(() => !has("paste-failed") && !has("paste-not-bracketed") && !has("paste-corrupted"));
 export const scrollNotOversensitive = always(() => !has("scroll-oversensitive"));
+export const scrollActuallyMoves = always(
+  () => !has("scrollback-empty") && !has("scroll-did-not-move") && !has("scroll-did-not-return"),
+);
 export const varvInboxNeverStalls = always(() => !has("varv-inbox-stalled"));
+export const varvInboxHasGlassPair = always(
+  () => !has("varv-inbox-no-glass-pair") && !has("varv-inbox-pair-leak"),
+);
 
 const settles = (kind: string, secs: number) =>
   always(now(() => has(kind)).implies(eventually(() => !has(kind)).within(secs, "seconds")));
