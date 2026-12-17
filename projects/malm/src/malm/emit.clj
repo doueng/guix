@@ -461,7 +461,7 @@
     :call (hoist (vec (map-indexed (fn [i a] (if (contains? (:inv-args e) i) {:op :inv-chk :e a :ty (:ty a)} a)) (:args e)))
                  (fn [as] (str (when-let [o (:owner e)] (str (zty o) ".")) (or (:zig-fn e) (:fn e))
                                          "(" (str/join ", " (cond-> (vec as) (:alloc e) (conj "__alloc"))) ")")))
-    :cparam (:z e)
+    :cparam (str "rt(" (zty (:ty e)) ", " (:z e) ")")
     :empty-buf (str "@as(" (zty (:ty e)) ", &.{})")
     :alloc (str "(__alloc.alloc(" (zty (:elem e)) ", " (expr (:n e)) ") catch null)")
     :free (str "__alloc.free(" (expr (:e e)) ")")
