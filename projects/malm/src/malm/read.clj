@@ -73,7 +73,7 @@
         (re-matches #"[-+]?[0-9].*" tok) (fail :E103 (str "unsupported number " tok) span)
         ;; a namespace name (seg.input.router) reads, for ns and :require;
         ;; malm.expand refuses it anywhere else (E101)
-        (re-matches #"[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+" tok)
+        (re-matches #"[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+(/[a-zA-Z0-9_!?-]+)?" tok)
         {:k :sym :v tok :span span :ns-name true}
         (re-matches #"\.[xyzw]{1,4}|\.[rgba]{1,4}" tok)
         {:k :sym :v tok :span span}

@@ -2284,6 +2284,68 @@
        :body b
        :node n})))
 
+(defn check-codec
+  "Validates (defcodec TypeName {:decode ... :encode ... :defaults {...} :missing :nan :clamps {...} :aliases {...} :custom {...} :enum-errors {...}})."
+  [ctx fns structs n]
+  (let [[_ t-n opt & extra] (:items n)]
+    (when (or (nil? t-n) (not= :sym (:k t-n)) (seq extra) (and opt (not= :map (:k opt))))
+      (fail :E207 "defcodec wants (defcodec StructType [{...opts}])" n))
+    (let [ty (parse-type ctx (:v t-n) t-n)
+          st (get structs ty)
+          _ (when-not st (fail :E203 (str "defcodec wants a defstruct, found " (:v t-n)) t-n))
+          m (if opt (parse-map opt #{"decode" "encode" "defaults" "missing" "clamps" "aliases" "custom" "enum-errors" "error"}) {})
+          base-nm (str/replace (:name st) #"[^A-Za-z0-9_]" "")
+          decode-z (if-let [dn (get m "decode")] (public-name (:v dn) dn) (str "decode" base-nm))
+          encode-z (if-let [en (get m "encode")] (public-name (:v en) en) (str "encode" base-nm))
+          missing (when-let [mn (get m "missing")] (keyword (:v mn)))
+          defaults (if-let [dn (get m "defaults")]
+                     (into {} (for [[k v] (partition 2 (:items dn))]
+                                [(:v k) (if (= :kw (:k v)) (keyword (:v v)) (:v v))]))
+                     {})
+          clamps (if-let [cn (get m "clamps")]
+                   (into {} (for [[k v] (partition 2 (:items cn))]
+                              [(:v k) (mapv :v (:items v))]))
+                   {})
+          aliases (if-let [an (get m "aliases")]
+                    (into {} (for [[k v] (partition 2 (:items an))]
+                               [(:v k) (:v v)]))
+                    {})
+          custom (if-let [cun (get m "custom")]
+                   (into {} (for [[k v] (partition 2 (:items cun))]
+                              (let [f (get fns (:v v))]
+                                (when-not f (fail :E301 (str "defcodec :custom unknown fn " (:v v)) v))
+                                [(keyword (:v k)) {:name (:v v) :zig-fn (or (:zig-fn f) (:z f))}])))
+                   {})
+          enum-errors (if-let [een (get m "enum-errors")]
+                        (into {} (for [[k v] (partition 2 (:items een))]
+                                   [(:v k) (:v v)]))
+                        {})
+          err-enum (if-let [ern (get m "error")] (:v ern) "CodecError")]
+      {:ty ty :decode-z decode-z :encode-z encode-z :defaults defaults :missing missing
+       :clamps clamps :aliases aliases :custom custom :enum-errors enum-errors :err-enum err-enum :node n})))
+
+(defn check-native
+  "Validates (defnative ns.name/fn-name target-malm-fn)."
+  [ctx fns n]
+  (let [[_ qsym target-n & extra] (:items n)]
+    (when (or (nil? qsym) (nil? target-n) (not= :sym (:k qsym)) (not= :sym (:k target-n)) (seq extra))
+      (fail :E207 "defnative wants (defnative ns.name/fn-name malm-fn)" n))
+    (let [parts (str/split (:v qsym) #"/" 2)
+          _ (when-not (= 2 (count parts))
+              (fail :E207 "defnative first argument must be ns.name/fn-name" qsym))
+          [ns-nm fn-nm] parts
+          f (get fns (:v target-n))]
+      (when-not f (fail :E301 (str "defnative unknown function " (:v target-n)) target-n))
+      {:ns-name ns-nm
+       :fn-name fn-nm
+       :z (str "sb_native_" (zig-ident ctx (str ns-nm "_" fn-nm)))
+       :target-name (:v target-n)
+       :target-z (or (:zig-fn f) (:z f))
+       :params (:params f)
+       :ret (:ret f)
+       :schema-hash (fnv1a-64 (str ns-nm "/" fn-nm ":" (str/join "," (map #(canonical-type-desc ctx %) (:params f))) "->" (canonical-type-desc ctx (:ret f))))
+       :node n})))
+
 (def ^:dynamic *comptime-ctx* nil)
 
 (defn type-info
@@ -2551,6 +2613,8 @@
          hotswap-forms (filter #(and (= :list (:k %)) (= "defhotswap" (:v (first (:items %))))) all-forms)
          uniform-forms (filter #(and (= :list (:k %)) (= "defuniform" (:v (first (:items %))))) all-forms)
          shader-forms (filter #(and (= :list (:k %)) (= "defshader" (:v (first (:items %))))) all-forms)
+         codec-forms (filter #(and (= :list (:k %)) (= "defcodec" (:v (first (:items %))))) all-forms)
+         native-forms (filter #(and (= :list (:k %)) (= "defnative" (:v (first (:items %))))) all-forms)
          shader-consts (into {}
                              (for [n shader-forms
                                    :let [nm (second (:items n))]
@@ -2561,7 +2625,7 @@
          uniforms-list (mapv #(parse-defuniform ctx %) uniform-forms)
          uniforms-map (into {} (map (juxt :ty identity) uniforms-list))
          fn-forms (remove #(and (= :list (:k %))
-                                (#{"defstruct" "defarray" "defenum" "deferror" "defunion" "defconst" "defmachine" "defhotswap" "defuniform" "defshader" "defgeneric"
+                                (#{"defstruct" "defarray" "defenum" "deferror" "defunion" "defconst" "defmachine" "defhotswap" "defuniform" "defshader" "defcodec" "defnative" "defgeneric"
                                    "use" "ns" "zig-import" "defopaque" "defextern" "defextern-const" "defcomptime" "comptime"}
                                  (:v (first (:items %)))))
                           all-forms)
@@ -2618,6 +2682,8 @@
                    (throw (ex-info (:message (first errs)) (assoc (first errs) :malm/errors (vec errs)))))
                  (mapv first rs))
          shaders (mapv #(check-shader ctx fns uniforms-map %) shader-forms)
+         codecs (mapv #(check-codec ctx fns structs-checked %) codec-forms)
+         natives (mapv #(check-native ctx fns %) native-forms)
          generics (vec (for [sh shells :when (= :generic (:kind sh))
                              :let [gi (get (:generics ctx) (:name sh))]]
                          (assoc gi :fns (mapv #(check-fn (assoc ctx :gscope gi) (merge fns (:fns gi)) %)
@@ -2641,6 +2707,8 @@
       :uniforms uniforms-list
       :uniform-map uniforms-map
       :shaders shaders
+      :codecs codecs
+      :natives natives
       :struct-map structs-checked
       :array-map arrays
       :generics generics

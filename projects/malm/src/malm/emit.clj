@@ -6,7 +6,8 @@
 (ns malm.emit
   (:require [clojure.string :as str]
             [malm.check :as c]
-            [malm.glsl :as glsl]))
+            [malm.glsl :as glsl]
+            [malm.snabb :as sb]))
 
 (def ^:dynamic *types* {:struct-map {} :array-map {} :enum-map {} :generic-map {} :union-map {} :opaques {}})
 (def ^:dynamic *self*
@@ -998,6 +999,7 @@ fn out(m__v: anytype) void {
          (apply str (map emit-fn fns))
          (apply str (for [f fns :when (:pub f)] (str "pub const " (:pub f) " = " (:z f) ";\n")))
          (emit-shaders prog)
+         (sb/emit-bridge-zig prog)
          (emit-hotswaps prog))))
 
 (defn emit-dylib

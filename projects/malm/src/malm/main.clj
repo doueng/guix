@@ -32,7 +32,8 @@
             [malm.ledger :as ledger]
             [malm.pbt :as pbt]
             [malm.quint :as q]
-            [malm.smt :as smt]))
+            [malm.smt :as smt]
+            [malm.snabb :as sb]))
 
 (def modes {"safe" "ReleaseSafe" "fast" "ReleaseFast" "small" "ReleaseSmall" "debug" "Debug"})
 
@@ -225,6 +226,7 @@
     "emit-module" (some? (module-options more))
     "emit-quint" (or (empty? more) (and (= 2 (count more)) (= "-o" (first more))))
     "emit-glsl" (or (empty? more) (and (= 2 (count more)) (= "-o" (first more))))
+    "emit-bridge" (or (empty? more) (and (= 2 (count more)) (= "-o" (first more))))
     "emit-dylib" (some? (swap-options more))
     ("swap" "watch") (some? (swap-options more))
     (empty? more)))
@@ -257,6 +259,11 @@
                   (if (= "-o" (first more))
                     (do (spit (second more) out-str) [0 {:out (second more)}])
                     (do (when-not *edn* (print out-str) (flush)) [0 {:glsl out-str}])))
+    "emit-bridge" (let [chk (m/checked-module s dir)
+                        stub (sb/emit-clj-stub chk)]
+                    (if (= "-o" (first more))
+                      (do (spit (second more) stub) [0 {:out (second more)}])
+                      (do (when-not *edn* (print stub) (flush)) [0 {:clj stub}])))
     "emit-dylib" (let [opts (swap-options more)
                        chk (m/checked-module s dir)
                        bseq (if-let [sq (opts "--seq")] (parse-long sq) 1)
@@ -309,7 +316,7 @@
 
 (def flag-words #{"--edn" "--with-verify" "--fmt" "--skip-verify"})
 
-(def commands #{"check" "emit" "run" "verify" "pbt" "quint" "emit-quint" "emit-glsl" "emit-dylib" "swap" "watch" "build" "emit-module" "expand" "map"})
+(def commands #{"check" "emit" "run" "verify" "pbt" "quint" "emit-quint" "emit-glsl" "emit-bridge" "emit-dylib" "swap" "watch" "build" "emit-module" "expand" "map"})
 
 (defn emit-rt
   "malm emit-rt [-o OUT]: the shared runtime emit-module --rt imports."

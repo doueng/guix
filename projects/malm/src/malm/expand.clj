@@ -288,7 +288,7 @@
   A top-level (do ...) produced by a macro splices into top-level forms.
   Only an ns form may hold a dotted (namespace) name."
   [forms]
-  (doseq [f forms :when (not (#{"ns" "defmacro"} (head f)))] (no-dotted! f))
+  (doseq [f forms :when (not (#{"ns" "defmacro" "defnative"} (head f)))] (no-dotted! f))
   (loop [forms forms macros {} out []]
     (if-let [[f & more] (seq forms)]
       (if (= "defmacro" (head f))
@@ -297,5 +297,5 @@
           (if (= "do" (head e))
             (recur (concat (splice-do e) more) macros out)
             (recur more macros (conj out e)))))
-      (do (doseq [f out :when (not= "ns" (head f))] (no-dotted! f))
+      (do (doseq [f out :when (not (#{"ns" "defnative"} (head f)))] (no-dotted! f))
           out))))
