@@ -24,15 +24,18 @@ fi
 echo '== ane-d probe (in process)'
 build/bin/ane-d probe
 
-echo '== ane-d serve, probe through the socket, idle unload'
+echo '== ane-d serve, ANE1/ANE2/slab/preempt probes, status, idle unload'
 dir=$(mktemp -d)
 sock=$dir/ane-d.sock
-build/bin/ane-d serve --socket "$sock" --idle-s 2 2>"$dir/log" &
+build/bin/ane-d serve --socket "$sock" --idle-s 2 --cache-dir "$dir/cache" 2>"$dir/log" &
 pid=$!
 trap 'kill $pid 2>/dev/null; rm -rf "$dir"' EXIT
 for _ in $(seq 50); do [ -S "$sock" ] && break; sleep 0.1; done
+build/bin/ane-d probe --socket "$sock" --v2
+build/bin/ane-d probe --socket "$sock" --slab
+build/bin/ane-d probe --socket "$sock" --preempt
 build/bin/ane-d probe --socket "$sock" --keep
-build/bin/ane-d status --socket "$sock" | grep -q '^resident: 4 matrices' || { echo 'FAIL: model not resident after load'; exit 1; }
+build/bin/ane-d status --socket "$sock" | grep -q '^resident: 4 matrices' || { echo 'FAIL: model not resident after load'; build/bin/ane-d status --socket "$sock"; exit 1; }
 sleep 3
 build/bin/ane-d status --socket "$sock" | grep -q '^no model' || { echo 'FAIL: not unloaded when idle'; cat "$dir/log"; exit 1; }
 grep -q 'unloaded after 2 s idle' "$dir/log" || { echo 'FAIL: no idle unload in the log'; cat "$dir/log"; exit 1; }

@@ -14,23 +14,34 @@ clients on a local socket. First client: eko's Parakeet encoder.
   minted once by mil-hwx-compiler, carry the task streams; ane-d appends the
   client's weights packed in the engine's layout (src/pack.zig, checked byte
   for byte against the compiler's).
-- **Loaded when needed, gone when idle.** A client names a file (a GGUF, say)
-  and where each matrix lives in it (fp16 or Q8_0 rows); ane-d maps it, packs
-  every matrix into buffer objects on 4 threads and keeps them until
-  `--idle-s` (60 s) pass unused. Idle, it pins nothing; reloading takes
-  about 0.3 s while the file is in the page cache.
-- **Zero copy.** The load reply passes the device fd (SCM_RIGHTS) and the
-  mmap offsets of the client's I/O buffers; the client writes inputs and reads
-  outputs in the memory the engine uses. A run is one message with up to 64
-  steps.
-- **Static.** Fixed tables (512 matrices, 16 buffers, 8 clients), no heap;
-  the kernel owns the pages.
+- **Low pinned memory via slab streaming.** Large repeating models (like eko's
+  24×15 Parakeet encoder) stream through a double-buffered ping-pong slab ring
+  backed by an evictable pre-packed `.anep` cache in `$XDG_CACHE_HOME/ane-d/`
+  (page cache, freely reclaimed by Linux) with overlapped background prefetch
+  and 4 shared bootstrap BOs. Parakeet's pinned unevictable RAM drops from
+  1169 MiB to ~98 MiB (12× smaller), and cold reloads from `.anep` take ~12 ms.
+  Pass `--slab-stream=false` to restore full-resident pinning.
+- **Multi-client ANE2 + priority scheduler.** Accepts up to 8 model slots and
+  16 clients over `SOCK_SEQPACKET` (supporting both `ANE2` and legacy `ANE1` on
+  the same socket), with `SO_PEERCRED` UID verification, 4-tier priority
+  scheduling (`P0` realtime through `P3` background) with step-boundary
+  preemption, a 480 MiB pinned memory cap (`--max-pinned-mb`), and a
+  PSI/`MemAvailable`/SMC-heatpipe/battery governor (zero wakeups when idle).
+- **Zero copy & ABI 2 ready.** On ABI 1.0, I/O buffers map through the device
+  fd; on ABI 1.1+ (`omarchy-ane` DMA-BUF export/import + batch submit), each
+  client receives isolated per-buffer dma-buf fds via `SCM_RIGHTS` and never
+  sees `/dev/accel/accel0`.
+- **Static.** Fixed tables (8 model slots, 1024 matrices/model, 16 clients,
+  16 buffers/client), no heap allocations in the daemon loop.
 
 ## Use
 
     ane-d serve [--socket PATH] [--idle-s N] [--device PATH]
+                [--slab-stream=true|false] [--max-pinned-mb N]
+                [--cache-dir PATH | --no-cache]
     ane-d status [--socket PATH]
-    ane-d probe [--device PATH | --socket PATH [--keep]]
+    ane-d evict [--socket PATH] [--model ID]
+    ane-d probe [--device PATH | --socket PATH [--keep] [--v2] [--slab] [--preempt]]
 
 The socket is `$ANE_D_SOCKET`, else `$XDG_RUNTIME_DIR/ane-d.sock`.
 `probe` loads a random matrix of each template shape, runs it and checks it
