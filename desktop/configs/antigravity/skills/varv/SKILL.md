@@ -19,7 +19,7 @@ Check projects/load first, then prefer direct `thread!` + `start-worker!` over `
 varv super projects   # {:ok {"name" {:repo :check :about} ...}}
 varv super list       # active threads, asks, worker load, usage-limit pauses
 
-# Bind and reuse T<n> even if start-worker! fails (avoid orphan threads)
+# Bind and reuse T<n> even if start-worker! fails (avoid orphan threads; returns {:ok "T542"})
 varv super thread! '{:title "Short imperative title"}'
 varv super start-worker! '{:thread "T542" :workflow :change :project "guix" :brief "..."}'
 ```
@@ -45,7 +45,7 @@ Workers branch from `default@-` and land onto trunk (`main`/`master`), never int
 
 - **Fire-and-forget:** Report `T<n>`, `W<n>`, workflow, and repo, then stop.
 - **Drive to completion:** Never poll with shell `sleep` loops. Use `schedule` (one-shot, `DurationSeconds: 60`–`120`) and end your turn to wait reactively.
-- **Inspect:** `varv super thread '{:id "T542"}'`, `varv super events '{:thread "T542" :after <seq>}'`, and `varv queue` (heavy-job lock contention).
+- **Inspect:** Prefer `varv super thread '{:id "T542"}'` (compact) over `varv super list` (full history); also `varv super events '{:thread "T542" :after <seq>}'` and `varv queue` (heavy-job lock contention).
 - **Open asks (`:state :open`):** Answer `:question` only when unambiguous from the user's request/codebase; otherwise surface options, `:recommended`, `:details`, and `:evidence` to the user. Never rubber-stamp `:action` or `:review` asks without explicit user authorization—inspect the diff/evidence first. Prefer `varv inbox` (handles `:asks-version`, `:revision`, `:evidence-sha`):
   ```bash
   varv inbox pick T542 1 a99 && varv inbox send T542
@@ -53,7 +53,7 @@ Workers branch from `default@-` and land onto trunk (`main`/`master`), never int
   varv inbox approve T542 a99   # or: varv inbox dismiss T542
   ```
 - **Steer / pause / cancel / retry:** `varv super steer! '{:thread "T542" :text "..."}'` (also resumes session-ended Workers). Do not cancel usage-limit pauses (`paused until ...`)—controller auto-resumes (`varv inbox resume T542` only if asked). Cancel with `varv super cancel! '{:thread "T542" :reason "..."}'`; retry an ended Worker by calling `start-worker!` on the same `:thread` (inherits workflow/repo/check). Leave finished threads unarchived unless asked.
-- **Finish:** When `:execution` is `:done`, check `:landed` (`jj log -R <repo> -r <id>`), summarize `:final`, cite evidence (`verify.html`/`answer.html`), and list open `:followups` (`varv super accept-followups! '{:ids [...]}'` if asked).
+- **Review & Finish:** When `:execution` is `:done`, always review the landed diff (`jj -R <repo> show <id> --git`, plus cross-repo contracts if parallel Workers touched interacting repos) before reporting done or pinning/building. If anything looks wrong, risky, or misaligned, provide concrete feedback—steer the thread (`varv super steer!`) or dispatch a follow-up fix—and call out caveats explicitly. Then summarize `:final`, cite evidence (`verify.html`/`answer.html`), and list open `:followups` (`varv super accept-followups! '{:ids [...]}'` if asked).
 
 ## Reference
 
