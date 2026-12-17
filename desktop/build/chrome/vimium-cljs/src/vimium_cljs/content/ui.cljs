@@ -33,6 +33,7 @@ iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh;
 .mode.vomnibar { --c: #1a66d6; } .mode.mark { --c: #c5221f; }
 .mode.off, .mode.find { display: none; }
 .mode.near { opacity: 0; }
+.mode.fullscreen { display: none; }
 .mode.right { left: auto; right: 8px; }
 @media (prefers-color-scheme: dark) {
   .mode { background: #303134; border-color: rgba(255,255,255,.13); color: var(--c, #9aa0a6); }
@@ -216,20 +217,32 @@ iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh;
         (.toggle cl "right" right?)
         (swap! state assoc :right (not right?))))))
 
+(defn- fullscreen? [] (some? (.-fullscreenElement js/document)))
+
+(defn- follow-fullscreen!
+  "Hides badge B while the page has an element fullscreen (a YouTube video, say) and shows it
+  again on exit."
+  [^js b]
+  (swap! state assoc :mode-size nil)
+  (.toggle (.-classList b) "fullscreen" (fullscreen?)))
+
 (defn indicator!
   "Shows the mode badge in a bottom corner (see dispatch/indicator for MODE, or \"vomnibar\").
   It takes no clicks, keeps off what is clickable where it can and fades while the pointer is
-  near, so it never hides what is under it. An open find bar stands in for it."
+  near, so it never hides what is under it. An open find bar stands in for it, and it hides
+  while the page is fullscreen."
   [mode]
   (let [^js b (or (:mode @state)
                   (let [^js b (el "div" "mode")]
                     (.setAttribute b "aria-hidden" "true")
+                    (.addEventListener js/document "fullscreenchange" (fn [_] (follow-fullscreen! b)))
                     (swap! state assoc :mode b)
                     b))]
     (when-not (.-isConnected b) (.appendChild (attach!) b))
     (when (not= mode (:shown @state))
       (swap! state assoc :shown mode)
-      (set! (.-className b) (str "mode " mode (when (:near @state) " near") (when (:right @state) " right")))
+      (set! (.-className b) (str "mode " mode (when (:near @state) " near") (when (:right @state) " right")
+                                 (when (fullscreen?) " fullscreen")))
       (set! (.-textContent b) (get mode-labels mode mode)))
     (let [now (js/Date.now)]
       (when (> now (+ 1000 (or (:placed @state) 0)))

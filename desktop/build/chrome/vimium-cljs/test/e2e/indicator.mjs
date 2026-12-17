@@ -22,6 +22,8 @@ async function open(path) {
   const { targetId } = await b.cdp('Target.createTarget', { url: `http://127.0.0.1:${port}/${path}` });
   page = (await b.cdp('Target.attachToTarget', { targetId, flatten: true })).sessionId;
   await b.cdp('Page.enable', {}, page);
+  await b.cdp('DOM.enable', {}, page);
+  await b.cdp('CSS.enable', {}, page);
   await b.cdp('Page.bringToFront', {}, page);
   await sleep(1200);
 }
@@ -30,6 +32,34 @@ async function clickOn(sel) {
   await ctl()('click', { x: r[0], y: r[1] });
   await sleep(250);
 }
+// The badge's computed display, read through its closed shadow root (CDP pierces it), or null.
+async function badgeDisplay() {
+  const { root } = await b.cdp('DOM.getDocument', { depth: -1, pierce: true }, page);
+  const find = (n, f) => f(n) ? n : [...(n.children || []), ...(n.shadowRoots || [])].reduce((a, c) => a || find(c, f), null);
+  const host = find(root, (n) => n.localName === 'vimium-cljs-ui');
+  const el = host && find(host, (n) => n.localName === 'div' && /(^| )mode( |$)/.test((n.attributes || [])[(n.attributes || []).indexOf('class') + 1] || ''));
+  if (!el) return null;
+  const { computedStyle } = await b.cdp('CSS.getComputedStyleForNode', { nodeId: el.nodeId }, page);
+  return computedStyle.find((p) => p.name === 'display').value;
+}
+async function displayUntil(want, ms = 3000) {
+  const t0 = Date.now();
+  let d;
+  while (Date.now() - t0 < ms) { d = await badgeDisplay(); if (d === want) return d; await sleep(50); }
+  return d;
+}
+async function shot(name) {
+  if (!shots) return;
+  mkdirSync(shots, { recursive: true });
+  const { data } = await b.cdp('Page.captureScreenshot', { format: 'png' }, page);
+  writeFileSync(`${shots}/${name}.png`, Buffer.from(data, 'base64'));
+}
+async function fullscreen(expr) {
+  const r = await b.cdp('Runtime.evaluate', { expression: expr, awaitPromise: true, userGesture: true }, page);
+  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+  await sleep(400);
+}
+
 async function expect(want, name, what) {
   assert.equal(await until(want), want, what);
   if (shots) {
@@ -94,4 +124,28 @@ test('Sheets: the badge follows the cell editor, the formula bar and normal mode
   await expect('vomnibar', 'sheets', 'o: the Vomnibar');
   await keys('<esc>');
   await expect('normal', 'sheets', 'Escape closes the Vomnibar');
+});
+
+test('YouTube-like page: the badge hides while the page is fullscreen and comes back on exit', T, async () => {
+  await open('tube.html');
+  await expect('normal', 'tube', 'the page has loaded: normal mode');
+  assert.notEqual(await displayUntil('block'), 'none', 'the badge shows before fullscreen');
+  await shot('tube-1-before');
+  for (const [what, el] of [['the whole page', 'document.documentElement'], ['the player', "document.querySelector('tube-app')"]]) {
+    await fullscreen(`${el}.requestFullscreen()`);
+    assert.ok(await evaluate(b.cdp, page, '!!document.fullscreenElement'), `${what} went fullscreen`);
+    assert.equal(await displayUntil('none'), 'none', `fullscreen ${what}: no badge`);
+    await shot(`tube-2-fullscreen-${el === 'document.documentElement' ? 'page' : 'player'}`);
+    await fullscreen('document.exitFullscreen()');
+    assert.equal(await evaluate(b.cdp, page, '!!document.fullscreenElement'), false, 'left fullscreen');
+    assert.notEqual(await displayUntil('block'), 'none', `out of fullscreen ${what}: the badge is back`);
+  }
+  await fullscreen('document.documentElement.requestFullscreen()');
+  await keys('f');
+  await expect('hints', 'tube', 'a mode change while fullscreen (not Escape: that leaves fullscreen)');
+  assert.equal(await displayUntil('none'), 'none', 'a mode change while fullscreen keeps the badge hidden');
+  await fullscreen('document.exitFullscreen()');
+  assert.notEqual(await displayUntil('block'), 'none', 'and it comes back on exit');
+  await shot('tube-3-after');
+  await keys('<esc>');
 });
