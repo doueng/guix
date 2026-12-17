@@ -75,6 +75,8 @@
         ;; malm.expand refuses it anywhere else (E101)
         (re-matches #"[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+" tok)
         {:k :sym :v tok :span span :ns-name true}
+        (re-matches #"\.[xyzw]{1,4}|\.[rgba]{1,4}" tok)
+        {:k :sym :v tok :span span}
         (and (str/includes? tok ".") (not= tok "."))
         (fail :E101 (str "dot inside symbol " tok ": write (. x :field), no dot-chain sugar") span)
         :else {:k :sym :v tok :span span}))))

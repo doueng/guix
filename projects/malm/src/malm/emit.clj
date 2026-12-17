@@ -5,7 +5,8 @@
 ;; completely elided in ReleaseFast / ReleaseSmall.
 (ns malm.emit
   (:require [clojure.string :as str]
-            [malm.check :as c]))
+            [malm.check :as c]
+            [malm.glsl :as glsl]))
 
 (def ^:dynamic *types* {:struct-map {} :array-map {} :enum-map {} :generic-map {} :union-map {} :opaques {}})
 (def ^:dynamic *self*
@@ -104,6 +105,8 @@
     :simd-lane [(:v e) (:idx e)]
     :simd-hadd [(:v e)]
     :simd-shuffle [(:a e) (:b e)]
+    (:gpu-length :gpu-normalize :gpu-sign) [(:v e)]
+    (:gpu-dot :gpu-clamp :gpu-mix :gpu-smoothstep) (:args e)
     :alloc [(:n e)]
     :free [(:e e)]
     (:some :union-val :err) [(:v e)]
@@ -179,7 +182,7 @@
         cap #(if-let [z (get (:binds e) %)] (capture z) "_")]
     [(cs "ok") (cs "err") (cap "ok") (cap "err")]))
 
-(declare expr tail struct-has-inv?)
+(declare expr tail struct-has-inv? emit-uniforms)
 
 (defn uninit-lit?
   "A struct literal with an (uninit A) field and no invariant to check."
@@ -352,6 +355,13 @@
                         ms (map #(if (< % n) % (- -1 (- % n))) (:mask e))]
                     (str "@shuffle(" (zty (:elem e)) ", " (expr (:a e)) ", " (expr (:b e))
                          ", [" (count ms) "]i32{ " (str/join ", " ms) " })"))
+    :gpu-dot (hoist (:args e) (fn [[a b]] (str "@reduce(.Add, " a " * " b ")")))
+    :gpu-length (str "mlength(" (expr (:v e)) ")")
+    :gpu-normalize (str "mnormalize(" (expr (:v e)) ")")
+    :gpu-sign (str "msign(" (expr (:v e)) ")")
+    :gpu-clamp (hoist (:args e) (fn [[x lo hi]] (str "@max(" lo ", @min(" hi ", " x "))")))
+    :gpu-mix (hoist (:args e) (fn [[a b k]] (str "(" a " + (" b " - " a ") * " k ")")))
+    :gpu-smoothstep (hoist (:args e) (fn [[e0 e1 x]] (str "msmoothstep(" e0 ", " e1 ", " x ")")))
     :local (if (or (:ptr e) (:cptr e)) (str (:z e) ".*") (:z e))
     :ref (if (:ptr e) (:z e) (str "&" (:z e)))
     :cref (let [sub (:e e)]
@@ -566,7 +576,7 @@
    ;; a module names its constants for the Zig that imports it; Malm code
    ;; has each one's value inlined
    (when *module?*
-     (apply str (for [k consts] (str "pub const " (:const k) ": " (zty (:ty k)) " = " (const-expr k) ";\n"))))
+     (apply str (for [k consts :when (not (:shader-const k))] (str "pub const " (:const k) ": " (zty (:ty k)) " = " (const-expr k) ";\n"))))
    (apply str
           (for [{:keys [z fields invariant defaults methods extern]} structs
                 :let [dflt (into {} defaults)]]
@@ -784,6 +794,30 @@ inline fn maset(m__a: anytype, m__idx: anytype, m__v: @typeInfo(@TypeOf(m__a)).a
     m__out_a[@as(usize, @intCast(m__idx))] = m__v;
     return m__out_a;
 }
+inline fn mlength(m__v: anytype) @typeInfo(@TypeOf(m__v)).vector.child {
+    return @sqrt(@reduce(.Add, m__v * m__v));
+}
+inline fn mnormalize(m__v: anytype) @TypeOf(m__v) {
+    const m__l = mlength(m__v);
+    const m__T = @TypeOf(m__v);
+    return m__v / @as(m__T, @splat(if (m__l > 0.0) m__l else 1.0));
+}
+inline fn msign(m__x: anytype) @TypeOf(m__x) {
+    const m__T = @TypeOf(m__x);
+    if (comptime @typeInfo(m__T) == .vector) {
+        const m__info = @typeInfo(m__T).vector;
+        var m__out: m__T = @splat(0.0);
+        inline for (0..m__info.len) |m__i| {
+            m__out[m__i] = if (m__x[m__i] > 0.0) 1.0 else if (m__x[m__i] < 0.0) -1.0 else 0.0;
+        }
+        return m__out;
+    }
+    return if (m__x > 0.0) 1.0 else if (m__x < 0.0) -1.0 else 0.0;
+}
+inline fn msmoothstep(m__e0: f32, m__e1: f32, m__x: f32) f32 {
+    const m__t = @max(@as(f32, 0.0), @min(@as(f32, 1.0), (m__x - m__e0) / (m__e1 - m__e0)));
+    return m__t * m__t * (3.0 - 2.0 * m__t);
+}
 ")
 
 (def root-decls
@@ -828,6 +862,7 @@ fn out(m__v: anytype) void {
     (str prelude
          (emit-imports prog)
          (emit-type-decls prog)
+         (emit-uniforms prog)
          (apply str (map emit-generic generics))
          (apply str (map emit-fn fns))
          "pub fn main() void {\n    out(" (call-main "" fns) ");\n}\n")))
@@ -920,6 +955,29 @@ fn out(m__v: anytype) void {
                                          "    _ = @sizeOf(" (zty st) ");\n")))
                            "}\n"))))))))
 
+(defn emit-uniforms [prog]
+  (apply str
+         (for [{:keys [z entries size]} (:uniforms prog)]
+           (str (when *module?* "pub ") "const " z " = extern struct {\n"
+                (apply str
+                       (for [en entries]
+                         (if (:pad en)
+                           (str "    " (:z en) ": [" (quot (:bytes en) 4) "]f32 = @splat(0.0),\n")
+                           (str "    " (:z en) ": " (:zty en) " align(" (:align en) "),\n"))))
+                "};\n"
+                "comptime {\n"
+                (apply str
+                       (for [en entries :when (not (:pad en))]
+                         (str "    if (@offsetOf(" z ", \"" (:z en) "\") != " (:offset en) ") @compileError(\"std140 offset mismatch on " z "." (:z en) "\");\n")))
+                "    if (@sizeOf(" z ") != " size ") @compileError(\"std140 size mismatch on " z "\");\n"
+                "}\n"))))
+
+(defn emit-shaders [prog]
+  (apply str
+         (for [sh (:shaders prog)]
+           (let [src (glsl/emit-shader prog sh)]
+             (str (when *module?* "pub ") "const " (:z sh) ": [:0]const u8 = " (zig-str src) ";\n")))))
+
 (defn emit-module
   "Zig source for a module (malm emit-module): the helpers, its structs as
   pub declarations with their fields' own names, defaults and methods, and
@@ -935,9 +993,11 @@ fn out(m__v: anytype) void {
          (if rt (rt-import rt) helpers)
          (emit-imports prog)
          (emit-type-decls prog)
+         (emit-uniforms prog)
          (apply str (map emit-generic generics))
          (apply str (map emit-fn fns))
          (apply str (for [f fns :when (:pub f)] (str "pub const " (:pub f) " = " (:z f) ";\n")))
+         (emit-shaders prog)
          (emit-hotswaps prog))))
 
 (defn emit-dylib

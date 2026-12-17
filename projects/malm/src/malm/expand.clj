@@ -279,7 +279,8 @@
   "A dotted name (a.b) names a namespace: in an ns form only (E101)."
   [n]
   (doseq [x (tree-seq #(#{:list :vec :map} (:k %)) :items n)
-          :when (and (= :sym (:k x)) (str/includes? (:v x) ".") (not= "." (:v x)))]
+          :when (and (= :sym (:k x)) (str/includes? (:v x) ".") (not= "." (:v x))
+                     (not (re-matches #"\.[xyzw]{1,4}|\.[rgba]{1,4}" (:v x))))]
     (r/fail :E101 (str "dot inside symbol " (:v x) ": write (. x :field), no dot-chain sugar") (:span x))))
 
 (defn expand-all

@@ -211,6 +211,16 @@
   "t names a deferror: an error set."
   [ctx t]
   (boolean (:error? (get (:enums ctx) t))))
+(def gpu-type-aliases
+  {"vec2" [:vec 2 :f32]
+   "vec3" [:vec 3 :f32]
+   "vec4" [:vec 4 :f32]
+   "mat4" [:vec 16 :f32]
+   "sampler2d" :sampler2d
+   "sampler-ext" :sampler-ext})
+
+(defn gpu-vec? [t] (and (vec? t) (float-type? (nth t 2))))
+
 (defn parse-type-node
   "The type a tag's node names: a type name, (? T), (slice T), (buf T),
   (! T E), a generic's instance (G arg ...), or inside generic G a type
@@ -220,7 +230,8 @@
     (case (:k tn)
       :sym (let [t (keyword (:v tn))
                  gp (when gs (first (filter #(= (:v tn) (:name %)) (:params gs))))]
-             (cond (or (int-type? t) (float-type? t) (= t :bool) (= t :cstr) (= t :anyopaque)) t
+             (cond (contains? gpu-type-aliases (:v tn)) (gpu-type-aliases (:v tn))
+                   (or (int-type? t) (float-type? t) (= t :bool) (= t :cstr) (= t :anyopaque)) t
                    (and gp (= :type (:kind gp))) (:var gp)
                    (and gs (= (:v tn) (:name gs))) (self-inst gs)
                    (and ctx (or (contains? (:structs ctx) t) (contains? (:arrays ctx) t)
@@ -270,8 +281,8 @@
                   ;; (vec N T): fixed-width SIMD vector
                   (let [[en & extra] more]
                     (when (or (nil? a) (nil? en) (seq extra)
-                              (not= :int (:k a)) (some? (:ty a)) (not (#{2 4 8 16 32 64} (:v a))))
-                      (fail :E206 (str "(vec N T) wants N in 2..64 (power of two) and a scalar type: " (r/print-node tn)) n))
+                              (not= :int (:k a)) (some? (:ty a)) (not (#{2 3 4 8 16 32 64} (:v a))))
+                      (fail :E206 (str "(vec N T) wants N in 2..64 (or 3) and a scalar type: " (r/print-node tn)) n))
                     (let [e (parse-type-node ctx en n)]
                       (when-not (or (int-type? e) (float-type? e) (= e :bool))
                         (fail :E206 (str "(vec N T) wants an int, float or bool lane type, not " (tname e)) n))
@@ -574,14 +585,18 @@
       (= op "do") (body ctx env n args expected)
 
       (= op "if")
-      (do (arity n 3)
-          (let [c (nontail ctx env (first args) :bool)
-                [a b] (if (or expected (not (untyped-lit? (second args))))
-                        (let [a (infer ctx env (second args) expected)]
-                          [a (infer ctx env (nth args 2) (or expected (when (not= :never (:ty a)) (:ty a))))])
-                        (let [b (infer ctx env (nth args 2) nil)]
-                          [(infer ctx env (second args) (when (not= :never (:ty b)) (:ty b))) b]))]
-            {:op :if :c c :a a :b b :ty (join n [a b])}))
+      (if (and (:shader? env) (= 2 (count args)))
+        (let [c (nontail ctx env (first args) :bool)
+              a (infer ctx env (second args) nil)]
+          {:op :if :c c :a a :b {:op :gpu-noop :ty :void} :ty :void})
+        (do (arity n 3)
+            (let [c (nontail ctx env (first args) :bool)
+                  [a b] (if (or expected (not (untyped-lit? (second args))))
+                          (let [a (infer ctx env (second args) expected)]
+                            [a (infer ctx env (nth args 2) (or expected (when (not= :never (:ty a)) (:ty a))))])
+                          (let [b (infer ctx env (nth args 2) nil)]
+                            [(infer ctx env (second args) (when (not= :never (:ty b)) (:ty b))) b]))]
+              {:op :if :c c :a a :b b :ty (join n [a b])})))
 
       (= op "loop")
       (let [[env2 binds] (bindings ctx env n)
@@ -989,8 +1004,8 @@
                 cnt (count vs)]
             (when-not (or (int-type? et) (float-type? et) (= et :bool))
               (fail :E206 "simd-vec lane type must be int, float or bool" (first args)))
-            (when-not (#{2 4 8 16 32 64} cnt)
-              (fail :E209 (str "simd-vec lane count must be power of two in 2..64, got " cnt) n))
+            (when-not (#{2 3 4 8 16 32 64} cnt)
+              (fail :E209 (str "simd-vec lane count must be 2, 3, 4, 8, 16, 32, or 64, got " cnt) n))
             (let [es (mapv #(nontail ctx env % et) vs)]
               (expect n {:op :simd-vec :n cnt :elem et :args es :ty [:vec cnt et]} expected))))
 
@@ -1028,7 +1043,7 @@
                 _ (when-not (vec? vt) (fail :E203 (str "simd-shuffle wants a (vec N T), found " (tname vt)) (first args)))
                 b (nontail ctx env (second args) vt)
                 mv (nth args 2)
-                _ (when-not (and (= :vec (:k mv)) (#{2 4 8 16 32 64} (count (:items mv))))
+                _ (when-not (and (= :vec (:k mv)) (#{2 3 4 8 16 32 64} (count (:items mv))))
                     (fail :E207 "simd-shuffle mask wants a vector of 2..64 integer indices" mv))
                 len2 (* 2 (second vt))
                 mask (mapv (fn [x]
@@ -1039,11 +1054,167 @@
             (expect n {:op :simd-shuffle :a a :b b :n (second vt) :elem (nth vt 2) :mask mask
                        :ty [:vec (count mask) (nth vt 2)]} expected)))
 
+      ;; GPU/dual vector constructors: (vec2 ...), (vec3 ...), (vec4 ...)
+      (#{"vec2" "vec3" "vec4"} op)
+      (let [dim (case op "vec2" 2 "vec3" 3 "vec4" 4)
+            targs (mapv #(nontail ctx env % (when (untyped-lit? %) :f32)) args)]
+        (cond
+          (and (= 1 (count targs)) (= :f32 (:ty (first targs))))
+          (expect n {:op :simd-splat :n dim :elem :f32 :v (first targs) :ty [:vec dim :f32]} expected)
+          :else
+          (let [lanes (vec (mapcat (fn [a]
+                                     (cond (= :f32 (:ty a)) [a]
+                                           (and (vec? (:ty a)) (= :f32 (nth (:ty a) 2)))
+                                           (mapv (fn [idx] {:op :simd-lane :v a :idx {:op :lit :v idx :ty :u32} :n (second (:ty a)) :ty :f32})
+                                                 (range (second (:ty a))))
+                                           :else (fail :E203 (str op " wants f32 or vec arguments, found " (tname (:ty a))) n)))
+                                   targs))]
+            (when-not (= dim (count lanes))
+              (fail :E209 (str op " wants " dim " float lanes (or 1 splat), got " (count lanes)) n))
+            (expect n {:op :simd-vec :n dim :elem :f32 :args lanes :ty [:vec dim :f32]} expected))))
+
+      ;; GPU vector swizzles: (.x v), (.xy v), (.zw v), (.rgb v), etc.
+      (and (str/starts-with? op ".") (> (count op) 1)
+           (or (re-matches #"\.[xyzw]{1,4}" op) (re-matches #"\.[rgba]{1,4}" op)))
+      (do (arity n 1)
+          (let [v (nontail ctx env (first args) nil)
+                vt (:ty v)
+                _ (when-not (vec? vt) (fail :E203 (str op " swizzle wants a vector, found " (tname vt)) (first args)))
+                vlen (second vt)
+                et (nth vt 2)
+                sw (subs op 1)
+                idx-of {\x 0 \y 1 \z 2 \w 3 \r 0 \g 1 \b 2 \a 3}
+                idxs (mapv #(idx-of %) sw)]
+            (doseq [idx idxs]
+              (when (>= idx vlen) (fail :E201 (str op " out of bounds for " (tname vt)) n)))
+            (if (= 1 (count idxs))
+              (expect n {:op :simd-lane :v v :idx {:op :lit :v (first idxs) :ty :u32} :n vlen :ty et} expected)
+              (expect n {:op :simd-shuffle :a v :b v :n vlen :elem et :mask idxs :ty [:vec (count idxs) et]} expected))))
+
+      ;; GPU/dual math intrinsics: dot, length, normalize, clamp, mix, smoothstep, sign
+      (= op "dot")
+      (do (arity n 2)
+          (let [[a b] (pair ctx env (first args) (second args) nil)]
+            (when-not (gpu-vec? (:ty a)) (fail :E203 (str "dot wants float vectors, found " (tname (:ty a))) n))
+            (expect n {:op :gpu-dot :args [a b] :ty (nth (:ty a) 2)} expected)))
+
+      (= op "length")
+      (do (arity n 1)
+          (let [v (nontail ctx env (first args) nil)]
+            (when-not (gpu-vec? (:ty v)) (fail :E203 (str "length wants a float vector, found " (tname (:ty v))) n))
+            (expect n {:op :gpu-length :v v :ty (nth (:ty v) 2)} expected)))
+
+      (= op "normalize")
+      (do (arity n 1)
+          (let [v (nontail ctx env (first args) expected)]
+            (when-not (gpu-vec? (:ty v)) (fail :E203 (str "normalize wants a float vector, found " (tname (:ty v))) n))
+            (expect n {:op :gpu-normalize :v v :ty (:ty v)} expected)))
+
+      (= op "sign")
+      (do (arity n 1)
+          (let [v (nontail ctx env (first args) expected)]
+            (when-not (or (float-type? (:ty v)) (gpu-vec? (:ty v)))
+              (fail :E203 (str "sign wants float or float vector, found " (tname (:ty v))) n))
+            (expect n {:op :gpu-sign :v v :ty (:ty v)} expected)))
+
+      (= op "clamp")
+      (do (arity n 3)
+          (let [x (nontail ctx env (first args) expected)
+                t (:ty x)
+                _ (when-not (or (float-type? t) (gpu-vec? t))
+                    (fail :E203 (str "clamp wants float or float vector, found " (tname t)) n))
+                et (if (vec? t) (nth t 2) t)
+                coerce (fn [arg]
+                         (let [v (nontail ctx env arg (when (untyped-lit? arg) et))]
+                           (cond (= (:ty v) t) v
+                                 (and (vec? t) (= (:ty v) et)) {:op :simd-splat :n (second t) :elem et :v v :ty t}
+                                 :else (fail :E203 (str "clamp expects " (tname t) " or " (tname et) ", found " (tname (:ty v))) arg))))]
+            (expect n {:op :gpu-clamp :args [x (coerce (second args)) (coerce (nth args 2))] :ty t} expected)))
+
+      (= op "mix")
+      (do (arity n 3)
+          (let [[a b] (pair ctx env (first args) (second args) expected)
+                t (:ty a)
+                _ (when-not (or (float-type? t) (gpu-vec? t))
+                    (fail :E203 (str "mix wants float or float vector, found " (tname t)) n))
+                et (if (vec? t) (nth t 2) t)
+                k0 (nontail ctx env (nth args 2) (when (untyped-lit? (nth args 2)) et))
+                k (cond (= (:ty k0) t) k0
+                        (and (vec? t) (= (:ty k0) et)) {:op :simd-splat :n (second t) :elem et :v k0 :ty t}
+                        :else (fail :E203 (str "mix factor expects " (tname t) " or " (tname et) ", found " (tname (:ty k0))) (nth args 2)))]
+            (expect n {:op :gpu-mix :args [a b k] :ty t} expected)))
+
+      (= op "smoothstep")
+      (do (arity n 3)
+          (let [e0 (nontail ctx env (first args) :f32)
+                e1 (nontail ctx env (second args) :f32)
+                x (nontail ctx env (nth args 2) :f32)]
+            (expect n {:op :gpu-smoothstep :args [e0 e1 x] :ty :f32} expected)))
+
+      ;; Shader-only GPU ops
+      (= op "tex2d")
+      (do (when-not (:shader? env) (fail :E220 "tex2d is only allowed inside defshader" n))
+          (arity n 2)
+          (let [smp (nontail ctx env (first args) nil)
+                uv (nontail ctx env (second args) [:vec 2 :f32])]
+            (when-not (#{:sampler2d :sampler-ext} (:ty smp))
+              (fail :E203 (str "tex2d wants sampler2d or sampler-ext, found " (tname (:ty smp))) (first args)))
+            (expect n {:op :gpu-tex2d :sampler smp :uv uv :ty [:vec 4 :f32]} expected)))
+
+      (= op "frag-coord")
+      (do (when-not (:shader? env) (fail :E220 "frag-coord is only allowed inside defshader" n))
+          (arity n 0)
+          (expect n {:op :gpu-frag-coord :ty [:vec 4 :f32]} expected))
+
+      (= op "discard!")
+      (do (when-not (:shader? env) (fail :E220 "discard! is only allowed inside defshader" n))
+          (arity n 0)
+          {:op :gpu-discard :ty :never})
+
+      (= op "return!")
+      (do (when-not (:shader? env) (fail :E220 "return! is only allowed inside defshader" n))
+          (arity n 0)
+          {:op :gpu-return :ty :never})
+
+      (= op "frag-color!")
+      (do (when-not (:shader? env) (fail :E220 "frag-color! is only allowed inside defshader" n))
+          (arity n 1)
+          (let [v (nontail ctx env (first args) [:vec 4 :f32])]
+            (expect n {:op :gpu-frag-color :v v :ty :void} expected)))
+
+      (= op "gl-pos!")
+      (do (when-not (:shader? env) (fail :E220 "gl-pos! is only allowed inside defshader" n))
+          (arity n 1)
+          (let [v (nontail ctx env (first args) [:vec 4 :f32])]
+            (expect n {:op :gpu-gl-pos :v v :ty :void} expected)))
+
+      (= op "out!")
+      (do (when-not (:shader? env) (fail :E220 "out! is only allowed inside defshader" n))
+          (arity n 2)
+          (let [kn (first args)
+                _ (when-not (= :kw (:k kn)) (fail :E220 "out! wants a :varying keyword" kn))
+                onm (:v kn)
+                oty (get (:shader-outs env) onm)]
+            (when-not oty (fail :E221 (str "shader has no :out " onm) kn))
+            (let [v (nontail ctx env (second args) oty)]
+              (expect n {:op :gpu-out :name (str/replace onm "-" "_") :v v :ty :void} expected))))
+
       (float-fns op)
       (do (arity n 1)
           (let [a (nontail ctx env (first args) expected)]
-            (when-not (float-type? (:ty a)) (fail :E203 (str op " wants a float, found " (tname (:ty a))) n))
+            (when-not (or (float-type? (:ty a)) (and (= op "abs") (gpu-vec? (:ty a))))
+              (fail :E203 (str op " wants a float, found " (tname (:ty a))) n))
             (expect n {:op :prim :f op :args [a] :ty (:ty a)} expected)))
+
+      ;; Unary negation (- x) for floats and float vectors
+      (and (= op "-") (= 1 (count args)))
+      (let [a (nontail ctx env (first args) expected)
+            t (:ty a)]
+        (cond (float-type? t)
+              (expect n {:op :prim :f "-" :args [{:op :lit :v 0.0 :ty t} a] :ty t} expected)
+              (gpu-vec? t)
+              (expect n {:op :prim :f "-" :args [{:op :simd-splat :n (second t) :elem (nth t 2) :v {:op :lit :v 0.0 :ty (nth t 2)} :ty t} a] :ty t} expected)
+              :else (fail :E203 (str "unary - wants float or float vector, found " (tname t)) n)))
 
       (= op "not")
       (do (arity n 1) (expect n {:op :prim :f "not" :args [(nontail ctx env (first args) :bool)] :ty :bool} expected))
@@ -1051,7 +1222,16 @@
       (or (arith op) (compare-ops op) (eq-ops op) (logic op))
       (do (arity n 2)
           (let [want (cond (logic op) :bool (arith op) expected)
-                [a b] (pair ctx env (first args) (second args) want)
+                ;; Support vec op scalar and scalar op vec broadcast on float-arith ops
+                [a b] (if (and (float-arith op) (not (compare-ops op)))
+                        (let [a0 (try (nontail ctx env (first args) (when (untyped-lit? (first args)) (when (float-type? want) want))) (catch clojure.lang.ExceptionInfo _ nil))
+                              b0 (try (nontail ctx env (second args) (when (untyped-lit? (second args)) (when (float-type? want) want))) (catch clojure.lang.ExceptionInfo _ nil))]
+                          (cond (and a0 b0 (gpu-vec? (:ty a0)) (= (:ty b0) (nth (:ty a0) 2)))
+                                [a0 {:op :simd-splat :n (second (:ty a0)) :elem (:ty b0) :v b0 :ty (:ty a0)}]
+                                (and a0 b0 (gpu-vec? (:ty b0)) (= (:ty a0) (nth (:ty b0) 2)))
+                                [{:op :simd-splat :n (second (:ty b0)) :elem (:ty a0) :v a0 :ty (:ty b0)} b0]
+                                :else (pair ctx env (first args) (second args) want)))
+                        (pair ctx env (first args) (second args) want))
                 t (:ty a)]
             (cond (and (slice? t) (not (and (eq-ops op) (= t [:slice :u8]))))
                   (fail :E203 (str op " cannot compare slices") n)
@@ -1974,6 +2154,136 @@
        :manifest manifest
        :node n})))
 
+(defn std140-align-size
+  "Returns [align size zig-field-type glsl-type] for a std140 uniform field type."
+  [t n]
+  (cond
+    (= t :f32) [4 4 "f32" "float"]
+    (= t :i32) [4 4 "i32" "int"]
+    (= t :u32) [4 4 "u32" "uint"]
+    (= t :bool) [4 4 "u32" "bool"]
+    (= t [:vec 2 :f32]) [8 8 "[2]f32" "vec2"]
+    (= t [:vec 3 :f32]) [16 12 "[3]f32" "vec3"]
+    (= t [:vec 4 :f32]) [16 16 "[4]f32" "vec4"]
+    (= t [:vec 16 :f32]) [16 64 "[16]f32" "mat4"]
+    :else (fail :E206 (str "defuniform: unsupported std140 field type " (tname t)) n)))
+
+(defn compute-std140
+  "Computes std140 offsets, alignments, padding slots, and total size (16B aligned)."
+  [fields]
+  (loop [fs fields off 0 out [] pad-idx 0]
+    (if-let [[fnm fz fty align sz zty gty] (first fs)]
+      (let [rem-a (mod off align)
+            pad (if (zero? rem-a) 0 (- align rem-a))
+            off1 (+ off pad)
+            out1 (if (pos? pad)
+                   (conj out {:pad true :z (str "_pad" pad-idx) :bytes pad :offset off})
+                   out)]
+        (recur (rest fs)
+               (+ off1 sz)
+               (conj out1 {:name fnm :z fz :ty fty :align align :size sz :offset off1 :zty zty :gty gty})
+               (if (pos? pad) (inc pad-idx) pad-idx)))
+      (let [tail-rem (mod off 16)
+            tail-pad (if (zero? tail-rem) 0 (- 16 tail-rem))
+            final-out (if (pos? tail-pad)
+                        (conj out {:pad true :z (str "_pad" pad-idx) :bytes tail-pad :offset off})
+                        out)]
+        {:entries final-out :size (+ off tail-pad)}))))
+
+(defn parse-defuniform
+  "Parses (defuniform Name [{:layout :std140 :binding 0}] [^vec2 u-size ...])."
+  [ctx n]
+  (let [[_ nm a b & extra] (:items n)
+        [opt fvec] (if (= :map (:k a)) [a b] [nil a])]
+    (when (or (not= :sym (:k nm)) (nil? fvec) (not= :vec (:k fvec)) (seq extra) (and opt b (not= :vec (:k b))))
+      (fail :E207 "defuniform wants (defuniform Name {:layout :std140 :binding 0} [^Type field ...])" n))
+    (let [m (if opt (parse-map opt #{"layout" "binding"}) {})
+          layout (if-let [ln (get m "layout")] (keyword (:v ln)) :std140)
+          binding-n (if-let [bn (get m "binding")] (:v bn) 0)
+          raw-fields (mapv (fn [f]
+                             (when-not (and (= :sym (:k f)) (:tag f))
+                               (fail :E204 "defuniform fields want ^Type name" f))
+                             (let [ty (parse-type ctx (:tag f) f)
+                                   fz (str/replace (:v f) "-" "_")
+                                   [al sz zt gt] (std140-align-size ty f)]
+                               [(:v f) fz ty al sz zt gt]))
+                           (:items fvec))
+          {:keys [entries size]} (compute-std140 raw-fields)]
+      {:name (:v nm)
+       :ty (keyword (:v nm))
+       :z (public-name (:v nm) nm)
+       :layout layout
+       :binding binding-n
+       :fields (mapv (fn [[fnm fz fty _ _ _ gt]] [fnm fz fty gt]) raw-fields)
+       :entries entries
+       :size size
+       :node n})))
+
+(defn check-shader
+  "Typechecks (defshader Name {:stage :fragment :target :gles100 ...} body...)."
+  [ctx fns uniforms n]
+  (let [[_ nm opt & body-forms] (:items n)]
+    (when (or (not= :sym (:k nm)) (nil? opt) (not= :map (:k opt)) (empty? body-forms))
+      (fail :E207 "defshader wants (defshader Name {:stage :fragment/:vertex ...} body...)" n))
+    (let [m (parse-map opt #{"stage" "target" "precision" "ext-oes" "in" "out" "uniforms" "samplers" "prec-overrides"})
+          stage-n (or (get m "stage") (fail :E220 "defshader requires :stage (:vertex or :fragment)" opt))
+          stage (keyword (:v stage-n))
+          _ (when-not (#{:vertex :fragment} stage) (fail :E220 ":stage must be :vertex or :fragment" stage-n))
+          target (if-let [tn (get m "target")] (keyword (:v tn)) :gles100)
+          _ (when-not (#{:gles100 :gles300} target) (fail :E220 ":target must be :gles100 or :gles300" (get m "target")))
+          precision (if-let [pn (get m "precision")] (keyword (:v pn)) :highp)
+          ext-oes (boolean (when-let [en (get m "ext-oes")] (:v en)))
+          parse-tagged-vec (fn [vn what]
+                             (if-not vn
+                               []
+                               (do (when-not (= :vec (:k vn)) (fail :E207 (str what " must be a vector of ^Type name") vn))
+                                   (mapv (fn [x]
+                                           (when-not (and (= :sym (:k x)) (:tag x))
+                                             (fail :E204 (str what " entries want ^Type name") x))
+                                           [(:v x) (str/replace (:v x) "-" "_") (parse-type ctx (:tag x) x)])
+                                         (:items vn)))))
+          ins (parse-tagged-vec (get m "in") ":in")
+          outs (parse-tagged-vec (get m "out") ":out")
+          samplers (parse-tagged-vec (get m "samplers") ":samplers")
+          [u-block u-fields]
+          (if-let [un (get m "uniforms")]
+            (cond (= :sym (:k un))
+                  (let [ud (get uniforms (keyword (:v un)))]
+                    (when-not ud (fail :E206 (str "unknown defuniform " (:v un)) un))
+                    [ud (mapv (fn [[fnm fz fty _]] [fnm fz fty]) (:fields ud))])
+                  (= :vec (:k un))
+                  [nil (parse-tagged-vec un ":uniforms")]
+                  :else (fail :E207 ":uniforms wants a defuniform name or vector of ^Type name" un))
+            [nil []])
+          prec-overrides (if-let [pon (get m "prec-overrides")]
+                           (do (when-not (= :map (:k pon)) (fail :E220 ":prec-overrides must be a map" pon))
+                               (into {} (for [[k v] (partition 2 (:items pon))]
+                                          [(str/replace (:v k) "-" "_") (keyword (:v v))])))
+                           {})
+          locals (into {}
+                       (for [[snm sz sty] (concat ins u-fields samplers)]
+                         [snm {:z sz :ty sty :param true}]))
+          shader-env {:fns fns
+                      :locals locals
+                      :tail {}
+                      :shader? true
+                      :shader-outs (into {} (for [[snm _ sty] outs] [snm sty]))}
+          b (body ctx shader-env n body-forms nil)]
+      {:name (:v nm)
+       :z (public-name (:v nm) nm)
+       :stage stage
+       :target target
+       :precision precision
+       :ext-oes ext-oes
+       :in ins
+       :out outs
+       :uniform-block u-block
+       :uniforms u-fields
+       :samplers samplers
+       :prec-overrides prec-overrides
+       :body b
+       :node n})))
+
 (def ^:dynamic *comptime-ctx* nil)
 
 (defn type-info
@@ -2239,8 +2549,19 @@
          ext-fn-sigs (into {} (map (fn [n] (let [s (parse-defextern ctx n)] [(:name s) s])) ext-fn-forms))
          machine-forms (filter #(and (= :list (:k %)) (= "defmachine" (:v (first (:items %))))) all-forms)
          hotswap-forms (filter #(and (= :list (:k %)) (= "defhotswap" (:v (first (:items %))))) all-forms)
+         uniform-forms (filter #(and (= :list (:k %)) (= "defuniform" (:v (first (:items %))))) all-forms)
+         shader-forms (filter #(and (= :list (:k %)) (= "defshader" (:v (first (:items %))))) all-forms)
+         shader-consts (into {}
+                             (for [n shader-forms
+                                   :let [nm (second (:items n))]
+                                   :when (= :sym (:k nm))
+                                   :let [z (public-name (:v nm) nm)]]
+                               [(:v nm) {:op :extern-const :zig-ref z :ty :cstr :name (:v nm) :const z :shader-const true}]))
+         ctx (update ctx :consts merge shader-consts)
+         uniforms-list (mapv #(parse-defuniform ctx %) uniform-forms)
+         uniforms-map (into {} (map (juxt :ty identity) uniforms-list))
          fn-forms (remove #(and (= :list (:k %))
-                                (#{"defstruct" "defarray" "defenum" "deferror" "defunion" "defconst" "defmachine" "defhotswap" "defgeneric"
+                                (#{"defstruct" "defarray" "defenum" "deferror" "defunion" "defconst" "defmachine" "defhotswap" "defuniform" "defshader" "defgeneric"
                                    "use" "ns" "zig-import" "defopaque" "defextern" "defextern-const" "defcomptime" "comptime"}
                                  (:v (first (:items %)))))
                           all-forms)
@@ -2296,6 +2617,7 @@
                  (when (seq errs)
                    (throw (ex-info (:message (first errs)) (assoc (first errs) :malm/errors (vec errs)))))
                  (mapv first rs))
+         shaders (mapv #(check-shader ctx fns uniforms-map %) shader-forms)
          generics (vec (for [sh shells :when (= :generic (:kind sh))
                              :let [gi (get (:generics ctx) (:name sh))]]
                          (assoc gi :fns (mapv #(check-fn (assoc ctx :gscope gi) (merge fns (:fns gi)) %)
@@ -2310,11 +2632,15 @@
       :enum-map (:enums ctx)
       :unions (vec (keep #(when (= :union (:kind %)) (unions (:ty %))) shells))
       :union-map unions
-      :consts (mapv consts (map #(:v (second (:items %))) const-forms))
+      :consts (into (mapv consts (map #(:v (second (:items %))) const-forms))
+                    (vals shader-consts))
       :structs struct-order
       :arrays array-order
       :machines machines
       :hotswaps hotswaps
+      :uniforms uniforms-list
+      :uniform-map uniforms-map
+      :shaders shaders
       :struct-map structs-checked
       :array-map arrays
       :generics generics

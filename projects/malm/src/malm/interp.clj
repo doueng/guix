@@ -271,6 +271,38 @@
                         b (ev prog env (:b e))
                         n (:n e)]
                     (mapv #(if (< % n) (nth a %) (nth b (- % n))) (:mask e)))
+    :gpu-dot (let [[a b] (mapv #(ev prog env %) (:args e))
+                   et (:ty e)]
+               (reduce (fn [acc x] (float-arith "+" et acc x))
+                       (mapv (fn [x y] (float-arith "*" et x y)) a b)))
+    :gpu-length (let [v (ev prog env (:v e))
+                      et (:ty e)
+                      sq (reduce (fn [acc x] (float-arith "+" et acc (float-arith "*" et x x))) 0.0 v)]
+                  (float-fn "sqrt" et sq))
+    :gpu-normalize (let [v (ev prog env (:v e))
+                         et (nth (:ty e) 2)
+                         sq (reduce (fn [acc x] (float-arith "+" et acc (float-arith "*" et x x))) 0.0 v)
+                         l (float-fn "sqrt" et sq)
+                         d (if (> l 0.0) l 1.0)]
+                     (mapv #(float-arith "/" et % d) v))
+    :gpu-sign (let [v (ev prog env (:v e))
+                    sg (fn [x] (cond (> x 0.0) 1.0 (< x 0.0) -1.0 :else 0.0))]
+                (if (c/vec? (:ty e)) (mapv sg v) (sg v)))
+    :gpu-clamp (let [[x lo hi] (mapv #(ev prog env %) (:args e))]
+                 (if (c/vec? (:ty e))
+                   (let [et (nth (:ty e) 2)]
+                     (mapv (fn [xv lv hv] (float-arith "max" et lv (float-arith "min" et hv xv))) x lo hi))
+                   (float-arith "max" (:ty e) lo (float-arith "min" (:ty e) hi x))))
+    :gpu-mix (let [[a b k] (mapv #(ev prog env %) (:args e))]
+               (if (c/vec? (:ty e))
+                 (let [et (nth (:ty e) 2)]
+                   (mapv (fn [av bv kv] (float-arith "+" et av (float-arith "*" et (float-arith "-" et bv av) kv))) a b k))
+                 (float-arith "+" (:ty e) a (float-arith "*" (:ty e) (float-arith "-" (:ty e) b a) k))))
+    :gpu-smoothstep (let [[e0 e1 x] (mapv #(ev prog env %) (:args e))
+                          t0 (float-arith "/" :f32 (float-arith "-" :f32 x e0) (float-arith "-" :f32 e1 e0))
+                          t (float-arith "max" :f32 0.0 (float-arith "min" :f32 1.0 t0))]
+                      (float-arith "*" :f32 (float-arith "*" :f32 t t)
+                                   (float-arith "-" :f32 3.0 (float-arith "*" :f32 2.0 t))))
     :local (let [v (get env (:z e) ::none)] (assert (not= v ::none) (:z e)) (if (cell? v) @(::cell v) v))
     :let-mut (ev prog (reduce (fn [env [z _ init]] (assoc env z {::cell (atom (ev prog env init))})) env (:binds e)) (:body e))
     :set (set-place! prog env e)
@@ -435,7 +467,11 @@
               "and" (and (ev prog env (first (:args e))) (ev prog env (second (:args e))))
               "or" (or (ev prog env (first (:args e))) (ev prog env (second (:args e))))
               "not" (not (ev prog env (first (:args e))))
-              ("floor" "ceil" "round" "abs" "sqrt" "exp" "sin" "cos") (float-fn f (:ty e) (ev prog env (first (:args e))))
+              ("floor" "ceil" "round" "abs" "sqrt" "exp" "sin" "cos")
+              (let [v (ev prog env (first (:args e)))]
+                (if (c/vec? (:ty e))
+                  (let [et (nth (:ty e) 2)] (mapv #(float-fn f et %) v))
+                  (float-fn f (:ty e) v)))
               (let [[a b] (mapv #(ev prog env %) (:args e))
                     t (:ty (first (:args e)))]
                 (case f

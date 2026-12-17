@@ -27,6 +27,7 @@
             [malm.check :as c]
             [malm.core :as m]
             [malm.emit :as e]
+            [malm.glsl :as glsl]
             [malm.hotswap :as hs]
             [malm.ledger :as ledger]
             [malm.pbt :as pbt]
@@ -223,6 +224,7 @@
     "build" (some? (options more))
     "emit-module" (some? (module-options more))
     "emit-quint" (or (empty? more) (and (= 2 (count more)) (= "-o" (first more))))
+    "emit-glsl" (or (empty? more) (and (= 2 (count more)) (= "-o" (first more))))
     "emit-dylib" (some? (swap-options more))
     ("swap" "watch") (some? (swap-options more))
     (empty? more)))
@@ -247,6 +249,14 @@
                        (if (= "-o" (first more))
                          (do (spit (second more) qsrc) [0 {:out (second more)}])
                          (do (when-not *edn* (print qsrc) (flush)) [0 {:quint qsrc}])))))
+    "emit-glsl" (let [chk (m/checked-library s dir)
+                      out-str (str/join "\n"
+                                        (for [sh (:shaders chk)]
+                                          (str "// === " (:name sh) " (" (name (:stage sh)) ", " (name (:target sh)) ") ===\n"
+                                               (glsl/emit-shader chk sh))))]
+                  (if (= "-o" (first more))
+                    (do (spit (second more) out-str) [0 {:out (second more)}])
+                    (do (when-not *edn* (print out-str) (flush)) [0 {:glsl out-str}])))
     "emit-dylib" (let [opts (swap-options more)
                        chk (m/checked-module s dir)
                        bseq (if-let [sq (opts "--seq")] (parse-long sq) 1)
@@ -299,7 +309,7 @@
 
 (def flag-words #{"--edn" "--with-verify" "--fmt" "--skip-verify"})
 
-(def commands #{"check" "emit" "run" "verify" "pbt" "quint" "emit-quint" "emit-dylib" "swap" "watch" "build" "emit-module" "expand" "map"})
+(def commands #{"check" "emit" "run" "verify" "pbt" "quint" "emit-quint" "emit-glsl" "emit-dylib" "swap" "watch" "build" "emit-module" "expand" "map"})
 
 (defn emit-rt
   "malm emit-rt [-o OUT]: the shared runtime emit-module --rt imports."
