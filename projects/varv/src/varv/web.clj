@@ -177,7 +177,7 @@
 
 (def ^:private csp
   (str "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' " (assets/script-hash assets/boot-script) "; "
-       "style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; worker-src 'self'; "
+       "style-src 'self'; img-src 'self' data:; connect-src 'self' wss:; frame-src 'self'; worker-src 'self'; "
        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"))
 
 (defn- asset
@@ -597,6 +597,225 @@
             :else (json-response 200 (assoc (jj/act! repo body) :ok true)))
       (catch clojure.lang.ExceptionInfo e (jj-error e)))))
 
+(def ^:private kaj-ws-max-in-flight 2)
+(def ^:private kaj-ws-poll-ms 50)
+(def ^:private kaj-ws-status-ticks 10)
+
+(defn kaj-ws-init
+  "Initial per-connection WebSocket streaming state for PANE-ID."
+  [pane-id]
+  {:pane-id (str pane-id)
+   :last-gen 0
+   :ack-gen 0
+   :in-flight 0
+   :pending-frame nil
+   :last-table-hash ::unset
+   :last-status-hash ::unset
+   :need-keyframe true
+   :closed false})
+
+(defn kaj-ws-on-frame
+  "Pure transition for an incoming binary delta FRAME {:bytes :header} on WS STATE.
+  Returns [next-state bytes-to-send-or-nil], enforcing <= 2 in-flight frames
+  and coalescing intermediate unacked frames."
+  [state {:keys [bytes header]}]
+  (let [gen (:gen header)]
+    (if (or (:closed state) (not (bytes? bytes)) (nil? gen))
+      [state nil]
+      (let [latest-seen (or (get-in state [:pending-frame :gen]) (:last-gen state))
+            changed? (or (:need-keyframe state) (> (long gen) (long latest-seen)))]
+        (cond
+          (not changed?)
+          [state nil]
+
+          (< (:in-flight state) kaj-ws-max-in-flight)
+          [(assoc state
+                  :last-gen (long gen)
+                  :in-flight (inc (:in-flight state))
+                  :pending-frame nil
+                  :need-keyframe false)
+           bytes]
+
+          :else
+          [(assoc state
+                  :pending-frame {:gen (long gen) :bytes bytes :header header})
+           nil])))))
+
+(defn kaj-ws-on-ack
+  "Pure transition when the phone acknowledges generation ACK-GEN.
+  Returns [next-state flushed-bytes-or-nil]."
+  [state ack-gen]
+  (let [g (long (or ack-gen 0))
+        ack' (max (long (:ack-gen state)) g)
+        in-flight' (if (>= ack' (long (:last-gen state)))
+                     0
+                     (max 0 (dec (long (:in-flight state)))))
+        s1 (assoc state :ack-gen ack' :in-flight in-flight')]
+    (if-let [{:keys [gen bytes]} (and (not (:closed s1))
+                                      (< in-flight' kaj-ws-max-in-flight)
+                                      (:pending-frame s1))]
+      [(assoc s1
+              :last-gen (long gen)
+              :in-flight (inc in-flight')
+              :pending-frame nil
+              :need-keyframe false)
+       bytes]
+      [s1 nil])))
+
+(defn kaj-ws-on-sub
+  "Pure transition switching subscription to PANE-ID (resets gen/window/table)."
+  [state pane-id]
+  (let [pid (str pane-id)]
+    (if (re-matches #"\d+" pid)
+      (assoc state
+             :pane-id pid
+             :last-gen 0
+             :ack-gen 0
+             :in-flight 0
+             :pending-frame nil
+             :last-table-hash ::unset
+             :need-keyframe true)
+      state)))
+
+(defn- kaj-ws-maybe-send-table!
+  [ch lock state-atom pane-id tbl]
+  (locking lock
+    (let [s @state-atom]
+      (when (and (not (:closed s))
+                 (= pane-id (:pane-id s))
+                 (server/open? ch))
+        (let [th (if (some? tbl) (hash tbl) ::none)
+              prev (:last-table-hash s)]
+          (when (and (not= th prev)
+                     (or (some? tbl) (not= prev ::unset)))
+            (swap! state-atom assoc :last-table-hash th)
+            (server/send! ch
+                          (json/generate-string {:type "table"
+                                                 :pane_id (parse-long pane-id)
+                                                 :table tbl})
+                          false)))))))
+
+(defn- kaj-ws-push-frame!
+  [ch lock state-atom]
+  (let [pane-id (:pane-id @state-atom)
+        frame (kaj/pane-frame-bytes pane-id)]
+    (if (:ok frame)
+      (do
+        (locking lock
+          (let [s @state-atom]
+            (when (and (not (:closed s))
+                       (= pane-id (:pane-id s))
+                       (server/open? ch))
+              (let [[s' to-send] (kaj-ws-on-frame s frame)]
+                (reset! state-atom s')
+                (when to-send
+                  (server/send! ch to-send false))))))
+        (let [tbl (if (contains? frame :table)
+                    (:table frame)
+                    (kaj/read-pane-table pane-id))]
+          (kaj-ws-maybe-send-table! ch lock state-atom pane-id tbl)))
+      (when-let [tbl (kaj/read-pane-table pane-id)]
+        (kaj-ws-maybe-send-table! ch lock state-atom pane-id tbl)))))
+
+(defn- kaj-ws-push-status!
+  [ch lock state-atom force?]
+  (let [st (kaj/status)]
+    (when (:ok st)
+      (locking lock
+        (let [s @state-atom
+              sh (hash st)]
+          (when (and (not (:closed s))
+                     (server/open? ch)
+                     (or force? (not= sh (:last-status-hash s))))
+            (swap! state-atom assoc :last-status-hash sh)
+            (server/send! ch (json/generate-string (assoc st :type "status")) false)))))))
+
+(defn- kaj-ws-handler
+  [request]
+  (let [origin (get-in request [:headers "origin"])
+        host (get-in request [:headers "host"])]
+    (if (and origin (not= origin (str "https://" host)))
+      (json-response 403 {:error "Cross-origin request"})
+      (let [pane-id (or (some-> (:query-string request)
+                                (->> (re-find #"pane=(\d+)"))
+                                second)
+                        "1")
+            state-atom (atom (kaj-ws-init pane-id))
+            lock (Object.)
+            waker (wake/waker)]
+        (server/as-channel
+         request
+         {:on-open
+          (fn [ch]
+            (if (server/websocket? ch)
+              (doto (Thread.
+                     (fn []
+                       (try
+                         (kaj-ws-push-status! ch lock state-atom true)
+                         (loop [tick 0]
+                           (when (and (not (:closed @state-atom)) (server/open? ch))
+                             (try
+                               (kaj-ws-push-frame! ch lock state-atom)
+                               (when (and (pos? tick) (zero? (mod tick kaj-ws-status-ticks)))
+                                 (kaj-ws-push-status! ch lock state-atom false))
+                               (catch Throwable _ nil))
+                             (wake/wait! waker kaj-ws-poll-ms)
+                             (recur (inc tick))))
+                         (catch Throwable _ nil))))
+                (.setDaemon true)
+                (.start))
+              (do
+                (server/send! ch {:status 200
+                                  :headers {"content-type" "text/event-stream"
+                                            "cache-control" "no-cache"}} false)
+                (server/send! ch (str "event: frame\ndata: "
+                                      (json/generate-string (kaj/pane-frame pane-id))
+                                      "\n\n") false))))
+          :on-receive
+          (fn [ch msg]
+            (try
+              (let [req (json/parse-string (str msg) true)]
+                (case (:type req)
+                  "sub"
+                  (when (some? (:pane_id req))
+                    (locking lock
+                      (swap! state-atom kaj-ws-on-sub (:pane_id req)))
+                    (kaj-ws-push-frame! ch lock state-atom)
+                    (wake/poke! waker))
+
+                  "ack"
+                  (do
+                    (locking lock
+                      (let [[s' flushed] (kaj-ws-on-ack @state-atom (:gen req))]
+                        (reset! state-atom s')
+                        (when (and flushed (server/open? ch))
+                          (server/send! ch flushed false))))
+                    (wake/poke! waker))
+
+                  "input"
+                  (let [pid (if (some? (:pane_id req))
+                              (str (:pane_id req))
+                              (:pane-id @state-atom))]
+                    (kaj/send-input! pid (str (:text req)))
+                    (kaj-ws-push-frame! ch lock state-atom)
+                    (wake/poke! waker))
+
+                  "ctl"
+                  (do
+                    (kaj/ctl! req)
+                    (kaj-ws-push-status! ch lock state-atom true)
+                    (wake/poke! waker))
+
+                  "frame"
+                  (kaj-ws-push-frame! ch lock state-atom)
+
+                  nil))
+              (catch Throwable _ nil)))
+          :on-close
+          (fn [_ _]
+            (swap! state-atom assoc :closed true)
+            (wake/poke! waker))})))))
+
 (defn- kaj-api
   "/api/kaj/*: authenticated Tailscale proxy to the local `kaj` Unix socket
   (status, binary delta frames, structured skal tables, and control actions)."
@@ -606,38 +825,7 @@
     (json-response 200 (kaj/status))
 
     (and (= uri "/api/kaj/ws") (= :get request-method))
-    (let [origin (get-in request [:headers "origin"])
-          host (get-in request [:headers "host"])]
-      (if (and origin (not= origin (str "https://" host)))
-        (json-response 403 {:error "Cross-origin request"})
-        (let [pane-id (or (some-> (:query-string request)
-                                  (->> (re-find #"pane=(\d+)"))
-                                  second)
-                          "1")]
-          (server/as-channel request
-            {:on-open (fn [ch]
-                        (if (server/websocket? ch)
-                          (server/send! ch (json/generate-string (kaj/pane-frame pane-id)))
-                          (do
-                            (server/send! ch {:status 200
-                                              :headers {"content-type" "text/event-stream"
-                                                        "cache-control" "no-cache"}} false)
-                            (server/send! ch (str "event: frame\ndata: "
-                                                  (json/generate-string (kaj/pane-frame pane-id))
-                                                  "\n\n") false))))
-             :on-receive (fn [ch msg]
-                           (try
-                             (let [req (json/parse-string (str msg) true)]
-                               (cond
-                                 (= "frame" (:type req))
-                                 (server/send! ch (json/generate-string (kaj/pane-frame (or (:pane_id req) pane-id))))
-                                 (= "input" (:type req))
-                                 (do
-                                   (kaj/send-input! (or (:pane_id req) pane-id) (str (:text req)))
-                                   (server/send! ch (json/generate-string (kaj/pane-frame (or (:pane_id req) pane-id)))))
-                                 (= "ctl" (:type req))
-                                 (server/send! ch (json/generate-string (kaj/ctl! req)))))
-                             (catch Throwable _ nil)))}))))
+    (kaj-ws-handler request)
 
     (and (re-matches #"/api/kaj/pane/\d+/frame" uri) (= :get request-method))
     (let [[_ pid] (re-matches #"/api/kaj/pane/(\d+)/frame" uri)]

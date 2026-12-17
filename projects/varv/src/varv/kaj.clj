@@ -5,9 +5,16 @@
   (:require [cheshire.core :as json]
             [clojure.edn :as edn]
             [clojure.string :as str])
-  (:import [java.net UnixDomainSocketAddress]
-           [java.nio ByteBuffer]
-           [java.nio.channels SocketChannel]))
+  (:import [java.io ByteArrayOutputStream]
+           [java.net UnixDomainSocketAddress]
+           [java.nio ByteBuffer ByteOrder]
+           [java.nio.channels SocketChannel]
+           [java.util Base64]))
+
+(def phone-flag-keyframe 1)
+(def phone-flag-cursor-vis 2)
+(def phone-flag-deflate 4)
+(def phone-flag-has-structured-val 8)
 
 (defn socket-path []
   (or (not-empty (System/getenv "KAJ_SOCKET"))
@@ -69,6 +76,103 @@
         (try (:table (edn/read-string (slurp f)))
              (catch Exception _ nil))))))
 
+(defn decode-b64
+  "Decode a standard base64 string into raw bytes, or nil on invalid input."
+  ^bytes [b64]
+  (when (and (string? b64) (not (str/blank? b64)))
+    (try (.decode (Base64/getDecoder) ^String b64)
+         (catch IllegalArgumentException _ nil))))
+
+(defn parse-delta-header
+  "Parse Kaj's 20-byte little-endian PhoneDeltaHeader from raw BYTES, or nil if truncated."
+  [^bytes b]
+  (when (and (bytes? b) (>= (alength b) 20))
+    (let [bb (.order (ByteBuffer/wrap b 0 20) ByteOrder/LITTLE_ENDIAN)
+          pane-id (bit-and 0xFFFF (.getShort bb 0))
+          gen (.getLong bb 2)
+          cols (bit-and 0xFFFF (.getShort bb 10))
+          rows (bit-and 0xFFFF (.getShort bb 12))
+          cursor-x (int (.getShort bb 14))
+          cursor-y (int (.getShort bb 16))
+          flags (bit-and 0xFF (.get bb 18))
+          changed-rows (bit-and 0xFF (.get bb 19))]
+      {:pane-id pane-id
+       :gen gen
+       :cols cols
+       :rows rows
+       :cursor-x cursor-x
+       :cursor-y cursor-y
+       :flags flags
+       :changed-rows changed-rows
+       :keyframe? (not (zero? (bit-and flags phone-flag-keyframe)))
+       :cursor-vis? (not (zero? (bit-and flags phone-flag-cursor-vis)))
+       :deflate? (not (zero? (bit-and flags phone-flag-deflate)))
+       :has-structured-val? (not (zero? (bit-and flags phone-flag-has-structured-val)))})))
+
+(defn decode-delta-frame
+  "Decode a full binary PhoneDeltaHeader + RLE RowDelta frame from BYTES."
+  [^bytes b]
+  (when-let [hdr (parse-delta-header b)]
+    (let [n (alength b)
+          bb (.order (ByteBuffer/wrap b) ByteOrder/LITTLE_ENDIAN)
+          changed (:changed-rows hdr)]
+      (loop [i 0 pos 20 rows-map {}]
+        (if (or (>= i changed) (> (+ pos 4) n))
+          (assoc hdr :rows-map rows-map)
+          (let [row-idx (bit-and 0xFFFF (.getShort bb pos))
+                run-count (bit-and 0xFFFF (.getShort bb (+ pos 2)))
+                [next-pos runs]
+                (loop [r 0 p (+ pos 4) acc []]
+                  (if (or (>= r run-count) (> (+ p 12) n))
+                    [p acc]
+                    (let [fg (bit-and 0xFFFFFFFF (.getInt bb p))
+                          bg (bit-and 0xFFFFFFFF (.getInt bb (+ p 4)))
+                          attrs (bit-and 0xFFFF (.getShort bb (+ p 8)))
+                          tlen (bit-and 0xFFFF (.getShort bb (+ p 10)))
+                          end (+ p 12 tlen)
+                          txt (if (<= end n)
+                                (String. b (int (+ p 12)) (int tlen) "UTF-8")
+                                "")]
+                      (recur (inc r) end (conj acc {:fg fg :bg bg :attrs attrs :text txt})))))]
+            (recur (inc i) next-pos (assoc rows-map row-idx runs))))))))
+
+(defn encode-delta-frame
+  "Encode a PhoneDeltaHeader + RLE RowDelta rows into Kaj's Section 5.2 binary wire format.
+  ROWS-MAP maps row-idx -> seq of {:fg :bg :attrs :text}."
+  ^bytes [{:keys [pane-id gen cols rows cursor-x cursor-y flags keyframe? cursor-vis? has-structured-val? rows-map]
+           :or {pane-id 1 gen 1 cols 80 rows 24 cursor-x 0 cursor-y 0 rows-map {}}}]
+  (let [flags (or flags
+                  (bit-or (if keyframe? phone-flag-keyframe 0)
+                          (if cursor-vis? phone-flag-cursor-vis 0)
+                          (if has-structured-val? phone-flag-has-structured-val 0)))
+        ordered (take 255 (sort-by key rows-map))
+        out (ByteArrayOutputStream.)
+        hdr-buf (.order (ByteBuffer/allocate 20) ByteOrder/LITTLE_ENDIAN)]
+    (.putShort hdr-buf 0 (unchecked-short pane-id))
+    (.putLong hdr-buf 2 (long gen))
+    (.putShort hdr-buf 10 (unchecked-short cols))
+    (.putShort hdr-buf 12 (unchecked-short rows))
+    (.putShort hdr-buf 14 (unchecked-short cursor-x))
+    (.putShort hdr-buf 16 (unchecked-short cursor-y))
+    (.put hdr-buf 18 (unchecked-byte flags))
+    (.put hdr-buf 19 (unchecked-byte (count ordered)))
+    (.write out (.array hdr-buf))
+    (doseq [[row-idx runs] ordered]
+      (let [rh (.order (ByteBuffer/allocate 4) ByteOrder/LITTLE_ENDIAN)]
+        (.putShort rh 0 (unchecked-short row-idx))
+        (.putShort rh 2 (unchecked-short (count runs)))
+        (.write out (.array rh)))
+      (doseq [{:keys [fg bg attrs text] :or {fg 0xFFF4D6CD bg 0xFF2E1E1E attrs 0 text ""}} runs]
+        (let [tb (.getBytes (str text) "UTF-8")
+              run-h (.order (ByteBuffer/allocate 12) ByteOrder/LITTLE_ENDIAN)]
+          (.putInt run-h 0 (unchecked-int fg))
+          (.putInt run-h 4 (unchecked-int bg))
+          (.putShort run-h 8 (unchecked-short attrs))
+          (.putShort run-h 10 (unchecked-short (alength tb)))
+          (.write out (.array run-h))
+          (.write out tb))))
+    (.toByteArray out)))
+
 (defn pane-frame
   ([pane-id] (pane-frame (socket-path) pane-id))
   ([path pane-id]
@@ -79,6 +183,25 @@
          (assoc res :table tbl)
          res)))))
 
+(defn pane-frame-bytes
+  "Fetch PANE-ID's latest binary delta frame as raw byte[], parsed header, and optional table."
+  ([pane-id] (pane-frame-bytes (socket-path) pane-id))
+  ([path pane-id]
+   (let [res (pane-frame path pane-id)]
+     (if-not (:ok res)
+       res
+       (let [raw (cond (bytes? (:bytes res)) (:bytes res)
+                       (string? (:delta_b64 res)) (decode-b64 (:delta_b64 res))
+                       :else nil)
+             hdr (when raw (parse-delta-header raw))]
+         (if (and raw hdr)
+           (cond-> {:ok true
+                    :pane-id (:pane-id hdr)
+                    :bytes raw
+                    :header hdr}
+             (contains? res :table) (assoc :table (:table res)))
+           {:ok false :error "invalid frame bytes"}))))))
+
 (defn send-input!
   "Forward UTF-8 / VT key bytes to PANE-ID's PTY via `kaj ctl input <id> <b64>`."
   ([pane-id text] (send-input! (socket-path) pane-id text))
@@ -88,13 +211,28 @@
      (not (string? text)) {:ok false :error "invalid text"}
      (> (count text) 2048) {:ok false :error "input too large"}
      :else
-     (let [b64 (.encodeToString (java.util.Base64/getEncoder) (.getBytes ^String text "UTF-8"))]
+     (let [b64 (.encodeToString (Base64/getEncoder) (.getBytes ^String text "UTF-8"))]
        (send-command path (str "input " pane-id " " b64))))))
+
+(defn- normalize-ctl-req
+  "Accept either {:op \"tab.select\" :arg 2} or {:cmd \"tab.select 2\"}."
+  [req]
+  (cond
+    (and (map? req) (some? (:op req)))
+    {:op (:op req) :arg (:arg req)}
+    (and (map? req) (string? (:cmd req)))
+    (if (re-find #"[\r\n\u0000]" (:cmd req))
+      {:op "" :arg (:cmd req)}
+      (let [trimmed (str/trim (:cmd req))
+            [op arg] (str/split trimmed #"[ \t]+" 2)]
+        {:op op :arg arg}))
+    :else req))
 
 (defn ctl!
   ([op] (ctl! (socket-path) op))
-  ([path {:keys [op arg]}]
-   (let [allowed #{"tab.new" "tab.close" "tab.next" "tab.prev" "tab.select"
+  ([path req]
+   (let [{:keys [op arg]} (normalize-ctl-req req)
+         allowed #{"tab.new" "tab.close" "tab.next" "tab.prev" "tab.select"
                    "tab.move_left" "tab.move_right" "tab.rename" "focus" "checkpoint"}]
      (cond (not (contains? allowed op))
            {:ok false :error (str "unsupported op: " op)}
