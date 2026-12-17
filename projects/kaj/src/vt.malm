@@ -13,8 +13,10 @@
 (defconst ^u32 attr-dim 16u32)
 (defconst ^u32 attr-inverse 32u32)
 
-(defconst ^u32 default-fg 0xFFE5E9F0u32)
-(defconst ^u32 default-bg 0xFF141820u32)
+;; Catppuccin Mocha defaults (matching desktop/configs/ghostty/themes/catppuccin-mocha).
+;; Distinct from all 16 ANSI palette entries so default fg/bg never collide with SGR 30..37/40..47.
+(defconst ^u32 default-fg 0xFFCDD6F4u32)
+(defconst ^u32 default-bg 0xFF1E1E2Eu32)
 
 (defenum VtState u8
   [:ground
@@ -48,6 +50,7 @@
    ^bool has-cur-param
    ^u8 private-prefix
    ^u8 intermediate
+   ^bool used-colon
    ^u32 utf8-cp
    ^u8 utf8-rem
    ^u32 utf8-min]
@@ -61,6 +64,7 @@
               :has-cur-param false
               :private-prefix 0u8
               :intermediate 0u8
+              :used-colon false
               :utf8-cp 0u32
               :utf8-rem 0u8
               :utf8-min 0u32}})
@@ -76,7 +80,8 @@
   (set! (. p :cur-param) 0u16)
   (set! (. p :has-cur-param) false)
   (set! (. p :private-prefix) 0u8)
-  (set! (. p :intermediate) 0u8))
+  (set! (. p :intermediate) 0u8)
+  (set! (. p :used-colon) false))
 
 (defn- ^bool csi-push-param [^(&mut VtParser) p]
   (if (< (. p :param-count) max-csi-params)
@@ -232,7 +237,8 @@
             (set! (. p :has-cur-param) true)
             (StepOut :none 0u32))
           (if (or (= b 0x3Bu8) (= b 0x3Au8)) ;; ';' or ':' subparam separator
-            (do (csi-push-param p)
+            (do (if (= b 0x3Au8) (set! (. p :used-colon) true) false)
+                (csi-push-param p)
                 (StepOut :none 0u32))
             (if (and (>= b 0x20u8) (<= b 0x2Fu8))
               (do (if (. p :has-cur-param) (csi-push-param p) false)
@@ -455,24 +461,25 @@
         false))))
 
 ;; Map xterm 256-color index [0..255] to 0xAARRGGBB (alpha=0xFF).
+;; Indices 0..15 use Catppuccin Mocha (matching desktop/configs/ghostty/themes/catppuccin-mocha).
 (defn ^u32 xterm-color256 [^u8 idx]
   (if (< idx 16u8)
-    (if (= idx 0u8) 0xFF141820u32
-      (if (= idx 1u8) 0xFFBF616Au32
-        (if (= idx 2u8) 0xFFA3BE8Cu32
-          (if (= idx 3u8) 0xFFEBCB8Bu32
-            (if (= idx 4u8) 0xFF81A1C1u32
-              (if (= idx 5u8) 0xFFB48EADu32
-                (if (= idx 6u8) 0xFF88C0D0u32
-                  (if (= idx 7u8) 0xFFE5E9F0u32
-                    (if (= idx 8u8) 0xFF4C566Au32
-                      (if (= idx 9u8) 0xFFD06F79u32
-                        (if (= idx 10u8) 0xFFB1D196u32
-                          (if (= idx 11u8) 0xFFF0D399u32
-                            (if (= idx 12u8) 0xFF88C0D0u32
-                              (if (= idx 13u8) 0xFFC895BFu32
-                                (if (= idx 14u8) 0xFF93CCDCu32
-                                  0xFFECEFF4u32)))))))))))))))
+    (if (= idx 0u8) 0xFF45475Au32
+      (if (= idx 1u8) 0xFFF38BA8u32
+        (if (= idx 2u8) 0xFFA6E3A1u32
+          (if (= idx 3u8) 0xFFF9E2AFu32
+            (if (= idx 4u8) 0xFF89B4FAu32
+              (if (= idx 5u8) 0xFFF5C2E7u32
+                (if (= idx 6u8) 0xFF94E2D5u32
+                  (if (= idx 7u8) 0xFFA6ADC8u32
+                    (if (= idx 8u8) 0xFF585B70u32
+                      (if (= idx 9u8) 0xFFF38BA8u32
+                        (if (= idx 10u8) 0xFFA6E3A1u32
+                          (if (= idx 11u8) 0xFFF9E2AFu32
+                            (if (= idx 12u8) 0xFF89B4FAu32
+                              (if (= idx 13u8) 0xFFF5C2E7u32
+                                (if (= idx 14u8) 0xFF94E2D5u32
+                                  0xFFBAC2DEu32)))))))))))))))
     (if (< idx 232u8)
       (let [^u32 c (as u32 (- idx 16u8))
             ^u32 ri (quot c 36u32)

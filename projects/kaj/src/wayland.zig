@@ -911,6 +911,15 @@ pub const WaylandClient = struct {
                     }
                 },
                 2 => { // leave(serial, surface)
+                    self.mods = .{};
+                    self.phys_lshift = false;
+                    self.phys_rshift = false;
+                    self.phys_lctrl = false;
+                    self.phys_rctrl = false;
+                    self.phys_lalt = false;
+                    self.phys_ralt = false;
+                    self.phys_lsuper = false;
+                    self.phys_rsuper = false;
                     if (self.kb_focus_pane != 0) {
                         const prev = self.kb_focus_pane;
                         self.kb_focus_pane = 0;

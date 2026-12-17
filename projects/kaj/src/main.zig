@@ -647,18 +647,22 @@ const Daemon = struct {
                 _ = p.publishIfDue(t_ms);
             };
 
-            // 4. Control socket requests (SO_PEERCRED uid-verified)
+            // 4. Control socket requests (SO_PEERCRED uid-verified, non-blocking)
             if ((pfds[ctl_slot].revents & linux.POLL.IN) != 0) {
-                const cfd_rc = linux.accept4(self.listen_fd, null, null, linux.SOCK.CLOEXEC);
+                const cfd_rc = linux.accept4(self.listen_fd, null, null, linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC);
                 if (@as(isize, @bitCast(cfd_rc)) >= 0) {
                     const cfd: i32 = @intCast(cfd_rc);
                     defer _ = linux.close(cfd);
                     sgtg2.verifyPeerUid(cfd) catch continue;
-                    const n_rc = linux.read(cfd, &req_buf, req_buf.len);
-                    const n_s: isize = @bitCast(n_rc);
-                    if (n_s > 0) {
-                        const reply = self.handleCtlCommand(req_buf[0..@intCast(n_s)], &reply_buf);
-                        _ = linux.write(cfd, reply.ptr, reply.len);
+                    var cpfd = [_]linux.pollfd{.{ .fd = cfd, .events = linux.POLL.IN, .revents = 0 }};
+                    const cprc = linux.poll(&cpfd, 1, 20);
+                    if (@as(isize, @bitCast(cprc)) > 0 and (cpfd[0].revents & linux.POLL.IN) != 0) {
+                        const n_rc = linux.read(cfd, &req_buf, req_buf.len);
+                        const n_s: isize = @bitCast(n_rc);
+                        if (n_s > 0) {
+                            const reply = self.handleCtlCommand(req_buf[0..@intCast(n_s)], &reply_buf);
+                            _ = linux.write(cfd, reply.ptr, reply.len);
+                        }
                     }
                 }
             }

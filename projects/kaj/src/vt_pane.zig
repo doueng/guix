@@ -26,13 +26,31 @@ pub fn argbToRgba(argb: u32) u32 {
 
 /// Catppuccin Mocha defaults matching `desktop/configs/ghostty/{config,tokens.conf}`.
 pub const mocha_bg_rgba: u32 = 0x8C2E1E1E; // #1e1e2e @ 55% alpha (frosted glass)
+pub const mocha_bg_opaque_rgba: u32 = 0xFF2E1E1E; // #1e1e2e @ 100% alpha (for inverse/dim blend)
 pub const mocha_fg_rgba: u32 = 0xFFF4D6CD; // #cdd6f4
 pub const mocha_cursor_rgba: u32 = 0xFFF7A6CB; // #cba6f7
 
 fn mapColorToSgtg2(argb: u32, is_bg: bool) u32 {
-    if (argb == vt.default_bg) return if (is_bg) mocha_bg_rgba else 0xFF2E1E1E;
+    if (argb == vt.default_bg) return if (is_bg) mocha_bg_rgba else mocha_bg_opaque_rgba;
     if (argb == vt.default_fg) return mocha_fg_rgba;
     return argbToRgba(argb);
+}
+
+fn faintChannel(f: u32, b: u32) u32 {
+    const ff: f32 = @floatFromInt(f);
+    const bb: f32 = @floatFromInt(b);
+    const v = @round(@sqrt((ff * ff + bb * bb) * 0.5));
+    return @intFromFloat(std.math.clamp(v, 0.0, 255.0));
+}
+
+/// Blend SGR 2 (dim/faint) foreground 50% toward background in approximate linear light,
+/// matching Ghostty / `brygga-panes` faint rendering.
+pub fn blendFaintRgba(fg_rgba: u32, bg_rgba: u32) u32 {
+    const r = faintChannel(fg_rgba & 0xFF, bg_rgba & 0xFF);
+    const g = faintChannel((fg_rgba >> 8) & 0xFF, (bg_rgba >> 8) & 0xFF);
+    const b = faintChannel((fg_rgba >> 16) & 0xFF, (bg_rgba >> 16) & 0xFF);
+    const a = (fg_rgba >> 24) & 0xFF;
+    return (a << 24) | (b << 16) | (g << 8) | r;
 }
 
 fn mapAttrsToSgtg2(vt_attrs: u32, custom_bg: bool) u32 {
@@ -87,6 +105,13 @@ pub const Pane = struct {
     fg_rgba: u32 = vt.default_fg,
     bg_rgba: u32 = vt.default_bg,
     cur_attrs: u32 = 0,
+    cursor_style: u8 = sgtg2.CURSOR_UNDERLINE,
+    has_published: bool = false,
+    last_pub_cx: u16 = 0,
+    last_pub_cy: u16 = 0,
+    last_pub_cursor_vis: bool = true,
+    last_pub_cursor_style: u8 = sgtg2.CURSOR_UNDERLINE,
+    last_pub_focused: bool = true,
     cells: []sgtg2.TermCell = &.{},
     alt_cells: []sgtg2.TermCell = &.{},
     dirty_rows: [8]u64 = @splat(0),
@@ -560,10 +585,32 @@ pub const Pane = struct {
         self.full_dirty = true;
     }
 
+    fn writeReply(self: *Pane, bytes: []const u8) void {
+        if (self.pty_master_fd >= 0 and bytes.len > 0) {
+            pty.writeAll(self.pty_master_fd, bytes);
+        }
+    }
+
     fn handleCsi(self: *Pane, final: u8, now_ms: i64) void {
         const p = &self.parser;
         if (p.private_prefix == '?') {
-            if (final == 'h' or final == 'l') {
+            if (p.intermediate == '$' and final == 'p') {
+                // DECRQM: Report DEC Private Mode status (1=set, 2=reset, 0=unsupported)
+                const mode = vt.parser_param_raw(p, 0, 0);
+                const status: u8 = switch (mode) {
+                    2026 => if (self.cur.sync_hold) 1 else 2,
+                    25 => if (self.cur.cursor_visible) 1 else 2,
+                    7 => if (self.cur.auto_wrap) 1 else 2,
+                    1049, 1047, 47 => if (self.cur.alt_screen) 1 else 2,
+                    else => 0,
+                };
+                var rbuf: [32]u8 = undefined;
+                if (std.fmt.bufPrint(&rbuf, "\x1b[?{d};{d}$y", .{ mode, status })) |s| {
+                    self.writeReply(s);
+                } else |_| {}
+                return;
+            }
+            if (p.intermediate == 0 and (final == 'h' or final == 'l')) {
                 const enable = (final == 'h');
                 const n = @max(p.param_count, 1);
                 for (0..n) |i| {
@@ -594,10 +641,48 @@ pub const Pane = struct {
             }
             return;
         }
+        if (p.private_prefix == '>') {
+            if (p.intermediate == 0 and final == 'q') {
+                // XTVERSION query
+                self.writeReply("\x1bP>|kaj 0.1.0\x1b\\");
+            }
+            return;
+        }
+        if (p.private_prefix != 0) return;
+
+        if (p.intermediate == ' ' and final == 'q') {
+            // DECSCUSR: cursor style (0 resets to user default underline)
+            const ps = vt.parser_param_raw(p, 0, 0);
+            self.cursor_style = switch (ps) {
+                1, 2 => sgtg2.CURSOR_BLOCK,
+                5, 6 => sgtg2.CURSOR_BAR,
+                else => sgtg2.CURSOR_UNDERLINE,
+            };
+            return;
+        }
+        if (p.intermediate != 0) return;
 
         const grid = self.activeCells();
         const c: usize = self.cur.cols;
         switch (final) {
+            'c' => {
+                // DA1: Primary Device Attributes
+                if (vt.parser_param_raw(p, 0, 0) == 0) {
+                    self.writeReply("\x1b[?62;22c");
+                }
+            },
+            'n' => {
+                // DSR: Device Status Report
+                const mode = vt.parser_param_raw(p, 0, 0);
+                if (mode == 5) {
+                    self.writeReply("\x1b[0n");
+                } else if (mode == 6) {
+                    var rbuf: [32]u8 = undefined;
+                    if (std.fmt.bufPrint(&rbuf, "\x1b[{d};{d}R", .{ self.cur.cy + 1, self.cur.cx + 1 })) |s| {
+                        self.writeReply(s);
+                    } else |_| {}
+                }
+            },
             'A' => vt.cursor_move_up(&self.cur, vt.parser_param(p, 0, 1)),
             'B' => vt.cursor_move_down(&self.cur, vt.parser_param(p, 0, 1)),
             'C' => vt.cursor_move_right(&self.cur, vt.parser_param(p, 0, 1)),
@@ -731,6 +816,10 @@ pub const Pane = struct {
                     if (i + 2 < p.param_count and p.params[i + 1] == 5) {
                         self.fg_rgba = vt.xterm_color256(@truncate(p.params[i + 2]));
                         i += 2;
+                    } else if (p.used_colon and i + 5 < p.param_count and p.params[i + 1] == 2) {
+                        // ISO-8613-3 colon form: 38:2:<colorspace>:R:G:B
+                        self.fg_rgba = vt.pack_rgba(@truncate(p.params[i + 3]), @truncate(p.params[i + 4]), @truncate(p.params[i + 5]));
+                        i += 5;
                     } else if (i + 4 < p.param_count and p.params[i + 1] == 2) {
                         self.fg_rgba = vt.pack_rgba(@truncate(p.params[i + 2]), @truncate(p.params[i + 3]), @truncate(p.params[i + 4]));
                         i += 4;
@@ -742,6 +831,9 @@ pub const Pane = struct {
                     if (i + 2 < p.param_count and p.params[i + 1] == 5) {
                         self.bg_rgba = vt.xterm_color256(@truncate(p.params[i + 2]));
                         i += 2;
+                    } else if (p.used_colon and i + 5 < p.param_count and p.params[i + 1] == 2) {
+                        self.bg_rgba = vt.pack_rgba(@truncate(p.params[i + 3]), @truncate(p.params[i + 4]), @truncate(p.params[i + 5]));
+                        i += 5;
                     } else if (i + 4 < p.param_count and p.params[i + 1] == 2) {
                         self.bg_rgba = vt.pack_rgba(@truncate(p.params[i + 2]), @truncate(p.params[i + 3]), @truncate(p.params[i + 4]));
                         i += 4;
@@ -768,6 +860,10 @@ pub const Pane = struct {
                 @memcpy(self.cwd_buf[0..cn], path[0..cn]);
                 self.cwd_len = cn;
             }
+        } else if (std.mem.eql(u8, s, "10;?")) {
+            self.writeReply("\x1b]10;rgb:cdcd/d6d6/f4f4\x07");
+        } else if (std.mem.eql(u8, s, "11;?")) {
+            self.writeReply("\x1b]11;rgb:1e1e/1e1e/2e2e\x07");
         } else if (std.mem.startsWith(u8, s, "7501;")) {
             const st = s[5..];
             if (std.mem.indexOf(u8, st, "working") != null) {
@@ -798,7 +894,14 @@ pub const Pane = struct {
     pub fn publishIfDue(self: *Pane, now_ms: i64) ?u64 {
         if (self.mode != .pty_vt or self.slab_rw == null) return null;
         if (!vt.sync_may_publish(&self.cur, @max(now_ms, 0))) return null;
-        var any_dirty = self.full_dirty;
+        const show_cursor = self.cur.cursor_visible and self.scroll_offset == 0;
+        const cursor_changed = !self.has_published or
+            self.cur.cx != self.last_pub_cx or
+            self.cur.cy != self.last_pub_cy or
+            show_cursor != self.last_pub_cursor_vis or
+            self.cursor_style != self.last_pub_cursor_style or
+            self.focused != self.last_pub_focused;
+        var any_dirty = self.full_dirty or cursor_changed;
         if (!any_dirty) {
             for (self.dirty_rows) |w| if (w != 0) {
                 any_dirty = true;
@@ -806,6 +909,10 @@ pub const Pane = struct {
             };
         }
         if (!any_dirty) return null;
+        if (!self.full_dirty and cursor_changed) {
+            self.markRowDirty(self.last_pub_cy);
+            self.markRowDirty(self.cur.cy);
+        }
 
         const grid = self.activeCells();
         const slot = self.writer.beginFrame();
@@ -813,7 +920,6 @@ pub const Pane = struct {
         const r_usize: usize = self.cur.rows;
         const n = @min(grid.len, sgtg2.MAX_CELLS);
 
-        const show_cursor = self.cur.cursor_visible and self.scroll_offset == 0;
         slot.meta.flags = sgtg2.FLAG_READY |
             (if (self.focused) sgtg2.FLAG_FOCUSED else 0) |
             (if (show_cursor) sgtg2.FLAG_CURSOR_VIS else 0) |
@@ -827,13 +933,13 @@ pub const Pane = struct {
         slot.meta.cursor_y_px = @floatFromInt(@as(u32, self.pad_y) + @as(u32, self.cur.cy) * @as(u32, self.cell_h));
         slot.meta.cursor_w_px = @floatFromInt(self.cell_w);
         slot.meta.cursor_h_px = @floatFromInt(self.cell_h);
-        slot.meta.cursor_style = sgtg2.CURSOR_UNDERLINE;
+        slot.meta.cursor_style = self.cursor_style;
         slot.meta.cursor_rgba = mocha_cursor_rgba;
         slot.meta.bg_rgba = mocha_bg_rgba;
         slot.meta.fg_rgba = mocha_fg_rgba;
         slot.meta.row_dirty = if (self.full_dirty) @splat(std.math.maxInt(u64)) else self.dirty_rows;
 
-        // Publish rows (supporting scrollback view when scroll_offset > 0) with ARGB->RGBA + attr conversion
+        // Publish rows (supporting scrollback view when scroll_offset > 0) with ARGB->RGBA + dim + attr conversion
         const sb_off = if (self.cur.alt_screen) 0 else @min(self.scroll_offset, self.sb_count);
         for (0..r_usize) |row| {
             const dst_row = row * c_usize;
@@ -846,10 +952,15 @@ pub const Pane = struct {
                 for (0..c_usize) |col| {
                     const cell = if (col < src.len) src[col] else self.blankCell();
                     const custom_bg = cell.bg_rgba != vt.default_bg;
+                    var fg_out = mapColorToSgtg2(cell.fg_rgba, false);
+                    const bg_out = mapColorToSgtg2(cell.bg_rgba, true);
+                    if ((cell.attrs & vt.attr_dim) != 0) {
+                        fg_out = blendFaintRgba(fg_out, if (custom_bg) bg_out else mocha_bg_opaque_rgba);
+                    }
                     slot.cells[dst_row + col] = .{
                         .cp = cell.cp,
-                        .fg_rgba = mapColorToSgtg2(cell.fg_rgba, false),
-                        .bg_rgba = mapColorToSgtg2(cell.bg_rgba, true),
+                        .fg_rgba = fg_out,
+                        .bg_rgba = bg_out,
                         .attrs = mapAttrsToSgtg2(cell.attrs, custom_bg),
                     };
                 }
@@ -858,10 +969,15 @@ pub const Pane = struct {
                 for (0..c_usize) |col| {
                     const cell = grid[src_row + col];
                     const custom_bg = cell.bg_rgba != vt.default_bg;
+                    var fg_out = mapColorToSgtg2(cell.fg_rgba, false);
+                    const bg_out = mapColorToSgtg2(cell.bg_rgba, true);
+                    if ((cell.attrs & vt.attr_dim) != 0) {
+                        fg_out = blendFaintRgba(fg_out, if (custom_bg) bg_out else mocha_bg_opaque_rgba);
+                    }
                     slot.cells[dst_row + col] = .{
                         .cp = cell.cp,
-                        .fg_rgba = mapColorToSgtg2(cell.fg_rgba, false),
-                        .bg_rgba = mapColorToSgtg2(cell.bg_rgba, true),
+                        .fg_rgba = fg_out,
+                        .bg_rgba = bg_out,
                         .attrs = mapAttrsToSgtg2(cell.attrs, custom_bg),
                     };
                 }
@@ -871,6 +987,12 @@ pub const Pane = struct {
         const gen = self.writer.commitFrame();
         self.full_dirty = false;
         self.dirty_rows = @splat(0);
+        self.has_published = true;
+        self.last_pub_cx = self.cur.cx;
+        self.last_pub_cy = self.cur.cy;
+        self.last_pub_cursor_vis = show_cursor;
+        self.last_pub_cursor_style = self.cursor_style;
+        self.last_pub_focused = self.focused;
         if (self.wake_fd >= 0) sgtg2.signalWake(self.wake_fd);
         return gen;
     }

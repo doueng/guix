@@ -183,11 +183,13 @@ pub const SegelIpc = struct {
             off += @intCast(s);
         }
 
-        // Wait briefly for reply so segel finishes applying before we close
+        // Wait briefly for reply so segel finishes applying before we close (never block if timed out)
         var pfd = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
-        _ = linux.poll(&pfd, 1, 50);
-        var reply: [512]u8 = undefined;
-        _ = linux.read(fd, &reply, reply.len);
+        const prc = linux.poll(&pfd, 1, 50);
+        if (@as(isize, @bitCast(prc)) > 0 and (pfd[0].revents & linux.POLL.IN) != 0) {
+            var reply: [512]u8 = undefined;
+            _ = linux.read(fd, &reply, reply.len);
+        }
         return true;
     }
 };

@@ -268,3 +268,65 @@ test "ARGB->RGBA packing, resizeFromPixels metrics, and real POSIX PTY drain" {
     }
     try std.testing.expect(found);
 }
+
+test "Catppuccin Mocha palette, SGR 2 dim blend, private CSI guard, cursor-only publish, and capability queries" {
+    const gpa = std.testing.allocator;
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 11, 80, 24);
+    defer pane.deinit(gpa);
+
+    // 1. Catppuccin Mocha 16-color palette (red #f38ba8, yellow #f9e2af, blue #89b4fa, bright black #585b70)
+    //    and private CSI >4;2m / >5u must NOT leak into SGR underline/dim or cursor restore!
+    pane.feedVt("\x1b[>4;2m\x1b[>5u\x1b[31mR\x1b[33mY\x1b[94mB\x1b[90mG\x1b[0;2mD\x1b[0m", 100);
+    _ = pane.publishIfDue(100) orelse return error.TestUnexpectedResult;
+    const snap = sgtg2.beginRead(pane.slab_ro.?).?;
+
+    // 'R' has Mocha red (#f38ba8 -> RGBA 0xFFA88BF3) and NO underline from >4;2m
+    try std.testing.expectEqual(@as(u32, 'R'), snap.slot.cells[0].cp);
+    try std.testing.expectEqual(@as(u32, 0xFFA88BF3), snap.slot.cells[0].fg_rgba);
+    try std.testing.expectEqual(@as(u32, 0), snap.slot.cells[0].attrs & sgtg2.ATTR_UNDERLINE_MASK);
+    // 'Y' has Mocha yellow (#f9e2af -> RGBA 0xFFAFE2F9)
+    try std.testing.expectEqual(@as(u32, 0xFFAFE2F9), snap.slot.cells[1].fg_rgba);
+    // 'B' has Mocha blue (#89b4fa -> RGBA 0xFFFAB489)
+    try std.testing.expectEqual(@as(u32, 0xFFFAB489), snap.slot.cells[2].fg_rgba);
+    // 'G' has Mocha surface2 (#585b70 -> RGBA 0xFF705B58)
+    try std.testing.expectEqual(@as(u32, 0xFF705B58), snap.slot.cells[3].fg_rgba);
+    // 'D' has SGR 2 dim applied: noticeably dimmer than full mocha_fg_rgba (#cdd6f4)
+    const dim_r = snap.slot.cells[4].fg_rgba & 0xFF;
+    const full_r = vt_pane.mocha_fg_rgba & 0xFF;
+    try std.testing.expect(dim_r < full_r - 30 and dim_r > 80);
+
+    // 2. Cursor-only movement (e.g. agy Space: \x1b[?25l\x1b[C\x1b[?25h) MUST trigger publish!
+    try std.testing.expect(pane.publishIfDue(110) == null); // nothing changed
+    pane.feedVt("\x1b[?25l\x1b[C\x1b[?25h", 120);
+    const gen_sp = pane.publishIfDue(120) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(gen_sp > 1);
+    const snap2 = sgtg2.beginRead(pane.slab_ro.?).?;
+    try std.testing.expectEqual(@as(f32, @floatFromInt(@as(u32, pane.pad_x) + 6 * @as(u32, pane.cell_w))), snap2.meta.cursor_x_px);
+
+    // 3. Colon-separated ISO-8613-3 truecolor: 38:2::17:34:51m
+    pane.feedVt("\x1b[38:2::17:34:51mC", 130);
+    try std.testing.expectEqual(@as(u32, 0xFF112233), pane.cells[6].fg_rgba);
+
+    // 4. Capability queries write proper replies back to PTY master fd
+    var fds: [2]i32 = .{ -1, -1 };
+    const prc = std.os.linux.pipe2(&fds, .{ .NONBLOCK = true, .CLOEXEC = true });
+    try std.testing.expect(@as(isize, @bitCast(prc)) == 0);
+    defer _ = std.os.linux.close(fds[0]);
+    pane.pty_master_fd = fds[1];
+    defer {
+        pane.pty_master_fd = -1;
+        _ = std.os.linux.close(fds[1]);
+    }
+    pane.feedVt("\x1b[>q\x1b[c\x1b[?2026$p\x1b]11;?\x07\x1b[6n", 140);
+    var reply_buf: [256]u8 = undefined;
+    const rrc = std.os.linux.read(fds[0], &reply_buf, reply_buf.len);
+    const rs: isize = @bitCast(rrc);
+    try std.testing.expect(rs > 0);
+    const reply = reply_buf[0..@intCast(rs)];
+    try std.testing.expect(std.mem.indexOf(u8, reply, "\x1bP>|kaj ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reply, "\x1b[?62;22c") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reply, "\x1b[?2026;2$y") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reply, "\x1b]11;rgb:1e1e/1e1e/2e2e\x07") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reply, "\x1b[1;8R") != null);
+}
