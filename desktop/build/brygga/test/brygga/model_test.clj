@@ -2,6 +2,9 @@
   (:require [babashka.process :as p]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [clojure.test.check :as tc]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]
             [brygga.keys :as keys]
             [brygga.model :as m]))
 
@@ -331,3 +334,70 @@
     (is (nil? (m/resize-request layout "missing" "right" 0.1)) "absent block must not return root split"))
   (is (= 250 (m/retry-ms -1)) "negative attempt clamps to 0")
   (is (= 250 (m/retry-ms -100))))
+
+(defn- label-tree
+  "Assigns distinct leaf :block_id values deterministically from a pure tree shape."
+  ([shape] (first (label-tree shape 0)))
+  ([shape n]
+   (if (= :leaf shape)
+     [{:block_id (str "b" n)} (inc n)]
+     (let [[dir ratio b-shape a-shape] shape
+           [b n1] (label-tree b-shape n)
+           [a n2] (label-tree a-shape n1)]
+       [{:split {:direction dir :ratio ratio :before b :after a}} n2]))))
+
+(defn- gen-shape [depth]
+  (if (zero? depth)
+    (gen/return :leaf)
+    (gen/frequency
+     [[1 (gen/return :leaf)]
+      [2 (gen/tuple (gen/elements ["horizontal" "vertical"])
+                    (gen/elements [0.15 0.3 0.5 0.7 0.85])
+                    (gen-shape (dec depth))
+                    (gen-shape (dec depth)))]])))
+
+(defn- layout-leaves [n]
+  (if-let [sp (:split n)]
+    (concat (layout-leaves (:before sp)) (layout-leaves (:after sp)))
+    (when-let [b (:block_id n)] [b])))
+
+(defn- has-matching-ancestor? [node block orient]
+  (when-let [sp (:split node)]
+    (let [in-before (some #{block} (layout-leaves (:before sp)))
+          in-after (some #{block} (layout-leaves (:after sp)))]
+      (when (or in-before in-after)
+        (or (= orient (:direction sp))
+            (boolean (has-matching-ancestor? (if in-before (:before sp) (:after sp)) block orient)))))))
+
+(deftest property-resize-request-respects-presence-orientation-and-bounds
+  (let [seen (atom #{})
+        r (tc/quick-check 250
+                          (prop/for-all [shape (gen-shape 3)
+                                         dir (gen/elements ["left" "right" "up" "down" "bogus"])
+                                         delta (gen/elements [0.05 0.1 0.5 1.0])
+                                         pick (gen/choose 0 20)
+                                         absent? gen/boolean]
+                            (let [layout (label-tree shape)
+                                  leaves (vec (layout-leaves layout))
+                                  block (if (or absent? (empty? leaves))
+                                          "missing-block"
+                                          (nth leaves (mod pick (count leaves))))
+                                  orient ({"left" "horizontal" "right" "horizontal"
+                                           "up" "vertical" "down" "vertical"} dir)
+                                  req (m/resize-request layout block dir delta)
+                                  expect? (boolean (and orient (some #{block} leaves)
+                                                        (has-matching-ancestor? layout block orient)))]
+                              (when (not (some #{block} leaves)) (swap! seen conj :absent))
+                              (when expect? (swap! seen conj :resized))
+                              (when (and orient (some #{block} leaves) (not expect?)) (swap! seen conj :no-matching-orient))
+                              (when (nil? orient) (swap! seen conj :bad-dir))
+                              (if expect?
+                                (and (some? req)
+                                     (= orient (:direction req))
+                                     (<= 0.1 (:ratio req) 0.9)
+                                     (contains? (set leaves) (:before_block_id req))
+                                     (contains? (set leaves) (:after_block_id req))
+                                     (not= (:before_block_id req) (:after_block_id req)))
+                                (nil? req)))))]
+    (is (:pass? r) (pr-str (select-keys r [:seed :shrunk])))
+    (is (= #{:absent :resized :no-matching-orient :bad-dir} @seen))))

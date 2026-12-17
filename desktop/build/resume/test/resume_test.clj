@@ -71,29 +71,91 @@
 (defn- unb64 [s] (String. (.decode (Base64/getDecoder) ^String s) "UTF-8"))
 (defn- verify [seq tok]
   (let [[_ body mac] (re-matches #"(?s)\u001b]7577;(.*):mac=([0-9a-f]{64})\u001b\\" seq)
-        pairs (into {} (map #(str/split % #"=" 2)) (str/split body #":"))]
-    (when (= mac (sha (str body ":" tok)))
-      {:pid (parse-long (pairs "pid")) :time (parse-long (pairs "time"))
-       :argv (mapv unb64 (str/split (pairs "argv") #"," -1))
-       :cwd (some-> (pairs "cwd") unb64)})))
+        pairs (when body (into {} (map #(str/split % #"=" 2)) (str/split body #":")))]
+    (when (and body (= mac (sha (str body ":" tok))))
+      (if (= "1" (pairs "clear"))
+        {:pid (parse-long (pairs "pid")) :time (parse-long (pairs "time")) :clear true}
+        {:pid (parse-long (pairs "pid")) :time (parse-long (pairs "time"))
+         :argv (mapv unb64 (str/split (pairs "argv") #"," -1))
+         :cwd (some-> (pairs "cwd") unb64)}))))
 
-(def gen-text (gen/fmap str/join (gen/vector (gen/frequency [[8 gen/char-alphanumeric] [2 (gen/elements [\space \- \/ \. \: \; \, \= \$ \é \u202e \u4e2d \n \u0085])]]) 0 30)))
+(defn- safe-text? [s]
+  (and (string? s)
+       (every? #(let [c (int %)] (and (>= c 0x20) (not (<= 0x7f c 0x9f)))) s)))
+
+(defn- expected-ok?
+  [{:keys [pid time argv cwd clear]}]
+  (and (pos-int? pid)
+       (pos-int? time)
+       (if clear
+         true
+         (let [[prog] argv]
+           (and (seq argv) (<= (count argv) 64)
+                (not (str/blank? prog))
+                (not (str/starts-with? prog "-"))
+                (or (not (str/includes? prog "/")) (str/starts-with? prog "/"))
+                (every? safe-text? argv)
+                (or (nil? cwd) (and (safe-text? cwd) (str/starts-with? cwd "/"))))))))
+
+(defn- expected-byte-len
+  [{:keys [pid time argv cwd clear]}]
+  (let [b64 #(.encodeToString (Base64/getEncoder) (.getBytes ^String % "UTF-8"))
+        body (if clear
+               (str "pid=" pid ":time=" time ":clear=1")
+               (str "pid=" pid ":time=" time ":argv=" (str/join "," (map b64 argv))
+                    (when cwd (str ":cwd=" (b64 cwd)))))]
+    (+ (count (.getBytes (str "\u001b]7577;" body ":mac=") "UTF-8")) 64 2)))
+
+(def gen-token
+  (gen/fmap str/join
+            (gen/vector (gen/elements (seq "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")) 22 64)))
+
+(def gen-text
+  (gen/frequency
+   [[7 (gen/fmap str/join (gen/vector (gen/frequency [[8 gen/char-alphanumeric]
+                                                      [2 (gen/elements [\space \- \/ \. \: \; \, \= \$ \é \u202e \u4e2d \n \u0085])]])
+                                      0 30))]
+    [1 (gen/return (apply str (repeat 1700 "x")))]]))
+
 (def gen-report
-  (gen/hash-map :pid (gen/choose 1 4194304) :time (gen/choose 1 2000000000)
-                :argv (gen/vector gen-text 1 8)
-                :cwd (gen/one-of [(gen/return nil) (gen/fmap #(str "/" %) gen-text)])))
+  (gen/hash-map
+   :pid (gen/frequency [[6 (gen/choose 1 4194304)] [1 (gen/elements [0 -1])]])
+   :time (gen/frequency [[8 (gen/choose 1 2000000000)] [1 (gen/return 0)]])
+   :clear (gen/frequency [[5 (gen/return false)] [1 (gen/return true)]])
+   :argv (gen/vector gen-text 1 8)
+   :cwd (gen/one-of [(gen/return nil)
+                     (gen/fmap #(str "/" %) gen-text)
+                     (gen/elements ["rel/path" "/ok\nbad"])])))
 
 (deftest any-report-rex-gets-is-the-command-that-was-asked-for
-  (let [r (tc/quick-check 300
-            (prop/for-all [report gen-report]
-              (let [s (resume/sequence-for report token)
-                    ok? (and (re-matches #"[^-/\x00-\x1f\x7f-\x9f].*|/.*" (first (:argv report)))
-                             (not (re-find #"^[^/].*/" (first (:argv report))))
-                             (every? resume/reportable? (:argv report))
-                             (or (nil? (:cwd report)) (resume/reportable? (:cwd report))))]
+  (let [replay (some-> (System/getenv "PROP_SEED") parse-long)
+        seed (or replay (System/currentTimeMillis))
+        seen (atom #{})
+        r (tc/quick-check 350
+            (prop/for-all [report gen-report
+                           tok gen-token]
+              (let [s (resume/sequence-for report tok)
+                    struct-ok? (expected-ok? report)
+                    oversize? (and struct-ok? (> (expected-byte-len report) 2048))
+                    ok? (and struct-ok? (not oversize?))
+                    other-tok (str (if (= \a (first tok)) \b \a) (subs tok 1))
+                    expected-val (if (:clear report)
+                                   (select-keys report [:pid :time :clear])
+                                   (select-keys report [:pid :time :argv :cwd]))]
+                (when (and s (:clear report)) (swap! seen conj :accepted-clear))
+                (when (and s (not (:clear report))) (swap! seen conj :accepted-argv))
+                (when (<= (:pid report) 0) (swap! seen conj :bad-pid))
+                (when (and (string? (:cwd report)) (not (str/starts-with? (:cwd report) "/"))) (swap! seen conj :bad-cwd))
+                (when (and (not (:clear report)) (some #(not (safe-text? %)) (:argv report))) (swap! seen conj :bad-ctrl))
+                (when oversize? (swap! seen conj :oversize))
                 (if s
-                  (and ok? (= (update report :cwd identity) (verify s token)) (nil? (verify s "another-token-of-22chars"))
+                  (and ok?
+                       (= expected-val (verify s tok))
+                       (nil? (verify s other-tok))
                        (<= (count (.getBytes ^String s "UTF-8")) 2048))
                   (not ok?))))
-            :seed 7577)]
-    (is (:pass? r) (pr-str (:shrunk r)))))
+            :seed seed)]
+    (is (:pass? r) (str (pr-str (select-keys r [:seed :shrunk])) "\nReplay: PROP_SEED=" (:seed r)))
+    (when (and (:pass? r) (not replay))
+      (is (= #{:accepted-clear :accepted-argv :bad-pid :bad-cwd :bad-ctrl :oversize} @seen)
+          (str "missing reach: " (pr-str (vec (remove @seen #{:accepted-clear :accepted-argv :bad-pid :bad-cwd :bad-ctrl :oversize}))))))))

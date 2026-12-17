@@ -121,16 +121,19 @@
                    (when (some #(>= (count (:waits %)) 3) ws) [:backoff-3])))}))
 
 (deftest property-the-client-always-reattaches-and-leaks-no-connection
-  (let [seed (or (some-> (System/getenv "PROP_SEED") parse-long) (System/currentTimeMillis))
+  (let [replay (some-> (System/getenv "PROP_SEED") parse-long)
+        seed (or replay (System/currentTimeMillis))
         n (or (some-> (System/getenv "PROP_N") parse-long) 400)
         labels (atom #{})
         r (tc/quick-check n (prop/for-all [c gens/gen-case]
                               (swap! labels into (:labels (observe c)))
                               (empty? (check c)))
-                          :seed seed)]
+                          :seed seed)
+        want #{:two-sockets-open :lost-live-connection :reattached :started-local-server :backoff-3}]
     (is (:pass? r) (str (pr-str (select-keys r [:seed :shrunk])) "\nReplay: PROP_SEED=" (:seed r)))
-    (when (:pass? r)
-      (is (contains? @labels :two-sockets-open) "reach: never two sockets open at once"))))
+    (when (and (:pass? r) (not replay))
+      (is (empty? (remove @labels want))
+          (str "reach: missing labels " (pr-str (vec (remove @labels want))))))))
 
 (deftest a-duplicate-is-closed-and-its-late-close-changes-nothing
   (let [mod (model :remote)

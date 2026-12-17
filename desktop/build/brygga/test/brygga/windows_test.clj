@@ -48,21 +48,49 @@
     (is (= [[:assign 40 "a"] [:assign 41 "b"] [:open 42 "c"]] acts))
     (is (ok-plan? st2 ["a" "b" "c"]))))
 
+(defn- interpret-slot-acts
+  [before-slots acts]
+  (reduce (fn [m [kind id block]]
+            (when (map? m)
+              (case kind
+                :open (when-not (contains? m id) (assoc m id block))
+                :assign (when (contains? m id) (assoc m id block))
+                :close (when (contains? m id) (dissoc m id))
+                nil)))
+          (into {} (for [[id s] before-slots] [id (:block s)]))
+          acts))
+
 (deftest plans-keep-one-window-per-pane
   (let [block (gen/elements ["a" "b" "c" "d" "e" "f"])
-        step (gen/one-of [(gen/fmap #(vector :want %) (gen/vector-distinct block {:max-elements 6}))
+        step (gen/one-of [(gen/fmap #(vector :want %) (gen/vector block 0 8))
                           (gen/fmap #(vector :closed %) (gen/choose 1 12))
                           (gen/fmap #(vector :adopt %) (gen/choose 1 12))])
+        seen (atom #{})
         r (tc/quick-check 300
             (prop/for-all [steps (gen/vector step 1 25)]
               (loop [st (slots/new-state) want [] [[k x] & more] steps]
                 (if-not k
                   true
-                  (let [st (case k :closed (slots/gone st x) :adopt (slots/adopt st x) st)
+                  (let [_ (swap! seen conj k)
+                        _ (when (and (= k :want) (> (count x) (count (distinct x)))) (swap! seen conj :dup-want))
+                        st (case k :closed (slots/gone st x) :adopt (slots/adopt st x) st)
                         want (if (= k :want) x want)
-                        [st2] (slots/plan st want)]
-                    (and (ok-plan? st2 want) (recur st2 want more)))))))]
-    (is (:pass? r) (pr-str (:shrunk r)))))
+                        before-shown (shown st)
+                        [st2 acts] (slots/plan st want)
+                        _ (doseq [[ak] acts] (swap! seen conj ak))
+                        applied (interpret-slot-acts (:slots st) acts)
+                        ;; every block that stayed keeps its lowest existing slot id
+                        kept-ok? (every? (fn [b]
+                                           (let [prev-ids (sort (for [[id blk] before-shown :when (= blk b)] id))]
+                                             (or (empty? prev-ids)
+                                                 (= (first prev-ids) (slots/slot-of st2 b)))))
+                                         (distinct want))]
+                    (and (ok-plan? st2 want)
+                         (= applied (shown st2))
+                         kept-ok?
+                         (recur st2 want more)))))))]
+    (is (:pass? r) (pr-str (select-keys r [:seed :shrunk])))
+    (is (= #{:want :closed :adopt :dup-want :open :assign :close} @seen))))
 
 (def view
   {:session "s" :active "w2"

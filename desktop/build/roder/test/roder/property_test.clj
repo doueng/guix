@@ -16,8 +16,9 @@
 (def roder (str (fs/path dir "zig-out" "bin" "roder")))
 (def remap (str (fs/path dir ".." ".." "configs" "keybindings" "remap.edn")))
 
-(def modifier-outs #{"LShift" "RShift" "LCtrl" "RCtrl" "LAlt" "RAlt" "LGui" "RGui"})
-(def plain {"a" "A" "f" "F" "h" "H"})
+(def plain
+  (into {} (for [c (map char (range (int \a) (inc (int \z))))]
+             [(str c) (str/upper-case (str c))])))
 (def escape-chord #{"lctl" "spc" "esc"})
 
 (defn run
@@ -60,42 +61,9 @@
              (not= "-" (get-in s [:state :pending])) (conj :tap-hold-pending)
              (not= "base" (get-in s [:state :layer])) (conj :layer-active)))))
 
-(defn check
-  "What INPUT breaks, [] when every property holds."
-  [input]
-  (let [steps (run input)]
-    (loop [[s & ss] steps app #{} phys #{} problems []]
-      (if-not s
-        (let [{:keys [pending layer unmods] :as st} (:state (last steps))]
-          (cond-> problems
-            (seq app) (conj [:left-down app])
-            (and st (or (pos? unmods) (not= "-" pending) (not= "base" layer))) (conj [:engine-not-idle-at-the-end st])))
-        (let [[kind k] (token (:event s))
-              phys' (case kind "d" (conj phys k) "u" (disj phys k) phys)
-              [app' bad] (reduce (fn [[a bad] [dir key]]
-                                   (if (= dir "↓")
-                                     [(conj a key) (cond-> bad (a key) (conj [:pressed-twice key]))]
-                                     [(disj a key) (cond-> bad (not (a key)) (conj [:released-while-up key]))]))
-                                 [app []] (:outs s))
-              problems (cond-> (into problems (map #(conj % (:event s)) bad))
-                         (not= (count app') (get-in s [:state :down]))
-                         (conj [:trace-disagrees (:event s) app' (:state s)])
-                         (and (= kind "d") (escape-chord k) (every? phys' escape-chord) (seq app'))
-                         (conj [:escape-left-down app' (:event s)])
-                         (and (= kind "d") (plain k) (= #{k} phys') (= "-" (get-in s [:state :pending]))
-                              (empty? (remove modifier-outs app)) (empty? (filter modifier-outs app))
-                              (not= [["↓" (plain k)]] (:outs s)))
-                         (conj [:plain-letter-changed (:event s) (:outs s)])
-                         (and (= "tp" (:event s)) (not= "-" (get-in s [:state :pending])))
-                         (conj [:touch-left-pending (:state s)]))]
-          (reach! s phys' app)
-          (recur ss app' phys' problems))))))
-
-(defn observe
-  "The engine state after each event, and labels for the paths that matter."
-  [input]
-  (let [steps (run input)
-        outs (set (mapcat (comp (partial map second) :outs) steps))
+(defn- observe-steps
+  [steps]
+  (let [outs (set (mapcat (comp (partial map second) :outs) steps))
         kind (fn [e] (let [[k v] (token e)]
                        (case k
                          "d" (cond (#{"caps" "lsft" "rsft"} v) :press-tap-hold
@@ -117,9 +85,48 @@
                (some #(and (= "tp" (:event %)) (seq (:outs %))) steps) (conj :touch-made-hold)
                (some #(= (:event %) "d:esc") steps) (conj :escape-key))}))
 
+(defn check
+  "What INPUT breaks, [] when every property holds."
+  [input]
+  (let [steps (run input)]
+    (when *reached*
+      (swap! *reached* into (:labels (observe-steps steps))))
+    (loop [[s & ss] steps app #{} phys #{} problems []]
+      (if-not s
+        (let [{:keys [pending layer unmods] :as st} (:state (last steps))]
+          (cond-> problems
+            (seq app) (conj [:left-down app])
+            (and st (or (pos? unmods) (not= "-" pending) (not= "base" layer))) (conj [:engine-not-idle-at-the-end st])))
+        (let [[kind k] (token (:event s))
+              phys' (case kind "d" (conj phys k) "u" (disj phys k) phys)
+              [app' bad] (reduce (fn [[a bad] [dir key]]
+                                   (if (= dir "↓")
+                                     [(conj a key) (cond-> bad (a key) (conj [:pressed-twice key]))]
+                                     [(disj a key) (cond-> bad (not (a key)) (conj [:released-while-up key]))]))
+                                 [app []] (:outs s))
+              problems (cond-> (into problems (map #(conj % (:event s)) bad))
+                         (not= (count app') (get-in s [:state :down]))
+                         (conj [:trace-disagrees (:event s) app' (:state s)])
+                         (and (= kind "d") (escape-chord k) (every? phys' escape-chord) (seq app'))
+                         (conj [:escape-left-down app' (:event s)])
+                         (and (= kind "d") (plain k) (= #{k} phys') (= "-" (get-in s [:state :pending]))
+                              (empty? app)
+                              (not= [["↓" (plain k)]] (:outs s)))
+                         (conj [:plain-letter-changed (:event s) (:outs s)])
+                         (and (= "tp" (:event s)) (not= "-" (get-in s [:state :pending])))
+                         (conj [:touch-left-pending (:state s)]))]
+          (reach! s phys' app)
+          (recur ss app' phys' problems))))))
+
+(defn observe
+  "The engine state after each event, and labels for the paths that matter."
+  [input]
+  (observe-steps (run input)))
+
 (def reach-claims
-  "The risky states 200 cases must visit for a pass to say anything about them."
-  #{:modifier-suppressed :escape-chord-held :touch-while-a-key-is-down :tap-hold-pending :layer-active})
+  "The risky states and observe labels 200 cases must visit for a pass to say anything about them."
+  #{:modifier-suppressed :escape-chord-held :touch-while-a-key-is-down :tap-hold-pending :layer-active
+    :escape-tapped :paren-tapped :cmd-copy-or-paste :cmd-backspace-macro :screenshot :touch-made-hold :escape-key})
 
 (deftest property-keys-are-never-doubled-or-left-down
   (let [seed (some-> (System/getenv "PROP_SEED") parse-long)

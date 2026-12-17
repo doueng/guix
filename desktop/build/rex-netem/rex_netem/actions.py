@@ -548,31 +548,42 @@ class World:
             return
         if kind in ('bad_ticket', 'bad_resume'):
             w = wsmod.WS(p, '/api/data', 'rex.data.terminal.v1', timeout=2)
+            self.raw.append(w)
             if kind == 'bad_ticket':
                 w.send_binary(b'\x01' + rng.randbytes(16))
             else:
                 w.send_binary(b'\x02' + rng.randbytes(16) + struct.pack('<Q', n))
-            w.recv(1.0)
-            self.raw.append(w)
+            try:
+                m = w.recv(1.0)
+            except Closed:
+                return
+            if m is not None and m[0] == 2 and m[1][:1] == b'\x81':
+                raise InvariantBroken(f'{kind} was accepted with WELCOME')
             return
         if kind == 'wrong_subprotocol':
             try:
-                self.raw.append(wsmod.WS(p, '/api/control', 'rex.data.terminal.v1', timeout=2))
+                w = wsmod.WS(p, '/api/control', 'rex.data.terminal.v1', timeout=2)
             except Closed:
-                pass
-            return
+                return
+            self.raw.append(w)
+            raise InvariantBroken('wrong_subprotocol accepted on /api/control')
         w = wsmod.WS(p, '/api/control', 'rex.control.v1', timeout=3)
         self.raw.append(w)
         w.send_text(json.dumps({'type': 'hello', 'api_revision': 24}))
         w.recv(3.0)
+        expect_reject = False
         if kind == 'binary':
             w.send_binary(rng.randbytes(16))
+            expect_reject = True
         elif kind == 'bad_utf8':
             w.send(1, b'{"type":"request","id":"1","method":"\xff\xfe"}')
+            expect_reject = True
         elif kind == 'huge_len':
             w.send_raw(struct.pack('!BBQ', 0x81, 0xff, 1 << 40) + os.urandom(4) + b'x' * (n % 4096))
+            expect_reject = True
         elif kind == 'oversize':
             w.send_text('{"type":"request","id":"1","method":"server.status","payload":{"x":"' + 'a' * (1 << 21) + '"}}')
+            expect_reject = True
         elif kind == 'frag_forever':
             w.send_raw(wsmod.frame(1, b'{"type":', fin=False))
             for _ in range(min(n, 2000)):
@@ -594,8 +605,10 @@ class World:
             w.drop()
         elif kind == 'unmasked':
             w.send_raw(wsmod.frame(1, b'{"type":"request","id":"1","method":"server.status"}', mask=False))
+            expect_reject = True
         elif kind == 'rsv_bits':
             w.send_raw(wsmod.frame(1, b'{}', rsv=7))
+            expect_reject = True
         elif kind == 'event_hog':
             w.send_text(json.dumps({'type': 'request', 'id': '1', 'method': 'session.attach_all',
                                     'payload': {'event_scope': 'all'}}))
@@ -623,6 +636,15 @@ class World:
                 self.raw.append(s)
         else:
             raise ValueError(kind)
+        if expect_reject:
+            try:
+                m = w.recv(1.0)
+            except Closed:
+                return
+            if m is not None and m[0] != 8:
+                txt = m[1].decode(errors='replace') if isinstance(m[1], (bytes, bytearray)) else str(m[1])
+                if 'error' not in txt.lower():
+                    raise InvariantBroken(f'malformed {kind} was not rejected: {m!r}')
 
     def heal_and_check(self):
         self.lan.heal()
@@ -737,7 +759,7 @@ class World:
                 printed = self._printed(b)
                 got = s.tags()
                 if not got:
-                    if printed and s.count:
+                    if printed:
                         problems.append(f'{c.label()}: stream of {b[-6:]} shows none of {len(printed)} tags '
                                         f'({s.count} bytes, {len(s.messages())} Rex messages)')
                     continue

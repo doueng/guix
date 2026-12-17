@@ -1,5 +1,9 @@
 (ns vimium-cljs.rank-test
   (:require [cljs.test :refer [deftest is testing]]
+            [clojure.string :as str]
+            [clojure.test.check.clojure-test :refer-macros [defspec]]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop :include-macros true]
             [vimium-cljs.rank :as r]))
 
 (def now 1800000000000)
@@ -35,19 +39,23 @@
   (is (= 1 (r/edit-distance "abc" "abd")))
   (is (= 3 (r/edit-distance "" "abc"))))
 
-(defn- rand-str [n] (apply str (repeatedly n #(rand-nth "abcde-"))))
+(def ^:private gen-typo-str
+  (gen/fmap str/join (gen/vector (gen/elements (seq "abcde-")) 4 9)))
 
-(deftest typo-length-agrees-with-edit-distance
-  (let [typo-length @#'r/typo-length]
-    (dotimes [_ 3000]
-      (let [t (rand-str (+ 4 (rand-int 6)))
-            s (rand-str (+ 1 (rand-int 14)))
-            i (rand-int (count s))
-            budget (if (>= (count t) 8) 2 1)
-            n (count t)
-            want (some (fn [l] (when (and (pos? l) (<= (+ i l) (count s)) (<= (r/edit-distance t (subs s i (+ i l))) budget)) l))
-                       [n (dec n) (inc n)])]
-        (is (= want (typo-length t s i budget)) (pr-str t s i))))))
+(def ^:private gen-haystack
+  (gen/fmap str/join (gen/vector (gen/elements (seq "abcde-")) 1 14)))
+
+(defspec typo-length-agrees-with-edit-distance 400
+  (prop/for-all [t gen-typo-str
+                 s gen-haystack
+                 pos gen/nat]
+    (let [typo-length @#'r/typo-length
+          i (mod pos (count s))
+          budget (if (>= (count t) 8) 2 1)
+          n (count t)
+          want (some (fn [l] (when (and (pos? l) (<= (+ i l) (count s)) (<= (r/edit-distance t (subs s i (+ i l))) budget)) l))
+                     [n (dec n) (inc n)])]
+      (= want (typo-length t s i budget)))))
 
 (deftest cached-ranking-matches-uncached
   (let [prepared (r/prepare items)

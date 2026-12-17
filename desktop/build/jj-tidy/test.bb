@@ -251,32 +251,48 @@
 
   (scenario
     (let [n (atom 0)
-          op (gen/one-of [(gen/tuple (gen/return :commit) gen/nat gen/boolean)
+          seen (atom #{})
+          op (gen/one-of [(gen/tuple (gen/return :commit) gen/nat gen/boolean gen/nat)
                           (gen/tuple (gen/return :empty) gen/boolean)
                           (gen/tuple (gen/return :jump) gen/nat)
                           (gen/tuple (gen/return :merge) gen/nat gen/nat)])
           run-ops (fn [d ops]
-                    (doseq [[k a b] ops
+                    (doseq [[k a b v] ops
                             :let [heads (vec (ids d "all() ~ root()" "commit_id"))
                                   pick #(nth heads (mod % (count heads)))]]
                       (case k
-                        :commit (do (spit (str d "/f" (mod a 5)) (str (rand-int 1000))) (jj d "commit" "-m" (if b (str "c" a) "")))
-                        :empty (jj d "new" "-m" (if a "described empty" ""))
+                        :commit (do (spit (str d "/f" (mod a 5)) (str "v-" v)) (jj d "commit" "-m" (if b (str "c" a) "")))
+                        :empty (do (swap! seen conj :empty) (jj d "new" "-m" (if a "described empty" "")))
                         :jump (jj d "new" (pick a))
-                        :merge (when (not= (pick a) (pick b)) (jj d "new" (pick a) (pick b))))))
+                        :merge (when (not= (pick a) (pick b))
+                                 (swap! seen conj :merge)
+                                 (jj d "new" (pick a) (pick b))))))
           diffs (fn [d] (into {} (for [c (ids d "mutable() & ~empty()" "change_id")]
                                    [c (jj d "diff" "--git" "-r" (str "change_id(" c ")"))])))
-          p (prop/for-all [ops (gen/vector op 1 12)]
-              (let [d (repo! (str "prop-" (swap! n inc)) 0)]
+          p (prop/for-all [ops (gen/vector op 1 12)
+                           check-exit (gen/elements [0 1])]
+              (let [d (repo! (str "prop-" (swap! n inc)) check-exit)]
                 (run-ops d ops)
-                (let [before (diffs d)]
+                (swap! seen conj (if (zero? check-exit) :check-pass :check-fail))
+                (let [before (diffs d)
+                      before-main (trunk-change d "main")]
                   (tidy d "--apply" "--yes")
-                  (let [after (diffs d)]
-                    (every? #(= (before %) (after %)) (keys before))))))
+                  (let [after (diffs d)
+                        after-main (trunk-change d "main")
+                        wcs (count (ids d "working_copies()" "commit_id"))]
+                    (when (not= before-main after-main) (swap! seen conj :trunk-moved))
+                    (and (every? #(= (before %) (after %)) (keys before))
+                         (= 1 wcs)
+                         (or (zero? check-exit) (= before-main after-main)))))))
           trials (or (some-> (first *command-line-args*) parse-long) 15)
-          r (tc/quick-check trials p)]
+          replay (some-> (System/getenv "PROP_SEED") parse-long)
+          seed (or replay (System/currentTimeMillis))
+          r (tc/quick-check trials p :seed seed)]
       (check (str "tidying never loses or alters a non-empty change (" trials " random histories)") (:pass? r)
-             (select-keys r [:shrunk :fail :seed]))))
+             (select-keys r [:shrunk :fail :seed]))
+      (when (and (:pass? r) (not replay) (>= trials 10))
+        (check "property reached passing checks, failing checks, and empty changes"
+               (every? @seen [:check-pass :check-fail :empty]) @seen))))
   (finally (fs/delete-tree tmp)))
 
 (System/exit (if (zero? @failures) 0 1))

@@ -1,5 +1,6 @@
 import array
 import os
+import random
 import socket
 import sys
 import tempfile
@@ -184,6 +185,81 @@ class TestRelay(unittest.TestCase):
         self.assertEqual(b1.fileno(), -1, 'relay socket b1 leaked after EOF')
         a1.close()
         b2.close()
+
+
+class TestNetemProperties(unittest.TestCase):
+    def _rand_profile(self, rng):
+        return Profile(
+            delay_ms=rng.choice([0, rng.randint(1, 500)]),
+            jitter_ms=rng.choice([0, rng.randint(1, 100)]),
+            loss_pct=rng.choice([0.0, round(rng.uniform(0.1, 50.0), 2)]),
+            reorder_pct=rng.choice([0.0, round(rng.uniform(0.5, 40.0), 2)]),
+            dup_pct=rng.choice([0.0, round(rng.uniform(0.5, 20.0), 2)]),
+            corrupt_pct=rng.choice([0.0, round(rng.uniform(0.1, 5.0), 2)]),
+            rate_kbit=rng.choice([0, rng.randint(16, 10000)]),
+            fragment=rng.choice([False, True]),
+        )
+
+    def test_cases_roundtrip_property(self):
+        rng = random.Random(2026)
+        with tempfile.NamedTemporaryFile(suffix='.json', delete=False) as tf:
+            path = tf.name
+        try:
+            reached = set()
+            for _ in range(120):
+                top_p = self._rand_profile(rng)
+                actions = []
+                for _ in range(rng.randint(0, 6)):
+                    kind = rng.choice(['profile', 'dict_profile', 'plain_profile_key', 'mixed_seq'])
+                    reached.add(kind)
+                    if kind == 'profile':
+                        actions.append(('profile', self._rand_profile(rng)))
+                    elif kind == 'dict_profile':
+                        actions.append(('cfg', {'net': self._rand_profile(rng), 'n': rng.randint(-5, 50)}))
+                    elif kind == 'plain_profile_key':
+                        actions.append(('meta', {'profile': f'name-{rng.randint(0, 99)}', 'ok': True}))
+                    else:
+                        actions.append(('seq', [1, rng.randint(0, 9)], (rng.randint(0, 9), 'x')))
+                err = rng.choice([None, 'boom', 'line1\nline2'])
+                if err is None:
+                    reached.add('err_none')
+                cases.dump_case(path, top_p, actions, err)
+                got_p, got_actions, got_err = cases.load_case(path)
+                self.assertEqual(got_p, top_p)
+                self.assertEqual(got_actions, actions)
+                self.assertEqual(got_err, err)
+                for want_a, got_a in zip(actions, got_actions):
+                    self.assertIs(type(got_a), type(want_a))
+                    for wv, gv in zip(want_a, got_a):
+                        self.assertIs(type(gv), type(wv))
+            self.assertEqual(reached, {'profile', 'dict_profile', 'plain_profile_key', 'mixed_seq', 'err_none'})
+        finally:
+            os.unlink(path)
+
+    def test_profile_tc_args_invariants(self):
+        rng = random.Random(77)
+        reached = set()
+        for _ in range(200):
+            p = self._rand_profile(rng)
+            args = p.tc_args()
+            self.assertEqual(args[0], 'netem')
+            if p.jitter_ms and not p.delay_ms:
+                reached.add('jitter_only')
+                self.assertIn('delay', args)
+                idx = args.index('delay')
+                self.assertEqual(args[idx + 1], f'{p.jitter_ms}ms')
+            if p.reorder_pct and not (p.delay_ms or p.jitter_ms):
+                reached.add('reorder_suppressed')
+                self.assertNotIn('reorder', args)
+            if p.reorder_pct and (p.delay_ms or p.jitter_ms):
+                reached.add('reorder_emitted')
+                self.assertIn('reorder', args)
+            if len(args) == 1:
+                reached.add('clean')
+                self.assertEqual(p.short(), 'clean')
+            else:
+                self.assertEqual(p.short(), ' '.join(args[1:]))
+        self.assertEqual(reached, {'jitter_only', 'reorder_suppressed', 'reorder_emitted', 'clean'})
 
 
 if __name__ == '__main__':

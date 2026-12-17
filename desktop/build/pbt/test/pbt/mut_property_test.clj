@@ -7,6 +7,8 @@
             [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
+            [pbt.cover :as cover]
+            [pbt.guard :as guard]
             [pbt.mut :as mut]))
 
 (def ^:private seen (atom #{}))
@@ -24,13 +26,24 @@
                         "Replay: PROP_SEED=" (:seed r) " snabb test"))
     (is (empty? missing) (str name " never reached " (pr-str (vec missing))))))
 
-(def ^:private piece
-  (gen/one-of [(gen/fmap (fn [s] [:code s]) (gen/elements ["(< a b)" "(when x " "(inc n)" " 10 " "(and p q)" "\n" " true" "(= 1 2)"
+(def ^:private clj-piece
+  (gen/one-of [(gen/fmap (fn [s] [:code s]) (gen/elements ["(< a b)" "(when x " "(inc n)" " 0 " " 9999 " " 10000 " "(and p q)" "\n" " true" "(= 1 2)"
                                                            "(= c \\\") " "\\; " "(str \\a)"]))
                (gen/fmap (fn [s] [:string (str "\"" s "\"")]) (gen/elements ["(< x" "a \\\" (inc n)" "10" "(when " ""
                                                                               "\\\\" "\\\\\\\" (< a" "x\\\\"]))
                (gen/fmap (fn [s] [:string (str "\"" s "\"")]) (gen/elements ["line\n(< 1 2)\nmore" "doc\n  (and a b) 10\n"]))
                (gen/fmap (fn [s] [:comment (str "; " s "\n")]) (gen/elements ["(< a b)" "10 (inc x)" "\""]))]))
+
+(def ^:private zig-piece
+  (gen/one-of [(gen/fmap (fn [s] [:code s]) (gen/elements ["a < b; " "x == y; " "n += 1; " "0; " "9999; " "10000; " "true; "
+                                                           "c == '\"' and a < b; " "c == '\\'' and x > 0; " "\n"]))
+               (gen/fmap (fn [s] [:string (str "\"" s "\"")]) (gen/elements ["a < b" "\\\\" "a \\\" b < c" "10" ""]))
+               (gen/fmap (fn [s] [:comment (str "\\\\ " s "\n")]) (gen/elements ["a < b \"unclosed" "10 x == y" "true"]))
+               (gen/fmap (fn [s] [:comment (str "// " s "\n")]) (gen/elements ["a < b" "10 x == y" "\""]))]))
+
+(def ^:private gen-lang-pieces
+  (gen/one-of [(gen/tuple (gen/return :clojure) (gen/vector clj-piece 0 12))
+               (gen/tuple (gen/return :zig) (gen/vector zig-piece 0 12))]))
 
 (defn- render [pieces]
   (reduce (fn [[text mask kinds] [kind s]]
@@ -39,44 +52,68 @@
 
 (deftest property-code-lines-are-the-lines-that-start-outside-a-string
   (check "code lines" 300
-         (prop/for-all [pieces (gen/vector piece 0 12)]
+         (prop/for-all [[lang pieces] gen-lang-pieces]
            (let [[text _ kinds] (render pieces)
                  starts (cons 0 (keep-indexed (fn [i c] (when (= c \newline) (inc i))) text))
                  expected (set (for [[n s] (map-indexed vector starts)
                                      :when (and (< s (count text)) (or (zero? s) (not= :string (nth kinds (dec s)))))]
                                  (inc n)))]
-             (= expected (set (filter #(< (nth (vec starts) (dec %) (count text)) (count text)) (mut/code-lines :clojure text))))))))
+             (reached! :clojure (= lang :clojure))
+             (reached! :zig (= lang :zig))
+             (reached! :zig-line-string-quote (and (= lang :zig) (re-find #"\\\\[^\n]*\"" text)))
+             (reached! :multiline-str (some #(and (= :string (first %)) (str/includes? (second %) "\n")) pieces))
+             (= expected (set (filter #(< (nth (vec starts) (dec %) (count text)) (count text)) (mut/code-lines lang text))))))
+         :reach #{:clojure :zig :zig-line-string-quote :multiline-str}))
 
 (deftest property-mutants-land-only-in-code
   (check "mutants in code only" 300
-         (prop/for-all [pieces (gen/vector piece 0 12)]
+         (prop/for-all [[lang pieces] gen-lang-pieces]
            (let [[text mask] (render pieces)
-                 code (mut/code-lines :clojure text)
+                 code (mut/code-lines lang text)
                  lines (str/split-lines text)
                  starts (reductions + 0 (map #(inc (count %)) lines))]
+             (reached! :clojure (= lang :clojure))
+             (reached! :zig (= lang :zig))
              (reached! :escaped-backslash-then-string (re-find #"\\\\\"[^\n]*\"" text))
+             (reached! :zig-char-quote (and (= lang :zig) (str/includes? text "'\"'")))
              (reached! :string-over-lines (some #(and (= :string (first %)) (str/includes? (second %) "\n")) pieces))
+             (reached! :boundary-int (re-find #"(?<![\w.$-])(0|9999)(?![\w.])" text))
              (every? true?
                      (for [[i line] (map-indexed vector lines)
                            :when (code (inc i))
-                           m (mut/line-mutants :clojure line)
+                           m (mut/line-mutants lang line)
                            :let [off (+ (nth starts i) (:col m))]]
                        (every? #(get mask % false) (range off (+ off (count (str/trim (:from m))))))))))
-         :reach #{:escaped-backslash-then-string :string-over-lines}))
+         :reach #{:clojure :zig :escaped-backslash-then-string :zig-char-quote :string-over-lines :boundary-int}))
 
 (deftest property-a-mutant-and-its-inverse-give-back-the-text
   (check "mutant round trip" 300
-         (prop/for-all [pieces (gen/vector piece 1 12)
-                        k gen/nat]
+         (prop/for-all [[lang pieces] (gen/one-of [(gen/tuple (gen/return :clojure) (gen/vector clj-piece 1 12))
+                                                   (gen/tuple (gen/return :zig) (gen/vector zig-piece 1 12))])
+                        k gen/nat
+                        drop-line? gen/boolean]
            (let [[text] (render pieces)
                  text (str text "\n")
                  lines (str/split-lines text)
-                 ms (for [[i l] (map-indexed vector lines) m (mut/line-mutants :clojure l)] (assoc m :line (inc i)))]
+                 ms (for [[i l] (map-indexed vector lines) m (mut/line-mutants lang l)] (assoc m :line (inc i)))]
+             (reached! :clojure (= lang :clojure))
+             (reached! :zig (= lang :zig))
+             (reached! :stale-rejected (nil? (mut/apply-mutant text {:line 1 :col 0 :from "__NO_MATCH__" :to "x"})))
+             (reached! :neg-col-rejected (nil? (mut/apply-mutant text {:line 1 :col -1 :from "a" :to "b"})))
              (or (empty? ms)
                  (let [m (nth ms (mod k (count ms)))
+                       m (if drop-line? (dissoc m :line :col) m)
                        mutated (mut/apply-mutant text m)]
-                   (and (not= text mutated)
-                        (= text (mut/apply-mutant mutated (assoc m :from (:to m) :to (:from m)))))))))))
+                   (reached! :no-line drop-line?)
+                   (reached! :with-line (not drop-line?))
+                   (and (some? mutated)
+                        (not= text mutated)
+                        (if drop-line?
+                          (or (= text (mut/apply-mutant mutated (assoc m :from (:to m) :to (:from m))))
+                              ;; if :to already appeared earlier in text, first-match inverse replaces that earlier occurrence
+                              (str/includes? (subs text 0 (str/index-of text (:from m))) (:to m)))
+                          (= text (mut/apply-mutant mutated (assoc m :from (:to m) :to (:from m))))))))))
+         :reach #{:clojure :zig :no-line :with-line :stale-rejected :neg-col-rejected}))
 
 (deftest property-added-lines-point-at-the-lines-the-diff-adds
   (let [dir (fs/create-temp-dir)]
@@ -84,50 +121,153 @@
       (check "added lines" 60
              (prop/for-all [old (gen/vector (gen/elements ["a" "b" "c" "(< x 1)" "" "d" "-- h" "++ i"]) 0 15)
                             new (gen/vector (gen/elements ["a" "b" "c" "(< x 1)" "" "e" "+f" "-g" "++ i" "-- h" "\\ j"]) 0 15)
+                            old2 (gen/vector (gen/elements ["p" "q" "r"]) 0 6)
+                            new2 (gen/vector (gen/elements ["p" "s" "t"]) 0 6)
                             old-nl gen/boolean
-                            new-nl gen/boolean]
+                            new-nl gen/boolean
+                            include-del? gen/boolean]
                (let [a (str (fs/path dir "a")) b (str (fs/path dir "b"))
+                     a2 (str (fs/path dir "a2")) b2 (str (fs/path dir "b2"))
                      text (fn [lines nl?] (str (str/join "\n" lines) (when (and nl? (seq lines)) "\n")))]
                  (spit a (text old old-nl))
                  (spit b (text new new-nl))
-                 (let [d (:out (p/shell {:out :string :continue true} "diff" "-u" "--label" "a/x.clj" "--label" "b/x.clj" a b))
-                       plus (for [l (drop 2 (str/split-lines d)) :when (str/starts-with? l "+")] (subs l 1))
-                       lines (get (mut/added-lines d) "x.clj" [])]
+                 (spit a2 (text old2 true))
+                 (spit b2 (text new2 true))
+                 (let [d1 (:out (p/shell {:out :string :continue true} "diff" "-u" "--label" "a/x.clj" "--label" "b/x.clj" a b))
+                       d2 (:out (p/shell {:out :string :continue true} "diff" "-u" "--label" "a/y.clj" "--label" "b/y.clj" a2 b2))
+                       del (if include-del? "diff --git a/gone.clj b/gone.clj\n--- a/gone.clj\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n" "")
+                       d (str d1 d2 del)
+                       plus1 (for [l (drop 2 (str/split-lines d1)) :when (str/starts-with? l "+")] (subs l 1))
+                       plus2 (for [l (drop 2 (str/split-lines d2)) :when (str/starts-with? l "+")] (subs l 1))
+                       added (mut/added-lines d)
+                       lines1 (get added "x.clj" [])
+                       lines2 (get added "y.clj" [])]
                    (reached! :no-newline-marker (str/includes? d "\\ No newline"))
                    (reached! :content-like-a-header (re-find #"(?m)^\+\+\+ i|^--- h" d))
-                   (= plus (map #(nth new (dec %)) lines)))))
-             :reach #{:no-newline-marker :content-like-a-header})
+                   (reached! :multi-file (and (seq lines1) (seq lines2)))
+                   (reached! :deleted-file include-del?)
+                   (and (= plus1 (map #(nth new (dec %)) lines1))
+                        (= plus2 (map #(nth new2 (dec %)) lines2))
+                        (not (contains? added "/dev/null"))
+                        (not (contains? added "gone.clj"))))))
+             :reach #{:no-newline-marker :content-like-a-header :multi-file :deleted-file})
       (finally (fs/delete-tree dir)))))
 
 (deftest property-options-parse-back-to-what-was-given
   (check "options" 200
          (prop/for-all [opts (gen/map (gen/elements [:root :rev :cmd :mutants :budget :out :files]) gen/string-alphanumeric)
-                        words (gen/vector (gen/fmap #(str "w" %) gen/string-alphanumeric) 0 3)]
-           (let [args (concat words (mapcat (fn [[k v]] [(str "--" (name k)) v]) opts))]
-             (= (cond-> opts (seq words) (assoc :args (vec words))) (mut/parse-opts args))))))
+                        words (gen/vector (gen/fmap #(str "w" %) gen/string-alphanumeric) 0 4)
+                        interleave? gen/boolean]
+           (let [opt-pairs (mapv (fn [[k v]] [(str "--" (name k)) v]) opts)
+                 word-items (mapv vector words)
+                 args (if interleave?
+                        (let [n (max (count opt-pairs) (count word-items))]
+                          (mapcat (fn [i] (concat (get word-items i) (get opt-pairs i))) (range n)))
+                        (concat words (apply concat opt-pairs)))]
+             (reached! :interleaved (and interleave? (seq opts) (seq words)))
+             (reached! :words-only (and (empty? opts) (seq words)))
+             (reached! :opts-only (and (seq opts) (empty? words)))
+             (= (cond-> opts (seq words) (assoc :args (vec words))) (mut/parse-opts args))))
+         :reach #{:interleaved :words-only :opts-only}))
 
 (deftest property-a-sample-is-a-reproducible-spread-subset
   (check "sample" 300
-         (prop/for-all [ms (gen/vector-distinct (gen/fmap (fn [[l c]] {:file "f" :line l :col c :op "x"})
-                                                          (gen/tuple (gen/choose 1 8) (gen/choose 0 5))))
+         (prop/for-all [ms (gen/vector-distinct
+                            (gen/fmap (fn [[f l c op]] {:file f :line l :col c :op op})
+                                      (gen/tuple (gen/elements ["a.clj" "b.clj" "c.zig"])
+                                                 (gen/choose 1 6) (gen/choose 0 5)
+                                                 (gen/elements ["< -> <=" "inc -> dec" "1->2"]))))
                         n (gen/choose 0 20)
                         seed gen/nat]
            (let [s (mut/sample ms n seed)
-                 lines (count (distinct (map :line ms)))]
+                 buckets (count (distinct (map (juxt :file :line) ms)))]
+             (reached! :multi-file (> (count (distinct (map :file ms))) 1))
+             (reached! :truncated (< n (count ms)))
+             (reached! :empty (empty? s))
              (and (= (count s) (min n (count ms)))
                   (every? (set ms) s)
                   (= (count s) (count (distinct s)))
                   (= s (mut/sample ms n seed))
-                  (= (min n lines) (count (distinct (map :line (take (min n lines) s))))))))))
+                  (= (min n buckets) (count (distinct (map (juxt :file :line) (take (min n buckets) s))))))))
+         :reach #{:multi-file :truncated :empty}))
 
 (deftest property-the-ratchet-follows-the-plan
   (check "ratchet" 300
          (prop/for-all [t (gen/choose 0 100)
-                        scores (gen/vector (gen/choose 0 100) 0 12)]
-           (let [last7 (take-last 7 scores)
+                        scores (gen/vector (gen/one-of [(gen/choose 0 100) (gen/return nil)]) 0 14)]
+           (let [non-nil (remove nil? scores)
+                 last7 (take-last 7 non-nil)
                  median (when (= 7 (count last7)) (nth (sort last7) 3))
                  expected (if (and median (>= (- median t) 5)) (max t (- median 2)) t)]
-             (= (/ expected 100.0) (mut/ratchet (/ t 100.0) (map #(/ % 100.0) scores)))))))
+             (reached! :has-nil (some nil? scores))
+             (reached! :raised (> expected t))
+             (reached! :held (= expected t))
+             (reached! :too-few (< (count last7) 7))
+             (= (/ expected 100.0) (mut/ratchet (/ t 100.0) (map #(when % (/ % 100.0)) scores)))))
+         :reach #{:has-nil :raised :held :too-few}))
+
+(deftest property-local-diff-strips-only-headers
+  (check "local-diff" 200
+         (prop/for-all [prefix (gen/elements ["sub" "a/b" "desktop/build/pbt"])
+                        fname (gen/elements ["src/x.clj" "src/y.zig"])
+                        body-a (gen/elements ["a/sub/keep" "b/sub/keep" "plain" "a/a/b/keep" "b/desktop/build/pbt/keep"])]
+           (let [d (str "diff --git a/" prefix "/" fname " b/" prefix "/" fname "\n"
+                        "--- a/" prefix "/" fname "\n"
+                        "+++ b/" prefix "/" fname "\n"
+                        "@@ -1 +1 @@\n"
+                        "-" body-a "\n"
+                        "+" body-a "\n")
+                 out (mut/local-diff d prefix)]
+             (reached! :body-has-prefix (str/includes? body-a prefix))
+             (and (str/includes? out (str "diff --git a/" fname " b/" fname))
+                  (str/includes? out (str "--- a/" fname))
+                  (str/includes? out (str "+++ b/" fname))
+                  (str/includes? out (str "-" body-a))
+                  (str/includes? out (str "+" body-a)))))
+         :reach #{:body-has-prefix}))
+
+(deftest property-cover-instr-preserves-evaluation-of-boolean-and-branch-forms
+  (check "cover instr" 200
+         (prop/for-all [xs (gen/vector (gen/elements [true false nil 0 1 :ok]) 0 4)
+                        op (gen/elements ['and 'or])]
+           (let [ctx {:ns 'pbt.mut-property-test :n (atom 0)}
+                 form (apply list op xs)]
+             (reached! :zero-arg (empty? xs))
+             (reached! :and (= op 'and))
+             (reached! :or (= op 'or))
+             (= (eval form) (eval (cover/instr ctx form)))))
+         :reach #{:zero-arg :and :or}))
+
+(deftest property-guard-catches-forbidden-requires-in-any-form
+  (let [dir (fs/create-temp-dir {:prefix "guard-pbt-"})]
+    (try
+      (check "guard" 60
+             (prop/for-all [leading-comment? gen/boolean
+                            prefix-list? gen/boolean
+                            bad-gen? gen/boolean
+                            bad-prop? gen/boolean]
+               (let [gf (str dir "/gen.clj")
+                     pf (str dir "/prop.clj")
+                     hdr (if leading-comment? "(comment \"ignored\")\n" "")]
+                 (spit gf (str hdr "(ns g (:require "
+                               (if bad-gen?
+                                 (if prefix-list? "[clojure [test :as t]]" "[clojure.test :as t]")
+                                 "[clojure.test.check.generators :as gen]")
+                               "))\n"))
+                 (spit pf (str hdr "(ns p (:require "
+                               (if bad-prop?
+                                 (if prefix-list? "[clojure.test.check [generators :as gen] [properties :as prop]]"
+                                     "[clojure.test.check.generators :as gen]")
+                                 "[clojure.test.check.properties :as prop]")
+                               "))\n"))
+                 (let [probs (vec (guard/separation-problems {:s {:generators [gf] :properties [pf]}}))]
+                   (reached! :both-clean (and (not bad-gen?) (not bad-prop?)))
+                   (reached! :prefix-caught (and prefix-list? (or bad-gen? bad-prop?)))
+                   (reached! :comment-caught (and leading-comment? (or bad-gen? bad-prop?)))
+                   (and (= bad-gen? (boolean (some #(str/includes? % "gen.clj requires clojure.test") probs)))
+                        (= bad-prop? (boolean (some #(str/includes? % "prop.clj requires clojure.test.check.generators") probs)))))))
+             :reach #{:both-clean :prefix-caught :comment-caught})
+      (finally (fs/delete-tree dir)))))
 
 (deftest a-five-point-gap-raises-the-threshold
   (is (= 0.13 (mut/ratchet 0.10 [0 0.15 0 0.15 0.15 0 0.15]))))

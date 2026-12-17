@@ -4,6 +4,7 @@
             [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
+            [brygga.cells :as cells]
             [brygga.hints :as h]))
 
 (deftest finds-the-plugins-kinds-in-screen-order
@@ -62,17 +63,28 @@
             n (gen/frequency [[3 (gen/choose 0 4)] [2 (gen/choose 5 30)]])]
     (gen/vector (gen/elements (vec pool)) n)))
 
+(def gen-token
+  (gen/one-of
+   [(gen/fmap (fn [n] [:url (str "https://ex" n ".org/p" n) (str "https://ex" n ".org/p" n)]) (gen/choose 0 99))
+    (gen/fmap (fn [n] [:uuid (format "%08x-e89b-12d3-a456-426614174000" n)
+                       (format "%08x-e89b-12d3-a456-426614174000" n)]) (gen/choose 0 999))
+    (gen/fmap (fn [n] [:hex (format "3f2a%04x" n) (format "3f2a%04x" n)]) (gen/choose 0 9999))
+    (gen/fmap (fn [n] [:path (str "/tmp/f" n ".txt") (str "/tmp/f" n ".txt")]) (gen/choose 0 999))
+    (gen/fmap (fn [cs] (let [s (apply str cs)] [:jj s s]))
+              (gen/vector (gen/elements (seq "klmnopqrstuvwxyz")) 8 12))
+    (gen/fmap (fn [n] [:bracket (str "[tag" n "]") (str "tag" n)]) (gen/choose 0 99))]))
+
 (def gen-screen
-  (gen/let [rows (gen/vector (gen/vector gen-filler 1 4) 1 12)]
+  (gen/let [rows (gen/vector (gen/vector (gen/tuple gen-filler gen-token) 1 4) 1 12)]
     (let [built (for [[r segs] (map-indexed vector rows)]
-                  (loop [segs segs i 0 sb (StringBuilder.) col 0 toks []]
-                    (if-let [[seg & more] (seq segs)]
+                  (loop [segs segs sb (StringBuilder.) col 0 toks []]
+                    (if-let [[[seg [kind raw expected]] & more] (seq segs)]
                       (let [_ (doseq [[t] seg] (.append sb ^String t))
-                            col (+ col (reduce + 0 (map second seg)))
-                            tok (str "/tmp/r" r "t" i ".txt")]
+                            col (+ col (reduce + 0 (map second seg)))]
                         (if (seq more)
-                          (do (.append sb (str " " tok " "))
-                              (recur more (inc i) sb (+ col 2 (count tok)) (conj toks {:text tok :row r :col (inc col)})))
+                          (do (.append sb (str " " raw " "))
+                              (recur more sb (+ col 2 (cells/cells raw))
+                                     (conj toks {:kind kind :raw raw :text expected :row r :col (inc col)})))
                           [(str sb) col toks]))
                       [(str sb) col toks])))]
       {:lines (mapv first built) :tokens (vec (mapcat #(nth % 2) built))
@@ -88,7 +100,8 @@
     {:scale scale :cw cw :ch ch :px px :py py :x x :y y}))
 
 (deftest each-label-starts-at-its-tokens-first-cell
-  (let [r (tc/quick-check
+  (let [seen (atom #{})
+        r (tc/quick-check
            300
            (prop/for-all [{:keys [lines tokens cols]} gen-screen
                           {:keys [scale cw ch px py x y]} gen-grid
@@ -97,17 +110,22 @@
                    ts (h/targets lines cols)
                    win {:x x :y y :w (/ (+ (* 2 px) (* cols cw)) scale) :h (/ (+ (* 2 py) (* rows ch)) scale) :scale scale}
                    rs (h/rects ts win [cols rows cw ch px py] [2 2])
-                   by-text (zipmap (map :text ts) rs)]
-               (and (= (set (map :text tokens)) (set (map :text ts)))
+                   by-pos (into {} (map (fn [t r] [[(:row t) (:col t) (:text t)] r]) ts rs))]
+               (doseq [t tokens] (swap! seen conj (:kind t)))
+               (and (= (set (map (juxt :row :col :text) tokens))
+                       (set (map (juxt :row :col :text) ts)))
                     (every? (fn [{:keys [text row col]}]
-                              (let [r (by-text text)
-                                    left (+ x (/ (+ px (* col cw)) scale))
-                                    top (+ y (/ (+ py (* row ch)) scale))]
-                                (and (<= (abs (- (:x r) left)) 0.5)
-                                     (<= (abs (- (:y r) top)) 0.5)
-                                     (<= (abs (- (:w r) (/ (* (count text) cw) scale))) 1))))
+                              (let [r (get by-pos [row col text])
+                                    n (max 1 (min (cells/cells text) (- cols col)))]
+                                (and (some? r)
+                                     (= (:x r) (Math/round (+ x (/ (double (+ px (* col cw))) scale))))
+                                     (= (:y r) (Math/round (+ y (/ (double (+ py (* row ch))) scale))))
+                                     (= (:w r) (max 1 (Math/round (/ (double (* n cw)) scale))))
+                                     (= (:h r) (max 1 (Math/round (/ (double ch) scale))))
+                                     (= (:cw r) (/ (Math/round (* 10 (/ (double cw) scale))) 10.0)))))
                             tokens)))))]
-    (is (:pass? r) (pr-str (select-keys r [:seed :shrunk])))))
+    (is (:pass? r) (pr-str (select-keys r [:seed :shrunk])))
+    (is (= #{:url :uuid :hex :path :jj :bracket} @seen) (str "missing token kinds: " (pr-str @seen)))))
 
 (deftest a-soft-wrap-is-a-full-row-of-cells-not-of-chars
   (is (= ["https://a.org/b"] (map :text (h/targets ["漢字https:" "//a.org/b"] 10))))

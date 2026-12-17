@@ -13,8 +13,16 @@ from varv_netem.links import CLEAN, Profile, TcpLink
 from varv_netem.world import (CALL_TIMEOUT, SETTLE_S, CallError, Controller, FakeSession, FakeView,
                              SseClient, call, normalize, web_request)
 
-WEB_PORT = 18766
 KEEP = os.environ.get('VARV_NETEM_KEEP') == '1'
+FD_SLACK = 32
+THREAD_SLACK = 16
+
+
+def _free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
+
 
 class World:
     def __init__(self, seed=0, turn_ms=50):
@@ -23,11 +31,13 @@ class World:
         self.root = tempfile.mkdtemp(prefix='varv-netem-')
         self.conversations = os.path.join(self.root, 'data', 'varv', 'conversations')
         self.turn_ms = turn_ms
+        self.web_port = _free_port()
         self.log = []
         self.findings = []
-        self.ctl = Controller(self.root, WEB_PORT).start()
+        self.vanished = 0
+        self.ctl = Controller(self.root, self.web_port).start()
         self.ctl_link = TcpLink(lambda: self.ctl.ctl_port, seed=seed, name='ctl')
-        self.web = TcpLink(lambda: WEB_PORT, seed=seed + 1, name='web')
+        self.web = TcpLink(lambda: self.web_port, seed=seed + 1, name='web')
         self.token = self.ctl.owner_token()
         self.sessions = {}
         self.clients = []
@@ -392,6 +402,8 @@ class World:
             for tag, mids in per_tag.items():
                 if len(mids) > 1:
                     self.findings.append(('delivered-twice', f'{tag} to {conv} as {sorted(mids)}'))
+            if s.retaken:
+                self.findings.append(('retaken-after-ack', f'{conv}: {sorted(set(s.retaken))}'))
 
     def check_ops(self, st):
         titles = {}
@@ -401,6 +413,7 @@ class World:
         for o in st[':outbox']:
             for tag in _tags(o.get(':text') or ''):
                 rows.setdefault(tag, []).append(o[':id'])
+        worker_briefs = {w.get(':brief') for w in st.get(':workers') or [] if w.get(':brief')}
         for op in self.ops:
             tag = op['tag']
             if op['op'] == 'thread':
@@ -416,11 +429,13 @@ class World:
                     self.findings.append(('duplicate-post', f"{tag} as {sorted(mids)} after {op['retry']} retries {op['attempts']}"))
                 if op['ok'] and not mids:
                     self.findings.append(('lost-post', f"{tag} {op['attempts']}"))
-            elif op['op'] in ('steer', 'say', 'start') and tag:
+            elif op['op'] in ('steer', 'say', 'start', 'reply') and tag:
                 n = len(rows.get(tag, []))
                 if n > 1:
                     self.findings.append(('duplicate-' + op['op'], f"{tag} as {rows[tag]} after {op['retry']} retries {op['attempts']}"))
-                if op['ok'] and n == 0 and op['op'] != 'start':
+                if op['ok'] and n == 0:
+                    if op['op'] == 'start' and tag in worker_briefs:
+                        continue
                     self.findings.append(('lost-' + op['op'], f"{tag} {op['attempts']}"))
 
     def check_responsive(self):
@@ -463,7 +478,13 @@ class World:
         if r['in_flight']:
             self.findings.append(('in-flight-after-heal', r))
         if r['streams'] and r['streams'] > 0:
-            self.findings.append(('streams-after-clients-closed', f"{r['streams']} (had {live_streams} live)"))
+            self.findings.append(('streams-after-clients-closed', f"{r['streams']} (had {live_streams} live, {self.vanished} vanished)"))
+        base_fds = self.baseline.get('fds', -1)
+        if base_fds > 0 and r['fds'] > 0 and r['fds'] > base_fds + FD_SLACK:
+            self.findings.append(('fd-leak', f"fds {r['fds']} vs baseline {base_fds}"))
+        base_threads = self.baseline.get('jvm_threads')
+        if base_threads is not None and r.get('jvm_threads') is not None and r['jvm_threads'] > base_threads + THREAD_SLACK:
+            self.findings.append(('thread-leak', f"jvm_threads {r['jvm_threads']} vs baseline {base_threads}"))
 
     def close(self):
         self.stop_flag = True

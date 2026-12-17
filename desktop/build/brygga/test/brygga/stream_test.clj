@@ -16,8 +16,8 @@
   [nonce how]
   (case how
     :longer (str nonce "7")
-    :shorter (subs nonce 0 (dec (count nonce)))
-    :other (str (mod (inc (parse-long nonce)) 100000))))
+    :shorter (if (> (count nonce) 1) (subs nonce 0 (dec (count nonce))) (str nonce "9"))
+    :other (str (inc (bigint nonce)))))
 
 (defn- item-text
   [nonce item]
@@ -28,6 +28,7 @@
       :vt-partial (let [[_ t k] item] (str t (subs m 0 (min k (dec (count m))))))
       :resize (apc {:type "resize" :cols (nth item 1) :rows (nth item 2)})
       :msg (apc {:type "title" :text (second item)})
+      :bad-json (str m (second item) "\u001b\\")
       :forged (let [[_ how text] item]
                 (str (marker (forged-nonce nonce how))
                      (String. (.getBytes ^String (json/generate-string {:type "title" :text text}) "UTF-8") latin1)
@@ -36,10 +37,11 @@
 (defn- expected
   [nonce items]
   (->> items
-       (map (fn [it] (case (first it)
-                       (:vt :vt-partial :forged) [:vt (item-text nonce it)]
-                       :resize [:r (str block " " (nth it 1) " " (nth it 2))]
-                       :msg [:msg {:type "title" :text (second it)}])))
+       (keep (fn [it] (case (first it)
+                        (:vt :vt-partial :forged) [:vt (item-text nonce it)]
+                        :bad-json nil
+                        :resize [:r (str block " " (nth it 1) " " (nth it 2))]
+                        :msg [:msg {:type "title" :text (second it)}])))
        (partition-by #(= :vt (first %)))
        (mapcat (fn [run] (if (= :vt (ffirst run)) [[:vt (apply str (map second run))]] run)))
        (remove #(= [:vt ""] %))
@@ -51,16 +53,18 @@
                       (marker nonce))))
 
 (defn chunks
-  [text cuts]
-  (let [n (count text)
-        at (if (zero? n) [] (sort (distinct (map #(mod % (inc n)) cuts))))]
-    (map #(subs text %1 %2) (cons 0 at) (concat at [n]))))
+  ([text cuts] (chunks text cuts false))
+  ([text cuts empty-chunks?]
+   (let [n (count text)
+         at (if (zero? n) [] (sort (distinct (map #(mod % (inc n)) cuts))))
+         cs (map #(subs text %1 %2) (cons 0 at) (concat at [n]))]
+     (if empty-chunks? (interpose "" (cons "" cs)) cs))))
 
 (defn run-stream
-  [{:keys [nonce items cuts]}]
+  [{:keys [nonce items cuts empty-chunks]}]
   (let [sp (rex/splitter nonce)
         text (apply str (map #(item-text nonce %) items))
-        feeds (vec (for [c (chunks text cuts)]
+        feeds (vec (for [c (chunks text cuts empty-chunks)]
                      (let [parts (rex/feed! sp (.getBytes ^String c latin1))]
                        {:chunk c :parts parts :pending @(:pending sp)})))
         prefix (str block "\u0000")
@@ -113,12 +117,26 @@
                (some #(and (= :msg (first %)) (re-find #"[^\x00-\x7f]" (str (:text (second %))))) out) (conj :utf8-message))}))
 
 (deftest property-the-stream-keeps-its-order-across-any-chunks
-  (let [seed (or (some-> (System/getenv "PROP_SEED") parse-long) (System/currentTimeMillis))
+  (let [replay (some-> (System/getenv "PROP_SEED") parse-long)
+        seed (or replay (System/currentTimeMillis))
         n (or (some-> (System/getenv "PROP_N") parse-long) 300)
         forged (atom 0)
+        bad-json (atom 0)
+        discarded (atom 0)
+        labels (atom #{})
         r (tc/quick-check n (prop/for-all [input gens/gen-input]
-                              (when (and (valid? input) (some #(= :forged (first %)) (:items input))) (swap! forged inc))
-                              (empty? (check input)))
-                          :seed seed)]
+                              (if-not (valid? input)
+                                (do (swap! discarded inc) true)
+                                (do (when (some #(= :forged (first %)) (:items input)) (swap! forged inc))
+                                    (when (some #(= :bad-json (first %)) (:items input)) (swap! bad-json inc))
+                                    (swap! labels into (:labels (observe input)))
+                                    (empty? (check input)))))
+                          :seed seed)
+        want #{:message-across-chunks :prefix-released-as-vt :size-between-bytes :sizes-back-to-back :utf8-message}]
     (is (:pass? r) (str (pr-str (select-keys r [:seed :shrunk])) "\nReplay: PROP_SEED=" (:seed r)))
-    (when (:pass? r) (is (pos? @forged) "reach: no case carried a message under a forged nonce"))))
+    (when (and (:pass? r) (not replay))
+      (is (pos? @forged) "reach: no case carried a message under a forged nonce")
+      (is (pos? @bad-json) "reach: no case carried a bad-json message")
+      (is (< @discarded (quot n 5)) (str "too many valid? discards: " @discarded " of " n))
+      (is (empty? (remove @labels want))
+          (str "reach: missing labels " (pr-str (vec (remove @labels want))))))))

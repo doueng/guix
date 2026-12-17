@@ -41,14 +41,30 @@
         (cond-> [[0 :first outs1] [3 :records outs3]]
           tag3 (conj [3 :process (second (m/rex-response m3 tag3 {:ok (process pane 3 shell)}))]))))))
 
+(defn- split-opts [looks]
+  (some #(when (= "session.new_split" (nth % 2 nil))
+           (get-in % [3 :layout :block :options]))
+        (mapcat #(nth % 2) looks)))
+
 (defn check
   [pane]
   (let [looks (run-pane pane)
-        replaced (some (fn [[_ _ outs]] (replaces? outs)) looks)]
+        replaced (boolean (some (fn [[_ _ outs]] (replaces? outs)) looks))
+        opts (split-opts looks)
+        want-cmd (when (= "varv" (:window pane)) ["emacs-varv"])
+        running-by-3? (and (= :resumed (:kind pane)) (<= (:start pane) 3))]
     (cond-> []
       (replaces? (nth (first looks) 2)) (conj [:replaced-at-first-look])
-      (and (= :resumed (:kind pane)) (:reports pane) replaced) (conj [:killed-a-resumed-program])
-      (and (= :bare (:kind pane)) (= "bash" (:shell pane)) (not replaced)) (conj [:bare-bash-kept]))))
+      (and running-by-3? (or (:reports pane) (not (:shows-shell pane))) replaced)
+      (conj [:killed-a-resumed-program])
+      (and (= :bare (:kind pane)) (not= "fish" (:shell pane)) (not replaced))
+      (conj [:bare-non-fish-kept])
+      (and (= :bare (:kind pane)) (= "fish" (:shell pane)) (= "varv" (:window pane)) (not replaced))
+      (conj [:bare-fish-in-varv-kept])
+      (and (= :bare (:kind pane)) (= "fish" (:shell pane)) (= "" (:window pane)) replaced)
+      (conj [:bare-fish-replaced-needlessly])
+      (and replaced (or (not= "fish" (:shell opts)) (not= want-cmd (:command opts))))
+      (conj [:wrong-replacement-command {:want {:shell "fish" :command want-cmd} :got opts}]))))
 
 (defn observe
   [pane]
@@ -69,8 +85,19 @@
     (is (not (replaces? (revive ""))) "any other pane keeps its skal")))
 
 (deftest the-client-keeps-resumed-programs-and-revives-bare-shells
-  (let [r (tc/quick-check 300 (prop/for-all [pane gens/gen-case] (empty? (check pane))) :seed 7577)]
-    (is (:pass? r) (pr-str (:shrunk r)))))
+  (let [replay (some-> (System/getenv "PROP_SEED") parse-long)
+        seed (or replay (System/currentTimeMillis))
+        n (or (some-> (System/getenv "PROP_N") parse-long) 300)
+        labels (atom #{})
+        r (tc/quick-check n (prop/for-all [pane gens/gen-case]
+                              (swap! labels into (:labels (observe pane)))
+                              (empty? (check pane)))
+                          :seed seed)
+        want #{:kept-by-records :kept-by-process :replaced :silent-program-replaced}]
+    (is (:pass? r) (str (pr-str (select-keys r [:seed :shrunk])) "\nReplay: PROP_SEED=" (:seed r)))
+    (when (and (:pass? r) (not replay))
+      (is (empty? (remove @labels want))
+          (str "reach: missing labels " (pr-str (vec (remove @labels want))))))))
 
 (deftest a-passing-float-that-lost-its-program-closes-and-never-shows
   (let [skal {:pid 5 :name "snabb" :argv0 "skal" :cwd "/home/u"}

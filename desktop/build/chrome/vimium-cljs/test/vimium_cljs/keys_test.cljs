@@ -1,5 +1,9 @@
 (ns vimium-cljs.keys-test
   (:require [cljs.test :refer [deftest is testing]]
+            [clojure.string :as str]
+            [clojure.test.check.clojure-test :refer-macros [defspec]]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop :include-macros true]
             [vimium-cljs.keys :as k]))
 
 (defn- ev [key & {:as m}] (merge {:key key} m))
@@ -116,3 +120,43 @@
 
 (deftest command-keys
   (is (= ["j" "<c-e>"] (get (k/command-keys (k/effective-mappings "")) "scrollDown"))))
+
+(def ^:private gen-mod (gen/elements ["a" "c" "m" "s" "A" "C" "M" "S"]))
+(def ^:private gen-bad-mod (gen/elements ["b" "d" "q" "x" "z" "Z"]))
+(def ^:private gen-key-atom (gen/elements ["a" "A" "-" "j" "left" "Left" "space" "Space" "enter"]))
+
+(defspec parse-key-sequence-is-idempotent-and-handles-modified-minus 200
+  (prop/for-all [mods (gen/vector gen-mod 1 3)
+                 atom-k gen-key-atom]
+    (let [raw (str "<" (str/join "-" (conj mods atom-k)) ">")
+          [parsed :as ks] (k/parse-key-sequence raw)]
+      (and (= 1 (count ks))
+           (= ks (k/parse-key-sequence parsed))
+           (or (not= atom-k "-") (str/ends-with? parsed "->"))))))
+
+(defspec bad-modifier-rejects-invalid-modifier-in-any-position 200
+  (prop/for-all [good (gen/vector gen-mod 0 2)
+                 bad gen-bad-mod
+                 before? gen/boolean
+                 atom-k gen-key-atom]
+    (let [mods (if before? (cons bad good) (conj good bad))
+          raw (str "<" (str/join "-" (concat mods [atom-k])) ">")
+          m (k/parse-mappings (str "map " raw " scrollDown"))]
+      (and (seq (:errors m)) (empty? (:entries m))))))
+
+(defspec unmap-normalizes-casing-and-modifier-order 200
+  (prop/for-all [m1 (gen/elements ["a" "c" "m" "s"])
+                 m2 (gen/elements ["a" "c" "m" "s"])
+                 atom-k (gen/elements ["a" "-" "left" "space"])]
+    (let [k1 (str "<" m1 "-" m2 "-" atom-k ">")
+          k2 (str "<" (str/upper-case m2) "-" (str/upper-case m1) "-" (if (> (count atom-k) 1) (str/capitalize atom-k) atom-k) ">")
+          m (k/parse-mappings (str "map " k1 " scrollDown\nunmap " k2))]
+      (and (empty? (:errors m)) (empty? (:entries m))))))
+
+(defspec pass-keys-match-parsed-sequences-never-substrings 200
+  (prop/for-all [mod-ch (gen/elements ["a" "c" "m" "s"])
+                 letter (gen/elements ["j" "k" "a" "e" "x"])]
+    (let [pk (str "<" mod-ch "-" letter ">")
+          t (k/trie (k/parse-mappings (str "map " letter " scrollDown\nmap " pk " scrollUp")))]
+      (and (= :pass (:result (k/step t k/initial pk false pk)))
+           (= :command (:result (k/step t k/initial letter false pk)))))))

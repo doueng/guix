@@ -29,10 +29,75 @@
 (def gen-text
   (gen/fmap str/join (gen/vector (gen/elements ["a" " " "●" "·" "漢" "タ" "\u0301" "🎉" "\uFE0F" "…"]) 0 40)))
 
-(deftest fit-never-passes-its-width
-  (let [r (tc/quick-check 200
+(defn- ref-cps [s]
+  (let [n (count s)]
+    (loop [i 0 out []]
+      (if (< i n)
+        (let [cp (.codePointAt ^String s (int i))]
+          (recur (+ i (Character/charCount cp)) (conj out [(String. (Character/toChars cp)) (c/width cp)])))
+        out))))
+
+(defn- ref-take-cells [s n]
+  (loop [[[ch w] & more] (ref-cps s) used 0 acc ""]
+    (if (or (nil? ch) (> (+ used w) n))
+      acc
+      (recur more (+ used w) (str acc ch)))))
+
+(defn- ref-drop-cells [s n]
+  (loop [[[ch w] & more :as xs] (ref-cps s) used 0]
+    (cond (nil? ch) ""
+          (>= used n) (if (zero? w) (recur more used) (apply str (map first xs)))
+          (> (+ used w) n) (apply str " " (map first more))
+          :else (recur more (+ used w)))))
+
+(deftest property-take-cells-matches-oracle
+  (let [seen (atom #{})
+        r (tc/quick-check 250
                           (prop/for-all [s gen-text n (gen/choose 0 30)]
-                            (let [f (c/fit s n)]
-                              (and (<= (c/cells f) n) (= (c/cells (c/pad s n)) n)
-                                   (or (= f s) (str/ends-with? f "…") (= "" f))))))]
-    (is (:pass? r) (pr-str (:shrunk r)))))
+                            (let [got (c/take-cells s n)
+                                  want (ref-take-cells s n)]
+                              (when (zero? n) (swap! seen conj :zero))
+                              (when (< (c/cells got) (c/cells s)) (swap! seen conj :truncated))
+                              (when (str/includes? s "\u0301") (swap! seen conj :combining))
+                              (when (str/includes? s "漢") (swap! seen conj :wide))
+                              (and (= want got) (<= (c/cells got) n)))))]
+    (is (:pass? r) (pr-str (select-keys r [:seed :shrunk])))
+    (is (= #{:zero :truncated :combining :wide} @seen))))
+
+(deftest property-drop-cells-matches-oracle
+  (let [seen (atom #{})
+        r (tc/quick-check 250
+                          (prop/for-all [s gen-text n (gen/choose 0 30)]
+                            (let [got (c/drop-cells s n)
+                                  want (ref-drop-cells s n)]
+                              (when (and (pos? n) (str/starts-with? got " ") (not (str/starts-with? s " ")))
+                                (swap! seen conj :split-wide))
+                              (when (empty? got) (swap! seen conj :empty-tail))
+                              (and (= want got)
+                                   (= (+ n (c/cells got)) (max n (c/cells s)))))))]
+    (is (:pass? r) (pr-str (select-keys r [:seed :shrunk])))
+    (is (= #{:split-wide :empty-tail} @seen))))
+
+(deftest property-fit-matches-oracle
+  (let [seen (atom #{})
+        r (tc/quick-check 250
+                          (prop/for-all [s gen-text n (gen/choose 0 30)]
+                            (let [got (c/fit s n)
+                                  want (cond (<= (c/cells s) n) s
+                                             (pos? n) (str (ref-take-cells s (dec n)) "…")
+                                             :else "")]
+                              (when (= got s) (swap! seen conj :fits))
+                              (when (and (not= got s) (pos? n)) (swap! seen conj :elided))
+                              (when (zero? n) (swap! seen conj :zero))
+                              (and (= want got) (<= (c/cells got) n)))))]
+    (is (:pass? r) (pr-str (select-keys r [:seed :shrunk])))
+    (is (= #{:fits :elided :zero} @seen))))
+
+(deftest property-pad-matches-oracle
+  (let [r (tc/quick-check 250
+                          (prop/for-all [s gen-text n (gen/choose 0 30)]
+                            (let [got (c/pad s n)
+                                  f (c/fit s n)
+                                  want (str f (str/join (repeat (- n (c/cells f)) " ")))]
+                              (and (= want got) (= (c/cells got) n)))))]
+    (is (:pass? r) (pr-str (select-keys r [:seed :shrunk])))))

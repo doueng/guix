@@ -23,15 +23,24 @@
   (is (contains? registry :rex/session.new_split))
   (is (contains? registry :rex/com.superlogical.terminal.write)))
 
-(defn gen-value [{:keys [type enum minimum maximum]}]
+(defn gen-value [{:keys [type enum minimum maximum items properties required]}]
   (let [t (if (sequential? type) (first (remove #{"null"} type)) type)]
     (cond enum (gen/elements enum)
           (= t "integer") (gen/choose (or minimum 0) (or maximum 1000))
-          (= t "number") (gen/fmap double (gen/choose (or minimum 0) (or maximum 1000)))
+          (= t "number") (let [lo (double (or minimum 0)) hi (double (or maximum 1000))]
+                           (gen/double* {:min lo :max hi :NaN? false :infinite? false}))
           (= t "boolean") gen/boolean
-          (= t "string") (gen/fmap #(str "x" %) gen/nat)
-          (= t "array") (gen/return [])
-          :else (gen/return {}))))
+          (= t "string") (gen/one-of [(gen/elements ["" "hello world" "a/b:c?d=1" "café ✓"])
+                                      (gen/fmap #(str "x" %) gen/string-alphanumeric)])
+          (= t "array") (if items (gen/vector (gen-value items) 0 3) (gen/vector gen/string-alphanumeric 0 3))
+          (and (= t "object") (seq properties))
+          (let [req (set (map keyword required))
+                entries (vec properties)]
+            (gen/let [chosen (gen/vector gen/boolean (count entries))
+                      vals (apply gen/tuple (gen/return nil) (map (comp gen-value val) entries))]
+              (into {} (keep (fn [[[k] v pick]] (when (or (req k) pick) [k v]))
+                             (map vector entries (rest vals) chosen)))))
+          :else (gen/one-of [(gen/return {}) (gen/return {:k "v"})]))))
 
 (defn gen-args [cmd]
   (let [props (get-in cmd [:schema :properties])
@@ -52,18 +61,69 @@
          (and (= (name (:id cmd)) method) (empty? (schema/errors (:schema cmd) call-args))))))
 
 (deftest valid-arguments-become-exactly-one-checked-rex-call
-  (is (:pass? (tc/quick-check
-               (trials 400)
-               (prop/for-all [[cmd args] (gen/bind (gen/elements simple-api) (fn [c] (gen/tuple (gen/return c) (gen-args c))))]
-                 (let [{:keys [effects prompt error]} (reg/invoke registry ctx (:id cmd) args)]
-                   (and (nil? prompt) (nil? error) (= 1 (count effects)) (call-ok? cmd (first effects)))))))))
+  (let [r (tc/quick-check
+           (trials 400)
+           (prop/for-all [[cmd args] (gen/bind (gen/elements simple-api) (fn [c] (gen/tuple (gen/return c) (gen-args c))))]
+             (let [{:keys [effects prompt error]} (reg/invoke registry ctx (:id cmd) args)]
+               (and (nil? prompt) (nil? error) (= 1 (count effects)) (call-ok? cmd (first effects))))))]
+    (is (:pass? r) (pr-str (select-keys r [:seed :shrunk])))))
 
 (deftest missing-required-arguments-prompt-instead-of-calling
-  (is (:pass? (tc/quick-check
-               (trials 200)
-               (prop/for-all [cmd (gen/elements (filter #(seq (remove (comp (some-fn reg/ctx-args reg/arg-defaults) :name) (filter :required (:args %)))) simple-api))]
-                 (let [{:keys [effects prompt]} (reg/invoke registry ctx (:id cmd) {})]
-                   (and (nil? effects) (seq prompt) (every? :required prompt))))))))
+  (let [promptable (vec (filter #(seq (remove (comp (some-fn reg/ctx-args reg/arg-defaults) :name) (filter :required (:args %)))) simple-api))
+        seen (atom #{})
+        r (tc/quick-check
+           (trials 250)
+           (prop/for-all [[cmd full-args drop-mask]
+                          (gen/bind (gen/elements promptable)
+                                    (fn [c]
+                                      (let [req-own (vec (remove (comp (some-fn reg/ctx-args reg/arg-defaults) :name)
+                                                                 (filter :required (:args c))))]
+                                        (gen/tuple (gen/return c)
+                                                   (gen-args c)
+                                                   (gen/such-that #(some true? %) (gen/vector gen/boolean (count req-own)))))))]
+             (let [req-own (vec (remove (comp (some-fn reg/ctx-args reg/arg-defaults) :name) (filter :required (:args cmd))))
+                   dropped (set (keep (fn [[spec drop?]] (when drop? (:name spec))) (map vector req-own drop-mask)))
+                   partial-args (apply dissoc full-args dropped)
+                   {:keys [effects prompt partial error]} (reg/invoke registry ctx (:id cmd) partial-args)]
+               (when (< (count dropped) (count req-own)) (swap! seen conj :partial-missing))
+               (when (= (count dropped) (count req-own)) (swap! seen conj :all-missing))
+               (and (nil? effects) (nil? error)
+                    (= dropped (set (map :name prompt)))
+                    (every? :required prompt)
+                    (every? (fn [[k v]] (= v (get partial k))) partial-args)))))]
+    (is (:pass? r) (pr-str (select-keys r [:seed :shrunk])))
+    (is (= #{:partial-missing :all-missing} @seen))))
+
+(deftest property-invalid-args-missing-ctx-and-cycles-are-rejected
+  (let [with-needs (vec (filter #(seq (:needs %)) simple-api))
+        with-enum (vec (filter #(some :enum (:args %)) simple-api))
+        seen (atom #{})
+        r (tc/quick-check
+           (trials 200)
+           (prop/for-all [kind (gen/elements [:missing-ctx :bad-enum :cycle])
+                          i gen/nat]
+             (swap! seen conj kind)
+             (case kind
+               :missing-ctx
+               (let [cmd (nth with-needs (mod i (count with-needs)))
+                     drop-k (first (:needs cmd))
+                     res (reg/invoke registry (dissoc ctx drop-k) (:id cmd) {})]
+                 (and (nil? (:effects res)) (string? (:error res))))
+               :bad-enum
+               (let [cmd (nth with-enum (mod i (count with-enum)))
+                     arg (first (filter :enum (:args cmd)))
+                     res (reg/invoke registry ctx (:id cmd) {(:name arg) "__not_in_enum__"})]
+                 (and (nil? (:effects res)) (string? (:error res)) (seq (:invalid res))))
+               :cycle
+               (let [n (+ 1 (mod i 4))
+                     ids (mapv #(keyword "cyc" (str "c" %)) (range n))
+                     r (reg/merge-sources (map-indexed (fn [idx id]
+                                                         {:id id :run (fn [_ _] [[:invoke (nth ids (mod (inc idx) n)) {}]])})
+                                                       ids))
+                     res (reg/invoke r ctx (first ids) {})]
+                 (and (nil? (:effects res)) (string? (:error res)))))))]
+    (is (:pass? r) (pr-str (select-keys r [:seed :shrunk])))
+    (is (= #{:missing-ctx :bad-enum :cycle} @seen))))
 
 (deftest wrong-values-are-refused-before-rex-sees-them
   (let [r (reg/invoke registry ctx :rex/session.focus_direction {:direction "sideways"})]

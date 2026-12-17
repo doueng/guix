@@ -64,6 +64,7 @@
         t (+ t 1000)
         w (fire w t)
         at-shutdown (:rex w)
+        day-dead (:dead w)
         evs (sort-by first (concat [[client-dies :client-dies]]
                                    (for [[i [dt code heard]] (map-indexed vector shutdown)] [dt :exit i code heard])))
         w (reduce (fn [w [dt kind i code heard]]
@@ -73,11 +74,11 @@
                         :exit (exit! w (+ t dt) i code heard))))
                   w evs)
         w (fire w (+ t 5000))]
-    {:saved (:rex w) :at-shutdown at-shutdown :exited exited :t t}))
+    {:saved (:rex w) :at-shutdown at-shutdown :day-dead day-dead :exited exited :t t}))
 
 (defn check
   [{:keys [shutdown client-dies] :as c}]
-  (let [{:keys [saved at-shutdown exited]} (run-case c)]
+  (let [{:keys [saved at-shutdown day-dead exited]} (run-case c)]
     (vec (concat
           (for [[b code] exited :when (and (neg? code) (not (saved b)))] [:signal-closed b])
           (for [[b code] exited :when (and (>= code 0) (saved b))] [:exited-pane-lingers b])
@@ -85,7 +86,12 @@
                 :let [b (block i)]
                 :when (and (at-shutdown b) (not (saved b))
                            (or (neg? code) (< client-dies (+ dt m/close-exited-ms))))]
-            [:lost-at-reboot b])))))
+            [:lost-at-reboot b])
+          (for [[i [dt code]] (map-indexed vector shutdown)
+                :let [b (block i)]
+                :when (and (at-shutdown b) (not (day-dead b)) (saved b)
+                           (>= code 0) (>= client-dies (+ dt m/close-exited-ms)))]
+            [:shutdown-exited-pane-lingers b])))))
 
 (defn observe
   [{:keys [shutdown client-dies] :as c}]
@@ -99,8 +105,19 @@
                    (when (= at-shutdown saved) [:all-saved])))}))
 
 (deftest panes-live-through-a-day-and-a-reboot
-  (let [r (tc/quick-check 300 (prop/for-all [c gens/gen-case] (empty? (check c))) :seed 234)]
-    (is (:pass? r) (pr-str (:shrunk r)))))
+  (let [replay (some-> (System/getenv "PROP_SEED") parse-long)
+        seed (or replay (System/currentTimeMillis))
+        n (or (some-> (System/getenv "PROP_N") parse-long) 300)
+        labels (atom #{})
+        r (tc/quick-check n (prop/for-all [c gens/gen-case]
+                              (swap! labels into (:labels (observe c)))
+                              (empty? (check c)))
+                          :seed seed)
+        want #{:signal-during-day :closed-during-day :client-outlived-a-program :client-died-first :all-saved}]
+    (is (:pass? r) (str (pr-str (select-keys r [:seed :shrunk])) "\nReplay: PROP_SEED=" (:seed r)))
+    (when (and (:pass? r) (not replay))
+      (is (empty? (remove @labels want))
+          (str "reach: missing labels " (pr-str (vec (remove @labels want))))))))
 
 (defn- shell-blocks
   [payload]

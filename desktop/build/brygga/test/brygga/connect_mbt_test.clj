@@ -144,6 +144,7 @@
         end (settle (last ws))
         c (abstract end)]
     (vec (concat (some #(not-empty (rule-problems (abstract %))) ws)
+                 (when (not-every? #(<= 250 % 4000) (:waits end)) [[:wait-out-of-range (:waits end)]])
                  (when (not= :Up (:conn c)) [[:not-attached c]])
                  (when (not= #{(:live c)} (:open c)) [[:leaked c]])))))
 
@@ -195,5 +196,17 @@
                   (recur w2 ids more st (inc i)))))))))))
 
 (deftest property-generated-connect-actions-keep-the-spec
-  (let [r (tc/quick-check 300 (prop/for-all [input gens/gen-input] (empty? (check input))))]
-    (is (:pass? r) (pr-str (select-keys r [:seed :shrunk])))))
+  (let [replay (some-> (System/getenv "PROP_SEED") parse-long)
+        seed (or replay (System/currentTimeMillis))
+        n (or (some-> (System/getenv "PROP_N") parse-long) 400)
+        labels (atom #{})
+        r (tc/quick-check n (prop/for-all [input gens/gen-input]
+                              (swap! labels into (:labels (observe input)))
+                              (empty? (check input)))
+                          :seed seed)
+        want #{:late-delivered :stale-connected-closed :closed-before-connected
+               :local-start-works :local-start-fails :retry-after-wait :hangup-kills-server}]
+    (is (:pass? r) (str (pr-str (select-keys r [:seed :shrunk])) "\nReplay: PROP_SEED=" (:seed r)))
+    (when (and (:pass? r) (not replay))
+      (is (empty? (remove @labels want))
+          (str "reach: missing labels " (pr-str (vec (remove @labels want))))))))

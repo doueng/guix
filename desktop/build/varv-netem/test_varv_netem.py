@@ -58,21 +58,23 @@ clients = gs.one_of(
 )
 restarts = gs.one_of(
     gs.tuples(gs.just('restart'), gs.booleans()),
-    gs.tuples(gs.just('crash_mid'), gs.one_of(
-        gs.tuples(gs.just('thread'), safe),
-        gs.tuples(gs.just('start'), ti, safe),
-        gs.tuples(gs.just('steer'), ti, safe),
-        gs.tuples(gs.just('say'), safe)), gs.sampled_from([0, 5, 20, 100])),
+    gs.tuples(gs.just('crash_mid'), commands, gs.sampled_from([0, 5, 20, 100])),
 )
 
 PRELUDE = [('thread', 'none'), ('start', 0, 'none')]
 
-def play(tc, name, actions_gen, max_actions, before_check=None):
-    actions = PRELUDE + tc.draw(gs.lists(actions_gen, max_size=max_actions), name='actions')
+def play(tc, name, actions_gen, max_actions, before_check=None, prelude=PRELUDE):
+    actions = list(prelude) + tc.draw(gs.lists(actions_gen, max_size=max_actions), name='actions')
     seed = tc.draw(gs.integers(0, 1 << 16), name='seed')
     w = World(seed=seed)
     try:
         w.run(actions)
+        for a in actions:
+            tc.event(f'action:{a[0]}')
+        if getattr(w, 'vanished', 0) > 0:
+            tc.event('sse:vanished')
+        if any(v.busy for v in w.views):
+            tc.event('view:busy')
         if before_check:
             before_check(w)
         w.heal_and_check()
@@ -80,7 +82,7 @@ def play(tc, name, actions_gen, max_actions, before_check=None):
         dump_case(os.path.join(OUT, name + '.json'), name, seed, actions, e)
         raise
     finally:
-        tc.note(f'root {w.root}; ops {[(o["op"], o["tag"], o["attempts"]) for o in w.ops]}; '
+        tc.note(f'root {w.root}; vanished={getattr(w, "vanished", 0)}; ops {[(o["op"], o["tag"], o["attempts"]) for o in w.ops]}; '
                 f'controller log tail:\n{w.ctl.tail(12)}')
         w.close()
 
@@ -96,7 +98,10 @@ def test_mail_exactly_once(tc):
 def test_retries_never_duplicate(tc):
     play(tc, 'retries', gs.one_of(
         gs.tuples(gs.just('thread'), retry),
+        gs.tuples(gs.just('start'), ti, retry),
         gs.tuples(gs.just('steer'), ti, retry),
+        gs.tuples(gs.just('ask'), ti, gs.booleans()),
+        gs.tuples(gs.just('reply'), ti, retry),
         gs.tuples(gs.just('say'), retry),
         gs.tuples(gs.just('post'), gs.sampled_from(['none', 'new'])),
         network), 10)
@@ -112,7 +117,9 @@ def test_busy_views_never_block_commands(tc):
         gs.tuples(gs.just('view_busy'), gs.integers(0, 2), gs.booleans()),
         gs.tuples(gs.just('burst'), gs.sampled_from([5, 30, 60])),
         gs.tuples(gs.just('steer'), ti, gs.just('none')),
-        gs.tuples(gs.just('note'), ti)), 8, before_check=no_timeouts)
+        gs.tuples(gs.just('note'), ti)), 8,
+        before_check=no_timeouts,
+        prelude=PRELUDE + [('view_open',), ('view_busy', 0, True)])
 
 @hegel.test(test_cases=CASES, suppress_health_check=SLOW)
 def test_phone_messages_never_duplicate(tc):
@@ -120,18 +127,26 @@ def test_phone_messages_never_duplicate(tc):
 
 @hegel.test(test_cases=CASES, suppress_health_check=SLOW)
 def test_vanished_phones_release_streams(tc):
+    def check_vanished(w):
+        if w.vanished == 0:
+            tc.event('sse:vanish_missed')
     play(tc, 'vanish', gs.one_of(
         gs.tuples(gs.just('sse_open')),
         gs.tuples(gs.just('sse_vanish'), gs.integers(0, 3)),
         gs.tuples(gs.just('note'), ti),
-        gs.tuples(gs.just('sleep'), gs.sampled_from([1000, 30000]))), 6)
+        gs.tuples(gs.just('sleep'), gs.sampled_from([1000, 30000]))), 6,
+        before_check=check_vanished,
+        prelude=PRELUDE + [('sse_open',), ('sleep', 300), ('sse_vanish', 0)])
 
 @hegel.test(test_cases=CASES, suppress_health_check=SLOW)
 def test_retry_with_same_id_is_exactly_once(tc):
     same = gs.just('same')
     play(tc, 'same-id', gs.one_of(
         gs.tuples(gs.just('thread'), same),
+        gs.tuples(gs.just('start'), ti, same),
         gs.tuples(gs.just('steer'), ti, same),
+        gs.tuples(gs.just('ask'), ti, gs.booleans()),
+        gs.tuples(gs.just('reply'), ti, same),
         gs.tuples(gs.just('say'), same),
         network), 10)
 

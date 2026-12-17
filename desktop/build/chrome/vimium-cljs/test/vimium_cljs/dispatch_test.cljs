@@ -18,16 +18,33 @@
   (let [ks (k/key-string ev (:mapkeys mappings) false)]
     {:ks ks :esc? (k/escape? ev ks (not (contains? trie "<c-[>"))) :text? (d/edits-text? ev)}))
 
+(def gen-text-event
+  "Keydowns that directly satisfy edits-text? without gen/such-that."
+  (gen/frequency
+   [[6 (gen/fmap (fn [c] {:key (str c)}) gen/char-alphanumeric)]
+    [2 (gen/fmap (fn [c] {:key (str c) :shift true}) (gen/elements "ABGJKVXYZ?:!{"))]
+    [2 (gen/elements [{:key " "} {:key "Enter"} {:key "Backspace"} {:key "Delete"} {:key "Tab"}])]]))
+
+(def gen-non-escape-event
+  "Keydowns that are never Escape or Ctrl+[, constructed directly."
+  (gen/frequency
+   [[5 gen-text-event]
+    [2 (gen/elements [{:key "ArrowLeft"} {:key "ArrowDown" :shift true} {:key "F5"} {:key "Shift" :shift true}])]
+    [2 (gen/fmap (fn [[c m]] {:key (str c) m true}) (gen/tuple gen/char-alpha (gen/elements [:ctrl :alt :meta])))]]))
+
+(def gen-escape-event (gen/elements [{:key "Escape"} {:key "[" :ctrl true}]))
+
 (def gen-event
   "Keydowns as the browser reports them: characters, shifted ones, editing and named keys,
   a bare modifier, Ctrl/Alt/Meta chords, Escape and Ctrl+[."
   (gen/frequency
-   [[6 (gen/fmap (fn [c] {:key (str c)}) gen/char-alphanumeric)]
-    [2 (gen/fmap (fn [c] {:key (str c) :shift true}) (gen/elements "ABGJKVXYZ?:!{"))]
-    [2 (gen/elements [{:key " "} {:key "Enter"} {:key "Backspace"} {:key "Delete"} {:key "Tab"}
-                      {:key "ArrowLeft"} {:key "ArrowDown" :shift true} {:key "F5"} {:key "Shift" :shift true}])]
-    [2 (gen/fmap (fn [[c m]] {:key (str c) m true}) (gen/tuple gen/char-alpha (gen/elements [:ctrl :alt :meta])))]
-    [2 (gen/elements [{:key "Escape"} {:key "[" :ctrl true}])]]))
+   [[7 gen-non-escape-event]
+    [2 gen-escape-event]]))
+
+(def gen-ctx
+  (gen/hash-map :trie (gen/return trie)
+                :pass-keys (gen/elements ["" "j" "jk" "<c-a>" "<c-j>"])
+                :enabled (gen/frequency [[4 (gen/return true)] [1 (gen/return false)]])))
 
 (def gen-focus (gen/elements [:page :field :catcher :app-field]))
 
@@ -35,10 +52,11 @@
 
 (defn run
   "Feeds [focus event] pairs through decide from ST; returns [[state effect] ...]."
-  [st steps]
-  (rest (reductions (fn [[s _] [focus ev]]
-                      (let [{:keys [state effect]} (d/decide ctx s focus (key-of ev))] [state effect]))
-                    [st nil] steps)))
+  ([st steps] (run ctx st steps))
+  ([c st steps]
+   (rest (reductions (fn [[s _] [focus ev]]
+                       (let [{:keys [state effect]} (d/decide c s focus (key-of ev))] [state effect]))
+                     [st nil] steps))))
 
 (def gen-state
   "A state reached by a random run from any mode, typing suspended or not."
@@ -49,48 +67,74 @@
       (or (first (last (run st prefix))) st))))
 
 (defspec typing-in-an-editor-is-never-taken 300
-  (prop/for-all [st gen-state
+  (prop/for-all [c gen-ctx
+                 st gen-state
                  focus (gen/elements [:field :catcher :app-field])
-                 evs (gen/vector (gen/such-that #(not (:esc? (key-of %))) gen-event) 1 20)]
+                 evs (gen/vector gen-non-escape-event 1 20)]
     (let [st (assoc st :mode :normal :suspended false)]
       (every? (fn [[_ effect]] (and (#{[:type] [:pass]} effect) (not (d/consume? effect))))
-              (run st (map vector (repeat focus) evs))))))
+              (run c st (map vector (repeat focus) evs))))))
 
-(defspec escape-always-lands-in-normal-mode 500
+(defspec disabled-page-never-consumes-normal-mode-keys 300
   (prop/for-all [st gen-state
                  focus gen-focus
-                 ev (gen/elements [{:key "Escape"} {:key "[" :ctrl true}])]
-    (let [{:keys [state effect]} (d/decide ctx st focus (key-of ev))]
+                 evs (gen/vector gen-event 1 15)]
+    (let [disabled (assoc ctx :enabled false)
+          st (assoc st :mode :normal)]
+      (every? (fn [[_ effect]] (and (= [:pass] effect) (not (d/consume? effect))))
+              (run disabled st (map vector (repeat focus) evs))))))
+
+(defspec leaving-catcher-always-clears-suspended 300
+  (prop/for-all [c gen-ctx
+                 focus (gen/elements [:page :field :app-field])
+                 ev gen-event]
+    (let [{:keys [state]} (d/decide c (assoc d/initial :suspended true) focus (key-of ev))]
+      (false? (:suspended state)))))
+
+(defspec escape-always-lands-in-normal-mode 500
+  (prop/for-all [c gen-ctx
+                 st gen-state
+                 focus gen-focus
+                 ev gen-escape-event]
+    (let [{:keys [state effect]} (d/decide c st focus (key-of ev))]
       (and (= :normal (:mode state)) (k/reset-state? (:keys state))
-           (case focus
-             :field (or (= [:blur] effect) (not= :normal (:mode st)))
-             :app-field (or (= [:pass] effect) (not= :normal (:mode st)))
-             :catcher (:suspended state)
-             true)))))
+           (if (and (not (:enabled c)) (= :normal (:mode st)))
+             (= [:pass] effect)
+             (case focus
+               :field (or (= [:blur] effect) (not= :normal (:mode st)))
+               :app-field (or (= [:pass] effect) (not= :normal (:mode st)))
+               :catcher (:suspended state)
+               true))))))
 
 (defspec escape-over-an-editor-stops-typing-without-blurring 300
-  (prop/for-all [prefix (gen/vector (gen/such-that #(not (:esc? (key-of %))) gen-event) 0 10)]
-    (let [steps (concat (map #(vector :catcher %) prefix) [[:catcher {:key "Escape"}]])
+  (prop/for-all [prefix (gen/vector gen-non-escape-event 0 10)
+                 esc gen-escape-event]
+    (let [steps (concat (map #(vector :catcher %) prefix) [[:catcher esc]])
           [st effect] (last (run d/initial steps))]
       (and (= [:suspend] effect) (:suspended st) (d/consume? effect)))))
 
 (defspec an-app-field-gives-every-key-to-the-app 300
   (prop/for-all [evs (gen/vector gen-event 1 20)]
+    (let [steps (run d/initial (map vector (repeat :app-field) evs))]
+      (every? (fn [[_ effect]] (and (#{[:type] [:pass]} effect) (not (d/consume? effect)))) steps))))
+
+(defspec catcher-after-app-field-still-suspends-on-escape 200
+  (prop/for-all [evs (gen/vector gen-event 1 15)
+                 esc gen-escape-event]
     (let [steps (run d/initial (map vector (repeat :app-field) evs))
-          [st effect] (first (run (first (last steps)) [[:catcher {:key "Escape"}]]))]
-      (and (every? (fn [[_ effect]] (and (#{[:type] [:pass]} effect) (not (d/consume? effect)))) steps)
-           (= [:suspend] effect) (:suspended st)))))
+          [st effect] (first (run (first (last steps)) [[:catcher esc]]))]
+      (and (= [:suspend] effect) (:suspended st)))))
 
 (defspec a-suspended-editor-never-gets-text 500
   (prop/for-all [st gen-state
-                 evs (gen/vector (gen/such-that #(:text? (key-of %)) gen-event 100) 1 20)]
+                 evs (gen/vector gen-text-event 1 20)]
     (let [st (assoc st :mode :normal :suspended true)]
       (every? (fn [[_ effect]] (d/consume? effect))
               (take-while (fn [[_ effect]] (not= [:resume] effect))
                           (run st (map vector (repeat :catcher) evs)))))))
 
 (defspec i-resumes-typing-and-the-editor-gets-keys-again 300
-  (prop/for-all [evs (gen/vector (gen/such-that #(not (:esc? (key-of %))) gen-event) 1 15)]
+  (prop/for-all [evs (gen/vector gen-non-escape-event 1 15)]
     (let [st (assoc d/initial :suspended true)
           [[s1 e1] & more] (run st (map vector (repeat :catcher) (cons {:key "i"} evs)))]
       (and (= [:resume] e1) (not (:suspended s1))
@@ -104,16 +148,19 @@
         (d/consume? effect)
         (= [:pass] effect)))))
 
-(defspec a-hidden-frame-runs-frame-commands-at-the-top 200
-  (prop/for-all [name (gen/elements (keys commands/by-name))]
+(defspec command-frame-covers-all-top-and-hidden-combinations 300
+  (prop/for-all [name (gen/elements (keys commands/by-name))
+                 top? gen/boolean
+                 hidden? gen/boolean]
     (let [info (commands/by-name name)
-          where (d/command-frame name info false true)]
-      (and (= (if (:bg info) :bg :here) (d/command-frame name info true false))
-           (case where
-             :bg (boolean (:bg info))
-             :top (not (:bg info))
-             :here (boolean (or (#{"enterVisualMode" "enterVisualLineMode"} name)
-                                (re-find #"^LinkHints\." name))))))))
+          where (d/command-frame name info top? hidden?)
+          key-frame? (boolean (or (#{"enterVisualMode" "enterVisualLineMode"} name)
+                                  (re-find #"^LinkHints\." name)))]
+      (cond (:bg info) (= :bg where)
+            top? (= :here where)
+            (:top info) (= :top where)
+            (and hidden? (not key-frame?)) (= :top where)
+            :else (= :here where)))))
 
 (deftest docs-scrolls-the-top-frame
   (is (= :top (d/command-frame "scrollDown" (commands/by-name "scrollDown") false true)))
@@ -157,17 +204,23 @@
 
 (defspec badge-says-insert-while-typing-in-an-editor 300
   (prop/for-all [focus (gen/elements [:field :catcher :app-field])
-                 evs (gen/vector (gen/such-that #(not (:esc? (key-of %))) gen-event) 1 20)]
+                 evs (gen/vector gen-non-escape-event 1 20)]
     (every? (fn [[s _]] (= "insert" (badge s focus)))
             (run (assoc d/initial :mode :normal :suspended false) (map vector (repeat focus) evs)))))
 
 (defspec escape-always-reaches-a-defined-mode 400
-  (prop/for-all [st gen-state focus gen-focus esc (gen/elements [{:key "Escape"} {:key "[" :ctrl true}])]
+  (prop/for-all [st gen-state focus gen-focus esc gen-escape-event]
     (let [[[s effect]] (run st [[focus esc]])
           m (badge s focus)]
       (and (= :normal (:mode s))
            (if (#{:page :catcher} focus) (= "normal" m) (#{"normal" "insert"} m))
            (some? effect)))))
+
+(deftest dispatch-generators-reach-key-scenarios
+  (let [cs (gen/sample gen-ctx 40)]
+    (is (some #(not (:enabled %)) cs) "reach: disabled ctx")
+    (is (some #(seq (:pass-keys %)) cs) "reach: non-empty pass-keys")
+    (is (some #(= "<c-a>" (:pass-keys %)) cs) "reach: modified pass-key")))
 
 (deftest badge-names-each-mode
   (is (= ["hints" "visual" "visual-line" "find" "mark" "insert" "off" "hints"]

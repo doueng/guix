@@ -1,5 +1,9 @@
 (ns brygga.keys-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is]]
+            [clojure.test.check :as tc]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]
             [brygga.keys :as k]))
 
 (defn- keys-of [s] (mapv second (first (k/read-input s))))
@@ -35,3 +39,38 @@
   (is (= {:key "digit_5" :mods "shift" :text "%" :consumed_mods "shift"}
          (select-keys (k/to-rex (k/parse "%")) [:key :mods :text :consumed_mods])))
   (is (= {:key "key_b" :mods "ctrl" :text ""} (select-keys (k/to-rex (k/parse "ctrl+b")) [:key :mods :text]))))
+
+(def ^:private gen-key-map
+  (gen/let [key (gen/elements (concat (map str (seq "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./`"))
+                                      ["enter" "tab" "backspace" "escape" "space" "up" "down" "left" "right" "f5"]))
+            ctrl gen/boolean alt gen/boolean shift gen/boolean super gen/boolean]
+    (cond-> {:key key}
+      ctrl (assoc :ctrl true)
+      alt (assoc :alt true)
+      shift (assoc :shift true)
+      super (assoc :super true))))
+
+(deftest property-chord-parse-round-trips
+  (let [seen (atom #{})
+        r (tc/quick-check 300
+                          (prop/for-all [km gen-key-map]
+                            (let [ch (k/chord km)
+                                  parsed (k/parse ch)]
+                              (when (str/ends-with? ch "+") (swap! seen conj :plus))
+                              (when (and (:ctrl km) (:shift km)) (swap! seen conj :ctrl-shift))
+                              (when (not (or (:ctrl km) (:alt km) (:super km))) (swap! seen conj :plain))
+                              (and (= ch (k/chord parsed))
+                                   (= km (dissoc parsed :text))))))]
+    (is (:pass? r) (pr-str (select-keys r [:seed :shrunk])))
+    (is (= #{:plus :ctrl-shift :plain} @seen))))
+
+(deftest property-read-input-never-throws-on-arbitrary-or-malformed-csi
+  (let [gen-frag (gen/one-of
+                  [(gen/fmap str/join (gen/vector (gen/elements (seq "abcABC123+-?!\r\n\t \u007f\u0001\u001b[<;:]~uMOAI0123456789")) 0 30))
+                   (gen/elements ["\u001b[<0;1;1M" "\u001b[<;;M" "\u001b[<0;1M" "\u001b[97;1;:u"
+                                  "\u001b[97;1;99999999u" "\u001b[200~hello\u001b[201~" "\u001b[1;5D" "\u001bOA"])])
+        r (tc/quick-check 300
+                          (prop/for-all [s (gen/fmap str/join (gen/vector gen-frag 0 6))]
+                            (let [[evs tail] (k/read-input s)]
+                              (and (vector? evs) (string? tail)))))]
+    (is (:pass? r) (pr-str (select-keys r [:seed :shrunk])))))

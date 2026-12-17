@@ -4,10 +4,13 @@
   roder-engine); the properties stay in the test file."
   (:require [clojure.test.check.generators :as gen]))
 
-(def mods ["caps" "lsft" "rsft" "lalt" "ralt" "lmet" "rmet"])
-(def letters ["a" "c" "v" "x" "z" "t" "w" "h" "l" "f" "3" "bspc" "left" "spc" "sleep"])
+(def mods ["caps" "lsft" "rsft" "lalt" "ralt" "lmet" "rmet" "rctl"])
+(def letters ["a" "c" "v" "x" "z" "t" "w" "h" "j" "k" "l" "f" "3" "4" "bspc" "left" "right" "spc" "sleep"])
 (def rare ["lctl" "esc"])
-(def gaps [1 3 10 40 150 199 200 201 250 600])
+(def gen-gap
+  (gen/frequency [[1 (gen/return 0)]
+                  [2 (gen/elements [1 199 200 201 250 600])]
+                  [4 (gen/choose 0 600)]]))
 
 (def default-weights {:press 5 :rare 1 :release 5 :app 1 :touch 1})
 
@@ -19,9 +22,9 @@
   (let [rep (gen/frequency [[repeat (gen/return true)] [6 (gen/return false)]])]
     (gen/frequency
      (filter (comp pos? first)
-             [[(:press weights) (gen/tuple (gen/return :press) (gen/one-of [(gen/elements mods) (gen/elements letters)]) (gen/elements gaps) rep)]
-              [(:rare weights) (gen/tuple (gen/return :press) (gen/elements rare) (gen/elements gaps) rep)]
-              [(:release weights) (gen/tuple (gen/return :release) gen/nat (gen/elements gaps))]
+             [[(:press weights) (gen/tuple (gen/return :press) (gen/one-of [(gen/elements mods) (gen/elements letters)]) gen-gap rep)]
+              [(:rare weights) (gen/tuple (gen/return :press) (gen/elements rare) gen-gap rep)]
+              [(:release weights) (gen/tuple (gen/return :release) gen/nat gen-gap)]
               [(:app weights) (gen/tuple (gen/return :app) (gen/elements ["base" "terminal" "intellij"]))]
               [(:touch weights) (gen/return [:touch])]]))))
 

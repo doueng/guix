@@ -102,7 +102,7 @@
                    (run-command w :tab/close {})
                    (do (call (:s w) "session.close_window" {:session_id (:sid w) :window_id (get-in w [:ids (:t picks)])})
                        (refresh w)))
-      "split" (run-command w :pane/split-right {})
+      "split" (run-command w (if (even? (count (:tiles (m/active-window v)))) :pane/split-right :pane/split-down) {})
       "closePane" (run-command w :pane/close {})
       "nextTab" (run-command w :tab/next {})
       "previousTab" (run-command w :tab/previous {})
@@ -140,7 +140,7 @@
             (cond
               (:refused w2) {:step i :action a :trace done :problem :refused :refused (:refused w2) :quint (expected st) :real real}
               (not= (expected st) real) {:step i :action a :trace done :problem :states-differ :quint (expected st) :real real}
-              (and (:predicted w2) (not= (:predicted w2) (get-in w2 [:ids (:active st)])))
+              (and (contains? w2 :predicted) (not= (:predicted w2) (get-in w2 [:ids (:active st)])))
               {:step i :action a :trace done :problem :prediction-differs :quint (expected st) :real real}
               :else (recur w2 st more (inc i) done)))))
       (finally (call s "session.destroy" {:session_id (:sid w0)})))))

@@ -90,26 +90,58 @@
         agents (first (filter #(= :agents (:op %)) out))]
     (is (= ["b7"] (:attention agents)))))
 
-(defn- window-msgs [ops]
+(def ^:private full-reg-ids
+  (vec (keys (:registry (sc/build-registry help sc/default-config)))))
+
+(defn- run-settled [io msgs]
+  (reduce (fn [[s acc] m]
+            (let [[s out] (sc/settle! io s #(if (= :rex/event (:op m)) (sc/deliver % io m) (sc/handle % io m)))]
+              [s (into acc out)]))
+          [(sc/initial-state sc/default-config) []] msgs))
+
+(defn- gen-window-op []
+  (gen/one-of
+   [(gen/return [:ping])
+    (gen/fmap (fn [i] [:context i]) (gen/choose 0 3))
+    (gen/fmap (fn [id] [:invoke-valid id]) (gen/elements [:agent/next-blocked :agent/next-attention :session/switch :rex/server.status :rex/session.view]))
+    (gen/fmap (fn [id] [:invoke-any id]) (gen/elements full-reg-ids))
+    (gen/return [:invoke-invalid])
+    (gen/return [:invoke-unknown])
+    (gen/fmap (fn [i] [:event i]) (gen/choose 0 (dec (count events))))]))
+
+(defn- build-window-msgs [ops]
   (cons {:op :hello :ctx ctx}
-        (map-indexed (fn [i op]
-                       (case op
-                         :ping {:op :ping :id i}
-                         :context {:op :context :ctx (assoc ctx :block-id (str "block:" (mod i 3)))}
-                         :invoke {:op :commands/invoke :id i :command :agent/next-blocked}
-                         :say {:op :commands/invoke :id i :command :varv/say :args {:text "hi"}}
-                         :event {:op :rex/event :event (nth events (mod i (count events))) :server "local"}))
-                     ops)))
+        (map-indexed
+         (fn [i [kind arg]]
+           (case kind
+             :ping {:op :ping :id i}
+             :context {:op :context :ctx (assoc ctx :block-id (str "block:" arg))}
+             :invoke-valid {:op :commands/invoke :id i :command arg :args {}}
+             :invoke-any {:op :commands/invoke :id i :command arg :args {}}
+             :invoke-invalid {:op :commands/invoke :id i :command :rex/session.focus_direction :args {:direction "sideways"}}
+             :invoke-unknown {:op :commands/invoke :id i :command :no/such-command :args {}}
+             :event {:op :rex/event :event (nth events arg) :server "local"}))
+         ops)))
 
 (deftest every-invoke-gets-one-reply
-  (is (:pass? (tc/quick-check
-               (trials 100)
-               (prop/for-all [ops (gen/vector (gen/elements [:ping :context :invoke :say :event]) 0 25)]
-                 (let [msgs (window-msgs ops)
-                       [_ out] (run msgs)
-                       out (remove #(sc/local-ops (:op %)) out)
-                       invokes (keep #(when (= :commands/invoke (:op %)) (:id %)) msgs)]
-                   (= invokes (keep #(when (= :reply (:op %)) (:id %)) out))))))))
+  (let [seen (atom #{})
+        test-io (assoc io :spawn! (fn [_] nil) :notify (fn [_ _] nil) :workspace! (fn [_ n] (str "/tmp/" n)))
+        r (tc/quick-check
+           (trials 120)
+           (prop/for-all [ops (gen/vector (gen-window-op) 0 25)]
+             (doseq [[k] ops] (swap! seen conj k))
+             (let [msgs (build-window-msgs ops)
+                   [_ out] (run-settled test-io msgs)
+                   invokes (keep #(when (= :commands/invoke (:op %)) (:id %)) msgs)
+                   pings (keep #(when (= :ping (:op %)) (:id %)) msgs)
+                   replies (filter #(= :reply (:op %)) out)
+                   pongs (filter #(= :pong (:op %)) out)]
+               (and (every? #(proto/op-ok? :to-client (:op %)) out)
+                    (not-any? #(sc/local-ops (:op %)) out)
+                    (= invokes (map :id replies))
+                    (= pings (map :id pongs))))))]
+    (is (:pass? r) (pr-str (select-keys r [:seed :shrunk])))
+    (is (= #{:ping :context :invoke-valid :invoke-any :invoke-invalid :invoke-unknown :event} @seen))))
 
 (deftest the-shipped-config-loads-with-the-real-leader-and-no-key-conflicts
   (let [config (sc/read-config "../../configs/brygga/config.edn")
