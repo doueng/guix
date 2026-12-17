@@ -293,24 +293,53 @@ pub fn sendHup(pid: i32) void {
     _ = linux.kill(pid, linux.SIG.HUP);
 }
 
-/// Query `/proc/<tcgetpgrp>/comm` for tab auto-naming (returns null if unavailable).
-pub fn foregroundComm(master_fd: i32, out_buf: *[64]u8) ?[]const u8 {
-    if (master_fd < 0) return null;
-    var pgrp: i32 = 0;
-    if (@as(isize, @bitCast(linux.ioctl(master_fd, TIOCGPGRP, @intFromPtr(&pgrp)))) < 0 or pgrp <= 0) {
-        return null;
-    }
+/// Read `/proc/<pid>/<leaf>` into `buf`; returns the bytes read or null.
+fn readProcFile(pid: i32, leaf: []const u8, buf: []u8) ?[]const u8 {
     var path_buf: [64]u8 = @splat(0);
-    const path = std.fmt.bufPrint(&path_buf, "/proc/{d}/comm", .{pgrp}) catch return null;
+    const path = std.fmt.bufPrint(&path_buf, "/proc/{d}/{s}", .{ pid, leaf }) catch return null;
+    if (path.len >= path_buf.len) return null;
     path_buf[path.len] = 0;
     const fd_rc = linux.openat(linux.AT.FDCWD, @ptrCast(&path_buf), .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
     if (@as(isize, @bitCast(fd_rc)) < 0) return null;
     const fd: i32 = @intCast(fd_rc);
     defer _ = linux.close(fd);
-    const n_rc = linux.read(fd, out_buf, out_buf.len);
+    const n_rc = linux.read(fd, buf.ptr, buf.len);
     const n_s: isize = @bitCast(n_rc);
     if (n_s <= 0) return null;
-    return std.mem.trim(u8, out_buf[0..@intCast(n_s)], " \t\r\n");
+    return buf[0..@intCast(n_s)];
+}
+
+/// Pick a tab name for a process from its raw `/proc/<pid>/cmdline` and `comm`.
+/// Prefers the basename of argv[0], the name the program presents (`exec -a skal bb …`
+/// gives argv[0] `skal` while comm stays `bb`); strips a login shell's leading `-`.
+/// Falls back to comm when argv[0] is empty or looks like a rewritten status line
+/// (whitespace or `:`, e.g. `sshd: user@pts/0`).
+pub fn processName(cmdline: []const u8, comm: []const u8) []const u8 {
+    const comm_t = std.mem.trim(u8, comm, " \t\r\n");
+    const argv0 = cmdline[0 .. std.mem.indexOfScalar(u8, cmdline, 0) orelse cmdline.len];
+    if (std.mem.indexOfAny(u8, argv0, " \t\r\n:") != null) return comm_t;
+    var name = argv0[if (std.mem.lastIndexOfScalar(u8, argv0, '/')) |i| i + 1 else 0..];
+    if (name.len > 0 and name[0] == '-') name = name[1..];
+    return if (name.len == 0) comm_t else name;
+}
+
+/// Name the tty's foreground process group for tab auto-naming (returns null if unavailable).
+/// See `processName` for how argv[0] and `/proc/<pgrp>/comm` are combined.
+pub fn foregroundName(master_fd: i32, out_buf: *[64]u8) ?[]const u8 {
+    if (master_fd < 0) return null;
+    var pgrp: i32 = 0;
+    if (@as(isize, @bitCast(linux.ioctl(master_fd, TIOCGPGRP, @intFromPtr(&pgrp)))) < 0 or pgrp <= 0) {
+        return null;
+    }
+    var comm_buf: [64]u8 = undefined;
+    const comm = readProcFile(pgrp, "comm", &comm_buf) orelse "";
+    var cmd_buf: [1024]u8 = undefined;
+    const cmdline = readProcFile(pgrp, "cmdline", &cmd_buf) orelse "";
+    const name = processName(cmdline, comm);
+    if (name.len == 0) return null;
+    const n = @min(name.len, out_buf.len);
+    @memcpy(out_buf[0..n], name[0..n]);
+    return out_buf[0..n];
 }
 
 /// Read current working directory of foreground pgrp (or child pid) from `/proc/<pid>/cwd`.

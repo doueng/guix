@@ -528,6 +528,43 @@ test "pty.spawn strips SGTG2_SOCKET and provides fresh KAJ_NATIVE_FD socketpair"
     try std.testing.expect(child_fd >= 3);
 }
 
+test "pty.processName prefers argv[0] basename and falls back to comm" {
+    const cases = [_]struct { cmdline: []const u8, comm: []const u8, want: []const u8 }{
+        // skal's wrapper: exec -a skal …/bin/bb -cp … -m skal.main
+        .{ .cmdline = "skal\x00-cp\x00/x/src\x00-m\x00skal.main\x00", .comm = "bb\n", .want = "skal" },
+        .{ .cmdline = "/gnu/store/abc-nvim/bin/nvim\x00file\x00", .comm = "nvim\n", .want = "nvim" },
+        .{ .cmdline = "-bash\x00", .comm = "bash\n", .want = "bash" },
+        .{ .cmdline = "sshd: user@pts/0\x00", .comm = "sshd\n", .want = "sshd" },
+        .{ .cmdline = "", .comm = "kworker\n", .want = "kworker" },
+        .{ .cmdline = "-\x00", .comm = "sh\n", .want = "sh" },
+        .{ .cmdline = "/x/bin/\x00", .comm = "sh\n", .want = "sh" },
+    };
+    for (cases) |c| try std.testing.expectEqualStrings(c.want, pty.processName(c.cmdline, c.comm));
+}
+
+test "pty.foregroundName reports exec -a name of the foreground process, not the binary" {
+    const argv = [_][]const u8{ "/bin/sh", "-c", "exec -a skal sleep 5" };
+    const spawned = try pty.spawnPty(80, 24, "", &argv, 9, "");
+    defer _ = std.os.linux.close(spawned.master_fd);
+    defer _ = std.os.linux.close(spawned.native_ctrl_fd);
+    defer {
+        pty.sendHup(spawned.child_pid);
+        var st: i32 = 0;
+        _ = std.os.linux.wait4(spawned.child_pid, &st, 0, null);
+    }
+    var buf: [64]u8 = undefined;
+    var last: []const u8 = "";
+    for (0..200) |_| {
+        if (pty.foregroundName(spawned.master_fd, &buf)) |n| {
+            last = n;
+            if (std.mem.eql(u8, n, "skal")) break;
+        }
+        var pfd = [_]std.os.linux.pollfd{.{ .fd = -1, .events = 0, .revents = 0 }};
+        _ = std.os.linux.poll(&pfd, 1, 10);
+    }
+    try std.testing.expectEqualStrings("skal", last);
+}
+
 test "Primary-screen scrollback records scrolled lines, pins viewport on PTY output, and resets on keystroke" {
     const gpa = std.testing.allocator;
     var pane: vt_pane.Pane = .{};

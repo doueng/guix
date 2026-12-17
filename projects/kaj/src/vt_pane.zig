@@ -1405,7 +1405,7 @@ pub const Pane = struct {
         if (changed) self.full_dirty = true;
     }
 
-    /// Refresh tab title from foreground process (`/proc/<pgrp>/comm`) and cwd from `/proc/<pgrp>/cwd`.
+    /// Refresh tab title from foreground process name (argv[0], else `/proc/<pgrp>/comm`) and cwd from `/proc/<pgrp>/cwd`.
     /// Returns true if title changed.
     pub fn refreshProcessMeta(self: *Pane) bool {
         var cwd_tmp: [512]u8 = undefined;
@@ -1416,7 +1416,7 @@ pub const Pane = struct {
         }
         if (self.explicit_title) return false;
         var comm_tmp: [64]u8 = undefined;
-        if (pty.foregroundComm(self.pty_master_fd, &comm_tmp)) |comm| {
+        if (pty.foregroundName(self.pty_master_fd, &comm_tmp)) |comm| {
             if (comm.len > 0 and !std.mem.eql(u8, self.title(), comm)) {
                 self.setTitle(comm);
                 self.explicit_title = false;
