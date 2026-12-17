@@ -46,7 +46,7 @@
         (str/starts-with? t "`") (let [code (subs t 1 (dec (count t)))]
                                    [(if (re-matches (re-pattern path-re) code) [:code.path code] [:code code])])
         (str/starts-with? t "**") [[:strong (subs t 2 (- (count t) 2))]]
-        (str/starts-with? t "[") (let [[_ text href] (re-matches #"\[(.+)\]\((.+)\)" t)] [(link href text)])
+        (str/starts-with? t "[") (let [[_ text href] (re-matches #"\[([\s\S]+)\]\(([\s\S]+)\)" t)] [(link href text)])
         (re-matches #"[TW]\d+" t) [(ref-link t)]
         :else (let [[url trail] (trailing t)]
                 (cond-> [(link url url)] (seq trail) (conj trail)))))
@@ -58,7 +58,7 @@
               (if (and (string? node) (string? (peek out)))
                 (conj (pop out) (str (peek out) node))
                 (conj out node)))]
-    (loop [s s out []]
+    (loop [s (or s "") out []]
       (if-let [[at t] #?(:clj (let [m (re-matcher inline-token s)] (when (.find m) [(.start m) (.group m)]))
                          :cljs (when-let [m (.exec inline-token s)] [(.-index m) (aget m 0)]))]
         (recur (subs s (+ at (count t)))

@@ -79,6 +79,7 @@
   {:state :result :repeat?}. A refusal rolls back and rethrows."
   [db state principal {:keys [id] :as command}]
   (sq/with-transaction db
+    (model/authorize state principal command)
     (if-let [row (first (sq/query db ["select result from commands where id = ?" id]))]
       {:state state :result (edn/read-string (:result row)) :repeat? true}
       (let [{:keys [events result]} (model/decide state principal command)

@@ -114,14 +114,17 @@
                 :when (not-any? #(current? state now-waiting % (get items %)) keys)]
             k)))))
 
+(defn- delay-ms [policy]
+  (* 1000 (or (:notify-delay-seconds policy) (:notify-delay-seconds default-policy))))
+
 (defn due
   "The items of STATE to notify at NOW under POLICY: all the unnotified ones
   once the oldest has waited :notify-delay-seconds, so a burst is one
   notification."
   [state now policy]
   (let [pending (unnotified state policy now)
-        delay-ms (* 1000 (:notify-delay-seconds (merge default-policy policy)))]
-    (if (and (seq pending) (>= (- now (apply min (map (comp :at val) pending))) delay-ms)) pending {})))
+        d (delay-ms policy)]
+    (if (and (seq pending) (>= (- now (apply min (map (comp :at val) pending))) d)) pending {})))
 
 (defn next-at
   "When `due` on STATE under POLICY next returns items: the epoch ms the oldest
@@ -131,13 +134,13 @@
   ([state policy] (next-at state policy (System/currentTimeMillis)))
   ([state policy now]
    (let [pending (unnotified state policy now)
-         delay-ms (* 1000 (:notify-delay-seconds (merge default-policy policy)))
+         d (delay-ms policy)
          deadlines (for [w (vals (:workers state))
                          :let [limit (model/deadlines (:state w))]
                          :when (and limit (:state-at w) (not (model/overdue w now)))]
                      (+ (:state-at w) limit))
          ts (cond-> (vec deadlines)
-              (seq pending) (conj (+ (apply min (map (comp :at val) pending)) delay-ms)))]
+              (seq pending) (conj (+ (apply min (map (comp :at val) pending)) d)))]
      (when (seq ts) (apply min ts)))))
 
 (defn timer
@@ -319,7 +322,7 @@
 (defn focus-form
   "The segel ctl form that focuses the window at ADDRESS (\"0x2a\")."
   [address]
-  (pr-str (list 'segel.main/focus! (Long/parseLong (subs address 2) 16))))
+  (pr-str (list 'segel.main/focus! (.longValue (java.math.BigInteger. (subs address 2) 16)))))
 
 (defn spawn-form
   "The segel ctl form that runs shell command CMD in segel's environment."

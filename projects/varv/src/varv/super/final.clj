@@ -59,10 +59,11 @@
   ([text] (preview text preview-chars))
   ([text n]
    (let [flat (-> (str text) (str/replace #"\*\*|`" "") (str/replace #"\s+" " ") str/trim)]
-     (if (<= (count flat) n)
-       flat
-       (let [cut (str/last-index-of flat " " (- n 2))]
-         (str (str/trimr (subs flat 0 (if (and cut (pos? cut)) cut (- n 2)))) " …"))))))
+     (cond (<= n 0) ""
+           (<= (count flat) n) flat
+           (<= n 2) "…"
+           :else (let [cut (str/last-index-of flat " " (- n 2))]
+                   (str (str/trimr (subs flat 0 (if (and cut (pos? cut)) cut (- n 2)))) " …"))))))
 
 (defonce ^:private cache (atom {}))
 

@@ -28,6 +28,12 @@
 (def ^:private weekdays
   (zipmap ["mon" "tue" "wed" "thu" "fri" "sat" "sun"] (DayOfWeek/values)))
 
+(def ^:private month-re-part
+  "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
+
+(def ^:private weekday-re
+  #"(?i)\b(mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:rs(?:day)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b")
+
 (defn- zone-of
   "The zone named in parentheses in TEXT, as (Europe/London) or (UTC), else DEFAULT."
   [text default]
@@ -41,25 +47,37 @@
   (when-let [[_ h m ap] (or (re-find #"(?i)\b(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s?m\b\.?" s)
                             (re-find #"\b(\d{1,2}):(\d{2})()\b" s))]
     (let [h (parse-long h) m (if (str/blank? m) 0 (parse-long m))
-          ap (some-> ap str/lower-case not-empty)
-          h (cond (nil? ap) h (= 12 h) (if (= "a" ap) 0 12) (= "p" ap) (+ h 12) :else h)]
-      (when (and (<= 0 h 23) (<= 0 m 59)) (LocalTime/of h m)))))
+          ap (some-> ap str/lower-case not-empty)]
+      (when (and (if ap (<= 1 h 12) (<= 0 h 23)) (<= 0 m 59))
+        (let [h (cond (nil? ap) h (= 12 h) (if (= "a" ap) 0 12) (= "p" ap) (+ h 12) :else h)]
+          (LocalTime/of h m))))))
+
+(def ^:private month-day-re
+  (re-pattern (str "(?i)\\b(" month-re-part ")\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?!\\s*(?:d|days?|h|hrs?|hours?|m|mins?|minutes?|s|secs?|seconds?)\\b|:)(?:,?\\s*(\\d{4})\\b)?")))
+
+(def ^:private day-month-re
+  (re-pattern (str "(?i)\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(" month-re-part ")\\.?(?:,?\\s*(\\d{4})\\b)?")))
 
 (defn- month-day
   "[month day year-or-nil] of Nov 28, 28 Nov, November 28th, 2026 or 2026-11-28 in S, or nil."
   [s]
   (or (when-let [[_ y mo d] (re-find #"\b(\d{4})-(\d{2})-(\d{2})\b" s)] [(parse-long mo) (parse-long d) (parse-long y)])
-      (when-let [[_ mo d y] (re-find #"(?i)\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s*(\d{4})\b)?" s)]
-        [(months (str/lower-case mo)) (parse-long d) (some-> y parse-long)])
-      (when-let [[_ d mo y] (re-find #"(?i)\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:,?\s*(\d{4})\b)?" s)]
-        [(months (str/lower-case mo)) (parse-long d) (some-> y parse-long)])))
+      (when-let [[_ mo d y] (re-find month-day-re s)]
+        [(months (subs (str/lower-case mo) 0 3)) (parse-long d) (some-> y parse-long)])
+      (when-let [[_ d mo y] (re-find day-month-re s)]
+        [(months (subs (str/lower-case mo) 0 3)) (parse-long d) (some-> y parse-long)])))
 
 (defn- relative-ms
   "The milliseconds of `in 2 hours`, `in 3h 20m` or `in 45 minutes` in S, or nil."
   [s]
   (when-let [[_ body] (re-find #"(?i)\bin\s+((?:\d+\s*(?:d|days?|h|hours?|hrs?|m|min|mins|minutes?)\b[\s,and]*)+)" s)]
-    (reduce + (for [[_ n unit] (re-seq #"(?i)(\d+)\s*(d|h|m)" body)]
-                (* (parse-long n) ({"d" 86400000 "h" 3600000 "m" 60000} (str/lower-case unit)))))))
+    (reduce (fn [acc [_ n unit]]
+              (when acc
+                (when-let [v (parse-long n)]
+                  (try (+ acc (* v ({"d" 86400000 "h" 3600000 "m" 60000} (str/lower-case unit))))
+                       (catch ArithmeticException _ nil)))))
+            0
+            (re-seq #"(?i)(\d+)\s*(d|h|m)" body))))
 
 (defn- reset-clause
   "The words after resets, reset at, try again or available again, up to a
@@ -67,6 +85,7 @@
   [text]
   (some-> (re-find #"(?i)\b(?:resets?|try again|available again|back)\b(?:\s+(?:at|on))?\s+(.*)" text)
           second
+          (str/replace #"(?i)\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|mon|tue|tues|wed|thu|thurs|fri|sat|sun)\.\s+" "$1 ")
           (str/split #"\s+·\s+|\.\s|\n")
           first))
 
@@ -87,7 +106,8 @@
               today (.toLocalDate here)
               time (clock-time clause)
               date (month-day clause)
-              wd (some (fn [[k v]] (when (re-find (re-pattern (str "(?i)\\b" k "[a-z]*\\b")) clause) v)) weekdays)
+              wd (when-let [[_ w] (re-find weekday-re clause)]
+                   (weekdays (subs (str/lower-case w) 0 3)))
               tomorrow? (re-find #"(?i)\btomorrow\b" clause)
               at (fn [^LocalDate d] (ZonedDateTime/of d (or time LocalTime/MIDNIGHT) zone))]
           (cond
@@ -99,8 +119,14 @@
                      t (at d)]
                  (->ms (if (.isAfter t here) t (at (.plusWeeks d 1)))))
             tomorrow? (->ms (at (.plusDays today 1)))
-            time (let [t (at today)] (->ms (if (.isAfter t here) t (.plusDays t 1))))
-            :else (some->> (relative-ms clause) (+ now))))))))
+            time (let [t (at today)
+                       t2 (.plusHours t 1)
+                       later (if (= (.toLocalDateTime t) (.toLocalDateTime t2)) t2 t)]
+                   (->ms (cond (.isAfter t here) t
+                               (.isAfter later here) later
+                               :else (.plusDays t 1))))
+            :else (when-let [ms (relative-ms clause)]
+                    (try (+ now ms) (catch ArithmeticException _ nil)))))))))
 
 (defn- window-reset
   "The reset of the fullest Claude Code rate-limit window in WINDOWS (its

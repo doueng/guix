@@ -29,7 +29,7 @@
 (def ^:private heavy-re
   (re-pattern
    (str "(?x)"
-        "(^|[\\s;&|(])("
+        "(^|[\\s;&|(\"'`])("
         "(bb|snabb)\\s+(test(:[\\w-]+)?|verify:quint(-mc)?|eval:(replay|fork|tools|contracts|review|judge|graders|agreement))"
         "|make\\s+(\\S+\\s+)*?(test|verify|build|switch|home|mux)"
         "|(\\S*/)?check\\.sh"
@@ -40,9 +40,9 @@
         "|guix\\s+(build|system|home|pull|package|time-machine)"
         "|quint\\s+(verify|run|test)|apalache-mc|playwright"
         "|(\\S*/)?py\\.?test|python[\\d.]*\\s+(-\\S+\\s+)*-m\\s+pytest"
-        ")(?=$|[\\s;&|)])")))
+        ")(?=$|[\\s;&|)\"'`])")))
 
-(def ^:private browser-re #"(^|[\s;&|(])(chrome|chromium|com\.google\.Chrome)(?=$|[\s;&|)])")
+(def ^:private browser-re #"(^|[\s;&|(\"'`])(chrome|chromium|com\.google\.Chrome)(?=$|[\s;&|)\"'`])")
 
 (def ^:private screenshot-re #"--(screenshot|print-to-pdf|dump-dom)\b")
 
@@ -60,7 +60,11 @@
   (when (string? cmd)
     (let [c (str/replace cmd message-re " ")]
       (cond (re-find heavy-re c) :heavy
-            (re-find browser-re c) (if (re-find screenshot-re c) :light :heavy)))))
+            (re-find browser-re c)
+            (let [parts (str/split c #"&&|\|\||[;|\n]")]
+              (if (some #(and (re-find browser-re %) (not (re-find screenshot-re %))) parts)
+                :heavy
+                :light))))))
 
 (defn heavy?
   "Whether shell command CMD needs the heavy slot (see slot-kind)."
@@ -201,12 +205,15 @@
   tail). Nil without history. :overrun is true when the holder already ran longer than
   every past hold, so its remaining time is a guess."
   [{:keys [durations elapsed-ms ahead]}]
-  (when (seq durations)
-    (let [mean (quot (reduce + durations) (count durations))
-          left (when elapsed-ms (keep #(when (> % elapsed-ms) (- % elapsed-ms)) durations))
-          remaining (cond (nil? elapsed-ms) 0 (seq left) (median left) :else mean)]
-      {:ms (+ remaining (* (or ahead 0) mean)) :mean mean :holds (count durations)
-       :overrun (boolean (and elapsed-ms (empty? left)))})))
+  (let [durations (keep #(when (and (number? %) (not (neg? %))) (long %)) durations)]
+    (when (seq durations)
+      (let [mean (long (quot (reduce +' 0 durations) (count durations)))
+            elapsed-ms (when (number? elapsed-ms) (max 0 (long elapsed-ms)))
+            ahead (max 0 (long (or ahead 0)))
+            left (when elapsed-ms (keep #(when (> % elapsed-ms) (- % elapsed-ms)) durations))
+            remaining (cond (nil? elapsed-ms) 0 (seq left) (median left) :else mean)]
+        {:ms (long (min Long/MAX_VALUE (+' remaining (*' ahead mean)))) :mean mean :holds (count durations)
+         :overrun (boolean (and elapsed-ms (empty? left)))}))))
 
 (defn dur
   "MS as 45s, 3m05s or 1h02m."

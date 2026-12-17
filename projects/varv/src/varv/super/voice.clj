@@ -20,7 +20,7 @@
   [ask words]
   (let [options (map-indexed vector (:options ask))
         [_ n] (re-matches #"(?:option|pick) (one|two|three|four|[1-9][0-9]*)" words)]
-    (cond n (or ({"one" 1 "two" 2 "three" 3 "four" 4} n) (parse-long n))
+    (cond n (or ({"one" 1 "two" 2 "three" 3 "four" 4} n) (parse-long n) 0)
           (#{"recommended" "the recommended one"} words)
           (or (some (fn [[i o]] (when (= (:recommended ask) (:id o)) (inc i))) options) 0)
           :else (some (fn [[i o]] (when (= words (plain (:label o))) (inc i))) options))))
@@ -31,7 +31,7 @@
   SELECTED ({:thread :ask :at}) in the minute before NOW, so a cursor resting
   on a row cannot redirect what you say. {:text :handle :thread :words}."
   [text {:keys [selected now target]}]
-  (let [text (str/trim text)
+  (let [text (str/trim (str text))
         [handle rest] (model/parse-handle text)
         age (- now (or (:at selected) 0))]
     {:text text :handle handle
@@ -70,10 +70,14 @@
 
 (defn send-refusal
   "Why VIEW's draft may not be sent by voice, or nil: there is none, or it
-  picks an option of an action or review ask, which needs the keyboard, as
+  picks or answers an action or review ask, which needs the keyboard, as
   voice never approves."
   [{:keys [draft asks]}]
-  (if-let [kind (some #(when (and (#{:action :review} (:kind %)) (contains? (:picks draft) (:id %))) (:kind %)) asks)]
+  (if-let [kind (some #(when (and (#{:action :review} (:kind %))
+                                  (or (contains? (:picks draft) (:id %))
+                                      (contains? (:answers draft) (:id %))))
+                         (:kind %))
+                      asks)]
     (str (str/capitalize (name kind)) " asks require keyboard confirmation")
     (when-not draft "No draft to send")))
 

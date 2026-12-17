@@ -266,23 +266,26 @@
   or a working Worker."
   [state now]
   ;; One pause ends per stagger, the earliest first, also when a restart finds several past due.
-  (if-let [[subject p] (and (>= (- now (or (:last-resume state) 0)) (:stagger-ms pause-timing))
-                            (->> (pauses state)
-                                 (filter (fn [[subject p]] (and (>= now (:resume-at p))
-                                                                (or (= "router" subject) (= :working (get-in state [:workers subject :state]))))))
-                                 (sort-by (comp :resume-at second))
-                                 first))]
-    [{:id (str "resume-" subject "-" (:at p)) :command :pause-ended! :args {:subject subject :how :timer :at (:at p)}}]
-    []))
+  (let [last-r (:last-resume state)]
+    (if-let [[subject p] (and (or (nil? last-r) (>= now (+' last-r (:stagger-ms pause-timing))))
+                              (->> (pauses state)
+                                   (filter (fn [[subject p]] (and (>= now (:resume-at p))
+                                                                  (or (= "router" subject) (= :working (get-in state [:workers subject :state]))))))
+                                   (sort-by (comp :resume-at second))
+                                   first))]
+      [{:id (str "resume-" subject "-" (:at p)) :command :pause-ended! :args {:subject subject :how :timer :at (:at p)}}]
+      [])))
 
 (defn next-due
   "The earliest epoch ms after which `due` on STATE may return a command, or
   nil when no timer is set: what the dispatcher sleeps until when nothing else
   wakes it."
   [state]
-  (let [pause (for [[subject p] (pauses state)
+  (let [last-r (:last-resume state)
+        stagger-until (when last-r (long (min Long/MAX_VALUE (+' last-r (:stagger-ms pause-timing)))))
+        pause (for [[subject p] (pauses state)
                     :when (or (= "router" subject) (= :working (get-in state [:workers subject :state])))]
-                (max (:resume-at p) (+ (or (:last-resume state) 0) (:stagger-ms pause-timing))))]
+                (if stagger-until (max (:resume-at p) stagger-until) (:resume-at p)))]
     (when (seq pause) (apply min pause))))
 
 (defmethod decide* :timer-fired! [state {{:keys [kind subject since] :as args} :args}]
@@ -295,7 +298,9 @@
         rank (if (= "router" subject)
                0
                (inc (count (remove #(= subject (first %)) (filter #(not= "router" (first %)) (pauses state))))))]
-    (+ (if until (max until at) (+ at probe-ms)) grace-ms (* rank stagger-ms) (mod (hash [subject at]) jitter-ms))))
+    (long (min Long/MAX_VALUE
+               (+' (if until (max until at) (+' at probe-ms))
+                   grace-ms (*' rank stagger-ms) (mod (hash [subject at]) jitter-ms))))))
 
 (defmethod decide* :limit-hit! [state {{:keys [subject at until window text]} :args}]
   (when-not (and (string? subject) (integer? at)) (refuse :invalid :field :at))
@@ -487,7 +492,7 @@
           {:events [{:kind :worker-prepared :thread (:thread w) :data args}] :result worker}
 
           (and (#{:done :failed :cancelled} (:state w)) (nil? (:workspace w)) (nil? (:wf-run w)) (nil? (:conversation w)))
-          (let [owes (get-in (finished (merge w (dissoc args :worker)) {}) [:data :owes])]
+          (let [owes (get-in (finished (merge w (dissoc args :worker)) (select-keys w [:landed])) [:data :owes])]
             {:events [{:kind :worker-prepared :thread (:thread w) :data (assoc args :owes owes)}] :result worker})
 
           :else (refuse :not-active :worker worker :state (:state w)))))
@@ -786,6 +791,10 @@
       (when-not (open ask) (refuse :no-such-ask :ask ask))
       (when (str/blank? text) (refuse :invalid :field :answers :ask ask)))
     (doseq [ask dismiss] (when-not (open ask) (refuse :no-such-ask :ask ask)))
+    (let [dismiss-set (set dismiss)]
+      (doseq [ask (concat (keys picks) (keys answers))]
+        (when (contains? dismiss-set ask)
+          (refuse :invalid :field :dismiss :ask ask :message (str "ask " ask " cannot be both answered and dismissed")))))
     (when (and (empty? picks) (empty? answers) (empty? dismiss) (str/blank? note)) (refuse :invalid :field :picks))
     (when-not (:worker t) (refuse :no-active-worker :thread thread))
     (let [reply (cond-> {:id id :thread thread :worker (:worker t) :picks (or picks {}) :note (or note "")
@@ -931,7 +940,8 @@
   [text]
   (let [text (str/trim (str text))]
     (if-let [[_ n rest] (re-matches #"(?is)t\s*(\d+)\b[\s,.:;-]*(.*)" text)]
-      [(str "T" (parse-long n)) (str/trim rest)]
+      (when-let [n (parse-long n)]
+        [(str "T" n) (str/trim rest)])
       (when-let [[_ rest] (re-matches #"(?is)(?:tee|tea|t)\b[\s,.:;-]*(.*)" text)]
         (when-let [[n more] (spoken-number rest)]
           [(str "T" n) (str/trim (str/replace more #"^[\s,.:;-]+" ""))])))))
@@ -1411,8 +1421,9 @@
       (assoc-in [:threads thread :asks-version] seq)
       (assoc-in [:threads thread :milestone-seq] seq)))
 
-(defmethod fold* :asks-answered-in-chat [state {{:keys [asks]} :data}]
-  (set-states state :asks asks :superseded))
+(defmethod fold* :asks-answered-in-chat [state {{:keys [asks]} :data :keys [thread] ev-seq :seq}]
+  (cond-> (set-states state :asks asks :superseded)
+    (and thread (seq asks) ev-seq) (assoc-in [:threads thread :asks-version] ev-seq)))
 
 (defmethod fold* :reply-sent [state {{:keys [id picks dismiss outbox conversation text] :as reply} :data :keys [thread seq]}]
   (-> state (bump :outbox)
@@ -1545,25 +1556,26 @@
   [state thread]
   (execution-in state (index state) thread))
 
-(defn- thread-view-in [state ix t]
+(defn- thread-view-in [state ix t now]
   (assoc t :execution (execution-in state ix (:id t))
-         :open-followups (mapv :id (open-followups-in ix (:id t) (System/currentTimeMillis)))))
+         :open-followups (mapv :id (open-followups-in ix (:id t) now))))
 
 (defn thread-view
   "Thread record T as reads show it, with its derived :execution."
-  [state t]
-  (thread-view-in state (index state) t))
+  ([state t] (thread-view state t (System/currentTimeMillis)))
+  ([state t now] (thread-view-in state (index state) t now)))
 
 (defn threads-view
   "Threads of STATE as reads show them, in id order. OPTS: :all (default true;
   false omits archived threads) and :limit (keep only the newest N threads)."
   ([state] (threads-view state nil))
-  ([state {:keys [all limit] :or {all true}}]
+  ([state {:keys [all limit now] :or {all true}}]
    (let [ix (index state)
+         now (or now (System/currentTimeMillis))
          ts (->> (vals (:threads state))
                  (sort-by (comp id-order :id))
                  (filter #(or all (nil? (:resolved-at %)))))]
-     (mapv #(thread-view-in state ix %)
+     (mapv #(thread-view-in state ix % now)
            (if (and (pos-int? limit) (> (count ts) limit))
              (take-last limit ts)
              ts)))))
@@ -1627,11 +1639,13 @@
    (let [ix (index state)
          ;; Each thread's Workers, newest first.
          workers-of (group-by :thread (sort-by (comp - id-order :id) (vals (:workers state))))
-         rows (for [t (map #(thread-view-in state ix %) (sort-by (comp - id-order :id) (vals (:threads state))))
+         rows (for [t (map #(thread-view-in state ix % now) (sort-by (comp - id-order :id) (vals (:threads state))))
                     :let [s (section-in state ix t now)
                           open (open-asks-in ix (:id t))
-                          ask (last open)]]
-                (assoc t :section s :status (status s (:execution t) (current-trouble (get-in state [:workers (:worker t)]) now)) :unread (unread? t) :ask ask :asks (vec open)
+                          ask (last open)
+                          current-w (or (get-in state [:workers (:worker t)])
+                                        (some #(when (active-states (:state %)) %) (workers-of (:id t))))]]
+                (assoc t :section s :status (status s (:execution t) (current-trouble current-w now)) :unread (unread? t) :ask ask :asks (vec open)
                        :followups (open-followups-in ix (:id t) now)
                        :line (or (:text ask)
                                  (some->> (open-followups-in ix (:id t) now) first :title (str "follow-up: "))

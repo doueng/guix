@@ -606,30 +606,34 @@
     (json-response 200 (kaj/status))
 
     (and (= uri "/api/kaj/ws") (= :get request-method))
-    (let [pane-id (or (some-> (:query-string request)
-                              (->> (re-find #"pane=(\d+)"))
-                              second)
-                      "1")]
-      (server/as-channel request
-        {:on-open (fn [ch]
-                    (if (server/websocket? ch)
-                      (server/send! ch (json/generate-string (kaj/pane-frame pane-id)))
-                      (do
-                        (server/send! ch {:status 200
-                                          :headers {"content-type" "text/event-stream"
-                                                    "cache-control" "no-cache"}} false)
-                        (server/send! ch (str "event: frame\ndata: "
-                                              (json/generate-string (kaj/pane-frame pane-id))
-                                              "\n\n") false))))
-         :on-receive (fn [ch msg]
-                       (try
-                         (let [req (json/parse-string (str msg) true)]
-                           (cond
-                             (= "frame" (:type req))
-                             (server/send! ch (json/generate-string (kaj/pane-frame (or (:pane_id req) pane-id))))
-                             (= "ctl" (:type req))
-                             (server/send! ch (json/generate-string (kaj/ctl! req)))))
-                         (catch Throwable _ nil)))}))
+    (let [origin (get-in request [:headers "origin"])
+          host (get-in request [:headers "host"])]
+      (if (and origin (not= origin (str "https://" host)))
+        (json-response 403 {:error "Cross-origin request"})
+        (let [pane-id (or (some-> (:query-string request)
+                                  (->> (re-find #"pane=(\d+)"))
+                                  second)
+                          "1")]
+          (server/as-channel request
+            {:on-open (fn [ch]
+                        (if (server/websocket? ch)
+                          (server/send! ch (json/generate-string (kaj/pane-frame pane-id)))
+                          (do
+                            (server/send! ch {:status 200
+                                              :headers {"content-type" "text/event-stream"
+                                                        "cache-control" "no-cache"}} false)
+                            (server/send! ch (str "event: frame\ndata: "
+                                                  (json/generate-string (kaj/pane-frame pane-id))
+                                                  "\n\n") false))))
+             :on-receive (fn [ch msg]
+                           (try
+                             (let [req (json/parse-string (str msg) true)]
+                               (cond
+                                 (= "frame" (:type req))
+                                 (server/send! ch (json/generate-string (kaj/pane-frame (or (:pane_id req) pane-id))))
+                                 (= "ctl" (:type req))
+                                 (server/send! ch (json/generate-string (kaj/ctl! req)))))
+                             (catch Throwable _ nil)))}))))
 
     (and (re-matches #"/api/kaj/pane/\d+/frame" uri) (= :get request-method))
     (let [[_ pid] (re-matches #"/api/kaj/pane/(\d+)/frame" uri)]
