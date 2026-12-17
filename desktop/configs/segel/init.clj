@@ -170,7 +170,7 @@
 (defn- jj-tab! []
   (let [tabs (:tabs (hub-windows))
         i (first (keep-indexed (fn [i t] (when (re-find #"^jj(ui)?( |$)" (str (:label t))) i)) tabs))
-        id (when i (window-id (:focus (nth tabs i))))]
+        id (when i (resolve-tab-win (nth tabs i)))]
     (cond
       (or (and id (focus-window! id)) (and i (< i 8) (do (rex-run! (str "mx.tab.select_" (inc i))) true)))
       (when-not (= "jjui" (str (:label (nth tabs i))))
