@@ -3,6 +3,7 @@
   #:use-module (guix gexp)
   #:use-module (guix packages)
   #:use-module (guix store)
+  #:use-module (guix utils)
   #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
   #:export (package-asset %repo-dir checkout-dir checkout-package
@@ -143,9 +144,40 @@ rerun desktop/bin/checkouts bump ~a" name commit added path name)))))
         ((_ commit hash) (pinned-checkout name commit hash))
         (#f (error "checkouts.lock pins no checkout" name)))))
 
+;; tern and segel name virke by path, deps/virke (a gitignored symlink to the
+;; virke checkout), which their recipes do not copy in. Put the pinned virke
+;; there after unpack-dependencies, which would otherwise zig fetch --save
+;; into virke's own build.zig.zon.
+(define (virke-path-dep? dir)
+  (let ((zon (string-append dir "/build.zig.zon")))
+    (and (file-exists? zon)
+         (string-contains (call-with-input-file zon (@ (ice-9 textual-ports) get-string-all))
+                          "\"deps/virke\""))))
+
+(define (with-virke pkg)
+  (package
+    (inherit pkg)
+    (arguments
+     (substitute-keyword-arguments (package-arguments pkg)
+       ((#:phases phases)
+        #~(modify-phases #$phases
+            (add-after 'unpack-dependencies 'add-virke
+              (lambda _
+                (mkdir-p "deps")
+                (copy-recursively #$(local-file (checkout-dir "VIRKE_DIR" "virke") "virke-checkout"
+                                                #:recursive? #t
+                                                #:select? (lambda (file _)
+                                                            (not (or (string-contains file "/.git")
+                                                                     (string-contains file "/.jj")
+                                                                     (string-contains file "/.zig-cache")
+                                                                     (string-contains file "/zig-out")))))
+                                  "deps/virke"
+                                  #:log (%make-void-port "w"))))))))))
+
 (define (checkout-package label dir)
   "Load guix.scm from checkout DIR in a fresh module and return its package.
-Its snabb is SNABB_DIR, the pinned snabb unless set."
+Its snabb is SNABB_DIR, the pinned snabb unless set; its deps/virke, when
+build.zig.zon names it, is VIRKE_DIR, the pinned virke unless set."
   (let ((recipe (string-append dir "/guix.scm"))
         (snabb (getenv "SNABB_DIR")))
     (unless (file-exists? recipe)
@@ -159,7 +191,7 @@ Its snabb is SNABB_DIR, the pinned snabb unless set."
                       (primitive-load recipe)))))
           (unless (package? pkg)
             (error (string-append label ": recipe did not end in a package:") recipe pkg))
-          pkg))
+          (if (virke-path-dep? dir) (with-virke pkg) pkg)))
       (lambda () (if snabb (setenv "SNABB_DIR" snabb) (unsetenv "SNABB_DIR"))))))
 
 (define* (package-asset relative #:optional (name (basename relative))
