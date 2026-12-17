@@ -548,19 +548,20 @@
   "A struct's check_ and inv_ functions, named for nm, of Zig type zt."
   [nm zt fields invariant]
   (let [used-f (apply merge-with + (map use-counts invariant))]
-    ;; inv_ reads through a pointer, so a set! inside a big
-    ;; struct checks it without copying it
-    (str "fn check_" nm "(inv_s: " zt ") " zt " {\n"
-         "    inv_" nm "(&inv_s);\n"
-         "    return inv_s;\n}\n"
-         "inline fn inv_" nm "(inv_s: *const " zt ") void {\n"
-         "    if (comptime safe_mode) {\n"
-         (apply str (for [[_ fz _] fields :when (pos? (get used-f fz 0))]
-                      (str "        const " fz " = inv_s." fz ";\n")))
-         (apply str (for [inv invariant] (str "        if (!(" (expr inv) ")) @panic(\"struct invariant failed\");\n")))
-         "    }\n"
-         (when-not (some #(pos? (get used-f (second %) 0)) fields) "    _ = inv_s;\n")
-         "}\n")))
+    (binding [*uses* used-f]
+      ;; inv_ reads through a pointer, so a set! inside a big
+      ;; struct checks it without copying it
+      (str "fn check_" nm "(inv_s: " zt ") " zt " {\n"
+           "    inv_" nm "(&inv_s);\n"
+           "    return inv_s;\n}\n"
+           "inline fn inv_" nm "(inv_s: *const " zt ") void {\n"
+           "    if (comptime safe_mode) {\n"
+           (apply str (for [[_ fz _] fields :when (pos? (get used-f fz 0))]
+                        (str "        const " fz " = inv_s." fz ";\n")))
+           (apply str (for [inv invariant] (str "        if (!(" (expr inv) ")) @panic(\"struct invariant failed\");\n")))
+           "    }\n"
+           (when-not (some #(pos? (get used-f (second %) 0)) fields) "    _ = inv_s;\n")
+           "}\n"))))
 
 (defn emit-type-decls [{:keys [structs arrays enums unions consts]}]
   (str
