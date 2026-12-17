@@ -83,3 +83,69 @@ test('fuzz is deterministic per card, so replays agree across devices', async ()
   const b = F.replay(await F.scheduler({ version: 'FSRS-7' }), 'card-1', t, logs).card
   assert.equal(F.due(a), F.due(b))
 })
+
+function makeRng(seed = 1337) {
+  let s = seed >>> 0
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0
+    return s / 4294967296
+  }
+}
+
+for (const model of F.MODELS) {
+  test(`${model} properties: preview monotonicity, retrievability bounds/decay, replay determinism`, async () => {
+    const sNoFuzz = await F.scheduler({ version: model, enableFuzz: false })
+    const sFuzzA = await F.scheduler({ version: model, enableFuzz: true })
+    const sFuzzB = await F.scheduler({ version: model, enableFuzz: true })
+    const rnd = makeRng(model === 'FSRS-7' ? 7001 : 6001)
+    for (let trial = 0; trial < 40; trial++) {
+      const createdAt = Date.UTC(2025, 0, 1) + Math.floor(rnd() * 365 * DAY)
+      const cardId = `prop-${model}-${trial}`
+      // New card has null retrievability.
+      const fresh = F.newCard(sNoFuzz, cardId, createdAt)
+      assert.equal(F.retrievability(sNoFuzz, fresh, createdAt), null)
+
+      const nLogs = 1 + Math.floor(rnd() * 8)
+      const logs = []
+      let at = createdAt + Math.floor(rnd() * DAY)
+      for (let i = 0; i < nLogs; i++) {
+        const rating = 1 + Math.floor(rnd() * 4)
+        logs.push({ rating, at })
+        at += Math.floor((1 + rnd() * 20 * DAY))
+      }
+
+      const r1 = F.replay(sNoFuzz, cardId, createdAt, logs)
+      assert.equal(r1.states.length, logs.length)
+      assert.equal(r1.states[0], 0)
+
+      // Preview grade monotonicity: due[1] <= due[2] <= due[3] <= due[4] and all >= now.
+      const now = at
+      const prev = F.preview(sNoFuzz, r1.card, now)
+      assert.ok(prev[1] >= now, `trial ${trial}: Again due before now`)
+      assert.ok(prev[1] <= prev[2] && prev[2] <= prev[3] && prev[3] <= prev[4],
+        `trial ${trial}: preview grades not monotonic: ${JSON.stringify(prev)}`)
+
+      // Retrievability bounds and monotonic decay over elapsed time.
+      const last = +new Date(r1.card.lastReviewAt)
+      const r0 = F.retrievability(sNoFuzz, r1.card, last)
+      const rShort = F.retrievability(sNoFuzz, r1.card, last + DAY)
+      const rMed = F.retrievability(sNoFuzz, r1.card, last + 10 * DAY)
+      const rLong = F.retrievability(sNoFuzz, r1.card, last + 100 * DAY)
+      assert.ok(Math.abs(r0 - 1) <= 1e-4, `trial ${trial}: R(0) = ${r0}`)
+      for (const r of [rShort, rMed, rLong]) {
+        assert.ok(Number.isFinite(r) && r > 0 && r <= 1, `trial ${trial}: R out of (0,1]: ${r}`)
+      }
+      assert.ok(r0 >= rShort && rShort >= rMed && rMed >= rLong,
+        `trial ${trial}: R did not decay monotonically: ${[r0, rShort, rMed, rLong]}`)
+
+      // Replay determinism across independent schedulers (including with fuzz enabled).
+      const fa = F.replay(sFuzzA, cardId, createdAt, logs)
+      const fb = F.replay(sFuzzB, cardId, createdAt, logs)
+      assert.equal(F.due(fa.card), F.due(fb.card))
+      assert.equal(fa.card.state, fb.card.state)
+      assert.equal(fa.card.stability, fb.card.stability)
+      assert.equal(fa.card.difficulty, fb.card.difficulty)
+      assert.deepEqual(fa.states, fb.states)
+    }
+  })
+}

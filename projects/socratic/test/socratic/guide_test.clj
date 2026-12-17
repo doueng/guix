@@ -3,11 +3,11 @@
             [clojure.edn :as edn]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
-            [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
+            [socratic.gens.guide :as g]
             [socratic.guide :as guide]
             [socratic.refs :as refs]
-            [socratic.spec :refer [defspec]]
+            [socratic.spec :refer [defspec reached!]]
             [socratic.subjects :as subjects]
             [socratic.sync :as sync]
             [socratic.tutor :as tutor]
@@ -98,19 +98,62 @@
     (is (= [["1.1.1-2" "2.1.1"] ["1.1.2-2.1.1"]] (map :refs (:cards s))))
     (is (= {:act 1 :scene 1 :title "S" :first "1.1.1" :last "1.1.3" :lines 3} (first (:units s))))))
 
-(def gen-word (gen/fmap #(apply str %) (gen/vector gen/char-alpha 1 8)))
-
-(defspec every-line-gets-a-ref-the-index-finds 100
-  (prop/for-all [chapters (gen/vector (gen/vector (gen/vector gen-word 1 6) 1 4) 1 4)]
-    (let [text (str/join "\n" (for [[c sections] (map-indexed vector chapters)]
-                                 (str "# C" c "\n"
-                                      (str/join "\n" (for [[k ls] (map-indexed vector sections)]
-                                                         (str "## S" k "\n" (str/join "\n" ls)))))))
-          s (guide/compile-guide text {:id "g"})
+(defspec compiled-lines-match-source-and-index-roundtrip 150
+  {:reach #{:prose :question :figure :anchored-figure :comment :unicode}}
+  (prop/for-all [{:keys [text meta expected-parts expected-lines has-comment? has-anchored-figure?]} g/gen-valid-guide]
+    (let [s (guide/compile-guide text meta)
           idx (refs/index (:lines s))]
-      (and (= (count (flatten chapters)) (count (:lines s)))
-           (= (map :text (:lines s)) (flatten chapters))
-           (every? #(refs/valid? idx (:ref %)) (:lines s))
-           (every? #(= (count (refs/passage idx (str (:first %) "-" (last (str/split (:last %) #"\.")))))
-                       (:lines %))
+      (reached! :prose (boolean (some #(= :prose (:kind %)) (:lines s))))
+      (reached! :question (boolean (some #(= :question (:kind %)) (:lines s))))
+      (reached! :figure (boolean (some #(= :figure (:kind %)) (:lines s))))
+      (reached! :anchored-figure has-anchored-figure?)
+      (reached! :comment has-comment?)
+      (reached! :unicode (boolean (re-find #"[^\x00-\x7F]" text)))
+      (and (= :guide (:kind s))
+           (= expected-parts (:parts s))
+           (= expected-lines (:lines s))
+           (every? #(= [%] (refs/passage idx (:ref %))) (:lines s))))))
+
+(defspec compiled-units-span-exact-section-passages 150
+  {:reach #{:multi-chapter :multi-section :single-line-section}}
+  (prop/for-all [{:keys [text meta expected-units]} g/gen-valid-guide]
+    (let [s (guide/compile-guide text meta)
+          idx (refs/index (:lines s))]
+      (reached! :multi-chapter (> (count (:parts s)) 1))
+      (reached! :multi-section (> (count (:units s)) (count (:parts s))))
+      (reached! :single-line-section (boolean (some #(= 1 (:lines %)) (:units s))))
+      (and (= expected-units (:units s))
+           (every? (fn [u]
+                     (let [span-ref (if (= (:first u) (:last u))
+                                      (:first u)
+                                      (str (:first u) "-" (last (str/split (:last u) #"\."))))
+                           sec-lines (vec (filter #(and (= (:act u) (:act %)) (= (:scene u) (:scene %))) (:lines s)))]
+                       (= sec-lines (refs/passage idx span-ref))))
                    (:units s))))))
+
+(defspec compiled-cards-are-valid-normalised-and-resolvable 150
+  {:reach #{:empty :single :same-range :range-same-section :range-cross-section}}
+  (prop/for-all [{:keys [text meta card-modes]} g/gen-valid-guide]
+    (let [s (guide/compile-guide text meta)
+          idx (refs/index (:lines s))
+          guide-kinds (:card-kinds (vocab/of {:kind :guide}))]
+      (doseq [m card-modes] (reached! m))
+      (every? (fn [c]
+                (and (contains? guide-kinds (:kind c))
+                     (sync/valid-card? (assoc c :subject (:id meta) :created-at 1 :updated-at 1))
+                     (every? #(and (refs/valid? idx %)
+                                   (= % (refs/normalise %)))
+                             (:refs c))))
+              (:cards s)))))
+
+(defspec invalid-guides-throw-exception-info 200
+  {:reach #{:line-before-section :section-before-chapter :dup-anchor :missing-anchor
+            :backwards-range :over-80-range :malformed-range :bad-kind :blank-front-back
+            :malformed-card :blank-heading :unclosed-figure :bad-figure-header :empty-section}}
+  (prop/for-all [{:keys [kind text]} g/gen-invalid-guide]
+    (reached! kind)
+    (try
+      (guide/compile-guide text {:id "g" :title "G"})
+      false
+      (catch clojure.lang.ExceptionInfo _
+        true))))

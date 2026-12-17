@@ -57,3 +57,41 @@ test('fitting again from fitted parameters keeps them unless it is better', asyn
   const again = await optimise({ model: 'FSRS-7', current: first.w, cards })
   assert.equal(again.accepted, again.lossAfter < again.lossBefore)
 })
+
+function parseCsvRow(line) {
+  const fields = []
+  let cur = ''
+  let inQuotes = false
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]
+    if (inQuotes) {
+      if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++ }
+      else if (ch === '"') inQuotes = false
+      else cur += ch
+    } else if (ch === '"') {
+      inQuotes = true
+    } else if (ch === ',') {
+      fields.push(cur); cur = ''
+    } else {
+      cur += ch
+    }
+  }
+  fields.push(cur)
+  return fields
+}
+
+test('revlogCsv escapes card IDs with commas, quotes and newlines', async () => {
+  const s = await F.scheduler({ version: 'FSRS-7', enableFuzz: false })
+  const trickyIds = ['plain', 'has,comma', 'has"quote', 'has,"both"', 'multi\nline']
+  for (const id of trickyIds) {
+    const csv = revlogCsv(s, [{ id, createdAt: 500, logs: [{ rating: 3, at: 1000 }] }])
+    const body = csv.slice(csv.indexOf('\n') + 1, -1)
+    const cols = parseCsvRow(body)
+    assert.equal(cols.length, 5, `expected 5 columns for id ${JSON.stringify(id)}, got ${JSON.stringify(cols)}`)
+    assert.equal(cols[0], id)
+    assert.equal(cols[1], '1000')
+    assert.equal(cols[2], '3')
+    assert.equal(cols[3], '0')
+    assert.equal(cols[4], '0')
+  }
+})

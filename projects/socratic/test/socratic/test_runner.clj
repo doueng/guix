@@ -3,7 +3,7 @@
 
 (def namespaces
   '[socratic.refs-test socratic.tutor-test socratic.guide-test socratic.sync-property-test socratic.deck-property-test
-    socratic.server-test])
+    socratic.extra-property-test socratic.server-test])
 
 (defn -main [& only]
   (let [nss (if (seq only) (map symbol only) namespaces)]
