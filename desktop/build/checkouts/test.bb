@@ -107,6 +107,13 @@
                              guix "repl" "-L" (str repo "/modules") "--" script)))
         good (load hash)
         path (str/trim (:out good))
+        bump-load (fn [entries]
+                    (let [script (str d "/bump.scm")]
+                      (spit script (checkouts/store-script entries))
+                      @(p/process {:out :string :err :string :extra-env {"CHECKOUTS_GIT" s "XDG_STATE_HOME" (str d "/state")}}
+                                  guix "repl" "-L" (str repo "/modules") "--" script)))
+        one (bump-load [["snabb" commit hash]])
+        two (bump-load [["snabb" commit hash] ["eko" commit hash]])
         bad (load (str (subs hash 0 51) (if (str/ends-with? hash "0") "1" "0")))]
     [["the loader adds the pinned tree, with modes and links, and no ignored or VCS files, and roots it"
       (and (zero? (:exit good)) (str/ends-with? path "-snabb-checkout")
@@ -114,7 +121,11 @@
            (fs/executable? (str path "/run.sh")) (= "zig.scm" (str (fs/read-link (str path "/link"))))
            (not (fs/exists? (str path "/deps"))) (not (fs/exists? (str path "/.git"))))]
      ["a tree that does not match the pinned hash fails the evaluation"
-      (and (not (zero? (:exit bad))) (str/includes? (:err bad) "not the pinned"))]]))
+      (and (not (zero? (:exit bad))) (str/includes? (:err bad) "not the pinned"))]
+     ["checkouts bump loads one or several moved pins and prints each store path (T526)"
+      (and (zero? (:exit one)) (= [path] (str/split-lines (str/trim (:out one))))
+           (zero? (:exit two)) (= 2 (count (str/split-lines (str/trim (:out two)))))
+           (str/ends-with? (last (str/split-lines (str/trim (:out two)))) "-eko-checkout"))]]))
 
 (def switch-batch-results
   (let [a (apply str (repeat 40 "a"))

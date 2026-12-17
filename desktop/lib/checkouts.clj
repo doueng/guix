@@ -26,6 +26,16 @@
 
 (defn read-lock [repo] (parse (slurp (str repo "/" lock-name))))
 
+(defn store-script
+  "Guile script that adds each [name commit sha256] of ENTRIES to the store and
+prints its path, one per line. The entries form one quoted list."
+  [entries]
+  (str "(use-modules (engstrand packages assets) (ice-9 match))\n"
+       "(for-each (lambda (pin) (match pin ((name commit hash) "
+       "(format #t \"~a~%\" (pinned-checkout name commit hash))))) '("
+       (str/join " " (for [[n c h] entries] (str "(" (pr-str n) " " (pr-str c) " " (pr-str h) ")")))
+       "))\n"))
+
 (defn names-in-modules [modules-dir]
   (->> (fs/glob modules-dir "**.scm")
        (mapcat #(re-seq #"\(checkout-dir\s+\"[A-Z_]+\"\s+\"([^\"]+)\"\)" (slurp (str %))))

@@ -26,11 +26,7 @@
         entries (for [{:keys [name commit sha256]} pins :when (wanted name)] [name commit sha256])
         script (str (fs/create-temp-file {:prefix "checkouts-" :suffix ".scm"}))]
     (try
-      (spit script (str "(use-modules (engstrand packages assets) (ice-9 match))\n"
-                        "(for-each (lambda (pin) (match pin ((name commit hash) "
-                        "(format #t \"~a~%\" (pinned-checkout name commit hash))))) '"
-                        (str/join " " (for [[n c h] entries] (str "(" (pr-str n) " " (pr-str c) " " (pr-str h) ")")))
-                        ")\n"))
+      (spit script (checkouts/store-script entries))
       (let [{:keys [exit out err]} @(p/process {:dir repo :out :string :err :string}
                                                guix "repl" "-L" (str repo "/modules") "--" script)]
         (when-not (zero? exit) (die "checkouts: loading the pins failed:" (str/trim err)))
