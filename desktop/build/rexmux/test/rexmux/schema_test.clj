@@ -43,6 +43,7 @@
                           span (gen/choose 0 100)
                           v (gen/one-of [(gen/choose -150 200)
                                          (gen/double* {:min -150.0 :max 200.0 :NaN? true :infinite? false})
+                                         (gen/return Double/NaN)
                                          (gen/elements ["bad" nil true])])]
              (let [hi (+ lo span)
                    sc {:type "number" :minimum lo :maximum hi}
