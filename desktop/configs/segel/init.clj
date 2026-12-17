@@ -263,6 +263,16 @@
 (defn- sh! [cmd] (defaults/spawn! "sh" "-c" cmd))
 
 (defn- open-rex! [] (sh! "BRYGGA_FOCUS=1 ~/.local/bin/mux-terminal"))
+(defn- open-kaj! [] (sh! "MUX_BACKEND=kaj KAJ_FOCUS=1 ~/.local/bin/mux-terminal"))
+(defn- restart-kaj! []
+  (sh! (str "kaj ctl checkpoint >/dev/null 2>&1 || true; "
+            "pidf=\"${XDG_RUNTIME_DIR:-/tmp}/kaj/kaj.pid\"; "
+            "if [ -f \"$pidf\" ]; then "
+            "pid=$(cat \"$pidf\"); "
+            "kill \"$pid\" 2>/dev/null || true; "
+            "for _ in $(seq 30); do kill -0 \"$pid\" 2>/dev/null || break; sleep 0.1; done; "
+            "fi; "
+            "MUX_BACKEND=kaj KAJ_FOCUS=1 ~/.local/bin/mux-terminal")))
 
 (swap! vm/keyreg
        (fn [r]
@@ -344,6 +354,16 @@
       :shortcut "rex"
       :source "app"
       :on-select open-rex!}
+     {:label "Open Kaj"
+      :keys "kaj"
+      :shortcut "kaj"
+      :source "app"
+      :on-select open-kaj!}
+     {:label "Restart Kaj"
+      :keys "restart-kaj"
+      :shortcut "restart-kaj"
+      :source "app"
+      :on-select restart-kaj!}
      {:label "Open Ghostty"
       :keys "ghostty"
       :shortcut "ghostty"
