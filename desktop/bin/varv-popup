@@ -96,7 +96,8 @@
         (when mode (quietly #(segel/notify! "varv" "Send or close the open popup first, then take the screenshot."))))
     (let [before (focused-window)
           shot (when mode (or (shoot! mode) (System/exit 1)))
-          {:keys [exit]} @(apply p/process {:extra-env (cond-> {"TERN_VARV" "popup"} shot (assoc "TERN_VARV_POPUP_IMAGE" shot))
+          {:keys [exit]} @(apply p/process {:extra-env (cond-> {"TERN_VARV" "popup" "TERN_VT" "1"}
+                                                         shot (assoc "TERN_VARV_POPUP_IMAGE" shot))
                                             :in :inherit :out :inherit :err :inherit}
                                  (command))]
       (refocus! before)
