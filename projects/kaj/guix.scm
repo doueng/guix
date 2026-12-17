@@ -8,6 +8,14 @@
 (define %source-dir (dirname (current-filename)))
 (define %zig-0.17 (primitive-load (string-append %source-dir "/deps/virke/zig.scm")))
 
+(define %virke-dir (canonicalize-path (string-append %source-dir "/deps/virke")))
+
+(define (keep-virke? file stat)
+  (not (or (string-contains file "/.jj")
+           (string-contains file "/.git")
+           (string-contains file "/.zig-cache")
+           (string-contains file "/zig-out"))))
+
 (define (keep-source? file stat)
   (not (or (string-contains file "/.jj")
            (string-contains file "/.git")
@@ -28,11 +36,18 @@
     #:phases
     #~(modify-phases %standard-phases
         (delete 'configure)
+        (add-after 'unpack 'add-virke
+          (lambda _
+            (mkdir-p "deps")
+            (copy-recursively #$(local-file %virke-dir "virke-src"
+                                            #:recursive? #t
+                                            #:select? keep-virke?)
+                              "deps/virke")))
         (replace 'build
           (lambda _
             (setenv "ZIG_GLOBAL_CACHE_DIR" "/tmp/kaj-zig-cache")
             (setenv "ZIG_LOCAL_CACHE_DIR" "/tmp/kaj-zig-local")
-            (invoke "zig" "build" "-Doptimize=ReleaseSafe" "--prefix" #$output)))
+            (invoke "zig" "build" "-Drelease=true" "--prefix" #$output)))
         (delete 'install))))
   (home-page "https://github.com/doueng/kaj")
   (synopsis "Zig/Malm SGTG v2 session multiplexer retiring closed-source Rex")
