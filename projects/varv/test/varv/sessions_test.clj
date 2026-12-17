@@ -5,6 +5,7 @@
             [babashka.process :as p]
             [varv.heavy :as heavy]
             [varv.hermetic :as hermetic]
+            [varv.props :as props]
             [varv.super :as super]
             [varv.super.client :as client]
             [varv.super.process :as process]
@@ -13,7 +14,6 @@
             [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
-            [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]))
 
@@ -52,19 +52,22 @@
            (sessions/report state live agents [(s "super-W2" 2)] ["super-W3"]))
         "W4's process is not its announced session, so it is not counted as a Worker's")))
 
-(def ^:private grace 50)
-
 (defn- step
   "World W after random choice [K N]: Workers start, end, resume and turn;
-  time passes; a health pass runs the controller's plan and kills what it says."
-  [{:keys [workers sessions busy since now] :as w} [k n]]
+  time passes; a health pass runs the controller's plan with GRACE and checks
+  that active, foreign-pid, missing-agent, router, and busy-within-grace
+  sessions survive while stale idle or past-grace sessions are killed."
+  [{:keys [workers sessions busy since now grace foreign missing-agent] :as w} [k n]]
   (let [ids (vec (sort (keys workers)))
         id (when (seq ids) (nth ids (mod n (count ids))))
         conv #(str "super-" %)]
     (case k
-      :start (let [id (str "W" (inc (count workers)))]
-               (-> w (assoc-in [:workers id] {:id id :state :working :conversation (conv id)})
-                   (assoc-in [:sessions (conv id)] {:pid (+ 100 (count workers)) :start "1" :conversation (conv id)})))
+      :start (let [id (str "W" (inc (count workers)))
+                   c (conv id)]
+               (-> w (assoc-in [:workers id] {:id id :state :working :conversation c})
+                   (assoc-in [:sessions c] {:pid (+ 100 (count workers)) :start "1" :conversation c})
+                   (cond-> (zero? (mod n 7)) (update :foreign conj c)
+                           (= 1 (mod n 7)) (update :missing-agent conj c))))
       :end (if (and id (= :working (get-in workers [id :state])))
              (-> w (assoc-in [:workers id :state] ([:done :failed :cancelled] (mod n 3)))
                  (update :ended assoc (conv id) now))
@@ -72,32 +75,69 @@
       :resume (if (and id (not= :working (get-in workers [id :state])))
                 (-> w (assoc-in [:workers id :state] :working)
                     (update :ended dissoc (conv id))
+                    (update :foreign disj (conv id))
+                    (update :missing-agent disj (conv id))
                     (assoc-in [:sessions (conv id)] {:pid (+ 1000 now) :start "1" :conversation (conv id)}))
                 w)
       :turn (if (and id (get sessions (conv id))) (update w :busy (if (busy (conv id)) disj conj) (conv id)) w)
       :tick (update w :now + (inc (mod n 30)))
       :pass (let [st {:workers workers}
-                  agents (into {} (map (fn [[c sess]] [c (assoc (select-keys sess [:pid]) :busy (contains? busy c))])) sessions)
-                  {:keys [kill] since' :since} (sessions/plan st (vals sessions) agents since now grace)
-                  killed (set (map :conversation kill))]
-              (when-let [bad (seq (filter #(sessions/holds-session? (get workers (str/replace % "super-" ""))) killed))]
-                (throw (ex-info "killed an active Worker's session" {:bad bad})))
-              (assoc w :sessions (apply dissoc sessions killed) :since (apply dissoc since' killed))))))
+                  all-sessions (assoc sessions "router" {:pid 1 :start "1" :conversation "router"})
+                  agents (into {"router" {:pid 1 :busy false}}
+                               (keep (fn [[c sess]]
+                                       (when-not (missing-agent c)
+                                         [c {:pid (if (foreign c) (+ 99999 (:pid sess)) (:pid sess))
+                                             :busy (contains? busy c)}])))
+                               sessions)
+                  {:keys [kill stale] since' :since} (sessions/plan st (vals all-sessions) agents since now grace)
+                  killed (set (map :conversation kill))
+                  stale-set (set (map :conversation stale))
+                  problems (cond-> []
+                             (contains? killed "router") (conj [:killed-router])
+                             (some foreign killed) (conj [:killed-foreign-pid (filter foreign killed)])
+                             (some missing-agent killed) (conj [:killed-missing-agent (filter missing-agent killed)])
+                             (some #(sessions/holds-session? (get workers (str/replace % "super-" ""))) killed)
+                             (conj [:killed-active-worker])
+                             ;; Busy stale session strictly before grace MUST survive!
+                             (some (fn [c] (and (busy c) (< (- now (get since' c now)) grace))) killed)
+                             (conj [:killed-busy-before-grace killed now since' grace])
+                             ;; Busy stale session at or after grace MUST be killed!
+                             (some (fn [c] (and (stale-set c) (busy c) (>= (- now (get since' c now)) grace) (not (killed c)))) stale-set)
+                             (conj [:busy-past-grace-survived stale-set killed now since' grace]))]
+              (props/reached! :router-survived (not (contains? killed "router")))
+              (props/reached! :foreign-pid-survived (some #(and (not (sessions/holds-session? (get workers (str/replace % "super-" "")))) (not (killed %))) (filter foreign (keys sessions))))
+              (props/reached! :missing-agent-survived (some #(and (not (sessions/holds-session? (get workers (str/replace % "super-" "")))) (not (killed %))) (filter missing-agent (keys sessions))))
+              (props/reached! :busy-survived-before-grace (some #(and (busy %) (< (- now (get since' % now)) grace) (not (killed %))) stale-set))
+              (props/reached! :busy-killed-after-grace (some #(and (busy %) (>= (- now (get since' % now)) grace)) killed))
+              (props/reached! :idle-stale-killed (some #(not (busy %)) killed))
+              (-> w
+                  (assoc :sessions (apply dissoc sessions killed) :since (apply dissoc since' killed))
+                  (update :problems into problems))))))
 
 (def ^:private choice
   (gen/tuple (gen/frequency [[2 (gen/return :start)] [2 (gen/return :end)] [1 (gen/return :resume)]
                              [3 (gen/return :turn)] [3 (gen/return :tick)] [3 (gen/return :pass)]])
              gen/nat))
 
-(deftest no-session-outlives-its-worker
-  (let [r (tc/quick-check
-           150
-           (prop/for-all [choices (gen/vector choice 0 60)]
-             (let [w (reduce step {:workers {} :sessions {} :busy #{} :since {} :ended {} :now 0} choices)
-                   w (-> w (step [:pass 0]) (update :now + grace) (step [:pass 0]))]
-               (every? (fn [[c _]] (sessions/holds-session? (get-in w [:workers (str/replace c "super-" "")])))
-                       (:sessions w)))))]
-    (is (:pass? r) (pr-str (:shrunk r)))))
+(defn- check-sessions [grace choices]
+  (let [w0 {:workers {} :sessions {} :busy #{} :since {} :ended {} :foreign #{} :missing-agent #{} :now 0 :grace grace :problems []}
+        w (reduce step w0 choices)
+        w (-> w (step [:pass 0]) (update :now + grace) (step [:pass 0]))
+        survivors (for [[c _] (:sessions w)
+                        :when (and (not ((:foreign w) c))
+                                   (not ((:missing-agent w) c))
+                                   (not (sessions/holds-session? (get-in w [:workers (str/replace c "super-" "")]))))]
+                    [:stale-survived c])]
+    (seq (concat (:problems w) survivors))))
+
+(deftest ^:prop no-session-outlives-its-worker
+  (props/check "session reaping" 200
+               (prop/for-all [grace (gen/choose 10 100)
+                              choices (gen/vector choice 0 60)]
+                 (nil? (check-sessions grace choices)))
+               :explain check-sessions
+               :reach #{:router-survived :foreign-pid-survived :missing-agent-survived
+                        :busy-survived-before-grace :busy-killed-after-grace :idle-stale-killed}))
 
 (defn- session-group!
   "A process group standing in for a session, its leader and a child each a

@@ -32,12 +32,13 @@
 
 (defn- write! [dir file text] (spit (str (fs/path dir file)) (str text "\n")))
 
-(defn- start [root]
+(defn- start [root bookmark]
   (let [repo (str (fs/create-dirs (fs/path root "repo")))]
     (write! repo "README" "hello")
     (jj repo "git" "init")
     (jj repo "commit" "-m" "start")
-    {:root root :repo repo :next 1 :workers {} :landed [] :person {}}))
+    (when bookmark (jj repo "bookmark" "create" bookmark "-r" "@-"))
+    {:root root :repo repo :bookmark bookmark :next 1 :workers {} :landed [] :person {}}))
 
 (defn- active [world] (vec (sort (keep (fn [[i w]] (when-not (:landed? w) i)) (:workers world)))))
 
@@ -95,7 +96,8 @@
                 (and (not dirty?) (= :in-progress (:refused r))) (problem :clean-copy-refused thread))
         _ (props/reached! :dirty-copy-refused (= :in-progress (:refused r)))
         r (if (= :in-progress (:refused r)) (do (jj ws "commit" "-m" "last") (attempt {})) r)
-        heads (lines repo (str "heads(::default@- | ::(" (str/join "|" (cons "root()" landed)) "))") "commit_id")
+        heads (lines repo (str "heads(::default@-" (when (:bookmark world) (str " | ::" (:bookmark world)))
+                               " | ::(" (str/join "|" (cons "root()" landed)) "))") "commit_id")
         world (cond-> world
                 (and (= :unclear-tip (:refused r)) (= 1 (count heads))) (problem :one-tip-called-unclear)
                 (and (not= :unclear-tip (:refused r)) (> (count heads) 1)) (problem :two-tips-not-refused r))
@@ -103,9 +105,11 @@
         r (if (= :unclear-tip (:refused r))
             (attempt {:onto (first (lines repo (str "latest(" (last landed) ")") "commit_id"))})
             r)
+        conflicted? (atom false)
         r (loop [r r n 0]
             (cond (> n 8) r
-                  (:conflicts r) (do (props/reached! :conflicts-resolved)
+                  (:conflicts r) (do (reset! conflicted? true)
+                                     (props/reached! :conflicts-resolved)
                                      (resolve-conflicts! ws (str (:onto r) ".." thread "-1@ ~ ::default@-"))
                                      (recur (attempt {:onto (:onto r)}) (inc n)))
                   (= :off-stack (:refused r)) (let [o @onto]
@@ -119,15 +123,20 @@
       (nil? (:landed r)) (do (workspace/retire! {:repo repo :workspace ws}) (assoc-in world [:workers i :landed?] true))
       :else
       (let [tip (first (lines repo (:landed r) "commit_id"))
-            world (check-landing world (update w :files #(dissoc % "shared.txt")) tip before-line)
+            ;; Only skip shared.txt content check when conflict resolution rewrote shared.txt
+            w-check (if @conflicted? (update w :files #(dissoc % "shared.txt")) w)
+            world (check-landing world w-check tip before-line)
             moved (workspace/advance! {:repo repo :tip tip :move move})
+            valid-moved? (or (#{:moved :current :skipped} moved)
+                             (and (map? moved) (#{:not-empty :off-line :editing} (:kept moved))))
             _ (props/reached! :landed-after-an-earlier-landing (seq landed))
-            _ (props/reached! :landed-past-the-persons-commit (seq (:person world)))]
+            _ (props/reached! :landed-past-the-persons-commit (seq (:person world)))
+            _ (props/reached! :bookmark-advanced (boolean (:bookmark world)))]
         (workspace/retire! {:repo repo :workspace ws})
         (cond-> (-> world
                     (assoc-in [:workers i :landed?] true)
                     (update :landed conj (:landed r)))
-          (and (map? moved) (= :failed (:kept moved))) (problem :advance-failed moved))))))
+          (not valid-moved?) (problem :advance-unexpected moved))))))
 
 (defn- step [world [kind a b]]
   (let [repo (:repo world)
@@ -165,19 +174,20 @@
       :land (if-not w world (land world i (if (odd? b) :always nil))))))
 
 (defn- run-world
-  "Run OPS on a scratch repository. Returns the problems found, or nil."
-  [ops]
-  (let [root (str (fs/create-temp-dir {:prefix "varv-landing-property"}))]
-    (try
-      (let [world (reduce (fn [world op] (let [w (step world op)] (if (:problems w) (reduced w) w)))
-                          (start root) ops)
-            repo (:repo world)
-            lost (for [[file text] (:person world)
-                       :let [f (fs/path repo file)]
-                       :when (not= text (when (fs/exists? f) (str/trim (slurp (str f)))))]
-                   [:person-work-lost file])]
-        (seq (concat (:problems world) lost)))
-      (finally (fs/delete-tree root)))))
+  "Run OPS on a scratch repository (optionally with BOOKMARK main/master). Returns the problems found, or nil."
+  ([ops] (run-world ops nil))
+  ([ops bookmark]
+   (let [root (str (fs/create-temp-dir {:prefix "varv-landing-property"}))]
+     (try
+       (let [world (reduce (fn [world op] (let [w (step world op)] (if (:problems w) (reduced w) w)))
+                           (start root bookmark) ops)
+             repo (:repo world)
+             lost (for [[file text] (:person world)
+                        :let [f (fs/path repo file)]
+                        :when (not= text (when (fs/exists? f) (str/trim (slurp (str f)))))]
+                    [:person-work-lost file])]
+         (seq (concat (:problems world) lost)))
+       (finally (fs/delete-tree root))))))
 
 (def ^:private op-weights
   {:start 2 :commit 5 :edit 1 :person-commit 2 :person-edit 2 :land 3})
@@ -193,14 +203,16 @@
             share (gen/elements [0 1 4])
             n (gen/choose 4 18)
             a (gen/choose 0 100)
-            fragment (gen/frequency [[1 (gen/return [])] [1 (gen/return [[:commit 0 0] [:commit 1 4] [:land 0 1] [:land 1 1]])]])
+            fragment (gen/frequency [[1 (gen/return [])]
+                                     [1 (gen/return [[:commit 0 0] [:commit 1 4] [:land 0 1] [:land 1 1]])]
+                                     [1 (gen/return [[:commit 0 2] [:person-edit 0 1] [:land 0 0] [:person-commit 0 2] [:commit 1 3] [:land 1 0]])]])
             at (gen/choose 0 18)]
     (let [b (gen/frequency [[share (gen/fmap #(* 4 %) (gen/choose 0 25))] [3 (gen/choose 0 100)]])
           kinds (for [[k w] (sort weights) :when (pos? w)] [w (gen/return k)])]
       (gen/fmap (fn [ops]
-                  ;; Half the cases carry two Workers' commits to the shared file and both landings, somewhere in the run.
+                  ;; Some cases carry a conflict pair or a diverged-head pair (unclear-tip), somewhere in the run.
                   (let [[pre post] (split-at (min at (count ops)) ops)]
-                    (vec (concat pre (map (fn [[k x y]] [k (+ a x) (* 4 (+ a y))]) fragment) post))))
+                    (vec (concat pre (map (fn [[k x y]] [k (+ a x) (if (= :land k) y (* 4 (+ a y)))]) fragment) post))))
                 (gen/vector (gen/tuple (if (seq kinds) (gen/frequency kinds) (gen/return :land)) (gen/choose 0 100) b) 4 n)))))
 
 (deftest landing-regressions-the-property-found
@@ -211,10 +223,12 @@
 
 (deftest property-landing-random-stacks-keeps-the-line-and-loses-nothing
   (props/check "landing" 4
-               (prop/for-all [ops gen-ops]
-                 (nil? (run-world (concat [[:start 0 0] [:start 0 0]] ops))))
-               :explain #(run-world (concat [[:start 0 0] [:start 0 0]] %))
+               (prop/for-all [bookmark (gen/elements [nil "main" "master"])
+                              ops gen-ops]
+                 (nil? (run-world (concat [[:start 0 0] [:start 0 0]] ops) bookmark)))
+               :explain #(run-world (concat [[:start 0 0] [:start 0 0]] %2) %1)
                :max-size 30 :full 30
-               ;; Measured over 24 trials: conflicts resolved 12 times, off-stack 6, a landing onto an
-               ;; earlier one 14. The gate's 4 trials miss some by chance, so only the full run claims them.
-               :reach (when (> (props/scale) 1) #{:conflicts-resolved :off-stack :landed-after-an-earlier-landing :dirty-copy-refused})))
+               ;; The gate's 4 trials can miss any stochastic branch by chance, so the full run (30 trials) claims all 7.
+               :reach (when (> (props/scale) 1)
+                        #{:conflicts-resolved :off-stack :landed-after-an-earlier-landing :dirty-copy-refused
+                          :unclear-tip :landed-past-the-persons-commit :bookmark-advanced})))

@@ -2,11 +2,11 @@
   (:require [varv.hermetic :as hermetic]
             [babashka.fs :as fs]
             [babashka.process :as p]
+            [varv.props :as props]
             [varv.workflow :as wf]
             [clojure.set :as set]
             [clojure.string :as str]
             [clojure.test :refer [deftest is use-fixtures]]
-            [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]))
 
@@ -243,7 +243,7 @@
     (is (= ["artifact verify.html"] (:gates (second (:phases j)))))))
 
 (def ^:private shipped
-  [:bug-fix :change :investigation :quick])
+  [:bug-fix :change :investigation :quick :skill-review])
 
 (deftest review-model-matches-fable-workers
   (is (= wf/default-review-model (wf/review-model nil)))
@@ -291,36 +291,58 @@
       (is (= :pass (:outcome (wf/attest! id "repro fails"))))
       (is (= [:diagnose 1] (at id))))))
 
-(defn- simulate
-  "Drives decide and fold-event from the start phase with one gate outcome per attest.
-  Returns the events in order, stopping when the run is done or blocked."
-  [wf outcomes]
-  (loop [st (wf/fold-event {} {:type :start :workflow (:workflow wf) :phase (:start wf)})
-         [o & more] outcomes
-         events []]
-    (if (or (nil? o) (not= :active (:status st)))
-      events
-      (let [es (wf/decide wf st [o])]
-        (recur (reduce wf/fold-event st es) more (into events (map #(assoc % :from (:phase st) :result o)) es))))))
-
 (def ^:private gate-outcome (gen/elements [{:pass? true} {:pass? false} {:pending? true}]))
 
-(deftest property-runs-only-enter-real-phases-and-finish-from-a-terminal-pass
-  (let [result
-        (tc/quick-check
-         300
-         (prop/for-all [w (gen/elements shipped)
-                        outcomes (gen/vector gate-outcome 0 40)]
-           (let [wf (wf/load-workflow w)
-                 events (simulate wf outcomes)]
-             (every? (fn [{:keys [type phase visit from result]}]
-                       (case type
-                         :enter (and (contains? (:phases wf) phase)
-                                     (<= visit (get-in wf [:phases phase :max-visits] wf/default-max-visits)))
-                         :done (and (:pass? result) (nil? (get-in wf [:phases from :next])))
-                         :block (contains? (:phases wf) phase)))
-                     events))))]
-    (is (:pass? result) (pr-str (:shrunk result)))))
+(defn- expected-decide
+  "Independent exact oracle for wf/decide given workflow WF, state ST, multi-gate RESULTS and CASCADED?."
+  [wf st results cascaded?]
+  (let [has-fail? (some #(and (not (:pass? %)) (not (:pending? %))) results)
+        has-pend? (some :pending? results)
+        outcome (cond has-fail? :fail has-pend? :pending :else :pass)
+        phase (:phase st)
+        spec (get-in wf [:phases phase])
+        enter-ev (fn [target]
+                   (let [visit (inc (get-in st [:visits target] 0))
+                         cap (get-in wf [:phases target :max-visits] wf/default-max-visits)]
+                     (if (> visit cap)
+                       [{:type :block :phase target :reason (str "phase " (name target) " exceeded " cap " visits")}]
+                       [{:type :enter :phase target :visit visit}])))]
+    (cond (= :pending outcome) []
+          (and cascaded? (= :fail outcome)) []
+          (= :pass outcome) (if-let [nxt (:next spec)] (enter-ev nxt) [{:type :done}])
+          :else (enter-ev (or (:on-fail spec) phase)))))
+
+(defn- check-workflow-run [w steps]
+  (let [wf (wf/load-workflow w)]
+    (props/reached! w)
+    (loop [st (wf/fold-event {} {:type :start :workflow (:workflow wf) :phase (:start wf)})
+           [[results cascaded?] & more] steps
+           k 0]
+      (if (or (nil? results) (not= :active (:status st)))
+        nil
+        (let [actual (wf/decide wf st results :cascaded? cascaded?)
+              want (expected-decide wf st results cascaded?)
+              has-fail? (some #(and (not (:pass? %)) (not (:pending? %))) results)
+              has-pend? (some :pending? results)]
+          (props/reached! :multi-gate-fail-outranks-pending (and (> (count results) 1) has-fail? has-pend?))
+          (props/reached! :cascaded-fail-noop (and cascaded? has-fail? (empty? actual)))
+          (props/reached! :pending-noop (and (not has-fail?) has-pend? (empty? actual)))
+          (props/reached! :entered-next (some #(= :enter (:type %)) actual))
+          (props/reached! :reached-done (some #(= :done (:type %)) actual))
+          (props/reached! :reached-block (some #(= :block (:type %)) actual))
+          (if (not= want actual)
+            {:step k :workflow w :phase (:phase st) :results results :cascaded? cascaded? :want want :actual actual}
+            (recur (reduce wf/fold-event st actual) more (inc k))))))))
+
+(deftest ^:prop property-runs-only-enter-real-phases-and-finish-from-a-terminal-pass
+  (props/check "workflow transitions" 350
+               (prop/for-all [w (gen/elements shipped)
+                              steps (gen/vector (gen/tuple (gen/vector gate-outcome 1 4) gen/boolean) 0 40)]
+                 (nil? (check-workflow-run w steps)))
+               :explain check-workflow-run
+               :reach #{:bug-fix :change :investigation :quick :skill-review
+                        :multi-gate-fail-outranks-pending :cascaded-fail-noop :pending-noop
+                        :entered-next :reached-done :reached-block}))
 
 (deftest set-gives-a-run-the-repro-it-started-without
   (let [repo (buggy-repo)

@@ -45,16 +45,28 @@
 (defn- last-times []
   (try (edn/read-string (slurp (times-file))) (catch Exception _ {})))
 
+(defn- prop-ns? [n]
+  (let [s (name n)]
+    (or (str/ends-with? s "property-test")
+        (str/ends-with? s "mbt-test"))))
+
 (defn- all-vars
   "The test vars to run. ^:perf tests hold timing budgets, which a machine
-  loaded by other work fails (T436), so only PERF? runs them, and only them."
+  loaded by other work fails (T436), so only PERF? runs them, and only them.
+  PROPS? runs property-test and mbt-test namespaces plus ^:prop-tagged deftests.
+  VARV_PROP_ONLY, when set, filters vars by substring match for single-property replay."
   [& {:keys [props? perf?]}]
-  (let [nss (cond->> (test-namespaces) props? (filterv #(str/ends-with? (name %) "property-test")))]
+  (let [nss (test-namespaces)
+        only (not-empty (System/getenv "VARV_PROP_ONLY"))]
     (apply require nss)
     (for [n nss, v (sort-by (comp :line meta) (vals (ns-interns n)))
-          :when (:test (meta v))
-          :when (= (boolean perf?) (boolean (:perf (meta v))))]
-      (symbol v))))
+          :let [m (meta v)
+                sym (symbol v)]
+          :when (:test m)
+          :when (= (boolean perf?) (boolean (:perf m)))
+          :when (or (not props?) (prop-ns? n) (:prop m))
+          :when (or (nil? only) (str/includes? (str sym) only))]
+      sym)))
 
 (def ^:private marker-var
   "Set on the test workers and inherited by everything they start, so what

@@ -41,16 +41,31 @@
 
 (deftest property-a-spoken-handle-names-its-thread-and-leaves-the-message
   (props/check "spoken handle" 300
-               (prop/for-all [n (gen/choose 1 999)
+               (prop/for-all [n (gen/frequency [[1 (gen/choose 1 99)] [1 (gen/choose 100 999)]])
                               form-i gen/nat
                               prefix (gen/elements ["tee" "tea" "Tee" "T" "t"])
-                              sep (gen/elements [", " ". " ": " " - " ","])
+                              hyphen? gen/boolean
+                              sep (gen/elements [" " ", " ". " ": " " - " "," "-"])
                               msg message]
                  (let [forms (cond->> (spoken-forms n)
                                (#{"T" "t"} prefix) (remove #(and (next %) (every? (fn [w] (re-matches #"\d" w)) %))))
-                       form (nth forms (mod form-i (count forms)))]
-                   (= [(str "T" n) (str/trim msg)]
-                      (model/parse-handle (str prefix " " (str/join " " form) sep msg)))))))
+                       form (nth forms (mod form-i (count forms)))
+                       ;; Hyphenate compound tens+units (e.g. "twenty-two") when hyphen? is true
+                       joined (if (and hyphen? (= 2 (count form)) (some #{(first form)} (vals tens)))
+                                (str (first form) "-" (second form))
+                                (str/join " " form))
+                       ;; Space-only sep can merge trailing number words/digits from msg; only require non-number start there
+                       safe-msg (if (and (#{" " "-"} sep)
+                                         (re-find #"(?i)^(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|and|\d)" msg))
+                                  (str "go " msg)
+                                  msg)]
+                   (props/reached! :space-only-sep (= " " sep))
+                   (props/reached! :hyphenated-sep (= "-" sep))
+                   (props/reached! :hyphenated-word (and hyphen? (= 2 (count form)) (some #{(first form)} (vals tens))))
+                   (props/reached! :hundreds (>= n 100))
+                   (= [(str "T" n) (str/trim safe-msg)]
+                      (model/parse-handle (str prefix " " joined sep safe-msg)))))
+               :reach #{:space-only-sep :hyphenated-sep :hyphenated-word :hundreds}))
 
 (deftest handles-people-have-said-or-typed
   (is (= ["T170" "go"] (model/parse-handle "tee one seventy, go")))
@@ -64,31 +79,68 @@
   (is (= ["T7" ""] (model/parse-handle "T seven")))
   (is (nil? (model/parse-handle "Make the page show cost per session")))
   (is (nil? (model/parse-handle "tea for two")) "a word that is not a number is not a handle")
-  (is (nil? (model/parse-handle "tea time"))))
+  (is (nil? (model/parse-handle "tea time")))
+  (is (nil? (model/parse-handle "t-shirt")))
+  (is (nil? (model/parse-handle "T99999999999999999999"))))
 
-(deftest property-a-typed-handle-names-its-thread-and-any-text-parses
+(deftest property-a-typed-handle-names-its-thread
   (props/check "typed handle" 300
                (prop/for-all [n gen/nat
-                              sep (gen/elements [" " ", " ": " " - " ". "])
+                              prefix (gen/elements ["T" "t" "T " "t "])
+                              sep (gen/elements [" " ", " ": " " - " ". " "-" ""])
                               msg gen/string-alphanumeric]
-                 (= [(str "T" n) (str/trim msg)] (model/parse-handle (str "T" n sep msg)))))
+                 (let [msg (if (and (= "" sep) (re-find #"^\d" msg)) (str "a" msg) msg)]
+                   (props/reached! :lowercase-t (str/starts-with? prefix "t"))
+                   (props/reached! :spaced-t (str/ends-with? prefix " "))
+                   (props/reached! :hyphen-sep (= "-" sep))
+                   (= [(str "T" n) (str/trim msg)]
+                      (model/parse-handle (str prefix n sep (when (and (= "" sep) (seq msg)) " ") msg)))))
+               :reach #{:lowercase-t :spaced-t :hyphen-sep}))
+
+(deftest property-any-text-parses-safely
   (props/check "any text" 300
                (prop/for-all [s (gen/one-of [gen/string
                                              (gen/fmap #(str "tee " %) gen/string-ascii)
+                                             (gen/let [n (gen/choose 1 999) tail gen/string-ascii] (str "T" n " " tail))
+                                             (gen/fmap #(str "T" (apply str (repeat % "9"))) (gen/choose 19 30))
                                              (gen/fmap #(apply str %) (gen/vector (gen/elements ["t" "tee" " " "," "-" "1" "9" "one" "hundred" "and" "twenty" "." "ü"]) 0 12))])]
                  (let [r (model/parse-handle s)]
-                   (or (nil? r) (and (re-matches #"T\d+" (first r)) (string? (second r))))))))
+                   (props/reached! :parsed-handle (some? r))
+                   (props/reached! :returned-nil (nil? r))
+                   (props/reached! :overflow-digits-nil (and (re-matches #"T9{19,}" s) (nil? r)))
+                   (or (nil? r) (and (re-matches #"T\d+" (first r)) (string? (second r))))))
+               :reach #{:parsed-handle :returned-nil :overflow-digits-nil}))
+
+(deftest property-non-handles-return-nil
+  (props/check "non-handles" 200
+               (prop/for-all [s (gen/one-of [(gen/elements ["tea time" "t-shirt" "tee shirt" "tea for two" "today 5" "total 12" "t.b.d." "T" "tee" "tea"])
+                                             (gen/let [first-word (gen/elements ["tea" "tee" "t" "the" "today" "try" "hello" "make"])
+                                                       sep (gen/elements [" " "-" ": " ", "])
+                                                       second-word (gen/elements ["time" "shirt" "shop" "plan" "branch" "commit" "review" "test"])
+                                                       tail gen/string-alphanumeric]
+                                               (str first-word sep second-word " " tail))])]
+                 (let [r (model/parse-handle s)]
+                   (props/reached! :t-prefix (re-find #"(?i)^(?:t|tee|tea)\b" s))
+                   (props/reached! :non-t-prefix (not (re-find #"(?i)^(?:t|tee|tea)\b" s)))
+                   (nil? r)))
+               :reach #{:t-prefix :non-t-prefix}))
 
 (def ^:private verb-call
   "[table sym positional options form]: a verb, values for its arguments, a
   subset of its options with values, and how they are passed."
   (gen/bind (gen/elements (sort-by str (concat (for [s (keys verbs/router)] [:router s]) (for [s (keys verbs/worker)] [:worker s]))))
             (fn [[table sym]]
-              (let [spec (get (if (= :router table) verbs/router verbs/worker) sym)]
+              (let [spec (get (if (= :router table) verbs/router verbs/worker) sym)
+                    allowed (cond (set? (:map spec)) (vec (sort (:map spec)))
+                                  (true? (:map spec)) [:kind :text :options :stopped :custom-key]
+                                  (seq (:options spec)) (vec (sort (:options spec)))
+                                  :else nil)]
                 (gen/let [positional (gen/vector gen/string-alphanumeric (count (:args spec)))
-                          options (gen/fmap #(into {} %) (gen/vector (gen/tuple (gen/elements (vec (sort (or (:options spec) [:none])))) gen/string-alphanumeric)))
+                          options (if allowed
+                                    (gen/fmap #(into {} %) (gen/vector (gen/tuple (gen/elements allowed) gen/string-alphanumeric) 0 (min 4 (count allowed))))
+                                    (gen/return {}))
                           form (gen/elements [:pairs :map :nil])]
-                  [table sym positional (if (:options spec) options {}) form])))))
+                  [table sym positional options form])))))
 
 (defn- call
   "What SYM's verb in TABLE sends for ARGS, as [command args], or the error it refuses with."
@@ -99,7 +151,7 @@
          (catch clojure.lang.ExceptionInfo e (:error (ex-data e))))))
 
 (deftest property-each-helper-call-shape-sends-one-command
-  (props/check "verb call shapes" 300
+  (props/check "verb call shapes" 400
                (prop/for-all [[table sym positional options form] verb-call]
                  (let [spec (get (if (= :router table) verbs/router verbs/worker) sym)
                        pass (fn [opts] (case form
@@ -108,7 +160,22 @@
                                          :nil (concat positional (when (seq opts) [opts]))))
                        expected [(:command spec) (merge (:defaults spec) options (zipmap (:args spec) positional) (:fixed spec))]]
                    (if (:map spec)
-                     (= [(:command spec) (merge (:defaults spec) options (:fixed spec))] (call table sym [options]))
-                     (and (= expected (call table sym (pass options)))
-                          (= :invalid (call table sym (pass (assoc options :no-such-option "x"))))
-                          (or (empty? positional) (= :invalid (call table sym (butlast positional))))))))))
+                     (do
+                       (props/reached! :map-verb-nonempty (seq options))
+                       (props/reached! :map-verb-open (true? (:map spec)))
+                       (props/reached! :map-verb-checked (set? (:map spec)))
+                       (and (= [(:command spec) (merge (:defaults spec) options (:fixed spec))] (call table sym [options]))
+                            (= [(:command spec) (merge (:defaults spec) (:fixed spec))] (call table sym []))
+                            (= :invalid (call table sym [options options]))
+                            (= :invalid (call table sym ["not-a-map"]))
+                            (or (not (set? (:map spec)))
+                                (= :invalid (call table sym [(assoc options :no-such-key "x")])))))
+                     (do
+                       (props/reached! :positional-with-options (and (seq (:options spec)) (seq options)))
+                       (props/reached! :positional-optionless (empty? (:options spec)))
+                       (and (= expected (call table sym (pass options)))
+                            (= :invalid (call table sym (pass (assoc options :no-such-option "x"))))
+                            (= :invalid (call table sym (concat positional [:odd-key-without-val])))
+                            (or (seq (:options spec)) (= :invalid (call table sym (concat positional [{:any-opt "x"}]))))
+                            (or (empty? positional) (= :invalid (call table sym (butlast positional)))))))))
+               :reach #{:map-verb-nonempty :map-verb-open :map-verb-checked :positional-with-options :positional-optionless}))

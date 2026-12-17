@@ -1,6 +1,6 @@
 (ns varv.props
   "The trial budget and failure report every property test shares. `snabb test`
-  runs each property with its default trials, a few seconds in all; `bb
+  runs each property with its default trials, a few seconds in all; `snabb
   test:props` sets VARV_PROPS=full and runs them PROPS_SCALE times as many
   (default 20). VARV_PROP_SEED replays one seed. A failure names the seed,
   the shrunk input and the command that replays it.
@@ -13,7 +13,7 @@
             [clojure.test.check :as tc]))
 
 (def ^:dynamic *reached*
-  "The labels `reached!` recorded during the current `check`, or nil outside one."
+  "Map of label -> hit count recorded by `reached!` during the current `check`, or nil outside one."
   nil)
 
 (defn reached!
@@ -22,7 +22,7 @@
   logic. Outside `check` it does nothing."
   ([label] (reached! label true))
   ([label cond]
-   (when (and cond *reached*) (swap! *reached* conj label))
+   (when (and cond *reached*) (swap! *reached* update label (fnil inc 0)))
    cond))
 
 (defn scale
@@ -37,12 +37,13 @@
   [name {:keys [seed shrunk fail num-tests]}]
   (str name " failed with seed " seed " after " num-tests " trials.\n"
        "Smallest input: " (pr-str (:smallest shrunk fail)) "\n"
-       "Replay: VARV_PROP_SEED=" seed " bb test   (or bb test:props)"))
+       "Replay: VARV_PROP_SEED=" seed " snabb test   (or snabb test:props)"))
 
 (defn unreached
   "The labels of REACH that the run never recorded in REACHED, sorted."
   [reach reached]
-  (vec (sort-by str (set/difference (set reach) (set reached)))))
+  (let [seen (set (if (map? reached) (keys reached) reached))]
+    (vec (sort-by str (set/difference (set reach) seen)))))
 
 (defn check
   "Run PROPERTY for TRIALS times (scale) trials, or FULL trials when given and
@@ -51,14 +52,15 @@
   arguments, says what broke. REACH is a set of labels the property must
   record with `reached!` at least once over the run; a replayed seed skips
   that claim, since one case need not visit every state. Returns the
-  quick-check result, with :reached when REACH was given."
+  quick-check result, with :reached and :reached-counts when REACH was given."
   [name trials property & {:keys [explain max-size full reach]}]
   (let [seed (some-> (System/getenv "VARV_PROP_SEED") parse-long)
-        seen (atom #{})
+        seen (atom {})
         result (binding [*reached* seen]
                  (apply tc/quick-check (if (and full (> (scale) 1)) full (* trials (scale))) property
                         (concat (when seed [:seed seed]) (when max-size [:max-size max-size]))))
-        missing (when (and reach (:pass? result) (not seed)) (unreached reach @seen))]
+        counts @seen
+        missing (when (and reach (:pass? result) (not seed)) (unreached reach counts))]
     (is (:pass? result)
         (str (report name result)
              (when (and explain (not (:pass? result)))
@@ -66,5 +68,6 @@
     (when (seq missing)
       (is (empty? missing)
           (str name " passed " (:num-tests result) " trials but never reached " (pr-str missing)
+               " (reached counts: " (pr-str (into (sorted-map) counts)) ")"
                ", so the pass says nothing about those states. Aim the generator at them (skills/property-tests section 3).")))
-    (cond-> result reach (assoc :reached @seen))))
+    (cond-> result reach (assoc :reached (set (keys counts)) :reached-counts counts))))

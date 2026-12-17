@@ -44,11 +44,14 @@
 
 ;; Sequences of thread events: the marker follows the thread's execution.
 
-(defn- commit
-  "STATE after PRINCIPAL's command CMD, or STATE when it is refused."
+(defn- commit!
+  "STATE after PRINCIPAL's command CMD with a deterministic command id.
+  Unexpected refusals throw instead of being silently swallowed."
   [state principal cmd]
-  (try (reduce model/fold state (:events (model/decide state principal (merge {:id (str (random-uuid))} cmd))))
-       (catch clojure.lang.ExceptionInfo _ state)))
+  (let [n (inc (:marker/seq (meta state) 0))
+        {:keys [events]} (model/decide state principal (assoc cmd :id (str "m-" n)))
+        after (reduce model/fold state events)]
+    (with-meta after (assoc (meta state) :marker/seq n))))
 
 (defn- current
   "T1's Worker while it has one: the newest, when it is queued or active."
@@ -61,29 +64,38 @@
   metadata's :streak counts the passes in a row that saw a problem."
   [state jobs]
   (if-let [w (current state)]
-    (-> (commit state :controller {:command :health! :args {:worker (:id w) :at 0
-                                                            :health (model/health state w {:agent {:pid 1 :start "1"} :repl? true :jobs jobs} 0 60000)}})
+    (-> (commit! state :controller {:command :health! :args {:worker (:id w) :at 0
+                                                             :health (model/health state w {:agent {:pid 1 :start "1"} :repl? true :jobs jobs} 0 60000)}})
         (vary-meta update :streak #(if (some (comp #{:unknown :lost} :state) jobs) (inc (or % 0)) 0)))
     state))
 
 (defn- step
-  "STATE after the world does ACTION to thread T1."
+  "STATE after the world does ACTION to thread T1. Maintains an independent
+  twin (:exec and :streak in metadata) without consulting model/execution."
   [state action]
   (let [w (current state)
-        finish #(commit state :controller {:command :finish-worker! :args {:worker (:id w) :state-after %}})]
+        finish (fn [st-after]
+                 (-> (commit! state :controller {:command :finish-worker! :args {:worker (:id w) :state-after st-after}})
+                     (vary-meta assoc :exec st-after)))]
     (case action
-      :start (let [s (commit state :owner {:command :start-worker! :token-hash (str (random-uuid)) :policy {:workers 2}
-                                           :args {:thread "T1" :workflow :change :brief "b" :repo "/r"}})
-                   w (current s)]
-               (cond-> s (= :starting (:state w))
-                       (-> (vary-meta assoc :streak 0)
-                           (commit :controller {:command :worker-running! :args {:worker (:id w) :conversation (str "c-" (:id w)) :wf-run "run"
-                                                                                 :workspace "/w" :buffer "b" :started-at 0}}))))
+      :start (if w
+               state
+               (let [tok (str "tok-" (inc (:marker/seq (meta state) 0)))
+                     s (commit! state :owner {:command :start-worker! :token-hash tok :policy {:workers 2}
+                                              :args {:thread "T1" :workflow :change :brief "b" :repo "/r"}})
+                     w (current s)]
+                 (-> s
+                     (commit! :controller {:command :worker-running!
+                                           :args {:worker (:id w) :conversation (str "c-" (:id w)) :wf-run "run"
+                                                  :workspace "/w" :buffer "b" :started-at 0}})
+                     (vary-meta assoc :streak 0 :exec :working))))
       :done (if w (finish :done) state)
       :fail (if w (finish :failed) state)
       :cancel (if w
-                (-> state (commit :owner {:command :cancel! :args {:thread "T1" :reason "stop"}})
-                    (commit :controller {:command :cancel-delivered! :args {:worker (:id w)}}))
+                (-> state
+                    (commit! :owner {:command :cancel! :args {:thread "T1" :reason "stop"}})
+                    (commit! :controller {:command :cancel-delivered! :args {:worker (:id w)}})
+                    (vary-meta assoc :exec :cancelled))
                 state)
       ;; one pass reads a job nobody can identify, as one read mid-launch did
       :flake (observe state [{:id "j" :state :unknown}])
@@ -91,11 +103,11 @@
       :heal (observe state [{:id "j" :state :running}]))))
 
 (defn- expected
-  "The marker STATE's T1 should show, from its execution and the test's own
-  reading of what needs the person."
+  "Independent twin oracle for T1's marker, from the test's own tracked :exec and :streak."
   [state]
-  (let [sick (>= (:streak (meta state) 0) 2)]
-    (case (model/execution state "T1")
+  (let [{:keys [exec streak] :or {exec :none streak 0}} (meta state)
+        sick (>= streak 2)]
+    (case exec
       :working (if sick :stuck :working)
       :failed :stuck
       :done :done
@@ -109,22 +121,40 @@
 (defn- run-actions
   "The first [action expected shown] where T1's marker is wrong, or nil."
   [actions]
-  (loop [[a & more] actions state (commit model/empty-state :owner {:command :thread! :args {:title "t"}})]
+  (loop [[a & more] actions
+         state (with-meta (commit! model/empty-state :owner {:command :thread! :args {:title "t"}})
+                 {:marker/seq 1 :exec :none :streak 0})]
     (when a
-      (let [s (step state a)
-            shown (:status (row s "T1"))]
-        (if (= (expected s) shown)
+      (let [was-stuck? (= :stuck (expected state))
+            s (step state a)
+            shown (:status (row s "T1"))
+            want (expected s)
+            {:keys [exec streak]} (meta s)]
+        (props/reached! :single-flake-stays-working (and (= :flake a) (= :working exec) (= 1 streak) (= :working shown)))
+        (props/reached! :double-flake-stuck (and (= :flake a) (= :working exec) (>= streak 2) (= :stuck shown)))
+        (props/reached! :healed-after-stuck (and (= :heal a) was-stuck? (= :working shown)))
+        (props/reached! :mid-launch-stays-working (and (= :mid-launch a) (= :working exec) (= :working shown)))
+        (props/reached! :restarted-after-stuck (and (= :start a) was-stuck? (= :working shown)))
+        (props/reached! :done-status (= :done shown))
+        (props/reached! :failed-status (and (= :failed exec) (= :stuck shown)))
+        (props/reached! :cancelled-status (and (= :cancelled exec) (= :quiet shown)))
+        (if (= want shown)
           (recur more s)
-          [a (expected s) shown (model/execution s "T1")])))))
+          [a want shown (model/execution s "T1")])))))
 
-(deftest property-the-marker-follows-the-threads-execution
+(deftest ^:prop property-the-marker-follows-the-threads-execution
   (props/check "inbox-marker" 200
                (prop/for-all [actions gen-actions] (nil? (run-actions actions)))
-               :explain run-actions))
+               :explain run-actions
+               :reach #{:single-flake-stays-working :double-flake-stuck :healed-after-stuck
+                        :mid-launch-stays-working :restarted-after-stuck :done-status
+                        :failed-status :cancelled-status}))
 
 (deftest restarting-a-finished-thread-shows-it-working
   (doseq [end [:done :fail :cancel]]
-    (let [s (reduce step (commit model/empty-state :owner {:command :thread! :args {:title "t"}}) [:start :flake :flake end])
+    (let [s (reduce step (with-meta (commit! model/empty-state :owner {:command :thread! :args {:title "t"}})
+                           {:marker/seq 1 :exec :none :streak 0})
+                    [:start :flake :flake end])
           before (:status (row s "T1"))
           s (step s :start)]
       (is (= [:working :working] [(model/execution s "T1") (:status (row s "T1"))]) (str "restarted after " end " from " before)))))

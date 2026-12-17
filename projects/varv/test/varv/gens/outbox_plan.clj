@@ -1,6 +1,6 @@
 (ns varv.gens.outbox-plan
   "Generators for varv.outbox-plan-property-test. Agents may rewrite this file
-  to explore more of model/outbox-plan (desktop/build/pbt, bb try
+  to explore more of model/outbox-plan (desktop/build/pbt, snabb try
   outbox-plan); the property and what it checks stay in the test file."
   (:require [clojure.test.check.generators :as gen]))
 
@@ -19,12 +19,25 @@
   (gen/hash-map :crash (gen/frequency [[2 (gen/return nil)] [1 (gen/choose 0 6)] [2 (gen/elements [1 3 5 7])]])
                 :scans (gen/vector gen/boolean 4)))
 
+(def gen-worker-entry
+  (gen/hash-map :state (gen/elements [:queued :starting :working :working :cancelling :done :failed :cancelled])
+                :paused? (gen/frequency [[4 (gen/return false)] [1 (gen/return true)]])))
+
 (def gen-case
-  "{:rows :workers :rounds}: the outbox, each conversation's Worker state and
-  the passes run on them."
+  "{:rows :workers :router-paused? :rounds}: the outbox, each conversation's
+  Worker state (with optional :paused), Router pause state, and the passes run."
   (gen/hash-map
-   :rows (gen/vector gen-row 0 8)
-   :workers (gen/hash-map "c1" (gen/elements [:working :done :failed])
-                          "c2" (gen/elements [:working :cancelled])
-                          "c3" (gen/elements [:working :working :done]))
+   :rows (gen/frequency
+          [[4 (gen/vector gen-row 0 8)]
+           ;; All-summary Router batch to ensure summary-holding is regularly exercised.
+           [1 (gen/let [n (gen/choose 1 3)
+                        extra (gen/vector (gen/hash-map :state (gen/elements [:pending :sent])
+                                                        :conversation (gen/elements ["c1" "c2" "c3"])
+                                                        :delivery (gen/elements [nil :steer :cancel])
+                                                        :file? gen/boolean) 0 3)]
+                (into (vec (repeat n {:state :pending :conversation "router" :delivery :summary :file? false})) extra))]])
+   :router-paused? (gen/frequency [[4 (gen/return false)] [1 (gen/return true)]])
+   :workers (gen/hash-map "c1" gen-worker-entry
+                          "c2" gen-worker-entry
+                          "c3" gen-worker-entry)
    :rounds (gen/vector gen-round 2 7)))

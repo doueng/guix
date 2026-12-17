@@ -41,10 +41,10 @@
 
 (def ^:private default-weights
   "Each command kind, as often as it should come up in a balanced session."
-  {:thread! 3 :start-worker! 4 :router-start! 1 :promote-worker! 2 :worker-running! 4 :finish-worker! 2
-   :cancel! 1 :cancel-delivered! 1 :health! 5 :resume! 2 :steer! 1 :ask! 5 :foreign-ask! 1 :reply! 5
-   :approve! 2 :draft! 1 :read! 1 :dismiss! 1 :archive! 1 :say! 2 :register-router! 1 :note! 1 :answered! 2
-   :outbox! 3 :job-exited! 1 :effect! 3 :compact! 2 :repeat 2})
+  {:thread! 3 :start-worker! 4 :router-start! 1 :promote-worker! 2 :worker-prepared! 2 :worker-running! 4
+   :finish-worker! 3 :cancel! 1 :cancel-delivered! 1 :health! 6 :resume! 5 :steer! 1 :ask! 5 :foreign-ask! 1
+   :reply! 5 :approve! 4 :draft! 2 :discard-draft! 1 :read! 1 :dismiss! 1 :archive! 1 :say! 4
+   :register-router! 1 :note! 1 :answered! 2 :outbox! 3 :job-exited! 1 :effect! 3 :compact! 2 :repeat 2})
 
 (def ^:private gen-weights
   "The command mix of one case. A third of the cases use the balanced
@@ -70,7 +70,7 @@
   [state worker n]
   (let [opened (keep #(when (and (= worker (:worker %)) (= :open (:state %))) (:opened-at %)) (vals (:asks state)))
         t (if (seq opened) (pick (sort opened) (quot n 8)) 1000)]
-    (pick [(dec t) t t (inc t) 0 (+ t 86400000) t (dec t)] n)))
+    (pick [t (inc t) t (inc t) (dec t) (+ t 86400000) t (dec t)] n)))
 
 (defn- pick-id
   "Mostly one of IDS, chosen by N; one time in ten, or when there are none,
@@ -87,18 +87,35 @@
         thread (pick-id (ids state :threads) a "T9")
         live (pick (live-workers state) a)
         worker (pick-id (if (odd? (quot a 10)) (live-workers state) (ids state :workers)) a "W9")
-        policy {:workers cap}
+        policy {:workers cap :worker-models ["claude/sonnet"]}
         start (fn [principal args]
                 [principal {:id id :command :start-worker! :token-hash (str "h" i) :policy policy :requires (if (zero? (mod c 5)) [:check] [])
                             :args (merge {:thread thread :workflow :change :brief "b" :repo "/r"} args)}])]
     (case k
       :thread! [:owner {:id id :command :thread! :args {:title (if (zero? (mod b 10)) " " "a")}}]
-      :start-worker! (start :owner (when (odd? b) {:check "make t"}))
+      :start-worker! (let [cur-w (get-in state [:threads thread :worker])]
+                       (start :owner (cond-> {}
+                                       (odd? b) (assoc :check "make t")
+                                       (zero? (mod c 7)) (assoc :model (if (even? b) "claude/sonnet" "unknown/model"))
+                                       (and cur-w (zero? (mod c 11))) (assoc :replaces (if (even? a) cur-w "W99")))))
       :router-start! (start :router {:for (pick [nil "o99" (pick (router-rows state) b)] c) :check "make t"})
       :promote-worker! [:controller {:id id :command :promote-worker! :token-hash (str "h" i) :policy policy}]
-      :worker-running! [:controller {:id id :command :worker-running!
-                                     :args {:worker (or (pick (keep #(when (= :starting (:state %)) (:id %)) (vals (:workers state))) b) worker)
-                                            :conversation (str "conv-" i) :wf-run "run" :workspace "/w" :buffer "b" :started-at 0}}]
+      :worker-prepared! (let [starting (keep #(when (and (= :starting (:state %)) (nil? (:workspace %))) (:id %)) (vals (:workers state)))
+                              unprep-done (keep #(when (and (finished (:state %)) (nil? (:workspace %)) (nil? (:wf-run %)) (nil? (:conversation %))) (:id %))
+                                                (vals (:workers state)))
+                              target (or (pick (concat starting unprep-done) b) worker)
+                              w (get-in state [:workers target])]
+                          [:controller {:id id :command :worker-prepared!
+                                        :args (cond (nil? (:conversation w))
+                                                    {:worker target :conversation (str "super-" target) :wf-run "run" :workspace "/w"}
+                                                    (= :working (:state w))
+                                                    {:worker target :buffer (str "b-" i)}
+                                                    :else
+                                                    {:worker target :started-at 0})}])
+      :worker-running! (let [target (or (pick (keep #(when (= :starting (:state %)) (:id %)) (vals (:workers state))) b) worker)]
+                         [:controller {:id id :command :worker-running!
+                                       :args {:worker target
+                                              :conversation (str "super-" target) :wf-run "run" :workspace "/w" :buffer "b" :started-at 0}}])
       :effect! (let [owing (keep #(when (seq (model/obligations state %)) (:id %)) (vals (:workers state)))
                      w (pick-id owing a worker)
                      kind (or (pick (if (odd? c) (model/obligations state (get-in state [:workers w])) (get-in state [:workers w :owes])) b)
@@ -106,72 +123,87 @@
                  [:controller {:id id :command :effect-done! :args {:worker w :kind kind}}])
       :finish-worker! (let [args (cond-> {:state-after (pick [:done :failed :cancelled] b) :reason "r"} (zero? (mod a 3)) (assoc :landed "tip"))]
                         (if (and live (even? c))
-                          [[:worker live] {:id id :command :finish-worker! :args args}]
+                          ;; Most Worker self-finishes include :followups [] so Workers complete; some omit it to test refusal.
+                          [[:worker live] {:id id :command :finish-worker!
+                                           :args (cond-> args (pos? (mod b 5)) (assoc :followups []))}]
                           [:controller {:id id :command :finish-worker! :args (assoc args :worker worker)}]))
       :cancel! (let [archived (keep #(when (and (get-in state [:threads (:thread %) :resolved-at]) (model/active-states (:state %))) (:id %)) (vals (:workers state)))]
                  [(pick [:owner :router] c) {:id id :command :cancel!
                                              :args {:thread (thread-of state (if (and (seq archived) (odd? b)) (pick archived a) worker)) :reason (pick ["stop" "" "stop"] b)}}])
       :cancel-delivered! [:controller {:id id :command :cancel-delivered!
                                        :args {:worker (pick-id (keep #(when (= :cancelling (:state %)) (:id %)) (vals (:workers state))) b worker)}}]
-      :health! (let [typed? (zero? (mod c 2))
+      :health! (let [dead? (zero? (mod b 3))
+                     typed? (and (not dead?) (pos? (mod c 3)))
+                     working (keep #(when (and (= :working (:state %)) (not (model/session-ended? %))) (:id %))
+                                   (sort-by (comp model/id-order :id) (vals (:workers state))))
                      asking (keep #(when (and (= :working (:state %)) (some (fn [q] (and (= (:id %) (:worker q)) (= :open (:state q)))) (vals (:asks state))))
                                      (:id %))
                                   (sort-by (comp model/id-order :id) (vals (:workers state))))
                      aimed? (and typed? (seq asking) (pos? (mod b 4)))
-                     worker (if aimed? (pick asking a) worker)
+                     worker (cond aimed? (pick asking a)
+                                  (and dead? (seq working) (pos? (mod a 5))) (pick working a)
+                                  :else worker)
                      w (get-in state [:workers worker])
-                     alive? (and (or aimed? (odd? b)) (not (and w (model/session-ended? w))))]
+                     alive? (and (not dead?) (not (and w (model/session-ended? w))))]
                  [:controller {:id id :command :health!
                                :args {:worker worker :at i
                                       :health {:classification (if alive? :running :session-ended)
                                                :process (if alive? {:pid 7 :start "s"} {})
-                                               :busy (boolean (and alive? (zero? (mod b 3))))
+                                               :busy (boolean (and alive? (zero? (mod b 4))))
                                                :prompted-at (when (and alive? typed?) (prompted-at state worker a))
                                                :jobs (if (zero? (mod c 3)) [{:id "j1" :state :rebooted}] [])}}}])
       :resume! (let [ended (keep #(when (model/session-ended? %) (:thread %)) (vals (:workers state)))]
                  [:owner {:id id :command :resume! :token-hash (str "h" i) :policy policy
-                          :args {:thread (if (and (seq ended) (odd? b)) (pick ended c) thread)}}])
+                          :args {:thread (if (and (seq ended) (pos? (mod b 6))) (pick ended c) thread)}}])
       :steer! [(pick [:owner :router (when live [:worker live])] (if live c (mod c 2)))
                {:id id :command :steer! :token-hash (str "h" i) :policy policy :args {:thread (thread-of state worker) :text (pick ["go on" " "] b)}}]
       :ask! (when live
               (let [t (get-in state [:workers live :thread])
-                    kind (pick [:question :question :action :review] b)]
+                    kind (pick [:question :action :review] b)]
                 [[:worker live] {:id id :command :ask!
                                  :args (cond-> {:kind kind :text "q?" :stopped (odd? c)
                                                 :options [{:id "y" :label "Yes"} {:id "n" :label "No"}]
                                                 :supersedes (if (zero? (mod c 3)) (mapv :id (take 1 (open-asks state t))) [])}
-                                         (= :review kind) (assoc :revision (pick ["r1" "r2" nil] c) :evidence-sha (pick ["e1" "e2"] b)))}]))
+                                         (= :review kind) (assoc :revision (pick ["r1" "r2" "r1" "r2" nil] c) :evidence-sha (pick ["e1" "e2"] b)))}]))
       :foreign-ask! (when live
                       [[:worker live] {:id id :command :ask! :args {:thread thread :kind :question :text "q?" :options []}}])
       :reply! (let [open (filter #(= :open (:state %)) (vals (:asks state)))
                     thread (if (and (seq open) (pos? (mod a 5))) (:thread (pick open a)) thread)
                     t (get-in state [:threads thread])
-                    target (if (pos? (mod b 4)) (pick (open-asks state thread) b) (pick (vals (:asks state)) b))]
+                    target (if (pos? (mod b 4)) (pick (open-asks state thread) b) (pick (vals (:asks state)) b))
+                    mode (mod c 6)]
                 [(if (and live (zero? (mod c 7))) [:worker live] :owner)
                  {:id id :command :reply!
                   :args (cond-> {:thread thread :asks-version (if (zero? (mod c 4)) (dec (:asks-version t 0)) (:asks-version t 0))}
-                          (and target (odd? c)) (assoc :picks {(:id target) (pick ["y" "n" "x"] a)})
-                          (and target (even? c)) (assoc :dismiss [(:id target)])
+                          (and target (#{1 3} mode)) (assoc :picks {(:id target) (pick ["y" "n" "x"] a)})
+                          (and target (= 2 mode)) (assoc :answers {(:id target) (if (zero? (mod a 7)) " " "free text")})
+                          (and target (#{0 4} mode)) (assoc :dismiss [(:id target)])
+                          ;; Intentionally overlap pick+dismiss to verify refusal.
+                          (and target (= 5 mode)) (assoc :picks {(:id target) "y"} :dismiss [(:id target)])
                           (or (nil? target) (zero? (mod b 3))) (assoc :note "why"))}])
       :approve! (let [reviews (filter #(= :review (:kind %)) (vals (:asks state)))
-                      a' (pick (if (pos? (mod a 4)) (filter #(= :open (:state %)) reviews) reviews) b)]
+                      a' (pick (if (pos? (mod a 5)) (filter #(= :open (:state %)) reviews) reviews) b)]
                   [:owner {:id id :command :approve!
                            :args {:thread (or (:thread a') thread) :ask (:id a')
-                                  :revision (if (zero? (mod c 5)) "r9" (:revision a'))
-                                  :evidence-sha (if (= 1 (mod c 5)) "e9" (:evidence-sha a'))
-                                  :current-sha (if (= 2 (mod c 5)) "e9" (:evidence-sha a'))}}])
+                                  :revision (if (zero? (mod c 8)) "r9" (:revision a'))
+                                  :evidence-sha (if (= 1 (mod c 8)) "e9" (:evidence-sha a'))
+                                  :current-sha (if (= 2 (mod c 8)) "e9" (:evidence-sha a'))}}])
       :draft! (let [a' (first (open-asks state thread))]
                 [:owner {:id id :command :draft! :args (cond-> {:thread thread}
-                                                         (and a' (odd? b)) (assoc :pick [(:id a') (pick ["y" "n"] c)])
-                                                         (even? b) (assoc :note (pick ["" "later"] c)))}])
+                                                         (and a' (= 1 (mod b 3))) (assoc :pick [(:id a') (pick ["y" "n"] c)])
+                                                         (and a' (= 2 (mod b 3))) (assoc :answer [(:id a') (pick ["" "draft answer"] c)])
+                                                         (zero? (mod b 3)) (assoc :note (pick ["" "later"] c)))}])
+      :discard-draft! [:owner {:id id :command :discard-draft! :args {:thread thread}}]
       :read! [:owner {:id id :command :read! :args {:threads [thread] :read (odd? b)}}]
       :dismiss! [:owner {:id id :command :dismiss! :args {:thread thread}}]
       :archive! [:owner {:id id :command :archive! :args {:thread thread}}]
       :say! [:owner {:id id :command :say!
-                     :args {:origin (pick [:phone :emacs :tern :rex :voice :popup] c)
-                            :text (str (when (odd? b) (str thread " ")) (pick ["use plan B" "what runs"] c))}}]
+                     :args (cond-> {:origin (pick [:phone :emacs :tern :rex :voice :popup :obs] c)
+                                    :text (str (when (odd? b) (str thread " ")) (pick ["use plan B" "what runs"] c))}
+                             (zero? (mod a 7)) (assoc :images (if (even? c) ["/tmp/a.png"] ["bad path.txt"])))}]
       :register-router! [:controller {:id id :command :register-router! :token-hash (str "h" i) :args {:conversation "router"}}]
-      :note! (when live [[:worker live] {:id id :command (pick [:note! :milestone!] b) :args {:text "looking"}}])
+      :note! (when live [[:worker live] {:id id :command (pick [:note! :milestone!] b)
+                                         :args (cond-> {:text "looking"} (odd? c) (assoc :news true))}])
       :answered! (when live
                    [[:worker live] {:id id :command :answered!
                                     :args {:reply (pick-id (keep #(when (= live (:worker %)) (:id %)) (vals (:replies state))) b "r99")}}])
@@ -187,13 +219,19 @@
       :compact! [:controller {:id id :command :compact! :args {:newest (mod b 4)}}]
       :repeat nil)))
 
+(defn- state-now
+  "Deterministic clock derived from STATE (no wall-clock drift across reads)."
+  [state]
+  (+ (reduce max 1700000000000 (keep :state-at (vals (:workers state)))) 1000))
+
 (defn- violations
   "What STATE breaks of super.qnt's invariants and the record rules. LAUNCHED
   holds the Workers that ever started; as in super.qnt, a queued Worker that is
   cancelled never launches, so it counts against no cap."
   [state cap launched]
   (let [workers (vals (:workers state))
-        open (filter #(= :open (:state %)) (vals (:asks state)))]
+        open (filter #(= :open (:state %)) (vals (:asks state)))
+        now (state-now state)]
     (concat
      (when (> (count (filter #(and (launched (:id %)) (model/holds-slot? state %)) workers)) cap) [[:cap-exceeded cap]])
      (for [[t ws] (group-by :thread workers)
@@ -227,7 +265,7 @@
        [:reply-waits-on-a-finished-worker (:id r)])
      (let [cancels (frequencies (keep #(when (= :cancel (:delivery %)) (:conversation %)) (vals (:outbox state))))]
        (concat
-        (for [w workers :when (and (= :cancelling (:state w)) (:conversation w) (not= 1 (get cancels (:conversation w))))]
+        (for [w workers :when (and (= :cancelling (:state w)) (:buffer w) (:conversation w) (not= 1 (get cancels (:conversation w))))]
           [:cancelling-without-one-cancel-row (:id w)])
         (for [[conversation n] cancels
               :when (or (> n 1) (not-any? #(and (= conversation (:conversation %)) (:cancel-reason %)) workers))]
@@ -237,7 +275,7 @@
      (for [kind [:threads :workers :asks :outbox] id (keys (kind state))
            :when (> (model/id-order id) (get-in state [:counters kind] 0))]
        [:id-past-its-counter id])
-     (let [sections (model/sections state)
+     (let [sections (model/sections state now)
            rows (for [{:keys [section threads]} sections t threads] [section t])]
        (concat
         (when (not= (sort (keys (:threads state))) (sort (map (comp :id second) rows))) [[:sections-lose-a-thread]])
@@ -252,7 +290,7 @@
                         (not= (:came-back t) (boolean (and (:resolved-at t) (> (:milestone-seq t) (:resolved-at t))))))]
           [:wrong-section (:id t) section])))
      (for [r (vals (:replies state))
-           a (concat (keys (:picks r)) (keys (:approved r)) (:dismiss r))
+           a (concat (keys (:picks r)) (keys (:answers r)) (keys (:approved r)) (:dismiss r))
            :when (or (not= (:id r) (:reply (model/linked state :asks a)))
                      (not (some #{a} (:asks (model/linked state :replies (:id r))))))]
        [:unlinked-reply (:id r) a])
@@ -320,7 +358,8 @@
                :else (when (= :forbidden (:error refused)) (bad :own-command-forbidden)))))
      (case (when-not (and (vector? principal) (= :forbidden (:error refused))) command)
        :compact!
-       (let [view (fn [st] [(model/sections st)
+       (let [now (state-now before)
+             view (fn [st] [(model/sections st now)
                             (model/outbox-plan st (set (keep #(when (= :sent (:state %)) (:id %)) (vals (:outbox st)))))
                             (for [w (vals (:workers st))] (dissoc (model/linked st :workers (:id w)) :health :jobs))])]
          (when (not= (view before) (view after)) (bad :compaction-changed-a-view)))
@@ -328,11 +367,16 @@
        :health!
        (when-let [p (and (not refused) (get-in args [:health :prompted-at]))]
          (let [w (get-in after [:workers (:worker args)])
-               mine-open (fn [st] (filter #(and (= (:id w) (:worker %)) (= :open (:state %))) (vals (:asks st))))]
+               mine-open (fn [st] (filter #(and (= (:id w) (:worker %)) (= :open (:state %))) (vals (:asks st))))
+               closed-any? (< (count (mine-open after)) (count (mine-open before)))]
            (when (= :working (get-in before [:workers (:worker args) :state]))
-             (cond (some #(< (:opened-at %) p) (mine-open after)) (bad :typed-answer-left-asks-open)
-                   (some #(and (not (< (:opened-at %) p)) (not= :open (get-in after [:asks (:id %) :state]))) (mine-open before))
-                   (bad :typed-answer-closed-a-later-ask)))))
+             (concat (when (some #(< (:opened-at %) p) (mine-open after)) (bad :typed-answer-left-asks-open))
+                     (when (some #(and (not (< (:opened-at %) p)) (not= :open (get-in after [:asks (:id %) :state]))) (mine-open before))
+                       (bad :typed-answer-closed-a-later-ask))
+                     (when (and closed-any?
+                                (not (> (get-in after [:threads (:thread w) :asks-version] 0)
+                                        (get-in before [:threads (:thread w) :asks-version] 0))))
+                       (bad :answered-in-chat-did-not-bump-asks-version))))))
 
        :start-worker!
        (cond (and t (= :router principal) (not (get-in before [:outbox (:for args) :origin])))
@@ -349,7 +393,13 @@
                         (bad :origin (:origin w))))))
        :resume!
        (let [others (filter #(model/holds-slot? before %) (vals (:workers before)))]
-         (when (and (not refused) (>= (count others) cap)) (bad :resumed-past-the-cap)))
+         (if refused
+           nil
+           (let [w (get-in after [:workers result])]
+             (concat (when (>= (count others) cap) (bad :resumed-past-the-cap))
+                     (when (nil? w) (bad :resumed-missing-worker result))
+                     (when (empty? (new-rows before after)) (bad :resume-sent-no-mail result))
+                     (when (model/session-ended? w) (bad :resume-left-session-ended result))))))
        :promote-worker!
        (let [queued (filter #(= :queued (:state %)) (vals (:workers before)))
              room? (< (count (filter #(model/holds-slot? before %) (vals (:workers before)))) cap)]
@@ -358,13 +408,32 @@
        (cond (and t (not= (:asks-version args) (:asks-version t)))
              (when-not (and (= :stale (:error refused)) (= (:asks-version t) (:current refused)) (= (map :id open) (map :id (:asks refused))))
                (bad :stale-not-refused refused))
-             (and t (some #(not (some #{%} (map :id open))) (concat (keys (:picks args)) (:dismiss args))))
-             (when (not= :no-such-ask (:error refused)) (bad :closed-ask-answered refused)))
+             (and t (some #(not (some #{%} (map :id open))) (concat (keys (:picks args)) (keys (:answers args)) (:dismiss args))))
+             (when (not= :no-such-ask (:error refused)) (bad :closed-ask-answered refused))
+             (and t (seq (filter (set (:dismiss args)) (concat (keys (:picks args)) (keys (:answers args))))))
+             (when-not (#{:invalid :no-such-option} (:error refused)) (bad :overlap-dismiss-not-refused refused))
+             (not refused)
+             (let [r (get-in after [:replies result])]
+               (concat (when-not (= :sent (:state r)) (bad :reply-not-sent r))
+                       (when (empty? (new-rows before after)) (bad :reply-no-outbox r))
+                       (when (get-in after [:threads (:thread args) :draft]) (bad :reply-left-draft))
+                       (when-not (every? #(= :sent (get-in after [:asks % :state])) (concat (keys (:picks args)) (keys (:answers args))))
+                         (bad :reply-asks-not-sent))
+                       (when-not (every? #(= :dismissed (get-in after [:asks % :state])) (:dismiss args))
+                         (bad :reply-asks-not-dismissed)))))
        :approve!
        (let [a (some #(when (= (:ask args) (:id %)) %) open)]
-         (when (and t (not (and a (= :review (:kind a)) (= (:revision args) (:revision a))
-                               (= (:evidence-sha args) (:evidence-sha a) (:current-sha args)))))
-           (when (not= :stale (:error refused)) (bad :approval-not-bound refused))))
+         (if (and t (not (and a (= :review (:kind a)) (= (:revision args) (:revision a))
+                              (= (:evidence-sha args) (:evidence-sha a) (:current-sha args)))))
+           (when (not= :stale (:error refused)) (bad :approval-not-bound refused))
+           (when-not refused
+             (let [r (get-in after [:replies result])]
+               (concat (when-not (= {(:ask args) (:revision args)} (:approved r)) (bad :approval-not-recorded r))
+                       (when-not (= :sent (get-in after [:asks (:ask args) :state])) (bad :approved-ask-not-sent))
+                       (when (empty? (new-rows before after)) (bad :approve-no-outbox r)))))))
+       :discard-draft!
+       (when (and (not refused) (get-in after [:threads (:thread args) :draft]))
+         (bad :draft-not-discarded))
        :ask!
        (if refused
          (when (and (= :review (:kind args)) (str/blank? (:revision args)) (not= :invalid (:error refused)))
@@ -407,14 +476,17 @@
          (when (and refused (#{:queued :starting :working} (:state w)) (not (str/blank? (:reason args))))
            (bad :cancel-refused refused)))
        :say!
-       (let [[handle message] (model/parse-handle (:text args))
+       (let [auto? (model/automatic-origins (:origin args))
+             [handle message] (if auto? [nil (:text args)] (model/parse-handle (:text args)))
              w (get-in before [:workers (get-in before [:threads handle :worker])])
-             router (get-in before [:router :router :conversation])]
-         (cond (and handle (not (get-in before [:threads handle]))) (when (not= :no-such-thread (:error refused)) (bad :unknown-handle))
+             router (get-in before [:router :router :conversation])
+             bad-images? (and (seq (:images args)) (not (every? #(re-matches #"/[^\s\]]+\.(?i:png|jpe?g)" %) (:images args))))]
+         (cond bad-images? (when (not= :invalid (:error refused)) (bad :bad-images-not-refused refused))
+               (and handle (not (get-in before [:threads handle]))) (when (not= :no-such-thread (:error refused)) (bad :unknown-handle))
                (and w (= :working (:state w)) (:conversation w))
                (when-not (and (= {:thread handle :to (:id w)} result)
                               (some #(and (= (:conversation w) (:conversation %))
-                                          (= (format "[%s from %s%s] %s" handle (name (:origin args)) (if (= :voice (:origin args)) ", dictated" "") message) (:text %)))
+                                          (str/starts-with? (:text %) (format "[%s from %s%s] %s" handle (name (:origin args)) (if (= :voice (:origin args)) ", dictated" "") message)))
                                     (new-rows before after)))
                  (bad :handle-not-routed result))
                refused (when-not (contains? (cond-> #{} (nil? router) (conj :no-router) (get-in before [:threads handle :worker]) (conj :not-running))
@@ -426,11 +498,11 @@
 
 (def ^:private preamble
   "Random numbers that open with three threads, a Router and two running
-  Workers, one of which has an open ask it did not stop for, so short
-  sequences reach replies and answers typed into a chat. Each is [kind a b c]."
+  Workers, one with an open question ask and one with an open review ask, so
+  short sequences reach replies, approvals and answers typed into a chat. Each is [kind a b c]."
   [[:thread! 0 1 0] [:thread! 0 1 0] [:thread! 0 1 0] [:register-router! 0 0 0]
    [:start-worker! 1 1 1] [:worker-running! 1 0 0] [:start-worker! 2 1 1] [:worker-running! 1 0 0]
-   [:ask! 0 0 0]])
+   [:ask! 0 0 0] [:ask! 1 2 0]])
 
 (defn- history-problems
   "What breaks 'the state is a function of the event log' for the store at
@@ -450,7 +522,7 @@
   each fires once, a second pass finds none due, firing moves no Worker to
   another state, and a Worker is overdue at FAR exactly when it has a deadline."
   [db state]
-  (let [far (+ (System/currentTimeMillis) (* 24 3600000))
+  (let [far (+ (state-now state) (* 24 3600000))
         due (model/due state far)
         after (reduce (fn [s cmd] (:state (store/commit! db s :controller cmd))) state due)
         again (reduce (fn [s cmd] (:state (store/commit! db s :controller cmd))) after due)]
@@ -488,29 +560,40 @@
 (defn- reach!
   "Record the risky states this STEP reached, from the state BEFORE to AFTER
   and the commit's OUT, for the property's reach claims."
-  [[_ cmd] before after out]
+  [[principal cmd] before after out]
   (let [open (fn [st w] (count (filter #(and (= w (:worker %)) (= :open (:state %))) (vals (:asks st)))))
         w (get-in cmd [:args :worker])
         p (get-in cmd [:args :health :prompted-at])
-        working? (= :working (get-in before [:workers w :state]))]
+        working? (= :working (get-in before [:workers w :state]))
+        ok? (and (not (:refused out)) (not (:repeat? out)))]
     (props/reached! :repeat-replayed (:repeat? out))
     (props/reached! :refused (:refused out))
     (props/reached! :worker-queued (some #(= :queued (:state %)) (vals (:workers after))))
+    (props/reached! :worker-finished-by-worker (and ok? (= :finish-worker! (:command cmd)) (vector? principal) (= :worker (first principal))))
+    (props/reached! :reply-succeeded (and ok? (= :reply! (:command cmd))))
+    (props/reached! :approve-succeeded (and ok? (= :approve! (:command cmd))))
+    (props/reached! :resumed (and ok? (= :resume! (:command cmd))))
+    (props/reached! :worker-prepared (and ok? (= :worker-prepared! (:command cmd))))
+    (props/reached! :draft-discarded (and ok? (= :discard-draft! (:command cmd))))
+    (props/reached! :say-to-worker (and ok? (= :say! (:command cmd)) (not= :router (:to (:result out)))))
+    (props/reached! :say-to-router (and ok? (= :say! (:command cmd)) (= :router (:to (:result out)))))
+    (props/reached! :no-router-refused (and (= :say! (:command cmd)) (= :no-router (get-in out [:refused :error]))))
     (when (and (= :health! (:command cmd)) p working? (not (:refused out)))
       (props/reached! :typed-answer-closed-an-ask (< (open after w) (open before w)))
       (props/reached! :typed-at-an-asks-own-ms (some #(and (= w (:worker %)) (= :open (:state %)) (= p (:opened-at %))) (vals (:asks before)))))))
 
 (defn- run-steps
   "Commit the commands random CHOICES make, one at a time, on a store with a
-  Worker cap of CAP, taking a snapshot before step SNAP-AT. A choice can repeat
-  an earlier accepted command with its id, which must return the first result
-  and change nothing. Returns the first problem found, or nil."
-  [cap snap-at choices]
+  Worker cap of CAP, taking a snapshot before step SNAP-AT. When PREAMBLE? is
+  false, starts from empty-state so cold-start and :no-router paths run. A
+  choice can repeat an earlier accepted command with its id, which must return
+  the first result and change nothing. Returns the first problem found, or nil."
+  [cap snap-at preamble? choices]
   (let [dir (fs/create-temp-dir {:prefix "varv-super-property"})
         path (str (fs/path dir "super.db"))
         db (store/open path)]
     (try
-      (loop [state (store/replay db) [ch & more] (concat preamble choices) i 0 accepted [] launched #{}]
+      (loop [state (store/replay db) [ch & more] (if preamble? (concat preamble choices) choices) i 0 accepted [] launched #{}]
         (when (= i snap-at) (store/snapshot! db state))
         (if (nil? ch)
           (let [[late state] (fire-timers db state)]
@@ -544,16 +627,27 @@
 
 (def ^:private gen-choices
   "One case's commands: its own command mix (gen-weights), and a length that
-  is short in some cases and long in others."
+  is short in some cases and long in others, occasionally inserting a
+  session-ended -> resume pair at a random position so resume paths are
+  exercised from arbitrary states."
   (gen/let [weights gen-weights
-            n (gen/frequency [[2 (gen/choose 1 12)] [3 (gen/choose 13 60)]])]
-    (gen/vector (gen/tuple (gen-kind weights) (gen/choose 0 1000) (gen/choose 0 1000) (gen/choose 0 1000)) 1 n)))
+            n (gen/frequency [[2 (gen/choose 1 12)] [3 (gen/choose 13 60)]])
+            xs (gen/vector (gen/tuple (gen-kind weights) (gen/choose 0 1000) (gen/choose 0 1000) (gen/choose 0 1000)) 1 n)
+            insert-resume? (gen/frequency [[4 (gen/return false)] [1 (gen/return true)]])
+            at (gen/choose 0 60)]
+    (if insert-resume?
+      (let [[pre post] (split-at (min at (count xs)) xs)]
+        (vec (concat pre [[:health! 1 0 0] [:resume! 0 1 0]] post)))
+      xs)))
 
 (deftest property-random-command-sequences-keep-the-controllers-rules
-  (props/check "random command sequences" 150
-               (prop/for-all [cap (gen/choose 0 3)
+  (props/check "random command sequences" 200
+               (prop/for-all [cap (gen/frequency [[1 (gen/return 0)] [4 (gen/choose 1 3)]])
                               snap-at (gen/choose 0 70)
+                              preamble? (gen/frequency [[3 (gen/return true)] [1 (gen/return false)]])
                               choices gen-choices]
-                 (nil? (run-steps cap snap-at choices)))
+                 (nil? (run-steps cap snap-at preamble? choices)))
                :explain run-steps
-               :reach #{:repeat-replayed :refused :worker-queued :typed-answer-closed-an-ask :typed-at-an-asks-own-ms}))
+               :reach #{:repeat-replayed :refused :worker-queued :typed-answer-closed-an-ask :typed-at-an-asks-own-ms
+                        :worker-finished-by-worker :reply-succeeded :approve-succeeded :resumed
+                        :worker-prepared :draft-discarded :say-to-worker :say-to-router :no-router-refused}))

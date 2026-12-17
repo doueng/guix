@@ -8,7 +8,11 @@
   compares the states (bb mbt varv-pause-mbt), and check runs generated
   action sequences (varv.gens.pause) against the spec's rules, then settles
   with the clock running and the sessions taking their mail."
-  (:require [varv.gens.pause :as gens]
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [cheshire.core :as json]
+            [quint.core :as quint]
+            [varv.gens.pause :as gens]
             [varv.props :as props]
             [varv.super.model :as model]
             [clojure.string :as str]
@@ -33,21 +37,22 @@
 
 (defn world
   "The Router registered and NW Workers working, each with its brief in the outbox."
-  [nw]
-  (let [run (fn [st principal cmd] (let [r (commit st t0 principal cmd)] (assert (map? r) (pr-str r)) r))
-        st (run model/empty-state :controller {:id "reg" :command :register-router! :token-hash "rh" :args {:conversation "router"}})
-        st (reduce (fn [st w]
-                     (-> st
-                         (run :owner {:id (str "t" w) :command :thread! :args {:title "t"}})
-                         (run :owner {:id (str "s" w) :command :start-worker! :token-hash (str "h" w) :policy {:workers 10} :requires []
-                                      :args {:thread (str "T" w) :workflow :change :brief "b" :repo "/r"}})
-                         (run :controller {:id (str "r" w) :command :worker-running!
-                                           :args {:worker (str "W" w) :conversation (conversation w) :wf-run "run" :workspace "/w"
-                                                  :buffer "b" :started-at t0}})))
-                   st (range 1 (inc nw)))]
-    {:nw nw :state st :now t0 :i 0 :files #{} :cancelled #{}
-     :transcript (into {} (for [s (range (inc nw))] [s []]))
-     :interrupted #{} :resumes []}))
+  ([nw] (world nw t0))
+  ([nw start-now]
+   (let [run (fn [st principal cmd] (let [r (commit st start-now principal cmd)] (assert (map? r) (pr-str r)) r))
+         st (run model/empty-state :controller {:id "reg" :command :register-router! :token-hash "rh" :args {:conversation "router"}})
+         st (reduce (fn [st w]
+                      (-> st
+                          (run :owner {:id (str "t" w) :command :thread! :args {:title "t"}})
+                          (run :owner {:id (str "s" w) :command :start-worker! :token-hash (str "h" w) :policy {:workers 10} :requires []
+                                       :args {:thread (str "T" w) :workflow :change :brief "b" :repo "/r"}})
+                          (run :controller {:id (str "r" w) :command :worker-running!
+                                            :args {:worker (str "W" w) :conversation (conversation w) :wf-run "run" :workspace "/w"
+                                                   :buffer "b" :started-at start-now}})))
+                    st (range 1 (inc nw)))]
+     {:nw nw :state st :now start-now :i 0 :files #{} :cancelled #{}
+      :transcript (into {} (for [s (range (inc nw))] [s []]))
+      :interrupted #{} :resumes []})))
 
 (defn- wstate [w s] (if (zero? s) :working (get-in w [:state :workers (subject s) :state])))
 (defn- paused? [w s] (some? (if (zero? s) (get-in w [:state :router :router :paused]) (get-in w [:state :workers (subject s) :paused]))))
@@ -116,20 +121,23 @@
                           (some #(= :cancel-delivered! (get-in % [1 :command]))
                                 (model/cancel-plan (:state w) (get-in w [:state :workers (subject x)]) {:agent {:pid 1} :jobs []})))
     :finish (= :working (wstate w x))
-    (:dispatch :tick :clock :timers) true))
+    (:dispatch :tick :clock :clock-ms :timers) true))
 
 (defn step
   "W after action A, or [:refused ...] when the real code refuses it."
   [w [name x]]
   (let [i (:i w)
         w (update w :i inc)
-        hit-at (+ (:now w) i)]
+        hit-at (+ (:now w) i 1)
+        until (cond (zero? (mod i 5)) (max 0 (- hit-at 10000))
+                    (odd? i) (+ (:now w) (* 60000 (mod i 7)))
+                    :else nil)]
     (case name
       :msg (if (zero? x)
              (run-cmd w :owner {:command :say! :args {:text (str "m" i) :origin :emacs}})
              (run-cmd w :controller {:command :job-exited! :args {:worker (subject x) :job (str "j" i) :exit 0 :log "/l"}}))
       :limitHit (let [w2 (run-cmd w :controller {:command :limit-hit!
-                                                 :args {:subject (subject x) :at hit-at :until (when (odd? i) (+ (:now w) (* 60000 (mod i 7))))
+                                                 :args {:subject (subject x) :at hit-at :until until
                                                         :window "5-hour" :text "You've hit your 5-hour limit"}})]
                   (cond-> w2 (and (map? w2) (= :working (wstate w x))) (update :interrupted conj x)))
       :timerFires (let [p (if (zero? x) (get-in w [:state :router :router :paused]) (get-in w [:state :workers (subject x) :paused]))]
@@ -143,8 +151,14 @@
       :cancel (run-cmd w :owner {:command :cancel! :args {:thread (str "T" x) :reason "stop"}})
       :cancelDelivered (run-cmd w :controller {:id (str "cancelled-" (subject x)) :command :cancel-delivered! :args {:worker (subject x)}})
       :finish (run-cmd w :controller {:command :finish-worker! :args {:worker (subject x) :state-after :done :reason "r"}})
+      :compact (let [id (str "o" x)
+                     compactable (set (:outbox (model/compactable (:state w) 0)))]
+                 (if (compactable id)
+                   (update w :state model/fold {:seq (inc (:pbt/seq (:state w) 0)) :at (:now w) :kind :compacted :data {:outbox [id] :workers []}})
+                   [:refused :not-compactable id]))
       :tick w
       :clock (update w :now + (* 15000 x))
+      :clock-ms (update w :now + x)
       :timers (reduce (fn [w cmd]
                         (let [w2 (run-cmd w :controller cmd)]
                           (cond-> w2 (= :pause-ended! (:command cmd)) (update :resumes conj [(:now w) (get-in cmd [:args :subject])]))))
@@ -168,17 +182,19 @@
                             :to (if (= "router" (:conversation o)) 0 (parse-long (subs (:conversation o) 1)))
                             :kind (kind-of o)}
                            {:st :NoRow :to 0 :kind :Msg})]))
-     :nrows (min max-rows (count by-no))
+     :nrows (min max-rows (get-in w [:state :counters :outbox] 0))
      :last (into {} (for [[s t] (:transcript w)] [s (reduce max 0 (filter #(<= % max-rows) t))]))
      :disorder (boolean (some (fn [[_ t]] (not (apply < -1 t))) (:transcript w)))}))
 
 ;; Rules
 
+(def ^:private pause-actions #{:limitHit :timerFires :resumeNow :cancelPause :timers})
+
 (defn- step-problems
-  "What the step from W0 to W1 breaks: mail sent to a paused session, a
-  [Resumed] row for a Worker not working, a pause step that moves a Worker,
-  or two timer resumes closer than the stagger."
-  [w0 w1]
+  "What the step from W0 to W1 on action A breaks: mail sent to a paused session,
+  a [Resumed] row for a Worker not working, a pause action that moves a Worker's
+  state, or two timer resumes closer than the stagger."
+  [w0 w1 a]
   (let [before (into {} (map (juxt :id identity)) (rows w0))
         fresh (remove #(before (:id %)) (rows w1))
         paused-conv (fn [w c] (paused? w (if (= "router" c) 0 (parse-long (subs c 1)))))]
@@ -191,12 +207,10 @@
                   (not= :working (wstate w0 (parse-long (subs (:conversation %) 1)))))
             fresh)
       (conj [:continue-to-finished fresh])
-      (and (not= (model/pauses (:state w0)) (model/pauses (:state w1)))
-           (not= (map #(get-in % [1 :state]) (sort (:workers (:state w0))))
-                 (map #(get-in % [1 :state]) (sort (:workers (:state w1)))))
-           (= (count (:resumes w0)) (count (:resumes w1)))
-           (not (some #(#{:done :cancelled} (get-in % [1 :state])) (:workers (:state w1)))))
-      (conj [:pause-moved-a-worker])
+      (and (vector? a) (pause-actions (first a))
+           (not= (update-vals (:workers (:state w0)) :state)
+                 (update-vals (:workers (:state w1)) :state)))
+      (conj [:pause-moved-a-worker a])
       (some (fn [[[a _] [b _]]] (< (- b a) (:stagger-ms model/pause-timing))) (partition 2 1 (:resumes w1)))
       (conj [:resumes-not-staggered (:resumes w1)]))))
 
@@ -216,10 +230,19 @@
     (some (fn [[_ t]] (not (apply < -1 t))) (:transcript w)) (conj [:out-of-order (:transcript w)])))
 
 (defn run-actions
-  "[world action] after each generated action, skipping those not enabled."
-  [{:keys [actions]}]
-  (reductions (fn [[w] a] (if (enabled? w a) (let [w2 (step w a)] (if (vector? w2) [w [:refused a w2]] [w2 a])) [w nil]))
-              [(world 2) :init] actions))
+  "[world action] after each generated action, skipping disabled actions except
+  unpaused :resumeNow/:cancelPause which verify real :not-paused refusals."
+  [{:keys [actions start-now]}]
+  (reductions (fn [[w] a]
+                (cond (enabled? w a)
+                      (let [w2 (step w a)] (if (vector? w2) [w [:refused a w2]] [w2 a]))
+                      (#{:resumeNow :cancelPause} (first a))
+                      (let [r (step w a)]
+                        (if (and (vector? r) (= :not-paused (second r)))
+                          [w [:expected-refusal a]]
+                          [w [:unexpected-accept a r]]))
+                      :else [w nil]))
+              [(world 2 (or start-now t0)) :init] actions))
 
 (defn- settle
   "W after the account recovers: the clock runs, timers fire, the
@@ -242,11 +265,11 @@
   dropped, or a session whose turn a limit stopped and nothing continued."
   [input]
   (let [steps (run-actions input)
-        refused (some (fn [[_ a]] (when (and (vector? a) (= :refused (first a))) [[:refused a]])) steps)
+        refused (some (fn [[_ a]] (when (and (vector? a) (#{:refused :unexpected-accept} (first a))) [a])) steps)
         ws (map first steps)
         end (settle (last ws))]
     (vec (concat refused
-                 (some (fn [[a b]] (not-empty (step-problems a b))) (partition 2 1 ws))
+                 (some (fn [[[w0] [w1 a]]] (not-empty (step-problems w0 w1 a))) (partition 2 1 steps))
                  (some #(not-empty (world-problems %)) ws)
                  (world-problems end)
                  (when-let [p (seq (model/pauses (:state end)))] [[:still-paused p]])
@@ -264,22 +287,54 @@
      :labels (set (keep (fn [[[w0] [w1 a]]]
                           (when (vector? a)
                             (case (first a)
+                              :expected-refusal :not-paused-refused
                               :msg (when (paused? w0 (second a)) :mail-while-paused)
                               :limitHit (cond (= :cancelling (wstate w0 (second a))) :limit-during-cancel
                                               (some #(= [(:now w0) (subject (second a))] %) (:resumes w0)) :limit-right-after-resume
-                                              (paused? w0 (second a)) :limit-while-paused)
+                                              (paused? w0 (second a)) :limit-while-paused
+                                              (zero? (mod (:i w0) 5)) :until-before-at)
                               :cancel (when (paused? w0 (second a)) :cancel-while-paused)
-                              :timers (when (> (count (:resumes w1)) (count (:resumes w0))) :timer-resumed)
+                              :clock-ms (when (#{44999 45000 45001} (second a)) :boundary-stagger)
+                              :timers (when (> (count (:resumes w1)) (count (:resumes w0)))
+                                        (if (and (empty? (:resumes w0)) (< (:now w0) (:stagger-ms model/pause-timing)))
+                                          :small-clock-first-resume
+                                          :timer-resumed))
                               nil)))
                         (partition 2 1 steps)))}))
 
 (deftest property-generated-pauses-keep-the-spec
-  (props/check "pause actions" 150 (prop/for-all [input gens/gen-input] (empty? (check input)))
-               :explain check))
+  (props/check "pause actions" 200
+               (prop/for-all [input gens/gen-input]
+                 (let [obs (observe input)]
+                   (run! props/reached! (:labels obs))
+                   (props/reached! :small-clock-start (< (or (:start-now input) t0) (:stagger-ms model/pause-timing)))
+                   (empty? (check input))))
+               :explain check
+               :reach #{:mail-while-paused :limit-during-cancel :limit-right-after-resume :limit-while-paused
+                        :cancel-while-paused :timer-resumed :not-paused-refused :until-before-at
+                        :boundary-stagger :small-clock-start}))
 
 ;; Replaying Quint traces
 
 (def pause-module "super.qnt's pause instance." {:nw 1 :max-rows 4})
+(def super-spec (str (fs/path (fs/parent (fs/parent (fs/parent *file*))) "verify" "quint" "super.qnt")))
+
+(defn- itf-states [text]
+  (vec (for [st (get (json/parse-string text) "states")]
+         (into {:action (get st "mbt::actionTaken")
+                :picks (into {} (for [[k v] (get st "mbt::nondetPicks") :when (= "Some" (get v "tag"))] [(keyword k) (quint/itf-value (get v "value"))]))}
+               (for [[k v] (dissoc st "#meta" "mbt::actionTaken" "mbt::nondetPicks")]
+                 [(keyword (last (str/split k #"::"))) (quint/itf-value v)])))))
+
+(defn quint-traces [n seed max-steps]
+  (let [dir (fs/create-temp-dir {:prefix "pause-mbt"})]
+    (try (let [{:keys [exit out err]} (p/sh {:dir (str dir)} "quint" "run" "--main" "pause" "--mbt" "--max-samples" (str n)
+                                           "--n-traces" (str n) "--max-steps" (str max-steps) "--seed" (str seed)
+                                           "--out-itf" "t{seq}.itf.json" super-spec)]
+           (when-not (zero? exit) (throw (ex-info (str "quint run failed: " out err) {})))
+           (vec (for [f (sort-by #(parse-long (re-find #"\d+" (fs/file-name %))) (fs/glob dir "t*.itf.json"))]
+                  (itf-states (slurp (str f))))))
+         (finally (fs/delete-tree dir)))))
 
 (defn replay-trace
   "Follow STATES, a quint run --mbt trace of the pause module as
@@ -288,15 +343,26 @@
   [states]
   (let [{:keys [nw max-rows]} pause-module
         want #(select-keys (:l %) [:wstate :paused :rows :nrows :last :disorder])]
-    (loop [w (world nw) [st & more] (rest states) i 1]
+    (loop [world-w (world nw) [st & more] (rest states) i 1]
       (if-not st
         nil
-        (let [{:keys [s] :as picks} (:picks st)
-              a [(keyword (:action st)) (or s (:w picks))]
-              w2 (step w a)]
-          (cond (vector? w2) {:step i :action a :problem :refused :why w2 :quint (want st) :real (abstract w max-rows)}
+        (let [{:keys [s w r]} (:picks st)
+              a [(keyword (:action st)) (or s w r)]
+              w2 (step world-w a)]
+          (cond (vector? w2) {:step i :action a :problem :refused :why w2 :quint (want st) :real (abstract world-w max-rows)}
                 (not= (want st) (abstract w2 max-rows)) {:step i :action a :problem :states-differ :quint (want st) :real (abstract w2 max-rows)}
                 :else (recur w2 more (inc i))))))))
+
+(deftest quint-pause-traces-agree-with-the-model
+  (if-not (fs/which "quint")
+    (println "pause-mbt: quint is not on PATH; trace replay skipped")
+    (let [n (if (= "full" (System/getenv "VARV_PROPS")) 200 25)
+          seed (or (some-> (System/getenv "VARV_PROP_SEED") parse-long) 7)
+          traces (quint-traces n seed 25)
+          divergences (keep replay-trace traces)]
+      (is (= n (count traces)))
+      (is (< 50 (reduce + (map count traces))) "the traces take steps")
+      (is (empty? divergences) (pr-str (first divergences))))))
 
 (deftest the-named-cases-agree-with-the-spec
   ;; super.qnt's pause runs on the real model: a limit during a tool call,
