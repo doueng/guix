@@ -31,7 +31,12 @@
 (defn kind
   "The subject's kind as a keyword (JSON gives a string); :play when unset."
   [subject]
-  (let [k (keyword (or (some-> (:kind subject) name) "play"))]
+  (let [raw (when (map? subject) (:kind subject))
+        k (cond
+            (keyword? raw) raw
+            (string? raw) (keyword raw)
+            (symbol? raw) (keyword (name raw))
+            :else :play)]
     (if (contains? kinds k) k :play)))
 
 (defn of

@@ -17,6 +17,11 @@ async function readStdin() {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
+function csvField(v) {
+  const s = String(v)
+  return /[,"\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+}
+
 // The srs-benchmark revlog CSV that fsrs-rs converts: state is the card's
 // state before the review (0 new, 1 learning, 2 review, 3 relearning).
 export function revlogCsv(s, cards) {
@@ -25,7 +30,7 @@ export function revlogCsv(s, cards) {
     const logs = [...c.logs].sort((a, b) => a.at - b.at)
     if (!logs.length) continue
     const { states } = F.replay(s, c.id, c.createdAt, logs)
-    logs.forEach((l, i) => rows.push(`${c.id},${l.at},${l.rating},${states[i]},0`))
+    logs.forEach((l, i) => rows.push(`${csvField(c.id)},${l.at},${l.rating},${states[i]},0`))
   }
   return rows.join('\n') + '\n'
 }

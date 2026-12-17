@@ -3405,13 +3405,17 @@ async function readStdin() {
   for await (const c of process.stdin) chunks.push(c);
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
+function csvField(v) {
+  const s = String(v);
+  return /[,"\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
 function revlogCsv(s, cards) {
   const rows = ["card_id,review_time,review_rating,review_state,review_duration"];
   for (const c of cards) {
     const logs = [...c.logs].sort((a, b) => a.at - b.at);
     if (!logs.length) continue;
     const { states: states2 } = replay(s, c.id, c.createdAt, logs);
-    logs.forEach((l, i) => rows.push(`${c.id},${l.at},${l.rating},${states2[i]},0`));
+    logs.forEach((l, i) => rows.push(`${csvField(c.id)},${l.at},${l.rating},${states2[i]},0`));
   }
   return rows.join("\n") + "\n";
 }

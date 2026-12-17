@@ -88,20 +88,25 @@
 (defn- in-clause [n] (str "(" (str/join "," (repeat n "?")) ")"))
 
 (defn- stored-cards [ids]
-  (if (empty? ids) {}
-      (into {} (for [r (q (into [(str "select * from cards where id in " (in-clause (count ids)))] ids))]
-                 [(:id r) (row->card r)]))))
+  (into {}
+        (for [chunk (partition-all 500 ids)
+              r (q (into [(str "select * from cards where id in " (in-clause (count chunk)))] chunk))]
+          [(:id r) (row->card r)])))
 
 (defn- stored-log-ids [ids]
-  (if (empty? ids) #{}
-      (set (map :id (q (into [(str "select id from review_logs where id in " (in-clause (count ids)))] ids))))))
+  (into #{}
+        (for [chunk (partition-all 500 ids)
+              r (q (into [(str "select id from review_logs where id in " (in-clause (count chunk)))] chunk))]
+          (:id r))))
 
 (defn apply-batch!
   "Merge a batch {:cards :logs} from a client; returns the merge result."
   [{:keys [cards logs] :as batch}]
   (tx
-   (let [m (sync/merge-batch {:stored-cards (stored-cards (distinct (keep :id cards)))
-                              :stored-log-ids (stored-log-ids (distinct (keep :id logs)))}
+   (let [card-ids (distinct (keep #(when (and (map? %) (string? (:id %))) (:id %)) cards))
+         log-ids (distinct (keep #(when (and (map? %) (string? (:id %))) (:id %)) logs))
+         m (sync/merge-batch {:stored-cards (stored-cards card-ids)
+                              :stored-log-ids (stored-log-ids log-ids)}
                              batch)]
      (doseq [c (:cards m)] (put-card! c (next-seq!)))
      (doseq [l (:logs m)] (put-log! l (next-seq!)))
@@ -110,9 +115,10 @@
 (defn changes-since
   "Cards and logs written after seq CURSOR, and the new cursor."
   [cursor]
-  {:cards (mapv row->card (q ["select * from cards where seq > ? order by seq" cursor]))
-   :logs (mapv row->log (q ["select * from review_logs where seq > ? order by seq" cursor]))
-   :cursor (seq-now)})
+  (tx
+   {:cards (mapv row->card (q ["select * from cards where seq > ? order by seq" cursor]))
+    :logs (mapv row->log (q ["select * from review_logs where seq > ? order by seq" cursor]))
+    :cursor (seq-now)}))
 
 (defn all-logs [] (mapv row->log (q ["select * from review_logs order by card, at"])))
 (defn review-count [] (:n (first (q ["select count(*) as n from review_logs"]))))

@@ -100,8 +100,12 @@ to it:
 
 (defn focus-label [subject {:keys [kind value]}]
   (case kind
-    "scene" (let [[a s] (str/split (str value) #"\.")]
-              (str/replace (scene-heading subject (parse-long a) (parse-long s)) #"^## " ""))
+    "scene" (let [[a s] (str/split (str value) #"\.")
+                  an (when a (parse-long a))
+                  sn (when s (parse-long s))]
+              (if (and an sn)
+                (str/replace (scene-heading subject an sn) #"^## " "")
+                (str value)))
     "act" (str (:part (vocab/of subject)) " " value)
     "character" (str "The character " (or (:name (first (filter #(= value (:id %)) (:characters subject)))) value))
     "theme" (str "The theme: " (or (:name (first (filter #(= value (:id %)) (:themes subject)))) value))
@@ -132,21 +136,23 @@ to it:
   "[visible-text app-json-string-or-nil] for a whole reply. Anything after
   an <app> tag is hidden, closed or not."
   [text]
-  (if-let [i (str/index-of text "<app>")]
-    (let [j (str/index-of text "</app>" i)]
-      [(str/trimr (subs text 0 i)) (subs text (+ i 5) (or j (count text)))])
-    [(str/trimr text) nil]))
+  (let [text (or text "")]
+    (if-let [i (str/index-of text "<app>")]
+      (let [j (str/index-of text "</app>" i)]
+        [(str/trimr (subs text 0 i)) (subs text (+ i 5) (or j (count text)))])
+      [(str/trimr text) nil])))
 
 (defn visible-prefix
   "The part of a partial reply that may be shown while it streams: never
   anything from a '<' that could be the start of <app>."
   [text]
-  (if-let [i (str/index-of text "<app>")]
-    (subs text 0 i)
-    (let [k (str/last-index-of text "<")]
-      (if (and k (str/starts-with? "<app>" (subs text k)))
-        (subs text 0 k)
-        text))))
+  (let [text (or text "")]
+    (if-let [i (str/index-of text "<app>")]
+      (subs text 0 i)
+      (let [k (str/last-index-of text "<")]
+        (if (and k (str/starts-with? "<app>" (subs text k)))
+          (subs text 0 k)
+          text)))))
 
 (defn- kebab [s] (-> (str s) str/lower-case (str/replace #"[^a-z0-9]+" "-") (str/replace #"^-|-$" "")))
 
@@ -161,18 +167,33 @@ to it:
     (if (not (map? m))
       {:error (if (nil? s) "no app block" "app block is not a JSON object")}
       (let [skills (when (sequential? (:skills m))
-                     (vec (for [{:keys [id name level]} (:skills m)
-                                :when (and (string? name) (int? level) (<= 0 level 5))]
-                            {:id (if (and (string? id) (seq id)) id (kebab name)) :name name :level level})))
-            cards (for [c (when (sequential? (:cards m)) (:cards m))
-                        :let [rs (if (sequential? (:refs c)) (filter string? (:refs c)) [])
-                              good (keep #(when (refs/valid? idx %) (refs/normalise %)) rs)
-                              needs-ref? (needs-ref (:kind c))]]
-                    (if (and (card-kinds (:kind c)) (string? (:front c)) (string? (:back c))
-                             (seq (str/trim (:front c))) (= (count good) (count rs))
-                             (or (seq good) (not needs-ref?)))
-                      {:ok {:kind (:kind c) :front (str/trim (:front c)) :back (str/trim (:back c)) :refs (vec good)}}
-                      {:bad c}))]
+                     (vec (for [sk (:skills m)
+                                :when (map? sk)
+                                :let [{:keys [id name level]} sk
+                                      sid (if (and (string? id) (not (str/blank? id)))
+                                            (str/trim id)
+                                            (when (string? name) (kebab name)))]
+                                :when (and (string? name) (not (str/blank? name))
+                                           (seq sid) (int? level) (<= 0 level 5))]
+                            {:id sid :name name :level level})))
+            cards (for [c (when (sequential? (:cards m)) (:cards m))]
+                    (if-not (map? c)
+                      {:bad c}
+                      (let [raw-refs (:refs c)
+                            refs-ok? (or (nil? raw-refs)
+                                         (and (sequential? raw-refs) (every? string? raw-refs)))
+                            rs (if (and refs-ok? raw-refs) raw-refs [])
+                            good (keep #(when (refs/valid? idx %) (refs/normalise %)) rs)
+                            needs-ref? (needs-ref (:kind c))]
+                        (if (and refs-ok?
+                                 (card-kinds (:kind c))
+                                 (string? (:front c)) (string? (:back c))
+                                 (seq (str/trim (:front c)))
+                                 (seq (str/trim (:back c)))
+                                 (= (count good) (count rs))
+                                 (or (seq good) (not needs-ref?)))
+                          {:ok {:kind (:kind c) :front (str/trim (:front c)) :back (str/trim (:back c)) :refs (vec good)}}
+                          {:bad c}))))]
         (cond-> {:cards (vec (keep :ok cards)) :dropped (count (keep :bad cards))}
           (#{"diagnostic" "teaching" "assessment" "done"} (:phase m)) (assoc :phase (:phase m))
           (seq skills) (assoc :skills skills)

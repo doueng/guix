@@ -10,9 +10,9 @@
 (defn parse-range
   "{:from ref :to ref} for a range string, or nil when it does not parse."
   [s]
-  (when (string? s)
+  (when (and (string? s) (not (re-find #"[\r\n]" s)))
     (let [s (str/trim s)]
-      (when-let [[_ a sc l rest] (re-matches #"(\d+)\.(\d+)\.(\d+)(?:\s*[-–]\s*(.+))?" s)]
+      (when-let [[_ a sc l rest] (re-matches #"(\d+)\.(\d+)\.(\d+)(?:[ \t]*[-–][ \t]*(.+))?" s)]
         (let [from (str a "." sc "." l)]
           (cond
             (nil? rest) {:from from :to from}
@@ -32,10 +32,11 @@
   more than MAX lines (default 80)."
   ([idx s] (passage idx s 80))
   ([{:keys [pos lines]} s max]
-   (when-let [{:keys [from to]} (parse-range s)]
-     (let [i (pos from) j (pos to)]
-       (when (and i j (<= i j) (< (- j i) max))
-         (subvec lines i (inc j)))))))
+   (when (and pos lines (pos? max))
+     (when-let [{:keys [from to]} (parse-range s)]
+       (let [i (pos from) j (pos to)]
+         (when (and i j (<= i j) (< (- j i) max))
+           (subvec lines i (inc j))))))))
 
 (defn valid? [idx s] (some? (passage idx s)))
 
@@ -50,11 +51,11 @@
 
 (def cite-re
   "How the tutor cites a passage inline: [[3.2.82-96]]."
-  #"\[\[\s*(\d+\.\d+\.\d+(?:\s*[-–]\s*\d+(?:\.\d+\.\d+)?)?)\s*\]\]")
+  #"\[\[[ \t]*(\d+\.\d+\.\d+(?:[ \t]*[-–][ \t]*\d+(?:\.\d+\.\d+)?)?)[ \t]*\]\]")
 
 (def ^:private cite-split-re
   "cite-re without its group, for splitting text around citations."
-  #"\[\[\s*\d+\.\d+\.\d+(?:\s*[-–]\s*\d+(?:\.\d+\.\d+)?)?\s*\]\]")
+  #"\[\[[ \t]*\d+\.\d+\.\d+(?:[ \t]*[-–][ \t]*\d+(?:\.\d+\.\d+)?)?[ \t]*\]\]")
 
 (defn split-citations
   "TEXT as [text cite text cite ... text]: the prose between citations, and
