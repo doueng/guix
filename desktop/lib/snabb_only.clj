@@ -111,6 +111,7 @@
              (re-find (re-pattern (str "[\\s/]" bb-word end)) shebang) [(hit 1 :bb-shebang shebang)]))
      (for [[i line] (when (not= k :doc) (map-indexed vector lines))
            :when (not (and shebang (zero? i)))
+           :when (< (count line) 2000)
            :when (not (comment? k line))
            :let [m (case k
                      :shell (or (re-find shell-cmd line) (re-find string-cmd line))

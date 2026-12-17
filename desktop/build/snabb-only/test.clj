@@ -24,7 +24,8 @@
    "ok.bb" "#!/usr/bin/env snabb\n#(p/sh \"snabb\" %)\n"
    "py.bb" "#!/usr/bin/env python3\nprint(1)\n"
    "sh.bb" "#!/bin/sh\n# bb here is a comment\nexec bb run x\n"
-   "page.html" "#!/bin/sh\nbb serve\n"})
+   "page.html" "#!/bin/sh\nbb serve\n"
+   "vendor/min.json" (apply str (repeat 3000 "\"a"))})
 
 (defn repo []
   (let [d (str (fs/create-temp-dir {:prefix "snabb-only."}))]
