@@ -63,6 +63,13 @@
     (is (= "2 pi" (w/window-title mm b2)) "pi's tab, whatever its interpreter")
     (is (= "2 src" (w/window-title (runs mm b2 "fish" "/home/u/src" 10) b2)) "back at the shell, its directory")))
 
+(deftest a-startup-tab-running-another-program-is-named-by-it
+  (let [startup [{:label "shell"} {:label "varv" :command ["varv" "inbox"]} {:label "jjui" :command ["jjui"]}]
+        mm (shown (rex-view "main" [(window "window:1" "shell" b1) (window "window:2" "jjui" b2)]) :startup {:windows startup})]
+    (is (= "2 jjui" (w/window-title (runs mm b2 "jjui" "/home/u/guix") b2)) "jjui's tab while jjui runs")
+    (is (= "2 varv" (w/window-title (event mm b2 "process_changed" {:foreground {:name "tern" :argv0 "varv" :pid 20 :cwd "/home/u/guix"}}) b2))
+        "T523: varv run where jjui was is varv, not the startup label")))
+
 (deftest a-chrome-pane-is-named-by-its-page
   (let [info {:fg {:name "bb" :argv0 "rex-chrome" :cwd "/home/u"} :title "Hacker News"}]
     (is (= "Hacker News" (names/pane-name info "/home/u")) "the tab, as T240's rex-chrome titles it")

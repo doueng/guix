@@ -99,12 +99,18 @@
 (defn manual-label? [label startup]
   (not (or (str/blank? label) (rex-default-label? label) (some #(= label (:label %)) startup))))
 
+(defn- runs-its-command?
+  "Whether prog is the startup command's own program, or an interpreter that may run it (pi runs as bb)."
+  [spec prog]
+  (when-let [cmd (first (:command spec))]
+    (or (= prog (program {:argv0 cmd})) (interpreters prog))))
+
 (defn tab-name [win info home startup]
   (let [l (:label win)
         spec (some #(when (= l (:label %)) %) startup)
         prog (program (:fg info))]
     (cond (manual-label? l startup) l
-          (and spec (:command spec) (not (shells prog))) l
+          (runs-its-command? spec prog) l
           :else (or (when info (pane-name info home)) (when spec l)))))
 
 (defn session-name [id label sessions]
