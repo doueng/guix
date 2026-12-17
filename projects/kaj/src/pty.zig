@@ -139,6 +139,7 @@ pub fn spawnPty(
     var env_n: usize = 0;
     const overrides = [_][]const u8{
         "TERM=", "COLORTERM=", "TERM_PROGRAM=", "KAJ_PANE=", "OSC7577_TOKEN=",
+        "SGTG2_SOCKET=", "KAJ_NATIVE_FD=",
     };
     for (sys.environ()) |ep| {
         if (env_n >= 245) break;
@@ -229,7 +230,7 @@ pub fn writeAll(master_fd: i32, bytes: []const u8) void {
     if (master_fd < 0 or bytes.len == 0) return;
     var off: usize = 0;
     var tries: usize = 0;
-    while (off < bytes.len and tries < 64) : (tries += 1) {
+    while (off < bytes.len and tries < 4096) : (tries += 1) {
         const rc = linux.write(master_fd, bytes[off..].ptr, bytes.len - off);
         const s: isize = @bitCast(rc);
         if (s > 0) {
@@ -347,7 +348,7 @@ pub fn readClipboard(out_buf: []u8) usize {
 
     var total: usize = 0;
     var rounds: usize = 0;
-    while (total < out_buf.len and rounds < 30) : (rounds += 1) {
+    while (total < out_buf.len and rounds < 120) : (rounds += 1) {
         var pfd = [_]linux.pollfd{.{ .fd = fds[0], .events = linux.POLL.IN, .revents = 0 }};
         const prc = linux.poll(&pfd, 1, 20);
         if (@as(isize, @bitCast(prc)) <= 0) break;

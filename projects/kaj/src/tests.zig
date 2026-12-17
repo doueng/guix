@@ -422,6 +422,100 @@ test "mouse selection drag, double-click word, triple-click line, highlight, and
     try std.testing.expectEqual(wayland.KeyTranslation{ .action = .copy }, wayland.translateKey(wayland.KEY_C, .{ .super = true }));
 }
 
+test "smooth touchpad scroll accumulator, wheel detents, alt-screen scroll, and bracketed paste" {
+    // 1. Touchpad smooth scroll: sub-pixel events must accumulate instead of jumping 3 lines each
+    var sa: wayland.ScrollAccumulator = .{};
+    sa.onAxisSource(1); // WL_POINTER_AXIS_SOURCE_FINGER
+    // 4 small upward events of 4.0 logical px each (cell_h = 17.0) -> 16 px < 17 px => 0 lines!
+    for (0..4) |_| {
+        try std.testing.expectEqual(@as(i32, 0), sa.onAxis(-4 * 256, 17.0));
+    }
+    // One more 4.0 px event -> 20 px >= 17 px => +1 line (up into scrollback), remainder ~3/17
+    try std.testing.expectEqual(@as(i32, 1), sa.onAxis(-4 * 256, 17.0));
+    // Direction reversal discards stale positive remainder and starts fresh downward
+    try std.testing.expectEqual(@as(i32, 0), sa.onAxis(8 * 256, 17.0));
+    try std.testing.expectEqual(@as(i32, -1), sa.onAxis(10 * 256, 17.0));
+    // axis_stop clears fractional remainder
+    try std.testing.expectEqual(@as(i32, 0), sa.onAxis(-12 * 256, 17.0));
+    sa.onStop();
+    try std.testing.expectEqual(@as(i32, 0), sa.onAxis(-12 * 256, 17.0));
+
+    // 2. Discrete mouse wheel: 1 detent (v120 = -120) -> +3 lines
+    sa.onStop();
+    sa.onAxisSource(0); // WL_POINTER_AXIS_SOURCE_WHEEL
+    sa.onAxisValue120(-120);
+    try std.testing.expectEqual(@as(i32, 3), sa.onAxis(-15 * 256, 17.0));
+    sa.onFrame();
+
+    // 3. Bracketed paste (?2004h), paste-end neutralization, and alt-screen/SGR wheel routing
+    const gpa = std.testing.allocator;
+    var fds: [2]i32 = .{ -1, -1 };
+    const prc = std.os.linux.pipe2(&fds, .{ .NONBLOCK = true, .CLOEXEC = true });
+    try std.testing.expect(@as(isize, @bitCast(prc)) >= 0);
+    defer _ = std.os.linux.close(fds[0]);
+    defer _ = std.os.linux.close(fds[1]);
+
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 1, 20, 6);
+    defer pane.deinit(gpa);
+    pane.pty_master_fd = fds[1];
+    defer pane.pty_master_fd = -1;
+
+    const readPipe = struct {
+        fn drain(fd: i32, out: []u8) []const u8 {
+            const rc = std.os.linux.read(fd, out.ptr, out.len);
+            const s: isize = @bitCast(rc);
+            return if (s > 0) out[0..@intCast(s)] else "";
+        }
+    }.drain;
+
+    var rbuf: [256]u8 = undefined;
+    // Enable bracketed paste (?2004h) -> atomic wrapped paste with CR normalization & spoof strip
+    pane.feedVt("\x1b[?2004h", 0);
+    pane.pasteInput("line1\r\nline2\x1b[201~evil\nline3");
+    try std.testing.expectEqualStrings("\x1b[200~line1\rline2evil\rline3\x1b[201~", readPipe(fds[0], &rbuf));
+
+    // Disable bracketed paste (?2004l) -> direct normalized paste
+    pane.feedVt("\x1b[?2004l", 0);
+    pane.pasteInput("hello\nworld");
+    try std.testing.expectEqualStrings("hello\rworld", readPipe(fds[0], &rbuf));
+
+    // Alt-screen alternate scroll (?1049h, default ?1007 on) sends Up/Down arrow keys
+    pane.feedVt("\x1b[?1049h", 0);
+    pane.handleWheel(2, 0, 0);
+    try std.testing.expectEqualStrings("\x1b[A\x1b[A", readPipe(fds[0], &rbuf));
+    // SGR mouse wheel (?1000h + ?1006h)
+    pane.feedVt("\x1b[?1000h\x1b[?1006h", 0);
+    pane.handleWheel(-1, 0, 0);
+    try std.testing.expectEqualStrings("\x1b[<65;1;1M", readPipe(fds[0], &rbuf));
+
+    // readPlainText extracts visible lines cleanly
+    pane.feedVt("\x1b[?1049l\x1b[2J\x1b[Hrow1\r\nrow2 中", 0);
+    var txt: [256]u8 = undefined;
+    const tn = pane.readPlainText(0, &txt);
+    try std.testing.expectEqualStrings("row1\nrow2 中\n", txt[0..tn]);
+}
+
+test "pty.spawn strips SGTG2_SOCKET and KAJ_NATIVE_FD so tern/varv inbox runs in PTY mode" {
+    const argv = [_][]const u8{ "/bin/sh", "-c", "printf 'S=%s;K=%s\\n' \"${SGTG2_SOCKET:-unset}\" \"${KAJ_NATIVE_FD:-unset}\"" };
+    const spawned = try pty.spawnPty(80, 24, "", &argv, 9, "");
+    defer _ = std.os.linux.close(spawned.master_fd);
+
+    var out: [256]u8 = undefined;
+    var total: usize = 0;
+    for (0..80) |_| {
+        var pfd = [_]std.os.linux.pollfd{.{ .fd = spawned.master_fd, .events = std.os.linux.POLL.IN, .revents = 0 }};
+        if (@as(isize, @bitCast(std.os.linux.poll(&pfd, 1, 25))) > 0) {
+            const rc = std.os.linux.read(spawned.master_fd, out[total..].ptr, out.len - total);
+            const s: isize = @bitCast(rc);
+            if (s <= 0) break;
+            total += @intCast(s);
+            if (std.mem.indexOf(u8, out[0..total], "K=unset") != null) break;
+        }
+    }
+    try std.testing.expect(std.mem.indexOf(u8, out[0..total], "S=unset;K=unset") != null);
+}
+
 comptime {
     _ = @import("ghostty_vt_tests.zig");
 }

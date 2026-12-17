@@ -250,6 +250,9 @@ pub const Pane = struct {
     gl_is_g1: bool = false,
     last_printed_cp: u32 = 0,
     mode_app_cursor: bool = false, // DECCKM ?1
+    mode_mouse_track: bool = false, // ?1000/?1002/?1003
+    mode_mouse_sgr: bool = false, // ?1006
+    mode_alt_scroll: bool = true, // ?1007 (alternate scroll mode, Ghostty default on)
     mode_bracketed_paste: bool = false, // ?2004
     mode_grapheme: bool = false, // ?2027
     mode_report_visibility: bool = false, // ?2033
@@ -506,6 +509,172 @@ pub const Pane = struct {
             self.full_dirty = true;
         }
         if (self.pty_master_fd >= 0) pty.writeAll(self.pty_master_fd, bytes);
+    }
+
+    /// Paste clipboard text atomically: normalizes CR/LF -> CR, strips embedded `\x1b[201~`
+    /// end-of-paste spoofing, and wraps in DEC ?2004 bracketed paste (`\x1b[200~`...`\x1b[201~`)
+    /// when active so shells/TUIs (`skal`, `tern`, `bash`, `pi`) insert the entire paste at once.
+    pub fn pasteInput(self: *Pane, bytes: []const u8) void {
+        if (bytes.len == 0) return;
+        self.clearSelection();
+        if (self.scroll_offset > 0) {
+            self.scroll_offset = 0;
+            self.full_dirty = true;
+        }
+        if (self.pty_master_fd < 0) return;
+
+        var buf: [65536]u8 = undefined;
+        var pos: usize = 0;
+        const bp_start = "\x1b[200~";
+        const bp_end = "\x1b[201~";
+        const reserve_end: usize = if (self.mode_bracketed_paste) bp_end.len else 0;
+        if (self.mode_bracketed_paste) {
+            @memcpy(buf[0..bp_start.len], bp_start);
+            pos = bp_start.len;
+        }
+
+        const cap = buf.len - reserve_end;
+        var i: usize = 0;
+        while (i < bytes.len and pos < cap) {
+            // Strip any embedded bracketed-paste end marker `\x1b[201~`
+            if (self.mode_bracketed_paste and i + bp_end.len <= bytes.len and std.mem.eql(u8, bytes[i .. i + bp_end.len], bp_end)) {
+                i += bp_end.len;
+                continue;
+            }
+            const c = bytes[i];
+            if (c == '\r') {
+                buf[pos] = '\r';
+                pos += 1;
+                if (i + 1 < bytes.len and bytes[i + 1] == '\n') i += 2 else i += 1;
+            } else if (c == '\n') {
+                buf[pos] = '\r';
+                pos += 1;
+                i += 1;
+            } else {
+                buf[pos] = c;
+                pos += 1;
+                i += 1;
+            }
+        }
+
+        if (self.mode_bracketed_paste) {
+            @memcpy(buf[pos .. pos + bp_end.len], bp_end);
+            pos += bp_end.len;
+        }
+        pty.writeAll(self.pty_master_fd, buf[0..pos]);
+    }
+
+    /// Route vertical pointer scroll (`lines > 0` = up into history, `lines < 0` = down):
+    /// - Mouse-tracking apps (?1000/?1002/?1003): send SGR/X10 wheel events.
+    /// - Alt-screen apps with ?1007 (default on): send Up/Down arrow keys (`tern`, `less`, `jjui`).
+    /// - Primary screen: scroll the scrollback viewport.
+    pub fn handleWheel(self: *Pane, lines: i32, x_256: i32, y_256: i32) void {
+        if (lines == 0) return;
+        const up = lines > 0;
+        const steps: usize = @min(@as(usize, @intCast(@abs(lines))), 16);
+        if (self.mode_mouse_track and self.pty_master_fd >= 0) {
+            const cell = self.pixelToCell(x_256, y_256);
+            const col1 = @as(u32, cell.col) + 1;
+            const row1 = @as(u32, cell.row) + 1;
+            var out: [512]u8 = undefined;
+            var pos: usize = 0;
+            for (0..steps) |_| {
+                if (self.mode_mouse_sgr) {
+                    const btn: u32 = if (up) 64 else 65;
+                    if (std.fmt.bufPrint(out[pos..], "\x1b[<{d};{d};{d}M", .{ btn, col1, row1 })) |s| {
+                        pos += s.len;
+                    } else |_| break;
+                } else {
+                    const cx: u8 = @intCast(@min(col1, 223) + 32);
+                    const cy: u8 = @intCast(@min(row1, 223) + 32);
+                    const cb: u8 = if (up) (64 + 32) else (65 + 32);
+                    if (pos + 6 <= out.len) {
+                        @memcpy(out[pos .. pos + 6], &[_]u8{ 0x1b, '[', 'M', cb, cx, cy });
+                        pos += 6;
+                    }
+                }
+            }
+            if (pos > 0) pty.writeAll(self.pty_master_fd, out[0..pos]);
+            return;
+        }
+        if (self.cur.alt_screen and self.mode_alt_scroll and self.pty_master_fd >= 0) {
+            const seq: []const u8 = if (up)
+                (if (self.mode_app_cursor) "\x1bOA" else "\x1b[A")
+            else
+                (if (self.mode_app_cursor) "\x1bOB" else "\x1b[B");
+            var out: [64]u8 = undefined;
+            var pos: usize = 0;
+            for (0..steps) |_| {
+                if (pos + seq.len > out.len) break;
+                @memcpy(out[pos .. pos + seq.len], seq);
+                pos += seq.len;
+            }
+            if (pos > 0) pty.writeAll(self.pty_master_fd, out[0..pos]);
+            return;
+        }
+        self.scrollBy(lines);
+    }
+
+    /// Extract visible screen (plus up to `extra_scrollback` trailing scrollback rows on primary screen)
+    /// as plain UTF-8 lines with trailing spaces and blank bottom rows trimmed (for `kaj ctl read`).
+    pub fn readPlainText(self: *const Pane, extra_scrollback: usize, out_buf: []u8) usize {
+        const cols: usize = self.cur.cols;
+        const rows: usize = self.cur.rows;
+        const grid = if (self.cur.alt_screen and self.alt_cells.len == self.cells.len) self.alt_cells else self.cells;
+        const sb_take: usize = if (self.cur.alt_screen or self.scrollback == null) 0 else @min(extra_scrollback, self.sb_count);
+
+        var last_vis_row: ?usize = null;
+        for (0..rows) |r| {
+            for (0..cols) |c| {
+                const idx = r * cols + c;
+                if (idx < grid.len and grid[idx].cp != 0 and grid[idx].cp != ' ') {
+                    last_vis_row = r;
+                    break;
+                }
+            }
+        }
+        const vis_rows_to_emit: usize = if (last_vis_row) |lr| lr + 1 else 0;
+        const total_rows = sb_take + vis_rows_to_emit;
+        var pos: usize = 0;
+        for (0..total_rows) |ri| {
+            if (ri > 0 and pos < out_buf.len) {
+                out_buf[pos] = '\n';
+                pos += 1;
+            }
+            const row_slice: []const sgtg2.TermCell = if (ri < sb_take) blk: {
+                const sb = self.scrollback.?;
+                const dist = sb_take - ri;
+                const sb_idx = (self.sb_head + SCROLLBACK_LINES - dist) % SCROLLBACK_LINES;
+                break :blk sb[sb_idx * SCROLLBACK_MAX_COLS .. sb_idx * SCROLLBACK_MAX_COLS + @min(cols, SCROLLBACK_MAX_COLS)];
+            } else blk: {
+                const vr = ri - sb_take;
+                const start = vr * cols;
+                if (start >= grid.len) break :blk &.{};
+                break :blk grid[start..@min(start + cols, grid.len)];
+            };
+            var last_col: ?usize = null;
+            for (row_slice, 0..) |cell, c| {
+                if (cell.cp != 0 and cell.cp != ' ') last_col = c;
+            }
+            const end_c = last_col orelse continue;
+            for (0..end_c + 1) |c| {
+                const cell = row_slice[c];
+                if ((cell.attrs & cell_attr_spacer) != 0) continue;
+                var cp: u21 = if (cell.cp == 0) ' ' else @intCast(@min(cell.cp, 0x10FFFF));
+                if (cp >= 0xD800 and cp <= 0xDFFF) cp = ' ';
+                var u8_tmp: [4]u8 = undefined;
+                const n = std.unicode.utf8Encode(cp, &u8_tmp) catch 0;
+                if (n > 0 and pos + n <= out_buf.len) {
+                    @memcpy(out_buf[pos .. pos + n], u8_tmp[0..n]);
+                    pos += n;
+                }
+            }
+        }
+        if (pos < out_buf.len and total_rows > 0) {
+            out_buf[pos] = '\n';
+            pos += 1;
+        }
+        return pos;
     }
 
     pub fn setFocused(self: *Pane, f: bool) void {
@@ -1139,6 +1308,9 @@ pub const Pane = struct {
                 self.g1_charset = .ascii;
                 self.gl_is_g1 = false;
                 self.mode_app_cursor = false;
+                self.mode_mouse_track = false;
+                self.mode_mouse_sgr = false;
+                self.mode_alt_scroll = true;
                 self.mode_bracketed_paste = false;
                 self.mode_grapheme = false;
                 self.mode_report_visibility = false;
@@ -1210,6 +1382,9 @@ pub const Pane = struct {
                     7 => if (self.cur.auto_wrap) 1 else 2,
                     25 => if (self.cur.cursor_visible) 1 else 2,
                     47, 1047, 1049 => if (self.cur.alt_screen) 1 else 2,
+                    1000, 1002, 1003 => if (self.mode_mouse_track) 1 else 2,
+                    1006 => if (self.mode_mouse_sgr) 1 else 2,
+                    1007 => if (self.mode_alt_scroll) 1 else 2,
                     2004 => if (self.mode_bracketed_paste) 1 else 2,
                     2026 => if (self.cur.sync_hold) 1 else 2,
                     2027 => if (self.mode_grapheme) 1 else 2,
@@ -1254,6 +1429,9 @@ pub const Pane = struct {
                         6 => vt.cursor_set_origin_mode(&self.cur, enable),
                         7 => self.cur.auto_wrap = enable,
                         25 => self.cur.cursor_visible = enable,
+                        1000, 1002, 1003 => self.mode_mouse_track = enable,
+                        1006 => self.mode_mouse_sgr = enable,
+                        1007 => self.mode_alt_scroll = enable,
                         2004 => self.mode_bracketed_paste = enable,
                         2026 => {
                             self.cur.sync_hold = enable;

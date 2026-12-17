@@ -121,7 +121,7 @@ pub const UiEvent = union(enum) {
     close: struct { pane_id: u32 },
     focus: struct { pane_id: u32, focused: bool },
     input: struct { pane_id: u32, data: [16]u8, len: u8 },
-    scroll: struct { pane_id: u32, lines: i32 },
+    scroll: struct { pane_id: u32, lines: i32, x_256: i32 = 0, y_256: i32 = 0 },
     mouse_sel: struct { pane_id: u32, kind: MouseSelKind, x_256: i32, y_256: i32, clicks: u8 },
     action: struct { pane_id: u32, kind: ActionKind },
 };
@@ -349,6 +349,74 @@ pub fn translateKey(code: u32, mods: ModState) KeyTranslation {
     return makeBytes(&one);
 }
 
+pub const ScrollAccumulator = struct {
+    /// 0 = WL_POINTER_AXIS_SOURCE_WHEEL, 1 = FINGER, 2 = CONTINUOUS, 3 = WHEEL_TILT
+    axis_src: u32 = 1,
+    axis_notches: i32 = 0,
+    axis_v120: i32 = 0,
+    acc: f64 = 0.0,
+
+    pub fn onAxisSource(self: *ScrollAccumulator, src: u32) void {
+        self.axis_src = src;
+    }
+
+    pub fn onAxisDiscrete(self: *ScrollAccumulator, discrete: i32) void {
+        self.axis_notches +|= discrete;
+    }
+
+    pub fn onAxisValue120(self: *ScrollAccumulator, v120: i32) void {
+        self.axis_v120 +|= v120;
+    }
+
+    pub fn onFrame(self: *ScrollAccumulator) void {
+        self.axis_notches = 0;
+        self.axis_v120 = 0;
+    }
+
+    pub fn onStop(self: *ScrollAccumulator) void {
+        self.acc = 0.0;
+        self.axis_notches = 0;
+        self.axis_v120 = 0;
+    }
+
+    /// Accumulate a vertical `wl_pointer.axis` event (`val_fixed` in 24.8 logical px,
+    /// negative = scroll up into history, positive = scroll down) and return signed
+    /// scroll lines (positive = up into history, negative = down toward bottom).
+    pub fn onAxis(self: *ScrollAccumulator, val_fixed: i32, cell_h_logical: f64) i32 {
+        if (val_fixed == 0) return 0;
+        const step_px: f64 = if (cell_h_logical >= 4.0) cell_h_logical else 17.0;
+        var delta_lines: f64 = 0.0;
+        if (self.axis_src == 0) {
+            // Discrete mouse wheel: 3 lines per detent (120 v120 units or 1 discrete notch)
+            if (self.axis_v120 != 0) {
+                delta_lines = -(@as(f64, @floatFromInt(self.axis_v120)) / 120.0) * 3.0;
+                self.axis_v120 = 0;
+                self.axis_notches = 0;
+            } else if (self.axis_notches != 0) {
+                delta_lines = -@as(f64, @floatFromInt(self.axis_notches)) * 3.0;
+                self.axis_notches = 0;
+            } else {
+                const val_px = @as(f64, @floatFromInt(val_fixed)) / 256.0;
+                delta_lines = -(val_px / 15.0) * 3.0;
+            }
+        } else {
+            // Touchpad / continuous scroll: 1 line per logical cell height (smooth 1:1 with fingers)
+            const val_px = @as(f64, @floatFromInt(val_fixed)) / 256.0;
+            delta_lines = -(val_px / step_px);
+        }
+
+        // Discard stale opposite-direction fractional remainder on direction reversal
+        if ((self.acc > 0.0 and delta_lines < 0.0) or (self.acc < 0.0 and delta_lines > 0.0)) {
+            self.acc = 0.0;
+        }
+        self.acc += delta_lines;
+        const whole: i32 = @intFromFloat(@trunc(self.acc));
+        if (whole == 0) return 0;
+        self.acc -= @as(f64, @floatFromInt(whole));
+        return whole;
+    }
+};
+
 pub const WaylandClient = struct {
     fd: i32 = -1,
     repeat_tfd: i32 = -1,
@@ -380,6 +448,7 @@ pub const WaylandClient = struct {
     ptr_focus_pane: u32 = 0,
     ptr_x_256: i32 = 0,
     ptr_y_256: i32 = 0,
+    ptr_scroll: ScrollAccumulator = .{},
     ptr_selecting: bool = false,
     ptr_select_pane: u32 = 0,
     last_click_ms: u32 = 0,
@@ -899,7 +968,7 @@ pub const WaylandClient = struct {
                 self.sendBind(name, iface, 1, self.frac_mgr_id);
             } else if (std.mem.eql(u8, iface, "wl_seat") and self.seat_id == 0) {
                 self.seat_id = self.allocId();
-                self.sendBind(name, iface, @min(ver, 5), self.seat_id);
+                self.sendBind(name, iface, @min(ver, 8), self.seat_id);
             }
             return;
         }
@@ -999,7 +1068,10 @@ pub const WaylandClient = struct {
                         if (self.findWinBySurface(readU32(body, 4))) |w| self.ptr_focus_pane = w.pane_id;
                     }
                 },
-                1 => self.ptr_focus_pane = 0, // leave
+                1 => { // leave
+                    self.ptr_focus_pane = 0;
+                    self.ptr_scroll.onStop();
+                },
                 2 => { // motion(time, sx, sy)
                     if (body.len >= 12) {
                         self.ptr_x_256 = readI32(body, 4);
@@ -1063,10 +1135,30 @@ pub const WaylandClient = struct {
                         const axis = readU32(body, 4);
                         const val_fixed = readI32(body, 8);
                         if (axis == 0 and val_fixed != 0) { // vertical scroll
-                            const lines: i32 = if (val_fixed < 0) 3 else -3;
-                            self.pushEvent(.{ .scroll = .{ .pane_id = self.ptr_focus_pane, .lines = lines } });
+                            const lines = self.ptr_scroll.onAxis(val_fixed, 17.0);
+                            if (lines != 0) {
+                                self.pushEvent(.{ .scroll = .{
+                                    .pane_id = self.ptr_focus_pane,
+                                    .lines = lines,
+                                    .x_256 = self.ptr_x_256,
+                                    .y_256 = self.ptr_y_256,
+                                } });
+                            }
                         }
                     }
+                },
+                5 => self.ptr_scroll.onFrame(), // frame
+                6 => { // axis_source(source)
+                    if (body.len >= 4) self.ptr_scroll.onAxisSource(readU32(body, 0));
+                },
+                7 => { // axis_stop(time, axis)
+                    if (body.len >= 8 and readU32(body, 4) == 0) self.ptr_scroll.onStop();
+                },
+                8 => { // axis_discrete(axis, discrete)
+                    if (body.len >= 8 and readU32(body, 0) == 0) self.ptr_scroll.onAxisDiscrete(readI32(body, 4));
+                },
+                9 => { // axis_value120(axis, value120)
+                    if (body.len >= 8 and readU32(body, 0) == 0) self.ptr_scroll.onAxisValue120(readI32(body, 4));
                 },
                 else => {},
             }

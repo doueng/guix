@@ -171,7 +171,13 @@ pub const SegelIpc = struct {
             checkpoint.writeEscapedEdnString(&w, t.title) catch return false;
             w.writeByte(']') catch return false;
         }
-        w.print("])) act (or (by-tag \"kaj-pane-{d}\") (first ids))] ", .{active_pane}) catch return false;
+        if (raise) {
+            w.print("])) act (or (by-tag \"kaj-pane-{d}\") (first ids))] ", .{active_pane}) catch return false;
+        } else {
+            // Passive reconcile (e.g. background tab title change): preserve whichever Kaj tab
+            // segel currently has focused so we never snap focus back to a stale active_idx.
+            w.print("])) cur (:focused @segel.main/wm) act (if (some #{{cur}} ids) cur (or (by-tag \"kaj-pane-{d}\") (first ids)))] ", .{active_pane}) catch return false;
+        }
         w.print("(when (seq ids) (segel.main/reconcile-kaj-auto! {{:tabs ids :active act :focus act :known ids :ours ids :labels labels :raise? {s}}})))\n", .{if (raise) "true" else "false"}) catch return false;
 
         const msg = w.written();

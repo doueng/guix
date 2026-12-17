@@ -34,6 +34,17 @@ fn runtimeDir(buf: *[256]u8) []const u8 {
     return std.fmt.bufPrint(buf, "{s}/kaj", .{xdg}) catch "/tmp/kaj";
 }
 
+fn resolveSocketPath(rdir: []const u8, buf: *[300]u8) ![]const u8 {
+    if (sys.getenv("KAJ_SOCKET")) |ks| {
+        if (ks.len > 0) {
+            if (ks.len >= buf.len) return error.PathTooLong;
+            @memcpy(buf[0..ks.len], ks);
+            return buf[0..ks.len];
+        }
+    }
+    return std.fmt.bufPrint(buf, "{s}/kaj.sock", .{rdir}) catch return error.PathTooLong;
+}
+
 fn stateDir(buf: *[256]u8) []const u8 {
     const home = sys.getenv("HOME") orelse "/tmp";
     return std.fmt.bufPrint(buf, "{s}/.local/state/kaj", .{home}) catch "/tmp/kaj-state";
@@ -94,7 +105,7 @@ const Daemon = struct {
         try checkpoint.writeFileAtomic0600(pid_s, pid_line);
 
         // Bind SO_PEERCRED-verified Unix control socket (0600)
-        const sock_s = std.fmt.bufPrint(&d.sock_path, "{s}/kaj.sock", .{rdir}) catch return error.PathTooLong;
+        const sock_s = try resolveSocketPath(rdir, &d.sock_path);
         var sock_z: [300]u8 = @splat(0);
         @memcpy(sock_z[0..sock_s.len], sock_s);
         _ = linux.unlink(@ptrCast(&sock_z));
@@ -373,7 +384,7 @@ const Daemon = struct {
                 },
                 .scroll => |sc| {
                     if (self.findPane(sc.pane_id)) |p| {
-                        p.scrollBy(sc.lines);
+                        p.handleWheel(sc.lines, sc.x_256, sc.y_256);
                         _ = p.publishIfDue(nowMs());
                     }
                 },
@@ -398,9 +409,9 @@ const Daemon = struct {
                         },
                         .paste => {
                             if (self.findPane(act.pane_id)) |p| {
-                                var clip: [16384]u8 = undefined;
+                                var clip: [65536]u8 = undefined;
                                 const n = pty.readClipboard(&clip);
-                                if (n > 0) p.writeInput(clip[0..n]);
+                                if (n > 0) p.pasteInput(clip[0..n]);
                             }
                         },
                         .tab_new => {
@@ -463,7 +474,21 @@ const Daemon = struct {
             }
             const id = self.createPane(120, 40, cwd, &.{}, null) catch return "{\"ok\":false,\"error\":\"limit\"}\n";
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"active\":{d}}}\n", .{ id, self.strip.active }) catch "{\"ok\":true}\n";
-        } else if (std.mem.eql(u8, trimmed, "tab.close --force") or std.mem.eql(u8, trimmed, "tab.close!")) {
+        } else if (std.mem.startsWith(u8, trimmed, "tab.close ")) {
+            const rest = std.mem.trim(u8, trimmed["tab.close ".len..], " \t");
+            if (std.mem.eql(u8, rest, "--force")) {
+                const ok = self.closePaneByIndex(self.strip.active, true);
+                return std.fmt.bufPrint(reply_buf, "{{\"ok\":{s},\"active\":{d}}}\n", .{ if (ok) "true" else "false", self.strip.active }) catch "{\"ok\":true}\n";
+            }
+            // `tab.close <pane_id> [--force]` closes a specific pane by ID without disturbing unrelated tabs
+            var it = std.mem.tokenizeAny(u8, rest, " \t");
+            const id_s = it.next() orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
+            const pid = std.fmt.parseInt(u32, id_s, 10) catch return "{\"ok\":false,\"error\":\"bad-id\"}\n";
+            const force = if (it.next()) |fl| std.mem.eql(u8, fl, "--force") else false;
+            const idx = self.findTabIndex(pid) orelse return "{\"ok\":false,\"error\":\"no-pane\"}\n";
+            const ok = self.closePaneByIndex(idx, force);
+            return std.fmt.bufPrint(reply_buf, "{{\"ok\":{s},\"pane_id\":{d},\"active\":{d}}}\n", .{ if (ok) "true" else "false", pid, self.strip.active }) catch "{\"ok\":true}\n";
+        } else if (std.mem.eql(u8, trimmed, "tab.close!")) {
             const ok = self.closePaneByIndex(self.strip.active, true);
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":{s},\"active\":{d}}}\n", .{ if (ok) "true" else "false", self.strip.active }) catch "{\"ok\":true}\n";
         } else if (std.mem.eql(u8, trimmed, "tab.close") or std.mem.eql(u8, trimmed, "mx.tab.close") or std.mem.eql(u8, trimmed, "mx.leader.d") or std.mem.eql(u8, trimmed, "mx.leader.t_d") or std.mem.eql(u8, trimmed, "mx.leader.b_d") or std.mem.eql(u8, trimmed, "mx.leader.w_d")) {
@@ -535,6 +560,31 @@ const Daemon = struct {
             std.base64.standard.Decoder.decode(dec_buf[0..dec_len], b64) catch return "{\"ok\":false,\"error\":\"bad-b64\"}\n";
             p.writeInput(dec_buf[0..dec_len]);
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"bytes\":{d}}}\n", .{dec_len}) catch "{\"ok\":true}\n";
+        } else if (std.mem.startsWith(u8, trimmed, "paste ")) {
+            // `paste <pane_id> <base64>` (honors DEC ?2004 bracketed paste atomically)
+            const rest = trimmed["paste ".len..];
+            const sp = std.mem.indexOfScalar(u8, rest, ' ') orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
+            const pid = std.fmt.parseInt(u32, rest[0..sp], 10) catch return "{\"ok\":false,\"error\":\"bad-id\"}\n";
+            const b64 = std.mem.trim(u8, rest[sp + 1 ..], " \t");
+            const p = self.findPane(pid) orelse return "{\"ok\":false,\"error\":\"no-pane\"}\n";
+            var dec_buf: [16384]u8 = undefined;
+            const dec_len = std.base64.standard.Decoder.calcSizeForSlice(b64) catch return "{\"ok\":false,\"error\":\"bad-b64\"}\n";
+            if (dec_len > dec_buf.len) return "{\"ok\":false,\"error\":\"too-large\"}\n";
+            std.base64.standard.Decoder.decode(dec_buf[0..dec_len], b64) catch return "{\"ok\":false,\"error\":\"bad-b64\"}\n";
+            p.pasteInput(dec_buf[0..dec_len]);
+            return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"bytes\":{d},\"bracketed\":{s}}}\n", .{ dec_len, if (p.mode_bracketed_paste) "true" else "false" }) catch "{\"ok\":true}\n";
+        } else if (std.mem.eql(u8, trimmed, "read") or std.mem.startsWith(u8, trimmed, "read ")) {
+            // `read [pane_id] [scrollback_lines]` -> plain UTF-8 screen text
+            var pid: u32 = self.activePaneId() orelse 0;
+            var sb_lines: usize = 0;
+            if (std.mem.startsWith(u8, trimmed, "read ")) {
+                var it = std.mem.tokenizeAny(u8, trimmed["read ".len..], " \t");
+                if (it.next()) |s_id| pid = std.fmt.parseInt(u32, s_id, 10) catch 0;
+                if (it.next()) |s_sb| sb_lines = std.fmt.parseInt(usize, s_sb, 10) catch 0;
+            }
+            const p = self.findPane(pid) orelse return "{\"ok\":false,\"error\":\"no-pane\"}\n";
+            const n = p.readPlainText(sb_lines, reply_buf);
+            return reply_buf[0..n];
         } else if (std.mem.startsWith(u8, trimmed, "hints ") or std.mem.eql(u8, trimmed, "hints")) {
             const pid: u32 = if (std.mem.startsWith(u8, trimmed, "hints "))
                 (std.fmt.parseInt(u32, std.mem.trim(u8, trimmed["hints ".len..], " \t"), 10) catch 0)
@@ -724,7 +774,7 @@ fn sendCtl(cmd: []const u8) !void {
     var rdir_buf: [256]u8 = undefined;
     const rdir = runtimeDir(&rdir_buf);
     var sock_buf: [300]u8 = undefined;
-    const sock_s = try std.fmt.bufPrint(&sock_buf, "{s}/kaj.sock", .{rdir});
+    const sock_s = try resolveSocketPath(rdir, &sock_buf);
 
     const fd_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
     if (@as(isize, @bitCast(fd_rc)) < 0) return error.SocketFailed;
