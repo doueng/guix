@@ -75,6 +75,11 @@
   (let ((mod (resolve-interface `(engstrand packages ,(string->symbol name)))))
     (module-ref mod (string->symbol name))))
 
+;; A pin like virke is a library copied into other checkouts and has no package
+;; module of its own; the full targets rebuild what uses it.
+(define (checkout-package? name)
+  (search-path %load-path (string-append "engstrand/packages/" name ".scm")))
+
 (define (hot-input-objects)
   (let ((dwarves-p (find (lambda (entry)
                            (and (pair? entry)
@@ -126,7 +131,7 @@
                                      (map (lambda (n)
                                             (cons (string-append "pkg-" n)
                                                   (lower-object (checkout-package-obj n))))
-                                          fast-names))
+                                          (filter checkout-package? fast-names)))
                         '()))
          (fast-missing (filter (lambda (p) (drv-missing? store (cdr p))) fast-drvs)))
     (when (pair? fast-missing)
