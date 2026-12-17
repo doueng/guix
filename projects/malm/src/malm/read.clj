@@ -169,7 +169,7 @@
              (if (= :kw (:k tag))
                ;; ^:flag (as ^:alloc on a defn name): a flag, beside any tag
                (let [[n k] (read-form s j)]
-                 [(-> n (update :flags (fnil conj []) (:v tag)) (assoc :span [i (second (:span n))])) k])
+                 [(-> n (update :flags #(into [(:v tag)] %)) (assoc :span [i (second (:span n))])) k])
                ;; a type name, or a compound type such as (&mut Boxes),
                ;; kept as its printed text
                (let [tv (or (type-text tag) (fail :E106 "^ wants a type name" (:span tag)))

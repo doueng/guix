@@ -107,5 +107,7 @@
         body (cond (seq? d) (str "(" (str/join " " (map source-str d)) ")")
                    (vector? d) (str "[" (str/join " " (map source-str d)) "]")
                    (map? d) (str "{" (str/join " " (map (fn [[k v]] (str (source-str k) " " (source-str v))) d)) "}")
+                   (integer? d) (str d)
+                   (string? d) (r/escape-str d)
                    :else (pr-str d))]
     (str pre body)))

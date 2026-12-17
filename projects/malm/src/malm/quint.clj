@@ -78,7 +78,11 @@
   "  pure def m_min(a: int, b: int): int = if (a < b) a else b
   pure def m_max(a: int, b: int): int = if (a > b) a else b
   pure def m_abs(a: int): int = if (a < 0) -a else a
-  pure def m_quot(a: int, b: int): int = if (a < 0) -((-a) / b) else a / b
+  pure def m_quot(a: int, b: int): int =
+    if (a < 0 and b < 0) (-a) / (-b)
+    else if (a < 0) -((-a) / b)
+    else if (b < 0) -(a / (-b))
+    else a / b
   pure def m_rem(a: int, b: int): int = a - m_quot(a, b) * b
   pure def m_q16_floor(x: int): int = if (x >= 0 or x % 65536 == 0) (x / 65536) * 65536 else ((x / 65536) - 1) * 65536
   pure def m_q16_ceil(x: int): int = if (x <= 0 or x % 65536 == 0) (x / 65536) * 65536 else ((x / 65536) + 1) * 65536
@@ -142,11 +146,17 @@
         targeted (set (keep #(when (= :break (:op %)) (:label %)) ns))]
     (vec (remove defined targeted))))
 
+(defn local-binds [e]
+  (set (concat (for [n (nodes e) :when (#{:let :let-mut :loop} (:op n)), [z] (:binds n)] z)
+               (keep #(when (#{:for :if-some} (:op %)) (:z %)) (nodes e)))))
+
 (defn writes
-  "The variables e writes, sorted."
+  "The outer variables e writes (excluding bindings introduced inside e), sorted."
   [e]
-  (vec (sort (distinct (concat (keep #(when (= :set (:op %)) (:root %)) (nodes e))
-                               (for [n (nodes e) :when (ref-args? n), a (:args n) :when (= :ref (:op a))] (:z a)))))))
+  (let [bound (local-binds e)]
+    (vec (sort (distinct (remove bound
+                                 (concat (keep #(when (= :set (:op %)) (:root %)) (nodes e))
+                                         (for [n (nodes e) :when (ref-args? n), a (:args n) :when (= :ref (:op a))] (:z a)))))))))
 
 (defn opt-ty [prog t] (str "{ some: bool, v: " (qty prog (second t)) " }"))
 
@@ -377,7 +387,7 @@
   "e in continuation-passing form: k gets the env after e (which name
   holds each written variable) and e's value, and returns the rest."
   [prog env e k]
-  (if-not (or (mutating? e) (= :loop (:op e)) (has-control? e) (= :block (:op e)))
+  (if-not (or (mutating? e) (#{:loop :for} (:op e)) (has-control? e) (= :block (:op e)))
     (k env (qval prog env e))
     (case (:op e)
       :set (q prog env (:v e)
@@ -467,6 +477,7 @@
   (case (:op e)
     :set (q prog *env* e (fn [_ v] v))
     :loop (q-loop prog *env* e (fn [_ v] v))
+    :for (q-for prog *env* e (fn [_ v] v))
     :ref (cur *env* (:z e))
     :qraw (:s e)
     (:uninit :zeroes) (qdummy prog (:ty e))

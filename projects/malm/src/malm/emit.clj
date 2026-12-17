@@ -23,6 +23,9 @@
 (def ^:dynamic *module?*
   "Emitting a module (emit-module): its structs are pub, and it has no main."
   false)
+(def ^:dynamic *comptime*
+  "True inside a generic's comptime :requires block."
+  false)
 
 (defn zig-str [^String s]
   (let [sb (StringBuilder.)]
@@ -123,7 +126,7 @@
     :set (conj (vec (keep :idx (:path e))) (:v e))
     :if [(:c e) (:a e) (:b e)]
     :do (conj (:stmts e) (:ret e))
-    :loop (conj (mapv #(nth % 2) (:binds e)) (:body e))
+    :loop (cond-> (conj (mapv #(nth % 2) (:binds e)) (:body e)) (:bound e) (conj (:bound e)))
     :for [(:lo e) (:hi e) (:body e)]
     (:recur :prim :call :struct-lit :arr-lit) (:args e)
     :block [(:body e)]
@@ -461,7 +464,7 @@
     :call (hoist (vec (map-indexed (fn [i a] (if (contains? (:inv-args e) i) {:op :inv-chk :e a :ty (:ty a)} a)) (:args e)))
                  (fn [as] (str (when-let [o (:owner e)] (str (zty o) ".")) (or (:zig-fn e) (:fn e))
                                          "(" (str/join ", " (cond-> (vec as) (:alloc e) (conj "__alloc"))) ")")))
-    :cparam (str "rt(" (zty (:ty e)) ", " (:z e) ")")
+    :cparam (if *comptime* (:z e) (str "rt(" (zty (:ty e)) ", " (:z e) ")"))
     :empty-buf (str "@as(" (zty (:ty e)) ", &.{})")
     :alloc (str "(__alloc.alloc(" (zty (:elem e)) ", " (expr (:n e)) ") catch null)")
     :free (str "__alloc.free(" (expr (:e e)) ")")
@@ -652,10 +655,11 @@
                      (when (seq invariant) (inv-fns "self" "@This()" fields invariant))
                      (apply str (map emit-fn fns)))
           req (when (seq requires)
-                (str "    comptime {\n"
-                     (apply str (for [r requires]
-                                  (str "        if (!(" (expr r) ")) @compileError(\"" name ": these arguments break its :requires\");\n")))
-                     "    }\n"))
+                (binding [*comptime* true]
+                  (str "    comptime {\n"
+                       (apply str (for [r requires]
+                                    (str "        if (!(" (expr r) ")) @compileError(\"" name ": these arguments break its :requires\");\n")))
+                       "    }\n")))
           used? (fn [p] (re-find (re-pattern (str "\\b" (:z p) "\\b")) (str inner req)))]
       (str (when *module?* "pub ") "fn " z "("
            (str/join ", " (for [p params] (str "comptime " (:z p) ": " (if (= :type (:kind p)) "type" (zty (:ty p))))))

@@ -114,10 +114,20 @@
             "floor" (Math/floor x) "ceil" (Math/ceil x) "abs" (Math/abs x)
             ;; halves away from zero, as Zig's @round; |x| - floor|x| is exact
             "round" (let [a (Math/abs x) f (Math/floor a) r (if (>= (- a f) 0.5) (+ f 1.0) f)]
-                      (if (neg? x) (- r) r))
+                      (if (or (neg? x) (neg-zero? x)) (* -1.0 r) r))
             "sqrt" (Math/sqrt x) "exp" (StrictMath/exp x)
             "sin" (StrictMath/sin x) "cos" (StrictMath/cos x))]
     (if (= t :f32) (c/f32-round r) r)))
+
+(defn val-eql
+  "Structural equality with IEEE float comparison (-0.0 == 0.0, NaN != NaN)
+  throughout composites (structs, arrays, optionals, unions, SIMD vectors)."
+  [a b]
+  (cond (and (double? a) (double? b)) (== a b)
+        (and (vector? a) (vector? b)) (and (= (count a) (count b)) (every? true? (map val-eql a b)))
+        (and (map? a) (map? b)) (and (= (count a) (count b))
+                                     (every? (fn [[k v]] (and (contains? b k) (val-eql v (get b k)))) a))
+        :else (= a b)))
 
 (declare ev invoke-fn)
 
@@ -220,7 +230,7 @@
                                   (let [n (if (:buf step) (count (elems (get-through @cell ks))) (:len step))]
                                     (when (or (< i 0) (>= i n)) (trap :bounds))
                                     (when (and *observe* (:buf step)) (*observe* "buf-set" nil i n))
-                                    i)
+                                    (long i))
                                   (:field step))))
                      [] (map vector (:path e) idxs))
         ;; a field of an element not yet written: the rest of it would
@@ -260,7 +270,7 @@
     :simd-lane (let [v (ev prog env (:v e))
                      i (ev prog env (:idx e))]
                  (when (or (< i 0) (>= i (:n e))) (trap :bounds))
-                 (nth v i))
+                 (nth v (long i)))
     :simd-fma (let [[a b c] (mapv #(ev prog env %) (:args e))
                     et (nth (:ty e) 2)]
                 (mapv (fn [x y z] (float-arith "+" et (float-arith "*" et x y) z)) a b c))
@@ -350,11 +360,11 @@
     :recur {::recur (:id e) ::args (mapv #(ev prog env %) (:args e))}
     :for (let [lo (ev prog env (:lo e))
                hi (ev prog env (:hi e))]
-           (when (and (:max e) (> (- hi lo) (:max e))) (trap :bound))
+           (when (and (:max e) (> (-' hi lo) (:max e))) (trap :bound))
            (loop [i lo]
              (when (< i hi)
                (ev prog (assoc env (:z e) i) (:body e))
-               (recur (inc i))))
+               (recur (inc' i))))
            nil)
     :block (try (ev prog env (:body e))
                 (catch clojure.lang.ExceptionInfo x
@@ -435,21 +445,21 @@
                     hi (ev prog env (:hi e))]
                 (when *observe* (*observe* "subslice" nil [lo hi] (count s)))
                 (when-not (and (<= 0 lo) (<= lo hi) (<= hi (count s))) (trap :bounds))
-                (subvec s lo hi))
+                (subvec s (long lo) (long hi)))
     :sget (let [s (elems (ev prog env (:arr e)))
                 i (ev prog env (:idx e))]
             (when *observe* (*observe* "sget" nil i (count s)))
             (when (or (< i 0) (>= i (count s))) (trap :bounds))
-            (let [x (nth s i)] (if (= ::uninit x) (trap :uninit) x)))
+            (let [x (nth s (long i))] (if (= ::uninit x) (trap :uninit) x)))
     :aget (let [a (ev prog env (:arr e))
                 i (ev prog env (:idx e))]
             (when (or (< i 0) (>= i (:len e))) (trap :bounds))
-            (let [x (nth a i)] (if (= ::uninit x) (trap :uninit) x)))
+            (let [x (nth a (long i))] (if (= ::uninit x) (trap :uninit) x)))
     :aset (let [a (ev prog env (:arr e))
                 i (ev prog env (:idx e))
                 v (ev prog env (:v e))]
             (when (or (< i 0) (>= i (:len e))) (trap :bounds))
-            (assoc a i v))
+            (assoc a (long i) v))
     :call (let [f (get (:by-z prog) (:fn e))
                 ;; each argument in turn, then its struct invariants when
                 ;; check marked it (:inv-args)
@@ -476,9 +486,9 @@
                     t (:ty (first (:args e)))]
                 (case f
                   "<" (< a b) "<=" (<= a b) ">" (> a b) ">=" (>= a b)
-                  ;; IEEE: NaN is unequal to itself, -0.0 equals 0.0
-                  "=" (if (c/float-type? t) (== a b) (= a b))
-                  "not=" (if (c/float-type? t) (not (== a b)) (not= a b))
+                  ;; IEEE: NaN is unequal to itself, -0.0 equals 0.0 (including in composites)
+                  "=" (val-eql a b)
+                  "not=" (not (val-eql a b))
                   (cond
                     (c/vec? (:ty e))
                     (let [et (nth (:ty e) 2)]

@@ -18,7 +18,13 @@
   (let [d (case (:k n)
             :list (apply list (map node->data (:items n)))
             :vec (mapv node->data (:items n))
-            :map (apply array-map (map node->data (:items n)))
+            :map (reduce (fn [m [kn vn]]
+                           (let [k (node->data kn)]
+                             (when (contains? m k)
+                               (r/fail :E108 (str "duplicate key " (pr-str k) " in map") (or (:span kn) [0 0])))
+                             (assoc m k (node->data vn))))
+                         (array-map)
+                         (partition 2 (:items n)))
             :sym (symbol (:v n))
             :kw (keyword (:v n))
             :bool (:v n)
@@ -28,7 +34,9 @@
         m (cond-> {}
             (:tag n) (assoc :tag (symbol (:tag n)))
             (seq (:flags n)) (assoc :malm/flags (:flags n)))]
-    (if (seq m) (with-meta d m) d)))
+    (cond (empty? m) d
+          (instance? clojure.lang.IObj d) (with-meta d m)
+          :else (r/fail :E108 (str "cannot attach metadata to literal " (pr-str d)) (or (:span n) [0 0])))))
 
 (defn data->node [d span from]
   (let [base {:span span :from from}
@@ -46,13 +54,17 @@
             ;; (E101 dots, E102 bad keywords, E103 numbers), so a macro can
             ;; produce nothing the reader would refuse (T500)
             (or (keyword? d) (symbol? d))
-            (let [tok (if (keyword? d) (str ":" (subs (str d) 1)) (str d))]
-              (when-not (and (seq tok) (= (count tok) (r/token-end tok 0)))
+            (let [tok (if (keyword? d) (str ":" (subs (str d) 1)) (str d))
+                  end (r/token-end tok 0)
+                  gensym? (and (symbol? d) (> (count tok) 1) (= end (dec (count tok))) (= \# (.charAt tok end)))]
+              (when-not (and (seq tok) (or (= (count tok) end) gensym?))
                 (r/fail :E108 (str "macro returned " (pr-str d) ", which Malm cannot read back") span))
-              (merge (try (r/atom-node tok span)
-                          (catch clojure.lang.ExceptionInfo x
-                            (throw (ex-info (ex-message x) (assoc (ex-data x) :from from)))))
-                     base))
+              (let [an (try (r/atom-node (if gensym? (subs tok 0 end) tok) span)
+                            (catch clojure.lang.ExceptionInfo x
+                              (throw (ex-info (ex-message x) (assoc (ex-data x) :from from)))))]
+                (when (and gensym? (not= :sym (:k an)))
+                  (r/fail :E108 (str "macro returned " (pr-str d) ", which Malm cannot read back") span))
+                (merge (if gensym? (assoc an :v tok) an) base)))
             :else (r/fail :E108 (str "macro returned " (pr-str d) ", which Malm cannot express") span))
         m (meta d)
         t (some-> m :tag str)
@@ -156,6 +168,10 @@
      :span (:span n)
      ;; a body the host cannot compile is the macro's error, at its span (T500)
      :f (try (eval (list* 'fn (node->data args) (map (comp compile-sq node->data) body)))
+             (catch clojure.lang.ExceptionInfo e
+               (if (:malm/error (ex-data e))
+                 (throw e)
+                 (r/fail :E109 (str "defmacro " (:v nm) " does not compile: " (ex-message e)) (:span n))))
              (catch Exception e
                (r/fail :E109 (str "defmacro " (:v nm) " does not compile: " (ex-message e)) (:span n))))}))
 
@@ -259,7 +275,8 @@
       (do (when (<= @budget 0) (r/fail :E110 (str "more than " max-expansions " expansions") (:span n)))
           (swap! budget dec)
           (let [{:keys [f span]} (macros h)
-                out (try (apply f (map node->data (rest (:items n))))
+                arg-data (mapv node->data (rest (:items n)))
+                out (try (apply f arg-data)
                          (catch Exception e
                            (r/fail :E111 (str "macro " h " threw: " (ex-message e)) (:span n))))]
             (recur macros (data->node out (:span n) {:macro h :span span}) budget)))

@@ -694,16 +694,18 @@
         w (+ 2 bits)
         ext #(widen w t %)
         lits? (and (= :lit (:op (:lo e))) (= :lit (:op (:hi e))))
-        n (cond lits? (max 0 (- (:v (:hi e)) (:v (:lo e))))
+        n (cond lits? (max 0 (-' (:v (:hi e)) (:v (:lo e))))
                 (:max e) (:max e)
                 :else (throw (ex-info "for-range needs {:max N} (or literal bounds) for Z3: not proved" {})))]
+    (when (and lits? (nil? (:max e)) (> n (max (:unroll st) 256)))
+      (throw (ex-info (str "for-range span " n " is too large to unroll without {:max N}: not proved") {:span n})))
     (when (and (:max e) (not lits?))
       (add-trap! st :bound pc (str "(bvsgt (bvsub " (ext hi) " " (ext lo) ") " (bv-lit w (:max e)) ")")))
     (when (and (:max e) lits? (> n (:max e)))
       (add-trap! st :bound pc "true"))
     (dotimes [k (min n (or (:max e) n))]
       (if lits?
-        (enc-expr st prog (assoc env (:z e) (bv-lit bits (+ (:v (:lo e)) k))) (live st pc) (:body e))
+        (enc-expr st prog (assoc env (:z e) (bv-lit bits (+' (:v (:lo e)) k))) (live st pc) (:body e))
         (let [cv (define-bool st "fit" (str "(bvslt (bvadd " (ext lo) " " (bv-lit w k) ") " (ext hi) ")"))
               pc-k (define-bool st "fpc" (smt-and [(live st pc) cv]))
               i (define-var! st "fi" (scalar-sort t) (str "(bvadd " lo " " (bv-lit bits k) ")"))
@@ -854,7 +856,6 @@
 
 (defn enc-expr [st prog env pc e]
   (case (:op e)
-    :let-mut (:val (enc-tail st prog env pc e))
     :set (enc-set st prog env pc e)
     :for (enc-for st prog env pc e)
     ;; a &mut argument: the variable's cell, which the callee shares
@@ -871,7 +872,11 @@
                  (select-elem st prog (:ty e) (:ty in) iv vv))
     :simd-hadd (let [vv (enc-expr st prog env pc (:v e))
                      et (:ty e)]
-                 (reduce (fn [acc x] (enc-arith st "+" et acc x pc)) vv))
+                 (reduce (fn [acc x]
+                           (if (c/float-type? et)
+                             (enc-float-arith st "+" et acc x)
+                             (enc-arith st "+" et acc x pc)))
+                         vv))
     :simd-shuffle (let [a (enc-expr st prog env pc (:a e))
                         b (enc-expr st prog env pc (:b e))
                         n (:n e)]
@@ -991,14 +996,21 @@
                     "=" (smt-eq prog t a b)
                     "not=" (smt-not (smt-eq prog t a b))
                     (if (c/vec? t)
-                      (mapv #(enc-arith st f (nth t 2) %1 %2 pc) a b)
+                      (let [et (nth t 2)]
+                        (mapv (fn [x y]
+                                (if (c/float-type? et)
+                                  (enc-float-arith st f et x y)
+                                  (enc-arith st f et x y pc)))
+                              a b))
                       (enc-arith st f t a b pc)))))))
     ;; a form with a tail inside an expression: a break in it to a block
     ;; outside leaves the expression too, with the store it has there
-    (:let :do :if :if-some :match :loop :recur :block :break)
+    (:let :let-mut :do :if :if-some :match :loop :recur :block :break)
     (let [r (enc-tail st prog env pc e)]
       (swap! (:left st) into (for [[l ps] (:breaks r) [p v s] ps] [l p v s]))
-      (:val r))
+      (if (and (nil? (:val r)) (not (#{:void :never} (:ty e))))
+        (dummy-val prog (:ty e))
+        (:val r)))
     (throw (ex-info (str (name (:op e)) " is not encoded for Z3: not proved") {:op (:op e)}))))
 
 (defn enc-call
@@ -1090,26 +1102,35 @@
           (narrow-range! st t (get sym-val (:z loc))
                          (case f "<" [lo (dec' v)] "<=" [lo v] ">" [(inc' v) hi] ">=" [v hi])))))))
 
-(defn assume-type-invs! [st prog ty sym-val]
-  (cond
-    (c/opt? ty) (assume-type-invs! st prog (second ty) (::v sym-val))
-    (c/slice? ty) (doseq [el (::elems sym-val)] (assume-type-invs! st prog (second ty) el))
-    (contains? (:union-map prog) ty)
-    (doseq [[v pt] (:payload (get (:union-map prog) ty))]
-      (assume-type-invs! st prog pt (get (::p sym-val) v)))
-    (and (c/err-union? ty) (not= :void (second ty))) (assume-type-invs! st prog (second ty) (::v sym-val))
-    (contains? (:struct-map prog) ty)
-    (let [sd (get (:struct-map prog) ty)]
-      (doseq [inv (:invariant sd)]
-        (let [iv (enc-expr st prog sym-val "true" inv)]
-          (emit-decl! st (str "(assert " iv ")"))
-          (note-inv-range! st sd sym-val inv)))
-      (doseq [[_ fz fty] (:fields sd)]
-        (assume-type-invs! st prog fty (get sym-val fz))))
-    (contains? (:array-map prog) ty)
-    (let [elem (:elem (get (:array-map prog) ty))]
-      (doseq [el sym-val]
-        (assume-type-invs! st prog elem el)))))
+(defn assume-type-invs!
+  ([st prog ty sym-val] (assume-type-invs! st prog ty sym-val "true"))
+  ([st prog ty sym-val guard]
+   (cond
+     (c/opt? ty)
+     (assume-type-invs! st prog (second ty) (::v sym-val) (smt-and [guard (::some sym-val)]))
+     (c/slice? ty)
+     (doseq [[i el] (map-indexed vector (::elems sym-val))]
+       (assume-type-invs! st prog (second ty) el (smt-and [guard (str "(bvult " (bv-lit 64 i) " " (::len sym-val) ")")])))
+     (contains? (:union-map prog) ty)
+     (doseq [[v pt] (:payload (get (:union-map prog) ty)) :when pt]
+       (assume-type-invs! st prog pt (get (::p sym-val) v)
+                          (smt-and [guard (str "(= " (::tag sym-val) " " (bv-lit 8 (union-idx prog ty v)) ")")])))
+     (and (c/err-union? ty) (not= :void (second ty)))
+     (assume-type-invs! st prog (second ty) (::v sym-val) (smt-and [guard (::ok sym-val)]))
+     (contains? (:struct-map prog) ty)
+     (let [sd (get (:struct-map prog) ty)]
+       (doseq [inv (:invariant sd)]
+         (let [iv (enc-expr st prog sym-val guard inv)]
+           (emit-decl! st (if (= guard "true")
+                            (str "(assert " iv ")")
+                            (str "(assert (=> " guard " " iv "))")))
+           (when (= guard "true") (note-inv-range! st sd sym-val inv))))
+       (doseq [[_ fz fty] (:fields sd)]
+         (assume-type-invs! st prog fty (get sym-val fz) guard)))
+     (contains? (:array-map prog) ty)
+     (let [elem (:elem (get (:array-map prog) ty))]
+       (doseq [el sym-val]
+         (assume-type-invs! st prog elem el guard))))))
 
 (defn build-param-setup [st prog f]
   (let [leaves (atom [])

@@ -41,7 +41,7 @@
                 n (cond (> r 0.5) (inc f) (< r 0.5) f (even? (long f)) f :else (inc f))
                 v (* n q)
                 v (if (>= v 3.4028235677973366E38) Double/POSITIVE_INFINITY v)]
-            (if (neg? d) (- v) v)))))
+            (if (neg? d) (* -1.0 v) v)))))
 
 (defn f32-literal
   "The f32 nearest decimal text, or nil when its double lies halfway between
@@ -765,7 +765,7 @@
                            (fail :E227 (str "subslice takes an array parameter or a slice, not the local " (:v s)) s))
                          (when (:ptr l)
                            (fail :E227 (str "subslice cannot take " (:v s) ", which the function may set! (&mut)") s))
-                         {:op :local :z (:z l) :ty (:ty l)})
+                         (cond-> {:op :local :z (:z l) :ty (:ty l)} (:cptr l) (assoc :cptr true)))
                      (nontail ctx env s nil))
                 _ (when-not (or ai (slice? (:ty se)) (= :cstr (:ty se)))
                     (fail :E203 (str "subslice wants an array parameter, a slice or a cstr, found " (tname (:ty se))) s))
@@ -1568,7 +1568,7 @@
       nil)))
 
 (defn check-type-cycles [structs arrays unions]
-  (let [inner (fn [t] (cond (opt? t) (second t) (err-union? t) (second t) :else t))
+  (let [inner (fn inner [t] (cond (opt? t) (inner (second t)) (err-union? t) (inner (second t)) :else t))
         deps (fn [t]
                (cond (contains? structs t) (mapv #(inner (nth % 2)) (:fields (structs t)))
                      (contains? arrays t) [(inner (:elem (arrays t)))]
@@ -1613,7 +1613,7 @@
                        (cond
                          (refs i)
                          (let [t (second (re-matches #"\(&mut (.+)\)" (:tag p)))]
-                           (parse-type ctx t p))
+                           (no-slice (parse-type ctx t p) "an &mut parameter" p))
                          (crefs i)
                          (let [t (second (re-matches #"\(& (.+)\)" (:tag p)))]
                            (parse-type ctx t p))
@@ -1632,11 +1632,14 @@
     (fail :E218 (str "^:" (first (:flags n)) " belongs on a defn name") n))
   (when (and (:tag n) (not ok?))
     (fail :E218 (str "a type tag belongs on a defn name, parameter or binding name, not here: write (as " (:tag n) " x) to convert") n))
-  (let [binds? (and (= :list (:k n)) (#{"let" "let-mut" "loop"} (:v (first (:items n)))))]
+  (let [h (when (= :list (:k n)) (:v (first (:items n))))
+        binds? (#{"let" "let-mut" "loop"} h)
+        for? (= "for-range" h)]
     (doseq [[i c] (map-indexed vector (:items n))]
-      (if (and binds? (= i 1) (= :vec (:k c)))
+      (if (and (or binds? for?) (= i 1) (= :vec (:k c)))
         (do (check-tags (dissoc c :items) false)
-            (doseq [[j x] (map-indexed vector (:items c))] (check-tags x (even? j))))
+            (doseq [[j x] (map-indexed vector (:items c))]
+              (check-tags x (if for? (zero? j) (even? j)))))
         (check-tags c false)))))
 
 (defn check-main
