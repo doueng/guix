@@ -1,11 +1,10 @@
-//! Tiny-finger hint extractor for kaj (URLs, paths, hashes, [bracketed], words).
-//! Matches desktop/build/brygga/src/brygga/hints.clj and returns physical pixel rects
-//! directly from an SGTG v2 slab's cell grid.
+//! Tiny-finger hint extractor for kaj (URLs, paths, hex hashes). Returns physical
+//! pixel rects straight from an SGTG v2 slab's cell grid; desktop/bin/kaj-hints in
+//! ~/guix labels them in segel's hint overlay (Cmd+Y) and copies the pick.
 const std = @import("std");
 const sgtg2 = @import("sgtg2");
 const limits = @import("limits.zig");
-
-pub const alphabet = "sadfjklewcmpgh";
+const checkpoint = @import("checkpoint.zig");
 
 pub const HintMatch = struct {
     row: u16 = 0,
@@ -15,29 +14,13 @@ pub const HintMatch = struct {
     y_px: f32 = 0,
     w_px: f32 = 0,
     h_px: f32 = 0,
-    label: [4]u8 = @splat(0),
-    label_len: u8 = 0,
     text: [128]u8 = @splat(0),
     text_len: u8 = 0,
 
     pub fn textSlice(self: *const HintMatch) []const u8 {
         return self.text[0..self.text_len];
     }
-    pub fn labelSlice(self: *const HintMatch) []const u8 {
-        return self.label[0..self.label_len];
-    }
 };
-
-fn assignLabel(idx: usize, total: usize, out: *[4]u8) u8 {
-    const base = alphabet.len;
-    if (total <= base) {
-        out[0] = alphabet[idx % base];
-        return 1;
-    }
-    out[0] = alphabet[(idx / base) % base];
-    out[1] = alphabet[idx % base];
-    return 2;
-}
 
 fn isTokenChar(c: u32) bool {
     if (c < 0x21 or c > 0x7e) return false;
@@ -68,6 +51,31 @@ fn isHintWorthy(tok: []const u8) bool {
         if (all_hex and has_digit) return true;
     }
     return false;
+}
+
+/// The `kaj ctl hints` reply: one object per match, x/y/w/h in physical pixels
+/// from the pane surface's top-left corner. Matches that do not fit in `buf`
+/// are dropped whole, so the reply stays valid JSON.
+pub fn writeReply(buf: []u8, pane_id: u32, matches: []const HintMatch) []const u8 {
+    const tail = "]}\n";
+    var w: checkpoint.BufWriter = .{ .buf = buf[0 .. buf.len - tail.len] };
+    w.print("{{\"ok\":true,\"pane_id\":{d},\"hints\":[", .{pane_id}) catch return "{\"ok\":false}\n";
+    for (matches, 0..) |*m, i| {
+        const mark = w.pos;
+        writeMatch(&w, m, i > 0) catch {
+            w.pos = mark;
+            break;
+        };
+    }
+    @memcpy(buf[w.pos .. w.pos + tail.len], tail);
+    return buf[0 .. w.pos + tail.len];
+}
+
+fn writeMatch(w: *checkpoint.BufWriter, m: *const HintMatch, comma: bool) !void {
+    if (comma) try w.writeByte(',');
+    try w.print("{{\"row\":{d},\"col\":{d},\"x\":{d},\"y\":{d},\"w\":{d},\"h\":{d},\"text\":\"", .{ m.row, m.col_start, m.x_px, m.y_px, m.w_px, m.h_px });
+    try checkpoint.writeJsonEscaped(w, m.textSlice());
+    try w.writeAll("\"}");
 }
 
 /// Extract hint matches + pixel rects directly from an SGTG v2 FrameSlot (zero heap alloc).
@@ -118,9 +126,6 @@ pub fn extractFromSlot(
                 n += 1;
             }
         }
-    }
-    for (0..n) |i| {
-        out[i].label_len = assignLabel(i, n, &out[i].label);
     }
     return n;
 }

@@ -88,6 +88,21 @@ pub const BufWriter = struct {
     }
 };
 
+pub fn writeJsonEscaped(w: *BufWriter, s: []const u8) !void {
+    for (s) |ch| {
+        switch (ch) {
+            '"' => try w.writeAll("\\\""),
+            '\\' => try w.writeAll("\\\\"),
+            '\n' => try w.writeAll("\\n"),
+            '\r' => try w.writeAll("\\r"),
+            '\t' => try w.writeAll("\\t"),
+            else => {
+                if (ch >= 0x20) try w.writeByte(ch);
+            },
+        }
+    }
+}
+
 pub fn writeEscapedEdnString(w: *BufWriter, s: []const u8) !void {
     try w.writeByte('"');
     for (s) |ch| {

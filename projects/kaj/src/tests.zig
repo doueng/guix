@@ -109,6 +109,23 @@ test "VT pane DEC 2026 sync hold + timeout, OSC 7501 status, hints, and phone de
     try std.testing.expectEqualStrings("https://example.org/docs/sgtg", matches[0].textSlice());
     try std.testing.expectEqualStrings("deadbeef42", matches[1].textSlice());
 
+    // `kaj ctl hints` reply: parseable JSON with each match's pixel rect, and
+    // still parseable (with fewer matches) when the reply buffer is too small.
+    const Reply = struct { ok: bool, pane_id: u32, hints: []const struct { row: u16, col: u16, x: f32, y: f32, w: f32, h: f32, text: []const u8 } };
+    var rbuf: [4096]u8 = undefined;
+    const full = try std.json.parseFromSlice(Reply, gpa, hints.writeReply(&rbuf, 7, matches[0..n_hints]), .{});
+    defer full.deinit();
+    try std.testing.expectEqual(@as(u32, 7), full.value.pane_id);
+    try std.testing.expectEqual(@as(usize, 2), full.value.hints.len);
+    try std.testing.expectEqualStrings("https://example.org/docs/sgtg", full.value.hints[0].text);
+    try std.testing.expectEqual(@as(f32, 29 * 12), full.value.hints[0].w);
+    try std.testing.expectEqual(@as(f32, 24), full.value.hints[0].h);
+    try std.testing.expectEqual(matches[1].x_px, full.value.hints[1].x);
+    var small: [120]u8 = undefined;
+    const cut = try std.json.parseFromSlice(Reply, gpa, hints.writeReply(&small, 7, matches[0..n_hints]), .{});
+    defer cut.deinit();
+    try std.testing.expectEqual(@as(usize, 1), cut.value.hints.len);
+
     // Phone delta-sync: laptop owns PTY size; <= 2 frames in flight; coalescing on slow ACK
     var pc: phone.PhoneClient = .{ .pane_id = 1 };
     try std.testing.expect(!pc.mayResizePty(true));

@@ -56,20 +56,7 @@ fn nowMs() i64 {
     return @intCast(@divTrunc(sys.nanoTimestamp(), 1_000_000));
 }
 
-fn writeJsonEscaped(w: *checkpoint.BufWriter, s: []const u8) !void {
-    for (s) |ch| {
-        switch (ch) {
-            '"' => try w.writeAll("\\\""),
-            '\\' => try w.writeAll("\\\\"),
-            '\n' => try w.writeAll("\\n"),
-            '\r' => try w.writeAll("\\r"),
-            '\t' => try w.writeAll("\\t"),
-            else => {
-                if (ch >= 0x20) try w.writeByte(ch);
-            },
-        }
-    }
-}
+const writeJsonEscaped = checkpoint.writeJsonEscaped;
 
 const SCM_RIGHTS: i32 = 1;
 const CmsgHdr = extern struct {
@@ -871,16 +858,7 @@ const Daemon = struct {
             const snap = sgtg2.beginRead(sl) orelse return "{\"ok\":true,\"hints\":[]}\n";
             var matches: [limits.hints_max]hints.HintMatch = undefined;
             const n = hints.extractFromSlot(snap.slot, &snap.meta, p.cell_w, p.cell_h, &matches);
-            var w: checkpoint.BufWriter = .{ .buf = reply_buf };
-            w.print("{{\"ok\":true,\"pane_id\":{d},\"hints\":[", .{p.id}) catch return "{\"ok\":false}\n";
-            for (matches[0..n], 0..) |*m, i| {
-                if (i > 0) w.writeByte(',') catch {};
-                w.print("{{\"row\":{d},\"col\":{d},\"x\":{d},\"y\":{d},\"text\":\"", .{ m.row, m.col_start, m.x_px, m.y_px }) catch {};
-                writeJsonEscaped(&w, m.textSlice()) catch {};
-                w.writeAll("\"}") catch {};
-            }
-            w.writeAll("]}\n") catch {};
-            return w.written();
+            return hints.writeReply(reply_buf, p.id, matches[0..n]);
         } else if (std.mem.startsWith(u8, trimmed, "pair.open ")) {
             // `pair.open <owner_id> <rows> [--] <exe> [args...]`
             var it = std.mem.tokenizeAny(u8, trimmed["pair.open ".len..], " \t");
