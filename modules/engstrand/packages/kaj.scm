@@ -1,6 +1,5 @@
 (define-module (engstrand packages kaj)
   #:use-module (engstrand packages assets)
-  #:use-module (engstrand packages ghostty)
   #:use-module (engstrand packages zig)
   #:use-module (guix build-system gnu)
   #:use-module (guix gexp)
@@ -8,20 +7,14 @@
   #:use-module (guix packages)
   #:export (kaj))
 
-(define (owner-project name)
-  (string-append (passwd:dir (getpwuid (stat:uid (stat %repo-dir)))) "/projects/" name))
-
 (define (kaj-source-dir)
-  (or (getenv "KAJ_DIR")
-      (and (assoc "kaj" (read-checkouts-lock))
-           (checkout-dir "KAJ_DIR" "kaj"))
-      (owner-project "kaj")))
+  (checkout-dir "KAJ_DIR" "kaj"))
 
 ;; kaj's build.zig.zon takes virke from the path deps/virke, a gitignored
 ;; symlink to the virke checkout, which keep-kaj-file? drops; the build copies
-;; it back in from VIRKE_DIR, else ~/projects/virke.
+;; it back in from VIRKE_DIR, else the pinned virke.
 (define (virke-source-dir)
-  (or (getenv "VIRKE_DIR") (owner-project "virke")))
+  (checkout-dir "VIRKE_DIR" "virke"))
 
 (define (keep-virke-file? file _stat)
   (not (or (string-contains file "/.jj")
@@ -46,7 +39,6 @@
     (build-system gnu-build-system)
     (supported-systems '("aarch64-linux"))
     (native-inputs (list zig-0.17))
-    (inputs (list libghostty-vt))
     (arguments
      (list
       #:tests? #f
@@ -62,13 +54,10 @@
                                 "deps/virke"
                                 #:log (%make-void-port "w"))))
           (replace 'build
-            (lambda* (#:key inputs #:allow-other-keys)
+            (lambda _
               (setenv "ZIG_GLOBAL_CACHE_DIR" "/tmp/kaj-zig-cache")
               (setenv "ZIG_LOCAL_CACHE_DIR" "/tmp/kaj-zig-local")
-              (invoke "zig" "build"
-                      "-Drelease=true"
-                      (string-append "-Dghostty-vt=" (assoc-ref inputs "libghostty-vt"))
-                      "--prefix" #$output)))
+              (invoke "zig" "build" "-Drelease=true" "--prefix" #$output)))
           (delete 'install))))
     (home-page "https://github.com/doueng/kaj")
     (synopsis "Zig/Malm SGTG v2 session multiplexer daemon")
