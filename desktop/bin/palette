@@ -39,6 +39,7 @@
   {:tab/new "tab.new"
    :tab/close "tab.close"
    :pane/close "tab.close"
+   :pane/scrollback "pane.edit_scrollback"
    :tab/next "tab.next"
    :pane/next "tab.next"
    :tab/previous "tab.prev"

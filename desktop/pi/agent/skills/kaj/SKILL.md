@@ -26,6 +26,7 @@ kaj ctl tab.close PANE_ID [--force]          # close specific pane by ID (--forc
 kaj ctl input PANE_ID "$(printf 'cmd\r' | base64 -w0)"   # raw UTF-8 / VT bytes to pane PTY
 kaj ctl paste PANE_ID "$(printf 'text' | base64 -w0)"    # atomic paste (wraps in DEC ?2004 bracketed paste when active)
 kaj ctl checkpoint                           # flush ~/.local/state/kaj/checkpoint.edn
+kaj ctl pane.edit_scrollback [PANE_ID]       # scrollback + screen in $VISUAL/$EDITOR in a tab beside it (Alt+Space e)
 ```
 Read the pane (`kaj ctl read PANE_ID`) before typing into an agent (`status: "blocked"` waits for user input).
 

@@ -35,6 +35,7 @@
     (is (some #(= {:label "Vimium find in page" :keys "/"} (select-keys % [:label :keys])) chrome) "Vimium keys too")
     (is (some #(= {:label "New tab" :keys "Alt+Space t n" :value "kaj:tab.new"} (select-keys % [:label :keys :value])) kaj))
     (is (some #(= {:label "Move tab left" :keys "Alt+Space t H" :value "kaj:tab.move_left"} (select-keys % [:label :keys :value])) kaj))
+    (is (some #(= {:label "Edit scrollback" :keys "Alt+Space e" :value "kaj:pane.edit_scrollback"} (select-keys % [:label :keys :value])) kaj))
     (is (some #(= {:label "Choose buffer, tab or window" :keys "Cmd+Space b b" :shortcut "bb"}
                   (select-keys % [:label :keys :shortcut]))
               kaj)
