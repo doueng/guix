@@ -141,12 +141,12 @@ try {
   check('Cmd+Space still lists other windows', wins.some((l) => l.includes('plain-terminal')), JSON.stringify(wins));
   check('Cmd+Space lists Chrome\'s actions, first while Chrome has focus', all[0]?.[1] === 'chrome' && all.some(([l]) => l === 'Chrome: Bookmark manager'), JSON.stringify(all.slice(0, 3)));
   check('with Chrome focused, Cmd+Space has the Vimium keys too', all.some(([l]) => l === 'Chrome: Link hints: follow a link'));
-  check('Cmd+Space lists Open Rex once', all.filter(([l]) => l === 'Open Rex').length === 1, JSON.stringify(all.filter(([l]) => /rex/i.test(l))));
-  typeIn('rex');
-  const rexRows = launcher()?.rows;
-  check('typing rex ranks Open Rex first, with its Cmd+B', rexRows?.[0]?.[0] === 'Open Rex' && rexRows[0][1] === 'Cmd+B', JSON.stringify(rexRows?.slice(0, 3)));
-  const rexCmd = ctlJson('(let [got (atom nil)] (with-redefs [user.config/sh! #(reset! got %)] (#\'segel.main/handle-launcher-key! {:key "enter" :pressed? true})) @got)');
-  check('picking it runs mux-terminal, which runs desktop/bin/brygga as make rex does', /mux-terminal$/.test(rexCmd ?? ''), rexCmd);
+  check('Cmd+Space lists Open Kaj once', all.filter(([l]) => l === 'Open Kaj').length === 1, JSON.stringify(all.filter(([l]) => /kaj/i.test(l))));
+  typeIn('kaj');
+  const kajRows = launcher()?.rows;
+  check('typing kaj ranks Open Kaj first, with its Cmd+B', kajRows?.[0]?.[0] === 'Open Kaj' && kajRows[0][1] === 'Cmd+B', JSON.stringify(kajRows?.slice(0, 3)));
+  const kajCmd = ctlJson('(let [got (atom nil)] (with-redefs [user.config/sh! #(reset! got %)] (#\'segel.main/handle-launcher-key! {:key "enter" :pressed? true})) @got)');
+  check('picking it runs mux-terminal with kaj backend', /mux-terminal$/.test(kajCmd ?? ''), kajCmd);
 
   ctl('(segel.main/close-overlays!)');
   ctl(`(let [f (some (fn [[k v]] (when (= k "SPC") (:fn v))) (:keys @#'user.config/chrome-leader))] (f))`);

@@ -134,7 +134,7 @@
         segel-bin (or (not-empty (System/getenv "SEGEL_BIN")) (nv/bin))
         segel (with-redefs [nv/bin (constantly segel-bin)]
                 (nv/start! root display (str checkout "/desktop/configs/segel")
-                           {"HOME" home "REX_SERVER" (get tenv "REX_SERVER") "REXMUX_REX" (get tenv "REXMUX_REX")
+                           {"HOME" home "MUX_BACKEND" "rex" "REX_SERVER" (get tenv "REX_SERVER") "REXMUX_REX" (get tenv "REXMUX_REX")
                             "PATH" (get tenv "PATH") "BRYGGA_WINDOWS_SOCKET" hub-sock "BRYGGA_WM" "segel"
                             "SEGEL_FRAME_AUDIT" "1"}))
         env0 (with-redefs [v/display display] (v/client-env s root config))

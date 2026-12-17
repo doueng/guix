@@ -10,8 +10,8 @@
 (def rex-client "brygga")
 
 (defn mux-backend
-  "Active multiplexer backend toggle (:rex default during migration, :kaj opt-in
-  via MUX_BACKEND=kaj or ~/.config/kaj/config.edn {:mux-backend :kaj})."
+  "Active multiplexer backend toggle (:kaj default; :rex opt-in
+  via MUX_BACKEND=rex or ~/.config/kaj/config.edn {:mux-backend :rex})."
   []
   (or (some-> (System/getenv "MUX_BACKEND") str/trim not-empty keyword)
       (try
@@ -19,7 +19,7 @@
           (when (.exists (java.io.File. cfg))
             (:mux-backend (edn/read-string (slurp cfg)))))
         (catch Exception _ nil))
-      :rex))
+      :kaj))
 
 (defn kaj-ctl!
   "Invoke `kaj ctl <cmd>` and parse its JSON response."

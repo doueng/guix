@@ -43,11 +43,14 @@
 (def ^:private kaj-pane-class "dev.engstrand.KajPane")
 
 (defn- kaj-backend? []
-  (or (= "kaj" (System/getenv "MUX_BACKEND"))
-      (try
-        (let [f (java.io.File. (str (System/getProperty "user.home") "/.config/kaj/config.edn"))]
-          (and (.exists f) (= :kaj (:mux-backend (clojure.edn/read-string (slurp f))))))
-        (catch Exception _ false))))
+  (not= :rex
+        (or (some-> (System/getenv "MUX_BACKEND") str/trim not-empty keyword)
+            (try
+              (let [f (java.io.File. (str (System/getProperty "user.home") "/.config/kaj/config.edn"))]
+                (when (.exists f)
+                  (:mux-backend (clojure.edn/read-string (slurp f)))))
+              (catch Exception _ nil))
+            :kaj)))
 
 (defn- hub-socket []
   (or (not-empty (System/getenv "BRYGGA_WINDOWS_SOCKET"))
@@ -262,7 +265,7 @@
 
 (defn- sh! [cmd] (defaults/spawn! "sh" "-c" cmd))
 
-(defn- open-rex! [] (sh! "BRYGGA_FOCUS=1 ~/.local/bin/mux-terminal"))
+(defn- open-rex! [] (sh! "MUX_BACKEND=rex BRYGGA_FOCUS=1 ~/.local/bin/mux-terminal"))
 (defn- open-kaj! [] (sh! "MUX_BACKEND=kaj KAJ_FOCUS=1 ~/.local/bin/mux-terminal"))
 (defn- restart-segel! [] (sh! "segel restart"))
 (defn- restart-kaj! []
@@ -278,13 +281,13 @@
 (swap! vm/keyreg
        (fn [r]
          (-> r
-             (keys/register-bind "SUPER+RETURN" {:label "Rex tab 1" :on-press #(rex-tab! 1)})
+             (keys/register-bind "SUPER+RETURN" {:label "Kaj tab 1" :on-press #(rex-tab! 1)})
              (keys/register-bind "SUPER+U" {:label "Workspace 2 (Chrome)" :on-press #(vm/switch-workspace! 2)})
              (keys/register-bind "SUPER+SHIFT+U" {:label "Workspace 3" :on-press #(vm/switch-workspace! 3)})
              (keys/register-bind "SUPER+O" {:label "Workspace 5 (YouTube)" :on-press youtube-workspace!})
-             (keys/register-bind "SUPER+E" {:label "Rex tab 2" :on-press #(rex-tab! 2)})
+             (keys/register-bind "SUPER+E" {:label "Kaj tab 2" :on-press #(rex-tab! 2)})
              (keys/register-bind "SUPER+G" {:label "jj tab (repos)" :on-press jj-tab!})
-             (keys/register-bind "SUPER+B" {:label "Open Rex" :on-press open-rex!})
+             (keys/register-bind "SUPER+B" {:label "Open Kaj" :on-press open-kaj!})
              (keys/register-bind "SUPER+I" {:label "varv popup" :on-press #(sh! "~/.local/bin/varv-popup")})
              (keys/register-bind "SUPER+Y" {:label "Copy visible text by hint" :on-press (rex-do "mx.hints.open")})
              (keys/register-bind "SUPER+COMMA" {:label "Edit segel config" :on-press #(sh! "ghostty -e tern ~/.config/segel/init.clj")})
@@ -350,16 +353,16 @@
 
 (defn app-entries []
   (let [chrome (executable "chrome-unified")]
-    [{:label "Open Rex"
+    [{:label "Open Kaj"
       :keys "Cmd+B"
-      :shortcut "rex"
-      :source "app"
-      :on-select open-rex!}
-     {:label "Open Kaj"
-      :keys "kaj"
       :shortcut "kaj"
       :source "app"
       :on-select open-kaj!}
+     {:label "Open Rex"
+      :keys "rex"
+      :shortcut "rex"
+      :source "app"
+      :on-select open-rex!}
      {:label "Restart Kaj"
       :keys "restart-kaj"
       :shortcut "restart-kaj"

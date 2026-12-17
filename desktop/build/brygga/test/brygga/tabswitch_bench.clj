@@ -162,7 +162,7 @@
         hub-sock (str root "/hub.sock")
         tenv (ts/env s)
         segel (nv/start! root display segel-config
-                         {"HOME" home "REX_SERVER" (get tenv "REX_SERVER") "REXMUX_REX" (get tenv "REXMUX_REX")
+                         {"HOME" home "MUX_BACKEND" "rex" "REX_SERVER" (get tenv "REX_SERVER") "REXMUX_REX" (get tenv "REXMUX_REX")
                           "PATH" (get tenv "PATH") "BRYGGA_WINDOWS_SOCKET" hub-sock "BRYGGA_WM" "segel"})
         env0 (with-redefs [v/display display] (v/client-env s root config))
         run-dir (str (:root s) "/run")
