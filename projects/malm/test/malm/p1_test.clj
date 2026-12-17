@@ -86,9 +86,11 @@
 (def gen-operand (gen/one-of [gen-lit (gen/elements mut-vars)]))
 
 (def gen-val
-  ;; wrapping, trapping (overflow, division by zero) and plain values
+  ;; wrapping, trapping (overflow, division by zero, shift OOB), bitwise, min/max and plain values
   (gen/one-of [gen-operand
-               (gen/let [op (gen/elements ['+% '-% '+ '- 'quot 'bit-xor]) x gen-operand y gen-operand]
+               (gen/let [op (gen/elements ['+% '-% '*% '+ '- 'quot 'rem 'bit-and 'bit-or 'bit-xor 'shl 'shr 'min 'max])
+                         x gen-operand
+                         y gen-operand]
                  (list op x y))]))
 
 (def gen-cond
@@ -98,14 +100,17 @@
 (def gen-set (gen/let [x (gen/elements mut-vars) v gen-val] (list 'set! x v)))
 
 (def gen-stmt
-  ;; a write on a path that may not run: under an if, or in a for-range of
-  ;; up to 5 iterations (a literal bound, or a variable's value) against a
-  ;; claim of 4
+  ;; a write on a path that may not run: under an if, or in a for-range with
+  ;; varied lo/hi (literals or mutable locals) against varied :max claims
   (gen/one-of [gen-set
                (gen/let [c gen-cond t gen-set e gen-set] (list 'if c t e))
-               (gen/let [hi (gen/one-of [(gen/fmap #(symbol (str % "i32")) (gen/choose -1 5)) (gen/elements mut-vars)])
+               (gen/let [lo (gen/frequency [[3 (gen/fmap #(symbol (str % "i32")) (gen/choose -2 2))]
+                                            [2 (gen/elements mut-vars)]])
+                         hi (gen/frequency [[3 (gen/fmap #(symbol (str % "i32")) (gen/choose -1 5))]
+                                            [3 (gen/elements mut-vars)]])
+                         mx (gen/elements [1 2 4 6])
                          s gen-set]
-                 (list 'for-range ['i (symbol "0i32") hi] {:max 4} s))]))
+                 (list 'for-range ['i lo hi] {:max mx} s))]))
 
 (def gen-mut-program
   ;; main mutates three locals along branches and loops, then returns them
@@ -124,32 +129,47 @@
     (str/replace-first src hdr (str hdr " {:ensures [(= % " v t ")]}"))))
 
 (defn verdict [src]
-  (:status (smt/verify-fn (core/checked src) "main" {:timeout-ms 10000})))
+  (smt/verify-fn (core/checked src) "main" {:timeout-ms 10000}))
 
-(def z3-agrees
-  ;; The promise of malm verify (as malm.verify-diff-test, T510) on what
-  ;; its generator does not draw: writes on a path that may not run, under
-  ;; an if or in a for-range iteration past its end. main has one run,
-  ;; which the interpreter makes. Pinned to the value that run returns Z3
-  ;; must prove it, pinned to any other (its low bit flipped) refute it; a
-  ;; trapping run must be refuted.
-  (prop/for-all [src gen-mut-program]
+(defn check-z3-mut [fold src]
+  (binding [smt/*fold* fold]
     (let [r (interp/run (core/checked src))
-          sym-for? (boolean (re-find #"for-range \[i 0i32 [abc]\]" src))]
+          sym-for? (boolean (re-find #"for-range \[i ([abc]|-?\d+i32) [abc]\]|for-range \[i [abc] " src))
+          has-if? (boolean (re-find #"\(if " src))]
       (if-let [[_ v] (find r :value)]
         (let [right (verdict (pin src v))
               wrong (verdict (pin src (if (even? v) (inc' v) (dec' v))))]
-          (when (= [:proved :counterexample] [right wrong])
-            (props/reached! :value-branch-write (boolean (re-find #"\(if " src)))
-            (props/reached! :value-symbolic-for sym-for?))
-          (and (= :proved right) (= :counterexample wrong)))
-        (let [s (verdict src)]
-          (props/reached! :caught-past-max (and sym-for? (= {:trap :bound} r) (= :counterexample s)))
-          (= :counterexample s))))))
+          (when (= [:proved :counterexample] [(:status right) (:status wrong)])
+            (props/reached! :value-branch-write has-if?)
+            (props/reached! :value-symbolic-for sym-for?)
+            (when-not fold
+              (props/reached! :unfolded-branch-write has-if?)
+              (props/reached! :unfolded-symbolic-for sym-for?)))
+          (when-not (and (= :proved (:status right)) (= :counterexample (:status wrong)))
+            {:fold fold :interp r :right right :wrong wrong :src src}))
+        (let [res (verdict src)]
+          (props/reached! :caught-past-max (and sym-for? (= {:trap :bound} r) (= :counterexample (:status res)) (= r (:replay res))))
+          (when-not (and (= :counterexample (:status res)) (= r (:replay res)))
+            {:fold fold :interp r :z3 res :src src}))))))
+
+(def z3-agrees
+  ;; The promise of malm verify (as malm.verify-diff-test, T510) on writes on
+  ;; a path that may not run, under an if or in a for-range iteration past its
+  ;; end, with smt/*fold* varied so symbolic branch store merges (enc-if*) are
+  ;; exercised too. Pinned to the value that run returns Z3 must prove it,
+  ;; pinned to any other (its low bit flipped) refute it; a trapping run must
+  ;; be refuted with matching :replay.
+  (prop/for-all [fold gen/boolean
+                 src gen-mut-program]
+    (nil? (check-z3-mut fold src))))
+
+(defn explain-z3-agrees [fold src]
+  (check-z3-mut fold src))
 
 (defn test-z3-agrees []
-  (let [ok (props/check "Z3 verdict on main agrees with the interpreter (writes under if and for-range)" 60 z3-agrees
-                        :reach #{:value-branch-write :value-symbolic-for :caught-past-max})]
+  (let [ok (props/check "Z3 verdict on main agrees with the interpreter (writes under if and for-range)" 80 z3-agrees
+                        :explain explain-z3-agrees
+                        :reach #{:value-branch-write :value-symbolic-for :unfolded-branch-write :unfolded-symbolic-for :caught-past-max})]
     (when-not ok (swap! fails inc))))
 
 (def inv-base "(defstruct R [^u32 consumed ^u32 forwarded] {:invariant [(= (bit-and consumed forwarded) 0u32)]})

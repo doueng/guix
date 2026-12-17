@@ -42,7 +42,7 @@
         :else (list 'slice (tag (second t)))))
 
 (defn tagged [s t] (with-meta s {:tag (tag t)}))
-(def arith-ops ["+" "-" "*" "+%" "-%" "*%" "quot" "rem" "bit-and" "bit-or" "bit-xor"])
+(def arith-ops ["+" "-" "*" "+%" "-%" "*%" "quot" "rem" "bit-and" "bit-or" "bit-xor" "shl" "shr" "min" "max"])
 (def pool '[a b c d])
 
 (defn menu
@@ -85,6 +85,10 @@
       ("*" "*%") (if s? [[lo -1] [-1 lo]] [[hi 2] [hi hi]])
       ("+" "+%") [[hi 1] [1 hi]]
       ("-" "-%") [[lo 1]]
+      ("shl" "shr") (let [b (c/int-bits t)]
+                      (cond-> [[lo 0] [hi 1] [lo (dec b)] [hi (dec b)] [lo b] [hi b]]
+                        s? (conj [lo -1])))
+      ("min" "max") [[lo hi] [hi lo] [lo lo] [hi hi]]
       [[lo hi] [hi hi] [lo lo]])))
 
 (defn edge-arith
@@ -106,9 +110,12 @@
 
 (defn gen-lit
   "A literal of type t; unsuffixed only where the checker knows the type.
-  With the policy's :bad rate it is a literal of another type instead."
+  With the policy's :bad rate it is a literal of another type instead;
+  when :bad is 0, never generates an intentionally ill-typed literal."
   [p t known?]
-  (gen/let [bad (gen/frequency [[(- 1000 (:bad p)) (gen/return false)] [(max 1 (:bad p)) (gen/return true)]])
+  (gen/let [bad (if (zero? (:bad p))
+                  (gen/return false)
+                  (gen/frequency [[(- 1000 (:bad p)) (gen/return false)] [(:bad p) (gen/return true)]]))
             other (gen/elements (remove #{t} int-types))
             v (lit-value t)
             v2 (lit-value other)
@@ -146,13 +153,17 @@
   (n its length) or a slice (n not known here)."
   [p env u]
   (for [[s ty] (:locals env)
-        :when (or (and (= ty :A) (= u (get-in p [:array :elem]))) (= ty [:slice u]))]
+        :when (or (and (= ty :A) (contains? (:params env) s) (= u (get-in p [:array :elem])))
+                  (= ty [:slice u]))]
     [s (when (= ty :A) (get-in p [:array :len]))]))
 
 (defn slice-elems
   "The element types of the slices that can be taken in env."
   [p env]
-  (distinct (keep (fn [[_ ty]] (cond (= ty :A) (get-in p [:array :elem]) (slice-t? ty) (second ty))) (:locals env))))
+  (distinct (keep (fn [[s ty]]
+                    (cond (and (= ty :A) (contains? (:params env) s)) (get-in p [:array :elem])
+                          (slice-t? ty) (second ty)))
+                  (:locals env))))
 
 (defn can-gen? [p env t] (or (not (slice-t? t)) (boolean (seq (sources p env (second t))))))
 
@@ -218,6 +229,7 @@
                          (if known? g (gen/fmap (fn [k] (list 'let [(tagged 'v :E) k] 'v)) g)))
               (opt-t? t) (gen/frequency [[1 (gen/return (if known? (symbol "nil") (list 'let [(tagged 'v t) (symbol "nil")] 'v)))]
                                          [2 (gen/fmap #(list 'some %) (leaf p env (second t) known?))]])
+              (= t :S) (gen/let [x (leaf p env :i32 true) f (gbool p env 0)] (list 'S x f))
               (= t :A) (garray p env)
               (slice-t? t) (gen/fmap first (gslice p env (second t) 1)))]
     (if (and (seq locals) (not (slice-t? t))) (gen/one-of [lit (gen/elements locals)]) lit)))
@@ -246,16 +258,18 @@
      (when lp
        [(gen/let [vs (apply gen/tuple (gen/return 0) (for [[_ ty] (:vars lp)] (gx p (dissoc env :tail) ty 1 true)))]
           (apply list 'recur (list '+ (:counter lp) 1) (rest vs)))])
-     (for [[lbl bt] blocks]
-       (gen/fmap #(list 'break lbl %) (gx p (dissoc env :tail) bt 1 true))))))
+     (for [[lbl bt bk?] blocks]
+       (gen/fmap #(list 'break lbl %) (gx p (dissoc env :tail) bt 1 bk?))))))
 
 (defn bind-local
-  "env with s bound to type t. A let or loop binding shadows a let-mut one of
-  that name, so s is no longer a place set! may write."
+  "env with s bound to type t. A let or loop binding shadows a let-mut or
+  parameter of that name, so s is no longer a place set! may write or an
+  array parameter subslice may borrow."
   [env s t]
   (-> env
       (update :locals #(conj (vec (remove (fn [[s2]] (= s2 s)) %)) [s t]))
-      (update :muts disj s)))
+      (update :muts (fnil disj #{}) s)
+      (update :params (fnil disj #{}) s)))
 
 (defn bind-mut [env s t] (-> (bind-local env s t) (update :muts (fnil conj #{}) s)))
 
@@ -269,10 +283,10 @@
   [p env t d known?]
   (let [env- (dissoc env :tail)
         sub (fn [ty k?] (gx p env- ty (dec d) k?))]
-    (gen/let [[lbl bt] (gen/elements (:escapes env))
+    (gen/let [[lbl bt bk?] (gen/elements (:escapes env))
               cnd (gbool p env- (dec d))
               sure gen/boolean
-              v (gx p env- bt 1 true)
+              v (gx p env- bt 1 bk?)
               x (sub t known?)
               ty (gen/elements (:types p))
               s (sub ty false)
@@ -317,15 +331,26 @@
                               body (same (bind-local env s ty))]
                      (list 'let [(if tag? (tagged s ty) s) init] body))))
       (on :let-mut)
-      (conj (w :let-mut (gen/let [s (gen/elements pool) ty (gen/elements (:types p)) tag? gen/boolean
-                                  init (sub ty tag?)
+      (conj (w :let-mut (gen/let [s (gen/elements pool)
+                                  ty (gen/elements (into [:bool :S :A] (:types p)))
+                                  tag? gen/boolean
+                                  init (if (= ty :bool) (gbool p env- (dec d)) (sub ty tag?))
                                   body (same (bind-mut env s ty))]
                           (list 'let-mut [(if tag? (tagged s ty) s) init] body))))
       ;; (set! s e) is an expression: its value is e's. It lands anywhere an
       ;; operand can, so a write often happens between reads of s
-      (and (on :set) (int-t? t))
-      (into (for [[s ty] (:locals env) :when (and (= ty t) (contains? (:muts env) s))]
-              (w :set (gen/fmap #(list 'set! s %) (sub t true)))))
+      (and (on :set) (not (slice-t? t)))
+      (into (concat
+             (for [[s ty] (:locals env) :when (and (= ty t) (contains? (:muts env) s))]
+               (w :set (gen/fmap #(list 'set! s %) (sub t true))))
+             (when (= t :i32)
+               (for [[s ty] (:locals env) :when (and (= ty :S) (contains? (:muts env) s))]
+                 (w :set (gen/fmap #(list 'set! (list '. s :sx) %) (sub :i32 true)))))
+             (when (= t (get-in p [:array :elem]))
+               (for [[s ty] (:locals env) :when (and (= ty :A) (contains? (:muts env) s))]
+                 (w :set (gen/let [i (gen/choose 0 (dec (get-in p [:array :len])))
+                                   v (sub t true)]
+                           (list 'set! (list 'aget s i) v)))))))
       (on :do)
       (conj (w :do (gen/let [ty (gen/elements (:types p)) s (sub ty false) e (same env)] (list 'do s e))))
       ;; a block of unknown type would need its breaks typed: an enum
@@ -336,8 +361,8 @@
       (conj (w :block (gen/bind (gen/fmap (fn [_] (keyword (str "b" (swap! (:st p) inc)))) (gen/return 0))
                                 (fn [lbl]
                                   (let [env2 (-> env
-                                                 (update-in [:tail :blocks] (fnil conj []) [lbl t])
-                                                 (update :escapes (fnil conj []) [lbl t]))]
+                                                 (update-in [:tail :blocks] (fnil conj []) [lbl t known?])
+                                                 (update :escapes (fnil conj []) [lbl t known?]))]
                                     (gen/let [pre (if (on :escape)
                                                     (gen/one-of [(gen/return nil)
                                                                  (gen/bind (gen/elements (:types p)) #(gescape p (dissoc env2 :tail) % (dec d) false))])
@@ -350,17 +375,22 @@
       (into (for [f (:fns env) :when (and (= t (:ret f)) (every? #(can-gen? p env %) (:params f)))]
               (w :call (gcall p env f d))))
       (on :loop)
-      (conj (w :loop (gen/let [ctype (gen/elements [:i32 :u8 :i64 :u16])
+      (conj (w :loop (gen/let [ctype (gen/elements (:types p))
                                n (gen/elements [0 1 2 5 17])
                       ;; distinct loop names: a repeated name would be one variable
                                vars (gen/fmap #(vec (vals (into {} (map (fn [[s ty]] [s [s ty]]) %))))
                                               (gen/vector (gen/tuple (gen/elements pool) (gen/elements (:vtypes p))) 0 2))]
                       (let [i (symbol (str "i" (swap! (:st p) inc)))
-                            env2 (reduce (fn [e [s ty]] (bind-local e s ty)) (bind-local env i ctype) vars)]
-                        (gen/let [inits (apply gen/tuple (gen/return nil) (for [[_ ty] vars] (sub ty true)))
+                            env1 (bind-local env i ctype)
+                            env2 (reduce (fn [e [s ty]] (bind-local e s ty)) env1 vars)]
+                        (gen/let [inits (second (reduce (fn [[e g] [s ty]]
+                                                          [(bind-local e s ty)
+                                                           (gen/bind g (fn [acc] (gen/fmap #(conj acc %) (gx p (dissoc e :tail) ty (dec d) true))))])
+                                                        [env1 (gen/return [])]
+                                                        vars))
                                   body (gx p (assoc-in env2 [:tail :loop] {:counter i :vars vars}) t (dec d) known?)
                                   exit (gx p (update env2 :tail dissoc :loop) t (dec d) known?)]
-                          (list 'loop (into [i (suffixed 0 ctype)] (mapcat (fn [[s ty] init] [(tagged s ty) init]) vars (rest inits)))
+                          (list 'loop (into [i (suffixed 0 ctype)] (mapcat (fn [[s ty] init] [(tagged s ty) init]) vars inits))
                                 (list 'if (list '< i (suffixed n ctype)) body exit)))))))
       ;; match arms keep the tail, so a recur or break can stand in one
       ;; (reach :match-in-tail)
@@ -414,12 +444,22 @@
     (if (<= d 0)
       (gen/one-of (cons (gen/elements [true false])
                         (for [[s ty] (:locals env) :when (= ty :bool)] (gen/return s))))
-      (gen/frequency [[1 (gen/elements [true false])]
-                      [4 (ints)]
-                      [(if (contains? (:on p) :match) 1 0)
-                       (gen/let [op (gen/elements ['= 'not=]) a (gx p env :E (dec d) false) b (gx p env :E (dec d) true)] (list op a b))]
-                      [1 (gen/let [op (gen/elements ['and 'or]) a (gbool p env (dec d)) b (gbool p env (dec d))] (list op a b))]
-                      [1 (gen/fmap #(list 'not %) (gbool p env (dec d)))]]))))
+      (gen/frequency (cond-> [[1 (gen/elements [true false])]
+                              [4 (ints)]
+                              [(if (contains? (:on p) :match) 1 0)
+                               (gen/let [op (gen/elements ['= 'not=]) a (gx p env :E (dec d) false) b (gx p env :E (dec d) true)] (list op a b))]
+                              [1 (gen/let [op (gen/elements ['and 'or]) a (gbool p env (dec d)) b (gbool p env (dec d))] (list op a b))]
+                              [1 (gen/fmap #(list 'not %) (gbool p env (dec d)))]]
+                       (and (contains? (:on p) :set)
+                            (some (fn [[s ty]] (and (= ty :bool) (contains? (:muts env) s))) (:locals env)))
+                       (conj [2 (gen/let [s (gen/elements (for [[s ty] (:locals env) :when (and (= ty :bool) (contains? (:muts env) s))] s))
+                                          v (gbool p env (dec d))]
+                                  (list 'set! s v))])
+                       (and (contains? (:on p) :set)
+                            (some (fn [[s ty]] (and (= ty :S) (contains? (:muts env) s))) (:locals env)))
+                       (conj [2 (gen/let [s (gen/elements (for [[s ty] (:locals env) :when (and (= ty :S) (contains? (:muts env) s))] s))
+                                          v (gbool p env (dec d))]
+                                  (list 'set! (list '. s :sf) v))]))))))
 
 (defn gx
   "A form of type t at depth budget d."
@@ -500,7 +540,8 @@
             params (gen/fmap #(vec (vals (into {} (map (fn [[s ty]] [s [s ty]]) %))))
                              (gen/fmap #(if first-param (cons first-param (remove (fn [[s]] (= s (first first-param))) %)) %)
                                        (gen/vector (gen/tuple (gen/elements pool) (gen/elements (or ptypes (:ptypes p)))) 0 max-params)))]
-    (let [env (reduce (fn [e [s t]] (bind-local e s t)) {:fns fns :locals []} params)
+    (let [env (reduce (fn [e [s t]] (-> (bind-local e s t) (update :params (fnil conj #{}) s)))
+                      {:fns fns :locals [] :params #{}} params)
           prev (peek fns)
           ;; with :aim-m3 each function first calls the one before it, so
           ;; every helper runs and a slice reaches a slice parameter
@@ -649,28 +690,37 @@
 
 (defn programs
   "Malm source text of one program, ending in main; with alloc? false,
-  never a generic or an alloc (malm verify encodes neither)."
-  [alloc?]
-  (gen/bind gen-policy
-            (fn [p]
-              (gen/let [p (gen/return (cond-> p (not alloc?) (assoc :aim-gen false)))
-                        gh (if (:aim-gen p) (gen/tuple (gen-generic p) (gen-hbuf p)) (gen/return nil))
-                        fns (reduce (fn [g k] (gen/bind g (fn [fns] (gen/fmap #(conj fns %) (helper p fns k)))))
-                                    (gen/return []) (range (:nfns p)))
-                        ;; with :aim-m3, main returns what the last helper does
-                        ;; (when an integer), so a call to it can stand anywhere
-                        main (if gh
-                               (gen-alloc-main p fns (first gh) (second gh))
-                               (gen-fn p fns 'main 0 (cond (:aim-u64 p) (gen/return :u64)
-                                                           (and (:aim-m3 p) (int-t? (:ret (peek fns)))) (gen/return (:ret (peek fns)))
-                                                           :else (gen/elements (:types p)))))]
-                (str/join "\n" (map data->text (concat [(list 'defenum 'E (:enum p))
-                                                        (list 'defarray 'A (get-in p [:array :len]) (tag (get-in p [:array :elem])))]
-                                                       (map :form gh)
-                                                       (map :form (conj fns main)))))))))
+  never a generic or an alloc (malm verify encodes neither); with bad? false,
+  forces :bad 0 so generated programs have no intentional type errors."
+  ([alloc?] (programs alloc? true))
+  ([alloc? bad?]
+   (gen/bind gen-policy
+             (fn [p]
+               (gen/let [p (gen/return (cond-> p
+                                         (not alloc?) (assoc :aim-gen false)
+                                         (not bad?) (assoc :bad 0)))
+                         gh (if (:aim-gen p) (gen/tuple (gen-generic p) (gen-hbuf p)) (gen/return nil))
+                         fns (reduce (fn [g k] (gen/bind g (fn [fns] (gen/fmap #(conj fns %) (helper p fns k)))))
+                                     (gen/return []) (range (:nfns p)))
+                         ;; with :aim-m3, main returns what the last helper does
+                         ;; (when an integer), so a call to it can stand anywhere
+                         main (if gh
+                                (gen-alloc-main p fns (first gh) (second gh))
+                                (gen-fn p fns 'main 0 (cond (:aim-u64 p) (gen/return :u64)
+                                                            (and (:aim-m3 p) (int-t? (:ret (peek fns)))) (gen/return (:ret (peek fns)))
+                                                            :else (gen/elements (:types p)))))]
+                 (str/join "\n" (map data->text (concat [(list 'defenum 'E (:enum p))
+                                                         (list 'defarray 'A (get-in p [:array :len]) (tag (get-in p [:array :elem])))
+                                                         (list 'defstruct 'S [(tagged 'sx :i32) (tagged 'sf :bool)])]
+                                                        (map :form gh)
+                                                        (map :form (conj fns main))))))))))
 
-(def gen-program (programs true))
+(def gen-program (programs true true))
 
 (def gen-encodable-program
   "A program of forms malm verify encodes for Z3: no generic, buf or alloc."
-  (programs false))
+  (programs false true))
+
+(def gen-clean-encodable-program
+  "A clean (well-typed, :bad 0) program of forms malm verify encodes for Z3."
+  (programs false false))
