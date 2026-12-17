@@ -50,16 +50,10 @@
   {:label "Bookmark this tab" :keys "Ctrl+D" :api "bookmark"}
   {:label "Bookmark all tabs (into a new folder)" :keys "Ctrl+Shift+D" :api "bookmark-all-tabs"}
   {:label "Add to reading list" :api "reading-list"}
-  {:label "YouTube workspace: browser and mpv" :keys "Cmd+O" :bin ["yt-play" "workspace"]}
-  {:label "YouTube: mpv fullscreen or back" :keys "Alt+Space v f" :bin ["yt-play" "fullscreen"]}
-  {:label "YouTube: mpv play or pause" :keys "Space / Alt+Space v Space" :bin ["yt-play" "pause"]}
-  {:label "YouTube: mpv back 10 s" :keys "h / Alt+Space v h" :bin ["yt-play" "seek" "-10"]}
-  {:label "YouTube: mpv forward 10 s" :keys "l / Alt+Space v l" :bin ["yt-play" "seek" "10"]}
+  {:label "YouTube workspace" :keys "Cmd+O" :bin ["yt-play" "workspace"]}
   {:label "YouTube: history" :keys "Ctrl+H" :bin ["yt-play" "goto" "history"]}
   {:label "YouTube: recommendations (home)" :keys "Ctrl+R" :bin ["yt-play" "goto" "home"]}
   {:label "YouTube: watch later" :keys "Ctrl+W" :bin ["yt-play" "goto" "watch-later"]}
-  {:label "YouTube: mpv next in its queue" :bin ["yt-play" "next"]}
-  {:label "YouTube: close mpv" :keys "Alt+Space v d" :bin ["yt-play" "stop"]}
   {:label "DevTools: open or close (developer tools, inspector)" :keys "Ctrl+Shift+I" :chord "ctrl+shift+i"}
   {:label "DevTools: inspect element (Elements)" :keys "Ctrl+Shift+C" :chord "ctrl+shift+c"}
   {:label "DevTools: console" :keys "Ctrl+Shift+J" :chord "ctrl+shift+j"}

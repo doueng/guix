@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="Cmd+O: a minimal YouTube browser beside one mpv on the AVD and the overlay plane (T489).">
+<meta name="description" content="Cmd+O: workspace 5 with one dedicated Chrome app-mode window for watching YouTube (T489, T534).">
 <meta name="varv-doc" content="T489">
 <title>The YouTube workspace: yt-play</title>
 <style>
@@ -30,41 +30,26 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 </style></head>
 <body><main>
 <h1>The YouTube workspace: yt-play</h1>
-<p class=sub>T489. Cmd+O shows workspace 5: YouTube in a minimal browser on the left third, one mpv on the rest. You browse on the left and watch on the right, and the page never plays a second copy.</p>
+<p class=sub>T489, simplified in T534. Cmd+O shows workspace 5, which holds one Chrome window of its own in app mode, used only for YouTube. The videos play in that window, with sound. The earlier mpv player and its warm resolver (yt_resolve.py) are gone.</p>
 
 <h2>Using it</h2>
 <ul>
-<li><b>Cmd+O</b> (or Cmd+Space o y) shows workspace 5. Anything not running starts: the browser, and mpv waiting idle. Then the layout is set.</li>
-<li>In the browser, opening any video plays it in mpv automatically (including YouTube's SPA navigation). <b>M</b> resends the page's video or plays a hovered thumbnail; <b>gm</b> hints video links and plays the one you pick. mpv replaces what it was playing in place.</li>
-<li><b>Unified keys</b> in either the browser or mpv: <b>f</b> starts Vimium link hints in Chrome, <b>j</b>/<b>k</b> scroll down/up, <b>u</b>/<b>d</b> scroll half a page up/down (focusing Chrome from mpv and ensuring Vimium normal mode), <b>h</b>/<b>l</b> scrub mpv back/forward 10 s, <b>Space</b> pauses/unpauses mpv (in browser normal mode only, so typing in search/comments and hint keys still work), and <b>Ctrl+H</b>, <b>Ctrl+R</b>, <b>Ctrl+W</b> jump YouTube to History, Recommendations (Home) and Watch Later.</li>
-<li><b>Alt+Space v</b> in the browser or in mpv: v f fullscreen, v Space pause, v h and v l seek 10 s, v d close. mpv's own keys work too.</li>
-<li>The first time, sign in to YouTube in that browser. It keeps its own profile (~/.var/app/com.google.Chrome/data/youtube-app), so your Chrome's login does not carry over.</li>
+<li><b>Cmd+O</b> (or Cmd+Space o y) shows workspace 5 and focuses the YouTube window. If the window is not running it starts, and if you moved it elsewhere it comes back to 5. It fills the workspace.</li>
+<li>Browse and watch as in any Chrome. Vimium's keys work as everywhere else, and YouTube's own keys (k, j, l, f) work when Vimium passes them through or the player has focus.</li>
+<li><b>Ctrl+H</b>, <b>Ctrl+R</b> and <b>Ctrl+W</b> in that window jump to History, Recommendations (Home) and Watch Later.</li>
+<li>The first time, sign in to YouTube in that window. It keeps its own profile (~/.var/app/com.google.Chrome/data/youtube-app), so your Chrome's login does not carry over.</li>
 </ul>
 
 <h2>The parts</h2>
 <ul>
-<li><b>The browser</b> is Chrome with <code>--app=https://www.youtube.com</code> on its own <code>--user-data-dir</code>: no tabs, toolbar or bookmarks. It runs with <code>--mute-audio</code>, and <code>--test-type</code> keeps Chrome's bar about the pipe's flag away. <code>yt-play workspace</code> starts it through <code>chrome-unified</code>. A profile of its own gets a DevTools pipe there, and <code>ext-reload autoload</code> loads its extensions with no click. <code>EXT_RELOAD_PROFILE=youtube</code> gives it the lines of <code>desktop/build/chrome/extensions.edn</code> without <code>:profiles</code>, plus youtube-quiet, and no ext-reload helper, since the hub drives one helper, your Chrome's. <code>--disable-blink-features=AutomationControlled</code> keeps <code>navigator.webdriver</code> false there (T494), and Google sign-in accepts the browser.</li>
-<li><b>youtube-quiet</b> (desktop/build/chrome/youtube-quiet) stops the page from playing. <code>play()</code> is refused, anything that starts is paused, and the player, hover previews and the miniplayer are hidden. Comments, descriptions, search and feeds stay. Only that browser loads it.</li>
-<li><b>M and gm</b> (vimium-cljs, <code>video.cljs</code>) post the page's URL, time and hovered link to ext-reload's hub at <code>POST 127.0.0.1:7357/play</code>. The hub lets in only an extension listed with <code>:play</code> in extensions.edn (checked by its Origin, which a page cannot forge). It then runs <code>yt-play send</code> with your session's WAYLAND_DISPLAY and SEGEL_SOCKET. No DevTools pipe into your Chrome is involved, so T494's Cloudflare fix stands.</li>
-<li><b>mpv</b> (app id dev.engstrand.YtPlayer) decodes on the AVD (<code>--hwdec=vaapi</code>) into <code>--vo=dmabuf-wayland</code>. segel can then put the video on the display's overlay plane, and its yt-player rule keeps glass off the window. yt-dlp takes VP9 SDR up to 1440p (<code>:max-height</code> in ~/.config/yt-play/config.edn), then H.264 up to 1080p, never AV1. One mpv takes every video over its IPC socket (<code>loadfile replace</code>).</li>
-<li><b>segel</b> (desktop/configs/segel/init.clj): SUPER+O, rules that put both windows on workspace 5 without glass, and app routes for the browser (Alt+Space v, Ctrl+L for the Vomnibar). <code>yt-play</code> sets the layout <code>[:hsplit {:ratio 1/3} browser mpv]</code> once both are up.</li>
+<li><b>The window</b> is Chrome with <code>--app=https://www.youtube.com</code> on its own <code>--user-data-dir</code>: no tabs, toolbar or bookmarks. <code>--test-type</code> keeps away Chrome's bar about the pipe's flag. <code>yt-play workspace</code> starts it through <code>chrome-unified</code>, which also turns on hardware video decode (docs/avd-chrome-decode.html). Because it has a profile of its own, it gets a DevTools pipe ($XDG_RUNTIME_DIR/yt-chrome-devtools), and <code>ext-reload autoload</code> loads your extensions with no click. <code>EXT_RELOAD_PROFILE=youtube</code> means no ext-reload helper, since the hub drives a single helper: your Chrome's.</li>
+<li><b>segel</b> (desktop/configs/segel/init.clj): Cmd+O runs <code>yt-play workspace</code>. The rule <code>youtube-browser</code> puts the window class <code>chrome-www.youtube.com__-Default</code> on workspace 5, and the app routes send Ctrl+H/R/W to <code>yt-play goto</code>.</li>
+<li><b>yt-play</b> (desktop/bin/yt-play): <code>workspace</code>, and <code>goto history|home|watch-later|URL</code>, which navigates the window over its DevTools pipe.</li>
 </ul>
-
-<h2>Watch history</h2>
-<div class='card warn'>Nothing is written back to YouTube's watch history. The page never plays, and YouTube records progress from its own player. The earlier design played the tab a moment, muted. A hidden page (<code>Target.createTarget {hidden: true}</code>) cannot do that: Chrome defers media in a page it has never shown, so it stays at readyState 0 even with <code>--disable-background-media-suspend</code> (tried on Chrome 159, T489). mpv keeps each video's place itself. It writes watch-later on every unload, so a video resumes where you left it unless M sent a time.</div>
 
 <h2>Checks</h2>
 <ul>
-<li><code>snabb desktop/build/yt-play/test.clj</code>, <code>node desktop/build/chrome/youtube-quiet/test.mjs [--e2e]</code>, vimium-cljs's <code>snabb test</code>, and ext-reload's <code>test.mjs</code> (the <code>/play</code> origin check).</li>
-<li><code>snabb desktop/build/yt-play/e2e.bb</code>: a nested segel (layout, glass, hwdec, reuse) and the chain from a headless Chrome through a test hub. It is silent: mpv on <code>--ao=null</code>, Chrome muted, local clips.</li>
-<li><code>snabb desktop/build/yt-play/live.bb --shots DIR</code>: the same on the real youtube.com, with screenshots (network).</li>
-<li>segel's <code>:video-plane</code> counter needs the real display: <code>yt-play status</code> shows it, and <code>desktop/build/yt-play/measure.bb</code> measures it.</li>
+<li><code>snabb desktop/build/yt-play/test.clj</code>: section URLs, page-target choice, and the Chrome flags (app mode, own profile, not muted).</li>
+<li><code>snabb desktop/build/yt-play/e2e.bb [--shots DIR]</code>: a nested segel on a test display with this repo's config. Cmd+O starts the real app-mode Chrome on a scratch profile and the test checks it lands on 5, focused and full width. A second Cmd+O starts nothing new, and a moved window comes back. Vimium is loaded and youtube-quiet is not. A real video plays in the window, not muted, and goto reaches History, Watch Later and Home. It needs the network.</li>
 </ul>
-
-<h2>After it lands</h2>
-<ol>
-<li>No <code>make switch</code> is needed: yt-play, ext-reload and segel's init.clj are linked from ~/guix. Run <code>herd restart ext-reload</code> so the hub serves <code>/play</code> (<code>make status</code> lists it as stale).</li>
-<li><code>ext-reload vimium-cljs</code> rebuilds vimium-cljs and reloads it in your Chrome. The YouTube browser loads it fresh each time it starts.</li>
-<li>segel reloads init.clj on save; a re-login also does it. Then press Cmd+O and sign in to YouTube once in the new browser.</li>
-</ol>
 </main></body></html>

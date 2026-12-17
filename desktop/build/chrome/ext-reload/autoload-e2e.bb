@@ -50,8 +50,8 @@
   (check "a Chrome of no profile gets the lines without :profiles" (= ["a"] (keys (ext-reload/for-profile reg nil))))
   (check "the youtube browser gets those and its own" (= ["a" "q"] (keys (ext-reload/for-profile reg "youtube"))))
   (check "another profile's Chrome does not get the youtube line" (= ["a"] (keys (ext-reload/for-profile reg "other")))))
-(check "youtube-quiet is the youtube browser's alone"
-       (= ["youtube"] (:profiles (get (ext-reload/registry) "youtube-quiet"))))
+(check "the youtube browser gets every extension of yours, as your Chrome does"
+       (= (keys (ext-reload/registry)) (keys (ext-reload/for-profile (ext-reload/registry) "youtube"))))
 (let [d (str (fs/create-temp-dir {:prefix "autoload-unit-"}))
       _ (devtools/prepare! d)
       fake (p/process (devtools/wrap ["bash" "-c" stand-in] d))]

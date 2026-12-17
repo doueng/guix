@@ -240,7 +240,6 @@
 
 (def ^:private youtube-ws 5)
 (def ^:private youtube-class "chrome-www.youtube.com__-Default")
-(def ^:private yt-player-class "dev.engstrand.YtPlayer")
 
 (defn- yt-play! [& args]
   (apply defaults/spawn!
@@ -248,33 +247,9 @@
              (str (System/getenv "HOME") "/.local/bin/yt-play"))
          args))
 
-(defn- yt-browser-window
-  "The YouTube workspace's Chrome window id, or nil."
-  []
-  (some #(when (= youtube-class (:class %)) (:id %)) (vm/windows)))
-
-(defn- yt-chrome-key!
-  "From the YouTube workspace's mpv: focus the YouTube browser, ensure Vimium
-  is in normal mode (Escape), and send CHORD (F, J, K, U, D)."
-  [chord]
-  (when-let [id (yt-browser-window)]
-    (when (not= id (vm/focused)) (vm/focus! id))
-    (let [{esc-mods :mods esc-code :keycode} (keys/parse-chord "ESCAPE")
-          {:keys [mods keycode]} (keys/parse-chord chord)]
-      (core/send-key! esc-mods esc-code)
-      (core/send-key! mods keycode))))
-
 (defn- youtube-workspace! []
   (vm/switch-workspace! youtube-ws)
   (yt-play! "workspace"))
-
-(def ^:private video-group
-  ["v" {:title "Video in mpv"
-        :keys [["f" {:label "Toggle fullscreen" :fn #(yt-play! "fullscreen")}]
-               ["SPC" {:label "Play or pause" :fn #(yt-play! "pause")}]
-               ["h" {:label "Back 10 s" :fn #(yt-play! "seek" "-10")}]
-               ["l" {:label "Forward 10 s" :fn #(yt-play! "seek" "10")}]
-               ["d" {:label "Close the player" :fn #(yt-play! "stop")}]]}])
 
 (def ^:private chrome-leader
   {:title "Chrome"
@@ -321,7 +296,6 @@
              (keys/register-bind "XF86LaunchA" {:label "Connect AirPods" :on-press #(sh! "~/.local/bin/connect-airpods")})
              (keys/register-leader-tree :local-rex rex-leader)
              (keys/register-leader-tree :local-chrome chrome-leader)
-             (keys/register-leader-tree :local-yt {:title "YouTube player" :keys [video-group]})
              (keys/register-app-route {:class "google-chrome" :chord "ALT+E" :remap "CTRL+SHIFT+E"})
              (keys/register-app-route {:class "google-chrome" :chord "CTRL+T" :remap "CTRL+SHIFT+Y"})
              (keys/register-app-route {:class "google-chrome" :chord "CTRL+L" :remap "CTRL+SHIFT+H"})
@@ -337,28 +311,15 @@
                                            (keys/register-app-route {:class kaj-pane-class :chord (str "CTRL+" n) :label (str "Kaj tab " n)
                                                                      :fn #(show-tab! n)})))
                              r (range 1 10)))
-             (keys/register-app-route {:class yt-player-class :chord "ALT+SPACE" :leader :local-yt})
-             (as-> r (reduce (fn [r [k lbl]]
-                               (keys/register-app-route r {:class yt-player-class :chord k
-                                                           :label (str "YouTube: " lbl)
-                                                           :fn #(yt-chrome-key! k)}))
-                             r [["F" "Vimium link hints"] ["J" "scroll down"] ["K" "scroll up"]
-                                ["U" "half page up"] ["D" "half page down"]]))
-             (as-> r (reduce (fn [r cls]
-                               (-> r
-                                   (keys/register-app-route {:class cls :chord "CTRL+H" :label "YouTube: history" :fn #(yt-play! "goto" "history")})
-                                   (keys/register-app-route {:class cls :chord "CTRL+R" :label "YouTube: recommendations" :fn #(yt-play! "goto" "home")})
-                                   (keys/register-app-route {:class cls :chord "CTRL+W" :label "YouTube: watch later" :fn #(yt-play! "goto" "watch-later")})))
-                             r [yt-player-class youtube-class]))
-             (keys/register-app-route {:class youtube-class :chord "ALT+SPACE" :leader :local-yt})
+             (keys/register-app-route {:class youtube-class :chord "CTRL+H" :label "YouTube: history" :fn #(yt-play! "goto" "history")})
+             (keys/register-app-route {:class youtube-class :chord "CTRL+R" :label "YouTube: recommendations" :fn #(yt-play! "goto" "home")})
+             (keys/register-app-route {:class youtube-class :chord "CTRL+W" :label "YouTube: watch later" :fn #(yt-play! "goto" "watch-later")})
              (keys/register-app-route {:class youtube-class :chord "CTRL+L" :remap "CTRL+SHIFT+H"})
              (keys/register-app-route {:class "google-chrome" :chord "ALT+SPACE" :leader :local-chrome}))))
 
 (vm/set-rule! {:name "glass-all" :glass true})
 (vm/set-rule! {:name "chrome-opaque" :class "^google-chrome" :glass false})
 (vm/set-rule! {:name "youtube-browser" :class "^chrome-www\\.youtube\\.com__-Default$" :workspace youtube-ws :glass false})
-;; :glass false keeps mpv on the DRM overlay plane instead of GPU composition.
-(vm/set-rule! {:name "yt-player" :class "^dev\\.engstrand\\.YtPlayer$" :workspace youtube-ws :glass false})
 (vm/set-rule! {:name "intellij-workspace" :class "^jetbrains-idea$" :workspace 4})
 (vm/set-rule! {:name "varv-popup" :class "^dev\\.engstrand\\.VarvPopup$"
                :float true :w 760 :h 300 :center true

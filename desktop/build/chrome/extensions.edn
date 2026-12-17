@@ -1,3 +1,2 @@
 {"cookie-autoaccept" {:dir "cookie-autoaccept" :build ["snabb" "build"]}
- "vimium-cljs"       {:dir "vimium-cljs" :build ["snabb" "build"] :play true}
- "youtube-quiet"     {:dir "youtube-quiet" :ext "." :profiles ["youtube"]}}
+ "vimium-cljs"       {:dir "vimium-cljs" :build ["snabb" "build"]}}

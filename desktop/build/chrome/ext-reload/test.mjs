@@ -1,7 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
-import { createServer, request } from 'node:http';
-import { createServer as createNetServer } from 'node:net';
+import { createServer } from 'node:http';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -49,19 +48,14 @@ writeFileSync(join(proj, 'build.json'), JSON.stringify({
   'ext/manifest.json': manifest('1.1', { incognito: 'split', commands: { go: { description: 'go', suggested_key: { default: 'Ctrl+Shift+Y' } } } }),
 }));
 const config = join(tmp, 'extensions.edn');
-writeFileSync(config, `{"target" {:dir "${proj}" :ext "ext" :play true :build ["snabb" "-e" "(doseq [[f s] (cheshire.core/parse-string (slurp \\"build.json\\"))] (spit f s))"]}
+writeFileSync(config, `{"target" {:dir "${proj}" :ext "ext" :build ["snabb" "-e" "(doseq [[f s] (cheshire.core/parse-string (slurp \\"build.json\\"))] (spit f s))"]}
  "missing" {:dir "${proj}" :ext "ext2"}
  "quiet" {:dir "${proj}" :ext "ext2" :profiles ["youtube"]}}`);
-const ytPlay = join(tmp, 'yt-play');
-writeFileSync(ytPlay, '#!/usr/bin/env bash\nprintf "%s|" "$@"; echo; [[ $2 != *novideo* ]]\n');
-spawnSync('chmod', ['+x', ytPlay]);
 mkdirSync(join(proj, 'ext2'));
 writeFileSync(join(proj, 'ext2/manifest.json'), JSON.stringify({ manifest_version: 3, name: 'never loaded', version: '1' }));
 const prefs = join(tmp, 'Preferences');
 writeFileSync(prefs, JSON.stringify({ extensions: { settings: { [keyId]: { location: 4 } } } }));
-const mpvSock = join(tmp, 'mpv.sock');
-const env = { ...process.env, EXT_RELOAD_PORT: String(PORT), EXT_RELOAD_CONFIG: config, EXT_RELOAD_YT_PLAY: ytPlay,
-              YT_PLAY_SOCKET: mpvSock,
+const env = { ...process.env, EXT_RELOAD_PORT: String(PORT), EXT_RELOAD_CONFIG: config,
               EXT_RELOAD_HELPER_SRC: helperSrc, EXT_RELOAD_HELPER_DIR: helperDir, EXT_RELOAD_CHROME_PREFS: prefs };
 const cli = (...args) => spawnSync('bb', [BIN, ...args], { env, encoding: 'utf8' });
 
@@ -74,58 +68,6 @@ try {
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /helper is not connected/, 'says so when Chrome has no helper');
 
-  const play = (origin, body) => new Promise((res, rej) => {
-    const req = request({ host: '127.0.0.1', port: PORT, path: '/play', method: 'POST',
-                          headers: { 'content-type': 'application/json', ...(origin && { origin }) } },
-      (resp) => { let s = ''; resp.on('data', (d) => (s += d)); resp.on('end', () => res({ status: resp.statusCode, body: s })); });
-    req.on('error', rej);
-    req.end(JSON.stringify(body));
-  });
-  const video = { url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ', start: 75.5, hovered: 'https://www.youtube.com/watch?v=abcdefghijk' };
-  let p = await play(`chrome-extension://${keyId}`, video);
-  assert.equal(p.status, 200, p.body);
-  assert.deepEqual(JSON.parse(p.body), { ok: true, message: `send|${video.url}|--start|75.5|--hovered|${video.hovered}|` },
-    'the listed extension gets yt-play send with the page\'s URL, time and hovered link');
-  p = await play(`chrome-extension://${keyId}`, { url: 'https://www.youtube.com/novideo' });
-  assert.equal(JSON.parse(p.body).ok, false, 'yt-play\'s failure comes back as ok false');
-  for (const origin of [undefined, 'https://evil.example', 'chrome-extension://abcdefghijklmnopabcdefghijklmnop']) {
-    p = await play(origin, video);
-    assert.equal(p.status, 403, `origin ${origin} is refused`);
-  }
-  // /mpv: direct IPC to mpv's Unix socket (pause, seek), same origin check.
-  const postMpv = (origin, body) => new Promise((res, rej) => {
-    const req = request({ host: '127.0.0.1', port: PORT, path: '/mpv', method: 'POST',
-                          headers: { 'content-type': 'application/json', ...(origin && { origin }) } },
-      (resp) => { let s = ''; resp.on('data', (d) => (s += d)); resp.on('end', () => res({ status: resp.statusCode, body: s })); });
-    req.on('error', rej);
-    req.end(JSON.stringify(body));
-  });
-  const mpvSeen = [];
-  const mpvServer = createNetServer((c) => {
-    let b = '';
-    c.on('data', (d) => {
-      b += d;
-      for (let i; (i = b.indexOf('\n')) >= 0; b = b.slice(i + 1)) {
-        const msg = JSON.parse(b.slice(0, i));
-        mpvSeen.push(msg.command);
-        c.write(JSON.stringify({ request_id: msg.request_id, error: 'success' }) + '\n');
-      }
-    });
-  });
-  await new Promise((r) => mpvServer.listen(mpvSock, r));
-  try {
-    let m = await postMpv(`chrome-extension://${keyId}`, { action: 'pause' });
-    assert.equal(m.status, 200, m.body);
-    assert.deepEqual(JSON.parse(m.body), { ok: true });
-    m = await postMpv(`chrome-extension://${keyId}`, { action: 'seek', seconds: -10 });
-    assert.equal(m.status, 200, m.body);
-    assert.deepEqual(JSON.parse(m.body), { ok: true });
-    assert.deepEqual(mpvSeen, [['cycle', 'pause'], ['seek', -10.0, 'relative']]);
-    for (const origin of [undefined, 'https://evil.example']) {
-      m = await postMpv(origin, { action: 'pause' });
-      assert.equal(m.status, 403, `/mpv origin ${origin} is refused`);
-    }
-  } finally { mpvServer.close(); }
   r = cli('load', 'quiet', '--no-build');
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /quiet is for youtube's Chrome only/, 'a profile\'s extension never goes to your Chrome');

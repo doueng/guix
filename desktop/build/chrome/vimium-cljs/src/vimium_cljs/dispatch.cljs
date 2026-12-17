@@ -108,7 +108,7 @@
   reads its keys there, so in the top frame Escape would never reach it (in Docs it finds no text)."
   #{"enterVisualMode" "enterVisualLineMode" "LinkHints.activateMode" "LinkHints.activateModeToOpenInNewTab"
     "LinkHints.activateModeToOpenInNewForegroundTab" "LinkHints.activateModeWithQueue"
-    "LinkHints.activateModeToCopyLinkUrl" "LinkHints.activateModeToPlayInMpv"})
+    "LinkHints.activateModeToCopyLinkUrl"})
 
 (defn command-frame
   "Where COMMAND (with INFO from commands/by-name) runs: :bg in the service worker, :top in

@@ -1,14 +1,12 @@
 (define-module (engstrand features video)
   #:use-module (engstrand asahi video)
   #:use-module (engstrand features packages)
-  #:use-module (engstrand packages mpv)
   #:use-module (gnu home services)
   #:use-module (gnu home services shepherd)
   #:use-module ((gnu packages video) #:select (libva-utils))
   #:use-module (gnu services)
   #:use-module (gnu services shepherd)
   #:use-module (guix gexp)
-  #:re-export (mpv-unpropagated)
   #:export (feature-familiar-video))
 
 (define %avd-firmware-service
@@ -72,7 +70,7 @@
 (define (feature-familiar-video)
   (feature-package-set
    'familiar-video
-   #:home-packages (list libva-v4l2-request-avd libva-utils mpv-unpropagated)
+   #:home-packages (list libva-v4l2-request-avd libva-utils)
    #:system-services (list %avd-firmware-service)
    #:home-services (list %libva-drivers-service
                          %chrome-libva-service

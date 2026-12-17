@@ -9,8 +9,7 @@
             [vimium-cljs.dispatch :as dispatch]
             [vimium-cljs.exclusions :as exclusions]
             [vimium-cljs.keys :as keys]
-            [vimium-cljs.config :as config]
-            [vimium-cljs.video :as video]))
+            [vimium-cljs.config :as config]))
 
 (def top? (identical? js/window (.-top js/window)))
 
@@ -51,24 +50,10 @@
 
 (def conf
   (let [m (keys/effective-mappings (keys/mappings-text config/key-mappings))
-        t (keys/trie m)
-        yt-m (keys/effective-mappings (keys/mappings-text (concat config/key-mappings video/yt-mappings)))
-        yt-t (keys/trie yt-m)]
-    {:trie t :yt-trie yt-t :mapkeys (:mapkeys m)
+        t (keys/trie m)]
+    {:trie t :mapkeys (:mapkeys m)
      :vim-escape? (not (contains? t "<c-[>"))
      :ignore-layout config/ignore-keyboard-layout}))
-
-(defn- yt-quiet?
-  "Whether this page is inside the YouTube workspace's browser (youtube-quiet
-  sets documentElement.dataset.ytQuiet = \"on\" at document_start)."
-  []
-  (let [on? (fn [^js doc]
-              (= "on" (when-let [^js el (some-> doc .-documentElement)]
-                        (.getAttribute el "data-yt-quiet"))))]
-    (or (on? js/document)
-        (when-not top?
-          (try (on? (.-document (.-top js/window)))
-               (catch :default _ false))))))
 
 (defn rule
   "{:enabled :pass-keys} for this frame, merging the tab URL's rule."
@@ -126,52 +111,7 @@
         links #(filterv (fn [[el]] (dom/link-href el)) all)]
     (case mode
       "copy" (links)
-      "mpv" (let [ls (links)] (or (not-empty (filterv (fn [[el]] (video/video-href? (dom/link-href el))) ls)) ls))
       all)))
-
-(defonce ^:private last-autoplayed (atom nil))
-
-(defn- maybe-auto-play!
-  "In the YouTube workspace browser (youtube-quiet sets data-yt-quiet=\"on\"),
-  automatically send any opened video page to mpv without waiting for Shift+M.
-  Deduplicates by video id until navigating away to a non-video page."
-  []
-  (when (and top? (yt-quiet?))
-    (let [href (.-href js/location)
-          id (video/video-id href)]
-      (if-not id
-        (reset! last-autoplayed nil)
-        (when (not= id @last-autoplayed)
-          (reset! last-autoplayed id)
-          (-> (send! {:type "play-in-mpv" :body (video/request href nil nil)})
-              (.then (fn [^js r]
-                       (when (or (nil? r) (not (.-ok r)))
-                         (hud! (or (some-> r .-message) "No answer from ext-reload's hub: herd status ext-reload")))))))))))
-
-(defn play-in-mpv!
-  "Send BODY (video/request) to the YouTube workspace's mpv, through the service worker, and
-  show what it answered."
-  [body]
-  (-> (send! {:type "play-in-mpv" :body body})
-      (.then (fn [^js r] (hud! (or (some-> r .-message) "No answer from ext-reload's hub: herd status ext-reload"))))))
-
-(defn mpv-action!
-  "Send a fast player control (pause, seek) to the YouTube workspace's mpv via
-  ext-reload's /mpv endpoint. Silent on success (mpv's OSD shows it)."
-  [body]
-  (-> (send! {:type "mpv" :body body})
-      (.then (fn [^js r]
-               (when (or (nil? r) (and (not (.-ok r)) (some-> r .-message)))
-                 (hud! (or (some-> r .-message) "No answer from ext-reload's hub: herd status ext-reload")))))))
-
-(defn- play-page-in-mpv!
-  "M: this page's video from where its main video stands, or the link under the mouse."
-  []
-  (let [main (.querySelector js/document "video.html5-main-video")
-        times (keep (fn [^js v] (some-> v .-currentTime)) (cons main (array-seq (.querySelectorAll js/document "video"))))
-        ^js hovered (some-> (last (array-seq (.querySelectorAll js/document ":hover"))) (.closest "a[href]"))]
-    (play-in-mpv! (video/request (.-href js/location) (video/page-time times)
-                                 (some-> hovered .-href)))))
 
 (defn hints-collect! [mode]
   (let [cands (if (and (> (.-innerWidth js/window) 3) (> (.-innerHeight js/window) 3)) (hint-candidates mode) [])]
@@ -213,7 +153,6 @@
       "copy" (when href
                (send! {:type "clipboard-write" :text href})
                (hud! (str "Yanked " href)))
-      "mpv" (if (and href (not js-href?)) (play-in-mpv! (video/request href nil nil)) (hud! "Not a link"))
       ("newtab" "newtab-fg" "queue")
       (if (and href (not js-href?))
         (send! {:type "open-url" :url href :active (= mode "newtab-fg") :next true})
@@ -424,11 +363,6 @@
    "LinkHints.activateModeToOpenInNewForegroundTab" (fn [_] (request-hints! "newtab-fg"))
    "LinkHints.activateModeWithQueue" (fn [_] (request-hints! "queue"))
    "LinkHints.activateModeToCopyLinkUrl" (fn [_] (request-hints! "copy"))
-   "LinkHints.activateModeToPlayInMpv" (fn [_] (request-hints! "mpv"))
-   "playInMpv" (fn [_] (play-page-in-mpv!))
-   "mpvSeekBack" (fn [n] (mpv-action! {:action "seek" :seconds (* -10 n)}))
-   "mpvSeekForward" (fn [n] (mpv-action! {:action "seek" :seconds (* 10 n)}))
-   "mpvTogglePause" (fn [_] (mpv-action! {:action "pause"}))
    "Vomnibar.activate" (fn [_] (vomnibar! "omni" false))
    "Vomnibar.activateInNewTab" (fn [_] (vomnibar! "omni" true))
    "Vomnibar.activateBookmarks" (fn [_] (vomnibar! "bookmarks" false))
@@ -579,7 +513,7 @@
           esc? (keys/escape? ev ks vim-escape?)]
       (let [m (:name @mode)
             {:keys [enabled pass-keys]} (rule)
-            trie (if (yt-quiet?) (:yt-trie conf) (:trie conf))
+            trie (:trie conf)
             {:keys [state effect]} (dispatch/decide {:trie trie :pass-keys pass-keys :enabled enabled}
                                                     {:mode m :keys @key-state :suspended @typing-suspended}
                                                     (focus-kind e)
@@ -672,7 +606,7 @@
     "focus-frame" (do (.focus js/window) (dom/flash! (.-documentElement js/document)) false)
     "scroll-to" (do (jump-to! {:x (.-x msg) :y (.-y msg)}) false)
     "ping" (do (respond true) false)
-    "url-changed" (do (scroll/url-changed!) (maybe-auto-play!) false)
+    "url-changed" (do (scroll/url-changed!) false)
     false))
 
 (defn- on-window-message [^js e]
@@ -723,16 +657,14 @@
     (listen! js/window "focus" on-window-focus false)
     (when top?
       (ui/watch-frame! (fn [kind] (swap! indicator-state assoc :frame kind) (draw-indicator!) (when-not kind (js/setTimeout #(refresh-indicator! true) 0))))
-      (listen! js/window "mousemove" (fn [^js e] (ui/pointer-at! (.-clientX e) (.-clientY e))) true)
-      (listen! js/window "popstate" (fn [_] (maybe-auto-play!)) false)
-      (listen! js/window "yt-navigate-finish" (fn [_] (maybe-auto-play!)) false))
+      (listen! js/window "mousemove" (fn [^js e] (ui/pointer-at! (.-clientX e) (.-clientY e))) true))
     (scroll/install!)
     (listen! js/window "message" on-window-message false)
     (.addEventListener js/document "DOMContentLoaded" mark-ready!)
     (js/chrome.runtime.onMessage.addListener on-message)
     (ui/set-user-css! config/link-hint-css)
     (when-not (= "loading" (.-readyState js/document)) (mark-ready!))
-    (let [start #(do (when top? (draw-indicator!) (maybe-auto-play!)) (refresh-indicator! true))]
+    (let [start #(do (when top? (draw-indicator!)) (refresh-indicator! true))]
       (if (= "loading" (.-readyState js/document))
         (.addEventListener js/document "DOMContentLoaded" start)
         (start)))

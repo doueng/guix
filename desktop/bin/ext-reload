@@ -26,14 +26,11 @@
             [clojure.edn :as edn]
             [clojure.string :as str]
             [org.httpkit.server :as server]
-            [babashka.classpath :as classpath])
-  (:import (java.net URI UnixDomainSocketAddress)
-           (java.nio.channels Channels SocketChannel)))
+            [babashka.classpath :as classpath]))
 
 (def bin-dir (str (fs/parent (fs/real-path *file*))))
 (classpath/add-classpath (str (fs/path bin-dir "../lib")))
-(require '[chrome-devtools :as devtools]
-         '[session])
+(require '[chrome-devtools :as devtools])
 
 (def port (parse-long (or (System/getenv "EXT_RELOAD_PORT") "7357")))
 (def home (System/getenv "HOME"))
@@ -123,182 +120,9 @@
         r))
     {:ok false :error "helper-not-connected"}))
 
-(defn play-origins []
-  (set (for [[_ e] (registry) :when (:play e) :let [id (manifest-id (manifest e))] :when id]
-         (str "chrome-extension://" id))))
-
-(def yt-play (or (System/getenv "EXT_RELOAD_YT_PLAY") (str (fs/path bin-dir "yt-play"))))
-(def yt-resolve-script (str (fs/normalize (fs/path bin-dir "../lib/yt_resolve.py"))))
-(defonce resolver-proc (atom nil))
-
-(defn- yt-runtime-dir []
-  (or (not-empty (System/getenv "XDG_RUNTIME_DIR"))
-      (str "/run/user/" (str/trim (:out (process/sh "id" "-u"))))))
-
-(defn- yt-state-dir []
-  (or (not-empty (System/getenv "YT_PLAY_STATE")) (str (yt-runtime-dir) "/yt-play")))
-
-(defn- yt-resolve-socket []
-  (or (not-empty (System/getenv "YT_PLAY_RESOLVE_SOCKET")) (str (yt-state-dir) "/resolve.sock")))
-
-(defn- yt-resolved-file [] (str (yt-state-dir) "/resolved.json"))
-
-(defn- yt-max-height []
-  (or (:max-height (try (edn/read-string (slurp (str (or (not-empty (System/getenv "XDG_CONFIG_HOME")) (str home "/.config"))
-                                                     "/yt-play/config.edn")))
-                        (catch Exception _ nil)))
-      1440))
-
-(defn- resolve-ipc! [req]
-  (let [sock (yt-resolve-socket)]
-    (when (fs/exists? sock)
-      (try
-        (with-open [ch (SocketChannel/open (UnixDomainSocketAddress/of ^String sock))]
-          (let [out (Channels/newOutputStream ch)
-                in (java.io.BufferedReader. (java.io.InputStreamReader. (Channels/newInputStream ch) "UTF-8"))]
-            (.write out (.getBytes ^String (str (json/generate-string req) "\n") "UTF-8"))
-            (.flush out)
-            (when-let [line (.readLine in)]
-              (json/parse-string line true))))
-        (catch Exception _ nil)))))
-
-(defn- fast-play-enabled? []
-  (and (nil? (not-empty (System/getenv "EXT_RELOAD_YT_PLAY")))
-       (nil? (not-empty (System/getenv "YT_PLAY_WATCH_URL")))
-       (fs/exists? yt-resolve-script)))
-
-(defn- ensure-resolver!
-  "Keep one warm yt_resolve.py daemon running alongside ext-reload serve."
-  []
-  (when (fast-play-enabled?)
-    (or (:ok (resolve-ipc! {:op "ping"}))
-        (locking resolver-proc
-          (or (:ok (resolve-ipc! {:op "ping"}))
-              (when-let [py (or (some-> (fs/which "python3") str) (str home "/.guix-home/profile/bin/python3"))]
-                (fs/create-dirs (yt-state-dir))
-                (let [proc (process/process [py yt-resolve-script "serve" (yt-resolve-socket) (yt-resolved-file)]
-                                            {:in "" :out :discard :err :discard})]
-                  (reset! resolver-proc proc)
-                  (loop [i 0]
-                    (cond (:ok (resolve-ipc! {:op "ping"})) true
-                          (< i 40) (do (Thread/sleep 50) (recur (inc i)))
-                          :else false)))))))))
-
-(defn- parse-yt-time [s]
-  (when s
-    (if (re-matches #"\d+(\.\d+)?" s)
-      (parse-double s)
-      (when-let [[_ h m sec] (re-matches #"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?" s)]
-        (when (or h m sec)
-          (double (+ (* 3600 (parse-long (or h "0"))) (* 60 (parse-long (or m "0"))) (parse-long (or sec "0")))))))))
-
-(def ^:private yt-hosts #{"youtube.com" "www.youtube.com" "m.youtube.com" "music.youtube.com" "youtu.be"})
-
-(defn- parse-yt-url [s]
-  (when-let [u (try (URI. (str/trim (str s))) (catch Exception _ nil))]
-    (let [host (some-> (.getHost u) str/lower-case)
-          path (or (.getPath u) "")
-          q (into {} (for [kv (str/split (or (.getRawQuery u) "") #"&")
-                           :let [[k v] (str/split kv #"=" 2)]
-                           :when (not (str/blank? k))]
-                       [k (java.net.URLDecoder/decode (or v "") "UTF-8")]))
-          id (cond (not (yt-hosts host)) nil
-                   (= host "youtu.be") (second (re-matches #"/([A-Za-z0-9_-]{11})/?" path))
-                   (re-matches #"/watch/?" path) (get q "v")
-                   :else (second (re-matches #"/(?:shorts|live|embed|v)/([A-Za-z0-9_-]{11})/?" path)))]
-      (when (and id (re-matches #"[A-Za-z0-9_-]{11}" id))
-        {:id id :start (parse-yt-time (get q "t" (get q "start")))}))))
-
-(defn- plan-yt [{:keys [url start hovered]}]
-  (let [start (when (and (number? start) (pos? start)) (double start))]
-    (if-let [v (parse-yt-url url)]
-      {:url (str "https://www.youtube.com/watch?v=" (:id v)) :start (or start (:start v))}
-      (when-let [v (parse-yt-url hovered)]
-        {:url (str "https://www.youtube.com/watch?v=" (:id v)) :start (:start v)}))))
-
-(defn mpv-socket []
-  (or (not-empty (System/getenv "YT_PLAY_SOCKET"))
-      (str (yt-runtime-dir) "/yt-mpv.sock")))
-
-(defn mpv-ipc!
-  "Send COMMAND to the YouTube workspace's mpv over its Unix IPC socket;
-  returns its reply map or nil when no player listens."
-  [command]
-  (let [sock (mpv-socket)]
-    (when (fs/exists? sock)
-      (try
-        (with-open [ch (SocketChannel/open (UnixDomainSocketAddress/of ^String sock))]
-          (let [out (Channels/newOutputStream ch)
-                in (java.io.BufferedReader. (java.io.InputStreamReader. (Channels/newInputStream ch) "UTF-8"))
-                id (+ 1 (rand-int 1000000))]
-            (.write out (.getBytes ^String (str (json/generate-string {:command command :request_id id}) "\n") "UTF-8"))
-            (.flush out)
-            (loop []
-              (when-let [line (.readLine in)]
-                (let [m (try (json/parse-string line true) (catch Exception _ nil))]
-                  (if (= id (:request_id m)) m (recur)))))))
-        (catch Exception _ nil)))))
-
-(defn- run-yt-play-send! [{:keys [url start hovered]}]
-  (let [argv (cond-> [yt-play "send" url]
-               (number? start) (conj "--start" (str (max 0.0 (double start))))
-               (string? hovered) (conj "--hovered" hovered))
-        {:keys [exit out err]} (apply process/sh {:extra-env (or (session/wayland-env) {}) :in ""} "timeout" "30" argv)]
-    {:ok (zero? exit)
-     :message (or (not-empty (str/trim (str out))) (last (str/split-lines (str err))) "yt-play failed")}))
-
-(defn play!
-  "Play what the page points at in the YouTube workspace's mpv. Fast path resolves
-  via the warm yt_resolve.py daemon (~0.25 s) and sends loadfile directly over
-  mpv's IPC socket (no subprocess); falls back to yt-play send when mpv is not
-  running yet or in test mode."
-  [{:keys [url title] :as req}]
-  (if-not (string? url)
-    {:ok false :message "no url"}
-    (if (fast-play-enabled?)
-      (if-let [{canon :url s :start} (plan-yt req)]
-        (do
-          (when (ensure-resolver!)
-            (resolve-ipc! (cond-> {:op "resolve" :url canon :max_height (yt-max-height)}
-                            (string? title) (assoc :title title))))
-          (if (mpv-ipc! ["get_property" "pid"])
-            (do (mpv-ipc! (cond-> ["loadfile" canon "replace"] s (conj -1 (str "start=" s))))
-                (mpv-ipc! ["set_property" "pause" false])
-                {:ok true :message (str "Playing in mpv" (when s (format " from %d:%02d" (long (quot s 60)) (long (mod s 60)))))})
-            (run-yt-play-send! req)))
-        {:ok false :message "Not a video: open one, point at one, or hint one with gm"})
-      (run-yt-play-send! req))))
-
-(defn mpv!
-  "Fast mpv control for the YouTube workspace browser (h/l seek, Space pause).
-  Talks directly to mpv's IPC socket with no subprocess."
-  [{:keys [action seconds]}]
-  (let [cmd (case action
-              "pause" ["cycle" "pause"]
-              "seek" (when (number? seconds) ["seek" (double seconds) "relative"])
-              nil)]
-    (if-not cmd
-      {:ok false :message "unknown mpv action"}
-      (if-let [r (mpv-ipc! cmd)]
-        (cond-> {:ok (= "success" (:error r))}
-          (not= "success" (:error r)) (assoc :message (:error r)))
-        {:ok false :message "No player running."}))))
-
 (defn api-handler [{:keys [uri request-method headers body] :as req}]
   (cond
     (= uri "/reloader") (ws-handler req)
-    ;; A page cannot forge Origin; only an extension listed with :play gets in.
-    (and (= request-method :post) (= uri "/play"))
-    (if-not ((play-origins) (get headers "origin"))
-      {:status 403 :body "forbidden"}
-      (let [r (play! (json/parse-string (slurp body) true))]
-        (log "play" (pr-str r))
-        {:status 200 :headers {"content-type" "application/json"} :body (json/generate-string r)}))
-    (and (= request-method :post) (= uri "/mpv"))
-    (if-not ((play-origins) (get headers "origin"))
-      {:status 403 :body "forbidden"}
-      (let [r (mpv! (json/parse-string (slurp body) true))]
-        {:status 200 :headers {"content-type" "application/json"} :body (json/generate-string r)}))
     ;; The header keeps web pages out: a cross-site request with it needs a CORS preflight, which fails.
     (not= "1" (get headers "x-ext-reload")) {:status 403 :body "forbidden"}
     (and (= request-method :get) (= uri "/status"))
@@ -321,10 +145,6 @@
       (Thread/sleep 10000)
       (recur true)))
   (log (str "hub on 127.0.0.1:" port))
-  (when (fast-play-enabled?)
-    (.addShutdownHook (Runtime/getRuntime)
-                      (Thread. #(when-let [p @resolver-proc] (try (process/destroy-tree p) (catch Exception _ nil)))))
-    (future (try (ensure-resolver!) (catch Exception _ nil))))
   ;; Chrome MV3 terminates idle service workers after 30 s.
   (future (loop [] (Thread/sleep 20000) (doseq [ch @clients] (send-json! ch {:op "ping"})) (recur)))
   @(promise))

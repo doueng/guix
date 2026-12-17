@@ -55,7 +55,7 @@ Validate: `keyleader --check`, `make test ONLY=keybindings`.
 | Any | `Cmd+Space` | Windows (excluding Rex/Chrome), apps, Chrome actions, segel chords (`segel/init.clj`) |
 | Chrome | `Alt+Space Space` | Chrome actions (`palette.edn` `:chrome`: `:url`/`:api` via `ext-reload`, `:bin`, `:chord`, `:type`) |
 | Rex | `Alt+Space Space` | M-x (`brygga`) |
-| YouTube (ws 5) | `Cmd+O` / `M`, `gm` / `f/j/k/u/d`, `h/l/Space`, `Ctrl+H/R/W` / `Alt+Space v f/Space/h/l/d` | `yt-play workspace`, vimium-cljs -> `yt-play send`, unified browser+mpv keys |
+| YouTube (ws 5) | `Cmd+O` / `Ctrl+H/R/W` | `yt-play workspace` (Chrome app window), `yt-play goto` |
 
 ## Discovery & keylog
 

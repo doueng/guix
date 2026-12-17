@@ -11,6 +11,3 @@ desktop/build/keybindings/leader-test.clj bb-call  # pane program names as data 
 desktop/build/root-helper/test.bb bb-call  # a process table fixture, not a call
 modules/engstrand/packages/babashka.scm bb-call  # Babashka itself, kept only as snabb's oracle
 modules/engstrand/packages/beatdrop.scm python-call  # T492: GravityLinux's own extractor (Apple tuning to AID4.json, SHA-256 pinned upstream), packaged as-is; the person chose upstream code over a port
-desktop/lib/yt_resolve.py  # warm YouTube resolver using yt_dlp's Python API (YoutubeIE + EJS preprocessed player cache)
-desktop/build/yt-play/resolve_test.py  # unit tests for desktop/lib/yt_resolve.py (yt_dlp Python API)
-desktop/bin/ext-reload python-call  # supervises the warm yt_resolve.py (yt_dlp Python API) daemon

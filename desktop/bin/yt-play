@@ -1,21 +1,18 @@
 #!/usr/bin/env snabb
 (ns yt-play
+  "Cmd+O: workspace 5 holds one Chrome app window of its own (own profile, no
+  tabs or toolbar) for watching YouTube. goto steers it over its DevTools pipe."
   (:require [babashka.classpath :as classpath]
             [babashka.fs :as fs]
             [babashka.process :as p]
-            [cheshire.core :as json]
-            [clojure.edn :as edn]
-            [clojure.pprint :refer [pprint]]
             [clojure.string :as str])
-  (:import (java.net URI UnixDomainSocketAddress)
-           (java.nio.channels Channels SocketChannel)))
+  (:import (java.net URI)))
 
 (def bin-dir (str (fs/parent (fs/real-path *file*))))
 (classpath/add-classpath (str (fs/path bin-dir "../lib")))
 (require '[chrome-devtools :as devtools]
          '[segel-ipc :as segel])
 
-(def app-id "dev.engstrand.YtPlayer")
 (def home (System/getProperty "user.home"))
 
 (defn- env [k] (not-empty (System/getenv k)))
@@ -26,57 +23,11 @@
 (defn runtime-dir []
   (or (env "XDG_RUNTIME_DIR") (str "/run/user/" (str/trim (:out (p/sh "id" "-u"))))))
 
-(defn socket-path [] (or (env "YT_PLAY_SOCKET") (str (runtime-dir) "/yt-mpv.sock")))
-(defn state-dir [] (or (env "YT_PLAY_STATE") (str (runtime-dir) "/yt-play")))
-(defn resolve-socket-path [] (or (env "YT_PLAY_RESOLVE_SOCKET") (str (state-dir) "/resolve.sock")))
-(defn resolved-file [] (str (state-dir) "/resolved.json"))
-(defn data-dir [] (or (env "YT_PLAY_DATA") (str home "/.local/share/yt-play")))
-(defn config-file []
-  (str (or (env "XDG_CONFIG_HOME") (str home "/.config")) "/yt-play/config.edn"))
-
-(defn config []
-  (merge {:max-height 1440}
-         (try (edn/read-string (slurp (config-file))) (catch Exception _ nil))))
-
 (def workspace 5)
-(def browser-share (/ 1.0 3))
 
 (defn youtube-hosts []
   (into #{"youtube.com" "www.youtube.com" "m.youtube.com" "music.youtube.com" "youtu.be"}
         (some-> (env "YT_PLAY_HOSTS") (str/split #"\s+"))))
-
-(defn- query-params [^URI u]
-  (into {} (for [kv (str/split (or (.getRawQuery u) "") #"&")
-                 :let [[k v] (str/split kv #"=" 2)]
-                 :when (not (str/blank? k))]
-             [k (java.net.URLDecoder/decode (or v "") "UTF-8")])))
-
-(defn parse-time [s]
-  (when s
-    (if (re-matches #"\d+(\.\d+)?" s)
-      (parse-double s)
-      (when-let [[_ h m sec] (re-matches #"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?" s)]
-        (when (or h m sec)
-          (double (+ (* 3600 (parse-long (or h "0"))) (* 60 (parse-long (or m "0"))) (parse-long (or sec "0")))))))))
-
-(def ^:private id-re #"[A-Za-z0-9_-]{11}")
-
-(defn parse-url [s]
-  (when-let [u (try (URI. (str/trim (str s))) (catch Exception _ nil))]
-    (let [host (some-> (.getHost u) str/lower-case)
-          path (or (.getPath u) "")
-          q (query-params u)
-          id (cond (not ((youtube-hosts) host)) nil
-                   (= host "youtu.be") (second (re-matches #"/([A-Za-z0-9_-]{11})/?" path))
-                   (re-matches #"/watch/?" path) (get q "v")
-                   :else (second (re-matches #"/(?:shorts|live|embed|v)/([A-Za-z0-9_-]{11})/?" path)))]
-      (when (and id (re-matches id-re id))
-        {:id id
-         :kind (if (str/starts-with? path "/shorts/") :short :watch)
-         :start (parse-time (get q "t" (get q "start")))}))))
-
-(defn watch-url [id]
-  (format (or (env "YT_PLAY_WATCH_URL") "https://www.youtube.com/watch?v=%s") id))
 
 (def section-paths
   {"history" "/feed/history"
@@ -102,96 +53,6 @@
         (first (filter #(re-find #"^https?://" (str (:url %))) pages))
         (first (remove #(str/starts-with? (str (:url %)) "chrome-extension://") pages)))))
 
-(defn format-string [max-height]
-  (str "bestvideo[vcodec^=vp9][height<=" max-height "][dynamic_range!=HDR]+bestaudio[acodec^=opus]"
-       "/bestvideo[vcodec^=avc1][height<=" (min 1080 max-height) "]+bestaudio"
-       "/best[vcodec!^=av01]"))
-
-(defn ytdlp-path []
-  (let [f (str (data-dir) "/yt-dlp")]
-    (when (fs/executable? f) f)))
-
-(defn mpv-bin []
-  (or (env "YT_PLAY_MPV")
-      (some-> (fs/which "mpv") str)
-      (str home "/.guix-home/profile/bin/mpv")))
-
-(defn hook-lua
-  "mpv Lua hooks: on_load (priority 5, before ytdl_hook's 10) reads resolved.json
-  from yt_resolve.py so mpv skips ytdl_hook while keeping the canonical YouTube
-  path for watch-later; on_unload writes watch-later on every unload."
-  ([] (hook-lua (resolved-file)))
-  ([resolved-path]
-   (str "local utils = require 'mp.utils'\n"
-        "local resolved_path = " (json/generate-string resolved-path) "\n"
-        "mp.add_hook('on_load', 5, function()\n"
-        "  local url = mp.get_property('stream-open-filename', '')\n"
-        "  if not (url:match('^https?://[%w%.%-]*youtube%.com/') or url:match('^https?://youtu%.be/')) then return end\n"
-        "  local f = io.open(resolved_path, 'r')\n"
-        "  if not f then return end\n"
-        "  local raw = f:read('*a')\n"
-        "  f:close()\n"
-        "  local data = utils.parse_json(raw)\n"
-        "  if type(data) ~= 'table' then return end\n"
-        "  local e = data[url]\n"
-        "  if type(e) ~= 'table' or not e.stream_url then return end\n"
-        "  if e.expires_at and os.time() > e.expires_at then return end\n"
-        "  mp.set_property('stream-open-filename', e.stream_url)\n"
-        "  if e.title and e.title ~= '' then mp.set_property('file-local-options/force-media-title', e.title) end\n"
-        "  if e.user_agent and e.user_agent ~= '' then mp.set_property('file-local-options/user-agent', e.user_agent) end\n"
-        "end)\n"
-        "mp.add_hook('on_unload', 50, function()\n"
-        "  if mp.get_property_number('time-pos') then mp.command('write-watch-later-config') end\n"
-        "end)\n")))
-
-(defn input-conf []
-  "h seek -10\nl seek 10\nSPACE cycle pause\n")
-
-(defn mpv-argv [{:keys [mpv socket hook input-conf ytdlp max-height url start fullscreen]}]
-  (cond-> [mpv
-           (str "--wayland-app-id=" app-id)
-           "--vo=dmabuf-wayland" "--hwdec=vaapi" "--vaapi-device=/dev/dri/renderD128"
-           (str "--input-ipc-server=" socket)
-           "--idle=yes" "--keep-open=yes" "--osd-duration=1000" "--save-position-on-quit"
-           "--force-window=immediate"
-           (str "--script-opts=osc-hidetimeout=1000" (when ytdlp (str ",ytdl_hook-ytdl_path=" ytdlp)))
-           (str "--ytdl-format=" (format-string max-height))
-           ;; YouTube returns 403 without yt-dlp's EJS JS solver; Guix's yt-dlp must fetch it via remote-components.
-           (str "--ytdl-raw-options=js-runtimes=node" (when-not ytdlp ",remote-components=ejs:github"))]
-    hook (conj (str "--script=" hook))
-    input-conf (conj (str "--input-conf=" input-conf))
-    (and url start) (conj (str "--start=" start))
-    fullscreen (conj "--fullscreen")
-    url (conj "--" url)))
-
-(defn ipc-line [command request-id]
-  (str (json/generate-string {:command command :request_id request-id}) "\n"))
-
-(defn loadfile-command [url {:keys [queue start]}]
-  (cond-> ["loadfile" url (if queue "append-play" "replace")]
-    start (conj -1 (str "start=" start))))
-
-(defn ipc! [command]
-  (let [sock (socket-path)]
-    (when (fs/exists? sock)
-      (try
-        (with-open [ch (SocketChannel/open (UnixDomainSocketAddress/of ^String sock))]
-          (let [out (Channels/newOutputStream ch)
-                in (java.io.BufferedReader. (java.io.InputStreamReader. (Channels/newInputStream ch) "UTF-8"))
-                id (+ 1 (rand-int 1000000))]
-            (.write out (.getBytes ^String (ipc-line command id) "UTF-8"))
-            (.flush out)
-            ;; mpv interleaves unsolicited events on the IPC socket; skip until our request_id arrives.
-            (loop []
-              (when-let [line (.readLine in)]
-                (let [m (try (json/parse-string line true) (catch Exception _ nil))]
-                  (if (= id (:request_id m)) m (recur)))))))
-        (catch Exception _ nil)))))
-
-(defn running? [] (some? (ipc! ["get_property" "pid"])))
-
-(defn prop [name] (let [r (ipc! ["get_property" name])] (when (= "success" (:error r)) (:data r))))
-
 (defn notify! [msg]
   (binding [*out* *err*] (println "yt-play:" msg))
   (try (p/sh "notify-send" "-a" "YouTube" "yt-play" msg) (catch Exception _ nil)))
@@ -203,81 +64,7 @@
 
 (def browser-class "chrome-www.youtube.com__-Default")
 
-(defn- by-class [c] (first (filter #(= c (:class %)) (segel/clients))))
-(defn- client-id [c] (segel/id (:address c)))
-(defn- ws-of [c] (get-in c [:workspace :id]))
-
-(defn layout-tree [browser player]
-  [:hsplit {:ratio browser-share} [:win browser] [:win player]])
-
-(defn arrange! []
-  (when (segel?)
-    (let [b (by-class browser-class) pl (by-class app-id)]
-      (doseq [w [b pl] :when (and w (not= workspace (ws-of w)))]
-        (segel/ctl (list 'segel.main/move-window-to-workspace! (client-id w) workspace)))
-      (when (and b pl)
-        (segel/ctl (list 'segel.main/set-layout! workspace (layout-tree (client-id b) (client-id pl))))))))
-
-(defn start-player! [url opts]
-  (fs/create-dirs (state-dir))
-  (let [hook (str (state-dir) "/hook.lua")
-        ic (str (state-dir) "/input.conf")
-        log (str (or (env "XDG_STATE_HOME") (str home "/.local/state")) "/yt-play/mpv.log")]
-    (spit hook (hook-lua))
-    (spit ic (input-conf))
-    (fs/create-dirs (fs/parent log))
-    (fs/delete-if-exists (socket-path))
-    (p/process (into ["setsid" "-f"]
-                     (mpv-argv (assoc opts :mpv (mpv-bin) :socket (socket-path) :hook hook :input-conf ic
-                                      :ytdlp (ytdlp-path) :max-height (:max-height (config)) :url url)))
-               {:in "" :out :write :out-file (fs/file log) :err :out})
-    (or (wait-for 8000 running?)
-        (notify! (str "mpv did not start; see " log)))))
-
-(defn resolve-ipc!
-  "Ask the warm yt_resolve.py daemon (if listening) to resolve URL and populate
-  resolved.json before mpv loads it. Best-effort: returns nil when unavailable."
-  [url max-height]
-  (let [sock (resolve-socket-path)]
-    (when (and (not (env "YT_PLAY_WATCH_URL"))
-               (str/starts-with? (str url) "https://www.youtube.com/")
-               (fs/exists? sock))
-      (try
-        (with-open [ch (SocketChannel/open (UnixDomainSocketAddress/of ^String sock))]
-          (let [out (Channels/newOutputStream ch)
-                in (java.io.BufferedReader. (java.io.InputStreamReader. (Channels/newInputStream ch) "UTF-8"))]
-            (.write out (.getBytes ^String (str (json/generate-string {:op "resolve" :url url :max_height max-height}) "\n") "UTF-8"))
-            (.flush out)
-            (when-let [line (.readLine in)]
-              (json/parse-string line true))))
-        (catch Exception _ nil)))))
-
-(defn open! [url {:keys [fullscreen queue] :as opts}]
-  (let [parsed (parse-url url)
-        url (if parsed (watch-url (:id parsed)) url)
-        start (or (:start opts) (:start parsed))
-        opts (assoc opts :start start)]
-    (resolve-ipc! url (:max-height (config)))
-    (if (running?)
-      (do (ipc! (loadfile-command url opts))
-          (when-not queue (ipc! ["set_property" "pause" false]))
-          (when fullscreen (ipc! ["set_property" "fullscreen" true])))
-      (do (start-player! url opts)
-          (wait-for 5000 #(when (segel?) (by-class app-id)))
-          (arrange!)))))
-
-(defn plan [{:keys [url start hovered]}]
-  (let [start (when (and start (pos? start)) start)]
-    (if-let [v (parse-url url)]
-      {:url (watch-url (:id v)) :start (or start (:start v))}
-      (when-let [v (parse-url hovered)]
-        {:url (watch-url (:id v)) :start (:start v)}))))
-
-(defn send! [page]
-  (if-let [{:keys [url start]} (plan page)]
-    (do (open! url {:start start})
-        {:ok true :message (str "Playing in mpv" (when start (format " from %d:%02d" (long (quot start 60)) (long (mod start 60)))))})
-    {:ok false :message "Not a video: open one, point at one, or hint one with gm"}))
+(defn- browser-window [] (first (filter #(= browser-class (:class %)) (segel/clients))))
 
 (defn browser-profile []
   (or (env "YT_PLAY_BROWSER_PROFILE") (str home "/.var/app/com.google.Chrome/data/youtube-app")))
@@ -288,7 +75,7 @@
 ;; --test-type suppresses Chrome's infobar for --disable-blink-features.
 (defn browser-env []
   {"CHROME_UNIFIED_ARGS" (str/join " " [(str "--user-data-dir=" (browser-profile))
-                                        "--app=https://www.youtube.com" "--mute-audio" "--test-type"
+                                        "--app=https://www.youtube.com" "--test-type"
                                         "--no-first-run" "--no-default-browser-check"])
    "CHROME_DEVTOOLS_DIR" (browser-pipe)
    "EXT_RELOAD_PROFILE" "youtube"})
@@ -322,82 +109,28 @@
                 (try (devtools/call! pipe "Target.detachFromTarget" {:sessionId sid} :timeout-ms 2000)
                      (catch Exception _ nil))))))))))
 
-(defn workspace! []
+(defn workspace!
+  "Switch to workspace 5 and give it the YouTube window: start it when it is
+  not running, pull it back to 5 when it was moved, and focus it."
+  []
   (when (segel?) (segel/ctl (list 'segel.main/switch-workspace! workspace)))
-  (let [browser? (browser-running?)]
-    (when-not browser? (start-browser!))
-    (when-not (running?) (start-player! nil {}))
+  (let [running? (browser-running?)]
+    (when-not running? (start-browser!))
     (when (segel?)
-      (wait-for (if browser? 3000 30000) #(and (by-class browser-class) (by-class app-id))))
-    (arrange!)))
-
-(defn plane-counters []
-  (try (when (segel?) (not-empty (edn/read-string (segel/ctl '(select-keys (segel.main/perf) [:video-plane :video-plane-rejected :direct-scanout])))))
-       (catch Exception _ nil)))
-
-(defn status []
-  (when (running?)
-    (merge {:pid (prop "pid") :title (prop "media-title") :path (prop "path")
-            :time (prop "time-pos") :duration (prop "duration") :paused (prop "pause")
-            :codec (prop "video-format") :size [(prop "width") (prop "height")]
-            :hwdec (prop "hwdec-current") :vo (prop "current-vo")
-            :fullscreen (prop "fullscreen") :speed (prop "speed")
-            :dropped (prop "frame-drop-count") :fps (prop "container-fps")
-            :cache-s (prop "demuxer-cache-duration")
-            :playlist (count (prop "playlist"))}
-           (when-let [c (plane-counters)] {:segel c}))))
-
-(defn update-ytdlp! []
-  (let [dir (data-dir) tmp (str dir "/yt-dlp.new") dest (str dir "/yt-dlp")]
-    (fs/create-dirs dir)
-    (let [{:keys [exit err]} (p/sh "curl" "-fsSL" "-o" tmp "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp")]
-      (if-not (zero? exit)
-        (do (fs/delete-if-exists tmp) (notify! (str "download failed: " err)) 1)
-        (do (fs/set-posix-file-permissions tmp "rwxr-xr-x")
-            (let [{:keys [exit out]} (p/sh tmp "--version")]
-              (if (zero? exit)
-                (do (fs/move tmp dest {:replace-existing true})
-                    (println "yt-dlp" (str/trim out) "in" dest) 0)
-                (do (fs/delete-if-exists tmp) (notify! "the new yt-dlp does not run; kept the old one") 1))))))))
-
-(defn parse-opts [args]
-  (loop [[a & more] args pos [] m {}]
-    (cond (nil? a) [pos m]
-          (= a "--start") (recur (rest more) pos (assoc m :start (or (parse-time (first more))
-                                                                     (throw (ex-info (str "bad --start " (first more)) {})))))
-          (= a "--hovered") (recur (rest more) pos (assoc m :hovered (first more)))
-          (= a "--fullscreen") (recur more pos (assoc m :fullscreen true))
-          (= a "--queue") (recur more pos (assoc m :queue true))
-          :else (recur more (conj pos a) m))))
-
-(defn- number [s]
-  (or (some-> s parse-double) (throw (ex-info (str "not a number: " s) {}))))
-
-(defn- player! [command]
-  (or (ipc! command) (do (notify! "No player running.") nil)))
+      (when-let [w (wait-for (if running? 3000 30000) browser-window)]
+        (let [id (segel/id (:address w))]
+          (when (not= workspace (get-in w [:workspace :id]))
+            (segel/ctl (list 'segel.main/move-window-to-workspace! id workspace)))
+          (segel/ctl (list 'segel.main/focus! id)))))))
 
 (defn usage []
-  (println "yt-play workspace | send URL [--start S] [--hovered LINK] | open URL [--start S] [--fullscreen] [--queue]")
-  (println "        goto history|home|watch-later | pause | seek ±N | speed N | next | fullscreen | stop | status | update-ytdlp"))
+  (println "yt-play workspace | goto history|home|watch-later|URL"))
 
-(defn main [& args]
-  (let [[[cmd a] opts] (parse-opts args)]
-    (case cmd
-      "workspace" (workspace!)
-      "send" (let [{:keys [ok message]} (send! (assoc opts :url a))]
-               (println message)
-               (System/exit (if ok 0 1)))
-      "open" (if a (open! a opts) (usage))
-      "goto" (if a (when-not (goto! a) (System/exit 1)) (usage))
-      "pause" (player! ["cycle" "pause"])
-      "seek" (player! ["seek" (number a) "relative"])
-      "speed" (player! ["set_property" "speed" (number a)])
-      "next" (player! ["playlist-next" "force"])
-      "fullscreen" (player! ["cycle" "fullscreen"])
-      "stop" (player! ["quit"])
-      "status" (if-let [s (status)] (pprint s) (do (println "not running") (System/exit 1)))
-      "update-ytdlp" (System/exit (update-ytdlp!))
-      (do (usage) (System/exit (if (#{"-h" "--help" "help"} cmd) 0 2))))))
+(defn main [& [cmd a]]
+  (case cmd
+    "workspace" (workspace!)
+    "goto" (if a (when-not (goto! a) (System/exit 1)) (usage))
+    (do (usage) (System/exit (if (#{"-h" "--help" "help"} cmd) 0 2)))))
 
 (when (= *file* (System/getProperty "babashka.file"))
   (apply main *command-line-args*))
