@@ -35,7 +35,7 @@
 (def modes {"safe" "ReleaseSafe" "fast" "ReleaseFast" "small" "ReleaseSmall"})
 
 (defn usage []
-  (println "usage: malm check|emit|run|verify|pbt|quint|expand FILE [--edn] | malm map FILE [--with-verify] | malm build FILE [-o OUT] [--mode safe|fast|small] [--edn] | malm emit[-module] FILE [-o OUT] [--rt malm_rt.zig] [--fmt] [--edn] | malm emit-rt [-o OUT]")
+  (println "usage: malm check|emit|run|verify|pbt|quint|expand FILE [--edn] | malm emit-quint FILE [-o OUT] | malm map FILE [--with-verify] | malm build FILE [-o OUT] [--mode safe|fast|small] [--edn] | malm emit[-module] FILE [-o OUT] [--rt malm_rt.zig] [--fmt] [--edn] | malm emit-rt [-o OUT]")
   2)
 
 (defn options
@@ -174,7 +174,7 @@
      {:results (mapv #(select-keys % [:fn :pass? :tested :reached :total-reach :fail :unreachable]) rs)}]))
 
 (defn run-quint [s dir]
-  (let [chk (m/checked s dir)]
+  (let [chk (m/checked-library s dir)]
     (if (empty? (:machines chk))
       (do (out! "no defmachine in file") [1 {:machines []}])
       (let [rs (mapv (fn [mach]
@@ -213,6 +213,7 @@
   (case cmd
     "build" (some? (options more))
     "emit-module" (some? (module-options more))
+    "emit-quint" (or (empty? more) (and (= 2 (count more)) (= "-o" (first more))))
     (empty? more)))
 
 (defn command
@@ -227,6 +228,14 @@
                     (if-let [o (opts "-o")]
                       (do (spit o z) [0 {:out o}])
                       (do (when-not *edn* (print z) (flush)) [0 {:zig z}])))
+    "emit-quint" (let [chk (m/checked-library s dir)
+                       mach (first (:machines chk))]
+                   (if-not mach
+                     (do (out! "no defmachine in file") [1 {:error "no defmachine"}])
+                     (let [qsrc (q/emit-quint chk mach)]
+                       (if (= "-o" (first more))
+                         (do (spit (second more) qsrc) [0 {:out (second more)}])
+                         (do (when-not *edn* (print qsrc) (flush)) [0 {:quint qsrc}])))))
     "run" (let [r (m/interpret s dir)]
             (if (contains? r :value)
               (do (out! (str (:value r))) [0 {:value (str (:value r))}])
@@ -243,7 +252,7 @@
 
 (def flag-words #{"--edn" "--with-verify" "--fmt"})
 
-(def commands #{"check" "emit" "run" "verify" "pbt" "quint" "build" "emit-module" "expand" "map"})
+(def commands #{"check" "emit" "run" "verify" "pbt" "quint" "emit-quint" "build" "emit-module" "expand" "map"})
 
 (defn emit-rt
   "malm emit-rt [-o OUT]: the shared runtime emit-module --rt imports."

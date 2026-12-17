@@ -230,5 +230,71 @@
       (do (println "ok   defmachine: SegelRouter proved (Quint + Z3 induction + stateful PBT); broken invariant caught") true)
       (do (println "FAIL defmachine:" {:qr (select-keys qr [:ok? :stage :err]) :sr sr :pr pr :b-sr b-sr :b-qr (:ok? b-qr)}) false))))
 
+(defn test-mut-machines
+  "Stage 0: &mut defmachine actions (returning void/bool/union) lower to Z3
+  post-state cells, Quint pure record steps (.r0), and stateful PBT via
+  call-fn-with-refs; broken &mut invariants are caught by all three."
+  []
+  (let [good-src "
+(defenum Mode u8 [:idle :active])
+(defstruct MutCounter [^u32 n ^Mode mode] {:extern true :invariant [(<= n 10u32)]})
+(defn ^MutCounter mc-init [] (MutCounter 0u32 :idle))
+(defn ^bool mc-inv [^MutCounter s] (and (<= (. s :n) 10u32) (or (= (. s :mode) :active) (= (. s :n) 0u32))))
+(defn ^bool mc-inc! [^(&mut MutCounter) s ^u32 d]
+  {:requires [(<= d 3u32)]}
+  (if (<= (+ (. s :n) d) 10u32)
+    (do (set! (. s :n) (+ (. s :n) d))
+        (if (> (. s :n) 0u32) (set! (. s :mode) :active) :idle)
+        true)
+    false))
+(defn ^void mc-reset! [^(&mut MutCounter) s]
+  (set! (. s :n) 0u32)
+  (set! (. s :mode) :idle))
+(defmachine MutCounterMachine
+  {:state MutCounter
+   :init mc-init
+   :invariant [mc-inv]
+   :actions {:inc mc-inc! :reset mc-reset!}
+   :domains {:inc [[0 1 2 3]]}})
+"
+        g-chk (m/checked-library good-src)
+        g-qr (q/run-quint g-chk {:samples 200 :steps 15})
+        g-sr (q/verify-machine-smt g-chk)
+        g-pr (q/test-machine-pbt g-chk {:trials 60 :max-steps 15})
+        ;; Negative test: &mut action violates invariant
+        bad-src "
+(defstruct BadMut [^u8 x])
+(defn ^BadMut bm-init [] (BadMut 0u8))
+(defn ^bool bm-inv [^BadMut s] (< (. s :x) 3u8))
+(defn ^void bm-inc! [^(&mut BadMut) s] (set! (. s :x) (+% (. s :x) 1u8)))
+(defmachine BadMutMachine {:state BadMut :init bm-init :invariant bm-inv :actions {:inc bm-inc!}})
+"
+        b-chk (m/checked-library bad-src)
+        b-qr (q/run-quint b-chk {:samples 50 :steps 10})
+        b-sr (q/verify-machine-smt b-chk)
+        b-pr (q/test-machine-pbt b-chk {:trials 30 :max-steps 10})
+        ;; Abstract-floats Q16.16 machine
+        flt-src "
+(defstruct Damper [^f32 pos])
+(defn ^Damper d-init [] (Damper 0.0f32))
+(defn ^bool d-inv [^Damper d] (and (>= (. d :pos) 0.0f32) (<= (. d :pos) 1.0f32)))
+(defn ^void d-step! [^(&mut Damper) d ^bool up]
+  (let [next (if up (+ (. d :pos) 0.25f32) (- (. d :pos) 0.25f32))]
+    (set! (. d :pos) (max 0.0f32 (min 1.0f32 next)))))
+(defmachine DamperMachine
+  {:state Damper :init d-init :invariant d-inv :abstract-floats true
+   :actions {:step d-step!} :domains {:step [[true false]]}})
+"
+        f-chk (m/checked-library flt-src)
+        f-qr (q/run-quint f-chk {:samples 100 :steps 10})
+        f-sr (q/verify-machine-smt f-chk)
+        f-pr (q/test-machine-pbt f-chk {:trials 40 :max-steps 10})
+        ok? (and (:ok? g-qr) (:proved? g-sr) (:pass? g-pr)
+                 (not (:ok? b-qr)) (not (:proved? b-sr)) (not (:pass? b-pr))
+                 (:ok? f-qr) (:proved? f-sr) (:pass? f-pr))]
+    (if ok?
+      (do (println "ok   &mut defmachine: MutCounter + Damper (Q16.16) proved (Quint + Z3 + PBT); broken &mut inv caught") true)
+      (do (println "FAIL &mut defmachine:" {:g-qr g-qr :g-sr g-sr :g-pr g-pr :b-qr (:ok? b-qr) :b-sr (:proved? b-sr) :b-pr (:pass? b-pr) :f-qr f-qr :f-sr f-sr :f-pr f-pr}) false))))
+
 (defn -main []
-  (and (test-traps) (test-smt) (test-smt-m3) (test-smt-break) (test-smt-unions) (test-smt-m4) (test-machines)))
+  (and (test-traps) (test-smt) (test-smt-m3) (test-smt-break) (test-smt-unions) (test-smt-m4) (test-machines) (test-mut-machines)))

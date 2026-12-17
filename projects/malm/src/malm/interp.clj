@@ -483,17 +483,25 @@
 (defn prepare [checked]
   (assoc checked :by-z (into {} (map (juxt :z identity) (concat (:imported-fns checked) (:fns checked) (mapcat :fns (:generics checked)))))))
 
-(defn call-fn
-  "Calls named function in checked program with args. Returns {:value v} or {:trap k}."
+(defn call-fn-with-refs
+  "Calls named function in checked program with args. Returns {:value v :refs {i post-val}} or {:trap k}."
   [checked fn-name args]
   (let [prog (prepare checked)
         f (first (filter #(= fn-name (:name %)) (:fns checked)))]
     (assert f (str "unknown function " fn-name))
-    ;; a &mut parameter gets a cell holding its argument, as a caller's
-    ;; let-mut variable would be
-    (try {:value (invoke-fn prog f (map-indexed (fn [i a] (if ((or (:refs f) #{}) i) {::cell (atom a)} a)) args))}
-         (catch clojure.lang.ExceptionInfo x
-           (if-let [k (::trap (ex-data x))] {:trap k} (throw x))))))
+    (let [refs (or (:refs f) #{})
+          cells (into {} (for [i refs] [i (atom (nth args i))]))
+          call-args (map-indexed (fn [i a] (if-let [c (cells i)] {::cell c} a)) args)]
+      (try {:value (invoke-fn prog f call-args)
+            :refs (into {} (for [[i c] cells] [i @c]))}
+           (catch clojure.lang.ExceptionInfo x
+             (if-let [k (::trap (ex-data x))] {:trap k} (throw x)))))))
+
+(defn call-fn
+  "Calls named function in checked program with args. Returns {:value v} or {:trap k}."
+  [checked fn-name args]
+  (let [r (call-fn-with-refs checked fn-name args)]
+    (if (contains? r :trap) r {:value (:value r)})))
 
 (defn run
   "{:value v} or {:trap kind} for the checked program's main."

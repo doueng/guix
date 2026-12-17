@@ -1469,7 +1469,7 @@
   (let [[_ nm opt & extra] (:items n)]
     (when (or (not= :sym (:k nm)) (nil? opt) (not= :map (:k opt)) (seq extra))
       (fail :E207 "defmachine wants (defmachine Name {:state ... :init ... :invariant ... :actions {...}})" n))
-    (let [m (parse-map opt #{"state" "init" "invariant" "actions" "domains"})
+    (let [m (parse-map opt #{"state" "init" "invariant" "actions" "domains" "abstract-floats"})
           st-n (or (get m "state") (fail :E220 "defmachine requires :state" opt))
           init-n (or (get m "init") (fail :E220 "defmachine requires :init" opt))
           inv-n (or (get m "invariant") (fail :E220 "defmachine requires :invariant" opt))
@@ -1482,17 +1482,22 @@
           inv-nodes (if (= :vec (:k inv-n)) (:items inv-n) [inv-n])
           inv-names (mapv (fn [in]
                             (let [f (get fns (:v in))]
-                              (when-not (and f (= [st-ty] (:params f)) (= :bool (:ret f)))
+                              (when-not (and f (= [st-ty] (:params f)) (= :bool (:ret f)) (empty? (:refs f)))
                                 (fail :E203 (str "defmachine :invariant must take " (tname st-ty) " and return bool") in))
                               (:v in)))
                           inv-nodes)
           _ (when-not (= :map (:k acts-n)) (fail :E220 ":actions must be a map of :name fn" acts-n))
           actions (mapv (fn [[kn fn-n]]
                           (when-not (= :kw (:k kn)) (fail :E220 "action keys must be keywords" kn))
-                          (let [f (get fns (:v fn-n))]
-                            (when-not (and f (seq (:params f)) (= st-ty (first (:params f))) (= st-ty (:ret f)))
-                              (fail :E203 (str "action " (:v fn-n) " must take " (tname st-ty) " first and return " (tname st-ty)) fn-n))
-                            {:action (:v kn) :fn (:v fn-n) :param-tys (vec (rest (:params f)))}))
+                          (let [f (get fns (:v fn-n))
+                                mut? (boolean (and f (contains? (:refs f) 0)))
+                                other-refs (when f (disj (:refs f) 0))]
+                            (when-not (and f (seq (:params f)) (= st-ty (first (:params f)))
+                                           (empty? other-refs)
+                                           (or mut? (= st-ty (:ret f))))
+                              (fail :E203 (str "action " (:v fn-n) " must take " (tname st-ty) " (or &mut " (tname st-ty) ") first and return " (tname st-ty) " if by value") fn-n))
+                            {:action (:v kn) :fn (:v fn-n) :param-tys (vec (rest (:params f)))
+                             :mut? mut? :ret-ty (:ret f)}))
                         (partition 2 (:items acts-n)))
           domains (when-let [dn (get m "domains")]
                     (when-not (= :map (:k dn)) (fail :E220 ":domains must be a map of :action [[vals...] ...]" dn))
@@ -1503,8 +1508,10 @@
                                                     (when-not (= :vec (:k arg-vec))
                                                       (fail :E220 "each parameter domain must be a vector of literals" arg-vec))
                                                     (mapv :v (:items arg-vec)))
-                                                  (:items vn))]))))]
-      {:name (:v nm) :state st-ty :init (:v init-n) :invariants inv-names :actions actions :domains (or domains {}) :node n})))
+                                                  (:items vn))]))))
+          abs-floats (boolean (when-let [af (get m "abstract-floats")] (:v af)))]
+      {:name (:v nm) :state st-ty :init (:v init-n) :invariants inv-names :actions actions
+       :domains (or domains {}) :abstract-floats abs-floats :node n})))
 
 (defn resolve-fields
   "A struct shell's fields as [name zig-name type], each type resolved in ctx."
