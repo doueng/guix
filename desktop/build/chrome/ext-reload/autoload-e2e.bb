@@ -63,6 +63,18 @@
     (check "with the stand-in gone, held? says so" (wait-for #(not (devtools/held? d)) 5000))
     (check "and call! gives up after its timeout" (nil? (devtools/call! d "X.y" {} :timeout-ms 1000)))
     (finally (p/destroy-tree fake) (fs/delete-tree d))))
+(let [udd (str (fs/create-temp-dir {:prefix "autoload-profile-"}))
+      dir (str (fs/create-temp-dir {:prefix "autoload-ext-"}))]
+  (try
+    (spit (str dir "/bg.js") "x")
+    (check "an extension autoload never installed fresh in this profile is stale (T532)" (ext-reload/stale? udd "a" dir))
+    (ext-reload/note-install! udd "a" dir)
+    (check "once installed fresh, it is not" (not (ext-reload/stale? udd "a" dir)))
+    (check "the record is per extension" (ext-reload/stale? udd "b" dir))
+    (fs/set-last-modified-time (str dir "/bg.js") (java.nio.file.attribute.FileTime/fromMillis (+ 5000 (System/currentTimeMillis))))
+    (check "a file of it changed since: stale again" (ext-reload/stale? udd "a" dir))
+    (check "nothing is stale without a known profile" (not (ext-reload/stale? nil "a" dir)))
+    (finally (fs/delete-tree udd) (fs/delete-tree dir))))
 (when (some #{"--unit"} *command-line-args*)
   (println (if (zero? @failures) "autoload-e2e --unit: all passed" (str "autoload-e2e --unit: " @failures " failed")))
   (System/exit (if (zero? @failures) 0 1)))
@@ -150,6 +162,42 @@
   (let [r (run (str bin "/ext-reload") "load" "cookie-autoaccept" "--no-build")]
     (check "ext-reload load cookie-autoaccept loads it over the pipe, no click"
            (and (zero? (:exit r)) (str/includes? (:out r) "Chrome loaded Cookie autoaccept")) (str (:out r) (:err r))))
+  ;; T532: the profile keeps an extension's service worker from its first install; after a rebuild
+  ;; and a Chrome restart, autoload must leave the new code running, its storage kept.
+  (let [id (manifest-id (str tmp "/ext/vimium-cljs"))
+        sw-eval (fn [expr]
+                  (when-let [t (some #(when (and (= "service_worker" (:type %)) (str/starts-with? (:url %) (str "chrome-extension://" id))) (:targetId %))
+                                     (get-in (call "Target.getTargets" {}) [:result :targetInfos]))]
+                    (let [s (get-in (call "Target.attachToTarget" {:targetId t :flatten true}) [:result :sessionId])
+                          r (call "Runtime.evaluate" {:expression expr :awaitPromise true :returnByValue true} :session s)]
+                      (call "Target.detachFromTarget" {:sessionId s})
+                      (get-in r [:result :result :value]))))
+        log (str tmp "/state/chrome-unified/autoload.log")]
+    (check "vimium-cljs keeps a value in chrome.storage.local"
+           (wait-for #(= "kept" (sw-eval "chrome.storage.local.set({t532: 'kept'}).then(() => chrome.storage.local.get('t532')).then(r => r.t532)")) 20000))
+    (check "reinstall! loads it fresh with its chrome.storage.local kept"
+           (let [r (ext-reload/reinstall! pipe id (str tmp "/ext/vimium-cljs"))]
+             (and (= id (:id r))
+                  (wait-for #(= "kept" (sw-eval "chrome.storage.local.get('t532').then(r => r.t532)")) 20000)))
+           (pr-str (sw-eval "chrome.storage.local.get(null).then(r => JSON.stringify(r))")))
+    (call "Browser.close" {} :timeout-ms 5000)
+    (wait-for #(empty? (chrome-pids)) 5000)
+    (doseq [x (chrome-pids)] (p/sh "kill" (str x)))
+    (check "Chrome closes" (wait-for #(and (empty? (chrome-pids)) (not (devtools/held? pipe))) 20000) (pr-str (chrome-pids)))
+    (Thread/sleep 1500)
+    (spit (str tmp "/ext/vimium-cljs/js/bg.js") "\nself.__t532 = 'rebuilt';\n" :append true)
+    (fs/delete-if-exists log)
+    (let [r (launch (str bin "/chrome-unified"))]
+      (check "chrome-unified starts Chrome again on the same profile" (zero? (:exit r)) (:err r)))
+    (check "autoload reinstalls the changed vimium-cljs and only it"
+           (wait-for #(when (fs/exists? log)
+                        (let [l (slurp log)]
+                          (and (= (inc (count registry)) (count (re-seq #"loaded \(|Chrome loaded" l)))
+                               (= 1 (count (re-seq #"reinstalled" l))) (re-find #"vimium-cljs reinstalled fresh" l))))
+                     60000)
+           (when (fs/exists? log) (slurp log)))
+    (check "vimium-cljs's service worker runs the rebuilt code"
+           (wait-for #(= "rebuilt" (sw-eval "self.__t532")) 20000) (pr-str (sw-eval "typeof self.__t532"))))
   (finally
     (p/destroy-tree hub)
     (let [pids (chrome-pids)]

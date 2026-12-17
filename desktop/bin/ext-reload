@@ -9,7 +9,8 @@
 ;;   ext-reload NAME [--no-build] [--tabs all|active|none]   build, reload, reload tabs
 ;;   ext-reload load NAME...                                  load now from this repo, retire old copies
 ;;   ext-reload autoload                                      load the helper and every extension (chrome-unified runs it);
-;;                                                            with EXT_RELOAD_PROFILE set, that profile's extensions and no helper
+;;                                                            with EXT_RELOAD_PROFILE set, that profile's extensions and no helper;
+;;                                                            one whose service worker changed is reinstalled, storage kept (T532)
 ;;   ext-reload list                                          the extensions and what Chrome has loaded
 ;;   ext-reload serve                                         the hub (the ext-reload Home service)
 ;;   ext-reload setup                                         put the helper extension in place
@@ -238,6 +239,67 @@
 (defn for-profile [reg profile]
   (into (sorted-map) (filter (fn [[_ e]] (or (nil? (:profiles e)) (contains? (set (:profiles e)) profile)))) reg))
 
+(defn user-data-dir
+  "The --user-data-dir chrome-unified gave this Chrome in CHROME_UNIFIED_ARGS, or nil."
+  []
+  (some #(second (re-matches #"--user-data-dir=(.+)" %))
+        (str/split (str/trim (or (System/getenv "CHROME_UNIFIED_ARGS") "")) #"\s+")))
+
+(defn changed-at
+  "The newest modification time, in epoch ms, of the files in extension directory DIR."
+  [dir]
+  (reduce max 0 (for [f (fs/glob dir "**" {:hidden false})
+                      :when (and (fs/regular-file? f) (not (str/includes? (str f) "/node_modules/")))]
+                  (.toMillis (fs/last-modified-time f)))))
+
+(defn installs-file [udd] (str (fs/path udd "ext-reload-installs.edn")))
+
+(defn installs
+  "{id changed-at} for each extension autoload last installed fresh in the profile at UDD."
+  [udd]
+  (or (try (edn/read-string (slurp (installs-file udd))) (catch Exception _ nil)) {}))
+
+(defn stale?
+  "Chrome keeps an extension's service worker from the first time a profile ran it, for as long as the manifest's
+  version stays put; loading it again after a rebuild, or after a restart, leaves the old code running (T532).
+  True when DIR changed since autoload last installed ID fresh in the profile at UDD, or it never did."
+  [udd id dir]
+  (when udd
+    (let [at (get (installs udd) id)]
+      (or (nil? at) (> (changed-at dir) at)))))
+
+(defn note-install! [udd id dir]
+  (spit (installs-file udd) (pr-str (assoc (installs udd) id (changed-at dir)))))
+
+(defn reinstall!
+  "Uninstall extension ID and load DIR fresh over pipe D, so Chrome registers its service worker anew;
+  its chrome.storage (local, sync) carries over."
+  [d id dir]
+  (let [call #(devtools/call! d %1 %2 :timeout-ms 10000)
+        ;; The storage calls want a session on one of the extension's own targets: its service worker.
+        worker-session (fn []
+                         (loop [n 0]
+                           (if-let [t (some #(when (and (= "service_worker" (:type %))
+                                                        (str/starts-with? (:url %) (str "chrome-extension://" id "/")))
+                                               (:targetId %))
+                                            (get-in (call "Target.getTargets" {}) [:result :targetInfos]))]
+                             (get-in (call "Target.attachToTarget" {:targetId t :flatten true}) [:result :sessionId])
+                             (when (< n 20) (Thread/sleep 250) (recur (inc n))))))
+        storage (fn [s method params] (devtools/call! d method (assoc params :id id) :timeout-ms 10000 :session s))
+        detach (fn [s] (when s (call "Target.detachFromTarget" {:sessionId s})))
+        s (worker-session)
+        kept (into {} (for [area ["local" "sync"]
+                            :let [v (when s (get-in (storage s "Extensions.getStorageItems" {:storageArea area}) [:result :data]))]
+                            :when (seq v)]
+                        [area v]))]
+    (detach s)
+    (call "Extensions.uninstall" {:id id})
+    (let [r (devtools/load-unpacked! d dir)]
+      (when-let [s (when (and (= id (:id r)) (seq kept)) (worker-session))]
+        (doseq [[area v] kept] (storage s "Extensions.setStorageItems" {:storageArea area :values v}))
+        (detach s))
+      r)))
+
 (defn autoload []
   (install-helper!)
   (when-not (and (loop [n 0] (or (devtools/held? (devtools/dir)) (when (< n 30) (Thread/sleep 1000) (recur (inc n)))))
@@ -247,8 +309,18 @@
    (when-not profile (pipe-load! "the ext-reload helper" reloader-dir))
    (doseq [[nm entry] (for-profile (registry) profile)]
     (if (fs/exists? (fs/path (ext-dir entry) "manifest.json"))
-      (let [r (devtools/load-unpacked! (devtools/dir) (ext-dir entry))]
-        (println (str "ext-reload: " nm " " (if (:id r) (str "loaded (" (:id r) ")") (str "failed: " (or (:error r) "no answer"))))))
+      (let [m (manifest entry)
+            ;; Only a service worker goes stale; content scripts load from disk on each start.
+            id (when (get-in m [:background :service_worker]) (manifest-id m))
+            stale (and id (stale? (user-data-dir) id (ext-dir entry)))
+            r (devtools/load-unpacked! (devtools/dir) (ext-dir entry))
+            r (if (and stale (= id (:id r)))
+                (let [r (reinstall! (devtools/dir) id (ext-dir entry))]
+                  (when (= id (:id r)) (note-install! (user-data-dir) id (ext-dir entry)))
+                  (assoc r :fresh true))
+                r)]
+        (println (str "ext-reload: " nm " " (if (:id r) (str (if (:fresh r) "reinstalled fresh and " "") "loaded (" (:id r) ")")
+                                               (str "failed: " (or (:error r) "no answer"))))))
       (println (str "ext-reload: " nm " skipped: " (ext-dir entry) " has no manifest.json; build it with ext-reload " nm))))))
 
 (defn load! [nm opts]
