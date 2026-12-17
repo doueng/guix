@@ -11,10 +11,9 @@
 
 (def root (str (fs/canonicalize (fs/path (fs/parent *file*) "../../.."))))
 (classpath/add-classpath (str root "/desktop/lib"))
-(classpath/add-classpath (str root "/desktop/build/brygga/test"))
 (require '[chrome-devtools :as devtools]
          '[segel-ipc :as segel]
-         '[brygga.nested-segel :as nested])
+         '[nested-segel :as nested])
 
 (def shots (second (drop-while #(not= "--shots" %) *command-line-args*)))
 (def home (System/getProperty "user.home"))

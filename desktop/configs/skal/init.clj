@@ -114,8 +114,6 @@
 
 (defcmd "nvim_resume" (fn [& args] (run (str "NVIM_RESTORE_LAST_SESSION=1 nvim " (shq args))) nil))
 
-(defalias "ssh" (if (and (getenv "OSC7577_TOKEN") (fs/which "rex-ssh")) "rex-ssh" "^ssh"))
-
 (defalias "bluetooth_airpods" "connect-airpods")
 
 ;; chrome-guard: ok, user-invoked logout.

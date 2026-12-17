@@ -9,7 +9,7 @@ input type:touchpad {
 exec dbus-update-activation-environment WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP
 exec /run/current-system/profile/libexec/polkit-gnome-authentication-agent-1
 
-bindsym $mod+Return exec env BRYGGA_MODE=window ~/.local/bin/mux-terminal
+bindsym $mod+Return exec ~/.local/bin/mux-terminal
 bindsym $mod+t exec ghostty
 bindsym $mod+c exec ~/.local/bin/chrome-unified
 bindsym $mod+i exec ~/.local/bin/varv-popup
@@ -51,4 +51,4 @@ bar {
     status_command while date +'%a %d %b %H:%M'; do sleep 30; done
 }
 
-exec env BRYGGA_MODE=window ~/.local/bin/mux-terminal
+exec ~/.local/bin/mux-terminal

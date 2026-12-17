@@ -20,8 +20,7 @@
     (proc! d 11 (conj varv "super" "host") 100)
     (proc! d 13 (conj varv "acp" "--id" "router") 100)
     (proc! d 14 (conj varv "acp" "--id" "super-W1") 100)
-    (proc! d 15 ["/gnu/store/x-rex/bin/rex" "server" "run" "--listen" "unix:///run/user/1000/rex/server.sock"] 100)
-    (proc! d 16 ["/gnu/store/x-rex/bin/rex" "server" "run" "--listen" "unix:///tmp/t/rex.sock" "--state-dir" "/tmp/t"] 100)
+    (proc! d 15 ["/gnu/store/x-kaj/bin/kaj" "server"] 100)
     (let [reg (fn [pid m] (spit (str d "/tern/" pid ".edn") (pr-str (assoc m :pid pid))))]
       (fs/create-dirs (str d "/tern"))
       (proc! d 17 ["/gnu/store/x-tern/bin/tern" "notes.org"] 100 "/gnu/store/x-tern/bin/tern")
@@ -32,17 +31,17 @@
       (proc! d 22 ["/gnu/store/x-tern/bin/tern" "/tmp/r/sample.org"] 100 "/gnu/store/x-tern/bin/tern")
       (reg 22 {:init "/tmp/r/home/.config/tern/init.clj"}))
     (proc! d 18 ["/gnu/store/x-roder/bin/roder" "run" "-c" "r.edn"] 100)
-    (proc! d 19 ["claude" "--system-prompt" "varv.main super serve; rex server run"] 100)
+    (proc! d 19 ["claude" "--system-prompt" "varv.main super serve; kaj server"] 100)
     (let [opts {:tern-dir (str d "/tern") :tern-init "/h/.config/tern/init.clj"}
           before (survivors/snapshot d opts)
           by-id (into {} (map (juxt :id :pid)) before)
-          r [["survive finds varv, the Router and Workers, the session's Rex, the Tern editor and roder, and no test server, prompt, varv view or test Tern"
+          r [["survive finds varv, the Router and Workers, the session's kaj, the Tern editor and roder, and no prompt, varv view or test Tern"
               (= {"varv-super" 10 "varv-host" 11 "router" 13 "acp:super-W1" 14
-                  "rex-server" 15 "tern" 17 "roder" 18}
+                  "kaj-server" 15 "tern" 17 "roder" 18}
                  by-id)]
              ["nothing lost, no problem" (empty? (survivors/problems before before))]
-             ["a restarted Rex server, host or Tern, or a gone Worker, is a problem"
-              (let [after (map #(cond-> % (#{"rex-server" "varv-host" "tern"} (:id %)) (assoc :start "999")) before)
+             ["a restarted kaj server, host or Tern, or a gone Worker, is a problem"
+              (let [after (map #(cond-> % (#{"kaj-server" "varv-host" "tern"} (:id %)) (assoc :start "999")) before)
                     after (remove #(= "acp:super-W1" (:id %)) after)]
                 (= 4 (count (survivors/problems before after))))]
              ["varv-super, the Router and roder may restart, but must run again"

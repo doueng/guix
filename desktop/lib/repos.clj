@@ -1,10 +1,9 @@
 (ns repos
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
-            [cheshire.core :as json]
             [clojure.edn :as edn]
             [clojure.string :as str]
-            [rexctl]))
+            [mux]))
 
 (defn repo [dir] {:name (str (fs/file-name dir)) :dir (str dir)})
 
@@ -130,55 +129,55 @@
                                  (:clean r) "clean"
                                  :else ""))))}))
 
-(defn viewed-session []
-  (or (rexctl/self-session)
-      (let [ids (map :session_id (rexctl/sessions))]
-        (or (some (fn [id]
-                    (when (some #(and (= "app" (get-in % [:info :kind])) (= "connected" (:connection_state %)))
-                                (:clients (rexctl/inspect-session id)))
-                      id))
-                  ids)
-            (first ids)
-            (throw (ex-info "no Rex session" {}))))))
-
-(defn- api [session method params]
-  (rexctl/rexj "api" "call" "-s" session method (json/generate-string params)))
-
 (defn step [repos current delta]
   (let [dirs (mapv :dir repos)
         i (.indexOf dirs current)]
     (when (seq dirs)
       (nth dirs (mod (if (neg? i) (if (pos? delta) 0 -1) (+ i delta)) (count dirs))))))
 
-(defn jj-tab? [window]
-  (boolean (re-find #"^jj(ui)?( |$)" (str (:label window)))))
+(defn jj-tab? [tab]
+  (boolean (re-find #"^jj(ui)?( |$)" (str (or (:title tab) (:label tab))))))
 
 (def title "jjui")
 
-(defn- block-ids [window] (for [l (:layers window) b (:blocks l)] (:block_id b)))
+(defn- shq [s]
+  (str "'" (str/replace (str s) "'" "'\\''") "'"))
 
-(defn jj-tab [session]
-  (first (keep-indexed (fn [i w] (when (jj-tab? w) (assoc w :position (inc i))))
-                       (:windows (rexctl/inspect-session session)))))
+(defn jj-tab []
+  (when-let [st (mux/kaj-status)]
+    (first (keep-indexed (fn [i t]
+                           (when (jj-tab? t)
+                             (assoc t :position (inc i) :active (= i (:active st)))))
+                         (:tabs st)))))
 
-(defn new-tab! [session dir]
-  (api session "session.new_window"
-       {:session_id session :window_label title
-        :layout {:block {:flavor "com.superlogical.terminal.shell" :label "jjui"
-                         :options {:command ["jjui"] :cwd dir}}}})
-  (jj-tab session))
+(defn new-tab! [dir]
+  (mux/ensure-kaj-server!)
+  (let [{:keys [pane_id]} (mux/kaj-ctl! "tab.new")]
+    (mux/kaj-ctl! "tab.rename" title)
+    (mux/kaj-send! pane_id (str "cd " (shq dir) " && jjui\r"))
+    (jj-tab)))
 
-(defn focus-tab! [session window]
-  (api session "session.focus_window" {:session_id session :window_id (:window_id window)}))
+(defn focus-tab! [tab]
+  (mux/kaj-ctl! "tab.select" (str (:position tab)))
+  (mux/kaj-ctl! "focus"))
 
-(defn close-tab! [session window]
-  (api session "session.close_window" {:session_id session :window_id (:window_id window)}))
+(defn close-tab! [tab]
+  (mux/kaj-ctl! "tab.select" (str (:position tab)))
+  (mux/kaj-ctl! "tab.close" "--force"))
 
-(defn set-title! [session window]
-  (when (not= title (:label window))
-    (api session "session.set_window_label" {:session_id session :window_id (:window_id window) :label title})))
+(defn set-title! [tab]
+  (when (not= title (:title tab))
+    (mux/kaj-ctl! "tab.select" (str (:position tab)))
+    (mux/kaj-ctl! "tab.rename" title)))
 
-(defn tab-block [window] (first (block-ids window)))
+(defn send-f12! [pane-id]
+  (mux/kaj-send! pane-id "\u001b[24~"))
 
-(defn jjui? [block]
-  (= "jjui" (:fg (rexctl/pane-facts {:pane block}))))
+(defn jjui? [tab]
+  (boolean
+   (when-let [id (:id tab)]
+     (try
+       (let [screen (str (mux/kaj-ctl! "read" (str id)))]
+         (and (not (str/blank? screen))
+              (not (re-find #"(?m)^(λ[\s\u00a0]|.*[$#]\s*$)" screen))))
+       (catch Exception _ false)))))

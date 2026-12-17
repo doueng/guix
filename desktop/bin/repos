@@ -7,7 +7,6 @@
          '[mux]
          '[picker]
          '[repos]
-         '[rexctl]
          '[segel-ipc :as segel]
          '[session])
 
@@ -17,33 +16,34 @@
 
 (defn- mux-tab [] (str (fs/parent (fs/real-path *file*)) "/mux-tab"))
 
-(defn- raise! [position]
-  (when (and (not (mux/rex-block)) (System/getenv "SEGEL_SOCKET"))
-    (try (let [ws (segel/clients)
-               tab (re-pattern (str "^(?:\\S+ )?" position " "))]
-           (if-let [w (or (some #(when (= mux/window-class (:class %)) %) ws)
-                          (some #(when (and (= mux/pane-class (:class %)) (re-find tab (str (:title %)))) %) ws))]
+(defn- raise! [tab]
+  (when (and (not (mux/kaj-pane)) (System/getenv "SEGEL_SOCKET"))
+    (try (let [ws (segel/clients)]
+           (if-let [w (some #(when (and (= mux/kaj-pane-class (:class %))
+                                        (= (:tag tab) (:tag %)))
+                               %)
+                            ws)]
              (segel/focus! (:address w))
-             (p/shell (mux-tab) (str position))))
+             (p/shell (mux-tab) (str (:position tab)))))
          (catch Exception _ nil))))
 
-(defn- tab! [session dir]
-  (let [w (or (repos/jj-tab session) (repos/new-tab! session dir))]
-    (repos/focus-tab! session w)
-    (raise! (:position w))
-    w))
+(defn- tab! [dir]
+  (let [t (or (repos/jj-tab) (repos/new-tab! dir))]
+    (repos/focus-tab! t)
+    (raise! t)
+    t))
 
-(defn- show! [session {:keys [dir]}]
-  (let [w (repos/jj-tab session)
-        w (cond
-            (nil? w) (repos/new-tab! session dir)
-            (repos/jjui? (repos/tab-block w)) (do (spit (pending-file) dir)
-                                                  (rexctl/send-keys (repos/tab-block w) ["f12"] {:force true})
-                                                  w)
-            :else (do (repos/close-tab! session w) (repos/new-tab! session dir)))]
-    (repos/set-title! session w)
-    (repos/focus-tab! session w)
-    (raise! (:position w))))
+(defn- show! [{:keys [dir]}]
+  (let [t (repos/jj-tab)
+        t (cond
+            (nil? t) (repos/new-tab! dir)
+            (repos/jjui? t) (do (spit (pending-file) dir)
+                                (repos/send-f12! (:id t))
+                                t)
+            :else (do (repos/close-tab! t) (repos/new-tab! dir)))]
+    (repos/set-title! t)
+    (repos/focus-tab! t)
+    (raise! t)))
 
 (defn- by-name [all arg]
   (or (some #(when (or (= arg (:name %)) (and arg (= (str (fs/absolutize arg)) (:dir %)))) %) all)
@@ -67,15 +67,13 @@
                     (picker/pick! "Repo" (picker/by-history :repos (for [r rows] {:label (repos/line r) :value (:dir r)}))))]
           (when-let [r (some #(when (= dir (:dir %)) %) all)]
             (picker/remember! :repos dir)
-            (show! (repos/viewed-session) r)))
-    "tab" (let [session (try (repos/viewed-session) (catch Exception _ nil))]
-            (if-not session
-              (p/exec (mux-tab) "3")
-              (repos/set-title! session (tab! session (:dir (first all))))))
-    "retitle" (when-let [session (try (repos/viewed-session) (catch Exception _ nil))]
-                (when-let [w (repos/jj-tab session)]
-                  (repos/set-title! session w)))
-    "show" (if-let [r (by-name all arg)] (show! (repos/viewed-session) r) (fail! (str "no repo " arg)))
+            (show! r)))
+    "tab" (if-not (mux/kaj-status)
+            (p/exec (mux-tab) "3")
+            (repos/set-title! (tab! (:dir (first all)))))
+    "retitle" (when-let [t (repos/jj-tab)]
+                (repos/set-title! t))
+    "show" (if-let [r (by-name all arg)] (show! r) (fail! (str "no repo " arg)))
     "ls" (case arg
            "--tsv" (let [rows (repos/cached-statuses all)
                          {:keys [header lines]} (repos/table rows)]

@@ -224,58 +224,6 @@ unpacks them.")
     (home-page "https://ghostty.org")
     (license license:expat)))
 
-(define libghostty-vt-version "1.0.1")
-
-(define-public libghostty-vt
-  (package
-    (name "libghostty-vt")
-    (version libghostty-vt-version)
-    (source (origin
-              (method url-fetch)
-              (uri (string-append "https://release.files.ghostty.org/libghostty-vt/"
-                                  version "/libghostty-vt-" version ".tar.gz"))
-              (sha256 (base32 "1aipxynq94hdnwbp93qflnnsmaw6ml3qkq5rdd9rpvs1fvlzqg9k"))))
-    (build-system gnu-build-system)
-    (supported-systems '("aarch64-linux"))
-    (arguments
-     (list
-      #:tests? #f
-      #:modules '((guix build gnu-build-system) (guix build utils)
-                  (ice-9 popen) (ice-9 rdelim))
-      #:phases
-      #~(let ()
-          #$zig-environment-definition
-          (modify-phases %standard-phases
-           (delete 'configure)
-           (replace 'build
-             (lambda* (#:key inputs parallel-build? #:allow-other-keys)
-               (zig-environment (search-input-file inputs "/bin/env")
-                                (assoc-ref inputs "libc"))
-               (mkdir-p "/tmp/lgvt-deps")
-               (invoke "tar" "-xzf" #$(this-package-native-input "libghostty-vt-deps")
-                       "-C" "/tmp/lgvt-deps" "--strip-components=1")
-               (invoke "zig" "build"
-                       "--prefix" #$output
-                       "--system" "/tmp/lgvt-deps"
-                       "-Doptimize=ReleaseFast" "-Dcpu=baseline"
-                       (string-append "-j" (number->string
-                                              (if parallel-build? (parallel-job-count) 1))))))
-           (delete 'install)))))
-    (native-inputs
-     (list zig-0.17-env coreutils
-           (origin
-             (method url-fetch)
-             (uri (string-append "https://release.files.ghostty.org/libghostty-vt/"
-                                 libghostty-vt-version "/libghostty-vt-"
-                                 libghostty-vt-version "-deps.tar.gz"))
-             (file-name "libghostty-vt-deps")
-             (sha256 (base32 "0v9mwdyx2kysbc2x60yrdjfsiy5gvln2mahm9fzzaax5c04y394i")))))
-    (synopsis "Ghostty's terminal emulation library")
-    (description "libghostty-vt is the terminal emulator core of Ghostty as a C
-library: VT parsing, screen state, render state and Ghostty snapshots.")
-    (home-page "https://ghostty.org")
-    (license license:expat)))
-
 (define-public ghostty
   (package
     (name "ghostty")

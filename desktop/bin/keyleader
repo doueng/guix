@@ -16,7 +16,7 @@
 
 (def contexts
   {:desktop #(or (:nav %) (:desktop %) (:desktop-command %))
-   :rex #(or (:nav %) (:rex %))
+   :kaj #(or (:nav %) (:kaj %))
    :chrome :chrome
    :idea #(or (:nav %) (:idea %))})
 
@@ -27,7 +27,7 @@
 
 (def directions #{"left" "down" "up" "right"})
 (def action-keywords {:desktop #{:choose-window}})
-(def binding-fields #{:keys :label :desktop-label :nav :idea :desktop :desktop-command :chrome :rex :doom-match})
+(def binding-fields #{:keys :label :desktop-label :nav :idea :desktop :desktop-command :chrome :kaj :doom-match})
 (def doom-matches #{:exact :analogous :differs})
 
 (def keycodes
@@ -58,7 +58,7 @@
       (not (text? (:label b))) "the label must be nonblank text"
       (and (has? :desktop-label) (not (text? (:desktop-label b)))) "the desktop label must be nonblank text"
       (and (has? :nav) (not (directions (:nav b)))) "nav must be left, down, up or right"
-      (and (has? :nav) (some has? [:idea :desktop :desktop-command :chrome :rex]))
+      (and (has? :nav) (some has? [:idea :desktop :desktop-command :chrome :kaj]))
       "nav already defines every context, so it takes no other action"
       (and (has? :idea) (not (text? (:idea b)))) "the IntelliJ action must be nonblank text"
       (and (has? :desktop) (has? :desktop-command)) "use either :desktop or :desktop-command"
@@ -66,9 +66,9 @@
       "desktop must be :choose-window or a dispatcher such as [\"focus\" {:workspace 2}]"
       (and (has? :desktop-command) (not (argv? (:desktop-command b)))) "desktop-command must be an argv vector"
       (and (has? :chrome) (not (chord? (:chrome b)))) "chrome must be a chord such as \"ctrl+shift+k\""
-      (and (has? :rex) (not (or (qualified-keyword? (:rex b))
-                                (and (vector? (:rex b)) (text? (first (:rex b)))))))
-      "rex must be a brygga command id such as :tab/new, or [METHOD ARGS]"
+      (and (has? :kaj) (not (or (qualified-keyword? (:kaj b))
+                                (and (vector? (:kaj b)) (text? (first (:kaj b)))))))
+      "kaj must be a command id such as :tab/new, or [METHOD ARGS]"
       (and (has? :doom-match) (not (doom-matches (:doom-match b))))
       (str "doom-match must be one of " (sort doom-matches)))))
 
@@ -78,7 +78,7 @@
       (not (text? (:class a))) "each app needs a :class, the window class"
       (seq (remove #{:class :alt-space :context} (keys a))) (str "unknown fields " (vec (remove #{:class :alt-space :context} (keys a))))
       (= :pass route) (when (:context a) ":pass takes no :context")
-      (= :submap route) (when-not (#{:chrome :rex} (:context a)) ":submap needs :context :chrome or :rex")
+      (= :submap route) (when-not (#{:chrome :kaj} (:context a)) ":submap needs :context :chrome or :kaj")
       (and (vector? route) (seq route) (every? chord? route)) nil
       :else ":alt-space must be :pass, :submap or a vector of chords such as [\"ctrl+b\" \"space\"]")))
 
@@ -148,23 +148,20 @@
   (p/process (expand-home argv) {:in "" :out :discard :err :inherit}))
 
 (defn pane [env]
-  (when-let [block (mux/rex-block env)]
-    [:rex block]))
+  (when-let [id (mux/kaj-pane env)]
+    [:kaj id]))
 
 (defn- move-desktop-focus! [direction keys]
   (segel/dispatch! ["focus" {:direction direction}])
   (keylog/log! "action" "desktop" keys (str "Focus " direction " window")))
 
-(defn nav! [here direction & [keys]]
-  (let [keys (or keys (str "focus " direction))
-        [kind id] here]
-    (case kind
-      :rex (if (mux/rex-focus! direction)
-             (keylog/log! "action" "rex" keys (str "Focus " direction " pane"))
-             (move-desktop-focus! direction keys))
-      (move-desktop-focus! direction keys))))
+(defn nav! [_here direction & [keys]]
+  (let [keys (or keys (str "focus " direction))]
+    (move-desktop-focus! direction keys)))
 
 (def nav-keys {"left" "h" "down" "j" "up" "k" "right" "l"})
+
+(def ctrl-bytes {"h" "\u0008" "j" "\n" "k" "\u000b" "l" "\u000c"})
 
 (defn keeper [rules key programs]
   (first (for [program programs
@@ -172,14 +169,13 @@
                :when (and (str/includes? ks key) (re-find (re-pattern regex) (str/lower-case (str program))))]
            program)))
 
-(defn term-nav! [grammar here direction]
-  (let [[_ block] here
-        key (str "ctrl+" (nav-keys direction))
-        keys (str "Ctrl+" (nav-keys direction))
-        programs (when block (mux/rex-foreground-names block))]
-    (if-let [program (keeper (get-in grammar [:terminal :keeps]) (nav-keys direction) programs)]
-      (do (mux/rex-send-key! block key)
-          (keylog/log! "forward" "rex" keys (str "Forwarded to " (keylog/program-id program))))
+(defn term-nav! [grammar here direction & [programs]]
+  (let [[_ pane-id] here
+        k (nav-keys direction)
+        keys (str "Ctrl+" k)]
+    (if-let [program (and pane-id (keeper (get-in grammar [:terminal :keeps]) k programs))]
+      (do (mux/kaj-send! pane-id (ctrl-bytes k))
+          (keylog/log! "forward" "kaj" keys (str "Forwarded to " (keylog/program-id program))))
       (nav! here direction keys))))
 
 (defn submap-panel [grammar name]

@@ -4,11 +4,8 @@
 (def manual-home-services
   {"varv-host" "ends the Router and every Worker it hosts"})
 
-(def other-rex-server-arg
-  #"^(--state-dir|(--listen=)?unix://(?!/run/user/\d+/rex/server\.sock$))")
-
-(def rex-restart-manual
-  "run rex-restart when no pane is mid-work: it ends pane programs Rex cannot resume")
+(def kaj-restart-manual
+  "restart kaj when no pane is mid-work (Cmd+Space -> Restart Kaj)")
 
 (def components
   [{:id "segel" :label "segel" :argv0 #"^segel$" :no-arg #"^(ctl|--(headless|headless-eval|nested|eval|build-info)|reload|restart)$"
@@ -18,16 +15,8 @@
    {:id "roder-config" :label "roder remaps" :of-service "roder"
     :inputs ["/etc/roder"]
     :fix {:cmd "roder reload" :run [:sh "roder" "reload"]}}
-   {:id "rex-server" :label "Rex server" :argv0 #"^rex$" :arg #"^server$" :no-arg other-rex-server-arg :profile-bin "rex"
-    :fix {:cmd "rex-restart" :manual rex-restart-manual}}
-   {:id "brygga" :label "brygga client" :arg #"build/brygga/bb\.edn$"
-    :sources ["desktop/build/brygga/src/**" "desktop/build/brygga/bb.edn" "desktop/build/rexmux/src/**"
-              "desktop/lib/mux.clj" "desktop/configs/brygga/config.edn"]
-    :fix {:cmd "rex -C brygga do mx.client.reload" :run [:rex-client-reload]}}
-   {:id "brygga-panes" :label "brygga-panes (Rex pane windows)" :argv0 #"^brygga-panes$" :profile-bin "brygga-panes"
-    :sources ["desktop/configs/ghostty/**" "desktop/configs/brygga/pane"]
-    :fix {:cmd "the brygga hub hands every pane window to a new brygga-panes, then the old one exits"
-          :run [:brygga-panes-reload] :with-proc true}}
+   {:id "kaj" :label "kaj server" :argv0 #"^kaj$" :arg #"^server$" :profile-bin "kaj"
+    :fix {:cmd "restart kaj (Cmd+Space -> Restart Kaj)" :manual kaj-restart-manual}}
    {:id "tern" :label "Tern" :exe #"/bin/tern$" :profile-bin "tern" :own-rows true}])
 
 (defn store-items [s]
@@ -214,7 +203,7 @@
                       (filter #(matches? spec %) (:procs facts))))))
 
 (def segel-restart-manual
-  "segel restart closes every window, though you stay logged in; segel then reopens Chrome and the Rex panes where they were")
+  "segel restart closes every window, though you stay logged in; segel then reopens Chrome and Kaj panes where they were")
 
 (defn segel-fix [{:keys [running profile]}]
   (cond (and running profile (= running profile)) nil
@@ -289,12 +278,8 @@
   (let [a (ghostty-settings old) b (ghostty-settings new)]
     (set (filter #(not= (a %) (b %)) (into (set (keys a)) (keys b))))))
 
-(defn- ghostty-restart [class]
-  (case class
-    "dev.engstrand.RexPane" {:cmd "close the pop-out windows (Rex keeps their panes; this Ghostty quits 10 minutes after the last), then pop out again"
-                             :manual "close the pop-outs"}
-    "dev.engstrand.Rex" {:cmd "M-x Client: quit, then Super+Return (Rex keeps the panes)" :manual "restart the Rex window"}
-    {:cmd "quit this Ghostty and start it again" :manual "restart Ghostty"}))
+(defn- ghostty-restart [_class]
+  {:cmd "quit this Ghostty and start it again" :manual "restart Ghostty"})
 
 (defn ghostty-rows [{:keys [ghostty] :as facts}]
   (for [{:keys [pid start-ms class files text snapshot pending usr2?]} ghostty
@@ -324,12 +309,12 @@
 (defn env-holder [argv]
   (let [base (str/replace (str (first argv)) #".*/" "")
         s (str/join " " argv)]
-    (cond (and (= base "rex") (str/includes? s "server run") (not-any? #(re-find other-rex-server-arg %) argv)) "Rex server"
+    (cond (and (= base "kaj") (= "server" (second argv))) "kaj server"
           (str/includes? s "shepherd-for-home") "Home Shepherd"
           (and (= base "segel") (not-any? #(re-find #"^(ctl|--(headless|headless-eval|nested|eval))$" %) (rest argv))) "segel")))
 
 (def ca-fix
-  {"Rex server" "rex-restart, which saves every pane, starts the server again with the session env and checks each pane and program came back"
+  {"kaj server" "restart kaj (Cmd+Space -> Restart Kaj) so it picks up the session env"
    "Home Shepherd" "home-shepherd-restart, which restarts every Home service"
    "segel" "log out and in"})
 
@@ -343,20 +328,9 @@
                     :why (str (str/join ", " (map #(str (:label %) " " (:pid %)) bad))
                               (if (next bad) " lack" " lacks") " SSL_CERT_FILE, so git and jj in their children fail certificate checks")
                     :fix {:cmd (str/join "; " (distinct (map #(str (:label %) ": " (ca-fix (:label %))) bad)))
-                          :manual (if (every? #(= "Rex server" (:label %)) bad)
-                                    rex-restart-manual
+                          :manual (if (every? #(= "kaj server" (:label %)) bad)
+                                    kaj-restart-manual
                                     "restart them from the Guix session env")}))))))
-
-(defn rex-autostart-row [{:keys [ca-env]}]
-  (when-let [wm (seq (filter #(= "segel" (:label %)) ca-env))]
-    (let [bad (remove :autostart-off? wm)]
-      (row (cond-> {:id "rex-autostart" :label "Rex autostart off in the session env" :group :session
-                    :running (if (seq bad) "REX_AUTOSTART unset" "REX_AUTOSTART=false")}
-             (seq bad)
-             (assoc :state :stale
-                    :why (str (str/join ", " (map #(str (:label %) " " (:pid %)) bad))
-                              " started before Home set REX_AUTOSTART=false, so a rex command can start a Rex server without SSL_CERT_FILE")
-                    :fix {:cmd "log out and in" :manual "re-login"}))))))
 
 (defn links-row [{:keys [links]}]
   (when links
@@ -513,7 +487,7 @@
                          (into (map :pid (apply concat (vals procs-of))))
                          (into (keep #(when (varv-role (:argv %)) (:pid %)) (:procs facts))))]
     (vec (concat [(boot-row facts) (system-row facts) (home-row facts)]
-                 (keep identity [(links-row facts) (ca-env-row facts) (rex-autostart-row facts) (obs-row facts) (runtime-row facts)])
+                 (keep identity [(links-row facts) (ca-env-row facts) (obs-row facts) (runtime-row facts)])
                  (service-rows facts claimed)
                  (keep #(component-row facts % procs-of) (remove :own-rows components))
                  (keep identity (tern-rows facts (get procs-of "tern")))

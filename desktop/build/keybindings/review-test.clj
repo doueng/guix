@@ -32,12 +32,12 @@
 
 (deftest grammar-rejects-invalid-actions
   (doseq [[why b] [["direction" {:keys ["w" "h"] :label "x" :nav "sideways"}]
-                   ["Rex action" {:keys ["w" "h"] :label "x" :rex :bogus}]
+                   ["Kaj action" {:keys ["w" "h"] :label "x" :kaj :bogus}]
                    ["desktop action" {:keys ["w" "h"] :label "x" :desktop :bogus}]
                    ["label" {:keys ["w" "h"] :label " " :nav "left"}]
                    ["unknown field" {:keys ["w" "h"] :label "x" :nvm "<cmd>x<cr>"}]
                    ["argv shape" {:keys ["w" "h"] :label "x" :desktop-command "launcher"}]
-                   ["nav with another action" {:keys ["w" "h"] :label "x" :nav "left" :rex :pane/close}]]]
+                   ["nav with another action" {:keys ["w" "h"] :label "x" :nav "left" :kaj :pane/close}]]]
     (is (thrown? clojure.lang.ExceptionInfo
                  (keyleader/validate! {:terminal {:keeps [["^nvim$" "hjkl"]]} :groups [["w" "W"]] :bindings [b]}))
         why)))
@@ -47,7 +47,7 @@
                   str/split-lines
                   (map #(str/split % #"\t")))
         leader-rows (filter #(str/starts-with? (first %) "leader ") rows)]
-    (doseq [context ["desktop" "rex" "idea"]]
+    (doseq [context ["desktop" "kaj" "idea"]]
       (is (some #(and (= (str "leader " context) (first %)) (= "SPC w h" (second %))) leader-rows) context))
     (is (some #(str/starts-with? (nth % 3) "keybindings/leader.edn:") leader-rows))))
 

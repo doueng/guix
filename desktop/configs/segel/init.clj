@@ -39,72 +39,26 @@
   (when (fs/exists? wallpaper)
     (core/load-wallpaper! wallpaper)))
 
-(def ^:private pane-class "dev.engstrand.RexPane")
 (def ^:private kaj-pane-class "dev.engstrand.KajPane")
 
-(defn- kaj-backend? []
-  (not= :rex
-        (or (some-> (System/getenv "MUX_BACKEND") str/trim not-empty keyword)
-            (try
-              (let [f (java.io.File. (str (System/getProperty "user.home") "/.config/kaj/config.edn"))]
-                (when (.exists f)
-                  (:mux-backend (clojure.edn/read-string (slurp f)))))
-              (catch Exception _ nil))
-            :kaj)))
+(defn- kaj-run! [action]
+  (let [kaj-cmd (case action
+                  ("mx.tab.new" "mx.leader.t_n") ["tab.new"]
+                  ("mx.tab.close" "mx.leader.d" "mx.leader.t_d" "mx.leader.b_d" "mx.leader.w_d") ["tab.close"]
+                  ("mx.tab.next" "mx.leader.w_w") ["tab.next"]
+                  "mx.tab.prev" ["tab.prev"]
+                  "mx.leader.t_shift_h" ["tab.move_left"]
+                  "mx.leader.t_shift_l" ["tab.move_right"]
+                  ("mx.hints.open" "mx.leader.s_l") ["hints"]
+                  (if-let [[_ n] (re-matches #"mx\.tab\.select_(\d+)" (str action))]
+                    ["tab.select" n]
+                    [action]))]
+    (apply defaults/spawn! "kaj" "ctl" kaj-cmd)))
 
-(defn- hub-socket []
-  (or (not-empty (System/getenv "BRYGGA_WINDOWS_SOCKET"))
-      (str (System/getenv "XDG_RUNTIME_DIR") "/brygga-windows-"
-           (str/replace (or (System/getenv "WAYLAND_DISPLAY") "wayland-0") "/" "_") ".sock")))
+(defn- kaj-do [action] #(kaj-run! action))
 
-;; Babashka DataOutputStream lacks writeByte/writeInt.
-(defn- d-frame ^bytes [action]
-  (let [b (.getBytes ^String action "UTF-8")
-        n (alength b)]
-    (byte-array (map unchecked-byte (concat [68 (bit-shift-right n 24) (bit-and 255 (bit-shift-right n 16)) (bit-and 255 (bit-shift-right n 8)) (bit-and 255 n)]
-                                            (seq b))))))
-
-(defn- hub-do! [action]
-  (try
-    (with-open [ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of ^String (hub-socket)))]
-      (let [out (java.nio.channels.Channels/newOutputStream ch)]
-        (.write out (d-frame action))
-        (.flush out)
-        (.configureBlocking ch false)
-        (let [buf (java.nio.ByteBuffer/allocate 1)]
-          (loop [i 0]
-            (let [n (.read ch buf)]
-              (cond (pos? n) :ok
-                    (neg? n) :none
-                    (> i 20) :late
-                    :else (do (Thread/sleep 1) (recur (inc i)))))))))
-    (catch Exception _ :none)))
-
-(defn- active-pane-class []
-  (if (kaj-backend?) kaj-pane-class pane-class))
-
-(defn- rex-run! [action]
-  (if (kaj-backend?)
-    (let [kaj-cmd (case action
-                    ("mx.tab.new" "mx.leader.t_n") ["tab.new"]
-                    ("mx.tab.close" "mx.leader.d" "mx.leader.t_d" "mx.leader.b_d" "mx.leader.w_d") ["tab.close"]
-                    ("mx.tab.next" "mx.leader.w_w") ["tab.next"]
-                    "mx.tab.prev" ["tab.prev"]
-                    "mx.leader.t_shift_h" ["tab.move_left"]
-                    "mx.leader.t_shift_l" ["tab.move_right"]
-                    ("mx.hints.open" "mx.leader.s_l") ["hints"]
-                    (if-let [[_ n] (re-matches #"mx\.tab\.select_(\d+)" (str action))]
-                      ["tab.select" n]
-                      [action]))]
-      (apply defaults/spawn! "kaj" "ctl" kaj-cmd))
-    (when (= :none (hub-do! action))
-      (defaults/spawn! "rex" "-C" "brygga" "do" action))))
-
-(defn- rex-do [action] #(rex-run! action))
-
-(defn- rex-panes []
-  (let [cls (active-pane-class)]
-    (filter #(= cls (:class %)) (vm/windows))))
+(defn- kaj-panes []
+  (filter #(= kaj-pane-class (:class %)) (vm/windows)))
 
 (defn- focus-window! [id]
   (vm/focus! id)
@@ -122,27 +76,24 @@
   (or (window-id (:focus tab))
       (window-id-by-tag (:tag tab))))
 
-(defn- hub-windows []
-  (if (kaj-backend?)
-    (try (clojure.edn/read-string
-          (slurp (str (or (System/getenv "XDG_RUNTIME_DIR") "/tmp") "/kaj/windows.edn")))
-         (catch Exception _ nil))
-    (try (clojure.edn/read-string (slurp (str/replace (hub-socket) #"\.sock$" ".edn")))
-         (catch Exception _ nil))))
+(defn- kaj-windows []
+  (try (clojure.edn/read-string
+        (slurp (str (or (System/getenv "XDG_RUNTIME_DIR") "/tmp") "/kaj/windows.edn")))
+       (catch Exception _ nil)))
 
 (defn- tab-at [tabs n]
   (when (seq tabs)
     (nth tabs (dec (if (< n 9) (min n (count tabs)) (count tabs))))))
 
 (defn- show-tab!
-  ([n] (show-tab! (:tabs (hub-windows)) n))
+  ([n] (show-tab! (:tabs (kaj-windows)) n))
   ([tabs n]
    (let [id (resolve-tab-win (tab-at tabs n))]
      (when-not (and id (focus-window! id))
-       (rex-run! (str "mx.tab.select_" n))))))
+       (kaj-run! (str "mx.tab.select_" n))))))
 
 (defn- step-tab! [delta action]
-  (let [tabs (:tabs (hub-windows))
+  (let [tabs (:tabs (kaj-windows))
         here (vm/focused)
         here-tag (get-in @vm/wm [:windows here :tag])
         i (first (keep-indexed
@@ -155,80 +106,78 @@
         id (when j (resolve-tab-win (nth tabs j)))]
     (cond
       (and id (focus-window! id)) nil
-      (and j (< j 8)) (rex-run! (str "mx.tab.select_" (inc j)))
-      :else (rex-run! action))))
+      (and j (< j 8)) (kaj-run! (str "mx.tab.select_" (inc j)))
+      :else (kaj-run! action))))
 
-(defn- rex-tab! [n]
+(defn- kaj-tab! [n]
   (let [here (get-in @vm/wm [:windows (vm/focused)])
-        cls (active-pane-class)
-        hw (hub-windows)
+        hw (kaj-windows)
         focus-id (or (window-id (:focus hw))
                      (window-id-by-tag (:focus hw)))]
     (cond
-      (empty? (rex-panes)) (defaults/spawn! "sh" "-c" (str "~/.local/bin/mux-tab " n))
-      (= cls (:class here)) (show-tab! n)
+      (empty? (kaj-panes)) (defaults/spawn! "sh" "-c" (str "~/.local/bin/mux-tab " n))
+      (= kaj-pane-class (:class here)) (show-tab! n)
       :else (when-not (and focus-id (focus-window! focus-id))
               (defaults/spawn! "sh" "-c" (str "~/.local/bin/mux-tab " n))))))
 
 (defn- jj-tab! []
-  (let [tabs (:tabs (hub-windows))
+  (let [tabs (:tabs (kaj-windows))
         i (first (keep-indexed (fn [i t] (when (re-find #"^jj(ui)?( |$)" (str (:label t))) i)) tabs))
         id (when i (resolve-tab-win (nth tabs i)))]
     (cond
-      (or (and id (focus-window! id)) (and i (< i 8) (do (rex-run! (str "mx.tab.select_" (inc i))) true)))
+      (or (and id (focus-window! id)) (and i (< i 8) (do (kaj-run! (str "mx.tab.select_" (inc i))) true)))
       (when-not (= "jjui" (str (:label (nth tabs i))))
         (defaults/spawn! "nice" "-n" "10" "sh" "-c" "~/.local/bin/repos retitle"))
       :else (defaults/spawn! "sh" "-c" "~/.local/bin/repos tab"))))
 
 (defonce ^:private take-counter (atom 0))
 
-(def ^:private rex-leader
-  {:title "Rex"
-   :keys [["SPC" {:label "Command Palette (M-x)" :fn (rex-do "mx.leader.palette")}]
-          [","   {:label "Switch buffer/tab" :fn (rex-do "mx.leader.comma")}]
-          ["."   {:label "Switch workspace" :fn (rex-do "mx.leader.period")}]
-          ["d"   {:label "Close pane" :fn (rex-do "mx.leader.d")}]
-          ["a"   {:label "Agents" :fn (rex-do "mx.leader.a")}]
-          ["e"   {:label "Edit scrollback" :fn (rex-do "mx.leader.e")}]
-          ["u"   {:label "Next blocked agent" :fn (rex-do "mx.leader.u")}]
-          ["U"   {:label "Next agent wanting attention" :fn (rex-do "mx.leader.shift_u")}]
-          ["i"   {:label "varv inbox" :fn (rex-do "mx.leader.i")}]
-          ["?"   {:label "Describe command" :fn (rex-do "mx.leader.question")}]
+(def ^:private kaj-leader
+  {:title "Kaj"
+   :keys [["SPC" {:label "Command Palette (M-x)" :fn (kaj-do "mx.leader.palette")}]
+          [","   {:label "Switch buffer/tab" :fn (kaj-do "mx.leader.comma")}]
+          ["."   {:label "Switch workspace" :fn (kaj-do "mx.leader.period")}]
+          ["d"   {:label "Close pane" :fn (kaj-do "mx.leader.d")}]
+          ["a"   {:label "Agents" :fn (kaj-do "mx.leader.a")}]
+          ["e"   {:label "Edit scrollback" :fn (kaj-do "mx.leader.e")}]
+          ["u"   {:label "Next blocked agent" :fn (kaj-do "mx.leader.u")}]
+          ["U"   {:label "Next agent wanting attention" :fn (kaj-do "mx.leader.shift_u")}]
+          ["i"   {:label "varv inbox" :fn (kaj-do "mx.leader.i")}]
+          ["?"   {:label "Describe command" :fn (kaj-do "mx.leader.question")}]
           ["w"   {:title "Window"
                   :keys [["h" {:label "Focus left" :fn #(vm/focus-dir! :left)}]
                          ["j" {:label "Focus down" :fn #(vm/focus-dir! :down)}]
                          ["k" {:label "Focus up" :fn #(vm/focus-dir! :up)}]
                          ["l" {:label "Focus right" :fn #(vm/focus-dir! :right)}]
-                         ["s" {:label "Split below" :fn (rex-do "mx.leader.w_s")}]
-                         ["v" {:label "Split right" :fn (rex-do "mx.leader.w_v")}]
-                         ["d" {:label "Close pane" :fn (rex-do "mx.leader.w_d")}]
-                         ["m" {:label "Zoom" :fn (rex-do "mx.leader.w_m")}]
-                         ["w" {:label "Next pane" :fn (rex-do "mx.leader.w_w")}]]}]
+                         ["s" {:label "Split below" :fn (kaj-do "mx.leader.w_s")}]
+                         ["v" {:label "Split right" :fn (kaj-do "mx.leader.w_v")}]
+                         ["d" {:label "Close pane" :fn (kaj-do "mx.leader.w_d")}]
+                         ["m" {:label "Zoom" :fn (kaj-do "mx.leader.w_m")}]
+                         ["w" {:label "Next pane" :fn (kaj-do "mx.leader.w_w")}]]}]
           ["b"   {:title "Buffer"
-                  :keys [["b" {:label "Choose tab" :fn (rex-do "mx.leader.b_b")}]
+                  :keys [["b" {:label "Choose tab" :fn (kaj-do "mx.leader.b_b")}]
                          ["n" {:label "Next tab" :fn #(step-tab! 1 "mx.leader.b_n")}]
                          ["p" {:label "Prev tab" :fn #(step-tab! -1 "mx.leader.b_p")}]
-                         ["d" {:label "Close tab" :fn (rex-do "mx.leader.b_d")}]]}]
+                         ["d" {:label "Close tab" :fn (kaj-do "mx.leader.b_d")}]]}]
           ["s"   {:title "Search"
-                  :keys [["b" {:label "Search buffer" :fn (rex-do "mx.leader.s_b")}]
-                         ["l" {:label "Copy by hint" :fn (rex-do "mx.leader.s_l")}]]}]
+                  :keys [["b" {:label "Search buffer" :fn (kaj-do "mx.leader.s_b")}]
+                         ["l" {:label "Copy by hint" :fn (kaj-do "mx.leader.s_l")}]]}]
           ["o"   {:title "Open"
-                  :keys [["g" {:label "jjui layer" :fn (rex-do "mx.leader.o_g")}]
-                         ["c" {:label "Chrome pane" :fn (rex-do "mx.leader.o_c")}]]}]
+                  :keys [["g" {:label "jjui layer" :fn (kaj-do "mx.leader.o_g")}]]}]
           ["p"   {:title "Project"
-                  :keys [["p" {:label "Switch project" :fn (rex-do "mx.leader.p_p")}]]}]
+                  :keys [["p" {:label "Switch project" :fn (kaj-do "mx.leader.p_p")}]]}]
           ["TAB" {:title "Workspace"
-                  :keys [["." {:label "Switch workspace" :fn (rex-do "mx.leader.tab_period")}]
-                         ["`" {:label "Last workspace" :fn (rex-do "mx.leader.tab_grave")}]
-                         ["r" {:label "Rename workspace" :fn (rex-do "mx.leader.tab_r")}]]}]
+                  :keys [["." {:label "Switch workspace" :fn (kaj-do "mx.leader.tab_period")}]
+                         ["`" {:label "Last workspace" :fn (kaj-do "mx.leader.tab_grave")}]
+                         ["r" {:label "Rename workspace" :fn (kaj-do "mx.leader.tab_r")}]]}]
           ["t"   {:title "Tab"
-                  :keys [["n" {:label "New tab" :fn (rex-do "mx.leader.t_n")}]
+                  :keys [["n" {:label "New tab" :fn (kaj-do "mx.leader.t_n")}]
                          ["l" {:label "Next tab" :fn #(step-tab! 1 "mx.leader.t_l")}]
                          ["h" {:label "Prev tab" :fn #(step-tab! -1 "mx.leader.t_h")}]
-                         ["d" {:label "Close tab" :fn (rex-do "mx.leader.t_d")}]
-                         ["r" {:label "Rename tab" :fn (rex-do "mx.leader.t_r")}]
-                         ["H" {:label "Move tab left" :fn (rex-do "mx.leader.t_shift_h")}]
-                         ["L" {:label "Move tab right" :fn (rex-do "mx.leader.t_shift_l")}]
+                         ["d" {:label "Close tab" :fn (kaj-do "mx.leader.t_d")}]
+                         ["r" {:label "Rename tab" :fn (kaj-do "mx.leader.t_r")}]
+                         ["H" {:label "Move tab left" :fn (kaj-do "mx.leader.t_shift_h")}]
+                         ["L" {:label "Move tab right" :fn (kaj-do "mx.leader.t_shift_l")}]
                          ["1" {:label "Tab 1" :fn #(show-tab! 1)}]
                          ["2" {:label "Tab 2" :fn #(show-tab! 2)}]
                          ["3" {:label "Tab 3" :fn #(show-tab! 3)}]
@@ -265,8 +214,7 @@
 
 (defn- sh! [cmd] (defaults/spawn! "sh" "-c" cmd))
 
-(defn- open-rex! [] (sh! "MUX_BACKEND=rex BRYGGA_FOCUS=1 ~/.local/bin/mux-terminal"))
-(defn- open-kaj! [] (sh! "MUX_BACKEND=kaj KAJ_FOCUS=1 ~/.local/bin/mux-terminal"))
+(defn- open-kaj! [] (sh! "KAJ_FOCUS=1 ~/.local/bin/mux-terminal"))
 (defn- restart-segel! [] (sh! "segel restart"))
 (defn- restart-kaj! []
   (sh! (str "kaj ctl checkpoint >/dev/null 2>&1 || true; "
@@ -276,20 +224,20 @@
             "kill \"$pid\" 2>/dev/null || true; "
             "for _ in $(seq 30); do kill -0 \"$pid\" 2>/dev/null || break; sleep 0.1; done; "
             "fi; "
-            "MUX_BACKEND=kaj KAJ_FOCUS=1 ~/.local/bin/mux-terminal")))
+            "KAJ_FOCUS=1 ~/.local/bin/mux-terminal")))
 
 (swap! vm/keyreg
        (fn [r]
          (-> r
-             (keys/register-bind "SUPER+RETURN" {:label "Kaj tab 1" :on-press #(rex-tab! 1)})
+             (keys/register-bind "SUPER+RETURN" {:label "Kaj tab 1" :on-press #(kaj-tab! 1)})
              (keys/register-bind "SUPER+U" {:label "Workspace 2 (Chrome)" :on-press #(vm/switch-workspace! 2)})
              (keys/register-bind "SUPER+SHIFT+U" {:label "Workspace 3" :on-press #(vm/switch-workspace! 3)})
              (keys/register-bind "SUPER+O" {:label "Workspace 5 (YouTube)" :on-press youtube-workspace!})
-             (keys/register-bind "SUPER+E" {:label "Kaj tab 2" :on-press #(rex-tab! 2)})
+             (keys/register-bind "SUPER+E" {:label "Kaj tab 2" :on-press #(kaj-tab! 2)})
              (keys/register-bind "SUPER+G" {:label "jj tab (repos)" :on-press jj-tab!})
              (keys/register-bind "SUPER+B" {:label "Open Kaj" :on-press open-kaj!})
              (keys/register-bind "SUPER+I" {:label "varv popup" :on-press #(sh! "~/.local/bin/varv-popup")})
-             (keys/register-bind "SUPER+Y" {:label "Copy visible text by hint" :on-press (rex-do "mx.hints.open")})
+             (keys/register-bind "SUPER+Y" {:label "Copy visible text by hint" :on-press (kaj-do "mx.hints.open")})
              (keys/register-bind "SUPER+COMMA" {:label "Edit segel config" :on-press #(sh! "ghostty -e tern ~/.config/segel/init.clj")})
              (keys/register-bind "SUPER+SLASH" {:label "Key guide" :on-press #(sh! "~/.local/bin/keyguide")})
              (keys/register-bind "SUPER+SHIFT+M"
@@ -308,22 +256,16 @@
              (keys/register-bind "XF86AudioMicMute" {:label "System info" :on-press #(sh! "~/.local/bin/system-info")})
              (keys/register-bind "F20" {:label "System info (F20)" :on-press #(sh! "~/.local/bin/system-info")})
              (keys/register-bind "XF86LaunchA" {:label "Connect AirPods" :on-press #(sh! "~/.local/bin/connect-airpods")})
-             (keys/register-leader-tree :local-rex rex-leader)
+             (keys/register-leader-tree :local-kaj kaj-leader)
              (keys/register-leader-tree :local-chrome chrome-leader)
              (keys/register-app-route {:class "google-chrome" :chord "ALT+E" :remap "CTRL+SHIFT+E"})
              (keys/register-app-route {:class "google-chrome" :chord "CTRL+T" :remap "CTRL+SHIFT+Y"})
              (keys/register-app-route {:class "google-chrome" :chord "CTRL+L" :remap "CTRL+SHIFT+H"})
-             (keys/register-app-route {:class "dev.engstrand.Rex" :chord "ALT+SPACE" :pass true})
              (keys/register-app-route {:class "com.mitchellh.ghostty" :chord "ALT+SPACE" :pass true})
-             (keys/register-app-route {:class "dev.engstrand.RexPane" :chord "ALT+SPACE" :leader :local-rex})
-             (keys/register-app-route {:class kaj-pane-class :chord "ALT+SPACE" :leader :local-rex})
-             (keys/register-app-route {:class pane-class :chord "ALT+W" :label "Close Rex tab" :fn (rex-do "mx.tab.close")})
-             (keys/register-app-route {:class kaj-pane-class :chord "ALT+W" :label "Close Kaj tab" :fn (rex-do "mx.tab.close")})
-             (as-> r (reduce (fn [r n] (-> r
-                                           (keys/register-app-route {:class pane-class :chord (str "CTRL+" n) :label (str "Rex tab " n)
-                                                                     :fn #(show-tab! n)})
-                                           (keys/register-app-route {:class kaj-pane-class :chord (str "CTRL+" n) :label (str "Kaj tab " n)
-                                                                     :fn #(show-tab! n)})))
+             (keys/register-app-route {:class kaj-pane-class :chord "ALT+SPACE" :leader :local-kaj})
+             (keys/register-app-route {:class kaj-pane-class :chord "ALT+W" :label "Close Kaj tab" :fn (kaj-do "mx.tab.close")})
+             (as-> r (reduce (fn [r n] (keys/register-app-route r {:class kaj-pane-class :chord (str "CTRL+" n) :label (str "Kaj tab " n)
+                                                                   :fn #(show-tab! n)}))
                              r (range 1 10)))
              (keys/register-app-route {:class youtube-class :chord "CTRL+H" :label "YouTube: history" :fn #(yt-play! "goto" "history")})
              (keys/register-app-route {:class youtube-class :chord "CTRL+R" :label "YouTube: recommendations" :fn #(yt-play! "goto" "home")})
@@ -358,11 +300,6 @@
       :shortcut "kaj"
       :source "app"
       :on-select open-kaj!}
-     {:label "Open Rex"
-      :keys "rex"
-      :shortcut "rex"
-      :source "app"
-      :on-select open-rex!}
      {:label "Restart Kaj"
       :keys "restart-kaj"
       :shortcut "restart-kaj"
@@ -473,7 +410,7 @@
 (defn open-chrome-palette! []
   (vm/open-palette! (vec (chrome-entries true false)) "Chrome"))
 
-(def ^:private unlisted-classes #{pane-class kaj-pane-class "dev.engstrand.Rex" chrome-class})
+(def ^:private unlisted-classes #{kaj-pane-class chrome-class})
 
 (defn palette-windows []
   (for [w (sort-by (comp not :urgent) (remove #(unlisted-classes (:class %)) (vm/windows)))]

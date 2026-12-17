@@ -8,7 +8,6 @@
 (def suites
   [{:name "chrome-launch" :cmd "snabb desktop/build/keybindings/chrome-launch-e2e.bb"}
    {:name "chrome-video" :cmd "snabb desktop/build/keybindings/chrome-video-e2e.bb"}
-   {:name "unified-mem" :cmd "cd desktop/build/brygga && snabb verify:unified-mem"}
    {:name "ext-reload" :cmd "node desktop/build/chrome/ext-reload/test.mjs"}
    {:name "autoload" :cmd "snabb desktop/build/chrome/ext-reload/autoload-e2e.bb"}
    {:name "yt-play" :cmd "snabb desktop/build/yt-play/e2e.bb"}
@@ -17,10 +16,6 @@
    {:name "cookie-autoaccept-e2e" :cmd "cd desktop/build/chrome/cookie-autoaccept && snabb e2e"}
    {:name "chrome-palette" :cmd "node desktop/build/keybindings/chrome-palette-e2e.mjs"}
    {:name "chrome-segel-palette" :cmd "node desktop/build/keybindings/chrome-segel-e2e.mjs"}
-   {:name "rex-chrome-e2e" :cmd "cd desktop/build/rex-chrome && snabb e2e"}
-   {:name "rex-chrome-live" :cmd "desktop/bin/test-display --name rex-chrome -- node desktop/build/rex-chrome/test/live.mjs"}
-   {:name "verify-chrome" :cmd "cd desktop/build/brygga && snabb verify:chrome"}
-   {:name "placement" :cmd "cd desktop/build/brygga && snabb verify:placement"}
    {:name "jj-e2e" :cmd "cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test:jj-e2e"}
    {:name "varv-perf" :cmd "cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb perf"}])
 

@@ -17,7 +17,7 @@
 (spit b-file "beta\n")
 
 (def inner-env {"XDG_RUNTIME_DIR" run-dir "XDG_DATA_HOME" (str work "/data") "XDG_STATE_HOME" (str work "/state")
-                "XDG_CONFIG_HOME" (str work "/config") "REX_SERVER" (str work "/no-rex.sock")})
+                "XDG_CONFIG_HOME" (str work "/config") "KAJ_SOCKET" (str work "/no-kaj.sock")})
 
 (def failures (atom []))
 (defn check [ok? what & [detail]]

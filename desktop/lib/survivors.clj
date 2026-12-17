@@ -13,7 +13,7 @@
           (pair? argv "super" "host") {:id "varv-host" :label "varv host (varv-host: Router and Workers)"}
           (and (pair? argv "varv.main" "acp") (= "router" (id-arg))) {:id "router" :label "varv Router session" :may-restart true}
           (pair? argv "varv.main" "acp") {:id (str "acp:" (id-arg)) :label (str "varv session " (id-arg))}
-          (= "Rex server" (stale/env-holder argv)) {:id "rex-server" :label "Rex server"}
+          (= "kaj server" (stale/env-holder argv)) {:id "kaj-server" :label "kaj server"}
           (some-> exe (str/ends-with? "/bin/tern"))
           (when-not (or (some #{"--attach"} argv) (:varv tern)
                         (and (:init tern) tern-init (not= tern-init (:init tern))))

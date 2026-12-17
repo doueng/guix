@@ -66,8 +66,7 @@
              :when label
              :let [env (slurp-or (path ctx "proc" (str pid) "environ") nil)]
              :when env]
-         {:label label :pid pid :ok? (boolean (re-find #"(^|\x00)SSL_CERT_FILE=" env))
-          :autostart-off? (boolean (re-find #"(^|\x00)REX_AUTOSTART=false(\x00|$)" env))})))
+         {:label label :pid pid :ok? (boolean (re-find #"(^|\x00)SSL_CERT_FILE=" env))})))
 
 (defn parse-exits [out]
   (when-let [block (second (re-find #"(?s)Latest exits:\n((?:    - .*\n?)*)" (or out "")))]
@@ -276,8 +275,8 @@
   ["modules/engstrand/features/**" "modules/engstrand/packages/**"
    "modules/engstrand/asahi/{home-sound,beatdrop,sound,video}.scm"
    "modules/engstrand/config.scm"
-   "desktop/build/home/{chrome-fonts.conf,rex-skal.bash_profile}"
-   "desktop/build/{beatdrop/pw,obs-sampler,brygga/csrc}/**"
+   "desktop/build/home/chrome-fonts.conf"
+   "desktop/build/{beatdrop/pw,obs-sampler}/**"
    "desktop/home.scm" "channels.scm" "checkouts.lock" "pins.lock"])
 
 (defn facts [ctx]

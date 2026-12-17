@@ -2,7 +2,6 @@
 (ns winhint
   (:require [babashka.classpath :as cp]
             [babashka.fs :as fs]
-            [babashka.process :as p]
             [cheshire.core :as json]
             [clojure.edn :as edn]
             [clojure.string :as str]))
@@ -10,6 +9,7 @@
 (load-file (str (fs/parent (fs/real-path *file*)) "/palette"))
 (require '[picker]
          '[keylog]
+         '[mux]
          '[segel-ipc :as segel])
 
 (def alphabet "asdfghjklqwertyuiopzxcvbnm")
@@ -18,9 +18,7 @@
   (let [keys (map str alphabet)]
     (vec (take n (if (<= n (count keys)) keys (for [a keys b keys] (str a b)))))))
 
-(def rex-classes #{"dev.engstrand.Rex" "dev.engstrand.RexPane"})
-
-(def rexctl (str (fs/path (fs/parent (fs/real-path *file*)) "rexctl")))
+(def kaj-classes #{mux/kaj-pane-class})
 
 (defn wm-kind []
   (if (and (System/getenv "SWAYSOCK") (not (System/getenv "SEGEL_SOCKET"))) :sway :segel))
@@ -38,9 +36,10 @@
         behind (group-tabs clients)
         on (filter #(and (:mapped %) (not (:hidden %)) (shown (get-in % [:workspace :id])) (not (behind (:address %)))) clients)
         on (or (seq (filter #(pos? (:fullscreen %)) on)) on)]
-    (for [{:keys [address class] [x y] :at [w h] :size} on]
-      {:path [[:wm address]] :class class :window address
-       :x (- x (:x monitor)) :y (- y (:y monitor)) :w w :h h})))
+    (for [{:keys [address class tag] [x y] :at [w h] :size} on]
+      (cond-> {:path [[:wm address]] :class class :window address
+               :x (- x (:x monitor)) :y (- y (:y monitor)) :w w :h h}
+        tag (assoc :tag tag)))))
 
 (defn sway-tree [] (json/parse-string (palette/sh-out "swaymsg" "-t" "get_tree" "-r") true))
 
@@ -54,10 +53,10 @@
   (case (wm-kind)
     :segel (let [clients (segel/clients)
                  monitor (first (filter :focused (segel/monitors)))]
-            {:shown (visible-windows monitor clients)
-             :behind (group-tabs clients)
-             :all (for [c clients] {:window (:address c) :pid (:pid c) :class (:class c) :title (:title c)
-                                    :workspace (get-in c [:workspace :name])})})
+             {:shown (visible-windows monitor clients)
+              :behind (group-tabs clients)
+              :all (for [c clients] {:window (:address c) :pid (:pid c) :class (:class c) :title (:title c)
+                                     :tag (:tag c) :workspace (get-in c [:workspace :name])})})
     :sway (let [ws (sway-windows)]
             {:shown (for [{:keys [window class rect visible]} ws :when visible]
                       {:path [[:wm window]] :class class :window window
@@ -80,17 +79,8 @@
           (>= t ms) false
           :else (do (Thread/sleep 40) (recur (+ t 40))))))
 
-(defn json-out [& argv] (some-> (apply palette/sh-out argv) (json/parse-string true)))
-
-(defn rex-panes []
-  (or (try (json-out rexctl "ls") (catch Exception _ nil)) []))
-
-(defn hub-windows []
-  (let [sock (or (not-empty (System/getenv "BRYGGA_WINDOWS_SOCKET"))
-                 (str (or (System/getenv "XDG_RUNTIME_DIR") (System/getProperty "java.io.tmpdir"))
-                      "/brygga-windows-" (str/replace (or (System/getenv "WAYLAND_DISPLAY") "wayland-0") "/" "_") ".sock"))
-        f (str/replace sock #"\.sock$" ".edn")]
-    (or (try (:wins (edn/read-string (slurp f))) (catch Exception _ nil)) {})))
+(defn kaj-tabs []
+  (or (some-> (mux/kaj-status) :tabs) []))
 
 (defn tern-run-dir []
   (str (or (System/getenv "XDG_RUNTIME_DIR") (str "/tmp/tern-" (System/getProperty "user.name"))) "/tern"))
@@ -135,16 +125,12 @@
   (let [home (System/getProperty "user.home")]
     (if (and s (str/starts-with? s (str home "/"))) (str "~" (subs s (count home))) s)))
 
-(defn rex-title [{:keys [session_label tab_index tab_label label fg]} alone? tab-name]
-  (str session_label " › " (or tab-name (str tab_index " " tab_label))
-       (when-not alone? (str " › " (or (not-empty label) fg)))))
-
-(defn rex-targets [panes hinted rex-window tab-names]
-  (when rex-window
-    (let [per-tab (frequencies (map :tab panes))]
-      (for [{:keys [pane session tab] :as r} panes :when (not (hinted pane))]
-        {:app "Rex" :title (rex-title r (= 1 (per-tab tab)) (tab-names tab))
-         :path [[:wm rex-window] [:rex pane session]]}))))
+(defn kaj-targets [tabs hinted kaj-window]
+  (when kaj-window
+    (for [[idx {:keys [id tag title]}] (map-indexed (fn [i t] [(inc i) t]) tabs)
+          :when (not (or (hinted tag) (hinted id)))]
+      {:app "Kaj" :title (str idx " " (or (not-empty title) "shell"))
+       :path [[:wm kaj-window] [:kaj idx]]})))
 
 (defn tern-targets [{:keys [control]} {:keys [windows buffers views]} working outer]
   (let [name-of #(short-name (or (:path %) (:name %)))
@@ -165,42 +151,27 @@
           :path (conj outer [:tern control {:op :view :module :varv :id (str "worker " id)}])})))))
 
 (defn targets []
-  (let [rex (future (rex-panes))
+  (let [kaj (future (kaj-tabs))
         working (future (varv-working))
         terns (future (doall (keep #(when-let [l (tern-call (:control %) {:op :list})]
                                       (when-not (:error l) [% l]))
                                    (terns))))
         {:keys [shown all behind]} (wm-windows)
-        wins (hub-windows)
-        block-of (into {} (map (fn [[b w]] [w b])) wins)
-        panes @rex
-        pair-pane? (set (keep #(when (str/starts-with? (str (:label %)) "tern-pair:") (:pane %)) panes))
-        shown (remove #(pair-pane? (:block %))
-                      (map #(if-let [b (block-of (:window %))] (assoc % :block b) %) shown))
-        panes (remove #(pair-pane? (:pane %)) panes)
-        hinted (set (keep :block shown))
-        rex-window (or (some #(when (rex-classes (:class %)) (:window %)) shown)
-                       (some #(when (and (rex-classes (:class %)) (not (str/starts-with? (str (:workspace %)) "special"))) (:window %)) all))
-        session-of (into {} (map (juxt :pane :session)) panes)
-        title-of (into {} (map (juxt :window :title)) all)
-        tab-names (into {} (for [[tab ps] (group-by :tab panes)
-                                 :let [t (some #(let [t (some-> (wins (:pane %)) title-of (str/replace #"^\S+ (?=\d+ )" ""))]
-                                                  (when (and t (re-find #"^\d+ " t)) t))
-                                               ps)]
-                                 :when t]
-                             [tab t]))
-        outer (fn [{:keys [rex-block pid]}]
-                (cond (and rex-block (session-of rex-block))
-                      (if-let [w (and (hinted rex-block) (wins rex-block))]
-                        [[:wm w]]
-                        (when rex-window [[:wm rex-window] [:rex rex-block (session-of rex-block)]]))
-                      :else (when-let [w (window-of-pid all pid)] [[:wm w]])))
+        tabs @kaj
+        hinted (set (keep :tag shown))
+        kaj-window (or (some #(when (kaj-classes (:class %)) (:window %)) shown)
+                       (some #(when (and (kaj-classes (:class %)) (not (str/starts-with? (str (:workspace %)) "special"))) (:window %)) all))
+        tab-idx-of (into {} (map-indexed (fn [i t] [(:id t) (inc i)]) tabs))
+        outer (fn [{:keys [kaj-pane pid]}]
+                (if-let [idx (and kaj-pane (tab-idx-of (if (string? kaj-pane) (parse-long kaj-pane) kaj-pane)))]
+                  (when kaj-window [[:wm kaj-window] [:kaj idx]])
+                  (when-let [w (window-of-pid all pid)] [[:wm w]])))
         hints (sort-by (juxt :y :x) shown)
-        tabs (for [{:keys [window class title]} all
-                   :when (and (contains? (set behind) window) (not (and (rex-classes class) (seq panes))))]
-               {:app (str class) :title (str title) :path [[:wm window]]})
-        listed (concat tabs
-                       (rex-targets panes hinted rex-window tab-names)
+        behind-tabs (for [{:keys [window class title]} all
+                          :when (and (contains? (set behind) window) (not (and (kaj-classes class) (seq tabs))))]
+                      {:app (str class) :title (str title) :path [[:wm window]]})
+        listed (concat behind-tabs
+                       (kaj-targets tabs hinted kaj-window)
                        (mapcat (fn [[t l]] (when-let [o (outer t)] (tern-targets t l @working o))) @terns))
         all-targets (concat hints listed)]
     (mapv (fn [t label]
@@ -211,19 +182,14 @@
               (assoc (select-keys t [:path :app :title]) :label label)))
           all-targets (labels (count all-targets)))))
 
-(defn rex-focus! [block session]
-  (let [run #(apply p/shell {:out :string :err :string :continue true} rexctl "mx" "mx.agent.focus" (str "block=" block) %&)
-        r (run (str "session=" session))]
-    (when-not (zero? (:exit r))
-      (let [r (run)]
-        (when-not (zero? (:exit r))
-          (throw (ex-info (str "Rex did not focus " block ": " (str/trim (str (:err r) (:out r)))) {})))))))
+(defn kaj-focus! [tab-idx]
+  (mux/kaj-ctl! "tab.select" (str tab-idx)))
 
 (defn focus-step! [[kind a b]]
   (case kind
     :wm (do (focus-window! a)
             (await-focus! a 600))
-    :rex (do (Thread/sleep 150) (rex-focus! a b))
+    :kaj (do (Thread/sleep 50) (kaj-focus! a))
     :tern (let [r (tern-call a b)]
             (when-not (:ok r)
               (throw (ex-info (str "Tern: " (or (:error r) "no answer")) {}))))))

@@ -182,9 +182,9 @@
             (map :line (logs/read-source src {:since-ms (local-ms "2026-11-26T11:00:00")})))
          (= 2 (count (logs/read-source src {:since-ms (local-ms "2026-11-26T09:00:00") :grep "start|continuation"})))
          (= ["2026-11-26 12:00:00 failed: boom"] (map :line (logs/read-source src {:grep "fail"}))))]
-   ["the catalog names the Home Shepherd, segel, Rex, Chrome, varv and system logs"
+   ["the catalog names the Home Shepherd, segel, kaj, Chrome, varv and system logs"
     (let [names (set (map :name (logs/catalog {:home tmp :runtime-dir tmp :data-dir tmp})))]
-      (every? names ["shepherd" "segel" "segel-session" "rex" "chrome" "varv-jobs" "varv-events" "system:messages"]))]
+      (every? names ["shepherd" "segel" "segel-session" "kaj" "chrome" "varv-jobs" "varv-events" "system:messages"]))]
    ["varv runs become spans named by kind, the Router's continued conversation keeps the name router"
     (and (= ["varv.turn" "varv.tool"] (map :name runs)) (every? #(= "router" (get-in % [:attrs :conversation])) runs)
          (= ["varv.turn" "varv.tool"] (map :name (trace/tree runs "t1"))) (= [0 1] (map :depth (trace/tree runs "t1"))))]

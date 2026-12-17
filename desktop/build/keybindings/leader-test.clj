@@ -1,7 +1,6 @@
 (ns leader-test
   (:require [clojure.test :refer [deftest is run-tests]]
-            [clojure.edn :as edn]
-            [clojure.string :as str]))
+            [clojure.edn :as edn]))
 (load-file "desktop/bin/keyleader")
 (require '[segel-ipc :as segel])
 
@@ -10,90 +9,76 @@
 
 (defn term-nav-with [program direction]
   (let [calls (atom [])]
-    (with-redefs [mux/rex-foreground-names (constantly (if (string? program) [program] program))
-                  mux/rex-send-key! (fn [_ k] (swap! calls conj [:send k]))
+    (with-redefs [mux/kaj-send! (fn [_ b] (swap! calls conj [:send b]))
                   keylog/log! (fn [& _] nil)
                   keyleader/nav! (fn [_ d _] (swap! calls conj [:nav d]))]
-      (keyleader/term-nav! grammar [:rex "block:9"] direction))
+      (keyleader/term-nav! grammar [:kaj "9"] direction (if (string? program) [program] program)))
     @calls))
 
 (deftest the-pane-comes-from-the-innermost-terminal
   (is (nil? (keyleader/pane {})) "a plain shell or the desktop")
   (is (nil? (keyleader/pane {"TERM_PROGRAM" "ghostty"})) "Ghostty without a multiplexer")
-  (is (= [:rex "block:9"] (keyleader/pane {"TERM_PROGRAM" "rex" "REX_BLOCK" "block:9" "REX_SESSION" "session:1"})))
-  (is (nil? (keyleader/pane {"TERM_PROGRAM" "ghostty" "REX_BLOCK" "block:9"}))
-      "a REX_BLOCK inherited from an outer Rex does not count once another terminal sets TERM_PROGRAM")
-  (is (nil? (keyleader/pane {"TERM_PROGRAM" "rex" "REX_BLOCK" ""}))))
+  (is (= [:kaj "9"] (keyleader/pane {"TERM_PROGRAM" "kaj" "KAJ_PANE" "9"})))
+  (is (nil? (keyleader/pane {"TERM_PROGRAM" "ghostty" "KAJ_PANE" "9"}))
+      "a KAJ_PANE inherited from an outer Kaj does not count once another terminal sets TERM_PROGRAM")
+  (is (nil? (keyleader/pane {"TERM_PROGRAM" "kaj" "KAJ_PANE" ""}))))
 
-(defn rex-nav-with [f moved program]
+(deftest kaj-panes-and-the-desktop-navigate-through-segel
   (let [calls (atom [])]
-    (with-redefs [mux/rex-focus! (fn [d] (swap! calls conj [:rex-focus d]) moved)
-                  mux/rex-foreground-names (fn [b] (swap! calls conj [:rex-foreground b]) (some-> program vector))
-                  mux/rex-send-key! (fn [b k] (swap! calls conj [:rex-send-key b k]))
+    (with-redefs [mux/kaj-send! (fn [p b] (swap! calls conj [:kaj-send p b]))
                   keylog/log! (fn [& row] (swap! calls conj (vec row)))
-                  segel/dispatch! (fn [d] (swap! calls conj d))
-                  keyleader/run! (fn [argv & _] (swap! calls conj (vec argv)) "")]
-      (f [:rex "block:9"]))
-    @calls))
-
-(deftest rex-panes-navigate-through-rex
-  (is (= [[:rex-focus "left"] ["action" "rex" "focus left" "Focus left pane"]]
-         (rex-nav-with #(keyleader/nav! % "left") true nil)))
-  (is (= [[:rex-focus "left"] ["focus" {:direction "left"}] ["action" "desktop" "focus left" "Focus left window"]]
-         (rex-nav-with #(keyleader/nav! % "left") false nil))
-      "at Rex's edge focus leaves for segel")
-  (is (= [[:rex-foreground "block:9"] [:rex-send-key "block:9" "ctrl+h"] ["forward" "rex" "Ctrl+h" "Forwarded to neovim"]]
-         (rex-nav-with #(keyleader/term-nav! grammar % "left") true "nvim"))
-      "an editor in a Rex block keeps Ctrl+h")
-  (is (= [[:rex-foreground "block:9"] [:rex-focus "left"] ["action" "rex" "Ctrl+h" "Focus left pane"]]
-         (rex-nav-with #(keyleader/term-nav! grammar % "left") true "bash"))
-      "bash keeps only Ctrl+l, so Ctrl+h moves focus in Rex"))
+                  segel/dispatch! (fn [d] (swap! calls conj d))]
+      (keyleader/nav! [:kaj "9"] "left")
+      (keyleader/term-nav! grammar [:kaj "9"] "left" ["nvim"])
+      (keyleader/term-nav! grammar [:kaj "9"] "left" ["bash"]))
+    (is (= [["focus" {:direction "left"}] ["action" "desktop" "focus left" "Focus left window"]
+            [:kaj-send "9" "\u0008"] ["forward" "kaj" "Ctrl+h" "Forwarded to neovim"]
+            ["focus" {:direction "left"}] ["action" "desktop" "Ctrl+h" "Focus left window"]]
+           @calls))))
 
 (deftest ghostty-and-the-desktop-navigate-through-segel
   (let [calls (atom [])]
     (with-redefs [keylog/log! (fn [& _] nil)
-                  segel/dispatch! (fn [d] (swap! calls conj d))
-                  mux/rex-focus! (fn [& _] (throw (ex-info "asked Rex outside it" {})))]
+                  segel/dispatch! (fn [d] (swap! calls conj d))]
       (keyleader/nav! nil "right"))
     (is (= [["focus" {:direction "right"}]] @calls))))
 
 (deftest shells-keep-ctrl-l-and-editors-keep-all-four
-  (is (= [[:send "ctrl+l"]] (term-nav-with "bash" "right")))
+  (is (= [[:send "\u000c"]] (term-nav-with "bash" "right")))
   (is (= [[:nav "left"]] (term-nav-with "bash" "left")))
-  (is (= [[:send "ctrl+h"]] (term-nav-with "nvim" "left")))
+  (is (= [[:send "\u0008"]] (term-nav-with "nvim" "left")))
   (is (= [[:nav "right"]] (term-nav-with "btop" "right"))))
 
 (deftest skal-keeps-ctrl-l-by-its-argv0
-  ;; Rex's process method on a live skal pane: name bb, argv0 skal.
   (is (= ["bb" "skal"] (mux/program-names {:name "bb" :argv0 "skal"})))
   (is (= ["bash"] (mux/program-names {:name "bash" :argv0 "-bash"})) "a login shell's -")
   (is (= [".nvim-real" "nvim"] (mux/program-names {:name ".nvim-real" :argv0 "/home/u/.guix-home/profile/bin/nvim"})))
-  (is (= [[:send "ctrl+l"]] (term-nav-with ["bb" "skal"] "right")))
+  (is (= [[:send "\u000c"]] (term-nav-with ["bb" "skal"] "right")))
   (is (= [[:nav "up"]] (term-nav-with ["bb" "skal"] "up")) "Ctrl+k stays focus up, as in bash")
   (is (= [[:nav "right"]] (term-nav-with ["bb"] "right")) "other bb programs do not keep it"))
 
 (deftest programs-keep-only-the-keys-they-use
   (is (= [[:nav "left"]] (term-nav-with "pi" "left")) "Pi has no Ctrl+h, so focus moves")
-  (is (= [[:send "ctrl+j"]] (term-nav-with "pi" "down")))
-  (is (= [[:send "ctrl+k"]] (term-nav-with "fzf" "up")) "fzf moves its selection with Ctrl+j/k")
+  (is (= [[:send "\n"]] (term-nav-with "pi" "down")))
+  (is (= [[:send "\u000b"]] (term-nav-with "fzf" "up")) "fzf moves its selection with Ctrl+j/k")
   (is (= [[:nav "right"]] (term-nav-with "fzf" "right"))))
 
 (deftest window-keys-mean-the-same-in-every-context
-  (doseq [context [:desktop :rex :idea]]
+  (doseq [context [:desktop :kaj :idea]]
     (is (= [["h" "Focus left"] ["j" "Focus down"] ["k" "Focus up"] ["l" "Focus right"]]
            (take 4 (keyleader/menu grammar context "w")))
         (str context))))
 
 (deftest root-menu-starts-with-the-palette
-  (is (= ["SPC" "Command palette"] (first (keyleader/menu grammar :rex nil))))
+  (is (= ["SPC" "Command palette"] (first (keyleader/menu grammar :kaj nil))))
   (is (= ["SPC" "Command palette"] (first (keyleader/menu grammar :desktop nil)))))
 
 (deftest dot-picks-and-d-closes-in-one-key
   (is (not-any? #(= "d" (first %)) (keyleader/menu grammar :desktop nil))
       "Alt+W alone closes a desktop window")
   (is (= {["."] :session/switch ["d"] :pane/close ["a"] :agent/pick}
-         (into {} (for [b (keyleader/in-context grammar :rex) :when (#{["."] ["d"] ["a"]} (:keys b))] [(:keys b) (:rex b)])))
-      "in Rex, . picks a session, d closes the pane and a picks an agent"))
+         (into {} (for [b (keyleader/in-context grammar :kaj) :when (#{["."] ["d"] ["a"]} (:keys b))] [(:keys b) (:kaj b)])))
+      "in Kaj, . picks a session, d closes the pane and a picks an agent"))
 
 (deftest old-cmd-space-sequences-are-launcher-shortcuts
   (let [es (keyleader/desktop-entries grammar)
@@ -127,7 +112,7 @@
   (is (re-find #"chrome must be a chord" (keyleader/binding-problem {:keys ["b" "b"] :label "x" :desktop :choose-window :chrome "ctrl+f13"})))
   (is (nil? (keyleader/binding-problem {:keys ["e"] :label "x" :chrome "ctrl+shift+e"})))
   (is (not-any? #(= "e" (first %)) (keyleader/menu grammar :desktop nil)) "Alt+E, not a leader key, toggles Chrome's tab list")
-  (is (some #{["e" "Edit scrollback"]} (keyleader/menu grammar :rex nil))))
+  (is (some #{["e" "Edit scrollback"]} (keyleader/menu grammar :kaj nil))))
 
 (deftest grammar-rejects-ambiguity
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Duplicate leader sequence"
@@ -137,11 +122,11 @@
         (keyleader/validate! {:terminal {:keeps [["^nvim$" "hjkl"]]} :groups [["w" "W"]] :bindings [{:keys ["x" "h"] :label "Left" :nav "left"}]})))
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"doom-match must be one of"
         (keyleader/validate! {:terminal {:keeps [["^nvim$" "hjkl"]]} :groups [["w" "W"]]
-                              :bindings [{:keys [","] :label "Switch" :rex :tab/pick :doom-match :same}]})))
+                              :bindings [{:keys [","] :label "Switch" :kaj :tab/pick :doom-match :same}]})))
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"one key that is not a group"
         (keyleader/validate! {:terminal {:keeps [["^nvim$" "hjkl"]]} :groups [["w" "W"]]
                               :bindings [{:keys ["w" "h"] :label "Left" :nav "left"}
-                                         {:keys ["w"] :label "Edit" :rex :pane/scrollback}]})))
+                                         {:keys ["w"] :label "Edit" :kaj :pane/scrollback}]})))
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"alt-space must be"
         (keyleader/validate! {:terminal {:keeps [["^nvim$" "hjkl"]]} :groups [["w" "W"]]
                               :apps [{:class "kitty" :alt-space :launcher}]
@@ -152,8 +137,8 @@
                               :bindings [{:keys ["w" "h"] :label "Left" :nav "left"}]})))
   (is (re-find #"unknown fields" (keyleader/binding-problem {:keys ["t" "n"] :label "x" :herdr :new-tab})) "Herdr is gone")
   (is (keyleader/validate! {:terminal {:keeps [["^nvim$" "hjkl"]]} :groups [["t" "Tabs"]]
-                            :bindings [{:keys ["t" "h"] :label "Previous" :rex :tab/previous}
-                                       {:keys ["t" "H"] :label "Move left" :rex :tab/move-left :chrome "ctrl+shift+pageup"}]})
+                            :bindings [{:keys ["t" "h"] :label "Previous" :kaj :tab/previous}
+                                       {:keys ["t" "H"] :label "Move left" :kaj :tab/move-left :chrome "ctrl+shift+pageup"}]})
       "Alt+Space submaps bind Shift, so t h and t H are different keys")
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"KEYS from hjkl"
         (keyleader/validate! {:terminal {:keeps [["^bash$" "x"]]} :groups [["w" "W"]]

@@ -16,7 +16,7 @@
   (let [{:keys [regular bold italic bold-italic]} (:terminal-style font)
         [px py] (:terminal space)]
     (str "# " banner "\n"
-         "# Included by ./config (config-file); brygga-panes reads it the same way.\n"
+         "# Included by ./config (config-file).\n"
          "font-family = " (:mono font) "\n"
          "font-size = " (fmt-num (:terminal-pt font)) "\n"
          "font-style = " regular "\n"

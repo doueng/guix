@@ -4,7 +4,6 @@
  :hold-ms 200
  :apps {"jetbrains-idea" :intellij
         "com.mitchellh.ghostty" :terminal
-        "dev.engstrand.Rex" :terminal
         "dev.engstrand.KajPane" :terminal}
  :mods {:meta [:lmet :rmet]
         :alt [:lalt :ralt]

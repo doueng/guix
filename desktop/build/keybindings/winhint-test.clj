@@ -27,22 +27,20 @@
     (is (= #{"a" "c"} (winhint/group-tabs clients)))
     (is (= [[[:wm "b"]] [[:wm "d"]]] (map :path (winhint/visible-windows monitor clients))))))
 
-(def panes
-  [{:pane "block:1" :session "s:1" :session_label "main" :tab "t:1" :tab_index 1 :tab_label "shell" :label "shell" :fg "fish"}
-   {:pane "block:2" :session "s:1" :session_label "main" :tab "t:2" :tab_index 2 :tab_label "pi" :label "pi" :fg "tern"}
-   {:pane "block:3" :session "s:1" :session_label "main" :tab "t:2" :tab_index 2 :tab_label "pi" :label "" :fg "jjui"}
-   {:pane "block:4" :session "s:2" :session_label "site" :tab "t:3" :tab_index 1 :tab_label "varv" :label "varv" :fg "bash"}])
+(def tabs
+  [{:id 1 :tag "kaj-pane-1" :title "skal"}
+   {:id 2 :tag "kaj-pane-2" :title "tern"}
+   {:id 3 :tag "kaj-pane-3" :title ""}])
 
-(deftest rex-panes-off-screen-are-listed-by-place
-  (is (= [{:app "Rex" :title "main › 2 guix › pi" :path [[:wm "w"] [:rex "block:2" "s:1"]]}
-          {:app "Rex" :title "main › 2 guix › jjui" :path [[:wm "w"] [:rex "block:3" "s:1"]]}
-          {:app "Rex" :title "site › 1 varv" :path [[:wm "w"] [:rex "block:4" "s:2"]]}]
-         (winhint/rex-targets panes #{"block:1"} "w" {"t:2" "2 guix"})))
-  (is (empty? (winhint/rex-targets panes #{} nil {})) "no Rex window, no way in"))
+(deftest kaj-tabs-off-screen-are-listed-by-place
+  (is (= [{:app "Kaj" :title "2 tern" :path [[:wm "w"] [:kaj 2]]}
+          {:app "Kaj" :title "3 shell" :path [[:wm "w"] [:kaj 3]]}]
+         (winhint/kaj-targets tabs #{"kaj-pane-1"} "w")))
+  (is (empty? (winhint/kaj-targets tabs #{} nil)) "no Kaj window, no way in"))
 
 (deftest a-tern-offers-its-windows-hidden-files-views-and-varv-workers
   (let [home (System/getProperty "user.home")
-        outer [[:wm "w"] [:rex "block:2" "s:1"]]
+        outer [[:wm "w"] [:kaj 2]]
         listing {:windows [{:index 0 :name (str home "/a.clj") :current true} {:index 2 :name "*varv Router*" :current false}]
                  :buffers [{:handle 1 :name (str home "/a.clj") :path (str home "/a.clj") :shown true}
                            {:handle 4 :name "/tmp/b.txt" :path "/tmp/b.txt" :shown false}

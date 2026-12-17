@@ -1,6 +1,5 @@
 (define-module (engstrand features shell)
   #:use-module (engstrand features packages)
-  #:use-module (engstrand packages assets)
   #:use-module (engstrand packages skal)
   #:use-module (engstrand packages fd)
   #:use-module (engstrand packages fzf)
@@ -8,7 +7,6 @@
   #:use-module (gnu home services shells)
   #:use-module (gnu packages)
   #:use-module (gnu services)
-  #:use-module (guix gexp)
   #:export (feature-familiar-shell))
 
 (define %shell-home-packages
@@ -28,6 +26,4 @@
    #:home-packages %shell-home-packages
    #:home-services
    (list (service home-bash-service-type
-                  (home-bash-configuration
-                   (bash-profile
-                    (list (package-asset "desktop/build/home/rex-skal.bash_profile"))))))))
+                  (home-bash-configuration)))))

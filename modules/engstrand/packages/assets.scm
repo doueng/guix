@@ -155,35 +155,46 @@ rerun desktop/bin/checkouts bump ~a" name commit added path name)))))
                           "\"deps/virke\""))))
 
 (define (with-virke pkg)
-  (package
-    (inherit pkg)
-    (arguments
-     (substitute-keyword-arguments (package-arguments pkg)
-       ((#:phases phases)
-        #~(modify-phases #$phases
-            (add-after 'unpack-dependencies 'add-virke
-              (lambda _
-                (mkdir-p "deps")
-                (copy-recursively #$(local-file (checkout-dir "VIRKE_DIR" "virke") "virke-checkout"
-                                                #:recursive? #t
-                                                #:select? (lambda (file _)
-                                                            (not (or (string-contains file "/.git")
-                                                                     (string-contains file "/.jj")
-                                                                     (string-contains file "/.zig-cache")
-                                                                     (string-contains file "/zig-out")))))
-                                  "deps/virke"
-                                  #:log (%make-void-port "w"))))))))))
+  (let ((vdir (checkout-dir "VIRKE_DIR" "virke")))
+    (package
+      (inherit pkg)
+      (arguments
+       (substitute-keyword-arguments (package-arguments pkg)
+         ((#:phases phases)
+          #~(modify-phases #$phases
+              (add-after 'unpack-dependencies 'add-virke
+                (lambda _
+                  (unless (file-exists? "deps/virke")
+                    (mkdir-p "deps")
+                    (copy-recursively #$(local-file vdir "virke-checkout"
+                                                    #:recursive? #t
+                                                    #:select? (lambda (file _)
+                                                                (or (string=? file vdir)
+                                                                    (let ((rel (string-drop file (+ 1 (string-length vdir)))))
+                                                                      (not (or (string-prefix? ".git" rel)
+                                                                               (string-prefix? ".jj" rel)
+                                                                               (string-prefix? ".zig-cache" rel)
+                                                                               (string-prefix? "zig-out" rel)))))))
+                                      "deps/virke"
+                                      #:log (%make-void-port "w")))
+                  (when (and (file-exists? "deps/snabb")
+                             (not (file-exists? "deps/snabb/deps/virke")))
+                    (mkdir-p "deps/snabb/deps")
+                    (symlink "../../virke" "deps/snabb/deps/virke")))))))))))
 
 (define (checkout-package label dir)
   "Load guix.scm from checkout DIR in a fresh module and return its package.
 Its snabb is SNABB_DIR, the pinned snabb unless set; its deps/virke, when
 build.zig.zon names it, is VIRKE_DIR, the pinned virke unless set."
   (let ((recipe (string-append dir "/guix.scm"))
-        (snabb (getenv "SNABB_DIR")))
+        (snabb (getenv "SNABB_DIR"))
+        (virke (getenv "VIRKE_DIR")))
     (unless (file-exists? recipe)
       (error (string-append label ": no package recipe at") recipe))
     (dynamic-wind
-      (lambda () (setenv "SNABB_DIR" (checkout-dir "SNABB_DIR" "snabb")))
+      (lambda ()
+        (setenv "SNABB_DIR" (checkout-dir "SNABB_DIR" "snabb"))
+        (setenv "VIRKE_DIR" (checkout-dir "VIRKE_DIR" "virke")))
       (lambda ()
         (let ((pkg (save-module-excursion
                     (lambda ()
@@ -192,7 +203,9 @@ build.zig.zon names it, is VIRKE_DIR, the pinned virke unless set."
           (unless (package? pkg)
             (error (string-append label ": recipe did not end in a package:") recipe pkg))
           (if (virke-path-dep? dir) (with-virke pkg) pkg)))
-      (lambda () (if snabb (setenv "SNABB_DIR" snabb) (unsetenv "SNABB_DIR"))))))
+      (lambda ()
+        (if snabb (setenv "SNABB_DIR" snabb) (unsetenv "SNABB_DIR"))
+        (if virke (setenv "VIRKE_DIR" virke) (unsetenv "VIRKE_DIR"))))))
 
 (define* (package-asset relative #:optional (name (basename relative))
                         #:key (recursive? #f))

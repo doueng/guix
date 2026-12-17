@@ -38,7 +38,7 @@
                      (and (= [fail-cmd] ff1) (= [fail-cmd] ff2) (= 4 n4))]
                     ["external/live commands and :cache false rules are never cached"
                      (and (not (c/cacheable? rules "cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test"))
-                          (not (c/cacheable? rules "snabb desktop/build/rexctl/test.bb --live"))
+                          (not (c/cacheable? rules "snabb desktop/build/home/newt-colors-test.bb --live"))
                           (not (c/cacheable? [{:name "x" :cache false :checks ["echo hi"]}] "echo hi"))
                           (c/cacheable? rules ok-cmd))]]]
         (doseq [[label ok] checks] (println (if ok "ok  " "FAIL") label))

@@ -168,19 +168,6 @@
   (rebuild "home"))
 
 (package
-  (name "rex")
-  (channel "stable")
-  (version "1.0.1")
-  (commit "fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0")
-  (hash "1sjws08gq4iy9pmr5g3wmv2j1ffdj3i98c7qdn6f2i64jnlgjs46")
-  (check (json-manifest
-           (url "https://blob.superlogical.com/api/releases/rex/stable")
-           (format "rex")
-           (artifact "rex-linux-arm64.tar.gz")
-           (changelog "https://www.superlogical.com/rex/changelog")))
-  (rebuild "home"))
-
-(package
   (name "shellcheck")
   (version "0.11.0")
   (hash "1225q7ksgsk1w8ik1f4xnrpahmxin43479pw7jqrwsyvsb0k3cqj")

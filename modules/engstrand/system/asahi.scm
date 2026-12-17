@@ -273,7 +273,7 @@ chown \"$2\" \"$f\"
                       (prefer-regexp
                        "^(java|chromium|headless_shell)$")
                       (avoid-regexp
-                       "^(segel|sway|Xwayland|greetd|roder|rex|shepherd|pipewire.*|wireplumber|beatdropd.*|elogind|dbus-daemon|guix-daemon)$")
+                       "^(segel|sway|Xwayland|greetd|roder|kaj|shepherd|pipewire.*|wireplumber|beatdropd.*|elogind|dbus-daemon|guix-daemon)$")
                       (memory-report-interval 60)
                       (send-notification-command %earlyoom-kill-hook)))
             (service btrfs-scrub-service-type

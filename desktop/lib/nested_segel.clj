@@ -1,4 +1,4 @@
-(ns brygga.nested-segel
+(ns nested-segel
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.edn :as edn]

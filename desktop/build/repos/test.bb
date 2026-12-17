@@ -163,52 +163,73 @@
 (def dirs {"guix" (str tmp "/guix") "alpha" (str tmp "/projects/alpha") "zeta" (str tmp "/projects/zeta")})
 (doseq [[n d] dirs] (jj d "describe" "-m" (str "here-" n)))
 
+(require '[mux])
+
 (def real-jjui
   (some #(when (str/includes? (str (fs/real-path %)) "-jjui-") (str (fs/real-path %))) (fs/which "jjui" {:all true})))
-(def sandbox (str root "/desktop/bin/rex-sandbox"))
 (def bin (str root "/desktop/bin/repos"))
-(def rexctl (str root "/desktop/bin/rexctl"))
-(let [rec (json/parse-string (:out (p/sh {:env env} sandbox "start" "--session" "t")) true)]
+(let [rt (str tmp "/kaj-run")
+      khome (str tmp "/kaj-home")
+      links (str tmp "/links")
+      ksock (str rt "/kaj/kaj.sock")
+      _ (doseq [d [rt khome links]] (fs/create-dirs d))
+      _ (fs/create-sym-link (str links "/jjui") real-jjui)
+      kenv (assoc env
+                  "XDG_RUNTIME_DIR" rt
+                  "KAJ_SOCKET" ksock
+                  "XDG_CONFIG_HOME" (str tmp "/cfg")
+                  "JJUI_CONFIG_DIR" (str root "/desktop/configs/jjui")
+                  "WAYLAND_DISPLAY" "" "SGTG2_SOCKET" "" "SEGEL_SOCKET" ""
+                  "PATH" (str links ":" root "/desktop/bin:" (System/getenv "PATH")))
+      kproc (p/process ["kaj" "server"] {:env kenv :out :discard :err :discard})]
   (try
-    (let [links (str (:root rec) "/links")
-          renv (assoc env "REX_SERVER" (:address rec) "REX_AUTOSTART" "false")
-          repos (fn [& args] (apply p/sh {:env renv} bin args))
-          tabs (fn [] (json/parse-string (:out (p/sh {:env renv} rexctl "ls")) true))
-          jj-tabs (fn [] (filter #(repos/jj-tab? {:label (:tab_label %)}) (tabs)))
-          screen (fn [pane] (:out (p/sh {:env renv} rexctl "read" pane "--visible")))
+    (let [kctl (fn [& args]
+                 (let [r (apply p/sh {:env kenv :continue true} "kaj" "ctl" args)]
+                   (when (zero? (:exit r))
+                     (if (= "read" (first args)) (:out r) (json/parse-string (:out r) true)))))
+          _ (loop [i 0]
+              (when (and (< i 80) (not (kctl "status")))
+                (Thread/sleep 50)
+                (recur (inc i))))
+          repos (fn [& args] (apply p/sh {:env kenv :continue true} bin args))
+          status (fn [] (kctl "status"))
+          jj-tabs (fn [] (let [st (status)]
+                           (keep-indexed (fn [i t]
+                                           (when (repos/jj-tab? t)
+                                             (assoc t :tab_active (= i (:active st)))))
+                                         (:tabs st))))
+          screen (fn [pane] (str (kctl "read" (str pane))))
           shows? (fn [n]
                    (let [end (+ (System/currentTimeMillis) 8000)]
                      (loop []
                        (let [t (first (jj-tabs))
-                             s (some-> t :pane screen)
+                             s (some-> t :id screen)
                              ok (and s (str/includes? s (str "here-" n))
                                      (not-any? #(str/includes? s (str "here-" %)) (remove #{n} names)))]
                          (cond ok true
                                (< (System/currentTimeMillis) end) (do (Thread/sleep 50) (recur))
                                :else false)))))
-          titled? (fn [] (= ["jjui"] (map :tab_label (jj-tabs))))
-          press (fn [& ks] (apply p/sh {:env renv} rexctl "keys" (:pane (first (jj-tabs))) (concat ks ["--force"])))]
-      (fs/create-dirs links)
-      (fs/create-sym-link (str links "/jjui") real-jjui)
-      (spit (str (:root rec) "/.bash_profile")
-            (str "export HOME=" tmp " XDG_RUNTIME_DIR=" tmp " JJ_CONFIG=" jj-config
-                 " JJUI_CONFIG_DIR=" root "/desktop/configs/jjui"
-                 " PATH=" links ":" root "/desktop/bin:" (System/getenv "PATH") "\n"))
+          titled? (fn [] (= ["jjui"] (map :title (jj-tabs))))
+          press (fn [& ks]
+                  (when-let [id (:id (first (jj-tabs)))]
+                    (doseq [k ks]
+                      (kctl "input" (str id) (mux/b64 (case k "enter" "\r" k))))))]
       (let [r1 (repos "tab")
             mine (jj-tabs)]
         (check "repos tab exits 0" (zero? (:exit r1)) (:err r1))
         (check "repos tab makes one jj tab, active, its jjui on guix"
-               (and (= 1 (count mine)) (:tab_active (first mine)) (shows? "guix")) [mine (some-> mine first :pane screen)])
+               (and (= 1 (count mine)) (:tab_active (first mine)) (shows? "guix")) [mine (some-> mine first :id screen)])
         (check "it is titled plainly jjui" (titled?) (jj-tabs)))
       (press "]")
-      (check "] shows the next repo in the same jjui" (shows? "alpha") (some-> (first (jj-tabs)) :pane screen))
+      (check "] shows the next repo in the same jjui" (shows? "alpha") (some-> (first (jj-tabs)) :id screen))
       (check "and the title stays jjui, naming no repo" (titled?) (jj-tabs))
       (press "[")
+      (shows? "guix")
       (press "[")
-      (check "[ goes back, round the start to the last repo" (shows? "zeta") (some-> (first (jj-tabs)) :pane screen))
+      (check "[ goes back, round the start to the last repo" (shows? "zeta") (some-> (first (jj-tabs)) :id screen))
       (press "w")
       (Thread/sleep 300)
-      (let [s (some-> (first (jj-tabs)) :pane screen)
+      (let [s (some-> (first (jj-tabs)) :id screen)
             [header & rows] (str/split-lines (:out (repos "ls" "--tsv")))
             col (fn [text] (some #(str/index-of % text) (str/split-lines (str s))))
             cols (cons (some-> (col (str "Repo" (subs header 1))) (+ 4))
@@ -218,22 +239,20 @@
         (check "w's list is the table, its header in the title over the same columns"
                (and (= 3 (count rows)) (every? some? cols) (apply = cols)) [cols s]))
       (press "j" "enter")
-      (check "picking a repo in the list shows it" (shows? "alpha") (some-> (first (jj-tabs)) :pane screen))
-      (let [other (some #(when-not (repos/jj-tab? {:label (:tab_label %)}) %) (tabs))]
-        (p/sh {:env renv} "rex" "--autostart=false" "api" "call" "-s" (:session other) "session.focus_window"
-              (json/generate-string {:session_id (:session other) :window_id (:tab other)})))
+      (check "picking a repo in the list shows it" (shows? "alpha") (some-> (first (jj-tabs)) :id screen))
+      (kctl "tab.select" "1")
       (let [away (first (jj-tabs))
             _ (repos "tab")
             back (jj-tabs)]
         (check "repos tab brings the jj tab back from another, making no second"
                (and (not (:tab_active away)) (= 1 (count back)) (:tab_active (first back))) [away back]))
-      (let [before (:pane (first (jj-tabs)))
+      (let [before (:id (first (jj-tabs)))
             r (repos "show" "zeta")]
         (check "repos show switches the running jjui, in the same pane"
-               (and (zero? (:exit r)) (shows? "zeta") (= [before] (map :pane (jj-tabs)))) [(:err r) before (jj-tabs)]))
+               (and (zero? (:exit r)) (shows? "zeta") (= [before] (map :id (jj-tabs)))) [(:err r) before (jj-tabs)]))
       (spit (str tmp "/projects/alpha/build.zig") "// edited\n")
       (let [{:keys [requests stop]} (fake-segel! (str tmp "/segel.sock") (dirs "guix"))
-            r (p/sh {:env (assoc renv "SEGEL_SOCKET" (str tmp "/segel.sock"))} bin)
+            r (p/sh {:env (assoc kenv "SEGEL_SOCKET" (str tmp "/segel.sock")) :continue true} bin)
             entries (some #(when (= :palette (get-in % [:name])) (get-in % [:args :entries])) @requests)]
         (stop)
         (check "the palette offers each discovered repo with its status"
@@ -245,7 +264,9 @@
       (Thread/sleep 500)
       (let [r (repos "show" "alpha")]
         (check "repos show remakes a jj tab whose jjui quit" (and (zero? (:exit r)) (shows? "alpha") (= 1 (count (jj-tabs)))) [(:err r) (jj-tabs)])))
-    (finally (p/sh {:env env} sandbox "stop" (:root rec)))))
+    (finally
+      (p/destroy-tree kproc)
+      (deref kproc 3000 nil))))
 
 (fs/delete-tree tmp)
 (System/exit (if (zero? @fails) 0 1))

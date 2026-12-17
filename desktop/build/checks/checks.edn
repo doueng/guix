@@ -56,11 +56,6 @@
    :paths ["modules/engstrand/features/dotfiles.scm" "desktop/build/home/newt-colors-test.bb"]
    :checks ["snabb desktop/build/home/newt-colors-test.bb"]
    :slow ["snabb desktop/build/home/newt-colors-test.bb --live"]}
-  {:name "rexdrive"
-   :paths ["desktop/build/rexdrive/**"]
-   :checks ["snabb desktop/build/rexdrive/test.bb" "snabb desktop/build/home/rex-skal-test.bb"
-            "cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test:tern-rex-e2e"]
-   :slow ["cd desktop/build/brygga && snabb verify:tabkeys"]}
   {:name "skal jjws"
    :paths ["desktop/configs/skal/init.clj" "desktop/lib/jjws.clj" "desktop/build/home/skal-jjws-test.bb"]
    :checks ["snabb desktop/build/home/skal-jjws-test.bb"]}
@@ -72,11 +67,6 @@
    :paths ["modules/engstrand/features/dotfiles.scm" "modules/engstrand/features/shell.scm"
            "desktop/build/home/session-path-test.bb"]
    :slow ["snabb desktop/build/home/session-path-test.bb"]}
-  {:name "rex skal"
-   :paths ["desktop/build/home/rex-skal.bash_profile" "desktop/build/home/rex-skal-test.bb"
-           "modules/engstrand/features/shell.scm" "desktop/build/brygga/test/brygga/shell_verify.clj"]
-   :checks ["snabb desktop/build/home/rex-skal-test.bb"]
-   :slow ["cd desktop/build/brygga && snabb verify:shell" "snabb desktop/build/home/rex-skal-test.bb --live"]}
   {:name "home shepherd check"
    :paths ["desktop/build/home/**" "modules/engstrand/features/shepherd.scm" "modules/engstrand/features/desktop.scm"
            "desktop/bin/home-shepherd-restart"]
@@ -134,12 +124,9 @@
    :checks ["snabb desktop/build/doctor/test.bb"]
    :slow ["snabb desktop/bin/doctor --edn"]}
   {:name "stale"
-   :paths ["desktop/bin/stale" "desktop/bin/rex-restart" "desktop/lib/stale.clj" "desktop/lib/stale/**" "desktop/lib/stow.clj" "desktop/stow-home" "desktop/build/stale/**"
-           "desktop/lib/runtime_dir.clj" "desktop/bin/runtime-clean" "desktop/lib/rex_snapshot.clj"]
-   :lint ["snabb desktop/build/stale/test.bb"]
-   :checks ["snabb desktop/build/stale/rex-restart-test.bb" "snabb desktop/build/stale/rex-autostart-test.bb"
-            "snabb desktop/build/stale/rex-snapshot-test.bb"]
-   :slow ["cd desktop/build/brygga && snabb verify:panes-reload"]}
+   :paths ["desktop/bin/stale" "desktop/lib/stale.clj" "desktop/lib/stale/**" "desktop/lib/stow.clj" "desktop/stow-home" "desktop/build/stale/**"
+           "desktop/lib/runtime_dir.clj" "desktop/bin/runtime-clean"]
+   :lint ["snabb desktop/build/stale/test.bb"]}
   {:name "zig perf tools"
    :paths ["modules/engstrand/packages/zig-perf.scm" "modules/engstrand/packages/patches/poop-hybrid-pmu.patch"
            "manifests/zig-perf.scm" "docs/zig-perf-tooling.html"]
@@ -190,50 +177,15 @@
    :paths ["desktop/build/chrome/vimium-cljs/**" "desktop/build/chrome/cookie-autoaccept/**"]
    :slow ["for d in desktop/build/chrome/*/bb.edn; do (cd \"$(dirname \"$d\")\" && snabb e2e) || exit 1; done"
           "cd desktop/build/chrome/vimium-cljs && snabb backdrop"]}
-  {:name "rexmux"
-   :paths ["desktop/build/rexmux/**" "modules/engstrand/packages/rex.scm" "modules/engstrand/packages/quint.scm" "desktop/build/quint/src/**"
-           "desktop/configs/brygga/config.edn"]
-   :lint ["cd desktop/build/rexmux && snabb test"]
-   :checks ["cd desktop/build/rexmux && snabb verify:quint"]
-   :slow ["cd desktop/build/rexmux && snabb verify:quint-mc" "cd desktop/build/rexmux && snabb test:live"]}
-  {:name "brygga"
-   :paths ["desktop/build/brygga/**" "desktop/bin/brygga" "desktop/bin/rexmux-scrollback" "desktop/configs/brygga/**"
-           "modules/engstrand/packages/ghostty.scm" "modules/engstrand/packages/kaj.scm"
-           "modules/engstrand/features/terminal-mux.scm"
-           "desktop/bin/{mux-terminal,mux-tab}" "desktop/lib/mux.clj"
-           "desktop/build/rexmux/src/**" "desktop/lib/obs/span.clj"]
-   :lint ["cd desktop/build/brygga && snabb test" "cd desktop/build/rexmux && snabb test"]
-   :checks ["make lint"
-            "cd desktop/build/brygga && snabb verify:quint" "cd desktop/build/brygga && snabb verify:reconnect"
-            "cd desktop/build/brygga && snabb verify:tabs"
-            "cd desktop/build/brygga && snabb verify:sync"]
-   :slow ["cd desktop/build/brygga && snabb verify:chrome"
-          "cd desktop/build/brygga && snabb verify:quint-mc"
-          "cd desktop/build/brygga && snabb verify:tabs --traces 200 --steps 40" "cd desktop/build/brygga && snabb verify:tabs-symbolic"
-          "cd desktop/build/brygga && snabb verify:panes"
-          "cd desktop/build/brygga && snabb verify:placement"
-          "cd desktop/build/brygga && snabb verify:stray" "cd desktop/build/brygga && snabb verify:close"
-          "cd desktop/build/brygga && snabb verify:tabflicker"
-          "cd desktop/build/brygga && snabb verify:scrollback" "cd desktop/build/brygga && snabb verify:attach"
-          "cd desktop/build/brygga && snabb verify:tabkeys" "cd desktop/build/brygga && snabb verify:panes-reload"
-          "cd desktop/build/brygga && snabb verify:hints" "cd desktop/build/brygga && snabb verify:scroll"
-          "cd desktop/build/brygga && snabb verify:unified-mem"
-          "cd desktop/build/brygga && snabb bench:tabswitch --rounds 2"
-          "cd desktop/build/brygga && snabb verify:tailnet"
-          "cd desktop/build/rexmux && snabb verify:quint-mc"]}
+  {:name "kaj"
+   :paths ["modules/engstrand/packages/kaj.scm" "modules/engstrand/features/terminal-mux.scm"
+           "desktop/bin/{mux-terminal,mux-tab}" "desktop/lib/mux.clj" "desktop/lib/nested_segel.clj"]
+   :checks ["make lint"]
+   :slow ["guix build -L modules -e '(@ (engstrand packages kaj) kaj)'"]}
   {:name "resume"
-   :paths ["desktop/build/resume/**" "desktop/lib/resume.clj" "desktop/bin/{jjui,rex-ssh}"
-           "desktop/pi/agent/extensions/rex-resume.ts" "desktop/configs/rex/**"
-           "modules/engstrand/packages/rex.scm"]
-   :checks ["cd desktop/build/resume && snabb test"]
-   :slow ["cd desktop/build/resume && snabb e2e" "cd desktop/build/resume && snabb tern-e2e"]}
-  {:name "rex-chrome"
-   :paths ["desktop/build/rex-chrome/**" "desktop/lib/rex_chrome.clj" "desktop/bin/rex-chrome"
-           "desktop/build/chrome/ext-reload/reloader/**" "desktop/configs/rex/**"]
-   :checks ["cd desktop/build/rex-chrome && snabb test"]
-   :slow ["cd desktop/build/rex-chrome && snabb e2e"
-          "desktop/bin/test-display --name rex-chrome -- node desktop/build/rex-chrome/test/live.mjs"
-          "cd desktop/build/brygga && snabb verify:chrome"]}
+   :paths ["desktop/build/resume/**" "desktop/lib/resume.clj" "desktop/bin/jjui"
+           "desktop/pi/agent/extensions/rex-resume.ts"]
+   :checks ["cd desktop/build/resume && snabb test"]}
   {:name "view"
    :paths ["desktop/bin/view" "desktop/build/view/**" "modules/engstrand/features/view.scm"]
    :lint ["snabb desktop/build/view/test.bb"]}
@@ -257,7 +209,7 @@
    :slow ["snabb desktop/build/ane/check-packages.bb" "snabb desktop/build/ane/check-system.bb"]}
   {:name "keybindings"
    :paths ["desktop/build/keybindings/**" "desktop/lib/{keylog,mux,picker,segel_ipc}.clj"
-           "desktop/configs/{keybindings,vimium,ghostty,brygga}/**" "desktop/pi/agent/skills/keybindings/**"
+           "desktop/configs/{keybindings,vimium,ghostty}/**" "desktop/pi/agent/skills/keybindings/**"
            "desktop/bin/{keyleader,keyguide,keylog,palette,winhint}" "desktop/build/checks/common.clj"]
    :lint ["KEYLOG_FILE=/dev/null KEYGUIDE_CONFIG=desktop/configs/keybindings/bindings.edn KEYLEADER_CONFIG=desktop/configs/keybindings/leader.edn snabb desktop/build/keybindings/leader-test.clj"
           "KEYLOG_FILE=/dev/null KEYGUIDE_CONFIG=desktop/configs/keybindings/bindings.edn KEYLEADER_CONFIG=desktop/configs/keybindings/leader.edn snabb desktop/build/keybindings/palette-test.clj"
@@ -265,7 +217,7 @@
           "snabb desktop/build/keybindings/generate.bb --check"]
    :checks ["snabb desktop/build/keybindings/check.bb"]}
   {:name "yt-play"
-   :paths ["desktop/bin/yt-play" "desktop/build/yt-play/**" "desktop/lib/{chrome_devtools,segel_ipc}.clj" "docs/yt-play.html"]
+   :paths ["desktop/bin/yt-play" "desktop/build/yt-play/**" "desktop/lib/{chrome_devtools,nested_segel,segel_ipc}.clj" "docs/yt-play.html"]
    :checks ["snabb desktop/build/yt-play/test.clj"]
    :slow ["snabb desktop/build/yt-play/e2e.bb"]}
   {:name "winhint inner targets"
@@ -282,8 +234,7 @@
    :slow ["node desktop/build/keybindings/chrome-segel-e2e.mjs"]}
   {:name "chrome guard"
    :paths ["desktop/build/chrome-guard/**" "desktop/build/keybindings/chrome-*"
-           "desktop/build/chrome/ext-reload/test.mjs" "desktop/build/chrome/*/bb.edn" "desktop/build/rex-chrome/test/**"
-           "desktop/build/brygga/test/brygga/{chrome_verify,placement_e2e}.clj"]
+           "desktop/build/chrome/ext-reload/test.mjs" "desktop/build/chrome/*/bb.edn"]
    :checks ["snabb desktop/build/chrome-guard/guard.bb --self-test"]
    :slow ["snabb desktop/build/chrome-guard/guard.bb"]}
   {:name "chrome launch"
@@ -304,12 +255,8 @@
   {:name "test display"
    :paths ["desktop/bin/test-display" "modules/engstrand/features/agent-control.scm"]
    :slow ["desktop/bin/test-display check"]}
-  {:name "touchpad scroll"
-   :paths ["desktop/configs/ghostty/config" "desktop/build/brygga/csrc/brygga-panes.c"
-           "desktop/build/brygga/test/brygga/{scroll_e2e.clj,scroll_reporter.bb}"]
-   :slow ["cd desktop/build/brygga && snabb verify:scroll"]}
   {:name "clipboard e2e"
-   :paths ["desktop/configs/keybindings/remap.edn" "desktop/configs/ghostty/config" "desktop/configs/brygga/ghostty"
+   :paths ["desktop/configs/keybindings/remap.edn" "desktop/configs/ghostty/config"
            "desktop/build/clipboard/e2e.bb"]
    :slow ["desktop/bin/test-display --name clipboard-e2e -- snabb desktop/build/clipboard/e2e.bb"]}
   {:name "clipboard history"
@@ -330,12 +277,9 @@
    :checks ["snabb desktop/build/jj-tidy/test.bb"
             "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/jj-tidy"]}
   {:name "repos"
-   :paths ["desktop/bin/repos" "desktop/lib/repos.clj" "desktop/lib/rexctl.clj" "desktop/build/repos/**"
+   :paths ["desktop/bin/repos" "desktop/lib/repos.clj" "desktop/lib/mux.clj" "desktop/build/repos/**"
            "desktop/configs/jjui/**"]
    :checks ["snabb desktop/build/repos/test.bb"]}
-  {:name "rex-jjui"
-   :paths ["desktop/bin/rex-jjui" "desktop/lib/mux.clj" "desktop/lib/rexctl.clj" "desktop/build/rex-jjui/**"]
-   :checks ["snabb desktop/build/rex-jjui/test.bb"]}
   {:name "tailnet-index"
    :paths ["modules/engstrand/features/tailnet-index*" "desktop/build/tailnet-index/**"]
    :checks ["snabb desktop/build/tailnet-index/test.bb"]}
@@ -353,7 +297,7 @@
    :slow ["snabb desktop/build/quint/lsp/test.bb"]}
   {:name "varv tern frontend"
    :paths ["modules/engstrand/packages/tern.scm" "modules/engstrand/features/varv.scm"]
-   :checks ["cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test:tern-e2e" "cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test:tern-rex-e2e"]
+   :checks ["cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test:tern-e2e"]
    :slow ["cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test:tern-e2e --display && test-display -- snabb test:bombadil --view inbox --frontend tern --time 120"
           "cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test:host-live"]}
   {:name "varv popup"
@@ -368,10 +312,6 @@
   {:name "skill-diet"
    :paths ["desktop/pi/agent/skills/skill-diet/**" "desktop/build/skill-diet/**"]
    :checks ["node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/skill-diet && snabb desktop/build/skill-diet/adapter-test.bb"]}
-  {:name "rexctl"
-   :paths ["desktop/bin/rexctl" "desktop/bin/rex-sandbox" "desktop/build/rexmux/test/rexmux/testserver.clj" "desktop/lib/rexctl.clj" "desktop/build/rexctl/**" "desktop/pi/agent/skills/rexmux/**"]
-   :checks ["snabb desktop/build/rexctl/test.bb" "snabb desktop/build/rexctl/test.bb --live" "snabb desktop/build/rexctl/sandbox-test.bb"
-            "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/rexmux"]}
   {:name "kaj-skill"
    :paths ["desktop/pi/agent/skills/kaj/**" ".agents/skills/kaj/**"]
    :checks ["node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/kaj"]}
@@ -385,19 +325,13 @@
             "snabb desktop/build/checks/malm-verify.bb desktop/build/roder/src/roder_engine.malm"
             "cd desktop/build/pbt && snabb replay roder-engine"]
    :slow ["cd desktop/build/roder && snabb check" "cd desktop/build/roder && snabb verify:quint-mc"
-          "test-display -- snabb desktop/build/roder/e2e.bb" "cd desktop/build/brygga && snabb verify:tabkeys"]}
+          "test-display -- snabb desktop/build/roder/e2e.bb"]}
   {:name "pbt"
    :paths ["desktop/build/pbt/**" "desktop/pi/agent/skills/agentic-pbt/**"
-           "desktop/build/brygga/test/brygga/gens/**" "desktop/build/brygga/test/brygga/connect_mbt_test.clj"
-           "desktop/build/brygga/test/brygga/connection_test.clj" "desktop/build/brygga/src/brygga/model.clj"
-           "desktop/build/brygga/test/brygga/stream_test.clj"
-           "desktop/build/brygga/src/brygga/rex.clj"
-           "desktop/build/rexmux/verify/quint/rexmux.qnt" "desktop/build/roder/test/**"
-           "desktop/build/brygga/test/brygga/revive_test.clj" "desktop/build/brygga/test/brygga/keep_test.clj"]
+           "desktop/build/roder/test/**"]
    :lint ["cd desktop/build/pbt && snabb guard"]
    :checks ["cd desktop/build/pbt && snabb test" "cd desktop/build/pbt && snabb mut gate"
-            "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/agentic-pbt"]
-   :slow ["cd desktop/build/pbt && snabb mbt brygga-connect-mbt --traces 200"]}
+            "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/agentic-pbt"]}
   {:name "rex-netem"
    :paths ["desktop/build/rex-netem/**" "desktop/build/netem/**" "docs/rex-netem.html"]
    :checks ["make lint"

@@ -75,13 +75,6 @@ fn bbLabel(o: *Out, prog: []const u8, args: []const []const u8) []const u8 {
     if (config) |c| if (mem.indexOf(u8, c, "/varv/") != null) {
         for (args) |a| if (mem.indexOf(u8, a, "nrepl.server") != null) return o.words(&.{"varv sandbox"});
     };
-    if (config) |c| if (mem.indexOf(u8, c, "brygga") != null) {
-        var i: usize = 0;
-        while (!mem.eql(u8, args[i], c)) i += 1;
-        o.add("brygga ");
-        o.add(firstPlain(args[i + 1 ..]) orelse "");
-        return o.buf[0..o.len];
-    };
     if (main) |m| return o.words(&.{ prog, m });
     for (args) |a| {
         if (mem.startsWith(u8, a, "-")) continue;

@@ -82,7 +82,7 @@
     (str tool " " (str/join " " args) " matches your Chrome (" (str/join " " (sort hit)) ")")))
 
 (def hazard-rules
-  [{:why "closes windows in a segel, or ends it; a test must use its own nested segel (brygga.nested-segel) or sway session and stop it by pid"
+  [{:why "closes windows in a segel, or ends it; a test must use its own nested segel (nested-segel) or sway session and stop it by pid"
     :when #"\bsegel\b\W+ctl\b|segel/ctl|segel-ctl"
     :match #"close-focused!|segel\.core/close!|\((segel\.\w+/)?(quit|exit)!?[\s)]"}
    {:why "matches Chrome by name; kill a test's Chrome by its pid, or by its own --user-data-dir"

@@ -2,11 +2,12 @@
 (require '[babashka.classpath :as cp]
          '[babashka.fs :as fs]
          '[babashka.process :as p]
+         '[cheshire.core :as json]
          '[clojure.string :as str])
 
 (def root (str (fs/canonicalize (fs/path (fs/parent *file*) "../../.."))))
-(cp/add-classpath (str root "/desktop/build/rexdrive/src"))
-(require '[rexdrive :as rd])
+(cp/add-classpath (str root "/desktop/lib"))
+(require '[mux])
 
 (def home-dir (or (System/getenv "GUIX_HOME_DIR") (str (fs/home) "/.guix-home")))
 
@@ -16,44 +17,73 @@
                             ". /etc/profile >/dev/null 2>&1; . \"$HOME_ENVIRONMENT/setup-environment\" >/dev/null 2>&1; unset HOME_ENVIRONMENT; env -0")]
     (into {} (keep #(let [[k v] (str/split % #"=" 2)] (when v [k v]))) (str/split out #"\u0000"))))
 
-(def srv (rd/server!))
 (def tmp (str (fs/create-temp-dir {:prefix "session-path-"})))
+(def rt (str tmp "/run"))
+(def khome (str tmp "/home"))
+(def ksock (str rt "/kaj/kaj.sock"))
+(def failures (atom 0))
 
-(def results
-  (try
-    (let [home (:root srv)
-          _ (fs/create-dirs (fs/path home ".local"))
-          _ (fs/create-sym-link (fs/path home ".local/bin") (fs/path (fs/home) ".local/bin"))
-          env (assoc (session-env home) "TERM" "xterm-256color")
-          path (str/split (get env "PATH" "") #":")
-          later (str tmp "/bin")
-          mk (str tmp "/mk")]
-      (fs/create-dirs later)
-      (spit mk (str "#!/bin/sh\nprintf '#!/bin/sh\\necho later-$((40+2))\\n' > " later "/later-cmd\n"
-                    "chmod +x " later "/later-cmd\necho made-$((1+1))\n"))
-      (fs/set-posix-file-permissions mk "rwxr-xr-x")
-      (into [{:name (str "Home's session PATH has ~/.local/bin (" home-dir ")")
-              :ok (boolean (some #{(str home "/.local/bin")} path))
-              :error (str "PATH=" (get env "PATH"))}]
-            (rd/run-all! srv
-                         [{:name "a new skal in a Rex tab runs obs, from desktop/bin" :timeout 20
-                           :cmd ["skal"] :clear-env true :env env
-                           :steps [[:fg "skal"] [:raw] [:type "obs"] [:key "enter"] [:screen "usage: obs "]]}
-                          {:name "skal runs a command added to PATH after it missed it" :timeout 20
-                           :cmd ["skal"] :clear-env true :env (assoc env "PATH" (str later ":" (get env "PATH")))
-                           :steps [[:fg "skal"] [:raw] [:type "later-cmd"] [:key "enter"]
-                                   [:screen "later-cmd: command not found"]
-                                   [:type mk] [:key "enter"] [:screen "made-2"]
-                                   [:type "later-cmd"] [:key "enter"] [:screen "later-42"]]}]
-                         :parallel 2)))
-    (finally (rd/stop! srv) (fs/delete-tree tmp))))
+(defn check [what ok & [detail]]
+  (println (if ok "ok  " "FAIL") what)
+  (when-not ok
+    (swap! failures inc)
+    (when detail (println "    " detail))))
 
-(def failures
-  (count (remove (fn [r] (if (contains? r :steps)
-                           (rd/report r)
-                           (do (println (if (:ok r) "ok  " "FAIL") (:name r))
-                               (when-not (:ok r) (println "    " (:error r)))
-                               (:ok r))))
-                 results)))
-(println (str "session-path: " (if (zero? failures) "all passed" (str failures " failed"))))
-(System/exit (if (zero? failures) 0 1))
+(doseq [d [rt khome (str khome "/.local") (str tmp "/bin")]] (fs/create-dirs d))
+(fs/create-sym-link (fs/path khome ".local/bin") (fs/path (fs/home) ".local/bin"))
+
+(def env (assoc (session-env khome)
+                "TERM" "xterm-256color"
+                "XDG_RUNTIME_DIR" rt
+                "KAJ_SOCKET" ksock
+                "WAYLAND_DISPLAY" "" "SGTG2_SOCKET" "" "SEGEL_SOCKET" ""))
+(def later (str tmp "/bin"))
+(def mk (str tmp "/mk"))
+(spit mk (str "#!/bin/sh\nprintf '#!/bin/sh\\necho later-$((40+2))\\n' > " later "/later-cmd\n"
+              "chmod +x " later "/later-cmd\necho made-$((1+1))\n"))
+(fs/set-posix-file-permissions mk "rwxr-xr-x")
+
+(let [path (str/split (get env "PATH" "") #":")]
+  (check (str "Home's session PATH has ~/.local/bin (" home-dir ")")
+         (boolean (some #{(str khome "/.local/bin")} path))
+         (str "PATH=" (get env "PATH"))))
+
+(def kenv (assoc env "PATH" (str later ":" (get env "PATH"))))
+(def kproc (p/process ["kaj" "server"] {:env kenv :out :discard :err :discard}))
+
+(defn kctl [& args]
+  (let [r (apply p/sh {:env kenv :continue true} "kaj" "ctl" args)]
+    (when (zero? (:exit r))
+      (if (= "read" (first args)) (:out r) (json/parse-string (:out r) true)))))
+
+(defn wait-screen [pane needle]
+  (let [end (+ (System/currentTimeMillis) 20000)]
+    (loop []
+      (let [s (str (kctl "read" (str pane)))]
+        (cond (str/includes? s needle) true
+              (< (System/currentTimeMillis) end) (do (Thread/sleep 50) (recur))
+              :else false)))))
+
+(try
+  (loop [i 0]
+    (when (and (< i 80) (not (kctl "status")))
+      (Thread/sleep 50)
+      (recur (inc i))))
+  (let [pane (:id (first (:tabs (kctl "status"))))]
+    (kctl "input" (str pane) (mux/b64 "obs\r"))
+    (check "a new skal in a Kaj tab runs obs, from desktop/bin"
+           (wait-screen pane "usage: obs "))
+    (kctl "input" (str pane) (mux/b64 "later-cmd\r"))
+    (let [missed (wait-screen pane "later-cmd: command not found")
+          _ (kctl "input" (str pane) (mux/b64 (str mk "\r")))
+          made (wait-screen pane "made-2")
+          _ (kctl "input" (str pane) (mux/b64 "later-cmd\r"))
+          ran (wait-screen pane "later-42")]
+      (check "skal runs a command added to PATH after it missed it" (and missed made ran))))
+  (finally
+    (p/destroy-tree kproc)
+    (deref kproc 3000 nil)
+    (fs/delete-tree tmp)))
+
+(println (str "session-path: " (if (zero? @failures) "all passed" (str @failures " failed"))))
+(System/exit (if (zero? @failures) 0 1))

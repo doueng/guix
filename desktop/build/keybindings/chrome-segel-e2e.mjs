@@ -88,7 +88,7 @@ try {
   const kbdReady = await new Promise((res) => { kbd.stdout.once('data', (d) => res(String(d).trim())); setTimeout(() => res('timeout'), 5000); });
   check('the nested segel\'s seat has a keyboard (vkbd_hold)', kbdReady === 'ready', kbdReady);
 
-  term = [spawn('ghostty', ['--class=dev.engstrand.RexPane', '--title=rex-pane-window'], { env: clientEnv, stdio: 'ignore' }),
+  term = [spawn('ghostty', ['--class=dev.engstrand.KajPane', '--title=kaj-pane-window'], { env: clientEnv, stdio: 'ignore' }),
           spawn('ghostty', ['--class=com.mitchellh.ghostty', '--title=plain-terminal'], { env: clientEnv, stdio: 'ignore' })];
 
   for (let i = 0; i < 100 && !existsSync(join(helperDir, 'manifest.json')); i++) await sleep(100);
@@ -136,7 +136,7 @@ try {
   ctl('(segel.main/open-palette!)');
   const all = ctlJson('(mapv (juxt :label :source) (:items (:launcher @segel.main/ui-state)))');
   const wins = all.filter(([, s]) => s === 'win').map(([l]) => l);
-  check('Cmd+Space lists no Rex pane', !wins.some((l) => l.includes('RexPane')), JSON.stringify(wins));
+  check('Cmd+Space lists no Kaj pane', !wins.some((l) => l.includes('KajPane')), JSON.stringify(wins));
   check('Cmd+Space lists no Chrome window', !wins.some((l) => l.startsWith('google-chrome')), JSON.stringify(wins));
   check('Cmd+Space still lists other windows', wins.some((l) => l.includes('plain-terminal')), JSON.stringify(wins));
   check('Cmd+Space lists Chrome\'s actions, first while Chrome has focus', all[0]?.[1] === 'chrome' && all.some(([l]) => l === 'Chrome: Bookmark manager'), JSON.stringify(all.slice(0, 3)));

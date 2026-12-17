@@ -17,7 +17,7 @@ CHECKS := $(BB) desktop/build/checks/affected.bb
 OBS := $(BB) desktop/bin/obs
 REV ?= @
 
-.PHONY: help lint perf test verify build switch system home status refresh doctor queue rex pull gc prebuild builder
+.PHONY: help lint perf test verify build switch system home status refresh doctor queue pull gc prebuild builder
 
 help:
 	@echo 'status        what runs stale after a change, why, and the command that refreshes it; ALL=1 lists every component'
@@ -27,12 +27,11 @@ help:
 	@echo 'switch        build, check, and activate both system and Home only when changed (sudo only if system changed, asked once before the build; FORCE=1 always), link configs, then refresh'
 	@echo 'system        build and activate system only when changed (sudo, asked once before the build; writes ESP; FORCE=1 always), then refresh'
 	@echo 'home          build, check Shepherd, and activate Home only when changed (no sudo; survives reboot; FORCE=1 always), link configs, then refresh'
-	@echo 'build         build without activating: the system, or NAME=home|brygga|oilfm|pi-sci|pierre-diff-ansi|varv-web-highlights; DRY=1 shows what it would fetch, REPRO=1 uses the pinned channels'
+	@echo 'build         build without activating: the system, or NAME=home|oilfm|pi-sci|pierre-diff-ansi|varv-web-highlights; DRY=1 shows what it would fetch, REPRO=1 uses the pinned channels'
 	@echo 'lint          fast checks for every change: Scheme compiles, scripts parse, Lisp is parinfer-stable, docs agree'
 	@echo 'perf          the timing budgets make lint leaves out, since a machine loaded by other work misses them: vimium-cljs rank latency; run by hand on a quiet machine'
 	@echo 'test          lint, then the checks.edn checks covering files changed in REV (default @); ONLY=name[,name] picks rules by name prefix, ALL=1 every rule, LIST=1 only lists, NOCACHE=1 ignores stamps'
 	@echo 'verify        test, plus the slow and live checks of the same rules'
-	@echo 'rex           start the Rex client (the brygga windows hub, a window per pane) in this terminal, as the session autostart does; if one runs, attach to it (focus Rex)'
 	@echo 'pull          update the user Guix profile from $(CHANNELS)'
 	@echo 'gc            delete generations older than $(GC_AGE) but the $(GC_KEEP) newest, rewrite the boot menu, then collect garbage; DRY=1 shows what it would delete and builds the menu, without sudo'
 	@echo 'prebuild      push @ to the builder and build system, Home and pull there'
@@ -44,9 +43,6 @@ CHANNELS_CURRENT = pinned=$$(grep -o '(commit "[0-9a-f]*")' "$(CHANNELS)" | sort
 
 lint:
 	$(BB) desktop/build/checks/lint.bb
-
-rex:
-	env -u MAKEFLAGS -u MAKELEVEL -u MFLAGS desktop/bin/brygga
 
 perf:
 	cd desktop/build/chrome/vimium-cljs && $(BB) perf
@@ -106,8 +102,6 @@ else
 endif
 else ifeq ($(NAME),home)
 	$(HOME_BUILD)
-else ifeq ($(NAME),brygga)
-	cd desktop/build/brygga && $(BB) build
 else ifeq ($(NAME),oilfm)
 	cd "$(OILFM)" && scripts/vendor-gpui && scripts/cargo build --release -p oilfm
 else ifeq ($(NAME),pi-sci)

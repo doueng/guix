@@ -2,10 +2,10 @@
   (:require [babashka.fs :as fs]))
 
 (def config-apps
-  ["varv" "skal" "ghostty" "brygga" "git" "jj" "jjui"
-   "keybindings" "rex" "sway" "segel" "vimium" "design"])
+  ["varv" "skal" "ghostty" "git" "jj" "jjui"
+   "keybindings" "sway" "segel" "vimium" "design"])
 
-(def claude-skills ["explain" "rexmux" "kaj"])
+(def claude-skills ["explain" "kaj"])
 
 (defn packages [repo-desktop home varv-checkout]
   (vec

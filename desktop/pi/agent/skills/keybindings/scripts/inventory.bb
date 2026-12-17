@@ -64,7 +64,7 @@
    (emit! "varv terminal" "/quit" "quit" "main.clj" ln))))
 (def leader-contexts
   {:desktop ["Cmd+Space" "keyleader through segel"]
-   :rex ["Alt+Space" "brygga's command engine reads leader.edn at start"]
+   :kaj ["Alt+Space" "segel routes Alt+Space on Kaj panes"]
    :idea ["Space" "IntelliJ actions the palette offers"]})
 
 (defn leader-action [context b]
@@ -72,7 +72,7 @@
       (case context
         :desktop (or (some->> (:desktop-command b) (str/join " "))
                      (if (keyword? (:desktop b)) (name (:desktop b)) (pr-str (:desktop b))))
-        :rex (let [r (:rex b)] (if (keyword? r) (str (namespace r) "/" (name r)) (pr-str r)))
+        :kaj (let [r (:kaj b)] (if (keyword? r) (str (namespace r) "/" (name r)) (pr-str r)))
         (get b context))))
 
 (defn leader! []

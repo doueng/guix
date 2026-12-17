@@ -17,8 +17,6 @@
       ;; Use system nss-certs instead of node/uv bundled CAs.
       ("NODE_OPTIONS" . "--use-openssl-ca")
       ("UV_SYSTEM_CERTS" . "1")
-      ;; Rex autostart strips env (including SSL_CERT_FILE); let brygga start it with the session env.
-      ("REX_AUTOSTART" . "false")
       ;; Newt ignores NEWT_COLORS_FILE and only accepts slang color names.
       ("NEWT_COLORS"
        . ,(string-join

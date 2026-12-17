@@ -1,11 +1,7 @@
 (ns palette-test
-  (:require [babashka.classpath :as cp]
-            [clojure.test :refer [deftest is testing run-tests]]
-            [clojure.string :as str]))
+  (:require [clojure.test :refer [deftest is testing run-tests]]))
 (load-file "desktop/bin/palette")
-(require '[picker])
-(cp/add-classpath "desktop/build/rexmux/src")
-(require '[rexmux.registry :as reg])
+(require '[picker] '[mux])
 
 (alter-var-root #'keyleader/config-path (constantly (constantly "desktop/configs/keybindings/leader.edn")))
 (alter-var-root #'keyguide/config-path (constantly (constantly "desktop/configs/keybindings/bindings.edn")))
@@ -16,21 +12,17 @@
     (is (= {:id :jjui :pid 4} (id [{:name "bash" :pid 1} {:name "jjui" :pid 4}])))
     (is (nil? (palette/program-of [{:name "pi" :pid 9}])))))
 
-(def rex-actions
-  [{:name "mx.leader.t_n" :title "Leader: New tab"} {:name "mx.leader.t_shift_h" :title "Leader: Move tab left"}
-   {:name "mx.tab.new" :title "Tabs: new"} {:name "mx.agent.pick" :title "Agents: pick"}])
-
 (defn entries [ctx & [history]]
   (with-redefs [picker/history (constantly (or history []))]
     (palette/launcher-entries grammar ctx)))
 
 (deftest the-focused-programs-commands-come-before-the-global-ones
   (let [sources (fn [ctx] (distinct (map :source (entries ctx))))]
-    (is (= ["Rex" "Desktop" "Guide" "Chrome"] (sources {:kind :rex :program nil :actions rex-actions})))
-    (is (= ["jjui" "Rex" "Desktop" "Guide" "Chrome"] (sources {:kind :rex :program {:id :jjui} :actions rex-actions})))
-    (is (= ["Chrome" "Desktop" "Guide" "Rex"] (sources {:kind :chrome})))
+    (is (= ["Kaj" "Desktop" "Guide" "Chrome"] (sources {:kind :kaj :program nil})))
+    (is (= ["jjui" "Kaj" "Desktop" "Guide" "Chrome"] (sources {:kind :kaj :program {:id :jjui}})))
+    (is (= ["Chrome" "Desktop" "Guide"] (sources {:kind :chrome})))
     (is (= "IntelliJ" (first (sources {:kind :idea}))))
-    (is (= ["Desktop" "Guide" "Chrome" "Rex"] (sources {:kind :desktop}))))
+    (is (= ["Desktop" "Guide" "Chrome"] (sources {:kind :desktop}))))
   (testing "a recent global choice stays below the local rows"
     (let [es (entries {:kind :chrome} ["desktop:leader:b b"])]
       (is (= "Chrome" (:source (first es))))
@@ -38,27 +30,15 @@
 
 (deftest each-row-shows-its-keys
   (let [chrome (entries {:kind :chrome})
-        rex (entries {:kind :rex :actions rex-actions})]
+        kaj (entries {:kind :kaj})]
     (is (some #(= {:label "New tab" :keys "Alt+Space t n" :value "chord:ctrl+shift+y"} (select-keys % [:label :keys :value])) chrome))
     (is (some #(= {:label "Vimium find in page" :keys "/"} (select-keys % [:label :keys])) chrome) "Vimium keys too")
-    (is (= [{:label "New tab" :keys "Alt+Space t n" :value "rex:mx.leader.t_n"}
-            {:label "Move tab left" :keys "Alt+Space t H" :value "rex:mx.leader.t_shift_h"}]
-           (map #(select-keys % [:label :keys :value]) (filter :keys (filter #(= "Rex" (:source %)) rex))))
-        "Rex rows the client declares, Alt+Space keys first")
-    (is (= ["Tabs: new" "Agents: pick"] (map :label (remove :keys (filter #(= "Rex" (:source %)) rex))))
-        "then the rest of the client's M-x")
+    (is (some #(= {:label "New tab" :keys "Alt+Space t n" :value "kaj:tab.new"} (select-keys % [:label :keys :value])) kaj))
+    (is (some #(= {:label "Move tab left" :keys "Alt+Space t H" :value "kaj:tab.move_left"} (select-keys % [:label :keys :value])) kaj))
     (is (some #(= {:label "Choose buffer, tab or window" :keys "Cmd+Space b b" :shortcut "bb"}
                   (select-keys % [:label :keys :shortcut]))
-              rex)
+              kaj)
         "old Cmd+Space sequences show their keys and are typed as shortcuts")))
-
-(deftest rex-rows-name-the-actions-the-engine-declares
-  (let [declared (into {} (for [c (reg/leader-commands grammar ["alt+space"]) :when (not= :leader/palette (:id c))]
-                            [(first (:keys c)) (reg/action-name (:id c))]))]
-    (is (seq declared))
-    (doseq [[ks action] declared
-            :let [keys (map #(cond (= "tab" %) "TAB" (re-matches #"shift\+([a-z])" %) (str/upper-case (subs % 6)) :else %) (rest ks))]]
-      (is (= action (palette/rex-action keys)) (str/join " " keys)))))
 
 (defn run-with [value ctx]
   (let [calls (atom [])]
@@ -69,23 +49,14 @@
     @calls))
 
 (deftest choices-run-where-they-came-from
-  (is (= [["rex" "send" "-s" "session:1" "-b" "block:1" "git status"]] (run-with "text:git status" {:kind :rex :session "session:1" :block "block:1"}))
-      "shell text, or a jjui key, is typed into the Rex pane, never run")
-  (is (= [["rex" "-C" "brygga" "do" "mx.leader.t_n"]] (run-with "rex:mx.leader.t_n" {:kind :rex :client "brygga"})))
+  (is (= [["kaj" "ctl" "input" "1" (mux/b64 "git status")]] (run-with "text:git status" {:kind :kaj :pane 1}))
+      "shell text, or a jjui key, is typed into the Kaj pane, never run")
+  (is (= [["kaj" "ctl" "tab.new"]] (run-with "kaj:tab.new" {:kind :kaj :pane 1})))
+  (is (= [["kaj" "ctl" "tab.select" "3"]] (run-with "kaj:tab.select 3" {:kind :kaj :pane 1})))
   (is (= [{:chord "ctrl+shift+y"}] (run-with "chord:ctrl+shift+y" {:kind :chrome})))
   (is (= [{:chord "esc"} {:type ":action ReformatCode"} {:chord "enter"}] (run-with "idea:ReformatCode" {})))
   (is (= [{:label "Print" :keys "Ctrl+P" :chord "ctrl+p"}]
          (run-with (str "chrome:" (first (keep-indexed #(when (= "Print" (:label %2)) %1) (palette/config :chrome)))) {}))))
-
-(deftest a-chrome-pane-opens-from-any-window
-  (testing "outside Rex a global row runs brygga's M-x Chrome: new pane (T240)"
-    (doseq [ctx [{:kind :desktop} {:kind :chrome}]]
-      (let [row (some #(when (= "Chrome pane" (:label %)) %) (entries ctx))]
-        (is row)
-        (is (= [["rex" "-C" "brygga" "do" "mx.pane.chrome"]] (run-with (:value row) ctx))))))
-  (testing "a Rex window lists it once, as its Alt+Space o c"
-    (let [rows (filter #(= "Chrome pane" (:label %)) (entries {:kind :rex :actions [{:name "mx.leader.o_c" :title "Leader: Chrome pane"}]}))]
-      (is (= [{:keys "Alt+Space o c" :value "rex:mx.leader.o_c"}] (map #(select-keys % [:keys :value]) rows))))))
 
 (deftest chrome-commands-run-by-their-kind-and-pages-are-global
   (let [row (fn [label] (some #(when (= label (:label %)) %) (entries {:kind :chrome})))
@@ -117,7 +88,7 @@
 
 (deftest the-launcher-lists-and-runs-chrome-incognito
   (testing "a global row everywhere, with its Cmd+Space keys"
-    (doseq [ctx [{:kind :desktop} {:kind :rex} {:kind :chrome}]]
+    (doseq [ctx [{:kind :desktop} {:kind :kaj} {:kind :chrome}]]
       (is (some #(= {:label "Open Chrome incognito" :keys "Cmd+Space o n" :shortcut "on" :value "desktop:leader:o n"}
                     (select-keys % [:label :keys :shortcut :value]))
                 (entries ctx))
@@ -154,7 +125,7 @@
   (let [shown (atom nil) rows (atom [])]
     (with-redefs [keyleader/load-grammar (constantly grammar)
                   keylog/log! (fn [& row] (swap! rows conj (vec row)))
-                  palette/context (constantly {:kind :rex :client "brygga" :actions rex-actions :program {:id :jjui :pid 42}})
+                  palette/context (constantly {:kind :kaj :pane 1 :program {:id :jjui :pid 42}})
                   picker/pick! (fn [prompt entries] (reset! shown [prompt (count entries)]) nil)]
       (palette/open!))
     (is (= "Jjui" (first @shown)))

@@ -4,7 +4,7 @@
  :worker-models ["claude/claude-fable-5-2" "claude/claude-sonnet-5-5"]
  :worker-budget-tokens 10000000
  :projects {"guix" {:repo "~/guix" :check "make lint"
-                    :about "this Guix system and Home config: desktop, Tern, Rex (brygga), roder, Chrome extensions (vimium-cljs, cookie-autoaccept), and varv's wiring (its services, policy, popup and links)"}
+                    :about "this Guix system and Home config: desktop, Tern, Kaj, roder, Chrome extensions (vimium-cljs, cookie-autoaccept), and varv's wiring (its services, policy, popup and links)"}
             "varv" {:repo "~/projects/varv" :check "./check.sh"
                      :about "varv, the agent harness: sessions, the super-agent's controller, Router and Workers, wf workflows, the Inbox website and phone app"}
             "cv" {:repo "~/projects/cv" :check "make"

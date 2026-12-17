@@ -2,7 +2,7 @@
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[clojure.string :as str])
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
 (classpath/add-classpath (str root "/desktop/lib"))
-(require '[stale] '[stale.collect :as collect] '[stale.panes :as panes] '[runtime-dir])
+(require '[stale] '[stale.collect :as collect] '[runtime-dir])
 
 (defn item [name] (str "/gnu/store/" (apply str (repeat 32 "a")) "-" name))
 (def old-bb (str/replace (item "babashka-1.0") "aaaa" "bbbb"))
@@ -203,13 +203,13 @@
            (not (stale? (row (assoc-in f [:stamps "roder-config"] 6000) "roder-config")))))]
    ["a program name inside an agent's prompt is not that program"
     (let [f (update base :procs conj {:pid 9 :start-ms 1 :exe (str old-bb "/bin/claude")
-                                      :argv ["claude" "--system-prompt" "segel rex server run"]})]
-      (every? nil? (map #(row f %) ["segel" "rex-server"])))]
+                                      :argv ["claude" "--system-prompt" "segel kaj server"]})]
+      (every? nil? (map #(row f %) ["segel" "kaj"])))]
    ["a Ghostty whose config changed after it started reloads on SIGUSR2, and its stamp ends that"
-    (let [g {:pid 30 :start-ms 100 :class "dev.engstrand.Rex" :usr2? true :files {"/h/.config/ghostty/config" 200} :text "a = 1"}
+    (let [g {:pid 30 :start-ms 100 :class "com.mitchellh.ghostty" :usr2? true :files {"/h/.config/ghostty/config" 200} :text "a = 1"}
           f (assoc base :ghostty [g])
           r (row f "ghostty:30")]
-      (and (stale? r) (= :ghostty-reload (first (get-in r [:fix :run]))) (str/includes? (:label r) "Rex")
+      (and (stale? r) (= :ghostty-reload (first (get-in r [:fix :run]))) (str/includes? (:label r) "ghostty")
            (not (stale? (row (assoc-in f [:stamps "ghostty:30"] 300) "ghostty:30")))
            (not (auto? (row (assoc base :ghostty [(assoc g :usr2? false)]) "ghostty:30")))))]
    ["a reload that changes command or window-padding-x keeps that Ghostty listed until it restarts"
@@ -224,50 +224,35 @@
     (let [f (assoc base :extensions [{:name "vim" :src ["src/a.cljs" 300] :built-ms 200}])]
       (and (= [:bin "ext-reload" "vim"] (get-in (row f "ext:vim") [:fix :run]))
            (not (stale? (row (assoc-in f [:stamps "ext:vim"] 400) "ext:vim")))))]
-   ["a Rex server without SSL_CERT_FILE is stale and left to you, since a restart ends pane programs (T292); with it, fresh"
-    (let [r (row (assoc base :ca-env [{:label "Rex server" :pid 7 :ok? false} {:label "Home Shepherd" :pid 8 :ok? true}]) "ca-env")]
-      (and (stale? r) (not (auto? r)) (str/includes? (:why r) "Rex server 7")
-           (str/includes? (get-in r [:fix :cmd]) "rex-restart")
-           (not (stale? (row (assoc base :ca-env [{:label "Rex server" :pid 7 :ok? true}]) "ca-env")))))]
-   ["a compositor without REX_AUTOSTART=false is stale until a re-login; with it, fresh; none, no row"
-    (let [r #(row (assoc base :ca-env [{:label "segel" :pid 5 :ok? true :autostart-off? %} {:label "Rex server" :pid 7 :ok? true}]) "rex-autostart")]
-      (and (stale? (r false)) (not (auto? (r false))) (str/includes? (:why (r false)) "segel 5")
-           (not (stale? (r true)))
-           (nil? (row (assoc base :ca-env [{:label "Rex server" :pid 7 :ok? true}]) "rex-autostart"))))]
-   ["a test's Rex server, on its own socket or state dir, is not the session's (T292)"
-    (= ["Rex server" "Rex server" nil nil nil]
-       (map stale/env-holder [["/gnu/store/x-rex/bin/rex" "server" "run" "--listen" "unix:///run/user/1000/rex/server.sock" "--tailscale"]
-                              ["/gnu/store/x-rex/bin/rex" "server" "run"]
-                              ["/gnu/store/x-rex/bin/rex" "server" "run" "--listen" "unix:///tmp/rexmux-test-1/run/rex.sock" "--state-dir" "/tmp/rexmux-test-1/state/srv"]
-                              ["/gnu/store/x-rex/bin/rex" "server" "run" "--listen=unix:///run/user/1000/test-display/x/rex/server.sock"]
-                              ["/gnu/store/x-rex/bin/rex" "server" "run" "--state-dir" "/tmp/s"]]))]
-   ["a Rex server on an old build is left to you, and a test's one is no row (T292)"
-    (let [rex-new (str (item "rex-0.2") "/bin/rex")
-          rex-old (str (item "rex-0.1") "/bin/rex")
-          f (assoc base :profile-bins {"rex" rex-new})
-          session {:pid 30 :start-ms 1 :exe rex-old :argv [rex-old "server" "run" "--listen" "unix:///run/user/1000/rex/server.sock"]}
-          test-srv {:pid 31 :start-ms 1 :exe rex-old :argv [rex-old "server" "run" "--listen" "unix:///tmp/t/rex.sock" "--state-dir" "/tmp/t/s"]}
-          r (row (update f :procs conj session) "rex-server")]
-      (and (stale? r) (not (auto? r))
-           (not (stale? (row (update f :procs conj test-srv) "rex-server")))))]
-   ["no fix make home or make switch runs unattended stops Rex or varv-host (T292)"
-    (let [rex-old (str (item "rex-0.1") "/bin/rex")
+   ["a kaj server without SSL_CERT_FILE is stale and left to you; with it, fresh"
+    (let [r (row (assoc base :ca-env [{:label "kaj server" :pid 7 :ok? false} {:label "Home Shepherd" :pid 8 :ok? true}]) "ca-env")]
+      (and (stale? r) (not (auto? r)) (str/includes? (:why r) "kaj server 7")
+           (str/includes? (get-in r [:fix :cmd]) "restart kaj")
+           (not (stale? (row (assoc base :ca-env [{:label "kaj server" :pid 7 :ok? true}]) "ca-env")))))]
+   ["a kaj server on an old build is left to you"
+    (let [kaj-new (str (item "kaj-0.2") "/bin/kaj")
+          kaj-old (str (item "kaj-0.1") "/bin/kaj")
+          f (assoc base :profile-bins {"kaj" kaj-new})
+          session {:pid 30 :start-ms 1 :exe kaj-old :argv [kaj-old "server"]}
+          r (row (update f :procs conj session) "kaj")]
+      (and (stale? r) (not (auto? r))))]
+   ["no fix make home or make switch runs unattended stops kaj or varv-host"
+    (let [kaj-old (str (item "kaj-0.1") "/bin/kaj")
           f (-> base
-                (assoc :profile-bins {"rex" (str (item "rex-0.2") "/bin/rex")}
-                       :ca-env [{:label "Rex server" :pid 30 :ok? false}])
-                (update :procs conj {:pid 30 :start-ms 1 :exe rex-old :argv [rex-old "server" "run"]})
+                (assoc :profile-bins {"kaj" (str (item "kaj-0.2") "/bin/kaj")}
+                       :ca-env [{:label "kaj server" :pid 30 :ok? false}])
+                (update :procs conj {:pid 30 :start-ms 1 :exe kaj-old :argv [kaj-old "server"]})
                 (with-service :home "varv-host" :exe old-bb))
           {:keys [auto manual]} (stale/summary (stale/assess f))
           runs (map #(get-in % [:fix :run]) auto)]
       (and (seq manual)
-           (not-any? #(= [:bin "rex-restart"] %) runs)
            (not-any? #(and (= :herd (first %)) (= "varv-host" (last %))) runs)))]
    ["the parents of panes, buffers and services are told apart by argv"
-    (= ["Rex server" "Home Shepherd" "segel" nil nil]
-       (map stale/env-holder [["/gnu/store/x-rex/bin/rex" "server" "run" "--listen" "u"]
+    (= ["kaj server" "Home Shepherd" "segel" nil nil]
+       (map stale/env-holder [["/gnu/store/x-kaj/bin/kaj" "server"]
                               ["guile" "/gnu/store/x-shepherd-for-home-1.0.9/bin/shepherd" "--silent"]
                               ["/gnu/store/x-segel/bin/segel"]
-                              ["rex" "ls"]
+                              ["kaj" "status"]
                               ["/gnu/store/x-segel/bin/segel" "ctl" "(segel.main/windows)"]]))]
    ["summary splits what refresh fixes from what needs you"
     (let [s (stale/summary (stale/assess (-> (with-service base :home "view" :exe old-bb)
@@ -301,21 +286,6 @@
            (not (stale? (at same)))
            (not (stale? (at same 3000)))
            (str/includes? (get-in (at same 6000) [:fix :cmd]) "make system")))]
-   ["brygga-panes on an older build than Home's is stale, and refresh hands its windows over through the hub, naming the process"
-    (let [old (str (str/replace (item "brygga-panes-0.1.0") "aaaa" "cccc") "/bin/brygga-panes")
-          new (str (item "brygga-panes-0.1.0") "/bin/brygga-panes")
-          argv ["/h/.guix-home/profile/bin/brygga-panes" "--open" "/run/hub.sock" "7"]
-          f (-> base (assoc :profile-bins {"brygga-panes" new})
-                (update :closure conj (item "brygga-panes-0.1.0")))
-          at (fn [exe] (row (update f :procs conj {:pid 70 :start-ms 1000 :exe exe :argv argv :files {}}) "brygga-panes"))
-          r (at old)]
-      (and (stale? r) (= [:brygga-panes-reload 70 1000 argv] (get-in r [:fix :run]))
-           (not (stale? (at new)))
-           (not (stale? (at "/r/desktop/build/brygga/target/brygga-panes")))))]
-   ["brygga-panes is stale when the Ghostty or pane config it read at start changed"
-    (let [p {:pid 70 :start-ms 1000 :exe "/x/brygga-panes" :argv ["brygga-panes" "--serve"] :files {}}]
-      (and (stale? (row (-> base (update :procs conj p) (assoc-in [:sources "brygga-panes"] ["desktop/configs/brygga/pane" 2000])) "brygga-panes"))
-           (not (stale? (row (-> base (update :procs conj p) (assoc-in [:sources "brygga-panes"] ["desktop/configs/brygga/pane" 500])) "brygga-panes")))))]
    ["Tern, run under the name varv, on an old build is stale; from before restarts in place (no PID.edn), it is left to you"
     (let [f (-> base (assoc :profile-bins {"tern" (str (item "tern-0.2") "/bin/tern")})
                 (update :procs conj {:pid 73 :start-ms 1000 :exe (str (item "tern-0.1") "/bin/tern") :argv ["varv"] :files {}}))
@@ -341,12 +311,12 @@
            (stale? changed) (= [:tern-reload 74] (get-in changed [:fix :run]))
            (stale? failed) (not (auto? failed)) (str/includes? (:why failed) "init.clj:6")
            (nil? (row (assoc f :tern {74 {:pid 74 :init "/h/.config/tern/init.clj" :init-ms nil}}) "tern-config:74"))))]
-   ["a Ghostty whose binary left the generation is stale and left to you; a pop-out one says how"
+   ["a Ghostty whose binary left the generation is stale and left to you"
     (let [f (-> base (update :procs conj {:pid 74 :start-ms 1000 :exe (str (item "ghostty-1.3") "/bin/ghostty") :argv ["ghostty"] :files {}})
-                (assoc :ghostty [{:pid 74 :start-ms 1000 :class "dev.engstrand.RexPane" :files {} :text ""}]))
+                (assoc :ghostty [{:pid 74 :start-ms 1000 :class "com.mitchellh.ghostty" :files {} :text ""}]))
           r (row f "ghostty:74")
           fresh (row (update f :closure conj (item "ghostty-1.3")) "ghostty:74")]
-      (and (stale? r) (not (auto? r)) (str/includes? (get-in r [:fix :cmd]) "pop-out") (not (stale? fresh))))]
+      (and (stale? r) (not (auto? r)) (str/includes? (get-in r [:fix :cmd]) "Ghostty") (not (stale? fresh))))]
    ["varv-host, Tern's session host, is never restarted by refresh: neither for a new bb nor for changed varv code"
     (let [f (-> (varv-facts {"acp.clj" 2000})
                 (update :services conj {:scope :home :name "varv-host" :pid 600 :command (str old-bb "/bin/snabb")})
@@ -376,16 +346,16 @@
 (proc! 43 [(str old-bb "/bin/snabb") "--version"] 100 (str old-bb "/bin/snabb"))
 (proc! 44 [] 1 "/nonexistent")
 (put! (str fake "/home/me/.config/ghostty/config") "font-size = 9\n")
-(put! (str fake "/home/me/.config/rex.ghostty") "shell-integration = none\n")
-(proc! 45 ["/gnu/bin/ghostty" "--class=dev.engstrand.Rex" "--config-file=/home/me/.config/rex.ghostty"] 100 "/gnu/bin/ghostty")
+(put! (str fake "/home/me/.config/extra.ghostty") "shell-integration = none\n")
+(proc! 45 ["/gnu/bin/ghostty" "--class=com.mitchellh.ghostty" "--config-file=/home/me/.config/extra.ghostty"] 100 "/gnu/bin/ghostty")
 (put! (str fake "/proc/45/status") "Name:\tghostty\nSigCgt:\t0000000180014a07\n")
 (proc! 46 ["ghostty" "+show-config"] 100 "/gnu/bin/ghostty")
-(proc! 47 ["/gnu/store/x-rex/bin/rex" "server" "run"] 100 "/nonexistent")
+(proc! 47 ["/gnu/store/x-kaj/bin/kaj" "server"] 100 "/nonexistent")
 (put! (str fake "/proc/47/environ") "HOME=/home/me\u0000PATH=/bin\u0000")
 (proc! 48 ["guile" "/gnu/store/x-shepherd-for-home-1.0.9/bin/shepherd" "--silent"] 100 "/nonexistent")
 (put! (str fake "/proc/48/environ") "HOME=/home/me\u0000SSL_CERT_FILE=/c.crt\u0000")
 (proc! 50 ["/gnu/store/x-segel/bin/segel"] 100 "/nonexistent")
-(put! (str fake "/proc/50/environ") "SSL_CERT_FILE=/c.crt\u0000REX_AUTOSTART=false\u0000")
+(put! (str fake "/proc/50/environ") "SSL_CERT_FILE=/c.crt\u0000")
 (doseq [f ["desktop/lib/stale.clj" "desktop/configs/keybindings/leader.edn" "desktop/bin/keyleader"]]
   (put! (str repo "/" f) ""))
 (def checkout (str fake "/projects/varv"))
@@ -444,8 +414,8 @@
          (= [:stow] (get-in (crow "links") [:fix :run])))]
    ["a Ghostty window reads the default config and its --config-file; ghostty +actions are no window"
     (let [[g & more] (:ghostty facts)]
-      (and (empty? more) (= 45 (:pid g)) (:usr2? g) (= "dev.engstrand.Rex" (:class g))
-           (= #{"/home/me/.config/ghostty/config" "/home/me/.config/rex.ghostty"} (set (keys (:files g))))
+      (and (empty? more) (= 45 (:pid g)) (:usr2? g) (= "com.mitchellh.ghostty" (:class g))
+           (= #{"/home/me/.config/ghostty/config" "/home/me/.config/extra.ghostty"} (set (keys (:files g))))
            (str/includes? (:text g) "shell-integration = none")))]
    ["what refresh saves for a reloaded Ghostty comes back as its snapshot"
     (do (collect/ghostty-reloaded! ctx 45 1001000 "font-size = 9" ["command"])
@@ -454,9 +424,6 @@
    ["a pane parent's environ without SSL_CERT_FILE makes the ca-env row stale"
     (and (= #{[47 false] [48 true] [50 true]} (set (map (juxt :pid :ok?) (:ca-env facts))))
          (stale? (crow "ca-env")))]
-   ["a compositor's REX_AUTOSTART=false is read from its environ"
-    (and (= [true] (keep #(when (= 50 (:pid %)) (:autostart-off? %)) (:ca-env facts)))
-         (not (stale? (crow "rex-autostart"))))]
    ["varv code is mapped to what loads it: requires, requiring-resolve and init.clj's requires"
     (let [{:keys [loads]} (:varv facts)
           f #(str checkout "/src/varv/" % ".clj")
@@ -486,45 +453,6 @@
         (fs/create-sym-link link (str checkout "/bin/varv"))
         (and (nil? root) (not-any? #(str/starts-with? % checkout) (keys (:src v))) (empty? (:controller (:loads v))))))]])
 
-(defn fake-hub! [sock answer]
-  (let [ss (doto (java.nio.channels.ServerSocketChannel/open java.net.StandardProtocolFamily/UNIX)
-             (.bind (java.net.UnixDomainSocketAddress/of sock)))
-        got (promise)]
-    (future (with-open [ch (.accept ss)]
-              (let [in (java.io.DataInputStream. (java.nio.channels.Channels/newInputStream ch))
-                    out (java.io.DataOutputStream. (java.nio.channels.Channels/newOutputStream ch))
-                    t (.readUnsignedByte in) n (.readInt in)]
-                (deliver got [(char t) n])
-                (when answer
-                  (let [b (.getBytes answer "UTF-8")]
-                    (.write out (byte-array [82 0 0 0 (alength b)])) (.write out b) (.flush out)))))
-            (.close ss))
-    got))
-
-(def panes-results
-  (let [run (fn [answer alive?]
-              (let [sock (str fake "/hub-" (rand-int 100000) ".sock")
-                    got (fake-hub! sock answer)
-                    stopped (atom nil)
-                    r (panes/reload! {:pid 70 :start-ms 1000 :argv ["brygga-panes" "--open" sock "7"] :env {}
-                                      :alive? (fn [_] alive?) :stop! (fn [pid ms] (reset! stopped [pid ms]))
-                                      :timeout-ms 3000})]
-                {:r r :stopped @stopped :got (deref got 1000 nil)}))]
-    [["refresh asks the hub named in brygga-panes' argv for the handover, and leaves a retired brygga-panes to exit by itself"
-      (let [{:keys [r stopped got]} (run "done 3 retired" false)]
-        (and (= [\R 0] got) (zero? (:exit r)) (str/starts-with? (:out r) "3 window") (nil? stopped)))]
-     ["a brygga-panes from before retire, still up after the handover, is stopped by its pid and start time"
-      (let [{:keys [r stopped]} (run "done 2 unlinked" true)]
-        (and (zero? (:exit r)) (= [70 1000] stopped)))]
-     ["a hub that fails the handover or predates it stops nothing and fails the fix"
-      (let [a (run "failed: 1 of 2 windows did not come back" true)
-            b (run nil true)]
-        (and (= 1 (:exit (:r a)) (:exit (:r b))) (nil? (:stopped a)) (nil? (:stopped b))
-             (str/includes? (:err (:r b)) "predates")))]
-     ["with no --open in its argv, the hub socket is the display's default"
-      (= "/run/u/brygga-windows-wayland-1.sock"
-         (panes/hub-socket ["brygga-panes" "--serve"] {"XDG_RUNTIME_DIR" "/run/u" "WAYLAND_DISPLAY" "wayland-1"}))]]))
-
 (fs/delete-tree fake)
-(doseq [[label ok] (concat results collect-results panes-results)] (println (if ok "ok  " "FAIL") label))
-(System/exit (if (every? second (concat results collect-results panes-results)) 0 1))
+(doseq [[label ok] (concat results collect-results)] (println (if ok "ok  " "FAIL") label))
+(System/exit (if (every? second (concat results collect-results)) 0 1))

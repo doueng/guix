@@ -1,21 +1,15 @@
 #!/usr/bin/env snabb
 (require '[babashka.classpath :as classpath]
-         '[babashka.fs :as fs]
-         '[babashka.process :as p])
+         '[babashka.fs :as fs])
 (def here (fs/parent (fs/real-path *file*)))
 (classpath/add-classpath (str (fs/path here "../lib")))
 (require '[mux])
 
-(if (= :kaj (mux/mux-backend))
-  (let [argv (into ["kaj" "server"] *command-line-args*)]
-    (if (System/getenv "MUX_TERMINAL_DRY_RUN")
-      (prn argv)
-      (do
-        (mux/ensure-kaj-server!)
-        (if (some #{"--new" "tab.new"} *command-line-args*)
-          (mux/kaj-ctl! "tab.new")
-          (mux/kaj-ctl! "focus")))))
-  (let [argv (into [(str (fs/path here "brygga"))] *command-line-args*)]
-    (if (System/getenv "MUX_TERMINAL_DRY_RUN")
-      (prn argv)
-      (apply p/exec argv))))
+(let [argv (into ["kaj" "server"] *command-line-args*)]
+  (if (System/getenv "MUX_TERMINAL_DRY_RUN")
+    (prn argv)
+    (do
+      (mux/ensure-kaj-server!)
+      (if (some #{"--new" "tab.new"} *command-line-args*)
+        (mux/kaj-ctl! "tab.new")
+        (mux/kaj-ctl! "focus")))))

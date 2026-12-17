@@ -1,3 +1,0 @@
-confirm-close-surface = false
-bell-features = no-system,no-audio,attention,no-title,no-border
-resize-overlay = never

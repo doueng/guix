@@ -8,12 +8,11 @@
             [clojure.string :as str]))
 
 (load-file (str (fs/parent (fs/real-path *file*)) "/keyleader"))
-(cp/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) ".." "build" "rexmux" "src")))
 (cp/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) ".." "lib")))
 (require '[picker]
          '[segel-ipc :as segel]
          '[keylog]
-         '[rexmux.registry :as rexmux])
+         '[mux])
 
 (defn sh-out [& argv]
   (let [{:keys [exit out]} @(p/process (vec argv) {:out :string :err :string})]
@@ -23,14 +22,9 @@
   (p/process ["notify-send" "-a" "Palette" "Palette" message]))
 
 (def window-contexts
-  {"dev.engstrand.Rex" :rex
-   "dev.engstrand.RexPane" :rex
+  {"dev.engstrand.KajPane" :kaj
    "google-chrome" :chrome
    "jetbrains-idea" :idea})
-
-(def rex-clients
-  {"dev.engstrand.Rex" "brygga"
-   "dev.engstrand.RexPane" "brygga"})
 
 (def programs
   [[:jjui #"^jjui$"]])
@@ -41,23 +35,33 @@
                :when (re-find re (str/lower-case (str (:name proc))))]
            {:id id :pid (:pid proc) :name (:name proc)})))
 
-(defn rex-json [& args]
-  (some-> (apply sh-out "rex" args) (json/parse-string true)))
+(def kaj-cmd-map
+  {:tab/new "tab.new"
+   :tab/close "tab.close"
+   :pane/close "tab.close"
+   :tab/next "tab.next"
+   :pane/next "tab.next"
+   :tab/previous "tab.prev"
+   :tab/move-left "tab.move_left"
+   :tab/move-right "tab.move_right"
+   :hints/open "hints"
+   :tab/select-1 "tab.select 1"
+   :tab/select-2 "tab.select 2"
+   :tab/select-3 "tab.select 3"
+   :tab/select-4 "tab.select 4"
+   :tab/select-5 "tab.select 5"
+   :tab/select-6 "tab.select 6"
+   :tab/select-7 "tab.select 7"
+   :tab/select-8 "tab.select 8"
+   :tab/select-9 "tab.select 9"})
 
-(defn rex-focus [client]
-  (let [info (rex-json "client" "inspect" client "--json")
-        sid (first (get-in info [:client :session_ids]))
-        view (when sid (rex-json "api" "call" "-s" sid "session.view" "{}"))
-        window (some #(when (= (:active_window_id view) (:window_id %)) %) (:windows view))
-        block (:focused_block_id window)
-        fg (when block
-             (:foreground (rex-json "api" "call" "-s" sid "block.method"
-                                    (json/generate-string {:block_id block :method "process"}))))]
-    {:client client :session sid :block block :actions (:actions info)
-     :program (when fg (program-of [fg]))}))
-
-(defn rex-action [keys]
-  (rexmux/action-name (rexmux/leader-id keys)))
+(defn kaj-focus []
+  (when-let [st (mux/kaj-status)]
+    (let [tabs (:tabs st)
+          tab (get tabs (:active st))]
+      {:pane (:id tab)
+       :program (when (and tab (re-find #"^jj(ui)?( |$)" (str (:title tab))))
+                  {:id :jjui :name "jjui"})})))
 
 (defn active-window []
   (if-let [w (not-empty (System/getenv "PALETTE_WINDOW"))]
@@ -68,7 +72,7 @@
   (let [window (active-window)
         kind (get window-contexts (:class window) :desktop)]
     (cond-> {:kind kind :window (:address window)}
-      (= :rex kind) (merge (rex-focus (rex-clients (:class window)))))))
+      (= :kaj kind) (merge (kaj-focus)))))
 
 (defn config [k]
   (get (edn/read-string (slurp (str (fs/parent (keyleader/config-path)) "/palette.edn"))) k))
@@ -108,17 +112,13 @@
   (cond chord @(p/process (apply synthetic "key" (keyleader/chord-events chord)))
         type @(p/process (synthetic "type" type))))
 
-(defn rex-entries [grammar {:keys [actions]}]
-  (let [declared (set (map :name actions))
-        leader (for [b (keyleader/in-context grammar :rex)
-                     :when (not (:nav b))
-                     :let [action (rex-action (:keys b))]
-                     :when (declared action)]
-                 {:label (:label b) :keys (str keyleader/local-prefix " " (str/join " " (:keys b)))
-                  :shortcut (keyleader/shortcut (:keys b)) :source "Rex" :value (str "rex:" action)})]
-    (concat leader
-            (for [a actions :when (not (str/starts-with? (:name a) "mx.leader."))]
-              {:label (:title a) :source "Rex" :value (str "rex:" (:name a))}))))
+(defn kaj-entries [grammar]
+  (for [b (keyleader/in-context grammar :kaj)
+        :when (not (:nav b))
+        :let [cmd (get kaj-cmd-map (:kaj b))]
+        :when cmd]
+    {:label (:label b) :keys (str keyleader/local-prefix " " (str/join " " (:keys b)))
+     :shortcut (keyleader/shortcut (:keys b)) :source "Kaj" :value (str "kaj:" cmd)}))
 
 (def ext-reload
   (str (fs/path (fs/parent (fs/real-path *file*)) "ext-reload")))
@@ -135,14 +135,13 @@
 
 (defn send-text! [ctx text]
   (case (:kind ctx)
-    :rex (keyleader/run! ["rex" "send" "-s" (:session ctx) "-b" (:block ctx) text])))
+    :kaj (keyleader/run! ["kaj" "ctl" "input" (str (:pane ctx)) (mux/b64 text)])))
 
 (defn run-entry! [grammar ctx value]
   (let [[_ runner arg] (re-matches #"(?s)([a-z]+):(.*)" value)]
     (case runner
       "text" (send-text! ctx arg)
-      "rex" (keyleader/run! ["rex" "-C" (:client ctx) "do" arg])
-      "brygga" (keyleader/run! ["rex" "-C" (rex-clients "dev.engstrand.Rex") "do" arg])
+      "kaj" (keyleader/run! (into ["kaj" "ctl"] (str/split arg #" ")))
       "desktop" (keyleader/run-desktop-entry! grammar arg)
       "chord" (type-keys! {:chord arg})
       "chrome" (run-chrome! (nth (config :chrome) (parse-long arg)))
@@ -153,25 +152,21 @@
 (defn tagged [runner entries]
   (map #(update % :value (fn [v] (str runner ":" v))) entries))
 
-(defn local-entries [grammar {:keys [kind program] :as ctx}]
+(defn local-entries [grammar {:keys [kind program]}]
   (concat
-   (when (= :rex kind)
+   (when (= :kaj kind)
      (case (:id program)
        :jjui (jjui-entries)
        nil))
    (case kind
      :chrome (concat (chrome-leader-entries grammar) (chrome-entries))
      :idea (idea-entries grammar)
-     :rex (rex-entries grammar ctx)
+     :kaj (kaj-entries grammar)
      nil)))
-
-(def rex-global
-  [{:label "Chrome pane" :source "Rex" :value "brygga:mx.pane.chrome"}])
 
 (defn global-entries [grammar ctx]
   (concat (tagged "desktop" (keyleader/desktop-entries grammar))
-          (when-not (= :chrome (:kind ctx)) (chrome-entries true))
-          (when-not (= :rex (:kind ctx)) rex-global)))
+          (when-not (= :chrome (:kind ctx)) (chrome-entries true))))
 
 (defn history-key [{:keys [kind program]}]
   (keyword (str "global-" (name (or (:id program) kind)))))

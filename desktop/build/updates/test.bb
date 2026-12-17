@@ -60,7 +60,6 @@
         reparsed (pins/parse-pins rendered)]
     (is (= parsed reparsed))
     (is (>= (count (:packages parsed)) 25))
-    (is (some #(= "rex" (:name %)) (:packages parsed)))
     (is (some #(= "antigravity-cli" (:name %)) (:packages parsed)))
     (is (some #(= "ntn" (:name %)) (:packages parsed)))
     (is (some #(= "ghostty" (:name %)) (:packages parsed)))
@@ -308,12 +307,12 @@
                                               (cli/normalize-selector "release/ripgrep")])))
         "explicit selectors include manual and opt-in items"))
   (let [ctx (cli/make-context repo)
-        {:keys [items]} (cli/inventory ctx [(cli/normalize-selector "package/rex")
+        {:keys [items]} (cli/inventory ctx [(cli/normalize-selector "package/antigravity-cli")
                                             (cli/normalize-selector "package/beatdropd")]
                                        (cache/empty-cache))
         by-name (into {} (map (juxt :name identity) items))]
-    (is (re-matches #"\d+\.\d+.*" (:current (by-name "rex")))
-        "json-manifest package with commit still uses version as :current")
+    (is (re-matches #"\d+\.\d+.*" (:current (by-name "antigravity-cli")))
+        "json-manifest package with build still uses version as :current")
     (is (ver/sha? (:current (by-name "beatdropd")))
         "git-head package uses commit SHA as :current")))
 
