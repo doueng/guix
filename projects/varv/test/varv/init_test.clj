@@ -146,12 +146,19 @@
 
 (def ^:private fake-flatpak
   "A flatpak that acts like Chrome's sandbox: it leaves SIGTERM-ignoring processes that name the profile, one in
-  its tree and one that left it, and writes the screenshot unless the URL says hang."
+  its tree and one that left it, and writes the screenshot unless the URL says hang. Like the sandbox, it can read a
+  file:// page only under a --filesystem grant, and screenshots its text or Chrome's not-found error."
   "#!/usr/bin/env bash
-for a in \"$@\"; do case \"$a\" in --user-data-dir=*) profile=${a#*=};; --screenshot=*) out=${a#*=};; esac; done
+grants=()
+for a in \"$@\"; do case \"$a\" in --user-data-dir=*) profile=${a#*=};; --screenshot=*) out=${a#*=};;
+  --filesystem=*) g=${a#*=}; grants+=(\"${g%:ro}\");; file://*) page=${a#file://};; esac; done
 mkdir -p \"$profile\"; echo \"$profile\" >> \"$FAKE_CHROME_LOG\"
 setsid -f bash -c 'trap \"\" TERM; exec -a \"fake-chrome $0\" sleep 600' \"$profile\"
 bash -c 'trap \"\" TERM; exec -a \"fake-chrome $0\" sleep 600' \"$profile\" &
+if [ -n \"$page\" ]; then
+  for g in \"${grants[@]}\"; do case \"$page\" in \"$g\"/*) cat \"$page\" > \"$out\"; exit;; esac; done
+  echo ERR_FILE_NOT_FOUND > \"$out\"; exit
+fi
 case \"$*\" in *hang*) wait;; *) printf png > \"$out\";; esac
 ")
 
@@ -174,8 +181,14 @@ case \"$*\" in *hang*) wait;; *) printf png > \"$out\";; esac
       (is (str/ends-with? (:value (repl/eval! (:repl @s) (str "(shot \"http://ok/\" :name " (pr-str name) ")") 30000)) (str name ".png\"")))
       (is (str/includes? (:value (repl/eval! (:repl @s) "(with-redefs [varv.env/budget-ms (constantly 1500)] (try (shot \"http://hang/\") (catch Exception e (ex-message e))))" 30000))
                          "timed out"))
+      (let [page (str (fs/create-temp-dir {:dir "/tmp" :prefix "varv-shot-page"}) "/page.html")
+            _ (spit page "file page ok")
+            png (clojure.edn/read-string (:value (repl/eval! (:repl @s) (str "(shot " (pr-str (str "file://" page)) ")") 30000)))]
+        (is (= "file page ok" (slurp png)) "shot can read a file:// page under /tmp")
+        (fs/delete-if-exists png)
+        (fs/delete-tree (fs/parent page)))
       (let [profiles (str/split-lines (slurp log))]
-        (is (= 2 (count profiles)))
+        (is (= 3 (count profiles)))
         (doseq [profile profiles]
           (is (empty? (leftovers profile)) (str "Chrome processes of " profile " outlived shot"))
           (is (not (fs/exists? profile)) "the profile is removed")))

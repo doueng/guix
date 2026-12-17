@@ -716,11 +716,15 @@
          now (System/currentTimeMillis)
          before @eval-deadline
          move? (and (not already-held?) (deadline-file) before (> before now))
-         argv ["flatpak" "run" (str "--filesystem=" shot-dir) (str "--filesystem=" profile) "com.google.Chrome"
+         ;; Chrome's sandbox sees only what flatpak grants, so a file:// page needs its directory shared read-only.
+         target (when (str/starts-with? url "file:")
+                  (let [f (java.net.URLDecoder/decode (str/replace (.getRawPath (java.net.URI. url)) "+" "%2B") "UTF-8")] (str (if (fs/directory? f) f (fs/parent f)))))
+         argv ["flatpak" "run" (str "--filesystem=" shot-dir) (str "--filesystem=" profile)
+               (when target (str "--filesystem=" target ":ro")) "com.google.Chrome"
                "--headless=new" "--disable-gpu" "--no-first-run" "--hide-scrollbars"
                (str "--user-data-dir=" profile) (str "--virtual-time-budget=" wait)
                (str "--screenshot=" out) (str "--window-size=" w "," h) url]
-         inner (str "timeout " (max 1 (quot (+ limit 999) 1000)) " " (str/join " " (map shell-quote argv)))
+         inner (str "timeout " (max 1 (quot (+ limit 999) 1000)) " " (str/join " " (map shell-quote (remove nil? argv))))
          err-file (str profile ".err")
          _ (when move? (move-deadline! (max before (+ now wait-budget-ms deadline-margin-ms))))
          proc (p/process {:out :discard :err (fs/file err-file)}
