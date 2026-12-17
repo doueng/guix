@@ -120,7 +120,7 @@ pub const UiEvent = union(enum) {
     configure: struct { pane_id: u32, width: u32, height: u32, scale_120: u32, first_map: bool },
     close: struct { pane_id: u32 },
     focus: struct { pane_id: u32, focused: bool },
-    input: struct { pane_id: u32, data: [16]u8, len: u8 },
+    input: struct { pane_id: u32, data: [32]u8, len: u8 },
     scroll: struct { pane_id: u32, lines: i32, x_256: i32 = 0, y_256: i32 = 0 },
     mouse_sel: struct { pane_id: u32, kind: MouseSelKind, x_256: i32, y_256: i32, clicks: u8 },
     action: struct { pane_id: u32, kind: ActionKind },
@@ -148,11 +148,13 @@ pub const PaneWin = struct {
     pending_h: u32 = 0,
     scale_120: u32 = 240, // default Retina 2x until compositor sends preferred_scale
     mapped: bool = false,
+    kitty_kb_flags: u8 = 0,
+    mode_app_cursor: bool = false,
 };
 
 pub const KeyTranslation = union(enum) {
     none,
-    bytes: struct { buf: [16]u8 = @splat(0), len: u8 = 0 },
+    bytes: struct { buf: [32]u8 = @splat(0), len: u8 = 0 },
     action: ActionKind,
     scroll: i32,
 };
@@ -172,26 +174,61 @@ fn csiModParam(mods: ModState) u8 {
     return m;
 }
 
+fn kittyModParam(mods: ModState) u8 {
+    var m: u8 = 1;
+    if (mods.shift) m += 1;
+    if (mods.alt) m += 2;
+    if (mods.ctrl) m += 4;
+    if (mods.super) m += 8;
+    return m;
+}
+
 fn makeBytes(s: []const u8) KeyTranslation {
-    var out: [16]u8 = @splat(0);
+    var out: [32]u8 = @splat(0);
     const n: u8 = @intCast(@min(s.len, out.len));
     @memcpy(out[0..n], s[0..n]);
     return .{ .bytes = .{ .buf = out, .len = n } };
 }
 
-fn makeArrow(letter: u8, mods: ModState) KeyTranslation {
-    var tmp: [16]u8 = undefined;
-    const m = csiModParam(mods);
+fn makeKittyU(cp: u32, shifted_cp: ?u32, mods: ModState, kitty_kb_flags: u8) KeyTranslation {
+    var tmp: [32]u8 = undefined;
+    const m = kittyModParam(mods);
+    const alt_keys = (kitty_kb_flags & 4) != 0;
+    const s = if (alt_keys and mods.shift and shifted_cp != null and shifted_cp.? != cp)
+        std.fmt.bufPrint(&tmp, "\x1b[{d}:{d};{d}u", .{ cp, shifted_cp.?, m }) catch return .none
+    else if (m > 1)
+        std.fmt.bufPrint(&tmp, "\x1b[{d};{d}u", .{ cp, m }) catch return .none
+    else
+        std.fmt.bufPrint(&tmp, "\x1b[{d}u", .{cp}) catch return .none;
+    return makeBytes(s);
+}
+
+fn makeArrow(letter: u8, mods: ModState, kitty_kb_flags: u8, mode_app_cursor: bool) KeyTranslation {
+    var tmp: [32]u8 = undefined;
+    const m = if ((kitty_kb_flags & 1) != 0) kittyModParam(mods) else csiModParam(mods);
     const s = if (m == 1)
-        std.fmt.bufPrint(&tmp, "\x1b[{c}", .{letter}) catch return .none
+        (if (mode_app_cursor and (kitty_kb_flags & 1) == 0)
+            std.fmt.bufPrint(&tmp, "\x1bO{c}", .{letter}) catch return .none
+        else
+            std.fmt.bufPrint(&tmp, "\x1b[{c}", .{letter}) catch return .none)
     else
         std.fmt.bufPrint(&tmp, "\x1b[1;{d}{c}", .{ m, letter }) catch return .none;
     return makeBytes(s);
 }
 
-fn makeTilde(code: u8, mods: ModState) KeyTranslation {
-    var tmp: [16]u8 = undefined;
-    const m = csiModParam(mods);
+fn makeSs3Fn(letter: u8, mods: ModState, kitty_kb_flags: u8) KeyTranslation {
+    var tmp: [32]u8 = undefined;
+    const m = if ((kitty_kb_flags & 1) != 0) kittyModParam(mods) else csiModParam(mods);
+    const s = if (m == 1)
+        std.fmt.bufPrint(&tmp, "\x1bO{c}", .{letter}) catch return .none
+    else
+        std.fmt.bufPrint(&tmp, "\x1b[1;{d}{c}", .{ m, letter }) catch return .none;
+    return makeBytes(s);
+}
+
+fn makeTilde(code: u8, mods: ModState, kitty_kb_flags: u8) KeyTranslation {
+    var tmp: [32]u8 = undefined;
+    const m = if ((kitty_kb_flags & 1) != 0) kittyModParam(mods) else csiModParam(mods);
     const s = if (m == 1)
         std.fmt.bufPrint(&tmp, "\x1b[{d}~", .{code}) catch return .none
     else
@@ -199,8 +236,8 @@ fn makeTilde(code: u8, mods: ModState) KeyTranslation {
     return makeBytes(s);
 }
 
-/// Pure US-QWERTY Linux evdev keycode + modifier -> VT sequence / Kaj UI action.
-pub fn translateKey(code: u32, mods: ModState) KeyTranslation {
+/// Pure US-QWERTY Linux evdev keycode + modifier + Kitty keyboard flags + DECCKM -> VT sequence / Kaj UI action.
+pub fn translateKey(code: u32, mods: ModState, kitty_kb_flags: u8, mode_app_cursor: bool) KeyTranslation {
     // High-level shortcuts
     if (mods.ctrl and mods.shift) {
         switch (code) {
@@ -231,42 +268,54 @@ pub fn translateKey(code: u32, mods: ModState) KeyTranslation {
         if (code == KEY_PAGEDOWN) return .{ .scroll = -10 };
     }
 
+    const kitty_disambig = (kitty_kb_flags & 1) != 0;
+    const kitty_all = (kitty_kb_flags & 8) != 0;
+    const any_mod = mods.shift or mods.ctrl or mods.alt or mods.super;
+
     // Special / navigation / function keys
     switch (code) {
-        KEY_ESC => return makeBytes("\x1b"),
-        KEY_ENTER, KEY_KPENTER => return makeBytes(if (mods.alt) "\x1b\r" else "\r"),
+        KEY_ESC => {
+            if (kitty_disambig or kitty_all) return makeKittyU(27, null, mods, kitty_kb_flags);
+            return makeBytes("\x1b");
+        },
+        KEY_ENTER, KEY_KPENTER => {
+            if ((kitty_disambig and any_mod) or kitty_all) return makeKittyU(13, null, mods, kitty_kb_flags);
+            return makeBytes(if (mods.alt) "\x1b\r" else "\r");
+        },
         KEY_BACKSPACE => {
+            if ((kitty_disambig and any_mod) or kitty_all) return makeKittyU(127, null, mods, kitty_kb_flags);
             if (mods.ctrl) return makeBytes("\x17");
             if (mods.alt) return makeBytes("\x1b\x7f");
             return makeBytes("\x7f");
         },
         KEY_TAB => {
+            if ((kitty_disambig and any_mod) or kitty_all) return makeKittyU(9, null, mods, kitty_kb_flags);
             if (mods.shift) return makeBytes("\x1b[Z");
             if (mods.alt) return makeBytes("\x1b\t");
             return makeBytes("\t");
         },
-        KEY_UP => return makeArrow('A', mods),
-        KEY_DOWN => return makeArrow('B', mods),
-        KEY_RIGHT => return makeArrow('C', mods),
-        KEY_LEFT => return makeArrow('D', mods),
-        KEY_HOME => return makeArrow('H', mods),
-        KEY_END => return makeArrow('F', mods),
-        KEY_INSERT => return makeTilde(2, mods),
-        KEY_DELETE => return makeTilde(3, mods),
-        KEY_PAGEUP => return makeTilde(5, mods),
-        KEY_PAGEDOWN => return makeTilde(6, mods),
-        KEY_F1 => return makeBytes("\x1bOP"),
-        KEY_F2 => return makeBytes("\x1bOQ"),
-        KEY_F3 => return makeBytes("\x1bOR"),
-        KEY_F4 => return makeBytes("\x1bOS"),
-        KEY_F5 => return makeTilde(15, mods),
-        KEY_F6 => return makeTilde(17, mods),
-        KEY_F7 => return makeTilde(18, mods),
-        KEY_F8 => return makeTilde(19, mods),
-        KEY_F9 => return makeTilde(20, mods),
-        KEY_F10 => return makeTilde(21, mods),
-        KEY_F11 => return makeTilde(23, mods),
-        KEY_F12 => return makeTilde(24, mods),
+        KEY_UP => return makeArrow('A', mods, kitty_kb_flags, mode_app_cursor),
+        KEY_DOWN => return makeArrow('B', mods, kitty_kb_flags, mode_app_cursor),
+        KEY_RIGHT => return makeArrow('C', mods, kitty_kb_flags, mode_app_cursor),
+        KEY_LEFT => return makeArrow('D', mods, kitty_kb_flags, mode_app_cursor),
+        KEY_HOME => return makeArrow('H', mods, kitty_kb_flags, mode_app_cursor),
+        KEY_END => return makeArrow('F', mods, kitty_kb_flags, mode_app_cursor),
+        KEY_INSERT => return makeTilde(2, mods, kitty_kb_flags),
+        KEY_DELETE => return makeTilde(3, mods, kitty_kb_flags),
+        KEY_PAGEUP => return makeTilde(5, mods, kitty_kb_flags),
+        KEY_PAGEDOWN => return makeTilde(6, mods, kitty_kb_flags),
+        KEY_F1 => return makeSs3Fn('P', mods, kitty_kb_flags),
+        KEY_F2 => return makeSs3Fn('Q', mods, kitty_kb_flags),
+        KEY_F3 => return makeSs3Fn('R', mods, kitty_kb_flags),
+        KEY_F4 => return makeSs3Fn('S', mods, kitty_kb_flags),
+        KEY_F5 => return makeTilde(15, mods, kitty_kb_flags),
+        KEY_F6 => return makeTilde(17, mods, kitty_kb_flags),
+        KEY_F7 => return makeTilde(18, mods, kitty_kb_flags),
+        KEY_F8 => return makeTilde(19, mods, kitty_kb_flags),
+        KEY_F9 => return makeTilde(20, mods, kitty_kb_flags),
+        KEY_F10 => return makeTilde(21, mods, kitty_kb_flags),
+        KEY_F11 => return makeTilde(23, mods, kitty_kb_flags),
+        KEY_F12 => return makeTilde(24, mods, kitty_kb_flags),
         else => {},
     }
 
@@ -322,6 +371,11 @@ pub fn translateKey(code: u32, mods: ModState) KeyTranslation {
         KEY_SPACE => .{ ' ', ' ' },
         else => return .none,
     };
+
+    if ((kitty_disambig and (mods.ctrl or mods.alt or mods.super)) or kitty_all) {
+        const shifted_opt: ?u32 = if (pair[1] != pair[0]) pair[1] else null;
+        return makeKittyU(pair[0], shifted_opt, mods, kitty_kb_flags);
+    }
 
     const is_letter = (pair[0] >= 'a' and pair[0] <= 'z');
     const shifted = if (is_letter) (mods.shift != mods.caps) else mods.shift;
@@ -858,8 +912,27 @@ pub const WaylandClient = struct {
         self.emitKey(self.repeat_pane, self.repeat_key);
     }
 
+    pub fn syncPaneKeyMode(self: *WaylandClient, pane_id: u32, kitty_kb_flags: u8, mode_app_cursor: bool) void {
+        for (&self.wins) |*w| {
+            if (w.used and w.pane_id == pane_id) {
+                w.kitty_kb_flags = kitty_kb_flags;
+                w.mode_app_cursor = mode_app_cursor;
+                return;
+            }
+        }
+    }
+
     fn emitKey(self: *WaylandClient, pane_id: u32, keycode: u32) void {
-        switch (translateKey(keycode, self.mods)) {
+        var kflags: u8 = 0;
+        var app_cur = false;
+        for (&self.wins) |*w| {
+            if (w.used and w.pane_id == pane_id) {
+                kflags = w.kitty_kb_flags;
+                app_cur = w.mode_app_cursor;
+                break;
+            }
+        }
+        switch (translateKey(keycode, self.mods, kflags, app_cur)) {
             .none => {},
             .bytes => |b| {
                 if (b.len > 0) self.pushEvent(.{ .input = .{ .pane_id = pane_id, .data = b.buf, .len = b.len } });

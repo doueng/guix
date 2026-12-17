@@ -10,6 +10,9 @@ const vt_pane = @import("vt_pane.zig");
 const phone = @import("phone.zig");
 const wayland = @import("wayland.zig");
 const pty = @import("pty.zig");
+const segel_ipc = @import("segel_ipc.zig");
+const reload = @import("reload.zig");
+const kitty_gfx = @import("kitty_gfx.zig");
 
 test "Malm tabs: close-heir right else left, close confirmation guard, and move" {
     var s: tabs.TabStrip = .{};
@@ -203,29 +206,29 @@ test "Checkpoint EDN format + parse round-trip" {
 
 test "Wayland US evdev key translation (VT sequences, Ctrl/Alt/Super, shortcuts)" {
     // Plain 'a' and Shift+'a'
-    const a = wayland.translateKey(wayland.KEY_A, .{});
+    const a = wayland.translateKey(wayland.KEY_A, .{}, 0, false);
     try std.testing.expectEqualStrings("a", a.bytes.buf[0..a.bytes.len]);
-    const cap_a = wayland.translateKey(wayland.KEY_A, .{ .shift = true });
+    const cap_a = wayland.translateKey(wayland.KEY_A, .{ .shift = true }, 0, false);
     try std.testing.expectEqualStrings("A", cap_a.bytes.buf[0..cap_a.bytes.len]);
 
     // Ctrl+C -> 0x03
-    const ctrl_c = wayland.translateKey(wayland.KEY_C, .{ .ctrl = true });
+    const ctrl_c = wayland.translateKey(wayland.KEY_C, .{ .ctrl = true }, 0, false);
     try std.testing.expectEqual(@as(u8, 0x03), ctrl_c.bytes.buf[0]);
 
     // Ctrl+Up -> \x1b[1;5A
-    const ctrl_up = wayland.translateKey(wayland.KEY_UP, .{ .ctrl = true });
+    const ctrl_up = wayland.translateKey(wayland.KEY_UP, .{ .ctrl = true }, 0, false);
     try std.testing.expectEqualStrings("\x1b[1;5A", ctrl_up.bytes.buf[0..ctrl_up.bytes.len]);
 
     // Super+Left / Super+Right -> Ctrl-A / Ctrl-E (matching ghostty/config)
-    const s_left = wayland.translateKey(wayland.KEY_LEFT, .{ .super = true });
+    const s_left = wayland.translateKey(wayland.KEY_LEFT, .{ .super = true }, 0, false);
     try std.testing.expectEqual(@as(u8, 0x01), s_left.bytes.buf[0]);
-    const s_right = wayland.translateKey(wayland.KEY_RIGHT, .{ .super = true });
+    const s_right = wayland.translateKey(wayland.KEY_RIGHT, .{ .super = true }, 0, false);
     try std.testing.expectEqual(@as(u8, 0x05), s_right.bytes.buf[0]);
 
     // Shortcuts
-    try std.testing.expectEqual(wayland.ActionKind.paste, wayland.translateKey(wayland.KEY_V, .{ .ctrl = true, .shift = true }).action);
-    try std.testing.expectEqual(wayland.ActionKind.tab_new, wayland.translateKey(wayland.KEY_T, .{ .ctrl = true, .shift = true }).action);
-    try std.testing.expectEqual(@as(i32, 10), wayland.translateKey(wayland.KEY_PAGEUP, .{ .shift = true }).scroll);
+    try std.testing.expectEqual(wayland.ActionKind.paste, wayland.translateKey(wayland.KEY_V, .{ .ctrl = true, .shift = true }, 0, false).action);
+    try std.testing.expectEqual(wayland.ActionKind.tab_new, wayland.translateKey(wayland.KEY_T, .{ .ctrl = true, .shift = true }, 0, false).action);
+    try std.testing.expectEqual(@as(i32, 10), wayland.translateKey(wayland.KEY_PAGEUP, .{ .shift = true }, 0, false).scroll);
 }
 
 test "ARGB->RGBA packing, resizeFromPixels metrics, and real POSIX PTY drain" {
@@ -417,9 +420,9 @@ test "mouse selection drag, double-click word, triple-click line, highlight, and
     try std.testing.expectEqual(@as(usize, 0), pane.extractSelection(&buf));
 
     // 5. Copy shortcuts: Ctrl+Shift+C, Ctrl+Insert (roder Cmd+C), Super+C
-    try std.testing.expectEqual(wayland.KeyTranslation{ .action = .copy }, wayland.translateKey(wayland.KEY_C, .{ .ctrl = true, .shift = true }));
-    try std.testing.expectEqual(wayland.KeyTranslation{ .action = .copy }, wayland.translateKey(wayland.KEY_INSERT, .{ .ctrl = true }));
-    try std.testing.expectEqual(wayland.KeyTranslation{ .action = .copy }, wayland.translateKey(wayland.KEY_C, .{ .super = true }));
+    try std.testing.expectEqual(wayland.KeyTranslation{ .action = .copy }, wayland.translateKey(wayland.KEY_C, .{ .ctrl = true, .shift = true }, 0, false));
+    try std.testing.expectEqual(wayland.KeyTranslation{ .action = .copy }, wayland.translateKey(wayland.KEY_INSERT, .{ .ctrl = true }, 0, false));
+    try std.testing.expectEqual(wayland.KeyTranslation{ .action = .copy }, wayland.translateKey(wayland.KEY_C, .{ .super = true }, 0, false));
 }
 
 test "smooth touchpad scroll accumulator, wheel detents, alt-screen scroll, and bracketed paste" {
@@ -496,10 +499,12 @@ test "smooth touchpad scroll accumulator, wheel detents, alt-screen scroll, and 
     try std.testing.expectEqualStrings("row1\nrow2 中\n", txt[0..tn]);
 }
 
-test "pty.spawn strips SGTG2_SOCKET and KAJ_NATIVE_FD so tern/varv inbox runs in PTY mode" {
+test "pty.spawn strips SGTG2_SOCKET and provides fresh KAJ_NATIVE_FD socketpair" {
     const argv = [_][]const u8{ "/bin/sh", "-c", "printf 'S=%s;K=%s\\n' \"${SGTG2_SOCKET:-unset}\" \"${KAJ_NATIVE_FD:-unset}\"" };
     const spawned = try pty.spawnPty(80, 24, "", &argv, 9, "");
     defer _ = std.os.linux.close(spawned.master_fd);
+    defer _ = std.os.linux.close(spawned.native_ctrl_fd);
+    try std.testing.expect(spawned.native_ctrl_fd >= 0);
 
     var out: [256]u8 = undefined;
     var total: usize = 0;
@@ -510,10 +515,17 @@ test "pty.spawn strips SGTG2_SOCKET and KAJ_NATIVE_FD so tern/varv inbox runs in
             const s: isize = @bitCast(rc);
             if (s <= 0) break;
             total += @intCast(s);
-            if (std.mem.indexOf(u8, out[0..total], "K=unset") != null) break;
+            if (std.mem.indexOfScalar(u8, out[0..total], '\n') != null) break;
         }
     }
-    try std.testing.expect(std.mem.indexOf(u8, out[0..total], "S=unset;K=unset") != null);
+    const text = out[0..total];
+    try std.testing.expect(std.mem.indexOf(u8, text, "S=unset;K=") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "K=unset") == null);
+    const k_pos = std.mem.indexOf(u8, text, ";K=").? + 3;
+    var end = k_pos;
+    while (end < text.len and text[end] >= '0' and text[end] <= '9') : (end += 1) {}
+    const child_fd = try std.fmt.parseInt(i32, text[k_pos..end], 10);
+    try std.testing.expect(child_fd >= 3);
 }
 
 test "Primary-screen scrollback records scrolled lines, pins viewport on PTY output, and resets on keystroke" {
@@ -580,6 +592,560 @@ test "Mouse tracking modes ?1000/?1002/?1003 are independent bits and ScrollAccu
         try pair_p.resizeFromPixels(gpa, 960, px, sc);
         try std.testing.expect(pair_p.rows >= 11);
     }
+}
+
+test "KAJ_NATIVE_FD socketpair native_bind, attach/drop_image surface_id rewrite, native_value_put, and detach revert" {
+    const gpa = std.testing.allocator;
+    const linux = std.os.linux;
+
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 42, 80, 24);
+    defer pane.deinit(gpa);
+    pane.wl_surface_id = 77;
+
+    // Mock segel SGTG v2 socketpair
+    var segel_sv: [2]i32 = .{ -1, -1 };
+    try std.testing.expect(@as(isize, @bitCast(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0, &segel_sv))) == 0);
+    defer _ = linux.close(segel_sv[1]);
+    var segel: segel_ipc.SegelIpc = .{ .sgtg_fd = segel_sv[0] };
+    defer segel.deinit();
+
+    // Native child control socketpair (KAJ_NATIVE_FD)
+    var native_sv: [2]i32 = .{ -1, -1 };
+    try std.testing.expect(@as(isize, @bitCast(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0, &native_sv))) == 0);
+    pane.native_ctrl_fd = native_sv[0];
+    var child_fd: i32 = native_sv[1];
+    defer if (child_fd >= 0) {
+        _ = linux.close(child_fd);
+    };
+
+    // Temp state dir for values/<pane-id>.edn
+    var state_dir_buf: [128]u8 = undefined;
+    const state_dir = try std.fmt.bufPrint(&state_dir_buf, "/tmp/kaj-test-native-{d}", .{linux.getpid()});
+    checkpoint.ensureDir0700(state_dir);
+
+    // 1. Native child sends KajOp.native_bind with [slab_fd, wake_fd, input_fd]
+    const n_slab = try sgtg2.createSealedMemfd("test-native-slab", @sizeOf(sgtg2.Sgtg2Slab));
+    defer _ = linux.close(n_slab);
+    const n_wake = try sgtg2.createWakeEventfd();
+    defer _ = linux.close(n_wake);
+    const n_input = try sgtg2.createSealedMemfd("test-native-input", @sizeOf(sgtg2.InputRing));
+    defer _ = linux.close(n_input);
+
+    try sgtg2.sendMsgWithFds(child_fd, .{
+        .opcode = @intFromEnum(sgtg2.KajOp.native_bind),
+        .payload_len = 0,
+    }, &.{}, &.{ n_slab, n_wake, n_input });
+
+    try std.testing.expect(pane.handleNativeControl(gpa, &segel, state_dir, 100));
+    try std.testing.expectEqual(vt_pane.PaneMode.native_sgtg2, pane.mode);
+    try std.testing.expect(pane.vt_slab_rw != null);
+    try std.testing.expect(pane.input_fd >= 0);
+
+    // Verify segel received attach_surface with pane_id=42, flags=1, tag="kaj-pane-42", and 3 fds
+    var r_fds: [sgtg2.MAX_CTRL_FDS]i32 = @splat(-1);
+    const msg1 = try sgtg2.recvMsgWithFdsAlloc(segel_sv[1], gpa, 4096, &r_fds);
+    defer gpa.free(msg1.payload);
+    defer {
+        for (0..msg1.fd_count) |k| _ = linux.close(r_fds[k]);
+    }
+    try std.testing.expectEqual(@intFromEnum(sgtg2.KajOp.attach_surface), msg1.hdr.opcode);
+    try std.testing.expectEqual(@as(usize, 3), msg1.fd_count);
+    var att: sgtg2.AttachSurfacePayload = undefined;
+    @memcpy(std.mem.asBytes(&att), msg1.payload);
+    try std.testing.expectEqual(@as(u64, 42), att.surface_id);
+    try std.testing.expectEqual(@as(u32, 77), att.wl_surface_id);
+    try std.testing.expectEqual(@as(u32, 1), att.flags);
+    try std.testing.expectEqualStrings("kaj-pane-42", std.mem.sliceTo(&att.tag, 0));
+
+    // 2. Native child sends attach_image with spoofed surface_id=9999 -> must be rewritten to 42!
+    const img_fd = try kitty_gfx.createSealedRgbaMemfd(&[_]u8{ 255, 0, 0, 255 });
+    defer _ = linux.close(img_fd);
+    const img_req: sgtg2.AttachImagePayload = .{
+        .surface_id = 9999,
+        .image_id = 7,
+        .width = 1,
+        .height = 1,
+        .stride = 4,
+    };
+    try sgtg2.sendMsgWithFds(child_fd, .{
+        .opcode = @intFromEnum(sgtg2.KajOp.attach_image),
+        .payload_len = @sizeOf(sgtg2.AttachImagePayload),
+    }, std.mem.asBytes(&img_req), &.{img_fd});
+
+    // 3. Native child sends drop_image with spoofed surface_id=9999 -> must be rewritten to 42!
+    const drop_req: sgtg2.DropImagePayload = .{ .surface_id = 9999, .image_id = 7 };
+    try sgtg2.sendMsgWithFds(child_fd, .{
+        .opcode = @intFromEnum(sgtg2.KajOp.drop_image),
+        .payload_len = @sizeOf(sgtg2.DropImagePayload),
+    }, std.mem.asBytes(&drop_req), &.{});
+
+    // 4. Native child sends native_value_put EDN
+    const val_edn = "{:op :ls :count 3}\n";
+    try sgtg2.sendMsgWithFds(child_fd, .{
+        .opcode = @intFromEnum(sgtg2.KajOp.native_value_put),
+        .payload_len = val_edn.len,
+    }, val_edn, &.{});
+
+    try std.testing.expect(pane.handleNativeControl(gpa, &segel, state_dir, 110));
+
+    // Check forwarded attach_image
+    r_fds = @splat(-1);
+    const msg2 = try sgtg2.recvMsgWithFdsAlloc(segel_sv[1], gpa, 4096, &r_fds);
+    defer gpa.free(msg2.payload);
+    defer {
+        for (0..msg2.fd_count) |k| _ = linux.close(r_fds[k]);
+    }
+    try std.testing.expectEqual(@intFromEnum(sgtg2.KajOp.attach_image), msg2.hdr.opcode);
+    try std.testing.expectEqual(@as(usize, 1), msg2.fd_count);
+    var att_img: sgtg2.AttachImagePayload = undefined;
+    @memcpy(std.mem.asBytes(&att_img), msg2.payload);
+    try std.testing.expectEqual(@as(u64, 42), att_img.surface_id);
+    try std.testing.expectEqual(@as(u32, 7), att_img.image_id);
+
+    // Check forwarded drop_image
+    r_fds = @splat(-1);
+    const msg3 = try sgtg2.recvMsgWithFdsAlloc(segel_sv[1], gpa, 4096, &r_fds);
+    defer gpa.free(msg3.payload);
+    try std.testing.expectEqual(@intFromEnum(sgtg2.KajOp.drop_image), msg3.hdr.opcode);
+    var drop_img: sgtg2.DropImagePayload = undefined;
+    @memcpy(std.mem.asBytes(&drop_img), msg3.payload);
+    try std.testing.expectEqual(@as(u64, 42), drop_img.surface_id);
+    try std.testing.expectEqual(@as(u32, 7), drop_img.image_id);
+
+    // Check persisted value EDN
+    try std.testing.expectEqualStrings(val_edn, pane.last_value_edn.?);
+    var vpath_buf: [200]u8 = undefined;
+    const vpath = try std.fmt.bufPrint(&vpath_buf, "{s}/values/42.edn", .{state_dir});
+    var vread_buf: [128]u8 = undefined;
+    const vdisk = checkpoint.readFileToBuf(vpath, &vread_buf) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings(val_edn, vdisk);
+    var vpath_z: [204]u8 = @splat(0);
+    @memcpy(vpath_z[0..vpath.len], vpath);
+    _ = linux.unlink(@ptrCast(&vpath_z));
+    var vdir_z: [204]u8 = @splat(0);
+    const vdir = try std.fmt.bufPrint(&vdir_z, "{s}/values", .{state_dir});
+    vdir_z[vdir.len] = 0;
+    _ = linux.rmdir(@ptrCast(&vdir_z));
+    var sdir_z: [132]u8 = @splat(0);
+    @memcpy(sdir_z[0..state_dir.len], state_dir);
+    _ = linux.rmdir(@ptrCast(&sdir_z));
+
+    // 5. Native child closes socket -> kaj reverts cleanly to .pty_vt and re-attaches VT slab to segel
+    _ = linux.close(child_fd);
+    child_fd = -1;
+    try std.testing.expect(pane.handleNativeControl(gpa, &segel, state_dir, 120));
+    try std.testing.expectEqual(vt_pane.PaneMode.pty_vt, pane.mode);
+    try std.testing.expect(pane.slab_rw != null);
+    try std.testing.expectEqual(pane.vt_slab_fd, pane.slab_fd);
+    try std.testing.expectEqual(@as(i32, -1), pane.input_fd);
+
+    r_fds = @splat(-1);
+    const msg4 = try sgtg2.recvMsgWithFdsAlloc(segel_sv[1], gpa, 4096, &r_fds);
+    defer gpa.free(msg4.payload);
+    defer {
+        for (0..msg4.fd_count) |k| _ = linux.close(r_fds[k]);
+    }
+    try std.testing.expectEqual(@intFromEnum(sgtg2.KajOp.attach_surface), msg4.hdr.opcode);
+    try std.testing.expectEqual(@as(usize, 2), msg4.fd_count);
+    @memcpy(std.mem.asBytes(&att), msg4.payload);
+    try std.testing.expectEqual(@as(u64, 42), att.surface_id);
+    try std.testing.expectEqual(@as(u32, 0), att.flags);
+}
+
+test "Checkpoint :values-path format + parse round-trip" {
+    var buf: [2048]u8 = undefined;
+    const edn = try checkpoint.formatCheckpointEdn(0, &.{
+        .{
+            .pane_id = 3,
+            .title = "skal",
+            .cwd = "/home/engstrand/guix",
+            .argv0 = "skal",
+            .values_path = "/home/engstrand/.local/state/kaj/values/3.edn",
+        },
+    }, &buf);
+    var out: [4]checkpoint.RestoredPane = @splat(.{});
+    const parsed = checkpoint.parseCheckpointEdn(edn, &out);
+    try std.testing.expectEqual(@as(usize, 1), parsed.count);
+    try std.testing.expectEqualStrings("/home/engstrand/.local/state/kaj/values/3.edn", out[0].valuesPath());
+}
+
+test "Scrollback read-only sealed memfd export" {
+    const gpa = std.testing.allocator;
+    const linux = std.os.linux;
+
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 5, 40, 4);
+    defer pane.deinit(gpa);
+    pane.enableScrollback(gpa);
+
+    pane.feedVt("alpha\r\nbeta\r\ngamma\r\ndelta\r\nepsilon\r\nzeta", 0);
+    try std.testing.expect(pane.sb_count >= 2);
+
+    const exp = try pane.exportScrollbackMemfd(gpa);
+    defer _ = linux.close(exp.fd);
+    try std.testing.expect(exp.len > 0);
+
+    // Verify all 4 seals are present: WRITE | SHRINK | GROW | SEAL
+    const seals_rc = linux.syscall3(.fcntl, @bitCast(@as(isize, exp.fd)), sgtg2.F_GET_SEALS, 0);
+    const want_seals = kitty_gfx.F_SEAL_WRITE | sgtg2.F_SEAL_SHRINK | sgtg2.F_SEAL_GROW | sgtg2.F_SEAL_SEAL;
+    try std.testing.expectEqual(want_seals, seals_rc & want_seals);
+
+    // Attempting to write to the read-only sealed memfd MUST fail (EPERM)
+    const wrc = linux.write(exp.fd, "x", 1);
+    try std.testing.expect(@as(isize, @bitCast(wrc)) < 0);
+
+    // Reading returns all scrollback + screen UTF-8 lines
+    var read_buf: [512]u8 = undefined;
+    const rrc = linux.read(exp.fd, &read_buf, read_buf.len);
+    const rs: isize = @bitCast(rrc);
+    try std.testing.expectEqual(@as(isize, @intCast(exp.len)), rs);
+    const content = read_buf[0..@intCast(rs)];
+    try std.testing.expectEqualStrings("alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\n", content);
+}
+
+test "--exec-reload state serialization and deserialization round-trip" {
+    const gpa = std.testing.allocator;
+    const linux = std.os.linux;
+
+    var src_strip: tabs.TabStrip = .{};
+    var src_panes: [limits.panes_max]vt_pane.Pane = @splat(.{});
+    defer for (&src_panes) |*p| {
+        if (p.used) p.deinit(gpa);
+    };
+
+    try src_panes[0].initPtyVt(gpa, 1, 10, 4);
+    src_panes[0].enableScrollback(gpa);
+    src_panes[0].setTitle("work");
+    src_panes[0].feedVt("0123456789wrapped\r\nl2\r\nl3\r\nl4\r\nl5", 10);
+    src_panes[0].feedVt("\x1b[?2004h\x1b[>5u", 20);
+    try src_panes[0].storeNativeValue(gpa, "{:k 123}", "");
+    _ = src_panes[0].publishIfDue(30);
+    _ = tabs.strip_open(&src_strip, 1, 0);
+
+    try src_panes[1].initPtyVt(gpa, 2, 20, 6);
+    src_panes[1].enableScrollback(gpa);
+    src_panes[1].setTitle("tern-native");
+    const n_slab = try sgtg2.createSealedMemfd("reload-native-slab", @sizeOf(sgtg2.Sgtg2Slab));
+    const n_wake = try sgtg2.createWakeEventfd();
+    try src_panes[1].bindNativeSgtg2(n_slab, n_wake, -1);
+    _ = tabs.strip_open(&src_strip, 2, 2);
+    src_strip.active = 0;
+
+    const state_fd = try reload.serializeToMemfd(99, 10, &src_strip, &src_panes);
+    defer _ = linux.close(state_fd);
+
+    var dst_strip: tabs.TabStrip = .{};
+    var dst_panes: [limits.panes_max]vt_pane.Pane = @splat(.{});
+    // Zero out borrowed fds on dst_panes before deinit so src_panes owns closing them cleanly
+    defer for (&dst_panes) |*p| {
+        if (p.used) {
+            p.pty_master_fd = -1;
+            p.native_ctrl_fd = -1;
+            p.slab_fd = -1;
+            p.wake_fd = -1;
+            p.input_fd = -1;
+            p.vt_slab_fd = -1;
+            p.vt_wake_fd = -1;
+            p.deinit(gpa);
+        }
+    };
+
+    const res = try reload.deserializeFromFd(state_fd, gpa, &dst_strip, &dst_panes, true);
+    try std.testing.expectEqual(@as(i32, 99), res.listen_fd);
+    try std.testing.expectEqual(@as(u32, 10), res.next_pane_id);
+    try std.testing.expectEqual(@as(usize, 2), res.pane_count);
+    try std.testing.expectEqual(@as(usize, 2), dst_strip.count);
+    try std.testing.expectEqual(@as(usize, 0), dst_strip.active);
+    try std.testing.expectEqual(@as(u32, 1), dst_strip.pane_ids[0]);
+    try std.testing.expectEqual(@as(u32, 2), dst_strip.pane_ids[1]);
+
+    // Pane 0 restored accurately (screen, scrollback, wrapped flag, modes, kitty kb, value EDN, remapped slab)
+    try std.testing.expectEqual(vt_pane.PaneMode.pty_vt, dst_panes[0].mode);
+    try std.testing.expectEqualStrings("work", dst_panes[0].title());
+    try std.testing.expect(dst_panes[0].mode_bracketed_paste);
+    try std.testing.expectEqual(@as(u8, 5), dst_panes[0].kittyKbFlags());
+    try std.testing.expectEqualStrings("{:k 123}", dst_panes[0].last_value_edn.?);
+    try std.testing.expectEqual(src_panes[0].sb_count, dst_panes[0].sb_count);
+    try std.testing.expect(dst_panes[0].slab_rw != null);
+    var txt_src: [256]u8 = undefined;
+    var txt_dst: [256]u8 = undefined;
+    const ns = src_panes[0].readPlainText(10, &txt_src);
+    const nd = dst_panes[0].readPlainText(10, &txt_dst);
+    try std.testing.expectEqualStrings(txt_src[0..ns], txt_dst[0..nd]);
+
+    // Pane 1 restored in native mode with both native slab_ro and intact vt_slab_rw
+    try std.testing.expectEqual(vt_pane.PaneMode.native_sgtg2, dst_panes[1].mode);
+    try std.testing.expectEqualStrings("tern-native", dst_panes[1].title());
+    try std.testing.expect(dst_panes[1].slab_ro != null);
+    try std.testing.expect(dst_panes[1].vt_slab_rw != null);
+    try std.testing.expectEqual(src_panes[1].slab_fd, dst_panes[1].slab_fd);
+    try std.testing.expectEqual(src_panes[1].vt_slab_fd, dst_panes[1].vt_slab_fd);
+}
+
+test "VT resize reflow unwraps and re-wraps soft-wrapped lines across screen & scrollback while preserving cursor" {
+    const gpa = std.testing.allocator;
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 20, 10, 5);
+    defer pane.deinit(gpa);
+    pane.enableScrollback(gpa);
+
+    // 16 chars on 10-col screen -> row 0 "0123456789" (wrapped=true), row 1 "ABCDEF" (wrapped=false), cursor at (6, 1)
+    pane.feedVt("0123456789ABCDEF", 0);
+    try std.testing.expect(pane.row_wrapped[0]);
+    try std.testing.expect(!pane.row_wrapped[1]);
+    try std.testing.expectEqual(@as(u16, 6), pane.cur.cx);
+    try std.testing.expectEqual(@as(u16, 1), pane.cur.cy);
+
+    // Widen to 20x5 -> unwraps into 1 single row, cursor moves to (16, 0)
+    try pane.resizeGrid(gpa, 20, 5);
+    try std.testing.expect(!pane.row_wrapped[0]);
+    try std.testing.expectEqual(@as(u16, 16), pane.cur.cx);
+    try std.testing.expectEqual(@as(u16, 0), pane.cur.cy);
+    var txt: [256]u8 = undefined;
+    const n1 = pane.readPlainText(0, &txt);
+    try std.testing.expectEqualStrings("0123456789ABCDEF\n", txt[0..n1]);
+
+    // Narrow to 6x3 -> wraps into 3 rows ("012345", "6789AB", "CDEF"), cursor at (4, 2)
+    try pane.resizeGrid(gpa, 6, 3);
+    try std.testing.expect(pane.row_wrapped[0]);
+    try std.testing.expect(pane.row_wrapped[1]);
+    try std.testing.expect(!pane.row_wrapped[2]);
+    try std.testing.expectEqual(@as(u16, 4), pane.cur.cx);
+    try std.testing.expectEqual(@as(u16, 2), pane.cur.cy);
+    const n2 = pane.readPlainText(0, &txt);
+    try std.testing.expectEqualStrings("012345\n6789AB\nCDEF\n", txt[0..n2]);
+
+    // Narrow to 4x3 -> overflows top row into scrollback, then widen back to 20x5 -> restores full single line!
+    try pane.resizeGrid(gpa, 4, 3);
+    try std.testing.expect(pane.sb_count >= 1);
+    try pane.resizeGrid(gpa, 20, 5);
+    try std.testing.expectEqual(@as(usize, 0), pane.sb_count);
+    const n3 = pane.readPlainText(0, &txt);
+    try std.testing.expectEqualStrings("0123456789ABCDEF\n", txt[0..n3]);
+}
+
+test "VT OSC 8 hyperlinks bind URIs to cells without leaking into slab attrs" {
+    const gpa = std.testing.allocator;
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 21, 40, 6);
+    defer pane.deinit(gpa);
+
+    pane.feedVt("\x1b]8;id=k1;https://example.org/kaj\x1b\\Link\x1b]8;;\x1b\\ Text", 0);
+    try std.testing.expectEqualStrings("https://example.org/kaj", pane.cellHyperlink(0, 0).?);
+    try std.testing.expectEqualStrings("https://example.org/kaj", pane.cellHyperlink(0, 3).?);
+    try std.testing.expect(pane.cellHyperlink(0, 4) == null);
+    try std.testing.expect(pane.cellHyperlink(0, 5) == null);
+
+    // Ensure internal cell_link_mask bits never leak into published SGTG v2 TermCell.attrs
+    _ = pane.publishIfDue(10) orelse return error.TestUnexpectedResult;
+    const snap = sgtg2.beginRead(pane.slab_ro.?).?;
+    try std.testing.expectEqual(@as(u32, 0), snap.slot.cells[0].attrs & vt_pane.cell_link_mask);
+}
+
+test "VT Kitty keyboard protocol stack (push/pop/set/query, per-screen) and DECCKM/CSI-u key translation" {
+    const gpa = std.testing.allocator;
+    const linux = std.os.linux;
+
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 22, 40, 6);
+    defer pane.deinit(gpa);
+
+    var fds: [2]i32 = .{ -1, -1 };
+    try std.testing.expect(@as(isize, @bitCast(linux.pipe2(&fds, .{ .NONBLOCK = true, .CLOEXEC = true }))) == 0);
+    defer _ = linux.close(fds[0]);
+    pane.pty_master_fd = fds[1];
+    defer {
+        pane.pty_master_fd = -1;
+        _ = linux.close(fds[1]);
+    }
+
+    // Default flags = 0
+    try std.testing.expectEqual(@as(u8, 0), pane.kittyKbFlags());
+    // Push 1, then push 5, query CSI ? u -> \x1b[?5u
+    pane.feedVt("\x1b[>1u\x1b[>5u\x1b[?u", 0);
+    try std.testing.expectEqual(@as(u8, 5), pane.kittyKbFlags());
+    var rbuf: [64]u8 = undefined;
+    const n1: usize = @intCast(linux.read(fds[0], &rbuf, rbuf.len));
+    try std.testing.expectEqualStrings("\x1b[?5u", rbuf[0..n1]);
+
+    // Mode 2 (OR 8 -> 13), Mode 3 (AND NOT 4 -> 9), Mode 1 (SET 3 -> 3)
+    pane.feedVt("\x1b[=8;2u", 0);
+    try std.testing.expectEqual(@as(u8, 13), pane.kittyKbFlags());
+    pane.feedVt("\x1b[=4;3u", 0);
+    try std.testing.expectEqual(@as(u8, 9), pane.kittyKbFlags());
+    pane.feedVt("\x1b[=3;1u", 0);
+    try std.testing.expectEqual(@as(u8, 3), pane.kittyKbFlags());
+
+    // Alt screen has an independent stack
+    pane.feedVt("\x1b[?1049h", 0);
+    try std.testing.expectEqual(@as(u8, 0), pane.kittyKbFlags());
+    pane.feedVt("\x1b[>7u", 0);
+    try std.testing.expectEqual(@as(u8, 7), pane.kittyKbFlags());
+    pane.feedVt("\x1b[?1049l", 0);
+    try std.testing.expectEqual(@as(u8, 3), pane.kittyKbFlags());
+
+    // Pop 1 -> returns to 1; pop 1 -> returns to 0
+    pane.feedVt("\x1b[<1u", 0);
+    try std.testing.expectEqual(@as(u8, 1), pane.kittyKbFlags());
+    pane.feedVt("\x1b[<1u", 0);
+    try std.testing.expectEqual(@as(u8, 0), pane.kittyKbFlags());
+
+    // DECCKM (?1h) arrow keys emit SS3 (\x1bOA) when unmodified and Kitty disambiguate is off
+    const up_app = wayland.translateKey(wayland.KEY_UP, .{}, 0, true);
+    try std.testing.expectEqualStrings("\x1bOA", up_app.bytes.buf[0..up_app.bytes.len]);
+    const up_norm = wayland.translateKey(wayland.KEY_UP, .{}, 0, false);
+    try std.testing.expectEqualStrings("\x1b[A", up_norm.bytes.buf[0..up_norm.bytes.len]);
+
+    // Kitty keyboard CSI-u encoding
+    const k_esc = wayland.translateKey(wayland.KEY_ESC, .{}, 1, false);
+    try std.testing.expectEqualStrings("\x1b[27u", k_esc.bytes.buf[0..k_esc.bytes.len]);
+    const k_s_enter = wayland.translateKey(wayland.KEY_ENTER, .{ .shift = true }, 1, false);
+    try std.testing.expectEqualStrings("\x1b[13;2u", k_s_enter.bytes.buf[0..k_s_enter.bytes.len]);
+    const k_ctrl_a = wayland.translateKey(wayland.KEY_A, .{ .ctrl = true }, 1, false);
+    try std.testing.expectEqualStrings("\x1b[97;5u", k_ctrl_a.bytes.buf[0..k_ctrl_a.bytes.len]);
+    const k_alt_keys = wayland.translateKey(wayland.KEY_A, .{ .ctrl = true, .shift = true }, 5, false);
+    try std.testing.expectEqualStrings("\x1b[97:65;6u", k_alt_keys.bytes.buf[0..k_alt_keys.bytes.len]);
+    const k_all = wayland.translateKey(wayland.KEY_A, .{}, 8, false);
+    try std.testing.expectEqualStrings("\x1b[97u", k_all.bytes.buf[0..k_all.bytes.len]);
+}
+
+fn appendPngChunk(gpa: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), typ: *const [4]u8, data: []const u8) !void {
+    var len_be: [4]u8 = undefined;
+    std.mem.writeInt(u32, &len_be, @intCast(data.len), .big);
+    try out.appendSlice(gpa, &len_be);
+    try out.appendSlice(gpa, typ);
+    try out.appendSlice(gpa, data);
+    var crc = std.hash.Crc32.init();
+    crc.update(typ);
+    crc.update(data);
+    var crc_be: [4]u8 = undefined;
+    std.mem.writeInt(u32, &crc_be, crc.final(), .big);
+    try out.appendSlice(gpa, &crc_be);
+}
+
+test "VT Kitty graphics APC: chunked RGBA, pure-Zig PNG decode, segel upload, ImagePlacement, and delete" {
+    const gpa = std.testing.allocator;
+    const linux = std.os.linux;
+
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 33, 40, 12);
+    defer pane.deinit(gpa);
+
+    var segel_sv: [2]i32 = .{ -1, -1 };
+    try std.testing.expect(@as(isize, @bitCast(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0, &segel_sv))) == 0);
+    defer _ = linux.close(segel_sv[1]);
+    var segel: segel_ipc.SegelIpc = .{ .sgtg_fd = segel_sv[0] };
+    defer segel.deinit();
+
+    // 1. Chunked 2x1 RGBA transmission + display (f=32, s=2, v=1, i=7, m=1 then m=0)
+    const rgba_2x1 = [_]u8{ 0x11, 0x22, 0x33, 0xFF, 0x44, 0x55, 0x66, 0x80 };
+    var b64_buf: [32]u8 = undefined;
+    const b64_full = std.base64.standard.Encoder.encode(&b64_buf, &rgba_2x1);
+    const half = b64_full.len / 2;
+    var seq_buf: [256]u8 = undefined;
+    const seq1 = try std.fmt.bufPrint(&seq_buf, "\x1b_Ga=T,f=32,s=2,v=1,i=7,c=4,r=2,C=1,m=1;{s}\x1b\\\x1b_Gm=0;{s}\x1b\\", .{
+        b64_full[0..half], b64_full[half..],
+    });
+    pane.feedVt(seq1, 100);
+    pane.flushPendingImages(&segel);
+
+    // Verify segel received attach_image with sealed RGBA memfd containing exact bytes
+    var r_fds: [sgtg2.MAX_CTRL_FDS]i32 = @splat(-1);
+    const up1 = try sgtg2.recvMsgWithFdsAlloc(segel_sv[1], gpa, 4096, &r_fds);
+    defer gpa.free(up1.payload);
+    defer {
+        for (0..up1.fd_count) |k| _ = linux.close(r_fds[k]);
+    }
+    try std.testing.expectEqual(@intFromEnum(sgtg2.KajOp.attach_image), up1.hdr.opcode);
+    try std.testing.expectEqual(@as(usize, 1), up1.fd_count);
+    var att1: sgtg2.AttachImagePayload = undefined;
+    @memcpy(std.mem.asBytes(&att1), up1.payload);
+    try std.testing.expectEqual(@as(u64, 33), att1.surface_id);
+    try std.testing.expectEqual(@as(u32, 7), att1.image_id);
+    try std.testing.expectEqual(@as(u32, 2), att1.width);
+    try std.testing.expectEqual(@as(u32, 1), att1.height);
+    var px_read: [16]u8 = undefined;
+    const pr = linux.read(r_fds[0], &px_read, px_read.len);
+    try std.testing.expectEqual(@as(usize, rgba_2x1.len), pr);
+    try std.testing.expectEqualSlices(u8, &rgba_2x1, px_read[0..pr]);
+
+    // Publish slab and verify ImagePlacement emitted
+    _ = pane.publishIfDue(100) orelse return error.TestUnexpectedResult;
+    const snap1 = sgtg2.beginRead(pane.slab_ro.?).?;
+    try std.testing.expectEqual(@as(u32, 1), snap1.meta.image_count);
+    try std.testing.expectEqual(@as(u32, 7), snap1.slot.images[0].image_id);
+    try std.testing.expectEqual(@as(f32, @floatFromInt(4 * pane.cell_w)), snap1.slot.images[0].dst_w);
+    try std.testing.expectEqual(@as(f32, @floatFromInt(2 * pane.cell_h)), snap1.slot.images[0].dst_h);
+
+    // 2. Construct a valid 1x1 RGBA PNG (filter=0, pixel=[0xAA, 0xBB, 0xCC, 0xDD]) with stored zlib stream
+    var png: std.ArrayListUnmanaged(u8) = .empty;
+    defer png.deinit(gpa);
+    try png.appendSlice(gpa, &[_]u8{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' });
+    const ihdr = [_]u8{ 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0 }; // 1x1, 8-bit RGBA
+    try appendPngChunk(gpa, &png, "IHDR", &ihdr);
+    const raw_scan = [_]u8{ 0, 0xAA, 0xBB, 0xCC, 0xDD }; // filter=None + 1 RGBA pixel
+    var adler: std.hash.Adler32 = .{};
+    adler.update(&raw_scan);
+    const adler_val = adler.adler;
+    const zlib_stored = [_]u8{
+        0x78, 0x01, // zlib header (deflate, 32K window)
+        0x01, // final stored block
+        5, 0, // len = 5
+        0xFA, 0xFF, // ~len
+        0, 0xAA, 0xBB, 0xCC, 0xDD,
+        @truncate(adler_val >> 24),
+        @truncate(adler_val >> 16),
+        @truncate(adler_val >> 8),
+        @truncate(adler_val),
+    };
+    try appendPngChunk(gpa, &png, "IDAT", &zlib_stored);
+    try appendPngChunk(gpa, &png, "IEND", &.{});
+
+    const png_b64 = try gpa.alloc(u8, std.base64.standard.Encoder.calcSize(png.items.len));
+    defer gpa.free(png_b64);
+    _ = std.base64.standard.Encoder.encode(png_b64, png.items);
+
+    var png_seq: std.ArrayListUnmanaged(u8) = .empty;
+    defer png_seq.deinit(gpa);
+    try png_seq.appendSlice(gpa, "\x1b_Ga=T,f=100,i=8,C=1;");
+    try png_seq.appendSlice(gpa, png_b64);
+    try png_seq.appendSlice(gpa, "\x1b\\");
+    pane.feedVt(png_seq.items, 110);
+    pane.flushPendingImages(&segel);
+
+    r_fds = @splat(-1);
+    const up2 = try sgtg2.recvMsgWithFdsAlloc(segel_sv[1], gpa, 4096, &r_fds);
+    defer gpa.free(up2.payload);
+    defer {
+        for (0..up2.fd_count) |k| _ = linux.close(r_fds[k]);
+    }
+    try std.testing.expectEqual(@intFromEnum(sgtg2.KajOp.attach_image), up2.hdr.opcode);
+    var att2: sgtg2.AttachImagePayload = undefined;
+    @memcpy(std.mem.asBytes(&att2), up2.payload);
+    try std.testing.expectEqual(@as(u32, 8), att2.image_id);
+    try std.testing.expectEqual(@as(u32, 1), att2.width);
+    try std.testing.expectEqual(@as(u32, 1), att2.height);
+    const pr2 = linux.read(r_fds[0], &px_read, px_read.len);
+    try std.testing.expectEqual(@as(usize, 4), pr2);
+    try std.testing.expectEqualSlices(u8, &[_]u8{ 0xAA, 0xBB, 0xCC, 0xDD }, px_read[0..pr2]);
+
+    // 3. Delete image 7 (a=d,d=I,i=7) -> removes placement and queues drop_image to segel
+    pane.feedVt("\x1b_Ga=d,d=I,i=7\x1b\\", 120);
+    pane.flushPendingImages(&segel);
+    r_fds = @splat(-1);
+    const dp = try sgtg2.recvMsgWithFdsAlloc(segel_sv[1], gpa, 4096, &r_fds);
+    defer gpa.free(dp.payload);
+    try std.testing.expectEqual(@intFromEnum(sgtg2.KajOp.drop_image), dp.hdr.opcode);
+    var dp_pay: sgtg2.DropImagePayload = undefined;
+    @memcpy(std.mem.asBytes(&dp_pay), dp.payload);
+    try std.testing.expectEqual(@as(u64, 33), dp_pay.surface_id);
+    try std.testing.expectEqual(@as(u32, 7), dp_pay.image_id);
+
+    _ = pane.publishIfDue(120) orelse return error.TestUnexpectedResult;
+    const snap2 = sgtg2.beginRead(pane.slab_ro.?).?;
+    try std.testing.expectEqual(@as(u32, 1), snap2.meta.image_count);
+    try std.testing.expectEqual(@as(u32, 8), snap2.slot.images[0].image_id);
 }
 
 comptime {

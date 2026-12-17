@@ -31,7 +31,9 @@
    :osc-string
    :osc-esc
    :dcs-ignore
-   :dcs-esc])
+   :dcs-esc
+   :apc-string
+   :apc-esc])
 
 (defenum VtAction u8
   [:none
@@ -41,7 +43,10 @@
    :csi-dispatch
    :osc-start
    :osc-put
-   :osc-end])
+   :osc-end
+   :apc-start
+   :apc-put
+   :apc-end])
 
 (defarray CsiParamArr max-csi-params u16)
 (defarray CsiSepArr max-csi-params bool)
@@ -200,23 +205,26 @@
           (if (= b 0x5Du8) ;; ']' -> OSC
             (do (set! (. p :state) :osc-string)
                 (StepOut :osc-start 0u32))
-            (if (or (= b 0x50u8) (= b 0x5Eu8) (= b 0x5Fu8)) ;; DCS / PM / APC
-              (do (set! (. p :state) :dcs-ignore)
-                  (StepOut :none 0u32))
-              (if (and (>= b 0x20u8) (<= b 0x2Fu8))
-                (do (set! (. p :intermediate) b)
-                    (set! (. p :state) :esc-intermediate)
+            (if (= b 0x5Fu8) ;; '_' -> APC (Kitty graphics)
+              (do (set! (. p :state) :apc-string)
+                  (StepOut :apc-start 0u32))
+              (if (or (= b 0x50u8) (= b 0x5Eu8)) ;; DCS / PM
+                (do (set! (. p :state) :dcs-ignore)
                     (StepOut :none 0u32))
-                (if (and (>= b 0x30u8) (<= b 0x7Eu8))
-                  (do (set! (. p :state) :ground)
-                      (StepOut :esc-dispatch (as u32 b)))
-                  (if (= b 0x1Bu8)
-                    (do (set! (. p :intermediate) 0u8)
-                        (StepOut :none 0u32))
-                    (if (< b 0x20u8)
-                      (StepOut :execute (as u32 b))
-                      (do (set! (. p :state) :ground)
-                          (StepOut :none 0u32)))))))))
+                (if (and (>= b 0x20u8) (<= b 0x2Fu8))
+                  (do (set! (. p :intermediate) b)
+                      (set! (. p :state) :esc-intermediate)
+                      (StepOut :none 0u32))
+                  (if (and (>= b 0x30u8) (<= b 0x7Eu8))
+                    (do (set! (. p :state) :ground)
+                        (StepOut :esc-dispatch (as u32 b)))
+                    (if (= b 0x1Bu8)
+                      (do (set! (. p :intermediate) 0u8)
+                          (StepOut :none 0u32))
+                      (if (< b 0x20u8)
+                        (StepOut :execute (as u32 b))
+                        (do (set! (. p :state) :ground)
+                            (StepOut :none 0u32))))))))))
 
         :esc-intermediate
         (if (and (>= b 0x20u8) (<= b 0x2Fu8))
@@ -351,13 +359,28 @@
           (StepOut :none 0u32))
 
         :dcs-esc
-        (if (= b 0x5Cu8) ;; '\' completes ST for DCS/PM/APC without firing :osc-end
+        (if (= b 0x5Cu8) ;; '\' completes ST for DCS/PM without firing :osc-end
           (do (set! (. p :state) :ground)
               (StepOut :none 0u32))
           (if (= b 0x1Bu8)
             (StepOut :none 0u32)
             (do (set! (. p :state) :dcs-ignore)
-                (StepOut :none 0u32)))))))
+                (StepOut :none 0u32))))
+
+        :apc-string
+        (if (= b 0x1Bu8) ;; ESC starts ST check
+          (do (set! (. p :state) :apc-esc)
+              (StepOut :none 0u32))
+          (StepOut :apc-put (as u32 b)))
+
+        :apc-esc
+        (if (= b 0x5Cu8) ;; '\' completes ST for APC
+          (do (set! (. p :state) :ground)
+              (StepOut :apc-end 0x5Cu32))
+          (if (= b 0x1Bu8)
+            (StepOut :none 0u32)
+            (do (set! (. p :state) :apc-string)
+                (StepOut :apc-put (as u32 b))))))))
 
 ;; Verified cursor & scroll-region geometry with Z3-proven bounds.
 (defstruct TermCursor

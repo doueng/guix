@@ -19,6 +19,7 @@ const TIOCSPTLCK: u32 = 0x40045431;
 pub const SpawnResult = struct {
     master_fd: i32,
     child_pid: i32,
+    native_ctrl_fd: i32,
 };
 
 pub fn setWinsize(master_fd: i32, cols: u16, rows: u16, xpixel: u16, ypixel: u16) void {
@@ -101,6 +102,24 @@ pub fn spawnPty(
     const pts_s = std.fmt.bufPrint(&pts_buf, "/dev/pts/{d}", .{ptn}) catch return error.PathTooLong;
     pts_buf[pts_s.len] = 0;
 
+    // Create AF_UNIX SOCK_STREAM socketpair for native SGTG v2 handoff (KAJ_NATIVE_FD)
+    var sv: [2]i32 = .{ -1, -1 };
+    const sp_rc = linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM, 0, &sv);
+    if (@as(isize, @bitCast(sp_rc)) < 0) return error.SocketpairFailed;
+    const parent_native_fd: i32 = sv[0];
+    var child_native_fd: i32 = sv[1];
+    errdefer _ = linux.close(parent_native_fd);
+    errdefer _ = linux.close(child_native_fd);
+    setNonblockCloexec(parent_native_fd);
+    // Guarantee child_native_fd > 2 so child dup3(slave, 0..2) cannot clobber it
+    if (child_native_fd <= 2) {
+        const dup_rc = linux.fcntl(child_native_fd, linux.F.DUPFD, 3);
+        if (@as(isize, @bitCast(dup_rc)) >= 0) {
+            _ = linux.close(child_native_fd);
+            child_native_fd = @intCast(dup_rc);
+        }
+    }
+
     // Resolve command & build argv + envp BEFORE fork so child does zero allocations
     var exe_buf: [512]u8 = @splat(0);
     var arg_storage: [8][512]u8 = @splat(@splat(0));
@@ -164,6 +183,10 @@ pub fn spawnPty(
     const tok_env = std.fmt.bufPrint(&tok_env_buf, "OSC7577_TOKEN={s}", .{osc7577_token}) catch "OSC7577_TOKEN=";
     tok_env_buf[tok_env.len] = 0;
 
+    var native_env_buf: [48]u8 = @splat(0);
+    const native_env = std.fmt.bufPrint(&native_env_buf, "KAJ_NATIVE_FD={d}", .{child_native_fd}) catch "KAJ_NATIVE_FD=";
+    native_env_buf[native_env.len] = 0;
+
     env_ptrs[env_n] = "TERM=xterm-256color";
     env_n += 1;
     env_ptrs[env_n] = "COLORTERM=truecolor";
@@ -171,6 +194,8 @@ pub fn spawnPty(
     env_ptrs[env_n] = "TERM_PROGRAM=kaj";
     env_n += 1;
     env_ptrs[env_n] = @ptrCast(&pane_env_buf);
+    env_n += 1;
+    env_ptrs[env_n] = @ptrCast(&native_env_buf);
     env_n += 1;
     if (osc7577_token.len > 0) {
         env_ptrs[env_n] = @ptrCast(&tok_env_buf);
@@ -192,6 +217,7 @@ pub fn spawnPty(
     if (pid_s == 0) {
         // Child process: detach session, acquire controlling PTY, exec shell
         _ = linux.close(master);
+        _ = linux.close(parent_native_fd);
         _ = linux.setsid();
 
         const s_rc = linux.openat(linux.AT.FDCWD, @ptrCast(&pts_buf), .{ .ACCMODE = .RDWR }, 0);
@@ -219,9 +245,11 @@ pub fn spawnPty(
         linux.exit_group(127);
     }
 
+    _ = linux.close(child_native_fd);
     return .{
         .master_fd = master,
         .child_pid = @intCast(pid_s),
+        .native_ctrl_fd = parent_native_fd,
     };
 }
 

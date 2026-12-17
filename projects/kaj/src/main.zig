@@ -22,6 +22,7 @@ const pty = @import("pty.zig");
 const wayland = @import("wayland.zig");
 const segel_ipc = @import("segel_ipc.zig");
 const osc7577 = @import("osc7577.zig");
+const reload = @import("reload.zig");
 
 var stop_requested = std.atomic.Value(bool).init(false);
 
@@ -69,10 +70,62 @@ fn writeJsonEscaped(w: *checkpoint.BufWriter, s: []const u8) !void {
     }
 }
 
+const SCM_RIGHTS: i32 = 1;
+const CmsgHdr = extern struct {
+    len: usize,
+    level: i32,
+    type: i32,
+};
+
+fn cmsgAlign(n: usize) usize {
+    const a: usize = @sizeOf(usize);
+    return (n + a - 1) & ~(a - 1);
+}
+
+fn sendBytesWithFd(sock_fd: i32, data: []const u8, pass_fd: i32) void {
+    var iov = [1]std.posix.iovec_const{.{ .base = data.ptr, .len = data.len }};
+    var cbuf: [64]u8 align(@alignOf(CmsgHdr)) = @splat(0);
+    const hdr_len = cmsgAlign(@sizeOf(CmsgHdr));
+    const data_len = @sizeOf(i32);
+    const ch: *CmsgHdr = @ptrCast(@alignCast(&cbuf[0]));
+    ch.* = .{
+        .len = hdr_len + data_len,
+        .level = linux.SOL.SOCKET,
+        .type = SCM_RIGHTS,
+    };
+    @memcpy(cbuf[hdr_len .. hdr_len + data_len], std.mem.asBytes(&pass_fd));
+    const msg: linux.msghdr_const = .{
+        .name = null,
+        .namelen = 0,
+        .iov = &iov,
+        .iovlen = 1,
+        .control = &cbuf,
+        .controllen = cmsgAlign(hdr_len + data_len),
+        .flags = 0,
+    };
+    _ = linux.sendmsg(sock_fd, &msg, linux.MSG.NOSIGNAL);
+}
+
+const PhoneSub = struct {
+    used: bool = false,
+    fd: i32 = -1,
+    pane_id: u32 = 0,
+    client: phone.PhoneClient = .{},
+    last_seen_gen: u64 = 0,
+    rx_buf: [512]u8 = @splat(0),
+    rx_len: usize = 0,
+
+    fn close(self: *PhoneSub) void {
+        if (self.fd >= 0) _ = linux.close(self.fd);
+        self.* = .{};
+    }
+};
+
 const Daemon = struct {
     gpa: std.mem.Allocator,
     strip: tabs.TabStrip = .{},
     panes: [limits.panes_max]vt_pane.Pane = @splat(.{}),
+    phone_subs: [limits.phone_clients_max]PhoneSub = @splat(.{}),
     next_pane_id: u32 = 1,
     listen_fd: i32 = -1,
     rdir_buf: [256]u8 = @splat(0),
@@ -85,6 +138,7 @@ const Daemon = struct {
     reconcile_due_ms: i64 = 0,
     reconcile_raise: bool = false,
     reconcile_focus_pane: u32 = 0,
+    exec_reload_requested: bool = false,
 
     fn init(gpa: std.mem.Allocator) !Daemon {
         var d: Daemon = .{ .gpa = gpa };
@@ -145,8 +199,94 @@ const Daemon = struct {
         return d;
     }
 
+    fn initFromReload(gpa: std.mem.Allocator, state_fd: i32) !Daemon {
+        defer _ = linux.close(state_fd);
+        var d: Daemon = .{ .gpa = gpa };
+        const rdir = runtimeDir(&d.rdir_buf);
+        d.rdir_len = rdir.len;
+        checkpoint.ensureDir0700(rdir);
+
+        var sdir_buf: [256]u8 = undefined;
+        const sdir = stateDir(&sdir_buf);
+        checkpoint.ensureDir0700(sdir);
+        var vdir_buf: [300]u8 = undefined;
+        const vdir = std.fmt.bufPrint(&vdir_buf, "{s}/values", .{sdir}) catch sdir;
+        checkpoint.ensureDir0700(vdir);
+
+        const pid_s = std.fmt.bufPrint(&d.pid_path, "{s}/kaj.pid", .{rdir}) catch return error.PathTooLong;
+        var pid_txt: [32]u8 = undefined;
+        const pid_line = std.fmt.bufPrint(&pid_txt, "{d}\n", .{linux.getpid()}) catch return error.PathTooLong;
+        try checkpoint.writeFileAtomic0600(pid_s, pid_line);
+        _ = try resolveSocketPath(rdir, &d.sock_path);
+
+        const res = try reload.deserializeFromFd(state_fd, gpa, &d.strip, &d.panes, true);
+        d.listen_fd = res.listen_fd;
+        d.next_pane_id = res.next_pane_id;
+
+        d.wl = wayland.WaylandClient.connect();
+        d.segel = segel_ipc.SegelIpc.init();
+
+        const t_ms = nowMs();
+        for (&d.panes) |*p| {
+            if (!p.used) continue;
+            if (p.mode == .pty_vt) _ = p.publishIfDue(t_ms);
+            _ = d.segel.attachPaneWithInput(p.id, 0, p.slab_fd, p.wake_fd, p.input_fd);
+            if (d.wl) |*wl| {
+                if (wl.createWindow(p.id, p.title())) |surf_id| {
+                    p.wl_surface_id = surf_id;
+                    wl.syncPaneKeyMode(p.id, p.kittyKbFlags(), p.mode_app_cursor);
+                    _ = d.segel.attachPaneWithInput(p.id, surf_id, p.slab_fd, p.wake_fd, p.input_fd);
+                    wl.reassertTag(p.id);
+                }
+            }
+        }
+        d.publishWindowsAndScheduleReconcile(false);
+        return d;
+    }
+
+    fn performExecReload(self: *Daemon) void {
+        const state_fd = reload.serializeToMemfd(self.listen_fd, self.next_pane_id, &self.strip, &self.panes) catch return;
+        reload.setCloexec(state_fd, false);
+        reload.setFdsCloexec(self.listen_fd, &self.panes, false);
+
+        for (&self.phone_subs) |*sub| {
+            if (sub.used) sub.close();
+        }
+        if (self.wl) |*wl| {
+            wl.deinit();
+            self.wl = null;
+        }
+        self.segel.deinit();
+
+        var fd_buf: [24]u8 = @splat(0);
+        const fd_s = std.fmt.bufPrint(&fd_buf, "{d}", .{state_fd}) catch {
+            reload.setFdsCloexec(self.listen_fd, &self.panes, true);
+            _ = linux.close(state_fd);
+            return;
+        };
+        fd_buf[fd_s.len] = 0;
+
+        const argv = [_]?[*:0]const u8{
+            "kaj",
+            "server",
+            "--exec-reload",
+            @ptrCast(&fd_buf),
+            null,
+        };
+        _ = linux.execve("/proc/self/exe", @ptrCast(&argv), sys.environZ());
+
+        // execve failed: restore CLOEXEC, close memfd, and reconnect desktop sockets
+        reload.setFdsCloexec(self.listen_fd, &self.panes, true);
+        _ = linux.close(state_fd);
+        self.wl = wayland.WaylandClient.connect();
+        self.segel = segel_ipc.SegelIpc.init();
+    }
+
     fn deinit(self: *Daemon) void {
         self.saveCheckpoint();
+        for (&self.phone_subs) |*sub| {
+            if (sub.used) sub.close();
+        }
         for (&self.panes) |*p| {
             if (p.used) {
                 if (self.wl) |*wl| wl.destroyWindow(p.id);
@@ -190,6 +330,13 @@ const Daemon = struct {
                         argc = 3;
                     }
                 }
+            }
+            const vp = it.valuesPath();
+            if (vp.len > 0 and (argc == 0 or (argc == 1 and std.mem.eql(u8, argv_arr[0], "skal")))) {
+                argv_arr[0] = "skal";
+                argv_arr[1] = "--restore-values";
+                argv_arr[2] = vp;
+                argc = 3;
             }
             const t_opt: ?[]const u8 = if (it.title().len > 0) it.title() else null;
             _ = self.createPane(120, 40, it.cwd(), argv_arr[0..argc], t_opt) catch continue;
@@ -392,11 +539,16 @@ const Daemon = struct {
         const path = std.fmt.bufPrint(&path_buf, "{s}/checkpoint.edn", .{sdir}) catch return;
 
         var items: [limits.tabs_max]checkpoint.PaneCheckpoint = undefined;
+        var val_paths: [limits.tabs_max][340]u8 = undefined;
         var n: usize = 0;
         for (0..self.strip.count) |i| {
             const pid = self.strip.pane_ids[i];
             const p = self.findPane(pid) orelse continue;
             _ = p.refreshProcessMeta();
+            const vp: []const u8 = if (p.last_value_edn != null)
+                (std.fmt.bufPrint(&val_paths[n], "{s}/values/{d}.edn", .{ sdir, p.id }) catch "")
+            else
+                "";
             items[n] = .{
                 .pane_id = p.id,
                 .title = p.title(),
@@ -404,6 +556,7 @@ const Daemon = struct {
                 .argv0 = p.resume_rec.arg(0),
                 .arg1 = p.resume_rec.arg(1),
                 .arg2 = p.resume_rec.arg(2),
+                .values_path = vp,
             };
             n += 1;
         }
@@ -423,7 +576,7 @@ const Daemon = struct {
                         _ = p.publishIfDue(nowMs());
                         if (cfg.first_map) {
                             // Re-attach + reassert tag on first map so segel binds reliably
-                            _ = self.segel.attachPane(p.id, p.wl_surface_id, p.slab_fd, p.wake_fd);
+                            _ = self.segel.attachPaneWithInput(p.id, p.wl_surface_id, p.slab_fd, p.wake_fd, p.input_fd);
                             wl.reassertTag(p.id);
                             self.publishWindowsAndScheduleReconcile(self.reconcile_raise);
                         }
@@ -744,20 +897,170 @@ const Daemon = struct {
                 return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d}}}\n", .{pair_id}) catch "{\"ok\":true}\n";
             }
             return "{\"ok\":false,\"error\":\"no-pair\"}\n";
-        } else if (std.mem.startsWith(u8, trimmed, "phone.frame ")) {
-            const pid = std.fmt.parseInt(u32, std.mem.trim(u8, trimmed["phone.frame ".len..], " \t"), 10) catch 0;
+        } else if (std.mem.startsWith(u8, trimmed, "phone.ack ")) {
+            // `phone.ack <pane_id> <gen>` -> feed PhoneClient.onAck
+            var it = std.mem.tokenizeAny(u8, trimmed["phone.ack ".len..], " \t");
+            const id_s = it.next() orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
+            const gen_s = it.next() orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
+            const pid = std.fmt.parseInt(u32, id_s, 10) catch return "{\"ok\":false,\"error\":\"bad-id\"}\n";
+            const gen = std.fmt.parseInt(u64, gen_s, 10) catch return "{\"ok\":false,\"error\":\"bad-gen\"}\n";
             const p = self.findPane(pid) orelse return "{\"ok\":false,\"error\":\"no-pane\"}\n";
+            p.phone_ack_used = true;
+            p.phone_client.onAck(gen);
+            for (&self.phone_subs) |*sub| {
+                if (sub.used and sub.pane_id == pid) sub.client.onAck(gen);
+            }
+            return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"acked_gen\":{d}}}\n", .{ p.id, gen }) catch "{\"ok\":true}\n";
+        } else if (std.mem.startsWith(u8, trimmed, "phone.frame ")) {
+            // `phone.frame <pane_id> [ack_gen]`
+            var it = std.mem.tokenizeAny(u8, trimmed["phone.frame ".len..], " \t");
+            const id_s = it.next() orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
+            const pid = std.fmt.parseInt(u32, id_s, 10) catch 0;
+            const p = self.findPane(pid) orelse return "{\"ok\":false,\"error\":\"no-pane\"}\n";
+            if (it.next()) |ack_s| {
+                if (std.fmt.parseInt(u64, ack_s, 10)) |ack_gen| {
+                    p.phone_ack_used = true;
+                    p.phone_client.onAck(ack_gen);
+                } else |_| {}
+            }
             _ = p.publishIfDue(nowMs());
             const sl = p.slab_ro orelse return "{\"ok\":false,\"error\":\"no-slab\"}\n";
-            var pc: phone.PhoneClient = .{ .pane_id = @intCast(p.id) };
-            pc.onPaneUpdated(@max(sl.hdr.pub_gen, 1), @splat(std.math.maxInt(u64)), true);
+            const cur_gen = @max(@atomicLoad(u64, &sl.hdr.pub_gen, .acquire), 1);
             var bin_buf: [32768]u8 = undefined;
+            if (p.phone_ack_used) {
+                if (cur_gen > p.phone_client.sync.server_gen) {
+                    p.phone_client.onPaneUpdated(cur_gen, @splat(std.math.maxInt(u64)), p.phone_client.sync.server_gen == 0);
+                }
+                const frame = p.phone_client.buildNextFrame(sl, p.last_value_edn != null, &bin_buf) orelse {
+                    return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"held\":true}}\n", .{p.id}) catch "{\"ok\":true,\"held\":true}\n";
+                };
+                var b64_buf: [49152]u8 = undefined;
+                const b64 = std.base64.standard.Encoder.encode(&b64_buf, frame);
+                return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"delta_b64\":\"{s}\"}}\n", .{ p.id, b64 }) catch "{\"ok\":false}\n";
+            }
+            // Stateless caller: emit full keyframe snapshot for backwards compatibility
+            var pc: phone.PhoneClient = .{ .pane_id = @intCast(p.id) };
+            pc.onPaneUpdated(cur_gen, @splat(std.math.maxInt(u64)), true);
             const frame = pc.buildNextFrame(sl, p.last_value_edn != null, &bin_buf) orelse return "{\"ok\":false,\"error\":\"empty\"}\n";
             var b64_buf: [49152]u8 = undefined;
             const b64 = std.base64.standard.Encoder.encode(&b64_buf, frame);
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"delta_b64\":\"{s}\"}}\n", .{ p.id, b64 }) catch "{\"ok\":false}\n";
+        } else if (std.mem.eql(u8, trimmed, "reload") or std.mem.eql(u8, trimmed, "exec-reload")) {
+            self.exec_reload_requested = true;
+            return "{\"ok\":true,\"reloading\":true}\n";
         }
         return "{\"ok\":false,\"error\":\"unknown-command\"}\n";
+    }
+
+    fn addPhoneSubscriber(self: *Daemon, cfd: i32, pane_id: u32) bool {
+        const p = self.findPane(pane_id) orelse return false;
+        for (&self.phone_subs) |*sub| {
+            if (!sub.used) {
+                sub.* = .{
+                    .used = true,
+                    .fd = cfd,
+                    .pane_id = pane_id,
+                    .client = .{ .pane_id = @truncate(pane_id) },
+                };
+                self.pushPhoneSubFrame(sub, p, true);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    fn pushPhoneSubFrame(self: *Daemon, sub: *PhoneSub, p: *vt_pane.Pane, force_keyframe: bool) void {
+        _ = self;
+        const sl = p.slab_ro orelse return;
+        const cur_gen = @max(@atomicLoad(u64, &sl.hdr.pub_gen, .acquire), 1);
+        if (force_keyframe or cur_gen > sub.last_seen_gen) {
+            var row_dirty: [8]u64 = @splat(std.math.maxInt(u64));
+            var full = force_keyframe or sub.last_seen_gen == 0;
+            if (sgtg2.beginRead(sl)) |snap| {
+                row_dirty = snap.meta.row_dirty;
+                if ((snap.meta.flags & sgtg2.FLAG_FULL_DAMAGE) != 0) full = true;
+            }
+            sub.client.onPaneUpdated(cur_gen, row_dirty, full);
+            sub.last_seen_gen = cur_gen;
+        }
+        var bin_buf: [32768]u8 = undefined;
+        const frame = sub.client.buildNextFrame(sl, p.last_value_edn != null, &bin_buf) orelse return;
+        const hdr: sgtg2.MsgHeader = .{
+            .opcode = @intFromEnum(sgtg2.KajOp.phone_delta),
+            .payload_len = @intCast(frame.len),
+            .req_id = sub.last_seen_gen,
+        };
+        sgtg2.sendMsgWithFds(sub.fd, hdr, frame, &.{}) catch |err| {
+            if (err != error.WouldBlock) sub.close();
+        };
+    }
+
+    fn handlePhoneSubInput(self: *Daemon, sub: *PhoneSub) void {
+        if (sub.fd < 0) return;
+        const avail = sub.rx_buf.len - sub.rx_len;
+        if (avail == 0) {
+            sub.rx_len = 0;
+        }
+        const rc = linux.read(sub.fd, sub.rx_buf[sub.rx_len..].ptr, sub.rx_buf.len - sub.rx_len);
+        const s: isize = @bitCast(rc);
+        if (s == 0) {
+            sub.close();
+            return;
+        }
+        if (s < 0) {
+            const e = linux.errno(rc);
+            if (e != .AGAIN and e != .INTR) sub.close();
+            return;
+        }
+        sub.rx_len += @intCast(s);
+
+        // Support both binary SGTG v2 frames (KajOp.phone_sub ACK / KajOp.phone_input)
+        // and line-based `ack <gen>\n` / `phone.ack <id> <gen>\n`.
+        var consumed: usize = 0;
+        while (consumed < sub.rx_len) {
+            const rem = sub.rx_buf[consumed..sub.rx_len];
+            if (rem.len >= @sizeOf(sgtg2.MsgHeader) and std.mem.readInt(u16, rem[0..2], .little) == sgtg2.MSG_MAGIC) {
+                var hdr: sgtg2.MsgHeader = undefined;
+                @memcpy(std.mem.asBytes(&hdr), rem[0..@sizeOf(sgtg2.MsgHeader)]);
+                const total = @sizeOf(sgtg2.MsgHeader) + hdr.payload_len;
+                if (total > sub.rx_buf.len) {
+                    sub.close();
+                    return;
+                }
+                if (rem.len < total) break;
+                const payload = rem[@sizeOf(sgtg2.MsgHeader)..total];
+                if (hdr.opcode == @intFromEnum(sgtg2.KajOp.phone_sub)) {
+                    sub.client.onAck(hdr.req_id);
+                } else if (hdr.opcode == @intFromEnum(sgtg2.KajOp.phone_input)) {
+                    if (self.findPane(sub.pane_id)) |p| p.writeInput(payload);
+                }
+                consumed += total;
+            } else if (std.mem.indexOfScalar(u8, rem, '\n')) |nl| {
+                const line = std.mem.trim(u8, rem[0..nl], " \t\r");
+                if (std.mem.startsWith(u8, line, "ack ")) {
+                    if (std.fmt.parseInt(u64, std.mem.trim(u8, line["ack ".len..], " \t"), 10)) |g| {
+                        sub.client.onAck(g);
+                    } else |_| {}
+                } else if (std.mem.startsWith(u8, line, "phone.ack ")) {
+                    var it = std.mem.tokenizeAny(u8, line["phone.ack ".len..], " \t");
+                    _ = it.next();
+                    if (it.next()) |gs| {
+                        if (std.fmt.parseInt(u64, gs, 10)) |g| sub.client.onAck(g) else |_| {}
+                    }
+                }
+                consumed += nl + 1;
+            } else {
+                break;
+            }
+        }
+        if (consumed > 0) {
+            const left = sub.rx_len - consumed;
+            if (left > 0) std.mem.copyForwards(u8, sub.rx_buf[0..left], sub.rx_buf[consumed..sub.rx_len]);
+            sub.rx_len = left;
+        }
+        if (sub.used) {
+            if (self.findPane(sub.pane_id)) |p| self.pushPhoneSubFrame(sub, p, false);
+        }
     }
 
     fn run(self: *Daemon) !void {
@@ -770,8 +1073,12 @@ const Daemon = struct {
         ign.handler = .{ .handler = linux.SIG.IGN };
         _ = linux.sigaction(linux.SIG.PIPE, &ign, null);
 
-        var pfds: [limits.panes_max + 4]linux.pollfd = undefined;
-        var pfd_pane_idx: [limits.panes_max + 4]usize = undefined;
+        var sdir_buf: [256]u8 = undefined;
+        const sdir = stateDir(&sdir_buf);
+
+        const max_pfds = 2 * limits.panes_max + limits.phone_clients_max + 8;
+        var pfds: [max_pfds]linux.pollfd = undefined;
+        var pfd_idx: [max_pfds]usize = undefined;
         var req_buf: [8192]u8 = undefined;
         var reply_buf: [65536]u8 = undefined;
 
@@ -804,10 +1111,33 @@ const Daemon = struct {
             for (&self.panes, 0..) |*p, pi| {
                 if (p.used and p.pty_master_fd >= 0 and nfds < pfds.len) {
                     pfds[nfds] = .{ .fd = p.pty_master_fd, .events = linux.POLL.IN, .revents = 0 };
-                    pfd_pane_idx[nfds] = pi;
+                    pfd_idx[nfds] = pi;
                     nfds += 1;
                 }
             }
+            const pty_end = nfds;
+
+            // Active pane native_ctrl_fd (KAJ_NATIVE_FD) sockets
+            const native_start = nfds;
+            for (&self.panes, 0..) |*p, pi| {
+                if (p.used and p.native_ctrl_fd >= 0 and nfds < pfds.len) {
+                    pfds[nfds] = .{ .fd = p.native_ctrl_fd, .events = linux.POLL.IN, .revents = 0 };
+                    pfd_idx[nfds] = pi;
+                    nfds += 1;
+                }
+            }
+            const native_end = nfds;
+
+            // Streaming phone subscribers
+            const phone_start = nfds;
+            for (&self.phone_subs, 0..) |*sub, si| {
+                if (sub.used and sub.fd >= 0 and nfds < pfds.len) {
+                    pfds[nfds] = .{ .fd = sub.fd, .events = linux.POLL.IN, .revents = 0 };
+                    pfd_idx[nfds] = si;
+                    nfds += 1;
+                }
+            }
+            const phone_end = nfds;
 
             _ = linux.poll(&pfds, nfds, 30);
             const t_ms = nowMs();
@@ -825,16 +1155,18 @@ const Daemon = struct {
             }
             self.handleWaylandEvents();
 
-            // 2. PTY output drains -> Malm VT500 -> SGTG v2 publish
+            // 2. PTY output drains -> Malm VT500 -> Kitty gfx uploads -> SGTG v2 publish
             var closed_panes: [limits.panes_max]u32 = undefined;
             var closed_n: usize = 0;
-            for (pty_start..nfds) |fi| {
+            for (pty_start..pty_end) |fi| {
                 const rev = pfds[fi].revents;
                 if (rev == 0) continue;
-                const p = &self.panes[pfd_pane_idx[fi]];
+                const p = &self.panes[pfd_idx[fi]];
                 if (!p.used) continue;
                 var eof = false;
                 _ = p.drainPty(t_ms, &eof);
+                p.flushPendingImages(&self.segel);
+                if (self.wl) |*wl| wl.syncPaneKeyMode(p.id, p.kittyKbFlags(), p.mode_app_cursor);
                 _ = p.publishIfDue(t_ms);
                 if (eof or (rev & linux.POLL.HUP) != 0) {
                     if (p.pollExited() or eof) {
@@ -843,6 +1175,16 @@ const Daemon = struct {
                     }
                 }
             }
+
+            // 2b. Native SGTG v2 control socketpair (KAJ_NATIVE_FD) messages
+            for (native_start..native_end) |fi| {
+                const rev = pfds[fi].revents;
+                if (rev == 0) continue;
+                const p = &self.panes[pfd_idx[fi]];
+                if (!p.used) continue;
+                _ = p.handleNativeControl(self.gpa, &self.segel, sdir, t_ms);
+            }
+
             for (closed_panes[0..closed_n]) |pid| {
                 if (self.findTabIndex(pid)) |idx| {
                     _ = self.closePaneByIndex(idx, true);
@@ -851,17 +1193,40 @@ const Daemon = struct {
                 }
             }
 
-            // 3. Flush DEC 2026 timed-out publishes
+            // 3. Flush DEC 2026 timed-out publishes & stream binary deltas to phone subscribers
             for (&self.panes) |*p| if (p.used) {
+                p.flushPendingImages(&self.segel);
                 _ = p.publishIfDue(t_ms);
             };
+            for (phone_start..phone_end) |fi| {
+                const rev = pfds[fi].revents;
+                if (rev == 0) continue;
+                const sub = &self.phone_subs[pfd_idx[fi]];
+                if (!sub.used) continue;
+                if ((rev & (linux.POLL.HUP | linux.POLL.ERR)) != 0 and (rev & linux.POLL.IN) == 0) {
+                    sub.close();
+                } else if ((rev & linux.POLL.IN) != 0) {
+                    self.handlePhoneSubInput(sub);
+                }
+            }
+            for (&self.phone_subs) |*sub| {
+                if (!sub.used) continue;
+                if (self.findPane(sub.pane_id)) |p| {
+                    self.pushPhoneSubFrame(sub, p, false);
+                } else {
+                    sub.close();
+                }
+            }
 
             // 4. Control socket requests (SO_PEERCRED uid-verified, non-blocking)
             if ((pfds[ctl_slot].revents & linux.POLL.IN) != 0) {
                 const cfd_rc = linux.accept4(self.listen_fd, null, null, linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC);
                 if (@as(isize, @bitCast(cfd_rc)) >= 0) {
                     const cfd: i32 = @intCast(cfd_rc);
-                    defer _ = linux.close(cfd);
+                    var keep_open = false;
+                    defer if (!keep_open) {
+                        _ = linux.close(cfd);
+                    };
                     sgtg2.verifyPeerUid(cfd) catch continue;
                     var cpfd = [_]linux.pollfd{.{ .fd = cfd, .events = linux.POLL.IN, .revents = 0 }};
                     const cprc = linux.poll(&cpfd, 1, 20);
@@ -869,11 +1234,45 @@ const Daemon = struct {
                         const n_rc = linux.read(cfd, &req_buf, req_buf.len);
                         const n_s: isize = @bitCast(n_rc);
                         if (n_s > 0) {
-                            const reply = self.handleCtlCommand(req_buf[0..@intCast(n_s)], &reply_buf);
-                            _ = linux.write(cfd, reply.ptr, reply.len);
+                            const req_trimmed = std.mem.trim(u8, req_buf[0..@intCast(n_s)], " \t\r\n");
+                            if (std.mem.eql(u8, req_trimmed, "scrollback.fd") or std.mem.startsWith(u8, req_trimmed, "scrollback.fd ")) {
+                                const pid: u32 = if (std.mem.startsWith(u8, req_trimmed, "scrollback.fd "))
+                                    (std.fmt.parseInt(u32, std.mem.trim(u8, req_trimmed["scrollback.fd ".len..], " \t"), 10) catch 0)
+                                else
+                                    (self.activePaneId() orelse 0);
+                                if (self.findPane(pid)) |p| {
+                                    if (p.exportScrollbackMemfd(self.gpa)) |exp| {
+                                        defer _ = linux.close(exp.fd);
+                                        const reply = std.fmt.bufPrint(&reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"bytes\":{d}}}\n", .{ p.id, exp.len }) catch "{\"ok\":true}\n";
+                                        sendBytesWithFd(cfd, reply, exp.fd);
+                                    } else |_| {
+                                        const err_msg = "{\"ok\":false,\"error\":\"memfd-failed\"}\n";
+                                        _ = linux.write(cfd, err_msg.ptr, err_msg.len);
+                                    }
+                                } else {
+                                    const err_msg = "{\"ok\":false,\"error\":\"no-pane\"}\n";
+                                    _ = linux.write(cfd, err_msg.ptr, err_msg.len);
+                                }
+                            } else if (std.mem.startsWith(u8, req_trimmed, "phone.sub ")) {
+                                const pid = std.fmt.parseInt(u32, std.mem.trim(u8, req_trimmed["phone.sub ".len..], " \t"), 10) catch 0;
+                                if (self.addPhoneSubscriber(cfd, pid)) {
+                                    keep_open = true;
+                                } else {
+                                    const err_msg = "{\"ok\":false,\"error\":\"sub-failed\"}\n";
+                                    _ = linux.write(cfd, err_msg.ptr, err_msg.len);
+                                }
+                            } else {
+                                const reply = self.handleCtlCommand(req_buf[0..@intCast(n_s)], &reply_buf);
+                                _ = linux.write(cfd, reply.ptr, reply.len);
+                            }
                         }
                     }
                 }
+            }
+
+            if (self.exec_reload_requested) {
+                self.exec_reload_requested = false;
+                self.performExecReload();
             }
 
             // 5. Delayed atomic segel tab reconciliation (coalesces rapid map/create bursts)
@@ -939,8 +1338,38 @@ fn sendCtl(cmd: []const u8) !void {
         off += @intCast(ws);
     }
     var out: [65536]u8 = undefined;
-    const n_rc = linux.read(fd, &out, out.len);
+    var iov = [1]std.posix.iovec{.{ .base = &out, .len = out.len }};
+    var cbuf: [64]u8 align(@alignOf(CmsgHdr)) = @splat(0);
+    var msg: linux.msghdr = .{
+        .name = null,
+        .namelen = 0,
+        .iov = &iov,
+        .iovlen = 1,
+        .control = &cbuf,
+        .controllen = cbuf.len,
+        .flags = 0,
+    };
+    const n_rc = linux.recvmsg(fd, &msg, linux.MSG.CMSG_CLOEXEC);
     const n_s: isize = @bitCast(n_rc);
+    if (msg.controllen >= @sizeOf(CmsgHdr)) {
+        var coff: usize = 0;
+        while (coff + @sizeOf(CmsgHdr) <= msg.controllen) {
+            const ch: *const CmsgHdr = @ptrCast(@alignCast(&cbuf[coff]));
+            if (ch.len < @sizeOf(CmsgHdr) or coff + ch.len > msg.controllen) break;
+            if (ch.level == linux.SOL.SOCKET and ch.type == SCM_RIGHTS) {
+                const hlen = cmsgAlign(@sizeOf(CmsgHdr));
+                if (ch.len > hlen) {
+                    const data = cbuf[coff + hlen .. coff + ch.len];
+                    const nf = data.len / @sizeOf(i32);
+                    for (0..nf) |k| {
+                        const rfd = std.mem.readInt(i32, data[k * 4 ..][0..4], .little);
+                        if (rfd >= 0) _ = linux.close(rfd);
+                    }
+                }
+            }
+            coff += cmsgAlign(ch.len);
+        }
+    }
     if (n_s > 0) {
         _ = linux.write(1, &out, @intCast(n_s));
     }
@@ -950,12 +1379,15 @@ pub fn main(init: std.process.Init) !void {
     const gpa = init.arena.allocator();
     const args = try init.minimal.args.toSlice(gpa);
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help") or std.mem.eql(u8, args[1], "-h")) {
-        const usage = "kaj: Zig/Malm SGTG v2 session multiplexer\nUsage: kaj server | kaj status | kaj ctl <cmd>\n";
+        const usage = "kaj: Zig/Malm SGTG v2 session multiplexer\nUsage: kaj server [--exec-reload <fd>] | kaj status | kaj ctl <cmd>\n";
         _ = linux.write(1, usage.ptr, usage.len);
         return;
     }
     if (std.mem.eql(u8, args[1], "server")) {
-        var d = try Daemon.init(gpa);
+        var d = if (args.len >= 4 and std.mem.eql(u8, args[2], "--exec-reload")) blk: {
+            const sfd = try std.fmt.parseInt(i32, args[3], 10);
+            break :blk try Daemon.initFromReload(gpa, sfd);
+        } else try Daemon.init(gpa);
         defer d.deinit();
         try d.run();
     } else if (std.mem.eql(u8, args[1], "status")) {

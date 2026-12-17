@@ -14,6 +14,10 @@ const limits = @import("limits.zig");
 const osc7577 = @import("osc7577.zig");
 const vt = @import("vt_malm.zig");
 const pty = @import("pty.zig");
+const checkpoint = @import("checkpoint.zig");
+const segel_ipc = @import("segel_ipc.zig");
+const phone = @import("phone.zig");
+const kitty_gfx = @import("kitty_gfx.zig");
 
 /// Convert Malm VT ARGB (`0xAARRGGBB`) to SGTG v2 / segel RGBA (`0xAABBGGRR`, little-endian `[R,G,B,A]`).
 pub fn argbToRgba(argb: u32) u32 {
@@ -35,6 +39,23 @@ pub const mocha_sel_bg_rgba: u32 = 0xFF443231; // #313244 (selection-background)
 /// and `sgtg2.ATTR_UNDERLINE_MASK` bits 8..10) and translated in `mapAttrsToSgtg2`.
 pub const cell_attr_wide: u32 = 1 << 16;
 pub const cell_attr_spacer: u32 = 1 << 17;
+/// 9-bit OSC 8 hyperlink ID in bits 20..28 of internal `Pane.cells[i].attrs` (0 = none, 1..256 = slot id - 1).
+pub const cell_link_shift: u5 = 20;
+pub const cell_link_mask: u32 = 0x1FF << cell_link_shift;
+
+pub const MAX_HYPERLINKS: usize = 256;
+pub const MAX_HYPERLINK_URI: usize = 512;
+pub const KITTY_KB_STACK_CAP: usize = 8;
+
+pub const HyperlinkEntry = struct {
+    uri: [MAX_HYPERLINK_URI]u8 = @splat(0),
+    uri_len: u16 = 0,
+    id_hash: u64 = 0,
+
+    pub fn slice(self: *const HyperlinkEntry) []const u8 {
+        return self.uri[0..self.uri_len];
+    }
+};
 
 fn mapColorToSgtg2(argb: u32, is_bg: bool, dyn_fg: ?u32, dyn_bg: ?u32) u32 {
     if (argb == vt.default_bg) {
@@ -206,8 +227,13 @@ pub const SavedCursorState = struct {
     gl_is_g1: bool = false,
 };
 
-const SCROLLBACK_LINES: usize = 4096;
-const SCROLLBACK_MAX_COLS: usize = 256;
+pub const SCROLLBACK_LINES: usize = 4096;
+pub const SCROLLBACK_MAX_COLS: usize = 256;
+
+pub const ScrollbackExport = struct {
+    fd: i32,
+    len: usize,
+};
 
 pub const AgentStatus = enum(u8) {
     idle = 0,
@@ -225,17 +251,23 @@ pub const Pane = struct {
     used: bool = false,
     id: u32 = 0,
     mode: PaneMode = .pty_vt,
+    alloc: ?std.mem.Allocator = null,
     pid: i32 = -1,
     pty_master_fd: i32 = -1,
     native_ctrl_fd: i32 = -1,
 
-    // SGTG v2 shared memory & wake notification
+    // SGTG v2 shared memory & wake notification (active surface)
     slab_fd: i32 = -1,
     wake_fd: i32 = -1,
     input_fd: i32 = -1,
     slab_rw: ?*sgtg2.Sgtg2Slab = null,
     slab_ro: ?*const sgtg2.Sgtg2Slab = null,
     writer: sgtg2.SlabWriter = undefined,
+
+    // Preserved PTY-VT slab/wake fds so native detach cleanly restores .pty_vt
+    vt_slab_fd: i32 = -1,
+    vt_wake_fd: i32 = -1,
+    vt_slab_rw: ?*sgtg2.Sgtg2Slab = null,
 
     // Verified Malm VT500 parser + cursor/scroll-region state
     parser: vt.VtParser = .{},
@@ -257,6 +289,10 @@ pub const Pane = struct {
     mode_grapheme: bool = false, // ?2027
     mode_report_visibility: bool = false, // ?2033
     mode_inband_resize: bool = false, // ?2048
+    kitty_kb_main: [KITTY_KB_STACK_CAP]u8 = @splat(0),
+    kitty_kb_main_len: u8 = 0,
+    kitty_kb_alt: [KITTY_KB_STACK_CAP]u8 = @splat(0),
+    kitty_kb_alt_len: u8 = 0,
     tabstops: [16]u64 = @splat(0), // up to 1024 cols
     dyn_fg: ?u32 = null, // ARGB 0xFFRRGGBB override (OSC 10)
     dyn_bg: ?u32 = null, // ARGB 0xFFRRGGBB override (OSC 11)
@@ -278,11 +314,26 @@ pub const Pane = struct {
     last_pub_focused: bool = true,
     cells: []sgtg2.TermCell = &.{},
     alt_cells: []sgtg2.TermCell = &.{},
+    row_wrapped: []bool = &.{},
     dirty_rows: [8]u64 = @splat(0),
     full_dirty: bool = true,
 
     osc_buf: [limits.osc7577_max_bytes]u8 = @splat(0),
     osc_len: usize = 0,
+
+    // OSC 8 hyperlinks (lazily allocated bounded 256-entry URI table)
+    cur_link_id: u16 = 0,
+    hyperlinks: ?[]HyperlinkEntry = null,
+    hyperlink_next: u16 = 0,
+
+    // Kitty graphics APC state (lazily allocated on first `ESC _ G`)
+    kitty_gfx_state: ?*kitty_gfx.KittyGfxState = null,
+    apc_ignoring: bool = false,
+    apc_seen_first: bool = false,
+
+    // Persistent phone delta-sync controller for ctl phone.frame/phone.ack
+    phone_client: phone.PhoneClient = .{},
+    phone_ack_used: bool = false,
 
     // Metadata, OSC 7501 status, OSC 7577 verified resume, & skal value store
     title_buf: [128]u8 = @splat(0),
@@ -312,6 +363,8 @@ pub const Pane = struct {
 
     // Scrollback ring (allocated per pane; rows zeroed lazily on push)
     scrollback: ?[]sgtg2.TermCell = null,
+    sb_wrapped: ?[]bool = null,
+    sb_row_lens: ?[]u16 = null,
     sb_cols: u16 = 0,
     sb_head: usize = 0,
     sb_count: usize = 0,
@@ -332,22 +385,29 @@ pub const Pane = struct {
             .used = true,
             .id = id,
             .mode = .pty_vt,
+            .alloc = gpa,
             .cur = cur,
             .saved_main_cur = cur,
             .cols = cur.cols,
             .rows = cur.rows,
+            .phone_client = .{ .pane_id = @truncate(id) },
         };
         osc7577.generateToken(&self.osc7577_token);
         const count = @min(@as(usize, cur.cols) * @as(usize, cur.rows), sgtg2.MAX_CELLS);
         self.cells = try gpa.alloc(sgtg2.TermCell, count);
         self.alt_cells = try gpa.alloc(sgtg2.TermCell, count);
+        self.row_wrapped = try gpa.alloc(bool, cur.rows);
         self.clearSlice(self.cells);
         self.clearSlice(self.alt_cells);
+        @memset(self.row_wrapped, false);
 
         self.slab_fd = try sgtg2.createSealedMemfd("kaj-pane", @sizeOf(sgtg2.Sgtg2Slab));
         self.wake_fd = try sgtg2.createWakeEventfd();
         self.slab_rw = try sgtg2.mmapSlabReadWrite(self.slab_fd);
         self.slab_ro = self.slab_rw;
+        self.vt_slab_fd = self.slab_fd;
+        self.vt_wake_fd = self.wake_fd;
+        self.vt_slab_rw = self.slab_rw;
         self.writer = sgtg2.SlabWriter.init(self.slab_rw.?, id);
         self.syncSlabMetrics();
         self.resetTabstops();
@@ -471,8 +531,10 @@ pub const Pane = struct {
             self.cwd_len = cn;
         }
         const res = try pty.spawnPty(self.cols, self.rows, cwd, argv_in, self.id, &self.osc7577_token);
+        if (self.native_ctrl_fd >= 0) _ = linux.close(self.native_ctrl_fd);
         self.pty_master_fd = res.master_fd;
         self.pid = res.child_pid;
+        self.native_ctrl_fd = res.native_ctrl_fd;
     }
 
     /// Non-blocking drain of PTY master output into the Z3-verified Malm VT500 engine.
@@ -690,6 +752,85 @@ pub const Pane = struct {
             pos += 1;
         }
         return pos;
+    }
+
+    /// Export full scrollback history + visible primary screen as UTF-8 into a read-only
+    /// sealed memfd (`F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL`).
+    pub fn exportScrollbackMemfd(self: *const Pane, gpa: std.mem.Allocator) !ScrollbackExport {
+        var out: std.ArrayListUnmanaged(u8) = .empty;
+        defer out.deinit(gpa);
+
+        const cols: usize = self.cur.cols;
+        const rows: usize = self.cur.rows;
+        const grid = self.cells;
+        const sb_take: usize = if (self.scrollback != null) self.sb_count else 0;
+
+        var last_vis_row: ?usize = null;
+        for (0..rows) |r| {
+            for (0..cols) |c| {
+                const idx = r * cols + c;
+                if (idx < grid.len and grid[idx].cp != 0 and grid[idx].cp != ' ') {
+                    last_vis_row = r;
+                    break;
+                }
+            }
+        }
+        const vis_rows_to_emit: usize = if (last_vis_row) |lr| lr + 1 else 0;
+        const total_rows = sb_take + vis_rows_to_emit;
+
+        for (0..total_rows) |ri| {
+            if (ri > 0) try out.append(gpa, '\n');
+            const row_slice: []const sgtg2.TermCell = if (ri < sb_take) blk: {
+                const sb = self.scrollback.?;
+                const dist = sb_take - ri;
+                const sb_idx = (self.sb_head + SCROLLBACK_LINES - dist) % SCROLLBACK_LINES;
+                const rlen: usize = if (self.sb_row_lens) |lens| @min(@as(usize, lens[sb_idx]), SCROLLBACK_MAX_COLS) else @min(cols, SCROLLBACK_MAX_COLS);
+                break :blk sb[sb_idx * SCROLLBACK_MAX_COLS .. sb_idx * SCROLLBACK_MAX_COLS + rlen];
+            } else blk: {
+                const vr = ri - sb_take;
+                const start = vr * cols;
+                if (start >= grid.len) break :blk &.{};
+                break :blk grid[start..@min(start + cols, grid.len)];
+            };
+            var last_col: ?usize = null;
+            for (row_slice, 0..) |cell, c| {
+                if (cell.cp != 0 and cell.cp != ' ') last_col = c;
+            }
+            const end_c = last_col orelse continue;
+            for (0..end_c + 1) |c| {
+                const cell = row_slice[c];
+                if ((cell.attrs & cell_attr_spacer) != 0) continue;
+                var cp: u21 = if (cell.cp == 0) ' ' else @intCast(@min(cell.cp, 0x10FFFF));
+                if (cp >= 0xD800 and cp <= 0xDFFF) cp = ' ';
+                var u8_tmp: [4]u8 = undefined;
+                const n = std.unicode.utf8Encode(cp, &u8_tmp) catch 0;
+                if (n > 0) try out.appendSlice(gpa, u8_tmp[0..n]);
+            }
+        }
+        if (total_rows > 0) try out.append(gpa, '\n');
+
+        const fd_rc = linux.syscall2(.memfd_create, @intFromPtr("kaj-scrollback"), sgtg2.MFD_CLOEXEC | sgtg2.MFD_ALLOW_SEALING);
+        if (@as(isize, @bitCast(fd_rc)) < 0) return error.MemfdFailed;
+        const fd: i32 = @intCast(fd_rc);
+        errdefer _ = linux.close(fd);
+
+        var off: usize = 0;
+        while (off < out.items.len) {
+            const wrc = linux.write(fd, out.items[off..].ptr, out.items.len - off);
+            const ws: isize = @bitCast(wrc);
+            if (ws < 0) {
+                if (linux.errno(wrc) == .INTR) continue;
+                return error.WriteFailed;
+            }
+            if (ws == 0) return error.WriteFailed;
+            off += @intCast(ws);
+        }
+        _ = linux.lseek(fd, 0, linux.SEEK.SET);
+
+        const seals = kitty_gfx.F_SEAL_WRITE | sgtg2.F_SEAL_SHRINK | sgtg2.F_SEAL_GROW | sgtg2.F_SEAL_SEAL;
+        const seal_rc = linux.syscall3(.fcntl, @bitCast(@as(isize, fd)), sgtg2.F_ADD_SEALS, seals);
+        if (@as(isize, @bitCast(seal_rc)) < 0) return error.SealFailed;
+        return .{ .fd = fd, .len = out.items.len };
     }
 
     pub fn setFocused(self: *Pane, f: bool) void {
@@ -921,6 +1062,295 @@ pub const Pane = struct {
         return pos;
     }
 
+    fn isBlankCellForTrim(cell: sgtg2.TermCell) bool {
+        return (cell.cp == 0 or cell.cp == ' ') and cell.bg_rgba == vt.default_bg and (cell.attrs & (vt.attr_underline | vt.attr_strikethrough | vt.attr_overline | sgtg2.ATTR_UNDERLINE_MASK | cell_link_mask)) == 0;
+    }
+
+    fn setRowWrapped(self: *Pane, row: usize, wrapped: bool) void {
+        if (!self.cur.alt_screen and row < self.row_wrapped.len) {
+            self.row_wrapped[row] = wrapped;
+        }
+    }
+
+    /// Resize primary/alt grids to `(new_cols, new_rows)`.
+    /// On primary-screen width change, unwraps soft-wrapped lines across scrollback + screen
+    /// and re-wraps to `new_cols` while preserving cursor position.
+    pub fn resizeGrid(self: *Pane, gpa: std.mem.Allocator, new_cols_in: u16, new_rows_in: u16) !void {
+        const new_cols: u16 = std.math.clamp(new_cols_in, 1, 256);
+        const new_rows: u16 = std.math.clamp(new_rows_in, 1, @as(u16, sgtg2.MAX_ROWS));
+        if (new_cols == self.cols and new_rows == self.rows) {
+            self.cur.sync_hold = false;
+            return;
+        }
+
+        const new_count = @min(@as(usize, new_cols) * @as(usize, new_rows), sgtg2.MAX_CELLS);
+        const new_cells = try gpa.alloc(sgtg2.TermCell, new_count);
+        errdefer gpa.free(new_cells);
+        const new_alt = try gpa.alloc(sgtg2.TermCell, new_count);
+        errdefer gpa.free(new_alt);
+        const new_wrapped = try gpa.alloc(bool, new_rows);
+        errdefer gpa.free(new_wrapped);
+
+        self.clearSlice(new_cells);
+        self.clearSlice(new_alt);
+        @memset(new_wrapped, false);
+
+        // Alt screen: simple crop/copy (no reflow)
+        const copy_rows = @min(@as(usize, self.rows), @as(usize, new_rows));
+        const copy_cols = @min(@as(usize, self.cols), @as(usize, new_cols));
+        for (0..copy_rows) |r| {
+            const old_off = r * @as(usize, self.cols);
+            const new_off = r * @as(usize, new_cols);
+            if (old_off + copy_cols <= self.alt_cells.len and new_off + copy_cols <= new_alt.len) {
+                @memcpy(new_alt[new_off .. new_off + copy_cols], self.alt_cells[old_off .. old_off + copy_cols]);
+            }
+        }
+
+        var main_cx: u16 = if (self.cur.alt_screen) self.saved_main_cur.cx else self.cur.cx;
+        var main_cy: u16 = if (self.cur.alt_screen) self.saved_main_cur.cy else self.cur.cy;
+
+        if (new_cols == self.cols) {
+            // Height-only change: copy primary rows directly
+            for (0..copy_rows) |r| {
+                const old_off = r * @as(usize, self.cols);
+                const new_off = r * @as(usize, new_cols);
+                if (old_off + copy_cols <= self.cells.len and new_off + copy_cols <= new_cells.len) {
+                    @memcpy(new_cells[new_off .. new_off + copy_cols], self.cells[old_off .. old_off + copy_cols]);
+                }
+                if (r < self.row_wrapped.len) new_wrapped[r] = self.row_wrapped[r];
+            }
+            main_cx = @min(main_cx, new_cols -| 1);
+            main_cy = @min(main_cy, new_rows -| 1);
+        } else {
+            // Width change -> reflow primary screen + scrollback
+            const old_cols: usize = self.cols;
+            const old_rows: usize = self.rows;
+            const sb_n: usize = if (self.scrollback != null) self.sb_count else 0;
+
+            var last_non_blank: usize = main_cy;
+            for (0..old_rows) |r| {
+                const roff = r * old_cols;
+                if (roff + old_cols > self.cells.len) break;
+                for (0..old_cols) |c| {
+                    if (!isBlankCellForTrim(self.cells[roff + c])) {
+                        if (r > last_non_blank) last_non_blank = r;
+                        break;
+                    }
+                }
+                if (r < self.row_wrapped.len and self.row_wrapped[r] and r + 1 < old_rows and r + 1 > last_non_blank) {
+                    last_non_blank = r + 1;
+                }
+            }
+            const active_screen_rows = @min(last_non_blank + 1, old_rows);
+            const total_in_rows = sb_n + active_screen_rows;
+            const cursor_in_row: usize = sb_n + @min(@as(usize, main_cy), active_screen_rows -| 1);
+            const cursor_in_col: usize = @min(@as(usize, main_cx), old_cols -| 1);
+
+            const OutRow = struct {
+                start: usize,
+                len: u16,
+                wrapped: bool,
+            };
+            var out_cells: std.ArrayListUnmanaged(sgtg2.TermCell) = .empty;
+            defer out_cells.deinit(gpa);
+            var out_rows: std.ArrayListUnmanaged(OutRow) = .empty;
+            defer out_rows.deinit(gpa);
+            var para_cells: std.ArrayListUnmanaged(sgtg2.TermCell) = .empty;
+            defer para_cells.deinit(gpa);
+
+            var new_cursor_row: usize = 0;
+            var new_cursor_col: usize = 0;
+            var cursor_found = false;
+
+            var ri: usize = 0;
+            while (ri < total_in_rows) {
+                para_cells.clearRetainingCapacity();
+                var cur_linear: ?usize = null;
+
+                // Collect one logical paragraph (consecutive rows where wrapped == true)
+                var p_end = ri;
+                while (p_end < total_in_rows) {
+                    const is_wrapped: bool = if (p_end < sb_n) blk: {
+                        const dist = sb_n - p_end;
+                        const sb_idx = (self.sb_head + SCROLLBACK_LINES - dist) % SCROLLBACK_LINES;
+                        break :blk if (self.sb_wrapped) |sw| sw[sb_idx] else false;
+                    } else blk: {
+                        const sr = p_end - sb_n;
+                        break :blk if (sr < self.row_wrapped.len) self.row_wrapped[sr] else false;
+                    };
+                    if (!is_wrapped) break;
+                    p_end += 1;
+                }
+                if (p_end >= total_in_rows) p_end = total_in_rows - 1;
+
+                var r = ri;
+                while (r <= p_end) : (r += 1) {
+                    const is_last = (r == p_end);
+                    const row_slice: []const sgtg2.TermCell = if (r < sb_n) blk: {
+                        const sb = self.scrollback.?;
+                        const dist = sb_n - r;
+                        const sb_idx = (self.sb_head + SCROLLBACK_LINES - dist) % SCROLLBACK_LINES;
+                        const rlen: usize = if (self.sb_row_lens) |lens| @min(@as(usize, lens[sb_idx]), SCROLLBACK_MAX_COLS) else @min(old_cols, SCROLLBACK_MAX_COLS);
+                        break :blk sb[sb_idx * SCROLLBACK_MAX_COLS .. sb_idx * SCROLLBACK_MAX_COLS + rlen];
+                    } else blk: {
+                        const sr = r - sb_n;
+                        const roff = sr * old_cols;
+                        break :blk self.cells[roff..@min(roff + old_cols, self.cells.len)];
+                    };
+
+                    var take_len = row_slice.len;
+                    if (is_last) {
+                        var trim = take_len;
+                        while (trim > 0 and isBlankCellForTrim(row_slice[trim - 1])) : (trim -= 1) {}
+                        if (r == cursor_in_row and cursor_in_col > trim) {
+                            trim = @min(cursor_in_col, row_slice.len);
+                        }
+                        take_len = trim;
+                    } else if (take_len > 0 and isBlankCellForTrim(row_slice[take_len - 1])) {
+                        // Wide char forced wrap leaves 1 trailing blank cell at end of wrapped row;
+                        // drop it if next row starts with a wide char
+                        if (r + 1 <= p_end) {
+                            const next_first: ?sgtg2.TermCell = if (r + 1 < sb_n) blk: {
+                                const sb = self.scrollback.?;
+                                const dist = sb_n - (r + 1);
+                                const sb_idx = (self.sb_head + SCROLLBACK_LINES - dist) % SCROLLBACK_LINES;
+                                break :blk sb[sb_idx * SCROLLBACK_MAX_COLS];
+                            } else blk: {
+                                const nsr = (r + 1) - sb_n;
+                                const nroff = nsr * old_cols;
+                                break :blk if (nroff < self.cells.len) self.cells[nroff] else null;
+                            };
+                            if (next_first) |nf| {
+                                if ((nf.attrs & cell_attr_wide) != 0) take_len -= 1;
+                            }
+                        }
+                    }
+
+                    if (r == cursor_in_row) {
+                        cur_linear = para_cells.items.len + @min(cursor_in_col, take_len);
+                    }
+                    try para_cells.appendSlice(gpa, row_slice[0..take_len]);
+                }
+
+                // Re-wrap `para_cells` to `new_cols`
+                const nc: usize = new_cols;
+                if (para_cells.items.len == 0) {
+                    if (cur_linear != null) {
+                        new_cursor_row = out_rows.items.len;
+                        new_cursor_col = 0;
+                        cursor_found = true;
+                    }
+                    try out_rows.append(gpa, .{ .start = out_cells.items.len, .len = 0, .wrapped = false });
+                } else {
+                    var row_start = out_cells.items.len;
+                    var col: usize = 0;
+                    var idx: usize = 0;
+                    while (idx < para_cells.items.len) {
+                        const cell = para_cells.items[idx];
+                        if ((cell.attrs & cell_attr_spacer) != 0) {
+                            idx += 1;
+                            continue;
+                        }
+                        const is_wide = (cell.attrs & cell_attr_wide) != 0 and nc >= 2 and (idx + 1 < para_cells.items.len and (para_cells.items[idx + 1].attrs & cell_attr_spacer) != 0);
+                        const w: usize = if (is_wide) 2 else 1;
+                        if (col + w > nc) {
+                            try out_rows.append(gpa, .{
+                                .start = row_start,
+                                .len = @intCast(col),
+                                .wrapped = true,
+                            });
+                            row_start = out_cells.items.len;
+                            col = 0;
+                        }
+                        if (cur_linear) |cl| {
+                            if (cl == idx or (is_wide and cl == idx + 1)) {
+                                new_cursor_row = out_rows.items.len;
+                                new_cursor_col = col;
+                                cursor_found = true;
+                            }
+                        }
+                        try out_cells.append(gpa, cell);
+                        col += 1;
+                        if (is_wide) {
+                            try out_cells.append(gpa, para_cells.items[idx + 1]);
+                            col += 1;
+                            idx += 2;
+                        } else {
+                            idx += 1;
+                        }
+                    }
+                    if (cur_linear) |cl| {
+                        if (!cursor_found and cl >= para_cells.items.len) {
+                            new_cursor_row = out_rows.items.len;
+                            new_cursor_col = @min(col, nc -| 1);
+                            cursor_found = true;
+                        }
+                    }
+                    try out_rows.append(gpa, .{
+                        .start = row_start,
+                        .len = @intCast(col),
+                        .wrapped = false,
+                    });
+                }
+                ri = p_end + 1;
+            }
+
+            // Write reflowed rows back into scrollback + primary screen
+            self.sb_head = 0;
+            self.sb_count = 0;
+            const total_out = out_rows.items.len;
+            const overflow: usize = if (total_out > new_rows) total_out - new_rows else 0;
+            if (overflow > 0 and self.scrollback != null) {
+                const sb_start = if (overflow > SCROLLBACK_LINES) overflow - SCROLLBACK_LINES else 0;
+                for (sb_start..overflow) |oi| {
+                    const orow = out_rows.items[oi];
+                    self.pushScrollbackRow(out_cells.items[orow.start .. orow.start + orow.len], orow.wrapped);
+                }
+            }
+            const screen_rows_fill = @min(total_out - overflow, new_rows);
+            for (0..screen_rows_fill) |sr| {
+                const orow = out_rows.items[overflow + sr];
+                const dst_off = sr * @as(usize, new_cols);
+                const copy_n = @min(@as(usize, orow.len), @as(usize, new_cols));
+                if (dst_off + copy_n <= new_cells.len) {
+                    @memcpy(new_cells[dst_off .. dst_off + copy_n], out_cells.items[orow.start .. orow.start + copy_n]);
+                }
+                new_wrapped[sr] = orow.wrapped;
+            }
+            if (cursor_found) {
+                const cy_rel: usize = if (new_cursor_row >= overflow) new_cursor_row - overflow else 0;
+                main_cy = @intCast(@min(cy_rel, @as(usize, new_rows) -| 1));
+                main_cx = @intCast(@min(new_cursor_col, @as(usize, new_cols) -| 1));
+            } else {
+                main_cx = @min(main_cx, new_cols -| 1);
+                main_cy = @min(main_cy, new_rows -| 1);
+            }
+        }
+
+        if (self.cells.len > 0) gpa.free(self.cells);
+        if (self.alt_cells.len > 0) gpa.free(self.alt_cells);
+        if (self.row_wrapped.len > 0) gpa.free(self.row_wrapped);
+        self.cells = new_cells;
+        self.alt_cells = new_alt;
+        self.row_wrapped = new_wrapped;
+        self.cols = new_cols;
+        self.rows = new_rows;
+        self.sel_active = false;
+        self.sel_has_range = false;
+        self.scroll_offset = @min(self.scroll_offset, self.sb_count);
+        vt.cursor_resize(&self.cur, new_cols, new_rows);
+        vt.cursor_resize(&self.saved_main_cur, new_cols, new_rows);
+        if (self.cur.alt_screen) {
+            self.saved_main_cur.cx = main_cx;
+            self.saved_main_cur.cy = main_cy;
+        } else {
+            self.cur.cx = main_cx;
+            self.cur.cy = main_cy;
+        }
+        self.resetTabstops();
+        self.full_dirty = true;
+    }
+
     /// Resize grid and PTY from Wayland logical dimensions + fractional scale (scale_120).
     pub fn resizeFromPixels(self: *Pane, gpa: std.mem.Allocator, logical_w: u32, logical_h: u32, scale_120: u32) !void {
         const sc: u32 = std.math.clamp(scale_120, 60, 600);
@@ -960,37 +1390,7 @@ pub const Pane = struct {
         }
 
         if (new_cols != self.cols or new_rows != self.rows) {
-            const new_count = @min(@as(usize, new_cols) * @as(usize, new_rows), sgtg2.MAX_CELLS);
-            const new_cells = try gpa.alloc(sgtg2.TermCell, new_count);
-            errdefer gpa.free(new_cells);
-            const new_alt = try gpa.alloc(sgtg2.TermCell, new_count);
-            errdefer gpa.free(new_alt);
-            self.clearSlice(new_cells);
-            self.clearSlice(new_alt);
-
-            const copy_rows = @min(@as(usize, self.rows), @as(usize, new_rows));
-            const copy_cols = @min(@as(usize, self.cols), @as(usize, new_cols));
-            for (0..copy_rows) |r| {
-                const old_off = r * @as(usize, self.cols);
-                const new_off = r * @as(usize, new_cols);
-                if (old_off + copy_cols <= self.cells.len and new_off + copy_cols <= new_cells.len) {
-                    @memcpy(new_cells[new_off .. new_off + copy_cols], self.cells[old_off .. old_off + copy_cols]);
-                }
-                if (old_off + copy_cols <= self.alt_cells.len and new_off + copy_cols <= new_alt.len) {
-                    @memcpy(new_alt[new_off .. new_off + copy_cols], self.alt_cells[old_off .. old_off + copy_cols]);
-                }
-            }
-            if (self.cells.len > 0) gpa.free(self.cells);
-            if (self.alt_cells.len > 0) gpa.free(self.alt_cells);
-            self.cells = new_cells;
-            self.alt_cells = new_alt;
-            self.cols = new_cols;
-            self.rows = new_rows;
-            self.sel_active = false;
-            self.sel_has_range = false;
-            vt.cursor_resize(&self.cur, new_cols, new_rows);
-            vt.cursor_resize(&self.saved_main_cur, new_cols, new_rows);
-            self.resetTabstops();
+            try self.resizeGrid(gpa, new_cols, new_rows);
             pty.setWinsize(self.pty_master_fd, new_cols, new_rows, @intCast(@min(phys_w, 65535)), @intCast(@min(phys_h, 65535)));
             if (self.mode_inband_resize) {
                 var rbuf: [64]u8 = undefined;
@@ -1044,12 +1444,19 @@ pub const Pane = struct {
     }
 
     /// Attach a native SGTG v2 child (tern/skal) using the exact fds it sent via SCM_RIGHTS (zero copy).
+    /// Keeps `vt_slab_fd`/`vt_wake_fd`/`vt_slab_rw` intact so detaching cleanly restores `.pty_vt`.
     pub fn bindNativeSgtg2(self: *Pane, slab_fd: i32, wake_fd: i32, input_fd: i32) !void {
         const ro = try sgtg2.mmapSlabReadOnly(slab_fd);
-        if (self.slab_rw) |s| sgtg2.munmapSlab(s);
-        if (self.slab_fd >= 0) _ = linux.close(self.slab_fd);
-        if (self.wake_fd >= 0) _ = linux.close(self.wake_fd);
-        if (self.input_fd >= 0) _ = linux.close(self.input_fd);
+        if (self.mode == .native_sgtg2) {
+            if (self.slab_ro) |s| {
+                if (self.vt_slab_rw == null or @intFromPtr(s) != @intFromPtr(self.vt_slab_rw.?)) {
+                    sgtg2.munmapSlab(s);
+                }
+            }
+            if (self.slab_fd >= 0 and self.slab_fd != self.vt_slab_fd) _ = linux.close(self.slab_fd);
+            if (self.wake_fd >= 0 and self.wake_fd != self.vt_wake_fd) _ = linux.close(self.wake_fd);
+            if (self.input_fd >= 0) _ = linux.close(self.input_fd);
+        }
 
         self.mode = .native_sgtg2;
         self.slab_fd = slab_fd;
@@ -1059,11 +1466,148 @@ pub const Pane = struct {
         self.slab_ro = ro;
     }
 
+    /// Revert from `.native_sgtg2` back to `.pty_vt`, restoring the intact VT slab.
+    pub fn detachNativeSgtg2(self: *Pane) bool {
+        if (self.mode != .native_sgtg2) return false;
+        if (self.slab_ro) |s| {
+            if (self.vt_slab_rw == null or @intFromPtr(s) != @intFromPtr(self.vt_slab_rw.?)) {
+                sgtg2.munmapSlab(s);
+            }
+        }
+        if (self.slab_fd >= 0 and self.slab_fd != self.vt_slab_fd) _ = linux.close(self.slab_fd);
+        if (self.wake_fd >= 0 and self.wake_fd != self.vt_wake_fd) _ = linux.close(self.wake_fd);
+        if (self.input_fd >= 0) _ = linux.close(self.input_fd);
+
+        self.mode = .pty_vt;
+        self.slab_fd = self.vt_slab_fd;
+        self.wake_fd = self.vt_wake_fd;
+        self.input_fd = -1;
+        self.slab_rw = self.vt_slab_rw;
+        self.slab_ro = self.vt_slab_rw;
+        self.full_dirty = true;
+        return true;
+    }
+
+    /// Persist a structured value EDN blob from a native child (`KajOp.native_value_put`)
+    /// into memory and atomically to `<state_dir>/values/<pane_id>.edn` (mode 0600).
+    pub fn storeNativeValue(self: *Pane, gpa: std.mem.Allocator, data: []const u8, state_dir: []const u8) !void {
+        const copy = try gpa.dupe(u8, data);
+        if (self.last_value_edn) |old| gpa.free(old);
+        self.last_value_edn = copy;
+
+        if (state_dir.len > 0) {
+            var vdir_buf: [300]u8 = undefined;
+            const vdir = std.fmt.bufPrint(&vdir_buf, "{s}/values", .{state_dir}) catch return;
+            checkpoint.ensureDir0700(vdir);
+            var vpath_buf: [340]u8 = undefined;
+            const vpath = std.fmt.bufPrint(&vpath_buf, "{s}/{d}.edn", .{ vdir, self.id }) catch return;
+            try checkpoint.writeFileAtomic0600(vpath, copy);
+        }
+    }
+
+    /// Drain incoming SGTG v2 messages on `self.native_ctrl_fd` (`KAJ_NATIVE_FD` socketpair)
+    /// and forward `attach_surface`/`attach_image`/`drop_image` to `segel` (rewriting `surface_id = self.id`).
+    /// On EOF or disconnect, closes `native_ctrl_fd` and cleanly reverts `.native_sgtg2` -> `.pty_vt`.
+    pub fn handleNativeControl(
+        self: *Pane,
+        gpa: std.mem.Allocator,
+        segel: *segel_ipc.SegelIpc,
+        state_dir: []const u8,
+        now_ms: i64,
+    ) bool {
+        if (self.native_ctrl_fd < 0) return false;
+        var handled = false;
+        var rounds: usize = 0;
+        while (rounds < 32 and self.native_ctrl_fd >= 0) : (rounds += 1) {
+            var fds: [sgtg2.MAX_CTRL_FDS]i32 = @splat(-1);
+            const res = sgtg2.recvMsgWithFdsAlloc(self.native_ctrl_fd, gpa, limits.value_blob_max_bytes, &fds) catch |err| {
+                if (err == error.WouldBlock) break;
+                // Peer closed or protocol error -> detach native mode and restore VT slab
+                _ = linux.close(self.native_ctrl_fd);
+                self.native_ctrl_fd = -1;
+                if (self.detachNativeSgtg2()) {
+                    _ = self.publishIfDue(now_ms);
+                    _ = segel.attachPaneWithInput(self.id, self.wl_surface_id, self.slab_fd, self.wake_fd, -1);
+                    handled = true;
+                }
+                break;
+            };
+            defer gpa.free(res.payload);
+            handled = true;
+
+            switch (res.hdr.opcode) {
+                @intFromEnum(sgtg2.KajOp.native_bind) => {
+                    if (res.fd_count >= 2) {
+                        const s_fd = fds[0];
+                        const w_fd = fds[1];
+                        const i_fd: i32 = if (res.fd_count >= 3) fds[2] else -1;
+                        for (3..res.fd_count) |k| _ = linux.close(fds[k]);
+                        self.bindNativeSgtg2(s_fd, w_fd, i_fd) catch {
+                            _ = linux.close(s_fd);
+                            _ = linux.close(w_fd);
+                            if (i_fd >= 0) _ = linux.close(i_fd);
+                            continue;
+                        };
+                        _ = segel.attachPaneWithInput(self.id, self.wl_surface_id, self.slab_fd, self.wake_fd, self.input_fd);
+                    } else {
+                        for (0..res.fd_count) |k| _ = linux.close(fds[k]);
+                    }
+                },
+                @intFromEnum(sgtg2.KajOp.detach_surface) => {
+                    for (0..res.fd_count) |k| _ = linux.close(fds[k]);
+                    if (self.detachNativeSgtg2()) {
+                        _ = self.publishIfDue(now_ms);
+                        _ = segel.attachPaneWithInput(self.id, self.wl_surface_id, self.slab_fd, self.wake_fd, -1);
+                    }
+                },
+                @intFromEnum(sgtg2.KajOp.attach_image) => {
+                    defer {
+                        for (0..res.fd_count) |k| _ = linux.close(fds[k]);
+                    }
+                    if (res.payload.len == @sizeOf(sgtg2.AttachImagePayload) and res.fd_count >= 1) {
+                        var payload: sgtg2.AttachImagePayload = undefined;
+                        @memcpy(std.mem.asBytes(&payload), res.payload);
+                        payload.surface_id = self.id;
+                        _ = segel.attachImage(payload, fds[0]);
+                    }
+                },
+                @intFromEnum(sgtg2.KajOp.drop_image) => {
+                    defer {
+                        for (0..res.fd_count) |k| _ = linux.close(fds[k]);
+                    }
+                    if (res.payload.len == @sizeOf(sgtg2.DropImagePayload)) {
+                        var payload: sgtg2.DropImagePayload = undefined;
+                        @memcpy(std.mem.asBytes(&payload), res.payload);
+                        payload.surface_id = self.id;
+                        _ = segel.dropImage(payload);
+                    }
+                },
+                @intFromEnum(sgtg2.KajOp.native_value_put) => {
+                    for (0..res.fd_count) |k| _ = linux.close(fds[k]);
+                    self.storeNativeValue(gpa, res.payload, state_dir) catch {};
+                },
+                else => {
+                    for (0..res.fd_count) |k| _ = linux.close(fds[k]);
+                },
+            }
+        }
+        return handled;
+    }
+
     pub fn deinit(self: *Pane, gpa: std.mem.Allocator) void {
         if (self.pid > 0) pty.sendHup(self.pid);
+        _ = self.detachNativeSgtg2();
         if (self.cells.len > 0) gpa.free(self.cells);
         if (self.alt_cells.len > 0) gpa.free(self.alt_cells);
+        if (self.row_wrapped.len > 0) gpa.free(self.row_wrapped);
         if (self.scrollback) |sb| gpa.free(sb);
+        if (self.sb_wrapped) |sw| gpa.free(sw);
+        if (self.sb_row_lens) |sl| gpa.free(sl);
+        if (self.hyperlinks) |hl| gpa.free(hl);
+        if (self.kitty_gfx_state) |kg| {
+            kg.deinit(gpa);
+            gpa.destroy(kg);
+        }
         if (self.last_value_edn) |v| gpa.free(v);
         if (self.slab_rw) |s| {
             sgtg2.munmapSlab(s);
@@ -1090,15 +1634,23 @@ pub const Pane = struct {
         // Rows are cleared lazily in pushScrollbackRow before sb_count advances,
         // keeping untouched ring pages unmapped / zero-RSS until needed.
         self.scrollback = gpa.alloc(sgtg2.TermCell, SCROLLBACK_LINES * SCROLLBACK_MAX_COLS) catch null;
+        if (self.scrollback != null) {
+            self.sb_wrapped = gpa.alloc(bool, SCROLLBACK_LINES) catch null;
+            if (self.sb_wrapped) |sw| @memset(sw, false);
+            self.sb_row_lens = gpa.alloc(u16, SCROLLBACK_LINES) catch null;
+            if (self.sb_row_lens) |sl| @memset(sl, 0);
+        }
     }
 
-    fn pushScrollbackRow(self: *Pane, row_cells: []const sgtg2.TermCell) void {
+    pub fn pushScrollbackRow(self: *Pane, row_cells: []const sgtg2.TermCell, wrapped: bool) void {
         const sb = self.scrollback orelse return;
         const dst_off = self.sb_head * SCROLLBACK_MAX_COLS;
         const dst = sb[dst_off .. dst_off + SCROLLBACK_MAX_COLS];
         self.clearSlice(dst);
         const copy_n = @min(row_cells.len, SCROLLBACK_MAX_COLS);
         @memcpy(dst[0..copy_n], row_cells[0..copy_n]);
+        if (self.sb_wrapped) |sw| sw[self.sb_head] = wrapped;
+        if (self.sb_row_lens) |sl| sl[self.sb_head] = @intCast(copy_n);
         self.sb_head = (self.sb_head + 1) % SCROLLBACK_LINES;
         if (self.sb_count < SCROLLBACK_LINES) self.sb_count += 1;
         if (self.scroll_offset > 0) {
@@ -1123,6 +1675,80 @@ pub const Pane = struct {
         if (r < sgtg2.MAX_ROWS) self.dirty_rows[r >> 6] |= (@as(u64, 1) << @intCast(r & 63));
     }
 
+    pub fn kittyKbFlags(self: *const Pane) u8 {
+        if (self.cur.alt_screen) {
+            return if (self.kitty_kb_alt_len > 0) self.kitty_kb_alt[self.kitty_kb_alt_len - 1] else 0;
+        }
+        return if (self.kitty_kb_main_len > 0) self.kitty_kb_main[self.kitty_kb_main_len - 1] else 0;
+    }
+
+    fn kittyKbPush(self: *Pane, flags: u8) void {
+        const stack = if (self.cur.alt_screen) &self.kitty_kb_alt else &self.kitty_kb_main;
+        const len_ptr = if (self.cur.alt_screen) &self.kitty_kb_alt_len else &self.kitty_kb_main_len;
+        const f: u8 = flags & 0x1F;
+        if (len_ptr.* >= KITTY_KB_STACK_CAP) {
+            std.mem.copyForwards(u8, stack[0 .. KITTY_KB_STACK_CAP - 1], stack[1..KITTY_KB_STACK_CAP]);
+            stack[KITTY_KB_STACK_CAP - 1] = f;
+        } else {
+            stack[len_ptr.*] = f;
+            len_ptr.* += 1;
+        }
+    }
+
+    fn kittyKbPop(self: *Pane, count: u16) void {
+        const len_ptr = if (self.cur.alt_screen) &self.kitty_kb_alt_len else &self.kitty_kb_main_len;
+        const n: u8 = @intCast(@min(count, @as(u16, len_ptr.*)));
+        len_ptr.* -= n;
+    }
+
+    fn kittyKbSet(self: *Pane, flags: u8, mode: u16) void {
+        const stack = if (self.cur.alt_screen) &self.kitty_kb_alt else &self.kitty_kb_main;
+        const len_ptr = if (self.cur.alt_screen) &self.kitty_kb_alt_len else &self.kitty_kb_main_len;
+        const f: u8 = flags & 0x1F;
+        if (len_ptr.* == 0) {
+            stack[0] = 0;
+            len_ptr.* = 1;
+        }
+        const top = &stack[len_ptr.* - 1];
+        switch (mode) {
+            1 => top.* = f,
+            2 => top.* |= f,
+            3 => top.* &= ~f,
+            else => {},
+        }
+    }
+
+    /// Return the OSC 8 hyperlink URI attached to cell `(row, col)` on the active screen, if any.
+    pub fn cellHyperlink(self: *const Pane, row: usize, col: usize) ?[]const u8 {
+        const tbl = self.hyperlinks orelse return null;
+        const c_usize: usize = self.cur.cols;
+        if (row >= self.cur.rows or col >= c_usize) return null;
+        const grid = if (self.cur.alt_screen and self.alt_cells.len == self.cells.len) self.alt_cells else self.cells;
+        const idx = row * c_usize + col;
+        if (idx >= grid.len) return null;
+        const lid: u32 = (grid[idx].attrs & cell_link_mask) >> cell_link_shift;
+        if (lid == 0 or lid > tbl.len) return null;
+        const entry = &tbl[lid - 1];
+        if (entry.uri_len == 0) return null;
+        return entry.slice();
+    }
+
+    /// Flush queued Kitty graphics GPU image uploads/drops to `segel`.
+    pub fn flushPendingImages(self: *Pane, segel: *segel_ipc.SegelIpc) void {
+        if (self.kitty_gfx_state) |kg| {
+            kg.flushToSegel(segel, self.id);
+        }
+    }
+
+    fn ensureKittyGfx(self: *Pane) ?*kitty_gfx.KittyGfxState {
+        if (self.kitty_gfx_state) |kg| return kg;
+        const gpa = self.alloc orelse return null;
+        const kg = gpa.create(kitty_gfx.KittyGfxState) catch return null;
+        kg.* = .{};
+        self.kitty_gfx_state = kg;
+        return kg;
+    }
+
     /// Feed raw PTY bytes through the Z3-verified Malm VT500/UTF-8 parser.
     pub fn feedVt(self: *Pane, bytes: []const u8, now_ms: i64) void {
         const capped = bytes[0..@min(bytes.len, limits.drain_max_bytes)];
@@ -1144,6 +1770,49 @@ pub const Pane = struct {
                         }
                     },
                     .osc_end => self.handleOsc(@truncate(step.value)),
+                    .apc_start => {
+                        self.apc_ignoring = false;
+                        self.apc_seen_first = false;
+                        if (self.kitty_gfx_state) |kg| kg.apcStart();
+                    },
+                    .apc_put => {
+                        const byte: u8 = @truncate(step.value);
+                        if (!self.apc_seen_first) {
+                            self.apc_seen_first = true;
+                            if (byte != 'G') {
+                                self.apc_ignoring = true;
+                            }
+                        }
+                        if (!self.apc_ignoring) {
+                            if (self.alloc) |gpa| {
+                                if (self.ensureKittyGfx()) |kg| {
+                                    kg.apcPut(gpa, byte);
+                                }
+                            }
+                        }
+                    },
+                    .apc_end => {
+                        if (!self.apc_ignoring) {
+                            if (self.alloc) |gpa| {
+                                if (self.kitty_gfx_state) |kg| {
+                                    const res = kg.handleApcEnd(gpa, self.cur.cx, self.cur.cy, self.cell_w, self.cell_h);
+                                    if (res.reply_len > 0) self.writeReply(res.reply());
+                                    if (res.dirty) self.full_dirty = true;
+                                    if (res.advance_rows > 0) {
+                                        var r: u16 = 0;
+                                        while (r < res.advance_rows) : (r += 1) {
+                                            if (vt.cursor_linefeed(&self.cur)) {
+                                                self.scrollRegionUp(self.cur.scroll_top, self.cur.scroll_bottom, 1);
+                                            }
+                                        }
+                                        self.cur.cx = 0;
+                                    }
+                                }
+                            }
+                        }
+                        self.apc_ignoring = false;
+                        self.apc_seen_first = false;
+                    },
                 }
                 if (!self.parser.utf8_replay) break;
             }
@@ -1172,6 +1841,7 @@ pub const Pane = struct {
         self.last_printed_cp = cp;
 
         if (self.cur.pending_wrap) {
+            self.setRowWrapped(self.cur.cy, true);
             self.cur.cx = 0;
             self.cur.pending_wrap = false;
             if (vt.cursor_linefeed(&self.cur)) {
@@ -1185,6 +1855,7 @@ pub const Pane = struct {
         const cell_fg = if (inv) self.bg_rgba else self.fg_rgba;
         const cell_bg = if (inv) self.fg_rgba else self.bg_rgba;
         const out_cp: u32 = if (hidden) ' ' else cp;
+        const link_bits: u32 = (@as(u32, self.cur_link_id) << cell_link_shift) & cell_link_mask;
 
         if (w == 2 and self.cur.cols >= 2) {
             if (self.cur.cx + 1 >= self.cur.cols) {
@@ -1195,6 +1866,7 @@ pub const Pane = struct {
                         grid[end_idx] = self.blankCell();
                         self.markRowDirty(self.cur.cy);
                     }
+                    self.setRowWrapped(self.cur.cy, true);
                     self.cur.cx = 0;
                     self.cur.pending_wrap = false;
                     if (vt.cursor_linefeed(&self.cur)) {
@@ -1213,13 +1885,13 @@ pub const Pane = struct {
                     .cp = out_cp,
                     .fg_rgba = cell_fg,
                     .bg_rgba = cell_bg,
-                    .attrs = self.cur_attrs | cell_attr_wide,
+                    .attrs = self.cur_attrs | cell_attr_wide | link_bits,
                 };
                 grid[idx + 1] = .{
                     .cp = 0,
                     .fg_rgba = cell_fg,
                     .bg_rgba = cell_bg,
-                    .attrs = self.cur_attrs | cell_attr_spacer,
+                    .attrs = self.cur_attrs | cell_attr_spacer | link_bits,
                 };
                 self.markRowDirty(self.cur.cy);
             }
@@ -1241,7 +1913,7 @@ pub const Pane = struct {
                 .cp = out_cp,
                 .fg_rgba = cell_fg,
                 .bg_rgba = cell_bg,
-                .attrs = self.cur_attrs,
+                .attrs = self.cur_attrs | link_bits,
             };
             self.markRowDirty(self.cur.cy);
         }
@@ -1338,6 +2010,10 @@ pub const Pane = struct {
                 self.mode_grapheme = false;
                 self.mode_report_visibility = false;
                 self.mode_inband_resize = false;
+                self.kitty_kb_main_len = 0;
+                self.kitty_kb_alt_len = 0;
+                self.cur_link_id = 0;
+                if (self.kitty_gfx_state) |kg| kg.reset();
                 self.dyn_fg = null;
                 self.dyn_bg = null;
                 self.dyn_cursor = null;
@@ -1347,6 +2023,7 @@ pub const Pane = struct {
                 self.resetTabstops();
                 self.clearSlice(self.cells);
                 self.clearSlice(self.alt_cells);
+                if (self.row_wrapped.len > 0) @memset(self.row_wrapped, false);
                 self.full_dirty = true;
             },
             else => {},
@@ -1367,7 +2044,8 @@ pub const Pane = struct {
             for (0..n) |ri| {
                 const roff = ri * c;
                 if (roff + c <= grid.len) {
-                    self.pushScrollbackRow(grid[roff .. roff + c]);
+                    const wr = if (ri < self.row_wrapped.len) self.row_wrapped[ri] else false;
+                    self.pushScrollbackRow(grid[roff .. roff + c], wr);
                 }
             }
         }
@@ -1376,6 +2054,14 @@ pub const Pane = struct {
             std.mem.copyForwards(sgtg2.TermCell, grid[start .. end - shift], grid[start + shift .. end]);
         }
         self.clearSlice(grid[end - shift .. end]);
+        if (!self.cur.alt_screen and @as(usize, bottom) < self.row_wrapped.len) {
+            const t_u: usize = top;
+            const b_u: usize = bottom;
+            if (n < region_rows) {
+                std.mem.copyForwards(bool, self.row_wrapped[t_u .. b_u + 1 - n], self.row_wrapped[t_u + n .. b_u + 1]);
+            }
+            @memset(self.row_wrapped[b_u + 1 - n .. b_u + 1], false);
+        }
         self.full_dirty = true;
     }
 
@@ -1388,20 +2074,19 @@ pub const Pane = struct {
         const start = @as(usize, top) * c;
         const end = (@as(usize, bottom) + 1) * c;
         if (end > grid.len) return;
-        // Record scrolled-off primary-screen lines into scrollback history
-        if (!self.cur.alt_screen and top == 0 and self.scrollback != null) {
-            for (0..n) |ri| {
-                const roff = ri * c;
-                if (roff + c <= grid.len) {
-                    self.pushScrollbackRow(grid[roff .. roff + c]);
-                }
-            }
-        }
         const shift = n * c;
         if (shift < end - start) {
             std.mem.copyBackwards(sgtg2.TermCell, grid[start + shift .. end], grid[start .. end - shift]);
         }
         self.clearSlice(grid[start .. start + shift]);
+        if (!self.cur.alt_screen and @as(usize, bottom) < self.row_wrapped.len) {
+            const t_u: usize = top;
+            const b_u: usize = bottom;
+            if (n < region_rows) {
+                std.mem.copyBackwards(bool, self.row_wrapped[t_u + n .. b_u + 1], self.row_wrapped[t_u .. b_u + 1 - n]);
+            }
+            @memset(self.row_wrapped[t_u .. t_u + n], false);
+        }
         self.full_dirty = true;
     }
 
@@ -1437,6 +2122,14 @@ pub const Pane = struct {
                 };
                 var rbuf: [32]u8 = undefined;
                 if (std.fmt.bufPrint(&rbuf, "\x1b[?{d};{d}$y", .{ mode, status })) |s| {
+                    self.writeReply(s);
+                } else |_| {}
+                return;
+            }
+            if (p.intermediate == 0 and final == 'u') {
+                // Kitty keyboard protocol query: CSI ? u -> CSI ? <flags> u
+                var rbuf: [24]u8 = undefined;
+                if (std.fmt.bufPrint(&rbuf, "\x1b[?{d}u", .{self.kittyKbFlags()})) |s| {
                     self.writeReply(s);
                 } else |_| {}
                 return;
@@ -1513,6 +2206,7 @@ pub const Pane = struct {
                                 self.saved_main_cur = self.cur;
                                 self.cur = vt.cursor_init(self.cols, self.rows);
                                 self.cur.alt_screen = true;
+                                self.kitty_kb_alt_len = 0;
                                 self.clearSelection();
                                 self.clearSlice(self.alt_cells);
                                 self.full_dirty = true;
@@ -1529,6 +2223,7 @@ pub const Pane = struct {
                             if (enable and !self.cur.alt_screen) {
                                 self.saved_main_cur = self.cur;
                                 self.cur.alt_screen = true;
+                                self.kitty_kb_alt_len = 0;
                                 self.clearSelection();
                                 if (mode == 1047) self.clearSlice(self.alt_cells);
                                 self.full_dirty = true;
@@ -1553,6 +2248,17 @@ pub const Pane = struct {
                 if (vt.parser_param_raw(p, 0, 0) == 0) {
                     self.writeReply("\x1b[>1;10;0c");
                 }
+            } else if (p.intermediate == 0 and final == 'u') {
+                // Kitty keyboard protocol push: CSI > flags u
+                const flags: u8 = @truncate(vt.parser_param_raw(p, 0, 0));
+                self.kittyKbPush(flags);
+            }
+            return;
+        }
+        if (p.private_prefix == '<') {
+            if (p.intermediate == 0 and final == 'u') {
+                // Kitty keyboard protocol pop: CSI < n u
+                self.kittyKbPop(vt.parser_param(p, 0, 1));
             }
             return;
         }
@@ -1562,6 +2268,11 @@ pub const Pane = struct {
                 if (vt.parser_param_raw(p, 0, 0) == 0) {
                     self.writeReply("\x1bP!|00000000\x1b\\");
                 }
+            } else if (p.intermediate == 0 and final == 'u') {
+                // Kitty keyboard protocol set/or/andnot: CSI = flags ; mode u
+                const flags: u8 = @truncate(vt.parser_param_raw(p, 0, 0));
+                const mode: u16 = vt.parser_param(p, 1, 1);
+                self.kittyKbSet(flags, mode);
             }
             return;
         }
@@ -1698,15 +2409,25 @@ pub const Pane = struct {
                 switch (mode) {
                     0 => {
                         if (cur_idx < grid.len) self.clearSlice(grid[cur_idx..]);
+                        if (!self.cur.alt_screen and self.cur.cy < self.row_wrapped.len) {
+                            @memset(self.row_wrapped[self.cur.cy..], false);
+                        }
                         self.full_dirty = true;
                     },
                     1 => {
                         const end = @min(cur_idx + 1, grid.len);
                         self.clearSlice(grid[0..end]);
+                        if (!self.cur.alt_screen and self.row_wrapped.len > 0) {
+                            const upto = @min(@as(usize, self.cur.cy) + 1, self.row_wrapped.len);
+                            @memset(self.row_wrapped[0..upto], false);
+                        }
                         self.full_dirty = true;
                     },
                     2 => {
                         self.clearSlice(grid);
+                        if (!self.cur.alt_screen and self.row_wrapped.len > 0) {
+                            @memset(self.row_wrapped, false);
+                        }
                         self.full_dirty = true;
                     },
                     3 => {
@@ -1727,9 +2448,15 @@ pub const Pane = struct {
                 const row_end = @min(row_off + c, grid.len);
                 const cx_off = @min(row_off + self.cur.cx, row_end);
                 switch (mode) {
-                    0 => self.clearSlice(grid[cx_off..row_end]),
+                    0 => {
+                        self.clearSlice(grid[cx_off..row_end]);
+                        self.setRowWrapped(self.cur.cy, false);
+                    },
                     1 => self.clearSlice(grid[row_off..@min(cx_off + 1, row_end)]),
-                    2 => self.clearSlice(grid[row_off..row_end]),
+                    2 => {
+                        self.clearSlice(grid[row_off..row_end]);
+                        self.setRowWrapped(self.cur.cy, false);
+                    },
                     else => {},
                 }
                 self.markRowDirty(self.cur.cy);
@@ -1973,6 +2700,43 @@ pub const Pane = struct {
                 const idx = std.fmt.parseInt(u8, idx_s, 10) catch continue;
                 self.palette_override[idx] = 0;
             }
+        } else if (std.mem.startsWith(u8, s, "8;")) {
+            // OSC 8;params;uri (hyperlinks)
+            const rest = s[2..];
+            const semi = std.mem.indexOfScalar(u8, rest, ';') orelse return;
+            const params = rest[0..semi];
+            const uri = rest[semi + 1 ..];
+            if (uri.len == 0) {
+                self.cur_link_id = 0;
+                return;
+            }
+            const gpa = self.alloc orelse return;
+            if (self.hyperlinks == null) {
+                const tbl = gpa.alloc(HyperlinkEntry, MAX_HYPERLINKS) catch return;
+                @memset(tbl, .{});
+                self.hyperlinks = tbl;
+            }
+            const tbl = self.hyperlinks.?;
+            var id_hash: u64 = 0;
+            var pit = std.mem.splitScalar(u8, params, ':');
+            while (pit.next()) |kv| {
+                if (std.mem.startsWith(u8, kv, "id=")) {
+                    id_hash = std.hash.Wyhash.hash(0, kv[3..]);
+                    break;
+                }
+            }
+            const capped_uri = uri[0..@min(uri.len, MAX_HYPERLINK_URI)];
+            for (tbl, 0..) |*e, idx| {
+                if (e.uri_len == capped_uri.len and e.id_hash == id_hash and std.mem.eql(u8, e.slice(), capped_uri)) {
+                    self.cur_link_id = @intCast(idx + 1);
+                    return;
+                }
+            }
+            const slot_idx: usize = self.hyperlink_next % MAX_HYPERLINKS;
+            self.hyperlink_next = @intCast((slot_idx + 1) % MAX_HYPERLINKS);
+            tbl[slot_idx] = .{ .uri_len = @intCast(capped_uri.len), .id_hash = id_hash };
+            @memcpy(tbl[slot_idx].uri[0..capped_uri.len], capped_uri);
+            self.cur_link_id = @intCast(slot_idx + 1);
         } else if (std.mem.startsWith(u8, s, "7;file://")) {
             // OSC 7 CWD reporting: file://host/path
             const rest = s["7;file://".len..];
@@ -2123,7 +2887,16 @@ pub const Pane = struct {
             }
         }
 
+        if (self.kitty_gfx_state) |kg| {
+            slot.meta.image_count = kg.emitPlacements(slot, self.pad_x, self.pad_y, self.cell_w, self.cell_h, sb_off);
+        } else {
+            slot.meta.image_count = 0;
+        }
+
+        const pub_full = self.full_dirty;
+        const pub_dirty = slot.meta.row_dirty;
         const gen = self.writer.commitFrame();
+        self.phone_client.onPaneUpdated(gen, pub_dirty, pub_full);
         self.full_dirty = false;
         self.dirty_rows = @splat(0);
         self.has_published = true;

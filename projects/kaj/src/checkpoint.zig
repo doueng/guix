@@ -146,6 +146,8 @@ pub const RestoredPane = struct {
     arg1_len: usize = 0,
     arg2_buf: [256]u8 = @splat(0),
     arg2_len: usize = 0,
+    values_path_buf: [512]u8 = @splat(0),
+    values_path_len: usize = 0,
 
     pub fn title(self: *const RestoredPane) []const u8 {
         return self.title_buf[0..self.title_len];
@@ -161,6 +163,9 @@ pub const RestoredPane = struct {
     }
     pub fn arg2(self: *const RestoredPane) []const u8 {
         return self.arg2_buf[0..self.arg2_len];
+    }
+    pub fn valuesPath(self: *const RestoredPane) []const u8 {
+        return self.values_path_buf[0..self.values_path_len];
     }
 };
 
@@ -225,6 +230,9 @@ pub fn parseCheckpointEdn(src: []const u8, out: []RestoredPane) ParsedCheckpoint
             } else if (std.mem.startsWith(u8, src[pos..], ":cwd ")) {
                 pos += ":cwd ".len;
                 item.cwd_len = readEdnQuoted(src, &pos, &item.cwd_buf) orelse 0;
+            } else if (std.mem.startsWith(u8, src[pos..], ":values-path ")) {
+                pos += ":values-path ".len;
+                item.values_path_len = readEdnQuoted(src, &pos, &item.values_path_buf) orelse 0;
             } else if (std.mem.startsWith(u8, src[pos..], ":argv [")) {
                 pos += ":argv [".len;
                 var ai: usize = 0;

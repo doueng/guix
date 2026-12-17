@@ -85,12 +85,17 @@ pub const SegelIpc = struct {
     }
 
     pub fn attachPane(self: *SegelIpc, pane_id: u32, wl_surface_id: u32, slab_fd: i32, wake_fd: i32) bool {
+        return self.attachPaneWithInput(pane_id, wl_surface_id, slab_fd, wake_fd, -1);
+    }
+
+    pub fn attachPaneWithInput(self: *SegelIpc, pane_id: u32, wl_surface_id: u32, slab_fd: i32, wake_fd: i32, input_fd: i32) bool {
         if (slab_fd < 0 or wake_fd < 0) return false;
         if (!self.ensureSgtgConnected()) return false;
 
         var payload: sgtg2.AttachSurfacePayload = .{
             .surface_id = pane_id,
             .wl_surface_id = wl_surface_id,
+            .flags = if (input_fd >= 0) 1 else 0,
         };
         const tag = std.fmt.bufPrint(&payload.tag, "kaj-pane-{d}", .{pane_id}) catch "";
         if (tag.len < payload.tag.len) payload.tag[tag.len] = 0;
@@ -99,8 +104,39 @@ pub const SegelIpc = struct {
             .opcode = @intFromEnum(sgtg2.KajOp.attach_surface),
             .payload_len = @sizeOf(sgtg2.AttachSurfacePayload),
         };
-        const fds = [_]i32{ slab_fd, wake_fd };
+        const fds3 = [_]i32{ slab_fd, wake_fd, input_fd };
+        const fds_slice: []const i32 = if (input_fd >= 0) fds3[0..3] else fds3[0..2];
+        sgtg2.sendMsgWithFds(self.sgtg_fd, hdr, std.mem.asBytes(&payload), fds_slice) catch {
+            _ = linux.close(self.sgtg_fd);
+            self.sgtg_fd = -1;
+            return false;
+        };
+        return true;
+    }
+
+    pub fn attachImage(self: *SegelIpc, payload: sgtg2.AttachImagePayload, img_fd: i32) bool {
+        if (img_fd < 0) return false;
+        if (!self.ensureSgtgConnected()) return false;
+        const hdr: sgtg2.MsgHeader = .{
+            .opcode = @intFromEnum(sgtg2.KajOp.attach_image),
+            .payload_len = @sizeOf(sgtg2.AttachImagePayload),
+        };
+        const fds = [_]i32{img_fd};
         sgtg2.sendMsgWithFds(self.sgtg_fd, hdr, std.mem.asBytes(&payload), &fds) catch {
+            _ = linux.close(self.sgtg_fd);
+            self.sgtg_fd = -1;
+            return false;
+        };
+        return true;
+    }
+
+    pub fn dropImage(self: *SegelIpc, payload: sgtg2.DropImagePayload) bool {
+        if (!self.ensureSgtgConnected()) return false;
+        const hdr: sgtg2.MsgHeader = .{
+            .opcode = @intFromEnum(sgtg2.KajOp.drop_image),
+            .payload_len = @sizeOf(sgtg2.DropImagePayload),
+        };
+        sgtg2.sendMsgWithFds(self.sgtg_fd, hdr, std.mem.asBytes(&payload), &.{}) catch {
             _ = linux.close(self.sgtg_fd);
             self.sgtg_fd = -1;
             return false;
