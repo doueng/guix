@@ -8,6 +8,8 @@ const hints = @import("hints.zig");
 const checkpoint = @import("checkpoint.zig");
 const vt_pane = @import("vt_pane.zig");
 const phone = @import("phone.zig");
+const wayland = @import("wayland.zig");
+const pty = @import("pty.zig");
 
 test "Malm tabs: close-heir right else left, close confirmation guard, and move" {
     var s: tabs.TabStrip = .{};
@@ -178,4 +180,91 @@ test "Verified Malm VT500: UTF-8, 256/truecolor SGR, scroll regions, alt-screen,
     pane.feedVt("\x1b[9999999;9999999H\x1b[65535A\x1b[65535B\xff\xfe\xc0\xaf\xed\xa0\x80OK", 140);
     try std.testing.expect(pane.cur.cx < pane.cur.cols);
     try std.testing.expect(pane.cur.cy < pane.cur.rows);
+}
+
+test "Checkpoint EDN format + parse round-trip" {
+    var buf: [2048]u8 = undefined;
+    const edn = try checkpoint.formatCheckpointEdn(1, &.{
+        .{ .pane_id = 1, .title = "skal", .cwd = "/home/engstrand/guix", .argv0 = "skal" },
+        .{ .pane_id = 2, .title = "tern \"dev\"", .cwd = "/tmp", .argv0 = "tern", .arg1 = "--resume", .arg2 = "/tmp/s.edn" },
+    }, &buf);
+    var out: [8]checkpoint.RestoredPane = @splat(.{});
+    const parsed = checkpoint.parseCheckpointEdn(edn, &out);
+    try std.testing.expectEqual(@as(usize, 1), parsed.active);
+    try std.testing.expectEqual(@as(usize, 2), parsed.count);
+    try std.testing.expectEqualStrings("skal", out[0].title());
+    try std.testing.expectEqualStrings("/home/engstrand/guix", out[0].cwd());
+    try std.testing.expectEqualStrings("skal", out[0].argv0());
+    try std.testing.expectEqualStrings("tern \"dev\"", out[1].title());
+    try std.testing.expectEqualStrings("tern", out[1].argv0());
+    try std.testing.expectEqualStrings("--resume", out[1].arg1());
+    try std.testing.expectEqualStrings("/tmp/s.edn", out[1].arg2());
+}
+
+test "Wayland US evdev key translation (VT sequences, Ctrl/Alt/Super, shortcuts)" {
+    // Plain 'a' and Shift+'a'
+    const a = wayland.translateKey(wayland.KEY_A, .{});
+    try std.testing.expectEqualStrings("a", a.bytes.buf[0..a.bytes.len]);
+    const cap_a = wayland.translateKey(wayland.KEY_A, .{ .shift = true });
+    try std.testing.expectEqualStrings("A", cap_a.bytes.buf[0..cap_a.bytes.len]);
+
+    // Ctrl+C -> 0x03
+    const ctrl_c = wayland.translateKey(wayland.KEY_C, .{ .ctrl = true });
+    try std.testing.expectEqual(@as(u8, 0x03), ctrl_c.bytes.buf[0]);
+
+    // Ctrl+Up -> \x1b[1;5A
+    const ctrl_up = wayland.translateKey(wayland.KEY_UP, .{ .ctrl = true });
+    try std.testing.expectEqualStrings("\x1b[1;5A", ctrl_up.bytes.buf[0..ctrl_up.bytes.len]);
+
+    // Super+Left / Super+Right -> Ctrl-A / Ctrl-E (matching ghostty/config)
+    const s_left = wayland.translateKey(wayland.KEY_LEFT, .{ .super = true });
+    try std.testing.expectEqual(@as(u8, 0x01), s_left.bytes.buf[0]);
+    const s_right = wayland.translateKey(wayland.KEY_RIGHT, .{ .super = true });
+    try std.testing.expectEqual(@as(u8, 0x05), s_right.bytes.buf[0]);
+
+    // Shortcuts
+    try std.testing.expectEqual(wayland.ActionKind.paste, wayland.translateKey(wayland.KEY_V, .{ .ctrl = true, .shift = true }).action);
+    try std.testing.expectEqual(wayland.ActionKind.tab_new, wayland.translateKey(wayland.KEY_T, .{ .ctrl = true, .shift = true }).action);
+    try std.testing.expectEqual(@as(i32, 10), wayland.translateKey(wayland.KEY_PAGEUP, .{ .shift = true }).scroll);
+}
+
+test "ARGB->RGBA packing, resizeFromPixels metrics, and real POSIX PTY drain" {
+    // ARGB 0xFF112233 (R=0x11, G=0x22, B=0x33) -> segel RGBA 0xFF332211
+    try std.testing.expectEqual(@as(u32, 0xFF332211), vt_pane.argbToRgba(0xFF112233));
+
+    const gpa = std.testing.allocator;
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 9, 40, 12);
+    defer pane.deinit(gpa);
+    pane.enableScrollback(gpa);
+
+    try pane.resizeFromPixels(gpa, 1280, 800, 240);
+    try std.testing.expect(pane.cols >= 80);
+    try std.testing.expect(pane.rows >= 20);
+    try std.testing.expect(pane.slab_ro.?.hdr.asc > 0);
+    try std.testing.expect(pane.slab_ro.?.hdr.cell_w > 0);
+    try std.testing.expect(pane.slab_ro.?.hdr.cell_h > 0);
+
+    // Spawn a real shell on a POSIX PTY and verify output lands in SGTG v2 slab
+    try pane.spawnPty("/tmp", &.{ "/bin/sh", "-c", "printf KAJ_PTY_OK" });
+    var found = false;
+    var tries: usize = 0;
+    while (tries < 50) : (tries += 1) {
+        var pfd = [_]std.os.linux.pollfd{.{ .fd = pane.pty_master_fd, .events = std.os.linux.POLL.IN, .revents = 0 }};
+        _ = std.os.linux.poll(&pfd, 1, 20);
+        var eof = false;
+        _ = pane.drainPty(1000 + @as(i64, @intCast(tries * 20)), &eof);
+        _ = pane.publishIfDue(1000 + @as(i64, @intCast(tries * 20)));
+        if (sgtg2.beginRead(pane.slab_ro.?)) |snap| {
+            var line: [32]u8 = undefined;
+            const n = @min(@as(usize, snap.meta.cols), line.len);
+            for (0..n) |i| line[i] = @truncate(snap.slot.cells[i].cp);
+            if (std.mem.indexOf(u8, line[0..n], "KAJ_PTY_OK") != null) {
+                found = true;
+                break;
+            }
+        }
+        if (eof) break;
+    }
+    try std.testing.expect(found);
 }

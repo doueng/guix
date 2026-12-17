@@ -1,10 +1,13 @@
 //! kaj — Zig/Malm Session Multiplexer Daemon & CLI (`kaj server`, `kaj ctl`, `kaj status`).
 //!
-//! Replaces closed-source Rex + brygga hub + brygga-panes with a single MIT-licensed
-//! daemon speaking SGTG v2 directly to `segel`, serving local control over
-//! `$XDG_RUNTIME_DIR/kaj/kaj.sock` (SO_PEERCRED uid-verified, zero TCP ports),
-//! writing `$XDG_RUNTIME_DIR/kaj/kaj.pid` for `kaj-save` Shepherd shutdown, and
-//! streaming binary cell-grid deltas + structured `skal` values to `varv.web`.
+//! Pure-Zig zero-libc static musl binary replacing closed-source Rex + brygga hub
+//! + brygga-panes with a single MIT-licensed daemon:
+//!   - POSIX PTY + Z3-verified Malm VT500/UTF-8 engine (`vt.malm`)
+//!   - Pure-Zig Wayland `dev.engstrand.KajPane` xdg_toplevel windows + US evdev input
+//!   - Direct SGTG v2 triple-buffered sealed-memfd slabs + `segel` atomic tab reconciliation
+//!   - SO_PEERCRED uid-verified local Unix control socket (`$XDG_RUNTIME_DIR/kaj/kaj.sock`)
+//!   - Reboot-safe atomic checkpoint/restore (`~/.local/state/kaj/checkpoint.edn`) + `kaj-save`
+//!   - Binary cell-grid delta streaming & interactive input for `varv.web` phone PWA
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
@@ -15,6 +18,10 @@ const vt_pane = @import("vt_pane.zig");
 const checkpoint = @import("checkpoint.zig");
 const hints = @import("hints.zig");
 const phone = @import("phone.zig");
+const pty = @import("pty.zig");
+const wayland = @import("wayland.zig");
+const segel_ipc = @import("segel_ipc.zig");
+const osc7577 = @import("osc7577.zig");
 
 var stop_requested = std.atomic.Value(bool).init(false);
 
@@ -32,19 +39,45 @@ fn stateDir(buf: *[256]u8) []const u8 {
     return std.fmt.bufPrint(buf, "{s}/.local/state/kaj", .{home}) catch "/tmp/kaj-state";
 }
 
+fn nowMs() i64 {
+    return @intCast(@divTrunc(sys.nanoTimestamp(), 1_000_000));
+}
+
+fn writeJsonEscaped(w: *checkpoint.BufWriter, s: []const u8) !void {
+    for (s) |ch| {
+        switch (ch) {
+            '"' => try w.writeAll("\\\""),
+            '\\' => try w.writeAll("\\\\"),
+            '\n' => try w.writeAll("\\n"),
+            '\r' => try w.writeAll("\\r"),
+            '\t' => try w.writeAll("\\t"),
+            else => {
+                if (ch >= 0x20) try w.writeByte(ch);
+            },
+        }
+    }
+}
+
 const Daemon = struct {
     gpa: std.mem.Allocator,
     strip: tabs.TabStrip = .{},
     panes: [limits.panes_max]vt_pane.Pane = @splat(.{}),
     next_pane_id: u32 = 1,
     listen_fd: i32 = -1,
+    rdir_buf: [256]u8 = @splat(0),
+    rdir_len: usize = 0,
     sock_path: [300]u8 = @splat(0),
     pid_path: [300]u8 = @splat(0),
+    wl: ?wayland.WaylandClient = null,
+    segel: segel_ipc.SegelIpc = .{},
+    last_meta_ms: i64 = 0,
+    reconcile_due_ms: i64 = 0,
+    reconcile_raise: bool = false,
 
     fn init(gpa: std.mem.Allocator) !Daemon {
         var d: Daemon = .{ .gpa = gpa };
-        var rdir_buf: [256]u8 = undefined;
-        const rdir = runtimeDir(&rdir_buf);
+        const rdir = runtimeDir(&d.rdir_buf);
+        d.rdir_len = rdir.len;
         checkpoint.ensureDir0700(rdir);
 
         var sdir_buf: [256]u8 = undefined;
@@ -86,35 +119,186 @@ const Daemon = struct {
         }
         d.listen_fd = sfd;
 
-        // Open one initial pane so status/phone always have a live default tab
-        _ = try d.createPane(120, 40);
+        // Connect to desktop Wayland compositor and segel SGTG v2 / ctl sockets if present
+        d.wl = wayland.WaylandClient.connect();
+        d.segel = segel_ipc.SegelIpc.init();
+
+        // Restore saved tabs from checkpoint.edn if present, otherwise open 1 default shell pane
+        const restored = d.restoreFromCheckpoint();
+        if (restored == 0) {
+            _ = try d.createPane(120, 40, "", &.{}, null);
+        }
+        const focus_on_start = if (sys.getenv("KAJ_FOCUS")) |v| std.mem.eql(u8, v, "1") else false;
+        d.publishWindowsAndScheduleReconcile(focus_on_start);
         return d;
     }
 
     fn deinit(self: *Daemon) void {
         self.saveCheckpoint();
-        for (&self.panes) |*p| if (p.used) p.deinit(self.gpa);
+        for (&self.panes) |*p| {
+            if (p.used) {
+                self.segel.detachPane(p.id);
+                if (self.wl) |*wl| wl.destroyWindow(p.id);
+                p.deinit(self.gpa);
+            }
+        }
+        if (self.wl) |*wl| wl.deinit();
+        self.segel.deinit();
         if (self.listen_fd >= 0) _ = linux.close(self.listen_fd);
         _ = linux.unlink(@ptrCast(&self.sock_path));
         _ = linux.unlink(@ptrCast(&self.pid_path));
     }
 
-    fn createPane(self: *Daemon, cols: u16, rows: u16) !u32 {
+    fn restoreFromCheckpoint(self: *Daemon) usize {
+        var sdir_buf: [256]u8 = undefined;
+        const sdir = stateDir(&sdir_buf);
+        var path_buf: [320]u8 = undefined;
+        const path = std.fmt.bufPrint(&path_buf, "{s}/checkpoint.edn", .{sdir}) catch return 0;
+
+        var raw_buf: [65536]u8 = undefined;
+        const raw = checkpoint.readFileToBuf(path, &raw_buf) orelse return 0;
+        var items: [limits.tabs_max]checkpoint.RestoredPane = @splat(.{});
+        const parsed = checkpoint.parseCheckpointEdn(raw, &items);
+        if (parsed.count == 0) return 0;
+
+        var opened: usize = 0;
+        for (items[0..parsed.count]) |*it| {
+            var argv_arr: [3][]const u8 = .{ "", "", "" };
+            var argc: usize = 0;
+            // Only honor checkpoint argv if binary is in the OSC 7577 allowlist
+            const a0 = it.argv0();
+            if (a0.len > 0 and isAllowedBinary(a0)) {
+                argv_arr[0] = a0;
+                argc = 1;
+                if (it.arg1().len > 0) {
+                    argv_arr[1] = it.arg1();
+                    argc = 2;
+                    if (it.arg2().len > 0) {
+                        argv_arr[2] = it.arg2();
+                        argc = 3;
+                    }
+                }
+            }
+            const t_opt: ?[]const u8 = if (it.title().len > 0) it.title() else null;
+            _ = self.createPane(120, 40, it.cwd(), argv_arr[0..argc], t_opt) catch continue;
+            opened += 1;
+        }
+        if (opened > 0 and parsed.active < self.strip.count) {
+            self.strip.active = parsed.active;
+        }
+        return opened;
+    }
+
+    fn isAllowedBinary(bin: []const u8) bool {
+        for (osc7577.default_allowlist) |allowed| {
+            if (std.mem.eql(u8, bin, allowed)) return true;
+        }
+        return false;
+    }
+
+    fn createPane(self: *Daemon, cols: u16, rows: u16, cwd: []const u8, argv: []const []const u8, initial_title: ?[]const u8) !u32 {
         for (&self.panes) |*p| {
             if (!p.used) {
                 const id = self.next_pane_id;
                 self.next_pane_id += 1;
                 try p.initPtyVt(self.gpa, id, cols, rows);
+                p.enableScrollback(self.gpa);
+                if (initial_title) |t| {
+                    p.setTitle(t);
+                    p.explicit_title = false;
+                }
+                // Spawn real shell/program on a POSIX PTY
+                p.spawnPty(cwd, argv) catch {};
+
+                // Publish initial blank frame so SGTG v2 slab is immediately ready
+                _ = p.publishIfDue(nowMs());
+
+                // Attach SGTG v2 slab BEFORE Wayland window maps so segel binds on first set_tag
+                _ = self.segel.attachPane(id, 0, p.slab_fd, p.wake_fd);
+
+                // Create desktop Wayland window (if compositor is connected)
+                if (self.wl) |*wl| {
+                    if (wl.createWindow(id, p.title())) |surf_id| {
+                        p.wl_surface_id = surf_id;
+                        // Re-attach with wl_surface_id and reassert tag for belt-and-suspenders binding
+                        _ = self.segel.attachPane(id, surf_id, p.slab_fd, p.wake_fd);
+                        wl.reassertTag(id);
+                    }
+                }
+
                 _ = tabs.strip_open(&self.strip, id, p.closeGuard());
+                self.publishWindowsAndScheduleReconcile(true);
                 return id;
             }
         }
         return error.TooManyPanes;
     }
 
+    fn closePaneByIndex(self: *Daemon, tab_idx: usize, force: bool) bool {
+        if (tab_idx >= self.strip.count) return false;
+        const pid = self.strip.pane_ids[tab_idx];
+        if (self.findPane(pid)) |p| {
+            self.strip.guards[tab_idx] = p.closeGuard();
+        }
+        if (!tabs.strip_close(&self.strip, tab_idx, force)) return false;
+
+        if (self.findPane(pid)) |p| {
+            self.segel.detachPane(pid);
+            if (self.wl) |*wl| wl.destroyWindow(pid);
+            p.deinit(self.gpa);
+        }
+        self.publishWindowsAndScheduleReconcile(true);
+        return true;
+    }
+
     fn findPane(self: *Daemon, id: u32) ?*vt_pane.Pane {
         for (&self.panes) |*p| if (p.used and p.id == id) return p;
         return null;
+    }
+
+    fn findTabIndex(self: *const Daemon, pane_id: u32) ?usize {
+        for (0..self.strip.count) |i| {
+            if (self.strip.pane_ids[i] == pane_id) return i;
+        }
+        return null;
+    }
+
+    fn activePaneId(self: *const Daemon) ?u32 {
+        if (self.strip.count == 0 or self.strip.active >= self.strip.count) return null;
+        return self.strip.pane_ids[self.strip.active];
+    }
+
+    fn buildTabSnapshots(self: *Daemon, out: *[limits.tabs_max]segel_ipc.TabSnapshot) []const segel_ipc.TabSnapshot {
+        var n: usize = 0;
+        for (0..self.strip.count) |i| {
+            const pid = self.strip.pane_ids[i];
+            const p = self.findPane(pid) orelse continue;
+            out[n] = .{
+                .pane_id = pid,
+                .title = p.title(),
+                .cwd = p.cwd_buf[0..p.cwd_len],
+                .guard = p.closeGuard(),
+            };
+            n += 1;
+        }
+        return out[0..n];
+    }
+
+    fn publishWindowsAndScheduleReconcile(self: *Daemon, raise: bool) void {
+        var snaps: [limits.tabs_max]segel_ipc.TabSnapshot = undefined;
+        const list = self.buildTabSnapshots(&snaps);
+        segel_ipc.SegelIpc.writeWindowsEdn(self.rdir_buf[0..self.rdir_len], self.strip.active, list);
+        self.reconcile_due_ms = nowMs() + 25;
+        if (raise) self.reconcile_raise = true;
+    }
+
+    fn reconcileNow(self: *Daemon, raise: bool) void {
+        var snaps: [limits.tabs_max]segel_ipc.TabSnapshot = undefined;
+        const list = self.buildTabSnapshots(&snaps);
+        segel_ipc.SegelIpc.writeWindowsEdn(self.rdir_buf[0..self.rdir_len], self.strip.active, list);
+        _ = self.segel.reconcileTabs(self.strip.active, list, raise);
+        self.reconcile_due_ms = 0;
+        self.reconcile_raise = false;
     }
 
     fn saveCheckpoint(self: *Daemon) void {
@@ -128,6 +312,7 @@ const Daemon = struct {
         for (0..self.strip.count) |i| {
             const pid = self.strip.pane_ids[i];
             const p = self.findPane(pid) orelse continue;
+            _ = p.refreshProcessMeta();
             items[n] = .{
                 .pane_id = p.id,
                 .title = p.title(),
@@ -143,47 +328,219 @@ const Daemon = struct {
         checkpoint.writeFileAtomic0600(path, edn) catch {};
     }
 
+    fn handleWaylandEvents(self: *Daemon) void {
+        const wl = &(self.wl orelse return);
+        while (wl.popEvent()) |ev| {
+            switch (ev) {
+                .none => {},
+                .configure => |cfg| {
+                    if (self.findPane(cfg.pane_id)) |p| {
+                        p.resizeFromPixels(self.gpa, cfg.width, cfg.height, cfg.scale_120) catch {};
+                        _ = p.publishIfDue(nowMs());
+                        // Re-attach + reassert tag on first map so segel binds reliably
+                        _ = self.segel.attachPane(p.id, p.wl_surface_id, p.slab_fd, p.wake_fd);
+                        wl.reassertTag(p.id);
+                        self.publishWindowsAndScheduleReconcile(self.reconcile_raise);
+                    }
+                },
+                .close => |cl| {
+                    if (self.findTabIndex(cl.pane_id)) |idx| {
+                        _ = self.closePaneByIndex(idx, true);
+                    }
+                },
+                .focus => |f| {
+                    if (self.findPane(f.pane_id)) |p| {
+                        p.setFocused(f.focused);
+                        _ = p.publishIfDue(nowMs());
+                    }
+                    if (f.focused) {
+                        if (self.findTabIndex(f.pane_id)) |idx| {
+                            if (self.strip.active != idx) {
+                                self.strip.active = idx;
+                                var snaps: [limits.tabs_max]segel_ipc.TabSnapshot = undefined;
+                                const list = self.buildTabSnapshots(&snaps);
+                                segel_ipc.SegelIpc.writeWindowsEdn(self.rdir_buf[0..self.rdir_len], self.strip.active, list);
+                            }
+                        }
+                    }
+                },
+                .input => |inp| {
+                    if (self.findPane(inp.pane_id)) |p| {
+                        p.writeInput(inp.data[0..inp.len]);
+                    }
+                },
+                .scroll => |sc| {
+                    if (self.findPane(sc.pane_id)) |p| {
+                        p.scrollBy(sc.lines);
+                        _ = p.publishIfDue(nowMs());
+                    }
+                },
+                .action => |act| {
+                    switch (act.kind) {
+                        .paste => {
+                            if (self.findPane(act.pane_id)) |p| {
+                                var clip: [16384]u8 = undefined;
+                                const n = pty.readClipboard(&clip);
+                                if (n > 0) p.writeInput(clip[0..n]);
+                            }
+                        },
+                        .tab_new => {
+                            var cwd: []const u8 = "";
+                            if (self.findPane(act.pane_id)) |p| cwd = p.cwd_buf[0..p.cwd_len];
+                            _ = self.createPane(120, 40, cwd, &.{}, null) catch {};
+                        },
+                        .tab_close => {
+                            if (self.findTabIndex(act.pane_id)) |idx| {
+                                _ = self.closePaneByIndex(idx, false);
+                            }
+                        },
+                        .tab_prev => {
+                            self.strip.active = tabs.prev_tab_index(self.strip.count, self.strip.active);
+                            self.reconcileNow(true);
+                        },
+                        .tab_next => {
+                            self.strip.active = tabs.next_tab_index(self.strip.count, self.strip.active);
+                            self.reconcileNow(true);
+                        },
+                    }
+                },
+            }
+        }
+    }
+
     fn handleCtlCommand(self: *Daemon, cmd: []const u8, reply_buf: []u8) []const u8 {
         const trimmed = std.mem.trim(u8, cmd, " \t\r\n");
         if (std.mem.eql(u8, trimmed, "status") or std.mem.eql(u8, trimmed, "pane.list")) {
             var w: checkpoint.BufWriter = .{ .buf = reply_buf };
-            w.print("{{\"ok\":true,\"active\":{d},\"tabs\":[", .{self.strip.active}) catch return "{\"ok\":false}\n";
+            w.print("{{\"ok\":true,\"active\":{d},\"wayland\":{s},\"tabs\":[", .{
+                self.strip.active,
+                if (self.wl != null) "true" else "false",
+            }) catch return "{\"ok\":false}\n";
             for (0..self.strip.count) |i| {
                 const pid = self.strip.pane_ids[i];
                 const p = self.findPane(pid);
                 if (i > 0) w.writeByte(',') catch {};
                 const title = if (p) |pp| pp.title() else "";
+                const cwd = if (p) |pp| pp.cwd_buf[0..pp.cwd_len] else "";
                 const cols = if (p) |pp| pp.cols else 120;
                 const rows = if (p) |pp| pp.rows else 40;
                 const mode = if (p) |pp| @tagName(pp.mode) else "pty_vt";
-                w.print("{{\"id\":{d},\"title\":\"{s}\",\"cols\":{d},\"rows\":{d},\"mode\":\"{s}\"}}", .{ pid, title, cols, rows, mode }) catch {};
+                const guard = if (p) |pp| pp.closeGuard() else 0;
+                const st = if (p) |pp| @tagName(pp.agent_status) else "idle";
+                w.print("{{\"id\":{d},\"tag\":\"kaj-pane-{d}\",\"title\":\"", .{ pid, pid }) catch {};
+                writeJsonEscaped(&w, title) catch {};
+                w.writeAll("\",\"cwd\":\"") catch {};
+                writeJsonEscaped(&w, cwd) catch {};
+                w.print("\",\"cols\":{d},\"rows\":{d},\"mode\":\"{s}\",\"guard\":{d},\"status\":\"{s}\"}}", .{
+                    cols, rows, mode, guard, st,
+                }) catch {};
             }
             w.writeAll("]}\n") catch {};
             return w.written();
-        } else if (std.mem.eql(u8, trimmed, "tab.new") or std.mem.eql(u8, trimmed, "mx.tab.new")) {
-            const id = self.createPane(120, 40) catch return "{\"ok\":false,\"error\":\"limit\"}\n";
+        } else if (std.mem.eql(u8, trimmed, "tab.new") or std.mem.eql(u8, trimmed, "mx.tab.new") or std.mem.eql(u8, trimmed, "mx.leader.t_n")) {
+            var cwd: []const u8 = "";
+            if (self.activePaneId()) |aid| {
+                if (self.findPane(aid)) |p| cwd = p.cwd_buf[0..p.cwd_len];
+            }
+            const id = self.createPane(120, 40, cwd, &.{}, null) catch return "{\"ok\":false,\"error\":\"limit\"}\n";
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"active\":{d}}}\n", .{ id, self.strip.active }) catch "{\"ok\":true}\n";
-        } else if (std.mem.eql(u8, trimmed, "tab.close") or std.mem.eql(u8, trimmed, "mx.tab.close")) {
-            const ok = tabs.strip_close(&self.strip, self.strip.active, false);
+        } else if (std.mem.eql(u8, trimmed, "tab.close --force") or std.mem.eql(u8, trimmed, "tab.close!")) {
+            const ok = self.closePaneByIndex(self.strip.active, true);
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":{s},\"active\":{d}}}\n", .{ if (ok) "true" else "false", self.strip.active }) catch "{\"ok\":true}\n";
-        } else if (std.mem.eql(u8, trimmed, "tab.next") or std.mem.eql(u8, trimmed, "mx.tab.next")) {
+        } else if (std.mem.eql(u8, trimmed, "tab.close") or std.mem.eql(u8, trimmed, "mx.tab.close") or std.mem.eql(u8, trimmed, "mx.leader.d") or std.mem.eql(u8, trimmed, "mx.leader.t_d") or std.mem.eql(u8, trimmed, "mx.leader.b_d") or std.mem.eql(u8, trimmed, "mx.leader.w_d")) {
+            const ok = self.closePaneByIndex(self.strip.active, false);
+            return std.fmt.bufPrint(reply_buf, "{{\"ok\":{s},\"active\":{d}}}\n", .{ if (ok) "true" else "false", self.strip.active }) catch "{\"ok\":true}\n";
+        } else if (std.mem.eql(u8, trimmed, "tab.next") or std.mem.eql(u8, trimmed, "mx.tab.next") or std.mem.eql(u8, trimmed, "mx.leader.w_w")) {
             self.strip.active = tabs.next_tab_index(self.strip.count, self.strip.active);
+            self.reconcileNow(true);
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"active\":{d}}}\n", .{self.strip.active}) catch "{\"ok\":true}\n";
         } else if (std.mem.eql(u8, trimmed, "tab.prev") or std.mem.eql(u8, trimmed, "mx.tab.prev")) {
             self.strip.active = tabs.prev_tab_index(self.strip.count, self.strip.active);
+            self.reconcileNow(true);
+            return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"active\":{d}}}\n", .{self.strip.active}) catch "{\"ok\":true}\n";
+        } else if (std.mem.eql(u8, trimmed, "tab.move_left") or std.mem.eql(u8, trimmed, "mx.leader.t_shift_h")) {
+            if (self.strip.active > 0) {
+                _ = tabs.strip_move(&self.strip, self.strip.active, self.strip.active - 1);
+            }
+            self.reconcileNow(true);
+            return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"active\":{d}}}\n", .{self.strip.active}) catch "{\"ok\":true}\n";
+        } else if (std.mem.eql(u8, trimmed, "tab.move_right") or std.mem.eql(u8, trimmed, "mx.leader.t_shift_l")) {
+            if (self.strip.active + 1 < self.strip.count) {
+                _ = tabs.strip_move(&self.strip, self.strip.active, self.strip.active + 1);
+            }
+            self.reconcileNow(true);
+            return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"active\":{d}}}\n", .{self.strip.active}) catch "{\"ok\":true}\n";
+        } else if (std.mem.startsWith(u8, trimmed, "tab.rename ")) {
+            const new_title = std.mem.trim(u8, trimmed["tab.rename ".len..], " \t");
+            if (self.activePaneId()) |aid| {
+                if (self.findPane(aid)) |p| {
+                    p.setTitle(new_title);
+                    if (self.wl) |*wl| wl.setTitle(aid, new_title);
+                    self.reconcileNow(false);
+                    return "{\"ok\":true}\n";
+                }
+            }
+            return "{\"ok\":false,\"error\":\"no-active-pane\"}\n";
+        } else if (std.mem.eql(u8, trimmed, "focus")) {
+            if (self.strip.count == 0) {
+                _ = self.createPane(120, 40, "", &.{}, null) catch return "{\"ok\":false}\n";
+            }
+            self.reconcileNow(true);
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"active\":{d}}}\n", .{self.strip.active}) catch "{\"ok\":true}\n";
         } else if (std.mem.eql(u8, trimmed, "checkpoint")) {
             self.saveCheckpoint();
             return "{\"ok\":true,\"checkpoint\":true}\n";
-        } else if (std.mem.startsWith(u8, trimmed, "tab.select ")) {
-            const slot = std.fmt.parseInt(usize, trimmed["tab.select ".len..], 10) catch 0;
+        } else if (std.mem.startsWith(u8, trimmed, "tab.select ") or std.mem.startsWith(u8, trimmed, "mx.tab.select_")) {
+            const num_s = if (std.mem.startsWith(u8, trimmed, "tab.select "))
+                trimmed["tab.select ".len..]
+            else
+                trimmed["mx.tab.select_".len..];
+            const slot = std.fmt.parseInt(usize, std.mem.trim(u8, num_s, " \t"), 10) catch 0;
+            if (self.strip.count == 0) {
+                _ = self.createPane(120, 40, "", &.{}, null) catch {};
+            }
             const idx = tabs.select_slot_index(self.strip.count, slot);
             if (idx < self.strip.count) self.strip.active = idx;
+            self.reconcileNow(true);
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"active\":{d}}}\n", .{self.strip.active}) catch "{\"ok\":true}\n";
-        } else if (std.mem.startsWith(u8, trimmed, "phone.frame ")) {
-            const pid = std.fmt.parseInt(u32, trimmed["phone.frame ".len..], 10) catch 0;
+        } else if (std.mem.startsWith(u8, trimmed, "input ")) {
+            // `input <pane_id> <base64>`
+            const rest = trimmed["input ".len..];
+            const sp = std.mem.indexOfScalar(u8, rest, ' ') orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
+            const pid = std.fmt.parseInt(u32, rest[0..sp], 10) catch return "{\"ok\":false,\"error\":\"bad-id\"}\n";
+            const b64 = std.mem.trim(u8, rest[sp + 1 ..], " \t");
             const p = self.findPane(pid) orelse return "{\"ok\":false,\"error\":\"no-pane\"}\n";
-            _ = p.publishIfDue(@intCast(@divTrunc(sys.nanoTimestamp(), 1_000_000)));
+            var dec_buf: [4096]u8 = undefined;
+            const dec_len = std.base64.standard.Decoder.calcSizeForSlice(b64) catch return "{\"ok\":false,\"error\":\"bad-b64\"}\n";
+            if (dec_len > dec_buf.len) return "{\"ok\":false,\"error\":\"too-large\"}\n";
+            std.base64.standard.Decoder.decode(dec_buf[0..dec_len], b64) catch return "{\"ok\":false,\"error\":\"bad-b64\"}\n";
+            p.writeInput(dec_buf[0..dec_len]);
+            return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"bytes\":{d}}}\n", .{dec_len}) catch "{\"ok\":true}\n";
+        } else if (std.mem.startsWith(u8, trimmed, "hints ") or std.mem.eql(u8, trimmed, "hints")) {
+            const pid: u32 = if (std.mem.startsWith(u8, trimmed, "hints "))
+                (std.fmt.parseInt(u32, std.mem.trim(u8, trimmed["hints ".len..], " \t"), 10) catch 0)
+            else
+                (self.activePaneId() orelse 0);
+            const p = self.findPane(pid) orelse return "{\"ok\":false,\"error\":\"no-pane\"}\n";
+            _ = p.publishIfDue(nowMs());
+            const sl = p.slab_ro orelse return "{\"ok\":false,\"error\":\"no-slab\"}\n";
+            const snap = sgtg2.beginRead(sl) orelse return "{\"ok\":true,\"hints\":[]}\n";
+            var matches: [limits.hints_max]hints.HintMatch = undefined;
+            const n = hints.extractFromSlot(snap.slot, &snap.meta, p.cell_w, p.cell_h, &matches);
+            var w: checkpoint.BufWriter = .{ .buf = reply_buf };
+            w.print("{{\"ok\":true,\"pane_id\":{d},\"hints\":[", .{p.id}) catch return "{\"ok\":false}\n";
+            for (matches[0..n], 0..) |*m, i| {
+                if (i > 0) w.writeByte(',') catch {};
+                w.print("{{\"row\":{d},\"col\":{d},\"x\":{d},\"y\":{d},\"text\":\"", .{ m.row, m.col_start, m.x_px, m.y_px }) catch {};
+                writeJsonEscaped(&w, m.textSlice()) catch {};
+                w.writeAll("\"}") catch {};
+            }
+            w.writeAll("]}\n") catch {};
+            return w.written();
+        } else if (std.mem.startsWith(u8, trimmed, "phone.frame ")) {
+            const pid = std.fmt.parseInt(u32, std.mem.trim(u8, trimmed["phone.frame ".len..], " \t"), 10) catch 0;
+            const p = self.findPane(pid) orelse return "{\"ok\":false,\"error\":\"no-pane\"}\n";
+            _ = p.publishIfDue(nowMs());
             const sl = p.slab_ro orelse return "{\"ok\":false,\"error\":\"no-slab\"}\n";
             var pc: phone.PhoneClient = .{ .pane_id = @intCast(p.id) };
             pc.onPaneUpdated(@max(sl.hdr.pub_gen, 1), @splat(std.math.maxInt(u64)), true);
@@ -201,28 +558,139 @@ const Daemon = struct {
         sa.handler = .{ .handler = handleSignal };
         _ = linux.sigaction(linux.SIG.TERM, &sa, null);
         _ = linux.sigaction(linux.SIG.INT, &sa, null);
+        // Ignore SIGPIPE so closed client sockets never kill the daemon
+        var ign = std.mem.zeroes(linux.Sigaction);
+        ign.handler = .{ .handler = linux.SIG.IGN };
+        _ = linux.sigaction(linux.SIG.PIPE, &ign, null);
 
-        var pfd = [_]linux.pollfd{.{ .fd = self.listen_fd, .events = linux.POLL.IN, .revents = 0 }};
-        var req_buf: [4096]u8 = undefined;
+        var pfds: [limits.panes_max + 4]linux.pollfd = undefined;
+        var pfd_pane_idx: [limits.panes_max + 4]usize = undefined;
+        var req_buf: [8192]u8 = undefined;
         var reply_buf: [65536]u8 = undefined;
 
         while (!stop_requested.load(.acquire)) {
-            _ = linux.poll(&pfd, 1, 50);
-            const now_ms: i64 = @intCast(@divTrunc(sys.nanoTimestamp(), 1_000_000));
+            var nfds: usize = 0;
+
+            // Slot 0: kaj.sock control listener
+            const ctl_slot = nfds;
+            pfds[nfds] = .{ .fd = self.listen_fd, .events = linux.POLL.IN, .revents = 0 };
+            nfds += 1;
+
+            // Optional Wayland display & repeat timer
+            var wl_slot: ?usize = null;
+            var rep_slot: ?usize = null;
+            if (self.wl) |*wl| {
+                if (wl.fd >= 0) {
+                    wl_slot = nfds;
+                    pfds[nfds] = .{ .fd = wl.fd, .events = linux.POLL.IN, .revents = 0 };
+                    nfds += 1;
+                }
+                if (wl.repeat_tfd >= 0) {
+                    rep_slot = nfds;
+                    pfds[nfds] = .{ .fd = wl.repeat_tfd, .events = linux.POLL.IN, .revents = 0 };
+                    nfds += 1;
+                }
+            }
+
+            // Active pane PTY master fds
+            const pty_start = nfds;
+            for (&self.panes, 0..) |*p, pi| {
+                if (p.used and p.pty_master_fd >= 0 and nfds < pfds.len) {
+                    pfds[nfds] = .{ .fd = p.pty_master_fd, .events = linux.POLL.IN, .revents = 0 };
+                    pfd_pane_idx[nfds] = pi;
+                    nfds += 1;
+                }
+            }
+
+            _ = linux.poll(&pfds, nfds, 30);
+            const t_ms = nowMs();
+
+            // 1. Wayland display + repeat timer
+            if (wl_slot) |ws| {
+                if ((pfds[ws].revents & (linux.POLL.IN | linux.POLL.HUP | linux.POLL.ERR)) != 0) {
+                    if (self.wl) |*wl| wl.dispatch();
+                }
+            }
+            if (rep_slot) |rs| {
+                if ((pfds[rs].revents & linux.POLL.IN) != 0) {
+                    if (self.wl) |*wl| wl.handleRepeatTimer();
+                }
+            }
+            self.handleWaylandEvents();
+
+            // 2. PTY output drains -> Malm VT500 -> SGTG v2 publish
+            var closed_panes: [limits.panes_max]u32 = undefined;
+            var closed_n: usize = 0;
+            for (pty_start..nfds) |fi| {
+                const rev = pfds[fi].revents;
+                if (rev == 0) continue;
+                const p = &self.panes[pfd_pane_idx[fi]];
+                if (!p.used) continue;
+                var eof = false;
+                _ = p.drainPty(t_ms, &eof);
+                _ = p.publishIfDue(t_ms);
+                if (eof or (rev & linux.POLL.HUP) != 0) {
+                    if (p.pollExited() or eof) {
+                        closed_panes[closed_n] = p.id;
+                        closed_n += 1;
+                    }
+                }
+            }
+            for (closed_panes[0..closed_n]) |pid| {
+                if (self.findTabIndex(pid)) |idx| {
+                    _ = self.closePaneByIndex(idx, true);
+                }
+            }
+
+            // 3. Flush DEC 2026 timed-out publishes
             for (&self.panes) |*p| if (p.used) {
-                _ = p.publishIfDue(now_ms);
+                _ = p.publishIfDue(t_ms);
             };
-            if ((pfd[0].revents & linux.POLL.IN) != 0) {
+
+            // 4. Control socket requests (SO_PEERCRED uid-verified)
+            if ((pfds[ctl_slot].revents & linux.POLL.IN) != 0) {
                 const cfd_rc = linux.accept4(self.listen_fd, null, null, linux.SOCK.CLOEXEC);
                 if (@as(isize, @bitCast(cfd_rc)) >= 0) {
                     const cfd: i32 = @intCast(cfd_rc);
                     defer _ = linux.close(cfd);
                     sgtg2.verifyPeerUid(cfd) catch continue;
                     const n_rc = linux.read(cfd, &req_buf, req_buf.len);
-                    if (@as(isize, @bitCast(n_rc)) > 0) {
-                        const reply = self.handleCtlCommand(req_buf[0..n_rc], &reply_buf);
+                    const n_s: isize = @bitCast(n_rc);
+                    if (n_s > 0) {
+                        const reply = self.handleCtlCommand(req_buf[0..@intCast(n_s)], &reply_buf);
                         _ = linux.write(cfd, reply.ptr, reply.len);
                     }
+                }
+            }
+
+            // 5. Delayed atomic segel tab reconciliation (coalesces rapid map/create bursts)
+            if (self.reconcile_due_ms > 0 and t_ms >= self.reconcile_due_ms) {
+                self.reconcileNow(self.reconcile_raise);
+            }
+
+            // 6. Periodic foreground process title/cwd sync & child reaping (every 500ms)
+            if (t_ms - self.last_meta_ms >= 500) {
+                self.last_meta_ms = t_ms;
+                var any_title_changed = false;
+                var dead_ids: [limits.panes_max]u32 = undefined;
+                var dead_n: usize = 0;
+                for (&self.panes) |*p| {
+                    if (!p.used) continue;
+                    if (p.pollExited()) {
+                        dead_ids[dead_n] = p.id;
+                        dead_n += 1;
+                        continue;
+                    }
+                    if (p.refreshProcessMeta()) {
+                        any_title_changed = true;
+                        if (self.wl) |*wl| wl.setTitle(p.id, p.title());
+                    }
+                }
+                for (dead_ids[0..dead_n]) |pid| {
+                    if (self.findTabIndex(pid)) |idx| _ = self.closePaneByIndex(idx, true);
+                }
+                if (any_title_changed) {
+                    self.publishWindowsAndScheduleReconcile(false);
                 }
             }
         }
@@ -246,11 +714,18 @@ fn sendCtl(cmd: []const u8) !void {
     if (@as(isize, @bitCast(linux.connect(fd, @ptrCast(&addr), @sizeOf(linux.sockaddr.un)))) < 0) {
         return error.ConnectFailed;
     }
-    _ = linux.write(fd, cmd.ptr, cmd.len);
+    var off: usize = 0;
+    while (off < cmd.len) {
+        const wrc = linux.write(fd, cmd[off..].ptr, cmd.len - off);
+        const ws: isize = @bitCast(wrc);
+        if (ws <= 0) break;
+        off += @intCast(ws);
+    }
     var out: [65536]u8 = undefined;
     const n_rc = linux.read(fd, &out, out.len);
-    if (@as(isize, @bitCast(n_rc)) > 0) {
-        _ = linux.write(1, &out, n_rc);
+    const n_s: isize = @bitCast(n_rc);
+    if (n_s > 0) {
+        _ = linux.write(1, &out, @intCast(n_s));
     }
 }
 
@@ -272,7 +747,7 @@ pub fn main(init: std.process.Init) !void {
             _ = linux.write(1, msg.ptr, msg.len);
         };
     } else if (std.mem.eql(u8, args[1], "ctl") and args.len >= 3) {
-        var buf: [1024]u8 = undefined;
+        var buf: [8192]u8 = undefined;
         var pos: usize = 0;
         for (args[2..], 0..) |a, i| {
             if (i > 0 and pos < buf.len) {

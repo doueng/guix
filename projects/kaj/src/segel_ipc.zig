@@ -1,0 +1,193 @@
+//! Pure-Zig IPC bridge to `segel`:
+//!   - SGTG v2 control socket (`$SGTG2_SOCKET` or `$XDG_RUNTIME_DIR/segel-sgtg2-<WAYLAND_DISPLAY>.sock`)
+//!     sending sealed memfd + wake eventfd via SCM_RIGHTS.
+//!   - `$SEGEL_SOCKET` atomic tab-group reconciliation (`segel.main/reconcile-kaj-auto!`).
+//!   - `$XDG_RUNTIME_DIR/kaj/windows.edn` atomic state file for `segel/init.clj` & `mux-tab`.
+const std = @import("std");
+const linux = std.os.linux;
+const sys = @import("sys");
+const sgtg2 = @import("sgtg2");
+const checkpoint = @import("checkpoint.zig");
+
+pub const TabSnapshot = struct {
+    pane_id: u32,
+    title: []const u8,
+    cwd: []const u8,
+    guard: u8,
+};
+
+pub const SegelIpc = struct {
+    sgtg_fd: i32 = -1,
+    sgtg_path: [256]u8 = @splat(0),
+    sgtg_path_len: usize = 0,
+    ctl_path: [256]u8 = @splat(0),
+    ctl_path_len: usize = 0,
+    reconcile_needed: bool = false,
+    raise_on_reconcile: bool = false,
+
+    pub fn init() SegelIpc {
+        var self: SegelIpc = .{};
+        const xdg = sys.getenv("XDG_RUNTIME_DIR") orelse "/tmp";
+        const wl = sys.getenv("WAYLAND_DISPLAY") orelse "wayland-0";
+
+        if (sys.getenv("SGTG2_SOCKET")) |s| {
+            const n = @min(s.len, self.sgtg_path.len - 1);
+            @memcpy(self.sgtg_path[0..n], s[0..n]);
+            self.sgtg_path_len = n;
+        } else {
+            const p = std.fmt.bufPrint(&self.sgtg_path, "{s}/segel-sgtg2-{s}.sock", .{ xdg, wl }) catch "";
+            self.sgtg_path_len = p.len;
+        }
+
+        if (sys.getenv("SEGEL_SOCKET")) |s| {
+            const n = @min(s.len, self.ctl_path.len - 1);
+            @memcpy(self.ctl_path[0..n], s[0..n]);
+            self.ctl_path_len = n;
+        } else {
+            const p = std.fmt.bufPrint(&self.ctl_path, "{s}/segel-{s}.sock", .{ xdg, wl }) catch "";
+            self.ctl_path_len = p.len;
+        }
+
+        _ = self.ensureSgtgConnected();
+        return self;
+    }
+
+    pub fn deinit(self: *SegelIpc) void {
+        if (self.sgtg_fd >= 0) _ = linux.close(self.sgtg_fd);
+        self.sgtg_fd = -1;
+    }
+
+    fn connectUnix(path: []const u8) ?i32 {
+        if (path.len == 0) return null;
+        const fd_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
+        if (@as(isize, @bitCast(fd_rc)) < 0) return null;
+        const fd: i32 = @intCast(fd_rc);
+        var addr: linux.sockaddr.un = .{ .family = linux.AF.UNIX, .path = @splat(0) };
+        if (path.len >= addr.path.len) {
+            _ = linux.close(fd);
+            return null;
+        }
+        @memcpy(addr.path[0..path.len], path);
+        if (@as(isize, @bitCast(linux.connect(fd, @ptrCast(&addr), @sizeOf(linux.sockaddr.un)))) < 0) {
+            _ = linux.close(fd);
+            return null;
+        }
+        return fd;
+    }
+
+    pub fn ensureSgtgConnected(self: *SegelIpc) bool {
+        if (self.sgtg_fd >= 0) return true;
+        if (self.sgtg_path_len == 0) return false;
+        self.sgtg_fd = connectUnix(self.sgtg_path[0..self.sgtg_path_len]) orelse return false;
+        return true;
+    }
+
+    pub fn attachPane(self: *SegelIpc, pane_id: u32, wl_surface_id: u32, slab_fd: i32, wake_fd: i32) bool {
+        if (slab_fd < 0 or wake_fd < 0) return false;
+        if (!self.ensureSgtgConnected()) return false;
+
+        var payload: sgtg2.AttachSurfacePayload = .{
+            .surface_id = pane_id,
+            .wl_surface_id = wl_surface_id,
+        };
+        const tag = std.fmt.bufPrint(&payload.tag, "kaj-pane-{d}", .{pane_id}) catch "";
+        if (tag.len < payload.tag.len) payload.tag[tag.len] = 0;
+
+        const hdr: sgtg2.MsgHeader = .{
+            .opcode = @intFromEnum(sgtg2.KajOp.attach_surface),
+            .payload_len = @sizeOf(sgtg2.AttachSurfacePayload),
+        };
+        const fds = [_]i32{ slab_fd, wake_fd };
+        sgtg2.sendMsgWithFds(self.sgtg_fd, hdr, std.mem.asBytes(&payload), &fds) catch {
+            _ = linux.close(self.sgtg_fd);
+            self.sgtg_fd = -1;
+            return false;
+        };
+        return true;
+    }
+
+    pub fn detachPane(self: *SegelIpc, pane_id: u32) void {
+        if (self.sgtg_fd < 0) return;
+        const payload: sgtg2.DetachSurfacePayload = .{ .surface_id = pane_id };
+        const hdr: sgtg2.MsgHeader = .{
+            .opcode = @intFromEnum(sgtg2.KajOp.detach_surface),
+            .payload_len = @sizeOf(sgtg2.DetachSurfacePayload),
+        };
+        sgtg2.sendMsgWithFds(self.sgtg_fd, hdr, std.mem.asBytes(&payload), &.{}) catch {
+            _ = linux.close(self.sgtg_fd);
+            self.sgtg_fd = -1;
+        };
+    }
+
+    /// Publish `$XDG_RUNTIME_DIR/kaj/windows.edn` so `segel/init.clj` and `mux-tab` can
+    /// read live Kaj tabs without polling or spawning extra shells.
+    pub fn writeWindowsEdn(rdir: []const u8, active_idx: usize, tabs: []const TabSnapshot) void {
+        var path_buf: [320]u8 = undefined;
+        const path = std.fmt.bufPrint(&path_buf, "{s}/windows.edn", .{rdir}) catch return;
+        var out: [16384]u8 = undefined;
+        var w: checkpoint.BufWriter = .{ .buf = &out };
+
+        const active_pane: u32 = if (active_idx < tabs.len) tabs[active_idx].pane_id else 0;
+        w.print("{{:backend :kaj :active {d} :focus ", .{active_idx}) catch return;
+        if (active_pane > 0) {
+            w.print("\"kaj-pane-{d}\"", .{active_pane}) catch return;
+        } else {
+            w.writeAll("nil") catch return;
+        }
+        w.writeAll(" :tabs [") catch return;
+        for (tabs, 0..) |t, i| {
+            if (i > 0) w.writeByte(' ') catch return;
+            w.print("{{:id {d} :tag \"kaj-pane-{d}\" :label ", .{ t.pane_id, t.pane_id }) catch return;
+            checkpoint.writeEscapedEdnString(&w, t.title) catch return;
+            w.writeAll(" :cwd ") catch return;
+            checkpoint.writeEscapedEdnString(&w, t.cwd) catch return;
+            w.print(" :guard {d}}}", .{t.guard}) catch return;
+        }
+        w.writeAll("]}\n") catch return;
+        checkpoint.writeFileAtomic0600(path, w.written()) catch {};
+    }
+
+    /// Reconcile Kaj's tab strip into `segel`'s native tab bar in a single atomic transaction
+    /// over `$SEGEL_SOCKET`. Resolves `kaj-pane-<id>` window tags directly inside `segel`.
+    pub fn reconcileTabs(self: *SegelIpc, active_idx: usize, tabs: []const TabSnapshot, raise: bool) bool {
+        if (self.ctl_path_len == 0 or tabs.len == 0) return false;
+        const fd = connectUnix(self.ctl_path[0..self.ctl_path_len]) orelse return false;
+        defer _ = linux.close(fd);
+
+        var cmd_buf: [8192]u8 = undefined;
+        var w: checkpoint.BufWriter = .{ .buf = &cmd_buf };
+        const active_pane: u32 = if (active_idx < tabs.len) tabs[active_idx].pane_id else tabs[0].pane_id;
+
+        w.writeAll("(let [by-tag (into {} (keep (fn [[id w]] (when-let [t (:tag w)] [t id])) (:windows @segel.main/wm))) ") catch return false;
+        w.writeAll("tags [") catch return false;
+        for (tabs, 0..) |t, i| {
+            if (i > 0) w.writeByte(' ') catch return false;
+            w.print("\"kaj-pane-{d}\"", .{t.pane_id}) catch return false;
+        }
+        w.writeAll("] ids (vec (keep by-tag tags)) labels (into {} (keep (fn [[tg lbl]] (when-let [id (by-tag tg)] [id lbl])) [") catch return false;
+        for (tabs, 0..) |t, i| {
+            if (i > 0) w.writeByte(' ') catch return false;
+            w.print("[\"kaj-pane-{d}\" ", .{t.pane_id}) catch return false;
+            checkpoint.writeEscapedEdnString(&w, t.title) catch return false;
+            w.writeByte(']') catch return false;
+        }
+        w.print("])) act (or (by-tag \"kaj-pane-{d}\") (first ids))] ", .{active_pane}) catch return false;
+        w.print("(when (seq ids) (segel.main/reconcile-kaj-auto! {{:tabs ids :active act :focus act :known ids :ours ids :labels labels :raise? {s}}})))\n", .{if (raise) "true" else "false"}) catch return false;
+
+        const msg = w.written();
+        var off: usize = 0;
+        while (off < msg.len) {
+            const rc = linux.write(fd, msg[off..].ptr, msg.len - off);
+            const s: isize = @bitCast(rc);
+            if (s <= 0) return false;
+            off += @intCast(s);
+        }
+
+        // Wait briefly for reply so segel finishes applying before we close
+        var pfd = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
+        _ = linux.poll(&pfd, 1, 50);
+        var reply: [512]u8 = undefined;
+        _ = linux.read(fd, &reply, reply.len);
+        return true;
+    }
+};

@@ -13,6 +13,40 @@ const sgtg2 = @import("sgtg2");
 const limits = @import("limits.zig");
 const osc7577 = @import("osc7577.zig");
 const vt = @import("vt_malm.zig");
+const pty = @import("pty.zig");
+
+/// Convert Malm VT ARGB (`0xAARRGGBB`) to SGTG v2 / segel RGBA (`0xAABBGGRR`, little-endian `[R,G,B,A]`).
+pub fn argbToRgba(argb: u32) u32 {
+    const a = (argb >> 24) & 0xFF;
+    const r = (argb >> 16) & 0xFF;
+    const g = (argb >> 8) & 0xFF;
+    const b = argb & 0xFF;
+    return (a << 24) | (b << 16) | (g << 8) | r;
+}
+
+/// Catppuccin Mocha defaults matching `desktop/configs/ghostty/{config,tokens.conf}`.
+pub const mocha_bg_rgba: u32 = 0x8C2E1E1E; // #1e1e2e @ 55% alpha (frosted glass)
+pub const mocha_fg_rgba: u32 = 0xFFF4D6CD; // #cdd6f4
+pub const mocha_cursor_rgba: u32 = 0xFFF7A6CB; // #cba6f7
+
+fn mapColorToSgtg2(argb: u32, is_bg: bool) u32 {
+    if (argb == vt.default_bg) return if (is_bg) mocha_bg_rgba else 0xFF2E1E1E;
+    if (argb == vt.default_fg) return mocha_fg_rgba;
+    return argbToRgba(argb);
+}
+
+fn mapAttrsToSgtg2(vt_attrs: u32, custom_bg: bool) u32 {
+    var out: u32 = 0;
+    if ((vt_attrs & vt.attr_bold) != 0) out |= sgtg2.ATTR_BOLD;
+    if ((vt_attrs & vt.attr_italic) != 0) out |= sgtg2.ATTR_ITALIC;
+    if ((vt_attrs & vt.attr_underline) != 0) out |= (@as(u32, 1) << sgtg2.ATTR_UNDERLINE_SHIFT);
+    if ((vt_attrs & vt.attr_strikethrough) != 0) out |= sgtg2.ATTR_STRIKETHROUGH;
+    if (custom_bg) out |= sgtg2.ATTR_BG_CUSTOM;
+    return out;
+}
+
+const SCROLLBACK_LINES: usize = 256;
+const SCROLLBACK_MAX_COLS: usize = 256;
 
 pub const AgentStatus = enum(u8) {
     idle = 0,
@@ -64,6 +98,7 @@ pub const Pane = struct {
     // Metadata, OSC 7501 status, OSC 7577 verified resume, & skal value store
     title_buf: [128]u8 = @splat(0),
     title_len: usize = 0,
+    explicit_title: bool = false,
     cwd_buf: [512]u8 = @splat(0),
     cwd_len: usize = 0,
     agent_status: AgentStatus = .idle,
@@ -71,6 +106,22 @@ pub const Pane = struct {
     resume_rec: osc7577.ResumeRecord = .{},
     last_value_edn: ?[]u8 = null,
     laptop_mapped: bool = true,
+    focused: bool = true,
+    wl_surface_id: u32 = 0,
+    pad_x: u16 = 20,
+    pad_y: u16 = 16,
+    scale_120: u16 = 240,
+    base_font_px: u16 = 25,
+    cell_w: u16 = 15,
+    cell_h: u16 = 34,
+    asc: u16 = 26,
+
+    // Scrollback ring (allocated lazily on first scroll to keep unit tests tiny)
+    scrollback: ?[]sgtg2.TermCell = null,
+    sb_cols: u16 = 0,
+    sb_head: usize = 0,
+    sb_count: usize = 0,
+    scroll_offset: usize = 0,
 
     pub fn initPtyVt(self: *Pane, gpa: std.mem.Allocator, id: u32, cols: u16, rows: u16) !void {
         const cur = vt.cursor_init(cols, rows);
@@ -95,10 +146,183 @@ pub const Pane = struct {
         self.slab_rw = try sgtg2.mmapSlabReadWrite(self.slab_fd);
         self.slab_ro = self.slab_rw;
         self.writer = sgtg2.SlabWriter.init(self.slab_rw.?, id);
-        self.slab_rw.?.hdr.base_font_px = 20;
-        self.slab_rw.?.hdr.cell_w = 12;
-        self.slab_rw.?.hdr.cell_h = 24;
+        self.syncSlabMetrics();
         self.setTitle("skal");
+        self.explicit_title = false;
+    }
+
+    fn syncSlabMetrics(self: *Pane) void {
+        const sl = self.slab_rw orelse return;
+        sl.hdr.base_font_px = self.base_font_px;
+        sl.hdr.cell_w = self.cell_w;
+        sl.hdr.cell_h = self.cell_h;
+        sl.hdr.asc = self.asc;
+        sl.hdr.scale_num = self.scale_120;
+        sl.hdr.scale_den = 120;
+        sl.hdr.ul_pos = @min(self.asc + @max(self.base_font_px / 10, 2), self.cell_h -| 1);
+        sl.hdr.ul_th = @max(self.base_font_px / 14, 2);
+        sl.hdr.st_pos = (self.asc * 2) / 3;
+        sl.hdr.st_th = @max(self.base_font_px / 14, 2);
+    }
+
+    pub fn spawnPty(self: *Pane, cwd: []const u8, argv_in: []const []const u8) !void {
+        if (cwd.len > 0) {
+            const cn = @min(cwd.len, self.cwd_buf.len);
+            @memcpy(self.cwd_buf[0..cn], cwd[0..cn]);
+            self.cwd_len = cn;
+        }
+        const res = try pty.spawnPty(self.cols, self.rows, cwd, argv_in, self.id, &self.osc7577_token);
+        self.pty_master_fd = res.master_fd;
+        self.pid = res.child_pid;
+    }
+
+    /// Non-blocking drain of PTY master output into the Z3-verified Malm VT500 engine.
+    /// Returns true if bytes were read, false on WouldBlock; sets `eof` if PTY closed.
+    pub fn drainPty(self: *Pane, now_ms: i64, eof: *bool) bool {
+        eof.* = false;
+        if (self.pty_master_fd < 0) return false;
+        var buf: [16384]u8 = undefined;
+        var total: usize = 0;
+        while (total < limits.drain_max_bytes) {
+            const rc = linux.read(self.pty_master_fd, &buf, buf.len);
+            const s: isize = @bitCast(rc);
+            if (s > 0) {
+                const n: usize = @intCast(s);
+                self.feedVt(buf[0..n], now_ms);
+                total += n;
+            } else if (s == 0) {
+                eof.* = true;
+                break;
+            } else {
+                const e = linux.errno(rc);
+                if (e == .INTR) continue;
+                if (e == .AGAIN) break;
+                eof.* = true;
+                break;
+            }
+        }
+        if (total > 0 and self.scroll_offset > 0) {
+            self.scroll_offset = 0;
+            self.full_dirty = true;
+        }
+        return total > 0;
+    }
+
+    pub fn writeInput(self: *Pane, bytes: []const u8) void {
+        if (self.scroll_offset > 0) {
+            self.scroll_offset = 0;
+            self.full_dirty = true;
+        }
+        if (self.pty_master_fd >= 0) pty.writeAll(self.pty_master_fd, bytes);
+    }
+
+    pub fn setFocused(self: *Pane, f: bool) void {
+        if (self.focused != f) {
+            self.focused = f;
+            self.full_dirty = true;
+        }
+    }
+
+    pub fn scrollBy(self: *Pane, lines: i32) void {
+        if (self.cur.alt_screen or self.sb_count == 0) return;
+        const cur_off: i64 = @intCast(self.scroll_offset);
+        const next_off = std.math.clamp(cur_off + lines, 0, @as(i64, @intCast(self.sb_count)));
+        const next_u: usize = @intCast(next_off);
+        if (next_u != self.scroll_offset) {
+            self.scroll_offset = next_u;
+            self.full_dirty = true;
+        }
+    }
+
+    /// Resize grid and PTY from Wayland logical dimensions + fractional scale (scale_120).
+    pub fn resizeFromPixels(self: *Pane, gpa: std.mem.Allocator, logical_w: u32, logical_h: u32, scale_120: u32) !void {
+        const sc: u32 = std.math.clamp(scale_120, 60, 600);
+        // 9.375 pt * 4/3 = 12.5 logical px -> scale by sc/120 (25 px at 2x Retina)
+        const font_px: u16 = @intCast(std.math.clamp((125 * sc + 600) / 1200, 10, 64));
+        const cell_w: u16 = @intCast(@max((@as(u32, font_px) * 60 + 50) / 100, 6));
+        const cell_h: u16 = @intCast(@max((@as(u32, font_px) * 136 + 50) / 100, 12));
+        const asc: u16 = @intCast(@max((@as(u32, font_px) * 104 + 50) / 100, 8));
+        const pad_x: u16 = @intCast((10 * sc + 60) / 120);
+        const pad_y: u16 = @intCast((8 * sc + 60) / 120);
+
+        const phys_w: u32 = (logical_w * sc + 60) / 120;
+        const phys_h: u32 = (logical_h * sc + 60) / 120;
+        const avail_w: u32 = if (phys_w > 2 * @as(u32, pad_x)) phys_w - 2 * @as(u32, pad_x) else cell_w;
+        const avail_h: u32 = if (phys_h > 2 * @as(u32, pad_y)) phys_h - 2 * @as(u32, pad_y) else cell_h;
+
+        const new_cols: u16 = @intCast(std.math.clamp(avail_w / cell_w, 8, 256));
+        const new_rows: u16 = @intCast(std.math.clamp(avail_h / cell_h, 4, sgtg2.MAX_ROWS));
+
+        self.scale_120 = @intCast(sc);
+        self.base_font_px = font_px;
+        self.cell_w = cell_w;
+        self.cell_h = cell_h;
+        self.asc = asc;
+        self.pad_x = pad_x;
+        self.pad_y = pad_y;
+        self.syncSlabMetrics();
+        if (self.slab_rw) |sl| {
+            sl.hdr.phys_w = phys_w;
+            sl.hdr.phys_h = phys_h;
+        }
+
+        if (new_cols != self.cols or new_rows != self.rows) {
+            const new_count = @min(@as(usize, new_cols) * @as(usize, new_rows), sgtg2.MAX_CELLS);
+            const new_cells = try gpa.alloc(sgtg2.TermCell, new_count);
+            errdefer gpa.free(new_cells);
+            const new_alt = try gpa.alloc(sgtg2.TermCell, new_count);
+            errdefer gpa.free(new_alt);
+            self.clearSlice(new_cells);
+            self.clearSlice(new_alt);
+
+            const copy_rows = @min(@as(usize, self.rows), @as(usize, new_rows));
+            const copy_cols = @min(@as(usize, self.cols), @as(usize, new_cols));
+            for (0..copy_rows) |r| {
+                const old_off = r * @as(usize, self.cols);
+                const new_off = r * @as(usize, new_cols);
+                if (old_off + copy_cols <= self.cells.len and new_off + copy_cols <= new_cells.len) {
+                    @memcpy(new_cells[new_off .. new_off + copy_cols], self.cells[old_off .. old_off + copy_cols]);
+                }
+                if (old_off + copy_cols <= self.alt_cells.len and new_off + copy_cols <= new_alt.len) {
+                    @memcpy(new_alt[new_off .. new_off + copy_cols], self.alt_cells[old_off .. old_off + copy_cols]);
+                }
+            }
+            if (self.cells.len > 0) gpa.free(self.cells);
+            if (self.alt_cells.len > 0) gpa.free(self.alt_cells);
+            self.cells = new_cells;
+            self.alt_cells = new_alt;
+            self.cols = new_cols;
+            self.rows = new_rows;
+            vt.cursor_resize(&self.cur, new_cols, new_rows);
+            vt.cursor_resize(&self.saved_main_cur, new_cols, new_rows);
+            pty.setWinsize(self.pty_master_fd, new_cols, new_rows, @intCast(@min(phys_w, 65535)), @intCast(@min(phys_h, 65535)));
+        }
+        self.full_dirty = true;
+    }
+
+    /// Refresh tab title from foreground process (`/proc/<pgrp>/comm`) and cwd from `/proc/<pgrp>/cwd`.
+    /// Returns true if title changed.
+    pub fn refreshProcessMeta(self: *Pane) bool {
+        var cwd_tmp: [512]u8 = undefined;
+        if (pty.readProcessCwd(self.pty_master_fd, self.pid, &cwd_tmp)) |c| {
+            const cn = @min(c.len, self.cwd_buf.len);
+            @memcpy(self.cwd_buf[0..cn], c[0..cn]);
+            self.cwd_len = cn;
+        }
+        if (self.explicit_title) return false;
+        var comm_tmp: [64]u8 = undefined;
+        if (pty.foregroundComm(self.pty_master_fd, &comm_tmp)) |comm| {
+            if (comm.len > 0 and !std.mem.eql(u8, self.title(), comm)) {
+                self.setTitle(comm);
+                self.explicit_title = false;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    pub fn pollExited(self: *Pane) bool {
+        return pty.pollExited(self.pid);
     }
 
     fn blankCell(self: *const Pane) sgtg2.TermCell {
@@ -131,8 +355,10 @@ pub const Pane = struct {
     }
 
     pub fn deinit(self: *Pane, gpa: std.mem.Allocator) void {
+        if (self.pid > 0) pty.sendHup(self.pid);
         if (self.cells.len > 0) gpa.free(self.cells);
         if (self.alt_cells.len > 0) gpa.free(self.alt_cells);
+        if (self.scrollback) |sb| gpa.free(sb);
         if (self.last_value_edn) |v| gpa.free(v);
         if (self.slab_rw) |s| {
             sgtg2.munmapSlab(s);
@@ -151,6 +377,24 @@ pub const Pane = struct {
         const n = @min(t.len, self.title_buf.len);
         @memcpy(self.title_buf[0..n], t[0..n]);
         self.title_len = n;
+        self.explicit_title = true;
+    }
+
+    pub fn enableScrollback(self: *Pane, gpa: std.mem.Allocator) void {
+        if (self.scrollback != null) return;
+        self.scrollback = gpa.alloc(sgtg2.TermCell, SCROLLBACK_LINES * SCROLLBACK_MAX_COLS) catch null;
+        if (self.scrollback) |sb| self.clearSlice(sb);
+    }
+
+    fn pushScrollbackRow(self: *Pane, row_cells: []const sgtg2.TermCell) void {
+        const sb = self.scrollback orelse return;
+        const dst_off = self.sb_head * SCROLLBACK_MAX_COLS;
+        const dst = sb[dst_off .. dst_off + SCROLLBACK_MAX_COLS];
+        self.clearSlice(dst);
+        const copy_n = @min(row_cells.len, SCROLLBACK_MAX_COLS);
+        @memcpy(dst[0..copy_n], row_cells[0..copy_n]);
+        self.sb_head = (self.sb_head + 1) % SCROLLBACK_LINES;
+        if (self.sb_count < SCROLLBACK_LINES) self.sb_count += 1;
     }
 
     pub fn title(self: *const Pane) []const u8 {
@@ -279,6 +523,12 @@ pub const Pane = struct {
         const start = @as(usize, top) * c;
         const end = (@as(usize, bottom) + 1) * c;
         if (end > grid.len) return;
+        if (!self.cur.alt_screen and top == 0) {
+            for (0..n) |ri| {
+                const ro = ri * c;
+                if (ro + c <= grid.len) self.pushScrollbackRow(grid[ro .. ro + c]);
+            }
+        }
         const shift = n * c;
         if (shift < end - start) {
             std.mem.copyForwards(sgtg2.TermCell, grid[start .. end - shift], grid[start + shift .. end]);
@@ -296,6 +546,12 @@ pub const Pane = struct {
         const start = @as(usize, top) * c;
         const end = (@as(usize, bottom) + 1) * c;
         if (end > grid.len) return;
+        if (!self.cur.alt_screen and top == 0) {
+            for (0..n) |ri| {
+                const ro = ri * c;
+                if (ro + c <= grid.len) self.pushScrollbackRow(grid[ro .. ro + c]);
+            }
+        }
         const shift = n * c;
         if (shift < end - start) {
             std.mem.copyBackwards(sgtg2.TermCell, grid[start + shift .. end], grid[start .. end - shift]);
@@ -553,22 +809,64 @@ pub const Pane = struct {
 
         const grid = self.activeCells();
         const slot = self.writer.beginFrame();
+        const c_usize: usize = self.cur.cols;
+        const r_usize: usize = self.cur.rows;
         const n = @min(grid.len, sgtg2.MAX_CELLS);
-        slot.meta.flags = sgtg2.FLAG_READY | sgtg2.FLAG_FOCUSED | sgtg2.FLAG_OPAQUE |
-            (if (self.cur.cursor_visible) sgtg2.FLAG_CURSOR_VIS else 0) |
+
+        const show_cursor = self.cur.cursor_visible and self.scroll_offset == 0;
+        slot.meta.flags = sgtg2.FLAG_READY |
+            (if (self.focused) sgtg2.FLAG_FOCUSED else 0) |
+            (if (show_cursor) sgtg2.FLAG_CURSOR_VIS else 0) |
             (if (self.full_dirty) sgtg2.FLAG_FULL_DAMAGE else 0);
         slot.meta.cols = self.cur.cols;
         slot.meta.rows = self.cur.rows;
         slot.meta.cell_count = @intCast(n);
-        slot.meta.cursor_x_px = @floatFromInt(@as(u32, self.cur.cx) * 12);
-        slot.meta.cursor_y_px = @floatFromInt(@as(u32, self.cur.cy) * 24);
-        slot.meta.cursor_w_px = 12;
-        slot.meta.cursor_h_px = 24;
-        slot.meta.cursor_style = sgtg2.CURSOR_BLOCK;
-        slot.meta.bg_rgba = self.bg_rgba;
-        slot.meta.fg_rgba = self.fg_rgba;
+        slot.meta.pad_x = self.pad_x;
+        slot.meta.pad_y = self.pad_y;
+        slot.meta.cursor_x_px = @floatFromInt(@as(u32, self.pad_x) + @as(u32, self.cur.cx) * @as(u32, self.cell_w));
+        slot.meta.cursor_y_px = @floatFromInt(@as(u32, self.pad_y) + @as(u32, self.cur.cy) * @as(u32, self.cell_h));
+        slot.meta.cursor_w_px = @floatFromInt(self.cell_w);
+        slot.meta.cursor_h_px = @floatFromInt(self.cell_h);
+        slot.meta.cursor_style = sgtg2.CURSOR_UNDERLINE;
+        slot.meta.cursor_rgba = mocha_cursor_rgba;
+        slot.meta.bg_rgba = mocha_bg_rgba;
+        slot.meta.fg_rgba = mocha_fg_rgba;
         slot.meta.row_dirty = if (self.full_dirty) @splat(std.math.maxInt(u64)) else self.dirty_rows;
-        @memcpy(slot.cells[0..n], grid[0..n]);
+
+        // Publish rows (supporting scrollback view when scroll_offset > 0) with ARGB->RGBA + attr conversion
+        const sb_off = if (self.cur.alt_screen) 0 else @min(self.scroll_offset, self.sb_count);
+        for (0..r_usize) |row| {
+            const dst_row = row * c_usize;
+            if (dst_row + c_usize > n) break;
+            if (sb_off > 0 and row < sb_off) {
+                const sb = self.scrollback.?;
+                const dist_from_head = sb_off - row;
+                const sb_idx = (self.sb_head + SCROLLBACK_LINES - dist_from_head) % SCROLLBACK_LINES;
+                const src = sb[sb_idx * SCROLLBACK_MAX_COLS .. sb_idx * SCROLLBACK_MAX_COLS + @min(c_usize, SCROLLBACK_MAX_COLS)];
+                for (0..c_usize) |col| {
+                    const cell = if (col < src.len) src[col] else self.blankCell();
+                    const custom_bg = cell.bg_rgba != vt.default_bg;
+                    slot.cells[dst_row + col] = .{
+                        .cp = cell.cp,
+                        .fg_rgba = mapColorToSgtg2(cell.fg_rgba, false),
+                        .bg_rgba = mapColorToSgtg2(cell.bg_rgba, true),
+                        .attrs = mapAttrsToSgtg2(cell.attrs, custom_bg),
+                    };
+                }
+            } else {
+                const src_row = (row - sb_off) * c_usize;
+                for (0..c_usize) |col| {
+                    const cell = grid[src_row + col];
+                    const custom_bg = cell.bg_rgba != vt.default_bg;
+                    slot.cells[dst_row + col] = .{
+                        .cp = cell.cp,
+                        .fg_rgba = mapColorToSgtg2(cell.fg_rgba, false),
+                        .bg_rgba = mapColorToSgtg2(cell.bg_rgba, true),
+                        .attrs = mapAttrsToSgtg2(cell.attrs, custom_bg),
+                    };
+                }
+            }
+        }
 
         const gen = self.writer.commitFrame();
         self.full_dirty = false;
