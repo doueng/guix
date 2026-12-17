@@ -37,10 +37,12 @@
     :else (segel/focus! address)))
 
 (defn focus-tab! [tab]
-  (let [{:keys [exit err]} @(p/process ["rex" "-C" mux/rex-client "do" (str "mx.tab.select_" tab)]
-                                       {:out :string :err :string})]
-    (when-not (zero? exit)
-      (throw (ex-info (str "rex do mx.tab.select_" tab ": " err) {})))))
+  (if (= :kaj (mux/mux-backend))
+    (mux/kaj-ctl! "tab.select" (str tab))
+    (let [{:keys [exit err]} @(p/process ["rex" "-C" mux/rex-client "do" (str "mx.tab.select_" tab)]
+                                         {:out :string :err :string})]
+      (when-not (zero? exit)
+        (throw (ex-info (str "rex do mx.tab.select_" tab ": " err) {}))))))
 
 (defn- tab-number [w]
   (when-let [[_ a b] (re-find #"^(?:(\d+) |\S+ (\d+) )" (str (:title w)))]
@@ -56,33 +58,49 @@
     (or (some #(when (= focus (:address %)) %) panes)
         (first (sort-by #(or (:history %) Long/MAX_VALUE) (remove :special panes))))))
 
+(defn- kaj-main [tab]
+  (let [running? (boolean (mux/kaj-status))]
+    (if-not running?
+      (do
+        (mux/ensure-kaj-server!)
+        (when (> tab 1)
+          (mux/kaj-ctl! "tab.select" (str tab))))
+      (let [ws (windows)
+            active (some #(when (:focused %) %) ws)]
+        (if (and active (= mux/kaj-pane-class (:class active)))
+          (mux/kaj-ctl! "tab.select" (str tab))
+          (mux/kaj-ctl! "focus")))))
+  0)
+
 (defn main [& args]
   (if-let [tab (and (= 1 (count args))
                     (some-> (parse-long (first args)) #{1 2 3 4 5 6 7 8 9}))]
-    (let [ws (windows)
-          target (some #(when (= mux/window-class (:class %)) %) ws)
-          panes (when-not target (seq (filter #(= mux/pane-class (:class %)) ws)))
-          active (some #(when (:focused %) %) ws)]
-      (cond
-        (and panes active (= mux/pane-class (:class active)))
-        (do (focus-tab! tab)
-            (when-let [w (tab-window panes tab)] (focus! (:address w))))
+    (if (= :kaj (mux/mux-backend))
+      (kaj-main tab)
+      (let [ws (windows)
+            target (some #(when (= mux/window-class (:class %)) %) ws)
+            panes (when-not target (seq (filter #(= mux/pane-class (:class %)) ws)))
+            active (some #(when (:focused %) %) ws)]
+        (cond
+          (and panes active (= mux/pane-class (:class active)))
+          (do (focus-tab! tab)
+              (when-let [w (tab-window panes tab)] (focus! (:address w))))
 
-        panes
-        (some-> (last-pane panes) :address focus!)
+          panes
+          (some-> (last-pane panes) :address focus!)
 
-        (nil? target)
-        (let [cmd "BRYGGA_FOCUS=1 ~/.local/bin/mux-terminal"]
-          (if (sway?)
-            @(p/process ["swaymsg" "exec" cmd] {:out :string :err :string})
-            (segel/spawn! "sh" "-c" cmd)))
+          (nil? target)
+          (let [cmd "BRYGGA_FOCUS=1 ~/.local/bin/mux-terminal"]
+            (if (sway?)
+              @(p/process ["swaymsg" "exec" cmd] {:out :string :err :string})
+              (segel/spawn! "sh" "-c" cmd)))
 
-        (= (:address active) (:address target))
-        (focus-tab! tab)
+          (= (:address active) (:address target))
+          (focus-tab! tab)
 
-        :else
-        (focus! (:address target)))
-      0)
+          :else
+          (focus! (:address target)))
+        0))
     (do
       (binding [*out* *err*] (println "Usage: mux-tab <1..9>"))
       2)))

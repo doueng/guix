@@ -33,9 +33,32 @@
   "Query running `kaj` daemon status (returns nil if not running)."
   []
   (try
-    (let [{:keys [exit out]} @(p/process ["kaj" "status"] {:out :string :err :string})]
-      (when (zero? exit) (json/parse-string out true)))
+    (let [{:keys [exit out]} @(p/process ["kaj" "status"] {:out :string :err :string})
+          parsed (when (zero? exit) (json/parse-string out true))]
+      (when (:ok parsed) parsed))
     (catch Exception _ nil)))
+
+(defn kaj-windows
+  "Read `$XDG_RUNTIME_DIR/kaj/windows.edn` published by the running `kaj` daemon."
+  []
+  (let [rdir (or (System/getenv "XDG_RUNTIME_DIR") (System/getProperty "java.io.tmpdir"))
+        path (str rdir "/kaj/windows.edn")]
+    (try (edn/read-string (slurp path)) (catch Exception _ nil))))
+
+(defn ensure-kaj-server!
+  "Ensure `kaj server` is running for the current Wayland session; wait up to 2s for kaj.sock."
+  []
+  (or (kaj-status)
+      (do
+        (p/process ["kaj" "server"]
+                   {:in nil :out :discard :err :discard
+                    :extra-env {"KAJ_FOCUS" "1"}})
+        (loop [i 0]
+          (if-let [st (kaj-status)]
+            st
+            (when (< i 40)
+              (Thread/sleep 50)
+              (recur (inc i))))))))
 
 (defn hub-windows []
   (let [sock (or (not-empty (System/getenv "BRYGGA_WINDOWS_SOCKET"))

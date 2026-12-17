@@ -77,13 +77,19 @@
                     :else (do (Thread/sleep 1) (recur (inc i)))))))))
     (catch Exception _ :none)))
 
+(defn- active-pane-class []
+  (if (kaj-backend?) kaj-pane-class pane-class))
+
 (defn- rex-run! [action]
   (if (kaj-backend?)
     (let [kaj-cmd (case action
-                    "mx.tab.new" ["tab.new"]
-                    "mx.tab.close" ["tab.close"]
-                    "mx.tab.next" ["tab.next"]
+                    ("mx.tab.new" "mx.leader.t_n") ["tab.new"]
+                    ("mx.tab.close" "mx.leader.d" "mx.leader.t_d" "mx.leader.b_d" "mx.leader.w_d") ["tab.close"]
+                    ("mx.tab.next" "mx.leader.w_w") ["tab.next"]
                     "mx.tab.prev" ["tab.prev"]
+                    "mx.leader.t_shift_h" ["tab.move_left"]
+                    "mx.leader.t_shift_l" ["tab.move_right"]
+                    ("mx.hints.open" "mx.leader.s_l") ["hints"]
                     (if-let [[_ n] (re-matches #"mx\.tab\.select_(\d+)" (str action))]
                       ["tab.select" n]
                       [action]))]
@@ -93,7 +99,9 @@
 
 (defn- rex-do [action] #(rex-run! action))
 
-(defn- rex-panes [] (filter #(= pane-class (:class %)) (vm/windows)))
+(defn- rex-panes []
+  (let [cls (active-pane-class)]
+    (filter #(= cls (:class %)) (vm/windows))))
 
 (defn- focus-window! [id]
   (vm/focus! id)
@@ -103,9 +111,21 @@
   (when-let [[_ hex] (re-find #"^0x([0-9a-fA-F]+)$" (str addr))]
     (Long/parseLong hex 16)))
 
+(defn- window-id-by-tag [tag]
+  (when (string? tag)
+    (some #(when (= tag (:tag %)) (:id %)) (vm/windows))))
+
+(defn- resolve-tab-win [tab]
+  (or (window-id (:focus tab))
+      (window-id-by-tag (:tag tab))))
+
 (defn- hub-windows []
-  (try (clojure.edn/read-string (slurp (str/replace (hub-socket) #"\.sock$" ".edn")))
-       (catch Exception _ nil)))
+  (if (kaj-backend?)
+    (try (clojure.edn/read-string
+          (slurp (str (or (System/getenv "XDG_RUNTIME_DIR") "/tmp") "/kaj/windows.edn")))
+         (catch Exception _ nil))
+    (try (clojure.edn/read-string (slurp (str/replace (hub-socket) #"\.sock$" ".edn")))
+         (catch Exception _ nil))))
 
 (defn- tab-at [tabs n]
   (when (seq tabs)
@@ -114,27 +134,37 @@
 (defn- show-tab!
   ([n] (show-tab! (:tabs (hub-windows)) n))
   ([tabs n]
-   (let [id (window-id (:focus (tab-at tabs n)))]
+   (let [id (resolve-tab-win (tab-at tabs n))]
      (when-not (and id (focus-window! id))
        (rex-run! (str "mx.tab.select_" n))))))
 
 (defn- step-tab! [delta action]
   (let [tabs (:tabs (hub-windows))
         here (vm/focused)
-        i (first (keep-indexed (fn [i t] (when (some #(= here (window-id %)) (:wins t)) i)) tabs))
+        here-tag (get-in @vm/wm [:windows here :tag])
+        i (first (keep-indexed
+                  (fn [i t]
+                    (when (or (some #(= here (window-id %)) (:wins t))
+                              (and here-tag (= here-tag (:tag t))))
+                      i))
+                  tabs))
         j (when i (max 0 (min (dec (count tabs)) (+ i delta))))
-        id (when j (window-id (:focus (nth tabs j))))]
+        id (when j (resolve-tab-win (nth tabs j)))]
     (cond
       (and id (focus-window! id)) nil
       (and j (< j 8)) (rex-run! (str "mx.tab.select_" (inc j)))
       :else (rex-run! action))))
 
 (defn- rex-tab! [n]
-  (let [here (get-in @vm/wm [:windows (vm/focused)])]
+  (let [here (get-in @vm/wm [:windows (vm/focused)])
+        cls (active-pane-class)
+        hw (hub-windows)
+        focus-id (or (window-id (:focus hw))
+                     (window-id-by-tag (:focus hw)))]
     (cond
       (empty? (rex-panes)) (defaults/spawn! "sh" "-c" (str "~/.local/bin/mux-tab " n))
-      (= pane-class (:class here)) (show-tab! n)
-      :else (when-not (some-> (:focus (hub-windows)) window-id focus-window!)
+      (= cls (:class here)) (show-tab! n)
+      :else (when-not (and focus-id (focus-window! focus-id))
               (defaults/spawn! "sh" "-c" (str "~/.local/bin/mux-tab " n))))))
 
 (defn- jj-tab! []
@@ -453,7 +483,7 @@
 (defn open-chrome-palette! []
   (vm/open-palette! (vec (chrome-entries true false)) "Chrome"))
 
-(def ^:private unlisted-classes #{pane-class "dev.engstrand.Rex" chrome-class})
+(def ^:private unlisted-classes #{pane-class kaj-pane-class "dev.engstrand.Rex" chrome-class})
 
 (defn palette-windows []
   (for [w (sort-by (comp not :urgent) (remove #(unlisted-classes (:class %)) (vm/windows)))]

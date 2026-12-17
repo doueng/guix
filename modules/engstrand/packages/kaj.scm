@@ -16,18 +16,22 @@
 (define (virke-source-dir)
   (checkout-dir "VIRKE_DIR" "virke"))
 
+(define (path-has-dir? file dir)
+  (or (string-contains file (string-append "/" dir "/"))
+      (string-suffix? (string-append "/" dir) file)))
+
 (define (keep-virke-file? file _stat)
-  (not (or (string-contains file "/.jj")
-           (string-contains file "/.git")
-           (string-contains file "/.zig-cache")
-           (string-contains file "/zig-out"))))
+  (not (or (path-has-dir? file ".jj")
+           (path-has-dir? file ".git")
+           (path-has-dir? file ".zig-cache")
+           (path-has-dir? file "zig-out"))))
 
 (define (keep-kaj-file? file _stat)
-  (not (or (string-contains file "/.jj")
-           (string-contains file "/.git")
-           (string-contains file "/.zig-cache")
-           (string-contains file "/zig-out")
-           (string-contains file "/deps"))))
+  (not (or (path-has-dir? file ".jj")
+           (path-has-dir? file ".git")
+           (path-has-dir? file ".zig-cache")
+           (path-has-dir? file "zig-out")
+           (path-has-dir? file "deps"))))
 
 (define kaj
   (package
