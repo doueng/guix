@@ -49,13 +49,14 @@
                   "mx.tab.prev" ["tab.prev"]
                   "mx.leader.t_shift_h" ["tab.move_left"]
                   "mx.leader.t_shift_l" ["tab.move_right"]
-                  ("mx.hints.open" "mx.leader.s_l") ["hints"]
                   (if-let [[_ n] (re-matches #"mx\.tab\.select_(\d+)" (str action))]
                     ["tab.select" n]
                     [action]))]
     (apply defaults/spawn! "kaj" "ctl" kaj-cmd)))
 
 (defn- kaj-do [action] #(kaj-run! action))
+
+(defn- copy-by-hint! [] (defaults/spawn! "sh" "-c" "~/.local/bin/kaj-hints"))
 
 (defn- kaj-panes []
   (filter #(= kaj-pane-class (:class %)) (vm/windows)))
@@ -161,7 +162,7 @@
                          ["d" {:label "Close tab" :fn (kaj-do "mx.leader.b_d")}]]}]
           ["s"   {:title "Search"
                   :keys [["b" {:label "Search buffer" :fn (kaj-do "mx.leader.s_b")}]
-                         ["l" {:label "Copy by hint" :fn (kaj-do "mx.leader.s_l")}]]}]
+                         ["l" {:label "Copy by hint" :fn copy-by-hint!}]]}]
           ["o"   {:title "Open"
                   :keys [["g" {:label "jjui layer" :fn (kaj-do "mx.leader.o_g")}]]}]
           ["p"   {:title "Project"
@@ -237,7 +238,7 @@
              (keys/register-bind "SUPER+G" {:label "jj tab (repos)" :on-press jj-tab!})
              (keys/register-bind "SUPER+B" {:label "Open Kaj" :on-press open-kaj!})
              (keys/register-bind "SUPER+I" {:label "varv popup" :on-press #(sh! "~/.local/bin/varv-popup")})
-             (keys/register-bind "SUPER+Y" {:label "Copy visible text by hint" :on-press (kaj-do "mx.hints.open")})
+             (keys/register-bind "SUPER+Y" {:label "Copy visible text by hint" :on-press copy-by-hint!})
              (keys/register-bind "SUPER+COMMA" {:label "Edit segel config" :on-press #(sh! "ghostty -e tern ~/.config/segel/init.clj")})
              (keys/register-bind "SUPER+SLASH" {:label "Key guide" :on-press #(sh! "~/.local/bin/keyguide")})
              (keys/register-bind "SUPER+SHIFT+M"

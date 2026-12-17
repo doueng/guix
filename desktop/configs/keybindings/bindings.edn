@@ -58,7 +58,7 @@
              {:id "a" :label "Find agent" :chord "Alt+Space a" :tip "Find an agent by name instead of scanning panes. Alt+Space u jumps to the next blocked one."}
              {:id "b" :label "Find workspace" :chord "Alt+Space ." :tip "Alt+Space . picks an open session. Alt+Space p p opens a project, and Alt+Space TAB ` returns to the last one."}
              {:id "v" :label "YouTube workspace (Cmd+O)" :chord "Ctrl+H R W" :tip "In the YouTube window (Cmd+O): Ctrl+H history, Ctrl+R recommendations, Ctrl+W watch later; Vimium's keys work as in Chrome."}
-             {:id "f" :label "Copy visible text by hint" :chord "Cmd+Y / Alt+Space s l" :tip "Cmd+Y from any window, or Alt+Space s l in Kaj, opens hints. Alt+Space e edits the scrollback."}]}
+             {:id "f" :label "Copy visible text by hint" :chord "Cmd+Y / Alt+Space s l" :tip "Cmd+Y from any window, or Alt+Space s l in Kaj, labels the URLs, paths and hashes on the visible Kaj panes; type a label to copy it (web URLs also open). Alt+Space e edits the scrollback."}]}
   {:id "p" :label "Power"
    :entries [{:id "s" :label "Suspend" :command ["loginctl" "suspend"] :confirm true}
              {:id "r" :label "Reboot" :command ["loginctl" "reboot"] :confirm true}

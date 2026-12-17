@@ -210,12 +210,16 @@
   {:name "keybindings"
    :paths ["desktop/build/keybindings/**" "desktop/lib/{keylog,mux,picker,segel_ipc}.clj"
            "desktop/configs/{keybindings,vimium,ghostty}/**" "desktop/pi/agent/skills/keybindings/**"
-           "desktop/bin/{keyleader,keyguide,keylog,palette,winhint}" "desktop/build/checks/common.clj"]
+           "desktop/bin/{keyleader,keyguide,keylog,palette,winhint,kaj-hints}" "desktop/build/checks/common.clj"]
    :lint ["KEYLOG_FILE=/dev/null KEYGUIDE_CONFIG=desktop/configs/keybindings/bindings.edn KEYLEADER_CONFIG=desktop/configs/keybindings/leader.edn snabb desktop/build/keybindings/leader-test.clj"
           "KEYLOG_FILE=/dev/null KEYGUIDE_CONFIG=desktop/configs/keybindings/bindings.edn KEYLEADER_CONFIG=desktop/configs/keybindings/leader.edn snabb desktop/build/keybindings/palette-test.clj"
           "KEYLOG_FILE=/dev/null KEYGUIDE_CONFIG=desktop/configs/keybindings/bindings.edn KEYLEADER_CONFIG=desktop/configs/keybindings/leader.edn snabb desktop/build/keybindings/review-test.clj"
           "snabb desktop/build/keybindings/generate.bb --check"]
    :checks ["snabb desktop/build/keybindings/check.bb"]}
+  {:name "kaj hints (Cmd+Y)"
+   :paths ["desktop/bin/kaj-hints" "desktop/build/keybindings/kaj-hints-e2e.bb" "desktop/configs/segel/init.clj"
+           "desktop/lib/{mux,nested_segel,picker,segel_ipc}.clj"]
+   :slow ["snabb desktop/build/keybindings/kaj-hints-e2e.bb"]}
   {:name "yt-play"
    :paths ["desktop/bin/yt-play" "desktop/build/yt-play/**" "desktop/lib/{chrome_devtools,nested_segel,segel_ipc}.clj" "docs/yt-play.html"]
    :checks ["snabb desktop/build/yt-play/test.clj"]

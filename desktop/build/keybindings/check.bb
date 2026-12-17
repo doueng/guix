@@ -11,5 +11,5 @@
     (when-not (zero? exit) (System/exit exit))))
 
 (step! "snabb" "desktop/build/keybindings/generate.bb" "--check")
-(doseq [t ["test" "leader-test" "review-test" "palette-test" "winhint-test" "usage-test" "chrome-table-test"]]
+(doseq [t ["test" "leader-test" "review-test" "palette-test" "winhint-test" "kaj-hints-test" "usage-test" "chrome-table-test"]]
   (step! "snabb" (str "desktop/build/keybindings/" t ".clj")))

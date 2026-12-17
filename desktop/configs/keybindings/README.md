@@ -11,7 +11,7 @@
 | Router popup / shot | Cmd+I (C-n/Ret send, Esc keeps draft); Cmd+Shift+I (region/win); Cmd+/ a W/S | `segel/init.clj`, `desktop/bin/varv-popup` |
 | Guide / Leader | Cmd+/; Space, Cmd+Space, Alt+Space | `keyguide`/`bindings.edn`, `keyleader`/`leader.edn`, `brygga`, `segel` |
 | Windows / Workspaces | Ctrl+Alt+hjkl (+Shift move), Ctrl+Alt+f/v, Alt+w, Cmd+F hints; Alt+1..0 or Ctrl+Alt+1..0 (+Shift move) | `segel`, `desktop/bin/winhint` |
-| Rex / hints | Alt+Space prefix, Ctrl+1..9; Cmd+Y (`mx.hints.open`) | `brygga/config.edn`, `leader.edn`, `mux-terminal` (`dev.engstrand.Rex`) |
+| Kaj / hints | Alt+Space prefix, Ctrl+1..9; Cmd+Y copies a URL, path or hash by hint | `segel`, `leader.edn`, `desktop/bin/kaj-hints`, `mux-terminal` (`dev.engstrand.KajPane`) |
 | IntelliJ / Web / Shell | Native + palette `:idea`; Vimium (`?`); native Ctrl/Alt (`skal`/bash) | App, `leader.edn`, `palette.edn` |
 
 Exceptions on plain Alt: `Alt+Space` (local prefix), `Alt+W` (close window; closes whole Rex tab), `Alt+1..0`/`Alt+Shift+1..0` (workspaces; shadows app Alt+digits).

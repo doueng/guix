@@ -1,0 +1,96 @@
+#!/usr/bin/env snabb
+;; Cmd+Y: label the URLs, paths and hashes on every visible Kaj pane in
+;; segel's hint overlay, then copy the one picked (and open it if it is a
+;; web URL), as Rex's hints did. Kaj finds the tokens (`kaj ctl hints <pane>`,
+;; physical pixels within the pane); this places them on screen.
+(ns kaj-hints
+  (:require [babashka.classpath :as cp]
+            [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.string :as str]))
+
+(cp/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) ".." "lib")))
+(require '[picker]
+         '[keylog]
+         '[mux]
+         '[segel-ipc :as segel])
+
+(def alphabet "asdfqwerzxcvjklmiuopghtybn")
+
+(defn labels
+  "N labels of one length, so no label is a prefix of another."
+  [n]
+  (let [a (count alphabet)
+        digits (loop [d 1 cap a] (if (< cap n) (recur (inc d) (* cap a)) d))]
+    (vec (for [i (range n)]
+           (apply str (map #(nth alphabet (mod (quot i (long (Math/pow a %))) a))
+                           (range (dec digits) -1 -1)))))))
+
+(defn pane-id [tag]
+  (some-> (re-matches #"kaj-pane-(\d+)" (str tag)) second parse-long))
+
+(defn visible-panes
+  "Kaj pane windows on the focused monitor's workspace, with their pane id."
+  [monitor clients]
+  (let [ws (get-in monitor [:activeWorkspace :id])]
+    (for [{:keys [class tag mapped hidden workspace] [x y] :at [w h] :size} clients
+          :let [id (pane-id tag)]
+          :when (and id (= mux/kaj-pane-class class) mapped (not hidden)
+                     (= ws (:id workspace)) (pos? w) (pos? h))]
+      {:pane id :x (- x (:x monitor 0)) :y (- y (:y monitor 0))})))
+
+(defn rects
+  "Kaj's physical-pixel hints for PANE placed in logical screen space."
+  [{:keys [x y]} scale hints]
+  (for [{hx :x hy :y hw :w hh :h :keys [text]} hints]
+    {:x (Math/round (+ x (/ hx scale))) :y (Math/round (+ y (/ hy scale)))
+     :w (max 1 (Math/round (/ hw scale))) :h (max 1 (Math/round (/ hh scale)))
+     :cw (/ (Math/round (* 10 (/ hw scale (max 1 (count text))))) 10.0)
+     :text text}))
+
+(defn targets [monitor clients hints-of]
+  (let [scale (double (or (:scale monitor) 1))
+        ts (vec (mapcat #(rects % scale (hints-of (:pane %))) (visible-panes monitor clients)))]
+    (mapv #(assoc %1 :label %2) ts (labels (count ts)))))
+
+(defn kaj-hints [pane]
+  (try (:hints (mux/kaj-ctl! "hints" (str pane))) (catch Exception _ nil)))
+
+(defn web-url? [text] (boolean (re-matches #"https?://[^\s'\"()]+" text)))
+
+(defn notify! [text]
+  (p/process ["notify-send" "-a" "Kaj" "-t" "2500" "Kaj" text] {:out :discard :err :discard}))
+
+(defn pick! [ts]
+  (let [reply (picker/request! {:op :request :name :window-hints
+                                :args {:style :token :targets (mapv #(select-keys % [:label :x :y :w :h :cw]) ts)}})]
+    (when-not (:ok reply)
+      (throw (ex-info (str "segel hints failed: " (:error reply)) reply)))
+    (:value reply)))
+
+(defn copy! [text]
+  @(p/process ["wl-copy" "--" text] {:out :discard :err :discard})
+  (when (web-url? text)
+    (p/process ["xdg-open" text] {:out :discard :err :discard}))
+  (notify! (str "Copied: " (subs text 0 (min 40 (count text))))))
+
+(defn main! []
+  (let [monitor (first (filter :focused (segel/monitors)))
+        ts (targets monitor (segel/clients) kaj-hints)]
+    (if (empty? ts)
+      (notify! "Nothing to copy on the visible Kaj panes.")
+      (if-let [label (pick! ts)]
+        (let [{:keys [text]} (first (filter #(= label (:label %)) ts))]
+          (copy! text)
+          (keylog/log! "action" "kaj-hints" "Cmd+Y" "Copy by hint"))
+        (keylog/log! "cancel" "kaj-hints" "Cmd+Y" "Closed the hints")))))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (try
+    (case (first *command-line-args*)
+      nil (main!)
+      "--list" (run! prn (targets (first (filter :focused (segel/monitors))) (segel/clients) kaj-hints)))
+    (catch Exception e
+      (binding [*out* *err*] (println "kaj-hints:" (ex-message e)))
+      (notify! (ex-message e))
+      (System/exit 1))))

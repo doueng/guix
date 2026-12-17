@@ -36,6 +36,8 @@
     (is (some #(= {:label "New tab" :keys "Alt+Space t n" :value "kaj:tab.new"} (select-keys % [:label :keys :value])) kaj))
     (is (some #(= {:label "Move tab left" :keys "Alt+Space t H" :value "kaj:tab.move_left"} (select-keys % [:label :keys :value])) kaj))
     (is (some #(= {:label "Edit scrollback" :keys "Alt+Space e" :value "kaj:pane.edit_scrollback"} (select-keys % [:label :keys :value])) kaj))
+    (is (some #(= {:label "Copy visible text by hint" :keys "Alt+Space s l" :value "bin:kaj-hints"} (select-keys % [:label :keys :value])) kaj)
+        "hints open segel's overlay through kaj-hints, as Cmd+Y does")
     (is (some #(= {:label "Choose buffer, tab or window" :keys "Cmd+Space b b" :shortcut "bb"}
                   (select-keys % [:label :keys :shortcut]))
               kaj)
@@ -54,6 +56,7 @@
       "shell text, or a jjui key, is typed into the Kaj pane, never run")
   (is (= [["kaj" "ctl" "tab.new"]] (run-with "kaj:tab.new" {:kind :kaj :pane 1})))
   (is (= [["kaj" "ctl" "tab.select" "3"]] (run-with "kaj:tab.select 3" {:kind :kaj :pane 1})))
+  (is (= [[(str (babashka.fs/path (babashka.fs/parent (babashka.fs/real-path "desktop/bin/palette")) "kaj-hints"))]] (run-with "bin:kaj-hints" {:kind :kaj :pane 1})))
   (is (= [{:chord "ctrl+shift+y"}] (run-with "chord:ctrl+shift+y" {:kind :chrome})))
   (is (= [{:chord "esc"} {:type ":action ReformatCode"} {:chord "enter"}] (run-with "idea:ReformatCode" {})))
   (is (= [{:label "Print" :keys "Ctrl+P" :chord "ctrl+p"}]

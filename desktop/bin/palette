@@ -45,7 +45,6 @@
    :tab/previous "tab.prev"
    :tab/move-left "tab.move_left"
    :tab/move-right "tab.move_right"
-   :hints/open "hints"
    :tab/select-1 "tab.select 1"
    :tab/select-2 "tab.select 2"
    :tab/select-3 "tab.select 3"
@@ -113,21 +112,28 @@
   (cond chord @(p/process (apply synthetic "key" (keyleader/chord-events chord)))
         type @(p/process (synthetic "type" type))))
 
+(def kaj-bin-map
+  "Kaj actions that run a script beside this one rather than `kaj ctl`."
+  {:hints/open "kaj-hints"})
+
 (defn kaj-entries [grammar]
   (for [b (keyleader/in-context grammar :kaj)
         :when (not (:nav b))
-        :let [cmd (get kaj-cmd-map (:kaj b))]
-        :when cmd]
+        :let [value (if-let [bin (get kaj-bin-map (:kaj b))]
+                      (str "bin:" bin)
+                      (some->> (get kaj-cmd-map (:kaj b)) (str "kaj:")))]
+        :when value]
     {:label (:label b) :keys (str keyleader/local-prefix " " (str/join " " (:keys b)))
-     :shortcut (keyleader/shortcut (:keys b)) :source "Kaj" :value (str "kaj:" cmd)}))
+     :shortcut (keyleader/shortcut (:keys b)) :source "Kaj" :value value}))
 
-(def ext-reload
-  (str (fs/path (fs/parent (fs/real-path *file*)) "ext-reload")))
+(def bin-dir (str (fs/parent (fs/real-path *file*))))
+
+(def ext-reload (str (fs/path bin-dir "ext-reload")))
 
 (defn run-chrome! [e]
   (cond (:url e) (keyleader/run! [ext-reload "open" (:url e)])
         (:api e) (keyleader/run! [ext-reload "do" (:api e)])
-        (:bin e) (keyleader/run! (into [(str (fs/path (fs/parent (fs/real-path *file*)) (first (:bin e))))] (rest (:bin e))))
+        (:bin e) (keyleader/run! (into [(str (fs/path bin-dir (first (:bin e))))] (rest (:bin e))))
         (vector? (:chord e)) (doseq [step (:chord e)]
                                (cond (string? step) (type-keys! {:chord step})
                                      (:text step) (type-keys! {:type (:text step)})
@@ -143,6 +149,7 @@
     (case runner
       "text" (send-text! ctx arg)
       "kaj" (keyleader/run! (into ["kaj" "ctl"] (str/split arg #" ")))
+      "bin" (keyleader/run! [(str (fs/path bin-dir arg))])
       "desktop" (keyleader/run-desktop-entry! grammar arg)
       "chord" (type-keys! {:chord arg})
       "chrome" (run-chrome! (nth (config :chrome) (parse-long arg)))
