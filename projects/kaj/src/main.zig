@@ -23,6 +23,7 @@ const wayland = @import("wayland.zig");
 const segel_ipc = @import("segel_ipc.zig");
 const osc7577 = @import("osc7577.zig");
 const reload = @import("reload.zig");
+const edit_scrollback = @import("edit_scrollback.zig");
 
 var stop_requested = std.atomic.Value(bool).init(false);
 
@@ -453,10 +454,16 @@ const Daemon = struct {
     fn closePaneByIndex(self: *Daemon, tab_idx: usize, force: bool) bool {
         if (tab_idx >= self.strip.count) return false;
         const pid = self.strip.pane_ids[tab_idx];
+        const was_active = tab_idx == self.strip.active;
+        var return_to: u32 = 0;
         if (self.findPane(pid)) |p| {
             self.strip.guards[tab_idx] = p.closeGuard();
+            return_to = p.return_pane_id;
         }
         if (!tabs.strip_close(&self.strip, tab_idx, force)) return false;
+        if (was_active and return_to != 0) {
+            if (self.findTabIndex(return_to)) |ri| self.strip.active = ri;
+        }
 
         if (self.findPairForOwner(pid)) |pair| {
             const pair_id = pair.id;
@@ -471,6 +478,37 @@ const Daemon = struct {
         }
         self.publishWindowsAndScheduleReconcile(true);
         return true;
+    }
+
+    /// Open pane `pid`'s scrollback in the editor, in a tab right after the pane's own tab.
+    fn editScrollback(self: *Daemon, pid: u32) !u32 {
+        const src = self.findPane(pid) orelse return error.NoPane;
+        const tab_owner = if (src.pair_owner_id != 0) src.pair_owner_id else pid;
+        const text = try src.scrollbackText(self.gpa);
+        defer self.gpa.free(text);
+
+        var path_buf: [400]u8 = undefined;
+        const path = try edit_scrollback.tempPath(&path_buf, self.rdir_buf[0..self.rdir_len], pid, nowMs());
+        try edit_scrollback.writePrivateFile(path, text);
+
+        const cwd = src.cwd_buf[0..src.cwd_len];
+        const argv = edit_scrollback.argv(path);
+        const id = self.createPane(src.cols, src.rows, cwd, &argv, "scrollback") catch |e| {
+            var z: [path_buf.len + 1]u8 = @splat(0);
+            @memcpy(z[0..path.len], path);
+            _ = linux.unlink(@ptrCast(&z));
+            return e;
+        };
+        if (self.findPane(id)) |np| {
+            np.return_pane_id = tab_owner;
+            np.explicit_title = true; // keep "scrollback"; the foreground process is only sh
+        }
+        if (self.findTabIndex(tab_owner)) |si| {
+            const last = self.strip.count - 1;
+            if (self.strip.pane_ids[last] == id and si + 1 < last) _ = tabs.strip_move(&self.strip, last, si + 1);
+        }
+        self.reconcileNow(true);
+        return id;
     }
 
     fn findPane(self: *Daemon, id: u32) ?*vt_pane.Pane {
@@ -947,6 +985,17 @@ const Daemon = struct {
             var b64_buf: [49152]u8 = undefined;
             const b64 = std.base64.standard.Encoder.encode(&b64_buf, frame);
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"delta_b64\":\"{s}\"}}\n", .{ p.id, b64 }) catch "{\"ok\":false}\n";
+        } else if (std.mem.eql(u8, trimmed, "pane.edit_scrollback") or std.mem.startsWith(u8, trimmed, "pane.edit_scrollback ") or std.mem.eql(u8, trimmed, "mx.leader.e")) {
+            // `pane.edit_scrollback [pane_id]` (Alt+Space e sends `mx.leader.e`)
+            const pid: u32 = if (std.mem.startsWith(u8, trimmed, "pane.edit_scrollback "))
+                (std.fmt.parseInt(u32, std.mem.trim(u8, trimmed["pane.edit_scrollback ".len..], " \t"), 10) catch return "{\"ok\":false,\"error\":\"bad-id\"}\n")
+            else
+                (self.activePaneId() orelse return "{\"ok\":false,\"error\":\"no-pane\"}\n");
+            if (self.findPane(pid) == null) return "{\"ok\":false,\"error\":\"no-pane\"}\n";
+            const id = self.editScrollback(pid) catch |e| {
+                return std.fmt.bufPrint(reply_buf, "{{\"ok\":false,\"error\":\"{s}\"}}\n", .{@errorName(e)}) catch "{\"ok\":false}\n";
+            };
+            return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"source\":{d},\"active\":{d}}}\n", .{ id, pid, self.strip.active }) catch "{\"ok\":true}\n";
         } else if (std.mem.eql(u8, trimmed, "reload") or std.mem.eql(u8, trimmed, "exec-reload")) {
             self.exec_reload_requested = true;
             return "{\"ok\":true,\"reloading\":true}\n";

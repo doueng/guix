@@ -362,6 +362,8 @@ pub const Pane = struct {
     // glass window stacked under pair_owner_id (not its own tab in TabStrip).
     pair_owner_id: u32 = 0,
     pair_rows: u16 = 0,
+    // Edit-scrollback tab: the pane whose scrollback it shows; focus returns there on close.
+    return_pane_id: u32 = 0,
 
     // Scrollback ring (allocated per pane; rows zeroed lazily on push)
     scrollback: ?[]sgtg2.TermCell = null,
@@ -756,11 +758,10 @@ pub const Pane = struct {
         return pos;
     }
 
-    /// Export full scrollback history + visible primary screen as UTF-8 into a read-only
-    /// sealed memfd (`F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL`).
-    pub fn exportScrollbackMemfd(self: *const Pane, gpa: std.mem.Allocator) !ScrollbackExport {
+    /// Full scrollback history + visible primary screen as UTF-8 lines (caller frees).
+    pub fn scrollbackText(self: *const Pane, gpa: std.mem.Allocator) ![]u8 {
         var out: std.ArrayListUnmanaged(u8) = .empty;
-        defer out.deinit(gpa);
+        errdefer out.deinit(gpa);
 
         const cols: usize = self.cur.cols;
         const rows: usize = self.cur.rows;
@@ -810,6 +811,14 @@ pub const Pane = struct {
             }
         }
         if (total_rows > 0) try out.append(gpa, '\n');
+        return out.toOwnedSlice(gpa);
+    }
+
+    /// Export full scrollback history + visible primary screen as UTF-8 into a read-only
+    /// sealed memfd (`F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL`).
+    pub fn exportScrollbackMemfd(self: *const Pane, gpa: std.mem.Allocator) !ScrollbackExport {
+        const text = try self.scrollbackText(gpa);
+        defer gpa.free(text);
 
         const fd_rc = linux.syscall2(.memfd_create, @intFromPtr("kaj-scrollback"), sgtg2.MFD_CLOEXEC | sgtg2.MFD_ALLOW_SEALING);
         if (@as(isize, @bitCast(fd_rc)) < 0) return error.MemfdFailed;
@@ -817,8 +826,8 @@ pub const Pane = struct {
         errdefer _ = linux.close(fd);
 
         var off: usize = 0;
-        while (off < out.items.len) {
-            const wrc = linux.write(fd, out.items[off..].ptr, out.items.len - off);
+        while (off < text.len) {
+            const wrc = linux.write(fd, text[off..].ptr, text.len - off);
             const ws: isize = @bitCast(wrc);
             if (ws < 0) {
                 if (linux.errno(wrc) == .INTR) continue;
@@ -832,7 +841,7 @@ pub const Pane = struct {
         const seals = kitty_gfx.F_SEAL_WRITE | sgtg2.F_SEAL_SHRINK | sgtg2.F_SEAL_GROW | sgtg2.F_SEAL_SEAL;
         const seal_rc = linux.syscall3(.fcntl, @bitCast(@as(isize, fd)), sgtg2.F_ADD_SEALS, seals);
         if (@as(isize, @bitCast(seal_rc)) < 0) return error.SealFailed;
-        return .{ .fd = fd, .len = out.items.len };
+        return .{ .fd = fd, .len = text.len };
     }
 
     pub fn setFocused(self: *Pane, f: bool) void {

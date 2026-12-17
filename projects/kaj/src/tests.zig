@@ -13,6 +13,7 @@ const pty = @import("pty.zig");
 const segel_ipc = @import("segel_ipc.zig");
 const reload = @import("reload.zig");
 const kitty_gfx = @import("kitty_gfx.zig");
+const edit_scrollback = @import("edit_scrollback.zig");
 
 test "Malm tabs: close-heir right else left, close confirmation guard, and move" {
     var s: tabs.TabStrip = .{};
@@ -893,6 +894,49 @@ test "Checkpoint :values-path format + parse round-trip" {
     const parsed = checkpoint.parseCheckpointEdn(edn, &out);
     try std.testing.expectEqual(@as(usize, 1), parsed.count);
     try std.testing.expectEqualStrings("/home/engstrand/.local/state/kaj/values/3.edn", out[0].valuesPath());
+}
+
+test "Edit scrollback: text spans scrollback and screen, file is private and exclusive" {
+    const gpa = std.testing.allocator;
+    const linux = std.os.linux;
+
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 7, 40, 3);
+    defer pane.deinit(gpa);
+    pane.enableScrollback(gpa);
+    pane.feedVt("one\r\ntwo\r\nthree\r\nfour\r\nfive", 0);
+    try std.testing.expect(pane.sb_count >= 2);
+
+    const text = try pane.scrollbackText(gpa);
+    defer gpa.free(text);
+    try std.testing.expectEqualStrings("one\ntwo\nthree\nfour\nfive\n", text);
+
+    var dir_buf: [128]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&dir_buf, "/tmp/kaj-edit-sb-test-{d}", .{linux.getpid()});
+    var dz: [128]u8 = @splat(0);
+    @memcpy(dz[0..dir.len], dir);
+    _ = linux.mkdir(@ptrCast(&dz), 0o700);
+    defer _ = linux.rmdir(@ptrCast(&dz));
+
+    var path_buf: [256]u8 = undefined;
+    const path = try edit_scrollback.tempPath(&path_buf, dir, 7, 1234);
+    try std.testing.expect(std.mem.endsWith(u8, path, "/scrollback-7-1234.txt"));
+    var pz: [256]u8 = @splat(0);
+    @memcpy(pz[0..path.len], path);
+    defer _ = linux.unlink(@ptrCast(&pz));
+
+    try edit_scrollback.writePrivateFile(path, text);
+    // A second write to the same path must fail rather than clobber or follow a planted file.
+    try std.testing.expectError(error.OpenFailed, edit_scrollback.writePrivateFile(path, "x"));
+
+    var st: linux.Statx = undefined;
+    try std.testing.expectEqual(@as(usize, 0), linux.statx(linux.AT.FDCWD, @ptrCast(&pz), 0, .{ .MODE = true, .SIZE = true }, &st));
+    try std.testing.expectEqual(@as(u16, 0o600), st.mode & 0o777);
+    try std.testing.expectEqual(@as(u64, text.len), st.size);
+
+    const argv = edit_scrollback.argv(path);
+    try std.testing.expectEqualStrings("sh", argv[0]);
+    try std.testing.expectEqualStrings(path, argv[4]);
 }
 
 test "Scrollback read-only sealed memfd export" {
