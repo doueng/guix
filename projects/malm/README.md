@@ -189,6 +189,21 @@ statement (E233) nor compared with = (E203). A struct :defaults also takes
 and one payload per variant, an error union as a flag, a value and an error
 index; try! is not encoded yet (skipped), and Quint exports none of them.
 
+## The builder's site
+
+site/index.html is one static page about the builder (malm's pipeline): what
+it is, its status, and which Zig projects it builds (segel, kaj, tern) with
+each Malm module's state: up to date, stale (malm now emits different Zig),
+not built, or broken. Open it from disk, no server needed. Its logic is
+site/builder.malm, compiled by malm and Zig to wasm32 and inlined as base64.
+The data is site/snapshot.malm, written by site/snapshot.clj from the
+projects beside this checkout. Retake and rebuild:
+
+    MALM_ZIG=... snabb site/build.clj --snapshot     # --root DIR: elsewhere
+
+test/malm/site_test.clj (in snabb test) builds it from a fixture tree and
+reads the page through node.
+
 ## Layout
 
     src/malm/read.clj     reader: nodes with spans, numeric suffixes

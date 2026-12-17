@@ -1,0 +1,78 @@
+;; The builder: malm, which compiles .malm sources to the Zig modules that
+;; Zig projects such as segel build. This module is the site's logic, compiled
+;; to wasm32 (site/build.clj): it reads the snapshot (snapshot.malm, generated)
+;; and decides each module's, each project's and the builder's state.
+(ns builder (:require [snapshot :as snap]))
+
+;; How a module stands, best first: a project or the builder is its worst.
+(defenum State u8 [:fresh :stale :unbuilt :broken])
+
+(defn ^State state-of [^u8 code]
+  (cond (= code 0) :fresh
+        (= code 1) :stale
+        (= code 2) :unbuilt
+        :else :broken))
+
+(defn ^u8 rank [^State s]
+  (match s :fresh 0 :stale 1 :unbuilt 2 :broken 3))
+
+(defn ^State worse [^State a ^State b]
+  (if (< (rank a) (rank b)) b a))
+
+(defn ^State module-state [^u32 m]
+  (state-of (snap/module-code m)))
+
+(defn ^State project-state [^u32 p]
+  (let-mut [^State s :fresh]
+    (for-range [m 0 snap/MODULES] {:max 4096}
+      (if (= (snap/module-project m) p)
+        (set! s (worse s (module-state m)))
+        (set! s s)))
+    s))
+
+(defn ^u32 project-modules [^u32 p]
+  (let-mut [n 0u32]
+    (for-range [m 0 snap/MODULES] {:max 4096}
+      (if (= (snap/module-project m) p) (set! n (+ n 1)) (set! n n)))
+    n))
+
+(defn ^u32 project-fresh [^u32 p]
+  (let-mut [n 0u32]
+    (for-range [m 0 snap/MODULES] {:max 4096}
+      (if (and (= (snap/module-project m) p) (= (rank (module-state m)) 0))
+        (set! n (+ n 1))
+        (set! n n)))
+    n))
+
+(defn ^State builder-state []
+  (let-mut [^State s :fresh]
+    (for-range [m 0 snap/MODULES] {:max 4096}
+      (set! s (worse s (module-state m))))
+    s))
+
+(defn ^u32 count-in [^State s]
+  (let-mut [n 0u32]
+    (for-range [m 0 snap/MODULES] {:max 4096}
+      (if (= (rank (module-state m)) (rank s)) (set! n (+ n 1)) (set! n n)))
+    n))
+
+(defn ^cstr label [^State s]
+  (match s
+    :fresh "up to date"
+    :stale "stale"
+    :unbuilt "not built"
+    :broken "broken"))
+
+(defn ^cstr meaning [^State s]
+  (match s
+    :fresh "the checked-in Zig is what malm makes of the source today"
+    :stale "malm now makes different Zig: regenerate it (zig build malm)"
+    :unbuilt "no Zig file names this source as its origin"
+    :broken "malm rejects the source"))
+
+(defn ^cstr headline [^State s]
+  (match s
+    :fresh "All green: every Zig module matches its Malm source."
+    :stale "Stale: some checked-in Zig lags behind what malm makes today."
+    :unbuilt "Some Malm sources have no Zig module yet."
+    :broken "Broken: malm rejects at least one source."))
