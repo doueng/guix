@@ -330,3 +330,99 @@ test "Catppuccin Mocha palette, SGR 2 dim blend, private CSI guard, cursor-only 
     try std.testing.expect(std.mem.indexOf(u8, reply, "\x1b]11;rgb:1e1e/1e1e/2e2e\x07") != null);
     try std.testing.expect(std.mem.indexOf(u8, reply, "\x1b[1;8R") != null);
 }
+
+test "no-op resize and focus toggle avoid full-damage republish storms" {
+    const gpa = std.testing.allocator;
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 11, 80, 24);
+    defer pane.deinit(gpa);
+
+    try pane.resizeFromPixels(gpa, 1280, 800, 192);
+    const gen1 = pane.publishIfDue(100) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(gen1 >= 1);
+
+    // Repeating resize with identical dimensions/scale must not mark full_dirty or republish.
+    try pane.resizeFromPixels(gpa, 1280, 800, 192);
+    try std.testing.expect(!pane.full_dirty);
+    try std.testing.expect(pane.publishIfDue(110) == null);
+
+    // Focus change updates FLAG_FOCUSED without FLAG_FULL_DAMAGE.
+    pane.setFocused(false);
+    try std.testing.expect(!pane.full_dirty);
+    const gen2 = pane.publishIfDue(120) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(gen2 > gen1);
+    const snap = sgtg2.beginRead(pane.slab_ro.?).?;
+    try std.testing.expect((snap.meta.flags & sgtg2.FLAG_FOCUSED) == 0);
+    try std.testing.expect((snap.meta.flags & sgtg2.FLAG_FULL_DAMAGE) == 0);
+}
+
+test "mouse selection drag, double-click word, triple-click line, highlight, and copy keys" {
+    const gpa = std.testing.allocator;
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 12, 40, 6);
+    defer pane.deinit(gpa);
+    pane.scale_120 = 120; // 1x scale: 1 logical px == 1 physical px
+    pane.pad_x = 10;
+    pane.pad_y = 8;
+    pane.cell_w = 10;
+    pane.cell_h = 20;
+    pane.feedVt("hello world_123 foo\r\nsecond line   \r\nthird", 100);
+    _ = pane.publishIfDue(100);
+
+    // Helper: logical 24.8 fixed coordinate for center of (col, row) at 1x scale
+    const cx = struct {
+        fn f(col: i32) i32 {
+            return (10 + col * 10 + 5) * 256;
+        }
+    }.f;
+    const cy = struct {
+        fn f(row: i32) i32 {
+            return (8 + row * 20 + 10) * 256;
+        }
+    }.f;
+
+    // 1. Char drag selection across 2 lines (backward drag too)
+    pane.selectionBegin(cx(6), cy(0), 1);
+    try std.testing.expect(!pane.sel_has_range);
+    pane.selectionDrag(cx(5), cy(1));
+    pane.selectionRelease();
+    try std.testing.expect(pane.sel_has_range);
+    _ = pane.publishIfDue(110);
+    const snap = sgtg2.beginRead(pane.slab_ro.?).?;
+    // Row 0 col 6 ('w') highlighted with mocha_sel_bg_rgba + ATTR_BG_CUSTOM
+    try std.testing.expectEqual(vt_pane.mocha_sel_bg_rgba, snap.slot.cells[6].bg_rgba);
+    try std.testing.expect((snap.slot.cells[6].attrs & sgtg2.ATTR_BG_CUSTOM) != 0);
+    // Row 0 col 5 (' ') not highlighted
+    try std.testing.expectEqual(vt_pane.mocha_bg_rgba, snap.slot.cells[5].bg_rgba);
+
+    var buf: [256]u8 = undefined;
+    const n1 = pane.extractSelection(&buf);
+    try std.testing.expectEqualStrings("world_123 foo\nsecond", buf[0..n1]);
+
+    // 2. Double-click selects whole word "world_123"
+    pane.selectionBegin(cx(8), cy(0), 2);
+    pane.selectionRelease();
+    const n2 = pane.extractSelection(&buf);
+    try std.testing.expectEqualStrings("world_123", buf[0..n2]);
+
+    // 3. Triple-click selects whole line with trailing spaces trimmed
+    pane.selectionBegin(cx(2), cy(1), 3);
+    pane.selectionRelease();
+    const n3 = pane.extractSelection(&buf);
+    try std.testing.expectEqualStrings("second line", buf[0..n3]);
+
+    // 4. Bare single-click clears selection
+    pane.selectionBegin(cx(0), cy(0), 1);
+    pane.selectionRelease();
+    try std.testing.expectEqual(@as(usize, 0), pane.extractSelection(&buf));
+
+    // 5. Copy shortcuts: Ctrl+Shift+C, Ctrl+Insert (roder Cmd+C), Super+C
+    try std.testing.expectEqual(wayland.KeyTranslation{ .action = .copy }, wayland.translateKey(wayland.KEY_C, .{ .ctrl = true, .shift = true }));
+    try std.testing.expectEqual(wayland.KeyTranslation{ .action = .copy }, wayland.translateKey(wayland.KEY_INSERT, .{ .ctrl = true }));
+    try std.testing.expectEqual(wayland.KeyTranslation{ .action = .copy }, wayland.translateKey(wayland.KEY_C, .{ .super = true }));
+}
+
+comptime {
+    _ = @import("ghostty_vt_tests.zig");
+}
+

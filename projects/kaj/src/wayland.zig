@@ -109,17 +109,25 @@ pub const ModState = packed struct(u8) {
     _pad: u3 = 0,
 };
 
+pub const MouseSelKind = enum {
+    press,
+    drag,
+    release,
+};
+
 pub const UiEvent = union(enum) {
     none,
-    configure: struct { pane_id: u32, width: u32, height: u32, scale_120: u32 },
+    configure: struct { pane_id: u32, width: u32, height: u32, scale_120: u32, first_map: bool },
     close: struct { pane_id: u32 },
     focus: struct { pane_id: u32, focused: bool },
     input: struct { pane_id: u32, data: [16]u8, len: u8 },
     scroll: struct { pane_id: u32, lines: i32 },
+    mouse_sel: struct { pane_id: u32, kind: MouseSelKind, x_256: i32, y_256: i32, clicks: u8 },
     action: struct { pane_id: u32, kind: ActionKind },
 };
 
 pub const ActionKind = enum {
+    copy,
     paste,
     tab_new,
     tab_close,
@@ -196,6 +204,7 @@ pub fn translateKey(code: u32, mods: ModState) KeyTranslation {
     // High-level shortcuts
     if (mods.ctrl and mods.shift) {
         switch (code) {
+            KEY_C => return .{ .action = .copy },
             KEY_V => return .{ .action = .paste },
             KEY_T => return .{ .action = .tab_new },
             KEY_W => return .{ .action = .tab_close },
@@ -204,12 +213,14 @@ pub fn translateKey(code: u32, mods: ModState) KeyTranslation {
     }
     if (mods.super and !mods.ctrl and !mods.alt) {
         switch (code) {
+            KEY_C => return .{ .action = .copy },
             KEY_V => return .{ .action = .paste },
             KEY_LEFT => return makeBytes("\x01"), // Home / Ctrl-A (ghostty/config)
             KEY_RIGHT => return makeBytes("\x05"), // End / Ctrl-E (ghostty/config)
             else => return .none, // Leave other Super chords to compositor
         }
     }
+    if (mods.ctrl and !mods.shift and !mods.alt and code == KEY_INSERT) return .{ .action = .copy };
     if (mods.shift and !mods.ctrl and !mods.alt and code == KEY_INSERT) return .{ .action = .paste };
     if (mods.ctrl and !mods.shift and !mods.alt) {
         if (code == KEY_PAGEUP) return .{ .action = .tab_prev };
@@ -367,6 +378,14 @@ pub const WaylandClient = struct {
     // Input focus & keyboard state
     kb_focus_pane: u32 = 0,
     ptr_focus_pane: u32 = 0,
+    ptr_x_256: i32 = 0,
+    ptr_y_256: i32 = 0,
+    ptr_selecting: bool = false,
+    ptr_select_pane: u32 = 0,
+    last_click_ms: u32 = 0,
+    last_click_x_256: i32 = 0,
+    last_click_y_256: i32 = 0,
+    click_count: u8 = 0,
     mods: ModState = .{},
     phys_lshift: bool = false,
     phys_rshift: bool = false,
@@ -695,6 +714,10 @@ pub const WaylandClient = struct {
                     self.disarmRepeat();
                 }
                 if (self.ptr_focus_pane == pane_id) self.ptr_focus_pane = 0;
+                if (self.ptr_select_pane == pane_id) {
+                    self.ptr_select_pane = 0;
+                    self.ptr_selecting = false;
+                }
                 w.* = .{};
                 return;
             }
@@ -968,11 +991,73 @@ pub const WaylandClient = struct {
         if (obj == self.pointer_id) {
             switch (opcode) {
                 0 => { // enter(serial, surface, sx, sy)
-                    if (body.len >= 8) {
+                    if (body.len >= 16) {
+                        if (self.findWinBySurface(readU32(body, 4))) |w| self.ptr_focus_pane = w.pane_id;
+                        self.ptr_x_256 = readI32(body, 8);
+                        self.ptr_y_256 = readI32(body, 12);
+                    } else if (body.len >= 8) {
                         if (self.findWinBySurface(readU32(body, 4))) |w| self.ptr_focus_pane = w.pane_id;
                     }
                 },
                 1 => self.ptr_focus_pane = 0, // leave
+                2 => { // motion(time, sx, sy)
+                    if (body.len >= 12) {
+                        self.ptr_x_256 = readI32(body, 4);
+                        self.ptr_y_256 = readI32(body, 8);
+                        if (self.ptr_selecting and self.ptr_select_pane != 0) {
+                            self.pushEvent(.{ .mouse_sel = .{
+                                .pane_id = self.ptr_select_pane,
+                                .kind = .drag,
+                                .x_256 = self.ptr_x_256,
+                                .y_256 = self.ptr_y_256,
+                                .clicks = self.click_count,
+                            } });
+                        }
+                    }
+                },
+                3 => { // button(serial, time, button, state)
+                    if (body.len >= 16) {
+                        const time_ms = readU32(body, 4);
+                        const button = readU32(body, 8);
+                        const state = readU32(body, 12);
+                        const BTN_LEFT: u32 = 0x110;
+                        if (button == BTN_LEFT) {
+                            if (state == 1 and self.ptr_focus_pane != 0) {
+                                const dt = time_ms -% self.last_click_ms;
+                                const dx = @abs(self.ptr_x_256 - self.last_click_x_256);
+                                const dy = @abs(self.ptr_y_256 - self.last_click_y_256);
+                                if (self.click_count > 0 and dt <= 500 and dx <= 8 * 256 and dy <= 8 * 256) {
+                                    self.click_count = (self.click_count % 3) + 1;
+                                } else {
+                                    self.click_count = 1;
+                                }
+                                self.last_click_ms = time_ms;
+                                self.last_click_x_256 = self.ptr_x_256;
+                                self.last_click_y_256 = self.ptr_y_256;
+                                self.ptr_selecting = true;
+                                self.ptr_select_pane = self.ptr_focus_pane;
+                                self.pushEvent(.{ .mouse_sel = .{
+                                    .pane_id = self.ptr_focus_pane,
+                                    .kind = .press,
+                                    .x_256 = self.ptr_x_256,
+                                    .y_256 = self.ptr_y_256,
+                                    .clicks = self.click_count,
+                                } });
+                            } else if (state == 0 and self.ptr_selecting) {
+                                const pid = self.ptr_select_pane;
+                                self.ptr_selecting = false;
+                                self.ptr_select_pane = 0;
+                                self.pushEvent(.{ .mouse_sel = .{
+                                    .pane_id = pid,
+                                    .kind = .release,
+                                    .x_256 = self.ptr_x_256,
+                                    .y_256 = self.ptr_y_256,
+                                    .clicks = self.click_count,
+                                } });
+                            }
+                        }
+                    }
+                },
                 4 => { // axis(time, axis, value_fixed)
                     if (body.len >= 12 and self.ptr_focus_pane != 0) {
                         const axis = readU32(body, 4);
@@ -1006,20 +1091,29 @@ pub const WaylandClient = struct {
                 // xdg_surface.configure(serial)
                 const serial = readU32(body, 0);
                 self.sendWords(w.xdg_surface_id, 4, &.{serial}); // ack_configure
+                const was_mapped = w.mapped;
+                const prev_w = w.width;
+                const prev_h = w.height;
                 if (w.pending_w > 0) w.width = w.pending_w;
                 if (w.pending_h > 0) w.height = w.pending_h;
-                if (self.shm_buf_id != 0) {
+                // Attach the 1x1 dummy wl_shm buffer on initial map only; subsequent
+                // state-only configures (suspend/unsuspend/activate) keep the mapped
+                // buffer and commit the ack without redundant surface damage.
+                if (!was_mapped and self.shm_buf_id != 0) {
                     self.sendWords(w.surface_id, 1, &.{ self.shm_buf_id, 0, 0 }); // attach
                     self.sendWords(w.surface_id, 2, &.{ 0, 0, 1, 1 }); // damage
                 }
                 self.sendWords(w.surface_id, 6, &.{}); // commit
                 w.mapped = true;
-                self.pushEvent(.{ .configure = .{
-                    .pane_id = w.pane_id,
-                    .width = w.width,
-                    .height = w.height,
-                    .scale_120 = w.scale_120,
-                } });
+                if (!was_mapped or w.width != prev_w or w.height != prev_h) {
+                    self.pushEvent(.{ .configure = .{
+                        .pane_id = w.pane_id,
+                        .width = w.width,
+                        .height = w.height,
+                        .scale_120 = w.scale_120,
+                        .first_map = !was_mapped,
+                    } });
+                }
                 return;
             }
             if (obj == w.frac_scale_id and opcode == 0 and body.len >= 4) {
@@ -1032,6 +1126,7 @@ pub const WaylandClient = struct {
                             .width = w.width,
                             .height = w.height,
                             .scale_120 = w.scale_120,
+                            .first_map = false,
                         } });
                     }
                 }

@@ -337,10 +337,12 @@ const Daemon = struct {
                     if (self.findPane(cfg.pane_id)) |p| {
                         p.resizeFromPixels(self.gpa, cfg.width, cfg.height, cfg.scale_120) catch {};
                         _ = p.publishIfDue(nowMs());
-                        // Re-attach + reassert tag on first map so segel binds reliably
-                        _ = self.segel.attachPane(p.id, p.wl_surface_id, p.slab_fd, p.wake_fd);
-                        wl.reassertTag(p.id);
-                        self.publishWindowsAndScheduleReconcile(self.reconcile_raise);
+                        if (cfg.first_map) {
+                            // Re-attach + reassert tag on first map so segel binds reliably
+                            _ = self.segel.attachPane(p.id, p.wl_surface_id, p.slab_fd, p.wake_fd);
+                            wl.reassertTag(p.id);
+                            self.publishWindowsAndScheduleReconcile(self.reconcile_raise);
+                        }
                     }
                 },
                 .close => |cl| {
@@ -375,8 +377,25 @@ const Daemon = struct {
                         _ = p.publishIfDue(nowMs());
                     }
                 },
+                .mouse_sel => |ms| {
+                    if (self.findPane(ms.pane_id)) |p| {
+                        switch (ms.kind) {
+                            .press => p.selectionBegin(ms.x_256, ms.y_256, ms.clicks),
+                            .drag => p.selectionDrag(ms.x_256, ms.y_256),
+                            .release => p.selectionRelease(),
+                        }
+                        _ = p.publishIfDue(nowMs());
+                    }
+                },
                 .action => |act| {
                     switch (act.kind) {
+                        .copy => {
+                            if (self.findPane(act.pane_id)) |p| {
+                                var clip: [65536]u8 = undefined;
+                                const n = p.extractSelection(&clip);
+                                if (n > 0) _ = pty.writeClipboard(clip[0..n]);
+                            }
+                        },
                         .paste => {
                             if (self.findPane(act.pane_id)) |p| {
                                 var clip: [16384]u8 = undefined;

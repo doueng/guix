@@ -360,3 +360,63 @@ pub fn readClipboard(out_buf: []u8) usize {
     _ = linux.wait4(@intCast(pid_s), &st, 0, null);
     return total;
 }
+
+/// Pipe `bytes` into `wl-copy` to publish text to the Wayland clipboard.
+pub fn writeClipboard(bytes: []const u8) bool {
+    if (bytes.len == 0) return false;
+    var exe_buf: [512]u8 = @splat(0);
+    const exe = resolveExe("wl-copy", &exe_buf) orelse return false;
+
+    var fds: [2]i32 = .{ -1, -1 };
+    if (@as(isize, @bitCast(linux.pipe2(&fds, .{ .CLOEXEC = true }))) < 0) return false;
+
+    var argv_ptrs = [_]?[*:0]const u8{ exe, null };
+    var env_ptrs: [256]?[*:0]const u8 = @splat(null);
+    var env_n: usize = 0;
+    for (sys.environ()) |ep| {
+        if (env_n >= 255) break;
+        env_ptrs[env_n] = ep;
+        env_n += 1;
+    }
+    env_ptrs[env_n] = null;
+
+    const pid_rc = linux.fork();
+    const pid_s: isize = @bitCast(pid_rc);
+    if (pid_s < 0) {
+        _ = linux.close(fds[0]);
+        _ = linux.close(fds[1]);
+        return false;
+    }
+    if (pid_s == 0) {
+        _ = linux.close(fds[1]);
+        _ = linux.dup3(fds[0], 0, 0);
+        _ = linux.close(fds[0]);
+        const devnull = linux.openat(linux.AT.FDCWD, "/dev/null", .{ .ACCMODE = .WRONLY }, 0);
+        if (@as(isize, @bitCast(devnull)) >= 0) {
+            _ = linux.dup3(@intCast(devnull), 1, 0);
+            _ = linux.dup3(@intCast(devnull), 2, 0);
+            _ = linux.close(@intCast(devnull));
+        }
+        _ = linux.execve(exe, @ptrCast(&argv_ptrs), @ptrCast(&env_ptrs));
+        linux.exit_group(127);
+    }
+
+    _ = linux.close(fds[0]);
+    var off: usize = 0;
+    var tries: usize = 0;
+    while (off < bytes.len and tries < 256) : (tries += 1) {
+        const wrc = linux.write(fds[1], bytes[off..].ptr, bytes.len - off);
+        const ws: isize = @bitCast(wrc);
+        if (ws > 0) {
+            off += @intCast(ws);
+        } else if (linux.errno(wrc) == .INTR) {
+            continue;
+        } else {
+            break;
+        }
+    }
+    _ = linux.close(fds[1]);
+    var st: i32 = 0;
+    _ = linux.wait4(@intCast(pid_s), &st, 0, null);
+    return off == bytes.len;
+}
