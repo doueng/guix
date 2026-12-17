@@ -1,78 +1,111 @@
-;; The builder: malm, which compiles .malm sources to the Zig modules that
-;; Zig projects such as segel build. This module is the site's logic, compiled
-;; to wasm32 (site/build.clj): it reads the snapshot (snapshot.malm, generated)
-;; and decides each module's, each project's and the builder's state.
-(ns builder (:require [snapshot :as snap]))
+;; The builder: guix-builder, the Hetzner machine that the laptop offloads
+;; Guix builds to and that prebuilds the system, Home and the Zig projects.
+;; This module is its status page's logic, compiled to wasm32 (site/build.clj):
+;; the page fetches the builder's facts (/status.json, served on the builder)
+;; and every verdict on them is made here.
+(ns builder)
 
-;; How a module stands, best first: a project or the builder is its worst.
-(defenum State u8 [:fresh :stale :unbuilt :broken])
+;; How a part of the builder stands, best first: the builder is its worst part.
+(defenum Level u8 [:ok :busy :warn :down])
 
-(defn ^State state-of [^u8 code]
-  (cond (= code 0) :fresh
-        (= code 1) :stale
-        (= code 2) :unbuilt
-        :else :broken))
+(defn ^Level level-of [^u8 code]
+  (cond (= code 0) :ok
+        (= code 1) :busy
+        (= code 2) :warn
+        :else :down))
 
-(defn ^u8 rank [^State s]
-  (match s :fresh 0 :stale 1 :unbuilt 2 :broken 3))
+(defn ^u8 rank [^Level l]
+  (match l :ok 0 :busy 1 :warn 2 :down 3))
 
-(defn ^State worse [^State a ^State b]
+(defn ^Level worse [^Level a ^Level b]
   (if (< (rank a) (rank b)) b a))
 
-(defn ^State module-state [^u32 m]
-  (state-of (snap/module-code m)))
+;; The worst of levels, given as ranks.
+(defn ^Level worst [^(slice u8) ranks]
+  (let-mut [^Level l :ok]
+    (for-range [i 0 (len ranks)] {:max 64}
+      (set! l (worse l (level-of (aget ranks i)))))
+    l))
 
-(defn ^State project-state [^u32 p]
-  (let-mut [^State s :fresh]
-    (for-range [m 0 snap/MODULES] {:max 4096}
-      (if (= (snap/module-project m) p)
-        (set! s (worse s (module-state m)))
-        (set! s s)))
-    s))
+;; A prebuild needs 25 GB of store; under 5 GB builds of any size fail.
+(defconst ^u32 PREBUILD-MB 25600)
+(defconst ^u32 FULL-MB 5120)
+;; A build whose log was written this recently is still running.
+(defconst ^u32 ACTIVE-S 120)
 
-(defn ^u32 project-modules [^u32 p]
-  (let-mut [n 0u32]
-    (for-range [m 0 snap/MODULES] {:max 4096}
-      (if (= (snap/module-project m) p) (set! n (+ n 1)) (set! n n)))
-    n))
+(defn ^Level daemon-level [^bool up]
+  (if up :ok :down))
 
-(defn ^u32 project-fresh [^u32 p]
-  (let-mut [n 0u32]
-    (for-range [m 0 snap/MODULES] {:max 4096}
-      (if (and (= (snap/module-project m) p) (= (rank (module-state m)) 0))
-        (set! n (+ n 1))
-        (set! n n)))
-    n))
+(defn ^Level disk-level [^u32 free-mb]
+  (cond (< free-mb FULL-MB) :down
+        (< free-mb PREBUILD-MB) :warn
+        :else :ok))
 
-(defn ^State builder-state []
-  (let-mut [^State s :fresh]
-    (for-range [m 0 snap/MODULES] {:max 4096}
-      (set! s (worse s (module-state m))))
-    s))
+(defn ^Level builds-level [^u32 running]
+  (if (> running 0) :busy :ok))
 
-(defn ^u32 count-in [^State s]
-  (let-mut [n 0u32]
-    (for-range [m 0 snap/MODULES] {:max 4096}
-      (if (= (rank (module-state m)) (rank s)) (set! n (+ n 1)) (set! n n)))
-    n))
+(defn ^Level load-level [^u32 load-centi ^u32 cores]
+  (if (>= load-centi (* 100 (max cores 1))) :busy :ok))
 
-(defn ^cstr label [^State s]
-  (match s
-    :fresh "up to date"
-    :stale "stale"
-    :unbuilt "not built"
-    :broken "broken"))
+;; The last prebuild, as the server codes it.
+(defenum Prebuild u8 [:passed :running :failed :none])
 
-(defn ^cstr meaning [^State s]
-  (match s
-    :fresh "the checked-in Zig is what malm makes of the source today"
-    :stale "malm now makes different Zig: regenerate it (zig build malm)"
-    :unbuilt "no Zig file names this source as its origin"
-    :broken "malm rejects the source"))
+(defn ^Prebuild prebuild-of [^u8 code]
+  (cond (= code 0) :passed
+        (= code 1) :running
+        (= code 2) :failed
+        :else :none))
 
-(defn ^cstr headline [^State s]
-  (match s
-    :fresh "All green: every Zig module matches its Malm source."
-    :stale "Stale: some checked-in Zig lags behind what malm makes today."
-    :unbuilt "Some Malm sources have no Zig module yet."
-    :broken "Broken: malm rejects at least one source."))
+(defn ^Level prebuild-level [^u8 code]
+  (match (prebuild-of code)
+    :passed :ok
+    :running :busy
+    :failed :warn
+    :none :warn))
+
+;; A project the builder builds (a checkout in live-checkouts.lock).
+(defenum Project u8 [:built :building :failed :unbuilt])
+
+(defn ^Project project-state [^bool has-log ^u32 log-age-s ^u8 prebuild ^bool named]
+  (cond (and named (= (rank (prebuild-level prebuild)) 2)) :failed
+        (and has-log (< log-age-s ACTIVE-S)) :building
+        has-log :built
+        :else :unbuilt))
+
+(defn ^u8 project-rank [^Project p]
+  (match p :built 0 :building 1 :failed 3 :unbuilt 2))
+
+(defn ^cstr project-label [^Project p]
+  (match p
+    :built "built"
+    :building "building"
+    :failed "failed"
+    :unbuilt "not built here"))
+
+(defn ^cstr project-meaning [^Project p]
+  (match p
+    :built "the builder has a build log for it: built (or substituted) at its pin"
+    :building "its build log was written in the last two minutes"
+    :failed "the last prebuild failed building it"
+    :unbuilt "no build log on the builder: it came from a substitute or was never asked for"))
+
+(defn ^cstr label [^Level l]
+  (match l
+    :ok "ok"
+    :busy "busy"
+    :warn "attention"
+    :down "down"))
+
+(defn ^cstr headline [^Level l]
+  (match l
+    :ok "All good: the daemon is up, the store has room and the last prebuild passed."
+    :busy "Working: builds are running."
+    :warn "Needs a look: the last prebuild failed or the store is filling up."
+    :down "Down: the build daemon is not running or the store is full."))
+
+(defn ^cstr prebuild-label [^u8 code]
+  (match (prebuild-of code)
+    :passed "passed"
+    :running "running"
+    :failed "failed"
+    :none "never ran"))

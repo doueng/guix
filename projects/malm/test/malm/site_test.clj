@@ -1,92 +1,102 @@
-;; The builder's site (site/): snapshot.clj sorts a tree of projects'
-;; modules into fresh, stale, unbuilt and broken; build.clj compiles
-;; builder.malm with that snapshot to wasm32 inside one index.html; and that
-;; page, run by node as a browser would run it, says what the tree holds.
+;; guix-builder's status page (site/): build.clj compiles builder.malm to
+;; wasm32 inside one index.html; that page, run by node as a browser would run
+;; it, takes the builder's facts (status.json) and says what they mean. Each
+;; fixture is a builder in one state; the page's verdicts must be malm's.
 ;; Needs MALM_ZIG (or zig) and node; without node the page is built, not read.
 (ns malm.site-test
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
+            [cheshire.core :as json]
             [clojure.string :as str]))
 
 (def root (str (fs/parent (fs/parent (fs/parent (fs/absolutize *file*))))))
-(def malm-bin (str root "/bin/malm"))
-
-(def good "(defn ^i32 twice [^i32 x] (* x 2))\n")
 
 (defn sh! [dir & cmd]
   (let [r (apply p/shell {:dir (str dir) :out :string :err :string :continue true} cmd)]
     (when-not (zero? (:exit r)) (throw (ex-info (str cmd " failed: " (:err r) (:out r)) r)))
     (:out r)))
 
-(defn put! [f text] (fs/create-dirs (fs/parent f)) (spit f text))
+(def calm
+  "A builder with nothing to report."
+  {:host "guix-builder" :now 1797500000 :uptime_s 864000 :cores 4 :load [0.2 0.4 0.5]
+   :mem_mb {:total 7740 :available 6000} :store_mb {:free 41000 :size 76000}
+   :services {"guix-daemon" true "guix-publish" true "tailscaled" true}
+   :sessions {:offload 0 :prebuild 0 :other 1} :builders 0
+   :recent [{:name "segel-0.1.0" :age_s 4000}]
+   :prebuild {:state "ok" :rev "13a75068e81849880099b3deaf6fed2f63698578" :finished "2026-12-17T03:30:00Z"}
+   :projects [{:name "segel" :commit "bef3ea63c03b" :log_age_s 4000 :named_in_error false}]})
 
-(defn fixture
-  "alpha: one fresh module and one whose Zig was edited (stale); beta: one
-  with no Zig (unbuilt) and one malm rejects (broken); gamma: one fresh; and
-  what the snapshot must pass over: a malm checkout, a .zig-cache, a
-  workspace, a directory with no .malm."
-  [d]
-  (doseq [[f zig] [["alpha/src/good.malm" "alpha/src/good_malm.zig"]
-                   ["alpha/src/old.malm" "alpha/src/old_malm.zig"]
-                   ["gamma/k.malm" "gamma/k.zig"]]]
-    (put! (str d "/" f) good)
-    (sh! (fs/parent (str d "/" f)) malm-bin "emit-module" (str d "/" f) "-o" (str d "/" zig)))
-  (spit (str d "/alpha/src/old_malm.zig") "\n// edited by hand\n" :append true)
-  (put! (str d "/beta/new.malm") good)
-  (put! (str d "/beta/bad.malm") "(defn ^i32 nope [^i32 x] true)\n")
-  (put! (str d "/alpha/.zig-cache/o/c.malm") good)
-  (put! (str d "/alpha/.jj-workspaces/w/src/good.malm") good)
-  (put! (str d "/othermalm/bin/malm") "")
-  (put! (str d "/othermalm/x.malm") good)
-  (put! (str d "/plain/README") "no malm here\n"))
+(def fixtures
+  "[name status lines-the-page-must-show]"
+  [["calm" calm
+    ["ok All good: the daemon is up, the store has room and the last prebuild passed."
+     "Store ok 40.0 GB free of 74.2 GB"
+     "Last prebuild ok passed at 13a75068e818 , 2026-12-17T03:30:00Z"
+     "segel bef3ea63c03b built 67 min ago"]]
+   ["working" (assoc calm :builders 2 :sessions {:offload 1 :prebuild 0 :other 1} :load [5.1 3.0 2.0]
+                     :projects [{:name "segel" :commit "bef3ea63c03b" :log_age_s 30 :named_in_error false}])
+    ["busy Working: builds are running."
+     "Builds busy 2 running; daemon sessions: 1 offload from the laptop, 0 prebuild, 1 other"
+     "Load busy 5.10 / 3.00 / 2.00 on 4 cores"
+     "segel bef3ea63c03b building 30 s ago"]]
+   ["failing" (assoc calm :store_mb {:free 20000 :size 76000}
+                     :prebuild {:state "failed" :rev "13a75068e81849880099b3deaf6fed2f63698578"
+                                :error "build of `/gnu/store/2vjc6b1xzzcpr5np3ay2fc20j07fslil-tern-0.1.0.drv' failed"}
+                     :projects [{:name "tern" :commit "9d5877c16f0c" :log_age_s 30 :named_in_error true}
+                                {:name "eko" :commit "f5e4747c7781" :log_age_s 3000 :named_in_error false}
+                                {:name "snabb" :commit "485daf755cbf" :log_age_s -1 :named_in_error false}])
+    ["attention Needs a look: the last prebuild failed or the store is filling up."
+     "Store attention 19.5 GB free of 74.2 GB"
+     "tern 9d5877c16f0c failed 30 s ago"
+     "eko f5e4747c7781 built 50 min ago"
+     "snabb 485daf755cbf not built here none"]]
+   ["down" (assoc calm :services {"guix-daemon" false "guix-publish" true "tailscaled" true}
+                  :prebuild {:state "running"})
+    ["down Down: the build daemon is not running or the store is full."
+     "Build daemon down guix-daemon is not running"
+     "Last prebuild busy running"]]])
 
 (def render-js
   "const fs = require('fs'), vm = require('vm');
 const js = fs.readFileSync(process.argv[1], 'utf8').match(/<script>([\\s\\S]*)<\\/script>/)[1];
-const ctx = { TextDecoder, WebAssembly, Uint8Array, atob };
+const status = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const ctx = { TextDecoder, WebAssembly, Uint8Array, atob, status };
 vm.createContext(ctx);
-vm.runInContext(js + ';globalThis.out = builderPage(Uint8Array.from(atob(WASM), (c) => c.charCodeAt(0)));', ctx);
+vm.runInContext(js + ';globalThis.out = builderPage(Uint8Array.from(atob(WASM), (c) => c.charCodeAt(0)), status);', ctx);
 ctx.out.then((h) => process.stdout.write(h), (e) => { console.error(e); process.exit(1); });")
 
 (defn text
   "The page's words, one table row or block per line."
   [html]
   (-> html
-      (str/replace #"</(tr|p|h2|summary)>" "\n")
+      (str/replace #"</(tr|p|h2|div)>" "\n")
       (str/replace #"<[^>]+>" " ")
-      (str/replace "&rarr;" "->")
       (str/replace #"[ \t]+" " ")
       str/split-lines
       (->> (map str/trim) (remove str/blank?) vec)))
 
 (defn -main []
   (let [d (str (fs/create-temp-dir {:prefix "malm-site-test-"}))
-        snap (str d "/snapshot.malm")
         page (str d "/index.html")]
     (try
-      (fixture (str d "/projects"))
-      (sh! root "snabb" "site/snapshot.clj" "--root" (str d "/projects") "-o" snap)
-      (sh! root "snabb" "site/build.clj" "--from" snap "-o" page)
+      (sh! root "snabb" "site/build.clj" "-o" page)
       (let [html (slurp page)
-            node (fs/which "node")
-            lines (when node (text (sh! d (str node) "-e" render-js page)))
-            want ["broken Broken: malm rejects at least one source."
-                  "5 Malm modules in 3 Zig projects: 2 up to date, 1 stale, 1 not built, 1 broken."
-                  "alpha stale 1 / 2"
-                  "beta broken 0 / 2"
-                  "gamma up to date 1 / 1"
-                  "src/good.malm up to date"
-                  "src/old.malm stale"
-                  "new.malm not built"
-                  "k.malm up to date"]
-            missing (remove (set lines) want)
-            bad-note (some #(and (str/starts-with? % "bad.malm") (str/includes? % "E203") (str/ends-with? % "broken")) lines)
-            leaked (filter #(re-find #"othermalm|zig-cache|jj-workspaces|plain" %) lines)
-            ok (and (str/includes? html "WebAssembly.instantiate") (not (str/includes? html "__WASM_BASE64__"))
-                    (or (nil? node) (and (empty? missing) bad-note (empty? leaked))))]
-        (cond (not ok) (do (println "FAIL site: missing" (pr-str missing) "bad-note" (boolean bad-note) "leaked" (pr-str leaked))
-                           (run! println lines))
-              node (println "site: the wasm page reports a 4-state fixture tree as malm sees it")
+            node (some-> (fs/which "node") str)
+            built (and (str/includes? html "WebAssembly.instantiate") (not (str/includes? html "__WASM_BASE64__")))
+            fails (when node
+                    (vec (for [[nm st want] fixtures
+                               :let [f (str d "/" nm ".json")
+                                     _ (spit f (json/generate-string st))
+                                     lines (text (sh! d node "-e" render-js page f))
+                                     missing (remove (set lines) want)]
+                               :when (seq missing)]
+                           [nm missing lines])))
+            ok (and built (empty? fails))]
+        (cond (not built) (println "FAIL site: the page holds no wasm")
+              (seq fails) (doseq [[nm missing lines] fails]
+                            (println "FAIL site:" nm "missing" (pr-str missing))
+                            (run! println lines))
+              node (println "site: the wasm page judges" (count fixtures) "builder states as builder.malm says")
               :else (println "site: page built; SKIPPED reading it (no node)"))
         ok)
       (finally (fs/delete-tree d)))))

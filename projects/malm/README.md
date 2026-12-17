@@ -191,18 +191,22 @@ index; try! is not encoded yet (skipped), and Quint exports none of them.
 
 ## The builder's site
 
-site/index.html is one static page about the builder (malm's pipeline): what
-it is, its status, and which Zig projects it builds (segel, kaj, tern) with
-each Malm module's state: up to date, stale (malm now emits different Zig),
-not built, or broken. Open it from disk, no server needed. Its logic is
-site/builder.malm, compiled by malm and Zig to wasm32 and inlined as base64.
-The data is site/snapshot.malm, written by site/snapshot.clj from the
-projects beside this checkout. Retake and rebuild:
+site/index.html is guix-builder's live status page, served by the builder
+itself at https://guix-builder.tailbf68ad.ts.net:10000 (tailnet only). Every
+10 s it fetches the builder's facts (status.json: daemon and publish
+processes, running builds and offload sessions, load, store space, the last
+prebuild, the Zig projects in live-checkouts.lock and their newest build
+logs) and site/builder.malm, compiled by malm and Zig to wasm32 and inlined as
+base64, judges them: ok, busy, needs a look, or down, and each project built,
+building, failed or not built here. The server is ~/guix's
+desktop/build/builder-site/status.bb (the builder-site service in
+modules/engstrand/system/builder-site.scm), which vendors this page. Rebuild
+it there:
 
-    MALM_ZIG=... snabb site/build.clj --snapshot     # --root DIR: elsewhere
+    MALM_ZIG=... snabb site/build.clj -o ~/guix/desktop/build/builder-site/index.html
 
-test/malm/site_test.clj (in snabb test) builds it from a fixture tree and
-reads the page through node.
+test/malm/site_test.clj (in snabb test) builds it and reads it through node
+with fixture statuses, one per verdict.
 
 ## Layout
 
