@@ -62,6 +62,10 @@
   [checked t]
   (cond
     (= t :bool) gen/boolean
+    (c/float-type? t)
+    (let [round (if (= t :f32) c/f32-round double)]
+      (gen/frequency [[3 (gen/elements (mapv round [0.0 -0.0 0.25 0.5 0.75 1.0 -1.0 2.0 -2.0 10.0 -10.0 100.0]))]
+                      [2 (gen/fmap #(round (/ (double %) 100.0)) (gen/choose -10000 10000))]]))
     (c/int-type? t)
     (gen/frequency [[4 (gen/elements (int-menu t))]
                     [1 (gen/fmap #(interp/wrap t %) gen/large-integer)]])

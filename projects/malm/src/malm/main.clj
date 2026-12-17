@@ -27,15 +27,16 @@
             [malm.check :as c]
             [malm.core :as m]
             [malm.emit :as e]
+            [malm.hotswap :as hs]
             [malm.ledger :as ledger]
             [malm.pbt :as pbt]
             [malm.quint :as q]
             [malm.smt :as smt]))
 
-(def modes {"safe" "ReleaseSafe" "fast" "ReleaseFast" "small" "ReleaseSmall"})
+(def modes {"safe" "ReleaseSafe" "fast" "ReleaseFast" "small" "ReleaseSmall" "debug" "Debug"})
 
 (defn usage []
-  (println "usage: malm check|emit|run|verify|pbt|quint|expand FILE [--edn] | malm emit-quint FILE [-o OUT] | malm map FILE [--with-verify] | malm build FILE [-o OUT] [--mode safe|fast|small] [--edn] | malm emit[-module] FILE [-o OUT] [--rt malm_rt.zig] [--fmt] [--edn] | malm emit-rt [-o OUT]")
+  (println "usage: malm check|emit|run|verify|pbt|quint|expand FILE [--edn] | malm emit-quint FILE [-o OUT] | malm emit-dylib FILE [-o OUT] [--seq N] | malm swap|watch FILE [-o OUT] [--mode safe|fast|debug] [--host segel|tern] [--slot NAME] [--expect-hash HEX] [--skip-verify] [--edn] | malm map FILE [--with-verify] | malm build FILE [-o OUT] [--mode safe|fast|small] [--edn] | malm emit[-module] FILE [-o OUT] [--rt malm_rt.zig] [--fmt] [--edn] | malm emit-rt [-o OUT]")
   2)
 
 (defn options
@@ -207,6 +208,14 @@
       (when (and (every? #{"-o" "--rt"} (map first pairs)) (apply distinct? "" (map first pairs)))
         (into {} (map vec pairs))))))
 
+(defn swap-options
+  [args]
+  (when (even? (count args))
+    (let [pairs (partition 2 args)]
+      (when (and (every? #{"-o" "--mode" "--host" "--slot" "--socket" "--expect-hash" "--seq"} (map first pairs))
+                 (apply distinct? "" (map first pairs)))
+        (into {} (map vec pairs))))))
+
 (defn args-ok?
   "Whether cmd takes the arguments after FILE (flags already removed)."
   [cmd more]
@@ -214,6 +223,8 @@
     "build" (some? (options more))
     "emit-module" (some? (module-options more))
     "emit-quint" (or (empty? more) (and (= 2 (count more)) (= "-o" (first more))))
+    "emit-dylib" (some? (swap-options more))
+    ("swap" "watch") (some? (swap-options more))
     (empty? more)))
 
 (defn command
@@ -236,6 +247,42 @@
                        (if (= "-o" (first more))
                          (do (spit (second more) qsrc) [0 {:out (second more)}])
                          (do (when-not *edn* (print qsrc) (flush)) [0 {:quint qsrc}])))))
+    "emit-dylib" (let [opts (swap-options more)
+                       chk (m/checked-module s dir)
+                       bseq (if-let [sq (opts "--seq")] (parse-long sq) 1)
+                       z (cond-> (e/emit-dylib chk (fs-name file) {:build-seq bseq})
+                           (flags "--fmt") fmt!)]
+                   (if-let [o (opts "-o")]
+                     (do (spit o z) [0 {:out o}])
+                     (do (when-not *edn* (print z) (flush)) [0 {:zig z}])))
+    "swap" (let [opts (swap-options more)
+                 mode (modes (get opts "--mode" "safe"))
+                 res (hs/build-dylib! file {:out (opts "-o")
+                                            :mode mode
+                                            :build-seq (if-let [sq (opts "--seq")] (parse-long sq) (System/currentTimeMillis))
+                                            :expect-hash (opts "--expect-hash")
+                                            :skip-verify? (boolean (flags "--skip-verify"))})]
+             (if-not (:ok res)
+               (do (out! (str "SWAP REJECTED (" (name (:stage res)) "): "
+                              (or (:error res) (pr-str (select-keys res [:preflight :verify :zig-error])))))
+                   [1 res])
+               (let [ipc (when (opts "--host")
+                           (hs/send-swap-ipc! {:host (opts "--host")
+                                               :slot (or (opts "--slot") (:module res))
+                                               :socket (opts "--socket")
+                                               :so (:so res)}))]
+                 (out! (format "SWAP OK  %s (schema %s, %.0f ms, unmapped:%s)"
+                               (:so res) (:schema-hash res) (:ms res) (get-in res [:preflight :unmapped])))
+                 [0 (cond-> res ipc (assoc :ipc ipc))])))
+    "watch" (let [opts (swap-options more)]
+              (hs/watch-and-swap! file {:out (opts "-o")
+                                        :mode (modes (get opts "--mode" "safe"))
+                                        :host (opts "--host")
+                                        :slot (opts "--slot")
+                                        :socket (opts "--socket")
+                                        :expect-hash (opts "--expect-hash")
+                                        :skip-verify? (boolean (flags "--skip-verify"))})
+              [0 {:ok true}])
     "run" (let [r (m/interpret s dir)]
             (if (contains? r :value)
               (do (out! (str (:value r))) [0 {:value (str (:value r))}])
@@ -250,9 +297,9 @@
     "map" (run-map file s dir (flags "--with-verify"))
     "build" (build file s (options more))))
 
-(def flag-words #{"--edn" "--with-verify" "--fmt"})
+(def flag-words #{"--edn" "--with-verify" "--fmt" "--skip-verify"})
 
-(def commands #{"check" "emit" "run" "verify" "pbt" "quint" "emit-quint" "build" "emit-module" "expand" "map"})
+(def commands #{"check" "emit" "run" "verify" "pbt" "quint" "emit-quint" "emit-dylib" "swap" "watch" "build" "emit-module" "expand" "map"})
 
 (defn emit-rt
   "malm emit-rt [-o OUT]: the shared runtime emit-module --rt imports."
@@ -280,7 +327,8 @@
       (if-not (and file (commands cmd) args (args-ok? cmd more)
                    (= (count flags) (count (filter flag-words args)))
                    (or (not (flags "--with-verify")) (= cmd "map"))
-                   (or (not (flags "--fmt")) (#{"emit" "emit-module"} cmd))
+                   (or (not (flags "--fmt")) (#{"emit" "emit-module" "emit-dylib"} cmd))
+                   (or (not (flags "--skip-verify")) (#{"swap" "watch"} cmd))
                    (or (not= cmd "build") (modes (get (options more) "--mode" "safe"))))
         (usage)
         (let [s (slurp file)

@@ -1414,14 +1414,16 @@
       (when-not (and (= :sym (:k p)) (:tag p)) (fail :E204 "parameters want ^Type name" p)))
     (doseq [[_ ps] (group-by :v (:items params)) :when (> (count ps) 1)]
       (fail :E219 (str "parameter " (:v (first ps)) " named twice") (second ps)))
-    (doseq [fl (:flags nm) :when (not (#{"alloc" "cc/c"} fl))]
-      (fail :E220 (str "unknown flag ^:" fl ": a defn takes ^:alloc or ^:cc/c") nm))
+    (doseq [fl (:flags nm) :when (not (#{"alloc" "cc/c" "verify-pbt" "dual"} fl))]
+      (fail :E220 (str "unknown flag ^:" fl ": a defn takes ^:alloc, ^:cc/c, ^:verify-pbt or ^:dual") nm))
     (let [refs (set (keep-indexed (fn [i p] (when (re-matches #"\(&mut .+\)" (:tag p)) i)) (:items params)))
           crefs (set (keep-indexed (fn [i p] (when (re-matches #"\(& .+\)" (:tag p)) i)) (:items params)))]
       {:name (:v nm) :z (str "m_" (zig-ident ctx (:v nm)))
        ;; ^:alloc: it takes the caller's allocator, so it may alloc and free!
        :alloc (boolean (some #{"alloc"} (:flags nm)))
        :cc-c (boolean (some #{"cc/c"} (:flags nm)))
+       :verify-pbt (boolean (some #{"verify-pbt"} (:flags nm)))
+       :dual (boolean (some #{"dual"} (:flags nm)))
        :private (= "defn-" (:v h))
        ;; a module's defn is public under its Zig name; defn- is not
        :pub (when (and (:module? ctx) (= "defn" (:v h))) (public-name (:v nm) nm))
@@ -1601,6 +1603,8 @@
              :body b}
       (:alloc sig) (assoc :alloc true)
       (:cc-c sig) (assoc :cc-c true)
+      (:verify-pbt sig) (assoc :verify-pbt true)
+      (:dual sig) (assoc :dual true)
       (:generic sig) (assoc :generic (:generic sig)))))
 
 (defn tag-check-fn
@@ -1810,35 +1814,209 @@
               (into imp-fn-list (concat (:imported-fns mod-chk) (:fns mod-chk)))]))
         [ctx0 [] {} []] uses)))))
 
+(defn fnv1a-64
+  "Deterministic 64-bit FNV-1a hash of string s, returned as a 16-char lowercase hex string."
+  [^String s]
+  (let [bs (.getBytes s "UTF-8")
+        prime (unchecked-long 1099511628211)]
+    (loop [i 0 h (unchecked-long -3750763034362895579)]
+      (if (< i (alength bs))
+        (let [b (bit-and (long (aget bs i)) 0xff)]
+          (recur (inc i) (unchecked-multiply (bit-xor h b) prime)))
+        (format "%016x" h)))))
+
+(defn struct-extern? [st]
+  (or (boolean (:extern st))
+      (boolean (when-let [opt (:opt st)]
+                 (let [m (parse-map opt #{"invariant" "defaults" "methods" "extern"})]
+                   (when-let [en (get m "extern")] (:v en)))))))
+
+(defn canonical-type-desc
+  "Canonical recursive ABI description of type t in ctx, used for schema_hash."
+  [ctx t]
+  (cond
+    (contains? (:structs ctx) t)
+    (let [st (get (:structs ctx) t)]
+      (str "(struct " (:name st) " :extern " (struct-extern? st) " ["
+           (str/join " " (for [[fnm fz fty] (:fields st)]
+                           (str fnm ":" fz ":" (canonical-type-desc ctx fty))))
+           "])"))
+    (contains? (:arrays ctx) t)
+    (let [ar (get (:arrays ctx) t)]
+      (str "(array " (:len ar) " " (canonical-type-desc ctx (:elem ar)) ")"))
+    (contains? (:enums ctx) t)
+    (let [en (get (:enums ctx) t)]
+      (str "(enum " (:name en) " :backing " (if (:backing en) (name (:backing en)) "auto")
+           " [" (str/join " " (:variants en)) "])"))
+    (contains? (:unions ctx) t)
+    (let [un (get (:unions ctx) t)]
+      (str "(union " (:name un) " ["
+           (str/join " " (for [v (:variants un)]
+                           (if-let [pt (get (:payload un) v)]
+                             (str v ":" (canonical-type-desc ctx pt))
+                             v)))
+           "])"))
+    (opt? t) (str "(? " (canonical-type-desc ctx (second t)) ")")
+    (slice? t) (str "(slice " (canonical-type-desc ctx (second t)) ")")
+    (buf? t) (str "(buf " (canonical-type-desc ctx (second t)) ")")
+    (vec? t) (str "(vec " (second t) " " (canonical-type-desc ctx (nth t 2)) ")")
+    (err-union? t) (str "(! " (canonical-type-desc ctx (second t)) " " (canonical-type-desc ctx (nth t 2)) ")")
+    (ptr-type? t) (str "(" (name (first t)) " " (canonical-type-desc ctx (second t)) ")")
+    (keyword? t) (str ":" (name t))
+    :else (str t)))
+
+(defn type-schema-hash
+  "64-bit FNV-1a hex schema hash of type t in ctx."
+  [ctx t]
+  (fnv1a-64 (canonical-type-desc ctx t)))
+
+(defn type-manifest
+  "Ordered vector of [path type-desc] entries for structs, used for human-readable ABI diffs."
+  [ctx t prefix]
+  (cond
+    (contains? (:structs ctx) t)
+    (let [st (get (:structs ctx) t)
+          p (if (seq prefix) prefix (:name st))]
+      (vec (mapcat (fn [[fnm fz fty]]
+                     (let [fp (str p "." fz)]
+                       (if (contains? (:structs ctx) fty)
+                         (into [[fp (:name (get (:structs ctx) fty))]] (type-manifest ctx fty fp))
+                         [[fp (canonical-type-desc ctx fty)]])))
+                   (:fields st))))
+    :else [[prefix (canonical-type-desc ctx t)]]))
+
+(defn pod-check
+  "Returns nil if t is C-ABI POD safe for hot-swap state, else an error message string."
+  [ctx t]
+  (cond
+    (or (= t :bool) (int-type? t) (float-type? t)) nil
+    (vec? t) (pod-check ctx (nth t 2))
+    (contains? (:enums ctx) t)
+    (let [en (get (:enums ctx) t)]
+      (when (and (not (:error? en)) (nil? (:backing en)))
+        (str "enum " (:name en) " in hot-swap state needs explicit integer backing (e.g. defenum " (:name en) " u8 [...])")))
+    (contains? (:arrays ctx) t)
+    (pod-check ctx (:elem (get (:arrays ctx) t)))
+    (contains? (:structs ctx) t)
+    (let [st (get (:structs ctx) t)]
+      (if-not (struct-extern? st)
+        (str "struct " (:name st) " in hot-swap state must be {:extern true}")
+        (some (fn [[fnm _ fty]]
+                (when-let [err (pod-check ctx fty)]
+                  (str (:name st) "." fnm ": " err)))
+              (:fields st))))
+    :else (str "type " (tname t) " is not C-ABI POD (slices, optionals, and non-extern types are disallowed in hot-swap state structs)")))
+
+(defn check-hotswap
+  "Validates (defhotswap VTableName {:version 1 :state [S ...] :exports {:slot fn ...} :host-callbacks [...]})
+  and computes deterministic ABI schema_hash."
+  [ctx fns structs n]
+  (let [[_ nm opt & extra] (:items n)]
+    (when (or (not= :sym (:k nm)) (nil? opt) (not= :map (:k opt)) (seq extra))
+      (fail :E207 "defhotswap wants (defhotswap Name {:version 1 :state [...] :exports {...}})" n))
+    (let [m (parse-map opt #{"version" "state" "exports" "host-callbacks"})
+          ver (if-let [vn (get m "version")]
+                (do (when-not (and (= :int (:k vn)) (pos? (:v vn)))
+                      (fail :E220 "defhotswap :version must be a positive integer" vn))
+                    (:v vn))
+                1)
+          st-n (or (get m "state") (fail :E220 "defhotswap requires :state" opt))
+          _ (when-not (= :vec (:k st-n)) (fail :E220 "defhotswap :state must be a vector of struct types" st-n))
+          state-tys (mapv (fn [sn]
+                            (let [ty (parse-type ctx (:v sn) sn)]
+                              (when-not (contains? structs ty)
+                                (fail :E203 (str "defhotswap :state entry " (:v sn) " must be a defstruct") sn))
+                              (when-let [err (pod-check ctx ty)]
+                                (fail :E220 (str "defhotswap POD violation: " err) sn))
+                              ty))
+                          (:items st-n))
+          ex-n (or (get m "exports") (fail :E220 "defhotswap requires :exports" opt))
+          _ (when-not (= :map (:k ex-n)) (fail :E220 "defhotswap :exports must be a map of :slot fn" ex-n))
+          exports (mapv (fn [[kn fn-n]]
+                          (when-not (= :kw (:k kn)) (fail :E220 "defhotswap export keys must be keywords" kn))
+                          (let [f (get fns (:v fn-n))]
+                            (when-not f (fail :E301 (str "unknown function " (:v fn-n)) fn-n))
+                            (when (:alloc f)
+                              (fail :E230 (str "defhotswap export " (:v fn-n) " cannot be ^:alloc (hot-swap exports must be zero-alloc)") fn-n))
+                            {:slot (:v kn)
+                             :slot-z (public-name (:v kn) kn)
+                             :fn (:v fn-n)
+                             :fn-z (:z f)
+                             :params (:params f)
+                             :refs (or (:refs f) #{})
+                             :crefs (or (:crefs f) #{})
+                             :ret (:ret f)}))
+                        (partition 2 (:items ex-n)))
+          cbs (when-let [cb-n (get m "host-callbacks")]
+                (when-not (= :vec (:k cb-n)) (fail :E220 "defhotswap :host-callbacks must be a vector" cb-n))
+                (mapv :v (:items cb-n)))
+          canon (str "(hotswap " (:v nm) " :v " ver
+                     " :state [" (str/join " " (map #(canonical-type-desc ctx %) state-tys)) "]"
+                     " :exports ["
+                     (str/join " " (for [{:keys [slot-z params refs crefs ret]} exports]
+                                     (str "(" slot-z " ["
+                                          (str/join " " (map-indexed (fn [i pt]
+                                                                       (str (cond (refs i) "&mut:" (crefs i) "&:" :else "")
+                                                                            (canonical-type-desc ctx pt)))
+                                                                     params))
+                                          "] -> " (canonical-type-desc ctx ret) ")")))
+                     "])")
+          shash (fnv1a-64 canon)
+          manifest (vec (mapcat #(type-manifest ctx % "") state-tys))]
+      {:name (:v nm)
+       :z (public-name (:v nm) nm)
+       :version ver
+       :state-tys state-tys
+       :exports exports
+       :host-callbacks (or cbs [])
+       :schema-hash shash
+       :canonical canon
+       :manifest manifest
+       :node n})))
+
 (def ^:dynamic *comptime-ctx* nil)
 
 (defn type-info
   "Phase-2 comptime reflection: returns an EDN schema map for any resolved
-  defstruct, defenum, defunion, or defarray in the current compilation context."
+  defstruct, defenum, defunion, or defarray in the current compilation context,
+  including deterministic 64-bit :schema-hash."
   [t]
   (let [ctx *comptime-ctx*
-        tk (if (keyword? t) t (keyword (str t)))]
+        tk (if (keyword? t) t (keyword (str t)))
+        sh (when (or (contains? (:structs ctx) tk) (contains? (:enums ctx) tk)
+                     (contains? (:unions ctx) tk) (contains? (:arrays ctx) tk))
+             (type-schema-hash ctx tk))]
     (cond
       (contains? (:structs ctx) tk)
       (let [st (get (:structs ctx) tk)]
         {:kind :struct :name (:name st) :z (:z st)
+         :extern (struct-extern? st)
+         :schema-hash sh
          :fields (mapv (fn [[fnm fz fty]]
                          {:name (keyword fnm) :z fz :type fty})
                        (:fields st))})
       (contains? (:enums ctx) tk)
       (let [en (get (:enums ctx) tk)]
         (cond-> {:kind (if (:error? en) :error :enum) :name (:name en) :z (:z en)
+                 :schema-hash sh
                  :variants (mapv keyword (:variants en))}
           (:backing en) (assoc :backing (:backing en))))
       (contains? (:unions ctx) tk)
       (let [un (get (:unions ctx) tk)]
         {:kind :union :name (:name un) :z (:z un)
+         :schema-hash sh
          :variants (mapv keyword (:variants un))
          :payload (into {} (for [[v pt] (:payload un)] [(keyword v) pt]))})
       (contains? (:arrays ctx) tk)
       (let [ar (get (:arrays ctx) tk)]
-        {:kind :array :name (:name ar) :z (:z ar) :len (:len ar) :elem (:elem ar)})
+        {:kind :array :name (:name ar) :z (:z ar) :len (:len ar) :elem (:elem ar) :schema-hash sh})
       :else (throw (ex-info (str "type-info: unknown type " t) {:malm/error :E206 :span [0 0]})))))
+
+(defn schema-hash-ct
+  "Comptime helper: returns 64-bit FNV-1a hex schema hash of type t."
+  [t]
+  (let [tk (if (keyword? t) t (keyword (str t)))]
+    (type-schema-hash *comptime-ctx* tk)))
 
 (defn parse-zig-import [n]
   (let [[_ path-n as-kw alias-n & extra] (:items n)]
@@ -1896,7 +2074,8 @@
                               (fail :E109 "defcomptime wants a name and argument vector" n))
                             (conj acc (symbol (:v nm))
                                   (list* 'fn (x/node->data args) (map (comp x/compile-sq x/node->data) body)))))
-                        ['type-info 'malm.check/type-info] ct-defs)]
+                        ['type-info 'malm.check/type-info
+                         'schema-hash 'malm.check/schema-hash-ct] ct-defs)]
           (vec
            (mapcat
             (fn [n]
@@ -2059,8 +2238,9 @@
          ext-fn-forms (filter #(and (= :list (:k %)) (= "defextern" (:v (first (:items %))))) all-forms)
          ext-fn-sigs (into {} (map (fn [n] (let [s (parse-defextern ctx n)] [(:name s) s])) ext-fn-forms))
          machine-forms (filter #(and (= :list (:k %)) (= "defmachine" (:v (first (:items %))))) all-forms)
+         hotswap-forms (filter #(and (= :list (:k %)) (= "defhotswap" (:v (first (:items %))))) all-forms)
          fn-forms (remove #(and (= :list (:k %))
-                                (#{"defstruct" "defarray" "defenum" "deferror" "defunion" "defconst" "defmachine" "defgeneric"
+                                (#{"defstruct" "defarray" "defenum" "deferror" "defunion" "defconst" "defmachine" "defhotswap" "defgeneric"
                                    "use" "ns" "zig-import" "defopaque" "defextern" "defextern-const" "defcomptime" "comptime"}
                                  (:v (first (:items %)))))
                           all-forms)
@@ -2095,6 +2275,8 @@
                                          st
                                          (check-struct-opts ctx fns st #{"invariant" "defaults" "methods" "extern"}))]))
          ctx (assoc ctx :structs structs-checked)
+         hotswaps (mapv #(check-hotswap ctx fns structs-checked %) hotswap-forms)
+         _ (doseq [h hotswap-forms] (check-tags h false))
          ctx (reduce (fn [c [g gi]]
                        (if (:imported? gi)
                          c
@@ -2132,6 +2314,7 @@
       :structs struct-order
       :arrays array-order
       :machines machines
+      :hotswaps hotswaps
       :struct-map structs-checked
       :array-map arrays
       :generics generics

@@ -852,6 +852,74 @@ fn out(m__v: anytype) void {
   (str "const std = @import(\"std\");\nconst builtin = @import(\"builtin\");\nconst _rt = @import(\"" rt-path "\");\n"
        (apply str (for [n rt-names] (str "const " n " = _rt." n ";\n")))))
 
+(defn- hs-c-sig
+  "C-ABI signature parts for one defhotswap export:
+  returns {:c-params [[name zty] ...] :c-ret zty :call-args [expr ...] :opt-ret? bool}."
+  [{:keys [params refs crefs ret]}]
+  (let [p-parts (vec (mapcat (fn [i t]
+                               (cond (refs i) [[(str "a" i) (str "*" (zty t)) (str "a" i)]]
+                                     (crefs i) [[(str "a" i) (str "*const " (zty t)) (str "a" i)]]
+                                     (c/slice? t) [[(str "a" i "_ptr") (str "[*]const " (zty (second t))) nil]
+                                                   [(str "a" i "_len") "usize" (str "a" i "_ptr[0..a" i "_len]")]]
+                                     :else [[(str "a" i) (zty t) (str "a" i)]]))
+                             (range) params))
+        opt? (c/opt? ret)
+        c-params (cond-> (mapv (fn [[nm zt _]] [nm zt]) p-parts)
+                   opt? (conj ["_out" (str "*" (zty (second ret)))]))
+        call-args (vec (keep (fn [[_ _ ex]] ex) p-parts))
+        c-ret (if opt? "bool" (zty ret))]
+    {:c-params c-params :c-ret c-ret :call-args call-args :opt-ret? opt?}))
+
+(defn emit-hotswaps
+  "Emits MalmModuleHeader, extern C-ABI vtable structs, schema_hash constants,
+  callconv(.c) wrapper functions, static default vtables, and comptime POD checks."
+  [prog]
+  (let [hss (:hotswaps prog)]
+    (when (seq hss)
+      (str "pub const MalmModuleHeader = extern struct {\n"
+           "    magic: u32 = 0x4D4C4D31,\n"
+           "    abi_version: u32 = 1,\n"
+           "    schema_hash: u64,\n"
+           "    vtable_size: u32,\n"
+           "    module_name: [*:0]const u8,\n"
+           "    build_seq: u64,\n"
+           "    vtable_ptr: *const anyopaque,\n"
+           "};\n"
+           (apply str
+                  (for [{:keys [z version state-tys exports schema-hash]} hss]
+                    (let [sigs (mapv (fn [ex] (assoc ex :csig (hs-c-sig ex))) exports)]
+                      (str "pub const " z "_abi_version: u32 = " version ";\n"
+                           "pub const " z "_schema_hash: u64 = 0x" schema-hash ";\n"
+                           "pub const " z " = extern struct {\n"
+                           (apply str
+                                  (for [{:keys [slot-z csig]} sigs]
+                                    (str "    " slot-z ": *const fn ("
+                                         (str/join ", " (map second (:c-params csig)))
+                                         ") callconv(.c) " (:c-ret csig) ",\n")))
+                           "};\n"
+                           (apply str
+                                  (for [{:keys [slot-z fn-z csig]} sigs]
+                                    (let [pstr (str/join ", " (for [[nm zt] (:c-params csig)] (str nm ": " zt)))
+                                          call (str fn-z "(" (str/join ", " (:call-args csig)) ")")]
+                                      (str "fn hs_wrap_" z "_" slot-z "(" pstr ") callconv(.c) " (:c-ret csig) " {\n"
+                                           (if (:opt-ret? csig)
+                                             (str "    if (" call ") |v| { _out.* = v; return true; } else return false;\n")
+                                             (if (= "void" (:c-ret csig))
+                                               (str "    " call ";\n")
+                                               (str "    return " call ";\n")))
+                                           "}\n"))))
+                           "pub const " z "_default: " z " = .{\n"
+                           (apply str
+                                  (for [{:keys [slot-z]} sigs]
+                                    (str "    ." slot-z " = &hs_wrap_" z "_" slot-z ",\n")))
+                           "};\n"
+                           "comptime {\n"
+                           (apply str
+                                  (for [st state-tys]
+                                    (str "    if (@typeInfo(" (zty st) ").@\"struct\".layout != .@\"extern\") @compileError(\"hotswap state must be extern struct\");\n"
+                                         "    _ = @sizeOf(" (zty st) ");\n")))
+                           "}\n"))))))))
+
 (defn emit-module
   "Zig source for a module (malm emit-module): the helpers, its structs as
   pub declarations with their fields' own names, defaults and methods, and
@@ -869,7 +937,41 @@ fn out(m__v: anytype) void {
          (emit-type-decls prog)
          (apply str (map emit-generic generics))
          (apply str (map emit-fn fns))
-         (apply str (for [f fns :when (:pub f)] (str "pub const " (:pub f) " = " (:z f) ";\n"))))))
+         (apply str (for [f fns :when (:pub f)] (str "pub const " (:pub f) " = " (:z f) ";\n")))
+         (emit-hotswaps prog))))
+
+(defn emit-dylib
+  "Standalone Zig shared-library root for live native hot-swap (.so via zig build-lib -dynamic).
+  Exports malm_hotswap_entry_v1() and malm_hotswap_set_trap_v1() with a custom panic hook
+  that unwinds into the host's HotGuard rollback handler instead of aborting."
+  [prog source & [{:keys [rt build-seq module-name]}]]
+  (let [hs (first (:hotswaps prog))
+        _ (assert hs "emit-dylib requires a defhotswap declaration in the module")
+        mname (or module-name (:name hs))
+        bseq (or build-seq 1)]
+    (str (emit-module prog source (when rt {:rt rt}))
+         "\nvar g_malm_trap_cb: ?*const fn ([*]const u8, usize) callconv(.c) noreturn = null;\n"
+         "pub export fn malm_hotswap_set_trap_v1(cb: ?*const fn ([*]const u8, usize) callconv(.c) noreturn) callconv(.c) void {\n"
+         "    g_malm_trap_cb = cb;\n"
+         "}\n"
+         "pub const panic = std.debug.FullPanic(malmHostPanic);\n"
+         "pub const std_options: std.Options = .{ .enable_segfault_handler = false, .allow_stack_tracing = false };\n"
+         "fn malmHostPanic(msg: []const u8, _: ?usize) noreturn {\n"
+         "    if (g_malm_trap_cb) |cb| cb(msg.ptr, msg.len);\n"
+         "    @trap();\n"
+         "}\n"
+         "const _hs_header: MalmModuleHeader = .{\n"
+         "    .magic = 0x4D4C4D31,\n"
+         "    .abi_version = " (:version hs) ",\n"
+         "    .schema_hash = " (:z hs) "_schema_hash,\n"
+         "    .vtable_size = @sizeOf(" (:z hs) "),\n"
+         "    .module_name = " (zig-str mname) ",\n"
+         "    .build_seq = " bseq ",\n"
+         "    .vtable_ptr = @ptrCast(&" (:z hs) "_default),\n"
+         "};\n"
+         "pub export fn malm_hotswap_entry_v1() callconv(.c) *const MalmModuleHeader {\n"
+         "    return &_hs_header;\n"
+         "}\n")))
 
 (defn emit-batch
   "Zig source for many checked programs in one binary: argv[1] picks one.
