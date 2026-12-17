@@ -141,3 +141,41 @@ test "Atomic checkpoint EDN formatting" {
     try std.testing.expect(std.mem.indexOf(u8, edn, ":version 1 :active 0") != null);
     try std.testing.expect(std.mem.indexOf(u8, edn, ":values-path \"/tmp/v1.edn\"") != null);
 }
+
+test "Verified Malm VT500: UTF-8, 256/truecolor SGR, scroll regions, alt-screen, and fuzzy bytes" {
+    const gpa = std.testing.allocator;
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 7, 40, 10);
+    defer pane.deinit(gpa);
+
+    // UTF-8 multi-byte + 24-bit truecolor fg + 256-color bg + bold/italic
+    pane.feedVt("\x1b[1;3;38;2;17;34;51;48;5;196mÅÄÖ🚀", 100);
+    try std.testing.expectEqual(@as(u32, 0x00C5), pane.cells[0].cp); // Å
+    try std.testing.expectEqual(@as(u32, 0x00C4), pane.cells[1].cp); // Ä
+    try std.testing.expectEqual(@as(u32, 0x00D6), pane.cells[2].cp); // Ö
+    try std.testing.expectEqual(@as(u32, 0x1F680), pane.cells[3].cp); // 🚀
+    try std.testing.expectEqual(@as(u32, 0xFF112233), pane.cells[0].fg_rgba);
+    try std.testing.expectEqual(@as(u32, 0xFFFF0000), pane.cells[0].bg_rgba);
+    try std.testing.expect((pane.cells[0].attrs & sgtg2.ATTR_BOLD) != 0);
+    try std.testing.expect((pane.cells[0].attrs & sgtg2.ATTR_ITALIC) != 0);
+
+    // Alt-screen isolates main screen content and restores cleanly
+    pane.feedVt("\x1b[?1049hALT", 110);
+    try std.testing.expect(pane.cur.alt_screen);
+    try std.testing.expectEqual(@as(u32, 'A'), pane.alt_cells[0].cp);
+    pane.feedVt("\x1b[?1049l", 120);
+    try std.testing.expect(!pane.cur.alt_screen);
+    try std.testing.expectEqual(@as(u32, 0x00C5), pane.cells[0].cp);
+
+    // Scroll region DECSTBM (rows 2..4) preserves row 1 and row 5
+    pane.feedVt("\x1b[0m\x1b[1;1HTOP\x1b[5;1HBOT\x1b[2;4r\x1b[4;1HL4\nL5", 130);
+    try std.testing.expectEqual(@as(u32, 'T'), pane.cells[0].cp);
+    try std.testing.expectEqual(@as(u32, 'B'), pane.cells[4 * 40].cp);
+    try std.testing.expectEqual(@as(u32, 'L'), pane.cells[2 * 40].cp);
+    try std.testing.expectEqual(@as(u32, '4'), pane.cells[2 * 40 + 1].cp);
+
+    // Adversarial garbage / huge CSI params never panic or break invariants
+    pane.feedVt("\x1b[9999999;9999999H\x1b[65535A\x1b[65535B\xff\xfe\xc0\xaf\xed\xa0\x80OK", 140);
+    try std.testing.expect(pane.cur.cx < pane.cur.cols);
+    try std.testing.expect(pane.cur.cy < pane.cur.rows);
+}

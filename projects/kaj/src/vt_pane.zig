@@ -1,7 +1,9 @@
 //! Dual-mode Kaj Pane:
-//!   - `.pty_vt`: POSIX PTY + bounded 4 MiB drain + DEC 2026 sync hold (1000 ms)
-//!     + OSC 7501 agent status + OSC 7577 verified resume + VT cell renderer
-//!     publishing directly into a triple-buffered sealed SGTG v2 slab.
+//!   - `.pty_vt`: POSIX PTY + bounded 4 MiB drain + Z3-verified Malm VT500/UTF-8
+//!     state machine (`vt.malm` -> `vt_malm.zig`) + DEC 2026 sync hold (1000 ms)
+//!     + SGR 16/256/24-bit truecolor + scroll regions + alt screen + OSC 7501
+//!     agent status + OSC 7577 verified resume publishing directly into a
+//!     triple-buffered sealed SGTG v2 slab (zero C dependencies, zero libc).
 //!   - `.native_sgtg2`: zero-copy SGTG v2 slab/wake_efd/input_fd received via
 //!     SCM_RIGHTS from native `tern` or `skal` and forwarded straight to `segel`,
 //!     while mapped read-only in `kaj` for hints, search, and phone delta-sync.
@@ -10,6 +12,7 @@ const linux = std.os.linux;
 const sgtg2 = @import("sgtg2");
 const limits = @import("limits.zig");
 const osc7577 = @import("osc7577.zig");
+const vt = @import("vt_malm.zig");
 
 pub const AgentStatus = enum(u8) {
     idle = 0,
@@ -21,14 +24,6 @@ pub const AgentStatus = enum(u8) {
 pub const PaneMode = enum(u8) {
     pty_vt = 0,
     native_sgtg2 = 1,
-};
-
-const VtParseState = enum(u8) {
-    ground,
-    esc,
-    csi,
-    osc,
-    osc_esc,
 };
 
 pub const Pane = struct {
@@ -47,26 +42,22 @@ pub const Pane = struct {
     slab_ro: ?*const sgtg2.Sgtg2Slab = null,
     writer: sgtg2.SlabWriter = undefined,
 
+    // Verified Malm VT500 parser + cursor/scroll-region state
+    parser: vt.VtParser = .{},
+    cur: vt.TermCursor = .{},
+    saved_main_cur: vt.TermCursor = .{},
+
     // Terminal grid state (for .pty_vt mode)
     cols: u16 = 120,
     rows: u16 = 40,
-    cx: u16 = 0,
-    cy: u16 = 0,
-    fg_rgba: u32 = 0xFFE5E9F0,
-    bg_rgba: u32 = 0xFF141820,
+    fg_rgba: u32 = vt.default_fg,
+    bg_rgba: u32 = vt.default_bg,
     cur_attrs: u32 = 0,
     cells: []sgtg2.TermCell = &.{},
+    alt_cells: []sgtg2.TermCell = &.{},
     dirty_rows: [8]u64 = @splat(0),
     full_dirty: bool = true,
 
-    // DEC 2026 synchronized output hold (1000 ms timeout)
-    sync_hold: bool = false,
-    sync_hold_since_ms: i64 = 0,
-
-    // VT parser state
-    vt_state: VtParseState = .ground,
-    csi_buf: [64]u8 = @splat(0),
-    csi_len: usize = 0,
     osc_buf: [limits.osc7577_max_bytes]u8 = @splat(0),
     osc_len: usize = 0,
 
@@ -82,19 +73,23 @@ pub const Pane = struct {
     laptop_mapped: bool = true,
 
     pub fn initPtyVt(self: *Pane, gpa: std.mem.Allocator, id: u32, cols: u16, rows: u16) !void {
+        const cur = vt.cursor_init(cols, rows);
         self.* = .{
             .used = true,
             .id = id,
             .mode = .pty_vt,
-            .cols = cols,
-            .rows = rows,
+            .cur = cur,
+            .saved_main_cur = cur,
+            .cols = cur.cols,
+            .rows = cur.rows,
         };
         osc7577.generateToken(&self.osc7577_token);
-        const count = @min(@as(usize, cols) * @as(usize, rows), sgtg2.MAX_CELLS);
+        const count = @min(@as(usize, cur.cols) * @as(usize, cur.rows), sgtg2.MAX_CELLS);
         self.cells = try gpa.alloc(sgtg2.TermCell, count);
-        for (self.cells) |*cell| {
-            cell.* = .{ .cp = ' ', .fg_rgba = self.fg_rgba, .bg_rgba = self.bg_rgba, .attrs = 0 };
-        }
+        self.alt_cells = try gpa.alloc(sgtg2.TermCell, count);
+        self.clearSlice(self.cells);
+        self.clearSlice(self.alt_cells);
+
         self.slab_fd = try sgtg2.createSealedMemfd("kaj-pane", @sizeOf(sgtg2.Sgtg2Slab));
         self.wake_fd = try sgtg2.createWakeEventfd();
         self.slab_rw = try sgtg2.mmapSlabReadWrite(self.slab_fd);
@@ -106,10 +101,22 @@ pub const Pane = struct {
         self.setTitle("skal");
     }
 
+    fn blankCell(self: *const Pane) sgtg2.TermCell {
+        return .{ .cp = ' ', .fg_rgba = self.fg_rgba, .bg_rgba = self.bg_rgba, .attrs = 0 };
+    }
+
+    fn clearSlice(self: *const Pane, slice: []sgtg2.TermCell) void {
+        const blank = self.blankCell();
+        for (slice) |*cell| cell.* = blank;
+    }
+
+    fn activeCells(self: *Pane) []sgtg2.TermCell {
+        return if (self.cur.alt_screen and self.alt_cells.len == self.cells.len) self.alt_cells else self.cells;
+    }
+
     /// Attach a native SGTG v2 child (tern/skal) using the exact fds it sent via SCM_RIGHTS (zero copy).
     pub fn bindNativeSgtg2(self: *Pane, slab_fd: i32, wake_fd: i32, input_fd: i32) !void {
         const ro = try sgtg2.mmapSlabReadOnly(slab_fd);
-        // Clean up any prior PTY slab
         if (self.slab_rw) |s| sgtg2.munmapSlab(s);
         if (self.slab_fd >= 0) _ = linux.close(self.slab_fd);
         if (self.wake_fd >= 0) _ = linux.close(self.wake_fd);
@@ -125,6 +132,7 @@ pub const Pane = struct {
 
     pub fn deinit(self: *Pane, gpa: std.mem.Allocator) void {
         if (self.cells.len > 0) gpa.free(self.cells);
+        if (self.alt_cells.len > 0) gpa.free(self.alt_cells);
         if (self.last_value_edn) |v| gpa.free(v);
         if (self.slab_rw) |s| {
             sgtg2.munmapSlab(s);
@@ -149,7 +157,6 @@ pub const Pane = struct {
         return self.title_buf[0..self.title_len];
     }
 
-    /// Close-confirmation guard level for tabs.malm (0=idle, 1=editor, 2=working, 3=blocked).
     pub fn closeGuard(self: *const Pane) u8 {
         return switch (self.agent_status) {
             .blocked => 3,
@@ -162,154 +169,333 @@ pub const Pane = struct {
         if (r < sgtg2.MAX_ROWS) self.dirty_rows[r >> 6] |= (@as(u64, 1) << @intCast(r & 63));
     }
 
-    /// Feed raw PTY bytes into the VT parser (honoring DEC 2026 sync, OSC 2, OSC 7501, OSC 7577).
+    /// Feed raw PTY bytes through the Z3-verified Malm VT500/UTF-8 parser.
     pub fn feedVt(self: *Pane, bytes: []const u8, now_ms: i64) void {
         const capped = bytes[0..@min(bytes.len, limits.drain_max_bytes)];
         for (capped) |b| {
-            switch (self.vt_state) {
-                .ground => {
-                    if (b == 0x1b) {
-                        self.vt_state = .esc;
-                    } else if (b == '\r') {
-                        self.cx = 0;
-                    } else if (b == '\n') {
-                        self.newline();
-                    } else if (b == 0x08) {
-                        if (self.cx > 0) self.cx -= 1;
-                    } else if (b >= 0x20 and b < 0x7f) {
-                        self.putChar(b);
-                    }
-                },
-                .esc => {
-                    if (b == '[') {
-                        self.vt_state = .csi;
-                        self.csi_len = 0;
-                    } else if (b == ']') {
-                        self.vt_state = .osc;
-                        self.osc_len = 0;
-                    } else {
-                        self.vt_state = .ground;
-                    }
-                },
-                .csi => {
-                    if (b >= 0x40 and b <= 0x7e) {
-                        self.handleCsi(b, now_ms);
-                        self.vt_state = .ground;
-                    } else if (self.csi_len < self.csi_buf.len) {
-                        self.csi_buf[self.csi_len] = b;
-                        self.csi_len += 1;
-                    }
-                },
-                .osc => {
-                    if (b == 0x07) {
-                        self.handleOsc();
-                        self.vt_state = .ground;
-                    } else if (b == 0x1b) {
-                        self.vt_state = .osc_esc;
-                    } else if (self.osc_len < self.osc_buf.len) {
-                        self.osc_buf[self.osc_len] = b;
+            const step = vt.vt_feed_byte(&self.parser, b);
+            switch (step.action) {
+                .none => {},
+                .print => self.putChar(step.value),
+                .execute => self.handleC0(@truncate(step.value)),
+                .esc_dispatch => self.handleEsc(@truncate(step.value)),
+                .csi_dispatch => self.handleCsi(@truncate(step.value), now_ms),
+                .osc_start => self.osc_len = 0,
+                .osc_put => {
+                    if (self.osc_len < self.osc_buf.len) {
+                        self.osc_buf[self.osc_len] = @truncate(step.value);
                         self.osc_len += 1;
                     }
                 },
-                .osc_esc => {
-                    if (b == '\\') {
-                        self.handleOsc();
-                    }
-                    self.vt_state = .ground;
-                },
+                .osc_end => self.handleOsc(),
             }
         }
     }
 
-    fn putChar(self: *Pane, ch: u32) void {
-        if (self.cx >= self.cols) {
-            self.cx = 0;
-            self.newline();
+    fn putChar(self: *Pane, cp: u32) void {
+        if (self.cur.pending_wrap) {
+            self.cur.cx = 0;
+            self.cur.pending_wrap = false;
+            if (vt.cursor_linefeed(&self.cur)) {
+                self.scrollRegionUp(self.cur.scroll_top, self.cur.scroll_bottom, 1);
+            }
         }
-        const idx = @as(usize, self.cy) * @as(usize, self.cols) + @as(usize, self.cx);
-        if (idx < self.cells.len) {
-            self.cells[idx] = .{
-                .cp = ch,
-                .fg_rgba = self.fg_rgba,
-                .bg_rgba = self.bg_rgba,
+        const idx = vt.cursor_cell_index(&self.cur);
+        const grid = self.activeCells();
+        if (idx < grid.len) {
+            const inv = (self.cur_attrs & vt.attr_inverse) != 0;
+            grid[idx] = .{
+                .cp = cp,
+                .fg_rgba = if (inv) self.bg_rgba else self.fg_rgba,
+                .bg_rgba = if (inv) self.fg_rgba else self.bg_rgba,
                 .attrs = self.cur_attrs,
             };
-            self.markRowDirty(self.cy);
+            self.markRowDirty(self.cur.cy);
         }
-        self.cx += 1;
+        vt.cursor_advance_after_print(&self.cur);
     }
 
-    fn newline(self: *Pane) void {
-        if (self.cy + 1 < self.rows) {
-            self.cy += 1;
-        } else if (self.rows > 1) {
-            // Scroll up 1 row
-            const c = @as(usize, self.cols);
-            const total = @as(usize, self.rows) * c;
-            if (total <= self.cells.len) {
-                std.mem.copyForwards(sgtg2.TermCell, self.cells[0 .. total - c], self.cells[c..total]);
-                for (self.cells[total - c .. total]) |*cell| {
-                    cell.* = .{ .cp = ' ', .fg_rgba = self.fg_rgba, .bg_rgba = self.bg_rgba, .attrs = 0 };
+    fn handleC0(self: *Pane, ch: u8) void {
+        switch (ch) {
+            '\r' => {
+                self.cur.cx = 0;
+                self.cur.pending_wrap = false;
+            },
+            '\n', 0x0b, 0x0c => {
+                if (vt.cursor_linefeed(&self.cur)) {
+                    self.scrollRegionUp(self.cur.scroll_top, self.cur.scroll_bottom, 1);
                 }
-                self.full_dirty = true;
-            }
+            },
+            0x08 => vt.cursor_move_left(&self.cur, 1),
+            '\t' => {
+                const next_tab: u16 = ((self.cur.cx / 8) + 1) * 8;
+                self.cur.cx = @min(next_tab, self.cur.cols -| 1);
+                self.cur.pending_wrap = false;
+            },
+            else => {},
         }
+    }
+
+    fn handleEsc(self: *Pane, final: u8) void {
+        switch (final) {
+            '7' => vt.cursor_save(&self.cur),
+            '8' => vt.cursor_restore(&self.cur),
+            'D' => {
+                if (vt.cursor_linefeed(&self.cur)) {
+                    self.scrollRegionUp(self.cur.scroll_top, self.cur.scroll_bottom, 1);
+                }
+            },
+            'E' => {
+                self.cur.cx = 0;
+                if (vt.cursor_linefeed(&self.cur)) {
+                    self.scrollRegionUp(self.cur.scroll_top, self.cur.scroll_bottom, 1);
+                }
+            },
+            'M' => {
+                if (vt.cursor_reverse_index(&self.cur)) {
+                    self.scrollRegionDown(self.cur.scroll_top, self.cur.scroll_bottom, 1);
+                }
+            },
+            'c' => {
+                // RIS full reset
+                self.cur = vt.cursor_init(self.cols, self.rows);
+                self.fg_rgba = vt.default_fg;
+                self.bg_rgba = vt.default_bg;
+                self.cur_attrs = 0;
+                self.clearSlice(self.cells);
+                self.clearSlice(self.alt_cells);
+                self.full_dirty = true;
+            },
+            else => {},
+        }
+    }
+
+    fn scrollRegionUp(self: *Pane, top: u16, bottom: u16, count_in: u16) void {
+        if (bottom <= top) return;
+        const c: usize = self.cur.cols;
+        const region_rows: usize = @as(usize, bottom - top) + 1;
+        const n: usize = @min(@max(@as(usize, count_in), 1), region_rows);
+        const grid = self.activeCells();
+        const start = @as(usize, top) * c;
+        const end = (@as(usize, bottom) + 1) * c;
+        if (end > grid.len) return;
+        const shift = n * c;
+        if (shift < end - start) {
+            std.mem.copyForwards(sgtg2.TermCell, grid[start .. end - shift], grid[start + shift .. end]);
+        }
+        self.clearSlice(grid[end - shift .. end]);
+        self.full_dirty = true;
+    }
+
+    fn scrollRegionDown(self: *Pane, top: u16, bottom: u16, count_in: u16) void {
+        if (bottom <= top) return;
+        const c: usize = self.cur.cols;
+        const region_rows: usize = @as(usize, bottom - top) + 1;
+        const n: usize = @min(@max(@as(usize, count_in), 1), region_rows);
+        const grid = self.activeCells();
+        const start = @as(usize, top) * c;
+        const end = (@as(usize, bottom) + 1) * c;
+        if (end > grid.len) return;
+        const shift = n * c;
+        if (shift < end - start) {
+            std.mem.copyBackwards(sgtg2.TermCell, grid[start + shift .. end], grid[start .. end - shift]);
+        }
+        self.clearSlice(grid[start .. start + shift]);
+        self.full_dirty = true;
     }
 
     fn handleCsi(self: *Pane, final: u8, now_ms: i64) void {
-        const params = self.csi_buf[0..self.csi_len];
-        // DEC mode 2026 synchronized output hold
-        if (std.mem.eql(u8, params, "?2026")) {
-            if (final == 'h') {
-                self.sync_hold = true;
-                self.sync_hold_since_ms = now_ms;
-            } else if (final == 'l') {
-                self.sync_hold = false;
+        const p = &self.parser;
+        if (p.private_prefix == '?') {
+            if (final == 'h' or final == 'l') {
+                const enable = (final == 'h');
+                const n = @max(p.param_count, 1);
+                for (0..n) |i| {
+                    const mode = vt.parser_param_raw(p, i, 0);
+                    switch (mode) {
+                        25 => self.cur.cursor_visible = enable,
+                        7 => self.cur.auto_wrap = enable,
+                        2026 => {
+                            self.cur.sync_hold = enable;
+                            if (enable) self.cur.sync_hold_since_ms = @max(now_ms, 0);
+                        },
+                        1049, 1047, 47 => {
+                            if (enable and !self.cur.alt_screen) {
+                                self.saved_main_cur = self.cur;
+                                self.cur = vt.cursor_init(self.cols, self.rows);
+                                self.cur.alt_screen = true;
+                                self.clearSlice(self.alt_cells);
+                                self.full_dirty = true;
+                            } else if (!enable and self.cur.alt_screen) {
+                                self.cur = self.saved_main_cur;
+                                self.cur.alt_screen = false;
+                                self.full_dirty = true;
+                            }
+                        },
+                        else => {},
+                    }
+                }
             }
             return;
         }
+
+        const grid = self.activeCells();
+        const c: usize = self.cur.cols;
         switch (final) {
-            'H', 'f' => {
-                // Cursor position row;col (1-based)
-                var r: u16 = 1;
-                var c: u16 = 1;
-                if (std.mem.indexOfScalar(u8, params, ';')) |semi| {
-                    r = std.fmt.parseInt(u16, params[0..semi], 10) catch 1;
-                    c = std.fmt.parseInt(u16, params[semi + 1 ..], 10) catch 1;
-                } else if (params.len > 0) {
-                    r = std.fmt.parseInt(u16, params, 10) catch 1;
+            'A' => vt.cursor_move_up(&self.cur, vt.parser_param(p, 0, 1)),
+            'B' => vt.cursor_move_down(&self.cur, vt.parser_param(p, 0, 1)),
+            'C' => vt.cursor_move_right(&self.cur, vt.parser_param(p, 0, 1)),
+            'D' => vt.cursor_move_left(&self.cur, vt.parser_param(p, 0, 1)),
+            'E' => {
+                self.cur.cx = 0;
+                vt.cursor_move_down(&self.cur, vt.parser_param(p, 0, 1));
+            },
+            'F' => {
+                self.cur.cx = 0;
+                vt.cursor_move_up(&self.cur, vt.parser_param(p, 0, 1));
+            },
+            'G', '`' => vt.cursor_move_to(&self.cur, self.cur.cy + 1, vt.parser_param(p, 0, 1)),
+            'd' => vt.cursor_move_to(&self.cur, vt.parser_param(p, 0, 1), self.cur.cx + 1),
+            'H', 'f' => vt.cursor_move_to(&self.cur, vt.parser_param(p, 0, 1), vt.parser_param(p, 1, 1)),
+            's' => vt.cursor_save(&self.cur),
+            'u' => vt.cursor_restore(&self.cur),
+            'r' => vt.cursor_set_scroll_region(&self.cur, vt.parser_param_raw(p, 0, 1), vt.parser_param_raw(p, 1, 0)),
+            'S' => self.scrollRegionUp(self.cur.scroll_top, self.cur.scroll_bottom, vt.parser_param(p, 0, 1)),
+            'T' => self.scrollRegionDown(self.cur.scroll_top, self.cur.scroll_bottom, vt.parser_param(p, 0, 1)),
+            'L' => {
+                if (self.cur.cy >= self.cur.scroll_top and self.cur.cy <= self.cur.scroll_bottom) {
+                    self.scrollRegionDown(self.cur.cy, self.cur.scroll_bottom, vt.parser_param(p, 0, 1));
                 }
-                self.cy = @min(r -| 1, self.rows -| 1);
-                self.cx = @min(c -| 1, self.cols -| 1);
+            },
+            'M' => {
+                if (self.cur.cy >= self.cur.scroll_top and self.cur.cy <= self.cur.scroll_bottom) {
+                    self.scrollRegionUp(self.cur.cy, self.cur.scroll_bottom, vt.parser_param(p, 0, 1));
+                }
             },
             'J' => {
-                // Clear screen
-                if (std.mem.eql(u8, params, "2") or params.len == 0) {
-                    for (self.cells) |*cell| cell.* = .{ .cp = ' ', .fg_rgba = self.fg_rgba, .bg_rgba = self.bg_rgba, .attrs = 0 };
-                    self.full_dirty = true;
+                const mode = vt.parser_param_raw(p, 0, 0);
+                const cur_idx = vt.cursor_cell_index(&self.cur);
+                switch (mode) {
+                    0 => {
+                        if (cur_idx < grid.len) self.clearSlice(grid[cur_idx..]);
+                        self.full_dirty = true;
+                    },
+                    1 => {
+                        const end = @min(cur_idx + 1, grid.len);
+                        self.clearSlice(grid[0..end]);
+                        self.full_dirty = true;
+                    },
+                    2, 3 => {
+                        self.clearSlice(grid);
+                        self.full_dirty = true;
+                    },
+                    else => {},
                 }
             },
             'K' => {
-                // Clear to end of line
-                const row_off = @as(usize, self.cy) * @as(usize, self.cols);
-                var x = self.cx;
-                while (x < self.cols and row_off + x < self.cells.len) : (x += 1) {
-                    self.cells[row_off + x] = .{ .cp = ' ', .fg_rgba = self.fg_rgba, .bg_rgba = self.bg_rgba, .attrs = 0 };
+                const mode = vt.parser_param_raw(p, 0, 0);
+                const row_off = @as(usize, self.cur.cy) * c;
+                const row_end = @min(row_off + c, grid.len);
+                const cx_off = @min(row_off + self.cur.cx, row_end);
+                switch (mode) {
+                    0 => self.clearSlice(grid[cx_off..row_end]),
+                    1 => self.clearSlice(grid[row_off..@min(cx_off + 1, row_end)]),
+                    2 => self.clearSlice(grid[row_off..row_end]),
+                    else => {},
                 }
-                self.markRowDirty(self.cy);
+                self.markRowDirty(self.cur.cy);
             },
-            'm' => {
-                if (params.len == 0 or std.mem.eql(u8, params, "0")) {
-                    self.cur_attrs = 0;
-                    self.fg_rgba = 0xFFE5E9F0;
-                    self.bg_rgba = 0xFF141820;
-                } else if (std.mem.eql(u8, params, "1")) {
-                    self.cur_attrs |= sgtg2.ATTR_BOLD;
-                } else if (std.mem.eql(u8, params, "3")) {
-                    self.cur_attrs |= sgtg2.ATTR_ITALIC;
+            'X' => {
+                const n: usize = vt.parser_param(p, 0, 1);
+                const row_off = @as(usize, self.cur.cy) * c;
+                const start = @min(row_off + self.cur.cx, grid.len);
+                const end = @min(start + n, @min(row_off + c, grid.len));
+                self.clearSlice(grid[start..end]);
+                self.markRowDirty(self.cur.cy);
+            },
+            '@' => {
+                // ICH: insert blank characters
+                const n: usize = @min(@as(usize, vt.parser_param(p, 0, 1)), c - self.cur.cx);
+                const row_off = @as(usize, self.cur.cy) * c;
+                const row_end = @min(row_off + c, grid.len);
+                const pos = @min(row_off + self.cur.cx, row_end);
+                if (pos + n < row_end) {
+                    std.mem.copyBackwards(sgtg2.TermCell, grid[pos + n .. row_end], grid[pos .. row_end - n]);
                 }
+                self.clearSlice(grid[pos..@min(pos + n, row_end)]);
+                self.markRowDirty(self.cur.cy);
             },
+            'P' => {
+                // DCH: delete characters
+                const n: usize = @min(@as(usize, vt.parser_param(p, 0, 1)), c - self.cur.cx);
+                const row_off = @as(usize, self.cur.cy) * c;
+                const row_end = @min(row_off + c, grid.len);
+                const pos = @min(row_off + self.cur.cx, row_end);
+                if (pos + n < row_end) {
+                    std.mem.copyForwards(sgtg2.TermCell, grid[pos .. row_end - n], grid[pos + n .. row_end]);
+                }
+                self.clearSlice(grid[row_end -| n .. row_end]);
+                self.markRowDirty(self.cur.cy);
+            },
+            'm' => self.handleSgr(),
             else => {},
+        }
+    }
+
+    fn handleSgr(self: *Pane) void {
+        const p = &self.parser;
+        if (p.param_count == 0) {
+            self.cur_attrs = 0;
+            self.fg_rgba = vt.default_fg;
+            self.bg_rgba = vt.default_bg;
+            return;
+        }
+        var i: usize = 0;
+        while (i < p.param_count) : (i += 1) {
+            const code = p.params[i];
+            switch (code) {
+                0 => {
+                    self.cur_attrs = 0;
+                    self.fg_rgba = vt.default_fg;
+                    self.bg_rgba = vt.default_bg;
+                },
+                1 => self.cur_attrs |= vt.attr_bold,
+                2 => self.cur_attrs |= vt.attr_dim,
+                3 => self.cur_attrs |= vt.attr_italic,
+                4 => self.cur_attrs |= vt.attr_underline,
+                7 => self.cur_attrs |= vt.attr_inverse,
+                9 => self.cur_attrs |= vt.attr_strikethrough,
+                22 => self.cur_attrs &= ~(vt.attr_bold | vt.attr_dim),
+                23 => self.cur_attrs &= ~vt.attr_italic,
+                24 => self.cur_attrs &= ~vt.attr_underline,
+                27 => self.cur_attrs &= ~vt.attr_inverse,
+                29 => self.cur_attrs &= ~vt.attr_strikethrough,
+                30...37 => self.fg_rgba = vt.xterm_color256(@intCast(code - 30)),
+                38 => {
+                    if (i + 2 < p.param_count and p.params[i + 1] == 5) {
+                        self.fg_rgba = vt.xterm_color256(@truncate(p.params[i + 2]));
+                        i += 2;
+                    } else if (i + 4 < p.param_count and p.params[i + 1] == 2) {
+                        self.fg_rgba = vt.pack_rgba(@truncate(p.params[i + 2]), @truncate(p.params[i + 3]), @truncate(p.params[i + 4]));
+                        i += 4;
+                    }
+                },
+                39 => self.fg_rgba = vt.default_fg,
+                40...47 => self.bg_rgba = vt.xterm_color256(@intCast(code - 40)),
+                48 => {
+                    if (i + 2 < p.param_count and p.params[i + 1] == 5) {
+                        self.bg_rgba = vt.xterm_color256(@truncate(p.params[i + 2]));
+                        i += 2;
+                    } else if (i + 4 < p.param_count and p.params[i + 1] == 2) {
+                        self.bg_rgba = vt.pack_rgba(@truncate(p.params[i + 2]), @truncate(p.params[i + 3]), @truncate(p.params[i + 4]));
+                        i += 4;
+                    }
+                },
+                49 => self.bg_rgba = vt.default_bg,
+                90...97 => self.fg_rgba = vt.xterm_color256(@intCast(code - 90 + 8)),
+                100...107 => self.bg_rgba = vt.xterm_color256(@intCast(code - 100 + 8)),
+                else => {},
+            }
         }
     }
 
@@ -317,6 +503,15 @@ pub const Pane = struct {
         const s = self.osc_buf[0..self.osc_len];
         if (std.mem.startsWith(u8, s, "2;") or std.mem.startsWith(u8, s, "0;")) {
             self.setTitle(s[2..]);
+        } else if (std.mem.startsWith(u8, s, "7;file://")) {
+            // OSC 7 CWD reporting: file://host/path
+            const rest = s["7;file://".len..];
+            if (std.mem.indexOfScalar(u8, rest, '/')) |slash| {
+                const path = rest[slash..];
+                const cn = @min(path.len, self.cwd_buf.len);
+                @memcpy(self.cwd_buf[0..cn], path[0..cn]);
+                self.cwd_len = cn;
+            }
         } else if (std.mem.startsWith(u8, s, "7501;")) {
             const st = s[5..];
             if (std.mem.indexOf(u8, st, "working") != null) {
@@ -346,10 +541,7 @@ pub const Pane = struct {
     /// (honoring DEC 2026 sync hold up to 1000 ms timeout) and signal wake_fd.
     pub fn publishIfDue(self: *Pane, now_ms: i64) ?u64 {
         if (self.mode != .pty_vt or self.slab_rw == null) return null;
-        if (self.sync_hold) {
-            if (now_ms - self.sync_hold_since_ms < limits.sync_hold_timeout_ms) return null;
-            self.sync_hold = false; // TigerStyle timeout force-release
-        }
+        if (!vt.sync_may_publish(&self.cur, @max(now_ms, 0))) return null;
         var any_dirty = self.full_dirty;
         if (!any_dirty) {
             for (self.dirty_rows) |w| if (w != 0) {
@@ -359,22 +551,24 @@ pub const Pane = struct {
         }
         if (!any_dirty) return null;
 
+        const grid = self.activeCells();
         const slot = self.writer.beginFrame();
-        const n = @min(self.cells.len, sgtg2.MAX_CELLS);
-        slot.meta.flags = sgtg2.FLAG_READY | sgtg2.FLAG_FOCUSED | sgtg2.FLAG_OPAQUE | sgtg2.FLAG_CURSOR_VIS |
+        const n = @min(grid.len, sgtg2.MAX_CELLS);
+        slot.meta.flags = sgtg2.FLAG_READY | sgtg2.FLAG_FOCUSED | sgtg2.FLAG_OPAQUE |
+            (if (self.cur.cursor_visible) sgtg2.FLAG_CURSOR_VIS else 0) |
             (if (self.full_dirty) sgtg2.FLAG_FULL_DAMAGE else 0);
-        slot.meta.cols = self.cols;
-        slot.meta.rows = self.rows;
+        slot.meta.cols = self.cur.cols;
+        slot.meta.rows = self.cur.rows;
         slot.meta.cell_count = @intCast(n);
-        slot.meta.cursor_x_px = @floatFromInt(@as(u32, self.cx) * 12);
-        slot.meta.cursor_y_px = @floatFromInt(@as(u32, self.cy) * 24);
+        slot.meta.cursor_x_px = @floatFromInt(@as(u32, self.cur.cx) * 12);
+        slot.meta.cursor_y_px = @floatFromInt(@as(u32, self.cur.cy) * 24);
         slot.meta.cursor_w_px = 12;
         slot.meta.cursor_h_px = 24;
         slot.meta.cursor_style = sgtg2.CURSOR_BLOCK;
         slot.meta.bg_rgba = self.bg_rgba;
         slot.meta.fg_rgba = self.fg_rgba;
         slot.meta.row_dirty = if (self.full_dirty) @splat(std.math.maxInt(u64)) else self.dirty_rows;
-        @memcpy(slot.cells[0..n], self.cells[0..n]);
+        @memcpy(slot.cells[0..n], grid[0..n]);
 
         const gen = self.writer.commitFrame();
         self.full_dirty = false;

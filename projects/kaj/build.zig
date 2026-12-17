@@ -8,25 +8,16 @@ pub fn build(b: *std.Build) void {
     const sys = virke.module("sys");
     const sgtg2 = virke.module("sgtg2");
 
-    const ghostty_vt = b.option([]const u8, "ghostty-vt", "Optional libghostty-vt prefix for C VT parser linkage");
-    const opts = b.addOptions();
-    opts.addOption(bool, "has_ghostty_vt", ghostty_vt != null);
-
     const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
-        .link_libc = true,
+        .link_libc = false,
         .imports = &.{
             .{ .name = "sys", .module = sys },
             .{ .name = "sgtg2", .module = sgtg2 },
-            .{ .name = "kaj_options", .module = opts.createModule() },
         },
     });
-    if (ghostty_vt) |gvt| {
-        mod.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ gvt, "include" }) });
-        mod.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ gvt, "lib/libghostty-vt.a" }) });
-    }
 
     const exe = b.addExecutable(.{
         .name = "kaj",
@@ -39,11 +30,10 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/tests.zig"),
         .target = target,
         .optimize = optimize,
-        .link_libc = true,
+        .link_libc = false,
         .imports = &.{
             .{ .name = "sys", .module = sys },
             .{ .name = "sgtg2", .module = sgtg2 },
-            .{ .name = "kaj_options", .module = opts.createModule() },
         },
     });
     const tests = b.addTest(.{ .root_module = tmod });
@@ -66,4 +56,5 @@ pub const malm_modules = [_][2][]const u8{
     .{ "src/limits.malm", "src/limits.zig" },
     .{ "src/tabs.malm", "src/tabs_malm.zig" },
     .{ "src/phone_sync.malm", "src/phone_sync_malm.zig" },
+    .{ "src/vt.malm", "src/vt_malm.zig" },
 };
