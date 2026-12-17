@@ -836,33 +836,14 @@ test "native_bind maps input_fd; kaj-originated input reaches PTY and InputRing 
     for (0..bind_msg.fd_count) |k| _ = linux.close(r_fds[k]);
     try std.testing.expectEqual(@as(usize, 3), bind_msg.fd_count);
 
-    // kaj ctl / phone input: the PTY gets the bytes once, the ring gets the same text as key
-    // events that never split a code point ("é" straddles the 16-byte boundary).
-    const text = "0123456789abcde\xc3\xa9 tail";
-    pane.writeKajInput(text);
+    // kaj ctl / phone / Wayland keys: the PTY is the one byte channel tern and skal read, so
+    // the bytes arrive there exactly once and nothing is mirrored into the ring (T550).
+    const text = ":q!\r";
+    pane.writeInput(text);
     var pty_buf: [64]u8 = undefined;
     const got: isize = @bitCast(linux.read(pty_pipe[0], &pty_buf, pty_buf.len));
     try std.testing.expectEqualStrings(text, pty_buf[0..@intCast(got)]);
-
-    var joined: [64]u8 = undefined;
-    var jlen: usize = 0;
-    var events: usize = 0;
-    while (child_ring.pop()) |ev| : (events += 1) {
-        try std.testing.expectEqual(@intFromEnum(sgtg2.InputKind.key), ev.kind);
-        try std.testing.expectEqual(@as(u8, 1), ev.state);
-        const chunk = ev.utf8[0..ev.utf8_len];
-        try std.testing.expect(std.unicode.utf8ValidateSlice(chunk));
-        @memcpy(joined[jlen .. jlen + chunk.len], chunk);
-        jlen += chunk.len;
-    }
-    try std.testing.expectEqual(@as(usize, 2), events);
-    try std.testing.expectEqualStrings(text, joined[0..jlen]);
-
-    // Wayland keys reach the PTY only; segel already pushes them into the ring.
-    pane.writeInput("x");
     try std.testing.expect(child_ring.pop() == null);
-    const got_x: isize = @bitCast(linux.read(pty_pipe[0], &pty_buf, pty_buf.len));
-    try std.testing.expectEqualStrings("x", pty_buf[0..@intCast(got_x)]);
 
     // Wheel up two lines -> one pointer_scroll event with Wayland sign (negative = up).
     pane.pushNativeScroll(2, 10 * 256, 5 * 256);
@@ -891,9 +872,10 @@ test "native_bind maps input_fd; kaj-originated input reaches PTY and InputRing 
     try std.testing.expectEqual(@intFromEnum(sgtg2.KajOp.attach_surface), det_msg.hdr.opcode);
     try std.testing.expectEqual(@as(usize, 2), det_msg.fd_count);
 
-    // After detach, kaj input goes to the PTY only.
-    pane.writeKajInput("y");
-    try std.testing.expect(child_ring.pop() == null);
+    // After detach, input still reaches the PTY.
+    pane.writeInput("y");
+    const got_y: isize = @bitCast(linux.read(pty_pipe[0], &pty_buf, pty_buf.len));
+    try std.testing.expectEqualStrings("y", pty_buf[0..@intCast(got_y)]);
 }
 
 test "Checkpoint :values-path format + parse round-trip" {

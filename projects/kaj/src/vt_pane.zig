@@ -1479,39 +1479,6 @@ pub const Pane = struct {
         self.input_ring = null;
     }
 
-    /// Input that kaj itself originates (`kaj ctl input`, phone input): bytes go to the PTY,
-    /// which tern/skal read, and the same text is mirrored as structured key events into the
-    /// native InputRing. Wayland key input must use `writeInput` alone: segel already pushes
-    /// those keys into the ring, so mirroring them here would deliver each key twice.
-    pub fn writeKajInput(self: *Pane, bytes: []const u8) void {
-        self.writeInput(bytes);
-        self.pushNativeText(bytes);
-    }
-
-    /// Mirror text into the InputRing as `.key` press events carrying up to 16 UTF-8 bytes each,
-    /// never splitting a code point. Drops silently when the ring is full or absent.
-    pub fn pushNativeText(self: *Pane, bytes: []const u8) void {
-        const ring = self.input_ring orelse return;
-        if (self.mode != .native_sgtg2) return;
-        var i: usize = 0;
-        while (i < bytes.len) {
-            var n = @min(bytes.len - i, 16);
-            if (i + n < bytes.len) {
-                var cut = n;
-                while (cut > 0 and (bytes[i + cut] & 0xC0) == 0x80) cut -= 1;
-                if (cut > 0) n = cut;
-            }
-            var ev: sgtg2.InputEvent = .{
-                .kind = @intFromEnum(sgtg2.InputKind.key),
-                .state = 1,
-                .utf8_len = @intCast(n),
-            };
-            @memcpy(ev.utf8[0..n], bytes[i .. i + n]);
-            if (!ring.push(ev)) return;
-            i += n;
-        }
-    }
-
     /// Mirror a wheel step (`lines > 0` = up into history) as `.pointer_scroll`; segel only
     /// forwards keys, so kaj is the sole source of scroll events for native children.
     /// `dy_px` follows Wayland's axis sign (positive = down).
