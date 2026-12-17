@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 const std = @import("std");
 const ipc = @import("ipc.zig");
+const sink_policy = @import("sink_policy_malm.zig");
 const assert = std.debug.assert;
 
 // PipeWire channelVolumes are cubic (gain = slider^3); mvsc is linear slider.
@@ -11,11 +12,11 @@ pub fn mvscFromVolumes(vols: []const f32) ?f32 {
         if (std.math.isFinite(v) and v >= 0) sum += v;
     }
     const slider = std.math.cbrt(sum / @as(f32, @floatFromInt(vols.len)));
-    if (!std.math.isFinite(slider) or slider < 0) return 0;
-    return @min(slider, 1.0);
+    if (!std.math.isFinite(slider)) return 0;
+    return sink_policy.clean_mvsc(slider);
 }
 
-pub const reconnect_ms: u64 = 250;
+pub const reconnect_ms: u64 = sink_policy.reconnect_ms;
 
 pub fn Sink(comptime Transport: type) type {
     return struct {
@@ -31,9 +32,7 @@ pub fn Sink(comptime Transport: type) type {
 
         fn ensureConnected(self: *Self, now_ms: u64) bool {
             if (self.connected) return true;
-            if (self.last_attempt_ms) |last| {
-                if (now_ms -% last < reconnect_ms) return false;
-            }
+            if (sink_policy.reconnect_throttled(now_ms, self.last_attempt_ms)) return false;
             self.last_attempt_ms = now_ms;
             const hello = self.transport.connect() orelse return false;
             assert(hello.period > 0 and hello.period <= ipc.max_frames);
@@ -61,14 +60,14 @@ pub fn Sink(comptime Transport: type) type {
             assert(samples.len % 2 == 0);
             if (!self.ensureConnected(now_ms)) return;
             const chunk = 2 * @as(usize, self.period);
-            if (!active or muted) {
+            if (sink_policy.should_send_silence(active, muted)) {
                 self.accum_len = 0;
                 self.sendChunk(self.zeros[0..chunk], mvsc, active, muted);
                 return;
             }
             var rest = samples;
             while (rest.len > 0 and self.connected) {
-                const take = @min(rest.len, chunk - self.accum_len);
+                const take = sink_policy.framing_take(rest.len, chunk, self.accum_len);
                 @memcpy(self.accum[self.accum_len..][0..take], rest[0..take]);
                 self.accum_len += take;
                 rest = rest[take..];

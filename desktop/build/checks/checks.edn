@@ -108,6 +108,7 @@
            "modules/engstrand/packages/beatdrop-crates.scm" "modules/engstrand/asahi/patches/macaudio/**"
            "modules/engstrand/asahi/beatdrop.scm" "modules/engstrand/packages/patches/beatdropd-max-coil-c.patch"]
    :checks ["cd desktop/build/beatdrop/pw && guix shell -L ../../../../modules -e '(@ (engstrand packages zig) zig-0.17)' -- zig build test"
+            "snabb desktop/build/checks/malm-verify.bb desktop/build/beatdrop/pw/src/sink_policy.malm"
             "snabb desktop/build/beatdrop/test.bb --guix" "snabb desktop/build/beatdrop/measure-test.bb"
             "snabb desktop/build/beatdrop/preflight-test.bb"]
    :slow ["guix build -L modules -e '(@ (engstrand packages beatdrop) beatdropd)' -e '(@ (engstrand packages beatdrop) gravity-beatdrop-extract)'"
@@ -116,6 +117,7 @@
   {:name "root helper"
    :paths ["desktop/build/root-helper/**" "modules/engstrand/system/asahi.scm" "modules/engstrand/packages/root-helper.scm"]
    :checks ["cd desktop/build/root-helper && guix shell -L ../../../modules -e '(@ (engstrand packages zig) zig-0.17)' -- zig build test"
+            "snabb desktop/build/checks/malm-verify.bb desktop/build/root-helper/src/policy.malm"
             "snabb desktop/build/root-helper/test.bb" "snabb desktop/build/greeter/greetd-start-test.bb"]
    :slow ["guix build -L modules -e '(@ (engstrand packages root-helper) root-helper)'"]}
   {:name "checkouts"
@@ -373,6 +375,7 @@
    :paths ["desktop/build/roder/**" "desktop/configs/keybindings/remap.edn"
            "modules/engstrand/packages/roder.scm" "modules/engstrand/features/input.scm"]
    :checks ["cd desktop/build/roder && FAST=1 snabb check" "cd desktop/build/roder && snabb verify:quint"
+            "snabb desktop/build/checks/malm-verify.bb desktop/build/roder/src/roder_engine.malm"
             "cd desktop/build/pbt && snabb replay roder-engine"]
    :slow ["cd desktop/build/roder && snabb check" "cd desktop/build/roder && snabb verify:quint-mc"
           "test-display -- snabb desktop/build/roder/e2e.bb" "cd desktop/build/brygga && snabb verify:tabkeys"]}

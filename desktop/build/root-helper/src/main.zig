@@ -1,6 +1,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const assert = std.debug.assert;
+const policy = @import("policy_malm.zig");
 
 const path_max = 512;
 const file_max = 1 << 20;
@@ -240,37 +241,10 @@ fn logLine(comptime fmt: []const u8, args: anytype) void {
     appendLog("root-helper: ", &.{line});
 }
 
-pub const Request = union(enum) {
-    heavy: i32,
-    heavy_self,
-    reboot,
-    dmabuf_snapshot,
-    charge_limit: u8,
-};
+pub const Request = policy.Request;
 
 pub fn parseRequest(name: []const u8) ?Request {
-    if (name.len == 0 or name.len > name_max) return null;
-    for (name) |c| if (!(std.ascii.isLower(c) or std.ascii.isDigit(c) or c == '-')) return null;
-    if (std.mem.eql(u8, name, "reboot")) return .reboot;
-    if (std.mem.eql(u8, name, "dmabuf-snapshot")) return .dmabuf_snapshot;
-    if (std.mem.eql(u8, name, "heavy")) return .heavy_self;
-    if (number(name, "heavy-")) |pid| {
-        if (pid < 2 or pid > pid_max) return null;
-        return .{ .heavy = @intCast(pid) };
-    }
-    if (number(name, "charge-limit-")) |n| {
-        if (n != 80 and n != 100) return null;
-        return .{ .charge_limit = @intCast(n) };
-    }
-    return null;
-}
-
-fn number(name: []const u8, prefix: []const u8) ?u32 {
-    if (!std.mem.startsWith(u8, name, prefix)) return null;
-    const digits = name[prefix.len..];
-    if (digits.len == 0 or digits.len > 7 or digits[0] == '0') return null;
-    for (digits) |c| if (!std.ascii.isDigit(c)) return null;
-    return std.fmt.parseInt(u32, digits, 10) catch null;
+    return policy.parse_request(name);
 }
 
 fn handle(req: Request, peer: ?i32) ?[]const u8 {
@@ -534,7 +508,12 @@ fn reboot() ?[]const u8 {
     const last_path = at(&l_buf, "/var/lib/remote-reboot/last", .{});
     if (readNumber(last_path)) |last| {
         const ago = t - @as(i64, last);
-        if (ago >= 0 and ago < cfg.reboot_interval) {
+        if (cfg.reboot_interval >= 0 and cfg.reboot_interval < 86400 and t >= 0 and t < 4000000000) {
+            if (!policy.reboot_cooldown_ok(t, @as(i64, last), cfg.reboot_interval)) {
+                logLine("reboot refused: the last was {d} s ago, under {d} s", .{ ago, cfg.reboot_interval });
+                return "rebooted too recently";
+            }
+        } else if (ago >= 0 and ago < cfg.reboot_interval) {
             logLine("reboot refused: the last was {d} s ago, under {d} s", .{ ago, cfg.reboot_interval });
             return "rebooted too recently";
         }

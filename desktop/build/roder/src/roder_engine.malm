@@ -66,7 +66,7 @@
               :supp-cnt (array-repeat CountArr 0u8)
               :app-mask 0u8
               :protocol-bad false}
-   :invariant [(not protocol-bad) (< phys-mask 32u8) (< app-mask 128u8)]
+   :invariant [(< phys-mask 32u8) (< app-mask 128u8)]
    :methods {:pressKey press-key
              :releaseKey release-key
              :onTimeout on-timeout

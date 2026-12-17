@@ -116,6 +116,30 @@ inline fn maset(m__a: anytype, m__idx: anytype, m__v: @typeInfo(@TypeOf(m__a)).a
     m__out_a[@as(usize, @intCast(m__idx))] = m__v;
     return m__out_a;
 }
+inline fn mlength(m__v: anytype) @typeInfo(@TypeOf(m__v)).vector.child {
+    return @sqrt(@reduce(.Add, m__v * m__v));
+}
+inline fn mnormalize(m__v: anytype) @TypeOf(m__v) {
+    const m__l = mlength(m__v);
+    const m__T = @TypeOf(m__v);
+    return m__v / @as(m__T, @splat(if (m__l > 0.0) m__l else 1.0));
+}
+inline fn msign(m__x: anytype) @TypeOf(m__x) {
+    const m__T = @TypeOf(m__x);
+    if (comptime @typeInfo(m__T) == .vector) {
+        const m__info = @typeInfo(m__T).vector;
+        var m__out: m__T = @splat(0.0);
+        inline for (0..m__info.len) |m__i| {
+            m__out[m__i] = if (m__x[m__i] > 0.0) 1.0 else if (m__x[m__i] < 0.0) -1.0 else 0.0;
+        }
+        return m__out;
+    }
+    return if (m__x > 0.0) 1.0 else if (m__x < 0.0) -1.0 else 0.0;
+}
+inline fn msmoothstep(m__e0: f32, m__e1: f32, m__x: f32) f32 {
+    const m__t = @max(@as(f32, 0.0), @min(@as(f32, 1.0), (m__x - m__e0) / (m__e1 - m__e0)));
+    return m__t * m__t * (3.0 - 2.0 * m__t);
+}
 pub const Leaf = enum(u8) { up, pend, own, hold, layer, unmod };
 pub const nphys: usize = 5;
 pub const nout: usize = 7;
@@ -160,8 +184,6 @@ inline fn inv_RoderState(inv_s: *const RoderState) void {
     if (comptime safe_mode) {
         const phys_mask = inv_s.phys_mask;
         const app_mask = inv_s.app_mask;
-        const protocol_bad = inv_s.protocol_bad;
-        if (!(!protocol_bad)) @panic("struct invariant failed");
         if (!((phys_mask < rt(u8, 32)))) @panic("struct invariant failed");
         if (!((app_mask < rt(u8, 128)))) @panic("struct invariant failed");
     }

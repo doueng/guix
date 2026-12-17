@@ -1,0 +1,103 @@
+;; beatdropd-pw verified Sink framing, silence-on-mute, reconnect throttle,
+;; and mvsc bounds (Stage 4). Static Z3 + Quint + PBT verification; no hot-swap.
+
+(defmacro all [& xs]
+  (if (= 1 (count xs)) (first xs) (list 'and (first xs) (cons 'all (rest xs)))))
+
+(defconst ^u32 max-frames 2048u32)
+(defconst ^u64 reconnect-ms 250u64)
+
+(defn ^bool reconnect-throttled [^u64 now-ms ^(? u64) last-attempt-ms]
+  (if-some [last last-attempt-ms]
+    (< (-% now-ms last) reconnect-ms)
+    false))
+
+(defn ^bool should-send-silence [^bool active ^bool muted]
+  {:ensures [(= % (or (not active) muted))]}
+  (or (not active) muted))
+
+(defn ^usize framing-take [^usize rest-len ^usize chunk ^usize accum-len]
+  {:requires [(<= accum-len chunk)]
+   :ensures [(<= (+ accum-len %) chunk) (<= % rest-len)]}
+  (min rest-len (- chunk accum-len)))
+
+(defn ^f32 clean-mvsc [^f32 v]
+  {:ensures [(and (>= % 0.0f32) (<= % 1.0f32))]}
+  (if (and (= v v) (and (>= v 0.0f32) (<= v 1.0f32)))
+    v
+    (if (and (= v v) (> v 1.0f32))
+      1.0f32
+      0.0f32)))
+
+;; ---- Single-source &mut Sink framing state machine (Z3 induction + Quint + PBT) ----
+
+(defstruct SinkState
+  [^bool connected
+   ^u32 period
+   ^usize accum-len
+   ^(? u64) last-attempt-ms
+   ^bool last-was-silence
+   ^bool framing-bad]
+  {:defaults {:connected false
+              :period 256u32
+              :accum-len 0usize
+              :last-attempt-ms nil
+              :last-was-silence true
+              :framing-bad false}
+   :invariant [(not framing-bad)
+               (> period 0u32)
+               (<= period max-frames)
+               (<= accum-len (* 2usize (as usize period)))]})
+
+(defn ^SinkState sink-init []
+  (SinkState false 256u32 0usize nil true false))
+
+(defn ^bool sink-inv [^SinkState s]
+  (all (not (. s :framing-bad))
+       (> (. s :period) 0u32)
+       (<= (. s :period) max-frames)
+       (<= (. s :accum-len) (* 2usize (as usize (. s :period))))
+       (or (. s :connected) (= (. s :accum-len) 0usize))))
+
+(defn ^bool sink-connect [^(&mut SinkState) s ^u64 now-ms ^u32 new-period]
+  {:requires [(> new-period 0u32) (<= new-period max-frames)]}
+  (if (. s :connected)
+    true
+    (if (reconnect-throttled now-ms (. s :last-attempt-ms))
+      false
+      (do (set! (. s :last-attempt-ms) (some now-ms))
+          (set! (. s :period) new-period)
+          (set! (. s :accum-len) 0usize)
+          (set! (. s :connected) true)
+          true))))
+
+(defn ^void sink-drop [^(&mut SinkState) s]
+  (set! (. s :connected) false)
+  (set! (. s :accum-len) 0usize))
+
+(defn ^bool sink-push-step [^(&mut SinkState) s ^usize sample-count ^bool active ^bool muted]
+  {:requires [(<= sample-count 8192usize)]}
+  (if (not (. s :connected))
+    false
+    (let [chunk (* 2usize (as usize (. s :period)))]
+      (if (should-send-silence active muted)
+        (do (set! (. s :accum-len) 0usize)
+            (set! (. s :last-was-silence) true)
+            true)
+        (let [take (framing-take sample-count chunk (. s :accum-len))
+              next-len (+ (. s :accum-len) take)]
+          (set! (. s :last-was-silence) false)
+          (if (= next-len chunk)
+            (set! (. s :accum-len) 0usize)
+            (set! (. s :accum-len) next-len))
+          true)))))
+
+(defmachine BeatdropSinkMachine
+  {:state SinkState
+   :init sink-init
+   :invariant [sink-inv]
+   :actions {:connect sink-connect
+             :push sink-push-step
+             :drop sink-drop}
+   :domains {:connect [[0 100 250 500 1000] [4 64 256 2048]]
+             :push [[0 2 6 8 512 4096] [true false] [true false]]}})

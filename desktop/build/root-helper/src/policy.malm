@@ -1,0 +1,190 @@
+;; root-helper verified request parser & privileged policy engine (Stage 4).
+;; Static formal verification only (Z3 + Quint + PBT) — no dynamic hot-swap
+;; in privileged daemons.
+
+(defmacro all [& xs]
+  (if (= 1 (count xs)) (first xs) (list 'and (first xs) (cons 'all (rest xs)))))
+
+(defconst ^usize path-max 512usize)
+(defconst ^usize name-max 32usize)
+(defconst ^u32 pid-max 4194304u32)
+(defconst ^i64 default-reboot-interval 600i64)
+
+(defunion Request
+  [:heavy i32]
+  [:heavy-self]
+  [:reboot]
+  [:dmabuf-snapshot]
+  [:charge-limit u8])
+
+(defn ^bool peer-authorized [^u32 expected-uid ^u32 peer-uid]
+  {:ensures [(= % (= expected-uid peer-uid))]}
+  (= expected-uid peer-uid))
+
+(defn ^bool charge-limit-allowed [^u32 pct]
+  {:ensures [(= % (or (= pct 80u32) (= pct 100u32)))]}
+  (or (= pct 80u32) (= pct 100u32)))
+
+(defn ^bool heavy-pid-allowed [^u32 pid]
+  {:ensures [(= % (and (>= pid 2u32) (<= pid pid-max)))]}
+  (and (>= pid 2u32) (<= pid pid-max)))
+
+(defn ^bool path-len-safe [^usize root-len ^usize rel-len]
+  {:requires [(<= root-len 200usize)]
+   :ensures [(or (not %) (<= (+ root-len rel-len) path-max))]}
+  (and (<= rel-len path-max) (<= (+ root-len rel-len) path-max)))
+
+(defn ^bool reboot-cooldown-ok [^i64 now-s ^(? i64) last-s ^i64 interval-s]
+  {:requires [(>= interval-s 0i64) (>= now-s 0i64) (< now-s 4000000000i64) (< interval-s 86400i64)]}
+  (if-some [last last-s]
+    (if (and (>= last 0i64) (< last 4000000000i64))
+      (let [ago (- now-s last)]
+        (not (and (>= ago 0i64) (< ago interval-s))))
+      true)
+    true))
+
+(defn- ^bool is-valid-char [^u8 ch]
+  (or (and (>= ch 97u8) (<= ch 122u8))
+      (or (and (>= ch 48u8) (<= ch 57u8))
+          (= ch 45u8))))
+
+(defn- ^bool valid-charset [^(slice u8) s]
+  (loop [^usize i 0usize] {:bound (- (len s) i)}
+    (if (< i (len s))
+      (if (is-valid-char (aget s i))
+        (recur (+ i 1usize))
+        false)
+      true)))
+
+(defn- ^bool starts-with [^(slice u8) s ^(slice u8) pfx]
+  (if (< (len s) (len pfx))
+    false
+    (loop [^usize i 0usize] {:bound (- (len pfx) i)}
+      (if (< i (len pfx))
+        (if (= (aget s i) (aget pfx i))
+          (recur (+ i 1usize))
+          false)
+        true))))
+
+(defn- ^(? u32) parse-u32-digits [^(slice u8) digits]
+  (let [n (len digits)]
+    (if (or (= n 0usize) (or (> n 7usize) (= (aget digits 0usize) 48u8)))
+      nil
+      (loop [^usize i 0usize ^u32 acc 0u32] {:bound (- n i)}
+        (if (< i n)
+          (let [ch (aget digits i)]
+            (if (and (>= ch 48u8) (<= ch 57u8))
+              (if (> acc 429496729u32)
+                nil
+                (let [d (as u32 (- ch 48u8))]
+                  (if (and (= acc 429496729u32) (> d 5u32))
+                    nil
+                    (recur (+ i 1usize) (+ (* acc 10u32) d)))))
+              nil))
+          (some acc))))))
+
+(defn ^(? Request) parse-request [^(slice u8) name]
+  (let [n (len name)]
+    (if (or (= n 0usize) (or (> n name-max) (not (valid-charset name))))
+      nil
+      (if (= name "reboot")
+        (some :reboot)
+        (if (= name "dmabuf-snapshot")
+          (some :dmabuf-snapshot)
+          (if (= name "heavy")
+            (some :heavy-self)
+            (if (starts-with name "heavy-")
+              (if-some [pid (parse-u32-digits (subslice name 6usize n))]
+                (if (heavy-pid-allowed pid)
+                  (some [:heavy (as i32 pid)])
+                  nil)
+                nil)
+              (if (starts-with name "charge-limit-")
+                (if-some [pct (parse-u32-digits (subslice name 13usize n))]
+                  (if (charge-limit-allowed pct)
+                    (some [:charge-limit (as u8 pct)])
+                    nil)
+                  nil)
+                nil))))))))
+
+;; ---- Single-source &mut policy state machine (Z3 induction + Quint + PBT) ----
+
+(defstruct PolicyState
+  [^u32 allowed-uid
+   ^i64 now-s
+   ^(? i64) last-reboot-s
+   ^i64 reboot-interval
+   ^u8 charge-limit
+   ^bool policy-violated]
+  {:extern false
+   :defaults {:allowed-uid 1000u32
+              :now-s 1000i64
+              :last-reboot-s nil
+              :reboot-interval 600i64
+              :charge-limit 80u8
+              :policy-violated false}
+   :invariant [(not policy-violated)
+               (>= now-s 0i64)
+               (< now-s 4000000000i64)
+               (or (= charge-limit 80u8) (= charge-limit 100u8))
+               (>= reboot-interval 600i64)
+               (< reboot-interval 86400i64)
+               (if-some [lr last-reboot-s] (and (>= lr 0i64) (<= lr now-s)) true)]})
+
+(defn ^PolicyState policy-init []
+  (PolicyState 1000u32 1000i64 nil 600i64 80u8 false))
+
+(defn ^bool policy-inv [^PolicyState s]
+  (all (not (. s :policy-violated))
+       (>= (. s :now-s) 0i64)
+       (< (. s :now-s) 4000000000i64)
+       (>= (. s :reboot-interval) 600i64)
+       (< (. s :reboot-interval) 86400i64)
+       (or (= (. s :charge-limit) 80u8) (= (. s :charge-limit) 100u8))
+       (if-some [lr (. s :last-reboot-s)]
+         (and (>= lr 0i64) (<= lr (. s :now-s)))
+         true)))
+
+(defn ^bool try-reboot [^(&mut PolicyState) s ^u32 peer-uid]
+  (if (not (peer-authorized (. s :allowed-uid) peer-uid))
+    false
+    (if (not (reboot-cooldown-ok (. s :now-s) (. s :last-reboot-s) (. s :reboot-interval)))
+      false
+      (do (if-some [lr (. s :last-reboot-s)]
+            (if (< (- (. s :now-s) lr) (. s :reboot-interval))
+              (set! (. s :policy-violated) true)
+              false)
+            false)
+          (set! (. s :last-reboot-s) (some (. s :now-s)))
+          true))))
+
+(defn ^bool try-charge-limit [^(&mut PolicyState) s ^u32 peer-uid ^u32 pct]
+  (if (not (peer-authorized (. s :allowed-uid) peer-uid))
+    false
+    (if (not (charge-limit-allowed pct))
+      false
+      (do (set! (. s :charge-limit) (as u8 pct))
+          true))))
+
+(defn ^bool try-heavy [^(&mut PolicyState) s ^u32 peer-uid ^u32 pid]
+  (and (peer-authorized (. s :allowed-uid) peer-uid)
+       (heavy-pid-allowed pid)))
+
+(defn ^void advance-clock [^(&mut PolicyState) s ^i64 dt]
+  {:requires [(>= dt 0i64) (<= dt 1000i64)]}
+  (if (< (+ (. s :now-s) dt) 4000000000i64)
+    (set! (. s :now-s) (+ (. s :now-s) dt))
+    0i64))
+
+(defmachine RootHelperPolicyMachine
+  {:state PolicyState
+   :init policy-init
+   :invariant [policy-inv]
+   :actions {:reboot try-reboot
+             :charge-limit try-charge-limit
+             :heavy try-heavy
+             :tick advance-clock}
+   :domains {:reboot [[0 1000 1001]]
+             :charge-limit [[0 1000] [50 80 100 120]]
+             :heavy [[0 1000] [0 1 2 42 4194304 4194305]]
+             :tick [[0 100 600 1000]]}})
