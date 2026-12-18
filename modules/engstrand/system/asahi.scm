@@ -4,6 +4,7 @@
   #:use-module (engstrand asahi services)
   #:use-module ((engstrand asahi sound) #:prefix asahi:)
   #:use-module (engstrand packages flatpak)
+  #:use-module (engstrand packages j313-sched)
   #:use-module (engstrand packages root-helper)
   #:use-module (engstrand system bootloader)
   #:use-module (engstrand system firewall)
@@ -179,6 +180,23 @@ chown \"$2\" \"$f\"
            (stop #~(make-kill-destructor))
            (respawn? #t)))))
 
+(define %j313-schedd-service
+  (simple-service 'familiar-j313-schedd shepherd-root-service-type
+    (list (shepherd-service
+           (provision '(j313-schedd))
+           (requirement '(file-systems user-processes))
+           (documentation "Load and supervise the J313 M1 sched_ext BPF scheduler.")
+           ;; Stop respawning after 3 exits in 60 s and leave the kernel on EEVDF.
+           (respawn? #t)
+           (respawn-delay 10)
+           (respawn-limit #~'(3 . 60))
+           (start #~(make-forkexec-constructor
+                     (list #$(file-append j313-sched "/bin/j313-schedd")
+                           "--pin-dir" "/sys/fs/bpf/j313_sched"
+                           "--user-uid" "1000")
+                     #:log-file "/var/log/j313-schedd.log"))
+           (stop #~(make-kill-destructor))))))
+
 ;; Guix's elogind-configuration lacks a linger field (PR 12720); create linger file directly.
 (define %elogind-linger-activation
   (simple-service 'familiar-elogind-linger activation-service-type
@@ -240,9 +258,15 @@ chown \"$2\" \"$f\"
               (needed-for-boot? #t)
               (type "vfat")
               (options "umask=0077"))
+            (file-system
+              (device "bpffs")
+              (mount-point "/sys/fs/bpf")
+              (type "bpf")
+              (flags '(no-suid no-dev no-exec))
+              (check? #f))
             %base-file-systems))
     (packages
-     (cons* flatpak/stable-exports ncurses
+     (cons* flatpak/stable-exports ncurses j313-sched
             brightnessctl alsa-utils network-manager
             (remove (lambda (p)
                       (member (package-name p) %unused-base-packages))
@@ -255,6 +279,7 @@ chown \"$2\" \"$f\"
             %core-pattern-activation
             (simple-service 'familiar-store-gc mcron-service-type %store-gc-jobs)
             %root-helper-service
+            %j313-schedd-service
             %firewall-service
             %elogind-linger-activation
             %vkms-seat-service

@@ -1,0 +1,7 @@
+.{
+    .name = .j313_sched,
+    .version = "0.1.0",
+    .fingerprint = 0x9cb7341fd253e8d7,
+    .minimum_zig_version = "0.17.1",
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}

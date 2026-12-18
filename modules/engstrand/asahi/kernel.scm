@@ -215,6 +215,11 @@
                                 (copy-recursively dir
                                                   (string-append builder-dir "/" dir)))
                               '("include" "scripts" "arch/arm64/include"))
+                    ;; Export vmlinux.h for hermetic BPF CO-RE builds (e.g. j313-sched).
+                    (when (file-exists? "vmlinux")
+                      (invoke "sh" "-c"
+                              (string-append "bpftool btf dump file vmlinux format c > "
+                                             builder-dir "/include/vmlinux.h")))
                     (install-file "arch/arm64/Makefile"
                                   (string-append builder-dir "/arch/arm64"))
                     (for-each (lambda (file)
@@ -233,7 +238,8 @@
        (modify-inputs (package-native-inputs base)
          (delete "gmp" "mpfr" "mpc")
          (replace "dwarves" dwarves/parallel)
-         (prepend clang-19
+         (prepend bpftool
+                  clang-19
                   lld-19
                   rust
                   `(,rust "rust-src")

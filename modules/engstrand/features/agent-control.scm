@@ -16,7 +16,7 @@
 (define %restartable-services
   '("bluetooth" "roder" "ntpd" "tailscaled" "upower-daemon"))
 
-(define %swappable-services '("roder" "beatdropd"))
+(define %swappable-services '("roder" "beatdropd" "j313-schedd"))
 
 (define %agent-sudoers
   (simple-service 'familiar-agent-sudoers sudoers-service-type
