@@ -2,6 +2,7 @@
   #:use-module (engstrand asahi boot)
   #:use-module (engstrand asahi kernel)
   #:use-module (engstrand asahi services)
+  #:use-module (engstrand asahi touchid)
   #:use-module (engstrand packages assets)
   #:use-module (engstrand packages omarchy-ane)
   #:use-module (gnu bootloader)
@@ -16,9 +17,12 @@
   #:use-module (guix modules)
   #:use-module (guix packages))
 
-(define-public linux-asahi-ane (omarchy-ane-module linux-asahi))
+(define %active-kernel
+  (if (touchid-aurora-kernel?) linux-aurora linux-asahi))
 
-(define-public asahi-dtbs-ane (dtbs-with-ane linux-asahi))
+(define-public linux-asahi-ane (omarchy-ane-module %active-kernel))
+
+(define-public asahi-dtbs-ane (dtbs-with-ane %active-kernel))
 
 (define-public asahi-u-boot-os-prepare
   (package

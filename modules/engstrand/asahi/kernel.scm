@@ -21,6 +21,9 @@
   #:use-module (srfi srfi-1)
   #:export (asahi-module-build-system
             linux-asahi
+            make-vkms-module
+            make-avd-module
+            make-macaudio-module
             linux-asahi-vkms
             linux-asahi-avd
             linux-asahi-macaudio
@@ -299,14 +302,14 @@ by the standalone defconfig kernel.config."))))
                         #$(file-append %source "/drivers/gpu/drm/vkms")
                         #$output)))))
 
-(define linux-asahi-vkms
+(define (make-vkms-module kernel)
   (package
     (name "linux-asahi-vkms")
-    (version (package-version linux-asahi))
+    (version (package-version kernel))
     (source %vkms-source)
     (build-system asahi-module-build-system)
     (arguments
-     (list #:linux linux-asahi
+     (list #:linux kernel
            #:tests? #f
            #:make-flags #~'("CONFIG_DRM_VKMS=m")))
     (supported-systems '("aarch64-linux"))
@@ -315,6 +318,8 @@ by the standalone defconfig kernel.config."))))
     (description "The @code{vkms} module: a virtual display card with atomic
 planes, for testing compositors without real display hardware.")
     (license license:gpl2)))
+
+(define linux-asahi-vkms (make-vkms-module linux-asahi))
 
 (define %avd-source
   (computed-file "linux-asahi-avd-source"
@@ -345,14 +350,14 @@ planes, for testing compositors without real display hardware.")
          "0015-media-apple-avd-accept-HEVC-4-2-2-again-reject-forma.patch"
          "0016-media-apple-avd-h264-port-the-omarchy-fixes-to-7.3.patch")))
 
-(define linux-asahi-avd
+(define (make-avd-module kernel)
   (package
     (name "linux-asahi-avd")
-    (version (package-version linux-asahi))
+    (version (package-version kernel))
     (source %avd-source)
     (build-system asahi-module-build-system)
     (arguments
-     (list #:linux linux-asahi
+     (list #:linux kernel
            #:tests? #f
            #:make-flags #~'("CONFIG_VIDEO_APPLE_AVD=m")
            #:phases
@@ -370,6 +375,8 @@ planes, for testing compositors without real display hardware.")
     (description "The @code{apple_avd} V4L2 stateless decoder module for the
 Apple Video Decoder, with the omarchy-m1-video robustness fixes.")
     (license license:gpl2)))
+
+(define linux-asahi-avd (make-avd-module linux-asahi))
 
 ;; Newest GravityLinux commit supporting M1-M3 (393ef80 drops them for M4+)
 ;; and oldest with 'Speaker Channel Map' kcontrol required by beatdropd f872eb0.
@@ -411,15 +418,15 @@ snd-soc-macaudio-y := macaudio.o
 obj-m += snd-soc-apple-mca.o snd-soc-apple-speaker-safety.o snd-soc-macaudio.o
 " port)))))))
 
-(define linux-asahi-macaudio
+(define (make-macaudio-module kernel)
   (package
     (name "linux-asahi-macaudio")
-    (version (string-append (package-version linux-asahi) "-gravity-"
+    (version (string-append (package-version kernel) "-gravity-"
                             (string-take %gravity-linux-commit 7)))
     (source %macaudio-source)
     (build-system asahi-module-build-system)
     (arguments
-     (list #:linux linux-asahi
+     (list #:linux kernel
            #:tests? #f
            #:make-flags #~'("CONFIG_SND_SOC_APPLE_MCA=m"
                             "CONFIG_SND_SOC_APPLE_SPEAKER_SAFETY=m"
@@ -448,6 +455,8 @@ obj-m += snd-soc-apple-mca.o snd-soc-apple-speaker-safety.o snd-soc-macaudio.o
 @code{snd-soc-apple-speaker-safety} modules from GravityLinux, which lease the
 speaker PCM to beatdropd and mute the amplifiers when its heartbeat stops.")
     (license license:gpl2)))
+
+(define linux-asahi-macaudio (make-macaudio-module linux-asahi))
 
 (define %asahi-initrd-modules
   ;; macsmc must load before nvme-apple, which needs its power domains.

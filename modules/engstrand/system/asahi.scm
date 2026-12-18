@@ -227,157 +227,161 @@ chown \"$2\" \"$f\"
 (define* (make-base-os #:key root-uuid esp-uuid channels)
   (unless (and (string? root-uuid) (string? esp-uuid) (pair? channels))
     (error "Supply root/ESP UUIDs and pinned channels"))
-  (operating-system
-    (kernel (if (touchid-aurora-kernel?) linux-aurora linux-asahi))
-    (kernel-loadable-modules (append (list linux-asahi-ane linux-asahi-vkms linux-asahi-avd)
-                                     (if (beatdrop?) (list linux-asahi-macaudio) '())))
-    (kernel-arguments (cons* "net.ifnames=0"
-                             (append %vkms-kernel-arguments
-                                     (if (touchid-aurora-kernel?) %touchid-os-uuid-args '())
-                                     %default-kernel-arguments)))
-    (host-name %laptop-host)
-    (timezone "Europe/London")
-    (locale "en_US.utf8")
-    (keyboard-layout (keyboard-layout "us"))
-    (bootloader %familiar-bootloader-config)
-    (initrd-modules (cons* "uas" %asahi-initrd-modules))
-    (users
-     (cons* (user-account
-             (name "root")
-             (group "root")
-             (uid 0)
-             (home-directory "/root")
-             (password #f))
-            %base-user-accounts))
-    (file-systems
-     (cons* (file-system
-              (device (uuid root-uuid))
-              (mount-point "/")
-              (needed-for-boot? #t)
-              (type "btrfs")
-              ;; Early boot passes options verbatim to mount(2), so atime
-              ;; must be a flag; btrfs rejects "noatime" as EINVAL.
-              (flags '(no-atime))
-              (options "compress=zstd:1"))
-            (file-system
-              (device (uuid esp-uuid 'fat))
-              (mount-point "/boot/efi")
-              (needed-for-boot? #t)
-              (type "vfat")
-              (options "umask=0077"))
-            (file-system
-              (device "bpffs")
-              (mount-point "/sys/fs/bpf")
-              (type "bpf")
-              (flags '(no-suid no-dev no-exec))
-              (check? #f))
-            %base-file-systems))
-    (packages
-     (cons* flatpak/stable-exports ncurses j313-sched
-            brightnessctl alsa-utils network-manager
-            (remove (lambda (p)
-                      (member (package-name p) %unused-base-packages))
-                    %base-packages)))
-    (services
-     (append
-      (list %udev-backlight-service
-            %offload-key-activation
-            %earlyoom-kills-log-activation
-            %core-pattern-activation
-            (simple-service 'familiar-store-gc mcron-service-type %store-gc-jobs)
-            %root-helper-service
-            %j313-schedd-service
-            %firewall-service
-            %ptrace-hardening-sysctl
-            %mesa-calibration-activation
-            %elogind-linger-activation
-            %vkms-seat-service
-            (udev-rules-service 'ane-accel
-                                (udev-rule "70-ane-accel.rules"
-                                           "SUBSYSTEM==\"accel\", GROUP=\"video\", MODE=\"0660\"\n"))
-            %segel-greeter-service
-            (service kernel-module-loader-service-type '("asahi" "appledrm"))
-            (service zram-device-service-type
-                     (zram-device-configuration
-                      (size "8G")
-                      (compression-algorithm 'zstd)
-                      (priority 100)))
-            (simple-service 'familiar-zram-sysctl sysctl-service-type
-                            '(("vm.swappiness" . "100")
-                              ("vm.page-cluster" . "0")))
-            (service earlyoom-service-type
-                     (earlyoom-configuration
-                      (minimum-available-memory 10)
-                      (minimum-free-swap 40)
-                      (prefer-regexp
-                       "^(java|chromium|headless_shell)$")
-                      (avoid-regexp
-                       "^(segel|sway|Xwayland|greetd|roder|kaj|shepherd|pipewire.*|wireplumber|beatdropd.*|elogind|dbus-daemon|guix-daemon)$")
-                      (memory-report-interval 60)
-                      (send-notification-command %earlyoom-kill-hook)))
-            (service btrfs-scrub-service-type
-                     (btrfs-scrub-configuration
-                      (schedule "0 12 * * *")))
-            (service asahi:alsa-service-type
-                     (asahi:alsa-configuration
-                      (alsa-ucm-conf (if (beatdrop?)
-                                         asahi-alsa-ucm-conf/beatdrop
-                                         asahi:asahi-alsa-ucm-conf))))
-            (if (beatdrop?)
-                (service beatdropd-service-type)
-                (service speakersafetyd-service-type))
-            (service rtkit-service-type)
-            (service elogind-service-type
-                     (elogind-configuration
-                      (handle-power-key 'suspend)))
-            (service dbus-root-service-type)
-            (service polkit-service-type)
-            polkit-wheel-service
-            (simple-service 'polkit-nm-global-dns polkit-service-type
-                            (list %global-dns-polkit))
-            (service udisks-service-type)
-            (service upower-service-type)
-            (service ntp-service-type)
-            (service x11-socket-directory-service-type))
-      (if (biogate?)
-          (list (service biogate-service-type)
-                (service cap-execd-service-type))
-          '())
-      (if (touchid-aurora-kernel?)
-          (list (service apple-sep-loader-service-type))
-          '())
-      (modify-services (cons* %udev-mtd-by-name-service
-                              (service asahi-firmware-service-type)
-                              (service iwd-service-type
-                                       (iwd-configuration
-                                        (config
-                                         (iwd-settings
-                                          (extra-config
-                                           '("[Rank]"
-                                             "BandModifier5GHz=2.0"
-                                             "BandModifier2_4GHz=0.5"
-                                             ""
-                                             "[DriverQuirks]"
-                                             "PowerSaveDisable=brcmfmac"))))))
-                              (service network-manager-service-type
-                                       (network-manager-configuration
-                                        (shepherd-requirement '(iwd))
-                                        (dns "dnsmasq")
-                                        (extra-configuration-files
-                                         `(("wifi-powersave-off.conf" ,%wifi-powersave-off)))
-                                        (dnsmasq-configuration-files
-                                         `(("tailscale-control.conf" ,%tailscale-control-dns)))))
-                              %base-services)
-        (console-font-service-type config => (console-font-terminus config))
-        (guix-service-type
-         config => (guix-configuration
-                     (inherit config)
-                     (channels channels)
-                     (authorized-keys (append (if %builder? (list %builder-signing-key) '())
-                                              (guix-configuration-authorized-keys config)))
-                     (substitute-urls (append (if %builder? (list %builder-publish-url) '())
-                                              %upstream-substitute-urls))
-                     (build-machines (append %builder-machines
-                                             (guix-configuration-build-machines config)))
-                     (extra-options (list (string-append "--max-jobs=" %local-max-jobs)
-                                          "--cores=4")))))))))
+  (let ((active-kernel (if (touchid-aurora-kernel?) linux-aurora linux-asahi)))
+    (operating-system
+      (kernel active-kernel)
+      (kernel-loadable-modules
+       (append (list linux-asahi-ane
+                     (make-vkms-module active-kernel)
+                     (make-avd-module active-kernel))
+               (if (beatdrop?) (list (make-macaudio-module active-kernel)) '())))
+     (kernel-arguments (cons* "net.ifnames=0"
+                              (append %vkms-kernel-arguments
+                                      (if (touchid-aurora-kernel?) %touchid-os-uuid-args '())
+                                      %default-kernel-arguments)))
+     (host-name %laptop-host)
+     (timezone "Europe/London")
+     (locale "en_US.utf8")
+     (keyboard-layout (keyboard-layout "us"))
+     (bootloader %familiar-bootloader-config)
+     (initrd-modules (cons* "uas" %asahi-initrd-modules))
+     (users
+      (cons* (user-account
+              (name "root")
+              (group "root")
+              (uid 0)
+              (home-directory "/root")
+              (password #f))
+             %base-user-accounts))
+     (file-systems
+      (cons* (file-system
+               (device (uuid root-uuid))
+               (mount-point "/")
+               (needed-for-boot? #t)
+               (type "btrfs")
+               ;; Early boot passes options verbatim to mount(2), so atime
+               ;; must be a flag; btrfs rejects "noatime" as EINVAL.
+               (flags '(no-atime))
+               (options "compress=zstd:1"))
+             (file-system
+               (device (uuid esp-uuid 'fat))
+               (mount-point "/boot/efi")
+               (needed-for-boot? #t)
+               (type "vfat")
+               (options "umask=0077"))
+             (file-system
+               (device "bpffs")
+               (mount-point "/sys/fs/bpf")
+               (type "bpf")
+               (flags '(no-suid no-dev no-exec))
+               (check? #f))
+             %base-file-systems))
+     (packages
+      (cons* flatpak/stable-exports ncurses j313-sched
+             brightnessctl alsa-utils network-manager
+             (remove (lambda (p)
+                       (member (package-name p) %unused-base-packages))
+                     %base-packages)))
+     (services
+      (append
+       (list %udev-backlight-service
+             %offload-key-activation
+             %earlyoom-kills-log-activation
+             %core-pattern-activation
+             (simple-service 'familiar-store-gc mcron-service-type %store-gc-jobs)
+             %root-helper-service
+             %j313-schedd-service
+             %firewall-service
+             %ptrace-hardening-sysctl
+             %mesa-calibration-activation
+             %elogind-linger-activation
+             %vkms-seat-service
+             (udev-rules-service 'ane-accel
+                                 (udev-rule "70-ane-accel.rules"
+                                            "SUBSYSTEM==\"accel\", GROUP=\"video\", MODE=\"0660\"\n"))
+             %segel-greeter-service
+             (service kernel-module-loader-service-type '("asahi" "appledrm"))
+             (service zram-device-service-type
+                      (zram-device-configuration
+                       (size "8G")
+                       (compression-algorithm 'zstd)
+                       (priority 100)))
+             (simple-service 'familiar-zram-sysctl sysctl-service-type
+                             '(("vm.swappiness" . "100")
+                               ("vm.page-cluster" . "0")))
+             (service earlyoom-service-type
+                      (earlyoom-configuration
+                       (minimum-available-memory 10)
+                       (minimum-free-swap 40)
+                       (prefer-regexp
+                        "^(java|chromium|headless_shell)$")
+                       (avoid-regexp
+                        "^(segel|sway|Xwayland|greetd|roder|kaj|shepherd|pipewire.*|wireplumber|beatdropd.*|elogind|dbus-daemon|guix-daemon)$")
+                       (memory-report-interval 60)
+                       (send-notification-command %earlyoom-kill-hook)))
+             (service btrfs-scrub-service-type
+                      (btrfs-scrub-configuration
+                       (schedule "0 12 * * *")))
+             (service asahi:alsa-service-type
+                      (asahi:alsa-configuration
+                       (alsa-ucm-conf (if (beatdrop?)
+                                          asahi-alsa-ucm-conf/beatdrop
+                                          asahi:asahi-alsa-ucm-conf))))
+             (if (beatdrop?)
+                 (service beatdropd-service-type)
+                 (service speakersafetyd-service-type))
+             (service rtkit-service-type)
+             (service elogind-service-type
+                      (elogind-configuration
+                       (handle-power-key 'suspend)))
+             (service dbus-root-service-type)
+             (service polkit-service-type)
+             polkit-wheel-service
+             (simple-service 'polkit-nm-global-dns polkit-service-type
+                             (list %global-dns-polkit))
+             (service udisks-service-type)
+             (service upower-service-type)
+             (service ntp-service-type)
+             (service x11-socket-directory-service-type))
+       (if (biogate?)
+           (list (service biogate-service-type)
+                 (service cap-execd-service-type))
+           '())
+       (if (touchid-aurora-kernel?)
+           (list (service apple-sep-loader-service-type))
+           '())
+       (modify-services (cons* %udev-mtd-by-name-service
+                               (service asahi-firmware-service-type)
+                               (service iwd-service-type
+                                        (iwd-configuration
+                                         (config
+                                          (iwd-settings
+                                           (extra-config
+                                            '("[Rank]"
+                                              "BandModifier5GHz=2.0"
+                                              "BandModifier2_4GHz=0.5"
+                                              ""
+                                              "[DriverQuirks]"
+                                              "PowerSaveDisable=brcmfmac"))))))
+                               (service network-manager-service-type
+                                        (network-manager-configuration
+                                         (shepherd-requirement '(iwd))
+                                         (dns "dnsmasq")
+                                         (extra-configuration-files
+                                          `(("wifi-powersave-off.conf" ,%wifi-powersave-off)))
+                                         (dnsmasq-configuration-files
+                                          `(("tailscale-control.conf" ,%tailscale-control-dns)))))
+                               %base-services)
+         (console-font-service-type config => (console-font-terminus config))
+         (guix-service-type
+          config => (guix-configuration
+                      (inherit config)
+                      (channels channels)
+                      (authorized-keys (append (if %builder? (list %builder-signing-key) '())
+                                               (guix-configuration-authorized-keys config)))
+                      (substitute-urls (append (if %builder? (list %builder-publish-url) '())
+                                               %upstream-substitute-urls))
+                      (build-machines (append %builder-machines
+                                              (guix-configuration-build-machines config)))
+                      (extra-options (list (string-append "--max-jobs=" %local-max-jobs)
+                                           "--cores=4"))))))))))

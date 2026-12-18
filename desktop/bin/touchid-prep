@@ -119,7 +119,7 @@
 
       (println "3/4 Extracting per-machine mesacal-j313.bin (read-only)...")
       (let [ext (export-aurora-tool! "tools/aurora-sep/extract-mesa-calibration.py" (str tmp-dir "/extract-mesa-calibration.py"))]
-        (p/shell "python3" ext "--device" iboot "--output" cal-local)
+        (p/shell "python3" ext iboot "--output" cal-local)
         (fs/create-dirs "/var/lib/touchid")
         (fs/copy cal-local cal-sys {:replace-existing true})
         (fs/set-posix-file-permissions cal-sys "rw-------")
