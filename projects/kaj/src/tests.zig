@@ -86,6 +86,77 @@ test "OSC 7577 MAC verification, control-char/relative-cwd rejection, and binary
     try std.testing.expect(osc7577.parseAndVerify(bad_prog, &token, &osc7577.default_allowlist) == null);
 }
 
+fn signedResume(token: []const u8, argv: []const []const u8, cwd: []const u8, out: []u8) ![]const u8 {
+    var body_buf: [512]u8 = undefined;
+    var w: usize = 0;
+    w += (try std.fmt.bufPrint(body_buf[w..], "pid=7:time=1:argv=", .{})).len;
+    for (argv, 0..) |a, i| {
+        if (i > 0) {
+            body_buf[w] = ',';
+            w += 1;
+        }
+        w += std.base64.standard.Encoder.encode(body_buf[w..], a).len;
+    }
+    w += (try std.fmt.bufPrint(body_buf[w..], ":cwd=", .{})).len;
+    w += std.base64.standard.Encoder.encode(body_buf[w..], cwd).len;
+    var mac: [64]u8 = undefined;
+    osc7577.computeMacHex(body_buf[0..w], token, &mac);
+    return std.fmt.bufPrint(out, "\x1b]7577;{s}:mac={s}\x1b\\", .{ body_buf[0..w], mac });
+}
+
+test "agy reports its conversation over OSC 7577; the pane keeps it across a checkpoint round-trip" {
+    const gpa = std.testing.allocator;
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 3, 80, 24);
+    defer pane.deinit(gpa);
+    osc7577.generateToken(&pane.osc7577_token);
+
+    const conv = "7b7111d1-5fdb-4983-b7dd-d13dcff0217c";
+    var seq_buf: [1024]u8 = undefined;
+    const seq = try signedResume(&pane.osc7577_token, &.{ "agy", "--conversation", conv }, "/home/engstrand/guix", &seq_buf);
+    try std.testing.expect(!pane.resume_dirty);
+    pane.feedVt(seq, 10);
+    try std.testing.expect(pane.resume_dirty);
+    try std.testing.expectEqualStrings("agy", pane.resume_rec.arg(0));
+    try std.testing.expectEqualStrings("--conversation", pane.resume_rec.arg(1));
+    try std.testing.expectEqualStrings(conv, pane.resume_rec.arg(2));
+
+    // The same record again (say a new prompt) is not a change.
+    pane.resume_dirty = false;
+    pane.feedVt(seq, 15);
+    try std.testing.expect(!pane.resume_dirty);
+
+    // A record signed with another pane's token changes nothing.
+    var other: [43]u8 = undefined;
+    osc7577.generateToken(&other);
+    const forged = try signedResume(&other, &.{ "agy", "--conversation", "x" }, "/tmp", &seq_buf);
+    pane.feedVt(forged, 20);
+    try std.testing.expect(!pane.resume_dirty);
+    try std.testing.expectEqualStrings(conv, pane.resume_rec.arg(2));
+
+    // Checkpoint, parse back, and seed the restored pane the way restore does:
+    // a second checkpoint without any new report still names the conversation.
+    var edn_buf: [4096]u8 = undefined;
+    const edn = try checkpoint.formatCheckpointEdn(0, &.{.{
+        .pane_id = 3,
+        .title = "agy",
+        .cwd = pane.resume_rec.cwd(),
+        .argv0 = pane.resume_rec.arg(0),
+        .arg1 = pane.resume_rec.arg(1),
+        .arg2 = pane.resume_rec.arg(2),
+    }}, &edn_buf);
+    var restored: [2]checkpoint.RestoredPane = @splat(.{});
+    const parsed = checkpoint.parseCheckpointEdn(edn, &restored);
+    try std.testing.expectEqual(@as(usize, 1), parsed.count);
+    const r = &restored[0];
+    const seed = osc7577.recordFromArgv(&.{ r.argv0(), r.arg1(), r.arg2() }, r.cwd());
+    try std.testing.expect(seed.valid);
+    try std.testing.expectEqualStrings("agy", seed.arg(0));
+    try std.testing.expectEqualStrings("--conversation", seed.arg(1));
+    try std.testing.expectEqualStrings(conv, seed.arg(2));
+    try std.testing.expectEqualStrings("/home/engstrand/guix", seed.cwd());
+}
+
 test "VT pane DEC 2026 sync hold + timeout, OSC 7501 status, hints, and phone delta backpressure" {
     const gpa = std.testing.allocator;
     var pane: vt_pane.Pane = .{};

@@ -346,6 +346,8 @@ pub const Pane = struct {
     agent_status: AgentStatus = .idle,
     osc7577_token: [43]u8 = @splat(0),
     resume_rec: osc7577.ResumeRecord = .{},
+    /// Set when a verified OSC 7577 record changes resume_rec; the daemon checkpoints and clears it.
+    resume_dirty: bool = false,
     last_value_edn: ?[]u8 = null,
     laptop_mapped: bool = true,
     focused: bool = true,
@@ -2813,6 +2815,8 @@ pub const Pane = struct {
             }
         } else if (std.mem.startsWith(u8, s, "7577;")) {
             if (osc7577.parseAndVerify(s[5..], &self.osc7577_token, &osc7577.default_allowlist)) |rec| {
+                const next: osc7577.ResumeRecord = if (rec.clear) .{} else rec;
+                if (!osc7577.sameResume(&self.resume_rec, &next)) self.resume_dirty = true;
                 if (rec.clear) {
                     self.resume_rec = .{};
                 } else {

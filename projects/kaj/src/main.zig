@@ -319,6 +319,10 @@ pub const Daemon = struct {
                     }
                 }
             }
+            // The program reported this argv before; keep it so the pane stays
+            // resumable even if it never reports again before the next restart.
+            // Seed before the skal values override: that path names the old pane's file.
+            const seed = if (argc > 0) osc7577.recordFromArgv(argv_arr[0..argc], it.cwd()) else osc7577.ResumeRecord{};
             const vp = it.valuesPath();
             if (vp.len > 0 and (argc == 0 or (argc == 1 and std.mem.eql(u8, argv_arr[0], "skal")))) {
                 argv_arr[0] = "skal";
@@ -327,7 +331,8 @@ pub const Daemon = struct {
                 argc = 3;
             }
             const t_opt: ?[]const u8 = if (it.title().len > 0) it.title() else null;
-            _ = self.createPane(120, 40, it.cwd(), argv_arr[0..argc], t_opt) catch continue;
+            const new_id = self.createPane(120, 40, it.cwd(), argv_arr[0..argc], t_opt) catch continue;
+            if (self.findPane(new_id)) |np| np.resume_rec = seed;
             opened += 1;
         }
         if (opened > 0 and parsed.active < self.strip.count) {
@@ -1377,6 +1382,17 @@ pub const Daemon = struct {
                 if (any_title_changed) {
                     self.publishWindowsAndScheduleReconcile(false);
                 }
+                // Checkpoint as soon as a program reports a new way to resume it, so a
+                // crash or power loss still brings the tab back. Closing a tab does not
+                // checkpoint: at shutdown children die before kaj, and that would drop them.
+                var resume_changed = false;
+                for (&self.panes) |*p| {
+                    if (p.used and p.resume_dirty) {
+                        p.resume_dirty = false;
+                        resume_changed = true;
+                    }
+                }
+                if (resume_changed) self.saveCheckpoint();
             }
         }
     }

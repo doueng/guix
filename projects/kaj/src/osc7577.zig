@@ -35,7 +35,38 @@ pub const default_allowlist = [_][]const u8{
     "pi",
     "jjui",
     "varv",
+    "agy",
 };
+
+/// Same program, arguments and cwd (pid and time do not matter for resuming).
+pub fn sameResume(a: *const ResumeRecord, b: *const ResumeRecord) bool {
+    if (a.argv_count != b.argv_count or !std.mem.eql(u8, a.cwd(), b.cwd())) return false;
+    for (0..a.argv_count) |i| {
+        if (!std.mem.eql(u8, a.arg(i), b.arg(i))) return false;
+    }
+    return true;
+}
+
+/// Build the record a restored pane starts with, from the argv and cwd kaj
+/// read back from its checkpoint, so the pane is still resumable after the
+/// next restart even if its program never reports again.
+pub fn recordFromArgv(argv: []const []const u8, cwd: []const u8) ResumeRecord {
+    var rec: ResumeRecord = .{};
+    var off: usize = 0;
+    for (argv) |a| {
+        if (rec.argv_count >= MAX_ARGV or a.len == 0 or off + a.len > rec.argv_buf.len) break;
+        @memcpy(rec.argv_buf[off .. off + a.len], a);
+        rec.argv_offs[rec.argv_count] = @intCast(off);
+        rec.argv_lens[rec.argv_count] = @intCast(a.len);
+        rec.argv_count += 1;
+        off += a.len;
+    }
+    const cn = @min(cwd.len, rec.cwd_buf.len);
+    @memcpy(rec.cwd_buf[0..cn], cwd[0..cn]);
+    rec.cwd_len = cn;
+    rec.valid = rec.argv_count > 0;
+    return rec;
+}
 
 /// Generate a 256-bit base64url token (43 ASCII chars) for OSC7577_TOKEN.
 pub fn generateToken(out: *[43]u8) void {
