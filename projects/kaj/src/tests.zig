@@ -13,6 +13,7 @@ const pty = @import("pty.zig");
 const segel_ipc = @import("segel_ipc.zig");
 const reload = @import("reload.zig");
 const kitty_gfx = @import("kitty_gfx.zig");
+const kitty_gfx_core = @import("kitty_gfx_core_malm.zig");
 const edit_scrollback = @import("edit_scrollback.zig");
 const kaj_main = @import("main.zig");
 
@@ -1759,4 +1760,80 @@ fn wlTestAppend(list: *std.ArrayList(u32), gpa: std.mem.Allocator, obj: u32, opc
     try list.append(gpa, obj);
     try list.append(gpa, (@as(u32, @intCast((2 + words.len) * 4)) << 16) | opcode);
     try list.appendSlice(gpa, words);
+}
+
+test "Malm kitty_gfx_core: parseParams, dimension caps, ImageTable eviction, and PlacementTable" {
+    // 1. Untrusted k=v,... parsing (defaults, negative z, invalid f preserving default, overflow -> 0)
+    const p = kitty_gfx.parseParams("a=T,f=100,f=bogus,s=64,v=32,i=7,p=3,z=-5,c=4,r=2,C=1,q=2,bad,x=99999999999999,=1,k=");
+    try std.testing.expectEqual(@as(u8, 'T'), p.action);
+    try std.testing.expect(p.has_action);
+    try std.testing.expectEqual(@as(u32, 100), p.fmt); // invalid f=bogus kept previous 100
+    try std.testing.expectEqual(@as(u32, 64), p.width);
+    try std.testing.expectEqual(@as(u32, 32), p.height);
+    try std.testing.expectEqual(@as(u32, 7), p.image_id);
+    try std.testing.expectEqual(@as(u32, 3), p.placement_id);
+    try std.testing.expectEqual(@as(i32, -5), p.z_index);
+    try std.testing.expectEqual(@as(u32, 4), p.cols);
+    try std.testing.expectEqual(@as(u32, 2), p.rows);
+    try std.testing.expectEqual(@as(u8, 1), p.cursor_policy);
+    try std.testing.expectEqual(@as(u8, 2), p.quiet);
+    try std.testing.expectEqual(@as(u32, 0), p.src_x); // overflow -> 0
+
+    // 2. Dimension & byte-cap validation (4096 max dim, 16 MiB RGBA cap)
+    try std.testing.expect(kitty_gfx_core.validate_dimensions(1, 1));
+    try std.testing.expect(kitty_gfx_core.validate_dimensions(2048, 2048)); // 16 MiB exact
+    try std.testing.expect(!kitty_gfx_core.validate_dimensions(0, 10));
+    try std.testing.expect(!kitty_gfx_core.validate_dimensions(4097, 1));
+    try std.testing.expect(!kitty_gfx_core.validate_dimensions(4096, 4096)); // 64 MiB > 16 MiB
+    try std.testing.expectEqual(@as(?u64, 16), kitty_gfx_core.expected_payload_bytes(32, 2, 2));
+    try std.testing.expectEqual(@as(?u64, 12), kitty_gfx_core.expected_payload_bytes(24, 2, 2));
+    try std.testing.expectEqual(@as(?u64, null), kitty_gfx_core.expected_payload_bytes(32, 4096, 4096));
+    try std.testing.expectEqual(@as(?u64, null), kitty_gfx_core.expected_payload_bytes(99, 2, 2));
+
+    // 3. ImageTable 32-slot insert, lookup, eviction at capacity, and delete
+    var imgs: kitty_gfx_core.ImageTable = .{};
+    for (1..33) |i| {
+        const res = kitty_gfx_core.image_table_put(&imgs, @intCast(i), 10, 10);
+        try std.testing.expectEqual(@as(u32, 0), res.evicted_id);
+        try std.testing.expectEqual(@as(?usize, i - 1), kitty_gfx_core.image_table_find(&imgs, @intCast(i)));
+    }
+    const ev = kitty_gfx_core.image_table_put(&imgs, 99, 16, 16);
+    try std.testing.expectEqual(@as(usize, 0), ev.slot);
+    try std.testing.expectEqual(@as(u32, 1), ev.evicted_id);
+    try std.testing.expect(kitty_gfx_core.image_table_find(&imgs, 1) == null);
+    try std.testing.expectEqual(@as(?usize, 0), kitty_gfx_core.image_table_find(&imgs, 99));
+    try std.testing.expect(kitty_gfx_core.image_table_delete(&imgs, 99));
+    try std.testing.expect(!kitty_gfx_core.image_table_delete(&imgs, 99));
+
+    // 4. PlacementTable upsert, replace by (image_id, placement_id), and remove_for_image
+    var pls: kitty_gfx_core.PlacementTable = .{};
+    const s1 = kitty_gfx_core.placement_table_upsert(&pls, 7, &p, 1, 2);
+    const s2 = kitty_gfx_core.placement_table_upsert(&pls, 7, &p, 5, 6);
+    try std.testing.expectEqual(s1, s2);
+    try std.testing.expectEqual(@as(u16, 5), pls.slots[s2].col);
+    try std.testing.expectEqual(@as(usize, 1), kitty_gfx_core.placement_table_remove_for_image(&pls, 7));
+    try std.testing.expectEqual(@as(usize, 0), kitty_gfx_core.placement_table_remove_for_image(&pls, 7));
+
+    // 5. End-to-end KittyGfxState RGBA transmit+display+delete via Malm core
+    const gpa = std.testing.allocator;
+    var st: kitty_gfx.KittyGfxState = .{};
+    defer st.deinit(gpa);
+    const apc = "Ga=T,f=32,s=1,v=1,i=42;/wAA/w=="; // 1x1 red pixel RGBA
+    st.apcStart();
+    for (apc) |b| st.apcPut(gpa, b);
+    const r = st.handleApcEnd(gpa, 0, 0, 10, 20);
+    try std.testing.expect(r.dirty);
+    try std.testing.expectEqualStrings("\x1b_Gi=42;OK\x1b\\", r.reply());
+    try std.testing.expectEqual(@as(usize, 1), st.pending_upload_count);
+    try std.testing.expect(kitty_gfx_core.image_table_find(&st.image_table, 42) != null);
+
+    // Delete image + placements (d=I)
+    const del = "Ga=d,d=I,i=42";
+    st.apcStart();
+    for (del) |b| st.apcPut(gpa, b);
+    const rd = st.handleApcEnd(gpa, 0, 0, 10, 20);
+    try std.testing.expect(rd.dirty);
+    try std.testing.expect(kitty_gfx_core.image_table_find(&st.image_table, 42) == null);
+    try std.testing.expectEqual(@as(usize, 1), st.pending_drop_count);
+    try std.testing.expectEqual(@as(u32, 42), st.pending_drops[0]);
 }

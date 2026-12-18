@@ -5,58 +5,23 @@ const std = @import("std");
 const linux = std.os.linux;
 const sgtg2 = @import("sgtg2");
 const segel_ipc = @import("segel_ipc.zig");
+const core = @import("kitty_gfx_core_malm.zig");
 
 pub const F_SEAL_WRITE: usize = 0x0008;
-pub const MAX_IMAGES_STORED: usize = 32;
+pub const MAX_IMAGES_STORED: usize = core.max_images_stored;
 pub const MAX_PLACEMENTS: usize = sgtg2.MAX_IMAGES;
 pub const MAX_PENDING_OPS: usize = 32;
-pub const MAX_IMAGE_DIM: u32 = 4096;
-pub const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
-pub const MAX_APC_BYTES: usize = 24 * 1024 * 1024;
+pub const MAX_IMAGE_DIM: u32 = core.max_image_dim;
+pub const MAX_IMAGE_BYTES: usize = core.max_image_bytes;
+pub const MAX_APC_BYTES: usize = core.max_apc_bytes;
 
-pub const KittyParams = struct {
-    action: u8 = 'T', // 't'=transmit, 'T'=transmit+display, 'p'=place, 'd'=delete, 'q'=query
-    fmt: u32 = 32, // 32=RGBA, 24=RGB, 100=PNG
-    width: u32 = 0, // s=
-    height: u32 = 0, // v=
-    image_id: u32 = 0, // i=
-    placement_id: u32 = 0, // p=
-    more: u8 = 0, // m=0|1
-    cols: u32 = 0, // c=
-    rows: u32 = 0, // r=
-    src_x: u32 = 0, // x=
-    src_y: u32 = 0, // y=
-    src_w: u32 = 0, // w=
-    src_h: u32 = 0, // h=
-    z_index: i32 = 0, // z=
-    cursor_policy: u8 = 0, // C=0|1
-    quiet: u8 = 0, // q=0|1|2
-    delete_sel: u8 = 'a', // d=
-    medium: u8 = 'd', // t=
-    has_action: bool = false,
-};
+comptime {
+    std.debug.assert(core.max_placements == sgtg2.MAX_IMAGES);
+}
 
-pub const KittyImage = struct {
-    used: bool = false,
-    id: u32 = 0,
-    width: u32 = 0,
-    height: u32 = 0,
-};
-
-pub const KittyPlacement = struct {
-    used: bool = false,
-    image_id: u32 = 0,
-    placement_id: u32 = 0,
-    col: u16 = 0,
-    row: u16 = 0,
-    cols: u16 = 0,
-    rows: u16 = 0,
-    src_x: u32 = 0,
-    src_y: u32 = 0,
-    src_w: u32 = 0,
-    src_h: u32 = 0,
-    z_index: i32 = 0,
-};
+pub const KittyParams = core.KittyParams;
+pub const KittyImage = core.KittyImage;
+pub const KittyPlacement = core.KittyPlacement;
 
 pub const PendingUpload = struct {
     image_id: u32,
@@ -85,52 +50,11 @@ pub const DecodedImage = struct {
 };
 
 pub fn parseParams(ctrl: []const u8) KittyParams {
-    var p: KittyParams = .{};
-    var it = std.mem.splitScalar(u8, ctrl, ',');
-    while (it.next()) |kv| {
-        const eq = std.mem.indexOfScalar(u8, kv, '=') orelse continue;
-        const k = kv[0..eq];
-        const v = kv[eq + 1 ..];
-        if (k.len != 1 or v.len == 0) continue;
-        switch (k[0]) {
-            'a' => {
-                p.action = v[0];
-                p.has_action = true;
-            },
-            'f' => p.fmt = std.fmt.parseInt(u32, v, 10) catch p.fmt,
-            's' => p.width = std.fmt.parseInt(u32, v, 10) catch 0,
-            'v' => p.height = std.fmt.parseInt(u32, v, 10) catch 0,
-            'i' => p.image_id = std.fmt.parseInt(u32, v, 10) catch 0,
-            'p' => p.placement_id = std.fmt.parseInt(u32, v, 10) catch 0,
-            'm' => p.more = std.fmt.parseInt(u8, v, 10) catch 0,
-            'c' => p.cols = std.fmt.parseInt(u32, v, 10) catch 0,
-            'r' => p.rows = std.fmt.parseInt(u32, v, 10) catch 0,
-            'x' => p.src_x = std.fmt.parseInt(u32, v, 10) catch 0,
-            'y' => p.src_y = std.fmt.parseInt(u32, v, 10) catch 0,
-            'w' => p.src_w = std.fmt.parseInt(u32, v, 10) catch 0,
-            'h' => p.src_h = std.fmt.parseInt(u32, v, 10) catch 0,
-            'z' => p.z_index = std.fmt.parseInt(i32, v, 10) catch 0,
-            'C' => p.cursor_policy = std.fmt.parseInt(u8, v, 10) catch 0,
-            'q' => p.quiet = std.fmt.parseInt(u8, v, 10) catch 0,
-            'd' => p.delete_sel = v[0],
-            't' => p.medium = v[0],
-            else => {},
-        }
-    }
-    return p;
+    return core.parse_params(ctrl);
 }
 
 fn paethPredictor(a: u8, b: u8, c: u8) u8 {
-    const ai: i32 = a;
-    const bi: i32 = b;
-    const ci: i32 = c;
-    const p = ai + bi - ci;
-    const pa = @abs(p - ai);
-    const pb = @abs(p - bi);
-    const pc = @abs(p - ci);
-    if (pa <= pb and pa <= pc) return a;
-    if (pb <= pc) return b;
-    return c;
+    return core.paeth_predictor(a, b, c);
 }
 
 /// Pure-Zig PNG decoder supporting 8-bit grayscale (0), RGB (2), indexed PLTE (3),
@@ -172,7 +96,7 @@ pub fn decodePng(gpa: std.mem.Allocator, png: []const u8) !DecodedImage {
             const interlace = data[12];
             if (width == 0 or height == 0 or width > MAX_IMAGE_DIM or height > MAX_IMAGE_DIM) return error.InvalidPng;
             if (bit_depth != 8 or comp != 0 or filt != 0 or interlace != 0) return error.UnsupportedPng;
-            if (@as(u64, width) * @as(u64, height) * 4 > MAX_IMAGE_BYTES) return error.ImageTooLarge;
+            if (!core.validate_dimensions(width, height)) return error.ImageTooLarge;
             got_ihdr = true;
         } else if (std.mem.eql(u8, chunk_type, "PLTE")) {
             plte_len = @min(data.len / 3, 256);
@@ -192,17 +116,10 @@ pub fn decodePng(gpa: std.mem.Allocator, png: []const u8) !DecodedImage {
 
     if (!got_ihdr or idat.items.len == 0) return error.InvalidPng;
 
-    const bpp: usize = switch (color_type) {
-        0, 3 => 1,
-        4 => 2,
-        2 => 3,
-        6 => 4,
-        else => return error.UnsupportedPng,
-    };
+    const bpp: usize = core.png_bpp(color_type) orelse return error.UnsupportedPng;
 
     const stride: usize = @as(usize, width) * bpp;
-    const expected_raw: usize = @as(usize, height) * (1 + stride);
-    if (expected_raw > MAX_IMAGE_BYTES + @as(usize, height)) return error.ImageTooLarge;
+    const expected_raw: usize = core.expected_png_raw_bytes(width, height, color_type) orelse return error.ImageTooLarge;
 
     const window = try gpa.alloc(u8, std.compress.flate.max_window_len);
     defer gpa.free(window);
@@ -317,9 +234,8 @@ pub const KittyGfxState = struct {
     chunk_params: KittyParams = .{},
     chunk_b64: std.ArrayListUnmanaged(u8) = .empty,
 
-    next_auto_id: u32 = 1,
-    images: [MAX_IMAGES_STORED]KittyImage = @splat(.{}),
-    placements: [MAX_PLACEMENTS]KittyPlacement = @splat(.{}),
+    image_table: core.ImageTable = .{},
+    placement_table: core.PlacementTable = .{},
 
     pending_uploads: [MAX_PENDING_OPS]PendingUpload = undefined,
     pending_upload_count: usize = 0,
@@ -345,13 +261,11 @@ pub const KittyGfxState = struct {
             if (u.fd >= 0) _ = linux.close(u.fd);
         }
         self.pending_upload_count = 0;
-        for (&self.images) |*im| {
-            if (im.used) {
-                self.queueDrop(im.id);
-                im.* = .{};
-            }
+        for (&self.image_table.slots) |*im| {
+            if (im.used) self.queueDrop(im.id);
         }
-        self.placements = @splat(.{});
+        core.image_table_clear_all(&self.image_table);
+        core.placement_table_clear_all(&self.placement_table);
     }
 
     pub fn apcStart(self: *KittyGfxState) void {
@@ -374,33 +288,16 @@ pub const KittyGfxState = struct {
         };
     }
 
-    fn findImage(self: *KittyGfxState, id: u32) ?*KittyImage {
-        if (id == 0) return null;
-        for (&self.images) |*im| if (im.used and im.id == id) return im;
-        return null;
-    }
-
     fn findImageConst(self: *const KittyGfxState, id: u32) ?*const KittyImage {
-        if (id == 0) return null;
-        for (&self.images) |*im| if (im.used and im.id == id) return im;
-        return null;
+        const idx = core.image_table_find(&self.image_table, id) orelse return null;
+        return &self.image_table.slots[idx];
     }
 
-    fn allocImageSlot(self: *KittyGfxState, id: u32) *KittyImage {
-        if (self.findImage(id)) |ex| return ex;
-        for (&self.images) |*im| {
-            if (!im.used) return im;
-        }
-        // Evict oldest slot 0
-        self.queueDrop(self.images[0].id);
-        self.removePlacementsForImage(self.images[0].id);
-        self.images[0] = .{};
-        return &self.images[0];
-    }
-
-    fn removePlacementsForImage(self: *KittyGfxState, image_id: u32) void {
-        for (&self.placements) |*pl| {
-            if (pl.used and pl.image_id == image_id) pl.* = .{};
+    fn storeImage(self: *KittyGfxState, id: u32, width: u32, height: u32) void {
+        const put = core.image_table_put(&self.image_table, id, width, height);
+        if (put.evicted_id != 0) {
+            self.queueDrop(put.evicted_id);
+            _ = core.placement_table_remove_for_image(&self.placement_table, put.evicted_id);
         }
     }
 
@@ -459,16 +356,17 @@ pub const KittyGfxState = struct {
         switch (params.fmt) {
             32 => {
                 if (params.width == 0 or params.height == 0 or params.width > MAX_IMAGE_DIM or params.height > MAX_IMAGE_DIM) return error.InvalidDims;
-                const need = @as(u64, params.width) * @as(u64, params.height) * 4;
-                if (need > MAX_IMAGE_BYTES or raw.len < need) return error.InvalidPayload;
+                const need = core.expected_payload_bytes(32, params.width, params.height) orelse return error.InvalidPayload;
+                if (raw.len < need) return error.InvalidPayload;
                 const rgba = try gpa.alloc(u8, @intCast(need));
                 @memcpy(rgba, raw[0..@intCast(need)]);
                 return .{ .width = params.width, .height = params.height, .rgba = rgba };
             },
             24 => {
                 if (params.width == 0 or params.height == 0 or params.width > MAX_IMAGE_DIM or params.height > MAX_IMAGE_DIM) return error.InvalidDims;
+                const need = core.expected_payload_bytes(24, params.width, params.height) orelse return error.InvalidPayload;
+                if (raw.len < need) return error.InvalidPayload;
                 const px_count = @as(u64, params.width) * @as(u64, params.height);
-                if (px_count * 4 > MAX_IMAGE_BYTES or raw.len < px_count * 3) return error.InvalidPayload;
                 const rgba = try gpa.alloc(u8, @intCast(px_count * 4));
                 for (0..@as(usize, @intCast(px_count))) |i| {
                     rgba[i * 4] = raw[i * 3];
@@ -494,51 +392,11 @@ pub const KittyGfxState = struct {
         res: *ProcessResult,
     ) void {
         const im = self.findImageConst(image_id) orelse return;
-        // Replace existing placement with same (image_id, placement_id) if placement_id > 0
-        var target: ?*KittyPlacement = null;
-        if (params.placement_id > 0) {
-            for (&self.placements) |*pl| {
-                if (pl.used and pl.image_id == image_id and pl.placement_id == params.placement_id) {
-                    target = pl;
-                    break;
-                }
-            }
-        }
-        if (target == null) {
-            for (&self.placements) |*pl| {
-                if (!pl.used) {
-                    target = pl;
-                    break;
-                }
-            }
-        }
-        const pl = target orelse blk: {
-            // Overwrite oldest slot 0
-            break :blk &self.placements[0];
-        };
-        pl.* = .{
-            .used = true,
-            .image_id = image_id,
-            .placement_id = params.placement_id,
-            .col = cur_col,
-            .row = cur_row,
-            .cols = @intCast(@min(params.cols, 65535)),
-            .rows = @intCast(@min(params.rows, 65535)),
-            .src_x = params.src_x,
-            .src_y = params.src_y,
-            .src_w = params.src_w,
-            .src_h = params.src_h,
-            .z_index = params.z_index,
-        };
+        _ = core.placement_table_upsert(&self.placement_table, image_id, &params, cur_col, cur_row);
         res.dirty = true;
-        if (params.cursor_policy == 0) {
-            const cw: u32 = @max(cell_w, 1);
-            const ch: u32 = @max(cell_h, 1);
-            const eff_cols: u32 = if (params.cols > 0) params.cols else (im.width + cw - 1) / cw;
-            const eff_rows: u32 = if (params.rows > 0) params.rows else (im.height + ch - 1) / ch;
-            res.advance_cols = @intCast(@min(eff_cols, 1024));
-            res.advance_rows = @intCast(@min(eff_rows, 512));
-        }
+        const adv = core.cursor_advance(im.width, im.height, params.cols, params.rows, cell_w, cell_h, params.cursor_policy);
+        res.advance_cols = adv.cols;
+        res.advance_rows = adv.rows;
     }
 
     pub fn handleApcEnd(
@@ -617,20 +475,8 @@ pub const KittyGfxState = struct {
                     return res;
                 };
 
-                const img_id: u32 = if (eff_params.image_id != 0) eff_params.image_id else blk: {
-                    const aid = self.next_auto_id;
-                    self.next_auto_id +%= 1;
-                    if (self.next_auto_id == 0) self.next_auto_id = 1;
-                    break :blk aid;
-                };
-
-                const slot = self.allocImageSlot(img_id);
-                slot.* = .{
-                    .used = true,
-                    .id = img_id,
-                    .width = decoded.width,
-                    .height = decoded.height,
-                };
+                const img_id: u32 = core.image_table_alloc_id(&self.image_table, eff_params.image_id);
+                self.storeImage(img_id, decoded.width, decoded.height);
                 self.queueUpload(.{
                     .image_id = img_id,
                     .width = decoded.width,
@@ -659,56 +505,44 @@ pub const KittyGfxState = struct {
                 const sel_lo = if (free_imgs) eff_params.delete_sel + 32 else eff_params.delete_sel;
                 switch (sel_lo) {
                     'a' => {
-                        self.placements = @splat(.{});
+                        core.placement_table_clear_all(&self.placement_table);
                         if (free_imgs) {
-                            for (&self.images) |*im| {
-                                if (im.used) {
-                                    self.queueDrop(im.id);
-                                    im.* = .{};
-                                }
+                            for (&self.image_table.slots) |*im| {
+                                if (im.used) self.queueDrop(im.id);
                             }
+                            core.image_table_clear_all(&self.image_table);
                         }
                         res.dirty = true;
                     },
                     'i' => {
                         if (eff_params.image_id != 0) {
-                            for (&self.placements) |*pl| {
-                                if (pl.used and pl.image_id == eff_params.image_id and (eff_params.placement_id == 0 or pl.placement_id == eff_params.placement_id)) {
-                                    pl.* = .{};
-                                    res.dirty = true;
-                                }
+                            if (core.placement_table_delete_by_image(&self.placement_table, eff_params.image_id, eff_params.placement_id)) {
+                                res.dirty = true;
                             }
                             if (free_imgs) {
-                                if (self.findImage(eff_params.image_id)) |im| {
-                                    self.queueDrop(im.id);
-                                    im.* = .{};
+                                if (core.image_table_delete(&self.image_table, eff_params.image_id)) {
+                                    self.queueDrop(eff_params.image_id);
                                 }
                             }
                         }
                     },
                     'c' => {
-                        for (&self.placements) |*pl| {
+                        for (&self.placement_table.slots) |*pl| {
                             if (pl.used and pl.col == cur_col and pl.row == cur_row) {
                                 const iid = pl.image_id;
                                 pl.* = .{};
                                 res.dirty = true;
                                 if (free_imgs) {
-                                    if (self.findImage(iid)) |im| {
-                                        self.queueDrop(im.id);
-                                        im.* = .{};
+                                    if (core.image_table_delete(&self.image_table, iid)) {
+                                        self.queueDrop(iid);
                                     }
                                 }
                             }
                         }
                     },
                     'p' => {
-                        if (eff_params.placement_id != 0) {
-                            for (&self.placements) |*pl| {
-                                if (pl.used and pl.placement_id == eff_params.placement_id) {
-                                    pl.* = .{};
-                                    res.dirty = true;
-                                }
-                            }
+                        if (core.placement_table_delete_by_placement_id(&self.placement_table, eff_params.placement_id)) {
+                            res.dirty = true;
                         }
                     },
                     else => {},
@@ -758,7 +592,7 @@ pub const KittyGfxState = struct {
         var count: u32 = 0;
         const cw: f32 = @floatFromInt(@max(cell_w, 1));
         const ch: f32 = @floatFromInt(@max(cell_h, 1));
-        for (&self.placements) |*pl| {
+        for (&self.placement_table.slots) |*pl| {
             if (!pl.used or count >= sgtg2.MAX_IMAGES) continue;
             const im = self.findImageConst(pl.image_id) orelse continue;
             if (im.width == 0 or im.height == 0) continue;
