@@ -171,6 +171,10 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
   (let [home (home)
         _ (when (fs/starts-with? (fs/absolutize scratch) home)
             (throw (ex-info (str "sandbox: scratch " scratch " is under home, which the overlay covers; use /tmp or /var/tmp") {})))
+        ;; The sandbox mounts an empty tmpfs on /tmp, so a checkout there is gone inside it (f66).
+        _ (doseq [f [(:cwd spec) (:init spec) (System/getProperty "babashka.config")]
+                  :when (and f (fs/starts-with? (fs/absolutize f) "/tmp"))]
+            (throw (ex-info (str "sandbox: " f " is under /tmp, which the sandbox hides; use a checkout in home or /var/tmp") {})))
         up (str scratch "/up")
         bin (write-shims! up)
         out (str (replay-dir home) "/run")
