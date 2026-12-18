@@ -1034,6 +1034,26 @@ pub const WaylandClient = struct {
         }
     }
 
+    /// Forget keyboard focus, held modifiers and key repeat (wl_keyboard.leave, or the
+    /// keyboard itself going away).
+    fn dropKeyboardFocus(self: *WaylandClient) void {
+        self.mods = .{};
+        self.phys_lshift = false;
+        self.phys_rshift = false;
+        self.phys_lctrl = false;
+        self.phys_rctrl = false;
+        self.phys_lalt = false;
+        self.phys_ralt = false;
+        self.phys_lsuper = false;
+        self.phys_rsuper = false;
+        if (self.kb_focus_pane != 0) {
+            const prev = self.kb_focus_pane;
+            self.kb_focus_pane = 0;
+            self.disarmRepeat();
+            self.pushEvent(.{ .focus = .{ .pane_id = prev, .focused = false } });
+        }
+    }
+
     fn findWinBySurface(self: *WaylandClient, surf_id: u32) ?*PaneWin {
         for (&self.wins) |*w| if (w.used and w.surface_id == surf_id) return w;
         return null;
@@ -1084,14 +1104,32 @@ pub const WaylandClient = struct {
         }
         if (obj == self.seat_id and opcode == 0 and body.len >= 4) {
             // wl_seat.capabilities(caps)
+            // A capability that goes away takes its object with it: wlroots destroys our
+            // wl_keyboard when segel drops the last keyboard (e.g. across a VT switch), so
+            // release it and ask for a fresh one when the capability returns.
             const caps = readU32(body, 0);
-            if ((caps & 2) != 0 and self.keyboard_id == 0) {
-                self.keyboard_id = self.allocId();
-                self.sendWords(self.seat_id, 1, &.{self.keyboard_id}); // get_keyboard
+            if ((caps & 2) != 0) {
+                if (self.keyboard_id == 0) {
+                    self.keyboard_id = self.allocId();
+                    self.sendWords(self.seat_id, 1, &.{self.keyboard_id}); // get_keyboard
+                }
+            } else if (self.keyboard_id != 0) {
+                if (self.seat_ver >= 3) self.sendWords(self.keyboard_id, 0, &.{}); // wl_keyboard.release
+                self.keyboard_id = 0;
+                self.dropKeyboardFocus();
             }
-            if ((caps & 1) != 0 and self.pointer_id == 0) {
-                self.pointer_id = self.allocId();
-                self.sendWords(self.seat_id, 0, &.{self.pointer_id}); // get_pointer
+            if ((caps & 1) != 0) {
+                if (self.pointer_id == 0) {
+                    self.pointer_id = self.allocId();
+                    self.sendWords(self.seat_id, 0, &.{self.pointer_id}); // get_pointer
+                }
+            } else if (self.pointer_id != 0) {
+                if (self.seat_ver >= 3) self.sendWords(self.pointer_id, 1, &.{}); // wl_pointer.release
+                self.pointer_id = 0;
+                self.ptr_focus_pane = 0;
+                self.ptr_selecting = false;
+                self.ptr_select_pane = 0;
+                self.ptr_scroll.onStop();
             }
             return;
         }
@@ -1106,23 +1144,7 @@ pub const WaylandClient = struct {
                         }
                     }
                 },
-                2 => { // leave(serial, surface)
-                    self.mods = .{};
-                    self.phys_lshift = false;
-                    self.phys_rshift = false;
-                    self.phys_lctrl = false;
-                    self.phys_rctrl = false;
-                    self.phys_lalt = false;
-                    self.phys_ralt = false;
-                    self.phys_lsuper = false;
-                    self.phys_rsuper = false;
-                    if (self.kb_focus_pane != 0) {
-                        const prev = self.kb_focus_pane;
-                        self.kb_focus_pane = 0;
-                        self.disarmRepeat();
-                        self.pushEvent(.{ .focus = .{ .pane_id = prev, .focused = false } });
-                    }
-                },
+                2 => self.dropKeyboardFocus(), // leave(serial, surface)
                 3 => { // key(serial, time, key, state)
                     if (body.len >= 16) {
                         const keycode = readU32(body, 8);

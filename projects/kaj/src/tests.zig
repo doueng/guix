@@ -1338,3 +1338,84 @@ comptime {
     _ = @import("ghostty_vt_tests.zig");
 }
 
+
+/// Writes one Wayland event (`obj`, `opcode`, u32 args) into the compositor end of a socketpair.
+fn wlTestEvent(fd: i32, obj: u32, opcode: u16, words: []const u32) void {
+    var buf: [16]u32 = undefined;
+    const n = 2 + words.len;
+    buf[0] = obj;
+    buf[1] = (@as(u32, @intCast(n * 4)) << 16) | opcode;
+    for (words, 0..) |w, i| buf[2 + i] = w;
+    _ = std.os.linux.write(fd, std.mem.sliceAsBytes(buf[0..n]).ptr, n * 4);
+}
+
+/// Reads every pending request the client sent and returns how many were `obj`.`opcode`,
+/// storing the first u32 argument of the last match in `arg0`.
+fn wlTestCountRequests(fd: i32, obj: u32, opcode: u16, arg0: *u32) usize {
+    var buf: [4096]u8 align(4) = undefined;
+    const rc = std.os.linux.recvfrom(fd, &buf, buf.len, std.os.linux.MSG.DONTWAIT, null, null);
+    const s: isize = @bitCast(rc);
+    if (s <= 0) return 0;
+    const len: usize = @intCast(s);
+    var off: usize = 0;
+    var hits: usize = 0;
+    while (off + 8 <= len) {
+        const o = std.mem.readInt(u32, buf[off..][0..4], .little);
+        const w1 = std.mem.readInt(u32, buf[off + 4 ..][0..4], .little);
+        const size: usize = w1 >> 16;
+        if (size < 8 or off + size > len) break;
+        if (o == obj and (w1 & 0xFFFF) == opcode) {
+            hits += 1;
+            if (size >= 12) arg0.* = std.mem.readInt(u32, buf[off + 8 ..][0..4], .little);
+        }
+        off += size;
+    }
+    return hits;
+}
+
+test "wayland: keys reach the pane again after the seat drops and regains its keyboard (VT switch)" {
+    const linux = std.os.linux;
+    var sv: [2]i32 = undefined;
+    try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK, 0, &sv));
+    defer _ = linux.close(sv[1]);
+    const wl = try std.testing.allocator.create(wayland.WaylandClient);
+    defer std.testing.allocator.destroy(wl);
+    wl.* = .{ .fd = sv[0], .seat_id = 7, .seat_ver = 8, .next_id = 20 };
+    defer wl.deinit();
+    wl.wins[0] = .{ .used = true, .pane_id = 3, .surface_id = 11 };
+    var arg: u32 = 0;
+
+    // Seat offers pointer + keyboard: kaj asks for a wl_keyboard.
+    wlTestEvent(sv[1], 7, 0, &.{3});
+    wl.dispatch();
+    try std.testing.expectEqual(@as(usize, 1), wlTestCountRequests(sv[1], 7, 1, &arg));
+    const kb1 = arg;
+    try std.testing.expect(kb1 != 0);
+
+    // VT switch: segel removes every keyboard, so the seat offers only a pointer and
+    // wlroots destroys that wl_keyboard. When the keyboards come back kaj must ask
+    // for a fresh one...
+    wlTestEvent(sv[1], 7, 0, &.{1});
+    wl.dispatch();
+    var released_arg: u32 = 0;
+    const released = wlTestCountRequests(sv[1], kb1, 0, &released_arg);
+    wlTestEvent(sv[1], 7, 0, &.{3});
+    wl.dispatch();
+    try std.testing.expectEqual(@as(usize, 1), wlTestCountRequests(sv[1], 7, 1, &arg));
+    const kb2 = arg;
+    try std.testing.expect(kb2 != 0 and kb2 != kb1);
+    // ...after releasing the dead one (wl_keyboard.release, seat v3+).
+    try std.testing.expectEqual(@as(usize, 1), released);
+
+    // Typing on the new keyboard reaches the focused pane.
+    while (wl.popEvent()) |_| {}
+    wlTestEvent(sv[1], kb2, 1, &.{ 1, 11, 0 }); // enter(serial, surface, keys=[])
+    wlTestEvent(sv[1], kb2, 3, &.{ 2, 0, wayland.KEY_A, 1 }); // key(serial, time, a, pressed)
+    wl.dispatch();
+    var typed = false;
+    while (wl.popEvent()) |ev| switch (ev) {
+        .input => |inp| typed = typed or (inp.pane_id == 3 and std.mem.eql(u8, inp.data[0..inp.len], "a")),
+        else => {},
+    };
+    try std.testing.expect(typed);
+}
