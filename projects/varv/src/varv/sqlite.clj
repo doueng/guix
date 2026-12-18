@@ -54,6 +54,7 @@
 (defcfn ^:private c-bind-blob "sqlite3_bind_blob" [:pointer :int :pointer :int :pointer] :int)
 (defcfn ^:private c-bind-null "sqlite3_bind_null" [:pointer :int] :int)
 (defcfn ^:private c-open-v2 "sqlite3_open_v2" [:string :pointer :int :pointer] :int)
+(defcfn ^:private c-open-v2-vfs "sqlite3_open_v2" [:string :pointer :int :string] :int)
 (defcfn ^:private c-create-function "sqlite3_create_function_v2"
   [:pointer :string :int :int :pointer :pointer :pointer :pointer :pointer] :int)
 (defcfn ^:private c-value-type "sqlite3_value_type" [:pointer] :int)
@@ -93,7 +94,7 @@
   connection for use with query, execute!, create-function!, create-aggregate!,
   and close!."
   ([path] (open path nil))
-  ([path {:keys [read-only flags]}]
+  ([path {:keys [read-only flags vfs busy-timeout-ms]}]
    @initialized
    (with-open [arena (ffi/confined-arena)]
      (let [pdb (ffi/alloc arena :pointer)
@@ -101,13 +102,15 @@
                      (if read-only
                        SQLITE-OPEN-READONLY
                        (bit-or SQLITE-OPEN-READWRITE SQLITE-OPEN-CREATE)))
-           rc (c-open-v2 (or path ":memory:") pdb flags ffi/null)
+           rc (if vfs
+                (c-open-v2-vfs (or path ":memory:") pdb flags (str vfs))
+                (c-open-v2 (or path ":memory:") pdb flags ffi/null))
            db (ffi/read pdb :pointer)]
        (when-not (zero? rc)
          (let [msg (c-errmsg db)]
            (c-close db)
-           (throw (ex-info (str "sqlite3: " msg) {:path path}))))
-       (c-busy-timeout db 5000)
+           (throw (ex-info (str "sqlite3: " msg) {:path path :vfs vfs :rc rc}))))
+       (c-busy-timeout db (int (if (some? busy-timeout-ms) busy-timeout-ms 5000)))
        ;; Shared, not confined, arena: sqlite calls callbacks on whichever thread runs the statement.
        {:db db :arenas (atom [])}))))
 

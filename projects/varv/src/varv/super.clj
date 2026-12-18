@@ -35,23 +35,44 @@
   (let [d (.digest (MessageDigest/getInstance "SHA-256") (.getBytes s "UTF-8"))]
     (apply str (map #(format "%02x" %) d))))
 
-(defn- new-token []
-  (let [b (byte-array 24)] (.nextBytes (SecureRandom.) b) (apply str (map #(format "%02x" %) b))))
+(defn- now-ms [c]
+  ((or (:now c) #(System/currentTimeMillis))))
+
+(defn- now-inst [c]
+  (java.time.Instant/ofEpochMilli (long (now-ms c))))
+
+(defn- next-id [c]
+  ((or (:new-id c) new-id)))
+
+(defn- new-token
+  ([] (new-token nil))
+  ([rng]
+   (let [b (if (fn? rng)
+             (rng 24)
+             (let [arr (byte-array 24)]
+               (.nextBytes ^java.util.Random (or rng (SecureRandom.)) arr)
+               arr))]
+     (apply str (map #(format "%02x" (bit-and 0xff (int %))) b)))))
+
+(defn- default-http-post! [port body]
+  (with-open [sock (Socket. "127.0.0.1" (int port))
+              out (io/writer (.getOutputStream sock))]
+    (.write out (str "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: " (count body) "\r\n\r\n" body))
+    (.flush out)))
 
 (defn notify-views!
   "Tell every Inbox view registered under DIR to reload its rows, and the hooks
   of this process, such as the website's stream. A port that refuses the
   connection is forgotten."
-  [dir]
-  (client/changed! dir)
-  (doseq [f (when (fs/exists? (client/listeners-dir dir)) (fs/list-dir (client/listeners-dir dir)))
-          :let [port (parse-long (str/trim (slurp (str f))))]]
-    (try (with-open [sock (Socket. "127.0.0.1" (int port))
-                     out (io/writer (.getOutputStream sock))]
-           (let [body "changed"]
-             (.write out (str "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: " (count body) "\r\n\r\n" body))
-             (.flush out)))
-         (catch java.io.IOException _ (fs/delete-if-exists f)))))
+  ([dir] (notify-views! dir default-http-post!))
+  ([dir http-post!]
+   (let [post! (or http-post! default-http-post!)]
+     (client/changed! dir)
+     (doseq [f (when (fs/exists? (client/listeners-dir dir))
+                 (sort-by str (fs/list-dir (client/listeners-dir dir))))
+             :let [port (parse-long (str/trim (slurp (str f))))]]
+       (try (post! port "changed")
+            (catch java.io.IOException _ (fs/delete-if-exists f)))))))
 
 (defn- shown
   "STATE without what no view shows: when each health was observed and what
@@ -72,7 +93,10 @@
     (when-not (:repeat? r)
       ;; A new commit may owe a send, a cancel or a timer: the dispatcher looks now.
       (some-> (:wake c) wake/poke!)
-      (when-not (= (shown before) (shown (:state r))) (notify-views! dir)))
+      (when-not (= (shown before) (shown (:state r)))
+        (if-let [nv (:notify-views! c)]
+          (nv dir)
+          (notify-views! dir (:http-post c)))))
     r))
 
 (defn- policy
@@ -133,7 +157,7 @@
         wf-run (or (:wf-run w) (wf-start! workspace w))
         _ (run! c :controller {:id (str "prepared-" (:id w)) :command :worker-prepared!
                                 :args {:worker (:id w) :workspace workspace :wf-run wf-run
-                                       :conversation (fs/file-name conversation) :started-at (System/currentTimeMillis)}})]
+                                       :conversation (fs/file-name conversation) :started-at (now-ms c)}})]
     ;; Cancelled or finished while the workspace was made: its end owes the
     ;; cleanup now, and no session opens for it.
     (when (= :starting (get-in @state [:workers (:id w) :state]))
@@ -143,7 +167,7 @@
           (let [wf-brief (try (str/trim (workflow/format-status (workflow/status wf-run)))
                               (catch Exception _ nil))]
             (run! c :controller {:id (str "running-" (:id w)) :command :worker-running!
-                                 :args (cond-> {:started-at (System/currentTimeMillis) :worker (:id w) :conversation (fs/file-name conversation)
+                                 :args (cond-> {:started-at (now-ms c) :worker (:id w) :conversation (fs/file-name conversation)
                                                 :wf-run wf-run :workspace workspace :buffer buffer}
                                          (seq wf-brief) (assoc :wf-brief wf-brief))})))))))
 
@@ -168,7 +192,7 @@
   it to :starting and issuing its token is one commit, so two
   callers at once never launch the same Worker or pass the cap."
   [{:keys [state] :as c}]
-  (let [t (new-token)]
+  (let [t (new-token (:rng c))]
     (when-let [id (:result (run! c :controller {:id (str "promote-" (sha256 t)) :command :promote-worker!
                                                  :token-hash (sha256 t) :policy (policy c)}))]
       (launch! c (get-in @state [:workers id]) t)
@@ -238,7 +262,7 @@
   args resolved, the workflow's requirements and the policy. Returns [cmd token]."
   [c cmd]
   (let [{:keys [args] :as cmd} (update cmd :args #(resolve-start c %))
-        t (new-token)
+        t (new-token (:rng c))
         requires (try (:requires (workflow/load-workflow (:workflow args)))
                       (catch Exception _ (throw (ex-info (str "unknown workflow " (pr-str (:workflow args))) {:error :unknown-workflow}))))]
     [(assoc cmd :token-hash (sha256 t) :policy (policy c) :requires requires) t]))
@@ -289,7 +313,7 @@
     (when-not (:thread args)
       ;; The seq only orders, so a provisional one past every event will do.
       (let [{:keys [events result]} (model/decide st principal thread-cmd)
-            st' (reduce model/fold st (map-indexed (fn [i e] (assoc e :seq (+ Integer/MAX_VALUE i) :at (str (java.time.Instant/now)) :v (model/version-of (:kind e)))) events))]
+            st' (reduce model/fold st (map-indexed (fn [i e] (assoc e :seq (+ Integer/MAX_VALUE i) :at (str (now-inst c)) :v (model/version-of (:kind e)))) events))]
         (model/decide st' principal (first (start-command c (start result))))))
     (let [thread (or (:thread args) (:result (run! c principal thread-cmd)))]
       (assoc (start-worker* c principal (start thread)) :thread thread))))
@@ -312,7 +336,7 @@
   (let [st @(:state c)
         w (get-in st [:workers (get-in st [:threads (get-in cmd [:args :thread]) :worker])])
         live? (and w (not (model/session-ended? w)))
-        t (new-token)
+        t (new-token (:rng c))
         r (run! c principal (assoc cmd :token-hash (sha256 t) :policy (policy c)))]
     (when-not (or live? (:repeat? r)) (reopen! c (:result r) t (:id cmd)))
     (:result r)))
@@ -321,7 +345,7 @@
   "Commit steer! CMD for PRINCIPAL. When it resumed a Worker whose session
   ended, reopen its buffer, which then takes the steering text."
   [c principal cmd]
-  (let [t (new-token)
+  (let [t (new-token (:rng c))
         r (run! c principal (assoc cmd :token-hash (sha256 t) :policy (policy c)))]
     (when (and (:resumed (:result r)) (not (:repeat? r))) (reopen! c (:worker (:result r)) t (:id cmd)))
     (:result r)))
@@ -388,7 +412,7 @@
   (let [text (str/trim (str text))
         [from thread] (principal-name c principal)]
     (when (str/blank? text) (throw (ex-info "super-vent! needs text" {:error :invalid :field :text})))
-    (let [entry (vents/append! (:dir c) (cond-> {:at (str (java.time.Instant/now)) :from from :text text} thread (assoc :thread thread)))]
+    (let [entry (vents/append! (:dir c) (cond-> {:at (str (now-inst c)) :from from :text text} thread (assoc :thread thread)))]
       ;; A new vent may make a skill review due.
       (some-> (:wake c) wake/poke!)
       entry)))
@@ -578,10 +602,10 @@
             read (read-command c {:command command :args args})]
         (if (not= ::unknown read)
           {:ok read}
-          (let [cmd {:id (or id (new-id)) :command command :args (or args {}) :policy (policy c)}]
+          (let [cmd {:id (or id (next-id c)) :command command :args (or args {}) :policy (policy c)}]
             (case command
               :register-router!
-              (let [t (new-token)
+              (let [t (new-token (:rng c))
                     r (run! c principal (assoc cmd :token-hash (sha256 t)))]
                 {:ok (cond-> (:result r) (not (:repeat? r)) (assoc :token t))})
               :start-worker! {:ok (start-worker* c principal cmd)}
@@ -636,7 +660,7 @@
         known (when (fs/exists? f) (str/trim (slurp (str f))))]
     (if (= :owner (principal-of @state known))
       known
-      (let [t (new-token)]
+      (let [t (new-token (:rng c))]
         (run! c :controller {:id (str "token-" (sha256 t)) :command :issue-token! :token-hash (sha256 t) :args {:principal :owner}})
         ;; Created owner-only before the token is written, so it is never readable by others.
         (fs/delete-if-exists f)
@@ -684,7 +708,7 @@
           :let [exit (try (parse-long (str/trim (slurp (str f))))
                           (catch java.io.IOException _ nil))
                 waiting-until (some-> (process/read-text (str base ".waiting")) parse-long)]
-          :when (and (some? exit) (not (and waiting-until (< (System/currentTimeMillis) waiting-until))))]
+          :when (and (some? exit) (not (and waiting-until (< (now-ms c) waiting-until))))]
     (run! c :controller {:id (str "job-exited-" (pr-str [(:id w) job])) :command :job-exited!
                          :args {:worker (:id w) :job job :exit exit :log (str base ".log")
                                 :seen (fs/exists? (str base ".seen"))}})))
@@ -735,7 +759,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   [{:keys [state stale-since reap-grace-ms] :as c} sessions & {:keys [all?]}]
   (let [agents (session-agents c sessions)
         {:keys [kill since stale]} (sessions/plan @state sessions agents @stale-since
-                                                  (System/currentTimeMillis) (or reap-grace-ms sessions/default-grace-ms))
+                                                  (now-ms c) (or reap-grace-ms sessions/default-grace-ms))
         _ (swap! stale-since #(merge (if all? (select-keys % (map :conversation stale)) %) since))
         tried (into {} (map (juxt :conversation #(boolean (reap! c %)))) kill)]
     (swap! stale-since #(apply dissoc % (keep (fn [[conversation gone]] (when gone conversation)) tried)))
@@ -760,9 +784,9 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
         report (merge ((:machine sessions))
                       (sessions/report @state live (session-agents c live) (sessions/stale @state live) reaped)
                       swept
-                      {:at (System/currentTimeMillis)})]
+                      {:at (now-ms c)})]
     (reset! machine report)
-    (run! c :controller {:id (new-id) :command :machine-observed! :args report})
+    (run! c :controller {:id (next-id c) :command :machine-observed! :args report})
     report))
 
 (defn- reap-when-idle!
@@ -790,8 +814,9 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   (let [active (set (keep #(when (sessions/holds-session? %) (:id %)) (vals (:workers @state))))
         ended (remove active @was-active)]
     (reset! was-active active)
-    (doseq [id ended :when (get-in @state [:workers id :conversation])]
-      (reap-when-idle! c id))))
+    (when-not (:single-threaded? c)
+      (doseq [id ended :when (get-in @state [:workers id :conversation])]
+        (reap-when-idle! c id)))))
 
 (defn- repl-answering? [dir]
   (try
@@ -810,7 +835,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   false when the plan should stop here."
   [c [kind x y]]
   (case kind
-    :command (do (run! c :controller (cond-> x (nil? (:id x)) (assoc :id (new-id)))) true)
+    :command (do (run! c :controller (cond-> x (nil? (:id x)) (assoc :id (next-id c)))) true)
     :job/stop (if (process/stop-job! x)
                 (do (spit (str (:base x) ".exit") "137\n") true)
                 false)
@@ -835,7 +860,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   session or its jobs."
   [{:keys [state] :as c}]
   (locking (:recovery-lock c)
-    (let [now (System/currentTimeMillis)
+    (let [now (now-ms c)
           grace (or (:restart-grace-ms c) 30000)
           host-up? (delay ((get-in c [:launch :host-up?])))]
       (doseq [w (vals (:workers @state))
@@ -856,7 +881,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                                             [(:id o) ms]))}
                             now (* 60000 (:stale-delivery-minutes (policy c))))]]
         (when (model/health-changed? w health)
-          (run! c :controller {:id (new-id) :command :health! :args {:worker (:id w) :health health :at now}}))
+          (run! c :controller {:id (next-id c) :command :health! :args {:worker (:id w) :health health :at now}}))
         (cond
           (and agent (= :starting (:state w)) (:wf-run w))
           (run! c :controller {:id (str "running-" (:id w)) :command :worker-running!
@@ -868,8 +893,8 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
           (and (not agent) (= :starting (:state w)) (:workspace w) (:conversation w)
                (> (- now (or (:started-at w) (:boot-at c))) grace)
                @host-up?)
-          (let [token (new-token)]
-            (run! c :controller {:id (new-id) :command :issue-token! :token-hash (sha256 token) :args {:principal [:worker (:id w)]}})
+          (let [token (new-token (:rng c))]
+            (run! c :controller {:id (next-id c) :command :issue-token! :token-hash (sha256 token) :args {:principal [:worker (:id w)]}})
             (try
               (let [buffer ((get-in c [:launch :open!])
                             {:repo (:repo w) :workspace (:workspace w) :thread (:thread w) :model (:model w)
@@ -893,13 +918,13 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   [{:keys [state launch] :as c}]
   (when (:manage-router c)
     (let [conversation (or (get-in @state [:router :router :conversation]) "router")
-          now (System/currentTimeMillis)]
+          now (now-ms c)]
       (when (and (not (inbox/agent (conversation-root c conversation)))
                  (> (- now @(:router-tried c)) (or (:restart-grace-ms c) 30000))
                  ((:host-up? launch)))
         (reset! (:router-tried c) now)
-        (let [t (new-token)]
-          (run! c :controller {:id (new-id) :command :register-router! :token-hash (sha256 t) :args {:conversation conversation}})
+        (let [t (new-token (:rng c))]
+          (run! c :controller {:id (next-id c) :command :register-router! :token-hash (sha256 t) :args {:conversation conversation}})
           ((:open-router! launch) {:conversation conversation :token t :model (:router-model (policy c))}))))))
 
 (def router-restart-file
@@ -924,7 +949,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
       (let [conversation (or (get-in @state [:router :router :conversation]) "router")
             root (conversation-root c conversation)
             a (inbox/agent root)
-            now (System/currentTimeMillis)
+            now (now-ms c)
             idle? (and a (not (:busy a)) (empty? (inbox/pending root))
                        (> (- now (or (:prompted-at a) 0)) quiet-ms))
             since @(:router-idle-since c)]
@@ -934,11 +959,11 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
               (< (- now since) idle-ms) :waiting
               ;; A failed reopen keeps the request and tries again after the restart grace.
               (< (- now @(:router-tried c)) (or (:restart-grace-ms c) 30000)) :waiting
-              :else (let [t (new-token)]
+              :else (let [t (new-token (:rng c))]
                       (reset! (:router-idle-since c) nil)
                       (reset! (:router-tried c) now)
                       (println "varv super: restarting the idle Router on the current code")
-                      (run! c :controller {:id (new-id) :command :register-router! :token-hash (sha256 t) :args {:conversation conversation}})
+                      (run! c :controller {:id (next-id c) :command :register-router! :token-hash (sha256 t) :args {:conversation conversation}})
                       ((:open-router! launch) {:conversation conversation :token t :model (:router-model (policy c))})
                       (fs/delete-if-exists f)
                       :restarted))))))
@@ -967,10 +992,11 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   (model/compactable) and snapshot the state, so a start folds only the events
   since and each dispatcher pass scans less (docs/varv-memory.html)."
   [{:keys [db state last-compact] :as c}]
-  (when (> (- (System/currentTimeMillis) @last-compact) compact-ms)
-    (reset! last-compact (System/currentTimeMillis))
-    (run! c :controller {:id (str "compact-" (random-uuid)) :command :compact! :args {}})
-    (locking db (store/snapshot! db @state))))
+  (let [now (now-ms c)]
+    (when (> (- now @last-compact) compact-ms)
+      (reset! last-compact now)
+      (run! c :controller {:id (str "compact-" (next-id c)) :command :compact! :args {}})
+      (locking db (store/snapshot! db @state)))))
 
 (defn dispatch!
   "One pass: read which sent rows' mailbox files are still there, then perform
@@ -1065,7 +1091,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                                           :skills (mapv #(assoc % :uses (get uses (skill-review/usage-pattern %))) skills)
                                           :conversation-of #(let [d (conversation/dir conversations (str "super-" %))]
                                                               (when (fs/exists? d) (str (fs/path d "messages.jsonl"))))})
-        r (start-worker* c :owner {:id (str "skill-review-" (new-id)) :command :start-worker!
+        r (start-worker* c :owner {:id (str "skill-review-" (next-id c)) :command :start-worker!
                                    :args (cond-> {:thread thread :brief brief :project (:project limits) :workflow :skill-review}
                                            (:model limits) (assoc :model (:model limits)))})]
     (skill-review/record! dir {:event "started" :worker (:id r) :thread thread})
@@ -1079,10 +1105,10 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   stops it."
   [{:keys [dir state] :as c}]
   (when-let [limits (review-limits c)]
-    (when (>= (System/currentTimeMillis) @(:review-at c))
+    (when (>= (now-ms c) @(:review-at c))
       (let [runs (skill-review/runs dir)]
         (if-let [{:keys [worker thread]} (skill-review/live-run runs)]
-          (let [_ (reset! (:review-at c) (+ (System/currentTimeMillis) 60000))
+          (let [_ (reset! (:review-at c) (+ (now-ms c) 60000))
                 w (get-in @state [:workers worker])
                 spent (run-spend c w)
                 ended! #(skill-review/record! dir (assoc spent :event "ended" :worker worker :why %))]
@@ -1093,14 +1119,14 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                                (catch Exception e (binding [*out* *err*] (println "varv super: cancelling skill review" worker "failed:" (ex-message e)))))
                           (ended! (str "budget: " why)))))
           (let [vs (vents/all dir)
-                d (skill-review/due limits runs vs (java.time.Instant/now))]
+                d (skill-review/due limits runs vs (now-inst c))]
             (cond (:start d)
                   (try (start-review! c limits runs vs)
                        (catch Exception e
                          ;; Try again in an hour, not every minute.
-                         (reset! (:review-at c) (+ (System/currentTimeMillis) 3600000))
+                         (reset! (:review-at c) (+ (now-ms c) 3600000))
                          (binding [*out* *err*] (println "varv super: starting a skill review failed:" (ex-message e) (pr-str (ex-data e))))))
-                  (:blocked d) (reset! (:review-at c) (+ (System/currentTimeMillis) 3600000)))))))))
+                  (:blocked d) (reset! (:review-at c) (+ (now-ms c) 3600000)))))))))
 
 (defn- check-budgets!
   "Warn a working Worker once via steering when its conversation chain passes
@@ -1130,14 +1156,15 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   health-ms, and while a Worker is cancelling; the machine is observed every
   health-ms while anything is live, else every machine-idle-ms."
   [{:keys [health-ms machine-ms] :as c} every]
-  (when (or (some (fn [w] (= :cancelling (:state w))) (vals (:workers @(:state c))))
-            (>= (- (System/currentTimeMillis) @(:last-health c)) health-ms))
-    (reset! (:last-health c) (System/currentTimeMillis))
-    (reconcile! c) (settle! c) (promote-all! c) (check-budgets! c))
-  (when (>= (- (System/currentTimeMillis) @(:last-machine c)) (if every health-ms machine-ms))
-    (reset! (:last-machine c) (System/currentTimeMillis))
-    (try (observe-machine! c)
-         (catch Exception e (binding [*out* *err*] (println "varv super: observing sessions failed:" (ex-message e))))))
+  (let [now (now-ms c)]
+    (when (or (some (fn [w] (= :cancelling (:state w))) (vals (:workers @(:state c))))
+              (>= (- now @(:last-health c)) health-ms))
+      (reset! (:last-health c) now)
+      (reconcile! c) (settle! c) (promote-all! c) (check-budgets! c))
+    (when (>= (- (now-ms c) @(:last-machine c)) (if every health-ms machine-ms))
+      (reset! (:last-machine c) (now-ms c))
+      (try (observe-machine! c)
+           (catch Exception e (binding [*out* *err*] (println "varv super: observing sessions failed:" (ex-message e)))))))
   (observe-jobs! c) (observe-limits! c) (dispatch! c) (watch-ended! c)
   (fire-timers! c)
   (try (compact! c)
@@ -1154,19 +1181,64 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   due) or EVERY, and at least a moment, so a deadline already past cannot
   spin it. Commits and pokes wake it sooner."
   [{:keys [state notifier now health-ms machine-ms scan-ms last-health last-machine last-compact] :as c} every]
-  (let [real (System/currentTimeMillis)
-        clock (now)
+  (let [clock (now)
         st @state
         due (model/next-due st)
         note (when notifier (notify/next-at st (policy c) clock))
-        waits (cond-> [(- (+ @last-health health-ms) real)
-                       (- (+ @last-machine (if every health-ms machine-ms)) real)
-                       (- (+ @last-compact compact-ms) real)]
+        waits (cond-> [(- (+ @last-health health-ms) clock)
+                       (- (+ @last-machine (if every health-ms machine-ms)) clock)
+                       (- (+ @last-compact compact-ms) clock)]
                 every (conj every)
                 due (conj (- due clock))
                 ;; One already past due: look again each scan.
                 note (conj (if (> note clock) (- note clock) scan-ms)))]
     (max (min scan-ms 100) (apply min waits))))
+
+(defn step-pass!
+  "Run one synchronous controller pass on C (for single-threaded DST drivers).
+  Returns the next cadence wait in ms."
+  ([c] (step-pass! c (cadence c)))
+  ([c every]
+   (pass! c every)
+   (next-wait-ms c every)))
+
+(defn handle-request!
+  "Handle one decoded EDN request map on C synchronously (for single-threaded DST)."
+  [c req]
+  (handle c req))
+
+(defn init-controller!
+  "Create a controller map C without starting accept/dispatcher threads or a
+  ServerSocket (for single-threaded DST). Accepts optional :db, :store-opts,
+  :rng, :new-id, :notify-views!, :http-post, :single-threaded? and :skip-lock?."
+  [{:keys [dir conversations scan-ms launch policy health-ms machine-ms restart-grace-ms router-idle-ms wf-root manage-router sessions reap-grace-ms notify now lock-opts skill-review
+           db store-opts rng new-id notify-views! http-post single-threaded? skip-lock?]
+    :or {scan-ms 5000 health-ms 120000 machine-ms machine-idle-ms now #(System/currentTimeMillis)}}]
+  (fs/create-dirs dir)
+  (let [channel (when-not skip-lock? (lock/acquire! dir lock-opts))
+        now-inst-fn #(java.time.Instant/ofEpochMilli (long (now)))
+        db (or db (store/open (str (fs/path dir "super.db"))
+                              (merge {:now-inst now-inst-fn} store-opts)))
+        c {:dir dir :conversations (or conversations (conversation/base))
+           :launch (merge workspace/impl
+                          {:wf-start! wf-start! :wf-close! wf-close! :wf-status wf-status :open! open! :release! release!
+                           :open-router! client/open-router!
+                           :host-up? (if (:open! launch) (constantly true) #(host/up?))
+                           :wake-host! (if (:open! launch) (constantly nil) #(host/poke!))}
+                          launch)
+           :policy policy
+           :sessions (merge (if (:open! launch) stub-session-io session-io) sessions)
+           :machine (atom nil) :stale-since (atom {}) :was-active (atom #{}) :last-machine (atom 0) :reap-grace-ms reap-grace-ms
+           :scan-ms scan-ms :health-ms health-ms :machine-ms machine-ms :wake (when-not single-threaded? (wake/waker))
+           :boot-at (now) :now now :rng rng :new-id new-id :notify-views! notify-views! :http-post http-post
+           :single-threaded? (boolean single-threaded?)
+           :recovery-lock (Object.) :restart-grace-ms restart-grace-ms :last-health (atom 0) :last-compact (atom 0) :wf-root wf-root
+           :db db :state (atom (store/replay db)) :server nil :lock channel :stopped (atom false) :dispatcher (atom nil)
+           :in-flight (atom 0) :skill-review skill-review :review-at (atom 0) :budget-warned (atom #{}) :manage-router manage-router :router-tried (atom 0) :router-idle-since (atom nil) :router-idle-ms router-idle-ms :web (atom nil)
+           :notifier (some-> notify (notify/new-notifier (fs/path dir "notifications.edn") (- (now) notify/replay-grace-ms)))}]
+    (ensure-owner-token! c)
+    (some-> (:notifier c) (notify/resume! @(:state c) (now)))
+    c))
 
 (defn start!
   "Open the store under DIR, listen on a loopback port written to <dir>/port,
@@ -1176,28 +1248,10 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   The controller is the store's only writer, so a second start on the same
   directory is refused while the holder of <dir>/lock answers; one that stays
   silent is stopped (`varv.super.lock/acquire!`, LOCK-OPTS)."
-  [{:keys [dir conversations scan-ms launch policy health-ms machine-ms restart-grace-ms router-idle-ms wf-root manage-router web sessions reap-grace-ms notify now lock-opts skill-review]
-    :or {scan-ms 5000 health-ms 120000 machine-ms machine-idle-ms now #(System/currentTimeMillis)}}]
-  (fs/create-dirs dir)
-  (let [channel (lock/acquire! dir lock-opts)
-        db (store/open (str (fs/path dir "super.db")))
+  [{:keys [dir scan-ms web] :or {scan-ms 5000} :as opts}]
+  (let [c (init-controller! opts)
         server (ServerSocket. 0 50 (InetAddress/getByName "127.0.0.1"))
-        c {:dir dir :conversations (or conversations (conversation/base))
-           :launch (merge workspace/impl
-                          {:wf-start! wf-start! :wf-close! wf-close! :wf-status wf-status :open! open! :release! release!
-                           :open-router! client/open-router!
-                           :host-up? (if (:open! launch) (constantly true) #(host/up?))
-                           :wake-host! (if (:open! launch) (constantly nil) #(host/poke!))}
-                          launch)
-           :policy policy
-           :sessions (merge (if (:open! launch) stub-session-io session-io) sessions) :machine (atom nil) :stale-since (atom {}) :was-active (atom #{}) :last-machine (atom 0) :reap-grace-ms reap-grace-ms
-           :scan-ms scan-ms :health-ms health-ms :machine-ms machine-ms :wake (wake/waker)
-           :boot-at (System/currentTimeMillis) :now now :recovery-lock (Object.) :restart-grace-ms restart-grace-ms :last-health (atom 0) :last-compact (atom 0) :wf-root wf-root
-           :db db :state (atom (store/replay db)) :server server :lock channel :stopped (atom false) :dispatcher (atom nil)
-           :in-flight (atom 0) :skill-review skill-review :review-at (atom 0) :budget-warned (atom #{}) :manage-router manage-router :router-tried (atom 0) :router-idle-since (atom nil) :router-idle-ms router-idle-ms :web (atom nil)
-           :notifier (some-> notify (notify/new-notifier (fs/path dir "notifications.edn") (- (now) notify/replay-grace-ms)))}]
-    (ensure-owner-token! c)
-    (some-> (:notifier c) (notify/resume! @(:state c) (now)))
+        c (assoc c :server server)]
     (spit (str (fs/path dir "port")) (str (.getLocalPort server)))
     (doto (Thread. #(while (not @(:stopped c))
                       (try (let [sock (.accept server)]
@@ -1221,16 +1275,16 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
 
 (defn stop! [{:keys [stopped server db dir lock dispatcher in-flight web notifier wake]}]
   (reset! stopped true)
-  (wake/poke! wake)
+  (some-> wake wake/poke!)
   (some-> notifier notify/stop!)
   (some-> web deref :stop (apply [:timeout 5000]))
-  (.close ^ServerSocket server)
+  (some-> ^ServerSocket server .close)
   (let [deadline (+ (System/currentTimeMillis) 30000)]
     (while (and (pos? @in-flight) (< (System/currentTimeMillis) deadline)) (Thread/sleep 50)))
   (when-let [t @dispatcher] (.join ^Thread t))
   (fs/delete-if-exists (fs/path dir "port"))
   (locking db (store/close! db))
-  (.close ^java.nio.channels.FileChannel lock))
+  (some-> ^java.nio.channels.FileChannel lock .close))
 
 (defn serve!
   "Run the controller on DIR, and the website when WEB, recording its version

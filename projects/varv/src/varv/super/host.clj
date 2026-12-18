@@ -156,9 +156,9 @@
 
 (defn end!
   "End CONVERSATION's session because its Worker ended. Its name, or nil."
-  [{:keys [conversation]}]
+  [{:keys [conversation now]}]
   (when-let [s (get @sessions conversation)]
-    (swap! sessions update conversation assoc :finished true :ended-at (System/currentTimeMillis))
+    (swap! sessions update conversation assoc :finished true :ended-at ((or now #(System/currentTimeMillis))))
     (stop-session! s)
     (:title s)))
 

@@ -14,11 +14,14 @@
    "create table if not exists commands (id text primary key, at text not null, result text not null)"
    "create index if not exists events_thread on events (thread, seq)"])
 
+(defn- now-str [db]
+  (str ((or (:now-inst db) #(java.time.Instant/now)))))
+
 (defn- append!
   "Write EVENTS, which have no :seq or :at yet, after DB's last event. Returns
   them as written."
   [db events]
-  (let [now (str (java.time.Instant/now))
+  (let [now (now-str db)
         last-seq (:seq (first (sq/query db "select coalesce(max(seq), 0) as seq from events")))
         events (vec (map-indexed (fn [i e] (assoc e :seq (+ last-seq i 1) :at now :v (model/version-of (:kind e)))) events))]
     (doseq [{:keys [seq at kind thread data v]} events]
@@ -38,17 +41,22 @@
 
 (defn open
   "Open or create the database at PATH (nil for memory), with the pragmas the
-  design names, creating the current schema in a new one. Returns the connection."
-  [path]
-  (let [db (sq/open path)]
-    (doseq [pragma ["pragma journal_mode=wal" "pragma synchronous=full" "pragma foreign_keys=on"]]
-      (sq/query db pragma))
-    (case (long (:user_version (first (sq/query db "pragma user_version"))))
-      0 (sq/with-transaction db
-          (doseq [ddl schema] (sq/execute! db ddl))
-          (sq/execute! db (str "pragma user_version=" schema-version)))
-      nil)
-    db))
+  design names, creating the current schema in a new one. Optional OPTS may pass
+  :now-inst (0-arg fn returning an Instant, for deterministic simulation) and
+  :sqlite-opts (passed to varv.sqlite/open, e.g. :vfs and :busy-timeout-ms).
+  Returns the connection."
+  ([path] (open path nil))
+  ([path {:keys [now-inst sqlite-opts]}]
+   (let [db (cond-> (sq/open path sqlite-opts)
+              now-inst (assoc :now-inst now-inst))]
+     (doseq [pragma ["pragma journal_mode=wal" "pragma synchronous=full" "pragma foreign_keys=on"]]
+       (sq/query db pragma))
+     (case (long (:user_version (first (sq/query db "pragma user_version"))))
+       0 (sq/with-transaction db
+           (doseq [ddl schema] (sq/execute! db ddl))
+           (sq/execute! db (str "pragma user_version=" schema-version)))
+       nil)
+     db)))
 
 (def close! sq/close!)
 
@@ -89,5 +97,5 @@
       {:state state :result (edn/read-string (:result row)) :repeat? true}
       (let [{:keys [events result]} (model/decide state principal command)
             events (append! db events)]
-        (sq/execute! db ["insert into commands (id, at, result) values (?, ?, ?)" id (str (java.time.Instant/now)) (pr-str result)])
+        (sq/execute! db ["insert into commands (id, at, result) values (?, ?, ?)" id (now-str db) (pr-str result)])
         {:state (reduce model/fold state events) :result result :repeat? false}))))
