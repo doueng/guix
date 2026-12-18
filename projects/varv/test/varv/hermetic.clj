@@ -56,9 +56,11 @@
   (or (System/getenv root-var) @own-root))
 
 (defn dirs
-  "HOME and XDG dirs under ROOT."
+  "HOME and XDG dirs under ROOT, and VARV_GUIX pinned to this guix checkout:
+  a suite re-run with -Duser.home=ROOT would otherwise look for it at ROOT/guix."
   [root]
   {"HOME" root
+   "VARV_GUIX" guix-dir
    "XDG_STATE_HOME" (str (fs/path root ".local" "state"))
    "XDG_DATA_HOME" (str (fs/path root ".local" "share"))
    "XDG_CONFIG_HOME" (str (fs/path root ".config"))})
