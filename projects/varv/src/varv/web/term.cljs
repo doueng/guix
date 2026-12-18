@@ -1,11 +1,12 @@
 (ns varv.web.term
   "Lazy-loaded Scittle + Replicant terminal tab speaking Kaj's compact binary
-  cell-grid delta wire format (Section 5.2) over binary WebSockets. The grid is
-  drawn as HTML (varv.web.termgrid): one line per row, colored spans, wrapped
-  to the phone's width or left at the pane's columns to scroll sideways, in a
-  font size the phone keeps (T571); alongside native structured skal tables."
+  cell-grid delta wire format (Section 5.2) over binary WebSockets. Draws the
+  grid and scrollback as warm-paper HTML (varv.web.termgrid) with Wrap/Cols
+  reflow, a Markdown Reader view, structured skal tables, sticky Ctrl/Alt/Shift
+  modifiers, expandable Shortcuts/Symbols/F1-F12 drawers, and bracketed paste."
   (:require [app :as app]
             [clojure.string :as str]
+            [varv.web.markdown :as md]
             [varv.web.termgrid :as tg]))
 
 (def ^:private min-backoff-ms 400)
@@ -14,6 +15,13 @@
 
 (def ^:private prefs-key "varv-term")
 (def ^:private font-sizes [9 10 11 12 13 14 16 18 20])
+(def ^:private default-mods {:ctrl :off :alt :off :shift :off})
+
+(def ^:private paper-ink "#33302e")
+(def ^:private paper-surface "#fffaf5")
+(def ^:private paper-muted "#66605c")
+(def ^:private paper-wheat "#f2dfce")
+(def ^:private paper-tint-gray "#efe3d6")
 
 (defn- saved-prefs []
   (try (some-> (.getItem js/localStorage prefs-key) js/JSON.parse (js->clj :keywordize-keys true))
@@ -26,8 +34,12 @@
                 :reconnecting false
                 :transport nil
                 :wrap true
-                :font-px 12
+                :font-px 13
                 :view-mode :screen
+                :mods default-mods
+                :drawer nil
+                :kbd-live false
+                :copied false
                 :last-gen 0
                 :cols 120
                 :rows 40
@@ -134,12 +146,141 @@
                 (recur (inc i) next-pos (assoc acc row-idx runs))))))))))
 
 ;; ---------------------------------------------------------------------------
+;; Warm Paper Color Remapping (WCAG-Contrast-Aware Ink & Tints)
+;; ---------------------------------------------------------------------------
+
+(defn- parse-rgb-css [s]
+  (when (string? s)
+    (when-let [[_ r g b] (re-find #"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)" s)]
+      [(js/parseInt r 10) (js/parseInt g 10) (js/parseInt b 10)])))
+
+(defn- srgb->lin [c]
+  (let [v (/ c 255.0)]
+    (if (<= v 0.03928)
+      (/ v 12.92)
+      (js/Math.pow (/ (+ v 0.055) 1.055) 2.4))))
+
+(defn- rel-lum [r g b]
+  (+ (* 0.2126 (srgb->lin r))
+     (* 0.7152 (srgb->lin g))
+     (* 0.0722 (srgb->lin b))))
+
+(defn- rgb->hsl [r g b]
+  (let [rn (/ r 255.0)
+        gn (/ g 255.0)
+        bn (/ b 255.0)
+        cmax (js/Math.max rn gn bn)
+        cmin (js/Math.min rn gn bn)
+        d (- cmax cmin)
+        l (* 0.5 (+ cmax cmin))
+        s (if (zero? d)
+            0.0
+            (/ d (- 1.0 (js/Math.abs (- (* 2.0 l) 1.0)))))
+        h (cond
+            (zero? d) 0.0
+            (= cmax rn) (* 60.0 (mod (/ (- gn bn) d) 6.0))
+            (= cmax gn) (* 60.0 (+ (/ (- bn rn) d) 2.0))
+            :else (* 60.0 (+ (/ (- rn gn) d) 4.0)))]
+    [(if (neg? h) (+ h 360.0) h) s l d]))
+
+(defn- hsl->rgb [h s l]
+  (let [c (* (- 1.0 (js/Math.abs (- (* 2.0 l) 1.0))) s)
+        hp (/ (mod h 360.0) 60.0)
+        x (* c (- 1.0 (js/Math.abs (- (mod hp 2.0) 1.0))))
+        m (- l (* 0.5 c))
+        [r1 g1 b1] (cond
+                     (< hp 1.0) [c x 0.0]
+                     (< hp 2.0) [x c 0.0]
+                     (< hp 3.0) [0.0 c x]
+                     (< hp 4.0) [0.0 x c]
+                     (< hp 5.0) [x 0.0 c]
+                     :else [c 0.0 x])]
+    [(js/Math.round (* 255.0 (+ r1 m)))
+     (js/Math.round (* 255.0 (+ g1 m)))
+     (js/Math.round (* 255.0 (+ b1 m)))]))
+
+(defn- rgb-css [r g b]
+  (str "rgb(" r "," g "," b ")"))
+
+(defn- darken-for-paper [h s l]
+  (let [s' (js/Math.min 0.88 (js/Math.max s 0.55))]
+    (loop [lo 0.08 hi l i 0]
+      (let [mid (* 0.5 (+ lo hi))
+            [r g b] (hsl->rgb h s' mid)]
+        (if (>= i 7)
+          (rgb-css r g b)
+          (if (> (rel-lum r g b) 0.14)
+            (recur lo mid (inc i))
+            (recur mid hi (inc i))))))))
+
+(def ^:private paper-fg-cache (atom {}))
+(def ^:private paper-bg-cache (atom {}))
+
+(defn paper-fg
+  "Remap a terminal CSS color string into high-contrast editorial ink on warm paper."
+  [css-str]
+  (when css-str
+    (if-let [hit (find @paper-fg-cache css-str)]
+      (val hit)
+      (let [out (when-let [[r g b] (parse-rgb-css css-str)]
+                  (let [[h s l chroma] (rgb->hsl r g b)
+                        lum (rel-lum r g b)]
+                    (cond
+                      (and (< chroma 0.18) (> l 0.72)) nil
+                      (and (< chroma 0.18) (> l 0.36)) paper-muted
+                      (<= lum 0.16) (rgb-css r g b)
+                      :else (darken-for-paper h s l))))]
+        (when (< (count @paper-fg-cache) 512)
+          (swap! paper-fg-cache assoc css-str out))
+        out))))
+
+(defn paper-bg
+  "Remap a custom terminal CSS background string into a warm paper tint or nil."
+  [css-str]
+  (when css-str
+    (if-let [hit (find @paper-bg-cache css-str)]
+      (val hit)
+      (let [out (when-let [[r g b] (parse-rgb-css css-str)]
+                  (let [[h s l chroma] (rgb->hsl r g b)
+                        lum (rel-lum r g b)]
+                    (cond
+                      (and (< chroma 0.12) (< lum 0.03)) nil
+                      (< chroma 0.12) (if (< l 0.55) paper-wheat paper-tint-gray)
+                      :else (let [[tr tg tb] (hsl->rgb h (js/Math.min 0.55 (js/Math.max 0.25 s)) 0.89)]
+                              (rgb-css tr tg tb)))))]
+        (when (< (count @paper-bg-cache) 512)
+          (swap! paper-bg-cache assoc css-str out))
+        out))))
+
+(defn- inverse-cell?
+  "Kaj pre-swaps inverse cells' fg/bg: dark terminal bg becomes fg, light fg becomes bg."
+  [fg-str bg-str]
+  (when (and fg-str bg-str)
+    (when-let [[fr fg fb] (parse-rgb-css fg-str)]
+      (when-let [[br bg bb] (parse-rgb-css bg-str)]
+        (and (< (rel-lum fr fg fb) 0.06)
+             (> (rel-lum br bg bb) 0.45))))))
+
+(defn- paper-style
+  "Transform a varv.web.termgrid style map onto varv's warm paper palette."
+  [{:keys [fg bg] :as style}]
+  (if (empty? style)
+    style
+    (if (inverse-cell? fg bg)
+      (assoc style :fg paper-surface :bg (or (paper-fg bg) paper-ink))
+      (let [fg' (paper-fg fg)
+            bg' (paper-bg bg)]
+        (cond-> (dissoc style :fg :bg)
+          fg' (assoc :fg fg')
+          bg' (assoc :bg bg'))))))
+
+;; ---------------------------------------------------------------------------
 ;; State Application, WebSocket Streaming & Clean HTTP Fallback
 ;; ---------------------------------------------------------------------------
 
 (defn- apply-decoded!
-  "Take a decoded frame into the screen, unless it is for a pane other than
-  the one shown, as a frame still in flight after a tab switch is."
+  "Fold DECODED into tstate only when it is for the pane the tab is showing;
+  ignore frames still in flight after a tab switch."
   [decoded transport]
   (when (and decoded (= (str (:pane-id decoded)) (str (:pane-id @tstate))))
     (swap! tstate
@@ -198,7 +339,6 @@
                          active (get tabs (or (:active res) 0))
                          pid (or (:id active) (:pane-id @tstate) 1)]
                      (swap! tstate (fn [s] (cond-> (assoc s :status res :pane-id pid :connected true :transport :http :error nil)
-                                             ;; another pane now: drop the old one's rows
                                              (not= pid (:pane-id s)) (assoc :grid {} :last-gen 0 :table nil :history nil))))
                      (fetch-json! (str "/api/kaj/pane/" pid "/frame") apply-frame!))
                    (swap! tstate assoc :connected false :error (or (:error res) "kaj offline"))))))
@@ -250,9 +390,6 @@
     (let [msg (js->clj (js/JSON.parse raw) :keywordize-keys true)]
       (case (:type msg)
         "status"
-        ;; When the shown pane has closed, show the active one: subscribe to
-        ;; it, so the stream and the screen follow and none of the closed
-        ;; pane's rows linger under the new tab.
         (let [tabs (:tabs msg)
               cur-pid (:pane-id @tstate)
               has-cur? (some #(= cur-pid (:id %)) tabs)
@@ -353,8 +490,6 @@
 
 (defn send-input! [text]
   (when (and (string? text) (pos? (.-length text)))
-    ;; Typing brings the newest output back into view, as a terminal does,
-    ;; though the person had scrolled up into the history.
     (reset! stuck true)
     (let [pid (:pane-id @tstate)]
       (when-not (ws-send-json! {:type "input" :pane_id pid :text text})
@@ -366,6 +501,139 @@
             (.then (fn [_]
                      (js/setTimeout #(fetch-json! (str "/api/kaj/pane/" pid "/frame") apply-frame!) 60)))
             (.catch (fn [e] (swap! tstate assoc :error (str e)))))))))
+
+(defn send-paste! [text]
+  (when (and (string? text) (pos? (.-length text)))
+    (reset! stuck true)
+    (let [pid (:pane-id @tstate)]
+      (when-not (ws-send-json! {:type "paste" :pane_id pid :text text})
+        (-> (js/fetch "/api/kaj/paste"
+                      #js {:method "POST"
+                           :credentials "same-origin"
+                           :headers #js {"content-type" "application/json"}
+                           :body (js/JSON.stringify #js {:pane_id pid :text text})})
+            (.then (fn [_]
+                     (js/setTimeout #(fetch-json! (str "/api/kaj/pane/" pid "/frame") apply-frame!) 60)))
+            (.catch (fn [e] (swap! tstate assoc :error (str e)))))))))
+
+;; ---------------------------------------------------------------------------
+;; Sticky Modifiers (Ctrl / Alt / Shift) & VT Key Sequence Encoding
+;; ---------------------------------------------------------------------------
+
+(defn- cycle-mod [cur]
+  (case cur
+    :off :once
+    :once :lock
+    :off))
+
+(defn- toggle-mod! [k]
+  (swap! tstate update-in [:mods k] cycle-mod))
+
+(defn- active-mods []
+  (let [{:keys [ctrl alt shift]} (:mods @tstate)]
+    {:ctrl? (not= :off ctrl)
+     :alt? (not= :off alt)
+     :shift? (not= :off shift)}))
+
+(defn- clear-once-mods! []
+  (swap! tstate update :mods
+         (fn [m]
+           (reduce-kv (fn [acc k v]
+                        (assoc acc k (if (= :once v) :off v)))
+                      {} m))))
+
+(defn- mod-param [{:keys [ctrl? alt? shift?]}]
+  (let [code (+ 1 (if shift? 1 0) (if alt? 2 0) (if ctrl? 4 0))]
+    (when (> code 1) code)))
+
+(defn ctrl-char
+  "Convert single character CH into its ASCII control byte when pressed with Ctrl."
+  [ch]
+  (when (and (string? ch) (= 1 (.-length ch)))
+    (let [lo (.toLowerCase ch)
+          code (.charCodeAt lo 0)]
+      (cond
+        (and (>= code 97) (<= code 122)) (js/String.fromCharCode (- code 96))
+        (or (= ch " ") (= ch "@") (= ch "2")) "\u0000"
+        (or (= ch "[") (= ch "3")) "\u001b"
+        (or (= ch "\\") (= ch "4")) "\u001c"
+        (or (= ch "]") (= ch "5")) "\u001d"
+        (or (= ch "^") (= ch "6")) "\u001e"
+        (or (= ch "_") (= ch "/") (= ch "7")) "\u001f"
+        (or (= ch "?") (= ch "8")) "\u007f"
+        :else nil))))
+
+(defn encode-text
+  "Apply {:ctrl? :alt? :shift?} modifiers to UTF-8 text TEXT."
+  [text {:keys [ctrl? alt? shift?]}]
+  (when (and (string? text) (pos? (.-length text)))
+    (let [ch (subs text 0 1)
+          rest-s (subs text 1)
+          ch' (cond
+                ctrl? (or (ctrl-char ch) ch)
+                (and shift? (= 1 (.-length ch))) (.toUpperCase ch)
+                :else ch)
+          head (if alt? (str "\u001b" ch') ch')]
+      (str head rest-s))))
+
+(def ^:private arrow-suffix
+  {"ArrowUp" "A" "ArrowDown" "B" "ArrowRight" "C" "ArrowLeft" "D"
+   "Home" "H" "End" "F"})
+
+(def ^:private tilde-code
+  {"Insert" 2 "Delete" 3 "PageUp" 5 "PageDown" 6
+   "F5" 15 "F6" 17 "F7" 18 "F8" 19 "F9" 20 "F10" 21 "F11" 23 "F12" 24})
+
+(def ^:private ss3-fn
+  {"F1" "P" "F2" "Q" "F3" "R" "F4" "S"})
+
+(defn encode-named-key
+  "Encode a named terminal key (Escape, Enter, Tab, Backspace, Space, Arrow*,
+  Home, End, Insert, Delete, PageUp, PageDown, F1-F12) with {:ctrl? :alt? :shift?}."
+  [k {:keys [ctrl? alt? shift?] :as mods}]
+  (let [mp (mod-param mods)]
+    (cond
+      (= k "Escape") (if alt? "\u001b\u001b" "\u001b")
+      (= k "Enter") (if alt? "\u001b\r" "\r")
+      (= k "Tab") (cond shift? "\u001b[Z" alt? "\u001b\t" :else "\t")
+      (= k "Backspace") (cond (and ctrl? alt?) "\u001b\u0008"
+                              alt? "\u001b\u007f"
+                              ctrl? "\u0008"
+                              :else "\u007f")
+      (= k "Space") (cond (and ctrl? alt?) "\u001b\u0000"
+                          ctrl? "\u0000"
+                          alt? "\u001b "
+                          :else " ")
+      (contains? arrow-suffix k)
+      (let [sfx (get arrow-suffix k)]
+        (if mp (str "\u001b[1;" mp sfx) (str "\u001b[" sfx)))
+      (contains? ss3-fn k)
+      (let [sfx (get ss3-fn k)]
+        (if mp (str "\u001b[1;" mp sfx) (str "\u001bO" sfx)))
+      (contains? tilde-code k)
+      (let [n (get tilde-code k)]
+        (if mp (str "\u001b[" n ";" mp "~") (str "\u001b[" n "~")))
+      :else nil)))
+
+(defn- send-named-key! [k]
+  (when-let [vt (encode-named-key k (active-mods))]
+    (send-input! vt)
+    (clear-once-mods!)))
+
+(defn- send-char-with-mods! [ch]
+  (when-let [vt (encode-text ch (active-mods))]
+    (send-input! vt)
+    (clear-once-mods!)))
+
+(defn- keydown->vt [e]
+  (let [k (.-key e)
+        vmods (active-mods)
+        mods {:ctrl? (or (.-ctrlKey e) (:ctrl? vmods))
+              :alt? (or (.-altKey e) (:alt? vmods))
+              :shift? (or (.-shiftKey e) (:shift? vmods))}]
+    (or (encode-named-key k mods)
+        (when (and (= 1 (.-length k)) (or (:ctrl? mods) (:alt? mods)))
+          (encode-text k mods)))))
 
 (defn- send-line! []
   (let [txt (:input @tstate)]
@@ -379,25 +647,22 @@
       (catch :default _
         (.focus el)))))
 
-(defn- keydown->vt [e]
-  (let [k (.-key e)
-        ctrl? (.-ctrlKey e)]
-    (cond
-      (and ctrl? (= 1 (.-length k)))
-      (let [code (.charCodeAt (.toLowerCase k) 0)]
-        (when (and (>= code 97) (<= code 122))
-          (js/String.fromCharCode (- code 96))))
-      (= k "Enter") "\r"
-      (= k "Backspace") "\u007f"
-      (= k "Tab") "\t"
-      (= k "Escape") "\u001b"
-      (= k "ArrowUp") "\u001b[A"
-      (= k "ArrowDown") "\u001b[B"
-      (= k "ArrowRight") "\u001b[C"
-      (= k "ArrowLeft") "\u001b[D"
-      (= k "Home") "\u001b[H"
-      (= k "End") "\u001b[F"
-      :else nil)))
+(defn- toggle-kbd! []
+  (if (:kbd-live @tstate)
+    (when-let [el @kbd-ref] (.blur el))
+    (focus-kbd!)))
+
+(defn- keep-kbd-focus [e]
+  (when (:kbd-live @tstate)
+    (.preventDefault e)))
+
+(defn- set-font! [delta]
+  (let [cur (:font-px @tstate)
+        i (.indexOf font-sizes cur)
+        i (if (neg? i) 4 i)
+        next-px (nth font-sizes (max 0 (min (dec (count font-sizes)) (+ i delta))))]
+    (swap! tstate assoc :font-px next-px)
+    (save-prefs!)))
 
 ;; ---------------------------------------------------------------------------
 ;; Structured skal Table / Card View (Filtering, Numeric/Text Sort, H-Scroll)
@@ -480,17 +745,13 @@
                  [:td {:key ci} (str cell)])]))]]]])))
 
 ;; ---------------------------------------------------------------------------
-;; The screen: the grid as HTML
+;; HTML Terminal Screen, Scrollback History & Markdown Reader View
 ;; ---------------------------------------------------------------------------
 
 (defn- near-bottom? [el]
   (< (- (.-scrollHeight el) (.-scrollTop el) (.-clientHeight el)) 24))
 
-(defn- follow!
-  "Keep the screen EL where the person reads: at the same distance from the
-  bottom once history has gone in above, else at the newest line while it is
-  following output."
-  [el]
+(defn- follow! [el]
   (if-let [from-bottom @anchor]
     (do (reset! anchor nil)
         (set! (.-scrollTop el) (- (.-scrollHeight el) from-bottom)))
@@ -528,19 +789,53 @@
       (when (or (nil? history) (> (- (js/Date.now) (:at history)) 3000))
         (load-history!)))))
 
-(defn- segment-view [{:keys [text style cursor]}]
-  [:span (cond-> {}
-           cursor (assoc :class "kaj-cursor")
-           (seq style) (assoc :style (tg/css (cond-> style cursor (dissoc :fg :bg)))))
-   text])
+(def ^:private link-token-re
+  (re-pattern "https?://[^\\s<>)\"'`]+|\\b[TW]\\d+\\b"))
+
+(defn- split-trailing-punct [s]
+  (let [[_ body trail] (re-matches #"^([\s\S]*?)([.,;:!?]*)$" s)]
+    [(or body s) (or trail "")]))
+
+(defn- linkify-text
+  "Turn URLs and varv T/W refs inside text S into tappable links while keeping
+  identical textContent for screen-vs-kaj checks."
+  [s]
+  (if (or (not (string? s)) (zero? (.-length s)))
+    [s]
+    (loop [rem s out []]
+      (if-let [m (.exec link-token-re rem)]
+        (let [at (.-index m)
+              tok (aget m 0)
+              out' (cond-> out (pos? at) (conj (subs rem 0 at)))
+              nodes (if (str/starts-with? tok "http")
+                      (let [[url trail] (split-trailing-punct tok)]
+                        (cond-> [[:a.kaj-link {:href url :target "_blank" :rel "noopener noreferrer"} url]]
+                          (seq trail) (conj trail)))
+                      [[:a.kaj-ref {:href (if (str/starts-with? tok "T")
+                                            (str "#" tok)
+                                            (str "#s/super-" tok))}
+                        tok]])]
+          (recur (subs rem (+ at (.-length tok))) (into out' nodes)))
+        (cond-> out (pos? (.-length rem)) (conj rem))))))
+
+(defn- segment-view [linkify? {:keys [text style cursor]}]
+  (let [mapped (when (seq style) (paper-style (cond-> style cursor (dissoc :fg :bg))))
+        css-map (when (seq mapped) (tg/css mapped))]
+    (if (and linkify? (not cursor))
+      (into [:span (cond-> {} (seq css-map) (assoc :style css-map))]
+            (linkify-text text))
+      [:span (cond-> {}
+               cursor (assoc :class "kaj-cursor")
+               (seq css-map) (assoc :style css-map))
+       text])))
 
 (defn- row-view
   "Row R as a span; JOINT is the space a row that ran on at a trimmed space
   gives back before the next."
-  [grid cursor-x cursor-y cursor-vis r joint]
+  [grid cursor-x cursor-y cursor-vis linkify? r joint]
   (let [segs (tg/row-segments (get grid r) (when (and cursor-vis (= r cursor-y)) cursor-x))]
     [:span.kaj-row {:key r :data-row (str r)}
-     (if (seq segs) (map segment-view segs) " ")
+     (if (seq segs) (map (partial segment-view linkify?) segs) " ")
      (when (= " " joint) " ")]))
 
 (defn- history-joint [cols a b]
@@ -563,6 +858,49 @@
          (if (seq t) t " "))])]
    [:div.kaj-live-mark {:key "mark"} "screen"]))
 
+(defn grid->plain-text
+  "Extract clean plain UTF-8 lines from optional HISTORY + GRID up to ROWS,
+  joining wrapped lines when WRAP is true."
+  [{:keys [grid rows cols history pane-id wrap]}]
+  (let [hist-lines (when (and (seq (:lines history)) (= pane-id (:pane history)))
+                     (if wrap
+                       (map (fn [grp]
+                              (apply str (first grp)
+                                     (mapcat (fn [[a b]] [(history-joint cols a b) b]) (partition 2 1 grp))))
+                            (tg/logical-lines (:lines history) (partial history-joint cols)))
+                       (:lines history)))
+        shown (tg/shown-rows grid rows -1 false)
+        row-txt (fn [r] (apply str (map :text (tg/row-segments (get grid r) nil))))
+        screen-lines (if wrap
+                       (map (fn [grp]
+                              (apply str (row-txt (first grp))
+                                     (mapcat (fn [[a b]]
+                                               [(let [j (screen-joint grid cols a b)] (if (= " " j) " " ""))
+                                                (row-txt b)])
+                                             (partition 2 1 grp))))
+                            (tg/logical-lines shown (partial screen-joint grid cols)))
+                       (map row-txt shown))]
+    (str/join "\n" (concat hist-lines screen-lines))))
+
+(defn- copy-output! []
+  (let [txt (grid->plain-text @tstate)]
+    (when (and (seq txt) (.-clipboard js/navigator))
+      (-> (.writeText (.-clipboard js/navigator) txt)
+          (.then (fn [_]
+                   (swap! tstate assoc :copied true)
+                   (js/setTimeout #(swap! tstate assoc :copied false) 1400)))
+          (.catch (fn [_] nil))))))
+
+(defn- paste-from-clipboard! []
+  (if (and (.-clipboard js/navigator) (.-readText (.-clipboard js/navigator)))
+    (-> (.readText (.-clipboard js/navigator))
+        (.then (fn [txt]
+                 (when (and (string? txt) (pos? (.-length txt)))
+                   (send-paste! txt))))
+        (.catch (fn [_]
+                  (swap! tstate assoc :error "Clipboard read blocked — paste in the command box or live keyboard."))))
+    (swap! tstate assoc :error "Clipboard API unavailable — paste in the command box.")))
+
 (defn- screen-view [{:keys [grid rows cols cursor-x cursor-y cursor-vis wrap font-px pane-id last-gen history]}]
   [:div.kaj-screen
    {:class (if wrap "wrap" "cols")
@@ -572,22 +910,28 @@
     :replicant/on-mount (fn [{:replicant/keys [node]}] (reset! screen-ref node) (follow! node))
     :replicant/on-update (fn [{:replicant/keys [node]}] (follow! node))
     :replicant/on-unmount (fn [_] (reset! screen-ref nil))
-    :on {:scroll (fn [e] (on-scroll! (.-currentTarget e)))
-         ;; A tap opens the keyboard; selecting text to copy does not.
-         :click (fn [_] (when (str/blank? (str (.getSelection js/window))) (focus-kbd!)))}}
+    :on {:scroll (fn [e] (on-scroll! (.-currentTarget e)))}}
    (when (and (seq (:lines history)) (= pane-id (:pane history)))
      (history-view (:lines history) cols wrap))
    (if (empty? grid)
      [:p.kaj-wait "Waiting for the pane…"]
-     ;; With Wrap on, a row that fills the pane ran on into the next: one
-     ;; line, so the phone wraps it at its own width.
      (let [shown (tg/shown-rows grid rows cursor-y cursor-vis)]
        (for [grp (if wrap
                    (tg/logical-lines shown (partial screen-joint grid cols))
                    (map vector shown))]
          [:div.kaj-line {:key (first grp)}
           (for [[r nxt] (map vector grp (concat (rest grp) [nil]))]
-            (row-view grid cursor-x cursor-y cursor-vis r (when nxt (screen-joint grid cols r nxt))))])))])
+            (row-view grid cursor-x cursor-y cursor-vis wrap r (when nxt (screen-joint grid cols r nxt))))])))])
+
+(defn- reader-view [{:keys [pane-id last-gen] :as ts}]
+  (let [plain (grid->plain-text ts)]
+    [:article.kaj-reader.md
+     {:data-mode "reader"
+      :data-pane (str pane-id)
+      :data-gen (str last-gen)}
+     (if (str/blank? plain)
+       [:p.kaj-wait "Waiting for the pane…"]
+       (into [:div.kaj-reader-body] (md/render plain app/highlighted)))]))
 
 (defn- kbd-sink []
   [:input.kaj-kbd-sink
@@ -599,46 +943,146 @@
     :spellcheck false
     :replicant/on-mount (fn [{:replicant/keys [node]}] (reset! kbd-ref node))
     :replicant/on-unmount (fn [_] (reset! kbd-ref nil))
-    :on {:input (fn [e]
+    :on {:focus (fn [_] (swap! tstate assoc :kbd-live true))
+         :blur (fn [_] (swap! tstate assoc :kbd-live false))
+         :paste (fn [e]
+                  (.preventDefault e)
+                  (when-let [cd (.-clipboardData e)]
+                    (let [txt (.getData cd "text")]
+                      (when (and (string? txt) (pos? (.-length txt)))
+                        (send-paste! txt)))))
+         :input (fn [e]
                   (let [el (.-target e)
                         v (.-value el)]
                     (set! (.-value el) "")
                     (when (pos? (.-length v))
-                      (send-input! v))))
+                      (send-input! (encode-text v (active-mods)))
+                      (clear-once-mods!))))
          :keydown (fn [e]
                     (when-let [vt (keydown->vt e)]
                       (.preventDefault e)
-                      (send-input! vt)))}}])
+                      (send-input! vt)
+                      (clear-once-mods!)))}}])
 
-(defn- set-font! [step]
-  (swap! tstate (fn [s]
-                  (let [i (or (first (keep-indexed (fn [i px] (when (>= px (:font-px s)) i)) font-sizes)) 3)]
-                    (assoc s :font-px (nth font-sizes (max 0 (min (dec (count font-sizes)) (+ i step))))))))
-  (save-prefs!))
+;; ---------------------------------------------------------------------------
+;; Input Controls (Sticky Modifiers & Expandable Drawers)
+;; ---------------------------------------------------------------------------
 
-(defn- status-label [ts]
-  (cond (:reconnecting ts) "Reconnecting…"
-        (:connected ts) (if (= :ws (:transport ts)) "Live" "Polling")
-        :else "Offline"))
+(defn- mod-chip [k label state]
+  [:button.chip.kaj-mod
+   {:key (name k)
+    :type "button"
+    :class (case state :once "mod-once" :lock "mod-lock" nil)
+    :aria-pressed (if (= :off state) "false" "true")
+    :on {:mousedown keep-kbd-focus
+         :click (fn [_] (toggle-mod! k))}}
+   (case state
+     :once (str label " •")
+     :lock (str label " ⇪")
+     label)])
 
-(def ^:private keys-row
-  [["Esc" "\u001b"] ["Tab" "\t"] ["^C" "\u0003"] ["^D" "\u0004"] ["^L" "\u000c"] ["^R" "\u0012"]
-   ["←" "\u001b[D"] ["↑" "\u001b[A"] ["↓" "\u001b[B"] ["→" "\u001b[C"] ["⏎" "\r"]])
+(defn- key-btn [lbl on-tap & [extra-class]]
+  [:button.chip.kaj-key
+   {:key lbl
+    :type "button"
+    :class extra-class
+    :on {:mousedown keep-kbd-focus
+         :click (fn [_] (on-tap))}}
+   lbl])
+
+(def ^:private more-shortcuts
+  [["^C" "\u0003"] ["^D" "\u0004"] ["^Z" "\u001a"] ["^L" "\u000c"]
+   ["^A" "\u0001"] ["^E" "\u0005"] ["^R" "\u0012"] ["^U" "\u0015"]
+   ["^W" "\u0017"] ["^K" "\u000b"] ["^P" "\u0010"] ["^N" "\u000e"]
+   ["Alt+Spc" "\u001b "] ["S-Tab" "\u001b[Z"]])
+
+(def ^:private more-nav-keys
+  [["Home" "Home"] ["End" "End"] ["PgUp" "PageUp"] ["PgDn" "PageDown"]
+   ["Del" "Delete"] ["Ins" "Insert"] ["Space" "Space"]])
+
+(def ^:private shell-symbols
+  ["/" "-" "|" "~" "`" "\\" "_" "$" "*" "&" ";" ":" "=" "<" ">" "[" "]" "{" "}" "\"" "'"])
+
+(def ^:private fn-keys
+  ["F1" "F2" "F3" "F4" "F5" "F6" "F7" "F8" "F9" "F10" "F11" "F12"])
+
+(defn- drawer-view [{:keys [drawer]}]
+  (when drawer
+    [:div.kaj-drawer
+     [:div.kaj-drawer-tabs
+      (for [[tab lbl] [[:more "Shortcuts"] [:sym "Symbols"] [:fn "F1–F12"]]]
+        [:button.chip.kaj-mini
+         {:key (name tab)
+          :type "button"
+          :class (when (= drawer tab) "on")
+          :on {:mousedown keep-kbd-focus
+               :click (fn [_] (swap! tstate assoc :drawer tab))}}
+         lbl])
+      [:button.chip.kaj-mini.kaj-drawer-close
+       {:type "button"
+        :aria-label "Close extra keys"
+        :on {:mousedown keep-kbd-focus
+             :click (fn [_] (swap! tstate assoc :drawer nil))}}
+       "✕"]]
+     (case drawer
+       :more
+       [:div.kaj-drawer-body
+        [:div.kaj-drawer-row
+         (for [[lbl seq-str] more-shortcuts]
+           (key-btn lbl #(do (send-input! seq-str) (clear-once-mods!))))]
+        [:div.kaj-drawer-row
+         (for [[lbl kname] more-nav-keys]
+           (key-btn lbl #(send-named-key! kname)))
+         (key-btn "Paste" paste-from-clipboard! "kaj-act")]]
+
+       :sym
+       [:div.kaj-drawer-row
+        (for [sym shell-symbols]
+          (key-btn sym #(send-char-with-mods! sym) "kaj-sym"))]
+
+       :fn
+       [:div.kaj-drawer-row
+        (for [fk fn-keys]
+          (key-btn fk #(send-named-key! fk)))]
+
+       nil)]))
+
+(defn- mod-banner [{:keys [ctrl alt shift]}]
+  (let [parts (cond-> []
+                (not= :off ctrl) (conj (if (= :lock ctrl) "Ctrl ⇪" "Ctrl"))
+                (not= :off alt) (conj (if (= :lock alt) "Alt ⇪" "Alt"))
+                (not= :off shift) (conj (if (= :lock shift) "Shift ⇪" "Shift")))]
+    (when (seq parts)
+      [:div.kaj-mod-banner
+       [:span (str (str/join " + " parts) " armed — tap a key or type in ⌨")]
+       [:button.link {:type "button"
+                      :on {:mousedown keep-kbd-focus
+                           :click (fn [_] (swap! tstate assoc :mods default-mods))}}
+        "Clear"]])))
+
+;; ---------------------------------------------------------------------------
+;; Main View
+;; ---------------------------------------------------------------------------
 
 (defn view [_app-state]
   (let [ts @tstate
         tabs (get-in ts [:status :tabs])
         has-table? (boolean (table-cols (:table ts)))
         table-total (or (get-in ts [:table :total]) (count (get-in ts [:table :rows])))
-        mode (if (and (= :table (:view-mode ts)) has-table?) :table :screen)]
+        mode (if (and (= :table (:view-mode ts)) (not has-table?))
+               :screen
+               (:view-mode ts))
+        mods (:mods ts)
+        drawer (:drawer ts)]
     [:section.list.kaj-term
      [:header.lh
       [:a.link {:href "#" :on {:click (fn [e] (.preventDefault e) (app/go! "#"))}} "← varv"]
-      [:h1 "Term"]
+      [:h1 "kaj"]
       [:span.kaj-status
-       {:class (cond (:reconnecting ts) "wait" (:connected ts) "on" :else "off")
-        :title (str "generation " (:last-gen ts))}
-       (status-label ts)]
+       {:class (cond (:connected ts) "on" (:reconnecting ts) "wait" :else "off")}
+       (cond (:reconnecting ts) "Reconnecting…"
+             (:connected ts) (str (if (= :ws (:transport ts)) "ws " "http ") "g" (:last-gen ts))
+             :else "Offline")]
       [:button.chip {:type "button" :on {:click (fn [_] (ctl! "tab.new" nil))}} "+ Tab"]]
 
      (when (seq tabs)
@@ -654,14 +1098,28 @@
            (str (inc idx) ": " (:title t))])])
 
      [:div.chips.kaj-view-bar
+      [:button.chip {:type "button"
+                     :class (when (= :screen mode) "on")
+                     :on {:click (fn [_] (swap! tstate assoc :view-mode :screen))}}
+       "Screen"]
+      [:button.chip.kaj-reader-chip
+       {:type "button"
+        :class (when (= :reader mode) "on")
+        :on {:click (fn [_] (swap! tstate assoc :view-mode :reader))}}
+       "Reader"]
       (when has-table?
-        (list
-         [:button.chip {:key "screen" :type "button" :class (when (= :screen mode) "on")
-                        :on {:click (fn [_] (swap! tstate assoc :view-mode :screen))}}
-          "Screen"]
-         [:button.chip {:key "table" :type "button" :class (when (= :table mode) "on")
-                        :on {:click (fn [_] (swap! tstate assoc :view-mode :table))}}
-          (str "Table (" table-total ")")]))
+        [:button.chip {:type "button"
+                       :class (when (= :table mode) "on")
+                       :on {:click (fn [_] (swap! tstate assoc :view-mode :table))}}
+         (str "Table (" table-total ")")])
+      [:button.chip.kaj-wrap {:type "button"
+                              :class (when (:wrap ts) "on")
+                              :aria-pressed (str (boolean (:wrap ts)))
+                              :on {:click (fn [_]
+                                            (swap! tstate (fn [s] (-> s (update :wrap not) (assoc :view-mode :screen))))
+                                            (reset! stuck true)
+                                            (save-prefs!))}}
+       (if (:wrap ts) "Wrap" "Cols")]
       [:button.chip.kaj-history-chip
        {:type "button"
         :class (when (:history ts) "on")
@@ -671,56 +1129,68 @@
        (cond (:history-loading ts) "History…"
              (:history ts) (str "History (" (count (get-in ts [:history :lines])) ")")
              :else "History")]
-      [:button.chip.kaj-wrap {:type "button"
-                              :class (when (:wrap ts) "on")
-                              :aria-pressed (str (boolean (:wrap ts)))
-                              :on {:click (fn [_] (swap! tstate update :wrap not) (reset! stuck true) (save-prefs!))}}
-       "Wrap"]
       [:button.chip.kaj-smaller {:type "button" :aria-label "Smaller text"
                                  :on {:click (fn [_] (set-font! -1))}} "A−"]
       [:span.kaj-font (str (:font-px ts) "px")]
       [:button.chip.kaj-bigger {:type "button" :aria-label "Larger text"
                                 :on {:click (fn [_] (set-font! 1))}} "A+"]
+      [:button.chip.kaj-mini
+       {:type "button"
+        :class (when (:copied ts) "on")
+        :on {:click (fn [_] (copy-output!))}}
+       (if (:copied ts) "Copied" "Copy")]
       [:span.kaj-size (str (:cols ts) "×" (:rows ts))]]
 
      (when-let [err (:error ts)] [:p.kaj-err err])
 
-     (if (= :table mode)
-       (table-view ts)
-       [:div.kaj-screen-wrap
-        (kbd-sink)
-        (screen-view ts)])
+     [:div.kaj-screen-wrap
+      (kbd-sink)
+      (case mode
+        :table (table-view ts)
+        :reader (reader-view ts)
+        (screen-view ts))]
+
+     (mod-banner mods)
 
      [:div.kaj-keys
-      (for [[lbl seq-str] keys-row]
-        [:button.chip {:key lbl :type "button" :on {:click (fn [_] (send-input! seq-str))}} lbl])]
+      (mod-chip :ctrl "Ctrl" (:ctrl mods))
+      (mod-chip :alt "Alt" (:alt mods))
+      (mod-chip :shift "Shift" (:shift mods))
+      (key-btn "Esc" #(send-named-key! "Escape"))
+      (key-btn "^C" #(do (send-input! "\u0003") (clear-once-mods!)))
+      (key-btn (if (not= :off (:shift mods)) "S-Tab" "Tab") #(send-named-key! "Tab"))
+      (key-btn "←" #(send-named-key! "ArrowLeft"))
+      (key-btn "↑" #(send-named-key! "ArrowUp"))
+      (key-btn "↓" #(send-named-key! "ArrowDown"))
+      (key-btn "→" #(send-named-key! "ArrowRight"))
+      (key-btn "⌫" #(send-named-key! "Backspace"))
+      (key-btn "⏎" #(send-named-key! "Enter"))
+      (key-btn (if drawer "Less" "More")
+               #(swap! tstate update :drawer (fn [d] (if d nil :more)))
+               (if drawer "kaj-more-pin on" "kaj-more-pin"))]
+
+     (drawer-view ts)
 
      [:form.kaj-cmdbar
       {:on {:submit (fn [e] (.preventDefault e) (send-line!))}}
+      [:button.kaj-kbd-btn
+       {:type "button"
+        :class (when (:kbd-live ts) "on")
+        :aria-label "Toggle live keyboard"
+        :title "Live key-by-key keyboard"
+        :on {:click (fn [_] (toggle-kbd!))}}
+       (if (:kbd-live ts) "⌨ Live" "⌨")]
       [:input.kaj-cmd-input
        {:type "text"
         :value (:input ts)
-        :placeholder "Command for the pane"
-        :enterkeyhint "send"
+        :placeholder "Type command…"
         :autocomplete "off"
-        :autocorrect "off"
         :autocapitalize "off"
         :spellcheck false
         :on {:input (fn [e] (swap! tstate assoc :input (.. e -target -value)))}}]
       [:button.send {:type "submit"} "Send"]]]))
 
-(defn- disconnect!
-  "Close the stream and stop polling, when the Term tab is left."
-  []
-  (clear-reconnect-timer!)
-  (stop-fallback-poll!)
-  (when-let [ws (:ws @ws-conn)]
-    (swap! ws-conn assoc :ws nil)
-    (try (.close ws) (catch :default _ nil)))
-  (swap! tstate assoc :connected false :reconnecting false))
-
 (defn route! [_sub]
-  (reset! stuck true)
   (swap! ws-conn assoc :backoff-ms min-backoff-ms)
   (connect-ws!))
 
@@ -740,10 +1210,6 @@
                          (when (term-active?)
                            (swap! ws-conn assoc :backoff-ms min-backoff-ms)
                            (connect-ws!))))
-    (add-watch app/state ::leave
-               (fn [_ _ old new]
-                 (when (and (= :term (first (:view old))) (not= :term (first (:view new))))
-                   (disconnect!))))
     (add-watch tstate ::render (fn [_ _ _ _] (swap! app/state assoc :kaj-tick (js/Date.now))))
     true))
 

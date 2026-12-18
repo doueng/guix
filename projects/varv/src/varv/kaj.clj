@@ -268,6 +268,19 @@
      (let [b64 (.encodeToString (Base64/getEncoder) (.getBytes ^String text "UTF-8"))]
        (send-command path (str "input " pane-id " " b64))))))
 
+(defn paste!
+  "Forward UTF-8 paste text to PANE-ID's PTY via `kaj ctl paste <id> <b64>`
+  (wraps in DEC ?2004 bracketed paste when active in the pane)."
+  ([pane-id text] (paste! (socket-path) pane-id text))
+  ([path pane-id text]
+   (cond
+     (not (valid-pane-id? pane-id)) {:ok false :error "invalid pane-id"}
+     (not (string? text)) {:ok false :error "invalid text"}
+     (> (count text) 16384) {:ok false :error "paste too large"}
+     :else
+     (let [b64 (.encodeToString (Base64/getEncoder) (.getBytes ^String text "UTF-8"))]
+       (send-command path (str "paste " pane-id " " b64))))))
+
 (defn- normalize-ctl-req
   "Accept either {:op \"tab.select\" :arg 2} or {:cmd \"tab.select 2\"}."
   [req]

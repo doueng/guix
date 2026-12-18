@@ -494,49 +494,85 @@ button:disabled { opacity: 0.5; }
 .confirm .plain { color: var(--teal); background: transparent; border: 1px solid var(--teal); }
 .laptop code.path { display: block; margin-top: 4px; white-space: nowrap; overflow-x: auto; }
 
-/* The Term tab (T571): the pane's grid as HTML lines in a box of its own that
-   scrolls, the controls above and the keys and command line below it fixed. */
-.kaj-term { overflow: hidden; padding-bottom: calc(env(safe-area-inset-bottom) + 4px); }
+/* The Term tab (T571): warm-paper HTML lines + scrollback, Markdown Reader,
+   sticky Ctrl/Alt/Shift modifiers, expandable key drawers & skal table. */
+.kaj-term { position: relative; overflow: hidden; padding-bottom: calc(env(safe-area-inset-bottom) + 4px); }
 .kaj-term .lh h1 { font-size: 20px; }
 .kaj-term .chips { padding-top: 8px; padding-bottom: 0; }
-.kaj-term .chip { min-height: 34px; padding: 0 12px; }
+.kaj-term .chip { min-height: 34px; padding: 0 11px; }
 .kaj-view-bar { align-items: center; }
 .kaj-font, .kaj-size { flex: none; color: var(--muted); font: 600 12px/1 var(--sans); white-space: nowrap; }
 .kaj-size { margin-left: auto; }
+.kaj-mini { min-height: 32px; padding: 0 10px; font-size: 13px; }
 .kaj-status { font: var(--label); letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); white-space: nowrap; }
 .kaj-status.on { color: var(--teal); }
 .kaj-status.wait { color: #b5651d; }
 .kaj-status.off { color: var(--claret); }
-.kaj-err { margin: 6px 14px; padding: 6px 10px; color: var(--claret); background: #fff; border-left: 3px solid var(--claret); font: 14px/1.35 var(--sans); }
+.kaj-err { margin: 6px 12px 0; padding: 6px 10px; color: var(--claret); background: #fff; border-left: 3px solid var(--claret); font: 14px/1.35 var(--sans); }
 .kaj-screen-wrap { position: relative; flex: 1 1 auto; min-height: 120px; display: flex; margin: 8px 8px 0; }
+.kaj-screen-wrap > .kaj-table { margin: 0; }
 .kaj-screen {
   flex: 1; min-width: 0;
   overflow: auto; overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  padding: 6px 8px;
-  color: rgb(205,214,244);
-  background: rgb(30,30,46);
-  border: 1px solid #45475a;
-  border-radius: 8px;
+  padding: 8px 10px;
+  color: var(--ink);
+  background: #fffaf5;
+  border: 1px solid var(--rule);
+  border-top: 2px solid var(--black);
+  border-radius: 4px;
   font-family: var(--mono);
-  line-height: 1.3;
+  line-height: 1.4;
   cursor: text;
   -webkit-user-select: text; user-select: text;
 }
 /* One .kaj-line per line: with Wrap on, kaj rows that ran on into the next
    are inline spans of one line, wrapped at the phone's width. */
-.kaj-line, .kaj-hline { min-height: 1.3em; }
+.kaj-line, .kaj-hline { min-height: 1.4em; }
 .kaj-screen.wrap .kaj-line, .kaj-screen.wrap .kaj-hline { white-space: pre-wrap; overflow-wrap: anywhere; }
 .kaj-screen.cols .kaj-line, .kaj-screen.cols .kaj-hline { white-space: pre; width: max-content; }
 .kaj-screen.wrap .kaj-row { display: inline; }
 .kaj-screen.cols .kaj-row { display: block; }
-.kaj-history { color: #a6adc8; }
-.kaj-live-mark { display: flex; align-items: center; gap: 8px; margin: 4px 0; color: #7f849c; font: 600 11px/1 var(--sans); text-transform: uppercase; letter-spacing: 0.05em; }
-.kaj-live-mark::before, .kaj-live-mark::after { content: ""; flex: 1; border-top: 1px dashed #45475a; }
-.kaj-cursor { outline: 1px solid #cba6f7; background: rgba(203,166,247,0.6); color: rgb(30,30,46); }
-.kaj-wait { margin: 0; color: #a6adc8; font-style: italic; }
+.kaj-history { color: var(--muted); }
+.kaj-live-mark { display: flex; align-items: center; gap: 8px; margin: 6px 0; color: var(--muted); font: 600 11px/1 var(--sans); text-transform: uppercase; letter-spacing: 0.05em; }
+.kaj-live-mark::before, .kaj-live-mark::after { content: ""; flex: 1; border-top: 1px dashed var(--rule); }
+.kaj-cursor { background: var(--claret); color: #fffaf5; border-radius: 1px; }
+.kaj-link { color: var(--teal); text-decoration: underline; text-underline-offset: 2px; }
+.kaj-ref { color: var(--claret); font-weight: 600; text-decoration: none; border-bottom: 1px solid var(--claret); }
+.kaj-wait { margin: 16px 0; text-align: center; color: var(--muted); font: italic 15px/1.4 var(--serif); }
+.kaj-reader {
+  flex: 1; min-width: 0;
+  overflow: auto; overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px 14px;
+  color: var(--ink);
+  background: #fffaf5;
+  border: 1px solid var(--rule);
+  border-top: 2px solid var(--black);
+  border-radius: 4px;
+  font: 16px/1.55 var(--serif);
+  -webkit-user-select: text; user-select: text;
+}
+.kaj-reader-body { overflow-wrap: anywhere; }
+.kaj-reader-body h3 { margin: 14px 0 6px; padding: 0; border: 0; color: var(--black); font: 600 18px/1.25 var(--serif); text-transform: none; letter-spacing: 0; }
+.kaj-reader-body > h3:first-child { margin-top: 0; }
+.kaj-reader-body p { margin: 0 0 10px; white-space: pre-wrap; }
+.kaj-reader-body pre {
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--teal);
+  overflow-x: auto;
+  font: 13px/1.4 var(--mono);
+}
+.kaj-reader-body code { font: 13.5px/1.35 var(--mono); background: var(--wheat); padding: 1px 4px; border-radius: 2px; }
+.kaj-reader-body pre code { background: none; padding: 0; }
+.kaj-reader-body blockquote { margin: 8px 0 10px; padding: 4px 12px; color: var(--muted); border-left: 3px solid var(--rule); }
+.kaj-reader-body ul, .kaj-reader-body ol { margin: 6px 0 10px; padding-left: 1.3em; }
+.kaj-reader-body a { color: var(--teal); }
 .kaj-kbd-sink {
-  position: absolute;
+  position: fixed;
   top: 0;
   left: 0;
   width: 1px;
@@ -547,27 +583,79 @@ button:disabled { opacity: 0.5; }
   font-size: 16px;
   pointer-events: none;
 }
-.kaj-keys { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 8px 2px; }
-.kaj-keys .chip { min-width: 44px; min-height: 36px; padding: 0 8px; font: 600 14px/1 var(--mono); }
+.kaj-mod-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 6px 8px 0;
+  padding: 5px 10px;
+  background: var(--wheat);
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--teal);
+  font: 600 12.5px/1.2 var(--sans);
+  color: var(--ink);
+}
+.kaj-keys { flex: none; display: flex; flex-wrap: wrap; gap: 5px; padding: 6px 8px 2px; }
+.kaj-keys .chip { min-width: 38px; min-height: 34px; padding: 0 9px; font: 600 13px/1 var(--mono); border-radius: 6px; user-select: none; -webkit-user-select: none; }
+.kaj-mod.mod-once { color: #fff; background: var(--teal); border-color: var(--teal); }
+.kaj-mod.mod-lock { color: #fff; background: var(--claret); border-color: var(--claret); }
+.kaj-more-pin { color: var(--teal); border-color: var(--teal); }
+.kaj-more-pin.on { color: #fff; background: var(--black); border-color: var(--black); }
+.kaj-drawer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 8px 2px;
+  padding: 8px;
+  background: var(--wheat);
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+}
+.kaj-drawer-tabs { display: flex; align-items: center; gap: 6px; }
+.kaj-drawer-close { margin-left: auto; }
+.kaj-drawer-body { display: flex; flex-direction: column; gap: 6px; }
+.kaj-drawer-row { display: flex; flex-wrap: wrap; gap: 5px; }
+.kaj-drawer .kaj-key { min-height: 34px; padding: 0 10px; font: 600 12.5px/1 var(--mono); border-radius: 6px; }
+.kaj-drawer .kaj-sym { min-width: 34px; padding: 0 8px; text-align: center; font-size: 15px; }
+.kaj-drawer .kaj-act { color: var(--teal); border-color: var(--teal); }
 .kaj-cmdbar {
   flex: none;
   display: flex;
-  gap: 8px;
+  gap: 6px;
   padding: 6px 10px calc(env(safe-area-inset-bottom) + 4px);
+}
+.kaj-kbd-btn {
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  color: var(--ink);
+  background: #fff;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  font: 600 14px/1 var(--sans);
+}
+.kaj-kbd-btn.on {
+  color: #fff;
+  background: var(--teal);
+  border-color: var(--teal);
 }
 .kaj-cmd-input {
   flex: 1;
   min-width: 0;
   min-height: 44px;
   padding: 8px 10px;
-  color: #cdd6f4;
-  background: #181825;
-  border: 1px solid #45475a;
-  border-radius: 6px;
+  color: var(--ink);
+  background: #fff;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
   font: 16px/1.3 var(--mono);
   -webkit-appearance: none;
 }
-.kaj-cmd-input::placeholder { color: #7f849c; }
+.kaj-cmd-input::placeholder { color: var(--muted); }
 .kaj-table {
   flex: 1;
   display: flex;

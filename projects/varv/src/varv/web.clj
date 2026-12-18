@@ -800,6 +800,14 @@
                     (kaj-ws-push-frame! ch lock state-atom)
                     (wake/poke! waker))
 
+                  "paste"
+                  (let [pid (if (some? (:pane_id req))
+                              (str (:pane_id req))
+                              (:pane-id @state-atom))]
+                    (kaj/paste! pid (str (:text req)))
+                    (kaj-ws-push-frame! ch lock state-atom)
+                    (wake/poke! waker))
+
                   "ctl"
                   (do
                     (kaj/ctl! req)
@@ -844,6 +852,15 @@
                                 (catch Exception _ nil))]
                   (if (and (map? body) (some? (:pane_id body)) (string? (:text body)))
                     (json-response 200 (kaj/send-input! (:pane_id body) (:text body)))
+                    (json-response 400 {:error "Invalid JSON body"}))))
+
+    (= uri "/api/kaj/paste")
+    (cond (not= :post request-method) (json-response 405 {:error "Method not allowed"})
+          (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
+          :else (let [body (try (json/parse-string (slurp (:body request)) true)
+                                (catch Exception _ nil))]
+                  (if (and (map? body) (some? (:pane_id body)) (string? (:text body)))
+                    (json-response 200 (kaj/paste! (:pane_id body) (:text body)))
                     (json-response 400 {:error "Invalid JSON body"}))))
 
     (= uri "/api/kaj/ctl")

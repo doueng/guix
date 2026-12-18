@@ -40,7 +40,7 @@
                               "origin" "https://evil.example"}})]
         (is (= 403 (:status res)))))
 
-    (testing "POST /api/kaj/ctl and /api/kaj/input enforce same-origin CSRF gate"
+    (testing "POST /api/kaj/ctl, /api/kaj/input, and /api/kaj/paste enforce same-origin CSRF gate"
       (let [res (h {:uri "/api/kaj/ctl" :request-method :post
                     :headers {"tailscale-user-login" "alice@tailnet"
                               "host" "box.tail.ts.net"
@@ -55,12 +55,27 @@
                               "content-type" "application/json"}
                     :body (java.io.ByteArrayInputStream. (.getBytes "{\"pane_id\":1,\"text\":\"ls\\r\"}" "UTF-8"))})]
         (is (= 403 (:status res))))
+      (let [res (h {:uri "/api/kaj/paste" :request-method :post
+                    :headers {"tailscale-user-login" "alice@tailnet"
+                              "host" "box.tail.ts.net"
+                              "origin" "https://evil.example"
+                              "content-type" "application/json"}
+                    :body (java.io.ByteArrayInputStream. (.getBytes "{\"pane_id\":1,\"text\":\"hello\"}" "UTF-8"))})]
+        (is (= 403 (:status res))))
       (let [res (h {:uri "/api/kaj/input" :request-method :post
                     :headers {"tailscale-user-login" "alice@tailnet"
                               "host" "box.tail.ts.net"
                               "origin" "https://box.tail.ts.net"
                               "content-type" "application/json"}
                     :body (java.io.ByteArrayInputStream. (.getBytes "{\"pane_id\":1,\"text\":\"ls\\r\"}" "UTF-8"))})]
+        (is (= 200 (:status res)))
+        (is (map? (json/parse-string (body-str res) true))))
+      (let [res (h {:uri "/api/kaj/paste" :request-method :post
+                    :headers {"tailscale-user-login" "alice@tailnet"
+                              "host" "box.tail.ts.net"
+                              "origin" "https://box.tail.ts.net"
+                              "content-type" "application/json"}
+                    :body (java.io.ByteArrayInputStream. (.getBytes "{\"pane_id\":1,\"text\":\"hello\"}" "UTF-8"))})]
         (is (= 200 (:status res)))
         (is (map? (json/parse-string (body-str res) true)))))
 
@@ -71,7 +86,7 @@
         (is (str/includes? csp "connect-src 'self' wss:;"))
         (is (str/includes? (body-str idx) "data-name=\"term\""))))
 
-    (testing "Lazy /term.cljs asset uses binary WebSocket, the HTML grid renderer and skal table UI"
+    (testing "Lazy /term.cljs asset uses binary WebSocket, warm-paper HTML/Reader views, sticky modifiers, and skal table UI"
       (let [term (h {:uri "/term.cljs" :request-method :get :headers {"tailscale-user-login" "alice@tailnet"}})
             term-txt (body-str term)]
         (is (= 200 (:status term)))
@@ -80,9 +95,14 @@
         (is (str/includes? term-txt "arraybuffer"))
         (is (str/includes? term-txt "tg/row-segments"))
         (is (= 200 (:status (h {:uri "/termgrid.cljc" :request-method :get :headers {"tailscale-user-login" "alice@tailnet"}}))))
+        (is (str/includes? term-txt "reader-view"))
+        (is (str/includes? term-txt "paper-fg"))
+        (is (str/includes? term-txt "encode-named-key"))
+        (is (str/includes? term-txt "mod-chip"))
         (is (str/includes? term-txt ":replicant/on-mount"))
         (is (str/includes? term-txt ":replicant/on-update"))
-        (is (str/includes? term-txt "/api/kaj/input"))))))
+        (is (str/includes? term-txt "/api/kaj/input"))
+        (is (str/includes? term-txt "/api/kaj/paste"))))))
 
 (deftest kaj-binary-delta-encode-decode-roundtrip
   (let [raw (kaj/encode-delta-frame
@@ -179,6 +199,7 @@
         status-atom (atom {:ok true :active 0
                            :tabs [{:id 1 :title "skal"} {:id 2 :title "shell"}]})
         inputs (atom [])
+        pastes (atom [])
         ctls (atom [])
         bin-q (LinkedBlockingQueue.)
         txt-q (LinkedBlockingQueue.)]
@@ -204,6 +225,11 @@
                                       ([_ pid txt]
                                        (swap! inputs conj [(str pid) txt])
                                        {:ok true}))
+                    kaj/paste! (fn
+                                 ([pid txt] (kaj/paste! nil pid txt))
+                                 ([_ pid txt]
+                                  (swap! pastes conj [(str pid) txt])
+                                  {:ok true :bracketed true}))
                     kaj/ctl! (fn
                                ([req] (kaj/ctl! nil req))
                                ([_ req]
@@ -263,13 +289,15 @@
               ;; Ack gen 4 to clear window
               (ws/send! client (json/generate-string {:type "ack" :gen 4})))
 
-            (testing "WS input and ctl commands forward to kaj and push updated status"
+            (testing "WS input, paste, and ctl commands forward to kaj and push updated status"
               (ws/send! client (json/generate-string {:type "input" :pane_id 1 :text "ls\r"}))
+              (ws/send! client (json/generate-string {:type "paste" :pane_id 1 :text "multi\nline"}))
               (ws/send! client (json/generate-string {:type "ctl" :cmd "tab.new"}))
               (let [st (poll-q txt-q 2000)]
                 (is (= "status" (:type st)))
                 (is (= 3 (count (:tabs st))))
                 (is (= [["1" "ls\r"]] @inputs))
+                (is (= [["1" "multi\nline"]] @pastes))
                 (is (= "tab.new" (:cmd (first @ctls))))))
 
             (testing "Updated ~/.local/state/kaj/values/<id>.edn triggers structured table push"
