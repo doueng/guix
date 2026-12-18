@@ -1,0 +1,59 @@
+#!/usr/bin/env snabb
+(ns factd.test
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.edn :as edn]
+            [clojure.string :as str]))
+
+(def here (str (fs/canonicalize (fs/parent *file*))))
+(def repo-root (str (fs/canonicalize (str here "/../../.."))))
+
+(defn- ensure-virke-link! []
+  (let [deps-dir (str here "/deps")
+        link (str deps-dir "/virke")]
+    (when-not (fs/exists? link)
+      (fs/create-dirs deps-dir)
+      (let [target (or (System/getenv "VIRKE_DIR")
+                       (str (System/getenv "HOME") "/projects/virke"))]
+        (fs/create-sym-link link target)))))
+
+(defn- zig-build [& args]
+  (ensure-virke-link!)
+  (apply p/shell {:dir here :out *err*}
+         "guix" "shell" "-L" (str repo-root "/modules")
+         "-e" "(@ (engstrand packages zig) zig-0.17)" "--"
+         "zig" "build" args))
+
+(defn- test-live-daemon! [bin]
+  (let [tmp (str (fs/create-temp-dir {:prefix "factd-live-"}))
+        sdir (str tmp "/state")
+        rdir (str tmp "/run")
+        proc (p/process [bin "serve" "--dir" sdir "--runtime-dir" rdir]
+                        {:out :string :err :string})]
+    (try
+      ;; Wait for factd ping to succeed
+      (loop [i 0]
+        (let [res (p/sh [bin "ping" "--runtime-dir" rdir])]
+          (cond
+            (zero? (:exit res)) :ready
+            (>= i 40) (throw (ex-info "factd did not respond to ping" {:res res}))
+            :else (do (Thread/sleep 50) (recur (inc i))))))
+      (let [st (p/sh [bin "status" "--runtime-dir" rdir])]
+        (assert (zero? (:exit st)) (str "status failed: " st))
+        (let [m (edn/read-string (:out st))]
+          (assert (pos? (:manifest-gen m)) (str "expected positive manifest-gen: " m))
+          (assert (zero? (:rejected-privacy m)))))
+      (let [sl (p/sh [bin "seal" "--runtime-dir" rdir])]
+        (assert (zero? (:exit sl)) (str "seal failed: " sl)))
+      (println "factd live test passed")
+      (finally
+        (.destroy (:proc proc))
+        (try (.waitFor (:proc proc)) (catch Exception _))
+        (fs/delete-tree tmp)))))
+
+(defn -main []
+  (zig-build "test")
+  (zig-build "--release=safe")
+  (test-live-daemon! (str here "/zig-out/bin/factd")))
+
+(-main)

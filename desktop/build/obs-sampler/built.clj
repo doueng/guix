@@ -8,6 +8,12 @@
 (defn zig-build
   "Run zig build ARGS here, with SQLite's amalgamation unpacked from Guix's source."
   [& args]
+  (let [deps-dir (str here "/deps")
+        link (str deps-dir "/virke")]
+    (when-not (fs/exists? link)
+      (fs/create-dirs deps-dir)
+      (fs/create-sym-link link (or (System/getenv "VIRKE_DIR")
+                                   (str (System/getenv "HOME") "/projects/virke")))))
   (let [src (str/trim (:out (p/shell {:out :string} "guix" "build" "--source" "sqlite")))
         dir (str (fs/create-temp-dir {:prefix "obs-sampler-sqlite-"}))]
     (try

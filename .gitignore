@@ -11,6 +11,7 @@ __pycache__/
 zig-cache/
 zig-out/
 zig-pkg/
+desktop/build/*/deps/
 target/
 node_modules/
 .shadow-cljs/

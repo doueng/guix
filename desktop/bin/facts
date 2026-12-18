@@ -1,0 +1,131 @@
+#!/usr/bin/env snabb
+;; facts: CLI for virke.facts — status, Datalog queries, reactive watch,
+;; physical privacy redaction (forget), and Desktop Time Machine checkpoint/restore.
+(ns facts.cli
+  (:require [clojure.edn :as edn]
+            [clojure.pprint :as pp]
+            [clojure.string :as str]
+            [babashka.process :as proc]))
+
+(defn- facts-ns []
+  (when (find-ns 'snabb.facts)
+    (ns-publics 'snabb.facts)))
+
+(defn- require-facts! []
+  (or (facts-ns)
+      (do (binding [*out* *err*]
+            (println "facts: this snabb binary does not include snabb.facts (rebuild snabb with virke.facts)"))
+          (System/exit 2))))
+
+(defn- call-f [sym & args]
+  (let [f (get (require-facts!) sym)]
+    (apply f args)))
+
+(defn- usage []
+  (println "usage: facts <cmd> [args]")
+  (println "  status                         Show factd & store stats")
+  (println "  q '<datalog-map>'              Run Datalog query over mmap segments")
+  (println "  entity <ns> <key>              List datoms for deterministic entity")
+  (println "  as-of <ns> <key> <attr> [ns]   Point-in-time value for entity+attr")
+  (println "  range [dur-str]                Scan recent datoms (e.g. 10m, 2h)")
+  (println "  watch [:attr ...]              Stream live datoms via factd subscribe")
+  (println "  forget --entity <id>           Physically redact entity from disk")
+  (println "  forget --key <ns> <key>        Physically redact entity by (ns, key)")
+  (println "  seal                           Seal current hot segment")
+  (println "  checkpoint                     Capture Desktop Time Machine keyframe")
+  (println "  restore [t-ns]                 Restore desktop from latest/as-of keyframe"))
+
+(defn- segel-ctl [form]
+  (let [{:keys [exit out]} (proc/sh ["segel" "ctl" (pr-str form)])]
+    (when (zero? exit)
+      (try (edn/read-string out) (catch Exception _ out)))))
+
+(defn- kaj-ctl [& args]
+  (let [{:keys [exit out]} (proc/sh (into ["kaj" "ctl"] args))]
+    (when (zero? exit) (str/trim out))))
+
+(defn- capture-checkpoint! []
+  (let [now-ns (* (System/currentTimeMillis) 1000000)
+        ws-state (segel-ctl [:state])
+        kaj-status (kaj-ctl "status")
+        e-desktop (call-f 'entity-id "desktop/session" "main")
+        datoms (cond-> []
+                 ws-state
+                 (conj {:e e-desktop :a :segel/checkpoint :v ws-state :t now-ns :op :keyframe :producer 2})
+                 (and kaj-status (not (str/blank? kaj-status)))
+                 (conj {:e e-desktop :a :kaj/checkpoint :v kaj-status :t now-ns :op :keyframe :producer 9}))]
+    (if (empty? datoms)
+      (do (println "{:checkpoint :empty}") 0)
+      (let [tx (call-f 'emit-sync! datoms)]
+        (println (pr-str {:checkpoint :ok :tx-seq tx :t-ns now-ns :count (count datoms)}))
+        0))))
+
+(defn- run-restore! [t-ns]
+  (let [h (call-f 'open)]
+    (try
+      (let [e-desktop (call-f 'entity-id "desktop/session" "main")
+            segel-ckpt (call-f 'as-of h e-desktop :segel/checkpoint t-ns)
+            kaj-ckpt (call-f 'as-of h e-desktop :kaj/checkpoint t-ns)]
+        (when segel-ckpt
+          (segel-ctl [:restore-checkpoint segel-ckpt]))
+        (println (pr-str {:restored true
+                          :as-of t-ns
+                          :has-segel (boolean segel-ckpt)
+                          :has-kaj (boolean kaj-ckpt)})))
+      (finally
+        (call-f 'close! h)))))
+
+(defn -main [& args]
+  (let [[cmd & rest-args] args]
+    (case cmd
+      nil (usage)
+      "-h" (usage)
+      "--help" (usage)
+      "status"
+      (let [h (call-f 'open)]
+        (try
+          (pp/pprint {:store (call-f 'stats h)
+                      :daemon (try (call-f 'status) (catch Exception e {:offline (.getMessage e)}))})
+          (finally (call-f 'close! h))))
+      "q"
+      (let [qm (edn/read-string (first rest-args))]
+        (pp/pprint (call-f 'q qm)))
+      "entity"
+      (let [[ns-s key-s] rest-args
+            h (call-f 'open)]
+        (try
+          (pp/pprint (call-f 'entity h (call-f 'entity-id ns-s key-s)))
+          (finally (call-f 'close! h))))
+      "as-of"
+      (let [[ns-s key-s attr-s t-s] rest-args
+            h (call-f 'open)]
+        (try
+          (pp/pprint (call-f 'as-of h (call-f 'entity-id ns-s key-s)
+                             (edn/read-string attr-s)
+                             (when t-s (Long/parseLong t-s))))
+          (finally (call-f 'close! h))))
+      "range"
+      (let [since (or (first rest-args) "10m")]
+        (pp/pprint (call-f 'range {:since since :limit 200})))
+      "watch"
+      (let [attrs (when (seq rest-args) (set (map edn/read-string rest-args)))]
+        (call-f 'watch (cond-> {} attrs (assoc :attrs attrs))
+                (fn [{:keys [t a v e]}]
+                  (println (pr-str {:t t :e e :a a :v v}))
+                  (flush))))
+      "forget"
+      (let [[flag a b] rest-args
+            eid (case flag
+                  "--entity" (Long/parseLong a)
+                  "--key" (call-f 'entity-id a b)
+                  (do (usage) (System/exit 2)))]
+        (println (pr-str {:entity eid :removed (call-f 'forget! eid)})))
+      "seal"
+      (do (call-f 'seal!) (println "sealed"))
+      "checkpoint"
+      (capture-checkpoint!)
+      "restore"
+      (run-restore! (when (first rest-args) (Long/parseLong (first rest-args))))
+      (do (usage) (System/exit 2)))))
+
+(apply -main *command-line-args*)

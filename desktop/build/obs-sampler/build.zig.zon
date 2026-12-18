@@ -1,0 +1,10 @@
+.{
+    .name = .obs_sampler,
+    .version = "0.1.0",
+    .fingerprint = 0xcb68a1bac79fd862,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .virke = .{ .path = "deps/virke" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}

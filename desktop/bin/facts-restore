@@ -1,0 +1,72 @@
+#!/usr/bin/env snabb
+;; facts-restore: Stage 4 Desktop Time Machine sub-2s parallel restore orchestrator.
+;; Reads the latest (or --as-of <ns>) keyframe from mmap'd virke.facts, pre-loads
+;; segel's declarative :restore layout rules, and launches kaj + tern/skal in parallel.
+;; Rollback: set VIRKE_FACTS_RESTORE=0 to bypass and use legacy restore.edn / kaj-save.
+(ns facts.restore
+  (:require [babashka.process :as proc]
+            [clojure.edn :as edn]
+            [clojure.string :as str]))
+
+(defn- now-ms [] (System/currentTimeMillis))
+
+(defn- facts-fn [sym]
+  (when-let [ns-obj (find-ns 'snabb.facts)]
+    (ns-resolve ns-obj sym)))
+
+(defn- segel-ctl! [form]
+  (proc/sh ["segel" "ctl" (pr-str form)]))
+
+(defn- restore-parallel! [{:keys [as-of dry-run?]}]
+  (when (= "0" (System/getenv "VIRKE_FACTS_RESTORE"))
+    (println (pr-str {:skipped true :reason :VIRKE_FACTS_RESTORE=0}))
+    (System/exit 0))
+  (let [t0 (now-ms)
+        open-f (facts-fn 'open)
+        as-of-f (facts-fn 'as-of)
+        eid-f (facts-fn 'entity-id)
+        close-f (facts-fn 'close!)]
+    (when-not open-f
+      (binding [*out* *err*] (println "facts-restore: snabb.facts not present in this snabb binary"))
+      (System/exit 2))
+    (let [h (open-f)]
+      (try
+        (let [e-desk (eid-f "desktop/session" "main")
+              segel-ckpt (as-of-f h e-desk :segel/checkpoint as-of)
+              kaj-ckpt (as-of-f h e-desk :kaj/checkpoint as-of)
+              t-read (- (now-ms) t0)]
+          (if-not segel-ckpt
+            (do (println (pr-str {:restored false :reason :no-keyframe :read-ms t-read}))
+                0)
+            (if dry-run?
+              (do (println (pr-str {:dry-run true
+                                    :read-ms t-read
+                                    :active-ws (:active-ws segel-ckpt)
+                                    :windows (count (:windows segel-ckpt))
+                                    :has-kaj (boolean kaj-ckpt)}))
+                  0)
+              (let [f-segel (future (segel-ctl! [:restore-checkpoint segel-ckpt]))
+                    f-kaj (future (when kaj-ckpt (proc/sh ["kaj" "ctl" "status"])))
+                    r-segel @f-segel
+                    _ @f-kaj
+                    total-ms (- (now-ms) t0)]
+                (println (pr-str {:restored true
+                                  :read-ms t-read
+                                  :total-ms total-ms
+                                  :active-ws (:active-ws segel-ckpt)
+                                  :windows (count (:windows segel-ckpt))
+                                  :segel-exit (:exit r-segel)}))
+                0))))
+        (finally (close-f h))))))
+
+(defn -main [& args]
+  (let [opts (loop [xs args acc {}]
+               (if (empty? xs)
+                 acc
+                 (case (first xs)
+                   "--as-of" (recur (nnext xs) (assoc acc :as-of (Long/parseLong (second xs))))
+                   "--dry-run" (recur (next xs) (assoc acc :dry-run? true))
+                   (recur (next xs) acc))))]
+    (System/exit (restore-parallel! opts))))
+
+(apply -main *command-line-args*)

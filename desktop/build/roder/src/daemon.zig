@@ -7,6 +7,7 @@ const config = @import("config.zig");
 const engine = @import("engine.zig");
 const main = @import("main.zig");
 const synth = @import("synth.zig");
+const facts = @import("facts");
 
 pub const Options = struct {
     config_path: []const u8,
@@ -93,6 +94,11 @@ const State = struct {
     tx_buf: [512]sys.InputEvent = undefined,
     tx_len: u16 = 0,
     tx_inflight: bool = false,
+    facts_ring: ?facts.SpscRing = null,
+    facts_owner: ?[2]u32 = null,
+    last_facts_ms: u64 = 0,
+    last_facts_keys: u64 = 0,
+    sensitive_focus: bool = false,
 };
 
 var spare_doc: edn.Doc = .{ .src = "" };
@@ -212,6 +218,7 @@ pub fn run(o: Options) !void {
 
     stage = "socket";
     st.listen = try listenOn(socket_path, owner);
+    st.facts_owner = owner;
 
     watched_fd.store(kbd, .release);
     stage = "watchdog";
@@ -276,9 +283,47 @@ pub fn run(o: Options) !void {
         st.o.eng.tick(now);
         pump(&st, now);
         flush(&st);
+        maybeFlushFacts(&st, now);
         if (st.spare_ready and st.o.eng.idle()) swap(&st);
         busy_since.store(0, .release);
     }
+}
+
+fn maybeFlushFacts(st: *State, now_ms: u64) void {
+    // Emit aggregated 10-second latency quantiles & coarse key counts only.
+    // Never emit raw keycodes, and pause completely while a password/pinentry/greeter is focused.
+    if (st.sensitive_focus) return;
+    if (now_ms -| st.last_facts_ms < 10_000) return;
+    st.last_facts_ms = now_ms;
+    if (lat.n <= st.last_facts_keys) return;
+
+    if (st.facts_ring == null) {
+        var pbuf: [256]u8 = undefined;
+        const path = if (st.facts_owner) |ow|
+            std.fmt.bufPrint(&pbuf, "/run/user/{d}/virke-facts/rings/roder.ring", .{ow[0]}) catch return
+        else
+            facts.wire.defaultRingPath(&pbuf, "roder") catch return;
+        st.facts_ring = facts.SpscRing.openOrCreate(path, .roder) catch return;
+        if (st.facts_owner) |ow| {
+            var pz: [256]u8 = undefined;
+            @memcpy(pz[0..path.len], path);
+            pz[path.len] = 0;
+            const at_fdcwd: usize = @bitCast(@as(isize, linux.AT.FDCWD));
+            _ = linux.syscall5(.fchownat, at_fdcwd, @intFromPtr(&pz), ow[0], ow[1], 0);
+        }
+    }
+    var r = &(st.facts_ring orelse return);
+    const delta_keys = lat.n - st.last_facts_keys;
+    st.last_facts_keys = lat.n;
+    const tx_ns: i64 = @intCast(now_ms * 1_000_000);
+    const eid = facts.entityId("roder/daemon", "local");
+    const eng = st.o.eng;
+    const cfg = st.o.cfg;
+    const top = if (eng.stack_len > 0) cfg.layer_names[eng.stack[eng.stack_len - 1].layer] else "base";
+    _ = r.pushInt(tx_ns, eid, "roder", "latency-p50-us", @intCast(lat.quantile(50)), .assert);
+    _ = r.pushInt(tx_ns, eid, "roder", "latency-p99-us", @intCast(lat.quantile(99)), .assert);
+    _ = r.pushInt(tx_ns, eid, "roder", "key-bucket", @intCast(delta_keys), .assert);
+    _ = r.pushStr(tx_ns, eid, "roder", "layer", top, .assert);
 }
 
 fn log(comptime fmt: []const u8, args: anytype) void {
@@ -732,6 +777,7 @@ fn request(st: *State, line: []const u8, msg: []u8) []const u8 {
     const eng = st.o.eng;
     const cfg = st.o.cfg;
     if (std.mem.eql(u8, verb, "focus")) {
+        st.sensitive_focus = facts.privacy.isSensitiveFocus(arg, "");
         eng.focus(cfg.appFor(arg));
         return std.fmt.bufPrint(msg, "ok {s}", .{cfg.app_names[eng.app]}) catch "ok";
     }

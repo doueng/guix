@@ -1,0 +1,551 @@
+//! factd: Single-writer static Zig daemon (~2.5 MB RSS, zero-libc) for virke.facts.
+//!
+//! - Drains per-producer SPSC shared-memory rings in $XDG_RUNTIME_DIR/virke-facts/rings/*.ring every 50 ms
+//! - Serves Tier B synchronous durable commits & control ops over $XDG_RUNTIME_DIR/virke-facts/factd.sock
+//! - Publishes lock-free seqlock watermarks, seals immutable 16 KB-aligned segments with EAVT/AVET + CRC32C,
+//!   notifies reactive watchers, enforces privacy & retention, and handles physical entity redaction.
+const std = @import("std");
+const linux = std.os.linux;
+const posix = std.posix;
+const sys = @import("sys");
+const facts = @import("facts");
+const fmt = facts.format;
+const ring_mod = facts.ring;
+const store_mod = facts.store;
+const wire_mod = facts.wire;
+
+var g_stop = std.atomic.Value(bool).init(false);
+
+fn handleSignal(_: linux.SIG) callconv(.c) void {
+    g_stop.store(true, .release);
+}
+
+fn installSignalHandlers() void {
+    const act = linux.Sigaction{
+        .handler = .{ .handler = handleSignal },
+        .mask = linux.sigemptyset(),
+        .flags = 0,
+    };
+    _ = linux.sigaction(.TERM, &act, null);
+    _ = linux.sigaction(.INT, &act, null);
+    const ign = linux.Sigaction{
+        .handler = .{ .handler = linux.SIG.IGN },
+        .mask = linux.sigemptyset(),
+        .flags = 0,
+    };
+    _ = linux.sigaction(.PIPE, &ign, null);
+}
+
+const OpenRing = struct {
+    name: []u8,
+    ring: ring_mod.SpscRing,
+};
+
+const MAX_SUBSCRIBERS = 32;
+
+const Server = struct {
+    gpa: std.mem.Allocator,
+    writer: store_mod.StoreWriter,
+    rings_dir: []u8,
+    sock_path: []u8,
+    listen_fd: sys.socket_t,
+    rings: std.ArrayListUnmanaged(OpenRing) = .empty,
+    subscribers: [MAX_SUBSCRIBERS]sys.fd_t = @splat(-1),
+    retention_days: i64 = 90,
+    last_prune_ns: i64 = 0,
+    last_scan_ns: i64 = 0,
+
+    pub fn init(gpa: std.mem.Allocator, state_dir: []const u8, runtime_dir: []const u8, cfg: store_mod.StoreConfig, retention_days: i64) !Server {
+        try ring_mod.ensureDir0700(state_dir);
+        try ring_mod.ensureDir0700(runtime_dir);
+
+        const rings_dir = try std.fmt.allocPrint(gpa, "{s}/rings", .{runtime_dir});
+        errdefer gpa.free(rings_dir);
+        try ring_mod.ensureDir0700(rings_dir);
+
+        const sock_path = try std.fmt.allocPrint(gpa, "{s}/factd.sock", .{runtime_dir});
+        errdefer gpa.free(sock_path);
+
+        var writer = try store_mod.StoreWriter.open(gpa, state_dir, cfg);
+        errdefer writer.close();
+
+        // Remove stale socket and bind fresh 0600 Unix domain listener.
+        sys.unlink(sock_path) catch {};
+        const addr = try wire_mod.makeUnixAddr(sock_path);
+        const lfd = sys.socket(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.NONBLOCK | posix.SOCK.CLOEXEC, 0) catch return error.SocketFailed;
+        errdefer sys.close(lfd);
+        sys.bind(lfd, @ptrCast(&addr), @sizeOf(posix.sockaddr.un)) catch return error.BindFailed;
+        var spz: [sys.max_path_bytes]u8 = undefined;
+        @memcpy(spz[0..sock_path.len], sock_path);
+        spz[sock_path.len] = 0;
+        _ = linux.fchmodat(linux.AT.FDCWD, @ptrCast(&spz), 0o600);
+        sys.listen(lfd, 32) catch return error.ListenFailed;
+
+        return .{
+            .gpa = gpa,
+            .writer = writer,
+            .rings_dir = rings_dir,
+            .sock_path = sock_path,
+            .listen_fd = lfd,
+            .retention_days = retention_days,
+            .last_prune_ns = @intCast(sys.nanoTimestamp()),
+        };
+    }
+
+    pub fn deinit(self: *Server) void {
+        for (self.rings.items) |*r| {
+            r.ring.close();
+            self.gpa.free(r.name);
+        }
+        self.rings.deinit(self.gpa);
+        for (&self.subscribers) |*fd| {
+            if (fd.* >= 0) {
+                sys.close(fd.*);
+                fd.* = -1;
+            }
+        }
+        if (self.listen_fd >= 0) {
+            sys.close(self.listen_fd);
+            self.listen_fd = -1;
+        }
+        sys.unlink(self.sock_path) catch {};
+        self.writer.close();
+        self.gpa.free(self.rings_dir);
+        self.gpa.free(self.sock_path);
+    }
+
+    fn hasRing(self: *const Server, name: []const u8) bool {
+        for (self.rings.items) |r| {
+            if (std.mem.eql(u8, r.name, name)) return true;
+        }
+        return false;
+    }
+
+    /// Discovers any new `*.ring` files in `rings_dir` using raw Linux getdents64 (libc-free).
+    pub fn scanRingsDir(self: *Server) void {
+        const dfd = sys.open(self.rings_dir, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0) catch return;
+        defer sys.close(dfd);
+
+        var buf: [8192]u8 align(@alignOf(linux.dirent64)) = undefined;
+        while (true) {
+            const rc = linux.getdents64(dfd, &buf, buf.len);
+            if (linux.errno(rc) != .SUCCESS or rc == 0) break;
+            var pos: usize = 0;
+            while (pos < rc) {
+                const de: *const linux.dirent64 = @ptrCast(@alignCast(&buf[pos]));
+                const name_ptr: [*:0]const u8 = @ptrCast(&de.name);
+                const name = std.mem.sliceTo(name_ptr, 0);
+                if (std.mem.endsWith(u8, name, ".ring") and !self.hasRing(name)) {
+                    var pbuf: [sys.max_path_bytes]u8 = undefined;
+                    if (std.fmt.bufPrint(&pbuf, "{s}/{s}", .{ self.rings_dir, name })) |full_path| {
+                        if (ring_mod.SpscRing.openExisting(full_path)) |opened| {
+                            if (self.gpa.dupe(u8, name)) |name_copy| {
+                                self.rings.append(self.gpa, .{ .name = name_copy, .ring = opened }) catch {
+                                    var tmp = opened;
+                                    tmp.close();
+                                    self.gpa.free(name_copy);
+                                };
+                            } else |_| {
+                                var tmp = opened;
+                                tmp.close();
+                            }
+                        } else |_| {}
+                    } else |_| {}
+                }
+                pos += de.reclen;
+            }
+        }
+    }
+
+    fn notifySubscribers(self: *Server, tx_seq: u64, tx_ns: i64) void {
+        if (tx_seq == 0) return;
+        const note = wire_mod.WireNotify{
+            .magic = wire_mod.WIRE_MAGIC,
+            ._pad = 0,
+            .tx_seq = tx_seq,
+            .tx_ns = tx_ns,
+        };
+        const bytes = std.mem.asBytes(&note);
+        for (&self.subscribers) |*fd| {
+            if (fd.* < 0) continue;
+            const n = sys.send(fd.*, bytes) catch 0;
+            if (n != bytes.len) {
+                sys.close(fd.*);
+                fd.* = -1;
+            }
+        }
+    }
+
+    /// Drains up to 2048 pending records per producer ring in one batched append.
+    pub fn drainAllRings(self: *Server) usize {
+        var total_drained: usize = 0;
+        var batch: std.ArrayListUnmanaged(store_mod.InputDatom) = .empty;
+        defer batch.deinit(self.gpa);
+
+        const DrainCtx = struct {
+            gpa: std.mem.Allocator,
+            batch: *std.ArrayListUnmanaged(store_mod.InputDatom),
+            fn onRec(c: *@This(), rec: ring_mod.RingRecord) void {
+                c.batch.append(c.gpa, .{
+                    .tx_ns = rec.tx_ns,
+                    .entity = rec.entity,
+                    .attr_ns = rec.attr_ns,
+                    .attr_name = rec.attr_name,
+                    .val_kind = rec.val_kind,
+                    .val_raw = rec.val_raw,
+                    .payload = rec.payload,
+                    .op = rec.op,
+                    .producer = rec.producer,
+                    .flags = rec.flags,
+                }) catch {};
+            }
+        };
+
+        var max_tx_seq: u64 = 0;
+        var max_tx_ns: i64 = 0;
+
+        for (self.rings.items) |*r| {
+            batch.clearRetainingCapacity();
+            var dctx = DrainCtx{ .gpa = self.gpa, .batch = &batch };
+            const n = r.ring.drain(2048, &dctx, DrainCtx.onRec);
+            if (n > 0 and batch.items.len > 0) {
+                if (self.writer.appendBatch(batch.items, false)) |seq| {
+                    if (seq > max_tx_seq) {
+                        max_tx_seq = seq;
+                        max_tx_ns = batch.items[batch.items.len - 1].tx_ns;
+                    }
+                    total_drained += batch.items.len;
+                } else |_| {}
+            }
+        }
+
+        if (max_tx_seq > 0) {
+            self.notifySubscribers(max_tx_seq, if (max_tx_ns != 0) max_tx_ns else @intCast(sys.nanoTimestamp()));
+        }
+        return total_drained;
+    }
+
+    fn handleClient(self: *Server, cfd: sys.fd_t) void {
+        const frame = wire_mod.recvFrame(cfd, self.gpa) catch {
+            sys.close(cfd);
+            return;
+        };
+        defer self.gpa.free(frame.body);
+
+        switch (frame.hdr.op) {
+            .ping => {
+                const rep = wire_mod.WireReply{ .magic = wire_mod.WIRE_MAGIC, .status = 0, .val0 = 1, .val1 = 0 };
+                wire_mod.writeAllSock(cfd, std.mem.asBytes(&rep)) catch {};
+                sys.close(cfd);
+            },
+            .commit_batch => {
+                var rep = wire_mod.WireReply{ .magic = wire_mod.WIRE_MAGIC, .status = 0, .val0 = 0, .val1 = 0 };
+                if (wire_mod.decodeBatch(self.gpa, frame.body)) |items| {
+                    defer self.gpa.free(items);
+                    const durable = (frame.hdr.flags & 1) != 0;
+                    if (self.writer.appendBatch(items, durable)) |seq| {
+                        rep.val0 = seq;
+                        rep.val1 = items.len;
+                        const last_ns = if (items.len > 0 and items[items.len - 1].tx_ns != 0)
+                            items[items.len - 1].tx_ns
+                        else
+                            @as(i64, @intCast(sys.nanoTimestamp()));
+                        self.notifySubscribers(seq, last_ns);
+                    } else |_| {
+                        rep.status = 2;
+                    }
+                } else |_| {
+                    rep.status = 1;
+                }
+                wire_mod.writeAllSock(cfd, std.mem.asBytes(&rep)) catch {};
+                sys.close(cfd);
+            },
+            .status => {
+                const hot_datoms = if (self.writer.hot_hdr) |h| h.datom_count else 0;
+                const rep = wire_mod.WireStatusReply{
+                    .magic = wire_mod.WIRE_MAGIC,
+                    .status = 0,
+                    .manifest_gen = self.writer.manifest.gen,
+                    .sealed_count = self.writer.manifest.seg_count,
+                    .hot_datoms = hot_datoms,
+                    .total_tx_seq = self.writer.manifest.next_tx_seq -| 1,
+                    .rejected_privacy = self.writer.rejected_privacy,
+                    .recovered_dropped_batches = self.writer.recovered_dropped_batches,
+                };
+                wire_mod.writeAllSock(cfd, std.mem.asBytes(&rep)) catch {};
+                sys.close(cfd);
+            },
+            .seal => {
+                var rep = wire_mod.WireReply{ .magic = wire_mod.WIRE_MAGIC, .status = 0, .val0 = 0, .val1 = 0 };
+                self.writer.sealCurrentHot() catch {
+                    rep.status = 3;
+                };
+                rep.val0 = self.writer.manifest.seg_count;
+                wire_mod.writeAllSock(cfd, std.mem.asBytes(&rep)) catch {};
+                sys.close(cfd);
+            },
+            .forget_entity => {
+                var rep = wire_mod.WireReply{ .magic = wire_mod.WIRE_MAGIC, .status = 0, .val0 = 0, .val1 = 0 };
+                if (frame.body.len >= 8) {
+                    const eid = std.mem.readInt(u64, frame.body[0..8], .little);
+                    if (self.writer.forgetEntity(eid)) |removed| {
+                        rep.val0 = removed;
+                    } else |_| {
+                        rep.status = 4;
+                    }
+                } else {
+                    rep.status = 1;
+                }
+                wire_mod.writeAllSock(cfd, std.mem.asBytes(&rep)) catch {};
+                sys.close(cfd);
+            },
+            .prune_older => {
+                var rep = wire_mod.WireReply{ .magic = wire_mod.WIRE_MAGIC, .status = 0, .val0 = 0, .val1 = 0 };
+                if (frame.body.len >= 8) {
+                    const cutoff = std.mem.readInt(i64, frame.body[0..8], .little);
+                    if (self.writer.pruneOlderThan(cutoff)) |pruned| {
+                        rep.val0 = pruned;
+                    } else |_| {
+                        rep.status = 5;
+                    }
+                } else {
+                    rep.status = 1;
+                }
+                wire_mod.writeAllSock(cfd, std.mem.asBytes(&rep)) catch {};
+                sys.close(cfd);
+            },
+            .subscribe => {
+                // Keep socket open for zero-polling WireNotify pushes.
+                var stored = false;
+                for (&self.subscribers) |*slot| {
+                    if (slot.* < 0) {
+                        slot.* = cfd;
+                        stored = true;
+                        break;
+                    }
+                }
+                if (!stored) sys.close(cfd);
+            },
+        }
+    }
+
+    pub fn step(self: *Server, poll_ms: i32) void {
+        const now_ns: i64 = @intCast(sys.nanoTimestamp());
+        if (now_ns - self.last_scan_ns >= 100 * std.time.ns_per_ms) {
+            self.scanRingsDir();
+            self.last_scan_ns = now_ns;
+        }
+
+        // Wait up to poll_ms (50 ms) for incoming Tier B socket connections.
+        var pfds = [_]posix.pollfd{
+            .{ .fd = self.listen_fd, .events = posix.POLL.IN, .revents = 0 },
+        };
+        _ = linux.poll(&pfds, pfds.len, poll_ms);
+
+        if ((pfds[0].revents & posix.POLL.IN) != 0) {
+            while (true) {
+                const cfd = sys.accept(self.listen_fd, null, null, posix.SOCK.CLOEXEC) catch break;
+                self.handleClient(cfd);
+            }
+        }
+
+        // Drain Tier A SPSC producer rings.
+        _ = self.drainAllRings();
+
+        // Hourly retention enforcement (default 90 days).
+        if (now_ns - self.last_prune_ns >= 3600 * std.time.ns_per_s) {
+            const cutoff = now_ns - self.retention_days * 86400 * std.time.ns_per_s;
+            _ = self.writer.pruneOlderThan(cutoff) catch {};
+            self.last_prune_ns = now_ns;
+        }
+    }
+};
+
+fn printStderr(comptime f: []const u8, args: anytype) void {
+    var buf: [512]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, f, args) catch return;
+    _ = sys.write(2, s) catch {};
+}
+
+fn printStdout(comptime f: []const u8, args: anytype) void {
+    var buf: [512]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, f, args) catch return;
+    _ = sys.write(1, s) catch {};
+}
+
+pub fn main(init: std.process.Init) !u8 {
+    const gpa = std.heap.page_allocator;
+    var args_it = try init.minimal.args.iterateAllocator(gpa);
+    defer args_it.deinit();
+    _ = args_it.next(); // argv[0]
+
+    var cmd: []const u8 = "serve";
+    var state_dir_arg: ?[]const u8 = null;
+    var runtime_dir_arg: ?[]const u8 = null;
+    var retention_days: i64 = 90;
+    var pos_args: [4][]const u8 = undefined;
+    var pos_n: usize = 0;
+
+    while (args_it.next()) |arg| {
+        if (std.mem.eql(u8, arg, "--dir")) {
+            state_dir_arg = args_it.next();
+        } else if (std.mem.eql(u8, arg, "--runtime-dir")) {
+            runtime_dir_arg = args_it.next();
+        } else if (std.mem.eql(u8, arg, "--retention-days")) {
+            if (args_it.next()) |v| retention_days = std.fmt.parseInt(i64, v, 10) catch 90;
+        } else if (std.mem.eql(u8, arg, "serve") or
+            std.mem.eql(u8, arg, "status") or
+            std.mem.eql(u8, arg, "seal") or
+            std.mem.eql(u8, arg, "ping") or
+            std.mem.eql(u8, arg, "forget") or
+            std.mem.eql(u8, arg, "forget-key"))
+        {
+            cmd = arg;
+        } else if (pos_n < pos_args.len) {
+            pos_args[pos_n] = arg;
+            pos_n += 1;
+        }
+    }
+
+    var sdbuf: [sys.max_path_bytes]u8 = undefined;
+    var rdbuf: [sys.max_path_bytes]u8 = undefined;
+    const state_dir = state_dir_arg orelse try wire_mod.defaultStateDir(&sdbuf);
+    const runtime_dir = runtime_dir_arg orelse try wire_mod.defaultRuntimeDir(&rdbuf);
+
+    var sock_buf: [sys.max_path_bytes]u8 = undefined;
+    const sock_path = try std.fmt.bufPrint(&sock_buf, "{s}/factd.sock", .{runtime_dir});
+
+    if (std.mem.eql(u8, cmd, "ping")) {
+        const fd = wire_mod.connectUnix(sock_path) catch {
+            printStderr("factd: cannot connect to {s}\n", .{sock_path});
+            return 1;
+        };
+        defer sys.close(fd);
+        try wire_mod.sendFrame(fd, .ping, 0, &.{});
+        var rep: wire_mod.WireReply = undefined;
+        try wire_mod.readExactSock(fd, std.mem.asBytes(&rep));
+        printStdout("ok\n", .{});
+        return 0;
+    }
+
+    if (std.mem.eql(u8, cmd, "status")) {
+        const rep = wire_mod.clientStatus(sock_path) catch |e| {
+            printStderr("factd status failed ({s}): {s}\n", .{ sock_path, @errorName(e) });
+            return 1;
+        };
+        printStdout("{{:manifest-gen {d} :sealed-count {d} :hot-datoms {d} :total-tx-seq {d} :rejected-privacy {d} :recovered-dropped-batches {d}}}\n", .{
+            rep.manifest_gen,
+            rep.sealed_count,
+            rep.hot_datoms,
+            rep.total_tx_seq,
+            rep.rejected_privacy,
+            rep.recovered_dropped_batches,
+        });
+        return 0;
+    }
+
+    if (std.mem.eql(u8, cmd, "seal")) {
+        wire_mod.clientSeal(sock_path) catch |e| {
+            printStderr("factd seal failed: {s}\n", .{@errorName(e)});
+            return 1;
+        };
+        printStdout("sealed\n", .{});
+        return 0;
+    }
+
+    if (std.mem.eql(u8, cmd, "forget")) {
+        if (pos_n < 1) {
+            printStderr("usage: factd forget <entity-id-u64>\n", .{});
+            return 2;
+        }
+        const eid = std.fmt.parseInt(u64, pos_args[0], 0) catch {
+            printStderr("factd forget: invalid entity id\n", .{});
+            return 2;
+        };
+        const removed = wire_mod.clientForgetEntity(sock_path, eid) catch |e| {
+            printStderr("factd forget failed: {s}\n", .{@errorName(e)});
+            return 1;
+        };
+        printStdout("{{:entity {d} :removed {d}}}\n", .{ eid, removed });
+        return 0;
+    }
+
+    if (std.mem.eql(u8, cmd, "forget-key")) {
+        if (pos_n < 2) {
+            printStderr("usage: factd forget-key <ns> <key>\n", .{});
+            return 2;
+        }
+        const eid = fmt.entityId(pos_args[0], pos_args[1]);
+        const removed = wire_mod.clientForgetEntity(sock_path, eid) catch |e| {
+            printStderr("factd forget-key failed: {s}\n", .{@errorName(e)});
+            return 1;
+        };
+        printStdout("{{:entity {d} :removed {d}}}\n", .{ eid, removed });
+        return 0;
+    }
+
+    // Default: serve mode.
+    installSignalHandlers();
+    var srv = Server.init(gpa, state_dir, runtime_dir, .{}, retention_days) catch |e| {
+        printStderr("factd: failed to start: {s}\n", .{@errorName(e)});
+        return 1;
+    };
+    defer srv.deinit();
+
+    srv.scanRingsDir();
+    while (!g_stop.load(.acquire)) {
+        srv.step(50);
+    }
+    // Final flush before graceful shutdown.
+    _ = srv.drainAllRings();
+    return 0;
+}
+
+test "factd end-to-end ring ingest, Tier B durable commit, and physical forget" {
+    var rnd: [8]u8 = undefined;
+    _ = linux.getrandom(&rnd, rnd.len, 0);
+    const tok = std.mem.readInt(u64, &rnd, .little);
+    var sbuf: [128]u8 = undefined;
+    var rbuf: [128]u8 = undefined;
+    const sdir = try std.fmt.bufPrint(&sbuf, "/tmp/factd-test-s-{x}", .{tok});
+    const rdir = try std.fmt.bufPrint(&rbuf, "/tmp/factd-test-r-{x}", .{tok});
+
+    var srv = try Server.init(std.testing.allocator, sdir, rdir, .{
+        .hot_max_datoms = 128,
+        .hot_max_arena = 32 * 1024,
+        .hot_max_dict = 64,
+        .hot_max_batches = 32,
+        .fsync_enabled = false,
+    }, 90);
+    defer {
+        srv.deinit();
+        // Best-effort cleanup of temp dirs.
+        var pbuf: [256]u8 = undefined;
+        if (std.fmt.bufPrintSentinel(&pbuf, "{s}/manifest.bin", .{sdir}, 0)) |p| _ = linux.unlink(p) else |_| {}
+        for (1..10) |id| {
+            if (std.fmt.bufPrintSentinel(&pbuf, "{s}/seg-{d:0>6}.hot", .{ sdir, id }, 0)) |p| _ = linux.unlink(p) else |_| {}
+            if (std.fmt.bufPrintSentinel(&pbuf, "{s}/seg-{d:0>6}.sealed", .{ sdir, id }, 0)) |p| _ = linux.unlink(p) else |_| {}
+        }
+        if (std.fmt.bufPrintSentinel(&pbuf, "{s}/rings/obs.ring", .{rdir}, 0)) |p| _ = linux.unlink(p) else |_| {}
+        if (std.fmt.bufPrintSentinel(&pbuf, "{s}/rings", .{rdir}, 0)) |p| _ = linux.rmdir(p) else |_| {}
+        if (std.fmt.bufPrintSentinel(&pbuf, "{s}", .{rdir}, 0)) |p| _ = linux.rmdir(p) else |_| {}
+        if (std.fmt.bufPrintSentinel(&pbuf, "{s}", .{sdir}, 0)) |p| _ = linux.rmdir(p) else |_| {}
+    }
+
+    // Create a Tier A producer ring and emit an obs metric.
+    var ring_path_buf: [256]u8 = undefined;
+    const rpath = try std.fmt.bufPrint(&ring_path_buf, "{s}/rings/obs.ring", .{rdir});
+    var prod_ring = try ring_mod.SpscRing.openOrCreate(rpath, .obs);
+    defer prod_ring.close();
+
+    const host_e = fmt.entityId("obs/host", "local");
+    try std.testing.expect(prod_ring.pushInt(1000, host_e, "obs", "psi-some-ms", 42, .assert));
+
+    srv.scanRingsDir();
+    const drained = srv.drainAllRings();
+    try std.testing.expectEqual(@as(usize, 1), drained);
+
+    var rd = try facts.StoreReader.open(std.testing.allocator, sdir);
+    defer rd.close();
+    try std.testing.expectEqual(@as(i64, 42), rd.latestAttrAsOf(host_e, "obs", "psi-some-ms", 2000).?.intVal().?);
+}

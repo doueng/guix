@@ -4,6 +4,68 @@ const mem = std.mem;
 const assert = std.debug.assert;
 const label = @import("label.zig");
 const sql = @import("db.zig");
+const facts = @import("facts");
+
+var facts_ring: ?facts.SpscRing = null;
+var facts_ring_tried: bool = false;
+
+fn ensureFactsRing() ?*facts.SpscRing {
+    if (facts_ring != null) return &facts_ring.?;
+    if (facts_ring_tried) return null;
+    facts_ring_tried = true;
+    if (std.c.getenv("VIRKE_FACTS_DISABLE")) |v| {
+        if (std.mem.eql(u8, std.mem.span(v), "1")) return null;
+    }
+    var pbuf: [512]u8 = undefined;
+    const rpath = facts.wire.defaultRingPath(&pbuf, "obs") catch return null;
+    facts_ring = facts.SpscRing.openOrCreate(rpath, .obs) catch null;
+    return if (facts_ring != null) &facts_ring.? else null;
+}
+
+fn emitHostVal(r: *facts.SpscRing, tx_ns: i64, eid: u64, attr: []const u8, v: sql.Value) void {
+    switch (v) {
+        .null => {},
+        .int => |n| _ = r.pushInt(tx_ns, eid, "obs", attr, n, .assert),
+        .real => |f| _ = r.pushFloat(tx_ns, eid, "obs", attr, f, .assert),
+        .text => |t| _ = r.pushStr(tx_ns, eid, "obs", attr, t, .assert),
+    }
+}
+
+fn emitSampleFacts(at_ms: i64, h: *const Host, kept: ?[]Proc) void {
+    const r = ensureFactsRing() orelse return;
+    const tx_ns: i64 = at_ms * 1_000_000;
+    const host_e = facts.entityId("obs/host", "local");
+    const col_map = [_]struct { col: []const u8, attr: []const u8 }{
+        .{ .col = "mem_avail_kb", .attr = "mem-avail-kb" },
+        .{ .col = "psi_some_ms", .attr = "psi-some-ms" },
+        .{ .col = "psi_full_ms", .attr = "psi-full-ms" },
+        .{ .col = "zram_used_kb", .attr = "zram-used-kb" },
+        .{ .col = "power_mw", .attr = "power-mw" },
+        .{ .col = "temp_max_c", .attr = "temp-max-c" },
+        .{ .col = "cpu_pct", .attr = "cpu-pct" },
+        .{ .col = "load1", .attr = "load1" },
+    };
+    for (col_map) |cm| {
+        for (sql.host_cols, 0..) |c, i| {
+            if (mem.eql(u8, c, cm.col)) {
+                emitHostVal(r, tx_ns, host_e, cm.attr, h.vals[i]);
+                break;
+            }
+        }
+    }
+    if (kept) |rows| for (rows) |row| {
+        var ab: [64 * 1024]u8 = undefined;
+        var args: [label.args_max][]const u8 = undefined;
+        const argv = argvOf(row.pid, &ab, &args);
+        var lb: [256]u8 = undefined;
+        // Strictly use label.label (never raw /proc/PID/cmdline).
+        const l = label.label(&lb, argv, row.comm[0..row.comm_len]);
+        const pe = facts.entityId("proc/label", l);
+        _ = r.pushStr(tx_ns, pe, "proc", "label", l, .assert);
+        if (row.pss_kb) |pss| _ = r.pushInt(tx_ns, pe, "proc", "pss-kb", @intCast(pss), .assert);
+        if (row.cpu_ms) |cms| _ = r.pushInt(tx_ns, pe, "proc", "cpu-ms", @intCast(cms), .assert);
+    };
+}
 
 const path_max = 512;
 const procs_max = 8192;
@@ -419,6 +481,7 @@ fn writeSample(db: sql.Db, at_ms: i64, h: *Host, kept: ?[]Proc) !void {
         try db.run(sql.cmd_insert, &.{ .{ .int = r.pid }, .{ .int = @intCast(r.start) }, .{ .int = at_ms }, .{ .text = l }, .{ .text = label.scrub(&sb, argv) } });
     };
     try db.exec("commit");
+    emitSampleFacts(at_ms, h, kept);
 }
 
 fn loadState(path: [*:0]const u8) void {
