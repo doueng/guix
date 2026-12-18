@@ -6,7 +6,7 @@
 ;; switch batches the builder's green pins into one jj change.
 ;; SEGEL_DIR=~/projects/segel (TERN_DIR, SNABB_DIR, ...) builds a live checkout.
 (checkout (name "ane-d") (commit "6ee4b38db797f884baea33cbff03b3c973beb114") (sha256 "0wd5726gh4p5rhz3wwdqhabc4ar5wgggc375945zcg03mg6zyjq3"))
-(checkout (name "eko") (commit "5f0636aa25e112548dcaae17974fa28bd47ff026") (sha256 "1cq3m7kbkrlc9br08dp949ckmgp3wi7yyi8vk48d64c1lpa3agfw"))
+(checkout (name "eko") (commit "f2bfcd3ff6872ba2effe782ceefff845dc90817e") (sha256 "04kvf90qw6rp0l1phagyja8rlsz0m1m2pj8npjjq4z3ymm377wbr"))
 (checkout (name "kaj") (commit "7baad2af36c2915f9476c485ffce1f6f62c97179") (sha256 "0n10cfcigc5y3awbb9kd0nxzk5w0qvn1r147v4wii08s2g1f1mv6"))
 (checkout (name "second-brain") (commit "4fce63c2fbcf53fc67287eb6c7339f5728e800e4") (sha256 "08hbcx710iig83qh1z7allrs5pwjny59l1wddyhxgkv7hiw27yra"))
 (checkout (name "segel") (commit "fe7e1a89bc160ffa5b32223047ff29968902b1bb") (sha256 "0sj25mxhj81m80vm725jaslh7igklk81c97ij6ylj277519lx004"))
