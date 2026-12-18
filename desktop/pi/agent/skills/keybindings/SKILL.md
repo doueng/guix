@@ -18,7 +18,7 @@ Weights: Consistency 35, Ergonomics 25, Conflict avoidance 20, Memorability 15, 
 ## Hard constraints
 - **Ctrl+Alt**: desktop control (+Shift = move).
 - **Plain Alt**: apps, EXCEPT `Alt+Space` (local leader), `Alt+W` (close window/Rex tab), `Alt+E` (Chrome tab list; passthrough elsewhere), `Alt` / `Alt+Shift` + digits (workspaces).
-- **Cmd**: partially remapped by `remap.edn` (`Cmd+S` → `Ctrl+S`, `Cmd+L` → `Right`; `terminal` layer suppresses `Cmd+Z/Shift+Z/W/T`). App layers alter Cmd chords only, by window class. Target Rex by `dev.engstrand.Rex`, never `com.mitchellh.ghostty`.
+- **Cmd**: partially remapped by `remap.edn` (`Cmd+S` → `Ctrl+S`, `Cmd+L` → `Right`; `terminal` layer suppresses `Cmd+Z/Shift+Z`, sends `Cmd+W/T` as `Ctrl+Shift+W/T` for tab close/new). App layers alter Cmd chords only, by window class. Target Rex by `dev.engstrand.Rex`, never `com.mitchellh.ghostty`.
 - **Caps**: hold = Ctrl, tap = Escape. Never break this.
 - **Leaders**: never bare Space where typing occurs. Rex/Chrome = `Alt+Space`, desktop = `Cmd+Space`. Space after leader = palette (reserved). Rex has no `Ctrl+b`; put Rex actions in `leader.edn` (`:rex`).
 - **Ctrl+h/j/k/l**: universal window focus (falls through Rex → segel via `keyleader nav`). Any TUI/shell keeping them needs a `:terminal :keeps` entry in `leader.edn`. Keep `Alt+Space w h/j/k/l` on that path.

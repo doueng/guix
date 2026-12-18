@@ -5,7 +5,7 @@ Active resolved conflicts (log new entries when rejecting alternatives or findin
 - **Caps / Shift hold-tap (200 ms)**: Caps/Shift become modifiers after 200 ms held alone (500 ms broke Ctrl+click/Shift+click because keyboard remappers don't see mouse clicks); 150 ms tap still emits Escape.
 - **Clipboard on Cmd (`Ctrl+Insert` / `Shift+Insert`)**: Cmd owns clipboard everywhere; Ctrl keeps app/terminal meanings (`SIGINT`, etc.). Ghostty unbinds default `Ctrl+Insert` and rebinds it `performable:` so Cmd+C copies selection or passes through.
 - **Ghostty unbinds**: `ctrl+enter=unbind` (default toggled fullscreen instead of CSI 27;5;13~); `Ctrl+Left/Right` unbound so remapped `Alt+arrows` reach shells/editors.
-- **Terminal layer**: `Cmd+Backspace` sends `Ctrl+U`; `Cmd+Z/Shift+Z/W/T` send nothing in terminals so they don't suspend/kill jobs.
+- **Terminal layer**: `Cmd+Backspace` sends `Ctrl+U`; `Cmd+Z/Shift+Z` send nothing in terminals so they don't suspend jobs; `Cmd+W/T` send `Ctrl+Shift+W/T` (Kaj/Ghostty close/new tab), never bare `Ctrl+W/T`.
 - **IntelliJ layer**: `Cmd+Shift+Z` maps to Redo (`Ctrl+Shift+Z`), not `Ctrl+Y` (Delete Line in default Linux keymap).
 - **Workspaces on `Alt+1..0` / `Alt+Shift+1..0`**: requested by user (`Cmd+1..9` switch tabs); `Ctrl+Alt+digits` remain aliases. Shadows app Alt+digit binds.
 - **Window close on `Alt+W`, desktop `d`**: `Alt+W` closes windows/Rex tabs; single-key leader `d` closes window/pane.

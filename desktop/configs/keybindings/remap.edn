@@ -27,10 +27,10 @@
             [:fork [:unmod :meta :lctl :z] [:unmod :meta+shift :lctl :y] :shift]]
         :a [:unmod :meta :lctl :a]
         :s [:unmod :meta :lctl :s]
-        :w [:app {:terminal :none} [:unmod :meta :lctl :w]]
+        :w [:app {:terminal [:unmod :meta :lctl :lsft :w]} [:unmod :meta :lctl :w]]
         :q [:unmod :meta :lctl :q]
         :n [:unmod :meta :lctl :n]
-        :t [:app {:terminal :none} [:unmod :meta :lctl :t]]
+        :t [:app {:terminal [:unmod :meta :lctl :lsft :t]} [:unmod :meta :lctl :t]]
         :r [:unmod :meta :lctl :r]
         :bspc [:app {:terminal [:unmod :meta :lctl :u]}
                [:macro [:unmod :meta :lsft :home] 40 [:unmod :meta :bspc]]]
