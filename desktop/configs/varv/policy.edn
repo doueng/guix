@@ -32,6 +32,29 @@
  :notify-delay-seconds 5
  :notify-long-minutes 10
  :notify-expire-ms 5000
+ :capability-gates
+ {:biogate-socket "/run/biogate/req.sock"
+  :biogate-pubkey "/run/biogate/pubkey"
+  :phone-origin-port 8444
+  :routing {:laptop-timeout-ms 15000
+            :phone-timeout-ms 60000
+            :escalate-to-phone true}
+  :rules
+  {:system.switch {:action :root_system_switch :risk :danger :ttl-s 10
+                   :phone-allowed false
+                   :bind [:store-drv-path]}
+   :vcs.push {:action :varv_vcs_push :risk :warn :ttl-s 10
+              :phone-allowed true
+              :bind [:repo :remote :bookmark :change-id]}
+   :fs.local-access {:action :varv_local_access :risk :danger :ttl-s 5
+                     :phone-allowed false
+                     :bind [:path :op]}
+   :net.egress {:action :varv_net_egress :risk :warn :ttl-s 10
+                :phone-allowed true
+                :bind [:host :method :body-sha256]}
+   :budget.override {:action :varv_budget_override :risk :normal :ttl-s 15
+                     :phone-allowed true
+                     :bind [:thread-id :extra-tokens :usd-cap]}}}
  :docs ["~/guix/docs"
         ["~/projects/pi-sci" "*.html"] ["~/guix/desktop/configs/keybindings" "*.html"]
         ["/tmp" "*.html"] ["~/.local/state/varv/workflows" "*/evidence/**.html"]

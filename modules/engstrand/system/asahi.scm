@@ -2,6 +2,7 @@
   #:use-module (engstrand asahi beatdrop)
   #:use-module (engstrand asahi kernel)
   #:use-module (engstrand asahi services)
+  #:use-module (engstrand asahi touchid)
   #:use-module ((engstrand asahi sound) #:prefix asahi:)
   #:use-module (engstrand packages flatpak)
   #:use-module (engstrand packages j313-sched)
@@ -175,7 +176,10 @@ chown \"$2\" \"$f\"
            (documentation "Protect varv's controller and Router from earlyoom, cap heavy jobs' memory, and copy offload, DNS and earlyoom log lines for the user.")
            (start #~(make-forkexec-constructor
                      (list #$(file-append root-helper "/bin/root-helper")
-                           "--user" "engstrand")
+                           "--user" "engstrand"
+                           #$@(if (biogate?)
+                                  '("--biogate-pubkey" "/run/biogate/pubkey")
+                                  '()))
                      #:log-file "/var/log/root-helper.log"))
            (stop #~(make-kill-destructor))
            (respawn? #t)))))
@@ -224,10 +228,13 @@ chown \"$2\" \"$f\"
   (unless (and (string? root-uuid) (string? esp-uuid) (pair? channels))
     (error "Supply root/ESP UUIDs and pinned channels"))
   (operating-system
-    (kernel linux-asahi)
+    (kernel (if (touchid-aurora-kernel?) linux-aurora linux-asahi))
     (kernel-loadable-modules (append (list linux-asahi-ane linux-asahi-vkms linux-asahi-avd)
                                      (if (beatdrop?) (list linux-asahi-macaudio) '())))
-    (kernel-arguments (cons* "net.ifnames=0" (append %vkms-kernel-arguments %default-kernel-arguments)))
+    (kernel-arguments (cons* "net.ifnames=0"
+                             (append %vkms-kernel-arguments
+                                     (if (touchid-aurora-kernel?) %touchid-os-uuid-args '())
+                                     %default-kernel-arguments)))
     (host-name %laptop-host)
     (timezone "Europe/London")
     (locale "en_US.utf8")
@@ -281,6 +288,8 @@ chown \"$2\" \"$f\"
             %root-helper-service
             %j313-schedd-service
             %firewall-service
+            %ptrace-hardening-sysctl
+            %mesa-calibration-activation
             %elogind-linger-activation
             %vkms-seat-service
             (udev-rules-service 'ane-accel
@@ -318,7 +327,9 @@ chown \"$2\" \"$f\"
                 (service beatdropd-service-type)
                 (service speakersafetyd-service-type))
             (service rtkit-service-type)
-            (service elogind-service-type)
+            (service elogind-service-type
+                     (elogind-configuration
+                      (handle-power-key 'suspend)))
             (service dbus-root-service-type)
             (service polkit-service-type)
             polkit-wheel-service
@@ -328,6 +339,13 @@ chown \"$2\" \"$f\"
             (service upower-service-type)
             (service ntp-service-type)
             (service x11-socket-directory-service-type))
+      (if (biogate?)
+          (list (service biogate-service-type)
+                (service cap-execd-service-type))
+          '())
+      (if (touchid-aurora-kernel?)
+          (list (service apple-sep-loader-service-type))
+          '())
       (modify-services (cons* %udev-mtd-by-name-service
                               (service asahi-firmware-service-type)
                               (service iwd-service-type

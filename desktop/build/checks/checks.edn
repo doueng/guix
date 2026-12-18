@@ -369,6 +369,14 @@
            "modules/engstrand/packages/factd.scm" "modules/engstrand/features/obs.scm"]
    :checks ["snabb desktop/build/factd/test.bb"]
    :slow ["guix build -L modules -e '(@ (engstrand packages factd) factd)'"]}
+  {:name "biogate and touchid"
+   :paths ["desktop/build/biogate/**" "desktop/bin/touchid-prep"
+           "modules/engstrand/packages/biogate.scm" "modules/engstrand/asahi/touchid.scm"]
+   :checks ["cd desktop/build/biogate && guix shell -L ../../../modules -e '(@ (engstrand packages zig) zig-0.17)' -- zig build test"
+            "snabb desktop/build/checks/malm-verify.bb desktop/build/biogate/src/cap_policy.malm"
+            "snabb desktop/build/biogate/prep-test.bb"
+            "snabb desktop/build/biogate/test.bb"]
+   :slow ["guix build -L modules -e '(@ (engstrand packages biogate) biogate)'"]}
   {:name "docs index"
    :paths ["desktop/build/docs/**" "docs/*.html" "docs/archive/*.html"]
    :checks ["snabb desktop/build/docs/index.bb --check"]}]}

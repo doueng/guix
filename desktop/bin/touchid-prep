@@ -1,0 +1,149 @@
+#!/usr/bin/env snabb
+;; Read-only Touch ID & SEP hardware preparation and status tool for J313 (M1 Air).
+;;
+;; Subcommands:
+;;   touchid-prep status            - Read-only check of kernel, DT, SEP, firmware, ptrace_scope, biogate
+;;   touchid-prep uuid <uuid>       - Split an APFS/EFI UUID into apple_sep.os_uuid_hi / os_uuid_lo
+;;   touchid-prep prep              - (Requires root/sudo) Read-only backup of iBootSystemContainer,
+;;                                    apfs-xart-inspect check, mesacal-j313.bin extraction to
+;;                                    local/ and /var/lib/touchid/ (never /gnu/store)
+(ns touchid-prep
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.string :as str]))
+
+(def repo-root
+  (or (System/getenv "GUIX_REPO")
+      (str (fs/canonicalize (str (fs/parent (fs/canonicalize *file*)) "/../..")))))
+
+(def aurora-cache
+  (or (System/getenv "AURORA_LINUX_CACHE")
+      (str (System/getProperty "user.home") "/.cache/checkouts/github.com/aurora-silicon/linux")))
+
+(defn uuid->hi-lo
+  "Split a canonical UUID string into big-endian 64-bit hex kernel params
+  matching Aurora's apple_sep.os_uuid_hi / apple_sep.os_uuid_lo (OS-IDENTITY.md)."
+  [uuid-str]
+  (let [hex (-> (str/trim (str uuid-str))
+                (str/replace "-" "")
+                str/lower-case)]
+    (when (re-matches #"[0-9a-f]{32}" hex)
+      {:hi (str "0x" (subs hex 0 16))
+       :lo (str "0x" (subs hex 16 32))
+       :cmdline (str "apple_sep.os_uuid_hi=0x" (subs hex 0 16)
+                     " apple_sep.os_uuid_lo=0x" (subs hex 16 32))})))
+
+(defn read-dt-str [path]
+  (when (fs/exists? path)
+    (-> (slurp path) (str/replace "\u0000" "") str/trim)))
+
+(defn status-report []
+  (let [uname (str/trim (:out (p/sh "uname" "-r")))
+        spi2? (fs/exists? "/proc/device-tree/soc/spi@235108000")
+        sep-bio? (fs/exists? "/dev/sep-bio")
+        local-cal (str repo-root "/local/mesacal-j313.bin")
+        sys-cal "/var/lib/touchid/mesacal-j313.bin"
+        run-cal "/run/asahi-guix/firmware/apple/mesacal-j313.bin"
+        iboot-bak (str repo-root "/local/iBootSystemContainer.img.zst")
+        esp-uuid (read-dt-str "/proc/device-tree/chosen/asahi,efi-system-partition")
+        fw-ver (read-dt-str "/proc/device-tree/chosen/asahi,os-fw-version")
+        ptrace (when (fs/exists? "/proc/sys/kernel/yama/ptrace_scope")
+                 (str/trim (slurp "/proc/sys/kernel/yama/ptrace_scope")))
+        pubkey? (fs/exists? "/run/biogate/pubkey")]
+    {:kernel uname
+     :os-fw-version fw-ver
+     :esp-partuuid esp-uuid
+     :suggested-os-uuid (when esp-uuid (uuid->hi-lo esp-uuid))
+     :dt-spi2-mesa spi2?
+     :dev-sep-bio sep-bio?
+     :local-mesacal (fs/exists? local-cal)
+     :var-lib-mesacal (fs/exists? sys-cal)
+     :runtime-mesacal (fs/exists? run-cal)
+     :iboot-backup (fs/exists? iboot-bak)
+     :yama-ptrace-scope ptrace
+     :biogate-pubkey pubkey?}))
+
+(defn print-status []
+  (let [st (status-report)]
+    (println "Touch ID & biogate readiness (J313 / T8103)")
+    (println "  kernel:             " (:kernel st))
+    (println "  sepOS firmware:     " (or (:os-fw-version st) "unknown"))
+    (println "  DT spi@235108000:   " (if (:dt-spi2-mesa st) "present" "absent (upstream Asahi stub)"))
+    (println "  /dev/sep-bio:       " (if (:dev-sep-bio st) "present" "absent"))
+    (println "  local/mesacal:      " (if (:local-mesacal st) "present" "missing (run: sudo desktop/bin/touchid-prep prep)"))
+    (println "  /var/lib/touchid:   " (if (:var-lib-mesacal st) "present" "missing"))
+    (println "  /run firmware cal:  " (if (:runtime-mesacal st) "activated" "not activated"))
+    (println "  iBoot backup:       " (if (:iboot-backup st) "present" "missing"))
+    (println "  yama.ptrace_scope:  " (or (:yama-ptrace-scope st) "unavailable"))
+    (println "  biogate pubkey:     " (if (:biogate-pubkey st) "ready" "not running"))
+    (when-let [u (:suggested-os-uuid st)]
+      (println "  stub UUID params:   " (:cmdline u)))))
+
+(defn export-aurora-tool! [git-path dst-path]
+  (let [r (p/sh {:out :string :err :string}
+                "git" "-C" aurora-cache "show"
+                (str "remotes/aurora/integration/aurora:" git-path))]
+    (when-not (zero? (:exit r))
+      (throw (ex-info (str "Could not export " git-path " from " aurora-cache) {:err (:err r)})))
+    (spit dst-path (:out r))
+    dst-path))
+
+(defn run-prep! []
+  (when-not (= "0" (str/trim (:out (p/sh "id" "-u"))))
+    (binding [*out* *err*]
+      (println "touchid-prep prep requires root (read-only access to /dev/disk/by-partlabel/iBootSystemContainer)."))
+    (System/exit 1))
+  (let [iboot "/dev/disk/by-partlabel/iBootSystemContainer"
+        local-dir (str repo-root "/local")
+        img-zst (str local-dir "/iBootSystemContainer.img.zst")
+        img-sha (str local-dir "/iBootSystemContainer.img.sha256")
+        cal-local (str local-dir "/mesacal-j313.bin")
+        cal-sys "/var/lib/touchid/mesacal-j313.bin"
+        tmp-dir (str (fs/create-temp-dir {:prefix "touchid-prep-"}))]
+    (try
+      (when-not (fs/exists? iboot)
+        (throw (ex-info (str "Missing " iboot) {})))
+      (fs/create-dirs local-dir)
+      (println "1/4 Hashing & imaging iBootSystemContainer read-only ->" img-zst)
+      (let [h1 (first (str/split (str/trim (:out (p/sh "sha256sum" iboot))) #"\s+"))
+            _ (p/shell {:in (fs/file iboot) :out (fs/file img-zst)} "zstd" "-T0" "-3" "-f")
+            h2 (first (str/split (str/trim (:out (p/sh "sha256sum" iboot))) #"\s+"))]
+        (when-not (= h1 h2)
+          (throw (ex-info "iBootSystemContainer SHA-256 changed between reads!" {:h1 h1 :h2 h2})))
+        (spit img-sha (str h1 "  " iboot "\n"))
+        (println "    Verified read-only SHA-256:" h1))
+
+      (println "2/4 Running Aurora apfs-xart-inspect.py (read-only)...")
+      (let [insp (export-aurora-tool! "tools/aurora-sep/apfs-xart-inspect.py" (str tmp-dir "/apfs-xart-inspect.py"))]
+        (p/shell "python3" insp iboot))
+
+      (println "3/4 Extracting per-machine mesacal-j313.bin (read-only)...")
+      (let [ext (export-aurora-tool! "tools/aurora-sep/extract-mesa-calibration.py" (str tmp-dir "/extract-mesa-calibration.py"))]
+        (p/shell "python3" ext "--device" iboot "--output" cal-local)
+        (fs/create-dirs "/var/lib/touchid")
+        (fs/copy cal-local cal-sys {:replace-existing true})
+        (fs/set-posix-file-permissions cal-sys "rw-------")
+        (println "    Installed root-only calibration:" cal-sys))
+
+      (println "4/4 Ready! Next steps:")
+      (when-let [u (some-> (read-dt-str "/proc/device-tree/chosen/asahi,efi-system-partition") uuid->hi-lo)]
+        (println "    Pin this stable OS identity in modules/engstrand/asahi/touchid.scm:")
+        (println "     " (:cmdline u)))
+      (println "    Flip %touchid-kernel? to 'aurora (with module_blacklist=apple_sep first) and run: make system")
+      (finally
+        (fs/delete-tree tmp-dir)))))
+
+(defn -main [& args]
+  (let [[cmd & rest-args] args]
+    (case cmd
+      (nil "status") (print-status)
+      "uuid" (if-let [res (uuid->hi-lo (first rest-args))]
+               (println (:cmdline res))
+               (do (binding [*out* *err*] (println "usage: touchid-prep uuid <xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx>"))
+                   (System/exit 2)))
+      "prep" (run-prep!)
+      (do (binding [*out* *err*] (println "usage: touchid-prep status|uuid <UUID>|prep"))
+          (System/exit 2)))))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (apply -main *command-line-args*))

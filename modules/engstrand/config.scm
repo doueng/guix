@@ -1,4 +1,5 @@
 (define-module (engstrand config)
+  #:use-module (engstrand asahi touchid)
   #:use-module (engstrand features agent-control)
   #:use-module (engstrand features varv)
   #:use-module (engstrand features builder-alert)
@@ -95,4 +96,7 @@
                            (home-shepherd-configuration
                             (shepherd shepherd-1.0))))
             (features->home-services %features)
+            (if (biogate?)
+                (list (service home-bio-ssh-agent-service-type))
+                '())
             %base-home-services))))
