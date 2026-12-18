@@ -57,8 +57,9 @@
    :checks ["snabb desktop/build/home/newt-colors-test.bb"]
    :slow ["snabb desktop/build/home/newt-colors-test.bb --live"]}
   {:name "skal jjws"
-   :paths ["desktop/configs/skal/init.clj" "desktop/lib/jjws.clj" "desktop/build/home/skal-jjws-test.bb"]
-   :checks ["snabb desktop/build/home/skal-jjws-test.bb"]}
+   :paths ["desktop/configs/skal/init.clj" "desktop/lib/jjws.clj" "desktop/build/home/skal-jjws-test.bb"
+           "desktop/build/home/jjws-agy-test.bb"]
+   :checks ["snabb desktop/build/home/skal-jjws-test.bb" "snabb desktop/build/home/jjws-agy-test.bb"]}
   {:name "jjui workspaces"
    :paths ["desktop/configs/jjui/**" "desktop/configs/jj/config.toml" "desktop/configs/skal/init.clj"
            "desktop/build/home/jjui-workspaces-test.bb"]
@@ -377,6 +378,13 @@
             "snabb desktop/build/biogate/prep-test.bb"
             "snabb desktop/build/biogate/test.bb"]
    :slow ["guix build -L modules -e '(@ (engstrand packages biogate) biogate)'"]}
+  {:name "desktop scripts"
+   :paths ["desktop/bin/{claude,claude-bridge-cli,connect-airpods,custom-launcher,dmabuf-snapshot,notify-replace,oilfm,system-info}"
+           "desktop/lib/airpods.clj" "desktop/build/desktop-scripts/**"]
+   :checks ["snabb desktop/build/desktop-scripts/test.bb"]}
+  {:name "malm verify"
+   :paths ["desktop/build/checks/malm-verify.bb"]
+   :checks ["snabb desktop/build/checks/malm-verify.bb desktop/build/root-helper/src/policy.malm desktop/build/beatdrop/pw/src/sink_policy.malm desktop/build/roder/src/roder_engine.malm desktop/build/biogate/src/cap_policy.malm"]}
   {:name "docs index"
    :paths ["desktop/build/docs/**" "docs/*.html" "docs/archive/*.html"]
    :checks ["snabb desktop/build/docs/index.bb --check"]}]}

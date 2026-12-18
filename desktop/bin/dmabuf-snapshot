@@ -1,8 +1,10 @@
 #!/usr/bin/env snabb
 (require '[babashka.fs :as fs])
 
-(def request "/run/root-helper/requests/dmabuf-snapshot")
-(def snapshot "/run/root-helper/out/dmabuf-snapshot.txt")
+;; ROOT_HELPER_RUN lets desktop/build/desktop-scripts/test.bb stand in for root-helper.
+(def run-dir (or (System/getenv "ROOT_HELPER_RUN") "/run/root-helper"))
+(def request (str run-dir "/requests/dmabuf-snapshot"))
+(def snapshot (str run-dir "/out/dmabuf-snapshot.txt"))
 
 (defn mtime [f] (when (fs/exists? f) (fs/file-time->millis (fs/last-modified-time f))))
 

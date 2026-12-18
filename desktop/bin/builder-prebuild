@@ -344,6 +344,25 @@
   (or (nil? last-pin-ms)
       (>= (- (.toEpochMilli now) last-pin-ms) (* pin-cooldown-minutes 60 1000))))
 
+(defn tell!
+  "Record what changed for `rev` since the told pair `prev`: told.edn, green.edn on
+  success, a span, and an obs alert (a success resolves earlier failure alerts)."
+  [rev status prev told-file]
+  (when-let [{:keys [told line notify?]} (ci-transition rev status prev)]
+    (spit told-file (pr-str told))
+    (when (= :ok (second told))
+      (spit (str ci-state "/green.edn") (pr-str (assoc status :build-id rev))))
+    (println line)
+    (require 'obs.span)
+    ((resolve 'obs.span/record!) "builder.ci" (System/currentTimeMillis) 0
+     {:status (if (= :ok (second told)) "ok" "error") :attrs {:rev rev :line line}})
+    (require 'obs.alert)
+    (when (= :ok (second told))
+      ((resolve 'obs.alert/resolve!) #(and (vector? %) (= :builder-ci (first %)) (= :failed (last %)))))
+    (when notify?
+      ((resolve 'obs.alert/notify!) [:builder-ci rev (second told)] "Builder CI" line renotify-ms))
+    told))
+
 (defn ci-push
   "Compute live sibling pins without committing to ~/guix, push (guix-rev +
   live pins) to guix-builder when anything changed, and report build status."
@@ -371,21 +390,9 @@
       (let [answer (apply p/shell {:continue true :out :string :err :string}
                           (ssh-prebuild "prebuild" "status" rev))
             status (when (zero? (:exit answer)) (parse-status (:out answer)))
-            last (when (fs/exists? told-file) (edn/read-string (slurp told-file)))]
+            prev (when (fs/exists? told-file) (edn/read-string (slurp told-file)))]
         (println "builder ci:" (subs rev 0 (min 12 (count rev))) (name (or (:state status) :queued)))
-        (when-let [{:keys [told line notify?]} (ci-transition rev status last)]
-          (spit told-file (pr-str told))
-          (when (= :ok (second told))
-            (spit (str ci-state "/green.edn") (pr-str (assoc status :build-id rev))))
-          (println line)
-          (require 'obs.span)
-          ((resolve 'obs.span/record!) "builder.ci" (System/currentTimeMillis) 0
-           {:status (if (= :ok (second told)) "ok" "error") :attrs {:rev rev :line line}})
-          (require 'obs.alert)
-          (when (= :ok (second told))
-            ((resolve 'obs.alert/resolve!) #(and (vector? %) (= :builder-ci (first %)) (= :failed (last %)))))
-          (when notify?
-            ((resolve 'obs.alert/notify!) [:builder-ci rev (second told)] "Builder CI" line renotify-ms)))))))
+        (tell! rev status prev told-file)))))
 
 (def debounce-seconds
   (or (some-> (System/getenv "BUILDER_CI_DEBOUNCE_SECONDS") parse-long) 120))

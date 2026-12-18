@@ -62,11 +62,19 @@
           with-proc (-> fix (dissoc :with-proc) (update :run conj (:pid proc) (:start-ms proc) (:argv proc)))
           :else fix)))
 
+(defn names-apart
+  "Short names for two store items; when the versions match, the hash prefix tells them apart."
+  [a b]
+  (let [[na nb] (map short-name [a b])
+        tag #(str %1 " (" (subs %2 11 19) ")")]
+    (if (and na (= na nb)) [(tag na a) (tag nb b)] [na nb])))
+
 (defn- profile-why [facts bin proc]
   (let [want (get-in facts [:profile-bins bin])
         exe (:exe proc)]
     (when (and bin want exe (str/starts-with? exe "/gnu/store/") (not= exe want))
-      (str "runs " (short-name (first (store-items exe))) ", Home has " (short-name (first (store-items want)))))))
+      (let [[running home] (names-apart (first (store-items exe)) (first (store-items want)))]
+        (str "runs " running ", Home has " home)))))
 
 (defn- row [m] (merge {:state :fresh} m))
 

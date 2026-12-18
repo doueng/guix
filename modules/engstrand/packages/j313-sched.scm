@@ -57,7 +57,13 @@
                                          #$(this-package-input "zlib")
                                          #$(this-package-input "zstd")))
                               ":")))
+                  ;; Name the glibc target and loader: Zig's native detection finds no
+                  ;; /usr/bin/env in the build container and falls back to musl, leaving
+                  ;; an interpreter (/lib/ld-musl-aarch64.so.1) Guix does not have.
                   (invoke "zig" "build" "--release=safe"
+                          "-Dtarget=aarch64-linux-gnu.2.41"
+                          (string-append "-Ddynamic-linker="
+                                         (search-input-file inputs "lib/ld-linux-aarch64.so.1"))
                           (string-append "-Dbpf_obj=" bpf-obj)
                           (string-append "-Drpath=" rpath)
                           "--prefix" #$output)))))

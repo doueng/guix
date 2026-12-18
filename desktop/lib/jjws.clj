@@ -58,7 +58,19 @@
   (str "name ++ \"\\t\" ++ root ++ \"\\t\" ++ target.change_id().short(8) ++ \"\\t\" ++ target.empty()"
        " ++ \"\\t\" ++ target.committer().timestamp().format(\"%s\") ++ \"\\t\" ++ target.description().first_line() ++ \"\\n\""))
 
-(defn- keep-why [{:keys [name path]} main here live env]
+;; agy (Antigravity) starts its own workspaces as <repo>/.jj-workspaces/agy-<slug>
+;; (desktop/configs/antigravity/AGENTS.md). Its sessions cannot be told apart from
+;; outside, so one counts as in use while its working copy moved recently.
+(def agy-idle-days 7)
+
+(defn agy-workspace? [{:keys [name path repo]}]
+  (boolean (and (str/starts-with? (str name) "agy-") repo
+                (under? (canon path) (str (canon repo) "/.jj-workspaces")))))
+
+(defn- agy-active? [modified now]
+  (and modified (.isAfter ^java.time.Instant modified (.minus ^java.time.Instant now (java.time.Duration/ofDays agy-idle-days)))))
+
+(defn- keep-why [{:keys [name path modified] :as ws} main here live env now]
   (let [p (canon path)
         base (str (fs/file-name p))
         varv-dir (some #(under? p (canon %)) (varv-ws-dirs env))
@@ -67,14 +79,17 @@
     (cond (= "default" name) ["default workspace" nil]
           (= p main) ["main checkout" nil]
           (= p here) ["the workspace you are in" nil]
+          (and (agy-workspace? (assoc ws :repo main)) (agy-active? modified now))
+          [(str "agy's, active " (subs (str modified) 0 10)) nil]
           (and (nil? live) (or varv-dir (re-find #"^T\d+-\d+" base))) ["varv super did not answer" nil]
           worker [(str "live Worker " worker) worker]
           (and varv-dir (fs/directory? p) (not ((:orphans live) p))) ["varv keeps it" nil])))
 
 (defn workspaces
   ([repos] (workspaces repos {}))
-  ([repos {:keys [cwd env]}]
+  ([repos {:keys [cwd env now]}]
    (let [e (env-map env)
+         now (or now (java.time.Instant/now))
          live (varv-live e)
          here (when cwd (some-> (jj! e cwd "--ignore-working-copy" "root") :out str/trim not-empty canon))]
      (vec (for [repo repos
@@ -84,11 +99,11 @@
                 :when (not (str/blank? line))
                 :let [[name path change empty secs desc] (str/split line #"\t" 6)]
                 :when (not (or (= "default" name) (= (canon path) repo)))
-                :let [[why worker] (keep-why {:name name :path path} repo here live e)]]
+                 :let [modified (java.time.Instant/ofEpochSecond (parse-long secs))
+                       [why worker] (keep-why {:name name :path path :modified modified} repo here live e now)]]
             (array-map :name name :worker worker :keep why :exists (fs/directory? path)
                        :empty (= "true" empty) :change change :desc (or desc "")
-                       :modified (java.time.Instant/ofEpochSecond (parse-long secs))
-                       :path path :repo repo))))))
+                       :modified modified :path path :repo repo))))))
 
 (defn- wc-state [env path]
   (let [r (jj! env path "log" "--no-graph" "-r" "@" "-T" "empty ++ \"\\t\" ++ description")]
@@ -98,18 +113,19 @@
 
 (defn decide
   ([ws] (decide ws nil))
-  ([{:keys [path keep exists]} env]
+  ([{:keys [path keep exists] :as ws} env]
    (if keep
      {:keep keep}
      (let [p (canon path)
            st (when exists (wc-state env p))
-           safe-dir (or (some #(under? p (canon %)) (varv-ws-dirs env)) (under? p (canon "/tmp")) (under? p "/tmp"))
+           safe-dir (or (some #(under? p (canon %)) (varv-ws-dirs env)) (under? p (canon "/tmp")) (under? p "/tmp")
+                        (agy-workspace? ws))
            clean (and st (or (:empty st) (:described st)))]
        (cond (not exists) {:act :forget :why "folder was gone"}
              (and safe-dir clean) {:act :delete}
              :else {:ask (cond (nil? st) "jj could not snapshot it"
                                (not clean) "unsaved, undescribed changes"
-                               :else "outside varv's workspaces and /tmp")})))))
+                               :else "outside varv's and agy's workspaces and /tmp")})))))
 
 (defn settle [decision answer]
   (if-let [why (:ask decision)]

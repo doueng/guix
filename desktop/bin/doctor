@@ -45,10 +45,12 @@
 (defn cores []
   (let [h (str (fs/home))
         data (or (System/getenv "XDG_DATA_HOME") (str h "/.local/share"))
-        dirs (concat [h (str h "/guix") here "/tmp"]
-                     (fs/glob (str h "/projects") "*")
+        repos (concat [(str h "/guix") here] (fs/glob (str h "/projects") "*"))
+        ;; Workspaces: varv's under its data dir, agy's (and any other) under <repo>/.jj-workspaces.
+        dirs (concat [h "/tmp"] repos
                      (mapcat #(when (fs/directory? %) (fs/list-dir %))
-                             [(str data "/bbh/super/workspaces") (str data "/varv/super/workspaces")]))]
+                             (concat [(str data "/bbh/super/workspaces") (str data "/varv/super/workspaces")]
+                                     (map #(str % "/.jj-workspaces") repos))))]
     (->> dirs (filter fs/directory?) (map #(str (fs/canonicalize %))) distinct
          (mapcat #(try (fs/glob % "core{,.[0-9]*}") (catch Exception _ nil)))
          (concat (try (fs/glob core-dir "core*") (catch Exception _ nil)))

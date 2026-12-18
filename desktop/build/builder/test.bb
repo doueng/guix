@@ -2,6 +2,7 @@
 (require '[babashka.fs :as fs] '[clojure.test :refer [deftest is run-tests]])
 (load-file (str (fs/path (fs/parent *file*) "../../bin/builder-prebuild")))
 (alias 'bp 'builder-prebuild)
+(require 'obs.span 'obs.alert)
 
 (def now (java.time.Instant/parse "2026-11-10T12:00:00Z"))
 (def rev "a66eefb3964bed2cb9db7a13c0ccbfbdd5cb772c")
@@ -111,6 +112,23 @@
     (is (true? (:notify? (bp/ci-transition rev {:state :ok} ["b" :failed]))) "a recovery notifies")
     (is (false? (:notify? (bp/ci-transition rev {:state :ok} ["b" :ok]))) "a success after a success only logs")))
 
+(deftest a-green-build-resolves-the-failure-alerts
+  (let [dir (str (fs/create-temp-dir {:prefix "builder-ci-tell-"}))
+        sent (atom [])
+        old [:builder-ci "b" :failed]]
+    (try
+      (with-redefs [bp/ci-state dir
+                    obs.alert/send-desktop! (fn [& args] (swap! sent conj args))]
+        (binding [obs.span/*dir* dir]
+          (spit (str dir "/alerts.edn") (pr-str {:sent {old 1 [:other] 2}}))
+          (is (= [rev :ok] (bp/tell! rev {:state :ok} ["b" :failed] (str dir "/told.edn"))))
+          (let [left (:sent (obs.alert/read-state))]
+            (is (and (not (contains? left old)) (contains? left [:other])) "the failure alert is resolved, others stay"))
+          (is (= 1 (count @sent)) "the recovery is told once")
+          (is (= [rev :ok] (read-string (slurp (str dir "/told.edn")))))
+          (is (fs/exists? (str dir "/green.edn")))))
+      (finally (fs/delete-tree dir)))))
+
 (deftest the-hourly-check-resolves-what-recovered
   (is (= [:builder-unreachable :prebuild] (bp/resolved-keys {:rev rev :state :ok :ok? true} false)))
   (is (= [:builder-unreachable] (bp/resolved-keys {:rev rev :state :running} false)) "a running build has not recovered yet")
@@ -118,8 +136,12 @@
   (is (= [] (bp/resolved-keys nil true)) "an unreachable builder resolves nothing"))
 
 (deftest pins-of-reads-the-lock-at-a-revision
-  (let [pins (into {} (bp/pins-of ["jj" "--ignore-working-copy"] "@-"))]
-    (is (= #{"ane-d" "eko" "second-brain" "segel" "skal" "snabb" "socratic" "tern"} (set (keys pins))))
+  (let [pins (into {} (bp/pins-of ["jj" "--ignore-working-copy"] "@-"))
+        ;; The lock gains repos over time (kaj, virke): name them from its text, not a fixed list.
+        lock (bp/lock-text-of ["jj" "--ignore-working-copy"] "@-")
+        named (set (map second (re-seq #"\(checkout \(name \"([^\"]+)\"\)" lock)))]
+    (is (<= 8 (count named)))
+    (is (= named (set (keys pins))))
     (is (every? #(re-matches #"[0-9a-f]{40}" %) (vals pins))))
   (is (empty? (bp/pins-of ["jj" "--ignore-working-copy"] "root()")) "a revision before the lock pins nothing"))
 

@@ -236,6 +236,13 @@
           session {:pid 30 :start-ms 1 :exe kaj-old :argv [kaj-old "server"]}
           r (row (update f :procs conj session) "kaj")]
       (and (stale? r) (not (auto? r))))]
+   ["a rebuild with the same version still reads as two builds"
+    (let [kaj-new (str (str/replace (item "kaj-0.1") "aaaa" "cccc") "/bin/kaj")
+          kaj-old (str (item "kaj-0.1") "/bin/kaj")
+          r (row (-> base (assoc :profile-bins {"kaj" kaj-new})
+                     (update :procs conj {:pid 30 :start-ms 1 :exe kaj-old :argv [kaj-old "server"]}))
+                 "kaj")]
+      (and (stale? r) (= "runs kaj-0.1 (aaaaaaaa), Home has kaj-0.1 (cccccccc)" (:why r))))]
    ["no fix make home or make switch runs unattended stops kaj or varv-host"
     (let [kaj-old (str (item "kaj-0.1") "/bin/kaj")
           f (-> base
