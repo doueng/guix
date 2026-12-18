@@ -1576,6 +1576,11 @@
           (is (wait-for #(= 5 (count (prompts)))))
           (is (some #(re-find #"^o\d+ \[obs\] T1 wireplumber at 35% CPU for 30 min$" %) (prompts)))
           (is (not-any? #(str/includes? (slurp (str %)) "wireplumber") (fs/glob (fs/path conversations "super-W1") "mailbox/*.json"))))
+        (testing "sim hunter's automatic reports reach the Router tagged [sim] and never steer live Workers"
+          (call dir {:command :say! :args {:text "T1 [sim] segel:confined failed on seed 399" :origin :sim}})
+          (is (wait-for #(= 6 (count (prompts)))))
+          (is (some #(re-find #"^o\d+ \[sim\] T1 \[sim\] segel:confined failed on seed 399$" %) (prompts)))
+          (is (not-any? #(str/includes? (slurp (str %)) "segel:confined") (fs/glob (fs/path conversations "super-W1") "mailbox/*.json"))))
         (testing "Herdr is gone, so its origin is refused"
           (is (= :invalid (:error (call dir {:command :say! :args {:text "T1 hi" :origin :herdr}})))))))))
 

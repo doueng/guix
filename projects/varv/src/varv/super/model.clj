@@ -996,14 +996,15 @@
   (vec images))
 
 (def say-origins
-  "Where a say! may come from: the person's surfaces, and :obs, ~/guix's obs
-  triage filing an anomaly it found on its own (T464)."
-  #{:phone :emacs :tern :rex :voice :popup :obs})
+  "Where a say! may come from: the person's surfaces, :obs (~/guix's obs
+  triage filing an anomaly it found on its own, T464), and :sim (nightly
+  virke.sim bug-hunter findings)."
+  #{:phone :emacs :tern :rex :voice :popup :obs :sim})
 
 (def automatic-origins
   "Origins no person typed. Their messages always go to the Router, even when
   they start with a thread handle: nothing automatic steers a Worker."
-  #{:obs})
+  #{:obs :sim})
 
 (defmethod decide* :say! [state {{:keys [text origin images]} :args :keys [id]}]
   (when (and (str/blank? text) (empty? images)) (refuse :invalid :field :text))

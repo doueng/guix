@@ -198,7 +198,7 @@
       :dismiss! [:owner {:id id :command :dismiss! :args {:thread thread}}]
       :archive! [:owner {:id id :command :archive! :args {:thread thread}}]
       :say! [:owner {:id id :command :say!
-                     :args (cond-> {:origin (pick [:phone :emacs :tern :rex :voice :popup :obs] c)
+                     :args (cond-> {:origin (pick [:phone :emacs :tern :rex :voice :popup :obs :sim] c)
                                     :text (str (when (odd? b) (str thread " ")) (pick ["use plan B" "what runs"] c))}
                              (zero? (mod a 7)) (assoc :images (if (even? c) ["/tmp/a.png"] ["bad path.txt"])))}]
       :register-router! [:controller {:id id :command :register-router! :token-hash (str "h" i) :args {:conversation "router"}}]
