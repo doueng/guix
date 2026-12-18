@@ -303,14 +303,18 @@ fn maybeFlushFacts(st: *State, now_ms: u64) void {
             std.fmt.bufPrint(&pbuf, "/run/user/{d}/virke-facts/rings/roder.ring", .{ow[0]}) catch return
         else
             facts.wire.defaultRingPath(&pbuf, "roder") catch return;
-        st.facts_ring = facts.SpscRing.openOrCreate(path, .roder) catch return;
+        // roder runs as root; create the ring and its parent dirs as the session owner so
+        // factd (running as that user) can still create rings/ after a reboot. If the user's
+        // runtime dir does not exist yet the open fails and the next tick retries.
         if (st.facts_owner) |ow| {
-            var pz: [256]u8 = undefined;
-            @memcpy(pz[0..path.len], path);
-            pz[path.len] = 0;
-            const at_fdcwd: usize = @bitCast(@as(isize, linux.AT.FDCWD));
-            _ = linux.syscall5(.fchownat, at_fdcwd, @intFromPtr(&pz), ow[0], ow[1], 0);
+            _ = linux.syscall1(.setfsgid, ow[1]);
+            _ = linux.syscall1(.setfsuid, ow[0]);
         }
+        defer if (st.facts_owner != null) {
+            _ = linux.syscall1(.setfsuid, 0);
+            _ = linux.syscall1(.setfsgid, 0);
+        };
+        st.facts_ring = facts.SpscRing.openOrCreate(path, .roder) catch return;
     }
     var r = &(st.facts_ring orelse return);
     const delta_keys = lat.n - st.last_facts_keys;
