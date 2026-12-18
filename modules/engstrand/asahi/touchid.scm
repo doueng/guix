@@ -100,6 +100,16 @@
                   (display "--opaque-type ns_common\n" port)
                   (display "--opaque-type ns_common__bindgen_ty_.*\n" port)
                   (close-port port))))
+            ;; Aurora renames the AGX DRM driver to "aurora", but its uapi is a
+            ;; strict superset of asahi_drm.h and stock Mesa (GL kmsro, agx_device,
+            ;; honeykrisp) only binds a device named "asahi". Keep that name so
+            ;; segel and its clients get the GPU instead of a blank software path.
+            (add-after 'unpack 'keep-asahi-drm-driver-name
+              (lambda _
+                (substitute* "drivers/gpu/drm/asahi/driver.rs"
+                  (("name: c\"aurora\",") "name: c\"asahi\","))
+                (invoke "grep" "-q" "name: c\"asahi\","
+                        "drivers/gpu/drm/asahi/driver.rs")))
             (replace 'configure
               (lambda* (#:key (make-flags '()) #:allow-other-keys)
                 (setenv "EXTRAVERSION" "-aurora")
