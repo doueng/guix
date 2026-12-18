@@ -144,37 +144,64 @@
         (do (out! out) [0 {:out out}])
         (do (when-not *edn* (binding [*out* *err*] (print err))) [1 {:zig-error err}])))))
 
-(defn verify-results [chk]
-  (let [rs (smt/verify-program chk)]
-    (into (mapv #(select-keys % [:fn :status :ms :checks :args :replay :reason :slice-max]) rs)
-          (for [g (:generics chk) f (:fns g)]
-            {:fn (str (:name g) "/" (:name f)) :status :skipped
-             :reason "a generic's defns are not encoded for Z3 yet: not proved"}))))
+(defn verify-results
+  ([chk] (verify-results chk {}))
+  ([chk opts]
+   (let [rs (smt/verify-program chk opts)
+         only (:only opts)]
+     (into (mapv #(select-keys % [:fn :status :ms :checks :args :replay :reason :slice-max :inductive :assumptions :cached]) rs)
+           (for [g (:generics chk) f (:fns g)
+                 :let [nm (str (:name g) "/" (:name f))]
+                 :when (or (nil? only) (= nm only) (str/starts-with? nm only))]
+             {:fn nm :status :skipped
+              :reason "a generic's defns are not encoded for Z3 yet: not proved"})))))
 
-(defn run-verify [s dir]
-  (let [rs (verify-results (m/checked-library s dir))]
-    (doseq [{:keys [fn status ms checks args replay reason slice-max]} rs]
-      (out! (case status
-              :proved (format "PROVED  %-22s (%d checks, %.1f ms%s)" fn checks ms
-                              (if slice-max (str ", slices up to " slice-max) ""))
-              :counterexample (format "FAILED  %-22s counterexample %s -> %s (%.1f ms)" fn (pr-str args) (pr-str replay) ms)
-              :skipped (format "SKIPPED %-22s (%s)" fn reason)
-              (format "UNKNOWN %-22s (%s, %.1f ms)" fn reason ms))))
-    [(if (some #(= :counterexample (:status %)) rs) 1 0) {:results rs}]))
+(defn run-verify
+  ([s dir] (run-verify s dir {} #{}))
+  ([s dir opts flags]
+   (let [chk (m/checked-library s dir)
+         vopts (cond-> {} (opts "--only") (assoc :only (opts "--only")))
+         rs (binding [smt/*cache?* (not (flags "--no-cache"))]
+              (verify-results chk vopts))
+         manifest (smt/verdict-manifest chk rs)]
+     (doseq [{:keys [fn status ms checks args replay reason slice-max inductive assumptions cached]} rs]
+       (out! (case status
+               :proved (format "PROVED  %-22s (%d checks, %.1f ms%s%s%s%s)" fn checks ms
+                               (if slice-max (str ", slices up to " slice-max) "")
+                               (if inductive ", inductive" "")
+                               (if (seq assumptions) (str ", opaque:" (str/join "," (map :fn assumptions))) "")
+                               (if cached ", cached" ""))
+               :counterexample (format "FAILED  %-22s counterexample %s -> %s (%.1f ms)" fn (pr-str args) (pr-str replay) ms)
+               :skipped (format "SKIPPED %-22s (%s)" fn reason)
+               (format "UNKNOWN %-22s (%s, %.1f ms)" fn reason ms))))
+     (when (flags "--manifest")
+       (let [{:keys [proved failed unknown skipped total-flagged proved-unconditional]} (:counts manifest)]
+         (out! (format "MANIFEST proved=%d (unconditional=%d) failed=%d unknown=%d skipped=%d total-flagged=%d assumptions=%d"
+                       proved proved-unconditional failed unknown skipped total-flagged (count (:assumptions manifest))))
+         (doseq [a (:assumptions manifest)]
+           (out! (str "  ASSUME " (pr-str a))))))
+     [(if (some #(= :counterexample (:status %)) rs) 1 0)
+      (cond-> {:results rs} (flags "--manifest") (assoc :manifest manifest))])))
 
-(defn run-pbt [s dir]
-  (let [chk (m/checked-library s dir)
-        rs (mapv #(pbt/test-fn chk (:name %) {:trials 100 :solve-reach? true}) (:fns chk))]
-    (doseq [{:keys [fn pass? tested reached total-reach smt-witnesses unreachable fail]} rs]
-      (if pass?
-        (out! (format "PASS    %-22s (%d tested, reach %d/%d%s)"
-                      fn tested reached total-reach
-                      (if (seq smt-witnesses) (str ", smt-solved " (count smt-witnesses)) "")))
-        (out! (format "FAIL    %-22s %s" fn (pr-str fail))))
-      (when (seq unreachable)
-        (out! (format "  WARN  %-22s unreachable :reach indices %s" fn (pr-str unreachable)))))
-    [(if (every? :pass? rs) 0 1)
-     {:results (mapv #(select-keys % [:fn :pass? :tested :reached :total-reach :fail :unreachable]) rs)}]))
+(defn run-pbt
+  ([s dir] (run-pbt s dir {}))
+  ([s dir opts]
+   (let [chk (m/checked-library s dir)
+         only (opts "--only")
+         fns (if only
+               (filter #(or (= (:name %) only) (str/starts-with? (:name %) only)) (:fns chk))
+               (:fns chk))
+         rs (mapv #(pbt/test-fn chk (:name %) {:trials 100 :solve-reach? true}) fns)]
+     (doseq [{:keys [fn pass? tested reached total-reach smt-witnesses unreachable fail]} rs]
+       (if pass?
+         (out! (format "PASS    %-22s (%d tested, reach %d/%d%s)"
+                       fn tested reached total-reach
+                       (if (seq smt-witnesses) (str ", smt-solved " (count smt-witnesses)) "")))
+         (out! (format "FAIL    %-22s %s" fn (pr-str fail))))
+       (when (seq unreachable)
+         (out! (format "  WARN  %-22s unreachable :reach indices %s" fn (pr-str unreachable)))))
+     [(if (every? :pass? rs) 0 1)
+      {:results (mapv #(select-keys % [:fn :pass? :tested :reached :total-reach :fail :unreachable]) rs)}])))
 
 (defn run-quint [s dir]
   (let [chk (m/checked-library s dir)]
@@ -199,8 +226,17 @@
 
 (defn run-map [file s dir with-verify?]
   (let [chk (m/checked-library s dir)
-        v (when with-verify? (into {} (map (juxt :fn :status) (verify-results chk))))]
-    [0 (ledger/ledger file chk v)]))
+        rs (when with-verify? (verify-results chk))
+        v (when rs (into {} (map (juxt :fn :status) rs)))
+        l (ledger/ledger file chk v)]
+    [0 (cond-> l rs (assoc :manifest (smt/verdict-manifest chk rs)))]))
+
+(defn only-options
+  "verify/pbt flags (--only PREFIX) as a map, or nil."
+  [args]
+  (cond (empty? args) {}
+        (and (= 2 (count args)) (= "--only" (first args))) {"--only" (second args)}
+        :else nil))
 
 (defn module-options
   "emit-module's flags (-o OUT, --rt PATH) as a map, or nil."
@@ -229,6 +265,7 @@
     "emit-bridge" (or (empty? more) (and (= 2 (count more)) (= "-o" (first more))))
     "emit-dylib" (some? (swap-options more))
     ("swap" "watch") (some? (swap-options more))
+    ("verify" "pbt") (some? (only-options more))
     (empty? more)))
 
 (defn command
@@ -238,10 +275,19 @@
     "check" (do (m/checked s dir) (out! (str file ": ok")) [0 {:ok true}])
     "emit" (let [z (cond-> (m/zig s dir) (flags "--fmt") fmt!)] (when-not *edn* (print z) (flush)) [0 {:zig z}])
     "emit-module" (let [opts (module-options more)
-                        z (cond-> (m/zig-module s (fs-name file) dir (when-let [rt (opts "--rt")] {:rt rt}))
+                        chk (m/checked-module s dir)
+                        proved-fns (when (flags "--proved-elide")
+                                     (let [rs (binding [smt/*cache?* (not (flags "--no-cache"))]
+                                                (smt/verify-program chk))
+                                           mf (smt/verdict-manifest chk rs)]
+                                       (:proved-unconditional mf)))
+                        z (cond-> (e/emit-module chk (fs-name file)
+                                                 (cond-> {}
+                                                   (opts "--rt") (assoc :rt (opts "--rt"))
+                                                   (flags "--proved-elide") (assoc :proved-fns proved-fns)))
                             (flags "--fmt") fmt!)]
                     (if-let [o (opts "-o")]
-                      (do (spit o z) [0 {:out o}])
+                      (do (spit o z) [0 (cond-> {:out o} (flags "--proved-elide") (assoc :elided (vec (sort proved-fns))))])
                       (do (when-not *edn* (print z) (flush)) [0 {:zig z}])))
     "emit-quint" (let [chk (m/checked-library s dir)
                        mach (first (:machines chk))]
@@ -305,8 +351,8 @@
               (do (out! (str (:value r))) [0 {:value (str (:value r))}])
               (do (when-not *edn* (binding [*out* *err*] (println (str "malm trap: " (name (:trap r))))))
                   [70 {:trap (:trap r)}])))
-    "verify" (run-verify s dir)
-    "pbt" (run-pbt s dir)
+    "verify" (run-verify s dir (only-options more) flags)
+    "pbt" (run-pbt s dir (only-options more))
     "quint" (run-quint s dir)
     "expand" (let [fs (m/expanded s)]
                (apply out! (map m/source-str fs))
@@ -314,7 +360,7 @@
     "map" (run-map file s dir (flags "--with-verify"))
     "build" (build file s (options more))))
 
-(def flag-words #{"--edn" "--with-verify" "--fmt" "--skip-verify"})
+(def flag-words #{"--edn" "--with-verify" "--fmt" "--skip-verify" "--manifest" "--no-cache" "--proved-elide"})
 
 (def commands #{"check" "emit" "run" "verify" "pbt" "quint" "emit-quint" "emit-glsl" "emit-bridge" "emit-dylib" "swap" "watch" "build" "emit-module" "expand" "map"})
 
@@ -346,6 +392,9 @@
                    (or (not (flags "--with-verify")) (= cmd "map"))
                    (or (not (flags "--fmt")) (#{"emit" "emit-module" "emit-dylib"} cmd))
                    (or (not (flags "--skip-verify")) (#{"swap" "watch"} cmd))
+                   (or (not (flags "--manifest")) (= cmd "verify"))
+                   (or (not (flags "--no-cache")) (#{"verify" "emit-module" "map"} cmd))
+                   (or (not (flags "--proved-elide")) (= cmd "emit-module"))
                    (or (not= cmd "build") (modes (get (options more) "--mode" "safe"))))
         (usage)
         (let [s (slurp file)

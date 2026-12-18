@@ -26,6 +26,12 @@
 (def ^:dynamic *comptime*
   "True inside a generic's comptime :requires block."
   false)
+(def ^:dynamic *proved-fns*
+  "Set of function names unconditionally proved by Z3 (--proved-elide)."
+  nil)
+(def ^:dynamic *elide-checks*
+  "True while emitting the body of a Z3-proved function under --proved-elide."
+  false)
 
 (defn zig-str [^String s]
   (let [sb (StringBuilder.)]
@@ -98,8 +104,8 @@
 
 (defn children [e]
   (case (:op e)
-    (:lit :str-lit :nan :local :ref :uninit :enum-lit :none :cparam :empty-buf :union-lit :extern-const :zeroes) []
-    (:cref :aget-ref :nan? :addr :deref :ptr-cast) [(:e e)]
+    (:lit :str-lit :nan :local :ref :old :uninit :enum-lit :none :cparam :empty-buf :union-lit :extern-const :zeroes) []
+    (:cref :aget-ref :nan? :addr :deref :ptr-cast :prove :consume) [(:e e)]
     :addr-mut (vec (keep :idx (:path e)))
     :container-of [(:p e)]
     :zig-expr (:args e)
@@ -126,8 +132,12 @@
     :set (conj (vec (keep :idx (:path e))) (:v e))
     :if [(:c e) (:a e) (:b e)]
     :do (conj (:stmts e) (:ret e))
-    :loop (cond-> (conj (mapv #(nth % 2) (:binds e)) (:body e)) (:bound e) (conj (:bound e)))
-    :for [(:lo e) (:hi e) (:body e)]
+    :loop (cond-> (conj (mapv #(nth % 2) (:binds e)) (:body e))
+            (:bound e) (conj (:bound e))
+            (:variant e) (conj (:variant e))
+            (seq (:invariant e)) (into (:invariant e)))
+    :for (cond-> [(:lo e) (:hi e) (:body e)]
+           (seq (:invariant e)) (into (:invariant e)))
     (:recur :prim :call :struct-lit :arr-lit) (:args e)
     :block [(:body e)]
     :break [(:v e)]
@@ -145,7 +155,7 @@
   "How often each local is read in runtime code, leaving out dropped statements."
   [e]
   (let [kids (if (= :do (:op e)) (conj (vec (remove discarded? (:stmts e))) (:ret e)) (children e))]
-    (apply merge-with + (cond (#{:local :ref} (:op e)) {(:z e) 1} (#{:set :addr-mut} (:op e)) {(:root e) 1} :else {}) (map use-counts kids))))
+    (apply merge-with + (cond (#{:local :ref :old} (:op e)) {(:z e) 1} (#{:set :addr-mut} (:op e)) {(:root e) 1} :else {}) (map use-counts kids))))
 
 (defn label [] (str "blk" (swap! *labels* inc)))
 
@@ -293,7 +303,7 @@
           (apply str (for [[j s] (map-indexed vector steps) :when (:idx s)]
                        (str "const " (is j) ": " (zty (:ty (:idx s))) " = " (expr (:idx s)) "; ")))
           "const " v ": " (zty (:ty e)) " = " (expr (:v e)) "; "
-          (when (seq is)
+          (when (and (seq is) (not *elide-checks*))
             (str "if (comptime safe_mode) { "
                  (apply str (for [[j s] (map-indexed vector steps) :when (:idx s)]
                                (str "if (mneg(" (is j) ") or " (is j) " >= " (if (:buf s) (str "(" (prefix j) ").len") (:len s)) ") @panic(\"index out of bounds\"); ")))
@@ -367,6 +377,11 @@
     :gpu-mix (hoist (:args e) (fn [[a b k]] (str "(" a " + (" b " - " a ") * " k ")")))
     :gpu-smoothstep (hoist (:args e) (fn [[e0 e1 x]] (str "msmoothstep(" e0 ", " e1 ", " x ")")))
     :local (if (or (:ptr e) (:cptr e)) (str (:z e) ".*") (:z e))
+    :old (:old-z e)
+    :prove (if *elide-checks*
+             "{}"
+             (str "{ if (comptime safe_mode) { if (!(" (expr (:e e)) ")) @panic(\"prove! failed\"); } }"))
+    :consume (str "{ _ = " (expr (:e e)) "; }")
     :ref (if (:ptr e) (:z e) (str "&" (:z e)))
     :cref (let [sub (:e e)]
             (cond (and (= :local (:op sub)) (or (:ptr sub) (:cptr sub))) (:z sub)
@@ -383,8 +398,12 @@
                        (case f
                          "quot" (str "@divTrunc(" a ", " b ")")
                          "rem" (str "mrem(" a ", " b ")")
-                         "shl" (str "mshl(" a ", " b ")")
-                         "shr" (str "mshr(" a ", " b ")")
+                         "shl" (if *elide-checks*
+                                 (str "(" a " << @as(std.math.Log2Int(@TypeOf(" a ")), @intCast(" b ")))")
+                                 (str "mshl(" a ", " b ")"))
+                         "shr" (if *elide-checks*
+                                 (str "(" a " >> @as(std.math.Log2Int(@TypeOf(" a ")), @intCast(" b ")))")
+                                 (str "mshr(" a ", " b ")"))
                          "min" (str "@min(" a ", " b ")")
                          "max" (str "@max(" a ", " b ")")
                          "=" (cond (or (c/int-type? (:ty a-node)) (c/float-type? (:ty a-node)) (= :bool (:ty a-node))
@@ -428,16 +447,31 @@
     :uninit (str "@as(" (zty (:ty e)) ", undefined)")
     :arr-repeat (str "@as(" (:z e) ", @splat(" (expr (:v e)) "))")
     :arr-lit (hoist (:args e) (fn [as] (str (:z e) "{ " (str/join ", " as) " }")))
-    :aget (hoist [(:arr e) (:idx e)] (fn [[a i]] (str "maget(&(" a "), " i ")")))
-    :sget (hoist [(:arr e) (:idx e)] (fn [[a i]] (str "msget(" a ", " i ")")))
+    :aget (hoist [(:arr e) (:idx e)] (fn [[a i]]
+                                       (if *elide-checks*
+                                         (str "(&(" a "))[@as(usize, @intCast(" i "))]")
+                                         (str "maget(&(" a "), " i ")"))))
+    :sget (hoist [(:arr e) (:idx e)] (fn [[a i]]
+                                       (if *elide-checks*
+                                         (str "(" a ")[@as(usize, @intCast(" i "))]")
+                                         (str "msget(" a ", " i ")"))))
     ;; the array is a local or its fields (malm.check), a place to point into
-    :aget-ref (let [g (:e e)] (hoist [(:idx g)] (fn [[i]] (str "magetp(&(" (expr (:arr g)) "), " i ")"))))
+    :aget-ref (let [g (:e e)] (hoist [(:idx g)] (fn [[i]]
+                                                  (if *elide-checks*
+                                                    (str "&(&(" (expr (:arr g)) "))[@as(usize, @intCast(" i "))]")
+                                                    (str "magetp(&(" (expr (:arr g)) "), " i ")")))))
     ;; an array parameter is sliced in place (&a): it lives for the whole
     ;; call, where a copy in a hoisted const would not
     :subslice (let [el (zty (second (:ty e)))]
                 (if (:array? e)
-                  (hoist [(:lo e) (:hi e)] (fn [[lo hi]] (str "msub(" el ", &" (expr (:s e)) ", " lo ", " hi ")")))
-                  (hoist [(:s e) (:lo e) (:hi e)] (fn [[s lo hi]] (str "msub(" el ", " s ", " lo ", " hi ")")))))
+                  (hoist [(:lo e) (:hi e)] (fn [[lo hi]]
+                                             (if *elide-checks*
+                                               (str "(&" (expr (:s e)) ")[@as(usize, @intCast(" lo "))..@as(usize, @intCast(" hi "))]")
+                                               (str "msub(" el ", &" (expr (:s e)) ", " lo ", " hi ")"))))
+                  (hoist [(:s e) (:lo e) (:hi e)] (fn [[s lo hi]]
+                                                    (if *elide-checks*
+                                                      (str "(" s ")[@as(usize, @intCast(" lo "))..@as(usize, @intCast(" hi "))]")
+                                                      (str "msub(" el ", " s ", " lo ", " hi ")"))))))
     :len (str "@as(usize, (" (expr (:e e)) ").len)")
     :enum-lit (str (:z e) "." (:vz e))
     :none (str "@as(" (zty (:ty e)) ", null)")
@@ -492,9 +526,13 @@
         b (:body e)
         l (label)]
     (str "{ var " z ": " t " = " (expr (:lo e)) "; const " hz ": " t " = " (expr (:hi e)) "; "
-         (when-let [mx (:max e)]
-           (str "if (comptime safe_mode) { if (" hz " > " z " and @as(i128, " hz ") - @as(i128, " z ") > " mx ") @panic(\"loop bound exceeded\"); } "))
+         (when (and (:max e) (not *elide-checks*))
+           (str "if (comptime safe_mode) { if (" hz " > " z " and @as(i128, " hz ") - @as(i128, " z ") > " (:max e) ") @panic(\"loop bound exceeded\"); } "))
          "while (" z " < " hz ") : (" z " += 1) { "
+         (when (and (seq (:invariant e)) (not *elide-checks*))
+           (str "if (comptime safe_mode) { "
+                (apply str (for [iv (:invariant e)] (str "if (!(" (expr iv) ")) @panic(\"loop invariant failed\"); ")))
+                "} "))
          (if (= :never (:ty b))
            (str "{ " (tail b {}) " }")
            (str "_ = " l ": { " (tail b {:break l}) " };"))
@@ -517,16 +555,25 @@
                           (case (:op s)
                             :set (str (set-place s true) " ")
                             :for (str (for-stmt s) " ")
+                            :prove (if *elide-checks*
+                                     ""
+                                     (str "if (comptime safe_mode) { if (!(" (expr (:e s)) ")) @panic(\"prove! failed\"); } "))
+                            :consume (str "_ = " (expr (:e s)) "; ")
                             :defer (let [l (label)] (str "defer { _ = " l ": { " (tail (:body s) {:break l}) " }; } "))
                             :on-err (let [l (label)] (str "errdefer { _ = " l ": { " (tail (:body s) {:break l}) " }; } "))
                             (str "_ = " (expr s) "; "))))
              (tail (:ret e) k))
     :loop (let [id (:id e)
-                mx (:max e)
-                bd (:bound e)
+                mx (when-not *elide-checks* (:max e))
+                bd (when-not *elide-checks* (or (:bound e) (:variant e)))
+                invs (when-not *elide-checks* (:invariant e))
                 has-rec (some #(and (= :recur (:op %)) (= id (:id %))) (tree-seq (comp seq children) children e))]
             (str "{ " (decls (:binds e) "var")
                  (when mx (str "var _it" id ": u32 = 0; _ = &_it" id "; "))
+                 (when (seq invs)
+                   (str "if (comptime safe_mode) { "
+                        (apply str (for [iv invs] (str "if (!(" (expr iv) ")) @panic(\"loop invariant failed\"); ")))
+                        "} "))
                  (when bd (str "var _bd" id ": " (zty (:ty bd)) " = if (comptime safe_mode) " (expr bd) " else 0; _ = &_bd" id "; "
                                "if (comptime safe_mode) { if (mneg(_bd" id ")) @panic(\"loop bound exceeded\"); } "))
                  (when has-rec (str "lp" id ": "))
@@ -534,12 +581,18 @@
     :recur (let [lp (get (::loops k) (:id e))
                  id (:id e)
                  ts (map #(str "t" id "_" %) (range (count (:args e))))
-                 vs (map first (:binds lp))]
+                 vs (map first (:binds lp))
+                 bd (when-not *elide-checks* (or (:bound lp) (:variant lp)))
+                 invs (when-not *elide-checks* (:invariant lp))]
              (str "{ " (apply str (map (fn [t a] (str "const " t " = " (expr a) "; ")) ts (:args e)))
                   (apply str (map (fn [v t] (str v " = " t "; ")) vs ts))
-                  (when (:max lp)
+                  (when (and (:max lp) (not *elide-checks*))
                     (str "if (comptime safe_mode) { _it" id " += 1; if (_it" id " > " (:max lp) ") @panic(\"loop bound exceeded\"); } "))
-                  (when-let [bd (:bound lp)]
+                  (when (seq invs)
+                    (str "if (comptime safe_mode) { "
+                         (apply str (for [iv invs] (str "if (!(" (expr iv) ")) @panic(\"loop invariant failed\"); ")))
+                         "} "))
+                  (when bd
                     (str "if (comptime safe_mode) { const _nb" id " = " (expr bd) "; if (mneg(_nb" id ") or _nb" id " >= _bd" id ") @panic(\"loop bound exceeded\"); _bd" id " = _nb" id "; } "))
                   "continue :lp" id "; }"))
     :block (binding [*blocks* (assoc *blocks* (:label e) k)]
@@ -603,42 +656,60 @@
   (boolean (some #(or (#{:alloc :free} (:op %)) (and (= :call (:op %)) (:alloc %)))
                  (tree-seq (comp seq children) children e))))
 
-(defn emit-fn [{:keys [z ret params ret-z requires ensures body refs crefs alloc cc-c inv-refs inv-ret]}]
-  (binding [*uses* (apply merge-with + (concat (for [i inv-refs] {(first (nth params i)) 1}) (map use-counts (concat [body] requires ensures))))]
-    (let [req-code (when (seq requires)
-                     (str "if (comptime safe_mode) {\n"
-                          (apply str (for [r requires] (str "        if (!(" (expr r) ")) @panic(\"precondition failed\");\n")))
-                          "    }\n    "))
-          ;; struct invariants hold again on return (malm.interp/invoke-fn):
-          ;; the value before :ensures, the &mut parameters last, as a defer
-          ;; runs them on every path
-          inv-code (when (seq inv-refs)
-                     (str "defer { if (comptime safe_mode) { "
-                          (apply str (for [i (sort inv-refs)] (str "mdeep(" (first (nth params i)) "); ")))
-                          "} }\n    "))
-          body-code (if (or (seq ensures) inv-ret)
-                      (let [l (label)]
-                        (str "const " ret-z ": " (zty ret) " = " l ": { " (tail body {:break l}) " };\n    "
-                             "if (comptime safe_mode) {\n"
-                             (when inv-ret (str "        mdeep(&" ret-z ");\n"))
-                             (apply str (for [en ensures] (str "        if (!(" (expr en) ")) @panic(\"postcondition failed\");\n")))
-                             "    }\n    return " ret-z ";"))
-                      (if (= :void ret)
-                        (let [l (label)] (str "_ = " l ": { " (tail body {:break l}) " };"))
-                        (tail body {:return true})))]
-      (str "fn " z "(" (str/join ", " (cond-> (vec (map-indexed (fn [i [p t]]
-                                                                  (str p ": "
-                                                                       (cond (contains? refs i) "*"
-                                                                             (contains? crefs i) "*const "
-                                                                             :else "")
-                                                                       (zty t))) params))
-                                           alloc (conj "__alloc: std.mem.Allocator")))
-           ") " (when cc-c "callconv(.c) ") (zty ret) " {\n    "
-           (apply str (keep (fn [[p t]] (unused p t)) params))
-           (when (and alloc (not (some uses-alloc? (concat [body] requires ensures)))) "_ = __alloc; ")
-           req-code
-           inv-code
-           body-code "\n}\n"))))
+(defn emit-fn [{:keys [name z ret params ret-z requires ensures body refs crefs old-refs alloc cc-c inv-refs inv-ret]}]
+  (let [elide? (boolean (and *proved-fns* (contains? *proved-fns* name)))]
+    (binding [*uses* (apply merge-with + (concat (when-not elide? (for [i inv-refs] {(first (nth params i)) 1}))
+                                                 (map use-counts (concat [body] requires (when-not elide? ensures)))))]
+      (let [req-code (when (seq requires)
+                       (str "if (comptime safe_mode) {\n"
+                            (apply str (for [r requires] (str "        if (!(" (expr r) ")) @panic(\"precondition failed\");\n")))
+                            "    }\n    "))
+            old-code (when (and (seq old-refs) (not elide?))
+                       (apply str (for [[i oz] (sort-by key old-refs)
+                                        :let [[pz ty] (nth params i)]]
+                                    (str "const " oz ": " (zty ty) " = if (comptime safe_mode) " pz ".* else undefined; _ = &" oz ";\n    "))))
+            ;; struct invariants hold again on return (malm.interp/invoke-fn):
+            ;; the value before :ensures, the &mut parameters last, as a defer
+            ;; runs them on every path
+            inv-code (when (and (seq inv-refs) (not elide?))
+                       (str "defer { if (comptime safe_mode) { "
+                            (apply str (for [i (sort inv-refs)] (str "mdeep(" (first (nth params i)) "); ")))
+                            "} }\n    "))
+            body-code (binding [*elide-checks* elide?]
+                        (if (and (not elide?) (or (seq ensures) inv-ret))
+                          (let [l (label)]
+                            (if (= :void ret)
+                              (str "_ = " l ": { " (tail body {:break l}) " };\n    "
+                                   "if (comptime safe_mode) {\n"
+                                   (apply str (for [en ensures] (str "        if (!(" (expr en) ")) @panic(\"postcondition failed\");\n")))
+                                   "    }")
+                              (str "const " ret-z ": " (zty ret) " = " l ": { " (tail body {:break l}) " };\n    "
+                                   "if (comptime safe_mode) {\n"
+                                   (when inv-ret (str "        mdeep(&" ret-z ");\n"))
+                                   (apply str (for [en ensures] (str "        if (!(" (expr en) ")) @panic(\"postcondition failed\");\n")))
+                                   "    }\n    return " ret-z ";")))
+                          (if elide?
+                            (if (= :void ret)
+                              (let [l (label)] (str "{ @setRuntimeSafety(false); _ = " l ": { " (tail body {:break l}) " }; }"))
+                              (str "{ @setRuntimeSafety(false); " (tail body {:return true}) " }"))
+                            (if (= :void ret)
+                              (let [l (label)] (str "_ = " l ": { " (tail body {:break l}) " };"))
+                              (tail body {:return true})))))]
+        (str (when elide? "// malm: Z3-proved check elision\n")
+             "fn " z "(" (str/join ", " (cond-> (vec (map-indexed (fn [i [p t]]
+                                                                    (str p ": "
+                                                                         (cond (contains? refs i) "*"
+                                                                               (contains? crefs i) "*const "
+                                                                               :else "")
+                                                                         (zty t))) params))
+                                          alloc (conj "__alloc: std.mem.Allocator")))
+             ") " (when cc-c "callconv(.c) ") (zty ret) " {\n    "
+             (apply str (keep (fn [[p t]] (unused p t)) params))
+             (when (and alloc (not (some uses-alloc? (concat [body] requires ensures)))) "_ = __alloc; ")
+             req-code
+             old-code
+             inv-code
+             body-code "\n}\n")))))
 
 (defn emit-generic
   "A generic as a Zig function of its parameters that returns its struct:
@@ -990,10 +1061,12 @@ fn out(m__v: anytype) void {
   its functions, reached through the methods. No main, panic handler or
   output: the program that imports it has its own. Its checks follow that
   program's build mode (safe_mode). With :rt, the helpers come from that
-  shared runtime file (malm emit-rt) instead of a copy."
-  [{:keys [fns generics] :as prog} source & [{:keys [rt]}]]
+  shared runtime file (malm emit-rt) instead of a copy. With :proved-fns,
+  Z3-proved functions elide internal checks even in ReleaseSafe."
+  [{:keys [fns generics] :as prog} source & [{:keys [rt proved-fns]}]]
   (binding [*labels* (atom 0)
             *module?* true
+            *proved-fns* (when (seq proved-fns) (set proved-fns))
             *types* (types-of prog)]
     (str "//! Generated by malm emit-module from " source ". Do not edit: change the .malm.\n"
          (if rt (rt-import rt) helpers)

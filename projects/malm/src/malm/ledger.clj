@@ -25,7 +25,9 @@
                   :ret (c/tname (:ret f))
                   :effects (cond-> (sorted-set)
                              (seq (:refs f)) (conj :mut-params)
-                             (:alloc f) (conj :alloc))
+                             (:alloc f) (conj :alloc)
+                             (:total f) (conj :total)
+                             (:opaque f) (conj :opaque))
                   :calls (calls (:body f))
                   :requires (count (:requires f))
                   :ensures (count (:ensures f))]
@@ -44,6 +46,7 @@
                      (cond-> {:name (:name s)
                               :fields (vec (for [[nm _ t] (:fields s)] [nm (c/tname t)]))
                               :invariant (count (:invariant s))}
+                       (:linear s) (assoc :linear true)
                        (seq (:methods s)) (assoc :methods (into (sorted-map) (for [[k z] (:methods s)] [k (get fn-names z z)]))))))
      :arrays (vec (for [a (:arrays chk)] {:name (:name a) :len (:len a) :elem (c/tname (:elem a))}))
      :enums (vec (for [e (:enums chk)] {:name (:name e) :variants (:variants e)}))

@@ -396,7 +396,7 @@
                   (str "{ val " nm " = " (put-path prog env (cur env (:root e)) (:path e) v) "; "
                        (k (assoc env (:root e) nm) v) " }"))))
       (:let :let-mut) (q-binds prog env (:binds e) #(q prog % (:body e) k))
-      :do (q-seq prog env (remove #(#{:defer :on-err} (:op %)) (:stmts e)) (fn [env _] (q prog env (:ret e) k)))
+      :do (q-seq prog env (remove #(#{:defer :on-err :prove :consume} (:op %)) (:stmts e)) (fn [env _] (q prog env (:ret e) k)))
       (:if :if-some :match) (join prog env e k)
       :for (q-for prog env e k)
       :loop (q-loop prog env e k)
@@ -479,6 +479,7 @@
     :loop (q-loop prog *env* e (fn [_ v] v))
     :for (q-for prog *env* e (fn [_ v] v))
     :ref (cur *env* (:z e))
+    (:prove :consume) "0"
     :qraw (:s e)
     (:uninit :zeroes) (qdummy prog (:ty e))
     (:cref :aget-ref) (qexpr prog (:e e))

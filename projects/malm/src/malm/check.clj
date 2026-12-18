@@ -93,7 +93,8 @@
                "." "with" "array" "array-repeat" "aget" "aget-ref" "aset" "let-mut" "set!" "uninit"
                "some" "if-some" "or-else" "match" "subslice" "len"
                "defgeneric" "empty-buf" "alloc" "free!"
-               "defunion" "deferror" "ok" "err" "try!" "for-range"})
+               "defunion" "deferror" "ok" "err" "try!" "for-range"
+               "old" "prove!" "consume!"})
 
 (defn fail [code msg n] (throw (ex-info msg {:malm/error code :span (:span n) :from (:from n)})))
 
@@ -540,21 +541,46 @@
   (when-not (= (inc k) (count (:items n)))
     (fail :E209 (str (:v (first (:items n))) " takes " k " argument" (when (not= k 1) "s")) n)))
 
+(defn linear-type?
+  "Whether type t is or contains a {:linear true} struct."
+  [ctx t]
+  (cond (keyword? t) (let [st (get (:structs ctx) t)]
+                       (boolean (or (:linear st)
+                                    (and st (some #(linear-type? ctx (nth % 2)) (:fields st))))))
+        (opt? t) (linear-type? ctx (second t))
+        (err-union? t) (linear-type? ctx (second t))
+        (get (:arrays ctx) t) (linear-type? ctx (:elem (get (:arrays ctx) t)))
+        (get (:unions ctx) t) (boolean (some #(and % (linear-type? ctx %)) (vals (:payload (get (:unions ctx) t)))))
+        :else false))
+
 (defn infer-loop-opts [ctx env2 opt-node]
-  (let [m (parse-map opt-node #{"max" "bound"})
+  (let [m (parse-map opt-node #{"max" "bound" "invariant" "variant"})
         mx (when-let [mn (get m "max")]
              (when-not (and (= :int (:k mn)) (nil? (:ty mn)) (<= 1 (:v mn) 1000000))
                (fail :E220 ":max wants an integer between 1 and 1000000" mn))
              (:v mn))
-        bd (when-let [bn (get m "bound")]
-             (let [e (nontail ctx (dissoc env2 :tail) bn nil)]
-               (when-not (int-type? (:ty e))
-                 (fail :E203 (str ":bound wants an integer expression, found " (tname (:ty e))) bn))
-               ;; ReleaseFast drops the bound, and with it any write in it
-               (when (some #(and (map? %) (#{:set :ref} (:op %))) (tree-seq coll? seq e))
-                 (fail :E224 ":bound may not set! a variable: fast builds skip it" bn))
-               e))]
-    {:max mx :bound bd}))
+        check-measure (fn [bn lbl]
+                        (let [e (nontail ctx (dissoc env2 :tail) bn nil)]
+                          (when-not (int-type? (:ty e))
+                            (fail :E203 (str lbl " wants an integer expression, found " (tname (:ty e))) bn))
+                          ;; ReleaseFast drops the bound, and with it any write in it
+                          (when (some #(and (map? %) (#{:set :ref} (:op %))) (tree-seq coll? seq e))
+                            (fail :E224 (str lbl " may not set! a variable: fast builds skip it") bn))
+                          e))
+        bd (when-let [bn (get m "bound")] (check-measure bn ":bound"))
+        vr (when-let [vn (get m "variant")] (check-measure vn ":variant"))
+        invs (when-let [iv (get m "invariant")]
+               (let [es (cond
+                          (= :vec (:k iv)) (mapv #(nontail ctx (dissoc env2 :tail) % :bool) (:items iv))
+                          (= :map (:k iv)) (vec (for [[k v] (partition 2 (:items iv))]
+                                                  (do (when-not (= :kw (:k k)) (fail :E220 ":invariant map keys must be keywords" k))
+                                                      (assoc (nontail ctx (dissoc env2 :tail) v :bool) :clause-name (:v k)))))
+                          :else (fail :E220 ":invariant wants a vector or map of boolean expressions" iv))]
+                 (doseq [e es]
+                   (when (some #(and (map? %) (#{:set :ref} (:op %))) (tree-seq coll? seq e))
+                     (fail :E224 ":invariant may not set! a variable: fast builds skip it" iv)))
+                 es))]
+    {:max mx :bound bd :variant vr :invariant invs}))
 
 (defn infer-list [ctx env n expected]
   (let [[h & args] (:items n)
@@ -609,9 +635,11 @@
             b (body ctx env3 n body-forms expected)]
         (cond-> {:op :loop :id id :binds binds :body b :ty (:ty b)}
           (:max opts) (assoc :max (:max opts))
-          (:bound opts) (assoc :bound (:bound opts))))
+          (:bound opts) (assoc :bound (:bound opts))
+          (:variant opts) (assoc :variant (:variant opts))
+          (seq (:invariant opts)) (assoc :invariant (:invariant opts))))
 
-      ;; (for-range [i start end] {:max M} body...): i from start up to end,
+      ;; (for-range [i start end] {:max M :invariant [...]} body...): i from start up to end,
       ;; end evaluated once; the body's value is dropped. A counted loop
       ;; needs no :bound (it ends by construction), so it costs nothing per
       ;; iteration; :max M claims end - start <= M, checked once (safe
@@ -625,23 +653,35 @@
             [lo hi] (pair ctx (dissoc env :tail) lo-n hi-n t)
             _ (when-not (int-type? (:ty lo))
                 (fail :E203 (str "for-range wants integer bounds, found " (tname (:ty lo))) lo-n))
-            [mx forms] (if (and (> (count more) 1) (= :map (:k (first more))))
-                         (let [m (parse-map (first more) #{"max"})
-                               mn (get m "max")]
-                           (when-not (and mn (= :int (:k mn)) (nil? (:ty mn)) (<= 1 (:v mn) 1000000))
-                             (fail :E220 ":max wants an integer between 1 and 1000000" (or mn (first more))))
-                           [(:v mn) (rest more)])
-                         [nil more])
+            [opt-m forms] (if (and (> (count more) 1) (= :map (:k (first more))))
+                            [(parse-map (first more) #{"max" "invariant"}) (rest more)]
+                            [{} more])
+            mx (when-let [mn (get opt-m "max")]
+                 (when-not (and (= :int (:k mn)) (nil? (:ty mn)) (<= 1 (:v mn) 1000000))
+                   (fail :E220 ":max wants an integer between 1 and 1000000" mn))
+                 (:v mn))
             _ (when (empty? forms) (fail :E208 "for-range wants a body" n))
             z (zig-ident ctx (:v s))
             blocks (get-in env [:tail :blocks])
             env2 (cond-> (assoc-in (dissoc env :tail) [:locals (:v s)] {:z z :ty (:ty lo)})
                    blocks (assoc :tail {:blocks (update-vals blocks #(assoc % :crossed true))}))
+            invs (when-let [iv (get opt-m "invariant")]
+                   (let [es (cond
+                              (= :vec (:k iv)) (mapv #(nontail ctx (dissoc env2 :tail) % :bool) (:items iv))
+                              (= :map (:k iv)) (vec (for [[k v] (partition 2 (:items iv))]
+                                                      (do (when-not (= :kw (:k k)) (fail :E220 ":invariant map keys must be keywords" k))
+                                                          (assoc (nontail ctx (dissoc env2 :tail) v :bool) :clause-name (:v k)))))
+                              :else (fail :E220 ":invariant wants a vector or map of boolean expressions" iv))]
+                     (doseq [e es]
+                       (when (some #(and (map? %) (#{:set :ref} (:op %))) (tree-seq coll? seq e))
+                         (fail :E224 ":invariant may not set! a variable: fast builds skip it" iv)))
+                     es))
             b (body ctx env2 n forms nil)]
         (when (or (err-union? (:ty b)) (error-set? ctx (:ty b)))
           (fail :E233 "an error union is not dropped: try! it or match it" (last forms)))
         (expect n (cond-> {:op :for :id (swap! (:counter ctx) inc) :z z :lo lo :hi hi :body b :ty :void}
-                    mx (assoc :max mx))
+                    mx (assoc :max mx)
+                    (seq invs) (assoc :invariant invs))
                 expected))
 
       (= op "recur")
@@ -989,6 +1029,35 @@
           (when-not (err-union? (:ret env)) (fail :E203 "on-err is only allowed in functions returning (! T E)" n))
           (let [b (body ctx (dissoc env :tail) n args nil)]
             (expect n {:op :on-err :body b :ty :void} expected)))
+
+      (= op "old")
+      (do (arity n 1)
+          (when-not (:in-ensures env)
+            (fail :E220 "old is only allowed inside :ensures" n))
+          (let [a (first args)
+                info (when (= :sym (:k a)) (get (:old-params env) (:v a)))]
+            (when-not info
+              (fail :E220 "old wants an &mut parameter name" a))
+            (expect n {:op :old :z (:orig-z info) :old-z (:z info) :idx (:idx info) :ty (:ty info)} expected)))
+
+      (= op "prove!")
+      (let [[lbl pred-n] (case (count args)
+                           1 [nil (first args)]
+                           2 (do (when-not (= :kw (:k (first args)))
+                                   (fail :E220 "prove! label must be a keyword" (first args)))
+                                 [(:v (first args)) (second args)])
+                           (fail :E209 "prove! takes 1 expression or a :label and 1 expression" n))
+            p (nontail ctx (dissoc env :tail) pred-n :bool)]
+        (when (some #(and (map? %) (#{:set :ref} (:op %))) (tree-seq coll? seq p))
+          (fail :E224 "prove! may not set! a variable: fast builds skip it" pred-n))
+        (expect n (cond-> {:op :prove :e p :span (:span n) :ty :void}
+                    lbl (assoc :label lbl))
+                expected))
+
+      (= op "consume!")
+      (do (arity n 1)
+          (let [e (nontail ctx (dissoc env :tail) (first args) nil)]
+            (expect n {:op :consume :e e :ty :void} expected)))
 
       (= op "simd-splat")
       (do (arity n 2)
@@ -1467,8 +1536,15 @@
     false))
 
 (defn check-bool-vec [ctx env vnode label]
-  (when-not (= :vec (:k vnode)) (fail :E220 (str label " wants a vector of boolean expressions") vnode))
-  (mapv #(nontail ctx env % :bool) (:items vnode)))
+  (cond
+    (= :vec (:k vnode))
+    (mapv #(assoc (nontail ctx env % :bool) :span (:span %)) (:items vnode))
+    (= :map (:k vnode))
+    (vec (for [[k v] (partition 2 (:items vnode))]
+           (do (when-not (= :kw (:k k)) (fail :E220 (str label " map keys must be keywords") k))
+               (assoc (nontail ctx env v :bool) :clause-name (:v k) :span (:span v)))))
+    :else
+    (fail :E220 (str label " wants a vector or map of boolean expressions") vnode)))
 
 (defn register-type-shell [ctx n]
   (let [[h nm & more] (:items n)
@@ -1594,8 +1670,10 @@
       (when-not (and (= :sym (:k p)) (:tag p)) (fail :E204 "parameters want ^Type name" p)))
     (doseq [[_ ps] (group-by :v (:items params)) :when (> (count ps) 1)]
       (fail :E219 (str "parameter " (:v (first ps)) " named twice") (second ps)))
-    (doseq [fl (:flags nm) :when (not (#{"alloc" "cc/c" "verify-pbt" "dual"} fl))]
-      (fail :E220 (str "unknown flag ^:" fl ": a defn takes ^:alloc, ^:cc/c, ^:verify-pbt or ^:dual") nm))
+    (doseq [fl (:flags nm) :when (not (#{"alloc" "cc/c" "verify-pbt" "dual" "opaque" "total"} fl))]
+      (fail :E220 (str "unknown flag ^:" fl ": a defn takes ^:alloc, ^:cc/c, ^:verify-pbt, ^:dual, ^:opaque or ^:total") nm))
+    (when (and (some #{"total"} (:flags nm)) (some #{"alloc"} (:flags nm)))
+      (fail :E235 "a ^:total function may not also be ^:alloc" nm))
     (let [refs (set (keep-indexed (fn [i p] (when (re-matches #"\(&mut .+\)" (:tag p)) i)) (:items params)))
           crefs (set (keep-indexed (fn [i p] (when (re-matches #"\(& .+\)" (:tag p)) i)) (:items params)))]
       {:name (:v nm) :z (str "m_" (zig-ident ctx (:v nm)))
@@ -1604,6 +1682,8 @@
        :cc-c (boolean (some #{"cc/c"} (:flags nm)))
        :verify-pbt (boolean (some #{"verify-pbt"} (:flags nm)))
        :dual (boolean (some #{"dual"} (:flags nm)))
+       :opaque (boolean (some #{"opaque"} (:flags nm)))
+       :total (boolean (some #{"total"} (:flags nm)))
        :private (= "defn-" (:v h))
        ;; a module's defn is public under its Zig name; defn- is not
        :pub (when (and (:module? ctx) (= "defn" (:v h))) (public-name (:v nm) nm))
@@ -1744,8 +1824,115 @@
                                    (fail :E226 (str "method " (:v kn) " has a field's name") kn))
                                  (when-not f (fail :E301 (str "unknown function " (r/print-node fnn)) fnn))
                                  [z (:z f)])))))]
-      (assoc st :invariant invs :defaults defaults :methods methods :extern (boolean (when-let [en (get m "extern")] (:v en)))))
+      (assoc st :invariant invs :defaults defaults :methods methods
+             :extern (boolean (when-let [en (get m "extern")] (:v en)))
+             :linear (boolean (when-let [ln (get m "linear")] (:v ln)))))
     (assoc st :invariant [])))
+
+(defn- check-linear-body
+  "Tracks consumption of {:linear true} local bindings (z -> display-name).
+  Returns the map of unconsumed linear bindings still live after e, or nil if e diverges (:never).
+  Fails with :E236 on double-use or drop on exit."
+  [ctx node e live]
+  (letfn [(consume [l z]
+            (if (contains? l z)
+              (dissoc l z)
+              l))
+          (use-expr [l expr]
+            (cond
+              (nil? l) nil
+              (nil? expr) l
+              :else
+              (case (:op expr)
+                :local (if (contains? l (:z expr))
+                         (dissoc l (:z expr))
+                         (if (contains? (:__all l) (:z expr))
+                           (fail :E236 (str "linear value " (get (:__all l) (:z expr)) " used more than once") node)
+                           l))
+                ;; borrowing a field (. lin :f) or &/mut ref reads without consuming
+                (:field :cref :ref :aget-ref :len) l
+                :let (let [l1 (reduce (fn [acc [z ty init]]
+                                        (let [a1 (use-expr acc init)]
+                                          (if (and a1 (linear-type? ctx ty))
+                                            (-> a1 (assoc z z) (assoc-in [:__all z] z))
+                                            a1)))
+                                      l (:binds expr))
+                           l2 (use-expr l1 (:body expr))]
+                       (when l2
+                         (doseq [[z ty _] (:binds expr) :when (and (linear-type? ctx ty) (contains? l2 z))]
+                           (fail :E236 (str "linear binding " z " was not consumed") node))
+                         (apply dissoc l2 (map first (:binds expr)))))
+                :let-mut (let [l1 (reduce (fn [acc [z ty init]]
+                                            (let [a1 (use-expr acc init)]
+                                              (if (and a1 (linear-type? ctx ty))
+                                                (-> a1 (assoc z z) (assoc-in [:__all z] z))
+                                                a1)))
+                                          l (:binds expr))
+                               l2 (use-expr l1 (:body expr))]
+                           (when l2
+                             (doseq [[z ty _] (:binds expr) :when (and (linear-type? ctx ty) (contains? l2 z))]
+                               (fail :E236 (str "linear binding " z " was not consumed") node))
+                             (apply dissoc l2 (map first (:binds expr)))))
+                :do (let [l1 (reduce (fn [acc s]
+                                       (when (linear-type? ctx (:ty s))
+                                         (fail :E236 "linear value cannot be dropped as a statement" node))
+                                       (use-expr acc s))
+                                     l (:stmts expr))]
+                      (use-expr l1 (:ret expr)))
+                :if (let [l1 (use-expr l (:c expr))
+                          la (use-expr l1 (:a expr))
+                          lb (use-expr l1 (:b expr))]
+                      (cond (nil? la) lb
+                            (nil? lb) la
+                            (not= (dissoc la :__all) (dissoc lb :__all))
+                            (fail :E236 "linear values must be consumed identically on both branches of if" node)
+                            :else la))
+                :if-some (let [l1 (use-expr l (:e expr))
+                               la (use-expr (if (and l1 (linear-type? ctx (second (:ty (:e expr)))))
+                                              (-> l1 (assoc (:z expr) (:z expr)) (assoc-in [:__all (:z expr)] (:z expr)))
+                                              l1)
+                                            (:a expr))
+                               _ (when (and la (linear-type? ctx (second (:ty (:e expr)))) (contains? la (:z expr)))
+                                   (fail :E236 (str "linear binding " (:z expr) " was not consumed") node))
+                               la (when la (dissoc la (:z expr)))
+                               lb (use-expr l1 (:b expr))]
+                           (cond (nil? la) lb
+                                 (nil? lb) la
+                                 (not= (dissoc la :__all) (dissoc lb :__all))
+                                 (fail :E236 "linear values must be consumed identically on both branches of if-some" node)
+                                 :else la))
+                :match (let [l1 (use-expr l (:e expr))
+                             outs (keep (fn [[k b]]
+                                          (let [z (get (:binds expr) k)
+                                                lin? (and z (linear-type? ctx (:ty b)))
+                                                l2 (use-expr l1 b)]
+                                            (when l2 (dissoc l2 z))))
+                                        (:cases expr))]
+                         (when (seq outs)
+                           (let [f (dissoc (first outs) :__all)]
+                             (when (some #(not= f (dissoc % :__all)) (rest outs))
+                               (fail :E236 "linear values must be consumed identically on all match arms" node))
+                             (first outs))))
+                (:break :recur) nil
+                :block (use-expr l (:body expr))
+                :loop (let [l1 (reduce (fn [acc [_ _ init]] (use-expr acc init)) l (:binds expr))]
+                        (use-expr l1 (:body expr)))
+                :for (let [l1 (use-expr (use-expr l (:lo expr)) (:hi expr))]
+                       (use-expr l1 (:body expr)))
+                (:call :prim :struct-lit :arr-lit :simd-vec :simd-fma :zig-expr :gpu-dot :gpu-clamp :gpu-mix :gpu-smoothstep)
+                (reduce use-expr l (:args expr))
+                (:some :union-val :ok :err :arr-repeat :simd-splat :free :as :trunc :nan? :addr :deref :ptr-cast :simd-hadd :gpu-length :gpu-normalize :gpu-sign :prove :consume :try)
+                (use-expr l (or (:v expr) (:e expr)))
+                :with (use-expr (use-expr l (:e expr)) (:v expr))
+                :set (use-expr (reduce use-expr l (keep :idx (:path expr))) (:v expr))
+                :or-else (use-expr (use-expr l (:e expr)) (:v expr))
+                (:aget :sget :simd-lane) (use-expr (use-expr l (or (:arr expr) (:v expr))) (:idx expr))
+                :aset (use-expr (use-expr (use-expr l (:arr expr)) (:idx expr)) (:v expr))
+                :subslice (use-expr (use-expr (use-expr l (:s expr)) (:lo expr)) (:hi expr))
+                (:defer :on-err) (use-expr l (:body expr))
+                :alloc (use-expr l (:n expr))
+                l)))]
+    (use-expr live e)))
 
 (defn check-fn
   "Pass 4 for one defn: its contracts and body, with fns in scope."
@@ -1768,11 +1955,30 @@
         reqs (if-let [rv (get cmap "requires")] (check-bool-vec ctx env rv ":requires") [])
         reaches (if-let [rv (get cmap "reach")] (check-bool-vec ctx env rv ":reach") [])
         ret-z (zig-ident ctx "ret")
-        ens-env (assoc-in env [:locals "%"] {:z ret-z :ty ret})
+        old-params (into {} (for [i refs :let [[z t s] (nth ps i)]]
+                              [s {:z (zig-ident ctx (str "old_" s)) :orig-z z :idx i :ty t}]))
+        ens-env (-> env
+                    (assoc-in [:locals "%"] {:z ret-z :ty ret})
+                    (assoc :in-ensures true :old-params old-params))
         enss (if-let [ev (get cmap "ensures")] (check-bool-vec ctx ens-env ev ":ensures") [])
+        old-refs (into {} (keep (fn [x]
+                                  (when (and (map? x) (= :old (:op x)))
+                                    [(:idx x) (:old-z x)]))
+                                (tree-seq coll? seq enss)))
         ;; what try! returns from; not in :requires or :ensures
         body-env (assoc env :ret ret)
-        b (body ctx body-env node body-forms (when-not (= :void ret) ret))]
+        b (body ctx body-env node body-forms (when-not (= :void ret) ret))
+        ;; linear struct consumption check for linear value parameters & local bindings
+        lin-init (into {:__all (into {} (for [[i [z t s]] (map-indexed vector ps)
+                                              :when (and (not (refs i)) (not (crefs i)) (linear-type? ctx t))]
+                                          [z s]))}
+                       (for [[i [z t s]] (map-indexed vector ps)
+                             :when (and (not (refs i)) (not (crefs i)) (linear-type? ctx t))]
+                         [z s]))
+        rem-lin (check-linear-body ctx node b lin-init)]
+    (when rem-lin
+      (doseq [[z nm] (dissoc rem-lin :__all)]
+        (fail :E236 (str "linear parameter " nm " was not consumed") node)))
     (cond-> {:name (:name sig) :z (:z sig) :pub (:pub sig) :ret ret :refs refs :crefs crefs
              ;; struct invariants hold when the function returns: on its
              ;; &mut parameters, and on the value when the body could take
@@ -1784,10 +1990,13 @@
              :ret-z ret-z
              :requires reqs :ensures enss :reach reaches
              :body b}
+      (seq old-refs) (assoc :old-refs old-refs)
       (:alloc sig) (assoc :alloc true)
       (:cc-c sig) (assoc :cc-c true)
       (:verify-pbt sig) (assoc :verify-pbt true)
       (:dual sig) (assoc :dual true)
+      (:opaque sig) (assoc :opaque true)
+      (:total sig) (assoc :total true)
       (:generic sig) (assoc :generic (:generic sig)))))
 
 (defn tag-check-fn
@@ -1983,6 +2192,9 @@
                                      :refs (:refs f)
                                      :crefs (:crefs f)
                                      :alloc (:alloc f)
+                                     :total (:total f)
+                                     :opaque (:opaque f)
+                                     :verify-pbt (:verify-pbt f)
                                      :imported? true}]))
                  ;; what the module took from a file we require as well comes from our own import of it
                  mark-imp (fn [m] (into {} (for [[k v] m :when (not (and (:imported? v) (ours? k)))] [k (assoc v :imported? true)])))]
@@ -2661,7 +2873,7 @@
          structs-checked (into {} (for [[t st] structs]
                                     [t (if (:imported? st)
                                          st
-                                         (check-struct-opts ctx fns st #{"invariant" "defaults" "methods" "extern"}))]))
+                                         (check-struct-opts ctx fns st #{"invariant" "defaults" "methods" "extern" "linear"}))]))
          ctx (assoc ctx :structs structs-checked)
          hotswaps (mapv #(check-hotswap ctx fns structs-checked %) hotswap-forms)
          _ (doseq [h hotswap-forms] (check-tags h false))
@@ -2684,6 +2896,37 @@
                  (when (seq errs)
                    (throw (ex-info (:message (first errs)) (assoc (first errs) :malm/errors (vec errs)))))
                  (mapv first rs))
+         ;; Pass 4b: enforce ^:total effect rules (no alloc/FFI, bounded loops, no recursion, total callees)
+         _ (let [by-name (into {} (map (juxt :name identity) typed))
+                 sig-by-name fns
+                 sig-node (into {} (map (juxt :name :node) sigs))
+                 calls-of (fn [f]
+                            (->> (tree-seq coll? seq (:body f))
+                                 (keep #(when (and (map? %) (= :call (:op %))) (:name %)))
+                                 distinct vec))
+                 total-fns (filter :total typed)]
+             (doseq [f total-fns
+                     :let [nd (get sig-node (:name f))]]
+               (doseq [x (tree-seq coll? seq (:body f)) :when (and (map? x) (:op x))]
+                 (when (#{:zig-expr :deref :addr :addr-mut :ptr-cast :container-of :alloc :free} (:op x))
+                   (fail :E235 (str "^:total function " (:name f) " cannot use " (name (:op x))) nd))
+                 (when (and (= :loop (:op x)) (not (or (:max x) (:bound x) (:variant x))))
+                   (fail :E235 (str "^:total function " (:name f) " has an unbounded loop (add :max, :bound or :variant)") nd)))
+               (doseq [cname (calls-of f)
+                       :let [csig (get sig-by-name cname)]]
+                 (when (:alloc csig)
+                   (fail :E235 (str "^:total function " (:name f) " cannot call ^:alloc function " cname) nd))
+                 (when (and csig (not (:total csig)))
+                   (fail :E235 (str "^:total function " (:name f) " can only call ^:total functions (" cname " is not ^:total)") nd))))
+             ;; Cycle check among ^:total functions (no direct or mutual recursion)
+             (letfn [(dfs [nm path]
+                       (when-let [f (get by-name nm)]
+                         (doseq [c (calls-of f)]
+                           (when (contains? path c)
+                             (fail :E235 (str "^:total function " nm " cannot recurse (cycle through " c ")") (get sig-node nm)))
+                           (when (contains? by-name c)
+                             (dfs c (conj path c))))))]
+               (doseq [f total-fns] (dfs (:name f) #{(:name f)}))))
          shaders (mapv #(check-shader ctx fns uniforms-map %) shader-forms)
          codecs (mapv #(check-codec ctx fns structs-checked %) codec-forms)
          natives (mapv #(check-native ctx fns %) native-forms)

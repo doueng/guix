@@ -314,6 +314,9 @@
                       (float-arith "*" :f32 (float-arith "*" :f32 t t)
                                    (float-arith "-" :f32 3.0 (float-arith "*" :f32 2.0 t))))
     :local (let [v (get env (:z e) ::none)] (assert (not= v ::none) (:z e)) (if (cell? v) @(::cell v) v))
+    :old (let [v (get (::old env) (:z e) ::none)] (assert (not= v ::none) (:z e)) v)
+    :prove (do (when-not (ev prog env (:e e)) (trap :contract)) nil)
+    :consume (do (ev prog env (:e e)) nil)
     :let-mut (ev prog (reduce (fn [env [z _ init]] (assoc env z {::cell (atom (ev prog env init))})) env (:binds e)) (:body e))
     :set (set-place! prog env e)
     ;; a &mut argument: the variable's cell itself, which the callee shares
@@ -340,7 +343,10 @@
               (doseq [d (reverse @defers)] (ev prog env d)))))
     :loop (let [env0 (reduce (fn [env [z _ init]] (assoc env z (ev prog env init))) env (:binds e))
                 mx (:max e)
-                bd (:bound e)
+                bd (or (:bound e) (:variant e))
+                invs (:invariant e)
+                check-invs (fn [en] (doseq [iv invs] (when-not (ev prog en iv) (trap :contract))))
+                _ (check-invs env0)
                 b0 (when bd
                      (let [bv (ev prog env0 bd)]
                        (when (neg? bv) (trap :bound))
@@ -351,6 +357,7 @@
                   (let [next-iters (inc iters)
                         _ (when (and mx (> next-iters mx)) (trap :bound))
                         env' (into env (map (fn [[z] v] [z v]) (:binds e) (::args r)))
+                        _ (check-invs env')
                         next-b (when bd
                                  (let [bv (ev prog env' bd)]
                                    (when (or (neg? bv) (>= bv prev-b)) (trap :bound))
@@ -359,9 +366,13 @@
                   r))))
     :recur {::recur (:id e) ::args (mapv #(ev prog env %) (:args e))}
     :for (let [lo (ev prog env (:lo e))
-               hi (ev prog env (:hi e))]
+               hi (ev prog env (:hi e))
+               invs (:invariant e)]
            (when (and (:max e) (> (-' hi lo) (:max e))) (trap :bound))
            (loop [i lo]
+             (when (seq invs)
+               (let [ienv (assoc env (:z e) i)]
+                 (doseq [iv invs] (when-not (ev prog ienv iv) (trap :contract)))))
              (when (< i hi)
                (ev prog (assoc env (:z e) i) (:body e))
                (recur (inc' i))))
@@ -500,7 +511,11 @@
                         (arith f (:ty e) a b)))))))))
 
 (defn invoke-fn [prog f args & [cvals]]
-  (let [env (merge cvals (zipmap (map first (:params f)) args))]
+  (let [env (merge cvals (zipmap (map first (:params f)) args))
+        old-vals (when (seq (:old-refs f))
+                   (into {} (for [[i _] (:old-refs f)
+                                  :let [z (first (nth (:params f) i))]]
+                              [z @(::cell (get env z))])))]
     (doseq [req (:requires f)]
       (when-not (ev prog env req) (trap :precondition)))
     (when *observe-reach*
@@ -517,7 +532,8 @@
       ;; defer)
       (let [out (if (and (map? res) (contains? res ::propagated))
                   (::propagated res)
-                  (let [ens-env (assoc env (:ret-z f) res)]
+                  (let [ens-env (cond-> (assoc env (:ret-z f) res)
+                                  old-vals (assoc ::old old-vals))]
                     (when (:inv-ret f) (check-deep-inv prog env (:ret f) res))
                     (doseq [ens (:ensures f)]
                       (when-not (ev prog ens-env ens) (trap :postcondition)))
