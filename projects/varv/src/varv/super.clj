@@ -350,6 +350,17 @@
     (when (and (:resumed (:result r)) (not (:repeat? r))) (reopen! c (:worker (:result r)) t (:id cmd)))
     (:result r)))
 
+(defn- answer*
+  "Commit reply! or approve! CMD for PRINCIPAL. When it resumed a Worker
+  whose session ended, which issues the fresh token, reopen its buffer, which
+  then reads the reply."
+  [c principal cmd]
+  (let [t (new-token (:rng c))
+        r (run! c principal (assoc cmd :token-hash (sha256 t)))]
+    (when-let [[_ worker] (and (not (:repeat? r)) (get-in (:state r) [:tokens (sha256 t) :principal]))]
+      (reopen! c worker t (:id cmd)))
+    (:result r)))
+
 (defn- principal-of [state token]
   (when (string? token)
     (let [t (get-in state [:tokens (sha256 token)])]
@@ -642,7 +653,8 @@
                     cmd (if (= :ask! command)
                           (cond-> cmd (= :review (keyword (:kind args))) (assoc-in [:args :evidence-sha] sha))
                           (assoc-in cmd [:args :current-sha] sha))]
-                {:ok (:result (run! c principal cmd))})
+                {:ok (if (= :ask! command) (:result (run! c principal cmd)) (answer* c principal cmd))})
+              :reply! {:ok (answer* c principal cmd)}
               :finish-worker! {:ok (finish* c principal cmd)}
               :vent! {:ok (vent! c principal (:text args))}
               :close-vent! {:ok (vents/close! (:dir c) (first (principal-name c principal)) args)}

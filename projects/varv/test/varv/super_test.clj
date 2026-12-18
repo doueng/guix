@@ -1129,6 +1129,21 @@
           (is (= :not-ended (:error (call dir {:command :resume! :args {:thread "T1"}})))))
         (locking (:db c) (is (= (store/replay (:db c)) @(:state c))))))))
 
+(deftest replying-to-a-dead-session-reopens-it
+  (with-workers
+    (fn [c dir repo launches]
+      (call dir {:command :thread! :args {:title "stranded"}})
+      (start-worker dir "T1" :repo repo)
+      (let [c (assoc c :restart-grace-ms -1)
+            a (:ok (call dir {:token (:token (first @launches)) :command :ask! :args {:kind :question :text "ok?" :options [{:id "y" :label "Yes"}]}}))]
+        (with-redefs [varv.workflow/status (fn [_] {:status :active :phase :implement})]
+          (dotimes [_ 2] (super/reconcile! c))
+          (is (model/session-ended? (get-in @(:state c) [:workers "W1"])))
+          (call dir {:command :reply! :args {:thread "T1" :asks-version (get-in @(:state c) [:threads "T1" :asks-version]) :picks {a "y"}}})
+          (is (= [2 "super-W1"] [(count @launches) (:conversation (last @launches))]) "the reply reopens its session")
+          (is (not (model/session-ended? (get-in @(:state c) [:workers "W1"])))))
+        (locking (:db c) (is (= (store/replay (:db c)) @(:state c))))))))
+
 (deftest cancelling-an-ended-session-keeps-its-slot-free
   (let [w {:id "W1" :thread "T1" :state :cancelling :health {:classification :session-ended}}
         state {:threads {"T1" {:id "T1" :worker "W1"}} :workers {"W1" w}}]
@@ -2412,6 +2427,28 @@
         brief (some :text (vals (:outbox st)))]
     (is (str/includes? brief "phase shape"))
     (is (str/includes? brief "<principle name=\"model-the-domain\">"))))
+
+(deftest answering-a-worker-whose-session-ended-resumes-it-first
+  (let [asked (fn [args] (-> (router-world)
+                             (apply-cmd [:worker "W1"] {:command :ask! :args (merge {:thread "T1" :text "ok?" :options [{:id "y" :label "Yes"}]} args)})
+                             first
+                             (apply-cmd :controller {:command :health! :args {:worker "W1" :health {:classification :session-ended :process {} :jobs []}}})
+                             first))
+        answer (fn [st cmd]
+                 (let [[st' err events] (apply-cmd st :owner (assoc cmd :id "r1" :token-hash "h2"))]
+                   [err (mapv :kind events) (model/session-ended? (get-in st' [:workers "W1"]))
+                    (count (filter #(= "super-W1" (:conversation %)) (vals (:outbox st'))))
+                    (count (filter #(= "super-W1" (:conversation %)) (vals (:outbox st))))]))
+        st (asked {:kind :question})
+        review (asked {:kind :review :revision "c1" :evidence-sha "e1"})]
+    (is (= [nil [:worker-resumed :token-issued :reply-sent] false]
+           (take 3 (answer st {:command :reply! :args {:thread "T1" :asks-version (get-in st [:threads "T1" :asks-version]) :picks {"a1" "y"}}})))
+        "a reply resumes the Worker, which then reads it")
+    (let [[_ _ _ after before] (answer st {:command :reply! :args {:thread "T1" :asks-version (get-in st [:threads "T1" :asks-version]) :picks {"a1" "y"}}})]
+      (is (= (+ 2 before) after) "the recovery message and the reply each get their own outbox row"))
+    (is (= [nil [:worker-resumed :token-issued :reply-sent] false]
+           (take 3 (answer review {:command :approve! :args {:thread "T1" :ask "a1" :revision "c1" :evidence-sha "e1" :current-sha "e1"}})))
+        "an approval resumes it too")))
 
 (deftest steering-a-worker-whose-session-ended-resumes-it-first
   (let [st (first (apply-cmd (router-world) :controller {:command :health! :args {:worker "W1" :health {:classification :session-ended :process {} :jobs []}}}))

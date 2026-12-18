@@ -742,13 +742,21 @@
   (when-not (deliverable? w) (refuse :not-running :worker (:id w)))
   w)
 
+(defn- resuming
+  "The events that first resume THREAD's Worker when its session ended, so a
+  message to it reaches a live session, and STATE after them."
+  [state cmd thread]
+  (let [w (get-in state [:workers (:worker (thread-of state thread))])
+        events (when (and w (= :working (:state w)) (session-ended? w))
+                 (:events (decide* state (assoc cmd :command :resume! :args {:thread thread}))))]
+    [(vec events) (reduce fold* state events)]))
+
 (defmethod decide* :steer! [state {{:keys [text for] :as args} :args :keys [principal] :as cmd}]
   (let [thread (target-thread state args)
         t (thread-of state thread)
         w (or (get-in state [:workers (:worker t)]) (refuse :no-worker :thread thread :message (str thread " has no running Worker; start one")))
         _ (when (str/blank? text) (refuse :invalid :field :text))
-        resumed (when (session-ended? w) (:events (decide* state (assoc cmd :command :resume! :args {:thread thread}))))
-        state (reduce fold* state resumed)
+        [resumed state] (resuming state cmd thread)
         w (deliverable-worker! (get-in state [:workers (:id w)]))]
     {:events (into (vec resumed)
                    [{:kind :worker-steered :thread thread
@@ -756,7 +764,7 @@
                                    :conversation (:conversation w)
                                    :mailbox-text (str "[Steering] " text (some->> (thread-facts state t) (str "\n\n")))}
                                   (authority state principal for))}])
-     :result (cond-> {:worker (:id w)} resumed (assoc :resumed true))}))
+     :result (cond-> {:worker (:id w)} (seq resumed) (assoc :resumed true))}))
 
 (defmethod decide* :job-exited! [state {{:keys [worker job exit log seen]} :args}]
   (let [w (or (get-in state [:workers worker]) (refuse :no-such-worker :worker worker))]
@@ -800,7 +808,7 @@
                          (= :review kind) (assoc :revision revision :evidence-sha evidence-sha))}]
        :result id})))
 
-(defmethod decide* :reply! [state {{:keys [thread asks-version picks answers note dismiss]} :args :keys [id]}]
+(defmethod decide* :reply! [state {{:keys [thread asks-version picks answers note dismiss]} :args :keys [id] :as cmd}]
   (let [t (thread-of state thread)
         open (open-asks state thread)]
     (when (not= asks-version (:asks-version t))
@@ -818,17 +826,19 @@
           (refuse :invalid :field :dismiss :ask ask :message (str "ask " ask " cannot be both answered and dismissed")))))
     (when (and (empty? picks) (empty? answers) (empty? dismiss) (str/blank? note)) (refuse :invalid :field :picks))
     (when-not (:worker t) (refuse :no-active-worker :thread thread))
-    (let [reply (cond-> {:id id :thread thread :worker (:worker t) :picks (or picks {}) :note (or note "")
+    (let [[resumed state] (resuming state cmd thread)
+          reply (cond-> {:id id :thread thread :worker (:worker t) :picks (or picks {}) :note (or note "")
                          :dismiss (set dismiss)}
                   (seq answers) (assoc :answers (into {} (map (fn [[a s]] [a (str/trim s)])) answers)))
           outbox (next-id state :outbox "o")]
-      {:events [{:kind :reply-sent :thread thread
-                 :data (assoc reply :outbox outbox
-                              :conversation (get-in state [:workers (:worker t) :conversation])
-                              :text (reply-text state reply))}]
+      {:events (conj resumed
+                     {:kind :reply-sent :thread thread
+                      :data (assoc reply :outbox outbox
+                                   :conversation (get-in state [:workers (:worker t) :conversation])
+                                   :text (reply-text state reply))})
        :result id})))
 
-(defmethod decide* :approve! [state {{:keys [thread ask revision evidence-sha current-sha]} :args :keys [id]}]
+(defmethod decide* :approve! [state {{:keys [thread ask revision evidence-sha current-sha]} :args :keys [id] :as cmd}]
   (let [t (thread-of state thread)
         open (open-asks state thread)
         a (get open ask)
@@ -838,11 +848,13 @@
           (not= evidence-sha (:evidence-sha a)) (stale "the review's evidence is not the one you saw")
           (not= current-sha (:evidence-sha a)) (stale "the evidence changed since the review was asked"))
     (when-not (:worker t) (refuse :no-active-worker :thread thread))
-    (let [reply {:id id :thread thread :worker (:worker t) :picks {} :note "" :dismiss #{} :approved {ask revision}}]
-      {:events [{:kind :reply-sent :thread thread
-                 :data (assoc reply :outbox (next-id state :outbox "o")
-                              :conversation (get-in state [:workers (:worker t) :conversation])
-                              :text (reply-text state reply))}]
+    (let [[resumed state] (resuming state cmd thread)
+          reply {:id id :thread thread :worker (:worker t) :picks {} :note "" :dismiss #{} :approved {ask revision}}]
+      {:events (conj resumed
+                     {:kind :reply-sent :thread thread
+                      :data (assoc reply :outbox (next-id state :outbox "o")
+                                   :conversation (get-in state [:workers (:worker t) :conversation])
+                                   :text (reply-text state reply))})
        :result id})))
 
 (defn- dismissal
