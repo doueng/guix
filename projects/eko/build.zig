@@ -18,6 +18,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .imports = &.{
             .{ .name = "sys", .module = virke.module("sys") },
+            .{ .name = "facts", .module = virke.module("facts") },
             .{ .name = "options", .module = options.createModule() },
         },
     });
@@ -28,5 +29,5 @@ pub fn build(b: *std.Build) void {
     const run_tests = b.addRunArtifact(tests);
     const test_step = b.step("test", "unit tests");
     test_step.dependOn(&run_tests.step);
-    test_step.dependOn(@import("virke").guard(b, virke, &.{}));
+    test_step.dependOn(@import("virke").guard(b, virke, &.{"deps/virke"}));
 }

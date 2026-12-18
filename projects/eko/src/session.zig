@@ -19,6 +19,41 @@ const proc = @import("proc.zig");
 const Engine = @import("engine.zig");
 const Pool = @import("pool.zig");
 const Hud = @import("hud.zig");
+const facts = @import("facts");
+
+fn countWords(text: []const u8) u64 {
+    var count: u64 = 0;
+    var in_word = false;
+    for (text) |ch| {
+        const ws = (ch == ' ' or ch == '\t' or ch == '\n' or ch == '\r');
+        if (!ws and !in_word) {
+            count += 1;
+            in_word = true;
+        } else if (ws) {
+            in_word = false;
+        }
+    }
+    return count;
+}
+
+/// Emit dictation metadata ONLY (:eko/span-ms, :eko/ane-active?, :eko/word-count).
+/// Strictly zero audio samples and zero transcript text are ever stored.
+fn emitEkoFacts(span_ms: u64, ane_active: bool, word_count: u64) void {
+    if (std.c.getenv("VIRKE_FACTS_DISABLE")) |v| {
+        if (std.mem.eql(u8, std.mem.span(v), "1")) return;
+    }
+    var pbuf: [512]u8 = undefined;
+    const rpath = facts.wire.defaultRingPath(&pbuf, "eko") catch return;
+    var r = facts.SpscRing.openOrCreate(rpath, .eko) catch return;
+    defer r.close();
+    var ts: linux.timespec = undefined;
+    _ = linux.clock_gettime(.REALTIME, &ts);
+    const tx_ns: i64 = @as(i64, ts.sec) * std.time.ns_per_s + ts.nsec;
+    const eid = facts.entityId("eko/dictation", "local");
+    _ = r.pushInt(tx_ns, eid, "eko", "span-ms", @intCast(span_ms), .assert);
+    _ = r.pushBool(tx_ns, eid, "eko", "ane-active?", ane_active, .assert);
+    _ = r.pushInt(tx_ns, eid, "eko", "word-count", @intCast(word_count), .assert);
+}
 
 fn cstr(comptime s: []const u8) [*:0]const u8 {
     return (s ++ "\x00")[0..s.len :0];
@@ -214,6 +249,7 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
     hud.hide();
     reply(client, status, if (command == .print) text else "");
     const tm = engine.timing;
+    emitEkoFacts((t_done - t_stop) / std.time.ns_per_ms, tm.ane, countWords(text));
     log("eko: {d:.2}s audio, first sample {d}ms after start, lag {d}ms, load+prefault {d}ms, mel {d}ms, encode {d}ms ({s}), decode {d}ms, stop to text {d}ms, to typed {d}ms, {d} bytes", .{
         @as(f64, @floatFromInt(samples)) / 16000.0,
         if (t_first == 0) 0 else (t_first - t_start) / std.time.ns_per_ms,
