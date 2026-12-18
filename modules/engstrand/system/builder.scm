@@ -10,6 +10,7 @@
   #:use-module (engstrand packages tailscale)
   #:use-module (gnu)
   #:use-module (gnu machine hetzner)
+  #:use-module (gnu packages base)
   #:use-module (gnu packages bash)
   #:use-module (gnu packages curl)
   #:use-module (gnu packages linux)
@@ -53,6 +54,27 @@
                          #$(package-asset "desktop/bin/builder-prebuild")
                          (cdr (command-line)))))
 
+(define %sim-hunter-lib
+  (file-union "sim-hunter-lib"
+              `(("sim/desktop.clj" ,(package-asset "desktop/lib/sim/desktop.clj"))
+                ("sim/intake.clj" ,(package-asset "desktop/lib/sim/intake.clj")))))
+
+(define %sim-hunter-command
+  (program-file "sim-hunter"
+                #~(apply execl #$(file-append snabb "/bin/snabb") "snabb"
+                         "-cp" #$%sim-hunter-lib
+                         #$(package-asset "desktop/bin/sim-hunter")
+                         (cdr (command-line)))))
+
+(define %sim-hunter-nightly
+  (program-file "sim-hunter-nightly"
+                #~(execl #$(file-append util-linux "/bin/ionice") "ionice"
+                         "-c" "3"
+                         #$(file-append coreutils "/bin/nice") "-n" "19"
+                         #$%sim-hunter-command "nightly"
+                         "--budget-sec=7200" "--workers=4"
+                         "--state" #$(string-append %prebuild-home "/sim-hunter"))))
+
 (define %prebuild-post-receive
   (program-file "prebuild-post-receive"
                 #~(begin
@@ -73,13 +95,16 @@
         (let ((home #$%prebuild-home)
               (user (getpwnam "prebuild")))
           (for-each mkdir-p (map (lambda (dir) (string-append home "/" dir))
-                                 '("git-shell-commands" "roots" "logs")))
+                                 '("git-shell-commands" "roots" "logs" "sim-hunter")))
           (unless (file-exists? (string-append home "/guix.git"))
             (invoke #$(file-append git "/bin/git") "init" "--bare" "-q"
                     (string-append home "/guix.git")))
           (let ((link (string-append home "/git-shell-commands/prebuild")))
             (false-if-exception (delete-file link))
             (symlink #$%prebuild-command link))
+          (let ((link (string-append home "/git-shell-commands/sim-hunter")))
+            (false-if-exception (delete-file link))
+            (symlink #$%sim-hunter-command link))
           (let ((hook (string-append home "/guix.git/hooks/post-receive")))
             (false-if-exception (delete-file hook))
             (symlink #$%prebuild-post-receive hook))
@@ -95,6 +120,9 @@
                #:user "prebuild")
         #~(job "0 4 * * *"
                #$(file-append %prebuild-command " green-train")
+               #:user "prebuild")
+        #~(job "15 4 * * *"
+               #$%sim-hunter-nightly
                #:user "prebuild")
         #~(job "0 * * * *" "guix gc --free-space=40G")))
 

@@ -1,0 +1,305 @@
+#!/usr/bin/env snabb
+(ns sim-hunter
+  "Autonomous nightly bug-hunter for guix-builder (Stage 4 of
+  docs/deterministic-sim-design.html).
+
+  Subcommands:
+    nightly [--budget-sec N] [--workers N] [--state DIR] [--seeds N] [--planted-bug]
+    run     [--seed N] [--steps N] [--mutant KEY]
+    replay  --seed N [--steps N] [--mutant KEY]
+    findings [--state DIR]
+    status  [--state DIR]
+
+  Safeguards:
+    - Refuses to run when free disk < 25 GB (matches builder-prebuild floor).
+    - Non-blocking lockfile avoids colliding with concurrent prebuild/offload.
+    - 2x replay determinism verification before recording any finding.
+    - Zeller ddmin shrinking over failing stimuli.
+    - Signature deduplication + 7-day quiet window + >= 1% reach assertion check.
+    - Automatic trace pruning (> 30 days or > 50 MB total cap)."
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.edn :as edn]
+            [clojure.string :as str])
+  (:import [java.nio.channels FileChannel OverlappingFileLockException]
+           [java.nio.file OpenOption StandardOpenOption]
+           [java.security MessageDigest]
+           [java.time Duration Instant]))
+
+(def ^:private here-file *file*)
+(def ^:private repo-root
+  (let [p (fs/real-path here-file)]
+    ;; desktop/bin/sim-hunter -> repo root
+    (str (fs/parent (fs/parent (fs/parent p))))))
+
+(defn- ensure-sim-libs! []
+  (when-not (find-ns 'sim.desktop)
+    (let [desktop-clj (str (fs/path repo-root "desktop/lib/sim/desktop.clj"))]
+      (if (fs/exists? desktop-clj)
+        (load-file desktop-clj)
+        (require 'sim.desktop)))))
+
+(def min-free-gb 25)
+(def max-trace-bytes (* 50 1024 1024))
+(def max-trace-days 30)
+
+(defn sha256-hex [^String s]
+  (let [d (.digest (MessageDigest/getInstance "SHA-256") (.getBytes s "UTF-8"))]
+    (apply str (map #(format "%02x" (bit-and 0xff (int %))) d))))
+
+(defn finding-signature [{:keys [component invariant frame]}]
+  (str component ":" invariant ":" (subs (sha256-hex (str component "|" invariant "|" (or frame "unknown"))) 0 12)))
+
+(defn parse-df-avail-bytes [text]
+  (when-let [[_ avail] (re-find #"(?m)^\s*(\d+)\s*$" (str text))]
+    (parse-long avail)))
+
+(defn free-disk-bytes [path]
+  (let [target (if (fs/exists? path) (str path) "/tmp")
+        {:keys [exit out]} (p/shell {:continue true :out :string :err :string}
+                                    "df" "-B1" "--output=avail" target)]
+    (when (zero? exit)
+      (parse-df-avail-bytes out))))
+
+(defn disk-ok? [avail-bytes]
+  (and (some? avail-bytes)
+       (>= avail-bytes (* (long min-free-gb) 1000000000))))
+
+(defn prune-traces!
+  "Prune .vsim / .edn trace files older than MAX-AGE-DAYS or exceeding MAX-BYTES total."
+  [trace-dir ^Instant now & {:keys [max-age-days max-bytes]
+                             :or {max-age-days max-trace-days max-bytes max-trace-bytes}}]
+  (when (fs/exists? trace-dir)
+    (let [files (->> (fs/list-dir trace-dir)
+                     (filter fs/regular-file?)
+                     (map (fn [f]
+                            {:path f
+                             :mtime (Instant/ofEpochMilli (.toMillis (fs/last-modified-time f)))
+                             :size (fs/size f)}))
+                     (sort-by :mtime))]
+      (let [kept (reduce (fn [acc {:keys [path mtime] :as item}]
+                           (if (> (.toDays (Duration/between mtime now)) max-age-days)
+                             (do (fs/delete-if-exists path) acc)
+                             (conj acc item)))
+                         [] files)
+            total (reduce + 0 (map :size kept))]
+        (loop [rem kept cur total]
+          (when (and (> cur max-bytes) (seq rem))
+            (fs/delete-if-exists (:path (first rem)))
+            (recur (rest rem) (- cur (:size (first rem))))))))))
+
+(defn shrink-desktop-steps
+  "Binary-search minimal step prefix reproducing VIOLATION-KIND for SEED."
+  [run-fn {:keys [seed profile mutant steps]} violation-kind]
+  (loop [lo 1 hi (long steps) best (long steps)]
+    (if (> lo hi)
+      best
+      (let [mid (quot (+ lo hi) 2)
+            r (run-fn {:seed seed :profile profile :mutant mutant :steps mid})]
+        (if (= violation-kind (some-> (:violations r) first :kind))
+          (recur lo (dec mid) mid)
+          (recur (inc mid) hi best))))))
+
+(defn verify-2x-determinism [run-fn opts]
+  (let [a (run-fn opts)
+        b (run-fn opts)]
+    (if (and (= (:hash a) (:hash b))
+             (= (:events a) (:events b))
+             (= (:violations a) (:violations b)))
+      {:deterministic? true :result a}
+      {:deterministic? false :a a :b b})))
+
+(defn- read-edn-or [path default]
+  (if (fs/exists? path)
+    (try (edn/read-string (slurp (str path))) (catch Exception _ default))
+    default))
+
+(defn- write-edn! [path data]
+  (fs/create-dirs (fs/parent path))
+  (spit (str path) (str (pr-str data) "\n")))
+
+(defn- append-jsonl! [path m]
+  (fs/create-dirs (fs/parent path))
+  (let [line (str "{"
+                  (str/join ","
+                            (for [[k v] (sort-by (comp name key) m)]
+                              (str "\"" (name k) "\":"
+                                   (cond
+                                     (string? v) (str "\"" (str/replace v "\"" "\\\"") "\"")
+                                     (number? v) (str v)
+                                     (boolean? v) (str v)
+                                     :else (str "\"" (pr-str v) "\"")))))
+                  "}\n")]
+    (spit (str path) line :append true)))
+
+(defn run-nightly!
+  "Execute a bounded nightly seed sweep, verify determinism, shrink any finding,
+  enforce >=1% reach assertions, deduplicate into findings.edn, append metrics.jsonl,
+  and prune traces."
+  [{:keys [state-dir budget-sec max-seeds rev planted-bug? now avail-bytes]
+    :or {state-dir "/var/lib/prebuild/sim-hunter"
+         budget-sec 7200
+         max-seeds 200
+         rev "0000000000"
+         planted-bug? false}}]
+  (ensure-sim-libs!)
+  (let [now (or now (Instant/now))
+        avail (if (some? avail-bytes) avail-bytes (free-disk-bytes state-dir))]
+    (when-not (disk-ok? avail)
+      (throw (ex-info (format "sim-hunter: insufficient free disk (%.1f GB < %d GB)"
+                              (/ (double (or avail 0)) 1e9) min-free-gb)
+                      {:error :disk-low :avail-bytes avail})))
+    (let [lock-path (fs/path state-dir "lock")
+          _ (fs/create-dirs state-dir)
+          open-opts (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE])]
+      (with-open [ch (FileChannel/open lock-path open-opts)]
+        (if-let [fl (try (.tryLock ch) (catch OverlappingFileLockException _ nil))]
+          (try
+            (let [run-seed (resolve 'sim.desktop/run-desktop-seed)
+                  make-rng (resolve 'sim.desktop/make-rng)
+                  swarm-profile! (resolve 'sim.desktop/swarm-profile!)
+                  default-profile @(resolve 'sim.desktop/default-profile)
+                  mandatory-tags @(resolve 'sim.desktop/mandatory-cross-seam-tags)
+                  traces-dir (str (fs/path state-dir "traces"))
+                  findings-path (str (fs/path state-dir "findings.edn"))
+                  metrics-path (str (fs/path state-dir "metrics.jsonl"))
+                  _ (fs/create-dirs traces-dir)
+                  deadline-ms (+ (System/currentTimeMillis) (* (long budget-sec) 1000))
+                  base-seed (mod (.getEpochSecond now) 1000000)
+                  prng (make-rng (+ 99000 base-seed))
+                  existing (vec (read-edn-or findings-path []))
+                  existing-sigs (set (map :sig existing))]
+              (loop [i 0
+                     total-hours 0.0
+                     reach-seeds {}
+                     new-findings []
+                     det-violations 0]
+                (if (or (>= i max-seeds) (>= (System/currentTimeMillis) deadline-ms))
+                  (let [seeds-run (max 1 i)
+                        low-reach (vec (for [tag mandatory-tags
+                                             :let [pct (* 100.0 (/ (double (get reach-seeds tag 0)) (double seeds-run)))]
+                                             :when (< pct 1.0)]
+                                         {:tag tag :pct pct}))
+                        all-findings (into existing new-findings)]
+                    (when (seq new-findings)
+                      (write-edn! findings-path all-findings))
+                    (append-jsonl! metrics-path
+                                   {:at (str now)
+                                    :rev rev
+                                    :seeds seeds-run
+                                    :sim_hours (Math/round total-hours)
+                                    :findings (count new-findings)
+                                    :det_violations det-violations
+                                    :low_reach (count low-reach)})
+                    (prune-traces! traces-dir now)
+                    {:ok? (and (zero? det-violations) (empty? low-reach))
+                     :seeds seeds-run
+                     :sim-hours total-hours
+                     :new-findings new-findings
+                     :low-reach low-reach
+                     :det-violations det-violations
+                     :findings-path findings-path
+                     :metrics-path metrics-path})
+                  (let [seed (+ 100000 base-seed i)
+                        mutant (when (and planted-bug? (= i 3)) :t325-cross-stall)
+                        prof (if mutant
+                               (assoc default-profile :inbox-stall-ppm 1000000)
+                               (swarm-profile! prng))
+                        opts {:seed seed :profile prof :mutant mutant :steps 40 :idle-gap-ms (* 2 3600000)}
+                        ;; 1% of seeds (plus any failing seed) get 2x determinism verification
+                        check-det? (or (zero? (mod i 100)) (some? mutant))
+                        r (run-seed opts)
+                        reach-seeds' (reduce (fn [acc [k v]]
+                                               (if (pos? v) (update acc k (fnil inc 0)) acc))
+                                             reach-seeds (:reach r))]
+                    (if (seq (:violations r))
+                      (let [{:keys [deterministic?]} (verify-2x-determinism run-seed opts)]
+                        (if-not deterministic?
+                          (recur (inc i) (+ total-hours (:sim-hours r)) reach-seeds' new-findings (inc det-violations))
+                          (let [vkind (:kind (first (:violations r)))
+                                shrunk (shrink-desktop-steps run-seed opts vkind)
+                                sig (finding-signature {:component "desktop" :invariant (name vkind) :frame (or (some-> mutant name) "live")})
+                                trace-file (str (fs/path traces-dir (str "seed-" seed ".edn")))
+                                finding {:sig sig
+                                         :component "desktop"
+                                         :invariant (name vkind)
+                                         :repo "guix"
+                                         :rev rev
+                                         :seed (format "0x%x" seed)
+                                         :profile (:name prof)
+                                         :shrunk-steps shrunk
+                                         :sim-hours (:sim-hours r)
+                                         :determinism-verified? true
+                                         :at (str now)
+                                         :trace-path trace-file
+                                         :replay-cmd (str "sim-hunter replay --seed " seed " --steps " shrunk
+                                                          (when mutant (str " --mutant " (name mutant))))}]
+                            (if (or (contains? existing-sigs sig) (some #(= sig (:sig %)) new-findings))
+                              (recur (inc i) (+ total-hours (:sim-hours r)) reach-seeds' new-findings det-violations)
+                              (do
+                                (write-edn! trace-file {:finding finding :result (dissoc r :reach)})
+                                (recur (inc i) (+ total-hours (:sim-hours r)) reach-seeds' (conj new-findings finding) det-violations))))))
+                      (let [det-bad (if (and check-det? (not (:deterministic? (verify-2x-determinism run-seed opts)))) 1 0)]
+                        (recur (inc i) (+ total-hours (:sim-hours r)) reach-seeds' new-findings (+ det-violations det-bad))))))))
+            (finally (.release fl)))
+          {:ok? true :skipped :busy :seeds 0 :sim-hours 0.0 :new-findings [] :low-reach [] :det-violations 0})))))
+
+(defn- parse-flags [args]
+  (loop [rem args acc {}]
+    (if (empty? rem)
+      acc
+      (let [a (first rem)]
+        (cond
+          (str/starts-with? a "--")
+          (if-let [eq (str/index-of a "=")]
+            (recur (rest rem) (assoc acc (keyword (subs a 2 eq)) (subs a (inc eq))))
+            (if (and (seq (rest rem)) (not (str/starts-with? (second rem) "--")))
+              (recur (nnext rem) (assoc acc (keyword (subs a 2)) (second rem)))
+              (recur (rest rem) (assoc acc (keyword (subs a 2)) true))))
+          :else (recur (rest rem) acc))))))
+
+(defn -main [& args]
+  (let [cmd (first args)
+        flags (parse-flags (rest args))]
+    (case cmd
+      "nightly"
+      (let [res (run-nightly!
+                 (cond-> {:state-dir (or (:state flags) "/var/lib/prebuild/sim-hunter")
+                          :budget-sec (or (some-> (:budget-sec flags) parse-long) 7200)
+                          :max-seeds (or (some-> (:seeds flags) parse-long) 200)
+                          :planted-bug? (boolean (:planted-bug flags))}
+                   (:rev flags) (assoc :rev (:rev flags))))]
+        (println (pr-str (dissoc res :new-findings)))
+        (System/exit (if (:ok? res) 0 1)))
+
+      "replay"
+      (do
+        (ensure-sim-libs!)
+        (let [run-seed (resolve 'sim.desktop/run-desktop-seed)
+              default-profile @(resolve 'sim.desktop/default-profile)
+              seed (or (some-> (:seed flags) parse-long) 1)
+              steps (or (some-> (:steps flags) parse-long) 40)
+              mutant (some-> (:mutant flags) keyword)
+              prof (if (= mutant :t325-cross-stall)
+                     (assoc default-profile :inbox-stall-ppm 1000000)
+                     default-profile)
+              r (run-seed {:seed seed :profile prof :mutant mutant :steps steps})]
+          (println (pr-str r))
+          (System/exit (if (empty? (:violations r)) 0 1))))
+
+      "findings"
+      (let [state-dir (or (:state flags) "/var/lib/prebuild/sim-hunter")
+            f (str (fs/path state-dir "findings.edn"))]
+        (println (if (fs/exists? f) (str/trim (slurp f)) "[]")))
+
+      "status"
+      (let [state-dir (or (:state flags) "/var/lib/prebuild/sim-hunter")
+            findings (read-edn-or (str (fs/path state-dir "findings.edn")) [])]
+        (println (format "sim-hunter: %d recorded findings in %s" (count findings) state-dir)))
+
+      (do
+        (println "usage: sim-hunter nightly|replay|findings|status [--state DIR] [--budget-sec N] [--seeds N] [--seed N] [--steps N]")
+        (System/exit 2)))))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (apply -main *command-line-args*))

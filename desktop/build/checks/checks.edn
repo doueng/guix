@@ -385,6 +385,11 @@
   {:name "malm verify"
    :paths ["desktop/build/checks/malm-verify.bb"]
    :checks ["snabb desktop/build/checks/malm-verify.bb desktop/build/root-helper/src/policy.malm desktop/build/beatdrop/pw/src/sink_policy.malm desktop/build/roder/src/roder_engine.malm desktop/build/biogate/src/cap_policy.malm"]}
+  {:name "virke.sim DST"
+   :paths ["desktop/bin/sim-hunter" "desktop/lib/sim/**" "desktop/build/sim/**"
+           "desktop/build/roder/src/sim_dst_test.zig"]
+   :checks ["snabb desktop/build/sim/choreography-test.bb"
+            "snabb desktop/build/sim/hunter-test.bb"]}
   {:name "docs index"
    :paths ["desktop/build/docs/**" "docs/*.html" "docs/archive/*.html"]
    :checks ["snabb desktop/build/docs/index.bb --check"]}]}
