@@ -12,7 +12,8 @@
            "17 9 * * *"
            '("~/.local/bin/jj-tidy" "--notify")
            "Dry-run jj-tidy over every jj repo; notify when something new needs a look."
-           #:max-duration 900))))
+           #:max-duration 900
+           #:extra-path '("~/.local/bin")))))
 
 (define (feature-familiar-jj-tidy)
   (feature-package-set

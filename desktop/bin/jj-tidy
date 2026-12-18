@@ -40,6 +40,16 @@
                 (when removed (str " " removed)) (when error (str ": " error))
                 (when undo (str "  undo: " undo)) (when note (str "  (" note ")")))))
 
+(def ^:private notify-replace-sibling
+  (try (str (fs/path (fs/parent (fs/real-path *file*)) "notify-replace")) (catch Exception _ nil)))
+
+(defn- notify-replace-bin []
+  (or (some-> (fs/which "notify-replace") str)
+      (let [installed (str (fs/home) "/.local/bin/notify-replace")]
+        (cond (and notify-replace-sibling (fs/executable? notify-replace-sibling)) notify-replace-sibling
+              (fs/executable? installed) installed
+              :else "notify-replace"))))
+
 (defn- notify! [dirs]
   (let [ps (plans dirs)
         items (set (for [[f {:keys [actions flags]}] ps x (concat actions flags)]
@@ -51,7 +61,7 @@
     (spit seen-file (pr-str items))
     (when (seq new)
       (let [repos (distinct (map (comp str fs/file-name first) new))]
-        (p/shell {:continue true} "notify-replace" "jj-tidy" "-a" "jj-tidy" "jj-tidy"
+        (p/shell {:continue true} (notify-replace-bin) "jj-tidy" "-a" "jj-tidy" "jj-tidy"
                  (str (count new) " new item" (when (> (count new) 1) "s") " in " (str/join ", " repos)
                       ": run jj-tidy --all"))))))
 

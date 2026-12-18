@@ -29,7 +29,18 @@
     (let [b (vec (map #(bit-and % 0xff) (query-bytes "whoami.cloudflare" 16 3)))]
       (and (= (- (count b) 2) (+ (* 256 (b 0)) (b 1))) (= [0 16 0 3] (subvec b (- (count b) 4)))))]
    ["a reply's code and answer count are read from its header"
-    (= {:rcode 5 :answers 0} (reply-header (byte-array (map unchecked-byte [0x42 0x42 0x81 0x85 0 1 0 0 0 0 0 0]))))]])
+    (= {:rcode 5 :answers 0} (reply-header (byte-array (map unchecked-byte [0x42 0x42 0x81 0x85 0 1 0 0 0 0 0 0]))))]
+   ["notify-replace falls back to an executable sibling binary when absent from PATH"
+    (let [b (notify-replace-bin {:paths []})]
+      (and (str/ends-with? b "/notify-replace") (fs/executable? b)))]
+   ["notify-replace prefers a PATH override when present"
+    (let [tmp (fs/create-temp-dir {:prefix "dns-fallback-test-"})
+          stub (str tmp "/notify-replace")]
+      (try
+        (spit stub "#!/bin/sh\n")
+        (fs/set-posix-file-permissions stub "rwxr-xr-x")
+        (= stub (notify-replace-bin {:paths [(str tmp)]}))
+        (finally (fs/delete-tree tmp))))]])
 
 (doseq [[label ok] results] (println (if ok "ok  " "FAIL") label))
 (System/exit (if (every? second results) 0 1))

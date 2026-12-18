@@ -88,9 +88,21 @@
    :servers (->> (:out (sh "nmcli" "-g" "IP4.DNS" "device" "show"))
                  (re-seq #"\d+\.\d+\.\d+\.\d+") (remove (set cloudflare)) distinct vec)})
 
+(def ^:private notify-replace-sibling
+  (try (str (fs/path (fs/parent (fs/real-path *file*)) "notify-replace")) (catch Exception _ nil)))
+
+(defn notify-replace-bin
+  ([] (notify-replace-bin nil))
+  ([opts]
+   (or (some-> (if opts (fs/which "notify-replace" opts) (fs/which "notify-replace")) str)
+       (let [installed (str (fs/home) "/.local/bin/notify-replace")]
+         (cond (and notify-replace-sibling (fs/executable? notify-replace-sibling)) notify-replace-sibling
+               (fs/executable? installed) installed
+               :else "notify-replace")))))
+
 (defn notify! [[title body]]
   (log title "-" body)
-  (sh "notify-replace" "dns-fallback" "-a" "DNS" title body))
+  (sh (notify-replace-bin) "dns-fallback" "-a" "DNS" title body))
 
 (defn load-state []
   (or (try (edn/read-string (slurp (state-file))) (catch Exception _ nil)) {}))
