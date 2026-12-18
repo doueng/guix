@@ -63,8 +63,11 @@
     (check "a Claude Code without the Router's role is left alone" (= "0" (adj root 105)))
     (check "the Router's REPL sandbox is left alone" (= "0" (adj root 106)))
     (check "a lower adj is not raised" (= "-900" (adj root 107)))
-    (check "memory is enabled for the root's children" (str/includes? (slurp (str root "/sys/fs/cgroup/cgroup.subtree_control")) "memory"))
+    (check "memory and cpu are enabled for the root's children"
+           (let [sc (slurp (str root "/sys/fs/cgroup/cgroup.subtree_control"))]
+             (and (str/includes? sc "memory") (str/includes? sc "cpu"))))
     (check "the heavy cgroup gets its cap" (= "1000" (str/trim (slurp (str root "/sys/fs/cgroup/heavy/memory.max")))))
+    (check "the heavy cgroup gets its Stage 0 uclamp cap" (= "40.00" (str/trim (slurp (str root "/sys/fs/cgroup/heavy/cpu.uclamp.max")))))
     (check "a heavy request moves the pid into its own job cgroup"
            (= job-pid (str/trim (slurp (str root "/sys/fs/cgroup/heavy/job-" job-pid "/cgroup.procs")))))
     (check "a job's OOM kills the whole job" (= "1" (slurp (str root "/sys/fs/cgroup/heavy/job-" job-pid "/memory.oom.group"))))

@@ -2,6 +2,7 @@ const std = @import("std");
 const linux = std.os.linux;
 const assert = std.debug.assert;
 const policy = @import("policy_malm.zig");
+const sched_bpf = @import("sched_bpf.zig");
 
 const path_max = 512;
 const file_max = 1 << 20;
@@ -14,6 +15,7 @@ const Config = struct {
     uid: u32 = 1000,
     heavy_max: []const u8 = "6442450944",
     heavy_swap_max: []const u8 = "2147483648",
+    heavy_uclamp_max: []const u8 = "40.00",
     reboot_command: []const u8 = "/run/current-system/profile/sbin/reboot",
     reboot_interval: i64 = 600,
     once: bool = false,
@@ -45,6 +47,8 @@ fn parseArgs(args: []const []const u8) !void {
         } else if (std.mem.eql(u8, a, "--heavy-swap-max")) {
             _ = try std.fmt.parseInt(u64, v, 10);
             cfg.heavy_swap_max = v;
+        } else if (std.mem.eql(u8, a, "--heavy-uclamp-max")) {
+            cfg.heavy_uclamp_max = v;
         } else if (std.mem.eql(u8, a, "--reboot-command")) {
             cfg.reboot_command = v;
         } else if (std.mem.eql(u8, a, "--reboot-interval")) {
@@ -160,9 +164,26 @@ fn mkdirP(path: [:0]const u8) void {
     }
 }
 
+fn gidOf(name: []const u8) ?u32 {
+    var buf: [64 * 1024]u8 = undefined;
+    const text = readFile("/etc/group", &buf) orelse return null;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        var fields = std.mem.splitScalar(u8, line, ':');
+        const n = fields.next() orelse continue;
+        if (!std.mem.eql(u8, n, name)) continue;
+        _ = fields.next();
+        const gid = fields.next() orelse return null;
+        return std.fmt.parseInt(u32, gid, 10) catch null;
+    }
+    return null;
+}
+
+var guixbuild_gid: ?u32 = null;
+
 fn statOf(path: [*:0]const u8) ?linux.Statx {
     var st: linux.Statx = undefined;
-    const rc = linux.statx(linux.AT.FDCWD, path, linux.AT.SYMLINK_NOFOLLOW, .{ .UID = true, .SIZE = true, .MODE = true, .TYPE = true }, &st);
+    const rc = linux.statx(linux.AT.FDCWD, path, linux.AT.SYMLINK_NOFOLLOW, .{ .UID = true, .GID = true, .INO = true, .SIZE = true, .MODE = true, .TYPE = true }, &st);
     if (!ok(rc)) return null;
     return st;
 }
@@ -320,14 +341,30 @@ var env_buf: [256 * 1024]u8 = undefined;
 
 fn protect(pid: u32) void {
     var p_buf: [path_max]u8 = undefined;
-    if (ownerOf(at(&p_buf, "/proc/{d}", .{pid})) != cfg.uid) return;
+    const st = statOf(at(&p_buf, "/proc/{d}", .{pid})) orelse return;
+    const is_user = st.uid == cfg.uid;
+    const is_root = st.uid == 0;
+    const is_guixbuild = if (guixbuild_gid) |g| st.gid == g else false;
+    if (!is_user and !is_root and !is_guixbuild) return;
+
+    const argv = readFile(at(&p_buf, "/proc/{d}/cmdline", .{pid}), &proc_buf) orelse return;
+    if (argv.len == 0) return;
+
+    const env = if (is_user) (readFile(at(&p_buf, "/proc/{d}/environ", .{pid}), &env_buf) orelse "") else "";
+    const wanted = is_user and protectWanted(argv, env);
+
+    // Tag semantic lane in j313_sched's pinned class_map (no-op in test --root or when schedd stopped).
+    if (cfg.root.len == 0) {
+        if (sched_bpf.classifyProcess(argv, env, wanted, is_guixbuild)) |cls| {
+            sched_bpf.tagPid(pid, cls);
+        }
+    }
+
+    if (!wanted) return;
     var a_buf: [16]u8 = undefined;
     const adj_text = readFile(at(&p_buf, "/proc/{d}/oom_score_adj", .{pid}), &a_buf) orelse return;
     const adj = std.fmt.parseInt(i32, std.mem.trim(u8, adj_text, " \n"), 10) catch return;
     if (adj <= protected_adj) return;
-    const argv = readFile(at(&p_buf, "/proc/{d}/cmdline", .{pid}), &proc_buf) orelse return;
-    const env = readFile(at(&p_buf, "/proc/{d}/environ", .{pid}), &env_buf) orelse return;
-    if (!protectWanted(argv, env)) return;
     if (writeFile(at(&p_buf, "/proc/{d}/oom_score_adj", .{pid}), "-500")) {
         var shown: [160]u8 = undefined;
         const n = @min(argv.len, shown.len);
@@ -356,13 +393,27 @@ fn enableMemory() void {
         var buf: [256]u8 = undefined;
         const f = at(&p_buf, "/sys/fs/cgroup{s}/cgroup.subtree_control", .{sub});
         const have = readFile(f, &buf) orelse "";
-        if (std.mem.indexOf(u8, have, "memory") == null) _ = writeFile(f, "+memory");
+        const need_mem = std.mem.indexOf(u8, have, "memory") == null;
+        const need_cpu = std.mem.indexOf(u8, have, "cpu") == null;
+        if (need_mem and need_cpu) {
+            _ = writeFile(f, "+memory +cpu");
+        } else if (need_mem) {
+            _ = writeFile(f, "+memory");
+        } else if (need_cpu) {
+            _ = writeFile(f, "+cpu");
+        }
     }
     var buf: [64]u8 = undefined;
     const max = readFile(at(&p_buf, "/sys/fs/cgroup/heavy/memory.max", .{}), &buf) orelse "";
     if (!std.mem.eql(u8, std.mem.trim(u8, max, " \n"), cfg.heavy_max)) {
         _ = writeFile(at(&p_buf, "/sys/fs/cgroup/heavy/memory.max", .{}), cfg.heavy_max);
         _ = writeFile(at(&p_buf, "/sys/fs/cgroup/heavy/memory.swap.max", .{}), cfg.heavy_swap_max);
+    }
+    if (cfg.heavy_uclamp_max.len > 0) {
+        const umax = readFile(at(&p_buf, "/sys/fs/cgroup/heavy/cpu.uclamp.max", .{}), &buf) orelse "";
+        if (!std.mem.eql(u8, std.mem.trim(u8, umax, " \n"), cfg.heavy_uclamp_max)) {
+            _ = writeFile(at(&p_buf, "/sys/fs/cgroup/heavy/cpu.uclamp.max", .{}), cfg.heavy_uclamp_max);
+        }
     }
 }
 
@@ -377,13 +428,17 @@ fn heavy(pid: i32) ?[]const u8 {
     enableMemory();
     const leaf = at(&p_buf, "/sys/fs/cgroup/heavy/job-{d}", .{pid});
     _ = linux.mkdir(leaf, 0o755);
+    const cg_ino: u64 = if (statOf(leaf)) |st| st.ino else 0;
+    if (cfg.root.len == 0 and cg_ino != 0) {
+        sched_bpf.tagCgroup(cg_ino, sched_bpf.cls_batch_bg);
+    }
     var f_buf: [path_max]u8 = undefined;
     _ = writeFile(at(&f_buf, "/sys/fs/cgroup/heavy/job-{d}/memory.oom.group", .{pid}), "1");
     var n_buf: [16]u8 = undefined;
     const text = std.fmt.bufPrint(&n_buf, "{d}", .{pid}) catch unreachable;
     if (!writeFile(at(&f_buf, "/sys/fs/cgroup/heavy/job-{d}/cgroup.procs", .{pid}), text)) return "cannot move it";
     say("heavy {d}", .{pid});
-    watchLeaf(pid);
+    watchLeaf(pid, cg_ino);
     return null;
 }
 
@@ -392,11 +447,15 @@ fn sweepLeaf(_: void, name: []const u8) void {
     var p_buf: [path_max]u8 = undefined;
     var buf: [256]u8 = undefined;
     const events = readFile(at(&p_buf, "/sys/fs/cgroup/heavy/{s}/cgroup.events", .{name}), &buf) orelse return;
+    const leaf_dir = at(&p_buf, "/sys/fs/cgroup/heavy/{s}", .{name});
+    const cg_ino: u64 = if (statOf(leaf_dir)) |st| st.ino else 0;
     if (std.mem.indexOf(u8, events, "populated 0") != null) {
-        _ = linux.rmdir(at(&p_buf, "/sys/fs/cgroup/heavy/{s}", .{name}));
+        if (cfg.root.len == 0 and cg_ino != 0) sched_bpf.untagCgroup(cg_ino);
+        _ = linux.rmdir(leaf_dir);
     } else {
         const pid = std.fmt.parseInt(i32, name[4..], 10) catch return;
-        watchLeaf(pid);
+        if (cfg.root.len == 0 and cg_ino != 0) sched_bpf.tagCgroup(cg_ino, sched_bpf.cls_batch_bg);
+        watchLeaf(pid, cg_ino);
     }
 }
 
@@ -701,7 +760,7 @@ var inotify: i32 = -1;
 var wd_requests: i32 = -1;
 var wd_var_log: i32 = -1;
 var wd_logs: [sources.len]i32 = @splat(-1);
-const Leaf = struct { wd: i32 = -1, pid: i32 = 0 };
+const Leaf = struct { wd: i32 = -1, pid: i32 = 0, cg_ino: u64 = 0 };
 var leaves: [leaves_max]Leaf = @splat(.{});
 
 const IN = linux.IN;
@@ -720,14 +779,17 @@ fn watchLogs() void {
     }
 }
 
-fn watchLeaf(pid: i32) void {
+fn watchLeaf(pid: i32, cg_ino: u64) void {
     if (inotify < 0) return;
     var p_buf: [path_max]u8 = undefined;
     const wd = watch(at(&p_buf, "/sys/fs/cgroup/heavy/job-{d}/cgroup.events", .{pid}), IN.MODIFY);
     if (wd < 0) return;
-    for (&leaves) |*l| if (l.wd == wd) return;
+    for (&leaves) |*l| if (l.wd == wd) {
+        if (cg_ino != 0) l.cg_ino = cg_ino;
+        return;
+    };
     for (&leaves) |*l| if (l.wd < 0) {
-        l.* = .{ .wd = wd, .pid = pid };
+        l.* = .{ .wd = wd, .pid = pid, .cg_ino = cg_ino };
         return;
     };
     say("more than {d} heavy jobs; job-{d} is swept at the next start", .{ leaves_max, pid });
@@ -757,6 +819,7 @@ fn onInotify() void {
             var e_buf: [256]u8 = undefined;
             const events = readFile(at(&p_buf, "/sys/fs/cgroup/heavy/job-{d}/cgroup.events", .{l.pid}), &e_buf) orelse "populated 0";
             if (ev.mask & IN.IGNORED != 0 or std.mem.indexOf(u8, events, "populated 0") != null) {
+                if (cfg.root.len == 0 and l.cg_ino != 0) sched_bpf.untagCgroup(l.cg_ino);
                 _ = linux.rmdir(at(&p_buf, "/sys/fs/cgroup/heavy/job-{d}", .{l.pid}));
                 l.* = .{};
             }
@@ -938,6 +1001,7 @@ fn dropPrivileges() void {
 }
 
 fn startPass() void {
+    guixbuild_gid = gidOf("guixbuild");
     protectAll();
     setupRequests();
     serveRequests();
@@ -1010,4 +1074,8 @@ test "log rules" {
     try t.expect(!worthCopying(sources[0], "NetworkManager[2]: <info> device added"));
     try t.expect(worthCopying(sources[0], "guix-daemon[1]: OFFLOAD: cannot connect"));
     try t.expect(!worthCopying(sources[3], "mem avail:  1200 of 15000 MiB"));
+}
+
+test {
+    _ = sched_bpf;
 }
