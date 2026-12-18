@@ -156,7 +156,10 @@
         sqlite (str (fs/path (System/getProperty "user.home") ".guix-home/profile/lib/libsqlite3.so.0"))
         worker-env (merge {marker-var marker
                            hermetic/root-var root
-                           "TMPDIR" tmp}
+                           "TMPDIR" tmp
+                           ;; No test reaches the person's Kaj: varv.kaj dials KAJ_SOCKET
+                           ;; first, and nothing listens here (T589).
+                           "KAJ_SOCKET" (str (fs/path root "kaj" "kaj.sock"))}
                           (when props? {"VARV_PROPS" "full"})
                           (hermetic/dirs root)
                           (when (and (not (System/getenv "VARV_SQLITE_LIB")) (fs/exists? sqlite))

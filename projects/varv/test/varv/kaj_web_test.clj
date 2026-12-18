@@ -24,7 +24,11 @@
   (.poll q ms TimeUnit/MILLISECONDS))
 
 (deftest kaj-web-auth-csrf-csp-and-lazy-term-asset
-  (let [h (web/handler "/tmp/nonexistent-varv-conv" (constantly "alice@tailnet") "/tmp/nonexistent-varv-super")]
+  ;; Stub the forwards: the real ones type into the live Kaj's pane 1 (T589).
+  (let [sent (atom [])
+        h (web/handler "/tmp/nonexistent-varv-conv" (constantly "alice@tailnet") "/tmp/nonexistent-varv-super")]
+   (with-redefs [kaj/send-input! (fn [pid text] (swap! sent conj [:input pid text]) {:ok true})
+                 kaj/paste! (fn [pid text] (swap! sent conj [:paste pid text]) {:ok true})]
     (testing "Tailscale owner header required for /api/kaj/status and /api/kaj/ws"
       (is (= 403 (:status (h {:uri "/api/kaj/status" :request-method :get :headers {}}))))
       (is (= 403 (:status (h {:uri "/api/kaj/ws" :request-method :get :headers {}}))))
@@ -77,7 +81,9 @@
                               "content-type" "application/json"}
                     :body (java.io.ByteArrayInputStream. (.getBytes "{\"pane_id\":1,\"text\":\"hello\"}" "UTF-8"))})]
         (is (= 200 (:status res)))
-        (is (map? (json/parse-string (body-str res) true)))))
+        (is (map? (json/parse-string (body-str res) true))))
+      (is (= [[:input 1 "ls\r"] [:paste 1 "hello"]] @sent)
+          "only the same-origin requests are forwarded"))
 
     (testing "CSP allows wss: alongside 'self' in connect-src for iOS Safari / WebKit"
       (let [idx (h {:uri "/" :request-method :get :headers {"tailscale-user-login" "alice@tailnet"}})
@@ -102,7 +108,7 @@
         (is (str/includes? term-txt ":replicant/on-mount"))
         (is (str/includes? term-txt ":replicant/on-update"))
         (is (str/includes? term-txt "/api/kaj/input"))
-        (is (str/includes? term-txt "/api/kaj/paste"))))))
+        (is (str/includes? term-txt "/api/kaj/paste")))))))
 
 (deftest kaj-binary-delta-encode-decode-roundtrip
   (let [raw (kaj/encode-delta-frame
