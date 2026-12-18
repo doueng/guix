@@ -149,7 +149,7 @@
       (when-let [u (some-> (read-dt-str "/proc/device-tree/chosen/asahi,efi-system-partition") uuid->hi-lo)]
         (println "    Pin this stable OS identity in modules/engstrand/asahi/touchid.scm:")
         (println "     " (:cmdline u)))
-      (println "    Flip %touchid-kernel? to 'aurora (with module_blacklist=apple_sep first) and run: make system")
+      (println "    Ensure %touchid-kernel? is #t in modules/engstrand/asahi/touchid.scm and run: make system")
       (finally
         (fs/delete-tree tmp-dir)))))
 

@@ -18,7 +18,7 @@
   #:use-module (guix packages))
 
 (define %active-kernel
-  (if (touchid-aurora-kernel?) linux-aurora linux-asahi))
+  (if (touchid-kernel?) linux-asahi-touchid linux-asahi))
 
 (define-public linux-asahi-ane (omarchy-ane-module %active-kernel))
 

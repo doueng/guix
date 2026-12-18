@@ -1,0 +1,388 @@
+Port only Aurora Silicon's Touch ID (apple_sep) plumbing onto stock linux-asahi 7.3.7-1.
+Keeps stock Asahi GPU (asahi.ko), display (appledrm), and every other subsystem untouched.
+
+diff -ruN a/arch/arm64/boot/dts/apple/t8103.dtsi b/arch/arm64/boot/dts/apple/t8103.dtsi
+--- a/arch/arm64/boot/dts/apple/t8103.dtsi
++++ b/arch/arm64/boot/dts/apple/t8103.dtsi
+@@ -859,6 +859,28 @@
+ 			status = "disabled";
+ 		};
+ 
++		spi2: spi@235108000 {
++			compatible = "apple,t8103-spi", "apple,spi";
++			reg = <0x2 0x35108000 0x0 0x4000>;
++			interrupt-parent = <&aic>;
++			interrupts = <AIC_IRQ 616 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&clk_120m>;
++			pinctrl-0 = <&spi2_pins>;
++			pinctrl-names = "default";
++			power-domains = <&ps_spi2>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++
++			mesa: fingerprint@0 {
++				compatible = "apple,mesa-fingerprint";
++				reg = <0>;
++				spi-max-frequency = <8000000>;
++				spi-cpha;
++				status = "disabled";
++			};
++		};
++
+ 		spi3: spi@23510c000 {
+ 			compatible = "apple,t8103-spi", "apple,spi";
+ 			reg = <0x2 0x3510c000 0x0 0x4000>;
+@@ -1124,6 +1146,12 @@
+ 					<APPLE_PINMUX(45, 1)>;
+ 			};
+ 
++			spi2_pins: spi2-pins {
++				pinmux = <APPLE_PINMUX(128, 1)>, /* CLK */
++					<APPLE_PINMUX(129, 1)>, /* MOSI */
++					<APPLE_PINMUX(130, 1)>; /* MISO */
++			};
++
+ 			spi3_pins: spi3-pins {
+ 				pinmux = <APPLE_PINMUX(46, 1)>,
+ 					<APPLE_PINMUX(47, 1)>,
+diff -ruN a/arch/arm64/boot/dts/apple/t8103-j313.dts b/arch/arm64/boot/dts/apple/t8103-j313.dts
+--- a/arch/arm64/boot/dts/apple/t8103-j313.dts
++++ b/arch/arm64/boot/dts/apple/t8103-j313.dts
+@@ -94,6 +94,19 @@
+ 	};
+ };
+ 
++&spi2 {
++	status = "okay";
++};
++
++&mesa {
++	status = "okay";
++	enable-gpios = <&pinctrl_ap 108 GPIO_ACTIVE_HIGH>;
++	spi-cs-setup-delay-ns = <20>;
++	spi-cs-hold-delay-ns = <20>;
++	/* Per-device factory calibration extracted from iBootSystemContainer. */
++	firmware-name = "apple/mesacal-j313.bin";
++};
++
+ &i2c1 {
+ 	speaker_left: codec@31 {
+ 		compatible = "ti,tas5770l", "ti,tas2770";
+diff -ruN a/drivers/soc/apple/Kconfig b/drivers/soc/apple/Kconfig
+--- a/drivers/soc/apple/Kconfig
++++ b/drivers/soc/apple/Kconfig
+@@ -84,6 +84,7 @@
+ 	bool
+ 	depends on PM
+ 	depends on RUST
++	select RUST_APPLE_MAILBOX
+ 	select APPLE_RTKIT
+ 
+ config APPLE_AOP
+@@ -98,18 +99,35 @@
+ 
+ 	  Say 'y' here if you have an Apple laptop.
+ 
++config APPLE_SEP_FV_INTERFACE
++	bool
++
+ config APPLE_SEP
+-	tristate "Apple Secure Element Processor"
+-	depends on ARCH_APPLE || COMPILE_TEST
++	tristate "Apple SEP (Secure Enclave Processor)"
++	default m if ARCH_APPLE
++	depends on ARCH_APPLE
+ 	depends on PM
+ 	depends on RUST
+-	select RUST_APPLE_RTKIT
++	depends on DMA_SHARED_BUFFER
++	depends on OF_DYNAMIC
++	depends on SPI
++	depends on HW_RANDOM
++	depends on TRUSTED_KEYS
++	depends on CRYPTO
++	depends on MFD_MACSMC || !MFD_MACSMC
+-	select RUST_APPLE_MAILBOX
++	depends on RUST_APPLE_MAILBOX
++	select CRYPTO_HMAC
++	select CRYPTO_SHA256
++	select CRYPTO_AES
++	select CRYPTO_GCM
++	select CRYPTO_ECDH
++	select APPLE_SEP_FV_INTERFACE
++	select RUST_FW_LOADER_ABSTRACTIONS
+ 	help
+-	  A security co-processor persent on Apple SoCs, controlling transparent
+-	  disk encryption, secure boot, HDCP, biometric auth and probably more.
+-
+-	  Say 'y' here if you have an Apple SoC.
++	  Driver for the Apple SEP (Secure Enclave Processor) on Apple silicon.
++	  It drives the Touch ID fingerprint sensor over a /dev/sep-bio character
++	  device (enrol and match), exposes the SEP hardware RNG, and registers a
++	  SEP-backed trusted key source so keyctl can seal keys to the enclave.
+ 
+ config APPLE_PMP
+ 	tristate "Apple Power Management Processor"
+diff -ruN a/drivers/soc/apple/mailbox.c b/drivers/soc/apple/mailbox.c
+--- a/drivers/soc/apple/mailbox.c
++++ b/drivers/soc/apple/mailbox.c
+@@ -42,6 +42,7 @@
+ #define APPLE_ASC_MBOX_A2I_RECV1 0x818
+ 
+ #define APPLE_ASC_MBOX_I2A_CONTROL 0x114
++#define APPLE_ASC_MBOX_CONTROL_RECV_ENABLE BIT(0)
+ #define APPLE_ASC_MBOX_I2A_SEND0 0x820
+ #define APPLE_ASC_MBOX_I2A_SEND1 0x828
+ #define APPLE_ASC_MBOX_I2A_RECV0 0x830
+@@ -240,6 +241,76 @@
+ }
+ EXPORT_SYMBOL(apple_mbox_poll);
+ 
++bool apple_mbox_send_ready(struct apple_mbox *mbox)
++{
++	return !(readl_relaxed(mbox->regs + mbox->hw->a2i_control) &
++		 mbox->hw->control_full);
++}
++EXPORT_SYMBOL(apple_mbox_send_ready);
++
++bool apple_mbox_poll_one_supported(struct apple_mbox *mbox)
++{
++	return !mbox->hw->has_irq_controls;
++}
++EXPORT_SYMBOL_GPL(apple_mbox_poll_one_supported);
++
++int apple_mbox_poll_one(struct apple_mbox *mbox)
++{
++	struct apple_mbox_msg msg;
++	unsigned long flags;
++	u32 control;
++	int ret = 0;
++
++	spin_lock_irqsave(&mbox->rx_lock, flags);
++	if (!apple_mbox_poll_one_supported(mbox)) {
++		ret = -EOPNOTSUPP;
++		goto out;
++	}
++	if (!mbox->rx)
++		goto out;
++	control = readl_relaxed(mbox->regs + mbox->hw->i2a_control);
++	if (!(control & mbox->hw->control_empty)) {
++		msg.msg0 = readq_relaxed(mbox->regs + mbox->hw->i2a_recv0);
++		msg.msg1 = FIELD_GET(
++			APPLE_MBOX_MSG1_MSG,
++			readq_relaxed(mbox->regs + mbox->hw->i2a_recv1));
++		mbox->rx(mbox, msg, mbox->cookie);
++		ret = 1;
++	}
++out:
++	spin_unlock_irqrestore(&mbox->rx_lock, flags);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(apple_mbox_poll_one);
++
++void apple_mbox_set_recv_enabled(struct apple_mbox *mbox, bool enabled)
++{
++	unsigned long flags;
++	u32 val;
++
++	spin_lock_irqsave(&mbox->rx_lock, flags);
++	val = readl_relaxed(mbox->regs + mbox->hw->i2a_control);
++	val = enabled ? val | APPLE_ASC_MBOX_CONTROL_RECV_ENABLE :
++			val & ~APPLE_ASC_MBOX_CONTROL_RECV_ENABLE;
++	writel_relaxed(val, mbox->regs + mbox->hw->i2a_control);
++	spin_unlock_irqrestore(&mbox->rx_lock, flags);
++}
++EXPORT_SYMBOL_GPL(apple_mbox_set_recv_enabled);
++
++void apple_mbox_hold_rx(struct apple_mbox *mbox)
++{
++	if (mbox->irq_recv_not_empty >= 0)
++		disable_irq(mbox->irq_recv_not_empty);
++}
++EXPORT_SYMBOL(apple_mbox_hold_rx);
++
++void apple_mbox_release_rx(struct apple_mbox *mbox)
++{
++	if (mbox->irq_recv_not_empty >= 0)
++		enable_irq(mbox->irq_recv_not_empty);
++}
++EXPORT_SYMBOL(apple_mbox_release_rx);
++
+ int apple_mbox_start(struct apple_mbox *mbox)
+ {
+ 	int ret;
+diff -ruN a/drivers/soc/apple/Makefile b/drivers/soc/apple/Makefile
+--- a/drivers/soc/apple/Makefile
++++ b/drivers/soc/apple/Makefile
+@@ -22,6 +22,11 @@
+ 
+ obj-$(CONFIG_APPLE_AOP) += aop.o
+ 
+-obj-$(CONFIG_APPLE_SEP) += sep.o
++obj-$(CONFIG_APPLE_SEP_FV_INTERFACE) += fv_shim.o
++
++obj-$(CONFIG_APPLE_SEP) += apple-sep.o
++apple-sep-y := sep.o hwrng_shim.o store_shim.o bio_shim.o sha_shim.o \
++		crypto_shim.o sensor_shim.o p256_shim.o trusted_shim.o work_shim.o \
++		pm_shim.o diag_shim.o attach_shim.o
+ 
+ obj-$(CONFIG_APPLE_PMP) += pmp.o
+diff -ruN a/include/linux/soc/apple/mailbox.h b/include/linux/soc/apple/mailbox.h
+--- a/include/linux/soc/apple/mailbox.h
++++ b/include/linux/soc/apple/mailbox.h
+@@ -41,7 +41,13 @@
+ 
+ int apple_mbox_start(struct apple_mbox *mbox);
+ void apple_mbox_stop(struct apple_mbox *mbox);
++bool apple_mbox_send_ready(struct apple_mbox *mbox);
+ int apple_mbox_poll(struct apple_mbox *mbox);
++bool apple_mbox_poll_one_supported(struct apple_mbox *mbox);
++int apple_mbox_poll_one(struct apple_mbox *mbox);
++void apple_mbox_set_recv_enabled(struct apple_mbox *mbox, bool enabled);
++void apple_mbox_hold_rx(struct apple_mbox *mbox);
++void apple_mbox_release_rx(struct apple_mbox *mbox);
+ int apple_mbox_send(struct apple_mbox *mbox, struct apple_mbox_msg msg,
+ 		    bool atomic);
+ 
+diff -ruN a/rust/bindings/bindings_helper.h b/rust/bindings/bindings_helper.h
+--- a/rust/bindings/bindings_helper.h
++++ b/rust/bindings/bindings_helper.h
+@@ -100,6 +100,7 @@
+ #include <linux/slab.h>
+ #include <linux/soc/apple/mailbox.h>
+ #include <linux/soc/apple/rtkit.h>
++#include <linux/suspend.h>
+ #include <linux/sys_soc.h>
+ #include <linux/task_work.h>
+ #include <linux/tracepoint.h>
+diff -ruN a/rust/kernel/soc/apple/mailbox.rs b/rust/kernel/soc/apple/mailbox.rs
+--- a/rust/kernel/soc/apple/mailbox.rs
++++ b/rust/kernel/soc/apple/mailbox.rs
+@@ -72,7 +72,11 @@
+         unsafe {
+             (*mbox).cookie = ptr;
+             (*mbox).rx = Some(mailbox_rx_callback::<T>);
+-            to_result(bindings::apple_mbox_start(mbox))?;
++            if let Err(err) = to_result(bindings::apple_mbox_start(mbox)) {
++                (*mbox).rx = None;
++                (*mbox).cookie = core::ptr::null_mut();
++                return Err(err);
++            }
+         }
+         guard.dismiss();
+         Ok(Mailbox {
+@@ -80,11 +84,41 @@
+             _p: PhantomData,
+         })
+     }
++    /// The mailbox provider's device (DMA through its own IOMMU stream).
++    pub fn device(&self) -> &device::Device {
++        // SAFETY: `mbox` is a valid pointer for the life of `self` and its
++        // `dev` is the provider's device, which outlives the client.
++        unsafe { device::Device::from_raw((*self.mbox).dev) }
++    }
++
++    /// The C mailbox, for code that drives it with interrupts off.
++    pub fn as_raw(&self) -> *mut bindings::apple_mbox {
++        self.mbox
++    }
++
+     /// Sends the specified message
+     pub fn send(&self, msg: Message, atomic: bool) -> Result<()> {
+         // SAFETY: Calling the c function, `mbox` is a valid pointer
+         to_result(unsafe { bindings::apple_mbox_send(self.mbox, msg, atomic) })
+     }
++
++    /// Sets bit 0 of the receive control word, for firmware that powers itself down.
++    pub fn set_recv_enabled(&self, enabled: bool) {
++        // SAFETY: Calling the c function, `mbox` is a valid pointer
++        unsafe { bindings::apple_mbox_set_recv_enabled(self.mbox, enabled) };
++    }
++
++    /// Stops taking receive interrupts, so that no handler reads the mailbox.
++    pub fn hold_rx(&self) {
++        // SAFETY: Calling the c function, `mbox` is a valid pointer
++        unsafe { bindings::apple_mbox_hold_rx(self.mbox) };
++    }
++
++    /// Undoes [`Self::hold_rx`].
++    pub fn release_rx(&self) {
++        // SAFETY: Calling the c function, `mbox` is a valid pointer
++        unsafe { bindings::apple_mbox_release_rx(self.mbox) };
++    }
+ }
+ 
+ impl<T: MailCallback> Drop for Mailbox<T> {
+diff -ruN a/rust/helpers/helpers.c b/rust/helpers/helpers.c
+--- a/rust/helpers/helpers.c
++++ b/rust/helpers/helpers.c
+@@ -99,6 +99,7 @@
+ #include "slab.c"
+ #include "spinlock.c"
+ #include "string.c"
++#include "suspend.c"
+ #include "srcu.c"
+ #include "sync.c"
+ #include "task.c"
+diff -ruN a/rust/kernel/platform.rs b/rust/kernel/platform.rs
+--- a/rust/kernel/platform.rs
++++ b/rust/kernel/platform.rs
+@@ -79,6 +79,8 @@
+             (*pdrv.get()).remove = Some(Self::remove_callback);
+             (*pdrv.get()).driver.of_match_table = of_table;
+             (*pdrv.get()).driver.acpi_match_table = acpi_table;
++            (*pdrv.get()).driver.suppress_bind_attrs = T::suppress_bind_attrs();
++            (*pdrv.get()).driver.pm = T::pm_ops().map_or(core::ptr::null(), core::ptr::from_ref);
+         }
+ 
+         // SAFETY: `pdrv` is guaranteed to be a valid `DriverType`.
+@@ -223,6 +225,17 @@
+     /// The table of ACPI device ids supported by the driver.
+     const ACPI_ID_TABLE: Option<acpi::IdTable<Self::IdInfo>> = None;
+ 
++    /// Suppress manual bind/unbind for hardware without a safe teardown path.
++    /// Evaluated before registration, including before a deferred probe.
++    fn suppress_bind_attrs() -> bool {
++        false
++    }
++
++    /// The driver's power management callbacks, if it has any.
++    fn pm_ops() -> Option<&'static bindings::dev_pm_ops> {
++        None
++    }
++
+     /// Platform driver probe.
+     ///
+     /// Called when a new platform device is added or discovered.
+diff -ruN a/rust/kernel/sync/condvar.rs b/rust/kernel/sync/condvar.rs
+--- a/rust/kernel/sync/condvar.rs
++++ b/rust/kernel/sync/condvar.rs
+@@ -177,6 +177,27 @@
+         crate::current!().signal_pending()
+     }
+ 
++    /// Releases the lock and waits for a notification in uninterruptible mode.
++    ///
++    /// Atomically releases the given lock (whose ownership is proven by the guard) and puts the
++    /// thread to sleep. It wakes up when notified by [`CondVar::notify_one`] or
++    /// [`CondVar::notify_all`], or when a timeout occurs. Signals do not wake it up, so the
++    /// result is never [`CondVarTimeoutResult::Signal`].
++    #[must_use = "wait_timeout may wake up spuriously, so the caller must check the return value"]
++    pub fn wait_timeout<T: ?Sized, B: Backend>(
++        &self,
++        guard: &mut Guard<'_, T, B>,
++        jiffies: Jiffies,
++    ) -> CondVarTimeoutResult {
++        let jiffies = jiffies.try_into().unwrap_or(MAX_SCHEDULE_TIMEOUT);
++        let res = self.wait_internal(TASK_UNINTERRUPTIBLE, guard, jiffies);
++
++        match res as Jiffies {
++            0 => CondVarTimeoutResult::Timeout,
++            jiffies => CondVarTimeoutResult::Woken { jiffies },
++        }
++    }
++
+     /// Releases the lock and waits for a notification in interruptible mode.
+     ///
+     /// Atomically releases the given lock (whose ownership is proven by the guard) and puts the

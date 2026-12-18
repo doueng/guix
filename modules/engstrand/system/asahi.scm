@@ -227,7 +227,7 @@ chown \"$2\" \"$f\"
 (define* (make-base-os #:key root-uuid esp-uuid channels)
   (unless (and (string? root-uuid) (string? esp-uuid) (pair? channels))
     (error "Supply root/ESP UUIDs and pinned channels"))
-  (let ((active-kernel (if (touchid-aurora-kernel?) linux-aurora linux-asahi)))
+  (let ((active-kernel (if (touchid-kernel?) linux-asahi-touchid linux-asahi)))
     (operating-system
       (kernel active-kernel)
       (kernel-loadable-modules
@@ -237,7 +237,7 @@ chown \"$2\" \"$f\"
                (if (beatdrop?) (list (make-macaudio-module active-kernel)) '())))
      (kernel-arguments (cons* "net.ifnames=0"
                               (append %vkms-kernel-arguments
-                                      (if (touchid-aurora-kernel?) %touchid-os-uuid-args '())
+                                      (if (touchid-kernel?) %touchid-os-uuid-args '())
                                       %default-kernel-arguments)))
      (host-name %laptop-host)
      (timezone "Europe/London")
@@ -347,7 +347,7 @@ chown \"$2\" \"$f\"
            (list (service biogate-service-type)
                  (service cap-execd-service-type))
            '())
-       (if (touchid-aurora-kernel?)
+       (if (touchid-kernel?)
            (list (service apple-sep-loader-service-type))
            '())
        (modify-services (cons* %udev-mtd-by-name-service

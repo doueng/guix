@@ -18,10 +18,10 @@
   #:use-module (ice-9 textual-ports)
   #:export (%biogate?
             biogate?
-            %touchid-kernel
-            touchid-aurora-kernel?
+            %touchid-kernel?
+            touchid-kernel?
             %touchid-os-uuid-args
-            linux-aurora
+            linux-asahi-touchid
             %ptrace-hardening-sysctl
             %mesa-calibration-activation
             apple-sep-loader-service-type
@@ -33,10 +33,10 @@
 (define %biogate? #t)
 (define (biogate?) %biogate?)
 
-;; Opt-in kernel switch: 'asahi (default safe kernel) or 'aurora (Touch ID apple_sep).
-;; Flip to 'aurora after running `sudo desktop/bin/touchid-prep prep`.
-(define %touchid-kernel 'asahi)
-(define (touchid-aurora-kernel?) (eq? %touchid-kernel 'aurora))
+;; Opt-in kernel switch: #f uses stock linux-asahi; #t uses linux-asahi-touchid
+;; (stock linux-asahi 7.3.7-1 with ONLY Aurora's apple_sep Touch ID grafted in).
+(define %touchid-kernel? #t)
+(define (touchid-kernel?) %touchid-kernel?)
 
 ;; Stable SEP OS identity derived from this J313's active Linux stub
 ;; (/proc/device-tree/chosen/asahi,efi-system-partition: ea8adc5b-ec2d-4df1-913b-f0f05ff85367).
@@ -45,6 +45,8 @@
   '("apple_sep.os_uuid_hi=0xea8adc5bec2d4df1"
     "apple_sep.os_uuid_lo=0x913bf0f05ff85367"))
 
+;; Pinned Aurora Silicon Linux checkout used SOLELY as a source of apple_sep
+;; Touch ID driver files; the kernel itself remains stock linux-asahi 7.3.7-1.
 (define %aurora-commit "85e255df9d40ea45d974802d49c78dc922549dad")
 (define %aurora-hash "0bzil1y5lpfy5633jiz94ag914bvmjqncv9mngyyfz89kzikqk6a")
 
@@ -53,11 +55,11 @@
       (and (string-prefix? "# CONFIG_" line)
            (string-suffix? " is not set" line))))
 
-;; Reuse the exact J313 kernel.config plus CONFIG_TRUSTED_KEYS=y and CONFIG_ENCRYPTED_KEYS=y
-;; required by Aurora's apple_sep key store bring-up.
-(define %aurora-kernel-options
+;; Reuse the exact J313 kernel.config plus the options required by apple_sep
+;; (OF_DYNAMIC for sensor DT bring-up, TRUSTED_KEYS/ENCRYPTED_KEYS for key store).
+(define %touchid-kernel-options
   (plain-file
-   "linux-aurora.config"
+   "linux-asahi-touchid.config"
    (string-append
     (string-join
      (filter option-line?
@@ -68,6 +70,7 @@
                      get-string-all)
                    #\newline)))
      "\n" 'suffix)
+    "CONFIG_OF_DYNAMIC=y\n"
     "CONFIG_TRUSTED_KEYS=y\n"
     "CONFIG_ENCRYPTED_KEYS=y\n")))
 
@@ -78,48 +81,134 @@
           (url "https://github.com/aurora-silicon/linux")
           (commit %aurora-commit)))
     (file-name (git-file-name "linux-aurora-source" (string-take %aurora-commit 9)))
-    (sha256 (base32 %aurora-hash))
-    (patches (list (search-patch "linux-libre-fix-arm64-bin-sh.patch")))))
+    (sha256 (base32 %aurora-hash))))
 
-;; Opt-in Aurora Silicon Linux 7.3 kernel with apple_sep (Mesa Touch ID on J313/T8103).
-;; Builds with Guix's stock rust-bindgen-cli 0.73.2 by marking efi_guid_t and ns_common opaque.
-(define linux-aurora
+(define %touchid-patch
+  (local-file
+   (canonicalize-path
+    (search-path %load-path
+                 "engstrand/asahi/patches/linux-asahi-touchid.patch"))))
+
+;; Exact list of Touch ID (apple_sep) files lifted from %aurora-source into
+;; stock linux-asahi 7.3.7-1. Nothing else (no aurora GPU, DCP, sleep, etc.).
+(define %aurora-touchid-files
+  '("drivers/soc/apple/attach.rs"
+    "drivers/soc/apple/attach_shim.c"
+    "drivers/soc/apple/bio.rs"
+    "drivers/soc/apple/bio_shim.c"
+    "drivers/soc/apple/bio_shim_test.c"
+    "drivers/soc/apple/catacomb.rs"
+    "drivers/soc/apple/control.rs"
+    "drivers/soc/apple/crypto_shim.c"
+    "drivers/soc/apple/der.rs"
+    "drivers/soc/apple/diag.rs"
+    "drivers/soc/apple/diag_shim.c"
+    "drivers/soc/apple/dt.rs"
+    "drivers/soc/apple/fv.rs"
+    "drivers/soc/apple/fv_shim.c"
+    "drivers/soc/apple/hibe.rs"
+    "drivers/soc/apple/hwrng.rs"
+    "drivers/soc/apple/hwrng_shim.c"
+    "drivers/soc/apple/image.rs"
+    "drivers/soc/apple/key.rs"
+    "drivers/soc/apple/keybag.rs"
+    "drivers/soc/apple/keybag_identity.rs"
+    "drivers/soc/apple/os_identity.rs"
+    "drivers/soc/apple/p256_shim.c"
+    "drivers/soc/apple/pm.rs"
+    "drivers/soc/apple/pm_shim.c"
+    "drivers/soc/apple/pnon.rs"
+    "drivers/soc/apple/profile.rs"
+    "drivers/soc/apple/proto.rs"
+    "drivers/soc/apple/ratelimit.rs"
+    "drivers/soc/apple/refkey.rs"
+    "drivers/soc/apple/refkey_seal.rs"
+    "drivers/soc/apple/registration.rs"
+    "drivers/soc/apple/rxring.rs"
+    "drivers/soc/apple/sbio.rs"
+    "drivers/soc/apple/scrd.rs"
+    "drivers/soc/apple/sensor.rs"
+    "drivers/soc/apple/sensor_shim.c"
+    "drivers/soc/apple/sensor_shim_test.c"
+    "drivers/soc/apple/sep.rs"
+    "drivers/soc/apple/sep_ioctl_test.c"
+    "drivers/soc/apple/sha_shim.c"
+    "drivers/soc/apple/shim.h"
+    "drivers/soc/apple/shim.rs"
+    "drivers/soc/apple/shmem.rs"
+    "drivers/soc/apple/skdl.rs"
+    "drivers/soc/apple/sks.rs"
+    "drivers/soc/apple/sse.rs"
+    "drivers/soc/apple/stac.rs"
+    "drivers/soc/apple/store.rs"
+    "drivers/soc/apple/store_shim.c"
+    "drivers/soc/apple/transfer.rs"
+    "drivers/soc/apple/trusted.rs"
+    "drivers/soc/apple/trusted_shim.c"
+    "drivers/soc/apple/userbag.rs"
+    "drivers/soc/apple/work_shim.c"
+    "drivers/soc/apple/xarm.rs"
+    "drivers/soc/apple/xart_apfs.rs"
+    "drivers/soc/apple/xart_guard.rs"
+    "drivers/soc/apple/xart_store.rs"
+    "drivers/spi/spi-apple.c"
+    "drivers/spi/spi-apple-test.c"
+    "include/keys/trusted-type.h"
+    "include/linux/apple-sep-fv.h"
+    "include/uapi/linux/apple-sep.h"
+    "rust/helpers/suspend.c"
+    "security/keys/trusted-keys/trusted_core.c"))
+
+;; Stock linux-asahi 7.3.7-1 with ONLY Aurora's Touch ID (apple_sep) grafted in.
+;; Keeps stock asahi.ko GPU driver (compatible with upstream Mesa 26.2.6),
+;; stock appledrm display driver, and stock Asahi subsystems.
+(define linux-asahi-touchid
   (package
     (inherit linux-asahi)
-    (name "linux-aurora")
-    (version (string-append "7.3-aurora-" (string-take %aurora-commit 7)))
-    (source %aurora-source)
+    (name "linux-asahi-touchid")
+    (version (string-append (package-version linux-asahi) "-touchid"))
     (arguments
      (substitute-keyword-arguments (package-arguments linux-asahi)
        ((#:phases phases '%standard-phases)
         #~(modify-phases #$phases
-            (add-after 'unpack 'fix-aurora-bindgen-layout
+            (add-after 'unpack 'graft-aurora-touchid
               (lambda _
-                (let ((port (open-file "rust/bindgen_parameters" "a")))
-                  (display "\n--opaque-type efi_guid_t\n" port)
-                  (display "--opaque-type ns_common\n" port)
-                  (display "--opaque-type ns_common__bindgen_ty_.*\n" port)
-                  (close-port port))))
-            ;; Aurora renames the AGX DRM driver to "aurora", but its uapi is a
-            ;; strict superset of asahi_drm.h and stock Mesa (GL kmsro, agx_device,
-            ;; honeykrisp) only binds a device named "asahi". Keep that name so
-            ;; segel and its clients get the GPU instead of a blank software path.
-            (add-after 'unpack 'keep-asahi-drm-driver-name
-              (lambda _
-                (substitute* "drivers/gpu/drm/asahi/driver.rs"
-                  (("name: c\"aurora\",") "name: c\"asahi\","))
-                (invoke "grep" "-q" "name: c\"asahi\","
-                        "drivers/gpu/drm/asahi/driver.rs")))
+                (let ((aurora #$%aurora-source))
+                  (for-each
+                   (lambda (rel)
+                     (let ((src (string-append aurora "/" rel)))
+                       (mkdir-p (dirname rel))
+                       (copy-file src rel)
+                       (chmod rel #o644)))
+                   '#$%aurora-touchid-files))
+                ;; M1/linux-asahi does not carry Aurora's M4 deep-sleep or DART
+                ;; sleep-restore subsystems; stub those unreachable callbacks
+                ;; (guarded by CONFIG_APPLE_SOC_SLEEP which is disabled here).
+                (substitute* "drivers/soc/apple/pm_shim.c"
+                  (("#include <linux/soc/apple/dart\\.h>")
+                   (string-append
+                    "static inline int apple_dart_sleep_prepare(struct device *dev) { return -ENODEV; }\n"
+                    "static inline void apple_dart_sleep_restore(struct device *dev) {}"))
+                  (("#include <linux/soc/apple/sleep\\.h>")
+                   (string-append
+                    "static inline int apple_sleep_enclave_register(struct device *dev, "
+                    "int (*stop)(void *), void *data) { return -EOPNOTSUPP; }\n"
+                    "static inline void apple_sleep_enclave_unregister(struct device *dev) {}")))
+                ;; Linux 7.3.7 bindgen emits dma_data_direction as a newtype enum.
+                (substitute* "drivers/soc/apple/sep.rs"
+                  (("bindings::dma_data_direction_DMA_TO_DEVICE")
+                   "bindings::dma_data_direction::DMA_TO_DEVICE"))
+                (invoke "patch" "-p1" "--fuzz=0" "--no-backup-if-mismatch"
+                        "-i" #$%touchid-patch)))
             (replace 'configure
               (lambda* (#:key (make-flags '()) #:allow-other-keys)
-                (setenv "EXTRAVERSION" "-aurora")
+                (setenv "EXTRAVERSION" "-asahi-touchid")
                 (let ((defconfig "arch/arm64/configs/guix_defconfig"))
-                  (copy-file #$%aurora-kernel-options defconfig)
+                  (copy-file #$%touchid-kernel-options defconfig)
                   (chmod defconfig #o644)
                   (apply invoke "make" "guix_defconfig" make-flags)
-                  (verify-config ".config" #$%aurora-kernel-options))))))))
-    (home-page "https://github.com/aurora-silicon/linux")
-    (synopsis "Aurora Silicon Linux kernel with Apple SEP / Touch ID for J313")))
+                  (verify-config ".config" #$%touchid-kernel-options))))))))
+    (synopsis "Asahi Linux kernel with Aurora Touch ID (apple_sep) only")))
 
 ;; Enforce Zone A (uid=1000 Workers) -> Zone B (segel / varv-super) boundary
 ;; against same-UID ptrace / /proc/<pid>/mem tampering.
@@ -156,9 +245,15 @@
                (let ((iboot "/dev/disk/by-partlabel/iBootSystemContainer")
                      (cal "/run/asahi-guix/firmware/apple/mesacal-j313.bin")
                      (dev "/dev/sep-bio"))
+                 (let wait-iboot ((n 0))
+                   (when (and (< n 15) (not (file-exists? iboot)))
+                     (sleep 1)
+                     (wait-iboot (+ n 1))))
                  (when (and (file-exists? iboot) (file-exists? cal))
                    (let ((rc (status:exit-val
-                              (system* #$(file-append kmod "/bin/modprobe") "apple_sep"))))
+                              (system* #$(file-append kmod "/bin/modprobe")
+                                       "-d" "/run/booted-system/kernel"
+                                       "apple_sep"))))
                      (when (zero? rc)
                        (let loop ((n 0))
                          (when (and (< n 60) (not (file-exists? dev)))
