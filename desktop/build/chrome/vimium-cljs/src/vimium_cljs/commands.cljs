@@ -31,7 +31,7 @@
    ["goToRoot" :page "Go to the root of current URL hierarchy" {:once true}]
    ["enterVisualMode" :page "Enter visual mode" {:once true}]
    ["enterVisualLineMode" :page "Enter visual line mode" {:once true}]
-   ["focusInput" :page "Focus the first text input on the page" {}]
+   ["focusInput" :page "Focus a text input: the only one at once, else pick it by hint" {}]
    ["goPrevious" :page "Follow the link labeled previous or <" {:once true}]
    ["goNext" :page "Follow the link labeled next or >" {:once true}]
    ["nextFrame" :page "Select the next frame on the page" {:bg true}]

@@ -29,6 +29,18 @@
     (is (= [1] (h/matching hs "sd")))
     (is (= [] (h/matching hs "x")))))
 
+(deftest input-hints
+  (testing "i hints only the frame it was typed in; link hints every frame"
+    (is (= [3] (h/frames-for "input" 3 [0 3 5])))
+    (is (= [0 3 5] (h/frames-for "open" 3 [0 3 5]))))
+  (testing "one input is focused at once, several are hinted, none says so"
+    (is (= :activate (h/plan "input" 1)))
+    (is (= :show (h/plan "input" 2)))
+    (is (= :none (h/plan "input" 0)))
+    (is (= :show (h/plan "open" 1)) "a single link is still hinted: f must not follow it unasked")
+    (is (= "There are no inputs to focus." (h/none-text "input")))
+    (is (= "No links to select." (h/none-text "open")))))
+
 (deftest assign-over-frames
   (let [a (h/assign "ab" [[0 2] [7 3] [9 0]])]
     (is (= 2 (count (a 0))))

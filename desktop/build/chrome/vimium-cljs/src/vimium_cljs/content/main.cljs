@@ -107,11 +107,10 @@
   (set-mode! :normal))
 
 (defn- hint-candidates [mode]
-  (let [all (dom/clickables (ui/host))
-        links #(filterv (fn [[el]] (dom/link-href el)) all)]
-    (case mode
-      "copy" (links)
-      all)))
+  (case mode
+    "input" (dom/text-inputs)
+    "copy" (filterv (fn [[el]] (dom/link-href el)) (dom/clickables (ui/host)))
+    (dom/clickables (ui/host))))
 
 (defn hints-collect! [mode]
   (let [cands (if (and (> (.-innerWidth js/window) 3) (> (.-innerHeight js/window) 3)) (hint-candidates mode) [])]
@@ -144,12 +143,15 @@
   (reset! hints nil)
   (when (= :hints (:name @mode)) (set-mode! :normal)))
 
+(declare focus-input-at!)
+
 (defn activate-element! [^js el mode]
   (dom/flash! el)
   (scroll/note-activated! el)
   (let [href (dom/link-href el)
         js-href? (and href (str/starts-with? (str/lower-case href) "javascript:"))]
     (case mode
+      "input" (focus-input-at! el)
       "copy" (when href
                (send! {:type "clipboard-write" :text href})
                (hud! (str "Yanked " href)))
@@ -271,15 +273,28 @@
       (and (= 1 (count ks)) (not (.-ctrlKey e)) (not (.-metaKey e)) (not (.-altKey e))) (consume! e)
       :else nil)))
 
-(defn focus-input! [times]
-  (let [inputs (dom/text-inputs)]
-    (if (empty? inputs)
-      (hud! "There are no inputs to focus.")
-      (let [i (min (dec (count inputs)) (max 0 (dec (or times 1))))
-            ^js el (nth inputs i)]
-        (.focus el)
-        (when (.-select el) (try (.select el) (catch :default _ nil)))
-        (set-mode! :focus-input :inputs inputs :index i)))))
+(defn- focus-nth-input! [inputs i]
+  (let [^js el (nth inputs i)]
+    (.focus el)
+    (when (.-select el) (try (.select el) (catch :default _ nil)))
+    (set-mode! :focus-input :inputs inputs :index i)))
+
+(defn focus-input-at!
+  "Focuses input EL, picked by a hint; Tab then cycles from it."
+  [^js el]
+  (let [inputs (mapv first (dom/text-inputs))
+        i (.indexOf inputs el)]
+    (if (neg? i) (focus-nth-input! [el] 0) (focus-nth-input! inputs i))))
+
+(defn focus-input!
+  "i: with one input in view, or a count (2i), focuses it; with several, hints them, as
+  tmux-fingers does, and the hint typed picks one."
+  [times]
+  (let [inputs (mapv first (dom/text-inputs))]
+    (cond (empty? inputs) (hud! "There are no inputs to focus.")
+          (or (= 1 (count inputs)) (> times 1))
+          (focus-nth-input! inputs (min (dec (count inputs)) (max 0 (dec times))))
+          :else (request-hints! "input"))))
 
 (defn- focus-input-key! [^js e]
   (if (= "Tab" (.-key e))

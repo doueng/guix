@@ -143,13 +143,15 @@
             out)))))
 
 (defn text-inputs
-  "Visible text inputs in document order, through open shadow roots."
+  "Visible text inputs in document order, through open shadow roots, with their rects:
+  [[el rect] ...]."
   []
   (let [out (array)]
     (when-let [body (.-body js/document)]
       (walk-elements body (fn [^js el]
-                            (when (and (editable? el) (not= "select" (tag el)) (in-viewport-rect el))
-                              (.push out el)))))
+                            (when (and (editable? el) (not= "select" (tag el)))
+                              (when-let [r (in-viewport-rect el)]
+                                (.push out [el r]))))))
     (vec out)))
 
 (defn link-href [^js el]

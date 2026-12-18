@@ -9,7 +9,7 @@ type Sheet = { cells: Record<string, string>; active: string; editing: string | 
 type Facts = {
   url: string; ready: boolean; mode: string; hintsMs: number; hintsScrollY: number; scrollY: number; maxScrollY: number;
   links: Link[]; findHighlights: number; findCurrent: number; needles: number;
-  pageKeys: number; fieldKeys: string; fields: { id: string; value: string }[]; active: string | null;
+  pageKeys: number; fieldKeys: string; fields: { id: string; value: string; hint: string | null }[]; active: string | null;
   frames: Record<string, Facts>;
   docs: null | Docs;
   sheet: null | Sheet;
@@ -53,6 +53,16 @@ export const keysNeverFireInFields = always(() => {
   const field = l.after.fields.find((fl) => fl.id === l.field);
   return !!field && field.value.includes(l.seq) && l.after.mode === "normal" && l.after.scrollY === l.before.scrollY
     && l.after.links.every((k) => !k.hint);
+});
+
+// i over several inputs in view: hints on inputs only, prefix-free; typing one focuses that input.
+export const inputHintsFocusThePick = always(() => {
+  const l = f()?.last as any;
+  if (!l || l.kind !== "pickInput" || !l.field) return true;
+  const hs: string[] = l.mid.fields.filter((x: any) => x.hint).map((x: any) => x.hint);
+  return hs.length >= 2 && l.mid.links.every((k: Link) => !k.hint)
+    && hs.every((h) => hs.every((o) => o === h || !o.startsWith(h)))
+    && l.after.active === l.field && l.after.mode === "focus-input" && l.after.fields.every((x: any) => !x.hint);
 });
 
 export const scrollingMoves = always(() => {
@@ -269,9 +279,25 @@ const keyActions = weighted([
   [3, actions(() => ["a", "s", "d", "f", "j", "k", "l", "<esc>"].map((s) => press(s)))],
   [2, actions(() => [press("<esc>")])],
   [3, actions(() => [find()])],
+  [3, actions(() => [0, 1, 2, 3].map((n) => pickInput(n)))],
   [4, actions(() => ["text", "area", "editable", "shadowinput"].flatMap((id) =>
     ["jkf", "gg/x", "Fd u", "hello j"].map((t) => typeInto(id, t))))],
 ]);
+
+const pickInput = registerCustomAction("pickInput", async (_d, window, nth: number) => {
+  const w = window as any;
+  if (!w.__probeFacts || w.__docsFacts || w.__sheetFacts || w.location.pathname !== "/") return;
+  await toNormal(w);
+  const before = probeOf(w);
+  await ctl(`/__ctl/keys?seq=i`);
+  await settle(600);
+  const mid = probeOf(w);
+  const hinted = (mid?.fields || []).filter((x: any) => x.hint);
+  const target = hinted.length ? hinted[nth % hinted.length] : null;
+  if (target) { await ctl(`/__ctl/keys?seq=${encodeURIComponent(target.hint)}`); await settle(400); }
+  if (w.__probe) w.__probe.last = { kind: "pickInput", seq: "i" + (target?.hint || ""), field: target?.id, before, mid, after: probeOf(w) };
+  await toNormal(w);
+});
 
 const docsKeys = registerCustomAction("docsKeys", async (_d, window, seq: string) => {
   const w = window as any;
@@ -296,7 +322,8 @@ export const docsTypingReachesTheDocument = always(() => {
   if (!l) return true;
   const b = l.before.docs, a = l.after.docs;
   if (b.suspended || b.frameMode !== "normal" || !b.typingFocus || l.seq.includes("<")) return true;
-  return a.text === b.text + l.seq && a.editorTop === b.editorTop && a.hints.length === 0;
+  const text = (s: string) => s.replace(/\u00a0/g, " ");
+  return text(a.text) === text(b.text + l.seq) && a.editorTop === b.editorTop && a.hints.length === 0;
 });
 
 export const docsNormalModeNeverTypes = always(() => {

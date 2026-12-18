@@ -103,6 +103,45 @@ test('F opens a hinted link in a new tab; Escape leaves hint mode', T, async () 
   assert.ok(g.links.every((l) => !l.hint), 'markers removed');
 });
 
+test('i hints the inputs in view when there are several; the hint focuses that one, Escape cancels', T, async () => {
+  await open();
+  await keys('i', 700);
+  let f = await until((f) => f.mode === 'hints' && f.fields.some((x) => x.hint));
+  const hinted = f.fields.filter((x) => x.hint).map((x) => x.id).sort();
+  assert.deepEqual(hinted, ['area', 'editable', 'shadowinput', 'text'], 'every input in this frame hinted');
+  assert.ok(f.links.every((l) => !l.hint), 'links are not hinted');
+  for (const fr of Object.values(f.frames)) assert.equal(fr.mode, 'normal', 'other frames keep out: ' + fr.url);
+  const hs = f.fields.filter((x) => x.hint).map((x) => x.hint);
+  for (const h of hs) for (const o of hs) if (h !== o) assert.ok(!o.startsWith(h), `${h} is a prefix of ${o}`);
+  await keys(f.fields.find((x) => x.id === 'area').hint, 500);
+  f = await facts();
+  assert.equal(f.active, 'area', 'the hinted textarea has the focus');
+  assert.equal(f.mode, 'focus-input');
+  assert.ok(f.fields.every((x) => !x.hint), 'markers removed');
+  await keys('xyz', 300);
+  assert.equal((await facts()).fields.find((x) => x.id === 'area').value, 'xyz', 'typing goes to it');
+  await keys('<esc>', 200);
+  await keys('i', 700);
+  await until((f) => f.mode === 'hints');
+  await keys('<esc>', 300);
+  f = await facts();
+  assert.equal(f.mode, 'normal', 'Escape cancels');
+  assert.ok(f.fields.every((x) => !x.hint), 'no markers left');
+  assert.ok(!['text', 'area', 'editable', 'shadowinput'].includes(f.active), 'no input focused: ' + f.active);
+  await keys('2i', 300);
+  assert.equal((await facts()).active, 'area', 'a count still picks the nth input directly');
+  await keys('<esc>', 200);
+});
+
+test('i focuses the only input at once, without hints', T, async () => {
+  await open('/frame.html', 0);
+  await keys('iabc', 400);
+  const f = await facts();
+  assert.equal(f.active, 'finput');
+  assert.equal(f.fields.find((x) => x.id === 'finput').value, 'abc', 'keys right after i type into it');
+  assert.ok(f.fields.every((x) => !x.hint), 'no hints');
+});
+
 test('keys typed in inputs, textareas, contenteditable and shadow inputs reach the page', T, async () => {
   await open();
   for (const [sel, id] of [['document.getElementById("text")', 'text'], ['document.getElementById("area")', 'area'],

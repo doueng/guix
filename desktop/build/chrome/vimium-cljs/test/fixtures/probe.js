@@ -95,7 +95,7 @@
       needles: textCount('needle'),
       pageKeys: probe.pageKeys.length,
       fieldKeys: probe.fieldKeys.join(''),
-      fields: deepAll(document, 'input,textarea,[contenteditable]').map((f) => ({ id: f.id, value: f.value ?? f.textContent })),
+      fields: deepAll(document, 'input,textarea,[contenteditable]').map((f) => ({ id: f.id, value: f.value ?? f.textContent, hint: f.dataset.vimiumCljsHint || null })),
       active: (() => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return a ? a.id || a.tagName : null; })(),
       frames: probe.frames,
       docs: window.__docsFacts ? window.__docsFacts() : null,

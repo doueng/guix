@@ -157,7 +157,8 @@
    (-> (frame-ids tab-id)
        (.then (fn [ids]
                 (-> (js/Promise.all (clj->js (map (fn [f] (-> (to-frame tab-id f {:type "hints-collect" :mode mode})
-                                                              (.then (fn [n] #js [f (or n 0)])))) ids)))
+                                                              (.then (fn [n] #js [f (or n 0)]))))
+                                                  (hints/frames-for mode from-frame ids))))
                     (.then (fn [pairs]
                              (let [counts (mapv vec pairs)
                                    total (reduce + (map second counts))
@@ -165,10 +166,14 @@
                                (cond
                                  (not= n (:pending (get @sessions tab-id)))
                                  (doseq [[f _] counts] (to-frame tab-id f {:type "hints-exit"}))
-                                 (zero? total)
+                                 (= :none (hints/plan mode total))
                                  (do (swap! sessions dissoc tab-id)
                                      (doseq [[f _] counts] (to-frame tab-id f {:type "hints-exit"}))
-                                     (to-frame tab-id from-frame {:type "hud" :text "No links to select."}))
+                                     (to-frame tab-id from-frame {:type "hud" :text (hints/none-text mode)}))
+                                 (= :activate (hints/plan mode total))
+                                 (do (swap! sessions dissoc tab-id)
+                                     (doseq [[f c] counts]
+                                       (to-frame tab-id f (if (pos? c) {:type "hints-activate" :index 0 :mode mode} {:type "hints-exit"}))))
                                  :else
                                  (do
                                    (swap! sessions assoc tab-id
