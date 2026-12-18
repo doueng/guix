@@ -4,7 +4,11 @@ const mem = std.mem;
 const assert = std.debug.assert;
 const label = @import("label.zig");
 const sql = @import("db.zig");
+const sched_policy = @import("sched_policy.zig");
 const facts = @import("facts");
+
+var policy_loop: sched_policy.Loop = .{};
+var last_cpu_pct: f64 = 0.0;
 
 var facts_ring: ?facts.SpscRing = null;
 var facts_ring_tried: bool = false;
@@ -29,6 +33,15 @@ fn emitHostVal(r: *facts.SpscRing, tx_ns: i64, eid: u64, attr: []const u8, v: sq
         .real => |f| _ = r.pushFloat(tx_ns, eid, "obs", attr, f, .assert),
         .text => |t| _ = r.pushStr(tx_ns, eid, "obs", attr, t, .assert),
     }
+}
+
+fn emitSchedFacts(at_ms: i64, res: sched_policy.Loop.TickResult) void {
+    const r = ensureFactsRing() orelse return;
+    const tx_ns: i64 = at_ms * 1_000_000;
+    const sched_e = facts.entityId("sched/j313", "local");
+    _ = r.pushStr(tx_ns, sched_e, "sched", "regime", res.regime.name(), .assert);
+    _ = r.pushBool(tx_ns, sched_e, "sched", "allow-p-spill?", res.allow_p_spill, .assert);
+    _ = r.pushInt(tx_ns, sched_e, "sched", "heatpipe-ewma-mw", res.heatpipe_ewma_mw, .assert);
 }
 
 fn emitSampleFacts(at_ms: i64, h: *const Host, kept: ?[]Proc) void {
@@ -578,22 +591,47 @@ fn serve(db: sql.Db, alert: ?[:0]const u8) noreturn {
     var minutes: u64 = 0;
     var last_prune: i64 = 0;
     var interval_ms: i64 = minute_ms;
-    _ = sampleOnce(db, true) catch null;
+    if (sampleOnce(db, true) catch null) |h0| {
+        if (h0.cpu_pct) |p| last_cpu_pct = p;
+    }
+    const init_pol = policy_loop.tick(@intCast(monoNs()), last_cpu_pct);
+    emitSchedFacts(nowMs(), init_pol);
+
+    var next_db_mono: i64 = monoNs() + interval_ms * 1_000_000;
+    var next_pol_mono: i64 = monoNs() + (if (init_pol.idle_hint) @as(i64, 10_000) else @as(i64, 2_000)) * 1_000_000;
+
     while (true) {
-        const now = nowMs();
-        const next_minute = @divFloor(now, minute_ms) * minute_ms + minute_ms;
-        const wake = if (interval_ms == fast_ms) @min(now + fast_ms, next_minute) else next_minute;
-        sleepUntilMono(monoNs() + (wake - now) * 1_000_000);
-        const on_minute = @mod(nowMs(), minute_ms) < fast_ms / 2 or wake == next_minute;
-        const h = sampleOnce(db, on_minute) catch continue;
-        interval_ms = if (stressed(h, if (on_minute) minute_ms else fast_ms)) fast_ms else minute_ms;
-        if (!on_minute) continue;
-        minutes += 1;
-        if (alert) |a| if (minutes % 5 == 0) spawnAlert(a);
-        const t = nowMs();
-        if (t - last_prune >= 3_600_000) {
-            sql.prune(db, t) catch {};
-            last_prune = t;
+        const wake_mono = @min(next_db_mono, next_pol_mono);
+        sleepUntilMono(wake_mono);
+        const cur_mono = monoNs();
+
+        if (cur_mono >= next_pol_mono) {
+            const pres = policy_loop.tick(@intCast(cur_mono), last_cpu_pct);
+            if (pres.changed) emitSchedFacts(nowMs(), pres);
+            const pol_step_ms: i64 = if (pres.idle_hint) 10_000 else 2_000;
+            next_pol_mono = cur_mono + pol_step_ms * 1_000_000;
+        }
+
+        if (cur_mono >= next_db_mono) {
+            const now = nowMs();
+            const on_minute = @mod(now, minute_ms) < fast_ms / 2 or interval_ms == minute_ms;
+            if (sampleOnce(db, on_minute) catch null) |h| {
+                if (h.cpu_pct) |p| last_cpu_pct = p;
+                interval_ms = if (stressed(h, if (on_minute) minute_ms else fast_ms)) fast_ms else minute_ms;
+                const pres = policy_loop.tick(@intCast(monoNs()), last_cpu_pct);
+                emitSchedFacts(now, pres);
+            }
+            const next_minute = @divFloor(now, minute_ms) * minute_ms + minute_ms;
+            const wake_wall = if (interval_ms == fast_ms) @min(now + fast_ms, next_minute) else next_minute;
+            next_db_mono = monoNs() + @max(@as(i64, 1000), wake_wall - now) * 1_000_000;
+            if (!on_minute) continue;
+            minutes += 1;
+            if (alert) |a| if (minutes % 5 == 0) spawnAlert(a);
+            const t = nowMs();
+            if (t - last_prune >= 3_600_000) {
+                sql.prune(db, t) catch {};
+                last_prune = t;
+            }
         }
     }
 }
@@ -713,4 +751,5 @@ test "counters: deltas need both sides and never go negative; vmstat sums split 
 test {
     _ = label;
     _ = sql;
+    _ = sched_policy;
 }
