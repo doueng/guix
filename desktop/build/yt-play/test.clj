@@ -34,5 +34,24 @@
       (is (= "/run/user/7/yt-chrome-devtools" (get e "CHROME_DEVTOOLS_DIR")))
       (is (= "youtube" (get e "EXT_RELOAD_PROFILE")) "autoload: your extensions, no helper"))))
 
+(def segel-config (slurp "desktop/configs/segel/init.clj"))
+
+(defn- youtube-rule-re []
+  (some->> (re-find #"\{:name \"youtube-browser\" :class \"((?:[^\"\\\\]|\\\\.)*)\"" segel-config)
+           second
+           (#(str/replace % "\\\\" "\\"))
+           re-pattern))
+
+(deftest window-class
+  (testing "Chrome's app window class, before and after flatpak Chrome 159 (T585)"
+    (doseq [c ["chrome-www.youtube.com__-Default" "com.google.Chrome.flextop.chrome-www.youtube.com__-Default"]]
+      (is (y/browser-class? c) c)
+      (is (re-find (youtube-rule-re) c) (str "segel's youtube-browser rule (workspace 5, fullscreen) matches " c))
+      (is (str/includes? segel-config (pr-str c)) (str "segel routes Ctrl+H/R/W/L for " c))))
+  (is (not (y/browser-class? "google-chrome")))
+  (is (not (y/browser-class? "org.chromium.Chromium.flextop.chrome-www.youtube.com__-Default"))
+      "an unknown rename is not silently accepted: yt-play workspace warns about it")
+  (is (not (re-find (youtube-rule-re) "google-chrome"))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

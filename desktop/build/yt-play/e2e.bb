@@ -19,7 +19,9 @@
 (def home (System/getProperty "user.home"))
 (def pid (.pid (java.lang.ProcessHandle/current)))
 (def failures (atom 0))
-(def browser-class "chrome-www.youtube.com__-Default")
+;; Flatpak Chrome 159 prefixes app windows with com.google.Chrome.flextop. (T585).
+(def browser-classes ["chrome-www.youtube.com__-Default"
+                      "com.google.Chrome.flextop.chrome-www.youtube.com__-Default"])
 
 (defn check [name ok & [detail]]
   (when-not ok (swap! failures inc))
@@ -58,7 +60,7 @@
       shot! (fn [nm] (when shots (fs/create-dirs shots) (run "grim" (str shots "/" nm ".png"))))
       ctl (fn [form] (nested/ctl v form))
       clients (fn [] (json/parse-string (str (ctl [:hyprctl "clients"])) true))
-      browsers (fn [] (filter #(= browser-class (:class %)) (clients)))
+      browsers (fn [] (filter #(some #{(:class %)} browser-classes) (clients)))
       browser (fn [] (first (browsers)))
       ws (fn [c] (get-in c [:workspace :id]))
       out-w (fn [] (let [m (first (json/parse-string (str (ctl [:hyprctl "monitors"])) true))]
@@ -73,13 +75,15 @@
   (try
     (let [label (ctl '(some #(when (= "SUPER+O" (:chord %)) (:label %)) (:bindings @segel.main/keyreg)))]
       (check "Cmd+O is bound to the YouTube workspace" (= "Workspace 5 (YouTube)" label) (pr-str label)))
-    (let [rule (ctl (list 'segel.state/match-rule '(:rules @segel.main/wm) {:class browser-class}))]
-      (check "segel's rule puts the YouTube window on 5" (= 5 (:workspace rule)) (pr-str rule)))
+    (doseq [c browser-classes]
+      (let [rule (ctl (list 'segel.state/match-rule '(:rules @segel.main/wm) {:class c}))]
+        (check (str "segel's rule puts " c " on 5, fullscreen, without glass")
+               (and (= 5 (:workspace rule)) (:fullscreen rule) (false? (:glass rule))) (pr-str rule))))
     (check "no mpv window rule or routes are left"
            (not (str/includes? (pr-str (ctl '[(:rules @segel.main/wm) (:app-routes @segel.main/keyreg)])) "YtPlayer")))
     (let [routes (ctl '(mapv (fn [r] [(:class r) (:mods r) (:keycode r)]) (:app-routes @segel.main/keyreg)))]
       (check "Ctrl+H/R/W are routed on the YouTube window"
-             (every? #(some #{[browser-class 2 %]} routes) [35 19 17]) (pr-str routes)))
+             (every? (fn [c] (every? #(some #{[c 2 %]} routes) [35 19 17])) browser-classes) (pr-str routes)))
     (fs/create-dirs profile)
     (ctl '(segel.main/switch-workspace! 1))
     (yt "workspace")
@@ -91,6 +95,9 @@
            (wait-for 5000 #(and (= (segel/id (:address (browser))) (ctl '(segel.main/focused)))
                                 (>= (first (:size (browser))) (- (out-w) 40))))
            (pr-str [(select-keys (browser) [:at :size]) (out-w) (ctl '(segel.main/focused))]))
+    (check "page fullscreen, whatever class Chrome gave it"
+           (wait-for 5000 #(pos? (or (:fullscreen (browser)) 0)))
+           (pr-str (select-keys (browser) [:class :fullscreen :at :size])))
     (let [args (str/join " " (mapcat #(.orElse (.arguments (.info %)) (into-array String [])) (own-pids profile)))]
       (check "Chrome runs with --app=https://www.youtube.com and without --mute-audio"
              (and (str/includes? args "--app=https://www.youtube.com") (not (str/includes? args "--mute-audio")))

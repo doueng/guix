@@ -193,7 +193,9 @@
 (declare open-chrome-palette!)
 
 (def ^:private youtube-ws 5)
-(def ^:private youtube-class "chrome-www.youtube.com__-Default")
+;; Flatpak Chrome 159 prefixes app windows with com.google.Chrome.flextop. (T585); match both.
+(def ^:private youtube-classes ["chrome-www.youtube.com__-Default"
+                                "com.google.Chrome.flextop.chrome-www.youtube.com__-Default"])
 
 (defn- yt-play! [& args]
   (apply defaults/spawn!
@@ -269,15 +271,18 @@
              (as-> r (reduce (fn [r n] (keys/register-app-route r {:class kaj-pane-class :chord (str "CTRL+" n) :label (str "Kaj tab " n)
                                                                    :fn #(show-tab! n)}))
                              r (range 1 10)))
-             (keys/register-app-route {:class youtube-class :chord "CTRL+H" :label "YouTube: history" :fn #(yt-play! "goto" "history")})
-             (keys/register-app-route {:class youtube-class :chord "CTRL+R" :label "YouTube: recommendations" :fn #(yt-play! "goto" "home")})
-             (keys/register-app-route {:class youtube-class :chord "CTRL+W" :label "YouTube: watch later" :fn #(yt-play! "goto" "watch-later")})
-             (keys/register-app-route {:class youtube-class :chord "CTRL+L" :remap "CTRL+SHIFT+H"})
+             (as-> r (reduce (fn [r c]
+                               (-> r
+                                   (keys/register-app-route {:class c :chord "CTRL+H" :label "YouTube: history" :fn #(yt-play! "goto" "history")})
+                                   (keys/register-app-route {:class c :chord "CTRL+R" :label "YouTube: recommendations" :fn #(yt-play! "goto" "home")})
+                                   (keys/register-app-route {:class c :chord "CTRL+W" :label "YouTube: watch later" :fn #(yt-play! "goto" "watch-later")})
+                                   (keys/register-app-route {:class c :chord "CTRL+L" :remap "CTRL+SHIFT+H"})))
+                             r youtube-classes))
              (keys/register-app-route {:class "google-chrome" :chord "ALT+SPACE" :leader :local-chrome}))))
 
 (vm/set-rule! {:name "glass-all" :glass true})
 (vm/set-rule! {:name "chrome-opaque" :class "^google-chrome" :glass false})
-(vm/set-rule! {:name "youtube-browser" :class "^chrome-www\\.youtube\\.com__-Default$" :workspace youtube-ws :glass false :fullscreen true})
+(vm/set-rule! {:name "youtube-browser" :class "^(com\\.google\\.Chrome\\.flextop\\.)?chrome-www\\.youtube\\.com__-Default$" :workspace youtube-ws :glass false :fullscreen true})
 (vm/set-rule! {:name "intellij-workspace" :class "^jetbrains-idea$" :workspace 4})
 (vm/set-rule! {:name "varv-popup" :class "^dev\\.engstrand\\.VarvPopup$"
                :float true :w 760 :h 300 :center true

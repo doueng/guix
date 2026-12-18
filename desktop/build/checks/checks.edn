@@ -230,7 +230,8 @@
            "desktop/lib/{mux,nested_segel,picker,segel_ipc}.clj"]
    :slow ["snabb desktop/build/keybindings/kaj-hints-e2e.bb"]}
   {:name "yt-play"
-   :paths ["desktop/bin/yt-play" "desktop/build/yt-play/**" "desktop/lib/{chrome_devtools,nested_segel,segel_ipc}.clj" "docs/yt-play.html"]
+   :paths ["desktop/bin/yt-play" "desktop/build/yt-play/**" "desktop/lib/{chrome_devtools,nested_segel,segel_ipc}.clj" "docs/yt-play.html"
+            "desktop/configs/segel/init.clj"]
    :checks ["snabb desktop/build/yt-play/test.clj"]
    :slow ["snabb desktop/build/yt-play/e2e.bb"]}
   {:name "winhint inner targets"
