@@ -5,12 +5,11 @@
 1. `snabb desktop/stow-home`
 2. Save `~/.config/segel/init.clj` (`Super+,`) to hot-reload segel.
 3. Ghostty: `Ctrl+Alt+Shift+R`.
-4. brygga: `make refresh`.
-5. `remap.edn`: `roder reload`.
+4. `remap.edn`: `roder reload`.
 
 ## Edit leader (`leader.edn`)
 
-1. Edit `desktop/configs/keybindings/leader.edn` (read at runtime by brygga, segel, palette).
+1. Edit `desktop/configs/keybindings/leader.edn` (read at runtime by keyleader and palette; Kaj's `Alt+Space` tree lives in `desktop/configs/segel/init.clj` `kaj-leader`).
 2. `snabb desktop/build/keybindings/generate.bb`
 3. `make test ONLY=keybindings`
 4. `snabb desktop/stow-home && make refresh`
@@ -41,5 +40,4 @@ Private Vimium settings are not tracked (`blob:chrome-extension://` URLs are tra
 
 - `make test ONLY=keybindings`
 - `ghostty +validate-config`
-- `cd desktop/build/brygga && snabb verify:hints`
 - Decisions/gaps: `desktop/build/keybindings/decisions.tsv`.

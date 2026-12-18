@@ -154,7 +154,8 @@
                          ["v" {:label "Split right" :fn (kaj-do "mx.leader.w_v")}]
                          ["d" {:label "Close pane" :fn (kaj-do "mx.leader.w_d")}]
                          ["m" {:label "Zoom" :fn (kaj-do "mx.leader.w_m")}]
-                         ["w" {:label "Next pane" :fn (kaj-do "mx.leader.w_w")}]]}]
+                         ["w" {:label "Next pane" :fn (kaj-do "mx.leader.w_w")}]
+                         ["r" {:label "Redraw and relayout panes" :fn (kaj-do "redraw")}]]}]
           ["b"   {:title "Buffer"
                   :keys [["b" {:label "Choose tab" :fn (kaj-do "mx.leader.b_b")}]
                          ["n" {:label "Next tab" :fn #(step-tab! 1 "mx.leader.b_n")}]

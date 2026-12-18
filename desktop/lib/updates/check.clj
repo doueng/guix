@@ -265,20 +265,8 @@
 (def ^:private antigravity-url-re
   #"^https://storage\.googleapis\.com/antigravity-public/antigravity-cli/([0-9.]+)-([0-9]+)/linux-arm/cli_linux_arm64\.tar\.gz$")
 
-(defn parse-json-manifest [{:keys [format url artifact changelog]} body]
+(defn parse-json-manifest [{:keys [format url]} body]
   (case format
-    "rex"
-    (let [{:keys [version commit artifacts]} body
-          found (first (filter #(= artifact (:filename %)) artifacts))]
-      (when-not (and version found)
-        (throw (ex-info (str url " lists no " artifact) {})))
-      {:latest version
-       :latest-commit commit
-       :download-url (:downloadUrl found)
-       :verify-algo :sha256
-       :verify-digest (:sha256 found)
-       :changelog changelog})
-
     "antigravity"
     (let [{:keys [version sha512] dl-url :url} body
           [_ url-ver build] (some->> dl-url (re-find antigravity-url-re))]
@@ -293,12 +281,11 @@
 
     (throw (ex-info (str "unsupported json-manifest format: " format) {:format format}))))
 
-(defn check-json-manifest [{:keys [check current build commit] :as item}]
+(defn check-json-manifest [{:keys [check current build] :as item}]
   (try
     (let [info (parse-json-manifest check (http-json (:url check)))
           changed? (or (ver/newer? (:latest info) current)
-                       (and (:latest-build info) (= (:latest info) current) (not= (:latest-build info) build))
-                       (and (:latest-commit info) (= (:latest info) current) (not= (:latest-commit info) commit)))]
+                       (and (:latest-build info) (= (:latest info) current) (not= (:latest-build info) build)))]
       (merge item info {:latest (if changed? (:latest info) current)}))
     (catch Exception e
       (assoc item :error (last-line (ex-message e))))))

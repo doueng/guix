@@ -17,7 +17,7 @@
 ;;   ext-reload open URL [--notify]                           open URL, chrome:// pages too, in a new tab
 ;;   ext-reload do ACTION [--notify]                          a Chrome action: zoom-in, bookmark, reopen-tab (chrome-actions)
 ;;   ext-reload windows                                       Chrome's windows and their tabs, as JSON
-;;   ext-reload window open [URL...] | close ID               open or close a window (rex-chrome, T240)
+;;   ext-reload window open [URL...] | close ID               open or close a Chrome window (T240)
 ;;
 (ns ext-reload
   (:require [babashka.fs :as fs]

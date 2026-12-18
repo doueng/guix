@@ -43,6 +43,7 @@
    :desktop ["window.fullscreen" {:mode "maximized"}]
    :kaj :pane/zoom}
   {:keys ["w" "w"] :label "Next pane" :doom-match :analogous :kaj :pane/next}
+  {:keys ["w" "r"] :label "Redraw and relayout panes" :doom-match :differs :kaj :pane/redraw}
   {:keys ["w" "H"] :label "Grow pane left" :doom-match :differs :kaj :pane/resize-left}
   {:keys ["w" "J"] :label "Grow pane down" :doom-match :differs :kaj :pane/resize-down}
   {:keys ["w" "K"] :label "Grow pane up" :doom-match :differs :kaj :pane/resize-up}

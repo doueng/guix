@@ -27,6 +27,7 @@ kaj ctl input PANE_ID "$(printf 'cmd\r' | base64 -w0)"   # raw UTF-8 / VT bytes 
 kaj ctl paste PANE_ID "$(printf 'text' | base64 -w0)"    # atomic paste (wraps in DEC ?2004 bracketed paste when active)
 kaj ctl checkpoint                           # flush ~/.local/state/kaj/checkpoint.edn
 kaj ctl pane.edit_scrollback [PANE_ID]       # scrollback + screen in $VISUAL/$EDITOR in a tab beside it (Alt+Space e)
+kaj ctl redraw                               # force-redraw and relayout every pane when the screen looks stale (Alt+Space w r)
 ```
 Read the pane (`kaj ctl read PANE_ID`) before typing into an agent (`status: "blocked"` waits for user input).
 

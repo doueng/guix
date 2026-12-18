@@ -174,22 +174,17 @@
   (is (= "owner/bar.js" (check/github-repo-from-url "https://github.com/owner/bar.js")))
   (is (= "owner/baz" (check/github-repo-from-url "git@github.com:owner/baz.git"))))
 
-(deftest json-manifest-parsers-cover-rex-and-antigravity
-  (let [rex (check/parse-json-manifest
-             {:format "rex" :url "https://rex/stable" :artifact "rex-linux-arm64.tar.gz" :changelog "https://rex/cl"}
-             {:version "1.0.2" :commit sha-b
-              :artifacts [{:filename "rex-linux-arm64.tar.gz" :downloadUrl "https://rex/dl" :sha256 "abc"}]})
-        agy-sha (apply str (repeat 128 "f"))
+(deftest json-manifest-parser-reads-antigravity-and-rejects-unknown-formats
+  (let [agy-sha (apply str (repeat 128 "f"))
         agy (check/parse-json-manifest
              {:format "antigravity" :url "https://agy/manifest"}
              {:version "1.6.0"
               :url "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.0-99999/linux-arm/cli_linux_arm64.tar.gz"
               :sha512 agy-sha})]
-    (is (= {:latest "1.0.2" :latest-commit sha-b :download-url "https://rex/dl"
-            :verify-algo :sha256 :verify-digest "abc" :changelog "https://rex/cl"}
-           rex))
     (is (= {:latest "1.6.0" :latest-build "99999" :verify-algo :sha512 :verify-digest agy-sha}
-           (select-keys agy [:latest :latest-build :verify-algo :verify-digest])))))
+           (select-keys agy [:latest :latest-build :verify-algo :verify-digest])))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"unsupported json-manifest format: rex"
+                          (check/parse-json-manifest {:format "rex" :url "https://rex/stable"} {})))))
 
 ;; --- updates.apply ---
 
