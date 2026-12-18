@@ -17,25 +17,29 @@
   [:dmabuf-snapshot]
   [:charge-limit u8])
 
-(defn ^bool peer-authorized [^u32 expected-uid ^u32 peer-uid]
-  {:ensures [(= % (= expected-uid peer-uid))]}
+(defn ^:total ^:opaque ^bool peer-authorized [^u32 expected-uid ^u32 peer-uid]
+  {:ensures {:exact-uid (= % (= expected-uid peer-uid))}}
   (= expected-uid peer-uid))
 
-(defn ^bool charge-limit-allowed [^u32 pct]
-  {:ensures [(= % (or (= pct 80u32) (= pct 100u32)))]}
+(defn ^:total ^:opaque ^bool charge-limit-allowed [^u32 pct]
+  {:ensures {:allowed-pct (= % (or (= pct 80u32) (= pct 100u32)))}}
   (or (= pct 80u32) (= pct 100u32)))
 
-(defn ^bool heavy-pid-allowed [^u32 pid]
-  {:ensures [(= % (and (>= pid 2u32) (<= pid pid-max)))]}
+(defn ^:total ^:opaque ^bool heavy-pid-allowed [^u32 pid]
+  {:ensures {:pid-range (= % (and (>= pid 2u32) (<= pid pid-max)))}}
   (and (>= pid 2u32) (<= pid pid-max)))
 
-(defn ^bool path-len-safe [^usize root-len ^usize rel-len]
-  {:requires [(<= root-len 200usize)]
-   :ensures [(or (not %) (<= (+ root-len rel-len) path-max))]}
+(defn ^:total ^bool path-len-safe [^usize root-len ^usize rel-len]
+  {:requires {:root-bounded (<= root-len 200usize)}
+   :ensures {:fits-path-max (or (not %) (<= (+ root-len rel-len) path-max))}}
   (and (<= rel-len path-max) (<= (+ root-len rel-len) path-max)))
 
-(defn ^bool reboot-cooldown-ok [^i64 now-s ^(? i64) last-s ^i64 interval-s]
-  {:requires [(>= interval-s 0i64) (>= now-s 0i64) (< now-s 4000000000i64) (< interval-s 86400i64)]}
+(defn ^:total ^bool reboot-cooldown-ok [^i64 now-s ^(? i64) last-s ^i64 interval-s]
+  {:requires {:nonneg-interval (>= interval-s 0i64)
+              :nonneg-now (>= now-s 0i64)
+              :now-bounded (< now-s 4000000000i64)
+              :interval-bounded (< interval-s 86400i64)}
+   :ensures {:first-reboot-allowed (or (if-some [_ last-s] true false) %)}}
   (if-some [last last-s]
     (if (and (>= last 0i64) (< last 4000000000i64))
       (let [ago (- now-s last)]
@@ -43,34 +47,40 @@
       true)
     true))
 
-(defn- ^bool is-valid-char [^u8 ch]
+(defn- ^:total ^bool is-valid-char [^u8 ch]
   (or (and (>= ch 97u8) (<= ch 122u8))
       (or (and (>= ch 48u8) (<= ch 57u8))
           (= ch 45u8))))
 
-(defn- ^bool valid-charset [^(slice u8) s]
-  (loop [^usize i 0usize] {:bound (- (len s) i)}
+(defn- ^:total ^bool valid-charset [^(slice u8) s]
+  (loop [^usize i 0usize]
+    {:invariant {:in-bounds (<= i (len s))}
+     :variant (- (len s) i)}
     (if (< i (len s))
       (if (is-valid-char (aget s i))
         (recur (+ i 1usize))
         false)
       true)))
 
-(defn- ^bool starts-with [^(slice u8) s ^(slice u8) pfx]
+(defn- ^:total ^bool starts-with [^(slice u8) s ^(slice u8) pfx]
   (if (< (len s) (len pfx))
     false
-    (loop [^usize i 0usize] {:bound (- (len pfx) i)}
+    (loop [^usize i 0usize]
+      {:invariant {:in-bounds (<= i (len pfx))}
+       :variant (- (len pfx) i)}
       (if (< i (len pfx))
         (if (= (aget s i) (aget pfx i))
           (recur (+ i 1usize))
           false)
         true))))
 
-(defn- ^(? u32) parse-u32-digits [^(slice u8) digits]
+(defn- ^:total ^(? u32) parse-u32-digits [^(slice u8) digits]
   (let [n (len digits)]
     (if (or (= n 0usize) (or (> n 7usize) (= (aget digits 0usize) 48u8)))
       nil
-      (loop [^usize i 0usize ^u32 acc 0u32] {:bound (- n i)}
+      (loop [^usize i 0usize ^u32 acc 0u32]
+        {:invariant {:in-bounds (<= i n)}
+         :variant (- n i)}
         (if (< i n)
           (let [ch (aget digits i)]
             (if (and (>= ch 48u8) (<= ch 57u8))
@@ -83,7 +93,7 @@
               nil))
           (some acc))))))
 
-(defn ^(? Request) parse-request [^(slice u8) name]
+(defn ^:total ^(? Request) parse-request [^(slice u8) name]
   (let [n (len name)]
     (if (or (= n 0usize) (or (> n name-max) (not (valid-charset name))))
       nil
@@ -131,10 +141,10 @@
                (< reboot-interval 86400i64)
                (if-some [lr last-reboot-s] (and (>= lr 0i64) (<= lr now-s)) true)]})
 
-(defn ^PolicyState policy-init []
+(defn ^:total ^PolicyState policy-init []
   (PolicyState 1000u32 1000i64 nil 600i64 80u8 false))
 
-(defn ^bool policy-inv [^PolicyState s]
+(defn ^:total ^bool policy-inv [^PolicyState s]
   (all (not (. s :policy-violated))
        (>= (. s :now-s) 0i64)
        (< (. s :now-s) 4000000000i64)
@@ -145,7 +155,14 @@
          (and (>= lr 0i64) (<= lr (. s :now-s)))
          true)))
 
-(defn ^bool try-reboot [^(&mut PolicyState) s ^u32 peer-uid]
+(defn ^:total ^bool try-reboot [^(&mut PolicyState) s ^u32 peer-uid]
+  {:ensures {:auth-required (or (not %) (= peer-uid (. (old s) :allowed-uid)))
+             :cooldown-respected (or (not %)
+                                     (if-some [lr (. (old s) :last-reboot-s)]
+                                       (>= (- (. (old s) :now-s) lr) (. (old s) :reboot-interval))
+                                       true))
+             :recorded-on-accept (or (not %) (= (. s :last-reboot-s) (some (. (old s) :now-s))))
+             :unchanged-on-deny (or % (= (. s :last-reboot-s) (. (old s) :last-reboot-s)))}}
   (if (not (peer-authorized (. s :allowed-uid) peer-uid))
     false
     (if (not (reboot-cooldown-ok (. s :now-s) (. s :last-reboot-s) (. s :reboot-interval)))
@@ -158,7 +175,10 @@
           (set! (. s :last-reboot-s) (some (. s :now-s)))
           true))))
 
-(defn ^bool try-charge-limit [^(&mut PolicyState) s ^u32 peer-uid ^u32 pct]
+(defn ^:total ^bool try-charge-limit [^(&mut PolicyState) s ^u32 peer-uid ^u32 pct]
+  {:ensures {:auth-required (or (not %) (= peer-uid (. (old s) :allowed-uid)))
+             :applied-on-accept (or (not %) (= (. s :charge-limit) (as u8 pct)))
+             :unchanged-on-deny (or % (= (. s :charge-limit) (. (old s) :charge-limit)))}}
   (if (not (peer-authorized (. s :allowed-uid) peer-uid))
     false
     (if (not (charge-limit-allowed pct))
@@ -166,12 +186,17 @@
       (do (set! (. s :charge-limit) (as u8 pct))
           true))))
 
-(defn ^bool try-heavy [^(&mut PolicyState) s ^u32 peer-uid ^u32 pid]
+(defn ^:total ^bool try-heavy [^(&mut PolicyState) s ^u32 peer-uid ^u32 pid]
+  {:ensures {:auth-and-pid (= % (and (= peer-uid (. (old s) :allowed-uid))
+                                     (>= pid 2u32)
+                                     (<= pid pid-max)))}}
   (and (peer-authorized (. s :allowed-uid) peer-uid)
        (heavy-pid-allowed pid)))
 
-(defn ^void advance-clock [^(&mut PolicyState) s ^i64 dt]
-  {:requires [(>= dt 0i64) (<= dt 1000i64)]}
+(defn ^:total ^void advance-clock [^(&mut PolicyState) s ^i64 dt]
+  {:requires {:dt-nonneg (>= dt 0i64)
+              :dt-bounded (<= dt 1000i64)}
+   :ensures {:monotonic (>= (. s :now-s) (. (old s) :now-s))}}
   (if (< (+ (. s :now-s) dt) 4000000000i64)
     (set! (. s :now-s) (+ (. s :now-s) dt))
     0i64))

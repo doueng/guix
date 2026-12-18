@@ -7,22 +7,24 @@
 (defconst ^u32 max-frames 2048u32)
 (defconst ^u64 reconnect-ms 250u64)
 
-(defn ^bool reconnect-throttled [^u64 now-ms ^(? u64) last-attempt-ms]
+(defn ^:total ^bool reconnect-throttled [^u64 now-ms ^(? u64) last-attempt-ms]
+  {:ensures {:first-attempt-allowed (or (if-some [_ last-attempt-ms] true false) (not %))}}
   (if-some [last last-attempt-ms]
     (< (-% now-ms last) reconnect-ms)
     false))
 
-(defn ^bool should-send-silence [^bool active ^bool muted]
-  {:ensures [(= % (or (not active) muted))]}
+(defn ^:total ^:opaque ^bool should-send-silence [^bool active ^bool muted]
+  {:ensures {:silence-condition (= % (or (not active) muted))}}
   (or (not active) muted))
 
-(defn ^usize framing-take [^usize rest-len ^usize chunk ^usize accum-len]
-  {:requires [(<= accum-len chunk)]
-   :ensures [(<= (+ accum-len %) chunk) (<= % rest-len)]}
+(defn ^:total ^:opaque ^usize framing-take [^usize rest-len ^usize chunk ^usize accum-len]
+  {:requires {:accum-in-chunk (<= accum-len chunk)}
+   :ensures {:fits-chunk (<= (+ accum-len %) chunk)
+             :at-most-rest (<= % rest-len)}}
   (min rest-len (- chunk accum-len)))
 
-(defn ^f32 clean-mvsc [^f32 v]
-  {:ensures [(and (>= % 0.0f32) (<= % 1.0f32))]}
+(defn ^:total ^f32 clean-mvsc [^f32 v]
+  {:ensures {:unit-interval (and (>= % 0.0f32) (<= % 1.0f32))}}
   (if (and (= v v) (and (>= v 0.0f32) (<= v 1.0f32)))
     v
     (if (and (= v v) (> v 1.0f32))
@@ -49,18 +51,21 @@
                (<= period max-frames)
                (<= accum-len (* 2usize (as usize period)))]})
 
-(defn ^SinkState sink-init []
+(defn ^:total ^SinkState sink-init []
   (SinkState false 256u32 0usize nil true false))
 
-(defn ^bool sink-inv [^SinkState s]
+(defn ^:total ^bool sink-inv [^SinkState s]
   (all (not (. s :framing-bad))
        (> (. s :period) 0u32)
        (<= (. s :period) max-frames)
        (<= (. s :accum-len) (* 2usize (as usize (. s :period))))
        (or (. s :connected) (= (. s :accum-len) 0usize))))
 
-(defn ^bool sink-connect [^(&mut SinkState) s ^u64 now-ms ^u32 new-period]
-  {:requires [(> new-period 0u32) (<= new-period max-frames)]}
+(defn ^:total ^bool sink-connect [^(&mut SinkState) s ^u64 now-ms ^u32 new-period]
+  {:requires {:period-pos (> new-period 0u32)
+              :period-bounded (<= new-period max-frames)}
+   :ensures {:connected-on-ok (or (not %) (. s :connected))
+             :fresh-accum (or (. (old s) :connected) (not %) (= (. s :accum-len) 0usize))}}
   (if (. s :connected)
     true
     (if (reconnect-throttled now-ms (. s :last-attempt-ms))
@@ -71,12 +76,19 @@
           (set! (. s :connected) true)
           true))))
 
-(defn ^void sink-drop [^(&mut SinkState) s]
+(defn ^:total ^void sink-drop [^(&mut SinkState) s]
+  {:ensures {:disconnected (not (. s :connected))
+             :accum-cleared (= (. s :accum-len) 0usize)}}
   (set! (. s :connected) false)
   (set! (. s :accum-len) 0usize))
 
-(defn ^bool sink-push-step [^(&mut SinkState) s ^usize sample-count ^bool active ^bool muted]
-  {:requires [(<= sample-count 8192usize)]}
+(defn ^:total ^bool sink-push-step [^(&mut SinkState) s ^usize sample-count ^bool active ^bool muted]
+  {:requires {:samples-bounded (<= sample-count 8192usize)}
+   :ensures {:requires-connected (or (. (old s) :connected) (not %))
+             :connected-preserved (= (. s :connected) (. (old s) :connected))
+             :silence-clears-accum (or (not %)
+                                       (not (should-send-silence active muted))
+                                       (and (= (. s :accum-len) 0usize) (. s :last-was-silence)))}}
   (if (not (. s :connected))
     false
     (let [chunk (* 2usize (as usize (. s :period)))]

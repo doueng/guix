@@ -1,0 +1,214 @@
+;; sched_policy_core.malm — single source of truth for obs-sampler's J313
+;; sched_ext thermal, battery & PSI policy hysteresis FSM.
+;; Compiles to zero-alloc Zig (sched_policy_core_malm.zig), verified by Z3
+;; (total functions, (old self) hysteresis dwell postconditions, struct
+;; invariants) plus Quint + stateful PBT via defmachine.
+
+(defmacro all [& xs]
+  (if (= 1 (count xs)) (first xs) (list 'and (first xs) (cons 'all (rest xs)))))
+
+(defconst ^u64 dwell-ns 15000000000u64)
+(defconst ^f64 ewma-tau-s 10.0f64)
+
+(defconst ^u32 policy-flag-psi-high 1u32)
+(defconst ^u32 policy-flag-on-bat 2u32)
+(defconst ^u32 policy-flag-pinned 4u32)
+
+(defenum Regime u32 [:cool-ac :cool-bat :warm :hot-stress])
+
+(defn ^:total ^u32 batch-slice-us [^Regime r]
+  {:ensures {:bounds (and (>= % 2000u32) (<= % 6000u32))}}
+  (match r
+    :cool-ac 6000u32
+    :cool-bat 4000u32
+    :warm 3000u32
+    :hot-stress 2000u32))
+
+(defn ^:total ^u32 allow-p-spill [^Regime r]
+  {:ensures {:only-cool-ac (= (= % 1u32) (= r :cool-ac))
+             :binary (<= % 1u32)}}
+  (if (= r :cool-ac) 1u32 0u32))
+
+(defn ^:total ^u32 policy-flags [^bool on-ac ^f64 mem-psi-some-avg10]
+  {:ensures {:psi-bit (= (not= (bit-and % policy-flag-psi-high) 0u32)
+                         (> mem-psi-some-avg10 10.0f64))
+             :bat-bit (= (not= (bit-and % policy-flag-on-bat) 0u32)
+                         (not on-ac))
+             :pinned-clear (= (bit-and % policy-flag-pinned) 0u32)}}
+  (bit-or (if (> mem-psi-some-avg10 10.0f64) policy-flag-psi-high 0u32)
+          (if (not on-ac) policy-flag-on-bat 0u32)))
+
+(defstruct Sample
+  [^u64 now-ns
+   ^bool on-ac
+   ^f64 heatpipe-ewma-w
+   ^f64 temp-max-c
+   ^f64 mem-psi-some-avg10])
+
+(defstruct PolicyStep
+  [^Regime regime
+   ^bool changed
+   ^u32 slice-us
+   ^u32 p-spill
+   ^u32 flags
+   ^u64 updated-ns]
+  {:invariant [(>= slice-us 2000u32)
+               (<= slice-us 6000u32)
+               (<= p-spill 1u32)
+               (= (= p-spill 1u32) (= regime :cool-ac))
+               (= (bit-and flags policy-flag-pinned) 0u32)]})
+
+(defstruct Fsm
+  [^Regime regime
+   ^bool has-sample
+   ^u64 last-ns
+   ^(? u64) cool-since-ns]
+  {:defaults {:regime :cool-bat
+              :has-sample false
+              :last-ns 0u64
+              :cool-since-ns nil}
+   :invariant [(or has-sample (if-some [_ cool-since-ns] false true))
+               (or (= regime :warm)
+                   (= regime :hot-stress)
+                   (if-some [_ cool-since-ns] false true))]})
+
+(defn ^:total ^Fsm fsm-init []
+  {:ensures {:starts-cool-bat (= (. % :regime) :cool-bat)
+             :no-sample (not (. % :has-sample))
+             :no-dwell (= (. % :cool-since-ns) nil)}}
+  (Fsm :cool-bat false 0u64 nil))
+
+(defn ^:total ^bool fsm-inv [^Fsm self]
+  (all (or (. self :has-sample)
+           (if-some [_ (. self :cool-since-ns)] false true))
+       (or (= (. self :regime) :warm)
+           (= (. self :regime) :hot-stress)
+           (if-some [_ (. self :cool-since-ns)] false true))))
+
+(defn- ^:total ^bool dwell-elapsed [^u64 now-ns ^(? u64) cool-since-ns]
+  (if-some [since cool-since-ns]
+    (and (>= now-ns since) (>= (- now-ns since) dwell-ns))
+    false))
+
+(defn- ^:total ^bool hot-trigger [^f64 hp ^f64 temp ^f64 psi]
+  (or (>= hp 9.0f64) (>= temp 58.0f64) (> psi 10.0f64)))
+
+(defn- ^:total ^bool warm-cool-ok [^bool on-ac ^f64 hp ^f64 temp]
+  (if on-ac
+    (and (< hp 4.5f64) (< temp 48.0f64))
+    (and (< hp 3.5f64) (< temp 46.0f64))))
+
+(defn- ^:total ^bool hot-cool-ok [^f64 hp ^f64 temp ^f64 psi]
+  (and (< hp 7.0f64) (< temp 54.0f64) (< psi 2.0f64)))
+
+(defn ^:total ^PolicyStep fsm-step [^(&mut Fsm) self ^Sample s]
+  {:ensures {:sample-recorded (. self :has-sample)
+             :timestamp-updated (= (. self :last-ns) (. s :now-ns))
+             :hot-immediate (or (not (hot-trigger (. s :heatpipe-ewma-w)
+                                                  (. s :temp-max-c)
+                                                  (. s :mem-psi-some-avg10)))
+                                (and (= (. self :regime) :hot-stress)
+                                     (= (. self :cool-since-ns) nil)))
+             :warm-dwell-safe (or (not (. (old self) :has-sample))
+                                  (not= (. (old self) :regime) :warm)
+                                  (and (not= (. self :regime) :cool-ac)
+                                       (not= (. self :regime) :cool-bat))
+                                  (dwell-elapsed (. s :now-ns) (. (old self) :cool-since-ns)))
+             :hot-dwell-safe (or (not (. (old self) :has-sample))
+                                 (not= (. (old self) :regime) :hot-stress)
+                                 (= (. self :regime) :hot-stress)
+                                 (and (= (. self :regime) :warm)
+                                      (dwell-elapsed (. s :now-ns) (. (old self) :cool-since-ns))))
+             :policy-matches (and (= (. % :regime) (. self :regime))
+                                  (= (. % :changed) (not= (. self :regime) (. (old self) :regime)))
+                                  (= (. % :slice-us) (batch-slice-us (. self :regime)))
+                                  (= (. % :p-spill) (allow-p-spill (. self :regime)))
+                                  (= (. % :flags) (policy-flags (. s :on-ac) (. s :mem-psi-some-avg10)))
+                                  (= (. % :updated-ns) (. s :now-ns)))}}
+  (let [prev (. self :regime)
+        now (. s :now-ns)
+        on-ac (. s :on-ac)
+        hp (. s :heatpipe-ewma-w)
+        temp (. s :temp-max-c)
+        psi (. s :mem-psi-some-avg10)]
+    (if (not (. self :has-sample))
+      (do (set! (. self :has-sample) true)
+          (set! (. self :regime) (if on-ac :cool-ac :cool-bat))
+          0u32)
+      0u32)
+    (set! (. self :last-ns) now)
+    (if (hot-trigger hp temp psi)
+      (do (set! (. self :regime) :hot-stress)
+          (set! (. self :cool-since-ns) nil)
+          0u32)
+      (match (. self :regime)
+        :cool-ac (if (not on-ac)
+                   (do (set! (. self :regime) (if (or (>= hp 5.0f64) (>= temp 50.0f64)) :warm :cool-bat))
+                       (set! (. self :cool-since-ns) nil)
+                       0u32)
+                   (if (or (>= hp 6.0f64) (>= temp 52.0f64))
+                     (do (set! (. self :regime) :warm)
+                         (set! (. self :cool-since-ns) nil)
+                         0u32)
+                     0u32))
+        :cool-bat (if on-ac
+                    (do (set! (. self :regime) (if (or (>= hp 6.0f64) (>= temp 52.0f64)) :warm :cool-ac))
+                        (set! (. self :cool-since-ns) nil)
+                        0u32)
+                    (if (or (>= hp 5.0f64) (>= temp 50.0f64))
+                      (do (set! (. self :regime) :warm)
+                          (set! (. self :cool-since-ns) nil)
+                          0u32)
+                      0u32))
+        :warm (if (warm-cool-ok on-ac hp temp)
+                (if-some [since (. self :cool-since-ns)]
+                  (if (and (>= now since) (>= (- now since) dwell-ns))
+                    (do (set! (. self :regime) (if on-ac :cool-ac :cool-bat))
+                        (set! (. self :cool-since-ns) nil)
+                        0u32)
+                    0u32)
+                  (do (set! (. self :cool-since-ns) (some now))
+                      0u32))
+                (do (set! (. self :cool-since-ns) nil)
+                    0u32))
+        :hot-stress (if (hot-cool-ok hp temp psi)
+                      (if-some [since (. self :cool-since-ns)]
+                        (if (and (>= now since) (>= (- now since) dwell-ns))
+                          (do (set! (. self :regime) :warm)
+                              (set! (. self :cool-since-ns) nil)
+                              0u32)
+                          0u32)
+                        (do (set! (. self :cool-since-ns) (some now))
+                            0u32))
+                      (do (set! (. self :cool-since-ns) nil)
+                          0u32))))
+    (let [reg (. self :regime)]
+      (PolicyStep reg
+                  (not= reg prev)
+                  (batch-slice-us reg)
+                  (allow-p-spill reg)
+                  (policy-flags on-ac psi)
+                  now))))
+
+(defn ^:total ^void fsm-tick [^(&mut Fsm) self ^u64 dt-ns ^bool on-ac ^u8 load-level]
+  {:requires {:dt-bounded (<= dt-ns 30000000000u64)
+              :clock-room (< (. self :last-ns) 1000000000000000000u64)}}
+  (let [now (+ (. self :last-ns) dt-ns)
+        hp (if (= load-level 0u8) 2.0f64
+             (if (= load-level 1u8) 5.5f64
+               (if (= load-level 2u8) 9.5f64 3.0f64)))
+        temp (if (= load-level 0u8) 35.0f64
+               (if (= load-level 1u8) 52.5f64
+                 (if (= load-level 2u8) 59.0f64 40.0f64)))
+        psi (if (= load-level 3u8) 14.5f64 0.5f64)]
+    (fsm-step self (Sample now on-ac hp temp psi))))
+
+(defmachine SchedPolicyMachine
+  {:state Fsm
+   :init fsm-init
+   :invariant [fsm-inv]
+   :abstract-floats true
+   :actions {:tick fsm-tick}
+   :domains {:tick [[2000000000 10000000000 16000000000]
+                    [true false]
+                    [0 1 2 3]]}})

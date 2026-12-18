@@ -37,16 +37,20 @@
 (defarray CountArr nout u8)
 
 ;; Verified refcount/suppression emission predicates shared with engine.zig.
-(defn ^bool should-emit-press [^u8 prev-count ^u8 supp]
+(defn ^:total ^:opaque ^bool should-emit-press [^u8 prev-count ^u8 supp]
+  {:ensures {:press-edge (= % (and (= prev-count 0u8) (= supp 0u8)))}}
   (and (= prev-count 0u8) (= supp 0u8)))
 
-(defn ^bool should-emit-release [^u8 prev-count ^u8 supp]
+(defn ^:total ^:opaque ^bool should-emit-release [^u8 prev-count ^u8 supp]
+  {:ensures {:release-edge (= % (and (= prev-count 1u8) (= supp 0u8)))}}
   (and (= prev-count 1u8) (= supp 0u8)))
 
-(defn ^bool should-emit-suppress [^u8 count ^u8 prev-supp]
+(defn ^:total ^:opaque ^bool should-emit-suppress [^u8 count ^u8 prev-supp]
+  {:ensures {:suppress-edge (= % (and (> count 0u8) (= prev-supp 0u8)))}}
   (and (> count 0u8) (= prev-supp 0u8)))
 
-(defn ^bool should-emit-restore [^u8 count ^u8 prev-supp]
+(defn ^:total ^:opaque ^bool should-emit-restore [^u8 count ^u8 prev-supp]
+  {:ensures {:restore-edge (= % (and (> count 0u8) (= prev-supp 1u8)))}}
   (and (> count 0u8) (= prev-supp 1u8)))
 
 (defstruct RoderState
@@ -73,28 +77,28 @@
              :onTouchpad on-touchpad
              :allUpClean all-up-clean}})
 
-(defn ^RoderState roder-init []
+(defn ^:total ^RoderState roder-init []
   (RoderState 0u8 (array-repeat LeafArr :up) nil false
               (array-repeat CountArr 0u8) (array-repeat CountArr 0u8) 0u8 false))
 
-(defn- ^u8 bit-of [^u8 k]
-  {:requires [(< k 7u8)]}
+(defn- ^:total ^u8 bit-of [^u8 k]
+  {:requires {:valid-bit (< k 7u8)}}
   (shl 1u8 k))
 
-(defn- ^bool bit-is-set [^u8 mask ^u8 k]
-  {:requires [(< k 7u8)]}
+(defn- ^:total ^bool bit-is-set [^u8 mask ^u8 k]
+  {:requires {:valid-bit (< k 7u8)}}
   (not= (bit-and mask (bit-of k)) 0u8))
 
-(defn- ^u8 bit-set [^u8 mask ^u8 k]
-  {:requires [(< k 7u8)]}
+(defn- ^:total ^u8 bit-set [^u8 mask ^u8 k]
+  {:requires {:valid-bit (< k 7u8)}}
   (bit-or mask (bit-of k)))
 
-(defn- ^u8 bit-clear [^u8 mask ^u8 k]
-  {:requires [(< k 7u8)]}
+(defn- ^:total ^u8 bit-clear [^u8 mask ^u8 k]
+  {:requires {:valid-bit (< k 7u8)}}
   (bit-and mask (bit-xor 255u8 (bit-of k))))
 
-(defn- ^bool emit-out! [^(&mut RoderState) s ^u8 ok ^bool down]
-  {:requires [(< ok 7u8)]}
+(defn- ^:total ^bool emit-out! [^(&mut RoderState) s ^u8 ok ^bool down]
+  {:requires {:valid-out (< ok 7u8)}}
   (if down
     (do (if (bit-is-set (. s :app-mask) ok) (set! (. s :protocol-bad) true) false)
         (set! (. s :app-mask) (bit-set (. s :app-mask) ok))
@@ -103,8 +107,8 @@
         (set! (. s :app-mask) (bit-clear (. s :app-mask) ok))
         true)))
 
-(defn- ^bool out-press! [^(&mut RoderState) s ^u8 ok]
-  {:requires [(< ok 7u8)]}
+(defn- ^:total ^bool out-press! [^(&mut RoderState) s ^u8 ok]
+  {:requires {:valid-out (< ok 7u8)}}
   (let [idx (as usize ok)
         prev (aget (. s :press-cnt) idx)]
     (if (< prev 255u8)
@@ -114,8 +118,8 @@
             false))
       (set! (. s :protocol-bad) true))))
 
-(defn- ^bool out-release! [^(&mut RoderState) s ^u8 ok]
-  {:requires [(< ok 7u8)]}
+(defn- ^:total ^bool out-release! [^(&mut RoderState) s ^u8 ok]
+  {:requires {:valid-out (< ok 7u8)}}
   (let [idx (as usize ok)
         prev (aget (. s :press-cnt) idx)]
     (if (= prev 0u8)
@@ -125,8 +129,8 @@
             (emit-out! s ok false)
             false)))))
 
-(defn- ^bool out-suppress! [^(&mut RoderState) s ^u8 ok]
-  {:requires [(< ok 7u8)]}
+(defn- ^:total ^bool out-suppress! [^(&mut RoderState) s ^u8 ok]
+  {:requires {:valid-out (< ok 7u8)}}
   (let [idx (as usize ok)
         prev-s (aget (. s :supp-cnt) idx)
         c (aget (. s :press-cnt) idx)]
@@ -136,8 +140,8 @@
           true)
       (set! (. s :protocol-bad) true))))
 
-(defn- ^bool out-restore! [^(&mut RoderState) s ^u8 ok]
-  {:requires [(< ok 7u8)]}
+(defn- ^:total ^bool out-restore! [^(&mut RoderState) s ^u8 ok]
+  {:requires {:valid-out (< ok 7u8)}}
   (let [idx (as usize ok)
         prev-s (aget (. s :supp-cnt) idx)
         c (aget (. s :press-cnt) idx)]
@@ -146,16 +150,16 @@
       (do (set! (aget (. s :supp-cnt) idx) (- prev-s 1u8))
           (if (should-emit-restore c prev-s) (emit-out! s ok true) false)))))
 
-(defn- ^u8 tap-out [^u8 k]
+(defn- ^:total ^u8 tap-out [^u8 k]
   (if (= k key-t) out-e out-p))
 
-(defn- ^u8 hold-out [^u8 k]
+(defn- ^:total ^u8 hold-out [^u8 k]
   (if (= k key-t) out-c out-h))
 
-(defn- ^bool is-tap-hold [^u8 k]
+(defn- ^:total ^bool is-tap-hold [^u8 k]
   (or (= k key-t) (= k key-s)))
 
-(defn- ^bool resolve-hold! [^(&mut RoderState) s]
+(defn- ^:total ^bool resolve-hold! [^(&mut RoderState) s]
   (if-some [p (. s :pending)]
     (if (< p 5u8)
       (do (set! (. s :pending) nil)
@@ -164,8 +168,11 @@
       (set! (. s :protocol-bad) true))
     false))
 
-(defn ^void press-key [^(&mut RoderState) s ^u8 k]
-  {:requires [(< k 5u8)]}
+(defn ^:total ^void press-key [^(&mut RoderState) s ^u8 k]
+  {:requires {:valid-key (< k 5u8)}
+   :ensures {:key-marked-down (bit-is-set (. s :phys-mask) k)
+             :other-keys-preserved (= (bit-and (. s :phys-mask) (bit-xor 31u8 (bit-of k)))
+                                      (bit-and (. (old s) :phys-mask) (bit-xor 31u8 (bit-of k))))}}
   (if (bit-is-set (. s :phys-mask) k)
     false
     (do
@@ -189,8 +196,11 @@
             (do (set! (aget (. s :leaf) (as usize k)) :own)
                 (out-press! s (if (= k key-x) out-x out-a)))))))))
 
-(defn ^void release-key [^(&mut RoderState) s ^u8 k]
-  {:requires [(< k 5u8)]}
+(defn ^:total ^void release-key [^(&mut RoderState) s ^u8 k]
+  {:requires {:valid-key (< k 5u8)}
+   :ensures {:key-marked-up (not (bit-is-set (. s :phys-mask) k))
+             :other-keys-preserved (= (bit-and (. s :phys-mask) (bit-xor 31u8 (bit-of k)))
+                                      (bit-and (. (old s) :phys-mask) (bit-xor 31u8 (bit-of k))))}}
   (if (not (bit-is-set (. s :phys-mask) k))
     false
     (let [lf (aget (. s :leaf) (as usize k))]
@@ -209,21 +219,25 @@
                    (out-release! s out-c)
                    (out-restore! s out-g))))))
 
-(defn ^void on-timeout [^(&mut RoderState) s]
+(defn ^:total ^void on-timeout [^(&mut RoderState) s]
+  {:ensures {:phys-unchanged (= (. s :phys-mask) (. (old s) :phys-mask))
+             :pending-cleared (or (. s :protocol-bad) (= (. s :pending) nil))}}
   (resolve-hold! s))
 
-(defn ^void on-touchpad [^(&mut RoderState) s]
+(defn ^:total ^void on-touchpad [^(&mut RoderState) s]
+  {:ensures {:phys-unchanged (= (. s :phys-mask) (. (old s) :phys-mask))
+             :pending-cleared (or (. s :protocol-bad) (= (. s :pending) nil))}}
   (resolve-hold! s))
 
 ;; Derived seen mask: bit ok is 1 iff press-cnt[ok] > 0 && supp-cnt[ok] == 0.
-(defn- ^u8 seen-bit [^RoderState s ^u8 ok]
-  {:requires [(< ok 7u8)]}
+(defn- ^:total ^u8 seen-bit [^RoderState s ^u8 ok]
+  {:requires {:valid-out (< ok 7u8)}}
   (if (and (> (aget (. s :press-cnt) (as usize ok)) 0u8)
            (= (aget (. s :supp-cnt) (as usize ok)) 0u8))
     (bit-of ok)
     0u8))
 
-(defn ^u8 seen-mask [^RoderState s]
+(defn ^:total ^u8 seen-mask [^RoderState s]
   (bit-or (seen-bit s 0u8)
           (bit-or (seen-bit s 1u8)
                   (bit-or (seen-bit s 2u8)
@@ -233,28 +247,28 @@
                                                   (seen-bit s 6u8))))))))
 
 ;; Core safety invariants (matching roder.qnt):
-(defn ^bool no-protocol-bad [^RoderState s]
+(defn ^:total ^bool no-protocol-bad [^RoderState s]
   (not (. s :protocol-bad)))
 
-(defn ^bool app-matches-seen [^RoderState s]
+(defn ^:total ^bool app-matches-seen [^RoderState s]
   (= (. s :app-mask) (seen-mask s)))
 
-(defn ^bool all-up-clean [^RoderState s]
+(defn ^:total ^bool all-up-clean [^RoderState s]
   (or (not= (. s :phys-mask) 0u8)
       (and (= (. s :app-mask) 0u8) (= (. s :pending) nil))))
 
-(defn- ^u8 b2u [^bool b] (if b 1u8 0u8))
+(defn- ^:total ^u8 b2u [^bool b] (if b 1u8 0u8))
 
-(defn- ^bool pend-eq [^RoderState s ^u8 k]
+(defn- ^:total ^bool pend-eq [^RoderState s ^u8 k]
   (if-some [p (. s :pending)] (= p k) false))
 
-(defn- ^bool pend-valid [^RoderState s]
+(defn- ^:total ^bool pend-valid [^RoderState s]
   (if-some [p (. s :pending)] (or (= p 0u8) (= p 1u8)) true))
 
 ;; Inductive structural invariant over all 5 physical keys and 7 output keys:
 ;; implies typeOK, pendingIsHeld, onePending, layerWhileM, upWhileUnmod, and
 ;; exact refcount/suppression accounting so Z3 proves preservation in 1 step.
-(defn ^bool roder-structural-inv [^RoderState s]
+(defn ^:total ^bool roder-structural-inv [^RoderState s]
   (let [l0 (aget (. s :leaf) 0usize)
         l1 (aget (. s :leaf) 1usize)
         l2 (aget (. s :leaf) 2usize)

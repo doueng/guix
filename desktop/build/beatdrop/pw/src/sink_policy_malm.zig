@@ -167,157 +167,186 @@ inline fn inv_SinkState(inv_s: *const SinkState) void {
     }
 }
 fn m_reconnect_throttled_1(now_ms_10: u64, last_attempt_ms_11: ?u64) bool {
-    if (last_attempt_ms_11) |last_13| {
-        return ((now_ms_10 -% last_13) < rt(u64, 250));
-    } else {
-        return rt(bool, false);
-    }
-}
-fn m_should_send_silence_2(active_14: bool, muted_15: bool) bool {
-    const ret_16: bool = blk1: {
-        break :blk1 (!active_14 or muted_15);
-    };
-    if (comptime safe_mode) {
-        if (!((ret_16 == (!active_14 or muted_15)))) @panic("postcondition failed");
-    }
-    return ret_16;
-}
-fn m_framing_take_3(rest_len_17: usize, chunk_18: usize, accum_len_19: usize) usize {
-    if (comptime safe_mode) {
-        if (!((accum_len_19 <= chunk_18))) @panic("precondition failed");
-    }
-    const ret_20: usize = blk2: {
-        break :blk2 @min(rest_len_17, (chunk_18 - accum_len_19));
-    };
-    if (comptime safe_mode) {
-        if (!(((accum_len_19 + ret_20) <= chunk_18))) @panic("postcondition failed");
-        if (!((ret_20 <= rest_len_17))) @panic("postcondition failed");
-    }
-    return ret_20;
-}
-fn m_clean_mvsc_4(v_21: f32) f32 {
-    const ret_22: f32 = blk3: {
-        if (((v_21 == v_21) and ((v_21 >= rt(f32, 0.0)) and (v_21 <= rt(f32, 1.0))))) {
-            break :blk3 v_21;
+    const ret_12: bool = blk1: {
+        if (last_attempt_ms_11) |last_14| {
+            break :blk1 ((now_ms_10 -% last_14) < rt(u64, 250));
         } else {
-            if (((v_21 == v_21) and (v_21 > rt(f32, 1.0)))) {
-                break :blk3 rt(f32, 1.0);
+            break :blk1 rt(bool, false);
+        }
+    };
+    if (comptime safe_mode) {
+        if (!(((if (last_attempt_ms_11) |_| rt(bool, true) else rt(bool, false)) or !ret_12))) @panic("postcondition failed");
+    }
+    return ret_12;
+}
+fn m_should_send_silence_2(active_15: bool, muted_16: bool) bool {
+    const ret_17: bool = blk2: {
+        break :blk2 (!active_15 or muted_16);
+    };
+    if (comptime safe_mode) {
+        if (!((ret_17 == (!active_15 or muted_16)))) @panic("postcondition failed");
+    }
+    return ret_17;
+}
+fn m_framing_take_3(rest_len_18: usize, chunk_19: usize, accum_len_20: usize) usize {
+    if (comptime safe_mode) {
+        if (!((accum_len_20 <= chunk_19))) @panic("precondition failed");
+    }
+    const ret_21: usize = blk3: {
+        break :blk3 @min(rest_len_18, (chunk_19 - accum_len_20));
+    };
+    if (comptime safe_mode) {
+        if (!(((accum_len_20 + ret_21) <= chunk_19))) @panic("postcondition failed");
+        if (!((ret_21 <= rest_len_18))) @panic("postcondition failed");
+    }
+    return ret_21;
+}
+fn m_clean_mvsc_4(v_22: f32) f32 {
+    const ret_23: f32 = blk4: {
+        if (((v_22 == v_22) and ((v_22 >= rt(f32, 0.0)) and (v_22 <= rt(f32, 1.0))))) {
+            break :blk4 v_22;
+        } else {
+            if (((v_22 == v_22) and (v_22 > rt(f32, 1.0)))) {
+                break :blk4 rt(f32, 1.0);
             } else {
-                break :blk3 rt(f32, 0.0);
+                break :blk4 rt(f32, 0.0);
             }
         }
     };
     if (comptime safe_mode) {
-        if (!(((ret_22 >= rt(f32, 0.0)) and (ret_22 <= rt(f32, 1.0))))) @panic("postcondition failed");
+        if (!(((ret_23 >= rt(f32, 0.0)) and (ret_23 <= rt(f32, 1.0))))) @panic("postcondition failed");
     }
-    return ret_22;
+    return ret_23;
 }
 fn m_sink_init_5() SinkState {
     return check_SinkState(SinkState{ .connected = rt(bool, false), .period = rt(u32, 256), .accum_len = rt(usize, 0), .last_attempt_ms = @as(?u64, null), .last_was_silence = rt(bool, true), .framing_bad = rt(bool, false) });
 }
-fn m_sink_inv_6(s_24: SinkState) bool {
-    return (!(s_24).framing_bad and (((s_24).period > rt(u32, 0)) and (((s_24).period <= rt(u32, 2048)) and (((s_24).accum_len <= (rt(usize, 2) * @as(usize, @intCast((s_24).period)))) and ((s_24).connected or ((s_24).accum_len == rt(usize, 0)))))));
+fn m_sink_inv_6(s_25: SinkState) bool {
+    return (!(s_25).framing_bad and (((s_25).period > rt(u32, 0)) and (((s_25).period <= rt(u32, 2048)) and (((s_25).accum_len <= (rt(usize, 2) * @as(usize, @intCast((s_25).period)))) and ((s_25).connected or ((s_25).accum_len == rt(usize, 0)))))));
 }
-fn m_sink_connect_7(s_26: *SinkState, now_ms_27: u64, new_period_28: u32) bool {
+fn m_sink_connect_7(s_27: *SinkState, now_ms_28: u64, new_period_29: u32) bool {
     if (comptime safe_mode) {
-        if (!((new_period_28 > rt(u32, 0)))) @panic("precondition failed");
-        if (!((new_period_28 <= rt(u32, 2048)))) @panic("precondition failed");
+        if (!((new_period_29 > rt(u32, 0)))) @panic("precondition failed");
+        if (!((new_period_29 <= rt(u32, 2048)))) @panic("precondition failed");
     }
+    const old_s_31: SinkState = if (comptime safe_mode) s_27.* else undefined;
+    _ = &old_s_31;
     defer {
         if (comptime safe_mode) {
-            mdeep(s_26);
+            mdeep(s_27);
         }
     }
-    if ((s_26.*).connected) {
-        return rt(bool, true);
-    } else {
-        if (m_reconnect_throttled_1(now_ms_27, (s_26.*).last_attempt_ms)) {
-            return rt(bool, false);
+    const ret_30: bool = blk5: {
+        if ((s_27.*).connected) {
+            break :blk5 rt(bool, true);
         } else {
-            {
-                const vblk4: ?u64 = @as(?u64, now_ms_27);
-                s_26.*.last_attempt_ms = vblk4;
+            if (m_reconnect_throttled_1(now_ms_28, (s_27.*).last_attempt_ms)) {
+                break :blk5 rt(bool, false);
+            } else {
+                {
+                    const vblk6: ?u64 = @as(?u64, now_ms_28);
+                    s_27.*.last_attempt_ms = vblk6;
+                }
+                {
+                    const vblk7: u32 = new_period_29;
+                    s_27.*.period = vblk7;
+                }
+                {
+                    const vblk8: usize = rt(usize, 0);
+                    s_27.*.accum_len = vblk8;
+                }
+                {
+                    const vblk9: bool = rt(bool, true);
+                    s_27.*.connected = vblk9;
+                }
+                break :blk5 rt(bool, true);
             }
-            {
-                const vblk5: u32 = new_period_28;
-                s_26.*.period = vblk5;
-            }
-            {
-                const vblk6: usize = rt(usize, 0);
-                s_26.*.accum_len = vblk6;
-            }
-            {
-                const vblk7: bool = rt(bool, true);
-                s_26.*.connected = vblk7;
-            }
-            return rt(bool, true);
         }
-    }
-}
-fn m_sink_drop_8(s_30: *SinkState) void {
-    defer {
-        if (comptime safe_mode) {
-            mdeep(s_30);
-        }
-    }
-    _ = blk8: {
-        {
-            const vblk9: bool = rt(bool, false);
-            s_30.*.connected = vblk9;
-        }
-        break :blk8 blk10: {
-            const vblk10: usize = rt(usize, 0);
-            s_30.*.accum_len = vblk10;
-            break :blk10 vblk10;
-        };
     };
-}
-fn m_sink_push_step_9(s_32: *SinkState, sample_count_33: usize, active_34: bool, muted_35: bool) bool {
     if (comptime safe_mode) {
-        if (!((sample_count_33 <= rt(usize, 8192)))) @panic("precondition failed");
+        if (!((!ret_30 or (s_27.*).connected))) @panic("postcondition failed");
+        if (!(((old_s_31).connected or (!ret_30 or ((s_27.*).accum_len == rt(usize, 0)))))) @panic("postcondition failed");
     }
+    return ret_30;
+}
+fn m_sink_drop_8(s_32: *SinkState) void {
     defer {
         if (comptime safe_mode) {
             mdeep(s_32);
         }
     }
-    if (!(s_32.*).connected) {
-        return rt(bool, false);
-    } else {
+    _ = blk10: {
         {
-            const chunk_37: usize = (rt(usize, 2) * @as(usize, @intCast((s_32.*).period)));
-            if (m_should_send_silence_2(active_34, muted_35)) {
-                {
-                    const vblk11: usize = rt(usize, 0);
-                    s_32.*.accum_len = vblk11;
-                }
-                {
-                    const vblk12: bool = rt(bool, true);
-                    s_32.*.last_was_silence = vblk12;
-                }
-                return rt(bool, true);
-            } else {
-                {
-                    const take_38: usize = m_framing_take_3(sample_count_33, chunk_37, (s_32.*).accum_len);
-                    const next_len_39: usize = ((s_32.*).accum_len + take_38);
+            const vblk11: bool = rt(bool, false);
+            s_32.*.connected = vblk11;
+        }
+        break :blk10 blk12: {
+            const vblk12: usize = rt(usize, 0);
+            s_32.*.accum_len = vblk12;
+            break :blk12 vblk12;
+        };
+    };
+    if (comptime safe_mode) {
+        if (!(!(s_32.*).connected)) @panic("postcondition failed");
+        if (!(((s_32.*).accum_len == rt(usize, 0)))) @panic("postcondition failed");
+    }
+}
+fn m_sink_push_step_9(s_35: *SinkState, sample_count_36: usize, active_37: bool, muted_38: bool) bool {
+    if (comptime safe_mode) {
+        if (!((sample_count_36 <= rt(usize, 8192)))) @panic("precondition failed");
+    }
+    const old_s_40: SinkState = if (comptime safe_mode) s_35.* else undefined;
+    _ = &old_s_40;
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_35);
+        }
+    }
+    const ret_39: bool = blk13: {
+        if (!(s_35.*).connected) {
+            break :blk13 rt(bool, false);
+        } else {
+            {
+                const chunk_41: usize = (rt(usize, 2) * @as(usize, @intCast((s_35.*).period)));
+                if (m_should_send_silence_2(active_37, muted_38)) {
                     {
-                        const vblk13: bool = rt(bool, false);
-                        s_32.*.last_was_silence = vblk13;
-                    }
-                    _ = (if ((next_len_39 == chunk_37)) blk14: {
                         const vblk14: usize = rt(usize, 0);
-                        s_32.*.accum_len = vblk14;
-                        break :blk14 vblk14;
-                    } else blk15: {
-                        const vblk15: usize = next_len_39;
-                        s_32.*.accum_len = vblk15;
-                        break :blk15 vblk15;
-                    });
-                    return rt(bool, true);
+                        s_35.*.accum_len = vblk14;
+                    }
+                    {
+                        const vblk15: bool = rt(bool, true);
+                        s_35.*.last_was_silence = vblk15;
+                    }
+                    break :blk13 rt(bool, true);
+                } else {
+                    {
+                        const take_42: usize = m_framing_take_3(sample_count_36, chunk_41, (s_35.*).accum_len);
+                        const next_len_43: usize = ((s_35.*).accum_len + take_42);
+                        {
+                            const vblk16: bool = rt(bool, false);
+                            s_35.*.last_was_silence = vblk16;
+                        }
+                        _ = (if ((next_len_43 == chunk_41)) blk17: {
+                            const vblk17: usize = rt(usize, 0);
+                            s_35.*.accum_len = vblk17;
+                            break :blk17 vblk17;
+                        } else blk18: {
+                            const vblk18: usize = next_len_43;
+                            s_35.*.accum_len = vblk18;
+                            break :blk18 vblk18;
+                        });
+                        break :blk13 rt(bool, true);
+                    }
                 }
             }
         }
+    };
+    if (comptime safe_mode) {
+        if (!(((old_s_40).connected or !ret_39))) @panic("postcondition failed");
+        if (!(((s_35.*).connected == (old_s_40).connected))) @panic("postcondition failed");
+        if (!((!ret_39 or (!m_should_send_silence_2(active_37, muted_38) or (((s_35.*).accum_len == rt(usize, 0)) and (s_35.*).last_was_silence))))) @panic("postcondition failed");
     }
+    return ret_39;
 }
 pub const reconnect_throttled = m_reconnect_throttled_1;
 pub const should_send_silence = m_should_send_silence_2;

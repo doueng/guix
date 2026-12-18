@@ -220,43 +220,55 @@ fn m_reboot_cooldown_ok_5(now_s_28: i64, last_s_29: ?i64, interval_s_30: i64) bo
         if (!((now_s_28 < rt(i64, 4000000000)))) @panic("precondition failed");
         if (!((interval_s_30 < rt(i64, 86400)))) @panic("precondition failed");
     }
-    if (last_s_29) |last_32| {
-        if (((last_32 >= rt(i64, 0)) and (last_32 < rt(i64, 4000000000)))) {
-            {
-                const ago_33: i64 = (now_s_28 - last_32);
-                return !((ago_33 >= rt(i64, 0)) and (ago_33 < interval_s_30));
+    const ret_31: bool = blk5: {
+        if (last_s_29) |last_33| {
+            if (((last_33 >= rt(i64, 0)) and (last_33 < rt(i64, 4000000000)))) {
+                {
+                    const ago_34: i64 = (now_s_28 - last_33);
+                    break :blk5 !((ago_34 >= rt(i64, 0)) and (ago_34 < interval_s_30));
+                }
+            } else {
+                break :blk5 rt(bool, true);
             }
         } else {
-            return rt(bool, true);
+            break :blk5 rt(bool, true);
         }
-    } else {
-        return rt(bool, true);
+    };
+    if (comptime safe_mode) {
+        if (!(((if (last_s_29) |_| rt(bool, true) else rt(bool, false)) or ret_31))) @panic("postcondition failed");
     }
+    return ret_31;
 }
-fn m_is_valid_char_6(ch_34: u8) bool {
-    return (((ch_34 >= rt(u8, 97)) and (ch_34 <= rt(u8, 122))) or (((ch_34 >= rt(u8, 48)) and (ch_34 <= rt(u8, 57))) or (ch_34 == rt(u8, 45))));
+fn m_is_valid_char_6(ch_35: u8) bool {
+    return (((ch_35 >= rt(u8, 97)) and (ch_35 <= rt(u8, 122))) or (((ch_35 >= rt(u8, 48)) and (ch_35 <= rt(u8, 57))) or (ch_35 == rt(u8, 45))));
 }
-fn m_valid_charset_7(s_36: []const u8) bool {
+fn m_valid_charset_7(s_37: []const u8) bool {
     {
-        var i_38: usize = rt(usize, 0);
-        _ = &i_38;
-        var _bd39: usize = if (comptime safe_mode) (@as(usize, (s_36).len) - i_38) else 0;
-        _ = &_bd39;
+        var i_39: usize = rt(usize, 0);
+        _ = &i_39;
         if (comptime safe_mode) {
-            if (mneg(_bd39)) @panic("loop bound exceeded");
+            if (!((i_39 <= @as(usize, (s_37).len)))) @panic("loop invariant failed");
         }
-        lp39: while (true) {
-            if ((i_38 < @as(usize, (s_36).len))) {
-                if (m_is_valid_char_6(msget(s_36, i_38))) {
+        var _bd40: usize = if (comptime safe_mode) (@as(usize, (s_37).len) - i_39) else 0;
+        _ = &_bd40;
+        if (comptime safe_mode) {
+            if (mneg(_bd40)) @panic("loop bound exceeded");
+        }
+        lp40: while (true) {
+            if ((i_39 < @as(usize, (s_37).len))) {
+                if (m_is_valid_char_6(msget(s_37, i_39))) {
                     {
-                        const t39_0 = (i_38 + rt(usize, 1));
-                        i_38 = t39_0;
+                        const t40_0 = (i_39 + rt(usize, 1));
+                        i_39 = t40_0;
                         if (comptime safe_mode) {
-                            const _nb39 = (@as(usize, (s_36).len) - i_38);
-                            if (mneg(_nb39) or _nb39 >= _bd39) @panic("loop bound exceeded");
-                            _bd39 = _nb39;
+                            if (!((i_39 <= @as(usize, (s_37).len)))) @panic("loop invariant failed");
                         }
-                        continue :lp39;
+                        if (comptime safe_mode) {
+                            const _nb40 = (@as(usize, (s_37).len) - i_39);
+                            if (mneg(_nb40) or _nb40 >= _bd40) @panic("loop bound exceeded");
+                            _bd40 = _nb40;
+                        }
+                        continue :lp40;
                     }
                 } else {
                     return rt(bool, false);
@@ -267,30 +279,36 @@ fn m_valid_charset_7(s_36: []const u8) bool {
         }
     }
 }
-fn m_starts_with_8(s_40: []const u8, pfx_41: []const u8) bool {
-    if ((@as(usize, (s_40).len) < @as(usize, (pfx_41).len))) {
+fn m_starts_with_8(s_41: []const u8, pfx_42: []const u8) bool {
+    if ((@as(usize, (s_41).len) < @as(usize, (pfx_42).len))) {
         return rt(bool, false);
     } else {
         {
-            var i_43: usize = rt(usize, 0);
-            _ = &i_43;
-            var _bd44: usize = if (comptime safe_mode) (@as(usize, (pfx_41).len) - i_43) else 0;
-            _ = &_bd44;
+            var i_44: usize = rt(usize, 0);
+            _ = &i_44;
             if (comptime safe_mode) {
-                if (mneg(_bd44)) @panic("loop bound exceeded");
+                if (!((i_44 <= @as(usize, (pfx_42).len)))) @panic("loop invariant failed");
             }
-            lp44: while (true) {
-                if ((i_43 < @as(usize, (pfx_41).len))) {
-                    if ((msget(s_40, i_43) == msget(pfx_41, i_43))) {
+            var _bd45: usize = if (comptime safe_mode) (@as(usize, (pfx_42).len) - i_44) else 0;
+            _ = &_bd45;
+            if (comptime safe_mode) {
+                if (mneg(_bd45)) @panic("loop bound exceeded");
+            }
+            lp45: while (true) {
+                if ((i_44 < @as(usize, (pfx_42).len))) {
+                    if ((msget(s_41, i_44) == msget(pfx_42, i_44))) {
                         {
-                            const t44_0 = (i_43 + rt(usize, 1));
-                            i_43 = t44_0;
+                            const t45_0 = (i_44 + rt(usize, 1));
+                            i_44 = t45_0;
                             if (comptime safe_mode) {
-                                const _nb44 = (@as(usize, (pfx_41).len) - i_43);
-                                if (mneg(_nb44) or _nb44 >= _bd44) @panic("loop bound exceeded");
-                                _bd44 = _nb44;
+                                if (!((i_44 <= @as(usize, (pfx_42).len)))) @panic("loop invariant failed");
                             }
-                            continue :lp44;
+                            if (comptime safe_mode) {
+                                const _nb45 = (@as(usize, (pfx_42).len) - i_44);
+                                if (mneg(_nb45) or _nb45 >= _bd45) @panic("loop bound exceeded");
+                                _bd45 = _nb45;
+                            }
+                            continue :lp45;
                         }
                     } else {
                         return rt(bool, false);
@@ -302,46 +320,52 @@ fn m_starts_with_8(s_40: []const u8, pfx_41: []const u8) bool {
         }
     }
 }
-fn m_parse_u32_digits_9(digits_45: []const u8) ?u32 {
+fn m_parse_u32_digits_9(digits_46: []const u8) ?u32 {
     {
-        const n_47: usize = @as(usize, (digits_45).len);
-        if (((n_47 == rt(usize, 0)) or ((n_47 > rt(usize, 7)) or (msget(digits_45, rt(usize, 0)) == rt(u8, 48))))) {
+        const n_48: usize = @as(usize, (digits_46).len);
+        if (((n_48 == rt(usize, 0)) or ((n_48 > rt(usize, 7)) or (msget(digits_46, rt(usize, 0)) == rt(u8, 48))))) {
             return @as(?u32, null);
         } else {
             {
-                var i_48: usize = rt(usize, 0);
-                _ = &i_48;
-                var acc_49: u32 = rt(u32, 0);
-                _ = &acc_49;
-                var _bd50: usize = if (comptime safe_mode) (n_47 - i_48) else 0;
-                _ = &_bd50;
+                var i_49: usize = rt(usize, 0);
+                _ = &i_49;
+                var acc_50: u32 = rt(u32, 0);
+                _ = &acc_50;
                 if (comptime safe_mode) {
-                    if (mneg(_bd50)) @panic("loop bound exceeded");
+                    if (!((i_49 <= n_48))) @panic("loop invariant failed");
                 }
-                lp50: while (true) {
-                    if ((i_48 < n_47)) {
+                var _bd51: usize = if (comptime safe_mode) (n_48 - i_49) else 0;
+                _ = &_bd51;
+                if (comptime safe_mode) {
+                    if (mneg(_bd51)) @panic("loop bound exceeded");
+                }
+                lp51: while (true) {
+                    if ((i_49 < n_48)) {
                         {
-                            const ch_51: u8 = msget(digits_45, i_48);
-                            if (((ch_51 >= rt(u8, 48)) and (ch_51 <= rt(u8, 57)))) {
-                                if ((acc_49 > rt(u32, 429496729))) {
+                            const ch_52: u8 = msget(digits_46, i_49);
+                            if (((ch_52 >= rt(u8, 48)) and (ch_52 <= rt(u8, 57)))) {
+                                if ((acc_50 > rt(u32, 429496729))) {
                                     return @as(?u32, null);
                                 } else {
                                     {
-                                        const d_52: u32 = @as(u32, @intCast((ch_51 - rt(u8, 48))));
-                                        if (((acc_49 == rt(u32, 429496729)) and (d_52 > rt(u32, 5)))) {
+                                        const d_53: u32 = @as(u32, @intCast((ch_52 - rt(u8, 48))));
+                                        if (((acc_50 == rt(u32, 429496729)) and (d_53 > rt(u32, 5)))) {
                                             return @as(?u32, null);
                                         } else {
                                             {
-                                                const t50_0 = (i_48 + rt(usize, 1));
-                                                const t50_1 = ((acc_49 * rt(u32, 10)) + d_52);
-                                                i_48 = t50_0;
-                                                acc_49 = t50_1;
+                                                const t51_0 = (i_49 + rt(usize, 1));
+                                                const t51_1 = ((acc_50 * rt(u32, 10)) + d_53);
+                                                i_49 = t51_0;
+                                                acc_50 = t51_1;
                                                 if (comptime safe_mode) {
-                                                    const _nb50 = (n_47 - i_48);
-                                                    if (mneg(_nb50) or _nb50 >= _bd50) @panic("loop bound exceeded");
-                                                    _bd50 = _nb50;
+                                                    if (!((i_49 <= n_48))) @panic("loop invariant failed");
                                                 }
-                                                continue :lp50;
+                                                if (comptime safe_mode) {
+                                                    const _nb51 = (n_48 - i_49);
+                                                    if (mneg(_nb51) or _nb51 >= _bd51) @panic("loop bound exceeded");
+                                                    _bd51 = _nb51;
+                                                }
+                                                continue :lp51;
                                             }
                                         }
                                     }
@@ -351,32 +375,32 @@ fn m_parse_u32_digits_9(digits_45: []const u8) ?u32 {
                             }
                         }
                     } else {
-                        return @as(?u32, acc_49);
+                        return @as(?u32, acc_50);
                     }
                 }
             }
         }
     }
 }
-fn m_parse_request_10(name_53: []const u8) ?Request {
+fn m_parse_request_10(name_54: []const u8) ?Request {
     {
-        const n_55: usize = @as(usize, (name_53).len);
-        if (((n_55 == rt(usize, 0)) or ((n_55 > rt(usize, 32)) or !m_valid_charset_7(name_53)))) {
+        const n_56: usize = @as(usize, (name_54).len);
+        if (((n_56 == rt(usize, 0)) or ((n_56 > rt(usize, 32)) or !m_valid_charset_7(name_54)))) {
             return @as(?Request, null);
         } else {
-            if (std.mem.eql(u8, name_53, @as([]const u8, "reboot"))) {
+            if (std.mem.eql(u8, name_54, @as([]const u8, "reboot"))) {
                 return @as(?Request, @as(Request, .reboot));
             } else {
-                if (std.mem.eql(u8, name_53, @as([]const u8, "dmabuf-snapshot"))) {
+                if (std.mem.eql(u8, name_54, @as([]const u8, "dmabuf-snapshot"))) {
                     return @as(?Request, @as(Request, .dmabuf_snapshot));
                 } else {
-                    if (std.mem.eql(u8, name_53, @as([]const u8, "heavy"))) {
+                    if (std.mem.eql(u8, name_54, @as([]const u8, "heavy"))) {
                         return @as(?Request, @as(Request, .heavy_self));
                     } else {
-                        if (m_starts_with_8(name_53, @as([]const u8, "heavy-"))) {
-                            if (m_parse_u32_digits_9(msub(u8, name_53, rt(usize, 6), n_55))) |pid_56| {
-                                if (m_heavy_pid_allowed_3(pid_56)) {
-                                    return @as(?Request, Request{ .heavy = @as(i32, @intCast(pid_56)) });
+                        if (m_starts_with_8(name_54, @as([]const u8, "heavy-"))) {
+                            if (m_parse_u32_digits_9(msub(u8, name_54, rt(usize, 6), n_56))) |pid_57| {
+                                if (m_heavy_pid_allowed_3(pid_57)) {
+                                    return @as(?Request, Request{ .heavy = @as(i32, @intCast(pid_57)) });
                                 } else {
                                     return @as(?Request, null);
                                 }
@@ -384,10 +408,10 @@ fn m_parse_request_10(name_53: []const u8) ?Request {
                                 return @as(?Request, null);
                             }
                         } else {
-                            if (m_starts_with_8(name_53, @as([]const u8, "charge-limit-"))) {
-                                if (m_parse_u32_digits_9(msub(u8, name_53, rt(usize, 13), n_55))) |pct_57| {
-                                    if (m_charge_limit_allowed_2(pct_57)) {
-                                        return @as(?Request, Request{ .charge_limit = @as(u8, @intCast(pct_57)) });
+                            if (m_starts_with_8(name_54, @as([]const u8, "charge-limit-"))) {
+                                if (m_parse_u32_digits_9(msub(u8, name_54, rt(usize, 13), n_56))) |pct_58| {
+                                    if (m_charge_limit_allowed_2(pct_58)) {
+                                        return @as(?Request, Request{ .charge_limit = @as(u8, @intCast(pct_58)) });
                                     } else {
                                         return @as(?Request, null);
                                     }
@@ -407,83 +431,117 @@ fn m_parse_request_10(name_53: []const u8) ?Request {
 fn m_policy_init_11() PolicyState {
     return check_PolicyState(PolicyState{ .allowed_uid = rt(u32, 1000), .now_s = rt(i64, 1000), .last_reboot_s = @as(?i64, null), .reboot_interval = rt(i64, 600), .charge_limit = rt(u8, 80), .policy_violated = rt(bool, false) });
 }
-fn m_policy_inv_12(s_59: PolicyState) bool {
-    return (!(s_59).policy_violated and (((s_59).now_s >= rt(i64, 0)) and (((s_59).now_s < rt(i64, 4000000000)) and (((s_59).reboot_interval >= rt(i64, 600)) and (((s_59).reboot_interval < rt(i64, 86400)) and ((((s_59).charge_limit == rt(u8, 80)) or ((s_59).charge_limit == rt(u8, 100))) and (if ((s_59).last_reboot_s) |lr_61| ((lr_61 >= rt(i64, 0)) and (lr_61 <= (s_59).now_s)) else rt(bool, true))))))));
+fn m_policy_inv_12(s_60: PolicyState) bool {
+    return (!(s_60).policy_violated and (((s_60).now_s >= rt(i64, 0)) and (((s_60).now_s < rt(i64, 4000000000)) and (((s_60).reboot_interval >= rt(i64, 600)) and (((s_60).reboot_interval < rt(i64, 86400)) and ((((s_60).charge_limit == rt(u8, 80)) or ((s_60).charge_limit == rt(u8, 100))) and (if ((s_60).last_reboot_s) |lr_62| ((lr_62 >= rt(i64, 0)) and (lr_62 <= (s_60).now_s)) else rt(bool, true))))))));
 }
-fn m_try_reboot_13(s_62: *PolicyState, peer_uid_63: u32) bool {
+fn m_try_reboot_13(s_63: *PolicyState, peer_uid_64: u32) bool {
+    const old_s_66: PolicyState = if (comptime safe_mode) s_63.* else undefined;
+    _ = &old_s_66;
     defer {
         if (comptime safe_mode) {
-            mdeep(s_62);
+            mdeep(s_63);
         }
     }
-    if (!m_peer_authorized_1((s_62.*).allowed_uid, peer_uid_63)) {
-        return rt(bool, false);
-    } else {
-        if (!m_reboot_cooldown_ok_5((s_62.*).now_s, (s_62.*).last_reboot_s, (s_62.*).reboot_interval)) {
-            return rt(bool, false);
+    const ret_65: bool = blk6: {
+        if (!m_peer_authorized_1((s_63.*).allowed_uid, peer_uid_64)) {
+            break :blk6 rt(bool, false);
         } else {
-            _ = (if ((s_62.*).last_reboot_s) |lr_65| (if ((((s_62.*).now_s - lr_65) < (s_62.*).reboot_interval)) blk5: {
-                const vblk5: bool = rt(bool, true);
-                s_62.*.policy_violated = vblk5;
-                break :blk5 vblk5;
-            } else rt(bool, false)) else rt(bool, false));
-            {
-                const vblk6: ?i64 = @as(?i64, (s_62.*).now_s);
-                s_62.*.last_reboot_s = vblk6;
+            if (!m_reboot_cooldown_ok_5((s_63.*).now_s, (s_63.*).last_reboot_s, (s_63.*).reboot_interval)) {
+                break :blk6 rt(bool, false);
+            } else {
+                _ = (if ((s_63.*).last_reboot_s) |lr_68| (if ((((s_63.*).now_s - lr_68) < (s_63.*).reboot_interval)) blk7: {
+                    const vblk7: bool = rt(bool, true);
+                    s_63.*.policy_violated = vblk7;
+                    break :blk7 vblk7;
+                } else rt(bool, false)) else rt(bool, false));
+                {
+                    const vblk8: ?i64 = @as(?i64, (s_63.*).now_s);
+                    s_63.*.last_reboot_s = vblk8;
+                }
+                break :blk6 rt(bool, true);
             }
-            return rt(bool, true);
         }
-    }
-}
-fn m_try_charge_limit_14(s_66: *PolicyState, peer_uid_67: u32, pct_68: u32) bool {
-    defer {
-        if (comptime safe_mode) {
-            mdeep(s_66);
-        }
-    }
-    if (!m_peer_authorized_1((s_66.*).allowed_uid, peer_uid_67)) {
-        return rt(bool, false);
-    } else {
-        if (!m_charge_limit_allowed_2(pct_68)) {
-            return rt(bool, false);
-        } else {
-            {
-                const vblk7: u8 = @as(u8, @intCast(pct_68));
-                s_66.*.charge_limit = vblk7;
-            }
-            return rt(bool, true);
-        }
-    }
-}
-fn m_try_heavy_15(s_70: *PolicyState, peer_uid_71: u32, pid_72: u32) bool {
-    defer {
-        if (comptime safe_mode) {
-            mdeep(s_70);
-        }
-    }
-    return (m_peer_authorized_1((s_70.*).allowed_uid, peer_uid_71) and m_heavy_pid_allowed_3(pid_72));
-}
-fn m_advance_clock_16(s_74: *PolicyState, dt_75: i64) void {
+    };
     if (comptime safe_mode) {
-        if (!((dt_75 >= rt(i64, 0)))) @panic("precondition failed");
-        if (!((dt_75 <= rt(i64, 1000)))) @panic("precondition failed");
+        if (!((!ret_65 or (peer_uid_64 == (old_s_66).allowed_uid)))) @panic("postcondition failed");
+        if (!((!ret_65 or (if ((old_s_66).last_reboot_s) |lr_67| (((old_s_66).now_s - lr_67) >= (old_s_66).reboot_interval) else rt(bool, true))))) @panic("postcondition failed");
+        if (!((!ret_65 or std.meta.eql((s_63.*).last_reboot_s, @as(?i64, (old_s_66).now_s))))) @panic("postcondition failed");
+        if (!((ret_65 or std.meta.eql((s_63.*).last_reboot_s, (old_s_66).last_reboot_s)))) @panic("postcondition failed");
     }
+    return ret_65;
+}
+fn m_try_charge_limit_14(s_69: *PolicyState, peer_uid_70: u32, pct_71: u32) bool {
+    const old_s_73: PolicyState = if (comptime safe_mode) s_69.* else undefined;
+    _ = &old_s_73;
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_69);
+        }
+    }
+    const ret_72: bool = blk9: {
+        if (!m_peer_authorized_1((s_69.*).allowed_uid, peer_uid_70)) {
+            break :blk9 rt(bool, false);
+        } else {
+            if (!m_charge_limit_allowed_2(pct_71)) {
+                break :blk9 rt(bool, false);
+            } else {
+                {
+                    const vblk10: u8 = @as(u8, @intCast(pct_71));
+                    s_69.*.charge_limit = vblk10;
+                }
+                break :blk9 rt(bool, true);
+            }
+        }
+    };
+    if (comptime safe_mode) {
+        if (!((!ret_72 or (peer_uid_70 == (old_s_73).allowed_uid)))) @panic("postcondition failed");
+        if (!((!ret_72 or ((s_69.*).charge_limit == @as(u8, @intCast(pct_71)))))) @panic("postcondition failed");
+        if (!((ret_72 or ((s_69.*).charge_limit == (old_s_73).charge_limit)))) @panic("postcondition failed");
+    }
+    return ret_72;
+}
+fn m_try_heavy_15(s_74: *PolicyState, peer_uid_75: u32, pid_76: u32) bool {
+    const old_s_78: PolicyState = if (comptime safe_mode) s_74.* else undefined;
+    _ = &old_s_78;
     defer {
         if (comptime safe_mode) {
             mdeep(s_74);
         }
     }
-    _ = blk8: {
-        if ((((s_74.*).now_s + dt_75) < rt(i64, 4000000000))) {
-            break :blk8 blk9: {
-                const vblk9: i64 = ((s_74.*).now_s + dt_75);
-                s_74.*.now_s = vblk9;
-                break :blk9 vblk9;
+    const ret_77: bool = blk11: {
+        break :blk11 (m_peer_authorized_1((s_74.*).allowed_uid, peer_uid_75) and m_heavy_pid_allowed_3(pid_76));
+    };
+    if (comptime safe_mode) {
+        if (!((ret_77 == ((peer_uid_75 == (old_s_78).allowed_uid) and ((pid_76 >= rt(u32, 2)) and (pid_76 <= rt(u32, 4194304))))))) @panic("postcondition failed");
+    }
+    return ret_77;
+}
+fn m_advance_clock_16(s_79: *PolicyState, dt_80: i64) void {
+    if (comptime safe_mode) {
+        if (!((dt_80 >= rt(i64, 0)))) @panic("precondition failed");
+        if (!((dt_80 <= rt(i64, 1000)))) @panic("precondition failed");
+    }
+    const old_s_82: PolicyState = if (comptime safe_mode) s_79.* else undefined;
+    _ = &old_s_82;
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_79);
+        }
+    }
+    _ = blk12: {
+        if ((((s_79.*).now_s + dt_80) < rt(i64, 4000000000))) {
+            break :blk12 blk13: {
+                const vblk13: i64 = ((s_79.*).now_s + dt_80);
+                s_79.*.now_s = vblk13;
+                break :blk13 vblk13;
             };
         } else {
-            break :blk8 rt(i64, 0);
+            break :blk12 rt(i64, 0);
         }
     };
+    if (comptime safe_mode) {
+        if (!(((s_79.*).now_s >= (old_s_82).now_s))) @panic("postcondition failed");
+    }
 }
 pub const peer_authorized = m_peer_authorized_1;
 pub const charge_limit_allowed = m_charge_limit_allowed_2;

@@ -191,16 +191,40 @@ inline fn inv_RoderState(inv_s: *const RoderState) void {
 pub const LeafArr = [5]Leaf;
 pub const CountArr = [7]u8;
 fn m_should_emit_press_1(prev_count_32: u8, supp_33: u8) bool {
-    return ((prev_count_32 == rt(u8, 0)) and (supp_33 == rt(u8, 0)));
+    const ret_34: bool = blk1: {
+        break :blk1 ((prev_count_32 == rt(u8, 0)) and (supp_33 == rt(u8, 0)));
+    };
+    if (comptime safe_mode) {
+        if (!((ret_34 == ((prev_count_32 == rt(u8, 0)) and (supp_33 == rt(u8, 0)))))) @panic("postcondition failed");
+    }
+    return ret_34;
 }
 fn m_should_emit_release_2(prev_count_35: u8, supp_36: u8) bool {
-    return ((prev_count_35 == rt(u8, 1)) and (supp_36 == rt(u8, 0)));
+    const ret_37: bool = blk2: {
+        break :blk2 ((prev_count_35 == rt(u8, 1)) and (supp_36 == rt(u8, 0)));
+    };
+    if (comptime safe_mode) {
+        if (!((ret_37 == ((prev_count_35 == rt(u8, 1)) and (supp_36 == rt(u8, 0)))))) @panic("postcondition failed");
+    }
+    return ret_37;
 }
 fn m_should_emit_suppress_3(count_38: u8, prev_supp_39: u8) bool {
-    return ((count_38 > rt(u8, 0)) and (prev_supp_39 == rt(u8, 0)));
+    const ret_40: bool = blk3: {
+        break :blk3 ((count_38 > rt(u8, 0)) and (prev_supp_39 == rt(u8, 0)));
+    };
+    if (comptime safe_mode) {
+        if (!((ret_40 == ((count_38 > rt(u8, 0)) and (prev_supp_39 == rt(u8, 0)))))) @panic("postcondition failed");
+    }
+    return ret_40;
 }
 fn m_should_emit_restore_4(count_41: u8, prev_supp_42: u8) bool {
-    return ((count_41 > rt(u8, 0)) and (prev_supp_42 == rt(u8, 1)));
+    const ret_43: bool = blk4: {
+        break :blk4 ((count_41 > rt(u8, 0)) and (prev_supp_42 == rt(u8, 1)));
+    };
+    if (comptime safe_mode) {
+        if (!((ret_43 == ((count_41 > rt(u8, 0)) and (prev_supp_42 == rt(u8, 1)))))) @panic("postcondition failed");
+    }
+    return ret_43;
 }
 fn m_roder_init_5() RoderState {
     return check_RoderState(RoderState{ .phys_mask = rt(u8, 0), .leaf = @as(LeafArr, @splat(Leaf.up)), .pending = @as(?u8, null), .layer_on = rt(bool, false), .press_cnt = @as(CountArr, @splat(rt(u8, 0))), .supp_cnt = @as(CountArr, @splat(rt(u8, 0))), .app_mask = rt(u8, 0), .protocol_bad = rt(bool, false) });
@@ -239,427 +263,451 @@ fn m_emit_out__10(s_56: *RoderState, ok_57: u8, down_58: bool) bool {
         }
     }
     if (down_58) {
-        _ = (if (m_bit_is_set_7((s_56.*).app_mask, ok_57)) blk1: {
-            const vblk1: bool = rt(bool, true);
-            s_56.*.protocol_bad = vblk1;
-            break :blk1 vblk1;
+        _ = (if (m_bit_is_set_7((s_56.*).app_mask, ok_57)) blk5: {
+            const vblk5: bool = rt(bool, true);
+            s_56.*.protocol_bad = vblk5;
+            break :blk5 vblk5;
         } else rt(bool, false));
         {
-            const vblk2: u8 = m_bit_set_8((s_56.*).app_mask, ok_57);
-            s_56.*.app_mask = vblk2;
+            const vblk6: u8 = m_bit_set_8((s_56.*).app_mask, ok_57);
+            s_56.*.app_mask = vblk6;
         }
         return rt(bool, true);
     } else {
-        _ = (if (!m_bit_is_set_7((s_56.*).app_mask, ok_57)) blk3: {
-            const vblk3: bool = rt(bool, true);
-            s_56.*.protocol_bad = vblk3;
-            break :blk3 vblk3;
+        _ = (if (!m_bit_is_set_7((s_56.*).app_mask, ok_57)) blk7: {
+            const vblk7: bool = rt(bool, true);
+            s_56.*.protocol_bad = vblk7;
+            break :blk7 vblk7;
         } else rt(bool, false));
         {
-            const vblk4: u8 = m_bit_clear_9((s_56.*).app_mask, ok_57);
-            s_56.*.app_mask = vblk4;
+            const vblk8: u8 = m_bit_clear_9((s_56.*).app_mask, ok_57);
+            s_56.*.app_mask = vblk8;
         }
         return rt(bool, true);
     }
 }
-fn m_out_press__11(s_60: *RoderState, ok_61: u8) bool {
+fn m_out_press__11(s_61: *RoderState, ok_62: u8) bool {
     if (comptime safe_mode) {
-        if (!((ok_61 < rt(u8, 7)))) @panic("precondition failed");
+        if (!((ok_62 < rt(u8, 7)))) @panic("precondition failed");
     }
     defer {
         if (comptime safe_mode) {
-            mdeep(s_60);
+            mdeep(s_61);
         }
     }
     {
-        const idx_63: usize = @as(usize, @intCast(ok_61));
-        const prev_64: u8 = maget(&((s_60.*).press_cnt), idx_63);
-        if ((prev_64 < rt(u8, 255))) {
+        const idx_65: usize = @as(usize, @intCast(ok_62));
+        const prev_66: u8 = maget(&((s_61.*).press_cnt), idx_65);
+        if ((prev_66 < rt(u8, 255))) {
             {
-                const iblk5_1: usize = idx_63;
-                const vblk5: u8 = (prev_64 + rt(u8, 1));
+                const iblk9_1: usize = idx_65;
+                const vblk9: u8 = (prev_66 + rt(u8, 1));
                 if (comptime safe_mode) {
-                    if (mneg(iblk5_1) or iblk5_1 >= 7) @panic("index out of bounds");
+                    if (mneg(iblk9_1) or iblk9_1 >= 7) @panic("index out of bounds");
                 }
-                s_60.*.press_cnt[@as(usize, @intCast(iblk5_1))] = vblk5;
+                s_61.*.press_cnt[@as(usize, @intCast(iblk9_1))] = vblk9;
             }
-            if (m_should_emit_press_1(prev_64, maget(&((s_60.*).supp_cnt), idx_63))) {
-                return m_emit_out__10(mchkp(s_60), ok_61, rt(bool, true));
+            if (m_should_emit_press_1(prev_66, maget(&((s_61.*).supp_cnt), idx_65))) {
+                return m_emit_out__10(mchkp(s_61), ok_62, rt(bool, true));
             } else {
                 return rt(bool, false);
             }
         } else {
-            return blk6: {
-                const vblk6: bool = rt(bool, true);
-                s_60.*.protocol_bad = vblk6;
-                break :blk6 vblk6;
+            return blk10: {
+                const vblk10: bool = rt(bool, true);
+                s_61.*.protocol_bad = vblk10;
+                break :blk10 vblk10;
             };
         }
     }
 }
-fn m_out_release__12(s_65: *RoderState, ok_66: u8) bool {
+fn m_out_release__12(s_67: *RoderState, ok_68: u8) bool {
     if (comptime safe_mode) {
-        if (!((ok_66 < rt(u8, 7)))) @panic("precondition failed");
+        if (!((ok_68 < rt(u8, 7)))) @panic("precondition failed");
     }
     defer {
         if (comptime safe_mode) {
-            mdeep(s_65);
+            mdeep(s_67);
         }
     }
     {
-        const idx_68: usize = @as(usize, @intCast(ok_66));
-        const prev_69: u8 = maget(&((s_65.*).press_cnt), idx_68);
-        if ((prev_69 == rt(u8, 0))) {
+        const idx_71: usize = @as(usize, @intCast(ok_68));
+        const prev_72: u8 = maget(&((s_67.*).press_cnt), idx_71);
+        if ((prev_72 == rt(u8, 0))) {
             return rt(bool, false);
         } else {
             {
-                const iblk7_1: usize = idx_68;
-                const vblk7: u8 = (prev_69 - rt(u8, 1));
-                if (comptime safe_mode) {
-                    if (mneg(iblk7_1) or iblk7_1 >= 7) @panic("index out of bounds");
-                }
-                s_65.*.press_cnt[@as(usize, @intCast(iblk7_1))] = vblk7;
-            }
-            if (m_should_emit_release_2(prev_69, maget(&((s_65.*).supp_cnt), idx_68))) {
-                return m_emit_out__10(mchkp(s_65), ok_66, rt(bool, false));
-            } else {
-                return rt(bool, false);
-            }
-        }
-    }
-}
-fn m_out_suppress__13(s_70: *RoderState, ok_71: u8) bool {
-    if (comptime safe_mode) {
-        if (!((ok_71 < rt(u8, 7)))) @panic("precondition failed");
-    }
-    defer {
-        if (comptime safe_mode) {
-            mdeep(s_70);
-        }
-    }
-    {
-        const idx_73: usize = @as(usize, @intCast(ok_71));
-        const prev_s_74: u8 = maget(&((s_70.*).supp_cnt), idx_73);
-        const c_75: u8 = maget(&((s_70.*).press_cnt), idx_73);
-        if ((prev_s_74 < rt(u8, 255))) {
-            _ = (if (m_should_emit_suppress_3(c_75, prev_s_74)) m_emit_out__10(mchkp(s_70), ok_71, rt(bool, false)) else rt(bool, false));
-            {
-                const iblk8_1: usize = idx_73;
-                const vblk8: u8 = (prev_s_74 + rt(u8, 1));
-                if (comptime safe_mode) {
-                    if (mneg(iblk8_1) or iblk8_1 >= 7) @panic("index out of bounds");
-                }
-                s_70.*.supp_cnt[@as(usize, @intCast(iblk8_1))] = vblk8;
-            }
-            return rt(bool, true);
-        } else {
-            return blk9: {
-                const vblk9: bool = rt(bool, true);
-                s_70.*.protocol_bad = vblk9;
-                break :blk9 vblk9;
-            };
-        }
-    }
-}
-fn m_out_restore__14(s_76: *RoderState, ok_77: u8) bool {
-    if (comptime safe_mode) {
-        if (!((ok_77 < rt(u8, 7)))) @panic("precondition failed");
-    }
-    defer {
-        if (comptime safe_mode) {
-            mdeep(s_76);
-        }
-    }
-    {
-        const idx_79: usize = @as(usize, @intCast(ok_77));
-        const prev_s_80: u8 = maget(&((s_76.*).supp_cnt), idx_79);
-        const c_81: u8 = maget(&((s_76.*).press_cnt), idx_79);
-        if ((prev_s_80 == rt(u8, 0))) {
-            return blk10: {
-                const vblk10: bool = rt(bool, true);
-                s_76.*.protocol_bad = vblk10;
-                break :blk10 vblk10;
-            };
-        } else {
-            {
-                const iblk11_1: usize = idx_79;
-                const vblk11: u8 = (prev_s_80 - rt(u8, 1));
+                const iblk11_1: usize = idx_71;
+                const vblk11: u8 = (prev_72 - rt(u8, 1));
                 if (comptime safe_mode) {
                     if (mneg(iblk11_1) or iblk11_1 >= 7) @panic("index out of bounds");
                 }
-                s_76.*.supp_cnt[@as(usize, @intCast(iblk11_1))] = vblk11;
+                s_67.*.press_cnt[@as(usize, @intCast(iblk11_1))] = vblk11;
             }
-            if (m_should_emit_restore_4(c_81, prev_s_80)) {
-                return m_emit_out__10(mchkp(s_76), ok_77, rt(bool, true));
+            if (m_should_emit_release_2(prev_72, maget(&((s_67.*).supp_cnt), idx_71))) {
+                return m_emit_out__10(mchkp(s_67), ok_68, rt(bool, false));
             } else {
                 return rt(bool, false);
             }
         }
     }
 }
-fn m_tap_out_15(k_82: u8) u8 {
-    if ((k_82 == rt(u8, 0))) {
+fn m_out_suppress__13(s_73: *RoderState, ok_74: u8) bool {
+    if (comptime safe_mode) {
+        if (!((ok_74 < rt(u8, 7)))) @panic("precondition failed");
+    }
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_73);
+        }
+    }
+    {
+        const idx_77: usize = @as(usize, @intCast(ok_74));
+        const prev_s_78: u8 = maget(&((s_73.*).supp_cnt), idx_77);
+        const c_79: u8 = maget(&((s_73.*).press_cnt), idx_77);
+        if ((prev_s_78 < rt(u8, 255))) {
+            _ = (if (m_should_emit_suppress_3(c_79, prev_s_78)) m_emit_out__10(mchkp(s_73), ok_74, rt(bool, false)) else rt(bool, false));
+            {
+                const iblk12_1: usize = idx_77;
+                const vblk12: u8 = (prev_s_78 + rt(u8, 1));
+                if (comptime safe_mode) {
+                    if (mneg(iblk12_1) or iblk12_1 >= 7) @panic("index out of bounds");
+                }
+                s_73.*.supp_cnt[@as(usize, @intCast(iblk12_1))] = vblk12;
+            }
+            return rt(bool, true);
+        } else {
+            return blk13: {
+                const vblk13: bool = rt(bool, true);
+                s_73.*.protocol_bad = vblk13;
+                break :blk13 vblk13;
+            };
+        }
+    }
+}
+fn m_out_restore__14(s_80: *RoderState, ok_81: u8) bool {
+    if (comptime safe_mode) {
+        if (!((ok_81 < rt(u8, 7)))) @panic("precondition failed");
+    }
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_80);
+        }
+    }
+    {
+        const idx_84: usize = @as(usize, @intCast(ok_81));
+        const prev_s_85: u8 = maget(&((s_80.*).supp_cnt), idx_84);
+        const c_86: u8 = maget(&((s_80.*).press_cnt), idx_84);
+        if ((prev_s_85 == rt(u8, 0))) {
+            return blk14: {
+                const vblk14: bool = rt(bool, true);
+                s_80.*.protocol_bad = vblk14;
+                break :blk14 vblk14;
+            };
+        } else {
+            {
+                const iblk15_1: usize = idx_84;
+                const vblk15: u8 = (prev_s_85 - rt(u8, 1));
+                if (comptime safe_mode) {
+                    if (mneg(iblk15_1) or iblk15_1 >= 7) @panic("index out of bounds");
+                }
+                s_80.*.supp_cnt[@as(usize, @intCast(iblk15_1))] = vblk15;
+            }
+            if (m_should_emit_restore_4(c_86, prev_s_85)) {
+                return m_emit_out__10(mchkp(s_80), ok_81, rt(bool, true));
+            } else {
+                return rt(bool, false);
+            }
+        }
+    }
+}
+fn m_tap_out_15(k_87: u8) u8 {
+    if ((k_87 == rt(u8, 0))) {
         return rt(u8, 0);
     } else {
         return rt(u8, 2);
     }
 }
-fn m_hold_out_16(k_84: u8) u8 {
-    if ((k_84 == rt(u8, 0))) {
+fn m_hold_out_16(k_89: u8) u8 {
+    if ((k_89 == rt(u8, 0))) {
         return rt(u8, 1);
     } else {
         return rt(u8, 3);
     }
 }
-fn m_is_tap_hold_17(k_86: u8) bool {
-    return ((k_86 == rt(u8, 0)) or (k_86 == rt(u8, 1)));
+fn m_is_tap_hold_17(k_91: u8) bool {
+    return ((k_91 == rt(u8, 0)) or (k_91 == rt(u8, 1)));
 }
-fn m_resolve_hold__18(s_88: *RoderState) bool {
+fn m_resolve_hold__18(s_93: *RoderState) bool {
     defer {
         if (comptime safe_mode) {
-            mdeep(s_88);
+            mdeep(s_93);
         }
     }
-    if ((s_88.*).pending) |p_90| {
-        if ((p_90 < rt(u8, 5))) {
+    if ((s_93.*).pending) |p_96| {
+        if ((p_96 < rt(u8, 5))) {
             {
-                const vblk12: ?u8 = @as(?u8, null);
-                s_88.*.pending = vblk12;
+                const vblk16: ?u8 = @as(?u8, null);
+                s_93.*.pending = vblk16;
             }
             {
-                const iblk13_1: usize = @as(usize, @intCast(p_90));
-                const vblk13: Leaf = Leaf.hold;
+                const iblk17_1: usize = @as(usize, @intCast(p_96));
+                const vblk17: Leaf = Leaf.hold;
                 if (comptime safe_mode) {
-                    if (mneg(iblk13_1) or iblk13_1 >= 5) @panic("index out of bounds");
+                    if (mneg(iblk17_1) or iblk17_1 >= 5) @panic("index out of bounds");
                 }
-                s_88.*.leaf[@as(usize, @intCast(iblk13_1))] = vblk13;
+                s_93.*.leaf[@as(usize, @intCast(iblk17_1))] = vblk17;
             }
-            return m_out_press__11(mchkp(s_88), m_hold_out_16(p_90));
+            return m_out_press__11(mchkp(s_93), m_hold_out_16(p_96));
         } else {
-            return blk14: {
-                const vblk14: bool = rt(bool, true);
-                s_88.*.protocol_bad = vblk14;
-                break :blk14 vblk14;
+            return blk18: {
+                const vblk18: bool = rt(bool, true);
+                s_93.*.protocol_bad = vblk18;
+                break :blk18 vblk18;
             };
         }
     } else {
         return rt(bool, false);
     }
 }
-fn m_press_key_19(s_91: *RoderState, k_92: u8) void {
+fn m_press_key_19(s_97: *RoderState, k_98: u8) void {
     if (comptime safe_mode) {
-        if (!((k_92 < rt(u8, 5)))) @panic("precondition failed");
+        if (!((k_98 < rt(u8, 5)))) @panic("precondition failed");
     }
+    const old_s_100: RoderState = if (comptime safe_mode) s_97.* else undefined;
+    _ = &old_s_100;
     defer {
         if (comptime safe_mode) {
-            mdeep(s_91);
+            mdeep(s_97);
         }
     }
-    _ = blk15: {
-        if (m_bit_is_set_7((s_91.*).phys_mask, k_92)) {
-            break :blk15 rt(bool, false);
+    _ = blk19: {
+        if (m_bit_is_set_7((s_97.*).phys_mask, k_98)) {
+            break :blk19 rt(bool, false);
         } else {
-            _ = (if ((s_91.*).pending) |p_94| (if ((p_94 != k_92)) m_resolve_hold__18(mchkp(s_91)) else rt(bool, false)) else rt(bool, false));
+            _ = (if ((s_97.*).pending) |p_101| (if ((p_101 != k_98)) m_resolve_hold__18(mchkp(s_97)) else rt(bool, false)) else rt(bool, false));
             {
-                const vblk16: u8 = m_bit_set_8((s_91.*).phys_mask, k_92);
-                s_91.*.phys_mask = vblk16;
+                const vblk20: u8 = m_bit_set_8((s_97.*).phys_mask, k_98);
+                s_97.*.phys_mask = vblk20;
             }
-            if (m_is_tap_hold_17(k_92)) {
+            if (m_is_tap_hold_17(k_98)) {
                 {
-                    const iblk17_1: usize = @as(usize, @intCast(k_92));
-                    const vblk17: Leaf = Leaf.pend;
+                    const iblk21_1: usize = @as(usize, @intCast(k_98));
+                    const vblk21: Leaf = Leaf.pend;
                     if (comptime safe_mode) {
-                        if (mneg(iblk17_1) or iblk17_1 >= 5) @panic("index out of bounds");
+                        if (mneg(iblk21_1) or iblk21_1 >= 5) @panic("index out of bounds");
                     }
-                    s_91.*.leaf[@as(usize, @intCast(iblk17_1))] = vblk17;
+                    s_97.*.leaf[@as(usize, @intCast(iblk21_1))] = vblk21;
                 }
                 {
-                    const vblk18: ?u8 = @as(?u8, k_92);
-                    s_91.*.pending = vblk18;
+                    const vblk22: ?u8 = @as(?u8, k_98);
+                    s_97.*.pending = vblk22;
                 }
-                break :blk15 rt(bool, true);
+                break :blk19 rt(bool, true);
             } else {
-                if ((k_92 == rt(u8, 2))) {
+                if ((k_98 == rt(u8, 2))) {
                     {
-                        const iblk19_1: usize = @as(usize, @intCast(k_92));
-                        const vblk19: Leaf = Leaf.layer;
+                        const iblk23_1: usize = @as(usize, @intCast(k_98));
+                        const vblk23: Leaf = Leaf.layer;
                         if (comptime safe_mode) {
-                            if (mneg(iblk19_1) or iblk19_1 >= 5) @panic("index out of bounds");
+                            if (mneg(iblk23_1) or iblk23_1 >= 5) @panic("index out of bounds");
                         }
-                        s_91.*.leaf[@as(usize, @intCast(iblk19_1))] = vblk19;
+                        s_97.*.leaf[@as(usize, @intCast(iblk23_1))] = vblk23;
                     }
                     {
-                        const vblk20: bool = rt(bool, true);
-                        s_91.*.layer_on = vblk20;
+                        const vblk24: bool = rt(bool, true);
+                        s_97.*.layer_on = vblk24;
                     }
-                    break :blk15 m_out_press__11(mchkp(s_91), rt(u8, 4));
+                    break :blk19 m_out_press__11(mchkp(s_97), rt(u8, 4));
                 } else {
-                    if (((k_92 == rt(u8, 3)) and (s_91.*).layer_on)) {
+                    if (((k_98 == rt(u8, 3)) and (s_97.*).layer_on)) {
                         {
-                            const iblk21_1: usize = @as(usize, @intCast(k_92));
-                            const vblk21: Leaf = Leaf.unmod;
+                            const iblk25_1: usize = @as(usize, @intCast(k_98));
+                            const vblk25: Leaf = Leaf.unmod;
                             if (comptime safe_mode) {
-                                if (mneg(iblk21_1) or iblk21_1 >= 5) @panic("index out of bounds");
+                                if (mneg(iblk25_1) or iblk25_1 >= 5) @panic("index out of bounds");
                             }
-                            s_91.*.leaf[@as(usize, @intCast(iblk21_1))] = vblk21;
+                            s_97.*.leaf[@as(usize, @intCast(iblk25_1))] = vblk25;
                         }
-                        _ = m_out_suppress__13(mchkp(s_91), rt(u8, 4));
-                        _ = m_out_press__11(mchkp(s_91), rt(u8, 1));
-                        break :blk15 m_out_press__11(mchkp(s_91), rt(u8, 5));
+                        _ = m_out_suppress__13(mchkp(s_97), rt(u8, 4));
+                        _ = m_out_press__11(mchkp(s_97), rt(u8, 1));
+                        break :blk19 m_out_press__11(mchkp(s_97), rt(u8, 5));
                     } else {
                         {
-                            const iblk22_1: usize = @as(usize, @intCast(k_92));
-                            const vblk22: Leaf = Leaf.own;
+                            const iblk26_1: usize = @as(usize, @intCast(k_98));
+                            const vblk26: Leaf = Leaf.own;
                             if (comptime safe_mode) {
-                                if (mneg(iblk22_1) or iblk22_1 >= 5) @panic("index out of bounds");
+                                if (mneg(iblk26_1) or iblk26_1 >= 5) @panic("index out of bounds");
                             }
-                            s_91.*.leaf[@as(usize, @intCast(iblk22_1))] = vblk22;
+                            s_97.*.leaf[@as(usize, @intCast(iblk26_1))] = vblk26;
                         }
-                        break :blk15 m_out_press__11(mchkp(s_91), (if ((k_92 == rt(u8, 3))) rt(u8, 5) else rt(u8, 6)));
+                        break :blk19 m_out_press__11(mchkp(s_97), (if ((k_98 == rt(u8, 3))) rt(u8, 5) else rt(u8, 6)));
                     }
                 }
             }
         }
     };
-}
-fn m_release_key_20(s_95: *RoderState, k_96: u8) void {
     if (comptime safe_mode) {
-        if (!((k_96 < rt(u8, 5)))) @panic("precondition failed");
+        if (!(m_bit_is_set_7((s_97.*).phys_mask, k_98))) @panic("postcondition failed");
+        if (!((((s_97.*).phys_mask & (rt(u8, 31) ^ m_bit_of_6(k_98))) == ((old_s_100).phys_mask & (rt(u8, 31) ^ m_bit_of_6(k_98)))))) @panic("postcondition failed");
     }
+}
+fn m_release_key_20(s_102: *RoderState, k_103: u8) void {
+    if (comptime safe_mode) {
+        if (!((k_103 < rt(u8, 5)))) @panic("precondition failed");
+    }
+    const old_s_105: RoderState = if (comptime safe_mode) s_102.* else undefined;
+    _ = &old_s_105;
     defer {
         if (comptime safe_mode) {
-            mdeep(s_95);
+            mdeep(s_102);
         }
     }
-    _ = blk23: {
-        if (!m_bit_is_set_7((s_95.*).phys_mask, k_96)) {
-            break :blk23 rt(bool, false);
+    _ = blk27: {
+        if (!m_bit_is_set_7((s_102.*).phys_mask, k_103)) {
+            break :blk27 rt(bool, false);
         } else {
             {
-                const lf_98: Leaf = maget(&((s_95.*).leaf), @as(usize, @intCast(k_96)));
+                const lf_106: Leaf = maget(&((s_102.*).leaf), @as(usize, @intCast(k_103)));
                 {
-                    const vblk24: u8 = m_bit_clear_9((s_95.*).phys_mask, k_96);
-                    s_95.*.phys_mask = vblk24;
+                    const vblk28: u8 = m_bit_clear_9((s_102.*).phys_mask, k_103);
+                    s_102.*.phys_mask = vblk28;
                 }
                 {
-                    const iblk25_1: usize = @as(usize, @intCast(k_96));
-                    const vblk25: Leaf = Leaf.up;
+                    const iblk29_1: usize = @as(usize, @intCast(k_103));
+                    const vblk29: Leaf = Leaf.up;
                     if (comptime safe_mode) {
-                        if (mneg(iblk25_1) or iblk25_1 >= 5) @panic("index out of bounds");
+                        if (mneg(iblk29_1) or iblk29_1 >= 5) @panic("index out of bounds");
                     }
-                    s_95.*.leaf[@as(usize, @intCast(iblk25_1))] = vblk25;
+                    s_102.*.leaf[@as(usize, @intCast(iblk29_1))] = vblk29;
                 }
-                switch (lf_98) {
+                switch (lf_106) {
                     .up => {
-                        break :blk23 rt(bool, false);
+                        break :blk27 rt(bool, false);
                     },
                     .pend => {
                         {
-                            const vblk26: ?u8 = @as(?u8, null);
-                            s_95.*.pending = vblk26;
+                            const vblk30: ?u8 = @as(?u8, null);
+                            s_102.*.pending = vblk30;
                         }
-                        _ = m_out_press__11(mchkp(s_95), m_tap_out_15(k_96));
-                        break :blk23 m_out_release__12(mchkp(s_95), m_tap_out_15(k_96));
+                        _ = m_out_press__11(mchkp(s_102), m_tap_out_15(k_103));
+                        break :blk27 m_out_release__12(mchkp(s_102), m_tap_out_15(k_103));
                     },
                     .own => {
-                        break :blk23 m_out_release__12(mchkp(s_95), (if ((k_96 == rt(u8, 3))) rt(u8, 5) else rt(u8, 6)));
+                        break :blk27 m_out_release__12(mchkp(s_102), (if ((k_103 == rt(u8, 3))) rt(u8, 5) else rt(u8, 6)));
                     },
                     .hold => {
-                        break :blk23 m_out_release__12(mchkp(s_95), m_hold_out_16(k_96));
+                        break :blk27 m_out_release__12(mchkp(s_102), m_hold_out_16(k_103));
                     },
                     .layer => {
                         {
-                            const vblk27: bool = rt(bool, false);
-                            s_95.*.layer_on = vblk27;
+                            const vblk31: bool = rt(bool, false);
+                            s_102.*.layer_on = vblk31;
                         }
-                        break :blk23 m_out_release__12(mchkp(s_95), rt(u8, 4));
+                        break :blk27 m_out_release__12(mchkp(s_102), rt(u8, 4));
                     },
                     .unmod => {
-                        _ = m_out_release__12(mchkp(s_95), rt(u8, 5));
-                        _ = m_out_release__12(mchkp(s_95), rt(u8, 1));
-                        break :blk23 m_out_restore__14(mchkp(s_95), rt(u8, 4));
+                        _ = m_out_release__12(mchkp(s_102), rt(u8, 5));
+                        _ = m_out_release__12(mchkp(s_102), rt(u8, 1));
+                        break :blk27 m_out_restore__14(mchkp(s_102), rt(u8, 4));
                     },
                 }
             }
         }
     };
-}
-fn m_on_timeout_21(s_99: *RoderState) void {
-    defer {
-        if (comptime safe_mode) {
-            mdeep(s_99);
-        }
-    }
-    _ = blk28: {
-        break :blk28 m_resolve_hold__18(mchkp(s_99));
-    };
-}
-fn m_on_touchpad_22(s_101: *RoderState) void {
-    defer {
-        if (comptime safe_mode) {
-            mdeep(s_101);
-        }
-    }
-    _ = blk29: {
-        break :blk29 m_resolve_hold__18(mchkp(s_101));
-    };
-}
-fn m_seen_bit_23(s_103: RoderState, ok_104: u8) u8 {
     if (comptime safe_mode) {
-        if (!((ok_104 < rt(u8, 7)))) @panic("precondition failed");
+        if (!(!m_bit_is_set_7((s_102.*).phys_mask, k_103))) @panic("postcondition failed");
+        if (!((((s_102.*).phys_mask & (rt(u8, 31) ^ m_bit_of_6(k_103))) == ((old_s_105).phys_mask & (rt(u8, 31) ^ m_bit_of_6(k_103)))))) @panic("postcondition failed");
     }
-    if (((maget(&((s_103).press_cnt), @as(usize, @intCast(ok_104))) > rt(u8, 0)) and (maget(&((s_103).supp_cnt), @as(usize, @intCast(ok_104))) == rt(u8, 0)))) {
-        return m_bit_of_6(ok_104);
+}
+fn m_on_timeout_21(s_107: *RoderState) void {
+    const old_s_109: RoderState = if (comptime safe_mode) s_107.* else undefined;
+    _ = &old_s_109;
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_107);
+        }
+    }
+    _ = blk32: {
+        break :blk32 m_resolve_hold__18(mchkp(s_107));
+    };
+    if (comptime safe_mode) {
+        if (!(((s_107.*).phys_mask == (old_s_109).phys_mask))) @panic("postcondition failed");
+        if (!(((s_107.*).protocol_bad or std.meta.eql((s_107.*).pending, @as(?u8, null))))) @panic("postcondition failed");
+    }
+}
+fn m_on_touchpad_22(s_110: *RoderState) void {
+    const old_s_112: RoderState = if (comptime safe_mode) s_110.* else undefined;
+    _ = &old_s_112;
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_110);
+        }
+    }
+    _ = blk33: {
+        break :blk33 m_resolve_hold__18(mchkp(s_110));
+    };
+    if (comptime safe_mode) {
+        if (!(((s_110.*).phys_mask == (old_s_112).phys_mask))) @panic("postcondition failed");
+        if (!(((s_110.*).protocol_bad or std.meta.eql((s_110.*).pending, @as(?u8, null))))) @panic("postcondition failed");
+    }
+}
+fn m_seen_bit_23(s_113: RoderState, ok_114: u8) u8 {
+    if (comptime safe_mode) {
+        if (!((ok_114 < rt(u8, 7)))) @panic("precondition failed");
+    }
+    if (((maget(&((s_113).press_cnt), @as(usize, @intCast(ok_114))) > rt(u8, 0)) and (maget(&((s_113).supp_cnt), @as(usize, @intCast(ok_114))) == rt(u8, 0)))) {
+        return m_bit_of_6(ok_114);
     } else {
         return rt(u8, 0);
     }
 }
-fn m_seen_mask_24(s_106: RoderState) u8 {
-    return (m_seen_bit_23(s_106, rt(u8, 0)) | (m_seen_bit_23(s_106, rt(u8, 1)) | (m_seen_bit_23(s_106, rt(u8, 2)) | (m_seen_bit_23(s_106, rt(u8, 3)) | (m_seen_bit_23(s_106, rt(u8, 4)) | (m_seen_bit_23(s_106, rt(u8, 5)) | m_seen_bit_23(s_106, rt(u8, 6))))))));
+fn m_seen_mask_24(s_116: RoderState) u8 {
+    return (m_seen_bit_23(s_116, rt(u8, 0)) | (m_seen_bit_23(s_116, rt(u8, 1)) | (m_seen_bit_23(s_116, rt(u8, 2)) | (m_seen_bit_23(s_116, rt(u8, 3)) | (m_seen_bit_23(s_116, rt(u8, 4)) | (m_seen_bit_23(s_116, rt(u8, 5)) | m_seen_bit_23(s_116, rt(u8, 6))))))));
 }
-fn m_no_protocol_bad_25(s_108: RoderState) bool {
-    return !(s_108).protocol_bad;
+fn m_no_protocol_bad_25(s_118: RoderState) bool {
+    return !(s_118).protocol_bad;
 }
-fn m_app_matches_seen_26(s_110: RoderState) bool {
-    return ((s_110).app_mask == m_seen_mask_24(s_110));
+fn m_app_matches_seen_26(s_120: RoderState) bool {
+    return ((s_120).app_mask == m_seen_mask_24(s_120));
 }
-fn m_all_up_clean_27(s_112: RoderState) bool {
-    return (((s_112).phys_mask != rt(u8, 0)) or (((s_112).app_mask == rt(u8, 0)) and std.meta.eql((s_112).pending, @as(?u8, null))));
+fn m_all_up_clean_27(s_122: RoderState) bool {
+    return (((s_122).phys_mask != rt(u8, 0)) or (((s_122).app_mask == rt(u8, 0)) and std.meta.eql((s_122).pending, @as(?u8, null))));
 }
-fn m_b2u_28(b_114: bool) u8 {
-    if (b_114) {
+fn m_b2u_28(b_124: bool) u8 {
+    if (b_124) {
         return rt(u8, 1);
     } else {
         return rt(u8, 0);
     }
 }
-fn m_pend_eq_29(s_116: RoderState, k_117: u8) bool {
-    if ((s_116).pending) |p_119| {
-        return (p_119 == k_117);
+fn m_pend_eq_29(s_126: RoderState, k_127: u8) bool {
+    if ((s_126).pending) |p_129| {
+        return (p_129 == k_127);
     } else {
         return rt(bool, false);
     }
 }
-fn m_pend_valid_30(s_120: RoderState) bool {
-    if ((s_120).pending) |p_122| {
-        return ((p_122 == rt(u8, 0)) or (p_122 == rt(u8, 1)));
+fn m_pend_valid_30(s_130: RoderState) bool {
+    if ((s_130).pending) |p_132| {
+        return ((p_132 == rt(u8, 0)) or (p_132 == rt(u8, 1)));
     } else {
         return rt(bool, true);
     }
 }
-fn m_roder_structural_inv_31(s_123: RoderState) bool {
+fn m_roder_structural_inv_31(s_133: RoderState) bool {
     {
-        const l0_125: Leaf = maget(&((s_123).leaf), rt(usize, 0));
-        const l1_126: Leaf = maget(&((s_123).leaf), rt(usize, 1));
-        const l2_127: Leaf = maget(&((s_123).leaf), rt(usize, 2));
-        const l3_128: Leaf = maget(&((s_123).leaf), rt(usize, 3));
-        const l4_129: Leaf = maget(&((s_123).leaf), rt(usize, 4));
-        const p0_130: bool = m_bit_is_set_7((s_123).phys_mask, rt(u8, 0));
-        const p1_131: bool = m_bit_is_set_7((s_123).phys_mask, rt(u8, 1));
-        const p2_132: bool = m_bit_is_set_7((s_123).phys_mask, rt(u8, 2));
-        const p3_133: bool = m_bit_is_set_7((s_123).phys_mask, rt(u8, 3));
-        const p4_134: bool = m_bit_is_set_7((s_123).phys_mask, rt(u8, 4));
-        return (((s_123).phys_mask < rt(u8, 32)) and (((s_123).app_mask < rt(u8, 128)) and (m_pend_valid_30(s_123) and ((std.meta.eql(l0_125, Leaf.up) == !p0_130) and ((std.meta.eql(l0_125, Leaf.up) or (std.meta.eql(l0_125, Leaf.pend) or std.meta.eql(l0_125, Leaf.hold))) and ((std.meta.eql(l1_126, Leaf.up) == !p1_131) and ((std.meta.eql(l1_126, Leaf.up) or (std.meta.eql(l1_126, Leaf.pend) or std.meta.eql(l1_126, Leaf.hold))) and ((std.meta.eql(l2_127, Leaf.up) == !p2_132) and ((std.meta.eql(l2_127, Leaf.up) or std.meta.eql(l2_127, Leaf.layer)) and ((std.meta.eql(l3_128, Leaf.up) == !p3_133) and ((std.meta.eql(l3_128, Leaf.up) or (std.meta.eql(l3_128, Leaf.own) or std.meta.eql(l3_128, Leaf.unmod))) and ((std.meta.eql(l4_129, Leaf.up) == !p4_134) and ((std.meta.eql(l4_129, Leaf.up) or std.meta.eql(l4_129, Leaf.own)) and ((std.meta.eql(l0_125, Leaf.pend) == m_pend_eq_29(s_123, rt(u8, 0))) and ((std.meta.eql(l1_126, Leaf.pend) == m_pend_eq_29(s_123, rt(u8, 1))) and (((s_123).layer_on == std.meta.eql(l2_127, Leaf.layer)) and ((maget(&((s_123).press_cnt), rt(usize, 0)) == rt(u8, 0)) and ((maget(&((s_123).press_cnt), rt(usize, 1)) == (m_b2u_28(std.meta.eql(l0_125, Leaf.hold)) + m_b2u_28(std.meta.eql(l3_128, Leaf.unmod)))) and ((maget(&((s_123).press_cnt), rt(usize, 2)) == rt(u8, 0)) and ((maget(&((s_123).press_cnt), rt(usize, 3)) == m_b2u_28(std.meta.eql(l1_126, Leaf.hold))) and ((maget(&((s_123).press_cnt), rt(usize, 4)) == m_b2u_28(std.meta.eql(l2_127, Leaf.layer))) and ((maget(&((s_123).press_cnt), rt(usize, 5)) == m_b2u_28((std.meta.eql(l3_128, Leaf.own) or std.meta.eql(l3_128, Leaf.unmod)))) and ((maget(&((s_123).press_cnt), rt(usize, 6)) == m_b2u_28(std.meta.eql(l4_129, Leaf.own))) and ((maget(&((s_123).supp_cnt), rt(usize, 0)) == rt(u8, 0)) and ((maget(&((s_123).supp_cnt), rt(usize, 1)) == rt(u8, 0)) and ((maget(&((s_123).supp_cnt), rt(usize, 2)) == rt(u8, 0)) and ((maget(&((s_123).supp_cnt), rt(usize, 3)) == rt(u8, 0)) and ((maget(&((s_123).supp_cnt), rt(usize, 4)) == m_b2u_28(std.meta.eql(l3_128, Leaf.unmod))) and ((maget(&((s_123).supp_cnt), rt(usize, 5)) == rt(u8, 0)) and (maget(&((s_123).supp_cnt), rt(usize, 6)) == rt(u8, 0)))))))))))))))))))))))))))))));
+        const l0_135: Leaf = maget(&((s_133).leaf), rt(usize, 0));
+        const l1_136: Leaf = maget(&((s_133).leaf), rt(usize, 1));
+        const l2_137: Leaf = maget(&((s_133).leaf), rt(usize, 2));
+        const l3_138: Leaf = maget(&((s_133).leaf), rt(usize, 3));
+        const l4_139: Leaf = maget(&((s_133).leaf), rt(usize, 4));
+        const p0_140: bool = m_bit_is_set_7((s_133).phys_mask, rt(u8, 0));
+        const p1_141: bool = m_bit_is_set_7((s_133).phys_mask, rt(u8, 1));
+        const p2_142: bool = m_bit_is_set_7((s_133).phys_mask, rt(u8, 2));
+        const p3_143: bool = m_bit_is_set_7((s_133).phys_mask, rt(u8, 3));
+        const p4_144: bool = m_bit_is_set_7((s_133).phys_mask, rt(u8, 4));
+        return (((s_133).phys_mask < rt(u8, 32)) and (((s_133).app_mask < rt(u8, 128)) and (m_pend_valid_30(s_133) and ((std.meta.eql(l0_135, Leaf.up) == !p0_140) and ((std.meta.eql(l0_135, Leaf.up) or (std.meta.eql(l0_135, Leaf.pend) or std.meta.eql(l0_135, Leaf.hold))) and ((std.meta.eql(l1_136, Leaf.up) == !p1_141) and ((std.meta.eql(l1_136, Leaf.up) or (std.meta.eql(l1_136, Leaf.pend) or std.meta.eql(l1_136, Leaf.hold))) and ((std.meta.eql(l2_137, Leaf.up) == !p2_142) and ((std.meta.eql(l2_137, Leaf.up) or std.meta.eql(l2_137, Leaf.layer)) and ((std.meta.eql(l3_138, Leaf.up) == !p3_143) and ((std.meta.eql(l3_138, Leaf.up) or (std.meta.eql(l3_138, Leaf.own) or std.meta.eql(l3_138, Leaf.unmod))) and ((std.meta.eql(l4_139, Leaf.up) == !p4_144) and ((std.meta.eql(l4_139, Leaf.up) or std.meta.eql(l4_139, Leaf.own)) and ((std.meta.eql(l0_135, Leaf.pend) == m_pend_eq_29(s_133, rt(u8, 0))) and ((std.meta.eql(l1_136, Leaf.pend) == m_pend_eq_29(s_133, rt(u8, 1))) and (((s_133).layer_on == std.meta.eql(l2_137, Leaf.layer)) and ((maget(&((s_133).press_cnt), rt(usize, 0)) == rt(u8, 0)) and ((maget(&((s_133).press_cnt), rt(usize, 1)) == (m_b2u_28(std.meta.eql(l0_135, Leaf.hold)) + m_b2u_28(std.meta.eql(l3_138, Leaf.unmod)))) and ((maget(&((s_133).press_cnt), rt(usize, 2)) == rt(u8, 0)) and ((maget(&((s_133).press_cnt), rt(usize, 3)) == m_b2u_28(std.meta.eql(l1_136, Leaf.hold))) and ((maget(&((s_133).press_cnt), rt(usize, 4)) == m_b2u_28(std.meta.eql(l2_137, Leaf.layer))) and ((maget(&((s_133).press_cnt), rt(usize, 5)) == m_b2u_28((std.meta.eql(l3_138, Leaf.own) or std.meta.eql(l3_138, Leaf.unmod)))) and ((maget(&((s_133).press_cnt), rt(usize, 6)) == m_b2u_28(std.meta.eql(l4_139, Leaf.own))) and ((maget(&((s_133).supp_cnt), rt(usize, 0)) == rt(u8, 0)) and ((maget(&((s_133).supp_cnt), rt(usize, 1)) == rt(u8, 0)) and ((maget(&((s_133).supp_cnt), rt(usize, 2)) == rt(u8, 0)) and ((maget(&((s_133).supp_cnt), rt(usize, 3)) == rt(u8, 0)) and ((maget(&((s_133).supp_cnt), rt(usize, 4)) == m_b2u_28(std.meta.eql(l3_138, Leaf.unmod))) and ((maget(&((s_133).supp_cnt), rt(usize, 5)) == rt(u8, 0)) and (maget(&((s_133).supp_cnt), rt(usize, 6)) == rt(u8, 0)))))))))))))))))))))))))))))));
     }
 }
 pub const should_emit_press = m_should_emit_press_1;

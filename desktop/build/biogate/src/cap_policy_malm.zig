@@ -193,35 +193,61 @@ inline fn inv_BiogateState(inv_s: *const BiogateState) void {
     }
 }
 fn m_ttl_valid_1(issued_ns_22: u64, expiry_ns_23: u64, now_ns_24: u64) bool {
-    const ret_25: bool = blk1: { if ((issued_ns_22 > expiry_ns_23)) { break :blk1 rt(bool, false); } else { if (((expiry_ns_23 - issued_ns_22) > rt(u64, 15000000000))) { break :blk1 rt(bool, false); } else { break :blk1 ((now_ns_24 >= issued_ns_22) and (now_ns_24 <= expiry_ns_23)); } } };
+    const ret_25: bool = blk1: {
+        if ((issued_ns_22 > expiry_ns_23)) {
+            break :blk1 rt(bool, false);
+        } else {
+            if (((expiry_ns_23 - issued_ns_22) > rt(u64, 15000000000))) {
+                break :blk1 rt(bool, false);
+            } else {
+                break :blk1 ((now_ns_24 >= issued_ns_22) and (now_ns_24 <= expiry_ns_23));
+            }
+        }
+    };
     if (comptime safe_mode) {
         if (!((ret_25 == ((issued_ns_22 <= expiry_ns_23) and (((expiry_ns_23 - issued_ns_22) <= rt(u64, 15000000000)) and ((now_ns_24 >= issued_ns_22) and (now_ns_24 <= expiry_ns_23))))))) @panic("postcondition failed");
     }
     return ret_25;
 }
 fn m_mock_allowed_2(method_26: u8, allow_mock_27: bool) bool {
-    const ret_28: bool = blk2: { break :blk2 (!(method_26 == rt(u8, 255)) or allow_mock_27); };
+    const ret_28: bool = blk2: {
+        break :blk2 (!(method_26 == rt(u8, 255)) or allow_mock_27);
+    };
     if (comptime safe_mode) {
         if (!((ret_28 == (!(method_26 == rt(u8, 255)) or allow_mock_27)))) @panic("postcondition failed");
     }
     return ret_28;
 }
 fn m_settle_guard_ok_3(shown_at_ns_29: u64, now_ns_30: u64) bool {
-    const ret_31: bool = blk3: { if ((now_ns_30 < shown_at_ns_29)) { break :blk3 rt(bool, false); } else { break :blk3 ((now_ns_30 - shown_at_ns_29) >= rt(u64, 500000000)); } };
+    const ret_31: bool = blk3: {
+        if ((now_ns_30 < shown_at_ns_29)) {
+            break :blk3 rt(bool, false);
+        } else {
+            break :blk3 ((now_ns_30 - shown_at_ns_29) >= rt(u64, 500000000));
+        }
+    };
     if (comptime safe_mode) {
         if (!((ret_31 == ((now_ns_30 >= shown_at_ns_29) and ((now_ns_30 - shown_at_ns_29) >= rt(u64, 500000000)))))) @panic("postcondition failed");
     }
     return ret_31;
 }
 fn m_sao_blocks_untrusted_io_4(state_32: u8) bool {
-    const ret_33: bool = blk4: { break :blk4 !(state_32 == rt(u8, 0)); };
+    const ret_33: bool = blk4: {
+        break :blk4 !(state_32 == rt(u8, 0));
+    };
     if (comptime safe_mode) {
         if (!((ret_33 == !(state_32 == rt(u8, 0))))) @panic("postcondition failed");
     }
     return ret_33;
 }
 fn m_unlock_method_allowed_5(boot_pw_cleared_34: bool, method_35: u8) bool {
-    const ret_36: bool = blk5: { if ((method_35 == rt(u8, 3))) { break :blk5 rt(bool, true); } else { break :blk5 (boot_pw_cleared_34 and ((method_35 == rt(u8, 1)) or (method_35 == rt(u8, 2)))); } };
+    const ret_36: bool = blk5: {
+        if ((method_35 == rt(u8, 3))) {
+            break :blk5 rt(bool, true);
+        } else {
+            break :blk5 (boot_pw_cleared_34 and ((method_35 == rt(u8, 1)) or (method_35 == rt(u8, 2))));
+        }
+    };
     if (comptime safe_mode) {
         if (!((ret_36 == ((method_35 == rt(u8, 3)) or (boot_pw_cleared_34 and ((method_35 == rt(u8, 1)) or (method_35 == rt(u8, 2)))))))) @panic("postcondition failed");
     }
@@ -234,58 +260,447 @@ fn m_biogate_inv_7(s_38: BiogateState) bool {
     return (!(s_38).policy_violated and (((s_38).sao_state <= rt(u8, 4)) and (((s_38).failed_attempts <= rt(u8, 5)) and (((s_38).consumed_nonces <= rt(usize, 256)) and (((s_38).executed_count <= (s_38).approved_count) and (((s_38).now_ns < rt(u64, 1000000000000000000)) and ((!((s_38).sao_state == rt(u8, 4)) or (if ((s_38).active_req) |_| rt(bool, false) else rt(bool, true))) and ((!((s_38).sao_state == rt(u8, 0)) or (if ((s_38).active_req) |_| rt(bool, false) else rt(bool, true))) and (((s_38).sao_state == rt(u8, 0)) or m_sao_blocks_untrusted_io_4((s_38).sao_state))))))))));
 }
 fn m_show_prompt_8(s_42: *BiogateState, req_id_43: u64) bool {
-    defer { if (comptime safe_mode) { mdeep(s_42); } }
-    if (!((s_42.*).sao_state == rt(u8, 0))) { return rt(bool, false); } else { if ((s_42.*).active_req) |_| { return rt(bool, false); } else { { const vblk6: ?u64 = @as(?u64, req_id_43); s_42.*.active_req = vblk6; } { const vblk7: u64 = (s_42.*).now_ns; s_42.*.shown_at_ns = vblk7; } _ = (if (((s_42.*).locked_out or !(s_42.*).boot_pw_cleared)) blk8: { const vblk8: u8 = rt(u8, 2); s_42.*.sao_state = vblk8; break :blk8 vblk8; } else blk9: { const vblk9: u8 = rt(u8, 1); s_42.*.sao_state = vblk9; break :blk9 vblk9; }); return rt(bool, true); } }
-}
-fn m_biometric_match_9(s_46: *BiogateState, method_47: u8) bool {
-    defer { if (comptime safe_mode) { mdeep(s_46); } }
-    if (!((s_46.*).sao_state == rt(u8, 1))) { return rt(bool, false); } else { if (((s_46.*).locked_out or !m_unlock_method_allowed_5((s_46.*).boot_pw_cleared, method_47))) { return rt(bool, false); } else { if (!m_settle_guard_ok_3((s_46.*).shown_at_ns, (s_46.*).now_ns)) { return rt(bool, false); } else { if (((s_46.*).approved_count < rt(u64, 1000000))) { { const vblk10: u8 = rt(u8, 0); s_46.*.failed_attempts = vblk10; } { const vblk11: u64 = ((s_46.*).approved_count + rt(u64, 1)); s_46.*.approved_count = vblk11; } { const vblk12: u8 = rt(u8, 3); s_46.*.sao_state = vblk12; } return rt(bool, true); } else { return rt(bool, false); } } } }
-}
-fn m_biometric_fail_10(s_49: *BiogateState) bool {
-    defer { if (comptime safe_mode) { mdeep(s_49); } }
-    if (!((s_49.*).sao_state == rt(u8, 1))) { return rt(bool, false); } else { { const next_fails_51: u8 = (if (((s_49.*).failed_attempts < rt(u8, 5))) ((s_49.*).failed_attempts + rt(u8, 1)) else rt(u8, 5)); { const vblk13: u8 = next_fails_51; s_49.*.failed_attempts = vblk13; } if ((next_fails_51 >= rt(u8, 5))) { { const vblk14: bool = rt(bool, true); s_49.*.locked_out = vblk14; } { const vblk15: u8 = rt(u8, 2); s_49.*.sao_state = vblk15; } return rt(bool, true); } else { return rt(bool, true); } } }
-}
-fn m_password_ok_11(s_52: *BiogateState) bool {
-    defer { if (comptime safe_mode) { mdeep(s_52); } }
-    { const st_54: u8 = (s_52.*).sao_state; if ((st_54 == rt(u8, 4))) { { const vblk16: bool = rt(bool, true); s_52.*.boot_pw_cleared = vblk16; } { const vblk17: bool = rt(bool, false); s_52.*.locked_out = vblk17; } { const vblk18: u8 = rt(u8, 0); s_52.*.failed_attempts = vblk18; } { const vblk19: u8 = rt(u8, 0); s_52.*.sao_state = vblk19; } return rt(bool, true); } else { if (((st_54 == rt(u8, 1)) or (st_54 == rt(u8, 2)))) { if (((s_52.*).approved_count < rt(u64, 1000000))) { { const vblk20: bool = rt(bool, true); s_52.*.boot_pw_cleared = vblk20; } { const vblk21: bool = rt(bool, false); s_52.*.locked_out = vblk21; } { const vblk22: u8 = rt(u8, 0); s_52.*.failed_attempts = vblk22; } { const vblk23: u64 = ((s_52.*).approved_count + rt(u64, 1)); s_52.*.approved_count = vblk23; } { const vblk24: u8 = rt(u8, 3); s_52.*.sao_state = vblk24; } return rt(bool, true); } else { return rt(bool, false); } } else { return rt(bool, false); } } }
-}
-fn m_biometric_unlock_12(s_55: *BiogateState, method_56: u8) bool {
-    defer { if (comptime safe_mode) { mdeep(s_55); } }
-    if (!((s_55.*).sao_state == rt(u8, 4))) { return rt(bool, false); } else { if (((s_55.*).locked_out or !m_unlock_method_allowed_5((s_55.*).boot_pw_cleared, method_56))) { return rt(bool, false); } else { { const vblk25: u8 = rt(u8, 0); s_55.*.failed_attempts = vblk25; } { const vblk26: u8 = rt(u8, 0); s_55.*.sao_state = vblk26; } return rt(bool, true); } }
-}
-fn m_physical_key_13(s_58: *BiogateState, key_kind_59: u8) bool {
-    defer { if (comptime safe_mode) { mdeep(s_58); } }
-    { const st_61: u8 = (s_58.*).sao_state; if ((st_61 == rt(u8, 1))) { if ((key_kind_59 == rt(u8, 1))) { { const vblk27: u8 = rt(u8, 3); s_58.*.sao_state = vblk27; } return rt(bool, true); } else { if ((key_kind_59 == rt(u8, 2))) { { const vblk28: u8 = rt(u8, 2); s_58.*.sao_state = vblk28; } return rt(bool, true); } else { return rt(bool, false); } } } else { if ((st_61 == rt(u8, 2))) { if ((key_kind_59 == rt(u8, 1))) { { const vblk29: u8 = rt(u8, 3); s_58.*.sao_state = vblk29; } return rt(bool, true); } else { return rt(bool, false); } } else { return rt(bool, false); } } }
-}
-fn m_synthetic_input_14(s_62: *BiogateState) bool {
-    defer { if (comptime safe_mode) { mdeep(s_62); } }
-    if (m_sao_blocks_untrusted_io_4((s_62.*).sao_state)) { return rt(bool, false); } else { return rt(bool, true); }
-}
-fn m_lock_screen_15(s_64: *BiogateState) void {
-    defer { if (comptime safe_mode) { mdeep(s_64); } }
-    _ = blk30: { { const vblk31: ?u64 = @as(?u64, null); s_64.*.active_req = vblk31; } break :blk30 blk32: { const vblk32: u8 = rt(u8, 4); s_64.*.sao_state = vblk32; break :blk32 vblk32; }; };
-}
-fn m_settle_done_16(s_66: *BiogateState) bool {
-    defer { if (comptime safe_mode) { mdeep(s_66); } }
-    if (!((s_66.*).sao_state == rt(u8, 3))) { return rt(bool, false); } else { { const vblk33: ?u64 = @as(?u64, null); s_66.*.active_req = vblk33; } { const vblk34: u8 = rt(u8, 0); s_66.*.sao_state = vblk34; } return rt(bool, true); }
-}
-fn m_redeem_token_17(s_68: *BiogateState, issued_ns_69: u64, expiry_ns_70: u64, method_71: u8, allow_mock_72: bool) bool {
-    defer { if (comptime safe_mode) { mdeep(s_68); } }
-    if (!m_mock_allowed_2(method_71, allow_mock_72)) { return rt(bool, false); } else { if (!m_ttl_valid_1(issued_ns_69, expiry_ns_70, (s_68.*).now_ns)) { return rt(bool, false); } else { if (((s_68.*).consumed_nonces >= rt(usize, 256))) { return rt(bool, false); } else { if (((s_68.*).executed_count >= (s_68.*).approved_count)) { return rt(bool, false); } else { { const vblk35: usize = ((s_68.*).consumed_nonces + rt(usize, 1)); s_68.*.consumed_nonces = vblk35; } { const vblk36: u64 = ((s_68.*).executed_count + rt(u64, 1)); s_68.*.executed_count = vblk36; } return rt(bool, true); } } } }
-}
-fn m_prune_nonces_18(s_74: *BiogateState, expired_75: usize) void {
-    if (comptime safe_mode) {
-        if (!((expired_75 <= rt(usize, 256)))) @panic("precondition failed");
+    const old_s_45: BiogateState = if (comptime safe_mode) s_42.* else undefined;
+    _ = &old_s_45;
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_42);
+        }
     }
-    defer { if (comptime safe_mode) { mdeep(s_74); } }
-    _ = blk37: { if ((expired_75 <= (s_74.*).consumed_nonces)) { break :blk37 blk38: { const vblk38: usize = ((s_74.*).consumed_nonces - expired_75); s_74.*.consumed_nonces = vblk38; break :blk38 vblk38; }; } else { break :blk37 blk39: { const vblk39: usize = rt(usize, 0); s_74.*.consumed_nonces = vblk39; break :blk39 vblk39; }; } };
-}
-fn m_advance_clock_19(s_77: *BiogateState, dt_ns_78: u64) void {
+    const ret_44: bool = blk6: {
+        if (!((s_42.*).sao_state == rt(u8, 0))) {
+            break :blk6 rt(bool, false);
+        } else {
+            if ((s_42.*).active_req) |_| {
+                break :blk6 rt(bool, false);
+            } else {
+                {
+                    const vblk7: ?u64 = @as(?u64, req_id_43);
+                    s_42.*.active_req = vblk7;
+                }
+                {
+                    const vblk8: u64 = (s_42.*).now_ns;
+                    s_42.*.shown_at_ns = vblk8;
+                }
+                _ = (if (((s_42.*).locked_out or !(s_42.*).boot_pw_cleared)) blk9: {
+                    const vblk9: u8 = rt(u8, 2);
+                    s_42.*.sao_state = vblk9;
+                    break :blk9 vblk9;
+                } else blk10: {
+                    const vblk10: u8 = rt(u8, 1);
+                    s_42.*.sao_state = vblk10;
+                    break :blk10 vblk10;
+                });
+                break :blk6 rt(bool, true);
+            }
+        }
+    };
     if (comptime safe_mode) {
-        if (!((dt_ns_78 <= rt(u64, 60000000000)))) @panic("precondition failed");
+        if (!((!ret_44 or ((old_s_45).sao_state == rt(u8, 0))))) @panic("postcondition failed");
+        if (!((!ret_44 or std.meta.eql((s_42.*).active_req, @as(?u64, req_id_43))))) @panic("postcondition failed");
+        if (!((!ret_44 or m_sao_blocks_untrusted_io_4((s_42.*).sao_state)))) @panic("postcondition failed");
     }
-    defer { if (comptime safe_mode) { mdeep(s_77); } }
-    _ = blk40: { if ((((s_77.*).now_ns + dt_ns_78) < rt(u64, 1000000000000000000))) { break :blk40 blk41: { const vblk41: u64 = ((s_77.*).now_ns + dt_ns_78); s_77.*.now_ns = vblk41; break :blk41 vblk41; }; } else { break :blk40 rt(u64, 0); } };
+    return ret_44;
+}
+fn m_biometric_match_9(s_47: *BiogateState, method_48: u8) bool {
+    const old_s_50: BiogateState = if (comptime safe_mode) s_47.* else undefined;
+    _ = &old_s_50;
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_47);
+        }
+    }
+    const ret_49: bool = blk11: {
+        if (!((s_47.*).sao_state == rt(u8, 1))) {
+            break :blk11 rt(bool, false);
+        } else {
+            if (((s_47.*).locked_out or !m_unlock_method_allowed_5((s_47.*).boot_pw_cleared, method_48))) {
+                break :blk11 rt(bool, false);
+            } else {
+                if (!m_settle_guard_ok_3((s_47.*).shown_at_ns, (s_47.*).now_ns)) {
+                    break :blk11 rt(bool, false);
+                } else {
+                    if (((s_47.*).approved_count < rt(u64, 1000000))) {
+                        {
+                            const vblk12: u8 = rt(u8, 0);
+                            s_47.*.failed_attempts = vblk12;
+                        }
+                        {
+                            const vblk13: u64 = ((s_47.*).approved_count + rt(u64, 1));
+                            s_47.*.approved_count = vblk13;
+                        }
+                        {
+                            const vblk14: u8 = rt(u8, 3);
+                            s_47.*.sao_state = vblk14;
+                        }
+                        break :blk11 rt(bool, true);
+                    } else {
+                        break :blk11 rt(bool, false);
+                    }
+                }
+            }
+        }
+    };
+    if (comptime safe_mode) {
+        if (!((!ret_49 or ((old_s_50).sao_state == rt(u8, 1))))) @panic("postcondition failed");
+        if (!((!ret_49 or m_settle_guard_ok_3((old_s_50).shown_at_ns, (old_s_50).now_ns)))) @panic("postcondition failed");
+        if (!((!ret_49 or m_unlock_method_allowed_5((old_s_50).boot_pw_cleared, method_48)))) @panic("postcondition failed");
+        if (!((!ret_49 or ((s_47.*).approved_count == ((old_s_50).approved_count + rt(u64, 1)))))) @panic("postcondition failed");
+        if (!((ret_49 or ((s_47.*).approved_count == (old_s_50).approved_count)))) @panic("postcondition failed");
+    }
+    return ret_49;
+}
+fn m_biometric_fail_10(s_51: *BiogateState) bool {
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_51);
+        }
+    }
+    const ret_52: bool = blk15: {
+        if (!((s_51.*).sao_state == rt(u8, 1))) {
+            break :blk15 rt(bool, false);
+        } else {
+            {
+                const next_fails_54: u8 = (if (((s_51.*).failed_attempts < rt(u8, 5))) ((s_51.*).failed_attempts + rt(u8, 1)) else rt(u8, 5));
+                {
+                    const vblk16: u8 = next_fails_54;
+                    s_51.*.failed_attempts = vblk16;
+                }
+                if ((next_fails_54 >= rt(u8, 5))) {
+                    {
+                        const vblk17: bool = rt(bool, true);
+                        s_51.*.locked_out = vblk17;
+                    }
+                    {
+                        const vblk18: u8 = rt(u8, 2);
+                        s_51.*.sao_state = vblk18;
+                    }
+                    break :blk15 rt(bool, true);
+                } else {
+                    break :blk15 rt(bool, true);
+                }
+            }
+        }
+    };
+    if (comptime safe_mode) {
+        if (!((!ret_52 or (((s_51.*).failed_attempts < rt(u8, 5)) or ((s_51.*).locked_out and ((s_51.*).sao_state == rt(u8, 2))))))) @panic("postcondition failed");
+    }
+    return ret_52;
+}
+fn m_password_ok_11(s_55: *BiogateState) bool {
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_55);
+        }
+    }
+    const ret_56: bool = blk19: {
+        {
+            const st_58: u8 = (s_55.*).sao_state;
+            if ((st_58 == rt(u8, 4))) {
+                {
+                    const vblk20: bool = rt(bool, true);
+                    s_55.*.boot_pw_cleared = vblk20;
+                }
+                {
+                    const vblk21: bool = rt(bool, false);
+                    s_55.*.locked_out = vblk21;
+                }
+                {
+                    const vblk22: u8 = rt(u8, 0);
+                    s_55.*.failed_attempts = vblk22;
+                }
+                {
+                    const vblk23: u8 = rt(u8, 0);
+                    s_55.*.sao_state = vblk23;
+                }
+                break :blk19 rt(bool, true);
+            } else {
+                if (((st_58 == rt(u8, 1)) or (st_58 == rt(u8, 2)))) {
+                    if (((s_55.*).approved_count < rt(u64, 1000000))) {
+                        {
+                            const vblk24: bool = rt(bool, true);
+                            s_55.*.boot_pw_cleared = vblk24;
+                        }
+                        {
+                            const vblk25: bool = rt(bool, false);
+                            s_55.*.locked_out = vblk25;
+                        }
+                        {
+                            const vblk26: u8 = rt(u8, 0);
+                            s_55.*.failed_attempts = vblk26;
+                        }
+                        {
+                            const vblk27: u64 = ((s_55.*).approved_count + rt(u64, 1));
+                            s_55.*.approved_count = vblk27;
+                        }
+                        {
+                            const vblk28: u8 = rt(u8, 3);
+                            s_55.*.sao_state = vblk28;
+                        }
+                        break :blk19 rt(bool, true);
+                    } else {
+                        break :blk19 rt(bool, false);
+                    }
+                } else {
+                    break :blk19 rt(bool, false);
+                }
+            }
+        }
+    };
+    if (comptime safe_mode) {
+        if (!((!ret_56 or ((s_55.*).boot_pw_cleared and (!(s_55.*).locked_out and ((s_55.*).failed_attempts == rt(u8, 0))))))) @panic("postcondition failed");
+    }
+    return ret_56;
+}
+fn m_biometric_unlock_12(s_59: *BiogateState, method_60: u8) bool {
+    const old_s_62: BiogateState = if (comptime safe_mode) s_59.* else undefined;
+    _ = &old_s_62;
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_59);
+        }
+    }
+    const ret_61: bool = blk29: {
+        if (!((s_59.*).sao_state == rt(u8, 4))) {
+            break :blk29 rt(bool, false);
+        } else {
+            if (((s_59.*).locked_out or !m_unlock_method_allowed_5((s_59.*).boot_pw_cleared, method_60))) {
+                break :blk29 rt(bool, false);
+            } else {
+                {
+                    const vblk30: u8 = rt(u8, 0);
+                    s_59.*.failed_attempts = vblk30;
+                }
+                {
+                    const vblk31: u8 = rt(u8, 0);
+                    s_59.*.sao_state = vblk31;
+                }
+                break :blk29 rt(bool, true);
+            }
+        }
+    };
+    if (comptime safe_mode) {
+        if (!((!ret_61 or ((old_s_62).sao_state == rt(u8, 4))))) @panic("postcondition failed");
+        if (!((!ret_61 or ((s_59.*).sao_state == rt(u8, 0))))) @panic("postcondition failed");
+    }
+    return ret_61;
+}
+fn m_physical_key_13(s_63: *BiogateState, key_kind_64: u8) bool {
+    const old_s_66: BiogateState = if (comptime safe_mode) s_63.* else undefined;
+    _ = &old_s_66;
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_63);
+        }
+    }
+    const ret_65: bool = blk32: {
+        {
+            const st_67: u8 = (s_63.*).sao_state;
+            if ((st_67 == rt(u8, 1))) {
+                if ((key_kind_64 == rt(u8, 1))) {
+                    {
+                        const vblk33: u8 = rt(u8, 3);
+                        s_63.*.sao_state = vblk33;
+                    }
+                    break :blk32 rt(bool, true);
+                } else {
+                    if ((key_kind_64 == rt(u8, 2))) {
+                        {
+                            const vblk34: u8 = rt(u8, 2);
+                            s_63.*.sao_state = vblk34;
+                        }
+                        break :blk32 rt(bool, true);
+                    } else {
+                        break :blk32 rt(bool, false);
+                    }
+                }
+            } else {
+                if ((st_67 == rt(u8, 2))) {
+                    if ((key_kind_64 == rt(u8, 1))) {
+                        {
+                            const vblk35: u8 = rt(u8, 3);
+                            s_63.*.sao_state = vblk35;
+                        }
+                        break :blk32 rt(bool, true);
+                    } else {
+                        break :blk32 rt(bool, false);
+                    }
+                } else {
+                    break :blk32 rt(bool, false);
+                }
+            }
+        }
+    };
+    if (comptime safe_mode) {
+        if (!(((s_63.*).approved_count == (old_s_66).approved_count))) @panic("postcondition failed");
+        if (!((((old_s_66).sao_state != rt(u8, 4)) or ((s_63.*).sao_state == rt(u8, 4))))) @panic("postcondition failed");
+    }
+    return ret_65;
+}
+fn m_synthetic_input_14(s_68: *BiogateState) bool {
+    const old_s_70: BiogateState = if (comptime safe_mode) s_68.* else undefined;
+    _ = &old_s_70;
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_68);
+        }
+    }
+    const ret_69: bool = blk36: {
+        if (m_sao_blocks_untrusted_io_4((s_68.*).sao_state)) {
+            break :blk36 rt(bool, false);
+        } else {
+            break :blk36 rt(bool, true);
+        }
+    };
+    if (comptime safe_mode) {
+        if (!((ret_69 == ((old_s_70).sao_state == rt(u8, 0))))) @panic("postcondition failed");
+    }
+    return ret_69;
+}
+fn m_lock_screen_15(s_71: *BiogateState) void {
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_71);
+        }
+    }
+    _ = blk37: {
+        {
+            const vblk38: ?u64 = @as(?u64, null);
+            s_71.*.active_req = vblk38;
+        }
+        break :blk37 blk39: {
+            const vblk39: u8 = rt(u8, 4);
+            s_71.*.sao_state = vblk39;
+            break :blk39 vblk39;
+        };
+    };
+    if (comptime safe_mode) {
+        if (!(std.meta.eql((s_71.*).active_req, @as(?u64, null)))) @panic("postcondition failed");
+        if (!(((s_71.*).sao_state == rt(u8, 4)))) @panic("postcondition failed");
+    }
+}
+fn m_settle_done_16(s_74: *BiogateState) bool {
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_74);
+        }
+    }
+    const ret_75: bool = blk40: {
+        if (!((s_74.*).sao_state == rt(u8, 3))) {
+            break :blk40 rt(bool, false);
+        } else {
+            {
+                const vblk41: ?u64 = @as(?u64, null);
+                s_74.*.active_req = vblk41;
+            }
+            {
+                const vblk42: u8 = rt(u8, 0);
+                s_74.*.sao_state = vblk42;
+            }
+            break :blk40 rt(bool, true);
+        }
+    };
+    if (comptime safe_mode) {
+        if (!((!ret_75 or (((s_74.*).sao_state == rt(u8, 0)) and std.meta.eql((s_74.*).active_req, @as(?u64, null)))))) @panic("postcondition failed");
+    }
+    return ret_75;
+}
+fn m_redeem_token_17(s_77: *BiogateState, issued_ns_78: u64, expiry_ns_79: u64, method_80: u8, allow_mock_81: bool) bool {
+    const old_s_83: BiogateState = if (comptime safe_mode) s_77.* else undefined;
+    _ = &old_s_83;
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_77);
+        }
+    }
+    const ret_82: bool = blk43: {
+        if (!m_mock_allowed_2(method_80, allow_mock_81)) {
+            break :blk43 rt(bool, false);
+        } else {
+            if (!m_ttl_valid_1(issued_ns_78, expiry_ns_79, (s_77.*).now_ns)) {
+                break :blk43 rt(bool, false);
+            } else {
+                if (((s_77.*).consumed_nonces >= rt(usize, 256))) {
+                    break :blk43 rt(bool, false);
+                } else {
+                    if (((s_77.*).executed_count >= (s_77.*).approved_count)) {
+                        break :blk43 rt(bool, false);
+                    } else {
+                        {
+                            const vblk44: usize = ((s_77.*).consumed_nonces + rt(usize, 1));
+                            s_77.*.consumed_nonces = vblk44;
+                        }
+                        {
+                            const vblk45: u64 = ((s_77.*).executed_count + rt(u64, 1));
+                            s_77.*.executed_count = vblk45;
+                        }
+                        break :blk43 rt(bool, true);
+                    }
+                }
+            }
+        }
+    };
+    if (comptime safe_mode) {
+        if (!((!ret_82 or (((s_77.*).consumed_nonces == ((old_s_83).consumed_nonces + rt(usize, 1))) and ((s_77.*).executed_count == ((old_s_83).executed_count + rt(u64, 1))))))) @panic("postcondition failed");
+        if (!((ret_82 or ((s_77.*).executed_count == (old_s_83).executed_count)))) @panic("postcondition failed");
+    }
+    return ret_82;
+}
+fn m_prune_nonces_18(s_84: *BiogateState, expired_85: usize) void {
+    if (comptime safe_mode) {
+        if (!((expired_85 <= rt(usize, 256)))) @panic("precondition failed");
+    }
+    const old_s_87: BiogateState = if (comptime safe_mode) s_84.* else undefined;
+    _ = &old_s_87;
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_84);
+        }
+    }
+    _ = blk46: {
+        if ((expired_85 <= (s_84.*).consumed_nonces)) {
+            break :blk46 blk47: {
+                const vblk47: usize = ((s_84.*).consumed_nonces - expired_85);
+                s_84.*.consumed_nonces = vblk47;
+                break :blk47 vblk47;
+            };
+        } else {
+            break :blk46 blk48: {
+                const vblk48: usize = rt(usize, 0);
+                s_84.*.consumed_nonces = vblk48;
+                break :blk48 vblk48;
+            };
+        }
+    };
+    if (comptime safe_mode) {
+        if (!(((s_84.*).consumed_nonces <= (old_s_87).consumed_nonces))) @panic("postcondition failed");
+    }
+}
+fn m_advance_clock_19(s_88: *BiogateState, dt_ns_89: u64) void {
+    if (comptime safe_mode) {
+        if (!((dt_ns_89 <= rt(u64, 60000000000)))) @panic("precondition failed");
+    }
+    const old_s_91: BiogateState = if (comptime safe_mode) s_88.* else undefined;
+    _ = &old_s_91;
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_88);
+        }
+    }
+    _ = blk49: {
+        if ((((s_88.*).now_ns + dt_ns_89) < rt(u64, 1000000000000000000))) {
+            break :blk49 blk50: {
+                const vblk50: u64 = ((s_88.*).now_ns + dt_ns_89);
+                s_88.*.now_ns = vblk50;
+                break :blk50 vblk50;
+            };
+        } else {
+            break :blk49 rt(u64, 0);
+        }
+    };
+    if (comptime safe_mode) {
+        if (!(((s_88.*).now_ns >= (old_s_91).now_ns))) @panic("postcondition failed");
+    }
 }
 pub const ttl_valid = m_ttl_valid_1;
 pub const mock_allowed = m_mock_allowed_2;

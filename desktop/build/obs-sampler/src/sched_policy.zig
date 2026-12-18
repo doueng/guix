@@ -6,12 +6,21 @@
 const std = @import("std");
 const linux = std.os.linux;
 const mem = std.mem;
+const core = @import("sched_policy_core_malm.zig");
 
 pub const Regime = enum(u32) {
-    cool_ac = 0,
-    cool_bat = 1,
-    warm = 2,
-    hot_stress = 3,
+    cool_ac = @intFromEnum(core.Regime.cool_ac),
+    cool_bat = @intFromEnum(core.Regime.cool_bat),
+    warm = @intFromEnum(core.Regime.warm),
+    hot_stress = @intFromEnum(core.Regime.hot_stress),
+
+    fn toCore(self: Regime) core.Regime {
+        return @enumFromInt(@intFromEnum(self));
+    }
+
+    fn fromCore(r: core.Regime) Regime {
+        return @enumFromInt(@intFromEnum(r));
+    }
 
     pub fn name(self: Regime) []const u8 {
         return switch (self) {
@@ -23,22 +32,17 @@ pub const Regime = enum(u32) {
     }
 
     pub fn batchSliceUs(self: Regime) u32 {
-        return switch (self) {
-            .cool_ac => 6000,
-            .cool_bat => 4000,
-            .warm => 3000,
-            .hot_stress => 2000,
-        };
+        return core.batch_slice_us(self.toCore());
     }
 
     pub fn allowPSpill(self: Regime) u32 {
-        return if (self == .cool_ac) 1 else 0;
+        return core.allow_p_spill(self.toCore());
     }
 };
 
-pub const policy_flag_psi_high: u32 = 1 << 0;
-pub const policy_flag_on_bat: u32 = 1 << 1;
-pub const policy_flag_pinned: u32 = 1 << 2;
+pub const policy_flag_psi_high: u32 = core.policy_flag_psi_high;
+pub const policy_flag_on_bat: u32 = core.policy_flag_on_bat;
+pub const policy_flag_pinned: u32 = core.policy_flag_pinned;
 
 /// Matches desktop/build/j313-sched/src/j313_abi.h struct j313_policy byte-for-byte.
 pub const PolicyMap = extern struct {
@@ -84,106 +88,41 @@ pub const Sample = struct {
     mem_psi_some_avg10: f64,
 };
 
-pub const dwell_ns: u64 = 15_000_000_000; // 15 s hysteresis dwell before cooling down
-pub const ewma_tau_s: f64 = 10.0;
+pub const dwell_ns: u64 = core.dwell_ns; // 15 s hysteresis dwell before cooling down
+pub const ewma_tau_s: f64 = core.ewma_tau_s;
 
 pub const Fsm = struct {
-    regime: Regime = .cool_bat,
+    core_state: core.Fsm = .{},
     heatpipe_ewma_w: f64 = 0.0,
-    has_sample: bool = false,
-    last_ns: u64 = 0,
-    cool_since_ns: ?u64 = null,
 
     pub fn step(self: *Fsm, s: Sample) struct { regime: Regime, changed: bool, policy: PolicyMap } {
-        const prev = self.regime;
-
-        // 10 s EWMA of Heatpipe Power
-        if (!self.has_sample) {
+        // 10 s EWMA of Heatpipe Power (kept outside Z3 hysteresis core)
+        if (!self.core_state.has_sample) {
             self.heatpipe_ewma_w = s.heatpipe_w;
-            self.has_sample = true;
-            self.regime = if (s.on_ac) .cool_ac else .cool_bat;
-        } else if (s.now_ns > self.last_ns) {
-            const dt_s = @as(f64, @floatFromInt(s.now_ns - self.last_ns)) / 1e9;
+        } else if (s.now_ns > self.core_state.last_ns) {
+            const dt_s = @as(f64, @floatFromInt(s.now_ns - self.core_state.last_ns)) / 1e9;
             const alpha = dt_s / (ewma_tau_s + dt_s);
             self.heatpipe_ewma_w = alpha * s.heatpipe_w + (1.0 - alpha) * self.heatpipe_ewma_w;
         }
-        self.last_ns = s.now_ns;
 
-        const hp = self.heatpipe_ewma_w;
-        const temp = s.temp_max_c;
-        const psi = s.mem_psi_some_avg10;
-
-        // Immediate escalations (solid arrows in Fig. 3).
-        if (hp >= 9.0 or temp >= 58.0 or psi > 10.0) {
-            self.regime = .hot_stress;
-            self.cool_since_ns = null;
-        } else switch (self.regime) {
-            .cool_ac => {
-                if (!s.on_ac) {
-                    self.regime = if (hp >= 5.0 or temp >= 50.0) .warm else .cool_bat;
-                    self.cool_since_ns = null;
-                } else if (hp >= 6.0 or temp >= 52.0) {
-                    self.regime = .warm;
-                    self.cool_since_ns = null;
-                }
-            },
-            .cool_bat => {
-                if (s.on_ac) {
-                    self.regime = if (hp >= 6.0 or temp >= 52.0) .warm else .cool_ac;
-                    self.cool_since_ns = null;
-                } else if (hp >= 5.0 or temp >= 50.0) {
-                    self.regime = .warm;
-                    self.cool_since_ns = null;
-                }
-            },
-            .warm => {
-                const cool_ok = if (s.on_ac)
-                    (hp < 4.5 and temp < 48.0)
-                else
-                    (hp < 3.5 and temp < 46.0);
-                if (cool_ok) {
-                    if (self.cool_since_ns) |since| {
-                        if (s.now_ns >= since and (s.now_ns - since) >= dwell_ns) {
-                            self.regime = if (s.on_ac) .cool_ac else .cool_bat;
-                            self.cool_since_ns = null;
-                        }
-                    } else {
-                        self.cool_since_ns = s.now_ns;
-                    }
-                } else {
-                    self.cool_since_ns = null;
-                }
-            },
-            .hot_stress => {
-                if (hp < 7.0 and temp < 54.0 and psi < 2.0) {
-                    if (self.cool_since_ns) |since| {
-                        if (s.now_ns >= since and (s.now_ns - since) >= dwell_ns) {
-                            self.regime = .warm;
-                            self.cool_since_ns = null;
-                        }
-                    } else {
-                        self.cool_since_ns = s.now_ns;
-                    }
-                } else {
-                    self.cool_since_ns = null;
-                }
-            },
-        }
-
-        var flags: u32 = 0;
-        if (psi > 10.0) flags |= policy_flag_psi_high;
-        if (!s.on_ac) flags |= policy_flag_on_bat;
-
+        const out = core.fsm_step(&self.core_state, .{
+            .now_ns = s.now_ns,
+            .on_ac = s.on_ac,
+            .heatpipe_ewma_w = self.heatpipe_ewma_w,
+            .temp_max_c = s.temp_max_c,
+            .mem_psi_some_avg10 = s.mem_psi_some_avg10,
+        });
+        const reg = Regime.fromCore(out.regime);
         const pol = PolicyMap{
-            .regime = @intFromEnum(self.regime),
-            .batch_slice_us = self.regime.batchSliceUs(),
-            .allow_p_spill = self.regime.allowPSpill(),
+            .regime = @intFromEnum(reg),
+            .batch_slice_us = out.slice_us,
+            .allow_p_spill = out.p_spill,
             .p_cap_hint = 0,
-            .flags = flags,
-            .updated_ns = s.now_ns,
+            .flags = out.flags,
+            .updated_ns = out.updated_ns,
             .e_cap_hint = 0,
         };
-        return .{ .regime = self.regime, .changed = (self.regime != prev), .policy = pol };
+        return .{ .regime = reg, .changed = out.changed, .policy = pol };
     }
 };
 
