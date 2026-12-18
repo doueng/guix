@@ -5,3 +5,4 @@ _apalache-out/
 core
 core.[0-9]*
 !/build/
+.sim-cache/
