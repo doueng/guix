@@ -111,6 +111,12 @@
             "snabb desktop/build/checks/malm-verify.bb desktop/build/root-helper/src/policy.malm"
             "snabb desktop/build/root-helper/test.bb" "snabb desktop/build/greeter/greetd-start-test.bb"]
    :slow ["guix build -L modules -e '(@ (engstrand packages root-helper) root-helper)'"]}
+  {:name "j313 sched"
+   :paths ["desktop/build/j313-sched/**" "modules/engstrand/packages/j313-sched.scm"
+           "modules/engstrand/system/asahi.scm" "modules/engstrand/asahi/kernel.scm" "modules/engstrand/asahi/kernel.config"]
+   :checks ["snabb desktop/build/j313-sched/test.bb"
+            "snabb desktop/build/j313-sched/bench.bb --dry-run"]
+   :slow ["guix build -L modules -e '(@ (engstrand packages j313-sched) j313-sched)'"]}
   {:name "checkouts"
    :paths ["checkouts.lock" "desktop/bin/checkouts" "desktop/lib/checkouts.clj" "desktop/build/checkouts/**"
            "modules/engstrand/packages/assets.scm"]

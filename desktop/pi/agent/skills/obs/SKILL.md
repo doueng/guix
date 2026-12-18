@@ -60,11 +60,12 @@ sudo /run/current-system/profile/bin/guix offload status
 ```
 Check `ls -lt ~/.local/state/guix-checkouts` to verify pinned checkout store links updated.
 
-## 4. Live desktop inspection (read-only)
+## 4. Live desktop & scheduler inspection (read-only)
 ```bash
 segel ctl '[:hyprctl "clients"]'                    # or activewindow (never send destructive ctl to user's socket)
 kaj ctl status                                      # live Kaj tabs/panes
 roder state                                         # active app/layer, grab state, p50/p99 key latency
+j313-schedctl status                                # sched_ext 4E+4P state/regime/stats (rollback: sudo herd stop j313-schedd)
 ```
 
 ## Look up the rest
