@@ -16,7 +16,31 @@ pub const TabSnapshot = struct {
     guard: u8,
     pair_pane_id: u32 = 0,
     pair_px: u32 = 0,
+    /// This daemon created (and still holds) the pane's Wayland window. Only such panes
+    /// are ours to reconcile: a tag like `kaj-pane-1` from a headless or secondary daemon
+    /// would otherwise resolve to the live daemon's window of the same tag.
+    wl_bound: bool = false,
+    pair_wl_bound: bool = false,
 };
+
+/// Copies the tabs this daemon owns on Wayland into `out` (dropping pair panes without a
+/// window) and returns them with the index of `active_idx`'s tab among them (0 if it is
+/// not owned).
+pub fn ownedTabs(active_idx: usize, tabs: []const TabSnapshot, out: []TabSnapshot) struct { tabs: []TabSnapshot, active: usize } {
+    var n: usize = 0;
+    var active: usize = 0;
+    for (tabs, 0..) |t, i| {
+        if (!t.wl_bound or n >= out.len) continue;
+        if (i == active_idx) active = n;
+        out[n] = t;
+        if (!t.pair_wl_bound) {
+            out[n].pair_pane_id = 0;
+            out[n].pair_px = 0;
+        }
+        n += 1;
+    }
+    return .{ .tabs = out[0..n], .active = active };
+}
 
 pub const SegelIpc = struct {
     sgtg_fd: i32 = -1,
@@ -188,14 +212,23 @@ pub const SegelIpc = struct {
     /// Reconcile Kaj's tab strip (including optional per-tab Tern pair bottom panes) into
     /// `segel`'s native tab bar & `:below` vsplit layout in a single atomic transaction
     /// over `$SEGEL_SOCKET`. Resolves `kaj-pane-<id>` window tags directly inside `segel`.
+    /// Sends nothing unless `wayland_live` (kaj holds a live compositor connection), and
+    /// only names tabs whose windows this daemon created (`wl_bound`), so a headless or
+    /// test daemon pointed at the live `$SEGEL_SOCKET` cannot rearrange the live tabs.
     pub fn reconcileTabs(
         self: *SegelIpc,
-        active_idx: usize,
-        tabs: []const TabSnapshot,
+        wayland_live: bool,
+        active_idx_all: usize,
+        all_tabs: []const TabSnapshot,
         raise: bool,
         focus_pane_override: u32,
     ) bool {
-        if (self.ctl_path_len == 0 or tabs.len == 0) return false;
+        if (!wayland_live or self.ctl_path_len == 0) return false;
+        var owned_buf: [64]TabSnapshot = undefined;
+        const owned = ownedTabs(active_idx_all, all_tabs, &owned_buf);
+        const tabs = owned.tabs;
+        const active_idx = owned.active;
+        if (tabs.len == 0) return false;
         const fd = connectUnix(self.ctl_path[0..self.ctl_path_len]) orelse return false;
         defer _ = linux.close(fd);
 

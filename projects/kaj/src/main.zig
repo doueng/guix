@@ -109,7 +109,7 @@ const PhoneSub = struct {
     }
 };
 
-const Daemon = struct {
+pub const Daemon = struct {
     gpa: std.mem.Allocator,
     strip: tabs.TabStrip = .{},
     panes: [limits.panes_max]vt_pane.Pane = @splat(.{}),
@@ -522,9 +522,11 @@ const Daemon = struct {
             const p = self.findPane(pid) orelse continue;
             var pair_id: u32 = 0;
             var pair_px: u32 = 0;
+            var pair_bound = false;
             if (self.findPairForOwner(pid)) |pair| {
                 pair_id = pair.id;
                 pair_px = p.pairLogicalPx(pair.pair_rows);
+                pair_bound = pair.wl_surface_id != 0;
             }
             out[n] = .{
                 .pane_id = pid,
@@ -533,6 +535,8 @@ const Daemon = struct {
                 .guard = p.closeGuard(),
                 .pair_pane_id = pair_id,
                 .pair_px = pair_px,
+                .wl_bound = p.wl_surface_id != 0,
+                .pair_wl_bound = pair_bound,
             };
             n += 1;
         }
@@ -547,11 +551,45 @@ const Daemon = struct {
         if (raise) self.reconcile_raise = true;
     }
 
+    /// kaj holds a live compositor connection (not headless, not disconnected).
+    fn waylandLive(self: *const Daemon) bool {
+        const wl = self.wl orelse return false;
+        return wl.fd >= 0;
+    }
+
+    /// `kaj ctl redraw`: full-damage republish of every pane's SGTG v2 slab, re-attach the
+    /// slab and reassert the window tag so segel rebinds, then a passive tab reconcile.
+    fn redrawAll(self: *Daemon, reply_buf: []u8) []const u8 {
+        const t_ms = nowMs();
+        var panes_n: usize = 0;
+        var published: usize = 0;
+        for (&self.panes) |*p| {
+            if (!p.used) continue;
+            panes_n += 1;
+            p.full_dirty = true;
+            if (p.publishIfDue(t_ms) != null) published += 1;
+            _ = self.segel.attachPaneWithInput(p.id, p.wl_surface_id, p.slab_fd, p.wake_fd, p.input_fd);
+            if (self.wl) |*wl| {
+                if (p.wl_surface_id != 0) wl.reassertTag(p.id);
+            }
+        }
+        var snaps: [limits.tabs_max]segel_ipc.TabSnapshot = undefined;
+        const list = self.buildTabSnapshots(&snaps);
+        segel_ipc.SegelIpc.writeWindowsEdn(self.rdir_buf[0..self.rdir_len], self.strip.active, list);
+        const reconciled = self.segel.reconcileTabs(self.waylandLive(), self.strip.active, list, false, 0);
+        self.reconcile_due_ms = 0;
+        self.reconcile_raise = false;
+        self.reconcile_focus_pane = 0;
+        return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"panes\":{d},\"published\":{d},\"reconciled\":{s}}}\n", .{
+            panes_n, published, if (reconciled) "true" else "false",
+        }) catch "{\"ok\":true}\n";
+    }
+
     fn reconcileNow(self: *Daemon, raise: bool) void {
         var snaps: [limits.tabs_max]segel_ipc.TabSnapshot = undefined;
         const list = self.buildTabSnapshots(&snaps);
         segel_ipc.SegelIpc.writeWindowsEdn(self.rdir_buf[0..self.rdir_len], self.strip.active, list);
-        _ = self.segel.reconcileTabs(self.strip.active, list, raise, self.reconcile_focus_pane);
+        _ = self.segel.reconcileTabs(self.waylandLive(), self.strip.active, list, raise, self.reconcile_focus_pane);
         self.reconcile_due_ms = 0;
         self.reconcile_raise = false;
         self.reconcile_focus_pane = 0;
@@ -695,7 +733,7 @@ const Daemon = struct {
         }
     }
 
-    fn handleCtlCommand(self: *Daemon, cmd: []const u8, reply_buf: []u8) []const u8 {
+    pub fn handleCtlCommand(self: *Daemon, cmd: []const u8, reply_buf: []u8) []const u8 {
         const trimmed = std.mem.trim(u8, cmd, " \t\r\n");
         if (std.mem.eql(u8, trimmed, "status") or std.mem.eql(u8, trimmed, "pane.list")) {
             var w: checkpoint.BufWriter = .{ .buf = reply_buf };
@@ -793,6 +831,8 @@ const Daemon = struct {
             }
             self.reconcileNow(true);
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"active\":{d}}}\n", .{self.strip.active}) catch "{\"ok\":true}\n";
+        } else if (std.mem.eql(u8, trimmed, "redraw") or std.mem.eql(u8, trimmed, "pane.redraw") or std.mem.eql(u8, trimmed, "relayout")) {
+            return self.redrawAll(reply_buf);
         } else if (std.mem.eql(u8, trimmed, "checkpoint")) {
             self.saveCheckpoint();
             return "{\"ok\":true,\"checkpoint\":true}\n";

@@ -557,10 +557,12 @@ pub const WaylandClient = struct {
     rx_buf: [16384]u8 = undefined,
     rx_len: usize = 0,
 
-    // Pending UI events ring
-    ev_queue: [64]UiEvent = @splat(.none),
+    // Pending UI events ring. Never drops: configure/drag coalesce in place, and
+    // `processRxBuffer`/`dispatch` stop decoding while fewer than `ev_reserve` slots are
+    // free, leaving the rest in `rx_buf` or the socket until `popEvent` drains the ring.
+    ev_queue: [ev_capacity]UiEvent = @splat(.none),
     ev_head: usize = 0,
-    ev_tail: usize = 0,
+    ev_len: usize = 0,
 
     pub fn connect() ?WaylandClient {
         const wl_disp = sys.getenv("WAYLAND_DISPLAY") orelse return null;
@@ -644,17 +646,60 @@ pub const WaylandClient = struct {
         return id;
     }
 
+    pub const ev_capacity = 1024;
+    /// Most events one Wayland message can queue (wl_keyboard.enter: leave + focus).
+    const ev_reserve = 8;
+
+    fn evSlot(self: *WaylandClient, i: usize) *UiEvent {
+        return &self.ev_queue[(self.ev_head + i) % ev_capacity];
+    }
+
+    pub fn pendingEvents(self: *const WaylandClient) usize {
+        return self.ev_len;
+    }
+
+    fn evRoom(self: *const WaylandClient) bool {
+        return ev_capacity - self.ev_len >= ev_reserve;
+    }
+
     fn pushEvent(self: *WaylandClient, ev: UiEvent) void {
-        const next_tail = (self.ev_tail + 1) % self.ev_queue.len;
-        if (next_tail == self.ev_head) return; // drop on overflow
-        self.ev_queue[self.ev_tail] = ev;
-        self.ev_tail = next_tail;
+        // Coalesce: a pane's newer size supersedes its queued one (keeping first_map);
+        // consecutive drags on one pane merge to the latest point.
+        switch (ev) {
+            .configure => |c| {
+                for (0..self.ev_len) |i| {
+                    const slot = self.evSlot(i);
+                    if (slot.* == .configure and slot.configure.pane_id == c.pane_id) {
+                        const first = slot.configure.first_map or c.first_map;
+                        slot.configure = c;
+                        slot.configure.first_map = first;
+                        return;
+                    }
+                }
+            },
+            .mouse_sel => |m| if (m.kind == .drag and self.ev_len > 0) {
+                const last = self.evSlot(self.ev_len - 1);
+                if (last.* == .mouse_sel and last.mouse_sel.kind == .drag and last.mouse_sel.pane_id == m.pane_id) {
+                    last.mouse_sel = m;
+                    return;
+                }
+            },
+            else => {},
+        }
+        // Backpressure keeps `ev_reserve` slots free, so this only trips if one message
+        // queues more than that; never overwrite a queued event.
+        if (self.ev_len >= ev_capacity) return;
+        self.evSlot(self.ev_len).* = ev;
+        self.ev_len += 1;
     }
 
     pub fn popEvent(self: *WaylandClient) ?UiEvent {
-        if (self.ev_head == self.ev_tail) return null;
+        // Decode messages held back by backpressure once the ring has drained.
+        if (self.ev_len == 0 and self.rx_len > 0) self.processRxBuffer();
+        if (self.ev_len == 0) return null;
         const ev = self.ev_queue[self.ev_head];
-        self.ev_head = (self.ev_head + 1) % self.ev_queue.len;
+        self.ev_head = (self.ev_head + 1) % ev_capacity;
+        self.ev_len -= 1;
         return ev;
     }
 
@@ -947,6 +992,10 @@ pub const WaylandClient = struct {
         if (self.fd < 0) return;
         var rounds: usize = 0;
         while (rounds < 16) : (rounds += 1) {
+            // Decode what is already buffered first; leave the rest in the socket while the
+            // ring is nearly full (poll stays readable, so the next loop picks it up).
+            self.processRxBuffer();
+            if (!self.evRoom()) break;
             if (self.rx_len >= self.rx_buf.len) break;
             var iov = [_]std.posix.iovec{.{ .base = self.rx_buf[self.rx_len..].ptr, .len = self.rx_buf.len - self.rx_len }};
             var cmsg_buf: [256]u8 align(@alignOf(usize)) = @splat(0);
@@ -1014,7 +1063,7 @@ pub const WaylandClient = struct {
 
     fn processRxBuffer(self: *WaylandClient) void {
         var off: usize = 0;
-        while (off + 8 <= self.rx_len) {
+        while (off + 8 <= self.rx_len and self.evRoom()) {
             const obj = readU32(&self.rx_buf, off);
             const w1 = readU32(&self.rx_buf, off + 4);
             const size: usize = w1 >> 16;

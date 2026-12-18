@@ -14,6 +14,7 @@ const segel_ipc = @import("segel_ipc.zig");
 const reload = @import("reload.zig");
 const kitty_gfx = @import("kitty_gfx.zig");
 const edit_scrollback = @import("edit_scrollback.zig");
+const kaj_main = @import("main.zig");
 
 test "Malm tabs: close-heir right else left, close confirmation guard, and move" {
     var s: tabs.TabStrip = .{};
@@ -1418,4 +1419,219 @@ test "wayland: keys reach the pane again after the seat drops and regains its ke
         else => {},
     };
     try std.testing.expect(typed);
+}
+
+
+test "segel reconcile: nothing is sent without a live Wayland connection or for panes this daemon has no window for" {
+    const linux = std.os.linux;
+    var path_buf: [108]u8 = @splat(0);
+    const path = try std.fmt.bufPrint(&path_buf, "/tmp/kaj-test-segel-{d}.sock", .{linux.getpid()});
+    const lfd = try testListen(path);
+    defer {
+        _ = linux.close(lfd);
+        _ = linux.unlink(@ptrCast(&path_buf));
+    }
+    var ipc: segel_ipc.SegelIpc = .{};
+    @memcpy(ipc.ctl_path[0..path.len], path);
+    ipc.ctl_path_len = path.len;
+
+    const ours: segel_ipc.TabSnapshot = .{ .pane_id = 1, .title = "a", .cwd = "/", .guard = 0, .wl_bound = true };
+    const stranger: segel_ipc.TabSnapshot = .{ .pane_id = 2, .title = "b", .cwd = "/", .guard = 0 };
+    var buf: [16384]u8 = undefined;
+
+    // Headless (no Wayland): even a daemon whose panes all have windows sends nothing.
+    try std.testing.expect(!ipc.reconcileTabs(false, 0, &.{ours}, true, 0));
+    try std.testing.expectEqual(@as(usize, 0), testAcceptRead(lfd, &buf).len);
+
+    // Live Wayland but no pane of ours has a window: nothing to claim.
+    try std.testing.expect(!ipc.reconcileTabs(true, 0, &.{stranger}, true, 0));
+    try std.testing.expectEqual(@as(usize, 0), testAcceptRead(lfd, &buf).len);
+
+    // Live Wayland: only the window-bound tab is named, and the active tab maps onto it.
+    try std.testing.expect(ipc.reconcileTabs(true, 1, &.{ stranger, ours }, true, 0));
+    const msg = testAcceptRead(lfd, &buf);
+    try std.testing.expect(std.mem.indexOf(u8, msg, "segel.main/reconcile-kaj-auto!") != null);
+    try std.testing.expect(std.mem.indexOf(u8, msg, "\"kaj-pane-1\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, msg, "kaj-pane-2") == null);
+}
+
+fn testListen(path: []const u8) !i32 {
+    const linux = std.os.linux;
+    const fd: i32 = @intCast(linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0));
+    var addr: linux.sockaddr.un = .{ .family = linux.AF.UNIX, .path = @splat(0) };
+    @memcpy(addr.path[0..path.len], path);
+    _ = linux.unlink(@ptrCast(&addr.path));
+    if (@as(isize, @bitCast(linux.bind(fd, @ptrCast(&addr), @sizeOf(linux.sockaddr.un)))) < 0) return error.BindFailed;
+    if (@as(isize, @bitCast(linux.listen(fd, 8))) < 0) return error.ListenFailed;
+    return fd;
+}
+
+/// Accepts one pending connection (if any) and returns everything it wrote.
+fn testAcceptRead(lfd: i32, buf: []u8) []const u8 {
+    const linux = std.os.linux;
+    const rc = linux.accept4(lfd, null, null, linux.SOCK.CLOEXEC);
+    if (@as(isize, @bitCast(rc)) < 0) return buf[0..0];
+    const cfd: i32 = @intCast(rc);
+    defer _ = linux.close(cfd);
+    var n: usize = 0;
+    while (n < buf.len) {
+        const r: isize = @bitCast(linux.read(cfd, buf[n..].ptr, buf.len - n));
+        if (r <= 0) break;
+        n += @intCast(r);
+    }
+    return buf[0..n];
+}
+
+test "kaj ctl redraw republishes every pane with full damage, reasserts its window and reconciles segel" {
+    const linux = std.os.linux;
+    const gpa = std.testing.allocator;
+    var path_buf: [108]u8 = @splat(0);
+    const path = try std.fmt.bufPrint(&path_buf, "/tmp/kaj-test-redraw-{d}.sock", .{linux.getpid()});
+    const lfd = try testListen(path);
+    defer {
+        _ = linux.close(lfd);
+        _ = linux.unlink(@ptrCast(&path_buf));
+    }
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var rdir_buf: [256]u8 = undefined;
+    const rdir = try std.fmt.bufPrint(&rdir_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+
+    const d = try gpa.create(kaj_main.Daemon);
+    defer gpa.destroy(d);
+    d.* = .{ .gpa = gpa };
+    @memcpy(d.rdir_buf[0..rdir.len], rdir);
+    d.rdir_len = rdir.len;
+    @memcpy(d.segel.ctl_path[0..path.len], path);
+    d.segel.ctl_path_len = path.len;
+
+    const p = &d.panes[0];
+    try p.initPtyVt(gpa, 5, 80, 24);
+    defer p.deinit(gpa);
+    _ = tabs.strip_open(&d.strip, 5, p.closeGuard());
+    const gen0 = p.publishIfDue(100) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(p.publishIfDue(110) == null); // nothing dirty any more
+
+    var reply: [512]u8 = undefined;
+    var buf: [16384]u8 = undefined;
+
+    // Headless daemon: redraw still republishes and answers ok, but never touches segel's tabs.
+    const r1 = d.handleCtlCommand("redraw", &reply);
+    try std.testing.expect(std.mem.indexOf(u8, r1, "\"ok\":true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, r1, "\"published\":1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, r1, "\"reconciled\":false") != null);
+    try std.testing.expectEqual(@as(usize, 0), testAcceptRead(lfd, &buf).len);
+    const snap1 = sgtg2.beginRead(p.slab_ro.?).?;
+    try std.testing.expect(snap1.meta.frame_gen > gen0);
+    try std.testing.expect((snap1.meta.flags & sgtg2.FLAG_FULL_DAMAGE) != 0);
+
+    // With a live Wayland window for the pane: the alias republishes again, reasserts the
+    // window tag (+ commit) and reconciles that tab into segel.
+    var sv: [2]i32 = undefined;
+    try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK, 0, &sv));
+    defer _ = linux.close(sv[1]);
+    d.wl = .{ .fd = sv[0], .next_id = 20 };
+    defer d.wl.?.deinit();
+    d.wl.?.wins[0] = .{ .used = true, .pane_id = 5, .surface_id = 11, .toplevel_id = 12 };
+    p.wl_surface_id = 11;
+
+    const r2 = d.handleCtlCommand("pane.redraw", &reply);
+    try std.testing.expect(std.mem.indexOf(u8, r2, "\"ok\":true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, r2, "\"reconciled\":true") != null);
+    const snap2 = sgtg2.beginRead(p.slab_ro.?).?;
+    try std.testing.expect(snap2.meta.frame_gen > snap1.meta.frame_gen);
+    var arg: u32 = 0;
+    try std.testing.expectEqual(@as(usize, 1), wlTestCountRequests(sv[1], 11, 6, &arg)); // wl_surface.commit
+    const msg = testAcceptRead(lfd, &buf);
+    try std.testing.expect(std.mem.indexOf(u8, msg, "reconcile-kaj-auto!") != null);
+    try std.testing.expect(std.mem.indexOf(u8, msg, "\"kaj-pane-5\"") != null);
+}
+
+test "wayland: a burst far past 64 events drops no key and keeps the latest configure" {
+    const linux = std.os.linux;
+    const gpa = std.testing.allocator;
+    var sv: [2]i32 = undefined;
+    try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK, 0, &sv));
+    defer _ = linux.close(sv[1]);
+    const wl = try gpa.create(wayland.WaylandClient);
+    defer gpa.destroy(wl);
+    wl.* = .{ .fd = sv[0], .next_id = 40, .keyboard_id = 30 };
+    defer wl.deinit();
+    wl.wins[0] = .{ .used = true, .pane_id = 3, .surface_id = 11, .xdg_surface_id = 13, .toplevel_id = 12 };
+    wl.wins[1] = .{ .used = true, .pane_id = 4, .surface_id = 21, .xdg_surface_id = 23, .toplevel_id = 22 };
+
+    // The compositor's side of the burst, as one byte stream.
+    var burst: std.ArrayList(u32) = .empty;
+    defer burst.deinit(gpa);
+    // First map both panes, then focus pane 3.
+    try wlTestAppend(&burst, gpa, 13, 0, &.{1});
+    try wlTestAppend(&burst, gpa, 23, 0, &.{2});
+    try wlTestAppend(&burst, gpa, 30, 1, &.{ 3, 11, 0 }); // keyboard enter(serial, surface, keys=[])
+    // 3000 key presses (well past the ring) with resizes of both panes mixed in.
+    const keys: u32 = 3000;
+    var serial: u32 = 10;
+    for (0..keys) |i| {
+        if (i % 100 == 0) {
+            const w: u32 = 800 + @as(u32, @intCast(i));
+            try wlTestAppend(&burst, gpa, 12, 0, &.{ w, 600, 0 }); // xdg_toplevel.configure(w, h, states=[])
+            try wlTestAppend(&burst, gpa, 13, 0, &.{serial}); // xdg_surface.configure(serial)
+            try wlTestAppend(&burst, gpa, 22, 0, &.{ w + 1, 500, 0 });
+            try wlTestAppend(&burst, gpa, 23, 0, &.{serial + 1});
+            serial += 2;
+        }
+        try wlTestAppend(&burst, gpa, 30, 3, &.{ serial, 0, wayland.KEY_A, 1 }); // key pressed
+        serial += 1;
+    }
+    // Final sizes, after every key.
+    try wlTestAppend(&burst, gpa, 12, 0, &.{ 1234, 777, 0 });
+    try wlTestAppend(&burst, gpa, 13, 0, &.{serial});
+    try wlTestAppend(&burst, gpa, 22, 0, &.{ 4321, 555, 0 });
+    try wlTestAppend(&burst, gpa, 23, 0, &.{serial + 1});
+    const bytes = std.mem.sliceAsBytes(burst.items);
+
+    var sent: usize = 0;
+    var typed: usize = 0;
+    var first_maps: usize = 0;
+    var last3: [2]u32 = .{ 0, 0 };
+    var last4: [2]u32 = .{ 0, 0 };
+    var focused = false;
+    var max_pending: usize = 0;
+    var idle_rounds: usize = 0;
+    while (sent < bytes.len or idle_rounds < 3) {
+        if (sent < bytes.len) {
+            const r: isize = @bitCast(linux.write(sv[1], bytes[sent..].ptr, bytes.len - sent));
+            if (r > 0) sent += @intCast(r);
+        }
+        wl.dispatch();
+        max_pending = @max(max_pending, wl.pendingEvents());
+        var got = false;
+        while (wl.popEvent()) |ev| {
+            got = true;
+            switch (ev) {
+                .input => |inp| {
+                    if (inp.pane_id == 3 and std.mem.eql(u8, inp.data[0..inp.len], "a")) typed += 1;
+                },
+                .configure => |c| {
+                    if (c.first_map) first_maps += 1;
+                    if (c.pane_id == 3) last3 = .{ c.width, c.height };
+                    if (c.pane_id == 4) last4 = .{ c.width, c.height };
+                },
+                .focus => |f| focused = focused or (f.pane_id == 3 and f.focused),
+                else => {},
+            }
+        }
+        idle_rounds = if (got or sent < bytes.len) 0 else idle_rounds + 1;
+    }
+    try std.testing.expectEqual(@as(usize, keys), typed);
+    try std.testing.expect(max_pending > 64); // more than the old 64-slot ring could hold
+    try std.testing.expect(focused);
+    try std.testing.expectEqual(@as(usize, 2), first_maps);
+    try std.testing.expectEqual([2]u32{ 1234, 777 }, last3);
+    try std.testing.expectEqual([2]u32{ 4321, 555 }, last4);
+}
+
+fn wlTestAppend(list: *std.ArrayList(u32), gpa: std.mem.Allocator, obj: u32, opcode: u16, words: []const u32) !void {
+    try list.append(gpa, obj);
+    try list.append(gpa, (@as(u32, @intCast((2 + words.len) * 4)) << 16) | opcode);
+    try list.appendSlice(gpa, words);
 }
