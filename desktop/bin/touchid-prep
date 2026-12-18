@@ -12,13 +12,29 @@
             [babashka.process :as p]
             [clojure.string :as str]))
 
+(def user-home
+  (if-let [su (System/getenv "SUDO_USER")]
+    (str "/home/" su)
+    (System/getProperty "user.home")))
+
 (def repo-root
   (or (System/getenv "GUIX_REPO")
       (str (fs/canonicalize (str (fs/parent (fs/canonicalize *file*)) "/../..")))))
 
 (def aurora-cache
   (or (System/getenv "AURORA_LINUX_CACHE")
-      (str (System/getProperty "user.home") "/.cache/checkouts/github.com/aurora-silicon/linux")))
+      (str user-home "/.cache/checkouts/github.com/aurora-silicon/linux")))
+
+(defn find-bin
+  "Resolve executable NAME across PATH, the invoking user's Guix Home profile
+  (for sudo where secure_path hides ~/.guix-home/profile/bin), and system profile."
+  [bin-name]
+  (or (some-> (fs/which bin-name) str)
+      (first (filter fs/executable?
+                     [(str user-home "/.guix-home/profile/bin/" bin-name)
+                      (str "/run/current-system/profile/bin/" bin-name)
+                      (str "/run/current-system/profile/sbin/" bin-name)]))
+      bin-name))
 
 (defn uuid->hi-lo
   "Split a canonical UUID string into big-endian 64-bit hex kernel params
@@ -70,7 +86,7 @@
     (println "  sepOS firmware:     " (or (:os-fw-version st) "unknown"))
     (println "  DT spi@235108000:   " (if (:dt-spi2-mesa st) "present" "absent (upstream Asahi stub)"))
     (println "  /dev/sep-bio:       " (if (:dev-sep-bio st) "present" "absent"))
-    (println "  local/mesacal:      " (if (:local-mesacal st) "present" "missing (run: sudo desktop/bin/touchid-prep prep)"))
+    (println "  local/mesacal:      " (if (:local-mesacal st) "present" (str "missing (run: sudo " (find-bin "snabb") " desktop/bin/touchid-prep prep)")))
     (println "  /var/lib/touchid:   " (if (:var-lib-mesacal st) "present" "missing"))
     (println "  /run firmware cal:  " (if (:runtime-mesacal st) "activated" "not activated"))
     (println "  iBoot backup:       " (if (:iboot-backup st) "present" "missing"))
@@ -81,7 +97,7 @@
 
 (defn export-aurora-tool! [git-path dst-path]
   (let [r (p/sh {:out :string :err :string}
-                "git" "-C" aurora-cache "show"
+                (find-bin "git") "-c" "safe.directory=*" "-C" aurora-cache "show"
                 (str "remotes/aurora/integration/aurora:" git-path))]
     (when-not (zero? (:exit r))
       (throw (ex-info (str "Could not export " git-path " from " aurora-cache) {:err (:err r)})))
@@ -89,9 +105,10 @@
     dst-path))
 
 (defn run-prep! []
-  (when-not (= "0" (str/trim (:out (p/sh "id" "-u"))))
+  (when-not (= "0" (str/trim (:out (p/sh (find-bin "id") "-u"))))
     (binding [*out* *err*]
-      (println "touchid-prep prep requires root (read-only access to /dev/disk/by-partlabel/iBootSystemContainer)."))
+      (println "touchid-prep prep requires root. Run:")
+      (println (str "  sudo " (find-bin "snabb") " desktop/bin/touchid-prep prep")))
     (System/exit 1))
   (let [iboot "/dev/disk/by-partlabel/iBootSystemContainer"
         local-dir (str repo-root "/local")
@@ -99,15 +116,18 @@
         img-sha (str local-dir "/iBootSystemContainer.img.sha256")
         cal-local (str local-dir "/mesacal-j313.bin")
         cal-sys "/var/lib/touchid/mesacal-j313.bin"
-        tmp-dir (str (fs/create-temp-dir {:prefix "touchid-prep-"}))]
+        tmp-dir (str (fs/create-temp-dir {:prefix "touchid-prep-"}))
+        sha256-bin (find-bin "sha256sum")
+        zstd-bin (find-bin "zstd")
+        py-bin (find-bin "python3")]
     (try
       (when-not (fs/exists? iboot)
         (throw (ex-info (str "Missing " iboot) {})))
       (fs/create-dirs local-dir)
       (println "1/4 Hashing & imaging iBootSystemContainer read-only ->" img-zst)
-      (let [h1 (first (str/split (str/trim (:out (p/sh "sha256sum" iboot))) #"\s+"))
-            _ (p/shell {:in (fs/file iboot) :out (fs/file img-zst)} "zstd" "-T0" "-3" "-f")
-            h2 (first (str/split (str/trim (:out (p/sh "sha256sum" iboot))) #"\s+"))]
+      (let [h1 (first (str/split (str/trim (:out (p/sh sha256-bin iboot))) #"\s+"))
+            _ (p/shell {:in (fs/file iboot) :out (fs/file img-zst)} zstd-bin "-T0" "-3" "-f")
+            h2 (first (str/split (str/trim (:out (p/sh sha256-bin iboot))) #"\s+"))]
         (when-not (= h1 h2)
           (throw (ex-info "iBootSystemContainer SHA-256 changed between reads!" {:h1 h1 :h2 h2})))
         (spit img-sha (str h1 "  " iboot "\n"))
@@ -115,11 +135,11 @@
 
       (println "2/4 Running Aurora apfs-xart-inspect.py (read-only)...")
       (let [insp (export-aurora-tool! "tools/aurora-sep/apfs-xart-inspect.py" (str tmp-dir "/apfs-xart-inspect.py"))]
-        (p/shell "python3" insp iboot))
+        (p/shell py-bin insp iboot))
 
       (println "3/4 Extracting per-machine mesacal-j313.bin (read-only)...")
       (let [ext (export-aurora-tool! "tools/aurora-sep/extract-mesa-calibration.py" (str tmp-dir "/extract-mesa-calibration.py"))]
-        (p/shell "python3" ext iboot "--output" cal-local)
+        (p/shell py-bin ext iboot "--output" cal-local)
         (fs/create-dirs "/var/lib/touchid")
         (fs/copy cal-local cal-sys {:replace-existing true})
         (fs/set-posix-file-permissions cal-sys "rw-------")
