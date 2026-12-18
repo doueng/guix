@@ -64,8 +64,10 @@
    "XDG_CONFIG_HOME" (str (fs/path root ".config"))})
 
 (defn env []
-  (into (into {} (remove (comp session-var? key)) (System/getenv))
-        (dirs (root))))
+  (-> (into {} (remove (comp session-var? key)) (System/getenv))
+      (into (dirs (root)))
+      ;; A test session's turns stay out of the person's virke.facts ring (varv.facts).
+      (assoc "VIRKE_FACTS_DISABLE" "1")))
 
 (defn wait-for
   "Poll PRED every 10 ms for about three seconds; true once it holds."

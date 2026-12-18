@@ -176,6 +176,8 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
         out (str (replay-dir home) "/run")
         env (-> (into {} (remove (fn [[k _]] (re-find #"^(VARV_|WF_|XDG_(STATE|DATA|CONFIG|CACHE)_HOME$)" k))) (System/getenv))
                 (assoc "HOME" home)
+                ;; A replay's turns are not the person's: no virke.facts ring (varv.facts).
+                (assoc "VIRKE_FACTS_DISABLE" "1")
                 (assoc "PATH" (str (str/replace bin up home) ":" (System/getenv "PATH"))))
         proc (apply p/process {:out :string :err :string :env env}
                  (argv {:scratch scratch :home home}
