@@ -5,6 +5,7 @@
   and tool_call_id instead of copying content."
   (:require [babashka.fs :as fs]
             [varv.conversation :as conversation]
+            [varv.facts :as vfacts]
             [cheshire.core :as json]
             [clojure.string :as str]))
 
@@ -22,6 +23,8 @@
     (locking lock
       (fs/create-dirs dir)
       (spit (runs-file dir) (str (json/generate-string run) "\n") :append true))
+    (vfacts/mirror-run! dir run (when (= "llm" (str (:kind run)))
+                                  (when-let [u (:usage run)] (token-equivalents u))))
     run))
 
 (defn load-runs [dir]
