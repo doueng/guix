@@ -75,10 +75,16 @@
             (catch java.io.IOException _ (fs/delete-if-exists f)))))))
 
 (defn- shown
-  "STATE without what no view shows: when each health was observed and what
-  the person was notified of."
+  "STATE without what no view shows: delivery outbox, counters, tokens,
+  timers, notifications, Worker jobs/effects, health timestamps, and
+  per-event thread :updated-at stamps (real visible changes update thread
+  fields, workers, asks, replies or followups)."
   [state]
-  (update (dissoc state :notified) :workers update-vals #(cond-> % (:health %) (update :health dissoc :at :since))))
+  (-> (dissoc state :notified :outbox :counters :tokens :timers)
+      (update :threads update-vals #(dissoc % :updated-at))
+      (update :workers update-vals
+              #(-> (dissoc % :jobs :effects)
+                   (cond-> (:health %) (update :health dissoc :at :since))))))
 
 (defn- run!
   "Commit COMMAND for PRINCIPAL on controller C. Serialized: the controller is
@@ -380,32 +386,53 @@
         (.update md (fs/read-all-bytes f)))
       (apply str (map #(format "%02x" %) (.digest md))))))
 
-(defn- final-of
-  "The last message of the latest Worker of thread T in ST, as {:worker
-  :text}, once that Worker's turn is over: it finished, or waits on a stopped
-  ask. A Worker still in its turn, or one that never ran, has none."
-  [{:keys [conversations]} st t]
+(defn- final-worker
+  "Thread T's latest Worker when it may have a last message (finished or
+  waiting on a stopping ask, with a conversation), or nil."
+  [st t]
   (let [w (get-in st [:workers (or (:worker t) (peek (:history t)))])]
     (when (and (:conversation w) (#{:done :failed :cancelled :waiting} (model/shown-state st w)))
-      (let [dir (conversation/dir conversations (:conversation w))]
-        (when-let [text (and (fs/exists? dir) (final/message (conversation/root dir)))]
-          {:worker (:id w) :text text})))))
+      w)))
+
+(defn- final-of
+  "The last message of the latest Worker of thread T in ST, as {:worker
+  :text :preview}, once that Worker's turn is over: it finished, or waits on
+  a stopped ask. A Worker still in its turn, or one that never ran, has none."
+  [{:keys [conversations]} st t]
+  (when-let [w (final-worker st t)]
+    (let [dir (conversation/dir conversations (:conversation w))]
+      (when-let [{:keys [text preview]} (and (fs/exists? dir) (final/entry (conversation/root dir)))]
+        {:worker (:id w) :text text :preview preview}))))
 
 (defn- with-final
   "Thread row T with its latest Worker's last message: :final-from and a
   one-line :final-preview, and with FULL the whole text as :final."
   [c st full t]
-  (if-let [{:keys [worker text]} (final-of c st t)]
-    (cond-> (assoc t :final-from worker :final-preview (final/preview text))
+  (if-let [{:keys [worker text preview]} (final-of c st t)]
+    (cond-> (assoc t :final-from worker :final-preview preview)
       full (assoc :final text))
     t))
 
+(defn- with-final-marker
+  "Thread row T with only :final-from from in-memory Worker state (no disk
+  reads), so split views know whether to show a detail placeholder while
+  fetching the selected thread."
+  [st t]
+  (if-let [w (final-worker st t)]
+    (assoc t :final-from (:id w))
+    t))
+
 (defn- sections-with-final
-  "SECTIONS with each row's last message: a preview, and the whole text
-  outside Archived when FINAL is :full, as Tern's Inbox asks."
+  "SECTIONS with each row's last message: a preview by default, the whole text
+  outside Archived when FINAL is :full (outline view), or only :final-from
+  without disk reads when FINAL is :none (split view)."
   [c st sections final]
   (vec (for [{:keys [section] :as s} sections]
-         (update s :threads #(mapv (partial with-final c st (and (= :full final) (not= :archived section))) %)))))
+         (update s :threads
+                 #(mapv (if (= :none final)
+                          (partial with-final-marker st)
+                          (partial with-final c st (and (= :full final) (not= :archived section))))
+                        %)))))
 
 (defn vents-file
   "The log of harness problems Workers and the Router report with super-vent!
@@ -435,11 +462,13 @@
     (case command
       :health (into {} (map (fn [[id w]] [id (cond-> (:health w) (#{:done :cancelled} (:state w)) (assoc :classification :done) (= :failed (:state w)) (assoc :classification :needs-human))]) (:workers st)))
       :threads (model/threads-view st args)
-      :thread (let [{:keys [id]} args
+      :thread (let [{:keys [id events]} args
                     t (some->> (get-in st [:threads id]) (model/thread-view st))
                     of (fn [kind order] (vec (sort-by order (keep #(when (= id (:thread %)) (model/linked st kind (:id %))) (vals (kind st))))))]
-                (when t (assoc (with-final c st true t) :asks (of :asks :seq) :replies (of :replies :seq) :workers (of :workers :generation)
-                               :followups (model/followups-view st {:thread id :now ((:now c))}))))
+                (when t
+                  (cond-> (assoc (with-final c st true t) :asks (of :asks :seq) :replies (of :replies :seq) :workers (of :workers :generation)
+                                 :followups (model/followups-view st {:thread id :now ((:now c))}))
+                    events (assoc :events (locking db (store/events db 0 id))))))
       :followups (model/followups-view st (assoc args :now ((:now c))))
       ;; Under the commit lock, so a read never sees a transaction's events before it commits.
       :events (locking db (store/events db (or (:after args) 0) (:thread args)))

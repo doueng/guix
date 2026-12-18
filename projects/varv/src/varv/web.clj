@@ -465,11 +465,9 @@
           (nil? id) (json-response 404 {:error "Not found"})
           (and (= :get request-method) (nil? verb))
           (when-super-up
-           #(let [thread (super/call! dir {:command :thread :args {:id id}})
-                  events (super/call! dir {:command :events :args {:thread id}})]
+           #(let [thread (super/call! dir {:command :thread :args {:id id :events true}})]
               (cond (nil? (:ok thread)) (json-response 404 {:error "No such thread"})
-                    (:error events) (json-response 400 {:error (str (name (:error events)))})
-                    :else (json-response 200 (assoc (:ok thread) :events (:ok events))))))
+                    :else (json-response 200 (:ok thread)))))
           (not= :post request-method) (json-response 405 {:error "Method not allowed"})
           (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
           (= ::bad body) (json-response 400 {:error "Bad JSON"})

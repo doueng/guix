@@ -102,6 +102,24 @@
   [w text preview]
   (str "** Last message from " w "\n" (indent "   " (or text preview))))
 
+(defn org-thread
+  "The org subtree of one thread T in SECTION: its heading, open asks and
+  follow-ups (else its line), draft note, and last message (or placeholder
+  when :final is :loading)."
+  [section {:keys [id title line came-back updated-at execution asks followups draft model final final-from final-preview]}]
+  (str/join "\n"
+            (concat [(str "* " (str/upper-case (name section)) " " id " " title
+                          (if came-back " (came back)" "")
+                          (if model (str " [" model "]") "")
+                          (let [tail (str/join " · " (remove str/blank? [(when-not (contains? #{nil :none} execution) (name execution)) (age updated-at)]))]
+                            (when-not (str/blank? tail) (str "  " tail))))]
+                    (if (or (seq asks) (seq followups))
+                      (concat (map #(org-ask % draft) asks) (map org-followup followups))
+                      (when-let [l (some-> line first-line not-empty)] [(str "  " l)]))
+                    (when-let [n (not-empty (:note draft))] [(str "  note: " n)])
+                    (cond (and final-from (= :loading final)) [(org-final final-from "…" nil)]
+                          (and final-from (or final final-preview)) [(org-final final-from final final-preview)]))))
+
 (defn org-view
   "The Inbox outline of SECTIONS, in section order: each thread's heading
   starts with its section and id, then its open asks, else its line, then the
@@ -109,18 +127,8 @@
   [{:keys [sections]}]
   (str/join "\n"
             (for [{:keys [section threads]} sections
-                  {:keys [id title line came-back updated-at execution asks followups draft model final final-from final-preview]} threads]
-              (str/join "\n"
-                        (concat [(str "* " (str/upper-case (name section)) " " id " " title
-                                      (if came-back " (came back)" "")
-                                      (if model (str " [" model "]") "")
-                                      (let [tail (str/join " · " (remove str/blank? [(when-not (contains? #{nil :none} execution) (name execution)) (age updated-at)]))]
-                                        (when-not (str/blank? tail) (str "  " tail))))]
-                                (if (or (seq asks) (seq followups))
-                                  (concat (map #(org-ask % draft) asks) (map org-followup followups))
-                                  (when-let [l (some-> line first-line not-empty)] [(str "  " l)]))
-                                (when-let [n (not-empty (:note draft))] [(str "  note: " n)])
-                                (when (and final-from (or final final-preview)) [(org-final final-from final final-preview)]))))))
+                  t threads]
+              (org-thread section t))))
 
 (defn header
   "The Inbox's first line: what needs you, a paused Router, the processes on older code, then the keys."

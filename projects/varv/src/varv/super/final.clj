@@ -68,22 +68,28 @@
 (defonce ^:private cache (atom {}))
 
 (defn- read-file
-  "The loosened last text of transcript F, from the cache while F has the size
-  and modification time it had when read."
+  "The loosened last text and its preview of transcript F, from the cache while
+  F has the size and modification time it had when read."
   [f]
   (let [k [(fs/size f) (.toMillis (fs/last-modified-time f))]
         hit (get @cache f)]
     (if (= k (:key hit))
-      (:text hit)
-      (let [text (some-> (last-text (fs/read-all-lines f)) loosen)]
-        (swap! cache assoc f {:key k :text text})
-        text))))
+      hit
+      (let [text (some-> (last-text (fs/read-all-lines f)) loosen)
+            entry {:key k :text text :preview (when text (preview text))}]
+        (swap! cache assoc f entry)
+        entry))))
 
-(defn message
-  "The last message of conversation DIR, newest rollover first, or nil."
+(defn entry
+  "The last message {:text :preview} of conversation DIR, newest rollover first, or nil."
   [dir]
   (some (fn [d]
           (let [f (conversation/file d :messages)]
             (when (fs/exists? f)
-              (try (read-file f) (catch java.io.IOException _ nil)))))
+              (try (let [e (read-file f)] (when (:text e) e)) (catch java.io.IOException _ nil)))))
         (rseq (conversation/chain dir))))
+
+(defn message
+  "The last message of conversation DIR, newest rollover first, or nil."
+  [dir]
+  (:text (entry dir)))

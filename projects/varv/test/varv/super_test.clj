@@ -2763,3 +2763,62 @@
           (is (= :wf-unfinished (:error (call dir {:token token2 :command :finish-worker! :args {:state-after :done :followups []}}))))
           (is (= {:ok "W2"} (call dir {:command :finish-worker! :args {:worker "W2" :state-after :done :override "checked by hand"}}))
               "the person overrides with a reason"))))))
+
+(deftest split-sections-and-thread-events-fast-path
+  ;; Split views fetch :sections {:final :none} without reading transcripts off
+  ;; disk, keep :final-from so a detail placeholder shows while fetching the
+  ;; selected thread, and fetch :thread {:id T :events true} in one call.
+  (with-controller
+    (fn [_ dir conversations]
+      (call dir {:command :thread! :args {:title "Fast inbox"}})
+      (let [token (run-worker dir "T1")
+            transcript (str (fs/path conversations "super-W1" "messages.jsonl"))
+            row (fn [args] (first (mapcat :threads (:sections (:ok (call dir {:command :sections :args args}))))))]
+        (spit transcript (str (cheshire.core/generate-string {:role "assistant" :content "Detailed report."}) "\n"))
+        (testing "working thread has no :final-from under :final :none"
+          (is (nil? (:final-from (row {:final :none})))))
+        (call dir {:command :finish-worker! :args {:worker "W1" :state-after :done :override "test"}})
+        (testing "finished thread under :final :none carries :final-from without :final or :final-preview"
+          (let [r (row {:final :none})]
+            (is (= "W1" (:final-from r)))
+            (is (nil? (:final r)))
+            (is (nil? (:final-preview r)))))
+        (testing "pane/org-thread renders :final :loading as a Last message placeholder"
+          (let [r (assoc (row {:final :none}) :final :loading)
+                txt (pane/org-thread :new r)]
+            (is (str/includes? txt "** Last message from W1\n   …"))))
+        (testing ":thread with :events true returns both :final and :events in one call"
+          (let [t (:ok (call dir {:command :thread :args {:id "T1" :events true}}))]
+            (is (= "Detailed report." (:final t)))
+            (is (= "W1" (:final-from t)))
+            (is (seq (:events t)))
+            (is (some #(= :worker-finished (:kind %)) (:events t)))))))))
+
+(deftest internal-outbox-and-job-events-do-not-push-inbox-reloads
+  ;; Outbox delivery ticks and job-exit bookkeeping do not change what Inbox
+  ;; views show, so they must not fire notify-views! pushes.
+  (let [dir (str (fs/create-temp-dir {:prefix "varv-super-push"}))
+        convs (str (fs/create-temp-dir {:prefix "varv-super-push-conv"}))
+        ws (str (fs/create-temp-dir {:prefix "varv-super-push-ws"}))
+        pushes (atom 0)
+        c (super/start! {:dir dir :conversations convs :scan-ms 60000
+                         :notify-views! (fn [_] (swap! pushes inc))
+                         :launch (stub-launch dir ws)})]
+    (try
+      (call dir {:command :thread! :args {:title "Quiet pushes"}})
+      (let [before @pushes]
+        (is (pos? before) "creating a thread notifies views")
+        (call dir {:command :start-worker! :args {:thread "T1" :workflow :investigation :brief "go" :repo (str (fs/home))}})
+        (call dir {:command :promote-worker! :args {:worker "W1"}})
+        (call dir {:command :worker-running! :args {:worker "W1" :conversation "c1" :buffer "b1"}})
+        (let [after-run @pushes
+              o1 (first (keys (:outbox @(:state c))))]
+          (is (> after-run before))
+          (when o1
+            (call dir {:command :outbox-sent! :args {:outbox o1 :message "m1"}})
+            (call dir {:command :outbox-acked! :args {:outbox o1}}))
+          (call dir {:command :job-exited! :args {:worker "W1" :job "j1" :exit 0 :log "/tmp/j1.log"}})
+          (is (= after-run @pushes) "outbox and job-exited events must not push Inbox reloads")
+          (call dir {:command :milestone! :args {:thread "T1" :text "Real progress"}})
+          (is (> @pushes after-run) "a milestone still pushes a reload")))
+      (finally (super/stop! c) (swap! opened dissoc dir)))))
