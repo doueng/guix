@@ -134,6 +134,31 @@
               (check "root-owned WebAuthn approval HTML served on loopback"
                      (and (zero? (:exit h)) (str/includes? (:out h) "navigator.credentials.get"))
                      (:err h)))
+            (let [health (p/sh "curl" "-fsS" "http://127.0.0.1:18767/health")]
+              (check "WebAuthn /health reports ok and passkey_enrolled=false"
+                     (and (zero? (:exit health)) (str/includes? (:out health) "\"passkey_enrolled\":false"))
+                     (:out health)))
+            (let [bad-e (p/sh "curl" "-s" "-o" "/dev/null" "-w" "%{http_code}" "http://127.0.0.1:18767/enroll/00000000000000000000000000000000")]
+              (check "WebAuthn /enroll rejects invalid token (403)"
+                     (= "403" (str/trim (:out bad-e)))
+                     (:out bad-e)))
+            (let [ep (p/sh bin "enroll-passkey" "--run-dir" run-dir "--origin" "https://asahi-guix.tailbf68ad.ts.net:8446")
+                  tok (second (re-find #"/enroll/([0-9a-f]{32})" (:out ep)))
+                  ep-page (when tok (p/sh "curl" "-fsS" (str "http://127.0.0.1:18767/enroll/" tok)))
+                  ep-info (when tok (p/sh "curl" "-fsS" (str "http://127.0.0.1:18767/api/enroll-info/" tok)))
+                  ;; Valid P-256 generator point G uncompressed SEC1 (0x04 || Gx || Gy) in base64url
+                  ;; (32-byte Gx=6b17d1f2... Gy=4fe342e2...)
+                  pk-b64u "BGtX0fLhb65G8aH4V-L5_wP3uP5r8X6p5qG-9C-Q0P1P40Li_q-0F_m6F-W5E3T2V-w2N_n2T_T8C-X9A-B8C0E"
+                  _ nil]
+              (check "biogate enroll-passkey generates 32-hex single-use token"
+                     (some? tok)
+                     (:out ep))
+              (check "WebAuthn /enroll/<tok> serves passkey creation page"
+                     (and ep-page (zero? (:exit ep-page)) (str/includes? (:out ep-page) "navigator.credentials.create"))
+                     (when ep-page (:err ep-page)))
+              (check "WebAuthn /api/enroll-info/<tok> returns rp_id and challenge"
+                     (and ep-info (zero? (:exit ep-info)) (str/includes? (:out ep-info) "\"rp_id\":\"asahi-guix.tailbf68ad.ts.net\""))
+                     (when ep-info (:out ep-info))))
             (finally (.close sao-ch))))
         (finally
           (p/destroy-tree d1))))

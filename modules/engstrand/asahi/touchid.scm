@@ -3,6 +3,7 @@
 (define-module (engstrand asahi touchid)
   #:use-module (engstrand asahi kernel)
   #:use-module (engstrand packages biogate)
+  #:use-module (engstrand services tailscale)
   #:use-module (gnu home services)
   #:use-module (gnu home services shepherd)
   #:use-module (gnu packages)
@@ -269,6 +270,11 @@
    (default-value #f)
    (description "Load Aurora apple_sep module at boot when calibration and xART storage are ready.")))
 
+(define %biogate-https-port 8446)
+(define %biogate-rp-id "asahi-guix.tailbf68ad.ts.net")
+(define %biogate-origin
+  (string-append "https://" %biogate-rp-id ":" (number->string %biogate-https-port)))
+
 (define %biogate-shepherd-services
   (list
    (shepherd-service
@@ -283,10 +289,20 @@
                     "--run-dir" "/run/biogate"
                     "--uid" "1000"
                     "--webauthn-port" "8767"
+                    "--webauthn-rp-id" #$%biogate-rp-id
+                    "--webauthn-origin" #$%biogate-origin
+                    "--passkey-path" "/var/lib/touchid/passkey"
                     "--boot-pw-cleared")
               #:resource-limits '((memlock #f #f))
               #:log-file "/var/log/biogate.log"))
-    (stop #~(make-kill-destructor)))))
+    (stop #~(make-kill-destructor)))
+   ;; tailscaled denies `tailscale serve` to non-operator users, so run as root.
+   (tailscale-one-shot
+    'biogate-serve
+    "Publish biogate Face ID WebAuthn approval UI on the tailnet over HTTPS (:8446, never funnel)."
+    "serve" "--bg"
+    (string-append "--https=" (number->string %biogate-https-port))
+    "http://127.0.0.1:8767")))
 
 (define biogate-service-type
   (service-type

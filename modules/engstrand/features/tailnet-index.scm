@@ -19,6 +19,9 @@
     ("System design prep" "https://asahi-guix.tailbf68ad.ts.net:8444/"
      "The system design flashcard PWA."
      "tailscaled serves ~/projects/system-design-prep/app (root one-shot system-design-prep-serve)")
+    ("biogate" "https://asahi-guix.tailbf68ad.ts.net:8446/"
+     "Touch ID & iPhone Face ID WebAuthn capability approval UI for this M1 Air."
+     "root-owned biogate daemon on 127.0.0.1:8767, root one-shot biogate-serve")
     ("Reader" "https://guix-builder.tailbf68ad.ts.net/"
      "The feed reader, with its blog suggester behind Find."
      "guix-builder: reader (wrangler dev) on 127.0.0.1:8787, reader-suggester, reader-serve")

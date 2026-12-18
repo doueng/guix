@@ -25,12 +25,16 @@ const DaemonConfig = struct {
     sep_rearm: [:0]const u8 = "/dev/sep-bio-rearm",
     mock_sensor: ?[:0]const u8 = null,
     sao_exe_sha256: ?[32]u8 = null,
-    webauthn_port: u16 = 0, // e.g. 8767 for Tailscale Serve :8444
+    webauthn_port: u16 = 0, // e.g. 8767 for Tailscale Serve :8446
+    webauthn_rp_id: []const u8 = "asahi-guix.tailbf68ad.ts.net",
+    webauthn_origin: []const u8 = "https://asahi-guix.tailbf68ad.ts.net:8446",
+    passkey_path: [:0]const u8 = "/var/lib/touchid/passkey",
     timeout_ms: u64 = 15000,
     boot_pw_cleared: bool = false,
 };
 
 fn logMsg(comptime fmt: []const u8, args: anytype) void {
+    if (@import("builtin").is_test) return;
     var buf: [512]u8 = undefined;
     const line = std.fmt.bufPrint(&buf, "biogate: " ++ fmt ++ "\n", args) catch return;
     _ = linux.write(2, line.ptr, line.len);
@@ -150,6 +154,72 @@ fn formatActionSummary(action: cap.ActionId, args: []const u8, out: []u8) []cons
     };
 }
 
+const PendingVerdict = enum { waiting, webauthn_ok, denied };
+
+const PendingRequest = struct {
+    active: bool = false,
+    req_id: u64 = 0,
+    action: cap.ActionId = .root_herd_op,
+    args_hash: [32]u8 = @splat(0),
+    hash_hex: [64]u8 = @splat('0'),
+    summary_buf: [160]u8 = @splat(0),
+    summary_len: usize = 0,
+    nonce: [16]u8 = @splat(0),
+    challenge: [32]u8 = @splat(0),
+    verdict: PendingVerdict = .waiting,
+
+    fn summary(self: *const PendingRequest) []const u8 {
+        return self.summary_buf[0..self.summary_len];
+    }
+};
+
+fn loadPasskeyFile(path: [*:0]const u8) ?webauthn.PasskeyRecord {
+    const rc = linux.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+    if (!cap.ok(rc)) return null;
+    const fd: i32 = @intCast(rc);
+    defer _ = linux.close(fd);
+    var buf: [512]u8 = undefined;
+    const n = linux.read(fd, &buf, buf.len);
+    if (!cap.ok(n) or n == 0) return null;
+    return webauthn.parsePasskey(buf[0..n]) catch null;
+}
+
+fn savePasskeyFile(path: []const u8, rec: *const webauthn.PasskeyRecord) !void {
+    const slash = std.mem.lastIndexOfScalar(u8, path, '/') orelse return error.BadPath;
+    const dir = path[0..slash];
+    const name = path[slash + 1 ..];
+    var dir_z_buf: [512]u8 = undefined;
+    const dir_z = try std.fmt.bufPrintSentinel(&dir_z_buf, "{s}", .{dir}, 0);
+    _ = linux.mkdir(dir_z, 0o700);
+    var ser_buf: [512]u8 = undefined;
+    const ser = try webauthn.serializePasskey(rec, &ser_buf);
+    try writeAtomicFile(dir, name, ser, 0o600);
+}
+
+fn constantTimeEql(a: []const u8, b: []const u8) bool {
+    if (a.len != b.len) return false;
+    var diff: u8 = 0;
+    for (a, b) |x, y| diff |= x ^ y;
+    return diff == 0;
+}
+
+fn writeJsonEscaped(dst: []u8, src: []const u8) []const u8 {
+    var j: usize = 0;
+    for (src) |ch| {
+        if (ch == '"' or ch == '\\') {
+            if (j + 2 > dst.len) break;
+            dst[j] = '\\';
+            dst[j + 1] = ch;
+            j += 2;
+        } else if (ch >= 0x20 and ch <= 0x7e) {
+            if (j + 1 > dst.len) break;
+            dst[j] = ch;
+            j += 1;
+        }
+    }
+    return dst[0..j];
+}
+
 const Daemon = struct {
     cfg: DaemonConfig,
     kp: cap.Ed25519.KeyPair,
@@ -163,6 +233,11 @@ const Daemon = struct {
     sao_sock: i32 = -1,
     sao_client: i32 = -1,
     http_sock: i32 = -1,
+    passkey: ?webauthn.PasskeyRecord = null,
+    pending: PendingRequest = .{},
+    sao_rx_buf: [256]u8 = @splat(0),
+    sao_rx_len: usize = 0,
+    sao_cancelled_req_id: u64 = 0,
 
     fn trustPhrase(self: *const Daemon) []const u8 {
         return self.trust_phrase_buf[0..self.trust_phrase_len];
@@ -173,6 +248,45 @@ const Daemon = struct {
         if (!writeAll(self.sao_client, msg)) {
             _ = linux.close(self.sao_client);
             self.sao_client = -1;
+            self.sao_rx_len = 0;
+        }
+    }
+
+    fn pollSaoClient(self: *Daemon) void {
+        if (self.sao_client < 0) return;
+        while (self.sao_rx_len < self.sao_rx_buf.len) {
+            const rc = linux.read(self.sao_client, self.sao_rx_buf[self.sao_rx_len..].ptr, self.sao_rx_buf.len - self.sao_rx_len);
+            const s: isize = @bitCast(rc);
+            if (s == 0) {
+                _ = linux.close(self.sao_client);
+                self.sao_client = -1;
+                self.sao_rx_len = 0;
+                return;
+            }
+            if (s < 0) return;
+            self.sao_rx_len += rc;
+            while (std.mem.indexOfScalar(u8, self.sao_rx_buf[0..self.sao_rx_len], '\n')) |nl| {
+                const line = std.mem.trimEnd(u8, self.sao_rx_buf[0..nl], "\r");
+                if (std.mem.startsWith(u8, line, "CANCEL ")) {
+                    const id = std.fmt.parseInt(u64, line[7..], 10) catch 0;
+                    if (id > 0) self.sao_cancelled_req_id = id;
+                }
+                const rem = self.sao_rx_len - (nl + 1);
+                if (rem > 0) std.mem.copyForwards(u8, self.sao_rx_buf[0..rem], self.sao_rx_buf[nl + 1 .. self.sao_rx_len]);
+                self.sao_rx_len = rem;
+            }
+        }
+    }
+
+    fn pumpHttpAndSao(self: *Daemon) void {
+        self.acceptSaoIfReady();
+        self.pollSaoClient();
+        if (self.http_sock >= 0) {
+            while (true) {
+                const c_rc = linux.accept4(self.http_sock, null, null, linux.SOCK.CLOEXEC);
+                if (!cap.ok(c_rc)) break;
+                self.handleHttpConnection(@intCast(c_rc));
+            }
         }
     }
 
@@ -340,37 +454,127 @@ const Daemon = struct {
             self.sendSao(m);
         } else |_| {}
 
-        // Attestation dispatch: mock sensor (testing) -> /dev/sep-bio (physical Mesa).
+        // Publish pending request for concurrent iPhone Face ID WebAuthn approval.
+        var req_nonce: [16]u8 = undefined;
+        cap.fillRandom(&req_nonce) catch {};
+        self.pending = .{
+            .active = true,
+            .req_id = req_id,
+            .action = action,
+            .args_hash = args_hash,
+            .hash_hex = hash_hex,
+            .summary_len = summary.len,
+            .nonce = req_nonce,
+            .challenge = webauthn.computeChallenge(req_nonce, args_hash),
+            .verdict = .waiting,
+        };
+        @memcpy(self.pending.summary_buf[0..summary.len], summary);
+        self.sao_cancelled_req_id = 0;
+        defer self.pending.active = false;
+
+        // Attestation dispatch: mock sensor (testing) -> concurrent /dev/sep-bio + WebAuthn HTTP + SAO Cancel.
         var method_opt: ?cap.AuthMethod = null;
         if (self.cfg.mock_sensor != null) {
             method_opt = self.awaitMockSensor(req_id, action, hash8, summary);
-        } else if (!sep_bio.isLidClosed()) {
-            if (sep_bio.AppleSepDevice.open(self.cfg.sep_device, self.cfg.sep_rearm)) |dev_const| {
-                var dev = dev_const;
-                defer dev.close();
+        } else {
+            var dev_opt: ?sep_bio.AppleSepDevice = null;
+            if (!sep_bio.isLidClosed()) {
+                if (sep_bio.AppleSepDevice.open(self.cfg.sep_device, self.cfg.sep_rearm)) |dev_c| {
+                    dev_opt = dev_c;
+                } else |_| {
+                    logMsg("/dev/sep-bio unavailable for req {d}", .{req_id});
+                }
+            }
+            defer if (dev_opt) |*d| d.close();
+
+            const has_webauthn = self.http_sock >= 0 and self.passkey != null;
+            if (dev_opt != null or has_webauthn) {
+                var sep_armed = false;
                 var sep_nonce: [sep_bio.SEP_BIO_NONCE_LEN]u8 = undefined;
                 cap.fillRandom(&sep_nonce) catch {};
-                switch (dev.verifyWithSettleGuard(sep_nonce, self.state.shown_at_ns, self.cfg.timeout_ms)) {
-                    .matched => {
-                        self.state.now_ns = cap.boottimeNs();
-                        if (policy.biometric_match(&self.state, @intFromEnum(cap.AuthMethod.touchid_sep))) {
-                            method_opt = .touchid_sep;
+                // Allow a longer window (60s) when waiting exclusively on iPhone Face ID (e.g. lid closed).
+                const eff_timeout_ms: u64 = if (dev_opt == null and has_webauthn) @max(self.cfg.timeout_ms, 60_000) else self.cfg.timeout_ms;
+                const deadline_ns = cap.boottimeNs() + eff_timeout_ms * std.time.ns_per_ms;
+
+                while (cap.boottimeNs() < deadline_ns) {
+                    self.pumpHttpAndSao();
+
+                    if (self.sao_cancelled_req_id == req_id or self.pending.verdict == .denied) {
+                        if (sep_armed) if (dev_opt) |*d| d.cancel();
+                        break;
+                    }
+
+                    const now_ns = cap.boottimeNs();
+                    const settled = now_ns >= self.state.shown_at_ns + cap.settle_guard_ns;
+
+                    if (self.pending.verdict == .webauthn_ok and settled) {
+                        if (sep_armed) if (dev_opt) |*d| d.cancel();
+                        self.state.now_ns = now_ns;
+                        if (policy.biometric_match(&self.state, @intFromEnum(cap.AuthMethod.webauthn_phone))) {
+                            method_opt = .webauthn_phone;
                         } else {
-                            logMsg("SEP matched but policy rejected (sao_state={d}, boot_pw_cleared={}, locked_out={})", .{
+                            logMsg("WebAuthn matched but policy rejected (sao_state={d}, boot_pw_cleared={}, locked_out={})", .{
                                 self.state.sao_state, self.state.boot_pw_cleared, self.state.locked_out,
                             });
                         }
-                    },
-                    .locked_out => {
-                        self.state.locked_out = true;
-                        logMsg("SEP locked out; password re-arm required", .{});
-                    },
-                    else => {
-                        _ = policy.biometric_fail(&self.state);
-                    },
+                        break;
+                    }
+
+                    if (settled and !sep_armed) {
+                        if (dev_opt) |*d| {
+                            d.startVerify(sep_nonce) catch |e| switch (e) {
+                                error.LockedOut => {
+                                    self.state.locked_out = true;
+                                    logMsg("SEP locked out; password re-arm or iPhone passkey required", .{});
+                                    d.close();
+                                    dev_opt = null;
+                                    if (!has_webauthn) break;
+                                },
+                                else => {
+                                    logMsg("SEP startVerify failed: {s}", .{@errorName(e)});
+                                    d.close();
+                                    dev_opt = null;
+                                    if (!has_webauthn) break;
+                                },
+                            };
+                            if (dev_opt != null) sep_armed = true;
+                        }
+                    }
+
+                    if (sep_armed) {
+                        if (dev_opt) |*d| {
+                            if (d.pollVerify()) |outcome| {
+                                sep_armed = false;
+                                switch (outcome) {
+                                    .matched => {
+                                        self.state.now_ns = cap.boottimeNs();
+                                        if (policy.biometric_match(&self.state, @intFromEnum(cap.AuthMethod.touchid_sep))) {
+                                            method_opt = .touchid_sep;
+                                        } else {
+                                            logMsg("SEP matched but policy rejected (sao_state={d}, boot_pw_cleared={}, locked_out={})", .{
+                                                self.state.sao_state, self.state.boot_pw_cleared, self.state.locked_out,
+                                            });
+                                        }
+                                        break;
+                                    },
+                                    .locked_out => {
+                                        self.state.locked_out = true;
+                                        logMsg("SEP locked out; password re-arm required", .{});
+                                        if (!has_webauthn) break;
+                                    },
+                                    else => {
+                                        _ = policy.biometric_fail(&self.state);
+                                        break;
+                                    },
+                                }
+                            }
+                        }
+                    }
+
+                    const ts = linux.timespec{ .sec = 0, .nsec = 25 * std.time.ns_per_ms };
+                    _ = linux.nanosleep(&ts, null);
                 }
-            } else |_| {
-                logMsg("/dev/sep-bio unavailable for req {d}", .{req_id});
+                if (sep_armed) if (dev_opt) |*d| d.cancel();
             }
         }
 
@@ -422,29 +626,286 @@ const Daemon = struct {
         _ = writeAll(client_fd, resp);
     }
 
-    fn handleHttpConnection(self: *Daemon, fd: i32) void {
-        _ = self;
+    fn sendHttp(fd: i32, status: []const u8, content_type: []const u8, body: []const u8) void {
+        var hdr: [320]u8 = undefined;
+        const h = std.fmt.bufPrint(
+            &hdr,
+            "HTTP/1.1 {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+            .{ status, content_type, body.len },
+        ) catch return;
+        _ = writeAll(fd, h);
+        if (body.len > 0) _ = writeAll(fd, body);
+    }
+
+    fn readHttpRequest(fd: i32, buf: []u8) ?[]const u8 {
+        const tv = linux.timeval{ .sec = 1, .usec = 0 };
+        _ = linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.RCVTIMEO, @ptrCast(&tv), @sizeOf(linux.timeval));
+        var total: usize = 0;
+        var expected_total: ?usize = null;
+        while (total < buf.len) {
+            const rc = linux.read(fd, buf[total..].ptr, buf.len - total);
+            if (!cap.ok(rc)) break;
+            if (rc == 0) break;
+            total += rc;
+            if (expected_total == null) {
+                if (std.mem.indexOf(u8, buf[0..total], "\r\n\r\n")) |hdr_end| {
+                    const headers = buf[0..hdr_end];
+                    var cl: usize = 0;
+                    var lit = std.mem.splitSequence(u8, headers, "\r\n");
+                    while (lit.next()) |hline| {
+                        if (hline.len > 15 and std.ascii.eqlIgnoreCase(hline[0..15], "content-length:")) {
+                            cl = std.fmt.parseInt(usize, std.mem.trim(u8, hline[15..], " \t"), 10) catch 0;
+                        }
+                    }
+                    expected_total = hdr_end + 4 + cl;
+                }
+            }
+            if (expected_total) |exp| {
+                if (total >= exp) break;
+            }
+        }
+        if (total == 0) return null;
+        return buf[0..total];
+    }
+
+    fn validateEnrollToken(self: *const Daemon, provided: []const u8) bool {
+        if (provided.len != 32) return false;
+        var pbuf: [512]u8 = undefined;
+        const path = std.fmt.bufPrintSentinel(&pbuf, "{s}/enroll.token", .{self.cfg.run_dir}, 0) catch return false;
+        const rc = linux.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+        if (!cap.ok(rc)) return false;
+        const fd: i32 = @intCast(rc);
         defer _ = linux.close(fd);
-        var buf: [2048]u8 = undefined;
+        var buf: [128]u8 = undefined;
         const n = linux.read(fd, &buf, buf.len);
-        if (!cap.ok(n) or n == 0) return;
-        const req = buf[0..n];
-        if (std.mem.startsWith(u8, req, "GET /approve/")) {
-            var hdr: [256]u8 = undefined;
-            const h = std.fmt.bufPrint(&hdr, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {d}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", .{webauthn.approval_page_html.len}) catch return;
-            _ = writeAll(fd, h);
-            _ = writeAll(fd, webauthn.approval_page_html);
-            return;
+        if (!cap.ok(n) or n == 0) return false;
+        const line = std.mem.trim(u8, buf[0..n], " \t\r\n");
+        var it = std.mem.tokenizeScalar(u8, line, ' ');
+        const tok = it.next() orelse return false;
+        const exp_s = it.next() orelse return false;
+        const exp_ns = std.fmt.parseInt(u64, exp_s, 10) catch return false;
+        if (cap.boottimeNs() > exp_ns) return false;
+        return constantTimeEql(tok, provided);
+    }
+
+    fn consumeEnrollToken(self: *const Daemon) void {
+        var pbuf: [512]u8 = undefined;
+        const path = std.fmt.bufPrintSentinel(&pbuf, "{s}/enroll.token", .{self.cfg.run_dir}, 0) catch return;
+        _ = linux.unlink(path);
+    }
+
+    fn handleHttpConnection(self: *Daemon, fd: i32) void {
+        defer _ = linux.close(fd);
+        var buf: [4096]u8 = undefined;
+        const req = readHttpRequest(fd, &buf) orelse return;
+        const first_end = std.mem.indexOf(u8, req, "\r\n") orelse return;
+        const first_line = req[0..first_end];
+        var fl = std.mem.tokenizeScalar(u8, first_line, ' ');
+        const method = fl.next() orelse return;
+        const raw_target = fl.next() orelse return;
+        const target = if (std.mem.indexOfScalar(u8, raw_target, '?')) |q| raw_target[0..q] else raw_target;
+        const body = if (std.mem.indexOf(u8, req, "\r\n\r\n")) |he| req[he + 4 ..] else "";
+
+        if (std.mem.eql(u8, method, "GET")) {
+            if (std.mem.eql(u8, target, "/health")) {
+                var out: [160]u8 = undefined;
+                const j = std.fmt.bufPrint(&out, "{{\"status\":\"ok\",\"passkey_enrolled\":{},\"pending\":{}}}\n", .{
+                    self.passkey != null, self.pending.active,
+                }) catch return;
+                sendHttp(fd, "200 OK", "application/json", j);
+                return;
+            }
+            if (std.mem.eql(u8, target, "/") or std.mem.startsWith(u8, target, "/approve/")) {
+                sendHttp(fd, "200 OK", "text/html; charset=utf-8", webauthn.approval_page_html);
+                return;
+            }
+            if (std.mem.startsWith(u8, target, "/enroll/")) {
+                const tok = target["/enroll/".len..];
+                if (!self.validateEnrollToken(tok)) {
+                    sendHttp(fd, "403 Forbidden", "text/plain", "invalid or expired enrollment token\n");
+                    return;
+                }
+                sendHttp(fd, "200 OK", "text/html; charset=utf-8", webauthn.enroll_page_html);
+                return;
+            }
+            if (std.mem.startsWith(u8, target, "/api/enroll-info/")) {
+                const tok = target["/api/enroll-info/".len..];
+                if (!self.validateEnrollToken(tok)) {
+                    sendHttp(fd, "403 Forbidden", "text/plain", "invalid or expired enrollment token\n");
+                    return;
+                }
+                var chal: [32]u8 = undefined;
+                cap.fillRandom(&chal) catch {};
+                var b64_buf: [64]u8 = undefined;
+                const b64_chal = webauthn.base64UrlNoPadEncode(&chal, &b64_buf);
+                var out: [512]u8 = undefined;
+                const j = std.fmt.bufPrint(&out, "{{\"rp_id\":\"{s}\",\"origin\":\"{s}\",\"challenge_b64u\":\"{s}\"}}\n", .{
+                    self.cfg.webauthn_rp_id, self.cfg.webauthn_origin, b64_chal,
+                }) catch return;
+                sendHttp(fd, "200 OK", "application/json", j);
+                return;
+            }
+            if (std.mem.eql(u8, target, "/api/pending") or std.mem.startsWith(u8, target, "/api/pending/")) {
+                if (!self.pending.active or self.pending.verdict != .waiting) {
+                    sendHttp(fd, "404 Not Found", "application/json", "{\"error\":\"no_pending\"}\n");
+                    return;
+                }
+                if (std.mem.startsWith(u8, target, "/api/pending/")) {
+                    const id_s = target["/api/pending/".len..];
+                    const want_id = std.fmt.parseInt(u64, id_s, 10) catch 0;
+                    if (want_id != self.pending.req_id) {
+                        sendHttp(fd, "404 Not Found", "application/json", "{\"error\":\"id_mismatch\"}\n");
+                        return;
+                    }
+                }
+                var chal_b64: [64]u8 = undefined;
+                const chal_s = webauthn.base64UrlNoPadEncode(&self.pending.challenge, &chal_b64);
+                var cid_b64: [256]u8 = undefined;
+                const cid_s = if (self.passkey) |pk|
+                    webauthn.base64UrlNoPadEncode(pk.cred_id[0..pk.cred_id_len], &cid_b64)
+                else
+                    "";
+                var sum_esc: [320]u8 = undefined;
+                const sum_j = writeJsonEscaped(&sum_esc, self.pending.summary());
+                var out: [1024]u8 = undefined;
+                const j = std.fmt.bufPrint(
+                    &out,
+                    "{{\"id\":{d},\"action\":\"{s}\",\"risk\":\"{s}\",\"args_sha256\":\"{s}\",\"summary\":\"{s}\",\"trust_phrase\":\"{s}\",\"rp_id\":\"{s}\",\"challenge_b64u\":\"{s}\",\"cred_id_b64u\":\"{s}\"}}\n",
+                    .{
+                        self.pending.req_id,
+                        self.pending.action.name(),
+                        self.pending.action.riskLevel(),
+                        self.pending.hash_hex,
+                        sum_j,
+                        self.trustPhrase(),
+                        self.cfg.webauthn_rp_id,
+                        chal_s,
+                        cid_s,
+                    },
+                ) catch return;
+                sendHttp(fd, "200 OK", "application/json", j);
+                return;
+            }
+        } else if (std.mem.eql(u8, method, "POST")) {
+            if (std.mem.startsWith(u8, target, "/api/enroll/")) {
+                const tok = target["/api/enroll/".len..];
+                if (!self.validateEnrollToken(tok)) {
+                    sendHttp(fd, "403 Forbidden", "text/plain", "invalid or expired enrollment token\n");
+                    return;
+                }
+                const cid_b64 = webauthn.extractJsonString(body, "credId") orelse {
+                    sendHttp(fd, "400 Bad Request", "text/plain", "missing credId\n");
+                    return;
+                };
+                const pk_b64 = webauthn.extractJsonString(body, "pubkeySec1") orelse {
+                    sendHttp(fd, "400 Bad Request", "text/plain", "missing pubkeySec1\n");
+                    return;
+                };
+                var rec = webauthn.PasskeyRecord{};
+                const cid = webauthn.base64UrlDecode(cid_b64, &rec.cred_id) orelse {
+                    sendHttp(fd, "400 Bad Request", "text/plain", "invalid credId\n");
+                    return;
+                };
+                if (cid.len == 0) {
+                    sendHttp(fd, "400 Bad Request", "text/plain", "empty credId\n");
+                    return;
+                }
+                rec.cred_id_len = cid.len;
+                const pk = webauthn.base64UrlDecode(pk_b64, &rec.pubkey_sec1) orelse {
+                    sendHttp(fd, "400 Bad Request", "text/plain", "invalid pubkeySec1\n");
+                    return;
+                };
+                if (pk.len != 65 or rec.pubkey_sec1[0] != 0x04) {
+                    sendHttp(fd, "400 Bad Request", "text/plain", "expected 65-byte uncompressed P-256 key\n");
+                    return;
+                }
+                _ = std.crypto.sign.ecdsa.EcdsaP256Sha256.PublicKey.fromSec1(&rec.pubkey_sec1) catch {
+                    sendHttp(fd, "400 Bad Request", "text/plain", "invalid P-256 point\n");
+                    return;
+                };
+                savePasskeyFile(self.cfg.passkey_path, &rec) catch {
+                    sendHttp(fd, "500 Internal Server Error", "text/plain", "failed to save passkey\n");
+                    return;
+                };
+                self.passkey = rec;
+                self.consumeEnrollToken();
+                logMsg("enrolled iPhone WebAuthn passkey -> {s}", .{self.cfg.passkey_path});
+                sendHttp(fd, "200 OK", "application/json", "{\"ok\":true}\n");
+                return;
+            }
+            if (std.mem.startsWith(u8, target, "/api/assert/")) {
+                if (!self.pending.active or self.pending.verdict != .waiting) {
+                    sendHttp(fd, "404 Not Found", "text/plain", "no pending request\n");
+                    return;
+                }
+                const id_s = target["/api/assert/".len..];
+                const want_id = std.fmt.parseInt(u64, id_s, 10) catch 0;
+                if (want_id != self.pending.req_id) {
+                    sendHttp(fd, "404 Not Found", "text/plain", "request id mismatch\n");
+                    return;
+                }
+                const pk_ptr = &(self.passkey orelse {
+                    sendHttp(fd, "403 Forbidden", "text/plain", "no passkey enrolled\n");
+                    return;
+                });
+                const auth_b64 = webauthn.extractJsonString(body, "authenticatorData") orelse {
+                    sendHttp(fd, "400 Bad Request", "text/plain", "missing authenticatorData\n");
+                    return;
+                };
+                const cd_b64 = webauthn.extractJsonString(body, "clientDataJSON") orelse {
+                    sendHttp(fd, "400 Bad Request", "text/plain", "missing clientDataJSON\n");
+                    return;
+                };
+                const sig_b64 = webauthn.extractJsonString(body, "signature") orelse {
+                    sendHttp(fd, "400 Bad Request", "text/plain", "missing signature\n");
+                    return;
+                };
+                var auth_buf: [256]u8 = undefined;
+                var cd_buf: [1024]u8 = undefined;
+                var sig_buf: [128]u8 = undefined;
+                const auth_bytes = webauthn.base64UrlDecode(auth_b64, &auth_buf) orelse {
+                    sendHttp(fd, "400 Bad Request", "text/plain", "bad authenticatorData\n");
+                    return;
+                };
+                const cd_bytes = webauthn.base64UrlDecode(cd_b64, &cd_buf) orelse {
+                    sendHttp(fd, "400 Bad Request", "text/plain", "bad clientDataJSON\n");
+                    return;
+                };
+                const sig_bytes = webauthn.base64UrlDecode(sig_b64, &sig_buf) orelse {
+                    sendHttp(fd, "400 Bad Request", "text/plain", "bad signature\n");
+                    return;
+                };
+                const vr = webauthn.verifyAssertion(pk_ptr, .{
+                    .rp_id = self.cfg.webauthn_rp_id,
+                    .expected_origin = self.cfg.webauthn_origin,
+                    .expected_challenge = self.pending.challenge,
+                    .authenticator_data = auth_bytes,
+                    .client_data_json = cd_bytes,
+                    .signature_der = sig_bytes,
+                }) catch |e| {
+                    logMsg("WebAuthn assertion rejected: {s}", .{@errorName(e)});
+                    sendHttp(fd, "403 Forbidden", "text/plain", @errorName(e));
+                    return;
+                };
+                if (vr.new_sign_count > 0) {
+                    savePasskeyFile(self.cfg.passkey_path, pk_ptr) catch {};
+                }
+                self.pending.verdict = .webauthn_ok;
+                logMsg("WebAuthn Face ID assertion verified for req {d}", .{self.pending.req_id});
+                sendHttp(fd, "200 OK", "application/json", "{\"ok\":true}\n");
+                return;
+            }
+            if (std.mem.startsWith(u8, target, "/api/deny/")) {
+                if (self.pending.active) {
+                    const id_s = target["/api/deny/".len..];
+                    const want_id = std.fmt.parseInt(u64, id_s, 10) catch 0;
+                    if (want_id == self.pending.req_id) self.pending.verdict = .denied;
+                }
+                sendHttp(fd, "200 OK", "application/json", "{\"ok\":true}\n");
+                return;
+            }
         }
-        if (std.mem.startsWith(u8, req, "GET /health")) {
-            const body = "{\"status\":\"ok\"}\n";
-            var hdr: [192]u8 = undefined;
-            const h = std.fmt.bufPrint(&hdr, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{body.len}) catch return;
-            _ = writeAll(fd, h);
-            _ = writeAll(fd, body);
-            return;
-        }
-        _ = writeAll(fd, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        sendHttp(fd, "404 Not Found", "text/plain", "not found\n");
     }
 
     fn run(self: *Daemon) !noreturn {
@@ -516,6 +977,12 @@ fn cmdDaemon(args: []const [:0]const u8) !void {
             cfg.mock_sensor = v;
         } else if (std.mem.eql(u8, a, "--webauthn-port")) {
             cfg.webauthn_port = try std.fmt.parseInt(u16, v, 10);
+        } else if (std.mem.eql(u8, a, "--webauthn-rp-id")) {
+            cfg.webauthn_rp_id = v;
+        } else if (std.mem.eql(u8, a, "--webauthn-origin")) {
+            cfg.webauthn_origin = v;
+        } else if (std.mem.eql(u8, a, "--passkey-path")) {
+            cfg.passkey_path = v;
         } else if (std.mem.eql(u8, a, "--timeout-ms")) {
             cfg.timeout_ms = try std.fmt.parseInt(u64, v, 10);
         } else if (std.mem.eql(u8, a, "--sao-exe-sha256")) {
@@ -543,6 +1010,7 @@ fn cmdDaemon(args: []const [:0]const u8) !void {
     };
     cap.lockSecretMemory(@ptrCast(&d.kp.secret_key), @sizeOf(@TypeOf(d.kp.secret_key)));
     d.state.boot_pw_cleared = cfg.boot_pw_cleared;
+    d.passkey = loadPasskeyFile(cfg.passkey_path);
     try cap.fillRandom(&d.boot_gen);
 
     const phrase = generateTrustPhrase(&d.trust_phrase_buf);
@@ -565,7 +1033,9 @@ fn cmdDaemon(args: []const [:0]const u8) !void {
     d.sao_sock = try makeUnixListener(sao_path, 0o666);
     if (cfg.webauthn_port > 0) {
         d.http_sock = try makeTcpLoopbackListener(cfg.webauthn_port);
-        logMsg("WebAuthn approval UI listening on 127.0.0.1:{d} (for Tailscale Serve :8444)", .{cfg.webauthn_port});
+        logMsg("WebAuthn approval UI listening on 127.0.0.1:{d} (origin={s}, passkey={})", .{
+            cfg.webauthn_port, cfg.webauthn_origin, d.passkey != null,
+        });
     }
 
     logMsg("ready in {s} (uid={d}, trust_phrase={s})", .{ cfg.run_dir, cfg.uid, d.trustPhrase() });
@@ -629,18 +1099,20 @@ fn cmdStatus(args: []const [:0]const u8) !void {
     var sep_path: [:0]const u8 = "/dev/sep-bio";
     var rearm_path: [:0]const u8 = "/dev/sep-bio-rearm";
     var run_dir: []const u8 = "/run/biogate";
+    var passkey_path: [:0]const u8 = "/var/lib/touchid/passkey";
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         if (i + 1 >= args.len) return error.Usage;
         const a = args[i];
         const v = args[i + 1];
         i += 1;
-        if (std.mem.eql(u8, a, "--sep-device")) sep_path = v else if (std.mem.eql(u8, a, "--sep-rearm")) rearm_path = v else if (std.mem.eql(u8, a, "--run-dir")) run_dir = v else return error.Usage;
+        if (std.mem.eql(u8, a, "--sep-device")) sep_path = v else if (std.mem.eql(u8, a, "--sep-rearm")) rearm_path = v else if (std.mem.eql(u8, a, "--run-dir")) run_dir = v else if (std.mem.eql(u8, a, "--passkey-path")) passkey_path = v else return error.Usage;
     }
 
     var pk_path_buf: [512]u8 = undefined;
     const pk_path = try std.fmt.bufPrintSentinel(&pk_path_buf, "{s}/pubkey", .{run_dir}, 0);
     const has_pk = cap.loadPubkeyFile(pk_path) != null;
+    const has_passkey = loadPasskeyFile(passkey_path) != null;
 
     var out: [512]u8 = undefined;
     if (sep_bio.AppleSepDevice.open(sep_path, rearm_path)) |dev_c| {
@@ -648,13 +1120,13 @@ fn cmdStatus(args: []const [:0]const u8) !void {
         defer dev.close();
         const info = dev.getInfo() catch sep_bio.SepBioInfo{};
         const lo = dev.lockoutState() catch sep_bio.SepBioLockout{};
-        const s = try std.fmt.bufPrint(&out, "pubkey_ready={}\nlid_closed={}\nsep_device=present\nsep_abi={d}\nsensor_present={d}\nenrolled={d}/{d}\nlockout_locked={d}\nlockout_failures={d}\n", .{
-            has_pk, sep_bio.isLidClosed(), info.version, info.sensor_present, info.enrolled, info.capacity, lo.locked, lo.failures,
+        const s = try std.fmt.bufPrint(&out, "pubkey_ready={}\npasskey_enrolled={}\nlid_closed={}\nsep_device=present\nsep_abi={d}\nsensor_present={d}\nenrolled={d}/{d}\nlockout_locked={d}\nlockout_failures={d}\n", .{
+            has_pk, has_passkey, sep_bio.isLidClosed(), info.version, info.sensor_present, info.enrolled, info.capacity, lo.locked, lo.failures,
         });
         _ = writeAll(1, s);
     } else |_| {
-        const s = try std.fmt.bufPrint(&out, "pubkey_ready={}\nlid_closed={}\nsep_device=absent\n", .{
-            has_pk, sep_bio.isLidClosed(),
+        const s = try std.fmt.bufPrint(&out, "pubkey_ready={}\npasskey_enrolled={}\nlid_closed={}\nsep_device=absent\n", .{
+            has_pk, has_passkey, sep_bio.isLidClosed(),
         });
         _ = writeAll(1, s);
     }
@@ -789,6 +1261,31 @@ fn cmdEnroll(args: []const [:0]const u8) !void {
     }
 }
 
+fn cmdEnrollPasskey(args: []const [:0]const u8) !void {
+    var run_dir: []const u8 = "/run/biogate";
+    var origin: []const u8 = "https://asahi-guix.tailbf68ad.ts.net:8446";
+    var ttl_s: u64 = 180;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        if (i + 1 >= args.len) return error.Usage;
+        const a = args[i];
+        const v = args[i + 1];
+        i += 1;
+        if (std.mem.eql(u8, a, "--run-dir")) run_dir = v else if (std.mem.eql(u8, a, "--origin")) origin = v else if (std.mem.eql(u8, a, "--ttl")) ttl_s = try std.fmt.parseInt(u64, v, 10) else return error.Usage;
+    }
+    var rnd: [16]u8 = undefined;
+    try cap.fillRandom(&rnd);
+    var tok_hex: [32]u8 = undefined;
+    _ = cap.encodeHex(&rnd, &tok_hex);
+    const exp_ns = cap.boottimeNs() + ttl_s * std.time.ns_per_s;
+    var content_buf: [96]u8 = undefined;
+    const content = try std.fmt.bufPrint(&content_buf, "{s} {d}\n", .{ tok_hex, exp_ns });
+    try writeAtomicFile(run_dir, "enroll.token", content, 0o600);
+    var out_buf: [512]u8 = undefined;
+    const msg = try std.fmt.bufPrint(&out_buf, "Open on iPhone Safari (valid {d}s, single-use):\n{s}/enroll/{s}\n", .{ ttl_s, origin, tok_hex });
+    _ = writeAll(1, msg);
+}
+
 pub fn main(init: std.process.Init.Minimal) !void {
     var args_buf: [64][:0]const u8 = undefined;
     var argc: usize = 0;
@@ -800,7 +1297,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         argc += 1;
     }
     if (argc == 0) {
-        logMsg("usage: biogate daemon|request|exec|status|enroll [flags]", .{});
+        logMsg("usage: biogate daemon|request|exec|status|enroll|enroll-passkey [flags]", .{});
         linux.exit_group(2);
     }
     const sub = args_buf[0];
@@ -815,6 +1312,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
         cmdStatus(rest)
     else if (std.mem.eql(u8, sub, "enroll"))
         cmdEnroll(rest)
+    else if (std.mem.eql(u8, sub, "enroll-passkey"))
+        cmdEnrollPasskey(rest)
     else
         error.Usage;
 
@@ -828,4 +1327,135 @@ test "biogate imports all sub-module tests" {
     _ = cap;
     _ = sep_bio;
     _ = webauthn;
+}
+
+test "WebAuthn HTTP endpoints: enroll -> pending -> signed P-256 assert -> webauthn_ok" {
+    const t = std.testing;
+    const EcdsaP256 = std.crypto.sign.ecdsa.EcdsaP256Sha256;
+    const Sha256 = std.crypto.hash.sha2.Sha256;
+
+    const tmp_dir = "/tmp/biogate-http-unit";
+    _ = linux.mkdir(tmp_dir, 0o700);
+    const pk_path = "/tmp/biogate-http-unit/passkey";
+    _ = linux.unlink(pk_path);
+    defer _ = linux.unlink(pk_path);
+    defer _ = linux.unlink("/tmp/biogate-http-unit/enroll.token");
+
+    const seed: [cap.Ed25519.KeyPair.seed_length]u8 = @splat(0x21);
+    var d = Daemon{
+        .cfg = .{
+            .run_dir = tmp_dir,
+            .passkey_path = pk_path,
+            .webauthn_rp_id = "asahi-guix.tailbf68ad.ts.net",
+            .webauthn_origin = "https://asahi-guix.tailbf68ad.ts.net:8446",
+        },
+        .kp = try cap.Ed25519.KeyPair.generateDeterministic(seed),
+        .boot_gen = @splat(0x11),
+        .state = policy.biogate_init(),
+    };
+    const phrase = "cobalt-cedar";
+    @memcpy(d.trust_phrase_buf[0..phrase.len], phrase);
+    d.trust_phrase_len = phrase.len;
+
+    const httpRoundtrip = struct {
+        fn run(daemon: *Daemon, raw_req: []const u8, out: []u8) []const u8 {
+            var fds: [2]i32 = undefined;
+            _ = linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds);
+            _ = writeAll(fds[1], raw_req);
+            _ = linux.shutdown(fds[1], linux.SHUT.WR);
+            daemon.handleHttpConnection(fds[0]);
+            var n: usize = 0;
+            while (n < out.len) {
+                const rc = linux.read(fds[1], out[n..].ptr, out.len - n);
+                if (!cap.ok(rc) or rc == 0) break;
+                n += rc;
+            }
+            _ = linux.close(fds[1]);
+            return out[0..n];
+        }
+    }.run;
+
+    // 1. Write valid one-time enroll token and enroll a fresh P-256 passkey.
+    const tok_hex = "0123456789abcdef0123456789abcdef";
+    var tok_line_buf: [96]u8 = undefined;
+    const tok_line = try std.fmt.bufPrint(&tok_line_buf, "{s} {d}\n", .{ tok_hex, cap.boottimeNs() + 60 * std.time.ns_per_s });
+    try writeAtomicFile(tmp_dir, "enroll.token", tok_line, 0o600);
+
+    const p256_seed: [EcdsaP256.KeyPair.seed_length]u8 = @splat(0x55);
+    const p256_kp = try EcdsaP256.KeyPair.generateDeterministic(p256_seed);
+    const sec1 = p256_kp.public_key.toUncompressedSec1();
+    var pk_b64: [128]u8 = undefined;
+    const pk_s = webauthn.base64UrlNoPadEncode(&sec1, &pk_b64);
+    var cid_b64: [32]u8 = undefined;
+    const cid_s = webauthn.base64UrlNoPadEncode("iphone-cred-1", &cid_b64);
+
+    var body_buf: [512]u8 = undefined;
+    const enroll_body = try std.fmt.bufPrint(&body_buf, "{{\"credId\":\"{s}\",\"pubkeySec1\":\"{s}\"}}", .{ cid_s, pk_s });
+    var req_buf: [1024]u8 = undefined;
+    const enroll_req = try std.fmt.bufPrint(&req_buf, "POST /api/enroll/{s} HTTP/1.1\r\nContent-Length: {d}\r\n\r\n{s}", .{ tok_hex, enroll_body.len, enroll_body });
+    var resp_buf: [2048]u8 = undefined;
+    const r1 = httpRoundtrip(&d, enroll_req, &resp_buf);
+    try t.expect(std.mem.startsWith(u8, r1, "HTTP/1.1 200 OK"));
+    try t.expect(d.passkey != null);
+
+    // Token must be single-use (second POST -> 403).
+    const r1_replay = httpRoundtrip(&d, enroll_req, &resp_buf);
+    try t.expect(std.mem.startsWith(u8, r1_replay, "HTTP/1.1 403 Forbidden"));
+
+    // 2. Stage pending request and query GET /api/pending.
+    const args_h = cap.computeArgsHash(.root_herd_op, "restart tailscaled");
+    var hash_hex: [64]u8 = undefined;
+    _ = cap.encodeHex(&args_h, &hash_hex);
+    const nonce: [16]u8 = @splat(0x42);
+    const chal = webauthn.computeChallenge(nonce, args_h);
+    d.pending = .{
+        .active = true,
+        .req_id = 7,
+        .action = .root_herd_op,
+        .args_hash = args_h,
+        .hash_hex = hash_hex,
+        .summary_len = 18,
+        .nonce = nonce,
+        .challenge = chal,
+        .verdict = .waiting,
+    };
+    @memcpy(d.pending.summary_buf[0..18], "restart tailscaled");
+
+    const r2 = httpRoundtrip(&d, "GET /api/pending HTTP/1.1\r\n\r\n", &resp_buf);
+    try t.expect(std.mem.startsWith(u8, r2, "HTTP/1.1 200 OK"));
+    try t.expect(std.mem.indexOf(u8, r2, "\"action\":\"root_herd_op\"") != null);
+    try t.expect(std.mem.indexOf(u8, r2, "\"trust_phrase\":\"cobalt-cedar\"") != null);
+
+    // 3. Build real signed P-256 WebAuthn assertion and POST /api/assert/7.
+    var chal_b64: [64]u8 = undefined;
+    const chal_s = webauthn.base64UrlNoPadEncode(&chal, &chal_b64);
+    var cd_buf: [256]u8 = undefined;
+    const cd_json = try std.fmt.bufPrint(&cd_buf, "{{\"type\":\"webauthn.get\",\"challenge\":\"{s}\",\"origin\":\"{s}\"}}", .{ chal_s, d.cfg.webauthn_origin });
+    var auth_data: [37]u8 = undefined;
+    var rph: [32]u8 = undefined;
+    Sha256.hash(d.cfg.webauthn_rp_id, &rph, .{});
+    @memcpy(auth_data[0..32], &rph);
+    auth_data[32] = webauthn.FLAG_UP | webauthn.FLAG_UV;
+    std.mem.writeInt(u32, auth_data[33..37], 1, .big);
+    var cd_hash: [32]u8 = undefined;
+    Sha256.hash(cd_json, &cd_hash, .{});
+    var signer = try p256_kp.signer(null);
+    signer.update(&auth_data);
+    signer.update(&cd_hash);
+    const sig = try signer.finalize();
+    var der_buf: [EcdsaP256.Signature.der_encoded_length_max]u8 = undefined;
+    const der = sig.toDer(&der_buf);
+
+    var ad_b64: [128]u8 = undefined;
+    var cd_b64: [512]u8 = undefined;
+    var sg_b64: [160]u8 = undefined;
+    const assert_body = try std.fmt.bufPrint(&body_buf, "{{\"authenticatorData\":\"{s}\",\"clientDataJSON\":\"{s}\",\"signature\":\"{s}\"}}", .{
+        webauthn.base64UrlNoPadEncode(&auth_data, &ad_b64),
+        webauthn.base64UrlNoPadEncode(cd_json, &cd_b64),
+        webauthn.base64UrlNoPadEncode(der, &sg_b64),
+    });
+    const assert_req = try std.fmt.bufPrint(&req_buf, "POST /api/assert/7 HTTP/1.1\r\nContent-Length: {d}\r\n\r\n{s}", .{ assert_body.len, assert_body });
+    const r3 = httpRoundtrip(&d, assert_req, &resp_buf);
+    try t.expect(std.mem.startsWith(u8, r3, "HTTP/1.1 200 OK"));
+    try t.expectEqual(PendingVerdict.webauthn_ok, d.pending.verdict);
 }

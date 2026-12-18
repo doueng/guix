@@ -35,7 +35,7 @@
  :capability-gates
  {:biogate-socket "/run/biogate/req.sock"
   :biogate-pubkey "/run/biogate/pubkey"
-  :phone-origin-port 8444
+  :phone-origin-port 8446
   :routing {:laptop-timeout-ms 15000
             :phone-timeout-ms 60000
             :escalate-to-phone true}

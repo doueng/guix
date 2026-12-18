@@ -9,7 +9,7 @@
 (checkout (name "eko") (commit "f2bfcd3ff6872ba2effe782ceefff845dc90817e") (sha256 "04kvf90qw6rp0l1phagyja8rlsz0m1m2pj8npjjq4z3ymm377wbr"))
 (checkout (name "kaj") (commit "f229a28a74ce4842e0992ef97675194e010a9301") (sha256 "1bxizm08zdy9mz0f2i7iii55p8bngpx2cchx2hwgrq6p4a2xa1ym"))
 (checkout (name "second-brain") (commit "4fce63c2fbcf53fc67287eb6c7339f5728e800e4") (sha256 "08hbcx710iig83qh1z7allrs5pwjny59l1wddyhxgkv7hiw27yra"))
-(checkout (name "segel") (commit "caabad6662da5a35728ec4d402994ba616f5cb5e") (sha256 "06gz89qjxvsfk7aqbqsikzwca7xpn3kzda6j68gxgh8sd39j0mw6"))
+(checkout (name "segel") (commit "55eeae0acc06677b98733a1332c720502dbb00dd") (sha256 "0imf238fcpj45hv6b9qfhghdg7yfvgh6zl4h0vpawjg1d4k6rb4p"))
 (checkout (name "skal") (commit "295bb16bbc0ad5c277105a61f4a0dd76d9793f54") (sha256 "0c6axi81541w42n2r4ni3nyqpa7m21gsa7dl6pq2afcsbigj7syf"))
 (checkout (name "snabb") (commit "d037a9153f5ae1f382c440b4842a22abaf73b04c") (sha256 "0gg5rlscns05acqv5b4rbhj2cxqk1hwj341dwgmwi8a8j986pkvw"))
 (checkout (name "socratic") (commit "264f23b374ec7684b5d9b9031524e10d53e658cb") (sha256 "0x494zqnxkqks5286lzjpsb5g7c15b23k72iljj3hvpdivpxw6ap"))

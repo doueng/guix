@@ -182,8 +182,9 @@ rerun desktop/bin/checkouts bump ~a" name commit added path name)))))
                     (mkdir-p "deps/snabb/deps")
                     (symlink "../../virke" "deps/snabb/deps/virke")))))))))))
 
-(define (checkout-package label dir)
-  "Load guix.scm from checkout DIR in a fresh module and return its package.
+(define* (checkout-package label dir #:key (symbol #f))
+  "Load guix.scm from checkout DIR in a fresh module and return its package
+(or the variable bound to SYMBOL in that module when SYMBOL is given).
 Its snabb is SNABB_DIR, the pinned snabb unless set; its deps/virke, when
 build.zig.zon names it, is VIRKE_DIR, the pinned virke unless set."
   (let ((recipe (string-append dir "/guix.scm"))
@@ -198,8 +199,12 @@ build.zig.zon names it, is VIRKE_DIR, the pinned virke unless set."
       (lambda ()
         (let ((pkg (save-module-excursion
                     (lambda ()
-                      (set-current-module (make-fresh-user-module))
-                      (primitive-load recipe)))))
+                      (let ((mod (make-fresh-user-module)))
+                        (set-current-module mod)
+                        (let ((val (primitive-load recipe)))
+                          (if symbol
+                              (module-ref mod symbol)
+                              val)))))))
           (unless (package? pkg)
             (error (string-append label ": recipe did not end in a package:") recipe pkg))
           (if (virke-path-dep? dir) (with-virke pkg) pkg)))

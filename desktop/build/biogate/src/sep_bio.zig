@@ -224,6 +224,42 @@ pub const AppleSepDevice = struct {
         return att;
     }
 
+    /// Arm /dev/sep-bio verification (non-blocking). Caller must enforce the 500ms
+    /// settle-before-arm guard before calling startVerify.
+    pub fn startVerify(self: *const AppleSepDevice, nonce: [SEP_BIO_NONCE_LEN]u8) !void {
+        if (self.lockoutState()) |lo| {
+            if (lo.locked != 0) return error.LockedOut;
+        } else |_| {}
+        var start: SepBioVerifyStart = .{ .nonce = nonce };
+        const src = linux.ioctl(self.bio_fd, IOCTL_VERIFY_START, @intFromPtr(&start));
+        if (!cap.ok(src)) return error.VerifyStartFailed;
+    }
+
+    /// Single non-blocking poll of an armed /dev/sep-bio verification.
+    /// Returns null while still waiting for a finger press.
+    pub fn pollVerify(self: *const AppleSepDevice) ?VerifyOutcome {
+        var poll: SepBioVerifyPoll = .{};
+        const prc = linux.ioctl(self.bio_fd, IOCTL_VERIFY_POLL, @intFromPtr(&poll));
+        if (!cap.ok(prc)) {
+            self.cancel();
+            return .{ .device_error = linux.errno(prc) };
+        }
+        if (poll.state == SEP_BIO_STATE_DONE) {
+            if (poll.result == SEP_BIO_MATCH) {
+                return .{ .matched = .{ .uuid = poll.uuid, .token = poll.token } };
+            }
+            return .no_match;
+        }
+        if (poll.state == SEP_BIO_STATE_FAILED) {
+            if (poll.status == SEP_BIO_STATUS_LOCKOUT) {
+                const lo = self.lockoutState() catch SepBioLockout{ .locked = 1 };
+                return .{ .locked_out = lo };
+            }
+            return .no_match;
+        }
+        return null;
+    }
+
     /// Arm /dev/sep-bio verification after enforcing the 500ms tap-ambush settle
     /// guard, then poll until match, lockout, failure, or timeout.
     pub fn verifyWithSettleGuard(
@@ -244,36 +280,14 @@ pub const AppleSepDevice = struct {
             _ = linux.nanosleep(&ts, null);
         }
 
-        // Check lockout state up front.
-        if (self.lockoutState()) |lo| {
-            if (lo.locked != 0) return .{ .locked_out = lo };
-        } else |_| {}
-
-        var start: SepBioVerifyStart = .{ .nonce = nonce };
-        const src = linux.ioctl(self.bio_fd, IOCTL_VERIFY_START, @intFromPtr(&start));
-        if (!cap.ok(src)) return .{ .device_error = linux.errno(src) };
+        self.startVerify(nonce) catch |e| switch (e) {
+            error.LockedOut => return .{ .locked_out = self.lockoutState() catch SepBioLockout{ .locked = 1 } },
+            else => return .{ .device_error = .IO },
+        };
 
         const deadline_ns = cap.boottimeNs() + timeout_ms * std.time.ns_per_ms;
         while (cap.boottimeNs() < deadline_ns) {
-            var poll: SepBioVerifyPoll = .{};
-            const prc = linux.ioctl(self.bio_fd, IOCTL_VERIFY_POLL, @intFromPtr(&poll));
-            if (!cap.ok(prc)) {
-                self.cancel();
-                return .{ .device_error = linux.errno(prc) };
-            }
-            if (poll.state == SEP_BIO_STATE_DONE) {
-                if (poll.result == SEP_BIO_MATCH) {
-                    return .{ .matched = .{ .uuid = poll.uuid, .token = poll.token } };
-                }
-                return .no_match;
-            }
-            if (poll.state == SEP_BIO_STATE_FAILED) {
-                if (poll.status == SEP_BIO_STATUS_LOCKOUT) {
-                    const lo = self.lockoutState() catch SepBioLockout{ .locked = 1 };
-                    return .{ .locked_out = lo };
-                }
-                return .no_match;
-            }
+            if (self.pollVerify()) |out| return out;
             const ts = linux.timespec{ .sec = 0, .nsec = 25 * std.time.ns_per_ms };
             _ = linux.nanosleep(&ts, null);
         }
