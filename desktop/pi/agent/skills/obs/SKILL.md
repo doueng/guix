@@ -1,47 +1,71 @@
 ---
 name: obs
-description: "Query laptop metrics, logs and spans with obs: memory, CPU, swap, battery, temp, service/segel/Rex/Chrome/varv logs and durations. Use before guessing at a measurable cause."
+description: >-
+  Debug this Asahi M1 Guix laptop before guessing at a cause. Use to inspect
+  live/historical metrics, logs, OOM kills, crashes, and spans (`obs`), run
+  cross-system Datalog or time-travel queries (`facts`, `factd`, `snabb.facts`),
+  diagnose failed `make switch`/`make home`/`make system` Guix builds or
+  Shepherd services (`herd`, `/var/log/guix/drvs`), or inspect live desktop
+  state (`segel`, `kaj`, `roder`, `make status`, `make doctor`).
 ---
 
-# Observability with obs
+# Laptop Debugging (`obs`, `facts`, Guix & Shepherd)
 
+Measure first; never guess at a cause or touch the user's live Chrome/segel windows in tests.
+
+## 1. Cross-system facts & time travel (`facts` / `factd` / `snabb.facts`)
+Single-writer mmap EAVT store (`~/.local/state/virke-facts`, rings in `$XDG_RUNTIME_DIR/virke-facts/rings/*.ring`, daemon `factd`).
+```bash
+facts status                                        # store + factd stats (manifest-gen, datoms, rejected-privacy)
+factd ping && herd status factd                     # daemon health (rollback: herd stop factd)
+facts range 15m                                     # recent datoms across all producers
+facts entity segel/frame main                       # all datoms for deterministic (ns, key) entity
+facts as-of desktop/session main :segel/checkpoint  # latest (or pass epoch-ns) value
+facts watch :segel/frame-miss? :obs/psi-full-ms     # zero-polling live stream
+facts q '{:find [?draw ?psi] :since "2h" :where [[?f :segel/frame-draw-us ?draw ?t] [(> ?draw 16600)] [?h :obs/psi-some-ms ?psi ?th] [(near? ?t ?th 2000)] [(> ?psi 20)]]}'
+```
+Producers: `obs-sampler` (`:obs/*`, `:proc/*`), `segel` (`:segel/*`), `roder` (`:roder/*`, 10 s aggregates only), `eko` (`:eko/*`, metadata only), `skal` (`:skal/*`), `tern` (`:tern/*`), `varv` (`:varv/*`). Privacy redaction: `facts forget --entity <id>` or `--key <ns> <key>`. Time Machine: `facts checkpoint`, `facts-restore --dry-run`, `segel ctl '[:scrub]'`.
+
+## 2. Metrics, logs, kills & spans (`obs`)
 `obs` (`~/.local/bin/obs`) outputs EDN (`--json` for JSON), UTC timestamps. Ages: `30s`, `10m`, `2h`, `1d`, `1w`, `today`.
-
-## Metrics (1-min samples in `~/.local/state/obs/obs.db`; 14d procs, 90d host)
 ```bash
-obs now                                              # live snapshot
-obs mem --since today --by group                     # group totals (PSS; RSS for root procs)
-obs mem --since today --top 10                       # per-label peak/mean/now/swap
-obs mem --label 'varv sandbox' --since 1d --bucket 1h
+obs now                                             # live snapshot
+obs mem --since today --by group                    # group totals (PSS; RSS for root)
+obs mem --since today --top 10                      # per-label peak/mean/now/swap
 obs cpu --since 1h --by group
-obs host --since 1d --bucket 1h                      # mem, swap, CPU, temp, power, battery
-obs pressure --since 6h --bucket 10m                 # vmstat deltas (allocstall/refault/swap/PSI)
-obs cmdline --label nvim                             # or --pid P
+obs host --since 1d --bucket 1h                     # mem, swap, CPU, temp, power, battery
+obs pressure --since 6h --bucket 10m                # vmstat deltas (allocstall/refault/swap/PSI)
+obs cmdline --label nvim                            # or --pid P
+obs logs --source varv-super --since 30m            # obs logs lists all sources
+obs events --since 2h --kind 'worker|ask' --thread T542
+obs kills --since 1w                                # earlyoom kills (--list for details)
+obs crashes --since 1w                              # Home service crashes/disables
+obs triage                                          # anomalies (--state: filed); obs alert --list
+obs trace --summary --since 1d                      # or --name varv.turn / --slow 10000 / --id TRACE
 ```
-Collector stores top 40 procs ≥20 MB or ≥100 ms CPU (small procs omitted).
+Collector (`obs.db`) stores top 40 procs ≥20 MB or ≥100 ms CPU (14 d procs, 90 d host). `system:*` under `/var/log` are root-only.
 
-## Logs & alerts
+## 3. Guix switch/build & Shepherd diagnostics
 ```bash
-obs logs                                             # list sources
-obs logs --source varv-super --since 30m
-obs logs --source wireplumber --since 1h --grep 'error|fail' -n 50
-obs events --since 2h --kind 'worker|ask' --thread T243
-obs kills --since 1w                                 # earlyoom kills (--list for details)
-obs crashes --since 1w                               # Home service crashes/disables
-obs alert --list                                     # notifications sent
-obs triage                                           # anomalies (--state: filed)
+cd ~/guix && make status                            # stale processes, pending generations, drift
+cd ~/guix && make doctor                            # disk, cores, failing services, Worker workspaces, alerts
+herd status                                         # Home Shepherd services (factd, obs-collector, varv-*, ...)
+sudo herd status                                    # passwordless sudo; check "Replacement pending" on roder/etc.
+guix home list-generations | tail -n 10             # confirm whether Home actually switched
+guix system list-generations | tail -n 10           # confirm whether System actually switched
+find /var/log/guix/drvs -type f -mmin -40 -printf "%T@ %Tc %p\n" | sort -n | tail -n 20
+zcat /var/log/guix/drvs/<xx>/<hash>-<pkg>.drv.gz | tail -n 50
+guix build -L ~/guix/modules -e '(@ (engstrand packages <pkg>) <pkg>)'  # repro single pkg (or <PKG>_DIR=/path)
+sudo /run/current-system/profile/bin/guix offload status
 ```
-Sources: `shepherd`, Home service logs, `segel` (time-of-day only), `segel-session`, `rex`, `chrome` (no dates), `varv-jobs`, `earlyoom-kills`, `system-public` (offload/DNS/earlyoom copied from root logs). `system:*` under `/var/log` are root-only (ask user).
+Check `ls -lt ~/.local/state/guix-checkouts` to verify pinned checkout store links updated.
 
-## Spans
+## 4. Live desktop inspection (read-only)
 ```bash
-obs trace --summary --since 1d
-obs trace --name varv.turn --since 2h
-obs trace --slow 10000 --since 1h
-obs trace --id TRACE
+segel ctl '[:hyprctl "clients"]'                    # or activewindow (never send destructive ctl to user's socket)
+kaj ctl status                                      # live Kaj tabs/panes
+roder state                                         # active app/layer, grab state, p50/p99 key latency
 ```
-Span names: `varv.{turn,llm,tool,worker}`, `make-{switch,home,system}`, `heavy.{wait,hold}`, `stale.refresh-fix`, `brygga.key-to-frame`.
-Emit spans via `(obs.span/with-span "name" {:k v} body)`, `obs run NAME -- CMD`, `obs begin`/`end`, or JSONL to `~/.local/state/obs/spans.jsonl` (`traceId`, `spanId`, `parentSpanId`, `name`, `start`, `ms`, `status`, `attributes`).
 
-## Health & tests
-`obs status` checks collector age/size; `make refresh` restarts a down collector. Tests use `OBS_DIR` for a scratch store.
+## Look up the rest
+- Datalog correlation recipes, full `virke.facts` attribute catalog, Time Machine & Guix/offload troubleshooting → [references/recipes.md](references/recipes.md)

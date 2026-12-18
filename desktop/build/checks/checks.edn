@@ -88,7 +88,8 @@
    :paths ["desktop/bin/obs" "desktop/lib/obs/**" "desktop/build/obs/**" "modules/engstrand/features/obs.scm" "desktop/build/switch/switch.bb"
            "desktop/build/obs-sampler/**" "modules/engstrand/packages/obs-sampler.scm"
            "desktop/pi/agent/skills/obs/**"]
-   :checks ["snabb desktop/build/obs-sampler/built.clj test" "snabb desktop/build/obs/test.bb" "snabb desktop/build/obs/triage-test.bb"]
+   :checks ["snabb desktop/build/obs-sampler/built.clj test" "snabb desktop/build/obs/test.bb" "snabb desktop/build/obs/triage-test.bb"
+            "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/obs"]
    :slow ["guix build -L modules -e '(@ (engstrand packages obs-sampler) obs-sampler)'"]}
   {:name "system hud"
    :paths ["desktop/bin/system-hud" "desktop/lib/system_hud.clj" "desktop/build/system-hud/**"]

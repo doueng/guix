@@ -5,7 +5,8 @@
   ["varv" "skal" "ghostty" "git" "jj" "jjui"
    "keybindings" "sway" "segel" "vimium" "design"])
 
-(def claude-skills ["explain" "kaj"])
+(def claude-skills ["explain" "kaj" "obs"])
+(def agy-skills ["obs"])
 
 (defn packages [repo-desktop home varv-checkout]
   (vec
@@ -17,6 +18,8 @@
      {:dir (str repo-desktop "/configs") :target (str home "/.gemini/config") :package "antigravity" :ignores []}]
     (for [skill claude-skills]
       {:dir (str repo-desktop "/pi/agent/skills") :target (str home "/.claude/skills/" skill) :package skill :ignores []})
+    (for [skill agy-skills]
+      {:dir (str repo-desktop "/pi/agent/skills") :target (str home "/.gemini/config/skills/" skill) :package skill :ignores []})
     (when varv-checkout
       [{:dir varv-checkout :target (str home "/.local/bin") :package "bin" :ignores [] :external? true}
        {:dir varv-checkout :target (str home "/.config/varv") :package "config" :ignores [] :external? true}]))))
@@ -32,6 +35,8 @@
        [(str desktop "/configs/antigravity") ".gemini/config" "desktop/configs/antigravity"]]
       (for [skill claude-skills]
         [(str desktop "/pi/agent/skills/" skill) (str ".claude/skills/" skill) (str "desktop/pi/agent/skills/" skill)])
+      (for [skill agy-skills]
+        [(str desktop "/pi/agent/skills/" skill) (str ".gemini/config/skills/" skill) (str "desktop/pi/agent/skills/" skill)])
       (when (and varv-checkout (fs/directory? varv-checkout))
         [[(str varv-checkout "/bin") ".local/bin" (str varv-checkout "/bin")]
          [(str varv-checkout "/config") ".config/varv" (str varv-checkout "/config")]])))))
