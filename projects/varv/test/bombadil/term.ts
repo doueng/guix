@@ -14,11 +14,13 @@ import { back, clicks, scroll, waitOnce } from "@antithesishq/bombadil/browser/d
 type Box = { sw: number; cw: number; sh: number; ch: number; top: number };
 type Last = { kind: string; text: string; pane: string | null; matched: boolean; atBottom: boolean;
   dom: string[]; truth: string[]; ms: number };
+type Hist = { ok: boolean; n: number; page: string; kaj: string; ms: number };
 type Facts = {
   ready: boolean; mode: string | null; screen: Box | null; docOverflow: number;
   controlsOff: string[]; cursors: number; pane: string | null; activeTab: string | null;
   rows: number; wrappedRows: number; fontPx: number | null; fontLabel: number | null;
-  status: string; last: Last | null;
+  status: string; last: Last | null; hist: Hist | null;
+  joinedLines: number; historyLines: number;
 };
 
 const facts = extract((s): Facts => {
@@ -49,6 +51,9 @@ const facts = extract((s): Facts => {
     fontLabel: label ? parseFloat(label) : null,
     status: d.querySelector(".kaj-status")?.textContent || "",
     last: (w.__termProbe?.last ?? null) as Last | null,
+    hist: (w.__termHist ?? null) as Hist | null,
+    joinedLines: scr ? Array.from(scr.querySelectorAll(".kaj-line")).filter((l) => l.querySelectorAll(".kaj-row").length > 1).length : 0,
+    historyLines: scr ? scr.querySelectorAll(".kaj-hline").length : 0,
   };
 });
 const f = () => facts.current as Facts;
@@ -74,6 +79,14 @@ export const chosenTabIsShown = always(now(tabOff).implies(eventually(() => !tab
 
 /** At most one cursor. */
 export const oneCursor = always(() => f().cursors <= 1);
+
+/** The history above the screen is kaj's own scrollback: its text, spaces
+ *  aside (the phone re-wraps lines), is one stretch of what `kaj ctl read`
+ *  gives with the pane's scrollback. */
+export const historyIsKajScrollback = always(() => {
+  const h = f().hist;
+  return !h || h.ok;
+});
 
 // ---- it fits a phone ---------------------------------------------------------
 
@@ -105,6 +118,14 @@ export const reachesMatchedScreen = eventually(() => {
 export const reachesWrappedRow = eventually(() => f().mode === "wrap" && f().wrappedRows > 0).within(60, "seconds");
 
 export const reachesColumnsMode = eventually(() => f().mode === "cols").within(90, "seconds");
+
+export const reachesHistory = eventually(() => {
+  const h = f().hist;
+  return !!h && h.ok && h.n > 20;
+}).within(60, "seconds");
+
+/** A row longer than the pane reads as one line, wrapped at the phone's width. */
+export const reachesJoinedLine = eventually(() => f().mode === "wrap" && f().joinedLines > 0).within(60, "seconds");
 
 // ---- actions -------------------------------------------------------------------
 
@@ -154,6 +175,43 @@ const check = registerCustomAction("check", async (d, window) => {
   await compare(d, window as any, "check", "");
 });
 
+// Scroll the screen to its top, which brings in kaj's scrollback, then check
+// the history against kaj's own text of the pane with its scrollback.
+const history = registerCustomAction("history", async (d, window) => {
+  const w = window as any;
+  const scr = d.querySelector(".kaj-screen") as HTMLElement | null;
+  if (!scr) return;
+  const t0 = Date.now();
+  // Start from no history, so a snapshot from before a `clear` is not judged.
+  const chip = () => d.querySelector(".kaj-history-chip") as HTMLElement | null;
+  if (chip()?.classList.contains("on")) { chip()!.click(); await settle(100); }
+  scr.scrollTop = 0;
+  scr.dispatchEvent(new w.Event("scroll"));
+  // A screen too short to scroll loads it from the History chip instead.
+  await settle(600);
+  if (!d.querySelector(".kaj-history") && !chip()?.classList.contains("on")) chip()?.click();
+  let lines: string[] = [];
+  while (Date.now() - t0 < 4000) {
+    await settle(150);
+    lines = Array.from(d.querySelectorAll(".kaj-history .kaj-hline")).map((l) => l.textContent || "");
+    if (lines.length) break;
+  }
+  const pane = scr.getAttribute("data-pane");
+  const raw = await (await fetch(`/__probe/screen?pane=${pane}&sb=10000`, { cache: "no-store" })).text();
+  const squash = (s: string) => s.replace(/\s+/g, "");
+  const page = squash(lines.join(""));
+  const kaj = squash(raw);
+  // A closed pane has no text to compare with.
+  const ok = raw.startsWith("{") || kaj.includes(page);
+  w.__termHist = { ok, n: lines.length, page: page.slice(-200), kaj: kaj.slice(-400), ms: Date.now() - t0 };
+});
+
+// Turn Wrap on or off, so both layouts meet every other action.
+const toggleWrap = registerCustomAction("toggleWrap", async (d) => {
+  (d.querySelector(".kaj-wrap") as HTMLElement | null)?.click();
+  await settle(200);
+});
+
 // The commands: plain, colored, a screenful that scrolls, a row longer than the
 // pane, wide glyphs and emoji, tabs, clear, and an empty Enter.
 const commands = [
@@ -171,6 +229,8 @@ const commands = [
 export const explore = weighted([
   [8, actions(() => commands.map((c) => command(c)))],
   [3, actions(() => [check()])],
+  [2, actions(() => [history()])],
+  [1, actions(() => [toggleWrap()])],
   [6, clicks],
   [1, scroll],
   [1, back],

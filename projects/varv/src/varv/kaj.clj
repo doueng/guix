@@ -34,34 +34,42 @@
                (str/blank? cmd)
                (re-find #"[\r\n\u0000]" cmd))))
 
+(defn- send-raw
+  "Send one control command to kaj.sock: {:bytes reply} or an error map."
+  [path cmd]
+  (if (unsafe-cmd? cmd)
+    {:ok false :error "invalid command"}
+    (let [f (java.io.File. ^String path)]
+      (if-not (.exists f)
+        {:ok false :running false :error "kaj daemon not running"}
+        (try
+          (with-open [ch (SocketChannel/open (UnixDomainSocketAddress/of ^String path))]
+            (let [payload (.getBytes (str (str/trim cmd) "\n") "UTF-8")
+                  wbuf (ByteBuffer/wrap payload)]
+              (while (.hasRemaining wbuf) (.write ch wbuf))
+              (let [out (java.io.ByteArrayOutputStream.)
+                    rbuf (ByteBuffer/allocate 8192)]
+                (loop []
+                  (.clear rbuf)
+                  (let [n (.read ch rbuf)]
+                    (when (pos? n)
+                      (.write out (.array rbuf) 0 n)
+                      (recur))))
+                {:bytes (.toByteArray out)})))
+          (catch Exception e
+            {:ok false :running false :error (or (ex-message e) (str e))}))))))
+
 (defn send-command
   "Send a single newline-delimited control command to kaj.sock and parse JSON reply."
   ([cmd] (send-command (socket-path) cmd))
   ([path cmd]
-   (if (unsafe-cmd? cmd)
-     {:ok false :error "invalid command"}
-     (let [f (java.io.File. ^String path)]
-       (if-not (.exists f)
-         {:ok false :running false :error "kaj daemon not running"}
-         (try
-           (with-open [ch (SocketChannel/open (UnixDomainSocketAddress/of ^String path))]
-             (let [payload (.getBytes (str (str/trim cmd) "\n") "UTF-8")
-                   wbuf (ByteBuffer/wrap payload)]
-               (while (.hasRemaining wbuf) (.write ch wbuf))
-               (let [out (java.io.ByteArrayOutputStream.)
-                     rbuf (ByteBuffer/allocate 8192)]
-                 (loop []
-                   (.clear rbuf)
-                   (let [n (.read ch rbuf)]
-                     (when (pos? n)
-                       (.write out (.array rbuf) 0 n)
-                       (recur))))
-                 (let [txt (str/trim (.toString out "UTF-8"))]
-                   (if (str/blank? txt)
-                     {:ok false :error "empty reply"}
-                     (json/parse-string txt true))))))
-           (catch Exception e
-             {:ok false :running false :error (or (ex-message e) (str e))})))))))
+   (let [r (send-raw path cmd)]
+     (if-not (:bytes r)
+       r
+       (let [txt (str/trim (String. ^bytes (:bytes r) "UTF-8"))]
+         (if (str/blank? txt)
+           {:ok false :error "empty reply"}
+           (json/parse-string txt true)))))))
 
 (defn status
   ([] (status (socket-path)))
@@ -201,6 +209,52 @@
                     :header hdr}
              (contains? res :table) (assoc :table (:table res)))
            {:ok false :error "invalid frame bytes"}))))))
+
+(def ^:private reply-cap
+  "Kaj answers a control command from a 64 KiB buffer and cuts a longer reply
+  off at its end, so a reply this long may be missing its last lines."
+  65536)
+
+(defn- text-lines
+  "Kaj's `read` text as lines: one per pane row, the final newline dropped."
+  [s]
+  (if (= "" s) [] (str/split (str/replace s #"\n\z" "") #"\n" -1)))
+
+(defn history-lines
+  "The scrollback rows of a `read <pane> <n>` reply WITH-SB, given the pane's
+  `read <pane> 0` reply SCREEN taken about then: WITH-SB is the scrollback
+  rows, oldest first, then the same rows as SCREEN, so the history is what
+  precedes them. A full-screen app reads no scrollback: []."
+  [with-sb screen]
+  (let [all (text-lines with-sb)
+        k (- (count all) (count (text-lines screen)))]
+    (if (pos? k) (subvec all 0 k) [])))
+
+(defn pane-history
+  "Up to N of PANE-ID's scrollback rows as plain text, oldest first (kaj
+  keeps colors on screen only): {:ok true :lines [...]}. Kaj cuts replies at
+  64 KiB, so a cut reply asks again for about as many rows as came back."
+  ([pane-id n] (pane-history (socket-path) pane-id n))
+  ([path pane-id n]
+   (if-not (valid-pane-id? pane-id)
+     {:ok false :error "invalid pane-id"}
+     (let [read! (fn [k] (send-raw path (str "read " pane-id " " k)))
+           as-text (fn [{:keys [bytes]}] (String. ^bytes bytes "UTF-8"))
+           error (fn [r] (or (when-not (:bytes r) r)
+                             (let [t (as-text r)]
+                               (when (str/starts-with? t "{")
+                                 (merge {:ok false} (try (json/parse-string t true) (catch Exception _ nil)))))))
+           scr (read! 0)]
+       (or (error scr)
+           (let [screen-n (count (text-lines (as-text scr)))]
+             (loop [k (max 0 (min 10000 (long n)))]
+               (let [r (read! k)]
+                 (or (error r)
+                     (if (and (>= (alength ^bytes (:bytes r)) reply-cap) (pos? k))
+                       ;; the rows that fit, less the screen's and the cut one
+                       (recur (max 0 (min (dec k) (- (count (text-lines (as-text r))) screen-n 2))))
+                       {:ok true :pane-id (parse-long (str pane-id))
+                        :lines (history-lines (as-text r) (as-text scr))}))))))))))
 
 (defn send-input!
   "Forward UTF-8 / VT key bytes to PANE-ID's PTY via `kaj ctl input <id> <b64>`."

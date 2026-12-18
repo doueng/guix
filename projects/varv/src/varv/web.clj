@@ -818,7 +818,8 @@
 
 (defn- kaj-api
   "/api/kaj/*: authenticated Tailscale proxy to the local `kaj` Unix socket
-  (status, binary delta frames, structured skal tables, and control actions)."
+  (status, binary delta frames, plain-text scrollback, structured skal
+  tables, and control actions)."
   [{:keys [uri request-method] :as request}]
   (cond
     (and (= uri "/api/kaj/status") (= :get request-method))
@@ -830,6 +831,11 @@
     (and (re-matches #"/api/kaj/pane/\d+/frame" uri) (= :get request-method))
     (let [[_ pid] (re-matches #"/api/kaj/pane/(\d+)/frame" uri)]
       (json-response 200 (kaj/pane-frame pid)))
+
+    (and (re-matches #"/api/kaj/pane/\d+/history" uri) (= :get request-method))
+    (let [[_ pid] (re-matches #"/api/kaj/pane/(\d+)/history" uri)
+          n (or (some->> (:query-string request) (re-find #"(?:^|&)lines=(\d{1,5})") second parse-long) 1000)]
+      (json-response 200 (kaj/pane-history pid n)))
 
     (= uri "/api/kaj/input")
     (cond (not= :post request-method) (json-response 405 {:error "Method not allowed"})

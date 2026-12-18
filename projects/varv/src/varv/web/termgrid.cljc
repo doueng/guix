@@ -112,6 +112,63 @@
                   (conj segs (cond-> {:text g :style st} cur (assoc :cursor true))))))
             [] cs)))
 
+(defn row-width
+  "How many cells of the pane RUNS fill, trailing blank cells left out."
+  [runs]
+  (reduce + 0 (map #(nth % 2) (trim-cells (cells runs)))))
+
+(defn- wide-cp?
+  "Whether code point CP takes two terminal cells (East Asian wide or full
+  width, and emoji), as kaj lays it out."
+  [cp]
+  (or (<= 0x1100 cp 0x115F) (<= 0x2E80 cp 0x303E) (<= 0x3041 cp 0x33FF)
+      (<= 0x3400 cp 0x4DBF) (<= 0x4E00 cp 0x9FFF) (<= 0xA000 cp 0xA4CF)
+      (<= 0xAC00 cp 0xD7A3) (<= 0xF900 cp 0xFAFF) (<= 0xFE30 cp 0xFE4F)
+      (<= 0xFF00 cp 0xFF60) (<= 0xFFE0 cp 0xFFE6) (<= 0x1F300 cp 0x1F64F)
+      (<= 0x1F900 cp 0x1F9FF) (<= 0x20000 cp 0x3FFFD)))
+
+(defn text-width
+  "How many cells the plain text S takes on a terminal."
+  [s]
+  (reduce + 0 (map (fn [g] (if (wide-cp? #?(:clj (.codePointAt ^String g 0) :cljs (.codePointAt g 0))) 2 1))
+                   (glyphs s))))
+
+(defn run-on
+  "How a pane row WIDTH cells wide (trailing blanks left out) carries on into
+  the next row, on a pane of COLS columns: \"\" when it fills the pane, \" \"
+  when it stops one short, as a line kaj wrapped at a space does once that
+  space is trimmed, unless the next row starts with a wide glyph
+  (NEXT-WIDE?) that did not fit the last column; nil when it is a line's end.
+  A line exactly that long reads as run on: kaj does not say which it was."
+  [width next-wide? cols]
+  (cond (>= width cols) ""
+        (and (pos? width) (= width (dec cols))) (if next-wide? "" " ")
+        :else nil))
+
+(defn starts-wide?
+  "Whether the plain text S begins with a glyph two cells wide."
+  [s]
+  (boolean (when-let [g (first (glyphs s))] (wide-cp? #?(:clj (.codePointAt ^String g 0) :cljs (.codePointAt g 0))))))
+
+(defn row-starts-wide?
+  "Whether the pane row RUNS begins with a wide glyph."
+  [runs]
+  (boolean (some-> (first (cells runs)) second :wide)))
+
+(defn logical-lines
+  "ITEMS (pane rows, oldest first) as groups that are one line each: an item
+  joins the one before it when (JOINT before item), `run-on` of the two, is
+  not nil, as a shell's long line runs over rows, so the phone wraps the
+  joined line at its own width rather than breaking it again where kaj's pane
+  ended. Returns a vector of vectors of ITEMS in order."
+  [items joint]
+  (reduce (fn [groups item]
+            (let [prev (peek groups)]
+              (if (and prev (some? (joint (peek prev) item)))
+                (conj (pop groups) (conj prev item))
+                (conj groups [item]))))
+          [] items))
+
 (defn shown-rows
   "The row indexes worth drawing of GRID (row -> runs) on a pane of ROWS
   rows: from the top down to the last one that shows something, or to the

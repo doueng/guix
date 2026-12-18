@@ -7,6 +7,7 @@
   from the code's own splitting. `bb test` runs it; VARV_PROPS=full soaks."
   (:require [varv.props :as props]
             [varv.web.termgrid :as tg]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]))
@@ -119,6 +120,86 @@
        (props/reached! :row-out-of-range (some (fn [[r _]] (not (< -1 r rows))) grid))
        (= (range (inc last-row)) (tg/shown-rows grid rows cy vis))))
    :reach #{:blank-rows-below :cursor-below-text :row-out-of-range}))
+
+;; ---------------------------------------------------------------------------
+;; Reflow: rows a long line ran over are one line on the phone
+;; ---------------------------------------------------------------------------
+
+(def ^:private wide-glyphs #{"日" "本" "😀" "🦀"})
+(defn- model-w [g] (if (wide-glyphs g) 2 1))
+
+(defn- lay-out
+  "LINES (vectors of glyphs) as a terminal of COLS columns lays them out:
+  [{:text :soft?}] per row, a row's trailing spaces dropped as `kaj ctl read`
+  does, :soft? when the row carries on the line above it. A wide glyph that
+  does not fit the last column goes to the next row."
+  [lines cols]
+  (vec (mapcat (fn [glyphs]
+                 (loop [gs glyphs row [] w 0 out []]
+                   (let [emit (fn [] {:text (str/replace (apply str row) #" +$" "") :soft? (boolean (seq out))})]
+                     (cond (empty? gs) (conj out (emit))
+                           (and (seq row) (> (+ w (model-w (first gs))) cols)) (recur gs [] 0 (conj out (emit)))
+                           :else (recur (rest gs) (conj row (first gs)) (+ w (model-w (first gs))) out)))))
+               lines)))
+
+(defn- as-runs
+  "Row TEXT as a kaj frame row of COLS cells: a run per glyph, wide glyphs
+  flagged, padded with default blanks to the pane's width."
+  [text cols]
+  (let [gs (tg/glyphs text)
+        w (reduce + 0 (map model-w gs))]
+    (into (mapv (fn [g] {:text g :fg 0 :bg 0 :attrs (if (wide-glyphs g) tg/attr-wide 0)}) gs)
+          (repeat (max 0 (- cols w)) {:text " " :fg 0 :bg 0 :attrs 0}))))
+
+(def ^:private gen-line
+  (gen/let [n (gen/frequency [[1 (gen/return 0)] [4 (gen/choose 1 30)] [2 (gen/choose 31 200)]])]
+    (gen/vector (gen/frequency [[8 (gen/elements ["a" "b" "-" "│"])] [3 (gen/return " ")] [2 (gen/elements (vec wide-glyphs))]]) n)))
+
+(deftest property-logical-lines-join-only-rows-a-line-ran-over
+  (props/check
+   "logical lines" 300
+   (prop/for-all [cols (gen/elements [2 3 10 40 80 208])
+                  lines (gen/vector gen-line 0 12)]
+     (let [rows (lay-out lines cols)
+           idx (range (count rows))
+           width #(tg/text-width (:text (nth rows %)))
+           text #(:text (nth rows %))
+           groups (tg/logical-lines idx #(tg/run-on (width %1) (tg/starts-wide? (text %2)) cols))
+           runs #(as-runs (text %) cols)
+           screen (tg/logical-lines idx #(tg/run-on (tg/row-width (runs %1)) (tg/row-starts-wide? (runs %2)) cols))
+           ;; the rows kaj's soft wrap leaves full, or one short (a trimmed space or a wide glyph pushed on)
+           ran-on? (fn [a] (>= (width a) (dec cols)))
+           group-of (into {} (for [[gi g] (map-indexed vector groups) i g] [i gi]))
+           pairs (for [i (rest idx)] [(dec i) i])]
+       (props/reached! :joined (some (fn [[a b]] (and (:soft? (nth rows b)) (= (width a) cols))) pairs))
+       (props/reached! :joined-three (some #(>= (count %) 3) groups))
+       (props/reached! :wide-pushed (some (fn [[a b]] (and (:soft? (nth rows b)) (= (width a) (dec cols)))) pairs))
+       (props/reached! :line-exactly-full (some (fn [[a b]] (and (not (:soft? (nth rows b))) (= (width a) cols))) pairs))
+       (props/reached! :space-at-wrap (some (fn [[a b]] (and (:soft? (nth rows b)) (= (width a) (dec cols)) (not (tg/starts-wide? (text b))))) pairs))
+       (and
+        ;; every row once, in order
+        (= (apply concat groups) idx)
+        ;; a line kaj wrapped reads on as one line
+        (every? (fn [[a b]] (or (not (:soft? (nth rows b))) (not (ran-on? a)) (= (group-of a) (group-of b)))) pairs)
+        ;; a soft wrap after a row two or more short is a space run kaj trimmed: not knowable, so not asked
+        ;; a new line after a row that stopped short of the pane starts its own line
+        (every? (fn [[a b]] (or (:soft? (nth rows b)) (ran-on? a) (not= (group-of a) (group-of b)))) pairs)
+        ;; the history's text gives back the line, spaces kaj trimmed at a wrap aside
+        (every? (fn [g] (let [joined (apply str (text (first g)) (mapcat (fn [[a b]] [(tg/run-on (width a) (tg/starts-wide? (text b)) cols) (text b)]) (partition 2 1 g)))]
+                          (or (not-every? #(or (= % (first g)) (:soft? (nth rows %))) g)
+                              ;; only a group that is a whole line: it starts one, and the next row starts another
+                              (:soft? (nth rows (first g)))
+                              (some-> (get rows (inc (peek g))) :soft?)
+                              (some (fn [line] (= (str/replace (str/trimr joined) #" +" " ") (str/replace (str/trimr (apply str line)) #" +" " "))) lines)
+                              ;; unknowable: a space run trimmed away, or a space before a wide glyph pushed on
+                              (some (fn [[a b]] (and (:soft? (nth rows b))
+                                                     (or (< (width a) (dec cols))
+                                                         (and (= (width a) (dec cols)) (tg/starts-wide? (text b))))))
+                                    (partition 2 1 g)))))
+                groups)
+        ;; the screen's cells and the history's text agree on where lines run on
+        (= groups screen))))
+   :reach #{:joined :joined-three :wide-pushed :line-exactly-full :space-at-wrap}))
 
 (deftest examples
   (is (= {} (tg/run-style {:fg fg-default :bg bg-default :attrs 0})) "kaj's defaults carry no style")

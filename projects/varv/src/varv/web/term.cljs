@@ -37,6 +37,9 @@
                 :flags 0
                 :has-structured-val false
                 :grid {}
+                ;; kaj's scrollback above the screen: {:pane :lines :at}, or nil
+                :history nil
+                :history-loading false
                 :table nil
                 :table-filter ""
                 :sort-col nil
@@ -56,6 +59,10 @@
          :fallback-timer nil}))
 
 (defonce ^:private kbd-ref (atom nil))
+(defonce ^:private screen-ref (atom nil))
+;; The screen's distance from its bottom to keep when history is put above it,
+;; so loading it does not move what the person is reading.
+(defonce ^:private anchor (atom nil))
 ;; Whether the screen follows new output: true until the person scrolls up.
 (defonce ^:private stuck (atom true))
 (defonce ^:private utf8-decoder (js/TextDecoder. "utf-8"))
@@ -192,7 +199,7 @@
                          pid (or (:id active) (:pane-id @tstate) 1)]
                      (swap! tstate (fn [s] (cond-> (assoc s :status res :pane-id pid :connected true :transport :http :error nil)
                                              ;; another pane now: drop the old one's rows
-                                             (not= pid (:pane-id s)) (assoc :grid {} :last-gen 0 :table nil))))
+                                             (not= pid (:pane-id s)) (assoc :grid {} :last-gen 0 :table nil :history nil))))
                      (fetch-json! (str "/api/kaj/pane/" pid "/frame") apply-frame!))
                    (swap! tstate assoc :connected false :error (or (:error res) "kaj offline"))))))
 
@@ -322,6 +329,7 @@
          :pane-id pane-id
          :last-gen 0
          :grid {}
+         :history nil
          :table nil
          :table-filter ""
          :sort-col nil
@@ -345,6 +353,9 @@
 
 (defn send-input! [text]
   (when (and (string? text) (pos? (.-length text)))
+    ;; Typing brings the newest output back into view, as a terminal does,
+    ;; though the person had scrolled up into the history.
+    (reset! stuck true)
     (let [pid (:pane-id @tstate)]
       (when-not (ws-send-json! {:type "input" :pane_id pid :text text})
         (-> (js/fetch "/api/kaj/input"
@@ -476,10 +487,46 @@
   (< (- (.-scrollHeight el) (.-scrollTop el) (.-clientHeight el)) 24))
 
 (defn- follow!
-  "Keep the screen EL at its newest line while it is following output."
+  "Keep the screen EL where the person reads: at the same distance from the
+  bottom once history has gone in above, else at the newest line while it is
+  following output."
   [el]
-  (when @stuck
-    (set! (.-scrollTop el) (.-scrollHeight el))))
+  (if-let [from-bottom @anchor]
+    (do (reset! anchor nil)
+        (set! (.-scrollTop el) (- (.-scrollHeight el) from-bottom)))
+    (when @stuck
+      (set! (.-scrollTop el) (.-scrollHeight el)))))
+
+(def ^:private history-lines 2000)
+
+(defn- load-history!
+  "Fetch the shown pane's scrollback from kaj and put it above the screen."
+  []
+  (let [pid (:pane-id @tstate)]
+    (when-not (:history-loading @tstate)
+      (swap! tstate assoc :history-loading true)
+      (-> (js/fetch (str "/api/kaj/pane/" pid "/history?lines=" history-lines) #js {:credentials "same-origin"})
+          (.then (fn [r] (.json r)))
+          (.then (fn [j]
+                   (let [res (js->clj j :keywordize-keys true)]
+                     (when (= pid (:pane-id @tstate))
+                       (when-let [el @screen-ref]
+                         (reset! anchor (- (.-scrollHeight el) (.-scrollTop el))))
+                       (if (:ok res)
+                         (swap! tstate assoc :history-loading false
+                                :history {:pane pid :lines (vec (:lines res)) :at (js/Date.now)})
+                         (swap! tstate assoc :history-loading false :error (or (:error res) "no history")))))))
+          (.catch (fn [e] (swap! tstate assoc :history-loading false :error (str e))))))))
+
+(defn- on-scroll!
+  "Follow output only at the bottom; at the top, bring in kaj's scrollback,
+  or refresh it when it is older than a few seconds."
+  [el]
+  (reset! stuck (near-bottom? el))
+  (when (and (< (.-scrollTop el) 8) (> (.-scrollHeight el) (.-clientHeight el)))
+    (let [{:keys [history]} @tstate]
+      (when (or (nil? history) (> (- (js/Date.now) (:at history)) 3000))
+        (load-history!)))))
 
 (defn- segment-view [{:keys [text style cursor]}]
   [:span (cond-> {}
@@ -487,23 +534,60 @@
            (seq style) (assoc :style (tg/css (cond-> style cursor (dissoc :fg :bg)))))
    text])
 
-(defn- screen-view [{:keys [grid rows cursor-x cursor-y cursor-vis wrap font-px pane-id last-gen]}]
+(defn- row-view
+  "Row R as a span; JOINT is the space a row that ran on at a trimmed space
+  gives back before the next."
+  [grid cursor-x cursor-y cursor-vis r joint]
+  (let [segs (tg/row-segments (get grid r) (when (and cursor-vis (= r cursor-y)) cursor-x))]
+    [:span.kaj-row {:key r :data-row (str r)}
+     (if (seq segs) (map segment-view segs) " ")
+     (when (= " " joint) " ")]))
+
+(defn- history-joint [cols a b]
+  (tg/run-on (tg/text-width a) (tg/starts-wide? b) cols))
+
+(defn- screen-joint [grid cols a b]
+  (tg/run-on (tg/row-width (get grid a)) (tg/row-starts-wide? (get grid b)) cols))
+
+(defn- history-view
+  "Kaj's scrollback rows (plain text) above the screen, joined into lines
+  where a row ran on when Wrap is on."
+  [lines cols wrap]
+  (list
+   [:div.kaj-history {:key "history"}
+    (for [[i grp] (map-indexed vector (if wrap
+                                        (tg/logical-lines lines (partial history-joint cols))
+                                        (map vector lines)))]
+      [:div.kaj-hline {:key i}
+       (let [t (apply str (first grp) (mapcat (fn [[a b]] [(history-joint cols a b) b]) (partition 2 1 grp)))]
+         (if (seq t) t " "))])]
+   [:div.kaj-live-mark {:key "mark"} "screen"]))
+
+(defn- screen-view [{:keys [grid rows cols cursor-x cursor-y cursor-vis wrap font-px pane-id last-gen history]}]
   [:div.kaj-screen
    {:class (if wrap "wrap" "cols")
     :style {:font-size (str font-px "px")}
     :data-pane (str pane-id)
     :data-gen (str last-gen)
-    :replicant/on-mount (fn [{:replicant/keys [node]}] (follow! node))
+    :replicant/on-mount (fn [{:replicant/keys [node]}] (reset! screen-ref node) (follow! node))
     :replicant/on-update (fn [{:replicant/keys [node]}] (follow! node))
-    :on {:scroll (fn [e] (reset! stuck (near-bottom? (.-currentTarget e))))
+    :replicant/on-unmount (fn [_] (reset! screen-ref nil))
+    :on {:scroll (fn [e] (on-scroll! (.-currentTarget e)))
          ;; A tap opens the keyboard; selecting text to copy does not.
          :click (fn [_] (when (str/blank? (str (.getSelection js/window))) (focus-kbd!)))}}
+   (when (and (seq (:lines history)) (= pane-id (:pane history)))
+     (history-view (:lines history) cols wrap))
    (if (empty? grid)
      [:p.kaj-wait "Waiting for the pane…"]
-     (for [r (tg/shown-rows grid rows cursor-y cursor-vis)]
-       (let [segs (tg/row-segments (get grid r) (when (and cursor-vis (= r cursor-y)) cursor-x))]
-         [:div.kaj-row {:key r}
-          (if (seq segs) (map segment-view segs) " ")])))])
+     ;; With Wrap on, a row that fills the pane ran on into the next: one
+     ;; line, so the phone wraps it at its own width.
+     (let [shown (tg/shown-rows grid rows cursor-y cursor-vis)]
+       (for [grp (if wrap
+                   (tg/logical-lines shown (partial screen-joint grid cols))
+                   (map vector shown))]
+         [:div.kaj-line {:key (first grp)}
+          (for [[r nxt] (map vector grp (concat (rest grp) [nil]))]
+            (row-view grid cursor-x cursor-y cursor-vis r (when nxt (screen-joint grid cols r nxt))))])))])
 
 (defn- kbd-sink []
   [:input.kaj-kbd-sink
@@ -578,6 +662,15 @@
          [:button.chip {:key "table" :type "button" :class (when (= :table mode) "on")
                         :on {:click (fn [_] (swap! tstate assoc :view-mode :table))}}
           (str "Table (" table-total ")")]))
+      [:button.chip.kaj-history-chip
+       {:type "button"
+        :class (when (:history ts) "on")
+        :aria-pressed (str (boolean (:history ts)))
+        :title "kaj's scrollback above the screen (scroll to the top to refresh)"
+        :on {:click (fn [_] (if (:history ts) (swap! tstate assoc :history nil) (load-history!)))}}
+       (cond (:history-loading ts) "History…"
+             (:history ts) (str "History (" (count (get-in ts [:history :lines])) ")")
+             :else "History")]
       [:button.chip.kaj-wrap {:type "button"
                               :class (when (:wrap ts) "on")
                               :aria-pressed (str (boolean (:wrap ts)))

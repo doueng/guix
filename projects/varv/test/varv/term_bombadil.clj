@@ -52,14 +52,16 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- kaj-read
-  "The visible screen of PANE as kaj renders it to text: the oracle."
-  [pane]
-  (let [{:keys [exit out]} (p/shell {:out :string :err :string :continue true} "kaj" "ctl" "read" (str pane))]
+  "The visible screen of PANE as kaj renders it to text, after its last SB
+  scrollback rows: the oracle."
+  [pane sb]
+  (let [{:keys [exit out]} (p/shell {:out :string :err :string :continue true} "kaj" "ctl" "read" (str pane) (str sb))]
     (if (zero? exit) out "")))
 
 (defn serve
   "Serve the app on loopback PORT as the phone reaches it through Tailscale,
-  plus /__probe/screen?pane=N, kaj's own text of that pane."
+  plus /__probe/screen?pane=N[&sb=K], kaj's own text of that pane (after K
+  scrollback rows)."
   [port]
   (let [web-handler (requiring-resolve 'varv.web/handler)
         run-server (requiring-resolve 'org.httpkit.server/run-server)
@@ -67,7 +69,8 @@
     (run-server (fn [{:keys [uri query-string] :as req}]
                   (if (= uri "/__probe/screen")
                     {:status 200 :headers {"content-type" "text/plain; charset=utf-8" "cache-control" "no-store"}
-                     :body (kaj-read (or (second (re-find #"pane=(\d+)" (str query-string))) "1"))}
+                     :body (kaj-read (or (second (re-find #"pane=(\d+)" (str query-string))) "1")
+                                     (or (second (re-find #"sb=(\d+)" (str query-string))) "0"))}
                     (h (-> req
                            (assoc-in [:headers "tailscale-user-login"] login)
                            (update-in [:headers "origin"] #(some-> % (str/replace #"^http:" "https:")))))))
@@ -80,9 +83,10 @@
 ;; ---------------------------------------------------------------------------
 
 (def ^:private seed-script
-  "What the first pane shows before Bombadil starts: color, a long line, wide
-  glyphs and a screenful, so the first states already hold something to check."
-  (str "ls --color=always -la /etc | head -12; "
+  "What the first pane shows before Bombadil starts: scrollback, color, a
+  long line, wide glyphs and a screenful, so the first states already hold
+  something to check."
+  (str "seq -f 'history row %g' 1 120; ls --color=always -la /etc | head -12; "
        "printf '\\e[1;31mbold red\\e[0m \\e[32mgreen\\e[0m \\e[4munderline\\e[0m \\e[7minverse\\e[0m \\e[38;5;208morange\\e[0m \\e[48;5;24m blue bg \\e[0m\\n'; "
        "printf '日本語 wide 😀 emoji\\n'; printf '%0150d\\n' 7\r"))
 

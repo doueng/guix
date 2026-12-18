@@ -523,9 +523,16 @@ button:disabled { opacity: 0.5; }
   cursor: text;
   -webkit-user-select: text; user-select: text;
 }
-.kaj-screen.wrap .kaj-row { white-space: pre-wrap; overflow-wrap: anywhere; }
-.kaj-screen.cols .kaj-row { white-space: pre; width: max-content; }
-.kaj-row { min-height: 1.3em; }
+/* One .kaj-line per line: with Wrap on, kaj rows that ran on into the next
+   are inline spans of one line, wrapped at the phone's width. */
+.kaj-line, .kaj-hline { min-height: 1.3em; }
+.kaj-screen.wrap .kaj-line, .kaj-screen.wrap .kaj-hline { white-space: pre-wrap; overflow-wrap: anywhere; }
+.kaj-screen.cols .kaj-line, .kaj-screen.cols .kaj-hline { white-space: pre; width: max-content; }
+.kaj-screen.wrap .kaj-row { display: inline; }
+.kaj-screen.cols .kaj-row { display: block; }
+.kaj-history { color: #a6adc8; }
+.kaj-live-mark { display: flex; align-items: center; gap: 8px; margin: 4px 0; color: #7f849c; font: 600 11px/1 var(--sans); text-transform: uppercase; letter-spacing: 0.05em; }
+.kaj-live-mark::before, .kaj-live-mark::after { content: ""; flex: 1; border-top: 1px dashed #45475a; }
 .kaj-cursor { outline: 1px solid #cba6f7; background: rgba(203,166,247,0.6); color: rgb(30,30,46); }
 .kaj-wait { margin: 0; color: #a6adc8; font-style: italic; }
 .kaj-kbd-sink {
