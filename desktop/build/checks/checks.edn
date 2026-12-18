@@ -233,7 +233,7 @@
    :paths ["desktop/bin/yt-play" "desktop/build/yt-play/**" "desktop/lib/{chrome_devtools,nested_segel,segel_ipc}.clj" "docs/yt-play.html"
             "desktop/configs/segel/init.clj"]
    :checks ["snabb desktop/build/yt-play/test.clj"]
-   :slow ["snabb desktop/build/yt-play/e2e.bb"]}
+   :slow ["snabb desktop/build/yt-play/e2e.bb" "snabb desktop/build/yt-play/popup-e2e.bb"]}
   {:name "winhint inner targets"
    :paths ["desktop/bin/winhint" "desktop/build/keybindings/winhint-e2e.bb" "desktop/lib/picker.clj"]
    :slow ["test-display --name winhint -- snabb desktop/build/keybindings/winhint-e2e.bb"]}
