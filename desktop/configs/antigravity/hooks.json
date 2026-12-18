@@ -1,0 +1,11 @@
+{
+  "kaj-resume": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "~/.local/bin/agy-resume",
+        "timeout": 5
+      }
+    ]
+  }
+}

@@ -184,6 +184,7 @@
    :slow ["guix build -L modules -e '(@ (engstrand packages kaj) kaj)'"]}
   {:name "resume"
    :paths ["desktop/build/resume/**" "desktop/lib/resume.clj" "desktop/bin/jjui"
+           "desktop/lib/agy_resume.clj" "desktop/bin/agy-resume" "desktop/configs/antigravity/hooks.json"
            "desktop/pi/agent/extensions/rex-resume.ts"]
    :checks ["cd desktop/build/resume && snabb test"]}
   {:name "view"

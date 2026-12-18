@@ -1,0 +1,8 @@
+#!/usr/bin/env snabb
+;; agy hook (desktop/configs/antigravity/hooks.json): report `agy --conversation <id>`
+;; to Kaj so the tab comes back after a restart. See desktop/lib/agy_resume.clj.
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs])
+(classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
+(require '[agy-resume])
+(agy-resume/-main)
