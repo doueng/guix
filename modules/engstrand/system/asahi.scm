@@ -57,6 +57,11 @@
                "server=/tailscale.io/1.1.1.1\n"
                "server=/tailscale.io/9.9.9.9\n")))
 
+;; Disable Wi-Fi power saving (brcmfmac) to avoid latency spikes and throughput caps.
+(define %wifi-powersave-off
+  (plain-file "wifi-powersave-off.conf"
+              "[connection]\nwifi.powersave=2\n"))
+
 (define %global-dns-polkit
   (file-union
    "polkit-nm-global-dns"
@@ -307,11 +312,16 @@ chown \"$2\" \"$f\"
                                           (extra-config
                                            '("[Rank]"
                                              "BandModifier5GHz=2.0"
-                                             "BandModifier2_4GHz=0.5"))))))
+                                             "BandModifier2_4GHz=0.5"
+                                             ""
+                                             "[DriverQuirks]"
+                                             "PowerSaveDisable=brcmfmac"))))))
                               (service network-manager-service-type
                                        (network-manager-configuration
                                         (shepherd-requirement '(iwd))
                                         (dns "dnsmasq")
+                                        (extra-configuration-files
+                                         `(("wifi-powersave-off.conf" ,%wifi-powersave-off)))
                                         (dnsmasq-configuration-files
                                          `(("tailscale-control.conf" ,%tailscale-control-dns)))))
                               %base-services)
