@@ -589,6 +589,60 @@ test "smooth touchpad scroll accumulator, wheel detents, alt-screen scroll, and 
     try std.testing.expectEqualStrings("row1\nrow2 中\n", txt[0..tn]);
 }
 
+test "focus reporting (?1004) sends CSI I / CSI O on focus change" {
+    // jjui (bubbletea ReportFocus) refreshes the log on focus-in; without these reports it
+    // never auto-refreshes under kaj (T570).
+    const gpa = std.testing.allocator;
+    var fds: [2]i32 = .{ -1, -1 };
+    try std.testing.expect(@as(isize, @bitCast(std.os.linux.pipe2(&fds, .{ .NONBLOCK = true, .CLOEXEC = true }))) >= 0);
+    defer _ = std.os.linux.close(fds[0]);
+    defer _ = std.os.linux.close(fds[1]);
+
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 1, 20, 6);
+    defer pane.deinit(gpa);
+    pane.pty_master_fd = fds[1];
+    defer pane.pty_master_fd = -1;
+
+    const readPipe = struct {
+        fn drain(fd: i32, out: []u8) []const u8 {
+            const rc = std.os.linux.read(fd, out.ptr, out.len);
+            const s: isize = @bitCast(rc);
+            return if (s > 0) out[0..@intCast(s)] else "";
+        }
+    }.drain;
+    var rbuf: [64]u8 = undefined;
+
+    // Off by default: focus changes are silent.
+    pane.setFocused(false);
+    pane.setFocused(true);
+    try std.testing.expectEqualStrings("", readPipe(fds[0], &rbuf));
+
+    pane.feedVt("\x1b[?1004$p", 0);
+    try std.testing.expectEqualStrings("\x1b[?1004;2$y", readPipe(fds[0], &rbuf));
+    pane.feedVt("\x1b[?1004h", 0);
+    try std.testing.expectEqualStrings("", readPipe(fds[0], &rbuf));
+    pane.feedVt("\x1b[?1004$p", 0);
+    try std.testing.expectEqualStrings("\x1b[?1004;1$y", readPipe(fds[0], &rbuf));
+
+    pane.setFocused(false);
+    try std.testing.expectEqualStrings("\x1b[O", readPipe(fds[0], &rbuf));
+    pane.setFocused(false); // no change, no report
+    try std.testing.expectEqualStrings("", readPipe(fds[0], &rbuf));
+    pane.setFocused(true);
+    try std.testing.expectEqualStrings("\x1b[I", readPipe(fds[0], &rbuf));
+
+    // Disabling stops reports; RIS (ESC c) resets the mode.
+    pane.feedVt("\x1b[?1004l", 0);
+    pane.setFocused(false);
+    pane.setFocused(true);
+    try std.testing.expectEqualStrings("", readPipe(fds[0], &rbuf));
+    pane.feedVt("\x1b[?1004h\x1bc", 0);
+    _ = readPipe(fds[0], &rbuf);
+    pane.setFocused(false);
+    try std.testing.expectEqualStrings("", readPipe(fds[0], &rbuf));
+}
+
 test "pty.spawn strips SGTG2_SOCKET and provides fresh KAJ_NATIVE_FD socketpair" {
     const argv = [_][]const u8{ "/bin/sh", "-c", "printf 'S=%s;K=%s\\n' \"${SGTG2_SOCKET:-unset}\" \"${KAJ_NATIVE_FD:-unset}\"" };
     const spawned = try pty.spawnPty(80, 24, "", &argv, 9, "");

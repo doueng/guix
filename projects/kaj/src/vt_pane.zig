@@ -288,6 +288,7 @@ pub const Pane = struct {
     mode_mouse_sgr: bool = false, // ?1006
     mode_alt_scroll: bool = true, // ?1007 (alternate scroll mode, Ghostty default on)
     mode_bracketed_paste: bool = false, // ?2004
+    mode_focus_report: bool = false, // ?1004 (CSI I / CSI O on focus change)
     mode_grapheme: bool = false, // ?2027
     mode_report_visibility: bool = false, // ?2033
     mode_inband_resize: bool = false, // ?2048
@@ -847,7 +848,10 @@ pub const Pane = struct {
     }
 
     pub fn setFocused(self: *Pane, f: bool) void {
+        const changed = self.focused != f;
         self.focused = f;
+        // jjui and other bubbletea apps refresh on focus-in (?1004).
+        if (changed and self.mode_focus_report) self.writeReply(if (f) "\x1b[I" else "\x1b[O");
     }
 
     pub fn scrollBy(self: *Pane, lines: i32) void {
@@ -2048,6 +2052,7 @@ pub const Pane = struct {
                 self.sb_count = 0;
                 self.scroll_offset = 0;
                 self.mode_bracketed_paste = false;
+                self.mode_focus_report = false;
                 self.mode_grapheme = false;
                 self.mode_report_visibility = false;
                 self.mode_inband_resize = false;
@@ -2152,6 +2157,7 @@ pub const Pane = struct {
                     1000 => if ((self.mode_mouse_mask & 1) != 0) 1 else 2,
                     1002 => if ((self.mode_mouse_mask & 2) != 0) 1 else 2,
                     1003 => if ((self.mode_mouse_mask & 4) != 0) 1 else 2,
+                    1004 => if (self.mode_focus_report) 1 else 2,
                     1006 => if (self.mode_mouse_sgr) 1 else 2,
                     1007 => if (self.mode_alt_scroll) 1 else 2,
                     2004 => if (self.mode_bracketed_paste) 1 else 2,
@@ -2215,6 +2221,7 @@ pub const Pane = struct {
                         1003 => {
                             if (enable) self.mode_mouse_mask |= 4 else self.mode_mouse_mask &= ~@as(u8, 4);
                         },
+                        1004 => self.mode_focus_report = enable,
                         1006 => self.mode_mouse_sgr = enable,
                         1007 => self.mode_alt_scroll = enable,
                         2004 => self.mode_bracketed_paste = enable,
