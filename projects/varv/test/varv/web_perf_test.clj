@@ -43,7 +43,7 @@
   (let [app (site (fs/create-temp-dir))
         gz {"accept-encoding" "gzip, deflate, br"}
         html (page app)
-        blocking (for [[path v] (named-files html) :when (not (#{"/highlights.js" "/jj.cljs" "/term.cljs"} path))] [path v])
+        blocking (for [[path v] (named-files html) :when (not (#{"/highlights.js" "/jj.cljs" "/term.cljs" "/termgrid.cljc"} path))] [path v])
         sizes (into {"/" (count (.readAllBytes ^java.io.InputStream (:body (get! app "/" gz))))}
                     (for [[path v] blocking]
                       [path (count (.readAllBytes ^java.io.InputStream (:body (get! app path gz (str "v=" v)))))]))]

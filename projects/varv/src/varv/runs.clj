@@ -15,6 +15,8 @@
   "Claude Code's bridge runs tools on other threads, so appends take turns."
   (Object.))
 
+(declare token-equivalents)
+
 (defn append!
   "Append RUN, which started at START-MS, with its :start instant and :ms."
   [dir start-ms run]

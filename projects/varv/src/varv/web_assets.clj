@@ -23,6 +23,7 @@
    "/app.cljs" ["app.cljs" "text/plain"]
    "/jj.cljs" ["jj.cljs" "text/plain"]
    "/term.cljs" ["term.cljs" "text/plain"]
+   "/termgrid.cljc" ["termgrid.cljc" "text/plain"]
    "/conversation.cljc" ["conversation.cljc" "text/plain"]
    "/markdown.cljc" ["markdown.cljc" "text/plain"]})
 
@@ -77,7 +78,7 @@
                                    (str "<script type=\"application/x-scittle\" data-src=\"/" f "\">\n"
                                         (String. ^bytes (resource-bytes f) "UTF-8") "</script>")))]
     (-> html
-        (str/replace #"(href|src)=\"(/[^\"?]+\.(?:css|js|cljs))\"" (fn [[_ attr path]] (str attr "=\"" (versioned path) "\"")))
+        (str/replace #"(href|src)=\"(/[^\"?]+\.(?:css|js|cljs|cljc))\"" (fn [[_ attr path]] (str attr "=\"" (versioned path) "\"")))
         (str/replace "<!-- boot -->" (str "<script>" boot-script "</script>"))
         (str/replace #"(?s)<!-- scittle -->.*<!-- /scittle -->" (str/re-quote-replacement inline)))))
 

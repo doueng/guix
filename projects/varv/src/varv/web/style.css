@@ -494,27 +494,40 @@ button:disabled { opacity: 0.5; }
 .confirm .plain { color: var(--teal); background: transparent; border: 1px solid var(--teal); }
 .laptop code.path { display: block; margin-top: 4px; white-space: nowrap; overflow-x: auto; }
 
-/* The kaj terminal tab: HiDPI canvas + structured skal table. */
-.kaj-term { padding-bottom: calc(env(safe-area-inset-bottom) + 8px); }
+/* The Term tab (T571): the pane's grid as HTML lines in a box of its own that
+   scrolls, the controls above and the keys and command line below it fixed. */
+.kaj-term { overflow: hidden; padding-bottom: calc(env(safe-area-inset-bottom) + 4px); }
+.kaj-term .lh h1 { font-size: 20px; }
+.kaj-term .chips { padding-top: 8px; padding-bottom: 0; }
+.kaj-term .chip { min-height: 34px; padding: 0 12px; }
+.kaj-view-bar { align-items: center; }
+.kaj-font, .kaj-size { flex: none; color: var(--muted); font: 600 12px/1 var(--sans); white-space: nowrap; }
+.kaj-size { margin-left: auto; }
 .kaj-status { font: var(--label); letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); white-space: nowrap; }
 .kaj-status.on { color: var(--teal); }
 .kaj-status.wait { color: #b5651d; }
 .kaj-status.off { color: var(--claret); }
 .kaj-err { margin: 6px 14px; padding: 6px 10px; color: var(--claret); background: #fff; border-left: 3px solid var(--claret); font: 14px/1.35 var(--sans); }
-.kaj-mode-bar { padding-top: 4px; }
-.kaj-canvas-wrap {
-  position: relative;
-  flex: 1;
-  min-height: 220px;
-  margin: 8px 10px 0;
-  overflow: auto;
+.kaj-screen-wrap { position: relative; flex: 1 1 auto; min-height: 120px; display: flex; margin: 8px 8px 0; }
+.kaj-screen {
+  flex: 1; min-width: 0;
+  overflow: auto; overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  touch-action: pan-x pan-y;
-  background: #1e1e2e;
+  padding: 6px 8px;
+  color: rgb(205,214,244);
+  background: rgb(30,30,46);
   border: 1px solid #45475a;
   border-radius: 8px;
+  font-family: var(--mono);
+  line-height: 1.3;
+  cursor: text;
+  -webkit-user-select: text; user-select: text;
 }
-.kaj-canvas { display: block; cursor: text; }
+.kaj-screen.wrap .kaj-row { white-space: pre-wrap; overflow-wrap: anywhere; }
+.kaj-screen.cols .kaj-row { white-space: pre; width: max-content; }
+.kaj-row { min-height: 1.3em; }
+.kaj-cursor { outline: 1px solid #cba6f7; background: rgba(203,166,247,0.6); color: rgb(30,30,46); }
+.kaj-wait { margin: 0; color: #a6adc8; font-style: italic; }
 .kaj-kbd-sink {
   position: absolute;
   top: 0;
@@ -527,7 +540,8 @@ button:disabled { opacity: 0.5; }
   font-size: 16px;
   pointer-events: none;
 }
-.kaj-keys { padding-top: 8px; padding-bottom: 6px; }
+.kaj-keys { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 8px 2px; }
+.kaj-keys .chip { min-width: 44px; min-height: 36px; padding: 0 8px; font: 600 14px/1 var(--mono); }
 .kaj-cmdbar {
   flex: none;
   display: flex;

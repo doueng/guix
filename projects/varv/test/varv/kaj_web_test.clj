@@ -71,14 +71,15 @@
         (is (str/includes? csp "connect-src 'self' wss:;"))
         (is (str/includes? (body-str idx) "data-name=\"term\""))))
 
-    (testing "Lazy /term.cljs asset uses binary WebSocket + HiDPI canvas + skal table UI"
+    (testing "Lazy /term.cljs asset uses binary WebSocket, the HTML grid renderer and skal table UI"
       (let [term (h {:uri "/term.cljs" :request-method :get :headers {"tailscale-user-login" "alice@tailnet"}})
             term-txt (body-str term)]
         (is (= 200 (:status term)))
         (is (str/includes? term-txt "decode-delta"))
         (is (str/includes? term-txt "/api/kaj/ws"))
         (is (str/includes? term-txt "arraybuffer"))
-        (is (str/includes? term-txt "render-canvas!"))
+        (is (str/includes? term-txt "tg/row-segments"))
+        (is (= 200 (:status (h {:uri "/termgrid.cljc" :request-method :get :headers {"tailscale-user-login" "alice@tailnet"}}))))
         (is (str/includes? term-txt ":replicant/on-mount"))
         (is (str/includes? term-txt ":replicant/on-update"))
         (is (str/includes? term-txt "/api/kaj/input"))))))

@@ -1,53 +1,53 @@
 (ns varv.web.term
   "Lazy-loaded Scittle + Replicant terminal tab speaking Kaj's compact binary
-  cell-grid delta wire format (Section 5.2) over binary WebSockets and rendering
-  onto a HiDPI HTML5 <canvas> alongside native structured skal tables."
+  cell-grid delta wire format (Section 5.2) over binary WebSockets. The grid is
+  drawn as HTML (varv.web.termgrid): one line per row, colored spans, wrapped
+  to the phone's width or left at the pane's columns to scroll sideways, in a
+  font size the phone keeps (T571); alongside native structured skal tables."
   (:require [app :as app]
-            [clojure.string :as str]))
-
-(def ^:private attr-bold 0x0001)
-(def ^:private attr-italic 0x0002)
-(def ^:private attr-wide 0x0004)
-(def ^:private attr-bg-custom 0x0010)
-(def ^:private attr-strikethrough 0x0020)
-(def ^:private attr-overline 0x0040)
-(def ^:private attr-dim 0x0080)
-(def ^:private attr-underline-mask 0x0700)
-(def ^:private attr-inverse 0x0800)
-
-(def ^:private default-bg-css "#1e1e2e")
-(def ^:private default-fg-css "#cdd6f4")
-(def ^:private cursor-css "rgba(203, 166, 247, 0.78)")
-(def ^:private cursor-border-css "#cba6f7")
+            [clojure.string :as str]
+            [varv.web.termgrid :as tg]))
 
 (def ^:private min-backoff-ms 400)
 (def ^:private max-backoff-ms 10000)
 (def ^:private fallback-poll-ms 1200)
 
+(def ^:private prefs-key "varv-term")
+(def ^:private font-sizes [9 10 11 12 13 14 16 18 20])
+
+(defn- saved-prefs []
+  (try (some-> (.getItem js/localStorage prefs-key) js/JSON.parse (js->clj :keywordize-keys true))
+       (catch :default _ nil)))
+
 (defonce tstate
-  (atom {:status nil
-         :pane-id 1
-         :connected false
-         :reconnecting false
-         :transport nil
-         :fit-to-phone false
-         :view-mode :canvas
-         :cursor-style :block
-         :last-gen 0
-         :cols 120
-         :rows 40
-         :cursor-x 0
-         :cursor-y 0
-         :cursor-vis true
-         :flags 0
-         :has-structured-val false
-         :grid {}
-         :table nil
-         :table-filter ""
-         :sort-col nil
-         :sort-desc false
-         :input ""
-         :error nil}))
+  (atom (merge {:status nil
+                :pane-id 1
+                :connected false
+                :reconnecting false
+                :transport nil
+                :wrap true
+                :font-px 12
+                :view-mode :screen
+                :last-gen 0
+                :cols 120
+                :rows 40
+                :cursor-x 0
+                :cursor-y 0
+                :cursor-vis true
+                :flags 0
+                :has-structured-val false
+                :grid {}
+                :table nil
+                :table-filter ""
+                :sort-col nil
+                :sort-desc false
+                :input ""
+                :error nil}
+               (select-keys (saved-prefs) [:wrap :font-px]))))
+
+(defn- save-prefs! []
+  (try (.setItem js/localStorage prefs-key (js/JSON.stringify (clj->js (select-keys @tstate [:wrap :font-px]))))
+       (catch :default _ nil)))
 
 (defonce ^:private ws-conn
   (atom {:ws nil
@@ -55,10 +55,9 @@
          :reconnect-timer nil
          :fallback-timer nil}))
 
-(defonce ^:private canvas-ref (atom nil))
 (defonce ^:private kbd-ref (atom nil))
-(defonce ^:private raf-pending (atom false))
-(defonce ^:private touch-tap (atom nil))
+;; Whether the screen follows new output: true until the person scrolls up.
+(defonce ^:private stuck (atom true))
 (defonce ^:private utf8-decoder (js/TextDecoder. "utf-8"))
 
 ;; ---------------------------------------------------------------------------
@@ -128,174 +127,14 @@
                 (recur (inc i) next-pos (assoc acc row-idx runs))))))))))
 
 ;; ---------------------------------------------------------------------------
-;; HiDPI HTML5 <canvas> Terminal Renderer
-;; ---------------------------------------------------------------------------
-
-(defn- rgba->css
-  "Unpack little-endian 0xAABBGGRR u32 into a CSS rgb()/rgba() color string."
-  [u32 fallback]
-  (if (or (nil? u32) (zero? u32))
-    fallback
-    (let [r (bit-and u32 0xFF)
-          g (bit-and (unsigned-bit-shift-right u32 8) 0xFF)
-          b (bit-and (unsigned-bit-shift-right u32 16) 0xFF)
-          a (bit-and (unsigned-bit-shift-right u32 24) 0xFF)]
-      (cond
-        (zero? a) fallback
-        (= a 255) (str "rgb(" r "," g "," b ")")
-        :else (str "rgba(" r "," g "," b "," (.toFixed (/ a 255.0) 3) ")")))))
-
-(defn- char-count [s]
-  (if (str/blank? s)
-    (.-length s)
-    (.-length (js/Array.from s))))
-
-(defn- compute-font-px [canvas cols fit-to-phone?]
-  (if-not fit-to-phone?
-    13
-    (let [wrap (.-parentElement canvas)
-          avail (max 240 (- (or (when wrap (.-clientWidth wrap)) (.-innerWidth js/window) 360) 16))
-          ;; Monospace advance is ~0.605 * font-px
-          est (/ avail (* (max 20 cols) 0.61))]
-      (js/Math.max 7 (js/Math.min 15 (js/Math.floor est))))))
-
-(defn render-canvas!
-  "Paint the current terminal grid, styles, decorations, and cursor onto CANVAS."
-  [canvas]
-  (when canvas
-    (let [{:keys [cols rows grid cursor-x cursor-y cursor-vis cursor-style fit-to-phone]} @tstate
-          cols (max 1 (or cols 80))
-          rows (max 1 (or rows 24))
-          dpr (or (.-devicePixelRatio js/window) 1)
-          font-px (compute-font-px canvas cols fit-to-phone)
-          base-font (str font-px "px ui-monospace, SFMono-Regular, Menlo, monospace")
-          ctx (.getContext canvas "2d")]
-      (when ctx
-        (set! (.-font ctx) base-font)
-        (let [cell-w (max 4.5 (.-width (.measureText ctx "M")))
-              cell-h (js/Math.ceil (* font-px 1.38))
-              pad-x 8
-              pad-y 8
-              text-y-off (js/Math.floor (* (- cell-h font-px) 0.5))
-              css-w (js/Math.ceil (+ (* cols cell-w) (* 2 pad-x)))
-              css-h (js/Math.ceil (+ (* rows cell-h) (* 2 pad-y)))
-              px-w (js/Math.round (* css-w dpr))
-              px-h (js/Math.round (* css-h dpr))]
-          (when (or (not= (.-width canvas) px-w) (not= (.-height canvas) px-h))
-            (set! (.-width canvas) px-w)
-            (set! (.-height canvas) px-h))
-          (set! (.. canvas -style -width) (str css-w "px"))
-          (set! (.. canvas -style -height) (str css-h "px"))
-          (.setTransform ctx dpr 0 0 dpr 0 0)
-          (set! (.-fillStyle ctx) default-bg-css)
-          (.fillRect ctx 0 0 css-w css-h)
-          (set! (.-textBaseline ctx) "top")
-          (if (empty? grid)
-            (do
-              (set! (.-font ctx) base-font)
-              (set! (.-fillStyle ctx) "#a6adc8")
-              (.fillText ctx "Waiting for SGTG v2 / kaj frame…" pad-x (+ pad-y text-y-off)))
-            (do
-              (dotimes [r rows]
-                (when-let [runs (get grid r)]
-                  (let [y (+ pad-y (* r cell-h))]
-                    (loop [idx 0 col 0]
-                      (when (< idx (count runs))
-                        (let [{:keys [fg bg attrs text]} (nth runs idx)
-                              attrs (or attrs 0)
-                              txt (or text "")
-                              nchars (char-count txt)
-                              wide? (not (zero? (bit-and attrs attr-wide)))
-                              run-cols (if wide? (* 2 nchars) nchars)
-                              x (+ pad-x (* col cell-w))
-                              w (* run-cols cell-w)
-                              bold? (not (zero? (bit-and attrs attr-bold)))
-                              italic? (not (zero? (bit-and attrs attr-italic)))
-                              dim? (not (zero? (bit-and attrs attr-dim)))
-                              strike? (not (zero? (bit-and attrs attr-strikethrough)))
-                              overline? (not (zero? (bit-and attrs attr-overline)))
-                              ul-style (unsigned-bit-shift-right (bit-and attrs attr-underline-mask) 8)
-                              inverse? (not (zero? (bit-and attrs attr-inverse)))
-                              bg-custom? (not (zero? (bit-and attrs attr-bg-custom)))
-                              raw-fg (if inverse? bg fg)
-                              raw-bg (if inverse? fg bg)
-                              fg-css (rgba->css raw-fg default-fg-css)
-                              bg-css (rgba->css raw-bg default-bg-css)]
-                          (when (and (pos? run-cols)
-                                     (or inverse? bg-custom?
-                                         (and (some? raw-bg) (not (zero? raw-bg)) (not= bg-css default-bg-css))))
-                            (set! (.-fillStyle ctx) bg-css)
-                            (.fillRect ctx x y (js/Math.ceil (+ w 0.5)) cell-h))
-                          (when (pos? (.-length txt))
-                            (set! (.-font ctx)
-                                  (str (when italic? "italic ")
-                                       (when bold? "bold ")
-                                       base-font))
-                            (set! (.-globalAlpha ctx) (if dim? 0.55 1.0))
-                            (set! (.-fillStyle ctx) fg-css)
-                            (.fillText ctx txt x (+ y text-y-off))
-                            (when (pos? ul-style)
-                              (set! (.-strokeStyle ctx) fg-css)
-                              (set! (.-lineWidth ctx) 1)
-                              (let [uy (+ y cell-h -1.5)]
-                                (.beginPath ctx)
-                                (.moveTo ctx x uy)
-                                (.lineTo ctx (+ x w) uy)
-                                (.stroke ctx)
-                                (when (= ul-style 2)
-                                  (.beginPath ctx)
-                                  (.moveTo ctx x (- uy 2))
-                                  (.lineTo ctx (+ x w) (- uy 2))
-                                  (.stroke ctx))))
-                            (when strike?
-                              (set! (.-strokeStyle ctx) fg-css)
-                              (set! (.-lineWidth ctx) 1)
-                              (let [sy (+ y (js/Math.floor (* cell-h 0.52)) 0.5)]
-                                (.beginPath ctx)
-                                (.moveTo ctx x sy)
-                                (.lineTo ctx (+ x w) sy)
-                                (.stroke ctx)))
-                            (when overline?
-                              (set! (.-strokeStyle ctx) fg-css)
-                              (set! (.-lineWidth ctx) 1)
-                              (.beginPath ctx)
-                              (.moveTo ctx x (+ y 0.5))
-                              (.lineTo ctx (+ x w) (+ y 0.5))
-                              (.stroke ctx))
-                            (set! (.-globalAlpha ctx) 1.0))
-                          (recur (inc idx) (+ col run-cols))))))))
-              (when (and cursor-vis
-                         (number? cursor-x) (number? cursor-y)
-                         (>= cursor-x 0) (< cursor-x cols)
-                         (>= cursor-y 0) (< cursor-y rows))
-                (let [cx (+ pad-x (* cursor-x cell-w))
-                      cy (+ pad-y (* cursor-y cell-h))]
-                  (if (= :bar cursor-style)
-                    (do
-                      (set! (.-fillStyle ctx) cursor-border-css)
-                      (.fillRect ctx cx cy 2 cell-h))
-                    (do
-                      (set! (.-fillStyle ctx) cursor-css)
-                      (.fillRect ctx cx cy (js/Math.ceil cell-w) cell-h)
-                      (set! (.-strokeStyle ctx) cursor-border-css)
-                      (set! (.-lineWidth ctx) 1)
-                      (.strokeRect ctx (+ cx 0.5) (+ cy 0.5) (max 1 (- (js/Math.ceil cell-w) 1)) (max 1 (- cell-h 1))))))))))))))
-
-(defn- schedule-render! []
-  (when (and @canvas-ref (not @raf-pending))
-    (reset! raf-pending true)
-    (js/requestAnimationFrame
-     (fn [_]
-       (reset! raf-pending false)
-       (when-let [c @canvas-ref]
-         (render-canvas! c))))))
-
-;; ---------------------------------------------------------------------------
 ;; State Application, WebSocket Streaming & Clean HTTP Fallback
 ;; ---------------------------------------------------------------------------
 
-(defn- apply-decoded! [decoded transport]
-  (when decoded
+(defn- apply-decoded!
+  "Take a decoded frame into the screen, unless it is for a pane other than
+  the one shown, as a frame still in flight after a tab switch is."
+  [decoded transport]
+  (when (and decoded (= (str (:pane-id decoded)) (str (:pane-id @tstate))))
     (swap! tstate
            (fn [s]
              (assoc s
@@ -313,8 +152,7 @@
                     :has-structured-val (:has-structured-val? decoded)
                     :grid (if (:keyframe? decoded)
                             (:rows-map decoded)
-                            (merge (:grid s) (:rows-map decoded))))))
-    (schedule-render!)))
+                            (merge (:grid s) (:rows-map decoded))))))))
 
 (defn- apply-frame! [data]
   (when (:ok data)
@@ -352,7 +190,9 @@
                    (let [tabs (:tabs res)
                          active (get tabs (or (:active res) 0))
                          pid (or (:id active) (:pane-id @tstate) 1)]
-                     (swap! tstate assoc :status res :pane-id pid :connected true :transport :http :error nil)
+                     (swap! tstate (fn [s] (cond-> (assoc s :status res :pane-id pid :connected true :transport :http :error nil)
+                                             ;; another pane now: drop the old one's rows
+                                             (not= pid (:pane-id s)) (assoc :grid {} :last-gen 0 :table nil))))
                      (fetch-json! (str "/api/kaj/pane/" pid "/frame") apply-frame!))
                    (swap! tstate assoc :connected false :error (or (:error res) "kaj offline"))))))
 
@@ -383,7 +223,7 @@
         host (.-host js/location)]
     (str proto "//" host "/api/kaj/ws?pane=" (or pane-id 1))))
 
-(declare connect-ws!)
+(declare connect-ws! subscribe-pane!)
 
 (defn- schedule-reconnect! []
   (clear-reconnect-timer!)
@@ -403,14 +243,18 @@
     (let [msg (js->clj (js/JSON.parse raw) :keywordize-keys true)]
       (case (:type msg)
         "status"
-        (swap! tstate
-               (fn [s]
-                 (let [tabs (:tabs msg)
-                       cur-pid (:pane-id s)
-                       has-cur? (some #(= cur-pid (:id %)) tabs)
-                       active (get tabs (or (:active msg) 0))
-                       pid (if has-cur? cur-pid (or (:id active) cur-pid 1))]
-                   (assoc s :status msg :pane-id pid :connected true :reconnecting false :error nil))))
+        ;; When the shown pane has closed, show the active one: subscribe to
+        ;; it, so the stream and the screen follow and none of the closed
+        ;; pane's rows linger under the new tab.
+        (let [tabs (:tabs msg)
+              cur-pid (:pane-id @tstate)
+              has-cur? (some #(= cur-pid (:id %)) tabs)
+              active (get tabs (or (:active msg) 0))
+              pid (if has-cur? cur-pid (or (:id active) cur-pid 1))]
+          (swap! tstate assoc :status msg :connected true :reconnecting false :error nil)
+          (if (= pid cur-pid)
+            (swap! tstate assoc :pane-id pid)
+            (subscribe-pane! pid)))
 
         "table"
         (when (or (nil? (:pane_id msg)) (= (:pane_id msg) (:pane-id @tstate)))
@@ -482,7 +326,7 @@
          :table-filter ""
          :sort-col nil
          :sort-desc false)
-  (schedule-render!)
+  (reset! stuck true)
   (when-not (ws-send-json! {:type "sub" :pane_id pane-id})
     (fetch-json! (str "/api/kaj/pane/" pane-id "/frame") apply-frame!)
     (connect-ws!)))
@@ -625,129 +469,165 @@
                  [:td {:key ci} (str cell)])]))]]]])))
 
 ;; ---------------------------------------------------------------------------
-;; Main View
+;; The screen: the grid as HTML
 ;; ---------------------------------------------------------------------------
+
+(defn- near-bottom? [el]
+  (< (- (.-scrollHeight el) (.-scrollTop el) (.-clientHeight el)) 24))
+
+(defn- follow!
+  "Keep the screen EL at its newest line while it is following output."
+  [el]
+  (when @stuck
+    (set! (.-scrollTop el) (.-scrollHeight el))))
+
+(defn- segment-view [{:keys [text style cursor]}]
+  [:span (cond-> {}
+           cursor (assoc :class "kaj-cursor")
+           (seq style) (assoc :style (tg/css (cond-> style cursor (dissoc :fg :bg)))))
+   text])
+
+(defn- screen-view [{:keys [grid rows cursor-x cursor-y cursor-vis wrap font-px pane-id last-gen]}]
+  [:div.kaj-screen
+   {:class (if wrap "wrap" "cols")
+    :style {:font-size (str font-px "px")}
+    :data-pane (str pane-id)
+    :data-gen (str last-gen)
+    :replicant/on-mount (fn [{:replicant/keys [node]}] (follow! node))
+    :replicant/on-update (fn [{:replicant/keys [node]}] (follow! node))
+    :on {:scroll (fn [e] (reset! stuck (near-bottom? (.-currentTarget e))))
+         ;; A tap opens the keyboard; selecting text to copy does not.
+         :click (fn [_] (when (str/blank? (str (.getSelection js/window))) (focus-kbd!)))}}
+   (if (empty? grid)
+     [:p.kaj-wait "Waiting for the pane…"]
+     (for [r (tg/shown-rows grid rows cursor-y cursor-vis)]
+       (let [segs (tg/row-segments (get grid r) (when (and cursor-vis (= r cursor-y)) cursor-x))]
+         [:div.kaj-row {:key r}
+          (if (seq segs) (map segment-view segs) " ")])))])
+
+(defn- kbd-sink []
+  [:input.kaj-kbd-sink
+   {:type "text"
+    :aria-label "Terminal keyboard input"
+    :autocomplete "off"
+    :autocorrect "off"
+    :autocapitalize "off"
+    :spellcheck false
+    :replicant/on-mount (fn [{:replicant/keys [node]}] (reset! kbd-ref node))
+    :replicant/on-unmount (fn [_] (reset! kbd-ref nil))
+    :on {:input (fn [e]
+                  (let [el (.-target e)
+                        v (.-value el)]
+                    (set! (.-value el) "")
+                    (when (pos? (.-length v))
+                      (send-input! v))))
+         :keydown (fn [e]
+                    (when-let [vt (keydown->vt e)]
+                      (.preventDefault e)
+                      (send-input! vt)))}}])
+
+(defn- set-font! [step]
+  (swap! tstate (fn [s]
+                  (let [i (or (first (keep-indexed (fn [i px] (when (>= px (:font-px s)) i)) font-sizes)) 3)]
+                    (assoc s :font-px (nth font-sizes (max 0 (min (dec (count font-sizes)) (+ i step))))))))
+  (save-prefs!))
+
+(defn- status-label [ts]
+  (cond (:reconnecting ts) "Reconnecting…"
+        (:connected ts) (if (= :ws (:transport ts)) "Live" "Polling")
+        :else "Offline"))
+
+(def ^:private keys-row
+  [["Esc" "\u001b"] ["Tab" "\t"] ["^C" "\u0003"] ["^D" "\u0004"] ["^L" "\u000c"] ["^R" "\u0012"]
+   ["←" "\u001b[D"] ["↑" "\u001b[A"] ["↓" "\u001b[B"] ["→" "\u001b[C"] ["⏎" "\r"]])
 
 (defn view [_app-state]
   (let [ts @tstate
         tabs (get-in ts [:status :tabs])
         has-table? (boolean (table-cols (:table ts)))
         table-total (or (get-in ts [:table :total]) (count (get-in ts [:table :rows])))
-        effective-mode (if (and (= :table (:view-mode ts)) has-table?) :table :canvas)]
+        mode (if (and (= :table (:view-mode ts)) has-table?) :table :screen)]
     [:section.list.kaj-term
      [:header.lh
       [:a.link {:href "#" :on {:click (fn [e] (.preventDefault e) (app/go! "#"))}} "← varv"]
-      [:h1 "kaj"]
+      [:h1 "Term"]
       [:span.kaj-status
-       {:class (cond (:connected ts) "on" (:reconnecting ts) "wait" :else "off")}
-       (cond (:reconnecting ts) "Reconnecting…"
-             (:connected ts) (str (if (= :ws (:transport ts)) "ws " "http ") "g" (:last-gen ts))
-             :else "Offline")]
-      [:button.chip {:type "button" :on {:click (fn [_] (ctl! "tab.new" nil))}} "+ Tab"]
-      [:button.chip {:type "button"
-                     :class (when (:fit-to-phone ts) "on")
-                     :on {:click (fn [_]
-                                   (swap! tstate update :fit-to-phone not)
-                                   (schedule-render!))}}
-       (if (:fit-to-phone ts) "Fit: Phone" "Fit: Laptop")]]
+       {:class (cond (:reconnecting ts) "wait" (:connected ts) "on" :else "off")
+        :title (str "generation " (:last-gen ts))}
+       (status-label ts)]
+      [:button.chip {:type "button" :on {:click (fn [_] (ctl! "tab.new" nil))}} "+ Tab"]]
 
      (when (seq tabs)
-       [:div.chips
+       [:div.chips.kaj-tabs
         (for [[idx t] (map-indexed vector tabs)]
           [:button.chip {:key (:id t)
                          :type "button"
+                         :data-pane (str (:id t))
                          :class (when (= (:id t) (:pane-id ts)) "on")
                          :on {:click (fn [_]
                                        (subscribe-pane! (:id t))
                                        (ctl! "tab.select" (inc idx)))}}
            (str (inc idx) ": " (:title t))])])
 
-     (when has-table?
-       [:div.chips.kaj-mode-bar
-        [:button.chip {:type "button"
-                       :class (when (= :canvas effective-mode) "on")
-                       :on {:click (fn [_]
-                                     (swap! tstate assoc :view-mode :canvas)
-                                     (schedule-render!))}}
-         "Canvas"]
-        [:button.chip {:type "button"
-                       :class (when (= :table effective-mode) "on")
-                       :on {:click (fn [_] (swap! tstate assoc :view-mode :table))}}
-         (str "Table (" table-total ")")]])
+     [:div.chips.kaj-view-bar
+      (when has-table?
+        (list
+         [:button.chip {:key "screen" :type "button" :class (when (= :screen mode) "on")
+                        :on {:click (fn [_] (swap! tstate assoc :view-mode :screen))}}
+          "Screen"]
+         [:button.chip {:key "table" :type "button" :class (when (= :table mode) "on")
+                        :on {:click (fn [_] (swap! tstate assoc :view-mode :table))}}
+          (str "Table (" table-total ")")]))
+      [:button.chip.kaj-wrap {:type "button"
+                              :class (when (:wrap ts) "on")
+                              :aria-pressed (str (boolean (:wrap ts)))
+                              :on {:click (fn [_] (swap! tstate update :wrap not) (reset! stuck true) (save-prefs!))}}
+       "Wrap"]
+      [:button.chip.kaj-smaller {:type "button" :aria-label "Smaller text"
+                                 :on {:click (fn [_] (set-font! -1))}} "A−"]
+      [:span.kaj-font (str (:font-px ts) "px")]
+      [:button.chip.kaj-bigger {:type "button" :aria-label "Larger text"
+                                :on {:click (fn [_] (set-font! 1))}} "A+"]
+      [:span.kaj-size (str (:cols ts) "×" (:rows ts))]]
 
      (when-let [err (:error ts)] [:p.kaj-err err])
 
-     (if (= :table effective-mode)
+     (if (= :table mode)
        (table-view ts)
-       [:div.kaj-canvas-wrap
-        [:input.kaj-kbd-sink
-         {:type "text"
-          :aria-label "Terminal keyboard input"
-          :autocomplete "off"
-          :autocorrect "off"
-          :autocapitalize "off"
-          :spellcheck false
-          :replicant/on-mount (fn [{:replicant/keys [node]}] (reset! kbd-ref node))
-          :replicant/on-unmount (fn [_] (reset! kbd-ref nil))
-          :on {:input (fn [e]
-                        (let [el (.-target e)
-                              v (.-value el)]
-                          (set! (.-value el) "")
-                          (when (pos? (.-length v))
-                            (send-input! v))))
-               :keydown (fn [e]
-                          (when-let [vt (keydown->vt e)]
-                            (.preventDefault e)
-                            (send-input! vt)))}}]
-        [:canvas.kaj-canvas
-         {:data-gen (str (:last-gen ts))
-          :data-fit (if (:fit-to-phone ts) "1" "0")
-          :data-pane (str (:pane-id ts))
-          :data-cursor (name (:cursor-style ts))
-          :replicant/on-mount (fn [{:replicant/keys [node]}]
-                                (reset! canvas-ref node)
-                                (render-canvas! node))
-          :replicant/on-update (fn [{:replicant/keys [node]}]
-                                 (reset! canvas-ref node)
-                                 (render-canvas! node))
-          :replicant/on-unmount (fn [_] (reset! canvas-ref nil))
-          :on {:click (fn [_] (focus-kbd!))
-               :touchstart (fn [e]
-                             (when (= 1 (.. e -touches -length))
-                               (let [t (aget (.-touches e) 0)]
-                                 (reset! touch-tap {:x (.-clientX t) :y (.-clientY t)}))))
-               :touchend (fn [e]
-                           (when-let [{:keys [x y]} @touch-tap]
-                             (reset! touch-tap nil)
-                             (when-let [t (aget (.-changedTouches e) 0)]
-                               (when (and (< (js/Math.abs (- (.-clientX t) x)) 10)
-                                          (< (js/Math.abs (- (.-clientY t) y)) 10))
-                                 (focus-kbd!)))))}}]])
+       [:div.kaj-screen-wrap
+        (kbd-sink)
+        (screen-view ts)])
 
-     [:div.chips.kaj-keys
-      (for [[lbl seq-str] [["Esc" "\u001b"] ["Tab" "\t"] ["Ctrl+C" "\u0003"] ["Ctrl+D" "\u0004"]
-                           ["←" "\u001b[D"] ["↑" "\u001b[A"] ["↓" "\u001b[B"] ["→" "\u001b[C"]
-                           ["Enter" "\r"]]]
-        [:button.chip {:key lbl :type "button" :on {:click (fn [_] (send-input! seq-str))}} lbl])
-      [:button.chip {:type "button"
-                     :on {:click (fn [_]
-                                   (swap! tstate update :cursor-style #(if (= :block %) :bar :block))
-                                   (schedule-render!))}}
-       (if (= :block (:cursor-style ts)) "Cursor: ▮" "Cursor: ▏")]]
+     [:div.kaj-keys
+      (for [[lbl seq-str] keys-row]
+        [:button.chip {:key lbl :type "button" :on {:click (fn [_] (send-input! seq-str))}} lbl])]
 
      [:form.kaj-cmdbar
       {:on {:submit (fn [e] (.preventDefault e) (send-line!))}}
       [:input.kaj-cmd-input
        {:type "text"
         :value (:input ts)
-        :placeholder "Type command to send to pane…"
+        :placeholder "Command for the pane"
+        :enterkeyhint "send"
         :autocomplete "off"
+        :autocorrect "off"
         :autocapitalize "off"
         :spellcheck false
         :on {:input (fn [e] (swap! tstate assoc :input (.. e -target -value)))}}]
       [:button.send {:type "submit"} "Send"]]]))
 
+(defn- disconnect!
+  "Close the stream and stop polling, when the Term tab is left."
+  []
+  (clear-reconnect-timer!)
+  (stop-fallback-poll!)
+  (when-let [ws (:ws @ws-conn)]
+    (swap! ws-conn assoc :ws nil)
+    (try (.close ws) (catch :default _ nil)))
+  (swap! tstate assoc :connected false :reconnecting false))
+
 (defn route! [_sub]
+  (reset! stuck true)
   (swap! ws-conn assoc :backoff-ms min-backoff-ms)
   (connect-ws!))
 
@@ -767,7 +647,10 @@
                          (when (term-active?)
                            (swap! ws-conn assoc :backoff-ms min-backoff-ms)
                            (connect-ws!))))
-    (.addEventListener js/window "resize" (fn [_] (schedule-render!)))
+    (add-watch app/state ::leave
+               (fn [_ _ old new]
+                 (when (and (= :term (first (:view old))) (not= :term (first (:view new))))
+                   (disconnect!))))
     (add-watch tstate ::render (fn [_ _ _ _] (swap! app/state assoc :kaj-tick (js/Date.now))))
     true))
 

@@ -1004,10 +1004,12 @@
 (defonce lazy
   (atom {}))
 
-(defn- lazy-src
-  "The versioned path index.html gives the lazy file NAME, as /jj.cljs?v=…."
+(defn- lazy-srcs
+  "The versioned paths index.html gives the lazy files of NAME, in load
+  order, as [/jj.cljs?v=…]; a tab may load a shared .cljc first (T571)."
   [name]
-  (some-> (.querySelector js/document (str "link[rel=x-varv-lazy][data-name=" name "]")) (.getAttribute "href")))
+  (let [links (.querySelectorAll js/document (str "link[rel=x-varv-lazy][data-name=" name "]"))]
+    (or (seq (map #(.getAttribute % "href") (js/Array.from links))) [(str "/" name ".cljs")])))
 
 (defonce loading (atom #{}))
 
@@ -1018,9 +1020,11 @@
   [name]
   (when-not (or (get @lazy name) (@loading name))
     (swap! loading conj name)
-    (-> (js/fetch (or (lazy-src (clojure.core/name name)) (str "/" (clojure.core/name name) ".cljs")))
-        (.then (fn [r] (if (.-ok r) (.text r) (throw (js/Error. (str "Could not load the " (clojure.core/name name) " tab: " (.-status r)))))))
-        (.then (fn [code] (js/scittle.core.eval_string code)))
+    (-> (js/Promise.all
+         (clj->js (for [src (lazy-srcs (clojure.core/name name))]
+                    (-> (js/fetch src)
+                        (.then (fn [r] (if (.-ok r) (.text r) (throw (js/Error. (str "Could not load the " (clojure.core/name name) " tab: " (.-status r)))))))))))
+        (.then (fn [codes] (doseq [code codes] (js/scittle.core.eval_string code))))
         (.catch (fn [e] (swap! state assoc :lazy-error (.-message e))))
         (.finally (fn [] (swap! loading disj name))))))
 
