@@ -3,6 +3,7 @@ const linux = std.os.linux;
 const assert = std.debug.assert;
 const policy = @import("policy_malm.zig");
 const sched_bpf = @import("sched_bpf.zig");
+const cap_verify = @import("cap_verify.zig");
 
 const path_max = 512;
 const file_max = 1 << 20;
@@ -18,18 +19,25 @@ const Config = struct {
     heavy_uclamp_max: []const u8 = "40.00",
     reboot_command: []const u8 = "/run/current-system/profile/sbin/reboot",
     reboot_interval: i64 = 600,
+    biogate_pubkey: ?[:0]const u8 = null,
+    allow_mock_tokens: bool = false,
     once: bool = false,
 };
 
 var cfg: Config = .{};
+var cap_verifier: cap_verify.Verifier = .{};
 
-fn parseArgs(args: []const []const u8) !void {
+fn parseArgs(args: []const [:0]const u8) !void {
     var i: usize = 0;
     var user: ?[]const u8 = null;
     while (i < args.len) : (i += 1) {
         const a = args[i];
         if (std.mem.eql(u8, a, "--once")) {
             cfg.once = true;
+            continue;
+        }
+        if (std.mem.eql(u8, a, "--allow-mock-tokens")) {
+            cfg.allow_mock_tokens = true;
             continue;
         }
         if (i + 1 >= args.len) return error.Usage;
@@ -53,11 +61,14 @@ fn parseArgs(args: []const []const u8) !void {
             cfg.reboot_command = v;
         } else if (std.mem.eql(u8, a, "--reboot-interval")) {
             cfg.reboot_interval = try std.fmt.parseInt(i64, v, 10);
+        } else if (std.mem.eql(u8, a, "--biogate-pubkey")) {
+            cfg.biogate_pubkey = v;
         } else if (std.mem.eql(u8, a, "--interval")) {
         } else return error.Usage;
     }
     if (cfg.root.len > 200) return error.Usage;
     if (user) |name| cfg.uid = uidOf(name) orelse return error.NoSuchUser;
+    cap_verifier.allow_mock = cfg.allow_mock_tokens;
 }
 
 // Static musl binary has no NSS.
@@ -286,6 +297,10 @@ fn serveFile(_: void, name: []const u8) void {
     _ = linux.unlink(p);
     if (owner != cfg.uid) return;
     const req = parseRequest(name) orelse return;
+    if (cfg.biogate_pubkey != null and req == .reboot) {
+        logLine("reboot refused: file-drop requests/reboot retired when biogate is active", .{});
+        return;
+    }
     if (handle(req, null)) |why| say("{s}: {s}", .{ name, why });
 }
 
@@ -936,7 +951,7 @@ fn serveConnection(c: i32) []const u8 {
     if (cred.uid != cfg.uid) return "refused: not the user\n";
     const tv = linux.timeval{ .sec = 1, .usec = 0 };
     _ = linux.setsockopt(c, linux.SOL.SOCKET, linux.SO.RCVTIMEO, @ptrCast(&tv), @sizeOf(linux.timeval));
-    var buf: [name_max + 2]u8 = undefined;
+    var buf: [512]u8 = undefined;
     var n: usize = 0;
     while (n < buf.len) {
         const rc = linux.read(c, buf[n..].ptr, buf.len - n);
@@ -946,7 +961,42 @@ fn serveConnection(c: i32) []const u8 {
     }
     const line = std.mem.trimEnd(u8, buf[0..n], "\n");
     if (std.mem.indexOfScalar(u8, line, '\n') != null) return "refused: one request per connection\n";
+
+    // v2 capability-gated line: `cap <384-hex-CapTokenV1> <action>`
+    if (std.mem.startsWith(u8, line, "cap ")) {
+        const rest = line[4..];
+        const sp = std.mem.indexOfScalar(u8, rest, ' ') orelse return "refused: malformed cap line\n";
+        const tok_hex = rest[0..sp];
+        const act_str = rest[sp + 1 ..];
+        const req = parseRequest(act_str) orelse return "refused: unknown request\n";
+        if (req != .reboot) return "refused: cap only gates reboot in root-helper\n";
+        const pk_path = cfg.biogate_pubkey orelse return "refused: biogate not configured\n";
+        if (cap_verify.loadPubkeyFile(pk_path)) |pk| {
+            cap_verifier.pubkey = pk;
+            cap_verifier.has_pubkey = true;
+        } else {
+            return "refused: biogate pubkey unavailable\n";
+        }
+        const tok = cap_verify.decodeTokenHex(tok_hex) orelse return "refused: malformed token\n";
+        const start = cap_verify.readPidStarttime(cred.pid) orelse return "refused: cannot read peer stat\n";
+        const exe_h = cap_verify.readPidExeSha256(cred.pid) orelse return "refused: cannot hash peer exe\n";
+        const args_h = cap_verify.computeArgsHash(.root_reboot, "reboot");
+        if (cap_verifier.verifyAndConsume(&tok, cred.uid, cred.pid, start, exe_h, .root_reboot, args_h, cap_verify.boottimeNs())) |why| {
+            say("socket cap reboot: {s}", .{why});
+            return std.fmt.bufPrint(&answer_buf, "refused: {s}\n", .{why}) catch "refused\n";
+        }
+        if (handle(req, cred.pid)) |why| {
+            say("socket cap reboot: {s}", .{why});
+            return std.fmt.bufPrint(&answer_buf, "refused: {s}\n", .{why}) catch "refused\n";
+        }
+        return "ok\n";
+    }
+
     const req = parseRequest(line) orelse return "refused: unknown request\n";
+    if (cfg.biogate_pubkey != null and req == .reboot) {
+        logLine("reboot refused: unauthenticated socket reboot blocked by biogate", .{});
+        return "refused: reboot requires CapTokenV1\n";
+    }
     if (handle(req, cred.pid)) |why| {
         say("socket {s}: {s}", .{ line, why });
         return std.fmt.bufPrint(&answer_buf, "refused: {s}\n", .{why}) catch "refused\n";
@@ -1012,7 +1062,7 @@ fn startPass() void {
 }
 
 pub fn main(init: std.process.Init.Minimal) !void {
-    var args_buf: [32][]const u8 = undefined;
+    var args_buf: [32][:0]const u8 = undefined;
     var argc: usize = 0;
     var it = std.process.Args.Iterator.init(init.args);
     _ = it.skip();

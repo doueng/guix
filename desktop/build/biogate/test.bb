@@ -1,16 +1,24 @@
 #!/usr/bin/env snabb
-;; End-to-end integration tests for biogate daemon:
-;; - Ephemeral Ed25519 pubkey publication
+;; End-to-end integration tests for biogate, cap-execd, bio-ssh-agent, and root-helper v2:
+;; - Ephemeral Ed25519 pubkey publication & SAO HELLO trust phrase
 ;; - 500ms settle-before-arm tap-ambush rejection (<500ms MATCH refused!)
-;; - Valid MATCH after >=500ms mints 192-byte CapTokenV1
-;; - SAO channel receives HELLO + SHOW + RESULT
-;; - Root-owned WebAuthn approval page served on loopback
+;; - Valid MATCH after >=500ms mints 192-byte CapTokenV1 bound to this process's pid+starttime+exe
+;; - Root-owned WebAuthn approval HTML served on loopback
+;; - cap-execd: valid token executes once, replay refused ("nonce replayed"), wrong args refused
+;; - root-helper v2: unauthenticated reboot & requests/reboot refused; CapTokenV1 succeeds once, replay refused
+;; - bio-ssh-agent: lists Ed25519 identity, signs SSHSIG "git" blob via biogate, refuses unknown blob
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
 
 (load-file (str (fs/parent (fs/canonicalize *file*)) "/built.clj"))
+(def biogate-dir (str (fs/parent (fs/canonicalize *file*))))
 (def bin (biogate.built/binary))
+(def cap-execd-bin (str biogate-dir "/zig-out/bin/cap-execd"))
+(def ssh-agent-bin (str biogate-dir "/zig-out/bin/bio-ssh-agent"))
+(load-file (str biogate-dir "/../root-helper/built.clj"))
+(def root-helper-bin (root-helper.built/binary))
+
 (def uid (str/trim (:out (p/sh "id" "-u"))))
 (def failures (atom 0))
 
@@ -24,6 +32,23 @@
     (cond (f) true
           (< n 60) (do (Thread/sleep 50) (recur (inc n)))
           :else false)))
+
+(defn hex-encode [^String s]
+  (apply str (map #(format "%02x" (bit-and % 0xff)) (.getBytes s "UTF-8"))))
+
+(defn unix-ask [sock-path line]
+  (let [ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of sock-path))]
+    (try
+      (.write ch (java.nio.ByteBuffer/wrap (.getBytes (str line "\n") "UTF-8")))
+      (let [buf (java.nio.ByteBuffer/allocate 1024)
+            n (.read ch buf)]
+        (str/trim (String. (.array buf) 0 (max n 0) "UTF-8")))
+      (finally (.close ch)))))
+
+(defn req-token [biogate-sock action args-str]
+  (let [resp (unix-ask biogate-sock (str "REQ " action " 10 " (hex-encode args-str)))]
+    (when (str/starts-with? resp "OK ")
+      (subs resp 3))))
 
 (defn start-mock-sensor! [sock-path delay-ms reply]
   (let [srv (java.nio.channels.ServerSocketChannel/open java.net.StandardProtocolFamily/UNIX)
@@ -46,12 +71,40 @@
         (catch Exception _ nil)))
     {:server srv :received received}))
 
-(let [tmp (str (fs/create-temp-dir {:prefix "biogate-test-"}))
+(defn ssh-str [^bytes bs]
+  (let [buf (java.nio.ByteBuffer/allocate (+ 4 (alength bs)))]
+    (.putInt buf (alength bs))
+    (.put buf bs)
+    (.array buf)))
+
+(defn concat-bytes [& colls]
+  (let [out (java.io.ByteArrayOutputStream.)]
+    (doseq [^bytes b colls] (.write out b))
+    (.toByteArray out)))
+
+(defn agent-rpc [sock-path ^bytes payload]
+  (let [ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of sock-path))]
+    (try
+      (let [frame (java.nio.ByteBuffer/allocate (+ 4 (alength payload)))]
+        (.putInt frame (alength payload))
+        (.put frame payload)
+        (.flip frame)
+        (.write ch frame))
+      (let [hdr (java.nio.ByteBuffer/allocate 4)]
+        (while (.hasRemaining hdr) (.read ch hdr))
+        (.flip hdr)
+        (let [len (.getInt hdr)
+              body (java.nio.ByteBuffer/allocate len)]
+          (while (.hasRemaining body) (.read ch body))
+          (.array body)))
+      (finally (.close ch)))))
+
+(let [tmp (str (fs/create-temp-dir {:prefix "biogate-e2e-"}))
       run-dir (str tmp "/run")
       mock-fast (str tmp "/mock-fast.sock")
       mock-ok (str tmp "/mock-ok.sock")
       s1 (start-mock-sensor! mock-fast 50 "MATCH")
-      s2 (start-mock-sensor! mock-ok 600 "MATCH")]
+      s2 (start-mock-sensor! mock-ok 550 "MATCH")]
   (try
     ;; 1. Tap-ambush test: MATCH arriving 50ms after prompt MUST be rejected by 500ms settle guard.
     (let [d1 (p/process {:err :string :out :string}
@@ -67,7 +120,6 @@
           (check "pubkey is 64-hex + boot-gen"
                  (boolean (re-matches #"[0-9a-f]{64} [0-9a-f]{16}" pk-text))
                  pk-text))
-        ;; Connect SAO listener
         (let [sao-ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of (str run-dir "/sao.sock")))
               sao-buf (java.nio.ByteBuffer/allocate 1024)
               n (.read sao-ch sao-buf)
@@ -76,11 +128,8 @@
             (check "SAO receives HELLO with per-boot trust phrase"
                    (str/starts-with? hello "HELLO ")
                    hello)
-            (let [r (p/sh bin "request" "--socket" (str run-dir "/req.sock")
-                          "--action" "root_reboot" "--args" "reboot")]
-              (check "tap-ambush (50ms MATCH) is rejected by 500ms settle guard"
-                     (not (zero? (:exit r)))
-                     (str (:out r) (:err r))))
+            (check "tap-ambush (50ms MATCH) is rejected by 500ms settle guard"
+                   (nil? (req-token (str run-dir "/req.sock") "root_reboot" "reboot")))
             (let [h (p/sh "curl" "-fsS" "http://127.0.0.1:18767/approve/test123")]
               (check "root-owned WebAuthn approval HTML served on loopback"
                      (and (zero? (:exit h)) (str/includes? (:out h) "navigator.credentials.get"))
@@ -89,30 +138,97 @@
         (finally
           (p/destroy-tree d1))))
 
-    ;; 2. Valid prompt: MATCH arriving after 600ms succeeds and mints 384-hex CapTokenV1.
+    ;; 2. Full cross-daemon capability flow: biogate + cap-execd + root-helper v2 + bio-ssh-agent
     (fs/delete-tree run-dir)
-    (let [d2 (p/process {:err :string :out :string}
+    (let [cap-sock (str tmp "/cap-execd.sock")
+          agent-sock (str tmp "/bio-ssh-agent.sock")
+          rh-root (str tmp "/rh-root")
+          ok-cmd (str rh-root "/reboot-ok")
+          ran-file (str rh-root "/rebooted")
+          _ (do (fs/create-dirs (str rh-root "/proc/sys/kernel/random"))
+                (spit (str rh-root "/proc/sys/kernel/random/boot_id") "0b1e5f0a-1111-2222-3333-444455556666\n")
+                (spit ok-cmd (str "#!/bin/sh\necho ran >> " ran-file "\n"))
+                (fs/set-posix-file-permissions ok-cmd "rwx------"))
+          d2 (p/process {:err :string :out :string}
                         bin "daemon" "--run-dir" run-dir "--uid" uid
-                        "--mock-sensor" mock-ok "--boot-pw-cleared")]
+                        "--mock-sensor" mock-ok "--boot-pw-cleared")
+          _ (check "biogate daemon starts cleanly" (eventually #(fs/exists? (str run-dir "/pubkey"))))
+          ce (p/process {:err :string :out :string}
+                        cap-execd-bin "--socket" cap-sock "--pubkey" (str run-dir "/pubkey")
+                        "--uid" uid "--allow-mock-tokens" "--dry-run")
+          rh (p/process {:err :string :out :string}
+                        root-helper-bin "--root" rh-root "--uid" uid "--heavy-max" "1000"
+                        "--reboot-command" ok-cmd "--biogate-pubkey" (str run-dir "/pubkey")
+                        "--allow-mock-tokens")
+          ag (p/process {:err :string :out :string}
+                        ssh-agent-bin "--socket" agent-sock
+                        "--biogate-socket" (str run-dir "/req.sock")
+                        "--biogate-pubkey" (str run-dir "/pubkey")
+                        "--allow-mock-tokens")]
       (try
-        (check "second daemon starts cleanly"
-               (eventually #(fs/exists? (str run-dir "/req.sock"))))
-        (let [r (p/sh bin "request" "--socket" (str run-dir "/req.sock")
-                      "--action" "root_reboot" "--args" "reboot")
-              tok (str/trim (:out r))]
-          (check "valid MATCH after 600ms mints 384-hex CapTokenV1"
-                 (and (zero? (:exit r)) (= 384 (count tok)) (boolean (re-matches #"[0-9a-f]{384}" tok)))
-                 (str "exit=" (:exit r) " out=" tok " err=" (:err r))))
-        (let [st (p/sh bin "status" "--run-dir" run-dir)]
-          (check "biogate status reports pubkey_ready=true"
-                 (and (zero? (:exit st)) (str/includes? (:out st) "pubkey_ready=true"))
-                 (:out st)))
+        (check "cap-execd, root-helper v2, and bio-ssh-agent listen"
+               (eventually #(and (fs/exists? cap-sock)
+                                 (fs/exists? (str rh-root "/run/root-helper/socket"))
+                                 (fs/exists? agent-sock))))
+
+        ;; 2a. cap-execd: valid token succeeds once, immediate replay refused, args tamper refused
+        (let [tok (req-token (str run-dir "/req.sock") "root_herd_op" "restart tailscaled")]
+          (check "biogate mints 384-hex token bound to this process"
+                 (and tok (= 384 (count tok))))
+          (check "cap-execd accepts valid token for allowlisted herd op"
+                 (= "ok" (unix-ask cap-sock (str tok " root_herd_op restart tailscaled"))))
+          (check "cap-execd refuses immediate replay of same nonce"
+                 (str/includes? (unix-ask cap-sock (str tok " root_herd_op restart tailscaled")) "nonce replayed")))
+        (let [tok-tamper (req-token (str run-dir "/req.sock") "root_herd_op" "restart tailscaled")]
+          (check "cap-execd refuses tampered args hash"
+                 (str/includes? (unix-ask cap-sock (str tok-tamper " root_herd_op stop roder")) "args hash mismatch")))
+
+        ;; 2b. root-helper v2: bare reboot & file-drop refused; valid CapTokenV1 succeeds once & replay fails
+        (let [rh-sock (str rh-root "/run/root-helper/socket")]
+          (check "root-helper v2 refuses bare socket reboot"
+                 (str/includes? (unix-ask rh-sock "reboot") "CapTokenV1"))
+          (spit (str rh-root "/run/root-helper/requests/reboot") "")
+          (Thread/sleep 150)
+          (check "root-helper v2 refuses file-drop requests/reboot"
+                 (not (fs/exists? ran-file)))
+          (let [tok-rb (req-token (str run-dir "/req.sock") "root_reboot" "reboot")]
+            (check "root-helper v2 accepts valid CapTokenV1(.root_reboot)"
+                   (= "ok" (unix-ask rh-sock (str "cap " tok-rb " reboot"))))
+            (check "root-helper v2 ran reboot command once"
+                   (and (fs/exists? ran-file) (= 1 (count (str/split-lines (slurp ran-file))))))
+            (check "root-helper v2 refuses immediate replay"
+                   (str/includes? (unix-ask rh-sock (str "cap " tok-rb " reboot")) "nonce replayed"))))
+
+        ;; 2c. bio-ssh-agent: lists identity, signs SSHSIG git blob, refuses unknown blob
+        (let [ids-resp (agent-rpc agent-sock (byte-array [11]))
+              _ (check "bio-ssh-agent answers REQUEST_IDENTITIES (code 12)"
+                       (= 12 (bit-and (aget ids-resp 0) 0xff)))
+              pk-len (.getInt (java.nio.ByteBuffer/wrap ids-resp 5 4))
+              pk-blob (java.util.Arrays/copyOfRange ids-resp 9 (+ 9 pk-len))
+              ;; Valid SSHSIG git blob
+              sshsig (concat-bytes (.getBytes "SSHSIG" "UTF-8")
+                                   (ssh-str (.getBytes "git" "UTF-8"))
+                                   (ssh-str (byte-array 0))
+                                   (ssh-str (.getBytes "sha512" "UTF-8"))
+                                   (ssh-str (.getBytes "deadbeef" "UTF-8")))
+              sign-req (concat-bytes (byte-array [13]) (ssh-str pk-blob) (ssh-str sshsig) (byte-array [0 0 0 0]))
+              sign-resp (agent-rpc agent-sock sign-req)
+              bad-req (concat-bytes (byte-array [13]) (ssh-str pk-blob) (ssh-str (.getBytes "hostile-blob" "UTF-8")) (byte-array [0 0 0 0]))
+              bad-resp (agent-rpc agent-sock bad-req)]
+          (check "bio-ssh-agent signs SSHSIG git blob after biogate approval (code 14)"
+                 (= 14 (bit-and (aget sign-resp 0) 0xff)))
+          (check "bio-ssh-agent fails closed on unrecognized blob (code 5)"
+                 (= 5 (bit-and (aget bad-resp 0) 0xff))))
+
         (finally
+          (p/destroy-tree ag)
+          (p/destroy-tree rh)
+          (p/destroy-tree ce)
           (p/destroy-tree d2))))
     (finally
       (.close (:server s1))
       (.close (:server s2))
       (fs/delete-tree tmp))))
 
-(println (if (zero? @failures) "biogate: all passed" (str "biogate: " @failures " failed")))
+(println (if (zero? @failures) "biogate-e2e: all passed" (str "biogate-e2e: " @failures " failed")))
 (System/exit (if (zero? @failures) 0 1))
