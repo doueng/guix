@@ -22,24 +22,23 @@
   (let ((f (string-append %snabb-dir "/zig-cache.scm")))
     (and (file-exists? f) (primitive-load f))))
 
-;; virke (github.com/doueng/virke) at the commit build.zig.zon pins, under
-;; src/zig, where zig-build-system's unpack-dependencies finds it.
-(define virke
-  (let ((commit "c6329026d0fa8f0aec6c1a96422534fced71a9c0"))
-    (package
-      (name "virke")
-      (version "0.3.0")
-      (source (origin
-                (method git-fetch)
-                (uri (git-reference (url "https://github.com/doueng/virke") (commit commit)))
-                (file-name (git-file-name name version))
-                (sha256 (base32 "0c1g5ijabd73pvpbvi5d94pvwwwpr2nhc1jcxs18gr805bkj1pcr"))))
-      (build-system zig-build-system)
-      (arguments (list #:zig zig-0.17 #:skip-build? #t #:tests? #f))
-      (home-page "https://github.com/doueng/virke")
-      (synopsis "Zig modules shared by snabb, Tern, segel, skal and eko")
-      (description "virke's source, for zig-build-system.")
-      (license license:expat))))
+;; virke: deps/virke when the checkout links one, else VIRKE_DIR, else ../virke.
+(define %virke-dir
+  (let ((linked (string-append %source-dir "/deps/virke")))
+    (cond ((file-exists? linked) (canonicalize-path linked))
+          ((getenv "VIRKE_DIR") => canonicalize-path)
+          ((file-exists? (string-append (dirname %source-dir) "/virke"))
+           (canonicalize-path (string-append (dirname %source-dir) "/virke")))
+          (else #f))))
+
+(define (virke-file? file _stat)
+  (or (string=? file %virke-dir)
+      (let ((top (car (string-split (string-drop file (+ 1 (string-length %virke-dir))) #\/))))
+        (not (member top '(".git" ".jj" ".zig-cache" "zig-out"))))))
+
+(define virke-src
+  (and %virke-dir
+       (local-file %virke-dir "virke-checkout" #:recursive? #t #:select? virke-file?)))
 
 ;; What the build reads, so a commit to tests or docs rebuilds nothing.
 (define (source-file? file stat)
@@ -69,13 +68,20 @@
     #~(modify-phases %standard-phases
         (add-after 'configure 'use-zig-musl
           (lambda _ (unsetenv "ZIG_LIBC")))
+        #$@(if virke-src
+               #~((add-after 'unpack-dependencies 'add-local-virke
+                    (lambda _
+                      (unless (file-exists? "deps/virke")
+                        (mkdir-p "deps")
+                        (copy-recursively #$virke-src "deps/virke"
+                                          #:log (%make-void-port "w"))))))
+               #~())
         #$@(if zig-cache
                #~((add-after 'configure 'warm-zig-cache
                     (lambda _
                       (copy-recursively #$zig-cache "/tmp/zig-cache" #:log (%make-void-port "w"))
                       (for-each make-file-writable (find-files "/tmp/zig-cache" #:directories? #t)))))
                #~()))))
-  (native-inputs (list virke))
   (inputs (list pipewire wtype))
   (supported-systems '("aarch64-linux"))
   (home-page "file:///home/engstrand/projects/eko")
