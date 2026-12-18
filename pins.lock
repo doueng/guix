@@ -234,36 +234,12 @@
   (rebuild "home"))
 
 (override
-  (name "btop")
-  (version "1.4.8")
-  (hash "1jsdy4k915hzyfqyks516wcb8w7mcj175pq3jw8yfavwlx1z3s1n")
-  (repo "aristocratos/btop")
-  (module (gnu packages admin))
-  (var btop))
-
-(override
   (name "direnv")
   (version "2.38.2")
   (hash "1l0nb0pv2700g8xx1g3b4ljqb7vxbg8svcvylc14kan48i1nwdfi")
   (repo "direnv/direnv")
   (module (gnu packages shellutils))
   (var direnv))
-
-(override
-  (name "go-github-com-hetznercloud-hcloud-go-v2")
-  (version "2.53.0")
-  (hash "05ah1hislqxpv2www5llwxjnd2qc5p34gqsmqmlz5x28jlgrrcn0")
-  (repo "hetznercloud/hcloud-go")
-  (module (gnu packages golang-web))
-  (var go-github-com-hetznercloud-hcloud-go-v2))
-
-(override
-  (name "hetznercloud-cli")
-  (version "1.70.2")
-  (hash "01nwzb25w48jqlzvwihavqppg7x4vklcabzl5a101qzyp3irsdch")
-  (repo "hetznercloud/cli")
-  (module (gnu packages admin))
-  (var hetznercloud-cli))
 
 (override
   (name "wtype")

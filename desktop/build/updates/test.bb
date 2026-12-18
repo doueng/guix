@@ -63,8 +63,9 @@
     (is (some #(= "antigravity-cli" (:name %)) (:packages parsed)))
     (is (some #(= "ntn" (:name %)) (:packages parsed)))
     (is (some #(= "ghostty" (:name %)) (:packages parsed)))
-    (is (= "btop" (:var (first (filter #(= "btop" (:name %)) (:overrides parsed)))))
-        "override var never eats closing parens")))
+    (is (= "btop" (:var (first (:overrides (pins/parse-pins "(override\n  (name \"btop\")\n  (version \"1.4.8\")\n  (hash \"x\")\n  (repo \"aristocratos/btop\")\n  (module (gnu packages admin))\n  (var btop))\n")))))
+        "override var never eats closing parens")
+    (is (not-any? #(str/includes? (str (:var %)) ")") (:overrides parsed)))))
 
 (deftest pins-mutations-are-pure-and-deterministic
   (let [p0 (pins/parse-pins (slurp (str repo "/pins.lock")))
@@ -282,7 +283,53 @@
               (is (= "line1\nupstream-change\n" (slurp (str local-sub "/a.txt"))))))))
       (finally (fs/delete-tree dir)))))
 
+;; --- flatpak ---
+
+(deftest flatpak-outdated-means-remote-commit-differs-from-deployed-commit
+  (let [installed [{:source "flatpak" :name "com.google.Chrome" :current "159.0.58-1"
+                    :build "fd806c87aaff" :origin "flathub" :ref "app/com.google.Chrome/aarch64/stable"
+                    :installation "system"}
+                   {:source "flatpak" :name "org.idea" :current "2026.3.2"
+                    :build "b8fadcd5b19d" :origin "flathub" :ref "app/org.idea/aarch64/stable"
+                    :installation "system"}
+                   {:source "flatpak" :name "gone.App" :current "1" :build "aaaaaaaaaaaa"
+                    :origin "flathub" :ref "app/gone.App/aarch64/stable" :installation "system"}]
+        remote {"app/com.google.Chrome/aarch64/stable" {:commit "3bc5a36eb32d116cd86f" :version ""}
+                "app/org.idea/aarch64/stable" {:commit "b8fadcd5b19d" :version "2026.3.2"}}
+        [chrome idea gone] (check/flatpak-compare installed remote)]
+    (is (cli/outdated? chrome) "new commit with unknown version is an update")
+    (is (= "159.0.58-1 (3bc5a36eb32d)" (cli/display-latest chrome)))
+    (is (= "https://flathub.org/apps/com.google.Chrome" (:changelog chrome)))
+    (is (not (cli/outdated? idea)) "same commit is current")
+    (is (= "=" (cli/display-latest idea)))
+    (is (re-find #"not found on remote flathub" (:error gone)))))
+
+(deftest flatpak-check-isolates-failures-per-installation-and-remote
+  (let [items [{:name "a" :ref "app/a" :build "111111111111" :origin "flathub" :installation "system"}
+               {:name "b" :ref "app/b" :build "222222222222" :origin "other" :installation "system"}
+               {:name "c" :ref "app/c" :build "333333333333" :origin "flathub" :installation "user"}]
+        calls (atom [])]
+    (with-redefs [check/flatpak-remote-refs
+                  (fn [installation remote]
+                    (swap! calls conj [installation remote])
+                    (if (= "other" remote)
+                      (throw (ex-info "Permission denied" {}))
+                      {"app/a" {:commit "999999999999"} "app/c" {:commit "333333333333"}}))]
+      (let [by-name (into {} (map (juxt :name identity) (check/check-flatpak items)))]
+        (is (= #{["system" "flathub"] ["system" "other"] ["user" "flathub"]} (set @calls)))
+        (is (cli/outdated? (by-name "a")))
+        (is (= "Permission denied" (:error (by-name "b"))))
+        (is (not (cli/outdated? (by-name "c"))))))))
+
 ;; --- updates.cli ---
+
+(deftest pruned-overrides-leave-the-cached-prune-hint
+  (let [pins-data {:overrides [{:name "xxd" :version "9.2"}]}
+        items [{:source "channel" :name "guix"
+                :prunable [{:name "btop" :override "1.4.8" :guix "1.4.8"}
+                           {:name "xxd" :override "9.2" :guix "9.3"}]}
+               {:source "package" :name "fd"}]]
+    (is (= [["xxd"] nil] (mapv #(some->> (:prunable %) (mapv :name)) (cli/drop-pruned pins-data items))))))
 
 (deftest cli-validates-selectors-aliases-and-plan-filtering
   (is (thrown-with-msg? Exception #"unknown source" (cli/parse-args ["status" "githbu"])))

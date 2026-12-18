@@ -290,32 +290,83 @@
     (catch Exception e
       (assoc item :error (last-line (ex-message e))))))
 
-(defn flatpak-installed []
+(defn- short-commit [c] (when c (subs c 0 (min 12 (count c)))))
+
+(defn- tsv-rows [out]
+  (for [line (remove str/blank? (str/split-lines out))]
+    (str/split line #"\t" -1)))
+
+(defn flatpak-installed
+  "Installed apps; :build is the deployed commit (flatpak prints 12 hex chars)."
+  []
   (let [{:keys [exit out]} (p/shell {:continue true :out :string :err :string}
-                                    "flatpak" "list" "--app" "--columns=application,version")]
+                                    "flatpak" "list" "--app"
+                                    "--columns=application,version,origin,ref,active,installation")]
     (if (zero? exit)
-      (vec (for [line (remove str/blank? (str/split-lines out))
-                 :let [[id version] (str/split line #"\t")]]
-             {:source "flatpak" :name id :current (or version "")}))
+      (vec (for [[id version origin ref active installation] (tsv-rows out)]
+             {:source "flatpak" :name id :current (or version "")
+              :build (short-commit active) :origin origin :ref (str "app/" ref) :installation installation}))
       [])))
 
+(defn flatpak-compare
+  "Merge remote rows {ref {:commit c :version v}} into installed items. An app is
+  outdated when the remote commit differs from the deployed one; flathub rarely
+  publishes a version in its summary, so :latest falls back to the current one."
+  [items remote]
+  (mapv (fn [{:keys [name ref current build] :as item}]
+          (if-let [{:keys [commit version]} (get remote ref)]
+            (cond-> (assoc item
+                           :latest (if (str/blank? version) current version)
+                           :latest-build (short-commit commit))
+              (not= (short-commit commit) build) (assoc :changelog (str "https://flathub.org/apps/" name)))
+            (assoc item :error (str ref " not found on remote " (:origin item)))))
+        items))
+
+(defn flatpak-system-dir []
+  (or (System/getenv "FLATPAK_SYSTEM_DIR") "/var/lib/flatpak"))
+
+(defn flatpak-mirror-dir []
+  (str (fs/xdg-cache-home) "/updates/flatpak-system"))
+
+(defn- flatpak! [env & args]
+  (let [{:keys [exit out err]} (apply p/shell {:continue true :out :string :err :string :extra-env env}
+                                      "flatpak" args)]
+    (when-not (zero? exit)
+      (throw (ex-info (or (last-line err) (str "flatpak " (first args) " failed")) {})))
+    out))
+
+(defn ensure-flatpak-mirror!
+  "Guix's flatpak has no system helper, so a user cannot refresh the summary
+  cache under the root-owned system repo. Mirror the system remote (URL and
+  trusted key) into a private user installation and query that instead."
+  [remote]
+  (let [env {"FLATPAK_USER_DIR" (flatpak-mirror-dir)}
+        url (some (fn [[n u]] (when (= n remote) u))
+                  (tsv-rows (flatpak! {} "remotes" "--system" "--columns=name,url")))
+        key (str (flatpak-system-dir) "/repo/" remote ".trustedkeys.gpg")]
+    (when-not url (throw (ex-info (str "no system remote " remote) {})))
+    (when-not (fs/readable? key) (throw (ex-info (str "no readable trusted key " key) {})))
+    (flatpak! env "remote-add" "--user" "--if-not-exists" (str "--gpg-import=" key) remote url)
+    (flatpak! env "remote-modify" "--user" (str "--url=" url) (str "--gpg-import=" key) remote)
+    env))
+
+(defn flatpak-remote-refs [installation remote]
+  (let [env (case installation
+              "system" (ensure-flatpak-mirror! remote)
+              "user" {}
+              (throw (ex-info (str "unsupported flatpak installation " installation) {})))]
+    (into {}
+          (for [[ref commit version] (tsv-rows (flatpak! env "remote-ls" "--user" remote "--app"
+                                                         "--columns=ref,commit,version"))]
+            [ref {:commit commit :version version}]))))
+
 (defn check-flatpak [items]
-  (try
-    (let [{:keys [exit out err]} (p/shell {:continue true :out :string :err :string}
-                                          "flatpak" "remote-ls" "--updates" "--app" "--columns=application,version")]
-      (if-not (zero? exit)
-        (mapv #(assoc % :error (last-line err)) items)
-        (let [updates (into {}
-                            (for [line (remove str/blank? (str/split-lines out))
-                                  :let [[id version] (str/split line #"\t")]]
-                              [id (if (str/blank? version) "update" version)]))]
-          (mapv (fn [{:keys [name current] :as item}]
-                  (if-let [latest (get updates name)]
-                    (assoc item :latest latest :changelog (str "https://flathub.org/apps/" name))
-                    (assoc item :latest current)))
-                items))))
-    (catch Exception e
-      (mapv #(assoc % :error (last-line (ex-message e))) items))))
+  (vec (mapcat (fn [[[installation remote] group]]
+                 (try
+                   (flatpak-compare group (flatpak-remote-refs installation remote))
+                   (catch Exception e
+                     (mapv #(assoc % :error (last-line (ex-message e))) group))))
+               (group-by (juxt :installation :origin) items))))
 
 (defn folder-hash [dir]
   (let [files (->> (file-seq (fs/file dir))

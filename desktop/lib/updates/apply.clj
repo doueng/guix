@@ -324,8 +324,12 @@
           (pins/write-pins! pins-file (pins/update-vendored pins-data dir #(assoc % :commit latest)))
           {:status :updated})))))
 
-(defn apply-flatpak! [{:keys [repo]} item]
-  (p/shell {:dir repo} "flatpak" "update" "-y" (:name item))
+(defn apply-flatpak!
+  "System installs need root: Guix's flatpak has no system helper to escalate."
+  [{:keys [repo]} {:keys [name installation]}]
+  (if (= "system" installation)
+    (p/shell {:dir repo} "sudo" "flatpak" "update" "--system" "-y" name)
+    (p/shell {:dir repo} "flatpak" "update" "--user" "-y" name))
   {:status :updated})
 
 (defn apply-pi! [{:keys [repo]} {:keys [name latest]}]

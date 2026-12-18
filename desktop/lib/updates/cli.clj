@@ -209,6 +209,16 @@
 
 ;; --- Checking / Refreshing ---
 
+(defn drop-pruned
+  "Cached channel :prunable lists outlive `updates prune`; keep only overrides
+  still in pins.lock."
+  [pins-data items]
+  (let [live (set (map :name (:overrides pins-data)))]
+    (mapv (fn [item]
+            (cond-> item
+              (contains? item :prunable) (update :prunable #(filterv (comp live :name) %))))
+          items)))
+
 (defn merge-cached [cache-data items]
   (mapv (fn [{:keys [source name] :as item}]
           (let [cached (dissoc (get-in cache-data [:latest [source name]]) :current)
@@ -287,7 +297,7 @@
                           (cache/write-cache! (:cache-file ctx) updated)
                           updated)
                         cache-data)]
-      {:items (merge-cached final-cache items)
+      {:items (drop-pruned pins (merge-cached final-cache items))
        :cache final-cache
        :pins pins})))
 
