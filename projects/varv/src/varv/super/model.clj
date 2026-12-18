@@ -529,6 +529,25 @@
               :message (str "at most " max-worker-followups " follow-ups per Worker; bundle related items or omit low-value nits")))
     (mapv followup-fields followups)))
 
+(def unfinished-wf
+  "The wf run statuses a :done finish may not land past: its gates have not
+  passed, so the checks and review would be advisory (f58)."
+  #{:active :blocked})
+
+(defn landing-gate!
+  "Refuse a :done finish by PRINCIPAL with ARGS while :wf-status, the status of
+  the Worker's wf run, is unfinished-wf. A run that is done or abandoned, or a
+  Worker without one, lands. The person or the controller may land anyway with
+  an :override that says why; a Worker may not override its own gate."
+  [principal {:keys [state-after wf-run wf-status override]}]
+  (let [by-worker? (and (vector? principal) (= :worker (first principal)))]
+    (when (and by-worker? (some? override))
+      (refuse :forbidden :field :override :message "only the person overrides a Worker's wf gate"))
+    (when (and (= :done (keyword state-after)) (unfinished-wf wf-status) (str/blank? override))
+      (refuse :wf-unfinished :wf-run wf-run :status wf-status
+              :message (str "wf run " wf-run " is " (name wf-status) ": pass its gates (wf status, wf attest) before super-done!, "
+                            "or ask the person, who may land anyway with :override and a reason")))))
+
 (declare check-worker-filings!)
 
 (defmethod decide* :finish-worker! [state {{:keys [worker state-after reason landed followups] :as args} :args :keys [principal]}]
@@ -537,11 +556,13 @@
     (when (= :cancelling (:state w)) (refuse :cancelling :worker worker))
     (when-not (#{:done :failed} state-after) (refuse :invalid :field :state-after))
     (when (#{:done :failed :cancelled} (:state w)) (refuse :already-finished :worker worker))
+    (landing-gate! principal (assoc args :wf-run (:wf-run w)))
     (let [checked (finish-followups! principal args)
           _ (when by-worker? (check-worker-filings! state worker checked))
           filed (when by-worker? (filings state (:thread w) worker followups))]
       {:events (conj (vec filed)
-                     (finished w (cond-> {:state state-after :reason reason} (and landed (= :done state-after)) (assoc :landed landed))))
+                     (finished w (cond-> {:state state-after :reason (or reason (some->> args :override (str "wf gate overridden: ")))}
+                                   (and landed (= :done state-after)) (assoc :landed landed))))
        :result worker})))
 
 (defmethod decide* :cancel! [state {{:keys [reason for] :as args} :args :keys [principal]}]

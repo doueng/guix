@@ -98,6 +98,13 @@
     (when (#{:active :blocked} (:status (workflow/status wf-run)))
       (workflow/abandon! wf-run (str "its Worker ended " (name state) (when-not (str/blank? reason) (str ": " reason)))))))
 
+(defn wf-status
+  "The status of wf run WF-RUN, :active, :blocked, :done or :abandoned, or nil
+  when it was never written."
+  [wf-run]
+  (when (fs/exists? (fs/path (workflow/state-root) wf-run "journal.edn"))
+    (:status (workflow/status wf-run))))
+
 (defn open!
   "The Worker's session in the host: a varv session on the
   Worker's conversation in its jj workspace, with its token and wf run in the
@@ -527,11 +534,16 @@
   commits nothing and returns them, so the Worker resolves them and finishes
   again. Then settle! runs what its end owes and a queued Worker may take its
   slot."
-  [c principal {:keys [args] :as cmd}]
-  ;; A Worker's finish without its follow-up list is refused before
-  ;; landing, so it lands nothing.
-  (model/finish-followups! principal args)
-  (let [r (if (= :done (keyword (:state-after args)))
+  [c principal cmd]
+  ;; A Worker's finish without its follow-up list, or a :done one past a wf
+  ;; run that has not passed its gates, is refused before landing, so it lands
+  ;; nothing. The run's status goes to decide* as data.
+  (let [st @(:state c)
+        run (get-in st [:workers (:worker (:args (model/authorize st principal cmd))) :wf-run])
+        {:keys [args] :as cmd} (assoc-in cmd [:args :wf-status] (when run ((:wf-status (:launch c)) run)))
+        _ (model/finish-followups! principal args)
+        _ (model/landing-gate! principal (assoc args :wf-run run))
+        r (if (= :done (keyword (:state-after args)))
             (locking land-lock
               (let [l (land-worker! c principal cmd)]
                 (if (:conflicts l)
@@ -1172,7 +1184,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
         server (ServerSocket. 0 50 (InetAddress/getByName "127.0.0.1"))
         c {:dir dir :conversations (or conversations (conversation/base))
            :launch (merge workspace/impl
-                          {:wf-start! wf-start! :wf-close! wf-close! :open! open! :release! release!
+                          {:wf-start! wf-start! :wf-close! wf-close! :wf-status wf-status :open! open! :release! release!
                            :open-router! client/open-router!
                            :host-up? (if (:open! launch) (constantly true) #(host/up?))
                            :wake-host! (if (:open! launch) (constantly nil) #(host/poke!))}

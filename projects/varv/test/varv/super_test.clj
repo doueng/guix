@@ -586,7 +586,7 @@
           (is (= "Keep it?" (:line (row {}))) "the row's line is still the ask")
           (is (re-find #"(?s)^\* STOPPED T1 Fix it.*\n\*\* a1 Keep it\?\n.*\*\*\* Answer\n\n\*\* Last message from W1\n   I need a pick; the evidence is in /tmp/e\.md \.$"
                        (pane/org-view (sections {:final :full})))))
-        (call dir {:command :finish-worker! :args {:worker "W1" :state-after :done}})
+        (call dir {:command :finish-worker! :args {:worker "W1" :state-after :done :override "test"}})
         (say! {:role "assistant" :content "" :tool_calls [{:id "t1" :type "function" :function {:name "clojure" :arguments "{}"}}]}
               {:role "tool" :tool_call_id "t1" :content "=> \"W1\""}
               {:role "assistant" :content "It works. The report is at /tmp/report.html.\n\n**Checks:** all pass."})
@@ -1089,7 +1089,7 @@
     (try
       (call dir {:command :thread! :args {:title "t"}})
       (run-worker dir "T1")
-      (is (= {:ok "W1"} (call dir {:command :finish-worker! :args {:worker "W1" :state-after :done}})) "the finish stands")
+      (is (= {:ok "W1"} (call dir {:command :finish-worker! :args {:worker "W1" :state-after :done :override "test"}})) "the finish stands")
       (is (wait-for #(empty? (model/obligations @(:state c) (get-in @(:state c) [:workers "W1"])))))
       (is (= 3 @tries))
       (is (= [[:effect-done :stop-jobs] [:effect-done :close-wf] [:effect-done :retire]]
@@ -2592,6 +2592,7 @@
         (is (= :working (get-in @(:state c) [:workers "W1" :state])) "a refused finish leaves the Worker running")
         (is (= "f1" (:ok (call dir {:token token :command :file-followup!
                                      :args {:title "Fuzz the segel socket" :why "no fuzzer covers it" :brief "add one" :severity "medium"}}))))
+        (varv.workflow/abandon! (get-in @(:state c) [:workers "W1" :wf-run]) "its gates are not under test")
         (is (= "W1" (:ok (call dir {:token token :command :finish-worker!
                                      :args {:state-after :done :followups [{:title "Tern flake after macro replay" :why "1 in 20 runs"
                                                                             :brief "make it deterministic" :severity :high :evidence "/tmp/flake.log"}]}}))))
@@ -2642,7 +2643,8 @@
         c (super/start! {:dir dir :conversations conversations :scan-ms 10 :policy pol
                          :launch {:workspace! (fn [_ w] (str (fs/create-dirs (fs/path ws (str (:thread w) "-" (:generation w))))))
                                   :open! (fn [spec] (swap! opened conj spec) (str "buf-" (:conversation spec)))
-                                  :land! (fn [_] {:landed nil}) :retire! (constantly nil) :release! (constantly nil)}})]
+                                  :land! (fn [_] {:landed nil}) :retire! (constantly nil) :release! (constantly nil)
+                                  :wf-status (constantly :done)}})]
     (try
         (call dir {:command :thread! :args {:title "Big change"}})
         (call dir {:command :start-worker! :args {:thread "T1" :workflow :change :brief "b" :repo repo :check "true"}})
@@ -2695,3 +2697,27 @@
           (is (= ["f4"] (:ok (call dir {:command :triage-followups! :args {:ids ["f4"] :to :dismissed}}))))
           (is (= :dismissed (get-in @(:state c) [:followups "f4" :state]))))
       (finally (super/stop! c)))))
+
+(deftest a-workers-done-waits-for-its-wf-run
+  ;; f58: a Worker's super-done! landed while its wf run was still active, so
+  ;; checks and review were advisory. It is refused until the run is done or
+  ;; abandoned; the person may override with a reason.
+  (with-controller
+    (fn [c dir _]
+      (call dir {:command :thread! :args {:title "a"}})
+      (call dir {:command :thread! :args {:title "b"}})
+      (let [token (run-worker dir "T1")
+            run (get-in @(:state c) [:workers "W1" :wf-run])
+            done! #(call dir {:token token :command :finish-worker! :args (merge {:state-after :done :followups []} %)})]
+        (is (= :active (:status (varv.workflow/status run))))
+        (let [r (done! {})]
+          (is (= :wf-unfinished (:error r)) "refused while the run is active")
+          (is (str/includes? (str (:message r)) run) "naming the run"))
+        (is (= :working (get-in @(:state c) [:workers "W1" :state])) "the Worker runs on")
+        (is (= :forbidden (:error (done! {:override "mine"}))) "a Worker cannot override its own gate")
+        (varv.workflow/abandon! run "the person said so")
+        (is (= {:ok "W1"} (done! {})) "an abandoned run lands")
+        (let [token2 (run-worker dir "T2")]
+          (is (= :wf-unfinished (:error (call dir {:token token2 :command :finish-worker! :args {:state-after :done :followups []}}))))
+          (is (= {:ok "W2"} (call dir {:command :finish-worker! :args {:worker "W2" :state-after :done :override "checked by hand"}}))
+              "the person overrides with a reason"))))))

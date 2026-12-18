@@ -1,10 +1,10 @@
 ;; bb verify:quint checks each model with TLC over every state. :states is the
 ;; number of distinct states TLC finds in the model; update it when you change
 ;; a model's state space.
-[{:file "workflow.qnt" :main "serial" :states 511
-  :invariants ["visitsWithinCap"] :properties ["settled" "followsWorkflow" "visitsGrow"]}
- {:file "workflow.qnt" :main "change" :states 30207
-  :invariants ["visitsWithinCap"] :properties ["settled" "followsWorkflow" "visitsGrow"]}
+[{:file "workflow.qnt" :main "serial" :states 802
+  :invariants ["visitsWithinCap" "landsSettled"] :properties ["settled" "followsWorkflow" "visitsGrow"]}
+ {:file "workflow.qnt" :main "change" :states 47438
+  :invariants ["visitsWithinCap" "landsSettled"] :properties ["settled" "followsWorkflow" "visitsGrow"]}
  {:file "followups.qnt" :main "lifecycle" :states 52447
   :invariants ["noneLost" "shownUntilTriaged" "deferHasWayBack" "acceptTraced" "refusedChangesNothing"]
   :properties ["onlyPersonTriages" "filedStays" "everyItemTriaged"]}

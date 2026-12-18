@@ -30,6 +30,8 @@ module workflow {
   var visits: Phase -> int
   var pc: str -> Pc
   var decided: str -> Decided
+  // super finish*: the Worker that owns this run landed its revision.
+  var landed: bool
 
   pure val phases = Set(Implement, Verify, Review)
   pure val start = Implement
@@ -47,6 +49,7 @@ module workflow {
     visits' = phases.mapBy(p => if (p == start) 1 else 0),
     pc' = Attesters.mapBy(_ => Idle),
     decided' = Attesters.mapBy(_ => { e: NoEvent(start), read: (start, 1) }),
+    landed' = false,
   }
 
   // enter
@@ -66,7 +69,7 @@ module workflow {
     pc.get(a) == Idle, status == Active,
     decided' = decided.set(a, { e: decide(o), read: (phase, visits.get(phase)) }),
     pc' = pc.set(a, Gates),
-    status' = status, phase' = phase, visits' = visits,
+    status' = status, phase' = phase, visits' = visits, landed' = landed,
   }
   action beginAttest(a: str): bool = { nondet o = Set(Pass, Fail, Pending).oneOf() gates(a, o) }
 
@@ -79,7 +82,7 @@ module workflow {
     val moved = status != Active or d.read != (phase, visits.get(phase))
     all {
       pc' = pc.set(a, Idle),
-      decided' = decided,
+      decided' = decided, landed' = landed,
       status' = if (moved) status else match d.e {
         | DoneEvent(_) => Done
         | BlockEvent(_) => Blocked
@@ -100,11 +103,23 @@ module workflow {
   action abandon = all {
     status.in(Set(Active, Blocked)),
     status' = Abandoned,
+    phase' = phase, visits' = visits, pc' = pc, decided' = decided, landed' = landed,
+  }
+
+  // super finish* and decide* :finish-worker! :done, landing-gate!: a
+  // Worker's super-done! lands only once its run is done or abandoned. The
+  // person's :override lands past an unfinished run, and the finish's
+  // :close-wf effect (wf-close!) then abandons it, one step here.
+  action land(override: bool): bool = all {
+    not(landed), override or status.in(Set(Done, Abandoned)),
+    landed' = true,
+    status' = if (status.in(Set(Active, Blocked))) Abandoned else status,
     phase' = phase, visits' = visits, pc' = pc, decided' = decided,
   }
 
   action step = any {
     abandon,
+    nondet o = Set(true, false).oneOf() land(o),
     nondet a = Attesters.oneOf()
     any { beginAttest(a), endAttest(a) },
   }
@@ -113,23 +128,27 @@ module workflow {
 
   val visitsWithinCap = phases.forall(p => visits.get(p) <= Cap)
 
+  // A landed Worker's run is settled: its gates passed, or it was abandoned
+  // (by hand or by the person's override), never left active or blocked.
+  val landsSettled = landed implies status.in(Set(Done, Abandoned))
+
   // A done or abandoned run stays so, and a blocked run can only be abandoned.
   temporal settled = always(orKeep(and {
     status.in(Set(Done, Abandoned)) implies next(status) == status,
     status == Blocked implies next(status).in(Set(Blocked, Abandoned)),
-  }, (status, phase, visits, pc, decided)))
+  }, (status, phase, visits, pc, decided, landed)))
 
   // The run moves only along the workflow from the phase it is in: to the
   // phase's :next after a pass, or its :on-fail after a fail.
   temporal followsWorkflow = always(orKeep(
     next(phase) != phase implies next(phase).in(Set(nextOf(phase), onFail(phase))),
-    (status, phase, visits, pc, decided)))
+    (status, phase, visits, pc, decided, landed)))
 
   // A phase's visit count never goes back, so verdict-for never matches a
   // verdict recorded for an earlier visit.
   temporal visitsGrow = always(orKeep(
     phases.forall(p => next(visits).get(p) >= visits.get(p)),
-    (status, phase, visits, pc, decided)))
+    (status, phase, visits, pc, decided, landed)))
 }
 
 // Workflow.serial: one `wf attest` at a time.
@@ -144,6 +163,19 @@ module serial {
       .expect(phase == Review)
       .then(gates("a1", Fail)).then(endAttest("a1"))
       .expect(phase == Implement and visits.get(Implement) == 2)
+
+  // f58: super-done! cannot land while the run is active; it lands once the
+  // gates passed, and the person's override lands past them.
+  run landAfterGatesTest =
+    init
+      .then(gates("a1", Pass)).then(endAttest("a1"))
+      .then(gates("a1", Pass)).then(endAttest("a1"))
+      .then(gates("a1", Pass)).then(endAttest("a1"))
+      .expect(status == Done)
+      .then(land(false))
+      .expect(landed and status == Done)
+  run overrideAbandonsTest =
+    init.then(land(true)).expect(landed and status == Abandoned)
 }
 
 // Workflow.change: two `wf attest` calls that overlap.
