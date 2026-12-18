@@ -14,10 +14,15 @@
       (let [t (str (fs/expand-home "~/.guix-home/profile/bin/tern"))] (when (fs/executable? t) t))
       "tern"))
 
+;; Ghostty paints its own cursor before Tern's first frame, a stray underscore
+;; top-left (T579): its cursor stays invisible and Tern draws one in a cell
+;; (TERN_CELL_CURSOR).
 (defn command []
   ["ghostty" "--gtk-single-instance=false" (str "--class=" class) "--title=varv: write to the Router"
    "--window-decoration=false" "--confirm-close-surface=false" "--wait-after-command=false"
-   "-e" (tern)])
+   "--cursor-opacity=0" "-e" (tern)])
+
+(def tern-env {"TERN_VARV" "popup" "TERN_VT" "1" "TERN_CELL_CURSOR" "1"})
 
 (defn- quietly [f] (try (f) (catch Exception _ nil)))
 
@@ -96,7 +101,7 @@
         (when mode (quietly #(segel/notify! "varv" "Send or close the open popup first, then take the screenshot."))))
     (let [before (focused-window)
           shot (when mode (or (shoot! mode) (System/exit 1)))
-          {:keys [exit]} @(apply p/process {:extra-env (cond-> {"TERN_VARV" "popup" "TERN_VT" "1"}
+          {:keys [exit]} @(apply p/process {:extra-env (cond-> tern-env
                                                          shot (assoc "TERN_VARV_POPUP_IMAGE" shot))
                                             :in :inherit :out :inherit :err :inherit}
                                  (command))]
