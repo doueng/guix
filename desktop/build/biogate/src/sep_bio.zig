@@ -305,6 +305,45 @@ pub fn isLidClosed() bool {
     return false;
 }
 
+/// Format a label satisfying Aurora's bio::validate_enrol_request() ABI:
+/// `FP1-<8chars>-<finger 1..9|A>-<8hex>-<name>\0` (passes already-valid FP1- labels verbatim).
+pub fn formatEnrolLabel(finger: u32, raw_label: []const u8, out: *[SEP_BIO_LABEL_LEN]u8) !void {
+    @memset(out, 0);
+    if (finger < 1 or finger > 10) return error.InvalidFinger;
+    const finger_ch = "123456789A"[finger - 1];
+    if (raw_label.len >= 25 and std.mem.startsWith(u8, raw_label, "FP1-") and
+        raw_label[12] == '-' and raw_label[13] == finger_ch and
+        raw_label[14] == '-' and raw_label[23] == '-')
+    {
+        const n = @min(raw_label.len, SEP_BIO_LABEL_LEN - 1);
+        @memcpy(out[0..n], raw_label[0..n]);
+        return;
+    }
+    var rnd: [4]u8 = .{ 0x12, 0x34, 0x56, 0x78 };
+    cap.fillRandom(&rnd) catch {};
+    var rhex: [8]u8 = undefined;
+    _ = cap.encodeHex(&rnd, &rhex);
+    const suffix = if (raw_label.len > 0) raw_label else "user";
+    const max_suf = SEP_BIO_LABEL_LEN - 1 - 24;
+    const s = try std.fmt.bufPrint(out[0 .. SEP_BIO_LABEL_LEN - 1], "FP1-20261218-{c}-{s}-{s}", .{
+        finger_ch, rhex, suffix[0..@min(suffix.len, max_suf)],
+    });
+    out[s.len] = 0;
+}
+
+pub fn guidanceText(g: u32) ?[]const u8 {
+    return switch (g) {
+        SEP_BIO_GUIDANCE_PLACE => "place finger on sensor",
+        SEP_BIO_GUIDANCE_LIFT_AND_MOVE => "lift and move finger slightly",
+        SEP_BIO_GUIDANCE_HOLD_STILL => "hold still",
+        SEP_BIO_GUIDANCE_LIFT => "lift finger",
+        SEP_BIO_GUIDANCE_CENTER => "center finger on sensor",
+        SEP_BIO_GUIDANCE_TOO_FAST => "moved too fast",
+        SEP_BIO_GUIDANCE_CLEAN => "clean sensor or dry finger",
+        else => null,
+    };
+}
+
 test "sep_bio UAPI struct sizes and ioctl numbers match apple-sep.h ABI v5" {
     const t = std.testing;
     try t.expectEqual(@as(usize, 144), @sizeOf(SepBioIdentity));
@@ -317,4 +356,15 @@ test "sep_bio UAPI struct sizes and ioctl numbers match apple-sep.h ABI v5" {
     try t.expectEqual(@as(usize, 176), @sizeOf(SepBioAttest));
     try t.expectEqual(@as(u32, 0x0000B107), IOCTL_CANCEL);
     try t.expectEqual(@as(u32, 0x0000B110), IOCTL_REQUIRE_PASSWORD);
+
+    // Verify formatEnrolLabel satisfies every Aurora bio.rs validate_enrol_request check.
+    var lbl: [SEP_BIO_LABEL_LEN]u8 = undefined;
+    try formatEnrolLabel(7, "primary", &lbl);
+    try t.expect(std.mem.startsWith(u8, &lbl, "FP1-"));
+    try t.expectEqual(@as(u8, '-'), lbl[12]);
+    try t.expectEqual(@as(u8, '7'), lbl[13]);
+    try t.expectEqual(@as(u8, '-'), lbl[14]);
+    try t.expectEqual(@as(u8, '-'), lbl[23]);
+    try t.expect(lbl[24] != 0);
+    try t.expect(std.mem.indexOfScalar(u8, &lbl, 0) != null);
 }

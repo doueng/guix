@@ -355,6 +355,10 @@ const Daemon = struct {
                         self.state.now_ns = cap.boottimeNs();
                         if (policy.biometric_match(&self.state, @intFromEnum(cap.AuthMethod.touchid_sep))) {
                             method_opt = .touchid_sep;
+                        } else {
+                            logMsg("SEP matched but policy rejected (sao_state={d}, boot_pw_cleared={}, locked_out={})", .{
+                                self.state.sao_state, self.state.boot_pw_cleared, self.state.locked_out,
+                            });
                         }
                     },
                     .locked_out => {
@@ -656,6 +660,72 @@ fn cmdStatus(args: []const [:0]const u8) !void {
     }
 }
 
+fn cmdExec(args: []const [:0]const u8) !void {
+    var biogate_sock: [:0]const u8 = "/run/biogate/req.sock";
+    var target_sock: [:0]const u8 = "/run/cap-execd/socket";
+    var action_name: ?[]const u8 = null;
+    var ttl_s: u64 = 10;
+    var payload: []const u8 = "";
+
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        if (i + 1 >= args.len) return error.Usage;
+        const a = args[i];
+        const v = args[i + 1];
+        i += 1;
+        if (std.mem.eql(u8, a, "--socket")) biogate_sock = v else if (std.mem.eql(u8, a, "--target")) target_sock = v else if (std.mem.eql(u8, a, "--action")) action_name = v else if (std.mem.eql(u8, a, "--ttl")) ttl_s = try std.fmt.parseInt(u64, v, 10) else if (std.mem.eql(u8, a, "--args")) payload = v else return error.Usage;
+    }
+    const act = action_name orelse return error.Usage;
+    const act_id = cap.ActionId.fromName(act) orelse return error.UnknownAction;
+
+    // 1. Mint CapTokenV1 bound to THIS process's pid + starttime + exe_sha256.
+    const s1_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
+    if (!cap.ok(s1_rc)) return error.SocketFailed;
+    const fd1: i32 = @intCast(s1_rc);
+    defer _ = linux.close(fd1);
+    var addr1 = linux.sockaddr.un{ .path = @splat(0) };
+    if (biogate_sock.len >= addr1.path.len) return error.PathTooLong;
+    @memcpy(addr1.path[0..biogate_sock.len], biogate_sock);
+    if (!cap.ok(linux.connect(fd1, @ptrCast(&addr1), @sizeOf(linux.sockaddr.un)))) return error.ConnectFailed;
+
+    var hex_buf: [2048]u8 = undefined;
+    const args_hex = cap.encodeHex(payload, &hex_buf);
+    var req_buf: [2200]u8 = undefined;
+    const req = try std.fmt.bufPrint(&req_buf, "REQ {s} {d} {s}\n", .{ act, ttl_s, args_hex });
+    if (!writeAll(fd1, req)) return error.WriteFailed;
+
+    var resp_buf: [512]u8 = undefined;
+    const resp = readLine(fd1, &resp_buf) orelse return error.NoResponse;
+    if (!std.mem.startsWith(u8, resp, "OK ")) {
+        logMsg("{s}", .{resp});
+        linux.exit_group(1);
+    }
+    const tok_hex = resp[3..];
+
+    // 2. Immediately redeem the token on cap-execd (or root-helper for root_reboot).
+    const s2_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
+    if (!cap.ok(s2_rc)) return error.SocketFailed;
+    const fd2: i32 = @intCast(s2_rc);
+    defer _ = linux.close(fd2);
+    var addr2 = linux.sockaddr.un{ .path = @splat(0) };
+    if (target_sock.len >= addr2.path.len) return error.PathTooLong;
+    @memcpy(addr2.path[0..target_sock.len], target_sock);
+    if (!cap.ok(linux.connect(fd2, @ptrCast(&addr2), @sizeOf(linux.sockaddr.un)))) return error.TargetConnectFailed;
+
+    var cmd_buf: [1536]u8 = undefined;
+    const cmd_line = if (act_id == .root_reboot and std.mem.indexOf(u8, target_sock, "root-helper") != null)
+        try std.fmt.bufPrint(&cmd_buf, "cap {s} reboot\n", .{tok_hex})
+    else
+        try std.fmt.bufPrint(&cmd_buf, "{s} {s} {s}\n", .{ tok_hex, act, payload });
+    if (!writeAll(fd2, cmd_line)) return error.WriteFailed;
+
+    var reply_buf: [256]u8 = undefined;
+    const reply = readLine(fd2, &reply_buf) orelse return error.NoTargetResponse;
+    _ = writeAll(1, reply);
+    _ = writeAll(1, "\n");
+    if (!std.mem.eql(u8, reply, "ok")) linux.exit_group(1);
+}
+
 fn cmdEnroll(args: []const [:0]const u8) !void {
     var sep_path: [:0]const u8 = "/dev/sep-bio";
     const rearm_path: [:0]const u8 = "/dev/sep-bio-rearm";
@@ -676,16 +746,19 @@ fn cmdEnroll(args: []const [:0]const u8) !void {
     defer dev.close();
 
     var req = sep_bio.SepBioEnrolStart{ .account_uid = uid, .finger = finger };
-    const n = @min(label.len, req.label.len - 1);
-    @memcpy(req.label[0..n], label[0..n]);
+    try sep_bio.formatEnrolLabel(finger, label, &req.label);
 
     // Prepare empty Linux owner context if 0 enrolled identities exist.
     _ = linux.ioctl(dev.bio_fd, sep_bio.IOCTL_PREPARE_ENROL, @intFromPtr(&req));
     const src = linux.ioctl(dev.bio_fd, sep_bio.IOCTL_ENROL_START, @intFromPtr(&req));
-    if (!cap.ok(src)) return error.EnrolStartFailed;
+    if (!cap.ok(src)) {
+        logMsg("SEP_BIO_ENROL_START failed: {s}", .{@tagName(linux.errno(src))});
+        return error.EnrolStartFailed;
+    }
 
     logMsg("Touch and lift your finger on the power button repeatedly...", .{});
     var last_stage: u32 = 0xffff_ffff;
+    var last_guidance: u32 = 0;
     while (true) {
         var poll: sep_bio.SepBioEnrolPoll = .{};
         const prc = linux.ioctl(dev.bio_fd, sep_bio.IOCTL_ENROL_POLL, @intFromPtr(&poll));
@@ -696,6 +769,10 @@ fn cmdEnroll(args: []const [:0]const u8) !void {
         if (poll.stage != last_stage) {
             last_stage = poll.stage;
             logMsg("enrol stage {d}/{d} ({d}%)", .{ poll.stage, poll.stages_total, poll.progress_percent });
+        }
+        if (poll.guidance != last_guidance) {
+            last_guidance = poll.guidance;
+            if (sep_bio.guidanceText(poll.guidance)) |hint| logMsg("hint: {s}", .{hint});
         }
         if (poll.state == sep_bio.SEP_BIO_STATE_DONE) {
             var uuid_hex: [32]u8 = undefined;
@@ -723,7 +800,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         argc += 1;
     }
     if (argc == 0) {
-        logMsg("usage: biogate daemon|request|status|enroll [flags]", .{});
+        logMsg("usage: biogate daemon|request|exec|status|enroll [flags]", .{});
         linux.exit_group(2);
     }
     const sub = args_buf[0];
@@ -732,6 +809,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
         cmdDaemon(rest)
     else if (std.mem.eql(u8, sub, "request"))
         cmdRequest(rest)
+    else if (std.mem.eql(u8, sub, "exec"))
+        cmdExec(rest)
     else if (std.mem.eql(u8, sub, "status"))
         cmdStatus(rest)
     else if (std.mem.eql(u8, sub, "enroll"))

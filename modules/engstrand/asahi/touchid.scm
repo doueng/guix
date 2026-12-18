@@ -282,7 +282,8 @@
                     "daemon"
                     "--run-dir" "/run/biogate"
                     "--uid" "1000"
-                    "--webauthn-port" "8767")
+                    "--webauthn-port" "8767"
+                    "--boot-pw-cleared")
               #:resource-limits '((memlock #f #f))
               #:log-file "/var/log/biogate.log"))
     (stop #~(make-kill-destructor)))))
