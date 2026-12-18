@@ -123,6 +123,65 @@
                         :tone (when-not (get-in r [:fix :run]) :warn)
                         :note (fix-of r)})))})))
 
+(defn- until [now ms]
+  (let [m (max 0 (quot (- ms now) 60000))]
+    (cond (< m 60) (str m " min")
+          (< m 2880) (str (quot m 60) " h" (when (< m 600) (str " " (mod m 60) " min")))
+          :else (str (quot m 1440) " d"))))
+
+(defn- pool-row [now {:keys [name windows error]}]
+  (if error
+    {:label name :value "unavailable" :tone :warn :note error}
+    (let [tight (apply min-key :left windows)]
+      {:label name
+       :value (str/join " · " (for [{:keys [window left]} windows] (fmt "%d %% %s" (Math/round (* 100.0 left)) window)))
+       :meter (- 1.0 (:left tight))
+       :tone (tone (:left tight) 0.25 0.1 :low? true)
+       :note (when (and (:resets-at tight) (> (:resets-at tight) now) (< (:left tight) 1.0))
+               (str (:window tight) " resets in " (until now (:resets-at tight))))})))
+
+(defn- epoch-ms [s]
+  (let [ms (try (.toEpochMilli (.toInstant (java.time.OffsetDateTime/parse (str s)))) (catch Exception _ nil))]
+    (when (and ms (pos? ms)) ms)))
+
+(def ^:private window-order {"5h" 0 "7d" 1})
+
+(def ^:private claude-windows
+  [[:five_hour "5h"] [:seven_day "7d"] [:seven_day_opus "7d Opus"] [:seven_day_sonnet "7d Sonnet"]])
+
+(defn claude-pool
+  "The Claude subscription pool from Anthropic's oauth/usage PAYLOAD (utilization in percent)."
+  [payload]
+  {:name "Claude"
+   :windows (vec (for [[k w] claude-windows
+                       :let [{:keys [utilization resets_at]} (get payload k)]
+                       :when (number? utilization)]
+                   {:window w :left (max 0.0 (- 1.0 (/ utilization 100.0))) :resets-at (epoch-ms resets_at)}))})
+
+(defn agy-pools
+  "The model pools in `agy usage --json`'s command data: Gemini, and Antigravity's own Claude/GPT pool as Claude (agy)."
+  [{:keys [groups]}]
+  (vec (for [{:keys [name buckets]} groups
+             :let [short (first (str/split (str name) #"\s+"))]]
+         {:name (if (= "Gemini" short) short (str short " (agy)"))
+          :windows (->> buckets
+                        (keep (fn [{:keys [window remaining_fraction reset_time]}]
+                                (when (number? remaining_fraction)
+                                  {:window (if (= "weekly" window) "7d" (str window))
+                                   :left (double remaining_fraction) :resets-at (epoch-ms reset_time)})))
+                        (sort-by #(window-order (:window %) 9))
+                        vec)})))
+
+(defn usage-section
+  "What is left of each model pool's usage windows. POOLS is nil before the
+  first answer, else [{:name :windows [{:window :left :resets-at}]} or {:name :error}],
+  :left the fraction remaining and :resets-at epoch ms."
+  [now pools]
+  {:id :usage :title "Usage left"
+   :rows (if (nil? pools)
+           [{:label "Models" :value "…"}]
+           (vec (for [p pools :when (or (:error p) (seq (:windows p)))] (pool-row now p))))})
+
 (defn hud-data [{:keys [now host bat disks] :as r}]
   (let [cap? (some-> bat :end-threshold (< 100))]
     {:title "System"
@@ -132,6 +191,7 @@
                            (memory-section host)
                            (machine-section host)
                            (disk-section disks)
+                           (when (contains? r :usage) (usage-section now (:usage r)))
                            (when (contains? r :varv) (varv-section (:varv r)))
                            (when (contains? r :stale) (stale-section (:stale r)))]))
      :keys [["C" (if cap? "Charge to 100 %" "Cap at 80 %")] ["Esc" "Close"]]}))

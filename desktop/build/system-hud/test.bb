@@ -2,6 +2,7 @@
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.process :as p]
+         '[cheshire.core :as json]
          '[clojure.edn :as edn]
          '[clojure.string :as str])
 (def repo (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".." ".."))))
@@ -69,6 +70,36 @@
   (check "nothing stale is all fresh" (= :ok (:tone (first (:rows (section d :stale)))))))
 (check "before varv and make status answer, their sections hold places"
        (= [:varv :stale] (mapv :id (:sections (hud/hud-data {:now 0 :varv nil :stale nil})))))
+(def agy-data
+  {:groups [{:name "Gemini Models"
+             :buckets [{:window "weekly" :remaining_fraction 0.08 :reset_time "1970-01-03T00:00:00Z"}
+                       {:window "5h" :remaining_fraction 0.93 :reset_time "1970-01-01T04:00:00Z"}]}
+            {:name "Claude and GPT models"
+             :buckets [{:window "weekly" :remaining_fraction 1 :reset_time "1970-01-01T00:00:00Z"}]}]})
+(let [claude (hud/claude-pool {:five_hour {:utilization 10.0 :resets_at "1970-01-01T02:30:00+00:00"}
+                               :seven_day {:utilization 80.0 :resets_at "1970-01-04T00:00:00+00:00"}
+                               :seven_day_opus nil})
+      gem (hud/agy-pools agy-data)
+      d (hud/hud-data {:now 3600000 :usage (into [claude] gem)})
+      u (section d :usage)]
+  (check "usage: Claude's windows in percent, null windows dropped"
+         (= [["5h" 90] ["7d" 20]] (mapv (juxt :window #(Math/round (* 100 (:left %)))) (:windows claude))) claude)
+  (check "usage: what is left of each window, 5h first"
+         (= ["90 % 5h · 20 % 7d" "93 % 5h · 8 % 7d" "100 % 7d"] (mapv :value (:rows u))) (mapv :value (:rows u)))
+  (check "usage: pools named Claude, Gemini, then agy's own"
+         (= ["Claude" "Gemini" "Claude (agy)"] (mapv :label (:rows u))))
+  (check "usage: the tightest window sets the tone: 20 % warns, 8 % is danger, untouched is ok"
+         (= [:warn :danger :ok] (mapv :tone (:rows u))) (mapv :tone (:rows u)))
+  (check "usage: the note says when the tightest window resets; an untouched pool has none"
+         (= ["7d resets in 2 d" "7d resets in 47 h" nil] (mapv :note (:rows u))) (mapv :note (:rows u)))
+  (check "usage: an hour or less reads in minutes"
+         (= "5h resets in 30 min"
+            (:note (first (:rows (hud/usage-section 0 [{:name "X" :windows [{:window "5h" :left 0.5 :resets-at 1800000}]}])))))))
+(check "usage: a pool that cannot answer says why"
+       (= ["unavailable" :warn "no Claude Code login"]
+          ((juxt :value :tone :note) (first (:rows (hud/usage-section 0 [{:name "Claude" :error "no Claude Code login"}]))))))
+(check "usage: holds a place before the first answer"
+       (= "…" (:value (first (:rows (section (hud/hud-data {:now 0 :usage nil}) :usage))))))
 (check "the toggle: 100 -> 80, 80 -> 100" (= [80 100 80] (mapv hud/next-cap [100 80 nil])))
 
 (defn serve!
@@ -104,14 +135,17 @@
   (fs/create-dirs bin)
   (spit (str bin "/varv") (str "#!/bin/sh\necho '" (pr-str {:ok {:sections varv-sections}}) "'\n"))
   (spit (str bin "/stale") (str "#!/bin/sh\necho '" (pr-str {:rows stale-rows}) "'\n"))
-  (doseq [f ["varv" "stale"]] (fs/set-posix-file-permissions (str bin "/" f) "rwx------"))
+  (spit (str bin "/agy") (str "#!/bin/sh\ncat <<'EOF'\n" (json/generate-string {:command {:data agy-data}}) "\nEOF\n"))
+  (doseq [f ["varv" "stale" "agy"]] (fs/set-posix-file-permissions (str bin "/" f) "rwx------"))
   (p/sh "sqlite3" db (str "create table host (at integer primary key, mem_total_kb integer, mem_avail_kb integer, swap_used_kb integer, cpu_pct real, psi_some_ms integer, psi_full_ms integer);"
                          "insert into host values (1, 16000000, 9000000, 0, 10.0, 0, 0);"
                          "insert into host values (" (System/currentTimeMillis) ", 16000000, 4000000, 0, 42.0, 600, 0);"))
   (let [t0 (System/currentTimeMillis)
         proc (p/process {:env (merge (into {} (System/getenv))
                                      {"SEGEL_SOCKET" sock "SYSTEM_HUD_OBS_DB" db "SYSTEM_HUD_BATTERY" bat
-                                      "SYSTEM_HUD_BIN_DIR" bin "SYSTEM_HUD_REQUESTS" (str dir "/requests")})
+                                      "SYSTEM_HUD_BIN_DIR" bin "SYSTEM_HUD_REQUESTS" (str dir "/requests")
+                                      "SYSTEM_HUD_AGY" (str bin "/agy") "SYSTEM_HUD_USAGE_CACHE" (str dir "/usage.edn")
+                                      "SYSTEM_HUD_CLAUDE_CREDENTIALS" (str dir "/no-credentials.json")})
                          :out :string :err :string}
                         (str repo "/desktop/bin/system-hud") "feed" "--gen" "7")
         done (deref proc 20000 nil)
@@ -127,6 +161,11 @@
     (check "it reads the battery" (some #(= "12.0 W" (:value (row (section % :power) "Draw"))) datas))
     (check "varv and make status arrive" (and (ids :varv) (ids :stale)
                                                (some #(= "3 of 4" (:value (row (section % :stale) "Stale"))) datas)) ids)
+    (check "usage arrives: Gemini from agy, Claude says it has no login"
+           (some #(= ["no Claude Code login" "93 % 5h · 8 % 7d"]
+                     [(:note (row (section % :usage) "Claude")) (:value (row (section % :usage) "Gemini"))]) datas)
+           (map #(section % :usage) datas))
+    (check "usage is cached for the next open" (fs/exists? (str dir "/usage.edn")))
     (check "no push after the false" (<= (count @forms) 5) (count @forms)))
   (.close server)
   (fs/delete-tree dir))
