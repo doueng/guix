@@ -7,6 +7,12 @@ Pass `--id <cmd-id>` for idempotent retries when scripting.
 ### Threads & Workers
 
 ```bash
+# Help: result shapes by example; `help COMMAND` for a command's arguments and result
+varv super help wait
+
+# Short list (id/status/title, ≤10 per section); --limit N or --all for every thread with summary
+varv super list --limit 30
+
 # Active threads (add :all true for archived)
 varv super threads '{:limit 10}'
 

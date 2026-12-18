@@ -17,9 +17,10 @@ Check projects/load first, then prefer direct `thread!` + `start-worker!` over `
 
 ```bash
 varv super projects   # {:ok {"name" {:repo :check :about} ...}}
-varv super list       # active threads, asks, worker load, usage-limit pauses
+varv super list       # short: id, status, title, ≤10 per section (archived only counted); --limit N or --all (with summaries)
+varv super help [COMMAND]   # result shapes by example; a command's arguments and return value
 
-# Bind and reuse T<n> even if start-worker! fails (avoid orphan threads; returns {:ok "T542"})
+# Bind and reuse T<n> even if start-worker! fails (avoid orphan threads). Returns a bare id, {:ok "T542"}, not {:ok {:id ...}}
 varv super thread! '{:title "Short imperative title"}'
 varv super start-worker! '{:thread "T542" :workflow :change :project "guix" :brief "..."}'
 ```
@@ -44,8 +45,13 @@ Workers branch from `default@-` and land onto trunk (`main`/`master`), never int
 ## Monitor & steer
 
 - **Fire-and-forget:** Report `T<n>`, `W<n>`, workflow, and repo, then stop.
-- **Drive to completion:** Never poll with shell `sleep` loops. Use `schedule` (one-shot, `DurationSeconds: 60`–`120`) and end your turn to wait reactively.
-- **Inspect:** Prefer `varv super thread '{:id "T542"}'` (compact) over `varv super list` (full history); also `varv super events '{:thread "T542" :after <seq>}'` and `varv queue` (heavy-job lock contention).
+- **Drive to completion:** Never poll with shell `sleep` loops, and do not rely on `schedule`: agy's timers are not durable and are lost on restart. Block on `varv super wait` instead:
+  ```bash
+  varv super wait '{:threads ["T542" "T543"] :after 105074 :timeout-s 300}'
+  # => {:ok {:events [{:seq .. :kind :worker-finished :thread "T542" ..}] :cursor 105090}}  (:timeout true when none came)
+  ```
+  It returns when a watched Worker finishes, asks, files a follow-up, marks a milestone, pauses or resolves. Save `:cursor` and pass it as `:after` next time; the cursor is a position in the controller's saved event log, so after a lost timer or restart, rerunning `wait` with the last cursor returns what you missed. Without `:after` it starts from now. Nothing wakes you by itself: run `wait` again after handling events. It retries while the controller restarts. Keep `:timeout-s` under agy's command timeout. Pass `:kinds` as keywords (`#{:ask-opened}`); strings silently match nothing. A very old cursor reads every event since in one go.
+- **Inspect:** Prefer `varv super thread '{:id "T542"}'` over `varv super list`; also `varv super events '{:thread "T542" :after <seq>}'` and `varv queue` (heavy-job lock contention).
 - **Open asks (`:state :open`):** Answer `:question` only when unambiguous from the user's request/codebase; otherwise surface options, `:recommended`, `:details`, and `:evidence` to the user. Never rubber-stamp `:action` or `:review` asks without explicit user authorization—inspect the diff/evidence first. Prefer `varv inbox` (handles `:asks-version`, `:revision`, `:evidence-sha`):
   ```bash
   varv inbox pick T542 1 a99 && varv inbox send T542
