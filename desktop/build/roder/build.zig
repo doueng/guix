@@ -15,7 +15,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .strip = optimize != .debug,
     });
-    mod.addImport("facts", virke.module("facts"));
+    if (virke.builder.modules.get("facts")) |fm| mod.addImport("facts", fm);
     const exe = b.addExecutable(.{ .name = "roder", .root_module = mod });
     b.installArtifact(exe);
 
@@ -25,8 +25,21 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .debug,
     });
-    tmod.addImport("facts", virke_host.module("facts"));
+    if (virke_host.builder.modules.get("facts")) |fm| tmod.addImport("facts", fm);
     const tests = b.addTest(.{ .root_module = tmod });
     const run_tests = b.addRunArtifact(tests);
     b.step("test", "Run the unit tests").dependOn(&run_tests.step);
+
+    // Stage 2 DST harness for roder/src/engine.zig over virke.sim (10k seeds).
+    const virke_sim = b.dependency("virke", .{ .target = b.graph.host, .optimize = optimize, .sim = true });
+    const sim_tmod = b.createModule(.{
+        .root_source_file = b.path("src/sim_dst_test.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+    });
+    sim_tmod.addImport("sim", virke_sim.module("sim"));
+    sim_tmod.addImport("sys", virke_sim.module("sys"));
+    const sim_tests = b.addTest(.{ .root_module = sim_tmod });
+    const run_sim_tests = b.addRunArtifact(sim_tests);
+    b.step("sim-test", "Stage 2 deterministic simulation tests for roder engine (10k seeds)").dependOn(&run_sim_tests.step);
 }
