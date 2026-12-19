@@ -361,15 +361,22 @@ pub fn readProcessCwd(master_fd: i32, child_pid: i32, out_buf: *[512]u8) ?[]cons
     return out_buf[0..@intCast(s)];
 }
 
-/// Run `wl-paste --no-newline` in a short-lived child pipe and return clipboard bytes (bounded to `out_buf`).
-pub fn readClipboard(out_buf: []u8) usize {
-    var exe_buf: [512]u8 = @splat(0);
-    const exe = resolveExe("wl-paste", &exe_buf) orelse return 0;
+/// Upper bound on how long a clipboard helper (`wl-paste`/`wl-copy`) may run.
+/// The daemon is single-threaded: an unbounded wait here freezes every pane
+/// (input, ctl, rendering) whenever the clipboard owner never answers.
+pub const clipboard_timeout_ms: i64 = 1000;
 
-    var fds: [2]i32 = .{ -1, -1 };
-    if (@as(isize, @bitCast(linux.pipe2(&fds, .{ .CLOEXEC = true }))) < 0) return 0;
+pub fn monoMs() i64 {
+    var ts: linux.timespec = undefined;
+    _ = linux.clock_gettime(.MONOTONIC, &ts);
+    return @as(i64, @intCast(ts.sec)) * 1000 + @divTrunc(@as(i64, @intCast(ts.nsec)), 1_000_000);
+}
 
-    var argv_ptrs = [_]?[*:0]const u8{ exe, "--no-newline", null };
+/// Fork+exec `argv` (NULL-terminated, argv[0] an absolute path) with one end of
+/// a fresh pipe dup'ed onto `child_fd` (0 = feed its stdin, 1 = capture its stdout);
+/// its other std streams go to /dev/null. Returns the child pid and the parent's
+/// non-blocking pipe end.
+fn spawnPiped(argv: [*:null]const ?[*:0]const u8, child_fd: i32) ?struct { pid: i32, fd: i32 } {
     var env_ptrs: [256]?[*:0]const u8 = @splat(null);
     var env_n: usize = 0;
     for (sys.environ()) |ep| {
@@ -379,102 +386,136 @@ pub fn readClipboard(out_buf: []u8) usize {
     }
     env_ptrs[env_n] = null;
 
+    var fds: [2]i32 = .{ -1, -1 };
+    if (@as(isize, @bitCast(linux.pipe2(&fds, .{ .CLOEXEC = true }))) < 0) return null;
+    // fds[0] = read end, fds[1] = write end.
+    const child_end = if (child_fd == 0) fds[0] else fds[1];
+    const parent_end = if (child_fd == 0) fds[1] else fds[0];
+
     const pid_rc = linux.fork();
     const pid_s: isize = @bitCast(pid_rc);
     if (pid_s < 0) {
         _ = linux.close(fds[0]);
         _ = linux.close(fds[1]);
-        return 0;
+        return null;
     }
     if (pid_s == 0) {
-        _ = linux.close(fds[0]);
-        _ = linux.dup3(fds[1], 1, 0);
-        _ = linux.close(fds[1]);
-        const devnull = linux.openat(linux.AT.FDCWD, "/dev/null", .{ .ACCMODE = .WRONLY }, 0);
+        _ = linux.close(parent_end);
+        _ = linux.dup3(child_end, child_fd, 0);
+        _ = linux.close(child_end);
+        const devnull = linux.openat(linux.AT.FDCWD, "/dev/null", .{ .ACCMODE = .RDWR }, 0);
         if (@as(isize, @bitCast(devnull)) >= 0) {
-            _ = linux.dup3(@intCast(devnull), 2, 0);
+            var fd: i32 = 0;
+            while (fd <= 2) : (fd += 1) {
+                if (fd != child_fd) _ = linux.dup3(@intCast(devnull), fd, 0);
+            }
             _ = linux.close(@intCast(devnull));
         }
-        _ = linux.execve(exe, @ptrCast(&argv_ptrs), @ptrCast(&env_ptrs));
+        _ = linux.execve(argv[0].?, argv, @ptrCast(&env_ptrs));
         linux.exit_group(127);
     }
+    _ = linux.close(child_end);
+    setNonblockCloexec(parent_end);
+    return .{ .pid = @intCast(pid_s), .fd = parent_end };
+}
 
-    _ = linux.close(fds[1]);
-    defer _ = linux.close(fds[0]);
-    setNonblockCloexec(fds[0]);
+/// Reap `pid` without blocking past `deadline` (monotonic ms); SIGKILL it once
+/// the deadline passes. Returns true if it exited on its own with status 0.
+fn reapBounded(pid: i32, deadline: i64) bool {
+    var st: i32 = 0;
+    while (true) {
+        const rc = linux.wait4(pid, &st, linux.W.NOHANG, null);
+        const r: isize = @bitCast(rc);
+        if (r == pid) {
+            const s: u32 = @bitCast(st);
+            return linux.W.IFEXITED(s) and linux.W.EXITSTATUS(s) == 0;
+        }
+        if (r < 0 and linux.errno(rc) != .INTR) return false;
+        if (monoMs() >= deadline) break;
+        var ts: linux.timespec = .{ .sec = 0, .nsec = 5 * std.time.ns_per_ms };
+        _ = linux.nanosleep(&ts, null);
+    }
+    _ = linux.kill(pid, linux.SIG.KILL);
+    // SIGKILL cannot be ignored, so this returns promptly.
+    while (true) {
+        const rc = linux.wait4(pid, &st, 0, null);
+        if (linux.errno(rc) != .INTR) break;
+    }
+    return false;
+}
+
+/// Run `argv` and capture up to `out_buf.len` bytes of its stdout, giving up
+/// (and SIGKILLing the child) after `timeout_ms` overall. Never blocks longer.
+pub fn runCapture(argv: [*:null]const ?[*:0]const u8, out_buf: []u8, timeout_ms: i64) usize {
+    const deadline = monoMs() + timeout_ms;
+    const child = spawnPiped(argv, 1) orelse return 0;
+    defer _ = linux.close(child.fd);
 
     var total: usize = 0;
-    var rounds: usize = 0;
-    while (total < out_buf.len and rounds < 120) : (rounds += 1) {
-        var pfd = [_]linux.pollfd{.{ .fd = fds[0], .events = linux.POLL.IN, .revents = 0 }};
-        const prc = linux.poll(&pfd, 1, 20);
-        if (@as(isize, @bitCast(prc)) <= 0) break;
-        const rrc = linux.read(fds[0], out_buf[total..].ptr, out_buf.len - total);
+    while (total < out_buf.len) {
+        const left = deadline - monoMs();
+        if (left <= 0) break;
+        var pfd = [_]linux.pollfd{.{ .fd = child.fd, .events = linux.POLL.IN, .revents = 0 }};
+        const prc = linux.poll(&pfd, 1, @intCast(left));
+        const ps: isize = @bitCast(prc);
+        if (ps < 0 and linux.errno(prc) == .INTR) continue;
+        if (ps <= 0) break;
+        const rrc = linux.read(child.fd, out_buf[total..].ptr, out_buf.len - total);
         const rs: isize = @bitCast(rrc);
-        if (rs <= 0) break;
+        if (rs < 0 and (linux.errno(rrc) == .INTR or linux.errno(rrc) == .AGAIN)) continue;
+        if (rs <= 0) break; // EOF or error
         total += @intCast(rs);
     }
-    var st: i32 = 0;
-    _ = linux.wait4(@intCast(pid_s), &st, 0, null);
+    _ = reapBounded(child.pid, deadline);
     return total;
 }
 
-/// Pipe `bytes` into `wl-copy` to publish text to the Wayland clipboard.
+/// Run `argv` feeding `bytes` to its stdin, giving up (and SIGKILLing the
+/// child) after `timeout_ms` overall. True if every byte was written and the
+/// child exited 0 in time.
+pub fn runFeed(argv: [*:null]const ?[*:0]const u8, bytes: []const u8, timeout_ms: i64) bool {
+    const deadline = monoMs() + timeout_ms;
+    const child = spawnPiped(argv, 0) orelse return false;
+
+    var off: usize = 0;
+    while (off < bytes.len) {
+        const left = deadline - monoMs();
+        if (left <= 0) break;
+        var pfd = [_]linux.pollfd{.{ .fd = child.fd, .events = linux.POLL.OUT, .revents = 0 }};
+        const prc = linux.poll(&pfd, 1, @intCast(left));
+        const ps: isize = @bitCast(prc);
+        if (ps < 0 and linux.errno(prc) == .INTR) continue;
+        if (ps <= 0) break;
+        const wrc = linux.write(child.fd, bytes[off..].ptr, bytes.len - off);
+        const ws: isize = @bitCast(wrc);
+        if (ws > 0) {
+            off += @intCast(ws);
+        } else if (linux.errno(wrc) == .INTR or linux.errno(wrc) == .AGAIN) {
+            continue;
+        } else {
+            break; // EPIPE: child went away
+        }
+    }
+    _ = linux.close(child.fd);
+    const ok = reapBounded(child.pid, deadline);
+    return ok and off == bytes.len;
+}
+
+/// Read the Wayland clipboard via `wl-paste --no-newline` (bounded to `out_buf`
+/// and `clipboard_timeout_ms`).
+pub fn readClipboard(out_buf: []u8) usize {
+    var exe_buf: [512]u8 = @splat(0);
+    const exe = resolveExe("wl-paste", &exe_buf) orelse return 0;
+    const argv = [_:null]?[*:0]const u8{ exe, "--no-newline" };
+    return runCapture(&argv, out_buf, clipboard_timeout_ms);
+}
+
+/// Pipe `bytes` into `wl-copy` to publish text to the Wayland clipboard
+/// (bounded to `clipboard_timeout_ms`).
 pub fn writeClipboard(bytes: []const u8) bool {
     if (bytes.len == 0) return false;
     var exe_buf: [512]u8 = @splat(0);
     const exe = resolveExe("wl-copy", &exe_buf) orelse return false;
-
-    var fds: [2]i32 = .{ -1, -1 };
-    if (@as(isize, @bitCast(linux.pipe2(&fds, .{ .CLOEXEC = true }))) < 0) return false;
-
-    var argv_ptrs = [_]?[*:0]const u8{ exe, null };
-    var env_ptrs: [256]?[*:0]const u8 = @splat(null);
-    var env_n: usize = 0;
-    for (sys.environ()) |ep| {
-        if (env_n >= 255) break;
-        env_ptrs[env_n] = ep;
-        env_n += 1;
-    }
-    env_ptrs[env_n] = null;
-
-    const pid_rc = linux.fork();
-    const pid_s: isize = @bitCast(pid_rc);
-    if (pid_s < 0) {
-        _ = linux.close(fds[0]);
-        _ = linux.close(fds[1]);
-        return false;
-    }
-    if (pid_s == 0) {
-        _ = linux.close(fds[1]);
-        _ = linux.dup3(fds[0], 0, 0);
-        _ = linux.close(fds[0]);
-        const devnull = linux.openat(linux.AT.FDCWD, "/dev/null", .{ .ACCMODE = .WRONLY }, 0);
-        if (@as(isize, @bitCast(devnull)) >= 0) {
-            _ = linux.dup3(@intCast(devnull), 1, 0);
-            _ = linux.dup3(@intCast(devnull), 2, 0);
-            _ = linux.close(@intCast(devnull));
-        }
-        _ = linux.execve(exe, @ptrCast(&argv_ptrs), @ptrCast(&env_ptrs));
-        linux.exit_group(127);
-    }
-
-    _ = linux.close(fds[0]);
-    var off: usize = 0;
-    var tries: usize = 0;
-    while (off < bytes.len and tries < 256) : (tries += 1) {
-        const wrc = linux.write(fds[1], bytes[off..].ptr, bytes.len - off);
-        const ws: isize = @bitCast(wrc);
-        if (ws > 0) {
-            off += @intCast(ws);
-        } else if (linux.errno(wrc) == .INTR) {
-            continue;
-        } else {
-            break;
-        }
-    }
-    _ = linux.close(fds[1]);
-    var st: i32 = 0;
-    _ = linux.wait4(@intCast(pid_s), &st, 0, null);
-    return off == bytes.len;
+    const argv = [_:null]?[*:0]const u8{exe};
+    return runFeed(&argv, bytes, clipboard_timeout_ms);
 }

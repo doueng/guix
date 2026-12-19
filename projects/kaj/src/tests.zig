@@ -710,6 +710,45 @@ test "pty.foregroundName reports exec -a name of the foreground process, not the
     try std.testing.expectEqualStrings("skal", last);
 }
 
+test "pty.runCapture never blocks past its deadline when the child hangs (wl-paste freeze regression)" {
+    // Reproduces the 2026-12-19 freeze: wl-paste wrote nothing and never exited
+    // because the clipboard owner never answered; kaj sat in a blocking wait4.
+    const cases = [_]struct { script: [*:0]const u8, want: []const u8 }{
+        .{ .script = "exec sleep 30", .want = "" }, // silent and hung
+        .{ .script = "printf hi; exec sleep 30", .want = "hi" }, // partial output, then hung
+        .{ .script = "sleep 2 & printf gc", .want = "gc" }, // exits, but a grandchild keeps stdout open
+    };
+    for (cases) |c| {
+        const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", c.script };
+        var out: [64]u8 = undefined;
+        const t0 = pty.monoMs();
+        const n = pty.runCapture(&argv, &out, 200);
+        const elapsed = pty.monoMs() - t0;
+        try std.testing.expectEqualStrings(c.want, out[0..n]);
+        try std.testing.expect(elapsed < 1500);
+    }
+}
+
+test "pty.runCapture waits for slow-but-finite output until EOF" {
+    // The old 20 ms idle cutoff returned an empty paste for owners slower than that.
+    const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", "sleep 0.15; printf ok" };
+    var out: [64]u8 = undefined;
+    const n = pty.runCapture(&argv, &out, 2000);
+    try std.testing.expectEqualStrings("ok", out[0..n]);
+}
+
+test "pty.runFeed never blocks past its deadline when the child stops reading" {
+    // 256 KiB overflows the pipe buffer, so the write side would block forever.
+    const big: [256 * 1024]u8 = @splat('x');
+    const hung = [_:null]?[*:0]const u8{ "/bin/sh", "-c", "exec sleep 30" };
+    const t0 = pty.monoMs();
+    try std.testing.expect(!pty.runFeed(&hung, &big, 200));
+    try std.testing.expect(pty.monoMs() - t0 < 1500);
+
+    const sink = [_:null]?[*:0]const u8{ "/bin/sh", "-c", "cat >/dev/null" };
+    try std.testing.expect(pty.runFeed(&sink, &big, 5000));
+}
+
 test "Primary-screen scrollback records scrolled lines, pins viewport on PTY output, and resets on keystroke" {
     const gpa = std.testing.allocator;
     var pane: vt_pane.Pane = .{};
