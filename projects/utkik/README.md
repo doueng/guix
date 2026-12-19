@@ -1,8 +1,8 @@
 # utkik
 
 utkik (Swedish: lookout) is a standalone decision inbox. This repository holds
-phase 1: its verified core. The daemon, store, connectors and Tern UI come
-later.
+phase 1, its verified core, and phase 2: the daemon, its store, the local
+connector and the CLI. The varv and agy connectors and the Tern UI come later.
 
 - malm/utkik_core.malm: the pure core, in Malm. It covers bucket and status
   classification, attention rank, the decision-card state machine, and the
@@ -30,10 +30,34 @@ because `defer` is a Zig keyword. The predicates are `is-unread` and
 `is-snooze-due`, because a public Zig name cannot contain `?`. The codes are
 unchanged, and the Clojure API uses the brief's names.
 
+## Daemon, store and CLI (phase 2)
+
+- `bin/utkik serve` runs the daemon on 127.0.0.1 (port 0, or UTKIK_PORT).
+  Its data dir is UTKIK_DATA_DIR, else $XDG_DATA_HOME/utkik, else
+  ~/.local/share/utkik. The dir holds utkik.db, port, token (0600) and
+  listeners/.
+- src/utkik/store.clj: utkik.db is an append-only SQLite log (`events`, plus
+  `commands` for idempotent command ids) in WAL mode with synchronous=full.
+  src/utkik/model.clj folds the events into the state. Its `decide` turns a
+  command into events. Every bucket, status, rank, unread, snooze-due and
+  owner card transition comes from utkik.core, so a stale version, an
+  unconfirmed send, or a send on an approval card is refused there.
+- src/utkik/server.clj answers one EDN line per connection: `{:command
+  :args :token :id}` gets back `{:ok ...}` or `{:error kw :message str}`.
+  After each commit it POSTs `changed` to the ports in listeners/. The
+  protocol is described in src/utkik/client.clj (call!) and
+  src/utkik/connector.clj (the connector boundary).
+- src/utkik/conn/local.clj: local threads (L1, L2, ...). `utkik emit` and
+  :upsert-thread! / :upsert-card! accept any source keyword. A source with
+  no connector still has its decisions recorded as events, which a script can
+  follow with :wait.
+- `utkik help` lists the subcommands. A thread can be named by its canonical
+  id (local:L1) or by a handle that matches one thread (L1).
+
 ## Build and check
 
     zig build              # build/libutkik_core.so and build/utkik-core (Zig 0.17.1)
-    snabb test/run.clj     # the Clojure API through the compiled core
+    snabb test/run.clj     # core, store, daemon and CLI tests (or name namespaces)
     ./check.sh             # every gate: malm check/verify, generated Zig current,
                            # zig build + test, snabb tests, parinfer
 

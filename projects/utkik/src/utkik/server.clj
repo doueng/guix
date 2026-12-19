@@ -1,0 +1,237 @@
+(ns utkik.server
+  "`utkik serve`: the daemon. It binds 127.0.0.1 (port 0 or UTKIK_PORT),
+  writes port and an owner-only token to the data dir, and answers one EDN
+  request line per connection. Every write runs through utkik.store/commit!,
+  so the event log is the truth. After a commit that writes events it POSTs
+  `changed` to each port in listeners/ and wakes :wait callers. An owner
+  decision reaches its connector only after the core validated it and the
+  store committed it."
+  (:require [babashka.fs :as fs]
+            [clojure.edn :as edn]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [utkik.client :as client]
+            [utkik.conn.local]
+            [utkik.connector :as connector]
+            [utkik.model :as model]
+            [utkik.store :as store])
+  (:import [java.net InetAddress ServerSocket Socket SocketException]
+           [java.security SecureRandom]))
+
+(defn new-token
+  "32 random bytes as 64 hex chars."
+  []
+  (let [b (byte-array 32)]
+    (.nextBytes (SecureRandom.) b)
+    (apply str (map #(format "%02x" (bit-and 0xff (int %))) b))))
+
+(defn- http-post! [port body]
+  (with-open [sock (Socket. "127.0.0.1" (int port))
+              out (io/writer (.getOutputStream sock))]
+    (.write out (str "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\nContent-Length: "
+                     (count body) "\r\nConnection: close\r\n\r\n" body))
+    (.flush out)))
+
+(defn notify-views!
+  "POSTs `changed` to every port registered in DIR's listeners/. A port that
+  refuses the connection is forgotten."
+  [dir]
+  (let [ld (client/listeners-dir dir)]
+    (doseq [f (when (fs/exists? ld) (sort-by str (fs/list-dir ld)))
+            :let [port (try (parse-long (str/trim (slurp (str f)))) (catch Exception _ nil))]]
+      (if-not port
+        (fs/delete-if-exists f)
+        (try (http-post! port "changed")
+             (catch java.io.IOException _ (fs/delete-if-exists f)))))))
+
+(defn register-view!
+  "Remembers the view listening on PORT, so commits reload it."
+  [dir port]
+  (let [port (if (integer? port) port (parse-long (str port)))]
+    (when-not (and port (< 0 port 65536)) (throw (ex-info "register-view! needs a :port" {:error :invalid})))
+    (fs/create-dirs (client/listeners-dir dir))
+    (spit (str (fs/path (client/listeners-dir dir) (str port))) (str port))
+    {:port port}))
+
+;; ---------------------------------------------------------------- commits
+
+(defn- now-ms [ctx] ((:now ctx)))
+
+(defn- changed! [ctx]
+  (let [p @(:changed ctx)]
+    (reset! (:changed ctx) (promise))
+    (deliver p true))
+  (try ((:notify ctx) (:dir ctx))
+       (catch Exception e (binding [*out* *err*] (println "utkik: notifying views failed:" (ex-message e))))))
+
+(declare run-commands!)
+
+(defn- dispatch-all!
+  "Carries each committed DECISION to its source's connector and runs the
+  inbound commands it answers with. A failure becomes the thread's :trouble."
+  [ctx id decisions]
+  (doseq [[i {:keys [thread] :as d}] (map-indexed vector decisions)
+          :let [source (get-in @(:state ctx) [:threads thread :source])
+                cid (str id "/dispatch-" i)]]
+    (try
+      (let [cmds (connector/dispatch! source (:conn-ctx ctx) d)]
+        (when (seq cmds) (run-commands! ctx cid (constantly cmds))))
+      (catch Exception e
+        (binding [*out* *err*] (println "utkik: dispatching" (:action d) "on" thread "failed:" (ex-message e)))
+        (try (run-commands! ctx (str cid "/failed")
+                            (constantly [{:command :upsert-thread!
+                                          :args {:id thread :trouble (str (name (:action d)) " failed: " (ex-message e))}}]))
+             (catch Exception _ nil))))))
+
+(defn run-commands!
+  "Commits the commands (COMMANDS-OF state) return as one transaction under
+  command id ID, then wakes views and dispatches outbound decisions. Returns
+  the first command's result."
+  [ctx id commands-of]
+  (let [r (locking (:lock ctx)
+            (let [now (now-ms ctx)
+                  r (store/commit! (:db ctx) @(:state ctx) id (model/iso now)
+                                   #(model/decide-all % now (commands-of %)))]
+              (reset! (:state ctx) (:state r))
+              r))]
+    (when (seq (:events r)) (changed! ctx))
+    (when-not (:repeat? r) (dispatch-all! ctx id (:outbound r)))
+    (:result r)))
+
+;; ---------------------------------------------------------------- reads
+
+(defn- events-after [ctx {:keys [after thread limit]}]
+  (locking (:lock ctx)
+    (let [tid (when thread (model/resolve-thread @(:state ctx) thread))]
+      {:last (:last-seq @(:state ctx))
+       :events (store/events (:db ctx) {:after (or after 0) :thread tid :limit (or limit 100)})})))
+
+(defn- wait!
+  "Events after AFTER (now when nil), only THREAD's when given, as soon as
+  there are any or TIMEOUT-S has passed."
+  [ctx {:keys [after timeout-s thread limit]}]
+  (let [after (or after (:last-seq @(:state ctx)))
+        deadline (+ (System/currentTimeMillis) (* 1000 (or timeout-s 30)))]
+    (loop []
+      (let [p @(:changed ctx)
+            {:keys [events last]} (events-after ctx {:after after :thread thread :limit limit})
+            left (- deadline (System/currentTimeMillis))]
+        (cond
+          (seq events) {:events events :cursor (:seq (peek events)) :timeout false}
+          (pos? left) (do (deref p left nil) (recur))
+          :else {:events [] :cursor (max after last) :timeout true})))))
+
+(defn- read-command [ctx command args]
+  (let [st @(:state ctx)
+        now (now-ms ctx)]
+    (case command
+      :ping {:pong true :seq (:last-seq st) :threads (count (:threads st)) :sources (vec (connector/sources))}
+      :sections (model/sections st now args)
+      :thread (model/full-view st now (model/resolve-thread st (or (:id args) (:thread args))))
+      :events (:events (events-after ctx {:after (:after args 0) :thread (:thread args) :limit (:limit args 20)}))
+      :wait (wait! ctx args)
+      ::none)))
+
+;; ---------------------------------------------------------------- requests
+
+(defn handle
+  "The response to one request map {:command :args :token :id}."
+  [ctx {:keys [token id command args]}]
+  (try
+    (if-not (and (string? token) (= token (:token ctx)))
+      {:error :unauthorized :message "bad or missing token"}
+      (let [command (keyword command)
+            args (or args {})
+            read (read-command ctx command args)
+            id (or id (client/new-id))]
+        (if (not= ::none read)
+          {:ok read}
+          {:ok (case command
+                 :register-view! (register-view! (:dir ctx) (:port args))
+                 :new-thread!
+                 (run-commands! ctx id #(connector/new-thread (keyword (or (:source args) :local)) % args))
+                 (run-commands! ctx id (constantly [{:command command :args args}])))})))
+    (catch clojure.lang.ExceptionInfo e
+      {:error (or (:error (ex-data e)) :failed) :message (ex-message e)})
+    (catch Exception e
+      {:error :failed :message (str (ex-message e))})))
+
+(defn- serve-client [ctx ^Socket sock]
+  (with-open [sock sock
+              in (io/reader (.getInputStream sock))
+              out (io/writer (.getOutputStream sock))]
+    (let [line (.readLine in)
+          response (try (let [req (edn/read-string line)]
+                          (if (map? req) (handle ctx req) {:error :bad-request :message "a request is one EDN map"}))
+                        (catch Exception e {:error :bad-request :message (ex-message e)}))]
+      (.write out (pr-str response))
+      (.write out "\n")
+      (.flush out))))
+
+(defn- daemon-thread [name f]
+  (doto (Thread. ^Runnable f ^String name) (.setDaemon true) (.start)))
+
+(defn- write-private! [f s]
+  (fs/delete-if-exists f)
+  (fs/create-file f {:posix-file-permissions "rw-------"})
+  (spit (str f) s))
+
+(defn- running-elsewhere? [dir]
+  (try (contains? (client/call! dir {:command :ping :timeout-ms 2000}) :ok)
+       (catch Exception _ false)))
+
+(defn start!
+  "Starts the daemon on DIR (default the data dir) and returns its ctx; stop!
+  stops it. Options: :port (default UTKIK_PORT, else 0), :now (a 0-arg fn
+  returning epoch ms), :notify (fn [dir], default notify-views!), :connectors?
+  (default true)."
+  ([] (start! {}))
+  ([{:keys [dir port now notify connectors?] :or {connectors? true}}]
+   (let [dir (str (or dir (client/data-dir)))
+         _ (fs/create-dirs dir)
+         _ (when (running-elsewhere? dir) (throw (ex-info (str "utkik is already serving " dir) {:error :running})))
+         db (store/open (str (fs/path dir "utkik.db")))
+         tf (fs/path dir "token")
+         known (when (fs/exists? tf) (str/trim (slurp (str tf))))
+         token (if (and known (re-matches #"[0-9a-f]{64}" known)) known (new-token))
+         port (or port (some-> (System/getenv "UTKIK_PORT") parse-long) 0)
+         server (ServerSocket. (int port) 50 (InetAddress/getByName "127.0.0.1"))
+         ctx {:dir dir :db db :token token :server server
+              :state (atom (store/replay db))
+              :lock (Object.)
+              :changed (atom (promise))
+              :stopped (atom false)
+              :now (or now #(System/currentTimeMillis))
+              :notify (or notify notify-views!)}
+         ctx (assoc ctx :conn-ctx {:call (fn [command args] (handle ctx {:token token :command command :args args}))})]
+     (when-not (= token known) (write-private! tf token))
+     (fs/set-posix-file-permissions tf "rw-------")
+     (spit (str (fs/path dir "port")) (str (.getLocalPort server)))
+     (daemon-thread "utkik-accept"
+                    #(while (not @(:stopped ctx))
+                       (try (let [sock (.accept server)]
+                              (daemon-thread "utkik-client" (fn [] (try (serve-client ctx sock) (catch Exception _ nil)))))
+                            (catch SocketException _ nil))))
+     (assoc ctx :port (.getLocalPort server)
+            :connectors (when connectors? (connector/start-connectors! (:conn-ctx ctx)))))))
+
+(defn stop!
+  "Stops the daemon CTX: connectors, socket, port file, database."
+  [ctx]
+  (reset! (:stopped ctx) true)
+  (connector/stop-connectors! (:connectors ctx))
+  (.close ^ServerSocket (:server ctx))
+  (let [pf (fs/path (:dir ctx) "port")]
+    (when (and (fs/exists? pf) (= (str (:port ctx)) (str/trim (slurp (str pf)))))
+      (fs/delete-if-exists pf)))
+  (locking (:lock ctx) (store/close! (:db ctx)))
+  nil)
+
+(defn serve!
+  "`utkik serve`: start! and block until the process ends."
+  [opts]
+  (let [ctx (start! opts)]
+    (.addShutdownHook (Runtime/getRuntime) (Thread. #(try (stop! ctx) (catch Exception _ nil))))
+    (println (str "utkik: serving " (:dir ctx) " on 127.0.0.1:" (:port ctx)))
+    (flush)
+    @(promise)))

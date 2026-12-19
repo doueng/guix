@@ -1,0 +1,165 @@
+(ns utkik.main
+  "bin/utkik: the CLI. Every subcommand but serve and inbox is one request to
+  the daemon. Threads are named by canonical id (local:L1) or by a handle
+  that matches one thread (L1)."
+  (:require [babashka.classpath :as classpath]
+            [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.edn :as edn]
+            [clojure.string :as str]
+            [utkik.client :as client]))
+
+(def usage
+  "usage: utkik COMMAND [ARGS]
+  serve                         run the daemon (UTKIK_DATA_DIR, UTKIK_PORT)
+  status                        whether it runs, and how many decisions wait
+  list [--source S] [--all]     threads by bucket (--all adds archived and previews)
+  show ID                       one thread: cards, options, messages
+  new TITLE [BODY]              create a local thread (L1, L2, ...)
+  emit EDN                      send {:command :upsert-thread! :args {...}} (or a vector of them)
+  pick ID N [CARD]              draft option N (1-9, or . for the recommended one)
+  answer ID CARD TEXT           draft a free-text answer (CARD - for the thread itself)
+  note ID TEXT                  add a note to the thread
+  send ID [CARD]                send the drafted answer
+  approve ID [CARD]             approve an approval card
+  triage ID CARD accept|defer|dismiss [WHEN]
+  dismiss ID [CARD]             dismiss a card
+  snooze ID WHEN                WHEN: tomorrow, next week, YYYY-MM-DD or epoch ms
+  archive ID | reopen ID | cancel ID | open ID
+  read ID...|all | unread ID...
+  register PORT                 reload the view on PORT after each change
+  inbox                         open the inbox in Tern")
+
+(defn- fail! [msg]
+  (binding [*out* *err*] (println msg))
+  (throw (ex-info msg {::exit 1})))
+
+(defn- req! [command args]
+  (try (client/request! command args)
+       (catch clojure.lang.ExceptionInfo e
+         (fail! (str "utkik: " (some-> (:error (ex-data e)) name) ": " (ex-message e))))))
+
+(defn- card-arg [s] (when-not (contains? #{nil "-" ""} s) s))
+
+(defn- option-arg [s]
+  (cond (= "." s) :recommended
+        (re-matches #"\d+" (str s)) (parse-long s)
+        :else (fail! (str "utkik: not an option: " s "; use 1-9 or ."))))
+
+;; ---------------------------------------------------------------- text
+
+(defn- source-tag [t] (str (some-> (:source t) name)))
+
+(defn- card-line [c]
+  (format "  [%s] %s %s v%d%s  %s" (:short-id c) (name (:kind c)) (name (:state c)) (:version c)
+          (if-let [d (:draft c)] (str " draft: " (or (:text d) (str (:option d) ". " (:label d)))) "")
+          (or (:text c) "")))
+
+(defn list-text
+  "What `utkik list` prints for a :sections response. ALL adds previews."
+  [{:keys [badge sources sections]} all]
+  (str/join
+   "\n"
+   (concat
+    [(str badge " need you"
+          (when (seq sources)
+            (str "  (" (str/join ", " (map #(str (name (:source %)) " " (:threads %)) sources)) ")")))]
+    (mapcat (fn [{:keys [title threads]}]
+              (concat ["" (str/upper-case title)]
+                      (for [t threads
+                            row (cons (format "  %-10s %-6s %-8s %s%s" (:handle t) (source-tag t) (name (:status t)) (:title t)
+                                              (if (pos? (:badge t)) (str "  [" (:badge t) "]") ""))
+                                      (concat (map card-line (:cards t))
+                                              (when (and all (:preview t)) [(str "             " (:preview t))])))]
+                        row)))
+            sections))))
+
+(defn show-text [t]
+  (str/join
+   "\n"
+   (concat
+    [(format "%s  %s  %s" (:id t) (name (:status t)) (:title t))
+     (str "bucket " (name (:bucket t)) ", work " (name (:work-state t))
+          (when (:unread t) ", unread")
+          (when (:project t) (str ", project " (:project t)))
+          (when (:trouble t) (str ", trouble: " (:trouble t))))]
+    (when-let [d (:draft t)] [(str "draft: " (:text d))])
+    (when (seq (:cards t)) ["" "CARDS"])
+    (mapcat (fn [c]
+              (concat [(card-line c)]
+                      (map-indexed (fn [i o] (format "      %d. %s%s" (inc i) (if (map? o) (or (:label o) (pr-str o)) o)
+                                                     (if (#{(inc i) o} (:recommended c)) "  (recommended)" "")))
+                                   (:options c))
+                      (when (:details c) [(str "      " (:details c))])))
+            (:cards t))
+    (when (seq (:messages t)) ["" "MESSAGES"])
+    (for [m (:messages t)] (format "  %-6s %s" (name (:from m)) (:text m))))))
+
+;; ---------------------------------------------------------------- inbox
+
+(defn- desktop-lib []
+  (or (System/getenv "UTKIK_DESKTOP_LIB")
+      (let [d (str (fs/path (System/getProperty "user.home") "guix" "desktop" "lib"))]
+        (when (fs/exists? (fs/path d "resume.clj")) d))))
+
+(defn inbox! []
+  (let [env (assoc (into {} (System/getenv)) "TERN_UTKIK" "inbox")]
+    (if-let [lib (desktop-lib)]
+      (do (classpath/add-classpath lib)
+          ((requiring-resolve 'resume/exec!) {:argv ["tern"] :env env :report {:argv ["utkik" "inbox"]} :arg0 "utkik"}))
+      (p/exec {:env env} "tern"))))
+
+;; ---------------------------------------------------------------- main
+
+(defn- emit! [s]
+  (let [x (try (edn/read-string s) (catch Exception e (fail! (str "utkik emit: not EDN: " (ex-message e)))))
+        reqs (if (map? x) [x] x)]
+    (doseq [r reqs]
+      (when-not (and (map? r) (:command r)) (fail! "utkik emit: each request is {:command kw :args map}"))
+      (prn (req! (:command r) (:args r))))))
+
+(defn run
+  "Runs the CLI on ARGS. Returns nil, or throws ex-info with ::exit."
+  [[cmd & args]]
+  (let [[a b c d] args
+        need (fn [n] (when (< (count args) n) (fail! usage)))]
+    (case cmd
+      "serve" ((requiring-resolve 'utkik.server/serve!) {})
+      "status" (let [{:keys [seq threads]} (req! :ping {})
+                     {:keys [badge]} (req! :sections {})]
+                 (println (format "utkik serving %s: %d threads, %d need you, event %d" (client/data-dir) threads badge seq)))
+      "list" (let [opts (loop [[x & more] args o {}]
+                          (cond (nil? x) o
+                                (= "--all" x) (recur more (assoc o :all true))
+                                (= "--source" x) (recur (rest more) (assoc o :source (some-> (first more) keyword)))
+                                :else (fail! (str "utkik list: unknown argument " x))))]
+               (println (list-text (req! :sections {:source (:source opts) :include-archived (:all opts)}) (:all opts))))
+      "show" (do (need 1) (println (show-text (req! :thread {:id a}))))
+      "new" (do (need 1) (println (req! :new-thread! {:title a :body b})))
+      "emit" (do (need 1) (emit! a))
+      "pick" (do (need 2) (prn (req! :pick! {:thread a :option (option-arg b) :card (card-arg c)})))
+      "answer" (do (need 3) (prn (req! :answer! {:thread a :card (card-arg b) :text (str/join " " (drop 2 args))})))
+      "note" (do (need 2) (prn (req! :note! {:thread a :text (str/join " " (rest args))})))
+      "send" (do (need 1) (prn (req! :send! {:thread a :card (card-arg b)})))
+      "approve" (do (need 1) (prn (req! :approve! {:thread a :card (card-arg b)})))
+      "triage" (do (need 3) (prn (req! :triage! {:thread a :card (card-arg b) :decision (keyword c)
+                                                       :until (when d (str/join " " (drop 3 args)))})))
+      "dismiss" (do (need 1) (prn (req! :dismiss! {:thread a :card (card-arg b)})))
+      "snooze" (do (need 2) (prn (req! :snooze! {:thread a :until (str/join " " (rest args))})))
+      "archive" (do (need 1) (prn (req! :archive! {:thread a})))
+      "reopen" (do (need 1) (prn (req! :reopen! {:thread a})))
+      "cancel" (do (need 1) (prn (req! :cancel! {:thread a})))
+      "open" (do (need 1) (prn (req! :open! {:thread a})))
+      "read" (do (need 1) (prn (req! :read! (if (= ["all"] args) {:all true} {:threads (vec args)}))))
+      "unread" (do (need 1) (doseq [id args] (prn (req! :unread! {:thread id}))))
+      "register" (do (need 1) (prn (req! :register-view! {:port a})))
+      "inbox" (inbox!)
+      ("help" "--help" "-h" nil) (println usage)
+      (fail! (str "utkik: unknown command " cmd "\n" usage)))))
+
+(defn -main [& args]
+  (try (run args)
+       (catch clojure.lang.ExceptionInfo e
+         (if-let [code (::exit (ex-data e))]
+           (System/exit code)
+           (throw e)))))

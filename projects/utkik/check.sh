@@ -4,7 +4,8 @@
 #   2. malm verify: Z3 proves every function's :ensures (all PROVED)
 #   3. zig/utkik_core_malm.zig and zig/malm_rt.zig are what malm emits now
 #   4. zig build (build/libutkik_core.so, build/utkik-core) and zig build test
-#   5. snabb test/run.clj: the Clojure API through the compiled core
+#   5. snabb test/run.clj: the core API, the store, the daemon over its socket,
+#      and bin/utkik end to end against a temporary daemon
 #   6. Lisp files stay parinfer-stable
 # Zig 0.17.1: MALM_ZIG=path, else zig on PATH, else the Guix store's 0.17.1,
 # else snabb's zig.scm (SNABB_DIR, default ../snabb) through guix shell.
@@ -77,7 +78,7 @@ export ZIG_GLOBAL_CACHE_DIR=${ZIG_GLOBAL_CACHE_DIR:-$HOME/.cache/zig}
 "$MALM_ZIG" build
 "$MALM_ZIG" build test --summary all
 
-echo '== 5. snabb test/run.clj'
+echo '== 5. snabb test/run.clj (core, store, server, cli)'
 snabb test/run.clj
 
 echo '== 6. parinfer'

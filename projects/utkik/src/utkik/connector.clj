@@ -1,0 +1,76 @@
+(ns utkik.connector
+  "The connector boundary: one registry entry per :source. A connector is a
+  map, and every key but :source is optional:
+
+    :source     the keyword its threads carry (:local, :varv, :agy, ...)
+    :dispatch   (fn [ctx decision] commands) carries an owner decision out
+    :new-thread (fn [state args] commands) creates a thread of this source
+    :start      (fn [ctx] handle) starts a background connector
+    :stop       (fn [handle]) stops it
+
+  A decision is {:action :send|:approve|:accept|:defer|:dismiss|:note|:cancel|:open
+  :thread id :card card :text str :draft map :jump map}. It reaches a
+  connector only after utkik.core validated it and the store committed it.
+  :dispatch and :new-thread return inbound commands, such as
+  {:command :resolve-card! :args {...}}, which the daemon runs. ctx is
+  {:call (fn [command args] response)}, an in-process request to the daemon.
+  A source with no :dispatch only gets its decisions recorded as events, which
+  a script can follow with :wait.")
+
+(defonce ^:private registry (atom {}))
+
+(defn register!
+  "Adds connector C (a map as above) under its :source, replacing any
+  earlier one. Returns C."
+  [c]
+  (when-not (keyword? (:source c)) (throw (ex-info "a connector needs a :source keyword" {:connector c})))
+  (swap! registry assoc (:source c) c)
+  c)
+
+(defn unregister! [source] (swap! registry dissoc source) nil)
+
+(defn connector [source] (get @registry (some-> source keyword)))
+
+(defn sources [] (sort (keys @registry)))
+
+(defn dispatch!
+  "Carries DECISION out through the connector of SOURCE. Returns the inbound
+  commands it answers with ([] when SOURCE has no :dispatch)."
+  [source ctx decision]
+  (if-let [f (:dispatch (connector source))]
+    (vec (f ctx decision))
+    []))
+
+(defn new-thread
+  "The commands that create a thread of SOURCE from ARGS against STATE.
+  Refuses a source whose connector cannot create threads."
+  [source state args]
+  (if-let [f (:new-thread (connector source))]
+    (vec (f state args))
+    (throw (ex-info (str "source " (pr-str source) " cannot create threads here")
+                    {:error :unsupported :source source}))))
+
+(defn start-connectors!
+  "Starts every registered connector that has a :start. Returns
+  {source handle}. One that throws is reported and skipped."
+  [ctx]
+  (into {}
+        (for [{:keys [source start]} (vals @registry)
+              :when start
+              :let [h (try (start ctx)
+                           (catch Exception e
+                             (binding [*out* *err*] (println "utkik: connector" source "failed to start:" (ex-message e)))
+                             ::failed))]
+              :when (not= ::failed h)]
+          [source h])))
+
+(defn stop-connectors!
+  "Stops the connectors HANDLES (from start-connectors!) names. Returns nil."
+  [handles]
+  (doseq [[source h] handles
+          :let [stop (:stop (connector source))]
+          :when stop]
+    (try (stop h)
+         (catch Exception e
+           (binding [*out* *err*] (println "utkik: connector" source "failed to stop:" (ex-message e))))))
+  nil)
