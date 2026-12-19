@@ -139,7 +139,12 @@ fn formatActionSummary(action: cap.ActionId, args: []const u8, out: []u8) []cons
     const arg_view = clean[0..safe_len];
     return switch (action) {
         .root_reboot => std.fmt.bufPrint(out, "Reboot laptop and arm auto-login", .{}) catch "reboot",
-        .root_system_switch => std.fmt.bufPrint(out, "Switch Guix system to {s}", .{arg_view}) catch "system switch",
+        .root_system_switch => blk: {
+            if (std.mem.startsWith(u8, arg_view, "/gnu/store/") and arg_view.len >= 23) {
+                break :blk std.fmt.bufPrint(out, "Switch Guix system ({s}..)", .{arg_view[11..23]}) catch "system switch";
+            }
+            break :blk std.fmt.bufPrint(out, "Switch Guix system to {s}", .{arg_view}) catch "system switch";
+        },
         .root_firewall_apply => std.fmt.bufPrint(out, "Apply iptables firewall ({s})", .{arg_view}) catch "firewall",
         .root_herd_op => std.fmt.bufPrint(out, "Shepherd service op: {s}", .{arg_view}) catch "herd op",
         .root_roder_grab => std.fmt.bufPrint(out, "Roder input grab: {s}", .{arg_view}) catch "roder grab",
@@ -1170,7 +1175,8 @@ fn cmdExec(args: []const [:0]const u8) !void {
     const resp = readLine(fd1, &resp_buf) orelse return error.NoResponse;
     if (!std.mem.startsWith(u8, resp, "OK ")) {
         logMsg("{s}", .{resp});
-        linux.exit_group(1);
+        // Exit code 2 indicates attestation was denied/cancelled before execution.
+        linux.exit_group(2);
     }
     const tok_hex = resp[3..];
 
@@ -1191,11 +1197,30 @@ fn cmdExec(args: []const [:0]const u8) !void {
         try std.fmt.bufPrint(&cmd_buf, "{s} {s} {s}\n", .{ tok_hex, act, payload });
     if (!writeAll(fd2, cmd_line)) return error.WriteFailed;
 
-    var reply_buf: [256]u8 = undefined;
-    const reply = readLine(fd2, &reply_buf) orelse return error.NoTargetResponse;
-    _ = writeAll(1, reply);
-    _ = writeAll(1, "\n");
-    if (!std.mem.eql(u8, reply, "ok")) linux.exit_group(1);
+    // Stream any "> <line>" output from cap-execd until final "ok" or "refused: ...".
+    var rx_buf: [2048]u8 = undefined;
+    var rx_len: usize = 0;
+    while (true) {
+        while (std.mem.indexOfScalar(u8, rx_buf[0..rx_len], '\n')) |nl| {
+            const line = std.mem.trimEnd(u8, rx_buf[0..nl], "\r");
+            const rem = rx_len - (nl + 1);
+            if (std.mem.startsWith(u8, line, "> ")) {
+                _ = writeAll(1, line[2..]);
+                _ = writeAll(1, "\n");
+            } else {
+                _ = writeAll(1, line);
+                _ = writeAll(1, "\n");
+                if (std.mem.eql(u8, line, "ok")) return;
+                linux.exit_group(1);
+            }
+            if (rem > 0) std.mem.copyForwards(u8, rx_buf[0..rem], rx_buf[nl + 1 .. rx_len]);
+            rx_len = rem;
+        }
+        if (rx_len == rx_buf.len) rx_len = 0;
+        const n = linux.read(fd2, rx_buf[rx_len..].ptr, rx_buf.len - rx_len);
+        if (!cap.ok(n) or n == 0) return error.NoTargetResponse;
+        rx_len += n;
+    }
 }
 
 fn cmdEnroll(args: []const [:0]const u8) !void {

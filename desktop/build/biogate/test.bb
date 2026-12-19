@@ -207,6 +207,12 @@
         (let [tok-tamper (req-token (str run-dir "/req.sock") "root_herd_op" "restart tailscaled")]
           (check "cap-execd refuses tampered args hash"
                  (str/includes? (unix-ask cap-sock (str tok-tamper " root_herd_op stop roder")) "args hash mismatch")))
+        (let [act-prog "/gnu/store/0123456789abcdfghijklmnpqrsvwxyz-activate-system.scm"
+              ex (p/sh bin "exec" "--socket" (str run-dir "/req.sock") "--target" cap-sock
+                       "--action" "root_system_switch" "--args" act-prog)]
+          (check "biogate exec approves and runs root_system_switch for activate-system.scm"
+                 (and (zero? (:exit ex)) (= "ok" (str/trim (:out ex))))
+                 (str (:exit ex) " " (:out ex) " " (:err ex))))
 
         ;; 2b. root-helper v2: bare reboot & file-drop refused; valid CapTokenV1 succeeds once & replay fails
         (let [rh-sock (str rh-root "/run/root-helper/socket")]

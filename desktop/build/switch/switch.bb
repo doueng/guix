@@ -28,6 +28,16 @@
 (def skip-sources? (some? (env "SKIP_SOURCES" nil)))
 (def skip-pin-sync? (some? (env "SKIP_PIN_SYNC" nil)))
 (def projects-dir (env "CHECKOUTS_PROJECTS" (str home "/projects")))
+(def biogate-bin (env "BIOGATE" "/run/current-system/profile/bin/biogate"))
+(def use-sudo? (some? (env "USE_SUDO" nil)))
+
+(defn biogate-ready?
+  []
+  (and (not use-sudo?)
+       (fs/executable? biogate-bin)
+       (fs/exists? "/run/biogate/req.sock")
+       (fs/exists? "/run/biogate/pubkey")
+       (fs/exists? "/run/cap-execd/socket")))
 
 (def trace (span/new-id))
 (def root-id (span/new-id))
@@ -236,7 +246,7 @@
           _ (when-not (and system activate) (die "plan.scm printed no system and activate derivations"))
           planned (drv-output system)
           activate? (or force? (activate? planned (real "/run/current-system") (real "/var/guix/profiles/system")))]
-      (when activate? (sudo-up-front!))
+      (when (and activate? (not (biogate-ready?))) (sudo-up-front!))
       {:drv system :activate-drv activate :planned planned :activate activate?})))
 
 (defn system-build!
@@ -250,6 +260,27 @@
       (die "the build made" (str/join " " built) "but the derivation's output is" planned))
     {:system planned :activate (when activate (drv-output activate-drv))}))
 
+(defn activate-via-sudo!
+  [program]
+  (sudo-up-front!)
+  (sudo! {} "rm" "-f" "/boot/efi/m1n1/boot.bin.old" "/boot/efi/m1n1/boot.bin.new")
+  (sudo! {} program))
+
+(defn activate-via-biogate!
+  [program]
+  (binding [*out* *err*]
+    (println "switch: touch the power button (or approve on iPhone) to activate the new system"))
+  (let [{:keys [exit]} @(p/process {:inherit true}
+                                   biogate-bin "exec"
+                                   "--action" "root_system_switch"
+                                   "--args" program)]
+    (cond
+      (zero? exit) :ok
+      (= 2 exit) (do (binding [*out* *err*]
+                       (println "switch: Touch ID did not approve; falling back to sudo (Ctrl-C to cancel)"))
+                     (activate-via-sudo! program))
+      :else (die "system activation via cap-execd failed with exit" exit))))
+
 (defn system-activate!
   [{:keys [activate]} {:keys [system] program :activate}]
   (if-not activate
@@ -259,8 +290,9 @@
                       {:trace trace :parent root-id :attrs {:skipped true}}))
     (do (step "reconfigure"
           (fn []
-            (sudo! {} "rm" "-f" "/boot/efi/m1n1/boot.bin.old" "/boot/efi/m1n1/boot.bin.new")
-            (sudo! {} program)
+            (if (biogate-ready?)
+              (activate-via-biogate! program)
+              (activate-via-sudo! program))
             (let [now (real "/run/current-system")]
               (when (not= now system)
                 (binding [*out* *err*]

@@ -64,6 +64,15 @@ fn readLine(fd: i32, buf: []u8) ?[]const u8 {
     return std.mem.trimEnd(u8, buf[0..n], "\r\n");
 }
 
+fn isNixBase32Hash(hash_part: []const u8) bool {
+    if (hash_part.len != 32) return false;
+    for (hash_part) |c| {
+        const ok_c = (c >= '0' and c <= '9') or (c >= 'a' and c <= 'z');
+        if (!ok_c or c == 'e' or c == 'o' or c == 't' or c == 'u') return false;
+    }
+    return true;
+}
+
 /// Validate a Guix system store path strictly:
 /// must be `/gnu/store/<32-base32>-system` with no traversal, spaces, or metacharacters.
 pub fn isValidSystemStorePath(path: []const u8) bool {
@@ -72,12 +81,18 @@ pub fn isValidSystemStorePath(path: []const u8) bool {
     if (!std.mem.startsWith(u8, path, prefix)) return false;
     if (!std.mem.endsWith(u8, path, suffix)) return false;
     if (path.len != prefix.len + 32 + suffix.len) return false;
-    const hash_part = path[prefix.len .. prefix.len + 32];
-    for (hash_part) |c| {
-        const ok_c = (c >= '0' and c <= '9') or (c >= 'a' and c <= 'z');
-        if (!ok_c or c == 'e' or c == 'o' or c == 't' or c == 'u') return false;
-    }
-    return true;
+    return isNixBase32Hash(path[prefix.len .. prefix.len + 32]);
+}
+
+/// Validate a Guix system activation program path strictly:
+/// must be `/gnu/store/<32-base32>-activate-system.scm` (emitted by plan.scm).
+pub fn isValidActivateProgramPath(path: []const u8) bool {
+    const prefix = "/gnu/store/";
+    const suffix = "-activate-system.scm";
+    if (!std.mem.startsWith(u8, path, prefix)) return false;
+    if (!std.mem.endsWith(u8, path, suffix)) return false;
+    if (path.len != prefix.len + 32 + suffix.len) return false;
+    return isNixBase32Hash(path[prefix.len .. prefix.len + 32]);
 }
 
 pub fn isAllowedHerdOp(args: []const u8) bool {
@@ -99,13 +114,59 @@ pub fn isAllowedLogPath(path: []const u8) bool {
     return false;
 }
 
-fn runCmd(argv: []const ?[*:0]const u8) i32 {
+fn runCmd(argv: []const ?[*:0]const u8, stream_fd: ?i32) i32 {
     const envp = [_:null]?[*:0]const u8{"PATH=/run/current-system/profile/bin:/run/current-system/profile/sbin"};
+    var pipe_fds: [2]i32 = .{ -1, -1 };
+    const use_pipe = if (stream_fd != null) cap.ok(linux.pipe2(&pipe_fds, .{ .CLOEXEC = true })) else false;
+
     const pid_rc = linux.fork();
-    if (!cap.ok(pid_rc)) return -1;
+    if (!cap.ok(pid_rc)) {
+        if (use_pipe) {
+            _ = linux.close(pipe_fds[0]);
+            _ = linux.close(pipe_fds[1]);
+        }
+        return -1;
+    }
     if (pid_rc == 0) {
+        if (use_pipe) {
+            _ = linux.close(pipe_fds[0]);
+            _ = linux.dup2(pipe_fds[1], 1);
+            _ = linux.dup2(pipe_fds[1], 2);
+            _ = linux.close(pipe_fds[1]);
+        }
         _ = linux.execve(argv[0].?, @ptrCast(argv.ptr), &envp);
         linux.exit_group(127);
+    }
+    if (use_pipe) {
+        _ = linux.close(pipe_fds[1]);
+        defer _ = linux.close(pipe_fds[0]);
+        const dst = stream_fd.?;
+        var rbuf: [1024]u8 = undefined;
+        var lbuf: [1024]u8 = undefined;
+        var llen: usize = 0;
+        while (true) {
+            const n = linux.read(pipe_fds[0], &rbuf, rbuf.len);
+            if (!cap.ok(n) or n == 0) break;
+            _ = writeAll(2, rbuf[0..n]);
+            for (rbuf[0..n]) |ch| {
+                if (ch == '\n') {
+                    _ = writeAll(dst, "> ");
+                    _ = writeAll(dst, lbuf[0..llen]);
+                    _ = writeAll(dst, "\n");
+                    llen = 0;
+                } else if (ch != '\r') {
+                    if (llen < lbuf.len) {
+                        lbuf[llen] = ch;
+                        llen += 1;
+                    }
+                }
+            }
+        }
+        if (llen > 0) {
+            _ = writeAll(dst, "> ");
+            _ = writeAll(dst, lbuf[0..llen]);
+            _ = writeAll(dst, "\n");
+        }
     }
     var raw: i32 = 0;
     while (true) {
@@ -118,22 +179,34 @@ fn runCmd(argv: []const ?[*:0]const u8) i32 {
     return 128 + @as(i32, @intCast(@intFromEnum(linux.W.TERMSIG(status))));
 }
 
-fn executeAction(cfg: Config, action: cap.ActionId, args: []const u8) ?[]const u8 {
+fn executeAction(cfg: Config, action: cap.ActionId, args: []const u8, client_fd: i32) ?[]const u8 {
     switch (action) {
         .root_system_switch => {
-            if (!isValidSystemStorePath(args)) return "invalid /gnu/store/...-system path";
+            const is_act_prog = isValidActivateProgramPath(args);
+            const is_sys_dir = isValidSystemStorePath(args);
+            if (!is_act_prog and !is_sys_dir) return "invalid /gnu/store/...-(system|activate-system.scm) path";
             if (cfg.dry_run) return null;
-            // Verify path exists and is root-owned directory.
+            // Verify path exists and is root-owned (regular file for activate-system.scm, dir for -system).
             var p_buf: [256]u8 = undefined;
             const pz = std.fmt.bufPrintSentinel(&p_buf, "{s}", .{args}, 0) catch return "path error";
             var st: linux.Statx = undefined;
-            if (!cap.ok(linux.statx(linux.AT.FDCWD, pz, linux.AT.SYMLINK_NOFOLLOW, .{ .UID = true, .TYPE = true }, &st)))
+            if (!cap.ok(linux.statx(linux.AT.FDCWD, pz, linux.AT.SYMLINK_NOFOLLOW, .{ .UID = true, .TYPE = true, .MODE = true }, &st)))
                 return "store path missing";
             if (st.uid != 0) return "store path not root-owned";
+            if (is_act_prog) {
+                if ((st.mode & linux.S.IFMT) != linux.S.IFREG) return "activate program is not a regular file";
+                // Clear stale m1n1 staging files before bootloader install (matching switch.bb).
+                _ = linux.unlink("/boot/efi/m1n1/boot.bin.old");
+                _ = linux.unlink("/boot/efi/m1n1/boot.bin.new");
+                const argv = [_:null]?[*:0]const u8{ pz, null };
+                if (runCmd(&argv, client_fd) != 0) return "activation failed";
+                return null;
+            }
+            if ((st.mode & linux.S.IFMT) != linux.S.IFDIR) return "system store path is not a directory";
             var act_buf: [256]u8 = undefined;
             const act = std.fmt.bufPrintSentinel(&act_buf, "{s}/activate", .{args}, 0) catch return "path error";
             const argv = [_:null]?[*:0]const u8{ act, null };
-            if (runCmd(&argv) != 0) return "activation failed";
+            if (runCmd(&argv, client_fd) != 0) return "activation failed";
             return null;
         },
         .root_herd_op => {
@@ -147,7 +220,7 @@ fn executeAction(cfg: Config, action: cap.ActionId, args: []const u8) ?[]const u
             const op_s = std.fmt.bufPrintSentinel(&op_z, "{s}", .{op}, 0) catch return "bad op";
             const svc_s = std.fmt.bufPrintSentinel(&svc_z, "{s}", .{svc}, 0) catch return "bad svc";
             const argv = [_:null]?[*:0]const u8{ "/run/current-system/profile/bin/herd", op_s, svc_s, null };
-            if (runCmd(&argv) != 0) return "herd failed";
+            if (runCmd(&argv, null) != 0) return "herd failed";
             return null;
         },
         .root_firewall_apply => {
@@ -156,7 +229,7 @@ fn executeAction(cfg: Config, action: cap.ActionId, args: []const u8) ?[]const u
                 return "only reload/restart allowed for familiar-firewall";
             if (cfg.dry_run) return null;
             const argv = [_:null]?[*:0]const u8{ "/run/current-system/profile/bin/herd", "restart", "familiar-firewall", null };
-            if (runCmd(&argv) != 0) return "firewall restart failed";
+            if (runCmd(&argv, null) != 0) return "firewall restart failed";
             return null;
         },
         .root_log_read => {
@@ -286,7 +359,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
             _ = writeAll(c, msg);
             continue;
         }
-        if (executeAction(cfg, action, act_args)) |why| {
+        if (executeAction(cfg, action, act_args, c)) |why| {
             var rbuf: [160]u8 = undefined;
             const msg = std.fmt.bufPrint(&rbuf, "refused: {s}\n", .{why}) catch "refused\n";
             _ = writeAll(c, msg);
@@ -302,6 +375,10 @@ test "cap-execd path and allowlist validators" {
     try t.expect(!isValidSystemStorePath("/gnu/store/../../etc/passwd-system"));
     try t.expect(!isValidSystemStorePath("/gnu/store/short-system"));
     try t.expect(!isValidSystemStorePath("/gnu/store/0123456789abcdfghijklmnpqrsvwxyz-other"));
+    try t.expect(isValidActivateProgramPath("/gnu/store/0123456789abcdfghijklmnpqrsvwxyz-activate-system.scm"));
+    try t.expect(!isValidActivateProgramPath("/gnu/store/0123456789abcdfghijklmnpqrsvwxye-activate-system.scm"));
+    try t.expect(!isValidActivateProgramPath("/gnu/store/../../tmp/evil-activate-system.scm"));
+    try t.expect(!isValidActivateProgramPath("/gnu/store/0123456789abcdfghijklmnpqrsvwxyz-activate-system.scm.evil"));
     try t.expect(isAllowedHerdOp("restart tailscaled"));
     try t.expect(isAllowedHerdOp("stop roder"));
     try t.expect(!isAllowedHerdOp("stop ssh-daemon"));
