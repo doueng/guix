@@ -208,6 +208,23 @@
                                                :verify-digest (apply str (repeat 64 "0"))})))))
       (finally (fs/delete-if-exists tmp)))))
 
+(deftest digest-hex-streams-multi-mb-files-under-small-heap
+  ;; Regression: snabb's MessageDigest buffers chunks and boxes bytes on .digest,
+  ;; hitting OutOfMemoryError on large artifacts (e.g. antigravity-cli ~120 MB).
+  (let [tmp (fs/create-temp-file {:prefix "updates-digest-oom-" :suffix ".bin"})
+        want "bd273bf4e10ed6e305ecb7b781cb065545fce9be9f1e2968df22c3a98f82d719855aafe5ff303d14ea623a5c55e51e924e10033a92a7a6b07725d7e9692b74f5"]
+    (try
+      (p/shell {:out :string :err :string} "dd" "if=/dev/zero" (str "of=" tmp) "bs=1M" "count=4")
+      (let [{:keys [exit out err]}
+            (p/shell {:continue true :out :string :err :string
+                      :extra-env {"FBB_HEAP_MB" "160"}}
+                     "snabb" "-cp" (str repo "/desktop/lib")
+                     "-e" (str "(require '[updates.apply :as ap]) "
+                               "(print (ap/digest-hex :sha512 " (pr-str (str tmp)) "))"))]
+        (is (zero? exit) (str "expected zero exit under 160 MB heap, got: " err))
+        (is (= want (str/trim out))))
+      (finally (fs/delete-if-exists tmp)))))
+
 (deftest apply-each-preserves-partial-updates-and-rolls-back-failed-package
   (let [dir (fs/create-temp-dir {:prefix "updates-apply-test-"})
         pf (str (fs/path dir "pins.lock"))

@@ -1,15 +1,12 @@
 (ns updates.apply
   (:require [babashka.fs :as fs]
-            [babashka.http-client :as http]
             [babashka.process :as p]
             [builder]
             [clojure.edn :as edn]
-            [clojure.java.io :as io]
             [clojure.string :as str]
             [updates.check :as check]
             [updates.pins :as pins]
-            [updates.version :as ver])
-  (:import [java.security MessageDigest]))
+            [updates.version :as ver]))
 
 (def placeholder-hash (apply str (repeat 52 "0")))
 (def download-timeout-ms 120000)
@@ -20,22 +17,19 @@
       (str (str/join " " cmd) " exited " exit)
       (or (check/last-line (ex-message e)) (str e)))))
 
-(defn digest-hex [algo file]
-  (let [jname (case algo :sha256 "SHA-256" :sha512 "SHA-512")
-        md (MessageDigest/getInstance jname)]
-    (with-open [in (io/input-stream (fs/file file))]
-      (let [buf (byte-array 65536)]
-        (loop []
-          (let [n (.read in buf)]
-            (when (pos? n)
-              (.update md buf 0 n)
-              (recur))))))
-    (apply str (map #(format "%02x" %) (.digest md)))))
+(defn digest-hex
+  "Compute hex sha256/sha512 of file without buffering the artifact in the runtime heap."
+  [algo file]
+  (let [tool (case algo :sha256 "sha256sum" :sha512 "sha512sum")
+        {:keys [out]} (p/shell {:out :string :err :string} tool "--" (str file))]
+    (-> out str/trim (str/replace #"^\\" "") (str/split #"\s+") first)))
 
-(defn download-file! [url path]
-  (let [resp (http/get url {:as :stream :timeout download-timeout-ms})]
-    (with-open [in (:body resp)]
-      (io/copy in (io/file path)))))
+(defn download-file!
+  "Stream url directly to path with curl so large artifacts never enter the runtime heap."
+  [url path]
+  (p/shell {:out :string :err :string}
+           "curl" "-fsSL" "--max-time" (str (max 1 (quot download-timeout-ms 1000)))
+           "-o" (str path) "--" url))
 
 (defn guix-hash [guix path]
   (last (remove str/blank? (str/split-lines (check/sh guix "hash" (str path))))))
