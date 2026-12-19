@@ -5,8 +5,8 @@
   ["varv" "skal" "ghostty" "git" "jj" "jjui"
    "keybindings" "sway" "segel" "vimium" "design"])
 
-(def claude-skills ["explain" "kaj" "obs"])
-(def agy-skills ["obs"])
+(def claude-skills ["explain" "kaj" "obs" "test-eval"])
+(def agy-skills ["obs" "test-eval"])
 
 (defn packages [repo-desktop home varv-checkout]
   (vec

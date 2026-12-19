@@ -334,6 +334,10 @@
   {:name "agy-varv-skill"
    :paths ["desktop/configs/antigravity/skills/varv/**"]
    :checks ["node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/configs/antigravity/skills/varv"]}
+  {:name "test-eval-skill"
+   :paths ["desktop/pi/agent/skills/test-eval/**"]
+   :checks ["node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/test-eval"
+            "snabb desktop/pi/agent/skills/test-eval/scripts/eval.bb --help"]}
   {:name "kaj bombadil"
    :paths ["desktop/build/kaj/bombadil/**" "modules/engstrand/packages/kaj.scm"]
    :slow ["snabb desktop/build/kaj/bombadil/run.bb --time 90"]}
