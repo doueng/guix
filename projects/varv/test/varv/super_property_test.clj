@@ -10,7 +10,7 @@
             [varv.props :as props]
             [varv.super.store :as store]
             [clojure.string :as str]
-            [clojure.test :refer [deftest]]
+            [clojure.test :refer [deftest is]]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]))
 
@@ -173,7 +173,7 @@
                     target (if (pos? (mod b 4)) (pick (open-asks state thread) b) (pick (vals (:asks state)) b))
                     mode (mod c 6)]
                 [(if (and live (zero? (mod c 7))) [:worker live] :owner)
-                 {:id id :command :reply!
+                 {:id id :command :reply! :token-hash (str "h" i) :policy policy
                   :args (cond-> {:thread thread :asks-version (if (zero? (mod c 4)) (dec (:asks-version t 0)) (:asks-version t 0))}
                           (and target (#{1 3} mode)) (assoc :picks {(:id target) (pick ["y" "n" "x"] a)})
                           (and target (= 2 mode)) (assoc :answers {(:id target) (if (zero? (mod a 7)) " " "free text")})
@@ -183,7 +183,7 @@
                           (or (nil? target) (zero? (mod b 3))) (assoc :note "why"))}])
       :approve! (let [reviews (filter #(= :review (:kind %)) (vals (:asks state)))
                       a' (pick (if (pos? (mod a 5)) (filter #(= :open (:state %)) reviews) reviews) b)]
-                  [:owner {:id id :command :approve!
+                  [:owner {:id id :command :approve! :token-hash (str "h" i) :policy policy
                            :args {:thread (or (:thread a') thread) :ask (:id a')
                                   :revision (if (zero? (mod c 8)) "r9" (:revision a'))
                                   :evidence-sha (if (= 1 (mod c 8)) "e9" (:evidence-sha a'))
@@ -639,6 +639,12 @@
       (let [[pre post] (split-at (min at (count xs)) xs)]
         (vec (concat pre [[:health! 1 0 0] [:resume! 0 1 0]] post)))
       xs)))
+
+(deftest random-command-regressions-the-property-found
+  ;; Seed 1797683302369 (f68): a reply! to a thread whose session ended resumes
+  ;; its Worker, which must honour the cap that :policy names, as super.clj's
+  ;; commands carry it; the generator's reply! once sent none.
+  (is (= nil (run-steps 1 0 true [[:health! 1 0 0] [:promote-worker! 0 0 0] [:reply! 1 0 15]]))))
 
 (deftest property-random-command-sequences-keep-the-controllers-rules
   (props/check "random command sequences" 200
