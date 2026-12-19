@@ -223,6 +223,7 @@ pub const Daemon = struct {
                 if (wl.createWindow(p.id, p.title())) |surf_id| {
                     p.wl_surface_id = surf_id;
                     wl.syncPaneKeyMode(p.id, p.kittyKbFlags(), p.mode_app_cursor);
+                    wl.syncPaneMouseMode(p.id, p.modeMouseTrack());
                     _ = d.segel.attachPaneWithInput(p.id, surf_id, p.slab_fd, p.wake_fd, p.input_fd);
                     wl.reassertTag(p.id);
                 }
@@ -1240,7 +1241,10 @@ pub const Daemon = struct {
                 var eof = false;
                 _ = p.drainPty(t_ms, &eof);
                 p.flushPendingImages(&self.segel);
-                if (self.wl) |*wl| wl.syncPaneKeyMode(p.id, p.kittyKbFlags(), p.mode_app_cursor);
+                if (self.wl) |*wl| {
+                    wl.syncPaneKeyMode(p.id, p.kittyKbFlags(), p.mode_app_cursor);
+                    wl.syncPaneMouseMode(p.id, p.modeMouseTrack());
+                }
                 _ = p.publishIfDue(t_ms);
                 if (eof or (rev & linux.POLL.HUP) != 0) {
                     if (p.pollExited() or eof) {

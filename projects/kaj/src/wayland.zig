@@ -150,6 +150,7 @@ pub const PaneWin = struct {
     mapped: bool = false,
     kitty_kb_flags: u8 = 0,
     mode_app_cursor: bool = false,
+    mode_mouse_track: bool = false,
 };
 
 pub const KeyTranslation = union(enum) {
@@ -514,6 +515,12 @@ pub const WaylandClient = struct {
     xdg_wm_base_id: u32 = 0,
     tag_mgr_id: u32 = 0,
     frac_mgr_id: u32 = 0,
+    cursor_shape_mgr_id: u32 = 0,
+    cursor_shape_dev_id: u32 = 0,
+    ptr_gestures_id: u32 = 0,
+    gesture_hold_id: u32 = 0,
+    ptr_enter_serial: u32 = 0,
+    last_cursor_shape: u32 = 0,
     seat_id: u32 = 0,
     seat_ver: u32 = 1,
     keyboard_id: u32 = 0,
@@ -967,6 +974,43 @@ pub const WaylandClient = struct {
         }
     }
 
+    /// Sync TUI mouse-tracking state so the macOS cursor switches cleanly between
+    /// I-beam (`text` = 9) over terminal text and default arrow (`default` = 1) in mouse-reporting TUIs.
+    pub fn syncPaneMouseMode(self: *WaylandClient, pane_id: u32, mouse_track: bool) void {
+        for (&self.wins) |*w| {
+            if (w.used and w.pane_id == pane_id) {
+                if (w.mode_mouse_track != mouse_track) {
+                    w.mode_mouse_track = mouse_track;
+                    if (self.ptr_focus_pane == pane_id) self.applyCursorShape(mouse_track);
+                }
+                return;
+            }
+        }
+    }
+
+    fn ensurePointerExtensions(self: *WaylandClient) void {
+        if (self.pointer_id == 0) return;
+        if (self.cursor_shape_mgr_id != 0 and self.cursor_shape_dev_id == 0) {
+            self.cursor_shape_dev_id = self.allocId();
+            // wp_cursor_shape_manager_v1.get_pointer(cursor_shape_device, pointer) = opcode 1
+            self.sendWords(self.cursor_shape_mgr_id, 1, &.{ self.cursor_shape_dev_id, self.pointer_id });
+        }
+        if (self.ptr_gestures_id != 0 and self.gesture_hold_id == 0) {
+            self.gesture_hold_id = self.allocId();
+            // zwp_pointer_gestures_v1.get_hold_gesture(id, pointer) = opcode 3
+            self.sendWords(self.ptr_gestures_id, 3, &.{ self.gesture_hold_id, self.pointer_id });
+        }
+    }
+
+    fn applyCursorShape(self: *WaylandClient, mouse_track: bool) void {
+        if (self.cursor_shape_dev_id == 0 or self.ptr_enter_serial == 0) return;
+        const shape: u32 = if (mouse_track) 1 else 9; // 1=default arrow, 9=text I-beam
+        if (shape == self.last_cursor_shape) return;
+        self.last_cursor_shape = shape;
+        // wp_cursor_shape_device_v1.set_shape(serial, shape) = opcode 1
+        self.sendWords(self.cursor_shape_dev_id, 1, &.{ self.ptr_enter_serial, shape });
+    }
+
     fn emitKey(self: *WaylandClient, pane_id: u32, keycode: u32) void {
         var kflags: u8 = 0;
         var app_cur = false;
@@ -1138,9 +1182,17 @@ pub const WaylandClient = struct {
             } else if (std.mem.eql(u8, iface, "wp_fractional_scale_manager_v1") and self.frac_mgr_id == 0) {
                 self.frac_mgr_id = self.allocId();
                 self.sendBind(name, iface, 1, self.frac_mgr_id);
+            } else if (std.mem.eql(u8, iface, "wp_cursor_shape_manager_v1") and self.cursor_shape_mgr_id == 0) {
+                self.cursor_shape_mgr_id = self.allocId();
+                self.sendBind(name, iface, 1, self.cursor_shape_mgr_id);
+                self.ensurePointerExtensions();
+            } else if (std.mem.eql(u8, iface, "zwp_pointer_gestures_v1") and self.ptr_gestures_id == 0 and ver >= 3) {
+                self.ptr_gestures_id = self.allocId();
+                self.sendBind(name, iface, 3, self.ptr_gestures_id);
+                self.ensurePointerExtensions();
             } else if (std.mem.eql(u8, iface, "wl_seat") and self.seat_id == 0) {
                 self.seat_id = self.allocId();
-                self.seat_ver = @min(ver, 8);
+                self.seat_ver = @min(ver, 9);
                 self.sendBind(name, iface, self.seat_ver, self.seat_id);
             }
             return;
@@ -1171,10 +1223,21 @@ pub const WaylandClient = struct {
                 if (self.pointer_id == 0) {
                     self.pointer_id = self.allocId();
                     self.sendWords(self.seat_id, 0, &.{self.pointer_id}); // get_pointer
+                    self.ensurePointerExtensions();
                 }
             } else if (self.pointer_id != 0) {
+                if (self.cursor_shape_dev_id != 0) {
+                    self.sendWords(self.cursor_shape_dev_id, 0, &.{}); // destroy
+                    self.cursor_shape_dev_id = 0;
+                }
+                if (self.gesture_hold_id != 0) {
+                    self.sendWords(self.gesture_hold_id, 0, &.{}); // destroy
+                    self.gesture_hold_id = 0;
+                }
                 if (self.seat_ver >= 3) self.sendWords(self.pointer_id, 1, &.{}); // wl_pointer.release
                 self.pointer_id = 0;
+                self.ptr_enter_serial = 0;
+                self.last_cursor_shape = 0;
                 self.ptr_focus_pane = 0;
                 self.ptr_selecting = false;
                 self.ptr_select_pane = 0;
@@ -1235,16 +1298,23 @@ pub const WaylandClient = struct {
         if (obj == self.pointer_id) {
             switch (opcode) {
                 0 => { // enter(serial, surface, sx, sy)
-                    if (body.len >= 16) {
-                        if (self.findWinBySurface(readU32(body, 4))) |w| self.ptr_focus_pane = w.pane_id;
-                        self.ptr_x_256 = readI32(body, 8);
-                        self.ptr_y_256 = readI32(body, 12);
-                    } else if (body.len >= 8) {
-                        if (self.findWinBySurface(readU32(body, 4))) |w| self.ptr_focus_pane = w.pane_id;
+                    if (body.len >= 8) {
+                        self.ptr_enter_serial = readU32(body, 0);
+                        self.last_cursor_shape = 0;
+                        if (self.findWinBySurface(readU32(body, 4))) |w| {
+                            self.ptr_focus_pane = w.pane_id;
+                            self.applyCursorShape(w.mode_mouse_track);
+                        }
+                        if (body.len >= 16) {
+                            self.ptr_x_256 = readI32(body, 8);
+                            self.ptr_y_256 = readI32(body, 12);
+                        }
                     }
                 },
                 1 => { // leave
                     self.ptr_focus_pane = 0;
+                    self.ptr_enter_serial = 0;
+                    self.last_cursor_shape = 0;
                     self.ptr_scroll.onStop();
                 },
                 2 => { // motion(time, sx, sy)
