@@ -1,6 +1,7 @@
 ;; Derived from asahi-guix channel (https://codeberg.org/asahi-guix/channel, b9132769), GPL-3.0-or-later.
 (define-module (engstrand asahi sound)
   #:use-module ((gnu packages linux) #:prefix linux:)
+  #:use-module ((gnu packages music) #:prefix music:)
   #:use-module ((guix licenses) #:prefix license:)
   #:use-module (engstrand packages assets)
   #:use-module (gnu packages audio)
@@ -16,6 +17,7 @@
   #:use-module (guix git-download)
   #:use-module (guix packages)
   #:use-module (guix records)
+  #:use-module (guix utils)
   #:export (alsa-configuration))
 
 (define-public asahi-alsa-ucm-conf
@@ -137,6 +139,40 @@ hardware.")
 adaptive beamformer for the microphone array found in Apple Silicon
 laptops.")
     (license license:gpl2+)))
+
+(define-public lsp-plugins-lv2
+  (package
+    (inherit music:lsp-plugins)
+    (name "lsp-plugins-lv2")
+    (arguments
+     (list
+      #:make-flags
+      #~(list (string-append "CC=" #$(cc-for-target)))
+      #:phases
+      #~(modify-phases %standard-phases
+          ;; PipeWire only needs the LV2 plugins; skipping `doc' avoids the PHP
+          ;; build dependency (whose test suite fails on aarch64), while keeping
+          ;; `ui' avoids an upstream Makefile bug where respack/repository link
+          ;; lsp-r3d-glx-lib.o unconditionally.
+          ;; Written fresh instead of inheriting upstream phases so gexp refs to
+          ;; unused outputs (bin/doc/lv2) are not lowered into the derivation.
+          (replace 'configure
+            (lambda _
+              (invoke "make" "config"
+                      "STRICT=1"
+                      "TEST=1"
+                      "FEATURES=lv2 ui"
+                      (string-append "PREFIX=" #$output)
+                      (string-append "ETCDIR=" #$output "/etc"))))
+          (replace 'check
+            (lambda* (#:key tests? #:allow-other-keys)
+              (when tests?
+                (invoke ".build/target/lsp-plugin-fw/lsp-plugins-test" "utest")))))))
+    (native-inputs
+     (modify-inputs (package-native-inputs music:lsp-plugins)
+       (delete "php")))
+    (outputs '("out"))
+    (synopsis "LV2 audio plugin collection")))
 
 (define-record-type* <alsa-configuration>
   alsa-configuration make-alsa-configuration alsa-configuration?

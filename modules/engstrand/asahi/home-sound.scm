@@ -7,7 +7,6 @@
   #:use-module (gnu home services shepherd)
   #:use-module (gnu home services xdg)
   #:use-module (gnu home services)
-  #:use-module (gnu packages music)
   #:use-module (gnu services configuration)
   #:use-module (guix gexp)
   #:use-module (guix records)
@@ -27,7 +26,7 @@
    (file-like audio:bankstown-lv2)
    "The Bass enhancer package to use.")
   (lsp-plugins
-   (file-like lsp-plugins)
+   (file-like lsp-plugins-lv2)
    "The Lsp Plugins package to use.")
   (pipewire
    (file-like asahi-pipewire)
@@ -63,10 +62,9 @@ e.g. @code{\"2,spa.bluez5*:5\"}."))
                    "/share/alsa/ucm2"))
 
 (define (lv2-path config)
-  (let ((lsp-plugins (home-pipewire-configuration-lsp-plugins config)))
-    #~(string-append #$(home-pipewire-configuration-bankstown config) "/lib/lv2:"
-                     #$(home-pipewire-configuration-triforce config) "/lib/lv2:"
-                     #$lsp-plugins:lv2 "/lib/lv2")))
+  #~(string-append #$(home-pipewire-configuration-bankstown config) "/lib/lv2:"
+                   #$(home-pipewire-configuration-triforce config) "/lib/lv2:"
+                   #$(home-pipewire-configuration-lsp-plugins config) "/lib/lv2"))
 
 (define (pipewire-module-dir config)
   #~(string-append #$(home-pipewire-configuration-pipewire config)
@@ -224,10 +222,9 @@ e.g. @code{\"2,spa.bluez5*:5\"}."))
              '())))
 
 (define (home-pipewire-profile-entries config)
-  (let ((lsp-plugins (home-pipewire-configuration-lsp-plugins config)))
-    (list (list lsp-plugins "lv2")
-          (home-pipewire-configuration-pipewire config)
-          (home-pipewire-configuration-wireplumber config))))
+  (list (home-pipewire-configuration-lsp-plugins config)
+        (home-pipewire-configuration-pipewire config)
+        (home-pipewire-configuration-wireplumber config)))
 
 (define (home-pipewire-environment-variables config)
   `(("ALSA_CONFIG_UCM2" . ,(alsa-config-ucm2 config))))
