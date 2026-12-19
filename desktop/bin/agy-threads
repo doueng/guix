@@ -1,0 +1,310 @@
+#!/usr/bin/env snabb
+;; Live side-pane thread viewer for agy subagents (super-agent / manager workflow).
+;; Tails ~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl.
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[clojure.string :as str])
+(def here (fs/parent (fs/real-path *file*)))
+(classpath/add-classpath (str (fs/path here "../lib")))
+(require '[agy-threads :as at]
+         '[mux])
+
+(def usage-text
+  (str/join "\n"
+            ["Usage: agy-threads [OPTIONS] [CONVERSATION_ID]"
+             ""
+             "Live side-pane TUI for watching an agy manager conversation and its"
+             "dispatched subagent threads."
+             ""
+             "Options:"
+             "  --once              Print a single text snapshot and exit"
+             "  --edn               Print the thread tree as EDN and exit"
+             "  --parents           List recent top-level conversations and exit"
+             "  --data-dir PATH     Override agy data dir (default ~/.gemini/antigravity-cli)"
+             "  --kaj-pane ID       Kaj pane running agy (enables 'm' to send @messages)"
+             "  --poll-ms MS        Refresh interval in ms (default 350)"
+             "  -h, --help          Show this help"
+             ""
+             "Keys (TUI):"
+             "  j/k, ↑/↓   Select thread (or scroll transcript when focused)"
+             "  Tab        Switch focus between thread list and transcript"
+             "  J/K        Scroll transcript down/up from any focus"
+             "  g/G        Jump to top/bottom of transcript"
+             "  f          Toggle auto-follow tail"
+             "  t          Toggle thinking previews"
+             "  [/]        Switch to previous/next parent conversation"
+             "  p          Pin/unpin current parent conversation"
+             "  e          Open selected thread transcript in $EDITOR or less"
+             "  m          Send a message to selected thread via --kaj-pane"
+             "  q, Ctrl+C  Quit"]))
+
+(defn parse-args [argv]
+  (loop [args argv opts {:mode :tui :poll-ms 350 :data-dir (at/default-data-dir)}]
+    (if (empty? args)
+      opts
+      (let [[a & more] args]
+        (case a
+          ("--help" "-h") (assoc opts :mode :help)
+          "--once" (recur more (assoc opts :mode :once))
+          "--edn" (recur more (assoc opts :mode :edn))
+          "--parents" (recur more (assoc opts :mode :parents))
+          "--data-dir" (recur (rest more) (assoc opts :data-dir (first more)))
+          "--kaj-pane" (recur (rest more) (assoc opts :kaj-pane (first more)))
+          "--poll-ms" (recur (rest more) (assoc opts :poll-ms (max 100 (or (parse-long (str (first more))) 350))))
+          (if (str/starts-with? a "-")
+            (do (binding [*out* *err*] (println "agy-threads: unknown option:" a))
+                (System/exit 2))
+            (recur more (assoc opts :conv-id a))))))))
+
+(defn- stty! [& args]
+  (let [cmd (str "stty " (str/join " " args) " </dev/tty")]
+    (p/sh {:continue true} "sh" "-c" cmd)))
+
+(defn- tty-size []
+  (let [{:keys [exit out]} (stty! "size")
+        parts (when (zero? exit) (str/split (str/trim out) #"\s+"))]
+    (if (= 2 (count parts))
+      [(or (parse-long (first parts)) 24) (or (parse-long (second parts)) 80)]
+      [(or (some-> (System/getenv "LINES") parse-long) 24)
+       (or (some-> (System/getenv "COLUMNS") parse-long) 80)])))
+
+(defn- read-key
+  "Read one keypress from raw stdin, decoding CSI arrow / page sequences.
+  Returns nil on timeout/EOF."
+  [^java.io.InputStream in]
+  (let [b (.read in)]
+    (cond
+      (neg? b) nil
+      (= b 3) :ctrl-c
+      (= b 4) :ctrl-d
+      (= b 9) :tab
+      (= b 21) :ctrl-u
+      (= b 27)
+      (if (pos? (.available in))
+        (let [b2 (.read in)]
+          (if (and (= b2 91) (pos? (.available in)))
+            (let [b3 (.read in)]
+              (case b3
+                65 :up
+                66 :down
+                67 :right
+                68 :left
+                53 (do (when (pos? (.available in)) (.read in)) :pgup)
+                54 (do (when (pos? (.available in)) (.read in)) :pgdn)
+                :esc))
+            :esc))
+        :esc)
+      :else (char b))))
+
+(defn- write-out! [^String s]
+  (print s)
+  (flush))
+
+(defn- restore-tty! [saved]
+  (write-out! "\u001b[?25h\u001b[?1049l")
+  (when (and saved (not (str/blank? saved)))
+    (stty! saved)))
+
+(defn- open-in-editor! [saved path]
+  (restore-tty! saved)
+  (try
+    (let [editor (or (not-empty (System/getenv "VISUAL"))
+                     (not-empty (System/getenv "EDITOR"))
+                     "less")]
+      @(p/process [editor path] {:inherit true}))
+    (catch Exception _ nil))
+  (stty! "raw" "-echo" "min" "0" "time" "2")
+  (write-out! "\u001b[?1049h\u001b[?25l"))
+
+(defn- prompt-message! [saved kaj-pane thread]
+  (restore-tty! saved)
+  (let [prefix (if (:parent? thread) "" (str (:handle thread) " "))
+        msg (try
+              (println (str "Send to " (:role thread)
+                            (when-not (str/blank? prefix) (str " (" (str/trim prefix) ")"))
+                            " via kaj pane " kaj-pane " (empty to cancel):"))
+              (print "> ")
+              (flush)
+              (read-line)
+              (catch Exception _ nil))]
+    (stty! "raw" "-echo" "min" "0" "time" "2")
+    (write-out! "\u001b[?1049h\u001b[?25l")
+    (when (and msg (not (str/blank? msg)))
+      (let [payload (str prefix msg)]
+        (try
+          (mux/kaj-ctl! "paste" (str kaj-pane) (mux/b64 payload))
+          (mux/kaj-send! kaj-pane "\r")
+          (str "Sent to " (:role thread))
+          (catch Exception e
+            (str "Send failed: " (ex-message e))))))))
+
+(defn run-tui [{:keys [data-dir conv-id kaj-pane poll-ms]}]
+  (let [cache (atom {})
+        saved (let [{:keys [exit out]} (stty! "-g")]
+                (when (zero? exit) (str/trim out)))
+        state (atom {:parent-id conv-id
+                     :pinned? (boolean conv-id)
+                     :focus :list
+                     :selected-idx 0
+                     :scroll-offset 0
+                     :follow? true
+                     :show-thinking? false
+                     :status-msg nil
+                     :last-poll 0
+                     :parents []
+                     :tree nil})]
+    (stty! "raw" "-echo" "min" "0" "time" "2")
+    (write-out! "\u001b[?1049h\u001b[?25l")
+    (try
+      (loop []
+        (let [now (System/currentTimeMillis)
+              [rows cols] (tty-size)
+              st @state
+              need-poll? (or (nil? (:tree st)) (>= (- now (:last-poll st)) poll-ms))
+              st (if need-poll?
+                   (let [parents (at/discover-parents data-dir cache {:limit 20})
+                         pid (if (:pinned? st)
+                               (or (:parent-id st) (:id (first parents)))
+                               (or (at/pick-default-parent data-dir nil cache) (:parent-id st)))
+                         tree (if pid
+                                (at/load-session-tree data-dir pid cache)
+                                {:parent {:id "none" :role "(no agy sessions found)" :state :idle
+                                          :parent? true :step-count 0 :activity "waiting for agy..."}
+                                 :subagents []
+                                 :threads [{:id "none" :role "(no agy sessions found)" :state :idle
+                                            :parent? true :step-count 0 :activity "waiting for agy..."}]})]
+                     (swap! state assoc :parents parents :parent-id pid :tree tree :last-poll now))
+                   st)
+              threads (get-in st [:tree :threads] [])
+              sel-idx (if (seq threads) (min (max 0 (:selected-idx st)) (dec (count threads))) 0)
+              sel (get threads sel-idx)
+              tl-width (if (>= cols 110) (- cols (min 46 (max 34 (quot cols 3))) 1) cols)
+              sel-steps (if (and sel (:transcript sel))
+                          (at/read-transcript (:transcript sel) cache)
+                          [])
+              timeline (at/format-timeline sel-steps {:width tl-width :show-thinking? (:show-thinking? st)})
+              frame (at/render-frame (assoc st
+                                            :rows rows :cols cols
+                                            :selected-idx sel-idx
+                                            :timeline timeline
+                                            :now-ms now
+                                            :kaj-pane kaj-pane))]
+          (write-out! frame)
+          (let [k (read-key System/in)
+                step-page (max 4 (quot rows 3))
+                tl-count (count timeline)
+                clamp-scroll (fn [off] (min (max 0 off) (max 0 (- tl-count 4))))]
+            (cond
+              (or (= k \q) (= k :ctrl-c))
+              nil
+
+              (nil? k)
+              (recur)
+
+              :else
+              (do
+                (swap! state assoc :status-msg nil)
+                (cond
+                  (= k :tab)
+                  (swap! state update :focus #(if (= % :list) :log :list))
+
+                  (or (= k \j) (= k :down))
+                  (if (= (:focus st) :list)
+                    (swap! state #(-> %
+                                      (assoc :selected-idx (min (dec (max 1 (count threads))) (inc sel-idx)))
+                                      (assoc :scroll-offset 0 :follow? true)))
+                    (swap! state #(-> % (assoc :follow? false) (update :scroll-offset (fn [o] (clamp-scroll (inc o)))))))
+
+                  (or (= k \k) (= k :up))
+                  (if (= (:focus st) :list)
+                    (swap! state #(-> %
+                                      (assoc :selected-idx (max 0 (dec sel-idx)))
+                                      (assoc :scroll-offset 0 :follow? true)))
+                    (let [base (if (:follow? st) (max 0 (- tl-count rows)) (:scroll-offset st))]
+                      (swap! state assoc :follow? false :scroll-offset (max 0 (dec base)))))
+
+                  (or (= k \J) (= k :pgdn) (= k :ctrl-d))
+                  (swap! state #(-> % (assoc :follow? false)
+                                    (update :scroll-offset (fn [o] (clamp-scroll (+ o step-page))))))
+
+                  (or (= k \K) (= k :pgup) (= k :ctrl-u))
+                  (let [base (if (:follow? st) (max 0 (- tl-count rows)) (:scroll-offset st))]
+                    (swap! state assoc :follow? false :scroll-offset (max 0 (- base step-page))))
+
+                  (= k \g)
+                  (swap! state assoc :follow? false :scroll-offset 0)
+
+                  (= k \G)
+                  (swap! state assoc :follow? true)
+
+                  (= k \f)
+                  (swap! state update :follow? not)
+
+                  (= k \t)
+                  (swap! state update :show-thinking? not)
+
+                  (= k \p)
+                  (swap! state #(-> %
+                                    (update :pinned? not)
+                                    (assoc :status-msg (if (:pinned? %) "Unpinned (auto-following latest)" "Pinned current parent"))))
+
+                  (= k \r)
+                  (swap! state assoc :last-poll 0 :status-msg "Refreshed")
+
+                  (or (= k \[) (= k \]))
+                  (let [ps (:parents st)
+                        cur-i (or (first (keep-indexed (fn [i p] (when (= (:id p) (:parent-id st)) i)) ps)) 0)
+                        next-i (when (seq ps)
+                                 (mod (+ cur-i (if (= k \]) 1 -1)) (count ps)))]
+                    (when (and next-i (nth ps next-i nil))
+                      (let [np (nth ps next-i)]
+                        (swap! state assoc
+                               :parent-id (:id np)
+                               :pinned? true
+                               :selected-idx 0
+                               :scroll-offset 0
+                               :follow? true
+                               :last-poll 0
+                               :status-msg (str "Switched parent: " (:title np))))))
+
+                  (= k \e)
+                  (when (and sel (:id sel) (not= "none" (:id sel)))
+                    (let [fp (at/full-transcript-path data-dir (:id sel))]
+                      (when (fs/exists? fp)
+                        (open-in-editor! saved fp))))
+
+                  (= k \m)
+                  (if (and kaj-pane sel (not= "none" (:id sel)))
+                    (when-let [status (prompt-message! saved kaj-pane sel)]
+                      (swap! state assoc :status-msg status))
+                    (swap! state assoc :status-msg "Start via agy-super or pass --kaj-pane ID to send messages")))
+                (recur))))))
+      (finally
+        (restore-tty! saved)))))
+
+(defn -main [& argv]
+  (let [{:keys [mode data-dir conv-id] :as opts} (parse-args argv)
+        cache (atom {})]
+    (case mode
+      :help (println usage-text)
+      :parents
+      (let [ps (at/discover-parents data-dir cache {:limit 25})
+            now (System/currentTimeMillis)]
+        (doseq [{:keys [id title mtime-ms subagent-count state]} ps]
+          (println (format "%s  %-8s %2d sub  %4s  %s"
+                           (subs id 0 8) (name state) subagent-count
+                           (at/format-age mtime-ms now) (at/clip title 64)))))
+      :once
+      (if-let [pid (at/pick-default-parent data-dir conv-id cache)]
+        (println (at/render-snapshot-text (at/load-session-tree data-dir pid cache)
+                                          (System/currentTimeMillis)))
+        (println "(no agy sessions found)"))
+      :edn
+      (if-let [pid (at/pick-default-parent data-dir conv-id cache)]
+        (prn (at/load-session-tree data-dir pid cache))
+        (prn nil))
+      :tui
+      (run-tui opts))))
+
+(apply -main *command-line-args*)

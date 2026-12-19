@@ -1,0 +1,66 @@
+#!/usr/bin/env snabb
+;; Launch agy in super-agent manager mode alongside a live agy-threads companion tab in Kaj.
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[clojure.string :as str])
+(def here (fs/parent (fs/real-path *file*)))
+(classpath/add-classpath (str (fs/path here "../lib")))
+(require '[mux])
+
+(def usage-text
+  (str/join "\n"
+            ["Usage: agy-super [--no-pane] [AGY_ARGS...]"
+             ""
+             "Launches `agy --agent manager` and (when inside Kaj) opens a companion"
+             "`agy-threads` tab wired to this pane so you can watch dispatched threads"
+             "live and send @messages with `m`."
+             ""
+             "Options:"
+             "  --no-pane     Start `agy --agent manager` without opening agy-threads"
+             "  -h, --help    Show this help"]))
+
+(defn build-plan
+  "Pure planning helper for launching agy-super (returns {:pane-cmd :agy-argv :kaj-pane})."
+  [args env]
+  (let [no-pane? (boolean (some #{"--no-pane"} args))
+        agy-args (vec (remove #{"--no-pane"} args))
+        kaj-pane (when-not no-pane? (mux/kaj-pane env))
+        agy-argv (into ["agy" "--agent" "manager"] agy-args)
+        threads-bin (str (fs/path here "agy-threads"))
+        pane-cmd (when kaj-pane
+                   (str "'" (str/replace threads-bin "'" "'\\''") "' --kaj-pane " kaj-pane))]
+    {:kaj-pane kaj-pane
+     :pane-cmd pane-cmd
+     :agy-argv agy-argv}))
+
+(defn- open-threads-tab! [parent-pane pane-cmd]
+  (try
+    (let [st (mux/kaj-status)
+          orig-idx (when st (:active st))
+          created (mux/kaj-ctl! "tab.new")
+          new-id (or (:pane_id created) (:id created))]
+      (when new-id
+        (try (mux/kaj-ctl! "tab.rename" "agy-threads") (catch Exception _ nil))
+        (mux/kaj-send! new-id (str pane-cmd "\r"))
+        (when (number? orig-idx)
+          (try (mux/kaj-ctl! "tab.select" (str (inc orig-idx))) (catch Exception _ nil))))
+      new-id)
+    (catch Exception e
+      (binding [*out* *err*]
+        (println "agy-super: could not open kaj companion tab:" (ex-message e)))
+      nil)))
+
+(defn -main [& args]
+  (if (some #{"-h" "--help"} args)
+    (do (println usage-text) 0)
+    (let [plan (build-plan args (into {} (System/getenv)))]
+      (if (System/getenv "AGY_SUPER_DRY_RUN")
+        (do (prn plan) 0)
+        (do
+          (when (:pane-cmd plan)
+            (open-threads-tab! (:kaj-pane plan) (:pane-cmd plan)))
+          (let [proc (p/process (:agy-argv plan) {:inherit true})]
+            (:exit @proc)))))))
+
+(System/exit (apply -main *command-line-args*))

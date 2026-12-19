@@ -154,9 +154,14 @@
    :paths ["modules/engstrand/packages/segel.scm" "desktop/configs/segel/**"]
    :slow ["guix build -L modules -e '(@ (engstrand packages segel) segel)'"]}
   {:name "antigravity cli"
-   :paths ["modules/engstrand/packages/antigravity-cli.scm" "desktop/build/antigravity/**"]
+   :paths ["modules/engstrand/packages/antigravity-cli.scm" "desktop/build/antigravity/update.bb"]
    :slow ["snabb desktop/build/antigravity/update.bb --check"
           "guix build -L modules -e '(@ (engstrand packages antigravity-cli) antigravity-cli)'"]}
+  {:name "agy super-agent"
+   :paths ["desktop/configs/antigravity/agents/**" "desktop/lib/agy_threads.clj"
+           "desktop/bin/agy-threads" "desktop/bin/agy-super"
+           "desktop/build/antigravity/threads-test.bb"]
+   :checks ["snabb desktop/build/antigravity/threads-test.bb"]}
   {:name "colab cli"
    :paths ["modules/engstrand/packages/colab-cli.scm" "docs/colab-cli.html"]
    :slow ["guix build -L modules -e '(@ (engstrand packages colab-cli) colab-cli)'"
