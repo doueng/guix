@@ -11,7 +11,9 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [utkik.client :as client]
+            [utkik.conn.agy]
             [utkik.conn.local]
+            [utkik.conn.varv]
             [utkik.connector :as connector]
             [utkik.model :as model]
             [utkik.store :as store])
@@ -72,7 +74,9 @@
   [ctx id decisions]
   (doseq [[i {:keys [thread] :as d}] (map-indexed vector decisions)
           :let [source (get-in @(:state ctx) [:threads thread :source])
-                cid (str id "/dispatch-" i)]]
+                cid (str id "/dispatch-" i)]
+          ;; A disabled connector (UTKIK_CONNECTORS, :connectors) carries nothing out.
+          :when (or (nil? (:enabled ctx)) (contains? (:enabled ctx) source))]
     (try
       (let [cmds (connector/dispatch! source (:conn-ctx ctx) d)]
         (when (seq cmds) (run-commands! ctx cid (constantly cmds))))
@@ -183,10 +187,13 @@
 (defn start!
   "Starts the daemon on DIR (default the data dir) and returns its ctx; stop!
   stops it. Options: :port (default UTKIK_PORT, else 0), :now (a 0-arg fn
-  returning epoch ms), :notify (fn [dir], default notify-views!), :connectors?
-  (default true)."
+  returning epoch ms), :notify (fn [dir], default notify-views!), :connectors
+  (the sources whose connectors start and dispatch: a collection or a
+  comma-separated string; default UTKIK_CONNECTORS, else every registered
+  one), :connector-opts ({source options}, handed to connectors as ctx
+  :options), :connectors? (default true; false starts none)."
   ([] (start! {}))
-  ([{:keys [dir port now notify connectors?] :or {connectors? true}}]
+  ([{:keys [dir port now notify connectors? connectors connector-opts] :or {connectors? true}}]
    (let [dir (str (or dir (client/data-dir)))
          _ (fs/create-dirs dir)
          _ (when (running-elsewhere? dir) (throw (ex-info (str "utkik is already serving " dir) {:error :running})))
@@ -202,8 +209,10 @@
               :changed (atom (promise))
               :stopped (atom false)
               :now (or now #(System/currentTimeMillis))
-              :notify (or notify notify-views!)}
-         ctx (assoc ctx :conn-ctx {:call (fn [command args] (handle ctx {:token token :command command :args args}))})]
+              :notify (or notify notify-views!)
+              :enabled (connector/parse-sources (or connectors (System/getenv "UTKIK_CONNECTORS")))}
+         ctx (assoc ctx :conn-ctx {:call (fn [command args] (handle ctx {:token token :command command :args args}))
+                                   :options (or connector-opts {})})]
      (when-not (= token known) (write-private! tf token))
      (fs/set-posix-file-permissions tf "rw-------")
      (spit (str (fs/path dir "port")) (str (.getLocalPort server)))
@@ -213,7 +222,7 @@
                               (daemon-thread "utkik-client" (fn [] (try (serve-client ctx sock) (catch Exception _ nil)))))
                             (catch SocketException _ nil))))
      (assoc ctx :port (.getLocalPort server)
-            :connectors (when connectors? (connector/start-connectors! (:conn-ctx ctx)))))))
+            :connectors (when connectors? (connector/start-connectors! (:conn-ctx ctx) (:enabled ctx)))))))
 
 (defn stop!
   "Stops the daemon CTX: connectors, socket, port file, database."

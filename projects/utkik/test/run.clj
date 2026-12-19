@@ -6,7 +6,7 @@
     (babashka.classpath/add-classpath (str (java.io.File. root d)))))
 (def namespaces
   (or (seq (map symbol *command-line-args*))
-      '[utkik.core-test utkik.store-test utkik.server-test utkik.cli-test]))
+      '[utkik.core-test utkik.store-test utkik.server-test utkik.cli-test utkik.varv-conn-test utkik.agy-conn-test]))
 (apply require namespaces)
 (let [{:keys [fail error]} (apply t/run-tests namespaces)]
   (shutdown-agents)

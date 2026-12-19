@@ -16,7 +16,8 @@
   "Runs BODY with CTX bound to a daemon on a fresh temp dir (or DIR)."
   [[ctx & [dir opts]] & body]
   `(let [dir# (or ~dir (temp-dir))
-         ~ctx (server/start! (merge {:dir dir#} ~opts))]
+         ;; Never the live varv or agy: only the local and test connectors run here.
+         ~ctx (server/start! (merge {:dir dir# :connectors [:local :test]} ~opts))]
      (try ~@body
           (finally (server/stop! ~ctx)))))
 

@@ -444,7 +444,10 @@
       (let [until (parse-until (:until args) now-ms)]
         {:events [(event :snoozed tid {:thread-fields {:snoozed-until until}})] :result {:thread tid :snoozed-until until}})
 
-      :archive! {:events [(event :archived tid {:archive true})] :result {:thread tid}}
+      ;; An owner's archive goes out to the source; one the source reported (:from-source) does not.
+      :archive! {:events [(event :archived tid {:archive true})]
+                 :result {:thread tid}
+                 :outbound (when-not (:from-source args) (decision :archive tid nil))}
 
       :reopen! {:events [(event :reopened tid {:thread-fields {:archived-at nil :snoozed-until nil}})] :result {:thread tid}}
 

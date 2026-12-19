@@ -8,14 +8,17 @@
     :start      (fn [ctx] handle) starts a background connector
     :stop       (fn [handle]) stops it
 
-  A decision is {:action :send|:approve|:accept|:defer|:dismiss|:note|:cancel|:open
+  A decision is {:action :send|:approve|:accept|:defer|:dismiss|:note|:cancel|:archive|:open
   :thread id :card card :text str :draft map :jump map}. It reaches a
   connector only after utkik.core validated it and the store committed it.
   :dispatch and :new-thread return inbound commands, such as
   {:command :resolve-card! :args {...}}, which the daemon runs. ctx is
-  {:call (fn [command args] response)}, an in-process request to the daemon.
+  {:call (fn [command args] response) :options {source map}}: :call is an
+  in-process request to the daemon, :options each connector's own settings
+  (utkik.server/start! :connector-opts).
   A source with no :dispatch only gets its decisions recorded as events, which
-  a script can follow with :wait.")
+  a script can follow with :wait."
+  (:require [clojure.string :as str]))
 
 (defonce ^:private registry (atom {}))
 
@@ -50,19 +53,29 @@
     (throw (ex-info (str "source " (pr-str source) " cannot create threads here")
                     {:error :unsupported :source source}))))
 
+(defn parse-sources
+  "A set of source keywords from X: a comma-separated string (UTKIK_CONNECTORS,
+  \"local,varv\") or a collection of keywords or strings. nil for nil."
+  [x]
+  (cond (nil? x) nil
+        (string? x) (set (map keyword (remove str/blank? (map str/trim (str/split x #",")))))
+        :else (set (map keyword x))))
+
 (defn start-connectors!
-  "Starts every registered connector that has a :start. Returns
-  {source handle}. One that throws is reported and skipped."
-  [ctx]
-  (into {}
-        (for [{:keys [source start]} (vals @registry)
-              :when start
-              :let [h (try (start ctx)
-                           (catch Exception e
-                             (binding [*out* *err*] (println "utkik: connector" source "failed to start:" (ex-message e)))
-                             ::failed))]
-              :when (not= ::failed h)]
-          [source h])))
+  "Starts every registered connector that has a :start, only those in
+  ENABLED when given. Returns {source handle}. One that throws is reported
+  and skipped."
+  ([ctx] (start-connectors! ctx nil))
+  ([ctx enabled]
+   (into {}
+         (for [{:keys [source start]} (vals @registry)
+               :when (and start (or (nil? enabled) (contains? enabled source)))
+               :let [h (try (start ctx)
+                            (catch Exception e
+                              (binding [*out* *err*] (println "utkik: connector" source "failed to start:" (ex-message e)))
+                              ::failed))]
+               :when (not= ::failed h)]
+           [source h]))))
 
 (defn stop-connectors!
   "Stops the connectors HANDLES (from start-connectors!) names. Returns nil."

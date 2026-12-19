@@ -9,10 +9,16 @@
 
 (def bin (str (fs/path (-> (fs/path *file*) fs/absolutize fs/parent fs/parent fs/parent) "bin" "utkik")))
 
+(defn- env
+  "The daemon's environment: DIR, and only the local connector, so a test
+  never syncs the live varv or agy."
+  [dir]
+  {"UTKIK_DATA_DIR" dir "UTKIK_CONNECTORS" "local"})
+
 (defn- utkik
   "Runs bin/utkik ARGS against DIR: {:exit :out :err}."
   [dir & args]
-  (apply p/shell {:out :string :err :string :continue true :extra-env {"UTKIK_DATA_DIR" dir}} bin args))
+  (apply p/shell {:out :string :err :string :continue true :extra-env (env dir)} bin args))
 
 (defn- out [dir & args]
   (let [{:keys [exit out err]} (apply utkik dir args)]
@@ -20,7 +26,7 @@
     (str/trim out)))
 
 (defn- serve! [dir]
-  (let [proc (p/process {:extra-env {"UTKIK_DATA_DIR" dir} :out :string :err :string} bin "serve")]
+  (let [proc (p/process {:extra-env (env dir) :out :string :err :string} bin "serve")]
     (loop [n 0]
       (cond (and (fs/exists? (fs/path dir "port")) (zero? (:exit (utkik dir "status")))) proc
             (> n 150) (throw (ex-info "utkik serve did not start" {:err (str (:err @(do (p/destroy proc) proc)))}))
