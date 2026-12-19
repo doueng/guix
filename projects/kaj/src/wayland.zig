@@ -410,8 +410,14 @@ pub const ScrollAccumulator = struct {
     axis_notches: i32 = 0,
     axis_v120: i32 = 0,
     pending_axis_fixed: i32 = 0,
+    pending_time_ms: u32 = 0,
     has_pending_axis: bool = false,
     acc: f64 = 0.0,
+    /// Finger scroll velocity estimator (logical px/s) for macOS kinetic coasting.
+    vel_px_s: f64 = 0.0,
+    last_axis_ms: u32 = 0,
+    has_last_axis_ms: bool = false,
+    coasting: bool = false,
 
     pub fn onAxisSource(self: *ScrollAccumulator, src: u32) void {
         self.axis_src = src;
@@ -432,20 +438,57 @@ pub const ScrollAccumulator = struct {
         self.has_pending_axis = true;
     }
 
+    pub fn queueAxisTimed(self: *ScrollAccumulator, time_ms: u32, val_fixed: i32) void {
+        if (val_fixed == 0) return;
+        self.pending_axis_fixed +|= val_fixed;
+        self.pending_time_ms = time_ms;
+        self.has_pending_axis = true;
+    }
+
     /// Commit any axis/discrete/v120 events accumulated in this `wl_pointer.frame`.
     pub fn commitFrame(self: *ScrollAccumulator, step_px_logical: f64) i32 {
         const had_axis = self.has_pending_axis;
         const val_fixed = self.pending_axis_fixed;
+        const t_ms = self.pending_time_ms;
         self.pending_axis_fixed = 0;
         self.has_pending_axis = false;
         if (!had_axis and self.axis_notches == 0 and self.axis_v120 == 0) {
             return 0;
+        }
+        self.coasting = false;
+        if (had_axis and self.axis_src == 1 and t_ms != 0) {
+            self.recordFingerVelocity(t_ms, val_fixed);
+        } else if (self.axis_src == 0) {
+            self.vel_px_s = 0.0;
+            self.has_last_axis_ms = false;
         }
         const effective_val: i32 = if (had_axis) val_fixed else if (self.axis_v120 != 0) self.axis_v120 else self.axis_notches * 256;
         const out = self.onAxis(effective_val, step_px_logical);
         self.axis_notches = 0;
         self.axis_v120 = 0;
         return out;
+    }
+
+    fn recordFingerVelocity(self: *ScrollAccumulator, time_ms: u32, val_fixed: i32) void {
+        const val_px = @as(f64, @floatFromInt(val_fixed)) / 256.0;
+        if (self.has_last_axis_ms) {
+            const dt_ms = time_ms -% self.last_axis_ms;
+            if (dt_ms >= 2 and dt_ms <= 120) {
+                const inst_v = val_px / (@as(f64, @floatFromInt(dt_ms)) / 1000.0);
+                // Reset EMA on direction reversal so velocity never lags backwards.
+                if ((self.vel_px_s > 0.0 and inst_v < 0.0) or (self.vel_px_s < 0.0 and inst_v > 0.0)) {
+                    self.vel_px_s = inst_v;
+                } else {
+                    self.vel_px_s = self.vel_px_s * 0.55 + inst_v * 0.45;
+                }
+            } else if (dt_ms > 120) {
+                self.vel_px_s = val_px / 0.016;
+            }
+        } else {
+            self.vel_px_s = val_px / 0.016;
+        }
+        self.last_axis_ms = time_ms;
+        self.has_last_axis_ms = true;
     }
 
     pub fn onFrame(self: *ScrollAccumulator) void {
@@ -455,8 +498,54 @@ pub const ScrollAccumulator = struct {
         self.axis_v120 = 0;
     }
 
-    pub fn onStop(self: *ScrollAccumulator) void {
+    /// Finger lifted (`wl_pointer.axis_stop`): launch kinetic coasting if finger speed exceeds threshold.
+    /// Returns true if kinetic coasting started.
+    pub fn onFingerStop(self: *ScrollAccumulator) bool {
+        self.pending_axis_fixed = 0;
+        self.has_pending_axis = false;
+        self.axis_notches = 0;
+        self.axis_v120 = 0;
+        self.has_last_axis_ms = false;
+        if (self.axis_src == 1 and @abs(self.vel_px_s) >= 180.0) {
+            self.vel_px_s = std.math.clamp(self.vel_px_s, -6000.0, 6000.0);
+            self.coasting = true;
+            return true;
+        }
         self.acc = 0.0;
+        self.vel_px_s = 0.0;
+        self.coasting = false;
+        return false;
+    }
+
+    /// Advance kinetic coasting by `dt_s` seconds (e.g. 1/60 s) with macOS exponential decay.
+    pub fn tickCoast(self: *ScrollAccumulator, dt_s: f64, cell_h_logical: f64) i32 {
+        if (!self.coasting) return 0;
+        const step_px: f64 = if (cell_h_logical >= 4.0) cell_h_logical else 12.0;
+        const dx_px = self.vel_px_s * dt_s;
+        const delta_lines = -(dx_px / step_px);
+        self.acc += delta_lines;
+        const whole: i32 = @intFromFloat(@trunc(self.acc));
+        if (whole != 0) self.acc -= @as(f64, @floatFromInt(whole));
+        // macOS NSScrollView-matched exponential decay (0.945 per 16.67ms frame)
+        const decay = std.math.pow(f64, 0.945, dt_s / 0.0166667);
+        self.vel_px_s *= decay;
+        if (@abs(self.vel_px_s) < 24.0) {
+            self.vel_px_s = 0.0;
+            self.acc = 0.0;
+            self.coasting = false;
+        }
+        return whole;
+    }
+
+    pub fn cancelCoast(self: *ScrollAccumulator) void {
+        self.coasting = false;
+        self.vel_px_s = 0.0;
+        self.has_last_axis_ms = false;
+        self.acc = 0.0;
+    }
+
+    pub fn onStop(self: *ScrollAccumulator) void {
+        self.cancelCoast();
         self.pending_axis_fixed = 0;
         self.has_pending_axis = false;
         self.axis_notches = 0;
@@ -504,6 +593,7 @@ pub const ScrollAccumulator = struct {
 pub const WaylandClient = struct {
     fd: i32 = -1,
     repeat_tfd: i32 = -1,
+    coast_tfd: i32 = -1,
     next_id: u32 = 2,
 
     registry_id: u32 = 0,
@@ -602,6 +692,10 @@ pub const WaylandClient = struct {
         if (@as(isize, @bitCast(tfd_rc)) >= 0) {
             self.repeat_tfd = @intCast(tfd_rc);
         }
+        const cfd_rc = linux.timerfd_create(.MONOTONIC, .{ .NONBLOCK = true, .CLOEXEC = true });
+        if (@as(isize, @bitCast(cfd_rc)) >= 0) {
+            self.coast_tfd = @intCast(cfd_rc);
+        }
 
         // Request registry + initial roundtrip sync
         self.registry_id = self.allocId();
@@ -640,10 +734,12 @@ pub const WaylandClient = struct {
 
     pub fn deinit(self: *WaylandClient) void {
         if (self.repeat_tfd >= 0) _ = linux.close(self.repeat_tfd);
+        if (self.coast_tfd >= 0) _ = linux.close(self.coast_tfd);
         if (self.shm_fd >= 0) _ = linux.close(self.shm_fd);
         if (self.fd >= 0) _ = linux.close(self.fd);
         self.fd = -1;
         self.repeat_tfd = -1;
+        self.coast_tfd = -1;
         self.shm_fd = -1;
     }
 
@@ -964,6 +1060,51 @@ pub const WaylandClient = struct {
         self.emitKey(self.repeat_pane, self.repeat_key);
     }
 
+    fn armCoast(self: *WaylandClient) void {
+        if (self.coast_tfd < 0) return;
+        // 60 Hz kinetic coast tick (~16.67 ms)
+        const its: linux.itimerspec = .{
+            .it_value = .{ .sec = 0, .nsec = 16_666_667 },
+            .it_interval = .{ .sec = 0, .nsec = 16_666_667 },
+        };
+        _ = linux.timerfd_settime(self.coast_tfd, .{}, &its, null);
+    }
+
+    fn disarmCoast(self: *WaylandClient) void {
+        self.ptr_scroll.cancelCoast();
+        if (self.coast_tfd < 0) return;
+        const zero: linux.itimerspec = .{
+            .it_value = .{ .sec = 0, .nsec = 0 },
+            .it_interval = .{ .sec = 0, .nsec = 0 },
+        };
+        _ = linux.timerfd_settime(self.coast_tfd, .{}, &zero, null);
+    }
+
+    pub fn handleCoastTimer(self: *WaylandClient) void {
+        if (self.coast_tfd < 0) return;
+        var expirations: u64 = 0;
+        const rc = linux.read(self.coast_tfd, std.mem.asBytes(&expirations), 8);
+        if (@as(isize, @bitCast(rc)) <= 0 or !self.ptr_scroll.coasting or self.ptr_focus_pane == 0) {
+            self.disarmCoast();
+            return;
+        }
+        const steps = @min(expirations, 4);
+        var total_lines: i32 = 0;
+        var i: u64 = 0;
+        while (i < steps and self.ptr_scroll.coasting) : (i += 1) {
+            total_lines +|= self.ptr_scroll.tickCoast(0.0166667, 12.0);
+        }
+        if (total_lines != 0) {
+            self.pushEvent(.{ .scroll = .{
+                .pane_id = self.ptr_focus_pane,
+                .lines = total_lines,
+                .x_256 = self.ptr_x_256,
+                .y_256 = self.ptr_y_256,
+            } });
+        }
+        if (!self.ptr_scroll.coasting) self.disarmCoast();
+    }
+
     pub fn syncPaneKeyMode(self: *WaylandClient, pane_id: u32, kitty_kb_flags: u8, mode_app_cursor: bool) void {
         for (&self.wins) |*w| {
             if (w.used and w.pane_id == pane_id) {
@@ -1264,6 +1405,7 @@ pub const WaylandClient = struct {
                         const pressed = (state == 1);
                         self.updatePhysicalMod(keycode, pressed);
                         if (pressed) {
+                            self.disarmCoast();
                             if (self.kb_focus_pane != 0 and !isModifierKey(keycode)) {
                                 self.emitKey(self.kb_focus_pane, keycode);
                                 self.armRepeat(self.kb_focus_pane, keycode);
@@ -1295,6 +1437,11 @@ pub const WaylandClient = struct {
             }
             return;
         }
+        if (obj == self.gesture_hold_id and self.gesture_hold_id != 0) {
+            // zwp_pointer_gesture_hold_v1.begin (opcode 0): fingers landed on trackpad -> cancel coast immediately!
+            if (opcode == 0) self.disarmCoast();
+            return;
+        }
         if (obj == self.pointer_id) {
             switch (opcode) {
                 0 => { // enter(serial, surface, sx, sy)
@@ -1315,6 +1462,7 @@ pub const WaylandClient = struct {
                     self.ptr_focus_pane = 0;
                     self.ptr_enter_serial = 0;
                     self.last_cursor_shape = 0;
+                    self.disarmCoast();
                     self.ptr_scroll.onStop();
                 },
                 2 => { // motion(time, sx, sy)
@@ -1380,8 +1528,10 @@ pub const WaylandClient = struct {
                         const axis = readU32(body, 4);
                         const val_fixed = readI32(body, 8);
                         if (axis == 0 and val_fixed != 0) { // vertical scroll
+                            if (self.ptr_scroll.coasting) self.disarmCoast();
+                            const time_ms = readU32(body, 0);
                             if (self.seat_ver >= 5) {
-                                self.ptr_scroll.queueAxis(val_fixed);
+                                self.ptr_scroll.queueAxisTimed(time_ms, val_fixed);
                             } else {
                                 const lines = self.ptr_scroll.onAxis(val_fixed, 12.0);
                                 if (lines != 0) {
@@ -1411,7 +1561,13 @@ pub const WaylandClient = struct {
                     if (body.len >= 4) self.ptr_scroll.onAxisSource(readU32(body, 0));
                 },
                 7 => { // axis_stop(time, axis)
-                    if (body.len >= 8 and readU32(body, 4) == 0) self.ptr_scroll.onStop();
+                    if (body.len >= 8 and readU32(body, 4) == 0) {
+                        if (self.ptr_focus_pane != 0 and self.ptr_scroll.onFingerStop()) {
+                            self.armCoast();
+                        } else {
+                            self.disarmCoast();
+                        }
+                    }
                 },
                 8 => { // axis_discrete(axis, discrete)
                     if (body.len >= 8 and readU32(body, 0) == 0) self.ptr_scroll.onAxisDiscrete(readI32(body, 4));

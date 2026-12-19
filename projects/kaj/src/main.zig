@@ -1168,6 +1168,7 @@ pub const Daemon = struct {
             // Optional Wayland display & repeat timer
             var wl_slot: ?usize = null;
             var rep_slot: ?usize = null;
+            var coast_slot: ?usize = null;
             if (self.wl) |*wl| {
                 if (wl.fd >= 0) {
                     wl_slot = nfds;
@@ -1177,6 +1178,11 @@ pub const Daemon = struct {
                 if (wl.repeat_tfd >= 0) {
                     rep_slot = nfds;
                     pfds[nfds] = .{ .fd = wl.repeat_tfd, .events = linux.POLL.IN, .revents = 0 };
+                    nfds += 1;
+                }
+                if (wl.coast_tfd >= 0) {
+                    coast_slot = nfds;
+                    pfds[nfds] = .{ .fd = wl.coast_tfd, .events = linux.POLL.IN, .revents = 0 };
                     nfds += 1;
                 }
             }
@@ -1226,6 +1232,11 @@ pub const Daemon = struct {
             if (rep_slot) |rs| {
                 if ((pfds[rs].revents & linux.POLL.IN) != 0) {
                     if (self.wl) |*wl| wl.handleRepeatTimer();
+                }
+            }
+            if (coast_slot) |cs| {
+                if ((pfds[cs].revents & linux.POLL.IN) != 0) {
+                    if (self.wl) |*wl| wl.handleCoastTimer();
                 }
             }
             self.handleWaylandEvents();

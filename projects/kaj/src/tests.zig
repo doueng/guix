@@ -1837,3 +1837,55 @@ test "Malm kitty_gfx_core: parseParams, dimension caps, ImageTable eviction, and
     try std.testing.expectEqual(@as(usize, 1), st.pending_drop_count);
     try std.testing.expectEqual(@as(u32, 42), st.pending_drops[0]);
 }
+
+test "macOS kinetic scroll: finger flick coasts smoothly with exponential decay and cancels instantly on hold/stop" {
+    var acc: wayland.ScrollAccumulator = .{};
+    acc.onAxisSource(1); // finger
+
+    // Simulate a brisk 3-frame finger flick upward into scrollback (negative axis -> positive lines)
+    var lines_active: i32 = 0;
+    acc.queueAxisTimed(1000, -18 * 256);
+    lines_active += acc.commitFrame(12.0);
+    acc.queueAxisTimed(1016, -24 * 256);
+    lines_active += acc.commitFrame(12.0);
+    acc.queueAxisTimed(1032, -24 * 256);
+    lines_active += acc.commitFrame(12.0);
+    try std.testing.expect(lines_active > 0);
+    try std.testing.expect(acc.vel_px_s < -500.0);
+
+    // Finger lifts (axis_stop) -> coasting starts
+    try std.testing.expect(acc.onFingerStop());
+    try std.testing.expect(acc.coasting);
+
+    // Tick 60Hz frames until coast stops naturally; lines must keep scrolling upward and stop finitely
+    var coast_lines: i32 = 0;
+    var ticks: usize = 0;
+    while (acc.coasting and ticks < 240) : (ticks += 1) {
+        const l = acc.tickCoast(0.0166667, 12.0);
+        try std.testing.expect(l >= 0);
+        coast_lines += l;
+    }
+    try std.testing.expect(!acc.coasting);
+    try std.testing.expect(coast_lines >= 10);
+    try std.testing.expect(ticks > 10 and ticks < 200);
+
+    // Gentle slow scroll does NOT coast on lift
+    acc.onAxisSource(1);
+    acc.queueAxisTimed(2000, -1 * 256);
+    _ = acc.commitFrame(12.0);
+    acc.queueAxisTimed(2050, -1 * 256);
+    _ = acc.commitFrame(12.0);
+    try std.testing.expect(!acc.onFingerStop());
+    try std.testing.expect(!acc.coasting);
+
+    // Touch-down cancel (hold.begin) stops an active coast immediately
+    acc.onAxisSource(1);
+    acc.queueAxisTimed(3000, -24 * 256);
+    _ = acc.commitFrame(12.0);
+    acc.queueAxisTimed(3016, -24 * 256);
+    _ = acc.commitFrame(12.0);
+    try std.testing.expect(acc.onFingerStop());
+    acc.cancelCoast();
+    try std.testing.expect(!acc.coasting);
+    try std.testing.expectEqual(@as(i32, 0), acc.tickCoast(0.0166667, 12.0));
+}
