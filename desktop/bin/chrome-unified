@@ -12,8 +12,15 @@
 (def chrome-flags
   ["--ozone-platform=wayland"])
 
-(def hwdec-flags
-  ["--enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,VaapiIgnoreDriverChecks"])
+(def hwdec-features
+  "AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,VaapiIgnoreDriverChecks")
+
+(def touchpad-features
+  "TouchpadOverscrollHistoryNavigation")
+
+(defn feature-flags [hwdec?]
+  [(str "--enable-features="
+        (if hwdec? (str hwdec-features "," touchpad-features) touchpad-features))])
 
 (defn show-help []
   (println "Chrome Unified Launcher")
@@ -39,7 +46,7 @@
                  (when (= :skip plan) ["--no-documents-portal"])
                  [flatpak-app]
                  chrome-flags
-                 (when hwdec? hwdec-flags)
+                 (feature-flags hwdec?)
                  (when devtools? devtools/flags)
                  extra
                  (when incognito? ["--incognito"])

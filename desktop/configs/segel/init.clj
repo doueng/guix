@@ -31,9 +31,21 @@
         deref
         (apply [{:tap true
                  :tap-button-map :lrm
-                 :tap-drag true
+                 :tap-drag false
                  :drag-lock :off
-                 :dwt true}]))
+                 :three-finger-drag true
+                 :natural-scroll true
+                 :pointer-speed 0.55
+                 :scroll-speed 1.0
+                 :scroll-axis-lock true
+                 :dwt true
+                 :dwt-ms 250}]))
+
+(some-> (resolve 'segel.core/set-cursor!)
+        deref
+        (apply [{:size 20.0
+                 :hide-on-type true
+                 :hide-idle-ms 0}]))
 
 (let [wallpaper (str (System/getenv "HOME") "/.config/segel/wallpaper.jpg")]
   (when (fs/exists? wallpaper)
