@@ -168,19 +168,19 @@ fn m_on_server_publish_1(st_6: *PhoneSync, new_gen_7: u64) bool {
     defer { if (comptime safe_mode) { mdeep(st_6); } }
     if ((new_gen_7 > (st_6.*).server_gen)) { { const vblk1: u64 = new_gen_7; st_6.*.server_gen = vblk1; } { const vblk2: bool = rt(bool, true); st_6.*.dirty_pending = vblk2; } return rt(bool, true); } else { return rt(bool, false); }
 }
-fn m_can_send_2(st_9: *const PhoneSync) bool {
-    return ((st_9.*).dirty_pending and (((st_9.*).server_gen > (st_9.*).sent_gen) and ((st_9.*).in_flight < rt(u32, 2))));
+fn m_can_send_2(st_10: *const PhoneSync) bool {
+    return ((st_10.*).dirty_pending and (((st_10.*).server_gen > (st_10.*).sent_gen) and ((st_10.*).in_flight < rt(u32, 2))));
 }
-fn m_mark_sent_3(st_11: *PhoneSync) u64 {
-    defer { if (comptime safe_mode) { mdeep(st_11); } }
-    if (m_can_send_2(mchkp(st_11))) { { const vblk3: u64 = (st_11.*).server_gen; st_11.*.sent_gen = vblk3; } { const vblk4: u32 = ((st_11.*).in_flight + rt(u32, 1)); st_11.*.in_flight = vblk4; } { const vblk5: bool = rt(bool, false); st_11.*.dirty_pending = vblk5; } return (st_11.*).sent_gen; } else { return rt(u64, 0); }
+fn m_mark_sent_3(st_12: *PhoneSync) u64 {
+    defer { if (comptime safe_mode) { mdeep(st_12); } }
+    if (m_can_send_2(mchkp(st_12))) { { const vblk3: u64 = (st_12.*).server_gen; st_12.*.sent_gen = vblk3; } { const vblk4: u32 = ((st_12.*).in_flight + rt(u32, 1)); st_12.*.in_flight = vblk4; } { const vblk5: bool = rt(bool, false); st_12.*.dirty_pending = vblk5; } return (st_12.*).sent_gen; } else { return rt(u64, 0); }
 }
-fn m_on_ack_4(st_13: *PhoneSync, acked_14: u64) bool {
-    defer { if (comptime safe_mode) { mdeep(st_13); } }
-    if (((acked_14 > (st_13.*).ack_gen) and (acked_14 <= (st_13.*).sent_gen))) { { const vblk6: u64 = acked_14; st_13.*.ack_gen = vblk6; } _ = (if (((st_13.*).in_flight > rt(u32, 0))) blk7: { const vblk7: u32 = ((st_13.*).in_flight - rt(u32, 1)); st_13.*.in_flight = vblk7; break :blk7 vblk7; } else blk8: { const vblk8: u32 = rt(u32, 0); st_13.*.in_flight = vblk8; break :blk8 vblk8; }); return rt(bool, true); } else { return rt(bool, false); }
+fn m_on_ack_4(st_15: *PhoneSync, acked_16: u64) bool {
+    defer { if (comptime safe_mode) { mdeep(st_15); } }
+    if (((acked_16 > (st_15.*).ack_gen) and (acked_16 <= (st_15.*).sent_gen))) { { const vblk6: u64 = acked_16; st_15.*.ack_gen = vblk6; } _ = (if (((st_15.*).in_flight > rt(u32, 0))) blk7: { const vblk7: u32 = ((st_15.*).in_flight - rt(u32, 1)); st_15.*.in_flight = vblk7; break :blk7 vblk7; } else blk8: { const vblk8: u32 = rt(u32, 0); st_15.*.in_flight = vblk8; break :blk8 vblk8; }); return rt(bool, true); } else { return rt(bool, false); }
 }
-fn m_phone_may_resize_pty_5(laptop_mapped_16: bool, fit_to_phone_17: bool) bool {
-    return (!laptop_mapped_16 and fit_to_phone_17);
+fn m_phone_may_resize_pty_5(laptop_mapped_19: bool, fit_to_phone_20: bool) bool {
+    return (!laptop_mapped_19 and fit_to_phone_20);
 }
 pub const on_server_publish = m_on_server_publish_1;
 pub const can_send = m_can_send_2;

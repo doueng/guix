@@ -1,0 +1,237 @@
+#!/usr/bin/env snabb
+;; Isolated cross-process E2E suite for kaj (throwaway daemon, zero contact with
+;; the user's live kaj, segel, Wayland display, or D-Bus session).
+;;
+;; Verifies:
+;;   1. Isolated startup (`status` reports wayland=false, 1 initial tab)
+;;   2. Single-delivery key input & paste (no doubled chars like :q! -> ::qq!!, T550)
+;;   3. Multi-tab lifecycle (tab.new, tab.rename, tab.select, tab.next, tab.prev,
+;;      tab.move_left, tab.move_right, per-pane PTY isolation, tab.close <id>, redraw)
+;;   4. Live session isolation (even with a real listening Unix socket at SEGEL_SOCKET,
+;;      a headless daemon with WAYLAND_DISPLAY="" NEVER connects to it, T558)
+;;   5. Clean shutdown (SIGTERM only to spawned kaj PID, zero leaked daemon process)
+;;
+;; Usage: KAJ_BIN=zig-out/bin/kaj snabb test/e2e.bb
+(import '[java.net UnixDomainSocketAddress StandardProtocolFamily]
+        '[java.nio.channels ServerSocketChannel]
+        '[java.util Base64])
+(require '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[cheshire.core :as json]
+         '[clojure.string :as str])
+
+(def kaj-bin
+  (str (fs/absolutize (or (System/getenv "KAJ_BIN")
+                          (first *command-line-args*)
+                          "zig-out/bin/kaj"))))
+
+(def rt (str (fs/create-temp-dir {:prefix "kaj-e2e-"})))
+(def home-dir (str rt "/home"))
+(def kaj-sock (str rt "/kaj/kaj.sock"))
+(def fake-segel-sock (str rt "/fake-segel.sock"))
+
+(def failures (atom []))
+(defn gate! [ok? what]
+  (println (if ok? "  ok  " "  FAIL") what)
+  (when-not ok? (swap! failures conj what)))
+
+(defn b64 [^String s]
+  (.encodeToString (Base64/getEncoder) (.getBytes s "UTF-8")))
+
+(defn base-env []
+  (-> (into {} (System/getenv))
+      (dissoc "WAYLAND_DISPLAY" "SEGEL_SOCKET" "SGTG2_SOCKET" "KAJ_SOCKET"
+              "KAJ_PANE" "KAJ_NATIVE_FD" "OSC7577_TOKEN"
+              "HYPRLAND_INSTANCE_SIGNATURE" "SWAYSOCK" "DBUS_SESSION_BUS_ADDRESS")
+      (merge {"XDG_RUNTIME_DIR" rt
+              "HOME" home-dir
+              "XDG_CONFIG_HOME" (str rt "/config")
+              "XDG_STATE_HOME" (str rt "/state")
+              "KAJ_SOCKET" kaj-sock
+              "KAJ_SHELL" "/bin/sh"
+              "WAYLAND_DISPLAY" ""
+              "SGTG2_SOCKET" ""
+              ;; Honeypot socket for T558: headless kaj MUST NOT connect to SEGEL_SOCKET.
+              "SEGEL_SOCKET" fake-segel-sock
+              "DBUS_SESSION_BUS_ADDRESS" (str "unix:path=" rt "/no-bus")})))
+
+(defn ctl-raw [& args]
+  (apply p/shell {:out :string :err :string :continue true :env (base-env)}
+         kaj-bin "ctl" args))
+
+(defn ctl-json [& args]
+  (let [r (apply ctl-raw args)]
+    (when-not (zero? (:exit r))
+      (throw (ex-info (str "kaj ctl " (str/join " " args) " exited " (:exit r))
+                      {:out (:out r) :err (:err r)})))
+    (json/parse-string (:out r) true)))
+
+(defn ctl-read [pane-id]
+  (let [r (ctl-raw "read" (str pane-id))]
+    (when-not (zero? (:exit r))
+      (throw (ex-info (str "kaj ctl read " pane-id " exited " (:exit r))
+                      {:out (:out r) :err (:err r)})))
+    (:out r)))
+
+(defn poll-until [timeout-ms pred]
+  (let [deadline (+ (System/currentTimeMillis) timeout-ms)]
+    (loop []
+      (let [v (try (pred) (catch Exception _ nil))]
+        (cond
+          v v
+          (< (System/currentTimeMillis) deadline) (do (Thread/sleep 25) (recur))
+          :else nil)))))
+
+(defn wait-pane-contains [pane-id needle timeout-ms]
+  (poll-until timeout-ms
+              #(let [txt (ctl-read pane-id)]
+                 (when (str/includes? txt needle) txt))))
+
+(defn pid-alive? [pid]
+  (let [r (p/shell {:out :string :err :string :continue true}
+                   "kill" "-0" (str pid))]
+    (zero? (:exit r))))
+
+(fs/create-dirs home-dir)
+(fs/create-dirs (str rt "/config"))
+(fs/create-dirs (str rt "/state"))
+
+;; Bind honeypot Unix socket at SEGEL_SOCKET to verify T558 (headless kaj never touches segel).
+(def segel-hits (atom 0))
+(def honeypot-stop (atom false))
+(def honeypot-server (ServerSocketChannel/open StandardProtocolFamily/UNIX))
+(.bind honeypot-server (UnixDomainSocketAddress/of fake-segel-sock))
+(.configureBlocking honeypot-server false)
+(def honeypot-loop
+  (future
+    (while (not @honeypot-stop)
+      (try
+        (if-let [ch (.accept honeypot-server)]
+          (do
+            (swap! segel-hits inc)
+            (.close ch))
+          (Thread/sleep 10))
+        (catch Exception _
+          (Thread/sleep 10))))))
+
+(def server-proc (atom nil))
+(def server-pid (atom nil))
+
+(try
+  (when-not (fs/executable? kaj-bin)
+    (throw (ex-info (str "kaj binary not executable: " kaj-bin) {})))
+
+  (let [proc (p/process {:env (base-env) :out :inherit :err :inherit}
+                        kaj-bin "server")]
+    (reset! server-proc proc)
+    (reset! server-pid (.pid (:proc proc))))
+
+  ;; Wait for isolated kaj.sock to answer `status`
+  (let [st0 (poll-until 5000 #(let [r (ctl-raw "status")]
+                                (when (zero? (:exit r))
+                                  (json/parse-string (:out r) true))))]
+    (gate! (and (map? st0) (:ok st0)) "isolated kaj server started and answered status")
+    (gate! (false? (:wayland st0)) "headless daemon reports wayland=false")
+    (gate! (= 1 (count (:tabs st0))) (str "starts with 1 default tab (got " (count (:tabs st0)) ")"))
+
+    (when (and st0 (seq (:tabs st0)))
+      (let [p1 (:id (first (:tabs st0)))]
+        ;; Wait for shell prompt/readiness by sending an echo probe
+        (ctl-json "input" (str p1) (b64 "echo KAJ_READY_1\r"))
+        (let [screen1 (wait-pane-contains p1 "KAJ_READY_1" 5000)]
+          (gate! (boolean screen1) "initial shell pane accepts input and renders output"))
+
+        ;; T550: Single-delivery key input — verify `:q!` and command characters are NEVER doubled
+        (let [r-in (ctl-json "input" (str p1) (b64 "printf 'T550=[%s]\\n' ':q!'\r"))]
+          (gate! (true? (:ok r-in)) "kaj ctl input returns ok=true"))
+        (let [screen-t550 (wait-pane-contains p1 "T550=[:q!]" 5000)]
+          (gate! (boolean screen-t550) "single-delivery key input preserves ':q!' without doubling (T550)")
+          (gate! (and screen-t550 (not (str/includes? screen-t550 "::qq!!")))
+                 "no doubled '::qq!!' artifact in pane screen (T550)"))
+
+        ;; Atomic paste delivery
+        (let [r-paste (ctl-json "paste" (str p1) (b64 "echo PASTE_OK_42\r"))]
+          (gate! (true? (:ok r-paste)) "kaj ctl paste returns ok=true"))
+        (gate! (boolean (wait-pane-contains p1 "PASTE_OK_42" 5000))
+               "paste delivers payload cleanly once")
+
+        ;; Multi-tab lifecycle: open tab 2 & tab 3
+        (let [t2 (ctl-json "tab.new")
+              p2 (:pane_id t2)
+              t3 (ctl-json "tab.new")
+              p3 (:pane_id t3)]
+          (gate! (and (:ok t2) (pos? p2) (not= p1 p2)) (str "tab.new created pane 2 (id=" p2 ")"))
+          (gate! (and (:ok t3) (pos? p3) (not= p2 p3)) (str "tab.new created pane 3 (id=" p3 ")"))
+
+          ;; Rename active tab (tab 3)
+          (let [rn (ctl-json "tab.rename" "e2e-tab-three")
+                st (ctl-json "status")]
+            (gate! (true? (:ok rn)) "tab.rename succeeded")
+            (gate! (= 3 (count (:tabs st))) "status lists 3 tabs")
+            (gate! (= 2 (:active st)) "active tab is index 2 (newest tab)")
+            (gate! (= "e2e-tab-three" (:title (nth (:tabs st) 2))) "renamed title reflected in status"))
+
+          ;; Tab navigation: select 1, next, prev, select 3, out-of-range select 9, move_left, move_right
+          (gate! (= 0 (:active (ctl-json "tab.select" "1"))) "tab.select 1 switches to index 0")
+          (gate! (= 1 (:active (ctl-json "tab.next"))) "tab.next advances to index 1")
+          (gate! (= 0 (:active (ctl-json "tab.prev"))) "tab.prev returns to index 0")
+          (gate! (= 2 (:active (ctl-json "tab.select" "3"))) "tab.select 3 switches to index 2")
+          (gate! (= 2 (:active (ctl-json "tab.select" "9"))) "out-of-range tab.select 9 keeps active index 2")
+          (let [ml (ctl-json "tab.move_left")
+                st-ml (ctl-json "status")]
+            (gate! (= 1 (:active ml)) "tab.move_left shifts active tab from 2 to 1")
+            (gate! (= [p1 p3 p2] (mapv :id (:tabs st-ml))) "tab order updated after tab.move_left"))
+          (let [mr (ctl-json "tab.move_right")
+                st-mr (ctl-json "status")]
+            (gate! (= 2 (:active mr)) "tab.move_right restores active tab from 1 to 2")
+            (gate! (= [p1 p2 p3] (mapv :id (:tabs st-mr))) "tab order restored after tab.move_right"))
+
+          ;; Per-pane PTY isolation: send distinct markers to p2 and p3
+          (ctl-json "input" (str p2) (b64 "echo PANE_TWO_ONLY\r"))
+          (ctl-json "input" (str p3) (b64 "echo PANE_THREE_ONLY\r"))
+          (let [s2 (wait-pane-contains p2 "PANE_TWO_ONLY" 5000)
+                s3 (wait-pane-contains p3 "PANE_THREE_ONLY" 5000)]
+            (gate! (and (boolean s2) (not (str/includes? s2 "PANE_THREE_ONLY")))
+                   "pane 2 screen is isolated from pane 3")
+            (gate! (and (boolean s3) (not (str/includes? s3 "PANE_TWO_ONLY")))
+                   "pane 3 screen is isolated from pane 2"))
+
+          ;; Redraw in headless mode reports reconciled=false (T558)
+          (let [rd (ctl-json "redraw")]
+            (gate! (and (true? (:ok rd)) (= 3 (:panes rd)) (false? (:reconciled rd)))
+                   "redraw succeeds for 3 panes and does not reconcile when headless (T558)"))
+
+          ;; Close specific pane p2 without disturbing p1 or p3
+          (let [cl (ctl-json "tab.close" (str p2) "--force")
+                st-after (ctl-json "status")]
+            (gate! (true? (:ok cl)) (str "tab.close " p2 " --force succeeded"))
+            (gate! (= [p1 p3] (mapv :id (:tabs st-after)))
+                   "closing pane 2 leaves panes 1 and 3 intact"))
+
+          ;; T558: Verify honeypot SEGEL_SOCKET received zero connections throughout entire lifecycle
+          (gate! (zero? @segel-hits)
+                 (str "live session isolation (T558): 0 connections to fake SEGEL_SOCKET (got " @segel-hits ")"))))))
+
+  (catch Exception e
+    (gate! false (str "unexpected exception: " (ex-message e))))
+  (finally
+    ;; Shut down ONLY our spawned kaj server PID cleanly
+    (when-let [pid @server-pid]
+      (p/shell {:out :string :err :string :continue true} "kill" "-TERM" (str pid))
+      (let [dead? (poll-until 5000 #(not (pid-alive? pid)))]
+        (when-not dead?
+          (p/shell {:out :string :err :string :continue true} "kill" "-KILL" (str pid))
+          (poll-until 2000 #(not (pid-alive? pid))))
+        (when-let [proc @server-proc]
+          (try @proc (catch Exception _ nil)))
+        (gate! (not (pid-alive? pid)) (str "clean shutdown: spawned kaj PID " pid " exited with zero leaks"))))
+    (reset! honeypot-stop true)
+    (try (.close honeypot-server) (catch Exception _ nil))
+    (try @honeypot-loop (catch Exception _ nil))
+    (fs/delete-tree rt)))
+
+(if (seq @failures)
+  (do
+    (println "kaj e2e:" (count @failures) "failed")
+    (System/exit 1))
+  (println "kaj e2e: all passed"))

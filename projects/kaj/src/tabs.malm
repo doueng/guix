@@ -23,7 +23,9 @@
 (defn ^usize next-tab-index [^usize count ^usize cur]
   (if (<= count 1)
     0
-    (rem (+ cur 1) count)))
+    (if (>= cur (- count 1))
+      0
+      (+ cur 1))))
 
 ;; Previous tab index wrapping around [0, count).
 (defn ^usize prev-tab-index [^usize count ^usize cur]

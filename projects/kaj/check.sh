@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# kaj verification gates:
+#   1. snabb-only check (no Python, no raw bb)
+#   2. Zig unit, Malm differential, OSC 7577, hints, phone sync tests + virke-guard (zig build test)
+#   3. Malm freshness (malm emit-module matches checked-in Zig) & Z3 proof verification (malm verify)
+#   4. Isolated throwaway-daemon cross-process E2E (test/e2e.bb)
+#
+# Zig 0.17.1: ZIG=path, else through guix shell with deps/virke/zig.scm, else zig.
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")"
+
+echo '== 0. snabb only (snabb-only: no Python, no bb)'
+if command -v snabb-only >/dev/null; then snabb-only; else echo 'SKIPPED: no snabb-only on PATH'; fi
+
+# Never touch the user's live kaj, segel, Wayland session, or D-Bus!
+unset WAYLAND_DISPLAY SEGEL_SOCKET SGTG2_SOCKET KAJ_SOCKET KAJ_PANE KAJ_NATIVE_FD OSC7577_TOKEN HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$(mktemp -u -t kaj-check-no-bus.XXXXXX)"
+
+# Link sibling virke checkout if deps/virke is absent (works from both root and .jj-workspaces/*).
+if [ ! -e deps/virke ]; then
+  for d in ../virke ../../../virke; do
+    if [ -d "$d" ]; then mkdir -p deps && ln -sfn "$(cd "$d" && pwd)" deps/virke; break; fi
+  done
+fi
+
+if [ -n "${ZIG:-}" ]; then
+  zig() { "$ZIG" "$@"; }
+elif command -v guix >/dev/null && [ -e deps/virke/zig.scm ]; then
+  zig_scm=$(realpath deps/virke/zig.scm)
+  zig() { guix shell -e "(load \"$zig_scm\")" -- zig "$@"; }
+fi
+
+echo '== 1. Zig unit, Malm invariant, OSC 7577, hints & phone sync tests (zig build test)'
+zig build test --summary new
+
+echo '== 2. Malm modules match their sources & verify cleanly'
+malm_cmd=${MALM:-$(command -v malm || true)}
+if [ -z "$malm_cmd" ]; then
+  for cand in ../malm/bin/malm ../../../malm/bin/malm "$HOME/projects/malm/bin/malm"; do
+    if [ -x "$cand" ]; then malm_cmd=$(realpath "$cand"); break; fi
+  done
+fi
+if [ -n "$malm_cmd" ]; then
+  sed -n 's/^ *\.{ "\(src\/[^"]*\.malm\)", "\(src\/[^"]*\.zig\)" },$/\1 \2/p' build.zig |
+    while read -r src gen; do
+      fresh=$(mktemp)
+      "$malm_cmd" emit-module "$src" -o "$fresh"
+      if ! diff -u "$gen" "$fresh"; then
+        rm -f "$fresh"
+        echo "FAIL: $gen is stale; run zig build malm -Dmalm=$malm_cmd"
+        exit 1
+      fi
+      rm -f "$fresh"
+      echo "  ok   $gen matches $src"
+      "$malm_cmd" verify "$src"
+    done
+else
+  echo 'SKIPPED: no malm (set MALM, or put projects/malm beside kaj)'
+fi
+
+echo '== 3. Build kaj & run isolated cross-process E2E (test/e2e.bb)'
+zig build
+KAJ_BIN="$PWD/zig-out/bin/kaj" snabb test/e2e.bb
+
+echo '== all kaj checks pass'
