@@ -164,13 +164,13 @@
 (def stow-ignored
   #"(^|/)(\.git|\.gitignore|node_modules)(/|$)|~$|(^|/)\.?#|^(README|LICENSE|COPYING)[^/]*$")
 
-(declare varv-root)
+(declare varv-root utkik-root)
 
 (defn links [ctx]
   (let [repo (:repo ctx)
         varv (when-let [r (varv-root ctx)]
                (when (fs/directory? r) r))]
-    {:missing (vec (sort (for [[src dst label] (stow/link-pairs repo varv)
+    {:missing (vec (sort (for [[src dst label] (stow/link-pairs repo varv (utkik-root ctx))
                                :let [dir (fs/path src)]
                                :when (fs/directory? dir)
                                f (fs/glob dir "**" {:hidden true})
@@ -214,6 +214,14 @@
 (defn varv-root [ctx]
   (some-> (real (path ctx (:home ctx) ".local/bin/varv")) fs/parent fs/parent
           (#(when (fs/exists? (fs/path % "bb.edn")) (str %)))))
+
+(defn utkik-root
+  "The utkik checkout: where ~/.local/bin/utkik points, else ~/projects/utkik
+  when it exists, so its links read as missing before the first stow."
+  [ctx]
+  (or (some-> (real (path ctx (:home ctx) ".local/bin/utkik")) fs/parent fs/parent
+              (#(when (fs/exists? (fs/path % "bin" "utkik-agy-hook")) (str %))))
+      (let [d (path ctx (:home ctx) "projects/utkik")] (when (fs/directory? (fs/path d "bin")) d))))
 
 (defn varv [ctx procs]
   (let [root (varv-root ctx)

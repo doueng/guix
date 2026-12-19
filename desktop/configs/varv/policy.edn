@@ -7,6 +7,8 @@
                     :about "this Guix system and Home config: desktop, Tern, Kaj, roder, Chrome extensions (vimium-cljs, cookie-autoaccept), and varv's wiring (its services, policy, popup and links)"}
             "varv" {:repo "~/projects/varv" :check "./check.sh"
                      :about "varv, the agent harness: sessions, the super-agent's controller, Router and Workers, wf workflows, the Inbox website and phone app"}
+            "utkik" {:repo "~/projects/utkik" :check "./check.sh"
+                      :about "utkik, the standalone decision inbox: its Z3-verified Malm core, the utkik serve daemon and SQLite event log, the varv, agy and local connectors, and the CLI"}
             "cv" {:repo "~/projects/cv" :check "make"
                   :about "CV and cover letters, Org rendered to PDF with pandoc and Typst"}
             "iphone-agents" {:repo "~/projects/iphone_agents"

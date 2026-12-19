@@ -12,11 +12,12 @@
 (def home (or (System/getenv "HOME") (throw (ex-info "HOME is not set" {}))))
 (def stow-bin (or (System/getenv "STOW") (str home "/.guix-home/profile/bin/stow")))
 
-(def varv-checkout (or (System/getenv "VARV_CHECKOUT") (str home "/projects/varv")))
+(def varv-checkout (stow/checkout home :varv))
+(def utkik-checkout (stow/checkout home :utkik))
 
 (def check? (= "--check" (first *command-line-args*)))
 
-(def all-packages (stow/packages repo home varv-checkout))
+(def all-packages (stow/packages repo home varv-checkout utkik-checkout))
 
 (def missing-repo
   (for [{:keys [dir package external?]} all-packages
@@ -71,7 +72,7 @@
   (stow-package! pkg))
 
 (def owned-roots
-  (filterv some? [(fs/path repo) (when (fs/directory? varv-checkout) (fs/path varv-checkout))]))
+  (into [(fs/path repo)] (comp (filter fs/directory?) (map fs/path)) [varv-checkout utkik-checkout]))
 
 (defn dangling-repo-link? [path]
   (and (fs/sym-link? path)

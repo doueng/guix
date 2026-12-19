@@ -1,0 +1,81 @@
+#!/usr/bin/env snabb
+;; Utkik's wiring in this repo: stow links its bin into ~/.local/bin, the
+;; Antigravity hooks call only commands stow provides, the policy names its
+;; checkout, and the hook stays silent with no daemon. Before the first stow
+;; ~/.local/bin/utkik may be absent; once present it must point into the checkout.
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[cheshire.core :as json]
+         '[clojure.edn :as edn]
+         '[clojure.string :as str])
+
+(def home (str (fs/home)))
+(def repo (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
+(classpath/add-classpath (str repo "/desktop/lib"))
+(require '[stow])
+
+(def failures (atom 0))
+(defn check [label ok & [detail]]
+  (when-not ok (swap! failures inc))
+  (println (if ok "ok  " "FAIL") label (if ok "" (str "  " detail))))
+(defn real [p] (try (str (fs/real-path p)) (catch Exception _ nil)))
+
+(def utkik (stow/checkout home :utkik))
+(def bin (str home "/.local/bin"))
+(def packages (stow/packages (str repo "/desktop") home (stow/checkout home :varv) utkik))
+
+(defn provided
+  "File names stow links into TARGET, from packages whose directory exists."
+  [target]
+  (set (for [{:keys [dir package] t :target} packages :when (= t target)
+             :let [src (fs/path dir package)] :when (fs/directory? src)
+             f (fs/list-dir src) :when (fs/regular-file? f)]
+         (str (fs/file-name f)))))
+
+(check "the utkik checkout has bin/utkik and bin/utkik-agy-hook"
+       (every? #(fs/executable? (fs/path utkik "bin" %)) ["utkik" "utkik-agy-hook"]) utkik)
+(check "stow-home links both into ~/.local/bin"
+       (every? (provided bin) ["utkik" "utkik-agy-hook"]) (sort (provided bin)))
+(check "stow-home --check passes with the utkik package"
+       (zero? (:exit (p/shell {:continue true :out :string :err :string} "snabb" (str repo "/desktop/stow-home") "--check"))))
+(check "stow-home still passes when the utkik checkout is missing"
+       (zero? (:exit (p/shell {:continue true :out :string :err :string
+                               :extra-env {"UTKIK_CHECKOUT" (str (fs/create-temp-dir) "/none")}}
+                              "snabb" (str repo "/desktop/stow-home") "--check"))))
+(check "~/.local/bin/utkik, once linked, runs from the checkout"
+       (or (not (fs/exists? (str bin "/utkik"))) (= (real (str bin "/utkik")) (real (str utkik "/bin/utkik"))))
+       (real (str bin "/utkik")))
+
+(let [hooks (json/parse-string (slurp (str repo "/desktop/configs/antigravity/hooks.json")))
+      flat #{"SessionStart" "PreInvocation" "PostInvocation" "Stop"}
+      handlers (for [[_ events] hooks [ev hs] events h hs] [ev h])
+      cmds (map (comp #(get % "command") second) handlers)]
+  (check "every hook is a flat-event command handler with a timeout"
+         (every? (fn [[ev h]] (and (flat ev) (= "command" (get h "type")) (pos-int? (get h "timeout")))) handlers)
+         (vec handlers))
+  (check "every hook command is a ~/.local/bin program stow provides"
+         (every? #(when-let [[_ n] (re-find #"^~/\.local/bin/(\S+)" (str %))] ((provided bin) n)) cmds)
+         (vec cmds))
+  (check "the utkik-inbox group marks a turn's start and end"
+         (= #{"~/.local/bin/utkik-agy-hook pre" "~/.local/bin/utkik-agy-hook stop"}
+            (set (for [[_ hs] (get hooks "utkik-inbox") h hs] (get h "command"))))))
+
+(let [data (str (fs/create-temp-dir))
+      env {"UTKIK_DATA_DIR" data "UTKIK_PORT" "1"}
+      run (fn [in & argv] (apply p/shell {:continue true :in in :out :string :err :string :extra-env env} argv))]
+  (doseq [phase ["pre" "stop"]]
+    (let [r (run "{\"conversationId\":\"c1\",\"cwd\":\"/tmp\"}" (str utkik "/bin/utkik-agy-hook") phase)]
+      (check (str "utkik-agy-hook " phase " answers {} with no daemon")
+             (and (zero? (:exit r)) (= "{}" (str/trim (:out r)))) r)))
+  (check "utkik has the serve command the Shepherd service runs"
+         (str/includes? (:out (run "" (str utkik "/bin/utkik") "help")) "serve"))
+  (fs/delete-tree data))
+
+(let [policy (edn/read-string (slurp (str repo "/desktop/configs/varv/policy.edn")))
+      {r :repo c :check} (get-in policy [:projects "utkik"])
+      r (some-> r (str/replace-first #"^~" home))]
+  (check "the policy's utkik project is the checkout stow links" (and r (= (real r) (real utkik))) r)
+  (check "its check is a program in the checkout" (and r c (fs/executable? (fs/path r (str/replace-first c #"^\./" ""))))))
+
+(System/exit (if (zero? @failures) 0 1))

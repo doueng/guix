@@ -155,7 +155,8 @@
           ["e"   {:label "Edit scrollback" :fn (kaj-do "mx.leader.e")}]
           ["u"   {:label "Next blocked agent" :fn (kaj-do "mx.leader.u")}]
           ["U"   {:label "Next agent wanting attention" :fn (kaj-do "mx.leader.shift_u")}]
-          ["i"   {:label "varv inbox" :fn (kaj-do "mx.leader.i")}]
+          ["i"   {:label "Utkik inbox" :fn (kaj-do "mx.leader.i")}]
+          ["V"   {:label "varv inbox" :fn (kaj-do "mx.leader.shift_v")}]
           ["?"   {:label "Describe command" :fn (kaj-do "mx.leader.question")}]
           ["w"   {:title "Window"
                   :keys [["h" {:label "Focus left" :fn #(vm/focus-dir! :left)}]

@@ -307,6 +307,11 @@
    :paths ["desktop/stow-home" "desktop/configs/varv/**" "modules/engstrand/features/varv.scm"
            "desktop/build/checks/varv-wiring.bb"]
    :checks ["snabb desktop/build/checks/varv-wiring.bb"]}
+  {:name "utkik wiring"
+   :paths ["desktop/stow-home" "desktop/lib/stow.clj" "desktop/configs/antigravity/hooks.json"
+           "desktop/configs/varv/policy.edn" "modules/engstrand/features/utkik.scm"
+           "desktop/build/checks/utkik-wiring.bb"]
+   :checks ["snabb desktop/build/checks/utkik-wiring.bb"]}
   {:name "quint"
    :paths ["desktop/build/quint/**" "modules/engstrand/packages/{quint,quint-language-server}.scm"]
    :checks ["cd desktop/build/quint && snabb test"]

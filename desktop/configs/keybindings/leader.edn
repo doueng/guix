@@ -27,7 +27,8 @@
   {:keys ["e"] :label "Edit scrollback" :kaj :pane/scrollback}
   {:keys ["u"] :label "Next blocked agent" :doom-match :differs :kaj :agent/next-blocked}
   {:keys ["U"] :label "Next agent wanting attention" :kaj :agent/next-attention}
-  {:keys ["i"] :label "varv inbox" :doom-match :differs :kaj :varv/inbox}
+  {:keys ["i"] :label "Utkik inbox" :doom-match :differs :kaj :utkik/inbox}
+  {:keys ["V"] :label "varv inbox" :doom-match :differs :kaj :varv/inbox}
   {:keys ["?"] :label "Describe a command" :kaj :mx/describe-command}
   {:keys ["w" "h"] :label "Focus left" :doom-match :exact :nav "left"}
   {:keys ["w" "j"] :label "Focus down" :doom-match :exact :nav "down"}

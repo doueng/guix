@@ -7,5 +7,21 @@
         "timeout": 5
       }
     ]
+  },
+  "utkik-inbox": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "~/.local/bin/utkik-agy-hook pre",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "~/.local/bin/utkik-agy-hook stop",
+        "timeout": 5
+      }
+    ]
   }
 }

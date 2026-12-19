@@ -15,7 +15,7 @@
   {:id "s" :label "Workspaces" :workspace-digits true}
   {:id "a" :label "Applications"
    :entries [{:id "t" :label "Terminal" :chord "Cmd+Return" :command ["~/.local/bin/mux-tab" "1"]}
-             {:id "e" :label "varv inbox (terminal tab 2)" :chord "Cmd+E" :command ["~/.local/bin/mux-tab" "2"]}
+             {:id "e" :label "Utkik inbox (terminal tab 2)" :chord "Cmd+E" :command ["~/.local/bin/mux-tab" "2"]}
              {:id "g" :label "jj tab: jjui on one repo at a time (w picks, ] and [ cycle)" :chord "Cmd+G" :command ["~/.local/bin/repos" "tab"]}
              {:id "b" :label "Browser workspace" :chord "Cmd+U" :dispatch ["focus" {:workspace 2}]}
              {:id "y" :label "YouTube workspace: one Chrome app window of its own that plays the videos" :chord "Cmd+O" :command ["~/.local/bin/yt-play" "workspace"]}
