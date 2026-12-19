@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Why a segel upgrade orphaned kaj and Restart Kaj missed, and a design so restarting or upgrading either keeps every kaj window and shell: supervisor-owned sockets, kaj reconnect, safe exec reload, and segel-native Phoenix.">
+<title>Restarting kaj and segel without losing windows</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+.file{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut)}
+.verdict{font-size:16px;background:var(--lapbg);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:14px 0}
+td code,li code{white-space:nowrap}
+.phase{display:inline-block;font-weight:700;color:#fff;background:var(--lap);border-radius:6px;padding:0 7px;margin-right:6px}
+</style></head>
+<body><main>
+<h1>Restarting kaj and segel without losing windows</h1>
+
+<p class=sub>Design doc, 19 Dec 2026. Written after the switch at 10:33 left kaj running with no windows, and Restart Kaj did not fix it. Sources: ~/projects/kaj, ~/projects/segel and ~/guix as of today.</p>
+
+<div class=verdict><b>Recommendation.</b> Don't tie kaj's lifetime to segel's. Tie their <i>supervision</i> and <i>addresses</i> together instead. (1) The login wrapper owns segel's three listening sockets and passes them to every segel it starts, so their names never change during a login. (2) kaj treats losing the compositor as a normal event: it reconnects and redraws its windows from state it already holds. (3) kaj upgrades itself with its existing in-place <code>exec</code> reload, which keeps every shell. (4) Later, segel-native gets the same kind of in-place exec ("Phoenix"), so no Wayland client notices a segel upgrade at all. After step 2, restarting either program brings the kaj windows back with every shell alive. After step 4, no window closes.</div>
+
+<nav><details open><summary>Contents</summary><ol>
+<li><a href=#incident>What happened on 19 Dec</a></li>
+<li><a href=#model>How kaj and segel relate</a></li>
+<li><a href=#causes>Root causes, ranked</a></li>
+<li><a href=#together>Should they always restart together?</a></li>
+<li><a href=#design>The design</a></li>
+<li><a href=#phoenix>Phoenix: segel upgrades without closing windows</a></li>
+<li><a href=#plan>Plan, in order</a></li>
+<li><a href=#tests>How we know it works</a></li>
+<li><a href=#risks>Risks and open questions</a></li>
+</ol></details></nav>
+
+<h2 id=incident>1. What happened on 19 Dec</h2>
+<svg viewBox='0 0 900 190' role=img aria-label='Timeline of the incident'>
+<line x1=40 y1=95 x2=870 y2=95 stroke='#5d6678' stroke-width=2/>
+<g font-size=12>
+<circle cx=70 cy=95 r=6 fill='#2f6f8f'/><text x=70 y=75 text-anchor=middle>18 Dec 18:17</text><text x=70 y=120 text-anchor=middle>login: classic segel</text><text x=70 y=135 text-anchor=middle>(wayland-0) + kaj 1347</text>
+<circle cx=230 cy=95 r=6 fill='#8a6a1f'/><text x=230 y=75 text-anchor=middle>18:31</text><text x=230 y=120 text-anchor=middle>some kaj server writes</text><text x=230 y=135 text-anchor=middle>kaj.pid = 3470, then dies</text>
+<circle cx=440 cy=95 r=6 fill='#b3382c'/><text x=440 y=75 text-anchor=middle>19 Dec 10:31 and 10:33</text><text x=440 y=120 text-anchor=middle>switch: segel exits 75 twice;</text><text x=440 y=135 text-anchor=middle>segel-native on wayland-4, then wayland-7</text>
+<circle cx=640 cy=95 r=6 fill='#b3382c'/><text x=640 y=75 text-anchor=middle>10:33 onward</text><text x=640 y=120 text-anchor=middle>kaj 1347 alive, 8 tabs,</text><text x=640 y=135 text-anchor=middle>0 windows; still reports wayland:true</text>
+<circle cx=820 cy=95 r=6 fill='#2e7d4f'/><text x=820 y=75 text-anchor=middle>10:35</text><text x=820 y=120 text-anchor=middle>killed 1347 by real pid;</text><text x=820 y=135 text-anchor=middle>new kaj: 8 windows back</text>
+</g></svg>
+<ul>
+<li><span class='tag measured'>measured</span> segel-session's log, ~/.local/state/segel/session.log, shows <code>segel 1234 exited with status 75</code> at 10:31:34 and <code>segel 2970 exited with status 75</code> at 10:33:05. Each time it started <code>/gnu/store/7rbf…-segel-native-0.1.0/bin/segel</code>.</li>
+<li><span class='tag measured'>measured</span> kaj 1347 still had <code>WAYLAND_DISPLAY=wayland-0</code>, <code>SGTG2_SOCKET=…/segel-sgtg2-wayland-0.sock</code> and <code>SEGEL_SOCKET=…/segel-wayland-0.sock</code> in its environment. None of those files existed any more. The new segel listened on <code>wayland-7</code>. <code>$XDG_RUNTIME_DIR</code> still held <code>wayland-1</code> through <code>wayland-7</code>, plus four <code>segel-sgtg2-wayland-N.sock</code> files, left behind by earlier segels.</li>
+<li><span class='tag measured'>measured</span> <code>kaj status</code> answered <code>"wayland":true</code> and listed 8 tabs. segel's client list had no <code>dev.engstrand.KajPane</code> window. <code>kaj ctl focus</code> returned <code>{"ok":true}</code> and did nothing.</li>
+<li><span class='tag measured'>measured</span> <code>$XDG_RUNTIME_DIR/kaj/kaj.pid</code> said 3470, written at 18:31 on 18 Dec. No process 3470 existed. Restart Kaj (/home/engstrand/guix/desktop/configs/segel/init.clj line 223) sends <code>kill</code> to that pid, which hit nothing. Its next step, <code>mux-terminal</code>, found the old server still answering on <code>kaj.sock</code> and just sent it <code>focus</code> again.</li>
+</ul>
+<p>So two independent faults stacked up. A segel restart orphaned kaj. Then the recovery action targeted the wrong process. Either one alone would have been survivable.</p>
+
+<h2 id=model>2. How kaj and segel relate</h2>
+<p>kaj is a terminal multiplexer: it runs the shells and owns all terminal state. segel is the compositor: it draws windows on screen. A kaj window is unusual for a Wayland client because almost none of its state lives in segel:</p>
+<div class=table><table>
+<tr><th>State</th><th>Who owns it</th><th>Survives a segel restart?</th></tr>
+<tr><td>Shell processes, PTY masters</td><td>kaj</td><td>yes: they are kaj's children and fds</td></tr>
+<tr><td>Screen grid, scrollback, cursor, modes</td><td>kaj (<code>vt_pane.Pane</code>)</td><td>yes</td></tr>
+<tr><td>Pixels: SGTG v2 slabs (sealed memfds kaj writes, segel maps read-only)</td><td>kaj creates the fds; segel maps them</td><td>the memfds survive in kaj; segel's mapping goes</td></tr>
+<tr><td>Tabs, order, pairs, guards</td><td>kaj (<code>TabStrip</code>); segel mirrors them when kaj reconciles over <code>$SEGEL_SOCKET</code></td><td>kaj's copy survives; kaj re-sends it</td></tr>
+<tr><td>The <code>xdg_toplevel</code>, its window tag <code>kaj-pane-N</code>, focus, size</td><td>segel</td><td>no: lost with the connection</td></tr>
+<tr><td>Workspace and placement</td><td>segel (<code>restore.edn</code>, then <code>restore-session!</code> for 2 min)</td><td>partly: matched by class and title</td></tr>
+</table></div>
+<p>So after a segel restart, kaj loses only the things it can recreate in a few milliseconds: the windows and the slab attachments. kaj already has the code for this. <code>Daemon.initFromReload</code> (/home/engstrand/projects/kaj/src/main.zig lines 190 to 233) connects, creates a window per pane, re-attaches each slab, reasserts the tag and reconciles the tabs. The only thing missing is a trigger, plus an address that still works.</p>
+
+<h3>What a restart of each one does today</h3>
+<div class=table><table>
+<tr><th>Event</th><th>segel</th><th>kaj</th><th>Shells</th><th>Result</th></tr>
+<tr><td><code>segel reload</code> (Clojure only)</td><td>same process</td><td>untouched</td><td>live</td><td class=good>fine</td></tr>
+<tr><td><code>segel restart</code> / switch to a new Zig build</td><td>exits 75; segel-session starts the newest binary on the <b>first free wayland-N</b></td><td>gets EOF, drops its Wayland client, keeps running headless forever</td><td>live but invisible</td><td>broken (this incident)</td></tr>
+<tr><td>segel crash</td><td>same as restart, with <code>SEGEL_RESTARTED=crash</code></td><td>same</td><td>live but invisible</td><td>broken</td></tr>
+<tr><td>Restart Kaj (palette)</td><td>untouched</td><td>SIGTERM to the pid in <code>kaj.pid</code>, then a new server restores <code>checkpoint.edn</code></td><td>killed; resumable ones (skal, agy, jjui, …) restart from OSC 7577 records</td><td>lossy; fails outright when <code>kaj.pid</code> is stale</td></tr>
+<tr><td><code>kaj ctl reload</code></td><td>untouched</td><td><code>execve</code> in place, same pid, state in a memfd</td><td>live, same pids</td><td>good, but runs the <b>old binary</b> again and reconnects to the <b>env's</b> display</td></tr>
+</table></div>
+<p><span class='tag measured'>measured</span> I tested <code>kaj ctl reload</code> on an isolated headless daemon (own <code>XDG_RUNTIME_DIR</code> and <code>HOME</code>). After <code>export MARK=alive42</code> in the pane and a reload, the server had the same pid and <code>echo mark=$MARK</code> printed <code>alive42</code>. The shell survived with its environment.</p>
+
+<h2 id=causes>3. Root causes, ranked</h2>
+<div class='card bad'><b>C1. segel's addresses change on every restart.</b> segel-native picks "the first free <code>$XDG_RUNTIME_DIR/wayland-N</code>" and skips any name whose socket or lock file exists (/home/engstrand/projects/segel/src/hal/native_adapter.zig line 284). <code>segel restart</code> calls <code>std.process.exit(75)</code> directly (/home/engstrand/projects/segel/src/main.zig lines 262 to 272), so the socket is never unlinked. Each restart therefore moves to a new N, and the SGTG2 and IPC socket names follow it. Every long-lived process that inherited the old environment now points at nothing: kaj, Home Shepherd, Emacs daemons, shells. This is the deep cause. Even a perfect kaj reconnect would fail, because <code>getenv("WAYLAND_DISPLAY")</code> cannot change inside a running process.</div>
+<div class='card bad'><b>C2. kaj gives up after a disconnect.</b> When <code>recvmsg</code> returns EOF, <code>WaylandClient.dispatch</code> calls <code>deinit()</code> and sets <code>fd = -1</code> (/home/engstrand/projects/kaj/src/wayland.zig line 1015). Nothing ever reconnects. <code>status</code> reports <code>self.wl != null</code> rather than <code>waylandLive()</code> (main.zig line 745), so it said <code>"wayland":true</code> the whole time.</div>
+<div class='card warn'><b>C3. kaj does not enforce a single instance, and trusts its pid file.</b> <code>Daemon.init</code> writes <code>kaj.pid</code> <i>before</i> taking the socket, unlinks whatever <code>kaj.sock</code> exists, and binds its own (main.zig lines 144 to 175). A second <code>kaj server</code> in the live runtime dir therefore takes over the pid file. If it dies without running <code>deinit</code>, the file points at a dead process. Restart Kaj and the <code>kaj-save</code> Shepherd service (/home/engstrand/guix/modules/engstrand/features/terminal-mux.scm) both believe the file. <span class='tag inferred'>inferred</span> I could not find what started pid 3470 at 18:31. It was a <code>kaj server</code> run with the real <code>XDG_RUNTIME_DIR</code>. The e2e tests I read all set their own, so a manual run, a nested session or a race in <code>ensure-kaj-server!</code> are the candidates.</div>
+<div class='card warn'><b>C4. The recovery actions are lossy and poorly aimed.</b> Restart Kaj kills the server instead of reloading it. <code>make status</code> lists kaj's fix as manual (/home/engstrand/guix/desktop/lib/stale.clj lines 17 to 19) because a kill ends running work. Meanwhile, <code>kaj ctl reload</code> already keeps every shell, but it re-executes <code>/proc/self/exe</code> (main.zig line 264), which is the old store path. So it cannot deliver an upgrade.</div>
+<div class=card><b>C5. Smaller sharp edges.</b> The reload header checks only a magic number and <code>VERSION = 1</code>, and the format is raw <code>extern struct</code> bytes (/home/engstrand/projects/kaj/src/reload.zig line 16). A build that changes <code>ReloadPaneRecord</code> would misread the stream, and after a failed <code>execve</code> into a bad build, the old code is gone. segel's restore matches windows by class and title, and five kaj windows are all titled "agy". kaj's tab reconcile fixes the grouping afterwards, but the first placement is a guess.</div>
+
+<h2 id=together>4. Should they always restart together?</h2>
+<p>Restarting together can mean three things. Only the third is worth having.</p>
+<div class=table><table>
+<tr><th>Option</th><th>What it means</th><th>Verdict</th></tr>
+<tr><td>Kill and start kaj whenever segel restarts</td><td>segel-session kills kaj before starting segel, then starts a new one</td><td><b>No.</b> Every segel upgrade or crash would end every shell, build and ssh session. Today those at least survive inside an invisible kaj. It also turns any kaj start bug into a segel restart bug.</td></tr>
+<tr><td>Make kaj part of segel (one process)</td><td>kaj's multiplexer runs inside the compositor</td><td><b>No.</b> A compositor crash would take the shells with it. segel restarts several times a day while it is developed, so this inverts the reliability we want.</td></tr>
+<tr><td>Same supervisor, separate lifetimes</td><td>segel-session starts segel and kaj, restarts each one on its own, and stops them in order at logout</td><td><b>Yes.</b> One owner knows both pids, so a pid file is no longer the source of truth. A segel restart leaves kaj alone, and kaj reconnects. A kaj upgrade is an in-place exec. Logout stops kaj first, so it checkpoints, as <code>kaj-save</code> does now.</td></tr>
+</table></div>
+<p>Coordinated upgrades still make sense as a single command, such as "bring the desktop up to the current generation". It would run segel's upgrade, then <code>kaj ctl reload</code>. Because the two steps are independent, the order doesn't matter and either step can fail on its own.</p>
+
+<h2 id=design>5. The design</h2>
+<svg viewBox='0 0 900 300' role=img aria-label='Target architecture'>
+<g font-size=13>
+<rect x=20 y=20 width=860 height=60 rx=10 fill='#e6f0f5' stroke='#2f6f8f'/>
+<text x=450 y=45 text-anchor=middle font-weight=700>segel-session (login wrapper, lives for the whole login)</text>
+<text x=450 y=65 text-anchor=middle>binds wayland-0, segel-sgtg2-wayland-0.sock, segel-wayland-0.sock once · supervises segel and kaj · stops kaj, then segel, at logout</text>
+<rect x=60 y=130 width=330 height=80 rx=10 fill='#fff' stroke='#5d6678'/>
+<text x=225 y=158 text-anchor=middle font-weight=700>segel (any build, any number of restarts)</text>
+<text x=225 y=178 text-anchor=middle>accepts on inherited fds (LISTEN_FDS)</text>
+<text x=225 y=196 text-anchor=middle>Phoenix: exec in place, keeps clients</text>
+<rect x=510 y=130 width=330 height=80 rx=10 fill='#fff' stroke='#5d6678'/>
+<text x=675 y=158 text-anchor=middle font-weight=700>kaj server</text>
+<text x=675 y=178 text-anchor=middle>reconnects on EOF · exec-reloads to upgrade</text>
+<text x=675 y=196 text-anchor=middle>holds kaj.lock for its whole life</text>
+<line x1=225 y1=80 x2=225 y2=130 stroke='#2f6f8f' stroke-width=2 marker-end='url(#a)'/>
+<line x1=675 y1=80 x2=675 y2=130 stroke='#2f6f8f' stroke-width=2 marker-end='url(#a)'/>
+<line x1=510 y1=170 x2=390 y2=170 stroke='#2e7d4f' stroke-width=2 stroke-dasharray='6 4' marker-end='url(#a)'/>
+<text x=450 y=162 text-anchor=middle fill='#2e7d4f'>Wayland, SGTG2, IPC</text>
+<rect x=510 y=235 width=330 height=48 rx=10 fill='#faf9f5' stroke='#dedad0'/>
+<text x=675 y=264 text-anchor=middle>shells, agy, jjui, skal (PTY children of kaj)</text>
+<line x1=675 y1=210 x2=675 y2=235 stroke='#5d6678' stroke-width=2/>
+</g>
+<defs><marker id=a viewBox='0 0 10 10' refX=9 refY=5 markerWidth=7 markerHeight=7 orient=auto><path d='M0,0L10,5L0,10z' fill='#2f6f8f'/></marker></defs>
+</svg>
+
+<h3>5.1 Stable addresses: the supervisor owns the sockets</h3>
+<p>segel-session (/home/engstrand/guix/desktop/build/segel/segel-session.scm) creates and binds the three Unix sockets once, at login:</p>
+<pre><code>$XDG_RUNTIME_DIR/wayland-0                 Wayland
+$XDG_RUNTIME_DIR/segel-sgtg2-wayland-0.sock SGTG v2 pool
+$XDG_RUNTIME_DIR/segel-wayland-0.sock       segel IPC (segel ctl, kaj reconcile)</code></pre>
+<p>It passes the three listening fds, without <code>CLOEXEC</code>, to each segel it starts, using the <code>LISTEN_FDS</code>/<code>LISTEN_FDNAMES</code> convention, so fds 3, 4 and 5 are named <code>wayland</code>, <code>sgtg2</code> and <code>ipc</code>. segel uses inherited fds when they are present and binds its own otherwise, which keeps tests, nested and headless runs unchanged. segel-native needs a small <code>adoptListenFd</code> next to <code>bindSocket</code> in wl_server.zig, <code>sgtg2_pool.zig</code> and <code>bridge/ipc.zig</code>. Classic segel can use libwayland's <code>wl_display_add_socket_fd</code>.</p>
+<p>What changes:</p>
+<ul>
+<li>The names are the same for the whole login, so every inherited environment stays correct. That fixes kaj, and also Home Shepherd and the Emacs daemons, which <code>stale.clj</code> today tells you to fix by logging out.</li>
+<li>During the about 1 s gap between segels, the kernel queues new connections in the listen backlog instead of refusing them. A client that connects in the gap just waits.</li>
+<li>No more <code>wayland-N</code> litter. segel-session can delete stale <code>wayland-*</code> and <code>segel-*.sock</code> files at login, before it binds.</li>
+<li>Rollback is unchanged: a broken build falls back to the last good one on the same fds.</li>
+</ul>
+<p><span class='tag inferred'>inferred</span> Guile creates sockets without <code>SOCK_CLOEXEC</code> unless asked, and <code>primitive-fork</code> plus <code>execl</code> keeps them open. The wrapper only needs to <code>dup2</code> them to 3, 4 and 5 in the child.</p>
+
+<h3>5.2 kaj reconnects</h3>
+<svg viewBox='0 0 900 170' role=img aria-label='kaj connection states'>
+<g font-size=13>
+<rect x=30 y=55 width=150 height=50 rx=25 fill='#e4f3ea' stroke='#2e7d4f'/><text x=105 y=85 text-anchor=middle>connected</text>
+<rect x=300 y=55 width=170 height=50 rx=25 fill='#f8e3e0' stroke='#b3382c'/><text x=385 y=85 text-anchor=middle>disconnected</text>
+<rect x=590 y=55 width=170 height=50 rx=25 fill='#f7efdc' stroke='#8a6a1f'/><text x=675 y=85 text-anchor=middle>reattaching</text>
+<path d='M180,70 L300,70' stroke='#5d6678' stroke-width=2 fill=none marker-end='url(#b)'/><text x=240 y=60 text-anchor=middle>EOF / EPIPE</text>
+<path d='M470,70 L590,70' stroke='#5d6678' stroke-width=2 fill=none marker-end='url(#b)'/><text x=530 y=60 text-anchor=middle>connect + globals</text>
+<path d='M675,105 C675,150 105,150 105,105' stroke='#5d6678' stroke-width=2 fill=none marker-end='url(#b)'/><text x=390 y=162 text-anchor=middle>every pane has a window, slab attached, tag set, tabs reconciled</text>
+<path d='M590,92 L470,92' stroke='#5d6678' stroke-width=2 fill=none marker-end='url(#b)'/><text x=530 y=110 text-anchor=middle>fails: back off</text>
+</g>
+<defs><marker id=b viewBox='0 0 10 10' refX=9 refY=5 markerWidth=7 markerHeight=7 orient=auto><path d='M0,0L10,5L0,10z' fill='#5d6678'/></marker></defs>
+</svg>
+<ul>
+<li>Factor the second half of <code>initFromReload</code> into <code>reattachDesktop()</code>: connect, create a window per pane, attach the slab, reassert the tag, then publish and reconcile. Use it from <code>init</code>, from <code>initFromReload</code>, after a disconnect, and from a new <code>kaj ctl reconnect</code>.</li>
+<li>On EOF, reset all Wayland-derived pane state (<code>wl_surface_id</code>, key-mode cache), close <code>SegelIpc</code> and enter <i>disconnected</i>. Retry at 50 ms, 100, 200 and so on, capped at 2 s. Retry indefinitely: a headless kaj costs nothing, and the shells keep running throughout.</li>
+<li>Make <code>WaylandClient.connect</code> non-blocking. Today it pumps for at most 500 ms waiting for globals (wayland.zig line 607). With a supervisor-held socket, <code>connect()</code> succeeds before any segel is accepting, so the registry reply may arrive later than that. Treat "globals pending" as a state in the main poll loop, not as a failure.</li>
+<li>Connect to the address the environment names. With 5.1 it is always right. As a fallback for sessions without the new wrapper, read the session file segel already writes (<code>windows.edn</code>'s sibling, a new <code>$XDG_RUNTIME_DIR/segel/current.edn</code> with <code>{:wayland … :sgtg2 … :ipc … :pid …}</code>) and prefer it when the env's socket is gone.</li>
+<li><code>status</code> reports <code>"wayland":"connected"|"disconnected"|"headless"</code>, plus <code>pid</code>, <code>exe</code> and <code>started_ms</code>. <code>make doctor</code> can flag a kaj that has been disconnected for more than 10 s.</li>
+<li>Placement: kaj windows carry the tag <code>kaj-pane-N</code>. Have <code>state/snapshot</code> record the tag, and have <code>take-restore</code> match on it before class and title. Then all five "agy" windows return to their exact slots instead of the first free ones.</li>
+</ul>
+
+<h3>5.3 One kaj, and an honest pid</h3>
+<ul>
+<li>At start, take <code>flock(LOCK_EX|LOCK_NB)</code> on <code>$XDG_RUNTIME_DIR/kaj/kaj.lock</code> <b>before</b> touching the pid file or the socket. The lock fd is kept across exec-reload (cleared <code>CLOEXEC</code>, passed like <code>listen_fd</code>), and the kernel drops it when the process dies, even on SIGKILL.</li>
+<li>If the lock is taken: plain <code>kaj server</code> prints <code>kaj: already running (pid N)</code> and exits 0, and <code>mux-terminal</code> just focuses. <code>kaj server --replace</code> asks the running server to exec-reload into this binary (5.4).</li>
+<li>Write <code>kaj.pid</code> only while holding the lock, and never unlink a socket you don't own. The pid file is then correct by construction. Callers should still prefer <code>kaj status</code>'s <code>pid</code>, or simply <code>kaj ctl quit</code>, over reading a file.</li>
+<li>Restart Kaj becomes: <code>kaj ctl reload</code>, falling back to <code>kaj ctl quit</code> plus a start only when the daemon doesn't answer within 2 s. The <code>kaj-save</code> service sends <code>kaj ctl quit</code> and keeps the pid file only as a fallback.</li>
+</ul>
+
+<h3>5.4 Upgrade kaj in place, safely</h3>
+<ul>
+<li><code>kaj ctl reload [PATH]</code> execs PATH, defaulting to <code>$HOME/.guix-home/profile/bin/kaj</code> resolved with <code>realpath</code>, not <code>/proc/self/exe</code>. The old path goes into argv as <code>--rollback /gnu/store/…-kaj/bin/kaj</code>.</li>
+<li>Version the stream properly. Add a header field <code>layout_hash</code>, a comptime hash over <code>@sizeOf</code>, <code>@offsetOf</code> and the field names of <code>ReloadHeader</code>, <code>ReloadPaneRecord</code>, <code>ReloadCursor</code> and <code>sgtg2.TermCell</code>. If the hash differs, the new binary does not guess.</li>
+<li>On any deserialize failure, the new binary execs the rollback path with the same memfd. The old code reads its own format and keeps running, so a bad kaj build costs you nothing. segel-session already follows this rule for segel.</li>
+<li>Before the exec, run <code>saveCheckpoint()</code>. If both binaries fail, the next start still has today's lossy-but-safe restore.</li>
+<li>With that in place, <code>stale.clj</code>'s kaj row becomes automatic: <code>make refresh</code> runs <code>kaj ctl reload</code>, and "Restart kaj when no pane is mid-work" goes away.</li>
+</ul>
+
+<h2 id=phoenix>6. Phoenix: segel upgrades without closing windows</h2>
+<p>Sections 5.1 to 5.3 make kaj survive segel restarts. Chrome, Ghostty and every other client still close and relaunch. segel's upgrade doc says why (~/projects/segel/docs/upgrade.html): a Wayland client's objects live in the compositor's memory, and no protocol hands clients over. That is true for wlroots and libwayland, whose state is opaque. <b>It is not true for segel-native.</b> Its whole server is one flat, fixed-capacity struct:</p>
+<ul>
+<li><span class='tag measured'>measured</span> <code>NativeWaylandServer</code> (/home/engstrand/projects/segel/src/native/wl_server.zig line 1111) holds every client, object table, surface, buffer, pool, toplevel, popup, data offer and sync timeline in arrays sized by <code>MAX_*</code> constants (<code>MAX_CLIENTS = 32</code>, <code>MAX_OBJECTS = 256</code> per client, …). The only pointer-like fields are a pool's <code>mapped</code> slice, <code>CommittedBuffer.dmabuf</code>, the hook vtables (<code>CommitHook</code>, <code>SyncobjOps</code>) and <code>primary_label</code>.</li>
+<li><span class='tag measured'>measured</span> A stub already exists: <code>PhoenixSnapshot</code> (line 1097), <code>exportPhoenix</code> and <code>importPhoenix</code>, with tests in src/tests.zig. It carries only fds and output geometry, so as written an imported server would answer old clients with empty object tables, and they would die of protocol errors.</li>
+<li><span class='tag inferred'>inferred</span> Size: one <code>Client</code> is about 50 KB (256 objects plus 48 KB of rx/tx buffers). The whole server is a few MB, which is trivial to copy through a memfd.</li>
+</ul>
+<h3>The Phoenix v2 sequence</h3>
+<ol>
+<li>At a frame boundary, with no Clojure handler running, flush every client's tx buffer.</li>
+<li>Write a memfd: a header (<code>magic</code>, <code>layout_hash</code> over every type reachable from <code>NativeWaylandServer</code>, <code>SgtgPool</code> and the compositor's own tables), then the raw struct with pointer fields zeroed, then the Clojure WM state as EDN. The EDN is <code>@wm</code> minus functions and atoms, which is a superset of <code>state/snapshot</code> that keeps window ids, so they still match surface indices.</li>
+<li>Clear <code>CLOEXEC</code> on everything the state refers to: the Wayland listen fd and client fds, the SGTG2 listen fd, client fds and slab memfds, the SHM pool and dmabuf fds, syncobj fds, the DRM master fd, evdev fds, the logind session fd and the IPC listen fd. Then <code>execve(newest-segel, ["--phoenix", fd])</code>. The process keeps its pid, so logind, DRM master and the session do not change.</li>
+<li>The new binary checks the hash, re-mmaps pools and slabs, re-imports dmabufs and syncobjs into a fresh EGL context, reinstalls its own vtables, loads the WM EDN and commits a full-damage frame on the existing CRTC. No modeset should be needed when the mode is unchanged.</li>
+<li>Clients see a delay of one or two frames. Pending <code>wl_callback</code>s for frames are answered after the first new frame.</li>
+<li>Fallback: if the hash differs or any step fails, the new segel does exactly what <code>segel restart</code> does today, on the same inherited sockets from 5.1. Clients reconnect if they can (kaj) or relaunch (Chrome). If the new binary dies within <code>SEGEL_SESSION_HEALTH_S</code>, segel-session rolls back as it does now.</li>
+</ol>
+<p>The layout hash will differ whenever a Zig change touches one of these structs. That is often, during active development. v1 accepts that: such an upgrade becomes a restart, and thanks to 5.1 and 5.2 kaj survives it anyway. If <code>make status</code> shows most upgrades falling back, v2 adds field-by-name migration, as the parked t391 prototype did (jj bookmark <code>t391-hot-swap-parked</code>). Classic segel keeps today's restart path, because libwayland's state can't be exported.</p>
+
+<h2 id=plan>7. Plan, in order</h2>
+<div class=table><table>
+<tr><th>Step</th><th>Where</th><th>What it fixes</th><th>Size</th></tr>
+<tr><td><span class=phase>1</span>kaj: <code>status</code> reports live state, pid and exe; <code>flock</code> single instance; pid written under the lock; no unlinking a socket you don't own</td><td>~/projects/kaj src/main.zig</td><td>C3 and the misleading status</td><td>small</td></tr>
+<tr><td><span class=phase>2</span>kaj: reconnect state machine, <code>reattachDesktop()</code>, non-blocking globals, <code>kaj ctl reconnect</code></td><td>main.zig, wayland.zig, segel_ipc.zig</td><td>C2. With manual <code>kaj ctl reconnect</code> it already helps today</td><td>medium</td></tr>
+<tr><td><span class=phase>3</span>Restart Kaj uses <code>kaj ctl reload</code>; <code>kaj-save</code> uses <code>kaj ctl quit</code></td><td>~/guix desktop/configs/segel/init.clj, modules/engstrand/features/terminal-mux.scm</td><td>C4 (the immediate failure)</td><td>small</td></tr>
+<tr><td><span class=phase>4</span>segel-session owns the sockets; segel adopts <code>LISTEN_FDS</code>; leftovers cleaned at login</td><td>segel-session.scm; segel native_adapter.zig, wl_server.zig, sgtg2_pool.zig, bridge/ipc.zig, classic compositor.zig</td><td>C1, plus stale env in Shepherd and Emacs. Needs one re-login to install</td><td>medium</td></tr>
+<tr><td><span class=phase>5</span>kaj upgrade: exec the profile kaj, layout hash, rollback exec, checkpoint first; <code>make refresh</code> runs it</td><td>kaj reload.zig, main.zig; ~/guix desktop/lib/stale.clj</td><td>C4, C5</td><td>small to medium</td></tr>
+<tr><td><span class=phase>6</span>segel-session supervises kaj (start after segel is ready, restart on crash, stop before segel at logout)</td><td>segel-session.scm; mux-terminal shrinks to <code>kaj ctl focus</code></td><td>no more ad hoc <code>ensure-kaj-server!</code> races</td><td>small</td></tr>
+<tr><td><span class=phase>7</span>Restore by window tag</td><td>segel state.clj <code>snapshot</code> and <code>take-restore</code></td><td>exact placement after a fallback restart</td><td>small</td></tr>
+<tr><td><span class=phase>8</span>segel-native Phoenix v2</td><td>segel wl_server.zig, native_compositor.zig, native_adapter.zig, main.clj</td><td>no window closes on most segel upgrades</td><td>large</td></tr>
+</table></div>
+<p>Steps 1 to 3 are a day of work and would have prevented this incident, given one manual <code>kaj ctl reconnect</code>. Step 4 makes that reconnect automatic and correct. Step 8 is independent and can wait for evidence that the restart flicker is worth a week.</p>
+
+<h2 id=tests>8. How we know it works</h2>
+<ul>
+<li><b>kaj survives a segel restart</b> (new checks.edn rule, hidden display). Start a headless segel under a test copy of segel-session with its own <code>XDG_RUNTIME_DIR</code>, start kaj with three panes, and record the shell pids. Run <code>segel restart</code>. Assert that within 3 s there are three <code>dev.engstrand.KajPane</code> windows carrying the same tags, the same shell pids, <code>status.wayland == "connected"</code>, and pixels on screen (grim plus a checksum of a known prompt).</li>
+<li><b>Same, but segel crashes</b> (SIGKILL the segel child), and the same again with a segel build that fails at start, so the rollback path is exercised too.</li>
+<li><b>Single instance</b>: start two <code>kaj server</code>s concurrently 100 times. Exactly one keeps the lock, the pid file always names it, and SIGKILL of the owner frees the lock for the next start.</li>
+<li><b>Upgrade and rollback</b>: reload from build A to build B with a different <code>layout_hash</code>. B must exec back to A, and the pane pids and screens must be unchanged. Reload A to A' with the same hash must keep the scrollback byte-identical.</li>
+<li><b>Model</b>: a Quint spec <code>verify/quint/kaj_lifecycle.qnt</code> beside kaj_tabs.qnt, with states connected, disconnected, reattaching and reloading, and segel up or down or restarting. Invariants: segel events never kill a pane process; at most one server holds the lock; eventually connected while segel is up (weak fairness).</li>
+<li><b>Phoenix</b>: a headless segel-native with a foot or weston-terminal client plus kaj. Phoenix-exec, then assert both clients keep their connection fds (<code>/proc/PID/fd</code> inode unchanged) and receive a frame callback within 100 ms.</li>
+</ul>
+
+<h2 id=risks>9. Risks and open questions</h2>
+<ul>
+<li><b>Re-login once.</b> segel-session only changes at login, and the first login on the new wrapper still runs the old socket names. Steps 1 to 3 help without it.</li>
+<li><b>Clients that cache the display name.</b> None should, but with stable names it no longer matters.</li>
+<li><b>Backlog during the gap.</b> The default backlog of 32 is plenty for one user, and a client that connects in the gap waits for at most about 1 s.</li>
+<li><b>Security.</b> The sockets keep 0600 or the current modes, and the SGTG2 pool's <code>SO_PEERCRED</code> check is unchanged. Inherited fds go only to segel, never to the programs segel spawns: segel must set <code>CLOEXEC</code> on them again after adopting.</li>
+<li><b>Phoenix and the GPU.</b> Re-importing dmabufs into a new EGL context on AGX is the part most likely to surprise us. A prototype should measure it first: time to the first frame and any visible glitch. <span class='tag guess'>guess</span> 50 to 150 ms.</li>
+<li><b>Should kaj move to Home Shepherd instead of segel-session?</b> Home Shepherd outlives logins under linger (docs/shepherd-multi-login.html), and kaj's shells would survive a logout too. The cost is that kaj then needs the session file from 5.2 to find a compositor that started after it. That is worth doing if "keep my shells across a logout" becomes a goal. Today it isn't.</li>
+</ul>
+
+</main></body></html>
