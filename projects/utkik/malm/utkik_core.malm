@@ -1,0 +1,231 @@
+;; utkik_core.malm: utkik's verified decision core.
+;; Pure total functions: which bucket a thread sits in, its status glyph, its
+;; attention rank, and the decision-card state machine that keeps the owner in
+;; the loop. malm verify proves every :ensures with Z3; malm emit-module lowers
+;; it to zig/utkik_core_malm.zig, which zig/ffi.zig exports over the C ABI.
+;; Zig names: Action's :defer is :defer-card (defer is a Zig keyword), and the
+;; predicates are is-unread / is-snooze-due (a public Zig name has no ?). The
+;; u8 codes are the same; src/utkik/core.clj gives them their Clojure names.
+
+(defenum Bucket u8 [:needs-decision :stuck :working :waiting-external :unread :quiet :snoozed :archived])
+(defenum Status u8 [:on-you :stuck :working :done :snoozed :quiet :archived])
+(defenum CardKind u8 [:choice :approval :triage :draft])
+(defenum CardState u8 [:open :drafted :dispatched :resolved :dismissed :deferred])
+(defenum Action u8 [:pick :edit-draft :approve :send :accept :defer-card :dismiss])
+(defenum WorkState u8 [:idle :queued :working :waiting :done :failed :cancelled])
+
+(deferror CoreErr [:NotOpen :StaleVersion :ApprovalRequired :AlreadyDispatched :InvalidAction])
+
+(defstruct ThreadFlags
+  [^bool has-blocking-card
+   ^bool has-due-triage
+   ^bool has-trouble
+   ^WorkState work-state
+   ^bool has-pending-sent
+   ^bool unread
+   ^bool snoozed
+   ^bool snooze-due
+   ^bool archived])
+
+;; ---------------------------------------------------------------- buckets
+
+(defn ^:total ^bool needs-decision [^ThreadFlags f]
+  (or (. f :has-blocking-card) (. f :has-due-triage)))
+
+(defn ^:total ^Bucket classify-bucket [^ThreadFlags f]
+  {:ensures {:decision-wins (= (= % :needs-decision) (needs-decision f))
+             :archive-hides (or (needs-decision f)
+                                (not (. f :archived))
+                                (= % :archived))
+             :snooze-hides (or (needs-decision f)
+                               (. f :archived)
+                               (not (. f :snoozed))
+                               (. f :snooze-due)
+                               (= % :snoozed))
+             :stuck-shows (or (needs-decision f)
+                              (. f :archived)
+                              (and (. f :snoozed) (not (. f :snooze-due)))
+                              (not (or (. f :has-trouble) (= (. f :work-state) :failed)))
+                              (= % :stuck))
+             :archived-only-if-archived (or (not= % :archived) (. f :archived))
+             :snoozed-only-if-snoozed (or (not= % :snoozed)
+                                          (and (. f :snoozed) (not (. f :snooze-due))))}}
+  (let [ws (. f :work-state)]
+    (cond
+      (needs-decision f) :needs-decision
+      (. f :archived) :archived
+      (and (. f :snoozed) (not (. f :snooze-due))) :snoozed
+      (or (= ws :failed) (. f :has-trouble)) :stuck
+      (. f :has-pending-sent) :waiting-external
+      (. f :unread) :unread
+      (or (= ws :working) (= ws :queued)) :working
+      :else :quiet)))
+
+;; ---------------------------------------------------------------- status
+
+(defn ^:total ^Status work-status [^WorkState ws ^bool has-trouble]
+  {:ensures {:trouble-is-stuck (or (not has-trouble) (= % :stuck))
+             :never-on-you (not= % :on-you)}}
+  (if has-trouble
+    :stuck
+    (match ws
+      :idle :quiet
+      :queued :working
+      :working :working
+      :waiting :working
+      :done :done
+      :failed :stuck
+      :cancelled :quiet)))
+
+(defn ^:total ^Status classify-status [^Bucket b ^WorkState ws ^bool has-trouble]
+  {:ensures {:on-you-iff-decision (= (= % :on-you) (= b :needs-decision))
+             :stuck-bucket (or (not= b :stuck) (= % :stuck))
+             :snoozed-bucket (= (= % :snoozed) (= b :snoozed))
+             :archived-bucket (= (= % :archived) (= b :archived))}}
+  (match b
+    :needs-decision :on-you
+    :stuck :stuck
+    :working :working
+    :waiting-external (if has-trouble :stuck :working)
+    :unread (work-status ws has-trouble)
+    :quiet (work-status ws has-trouble)
+    :snoozed :snoozed
+    :archived :archived))
+
+;; ---------------------------------------------------------------- rank
+
+(defconst ^u32 decision-base 1000000u32)
+(defconst ^u32 count-cap 999u32)
+
+(defn ^:total ^u32 attention-rank [^Bucket b ^u32 open-blocking ^u32 due-triage]
+  {:ensures {:decision-outranks (= (>= % decision-base) (= b :needs-decision))
+             :bounded (<= % 1999999u32)
+             :more-blocking-ranks-higher (or (not= b :needs-decision)
+                                             (>= % (+ decision-base (* (min open-blocking count-cap) 1000u32))))}}
+  (match b
+    :needs-decision (+ decision-base
+                       (* (min open-blocking count-cap) 1000u32)
+                       (min due-triage count-cap))
+    :stuck 700u32
+    :unread 600u32
+    :working 500u32
+    :waiting-external 400u32
+    :quiet 300u32
+    :snoozed 200u32
+    :archived 100u32))
+
+;; ---------------------------------------------------------------- cards
+
+(defn ^:total ^bool outbound [^Action a]
+  (or (= a :send) (= a :approve) (= a :accept)))
+
+(defn ^:total ^bool terminal [^CardState s]
+  (or (= s :dispatched) (= s :resolved) (= s :dismissed)))
+
+;; The states a card of this kind takes owner actions in.
+(defn ^:total ^bool live [^CardKind k ^CardState s]
+  (match k
+    :choice (or (= s :open) (= s :drafted))
+    :draft (or (= s :open) (= s :drafted))
+    :approval (or (= s :open) (= s :drafted))
+    :triage (or (= s :open) (= s :deferred))))
+
+;; Where an action leads on a live card of this kind, ignoring the owner and
+;; version gates; InvalidAction or ApprovalRequired when the kind refuses it.
+(defn ^:total ^(! CardState CoreErr) target [^CardKind k ^Action a]
+  (match k
+    :choice (match a
+              :pick (ok :drafted)
+              :edit-draft (ok :drafted)
+              :send (ok :dispatched)
+              :dismiss (ok :dismissed)
+              :approve (err :InvalidAction)
+              :accept (err :InvalidAction)
+              :defer-card (err :InvalidAction))
+    :draft (match a
+             :pick (ok :drafted)
+             :edit-draft (ok :drafted)
+             :send (ok :dispatched)
+             :dismiss (ok :dismissed)
+             :approve (err :InvalidAction)
+             :accept (err :InvalidAction)
+             :defer-card (err :InvalidAction))
+    :approval (match a
+                :approve (ok :dispatched)
+                :send (err :ApprovalRequired)
+                :dismiss (ok :dismissed)
+                :pick (err :InvalidAction)
+                :edit-draft (err :InvalidAction)
+                :accept (err :InvalidAction)
+                :defer-card (err :InvalidAction))
+    :triage (match a
+              :accept (ok :dispatched)
+              :defer-card (ok :deferred)
+              :dismiss (ok :dismissed)
+              :pick (err :InvalidAction)
+              :edit-draft (err :InvalidAction)
+              :approve (err :InvalidAction)
+              :send (err :InvalidAction))))
+
+(defn ^:total ^(! CardState CoreErr) step-card
+  [^CardState s ^CardKind k ^Action a ^u64 expected-ver ^u64 current-ver ^bool owner-confirmed]
+  {:ensures {:terminal-refuses (or (not (terminal s))
+                                   (match % :ok false :err true))
+             :dispatched-is-already (or (not= s :dispatched)
+                                        (match % :ok false [:err e] (= e :AlreadyDispatched)))
+             :dispatch-needs-owner (match %
+                                     [:ok n] (or (not= n :dispatched)
+                                                 (and owner-confirmed
+                                                      (= expected-ver current-ver)
+                                                      (outbound a)))
+                                     :err true)
+             :unconfirmed-outbound-refused (or (not (outbound a))
+                                               owner-confirmed
+                                               (match % :ok false :err true))
+             :stale-outbound-refused (or (not (outbound a))
+                                         (= expected-ver current-ver)
+                                         (match % :ok false :err true))
+             :approval-needs-approve (or (not= k :approval)
+                                         (match %
+                                           [:ok n] (or (not= n :dispatched) (= a :approve))
+                                           :err true))
+             :approval-rejects-send (or (not= k :approval)
+                                        (not= a :send)
+                                        (not (live k s))
+                                        (match % :ok false [:err e] (= e :ApprovalRequired)))
+             :ok-only-from-live (match % :ok (live k s) :err true)}}
+  (cond
+    (= s :dispatched) (err :AlreadyDispatched)
+    (terminal s) (err :NotOpen)
+    (not (live k s)) (err :NotOpen)
+    :else (match (target k a)
+            [:err e] (err e)
+            [:ok n] (cond
+                      (not (outbound a)) (ok n)
+                      (not owner-confirmed) (err :ApprovalRequired)
+                      (not= expected-ver current-ver) (err :StaleVersion)
+                      :else (ok n)))))
+
+;; ---------------------------------------------------------------- read, snooze
+
+(defn ^:total ^bool is-unread [^u64 milestone-seq ^u64 read-seq]
+  {:ensures {:newer-milestone (= % (> milestone-seq read-seq))}}
+  (> milestone-seq read-seq))
+
+(defn ^:total ^bool is-snooze-due [^bool has-snooze ^i64 snooze-until-ms ^i64 now-ms]
+  {:ensures {:no-snooze-never-due (or has-snooze (not %))
+             :due-at-deadline (= % (and has-snooze (<= snooze-until-ms now-ms)))}}
+  (and has-snooze (<= snooze-until-ms now-ms)))
+
+;; ---------------------------------------------------------------- main
+
+;; malm check and malm run need a program entry; a module keeps it private.
+;; It returns 0 when an archived, snoozed thread with a blocking card still
+;; needs a decision and an unconfirmed send is refused.
+(defn- ^u8 main []
+  (let [f (ThreadFlags true false false :idle false false true false true)
+        bucket-ok (= (classify-bucket f) :needs-decision)
+        send-refused (match (step-card :open :choice :send 1u64 1u64 false)
+                       :ok false
+                       [:err e] (= e :ApprovalRequired))]
+    (if (and bucket-ok send-refused) 0u8 1u8)))
