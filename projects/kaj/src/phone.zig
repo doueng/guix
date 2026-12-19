@@ -40,7 +40,7 @@ pub const PhoneClient = struct {
         const meta = snap.meta;
         const slot = snap.slot;
         const cols: usize = meta.cols;
-        const rows: usize = @min(meta.rows, 255);
+        const rows: usize = @min(meta.rows, sgtg2.MAX_ROWS);
         const cell_limit = @min(@as(usize, meta.cell_count), sgtg2.MAX_CELLS);
 
         var flags: u8 = 0;
@@ -48,10 +48,10 @@ pub const PhoneClient = struct {
         if ((meta.flags & sgtg2.FLAG_CURSOR_VIS) != 0) flags |= sgtg2.PHONE_FLAG_CURSOR_VIS;
         if (has_structured_val) flags |= sgtg2.PHONE_FLAG_HAS_STRUCTURED_VAL;
 
-        // Reserve 20-byte header
-        if (out.len < 20) return null;
-        var pos: usize = 20;
-        var changed_rows: u8 = 0;
+        // Reserve 22-byte header (u16 changed_rows supports up to MAX_ROWS = 512)
+        if (out.len < sgtg2.PHONE_HEADER_LEN) return null;
+        var pos: usize = sgtg2.PHONE_HEADER_LEN;
+        var changed_rows: u16 = 0;
         for (0..rows) |r| {
             const dirty = self.need_keyframe or ((self.pending_dirty[r >> 6] & (@as(u64, 1) << @intCast(r & 63))) != 0);
             if (!dirty) continue;
@@ -60,14 +60,15 @@ pub const PhoneClient = struct {
             const written = sgtg2.encodePhoneRow(out[pos..], @intCast(r), slot.cells[off .. off + cols]) catch break;
             pos += written;
             changed_rows += 1;
-            if (changed_rows == 255) break;
+            if (changed_rows == sgtg2.MAX_ROWS) break;
         }
         if (!sgtg2.validateSeq(slab, snap.slot_idx, snap.seq)) return null;
 
         const sent_gen = ps.mark_sent(&self.sync);
-        const cw = @max(slab.hdr.cell_w, 1);
-        const ch = @max(slab.hdr.cell_h, 1);
-        _ = sgtg2.writePhoneHeader(out[0..20], .{
+        const metrics = meta.resolveMetrics(&slab.hdr);
+        const cw = @max(metrics.cell_w, 1);
+        const ch = @max(metrics.cell_h, 1);
+        _ = sgtg2.writePhoneHeader(out[0..sgtg2.PHONE_HEADER_LEN], .{
             .pane_id = self.pane_id,
             .gen = sent_gen,
             .cols = meta.cols,

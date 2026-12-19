@@ -355,6 +355,8 @@ pub const Pane = struct {
     wl_surface_id: u32 = 0,
     pad_x: u16 = 20,
     pad_y: u16 = 16,
+    phys_w: u32 = 0,
+    phys_h: u32 = 0,
     scale_120: u16 = 240,
     base_font_px: u16 = 25,
     cell_w: u16 = 15,
@@ -416,7 +418,7 @@ pub const Pane = struct {
         self.vt_wake_fd = self.wake_fd;
         self.vt_slab_rw = self.slab_rw;
         self.writer = sgtg2.SlabWriter.init(self.slab_rw.?, id);
-        self.syncSlabMetrics();
+        self.initSlabHeaderMetrics();
         self.resetTabstops();
         self.setTitle("skal");
         self.explicit_title = false;
@@ -517,18 +519,48 @@ pub const Pane = struct {
         self.full_dirty = true;
     }
 
+    fn currentMetrics(self: *const Pane) sgtg2.FrameMetrics {
+        return .{
+            .phys_w = self.phys_w,
+            .phys_h = self.phys_h,
+            .scale_num = self.scale_120,
+            .scale_den = 120,
+            .base_font_px = self.base_font_px,
+            .cell_w = self.cell_w,
+            .cell_h = self.cell_h,
+            .asc = self.asc,
+            .ul_pos = @min(self.asc + @max(self.base_font_px / 10, 2), self.cell_h -| 1),
+            .ul_th = @max(self.base_font_px / 14, 2),
+            .st_pos = (self.asc * 2) / 3,
+            .st_th = @max(self.base_font_px / 14, 2),
+        };
+    }
+
+    /// Populate immutable initial header defaults once before handoff and seed writer metrics.
+    fn initSlabHeaderMetrics(self: *Pane) void {
+        const m = self.currentMetrics();
+        if (self.slab_rw) |sl| {
+            sl.hdr.phys_w = m.phys_w;
+            sl.hdr.phys_h = m.phys_h;
+            sl.hdr.scale_num = m.scale_num;
+            sl.hdr.scale_den = m.scale_den;
+            sl.hdr.base_font_px = m.base_font_px;
+            sl.hdr.cell_w = m.cell_w;
+            sl.hdr.cell_h = m.cell_h;
+            sl.hdr.asc = m.asc;
+            sl.hdr.ul_pos = m.ul_pos;
+            sl.hdr.ul_th = m.ul_th;
+            sl.hdr.st_pos = m.st_pos;
+            sl.hdr.st_th = m.st_th;
+        }
+        self.writer.setMetrics(m);
+    }
+
+    /// Update per-frame metrics via SlabWriter (published inside the seqlock window
+    /// in FrameMeta, never mutating Sgtg2SlabHeader unsynchronized).
     fn syncSlabMetrics(self: *Pane) void {
-        const sl = self.slab_rw orelse return;
-        sl.hdr.base_font_px = self.base_font_px;
-        sl.hdr.cell_w = self.cell_w;
-        sl.hdr.cell_h = self.cell_h;
-        sl.hdr.asc = self.asc;
-        sl.hdr.scale_num = self.scale_120;
-        sl.hdr.scale_den = 120;
-        sl.hdr.ul_pos = @min(self.asc + @max(self.base_font_px / 10, 2), self.cell_h -| 1);
-        sl.hdr.ul_th = @max(self.base_font_px / 14, 2);
-        sl.hdr.st_pos = (self.asc * 2) / 3;
-        sl.hdr.st_th = @max(self.base_font_px / 14, 2);
+        if (self.slab_rw == null) return;
+        self.writer.setMetrics(self.currentMetrics());
     }
 
     pub fn spawnPty(self: *Pane, cwd: []const u8, argv_in: []const []const u8) !void {
@@ -1387,12 +1419,14 @@ pub const Pane = struct {
         const new_cols: u16 = @intCast(std.math.clamp(avail_w / cell_w, 8, 256));
         const new_rows: u16 = @intCast(std.math.clamp(avail_h / cell_h, 4, sgtg2.MAX_ROWS));
 
-        const prev_phys_w: u32 = if (self.slab_rw) |sl| sl.hdr.phys_w else 0;
-        const prev_phys_h: u32 = if (self.slab_rw) |sl| sl.hdr.phys_h else 0;
+        const prev_phys_w: u32 = self.phys_w;
+        const prev_phys_h: u32 = self.phys_h;
         const changed = (self.scale_120 != @as(u16, @intCast(sc))) or
             (prev_phys_w != phys_w) or (prev_phys_h != phys_h) or
             (new_cols != self.cols) or (new_rows != self.rows);
 
+        self.phys_w = phys_w;
+        self.phys_h = phys_h;
         self.scale_120 = @intCast(sc);
         self.base_font_px = font_px;
         self.cell_w = cell_w;
@@ -1401,10 +1435,6 @@ pub const Pane = struct {
         self.pad_x = pad_x;
         self.pad_y = pad_y;
         self.syncSlabMetrics();
-        if (self.slab_rw) |sl| {
-            sl.hdr.phys_w = phys_w;
-            sl.hdr.phys_h = phys_h;
-        }
 
         if (new_cols != self.cols or new_rows != self.rows) {
             try self.resizeGrid(gpa, new_cols, new_rows);
@@ -2239,8 +2269,8 @@ pub const Pane = struct {
                         2048 => {
                             self.mode_inband_resize = enable;
                             if (enable) {
-                                const pw: u32 = if (self.slab_rw) |sl| sl.hdr.phys_w else @as(u32, self.cols) * @as(u32, self.cell_w);
-                                const ph: u32 = if (self.slab_rw) |sl| sl.hdr.phys_h else @as(u32, self.rows) * @as(u32, self.cell_h);
+                                const pw: u32 = if (self.phys_w > 0) self.phys_w else @as(u32, self.cols) * @as(u32, self.cell_w);
+                                const ph: u32 = if (self.phys_h > 0) self.phys_h else @as(u32, self.rows) * @as(u32, self.cell_h);
                                 var rbuf: [64]u8 = undefined;
                                 if (std.fmt.bufPrint(&rbuf, "\x1b[48;{d};{d};{d};{d}t", .{ self.cur.rows, self.cur.cols, ph, pw })) |s| {
                                     self.writeReply(s);
@@ -2371,8 +2401,8 @@ pub const Pane = struct {
             't' => {
                 // XTWINOPS size reports (CSI 14/16/18/19 t)
                 const op = vt.parser_param_raw(p, 0, 0);
-                const pw: u32 = if (self.slab_rw) |sl| sl.hdr.phys_w else @as(u32, self.cols) * @as(u32, self.cell_w);
-                const ph: u32 = if (self.slab_rw) |sl| sl.hdr.phys_h else @as(u32, self.rows) * @as(u32, self.cell_h);
+                const pw: u32 = if (self.phys_w > 0) self.phys_w else @as(u32, self.cols) * @as(u32, self.cell_w);
+                const ph: u32 = if (self.phys_h > 0) self.phys_h else @as(u32, self.rows) * @as(u32, self.cell_h);
                 var rbuf: [48]u8 = undefined;
                 switch (op) {
                     14 => if (std.fmt.bufPrint(&rbuf, "\x1b[4;{d};{d}t", .{ ph, pw })) |s| self.writeReply(s) else |_| {},
