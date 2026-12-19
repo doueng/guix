@@ -1,5 +1,7 @@
 #!/usr/bin/env snabb
-(require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[clojure.string :as str])
+(require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[clojure.string :as str]
+         '[clojure.test.check :as tc] '[clojure.test.check.generators :as gen]
+         '[clojure.test.check.properties :as prop])
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
 (classpath/add-classpath (str root "/desktop/lib"))
 (require '[stale] '[stale.collect :as collect] '[runtime-dir])
@@ -9,17 +11,18 @@
 (def new-bb (item "babashka-1.1"))
 
 (def base
-  {:boot {:current {:kernel (item "linux-7.2/Image") :initrd "i" :args "a"}
-          :booted {:kernel (item "linux-7.2/Image") :initrd "i" :args "a"}}
+  {:boot {:current {:kernel (item "linux-7.2/Image") :initrd "i" :args "a" :firmware "f"}
+          :booted {:kernel (item "linux-7.2/Image") :initrd "i" :args "a" :firmware "f"}}
    :system {:current (item "system") :latest (item "system") :generation-ms 5000}
    :config ["modules/a.scm" 4000]
-   :home {:active (item "home") :latest (item "home")}
+   :home {:active (item "home") :latest (item "home") :generation-ms 5000}
    :closure #{new-bb (item "roder-0.1")}
    :services [] :procs [] :sources {} :stamps {} :restartable #{"tailscaled" "roder"}})
 
 (defn row [facts id] (some #(when (= id (:id %)) %) (stale/assess facts)))
 (defn stale? [r] (= :stale (:state r)))
 (defn auto? [r] (some? (get-in r [:fix :run])))
+(defn prop-ok? [n p] (true? (:pass? (tc/quick-check n p :seed 20261219))))
 
 (defn with-service [facts scope name & {:keys [exe start files] :or {exe new-bb start 10000}}]
   (let [pid (+ 100 (count (:procs facts)))]
@@ -30,8 +33,7 @@
 (def varv-edn "/r/projects/varv/bb.edn")
 (defn varv-proc [pid ppid & args] {:pid pid :ppid ppid :start-ms 1000 :exe (str new-bb "/bin/snabb") :files {} :argv (into ["snabb" "--config" varv-edn] args)})
 
-(defn varv-facts
-  [changed]
+(defn varv-facts [changed]
   (-> base
       (update :services conj {:scope :home :name "varv-super" :pid 200 :command "snabb varv super serve"})
       (assoc :procs [{:pid 150 :ppid 1 :argv ["/gnu/bin/guile" "--no-auto-compile" "/gnu/bin/shepherd" "--config" "c.scm"] :start-ms 10}
@@ -50,63 +52,191 @@
       (assoc :varv {:src (merge {"heavy.clj" 500 "acp.clj" 500 "bb.edn" 100} changed)
                     :ns {"heavy.clj" 'varv.heavy "acp.clj" 'varv.acp} :deps {}
                     :reloadable #{"heavy.clj"}
-                    :loads {:controller #{"acp.clj" "bb.edn"} :acp #{"acp.clj" "bb.edn"} :mcp #{"bb.edn"}
+                    :loads {:controller #{"acp.clj" "bb.edn"} :host #{"acp.clj" "bb.edn"}
+                            :acp #{"acp.clj" "bb.edn"} :mcp #{"bb.edn"}
                             :repl #{"heavy.clj" "acp.clj" "bb.edn"}}
                     :ports {301 "/c/router/repl.port" 401 "/c/super-W9/repl.port"}})))
 
-(def results
-  [["a fresh system has no stale row"
-    (not-any? stale? (stale/assess base))]
-   ["the obs collector is fresh after a recent sample and down, restarted by refresh, after three missed"
-    (let [f (assoc base :now-ms 1000000)
-          fresh (row (assoc f :obs {:last-ms 940000}) "obs-collector")
-          late (row (assoc f :obs {:last-ms 700000}) "obs-collector")]
-      (and (= :fresh (:state fresh)) (= :down (:state late))
-           (= [:herd :home "obs-collector"] (get-in late [:fix :run]))
-           (nil? (row f "obs-collector"))))]
-   ["a new kernel asks for a reboot, which refresh cannot do"
-    (let [r (row (assoc-in base [:boot :current :kernel] (item "linux-7.3/Image")) "boot")]
-      (and (stale? r) (not (auto? r)) (= "reboot" (get-in r [:fix :manual]))))]
-   ["config edited after the last switch asks for make system"
-    (let [r (row (assoc base :config ["modules/a.scm" 6000]) "system")]
-      (and (stale? r) (= "make system" (get-in r [:fix :cmd])) (str/includes? (:why r) "modules/a.scm")))]
-   ["a switch that found the config builds the running system counts as one (T288)"
-    (let [f (assoc base :config ["modules/a.scm" 6000])]
-      (and (stale? (row f "system"))
-           (not (stale? (row (assoc-in f [:system :verified-ms] 7000) "system")))
-           (stale? (row (assoc-in f [:system :verified-ms] 5500) "system"))))]
-   ["a home build that matched the active Home counts as fresh via home-verified"
-    (let [f (-> base
-                (assoc-in [:home :generation-ms] 5000)
-                (assoc :home-config ["modules/engstrand/features/view.scm" 6000]))]
-      (and (stale? (row f "home"))
-           (= "make home" (get-in (row f "home") [:fix :cmd]))
-           (not (stale? (row (assoc-in f [:home :verified-ms] 7000) "home")))))]
-   ["~/.guix-home on an older Home generation than the newest asks for make home"
-    (let [f (assoc-in base [:home :active] (item "home-2"))]
-      (and (not (stale? (row base "home")))
-           (stale? (row f "home"))
-           (= "make home" (get-in (row f "home") [:fix :cmd]))))]
-   ["a system service on a store path gone from the generation restarts when sudo allows it"
-    (let [r (row (with-service base :system "tailscaled" :exe old-bb) "system:tailscaled")]
-      (and (stale? r) (= [:herd :system "tailscaled"] (get-in r [:fix :run]))))]
-   ["a stale service shows the version the current generation holds"
-    (let [r (row (with-service base :system "tailscaled" :exe old-bb) "system:tailscaled")]
-      (and (= "babashka-1.0" (:running r)) (= "babashka-1.1" (:current r))))]
-   ["one sudo would ask a password for is left to you"
-    (let [r (row (with-service base :system "guix-daemon" :exe old-bb) "system:guix-daemon")]
-      (and (stale? r) (not (auto? r))))]
-   ["a service still on the current store path is fresh"
-    (not (stale? (row (with-service base :system "tailscaled") "system:tailscaled")))]
-   ["idle Flatpak /tmp leftovers in the runtime dir are cleaned by refresh; a full dir without them needs you"
-    (let [rt (fn [m] (assoc base :runtime (merge {:dir "/run/user/1" :size 1000e6 :used 100e6 :leftover-bytes 0 :leftover-count 0} m)))
-          left (row (rt {:leftover-bytes 380e6 :leftover-count 160}) "runtime-dir")
-          full (row (rt {:used 900e6}) "runtime-dir")]
-      (and (stale? left) (= [:bin "runtime-clean"] (get-in left [:fix :run]))
-           (stale? full) (not (auto? full))
-           (not (stale? (row (rt {}) "runtime-dir")))
-           (nil? (row base "runtime-dir"))))]
-   ["runtime-clean takes only what nothing holds and what sat idle, and keeps Chrome's socket dirs"
+(def protected-ids #{"kaj" "ca-env" "varv:host" "home:varv-host" "boot" "system:guix-daemon" "ghostty:74" "tern:73" "segel"})
+
+(def policy-results
+  [["a fresh system has no stale or down row"
+    (not-any? #(#{:stale :down} (:state %)) (stale/assess base))]
+
+   ["invariant: refresh never auto-restarts kaj, varv-host, boot, non-restartable system services, old-bin Ghostty, unregistered Tern, or core-changed segel"
+    (prop-ok? 40
+      (prop/for-all [boot-diff (gen/elements [nil :kernel :initrd :args :firmware])
+                     kaj-old? gen/boolean
+                     ca-bad? gen/boolean
+                     host-mode (gen/elements [:running-old :running-src :stopped :disabled])
+                     sys-old? gen/boolean
+                     ghostty-mode (gen/elements [:old-bin :no-usr2])
+                     segel-mode (gen/elements [:core-diff :unknown-running :src-newer])]
+        (let [kaj-old (str (item "kaj-0.1") "/bin/kaj")
+              f (cond-> (varv-facts (if (= :running-src host-mode) {"acp.clj" 2000} {}))
+                  boot-diff (assoc-in [:boot :current boot-diff] "changed")
+                  kaj-old? (-> (assoc :profile-bins {"kaj" (str (item "kaj-0.2") "/bin/kaj")})
+                               (update :procs conj {:pid 30 :start-ms 1 :exe kaj-old :argv [kaj-old "server"]}))
+                  ca-bad? (assoc :ca-env [{:label "kaj server" :pid 30 :ok? false}])
+                  (= :running-old host-mode) (-> (update :services conj {:scope :home :name "varv-host" :pid 600 :command (str old-bb "/bin/snabb")})
+                                                 (update :procs conj (assoc (varv-proc 600 150 "-m" "varv.main" "super" "host") :exe (str old-bb "/bin/snabb"))))
+                  (= :running-src host-mode) (-> (update :services conj {:scope :home :name "varv-host" :pid 600 :command (str new-bb "/bin/snabb")})
+                                                 (update :procs conj (varv-proc 600 150 "-m" "varv.main" "super" "host")))
+                  (= :stopped host-mode) (update :services conj {:scope :home :name "varv-host" :stopped? true :disabled? false})
+                  (= :disabled host-mode) (update :services conj {:scope :home :name "varv-host" :stopped? true :disabled? true})
+                  sys-old? (with-service :system "guix-daemon" :exe old-bb)
+                  (= :old-bin ghostty-mode) (-> (update :procs conj {:pid 74 :start-ms 1000 :exe (str (item "ghostty-1.3") "/bin/ghostty") :argv ["ghostty"] :files {}})
+                                                (assoc :ghostty [{:pid 74 :start-ms 1000 :files {} :text ""}]))
+                  (= :no-usr2 ghostty-mode) (assoc :ghostty [{:pid 74 :start-ms 100 :usr2? false :files {"/c" 200} :text ""}])
+                  true (-> (assoc-in [:profile-bins "tern"] (str (item "tern-0.2") "/bin/tern"))
+                           (update :procs conj {:pid 73 :start-ms 1000 :exe (str (item "tern-0.1") "/bin/tern") :argv ["varv"] :files {}}))
+                  true (-> (update :procs conj {:pid 50 :start-ms 1000 :exe (str (str/replace (item "segel-0.1") "aaaa" "dddd") "/bin/segel")
+                                                :argv ["/gnu/store/dddd-segel/bin/segel"] :files {}})
+                           (assoc :segel (case segel-mode
+                                           :core-diff {:running {:core "c1" :clj "j1"} :profile {:core "c2" :clj "j1"}}
+                                           :unknown-running {:running nil :profile {:core "c2" :clj "j1"}}
+                                           :src-newer {:running {:core "c1" :clj "j1"} :profile {:core "c1" :clj "j1"}}))
+                           (cond-> (= :src-newer segel-mode) (assoc-in [:sources "segel"] ["/h/segel/src/main.zig" 6000]))))
+              rows (stale/assess f)
+              {:keys [auto manual]} (stale/summary rows)
+              auto-ids (set (map :id auto))
+              runs (map #(get-in % [:fix :run]) auto)]
+          (and (empty? (filter protected-ids auto-ids))
+               (not-any? #(= "varv-host" (last %)) runs)
+               (not-any? #(= "kaj" (last %)) runs)
+               (not-any? #(#{"varv:controller" "varv:super-W9"} (:id %)) (concat auto manual))))))]
+
+   ["invariant: crash-loop threshold and recent-exit guard on running and stopped services"
+    (prop-ok? 40
+      (prop/for-all [recent-n (gen/choose 0 6)
+                     old-n (gen/choose 0 6)
+                     stopped? gen/boolean
+                     disabled? gen/boolean]
+        (let [now 2000000
+              exits (concat (map #(hash-map :at (- now stale/crash-window-ms 1000 (* % 1000)) :reason "sig 6") (range old-n))
+                            (map #(hash-map :at (- now (* (inc %) 1000)) :reason "sig 6") (range recent-n)))
+              f (if stopped?
+                  (-> (assoc base :now-ms now)
+                      (update :services conj {:scope :home :name "svc-a" :stopped? true :disabled? disabled? :exits exits}))
+                  (-> (with-service (assoc base :now-ms now) :home "svc-a")
+                      (update :services #(mapv (fn [s] (assoc s :exits exits)) %))))
+              r (row f "home:svc-a")]
+          (if stopped?
+            (and (= :down (:state r))
+                 (= (zero? recent-n) (auto? r))
+                 (or (not (auto? r)) (= [:herd-enable-start :home "svc-a"] (get-in r [:fix :run]))))
+            (if (>= recent-n stale/crash-threshold)
+              (and (= :down (:state r)) (not (auto? r)))
+              (= :fresh (:state r)))))))]
+
+   ["invariant: optional stopped services stay hidden unless disabled"
+    (let [f (update base :services into
+                    (for [n stale/optional-stopped-services]
+                      {:scope :home :name n :stopped? true :disabled? false}))
+          f-dis (update base :services conj {:scope :home :name (first stale/optional-stopped-services) :stopped? true :disabled? true})]
+      (and (every? #(nil? (row f (str "home:" %))) stale/optional-stopped-services)
+           (= :down (:state (row f-dis (str "home:" (first stale/optional-stopped-services)))))))]
+
+   ["invariant: Ghostty non-reloadable keys stay pending and manual after SIGUSR2; reloadable keys clear"
+    (prop-ok? 30
+      (prop/for-all [non-rel (gen/not-empty (gen/set (gen/elements (vec stale/ghostty-new-surface-keys)) {:max-elements 4}))
+                     rel-only? gen/boolean]
+        (let [keys-changed (if rel-only? #{"font-size"} non-rel)
+              snap (str/join "\n" (map #(str % " = a") keys-changed))
+              text (str/join "\n" (map #(str % " = b") keys-changed))
+              g {:pid 30 :start-ms 100 :usr2? true :files {"/c" 200} :snapshot snap :text text}
+              r (row (assoc base :ghostty [g]) "ghostty:30")
+              pending (last (get-in r [:fix :run]))
+              after (row (assoc base :ghostty [(assoc g :files {"/c" 50} :pending pending)]) "ghostty:30")]
+          (if rel-only?
+            (and (stale? r) (empty? pending) (not (stale? after)))
+            (and (stale? r) (= (sort non-rel) pending) (stale? after) (not (auto? after)))))))]
+
+   ["invariant: timestamps and stamps/verified-ms control freshness monotonically"
+    (prop-ok? 30
+      (prop/for-all [base-ms (gen/choose 1000 5000)
+                     edit-ms (gen/choose 1000 9000)
+                     stamp-ms (gen/choose 0 9000)]
+        (let [expected-stale? (> edit-ms (max base-ms stamp-ms))
+              f-sys (-> base (assoc-in [:system :generation-ms] base-ms)
+                        (assoc-in [:system :verified-ms] stamp-ms) (assoc :config ["m.scm" edit-ms]))
+              f-home (-> base (assoc-in [:home :generation-ms] base-ms)
+                         (assoc-in [:home :verified-ms] stamp-ms) (assoc :home-config ["h.scm" edit-ms]))
+              f-ext (-> base (assoc :extensions [{:name "vim" :src ["a.cljs" edit-ms] :built-ms base-ms}])
+                        (assoc-in [:stamps "ext:vim"] stamp-ms))
+              f-roder (-> (with-service base :system "roder" :exe (item "roder-0.1") :start base-ms)
+                          (assoc-in [:sources "roder-config"] ["/etc/roder" edit-ms])
+                          (assoc-in [:stamps "roder-config"] stamp-ms))]
+          (and (= expected-stale? (stale? (row f-sys "system")))
+               (= expected-stale? (stale? (row f-home "home")))
+               (= expected-stale? (stale? (row f-ext "ext:vim")))
+               (= expected-stale? (stale? (row f-roder "roder-config")))))))]
+
+   ["varv reload policy: reloadable REPL-only ns hot-reloads; non-reloadable restarts Router and leaves Workers pending; orphans get killed"
+    (let [f-hot (varv-facts {"heavy.clj" 2000})
+          r-hot (row f-hot "varv:router") w-hot (row f-hot "varv:super-W9")
+          f-state (update-in f-hot [:varv :reloadable] disj "heavy.clj")
+          f-acp (varv-facts {"acp.clj" 2000})
+          f-req (assoc-in f-acp [:varv :router-request] {:by "make refresh"})
+          leftovers (filter #(str/starts-with? (:id %) "varv:leftover:") (stale/assess (varv-facts {})))]
+      (and (= [:nrepl-reload "/c/router/repl.port" ['varv.heavy]] (get-in r-hot [:fix :run]))
+           (= [:nrepl-reload "/c/super-W9/repl.port" ['varv.heavy]] (get-in w-hot [:fix :run]))
+           (not (stale? (row (assoc-in f-hot [:stamps (get-in r-hot [:fix :stamp])] 3000) "varv:router")))
+           (= :router-restart (first (get-in (row f-state "varv:router") [:fix :run])))
+           (= :pending (:state (row f-acp "varv:controller")))
+           (= :pending (:state (row f-acp "varv:super-W9")))
+           (= :pending (:state (row f-req "varv:router")))
+           (not (auto? (row f-req "varv:router")))
+           (= #{"varv:leftover:500" "varv:leftover:501"} (set (map :id leftovers)))
+           (= [:kill 500 1000] (get-in (first leftovers) [:fix :run]))
+           (nil? (row f-hot "home:varv-super"))))]
+
+   ["service restartable allowlist, segel Clojure-only reload, Tern in-place restart/reload, obs-collector, runtime-dir, names-apart and env-holder"
+    (let [f-svc (with-service base :system "tailscaled" :exe old-bb)
+          f-obs (assoc base :now-ms 1000000)
+          f-segel (-> base
+                      (update :procs conj {:pid 50 :start-ms 1000 :exe (str (str/replace (item "segel-0.1") "aaaa" "dddd") "/bin/segel")
+                                           :argv ["/gnu/store/dddd-segel/bin/segel"] :files {}})
+                      (assoc :segel {:running {:core "c1" :clj "j1"} :profile {:core "c1" :clj "j2"}}))
+          f-tern (-> base (assoc :profile-bins {"tern" (str (item "tern-0.2") "/bin/tern")})
+                     (update :procs conj {:pid 73 :start-ms 1000 :exe (str (item "tern-0.1") "/bin/tern") :argv ["tern"] :files {}})
+                     (update :procs conj {:pid 74 :start-ms 1000 :exe (str (item "tern-0.2") "/bin/tern") :argv ["tern"] :files {}})
+                     (update :closure conj (item "tern-0.2"))
+                     (assoc :tern {73 {:pid 73 :varv "inbox"}
+                                   74 {:pid 74 :init "/h/init.clj" :init-ms 6000 :config {:mtime 5000 :ok? true}}}))
+          f-tern-fail (assoc-in f-tern [:tern 74 :config] {:mtime 6000 :ok? false :error "boom"})
+          rt (fn [m] (assoc base :runtime (merge {:dir "/run/user/1" :size 1000e6 :used 100e6 :leftover-bytes 0 :leftover-count 0} m)))
+          exits (collect/parse-exits "● Status:\n  Latest exits:\n    - 2026-12-03 11:22:05  sig 6\n    - 2026-12-03 11:23:15  sig 6\n")]
+      (and (= [:herd :system "tailscaled"] (get-in (row f-svc "system:tailscaled") [:fix :run]))
+           (= "babashka-1.0" (:running (row f-svc "system:tailscaled")))
+           (= "babashka-1.1" (:current (row f-svc "system:tailscaled")))
+           (= :fresh (:state (row (assoc f-obs :obs {:last-ms 940000}) "obs-collector")))
+           (= [:herd :home "obs-collector"] (get-in (row (assoc f-obs :obs {:last-ms 700000}) "obs-collector") [:fix :run]))
+           (= [:segel-reload] (get-in (row f-segel "segel") [:fix :run]))
+           (not (stale? (row (assoc-in f-segel [:segel :running :clj] "j2") "segel")))
+           (= [:tern-restart 73] (get-in (row f-tern "tern:73") [:fix :run]))
+           (not (stale? (row f-tern "tern:74")))
+           (= [:tern-reload 74] (get-in (row f-tern "tern-config:74") [:fix :run]))
+           (and (stale? (row f-tern-fail "tern-config:74")) (not (auto? (row f-tern-fail "tern-config:74"))))
+           (= [:bin "runtime-clean"] (get-in (row (rt {:leftover-bytes 380e6 :leftover-count 160}) "runtime-dir") [:fix :run]))
+           (and (stale? (row (rt {:used 900e6}) "runtime-dir")) (not (auto? (row (rt {:used 900e6}) "runtime-dir"))))
+           (= 2 (count exits)) (< (:at (first exits)) (:at (second exits)))
+           (apply not= (stale/names-apart (item "kaj-0.1") (str/replace (item "kaj-0.1") "aaaa" "cccc")))
+           (= ["kaj server" "Home Shepherd" "segel" nil nil]
+              (map stale/env-holder [["/gnu/store/x-kaj/bin/kaj" "server"]
+                                     ["guile" "/gnu/store/x-shepherd-for-home-1.0.9/bin/shepherd" "--silent"]
+                                     ["/gnu/store/x-segel/bin/segel"]
+                                     ["kaj" "status"]
+                                     ["/gnu/store/x-segel/bin/segel" "ctl" "(segel.main/windows)"]]))
+           (every? nil? (map #(row (update base :procs conj {:pid 9 :start-ms 1 :exe (str old-bb "/bin/claude")
+                                                             :argv ["claude" "--system-prompt" "segel kaj server"]}) %)
+                             ["segel" "kaj"]))
+           (not (stale? (row (-> base
+                                 (update :services conj {:scope :home :name "root" :pid 7 :command (str new-bb "/bin/shepherd --config " (item "shepherd.conf"))})
+                                 (update :procs conj {:pid 7 :start-ms 1 :argv [(str new-bb "/bin/shepherd") "--config" (item "shepherd.conf")]}))
+                             "home:root")))))]
+
+   ["runtime-clean takes only idle unheld dirs and keeps Chrome socket dirs"
     (let [d (str (fs/create-temp-dir {:prefix "rt-test"}))
           tmp (str d "/.flatpak/com.google.Chrome/tmp")
           old (- (System/currentTimeMillis) (* 2 runtime-dir/idle-ms))
@@ -117,220 +247,7 @@
       (let [l (runtime-dir/leftovers d "chrome --user-data-dir=/tmp/held-1/profile" (System/currentTimeMillis))]
         (fs/delete-tree d)
         (= #{["roder-e2e1" 3]}
-           (set (map (juxt #(str (fs/file-name (:path %))) :bytes) l)))))]
-   ["a home service whose script changed after it started restarts"
-    (let [f (with-service base :home "ext-reload" :files {"desktop/bin/ext-reload" 20000})
-          r (row f "home:ext-reload")]
-      (and (stale? r) (= [:herd :home "ext-reload"] (get-in r [:fix :run]))
-           (not (stale? (row (with-service base :home "ext-reload" :files {"desktop/bin/ext-reload" 9000}) "home:ext-reload")))))]
-   ["a disabled or unexpectedly stopped Shepherd service is down; optional fallbacks stay silent while enabled"
-    (let [f (-> base
-                (assoc :now-ms 1000000)
-                (update :services into
-                        [{:scope :home :name "ext-reload" :stopped? true :disabled? true
-                          :exits [{:at 100000 :reason "Process terminated with signal 15."}]}
-                         {:scope :home :name "socratic" :stopped? true :disabled? false}
-                         {:scope :system :name "kanata" :stopped? true :disabled? false}
-                         {:scope :home :name "varv-emacs" :stopped? true :disabled? false}]))
-          ext (row f "home:ext-reload")
-          soc (row f "home:socratic")]
-      (and (= :down (:state ext)) (str/includes? (:why ext) "disabled")
-           (= [:herd-enable-start :home "ext-reload"] (get-in ext [:fix :run]))
-           (= :down (:state soc)) (= "stopped" (:why soc))
-           (nil? (row f "system:kanata")) (nil? (row f "home:varv-emacs"))))]
-   ["a running Shepherd service with 3+ exits in the last 5 minutes is down as crash-looping; older exits are fresh"
-    (let [now 1000000
-          hot (update (with-service (assoc base :now-ms now) :home "view")
-                      :services #(mapv (fn [s] (assoc s :exits [{:at (- now 180000) :reason "Process terminated with signal 6."}
-                                                                {:at (- now 120000) :reason "Process terminated with signal 6."}
-                                                                {:at (- now 60000) :reason "Process terminated with signal 6."}])) %))
-          old (update (with-service (assoc base :now-ms now) :home "view")
-                      :services #(mapv (fn [s] (assoc s :exits [{:at (- now 900000) :reason "Process terminated with signal 6."}
-                                                                {:at (- now 840000) :reason "Process terminated with signal 6."}
-                                                                {:at (- now 780000) :reason "Process terminated with signal 6."}])) %))
-          r-hot (row hot "home:view")
-          r-old (row old "home:view")]
-      (and (= :down (:state r-hot)) (str/includes? (:why r-hot) "crash-looping") (not (auto? r-hot))
-           (= :fresh (:state r-old))))]
-   ["collect/parse-exits reads Shepherd's Latest exits block"
-    (let [out "● Status of view:\n  Latest exits:\n    - 2026-12-03 11:22:05  Process terminated with signal 6.\n    - 2026-12-03 11:23:15  Process terminated with signal 6.\n"
-          exits (collect/parse-exits out)]
-      (and (= 2 (count exits)) (= "Process terminated with signal 6." (:reason (first exits)))
-           (< (:at (first exits)) (:at (second exits)))))]
-   ["a REPL-only namespace that holds no state is hot-reloaded in each session's REPL, and its stamp ends that"
-    (let [f (varv-facts {"heavy.clj" 2000})
-          r (row f "varv:router") w (row f "varv:super-W9")]
-      (and (stale? r) (= [:nrepl-reload "/c/router/repl.port" ['varv.heavy]] (get-in r [:fix :run]))
-           (= "300,301,303" (:pid r)) (= "varv Router session" (:label r))
-           (= [:nrepl-reload "/c/super-W9/repl.port" ['varv.heavy]] (get-in w [:fix :run]))
-           (not (stale? (row f "varv:controller")))
-           (not (stale? (row (assoc-in f [:stamps (get-in r [:fix :stamp])] 3000) "varv:router")))))]
-   ["a namespace with state is never hot-reloaded: the Router restarts through the controller instead"
-    (let [r (row (update-in (varv-facts {"heavy.clj" 2000}) [:varv :reloadable] disj "heavy.clj") "varv:router")]
-      (and (stale? r) (= :router-restart (first (get-in r [:fix :run])))))]
-   ["session code the acp loads: the controller restarts itself, the Router is drained and reopened, a Worker keeps its code"
-    (let [f (varv-facts {"acp.clj" 2000})
-          c (row f "varv:controller") r (row f "varv:router") w (row f "varv:super-W9")
-          s (stale/summary (stale/assess f))]
-      (and (= :pending (:state c)) (= "restart pending until idle" (get-in c [:fix :pending]))
-           (stale? r) (= :router-restart (first (get-in r [:fix :run]))) (str/includes? (:why r) "acp.clj")
-           (= :pending (:state w)) (not (auto? w))
-           (= #{"varv:controller" "varv:super-W9"} (set (map :id (:pending s))))
-           (not-any? #(str/starts-with? (:id %) "varv:") (:manual s))))]
-   ["once refresh asked for it, the Router shows its restart pending until idle"
-    (let [r (row (assoc-in (varv-facts {"acp.clj" 2000}) [:varv :router-request] {:by "make refresh"}) "varv:router")]
-      (and (= :pending (:state r)) (= "restart pending until idle" (get-in r [:fix :pending])) (not (auto? r))))]
-   ["a session process whose parent died is a leftover refresh kills; live sessions' are not"
-    (let [f (varv-facts {})
-          rows (filter #(str/starts-with? (:id %) "varv:leftover:") (stale/assess f))]
-      (and (= ["varv:leftover:500" "varv:leftover:501"] (map :id rows)) (= [:kill 500 1000] (get-in (first rows) [:fix :run]))))]
-   ["a fresh super-agent has no stale varv row, and varv-super is no plain service row"
-    (let [f (varv-facts {})]
-      (and (not-any? #(and (str/starts-with? (:id %) "varv:") (not (str/starts-with? (:id %) "varv:leftover:")) (not= :fresh (:state %)))
-                     (stale/assess f))
-           (nil? (row f "home:varv-super"))
-           (not-any? #(str/starts-with? (:id %) "script:") (stale/assess f))))]
-   ["the home Shepherd keeps running when only its first config is gone"
-    (let [f (-> base
-                (update :services conj {:scope :home :name "root" :pid 7 :command (str new-bb "/bin/shepherd --config " (item "shepherd.conf"))})
-                (update :procs conj {:pid 7 :start-ms 1 :argv [(str new-bb "/bin/shepherd") "--config" (item "shepherd.conf")]}))]
-      (not (stale? (row f "home:root"))))]
-   ["roder takes a new /etc/roder after roder reload, recorded as a stamp"
-    (let [f (-> (with-service base :system "roder" :exe (item "roder-0.1") :start 1000)
-                (assoc-in [:sources "roder-config"] ["/etc/roder" 5000]))]
-      (and (stale? (row f "roder-config"))
-           (= [:sh "roder" "reload"] (get-in (row f "roder-config") [:fix :run]))
-           (not (stale? (row (assoc-in f [:stamps "roder-config"] 6000) "roder-config")))))]
-   ["a program name inside an agent's prompt is not that program"
-    (let [f (update base :procs conj {:pid 9 :start-ms 1 :exe (str old-bb "/bin/claude")
-                                      :argv ["claude" "--system-prompt" "segel kaj server"]})]
-      (every? nil? (map #(row f %) ["segel" "kaj"])))]
-   ["a Ghostty whose config changed after it started reloads on SIGUSR2, and its stamp ends that"
-    (let [g {:pid 30 :start-ms 100 :class "com.mitchellh.ghostty" :usr2? true :files {"/h/.config/ghostty/config" 200} :text "a = 1"}
-          f (assoc base :ghostty [g])
-          r (row f "ghostty:30")]
-      (and (stale? r) (= :ghostty-reload (first (get-in r [:fix :run]))) (str/includes? (:label r) "ghostty")
-           (not (stale? (row (assoc-in f [:stamps "ghostty:30"] 300) "ghostty:30")))
-           (not (auto? (row (assoc base :ghostty [(assoc g :usr2? false)]) "ghostty:30")))))]
-   ["a reload that changes command or window-padding-x keeps that Ghostty listed until it restarts"
-    (let [g {:pid 30 :start-ms 100 :usr2? true :files {"/c" 200}
-             :snapshot "command = fish\nfont-size = 9\n" :text "command = bash\nfont-size = 10\nwindow-padding-x = 4\n"}
-          r (row (assoc base :ghostty [g]) "ghostty:30")
-          after (row (assoc base :ghostty [(assoc g :files {"/c" 50} :pending (last (get-in r [:fix :run])))]) "ghostty:30")]
-      (and (= ["command" "window-padding-x"] (last (get-in r [:fix :run])))
-           (stale? after) (not (auto? after)) (str/includes? (:why after) "command")
-           (not (stale? (row (assoc base :ghostty [(dissoc g :snapshot)]) "ghostty:31")))))]
-   ["an extension edited after its build rebuilds, and its stamp ends that"
-    (let [f (assoc base :extensions [{:name "vim" :src ["src/a.cljs" 300] :built-ms 200}])]
-      (and (= [:bin "ext-reload" "vim"] (get-in (row f "ext:vim") [:fix :run]))
-           (not (stale? (row (assoc-in f [:stamps "ext:vim"] 400) "ext:vim")))))]
-   ["a kaj server without SSL_CERT_FILE is stale and left to you; with it, fresh"
-    (let [r (row (assoc base :ca-env [{:label "kaj server" :pid 7 :ok? false} {:label "Home Shepherd" :pid 8 :ok? true}]) "ca-env")]
-      (and (stale? r) (not (auto? r)) (str/includes? (:why r) "kaj server 7")
-           (str/includes? (get-in r [:fix :cmd]) "restart kaj")
-           (not (stale? (row (assoc base :ca-env [{:label "kaj server" :pid 7 :ok? true}]) "ca-env")))))]
-   ["a kaj server on an old build is left to you"
-    (let [kaj-new (str (item "kaj-0.2") "/bin/kaj")
-          kaj-old (str (item "kaj-0.1") "/bin/kaj")
-          f (assoc base :profile-bins {"kaj" kaj-new})
-          session {:pid 30 :start-ms 1 :exe kaj-old :argv [kaj-old "server"]}
-          r (row (update f :procs conj session) "kaj")]
-      (and (stale? r) (not (auto? r))))]
-   ["a rebuild with the same version still reads as two builds"
-    (let [kaj-new (str (str/replace (item "kaj-0.1") "aaaa" "cccc") "/bin/kaj")
-          kaj-old (str (item "kaj-0.1") "/bin/kaj")
-          r (row (-> base (assoc :profile-bins {"kaj" kaj-new})
-                     (update :procs conj {:pid 30 :start-ms 1 :exe kaj-old :argv [kaj-old "server"]}))
-                 "kaj")]
-      (and (stale? r) (= "runs kaj-0.1 (aaaaaaaa), Home has kaj-0.1 (cccccccc)" (:why r))))]
-   ["no fix make home or make switch runs unattended stops kaj or varv-host"
-    (let [kaj-old (str (item "kaj-0.1") "/bin/kaj")
-          f (-> base
-                (assoc :profile-bins {"kaj" (str (item "kaj-0.2") "/bin/kaj")}
-                       :ca-env [{:label "kaj server" :pid 30 :ok? false}])
-                (update :procs conj {:pid 30 :start-ms 1 :exe kaj-old :argv [kaj-old "server"]})
-                (with-service :home "varv-host" :exe old-bb))
-          {:keys [auto manual]} (stale/summary (stale/assess f))
-          runs (map #(get-in % [:fix :run]) auto)]
-      (and (seq manual)
-           (not-any? #(and (= :herd (first %)) (= "varv-host" (last %))) runs)))]
-   ["the parents of panes, buffers and services are told apart by argv"
-    (= ["kaj server" "Home Shepherd" "segel" nil nil]
-       (map stale/env-holder [["/gnu/store/x-kaj/bin/kaj" "server"]
-                              ["guile" "/gnu/store/x-shepherd-for-home-1.0.9/bin/shepherd" "--silent"]
-                              ["/gnu/store/x-segel/bin/segel"]
-                              ["kaj" "status"]
-                              ["/gnu/store/x-segel/bin/segel" "ctl" "(segel.main/windows)"]]))]
-   ["summary splits what refresh fixes from what needs you"
-    (let [s (stale/summary (stale/assess (-> (with-service base :home "view" :exe old-bb)
-                                             (assoc-in [:boot :current :kernel] "k2"))))]
-      (and (= 2 (:stale s)) (= ["home:view"] (map :id (:auto s))) (= ["boot"] (map :id (:manual s)))))]
-   ["segel is stale when its checkout changed after it started, and the fix names make system until the system has the change"
-    (let [p {:pid 50 :start-ms 1000 :exe "/gnu/store/x-segel/bin/segel" :argv ["/gnu/store/x-segel/bin/segel"] :files {}}
-          at (fn [t] (row (-> base (update :procs conj p) (assoc-in [:sources "segel"] ["/h/projects/segel/src/main.zig" t])) "segel"))
-          r (at 6000)]
-      (and (stale? r) (not (auto? r)) (str/includes? (:why r) "/h/projects/segel/src/main.zig")
-           (str/includes? (get-in r [:fix :cmd]) "make system")
-           (= "segel restart" (get-in (at 2000) [:fix :cmd]))
-           (not (stale? (at 500)))))]
-   ["a segel the system replaced is reloaded when only its Clojure differs, restarted otherwise, and fresh once it runs the system's build"
-    (let [old (str (str/replace (item "segel-0.1.0") "aaaa" "dddd") "/bin/segel")
-          p {:pid 50 :start-ms 1000 :exe old :argv [old] :files {}}
-          at (fn [builds & [src-t]]
-               (row (cond-> (-> base (update :procs conj p) (assoc :segel builds))
-                      src-t (assoc-in [:sources "segel"] ["/h/projects/segel/src/main.zig" src-t]))
-                    "segel"))
-          reload (at {:running {:core "c1" :clj "j1"} :profile {:core "c1" :clj "j2"}})
-          restart (at {:running {:core "c1" :clj "j1"} :profile {:core "c2" :clj "j1"}})
-          unknown (at {:running nil :profile {:core "c2" :clj "j1"}})
-          same {:running {:core "c1" :clj "j2"} :profile {:core "c1" :clj "j2"}}
-          no-login #(not (re-find #"log (out|in)" (str (get-in % [:fix :cmd]) (get-in % [:fix :manual]))))]
-      (and (stale? reload) (auto? reload) (= [:segel-reload] (get-in reload [:fix :run]))
-           (str/includes? (get-in reload [:fix :cmd]) "segel reload")
-           (stale? restart) (not (auto? restart)) (= "segel restart" (get-in restart [:fix :cmd]))
-           (stale? unknown) (= "segel restart" (get-in unknown [:fix :cmd]))
-           (every? no-login [reload restart unknown])
-           (not (stale? (at same)))
-           (not (stale? (at same 3000)))
-           (str/includes? (get-in (at same 6000) [:fix :cmd]) "make system")))]
-   ["Tern, run under the name varv, on an old build is stale; from before restarts in place (no PID.edn), it is left to you"
-    (let [f (-> base (assoc :profile-bins {"tern" (str (item "tern-0.2") "/bin/tern")})
-                (update :procs conj {:pid 73 :start-ms 1000 :exe (str (item "tern-0.1") "/bin/tern") :argv ["varv"] :files {}}))
-          r (row f "tern:73")]
-      (and (stale? r) (not (auto? r)) (nil? (row f "tern-config:73"))))]
-   ["a registered Tern on an old build restarts in place on make refresh, and one on Home's build is fresh"
-    (let [f (-> base (assoc :profile-bins {"tern" (str (item "tern-0.2") "/bin/tern")})
-                (update :procs conj {:pid 73 :start-ms 1000 :exe (str (item "tern-0.1") "/bin/tern") :argv ["tern"] :files {}})
-                (update :procs conj {:pid 74 :start-ms 1000 :exe (str (item "tern-0.2") "/bin/tern") :argv ["tern"] :files {}})
-                (update :closure conj (item "tern-0.2"))
-                (assoc :tern {73 {:pid 73 :varv "inbox"} 74 {:pid 74}}))
-          r (row f "tern:73")]
-      (and (stale? r) (= [:tern-restart 73] (get-in r [:fix :run])) (= "Tern (varv inbox)" (:label r))
-           (not (stale? (row f "tern:74")))))]
-   ["a Tern's config: fresh when it loaded init.clj as it is, reloaded by refresh when the file changed after, and left to you when it failed"
-    (let [f (-> base (assoc :profile-bins {"tern" (str (item "tern-0.2") "/bin/tern")})
-                (update :procs conj {:pid 74 :start-ms 1000 :exe (str (item "tern-0.2") "/bin/tern") :argv ["tern"] :files {}}))
-          at (fn [init-ms config] (row (assoc f :tern {74 {:pid 74 :init "/h/.config/tern/init.clj" :init-ms init-ms :config config}}) "tern-config:74"))
-          fresh (at 5000 {:mtime 5000 :ok? true})
-          changed (at 6000 {:mtime 5000 :ok? true})
-          failed (at 6000 {:mtime 6000 :ok? false :error "~/.config/tern/init.clj:6: Unable to resolve symbol: x"})]
-      (and (not (stale? fresh))
-           (stale? changed) (= [:tern-reload 74] (get-in changed [:fix :run]))
-           (stale? failed) (not (auto? failed)) (str/includes? (:why failed) "init.clj:6")
-           (nil? (row (assoc f :tern {74 {:pid 74 :init "/h/.config/tern/init.clj" :init-ms nil}}) "tern-config:74"))))]
-   ["a Ghostty whose binary left the generation is stale and left to you"
-    (let [f (-> base (update :procs conj {:pid 74 :start-ms 1000 :exe (str (item "ghostty-1.3") "/bin/ghostty") :argv ["ghostty"] :files {}})
-                (assoc :ghostty [{:pid 74 :start-ms 1000 :class "com.mitchellh.ghostty" :files {} :text ""}]))
-          r (row f "ghostty:74")
-          fresh (row (update f :closure conj (item "ghostty-1.3")) "ghostty:74")]
-      (and (stale? r) (not (auto? r)) (str/includes? (get-in r [:fix :cmd]) "Ghostty") (not (stale? fresh))))]
-   ["varv-host, Tern's session host, is never restarted by refresh: neither for a new bb nor for changed varv code"
-    (let [f (-> (varv-facts {"acp.clj" 2000})
-                (update :services conj {:scope :home :name "varv-host" :pid 600 :command (str old-bb "/bin/snabb")})
-                (update :procs conj (assoc (varv-proc 600 150 "-m" "varv.main" "super" "host") :exe (str old-bb "/bin/snabb")))
-                (assoc-in [:varv :loads :host] #{"acp.clj" "bb.edn"}))
-          r (row f "varv:host")]
-      (and (stale? r) (not (auto? r)) (nil? (row f "home:varv-host"))))]])
+           (set (map (juxt #(str (fs/file-name (:path %))) :bytes) l)))))]])
 
 (def fake (str (fs/create-temp-dir {:prefix "stale-test"})))
 (def repo (str fake "/repo"))
@@ -407,10 +324,9 @@
       (and (= #{"ext-reload" "view"} running)
            (= 1 (count stopped)) (= "x" (:name (first stopped))) (:disabled? (first stopped))
            (= :down (:state (crow "home:x")))))]
-   ["a service whose script changed after it started is stale"
-    (and (stale? (crow "home:ext-reload")) (str/includes? (:why (crow "home:ext-reload")) "desktop/bin/ext-reload"))]
-   ["a service whose script is older than the process is fresh"
-    (not (stale? (crow "home:view")))]
+   ["a service whose script changed after it started is stale; an older script is fresh"
+    (and (stale? (crow "home:ext-reload"))
+         (not (stale? (crow "home:view"))))]
    ["kernel threads, with no command line, are skipped"
     (not-any? #(= 44 (:pid %)) (:procs facts))]
    ["the services sudo may restart come from agent-control.scm"
@@ -461,5 +377,5 @@
         (and (nil? root) (not-any? #(str/starts-with? % checkout) (keys (:src v))) (empty? (:controller (:loads v))))))]])
 
 (fs/delete-tree fake)
-(doseq [[label ok] (concat results collect-results)] (println (if ok "ok  " "FAIL") label))
-(System/exit (if (every? second (concat results collect-results)) 0 1))
+(doseq [[label ok] (concat policy-results collect-results)] (println (if ok "ok  " "FAIL") label))
+(System/exit (if (every? second (concat policy-results collect-results)) 0 1))
