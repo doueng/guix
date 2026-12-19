@@ -143,7 +143,15 @@
            (get-in dec [:rows-map 0])))
     (is (= [{:fg 0xFFA6E3A1 :bg 0xFF2E1E1E :attrs 0 :text "skal> "}]
            (get-in dec [:rows-map 4])))
-    (is (nil? (kaj/parse-delta-header (byte-array 10))))))
+    (is (nil? (kaj/parse-delta-header (byte-array 21)))))
+  (testing "u16 changed-rows supports tall panes (>255 rows up to MAX_ROWS=512)"
+    (let [rows-map (into {} (for [r (range 300)] [r [{:text (str "row-" r)}]]))
+          raw (kaj/encode-delta-frame {:pane-id 2 :gen 9 :cols 80 :rows 300
+                                       :keyframe? true :rows-map rows-map})
+          dec (kaj/decode-delta-frame raw)]
+      (is (= 300 (:changed-rows dec)))
+      (is (= 300 (count (:rows-map dec))))
+      (is (= "row-299" (-> dec :rows-map (get 299) first :text))))))
 
 (deftest kaj-ws-backpressure-coalescing-and-sub-reset
   (let [mk (fn [pid gen txt]

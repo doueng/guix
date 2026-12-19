@@ -99,13 +99,13 @@
     :else nil))
 
 (defn decode-delta
-  "Decode Kaj's 20-byte binary PhoneDeltaHeader + RLE RowDelta runs via DataView.
+  "Decode Kaj's 22-byte binary PhoneDeltaHeader + RLE RowDelta runs via DataView.
   Accepts a raw ArrayBuffer (binary WebSocket frame), Uint8Array, or base64 string."
   [src]
   (when-let [bytes (->uint8-array src)]
     (let [dv (js/DataView. (.-buffer bytes) (.-byteOffset bytes) (.-byteLength bytes))
           blen (.-byteLength dv)]
-      (when (>= blen 20)
+      (when (>= blen 22)
         (let [pane-id (.getUint16 dv 0 true)
               gen (+ (.getUint32 dv 2 true) (* 4294967296 (.getUint32 dv 6 true)))
               cols (.getUint16 dv 10 true)
@@ -113,8 +113,8 @@
               cursor-x (.getInt16 dv 14 true)
               cursor-y (.getInt16 dv 16 true)
               flags (.getUint8 dv 18)
-              changed (.getUint8 dv 19)]
-          (loop [i 0 pos 20 acc {}]
+              changed (.getUint16 dv 20 true)]
+          (loop [i 0 pos 22 acc {}]
             (if (or (>= i changed) (> (+ pos 4) blen))
               {:pane-id pane-id
                :gen gen

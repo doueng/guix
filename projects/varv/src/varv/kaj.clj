@@ -91,11 +91,13 @@
     (try (.decode (Base64/getDecoder) ^String b64)
          (catch IllegalArgumentException _ nil))))
 
+(def ^:const phone-header-len 22)
+
 (defn parse-delta-header
-  "Parse Kaj's 20-byte little-endian PhoneDeltaHeader from raw BYTES, or nil if truncated."
+  "Parse Kaj's 22-byte little-endian PhoneDeltaHeader from raw BYTES, or nil if truncated."
   [^bytes b]
-  (when (and (bytes? b) (>= (alength b) 20))
-    (let [bb (.order (ByteBuffer/wrap b 0 20) ByteOrder/LITTLE_ENDIAN)
+  (when (and (bytes? b) (>= (alength b) phone-header-len))
+    (let [bb (.order (ByteBuffer/wrap b 0 phone-header-len) ByteOrder/LITTLE_ENDIAN)
           pane-id (bit-and 0xFFFF (.getShort bb 0))
           gen (.getLong bb 2)
           cols (bit-and 0xFFFF (.getShort bb 10))
@@ -103,7 +105,7 @@
           cursor-x (int (.getShort bb 14))
           cursor-y (int (.getShort bb 16))
           flags (bit-and 0xFF (.get bb 18))
-          changed-rows (bit-and 0xFF (.get bb 19))]
+          changed-rows (bit-and 0xFFFF (.getShort bb 20))]
       {:pane-id pane-id
        :gen gen
        :cols cols
@@ -124,7 +126,7 @@
     (let [n (alength b)
           bb (.order (ByteBuffer/wrap b) ByteOrder/LITTLE_ENDIAN)
           changed (:changed-rows hdr)]
-      (loop [i 0 pos 20 rows-map {}]
+      (loop [i 0 pos phone-header-len rows-map {}]
         (if (or (>= i changed) (> (+ pos 4) n))
           (assoc hdr :rows-map rows-map)
           (let [row-idx (bit-and 0xFFFF (.getShort bb pos))
@@ -153,9 +155,9 @@
                   (bit-or (if keyframe? phone-flag-keyframe 0)
                           (if cursor-vis? phone-flag-cursor-vis 0)
                           (if has-structured-val? phone-flag-has-structured-val 0)))
-        ordered (take 255 (sort-by key rows-map))
+        ordered (take 512 (sort-by key rows-map))
         out (ByteArrayOutputStream.)
-        hdr-buf (.order (ByteBuffer/allocate 20) ByteOrder/LITTLE_ENDIAN)]
+        hdr-buf (.order (ByteBuffer/allocate phone-header-len) ByteOrder/LITTLE_ENDIAN)]
     (.putShort hdr-buf 0 (unchecked-short pane-id))
     (.putLong hdr-buf 2 (long gen))
     (.putShort hdr-buf 10 (unchecked-short cols))
@@ -163,7 +165,8 @@
     (.putShort hdr-buf 14 (unchecked-short cursor-x))
     (.putShort hdr-buf 16 (unchecked-short cursor-y))
     (.put hdr-buf 18 (unchecked-byte flags))
-    (.put hdr-buf 19 (unchecked-byte (count ordered)))
+    (.put hdr-buf 19 (byte 0))
+    (.putShort hdr-buf 20 (unchecked-short (count ordered)))
     (.write out (.array hdr-buf))
     (doseq [[row-idx runs] ordered]
       (let [rh (.order (ByteBuffer/allocate 4) ByteOrder/LITTLE_ENDIAN)]
