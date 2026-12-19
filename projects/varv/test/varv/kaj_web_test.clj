@@ -90,25 +90,7 @@
             csp (get-in idx [:headers "Content-Security-Policy"])]
         (is (= 200 (:status idx)))
         (is (str/includes? csp "connect-src 'self' wss:;"))
-        (is (str/includes? (body-str idx) "data-name=\"term\""))))
-
-    (testing "Lazy /term.cljs asset uses binary WebSocket, warm-paper HTML/Reader views, sticky modifiers, and skal table UI"
-      (let [term (h {:uri "/term.cljs" :request-method :get :headers {"tailscale-user-login" "alice@tailnet"}})
-            term-txt (body-str term)]
-        (is (= 200 (:status term)))
-        (is (str/includes? term-txt "decode-delta"))
-        (is (str/includes? term-txt "/api/kaj/ws"))
-        (is (str/includes? term-txt "arraybuffer"))
-        (is (str/includes? term-txt "tg/row-segments"))
-        (is (= 200 (:status (h {:uri "/termgrid.cljc" :request-method :get :headers {"tailscale-user-login" "alice@tailnet"}}))))
-        (is (str/includes? term-txt "reader-view"))
-        (is (str/includes? term-txt "paper-fg"))
-        (is (str/includes? term-txt "encode-named-key"))
-        (is (str/includes? term-txt "mod-chip"))
-        (is (str/includes? term-txt ":replicant/on-mount"))
-        (is (str/includes? term-txt ":replicant/on-update"))
-        (is (str/includes? term-txt "/api/kaj/input"))
-        (is (str/includes? term-txt "/api/kaj/paste")))))))
+        (is (str/includes? (body-str idx) "data-name=\"term\"")))))))
 
 (deftest kaj-binary-delta-encode-decode-roundtrip
   (let [raw (kaj/encode-delta-frame

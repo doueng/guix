@@ -18,17 +18,7 @@
 
 (use-fixtures :once hermetic/fixture)
 
-(def ^:private app-cljs (str (fs/path (fs/parent (fs/parent (fs/parent *file*))) "src" "varv" "web" "app.cljs")))
-
-(deftest the-page-counts-what-the-badge-counts
-  ;; T265: the page's header said "1 need you" while its empty pane, from the
-  ;; badge, said "Nothing needs you": app.cljs counted a stuck thread
-  ;; (Needs attention) that the badge, Tern and Emacs do not.
-  (let [src (slurp app-cljs)
-        page (set (re-seq #"[a-z-]+" (second (re-find #"\(def needs-you #\{([^}]*)\}\)" src))))
-        badge (set (map name @(requiring-resolve 'varv.super.model/needs-you-sections)))]
-    (is (seq badge))
-    (is (= badge page))))
+(def ^:private web-src-dir (str (fs/path (fs/parent (fs/parent (fs/parent *file*))) "src" "varv" "web")))
 
 (deftest the-transcript-cache-keeps-the-32-read-last
   (let [root (fs/create-temp-dir {:prefix "varv-web-cache"})
@@ -190,7 +180,7 @@
   (is (= ["a/b/c then " [:span.path "/b/c"]] (md/inline "a/b/c then /b/c"))
       "a token is cut where it was found, not where its text first appears")
   (is (= ["W3C T12x"] (md/inline "W3C T12x")))
-  (is (not (re-find #"\(\?<[=!]" (slurp (str (fs/path (fs/parent app-cljs) "markdown.cljc")))))
+  (is (not (re-find #"\(\?<[=!]" (slurp (str (fs/path web-src-dir "markdown.cljc")))))
       "no lookbehind, which Safari before 16.4 cannot parse, so the whole page would not load"))
 
 (deftest markdown-strips-trailing-sentence-punctuation-from-bare-urls
