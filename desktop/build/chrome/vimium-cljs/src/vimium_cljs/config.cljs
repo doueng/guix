@@ -22,7 +22,10 @@
   "A page whose URL matches :pattern (* is any text) gets no keys when :pass-keys is
   empty; otherwise only the keys in :pass-keys go to the page."
   [{:pattern "https?://go.dev/*" :pass-keys ""}
-   {:pattern "https?://www.typelit.io/*" :pass-keys ""}])
+   {:pattern "https?://www.typelit.io/*" :pass-keys ""}
+   ;; The varv Inbox steps one thread per j or k itself.
+   {:pattern "https://asahi-guix.*.ts.net:8443/*" :pass-keys "jk"}
+   {:pattern "http://(127.0.0.1|localhost):8766/*" :pass-keys "jk"}])
 
 (def search-url
   "Where text typed in the Vomnibar goes when it is not a URL or an engine keyword."

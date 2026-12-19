@@ -3,6 +3,7 @@
             [clojure.string :as str]
             [vimium-cljs.commands :as commands]
             [vimium-cljs.config :as config]
+            [vimium-cljs.exclusions :as x]
             [vimium-cljs.keys :as k]))
 
 (deftest key-mappings-are-well-formed
@@ -40,3 +41,8 @@
   (is (str/starts-with? config/search-url "https://"))
   (is (pos? config/scroll-step))
   (is (or (nil? config/new-tab-url) (string? config/new-tab-url))))
+
+(deftest the-varv-inbox-takes-j-and-k
+  (doseq [url ["https://asahi-guix.tailbf68ad.ts.net:8443/#T12" "http://127.0.0.1:8766/" "http://localhost:8766/#inbox"]]
+    (is (= {:enabled true :pass-keys "jk"} (x/rule-for-url config/exclusions url)) url))
+  (is (nil? (x/rule-for-url config/exclusions "https://asahi-guix.tailbf68ad.ts.net/")) "only the Inbox's port"))
