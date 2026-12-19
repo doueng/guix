@@ -39,7 +39,7 @@
                  :scroll-speed 1.0
                  :scroll-axis-lock true
                  :dwt true
-                 :dwt-ms 250}]))
+                 :dwt-ms 180}]))
 
 (some-> (resolve 'segel.core/set-cursor!)
         deref
