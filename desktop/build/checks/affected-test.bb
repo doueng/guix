@@ -12,7 +12,7 @@
       files ["Makefile"]
       count-lines (fn [] (if (fs/exists? marker) (count (str/split-lines (slurp marker))) 0))]
   (try
-    (with-redefs [c/cache-dir (fn [] (fs/path cache))
+    (with-redefs [c/cache-dir (fn [] (fs/path cache)) ; test-hygiene: ok, isolate temp cache dir and tracked-files boundary
                   c/tracked-files (fn [] files)]
       (let [s1 (command-stamp rules files ok-cmd)
             s2 (command-stamp rules files ok-cmd)

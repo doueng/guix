@@ -40,7 +40,7 @@
     (loop []
       (let [s (str (kctl "read" (str pane)))]
         (cond (re-find pat s) true
-              (< (System/currentTimeMillis) end) (do (Thread/sleep 50) (recur))
+              (< (System/currentTimeMillis) end) (do (Thread/sleep 50) (recur)) ; test-hygiene: ok, poll live jjui TUI output
               :else (do (println "  wait" re "timed out; screen tail:" (pr-str (take-last 5 (str/split-lines s)))) false))))))
 
 (defn press [pane & keys]
@@ -57,7 +57,7 @@
 (try
   (loop [i 0]
     (when (and (< i 80) (not (kctl "status")))
-      (Thread/sleep 50)
+      (Thread/sleep 50) ; test-hygiene: ok, wait for live jjui TUI input settle
       (recur (inc i))))
   (let [pane (:id (first (:tabs (kctl "status"))))]
     (fs/create-sym-link (str tmp "/cfg/jjui") (str root "/desktop/configs/jjui"))

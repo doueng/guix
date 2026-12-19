@@ -29,19 +29,19 @@
           "-device virtio-serial-pci -chardev socket,id=c0,host=127.0.0.1,port=4445,server=on,wait=off "
           "-device virtconsole,chardev=c0 -monitor tcp:127.0.0.1:4444,server,nowait'"
           " > qemu.log 2>&1 < /dev/null &"))
-(Thread/sleep 3000)
+(Thread/sleep 3000) ; test-hygiene: ok, wait for QEMU VM monitor socket startup
 (def tunnel (p/process ["ssh" "-o" "BatchMode=yes" "-N" "-L" "14444:127.0.0.1:4444" "-L" "14445:127.0.0.1:4445" host]))
-(Thread/sleep 3000)
+(Thread/sleep 3000) ; test-hygiene: ok, wait for SSH tunnel to QEMU VM
 
 (def serial (Socket. "127.0.0.1" 14445))
 (def sbuf (StringBuilder.))
 (future (let [in (.getInputStream serial)] (loop [] (let [b (.read in)] (when (>= b 0) (locking sbuf (.append sbuf (char b))) (recur))))))
 (defn serial-text [] (locking sbuf (str sbuf)))
-(defn wait-serial [re ms] (let [end (+ (System/currentTimeMillis) ms)] (loop [] (cond (re-find re (serial-text)) true (> (System/currentTimeMillis) end) false :else (do (Thread/sleep 500) (recur))))))
+(defn wait-serial [re ms] (let [end (+ (System/currentTimeMillis) ms)] (loop [] (cond (re-find re (serial-text)) true (> (System/currentTimeMillis) end) false :else (do (Thread/sleep 500) (recur)))))) ; test-hygiene: ok, poll QEMU VM serial console
 (def mon (Socket. "127.0.0.1" 14444))
 (def mon-out (.getOutputStream mon))
 (future (let [in (.getInputStream mon)] (loop [] (when (>= (.read in) 0) (recur)))))
-(defn monitor [cmd] (.write mon-out (.getBytes (str cmd "\n"))) (.flush mon-out) (Thread/sleep 250))
+(defn monitor [cmd] (.write mon-out (.getBytes (str cmd "\n"))) (.flush mon-out) (Thread/sleep 250)) ; test-hygiene: ok, pace QEMU monitor sendkey commands
 
 (def marker (atom 0))
 (defn sh-vm [cmd & [ms]]
@@ -56,11 +56,11 @@
         (let [s (subs (serial-text) start) i (str/index-of s tag)]
           (cond i (str/trim (str/replace (subs s 0 i) #"\r|\u001b\[\?2004[hl]" ""))
                 (> (System/currentTimeMillis) end) (str "TIMEOUT " cmd)
-                :else (do (Thread/sleep 300) (recur))))))))
+                :else (do (Thread/sleep 300) (recur)))))))) ; test-hygiene: ok, poll QEMU VM serial command completion
 
 (defn shot [name]
   (monitor (str "screendump " rdir "/" name ".ppm"))
-  (Thread/sleep 2000)
+  (Thread/sleep 2000) ; test-hygiene: ok, wait for QEMU screendump PPM flush
   (ssh (str "cd " rdir " && guix shell netpbm -- pnmtopng " name ".ppm > " name ".png 2>/dev/null"))
   (p/shell {:continue true} "scp" "-q" (str host ":" rdir "/" name ".png") (str out "/" name ".png"))
   (p/shell {:continue true} "scp" "-q" (str host ":" rdir "/" name ".ppm") (str out "/" name ".ppm"))
@@ -92,7 +92,7 @@
   (check "VM booted to a root shell on ttyAMA0" (wait-serial #"(?m)root@greetvm.*[#] ?$" 1500000))
   (sh-vm "stty -echo; bind 'set enable-bracketed-paste off'; export PS1='# '")
   (log "uptime" (sh-vm "cat /proc/uptime"))
-  (let [ready (loop [i 0] (let [s (sh-vm "cat /var/lib/segel-greeter/greeter.log 2>/dev/null")] (if (or (re-find #"(?i)ready" s) (> i 120)) s (do (Thread/sleep 5000) (recur (inc i))))))]
+  (let [ready (loop [i 0] (let [s (sh-vm "cat /var/lib/segel-greeter/greeter.log 2>/dev/null")] (if (or (re-find #"(?i)ready" s) (> i 120)) s (do (Thread/sleep 5000) (recur (inc i))))))] ; test-hygiene: ok, poll QEMU VM greeter readiness
     (log "greeter.log:" ready)
     (check "segel --greeter reported ready" (boolean (re-find #"(?i)ready" ready))))
   (log "greetd.log:" (sh-vm "tail -20 /var/log/greetd.log"))
@@ -105,29 +105,29 @@
                 (< (count-px ppm [0 (* 3 (quot h 4)) (quot w 4) h] accent) 200)))
     (check "the wallpaper shows"
            (and ppm (< (count-px ppm [0 0 w h] (near [17 17 27])) (* 0.5 w h)))))
-  (type! "wrong") (key! "ret") (Thread/sleep 15000)
+  (type! "wrong") (key! "ret") (Thread/sleep 15000) ; test-hygiene: ok, wait for PAM rejection in QEMU VM
   (shot "02-wrong")
   (check "wrong password: greeter still up, no alice session"
          (let [s (sh-vm "loginctl list-sessions --no-legend; pgrep -u alice . | wc -l")] (log s) (str/ends-with? (str/trim s) "0")))
-  (key! "caps_lock") (type! "x") (Thread/sleep 4000)
+  (key! "caps_lock") (type! "x") (Thread/sleep 4000) ; test-hygiene: ok, wait for QEMU VM greeter redraw
   (shot "03-caps")
-  (key! "ctrl-u") (key! "caps_lock") (Thread/sleep 2000)
+  (key! "ctrl-u") (key! "caps_lock") (Thread/sleep 2000) ; test-hygiene: ok, wait for QEMU VM greeter redraw
   (log "restart greetd:" (sh-vm "herd restart greetd 2>&1 | tail -2"))
-  (Thread/sleep 30000)
+  (Thread/sleep 30000) ; test-hygiene: ok, wait for greetd restart in QEMU VM
   (log "procs after restart:" (sh-vm "ps -eo user,pid,etimes,args | grep -E 'greetd|segel|tuigreet' | grep -v grep"))
   (check "greeter back after greetd restart" (re-find #"segel" (sh-vm "pgrep -u greeter -a segel")))
   (shot "04-after-restart")
-  (type! "test") (key! "ret") (Thread/sleep 45000)
+  (type! "test") (key! "ret") (Thread/sleep 45000) ; test-hygiene: ok, wait for QEMU VM user session startup
   (let [s (sh-vm "loginctl list-sessions --no-legend; ps -u alice -o pid,args | head")]
     (log s)
     (check "right password: alice's session runs segel" (boolean (re-find #"segel" s))))
   (shot "05-session")
   (sh-vm "pkill -TERM -u alice -x segel")
-  (Thread/sleep 40000)
+  (Thread/sleep 40000) ; test-hygiene: ok, wait for QEMU VM logout return to greeter
   (check "logout returns to the greeter" (re-find #"segel" (sh-vm "pgrep -u greeter -a segel")))
   (shot "06-after-logout")
   (sh-vm "pkill -SEGV -u greeter -x segel")
-  (Thread/sleep 30000)
+  (Thread/sleep 30000) ; test-hygiene: ok, wait for QEMU VM tuigreet fallback
   (let [s (sh-vm "ps -eo user,args | grep -E 'tuigreet|segel' | grep -v grep; tail -5 /var/lib/segel-greeter/greeter.log")]
     (log s)
     (check "a crashed greeter falls back to tuigreet" (boolean (re-find #"tuigreet" s))))

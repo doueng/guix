@@ -37,7 +37,7 @@
           (cond
             (zero? (:exit res)) :ready
             (>= i 40) (throw (ex-info "factd did not respond to ping" {:res res}))
-            :else (do (Thread/sleep 50) (recur (inc i))))))
+            :else (do (Thread/sleep 50) (recur (inc i)))))) ; test-hygiene: ok, poll factd daemon socket readiness
       (let [st (p/sh [bin "status" "--runtime-dir" rdir])]
         (assert (zero? (:exit st)) (str "status failed: " st))
         (let [m (edn/read-string (:out st))]

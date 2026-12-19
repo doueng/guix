@@ -22,7 +22,7 @@
 (let [shepherd (p/process {:out (str dir "/out") :err (str dir "/err")}
                           "shepherd" "-I" "-s" sock "-c" (str dir "/init.scm") "-l" (str dir "/log"))]
   (try
-    (loop [n 0] (when (and (< n 100) (not (fs/exists? sock))) (Thread/sleep 100) (recur (inc n))))
+    (loop [n 0] (when (and (< n 100) (not (fs/exists? sock))) (Thread/sleep 100) (recur (inc n)))) ; test-hygiene: ok, poll test shepherd socket startup
     (let [before (status)
           program (str/trim (:out (p/shell {:dir repo :out :string} guix "repl" "-L" "modules" "--"
                                            "desktop/build/switch/activate-test.scm")))

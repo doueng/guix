@@ -196,7 +196,7 @@
       (spit (str tmp) payload)
       (let [s256 (ap/digest-hex :sha256 tmp)
             s512 (ap/digest-hex :sha512 tmp)]
-        (with-redefs [ap/download-file! (fn [_ path] (spit path payload))
+        (with-redefs [ap/download-file! (fn [_ path] (spit path payload)) ; test-hygiene: ok, stub network download and guix-hash boundary
                       ap/guix-hash (fn [_ _] fake-hash-1)]
           (is (= fake-hash-1 (ap/hash-url! {:guix "guix"}
                                            {:name "x" :download-url "u" :verify-algo :sha256 :verify-digest s256})))
@@ -221,7 +221,7 @@
                   :overrides [] :vendored []})]
     (try
       (spit pf initial)
-      (with-redefs [ap/package-source-uri (fn [_ item] (str "https://example/" (:name item)))
+      (with-redefs [ap/package-source-uri (fn [_ item] (str "https://example/" (:name item))) ; test-hygiene: ok, stub network/guix build boundary to test rollback
                     check/sh (fn [& _] fake-hash-1)
                     ap/build-expr! (fn [_ name _]
                                      (when (= name "bad")
@@ -265,7 +265,7 @@
           (pins/write-pins! pf {:packages [] :overrides []
                                 :vendored [{:kind :vendored :dir "sub" :name "sub"
                                             :repo "o/r" :commit c1 :apply :merge}]})
-          (with-redefs [check/checkout! (fn [_ _] upstream-git)]
+          (with-redefs [check/checkout! (fn [_ _] upstream-git)] ; test-hygiene: ok, point remote checkout boundary at local temp git repo
             (let [res (ap/apply-vendored! {:home (str dir) :repo local-repo :pins-file pf}
                                           {:name "sub" :dir "sub" :repo "o/r"
                                            :current c1 :latest c2 :apply :merge})]
@@ -309,7 +309,7 @@
                {:name "b" :ref "app/b" :build "222222222222" :origin "other" :installation "system"}
                {:name "c" :ref "app/c" :build "333333333333" :origin "flathub" :installation "user"}]
         calls (atom [])]
-    (with-redefs [check/flatpak-remote-refs
+    (with-redefs [check/flatpak-remote-refs ; test-hygiene: ok, stub external flatpak remote boundary for error isolation
                   (fn [installation remote]
                     (swap! calls conj [installation remote])
                     (if (= "other" remote)

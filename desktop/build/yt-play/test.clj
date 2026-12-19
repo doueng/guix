@@ -22,7 +22,7 @@
       (is (= "other" (:targetId (y/pick-page-target (butlast ts))))))))
 
 (deftest browser
-  (with-redefs [y/home "/home/me"
+  (with-redefs [y/home "/home/me" ; test-hygiene: ok, stub home and runtime-dir paths for browser-env isolation check
                 y/runtime-dir (constantly "/run/user/7")]
     (let [e (y/browser-env)
           args (str/split (get e "CHROME_UNIFIED_ARGS") #" ")]

@@ -35,7 +35,7 @@
 
 (check (nil? (pf/last-run "unrelated\nlines")) "a log without a start is no run")
 
-(with-redefs [pf/beatdropd-log (constantly nil)
+(with-redefs [pf/beatdropd-log (constantly nil) ; test-hygiene: ok, stub live system log/herd/pw probes for fail-closed check
               pf/herd-status (constantly nil)
               pf/pw-objects (constantly nil)]
   (let [by-name (into {} (map (juxt first second) (pf/checks)))]

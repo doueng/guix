@@ -67,7 +67,7 @@ context.objects = [
   (loop [n 0]
     (cond (pred) true
           (> n 100) (do (check false (str "waited 10 s for " what)) false)
-          :else (do (Thread/sleep 100) (recur (inc n))))))
+          :else (do (Thread/sleep 100) (recur (inc n)))))) ; test-hygiene: ok, poll live PipeWire/beatdropd daemon readiness
 
 (defn nodes [env]
   (let [{:keys [out]} (run env "pw-dump")]
@@ -101,11 +101,11 @@ context.objects = [
                          "-P" "{ node.name = beatdrop-test-src node.autoconnect = false }" (str file)])]
     (when (wait-for "pw-cat's node" #(node-id env "beatdrop-test-src"))
       (dsp-ports! env (node-id env "beatdrop-test-src") "Output")
-      (Thread/sleep 200)
+      (Thread/sleep 200) ; test-hygiene: ok, wait for PipeWire DSP port settle
       ;; Link nodes (not ports) so both channels start together.
       (run env "pw-link" "beatdrop-test-src" "beatdropd.speakers")
       (deref cat 10000 nil)
-      (Thread/sleep 300))))
+      (Thread/sleep 300)))) ; test-hygiene: ok, wait for PipeWire audio drain
 
 (defn f32s [path]
   (let [b (fs/read-all-bytes path)
@@ -173,7 +173,7 @@ context.objects = [
           (check (= want (frames-without-silence (f32s (str dir "/out1.f32")))) "an app's stream reaches the daemon bit for bit")
           (check (every? #(= "1.000000" (:mvsc %)) (log-lines (str dir "/log1"))) "mvsc is 1 at full volume")
           (run env "pw-cli" "s" (str sink) "Props" "{ \"channelVolumes\": [ 0.125, 0.125 ] }")
-          (Thread/sleep 300)
+          (Thread/sleep 300) ; test-hygiene: ok, wait for PipeWire volume prop propagation
           (check (= [0.125 0.125] (:channelVolumes (props env sink)))
                  "the sink reports the volume it was set to (wpctl steps from it)")
           (let [n (count (log-lines (str dir "/log1"))) b (count (f32s (str dir "/out1.f32")))]
@@ -184,7 +184,7 @@ context.objects = [
               (check (= want (frames-without-silence (drop b (f32s (str dir "/out1.f32")))))
                      "PipeWire does not scale the samples as well (unity gain)")))
           (run env "pw-cli" "s" (str sink) "Props" "{ \"mute\": true }")
-          (Thread/sleep 300)
+          (Thread/sleep 300) ; test-hygiene: ok, wait for PipeWire mute prop propagation
           (check (true? (:mute (props env sink))) "the sink reports mute (wpctl toggles from it)")
           (let [n (count (log-lines (str dir "/log1"))) b (count (f32s (str dir "/out1.f32")))]
             (play! env input)
@@ -192,10 +192,10 @@ context.objects = [
               (check (and (seq new) (every? #(= 3 (:flags %)) (butlast new))) "muted packets carry the muted flag")
               (check (= b (count (f32s (str dir "/out1.f32")))) "no samples reach the daemon while muted")))
           (run env "pw-cli" "s" (str sink) "Props" "{ \"mute\": false }")
-          (Thread/sleep 300)
+          (Thread/sleep 300) ; test-hygiene: ok, wait for PipeWire unmute prop propagation
           (check (false? (:mute (props env sink))) "the sink reports unmute")
           (stop! m1)
-          (Thread/sleep 400)
+          (Thread/sleep 400) ; test-hygiene: ok, wait for mock daemon teardown before restart
           (mockd! 2)
           (wait-for "the restarted mock" #(fs/exists? sock))
           (play! env input)

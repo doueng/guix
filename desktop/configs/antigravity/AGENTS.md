@@ -17,3 +17,14 @@ In any repo with `.jj`:
   ```
   If `default@` is non-empty or off-line, leave it alone and report the command to take it.
 - On completion without landing, report workspace name, path, change ID(s), and cleanup (`jj workspace forget <name>` + delete directory).
+
+## Testing policy
+
+- **No hand-written example or mock unit tests** outside four allowed categories:
+  1. Pure parse / codec / boundary / overflow edge cases
+  2. Static schema / config / grammar / contract invariants
+  3. Thin real-boundary integration (temp dirs, temp `jj`/`git` repos, fake `/proc`, state handoffs)
+  4. Minimized regression reproducers for real bugs (when not already subsumed by a property/DST/Malm check)
+- **Preferred verification:** deterministic simulation testing (DST), property-based testing with reach assertions (PBT+reach), differential testing, Malm/Z3 verified cores, fuzzing, and thin live E2E against real processes.
+- **No unlinked `.qnt` specs:** every `.qnt` model (outside `docs/` and `test/fixtures/`) must be wired into `checks.edn`, `bb.edn`, or a verification script.
+- **No untagged `with-redefs` or `Thread/sleep` in tests:** avoid mocking internals or wall-clock sleeps; if a real boundary stub or live-daemon poll is unavoidable, document it with `; test-hygiene: ok, <reason>`.

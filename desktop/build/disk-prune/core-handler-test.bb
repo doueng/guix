@@ -31,7 +31,7 @@
   (check "it is written whole and sparse" (and (= (* 3 1024 1024) (fs/size f))
                                                (< (parse-long (re-find #"^\d+" (:out (p/sh "du" "-B1" f)))) 1048576)))
   (check "only its owner reads it" (= "rw-------" (fs/posix->str (fs/posix-file-permissions f)))))
-(doseq [i (range 3 10)] (Thread/sleep 1100) (dump! i "18446744073709551615" "p" "core-bytes"))
+(doseq [i (range 3 10)] (Thread/sleep 1100) (dump! i "18446744073709551615" "p" "core-bytes")) ; test-hygiene: ok, distinct 1s core-dump timestamps
 (check "after 8 dumps it keeps the newest five" (= (map #(str "core.p." % ".1700000000") (range 5 10)) (cores)))
 (fs/delete-tree tmp)
 (if (pos? @failures) (System/exit 1) (println "all passed"))

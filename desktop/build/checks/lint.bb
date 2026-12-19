@@ -94,6 +94,56 @@
         [n why] (chrome-guard/hazards (slurp (str c/root "/" f)))]
     (str f ":" n ": " why " (or say why it is safe: chrome-guard: ok, ...)")))
 
+(def test-hygiene-ok #";\s*test-hygiene:\s*ok,\s*\S+")
+
+(defn test-hygiene-file? [f]
+  (and (re-find #"\.(bb|clj|cljs)$" f)
+       (or (re-find #"[-_]test\.(bb|clj|cljs)$" f)
+           (re-find #"/test\.(bb|clj|cljs)$" f)
+           (re-find #"(^|/)test/" f))))
+
+(def test-hygiene-rules
+  [{:rx #"\((?:clojure\.core/)?with-redefs(?:-fn)?\b"
+    :why "with-redefs in test; prefer real boundaries/DST/PBT (or justify: ; test-hygiene: ok, <reason>)"}
+   {:rx #"\((?:java\.lang\.)?Thread/sleep\b"
+    :why "Thread/sleep in test; prefer virtual clocks/readiness polls (or justify: ; test-hygiene: ok, <reason>)"}])
+
+(defn test-hygiene-hits [text]
+  (for [[i [above line]] (map-indexed vector (partition 2 1 (cons "" (str/split-lines text))))
+        :when (and (not (re-find #"^\s*;" line))
+                   (not (or (re-find test-hygiene-ok line) (re-find test-hygiene-ok above))))
+        {:keys [rx why]} test-hygiene-rules
+        :when (re-find rx line)]
+    [(inc i) why]))
+
+(defn orphaned-qnt-problems []
+  (let [qnts (filter #(and (str/ends-with? % ".qnt")
+                           (not (re-find #"^docs/|(?:^|/)test/(?:.*/)?fixtures/" %)))
+                     files)
+        refs (filter #(or (re-find #"(?:^|/)(?:checks|bb|suites)\.edn$" %)
+                          (re-find #"(?:^|/)Makefile$" %)
+                          (re-find #"(?:^|/)(?:verify|check)[^/]*\.(?:bb|clj|cljs)$" %))
+                     files)
+        ref-texts (mapv (fn [r] [r (slurp (str c/root "/" r))]) refs)]
+    (for [q (sort qnts)
+          :let [q-name (str (fs/file-name q))
+                q-dir (str (fs/parent q))]
+          :when (not-any? (fn [[r txt]]
+                            (or (str/includes? txt q)
+                                (and (or (= (str (fs/parent r)) q-dir)
+                                         (str/starts-with? q-dir (str (fs/parent r) "/"))
+                                         (str/starts-with? r "desktop/build/checks/"))
+                                     (str/includes? txt q-name))))
+                          ref-texts)]
+      (str q ": orphaned .qnt spec; reference it from checks.edn, bb.edn, or a verification script"))))
+
+(defn test-hygiene-problems []
+  (concat
+   (for [f (sort (filter test-hygiene-file? files))
+         [n why] (test-hygiene-hits (slurp (str c/root "/" f)))]
+     (str f ":" n ": " why))
+   (orphaned-qnt-problems)))
+
 (defn build-output-problems []
   (let [{:keys [exit out err]} (c/sh {:in (str/join "\n" (c/tracked-files))}
                                      "git" "check-ignore" "--no-index" "--stdin" "-v")]
@@ -107,6 +157,7 @@
   [["scheme" scheme-problems]
    ["build-output" build-output-problems]
    ["hazards" hazard-problems]
+   ["test-hygiene" test-hygiene-problems]
    ["ext-reload" ext-reload-problems]
    ["tests" rule-test-problems]
    ["pbt" pbt-coverage-problems]
@@ -133,7 +184,7 @@
    ["checks.edn" #(c/rule-problems files)]])
 
 (def ^:private reads-tree
-  #{"babashka" "no-shell" "json" "edn" "hazards" "resolve" "parinfer"
+  #{"babashka" "no-shell" "json" "edn" "hazards" "test-hygiene" "resolve" "parinfer"
     "snabb-only" "ext-reload" "scheme" "build-output" "design"})
 
 (let [readers (into {} (for [[n f] steps :when (reads-tree n)] [n (future (doall (f)))]))
@@ -143,6 +194,6 @@
       results (->> steps (mapv start) (mapv (fn [[n f]] [n @f])))
       failed (filter (comp seq second) results)]
   (doseq [[n problems] results]
-    (println (format "%-10s %s" n (if (seq problems) "FAIL" "ok")))
+    (println (format "%-12s %s" n (if (seq problems) "FAIL" "ok")))
     (doseq [p problems] (println (str "  " (str/replace p "\n" "\n  ")))))
   (System/exit (if (seq failed) 1 0)))

@@ -61,13 +61,13 @@
     (loop []
       (let [s (str (kctl "read" (str pane)))]
         (cond (str/includes? s needle) true
-              (< (System/currentTimeMillis) end) (do (Thread/sleep 50) (recur))
+              (< (System/currentTimeMillis) end) (do (Thread/sleep 50) (recur)) ; test-hygiene: ok, poll live kaj pane output
               :else false)))))
 
 (try
   (loop [i 0]
     (when (and (< i 80) (not (kctl "status")))
-      (Thread/sleep 50)
+      (Thread/sleep 50) ; test-hygiene: ok, poll live kaj server startup
       (recur (inc i))))
   (let [pane (:id (first (:tabs (kctl "status"))))]
     (kctl "input" (str pane) (mux/b64 "obs\r"))

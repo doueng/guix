@@ -38,7 +38,7 @@
                       (fn []
                         (let [t0 (System/currentTimeMillis)
                               i0 (str (java.time.Instant/now))
-                              _ (Thread/sleep 3600000) ;; 1 virtual hour in 0ms real time!
+                              _ (Thread/sleep 3600000) ; test-hygiene: ok, verifies snabb.sim virtual 1h sleep jump in 0ms wall time
                               t1 (System/currentTimeMillis)
                               r1 (rand)
                               u1 (str (random-uuid))

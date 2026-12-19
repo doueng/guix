@@ -189,7 +189,7 @@
                      (if (= "read" (first args)) (:out r) (json/parse-string (:out r) true)))))
           _ (loop [i 0]
               (when (and (< i 80) (not (kctl "status")))
-                (Thread/sleep 50)
+                (Thread/sleep 50) ; test-hygiene: ok, poll live kaj server startup
                 (recur (inc i))))
           repos (fn [& args] (apply p/sh {:env kenv :continue true} bin args))
           status (fn [] (kctl "status"))
@@ -207,7 +207,7 @@
                              ok (and s (str/includes? s (str "here-" n))
                                      (not-any? #(str/includes? s (str "here-" %)) (remove #{n} names)))]
                          (cond ok true
-                               (< (System/currentTimeMillis) end) (do (Thread/sleep 50) (recur))
+                               (< (System/currentTimeMillis) end) (do (Thread/sleep 50) (recur)) ; test-hygiene: ok, poll live jjui TUI screen
                                :else false)))))
           titled? (fn [] (= ["jjui"] (map :title (jj-tabs))))
           press (fn [& ks]
@@ -228,7 +228,7 @@
       (press "[")
       (check "[ goes back, round the start to the last repo" (shows? "zeta") (some-> (first (jj-tabs)) :id screen))
       (press "w")
-      (Thread/sleep 300)
+      (Thread/sleep 300) ; test-hygiene: ok, wait for live jjui workspace picker render
       (let [s (some-> (first (jj-tabs)) :id screen)
             [header & rows] (str/split-lines (:out (repos "ls" "--tsv")))
             col (fn [text] (some #(str/index-of % text) (str/split-lines (str s))))
@@ -261,7 +261,7 @@
                [entries (:err r)])
         (check "picking in it shows the pick in the jj tab" (and (zero? (:exit r)) (shows? "guix")) (:err r)))
       (press "q")
-      (Thread/sleep 500)
+      (Thread/sleep 500) ; test-hygiene: ok, wait for live jjui process exit after quit
       (let [r (repos "show" "alpha")]
         (check "repos show remakes a jj tab whose jjui quit" (and (zero? (:exit r)) (shows? "alpha") (= 1 (count (jj-tabs)))) [(:err r) (jj-tabs)])))
     (finally

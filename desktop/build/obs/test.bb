@@ -59,7 +59,7 @@
 
 (binding [span/*dir* (str tmp "/spans")]
   (span/record! "make-switch" 1000 5000 {:status "error" :attrs {:exit 2}})
-  (span/with-span "stale.refresh" {:what "x"} (Thread/sleep 5))
+  (span/with-span "stale.refresh" {:what "x"} (Thread/sleep 5)) ; test-hygiene: ok, measure nonzero wall-clock span duration
   (try (span/with-span "boom" {} (throw (ex-info "no" {}))) (catch Exception _))
   (span/begin! "make-home")
   (span/begin! "make-home")
@@ -106,7 +106,7 @@
     (assoc r :edn (try (edn/read-string (:out r)) (catch Exception _ nil)))))
 (fs/create-dirs (str tmp "/live"))
 (obs "collect")
-(Thread/sleep 1100)
+(Thread/sleep 1100) ; test-hygiene: ok, separate two live obs collect samples for CPU delta
 (obs "collect")
 
 (def results

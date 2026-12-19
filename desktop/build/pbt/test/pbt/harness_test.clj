@@ -57,12 +57,12 @@
 
 (deftest the-guard-refuses-files-outside-the-generators
   (let [s (h/suite :roder-engine)]
-    (with-redefs [h/accepted (constantly {:property-sha (h/property-sha s)})]
+    (with-redefs [h/accepted (constantly {:property-sha (h/property-sha s)})] ; test-hygiene: ok, stub accepted ledger boundary
       (is (empty? (h/guard-problems s ["desktop/build/roder/test/roder/gens/sequences.clj"])))
       (is (= [[:outside-allowlist "desktop/build/roder/test/roder/property_test.clj"]]
              (vec (h/guard-problems s ["desktop/build/roder/test/roder/gens/sequences.clj"
                                        "desktop/build/roder/test/roder/property_test.clj"])))))
-    (with-redefs [h/accepted (constantly {:property-sha "0000000000000000"})]
+    (with-redefs [h/accepted (constantly {:property-sha "0000000000000000"})] ; test-hygiene: ok, stub accepted ledger boundary
       (is (some #(= :properties-changed (first %))
                 (h/guard-problems s ["desktop/build/roder/test/roder/gens/sequences.clj"]))))))
 
@@ -98,7 +98,7 @@
       (testing "the counter module agrees with counter-step"
         (is (empty? (:divergences (mbt/replay spec 8 :seed 2 :max-steps 10)))))
       (testing "a broken inc diverges"
-        (with-redefs [counter-step (fn [n action] (if (= "inc" action) n 0))]
+        (with-redefs [counter-step (fn [n action] (if (= "inc" action) n 0))] ; test-hygiene: ok, inject step mutant to verify divergence detection
           (is (seq (:divergences (mbt/replay spec 8 :seed 2 :max-steps 10))))))
       (finally (babashka.fs/delete-tree dir)))))
 

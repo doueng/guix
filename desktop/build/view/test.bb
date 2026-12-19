@@ -55,7 +55,7 @@
           stamp-url (str origin "/stamp?path=" (java.net.URLEncoder/encode (str src) "UTF-8"))]
       (run {} "--no-open" (str src))
       (let [before (:body (GET stamp-url))]
-        (Thread/sleep 20)
+        (Thread/sleep 20) ; test-hygiene: ok, advance filesystem mtime before re-saving
         (spit (str src) "# Two\n")
         (is (not= before (:body (GET stamp-url))))
         (is (str/includes? (:body (GET (view src))) "Two"))))))
@@ -120,7 +120,7 @@
         (is (str/includes? page "<script>") "poller appended without </body>"))
       (let [stamp-url (str origin "/stamp?path=" (java.net.URLEncoder/encode (str src) "UTF-8"))
             before (:body (GET stamp-url))]
-        (Thread/sleep 20)
+        (Thread/sleep 20) ; test-hygiene: ok, advance filesystem mtime before re-saving
         (spit (str src) "<h1>Changed</h1>")
         (is (not= before (:body (GET stamp-url))))
         (is (str/includes? (:body (GET (view src))) "Changed"))))))
@@ -164,7 +164,7 @@
                                 "@(promise)"))
           src (fs/path (html-fixture d) "doc.html")]
       (try
-        (loop [n 0] (when (and (< n 100) (not= 200 (:status (GET (str stale-origin "/health"))))) (Thread/sleep 100) (recur (inc n))))
+        (loop [n 0] (when (and (< n 100) (not= 200 (:status (GET (str stale-origin "/health"))))) (Thread/sleep 100) (recur (inc n)))) ; test-hygiene: ok, poll subprocess HTTP /health
         (is (= 404 (:status (GET (str stale-origin "/view?path=" (java.net.URLEncoder/encode (str src) "UTF-8"))))))
         (let [{:keys [out err exit]} (run {"VIEW_PORT" (str stale-port)} "--no-open" (str src))
               page (GET (str/trim out))]

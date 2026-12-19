@@ -4,29 +4,12 @@
             [clojure.string :as str]))
 (load-file "desktop/bin/keyguide")
 (load-file "desktop/bin/keyleader")
-(require '[segel-ipc :as segel])
 
 (alter-var-root #'keyleader/config-path (constantly (constantly "desktop/configs/keybindings/leader.edn")))
 (alter-var-root #'keyguide/config-path (constantly (constantly "desktop/configs/keybindings/bindings.edn")))
 (def leader-grammar (keyleader/load-grammar))
 
-(defn palette-run [answers]
-  (let [answers (atom answers) ran (atom [])]
-    (with-redefs [keylog/log! (fn [& _] nil)
-                  keyleader/spawn! (fn [argv] (swap! ran conj argv))
-                  keyleader/run! (fn [argv & _] (swap! ran conj (vec argv)) "")
-                  segel/dispatch! (fn [d] (swap! ran conj d))
-                  keyguide/execute! (fn [argv] (swap! ran conj argv))]
-      (doseq [label @answers]
-        (keyleader/run-desktop-entry! leader-grammar
-                                      (:value (some #(when (= label (:label %)) %) (keyleader/desktop-entries leader-grammar))))))
-    @ran))
-
-(deftest palette-closes-a-window-without-asking
-  (is (= [["window.close"]] (palette-run ["Close window"]))))
-
-(deftest palette-runs-leader-entries-and-skips-focus-moves
-  (is (= [["~/.local/bin/custom-launcher"]] (palette-run ["Find file, launch app or switch workspace"])))
+(deftest palette-skips-focus-moves
   (is (not-any? #(= "leader:w h" (:value %)) (keyleader/desktop-entries leader-grammar))
       "the leader's focus moves are left out; the guide's Ctrl+Alt chords teach them"))
 

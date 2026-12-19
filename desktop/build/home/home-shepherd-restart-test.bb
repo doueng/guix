@@ -41,7 +41,7 @@
                 (when (try (str/includes? (slurp (str % "/cmdline")) conf) (catch Exception _ false)) (parse-long pid)))
              (filter #(re-matches #"\d+" (str (fs/file-name %))) (fs/list-dir "/proc")))))
 (defn napper-running? [] (str/includes? (:out (herd "status" "napper")) "running"))
-(defn wait-for [f ms] (loop [n (quot ms 100)] (cond (f) true (zero? n) false :else (do (Thread/sleep 100) (recur (dec n))))))
+(defn wait-for [f ms] (loop [n (quot ms 100)] (cond (f) true (zero? n) false :else (do (Thread/sleep 100) (recur (dec n)))))) ; test-hygiene: ok, poll live shepherd daemon
 
 (assert (not= (str (fs/home)) home))
 (def results (atom []))
@@ -60,7 +60,7 @@
       (check "its Shepherds log inside the sandbox" (fs/exists? (str state-dir "/shepherd/shepherd.log")))))
   (finally
     (herd "stop" "root")
-    (Thread/sleep 300)
+    (Thread/sleep 300) ; test-hygiene: ok, wait for shepherd restart settle
     (doseq [pid (shepherd-pids)] (p/sh {:continue true} "kill" (str pid)))
     (when (some (complement second) @results) (println (slurp (str tmp "/out.log"))))
     (fs/delete-tree tmp)))

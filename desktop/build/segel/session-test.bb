@@ -25,7 +25,7 @@
 
 (defn wait-for [pred ms]
   (let [end (+ (System/currentTimeMillis) ms)]
-    (loop [] (or (pred) (when (< (System/currentTimeMillis) end) (Thread/sleep 100) (recur))))))
+    (loop [] (or (pred) (when (< (System/currentTimeMillis) end) (Thread/sleep 100) (recur)))))) ; test-hygiene: ok, poll live segel/dbus subprocesses
 
 (defn unit []
   (let [dir (str (fs/create-temp-dir {:prefix "segel-session-test-"}))
@@ -96,7 +96,7 @@
 (defn kill-matching! [pattern]
   (let [pids #(remove str/blank? (str/split-lines (:out (p/sh "pgrep" "-f" pattern))))]
     (doseq [pid (pids)] (p/sh "kill" pid))
-    (Thread/sleep 1000)
+    (Thread/sleep 1000) ; test-hygiene: ok, grace window between SIGTERM and SIGKILL in live E2E cleanup
     (doseq [pid (pids)] (p/sh "kill" "-9" pid))))
 
 (defn e2e [pkg]
@@ -142,7 +142,7 @@
             (ctl "(segel.default/spawn! (str (System/getenv \"HOME\") \"/.local/bin/chrome-unified\"))")
             (let [mapped? (wait-for #(str/includes? (str (ctl "(mapv :class (segel.main/windows))")) "google-chrome") 30000)]
               (check "Chrome from the launcher maps in segel" mapped? (ctl "(mapv :class (segel.main/windows))"))
-              (Thread/sleep 3000)
+              (Thread/sleep 3000) ; test-hygiene: ok, verify live segel stays up after Chrome maps
               (check "segel is still up after Chrome opened" (p/alive? w) (session-log dir))))
           (kill-matching! profile)
           (let [segel-pid (first (children (.pid (:proc w))))]

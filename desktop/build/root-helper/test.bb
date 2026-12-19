@@ -171,7 +171,7 @@
            (String. (.array buf) 0 (max n 0)))
          (finally (.close ch)))))
 
-(defn eventually [f] (loop [n 0] (cond (f) true (< n 40) (do (Thread/sleep 50) (recur (inc n))) :else false)))
+(defn eventually [f] (loop [n 0] (cond (f) true (< n 40) (do (Thread/sleep 50) (recur (inc n))) :else false))) ; test-hygiene: ok, poll live root-helper daemon
 
 (let [root (str (fs/create-temp-dir {:prefix "root-helper-daemon-"}))
       knob (str root "/sys/class/power_supply/macsmc-battery/charge_control_end_threshold")

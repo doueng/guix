@@ -30,7 +30,7 @@
 (defn eventually [f]
   (loop [n 0]
     (cond (f) true
-          (< n 60) (do (Thread/sleep 50) (recur (inc n)))
+          (< n 60) (do (Thread/sleep 50) (recur (inc n))) ; test-hygiene: ok, poll live biogate daemon sockets
           :else false)))
 
 (defn hex-encode [^String s]
@@ -64,7 +64,7 @@
                     n (.read ch buf)
                     line (str/trim (String. (.array buf) 0 (max n 0)))]
                 (swap! received conj line)
-                (when (pos? delay-ms) (Thread/sleep delay-ms))
+                (when (pos? delay-ms) (Thread/sleep delay-ms)) ; test-hygiene: ok, simulate hardware sensor latency for 500ms settle guard
                 (.write ch (java.nio.ByteBuffer/wrap (.getBytes (str reply "\n")))))
               (finally (.close ch))))
           (recur))
@@ -213,7 +213,7 @@
           (check "root-helper v2 refuses bare socket reboot"
                  (str/includes? (unix-ask rh-sock "reboot") "CapTokenV1"))
           (spit (str rh-root "/run/root-helper/requests/reboot") "")
-          (Thread/sleep 150)
+          (Thread/sleep 150) ; test-hygiene: ok, verify root-helper daemon ignores file-drop reboot
           (check "root-helper v2 refuses file-drop requests/reboot"
                  (not (fs/exists? ran-file)))
           (let [tok-rb (req-token (str run-dir "/req.sock") "root_reboot" "reboot")]

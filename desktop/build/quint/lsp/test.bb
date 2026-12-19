@@ -41,7 +41,7 @@
 (defn await! [pred]
   (loop [waited 0]
     (or (some pred @messages)
-        (when (< waited 30000) (Thread/sleep 100) (recur (+ waited 100))))))
+        (when (< waited 30000) (Thread/sleep 100) (recur (+ waited 100)))))) ; test-hygiene: ok, poll quint LSP subprocess
 (defn reply [id] (await! #(when (= id (:id %)) %)))
 (defn diagnostics [version]
   (await! #(when (and (= "textDocument/publishDiagnostics" (:method %)) (= version (get-in % [:params :version] version))

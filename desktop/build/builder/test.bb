@@ -117,7 +117,7 @@
         sent (atom [])
         old [:builder-ci "b" :failed]]
     (try
-      (with-redefs [bp/ci-state dir
+      (with-redefs [bp/ci-state dir ; test-hygiene: ok, redirect state dir and stub desktop notification boundary
                     obs.alert/send-desktop! (fn [& args] (swap! sent conj args))]
         (binding [obs.span/*dir* dir]
           (spit (str dir "/alerts.edn") (pr-str {:sent {old 1 [:other] 2}}))
