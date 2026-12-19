@@ -25,7 +25,9 @@
    "/term.cljs" ["term.cljs" "text/plain"]
    "/termgrid.cljc" ["termgrid.cljc" "text/plain"]
    "/conversation.cljc" ["conversation.cljc" "text/plain"]
-   "/markdown.cljc" ["markdown.cljc" "text/plain"]})
+   "/markdown.cljc" ["markdown.cljc" "text/plain"]
+   "/jetbrains-mono-regular.woff2" ["jetbrains-mono-regular.woff2" "font/woff2"]
+   "/jetbrains-mono-bold.woff2" ["jetbrains-mono-bold.woff2" "font/woff2"]})
 
 (def inlined
   "The Scittle sources index.html carries, in load order. Scittle fetches a
@@ -101,6 +103,11 @@
   (when-let [held (get headers "if-none-match")]
     (some #{etag "*"} (map str/trim (str/split held #",")))))
 
+(defn- content-type
+  "The Content-Type header for TYPE: text says its charset, a font does not."
+  [type]
+  (if (str/starts-with? type "text/") (str type "; charset=utf-8") type))
+
 (defn respond
   "The response to REQUEST with ENTRY: 304 when the phone holds it, else the
   bytes, gzipped when it accepts that. HEADERS are added either way."
@@ -108,9 +115,9 @@
   (let [headers (merge {"ETag" etag "Vary" "Accept-Encoding"} headers)]
     (cond (not-modified? request etag) {:status 304 :headers headers}
           (and (accepts-gzip? request) (< (alength ^bytes (:gzip entry)) (alength ^bytes bytes)))
-          {:status 200 :headers (assoc headers "Content-Type" (str type "; charset=utf-8") "Content-Encoding" "gzip")
+          {:status 200 :headers (assoc headers "Content-Type" (content-type type) "Content-Encoding" "gzip")
            :body (java.io.ByteArrayInputStream. (:gzip entry))}
-          :else {:status 200 :headers (assoc headers "Content-Type" (str type "; charset=utf-8"))
+          :else {:status 200 :headers (assoc headers "Content-Type" (content-type type))
                  :body (java.io.ByteArrayInputStream. bytes)})))
 
 (def ^:private min-gzip

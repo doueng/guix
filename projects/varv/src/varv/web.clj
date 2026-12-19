@@ -177,7 +177,7 @@
 
 (def ^:private csp
   (str "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' " (assets/script-hash assets/boot-script) "; "
-       "style-src 'self'; img-src 'self' data:; connect-src 'self' wss:; frame-src 'self'; worker-src 'self'; "
+       "style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self' wss:; frame-src 'self'; worker-src 'self'; "
        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"))
 
 (defn- asset

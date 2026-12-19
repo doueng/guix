@@ -458,6 +458,13 @@
           parse-json
           (#(when (object? %) (js->clj % :keywordize-keys true)))))
 
+(defn- threads-path
+  "The list's address: with the order HELD ([[id section] ...]) while j and k
+  step, so a thread read on the way keeps its row (`model/hold`)."
+  [held]
+  (str "/api/super/threads"
+       (when (seq held) (str "?shown=" (str/join "," (for [[id section] held] (str id ":" section)))))))
+
 (defn- fetch-inbox
   "The inbox as {ok status statusText text}: the one index.html asked for
   while Scittle loaded, taken once, else a new request."
@@ -466,7 +473,7 @@
         (set! (.-varvInbox js/window) nil)
         (.then p (fn [r] (if (gone (.-status r)) (unreachable (str "Request failed: " (.-status r))) r))
                (fn [e] (unreachable (.-message e)))))
-      (-> (fetch! "/api/super/threads" {})
+      (-> (fetch! (threads-path (:held @state)) {})
           (.then (fn [r] (.then (.text r) (fn [t] #js {:ok (.-ok r) :status (.-status r) :statusText (.-statusText r) :text t})))))))
 
 (defn- show-badge! [inbox]
@@ -702,23 +709,47 @@
           (.finally (fn [] (swap! state assoc :saying false) (sync-inbox!)))))))
 
 (defn- say-view [{:keys [saying said]}]
-  [:form.say {:on {:submit (fn [e] (.preventDefault e) (say!))}}
+  ;; Keyed, so a list that changes above it keeps this node, and its focus.
+  [:form.say {:replicant/key "say" :on {:submit (fn [e] (.preventDefault e) (say!))}}
    [:input.txt {:placeholder (or said "Tell the Router…") :aria-label "Message to the Router" :enterkeyhint "send"
                 :replicant/on-mount (fn [{:replicant/keys [node]}] (set! (.-value node) (get @drafts :say "")))
                 :on {:input (fn [e] (swap! drafts assoc :say (.. e -target -value)))}}]
    [:button.send {:type "submit" :disabled saying} (if saying "…" "Send")]])
 
+(defn- shown-sections
+  "The sections of thread rows the list shows under its filter. What needs
+  you shows as items ahead of them, not as thread rows; no heading or count
+  says so (T495): order and glyphs carry it."
+  [{:keys [inbox] :as s}]
+  (let [sections (:sections inbox)]
+    (case (:filter s "all")
+      ("you" "backlog") []
+      "archived" (filter #(= "archived" (:section %)) sections)
+      (remove #(or (= "archived" (:section %)) (needs-you (:section %))) sections))))
+
+(defn- list-order
+  "The thread ids the list's rows open, top to bottom: each open ask's
+  thread, then the shown sections' threads."
+  [{:keys [inbox] :as s}]
+  (distinct (concat (when (#{"all" "you"} (:filter s "all"))
+                      (for [it (:needs-you inbox) :when (not= "followup" (name (:kind it)))] (:thread it)))
+                    (for [{:keys [threads]} (shown-sections s) t threads] (:id t)))))
+
+(defn step-thread
+  "The thread STEP rows from CURRENT in ORDER: the first row (or the last,
+  going up) when CURRENT is not in it, and nil past either end."
+  [order current step]
+  (let [v (vec order)
+        i (.indexOf v current)]
+    (if (neg? i)
+      (if (pos? step) (first v) (peek v))
+      (get v (+ i step)))))
+
 (defn- list-view [{:keys [inbox inbox-error live agents] :as s}]
   (let [f (:filter s "all")
-        sections (:sections inbox)
         items (:needs-you inbox)
         backlog (:backlog inbox)
-        ;; What needs you shows as items ahead of the threads, not as thread rows.
-        ;; No heading or count says so (T495): order and glyphs carry it.
-        shown (case f
-                ("you" "backlog") []
-                "archived" (filter #(= "archived" (:section %)) sections)
-                (remove #(or (= "archived" (:section %)) (needs-you (:section %))) sections))
+        shown (shown-sections s)
         selected (open-thread s)]
     [:section.list
      [:header.lh
@@ -1212,12 +1243,18 @@
           (-> (js/Promise.all #js [(sync-agents!) (when (= :router (first view)) (sync-conversation! router-id))])
               (.finally #(reset! syncing false))))))))
 
+(defonce stepping (atom false))
+
 (defn- on-route! []
   (let [view (route (.. js/location -hash))]
     (when (= [:inbox] view) (reset! depth 0))
+    ;; Any way but j or k lets the list take its current order again.
+    (cond @stepping (reset! stepping false)
+          (:held @state) (do (swap! state dissoc :held) (sync-inbox!)))
     (swap! state assoc :view view :kept-unread {})
     (case (first view)
-      :thread (sync-thread! (second view))
+      :thread (do (some-> (.querySelector js/document ".list a.row.sel") (.scrollIntoView #js {:block "nearest"}))
+                  (sync-thread! (second view)))
       :session (do (swap! state assoc :current (second view))
                    (to-bottom!)
                    (sync-agents!)
@@ -1229,6 +1266,28 @@
       :jj (if-let [f (get-in @lazy [:jj :route!])] (f (second view)) (load-lazy! :jj))
       :term (if-let [f (get-in @lazy [:term :route!])] (f (second view)) (load-lazy! :term))
       nil)))
+
+(defn- step-key!
+  "j opens the next thread in the list and k the previous one, one row a
+  press, unless the key goes to a text field or carries a modifier."
+  [e]
+  (let [step ({"j" 1 "k" -1} (.-key e))
+        target (.-target e)
+        s @state]
+    (when (and step
+               (not (or (.-metaKey e) (.-ctrlKey e) (.-altKey e)))
+               (not (and (.-closest target) (.closest target "input, textarea, select, [contenteditable]")))
+               (#{:inbox :thread} (first (:view s))))
+      (when-let [id (step-thread (list-order s) (open-thread s) step)]
+        (.preventDefault e)
+        (when-not (:held s)
+          (swap! state assoc :held (vec (for [{:keys [section threads]} (:sections (:inbox s)) t threads] [(:id t) section]))))
+        (reset! stepping true)
+        (if (open-thread s)
+          ;; Stepping replaces the open thread, so back still leaves the list.
+          (do (.replaceState js/history nil "" (str "#" id))
+              (.dispatchEvent js/window (js/HashChangeEvent. "hashchange")))
+          (go! (str "#" id)))))))
 
 (defn- near-bottom? []
   (when-let [el (thread)]
@@ -1250,6 +1309,7 @@
       (show-badge! inbox))
     (on-route!)
     (.addEventListener js/window "hashchange" on-route!)
+    (.addEventListener js/document "keydown" step-key!)
     ;; A thread or Worker id, or an explainer's path, in a transcript opens
     ;; inside the app, as a new history entry.
     (.addEventListener js/document "click"

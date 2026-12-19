@@ -1,3 +1,13 @@
+/* JetBrains Mono 2.304 (SIL OFL 1.1, jetbrains-mono-OFL.txt): the installed
+   copy when there is one, else the site's. */
+@font-face {
+  font-family: "JetBrains Mono"; font-weight: 400; font-display: swap;
+  src: local("JetBrains Mono Regular"), local("JetBrainsMono-Regular"), url(/jetbrains-mono-regular.woff2) format("woff2");
+}
+@font-face {
+  font-family: "JetBrains Mono"; font-weight: 700; font-display: swap;
+  src: local("JetBrains Mono Bold"), local("JetBrainsMono-Bold"), url(/jetbrains-mono-bold.woff2) format("woff2");
+}
 :root {
   color-scheme: light;
   --paper: #fff1e5;
@@ -9,9 +19,9 @@
   --claret: #990f3d;
   --teal: #0d7680;
   --teal-dark: #0a5e66;
-  --serif: Georgia, "Times New Roman", serif;
-  --sans: "Helvetica Neue", Arial, system-ui, sans-serif;
-  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  --serif: var(--mono);
+  --sans: var(--mono);
   --label: 600 12px/1 var(--sans);
 }
 * { box-sizing: border-box; scrollbar-color: var(--rule) transparent; scrollbar-width: thin; }
@@ -271,17 +281,17 @@ a.ref { color: var(--teal); border-bottom-color: var(--teal); }
   background: var(--paper);
   border-bottom: 1px solid var(--black);
 }
-.lh { display: flex; align-items: center; gap: 12px; }
+.lh { display: flex; align-items: center; gap: 10px; }
 .lh h1 { flex: 1; margin: 0; color: var(--black); font: 400 22px/1.2 var(--serif); }
-.link { color: var(--teal); border: 0; font: 600 14px/1 var(--sans); }
-.live { color: var(--teal); font: var(--label); letter-spacing: 0.06em; text-transform: uppercase; }
+.link { color: var(--teal); border: 0; font: 600 13px/1 var(--sans); }
+.live { color: var(--teal); font: var(--label); letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; }
 .live::before { content: '\25CF  '; }
 .live.off { color: var(--claret); }
 .chips { flex: none; display: flex; gap: 8px; padding: 10px 14px 4px; overflow-x: auto; scrollbar-width: none; }
 .chip {
-  flex: none; min-height: 36px; padding: 0 14px;
+  flex: none; min-height: 36px; padding: 0 12px;
   color: var(--ink); background: #fff; border: 1px solid var(--rule); border-radius: 18px;
-  font: 14px/1 var(--sans);
+  font: 13px/1 var(--sans);
 }
 .chip.on { color: #fff; background: var(--black); border-color: var(--black); }
 .list .empty { margin-top: 20vh; }

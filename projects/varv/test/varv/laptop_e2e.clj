@@ -42,6 +42,7 @@
     {:eval (fn [js] (get-in (send! "Runtime.evaluate" {:expression (str "(() => (" js "))()") :returnByValue true :awaitPromise true} 10000)
                             [:result :value]))
      :go (fn [url] (send! "Page.navigate" {:url url}))
+     :send! send!
      :shot (fn [file] (let [{:keys [data]} (send! "Page.captureScreenshot" {:format "png"} 5000)]
                         (fs/write-bytes file (.decode (java.util.Base64/getDecoder) ^String data))))
      :close (fn [] ((:close! conn)) (#'perf/stop! c))}))
