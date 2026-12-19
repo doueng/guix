@@ -1,6 +1,6 @@
 ---
 name: property-tests
-description: "Write or review property, model-based, stateful and fuzz tests (test.check on snabb, Zig, Quint traces, Bombadil). Use when a change adds or edits such a test, or when a reviewer judges one: the promise and its oracle, generators that explore, reach claims, seeds, and proving the property can fail."
+description: "Testing policy and property/DST/MBT/fuzz guide for all test and .qnt changes. Bans hand-written example or mocked unit tests outside 4 narrow categories, bans new with-redefs/Thread/sleep/source greps/unlinked .qnt specs, and defines the review checklist (promise, oracle, swarm generators, reach claims, replayable seeds, mutation proof)."
 created-because: "T487: green property suites in varv let bugs through (unaimed generators, no reach claims); adapted from Antithesis's agent skills."
 retire-when: "varv's property suites check reach claims and mutation results mechanically (a lint or wf gate), so a Worker no longer needs the checklist."
 ---
@@ -8,6 +8,21 @@ retire-when: "varv's property suites check reach claims and mutation results mec
 # Property tests that find bugs
 
 Adapted from Antithesis's agent skills (https://github.com/antithesishq/antithesis-skills: research, feature-workload, review-inputs, mutation-testing) for this stack: test.check under snabb or bb, Zig, Quint with trace replay, and Bombadil. Use agentic-pbt to tune a generator in measured rounds; this skill decides what to test and how to judge it.
+
+## 0. Policy: no hand-written example or mocked unit tests
+
+**Do not write hand-written example unit tests or mocked orchestration tests.** Small in-process tests are allowed **only** for these 4 kinds:
+
+1. **Machine-shrunk regression corpses** discovered by PBT, DST, Bombadil, or netem (kept beside the property/sim so they run first and forever).
+2. **Physical / ABI / hardware / memory / safety contracts** that E2E cannot isolate (e.g., POSIX permissions, `/proc` PID-start identity, SQLite WAL rollback, process-group reaping, native VFS faults).
+3. **Pure data tables** for diagnostics or messy external-world parsers/wire formats.
+4. **In-process PBTs, DSTs, and differential oracles** (VOPR simulations, Quint MBT replay, test.check stateful models).
+
+**Banned in all test diffs:**
+- New `with-redefs` or mocks of internal code (except explicitly justified external-transport seams annotated `; test-hygiene: ok, <reason>`).
+- `Thread/sleep` in tests (use deterministic virtual clocks, `step-pass!`, or event-driven waits).
+- Source-file string/regex greps (e.g. grepping `.cljs`/`.clj` source text for identifiers or markup).
+- Standalone unlinked `.qnt` specs: every `.qnt` under `verify/quint/` must be Malm-generated or mechanically linked to code via MBT trace replay / differential export and listed in `verify/quint/checks.edn`.
 
 A green property shows only that nothing bad was observed. It does not show that the property would have noticed. Every rule below closes one way a property passes while the code is broken.
 
@@ -105,8 +120,9 @@ This is Antithesis's mutation testing on a laptop budget: one mutant per propert
 
 ## Review checklist
 
-Apply this to any diff that adds or changes a property, model-based, fuzz or random-input test. A finding fails review only when it is concrete (a file and line, and the bug that the gap lets through) and when it applies to the code the diff touched.
+Apply this to any diff that adds or changes **any test file or `.qnt` spec**. A finding fails review only when it is concrete (a file and line, and the rule violated or bug that the gap lets through) and when it applies to the code the diff touched.
 
+0. **No low-ROI unit tests / mocks / unlinked specs:** every new or edited in-process test fits one of the 4 allowed kinds (Section 0); no hand-written example tests, no new `with-redefs`/internal mocks (unless an external-transport seam annotated `; test-hygiene: ok, <reason>`), no `Thread/sleep`, no source-file string greps, and no standalone unlinked `.qnt` specs.
 1. **Promise:** the test states a promise users rely on, and it does not recompute the result with the code under test.
 2. **Oracle:** the oracle is independent (model, differential, round trip, metamorphic) or a stated invariant, and it checks after every step where state evolves.
 3. **Exploration:** the generators vary policy per case (action subset and weights, length across magnitudes), use boundary menus tied to the code's constants, and include invalid, empty and absent inputs. Any filter matches a physical constraint, not an assumption.

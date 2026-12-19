@@ -15,7 +15,7 @@
             :observe-until "2026-12-23"}]
    :next :implement}
   :implement
-  {:brief "Make the smallest change the mechanism justifies. Revert changes that a refuted hypothesis motivated. Then run `wf attest`."
+  {:brief "Make the smallest change the mechanism justifies. Revert changes that a refuted hypothesis motivated. When you add or change any test or .qnt spec, follow the property-tests skill (no hand-written example or mocked unit tests). Then run `wf attest`."
    :principles ["laziness-protocol" "test-behavior-not-implementation"]
    :gates []
    :next :verify}

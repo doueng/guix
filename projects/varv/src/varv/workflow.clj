@@ -47,10 +47,10 @@
   (str (fs/normalize (fs/path principles-dir ".." "skills"))))
 
 (def property-test-checklist
-  "What `wf review` adds to every review brief, so a reviewer judges a changed property test by the same checklist the Worker wrote it with."
-  (str "When the diff adds or changes a property-based, model-based, fuzz or random-input test, also apply the Review checklist at the end of "
+  "What `wf review` adds to every review brief, so a reviewer judges any changed test or .qnt spec by the same testing policy and checklist the Worker wrote it with."
+  (str "When the diff adds or changes any test file or .qnt spec, apply the testing policy and Review checklist in "
        (fs/path skills-dir "property-tests" "SKILL.md")
-       " to the tests it touches; a concrete checklist gap there, with the bug it lets through, is a blocking problem."))
+       " to every test and spec it touches; hand-written example or mocked unit tests outside the 4 allowed kinds, new with-redefs or Thread/sleep, source-file string greps, unlinked .qnt specs, or any concrete checklist gap with the bug it lets through is a blocking problem."))
 
 (defn principle-file [principle]
   (str (fs/path principles-dir (str "principle-" principle) "SKILL.md")))

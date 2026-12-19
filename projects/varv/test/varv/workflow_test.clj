@@ -136,9 +136,11 @@
       (let [checklist (str (fs/path wf/skills-dir "property-tests" "SKILL.md"))]
         (is (fs/exists? checklist) "the brief names a checklist that exists")
         (is (str/includes? (slurp checklist) "## Review checklist"))
-        (is (some #(str/includes? (slurp (str %)) checklist)
+        (is (some #(let [s (slurp (str %))]
+                     (and (str/includes? s checklist)
+                          (str/includes? s "any test file or .qnt spec")))
                   (fs/glob (fs/parent (:evidence (wf/status id))) "reviews/*/messages.jsonl"))
-            "the reviewer is pointed at the property-test checklist")))))
+            "the reviewer is pointed at the testing policy and checklist for any test or .qnt diff")))))
 
 (defn- cli [& args] (with-out-str (with-redefs [wf/default-id (constantly nil)] (apply wf/-main args))))
 

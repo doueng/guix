@@ -20,6 +20,7 @@
    ;; T404: no Python and no bb (snabb-only, from ~/guix's desktop/bin; skipped without it).
    (when (fs/which "snabb-only") [["snabb only" ["snabb-only"]]])
    [["parinfer" ["snabb" (str guix "/desktop/build/checks/parinfer.bb") "--root" "."]]
+    ["test hygiene" ["snabb" "test/test_hygiene.bb"]]
     ["unit tests" ["snabb" "test"]]
     ["migrate" ["snabb" "test/migrate_test.bb"]]
     ["quint" ["snabb" "verify:quint"]]]
