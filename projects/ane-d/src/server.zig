@@ -366,10 +366,11 @@ fn handleV2(m: *model.Manager, gov: *governor.Governor, c: *ClientConn, n: usize
             }
 
             if (!was_resident) {
-                log("loaded slot {d}: {d} mats ({s}, group={d}, anep={d}), {d} MiB pinned, {d} ms", .{
+                log("loaded slot {d}: {d} mats ({s}{s}, group={d}, anep={d}), {d} MiB pinned, {d} ms", .{
                     slot.id,
                     slot.n_mats,
                     @tagName(slot.residency),
+                    if (slot.promoted) ", promoted from slab_stream" else "",
                     slot.group_size,
                     @intFromBool(slot.anep.valid),
                     r.pinned_bytes_total >> 20,
@@ -512,6 +513,13 @@ fn handleV2(m: *model.Manager, gov: *governor.Governor, c: *ClientConn, n: usize
     }
 }
 
+/// Refreshes the governor (at most every 2 s) and hands its memory view to the
+/// manager, which decides per load whether a P0 model streams or stays resident.
+fn syncMemory(m: *model.Manager, gov: *governor.Governor, now_ns: u64) void {
+    _ = gov.pollIfDue(now_ns);
+    m.mem = .{ .available_bytes = gov.telemetry.mem_available_bytes, .pressure = gov.policy.mem_pressure };
+}
+
 fn serveClientMessage(m: *model.Manager, gov: *governor.Governor, c: *ClientConn) bool {
     var passed_fd: linux.fd_t = -1;
     const n = recvReq(c.fd, &passed_fd) orelse return false;
@@ -522,6 +530,7 @@ fn serveClientMessage(m: *model.Manager, gov: *governor.Governor, c: *ClientConn
         replyV1(c.fd, &r, -1);
         return true;
     }
+    syncMemory(m, gov, now_ns);
     const magic = std.mem.readInt(u32, req_buf[0..4], .little);
     if (magic == proto2.magic_v2) {
         handleV2(m, gov, c, n, passed_fd, now_ns);
@@ -696,17 +705,18 @@ pub fn serve(m: *model.Manager, listener: linux.fd_t, idle_ns: u64, explicit_idl
         // Governor & idle eviction (only runs while models are resident).
         if (m.activeModelCount() > 0) {
             const t_gov = now();
-            if (gov.pollIfDue(t_gov)) {
-                if (gov.policy.mem_pressure) {
-                    const n_ev = m.evictUnderPressure();
-                    if (n_ev > 0) {
-                        log("evicted {d} idle model(s) under memory pressure (MemAvail {d} MiB, PSI full {d}.{d:0>2}%)", .{
-                            n_ev,
-                            gov.telemetry.mem_available_bytes >> 20,
-                            gov.telemetry.psi_full_avg10_pct100 / 100,
-                            gov.telemetry.psi_full_avg10_pct100 % 100,
-                        });
-                    }
+            // Client messages also poll the governor, so act on the latest
+            // policy rather than only on a fresh sample here.
+            syncMemory(m, &gov, t_gov);
+            if (gov.policy.mem_pressure) {
+                const n_ev = m.evictUnderPressure();
+                if (n_ev > 0) {
+                    log("evicted {d} idle model(s) under memory pressure (MemAvail {d} MiB, PSI full {d}.{d:0>2}%)", .{
+                        n_ev,
+                        gov.telemetry.mem_available_bytes >> 20,
+                        gov.telemetry.psi_full_avg10_pct100 / 100,
+                        gov.telemetry.psi_full_avg10_pct100 % 100,
+                    });
                 }
             }
             const eff_halved = gov.policy.ttl_halved and !explicit_idle_override;

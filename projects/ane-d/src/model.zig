@@ -18,10 +18,20 @@ const template = @import("template.zig");
 pub const pack_threads = 4;
 pub const max_slab_group = 64;
 pub const default_max_pinned_bytes: u64 = 480 * 1024 * 1024;
+/// Total pinned bytes allowed while a P0 slab-stream model is promoted to full
+/// residency (eko's encoder is 1152 MiB); 0 always streams.
+pub const default_resident_cap_bytes: u64 = 1536 * 1024 * 1024;
+
+/// Latest governor view of system memory, refreshed by the server before loads.
+pub const Memory = struct {
+    available_bytes: u64 = std.math.maxInt(u64),
+    pressure: bool = false,
+};
 
 pub const Config = struct {
     slab_stream: bool = true,
     max_pinned_bytes: u64 = default_max_pinned_bytes,
+    resident_cap_bytes: u64 = default_resident_cap_bytes,
     cache_dir: ?[]const u8 = null,
     cache_enabled: bool = true,
 };
@@ -92,6 +102,9 @@ pub const ModelSlot = struct {
     key: [proto2.key_bytes]u8 = @splat(0),
     priority: proto2.Priority = .realtime,
     residency: proto2.Residency = .resident,
+    /// Requested slab_stream but loaded fully resident because memory was
+    /// comfortable; evicted first when pressure or the pinned cap needs room.
+    promoted: bool = false,
     refcount: u16 = 0,
     last_use_ns: u64 = 0,
     n_mats: u16 = 0,
@@ -313,6 +326,7 @@ pub const Manager = struct {
     slots: [proto2.max_models]ModelSlot = @splat(.{}),
     next_model_id: u16 = 1,
     client_io_bytes: u64 = 0,
+    mem: Memory = .{},
     prefetcher: Prefetcher = .{},
     cache_dir_buf: [256]u8 = @splat(0),
     cache_dir_len: usize = 0,
@@ -436,6 +450,12 @@ pub const Manager = struct {
     /// Evicts idle models in P3 -> P2 -> P1 order under memory pressure.
     pub fn evictUnderPressure(m: *Manager) u32 {
         var evicted: u32 = 0;
+        for (&m.slots) |*s| {
+            if (s.active and s.refcount == 0 and s.promoted) {
+                m.evictSlot(s);
+                evicted += 1;
+            }
+        }
         const order = [_]proto2.Priority{ .background, .foreground, .interactive };
         for (order) |prio| {
             for (&m.slots) |*s| {
@@ -448,12 +468,25 @@ pub const Manager = struct {
         return evicted;
     }
 
+    /// The pinned budget: the resident cap while a promoted model is loaded
+    /// (so its own I/O buffers and small models still fit), else the slab cap.
+    fn pinnedCap(m: *const Manager) u64 {
+        for (&m.slots) |*s| {
+            if (s.active and s.promoted) return @max(m.cfg.max_pinned_bytes, m.cfg.resident_cap_bytes);
+        }
+        return m.cfg.max_pinned_bytes;
+    }
+
     /// Makes room for `needed_bytes` by evicting idle models of lower or equal
     /// priority (lowest priority first, oldest idle first).
-    fn makeRoom(m: *Manager, needed_bytes: u64, req_prio: proto2.Priority) bool {
-        while (m.totalPinnedBytes() + needed_bytes > m.cfg.max_pinned_bytes) {
+    /// An idle promoted model is evicted first, whatever the requester's priority.
+    fn makeRoom(m: *Manager, needed_bytes: u64, req_prio: proto2.Priority, cap: u64) bool {
+        while (m.totalPinnedBytes() + needed_bytes > @max(cap, m.pinnedCap())) {
             var victim: ?*ModelSlot = null;
             for (&m.slots) |*s| {
+                if (s.active and s.refcount == 0 and s.promoted) victim = s;
+            }
+            if (victim == null) for (&m.slots) |*s| {
                 if (!s.active or s.refcount > 0) continue;
                 // Only P0 may evict another P0 idle model; otherwise only evict lower/equal priority.
                 if (@intFromEnum(s.priority) < @intFromEnum(req_prio)) continue;
@@ -466,7 +499,7 @@ pub const Manager = struct {
                 } else {
                     victim = s;
                 }
-            }
+            };
             if (victim) |v| {
                 m.evictSlot(v);
             } else {
@@ -505,8 +538,8 @@ pub const Manager = struct {
             if (b == 0 or b > 1 << 30) return .bad_request;
             need += std.mem.alignForward(u64, b, drm.page);
         }
-        if (m.totalPinnedBytes() + need > m.cfg.max_pinned_bytes) {
-            _ = m.makeRoom(need, .realtime);
+        if (m.totalPinnedBytes() + need > m.pinnedCap()) {
+            _ = m.makeRoom(need, .realtime, m.cfg.max_pinned_bytes);
         }
         for (buf_bytes, 0..) |b, i| {
             io.bufs[i] = m.dev.boInit(b) catch {
@@ -587,14 +620,30 @@ pub const Manager = struct {
             residency = .resident;
         }
 
-        const est_bytes = estimatePinnedBytes(mats, residency, group_size) +
-            (if (m.shared.scratch.handle == 0) template.max_scratch + template.all.len * drm.page else 0);
+        const shared_bytes: u64 = if (m.shared.scratch.handle == 0) template.max_scratch + template.all.len * drm.page else 0;
 
-        if (!m.makeRoom(est_bytes, req.header.priority)) return .no_memory;
+        // Stage 0 adaptive residency: streaming copies every weight on every
+        // pass (+~60 ms per eko dictation), so P0 loads fully resident while
+        // memory is comfortable and streams only under pressure.
+        var promoted = false;
+        var cap = m.cfg.max_pinned_bytes;
+        if (residency == .slab_stream and req.header.priority == .realtime) {
+            const full_bytes = estimatePinnedBytes(mats, .resident, 0) + shared_bytes;
+            if (governor.promoteToResident(m.mem.available_bytes, m.mem.pressure, m.totalPinnedBytes(), full_bytes, m.cfg.resident_cap_bytes)) {
+                residency = .resident;
+                group_size = 0;
+                promoted = true;
+                cap = m.cfg.resident_cap_bytes;
+            }
+        }
+        const est_bytes = estimatePinnedBytes(mats, residency, group_size) + shared_bytes;
+
+        if (!m.makeRoom(est_bytes, req.header.priority, cap)) return .no_memory;
         const slot = m.findFreeSlot(req.header.priority) orelse return .no_memory;
 
-        const st = m.loadIntoSlot(slot, &req.key, req.header.priority, residency, group_size, mats, &file, &keep_file, now_ns);
+        const st = m.loadIntoSlot(slot, &req.key, req.header.priority, residency, group_size, promoted, mats, &file, &keep_file, now_ns);
         if (st != .ok) return st;
+        slot.promoted = promoted;
         out_slot.* = slot;
         return .ok;
     }
@@ -606,6 +655,7 @@ pub const Manager = struct {
         priority: proto2.Priority,
         residency: proto2.Residency,
         group_size: u16,
+        promoted: bool,
         mats: []const proto2.Mat,
         file: *MappedFile,
         keep_file: *bool,
@@ -708,10 +758,18 @@ pub const Manager = struct {
             mapped = i + 1;
         }
 
+        // A promoted model copies its pre-packed weights from the .anep cache
+        // (one memcpy per load instead of one per pass) rather than re-packing.
+        var anep: cache.MappedCache = .{};
+        defer anep.close();
+        if (promoted and m.cache_dir_len > 0) {
+            if (cache.openOrBuild(m.cache_dir_buf[0..m.cache_dir_len], key, file.bytes, mats)) |c| anep = c;
+        }
         var job: PackJob = .{
             .maps = m.pack_maps[0..mats.len],
             .mats = mats,
             .src_bytes = file.bytes.ptr,
+            .anep = if (anep.valid) &anep else null,
         };
         var threads: [pack_threads - 1]?std.Thread = @splat(null);
         for (&threads) |*th| th.* = std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, PackJob.work, .{&job}) catch null;
@@ -1064,6 +1122,7 @@ const PackJob = struct {
     maps: [][]align(drm.page) u8,
     mats: []const proto2.Mat,
     src_bytes: [*]const u8,
+    anep: ?*const cache.MappedCache = null,
     next: std.atomic.Value(u32) = .init(0),
 
     fn work(j: *PackJob) void {
@@ -1072,13 +1131,19 @@ const PackJob = struct {
             if (i >= j.mats.len) return;
             const mat = j.mats[i];
             const t = template.get(@enumFromInt(mat.shape));
+            const code = j.maps[i];
+            if (j.anep) |a| {
+                const w_len: usize = @intCast(t.weightBytes());
+                @memcpy(code[0..t.stream.len], t.stream);
+                @memcpy(code[t.stream.len..][0..w_len], a.matWeights(i, w_len));
+                continue;
+            }
             const src: pack.Source = .{
                 .kind = @enumFromInt(mat.kind),
                 .base = j.src_bytes + mat.offset,
                 .row_bytes = mat.row_bytes,
                 .col0 = mat.col0,
             };
-            const code = j.maps[i];
             @memcpy(code[0..t.stream.len], t.stream);
             const w: [*]f16 = @ptrCast(@alignCast(code.ptr + t.stream.len));
             const g = pack.Geometry.of(t.k, t.n);

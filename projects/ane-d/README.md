@@ -20,7 +20,12 @@ clients on a local socket. First client: eko's Parakeet encoder.
   (page cache, freely reclaimed by Linux) with overlapped background prefetch
   and 4 shared bootstrap BOs. Parakeet's pinned unevictable RAM drops from
   1169 MiB to ~98 MiB (12× smaller), and cold reloads from `.anep` take ~12 ms.
-  Pass `--slab-stream=false` to restore full-resident pinning.
+  Streaming copies every weight on every pass (+~60 ms per short dictation),
+  so a P0 slab request loads fully resident instead while `MemAvailable` stays
+  ≥ 4.4 GiB after pinning it and the total fits `--resident-cap-mb` (1536;
+  0 always streams). Under memory pressure an idle promoted model is evicted
+  and reloads streaming. Pass `--slab-stream=false` to restore full-resident
+  pinning for every model.
 - **Multi-client ANE2 + priority scheduler.** Accepts up to 8 model slots and
   16 clients over `SOCK_SEQPACKET` (supporting both `ANE2` and legacy `ANE1` on
   the same socket), with `SO_PEERCRED` UID verification, 4-tier priority
@@ -37,11 +42,11 @@ clients on a local socket. First client: eko's Parakeet encoder.
 ## Use
 
     ane-d serve [--socket PATH] [--idle-s N] [--device PATH]
-                [--slab-stream=true|false] [--max-pinned-mb N]
+                [--slab-stream=true|false] [--max-pinned-mb N] [--resident-cap-mb N]
                 [--cache-dir PATH | --no-cache]
     ane-d status [--socket PATH]
     ane-d evict [--socket PATH] [--model ID]
-    ane-d probe [--device PATH | --socket PATH [--keep] [--v2] [--slab] [--preempt]]
+    ane-d probe [--device PATH | --socket PATH [--keep] [--v2] [--slab] [--preempt] [--adaptive]]
 
 The socket is `$ANE_D_SOCKET`, else `$XDG_RUNTIME_DIR/ane-d.sock`.
 `probe` loads a random matrix of each template shape, runs it and checks it

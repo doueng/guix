@@ -1,9 +1,9 @@
 //! ane-d: a small multi-client inference daemon for the Apple M1 Neural Engine.
 //!
 //!   ane-d serve [--socket PATH] [--idle-s N] [--device PATH]
-//!               [--slab-stream=true|false] [--max-pinned-mb N]
+//!               [--slab-stream=true|false] [--max-pinned-mb N] [--resident-cap-mb N]
 //!               [--cache-dir PATH | --no-cache]
-//!   ane-d probe [--device PATH | --socket PATH [--keep] [--v2] [--slab] [--preempt]]
+//!   ane-d probe [--device PATH | --socket PATH [--keep] [--v2] [--slab] [--preempt] [--adaptive]]
 //!   ane-d status [--socket PATH]
 //!   ane-d evict [--socket PATH] [--model ID]
 const std = @import("std");
@@ -33,8 +33,8 @@ test {
 }
 
 const usage =
-    \\usage: ane-d serve [--socket PATH] [--idle-s N] [--device PATH] [--slab-stream=true|false] [--max-pinned-mb N] [--cache-dir PATH | --no-cache]
-    \\       ane-d probe [--device PATH | --socket PATH [--keep] [--v2] [--slab] [--preempt]]
+    \\usage: ane-d serve [--socket PATH] [--idle-s N] [--device PATH] [--slab-stream=true|false] [--max-pinned-mb N] [--resident-cap-mb N] [--cache-dir PATH | --no-cache]
+    \\       ane-d probe [--device PATH | --socket PATH [--keep] [--v2] [--slab] [--preempt] [--adaptive]]
     \\       ane-d status [--socket PATH]
     \\       ane-d evict [--socket PATH] [--model ID]
     \\
@@ -77,6 +77,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var use_v2 = false;
     var test_slab = false;
     var test_preempt = false;
+    var test_adaptive = false;
     var evict_id: u16 = proto2.evict_all;
     var cfg: model.Config = .{};
     var explicit_pinned_cap = false;
@@ -94,6 +95,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
         } else if (std.mem.eql(u8, a, "--slab")) {
             test_slab = true;
             use_v2 = true;
+        } else if (std.mem.eql(u8, a, "--adaptive")) {
+            test_adaptive = true;
+            use_v2 = true;
+        } else if (std.mem.eql(u8, a, "--resident-cap-mb")) {
+            const mb = std.fmt.parseInt(u64, args.next() orelse "", 10) catch fail("--resident-cap-mb needs MiB", .{});
+            cfg.resident_cap_bytes = mb * 1024 * 1024;
         } else if (std.mem.eql(u8, a, "--preempt")) {
             test_preempt = true;
             use_v2 = true;
@@ -192,6 +199,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     }
 
     if (std.mem.eql(u8, cmd, "probe") and socket_given) {
+        if (test_adaptive) std.c._exit(probeAdaptive(socket));
         if (test_preempt) std.c._exit(probePreempt(socket));
         if (test_slab) std.c._exit(probeSlab(socket));
         client = Client.connect(socket) catch fail("no ane-d at {s}", .{socket});
@@ -204,11 +212,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
     manager = model.Manager.init(dev, cfg);
     if (std.mem.eql(u8, cmd, "serve")) {
         const l = server.listen(socket) catch |e| fail("{s}: {t}", .{ socket, e });
-        server.log("serving {s}, idle unload after {d} s, slab_stream={s}, cap={d} MiB, abi=1.{d}", .{
+        server.log("serving {s}, idle unload after {d} s, slab_stream={s}, cap={d} MiB, P0 resident cap={d} MiB, abi=1.{d}", .{
             socket,
             idle_s,
             if (cfg.slab_stream) "on" else "off",
             cfg.max_pinned_bytes >> 20,
+            cfg.resident_cap_bytes >> 20,
             dev.abi_minor,
         });
         server.serve(&manager, l, idle_s * std.time.ns_per_s, explicit_idle);
@@ -515,6 +524,166 @@ fn probeSlab(socket: [:0]const u8) u8 {
         return 1;
     }
     out("slab probe ok: 4x4 groups streamed in {d} MiB pinned, 2 passes worst rel err {e:.2}\n", .{ pinned_mb, worst });
+    return 0;
+}
+
+/// Stage 0 adaptive residency gates on one daemon, with a 12x4 model of
+/// distinct k1024_n1024 weights (96 MiB) registered three times:
+///   A: P0 slab_stream (eko's request), B: P0 resident (baseline),
+///   C: P1 slab_stream (never promoted, so it always streams).
+/// Pinned gate: A is fully resident when the governor rule says memory is
+/// comfortable, and streams in two group slabs otherwise; C always streams.
+/// Latency gate: A's best pass is within 10 ms of B's (the Stage 0 <10 ms bar).
+fn probeAdaptive(socket: [:0]const u8) u8 {
+    var rng = std.Random.DefaultPrng.init(0xada9);
+    const r = rng.random();
+    const n_groups = 12;
+    const g_size = 4;
+    const n_mats = n_groups * g_size;
+    const t = template.get(.k1024_n1024);
+    const mat_elems = @as(usize, t.n) * t.k;
+    const mat_bytes = std.mem.alignForward(u64, t.codeBytes(), drm.page);
+
+    var tmp_buf: [64]u8 = undefined;
+    const tmp = std.fmt.bufPrint(&tmp_buf, "/tmp/ane-d-adaptive-{d}.bin\x00", .{linux.getpid()}) catch unreachable;
+    const tmp_z: [*:0]const u8 = @ptrCast(tmp.ptr);
+    const frc = linux.open(tmp_z, .{ .ACCMODE = .RDWR, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o600);
+    if (linux.errno(frc) != .SUCCESS) fail("cannot write {s}", .{tmp});
+    const mfd: linux.fd_t = @intCast(frc);
+    defer {
+        _ = linux.close(mfd);
+        _ = linux.unlink(tmp_z);
+    }
+
+    reg_req = std.mem.zeroes(proto2.RegisterModel);
+    reg_req.group_size = g_size;
+    reg_req.n_mats = n_mats;
+    reg_req.n_bufs = 2;
+    reg_req.buf_bytes[0] = template.rows * t.k * 2;
+    reg_req.buf_bytes[1] = template.rows * t.n * 2;
+    @memcpy(reg_req.path[0..tmp.len], tmp);
+    for (0..n_mats) |idx| {
+        const w = weights[0][0..mat_elems];
+        for (w) |*v| v.* = @floatCast((r.float(f32) - 0.5) * 0.1);
+        const bytes = std.mem.sliceAsBytes(w);
+        const off = @as(u64, idx) * bytes.len;
+        _ = linux.pwrite(mfd, bytes.ptr, bytes.len, @intCast(off));
+        reg_req.mats[idx] = .{ .offset = off, .row_bytes = @as(u64, t.k) * 2, .kind = @intFromEnum(pack.Kind.f16), .shape = @intFromEnum(template.Shape.k1024_n1024), .col0 = 0 };
+    }
+
+    // What the daemon's governor should decide (fresh daemon: nothing else pinned).
+    var gov = governor.Governor.init();
+    gov.sample(server.now());
+    const full_bytes = n_mats * mat_bytes + template.max_scratch + template.all.len * drm.page;
+    const expect_promote = governor.promoteToResident(gov.telemetry.mem_available_bytes, gov.policy.mem_pressure, 0, full_bytes, model.default_resident_cap_bytes);
+    // Within 512 MiB of the headroom line the daemon's own sample may disagree.
+    const near_line = @max(gov.telemetry.mem_available_bytes, full_bytes + governor.promote_headroom_bytes) -
+        @min(gov.telemetry.mem_available_bytes, full_bytes + governor.promote_headroom_bytes) < 512 * 1024 * 1024;
+
+    const Case = struct { name: []const u8, prio: proto2.Priority, res: proto2.Residency };
+    const cases = [_]Case{
+        .{ .name = "A", .prio = .realtime, .res = .slab_stream },
+        .{ .name = "B", .prio = .realtime, .res = .resident },
+        .{ .name = "C", .prio = .interactive, .res = .slab_stream },
+    };
+    var conns: [cases.len]Client = undefined;
+    var reps: [cases.len]proto2.Reply = undefined;
+    var best: [cases.len]u64 = @splat(std.math.maxInt(u64));
+    var worst: f64 = 0;
+    for (cases, 0..) |cs, ci| {
+        conns[ci] = Client.connect(socket) catch fail("no ane-d at {s}", .{socket});
+        reg_req.header = .{ .op = .register_model, .priority = cs.prio, .seq = @intCast(ci + 1) };
+        reg_req.residency = cs.res;
+        reg_req.key = @splat(0);
+        _ = std.fmt.bufPrint(&reg_req.key, "adaptive {s} {d}", .{ cs.name, linux.getpid() }) catch unreachable;
+        conns[ci].registerModelV2(&reg_req, &reps[ci]) catch fail("adaptive register {s} failed", .{cs.name});
+        const xin: []f16 = @alignCast(std.mem.bytesAsSlice(f16, conns[ci].mapV2(&reps[ci], 0) catch fail("mmap in failed", .{})));
+        const yout: []f16 = @alignCast(std.mem.bytesAsSlice(f16, conns[ci].mapV2(&reps[ci], 1) catch fail("mmap out failed", .{})));
+        for (xin[0 .. template.rows * t.k]) |*v| v.* = @floatCast(r.float(f32) * 2 - 1);
+        // Pass 0 warms up and checks every matrix; the best of passes 1..5 is timed.
+        for (0..6) |pass| {
+            const p0 = server.now();
+            for (0..n_mats) |idx| {
+                var run_r: proto2.Run = std.mem.zeroes(proto2.Run);
+                run_r.header = .{ .op = .run, .priority = cs.prio, .seq = @intCast(idx + 10), .model_id = reps[ci].model_id };
+                run_r.n_steps = 1;
+                run_r.slab_group = @intCast(idx / g_size);
+                run_r.steps[0] = .{ .mat = @intCast(idx), .in = 0, .out = 1 };
+                var rr: proto2.Reply = undefined;
+                conns[ci].runV2(&run_r, &rr) catch fail("adaptive run {s} failed", .{cs.name});
+                if (pass == 0) {
+                    const w = weights[0][0..mat_elems];
+                    _ = linux.pread(mfd, std.mem.sliceAsBytes(w).ptr, mat_elems * 2, @intCast(reg_req.mats[idx].offset));
+                    worst = @max(worst, checkAccuracy(t, xin, w, yout));
+                }
+            }
+            if (pass > 0) best[ci] = @min(best[ci], server.now() - p0);
+        }
+    }
+
+    var sr: proto2.StatusReply = undefined;
+    conns[0].statusV2(&sr) catch fail("adaptive status failed", .{});
+    var pinned: [cases.len]u64 = @splat(0);
+    var mode: [cases.len]proto2.Residency = undefined;
+    for (sr.slots) |s| {
+        if (s.active == 0) continue;
+        for (reps, 0..) |rep, ci| if (rep.model_id == s.model_id) {
+            pinned[ci] = s.pinned_bytes;
+            mode[ci] = s.residency;
+        };
+    }
+    for (&conns, reps) |*c, rep| {
+        var rel: proto2.Reply = undefined;
+        c.releaseModelV2(rep.model_id, &rel) catch {};
+        c.evictV2(rep.model_id, &rel) catch {};
+        c.close();
+    }
+
+    const ms = struct {
+        fn f(ns: u64) f64 {
+            return @as(f64, @floatFromInt(ns)) / 1e6;
+        }
+    }.f;
+    const slab_max = 2 * g_size * mat_bytes;
+    const promoted = mode[0] == .resident and pinned[0] >= n_mats * mat_bytes;
+    out("adaptive probe: P0 slab request {s} ({d} MiB pinned), pass {d:.2} ms; P0 resident {d:.2} ms ({d} MiB); P1 streamed {d:.2} ms ({d} MiB); MemAvail {d} MiB, worst rel err {e:.2}\n", .{
+        if (promoted) "promoted to resident" else "streamed",
+        pinned[0] >> 20,
+        ms(best[0]),
+        ms(best[1]),
+        pinned[1] >> 20,
+        ms(best[2]),
+        pinned[2] >> 20,
+        gov.telemetry.mem_available_bytes >> 20,
+        worst,
+    });
+    if (worst > 1e-3) {
+        out("FAIL (adaptive): relative error {e:.2} > 1e-3\n", .{worst});
+        return 1;
+    }
+    if (mode[2] != .slab_stream or pinned[2] > slab_max) {
+        out("FAIL (adaptive): P1 slab request was not streamed ({d} MiB pinned)\n", .{pinned[2] >> 20});
+        return 1;
+    }
+    if (!promoted and pinned[0] > slab_max) {
+        out("FAIL (adaptive): P0 request neither resident nor streamed ({d} MiB pinned)\n", .{pinned[0] >> 20});
+        return 1;
+    }
+    if (promoted != expect_promote and !near_line) {
+        out("FAIL (adaptive): P0 slab request {s}, but the governor rule says {s}\n", .{
+            if (promoted) "promoted" else "streamed",
+            if (expect_promote) "promote" else "stream",
+        });
+        return 1;
+    }
+    if (!promoted) {
+        out("SKIPPED latency gate: memory not comfortable, P0 streams by design\n", .{});
+        return 0;
+    }
+    if (best[0] > best[1] + 10 * std.time.ns_per_ms) {
+        out("FAIL (adaptive): promoted P0 pass {d:.2} ms is over 10 ms slower than resident {d:.2} ms\n", .{ ms(best[0]), ms(best[1]) });
+        return 1;
+    }
     return 0;
 }
 

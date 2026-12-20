@@ -7,6 +7,10 @@
 #      f64 reference (SKIPPED without /dev/accel/accel0)
 #   3. the daemon: serve on a temporary socket, probe through it (fd
 #      passing, buffers mapped by the client), status, idle unload
+#   4. Stage 0 adaptive residency: a P0 slab request is pinned fully resident
+#      while memory is comfortable and its pass is within 10 ms of a resident
+#      model (probe --adaptive); with --resident-cap-mb 0 it streams in two
+#      group slabs (probe --slab)
 set -euo pipefail
 cd "$(dirname "$0")"
 if command -v guix >/dev/null; then zig() { guix shell -e '(load "zig.scm")' -- zig "$@"; }; fi
@@ -24,19 +28,26 @@ fi
 echo '== ane-d probe (in process)'
 build/bin/ane-d probe
 
-echo '== ane-d serve, ANE1/ANE2/slab/preempt probes, status, idle unload'
+echo '== ane-d serve, ANE1/ANE2/adaptive/slab/preempt probes, status, idle unload'
 dir=$(mktemp -d)
-sock=$dir/ane-d.sock
-build/bin/ane-d serve --socket "$sock" --idle-s 2 --cache-dir "$dir/cache" 2>"$dir/log" &
-pid=$!
-trap 'kill $pid 2>/dev/null; rm -rf "$dir"' EXIT
-for _ in $(seq 50); do [ -S "$sock" ] && break; sleep 0.1; done
+pids=()
+trap 'kill "${pids[@]}" 2>/dev/null; rm -rf "$dir"' EXIT
+serve() { # serve NAME [ARGS...]: a daemon on $dir/NAME.sock, logging to $dir/NAME.log
+  local name=$1; shift
+  build/bin/ane-d serve --socket "$dir/$name.sock" --idle-s 2 --cache-dir "$dir/cache-$name" "$@" 2>"$dir/$name.log" &
+  pids+=($!)
+  for _ in $(seq 50); do [ -S "$dir/$name.sock" ] && break; sleep 0.1; done
+}
+serve adaptive
+serve stream --resident-cap-mb 0
+sock=$dir/adaptive.sock
 build/bin/ane-d probe --socket "$sock" --v2
-build/bin/ane-d probe --socket "$sock" --slab
+build/bin/ane-d probe --socket "$sock" --adaptive
+build/bin/ane-d probe --socket "$dir/stream.sock" --slab
 build/bin/ane-d probe --socket "$sock" --preempt
 build/bin/ane-d probe --socket "$sock" --keep
 build/bin/ane-d status --socket "$sock" | grep -q '^resident: 4 matrices' || { echo 'FAIL: model not resident after load'; build/bin/ane-d status --socket "$sock"; exit 1; }
 sleep 3
-build/bin/ane-d status --socket "$sock" | grep -q '^no model' || { echo 'FAIL: not unloaded when idle'; cat "$dir/log"; exit 1; }
-grep -q 'unloaded after 2 s idle' "$dir/log" || { echo 'FAIL: no idle unload in the log'; cat "$dir/log"; exit 1; }
+build/bin/ane-d status --socket "$sock" | grep -q '^no model' || { echo 'FAIL: not unloaded when idle'; cat "$dir/adaptive.log"; exit 1; }
+grep -q 'unloaded after 2 s idle' "$dir/adaptive.log" || { echo 'FAIL: no idle unload in the log'; cat "$dir/adaptive.log"; exit 1; }
 echo 'check.sh: ok'
