@@ -10,6 +10,7 @@
 ;;   4. Live session isolation (even with a real listening Unix socket at SEGEL_SOCKET,
 ;;      a headless daemon with WAYLAND_DISPLAY="" NEVER connects to it, T558)
 ;;   5. Clean shutdown (SIGTERM only to spawned kaj PID, zero leaked daemon process)
+;;   5b. pane.resize (grid and PTY size) and cursor
 ;;   6. KAJ_PROFILE=drop beside it: own socket, pid and state dir, panes from
 ;;      2^20, KAJ_PROFILE kept from its shells, the main daemon's tabs untouched
 ;;
@@ -167,6 +168,17 @@
           (gate! (true? (:ok r-paste)) "kaj ctl paste returns ok=true"))
         (gate! (boolean (wait-pane-contains p1 "PASTE_OK_42" 5000))
                "paste delivers payload cleanly once")
+
+        ;; pane.resize sets the grid and the PTY's size; cursor reports where it is.
+        (let [rs (ctl-json "pane.resize" (str p1) "50" "9")]
+          (gate! (and (:ok rs) (= 50 (:cols rs)) (= 9 (:rows rs))) "pane.resize 50 9 answers the new size")
+          (ctl-json "input" (str p1) (b64 "stty size | sed 's/^/SIZE=/'\r"))
+          (gate! (boolean (wait-pane-contains p1 "SIZE=9 50" 5000)) "the program sees the new size (stty size)")
+          (gate! (every? #(<= (count %) 50) (str/split-lines (ctl-read p1))) "read gives lines no wider than 50")
+          (ctl-json "input" (str p1) (b64 "printf '\\033[2J\\033[4;9HCUR'; read x\r"))
+          (gate! (poll-until 5000 #(let [c (ctl-json "cursor" (str p1))] (and (= 3 (:row c)) (= 11 (:col c)) (:visible c))))
+                 "cursor reports row 3, column 11 (0-based) after CUP 4;9 and three cells")
+          (ctl-json "input" (str p1) (b64 "\r")))
 
         ;; Multi-tab lifecycle: open tab 2 & tab 3
         (let [t2 (ctl-json "tab.new")

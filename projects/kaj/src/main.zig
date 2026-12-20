@@ -793,12 +793,14 @@ pub const Daemon = struct {
                 const pair = self.findPairForOwner(pid);
                 const pair_id: u32 = if (pair) |pr| pr.id else 0;
                 const pair_rows: u16 = if (pair) |pr| pr.pair_rows else 0;
+                // The pane of this tab that had the keyboard last: its pair's id, else 0.
+                const pair_focus: u32 = if (p) |pp| pp.pair_last else 0;
                 w.print("{{\"id\":{d},\"tag\":\"kaj-pane-{d}\",\"title\":\"", .{ pid, pid }) catch {};
                 writeJsonEscaped(&w, title) catch {};
                 w.writeAll("\",\"cwd\":\"") catch {};
                 writeJsonEscaped(&w, cwd) catch {};
-                w.print("\",\"cols\":{d},\"rows\":{d},\"mode\":\"{s}\",\"guard\":{d},\"status\":\"{s}\",\"sb_count\":{d},\"scroll_offset\":{d},\"pair_id\":{d},\"pair_rows\":{d}}}", .{
-                    cols, rows, mode, guard, st, sb_count, scroll_offset, pair_id, pair_rows,
+                w.print("\",\"cols\":{d},\"rows\":{d},\"mode\":\"{s}\",\"guard\":{d},\"status\":\"{s}\",\"sb_count\":{d},\"scroll_offset\":{d},\"pair_id\":{d},\"pair_rows\":{d},\"pair_focus\":{d}}}", .{
+                    cols, rows, mode, guard, st, sb_count, scroll_offset, pair_id, pair_rows, pair_focus,
                 }) catch {};
             }
             w.writeAll("]}\n") catch {};
@@ -911,6 +913,30 @@ pub const Daemon = struct {
             std.base64.standard.Decoder.decode(dec_buf[0..dec_len], b64) catch return "{\"ok\":false,\"error\":\"bad-b64\"}\n";
             p.pasteInput(dec_buf[0..dec_len]);
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"bytes\":{d},\"bracketed\":{s}}}\n", .{ dec_len, if (p.mode_bracketed_paste) "true" else "false" }) catch "{\"ok\":true}\n";
+        } else if (std.mem.startsWith(u8, trimmed, "pane.resize ")) {
+            // `pane.resize <pane_id> <cols> <rows>`: the grid and the PTY's winsize, as a
+            // configure would set them; for headless tests that need an exact size.
+            var it = std.mem.tokenizeAny(u8, trimmed["pane.resize ".len..], " \t");
+            const id_s = it.next() orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
+            const cols_s = it.next() orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
+            const rows_s = it.next() orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
+            const pid = std.fmt.parseInt(u32, id_s, 10) catch return "{\"ok\":false,\"error\":\"bad-id\"}\n";
+            const cols = std.fmt.parseInt(u16, cols_s, 10) catch return "{\"ok\":false,\"error\":\"bad-cols\"}\n";
+            const rows = std.fmt.parseInt(u16, rows_s, 10) catch return "{\"ok\":false,\"error\":\"bad-rows\"}\n";
+            const p = self.findPane(pid) orelse return "{\"ok\":false,\"error\":\"no-pane\"}\n";
+            p.resizeGrid(self.gpa, cols, rows) catch return "{\"ok\":false,\"error\":\"resize\"}\n";
+            pty.setWinsize(p.pty_master_fd, p.cur.cols, p.cur.rows, @intCast(@min(@as(u32, p.cur.cols) * p.cell_w, 65535)), @intCast(@min(@as(u32, p.cur.rows) * p.cell_h, 65535)));
+            return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"cols\":{d},\"rows\":{d}}}\n", .{ pid, p.cur.cols, p.cur.rows }) catch "{\"ok\":true}\n";
+        } else if (std.mem.eql(u8, trimmed, "cursor") or std.mem.startsWith(u8, trimmed, "cursor ")) {
+            // `cursor [pane_id]` -> where the cursor is (0-based), whether it shows, and the grid's size.
+            const pid: u32 = if (std.mem.startsWith(u8, trimmed, "cursor "))
+                (std.fmt.parseInt(u32, std.mem.trim(u8, trimmed["cursor ".len..], " \t"), 10) catch 0)
+            else
+                (self.activePaneId() orelse 0);
+            const p = self.findPane(pid) orelse return "{\"ok\":false,\"error\":\"no-pane\"}\n";
+            return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"row\":{d},\"col\":{d},\"visible\":{s},\"alt\":{s},\"cols\":{d},\"rows\":{d}}}\n", .{
+                pid, p.cur.cy, p.cur.cx, if (p.cur.cursor_visible) "true" else "false", if (p.cur.alt_screen) "true" else "false", p.cur.cols, p.cur.rows,
+            }) catch "{\"ok\":true}\n";
         } else if (std.mem.eql(u8, trimmed, "read") or std.mem.startsWith(u8, trimmed, "read ")) {
             // `read [pane_id] [scrollback_lines]` -> plain UTF-8 screen text
             var pid: u32 = self.activePaneId() orelse 0;
