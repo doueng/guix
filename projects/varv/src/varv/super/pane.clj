@@ -5,7 +5,8 @@
   notes are the thread's draft in the controller, which the phone shows too,
   until `send` turns it into one reply, and so is what you have read. The
   selection is this client's and lives in ~/.local/state/varv/inbox.edn. Bare
-  `varv inbox` replaces itself with Tern on the Inbox."
+  `varv inbox` replaces itself with Tern on the Inbox; `varv inbox goto T`
+  shows thread T there as a notification's click does (Kaj's Cmd+Y, T635)."
   (:require [babashka.classpath :as classpath]
             [varv.sysenv :as sysenv]
             [babashka.fs :as fs]
@@ -330,6 +331,9 @@
                 (when (= "select" n) (select! id))
                 (println (org-view s)))
       "select" (select! id n)
+      "goto" (if (and id (re-matches #"T\d+" id))
+               (notify/click! {:thread id :ask n})
+               (throw (ex-info "goto needs a thread id such as T12" {:error :invalid})))
       "clear" (call! {:command :discard-draft! :args {:thread id}})
       "pick" (pick! id (parse-long n) :ask (first more))
       "answer" (answer! id n (str/join " " more))
@@ -354,7 +358,7 @@
               (println (if (notify/toggle-dnd! (when (fs/exists? f) (edn/read-string (slurp (str f)))))
                          "Do not disturb: varv notifications are off; gn turns them on"
                          "varv notifications are on")))
-      (println "usage: varv inbox [org|split [T [select]]|select T [ASK]|pick T N [ASK]|answer T ASK TEXT|send T [ANSWERS]|clear T|approve T [ASK]|note T TEXT|dismiss T|resume T|resume router|unpause T|unpause router|archive T|cancel T|read T...|all|unread T...|buffer T|dir T|register PORT|dnd]"))
+      (println "usage: varv inbox [org|split [T [select]]|select T [ASK]|goto T [ASK]|pick T N [ASK]|answer T ASK TEXT|send T [ANSWERS]|clear T|approve T [ASK]|note T TEXT|dismiss T|resume T|resume router|unpause T|unpause router|archive T|cancel T|read T...|all|unread T...|buffer T|dir T|register PORT|dnd]"))
     (catch clojure.lang.ExceptionInfo e
       (binding [*out* *err*] (println "varv inbox:" (ex-message e)))
       (System/exit 1))))
