@@ -4,6 +4,7 @@
 #   2. Zig unit, Malm differential, OSC 7577, hints, phone sync tests + virke-guard (zig build test)
 #   3. Malm freshness (malm emit-module matches checked-in Zig) & Z3 proof verification (malm verify)
 #   4. Isolated throwaway-daemon cross-process E2E (test/e2e.bb)
+#   5. Tern pair focus after a tab switch, on a headless segel (test/pair_focus_e2e.clj, T639)
 #
 # Zig 0.17.1: ZIG=path, else through guix shell with deps/virke/zig.scm, else zig.
 set -euo pipefail
@@ -61,5 +62,16 @@ fi
 echo '== 3. Build kaj & run isolated cross-process E2E (test/e2e.bb)'
 zig build
 KAJ_BIN="$PWD/zig-out/bin/kaj" snabb test/e2e.bb
+
+echo '== 4. Back on a Tern pair tab, the pane that had the keyboard has it again (test/pair_focus_e2e.clj, headless segel)'
+if command -v segel >/dev/null && command -v tern >/dev/null; then
+  root=$PWD
+  pf_out=$(cd "$(mktemp -d)" && XDG_RUNTIME_DIR="$(mktemp -d)" KAJ_BIN="$root/zig-out/bin/kaj" \
+    timeout 120 segel --headless-eval "(load-file \"$root/test/pair_focus_e2e.clj\")" 2>&1 | tail -20 || true)
+  echo "$pf_out"
+  echo "$pf_out" | grep -q '^PAIR-FOCUS-E2E OK' || { echo 'FAIL: pair focus e2e'; exit 1; }
+else
+  echo 'SKIPPED: needs segel and tern on PATH'
+fi
 
 echo '== all kaj checks pass'

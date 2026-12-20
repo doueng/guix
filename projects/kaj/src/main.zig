@@ -504,7 +504,7 @@ pub const Daemon = struct {
         return id;
     }
 
-    fn findPane(self: *Daemon, id: u32) ?*vt_pane.Pane {
+    pub fn findPane(self: *Daemon, id: u32) ?*vt_pane.Pane {
         for (&self.panes) |*p| if (p.used and p.id == id) return p;
         return null;
     }
@@ -591,11 +591,36 @@ pub const Daemon = struct {
         }) catch "{\"ok\":true}\n";
     }
 
+    /// Pane `pane_id` got (`focused`) or lost the keyboard: a tab remembers whether its
+    /// pair pane or its own pane had it last.
+    pub fn noteFocus(self: *Daemon, pane_id: u32, focused: bool) void {
+        if (!focused) return;
+        const p = self.findPane(pane_id) orelse return;
+        if (p.pair_owner_id != 0) {
+            if (self.findPane(p.pair_owner_id)) |owner| owner.pair_last = p.id;
+        } else {
+            p.pair_last = 0;
+        }
+    }
+
+    /// The pane a raise of the active tab focuses: its pair pane when that had the
+    /// keyboard last, else 0 (the tab's own pane). Without this, coming back to a Tern
+    /// pair (the varv or utkik Inbox: thread over list) focused the top pane, and the
+    /// next key typed in the list went to the thread (T639).
+    pub fn raiseFocusPane(self: *Daemon) u32 {
+        if (self.strip.count == 0 or self.strip.active >= self.strip.count) return 0;
+        const owner = self.findPane(self.strip.pane_ids[self.strip.active]) orelse return 0;
+        if (owner.pair_last == 0) return 0;
+        const pair = self.findPairForOwner(owner.id) orelse return 0;
+        return if (pair.id == owner.pair_last) pair.id else 0;
+    }
+
     fn reconcileNow(self: *Daemon, raise: bool) void {
         var snaps: [limits.tabs_max]segel_ipc.TabSnapshot = undefined;
         const list = self.buildTabSnapshots(&snaps);
         segel_ipc.SegelIpc.writeWindowsEdn(self.rdir_buf[0..self.rdir_len], self.strip.active, list);
-        _ = self.segel.reconcileTabs(self.waylandLive(), self.strip.active, list, raise, self.reconcile_focus_pane);
+        const fov = if (self.reconcile_focus_pane != 0) self.reconcile_focus_pane else if (raise) self.raiseFocusPane() else 0;
+        _ = self.segel.reconcileTabs(self.waylandLive(), self.strip.active, list, raise, fov);
         self.reconcile_due_ms = 0;
         self.reconcile_raise = false;
         self.reconcile_focus_pane = 0;
@@ -659,6 +684,7 @@ pub const Daemon = struct {
                     }
                 },
                 .focus => |f| {
+                    self.noteFocus(f.pane_id, f.focused);
                     var owner_for_tab: u32 = f.pane_id;
                     if (self.findPane(f.pane_id)) |p| {
                         p.setFocused(f.focused);
@@ -946,6 +972,7 @@ pub const Daemon = struct {
             if (self.findTabIndex(tab_owner)) |idx| {
                 self.strip.active = idx;
             }
+            self.noteFocus(pid, true);
             self.reconcile_focus_pane = pid;
             self.reconcileNow(true);
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d}}}\n", .{pid}) catch "{\"ok\":true}\n";

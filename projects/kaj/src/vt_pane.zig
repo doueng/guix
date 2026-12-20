@@ -367,6 +367,10 @@ pub const Pane = struct {
     // glass window stacked under pair_owner_id (not its own tab in TabStrip).
     pair_owner_id: u32 = 0,
     pair_rows: u16 = 0,
+    // On a tab's own pane: the id of its pair pane when that, not this one, had the
+    // keyboard last, so a raise of the tab focuses the pair (T639); else 0. Set by
+    // Daemon.noteFocus. Ids are never reused, so a pair opened later is not it.
+    pair_last: u32 = 0,
     // Edit-scrollback tab: the pane whose scrollback it shows; focus returns there on close.
     return_pane_id: u32 = 0,
 

@@ -2132,3 +2132,141 @@ test "hints: a varv thread id is a Cmd+Y hint exactly when it stands alone as a 
         return error.ReachMissed;
     };
 }
+
+/// T639 model: the pane of each tab that last had the keyboard. A raise of the active
+/// tab focuses that pane while it is still the tab's pair, else the tab's own (0).
+const FocusModel = struct {
+    owners: [16]u32 = @splat(0),
+    last: [16]u32 = @splat(0),
+    n: usize = 0,
+
+    fn slot(m: *FocusModel, owner: u32) ?usize {
+        for (0..m.n) |i| if (m.owners[i] == owner) return i;
+        return null;
+    }
+};
+
+fn testPairOf(d: *kaj_main.Daemon, owner: u32) u32 {
+    for (&d.panes) |*p| if (p.used and p.pair_owner_id == owner) return p.id;
+    return 0;
+}
+
+fn testFreePane(d: *kaj_main.Daemon) ?*vt_pane.Pane {
+    for (&d.panes) |*p| if (!p.used) return p;
+    return null;
+}
+
+test "T639 property: a raised tab focuses the pane that had the keyboard last, its pair or its own" {
+    const gpa = std.testing.allocator;
+    const d = try gpa.create(kaj_main.Daemon);
+    defer gpa.destroy(d);
+    var reach_pair: usize = 0; // raises that must focus the pair
+    var reach_gone: usize = 0; // the pair had the keyboard, then closed or was replaced
+    var seed: u64 = 0;
+    while (seed < 400) : (seed += 1) {
+        d.* = .{ .gpa = gpa };
+        var m: FocusModel = .{};
+        var prng = std.Random.DefaultPrng.init(seed);
+        const r = prng.random();
+        // Swarm: each case draws its own weights, some ops off entirely.
+        var w: [6]u32 = undefined;
+        for (&w) |*x| x.* = if (r.uintLessThan(u32, 4) == 0) 0 else r.intRangeAtMost(u32, 1, 10);
+        w[4] = @max(w[4], 1); // focus always runs
+        const steps = switch (r.uintLessThan(u32, 3)) {
+            0 => r.intRangeAtMost(usize, 1, 8),
+            1 => r.intRangeAtMost(usize, 9, 60),
+            else => r.intRangeAtMost(usize, 61, 300),
+        };
+        var gone: [16]bool = @splat(false); // the slot's last pair closed while it had the keyboard
+        for (0..steps) |_| {
+            var total: u32 = 0;
+            for (w) |x| total += x;
+            var pick = r.uintLessThan(u32, total);
+            var op: usize = 0;
+            while (pick >= w[op]) : (op += 1) pick -= w[op];
+            switch (op) {
+                0 => if (m.n < m.owners.len) { // a new tab
+                    const p = testFreePane(d) orelse continue;
+                    const id = d.next_pane_id;
+                    d.next_pane_id += 1;
+                    p.* = .{ .used = true, .id = id };
+                    _ = tabs.strip_open(&d.strip, id, 0);
+                    m.owners[m.n] = id;
+                    m.last[m.n] = id;
+                    m.n += 1;
+                },
+                1 => if (m.n > 0) { // a pair opens under a tab, replacing its old one
+                    const i = r.uintLessThan(usize, m.n);
+                    const old = testPairOf(d, m.owners[i]);
+                    if (old != 0) d.findPane(old).?.* = .{};
+                    const p = testFreePane(d) orelse continue;
+                    const id = d.next_pane_id;
+                    d.next_pane_id += 1;
+                    p.* = .{ .used = true, .id = id, .pair_owner_id = m.owners[i] };
+                    if (old != 0 and m.last[i] == old) gone[i] = true;
+                },
+                2 => if (m.n > 0) { // a pair closes
+                    const i = r.uintLessThan(usize, m.n);
+                    const old = testPairOf(d, m.owners[i]);
+                    if (old != 0) {
+                        d.findPane(old).?.* = .{};
+                        if (m.last[i] == old) gone[i] = true;
+                    }
+                },
+                3 => if (m.n > 1) { // a tab closes with its pair
+                    const i = r.uintLessThan(usize, m.n);
+                    const owner = m.owners[i];
+                    const pair = testPairOf(d, owner);
+                    if (pair != 0) d.findPane(pair).?.* = .{};
+                    d.findPane(owner).?.* = .{};
+                    const idx = for (0..d.strip.count) |k| {
+                        if (d.strip.pane_ids[k] == owner) break k;
+                    } else unreachable;
+                    _ = tabs.strip_close(&d.strip, idx, true);
+                    m.owners[i] = m.owners[m.n - 1];
+                    m.last[i] = m.last[m.n - 1];
+                    gone[i] = gone[m.n - 1];
+                    m.n -= 1;
+                },
+                4 => { // keyboard focus: a tab's pane, its pair, an unknown id, or a leave
+                    const focused = r.uintLessThan(u32, 5) != 0;
+                    const id: u32 = if (m.n == 0 or r.uintLessThan(u32, 8) == 0)
+                        r.intRangeAtMost(u32, 0, d.next_pane_id + 2)
+                    else blk: {
+                        const i = r.uintLessThan(usize, m.n);
+                        const pair = testPairOf(d, m.owners[i]);
+                        break :blk if (pair != 0 and r.boolean()) pair else m.owners[i];
+                    };
+                    d.noteFocus(id, focused);
+                    if (focused) {
+                        for (0..m.n) |i| {
+                            if (id == m.owners[i] or (id != 0 and id == testPairOf(d, m.owners[i]))) {
+                                m.last[i] = id;
+                                gone[i] = false;
+                            }
+                        }
+                    }
+                },
+                else => if (m.n > 0) { // a tab is raised
+                    d.strip.active = r.uintLessThan(usize, d.strip.count);
+                },
+            }
+            // After every step: what a raise of the active tab would focus.
+            if (d.strip.count == 0) continue;
+            const owner = d.strip.pane_ids[d.strip.active];
+            const i = m.slot(owner).?;
+            const pair = testPairOf(d, owner);
+            const want: u32 = if (pair != 0 and m.last[i] == pair) pair else 0;
+            const got = d.raiseFocusPane();
+            if (got != want) {
+                std.debug.print("seed {d}: active tab {d}, last keyboard pane {d}, pair {d}: raise focuses {d}, want {d}\n", .{ seed, owner, m.last[i], pair, got, want });
+                return error.TestUnexpectedResult;
+            }
+            if (want != 0) reach_pair += 1;
+            if (gone[i]) reach_gone += 1;
+        }
+    }
+    // Reach: the property saw both raises that must go to the pair and ones whose pair is gone.
+    try std.testing.expect(reach_pair > 100);
+    try std.testing.expect(reach_gone > 20);
+}
