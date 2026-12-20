@@ -4,12 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="theme-color" content="#1e1e2e">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="theme-color" content="#fff1e5" media="(hover: none) and (pointer: coarse)">
+  <meta name="theme-color" content="#1e1e2e" media="not all and (hover: none) and (pointer: coarse)">
   <title>Agents</title>
   <link rel="icon" href="data:,">
   <!-- boot -->
-  <link rel="stylesheet" href="/style.css">
+  <!-- A touch screen gets the phone's paper look (T630); the desktop keeps its dark one (T608). -->
+  <link rel="stylesheet" href="/style.css" media="not all and (hover: none) and (pointer: coarse)">
+  <link rel="stylesheet" href="/phone.css" media="(hover: none) and (pointer: coarse)">
   <script defer src="/scittle.js"></script>
   <script defer src="/scittle.replicant.js"></script>
   <script async src="/highlights.js"></script>

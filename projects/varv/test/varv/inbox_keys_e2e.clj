@@ -60,6 +60,8 @@
       (doseq [t ["Font for the Inbox" "j and k skip a row" "A third thread" "A fourth thread" "The last thread"]]
         (call dir {:command :thread! :args {:title t}}))
       ((:send! d) "Emulation.setDeviceMetricsOverride" {:width 1280 :height 800 :deviceScaleFactor 1 :mobile false})
+      ;; A laptop has no touch screen; with one, the page takes the phone's look (T630).
+      ((:send! d) "Emulation.setTouchEmulationEnabled" {:enabled false})
       ;; Keys go where focus is, as in a window that has it, however busy the machine.
       ((:send! d) "Emulation.setFocusEmulationEnabled" {:enabled true})
       ((:go d) (str "http://127.0.0.1:" port "/"))

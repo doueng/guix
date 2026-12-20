@@ -16,6 +16,7 @@
 (def files
   "Each file the page loads, by its path, with its content type."
   {"/style.css" ["style.css" "text/css"]
+   "/phone.css" ["phone.css" "text/css"]
    "/scittle.js" ["scittle.js" "text/javascript"]
    "/scittle.replicant.js" ["scittle.replicant.js" "text/javascript"]
    "/highlights.js" ["highlights.js" "text/javascript"]

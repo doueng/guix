@@ -3,10 +3,13 @@
 // from the cache. The page itself comes from the cache at once and is fetched
 // again behind it, so the next open has the new one. The API, the stream and
 // the docs always go to the server.
-const CACHE = 'varv-shell-v2';
+const CACHE = 'varv-shell-v3';
 
 self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+// A new CACHE drops the older shells, so a phone keeps one copy.
+self.addEventListener('activate', (e) => e.waitUntil(caches.keys()
+  .then((names) => Promise.all(names.filter((n) => n.startsWith('varv-shell-') && n !== CACHE).map((n) => caches.delete(n))))
+  .then(() => self.clients.claim())));
 
 // Keep only the page and the files the newest page names.
 async function prune(cache, html) {

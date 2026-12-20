@@ -51,7 +51,7 @@
       (is (str/includes? html "(ns app"))
       (is (not (re-find #"x-scittle\" src=" html))))
     (testing "the page and what it waits on, compressed, stay small for a 10 Mbit/s link"
-      (is (= #{"/" "/style.css" "/scittle.js" "/scittle.replicant.js"} (set (keys sizes))))
+      (is (= #{"/" "/style.css" "/phone.css" "/scittle.js" "/scittle.replicant.js"} (set (keys sizes))))
       (is (< (reduce + (vals sizes)) (* 300 1024)) (pr-str sizes)))
     (testing "highlights.js does not hold up the first view"
       (is (re-find #"<script async src=\"/highlights.js\?v=" html)))

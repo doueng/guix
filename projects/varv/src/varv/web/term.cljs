@@ -1,7 +1,8 @@
 (ns varv.web.term
   "Lazy-loaded Scittle + Replicant terminal tab speaking Kaj's compact binary
   cell-grid delta wire format (Section 5.2) over binary WebSockets. Draws the
-  grid and scrollback as HTML in the page's dark palette (varv.web.termgrid) with Wrap/Cols
+  grid and scrollback as HTML (varv.web.termgrid), on warm paper on a phone
+  and in the page's dark palette on the desktop, with Wrap/Cols
   reflow, a Markdown Reader view, structured skal tables, sticky Ctrl/Alt/Shift
   modifiers, expandable Shortcuts/Symbols/F1-F12 drawers, and bracketed paste."
   (:require [app :as app]
@@ -16,6 +17,17 @@
 (def ^:private prefs-key "varv-term")
 (def ^:private font-sizes [9 10 11 12 13 14 16 18 20])
 (def ^:private default-mods {:ctrl :off :alt :off :shift :off})
+
+;; The phone's page is paper (phone.css, T630): Kaj's dark-terminal colours are
+;; remapped onto it there; the desktop's dark page draws them as they are (T608).
+(def ^:private paper?
+  (.-matches (js/matchMedia "(hover: none) and (pointer: coarse)")))
+
+(def ^:private paper-ink "#33302e")
+(def ^:private paper-surface "#fffaf5")
+(def ^:private paper-muted "#66605c")
+(def ^:private paper-wheat "#f2dfce")
+(def ^:private paper-tint-gray "#efe3d6")
 
 (defn- saved-prefs []
   (try (some-> (.getItem js/localStorage prefs-key) js/JSON.parse (js->clj :keywordize-keys true))
@@ -138,6 +150,135 @@
                                     "")]
                           (recur (inc r) end (conj rvec {:fg fg :bg bg :attrs attrs :text txt})))))]
                 (recur (inc i) next-pos (assoc acc row-idx runs))))))))))
+
+;; ---------------------------------------------------------------------------
+;; Warm Paper Color Remapping (WCAG-Contrast-Aware Ink & Tints)
+;; ---------------------------------------------------------------------------
+
+(defn- parse-rgb-css [s]
+  (when (string? s)
+    (when-let [[_ r g b] (re-find #"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)" s)]
+      [(js/parseInt r 10) (js/parseInt g 10) (js/parseInt b 10)])))
+
+(defn- srgb->lin [c]
+  (let [v (/ c 255.0)]
+    (if (<= v 0.03928)
+      (/ v 12.92)
+      (js/Math.pow (/ (+ v 0.055) 1.055) 2.4))))
+
+(defn- rel-lum [r g b]
+  (+ (* 0.2126 (srgb->lin r))
+     (* 0.7152 (srgb->lin g))
+     (* 0.0722 (srgb->lin b))))
+
+(defn- rgb->hsl [r g b]
+  (let [rn (/ r 255.0)
+        gn (/ g 255.0)
+        bn (/ b 255.0)
+        cmax (js/Math.max rn gn bn)
+        cmin (js/Math.min rn gn bn)
+        d (- cmax cmin)
+        l (* 0.5 (+ cmax cmin))
+        s (if (zero? d)
+            0.0
+            (/ d (- 1.0 (js/Math.abs (- (* 2.0 l) 1.0)))))
+        h (cond
+            (zero? d) 0.0
+            (= cmax rn) (* 60.0 (mod (/ (- gn bn) d) 6.0))
+            (= cmax gn) (* 60.0 (+ (/ (- bn rn) d) 2.0))
+            :else (* 60.0 (+ (/ (- rn gn) d) 4.0)))]
+    [(if (neg? h) (+ h 360.0) h) s l d]))
+
+(defn- hsl->rgb [h s l]
+  (let [c (* (- 1.0 (js/Math.abs (- (* 2.0 l) 1.0))) s)
+        hp (/ (mod h 360.0) 60.0)
+        x (* c (- 1.0 (js/Math.abs (- (mod hp 2.0) 1.0))))
+        m (- l (* 0.5 c))
+        [r1 g1 b1] (cond
+                     (< hp 1.0) [c x 0.0]
+                     (< hp 2.0) [x c 0.0]
+                     (< hp 3.0) [0.0 c x]
+                     (< hp 4.0) [0.0 x c]
+                     (< hp 5.0) [x 0.0 c]
+                     :else [c 0.0 x])]
+    [(js/Math.round (* 255.0 (+ r1 m)))
+     (js/Math.round (* 255.0 (+ g1 m)))
+     (js/Math.round (* 255.0 (+ b1 m)))]))
+
+(defn- rgb-css [r g b]
+  (str "rgb(" r "," g "," b ")"))
+
+(defn- darken-for-paper [h s l]
+  (let [s' (js/Math.min 0.88 (js/Math.max s 0.55))]
+    (loop [lo 0.08 hi l i 0]
+      (let [mid (* 0.5 (+ lo hi))
+            [r g b] (hsl->rgb h s' mid)]
+        (if (>= i 7)
+          (rgb-css r g b)
+          (if (> (rel-lum r g b) 0.14)
+            (recur lo mid (inc i))
+            (recur mid hi (inc i))))))))
+
+(def ^:private paper-fg-cache (atom {}))
+(def ^:private paper-bg-cache (atom {}))
+
+(defn paper-fg
+  "Remap a terminal CSS color string into high-contrast editorial ink on warm paper."
+  [css-str]
+  (when css-str
+    (if-let [hit (find @paper-fg-cache css-str)]
+      (val hit)
+      (let [out (when-let [[r g b] (parse-rgb-css css-str)]
+                  (let [[h s l chroma] (rgb->hsl r g b)
+                        lum (rel-lum r g b)]
+                    (cond
+                      (and (< chroma 0.18) (> l 0.72)) nil
+                      (and (< chroma 0.18) (> l 0.36)) paper-muted
+                      (<= lum 0.16) (rgb-css r g b)
+                      :else (darken-for-paper h s l))))]
+        (when (< (count @paper-fg-cache) 512)
+          (swap! paper-fg-cache assoc css-str out))
+        out))))
+
+(defn paper-bg
+  "Remap a custom terminal CSS background string into a warm paper tint or nil."
+  [css-str]
+  (when css-str
+    (if-let [hit (find @paper-bg-cache css-str)]
+      (val hit)
+      (let [out (when-let [[r g b] (parse-rgb-css css-str)]
+                  (let [[h s l chroma] (rgb->hsl r g b)
+                        lum (rel-lum r g b)]
+                    (cond
+                      (and (< chroma 0.12) (< lum 0.03)) nil
+                      (< chroma 0.12) (if (< l 0.55) paper-wheat paper-tint-gray)
+                      :else (let [[tr tg tb] (hsl->rgb h (js/Math.min 0.55 (js/Math.max 0.25 s)) 0.89)]
+                              (rgb-css tr tg tb)))))]
+        (when (< (count @paper-bg-cache) 512)
+          (swap! paper-bg-cache assoc css-str out))
+        out))))
+
+(defn- inverse-cell?
+  "Kaj pre-swaps inverse cells' fg/bg: dark terminal bg becomes fg, light fg becomes bg."
+  [fg-str bg-str]
+  (when (and fg-str bg-str)
+    (when-let [[fr fg fb] (parse-rgb-css fg-str)]
+      (when-let [[br bg bb] (parse-rgb-css bg-str)]
+        (and (< (rel-lum fr fg fb) 0.06)
+             (> (rel-lum br bg bb) 0.45))))))
+
+(defn- paper-style
+  "Transform a varv.web.termgrid style map onto varv's warm paper palette."
+  [{:keys [fg bg] :as style}]
+  (if (empty? style)
+    style
+    (if (inverse-cell? fg bg)
+      (assoc style :fg paper-surface :bg (or (paper-fg bg) paper-ink))
+      (let [fg' (paper-fg fg)
+            bg' (paper-bg bg)]
+        (cond-> (dissoc style :fg :bg)
+          fg' (assoc :fg fg')
+          bg' (assoc :bg bg'))))))
 
 ;; ---------------------------------------------------------------------------
 ;; State Application, WebSocket Streaming & Clean HTTP Fallback
@@ -684,7 +825,7 @@
         (cond-> out (pos? (.-length rem)) (conj rem))))))
 
 (defn- segment-view [linkify? {:keys [text style cursor]}]
-  (let [mapped (when (seq style) (cond-> style cursor (dissoc :fg :bg)))
+  (let [mapped (when (seq style) (cond-> (cond-> style cursor (dissoc :fg :bg)) paper? paper-style))
         css-map (when (seq mapped) (tg/css mapped))]
     (if (and linkify? (not cursor))
       (into [:span (cond-> {} (seq css-map) (assoc :style css-map))]
