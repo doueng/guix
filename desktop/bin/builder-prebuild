@@ -155,6 +155,12 @@
       (println "checkout" name (subs commit 0 12) "from" gdir)
       (push gdir (str commit ":refs/heads/checkout-" name)))
     (prune-remote-refs! (map first pin-pairs) (map first chans))
+    ;; sim-hunter's nightly sweeps varv's run-tape world, and varv is not a pinned checkout.
+    (let [gdir (sibling-git-dir jj "varv")
+          main (some-> (p/shell {:out :string :err :string :continue true}
+                                "git" (str "--git-dir=" gdir) "rev-parse" "--verify" "refs/heads/main^{commit}")
+                       (#(when (zero? (:exit %)) (str/trim (:out %)))))]
+      (when main (push gdir (str main ":refs/heads/sim-varv"))))
     (println "prebuild" rev "on" host)
     (push git-dir (str rev ":refs/heads/prebuild"))
     (if lock-text
@@ -273,13 +279,35 @@
 
 (defn pull-sim-findings!
   "One-way pull of nightly sim-hunter findings from guix-builder through
-  sim.intake's pure deduplication + daily-cap gate. Never throws."
+  sim.intake's pure deduplication + daily-cap gate. Prints, never throws."
   []
   (try
     (when-let [findings (seq (remote-sim-findings))]
       (require 'sim.intake)
       ((resolve 'sim.intake/run-intake!) (vec findings)))
-    (catch Exception _ nil)))
+    (catch Exception e (println "sim-hunter: could not pull findings:" (ex-message e)))))
+
+(defn remote-sim-status
+  "sim-hunter's last-run.edn on guix-builder, :unreadable when it does not answer."
+  []
+  (let [{:keys [exit out]} (apply p/shell {:continue true :out :string :err :string}
+                                  (ssh-prebuild "sim-hunter" "status"))]
+    (if (zero? exit)
+      (try (edn/read-string (str out)) (catch Exception _ :unreadable))
+      :unreadable)))
+
+(def sim-stale-hours 36)
+
+(defn sim-alert
+  "The alert line for sim-hunter's LAST-RUN (its last-run.edn) at NOW, nil when the
+  last night ran clean within sim-stale-hours."
+  [last-run now]
+  (cond
+    (= :unreadable last-run) "sim-hunter: status unreadable on the builder"
+    (nil? last-run) "sim-hunter: the nightly has never written last-run.edn"
+    (not (:ok? last-run)) (str "sim-hunter: the " (:at last-run) " night failed: " (:error last-run))
+    (>= (or (hours-since now (:at last-run)) 0) sim-stale-hours)
+    (str "sim-hunter: no nightly since " (:at last-run))))
 
 (def notify-after-hours 3)
 (def unreachable-hours 2)
@@ -333,7 +361,15 @@
            (println "builder prebuild: pushed" (subs tip 0 12) "for the next nightly, instead of" (some-> (:rev status) (subs 0 12)))
            (catch Exception e (println "builder prebuild: could not push" (subs tip 0 12) ":" (ex-message e)))))
     (when-not unreachable
-      (pull-sim-findings!))
+      (pull-sim-findings!)
+      (if-let [line (sim-alert (remote-sim-status) now)]
+        (do (println line)
+            (when notify-flag
+              (require 'obs.alert)
+              ((resolve 'obs.alert/notify!) :sim-hunter "sim-hunter nightly" line renotify-ms)))
+        (when notify-flag
+          (require 'obs.alert)
+          ((resolve 'obs.alert/resolve!) :sim-hunter))))
     (when notify-flag
       (require 'obs.alert)
       (doseq [k (resolved-keys status unreachable)] ((resolve 'obs.alert/resolve!) k)))

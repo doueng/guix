@@ -8,6 +8,7 @@
   #:use-module (engstrand packages assets)
   #:use-module (engstrand packages snabb)
   #:use-module (engstrand packages tailscale)
+  #:use-module (engstrand packages zig)
   #:use-module (gnu)
   #:use-module (gnu machine hetzner)
   #:use-module (gnu packages base)
@@ -54,25 +55,30 @@
                          #$(package-asset "desktop/bin/builder-prebuild")
                          (cdr (command-line)))))
 
-(define %sim-hunter-lib
-  (file-union "sim-hunter-lib"
-              `(("sim/desktop.clj" ,(package-asset "desktop/lib/sim/desktop.clj"))
-                ("sim/intake.clj" ,(package-asset "desktop/lib/sim/intake.clj")))))
-
 (define %sim-hunter-command
   (program-file "sim-hunter"
-                #~(apply execl #$(file-append snabb "/bin/snabb") "snabb"
-                         "-cp" #$%sim-hunter-lib
-                         #$(package-asset "desktop/bin/sim-hunter")
-                         (cdr (command-line)))))
+                #~(begin
+                    ;; The nightly extracts its sources with git archive piped to tar.
+                    (setenv "PATH" (string-append #$(file-append git "/bin") ":"
+                                                  #$(file-append tar "/bin") ":"
+                                                  #$(file-append coreutils "/bin") ":"
+                                                  (or (getenv "PATH") "")))
+                    (apply execl #$(file-append snabb "/bin/snabb") "snabb"
+                           #$(package-asset "desktop/bin/sim-hunter")
+                           (cdr (command-line))))))
 
+;; Sweeps the roder and segel zig sim-test and the varv run-tape world over
+;; fresh seeds each night; builder-prebuild alert reports a failed or missing night.
 (define %sim-hunter-nightly
   (program-file "sim-hunter-nightly"
                 #~(execl #$(file-append util-linux "/bin/ionice") "ionice"
                          "-c" "3"
                          #$(file-append coreutils "/bin/nice") "-n" "19"
                          #$%sim-hunter-command "nightly"
-                         "--budget-sec=7200" "--workers=4"
+                         "--git-dir" #$(string-append %prebuild-home "/guix.git")
+                         "--zig" #$(file-append zig-0.17 "/bin/zig")
+                         "--snabb" #$(file-append snabb "/bin/snabb")
+                         "--seeds=200000" "--budget-sec=3600"
                          "--state" #$(string-append %prebuild-home "/sim-hunter"))))
 
 (define %prebuild-post-receive

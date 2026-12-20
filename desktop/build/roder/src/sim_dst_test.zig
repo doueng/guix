@@ -192,8 +192,14 @@ fn runDet(gpa: std.mem.Allocator, seed: u64, profile: sim.FaultProfile, steps: u
 }
 
 fn runTenThousandSeeds(reach: *Reach) !void {
-    for (0..10_000) |i| {
-        var summary = try runSeed(std.testing.allocator, 1 + i, sim.FaultProfile.clean(), 24, .{ .record_checkpoints = false }, reach);
+    // guix's sim-hunter nightly sets -Dsim-seed-base and -Dsim-seeds; the defaults are seeds 1..10,000.
+    const base = sim_options.seed_base;
+    for (0..sim_options.seeds) |i| {
+        const seed: u64 = 1 + base + i;
+        var summary = runSeed(std.testing.allocator, seed, sim.FaultProfile.clean(), 24, .{ .record_checkpoints = false }, reach) catch |e| {
+            std.debug.print("sim-hunter: roder seed {d} (seed-base {d}) failed: {s}\n", .{ seed, base, @errorName(e) });
+            return e;
+        };
         summary.deinit(std.testing.allocator);
     }
 }

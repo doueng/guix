@@ -7,6 +7,14 @@
 (def now (java.time.Instant/parse "2026-11-10T12:00:00Z"))
 (def rev "a66eefb3964bed2cb9db7a13c0ccbfbdd5cb772c")
 
+(deftest sim-alert-names-a-failed-or-missing-night
+  (is (nil? (bp/sim-alert {:at "2026-11-10T04:15:00Z" :ok? true} now)))
+  (is (re-find #"never written" (bp/sim-alert nil now)))
+  (is (re-find #"unreadable" (bp/sim-alert :unreadable now)))
+  (is (= "sim-hunter: the 2026-11-10T04:15:00Z night failed: free disk 1.0 GB < 2 GB"
+         (bp/sim-alert {:at "2026-11-10T04:15:00Z" :ok? false :error "free disk 1.0 GB < 2 GB"} now)))
+  (is (re-find #"no nightly since 2026-11-08" (bp/sim-alert {:at "2026-11-08T04:15:00Z" :ok? true} now))))
+
 (deftest parse-status
   (is (= {:rev rev :ok? true} (bp/parse-status (str (pr-str {:rev rev :ok? true}) "\n"))))
   (is (nil? (bp/parse-status "{}")) "an empty status is no status")

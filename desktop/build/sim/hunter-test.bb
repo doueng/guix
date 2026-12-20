@@ -1,39 +1,96 @@
 #!/usr/bin/env snabb
 (ns sim.hunter-test
-  "Stage 4 verification for sim-hunter (nightly runner, disk floor, trace pruning,
-  lockfile, 2x determinism, ddmin shrinking) and sim.intake (dedup, 7-day quiet
-  window, 3/day cap, :off/:digest/:file modes, :auto-fix, [sim] formatting)."
+  "Stage 4: sim-hunter's nightly over varv's real run-tape world (a planted
+  varv harness mutant is found, recorded once with its profile and replays; a
+  clean night passes; a suite that cannot run and the disk floor fail the night
+  and still write last-run.edn), trace pruning, and sim.intake's gate.
+  VARV_DIR names the varv checkout (default ~/projects/varv)."
   (:require [babashka.classpath :as cp]
             [babashka.fs :as fs]
             [clojure.edn :as edn]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing run-tests]])
-  (:import [java.nio.channels FileChannel]
-           [java.nio.file OpenOption StandardOpenOption]
-           [java.nio.file.attribute FileTime]
+  (:import [java.nio.file.attribute FileTime]
            [java.time Instant]))
 
 (def ^:private repo-root
   (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
 
 (cp/add-classpath (str (fs/path repo-root "desktop/lib")))
-(require '[sim.desktop :as desktop]
-         '[sim.intake :as intake])
+(require '[sim.intake :as intake])
 (load-file (str (fs/path repo-root "desktop/bin/sim-hunter")))
 
 (def ^:private now (Instant/parse "2026-12-18T05:00:00Z"))
+(def ^:private varv (or (System/getenv "VARV_DIR") (str (fs/home) "/projects/varv")))
 
-(deftest disk-floor-and-df-parser
+(defn- varv-suite
+  "The nightly's own varv suite over the real varv checkout, plus EXTRA argv."
+  [extra]
+  (fn [opts]
+    (let [s (some #(when (= "varv" (:component %)) %)
+                  (sim-hunter/suites (assoc opts :src (str (fs/parent varv)) :snabb "snabb")))]
+      [(-> s (assoc :dir varv) (update :argv (fn [argv] (-> (mapv #(if (= % (str (fs/parent varv) "/varv")) varv %) argv) (into extra)))))])))
+
+(defn- night [tmp & {:as opts}]
+  (sim-hunter/run-nightly! (merge {:state-dir tmp :seeds 40 :budget-sec 120 :now now
+                                   :avail-bytes (* 80 1000000000)}
+                                  opts)))
+
+(defn- last-run [tmp] (edn/read-string (slurp (str tmp "/last-run.edn"))))
+
+(deftest planted-varv-bug-is-found-recorded-once-and-replays
+  (let [tmp (str (fs/create-temp-dir {:prefix "sim-hunter-e2e"}))]
+    (try
+      (let [res (night tmp :suites-fn (varv-suite ["--mutant" "t325-inbox-stall"]))
+            [f :as on-disk] (edn/read-string (slurp (str tmp "/findings.edn")))]
+        (is (:ok? res) (pr-str res))
+        (is (= 1 (count (:findings res))))
+        (is (= 1 (count on-disk)))
+        (is (= "t325-inbox-commit-stall" (:invariant f)))
+        (is (true? (:determinism-verified? f)) "recorded only after the rerun failed on the same seed")
+        (is (< (:seed-base f) (:seed f) (+ (:seed-base f) 41)) "the seed lies in the night's dated range")
+        (is (map? (:profile f)) "the full swarm profile is stored, not its name")
+        (is (= (:invariant f) (name (sim-hunter/varv-replay varv f)))
+            "the stored profile and shrunk tape replay the violation")
+        (is (= 1 (count (str/split-lines (slurp (str tmp "/metrics.jsonl"))))))
+        (testing "a second run of the same night records no duplicate"
+          (night tmp :suites-fn (varv-suite ["--mutant" "t325-inbox-stall"]))
+          (is (= 1 (count (edn/read-string (slurp (str tmp "/findings.edn"))))))
+          (is (empty? (:findings (last-run tmp))))))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest clean-night-passes-and-a-broken-suite-fails-the-night
+  (let [tmp (str (fs/create-temp-dir {:prefix "sim-hunter-clean"}))]
+    (try
+      (let [res (night tmp :seeds 10 :suites-fn (varv-suite []))]
+        (is (:ok? res) (pr-str res))
+        (is (empty? (:findings res)))
+        (is (not (fs/exists? (str tmp "/findings.edn")))))
+      (let [res (night tmp :suites-fn (fn [_] [{:component "roder" :repo "guix" :dir tmp
+                                                :argv ["snabb" "-e" "(System/exit 3)"]}]))]
+        (is (false? (:ok? res)))
+        (is (re-find #"roder did not run \(exit 3\)" (:error (last-run tmp)))))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest disk-floor-fails-the-night-and-says-so
   (is (= 42000000000 (sim-hunter/parse-df-avail-bytes "     Avail\n 42000000000\n")))
   (is (nil? (sim-hunter/parse-df-avail-bytes "df: error")))
-  (is (true? (sim-hunter/disk-ok? (* 25 1000000000))))
-  (is (false? (sim-hunter/disk-ok? (* 24 1000000000))))
-  (is (false? (sim-hunter/disk-ok? nil)))
+  (is (sim-hunter/disk-ok? (* 2 1000000000)))
+  (is (not (sim-hunter/disk-ok? (dec (* 2 1000000000)))))
+  (is (not (sim-hunter/disk-ok? nil)))
   (let [tmp (str (fs/create-temp-dir {:prefix "sim-hunter-disk"}))]
     (try
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"insufficient free disk"
-                            (sim-hunter/run-nightly! {:state-dir tmp :max-seeds 5 :now now :avail-bytes (* 10 1000000000)})))
+      (let [res (night tmp :avail-bytes (* 1 1000000000)
+                       :suites-fn (fn [_] (throw (ex-info "suites must not run" {}))))]
+        (is (false? (:ok? res)))
+        (is (re-find #"free disk 1.0 GB < 2 GB" (:error (last-run tmp))))
+        (is (fs/exists? (str tmp "/metrics.jsonl"))))
       (finally (fs/delete-tree tmp)))))
+
+(deftest seed-bases-never-overlap-across-nights
+  (let [days (map #(sim-hunter/seed-base (.plusSeconds now (* 86400 %))) (range 400))]
+    (is (apply < days))
+    (is (every? #(>= % 1000000) (map - (rest days) days)) "a night's million seeds end before the next night's")))
 
 (deftest trace-pruning-enforces-age-and-size-caps
   (let [tmp (str (fs/create-temp-dir {:prefix "sim-hunter-prune"}))
@@ -53,41 +110,6 @@
       (is (not (fs/exists? old-f)) "traces older than 30 days are pruned")
       (is (not (fs/exists? mid-f)) "oldest surviving trace is evicted to stay under byte cap")
       (is (fs/exists? new-f) "newest trace within cap is preserved")
-      (finally (fs/delete-tree tmp)))))
-
-(deftest clean-nightly-writes-metrics-and-lock-skips-concurrent-run
-  (let [tmp (str (fs/create-temp-dir {:prefix "sim-hunter-clean"}))]
-    (try
-      (let [res (sim-hunter/run-nightly! {:state-dir tmp
-                                          :budget-sec 30
-                                          :max-seeds 40
-                                          :rev "abc1234567890"
-                                          :now now
-                                          :avail-bytes (* 80 1000000000)})]
-        (is (:ok? res) (str "clean night must pass reach & determinism: " (pr-str res)))
-        (is (= 40 (:seeds res)))
-        (is (zero? (:det-violations res)))
-        (is (empty? (:low-reach res)))
-        (is (empty? (:new-findings res)))
-        (is (not (fs/exists? (:findings-path res))) "no findings.edn created on clean night")
-        (is (fs/exists? (:metrics-path res)))
-        (let [line (str/trim (slurp (:metrics-path res)))]
-          (is (str/includes? line "\"findings\":0"))
-          (is (str/includes? line "\"det_violations\":0"))
-          (is (str/includes? line "\"seeds\":40"))))
-      (testing "non-blocking lock skips concurrent invocation cleanly"
-        (let [open-opts (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE])]
-          (with-open [ch (FileChannel/open (fs/path tmp "lock") open-opts)]
-            (let [fl (.tryLock ch)]
-              (try
-                (let [busy (sim-hunter/run-nightly! {:state-dir tmp
-                                                     :max-seeds 5
-                                                     :now now
-                                                     :avail-bytes (* 80 1000000000)})]
-                  (is (:ok? busy))
-                  (is (= :busy (:skipped busy)))
-                  (is (zero? (:seeds busy))))
-                (finally (.release fl)))))))
       (finally (fs/delete-tree tmp)))))
 
 (deftest intake-gate-modes-caps-quiet-window-and-determinism
@@ -129,47 +151,6 @@
         (is (str/includes? off-txt "auto-fix: off"))
         (is (str/includes? on-txt "auto-fix: on"))))))
 
-(deftest planted-bug-end-to-end-shrink-to-intake
-  (let [tmp (str (fs/create-temp-dir {:prefix "sim-hunter-e2e"}))
-        ledger-path (str (fs/path tmp "intake-ledger.edn"))
-        filed (atom [])]
-    (try
-      (let [res (sim-hunter/run-nightly! {:state-dir tmp
-                                          :budget-sec 30
-                                          :max-seeds 40
-                                          :rev "deadbeef1234567890"
-                                          :planted-bug? true
-                                          :now now
-                                          :avail-bytes (* 80 1000000000)})]
-        (is (:ok? res))
-        (is (= 1 (count (:new-findings res))) "planted T325 stall produces exactly 1 deduplicated finding")
-        (let [finding (first (:new-findings res))
-              on-disk (edn/read-string (slurp (:findings-path res)))]
-          (is (= 1 (count on-disk)))
-          (is (true? (:determinism-verified? finding)))
-          (is (< (:shrunk-steps finding) 40) (str "binary shrinker reduced steps: " (:shrunk-steps finding)))
-          (is (fs/exists? (:trace-path finding)))
-          (testing "one-way pull through sim.intake formats and files via :sim origin"
-            (let [plan (intake/run-intake! on-disk
-                                           :cfg {:mode :file :max-per-day 3 :quiet-days 7 :auto-fix #{}}
-                                           :ledger-path ledger-path
-                                           :now now
-                                           :file-fn (fn [f cfg]
-                                                      (swap! filed conj (intake/format-finding f (contains? (:auto-fix cfg) (:repo f))))))]
-              (is (= :file (:action plan)))
-              (is (= 1 (count (:selected plan))))
-              (is (= 1 (count @filed)))
-              (is (str/starts-with? (first @filed) "[sim] desktop:cross-seam-inbox-stall:"))
-              (is (str/includes? (first @filed) "auto-fix: off"))
-              (is (fs/exists? ledger-path)))
-            (let [second-pull (intake/run-intake! on-disk
-                                                  :cfg {:mode :file}
-                                                  :ledger-path ledger-path
-                                                  :now (.plusSeconds now 3600)
-                                                  :file-fn (fn [f _] (swap! filed conj f)))]
-              (is (empty? (:selected second-pull)) "quiet window blocks immediate duplicate filing")
-              (is (= 1 (count @filed)))))))
-      (finally (fs/delete-tree tmp)))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))
