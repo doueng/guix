@@ -1129,9 +1129,15 @@ fn cmdStatus(args: []const [:0]const u8) !void {
             has_pk, has_passkey, sep_bio.isLidClosed(), info.version, info.sensor_present, info.enrolled, info.capacity, lo.locked, lo.failures,
         });
         _ = writeAll(1, s);
-    } else |_| {
-        const s = try std.fmt.bufPrint(&out, "pubkey_ready={}\npasskey_enrolled={}\nlid_closed={}\nsep_device=absent\n", .{
-            has_pk, has_passkey, sep_bio.isLidClosed(),
+    } else |err| {
+        // The node is root-only (0600), so an unprivileged caller sees EACCES on a present device.
+        const state = switch (err) {
+            error.PermissionDenied => "present_unprivileged",
+            error.DeviceAbsent => "absent",
+            else => "unavailable",
+        };
+        const s = try std.fmt.bufPrint(&out, "pubkey_ready={}\npasskey_enrolled={}\nlid_closed={}\nsep_device={s}\n", .{
+            has_pk, has_passkey, sep_bio.isLidClosed(), state,
         });
         _ = writeAll(1, s);
     }

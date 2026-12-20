@@ -106,6 +106,20 @@
       s1 (start-mock-sensor! mock-fast 50 "MATCH")
       s2 (start-mock-sensor! mock-ok 550 "MATCH")]
   (try
+    ;; 0. status reports the open(2) outcome of the SEP node: ENOENT is absent, EACCES is a present root-only node.
+    (let [missing (str tmp "/sep-missing")
+          locked (str tmp "/sep-locked")
+          status (fn [dev] (let [r (p/sh bin "status" "--sep-device" dev "--sep-rearm" (str tmp "/rearm-missing")
+                                         "--run-dir" run-dir "--passkey-path" (str tmp "/passkey-missing"))]
+                             [(:exit r) (second (re-find #"(?m)^sep_device=(.*)$" (:out r)))]))]
+      (spit locked "")
+      (fs/set-posix-file-permissions locked "---------")
+      (check "status reports sep_device=absent for a missing node"
+             (= [0 "absent"] (status missing)) (pr-str (status missing)))
+      ;; root bypasses mode bits, so the EACCES path only exists for the unprivileged callers this guards.
+      (when-not (= uid "0")
+        (check "status reports sep_device=present_unprivileged for a root-only node (EACCES)"
+               (= [0 "present_unprivileged"] (status locked)) (pr-str (status locked)))))
     ;; 1. Tap-ambush test: MATCH arriving 50ms after prompt MUST be rejected by 500ms settle guard.
     (let [d1 (p/process {:err :string :out :string}
                         bin "daemon" "--run-dir" run-dir "--uid" uid

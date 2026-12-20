@@ -163,7 +163,13 @@ pub const AppleSepDevice = struct {
 
     pub fn open(bio_path: [*:0]const u8, rearm_path: [*:0]const u8) !AppleSepDevice {
         const rc = linux.open(bio_path, .{ .ACCMODE = .RDWR, .CLOEXEC = true }, 0);
-        if (!cap.ok(rc)) return error.DeviceUnavailable;
+        // Callers such as `biogate status` must tell a missing node from a root-only one.
+        switch (linux.errno(rc)) {
+            .SUCCESS => {},
+            .NOENT, .NODEV, .NXIO => return error.DeviceAbsent,
+            .ACCES, .PERM => return error.PermissionDenied,
+            else => return error.DeviceUnavailable,
+        }
         const bfd: i32 = @intCast(rc);
         var rfd: i32 = -1;
         const rrc = linux.open(rearm_path, .{ .ACCMODE = .RDWR, .CLOEXEC = true }, 0);
