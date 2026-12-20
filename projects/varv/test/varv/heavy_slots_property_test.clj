@@ -1,5 +1,5 @@
 (ns varv.heavy-slots-property-test
-  "The second heavy slot (T664): a heavy command takes the first slot when it
+  "The second heavy slot: a heavy command takes the first slot when it
   is free, the second only while the first is held, the second is free and
   MemAvailable reaches the threshold, and otherwise waits and times out; a
   waiter takes the second slot once memory frees up. Real flock(1) holders

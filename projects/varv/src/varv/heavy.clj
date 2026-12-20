@@ -7,10 +7,8 @@
 
   A second slot, its own lock beside the first (second-lock-file), admits a
   heavy command only while the first is held and MemAvailable is at least
-  second-min-mb. One slot left Workers waiting 29% of their time on a day
-  the CPU sat 90% idle with no memory pressure (T660); both jobs still share
-  the root helper's /heavy cgroup cap, so two cannot take more memory than
-  one could.
+  second-min-mb. Both jobs share the root helper's /heavy cgroup cap, so two
+  cannot take more memory than one could.
 
   A command that runs inside a held slot gets VARV_HEAVY_SLOT in its
   environment, so a heavy command it starts, such as bb test under make
