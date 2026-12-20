@@ -1,5 +1,5 @@
 import { codeToTokens, isSupportedLanguage } from '@pierre/highlights';
-import { githubLightHighContrast as theme } from '@pierre/highlights/themes';
+import { catppuccinMocha as theme } from '@pierre/highlights/themes';
 
 const aliases: Record<string, string> = { fnl: 'clojure', bb: 'clojure', fish: 'bash', kbd: 'lisp', sexp: 'scheme', guile: 'scheme', scm: 'scheme' };
 
