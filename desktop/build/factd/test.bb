@@ -45,6 +45,25 @@
           (assert (zero? (:rejected-privacy m)))))
       (let [sl (p/sh [bin "seal" "--runtime-dir" rdir])]
         (assert (zero? (:exit sl)) (str "seal failed: " sl)))
+      ;; A second writer on the same dirs must refuse before touching the
+      ;; socket or the hot segment; `factd --help` once did exactly that.
+      (let [gen-before (:manifest-gen (edn/read-string (:out (p/sh [bin "status" "--runtime-dir" rdir]))))
+            second (let [pr (p/process [bin "serve" "--dir" sdir "--runtime-dir" rdir] {:out :string :err :string})
+                         ;; Bounded: without the lock the second serve runs on, and the test must fail rather than hang.
+                         r (deref pr 5000 nil)]
+                     (or r (do (p/destroy-tree pr) {:exit :hung :err "second serve kept running"})))
+            help (p/sh [bin "--help" "--dir" sdir "--runtime-dir" rdir])
+            unknown (p/sh [bin "--bogus" "--dir" sdir "--runtime-dir" rdir])
+            extra (p/sh [bin "status" "extra" "--runtime-dir" rdir])
+            st (edn/read-string (:out (p/sh [bin "status" "--runtime-dir" rdir])))]
+        (assert (= 1 (:exit second)) (str "second factd should refuse: " second))
+        (assert (str/includes? (:err second) "another factd already serves") (:err second))
+        (assert (and (zero? (:exit help)) (str/includes? (:out help) "usage: factd")) (str "--help: " help))
+        (assert (= 2 (:exit unknown)) (str "unknown option: " unknown))
+        (assert (= 2 (:exit extra)) (str "extra argument: " extra))
+        (assert (= gen-before (:manifest-gen st)) (str "refused runs must not write the manifest: " st))
+        (assert (zero? (:failed-ring-batches st)) (str "status lacks :failed-ring-batches: " st))
+        (assert (zero? (:exit (p/sh [bin "ping" "--runtime-dir" rdir]))) "first factd stopped answering"))
       (println "factd live test passed")
       (finally
         (.destroy (:proc proc))

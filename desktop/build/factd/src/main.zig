@@ -56,6 +56,8 @@ const Server = struct {
     retention_days: i64 = 90,
     last_prune_ns: i64 = 0,
     last_scan_ns: i64 = 0,
+    failed_ring_batches: u64 = 0,
+    last_fail_log_ns: i64 = 0,
 
     pub fn init(gpa: std.mem.Allocator, state_dir: []const u8, runtime_dir: []const u8, cfg: store_mod.StoreConfig, retention_days: i64) !Server {
         try ring_mod.ensureDir0700(state_dir);
@@ -237,13 +239,16 @@ const Server = struct {
                 r.torn_logged = torn;
             }
             if (n > 0 and batch.items.len > 0) {
-                if (self.writer.appendBatch(batch.items, false)) |seq| {
+                if (self.append(batch.items, false)) |seq| {
                     if (seq > max_tx_seq) {
                         max_tx_seq = seq;
                         max_tx_ns = batch.items[batch.items.len - 1].tx_ns;
                     }
                     total_drained += batch.items.len;
-                } else |_| {}
+                } else |e| {
+                    self.failed_ring_batches += 1;
+                    self.logFailure("dropped {d} datoms from {s}: {s} ({d} ring batches lost so far)", .{ batch.items.len, r.name, @errorName(e), self.failed_ring_batches });
+                }
             }
         }
 
@@ -251,6 +256,34 @@ const Server = struct {
             self.notifySubscribers(max_tx_seq, if (max_tx_ns != 0) max_tx_ns else @intCast(sys.nanoTimestamp()));
         }
         return total_drained;
+    }
+
+    /// appendBatch seals first only when its own size estimate says the batch
+    /// will not fit; when the estimate is short it fails with SegmentFull or
+    /// DictFull and rolls back, so one retry into a fresh segment stores it.
+    fn append(self: *Server, items: []const store_mod.InputDatom, durable: bool) store_mod.StoreError!u64 {
+        return self.writer.appendBatch(items, durable) catch |e| switch (e) {
+            error.SegmentFull, error.DictFull => {
+                try self.writer.sealCurrentHot();
+                return self.writer.appendBatch(items, durable);
+            },
+            else => return e,
+        };
+    }
+
+    /// At most one line a minute: a store that keeps failing would otherwise
+    /// write twenty lines a second into the Shepherd log.
+    fn logFailure(self: *Server, comptime f: []const u8, args: anytype) void {
+        const now: i64 = @intCast(sys.nanoTimestamp());
+        if (self.last_fail_log_ns != 0 and now - self.last_fail_log_ns < 60 * std.time.ns_per_s) return;
+        self.last_fail_log_ns = now;
+        printStderr("factd: " ++ f ++ "\n", args);
+    }
+
+    fn maintain(self: *Server, now_ns: i64) void {
+        const cutoff = now_ns - self.retention_days * 86400 * std.time.ns_per_s;
+        _ = self.writer.pruneOlderThan(cutoff) catch |e| printStderr("factd: retention prune failed: {s}\n", .{@errorName(e)});
+        _ = self.writer.compactFinishedDays(now_ns) catch |e| printStderr("factd: day compaction failed: {s}\n", .{@errorName(e)});
     }
 
     fn handleClient(self: *Server, cfd: sys.fd_t) void {
@@ -271,7 +304,7 @@ const Server = struct {
                 if (wire_mod.decodeBatch(self.gpa, frame.body)) |items| {
                     defer self.gpa.free(items);
                     const durable = (frame.hdr.flags & 1) != 0;
-                    if (self.writer.appendBatch(items, durable)) |seq| {
+                    if (self.append(items, durable)) |seq| {
                         rep.val0 = seq;
                         rep.val1 = items.len;
                         const last_ns = if (items.len > 0 and items[items.len - 1].tx_ns != 0)
@@ -299,6 +332,7 @@ const Server = struct {
                     .total_tx_seq = self.writer.manifest.next_tx_seq -| 1,
                     .rejected_privacy = self.writer.rejected_privacy,
                     .recovered_dropped_batches = self.writer.recovered_dropped_batches,
+                    .failed_ring_batches = self.failed_ring_batches,
                 };
                 wire_mod.writeAllSock(cfd, std.mem.asBytes(&rep)) catch {};
                 sys.close(cfd);
@@ -381,10 +415,9 @@ const Server = struct {
         // Drain Tier A SPSC producer rings.
         _ = self.drainAllRings();
 
-        // Hourly retention enforcement (default 90 days).
+        // Hourly retention (default 90 days) and day roll-up.
         if (now_ns - self.last_prune_ns >= 3600 * std.time.ns_per_s) {
-            const cutoff = now_ns - self.retention_days * 86400 * std.time.ns_per_s;
-            _ = self.writer.pruneOlderThan(cutoff) catch {};
+            self.maintain(now_ns);
             self.last_prune_ns = now_ns;
         }
     }
@@ -402,39 +435,98 @@ fn printStdout(comptime f: []const u8, args: anytype) void {
     _ = sys.write(1, s) catch {};
 }
 
+const usage =
+    \\usage: factd [command] [--dir STATE] [--runtime-dir RUN] [--retention-days N]
+    \\
+    \\  serve                 run the daemon (default; one per state and runtime dir)
+    \\  status                print counters as EDN
+    \\  seal                  seal the hot segment now
+    \\  ping                  check the daemon answers
+    \\  forget <entity-id>    physically remove an entity
+    \\  forget-key <ns> <key> physically remove the entity for ns/key
+    \\
+;
+
+/// Positional arguments each command takes, or null for an unknown command.
+fn commandArity(name: []const u8) ?usize {
+    const table = .{ .{ "serve", 0 }, .{ "status", 0 }, .{ "seal", 0 }, .{ "ping", 0 }, .{ "forget", 1 }, .{ "forget-key", 2 } };
+    inline for (table) |entry| {
+        if (std.mem.eql(u8, name, entry[0])) return entry[1];
+    }
+    return null;
+}
+
+fn usageError(comptime f: []const u8, args: anytype) u8 {
+    printStderr("factd: " ++ f ++ "\n", args);
+    _ = sys.write(2, usage) catch {};
+    return 2;
+}
+
+/// Takes an exclusive flock on DIR/factd.lock and leaks the fd on purpose:
+/// the lock must live exactly as long as the process.
+fn lockDir(dir: []const u8) !void {
+    var buf: [sys.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buf, "{s}/factd.lock", .{dir});
+    const fd = try sys.open(path, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, 0o600);
+    errdefer sys.close(fd);
+    try sys.flock(fd, posix.LOCK.EX | posix.LOCK.NB);
+}
+
+fn lockFailed(dir: []const u8, e: anyerror) u8 {
+    if (e == error.Locked) {
+        printStderr("factd: another factd already serves {s}\n", .{dir});
+    } else {
+        printStderr("factd: cannot lock {s}/factd.lock: {s}\n", .{ dir, @errorName(e) });
+    }
+    return 1;
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const gpa = std.heap.page_allocator;
     var args_it = try init.minimal.args.iterateAllocator(gpa);
     defer args_it.deinit();
     _ = args_it.next(); // argv[0]
 
-    var cmd: []const u8 = "serve";
+    // Anything unrecognised is an error rather than a fall-through to serve:
+    // `factd --help` once started a second writer on the live store.
+    var cmd: ?[]const u8 = null;
     var state_dir_arg: ?[]const u8 = null;
     var runtime_dir_arg: ?[]const u8 = null;
     var retention_days: i64 = 90;
-    var pos_args: [4][]const u8 = undefined;
+    var pos_args: [2][]const u8 = undefined;
     var pos_n: usize = 0;
 
     while (args_it.next()) |arg| {
-        if (std.mem.eql(u8, arg, "--dir")) {
-            state_dir_arg = args_it.next();
-        } else if (std.mem.eql(u8, arg, "--runtime-dir")) {
-            runtime_dir_arg = args_it.next();
-        } else if (std.mem.eql(u8, arg, "--retention-days")) {
-            if (args_it.next()) |v| retention_days = std.fmt.parseInt(i64, v, 10) catch 90;
-        } else if (std.mem.eql(u8, arg, "serve") or
-            std.mem.eql(u8, arg, "status") or
-            std.mem.eql(u8, arg, "seal") or
-            std.mem.eql(u8, arg, "ping") or
-            std.mem.eql(u8, arg, "forget") or
-            std.mem.eql(u8, arg, "forget-key"))
+        if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
+            _ = sys.write(1, usage) catch {};
+            return 0;
+        } else if (std.mem.eql(u8, arg, "--dir") or
+            std.mem.eql(u8, arg, "--runtime-dir") or
+            std.mem.eql(u8, arg, "--retention-days"))
         {
+            const v = args_it.next() orelse return usageError("{s} needs a value", .{arg});
+            if (std.mem.eql(u8, arg, "--dir")) {
+                state_dir_arg = v;
+            } else if (std.mem.eql(u8, arg, "--runtime-dir")) {
+                runtime_dir_arg = v;
+            } else {
+                retention_days = std.fmt.parseInt(i64, v, 10) catch return usageError("--retention-days wants a whole number of days, got {s}", .{v});
+                if (retention_days < 1) return usageError("--retention-days must be at least 1, got {s}", .{v});
+            }
+        } else if (std.mem.startsWith(u8, arg, "-")) {
+            return usageError("unknown option {s}", .{arg});
+        } else if (cmd == null) {
+            if (commandArity(arg) == null) return usageError("unknown command {s}", .{arg});
             cmd = arg;
-        } else if (pos_n < pos_args.len) {
+        } else if (pos_n < commandArity(cmd.?).?) {
             pos_args[pos_n] = arg;
             pos_n += 1;
+        } else {
+            return usageError("unexpected argument {s} for {s}", .{ arg, cmd.? });
         }
     }
+    const command = cmd orelse "serve";
+    if (pos_n != commandArity(command).?) return usageError("{s} takes {d} argument(s)", .{ command, commandArity(command).? });
 
     var sdbuf: [sys.max_path_bytes]u8 = undefined;
     var rdbuf: [sys.max_path_bytes]u8 = undefined;
@@ -444,7 +536,7 @@ pub fn main(init: std.process.Init) !u8 {
     var sock_buf: [sys.max_path_bytes]u8 = undefined;
     const sock_path = try std.fmt.bufPrint(&sock_buf, "{s}/factd.sock", .{runtime_dir});
 
-    if (std.mem.eql(u8, cmd, "ping")) {
+    if (std.mem.eql(u8, command, "ping")) {
         const fd = wire_mod.connectUnix(sock_path) catch {
             printStderr("factd: cannot connect to {s}\n", .{sock_path});
             return 1;
@@ -457,23 +549,24 @@ pub fn main(init: std.process.Init) !u8 {
         return 0;
     }
 
-    if (std.mem.eql(u8, cmd, "status")) {
+    if (std.mem.eql(u8, command, "status")) {
         const rep = wire_mod.clientStatus(sock_path) catch |e| {
             printStderr("factd status failed ({s}): {s}\n", .{ sock_path, @errorName(e) });
             return 1;
         };
-        printStdout("{{:manifest-gen {d} :sealed-count {d} :hot-datoms {d} :total-tx-seq {d} :rejected-privacy {d} :recovered-dropped-batches {d}}}\n", .{
+        printStdout("{{:manifest-gen {d} :sealed-count {d} :hot-datoms {d} :total-tx-seq {d} :rejected-privacy {d} :recovered-dropped-batches {d} :failed-ring-batches {d}}}\n", .{
             rep.manifest_gen,
             rep.sealed_count,
             rep.hot_datoms,
             rep.total_tx_seq,
             rep.rejected_privacy,
             rep.recovered_dropped_batches,
+            rep.failed_ring_batches,
         });
         return 0;
     }
 
-    if (std.mem.eql(u8, cmd, "seal")) {
+    if (std.mem.eql(u8, command, "seal")) {
         wire_mod.clientSeal(sock_path) catch |e| {
             printStderr("factd seal failed: {s}\n", .{@errorName(e)});
             return 1;
@@ -482,11 +575,7 @@ pub fn main(init: std.process.Init) !u8 {
         return 0;
     }
 
-    if (std.mem.eql(u8, cmd, "forget")) {
-        if (pos_n < 1) {
-            printStderr("usage: factd forget <entity-id-u64>\n", .{});
-            return 2;
-        }
+    if (std.mem.eql(u8, command, "forget")) {
         const eid = std.fmt.parseInt(u64, pos_args[0], 0) catch {
             printStderr("factd forget: invalid entity id\n", .{});
             return 2;
@@ -499,11 +588,7 @@ pub fn main(init: std.process.Init) !u8 {
         return 0;
     }
 
-    if (std.mem.eql(u8, cmd, "forget-key")) {
-        if (pos_n < 2) {
-            printStderr("usage: factd forget-key <ns> <key>\n", .{});
-            return 2;
-        }
+    if (std.mem.eql(u8, command, "forget-key")) {
         const eid = fmt.entityId(pos_args[0], pos_args[1]);
         const removed = wire_mod.clientForgetEntity(sock_path, eid) catch |e| {
             printStderr("factd forget-key failed: {s}\n", .{@errorName(e)});
@@ -514,6 +599,13 @@ pub fn main(init: std.process.Init) !u8 {
     }
 
     // Default: serve mode.
+    // The lock goes before Server.init, which unlinks and rebinds the socket
+    // and opens the hot segment for writing; a loser must touch neither.
+    // The kernel drops the lock when the process exits, so it never goes stale.
+    ring_mod.ensureDir0700(state_dir) catch {};
+    ring_mod.ensureDir0700(runtime_dir) catch {};
+    lockDir(state_dir) catch |e| return lockFailed(state_dir, e);
+    if (!std.mem.eql(u8, state_dir, runtime_dir)) lockDir(runtime_dir) catch |e| return lockFailed(runtime_dir, e);
     installSignalHandlers();
     var srv = Server.init(gpa, state_dir, runtime_dir, .{}, retention_days) catch |e| {
         printStderr("factd: failed to start: {s}\n", .{@errorName(e)});
@@ -521,6 +613,9 @@ pub fn main(init: std.process.Init) !u8 {
     };
     defer srv.deinit();
 
+    // A store that hit the manifest cap before day roll-ups existed shrinks
+    // here instead of waiting an hour.
+    srv.maintain(@intCast(sys.nanoTimestamp()));
     srv.scanRingsDir();
     while (!g_stop.load(.acquire)) {
         srv.step(50);
