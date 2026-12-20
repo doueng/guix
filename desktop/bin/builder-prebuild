@@ -650,6 +650,12 @@
           (try
             (sh! log "git" "fetch" "--quiet" "origin" "+refs/heads/*:refs/remotes/origin/*")
             (sh! log "git" "checkout" "--quiet" "--detach" guix-rev)
+            ;; guix repl auto-compiles modules/ into ~/.cache/guile/ccache, and Guile
+            ;; does not track macro dependencies: a record macro's defaults stay
+            ;; inlined in callers' .go after their module changes (T609: desktop.scm.go
+            ;; still named lsp-plugins after home-sound.scm moved to lsp-plugins-lv2).
+            (doseq [stale (fs/glob (str home "/.cache/guile/ccache") (str "*" work))]
+              (fs/delete-tree stale))
             ;; guix refuses -r onto an existing symlink.
             (doseq [old (fs/glob (str state "/roots") (str "*-" build-id))] (fs/delete old))
             (prune-roots)
