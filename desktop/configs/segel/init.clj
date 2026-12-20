@@ -474,6 +474,21 @@
     (swap! vm/keyreg keys/register-bind "SUPER+D"
            {:label "System HUD" :on-press #((resolve 'segel.main/toggle-hud!) hud)})))
 
+;; The drop-down terminal: Cmd+P brings a Kaj down from the top edge
+;; over the top half of the screen, from anywhere, and sends it back up (only
+;; Cmd+P: Esc stays the terminal's, for vim and TUIs). It is its own Kaj
+;; (KAJ_PROFILE=drop: own session, apart from the Kaj tabs), so the shell in
+;; it lives on while it is up. With no window
+;; open, the first Cmd+P starts one (a new tab when its Kaj still runs).
+(when (resolve 'segel.main/set-dropdown!)
+  ((resolve 'segel.main/set-dropdown!)
+   {:class "^dev\\.engstrand\\.Kaj\\.drop$"
+    :launch #(sh! (str "export KAJ_PROFILE=drop; "
+                       "if kaj ctl status >/dev/null 2>&1; then kaj ctl tab.new >/dev/null; "
+                       "else exec kaj server; fi"))})
+  (swap! vm/keyreg keys/register-bind "SUPER+P"
+         {:label "Drop-down terminal" :on-press (resolve 'segel.main/toggle-dropdown!)}))
+
 (swap! vm/keyreg keys/register-bind "SUPER+SHIFT+I"
        {:label "Screenshot to varv's Router"
         :on-press #(defaults/spawn! "sh" "-c" "~/.local/bin/varv-popup --shot pick")})
