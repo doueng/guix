@@ -4,6 +4,8 @@
 ;;    across test/ exceed the post-pruning ceiling. Only justified external-transport
 ;;    seams may opt out with `; test-hygiene: ok, <reason>` on the same or preceding line.
 ;; 2. Fails if any .qnt file under verify/quint/ is not referenced in verify/quint/checks.edn.
+;; 3. Fails if an ok marker excuses nothing on its own line or the next.
+;; Every run passes its own self-test first.
 (require '[babashka.fs :as fs]
          '[clojure.edn :as edn]
          '[clojure.string :as str])
@@ -31,12 +33,28 @@
             (and (not in-str?) (= ch \;)) (subs line 0 i)
             :else (recur (inc i) in-str? false)))))))
 
+(defn- hits? [line]
+  (let [code (strip-comment line)]
+    (boolean (or (re-find with-redefs-re code) (re-find thread-sleep-re code)))))
+
+(defn- stale-markers
+  "1-based lines whose ok marker excuses nothing: neither its own line nor the
+  next holds a with-redefs or Thread/sleep. An opt-out outlives the call it
+  excused when the call moves or goes, and would then hide the next one."
+  [lines]
+  (let [lines (vec lines)]
+    (for [[i line] (map-indexed vector lines)
+          :when (and (re-find ok-marker-re line)
+                     (not (hits? line))
+                     (not (hits? (get lines (inc i) ""))))]
+      (inc i))))
+
 (defn- scan-lines
   "Return {:with-redefs [...] :thread-sleep [...]} of unapproved 1-based line numbers."
   [lines]
   (loop [idx 0 prev "" wr [] ts []]
     (if (>= idx (count lines))
-      {:with-redefs wr :thread-sleep ts}
+      {:with-redefs wr :thread-sleep ts :stale (stale-markers lines)}
       (let [line (nth lines idx)
             code (strip-comment line)
             approved? (boolean (or (re-find ok-marker-re line)
@@ -61,6 +79,7 @@
   (let [per-file (for [f (test-files root)
                        :let [res (scan-lines (str/split-lines (slurp f)))]]
                    (assoc res :file (str (fs/relativize root f))))
+        stale (vec (for [{:keys [file stale]} per-file n stale] (str file ":" n)))
         wr-total (reduce + 0 (map (comp count :with-redefs) per-file))
         ts-total (reduce + 0 (map (comp count :thread-sleep) per-file))
         quint-dir (fs/path root "verify" "quint")
@@ -81,6 +100,9 @@
                    (> ts-total ts-cap)
                    (conj (str "Thread/sleep count " ts-total " exceeds ratchet ceiling " ts-cap
                               " (use virtual clocks/step-pass!/wait-for, or annotate `; test-hygiene: ok, <reason>`)"))
+                   (seq stale)
+                   (conj (str "test-hygiene ok marker(s) that excuse nothing on their line or the next; remove them: "
+                              (str/join ", " stale)))
                    (seq unlinked)
                    (conj (str "unlinked .qnt spec(s) under verify/quint/ not in checks.edn: " (str/join ", " unlinked))))]
     {:ok? (empty? problems)
@@ -89,6 +111,7 @@
      :wr-cap wr-cap
      :ts-cap ts-cap
      :unlinked unlinked
+     :stale stale
      :problems problems}))
 
 (defn- self-test! []
@@ -109,18 +132,23 @@
       (spit (str (fs/path tmp "test" "b_test.clj"))
             "(with-redefs [foo/bar 1] (Thread/sleep 10))\n")
       (spit (str (fs/path tmp "verify" "quint" "orphan.qnt")) "module orphan {}")
+      (spit (str (fs/path tmp "test" "c_test.clj"))
+            "; test-hygiene: ok, the call it excused moved away\n(do :nothing)\n")
       (let [bad (check-test-hygiene (str tmp) :wr-cap 0 :ts-cap 0)]
         (assert (not (:ok? bad)) "expected violation")
         (assert (= 1 (:with-redefs bad)))
         (assert (= 1 (:thread-sleep bad)))
         (assert (= ["orphan.qnt"] (:unlinked bad)))
-        (assert (= 3 (count (:problems bad)))))
+        (assert (= ["test/c_test.clj:1"] (:stale bad)) (pr-str (:stale bad)))
+        (assert (= 4 (count (:problems bad)))))
       (println "test_hygiene: self-test ok")
       (finally (fs/delete-tree tmp)))))
 
 (let [root (str (fs/parent (fs/parent (fs/real-path *file*))))]
-  (if (some #{"--self-test"} *command-line-args*)
-    (self-test!)
+  ;; The checker passes its own cases before it judges the tree, so a broken
+  ;; checker cannot report a clean tree (rattle's devloop.sh --cases).
+  (self-test!)
+  (when-not (some #{"--self-test"} *command-line-args*)
     (let [{:keys [ok? with-redefs thread-sleep wr-cap ts-cap problems]} (check-test-hygiene root)]
       (if ok?
         (println (format "test_hygiene: ok (with-redefs %d/%d, Thread/sleep %d/%d, all .qnt linked)"

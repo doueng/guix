@@ -4,7 +4,7 @@
  :start :implement
  :phases
  {:implement
-  {:brief "Make the smallest scoped change that resolves these follow-up(s), keep the diff clean, commit with why, and run `wf attest` so the check passes. When you add or change any test or .qnt spec, follow the property-tests skill (no hand-written example or mocked unit tests). No verify.html or separate review is required unless the change turns out larger or riskier than expected (in which case ask the person)."
+  {:brief "Make the smallest scoped change that resolves these follow-up(s), keep the diff clean, commit with why, and run `wf attest` so the check passes. When you add or change any test or .qnt spec, follow the property-tests skill (no hand-written example or mocked unit tests). Never pass a gate by weakening it: do not loosen a test, property, check, lint rule or policy, or mark it skipped, ok or exempt, unless the person asked; when something cannot pass, say which check fails and why. No verify.html or separate review is required unless the change turns out larger or riskier than expected (in which case ask the person)."
    :principles ["laziness-protocol" "subtract-before-you-add" "test-behavior-not-implementation"]
    :gates [{:kind :command :cmd :check :expect :zero}]
    :next nil}}}

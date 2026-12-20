@@ -15,7 +15,9 @@
 ;; under ~/.cache/varv/check. The other steps key on the whole checkout, the
 ;; ~/guix pieces the tests read and the tools' store paths, so a second check
 ;; of an unchanged tree, as wf attest runs after the Worker's own, takes
-;; seconds. --fresh runs everything regardless.
+;; seconds. --fresh runs everything regardless, and names a failing step whose
+;; inputs have a cached green (the key misses an input, or the step is flaky).
+;; The last line names what the run left out: cached steps and unrun suites.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 
 (def root (str (fs/parent (fs/real-path *file*))))
@@ -114,7 +116,12 @@
         (when (and cached (zero? exit))
           (fs/create-dirs cache-dir)
           (spit cached (str (java.time.Instant/now))))
-        {:label label :ok? (zero? exit) :took (secs t0) :out (when-not stream out)}))))
+        ;; rattle checks its cache against a run without it. A --fresh run that
+        ;; fails a step a cached green would have skipped shows the content key
+        ;; misses an input the step reads.
+        {:label (cond-> label (and cached (not (zero? exit)) (fs/exists? cached))
+                  (str " [a cached green has these inputs: its key misses an input, or the step is flaky]"))
+         :ok? (zero? exit) :took (secs t0) :out (when-not stream out)}))))
 
 (defn- report! [{:keys [label took out]}]
   (println "==>" label (str "(" took ")"))
@@ -136,5 +143,18 @@
 
 (def failed (map :label (remove :ok? results)))
 
-(println (str "check.sh: " (if (seq failed) (str "failed: " (str/join ", " failed)) "ok") " in " (secs t0)))
+(def cached (map :label (filter #(= "cached" (:took %)) results)))
+
+;; The last line names what this run did not do, so its log is never taken
+;; for a whole, fresh run's (rattle's devloop.sh --landing).
+(def left-out
+  (cond-> []
+    (seq cached) (conj (str "cached: " (str/join ", " cached)))
+    perf? (conj "not run: every step but perf (--perf runs only those)")
+    (and (not perf?) (not (fs/which "snabb-only"))) (conj "not run: snabb only (no snabb-only on PATH)")
+    (not (or slow? perf?)) (conj "not run: properties and e2e suites (--slow)")
+    (not perf?) (conj "not run: perf (--perf)")))
+
+(println (str "check.sh: " (if (seq failed) (str "failed: " (str/join ", " failed)) "ok") " in " (secs t0)
+              (when (seq left-out) (str "; " (str/join "; " left-out)))))
 (when (seq failed) (System/exit 1))

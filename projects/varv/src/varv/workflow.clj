@@ -52,6 +52,12 @@
        (fs/path skills-dir "property-tests" "SKILL.md")
        " to every test and spec it touches; hand-written example or mocked unit tests outside the 4 allowed kinds, new with-redefs or Thread/sleep, source-file string greps, unlinked .qnt specs, or any concrete checklist gap with the bug it lets through is a blocking problem."))
 
+(def gate-weakening-check
+  "What `wf review` adds to every review brief, so a pass bought by weakening a gate is caught (rattle's \"never get a pass by weakening a contract\")."
+  (str "Treat any weakened gate in the diff as a blocking problem unless the task or the person asked for it: "
+       "a test, property, generator, check step, lint rule or policy loosened or removed, an assertion relaxed, "
+       "or a new skip, ok-marker, exemption, allowlist row or opt-out comment that lets the change pass."))
+
 (defn principle-file [principle]
   (str (fs/path principles-dir (str "principle-" principle) "SKILL.md")))
 
@@ -453,6 +459,7 @@
                    "Repo: " (:cwd st) "\n"
                    "Evidence directory: " (evidence-dir id) "\n\n"
                    property-test-checklist "\n\n"
+                   gate-weakening-check "\n\n"
                    "Read the evidence and the repo as needed. Fail only for a blocking problem you can show: a command you ran and its output, or a quoted line of the evidence or the repo that breaks the criteria. Mention non-blocking nits or suggestions without failing the review. "
                    "Finish with one line, VERDICT: pass or VERDICT: fail, then a short reason that names that proof.")
         s (session/new-session {:dir dir :init nil :cwd (:cwd st)
