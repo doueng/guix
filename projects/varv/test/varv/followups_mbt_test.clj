@@ -435,13 +435,24 @@
   come due after another day passes."
   {:items [1 2 3 4] :threads [1 2] :max-day 3})
 
+(def ^:private gen-defer-by-date
+  "A start that files an item, defers it to tomorrow and lets the day pass.
+  The swarm alone draws these four in order, on a thread and day still free,
+  in about 4 of 250 cases, so :due-by-date missed on some seeds."
+  (let [{:keys [items threads]} prop-module]
+    (gen/let [t (gen/elements threads) i (gen/elements items)]
+      [[:startWorker t] [:finish t #{i}] [:deferDate i] [:dayPasses]])))
+
 (def gen-actions
   "Swarm testing: each case draws which actions are active, their weights and
-  a length from 0 to 120, so some cases only file, some only triage."
-  (gen/let [active (gen/not-empty (gen/set (gen/elements action-names)))
+  a length from 0 to 120, so some cases only file, some only triage. A third of
+  the cases start from a date deferral that has come due."
+  (gen/let [start (gen/frequency [[2 (gen/return [])] [1 gen-defer-by-date]])
+            active (gen/not-empty (gen/set (gen/elements action-names)))
             weights (gen/vector (gen/choose 1 10) (count active))
             n (gen/frequency [[3 (gen/choose 0 8)] [3 (gen/choose 9 40)] [1 (gen/choose 41 120)]])]
-    (gen/vector (gen/frequency (mapv (fn [wt a] [wt (gen-action prop-module a)]) weights (vec active))) n)))
+    (gen/fmap #(into start %)
+              (gen/vector (gen/frequency (mapv (fn [wt a] [wt (gen-action prop-module a)]) weights (vec active))) n))))
 
 (defn check-actions
   "What ACTIONS break, run from the start with Worker cap CAP: the real code
