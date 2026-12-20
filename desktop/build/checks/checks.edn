@@ -289,6 +289,9 @@
    :paths ["desktop/configs/keybindings/remap.edn" "desktop/configs/ghostty/config"
            "desktop/build/clipboard/e2e.bb"]
    :slow ["desktop/bin/test-display --name clipboard-e2e -- snabb desktop/build/clipboard/e2e.bb"]}
+  {:name "session display pick"
+   :paths ["desktop/lib/session.clj" "desktop/build/session/test.bb"]
+   :checks ["snabb desktop/build/session/test.bb"]}
   {:name "clipboard history"
    :paths ["desktop/bin/clipboard-history" "desktop/lib/session.clj" "desktop/build/clipboard/history-test.bb"]
    :checks ["snabb desktop/build/clipboard/history-test.bb"]}
