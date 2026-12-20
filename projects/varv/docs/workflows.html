@@ -127,7 +127,7 @@
   <tr><td><code>wf attest [RUN] --claim TEXT</code></td><td>Runs the gates for the current phase and prints each result.</td></tr>
   <tr><td><code>wf set [RUN] [--repro CMD] [--check CMD] [--bench CMD]</code></td><td>Replaces run commands on an active run. The next <code>wf attest</code> uses them.</td></tr>
   <tr><td><code>wf abandon [RUN] [--reason T]</code></td><td>Retires an active or blocked run. An abandoned run stops being the default for its directory or conversation.</td></tr>
-  <tr><td><code>wf review [RUN]</code></td><td>Starts a fresh reviewer for the current verdict gate, records its verdict, and prints it with the reason.</td></tr>
+  <tr><td><code>wf review [RUN]</code></td><td>Starts a fresh reviewer for the current verdict gate, records its verdict, and prints it with the reason. First it lints the run's repo diff and every <code>.diff</code> or <code>.patch</code> in the evidence (<code>varv.prereview</code>): the comment rules, and a new <code>Thread/sleep</code> or unmarked <code>with-redefs</code> in a test. When something is flagged it starts no reviewer and records no verdict, so no visit is spent, and it prints the lines to fix.</td></tr>
   <tr><td><code>wf verdict [RUN] --human NAME --verdict pass|fail [--note TEXT]</code></td><td>Records a verdict from a person. It needs a terminal and asks you to type the run ID to confirm, so an agent's shell cannot use it.</td></tr>
   <tr><td><code>wf session-dir [WORKSPACE] [DIR]</code></td><td>Prints Pi's session directory for a workspace. Used by the recall, reflect, and show-me-your-work skills.</td></tr>
 </table>

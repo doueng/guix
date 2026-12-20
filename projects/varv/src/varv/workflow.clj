@@ -9,6 +9,7 @@
             [varv.comments :as comments]
             [varv.conversation :as conversation]
             [varv.heavy :as heavy]
+            [varv.prereview :as prereview]
             [varv.models :as models]
             [varv.session :as session]
             [clojure.string :as str]))
@@ -471,6 +472,11 @@
         gate (first (filter #(= :verdict (:kind %)) (get-in wf [:phases phase :gates])))
         _ (when-not gate (throw (ex-info (str "phase " (name phase) " has no review gate"
                                           (when (:cascade wf) "; run wf attest first, which passes every gate that is ready up to the review")) {})))
+        {:keys [findings report]} (prereview/lint (:cwd st) (evidence-dir id))
+        _ (when (seq findings)
+            (throw (ex-info (str "wf review: no reviewer started and no verdict recorded, as the diff breaks " (count findings)
+                                 " rule(s) a reviewer would fail it for. Fix them and run wf review again.\n\n" report)
+                            {:findings findings})))
         dir (str (run-dir id) "/reviews/" (name phase) "-" visit "-" (System/currentTimeMillis))
         brief (str "You are an independent reviewer. Judge one claim. Do not change any files.\n\n"
                    "Criteria: " (:criteria gate) "\n"
@@ -698,7 +704,7 @@
   wf attest [RUN] --claim TEXT
   wf set [RUN] [--repro CMD] [--check CMD] [--bench CMD]   replace run commands; the next attest uses them
   wf abandon [RUN] [--reason T]         retire a run so it is no longer the default
-  wf review [RUN]                       fresh reviewer judges the current verdict gate
+  wf review [RUN]                       fresh reviewer judges the current verdict gate, after a lint of the diff
   wf verdict [RUN] --human NAME --verdict pass|fail [--note TEXT]
   wf observe [--workflow W] [--json]    verdicts of reviews in observe mode, against how each fix went
   wf comments [DIR]                     added comments that the :comments gate rejects, against trunk
