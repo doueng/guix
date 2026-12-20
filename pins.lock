@@ -4,9 +4,9 @@
 
 (package
   (name "antigravity-cli")
-  (version "1.5.23")
-  (build "4790387785728000")
-  (hash "1ncv5q89igksh10ykz4x7nm2p728ahf99kk2ggadaw23zz4zmynx")
+  (version "1.6.1")
+  (build "5833254750781440")
+  (hash "1almx0da0i5xvqy7zfifgv853ai8gqw98yjf3h8mq0snwynpal6a")
   (check (json-manifest
            (url "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64.json")
            (format "antigravity")))
@@ -24,8 +24,8 @@
 
 (package
   (name "babashka")
-  (version "1.13.229")
-  (hash "15lhszid6nhhfd3h8r2q3kx30gwfjjadbwrlnp9qyvgy1qhrannq")
+  (version "1.13.232")
+  (hash "1z0dlm41v828zgd90gxzxrxrx0xyg3w21ri9x25n9q0mpfnpqhy6")
   (check (github-release (repo "babashka/babashka") (prefix "v")))
   (rebuild "home" "system"))
 
@@ -42,22 +42,22 @@
 
 (package
   (name "bluetui")
-  (version "0.8.2")
-  (hash "0d3dmpagk2mgg4c5rikgzh81hbaam6rwp8h052q52kmgpdhm128i")
+  (version "0.8.3")
+  (hash "14czgzx8kw9rybs2fgvm7l06h6g14j0c5l7p45pwr9cjymkg5c2i")
   (check (github-release (repo "pythops/bluetui") (prefix "v")))
   (rebuild "home"))
 
 (package
   (name "bombadil")
-  (version "0.8.0")
-  (hash "1ls6s8q2lfvjbvywcllkg6d7nq8hyfx200j82xqfr5ljc1my5ica")
+  (version "0.9.0")
+  (hash "19wbpnzm3800akvkw5qb582n1548vbbfd1xhfdil6wnh1nv06clf")
   (check (github-release (repo "antithesishq/bombadil") (prefix "v")))
   (rebuild "home"))
 
 (package
   (name "bun")
-  (version "1.4.4")
-  (hash "03l5qzw8dgwbdrvnsgb79x2xza9qa21fmfq23rb5hvhxylvbp9ms")
+  (version "1.5.0")
+  (hash "0ngic9q7z9xncjks70b3cdkps1afp8i7l690i7s7qx3hrc5j7w14")
   (check (github-release (repo "oven-sh/bun") (prefix "bun-v")))
   (rebuild "home"))
 
@@ -78,8 +78,8 @@
 
 (package
   (name "fzf")
-  (version "0.75.0")
-  (hash "0nadxcx87c5biqsbaxxbnvmdki5a151bjjq1gqw20mkavfx1f1xx")
+  (version "0.76.0")
+  (hash "1d45bryxacjyg3k3bp5gm5nnl09n70ibbn6qpynvnd1afiv2cf8w")
   (check (github-release (repo "junegunn/fzf") (prefix "v")))
   (rebuild "home"))
 
@@ -93,8 +93,8 @@
 
 (package
   (name "github-cli")
-  (version "2.103.3")
-  (hash "0qyf0qrpn7q2fzv253ws6bljhn57kjvb9dkcmigpz1684cixycpf")
+  (version "2.108.0")
+  (hash "00nzcr22z2pdfd5shqbgq7kcgmz1ngpc2kd1nqbyhk68il3ipfs6")
   (check (github-release (repo "cli/cli") (prefix "v")))
   (rebuild "home"))
 
@@ -118,22 +118,22 @@
 
 (package
   (name "jjui")
-  (version "0.10.12")
-  (hash "0zamk4srb5qjhm24iysgkp96scm56a35fkycbsy8i9mhya2i1wmq")
+  (version "0.10.14")
+  (hash "0xa4ivfs37z20pwbd5knsl3wk1v36p9hh0dda4jprzam5dg62rdm")
   (check (github-release (repo "idursun/jjui") (prefix "v")))
   (rebuild "home"))
 
 (package
   (name "jujutsu")
-  (version "0.47.1")
-  (hash "1k8vzg0n24558aixjm6glp7ary24ms3hppyym7hap3fyfqahwc0g")
+  (version "0.48.0")
+  (hash "1n9xc23ii8r2rbvijwhbi379m77zkf5rb5pqp2xgcpkzndr6grvh")
   (check (github-release (repo "jj-vcs/jj") (prefix "v")))
   (rebuild "home"))
 
 (package
   (name "ntn")
-  (version "0.23.35")
-  (hash "162503glzivi9jpjqpzjy7g7nywjfl0xdh9vghsnkh1kc9hi0fh3")
+  (version "0.23.38")
+  (hash "0kxw0pi3r28ykff62sfvrhw44xjicq7skb911vrcx78gckckg8w5")
   (check (npm (package "ntn")))
   (rebuild "home"))
 
@@ -147,15 +147,15 @@
 
 (package
   (name "pandoc")
-  (version "3.14")
-  (hash "0zygr2f01x7vhawh28rxyjhxqzps4szbpkf4paxl2ms1ibbz74n6")
+  (version "3.15")
+  (hash "0lkhl105xpishfpg89m8pzsx7nb2dnpfnqjl9wy28k2rnwvm2pki")
   (check (github-release (repo "jgm/pandoc") (prefix "")))
   (rebuild "home"))
 
 (package
   (name "pi-coding-agent")
-  (version "1.5.2")
-  (hash "0rjnjxv7d3fwdjd1cblm6i8kk17bix7v0mlwzjxzqljrc7amr022")
+  (version "1.10.0")
+  (hash "1fma5a5plqml87w047cvqc54i6as0bvb2qr27s0l513z2qx1nj4a")
   (check (github-release (repo "earendil-works/pi") (prefix "v")))
   (rebuild "home"))
 
@@ -169,15 +169,15 @@
 
 (package
   (name "shellcheck")
-  (version "0.11.0")
-  (hash "1225q7ksgsk1w8ik1f4xnrpahmxin43479pw7jqrwsyvsb0k3cqj")
+  (version "0.12.0")
+  (hash "14alydfkq2rh4pk82cij50r4cvblh0nyw238zid0dhc8ln1qa7ff")
   (check (github-release (repo "koalaman/shellcheck") (prefix "v")))
   (rebuild "home"))
 
 (package
   (name "shfmt")
-  (version "3.14.1")
-  (hash "12b41jx3mbah0izav8k370w1m4ifccad1gddyx4aiz4imsfv0baz")
+  (version "3.15.0")
+  (hash "0nj3pmlhqzbpm194m32yadry93b7jaml4f53hv0qi825i1l6pmw0")
   (check (github-release (repo "mvdan/sh") (prefix "v")))
   (rebuild "home"))
 
@@ -190,15 +190,15 @@
 
 (package
   (name "tree-sitter")
-  (version "0.27.2")
-  (hash "0cwdv4b1b6zra33jxmdnjcxb0jcsxfv06nm4l9c21pbvzb2cbz1l")
+  (version "0.27.3")
+  (hash "1rdipgpp46kf76v4vwg4bka7vvbjglh040djmkap1x8jr7x43x76")
   (check (github-release (repo "tree-sitter/tree-sitter") (prefix "v")))
   (rebuild "home"))
 
 (package
   (name "ty")
-  (version "0.0.100")
-  (hash "19mzf5hhj2fzdsy054kmlny747jj36b6c0938glqvk0ng9cnm489")
+  (version "1.5.0")
+  (hash "0cg4q8ysk217lh1ym1q2m7zkm3h597bag6s7yk03h7bvlqx34ink")
   (check (github-release (repo "astral-sh/ty") (prefix "")))
   (rebuild "home"))
 
@@ -211,8 +211,8 @@
 
 (package
   (name "uv")
-  (version "0.13.7")
-  (hash "0ify4dlzpydd8rp0pgm3y52baa081128qhdn1cjyih64l1vc0gid")
+  (version "0.14.0")
+  (hash "1739dk62ybsf1b12137qpn6c6iiwcwxxa8qchl8abiqhk1fgvrmj")
   (check (github-release (repo "astral-sh/uv") (prefix "")))
   (rebuild "home"))
 
@@ -228,8 +228,8 @@
 
 (package
   (name "zoxide")
-  (version "0.10.0")
-  (hash "0hgn7q1wjva1rlxa9glkwi1hwjfqvhffmvby8vp3vmlqc9fnrwgi")
+  (version "0.11.0")
+  (hash "1x8vxvq7w3b19hgw1c36kbq4z8rliq51i050zpnqmvxr72yr6mz4")
   (check (github-release (repo "ajeetdsouza/zoxide") (prefix "v")))
   (rebuild "home"))
 
@@ -251,8 +251,8 @@
 
 (override
   (name "xxd")
-  (version "9.2.1316")
-  (hash "0fw922j34wsc0yd7lb85xiqnkdzr62mbdq2nbys3jahrhvrc4b3d")
+  (version "9.2.1559")
+  (hash "0xpxjwzxic6az53p0sf6m4msisif2pgnyxk6z4pn1cv7qrcy56q7")
   (repo "vim/vim")
   (module (gnu packages vim))
   (var xxd))
@@ -274,7 +274,7 @@
   (dir "pi/agent/skills/retro")
   (repo "mattpocock/skills")
   (path "skills/engineering/retro")
-  (commit "a7d038f6bf7f01b516408e95e2fb56e0b338fa6f"))
+  (commit "b6bfc4e8dc8520259ea3f8a396e37a36bc85deb6"))
 
 (vendored
   (dir "pi/agent/skills/skill-diet")
