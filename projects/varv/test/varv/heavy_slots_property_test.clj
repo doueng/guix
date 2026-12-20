@@ -59,11 +59,13 @@
                      :second-held gen/boolean
                      :mem gen-mem
                      :min-mb (gen/elements [1 64 5120])
-                     :late-room (gen/return false))]
+                     :late-room (gen/return false)
+                     :stale gen/boolean)]
     [1 (gen/let [first-held gen/boolean
                  mem gen-short-of-room
-                 min-mb (gen/elements [1 64 5120])]
-         {:first-held first-held :second-held (not first-held) :mem mem :min-mb min-mb :late-room true})]]))
+                 min-mb (gen/elements [1 64 5120])
+                 stale gen/boolean]
+         {:first-held first-held :second-held (not first-held) :mem mem :min-mb min-mb :late-room true :stale stale})]]))
 
 (defn- expected
   "The model: a command runs alone at once and beside one other only with
@@ -78,7 +80,7 @@
           late-room free-lane
           :else :timeout)))
 
-(defn- run-case [{:keys [first-held second-held mem min-mb late-room] :as c}]
+(defn- run-case [{:keys [first-held second-held mem min-mb late-room stale] :as c}]
   (let [tmp (str (fs/create-temp-dir {:prefix "heavy-slots"}))
         lock (str (fs/path tmp "heavy.lock"))
         lock2 (heavy/second-lock-file lock)
@@ -87,6 +89,10 @@
         min-kb (* 1024 min-mb)
         _ (some->> (meminfo-text mem min-kb) (spit meminfo))
         late? (and late-room (not= first-held second-held) (not (roomy? mem min-kb)))
+        ;; A free lane may keep the holder file its last command left, which
+        ;; a waiter must not name.
+        _ (doseq [[held? l tag] [[first-held lock "P1"] [second-held lock2 "P2"]]]
+            (when (or held? stale) (spit (heavy/holder-file l) (str (if held? tag "STALE") ": pre since 00:00:00, pid 1\n"))))
         holders (cond-> [] first-held (conj (hold! lock)) second-held (conj (hold! lock2)))
         probe (str "flock -n " lock " true && echo free1; flock -n " lock2 " true && echo free2; echo slot=$VARV_HEAVY_SLOT")
         w (p/process {:out :string :err err} "bash" "-c"
@@ -107,14 +113,16 @@
                      :else :no-holder-file)]
       (run! release! holders)
       (when (= :hung r) (p/destroy-tree w))
-      (fs/delete-tree tmp)
-      (assoc c :late late? :got lane :want (expected (assoc c :late-room late?)) :out (when (map? r) (:out r))))))
+      (let [err-text (when (.exists err) (slurp err))]
+        (fs/delete-tree tmp)
+        (assoc c :late late? :got lane :want (expected (assoc c :late-room late?)) :out (when (map? r) (:out r))
+               :waited-for (some->> err-text (re-find #"waiting for the heavy-job slot held by (.*?); a second") second))))))
 
 (deftest property-two-heavy-commands-run-together-only-while-memory-allows
   (props/check
    "heavy second slot" 60
    (prop/for-all [c gen-case]
-     (let [{:keys [got want late first-held second-held mem min-mb]} (run-case c)
+     (let [{:keys [got want late first-held second-held mem min-mb waited-for stale]} (run-case c)
            one-running (not= first-held second-held)]
        (props/reached! :alone (and (not first-held) (not second-held) (= 1 got)))
        (props/reached! :beside-first (and first-held (= 2 got) (not late)))
@@ -122,6 +130,12 @@
        (props/reached! :joined-after-memory-freed (and late (number? got)))
        (props/reached! :held-back-for-memory (and one-running (not (roomy? mem (* 1024 min-mb))) (= :timeout got)))
        (props/reached! :both-slots-full (and first-held second-held (= :timeout got)))
-       (= want got)))
-   :reach #{:alone :beside-first :beside-second :joined-after-memory-freed :held-back-for-memory :both-slots-full}
+       (props/reached! :stale-holder-file-beside-a-waiter (and stale waited-for (not= first-held second-held)))
+       (and (= want got)
+            ;; A waiter names who runs, in every busy lane, and nobody else.
+            (or (nil? waited-for)
+                (= waited-for (str/join " and " (cond-> [] first-held (conj "P1: pre since 00:00:00, pid 1")
+                                                     second-held (conj "P2: pre since 00:00:00, pid 1"))))))))
+   :reach #{:alone :beside-first :beside-second :joined-after-memory-freed :held-back-for-memory :both-slots-full
+            :stale-holder-file-beside-a-waiter}
    :explain (fn [c] (run-case c))))

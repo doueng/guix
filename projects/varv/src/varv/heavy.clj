@@ -1,9 +1,9 @@
 (ns varv.heavy
   "The machine-wide heavy-job slots. Test suites, guix builds, model checks, browsers
   and eval replays each take a few hundred MB to a few GB, and several at once
-  froze the laptop (T108). A heavy command runs under flock(1) on one lock
-  file, so the next waits, printing who holds the slot, and gives up after a
-  timeout with exit 75. The lock dies with its holder, so a crash frees it.
+  froze the laptop (T108). A heavy command runs under flock(1) on a lock
+  file, so the next waits, printing who holds the slots, and gives up after
+  a timeout with exit 75. The lock dies with its holder, so a crash frees it.
 
   A second slot, its own lock beside the first (second-lock-file), lets two
   heavy commands run together, but a command joins a running one, in either
@@ -340,7 +340,11 @@
   Nil when nobody holds it."
   [lock kind]
   (let [{:keys [holder waiters]} (queue-now lock)
-        hf (fs/file (holder-file lock))]
+        ;; With lane 1 free a command still waits when lane 2 runs and memory
+        ;; is short, so the note follows lane 2's holder then.
+        lane2 (when (and (= :heavy kind) (not holder)) (second-lock-file lock))
+        holder (or holder (some-> lane2 queue-now :holder))
+        hf (fs/file (holder-file (or lane2 lock)))]
     (when holder
       (let [elapsed (when (.exists hf) (- (System/currentTimeMillis) (.lastModified hf)))]
         (str "varv: " (if (= :light kind) "screenshot" "heavy-job") " slot queue: held for "
@@ -363,10 +367,10 @@
   steps of 2 s and tries the second slot between them, so it takes whichever
   frees first while memory allows. Once it holds a slot it asks the root
   helper to move it into its own memory-capped cgroup, so a runaway job meets
-  its own OOM, and goes on uncapped after 3 s without one. KIND :light, for screenshots, uses the lock beside it
-  (light-lock-file) and no cgroup, so a screenshot waits only for other
-  screenshots. A wait records an obs span heavy.wait (ok or timeout, with the
-  holder) and the hold one heavy.hold (with CMD's exit, whether it ran capped
+  its own OOM, and goes on uncapped after 3 s without one. KIND :light, for
+  screenshots, uses the lock beside it (light-lock-file) and no cgroup, so a
+  screenshot waits only for other screenshots. A wait records an obs span
+  heavy.wait (ok or timeout, with the holders of the busy lanes) and the hold one heavy.hold (with CMD's exit, whether it ran capped
   and which lane, 1 or 2), each with its slot, so obs trace --name heavy shows
   the queue."
   [cmd & {:keys [who timeout-s lock requests kind note meminfo second-min-mb]}]
@@ -384,8 +388,11 @@
     (str (span-fn (obs-dir))
          "mkdir -p " (q (str (fs/parent lock))) "\n"
          "exec 9>>" (q lock) "\n"
+         "busy() { flock -n \"$1\" && { flock -u \"$1\"; return 1; }; return 0; }\n"
+         "holder_of() { busy \"$1\" && head -c 200 \"$2\" 2>/dev/null | tr -d '\"\\\\\\n\\r'; }\n"
          (if light?
-           "take() { flock -n 9 && lane=1; }\n"
+           (str "runs() { holder_of 9 " (q holder) "; }\n"
+                "take() { flock -n 9 && lane=1; }\n")
            (str "exec 8>>" (q lock2) "\n"
                 "roomy() {\n"
                 "  local k v rest\n"
@@ -395,13 +402,13 @@
                 "  done < " (q (or meminfo "/proc/meminfo")) "\n"
                 "  return 1\n"
                 "}\n"
-                "busy() { flock -n \"$1\" && { flock -u \"$1\"; return 1; }; return 0; }\n"
                 "first() { busy 8 && ! roomy && { flock -u 9; return 1; }; lane=1; }\n"
+                "runs() { local a b; a=$(holder_of 9 " (q holder) "); b=$(holder_of 8 " (q (holder-file lock2)) "); printf '%s' \"$a${a:+${b:+ and }}$b\"; }\n"
                 "take() { flock -n 9 && first || { roomy && flock -n 8 && lane=2; }; }\n"))
          "lane=\n"
          "asked=$(date +%s%3N)\n"
          "if ! take; then\n"
-         "  held_by=$(head -c 200 " (q holder) " 2>/dev/null | tr -d '\"\\\\\\n\\r' || true)\n"
+         "  held_by=$(runs)\n"
          "  echo \"varv: waiting for the " slot-name " held by ${held_by:-another process}; "
          (if light? "one screenshot runs at a time" (str "a second heavy command runs only while " (quot min-kb 1024) " MB is available"))
          " (timeout " timeout-s " s)\" >&2\n"
@@ -410,7 +417,7 @@
          "  until [ -n \"$lane\" ]; do\n"
          "    left=$((deadline - SECONDS))\n"
          "    if [ \"$left\" -le 0 ]; then\n"
-         "      echo \"varv: gave up after " timeout-s " s waiting for the " slot-name " held by $(cat " (q holder) " 2>/dev/null || echo another process)\" >&2\n"
+         "      echo \"varv: gave up after " timeout-s " s waiting for the " slot-name " held by $(h=$(runs); echo \"${h:-another process}\")\" >&2\n"
          "      span heavy.wait \"$asked\" timeout " (q (str "{" attrs ",\"holder\":\"")) "\"$held_by\"" (q "\"}") "\n"
          "      exit " timeout-exit "\n"
          "    fi\n"
