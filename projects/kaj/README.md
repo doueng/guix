@@ -12,4 +12,4 @@ Zig + Malm SGTG v2 session multiplexer daemon retiring closed-source `rex`, `bry
 - Tab reconciliation over `$SEGEL_SOCKET` only runs while kaj holds a live Wayland connection, and names only panes whose windows this daemon created, so a headless or test daemon (`WAYLAND_DISPLAY=`) cannot rearrange the live segel tabs
 
 ## Verification
-- `./check.sh` — runs `zig build test` (Zig unit, Malm invariant, OSC 7577 MAC/allowlist, tiny-finger hints, phone delta-sync tests + `virke-guard`), Malm freshness (`malm emit-module`) and verification (`malm verify`), and the isolated throwaway-daemon E2E suite (`test/e2e.bb`)
+- `./check.sh` — runs `zig build test` (Zig unit, Malm invariant, OSC 7577 MAC/allowlist, tiny-finger hints (URLs, paths, hashes, varv thread ids), phone delta-sync tests + `virke-guard`), Malm freshness (`malm emit-module`) and verification (`malm verify`), and the isolated throwaway-daemon E2E suite (`test/e2e.bb`)

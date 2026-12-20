@@ -16,6 +16,7 @@ const kitty_gfx = @import("kitty_gfx.zig");
 const kitty_gfx_core = @import("kitty_gfx_core_malm.zig");
 const edit_scrollback = @import("edit_scrollback.zig");
 const kaj_main = @import("main.zig");
+const sys = @import("sys");
 
 test "Malm tabs: close-heir right else left, close confirmation guard, and move" {
     var s: tabs.TabStrip = .{};
@@ -1927,4 +1928,207 @@ test "macOS kinetic scroll: finger flick coasts smoothly with exponential decay 
     acc.cancelCoast();
     try std.testing.expect(!acc.coasting);
     try std.testing.expectEqual(@as(i32, 0), acc.tickCoast(0.0166667, 12.0));
+}
+
+// Cmd+Y thread ids (T635): a varv thread id (`T` and digits) is a hint exactly
+// when it stands alone as a word, and a path token stays one hint with no ids
+// picked out of it. The oracle is the generator: it plants each id and slash and
+// knows the characters it glued on either side, so it never asks the extractor
+// what a word is. Swarm: each case draws its own segment weights, pane size and
+// row lengths. Replay a failure with KAJ_PROP_SEED=<seed>.
+const IdReach = enum { at_row_start, at_row_end, glued_left, glued_right, past_token_buf, at_hints_max, id_of_128_cells, id_in_path };
+
+const IdExpect = struct { row: u16, col_start: u16, col_end: u16, text: [128]u8 = undefined, len: u8 = 0 };
+
+const SegKind = enum { id, word, sep_space, sep_token, underscore, symbol, slash };
+
+fn isWordByte(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_';
+}
+
+const IdRow = struct {
+    gpa: std.mem.Allocator,
+    reach: *std.EnumArray(IdReach, bool),
+    expect: *std.ArrayListUnmanaged(IdExpect),
+    row: u16,
+    cols: u16,
+    tok_col: u16 = 0,
+    tok_byte: usize = 0,
+    tok_slash: bool = false,
+    tok_ids: std.ArrayListUnmanaged(IdExpect) = .empty,
+    pending: ?IdExpect = null, // planted id whose right neighbour is not drawn yet
+
+    /// The planted id's right neighbour is a boundary (or the row edge).
+    fn keepPending(self: *IdRow) !void {
+        const p = self.pending orelse return;
+        self.pending = null;
+        try self.tok_ids.append(self.gpa, p);
+    }
+
+    /// The token ends at END_COL: a path of 4+ cells is one hint, else its ids.
+    fn endToken(self: *IdRow, bytes: []const u8, end_col: u16) !void {
+        try self.keepPending();
+        if (self.tok_slash and end_col - self.tok_col >= 4) {
+            const tok = bytes[self.tok_byte..][0..@min(bytes.len - self.tok_byte, 128)];
+            var e: IdExpect = .{ .row = self.row, .col_start = self.tok_col, .col_end = end_col, .len = @intCast(tok.len) };
+            @memcpy(e.text[0..tok.len], tok);
+            try self.expect.append(self.gpa, e);
+            if (self.tok_ids.items.len > 0) self.reach.set(.id_in_path, true);
+        } else for (self.tok_ids.items) |p| {
+            try self.expect.append(self.gpa, p);
+            if (p.col_start == 0) self.reach.set(.at_row_start, true);
+            if (p.col_end == self.cols) self.reach.set(.at_row_end, true);
+            if (p.col_end - self.tok_col > 128) self.reach.set(.past_token_buf, true);
+            if (p.len == 128) self.reach.set(.id_of_128_cells, true);
+        }
+        self.tok_ids.clearRetainingCapacity();
+        self.tok_slash = false;
+    }
+};
+
+fn checkThreadIdCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(IdReach, bool)) !void {
+    const col_menu = [_]u16{ 1, 2, 4, 12, 40, 80, 127, 128, 129, 200, 256 };
+    const row_menu = [_]u16{ 1, 2, 5, 24, 60 };
+    const cols = col_menu[rnd.uintLessThan(usize, col_menu.len)];
+    const rows = row_menu[rnd.uintLessThan(usize, row_menu.len)];
+    var weights = std.EnumArray(SegKind, u32).initUndefined();
+    for (&weights.values) |*w| w.* = if (rnd.uintLessThan(u8, 4) == 0) 0 else rnd.intRangeAtMost(u32, 1, 10);
+    if (weights.get(.id) == 0) weights.set(.id, 1);
+    if (rnd.boolean()) weights.set(.slash, 0); // paths swallow ids; leave half the cases without
+    var total: u32 = 0;
+    for (weights.values) |w| total += w;
+    // Long ids and separator runs reach the 128-cell edges; without them rows
+    // pack enough ids to reach hints_max.
+    const long_runs = rnd.boolean();
+
+    var bytes: std.ArrayListUnmanaged(u8) = .empty;
+    defer bytes.deinit(gpa);
+    var expect: std.ArrayListUnmanaged(IdExpect) = .empty;
+    defer expect.deinit(gpa);
+
+    for (0..rows) |r| {
+        if (r > 0) try bytes.appendSlice(gpa, "\r\n");
+        const len_menu = [_]u16{ 0, 1, cols / 2, cols };
+        const target = if (rnd.boolean()) len_menu[rnd.uintLessThan(usize, len_menu.len)] else rnd.uintAtMost(u16, cols);
+        var row: IdRow = .{ .gpa = gpa, .reach = reach, .expect = &expect, .row = @intCast(r), .cols = cols, .tok_byte = bytes.items.len };
+        defer row.tok_ids.deinit(gpa);
+        var col: u16 = 0;
+        var last: u8 = ' '; // the row edge is a boundary
+        while (true) {
+            var pick = rnd.uintLessThan(u32, total);
+            var kind: SegKind = .id;
+            for (weights.values, 0..) |w, k| {
+                if (pick < w) {
+                    kind = std.EnumArray(SegKind, u32).Indexer.keyForIndex(k);
+                    break;
+                }
+                pick -= w;
+            }
+            var seg: [160]u8 = undefined;
+            var seg_len: usize = 0; // bytes
+            var seg_cols: u16 = 0;
+            switch (kind) {
+                .id => {
+                    const digit_menu = [_]usize{ 1, 2, 3, 4, 9, 126, 127, 128 };
+                    const nd = digit_menu[rnd.uintLessThan(usize, if (long_runs) digit_menu.len else 5)];
+                    seg[0] = 'T';
+                    for (1..nd + 1) |k| seg[k] = '0' + rnd.uintLessThan(u8, 10);
+                    seg_len = nd + 1;
+                    seg_cols = @intCast(seg_len);
+                },
+                .word => {
+                    const letters = "ghijkmnpqrsuvwxyzGHIJKLMNOPQRSUVWXYZ"; // no hex letter, no T
+                    const rest = "ghijkmnpqrsuvwxyzGHIJKLMNOPQRSUVWXYZ0123456789_";
+                    const n = rnd.intRangeAtMost(usize, 1, 6);
+                    const first = rnd.uintLessThan(usize, n);
+                    for (0..n) |k| seg[k] = if (k == first) letters[rnd.uintLessThan(usize, letters.len)] else rest[rnd.uintLessThan(usize, rest.len)];
+                    seg_len = n;
+                    seg_cols = @intCast(n);
+                },
+                .sep_space, .sep_token, .underscore, .slash => {
+                    const set = switch (kind) {
+                        .sep_space => " ,()<>\"';{}",
+                        .sep_token => "[]:.!?-=#@*+~|&%$^",
+                        .slash => "/",
+                        else => "_",
+                    };
+                    const n = if (long_runs and rnd.uintLessThan(u8, 8) == 0) rnd.intRangeAtMost(usize, 1, 150) else rnd.intRangeAtMost(usize, 1, 3);
+                    for (0..n) |k| seg[k] = set[rnd.uintLessThan(usize, set.len)];
+                    seg_len = n;
+                    seg_cols = @intCast(n);
+                },
+                .symbol => {
+                    const syms = [_][]const u8{ "→", "│", "•" };
+                    const s = syms[rnd.uintLessThan(usize, syms.len)];
+                    @memcpy(seg[0..s.len], s);
+                    seg_len = s.len;
+                    seg_cols = 1;
+                },
+            }
+            if (col + seg_cols > target) break;
+            if (kind == .symbol or kind == .sep_space) {
+                try row.endToken(bytes.items, col);
+            } else if (row.pending != null) {
+                if (isWordByte(seg[0])) {
+                    reach.set(.glued_right, true);
+                    row.pending = null;
+                } else try row.keepPending();
+            }
+            // Kaj decides URL/path/hash on a token's first 128 cells (its text buffer).
+            if (kind == .slash and col - row.tok_col < 128) row.tok_slash = true;
+            if (kind == .id) {
+                if (isWordByte(last)) reach.set(.glued_left, true) else if (seg_len <= 128) {
+                    var e: IdExpect = .{ .row = @intCast(r), .col_start = col, .col_end = col + seg_cols, .len = @intCast(seg_len) };
+                    @memcpy(e.text[0..seg_len], seg[0..seg_len]);
+                    row.pending = e;
+                }
+            }
+            try bytes.appendSlice(gpa, seg[0..seg_len]);
+            col += seg_cols;
+            last = if (kind == .symbol) ' ' else seg[seg_len - 1];
+            if (kind == .symbol or kind == .sep_space) {
+                row.tok_col = col;
+                row.tok_byte = bytes.items.len;
+            }
+        }
+        try row.endToken(bytes.items, col);
+    }
+    if (expect.items.len > limits.hints_max) reach.set(.at_hints_max, true);
+
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 1, cols, rows);
+    defer pane.deinit(gpa);
+    pane.feedVt(bytes.items, 0);
+    _ = pane.publishIfDue(1000) orelse return error.TestUnexpectedResult;
+    const snap = sgtg2.beginRead(pane.slab_ro.?).?;
+    var matches: [limits.hints_max]hints.HintMatch = undefined;
+    const n = hints.extractFromSlot(snap.slot, &snap.meta, 12, 24, &matches);
+    const want = expect.items[0..@min(expect.items.len, limits.hints_max)];
+    errdefer std.debug.print("pane {d}x{d}, typed: {s}\nwant {d} hints, got {d}\n", .{ cols, rows, bytes.items, want.len, n });
+    try std.testing.expectEqual(want.len, n);
+    for (want, matches[0..n]) |e, m| {
+        try std.testing.expectEqualStrings(e.text[0..e.len], m.textSlice());
+        try std.testing.expectEqual(e.row, m.row);
+        try std.testing.expectEqual(e.col_start, m.col_start);
+        try std.testing.expectEqual(e.col_end, m.col_end);
+        try std.testing.expectEqual(@as(f32, @floatFromInt(e.col_start)) * 12, m.x_px - @as(f32, @floatFromInt(snap.meta.pad_x)));
+    }
+}
+
+test "hints: a varv thread id is a Cmd+Y hint exactly when it stands alone as a word (swarm PBT)" {
+    const gpa = std.testing.allocator;
+    const seed: u64 = if (sys.getenv("KAJ_PROP_SEED")) |s| try std.fmt.parseInt(u64, s, 10) else std.testing.random_seed;
+    var prng = std.Random.DefaultPrng.init(seed);
+    var reach = std.EnumArray(IdReach, bool).initFill(false);
+    for (0..400) |i| {
+        checkThreadIdCase(gpa, prng.random(), &reach) catch |err| {
+            std.debug.print("thread-id hint property failed in case {d}; replay with KAJ_PROP_SEED={d}\n", .{ i, seed });
+            return err;
+        };
+    }
+    var it = reach.iterator();
+    while (it.next()) |e| if (!e.value.*) {
+        std.debug.print("thread-id hint property never reached {s}; KAJ_PROP_SEED={d}\n", .{ @tagName(e.key), seed });
+        return error.ReachMissed;
+    };
 }

@@ -1,4 +1,5 @@
-//! Tiny-finger hint extractor for kaj (URLs, paths, hex hashes). Returns physical
+//! Tiny-finger hint extractor for kaj (URLs, paths, hex hashes, varv thread ids
+//! such as T463). Returns physical
 //! pixel rects straight from an SGTG v2 slab's cell grid; desktop/bin/kaj-hints in
 //! ~/guix labels them in segel's hint overlay (Cmd+Y) and copies the pick.
 const std = @import("std");
@@ -51,6 +52,37 @@ fn isHintWorthy(tok: []const u8) bool {
         if (all_hex and has_digit) return true;
     }
     return false;
+}
+
+fn isWordChar(c: u32) bool {
+    return (c >= '0' and c <= '9') or (c >= 'A' and c <= 'Z') or (c >= 'a' and c <= 'z') or c == '_';
+}
+
+/// The end of the varv thread id (`T` and digits, such as T463) starting at
+/// `cells[i]`, or null. The id must stand alone as a word: the cells before and
+/// after it are not letters, digits or `_`, so ABT463, T12x and T1_2 are not ids.
+pub fn threadIdEnd(cells: []const sgtg2.TermCell, i: usize) ?usize {
+    if (cells[i].cp != 'T' or (i > 0 and isWordChar(cells[i - 1].cp))) return null;
+    var e = i + 1;
+    while (e < cells.len and cells[e].cp >= '0' and cells[e].cp <= '9') : (e += 1) {}
+    if (e == i + 1 or e - i > @as(usize, (HintMatch{}).text.len)) return null;
+    if (e < cells.len and isWordChar(cells[e].cp)) return null;
+    return e;
+}
+
+fn cellMatch(meta: *const sgtg2.FrameMeta, r: usize, start: usize, end: usize, cw: f32, ch: f32, text: []const u8) HintMatch {
+    var m: HintMatch = .{
+        .row = @intCast(r),
+        .col_start = @intCast(start),
+        .col_end = @intCast(end),
+        .x_px = @as(f32, @floatFromInt(meta.pad_x)) + @as(f32, @floatFromInt(start)) * cw,
+        .y_px = @as(f32, @floatFromInt(meta.pad_y)) + @as(f32, @floatFromInt(r)) * ch,
+        .w_px = @as(f32, @floatFromInt(end - start)) * cw,
+        .h_px = ch,
+        .text_len = @intCast(text.len),
+    };
+    @memcpy(m.text[0..text.len], text);
+    return m;
 }
 
 /// The `kaj ctl hints` reply: one object per match, x/y/w/h in physical pixels
@@ -111,19 +143,20 @@ pub fn extractFromSlot(
             }
             const tok = tok_buf[0..tlen];
             if (isHintWorthy(tok)) {
-                var m: HintMatch = .{
-                    .row = @intCast(r),
-                    .col_start = @intCast(start),
-                    .col_end = @intCast(c),
-                    .x_px = @as(f32, @floatFromInt(meta.pad_x)) + @as(f32, @floatFromInt(start)) * cw,
-                    .y_px = @as(f32, @floatFromInt(meta.pad_y)) + @as(f32, @floatFromInt(r)) * ch,
-                    .w_px = @as(f32, @floatFromInt(c - start)) * cw,
-                    .h_px = ch,
-                    .text_len = @intCast(tlen),
-                };
-                @memcpy(m.text[0..tlen], tok);
-                out[n] = m;
+                out[n] = cellMatch(meta, r, start, c, cw, ch, tok);
                 n += 1;
+                continue;
+            }
+            // Not a whole-token hint: pick out the thread ids inside it, as in [T463]: or T463.
+            const tok_cells = row_cells[0..c];
+            var i = start;
+            while (i < c and n < limits.hints_max) : (i += 1) {
+                const e = threadIdEnd(tok_cells, i) orelse continue;
+                var id_buf: [128]u8 = undefined;
+                for (tok_cells[i..e], 0..) |cell, k| id_buf[k] = @intCast(cell.cp);
+                out[n] = cellMatch(meta, r, i, e, cw, ch, id_buf[0 .. e - i]);
+                n += 1;
+                i = e - 1;
             }
         }
     }
