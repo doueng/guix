@@ -338,6 +338,9 @@
     (gen/let [[c flags] (gen/elements (vec (dissoc print-only-flags "chromium --headless http://x")))
               flag (gen/elements flags)]
       [(str c " -- " flag) :heavy :flag-after-dashdash])
+    (gen/let [reader (gen/elements ["rg -n -e foo" "grep -n foo" "jj diff" "jj file show" "git diff" "cat"])
+              path (gen/elements ["check.sh" "dev/check.sh" "make test" "snabb test"])]
+      [(str reader " -- " path) nil :paths-after-dashdash])
     (gen/let [script (gen/elements ["./check.sh" "dev/check.sh" "snabb test"])
               flag (gen/elements ["--help" "--version" "-n"])]
       [(str script " " flag) :heavy :script-flag])
@@ -396,7 +399,7 @@
                    (props/reached! :nil-cmd (nil? cmd))
                    (props/reached! :wrapped-heavy (and wrapped (= :heavy want)))
                    (props/reached! :wrapped-reader-only (and reader (nil? want)))
-                   (doseq [t [:offloaded :prints-only :flag-after-dashdash :script-flag :syntax-only]]
+                   (doseq [t [:offloaded :prints-only :flag-after-dashdash :paths-after-dashdash :script-flag :syntax-only]]
                      (props/reached! t (contains? tags t)))
                    (props/reached! :only-unslotted-variants (and (seq tags) (nil? want)))
                    (props/reached! :estimate-huge (some #(= Long/MAX_VALUE %) durations))

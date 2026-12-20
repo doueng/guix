@@ -108,7 +108,8 @@
   "The command lines CMD runs, each as its words from the command word on:
   past variable assignments, shell keywords and wrappers such as env, timeout,
   flatpak run or guix shell --, with bash -c's script read as commands too.
-  bash -n only reads its script for syntax, so it runs nothing."
+  bash -n only reads its script for syntax, so it runs nothing. Only guix
+  shell runs the words after --: to rg, grep, jj or make they are arguments."
   [cmd]
   (letfn [(unwrap [[w & more :as ws]]
             (cond
@@ -130,7 +131,7 @@
                 (cond (some #(re-find #"^-[a-z]*n" %) opts) nil
                       (some #(re-find #"^-[a-z]*c" %) opts) (some-> (first args) commands)
                       :else (unwrap args)))
-              (some #{"--"} more)
+              (and (= "guix" w) (= "shell" (first more)) (some #{"--"} more))
               (cons ws (unwrap (rest (drop-while #(not= "--" %) more))))
               :else [ws]))]
     (mapcat unwrap (segments cmd))))
