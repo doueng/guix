@@ -160,8 +160,15 @@ static void p_button(void *d, struct wl_pointer *p, uint32_t s, uint32_t t, uint
     (void)d; (void)p; (void)s; (void)t; out("ptr button %u %u", b, st);
 }
 static void p_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t a, wl_fixed_t v) { (void)d; (void)p; (void)t; (void)a; (void)v; }
+/* The seat is bound at v5, so the server sends frame and the axis_* events:
+   a NULL slot makes libwayland abort the probe on the first one. */
+static void p_frame(void *d, struct wl_pointer *p) { (void)d; (void)p; }
+static void p_axis_source(void *d, struct wl_pointer *p, uint32_t s) { (void)d; (void)p; (void)s; }
+static void p_axis_stop(void *d, struct wl_pointer *p, uint32_t t, uint32_t a) { (void)d; (void)p; (void)t; (void)a; }
+static void p_axis_discrete(void *d, struct wl_pointer *p, uint32_t a, int32_t v) { (void)d; (void)p; (void)a; (void)v; }
 static const struct wl_pointer_listener p_listener = {
     .enter = p_enter, .leave = p_leave, .motion = p_motion, .button = p_button, .axis = p_axis,
+    .frame = p_frame, .axis_source = p_axis_source, .axis_stop = p_axis_stop, .axis_discrete = p_axis_discrete,
 };
 
 static void seat_caps(void *data, struct wl_seat *seat, uint32_t caps) {
