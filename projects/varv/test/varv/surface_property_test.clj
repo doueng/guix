@@ -294,10 +294,35 @@
 
 (def ^:private heavy-cores
   ["make test" "make -C desktop test ONLY=roder" "snabb test" "snabb test:tern" "./check.sh" "dev/check.sh"
-   "zig build test" "guix build -f x.scm" "npm run check" "cargo test"
+   "zig build test" "zig test m.zig -l c" "guix system reconfigure c.scm" "guix home -L m build h.scm" "guix pull" "npm run check" "cargo test"
    "quint verify a.qnt" "snabb eval:replay r1" ".venv/bin/pytest -x"])
 
 (def ^:private light-cores ["jj log" "make lint" "snabb lint" "wf status" "guix describe" "echo done" "ls"])
+
+(def ^:private offloaded-cores
+  "guix commands whose builds the laptop's daemon (--max-jobs=0) sends to
+  guix-builder, and guix system or home actions that only read."
+  ["guix build -f x.scm" "guix build -L modules -e '(@ (p) tern)'" "guix package -i hello" "guix build -d -f x.scm"
+   "guix system describe" "guix home list-generations" "guix system -L m search zig"])
+
+(def ^:private print-only-flags
+  "Heavy commands and flags that make each only print or plan."
+  {"make test" ["-n" "--dry-run" "--just-print" "-q" "LIST=1" "--help"]
+   "make -C desktop test ONLY=roder" ["-n" "LIST=1" "--version"]
+   "zig build test" ["-l" "--list-steps" "--help"]
+   "cargo test" ["--help" "--version"]
+   "quint verify a.qnt" ["--help"]
+   "guix system reconfigure c.scm" ["-n" "--dry-run" "--help"]
+   "guix pull" ["-l" "--list-generations=1m" "--news" "--roll-back"]
+   "chromium --headless http://x" ["--version"]})
+
+(defn- with-flag
+  "CMD with FLAG after the tool's word, or guix's subcommand (AT :front), or
+  at the end."
+  [cmd flag at]
+  (let [ws (str/split cmd #" ")
+        k (if (= "guix" (first ws)) 2 1)]
+    (str/join " " (if (= at :front) (concat (take k ws) [flag] (drop k ws)) (conj ws flag)))))
 
 (def ^:private gen-shell-core
   "One simple command and the slot it needs: a heavy command, a light one, a
@@ -305,6 +330,20 @@
   (gen/one-of
    [(gen/fmap (fn [c] [c :heavy]) (gen/elements heavy-cores))
     (gen/fmap (fn [c] [c nil]) (gen/elements light-cores))
+    (gen/fmap (fn [c] [c nil :offloaded]) (gen/elements offloaded-cores))
+    (gen/let [[c flags] (gen/elements (vec print-only-flags))
+              flag (gen/elements flags)
+              at (gen/elements [:front :end])]
+      [(with-flag c flag at) nil :prints-only])
+    (gen/let [[c flags] (gen/elements (vec (dissoc print-only-flags "chromium --headless http://x")))
+              flag (gen/elements flags)]
+      [(str c " -- " flag) :heavy :flag-after-dashdash])
+    (gen/let [script (gen/elements ["./check.sh" "dev/check.sh" "snabb test"])
+              flag (gen/elements ["--help" "--version" "-n"])]
+      [(str script " " flag) :heavy :script-flag])
+    (gen/let [opt (gen/elements ["-n" "-nx" "-n -e"])
+              script (gen/elements ["check.sh" "dev/check.sh"])]
+      [(str "bash " opt " " script) nil :syntax-only])
     (gen/let [h (gen/elements heavy-cores)
               said (gen/elements ["%s" "don't %s" "run %s; ok" "a && %s" "$(%s)" "`%s`" "%s | tail"])
               quote (gen/elements [sq dq])
@@ -341,11 +380,12 @@
       {:cmd (apply str (first texts) (mapcat vector seps (rest texts)))
        :want (cond (kinds :heavy) :heavy (kinds :light) :light)
        :wrapped (some (comp seq second) parts)
+       :tags (set (keep #(get (first %) 2) parts))
        :reader (some (fn [[[c k] ws]] (and (nil? k) (some #(str/includes? c %) heavy-cores) (seq ws))) parts)})))
 
 (deftest property-heavy-slot-kind-and-estimate-safety
   (props/check "heavy slot-kind and estimate" 300
-               (prop/for-all [{:keys [cmd want wrapped reader]} (gen/frequency [[9 gen-shell-line] [1 (gen/return {:cmd nil :want nil})]])
+               (prop/for-all [{:keys [cmd want wrapped reader tags]} (gen/frequency [[9 gen-shell-line] [1 (gen/return {:cmd nil :want nil})]])
                               durations (gen/vector (gen/one-of [(gen/choose -1000 100000) (gen/return Long/MAX_VALUE)]) 0 6)
                               elapsed (gen/one-of [(gen/return nil) (gen/choose -500 200000)])
                               ahead (gen/one-of [(gen/return nil) (gen/choose -5 10)])]
@@ -356,6 +396,9 @@
                    (props/reached! :nil-cmd (nil? cmd))
                    (props/reached! :wrapped-heavy (and wrapped (= :heavy want)))
                    (props/reached! :wrapped-reader-only (and reader (nil? want)))
+                   (doseq [t [:offloaded :prints-only :flag-after-dashdash :script-flag :syntax-only]]
+                     (props/reached! t (contains? tags t)))
+                   (props/reached! :only-unslotted-variants (and (seq tags) (nil? want)))
                    (props/reached! :estimate-huge (some #(= Long/MAX_VALUE %) durations))
                    (props/reached! :estimate-nil (nil? est))
                    (props/reached! :estimate-present (some? est))
@@ -366,6 +409,7 @@
                                (>= (:mean est) 0)
                                (= (count nonneg) (:holds est)))))))
                :reach #{:heavy :light :none :nil-cmd :wrapped-heavy :wrapped-reader-only
+                        :offloaded :prints-only :flag-after-dashdash :script-flag :syntax-only :only-unslotted-variants
                         :estimate-huge :estimate-nil :estimate-present}))
 
 ;; 7. Scale probe: model/compactable past compact-keep = 200

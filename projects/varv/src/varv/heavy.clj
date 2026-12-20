@@ -37,10 +37,36 @@
         "|(\\S*/)?cargo\\s+(test|build|check|clippy)"
         "|npm\\s+(test|run\\s+(test|check|build|e2e))"
         "|((bb|snabb)\\s+)?desktop/build/keybindings/check\\.bb"
-        "|guix\\s+(build|system|home|pull|package|time-machine)"
+        "|guix\\s+(system|home)\\s+(\\S+\\s+)*?(reconfigure|build|vm|image|init|container|docker-image)"
+        "|guix\\s+(pull|time-machine)"
         "|quint\\s+(verify|run|test)|apalache-mc|(npx\\s+)?playwright"
         "|(\\S*/)?py\\.?test|python[\\d.]*\\s+(-\\S+\\s+)*-m\\s+pytest"
         ")(?=$|\\s)")))
+
+(def ^:private info-tools
+  "Tools whose --help and --version print and exit. A script such as check.sh
+  or a bb task may ignore the flag and run, so it is not here."
+  #{"make" "zig" "cargo" "npm" "npx" "guix" "quint" "apalache-mc" "playwright" "pytest" "py.test"
+    "chrome" "chromium" "com.google.Chrome"})
+
+(defn- prints-only?
+  "Whether WS, a command whose words name a heavy tool, only prints or plans:
+  --help or --version to a known tool, make -n or LIST=1 (the guix Makefile's
+  list mode), zig build -l, a guix dry run or a guix pull that lists, switches
+  or deletes generations. None of these builds or runs tests. Words after --
+  belong to the command the tool runs, so they do not count."
+  [[w & args]]
+  (let [tool (str (fs/file-name w))
+        more (take-while #(not= "--" %) args)
+        has? (fn [flags] (some (fn [a] (some #(or (= a %) (str/starts-with? a (str % "="))) flags)) more))]
+    (boolean
+     (or (and (info-tools tool) (has? ["--help" "--version"]))
+         (and (= "make" tool) (or (has? ["-n" "--dry-run" "--just-print" "--recon" "-q" "--question"])
+                                  (some #(re-find #"^LIST=." %) more)))
+         (and (= "zig" tool) (= "build" (first more)) (has? ["-l" "--list-steps"]))
+         (and (= "guix" tool) (or (has? ["-n" "--dry-run"])
+                                  (and (= "pull" (first more))
+                                       (has? ["-l" "--list-generations" "--news" "-N" "--roll-back" "-S" "--switch-generation" "-d" "--delete-generations"]))))))))
 
 (def ^:private browser-re #"^(\S*/)?(chrome|chromium|com\.google\.Chrome)(?=$|\s)")
 
@@ -75,7 +101,8 @@
 (defn- commands
   "The command lines CMD runs, each as its words from the command word on:
   past variable assignments, shell keywords and wrappers such as env, timeout,
-  flatpak run or guix shell --, with bash -c's script read as commands too."
+  flatpak run or guix shell --, with bash -c's script read as commands too.
+  bash -n only reads its script for syntax, so it runs nothing."
   [cmd]
   (letfn [(unwrap [[w & more :as ws]]
             (cond
@@ -94,9 +121,9 @@
               (unwrap (drop-while option? (rest more)))
               (#{"bash" "sh"} w)
               (let [[opts args] (split-with option? more)]
-                (if (some #(re-find #"^-[a-z]*c" %) opts)
-                  (some-> (first args) commands)
-                  (unwrap args)))
+                (cond (some #(re-find #"^-[a-z]*n" %) opts) nil
+                      (some #(re-find #"^-[a-z]*c" %) opts) (some-> (first args) commands)
+                      :else (unwrap args)))
               (some #{"--"} more)
               (cons ws (unwrap (rest (drop-while #(not= "--" %) more))))
               :else [ws]))]
@@ -106,10 +133,16 @@
   "Which slot shell command CMD needs: :heavy for a test suite, a guix or make
   build, a model check, a browser session or an eval replay; :light for a
   browser screenshot and nothing heavier; nil for neither. Only a command word
-  counts, so make test as a grep pattern or in a commit message does not."
+  counts, so make test as a grep pattern or in a commit message does not, and
+  a command that only prints or plans (make -n, --help) needs no slot. guix
+  build, guix shell and guix package need none either: the laptop's guix-daemon
+  runs with --max-jobs=0 and offloads every build to guix-builder
+  (modules/engstrand/system/asahi.scm in ~/guix), outside the slot's cgroup, so
+  holding the slot for one only made checks queue behind a remote build. guix
+  system and home builds keep it: they evaluate the whole configuration here."
   [cmd]
   (when (string? cmd)
-    (let [cmds (commands cmd)
+    (let [cmds (remove prints-only? (commands cmd))
           browsers (filter #(re-find browser-re (first %)) cmds)]
       (cond (some #(re-find heavy-re (str/join " " %)) cmds) :heavy
             (some (fn [ws] (not-any? #(re-find screenshot-re %) ws)) browsers) :heavy
