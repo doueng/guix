@@ -34,5 +34,10 @@ app. Its history comes from ~/guix/desktop/build/varv (T359), exported by
   throwaway instance, Router to a landed Worker (spends Claude quota).
 - vendor/quint is a copy of ~/guix/desktop/build/quint/src with one change
   (where to find the Guix modules); refresh it from there.
+- Landing: super-done! lands a Worker's repo and `advance!` (src/varv/super/workspace.clj)
+  then moves the person's default@ onto it: always when empty, under policy
+  `:move-working-copy :always` also with edits when the move is conflict-free
+  (tried on a `jj duplicate`), otherwise it stays and the thread says so. A
+  hand landing in another repo calls advance! the same way.
 - Use jj. Write scripts in babashka. Keep Lisp files parinfer-stable. Nothing
   is pushed anywhere: this repo has no remote until the person adds one.

@@ -119,16 +119,29 @@
                   (jj-out workspace "bookmark" "set" bookmark "-r" head))
                 {:onto tip :landed head})))))))
 
+(defn- conflicts-onto?
+  "Whether default@ of REPO, rebased onto TIP, would have conflicts. Tried on a
+  duplicate so the user's files are never rewritten with conflict markers; the
+  duplicate snapshots their latest edits first and is abandoned after."
+  [repo tip]
+  (let [{:keys [exit err]} (p/shell {:dir repo :out :string :err :string :continue true} "jj" "duplicate" "default@" "--onto" tip)
+        dup (second (re-find #"(?m)^Duplicated \S+ as (\S+)" err))]
+    (when-not (and (zero? exit) dup) (throw (ex-info (str "jj duplicate: " (str/trim err)) {:error :jj})))
+    (try (not (str/blank? (jj-out repo "--ignore-working-copy" "log" "--no-graph" "-r" (str dup " & conflicts()") "-T" "commit_id")))
+         (finally (jj-out repo "--ignore-working-copy" "abandon" dup)))))
+
 (defn advance!
   "Move the user's working-copy change, default@ of REPO, onto TIP, the head a
   Worker just landed, so their checkout contains the new work. Only an empty
-  change moves, unless MOVE is :always (policy :move-working-copy). Runs one
+  change moves, unless MOVE is :always (policy :move-working-copy), which moves
+  one with changes too when the move is conflict-free. Runs one
   `jj rebase` in REPO, the default workspace, so jj snapshots the user's edits
   first and the check and the move are a single operation under jj's
   working-copy lock; a concurrent jj of theirs merges as any concurrent
   operation does. A stale working copy or any jj failure moves nothing.
   Returns :moved, :current when default@ already has TIP (it is never moved down), :skipped when REPO
-  is not the default workspace, or {:kept :not-empty}, {:kept :editing :at
+  is not the default workspace, or {:kept :not-empty}, {:kept :conflicts} when
+  under :always its changes would conflict with TIP, {:kept :editing :at
   commit} when default@ is a commit the line already has, as after `jj edit`
   of a landed commit, so no move applies, {:kept :off-line :at commit} when
   default@ sits on a commit of the user's that TIP lacks, as when they
@@ -140,10 +153,22 @@
     (let [q (fn [rev] (jj-out repo "--ignore-working-copy" "log" "--no-graph" "-r" rev "-T" "commit_id"))]
       (if (not= (q "present(@)") (q "present(default@)"))
         :skipped
-        (let [{:keys [exit err]} (p/shell {:dir repo :out :string :err :string :continue true}
-                                          "jj" "rebase" "-r" (str "default@ ~ ::" tip " ~ " tip ":: & children(::" tip ")" (when-not (= :always move) " & empty()")) "-d" tip)]
+        (let [_ (jj-out repo "log" "--no-graph" "-r" "@" "-T" "commit_id") ; snapshot, so dirty? sees edits jj has not recorded yet
+              movable (str "default@ ~ ::" tip " ~ " tip ":: & children(::" tip ")")
+              dirty? (and (= :always move) (not (str/blank? (q (str movable " & ~empty()")))))
+              parents (when dirty? (remove str/blank? (str/split-lines (jj-out repo "--ignore-working-copy" "log" "--no-graph" "-r" "parents(default@)" "-T" "commit_id ++ \"\\n\""))))
+              conflicts? (and dirty? (conflicts-onto? repo tip))
+              {:keys [exit err]} (if conflicts?
+                                   {:exit 0 :err ""}
+                                   (p/shell {:dir repo :out :string :err :string :continue true}
+                                            "jj" "rebase" "-r" (str movable (when-not (= :always move) " & empty()")) "-d" tip))
+              moved? (and (zero? exit) (re-find #"(?m)^Rebased " err))]
+          ;; Edits made between the probe and the move can still conflict; jj's conflict algebra makes moving back restore them exactly.
+          (when (and moved? dirty? (not (str/blank? (q "default@ & conflicts()"))))
+            (apply jj-out repo "rebase" "-r" "default@" (mapcat #(vector "-d" %) parents)))
           (cond (not (zero? exit)) {:kept :failed :message (str/trim err)}
-                (re-find #"(?m)^Rebased " err) :moved
+                (or conflicts? (and moved? dirty? (str/blank? (q (str "default@- & " tip))))) {:kept :conflicts}
+                moved? :moved
                 (not (str/blank? (q (str "default@ & " tip "::")))) :current
                 (not (str/blank? (q (str "default@ & ::" tip))))
                 {:kept :editing :at (q "default@")}
@@ -206,6 +231,8 @@
         :off-line (let [at (subs (:at r) 0 (min 8 (count (:at r))))]
                     (str worker " landed " short " beside your commit " at ", which it does not contain, so your working copy stays on your commit."
                          " To put yours on top: jj rebase -b @ -d " short " in " repo "."))
+        :conflicts (str worker " landed " short ". Your working copy's changes would conflict with it, so it was left where it is. " how
+                        " Then resolve the conflicts jj reports.")
         :editing (str worker " landed " short " on top of " (subs (:at r) 0 (min 8 (count (:at r))))
                       ", the commit your working copy edits (jj edit), so it stays there. To work on the tip: jj new "
                       short " in " repo ".")

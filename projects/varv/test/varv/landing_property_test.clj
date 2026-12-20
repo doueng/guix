@@ -126,9 +126,29 @@
             ;; Only skip shared.txt content check when conflict resolution rewrote shared.txt
             w-check (if @conflicted? (update w :files #(dissoc % "shared.txt")) w)
             world (check-landing world w-check tip before-line)
+            _ (jj repo "status")
+            copy (first (lines repo "default@" "commit_id"))
+            parent (first (lines repo "default@-" "commit_id"))
+            movable? (and (empty? (lines repo (str "default@ & (::" tip " | " tip "::)") "commit_id"))
+                          (empty? (lines repo (str "parents(default@) ~ ::" tip) "commit_id")))
+            dirty? (seq (lines repo "default@ & ~empty()" "commit_id"))
+            ;; Both sides append to shared.txt, so they conflict exactly when the person's draft has a line and the tip changed the file.
+            clash? (and (:shared-draft world) (not= (file-at repo parent "shared.txt") (file-at repo tip "shared.txt")))
             moved (workspace/advance! {:repo repo :tip tip :move move})
             valid-moved? (or (#{:moved :current :skipped} moved)
-                             (and (map? moved) (#{:not-empty :off-line :editing} (:kept moved))))
+                             (and (map? moved) (#{:not-empty :off-line :editing :conflicts} (:kept moved))))
+            drafts (assoc (:person world) "shared.txt" (:shared-draft world))
+            _ (props/reached! :dirty-copy-moved (and dirty? (= :moved moved)))
+            _ (props/reached! :conflicting-copy-kept (= :conflicts (:kept moved)))
+            world (cond-> world
+                    (seq (lines repo "default@ & conflicts()" "commit_id")) (problem :conflicts-in-the-persons-copy moved)
+                    (and (= :always move) movable? dirty? (not clash?) (not= :moved moved)) (problem :clean-copy-left-behind moved)
+                    (and clash? (= :moved moved)) (problem :clashing-copy-moved)
+                    (and (= :conflicts (:kept moved)) (not clash?)) (problem :conflict-claimed-without-one)
+                    (and (= :conflicts (:kept moved)) (not= copy (first (lines repo "default@" "commit_id")))) (problem :kept-copy-rewritten)
+                    (and (= :moved moved) (not= [tip] (lines repo "default@-" "commit_id"))) (problem :moved-elsewhere)
+                    (and (= :moved moved) (some (fn [[f text]] (and text (not= text (file-at repo "default@" f)))) drafts))
+                    (problem :draft-changed-by-the-move))
             _ (props/reached! :landed-after-an-earlier-landing (seq landed))
             _ (props/reached! :landed-past-the-persons-commit (seq (:person world)))
             _ (props/reached! :bookmark-advanced (boolean (:bookmark world)))]
@@ -167,7 +187,11 @@
       :person-commit (let [file (str "p-" (mod b 3) ".txt")]
                        (write! repo file (str "person " b))
                        (jj repo "commit" "-m" "person")
-                       (assoc-in world [:person file] (str "person " b)))
+                       (-> world (assoc-in [:person file] (str "person " b)) (dissoc :shared-draft)))
+      :person-share (let [line (str "person share " b)
+                          f (str (fs/path repo "shared.txt"))]
+                      (spit f (str line "\n") :append true)
+                      (assoc world :shared-draft (str/trim (slurp f))))
       :person-edit (let [file (str "p-" (mod b 3) ".txt")]
                      (write! repo file (str "person draft " b))
                      (assoc-in world [:person file] (str "person draft " b)))
@@ -190,7 +214,7 @@
        (finally (fs/delete-tree root))))))
 
 (def ^:private op-weights
-  {:start 2 :commit 5 :edit 1 :person-commit 2 :person-edit 2 :land 3})
+  {:start 2 :commit 5 :edit 1 :person-commit 2 :person-edit 2 :person-share 1 :land 3})
 
 (def ^:private gen-ops
   "One case's operations. Each case draws its own mix: the balanced
@@ -205,7 +229,8 @@
             a (gen/choose 0 100)
             fragment (gen/frequency [[1 (gen/return [])]
                                      [1 (gen/return [[:commit 0 0] [:commit 1 4] [:land 0 1] [:land 1 1]])]
-                                     [1 (gen/return [[:commit 0 2] [:person-edit 0 1] [:land 0 0] [:person-commit 0 2] [:commit 1 3] [:land 1 0]])]])
+                                     [1 (gen/return [[:commit 0 2] [:person-edit 0 1] [:land 0 0] [:person-commit 0 2] [:commit 1 3] [:land 1 0]])]
+                                     [1 (gen/return [[:commit 0 0] [:person-share 0 0] [:land 0 1] [:person-edit 0 1] [:commit 1 1] [:land 1 1]])]])
             at (gen/choose 0 18)]
     (let [b (gen/frequency [[share (gen/fmap #(* 4 %) (gen/choose 0 25))] [3 (gen/choose 0 100)]])
           kinds (for [[k w] (sort weights) :when (pos? w)] [w (gen/return k)])]
@@ -228,7 +253,8 @@
                  (nil? (run-world (concat [[:start 0 0] [:start 0 0]] ops) bookmark)))
                :explain #(run-world (concat [[:start 0 0] [:start 0 0]] %2) %1)
                :max-size 30 :full 30
-               ;; The gate's 4 trials can miss any stochastic branch by chance, so the full run (30 trials) claims all 7.
+               ;; The gate's 4 trials can miss any stochastic branch by chance, so the full run (30 trials) claims all 9.
                :reach (when (> (props/scale) 1)
                         #{:conflicts-resolved :off-stack :landed-after-an-earlier-landing :dirty-copy-refused
-                          :unclear-tip :landed-past-the-persons-commit :bookmark-advanced})))
+                          :unclear-tip :landed-past-the-persons-commit :bookmark-advanced
+                          :dirty-copy-moved :conflicting-copy-kept})))
