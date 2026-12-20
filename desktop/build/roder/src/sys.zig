@@ -125,6 +125,15 @@ pub fn nowNs() u64 {
     return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
 }
 
+/// Wall-clock time for timestamps other processes compare: virke.facts keys
+/// datoms by tx_ns across producers and boots, which the monotonic clock
+/// (restarting near zero each boot) cannot be.
+pub fn wallNs() i64 {
+    var ts: linux.timespec = undefined;
+    _ = linux.clock_gettime(.REALTIME, &ts);
+    return @as(i64, @intCast(ts.sec)) * std.time.ns_per_s + @as(i64, @intCast(ts.nsec));
+}
+
 pub fn sleepNs(ns: u64) void {
     var ts: linux.timespec = .{ .sec = @intCast(ns / std.time.ns_per_s), .nsec = @intCast(ns % std.time.ns_per_s) };
     while (linux.errno(linux.nanosleep(&ts, &ts)) == .INTR) {}

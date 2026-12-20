@@ -319,7 +319,7 @@ fn maybeFlushFacts(st: *State, now_ms: u64) void {
     var r = &(st.facts_ring orelse return);
     const delta_keys = lat.n - st.last_facts_keys;
     st.last_facts_keys = lat.n;
-    const tx_ns: i64 = @intCast(now_ms * 1_000_000);
+    const tx_ns = sys.wallNs();
     const eid = facts.entityId("roder/daemon", "local");
     const eng = st.o.eng;
     const cfg = st.o.cfg;

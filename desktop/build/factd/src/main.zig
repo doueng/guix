@@ -39,6 +39,8 @@ fn installSignalHandlers() void {
 const OpenRing = struct {
     name: []u8,
     ring: ring_mod.SpscRing,
+    /// torn_bytes already reported, so the log names each new loss once.
+    torn_logged: u64 = 0,
 };
 
 const MAX_SUBSCRIBERS = 32;
@@ -157,6 +159,27 @@ const Server = struct {
         }
     }
 
+    /// Removes `<name>-<pid>.ring` files whose producer has exited and whose
+    /// records are all drained; without this every short-lived producer
+    /// process (each varv or skal) would leave a ring behind for good.
+    pub fn reapOrphanRings(self: *Server) void {
+        var i: usize = 0;
+        while (i < self.rings.items.len) {
+            const r = &self.rings.items[i];
+            if (!ring_mod.isPerProcessName(r.name) or !r.ring.reapable()) {
+                i += 1;
+                continue;
+            }
+            var pbuf: [sys.max_path_bytes]u8 = undefined;
+            if (std.fmt.bufPrint(&pbuf, "{s}/{s}", .{ self.rings_dir, r.name })) |full_path| {
+                sys.unlink(full_path) catch {};
+            } else |_| {}
+            r.ring.close();
+            self.gpa.free(r.name);
+            _ = self.rings.swapRemove(i);
+        }
+    }
+
     fn notifySubscribers(self: *Server, tx_seq: u64, tx_ns: i64) void {
         if (tx_seq == 0) return;
         const note = wire_mod.WireNotify{
@@ -208,6 +231,11 @@ const Server = struct {
             batch.clearRetainingCapacity();
             var dctx = DrainCtx{ .gpa = self.gpa, .batch = &batch };
             const n = r.ring.drain(2048, &dctx, DrainCtx.onRec);
+            const torn = r.ring.tornBytes();
+            if (torn != r.torn_logged) {
+                printStderr("factd: ring {s} lost {d} torn bytes (two writers on one ring?)\n", .{ r.name, torn - r.torn_logged });
+                r.torn_logged = torn;
+            }
             if (n > 0 and batch.items.len > 0) {
                 if (self.writer.appendBatch(batch.items, false)) |seq| {
                     if (seq > max_tx_seq) {
@@ -332,6 +360,7 @@ const Server = struct {
     pub fn step(self: *Server, poll_ms: i32) void {
         const now_ns: i64 = @intCast(sys.nanoTimestamp());
         if (now_ns - self.last_scan_ns >= 100 * std.time.ns_per_ms) {
+            self.reapOrphanRings();
             self.scanRingsDir();
             self.last_scan_ns = now_ns;
         }
@@ -548,4 +577,69 @@ test "factd end-to-end ring ingest, Tier B durable commit, and physical forget" 
     var rd = try facts.StoreReader.open(std.testing.allocator, sdir);
     defer rd.close();
     try std.testing.expectEqual(@as(i64, 42), rd.latestAttrAsOf(host_e, "obs", "psi-some-ms", 2000).?.intVal().?);
+}
+
+test "factd ingests every producer that shares a ring name, then reaps only the exited per-process rings" {
+    var rnd: [8]u8 = undefined;
+    _ = linux.getrandom(&rnd, rnd.len, 0);
+    const tok = std.mem.readInt(u64, &rnd, .little);
+    var sbuf: [128]u8 = undefined;
+    var rbuf: [128]u8 = undefined;
+    const sdir = try std.fmt.bufPrint(&sbuf, "/tmp/factd-reap-s-{x}", .{tok});
+    const rdir = try std.fmt.bufPrint(&rbuf, "/tmp/factd-reap-r-{x}", .{tok});
+    var srv = try Server.init(std.testing.allocator, sdir, rdir, .{ .fsync_enabled = false }, 90);
+    var base_buf: [256]u8 = undefined;
+    const base = try std.fmt.bufPrint(&base_buf, "{s}/rings/varv.ring", .{rdir});
+    defer {
+        srv.deinit();
+        var pbuf: [256]u8 = undefined;
+        if (std.fmt.bufPrintSentinel(&pbuf, "{s}/manifest.bin", .{sdir}, 0)) |p| _ = linux.unlink(p) else |_| {}
+        for (1..10) |id| {
+            if (std.fmt.bufPrintSentinel(&pbuf, "{s}/seg-{d:0>6}.hot", .{ sdir, id }, 0)) |p| _ = linux.unlink(p) else |_| {}
+            if (std.fmt.bufPrintSentinel(&pbuf, "{s}/seg-{d:0>6}.sealed", .{ sdir, id }, 0)) |p| _ = linux.unlink(p) else |_| {}
+        }
+        _ = sys.unlink(base) catch {};
+        if (std.fmt.bufPrintSentinel(&pbuf, "{s}/rings", .{rdir}, 0)) |p| _ = linux.rmdir(p) else |_| {}
+        if (std.fmt.bufPrintSentinel(&pbuf, "{s}", .{rdir}, 0)) |p| _ = linux.rmdir(p) else |_| {}
+        if (std.fmt.bufPrintSentinel(&pbuf, "{s}", .{sdir}, 0)) |p| _ = linux.rmdir(p) else |_| {}
+    }
+
+    // Three handles stand in for three varv processes asking for "varv".
+    var a = try ring_mod.SpscRing.openOrCreate(base, .varv);
+    var b = try ring_mod.SpscRing.openOrCreate(base, .varv);
+    var c = try ring_mod.SpscRing.openOrCreate(base, .varv);
+    defer a.close();
+    const e = fmt.entityId("varv/session", "t");
+    const now: i64 = @intCast(sys.nanoTimestamp());
+    for ([_]*ring_mod.SpscRing{ &a, &b, &c }, 0..) |r, i| {
+        try std.testing.expect(r.pushInt(now + @as(i64, @intCast(i)), e, "varv", "turn-ms", @intCast(i), .assert));
+    }
+    srv.scanRingsDir();
+    try std.testing.expectEqual(@as(usize, 3), srv.rings.items.len);
+    try std.testing.expectEqual(@as(usize, 3), srv.drainAllRings());
+
+    // b and c exit; a (on the base name) lives on.
+    b.close();
+    c.close();
+    srv.reapOrphanRings();
+    try std.testing.expectEqual(@as(usize, 1), srv.rings.items.len);
+    try std.testing.expectEqualStrings("varv.ring", srv.rings.items[0].name);
+    var pid_buf: [256]u8 = undefined;
+    const pid_ring = try std.fmt.bufPrint(&pid_buf, "{s}/rings/varv-{d}.ring", .{ rdir, linux.getpid() });
+    try std.testing.expectError(error.FileNotFound, sys.fstatat(linux.AT.FDCWD, pid_ring, 0));
+    try std.testing.expectEqual(@as(u64, 0), srv.rings.items[0].ring.tornBytes());
+
+    var rd = try facts.StoreReader.open(std.testing.allocator, sdir);
+    defer rd.close();
+    var n: usize = 0;
+    const Ctx = struct {
+        n: *usize,
+        fn cb(cx: *@This(), _: facts.reader.ResolvedDatom) bool {
+            cx.n.* += 1;
+            return true;
+        }
+    };
+    var ctx = Ctx{ .n = &n };
+    rd.scanTimeRange(now - 1, now + 10, "varv", "turn-ms", &ctx, Ctx.cb);
+    try std.testing.expectEqual(@as(usize, 3), n);
 }
