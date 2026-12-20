@@ -680,8 +680,7 @@
   (locking lock
     (let [s @state-atom]
       (when (and (not (:closed s))
-                 (= pane-id (:pane-id s))
-                 (server/open? ch))
+                 (= pane-id (:pane-id s)))
         (let [th (if (some? tbl) (hash tbl) ::none)
               prev (:last-table-hash s)]
           (when (and (not= th prev)
@@ -702,8 +701,7 @@
         (locking lock
           (let [s @state-atom]
             (when (and (not (:closed s))
-                       (= pane-id (:pane-id s))
-                       (server/open? ch))
+                       (= pane-id (:pane-id s)))
               (let [[s' to-send] (kaj-ws-on-frame s frame)]
                 (reset! state-atom s')
                 (when to-send
@@ -723,7 +721,6 @@
         (let [s @state-atom
               sh (hash st)]
           (when (and (not (:closed s))
-                     (server/open? ch)
                      (or force? (not= sh (:last-status-hash s))))
             (swap! state-atom assoc :last-status-hash sh)
             (server/send! ch (json/generate-string (assoc st :type "status")) false)))))))
@@ -745,13 +742,15 @@
          request
          {:on-open
           (fn [ch]
-            (if (server/websocket? ch)
+            ;; bb's http-kit has neither open? nor websocket?: the request
+            ;; says it is an upgrade, and :on-close sets :closed.
+            (if (:websocket? request)
               (doto (Thread.
                      (fn []
                        (try
                          (kaj-ws-push-status! ch lock state-atom true)
                          (loop [tick 0]
-                           (when (and (not (:closed @state-atom)) (server/open? ch))
+                           (when-not (:closed @state-atom)
                              (try
                                (kaj-ws-push-frame! ch lock state-atom)
                                (when (and (pos? tick) (zero? (mod tick kaj-ws-status-ticks)))
@@ -786,7 +785,7 @@
                     (locking lock
                       (let [[s' flushed] (kaj-ws-on-ack @state-atom (:gen req))]
                         (reset! state-atom s')
-                        (when (and flushed (server/open? ch))
+                        (when (and flushed (not (:closed @state-atom)))
                           (server/send! ch flushed false))))
                     (wake/poke! waker))
 
