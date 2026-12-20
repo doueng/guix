@@ -338,6 +338,9 @@
   {:name "varv popup"
    :paths ["desktop/bin/varv-popup" "modules/engstrand/packages/tern.scm"]
    :checks ["cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test:popup-e2e"]}
+  {:name "varv popup started ahead"
+   :paths ["desktop/bin/varv-popup" "desktop/configs/segel/init.clj" "desktop/build/varv-popup/warm-latency-e2e.bb"]
+   :checks ["snabb desktop/build/varv-popup/warm-latency-e2e.bb"]}
   {:name "region picker frames"
    :paths ["desktop/bin/varv-popup" "desktop/build/varv-popup/**" "modules/engstrand/packages/slurp.scm"]
    :checks ["PATH=$(guix build -L modules -e '(@ (engstrand packages slurp) slurp/quiet-hover)' | tail -1)/bin:$PATH snabb desktop/build/varv-popup/picker-frames-e2e.bb"]}

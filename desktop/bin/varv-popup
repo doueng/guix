@@ -17,10 +17,19 @@
 ;; Ghostty paints its own cursor before Tern's first frame, a stray underscore
 ;; top-left (T579): its cursor stays invisible and Tern draws one in a cell
 ;; (TERN_CELL_CURSOR).
-(defn command []
-  ["ghostty" "--gtk-single-instance=false" (str "--class=" class) "--title=varv: write to the Router"
-   "--window-decoration=false" "--confirm-close-surface=false" "--wait-after-command=false"
-   "--cursor-opacity=0" "-e" (tern)])
+(def title "varv: write to the Router")
+
+;; Cmd+I shows a popup started ahead: segel's varv-popup-warm rule holds
+;; a window with this title unseen until Cmd+I unstashes it, so it shows at
+;; once instead of after Ghostty's cold start (about 250 ms).
+(def warm-title "varv: warm popup")
+
+(defn command
+  ([] (command title))
+  ([title]
+   ["ghostty" "--gtk-single-instance=false" (str "--class=" class) (str "--title=" title)
+    "--window-decoration=false" "--confirm-close-surface=false" "--wait-after-command=false"
+    "--cursor-opacity=0" "-e" (tern)]))
 
 (def tern-env {"TERN_VARV" "popup" "TERN_VT" "1" "TERN_CELL_CURSOR" "1"})
 
@@ -92,8 +101,38 @@
 
 (def mode (shot-mode *command-line-args*))
 
+(defn stashed-popups
+  "How many popups segel holds started ahead; nil when segel cannot say."
+  []
+  (quietly #(parse-long (segel/ctl (list 'count (list 'filter (list 'fn '[w] (list '= class '(:class w))) '(segel.main/stashed)))))))
+
+(defn- warm-loop!
+  "Keep one popup started ahead: start one, wait while it waits unseen and
+  then shows and closes, then start the next. The next starts only once the
+  last closed, so it reads the draft that one saved. Stops when segel holds
+  one already or cannot say, or when one dies at once twice running."
+  []
+  (loop [quick 0]
+    (when (and (< quick 2) (= 0 (stashed-popups)))
+      (let [t0 (System/currentTimeMillis)]
+        @(apply p/process {:extra-env tern-env :in :inherit :out :inherit :err :inherit} (command warm-title))
+        (recur (if (< (- (System/currentTimeMillis) t0) 1000) (inc quick) 0))))))
+
+(defn warm!
+  "warm-loop!, one at a time: a second loop would start a second popup while
+  the first one's still starts and segel holds none yet."
+  []
+  (let [dir (or (not-empty (System/getenv "XDG_RUNTIME_DIR")) (System/getProperty "java.io.tmpdir"))]
+    (with-open [ch (java.nio.channels.FileChannel/open
+                    (fs/path dir "varv-popup-warm.lock")
+                    (into-array java.nio.file.OpenOption [java.nio.file.StandardOpenOption/CREATE
+                                                          java.nio.file.StandardOpenOption/WRITE]))]
+      (when (.tryLock ch)
+        (warm-loop!)))))
+
 (cond
   (some #{"--print"} *command-line-args*) (println (str/join " " (command)))
+  (some #{"--warm"} *command-line-args*) (warm!)
   (some #{"--print-picker"} *command-line-args*) (prn (picker))
   :else
   (if-let [a (open-popup)]
