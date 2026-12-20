@@ -5,10 +5,11 @@
   file, so the next waits, printing who holds the slot, and gives up after a
   timeout with exit 75. The lock dies with its holder, so a crash frees it.
 
-  A second slot, its own lock beside the first (second-lock-file), admits a
-  heavy command only while the first is held and MemAvailable is at least
-  second-min-mb. Both jobs share the root helper's /heavy cgroup cap, so two
-  cannot take more memory than one could.
+  A second slot, its own lock beside the first (second-lock-file), lets two
+  heavy commands run together, but a command joins a running one, in either
+  lock, only while MemAvailable is at least second-min-mb. Both jobs share
+  the root helper's /heavy cgroup cap, so two cannot take more memory than
+  one could.
 
   A command that runs inside a held slot gets VARV_HEAVY_SLOT in its
   environment, so a heavy command it starts, such as bb test under make
@@ -355,14 +356,14 @@
   The locks' descriptors are closed for CMD, so a process CMD leaves behind
   cannot hold a slot.
 
-  KIND :heavy (the default) uses LOCK, or the second slot's lock
-  (second-lock-file) when LOCK is held and the MemAvailable line of MEMINFO
-  (default /proc/meminfo) shows at least SECOND-MIN-MB (second-min-mb). A
-  waiter blocks on LOCK in steps of 2 s and tries the second slot between
-  them, so it takes whichever frees first while memory allows. Once it holds
-  a slot it asks the root helper to move it into its own memory-capped
-  cgroup, so a runaway job meets its own OOM, and goes on uncapped after 3 s
-  without one. KIND :light, for screenshots, uses the lock beside it
+  KIND :heavy (the default) uses LOCK or the second slot's lock
+  (second-lock-file): alone at once, but beside a command holding the other
+  one only while the MemAvailable line of MEMINFO (default /proc/meminfo)
+  shows at least SECOND-MIN-MB (second-min-mb). A waiter blocks on LOCK in
+  steps of 2 s and tries the second slot between them, so it takes whichever
+  frees first while memory allows. Once it holds a slot it asks the root
+  helper to move it into its own memory-capped cgroup, so a runaway job meets
+  its own OOM, and goes on uncapped after 3 s without one. KIND :light, for screenshots, uses the lock beside it
   (light-lock-file) and no cgroup, so a screenshot waits only for other
   screenshots. A wait records an obs span heavy.wait (ok or timeout, with the
   holder) and the hold one heavy.hold (with CMD's exit, whether it ran capped
@@ -394,7 +395,9 @@
                 "  done < " (q (or meminfo "/proc/meminfo")) "\n"
                 "  return 1\n"
                 "}\n"
-                "take() { flock -n 9 && lane=1 || { roomy && flock -n 8 && lane=2; }; }\n"))
+                "busy() { flock -n \"$1\" && { flock -u \"$1\"; return 1; }; return 0; }\n"
+                "first() { busy 8 && ! roomy && { flock -u 9; return 1; }; lane=1; }\n"
+                "take() { flock -n 9 && first || { roomy && flock -n 8 && lane=2; }; }\n"))
          "lane=\n"
          "asked=$(date +%s%3N)\n"
          "if ! take; then\n"
@@ -413,7 +416,9 @@
          "    fi\n"
          (if light?
            "    flock -w \"$left\" 9 && lane=1\n"
-           "    flock -w $((left < 2 ? left : 2)) 9 && lane=1 || { roomy && flock -n 8 && lane=2; }\n")
+           (str "    w=$((left < 2 ? left : 2))\n"
+                "    if flock -w \"$w\" 9; then first || { roomy && flock -n 8 && lane=2; } || sleep \"$w\"\n"
+                "    else roomy && flock -n 8 && lane=2; fi\n"))
          "  done\n"
          "  span heavy.wait \"$asked\" ok " (q (str "{" attrs ",\"holder\":\"")) "\"$held_by\"" (q "\"}") "\n"
          "fi\n"

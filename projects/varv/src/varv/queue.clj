@@ -297,12 +297,14 @@
          (str "  $ " (cut (:cmd holder) 100))])
       (when second
         [(str "SECOND SLOT  " (if (:holder second) (str "held by " (:holder second)) "free")
-              ", admits a command only while " (:min-mb second) " MB is available")])
+              "; two heavy commands run together only while " (:min-mb second) " MB is available")])
       ["" (str "WAITING  " (count waiters))
        (str "  a new heavy command: "
-            (if (and holder (not (and second (nil? (:holder second)) mem-available-mb (>= mem-available-mb (:min-mb second)))))
-              (heavy/estimate-text expected)
-              "starts at once"))]
+            (let [running (count (filter some? [holder (:holder second)]))
+                  room? (and second mem-available-mb (>= mem-available-mb (:min-mb second)))]
+              (if (or (zero? running) (and (= 1 running) room?))
+                "starts at once"
+                (heavy/estimate-text expected))))]
       (when (seq waiters)
         [(table ["#" "WHO" "JOB" "WAITED" "COMMAND"]
                 (map-indexed (fn [i w] [(str (inc i)) (who w) (or (:job w) "-") (dur (some->> (:since-ms w) (- now))) (cut (:cmd w) 60)])

@@ -28,15 +28,6 @@
   (.close ^java.io.OutputStream (:in proc))
   @proc)
 
-(def ^:private gen-mem
-  "The meminfo file as the admission rule sees it: a MemAvailable line on the
-  threshold's edges or far from it, or a file that has no usable line."
-  (gen/frequency
-   [[6 (gen/let [d (gen/elements [-1 0 1 -100000 100000])] [:delta d])]
-    [1 (gen/return [:zero])]
-    [1 (gen/return [:no-line])]
-    [1 (gen/return [:garbage])]
-    [1 (gen/return [:no-file])]]))
 
 (defn- meminfo-text [[kind d] min-kb]
   (case kind
@@ -49,21 +40,42 @@
 (defn- roomy? [[kind d] min-kb]
   (and (= :delta kind) (>= (max 0 (+ min-kb d)) min-kb)))
 
+(def ^:private gen-short-of-room
+  "A meminfo shape that keeps the second command out."
+  (gen/elements [[:delta -1] [:delta -100000] [:zero] [:no-line] [:garbage] [:no-file]]))
+
+(def ^:private gen-mem
+  "The meminfo file as the admission rule sees it: a MemAvailable line on the
+  threshold's edges or far above it, or one that keeps a second command out,
+  half and half so each start meets both."
+  (gen/one-of [(gen/elements [[:delta 0] [:delta 1] [:delta 100000]]) gen-short-of-room]))
+
 (def ^:private gen-case
-  (gen/hash-map :first-held (gen/frequency [[3 (gen/return true)] [1 (gen/return false)]])
-                :second-held gen/boolean
-                :mem gen-mem
-                :min-mb (gen/elements [1 64 5120])
-                :late-room (gen/frequency [[4 (gen/return false)] [1 (gen/return true)]])))
+  "Mostly any start, plus a branch aimed at a waiter beside one running
+  command that gets in once memory frees up, which the random branch never
+  draws."
+  (gen/frequency
+   [[5 (gen/hash-map :first-held gen/boolean
+                     :second-held gen/boolean
+                     :mem gen-mem
+                     :min-mb (gen/elements [1 64 5120])
+                     :late-room (gen/return false))]
+    [1 (gen/let [first-held gen/boolean
+                 mem gen-short-of-room
+                 min-mb (gen/elements [1 64 5120])]
+         {:first-held first-held :second-held (not first-held) :mem mem :min-mb min-mb :late-room true})]]))
 
 (defn- expected
-  "The model: which lane the command runs in, or :timeout."
+  "The model: a command runs alone at once and beside one other only with
+  room, in whichever lane is free; else it times out. LATE-ROOM is memory
+  freeing up while it waits."
   [{:keys [first-held second-held mem min-mb late-room]}]
-  (let [min-kb (* 1024 min-mb)]
-    (cond (not first-held) 1
-          second-held :timeout
-          (roomy? mem min-kb) 2
-          late-room 2
+  (let [running (count (filter true? [first-held second-held]))
+        free-lane (if first-held 2 1)]
+    (cond (zero? running) 1
+          (= 2 running) :timeout
+          (roomy? mem (* 1024 min-mb)) free-lane
+          late-room free-lane
           :else :timeout)))
 
 (defn- run-case [{:keys [first-held second-held mem min-mb late-room] :as c}]
@@ -71,16 +83,17 @@
         lock (str (fs/path tmp "heavy.lock"))
         lock2 (heavy/second-lock-file lock)
         meminfo (str (fs/path tmp "meminfo"))
+        err (fs/file tmp "err")
         min-kb (* 1024 min-mb)
         _ (some->> (meminfo-text mem min-kb) (spit meminfo))
-        late? (and late-room first-held (not second-held) (not (roomy? mem min-kb)))
+        late? (and late-room (not= first-held second-held) (not (roomy? mem min-kb)))
         holders (cond-> [] first-held (conj (hold! lock)) second-held (conj (hold! lock2)))
         probe (str "flock -n " lock " true && echo free1; flock -n " lock2 " true && echo free2; echo slot=$VARV_HEAVY_SLOT")
-        w (p/process {:out :string :err :string} "bash" "-c"
+        w (p/process {:out :string :err err} "bash" "-c"
                      (heavy/wrap probe :who "W9" :lock lock :timeout-s (if late? 10 0) :meminfo meminfo
                                  :second-min-mb min-mb :requests (str (fs/path tmp "none"))))]
     (when late?
-      (hermetic/wait-for #(seq (:waiters (heavy/queue-now lock))))
+      (hermetic/wait-for #(and (.exists err) (str/includes? (slurp err) "varv: waiting for")))
       (spit meminfo (meminfo-text [:delta 0] min-kb)))
     (let [r (deref w 15000 :hung)
           names-us? #(and (fs/exists? %) (str/starts-with? (slurp %) "W9: "))
@@ -97,16 +110,18 @@
       (fs/delete-tree tmp)
       (assoc c :late late? :got lane :want (expected (assoc c :late-room late?)) :out (when (map? r) (:out r))))))
 
-(deftest property-a-second-heavy-command-runs-only-while-memory-allows
+(deftest property-two-heavy-commands-run-together-only-while-memory-allows
   (props/check
-   "heavy second slot" 30
+   "heavy second slot" 60
    (prop/for-all [c gen-case]
-     (let [{:keys [got want late first-held second-held mem min-mb]} (run-case c)]
-       (props/reached! :first-slot (= 1 got))
-       (props/reached! :second-slot (and (= 2 got) (not late)))
-       (props/reached! :second-slot-after-memory-freed (and (= 2 got) late))
-       (props/reached! :held-back-for-memory (and first-held (not second-held) (not (roomy? mem (* 1024 min-mb))) (= :timeout got)))
+     (let [{:keys [got want late first-held second-held mem min-mb]} (run-case c)
+           one-running (not= first-held second-held)]
+       (props/reached! :alone (and (not first-held) (not second-held) (= 1 got)))
+       (props/reached! :beside-first (and first-held (= 2 got) (not late)))
+       (props/reached! :beside-second (and second-held (= 1 got) (not late)))
+       (props/reached! :joined-after-memory-freed (and late (number? got)))
+       (props/reached! :held-back-for-memory (and one-running (not (roomy? mem (* 1024 min-mb))) (= :timeout got)))
        (props/reached! :both-slots-full (and first-held second-held (= :timeout got)))
        (= want got)))
-   :reach #{:first-slot :second-slot :second-slot-after-memory-freed :held-back-for-memory :both-slots-full}
+   :reach #{:alone :beside-first :beside-second :joined-after-memory-freed :held-back-for-memory :both-slots-full}
    :explain (fn [c] (run-case c))))
