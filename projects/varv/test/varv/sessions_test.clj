@@ -282,6 +282,11 @@
     @build
     (is (= 1 (count (fs/glob req "heavy-*"))) "only the build asks for the memory cap")))
 
+(def ^:private no-room
+  "A meminfo path that does not exist, so the second heavy slot stays shut and
+  these tests see one slot whatever the machine has free."
+  "/nonexistent/meminfo")
+
 (deftest the-expected-wait-comes-from-past-holds
   (is (nil? (heavy/estimate {:durations [] :elapsed-ms 1000 :ahead 0})))
   (is (= {:ms 0 :mean 2000 :holds 2 :overrun false} (heavy/estimate {:durations [1000 3000] :elapsed-ms nil :ahead 0})) "free and nobody ahead")
@@ -303,14 +308,14 @@
         _ (spit (str (fs/path obs "spans.jsonl"))
                 (str (hold 600000) "\n" (hold 600000) "\n"
                      "{\"name\":\"heavy.hold\",\"ms\":5,\"attributes\":{\"slot\":\"light\"}}\n"))
-        holder (p/process {:out :string :err :string} "bash" "-c" (heavy/wrap "sleep 2" :who "W1" :lock lock :timeout-s 10 :requests (str (fs/path tmp "none"))))]
+        holder (p/process {:out :string :err :string} "bash" "-c" (heavy/wrap "sleep 2" :who "W1" :lock lock :timeout-s 10 :requests (str (fs/path tmp "none")) :meminfo no-room))]
     (with-redefs [heavy/obs-dir (constantly obs)]
       (is (= [600000 600000] (heavy/hold-history)) "screenshot holds do not count")
       (is (wait-for #(fs/exists? (heavy/holder-file lock)) 3000))
       (Thread/sleep 200)
       (let [note (heavy/wait-note lock :heavy)
             r @(p/process {:out :string :err :string} "bash" "-c"
-                          (heavy/command "bb test --nothing" :who "W2" :lock lock :timeout-s 0 :requests (str (fs/path tmp "none"))))]
+                          (heavy/command "bb test --nothing" :who "W2" :lock lock :timeout-s 0 :requests (str (fs/path tmp "none")) :meminfo no-room))]
         (is (re-find #"held for \d+s, 0 waiting ahead; expected wait about 9m5\ds" note) note)
         (is (= 75 (:exit r)))
         (is (str/includes? (:err r) "expected wait about") "command prints the note while it waits")))
@@ -319,7 +324,7 @@
 
 (deftest one-heavy-command-runs-at-a-time-and-a-waiter-says-who-holds-the-slot
   (let [lock (str (fs/path (fs/create-temp-dir) "heavy.lock"))
-        run #(p/process {:out :string :err :string} "bash" "-c" (heavy/wrap %1 :who %2 :lock lock :timeout-s %3))
+        run #(p/process {:out :string :err :string} "bash" "-c" (heavy/wrap %1 :who %2 :lock lock :timeout-s %3 :meminfo no-room))
         holder (run "sleep 1.5; echo held" "W1" 10)]
     (is (wait-for #(fs/exists? (heavy/holder-file lock)) 3000))
     (let [timed-out @(run "echo never" "W2" 0)
@@ -340,7 +345,7 @@
         obs (str (fs/path tmp "obs"))
         lock (str (fs/path tmp "heavy.lock"))
         run #(p/process {:out :string :err :string :extra-env {"OBS_DIR" obs}}
-                        "bash" "-c" (heavy/wrap %1 :who %2 :lock lock :timeout-s %3 :requests (str (fs/path tmp "none"))))]
+                        "bash" "-c" (heavy/wrap %1 :who %2 :lock lock :timeout-s %3 :requests (str (fs/path tmp "none")) :meminfo no-room))]
     (with-redefs [heavy/obs-dir (constantly obs)]
       (let [holder (run "sleep 1; exit 3" "W1" 10)]
         (is (wait-for #(fs/exists? (heavy/holder-file lock)) 3000))

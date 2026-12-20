@@ -216,6 +216,8 @@
         {:keys [holder waiters]} (heavy/queue-now lock)
         light-lock (heavy/light-lock-file lock)
         light (heavy/queue-now light-lock)
+        second-lock (heavy/second-lock-file lock)
+        second (heavy/queue-now second-lock)
         {:keys [threads health] :as ctl} (controller)
         thread-of (into {} (keep (fn [t] (when (:worker t) [(:worker t) (:id t)]))) threads)
         offloads (offload-sessions)
@@ -244,6 +246,8 @@
     {:now now :holder holder :waiters waiters :jobs jobs :guix sessions :offloads offloads
      :expected (heavy/estimate {:durations (heavy/hold-history) :ahead (count waiters)
                                 :elapsed-ms (some->> (:since-ms holder) (- now))})
+     :second {:holder (when (:holder second) (some-> (proc-text (heavy/holder-file second-lock)) str/trim))
+              :min-mb (heavy/second-min-mb)}
      :light {:holder (when (:holder light) (some-> (proc-text (heavy/holder-file light-lock)) str/trim))
              :waiting (count (:waiters light))}
      :controller-error (:error ctl)
@@ -280,7 +284,7 @@
 
 (defn render
   "The snapshot S as the text varv queue prints."
-  [{:keys [now holder waiters jobs guix offloads builder machine controller-error expected light]}]
+  [{:keys [now holder waiters jobs guix offloads builder machine controller-error expected light second]}]
   (let [{:keys [mem-available-mb mem-total-mb swap-used-mb earlyoom-recent]} machine]
     (str/join
      "\n"
@@ -291,8 +295,14 @@
                 [[(who holder) (or (:job holder) "-") (clock (:since-ms holder)) (dur (some->> (:since-ms holder) (- now)))
                   (:where holder) (str (:pid holder)) (mb (:rss-kb holder)) (if (:cpu holder) (format "%.0f%%" (:cpu holder)) "?")]])
          (str "  $ " (cut (:cmd holder) 100))])
+      (when second
+        [(str "SECOND SLOT  " (if (:holder second) (str "held by " (:holder second)) "free")
+              ", admits a command only while " (:min-mb second) " MB is available")])
       ["" (str "WAITING  " (count waiters))
-       (str "  a new heavy command: " (if holder (heavy/estimate-text expected) "starts at once"))]
+       (str "  a new heavy command: "
+            (if (and holder (not (and second (nil? (:holder second)) mem-available-mb (>= mem-available-mb (:min-mb second)))))
+              (heavy/estimate-text expected)
+              "starts at once"))]
       (when (seq waiters)
         [(table ["#" "WHO" "JOB" "WAITED" "COMMAND"]
                 (map-indexed (fn [i w] [(str (inc i)) (who w) (or (:job w) "-") (dur (some->> (:since-ms w) (- now))) (cut (:cmd w) 60)])

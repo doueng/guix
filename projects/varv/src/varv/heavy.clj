@@ -1,9 +1,16 @@
 (ns varv.heavy
-  "The machine-wide heavy-job slot. Test suites, guix builds, model checks, browsers
+  "The machine-wide heavy-job slots. Test suites, guix builds, model checks, browsers
   and eval replays each take a few hundred MB to a few GB, and several at once
   froze the laptop (T108). A heavy command runs under flock(1) on one lock
   file, so the next waits, printing who holds the slot, and gives up after a
   timeout with exit 75. The lock dies with its holder, so a crash frees it.
+
+  A second slot, its own lock beside the first (second-lock-file), admits a
+  heavy command only while the first is held and MemAvailable is at least
+  second-min-mb. One slot left Workers waiting 29% of their time on a day
+  the CPU sat 90% idle with no memory pressure (T660); both jobs still share
+  the root helper's /heavy cgroup cap, so two cannot take more memory than
+  one could.
 
   A command that runs inside a held slot gets VARV_HEAVY_SLOT in its
   environment, so a heavy command it starts, such as bb test under make
@@ -173,6 +180,21 @@
 
 (defn holder-file [lock] (str lock ".holder"))
 
+(defn second-lock-file
+  "The second heavy slot's lock, beside the first slot's LOCK."
+  [lock]
+  (if (str/ends-with? lock ".lock")
+    (str (subs lock 0 (- (count lock) 5)) "-2.lock")
+    (str lock "-2")))
+
+(defn second-min-mb
+  "How much MemAvailable, in MB, the second heavy slot needs before it admits
+  a command: VARV_HEAVY_SECOND_MIN_MB, else 5120. The /heavy cgroup caps both
+  jobs together at 6 GB, so 5 GB free leaves room for the second to grow
+  without pushing the desktop into swap."
+  []
+  (or (some-> (sysenv/getenv "VARV_HEAVY_SECOND_MIN_MB") parse-long) 5120))
+
 (defn who
   "Who is asking, for the waiting message: the Worker (W108) or conversation
   of this varv session, else the pid."
@@ -332,44 +354,74 @@
   "A bash script that runs the bash script CMD in a slot: at once when free,
   else after printing who holds it, the NOTE (wait-note) and waiting up to
   TIMEOUT-S seconds, exiting 75 if it stays taken. The exit status is CMD's.
-  The lock's descriptor is closed for CMD, so a process CMD leaves behind
-  cannot hold the slot.
+  The locks' descriptors are closed for CMD, so a process CMD leaves behind
+  cannot hold a slot.
 
-  KIND :heavy (the default) uses LOCK, and once it holds the slot asks the root
-  helper to move it into its own memory-capped cgroup, so a runaway job meets
-  its own OOM, and goes on uncapped after 3 s without one. KIND :light, for
-  screenshots, uses the lock beside it (light-lock-file) and no cgroup, so a
-  screenshot waits only for other screenshots. A wait records an obs span
-  heavy.wait (ok or timeout, with the holder) and the hold one heavy.hold
-  (with CMD's exit and whether it ran capped), each with its slot, so obs
-  trace --name heavy shows the queue."
-  [cmd & {:keys [who timeout-s lock requests kind note]}]
+  KIND :heavy (the default) uses LOCK, or the second slot's lock
+  (second-lock-file) when LOCK is held and the MemAvailable line of MEMINFO
+  (default /proc/meminfo) shows at least SECOND-MIN-MB (second-min-mb). A
+  waiter blocks on LOCK in steps of 2 s and tries the second slot between
+  them, so it takes whichever frees first while memory allows. Once it holds
+  a slot it asks the root helper to move it into its own memory-capped
+  cgroup, so a runaway job meets its own OOM, and goes on uncapped after 3 s
+  without one. KIND :light, for screenshots, uses the lock beside it
+  (light-lock-file) and no cgroup, so a screenshot waits only for other
+  screenshots. A wait records an obs span heavy.wait (ok or timeout, with the
+  holder) and the hold one heavy.hold (with CMD's exit, whether it ran capped
+  and which lane, 1 or 2), each with its slot, so obs trace --name heavy shows
+  the queue."
+  [cmd & {:keys [who timeout-s lock requests kind note meminfo second-min-mb]}]
   (let [kind (or kind :heavy)
         light? (= :light kind)
         timeout-s (or timeout-s (default-timeout-s))
         lock (cond-> (or lock (lock-file)) light? light-lock-file)
+        lock2 (second-lock-file lock)
         holder (holder-file lock)
         requests (or requests (requests-dir))
         who (or who (varv.heavy/who))
+        min-kb (* 1024 (long (or second-min-mb (varv.heavy/second-min-mb))))
         slot-name (if light? "screenshot slot" "heavy-job slot")
         attrs (str "\"who\":" (json-str who) ",\"cmd\":" (json-str (label cmd)) ",\"slot\":" (json-str (name kind)))]
     (str (span-fn (obs-dir))
          "mkdir -p " (q (str (fs/parent lock))) "\n"
          "exec 9>>" (q lock) "\n"
+         (if light?
+           "take() { flock -n 9 && lane=1; }\n"
+           (str "exec 8>>" (q lock2) "\n"
+                "roomy() {\n"
+                "  local k v rest\n"
+                "  [ -r " (q (or meminfo "/proc/meminfo")) " ] || return 1\n"
+                "  while read -r k v rest; do\n"
+                "    [ \"$k\" = MemAvailable: ] && { [ \"$v\" -ge " min-kb " ] 2>/dev/null; return; }\n"
+                "  done < " (q (or meminfo "/proc/meminfo")) "\n"
+                "  return 1\n"
+                "}\n"
+                "take() { flock -n 9 && lane=1 || { roomy && flock -n 8 && lane=2; }; }\n"))
+         "lane=\n"
          "asked=$(date +%s%3N)\n"
-         "if ! flock -n 9; then\n"
+         "if ! take; then\n"
          "  held_by=$(head -c 200 " (q holder) " 2>/dev/null | tr -d '\"\\\\\\n\\r' || true)\n"
-         "  echo \"varv: waiting for the " slot-name " held by ${held_by:-another process}; one "
-         (if light? "screenshot" "heavy command") " runs at a time (timeout " timeout-s " s)\" >&2\n"
+         "  echo \"varv: waiting for the " slot-name " held by ${held_by:-another process}; "
+         (if light? "one screenshot runs at a time" (str "a second heavy command runs only while " (quot min-kb 1024) " MB is available"))
+         " (timeout " timeout-s " s)\" >&2\n"
          (when note (str "  echo " (q note) " >&2\n"))
-         "  if ! flock -w " timeout-s " 9; then\n"
-         "    echo \"varv: gave up after " timeout-s " s waiting for the " slot-name " held by $(cat " (q holder) " 2>/dev/null || echo another process)\" >&2\n"
-         "    span heavy.wait \"$asked\" timeout " (q (str "{" attrs ",\"holder\":\"")) "\"$held_by\"" (q "\"}") "\n"
-         "    exit " timeout-exit "\n"
-         "  fi\n"
+         "  deadline=$((SECONDS + " timeout-s "))\n"
+         "  until [ -n \"$lane\" ]; do\n"
+         "    left=$((deadline - SECONDS))\n"
+         "    if [ \"$left\" -le 0 ]; then\n"
+         "      echo \"varv: gave up after " timeout-s " s waiting for the " slot-name " held by $(cat " (q holder) " 2>/dev/null || echo another process)\" >&2\n"
+         "      span heavy.wait \"$asked\" timeout " (q (str "{" attrs ",\"holder\":\"")) "\"$held_by\"" (q "\"}") "\n"
+         "      exit " timeout-exit "\n"
+         "    fi\n"
+         (if light?
+           "    flock -w \"$left\" 9 && lane=1\n"
+           "    flock -w $((left < 2 ? left : 2)) 9 && lane=1 || { roomy && flock -n 8 && lane=2; }\n")
+         "  done\n"
          "  span heavy.wait \"$asked\" ok " (q (str "{" attrs ",\"holder\":\"")) "\"$held_by\"" (q "\"}") "\n"
          "fi\n"
-         "printf '%s\\n' " (q (str who ": " (label cmd))) "\" since $(date +%H:%M:%S), pid $$\" > " (q holder) "\n"
+         "held=" (q holder) "\n"
+         (when-not light? (str "[ \"$lane\" = 2 ] && held=" (q (holder-file lock2)) "\n"))
+         "printf '%s\\n' " (q (str who ": " (label cmd))) "\" since $(date +%H:%M:%S), pid $$\" > \"$held\"\n"
          "capped=false\n"
          (when-not light?
            (str "if [ -d " (q requests) " ] && : > " (q requests) "/heavy-$$ 2>/dev/null; then\n"
@@ -378,9 +430,9 @@
                 "fi\n"))
          "export " (if light? light-held-var held-var) "=1\n"
          "started=$(date +%s%3N)\n"
-         "bash -c " (q cmd) " bash 9>&-\n"
+         "bash -c " (q cmd) " bash 9>&-" (when-not light? " 8>&-") "\n"
          "rc=$?\n"
-         "span heavy.hold \"$started\" \"$([ $rc = 0 ] && echo ok || echo error)\" " (q (str "{" attrs ",\"exit\":")) "$rc" (q ",\"capped\":") "$capped" (q "}") "\n"
+         "span heavy.hold \"$started\" \"$([ $rc = 0 ] && echo ok || echo error)\" " (q (str "{" attrs ",\"exit\":")) "$rc" (q ",\"capped\":") "$capped" (q ",\"lane\":") "$lane" (q "}") "\n"
          "exit $rc\n")))
 
 (defn command

@@ -58,7 +58,7 @@
         port #(str (fs/path dir % "repl.port"))
         run (fn [cmd worker]
               (p/process {:out :string :err :string :extra-env {"VARV_PORT_FILE" (port (str "super-" worker)) "VARV_JOB" ""}}
-                         "bash" "-c" (heavy/wrap cmd :who worker :lock lock :timeout-s 10)))
+                         "bash" "-c" (heavy/wrap cmd :who worker :lock lock :timeout-s 10 :meminfo "/nonexistent/meminfo")))
         holder (run "sleep 3" "W1")]
     (try
       (is (wait-for #(fs/exists? (heavy/holder-file lock)) 3000))
