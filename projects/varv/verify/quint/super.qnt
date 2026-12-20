@@ -302,8 +302,8 @@ module super {
                                      { ...s.asks.get(a), st: Superseded } else s.asks.get(a)) },
   }
 
-  // decide* :resume! by the person, fold* :worker-resumed: only with a free
-  // slot.
+  // decide* :resume! by the person, or by the controller's reconcile! up to
+  // :auto-resumes times, fold* :worker-resumed: only with a free slot.
   action resumeWorker(w: int): bool = all {
     ended(s, w), s.wstate.get(w) == Working, not(blocked(s, w)),
     s' = { ...s, ended: s.ended.set(w, false) },

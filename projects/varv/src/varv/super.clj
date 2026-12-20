@@ -897,8 +897,9 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
 
 (defn reconcile!
   "Observe before acting, including after sleep/restart. A Worker whose
-  session ended waits for the person to resume it; nothing here relaunches a
-  session or its jobs."
+  session ended (a reboot or crash) is resumed once two passes saw it and the
+  host is up, up to the policy's :auto-resumes; past them it waits for the
+  person. Nothing here relaunches its jobs."
   [{:keys [state] :as c}]
   (locking (:recovery-lock c)
     (let [now (now-ms c)
@@ -930,6 +931,15 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
 
           (= :cancelling (:state w))
           (perform-plan! c (model/cancel-plan @state w {:agent agent :jobs jobs}))
+
+          (and (model/auto-resume? (get-in @state [:workers (:id w)]) (policy c)) @host-up?)
+          (try (resume* c :controller {:id (str "auto-resume-" (:id w) "-" (get-in @state [:workers (:id w) :auto-resumes] 0))
+                                       :command :resume! :args {:thread (:thread w)}})
+               ;; A full cap refuses it until a slot frees; a failed open
+               ;; shows as ended on the next pass, which tries again.
+               (catch Exception e
+                 (when-not (= :cap-full (:error (ex-data e)))
+                   (binding [*out* *err*] (println "varv super: resuming" (:id w) "failed:" (ex-message e))))))
 
           (and (not agent) (= :starting (:state w)) (:workspace w) (:conversation w)
                (> (- now (or (:started-at w) (:boot-at c))) grace)

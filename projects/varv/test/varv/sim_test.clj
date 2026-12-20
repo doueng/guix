@@ -566,7 +566,7 @@
         opened (atom [])
         fable "claude/claude-fable-5-2"
         c (make-sim-controller {:dir dir :convs convs :ws ws :clock clock :opened opened
-                                :opts {:policy {:workers 2 :worker-models [fable]}
+                                :opts {:policy {:workers 2 :worker-models [fable] :auto-resumes 0}
                                        :restart-grace-ms -1}})]
     (try
       (doseq [t ["fable" "plain" "third" "fourth"]]

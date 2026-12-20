@@ -14,15 +14,17 @@
 (def ^:private grants
   {:router #{:thread! :start-worker! :steer! :cancel! :note! :milestone! :pause-ended! :file-followup! :triage-followups!}
    :worker #{:ask! :note! :milestone! :answered! :finish-worker! :file-followup!}
-   :controller #{:promote-worker! :issue-token! :register-router! :outbox-sent! :outbox-acked! :outbox-dropped! :worker-running! :worker-prepared! :job-exited! :health! :machine-observed! :finish-worker! :cancel-delivered! :effect-done! :timer-fired! :limit-hit! :pause-ended! :compact!}})
+   :controller #{:promote-worker! :resume! :issue-token! :register-router! :outbox-sent! :outbox-acked! :outbox-dropped! :worker-running! :worker-prepared! :job-exited! :health! :machine-observed! :finish-worker! :cancel-delivered! :effect-done! :timer-fired! :limit-hit! :pause-ended! :compact!}})
 
 (def default-policy
   "What policy.edn says when it is absent: the Worker cap, how long a live
   Worker may leave a delivery in its mailbox before it needs you (a reply waits
   for the current turn, which can include a 10 minute job-wait), the Router's
-  model, and the per-thread soft spend warning threshold in token-equivalents."
+  model, the per-thread soft spend warning threshold in token-equivalents, and
+  how often the controller resumes a Worker whose session ended before it waits
+  for the person instead."
   {:workers 10 :stale-delivery-minutes 30 :worker-models [] :router-model "claude/claude-sonnet-5-5"
-   :worker-budget-tokens 10000000})
+   :worker-budget-tokens 10000000 :auto-resumes 3})
 
 (defn authorize
   "Throw unless PRINCIPAL may run COMMAND on STATE. A Worker acts on its own
@@ -708,10 +710,21 @@
 
 (declare pause-ended)
 
-(defmethod decide* :resume! [state {{:keys [thread]} :args :keys [token-hash policy]}]
+(defn auto-resume?
+  "Whether the controller resumes Worker W itself: two health passes in a row
+  found its session gone, with nothing else wrong, and it has not used up
+  POLICY's :auto-resumes. Past them it waits for the person, who is notified."
+  [w policy]
+  (and (= :working (:state w)) (session-ended? w) (= :session-ended (trouble w))
+       (< (:auto-resumes w 0) (:auto-resumes (merge default-policy policy)))))
+
+(defmethod decide* :resume! [state {{:keys [thread]} :args :keys [token-hash policy principal]}]
   (let [t (thread-of state thread)
         w (or (get-in state [:workers (:worker t)]) (refuse :no-worker :thread thread))
-        rebooted (rebooted-jobs w)]
+        rebooted (rebooted-jobs w)
+        auto? (= :controller principal)]
+    (when (and auto? (not (auto-resume? w policy)))
+      (refuse :not-auto :worker (:id w) :message (str (:id w) " is not a Worker the controller resumes")))
     (if (and (:paused w) (= :working (:state w)) (not (session-ended? w)))
       ;; A live session a usage limit paused resumes now.
       {:events [(pause-ended state (:id w) (:paused w) :now)] :result (:id w)}
@@ -723,8 +736,8 @@
         (when-let [reason (blocked-by state (merge default-policy policy) w)]
           (refuse :cap-full :message (str reason "; resume " thread " when one finishes")))
         {:events (cond-> [{:kind :worker-resumed :thread thread
-                           :data {:id (:id w) :outbox (next-id state :outbox "o") :conversation (:conversation w)
-                                  :text (str "[Recovery] Your session ended and the person resumed it. Continue the existing wf run " (:wf-run w)
+                           :data {:id (:id w) :outbox (next-id state :outbox "o") :conversation (:conversation w) :auto auto?
+                                  :text (str "[Recovery] Your session ended and " (if auto? "varv" "the person") " resumed it. Continue the existing wf run " (:wf-run w)
                                              " and conversation. Inspect existing jobs before acting; do not relaunch surviving jobs."
                                              (when (seq rebooted)
                                                (str " The machine rebooted, so jobs " (str/join ", " rebooted) " died unfinished; do not wait on them, and rerun one only if you still need it, mindful of resources.")))}}
@@ -1432,9 +1445,11 @@
 (defmethod fold* :health-observed [state {{:keys [worker health]} :data}]
   (cond-> state worker (assoc-in [:workers worker :health] health)))
 
-(defmethod fold* :worker-resumed [state {{:keys [id outbox conversation text]} :data :keys [thread]}]
+(defmethod fold* :worker-resumed [state {{:keys [id outbox conversation text auto]} :data :keys [thread]}]
   (-> state (bump :outbox)
       (update-in [:workers id] dissoc :health)
+      ;; The person's resume gives the controller its tries back.
+      (update-in [:workers id] #(if auto (update % :auto-resumes (fnil inc 0)) (dissoc % :auto-resumes)))
       (update :tokens #(into {} (map (fn [[h t]] [h (cond-> t (= [:worker id] (:principal t)) (assoc :revoked true))]) %)))
       (assoc-in [:outbox outbox] {:id outbox :thread thread :reply nil :conversation conversation
                                   :text text :state :pending :message nil})))

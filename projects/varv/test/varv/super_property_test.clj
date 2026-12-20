@@ -39,6 +39,11 @@
 (defn- router-rows [state]
   (keep #(when (:origin %) (:id %)) (vals (:outbox state))))
 
+(def ^:private auto-cap
+  "How often the controller may resume one Worker's ended session here, small
+  so a case reaches the cap."
+  1)
+
 (def ^:private default-weights
   "Each command kind, as often as it should come up in a balanced session."
   {:thread! 3 :start-worker! 4 :router-start! 1 :promote-worker! 2 :worker-prepared! 2 :worker-running! 4
@@ -87,7 +92,7 @@
         thread (pick-id (ids state :threads) a "T9")
         live (pick (live-workers state) a)
         worker (pick-id (if (odd? (quot a 10)) (live-workers state) (ids state :workers)) a "W9")
-        policy {:workers cap :worker-models ["claude/sonnet"]}
+        policy {:workers cap :worker-models ["claude/sonnet"] :auto-resumes auto-cap}
         start (fn [principal args]
                 [principal {:id id :command :start-worker! :token-hash (str "h" i) :policy policy :requires (if (zero? (mod c 5)) [:check] [])
                             :args (merge {:thread thread :workflow :change :brief "b" :repo "/r"} args)}])]
@@ -153,8 +158,8 @@
                                                :prompted-at (when (and alive? typed?) (prompted-at state worker a))
                                                :jobs (if (zero? (mod c 3)) [{:id "j1" :state :rebooted}] [])}}}])
       :resume! (let [ended (keep #(when (model/session-ended? %) (:thread %)) (vals (:workers state)))]
-                 [:owner {:id id :command :resume! :token-hash (str "h" i) :policy policy
-                          :args {:thread (if (and (seq ended) (pos? (mod b 6))) (pick ended c) thread)}}])
+                 [(pick [:owner :controller] a) {:id id :command :resume! :token-hash (str "h" i) :policy policy
+                                                 :args {:thread (if (and (seq ended) (pos? (mod b 6))) (pick ended c) thread)}}])
       :steer! [(pick [:owner :router (when live [:worker live])] (if live c (mod c 2)))
                {:id id :command :steer! :token-hash (str "h" i) :policy policy :args {:thread (thread-of state worker) :text (pick ["go on" " "] b)}}]
       :ask! (when live
@@ -327,6 +332,14 @@
          :when (or (< (outbox-rank s) (outbox-rank (:state o))) (and (= :dropped (:state o)) (not= :dropped s)))]
      [:outbox-moved-back id (:state o) s])))
 
+(defn- auto-resumable?
+  "The oracle for the controller's resume: W's session ended, two passes saw
+  it (health not :tentative) as nothing worse, and W has tries left."
+  [w]
+  (and w (= :working (:state w)) (model/session-ended? w)
+       (= :session-ended (get-in w [:health :classification])) (not (get-in w [:health :tentative]))
+       (< (:auto-resumes w 0) auto-cap)))
+
 (defn- refusal [e] (assoc (ex-data e) :message (ex-message e)))
 
 (defn- new-rows [before after] (map #(get-in after [:outbox %]) (remove (set (keys (:outbox before))) (keys (:outbox after)))))
@@ -392,14 +405,20 @@
                       (when (not= (:origin w) (if (= :owner principal) :owner (get-in before [:outbox (:for args) :origin])))
                         (bad :origin (:origin w))))))
        :resume!
-       (let [others (filter #(model/holds-slot? before %) (vals (:workers before)))]
+       (let [others (filter #(model/holds-slot? before %) (vals (:workers before)))
+             w0 (get-in before [:workers (get-in before [:threads (:thread args) :worker])])]
          (if refused
-           nil
+           (when (and (= :not-auto (:error refused)) (auto-resumable? w0))
+             (bad :auto-resume-refused (:id w0)))
            (let [w (get-in after [:workers result])]
              (concat (when (>= (count others) cap) (bad :resumed-past-the-cap))
                      (when (nil? w) (bad :resumed-missing-worker result))
                      (when (empty? (new-rows before after)) (bad :resume-sent-no-mail result))
-                     (when (model/session-ended? w) (bad :resume-left-session-ended result))))))
+                     (when (model/session-ended? w) (bad :resume-left-session-ended result))
+                     (when (and (= :controller principal) (not (auto-resumable? w0)))
+                       (bad :auto-resumed-past-its-rule result))
+                     (when (and (model/session-ended? w0) (not= (:auto-resumes w) (when (= :controller principal) (inc (:auto-resumes w0 0)))))
+                       (bad :auto-resumes-miscounted (:auto-resumes w)))))))
        :promote-worker!
        (let [queued (filter #(= :queued (:state %)) (vals (:workers before)))
              room? (< (count (filter #(model/holds-slot? before %) (vals (:workers before)))) cap)]
@@ -573,6 +592,10 @@
     (props/reached! :reply-succeeded (and ok? (= :reply! (:command cmd))))
     (props/reached! :approve-succeeded (and ok? (= :approve! (:command cmd))))
     (props/reached! :resumed (and ok? (= :resume! (:command cmd))))
+    (props/reached! :auto-resumed (and ok? (= :resume! (:command cmd)) (= :controller principal)))
+    (props/reached! :auto-resume-capped (let [w (get-in before [:workers (get-in before [:threads (get-in cmd [:args :thread]) :worker])])]
+                                          (and (= :not-auto (get-in out [:refused :error])) w (model/session-ended? w)
+                                               (>= (:auto-resumes w 0) auto-cap))))
     (props/reached! :worker-prepared (and ok? (= :worker-prepared! (:command cmd))))
     (props/reached! :draft-discarded (and ok? (= :discard-draft! (:command cmd))))
     (props/reached! :say-to-worker (and ok? (= :say! (:command cmd)) (not= :router (:to (:result out)))))
@@ -629,15 +652,19 @@
   "One case's commands: its own command mix (gen-weights), and a length that
   is short in some cases and long in others, occasionally inserting a
   session-ended -> resume pair at a random position so resume paths are
-  exercised from arbitrary states."
+  exercised from arbitrary states, by the person or by the controller, whose
+  second try in a crash loop meets its cap."
   (gen/let [weights gen-weights
             n (gen/frequency [[2 (gen/choose 1 12)] [3 (gen/choose 13 60)]])
             xs (gen/vector (gen/tuple (gen-kind weights) (gen/choose 0 1000) (gen/choose 0 1000) (gen/choose 0 1000)) 1 n)
             insert-resume? (gen/frequency [[4 (gen/return false)] [1 (gen/return true)]])
+            by (gen/elements [0 1])
+            loop? gen/boolean
             at (gen/choose 0 60)]
     (if insert-resume?
       (let [[pre post] (split-at (min at (count xs)) xs)]
-        (vec (concat pre [[:health! 1 0 0] [:resume! 0 1 0]] post)))
+        (vec (concat pre [[:health! 1 0 0] [:resume! by 1 0]]
+                    (when loop? [[:health! 1 0 0] [:resume! 1 1 0]]) post)))
       xs)))
 
 (deftest random-command-regressions-the-property-found
@@ -656,4 +683,4 @@
                :explain run-steps
                :reach #{:repeat-replayed :refused :worker-queued :typed-answer-closed-an-ask :typed-at-an-asks-own-ms
                         :worker-finished-by-worker :reply-succeeded :approve-succeeded :resumed
-                        :worker-prepared :draft-discarded :say-to-worker :say-to-router :no-router-refused}))
+                        :worker-prepared :draft-discarded :say-to-worker :say-to-router :no-router-refused :auto-resumed :auto-resume-capped}))
