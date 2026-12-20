@@ -546,10 +546,9 @@
   Returns the card's resolution: :resolved when the tool may run, else
   :dismissed (also when the process that asked is gone)."
   [h decision card]
-  (let [{:keys [acp-run-id acp-request]} (:stale-meta card)
-        client (agy-acp/current (:sup h))
-        req (when (and client (= acp-run-id (:run-id client)))
-              (some #(when (= acp-request (:id %)) %) (agy-acp/held client)))
+  (let [client (agy-acp/current (:sup h))
+        req (when client (acp/card-request card (:run-id client) (agy-acp/held client)))
+        acp-request (:id req)
         outcome (when req (acp/permission-outcome decision (get-in req [:params :options])))
         answered (when req (agy-acp/answer-once! client acp-request outcome))]
     (if (and answered (acp/approved? outcome (get-in req [:params :options]))) :resolved :dismissed)))

@@ -188,6 +188,16 @@
      :stale-meta {:acp-run-id run-id :acp-request (:id msg) :session (get-in msg [:params :sessionId])}}))
 
 
+(defn card-request
+  "The request among HELD (requests the agy process RUN-ID still waits on)
+  that CARD stands for, or nil. Both the run id and the request id must
+  match: a new process numbers its requests afresh, so a card from a dead
+  one may carry the id of an unrelated live request."
+  [card run-id held]
+  (let [{:keys [acp-run-id acp-request]} (:stale-meta card)]
+    (when (and acp-run-id (= acp-run-id run-id))
+      (some #(when (= acp-request (:id %)) %) held))))
+
 (defn sweep
   "The commands that dismiss every live card of THREADS (thread views with
   their live :cards) that an agy process other than LIVE-RUN-ID asked for:

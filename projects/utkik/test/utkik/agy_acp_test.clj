@@ -189,16 +189,19 @@
         (is (= 1 (count @pastes)))
         (is (= [sid] (mapv #(get-in % [:params :sessionId]) (calls fake "session/load"))))))))
 
-(deftest an-agy-without-sign-in-is-reported-not-spun
+(deftest an-agy-without-sign-in-is-reported-then-recovers
   (let [fake (temp-dir "utkik-acp-fake")
+        _ (spit (str (fs/path fake "auth-fail")) "")
         ctx (server/start! {:dir (temp-dir "utkik-acp-test") :connectors [:agy]
                             :connector-opts {:agy (merge (act/fake-acp-opts fake)
-                                                         {:acp-env {"FAKE_ACP_DIR" fake "FAKE_ACP_AUTH" "fail"}
-                                                          :interval-ms 20 :brain-dir (temp-dir "utkik-acp-brain")
+                                                         {:interval-ms 20 :brain-dir (temp-dir "utkik-acp-brain")
                                                           :proc-dir (temp-dir "utkik-acp-proc")})}})
         {:keys [status]} (get-in ctx [:connectors :agy])]
     (try
       (is (act/await! status 10000 #(:auth @status)))
       (is (= "Antigravity CLI not signed in — run: agy acp --login" (:auth @status)))
       (is (= 0 (:polls @status)))
+      (testing "signed in, the poller lists again and clears the report"
+        (fs/delete (fs/path fake "auth-fail"))
+        (is (act/await! status 10000 #(and (pos? (:polls @status)) (nil? (:auth @status))))))
       (finally (server/stop! ctx)))))

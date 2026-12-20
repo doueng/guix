@@ -73,7 +73,7 @@
 
 (def ^:private g-perm-op
   (gen/frequency [[4 (gen/tuple (gen/return :ask) (gen/choose 1 6) (gen/elements ["s1" "s2"]) g-options)]
-                  [5 (gen/tuple (gen/return :answer) (gen/choose 1 6) (gen/elements [:approve :dismiss]) (gen/elements [:live :stale]))]
+                  [5 (gen/tuple (gen/return :answer) (gen/choose 0 40) (gen/elements [:approve :dismiss]))]
                   [1 (gen/tuple (gen/return :cancel) (gen/elements ["s1" "s2"]))]
                   [1 (gen/return [:disconnect])]]))
 
@@ -87,55 +87,62 @@
     (if o {:outcome {:outcome "selected" :optionId (:optionId o)}} {:outcome {:outcome "cancelled"}})))
 
 (defn- permission-case
-  "Requests agy holds, answered by the owner (on a card of this process or a
-  stale one from an earlier one), by a cancel of their session, or dropped
-  by a disconnect. Each request gets at most one answer, never an *_always
-  option, and the one its decision names."
+  "Requests agy holds, each shown as a card, answered by the owner on one of
+  the cards (of this process or of one a disconnect ended), by a cancel of
+  their session, or dropped by a disconnect. Every process numbers its
+  requests from the same small range, as a restarted agy does. Each request
+  gets at most one answer, only from a card of its own process, never an
+  *_always option, and the one its decision names."
   [ops]
-  (loop [[op & more] ops table {} sent {} gone #{}]
+  (loop [[op & more] ops run 0 table {} sent {} cards []]
     (if-not op
       true
       (let [[kind a b c] op]
         (case kind
-          :ask (if (or (contains? table a) (contains? sent a) (gone a))
-                 (recur more table sent gone)
-                 (recur more (acp/hold table {:id a :method "session/request_permission" :params {:sessionId b :options c}}) sent gone))
+          :ask (if (or (contains? table a) (contains? sent [run a]))
+                 (recur more run table sent cards)
+                 (let [msg {:id a :method "session/request_permission" :params {:sessionId b :options c}}]
+                   (recur more run (acp/hold table msg) sent (conj cards (acp/permission-card msg run)))))
           :answer
-          (if (= :stale c)
-            ;; a card from another process: its request is not in this table
-            (let [[t' m] (acp/answer-once {} a)]
-              (when (or m (seq t')) (throw (ex-info "a stale card reached a request" {:op op})))
-              (props/reached! :stale-swept)
-              (recur more table sent gone))
-            (let [[t' m] (acp/answer-once table a)]
-              (cond
-                (nil? m) (do (when (or (contains? sent a) (gone a)) (props/reached! :never-double-answered))
-                             (recur more t' sent gone))
-                :else
-                (let [options (get-in m [:params :options])
-                      out (acp/permission-outcome b options)]
-                  (when (contains? sent a) (throw (ex-info "answered twice" {:id a})))
-                  (when-not (= out (model-outcome b options)) (throw (ex-info "wrong outcome" {:out out :options options :decision b})))
-                  (when (some #(and (= (get-in out [:outcome :optionId]) (:optionId %)) (str/ends-with? (:kind %) "always")) options)
-                    (throw (ex-info "an always option was picked" {:out out})))
-                  (when (and (= :approve b) (some #(= "allow_always" (:kind %)) options)) (props/reached! :never-allow-always))
-                  (when (not= (acp/approved? out options) (boolean (and (= :approve b) (some #(= "allow_once" (:kind %)) options))))
-                    (throw (ex-info "approved? disagrees" {:out out :options options})))
-                  (props/reached! (if (= "cancelled" (get-in out [:outcome :outcome])) :cancelled ({:approve :approved :dismiss :dismissed} b)))
-                  (recur more t' (assoc sent a out) gone)))))
+          (if (empty? cards)
+            (recur more run table sent cards)
+            (let [card (nth cards (mod a (count cards)))
+                  {card-run :acp-run-id id :acp-request} (:stale-meta card)
+                  req (acp/card-request card run (vals table))]
+              (if (not= card-run run)
+                (do (when req (throw (ex-info "a card of a dead process reached a live request" {:card card :req req})))
+                    (when (contains? table id) (props/reached! :stale-id-reused))
+                    (props/reached! :stale-swept)
+                    (recur more run table sent cards))
+                (let [[t' m] (if req (acp/answer-once table id) [table nil])]
+                  (cond
+                    (nil? m) (do (when (contains? sent [run id]) (props/reached! :never-double-answered))
+                                 (recur more run t' sent cards))
+                    :else
+                   (let [options (get-in m [:params :options])
+                         out (acp/permission-outcome b options)]
+                     (when (contains? sent [run id]) (throw (ex-info "answered twice" {:id id})))
+                     (when-not (= out (model-outcome b options)) (throw (ex-info "wrong outcome" {:out out :options options :decision b})))
+                     (when (some #(and (= (get-in out [:outcome :optionId]) (:optionId %)) (str/ends-with? (:kind %) "always")) options)
+                       (throw (ex-info "an always option was picked" {:out out})))
+                     (when (and (= :approve b) (some #(= "allow_always" (:kind %)) options)) (props/reached! :never-allow-always))
+                     (when (not= (acp/approved? out options) (boolean (and (= :approve b) (some #(= "allow_once" (:kind %)) options))))
+                       (throw (ex-info "approved? disagrees" {:out out :options options})))
+                     (props/reached! (if (= "cancelled" (get-in out [:outcome :outcome])) :cancelled ({:approve :approved :dismiss :dismissed} b)))
+                     (recur more run t' (assoc sent [run id] out) cards)))))))
           :cancel (let [[t' ms] (acp/answer-session table a)]
                     (when-not (= (set (map :id ms)) (set (keep (fn [[id m]] (when (= a (get-in m [:params :sessionId])) id)) table)))
                       (throw (ex-info "cancel missed a request of its session" {:table table :answered ms})))
                     (when (some #(= a (get-in % [:params :sessionId])) (vals t'))
                       (throw (ex-info "a cancelled session still holds a request" {})))
                     (when (seq ms) (props/reached! :cancelled))
-                    (recur more t' (into sent (map (fn [m] [(:id m) {:outcome {:outcome "cancelled"}}]) ms)) gone))
+                    (recur more run t' (into sent (map (fn [m] [[run (:id m)] {:outcome {:outcome "cancelled"}}]) ms)) cards))
           :disconnect (do (when (seq table) (props/reached! :disconnected))
-                          (recur more {} sent (into gone (keys table)))))))))
+                          (recur more (inc run) {} sent cards)))))))
 
 (deftest permissions-are-answered-once
   (props/check "permission answer-once" 300
-               #{:approved :dismissed :cancelled :disconnected :stale-swept :never-double-answered :never-allow-always}
+               #{:approved :dismissed :cancelled :disconnected :stale-swept :stale-id-reused :never-double-answered :never-allow-always}
                (prop/for-all [ops (gen/let [n (gen/frequency [[3 (gen/choose 0 8)] [2 (gen/choose 9 40)]])]
                                     (gen/vector g-perm-op n))]
                  (permission-case ops))))

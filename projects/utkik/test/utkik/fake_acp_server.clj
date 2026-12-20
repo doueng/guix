@@ -11,7 +11,8 @@
 ;; _session/steering with LATE in its text answers promptRequired, as when
 ;; the turn ended just before.
 ;;   else    streams "Hello " "world", names the session, ends the turn
-;; FAKE_ACP_AUTH=fail answers session/list with -32000, as agy without a
+;; FAKE_ACP_AUTH=fail, or a file auth-fail in FAKE_ACP_DIR while it exists,
+;; answers session/list with -32000, as agy without a
 ;; sign-in does; so does any session/* sent before initialize was answered.
 (require '[cheshire.core :as json]
          '[clojure.java.io :as io]
@@ -71,7 +72,7 @@
 
 (defn handle! [{:keys [id method params] :as m}]
   (let [sid (:sessionId params)
-        auth-fail (or (= "fail" (System/getenv "FAKE_ACP_AUTH")) (:pipelined @state) (not (:initialized @state)))]
+        auth-fail (or (= "fail" (System/getenv "FAKE_ACP_AUTH")) (.exists (io/file dir "auth-fail")) (:pipelined @state) (not (:initialized @state)))]
     (cond
       (and (nil? method) (contains? (:waiting @state) id))
       (let [k (get-in @state [:waiting id])] (swap! state update :waiting dissoc id) (k m))
