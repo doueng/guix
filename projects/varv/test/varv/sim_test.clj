@@ -101,25 +101,33 @@
         (is (= (:events a) (:events b)))
         (is (= (:reach a) (:reach b)))))))
 
-(deftest hundred-thousand-virtual-hours-pass-with-reach-coverage
+(defn- hundred-thousand-hour-sweep
+  "35 seeds × ~3,200+ sim-hours each = >100,000 virtual hours total."
+  []
+  (let [profile-rng (sim/make-rng 20261218)]
+    (mapv (fn [seed]
+            (let [prof (if (< seed 5)
+                         sim/chaos-profile
+                         (sim/swarm-draw-profile! profile-rng))
+                  ;; Larger idle gap simulates long multi-day agent weeks
+                  tape (sim/generate-tape (+ 5000 seed) 140 :idle-gap-ms (* 36 3600000))]
+              (sim/run-tape {:seed (+ 5000 seed) :profile prof :tape tape})))
+          (range 35))))
+
+(deftest ^:perf hundred-thousand-virtual-hours-run-within-two-minutes
+  ;; A loaded machine misses this budget, so only snabb test:perf runs it (T436).
   (let [t0 (System/currentTimeMillis)
-        profile-rng (sim/make-rng 20261218)
-        ;; 35 seeds × ~3,200+ sim-hours each = >100,000 virtual hours total
-        results (mapv (fn [seed]
-                        (let [prof (if (< seed 5)
-                                     sim/chaos-profile
-                                     (sim/swarm-draw-profile! profile-rng))
-                              ;; Larger idle gap simulates long multi-day agent weeks
-                              tape (sim/generate-tape (+ 5000 seed) 140 :idle-gap-ms (* 36 3600000))]
-                          (sim/run-tape {:seed (+ 5000 seed) :profile prof :tape tape})))
-                      (range 35))
-        elapsed-ms (- (System/currentTimeMillis) t0)
+        _ (hundred-thousand-hour-sweep)
+        elapsed-ms (- (System/currentTimeMillis) t0)]
+    (is (< elapsed-ms 120000) (str "100k virtual hours must run in < 2 min, took " elapsed-ms " ms"))))
+
+(deftest hundred-thousand-virtual-hours-pass-with-reach-coverage
+  (let [results (hundred-thousand-hour-sweep)
         total-hours (reduce + 0.0 (map :sim-hours results))
         total-reach (apply merge-with + (map :reach results))
         all-violations (mapcat :violations results)]
     (is (empty? all-violations) (str "violations in 100k-hour sweep: " (pr-str (take 3 all-violations))))
     (is (>= total-hours 100000.0) (str "expected >= 100,000 virtual hours, got " total-hours))
-    (is (< elapsed-ms 120000) (str "100k virtual hours must run in < 2 min, took " elapsed-ms " ms"))
     ;; Mandatory 'sometimes' reach coverage across the sweep
     (doseq [tag [:crash-before-fsync
                  :outbox-sigkill-mid-send
