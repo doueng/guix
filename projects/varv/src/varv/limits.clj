@@ -109,7 +109,12 @@
               wd (when-let [[_ w] (re-find weekday-re clause)]
                    (weekdays (subs (str/lower-case w) 0 3)))
               tomorrow? (re-find #"(?i)\btomorrow\b" clause)
-              at (fn [^LocalDate d] (ZonedDateTime/of d (or time LocalTime/MIDNIGHT) zone))]
+              ;; In a fall-back overlap the wall clock happens twice: take the
+              ;; second time once the first has passed.
+              at (fn [^LocalDate d]
+                   (let [t (ZonedDateTime/of d (or time LocalTime/MIDNIGHT) zone)]
+                     (let [t2 (.plusHours t 1)]
+                       (if (and (not (.isAfter t here)) (= (.toLocalDateTime t) (.toLocalDateTime t2))) t2 t))))]
           (cond
             date (let [[mo d y] date
                        mk #(try (at (LocalDate/of (int %) (int mo) (int d))) (catch Exception _ nil))
@@ -119,12 +124,8 @@
                      t (at d)]
                  (->ms (if (.isAfter t here) t (at (.plusWeeks d 1)))))
             tomorrow? (->ms (at (.plusDays today 1)))
-            time (let [t (at today)
-                       t2 (.plusHours t 1)
-                       later (if (= (.toLocalDateTime t) (.toLocalDateTime t2)) t2 t)]
-                   (->ms (cond (.isAfter t here) t
-                               (.isAfter later here) later
-                               :else (.plusDays t 1))))
+            time (let [t (at today)]
+                   (->ms (if (.isAfter t here) t (at (.plusDays today 1)))))
             :else (when-let [ms (relative-ms clause)]
                     (try (+ now ms) (catch ArithmeticException _ nil)))))))))
 
