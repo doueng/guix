@@ -181,14 +181,16 @@
 (defn repo-diff
   "The diff of DIR's working copy against where it forked from trunk (else a
   local main or master, as a repo with no remote has no trunk), as
-  {:diff text}, or {:skipped reason} when DIR is no jj repo or has no trunk."
+  {:diff text}, or {:skipped reason} when DIR is no jj repo or has no trunk.
+  Each hunk holds its whole file, so a string open where an edit starts, such
+  as a docstring, is seen from its first line."
   [dir]
   (let [jj (fn [& args] (apply p/shell {:dir (str dir) :out :string :err :string :continue true} "jj" "--no-pager" args))
         base (jj "log" "--no-graph" "-r" "fork_point(@ | coalesce(trunk() ~ root(), present(main), present(master)))" "-T" "if(root, \"root\", commit_id)")]
     (cond
       (not (zero? (:exit base))) {:skipped (str "no jj repo at " dir)}
       (= "root" (str/trim (:out base))) {:skipped "no trunk to diff against"}
-      :else (let [d (jj "diff" "--git" "--from" (str/trim (:out base)) "--to" "@")]
+      :else (let [d (jj "diff" "--git" "--context" "1000000" "--from" (str/trim (:out base)) "--to" "@")]
               (if (zero? (:exit d))
                 {:diff (:out d)}
                 {:skipped (str "jj diff failed: " (str/trim (:err d)))})))))
