@@ -83,8 +83,8 @@
         errored (threw? #(checkouts/land! g (fn [_] (throw (ex-info "boom" {:die true})))))]
     [[(str "a bump lands on the line, moves " trunk ", and brings an empty working copy along")
       (and c1 moved? (= "one" on-disk))]
-     [(str "a working copy with edits is left where it is; " trunk " still moves")
-      (and (= [c2 c1] after-c2) (= "editing" (slurp (str g "/notes.txt"))))]
+     [(str "a working copy with edits that do not touch the lock comes along too; " trunk " moves")
+      (and (= [c2 c2] after-c2) (= "editing" (slurp (str g "/notes.txt"))))]
      [(str "a bump after " trunk " moved past @- lands on " trunk ", not beside it")
       (and c3 (= c3 (rev g trunk)) (= tip (rev g (str c3 "-"))))]
      ["nothing to bump or an error commits nothing, and no bump workspace is left behind"
@@ -207,8 +207,62 @@
     [["CHECKOUTS_LOCK overrides repo checkouts.lock in assets.scm"
       (and (zero? (:exit res)) (str/ends-with? (str/trim (:out res)) "-snabb-checkout"))]]))
 
+(defn- bump-world
+  "Run OPS against a scratch repo whose person drafts notes.txt or the lock,
+  commits, or lands a bump with checkouts/land!. Returns the problems found and
+  the states reached. The model: both sides write the whole one-line lock, so
+  the person's copy conflicts with a bump exactly when it has a lock draft."
+  [n ops]
+  (let [g (new-repo d (str "bump-prop-" n))]
+    (mk g "checkouts.lock" "old")
+    (jj! g "commit" "-m" "base")
+    (jj! g "bookmark" "set" "master" "-r" "@-")
+    (reduce
+     (fn [{:keys [drafts] :as w} [i [kind b]]]
+       (case kind
+         :notes (let [t (str "notes " i " " b)] (mk g "notes.txt" t) (assoc-in w [:drafts "notes.txt"] t))
+         :lock (let [t (str "manual " i " " b)] (mk g "checkouts.lock" t) (assoc-in w [:drafts "checkouts.lock"] t))
+         :commit (do (jj! g "commit" "-m" "person") (assoc w :drafts {}))
+         :bump (let [before (rev g "@-")
+                     ;; A person commit beside a kept copy gives the line two heads, which land! refuses by design.
+                     c (try (checkouts/land! g (fn [ws] (spit (str ws "/checkouts.lock") (str "pin " i)) (str "[checkouts] pin " i)))
+                            (catch clojure.lang.ExceptionInfo e (if (:heads (ex-data e)) ::two-heads (throw e))))
+                     clash? (contains? drafts "checkouts.lock")
+                     dirty? (seq drafts)
+                     parent (rev g "@-")
+                     problems (cond-> []
+                                (seq (jj! g "log" "--no-graph" "-r" "default@ & conflicts()" "-T" "commit_id")) (conj :conflicted-copy)
+                                (not= c (rev g "master")) (conj :trunk-not-moved)
+                                (and clash? (not= before parent)) (conj :clashing-copy-moved)
+                                (and (not clash?) (not= c parent)) (conj :clean-copy-left)
+                                (some (fn [[f t]] (not= t (slurp (str g "/" f)))) drafts) (conj :draft-lost))]
+                 (if (= ::two-heads c)
+                   (reduced w)
+                   (cond-> (update w :problems into (map #(vector % i) problems))
+                     (and dirty? (not clash?) (= c parent)) (update :reached conj :dirty-moved)
+                     (and clash? (= before parent)) (update :reached conj :clash-kept))))))
+     {:drafts {} :problems [] :reached #{}}
+     (map-indexed vector ops))))
+
+(def property-results
+  ;; Swarm: each case draws its own weights, so some cases pile up drafts and others bump on a clean copy.
+  (let [seed (or (some-> (System/getenv "CHECKOUTS_PROP_SEED") parse-long) (System/currentTimeMillis))
+        r (java.util.Random. seed)
+        cases (for [n (range 6)]
+                (let [weights (zipmap [:notes :lock :commit :bump] (repeatedly #(inc (.nextInt r 4))))
+                      pick (fn [] (let [x (.nextInt r (reduce + (vals weights)))]
+                                    (loop [[[k w] & more] (seq weights) x x] (if (< x w) k (recur more (- x w))))))]
+                  (vec (concat (for [_ (range (+ 3 (.nextInt r 8)))] [(pick) (.nextInt r 100)])
+                               [[:bump 0]]))))
+        runs (map-indexed bump-world (concat [[[:notes 1] [:bump 0] [:lock 2] [:bump 0]]] cases))
+        bad (first (keep-indexed (fn [i w] (when (seq (:problems w)) [i (:problems w)])) runs))
+        reached (reduce into #{} (map :reached runs))]
+    (when bad (println "checkouts bump property failed; replay: CHECKOUTS_PROP_SEED=" seed "case" bad))
+    [["a bump moves the person's copy when its edits do not clash, keeps it when they do, and never loses or conflicts them" (nil? bad)]
+     ["the property reached a moved copy with edits and a kept clashing one" (= #{:dirty-moved :clash-kept} reached)]]))
+
 (def all-results (concat line-results lock-results (land-results "main") (land-results "master")
-                         loader-results switch-batch-results override-results))
+                         loader-results switch-batch-results override-results property-results))
 (fs/delete-tree d)
 (doseq [[name ok?] all-results] (println (if ok? "ok  " "FAIL") name))
 (System/exit (if (every? second all-results) 0 1))

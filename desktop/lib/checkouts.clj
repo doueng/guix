@@ -85,6 +85,29 @@ prints its path, one per line. The entries form one quoted list."
 (def trunk
   "present(bookmarks(exact:\"main\")) | present(bookmarks(exact:\"master\"))")
 
+(defn- advance-copy!
+  "Move default@ of REPO onto C, the commit a bump just landed, when it sits on
+  the line C extends, so the person's next make home builds the new pin. One
+  with edits moves only when the move is conflict-free, tried on a
+  duplicate so their files never get conflict markers. Returns :moved, :kept
+  when its edits would conflict with C, or nil when it is not on C's line."
+  [repo c]
+  (let [q #(str/trim (jj repo "log" "--no-graph" "-r" % "-T" "commit_id ++ \"\\n\""))
+        movable (str "default@ ~ ::" c " ~ " c ":: & children(::" c ")")]
+    ;; Snapshot first so the latest edits are judged; jj here otherwise ignores the working copy.
+    (run repo "jj" "--no-pager" "status")
+    (when-not (str/blank? (q movable))
+      (let [clash? (and (not (str/blank? (q (str movable " & ~empty()"))))
+                        (let [{:keys [exit err]} @(p/process {:dir (str repo) :out :string :err :string}
+                                                             "jj" "--no-pager" "--ignore-working-copy" "duplicate" "default@" "--onto" c)
+                              dup (second (re-find #"(?m)^Duplicated \S+ as (\S+)" err))]
+                          (when-not (and (zero? exit) dup) (throw (ex-info (str "jj duplicate in " repo ": " (str/trim err)) {})))
+                          (try (not (str/blank? (q (str dup " & conflicts()"))))
+                               (finally (jj repo "abandon" dup)))))]
+        (if clash?
+          :kept
+          (do (run repo "jj" "--no-pager" "rebase" "-r" movable "-d" c) :moved))))))
+
 (defn land! [repo edit!]
   (let [ws (str (fs/create-temp-dir {:prefix "checkouts-bump-"}))
         wname (str (fs/file-name ws))
@@ -101,9 +124,10 @@ prints its path, one per line. The entries form one quoted list."
           (doseq [b ["main" "master"]]
             (when-not (str/blank? (q (str "present(bookmarks(exact:\"" b "\")) & ::" c)))
               (jj repo "bookmark" "set" b "-r" c)))
-          ;; Omit --ignore-working-copy so jj snapshots default@ before rebasing it.
-          (run repo "jj" "--no-pager" "rebase" "-r"
-               (str "default@ ~ ::" c " ~ " c ":: & children(::" c ") & empty()") "-d" c)
+          (when (= :kept (advance-copy! repo c))
+            (binding [*out* *err*]
+              (println (str "checkouts: your working copy's edits would conflict with " (subs c 0 12)
+                            ", so it stays where it is; to take it: jj rebase -r @ -d " (subs c 0 12)))))
           c))
       (finally
         (try (jj repo "abandon" "-r" (str wname "@ & empty() & ~::default@")) (catch Exception _ nil))
