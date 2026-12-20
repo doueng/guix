@@ -11,6 +11,14 @@
                    (some-> (try (fs/real-path (fs/path home ".local/bin/checkouts")) (catch Exception _ nil))
                            fs/parent fs/parent fs/parent str)
                    here))
+;; The repo whose lock a plain bump or status reads and writes: the one the
+;; command runs in, not the checkout ~/.local/bin/checkouts links into.
+(def repo (or (System/getenv "CHECKOUTS_REPO")
+              (let [{:keys [exit out]} (try @(p/process {:out :string :err :string} "jj" "root")
+                                            (catch Exception _ nil))
+                    root (some-> out str/trim)]
+                (when (and (= 0 exit) (fs/exists? (fs/path root checkouts/lock-name))) root))
+              here))
 
 (defn die [& msg] (throw (ex-info (str/join " " msg) {:die true})))
 
@@ -66,7 +74,7 @@
 
 (defn status []
   (let [built (into {} (map (juxt :name :commit)) (or (fetch-built-pins) []))]
-    (doseq [{:keys [name commit]} (checkouts/read-lock here)
+    (doseq [{:keys [name commit]} (checkouts/read-lock repo)
             :let [tip (try (checkouts/line-tip (sibling name)) (catch Exception e (ex-message e)))
                   b (built name)]]
       (println (format "%-14s %s  %s%s" name (subs commit 0 12)
@@ -93,7 +101,7 @@
                (if-let [c (checkouts/land! main-repo #(bump-lock! % (rest args)))]
                  (println "checkouts: landed" c "in" main-repo)
                  (println "checkouts: every pin is current"))
-               (println (or (bump-lock! here args) "checkouts: every pin is current")))
+               (println (or (bump-lock! repo args) "checkouts: every pin is current")))
       (die "usage: checkouts [sync-built|bump [--land] [NAME[@REV]...]]")))
   (catch clojure.lang.ExceptionInfo e
     (if (:die (ex-data e))
