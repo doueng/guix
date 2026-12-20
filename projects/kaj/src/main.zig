@@ -929,7 +929,8 @@ pub const Daemon = struct {
             const sl = p.slab_ro orelse return "{\"ok\":false,\"error\":\"no-slab\"}\n";
             const snap = sgtg2.beginRead(sl) orelse return "{\"ok\":true,\"hints\":[]}\n";
             var matches: [limits.hints_max]hints.HintMatch = undefined;
-            const n = hints.extractFromSlot(snap.slot, &snap.meta, p.cell_w, p.cell_h, &matches);
+            var text_buf: [sgtg2.MAX_CELLS]u8 = undefined;
+            const n = hints.extractFromSlot(snap.slot, &snap.meta, p.cell_w, p.cell_h, &matches, &text_buf);
             return hints.writeReply(reply_buf, p.id, matches[0..n]);
         } else if (std.mem.startsWith(u8, trimmed, "pair.open ")) {
             // `pair.open <owner_id> <rows> [--] <exe> [args...]`

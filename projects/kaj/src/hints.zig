@@ -15,12 +15,8 @@ pub const HintMatch = struct {
     y_px: f32 = 0,
     w_px: f32 = 0,
     h_px: f32 = 0,
-    text: [128]u8 = @splat(0),
-    text_len: u8 = 0,
-
-    pub fn textSlice(self: *const HintMatch) []const u8 {
-        return self.text[0..self.text_len];
-    }
+    /// The whole token (or id), however long; points into extractFromSlot's text_buf.
+    text: []const u8 = "",
 };
 
 fn isTokenChar(c: u32) bool {
@@ -65,13 +61,13 @@ pub fn threadIdEnd(cells: []const sgtg2.TermCell, i: usize) ?usize {
     if (cells[i].cp != 'T' or (i > 0 and isWordChar(cells[i - 1].cp))) return null;
     var e = i + 1;
     while (e < cells.len and cells[e].cp >= '0' and cells[e].cp <= '9') : (e += 1) {}
-    if (e == i + 1 or e - i > @as(usize, (HintMatch{}).text.len)) return null;
+    if (e == i + 1) return null;
     if (e < cells.len and isWordChar(cells[e].cp)) return null;
     return e;
 }
 
 fn cellMatch(meta: *const sgtg2.FrameMeta, r: usize, start: usize, end: usize, cw: f32, ch: f32, text: []const u8) HintMatch {
-    var m: HintMatch = .{
+    return .{
         .row = @intCast(r),
         .col_start = @intCast(start),
         .col_end = @intCast(end),
@@ -79,10 +75,8 @@ fn cellMatch(meta: *const sgtg2.FrameMeta, r: usize, start: usize, end: usize, c
         .y_px = @as(f32, @floatFromInt(meta.pad_y)) + @as(f32, @floatFromInt(r)) * ch,
         .w_px = @as(f32, @floatFromInt(end - start)) * cw,
         .h_px = ch,
-        .text_len = @intCast(text.len),
+        .text = text,
     };
-    @memcpy(m.text[0..text.len], text);
-    return m;
 }
 
 /// The `kaj ctl hints` reply: one object per match, x/y/w/h in physical pixels
@@ -106,17 +100,20 @@ pub fn writeReply(buf: []u8, pane_id: u32, matches: []const HintMatch) []const u
 fn writeMatch(w: *checkpoint.BufWriter, m: *const HintMatch, comma: bool) !void {
     if (comma) try w.writeByte(',');
     try w.print("{{\"row\":{d},\"col\":{d},\"x\":{d},\"y\":{d},\"w\":{d},\"h\":{d},\"text\":\"", .{ m.row, m.col_start, m.x_px, m.y_px, m.w_px, m.h_px });
-    try checkpoint.writeJsonEscaped(w, m.textSlice());
+    try checkpoint.writeJsonEscaped(w, m.text);
     try w.writeAll("\"}");
 }
 
 /// Extract hint matches + pixel rects directly from an SGTG v2 FrameSlot (zero heap alloc).
+/// Each token's ASCII is mirrored into `text_buf` at its cell index, and the
+/// matches' text points there, so a token is never cut short.
 pub fn extractFromSlot(
     slot: *const sgtg2.FrameSlot,
     meta: *const sgtg2.FrameMeta,
     cell_w: u16,
     cell_h: u16,
     out: *[limits.hints_max]HintMatch,
+    text_buf: *[sgtg2.MAX_CELLS]u8,
 ) usize {
     const cw: f32 = @floatFromInt(@max(cell_w, 1));
     const ch: f32 = @floatFromInt(@max(cell_h, 1));
@@ -129,19 +126,13 @@ pub fn extractFromSlot(
         const row_off = r * cols;
         if (row_off + cols > cell_limit) break;
         const row_cells = slot.cells[row_off .. row_off + cols];
+        const row_text = text_buf[row_off .. row_off + cols];
         var c: usize = 0;
         while (c < cols and n < limits.hints_max) {
             while (c < cols and !isTokenChar(row_cells[c].cp)) : (c += 1) {}
             const start = c;
-            var tok_buf: [128]u8 = undefined;
-            var tlen: usize = 0;
-            while (c < cols and isTokenChar(row_cells[c].cp)) : (c += 1) {
-                if (tlen < tok_buf.len) {
-                    tok_buf[tlen] = @intCast(row_cells[c].cp);
-                    tlen += 1;
-                }
-            }
-            const tok = tok_buf[0..tlen];
+            while (c < cols and isTokenChar(row_cells[c].cp)) : (c += 1) row_text[c] = @intCast(row_cells[c].cp);
+            const tok = row_text[start..c];
             if (isHintWorthy(tok)) {
                 out[n] = cellMatch(meta, r, start, c, cw, ch, tok);
                 n += 1;
@@ -152,9 +143,7 @@ pub fn extractFromSlot(
             var i = start;
             while (i < c and n < limits.hints_max) : (i += 1) {
                 const e = threadIdEnd(tok_cells, i) orelse continue;
-                var id_buf: [128]u8 = undefined;
-                for (tok_cells[i..e], 0..) |cell, k| id_buf[k] = @intCast(cell.cp);
-                out[n] = cellMatch(meta, r, i, e, cw, ch, id_buf[0 .. e - i]);
+                out[n] = cellMatch(meta, r, i, e, cw, ch, row_text[i..e]);
                 n += 1;
                 i = e - 1;
             }

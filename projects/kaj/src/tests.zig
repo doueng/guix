@@ -178,10 +178,11 @@ test "VT pane DEC 2026 sync hold + timeout, OSC 7501 status, hints, and phone de
     // Tiny-finger hints extract URL and hex hash with pixel rects directly from SGTG v2 slab
     const snap = sgtg2.beginRead(pane.slab_ro.?).?;
     var matches: [limits.hints_max]hints.HintMatch = undefined;
-    const n_hints = hints.extractFromSlot(snap.slot, &snap.meta, 12, 24, &matches);
+    var text_buf: [sgtg2.MAX_CELLS]u8 = undefined;
+    const n_hints = hints.extractFromSlot(snap.slot, &snap.meta, 12, 24, &matches, &text_buf);
     try std.testing.expectEqual(@as(usize, 2), n_hints);
-    try std.testing.expectEqualStrings("https://example.org/docs/sgtg", matches[0].textSlice());
-    try std.testing.expectEqualStrings("deadbeef42", matches[1].textSlice());
+    try std.testing.expectEqualStrings("https://example.org/docs/sgtg", matches[0].text);
+    try std.testing.expectEqualStrings("deadbeef42", matches[1].text);
 
     // `kaj ctl hints` reply: parseable JSON with each match's pixel rect, and
     // still parseable (with fewer matches) when the reply buffer is too small.
@@ -1936,9 +1937,12 @@ test "macOS kinetic scroll: finger flick coasts smoothly with exponential decay 
 // knows the characters it glued on either side, so it never asks the extractor
 // what a word is. Swarm: each case draws its own segment weights, pane size and
 // row lengths. Replay a failure with KAJ_PROP_SEED=<seed>.
-const IdReach = enum { at_row_start, at_row_end, glued_left, glued_right, past_token_buf, at_hints_max, id_of_128_cells, id_in_path };
+// Kaj once kept only a token's first 128 cells; the *_128 reach claims keep long
+// ids, paths and slashes past that edge in the swarm.
+const IdReach = enum { at_row_start, at_row_end, glued_left, glued_right, id_past_cell_128, at_hints_max, id_over_128_cells, id_in_path, path_over_128_cells, slash_past_cell_128 };
 
-const IdExpect = struct { row: u16, col_start: u16, col_end: u16, text: [128]u8 = undefined, len: u8 = 0 };
+/// TEXT_OFF/TEXT_LEN index the typed bytes.
+const IdExpect = struct { row: u16, col_start: u16, col_end: u16, text_off: usize, text_len: usize };
 
 const SegKind = enum { id, word, sep_space, sep_token, underscore, symbol, slash };
 
@@ -1969,17 +1973,15 @@ const IdRow = struct {
     fn endToken(self: *IdRow, bytes: []const u8, end_col: u16) !void {
         try self.keepPending();
         if (self.tok_slash and end_col - self.tok_col >= 4) {
-            const tok = bytes[self.tok_byte..][0..@min(bytes.len - self.tok_byte, 128)];
-            var e: IdExpect = .{ .row = self.row, .col_start = self.tok_col, .col_end = end_col, .len = @intCast(tok.len) };
-            @memcpy(e.text[0..tok.len], tok);
-            try self.expect.append(self.gpa, e);
+            try self.expect.append(self.gpa, .{ .row = self.row, .col_start = self.tok_col, .col_end = end_col, .text_off = self.tok_byte, .text_len = bytes.len - self.tok_byte });
             if (self.tok_ids.items.len > 0) self.reach.set(.id_in_path, true);
+            if (end_col - self.tok_col > 128) self.reach.set(.path_over_128_cells, true);
         } else for (self.tok_ids.items) |p| {
             try self.expect.append(self.gpa, p);
             if (p.col_start == 0) self.reach.set(.at_row_start, true);
             if (p.col_end == self.cols) self.reach.set(.at_row_end, true);
-            if (p.col_end - self.tok_col > 128) self.reach.set(.past_token_buf, true);
-            if (p.len == 128) self.reach.set(.id_of_128_cells, true);
+            if (p.col_end - self.tok_col > 128) self.reach.set(.id_past_cell_128, true);
+            if (p.text_len > 128) self.reach.set(.id_over_128_cells, true);
         }
         self.tok_ids.clearRetainingCapacity();
         self.tok_slash = false;
@@ -1989,17 +1991,34 @@ const IdRow = struct {
 fn checkThreadIdCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(IdReach, bool)) !void {
     const col_menu = [_]u16{ 1, 2, 4, 12, 40, 80, 127, 128, 129, 200, 256 };
     const row_menu = [_]u16{ 1, 2, 5, 24, 60 };
-    const cols = col_menu[rnd.uintLessThan(usize, col_menu.len)];
-    const rows = row_menu[rnd.uintLessThan(usize, row_menu.len)];
+    // Dense cases (full rows of short ids and spaces on a big pane) plant more
+    // than hints_max ids; other cases rarely do.
+    // Deep cases (no spaces, rare slashes, 256 cols) make row-long tokens whose
+    // first slash lies past cell 128.
+    const mode = rnd.uintLessThan(u8, 8);
+    const dense = mode == 0;
+    const deep = mode == 1;
+    const cols = if (deep) 256 else if (dense) @max(128, col_menu[rnd.uintLessThan(usize, col_menu.len)]) else col_menu[rnd.uintLessThan(usize, col_menu.len)];
+    const rows = if (dense) 60 else row_menu[rnd.uintLessThan(usize, row_menu.len)];
     var weights = std.EnumArray(SegKind, u32).initUndefined();
     for (&weights.values) |*w| w.* = if (rnd.uintLessThan(u8, 4) == 0) 0 else rnd.intRangeAtMost(u32, 1, 10);
     if (weights.get(.id) == 0) weights.set(.id, 1);
+    if (dense) {
+        for (&weights.values) |*w| w.* = 0;
+        weights.set(.id, 1);
+        weights.set(.sep_space, 3);
+    }
+    if (deep) {
+        weights.set(.sep_space, 0);
+        weights.set(.symbol, 0);
+        weights.set(.slash, 1);
+    }
     if (rnd.boolean()) weights.set(.slash, 0); // paths swallow ids; leave half the cases without
     var total: u32 = 0;
     for (weights.values) |w| total += w;
-    // Long ids and separator runs reach the 128-cell edges; without them rows
+    // Long ids and separator runs reach past 128 cells; without them rows
     // pack enough ids to reach hints_max.
-    const long_runs = rnd.boolean();
+    const long_runs = deep or (!dense and rnd.boolean());
 
     var bytes: std.ArrayListUnmanaged(u8) = .empty;
     defer bytes.deinit(gpa);
@@ -2009,7 +2028,7 @@ fn checkThreadIdCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumAr
     for (0..rows) |r| {
         if (r > 0) try bytes.appendSlice(gpa, "\r\n");
         const len_menu = [_]u16{ 0, 1, cols / 2, cols };
-        const target = if (rnd.boolean()) len_menu[rnd.uintLessThan(usize, len_menu.len)] else rnd.uintAtMost(u16, cols);
+        const target = if (dense or deep) cols else if (rnd.boolean()) len_menu[rnd.uintLessThan(usize, len_menu.len)] else rnd.uintAtMost(u16, cols);
         var row: IdRow = .{ .gpa = gpa, .reach = reach, .expect = &expect, .row = @intCast(r), .cols = cols, .tok_byte = bytes.items.len };
         defer row.tok_ids.deinit(gpa);
         var col: u16 = 0;
@@ -2052,7 +2071,7 @@ fn checkThreadIdCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumAr
                         .slash => "/",
                         else => "_",
                     };
-                    const n = if (long_runs and rnd.uintLessThan(u8, 8) == 0) rnd.intRangeAtMost(usize, 1, 150) else rnd.intRangeAtMost(usize, 1, 3);
+                    const n = if (long_runs and rnd.uintLessThan(u8, 4) == 0) rnd.intRangeAtMost(usize, 1, 150) else rnd.intRangeAtMost(usize, 1, 3);
                     for (0..n) |k| seg[k] = set[rnd.uintLessThan(usize, set.len)];
                     seg_len = n;
                     seg_cols = @intCast(n);
@@ -2074,13 +2093,14 @@ fn checkThreadIdCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumAr
                     row.pending = null;
                 } else try row.keepPending();
             }
-            // Kaj decides URL/path/hash on a token's first 128 cells (its text buffer).
-            if (kind == .slash and col - row.tok_col < 128) row.tok_slash = true;
+            if (kind == .slash) {
+                // The token's first slash past cell 128 still makes it a path.
+                if (!row.tok_slash and col - row.tok_col >= 128) reach.set(.slash_past_cell_128, true);
+                row.tok_slash = true;
+            }
             if (kind == .id) {
-                if (isWordByte(last)) reach.set(.glued_left, true) else if (seg_len <= 128) {
-                    var e: IdExpect = .{ .row = @intCast(r), .col_start = col, .col_end = col + seg_cols, .len = @intCast(seg_len) };
-                    @memcpy(e.text[0..seg_len], seg[0..seg_len]);
-                    row.pending = e;
+                if (isWordByte(last)) reach.set(.glued_left, true) else {
+                    row.pending = .{ .row = @intCast(r), .col_start = col, .col_end = col + seg_cols, .text_off = bytes.items.len, .text_len = seg_len };
                 }
             }
             try bytes.appendSlice(gpa, seg[0..seg_len]);
@@ -2102,12 +2122,13 @@ fn checkThreadIdCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumAr
     _ = pane.publishIfDue(1000) orelse return error.TestUnexpectedResult;
     const snap = sgtg2.beginRead(pane.slab_ro.?).?;
     var matches: [limits.hints_max]hints.HintMatch = undefined;
-    const n = hints.extractFromSlot(snap.slot, &snap.meta, 12, 24, &matches);
+    var text_buf: [sgtg2.MAX_CELLS]u8 = undefined;
+    const n = hints.extractFromSlot(snap.slot, &snap.meta, 12, 24, &matches, &text_buf);
     const want = expect.items[0..@min(expect.items.len, limits.hints_max)];
     errdefer std.debug.print("pane {d}x{d}, typed: {s}\nwant {d} hints, got {d}\n", .{ cols, rows, bytes.items, want.len, n });
     try std.testing.expectEqual(want.len, n);
     for (want, matches[0..n]) |e, m| {
-        try std.testing.expectEqualStrings(e.text[0..e.len], m.textSlice());
+        try std.testing.expectEqualStrings(bytes.items[e.text_off..][0..e.text_len], m.text);
         try std.testing.expectEqual(e.row, m.row);
         try std.testing.expectEqual(e.col_start, m.col_start);
         try std.testing.expectEqual(e.col_end, m.col_end);
