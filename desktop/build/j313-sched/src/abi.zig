@@ -285,8 +285,10 @@ pub fn MappedPage(comptime T: type) type {
         map_len: usize = page_size,
 
         pub fn open(path: [*:0]const u8, writable: bool) ?@This() {
-            const flags: u32 = if (writable) 0 else BPF_F_RDONLY;
-            const fd = bpfObjGet(path, flags) orelse return null;
+            // Always a read-write fd: mmap(MAP_SHARED) of an O_RDONLY file drops
+            // VM_SHARED, and bpf_map_mmap rejects that, so a BPF_F_RDONLY fd can
+            // never be mapped. Read-only callers still get a PROT_READ mapping.
+            const fd = bpfObjGet(path, 0) orelse return null;
             const prot: u32 = if (writable) (0x1 | 0x2) else 0x1; // PROT_READ | PROT_WRITE
             const rc = linux.mmap(null, page_size, @bitCast(prot), .{ .TYPE = .SHARED }, fd, 0);
             if (linux.errno(rc) != .SUCCESS) {

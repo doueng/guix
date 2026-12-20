@@ -142,6 +142,7 @@ inline fn msmoothstep(m__e0: f32, m__e1: f32, m__x: f32) f32 {
 }
 pub const Regime = enum(u32) { cool_ac, cool_bat, warm, hot_stress };
 pub const dwell_ns: u64 = 15000000000;
+pub const ac_dwell_ns: u64 = 10000000000;
 pub const ewma_tau_s: f64 = 10.0;
 pub const policy_flag_psi_high: u32 = 1;
 pub const policy_flag_on_bat: u32 = 2;
@@ -184,6 +185,8 @@ pub const Fsm = struct {
     has_sample: bool = false,
     last_ns: u64 = 0,
     cool_since_ns: ?u64 = null,
+    on_ac: bool = false,
+    ac_flip_since_ns: ?u64 = null,
     pub const malm_inv = inv_Fsm;
 };
 fn check_Fsm(inv_s: Fsm) Fsm {
@@ -195,13 +198,15 @@ inline fn inv_Fsm(inv_s: *const Fsm) void {
         const regime = inv_s.regime;
         const has_sample = inv_s.has_sample;
         const cool_since_ns = inv_s.cool_since_ns;
+        const ac_flip_since_ns = inv_s.ac_flip_since_ns;
         if (!((has_sample or (if (cool_since_ns) |_| rt(bool, false) else rt(bool, true))))) @panic("struct invariant failed");
+        if (!((has_sample or (if (ac_flip_since_ns) |_| rt(bool, false) else rt(bool, true))))) @panic("struct invariant failed");
         if (!((std.meta.eql(regime, Regime.warm) or (std.meta.eql(regime, Regime.hot_stress) or (if (cool_since_ns) |_| rt(bool, false) else rt(bool, true)))))) @panic("struct invariant failed");
     }
 }
-fn m_batch_slice_us_1(r_14: Regime) u32 {
-    const ret_15: u32 = blk1: {
-        switch (r_14) {
+fn m_batch_slice_us_1(r_16: Regime) u32 {
+    const ret_17: u32 = blk1: {
+        switch (r_16) {
             .cool_ac => {
                 break :blk1 rt(u32, 6000);
             },
@@ -217,234 +222,272 @@ fn m_batch_slice_us_1(r_14: Regime) u32 {
         }
     };
     if (comptime safe_mode) {
-        if (!(((ret_15 >= rt(u32, 2000)) and (ret_15 <= rt(u32, 6000))))) @panic("postcondition failed");
+        if (!(((ret_17 >= rt(u32, 2000)) and (ret_17 <= rt(u32, 6000))))) @panic("postcondition failed");
     }
-    return ret_15;
+    return ret_17;
 }
-fn m_allow_p_spill_2(r_16: Regime) u32 {
-    const ret_17: u32 = blk2: {
-        if (std.meta.eql(r_16, Regime.cool_ac)) {
+fn m_allow_p_spill_2(r_18: Regime) u32 {
+    const ret_19: u32 = blk2: {
+        if (std.meta.eql(r_18, Regime.cool_ac)) {
             break :blk2 rt(u32, 1);
         } else {
             break :blk2 rt(u32, 0);
         }
     };
     if (comptime safe_mode) {
-        if (!(((ret_17 == rt(u32, 1)) == std.meta.eql(r_16, Regime.cool_ac)))) @panic("postcondition failed");
-        if (!((ret_17 <= rt(u32, 1)))) @panic("postcondition failed");
+        if (!(((ret_19 == rt(u32, 1)) == std.meta.eql(r_18, Regime.cool_ac)))) @panic("postcondition failed");
+        if (!((ret_19 <= rt(u32, 1)))) @panic("postcondition failed");
     }
-    return ret_17;
+    return ret_19;
 }
-fn m_policy_flags_3(on_ac_18: bool, mem_psi_some_avg10_19: f64) u32 {
-    const ret_20: u32 = blk3: {
-        break :blk3 ((if ((mem_psi_some_avg10_19 > rt(f64, 10.0))) rt(u32, 1) else rt(u32, 0)) | (if (!on_ac_18) rt(u32, 2) else rt(u32, 0)));
+fn m_policy_flags_3(on_ac_20: bool, mem_psi_some_avg10_21: f64) u32 {
+    const ret_22: u32 = blk3: {
+        break :blk3 ((if ((mem_psi_some_avg10_21 > rt(f64, 10.0))) rt(u32, 1) else rt(u32, 0)) | (if (!on_ac_20) rt(u32, 2) else rt(u32, 0)));
     };
     if (comptime safe_mode) {
-        if (!((((ret_20 & rt(u32, 1)) != rt(u32, 0)) == (mem_psi_some_avg10_19 > rt(f64, 10.0))))) @panic("postcondition failed");
-        if (!((((ret_20 & rt(u32, 2)) != rt(u32, 0)) == !on_ac_18))) @panic("postcondition failed");
-        if (!(((ret_20 & rt(u32, 4)) == rt(u32, 0)))) @panic("postcondition failed");
+        if (!((((ret_22 & rt(u32, 1)) != rt(u32, 0)) == (mem_psi_some_avg10_21 > rt(f64, 10.0))))) @panic("postcondition failed");
+        if (!((((ret_22 & rt(u32, 2)) != rt(u32, 0)) == !on_ac_20))) @panic("postcondition failed");
+        if (!(((ret_22 & rt(u32, 4)) == rt(u32, 0)))) @panic("postcondition failed");
     }
-    return ret_20;
+    return ret_22;
 }
 fn m_fsm_init_4() Fsm {
-    const ret_21: Fsm = blk4: {
-        break :blk4 check_Fsm(Fsm{ .regime = Regime.cool_bat, .has_sample = rt(bool, false), .last_ns = rt(u64, 0), .cool_since_ns = @as(?u64, null) });
+    const ret_23: Fsm = blk4: {
+        break :blk4 check_Fsm(Fsm{ .regime = Regime.cool_bat, .has_sample = rt(bool, false), .last_ns = rt(u64, 0), .cool_since_ns = @as(?u64, null), .on_ac = rt(bool, false), .ac_flip_since_ns = @as(?u64, null) });
     };
     if (comptime safe_mode) {
-        if (!(std.meta.eql((ret_21).regime, Regime.cool_bat))) @panic("postcondition failed");
-        if (!(!(ret_21).has_sample)) @panic("postcondition failed");
-        if (!(std.meta.eql((ret_21).cool_since_ns, @as(?u64, null)))) @panic("postcondition failed");
+        if (!(std.meta.eql((ret_23).regime, Regime.cool_bat))) @panic("postcondition failed");
+        if (!(!(ret_23).has_sample)) @panic("postcondition failed");
+        if (!(std.meta.eql((ret_23).cool_since_ns, @as(?u64, null)))) @panic("postcondition failed");
     }
-    return ret_21;
+    return ret_23;
 }
-fn m_fsm_inv_5(self_22: Fsm) bool {
-    return (((self_22).has_sample or (if ((self_22).cool_since_ns) |_| rt(bool, false) else rt(bool, true))) and (std.meta.eql((self_22).regime, Regime.warm) or (std.meta.eql((self_22).regime, Regime.hot_stress) or (if ((self_22).cool_since_ns) |_| rt(bool, false) else rt(bool, true)))));
+fn m_fsm_inv_5(self_24: Fsm) bool {
+    return (((self_24).has_sample or (if ((self_24).cool_since_ns) |_| rt(bool, false) else rt(bool, true))) and (((self_24).has_sample or (if ((self_24).ac_flip_since_ns) |_| rt(bool, false) else rt(bool, true))) and (std.meta.eql((self_24).regime, Regime.warm) or (std.meta.eql((self_24).regime, Regime.hot_stress) or (if ((self_24).cool_since_ns) |_| rt(bool, false) else rt(bool, true))))));
 }
-fn m_dwell_elapsed_6(now_ns_26: u64, cool_since_ns_27: ?u64) bool {
-    if (cool_since_ns_27) |since_29| {
-        return ((now_ns_26 >= since_29) and ((now_ns_26 - since_29) >= rt(u64, 15000000000)));
+fn m_dwell_elapsed_6(now_ns_29: u64, cool_since_ns_30: ?u64) bool {
+    if (cool_since_ns_30) |since_32| {
+        return ((now_ns_29 >= since_32) and ((now_ns_29 - since_32) >= rt(u64, 15000000000)));
     } else {
         return rt(bool, false);
     }
 }
-fn m_hot_trigger_7(hp_30: f64, temp_31: f64, psi_32: f64) bool {
-    return ((hp_30 >= rt(f64, 9.0)) or ((temp_31 >= rt(f64, 58.0)) or (psi_32 > rt(f64, 10.0))));
-}
-fn m_warm_cool_ok_8(on_ac_34: bool, hp_35: f64, temp_36: f64) bool {
-    if (on_ac_34) {
-        return ((hp_35 < rt(f64, 4.5)) and (temp_36 < rt(f64, 48.0)));
+fn m_ac_dwell_elapsed_7(now_ns_33: u64, since_ns_34: ?u64) bool {
+    if (since_ns_34) |since_36| {
+        return ((now_ns_33 >= since_36) and ((now_ns_33 - since_36) >= rt(u64, 10000000000)));
     } else {
-        return ((hp_35 < rt(f64, 3.5)) and (temp_36 < rt(f64, 46.0)));
+        return rt(bool, false);
     }
 }
-fn m_hot_cool_ok_9(hp_38: f64, temp_39: f64, psi_40: f64) bool {
-    return ((hp_38 < rt(f64, 7.0)) and ((temp_39 < rt(f64, 54.0)) and (psi_40 < rt(f64, 2.0))));
+fn m_hot_trigger_8(hp_37: f64, temp_38: f64, psi_39: f64) bool {
+    return ((hp_37 >= rt(f64, 9.0)) or ((temp_38 >= rt(f64, 58.0)) or (psi_39 > rt(f64, 10.0))));
 }
-fn m_fsm_step_10(self_42: *Fsm, s_43: Sample) PolicyStep {
-    const old_self_45: Fsm = if (comptime safe_mode) self_42.* else undefined;
-    _ = &old_self_45;
+fn m_warm_cool_ok_9(on_ac_41: bool, hp_42: f64, temp_43: f64) bool {
+    if (on_ac_41) {
+        return ((hp_42 < rt(f64, 4.5)) and (temp_43 < rt(f64, 48.0)));
+    } else {
+        return ((hp_42 < rt(f64, 3.5)) and (temp_43 < rt(f64, 46.0)));
+    }
+}
+fn m_hot_cool_ok_10(hp_45: f64, temp_46: f64, psi_47: f64) bool {
+    return ((hp_45 < rt(f64, 7.0)) and ((temp_46 < rt(f64, 54.0)) and (psi_47 < rt(f64, 2.0))));
+}
+fn m_fsm_step_11(self_49: *Fsm, s_50: Sample) PolicyStep {
+    const old_self_52: Fsm = if (comptime safe_mode) self_49.* else undefined;
+    _ = &old_self_52;
     defer {
         if (comptime safe_mode) {
-            mdeep(self_42);
+            mdeep(self_49);
         }
     }
-    const ret_44: PolicyStep = blk5: {
+    const ret_51: PolicyStep = blk5: {
         {
-            const prev_46: Regime = (self_42.*).regime;
-            const now_47: u64 = (s_43).now_ns;
-            const on_ac_48: bool = (s_43).on_ac;
-            const hp_49: f64 = (s_43).heatpipe_ewma_w;
-            const temp_50: f64 = (s_43).temp_max_c;
-            const psi_51: f64 = (s_43).mem_psi_some_avg10;
-            _ = (if (!(self_42.*).has_sample) blk6: {
+            const prev_53: Regime = (self_49.*).regime;
+            const now_54: u64 = (s_50).now_ns;
+            const raw_ac_55: bool = (s_50).on_ac;
+            const hp_56: f64 = (s_50).heatpipe_ewma_w;
+            const temp_57: f64 = (s_50).temp_max_c;
+            const psi_58: f64 = (s_50).mem_psi_some_avg10;
+            _ = (if (!(self_49.*).has_sample) blk6: {
                 {
                     const vblk7: bool = rt(bool, true);
-                    self_42.*.has_sample = vblk7;
+                    self_49.*.has_sample = vblk7;
                 }
                 {
-                    const vblk8: Regime = (if (on_ac_48) Regime.cool_ac else Regime.cool_bat);
-                    self_42.*.regime = vblk8;
+                    const vblk8: bool = raw_ac_55;
+                    self_49.*.on_ac = vblk8;
+                }
+                {
+                    const vblk9: Regime = (if (raw_ac_55) Regime.cool_ac else Regime.cool_bat);
+                    self_49.*.regime = vblk9;
                 }
                 break :blk6 rt(u32, 0);
-            } else rt(u32, 0));
-            {
-                const vblk9: u64 = now_47;
-                self_42.*.last_ns = vblk9;
-            }
-            _ = (if (m_hot_trigger_7(hp_49, temp_50, psi_51)) blk10: {
+            } else (if ((raw_ac_55 == (self_49.*).on_ac)) blk10: {
                 {
-                    const vblk11: Regime = Regime.hot_stress;
-                    self_42.*.regime = vblk11;
-                }
-                {
-                    const vblk12: ?u64 = @as(?u64, null);
-                    self_42.*.cool_since_ns = vblk12;
+                    const vblk11: ?u64 = @as(?u64, null);
+                    self_49.*.ac_flip_since_ns = vblk11;
                 }
                 break :blk10 rt(u32, 0);
-            } else (switch ((self_42.*).regime) {
-                .cool_ac => (if (!on_ac_48) blk13: {
-                    {
-                        const vblk14: Regime = (if (((hp_49 >= rt(f64, 5.0)) or (temp_50 >= rt(f64, 50.0)))) Regime.warm else Regime.cool_bat);
-                        self_42.*.regime = vblk14;
-                    }
-                    {
-                        const vblk15: ?u64 = @as(?u64, null);
-                        self_42.*.cool_since_ns = vblk15;
-                    }
-                    break :blk13 rt(u32, 0);
-                } else (if (((hp_49 >= rt(f64, 6.0)) or (temp_50 >= rt(f64, 52.0)))) blk16: {
-                    {
-                        const vblk17: Regime = Regime.warm;
-                        self_42.*.regime = vblk17;
-                    }
-                    {
-                        const vblk18: ?u64 = @as(?u64, null);
-                        self_42.*.cool_since_ns = vblk18;
-                    }
-                    break :blk16 rt(u32, 0);
-                } else rt(u32, 0))),
-                .cool_bat => (if (on_ac_48) blk19: {
-                    {
-                        const vblk20: Regime = (if (((hp_49 >= rt(f64, 6.0)) or (temp_50 >= rt(f64, 52.0)))) Regime.warm else Regime.cool_ac);
-                        self_42.*.regime = vblk20;
-                    }
-                    {
-                        const vblk21: ?u64 = @as(?u64, null);
-                        self_42.*.cool_since_ns = vblk21;
-                    }
-                    break :blk19 rt(u32, 0);
-                } else (if (((hp_49 >= rt(f64, 5.0)) or (temp_50 >= rt(f64, 50.0)))) blk22: {
-                    {
-                        const vblk23: Regime = Regime.warm;
-                        self_42.*.regime = vblk23;
-                    }
-                    {
-                        const vblk24: ?u64 = @as(?u64, null);
-                        self_42.*.cool_since_ns = vblk24;
-                    }
-                    break :blk22 rt(u32, 0);
-                } else rt(u32, 0))),
-                .warm => (if (m_warm_cool_ok_8(on_ac_48, hp_49, temp_50)) (if ((self_42.*).cool_since_ns) |since_52| (if (((now_47 >= since_52) and ((now_47 - since_52) >= rt(u64, 15000000000)))) blk25: {
-                    {
-                        const vblk26: Regime = (if (on_ac_48) Regime.cool_ac else Regime.cool_bat);
-                        self_42.*.regime = vblk26;
-                    }
-                    {
-                        const vblk27: ?u64 = @as(?u64, null);
-                        self_42.*.cool_since_ns = vblk27;
-                    }
-                    break :blk25 rt(u32, 0);
-                } else rt(u32, 0)) else blk28: {
-                    {
-                        const vblk29: ?u64 = @as(?u64, now_47);
-                        self_42.*.cool_since_ns = vblk29;
-                    }
-                    break :blk28 rt(u32, 0);
-                }) else blk30: {
-                    {
-                        const vblk31: ?u64 = @as(?u64, null);
-                        self_42.*.cool_since_ns = vblk31;
-                    }
-                    break :blk30 rt(u32, 0);
-                }),
-                .hot_stress => (if (m_hot_cool_ok_9(hp_49, temp_50, psi_51)) (if ((self_42.*).cool_since_ns) |since_53| (if (((now_47 >= since_53) and ((now_47 - since_53) >= rt(u64, 15000000000)))) blk32: {
-                    {
-                        const vblk33: Regime = Regime.warm;
-                        self_42.*.regime = vblk33;
-                    }
-                    {
-                        const vblk34: ?u64 = @as(?u64, null);
-                        self_42.*.cool_since_ns = vblk34;
-                    }
-                    break :blk32 rt(u32, 0);
-                } else rt(u32, 0)) else blk35: {
-                    {
-                        const vblk36: ?u64 = @as(?u64, now_47);
-                        self_42.*.cool_since_ns = vblk36;
-                    }
-                    break :blk35 rt(u32, 0);
-                }) else blk37: {
-                    {
-                        const vblk38: ?u64 = @as(?u64, null);
-                        self_42.*.cool_since_ns = vblk38;
-                    }
-                    break :blk37 rt(u32, 0);
-                }),
-            }));
+            } else (if ((self_49.*).ac_flip_since_ns) |since_59| (if (((now_54 >= since_59) and ((now_54 - since_59) >= rt(u64, 10000000000)))) blk12: {
+                {
+                    const vblk13: bool = raw_ac_55;
+                    self_49.*.on_ac = vblk13;
+                }
+                {
+                    const vblk14: ?u64 = @as(?u64, null);
+                    self_49.*.ac_flip_since_ns = vblk14;
+                }
+                break :blk12 rt(u32, 0);
+            } else rt(u32, 0)) else blk15: {
+                {
+                    const vblk16: ?u64 = @as(?u64, now_54);
+                    self_49.*.ac_flip_since_ns = vblk16;
+                }
+                break :blk15 rt(u32, 0);
+            })));
             {
-                const reg_54: Regime = (self_42.*).regime;
-                break :blk5 check_PolicyStep(PolicyStep{ .regime = reg_54, .changed = (!std.meta.eql(reg_54, prev_46)), .slice_us = m_batch_slice_us_1(reg_54), .p_spill = m_allow_p_spill_2(reg_54), .flags = m_policy_flags_3(on_ac_48, psi_51), .updated_ns = now_47 });
+                const vblk17: u64 = now_54;
+                self_49.*.last_ns = vblk17;
+            }
+            {
+                const on_ac_60: bool = (self_49.*).on_ac;
+                _ = (if (m_hot_trigger_8(hp_56, temp_57, psi_58)) blk18: {
+                    {
+                        const vblk19: Regime = Regime.hot_stress;
+                        self_49.*.regime = vblk19;
+                    }
+                    {
+                        const vblk20: ?u64 = @as(?u64, null);
+                        self_49.*.cool_since_ns = vblk20;
+                    }
+                    break :blk18 rt(u32, 0);
+                } else (switch ((self_49.*).regime) {
+                    .cool_ac => (if (!on_ac_60) blk21: {
+                        {
+                            const vblk22: Regime = (if (((hp_56 >= rt(f64, 5.0)) or (temp_57 >= rt(f64, 50.0)))) Regime.warm else Regime.cool_bat);
+                            self_49.*.regime = vblk22;
+                        }
+                        {
+                            const vblk23: ?u64 = @as(?u64, null);
+                            self_49.*.cool_since_ns = vblk23;
+                        }
+                        break :blk21 rt(u32, 0);
+                    } else (if (((hp_56 >= rt(f64, 6.0)) or (temp_57 >= rt(f64, 52.0)))) blk24: {
+                        {
+                            const vblk25: Regime = Regime.warm;
+                            self_49.*.regime = vblk25;
+                        }
+                        {
+                            const vblk26: ?u64 = @as(?u64, null);
+                            self_49.*.cool_since_ns = vblk26;
+                        }
+                        break :blk24 rt(u32, 0);
+                    } else rt(u32, 0))),
+                    .cool_bat => (if (on_ac_60) blk27: {
+                        {
+                            const vblk28: Regime = (if (((hp_56 >= rt(f64, 6.0)) or (temp_57 >= rt(f64, 52.0)))) Regime.warm else Regime.cool_ac);
+                            self_49.*.regime = vblk28;
+                        }
+                        {
+                            const vblk29: ?u64 = @as(?u64, null);
+                            self_49.*.cool_since_ns = vblk29;
+                        }
+                        break :blk27 rt(u32, 0);
+                    } else (if (((hp_56 >= rt(f64, 5.0)) or (temp_57 >= rt(f64, 50.0)))) blk30: {
+                        {
+                            const vblk31: Regime = Regime.warm;
+                            self_49.*.regime = vblk31;
+                        }
+                        {
+                            const vblk32: ?u64 = @as(?u64, null);
+                            self_49.*.cool_since_ns = vblk32;
+                        }
+                        break :blk30 rt(u32, 0);
+                    } else rt(u32, 0))),
+                    .warm => (if (m_warm_cool_ok_9(on_ac_60, hp_56, temp_57)) (if ((self_49.*).cool_since_ns) |since_61| (if (((now_54 >= since_61) and ((now_54 - since_61) >= rt(u64, 15000000000)))) blk33: {
+                        {
+                            const vblk34: Regime = (if (on_ac_60) Regime.cool_ac else Regime.cool_bat);
+                            self_49.*.regime = vblk34;
+                        }
+                        {
+                            const vblk35: ?u64 = @as(?u64, null);
+                            self_49.*.cool_since_ns = vblk35;
+                        }
+                        break :blk33 rt(u32, 0);
+                    } else rt(u32, 0)) else blk36: {
+                        {
+                            const vblk37: ?u64 = @as(?u64, now_54);
+                            self_49.*.cool_since_ns = vblk37;
+                        }
+                        break :blk36 rt(u32, 0);
+                    }) else blk38: {
+                        {
+                            const vblk39: ?u64 = @as(?u64, null);
+                            self_49.*.cool_since_ns = vblk39;
+                        }
+                        break :blk38 rt(u32, 0);
+                    }),
+                    .hot_stress => (if (m_hot_cool_ok_10(hp_56, temp_57, psi_58)) (if ((self_49.*).cool_since_ns) |since_62| (if (((now_54 >= since_62) and ((now_54 - since_62) >= rt(u64, 15000000000)))) blk40: {
+                        {
+                            const vblk41: Regime = Regime.warm;
+                            self_49.*.regime = vblk41;
+                        }
+                        {
+                            const vblk42: ?u64 = @as(?u64, null);
+                            self_49.*.cool_since_ns = vblk42;
+                        }
+                        break :blk40 rt(u32, 0);
+                    } else rt(u32, 0)) else blk43: {
+                        {
+                            const vblk44: ?u64 = @as(?u64, now_54);
+                            self_49.*.cool_since_ns = vblk44;
+                        }
+                        break :blk43 rt(u32, 0);
+                    }) else blk45: {
+                        {
+                            const vblk46: ?u64 = @as(?u64, null);
+                            self_49.*.cool_since_ns = vblk46;
+                        }
+                        break :blk45 rt(u32, 0);
+                    }),
+                }));
+                {
+                    const reg_63: Regime = (self_49.*).regime;
+                    break :blk5 check_PolicyStep(PolicyStep{ .regime = reg_63, .changed = (!std.meta.eql(reg_63, prev_53)), .slice_us = m_batch_slice_us_1(reg_63), .p_spill = m_allow_p_spill_2(reg_63), .flags = m_policy_flags_3(on_ac_60, psi_58), .updated_ns = now_54 });
+                }
             }
         }
     };
     if (comptime safe_mode) {
-        mdeep(&ret_44);
-        if (!((self_42.*).has_sample)) @panic("postcondition failed");
-        if (!(((self_42.*).last_ns == (s_43).now_ns))) @panic("postcondition failed");
-        if (!((!m_hot_trigger_7((s_43).heatpipe_ewma_w, (s_43).temp_max_c, (s_43).mem_psi_some_avg10) or (std.meta.eql((self_42.*).regime, Regime.hot_stress) and std.meta.eql((self_42.*).cool_since_ns, @as(?u64, null)))))) @panic("postcondition failed");
-        if (!((!(old_self_45).has_sample or ((!std.meta.eql((old_self_45).regime, Regime.warm)) or (((!std.meta.eql((self_42.*).regime, Regime.cool_ac)) and (!std.meta.eql((self_42.*).regime, Regime.cool_bat))) or m_dwell_elapsed_6((s_43).now_ns, (old_self_45).cool_since_ns)))))) @panic("postcondition failed");
-        if (!((!(old_self_45).has_sample or ((!std.meta.eql((old_self_45).regime, Regime.hot_stress)) or (std.meta.eql((self_42.*).regime, Regime.hot_stress) or (std.meta.eql((self_42.*).regime, Regime.warm) and m_dwell_elapsed_6((s_43).now_ns, (old_self_45).cool_since_ns))))))) @panic("postcondition failed");
-        if (!((std.meta.eql((ret_44).regime, (self_42.*).regime) and (((ret_44).changed == (!std.meta.eql((self_42.*).regime, (old_self_45).regime))) and (((ret_44).slice_us == m_batch_slice_us_1((self_42.*).regime)) and (((ret_44).p_spill == m_allow_p_spill_2((self_42.*).regime)) and (((ret_44).flags == m_policy_flags_3((s_43).on_ac, (s_43).mem_psi_some_avg10)) and ((ret_44).updated_ns == (s_43).now_ns)))))))) @panic("postcondition failed");
+        mdeep(&ret_51);
+        if (!((self_49.*).has_sample)) @panic("postcondition failed");
+        if (!(((self_49.*).last_ns == (s_50).now_ns))) @panic("postcondition failed");
+        if (!(((old_self_52).has_sample or ((self_49.*).on_ac == (s_50).on_ac)))) @panic("postcondition failed");
+        if (!((!(old_self_52).has_sample or (((self_49.*).on_ac == (old_self_52).on_ac) or (((self_49.*).on_ac == (s_50).on_ac) and m_ac_dwell_elapsed_7((s_50).now_ns, (old_self_52).ac_flip_since_ns)))))) @panic("postcondition failed");
+        if (!((!m_hot_trigger_8((s_50).heatpipe_ewma_w, (s_50).temp_max_c, (s_50).mem_psi_some_avg10) or (std.meta.eql((self_49.*).regime, Regime.hot_stress) and std.meta.eql((self_49.*).cool_since_ns, @as(?u64, null)))))) @panic("postcondition failed");
+        if (!((!(old_self_52).has_sample or ((!std.meta.eql((old_self_52).regime, Regime.warm)) or (((!std.meta.eql((self_49.*).regime, Regime.cool_ac)) and (!std.meta.eql((self_49.*).regime, Regime.cool_bat))) or m_dwell_elapsed_6((s_50).now_ns, (old_self_52).cool_since_ns)))))) @panic("postcondition failed");
+        if (!((!(old_self_52).has_sample or ((!std.meta.eql((old_self_52).regime, Regime.hot_stress)) or (std.meta.eql((self_49.*).regime, Regime.hot_stress) or (std.meta.eql((self_49.*).regime, Regime.warm) and m_dwell_elapsed_6((s_50).now_ns, (old_self_52).cool_since_ns))))))) @panic("postcondition failed");
+        if (!((std.meta.eql((ret_51).regime, (self_49.*).regime) and (((ret_51).changed == (!std.meta.eql((self_49.*).regime, (old_self_52).regime))) and (((ret_51).slice_us == m_batch_slice_us_1((self_49.*).regime)) and (((ret_51).p_spill == m_allow_p_spill_2((self_49.*).regime)) and (((ret_51).flags == m_policy_flags_3((self_49.*).on_ac, (s_50).mem_psi_some_avg10)) and ((ret_51).updated_ns == (s_50).now_ns)))))))) @panic("postcondition failed");
     }
-    return ret_44;
+    return ret_51;
 }
-fn m_fsm_tick_11(self_55: *Fsm, dt_ns_56: u64, on_ac_57: bool, load_level_58: u8) void {
+fn m_fsm_tick_12(self_64: *Fsm, dt_ns_65: u64, on_ac_66: bool, load_level_67: u8) void {
     if (comptime safe_mode) {
-        if (!((dt_ns_56 <= rt(u64, 30000000000)))) @panic("precondition failed");
-        if (!(((self_55.*).last_ns < rt(u64, 1000000000000000000)))) @panic("precondition failed");
+        if (!((dt_ns_65 <= rt(u64, 30000000000)))) @panic("precondition failed");
+        if (!(((self_64.*).last_ns < rt(u64, 1000000000000000000)))) @panic("precondition failed");
     }
     defer {
         if (comptime safe_mode) {
-            mdeep(self_55);
+            mdeep(self_64);
         }
     }
-    _ = blk39: {
+    _ = blk47: {
         {
-            const now_61: u64 = ((self_55.*).last_ns + dt_ns_56);
-            const hp_62: f64 = (if ((load_level_58 == rt(u8, 0))) rt(f64, 2.0) else (if ((load_level_58 == rt(u8, 1))) rt(f64, 5.5) else (if ((load_level_58 == rt(u8, 2))) rt(f64, 9.5) else rt(f64, 3.0))));
-            const temp_63: f64 = (if ((load_level_58 == rt(u8, 0))) rt(f64, 35.0) else (if ((load_level_58 == rt(u8, 1))) rt(f64, 52.5) else (if ((load_level_58 == rt(u8, 2))) rt(f64, 59.0) else rt(f64, 40.0))));
-            const psi_64: f64 = (if ((load_level_58 == rt(u8, 3))) rt(f64, 14.5) else rt(f64, 0.5));
-            break :blk39 m_fsm_step_10(mchkp(self_55), Sample{ .now_ns = now_61, .on_ac = on_ac_57, .heatpipe_ewma_w = hp_62, .temp_max_c = temp_63, .mem_psi_some_avg10 = psi_64 });
+            const now_70: u64 = ((self_64.*).last_ns + dt_ns_65);
+            const hp_71: f64 = (if ((load_level_67 == rt(u8, 0))) rt(f64, 2.0) else (if ((load_level_67 == rt(u8, 1))) rt(f64, 5.5) else (if ((load_level_67 == rt(u8, 2))) rt(f64, 9.5) else rt(f64, 3.0))));
+            const temp_72: f64 = (if ((load_level_67 == rt(u8, 0))) rt(f64, 35.0) else (if ((load_level_67 == rt(u8, 1))) rt(f64, 52.5) else (if ((load_level_67 == rt(u8, 2))) rt(f64, 59.0) else rt(f64, 40.0))));
+            const psi_73: f64 = (if ((load_level_67 == rt(u8, 3))) rt(f64, 14.5) else rt(f64, 0.5));
+            break :blk47 m_fsm_step_11(mchkp(self_64), Sample{ .now_ns = now_70, .on_ac = on_ac_66, .heatpipe_ewma_w = hp_71, .temp_max_c = temp_72, .mem_psi_some_avg10 = psi_73 });
         }
     };
 }
@@ -453,5 +496,5 @@ pub const allow_p_spill = m_allow_p_spill_2;
 pub const policy_flags = m_policy_flags_3;
 pub const fsm_init = m_fsm_init_4;
 pub const fsm_inv = m_fsm_inv_5;
-pub const fsm_step = m_fsm_step_10;
-pub const fsm_tick = m_fsm_tick_11;
+pub const fsm_step = m_fsm_step_11;
+pub const fsm_tick = m_fsm_tick_12;

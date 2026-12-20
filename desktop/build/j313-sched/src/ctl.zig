@@ -69,6 +69,14 @@ fn regimeFromName(s: []const u8) ?abi.Regime {
     return null;
 }
 
+/// Milliseconds since stamp_ns, or `none` when the writer never stamped the
+/// map (stamp 0): a never-written map must not read as fresh.
+fn ageText(buf: *[24]u8, stamp_ns: u64, now: u64, none: []const u8) []const u8 {
+    if (stamp_ns == 0) return none;
+    const ms = if (now >= stamp_ns) (now - stamp_ns) / 1_000_000 else 0;
+    return std.fmt.bufPrint(buf, "{d}", .{ms}) catch none;
+}
+
 fn cmdStatus(pin_dir: []const u8, as_json: bool) void {
     var s1: [64]u8 = undefined;
     var s2: [32]u8 = undefined;
@@ -128,8 +136,9 @@ fn cmdStatus(pin_dir: []const u8, as_json: bool) void {
         });
         if (policy_opt) |pol| {
             const reg_name = if (pol.regime <= 3) @as(abi.Regime, @enumFromInt(pol.regime)).name() else "unknown";
-            const age_ms = if (pol.updated_ns > 0 and now >= pol.updated_ns) (now - pol.updated_ns) / 1_000_000 else 0;
-            emit(&out, &len, ",\"policy\":{{\"regime\":\"{s}\",\"batch-slice-us\":{d},\"allow-p-spill\":{},\"pinned\":{},\"age-ms\":{d}}}", .{
+            var age_buf: [24]u8 = undefined;
+            const age_ms = ageText(&age_buf, pol.updated_ns, now, "null");
+            emit(&out, &len, ",\"policy\":{{\"regime\":\"{s}\",\"batch-slice-us\":{d},\"allow-p-spill\":{},\"pinned\":{},\"age-ms\":{s}}}", .{
                 reg_name,
                 pol.batch_slice_us,
                 pol.allow_p_spill != 0,
@@ -138,8 +147,9 @@ fn cmdStatus(pin_dir: []const u8, as_json: bool) void {
             });
         }
         if (focus_opt) |f| {
-            const age_ms = if (f.frame_start_ns > 0 and now >= f.frame_start_ns) (now - f.frame_start_ns) / 1_000_000 else 0;
-            emit(&out, &len, ",\"focus\":{{\"compositor-tgid\":{d},\"focused-tgid\":{d},\"refresh-mhz\":{d},\"animating\":{},\"age-ms\":{d}}}", .{
+            var age_buf: [24]u8 = undefined;
+            const age_ms = ageText(&age_buf, f.frame_start_ns, now, "null");
+            emit(&out, &len, ",\"focus\":{{\"compositor-tgid\":{d},\"focused-tgid\":{d},\"refresh-mhz\":{d},\"animating\":{},\"age-ms\":{s}}}", .{
                 f.compositor_tgid,
                 f.focused_tgid,
                 f.refresh_mhz,
@@ -170,8 +180,9 @@ fn cmdStatus(pin_dir: []const u8, as_json: bool) void {
         });
         if (policy_opt) |pol| {
             const reg_name = if (pol.regime <= 3) @as(abi.Regime, @enumFromInt(pol.regime)).name() else "unknown";
-            const age_ms = if (pol.updated_ns > 0 and now >= pol.updated_ns) (now - pol.updated_ns) / 1_000_000 else 0;
-            emit(&out, &len, "\n :policy {{:regime :{s} :batch-slice-us {d} :allow-p-spill? {} :pinned? {} :age-ms {d}}}", .{
+            var age_buf: [24]u8 = undefined;
+            const age_ms = ageText(&age_buf, pol.updated_ns, now, "nil");
+            emit(&out, &len, "\n :policy {{:regime :{s} :batch-slice-us {d} :allow-p-spill? {} :pinned? {} :age-ms {s}}}", .{
                 reg_name,
                 pol.batch_slice_us,
                 pol.allow_p_spill != 0,
@@ -180,8 +191,9 @@ fn cmdStatus(pin_dir: []const u8, as_json: bool) void {
             });
         }
         if (focus_opt) |f| {
-            const age_ms = if (f.frame_start_ns > 0 and now >= f.frame_start_ns) (now - f.frame_start_ns) / 1_000_000 else 0;
-            emit(&out, &len, "\n :focus  {{:compositor-tgid {d} :focused-tgid {d} :refresh-mhz {d} :animating? {} :age-ms {d}}}", .{
+            var age_buf: [24]u8 = undefined;
+            const age_ms = ageText(&age_buf, f.frame_start_ns, now, "nil");
+            emit(&out, &len, "\n :focus  {{:compositor-tgid {d} :focused-tgid {d} :refresh-mhz {d} :animating? {} :age-ms {s}}}", .{
                 f.compositor_tgid,
                 f.focused_tgid,
                 f.refresh_mhz,
