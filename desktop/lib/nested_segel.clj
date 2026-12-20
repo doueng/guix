@@ -30,7 +30,7 @@
                       (apply str (for [[k v] env] (str "export " k "='" v "'\n")))
                       "export XDG_CONFIG_HOME='" cfg "' XDG_STATE_HOME='" dir "/state'"
                       " SEGEL_LISTEN_SOCKET='" socket "' RODER_SOCKET='" dir "/roder.sock'\n"
-                      "exec dbus-run-session -- '" (bin) "' --nested\n"))
+                      "exec dbus-run-session -- '" (bin) "' --headless\n"))
     (fs/set-posix-file-permissions script "rwxr-xr-x")
     (let [proc (p/process {:out out :err out} "test-display" "--name" display "exec" "--" script)
           wayland (wait-for 20000 #(some->> (slurp out) (re-find #"WAYLAND_DISPLAY=(\S+)") second))]

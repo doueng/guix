@@ -1,8 +1,10 @@
 #!/usr/bin/env snabb
 ;; Cmd+Y end to end: a nested segel on a test display with the repo's segel config, a scratch
 ;; `kaj server` (KAJ_BIN, or kaj on PATH) with its own runtime dir, socket and HOME, and a pane
-;; that prints a path and a hash. Pressing Cmd+Y must open segel's hint overlay on those tokens,
-;; and typing a label must put that token on the nested display's clipboard.
+;; that prints a path, a hash and a varv thread id (beside near misses that are not ids). Pressing
+;; Cmd+Y must open segel's hint overlay on those tokens, and typing a label must put that token on
+;; the nested display's clipboard; picking the thread id must also run `varv inbox goto` on it
+;; (a stub varv on PATH records the call, so the person's Inbox is untouched).
 ;;   snabb desktop/build/keybindings/kaj-hints-e2e.bb [--shots DIR]
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
@@ -20,6 +22,8 @@
 (def failures (atom 0))
 (def path-token "/tmp/kaj-hints-e2e/alpha.txt")
 (def hash-token "deadbeef4242")
+(def thread-token "T635")
+(def near-misses "ABT463 T12x T1_2") ; not ids: glued to a word on one side
 
 (defn check [name ok & [detail]]
   (when-not ok (swap! failures inc))
@@ -37,7 +41,11 @@
       _ (fs/create-dirs (str home "/.local/bin"))
       _ (fs/create-sym-link (str home "/.local/bin/kaj-hints") (str root "/desktop/bin/kaj-hints"))
       kaj-sock (str tmp "/kaj.sock")
-      path (str (fs/parent kaj-bin) ":" (System/getenv "PATH"))
+      varv-log (str tmp "/varv-calls")
+      _ (fs/create-dirs (str tmp "/bin"))
+      _ (spit (str tmp "/bin/varv") (str "#!/bin/sh\necho \"$*\" >> " varv-log "\n"))
+      _ (fs/set-posix-file-permissions (str tmp "/bin/varv") "rwxr-xr-x")
+      path (str tmp "/bin:" (fs/parent kaj-bin) ":" (System/getenv "PATH"))
       _ (p/sh "test-display" "--name" display "--size" "1600x1000" "start")
       v (nested/start! tmp display (str root "/desktop/configs/segel")
                        {"HOME" home "SEGEL_NO_AUTOSTART" "1" "PATH" path "KAJ_SOCKET" kaj-sock
@@ -70,9 +78,9 @@
                                           (json/parse-string (str (ctl [:hyprctl "clients"])) true))))
              (ctl [:hyprctl "clients"]))
       (kaj-ctl "input" (str pane) (.encodeToString (java.util.Base64/getEncoder)
-                                                   (.getBytes (str "clear; echo see " path-token " and " hash-token "\n") "UTF-8")))
-      (check "kaj finds both tokens"
-             (wait-for 5000 #(= #{path-token hash-token} (set (map :text (:hints (kaj-ctl "hints" (str pane)))))))
+                                                   (.getBytes (str "clear; echo see " path-token " and " hash-token " in [" thread-token "], not " near-misses "\n") "UTF-8")))
+      (check "kaj finds the path, the hash and the thread id, and none of the near misses"
+             (wait-for 5000 #(= #{path-token hash-token thread-token} (set (map :text (:hints (kaj-ctl "hints" (str pane)))))))
              (kaj-ctl "hints" (str pane)))
       (let [bind (ctl '(some #(when (= "SUPER+Y" (:chord %)) (:label %)) (:bindings @segel.main/keyreg)))]
         (check "Cmd+Y is bound to copy by hint" (= "Copy visible text by hint" bind) (pr-str bind)))
@@ -82,7 +90,7 @@
       (let [targets (wait-for 10000 #(not-empty (nested/hints v)))
             c (first (filter #(= (str "kaj-pane-" pane) (:tag %)) (json/parse-string (str (ctl [:hyprctl "clients"])) true)))
             [wx wy] (:at c) [ww wh] (:size c)]
-        (check "Cmd+Y opens segel's hints over the pane's two tokens" (= 2 (count targets))
+        (check "Cmd+Y opens segel's hints over the pane's three tokens" (= 3 (count targets))
                (let [r (run (str root "/desktop/bin/kaj-hints") "--list")] (str (:out r) (:err r))))
         (check "the labels sit inside the pane window"
                (and (seq targets) (every? #(and (<= wx (:x %) (+ wx ww)) (<= wy (:y %) (+ wy wh))) targets))
@@ -95,7 +103,21 @@
           (check "the picked hash is on the clipboard"
                  (wait-for 5000 #(= hash-token (str/trim (:out (run "wl-paste" "--no-newline")))))
                  (pr-str (run "wl-paste" "--no-newline")))
-          (shot! "after-pick"))))
+          (shot! "after-pick")
+          (check "picking the hash does not open the Inbox" (not (fs/exists? varv-log))))
+        (ctl '(segel.core/inject-key! 8 21 true))
+        (ctl '(segel.core/inject-key! 8 21 false))
+        (let [again (wait-for 10000 #(not-empty (nested/hints v)))
+              thread-label (:label (last (sort-by :x again)))]
+          (shot! "hints-again")
+          (nested/type! v thread-label)
+          (check "the picked thread id is on the clipboard"
+                 (wait-for 5000 #(= thread-token (str/trim (:out (run "wl-paste" "--no-newline")))))
+                 (pr-str (run "wl-paste" "--no-newline")))
+          (check "picking the thread id opens it in the Inbox (varv inbox goto)"
+                 (wait-for 5000 #(= [(str "inbox goto " thread-token)] (str/split-lines (slurp varv-log))))
+                 (when (fs/exists? varv-log) (slurp varv-log)))
+          (shot! "after-thread-pick"))))
     (catch Exception e (check "the run" false (ex-message e)))
     (finally
       (p/destroy-tree kaj)

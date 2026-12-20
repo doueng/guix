@@ -1,7 +1,8 @@
 #!/usr/bin/env snabb
-;; Cmd+Y: label the URLs, paths and hashes on every visible Kaj pane in
-;; segel's hint overlay, then copy the one picked (and open it if it is a
-;; web URL), as Rex's hints did. Kaj finds the tokens (`kaj ctl hints <pane>`,
+;; Cmd+Y: label the URLs, paths, hashes and varv thread ids (T463) on every
+;; visible Kaj pane in segel's hint overlay, then copy the one picked and open
+;; it: a web URL in the browser, as Rex's hints did, and a thread id in the
+;; varv Inbox (`varv inbox goto`, as a notification's click does; T635). Kaj finds the tokens (`kaj ctl hints <pane>`,
 ;; physical pixels within the pane); this places them on screen.
 (ns kaj-hints
   (:require [babashka.classpath :as cp]
@@ -58,6 +59,8 @@
 
 (defn web-url? [text] (boolean (re-matches #"https?://[^\s'\"()]+" text)))
 
+(defn thread-id? [text] (boolean (re-matches #"T\d+" text)))
+
 (defn notify! [text]
   (p/process ["notify-send" "-a" "Kaj" "-t" "2500" "Kaj" text] {:out :discard :err :discard}))
 
@@ -70,9 +73,9 @@
 
 (defn copy! [text]
   @(p/process ["wl-copy" "--" text] {:out :discard :err :discard})
-  (when (web-url? text)
-    (p/process ["xdg-open" text] {:out :discard :err :discard}))
-  (notify! (str "Copied: " (subs text 0 (min 40 (count text))))))
+  (cond (web-url? text) (p/process ["xdg-open" text] {:out :discard :err :discard})
+        (thread-id? text) (p/process ["varv" "inbox" "goto" text] {:out :discard :err :discard}))
+  (notify! (str (if (thread-id? text) "Opened in the Inbox: " "Copied: ") (subs text 0 (min 40 (count text))))))
 
 (defn main! []
   (let [monitor (first (filter :focused (segel/monitors)))
