@@ -15,6 +15,9 @@ const sys = @import("sys");
 const edn = @import("edn.zig");
 const config = @import("config.zig");
 const engine = @import("engine.zig");
+// perf is set by zig build sim-test -Dsim-perf: timing budgets fail on a
+// machine loaded by other work, so only a run by hand checks them (T436).
+const sim_options = @import("sim_options");
 
 const test_cfg_src =
     \\{:escape [:lctl :spc :esc] :hold-ms 200
@@ -188,15 +191,25 @@ fn runDet(gpa: std.mem.Allocator, seed: u64, profile: sim.FaultProfile, steps: u
     return runSeed(gpa, seed, profile, steps, opts, null);
 }
 
-test "Stage 2 roder: 10,000 seeds pass balance, supp=0, idle liveness, and reach in < 5 s" {
-    const t0 = sys.monotonicNs();
-    var reach: Reach = .{};
+fn runTenThousandSeeds(reach: *Reach) !void {
     for (0..10_000) |i| {
-        var summary = try runSeed(std.testing.allocator, 1 + i, sim.FaultProfile.clean(), 24, .{ .record_checkpoints = false }, &reach);
+        var summary = try runSeed(std.testing.allocator, 1 + i, sim.FaultProfile.clean(), 24, .{ .record_checkpoints = false }, reach);
         summary.deinit(std.testing.allocator);
     }
+}
+
+test "perf: 10,000 roder sim seeds run in < 5 s" {
+    if (!sim_options.perf) return error.SkipZigTest;
+    var reach: Reach = .{};
+    const t0 = sys.monotonicNs();
+    try runTenThousandSeeds(&reach);
     const elapsed_ms = (sys.monotonicNs() - t0) / std.time.ns_per_ms;
     try std.testing.expect(elapsed_ms < 5_000);
+}
+
+test "Stage 2 roder: 10,000 seeds pass balance, supp=0, idle liveness, and reach" {
+    var reach: Reach = .{};
+    try runTenThousandSeeds(&reach);
     try std.testing.expect(reach.tap_hold_before_deadline > 0);
     try std.testing.expect(reach.tap_hold_at_deadline > 0);
     try std.testing.expect(reach.touch_resolved_pending > 0);

@@ -39,6 +39,10 @@ pub fn build(b: *std.Build) void {
     });
     sim_tmod.addImport("sim", virke_sim.module("sim"));
     sim_tmod.addImport("sys", virke_sim.module("sys"));
+    // -Dsim-perf also runs the timing budget tests, left out by default (T436).
+    const sim_opts = b.addOptions();
+    sim_opts.addOption(bool, "perf", b.option(bool, "sim-perf", "Also run the sim-test timing budgets") orelse false);
+    sim_tmod.addOptions("sim_options", sim_opts);
     const sim_tests = b.addTest(.{ .root_module = sim_tmod });
     const run_sim_tests = b.addRunArtifact(sim_tests);
     b.step("sim-test", "Stage 2 deterministic simulation tests for roder engine (10k seeds)").dependOn(&run_sim_tests.step);
