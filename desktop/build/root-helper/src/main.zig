@@ -1012,6 +1012,16 @@ fn addEpoll(fd: i32, tag: u64) void {
 
 const Tag = enum(u64) { inotify, proc, listen };
 
+/// A fresh j313-schedd starts with empty class_map/cgroup_map, so every
+/// process and heavy leaf is tagged again as soon as the new pins are open.
+fn retagOnReopen() void {
+    if (cfg.root.len != 0) return;
+    sched_bpf.refresh();
+    if (!sched_bpf.takeReopened()) return;
+    protectAll();
+    sweepLeaves();
+}
+
 fn loop() noreturn {
     epfd = @intCast(linux.epoll_create1(linux.EPOLL.CLOEXEC));
     addEpoll(inotify, @intFromEnum(Tag.inotify));
@@ -1019,7 +1029,10 @@ fn loop() noreturn {
     addEpoll(listen_sock, @intFromEnum(Tag.listen));
     var events: [8]linux.epoll_event = undefined;
     while (true) {
-        const rc = linux.epoll_wait(epfd, &events, events.len, -1);
+        // Wake at least every 5 s: a j313-schedd respawn re-pins empty maps
+        // without any event root-helper watches.
+        const rc = linux.epoll_wait(epfd, &events, events.len, 5000);
+        retagOnReopen();
         if (!ok(rc)) continue;
         for (events[0..rc]) |ev| switch (@as(Tag, @enumFromInt(ev.data.u64))) {
             .inotify => onInotify(),

@@ -104,7 +104,7 @@ struct j313_stats {
     __u64 preempt_kicks;               /* SCX_KICK_PREEMPT count            */
     __u64 starve_boosts;               /* >250 ms anti-starvation boosts    */
     __u64 p_spills;                    /* BATCH_BG run on P-core in COOL_AC */
-    __u64 affinity_fallbacks;          /* pinned tasks routed via GLOBAL    */
+    __u64 affinity_fallbacks;          /* pinned tasks from skipped DSQs    */
     __u64 wake_lat_buckets[J313_LAT_BUCKETS]; /* <50u,<200u,<500u,<1m,<2m,<5m,<15m,>=15m */
 };
 

@@ -71,6 +71,17 @@ pub fn build(b: *std.Build) void {
     abi_test_mod.addImport("abi_c", tc_abi.createModule());
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = abi_test_mod })).step);
 
+    // Deterministic simulation of j313_route.h (the BPF enqueue/dispatch policy).
+    const sim_test_mod = b.createModule(.{
+        .root_source_file = b.path("src/sched_sim_test.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+    });
+    sim_test_mod.addIncludePath(b.path("src"));
+    sim_test_mod.addCSourceFile(.{ .file = b.path("src/route_export.c"), .flags = &.{ "-std=c11", "-Wall", "-Werror" } });
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = sim_test_mod })).step);
+
     const ctl_test_mod = b.createModule(.{
         .root_source_file = b.path("src/ctl.zig"),
         .target = b.graph.host,

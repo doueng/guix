@@ -5,10 +5,12 @@
  *                             -> NORMAL (when cool) -> BATCH_BG (COOL_AC only)
  *   Icestorm  E-cores (0..3): RT_INTERACTIVE -> NORMAL -> BATCH_BG
  *                             -> FOCUSED -> COMPOSITOR
+ * A cluster still drains its own pinned tasks from DSQs it skips, and a DSQ
+ * whose head waited > 250 ms goes first (j313_route.h).
  *
  * Fail-open safety:
  *   - 5 s strict watchdog (.timeout_ms = 5000) auto-ejects to EEVDF on stall
- *   - 250 ms anti-starvation floor on BATCH_BG
+ *   - 250 ms anti-starvation floor across DSQs, plus vtime boost on BATCH_BG
  *   - Stale focus_map (>500 ms) disables focus/vblank boost cleanly
  *   - Stale policy_map (>15 s) degrades to safe E-only COOL_BAT policy
  *   - Explicit CPU affinity (e.g. virke pinFast on CPU 7) always respected
@@ -29,6 +31,12 @@
 
 #define __BPF__ 1
 #include "j313_abi.h"
+#include "j313_route.h"
+
+/* The iterator bpf_for_each declares, as sched_ext's common.bpf.h names it. */
+#ifndef BPF_FOR_EACH_ITER
+#define BPF_FOR_EACH_ITER (&___it)
+#endif
 
 #ifndef PF_KTHREAD
 #define PF_KTHREAD 0x00200000
@@ -363,17 +371,6 @@ void BPF_STRUCT_OPS(j313_enqueue, struct task_struct *p, u64 enq_flags)
         return;
     }
 
-    /* Affinity safety: if BATCH_BG is pinned exclusively to P-cores (e.g. pinFast),
-     * route to SCX_DSQ_GLOBAL so it can never strand when P-cores skip DSQ_BATCH_BG. */
-    bool can_e = can_run_e(p);
-    bool can_p = can_run_p(p);
-    if (cls == CLS_BATCH_BG && !can_e && can_p) {
-        scx_bpf_dsq_insert(p, SCX_DSQ_GLOBAL, 4000000ULL, enq_flags);
-        if (st)
-            st->affinity_fallbacks++;
-        return;
-    }
-
     if (cls == CLS_RT_INTERACTIVE) {
         scx_bpf_dsq_insert(p, DSQ_RT_INTERACTIVE, 2000000ULL, enq_flags);
         s32 cpu = scx_bpf_pick_idle_cpu(p->cpus_ptr, 0);
@@ -417,13 +414,47 @@ void BPF_STRUCT_OPS(j313_enqueue, struct task_struct *p, u64 enq_flags)
 
     /* CLS_FOCUSED or CLS_NORMAL */
     __u64 slice = 4000000ULL;
-    __u64 dsq = (cls == CLS_FOCUSED) ? DSQ_FOCUSED : DSQ_NORMAL;
+    __u64 dsq = j313_enqueue_dsq(cls);
     __u32 idx = (cls == CLS_FOCUSED) ? CLS_FOCUSED : CLS_NORMAL;
     __u64 base = vtime_now[idx];
     __u64 vtime = p->scx.dsq_vtime;
     if (!vtime || vtime_before(vtime, base - slice))
         vtime = base - slice;
     scx_bpf_dsq_insert_vtime(p, dsq, slice, vtime, enq_flags);
+}
+
+/* Bit (1 << dsq) for every DSQ whose head has waited past J313_STARVE_NS. */
+static __always_inline __u32 starved_dsqs(__u64 now)
+{
+    __u32 mask = 0;
+    __u64 dsq;
+    for (dsq = DSQ_RT_INTERACTIVE; dsq <= DSQ_BATCH_BG; dsq++) {
+        struct task_struct *head = scx_bpf_dsq_peek(dsq);
+        if (!head)
+            continue;
+        struct j313_task_ctx *tctx = bpf_task_storage_get(&task_ctx_map, head, 0, 0);
+        if (tctx && tctx->enqueued_ns && now > tctx->enqueued_ns &&
+            (now - tctx->enqueued_ns) > J313_STARVE_NS)
+            mask |= 1U << dsq;
+    }
+    return mask;
+}
+
+/* Move the first task in dsq that may run on cpu but on no CPU of the other
+ * cluster; move_to_local would take an E-capable head onto a P-core. */
+static __always_inline bool move_pinned_to_local(__u64 dsq, s32 cpu)
+{
+    struct task_struct *p;
+    bool p_side = is_p_core(cpu);
+    bpf_for_each(scx_dsq, p, dsq, 0) {
+        if (!bpf_cpumask_test_cpu(cpu, p->cpus_ptr))
+            continue;
+        if (p_side ? can_run_e(p) : can_run_p(p))
+            continue;
+        if (scx_bpf_dsq_move(BPF_FOR_EACH_ITER, p, SCX_DSQ_LOCAL, 0))
+            return true;
+    }
+    return false;
 }
 
 void BPF_STRUCT_OPS(j313_dispatch, s32 cpu, struct task_struct *prev)
@@ -435,56 +466,26 @@ void BPF_STRUCT_OPS(j313_dispatch, s32 cpu, struct task_struct *prev)
     __u32 reg = effective_regime(pol, now);
     bool spill = allow_p_spill(pol, now);
 
-    if (is_p_core(cpu)) {
-        if (scx_bpf_dsq_move_to_local(DSQ_RT_INTERACTIVE)) {
-            if (st) st->dispatches[CLS_RT_INTERACTIVE]++;
-            return;
-        }
-        if (scx_bpf_dsq_move_to_local(DSQ_COMPOSITOR)) {
-            if (st) st->dispatches[CLS_COMPOSITOR]++;
-            return;
-        }
-        if (scx_bpf_dsq_move_to_local(DSQ_FOCUSED)) {
-            if (st) st->dispatches[CLS_FOCUSED]++;
-            return;
-        }
-        if (reg < REGIME_WARM) {
-            if (scx_bpf_dsq_move_to_local(DSQ_NORMAL)) {
-                if (st) st->dispatches[CLS_NORMAL]++;
-                return;
-            }
-        }
-        if (spill) {
-            if (scx_bpf_dsq_move_to_local(DSQ_BATCH_BG)) {
-                if (st) {
-                    st->dispatches[CLS_BATCH_BG]++;
+    __u32 order[J313_NR_ORDER];
+    __u32 n = j313_dispatch_order(is_p_core(cpu), reg, spill, starved_dsqs(now), order);
+    __u32 i;
+    for (i = 0; i < J313_NR_ORDER; i++) {
+        if (i >= n)
+            break;
+        __u64 dsq = order[i] & J313_DSQ_MASK;
+        bool pinned = order[i] & J313_PINNED_ONLY;
+        if (dsq < DSQ_RT_INTERACTIVE || dsq > DSQ_BATCH_BG)
+            continue;
+        if (pinned ? move_pinned_to_local(dsq, cpu) : scx_bpf_dsq_move_to_local(dsq)) {
+            if (st) {
+                st->dispatches[dsq - DSQ_RT_INTERACTIVE]++;
+                if (pinned)
+                    st->affinity_fallbacks++;
+                else if (dsq == DSQ_BATCH_BG && is_p_core(cpu))
                     st->p_spills++;
-                }
             }
+            return;
         }
-        /* Otherwise leave Firestorm idle so apple_idle enters CPU PD (>10 ms). */
-        return;
-    }
-
-    /* Icestorm E-cores (0..3): overflow RT, general work, and all batch. */
-    if (scx_bpf_dsq_move_to_local(DSQ_RT_INTERACTIVE)) {
-        if (st) st->dispatches[CLS_RT_INTERACTIVE]++;
-        return;
-    }
-    if (scx_bpf_dsq_move_to_local(DSQ_NORMAL)) {
-        if (st) st->dispatches[CLS_NORMAL]++;
-        return;
-    }
-    if (scx_bpf_dsq_move_to_local(DSQ_BATCH_BG)) {
-        if (st) st->dispatches[CLS_BATCH_BG]++;
-        return;
-    }
-    if (scx_bpf_dsq_move_to_local(DSQ_FOCUSED)) {
-        if (st) st->dispatches[CLS_FOCUSED]++;
-        return;
-    }
-    if (scx_bpf_dsq_move_to_local(DSQ_COMPOSITOR)) {
-        if (st) st->dispatches[CLS_COMPOSITOR]++;
     }
 }
 
