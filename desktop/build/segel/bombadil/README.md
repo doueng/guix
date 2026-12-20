@@ -19,4 +19,5 @@ Terminal-mode [Bombadil](https://github.com/antithesishq/bombadil) property harn
 - `segel-tty.ts` — Bombadil temporal properties and action weights
 - `probe.c` — Wayland SHM client reporting configures, input, popups
 - `vkbd.c` — virtual keyboard sending evdev codes under a US keymap
+- key `i` replays a real touchpad log (ChromiumOS touchpad-tests on the M1 pad) through `segel.core/replay-input-trace!`; `run.bb` builds them with segel's `test/touch_corpus.bb` from `SEGEL_SRC` (default `~/projects/segel`), and `buttonsComeUp` checks that no probe is left with a button down
 - `build.bb` — builds `probe` and `vkbd` into `~/.cache/segel-bombadil/<hash>`

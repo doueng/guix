@@ -34,6 +34,7 @@ export const noSegelErrors = always(() => !has("segel-error"));
 export const noWallpaperCpuLeak = always(() => !has("wp-cpu-leak"));
 export const noBufferFdLeak = always(() => !has("fd-leak"));
 export const noStrayKeyRelease = always(() => !has("stray-release"));
+export const buttonsComeUp = always(() => !has("button-stuck"));
 
 const settles = (kind: string, secs: number) =>
   always(now(() => has(kind)).implies(eventually(() => !has(kind)).within(secs, "seconds")));
@@ -63,6 +64,7 @@ export const drive = weighted([
   [2, keys("pP")],
   [1, keys("gzT")],
   [3, keys("c")],
+  [3, keys("i")],
   [5, keys("abdey")],
   [4, keys("Y")],
   [1, keys("ow\x1b")],

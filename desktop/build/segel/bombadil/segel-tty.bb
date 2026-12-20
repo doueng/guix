@@ -17,6 +17,13 @@
             (fs/create-dirs parent)
             (str (fs/create-temp-dir {:dir parent :prefix "run-"}))))
 (def strict (some #{"--strict"} *command-line-args*))
+;; Real touchpad logs (segel's test/touch_corpus.bb build): key i replays one.
+(def corpus (vec (sort (map str (some-> (or (arg "--corpus") (System/getenv "SEGEL_TTY_CORPUS"))
+                                        not-empty (fs/glob "*.evtrace"))))))
+(def corpus-names (into {} (some-> (or (arg "--corpus") (System/getenv "SEGEL_TTY_CORPUS")) not-empty
+                                   (fs/path "manifest.tsv") str (#(when (fs/exists? %) (slurp %)))
+                                   str/split-lines (->> (map #(str/split % #"\t")) (map (juxt first second))))))
+(def last-pointer (atom 0))
 (def real-kinds (vec (remove str/blank? (str/split (or (arg "--real") (System/getenv "SEGEL_TTY_REAL") "") #","))))
 (def rng (java.util.Random. (Long/parseLong (or (arg "--seed") (System/getenv "SEGEL_TTY_SEED") "1"))))
 (defn pick [xs] (when (seq xs) (nth (vec xs) (.nextInt rng (count xs)))))
@@ -69,7 +76,11 @@
              "SEGEL_LOG" "1"
              "PATH" (str shim ":" (System/getenv "PATH")))))
 
-(def client-env (assoc base-env "WAYLAND_DISPLAY" "wayland-0"))
+;; segel takes the first free wayland-N in RUNTIME (segel-native starts at 1).
+(defn client-env []
+  (assoc base-env "WAYLAND_DISPLAY"
+         (or (some->> (fs/list-dir runtime) (map (comp str fs/file-name)) (filter #(re-matches #"wayland-\d+" %)) sort first)
+             "wayland-0")))
 
 (def segel (atom nil))
 (def segel-exit (atom nil))
@@ -113,7 +124,7 @@
     (let [n (swap! next-probe inc)
           cls (str "probe." n)
           proc (own! (p/process [probe-bin cls (str "probe " n) (format "%06x" (.nextInt rng 0xffffff))]
-                          {:env client-env :in :stream :out :stream :err (str root "/probe-" n ".err")}))]
+                          {:env (client-env) :in :stream :out :stream :err (str root "/probe-" n ".err")}))]
       (swap! probes assoc n {:proc proc :class cls :lines [] :born (System/currentTimeMillis)})
       (future (try (with-open [r (io/reader (:out proc))]
                      (doseq [l (line-seq r)] (probe-line! n l)))
@@ -143,7 +154,7 @@
           _ (loop [i 0] (when (and (< i 50) (not (fs/exists? (str dir "/bus")))) (Thread/sleep 50) (recur (inc i))))
           real-home (System/getProperty "user.home")
           ;; Flatpak portal looks up instances in the real XDG_RUNTIME_DIR; pass segel's socket by full path.
-          env (assoc client-env
+          env (assoc (client-env)
                      "XDG_RUNTIME_DIR" (System/getenv "XDG_RUNTIME_DIR")
                      "WAYLAND_DISPLAY" (str runtime "/wayland-0")
                      "HOME" real-home
@@ -184,7 +195,7 @@
 (def vkbd-replies (java.util.concurrent.LinkedBlockingQueue.))
 
 (defn start-vkbd! []
-  (let [proc (own! (p/process [vkbd-bin] {:env client-env :in :stream :out :stream :err (str root "/vkbd.err")}))]
+  (let [proc (own! (p/process [vkbd-bin] {:env (client-env) :in :stream :out :stream :err (str root "/vkbd.err")}))]
     (reset! vkbd proc)
     (future (try (with-open [r (io/reader (:out proc))]
                    (doseq [l (line-seq r)] (.put vkbd-replies l)))
@@ -275,7 +286,12 @@
       \T (some-> (any-probe) (tell! (str "title " (apply str (repeat (.nextInt rng 300) "\u00e9")))))
       \c (let [x (.nextInt rng 1600) y (.nextInt rng 1000)]
            (ctl (str "(do (segel.core/inject-pointer! " x " " y ") (segel.core/inject-button! 272 true) (segel.core/inject-button! 272 false))"))
+           (reset! last-pointer (System/currentTimeMillis))
            (str "click " x "," y))
+      \i (when-let [f (pick corpus)]
+           (let [r (ctl (str "(segel.core/replay-input-trace! " (pr-str f) ")"))]
+             (reset! last-pointer (System/currentTimeMillis))
+             (str "replay " (get corpus-names (str (fs/file-name f)) (fs/file-name f)) " -> " (pr-str r))))
       (\a \b \d \e \y) (type-key! (str k))
       \Y (let [[mods k] (pick chords)] (chord! mods k) (str "chord " (str/join "+" (conj mods k))))
       \o (str "palette " (ctl "(segel.main/open-palette!)"))
@@ -327,6 +343,10 @@
                       (update s :down (fnil conj #{}) code)
                       (cond-> (update s :down (fnil disj #{}) code)
                         (not (contains? (:down s) code)) (update :stray (fnil conj []) code))))
+                  (str/starts-with? l "ptr button ")
+                  (let [[_ _ b st] (str/split l #" ")]
+                    (update s :btn (fnil (if (= st "1") conj disj) #{}) b))
+                  (= l "ptr leave") (assoc s :btn #{})
                   (str/starts-with? l "error protocol") (assoc s :proto-error l)
                   :else s))
           {} lines))
@@ -364,6 +384,9 @@
         (when (and (not dead-at) (:cfg st) (> (- now born) 1500) (not (classes class))) (conj! bad ["client-unmapped" class]))
         (when (and dead-at (> (- now dead-at) 1500) (classes class)) (conj! bad ["window-leak" class]))
         (when (:proto-error st) (conj! bad ["protocol-error" class (:proto-error st)]))
+        ;; Every finger and button is up at the end of a click or a replayed log.
+        (when (and (not dead-at) (seq (:btn st)) (> (- now @last-pointer) 2000))
+          (conj! bad ["button-stuck" class (sort (:btn st))]))
         (when (and strict (seq (:stray st))) (conj! bad ["stray-release" class (:stray st)]))
         (when (and (not dead-at) (:kbd st) (> (- now (or (:acted @last-frames) 0)) 600)
                    (not= class (:class (by-id focused))))

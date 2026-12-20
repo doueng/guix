@@ -25,6 +25,16 @@
     (when-not (zero? (:exit r)) (println "probe and vkbd did not build") (System/exit 1))
     (str/trim (:out r))))
 
+(defn corpus!
+  "Build segel's touchpad replay corpus into ROOT/corpus (key i replays a
+  trace); SEGEL_SRC is the segel checkout, else ~/projects/segel. nil without one."
+  [root]
+  (let [src (or (System/getenv "SEGEL_SRC") (str (fs/home) "/projects/segel"))
+        out (str root "/corpus")]
+    (when (fs/exists? (str src "/test/touch_corpus.bb"))
+      (let [r (p/sh {:dir src :err :inherit} "snabb" "test/touch_corpus.bb" "build" out)]
+        (when (zero? (:exit r)) out)))))
+
 (defn tail-keys [root n]
   (let [f (some->> (fs/glob root "run-*/tty.log") (sort-by #(fs/last-modified-time %)) last str)]
     (when (and f (fs/exists? f))
@@ -56,8 +66,10 @@
         trace (str root "/trace.bin")
         segel (segel-bin)
         bins (bin-dir)
+        corpus (corpus! root)
         sut (concat ["snabb" (str here "/segel-tty.bb") "--segel" segel "--bin" bins "--root" (str root "/tty") "--seed" seed
                      "--real" (opt "--real" "")]
+             (when corpus ["--corpus" corpus])
              (when (flag? "--strict") ["--strict"]))
         common ["--specification" (str here "/segel-tty.ts") "--columns" "140" "--rows" "40" "--quiescence-timeout-ms" "250"]
         cmd (if shrink
