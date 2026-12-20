@@ -149,8 +149,9 @@
    :paths ["desktop/build/snabb/**" "modules/engstrand/packages/snabb.scm"]
    :slow ["make build NAME=home"]}
   {:name "sway fallback"
-   :paths ["desktop/configs/sway/**"]
-   :checks ["WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WAYLAND_DISPLAY= sway -C -c desktop/configs/sway/config"]}
+   :paths ["desktop/configs/sway/**" "desktop/build/sway/**"]
+   :checks ["WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WAYLAND_DISPLAY= sway -C -c desktop/configs/sway/config"
+            "snabb desktop/build/sway/fallback-test.bb"]}
   {:name "segel"
    :paths ["modules/engstrand/packages/segel.scm" "desktop/configs/segel/**"]
    :slow ["guix build -L modules -e '(@ (engstrand packages segel) segel)'"]}

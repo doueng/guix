@@ -9,7 +9,10 @@ input type:touchpad {
 exec dbus-update-activation-environment WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP
 exec /run/current-system/profile/libexec/polkit-gnome-authentication-agent-1
 
-bindsym $mod+Return exec ~/.local/bin/mux-terminal
+# Recovery must not depend on Kaj, snabb or stowed ~/.local/bin scripts, so
+# Cmd+Return opens the Guix-profile ghostty; Kaj stays one chord away.
+bindsym $mod+Return exec ghostty
+bindsym $mod+Shift+Return exec ~/.local/bin/mux-terminal
 bindsym $mod+t exec ghostty
 bindsym $mod+c exec ~/.local/bin/chrome-unified
 bindsym $mod+i exec ~/.local/bin/varv-popup
