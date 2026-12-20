@@ -57,13 +57,13 @@
                             :repl #{"heavy.clj" "acp.clj" "bb.edn"}}
                     :ports {301 "/c/router/repl.port" 401 "/c/super-W9/repl.port"}})))
 
-(def protected-ids #{"kaj" "ca-env" "varv:host" "home:varv-host" "boot" "system:guix-daemon" "ghostty:74" "tern:73" "segel"})
+(def protected-ids #{"ca-env" "varv:host" "home:varv-host" "boot" "system:guix-daemon" "ghostty:74" "tern:73" "segel"})
 
 (def policy-results
   [["a fresh system has no stale or down row"
     (not-any? #(#{:stale :down} (:state %)) (stale/assess base))]
 
-   ["invariant: refresh never auto-restarts kaj, varv-host, boot, non-restartable system services, old-bin Ghostty, unregistered Tern, or core-changed segel"
+   ["invariant: refresh never auto-restarts kaj (a stale kaj is only ever handed to the new build by kaj reload, which keeps its shells), varv-host, boot, non-restartable system services, old-bin Ghostty, unregistered Tern, or core-changed segel"
     (prop-ok? 40
       (prop/for-all [boot-diff (gen/elements [nil :kernel :initrd :args :firmware])
                      kaj-old? gen/boolean
@@ -102,6 +102,8 @@
               auto-ids (set (map :id auto))
               runs (map #(get-in % [:fix :run]) auto)]
           (and (empty? (filter protected-ids auto-ids))
+               (every? #(= [:kaj-reload] (get-in % [:fix :run])) (filter #(= "kaj" (:id %)) auto))
+               (= kaj-old? (contains? auto-ids "kaj"))
                (not-any? #(= "varv-host" (last %)) runs)
                (not-any? #(= "kaj" (last %)) runs)
                (not-any? #(#{"varv:controller" "varv:super-W9"} (:id %)) (concat auto manual))))))]

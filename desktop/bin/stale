@@ -218,7 +218,13 @@
     :kill (apply kill-leftover! args)
     :tern-restart (tern-restart! (first args))
     :tern-reload (tern-reload! (first args))
-    :segel-reload (run [segel-bin "reload"] {:extra-env env})))
+    :segel-reload (run [segel-bin "reload"] {:extra-env env})
+    ;; Exit 2: no handoff is possible (another state layout, or a kaj from before live
+    ;; reload). Nothing is wrong and nothing ran, so this is a note, not a failure.
+    :kaj-reload (let [r (run ["kaj" "reload"] {:extra-env env})]
+                  (if (= 2 (:exit r))
+                    {:exit 0 :scheduled (str (str/trim (str (:out r))) "; " stale/kaj-restart-manual)}
+                    r))))
 
 (def only (seq (rest *command-line-args*)))
 

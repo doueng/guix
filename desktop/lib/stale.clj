@@ -16,7 +16,9 @@
     :inputs ["/etc/roder"]
     :fix {:cmd "roder reload" :run [:sh "roder" "reload"]}}
    {:id "kaj" :label "kaj server" :argv0 #"^kaj$" :arg #"^server$" :profile-bin "kaj"
-    :fix {:cmd "restart kaj (Cmd+Space -> Restart Kaj)" :manual kaj-restart-manual}}
+    ;; kaj reload hands the daemon to the new build in place; a build whose state
+    ;; layout differs refuses it, and only then does Kaj need the restart.
+    :fix {:cmd "kaj reload (tabs, shells and scrollback stay)" :run [:kaj-reload]}}
    {:id "tern" :label "Tern" :exe #"/bin/tern$" :profile-bin "tern" :own-rows true}])
 
 (defn store-items [s]
@@ -211,7 +213,7 @@
                       (filter #(matches? spec %) (:procs facts))))))
 
 (def segel-restart-manual
-  "segel restart closes every window, though you stay logged in; segel then reopens Chrome and Kaj panes where they were")
+  "segel restart closes every window but Kaj's, whose shells stay and reconnect; you stay logged in and segel reopens Chrome where it was")
 
 (defn segel-fix [{:keys [running profile]}]
   (cond (and running profile (= running profile)) nil
