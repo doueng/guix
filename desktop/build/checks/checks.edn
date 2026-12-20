@@ -43,7 +43,8 @@
   {:name "segel bombadil"
    :paths ["desktop/build/segel/bombadil/**" "modules/engstrand/packages/segel.scm" "modules/engstrand/packages/bombadil.scm"]
    :checks ["snabb desktop/build/segel/bombadil/build.bb"]
-   :slow ["snabb desktop/build/segel/bombadil/run.bb --time 120"]}
+   :slow ["snabb desktop/build/segel/bombadil/run.bb --time 120"
+          "snabb desktop/build/segel/bombadil/run.bb --suite pointer --time 180"]}
   {:name "guix home"
    :paths ["modules/engstrand/features/**" "modules/engstrand/packages/**"
            "modules/engstrand/asahi/{home-sound,beatdrop,sound,video}.scm"

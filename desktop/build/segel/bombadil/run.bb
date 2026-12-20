@@ -65,13 +65,16 @@
         root (str (fs/create-temp-dir {:prefix "segel-bombadil-"}))
         trace (str root "/trace.bin")
         segel (segel-bin)
-        bins (bin-dir)
-        corpus (corpus! root)
-        sut (concat ["snabb" (str here "/segel-tty.bb") "--segel" segel "--bin" bins "--root" (str root "/tty") "--seed" seed
-                     "--real" (opt "--real" "")]
-             (when corpus ["--corpus" corpus])
-             (when (flag? "--strict") ["--strict"]))
-        common ["--specification" (str here "/segel-tty.ts") "--columns" "140" "--rows" "40" "--quiescence-timeout-ms" "250"]
+        pointer? (= "pointer" (opt "--suite" "wm"))
+        corpus (when-not pointer? (corpus! root))
+        sut (if pointer?
+              ["snabb" (str here "/pointer-tty.bb") "--segel" segel "--root" (str root "/tty") "--seed" seed]
+              (concat ["snabb" (str here "/segel-tty.bb") "--segel" segel "--bin" (bin-dir) "--root" (str root "/tty") "--seed" seed
+                       "--real" (opt "--real" "")]
+                      (when corpus ["--corpus" corpus])
+                      (when (flag? "--strict") ["--strict"])))
+        common ["--specification" (str here (if pointer? "/pointer-tty.ts" "/segel-tty.ts")) "--columns" "140" "--rows" "40"
+                "--quiescence-timeout-ms" (if pointer? "1500" "250")]
         cmd (if shrink
               (concat ["bombadil" "terminal" "shrink" "--trace" shrink "--output-path" trace
                        "--time-limit" (str time-s "s")]
