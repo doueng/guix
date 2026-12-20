@@ -279,6 +279,15 @@
        :verify-digest sha512
        :changelog "https://antigravity.google/"})
 
+    ;; pkgs.tailscale.com/stable lags GitHub releases (1.106.7 tagged, stable
+    ;; still 1.106.6), and the recipe downloads from there.
+    "tailscale"
+    (let [{:keys [TarballsVersion Tarballs]} body]
+      (when-not (and (re-matches #"[0-9]+(\.[0-9]+)+" (str TarballsVersion)) (:arm64 Tarballs))
+        (throw (ex-info (str "unexpected tailscale manifest at " url) {:version TarballsVersion})))
+      {:latest TarballsVersion
+       :changelog "https://tailscale.com/changelog"})
+
     (throw (ex-info (str "unsupported json-manifest format: " format) {:format format}))))
 
 (defn check-json-manifest [{:keys [check current build] :as item}]

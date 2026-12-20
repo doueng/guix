@@ -183,9 +183,11 @@
 
 (package
   (name "tailscale")
-  (version "1.106.3")
-  (hash "1jzjyhp40pbaplvmk7gqqanha294vc3d807w3h1vd36bkw392bnh")
-  (check (github-release (repo "tailscale/tailscale") (prefix "v")))
+  (version "1.106.6")
+  (hash "0a0cxm9pilsbm2xl0w89w6wxhi31k1p9j3h384ia07n54x8w5b3n")
+  (check (json-manifest
+           (url "https://pkgs.tailscale.com/stable/?mode=json")
+           (format "tailscale")))
   (rebuild "home" "system"))
 
 (package
