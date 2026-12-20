@@ -22,6 +22,7 @@ const pty = @import("pty.zig");
 const wayland = @import("wayland.zig");
 const segel_ipc = @import("segel_ipc.zig");
 const osc7577 = @import("osc7577.zig");
+const profile = @import("profile.zig");
 const reload = @import("reload.zig");
 const edit_scrollback = @import("edit_scrollback.zig");
 
@@ -33,7 +34,8 @@ fn handleSignal(_: linux.SIG) callconv(.c) void {
 
 fn runtimeDir(buf: *[256]u8) []const u8 {
     const xdg = sys.getenv("XDG_RUNTIME_DIR") orelse "/tmp";
-    return std.fmt.bufPrint(buf, "{s}/kaj", .{xdg}) catch "/tmp/kaj";
+    var sfx: [24]u8 = undefined;
+    return std.fmt.bufPrint(buf, "{s}/kaj{s}", .{ xdg, profile.dirSuffix(&sfx, profile.name()) }) catch "/tmp/kaj";
 }
 
 fn resolveSocketPath(rdir: []const u8, buf: *[300]u8) ![]const u8 {
@@ -49,7 +51,8 @@ fn resolveSocketPath(rdir: []const u8, buf: *[300]u8) ![]const u8 {
 
 fn stateDir(buf: *[256]u8) []const u8 {
     const home = sys.getenv("HOME") orelse "/tmp";
-    return std.fmt.bufPrint(buf, "{s}/.local/state/kaj", .{home}) catch "/tmp/kaj-state";
+    var sfx: [24]u8 = undefined;
+    return std.fmt.bufPrint(buf, "{s}/.local/state/kaj{s}", .{ home, profile.dirSuffix(&sfx, profile.name()) }) catch "/tmp/kaj-state";
 }
 
 fn nowMs() i64 {
@@ -130,6 +133,7 @@ pub const Daemon = struct {
 
     fn init(gpa: std.mem.Allocator) !Daemon {
         var d: Daemon = .{ .gpa = gpa };
+        d.next_pane_id = profile.firstPaneId(profile.name());
         const rdir = runtimeDir(&d.rdir_buf);
         d.rdir_len = rdir.len;
         checkpoint.ensureDir0700(rdir);

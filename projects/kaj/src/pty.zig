@@ -158,7 +158,7 @@ pub fn spawnPty(
     var env_n: usize = 0;
     const overrides = [_][]const u8{
         "TERM=", "COLORTERM=", "TERM_PROGRAM=", "KAJ_PANE=", "OSC7577_TOKEN=",
-        "SGTG2_SOCKET=", "KAJ_NATIVE_FD=",
+        "SGTG2_SOCKET=", "KAJ_NATIVE_FD=", "KAJ_PROFILE=",
     };
     for (sys.environ()) |ep| {
         if (env_n >= 245) break;

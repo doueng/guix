@@ -11,6 +11,7 @@ const linux = std.os.linux;
 const sys = @import("sys");
 const sgtg2 = @import("sgtg2");
 const limits = @import("limits.zig");
+const profile = @import("profile.zig");
 
 const WL_DISPLAY_ID: u32 = 1;
 
@@ -960,7 +961,8 @@ pub const WaylandClient = struct {
                 if (frac_id != 0) {
                     self.sendWords(self.frac_mgr_id, 1, &.{ frac_id, surf_id }); // get_fractional_scale
                 }
-                self.sendObjString(top_id, 3, "dev.engstrand.KajPane"); // set_app_id
+                var app_buf: [48]u8 = undefined;
+                self.sendObjString(top_id, 3, profile.appId(&app_buf, profile.name())); // set_app_id
                 self.sendObjString(top_id, 2, if (title.len > 0) title else "kaj"); // set_title
 
                 if (self.tag_mgr_id != 0) {

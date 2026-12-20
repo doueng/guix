@@ -8,6 +8,7 @@ const linux = std.os.linux;
 const sys = @import("sys");
 const sgtg2 = @import("sgtg2");
 const checkpoint = @import("checkpoint.zig");
+const profile = @import("profile.zig");
 
 pub const TabSnapshot = struct {
     pane_id: u32,
@@ -73,6 +74,8 @@ pub const SegelIpc = struct {
             const p = std.fmt.bufPrint(&self.ctl_path, "{s}/segel-{s}.sock", .{ xdg, wl }) catch "";
             self.ctl_path_len = p.len;
         }
+        // A profile Kaj (the drop-down) is no tab group of segel's.
+        if (profile.name() != null) self.ctl_path_len = 0;
 
         _ = self.ensureSgtgConnected();
         return self;

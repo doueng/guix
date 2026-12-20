@@ -10,6 +10,8 @@
 ;;   4. Live session isolation (even with a real listening Unix socket at SEGEL_SOCKET,
 ;;      a headless daemon with WAYLAND_DISPLAY="" NEVER connects to it, T558)
 ;;   5. Clean shutdown (SIGTERM only to spawned kaj PID, zero leaked daemon process)
+;;   6. KAJ_PROFILE=drop beside it: own socket, pid and state dir, panes from
+;;      2^20, KAJ_PROFILE kept from its shells, the main daemon's tabs untouched
 ;;
 ;; Usage: KAJ_BIN=zig-out/bin/kaj snabb test/e2e.bb
 (import '[java.net UnixDomainSocketAddress StandardProtocolFamily]
@@ -116,6 +118,17 @@
 
 (def server-proc (atom nil))
 (def server-pid (atom nil))
+(def profile-pid (atom nil))
+
+;; KAJ_PROFILE=drop: segel's drop-down terminal, a second Kaj beside the
+;; main one. It finds its socket through its own runtime dir, not KAJ_SOCKET.
+(defn profile-env []
+  (-> (base-env) (dissoc "KAJ_SOCKET") (assoc "KAJ_PROFILE" "drop")))
+
+(defn profile-ctl [& args]
+  (let [r (apply p/shell {:out :string :err :string :continue true :env (profile-env)}
+                 kaj-bin "ctl" args)]
+    (when (zero? (:exit r)) (json/parse-string (:out r) true))))
 
 (try
   (when-not (fs/executable? kaj-bin)
@@ -212,6 +225,30 @@
           (gate! (zero? @segel-hits)
                  (str "live session isolation (T558): 0 connections to fake SEGEL_SOCKET (got " @segel-hits ")"))))))
 
+  ;; A profile Kaj beside the main one keeps its own socket, pid and
+  ;; state, numbers its panes from 2^20 (segel keys surfaces and kaj-pane-<id>
+  ;; tags by pane id), and does not hand KAJ_PROFILE to its shells.
+  (let [main-before (ctl-json "status")
+        proc (p/process {:env (profile-env) :out :inherit :err :inherit} kaj-bin "server")
+        _ (reset! profile-pid (.pid (:proc proc)))
+        st (poll-until 5000 #(profile-ctl "status"))
+        pid-file (str rt "/kaj-drop/kaj.pid")
+        dp (:id (first (:tabs st)))]
+    (gate! (and (map? st) (fs/exists? (str rt "/kaj-drop/kaj.sock")))
+           "KAJ_PROFILE=drop answers on $XDG_RUNTIME_DIR/kaj-drop/kaj.sock")
+    (gate! (and (fs/exists? pid-file) (= (str @profile-pid) (str/trim (slurp pid-file))))
+           "the profile Kaj writes its own pid file, the main one's untouched")
+    (gate! (fs/directory? (str home-dir "/.local/state/kaj-drop")) "the profile Kaj keeps its own state dir")
+    (gate! (and (int? dp) (>= dp 1048576)) (str "the profile Kaj numbers panes from 2^20 (got " dp ")"))
+    (when (int? dp)
+      (profile-ctl "input" (str dp) (b64 "echo PROFILE=[$KAJ_PROFILE]\r"))
+      (let [r (poll-until 5000 #(let [o (:out (p/shell {:out :string :err :string :continue true :env (profile-env)}
+                                                       kaj-bin "ctl" "read" (str dp)))]
+                                  (when (str/includes? o "PROFILE=[]") o)))]
+        (gate! (boolean r) "a shell in the profile Kaj does not see KAJ_PROFILE")))
+    (gate! (= (mapv :id (:tabs main-before)) (mapv :id (:tabs (ctl-json "status"))))
+           "the main Kaj's tabs are unchanged beside the profile Kaj"))
+
   (catch Exception e
     (gate! false (str "unexpected exception: " (ex-message e))))
   (finally
@@ -225,6 +262,11 @@
         (when-let [proc @server-proc]
           (try @proc (catch Exception _ nil)))
         (gate! (not (pid-alive? pid)) (str "clean shutdown: spawned kaj PID " pid " exited with zero leaks"))))
+    (when-let [pid @profile-pid]
+      (p/shell {:out :string :err :string :continue true} "kill" "-TERM" (str pid))
+      (when-not (poll-until 5000 #(not (pid-alive? pid)))
+        (p/shell {:out :string :err :string :continue true} "kill" "-KILL" (str pid)))
+      (gate! (poll-until 2000 #(not (pid-alive? pid))) (str "the profile Kaj PID " pid " exited")))
     (reset! honeypot-stop true)
     (try (.close honeypot-server) (catch Exception _ nil))
     (try @honeypot-loop (catch Exception _ nil))
