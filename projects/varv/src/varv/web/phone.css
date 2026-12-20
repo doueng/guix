@@ -13,6 +13,15 @@
   font-family: "JetBrains Mono"; font-weight: 700; font-display: swap;
   src: local("JetBrains Mono Bold"), local("JetBrainsMono-Bold"), url(/jetbrains-mono-bold.woff2) format("woff2");
 }
+/* Italic faces too, so emphasis and code comments are drawn, not slanted. */
+@font-face {
+  font-family: "JetBrains Mono"; font-weight: 400; font-style: italic; font-display: swap;
+  src: local("JetBrains Mono Italic"), local("JetBrainsMono-Italic"), url(/jetbrains-mono-italic.woff2) format("woff2");
+}
+@font-face {
+  font-family: "JetBrains Mono"; font-weight: 700; font-style: italic; font-display: swap;
+  src: local("JetBrains Mono Bold Italic"), local("JetBrainsMono-BoldItalic"), url(/jetbrains-mono-bold-italic.woff2) format("woff2");
+}
 :root {
   color-scheme: light;
   --paper: #fff1e5;
@@ -268,7 +277,9 @@ a.ref { color: var(--teal); border-bottom-color: var(--teal); }
 .attach:focus-within { outline: 2px solid var(--teal); outline-offset: 2px; }
 
 
-.app { display: grid; grid-template-columns: 1fr; height: 100dvh; }
+/* On its side a notched phone's sensor housing sits left or right; the
+   paper runs under it but nothing on it does. */
+.app { display: grid; grid-template-columns: 1fr; height: 100dvh; padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
 .list, .detail { height: 100dvh; overflow-y: auto; overscroll-behavior: contain; }
 .list { display: flex; flex-direction: column; }
 .detail { display: none; }
@@ -326,39 +337,52 @@ a.ref { color: var(--teal); border-bottom-color: var(--teal); }
 input.txt, .noted textarea {
   flex: 1; min-width: 0; min-height: 46px; padding: 8px 10px;
   color: var(--ink); background: #fff; border: 1px solid var(--rule); border-radius: 0;
-  font: 16px/1.4 var(--serif); -webkit-appearance: none; resize: vertical;
+  font: 16px/1.4 var(--sans); -webkit-appearance: none; resize: vertical;
 }
 .send { flex: none; min-height: 46px; padding: 0 18px; color: #fff; background: var(--teal); border: 0; font: 600 15px/1 var(--sans); }
 .send:active { background: var(--teal-dark); }
 button:disabled { opacity: 0.5; }
 
-.dh { display: flex; flex-direction: column; gap: 2px; }
-.dh .top { display: flex; align-items: center; gap: 8px; }
 .dh .live { margin-left: auto; }
-.dh h1 { margin: 2px 0; color: var(--black); font: 400 21px/1.25 var(--serif); }
-.meta { color: var(--muted); font: 13px/1.4 var(--sans); }
+/* Only the bar with the way back stays put: a title can run to many lines,
+   and pinned it would leave little screen for the asks under it. */
+.dh { display: contents; }
+.dh .top {
+  position: sticky; top: 0; z-index: 2;
+  display: flex; align-items: baseline; gap: 8px;
+  padding: env(safe-area-inset-top) 14px 0;
+  background: var(--paper); border-bottom: 1px solid var(--rule);
+}
+.dh h1 { max-width: 46rem; margin: 0; padding: 14px 14px 0; color: var(--black); font: 400 22px/1.25 var(--serif); }
+.dh .meta { max-width: 46rem; margin: 0; padding: 6px 14px 14px; border-bottom: 1px solid var(--rule); }
+.meta { color: var(--muted); font: 14px/1.4 var(--sans); }
+.meta .standing { color: var(--black); font-weight: 600; }
+.meta .standing.on-you, .meta .standing.stuck { color: var(--claret); }
 .meta a { color: var(--teal); border: 0; font-weight: 600; }
-.back { min-height: 40px; padding: 0 8px 0 0; color: var(--teal); background: none; border: 0; font: 600 16px/1 var(--sans); }
+.back { min-height: 44px; padding: 0 8px 0 0; color: var(--teal); background: none; border: 0; font: 600 16px/1 var(--sans); }
 .masthead { display: flex; align-items: center; gap: 8px; text-align: left; }
-.body { max-width: 46rem; padding: 12px 14px 96px; }
+.body { max-width: 46rem; padding: 16px 14px calc(env(safe-area-inset-bottom) + 96px); }
 .detail.none .empty { margin-top: 35vh; }
 .ask { margin: 0 0 16px; padding: 12px; background: #fff; border: 1px solid var(--rule); border-top: 4px solid var(--black); }
 .ask.stopped { border-top-color: var(--claret); }
 .kind { color: var(--claret); font: var(--label); letter-spacing: 0.06em; text-transform: uppercase; }
 .q { margin: 6px 0 10px; color: var(--black); font: 600 18px/1.3 var(--serif); white-space: pre-wrap; overflow-wrap: anywhere; }
 .ask details { margin: 0 0 10px; color: var(--ink); font: 15px/1.4 var(--serif); }
-.ask summary { padding: 6px 0; color: var(--teal); font: 600 14px/1 var(--sans); cursor: pointer; }
+.ask summary { padding: 15px 0; color: var(--teal); font: 600 14px/1 var(--sans); cursor: pointer; }
 .detail p, .evidence { white-space: pre-wrap; overflow-wrap: anywhere; }
 .opts { display: flex; flex-direction: column; gap: 8px; }
 .opt {
   display: flex; justify-content: space-between; align-items: center; gap: 8px;
   width: 100%; min-height: 52px; padding: 10px 12px;
-  color: var(--black); background: var(--paper); border: 1px solid var(--rule);
+  /* A border at 3:1 on paper and white, as WCAG asks of a control's edge. */
+  color: var(--black); background: var(--paper); border: 1px solid #8f8680;
   font: 16px/1.3 var(--sans); text-align: left;
 }
+.opt:active { background: var(--wheat); }
 .opt.rec { background: var(--wheat); border-color: var(--teal); box-shadow: inset 4px 0 0 var(--teal); font-weight: 600; }
 .opt.picked { color: #fff; background: var(--teal); border-color: var(--teal); }
 .tag { flex: none; color: var(--teal); font: 600 11px/1 var(--sans); letter-spacing: 0.04em; }
+.opt.rec .tag { color: var(--teal-dark); }
 .opt.picked .tag { color: #fff; }
 .own { display: flex; gap: 8px; margin-top: 10px; }
 .own.noted { margin-top: 18px; }
@@ -379,12 +403,20 @@ button:disabled { opacity: 0.5; }
 .fh { display: grid; grid-template-columns: 20px 44px minmax(0, 1fr); gap: 6px; align-items: baseline; }
 .fchk { width: 16px; height: 16px; margin: 0; accent-color: var(--teal); cursor: pointer; align-self: center; }
 .fh .t { white-space: normal; }
+/* The checkbox stays small but its label gives a thumb 44 px to hit. */
+.fsel { display: grid; place-items: center; width: 44px; height: 44px; margin: -12px; cursor: pointer; }
 .fm { margin: 4px 0 0 70px; color: var(--muted); font: 12px/1.3 var(--sans); }
 .fu details { margin: 6px 0 0 70px; color: var(--ink); font: 15px/1.4 var(--serif); }
 .detail .fu .fm, .detail .fu details { margin-left: 0; }
 .fu summary { padding: 4px 0; color: var(--ink); cursor: pointer; }
 .fu .acts { margin-top: 8px; }
 .fu .acts button.on { color: #fff; background: var(--teal); }
+/* Whatever a Worker writes must fit a phone: a title, option or follow-up
+   holding an unbroken word, URL or path breaks inside it rather than
+   pushing the page sideways or being cut off. */
+.dh h1, .fh .t, .fu summary, .opt > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+/* Digits in ids, times and counts line up from row to row. */
+.id, .age, .fm, .ev .w, .meta { font-variant-numeric: tabular-nums; }
 .fu-batch {
   position: sticky; top: 0; z-index: 1;
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px;

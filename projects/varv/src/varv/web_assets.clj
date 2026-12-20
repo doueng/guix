@@ -28,7 +28,9 @@
    "/conversation.cljc" ["conversation.cljc" "text/plain"]
    "/markdown.cljc" ["markdown.cljc" "text/plain"]
    "/jetbrains-mono-regular.woff2" ["jetbrains-mono-regular.woff2" "font/woff2"]
-   "/jetbrains-mono-bold.woff2" ["jetbrains-mono-bold.woff2" "font/woff2"]})
+   "/jetbrains-mono-bold.woff2" ["jetbrains-mono-bold.woff2" "font/woff2"]
+   "/jetbrains-mono-italic.woff2" ["jetbrains-mono-italic.woff2" "font/woff2"]
+   "/jetbrains-mono-bold-italic.woff2" ["jetbrains-mono-bold-italic.woff2" "font/woff2"]})
 
 (def inlined
   "The Scittle sources index.html carries, in load order. Scittle fetches a

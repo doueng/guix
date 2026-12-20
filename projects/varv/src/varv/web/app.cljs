@@ -631,7 +631,7 @@
         toggle-sel #(swap! state update :fu-selected (fn [sel] (let [sel (or sel #{})] (if (contains? sel id) (disj sel id) (conj sel id)))))]
     [:div.fu {:replicant/key id :class (when checked? "picked")}
      [:div.fh
-      [:input.fchk {:type "checkbox" :checked checked? :aria-label (str "Select " id) :on {:change toggle-sel}}]
+      [:label.fsel [:input.fchk {:type "checkbox" :checked checked? :aria-label (str "Select " id) :on {:change toggle-sel}}]]
       [:span.id thread]
       [:span.t text]]
      [:div.fm (str id " · " (:severity item) (when (:due item) " · due again") (when (:imported item) " · imported") " · from " (:by item))]
@@ -920,7 +920,7 @@
        (live-view live)]
       [:h1 (or (:title t) (:title row))]
       [:div.meta
-       [:span.g {:class (:status row)} (glyphs (:status row) "·")] " " (status-text (merge {:execution (:execution t)} row))
+       [:span.g {:class (:status row)} (glyphs (:status row) "·")] " " [:span.standing {:class (:status row)} (status-text (merge {:execution (:execution t)} row))]
        (when w (str " · " (:id w) " " (name (:state w))))
        (when session
          (list " · " [:a {:href (str "#s/" session)

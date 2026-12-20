@@ -8,6 +8,15 @@
   font-family: "JetBrains Mono"; font-weight: 700; font-display: swap;
   src: local("JetBrains Mono Bold"), local("JetBrainsMono-Bold"), url(/jetbrains-mono-bold.woff2) format("woff2");
 }
+/* Italic faces too, so emphasis and code comments are drawn, not slanted. */
+@font-face {
+  font-family: "JetBrains Mono"; font-weight: 400; font-style: italic; font-display: swap;
+  src: local("JetBrains Mono Italic"), local("JetBrainsMono-Italic"), url(/jetbrains-mono-italic.woff2) format("woff2");
+}
+@font-face {
+  font-family: "JetBrains Mono"; font-weight: 700; font-style: italic; font-display: swap;
+  src: local("JetBrains Mono Bold Italic"), local("JetBrainsMono-BoldItalic"), url(/jetbrains-mono-bold-italic.woff2) format("woff2");
+}
 :root {
   /* Colours, sizes and radii from the desktop's design tokens,
      ~/guix/desktop/configs/design/tokens.edn (T447): Catppuccin Mocha, as in
@@ -22,7 +31,9 @@
   --line: #2c2d3f;
   --text: #cdd6f4;
   --text-dim: #a6adc8;
-  --text-faint: #7f849c;
+  /* Overlay2, not the tokens' overlay1 (#7f849c): faint labels sit on cards
+     and the selected row, where overlay1 falls below WCAG's 4.5:1. */
+  --text-faint: #9399b2;
   --accent: #cba6f7;
   --accent-wash: rgba(203, 166, 247, 0.12);
   --current: #89b4fa;
@@ -365,10 +376,12 @@ button:disabled { opacity: 0.5; }
 .dh .top { display: flex; align-items: center; gap: 8px; }
 .dh .live { margin-left: auto; }
 .dh h1 { margin: 0; color: var(--text); font: 700 18px/1.3 var(--serif); }
+/* The header's lines end where the cards under them do. */
+.dh > * { max-width: calc(48rem - 48px); }
 .meta { color: var(--text-dim); font: 12.5px/1.5 var(--sans); }
 .meta .g { font-size: 12px; }
 .meta a { color: var(--accent); border: 0; font-weight: 600; }
-.back { min-height: 40px; padding: 0 8px 0 0; color: var(--accent); background: none; border: 0; font: 600 15px/1 var(--sans); }
+.back { min-height: 44px; padding: 0 8px 0 0; color: var(--accent); background: none; border: 0; font: 600 15px/1 var(--sans); }
 .masthead { display: flex; align-items: center; gap: 8px; text-align: left; }
 .body { max-width: 48rem; padding: 20px 24px 96px; }
 .detail.none .empty { margin-top: 38vh; color: var(--text-dim); font: 13px/1.4 var(--sans); }
@@ -428,6 +441,11 @@ button:disabled { opacity: 0.5; }
 .fh { display: grid; grid-template-columns: 16px 40px minmax(0, 1fr); gap: 8px; align-items: baseline; }
 .fchk { justify-self: center; width: 14px; height: 14px; margin: 0; accent-color: var(--accent); cursor: pointer; align-self: center; }
 .fh .t { color: var(--text); white-space: normal; }
+.fsel { display: grid; place-items: center; align-self: center; }
+@media (pointer: coarse) {
+  /* The checkbox stays small but its label gives a thumb 44 px to hit. */
+  .fsel { display: grid; place-items: center; width: 44px; height: 44px; margin: -12px; cursor: pointer; }
+}
 .fm, .fu details, .fu .acts, .fu .own { margin-left: 72px; }
 .fm { margin-top: 3px; color: var(--text-faint); font: 12px/1.4 var(--sans); }
 .fu details { margin-top: 4px; color: var(--text-dim); font: 13px/1.5 var(--serif); }
@@ -435,6 +453,12 @@ button:disabled { opacity: 0.5; }
 .fu .acts { margin-top: 8px; }
 .list .fu .acts button { min-height: 28px; padding: 0 10px; font-size: 12px; }
 .fu .acts button.on { color: var(--text); background: var(--raised); border-color: var(--accent); }
+/* Whatever a Worker writes must fit a phone: a title, option or follow-up
+   holding an unbroken word, URL or path breaks inside it rather than
+   pushing the page sideways or being cut off. */
+.dh h1, .fh .t, .fu summary, .opt > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+/* Digits in ids, times and counts line up from row to row. */
+.id, .age, .fm, .ev .w, .meta { font-variant-numeric: tabular-nums; }
 .fu-batch {
   position: sticky; top: 0; z-index: 1;
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
@@ -458,6 +482,7 @@ button:disabled { opacity: 0.5; }
   .send, input.txt { min-height: 46px; }
   input.txt, .noted textarea { font-size: 16px; }
   .t { font-size: 15px; }
+  .ask summary { padding: 16px 0; }
 }
 .paused { margin: 0 16px 8px; padding: 6px 10px; color: var(--warn); background: rgba(249, 226, 175, 0.08); border: 1px solid rgba(249, 226, 175, 0.25); border-radius: var(--radius-sm); font: 12.5px/1.4 var(--sans); }
 .conflict { margin: 0 0 12px; padding: 8px 10px; color: var(--danger); background: rgba(243, 139, 168, 0.08); border: 1px solid rgba(243, 139, 168, 0.35); border-radius: var(--radius-sm); font: 13px/1.4 var(--sans); }
