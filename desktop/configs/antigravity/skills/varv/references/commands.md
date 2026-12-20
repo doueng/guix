@@ -28,7 +28,7 @@ varv super reply '{:id "r12"}'
 varv super thread! '{:title "Fix foo crash"}'
 varv super start-worker! '{:thread "T542" :workflow :bug-fix :project "varv"
   :repro "snabb test --only foo" :brief "..."}'
-varv super start-worker! '{:thread "T542" :workflow :quick :repo "/home/engstrand/projects/foo"
+varv super start-worker! '{:thread "T542" :workflow :quick :repo "/home/engstrand/projects/<name>"
   :check "make test" :model "claude/claude-sonnet-5-5" :brief "..."}'
 
 # Replace a specific ended Worker (refused if thread moved on)

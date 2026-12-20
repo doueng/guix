@@ -18,7 +18,7 @@ Repositories are stored at:
 
 Example:
 
-`github.com/mitsuhiko/minijinja` → `~/.cache/checkouts/github.com/mitsuhiko/minijinja`
+`github.com/mitsuhiko/minijinja` → `~/.cache/checkouts/github.com/<org>/<repo>` (here mitsuhiko/minijinja)
 
 ## Command
 

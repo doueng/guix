@@ -339,6 +339,10 @@
   {:name "pi-sci"
    :paths ["desktop/pi/agent/extensions/**" "desktop/build/checks/pi-sci-shim.bb"]
    :checks ["make build NAME=pi-sci && snabb desktop/build/checks/pi-sci-shim.bb"]}
+  {:name "skill-refs"
+   :paths ["desktop/pi/agent/skills/**" ".agents/skills/**" "desktop/configs/antigravity/skills/**"
+           "desktop/build/checks/skill-refs*" "Makefile" "desktop/build/*/bb.edn"]
+   :checks ["snabb desktop/build/checks/skill-refs.bb" "snabb desktop/build/checks/skill-refs-test.bb"]}
   {:name "skill-diet"
    :paths ["desktop/pi/agent/skills/skill-diet/**" "desktop/build/skill-diet/**"]
    :checks ["node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/skill-diet && snabb desktop/build/skill-diet/adapter-test.bb"]}

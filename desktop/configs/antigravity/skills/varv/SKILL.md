@@ -9,7 +9,7 @@ description: >-
 
 # Driving varv from agy
 
-`varv super` talks to the local super-agent controller (`~/.local/share/varv/super/`) using owner credentials automatically. Each task is a thread (`T<n>`) with a Claude Worker (`W<n>`, default `claude/claude-opus-5-5`) in its own `jj` workspace under a `wf` workflow. Finishing `:done` auto-rebases commits onto trunk, moves the trunk bookmark and `default@`, and retires the workspace.
+`varv super` talks to the local super-agent controller (`~/.local/share/bbh/super/`; `bbh` becomes `varv` once migrate.bb has run) using owner credentials automatically. Each task is a thread (`T<n>`) with a Claude Worker (`W<n>`, default `claude/claude-opus-5-5`) in its own `jj` workspace under a `wf` workflow. Finishing `:done` auto-rebases commits onto trunk, moves the trunk bookmark and `default@`, and retires the workspace.
 
 ## Dispatch a task
 
@@ -32,13 +32,13 @@ varv super start-worker! '{:thread "T542" :workflow :change :project "guix" :bri
 | `:investigation` | Read-only research/review | None | `answer.html` (no edits) |
 | `:quick` | Small scoped fixes/follow-ups | `:check` | `:check` only |
 
-- **Repo:** Pass `:project "<name>"` (inherits `:repo` and `:check`; pass `:check` only to override), or `:repo "/abs/path"` + `:check "<cmd>"` (nonexistent `:repo` runs `jj git init`). Never default to `guix` when unclear—ask the user.
+- **Repo:** Pass `:project "<name>"` (inherits `:repo` and `:check`; pass `:check` only to override), or `:repo "/<abs-path>"` + `:check "<cmd>"` (nonexistent `:repo` runs `jj git init`). Never default to `guix` when unclear—ask the user.
 - **Model:** Omit `:model` for `claude/claude-opus-5-5`. Use `"claude/claude-sonnet-5-5"` for small/fast work or `"claude/claude-fable-5-2"` only when requested (must be in `~/.config/varv/policy.edn`'s `:worker-models`).
 - **Parallelism & Router:** Independent tasks queue past policy's `:workers` cap automatically; avoid overlapping edits on the same files. Use `varv super say! '{:origin :tern :text "..."}'` only when the user wants varv's Router to triage.
 
 ## Briefs & jj coordination
 
-Workers start fresh; the controller already injects workspace path, `wf` run, phase brief, and `super-*` verbs. Include only: goal & problem, concrete requirements/non-goals, absolute paths from `/` (no `~` or backticks), verification surface, and optional images (`[Image from the popup: /abs/path.png. See it with (look ...)]` on its own line, PNG/JPEG ≤ 3.75 MB).
+Workers start fresh; the controller already injects workspace path, `wf` run, phase brief, and `super-*` verbs. Include only: goal & problem, concrete requirements/non-goals, absolute paths from `/` (no `~` or backticks), verification surface, and optional images (`[Image from the popup: /<abs-path>.png. See it with (look ...)]` on its own line, PNG/JPEG ≤ 3.75 MB).
 
 Workers branch from `default@-` and land onto trunk (`main`/`master`), never into agy's `.jj-workspaces/agy-*`. Do not concurrently edit the same files in agy and a Worker; let the Worker land, then inspect or rebase.
 

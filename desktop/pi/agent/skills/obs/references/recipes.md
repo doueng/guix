@@ -51,7 +51,7 @@ facts q '{:find [?t ?ms ?exit ?cwd] :since "2h" :where [[?s :skal/cmd-ms ?ms ?t]
 3. Inspect a failed derivation with `zcat /var/log/guix/drvs/<xx>/<file>.drv.gz | tail -n 60`.
 4. Repro against a local fix in an isolated workspace without mutating `default`:
    ```bash
-   <PKG>_DIR=/path/to/workspace guix build -L ~/guix/modules -e '(@ (engstrand packages <pkg>) <pkg>)'
+   <PKG>_DIR=/<workspace> guix build -L ~/guix/modules -e '(@ (engstrand packages <pkg>) <pkg>)'
    ```
 5. Check offload builder health when builds stall: `sudo /run/current-system/profile/bin/guix offload test /etc/guix/machines.scm` and `offload status`.
 

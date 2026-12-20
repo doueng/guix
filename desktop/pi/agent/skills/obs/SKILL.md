@@ -55,7 +55,7 @@ guix home list-generations | tail -n 10             # confirm whether Home actua
 guix system list-generations | tail -n 10           # confirm whether System actually switched
 find /var/log/guix/drvs -type f -mmin -40 -printf "%T@ %Tc %p\n" | sort -n | tail -n 20
 zcat /var/log/guix/drvs/<xx>/<hash>-<pkg>.drv.gz | tail -n 50
-guix build -L ~/guix/modules -e '(@ (engstrand packages <pkg>) <pkg>)'  # repro single pkg (or <PKG>_DIR=/path)
+guix build -L ~/guix/modules -e '(@ (engstrand packages <pkg>) <pkg>)'  # repro single pkg (or <PKG>_DIR=/<checkout>)
 sudo /run/current-system/profile/bin/guix offload status
 ```
 Check `ls -lt ~/.local/state/guix-checkouts` to verify pinned checkout store links updated.
