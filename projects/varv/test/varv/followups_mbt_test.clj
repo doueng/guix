@@ -417,8 +417,9 @@
 (defn- gen-action [{:keys [items threads]} name]
   (let [t (gen/elements threads) i (gen/elements items)
         ;; Sets of items, the empty one included: a triage of nothing is refused.
-        ;; All the items is a boundary: one Worker accepts several.
-        s (gen/frequency [[2 (gen/return (set items))] [3 (gen/fmap set (gen/vector i 0 (count items)))]])]
+        ;; All the items is a boundary, though a Worker files at most 3 so it never
+        ;; all lands; the pair #{1 2} is the set a finish and an accept can share.
+        s (gen/frequency [[2 (gen/return (set items))] [2 (gen/return #{1 2})] [3 (gen/fmap set (gen/vector i 0 (count items)))]])]
     (case name
       (:startWorker :finishUnlisted :cancel :archive) (gen/fmap #(vector name %) t)
       :fileItem (gen/fmap #(into [name] %) (gen/tuple t i))
@@ -445,9 +446,11 @@
 
 (def gen-actions
   "Swarm testing: each case draws which actions are active, their weights and
-  a length from 0 to 120, so some cases only file, some only triage. A third of
-  the cases start from a date deferral that has come due."
-  (gen/let [start (gen/frequency [[2 (gen/return [])] [1 gen-defer-by-date]])
+  a length from 0 to 120, so some cases only file, some only triage. Some
+  cases start from a date deferral that has come due, some from a Worker
+  that filed two, so accepting several is reachable."
+  (gen/let [start (gen/frequency [[3 (gen/return [])] [1 gen-defer-by-date]
+                                  [1 (gen/return [[:startWorker 1] [:finish 1 #{1 2}]])]])
             active (gen/not-empty (gen/set (gen/elements action-names)))
             weights (gen/vector (gen/choose 1 10) (count active))
             n (gen/frequency [[3 (gen/choose 0 8)] [3 (gen/choose 9 40)] [1 (gen/choose 41 120)]])]
