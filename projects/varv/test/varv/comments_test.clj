@@ -30,12 +30,21 @@
    :slash ["const total = sum(items);" "return render(view);" "if (ready) start();"]})
 
 (def good
-  "Comments that say why. Each has more than six words, so none can restate a line."
+  "Comments that say why. Each has more than six words, so none can restate a
+  line, and the later ones open like code or use a rule's trigger words."
   ["jj snapshots the working copy on every command, so read it once"
    "the kernel reuses PIDs, so compare start times as well"
    "Chrome drops the first frame after a resume; wait for the second"
    "SQLite holds the write lock until commit, so keep this short"
-   "an empty list is valid here: a new thread has no replies yet"])
+   "an empty list is valid here: a new thread has no replies yet"
+   "return early so the lock file is released before exec"
+   "skip ids previously seen; the API repeats them across pages"
+   "x=1 disables retries, which the CI runners need"
+   "print() flushes here, which systemd needs before the fork"
+   "return early (the socket may already be closed)"
+   "Windows W10 needs CRLF line endings in this file"
+   "Removed entries stay in the journal until compaction runs"
+   "the trunk now returns before it takes the lock"])
 
 (def pragmas
   ["clj-kondo/ignore [:unused-binding]" "shellcheck disable=SC2086" "eslint-disable-next-line no-console"
@@ -45,9 +54,8 @@
   "Comments each rule rejects, as [rule text]."
   {:any [[:task-ref "T636: keep the comment gate fast"] [:task-ref "see W872 for the reasons"]
          [:task-ref "guards the race from T12"] [:task-ref "per follow-up (f68)"]
-         [:narration "Added a retry here"] [:narration "now uses the cache instead"]
-         [:narration "this change moves parsing up front"] [:narration "previously this was a loop"]
-         [:narration "fix: handle nil ids"]
+         [:narration "Added a retry here"] [:narration "now uses the cache instead"] [:narration "Removed the old fallback"]
+         [:narration "this change moves parsing up front"] [:narration "this used to be a loop"]
          [:banner "--------------------"] [:banner "==== Helpers ===="] [:banner "********"]]
    :semi [[:dead-code "(println \"debug\" x)"] [:dead-code "(def old-limit 5)"]]
    :hash [[:dead-code "echo \"debug $x\""] [:dead-code "export PATH=/opt/bin:$PATH"]]

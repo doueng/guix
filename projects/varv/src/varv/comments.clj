@@ -74,8 +74,8 @@
       (if-let [l (first lines)]
         (cond
           (str/starts-with? l "diff --git ") (recur (rest lines) nil 0 nil (close) removed)
-          (str/starts-with? l "+++ ") (recur (rest lines) (when-not (= l "+++ /dev/null") (str/replace l #"^\+\+\+ (b/)?" "")) n hunk hunks removed)
-          (str/starts-with? l "--- ") (recur (rest lines) file n hunk hunks removed)
+          (and (nil? hunk) (str/starts-with? l "+++ ")) (recur (rest lines) (when-not (= l "+++ /dev/null") (str/replace l #"^\+\+\+ (b/)?" "")) n hunk hunks removed)
+          (and (nil? hunk) (str/starts-with? l "--- ")) (recur (rest lines) file n hunk hunks removed)
           (str/starts-with? l "@@") (let [start (some-> (re-find #"^@@ -\S+ \+(\d+)" l) second parse-long)]
                                        (recur (rest lines) file (or start 1) [] (close) removed))
           (nil? hunk) (recur (rest lines) file n hunk hunks removed)
@@ -89,19 +89,24 @@
   "Comments the gate never judges: shebangs, editor and lint pragmas, licences."
   #"(?i)^(!|-\*-|copyright|spdx-|licen[cs]e|clj-kondo|eslint|prettier-ignore|@ts-|noqa|type:\s*ignore|shellcheck|nolint|pylint|rubocop|test-hygiene:|fmt:|zig fmt)")
 
-(def ^:private task-ref-re #"\b[TW]\d{2,5}\b|\(f\d+\)")
+(def ^:private task-ref-re #"\bT\d{2,5}\b|\bW\d{3,5}\b|\(f\d+\)")
 
 (def ^:private narration-res
-  [#"(?i)\b(used to be|previously|was (changed|renamed|moved|removed|added|replaced)|this (change|commit|patch|pr)|instead of the old|(is )?now (uses?|returns?|takes?|calls?|handles?|does|checks?|reads?|writes?|runs?|keeps?|passes))\b"
-   #"(?i)^(added|removed|changed|updated|replaced|renamed|refactored|moved)\b"
-   #"(?i)^(fix|new|fixed):"])
+  [#"(?i)\b(used to be|was (changed|renamed|moved|removed|added|replaced)|this (change|commit|patch|pr)|instead of the old)\b"
+   #"(?i)^(it |this )?now (uses?|returns?|takes?|calls?|handles?|does|checks?|reads?|writes?|runs?|keeps?|passes)\b"
+   #"(?i)^(added|removed|changed|updated|replaced|renamed|refactored|moved) (a|an|the|this|that|support|logic|code|handling)\b"])
 
 (def ^:private banner-re #"^[-=*#;/~_+<>|.]{4,}.*|.*[-=*#;/~_+<>|]{4,}$")
 
 (def ^:private dead-code-re
   {:semi #"^\((def\w*|let|when|when-not|if|if-let|when-let|do|println|prn|require|ns|swap!|reset!|->>?|cond->?|fn|loop|recur|assoc|update|apply|map|for|doseq|try)\b.*\)$"
-   :hash #"^(\w+=\S|if \[|for \w+ in |echo |export \w|import \w|from \S+ import|def \w+\(|return\b|print\().*"
-   :slash #"^((const|let|var|return|import|export|pub|fn|func|if|for|while)\b.*[;{)]|[\w.$]+\(.*\);|\}.*)$"})
+   :hash #"^(\w+=\S*|if \[.*|for \w+ in .*|echo \S.*|export \w+=\S*|import [\w.]+( as \w+)?|from [\w.]+ import [\w, ]+|def \w+\(.*\):|return( \S+)?|print\(.*\)|[\w.]+\(.*\))$"
+   :slash #"^((const|let|var) [\w$]+ ?=.*;|return\b[^;]*;|import .*;|export .*[;{]|[\w.$]+\(.*\);|(if|for|while) ?\(.*\) ?\{|\})$"})
+
+(def ^:private prose-re
+  "Four plain words in a row: prose that happens to start like code, as in
+  `return early so the lock is released`."
+  #"\b[a-z]{2,} [a-z]{2,} [a-z]{2,} [a-z]{2,}\b")
 
 (def ^:private stopwords
   #{"the" "and" "for" "this" "that" "with" "from" "into" "its" "are" "was" "get" "set"
@@ -145,7 +150,7 @@
     (re-find task-ref-re text) :task-ref
     (some #(re-find % text) narration-res) :narration
     (re-matches banner-re text) :banner
-    (re-matches (dead-code-re lang) text) :dead-code
+    (and (re-matches (dead-code-re lang) text) (not (re-find prose-re text))) :dead-code
     (and code (restates? text code)) :restates))
 
 (defn- hunk-findings [hunk removed]
