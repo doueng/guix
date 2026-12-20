@@ -434,7 +434,7 @@
                              "flatpak" (ap/apply-each! (partial ap/apply-flatpak! ctx) group (:warn! ctx))
                              "pi" (ap/apply-each! (partial ap/apply-pi! ctx) group (:warn! ctx))
                              "skills" (try (ap/apply-skills! ctx group)
-                                           (catch Exception e
+                                           (catch Throwable e
                                              {:updated [] :failed (mapv #(hash-map :item % :error (ap/failure-msg e)) group)
                                               :skipped [] :conflicts []})))]
                    (assoc res :source src)))))

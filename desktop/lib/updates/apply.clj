@@ -102,7 +102,9 @@
 
 (defn apply-each!
   "Apply f to each item independently, collecting {:updated :failed :skipped :conflicts}.
-  Never drops partial progress when one item fails."
+  Never drops partial progress when one item fails. Catches Throwable: snabb's
+  OutOfMemoryError is not an Exception, and on 2026-12-19 one escaped here and
+  aborted the whole run after channels.scm was already bumped."
   [f items warn!]
   (reduce
    (fn [acc item]
@@ -115,7 +117,7 @@
                          (update :failed conj {:item item :error (str "merge conflicts in "
                                                                       (str/join ", " (:conflicts res)))}))
            (update acc :updated conj (merge item res))))
-       (catch Exception e
+       (catch Throwable e
          (let [msg (failure-msg e)]
            (when warn! (warn! (:name item) ": " msg "; left as it was"))
            (update acc :failed conj {:item item :error msg})))))
@@ -171,7 +173,7 @@
           (when-not no-build?
             (build-expr! ctx name (package-expr item)))
           {:status :updated :hash new-hash})
-        (catch Exception e
+        (catch Throwable e
           (pins/write-atomic! pins-file before-text)
           (throw e))))))
 
@@ -191,7 +193,7 @@
         (when-not no-build?
           (build-expr! ctx name expr))
         {:status :updated :hash new-hash})
-      (catch Exception e
+      (catch Throwable e
         (pins/write-atomic! pins-file before-text)
         (throw e)))))
 
@@ -211,7 +213,7 @@
         (when-not no-build?
           (build-expr! ctx name expr))
         {:status :updated :hash new-hash})
-      (catch Exception e
+      (catch Throwable e
         (pins/write-atomic! pins-file before-text)
         (throw e)))))
 

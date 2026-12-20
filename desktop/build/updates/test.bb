@@ -256,6 +256,46 @@
               "failed package rolled back while successful sibling stayed")))
       (finally (fs/delete-tree dir)))))
 
+(deftest apply-survives-a-real-heap-oom-in-one-item
+  ;; Regression (T609): on 2026-12-19 an OutOfMemoryError in the first package
+  ;; escaped apply-each!'s (catch Exception), so `updates apply` aborted after
+  ;; bumping only channels.scm. snabb's OOM is a Throwable, not an Exception.
+  ;; Here a stand-in guix floods stderr, which apply-package! captures as a string,
+  ;; so the heap really runs out mid-item (after the placeholder-hash write).
+  (let [dir (fs/create-temp-dir {:prefix "updates-oom-test-"})
+        script (str (fs/path dir "run.clj"))
+        prog (pr-str
+              '(let [[dir] *command-line-args*
+                     pf (str dir "/pins.lock")
+                     guix (str dir "/guix")
+                     initial (updates.pins/render-pins
+                              {:packages [{:kind :package :name "big" :version "1.0.0"
+                                           :hash (apply str (repeat 52 "1")) :apply :pin :hash-mode :source
+                                           :rebuild ["home"] :check {:type :github-release :repo "o/big" :prefix "v"}}]
+                               :overrides [] :vendored []})]
+                 (spit pf initial)
+                 (spit (str dir "/channels.scm") "(list)")
+                 (spit guix "#!/bin/sh\ncase \"$*\" in *build*) head -c 400000000 /dev/zero >&2;; esac\nexit 1\n")
+                 (babashka.fs/set-posix-file-permissions guix "rwx------")
+                 (let [ctx {:pins-file pf :guix guix :repo dir :channels-file (str dir "/channels.scm")
+                            :builder-flags (constantly []) :no-build? true}
+                       res (updates.apply/apply-each!
+                            (fn [item] (if (= "big" (:name item)) (updates.apply/apply-package! ctx item) {:status :updated}))
+                            [{:name "big" :latest "2.0.0" :apply :pin :hash-mode :source} {:name "small" :latest "2.0.0"}]
+                            nil)]
+                   (prn {:updated (mapv :name (:updated res))
+                         :failed (mapv (comp :name :item) (:failed res))
+                         :pins-restored (= initial (slurp pf))}))))]
+    (try
+      (spit script (str "(require 'babashka.fs 'updates.apply 'updates.pins)\n" prog))
+      (let [{:keys [exit out err]}
+            (p/shell {:continue true :out :string :err :string :extra-env {"FBB_HEAP_MB" "160"}}
+                     "snabb" "-cp" (str repo "/desktop/lib") script (str dir))]
+        (is (zero? exit) (str "an OOM in one item must not abort the run: " (check/last-line err)))
+        (is (= {:updated ["small"] :failed ["big"] :pins-restored true}
+               (read-string (or (last (str/split-lines (str/trim out))) "nil")))))
+      (finally (fs/delete-tree dir)))))
+
 (deftest vendored-merge-refuses-to-advance-commit-on-conflict
   (let [dir (fs/create-temp-dir {:prefix "updates-vendored-test-"})
         upstream-git (str (fs/path dir "upstream.git"))
