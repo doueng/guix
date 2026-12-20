@@ -30,6 +30,7 @@
 (def projects-dir (env "CHECKOUTS_PROJECTS" (str home "/projects")))
 (def biogate-bin (env "BIOGATE" "/run/current-system/profile/bin/biogate"))
 (def use-sudo? (some? (env "USE_SUDO" nil)))
+(def skip-kaj-smoke? (some? (env "SKIP_KAJ_SMOKE" nil)))
 
 (defn biogate-ready?
   []
@@ -326,6 +327,17 @@
           (step "fonts" refresh-fonts!)))
     (step "stow" #(sh! {} snabb (str repo "/desktop/stow-home")))))
 
+(defn kaj-smoke!
+  "Before activating, the kaj and segel about to be installed must open a Kaj pane window
+  (desktop/build/kaj/launch-smoke.bb, a headless segel in a scratch runtime dir)."
+  [system built-home]
+  (let [kaj (str (or built-home (str home "/.guix-home")) "/profile/bin/kaj")
+        segel (str (or system "/run/current-system") "/profile/bin/segel")]
+    (cond
+      skip-kaj-smoke? {:skipped true}
+      (not (and (fs/exists? kaj) (fs/exists? segel))) (die "kaj-smoke: the build has no" (if (fs/exists? kaj) segel kaj) "(SKIP_KAJ_SMOKE=1 to switch anyway)")
+      :else (sh! {} snabb (str repo "/desktop/build/kaj/launch-smoke.bb") "--kaj" kaj "--segel" segel))))
+
 (defn source-status
   [url]
   (let [req (fn [method headers]
@@ -412,6 +424,7 @@
           plan (when system? (system-plan! snap snap-modules eval-env))
           [system built-home] (both #(when system? (system-build! snap eval-env jobs-flag plan))
                                     #(when home? (home-build! snap snap-modules eval-env jobs-flag)))]
+      (step "kaj-smoke" #(kaj-smoke! (:system system) built-home))
       (when system? (system-activate! plan system))
       (when home? (home-activate! built-home)))
     (step "refresh" refresh!)

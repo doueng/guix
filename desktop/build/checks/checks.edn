@@ -198,6 +198,10 @@
            "desktop/bin/{mux-terminal,mux-tab}" "desktop/lib/mux.clj" "desktop/lib/nested_segel.clj"]
    :checks ["make lint"]
    :slow ["guix build -L modules -e '(@ (engstrand packages kaj) kaj)'"]}
+  {:name "kaj launch smoke"
+   :paths ["desktop/build/kaj/launch-smoke.bb" "modules/engstrand/packages/kaj.scm" "modules/engstrand/packages/segel.scm"
+           "desktop/build/switch/switch.bb"]
+   :slow ["snabb desktop/build/kaj/launch-smoke.bb"]}
   {:name "resume"
    :paths ["desktop/build/resume/**" "desktop/lib/resume.clj" "desktop/bin/jjui"
            "desktop/lib/agy_resume.clj" "desktop/bin/agy-resume" "desktop/configs/antigravity/hooks.json"

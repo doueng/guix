@@ -142,14 +142,21 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
                "output HEADLESS-1 resolution " size " position 0 0 bg #3c3c3c solid_color\n"
                "default_border none\ndefault_floating_border none\nfocus_follows_mouse no\n"
                "exec printf '%s %s' \"$WAYLAND_DISPLAY\" \"$SWAYSOCK\" > " ready "\n"))
+    ;; sway gets a runtime dir of its own: libwayland locks wayland-N.lock and unlinks the
+    ;; socket of any wayland-N whose lock it gets: in the user's runtime dir it can delete a live
+    ;; compositor's socket that holds no lock, and then no new window can reach that compositor.
+    (fs/create-dirs (str dir "/run"))
+    (fs/set-posix-file-permissions (str dir "/run") "rwx------")
     (let [env (merge (apply dissoc (into {} (System/getenv)) "WAYLAND_DISPLAY" "SWAYSOCK" dropped)
-                     {"WLR_BACKENDS" "headless" "WLR_LIBINPUT_NO_DEVICES" "1"})
+                     {"WLR_BACKENDS" "headless" "WLR_LIBINPUT_NO_DEVICES" "1" "XDG_RUNTIME_DIR" (str dir "/run")})
           proc (p/process ["setsid" (str bin "/sway") "-c" (str dir "/config")]
                           {:env env :in :inherit :out (fs/file dir "sway.log") :err (fs/file dir "sway.log")})]
       (loop [n 0]
         (cond
           (and (fs/exists? ready) (seq (str/trim (slurp ready))))
           (let [[wayland swaysock] (str/split (str/trim (slurp ready)) #" ")
+                ;; relative to the user's runtime dir, as libwayland and flatpak resolve it
+                wayland (str "test-display/" name "/run/" wayland)
                 s {:name name :dir dir :bin bin :wayland wayland :swaysock swaysock :pid (.pid (:proc proc))}]
             (spit (str dir "/state.json") (json/generate-string s))
             s)
@@ -235,6 +242,9 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
     (try
       (let [win (loop [n 0] (or (first (sway-windows s)) (when (< n 150) (Thread/sleep 200) (recur (inc n)))))]
         (ok win "a headed Chrome window opened in the test display")
+        (ok (and (str/starts-with? (str (runtime-dir) "/" (:wayland s)) (str (:dir s) "/run/"))
+                 (fs/exists? (str (runtime-dir) "/" (:wayland s))))
+            (str "sway's socket " (:wayland s) " is in the display's own runtime dir, never a wayland-N of the user's"))
         (Thread/sleep 1500)
         (p/sh [(str (:bin s) "/wtype") "-s" "300" "typed into the test display"] {:env (child-env s)})
         (Thread/sleep 800)
