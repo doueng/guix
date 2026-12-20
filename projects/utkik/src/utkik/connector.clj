@@ -4,6 +4,9 @@
 
     :source     the keyword its threads carry (:local, :varv, :agy, ...)
     :dispatch   (fn [ctx decision] commands) carries an owner decision out
+    :prepare-thread (fn [ctx args] args') does a new thread's I/O, such as
+                starting the session at its source, before :new-thread runs
+                under the store lock, and returns the args :new-thread gets
     :new-thread (fn [state args] commands) creates a thread of this source
     :start      (fn [ctx] handle) starts a background connector
     :stop       (fn [handle]) stops it
@@ -13,9 +16,10 @@
   connector only after utkik.core validated it and the store committed it.
   :dispatch and :new-thread return inbound commands, such as
   {:command :resolve-card! :args {...}}, which the daemon runs. ctx is
-  {:call (fn [command args] response) :options {source map}}: :call is an
-  in-process request to the daemon, :options each connector's own settings
-  (utkik.server/start! :connector-opts).
+  {:call (fn [command args] response) :options {source map} :handles atom}:
+  :call is an in-process request to the daemon, :options each connector's
+  own settings (utkik.server/start! :connector-opts), :handles an atom of
+  {source handle} for the connectors that started.
   A source with no :dispatch only gets its decisions recorded as events, which
   a script can follow with :wait."
   (:require [clojure.string :as str]))
@@ -43,6 +47,15 @@
   (if-let [f (:dispatch (connector source))]
     (vec (f ctx decision))
     []))
+
+(defn prepare-thread
+  "ARGS for SOURCE's :new-thread after its :prepare-thread, or ARGS as they
+  are when it has none. It runs outside the store lock, so a slow source
+  holds up only this request."
+  [source ctx args]
+  (if-let [f (:prepare-thread (connector source))]
+    (f ctx args)
+    args))
 
 (defn new-thread
   "The commands that create a thread of SOURCE from ARGS against STATE.

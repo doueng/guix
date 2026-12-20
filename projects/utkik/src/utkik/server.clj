@@ -153,7 +153,9 @@
           {:ok (case command
                  :register-view! (register-view! (:dir ctx) (:port args))
                  :new-thread!
-                 (run-commands! ctx id #(connector/new-thread (keyword (or (:source args) :local)) % args))
+                 (let [source (keyword (or (:source args) :local))
+                       args (connector/prepare-thread source (:conn-ctx ctx) args)]
+                   (run-commands! ctx id #(connector/new-thread source % args)))
                  (run-commands! ctx id (constantly [{:command command :args args}])))})))
     (catch clojure.lang.ExceptionInfo e
       {:error (or (:error (ex-data e)) :failed) :message (ex-message e)})
@@ -212,7 +214,8 @@
               :notify (or notify notify-views!)
               :enabled (connector/parse-sources (or connectors (System/getenv "UTKIK_CONNECTORS")))}
          ctx (assoc ctx :conn-ctx {:call (fn [command args] (handle ctx {:token token :command command :args args}))
-                                   :options (or connector-opts {})})]
+                                   :options (or connector-opts {})
+                                   :handles (atom {})})]
      (when-not (= token known) (write-private! tf token))
      (fs/set-posix-file-permissions tf "rw-------")
      (spit (str (fs/path dir "port")) (str (.getLocalPort server)))
@@ -221,8 +224,9 @@
                        (try (let [sock (.accept server)]
                               (daemon-thread "utkik-client" (fn [] (try (serve-client ctx sock) (catch Exception _ nil)))))
                             (catch SocketException _ nil))))
-     (assoc ctx :port (.getLocalPort server)
-            :connectors (when connectors? (connector/start-connectors! (:conn-ctx ctx) (:enabled ctx)))))))
+     (let [handles (when connectors? (connector/start-connectors! (:conn-ctx ctx) (:enabled ctx)))]
+       (reset! (get-in ctx [:conn-ctx :handles]) (or handles {}))
+       (assoc ctx :port (.getLocalPort server) :connectors handles)))))
 
 (defn stop!
   "Stops the daemon CTX: connectors, socket, port file, database."

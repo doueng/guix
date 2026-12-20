@@ -1,8 +1,9 @@
 (ns utkik.agy-conn-test
-  "The agy connector on fixtures: `agy conversations list` output, a temp
-  brain dir whose transcript.jsonl grows between polls, a recording runner in
-  place of `agy -p`, and bin/utkik-agy-hook run as agy runs it. It never reads
-  the live ~/.gemini or runs agy."
+  "The agy connector on fixtures: a scripted fake `agy acp` over real pipes
+  (fake_acp_server.clj) answering session/list from the model's listing, a
+  temp brain dir whose transcript.jsonl grows between polls, a fixture /proc
+  of live agy processes, a recording Kaj paster, and bin/utkik-agy-hook run
+  as agy runs it. It never reads the live ~/.gemini or runs agy."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -20,17 +21,24 @@
 
 (def hook-bin (str (fs/path root "bin" "utkik-agy-hook")))
 
+(def fake-server (str (fs/path root "test" "utkik" "fake_acp_server.clj")))
+
+(defn fake-acp-opts
+  "agy connector options that run the fake agy acp on state dir DIR."
+  [dir]
+  {:acp-argv ["snabb" fake-server] :acp-env {"FAKE_ACP_DIR" dir} :backoff-base-ms 50 :backoff-max-ms 200})
+
+(defn fake-log
+  "The messages the fake agy acp under DIR read, in order."
+  [dir]
+  (let [f (fs/file dir "log.ndjson")]
+    (if (fs/exists? f)
+      (mapv #(json/parse-string % true) (remove str/blank? (str/split-lines (slurp f))))
+      [])))
+
 (def id-a "af1f477c-71e2-46a8-ba49-a77883d3afcc")
 (def id-b "635035fb-2301-464d-bd5d-0d2e4980f9cc")
 (def id-old "ba4bf264-b8ac-42ff-82ca-ae9d136a9679")
-
-(def listing
-  (str "Saved conversations: 3 (total 20.0 MB)\n\n"
-       "ID                                    SIZE     MODIFIED          STATUS  TITLE\n"
-       id-old "  9.3 MB   2026-12-03 13:40  idle    Guix Setup Refactoring\n"
-       id-a "  3.1 MB   2026-12-19 12:29  active  Evolving Varv Inbox Architecture\n"
-       id-b "  4.1 MB   2026-12-19 12:32  idle    (untitled)\n"
-       "\nShowing 3 of 3 conversations (use --limit 0 to show all).\n"))
 
 (defn- temp-dir [prefix] (str (fs/create-temp-dir {:prefix prefix})))
 
@@ -44,32 +52,13 @@
 
 (defn- thread [ctx id] (req! ctx :thread {:id id}))
 
-;; ---------------------------------------------------------------- pure
-
-(deftest conversations-list
-  (let [cs (agy/parse-conversations listing 30)]
-    (is (= [id-b id-a id-old] (map :id cs)) "newest first, though agy prints oldest first")
-    (is (= [nil "Evolving Varv Inbox Architecture"] (map :title (take 2 cs))) "(untitled) is no title")
-    (is (= [:idle :active] (map :status (take 2 cs))))
-    (is (string? (:updated-at (first cs))))
-    (is (= [id-b] (map :id (agy/parse-conversations listing 1))) "the limit keeps the newest")
-    (is (= [] (agy/parse-conversations "Saved conversations: 0\n" 30)))))
-
 (deftest user-request-stripping
   (is (= "Do a deep dive on the tests"
          (agy/user-text "<USER_REQUEST>\n\nDo a deep dive on the tests\nsecond line\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nx\n</ADDITIONAL_METADATA>")))
   (is (= "plain prompt" (agy/user-text "<USER_SETTINGS_CHANGE>\nmodel\n</USER_SETTINGS_CHANGE>\nplain prompt")))
   (is (nil? (agy/user-text "<USER_REQUEST>\n  \n</USER_REQUEST>"))))
 
-(deftest work-state-and-thread-args
-  (is (= :idle (agy/work-state {:status :idle} {:mid-turn true})) "agy's idle wins")
-  (is (= :working (agy/work-state {:status :active} {:mid-turn true})))
-  (is (= :idle (agy/work-state {:status :active} {:mid-turn false})))
-  (is (= {:id (str "agy:" id-b) :handle "635035fb" :title "Plan the inbox" :work-state :idle
-          :updated-at "t" :preview "Done." :final "Done.\nMore." :final-from "agy"}
-         (agy/thread-args {:id id-b :status :idle} {:first-input "Plan the inbox" :final "Done.\nMore." :updated-at "t"}))))
-
-(defn- await!
+(defn await!
   "Waits, without polling, until (PRED) holds after a change to atom REF, or
   MS pass. Returns whether it held."
   [ref ms pred]
@@ -192,8 +181,6 @@
                               replacement (gen/one-of [(gen/return nil) (gen/vector g-record 0 2)])]
                  (tailing-case recs partial cuts replacement))))
 
-;; ---------------------------------------------------------------- poller model
-
 (def ^:private ids [id-a id-b id-old])
 
 (defn- u
@@ -201,16 +188,15 @@
   [ctx command args]
   (server/handle ctx {:token (:token ctx) :command command :args args}))
 
-(defn- listing-text
-  "`agy conversations list` output for model sessions LISTED, oldest first."
-  [listed]
-  (str "Saved conversations: " (count listed) " (total 1.0 MB)\n\n"
-       "ID                                    SIZE     MODIFIED          STATUS  TITLE\n"
-       (apply str (for [[id {:keys [title status modified]}] (sort-by (comp :modified val) listed)]
-                    (format "%s  1.0 MB   %s  %-6s  %s\n" id
-                            (.format (.plusMinutes (java.time.LocalDateTime/parse "2026-12-19T12:00") modified)
-                                     (java.time.format.DateTimeFormatter/ofPattern "yyyy-MM-dd HH:mm"))
-                            (name status) (or title "(untitled)"))))))
+(defn- write-listing!
+  "sessions.json for the fake agy acp: model sessions LISTED as session/list
+  gives them."
+  [dir listed]
+  (spit (str (fs/path dir "sessions.json"))
+        (json/generate-string (for [[id {:keys [title cwd modified]}] listed]
+                                (cond-> {:sessionId id :updatedAt (at (* 60 modified))}
+                                  title (assoc :title title)
+                                  cwd (assoc :cwd cwd))))))
 
 (defn- top
   "The model sessions a poll with LIMIT sees: the newest."
@@ -218,13 +204,6 @@
   (set (take limit (map key (sort-by (comp - :modified val) (:listed m))))))
 
 (def ^:private limit 2)
-
-(defn- model-jump
-  "The jump the model's hooks gave session ID: its cwd and Kaj pane token."
-  [m id]
-  (cond-> {:kind :agy :conversation id}
-    (get-in m [:cwd id]) (assoc :cwd (get-in m [:cwd id]))
-    (get-in m [:token id]) (assoc :kaj-token (get-in m [:token id]))))
 
 (def ^:private pane-of
   "Kaj gives each pane its own token, so the token names the pane."
@@ -255,6 +234,16 @@
                          (vals (:procs m))))
       (pane-of tok))))
 
+(defn- model-title
+  "The title a poll leaves on session ID: agy's, else the first request,
+  else the handle; but once a title that is none of those fallbacks stands,
+  it stays."
+  [m id s]
+  (let [h (subs id 0 8)
+        current (get-in m [:title id])
+        candidate (or (get-in m [:listed id :title]) (:first-input s) h)]
+    (if (or (nil? current) (#{id h (:first-input s)} current)) candidate current)))
+
 (defn- check-polled!
   "Each session this poll saw (TOP) is a thread with the model's title, work
   state, final and jump; one seen before but now past the limit keeps its
@@ -263,32 +252,65 @@
   (doseq [id ids
           :let [tid (str "agy:" id)
                 t (:ok (u ctx :thread {:id tid}))
-                {:keys [title status]} (get-in m [:listed id])
-                s (model-summary (get-in m [:records id]))
                 expected (when ((:seen m) id)
-                           (cond-> {:handle (subs id 0 8)
-                                    :jump (model-jump m id)}
-                             (top id) (assoc :title (or title (:first-input s) (subs id 0 8))
-                                             :work-state (if (or (= :idle status) (not (:mid-turn s))) :idle :working)
-                                             :final (:final s))))]]
+                           (cond-> {:handle (subs id 0 8) :jump (get-in m [:jump id])}
+                             (top id) (assoc :title (get-in m [:title id])
+                                             :work-state (get-in m [:work-state id])
+                                             :final (get-in m [:final id]))))]]
     (cond expected
           (let [actual (select-keys t (keys expected))]
             (when-not (= (normal expected) (normal actual))
               (throw (ex-info (str tid " disagrees with the model") {:expected expected :actual actual :model m}))))
-          (get-in m [:cwd id]) nil
+          (get-in m [:jump id]) nil
           t (throw (ex-info (str tid " exists though no poll saw it") {:thread t :model m})))))
+
+(defn- polled
+  "The model after a poll: each session it sees gets its title, its jump if
+  it has none, and, unless ACP holds it, its work state, final and
+  first-request title from the transcript."
+  [m]
+  (reduce (fn [m id]
+            (let [s (model-summary (get-in m [:records id]))
+                  attached (get-in m [:attached id])]
+              (cond-> (-> m
+                          (update :seen conj id)
+                          (assoc-in [:title id] (model-title m id (cond-> s attached (dissoc :first-input))))
+                          (update-in [:jump id] #(or % (cond-> {:kind :agy :conversation id}
+                                                         (get-in m [:listed id :cwd]) (assoc :cwd (get-in m [:listed id :cwd]))))))
+                (not attached) (assoc-in [:work-state id] (if (:mid-turn s) :working :idle))
+                (and (not attached) (:final s)) (assoc-in [:final id] (:final s)))))
+          m (top m limit)))
+
+(defn- acp-calls
+  "The calls the fake agy acp under DIR took that change a conversation, as
+  [op session text]."
+  [dir]
+  (vec (keep (fn [{:keys [method params]}]
+               (let [sid (:sessionId params)
+                     text (some->> (:prompt params) (keep :text) (str/join " "))]
+                 (case method
+                   "session/load" [:load sid]
+                   "session/prompt" [:prompt sid text]
+                   "_session/steering" [:steer sid text]
+                   "session/cancel" [:cancel sid]
+                   "session/close" [:close sid]
+                   nil)))
+             (fake-log dir))))
 
 (defn- poll-case
   "Runs generated agy-side events and owner actions against a fresh daemon
-  whose agy poller reads a fixture listing and brain dir and whose runner
-  records `agy -p` and appends the request to the transcript as agy does.
-  Live agy processes are files in a fixture proc dir, and the Kaj paster
-  records pastes, refusing them while Kaj is down."
+  whose agy connector talks to the fake agy acp (its listing the model's)
+  and reads a fixture brain dir. Live agy processes are files in a fixture
+  proc dir, and the Kaj paster records pastes, refusing them while Kaj is
+  down. Each turn ACP starts runs until cancelled (HOLD), so the model knows
+  every turn's state. After the run, the fake's log holds exactly the ACP
+  calls the model expects, so ACP never loaded a conversation Kaj held."
   [commands]
   (let [brain (temp-dir "utkik-agy-brain")
         proc (temp-dir "utkik-agy-proc")
-        m (atom {:listed {} :records {} :cwd {} :token {} :procs {} :kaj-down false :seen #{} :n 0})
-        runs (atom [])
+        fake (temp-dir "utkik-agy-fake")
+        m (atom {:listed {} :records {} :token {} :procs {} :kaj-down false :seen #{} :n 0
+                 :jump {} :title {} :work-state {} :final {} :attached {} :acp []})
         pastes (atom [])
         spawn! (fn [id [pid form token]]
                  (let [{:keys [cmdline environ]} (proc-files [form id token])]
@@ -302,80 +324,111 @@
                            (fs/create-dirs (fs/parent f))
                            (spit (str f) (str (record-json r i) "\n") :append true)
                            (swap! m update-in [:records id] (fnil conj []) r)))
-        opts {:brain-dir brain :limit limit :list-fn #(listing-text (:listed @m)) :proc-dir proc
-              :paster (fn [pane text] (when-not (:kaj-down @m) (swap! pastes conj [pane text])))
-              :runner (fn [argv o]
-                        (swap! runs conj [argv o])
-                        (append-record! (nth argv 2) [:user (nth argv 4) :tagged]))}
-        ctx (server/start! {:dir (temp-dir "utkik-agy-test") :connectors [:agy] :connectors? false
-                            :connector-opts {:agy opts}})
-        state (atom {:tails {} :sent {}})
+        opts (merge (fake-acp-opts fake)
+                    {:brain-dir brain :limit limit :proc-dir proc :background false
+                     :paster (fn [pane text] (when-not (:kaj-down @m) (swap! pastes conj [pane text])))})
+        _ (write-listing! fake {})
+        ctx (server/start! {:dir (temp-dir "utkik-agy-test") :connectors [:agy] :connector-opts {:agy opts}})
+        h (get-in ctx [:connectors :agy])
         poll! (fn []
-                (agy/poll-once! (:conn-ctx ctx) opts state)
-                (let [seen (top @m limit)]
-                  (when (some #(not ((top @m limit) %)) (keys (:listed @m))) (props/reached! :beyond-limit))
-                  (swap! m update :seen into seen)
-                  (check-polled! ctx @m seen)
-                  (let [before (:seq (:ok (u ctx :ping {})))]
-                    (agy/poll-once! (:conn-ctx ctx) opts state)
-                    (when-not (= before (:seq (:ok (u ctx :ping {}))))
-                      (throw (ex-info "a poll with nothing new wrote" {:model @m}))))))]
+                (agy/poll-once! h)
+                (when (some #(not ((top @m limit) %)) (keys (:listed @m))) (props/reached! :beyond-limit))
+                (swap! m polled)
+                (check-polled! ctx @m (top @m limit))
+                (let [before (:seq (:ok (u ctx :ping {})))]
+                  (agy/poll-once! h)
+                  (when-not (= before (:seq (:ok (u ctx :ping {}))))
+                    (throw (ex-info "a poll with nothing new wrote" {:model @m})))))]
     (try
       (doseq [[op id x y] commands
               :let [tid (str "agy:" id)
                     exists? #(:ok (u ctx :thread {:id tid}))]]
         (case op
-          :list (do (swap! m #(-> % (update :n inc) (assoc-in [:listed id] {:title x :status y :modified (inc (:n %))})))
-                    (when (and (nil? x) (seq (get-in @m [:records id]))) (props/reached! :title-from-request)))
+          :list (do (swap! m #(-> % (update :n inc) (assoc-in [:listed id] {:title x :cwd y :modified (inc (:n %))})))
+                    (write-listing! fake (:listed @m))
+                    (when (and (nil? x) (seq (get-in @m [:records id]))) (props/reached! :title-from-request))
+                    (when (and x (get-in @m [:title id]) (not= x (get-in @m [:title id]))
+                               (not (#{id (subs id 0 8)} (get-in @m [:title id]))))
+                      (props/reached! :title-kept)))
           :append (append-record! id x)
           :hook (do (u ctx :upsert-thread! {:id tid :jump (cond-> {:kind :agy :conversation id :cwd x} y (assoc :kaj-token y))})
-                    (swap! m #(-> % (assoc-in [:cwd id] x) (assoc-in [:token id] y)))
+                    (when-not (exists?) (throw (ex-info "hook made no thread" {})))
+                    (swap! m #(cond-> (-> % (assoc-in [:jump id] (cond-> {:kind :agy :conversation id :cwd x} y (assoc :kaj-token y)))
+                                          (assoc-in [:token id] y))
+                                ;; a thread the hook makes is titled with its id
+                                (nil? (get-in % [:title id])) (assoc-in [:title id] id)))
                     (when-not ((:seen @m) id) (props/reached! :hook-first)))
           :poll (poll!)
           :spawn (spawn! id x)
           ;; agy resumed in a Kaj pane, and its hook told utkik the pane's token
-          :attach (let [[pid token] x]
+          :attach (let [[pid token] x
+                        j {:kind :agy :conversation id :cwd "/tmp" :kaj-token token}]
                     (spawn! id [pid :conversation token])
-                    (u ctx :upsert-thread! {:id tid :jump {:kind :agy :conversation id :cwd "/tmp" :kaj-token token}})
-                    (swap! m #(-> % (assoc-in [:cwd id] "/tmp") (assoc-in [:token id] token))))
+                    (u ctx :upsert-thread! {:id tid :jump j})
+                    (swap! m #(cond-> (-> % (assoc-in [:jump id] j) (assoc-in [:token id] token))
+                                (nil? (get-in % [:title id])) (assoc-in [:title id] id))))
           :exit (do (fs/delete-tree (fs/path proc (str x)))
                     (swap! m update :procs dissoc x))
           :kaj (swap! m assoc :kaj-down x)
           :send (when (exists?)
-                  (let [runs-before (count @runs)
-                        pastes-before (count @pastes)
+                  (let [pastes-before (count @pastes)
                         owner (model-owner @m id)
-                        pasted? (and owner (not (:kaj-down @m)))]
-                    (u ctx :note! {:thread tid :text x})
-                    (if pasted?
-                      (do (when-not (and (= [owner x] (peek @pastes)) (= runs-before (count @runs)))
-                            (throw (ex-info "a send to a live conversation did not paste into its pane alone"
-                                            {:owner owner :pastes @pastes :runs @runs :model @m})))
+                        text (str x " HOLD")
+                        attached (get-in @m [:attached id])]
+                    (u ctx :note! {:thread tid :text text})
+                    (cond
+                      (and owner (:kaj-down @m))
+                      (do (when-not (and (= pastes-before (count @pastes)) (:trouble (exists?)))
+                            (throw (ex-info "a send Kaj refused was not trouble, or went elsewhere" {:pastes @pastes :model @m})))
+                          (props/reached! :kaj-down-refused))
+                      owner
+                      (do (when-not (= [owner text] (peek @pastes))
+                            (throw (ex-info "a send to a live conversation did not paste into its pane"
+                                            {:owner owner :pastes @pastes :model @m})))
                           ;; the live agy takes the paste as its next request
-                          (append-record! id [:user x :tagged])
+                          (append-record! id [:user text :tagged])
                           (props/reached! :pasted))
-                      (let [expected [["agy" "--conversation" id "-p" x] {:dir (get-in @m [:cwd id])}]]
-                        (when-not (and (= expected (peek @runs)) (= (inc runs-before) (count @runs))
-                                       (= pastes-before (count @pastes)))
-                          (throw (ex-info "send did not run agy -p alone" {:expected expected :runs @runs :pastes @pastes :model @m})))
-                        (cond owner (props/reached! :kaj-down-fallback)
-                              (some (fn [[_ pid]] (= id pid)) (vals (:procs @m))) (props/reached! :unowned-live-process)))))
-                  (when-not (= :working (:work-state (exists?)))
-                    (throw (ex-info "a sent session is not working" {:thread (exists?)})))
-                  (props/reached! :sent))
+                      :else
+                      (do (when-not (= pastes-before (count @pastes))
+                            (throw (ex-info "a send ACP carries also pasted" {:pastes @pastes})))
+                          (swap! m (fn [m] (-> m
+                                               (update :acp into (if attached [[:steer id text]] [[:load id] [:prompt id text]]))
+                                               (update-in [:attached id :steers] (fnil conj []) text)
+                                               (assoc-in [:work-state id] :working))))
+                          (props/reached! (if attached :steered :loaded))
+                          (when (some (fn [[_ pid]] (= id pid)) (vals (:procs @m))) (props/reached! :unowned-live-process))))
+                    (when-not (and owner (:kaj-down @m))
+                      (when-not (= :working (:work-state (exists?)))
+                        (throw (ex-info "a sent session is not working" {:thread (exists?)})))
+                      (when owner (swap! m assoc-in [:work-state id] :working))
+                      (props/reached! :sent))))
           :open (when (exists?)
-                  (let [expected (model-jump @m id)
+                  (let [attached (get-in @m [:attached id])
                         j (:jump (:ok (u ctx :open! {:thread tid})))]
-                    (when-not (= expected j) (throw (ex-info "open answered the wrong jump" {:expected expected :jump j})))
+                    (when-not (= (get-in @m [:jump id]) j)
+                      (throw (ex-info "open answered the wrong jump" {:expected (get-in @m [:jump id]) :jump j})))
+                    (when attached
+                      ;; the first steer opened the turn as its prompt; later ones joined it
+                      (let [said (str/trim (apply str (map #(str " steered:" %) (rest (:steers attached)))))]
+                        (swap! m #(cond-> (-> % (update :acp into [[:cancel id] [:close id]])
+                                              (update :attached dissoc id)
+                                              (assoc-in [:work-state id] :cancelled))
+                                    (seq said) (assoc-in [:final id] said))))
+                      (when-not (= :cancelled (:work-state (exists?)))
+                        (throw (ex-info "open did not end the ACP turn before the jump" {:thread (exists?)})))
+                      (props/reached! :closed-before-jump))
                     (props/reached! :opened)))))
       (poll!)
-      true
-      (finally (server/stop! ctx)))))
+      (finally (server/stop! ctx)))
+    (let [calls (acp-calls fake)]
+      (when-not (= (:acp @m) calls)
+        (throw (ex-info "agy acp took other calls than the model" {:expected (:acp @m) :calls calls}))))
+    true))
 
 (def ^:private g-id (gen/elements ids))
 
 (def ^:private poll-command-gens
-  {:list (gen/tuple (gen/return :list) g-id (gen/elements [nil "Evolving Varv Inbox" "Fix ✓ tests"]) (gen/elements [:idle :active]))
+  {:list (gen/tuple (gen/return :list) g-id (gen/elements [nil "Evolving Varv Inbox" "Fix ✓ tests"]) (gen/elements [nil "/srv/listed"]))
    :append (gen/tuple (gen/return :append) g-id g-record)
    :hook (gen/tuple (gen/return :hook) g-id (gen/elements ["/tmp" "/home/me/projects/utkik"]) (gen/elements [nil "tok-4" "tok-5"]))
    :spawn (gen/tuple (gen/return :spawn) g-id
@@ -401,24 +454,25 @@
     commands))
 
 (deftest poller-and-dispatch-agree-with-agy
-  (props/check "agy poller model" 100 #{:beyond-limit :title-from-request :hook-first :sent :opened
-                                          :pasted :kaj-down-fallback :unowned-live-process}
+  (props/check "agy poller model" 300 #{:beyond-limit :title-from-request :title-kept :hook-first :sent :opened
+                                          :pasted :kaj-down-refused :unowned-live-process :loaded :steered
+                                          :closed-before-jump}
                (prop/for-all [commands g-poll-case]
                  (poll-case commands))))
 
 (deftest background-poller-starts-and-stops
-  ;; kind 2: the real poller thread, woken by its own status atom, not a clock.
-  (let [calls (atom 0)
-        ;; The first listing fails, as agy does when it is not installed yet.
-        list-fn (fn [] (if (= 1 (swap! calls inc)) (throw (ex-info "agy: not found" {})) listing))
-        opts {:brain-dir (temp-dir "utkik-agy-brain") :list-fn list-fn :interval-ms 20}
+  ;; kind 2: the real poller thread and agy acp process, woken by the status atom, not a clock.
+  (let [fake (temp-dir "utkik-agy-fake")
+        _ (write-listing! fake {id-a {:modified 1} id-b {:modified 2 :title "B"} id-old {:modified 0 :cwd "/srv"}})
+        opts (merge (fake-acp-opts fake) {:brain-dir (temp-dir "utkik-agy-brain") :interval-ms 20})
         ctx (server/start! {:dir (temp-dir "utkik-agy-test") :connectors [:agy] :connector-opts {:agy opts}})
         {:keys [status ^Thread thread]} (get-in ctx [:connectors :agy])]
     (try
-      (is (await! status 10000 #(<= 2 (:polls @status))) "a listing that failed is reported, and the poller kept going")
-      (is (< 2 @calls))
+      (is (await! status 10000 #(<= 2 (:polls @status))))
       (is (= #{"af1f477c" "635035fb" "ba4bf264"}
              (set (for [s (:sections (:ok (u ctx :sections {:source :agy}))) t (:threads s)] (:handle t)))))
+      (is (= {:kind :agy :conversation id-old :cwd "/srv"} (:jump (:ok (u ctx :thread {:id (str "agy:" id-old)}))))
+          "session/list's cwd is in the jump from first sight")
       (finally (server/stop! ctx)))
     (testing "stopped, its thread is gone, so it polls no more"
       (is (not (.isAlive thread))))))
@@ -439,7 +493,7 @@
   [dir stdin & args]
   (let [t0 (System/currentTimeMillis)
         r (apply p/shell {:in stdin :out :string :err :string :continue true
-                          :extra-env {"UTKIK_DATA_DIR" dir "OSC7577_TOKEN" "pane-7"}}
+                          :extra-env {"UTKIK_DATA_DIR" dir "OSC7577_TOKEN" "pane-7" "KAJ_PANE" "7"}}
                  hook-bin args)]
     (assoc r :ms (- (System/currentTimeMillis) t0))))
 
@@ -451,7 +505,9 @@
           (is (= [0 "{}"] [exit (str/trim out)])))
         (let [t (thread ctx (str "agy:" id-a))]
           (is (= ["af1f477c" :working "utkik"] [(:handle t) (:work-state t) (:project t)]))
-          (is (= {:kind :agy :conversation id-a :cwd "/home/me/projects/utkik" :kaj-token "pane-7"} (:jump t)))))
+          ;; :agy-pid and :agy-start only when the test itself runs under agy
+          (is (= {:kind :agy :conversation id-a :cwd "/home/me/projects/utkik" :kaj-token "pane-7" :kaj-pane "7"}
+                 (dissoc (:jump t) :agy-pid :agy-start)))))
       (testing "stop: idle again"
         (is (= "{}" (str/trim (:out (run-hook (:dir ctx) payload "stop")))))
         (is (= :idle (:work-state (thread ctx id-a)))))
