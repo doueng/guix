@@ -30,6 +30,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 </style></head>
 <body><main>
 <h1>Copy and paste: why Cmd+C sometimes did nothing</h1>
+<p class="legacy-note" style="border-left:3px solid #b8860b;padding:.3em .7em;background:#fbf6e9"><b>History.</b> Written while Hyprland was the compositor. Hyprland and Dusk were removed in T341, and roder replaced kanata, hyprkan and ydotool. The compositor is now segel, so read Hyprland, hyprctl and kanata here as the setup of that time; <code>segel ctl '[:hyprctl ...]'</code> is segel's compatibility query.</p>
 
 <h2>In short</h2>
 <p>Copies from Emacs or Neovim in the terminal failed without a word, so the clipboard kept its old text and the next paste, in Chrome or anywhere else, gave the old text. Chrome was never at fault. Two terminal settings caused it, and both are fixed. The rule now: <b>Cmd is the clipboard key everywhere, and Ctrl keeps each app's own meaning.</b></p>

@@ -3,7 +3,7 @@
      Parts: newthought opener, sidenote (numbered), marginnote (unnumbered), figure with
      margin caption, small multiples, command + output, table, the so: line, the closing picture. -->
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="What a Wayland compositor does, what yours costs today on the M1, and whether one program that merges Hyprland, Dusk, the key daemons and Ghostty around Rex would pay off. Measured, with spikes and a staged plan.">
+<meta name="description" content="What a Wayland compositor does, what yours costs today on the M1, and whether one program that merges Hyprland, Dusk, the key daemons and Ghostty around Rex would pay off. Measured, with spikes and a staged plan. History: the plan that became segel.">
 <meta name="varv-doc" content="T232">
 <title>Your own compositor, from the ground up</title>
 <link rel="stylesheet" href="assets/tufte-fonts.css">
@@ -74,6 +74,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 </style></head>
 <body><article>
 <h1>Your own compositor, from the ground up</h1>
+<p class="legacy-note" style="border-left:3px solid #b8860b;padding:.3em .7em;background:#fbf6e9"><b>History.</b> Written while Hyprland was the compositor. Hyprland and Dusk were removed in T341, and roder replaced kanata, hyprkan and ydotool. The compositor is now segel, so read Hyprland, hyprctl and kanata here as the setup of that time; <code>segel ctl '[:hyprctl ...]'</code> is segel's compatibility query. This page is the plan that became segel.</p>
 <p class=subtitle>Sixteen short steps, from a pixel on your M1's panel to a plan for one program that would replace Hyprland, Dusk, the key daemons and Ghostty around Rex. Every number was taken on your machine on 25 November 2026 unless a note says where it came from.</p>
 <p>T232, Worker W311. An investigation: nothing in your live setup changed. Each claim is marked <span class=dim>(measured)</span>, <span class=dim>(inferred)</span> or <span class=dim>(guess)</span>. The spikes ran off your screen, in the hidden test display, and their scripts are in the evidence folder named in step 16.</p>
 <div class=contents><ol>

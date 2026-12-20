@@ -25,13 +25,13 @@
     }
   ],
   "commands": {
-    "vomnibar": { "description": "Open the Vomnibar; a pick opens in this tab (Ctrl+L in Hyprland)",
+    "vomnibar": { "description": "Open the Vomnibar; a pick opens in this tab (Ctrl+L via segel)",
                   "suggested_key": { "default": "Ctrl+Shift+H" } },
     "vomnibar-tabs": { "description": "Search open tabs (desktop leader b b)",
                        "suggested_key": { "default": "Ctrl+Shift+K" } },
-    "vomnibar-new-tab": { "description": "Open the Vomnibar; a pick opens in a new tab (Cmd+T in Hyprland)",
+    "vomnibar-new-tab": { "description": "Open the Vomnibar; a pick opens in a new tab (Cmd+T via segel)",
                           "suggested_key": { "default": "Ctrl+Shift+Y" } },
-    "tab-panel": { "description": "Open the tab list in the side panel (Alt+E in Hyprland)",
+    "tab-panel": { "description": "Open the tab list in the side panel (Alt+E via segel)",
                    "suggested_key": { "default": "Ctrl+Shift+E" } }
   },
   "web_accessible_resources": [

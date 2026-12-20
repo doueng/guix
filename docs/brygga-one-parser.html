@@ -30,6 +30,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 </style></head>
 <body><main>
 <h1>Ghostty plus Rex with fewer parsers</h1>
+<p class="legacy-note" style="border-left:3px solid #b8860b;padding:.3em .7em;background:#fbf6e9"><b>History.</b> Written while Hyprland was the compositor. Hyprland and Dusk were removed in T341, and roder replaced kanata, hyprkan and ydotool. The compositor is now segel, so read Hyprland, hyprctl and kanata here as the setup of that time; <code>segel ctl '[:hyprctl ...]'</code> is segel's compatibility query.</p>
 <p class='sub'>T225, 2026-11-24. An investigation: nothing on main changed. Every claim is marked <span class='tag measured'>measured</span>, <span class='tag inferred'>inferred</span> or <span class='tag guess'>guess</span>.</p>
 
 <div class='card'><b>Update, 2026-11-25 (W303): time and memory, hop by hop.</b> Every hop of a keypress and of a large cat is now measured, with three spikes: a heap cap for bb, compressed history in brygga-render, and dirty-row drawing. Together they cut the client side from about 233 to 104 MB and take about 1.6 ms off each keypress. The 60 Hz refresh, not our code, is the largest part of keypress-to-glyph. The ranked list and the revised plan, which adds a stage 0 before stage 1 below, are in /home/engstrand/guix/docs/brygga-lean.html</div>

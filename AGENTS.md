@@ -2,6 +2,8 @@
 
 M1 MacBook Air (Asahi) Guix config, internal Btrfs root.
 
+- Desktop: the compositor is segel (`~/projects/segel`, started by greetd's segel greeter); input goes through roder; sway is only the login fallback and `test-display`. Hyprland and Dusk were removed in T341, and kanata, hyprkan and keyway gave way to roder. `segel ctl '[:hyprctl ...]'` is segel's hyprctl-JSON compatibility query, not Hyprland, and Hyprland in `docs/` or `decisions.tsv` is history.
+
 - `local/` is private/ignored; never commit firmware, credentials, password hashes or backups.
 - Scheme: `modules/`. Mutable configs: `desktop/configs/<app>` (linked via `desktop/stow-home`); no build-time assets in `desktop/configs/`.
 - Scripts: `#!/usr/bin/env snabb`. `make lint` rejects shell scripts and raw `bb`.

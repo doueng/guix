@@ -22,7 +22,7 @@
 
 ## Add application layer (`remap.edn`)
 
-1. Focus app, get class: `segel ctl '[:hyprctl "activewindow"]'`.
+1. Focus app, get class: `segel ctl '[:hyprctl "activewindow"]'` (segel answers in hyprctl's JSON shape).
 2. Map class in `:apps` of `desktop/configs/keybindings/remap.edn`.
 3. Override keys in `:cmd` with `[:app {:name ACTION} DEFAULT]`.
 4. Add cases to `desktop/build/roder/chords.bb`, run `cd desktop/build/roder && snabb check`.

@@ -62,7 +62,7 @@ Check `ls -lt ~/.local/state/guix-checkouts` to verify pinned checkout store lin
 
 ## 4. Live desktop & scheduler inspection (read-only)
 ```bash
-segel ctl '[:hyprctl "clients"]'                    # or activewindow (never send destructive ctl to user's socket)
+segel ctl '[:hyprctl "clients"]'                    # segel's hyprctl-JSON shim (no Hyprland); or activewindow; never send destructive ctl to user's socket
 kaj ctl status                                      # live Kaj tabs/panes
 roder state                                         # active app/layer, grab state, p50/p99 key latency
 j313-schedctl status                                # sched_ext 4E+4P state/regime/stats (rollback: sudo herd stop j313-schedd)

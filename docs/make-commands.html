@@ -75,7 +75,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 
 <section id=s1>
 <h2>1. Editing a file changes nothing that runs</h2>
-<p><span class=newthought>You already know this.</span> A Worker lands a change in ~/guix. The file is new on disk. But Hyprland, Emacs and every service still run what they loaded at start. Something has to carry the change from the file into the running machine.</p>
+<p><span class=newthought>You already know this.</span> A Worker lands a change in ~/guix. The file is new on disk. But segel, Emacs and every service still run what they loaded at start. Something has to carry the change from the file into the running machine.</p>
 <p>That is all the make commands do. Each one carries a different kind of change, or checks one.<span class=sn></span><span class=sidenote style='overflow-wrap:anywhere'>The commands live in /home/engstrand/guix/Makefile and the scripts it calls. <code>make help</code> lists them in one line each.</span></p>
 <p class=so><b>So:</b> a landed change sits on disk until a make command carries it into what runs.</p>
 </section>
@@ -97,13 +97,13 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 <text x='12' y='146' font-size='12' fill='#66605c'>from modules/ · make home, or make switch</text>
 <rect x='2' y='170' width='356' height='70' fill='none' stroke='#990f3d'/>
 <text x='12' y='192' font-size='15' font-weight='600' fill='#990f3d'>Live links</text>
-<text x='12' y='210' font-size='12'>~/.config/hypr → ~/guix/desktop/configs/hypr</text>
+<text x='12' y='210' font-size='12'>~/.config/segel → ~/guix/desktop/configs/segel</text>
 <text x='12' y='228' font-size='12' fill='#66605c'>edit = changed on disk · programs reread: make refresh</text>
 </g></svg>
 </figure>
 <p>The <b>system</b> is what boots: the kernel, boot files and services that run as root. Changing it needs sudo.</p>
 <p>The <b>Home</b> is yours: your packages and the user services that Shepherd runs for you. It needs no sudo. The Home is built apart from the system,<span class=sn></span><span class=sidenote style='overflow-wrap:anywhere'><code>%familiar-os</code> and <code>%familiar-home</code> in /home/engstrand/guix/modules/engstrand/config.scm.</span> so <code>make home</code> changes it without touching the system.</p>
-<p>The <b>live links</b> are files such as ~/.config/hypr that point straight into ~/guix/desktop/configs. Scripts in desktop/bin reach ~/.local/bin the same way. A landed change to them is on disk at once. Only the programs that read them need telling.</p>
+<p>The <b>live links</b> are files such as ~/.config/segel that point straight into ~/guix/desktop/configs. Scripts in desktop/bin reach ~/.local/bin the same way. A landed change to them is on disk at once. Only the programs that read them need telling.</p>
 <p class=so><b>So:</b> a change is system, Home, or a live link, and each needs a different command.</p>
 </section>
 
@@ -140,13 +140,13 @@ make refresh fixes 10, 1 need you
 <h2>4. make refresh: tell running programs</h2>
 <p><code>make refresh</code> runs every fix from step 3 marked <code>(make refresh)</code>. It restarts user services with <code>herd restart</code>, reloads roder's remaps, Emacs's config, Ghostty's config and Rex clients, restarts Dusk's bb, and restarts the varv Router once it is idle. It never runs a fix marked manual. At the end it prints what still needs you.</p>
 <p>Six runs this week took 15 to 28 s. No sudo. It is safe to run any time.</p>
-<p>This is the whole job after a live-link change. Edit Hyprland's or Ghostty's config, land it, run <code>make refresh</code>.</p>
+<p>This is the whole job after a live-link change. Edit segel's or Ghostty's config, land it, run <code>make refresh</code>.</p>
 <p class=so><b>So:</b> for config files and scripts, <code>make refresh</code> is the only command you need.</p>
 </section>
 
 <section id=s5>
 <h2>5. What still needs you</h2>
-<p>Some things refresh will not do alone, because they would lose your work. A new kernel needs a reboot. A new Hyprland or home Shepherd needs a log-out. A new Emacs needs an Emacs restart, and an <code>init.el</code> or <code>packages.el</code> change needs <code>doom sync</code> first. Restarting varv-host ends every Worker. Refresh and status list each with its command.<span class=sn></span><span class=sidenote style='overflow-wrap:anywhere'>The full list is in /home/engstrand/guix/docs/reloading.html</span></p>
+<p>Some things refresh will not do alone, because they would lose your work. A new kernel needs a reboot. A new segel needs <code>segel restart</code> or a log-out, and a new home Shepherd a log-out. A new Emacs needs an Emacs restart, and an <code>init.el</code> or <code>packages.el</code> change needs <code>doom sync</code> first. Restarting varv-host ends every Worker. Refresh and status list each with its command.<span class=sn></span><span class=sidenote style='overflow-wrap:anywhere'>The full list is in /home/engstrand/guix/docs/reloading.html</span></p>
 <p class=so><b>So:</b> after any of the commands below, the last lines of output tell you whether anything waits on you.</p>
 </section>
 
@@ -220,7 +220,7 @@ make refresh fixes 10, 1 need you
 <section id=s10>
 <h2>10. make lint, test, verify: checks</h2>
 <p>These change nothing on the machine. Workers run them before landing. You run them when you edit by hand.</p>
-<p><code>make lint</code> is the fast check for every change: Scheme compiles, scripts parse, Lisp keeps its parinfer shape, the docs agree with the Makefile and checks.edn, and no test kills your Chrome or Hyprland. It took 5.5 s here, about a minute more when a Chrome extension changed.</p>
+<p><code>make lint</code> is the fast check for every change: Scheme compiles, scripts parse, Lisp keeps its parinfer shape, the docs agree with the Makefile and checks.edn, and no test kills your Chrome or segel. It took 5.5 s here, about a minute more when a Chrome extension changed.</p>
 <p><code>make test</code> runs lint, then the checks for the files changed in the current commit, as listed in desktop/build/checks/checks.edn. <code>LIST=1</code> shows which without running them:</p>
 <pre><code>make test LIST=1 REV=@-</code></pre>
 <pre class=out><code>4 file(s) changed in @-; rules: lint, antigravity-cli, guix-system, guix-home
