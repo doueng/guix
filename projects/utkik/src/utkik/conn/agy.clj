@@ -4,12 +4,18 @@
   from agy's hooks. A background poller lists recent sessions with `agy
   conversations list` and tails each one's transcript.jsonl from the byte
   offset it reached last, for the title, the latest assistant text and whether
-  a turn is running. Outbound, :open answers the session's jump descriptor and
-  :send or :note runs `agy --conversation ID -p TEXT` in the background.
+  a turn is running. Outbound, :open answers the session's jump descriptor.
+  :send or :note pastes TEXT into the Kaj pane whose interactive agy owns the
+  conversation, when the thread's jump names that pane's token; otherwise it
+  runs `agy --conversation ID -p TEXT` in the background. A second writer on a live
+  conversation loses turns (antigravity-cli #1884), so -p is only for
+  conversations no live agy holds.
 
   Options (ctx :options :agy): :brain-dir (default brain-dir), :list-fn (fn []
   text of `agy conversations list`), :runner (fn [argv {:dir cwd}]) for agy
-  -p, :interval-ms between polls (5000), :limit sessions kept (30)."
+  -p, :proc-dir to find live agy processes in (/proc), :paster (fn [pane
+  text] truthy when pasted) for Kaj, :interval-ms between polls (5000),
+  :limit sessions kept (30)."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -207,6 +213,61 @@
              argv)
   nil)
 
+(def ^:private print-flags #{"-p" "--print" "--prompt"})
+
+(defn- flag-value
+  "The value of the first flag in FLAGS in ARGV, as --flag V or --flag=V."
+  [argv flags]
+  (some (fn [[a b]]
+          (or (when (flags a) b)
+              (some #(when (str/starts-with? a (str % "=")) (subs a (inc (count %)))) flags)))
+        (partition 2 1 (concat argv [nil]))))
+
+(defn proc-owner
+  "The live owner a process with ARGV and ENV (a map) is, or nil:
+  {:conversation :token :pane} when it is an interactive agy (not -p) that
+  resumed a conversation inside a Kaj pane."
+  [argv env]
+  (let [conv (flag-value argv #{"--conversation" "-r" "--resume"})
+        pane (get env "KAJ_PANE")
+        token (get env "OSC7577_TOKEN")]
+    (when (and (= "agy" (some-> (first argv) fs/file-name str))
+               (not (some #(or (print-flags %) (some (fn [f] (str/starts-with? % (str f "="))) print-flags)) argv))
+               (not (str/blank? conv)) (not (str/blank? pane)) (not (str/blank? token)))
+      {:conversation conv :token token :pane pane})))
+
+(defn- nul-fields [f] (remove str/blank? (str/split (slurp f) #"\u0000")))
+
+(defn live-owners
+  "The live owners (proc-owner) among the processes under PROC-DIR."
+  [proc-dir]
+  (vec (for [d (try (fs/list-dir proc-dir) (catch Exception _ nil))
+             :when (re-matches #"\d+" (str (fs/file-name d)))
+             :let [o (try (proc-owner (vec (nul-fields (fs/file d "cmdline")))
+                                      (into {} (keep #(let [[k v] (str/split % #"=" 2)] (when v [k v])))
+                                            (nul-fields (fs/file d "environ"))))
+                          (catch Exception _ nil))]
+             :when o]
+         o)))
+
+(defn owner-pane
+  "The Kaj pane of the live owner of conversation ID whose pane token is
+  TOKEN, or nil. The token is the pane's own secret, so a reused pane id or
+  another terminal's agy never matches."
+  [owners id token]
+  (when-not (str/blank? token)
+    (some #(when (and (= id (:conversation %)) (= token (:token %))) (:pane %)) owners)))
+
+(defn- b64 [^String s] (.encodeToString (java.util.Base64/getEncoder) (.getBytes s "UTF-8")))
+
+(defn kaj-paste!
+  "Pastes TEXT into Kaj pane PANE and presses Enter. Truthy when Kaj took both."
+  [pane text]
+  (let [ctl (fn [cmd data]
+              (let [r (try (p/sh ["kaj" "ctl" cmd (str pane) (b64 data)]) (catch Exception _ nil))]
+                (and r (zero? (:exit r)) (str/includes? (str (:out r)) "\"ok\":true"))))]
+    (and (ctl "paste" text) (ctl "input" "\r"))))
+
 (defn jump
   "The jump descriptor of session ID whose thread has jump J."
   [id j]
@@ -223,7 +284,9 @@
       (:send :note)
       (if (str/blank? text)
         []
-        (do ((or (:runner opts) run-agy!) ["agy" "--conversation" id "-p" text] {:dir (:cwd j)})
+        (do (when-not (when-let [pane (owner-pane (live-owners (or (:proc-dir opts) "/proc")) id (:kaj-token j))]
+                        ((or (:paster opts) kaj-paste!) pane text))
+              ((or (:runner opts) run-agy!) ["agy" "--conversation" id "-p" text] {:dir (:cwd j)}))
             (cond-> [{:command :upsert-thread! :args {:id thread :work-state :working}}]
               card (conj {:command :resolve-card! :args {:thread thread :card (:short-id card) :state :resolved}}))))
       [])))

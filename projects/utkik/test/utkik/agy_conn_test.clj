@@ -219,6 +219,42 @@
 
 (def ^:private limit 2)
 
+(defn- model-jump
+  "The jump the model's hooks gave session ID: its cwd and Kaj pane token."
+  [m id]
+  (cond-> {:kind :agy :conversation id}
+    (get-in m [:cwd id]) (assoc :cwd (get-in m [:cwd id]))
+    (get-in m [:token id]) (assoc :kaj-token (get-in m [:token id]))))
+
+(def ^:private pane-of
+  "Kaj gives each pane its own token, so the token names the pane."
+  {"tok-4" "4" "tok-5" "5"})
+
+(defn- proc-files
+  "The cmdline and environ a process of model spec [FORM ID TOKEN] has."
+  [[form id token]]
+  (let [agy "/gnu/store/x-antigravity-cli/libexec/antigravity-cli/agy"
+        argv (case form
+               :conversation [agy "--conversation" id]
+               :r= [agy "--model" "m" (str "-r=" id)]
+               :resume [agy "--resume" id "--mode" "auto"]
+               :print [agy "--conversation" id "-p" "hello"]
+               :fresh [agy]
+               :other ["/usr/bin/less" "--conversation" id])]
+    {:cmdline (str (str/join "\u0000" argv) "\u0000")
+     :environ (str (str/join "\u0000" (cond-> ["HOME=/home/me" "A=b=c"]
+                                          token (conj (str "KAJ_PANE=" (pane-of token)) (str "OSC7577_TOKEN=" token))))
+                   "\u0000")}))
+
+(defn- model-owner
+  "The pane a send to session ID pastes into, from the model's process specs:
+  an interactive agy resumed on ID in the pane whose token ID's hook carried."
+  [m id]
+  (let [tok (get-in m [:token id])]
+    (when (and tok (some (fn [[form pid tok']] (and (#{:conversation :r= :resume} form) (= id pid) (= tok tok')))
+                         (vals (:procs m))))
+      (pane-of tok))))
+
 (defn- check-polled!
   "Each session this poll saw (TOP) is a thread with the model's title, work
   state, final and jump; one seen before but now past the limit keeps its
@@ -229,10 +265,9 @@
                 t (:ok (u ctx :thread {:id tid}))
                 {:keys [title status]} (get-in m [:listed id])
                 s (model-summary (get-in m [:records id]))
-                cwd (get-in m [:cwd id])
                 expected (when ((:seen m) id)
                            (cond-> {:handle (subs id 0 8)
-                                    :jump (cond-> {:kind :agy :conversation id} cwd (assoc :cwd cwd))}
+                                    :jump (model-jump m id)}
                              (top id) (assoc :title (or title (:first-input s) (subs id 0 8))
                                              :work-state (if (or (= :idle status) (not (:mid-turn s))) :idle :working)
                                              :final (:final s))))]]
@@ -246,18 +281,29 @@
 (defn- poll-case
   "Runs generated agy-side events and owner actions against a fresh daemon
   whose agy poller reads a fixture listing and brain dir and whose runner
-  records `agy -p` and appends the request to the transcript as agy does."
+  records `agy -p` and appends the request to the transcript as agy does.
+  Live agy processes are files in a fixture proc dir, and the Kaj paster
+  records pastes, refusing them while Kaj is down."
   [commands]
   (let [brain (temp-dir "utkik-agy-brain")
-        m (atom {:listed {} :records {} :cwd {} :seen #{} :n 0})
+        proc (temp-dir "utkik-agy-proc")
+        m (atom {:listed {} :records {} :cwd {} :token {} :procs {} :kaj-down false :seen #{} :n 0})
         runs (atom [])
+        pastes (atom [])
+        spawn! (fn [id [pid form token]]
+                 (let [{:keys [cmdline environ]} (proc-files [form id token])]
+                   (fs/create-dirs (fs/path proc (str pid)))
+                   (spit (str (fs/path proc (str pid) "cmdline")) cmdline)
+                   (spit (str (fs/path proc (str pid) "environ")) environ)
+                   (swap! m assoc-in [:procs pid] [form id token])))
         append-record! (fn [id r]
                          (let [i (count (get-in @m [:records id]))
                                f (transcript brain id)]
                            (fs/create-dirs (fs/parent f))
                            (spit (str f) (str (record-json r i) "\n") :append true)
                            (swap! m update-in [:records id] (fnil conj []) r)))
-        opts {:brain-dir brain :limit limit :list-fn #(listing-text (:listed @m))
+        opts {:brain-dir brain :limit limit :list-fn #(listing-text (:listed @m)) :proc-dir proc
+              :paster (fn [pane text] (when-not (:kaj-down @m) (swap! pastes conj [pane text])))
               :runner (fn [argv o]
                         (swap! runs conj [argv o])
                         (append-record! (nth argv 2) [:user (nth argv 4) :tagged]))}
@@ -282,20 +328,43 @@
           :list (do (swap! m #(-> % (update :n inc) (assoc-in [:listed id] {:title x :status y :modified (inc (:n %))})))
                     (when (and (nil? x) (seq (get-in @m [:records id]))) (props/reached! :title-from-request)))
           :append (append-record! id x)
-          :hook (do (u ctx :upsert-thread! {:id tid :jump {:kind :agy :conversation id :cwd x}})
-                    (swap! m assoc-in [:cwd id] x)
+          :hook (do (u ctx :upsert-thread! {:id tid :jump (cond-> {:kind :agy :conversation id :cwd x} y (assoc :kaj-token y))})
+                    (swap! m #(-> % (assoc-in [:cwd id] x) (assoc-in [:token id] y)))
                     (when-not ((:seen @m) id) (props/reached! :hook-first)))
           :poll (poll!)
+          :spawn (spawn! id x)
+          ;; agy resumed in a Kaj pane, and its hook told utkik the pane's token
+          :attach (let [[pid token] x]
+                    (spawn! id [pid :conversation token])
+                    (u ctx :upsert-thread! {:id tid :jump {:kind :agy :conversation id :cwd "/tmp" :kaj-token token}})
+                    (swap! m #(-> % (assoc-in [:cwd id] "/tmp") (assoc-in [:token id] token))))
+          :exit (do (fs/delete-tree (fs/path proc (str x)))
+                    (swap! m update :procs dissoc x))
+          :kaj (swap! m assoc :kaj-down x)
           :send (when (exists?)
-                  (u ctx :note! {:thread tid :text x})
-                  (let [expected [["agy" "--conversation" id "-p" x] {:dir (get-in @m [:cwd id])}]]
-                    (when-not (= expected (peek @runs))
-                      (throw (ex-info "send did not run agy -p" {:expected expected :runs @runs}))))
+                  (let [runs-before (count @runs)
+                        pastes-before (count @pastes)
+                        owner (model-owner @m id)
+                        pasted? (and owner (not (:kaj-down @m)))]
+                    (u ctx :note! {:thread tid :text x})
+                    (if pasted?
+                      (do (when-not (and (= [owner x] (peek @pastes)) (= runs-before (count @runs)))
+                            (throw (ex-info "a send to a live conversation did not paste into its pane alone"
+                                            {:owner owner :pastes @pastes :runs @runs :model @m})))
+                          ;; the live agy takes the paste as its next request
+                          (append-record! id [:user x :tagged])
+                          (props/reached! :pasted))
+                      (let [expected [["agy" "--conversation" id "-p" x] {:dir (get-in @m [:cwd id])}]]
+                        (when-not (and (= expected (peek @runs)) (= (inc runs-before) (count @runs))
+                                       (= pastes-before (count @pastes)))
+                          (throw (ex-info "send did not run agy -p alone" {:expected expected :runs @runs :pastes @pastes :model @m})))
+                        (cond owner (props/reached! :kaj-down-fallback)
+                              (some (fn [[_ pid]] (= id pid)) (vals (:procs @m))) (props/reached! :unowned-live-process)))))
                   (when-not (= :working (:work-state (exists?)))
                     (throw (ex-info "a sent session is not working" {:thread (exists?)})))
                   (props/reached! :sent))
           :open (when (exists?)
-                  (let [expected (cond-> {:kind :agy :conversation id} (get-in @m [:cwd id]) (assoc :cwd (get-in @m [:cwd id])))
+                  (let [expected (model-jump @m id)
                         j (:jump (:ok (u ctx :open! {:thread tid})))]
                     (when-not (= expected j) (throw (ex-info "open answered the wrong jump" {:expected expected :jump j})))
                     (props/reached! :opened)))))
@@ -308,7 +377,15 @@
 (def ^:private poll-command-gens
   {:list (gen/tuple (gen/return :list) g-id (gen/elements [nil "Evolving Varv Inbox" "Fix ✓ tests"]) (gen/elements [:idle :active]))
    :append (gen/tuple (gen/return :append) g-id g-record)
-   :hook (gen/tuple (gen/return :hook) g-id (gen/elements ["/tmp" "/home/me/projects/utkik"]))
+   :hook (gen/tuple (gen/return :hook) g-id (gen/elements ["/tmp" "/home/me/projects/utkik"]) (gen/elements [nil "tok-4" "tok-5"]))
+   :spawn (gen/tuple (gen/return :spawn) g-id
+                     (gen/tuple (gen/choose 100 104)
+                                (gen/frequency [[4 (gen/return :conversation)] [1 (gen/return :r=)] [1 (gen/return :resume)]
+                                                [2 (gen/return :print)] [1 (gen/return :fresh)] [1 (gen/return :other)]])
+                                (gen/elements [nil "tok-4" "tok-5"])))
+   :attach (gen/tuple (gen/return :attach) g-id (gen/tuple (gen/choose 100 104) (gen/elements ["tok-4" "tok-5"])))
+   :exit (gen/tuple (gen/return :exit) g-id (gen/choose 100 104))
+   :kaj (gen/tuple (gen/return :kaj) g-id gen/boolean)
    :poll (gen/return [:poll])
    :send (gen/tuple (gen/return :send) g-id (gen/elements ["and the tests?" "go on ✓"]))
    :open (gen/tuple (gen/return :open) g-id)})
@@ -316,7 +393,7 @@
 (def ^:private g-poll-case
   "Swarm: each case draws which commands it uses (always listing and
   polling, without which nothing is seen) and their weights."
-  (gen/let [extra (gen/set (gen/elements [:append :hook :send :open]))
+  (gen/let [extra (gen/set (gen/elements [:append :hook :send :open :spawn :attach :exit :kaj]))
             weights (gen/vector (gen/choose 1 10) (+ 2 (count extra)))
             commands (let [active (into [:list :poll] (sort extra))
                            g (gen/frequency (mapv (fn [w a] [w (poll-command-gens a)]) weights active))]
@@ -324,7 +401,8 @@
     commands))
 
 (deftest poller-and-dispatch-agree-with-agy
-  (props/check "agy poller model" 100 #{:beyond-limit :title-from-request :hook-first :sent :opened}
+  (props/check "agy poller model" 100 #{:beyond-limit :title-from-request :hook-first :sent :opened
+                                          :pasted :kaj-down-fallback :unowned-live-process}
                (prop/for-all [commands g-poll-case]
                  (poll-case commands))))
 
