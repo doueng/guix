@@ -28,7 +28,7 @@ facts q '{:find [?t ?ms ?exit ?cwd] :since "2h" :where [[?s :skal/cmd-ms ?ms ?t]
 | Producer | Ring | Entity `(ns, key)` | Key attributes |
 | --- | --- | --- | --- |
 | `obs-sampler` | `obs.ring` | `("obs/host" "local")`, `("proc/label" label)`, `("sched/j313" "local")` | `:obs/mem-avail-kb`, `:obs/psi-some-ms`, `:obs/psi-full-ms`, `:obs/zram-used-kb`, `:obs/power-mw`, `:obs/temp-max-c`, `:obs/cpu-pct`, `:obs/load1`, `:proc/label`, `:proc/pss-kb`, `:proc/cpu-ms`, `:sched/regime`, `:sched/allow-p-spill?`, `:sched/heatpipe-ewma-mw` |
-| `segel` | `segel.ring` | `("segel/frame" "main")`, `("segel/state" "main")`, `("desktop/session" "main")` | `:segel/frame-draw-us`, `:segel/frame-miss?`, `:segel/direct-scanout?`, `:segel/active-ws`, `:segel/focus`, `:segel/ws-tree`, `:segel/checkpoint` |
+| `segel` | `segel.ring` | `("segel/frame" "main")`, `("segel/state" "main")`, `("desktop/session" "main")` | `:segel/frame-draw-us`, `:segel/frame-miss?` (misses plus 1/s; live `segel ctl '(segel.main/perf)'` has `:lat-p99-us` damage-to-present and `:gpu-p99-us`), `:segel/active-ws`, `:segel/focus`, `:segel/ws-tree`, `:segel/checkpoint` |
 | `roder` | `roder.ring` | `("roder/daemon" "local")` | `:roder/latency-p50-us`, `:roder/latency-p99-us`, `:roder/key-bucket`, `:roder/layer` (paused on password/pinentry/greeter focus) |
 | `eko` | `eko.ring` | `("eko/dictation" "local")` | `:eko/span-ms`, `:eko/ane-active?`, `:eko/word-count` (0 audio/text) |
 | `skal` | `skal.ring` | `("skal/pane" kaj-pane)` | `:skal/cwd`, `:skal/env-allowlist`, `:skal/guix-profile`, `:skal/cmd-exit`, `:skal/cmd-ms` |
