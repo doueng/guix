@@ -242,6 +242,9 @@
             "desktop/configs/segel/init.clj"]
    :checks ["snabb desktop/build/yt-play/test.clj"]
    :slow ["snabb desktop/build/yt-play/e2e.bb" "snabb desktop/build/yt-play/popup-e2e.bb"]}
+  {:name "Cmd+W closes one Chrome tab"
+   :paths ["desktop/build/keybindings/cmd-w-e2e.bb" "desktop/configs/keybindings/remap.edn" "desktop/configs/segel/init.clj"]
+   :slow ["snabb desktop/build/keybindings/cmd-w-e2e.bb"]}
   {:name "winhint inner targets"
    :paths ["desktop/bin/winhint" "desktop/build/keybindings/winhint-e2e.bb" "desktop/lib/picker.clj"]
    :slow ["test-display --name winhint -- snabb desktop/build/keybindings/winhint-e2e.bb"]}

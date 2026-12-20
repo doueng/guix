@@ -14,7 +14,7 @@
 | Kaj / hints | Alt+Space prefix, Ctrl+1..9; Cmd+Y copies a URL, path or hash by hint | `segel`, `leader.edn`, `desktop/bin/kaj-hints`, `mux-terminal` (`dev.engstrand.KajPane`) |
 | IntelliJ / Web / Shell | Native + palette `:idea`; Vimium (`?`); native Ctrl/Alt (`skal`/bash) | App, `leader.edn`, `palette.edn` |
 
-Exceptions on plain Alt: `Alt+Space` (local prefix), `Alt+W` (close window), `Alt+1..0`/`Alt+Shift+1..0` (workspaces; shadows app Alt+digits).
+Exceptions on plain Alt: `Alt+Space` (local prefix), `Alt+W` (close window; Chrome gets it instead, since Option sits next to Cmd and Cmd+W closes tabs), `Alt+1..0`/`Alt+Shift+1..0` (workspaces; shadows app Alt+digits).
 Chrome quirks (Chrome blocks extension overrides of built-in keys): segel remaps `Ctrl+L` -> `Ctrl+Shift+H` (Vomnibar; `Alt+D` focuses address bar), `Alt+E` -> `Ctrl+Shift+E` (vertical tabs), `Cmd+T`/`Ctrl+T` -> `Ctrl+Shift+Y` (Vomnibar new-tab).
 
 ## Application layers (`remap.edn`)

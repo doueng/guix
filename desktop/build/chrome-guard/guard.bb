@@ -8,6 +8,7 @@
 (def suites
   [{:name "chrome-launch" :cmd "snabb desktop/build/keybindings/chrome-launch-e2e.bb"}
    {:name "chrome-video" :cmd "snabb desktop/build/keybindings/chrome-video-e2e.bb"}
+   {:name "cmd-w" :cmd "snabb desktop/build/keybindings/cmd-w-e2e.bb"}
    {:name "ext-reload" :cmd "node desktop/build/chrome/ext-reload/test.mjs"}
    {:name "autoload" :cmd "snabb desktop/build/chrome/ext-reload/autoload-e2e.bb"}
    {:name "yt-play" :cmd "snabb desktop/build/yt-play/e2e.bb"}
