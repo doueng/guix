@@ -27,9 +27,9 @@
 (def light-held-var "VARV_LIGHT_SLOT")
 
 (def ^:private heavy-re
+  "A heavy command at the start of a segment's words, joined by spaces."
   (re-pattern
-   (str "(?x)"
-        "(^|[\\s;&|(\"'`])("
+   (str "(?x)^("
         "(bb|snabb)\\s+(test(:[\\w-]+)?|verify:quint(-mc)?|eval:(replay|fork|tools|contracts|review|judge|graders|agreement))"
         "|make\\s+(\\S+\\s+)*?(test|verify|build|switch|home|mux)"
         "|(\\S*/)?check\\.sh"
@@ -38,33 +38,82 @@
         "|npm\\s+(test|run\\s+(test|check|build|e2e))"
         "|((bb|snabb)\\s+)?desktop/build/keybindings/check\\.bb"
         "|guix\\s+(build|system|home|pull|package|time-machine)"
-        "|quint\\s+(verify|run|test)|apalache-mc|playwright"
+        "|quint\\s+(verify|run|test)|apalache-mc|(npx\\s+)?playwright"
         "|(\\S*/)?py\\.?test|python[\\d.]*\\s+(-\\S+\\s+)*-m\\s+pytest"
-        ")(?=$|[\\s;&|)\"'`])")))
+        ")(?=$|\\s)")))
 
-(def ^:private browser-re #"(^|[\s;&|(\"'`])(chrome|chromium|com\.google\.Chrome)(?=$|[\s;&|)\"'`])")
+(def ^:private browser-re #"^(\S*/)?(chrome|chromium|com\.google\.Chrome)(?=$|\s)")
 
-(def ^:private screenshot-re #"--(screenshot|print-to-pdf|dump-dom)\b")
+(def ^:private screenshot-re #"^--(screenshot|print-to-pdf|dump-dom)\b")
 
-(def ^:private message-re
-  "A message flag and its quoted text, such as wf attest --claim '...' or jj
-  describe -m \"...\": words, not a command that runs."
-  #"(^|\s)(--claim|--reason|--note|--task|--check|--repro|--bench|--message|-m)(=|\s+)('[^']*'|\"([^\"\\\\]|\\\\.)*\")")
+(defn- segments
+  "CMD split as bash would into simple commands, each a vector of its words with
+  the quotes removed: a break at ; & | && || newline ( ) ` and $(. A quoted
+  word, such as a commit message or a grep pattern, stays one word."
+  [cmd]
+  (let [n (count cmd)]
+    (loop [i 0, in-q nil, word nil, seg [], segs []]
+      (let [c (when (< i n) (.charAt ^String cmd i))
+            end-word (fn [seg] (cond-> seg word (conj word)))]
+        (cond
+          (nil? c) (let [seg (end-word seg)] (cond-> segs (seq seg) (conj seg)))
+          (= in-q \') (if (= c \') (recur (inc i) nil word seg segs) (recur (inc i) in-q (str word c) seg segs))
+          (= in-q \") (cond (= c \") (recur (inc i) nil word seg segs)
+                              (and (= c \\) (< (inc i) n)) (recur (+ i 2) in-q (str word (.charAt ^String cmd (inc i))) seg segs)
+                              :else (recur (inc i) in-q (str word c) seg segs))
+          (or (= c \') (= c \")) (recur (inc i) c (str word) seg segs)
+          (and (= c \\) (< (inc i) n)) (recur (+ i 2) nil (str word (.charAt ^String cmd (inc i))) seg segs)
+          (and (= c \$) (< (inc i) n) (= \( (.charAt ^String cmd (inc i))))
+          (let [seg (end-word seg)] (recur (+ i 2) nil nil [] (cond-> segs (seq seg) (conj seg))))
+          (#{\; \& \| \newline \( \) \`} c)
+          (let [seg (end-word seg)] (recur (inc i) nil nil [] (cond-> segs (seq seg) (conj seg))))
+          (Character/isWhitespace c) (recur (inc i) nil nil (end-word seg) segs)
+          :else (recur (inc i) nil (str word c) seg segs))))))
+
+(defn- option? [w] (str/starts-with? w "-"))
+
+(defn- commands
+  "The command lines CMD runs, each as its words from the command word on:
+  past variable assignments, shell keywords and wrappers such as env, timeout,
+  flatpak run or guix shell --, with bash -c's script read as commands too."
+  [cmd]
+  (letfn [(unwrap [[w & more :as ws]]
+            (cond
+              (empty? ws) nil
+              (or (re-find #"^[A-Za-z_]\w*=" w) (#{"do" "then" "else" "elif" "if" "while" "until" "!" "{" "time" "nohup" "exec" "command" "setsid"} w))
+              (unwrap more)
+              (#{"env" "sudo" "nice" "stdbuf"} w)
+              (unwrap (loop [ws more] (cond (#{"-u" "-n" "-C"} (first ws)) (recur (drop 2 ws))
+                                            (some-> (first ws) (as-> x (or (option? x) (re-find #"^[A-Za-z_]\w*=" x)))) (recur (rest ws))
+                                            :else ws)))
+              (= "timeout" w)
+              (unwrap (rest (loop [ws more] (cond (#{"-k" "-s"} (first ws)) (recur (drop 2 ws))
+                                                  (some-> (first ws) option?) (recur (rest ws))
+                                                  :else ws))))
+              (and (#{"flatpak" "uv" "poetry"} w) (= "run" (first more)))
+              (unwrap (drop-while option? (rest more)))
+              (#{"bash" "sh"} w)
+              (let [[opts args] (split-with option? more)]
+                (if (some #(re-find #"^-[a-z]*c" %) opts)
+                  (some-> (first args) commands)
+                  (unwrap args)))
+              (some #{"--"} more)
+              (cons ws (unwrap (rest (drop-while #(not= "--" %) more))))
+              :else [ws]))]
+    (mapcat unwrap (segments cmd))))
 
 (defn slot-kind
   "Which slot shell command CMD needs: :heavy for a test suite, a guix or make
   build, a model check, a browser session or an eval replay; :light for a
-  browser screenshot and nothing heavier; nil for neither. Quoted message
-  text, such as a wf attest claim that says make test, does not count."
+  browser screenshot and nothing heavier; nil for neither. Only a command word
+  counts, so make test as a grep pattern or in a commit message does not."
   [cmd]
   (when (string? cmd)
-    (let [c (str/replace cmd message-re " ")]
-      (cond (re-find heavy-re c) :heavy
-            (re-find browser-re c)
-            (let [parts (str/split c #"&&|\|\||[;|\n]")]
-              (if (some #(and (re-find browser-re %) (not (re-find screenshot-re %))) parts)
-                :heavy
-                :light))))))
+    (let [cmds (commands cmd)
+          browsers (filter #(re-find browser-re (first %)) cmds)]
+      (cond (some #(re-find heavy-re (str/join " " %)) cmds) :heavy
+            (some (fn [ws] (not-any? #(re-find screenshot-re %) ws)) browsers) :heavy
+            (seq browsers) :light))))
 
 (defn heavy?
   "Whether shell command CMD needs the heavy slot (see slot-kind)."

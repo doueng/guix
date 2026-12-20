@@ -282,32 +282,90 @@
 
 ;; 6. varv.heavy
 
+(defn- sq
+  "S in bash single quotes, a quote inside written '\\''."
+  [s]
+  (str "'" (str/replace s "'" "'\\''") "'"))
+
+(defn- dq
+  "S in bash double quotes."
+  [s]
+  (str "\"" (str/replace s #"[\"\\\\$`]" #(str "\\" %)) "\""))
+
+(def ^:private heavy-cores
+  ["make test" "make -C desktop test ONLY=roder" "snabb test" "snabb test:tern" "./check.sh" "dev/check.sh"
+   "zig build test" "guix build -f x.scm" "npm run check" "cargo test"
+   "quint verify a.qnt" "snabb eval:replay r1" ".venv/bin/pytest -x"])
+
+(def ^:private light-cores ["jj log" "make lint" "snabb lint" "wf status" "guix describe" "echo done" "ls"])
+
+(def ^:private gen-shell-core
+  "One simple command and the slot it needs: a heavy command, a light one, a
+  reader whose quoted argument names a heavy command, or a browser."
+  (gen/one-of
+   [(gen/fmap (fn [c] [c :heavy]) (gen/elements heavy-cores))
+    (gen/fmap (fn [c] [c nil]) (gen/elements light-cores))
+    (gen/let [h (gen/elements heavy-cores)
+              said (gen/elements ["%s" "don't %s" "run %s; ok" "a && %s" "$(%s)" "`%s`" "%s | tail"])
+              quote (gen/elements [sq dq])
+              reader (gen/elements ["rg -n" "grep -nE" "jj describe -m" "jj commit -m" "wf attest --claim" "git log --grep" "echo"])]
+      [(str reader " " (quote (format said h)) " src") nil])
+    (gen/fmap (fn [f] [(str "cat " f) nil]) (gen/elements ["check.sh" "dev/check.sh" "Makefile"]))
+    (gen/let [bin (gen/elements ["chromium" "flatpak run --filesystem=/tmp/s com.google.Chrome" "/usr/bin/chrome"])
+              shot (gen/elements [nil "--screenshot=/tmp/a.png" "--print-to-pdf=/tmp/a.pdf"])]
+      [(str bin " --headless" (when shot (str " " shot)) " http://x") (if shot :light :heavy)])]))
+
+(def ^:private shell-wrappers
+  "How a command line puts a command at command position: each takes the
+  inner text and gives the outer."
+  {:cd #(str "cd /tmp/w && " %)
+   :env #(str "env -u WF_RUN A=1 " %)
+   :assign #(str "ZIG=/z/zig " %)
+   :timeout #(str "timeout -k 5 600 " %)
+   :bash-c #(str "bash -c " (sq %))
+   :sh-c #(str "sh -c " (dq %))
+   :subshell #(str "(" % ")")
+   :pipe #(str % " 2>&1 | tail -5")
+   :for #(str "for i in 1 2; do " % "; done")
+   :guix-shell #(str "guix shell -e '(load \"z.scm\")' -- " %)})
+
+(def ^:private gen-shell-line
+  "A command line of 1 to 4 wrapped commands, with the slot it needs: heavy
+  when any command needs it, else light when any does. Which wrappers can
+  occur is drawn per case."
+  (gen/let [active (gen/not-empty (gen/set (gen/elements (keys shell-wrappers))))
+            parts (gen/vector (gen/tuple gen-shell-core (gen/vector (gen/elements (vec active)) 0 3)) 1 4)
+            seps (gen/vector (gen/elements [" && " "; " " || " "\n" " | "]) 3)]
+    (let [texts (map (fn [[[c _] ws]] (reduce #((shell-wrappers %2) %1) c ws)) parts)
+          kinds (set (map (comp second first) parts))]
+      {:cmd (apply str (first texts) (mapcat vector seps (rest texts)))
+       :want (cond (kinds :heavy) :heavy (kinds :light) :light)
+       :wrapped (some (comp seq second) parts)
+       :reader (some (fn [[[c k] ws]] (and (nil? k) (some #(str/includes? c %) heavy-cores) (seq ws))) parts)})))
+
 (deftest property-heavy-slot-kind-and-estimate-safety
   (props/check "heavy slot-kind and estimate" 300
-               (prop/for-all [kind-case (gen/elements [:quoted-heavy :mixed-browser :screenshot-only :msg-flag-safe :nil-cmd])
+               (prop/for-all [{:keys [cmd want wrapped reader]} (gen/frequency [[9 gen-shell-line] [1 (gen/return {:cmd nil :want nil})]])
                               durations (gen/vector (gen/one-of [(gen/choose -1000 100000) (gen/return Long/MAX_VALUE)]) 0 6)
                               elapsed (gen/one-of [(gen/return nil) (gen/choose -500 200000)])
                               ahead (gen/one-of [(gen/return nil) (gen/choose -5 10)])]
-                 (let [[cmd want-slot] (case kind-case
-                                         :quoted-heavy ["bash -c \"make test\"" :heavy]
-                                         :mixed-browser ["chromium --headless --screenshot=/tmp/a.png x && chromium --headless y" :heavy]
-                                         :screenshot-only ["chromium --headless --screenshot=/tmp/a.png http://x" :light]
-                                         :msg-flag-safe ["jj commit -m \"make test && snabb test\"" nil]
-                                         :nil-cmd [nil nil])
-                       got-slot (heavy/slot-kind cmd)
+                 (let [got-slot (heavy/slot-kind cmd)
                        est (heavy/estimate {:durations durations :elapsed-ms elapsed :ahead ahead})
                        nonneg (filter #(and (number? %) (not (neg? %))) durations)]
-                   (props/reached! kind-case)
+                   (props/reached! (or want :none))
+                   (props/reached! :nil-cmd (nil? cmd))
+                   (props/reached! :wrapped-heavy (and wrapped (= :heavy want)))
+                   (props/reached! :wrapped-reader-only (and reader (nil? want)))
                    (props/reached! :estimate-huge (some #(= Long/MAX_VALUE %) durations))
                    (props/reached! :estimate-nil (nil? est))
                    (props/reached! :estimate-present (some? est))
-                   (and (= want-slot got-slot)
+                   (and (= want got-slot)
                         (if (empty? nonneg)
                           (nil? est)
                           (and (>= (:ms est) 0)
                                (>= (:mean est) 0)
                                (= (count nonneg) (:holds est)))))))
-               :reach #{:quoted-heavy :mixed-browser :screenshot-only :msg-flag-safe :nil-cmd
+               :reach #{:heavy :light :none :nil-cmd :wrapped-heavy :wrapped-reader-only
                         :estimate-huge :estimate-nil :estimate-present}))
 
 ;; 7. Scale probe: model/compactable past compact-keep = 200

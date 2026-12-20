@@ -255,7 +255,9 @@
   (doseq [cmd ["wf attest --claim 'guix make test green; bb test passes'"
                "wf set --check \"bb desktop/build/updates/test.bb && (cd x && bb test)\""
                "jj describe -m '[T359] varv tests: make test in the heavy slot'"
-               "jj commit -m \"guix build -f x.scm works\""]]
+               "jj commit -m \"guix build -f x.scm works\""
+               "cat check.sh" "rg -n 'zig build' src" "grep -n 'make test' Makefile"
+               "bash -c 'jj commit -m '\\''run check.sh'\\'''" "jj describe -m 'it don'\\''t break make test'"]]
     (is (nil? (heavy/slot-kind cmd)) cmd))
   (is (= :heavy (heavy/slot-kind "wf attest --claim 'x' && make test")) "a heavy command after the message still counts"))
 
