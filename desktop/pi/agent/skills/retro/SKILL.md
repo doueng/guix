@@ -31,7 +31,7 @@ Before proposing a check or operation, search for an existing one. An existing c
 
 ## Choose the fix
 
-Pick the strongest mechanism that works, per `~/projects/varv/principles/principle-encode-lessons-in-structure/SKILL.md`. From strongest to weakest:
+Pick the strongest mechanism that works. From strongest to weakest:
 
 1. Configuration or types that make the mistake impossible.
 2. A check wired into `make build`, a test, or the tool itself.

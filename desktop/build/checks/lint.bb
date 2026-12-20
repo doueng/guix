@@ -116,6 +116,16 @@
         :when (re-find rx line)]
     [(inc i) why]))
 
+(defn test-hygiene-stale
+  "Lines whose ok marker excuses nothing: no rule matches its own line or the
+  next. An opt-out that outlived its call would hide the next one put there."
+  [text]
+  (let [lines (vec (str/split-lines text))
+        hit? (fn [l] (and l (not (re-find #"^\s*;" l)) (some #(re-find (:rx %) l) test-hygiene-rules)))]
+    (for [[i line] (map-indexed vector lines)
+          :when (and (re-find test-hygiene-ok line) (not (hit? line)) (not (hit? (get lines (inc i)))))]
+      [(inc i) "test-hygiene ok marker excuses nothing on its line or the next; remove it"])))
+
 (defn orphaned-qnt-problems []
   (let [qnts (filter #(and (str/ends-with? % ".qnt")
                            (not (re-find #"^docs/|(?:^|/)test/(?:.*/)?fixtures/" %)))
@@ -140,7 +150,8 @@
 (defn test-hygiene-problems []
   (concat
    (for [f (sort (filter test-hygiene-file? files))
-         [n why] (test-hygiene-hits (slurp (str c/root "/" f)))]
+         :let [text (slurp (str c/root "/" f))]
+         [n why] (concat (test-hygiene-hits text) (test-hygiene-stale text))]
      (str f ":" n ": " why))
    (orphaned-qnt-problems)))
 
