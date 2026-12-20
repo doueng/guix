@@ -90,6 +90,8 @@
        :id "parinfer" :inputs tree}
       {:label "test hygiene" :argv ["snabb" "test/test_hygiene.bb"] :phase :light :id "hygiene" :inputs tree}
       {:label "migrate" :argv ["snabb" "test/migrate_test.bb"] :phase :light :id "migrate" :inputs tree}
+      ;; The planted faults in dev/faults.edn still find their lines; --slow scores them.
+      {:label "fault lines" :argv ["snabb" "dev/faults.bb" "--self-test"] :phase :light :id "faults" :inputs tree}
       {:label "unit tests" :argv ["snabb" "test"] :phase :alone :id "unit" :inputs tree}
       {:label "quint" :argv ["snabb" "verify:quint"] :phase :alone :id "quint" :inputs quint-inputs}]
      (for [[label task] [["properties" "test:props"] ["tern e2e" "test:tern-e2e"]
@@ -98,7 +100,8 @@
                          ["laptop view e2e" "test:laptop-e2e"] ["needs you e2e" "test:needs-you-e2e"]
                          ["inbox keys e2e" "test:inbox-keys-e2e"] ["phone look e2e" "test:phone-look-e2e"] ["reconnect e2e" "test:reconnect-e2e"]]
            :when slow?]
-       {:label label :argv ["snabb" task] :phase :alone}))))
+       {:label label :argv ["snabb" task] :phase :alone})
+     (when slow? [{:label "planted faults" :argv ["snabb" "dev/faults.bb"] :phase :alone}]))))
 
 (defn- secs [t0] (format "%.1f s" (/ (- (System/currentTimeMillis) t0) 1000.0)))
 
@@ -152,7 +155,7 @@
     (seq cached) (conj (str "cached: " (str/join ", " cached)))
     perf? (conj "not run: every step but perf (--perf runs only those)")
     (and (not perf?) (not (fs/which "snabb-only"))) (conj "not run: snabb only (no snabb-only on PATH)")
-    (not (or slow? perf?)) (conj "not run: properties and e2e suites (--slow)")
+    (not (or slow? perf?)) (conj "not run: properties, e2e suites and planted faults (--slow)")
     (not perf?) (conj "not run: perf (--perf)")))
 
 (println (str "check.sh: " (if (seq failed) (str "failed: " (str/join ", " failed)) "ok") " in " (secs t0)

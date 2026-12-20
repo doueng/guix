@@ -346,6 +346,41 @@
                         :multi-gate-fail-outranks-pending :cascaded-fail-noop :pending-noop
                         :entered-next :reached-done :reached-block}))
 
+(defn- check-gates
+  "Where #'wf/run-gates and a model of the artifact and verdict gates disagree, or nil.
+  The model: an artifact passes when its file exists and is not empty; the verdict
+  gate waits until the reviewer has judged this phase in this visit, then the last
+  such verdict decides."
+  [id size visit verdicts]
+  (let [f (str (fs/path (:evidence (wf/status id)) "a.txt"))
+        wf {:phases {:p {:gates [{:kind :artifact :path "a.txt"} {:kind :verdict :criteria "c"}]}}}
+        st {:id id :phase :p :visits {:p visit} :verdicts verdicts}
+        mine (filter #(and (= :p (:phase %)) (= visit (:visit %))) verdicts)
+        want [(boolean (and size (pos? size)))
+              (if (empty? mine) :pending (= :pass (:verdict (last mine))))]
+        _ (fs/delete-if-exists f)
+        _ (when size (spit f (apply str (repeat size "x"))))
+        [a v] (#'wf/run-gates wf id st)
+        actual [(:pass? a) (if (:pending? v) :pending (:pass? v))]]
+    (props/reached! :empty-artifact (= 0 size))
+    (props/reached! :only-other-visits-judged (and (empty? mine) (some #(= :p (:phase %)) verdicts)))
+    (props/reached! :judged-twice-this-visit (> (count mine) 1))
+    (when (not= want actual) {:want want :actual actual})))
+
+(deftest ^:prop property-gates-pass-on-this-visit's-verdict-and-a-non-empty-artifact
+  (let [id (wf/start! :bug-fix {:cwd (buggy-repo) :repro repro})]
+    (props/check "artifact and verdict gates" 200
+                 ;; Sizes are a boundary menu: no file, empty, one byte, more than a block.
+                 (prop/for-all [size (gen/elements [nil 0 1 4097])
+                                visit (gen/choose 1 3)
+                                verdicts (gen/vector (gen/hash-map :phase (gen/elements [:p :q])
+                                                                   :visit (gen/choose 1 3)
+                                                                   :verdict (gen/elements [:pass :fail]))
+                                                     0 6)]
+                   (nil? (check-gates id size visit verdicts)))
+                 :explain (partial check-gates id)
+                 :reach #{:empty-artifact :only-other-visits-judged :judged-twice-this-visit})))
+
 (deftest set-gives-a-run-the-repro-it-started-without
   (let [repo (buggy-repo)
         id (wf/start! :bug-fix {:cwd repo})]

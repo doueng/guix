@@ -1,0 +1,37 @@
+
+;; Planted faults in wf's gate logic (src/varv/workflow.clj), for dev/faults.bb.
+;; Each fault finds its line by text: :line names exactly one line of :file,
+;; :from is one whole form on it, and :to the form that replaces it while
+;; VARV_FAULTS names the fault. Each should be a bug a gate test must catch.
+{:tests [varv.workflow-test varv.harness-property-test]
+ :faults
+ [{:name "pending-counts-as-fail" :file "src/varv/workflow.clj"
+   :line "(defn- failed? [g]" :from "(and (not (:pass? g)) (not (:pending? g)))" :to "(not (:pass? g))"}
+  {:name "one-fail-is-not-enough" :file "src/varv/workflow.clj"
+   :line "(cond (some failed? results) :fail" :from "(some failed? results)" :to "(every? failed? results)"}
+  {:name "pending-passes" :file "src/varv/workflow.clj"
+   :line "(some :pending? results) :pending" :from "(some :pending? results)" :to "false"}
+  {:name "early-attest-costs-a-visit" :file "src/varv/workflow.clj"
+   :line "(and cascaded? (= :fail (outcome results))) []" :from "(and cascaded? (= :fail (outcome results)))" :to "false"}
+  {:name "one-visit-too-many" :file "src/varv/workflow.clj"
+   :line "(> visit cap)" :from "(> visit cap)" :to "(> visit (inc cap))"}
+  {:name "unknown-phase-enters" :file "src/varv/workflow.clj"
+   :line "(not (contains? (:phases wf) phase))" :from "(not (contains? (:phases wf) phase))" :to "false"}
+  {:name "fail-ignores-on-fail" :file "src/varv/workflow.clj"
+   :line ":else (enter wf st (or (:on-fail spec) phase))" :from "(or (:on-fail spec) phase)" :to "phase"}
+  {:name "visits-never-count" :file "src/varv/workflow.clj"
+   :line "(let [visit (inc (get-in st [:visits phase] 0))" :from "(get-in st [:visits phase] 0)" :to "0"}
+  {:name "stale-verdict-counts" :file "src/varv/workflow.clj"
+   :line "(last (filter #(and (= phase (:phase %)) (= visit (:visit %))) (:verdicts st))))" :from "(= visit (:visit %))" :to "true"}
+  {:name "timeout-passes" :file "src/varv/workflow.clj"
+   :line ":pass? (and (not timed-out?)" :from "(not timed-out?)" :to "true"}
+  {:name "expect-ignored" :file "src/varv/workflow.clj"
+   :line "(if (= :zero (get gate :expect :zero)) (zero? exit) (not (zero? exit))))})" :from "(= :zero (get gate :expect :zero))" :to "true"}
+  {:name "missing-command-passes" :file "src/varv/workflow.clj"
+   :line "{:index i :kind :command :pass? false" :from "false" :to "true"}
+  {:name "empty-artifact-passes" :file "src/varv/workflow.clj"
+   :line ":pass? (boolean (and (fs/exists? f) (pos? (fs/size f))))}))" :from "(pos? (fs/size f))" :to "true"}
+  {:name "observed-fail-blocks" :file "src/varv/workflow.clj"
+   :line ":pass? (or observed? (= :pass (:verdict v)))}" :from "(or observed? (= :pass (:verdict v)))" :to "(= :pass (:verdict v))"}
+  {:name "abandon-is-ignored" :file "src/varv/workflow.clj"
+   :line ":abandon (assoc st :status :abandoned :abandon-reason (:reason e))" :from "(assoc st :status :abandoned :abandon-reason (:reason e))" :to "st"}]}
