@@ -15,9 +15,9 @@
             :observe-until "2026-12-23"}]
    :next :implement}
   :implement
-  {:brief "Make the smallest change the mechanism justifies. Revert changes that a refuted hypothesis motivated. When you add or change any test or .qnt spec, follow the property-tests skill (no hand-written example or mocked unit tests). Never pass a gate by weakening it: do not loosen a test, property, check, lint rule or policy, or mark it skipped, ok or exempt, unless the person asked; when something cannot pass, say which check fails and why. Then run `wf attest`."
+  {:brief "Make the smallest change the mechanism justifies. Revert changes that a refuted hypothesis motivated. When you add or change any test or .qnt spec, follow the property-tests skill (no hand-written example or mocked unit tests). Never pass a gate by weakening it: do not loosen a test, property, check, lint rule or policy, or mark it skipped, ok or exempt, unless the person asked; when something cannot pass, say which check fails and why. Comments the diff adds must say why, not what: `wf comments` lists the ones the gate rejects. Then run `wf attest`."
    :principles ["laziness-protocol" "test-behavior-not-implementation"]
-   :gates []
+   :gates [{:kind :comments}]
    :next :verify}
   :verify
   {:brief "Run the same repro on the same surface. It must pass now. An inconclusive or wrong-surface run does not count. Report what was broken, the root cause, the fix, and the failing and passing repro output verbatim, then run `wf attest`."

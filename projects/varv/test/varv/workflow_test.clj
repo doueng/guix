@@ -241,7 +241,7 @@
     (is (= "verify" (:phase j)))
     (is (= 1 (:visit j)))
     (is (= [1 1 0] (map :visits (:phases j))))
-    (is (= ["command `snabb test`"] (:gates (first (:phases j)))))
+    (is (= ["command `snabb test`" "added comments say why, not what (wf comments)"] (:gates (first (:phases j)))))
     (is (= ["artifact verify.html"] (:gates (second (:phases j)))))))
 
 (def ^:private shipped

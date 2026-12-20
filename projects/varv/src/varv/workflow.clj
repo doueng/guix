@@ -6,6 +6,7 @@
             [cheshire.core :as json]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
+            [varv.comments :as comments]
             [varv.conversation :as conversation]
             [varv.heavy :as heavy]
             [varv.models :as models]
@@ -35,7 +36,7 @@
 (defn- journal-file [id] (str (fs/path (run-dir id) "journal.edn")))
 (defn- evidence-dir [id] (str (fs/path (run-dir id) "evidence")))
 
-(def gate-kinds #{:command :artifact :verdict})
+(def gate-kinds #{:command :artifact :verdict :comments})
 
 (def principles-dir
   "The pstack principles in desktop/build/varv/principles, found from this source file so the wf binary and the tests read the same copy."
@@ -57,6 +58,11 @@
   (str "Treat any weakened gate in the diff as a blocking problem unless the task or the person asked for it: "
        "a test, property, generator, check step, lint rule or policy loosened or removed, an assertion relaxed, "
        "or a new skip, ok-marker, exemption, allowlist row or opt-out comment that lets the change pass."))
+
+(def comment-checklist
+  "What `wf review` adds to every review brief, for the comment rules a script cannot judge. The :comments gate catches the mechanical ones."
+  (str "Read every comment and docstring the diff adds or edits. Each must say why (a constraint, a non-obvious consequence, a contract callers rely on) and be true of the code as it now stands. "
+       "A comment or docstring that restates the code, narrates the edit, names a thread or task (T123, W456), contradicts the code, or carries a long justification for code that should be reshaped instead is a blocking problem; quote it with its file and line."))
 
 (defn principle-file [principle]
   (str (fs/path principles-dir (str "principle-" principle) "SKILL.md")))
@@ -224,6 +230,18 @@
       {:index i :kind :command :pass? false
        :detail (str "no " (name (:cmd gate)) " command was given; add one with wf set --" (name (:cmd gate)) " CMD")})))
 
+(defn- run-comments
+  "The :comments gate: the added comments of the run's repo that break a
+  rule (varv.comments), written to the evidence. A directory with no jj repo
+  or no trunk has no diff to read, so the gate passes there, marked skipped."
+  [id st phase visit i]
+  (let [{:keys [diff skipped]} (comments/repo-diff (:cwd st))
+        found (when diff (comments/findings diff))
+        evidence (str (evidence-dir id) "/" (name phase) "-" visit "-" i ".txt")]
+    (spit evidence (if skipped (str "skipped: " skipped "\n") (comments/report found)))
+    (cond-> {:index i :kind :comments :evidence evidence :pass? (empty? found) :count (count found)}
+      skipped (assoc :skipped? true :detail skipped))))
+
 (defn- run-artifact [id i gate]
   (let [f (fs/path (evidence-dir id) (:path gate))]
     {:index i :kind :artifact :path (str f)
@@ -259,6 +277,7 @@
             (case (:kind gate)
               :command  (run-command id st phase visit i gate)
               :artifact (run-artifact id i gate)
+              :comments (run-comments id st phase visit i)
               :verdict  (run-verdict st phase visit i gate)))
           (get-in wf [:phases phase :gates])))))
 
@@ -460,6 +479,7 @@
                    "Evidence directory: " (evidence-dir id) "\n\n"
                    property-test-checklist "\n\n"
                    gate-weakening-check "\n\n"
+                   comment-checklist "\n\n"
                    "Read the evidence and the repo as needed. Fail only for a blocking problem you can show: a command you ran and its output, or a quoted line of the evidence or the repo that breaks the criteria. Mention non-blocking nits or suggestions without failing the review. "
                    "Finish with one line, VERDICT: pass or VERDICT: fail, then a short reason that names that proof.")
         s (session/new-session {:dir dir :init nil :cwd (:cwd st)
@@ -594,6 +614,9 @@
                    (:timed-out? g) (str "`" (:cmd g) "` timed out, output in " (:evidence g))
                    :else (str "`" (:cmd g) "` exited " (:exit g) ", output in " (:evidence g)))
     :artifact (str "artifact " (:path g))
+    :comments (cond (:skipped? g) (str "comments not checked: " (:detail g))
+                    (:pass? g) "no added comment breaks a rule"
+                    :else (str (:count g) " added comment(s) to delete or rewrite, listed in " (:evidence g)))
     :verdict (cond (:pending? g) (str "verdict pending: " (:criteria g))
                    (:observed g) (str "verdict " (name (:observed g)) " by " (:reviewer g)
                                       ", recorded only: this review observes until " (:observe-until g) " and does not block")
@@ -619,6 +642,7 @@
   [st gate]
   (case (:kind gate)
     :artifact (str "artifact " (:path gate))
+    :comments "added comments say why, not what (wf comments)"
     :command (str "command `" (get st (:cmd gate)) "`")
     :verdict (str "verdict: " (:criteria gate))
     (str (name (:kind gate)))))
@@ -677,6 +701,7 @@
   wf review [RUN]                       fresh reviewer judges the current verdict gate
   wf verdict [RUN] --human NAME --verdict pass|fail [--note TEXT]
   wf observe [--workflow W] [--json]    verdicts of reviews in observe mode, against how each fix went
+  wf comments [DIR]                     added comments that the :comments gate rejects, against trunk
   wf session-dir [WORKSPACE] [DIR]
 RUN defaults to $WF_RUN, else the newest run started for this directory or one containing it.")
 
@@ -713,6 +738,11 @@ RUN defaults to $WF_RUN, else the newest run started for this directory or one c
         "abandon" (let [id (run-id)]
                     (abandon! id (:reason flags))
                     (print-status (status id)))
+        "comments" (let [{:keys [diff skipped]} (comments/repo-diff (or (first pos) "."))
+                         found (when diff (comments/findings diff))]
+                     (print (if skipped (str "skipped: " skipped "\n") (comments/report found)))
+                     (flush)
+                     (when (seq found) (System/exit 1)))
         "session-dir" (println (session-dir (first pos) (second pos)))
         "observe" (let [rows (cond->> (observed-rows)
                                 (:workflow flags) (filter #(= (keyword (:workflow flags)) (:workflow %))))]
