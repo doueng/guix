@@ -74,7 +74,7 @@
                     :requires ([clojure.test :as t] [varv.init-test])
                     :task (let [{:keys [fail error]} (t/run-tests 'varv.init-test)]
                             (System/exit (if (zero? (+ fail error)) 0 1)))}
-         test {:doc "Run every test/varv/*_test.clj in parallel workers (VARV_TEST_JOBS, default 4) and list the slowest tests. Waits for the machine-wide heavy-job slot first."
+         test {:doc "Run every test/varv/*_test.clj in parallel workers (VARV_TEST_JOBS, default up to 8 as cores and free memory allow) and list the slowest tests. Waits for the machine-wide heavy-job slot first."
                :requires ([varv.test-runner] [varv.heavy])
                :task (do (varv.heavy/reexec-held! (concat ["bb"] (some->> (System/getProperty "babashka.config") (vector "--config")) ["test"] *command-line-args*))
                          (varv.test-runner/-main))}

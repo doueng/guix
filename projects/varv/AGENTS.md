@@ -27,8 +27,10 @@ app. Its history comes from ~/guix/desktop/build/varv (T359), exported by
 - State lives in ~/.local/share/bbh and ~/.local/state/bbh (varv/ once
   migrate.bb runs; `varv.sysenv/app-dir`). Never point a test at it.
 - Checks: `./check.sh` (parinfer, `snabb test`, the migration test, Quint);
-  `./check.sh --slow` adds the property runs and the display and browser e2e
-  suites. `snabb dev/standalone-e2e.bb` runs a whole varv from this checkout on a
+  a step whose inputs match a green run's is skipped as `cached` (keys under
+  ~/.cache/varv/check; Quint keys on verify/quint and the vendored checker
+  only), and `--fresh` runs everything. `./check.sh --slow` adds the
+  property runs and the display and browser e2e suites. `snabb dev/standalone-e2e.bb` runs a whole varv from this checkout on a
   throwaway instance, Router to a landed Worker (spends Claude quota).
 - vendor/quint is a copy of ~/guix/desktop/build/quint/src with one change
   (where to find the Guix modules); refresh it from there.

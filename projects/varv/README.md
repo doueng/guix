@@ -121,7 +121,7 @@ The transcript is durable and only grows. The context is the transcript, so each
 [The evaluation guide](eval/README.md) covers two kinds of checks. The trace tools assert, render, and label every conversation, and score an LLM judge against your labels. The paired Pi evaluation compares live task completion and scripted protocol behavior. [Its baseline report](eval/RESULTS.md) includes the observed UI tradeoffs.
 
 ```sh
-snabb test                  # sessions, streaming, ACP process, Claude adapter, MCP and workflows, in parallel (VARV_TEST_JOBS, default 4), in the heavy-job slot
+snabb test                  # sessions, streaming, ACP process, Claude adapter, MCP and workflows, in parallel (VARV_TEST_JOBS, default up to 8 as cores and free memory allow), in the heavy-job slot
 snabb test:props            # only the property tests (*_property_test.clj), 20 times their trials; VARV_PROP_SEED=N replays a failure's seed
 snabb test:perf             # only the ^:perf tests, timing budgets that snabb test and ./check.sh leave out (a loaded machine fails them); ./check.sh --perf runs these and snabb perf, by hand on a quiet machine
 snabb test:emacs            # composer, history, cancellation and nREPL endpoint

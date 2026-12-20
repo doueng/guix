@@ -133,8 +133,19 @@
   [before root]
   (sort (filter #(mentions? % root) (remove before (entries)))))
 
+(defn- default-jobs
+  "Workers when VARV_TEST_JOBS is unset: one per core up to 8, but no more than
+  MemAvailable allows at 512 MB each, and at least 2. Most tests wait on child
+  processes, so 8 workers halve the suite's time against 4 (T621) while adding
+  under 1 GB; the memory cap keeps the suite from freezing a laptop already
+  short of memory, as more than 4 workers did beside running Workers (T108)."
+  []
+  (let [avail-mb (try (some->> (slurp "/proc/meminfo") (re-find #"MemAvailable:\s+(\d+) kB") second parse-long (#(quot % 1024)))
+                      (catch Exception _ nil))]
+    (max 2 (min 8 (.availableProcessors (Runtime/getRuntime)) (if avail-mb (quot avail-mb 512) 4)))))
+
 (defn -main
-  "Run every test var on VARV_TEST_JOBS workers (default 4, or fewer cores), print failures and the slowest tests,
+  "Run every test var on VARV_TEST_JOBS workers (default-jobs: up to 8, as memory allows), print failures and the slowest tests,
   and exit nonzero on any failure or error. With --props, run only the property tests, each with
   PROPS_SCALE (default 20) times its default trials. With --perf, run only the ^:perf tests, the timing
   budgets left out of the rest."
@@ -146,9 +157,7 @@
         marker (str (random-uuid))
         times (last-times)
         queue (java.util.concurrent.LinkedBlockingQueue. (sort-by #(- (get times % 0)) vars))
-        ;; More than 4 workers beside running Workers froze the laptop (T108).
-        jobs (or (some-> (System/getenv "VARV_TEST_JOBS") parse-long)
-                 (min 4 (.availableProcessors (Runtime/getRuntime))))
+        jobs (or (some-> (System/getenv "VARV_TEST_JOBS") parse-long) (default-jobs))
         results (atom [])
         root (str (fs/create-temp-dir {:prefix "varv-test-home"}))
         tmp (str (fs/create-dirs (fs/path root "tmp")))
