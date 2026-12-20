@@ -1,4 +1,4 @@
-{:workers 5
+{:workers 10
  :router-model "claude/claude-sonnet-5-5"
  :quick-model "claude/claude-sonnet-5-5"
  :worker-models ["claude/claude-fable-5-2" "claude/claude-sonnet-5-5"]
