@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # kaj verification gates:
-#   1. snabb-only check (no Python, no raw bb)
-#   2. Zig unit, Malm differential, OSC 7577, hints, phone sync tests + virke-guard (zig build test)
-#   3. Malm freshness (malm emit-module matches checked-in Zig) & Z3 proof verification (malm verify)
-#   4. Isolated throwaway-daemon cross-process E2E (test/e2e.bb)
-#   5. Tern pair focus after a tab switch, on a headless segel (test/pair_focus_e2e.clj, T639)
-#   6. Pointer selection on a headless segel: drag, double-click word, triple-click line,
+#   0. snabb-only check (no Python, no raw bb)
+#   1. Zig unit, Malm differential, OSC 7577, hints, phone sync tests + virke-guard (zig build test)
+#   2. Malm freshness (malm emit-module matches checked-in Zig) & Z3 proof verification (malm verify)
+#   3. Isolated throwaway-daemon cross-process E2E (test/e2e.bb)
+#   4. Tern pair focus after a tab switch, on a headless segel (test/pair_focus_e2e.clj, T639)
+#   5. Pointer selection on a headless segel: drag, double-click word, triple-click line,
 #      touchpad click-drag (test/select_e2e.clj)
+#   6. kaj reload onto another build keeps shells and scrollback (test/reload_e2e.bb)
+#   7. Kaj reconnects to a restarted segel with its windows back (test/segel_restart_e2e.bb)
 #
 # Zig 0.17.1: ZIG=path, else through guix shell with deps/virke/zig.scm, else zig.
 set -euo pipefail
@@ -81,6 +83,16 @@ if command -v "${SEGEL:-segel}" >/dev/null && command -v wl-copy >/dev/null; the
   KAJ_BIN="$PWD/zig-out/bin/kaj" test/select_e2e.sh || { echo 'FAIL: select e2e'; exit 1; }
 else
   echo 'SKIPPED: needs segel and wl-clipboard on PATH'
+fi
+
+echo '== 6. kaj reload hands the daemon to another build, shells and scrollback intact (test/reload_e2e.bb)'
+KAJ_BIN="$PWD/zig-out/bin/kaj" snabb test/reload_e2e.bb
+
+echo '== 7. Kaj comes back on a restarted segel with the same shells (test/segel_restart_e2e.bb, headless segels)'
+if command -v segel >/dev/null; then
+  KAJ_BIN="$PWD/zig-out/bin/kaj" timeout 150 snabb test/segel_restart_e2e.bb
+else
+  echo 'SKIPPED: needs segel on PATH'
 fi
 
 echo '== all kaj checks pass'

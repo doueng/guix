@@ -1186,7 +1186,7 @@ test "--exec-reload state serialization and deserialization round-trip" {
     _ = tabs.strip_open(&src_strip, 2, 2);
     src_strip.active = 0;
 
-    const state_fd = try reload.serializeToMemfd(99, 10, &src_strip, &src_panes);
+    const state_fd = try reload.serializeToMemfd(99, 10, 0, &src_strip, &src_panes);
     defer _ = linux.close(state_fd);
 
     var dst_strip: tabs.TabStrip = .{};
@@ -2290,4 +2290,145 @@ test "T639 property: a raised tab focuses the pane that had the keyboard last, i
     // Reach: the property saw both raises that must go to the pair and ones whose pair is gone.
     try std.testing.expect(reach_pair > 100);
     try std.testing.expect(reach_gone > 20);
+}
+
+// Exec-reload hands a running daemon's panes to another build through a memfd. The
+// promise: that build takes the state whole (every pane's screen and scrollback
+// text, the tabs, the reload count) or refuses it with an error, which is what lets
+// `kaj server --exec-reload` hand it back instead of running on a misread state.
+// Oracle: the source panes (round trip). Mutations stand for what a different or
+// broken build sees: another ABI in the header, a truncated memfd, a flipped byte.
+// Swarm: pane count, sizes, line count (under a screen, past it, past the 4096-line
+// scrollback ring), line widths and alt-screen use are drawn per case.
+// Replay a failure with KAJ_PROP_SEED=<seed>.
+const ReloadReach = enum { whole, scrollback_full, alt_screen, three_panes, abi_refused, truncated_refused, flip_taken, flip_refused };
+const ReloadMutation = enum { none, other_abi, truncate, flip };
+
+fn reloadCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(ReloadReach, bool)) !void {
+    const linux = std.os.linux;
+    var src_strip: tabs.TabStrip = .{};
+    var src: [limits.panes_max]vt_pane.Pane = @splat(.{});
+    defer for (&src) |*p| {
+        if (p.used) p.deinit(gpa);
+    };
+    const n_panes = rnd.intRangeAtMost(usize, 1, 3);
+    for (0..n_panes) |i| {
+        const id: u32 = @intCast(i + 1);
+        const cols = rnd.intRangeAtMost(u16, 2, 120);
+        const rows = rnd.intRangeAtMost(u16, 2, 40);
+        try src[i].initPtyVt(gpa, id, cols, rows);
+        src[i].enableScrollback(gpa);
+        const lines: usize = switch (rnd.uintLessThan(u8, 3)) {
+            0 => rnd.uintLessThan(usize, rows),
+            1 => rnd.intRangeAtMost(usize, rows, 300),
+            else => rnd.intRangeAtMost(usize, vt_pane.SCROLLBACK_LINES - 50, vt_pane.SCROLLBACK_LINES + 200),
+        };
+        var line: [260]u8 = undefined;
+        for (0..lines) |l| {
+            const w = rnd.uintLessThan(usize, @min(line.len, @as(usize, cols) * 2 + 1));
+            for (line[0..w], 0..) |*c, k| c.* = 'a' + @as(u8, @intCast((l + k) % 26));
+            src[i].feedVt(line[0..w], 0);
+            src[i].feedVt("\r\n", 0);
+        }
+        if (rnd.boolean()) {
+            src[i].feedVt("\x1b[?1049hon the alt screen", 0);
+            reach.set(.alt_screen, true);
+        }
+        if (src[i].sb_count == vt_pane.SCROLLBACK_LINES) reach.set(.scrollback_full, true);
+        _ = tabs.strip_open(&src_strip, id, 0);
+    }
+    if (n_panes == 3) reach.set(.three_panes, true);
+
+    const generation = rnd.int(u32);
+    const fd = try reload.serializeToMemfd(7, 50, generation, &src_strip, &src);
+    defer _ = linux.close(fd);
+    const size: usize = @intCast(linux.lseek(fd, 0, linux.SEEK.END));
+    const m = rnd.enumValue(ReloadMutation);
+    switch (m) {
+        .none => {},
+        .other_abi => {
+            const other = reload.ABI ^ (rnd.int(u64) | 1);
+            _ = linux.pwrite(fd, std.mem.asBytes(&other), 8, @offsetOf(reload.ReloadHeader, "abi"));
+        },
+        .truncate => _ = linux.ftruncate(fd, @intCast(rnd.uintLessThan(usize, size))),
+        .flip => {
+            // Most bytes are cells, where any value is a valid cell; aim half the flips
+            // at the header and first pane record, where the refusals live.
+            const meta = @sizeOf(reload.ReloadHeader) + @sizeOf(reload.ReloadPaneRecord);
+            const off = rnd.uintLessThan(usize, if (rnd.boolean()) @min(size, meta) else size);
+            var b: [1]u8 = undefined;
+            _ = linux.pread(fd, &b, 1, @intCast(off));
+            b[0] ^= rnd.intRangeAtMost(u8, 1, 255);
+            _ = linux.pwrite(fd, &b, 1, @intCast(off));
+        },
+    }
+
+    var dst_strip: tabs.TabStrip = .{};
+    var dst: [limits.panes_max]vt_pane.Pane = @splat(.{});
+    // The restored fds are the source panes' own (or flipped garbage): never close them here.
+    defer for (&dst) |*p| {
+        if (p.used) {
+            p.pty_master_fd = -1;
+            p.native_ctrl_fd = -1;
+            p.slab_fd = -1;
+            p.wake_fd = -1;
+            p.input_fd = -1;
+            p.vt_slab_fd = -1;
+            p.vt_wake_fd = -1;
+            p.deinit(gpa);
+        }
+    };
+    const res = reload.deserializeFromFd(fd, gpa, &dst_strip, &dst, false) catch |err| {
+        switch (m) {
+            .none => return err,
+            .other_abi => {
+                try std.testing.expectEqual(error.ReloadAbiMismatch, err);
+                reach.set(.abi_refused, true);
+            },
+            .truncate => reach.set(.truncated_refused, true),
+            .flip => reach.set(.flip_refused, true),
+        }
+        return;
+    };
+    switch (m) {
+        .other_abi, .truncate => return error.MutatedStateTaken,
+        .flip => {
+            reach.set(.flip_taken, true);
+            return;
+        },
+        .none => {},
+    }
+    try std.testing.expectEqual(generation, res.generation);
+    try std.testing.expectEqual(n_panes, res.pane_count);
+    try std.testing.expectEqual(src_strip.count, dst_strip.count);
+    try std.testing.expectEqualSlices(u32, src_strip.pane_ids[0..src_strip.count], dst_strip.pane_ids[0..dst_strip.count]);
+    for (0..n_panes) |i| {
+        try std.testing.expectEqual(src[i].sb_count, dst[i].sb_count);
+        try std.testing.expectEqual(src[i].cur.alt_screen, dst[i].cur.alt_screen);
+        const want = try src[i].scrollbackText(gpa);
+        defer gpa.free(want);
+        const got = try dst[i].scrollbackText(gpa);
+        defer gpa.free(got);
+        try std.testing.expectEqualStrings(want, got);
+    }
+    reach.set(.whole, true);
+}
+
+test "exec-reload state is taken whole or refused" {
+    const seed: u64 = if (sys.getenv("KAJ_PROP_SEED")) |s| try std.fmt.parseInt(u64, s, 10) else std.testing.random_seed;
+    var prng = std.Random.DefaultPrng.init(seed);
+    var reach = std.EnumArray(ReloadReach, bool).initFill(false);
+    var case: usize = 0;
+    while (case < 160) : (case += 1) {
+        reloadCase(std.testing.allocator, prng.random(), &reach) catch |err| {
+            std.debug.print("reload state property failed in case {d}; replay with KAJ_PROP_SEED={d}\n", .{ case, seed });
+            return err;
+        };
+    }
+    for (std.enums.values(ReloadReach)) |k| {
+        if (!reach.get(k)) {
+            std.debug.print("reload state property never reached {s}; KAJ_PROP_SEED={d}\n", .{ @tagName(k), seed });
+            return error.ReachMissed;
+        }
+    }
 }

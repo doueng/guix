@@ -13,11 +13,59 @@ const vt_pane = @import("vt_pane.zig");
 const osc7577 = @import("osc7577.zig");
 
 pub const MAGIC: u32 = 0x31524A4B; // "KJR1"
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
+/// The old daemon writes this state and a different build reads it, so both must
+/// agree on every type the memfd carries as raw bytes, the limits that bound it,
+/// and the slab layout the new process maps from the old one's fds. `kaj reload`
+/// and the daemon compare it before exec; the header carries it so a build that
+/// slipped past the probe still refuses the state instead of misreading it.
+pub const ABI: u64 = blk: {
+    @setEvalBranchQuota(1_000_000);
+    var h = std.hash.Fnv1a_64.init();
+    layoutHash(ReloadHeader, &h);
+    layoutHash(ReloadPaneRecord, &h);
+    layoutHash(sgtg2.TermCell, &h);
+    layoutHash(sgtg2.Sgtg2Slab, &h);
+    for ([_]u64{
+        vt_pane.SCROLLBACK_LINES,   vt_pane.SCROLLBACK_MAX_COLS, sgtg2.MAX_CELLS,
+        sgtg2.MAX_ROWS,             sgtg2.SLOTS,                 limits.tabs_max,
+        limits.panes_max,           limits.value_blob_max_bytes,
+    }) |n| hashU64(&h, n);
+    break :blk h.final();
+};
+
+fn hashU64(h: *std.hash.Fnv1a_64, n: u64) void {
+    h.update(&std.mem.toBytes(n));
+}
+
+fn layoutHash(comptime T: type, h: *std.hash.Fnv1a_64) void {
+    hashU64(h, @sizeOf(T));
+    switch (@typeInfo(T)) {
+        .@"struct" => |s| for (s.field_names, s.field_types) |name, ty| {
+            h.update(name);
+            hashU64(h, @offsetOf(T, name));
+            layoutHash(ty, h);
+        },
+        .array => |a| {
+            hashU64(h, a.len);
+            layoutHash(a.child, h);
+        },
+        .@"enum" => |e| for (e.field_names, e.field_values) |name, value| {
+            h.update(name);
+            hashU64(h, value);
+        },
+        else => h.update(@typeName(T)),
+    }
+}
+
+/// Offsets 0 and 4 (magic, version) must never move: a newer build reads an older
+/// daemon's header to decide whether it can take the state at all.
 pub const ReloadHeader = extern struct {
     magic: u32 = MAGIC,
     version: u32 = VERSION,
+    abi: u64 = 0,
+    generation: u32 = 0,
     listen_fd: i32 = -1,
     next_pane_id: u32 = 1,
     strip_count: u32 = 0,
@@ -141,6 +189,7 @@ pub const ReloadResult = struct {
     listen_fd: i32,
     next_pane_id: u32,
     pane_count: usize,
+    generation: u32,
 };
 
 pub fn setCloexec(fd: i32, enable: bool) void {
@@ -199,6 +248,7 @@ pub fn setFdsCloexec(listen_fd: i32, panes: []const vt_pane.Pane, enable: bool) 
 pub fn serializeToMemfd(
     listen_fd: i32,
     next_pane_id: u32,
+    generation: u32,
     strip: *const tabs.TabStrip,
     panes: []const vt_pane.Pane,
 ) !i32 {
@@ -213,6 +263,8 @@ pub fn serializeToMemfd(
     }
 
     var hdr: ReloadHeader = .{
+        .abi = ABI,
+        .generation = generation,
         .listen_fd = listen_fd,
         .next_pane_id = next_pane_id,
         .strip_count = @intCast(strip.count),
@@ -328,6 +380,7 @@ pub fn deserializeFromFd(
     var hdr: ReloadHeader = undefined;
     try readExactFd(state_fd, std.mem.asBytes(&hdr));
     if (hdr.magic != MAGIC or hdr.version != VERSION) return error.InvalidReloadHeader;
+    if (hdr.abi != ABI) return error.ReloadAbiMismatch;
     if (hdr.strip_count > limits.tabs_max or hdr.pane_count > limits.panes_max) return error.InvalidReloadCounts;
 
     strip_out.* = .{
@@ -475,5 +528,6 @@ pub fn deserializeFromFd(
         .listen_fd = hdr.listen_fd,
         .next_pane_id = hdr.next_pane_id,
         .pane_count = restored,
+        .generation = hdr.generation,
     };
 }

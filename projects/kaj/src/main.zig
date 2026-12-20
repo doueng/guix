@@ -112,11 +112,31 @@ const PhoneSub = struct {
     }
 };
 
+/// A `wait` request held open until its condition holds or its deadline passes, so a
+/// script or test blocks on the daemon's own state instead of polling it.
+const Waiter = struct {
+    used: bool = false,
+    fd: i32 = -1,
+    deadline_ms: i64 = 0,
+    kind: enum { text, wayland, reloads } = .text,
+    pane_id: u32 = 0,
+    arg: u32 = 0,
+    needle: [256]u8 = @splat(0),
+    needle_len: usize = 0,
+
+    fn finish(self: *Waiter, reply: []const u8) void {
+        _ = linux.write(self.fd, reply.ptr, reply.len);
+        _ = linux.close(self.fd);
+        self.* = .{};
+    }
+};
+
 pub const Daemon = struct {
     gpa: std.mem.Allocator,
     strip: tabs.TabStrip = .{},
     panes: [limits.panes_max]vt_pane.Pane = @splat(.{}),
     phone_subs: [limits.phone_clients_max]PhoneSub = @splat(.{}),
+    waiters: [8]Waiter = @splat(.{}),
     next_pane_id: u32 = 1,
     listen_fd: i32 = -1,
     rdir_buf: [256]u8 = @splat(0),
@@ -130,6 +150,14 @@ pub const Daemon = struct {
     reconcile_raise: bool = false,
     reconcile_focus_pane: u32 = 0,
     exec_reload_requested: bool = false,
+    /// Binary the next exec-reload runs; empty means this one (/proc/self/exe).
+    reload_target: [512]u8 = @splat(0),
+    reload_target_len: usize = 0,
+    /// Exec-reloads this daemon has been through; `kaj reload` waits for it to move.
+    reload_generation: u32 = 0,
+    /// A Wayland session was asked for, so a lost connection is retried rather than final.
+    wl_wanted: bool = false,
+    wl_retry_ms: i64 = 0,
 
     fn init(gpa: std.mem.Allocator) !Daemon {
         var d: Daemon = .{ .gpa = gpa };
@@ -178,6 +206,7 @@ pub const Daemon = struct {
         d.listen_fd = sfd;
 
         // Connect to desktop Wayland compositor and segel SGTG v2 / ctl sockets if present
+        d.wl_wanted = wantsWayland();
         d.wl = wayland.WaylandClient.connect();
         d.segel = segel_ipc.SegelIpc.init();
 
@@ -191,8 +220,9 @@ pub const Daemon = struct {
         return d;
     }
 
+    /// On error `state_fd` and every pane fd stay open and inheritable, so the caller can
+    /// hand the same state to the build that wrote it.
     fn initFromReload(gpa: std.mem.Allocator, state_fd: i32) !Daemon {
-        defer _ = linux.close(state_fd);
         var d: Daemon = .{ .gpa = gpa };
         const rdir = runtimeDir(&d.rdir_buf);
         d.rdir_len = rdir.len;
@@ -212,39 +242,91 @@ pub const Daemon = struct {
         _ = try resolveSocketPath(rdir, &d.sock_path);
 
         const res = try reload.deserializeFromFd(state_fd, gpa, &d.strip, &d.panes, true);
+        _ = linux.close(state_fd);
         d.listen_fd = res.listen_fd;
         d.next_pane_id = res.next_pane_id;
+        d.reload_generation = res.generation;
 
+        d.wl_wanted = wantsWayland();
         d.wl = wayland.WaylandClient.connect();
         d.segel = segel_ipc.SegelIpc.init();
-
-        const t_ms = nowMs();
-        for (&d.panes) |*p| {
-            if (!p.used) continue;
-            if (p.mode == .pty_vt) _ = p.publishIfDue(t_ms);
-            _ = d.segel.attachPaneWithInput(p.id, 0, p.slab_fd, p.wake_fd, p.input_fd);
-            if (d.wl) |*wl| {
-                if (wl.createWindow(p.id, p.title())) |surf_id| {
-                    p.wl_surface_id = surf_id;
-                    wl.syncPaneKeyMode(p.id, p.kittyKbFlags(), p.mode_app_cursor);
-                    wl.syncPaneMouseMode(p.id, p.modeMouseTrack());
-                    _ = d.segel.attachPaneWithInput(p.id, surf_id, p.slab_fd, p.wake_fd, p.input_fd);
-                    wl.reassertTag(p.id);
-                }
-            }
-        }
+        d.attachAllPanes();
         d.publishWindowsAndScheduleReconcile(false);
         return d;
     }
 
+    /// Give every live pane a window and hand its slab to segel again: after an
+    /// exec-reload, and after segel restarts under panes whose shells kept running.
+    fn attachAllPanes(self: *Daemon) void {
+        const t_ms = nowMs();
+        for (&self.panes) |*p| {
+            if (!p.used) continue;
+            p.wl_surface_id = 0;
+            p.full_dirty = true;
+            if (p.mode == .pty_vt) _ = p.publishIfDue(t_ms);
+            _ = self.segel.attachPaneWithInput(p.id, 0, p.slab_fd, p.wake_fd, p.input_fd);
+            if (self.wl) |*wl| {
+                if (wl.createWindow(p.id, p.title())) |surf_id| {
+                    p.wl_surface_id = surf_id;
+                    wl.syncPaneKeyMode(p.id, p.kittyKbFlags(), p.mode_app_cursor);
+                    wl.syncPaneMouseMode(p.id, p.modeMouseTrack());
+                    _ = self.segel.attachPaneWithInput(p.id, surf_id, p.slab_fd, p.wake_fd, p.input_fd);
+                    wl.reassertTag(p.id);
+                }
+            }
+        }
+    }
+
+    /// A segel restart drops kaj's Wayland connection but not its shells. Retry once a
+    /// second, since the new segel's socket appears only after it has started.
+    fn reconnectDesktop(self: *Daemon, t_ms: i64) void {
+        if (!self.wl_wanted or self.waylandLive() or t_ms < self.wl_retry_ms) return;
+        self.wl_retry_ms = t_ms + 1000;
+        if (self.wl) |*old| old.deinit();
+        self.wl = null;
+        for (&self.panes) |*p| p.wl_surface_id = 0;
+        const wl = wayland.WaylandClient.connect() orelse return;
+        self.wl = wl;
+        // The old SGTG socket belonged to the segel that went away.
+        self.segel.deinit();
+        self.segel = segel_ipc.SegelIpc.init();
+        self.attachAllPanes();
+        self.publishWindowsAndScheduleReconcile(false);
+    }
+
+    /// `reload <path>`: only exec a binary that says it reads this build's state.
+    fn acceptReloadTarget(self: *Daemon, target: []const u8, reply_buf: []u8) ?[]const u8 {
+        if (target.len == 0) {
+            self.reload_target_len = 0;
+            return null;
+        }
+        if (target[0] != '/' or target.len >= self.reload_target.len) return "{\"ok\":false,\"error\":\"target must be an absolute path\"}\n";
+        var path_z: [512]u8 = @splat(0);
+        @memcpy(path_z[0..target.len], target);
+        const argv = [_:null]?[*:0]const u8{ @ptrCast(&path_z), "reload-abi" };
+        var out: [64]u8 = undefined;
+        const n = pty.runCapture(&argv, &out, 2000);
+        const theirs = std.fmt.parseInt(u64, std.mem.trim(u8, out[0..n], " \r\n"), 16) catch
+            return "{\"ok\":false,\"error\":\"not-kaj\"}\n";
+        if (theirs != reload.ABI) {
+            return std.fmt.bufPrint(reply_buf, "{{\"ok\":false,\"error\":\"abi-mismatch\",\"running\":\"{x:0>16}\",\"target\":\"{x:0>16}\"}}\n", .{ reload.ABI, theirs }) catch "{\"ok\":false,\"error\":\"abi-mismatch\"}\n";
+        }
+        @memcpy(self.reload_target[0..target.len], target);
+        self.reload_target[target.len] = 0;
+        self.reload_target_len = target.len;
+        return null;
+    }
+
     fn performExecReload(self: *Daemon) void {
-        const state_fd = reload.serializeToMemfd(self.listen_fd, self.next_pane_id, &self.strip, &self.panes) catch return;
+        const state_fd = reload.serializeToMemfd(self.listen_fd, self.next_pane_id, self.reload_generation +% 1, &self.strip, &self.panes) catch return;
         reload.setCloexec(state_fd, false);
         reload.setFdsCloexec(self.listen_fd, &self.panes, false);
 
         for (&self.phone_subs) |*sub| {
             if (sub.used) sub.close();
         }
+        // Their fds close at exec; telling them why lets a waiter ask the new build again.
+        for (&self.waiters) |*w| if (w.used) w.finish("{\"ok\":false,\"error\":\"reloading\"}\n");
         if (self.wl) |*wl| {
             wl.deinit();
             self.wl = null;
@@ -259,14 +341,20 @@ pub const Daemon = struct {
         };
         fd_buf[fd_s.len] = 0;
 
+        // The fallback is this build: if the new one refuses the state, it hands it back.
+        var self_exe: [512]u8 = @splat(0);
+        const self_len = readSelfExe(&self_exe);
         const argv = [_]?[*:0]const u8{
             "kaj",
             "server",
             "--exec-reload",
             @ptrCast(&fd_buf),
+            if (self_len > 0) "--fallback" else null,
+            if (self_len > 0) @ptrCast(&self_exe) else null,
             null,
         };
-        _ = linux.execve("/proc/self/exe", @ptrCast(&argv), sys.environZ());
+        const target: [*:0]const u8 = if (self.reload_target_len > 0) @ptrCast(&self.reload_target) else "/proc/self/exe";
+        _ = linux.execve(target, @ptrCast(&argv), sys.environZ());
 
         // execve failed: restore CLOEXEC, close memfd, and reconnect desktop sockets
         reload.setFdsCloexec(self.listen_fd, &self.panes, true);
@@ -773,9 +861,14 @@ pub const Daemon = struct {
         const trimmed = std.mem.trim(u8, cmd, " \t\r\n");
         if (std.mem.eql(u8, trimmed, "status") or std.mem.eql(u8, trimmed, "pane.list")) {
             var w: checkpoint.BufWriter = .{ .buf = reply_buf };
-            w.print("{{\"ok\":true,\"active\":{d},\"wayland\":{s},\"tabs\":[", .{
+            var exe_buf: [512]u8 = @splat(0);
+            const exe_len = readSelfExe(&exe_buf);
+            w.print("{{\"ok\":true,\"exe\":\"{s}\",\"abi\":\"{x:0>16}\",\"reloads\":{d},\"active\":{d},\"wayland\":{s},\"tabs\":[", .{
+                exe_buf[0..exe_len],
+                reload.ABI,
+                self.reload_generation,
                 self.strip.active,
-                if (self.wl != null) "true" else "false",
+                if (self.waylandLive()) "true" else "false",
             }) catch return "{\"ok\":false}\n";
             for (0..self.strip.count) |i| {
                 const pid = self.strip.pane_ids[i];
@@ -1078,11 +1171,60 @@ pub const Daemon = struct {
                 return std.fmt.bufPrint(reply_buf, "{{\"ok\":false,\"error\":\"{s}\"}}\n", .{@errorName(e)}) catch "{\"ok\":false}\n";
             };
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"source\":{d},\"active\":{d}}}\n", .{ id, pid, self.strip.active }) catch "{\"ok\":true}\n";
-        } else if (std.mem.eql(u8, trimmed, "reload") or std.mem.eql(u8, trimmed, "exec-reload")) {
+        } else if (std.mem.eql(u8, trimmed, "reload") or std.mem.eql(u8, trimmed, "exec-reload") or std.mem.startsWith(u8, trimmed, "reload ")) {
+            const target = if (std.mem.startsWith(u8, trimmed, "reload ")) std.mem.trim(u8, trimmed[7..], " ") else "";
+            if (self.acceptReloadTarget(target, reply_buf)) |refusal| return refusal;
             self.exec_reload_requested = true;
             return "{\"ok\":true,\"reloading\":true}\n";
         }
         return "{\"ok\":false,\"error\":\"unknown-command\"}\n";
+    }
+
+    fn addWaiter(self: *Daemon, cfd: i32, args: []const u8, t_ms: i64) bool {
+        var it = std.mem.tokenizeAny(u8, args, " \t");
+        const ms = std.fmt.parseInt(u32, it.next() orelse return false, 10) catch return false;
+        const kind = it.next() orelse return false;
+        const slot = for (&self.waiters) |*w| {
+            if (!w.used) break w;
+        } else return false;
+        var w: Waiter = .{ .used = true, .fd = cfd, .deadline_ms = t_ms + ms };
+        if (std.mem.eql(u8, kind, "text")) {
+            w.kind = .text;
+            w.pane_id = std.fmt.parseInt(u32, it.next() orelse return false, 10) catch return false;
+            const enc = it.next() orelse return false;
+            const dec = std.base64.standard.Decoder;
+            const n = dec.calcSizeForSlice(enc) catch return false;
+            if (n == 0 or n > w.needle.len) return false;
+            dec.decode(w.needle[0..n], enc) catch return false;
+            w.needle_len = n;
+        } else if (std.mem.eql(u8, kind, "wayland") or std.mem.eql(u8, kind, "reloads")) {
+            w.kind = if (kind[0] == 'w') .wayland else .reloads;
+            w.arg = std.fmt.parseInt(u32, it.next() orelse return false, 10) catch return false;
+        } else return false;
+        slot.* = w;
+        return true;
+    }
+
+    fn checkWaiters(self: *Daemon, t_ms: i64) void {
+        var text_buf: [65536]u8 = undefined;
+        for (&self.waiters) |*w| {
+            if (!w.used) continue;
+            const met = switch (w.kind) {
+                .text => if (self.findPane(w.pane_id)) |p|
+                    std.mem.indexOf(u8, text_buf[0..p.readPlainText(200, &text_buf)], w.needle[0..w.needle_len]) != null
+                else {
+                    w.finish("{\"ok\":false,\"error\":\"no-pane\"}\n");
+                    continue;
+                },
+                .wayland => self.waylandLive() == (w.arg != 0),
+                .reloads => self.reload_generation >= w.arg,
+            };
+            if (met) {
+                w.finish("{\"ok\":true}\n");
+            } else if (t_ms >= w.deadline_ms) {
+                w.finish("{\"ok\":false,\"error\":\"timeout\"}\n");
+            }
+        }
     }
 
     fn addPhoneSubscriber(self: *Daemon, cfd: i32, pane_id: u32) bool {
@@ -1205,6 +1347,9 @@ pub const Daemon = struct {
         var ign = std.mem.zeroes(linux.Sigaction);
         ign.handler = .{ .handler = linux.SIG.IGN };
         _ = linux.sigaction(linux.SIG.PIPE, &ign, null);
+        // Scripts that start a server wait for this line instead of retrying ctl; a build
+        // that took over by exec-reload prints it again.
+        std.debug.print("kaj: listening on {s}\n", .{std.mem.sliceTo(&self.sock_path, 0)});
 
         var sdir_buf: [256]u8 = undefined;
         const sdir = stateDir(&sdir_buf);
@@ -1400,6 +1545,13 @@ pub const Daemon = struct {
                                     const err_msg = "{\"ok\":false,\"error\":\"no-pane\"}\n";
                                     _ = linux.write(cfd, err_msg.ptr, err_msg.len);
                                 }
+                            } else if (std.mem.startsWith(u8, req_trimmed, "wait ")) {
+                                if (self.addWaiter(cfd, req_trimmed["wait ".len..], t_ms)) {
+                                    keep_open = true;
+                                } else {
+                                    const err_msg = "{\"ok\":false,\"error\":\"usage: wait <ms> text <pane> <base64> | wayland <0|1> | reloads <n>\"}\n";
+                                    _ = linux.write(cfd, err_msg.ptr, err_msg.len);
+                                }
                             } else if (std.mem.startsWith(u8, req_trimmed, "phone.sub ")) {
                                 const pid = std.fmt.parseInt(u32, std.mem.trim(u8, req_trimmed["phone.sub ".len..], " \t"), 10) catch 0;
                                 if (self.addPhoneSubscriber(cfd, pid)) {
@@ -1417,6 +1569,8 @@ pub const Daemon = struct {
                 }
             }
 
+            self.checkWaiters(t_ms);
+
             if (self.exec_reload_requested) {
                 self.exec_reload_requested = false;
                 self.performExecReload();
@@ -1430,6 +1584,7 @@ pub const Daemon = struct {
             // 6. Periodic foreground process title/cwd sync & child reaping (every 500ms)
             if (t_ms - self.last_meta_ms >= 500) {
                 self.last_meta_ms = t_ms;
+                self.reconnectDesktop(t_ms);
                 var any_title_changed = false;
                 var dead_ids: [limits.panes_max]u32 = undefined;
                 var dead_n: usize = 0;
@@ -1470,6 +1625,141 @@ pub const Daemon = struct {
         }
     }
 };
+
+/// Headless and test daemons run with WAYLAND_DISPLAY empty and must never go looking
+/// for the user's compositor.
+fn wantsWayland() bool {
+    const v = sys.getenv("WAYLAND_DISPLAY") orelse return false;
+    return v.len > 0;
+}
+
+/// The store path of the running build, NUL-terminated in `buf`; 0 when unknown.
+fn readSelfExe(buf: *[512]u8) usize {
+    const rc = linux.readlinkat(linux.AT.FDCWD, "/proc/self/exe", buf, buf.len - 1);
+    const s: isize = @bitCast(rc);
+    if (s <= 0) return 0;
+    buf[@intCast(s)] = 0;
+    return @intCast(s);
+}
+
+fn say(comptime fmt: []const u8, args: anytype) void {
+    var buf: [2048]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, fmt, args) catch return;
+    _ = linux.write(1, s.ptr, s.len);
+}
+
+fn jsonField(s: []const u8, comptime key: []const u8) ?[]const u8 {
+    const pat = "\"" ++ key ++ "\":";
+    const at = std.mem.indexOf(u8, s, pat) orelse return null;
+    var rest = s[at + pat.len ..];
+    if (rest.len > 0 and rest[0] == '"') {
+        rest = rest[1..];
+        return rest[0 .. std.mem.indexOfScalar(u8, rest, '"') orelse return null];
+    }
+    return rest[0 .. std.mem.indexOfAny(u8, rest, ",}") orelse rest.len];
+}
+
+/// The new build can only take the state if it was the one asked: the old daemon is
+/// told which binary to exec, so `kaj reload` from a fresh profile moves it there.
+/// Exit 0: the daemon now runs this build, or none runs. 1: this build refused the
+/// state and the old one took it back. 2: no handoff is possible (the state layout
+/// differs, or the daemon predates live reload); only a restart picks the build up,
+/// and that brings tabs back from the checkpoint with fresh shells.
+fn cmdReload() u8 {
+    var own_buf: [512]u8 = @splat(0);
+    const own = own_buf[0..readSelfExe(&own_buf)];
+    var st_buf: [65536]u8 = undefined;
+    const st = ctlRequest("status\n", &st_buf) catch {
+        say("kaj: no server is running; the next one starts on this build\n", .{});
+        return 0;
+    };
+    const exe = jsonField(st, "exe") orelse {
+        say("kaj: the running server predates live reload; restart it once (Restart Kaj): tabs come back from the checkpoint, shells start fresh\n", .{});
+        return 2;
+    };
+    if (std.mem.eql(u8, exe, own)) {
+        say("kaj: already running {s}\n", .{own});
+        return 0;
+    }
+    var mine: [16]u8 = undefined;
+    _ = std.fmt.bufPrint(&mine, "{x:0>16}", .{reload.ABI}) catch unreachable;
+    const theirs = jsonField(st, "abi") orelse "";
+    if (!std.mem.eql(u8, theirs, &mine)) {
+        say("kaj: {s} keeps its state in another layout (abi {s}, this build {s}); restart Kaj to pick it up: tabs come back from the checkpoint, shells start fresh\n", .{ exe, theirs, &mine });
+        return 2;
+    }
+    const gen0 = std.fmt.parseInt(u32, jsonField(st, "reloads") orelse "0", 10) catch 0;
+    var old_buf: [512]u8 = undefined;
+    const old = old_buf[0..@min(exe.len, old_buf.len)];
+    @memcpy(old, exe[0..old.len]);
+
+    var req_buf: [600]u8 = undefined;
+    const req = std.fmt.bufPrint(&req_buf, "reload {s}\n", .{own}) catch return 2;
+    var reply_buf: [512]u8 = undefined;
+    const reply = ctlRequest(req, &reply_buf) catch {
+        say("kaj: the server stopped answering\n", .{});
+        return 1;
+    };
+    if (std.mem.indexOf(u8, reply, "\"ok\":true") == null) {
+        say("kaj: the server refused the reload: {s}", .{reply});
+        return 2;
+    }
+    const deadline = nowMs() + 10_000;
+    while (nowMs() < deadline) {
+        var ts: linux.timespec = .{ .sec = 0, .nsec = 50 * std.time.ns_per_ms };
+        _ = linux.nanosleep(&ts, null);
+        const now = ctlRequest("status\n", &st_buf) catch continue;
+        const gen = std.fmt.parseInt(u32, jsonField(now, "reloads") orelse "0", 10) catch 0;
+        if (gen == gen0) continue;
+        const exe_now = jsonField(now, "exe") orelse "";
+        if (std.mem.eql(u8, exe_now, own)) {
+            say("kaj: reloaded {s} -> {s}; tabs, shells and scrollback kept\n", .{ old, own });
+            return 0;
+        }
+        say("kaj: {s} could not take the state, so {s} took it back; tabs and shells kept (its log says why)\n", .{ own, exe_now });
+        return 1;
+    }
+    say("kaj: the server did not come back within 10 s\n", .{});
+    return 1;
+}
+
+/// Exec the build that wrote `fd_s`'s state, which reads it by definition: the shells
+/// survive a new build that cannot. Returns only if that exec fails too.
+fn handBack(fallback: [:0]const u8, fd_s: [:0]const u8, err: anyerror) void {
+    std.debug.print("kaj: this build cannot take the running state ({s}); handing it back to {s}\n", .{ @errorName(err), fallback });
+    const argv = [_:null]?[*:0]const u8{ "kaj", "server", "--exec-reload", fd_s.ptr };
+    _ = linux.execve(fallback.ptr, &argv, sys.environZ());
+}
+
+fn ctlRequest(cmd: []const u8, out: []u8) ![]const u8 {
+    var rdir_buf: [256]u8 = undefined;
+    const rdir = runtimeDir(&rdir_buf);
+    var sock_buf: [300]u8 = undefined;
+    const sock_s = try resolveSocketPath(rdir, &sock_buf);
+    const fd_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
+    if (@as(isize, @bitCast(fd_rc)) < 0) return error.SocketFailed;
+    const fd: i32 = @intCast(fd_rc);
+    defer _ = linux.close(fd);
+    var addr: linux.sockaddr.un = .{ .family = linux.AF.UNIX, .path = @splat(0) };
+    if (sock_s.len >= addr.path.len) return error.PathTooLong;
+    @memcpy(addr.path[0..sock_s.len], sock_s);
+    if (@as(isize, @bitCast(linux.connect(fd, @ptrCast(&addr), @sizeOf(linux.sockaddr.un)))) < 0) return error.ConnectFailed;
+    var off: usize = 0;
+    while (off < cmd.len) {
+        const ws: isize = @bitCast(linux.write(fd, cmd[off..].ptr, cmd.len - off));
+        if (ws <= 0) return error.WriteFailed;
+        off += @intCast(ws);
+    }
+    var got: usize = 0;
+    while (got < out.len) {
+        const rs: isize = @bitCast(linux.read(fd, out[got..].ptr, out.len - got));
+        if (rs <= 0) break;
+        got += @intCast(rs);
+        if (out[got - 1] == '\n') break;
+    }
+    if (got == 0) return error.NoReply;
+    return out[0..got];
+}
 
 fn sendCtl(cmd: []const u8) !void {
     var rdir_buf: [256]u8 = undefined;
@@ -1537,17 +1827,24 @@ pub fn main(init: std.process.Init) !void {
     const gpa = init.arena.allocator();
     const args = try init.minimal.args.toSlice(gpa);
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help") or std.mem.eql(u8, args[1], "-h")) {
-        const usage = "kaj: Zig/Malm SGTG v2 session multiplexer\nUsage: kaj server [--exec-reload <fd>] | kaj status | kaj ctl <cmd>\n";
+        const usage = "kaj: Zig/Malm SGTG v2 session multiplexer\nUsage: kaj server [--exec-reload <fd> [--fallback <exe>]] | kaj reload | kaj reload-abi | kaj status | kaj ctl <cmd>\n";
         _ = linux.write(1, usage.ptr, usage.len);
         return;
     }
     if (std.mem.eql(u8, args[1], "server")) {
         var d = if (args.len >= 4 and std.mem.eql(u8, args[2], "--exec-reload")) blk: {
             const sfd = try std.fmt.parseInt(i32, args[3], 10);
-            break :blk try Daemon.initFromReload(gpa, sfd);
+            break :blk Daemon.initFromReload(gpa, sfd) catch |err| {
+                if (args.len >= 6 and std.mem.eql(u8, args[4], "--fallback")) handBack(args[5], args[3], err);
+                return err;
+            };
         } else try Daemon.init(gpa);
         defer d.deinit();
         try d.run();
+    } else if (std.mem.eql(u8, args[1], "reload-abi")) {
+        say("{x:0>16}\n", .{reload.ABI});
+    } else if (std.mem.eql(u8, args[1], "reload")) {
+        std.process.exit(cmdReload());
     } else if (std.mem.eql(u8, args[1], "status")) {
         sendCtl("status\n") catch {
             const msg = "{\"ok\":false,\"running\":false}\n";
