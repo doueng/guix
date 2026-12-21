@@ -5,7 +5,7 @@
 ;; a wrong value (reject-direction soundness check). A function with inputs
 ;; that Z3 finds a counterexample for traps (excluding :precondition) on it,
 ;; and one it proves does not trap on random inputs (malm.pbt, deterministic
-;; seed, slices up to Z3's :slice-max). Z3 may answer unknown (a timeout, or
+;; seed, slices up to Z3's :slice-max). Z3 may answer unknown (its rlimit, or
 ;; a loop that may run past :unroll), bounded in rate, never the wrong
 ;; verdict, and never :skipped on generated encodable programs.
 ;; Oracle: malm.interp (differential), which the diff test holds Zig to.

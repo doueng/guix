@@ -129,7 +129,7 @@
     (str/replace-first src hdr (str hdr " {:ensures [(= % " v t ")]}"))))
 
 (defn verdict [src]
-  (smt/verify-fn (core/checked src) "main" {:timeout-ms 10000}))
+  (smt/verify-fn (core/checked src) "main"))
 
 (defn check-z3-mut [fold src]
   (binding [smt/*fold* fold]

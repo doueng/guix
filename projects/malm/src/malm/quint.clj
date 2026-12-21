@@ -4,7 +4,8 @@
 ;; inductive invariant prover. One source of truth: native code, PBT, SMT,
 ;; and Quint share the exact same AST with zero model drift.
 (ns malm.quint
-  (:require [clojure.java.shell :as sh]
+  (:require [babashka.fs :as fs]
+            [clojure.java.shell :as sh]
             [clojure.string :as str]
             [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
@@ -13,6 +14,13 @@
             [malm.interp :as interp]
             [malm.pbt :as pbt]
             [malm.smt :as smt]))
+
+(defn unsupported
+  "The error for a form Quint export does not lower (a bare case would
+  throw No matching clause), which run-quint reports as its :export stage."
+  [op detail]
+  (ex-info (str (if (keyword? op) (name op) op) " has no Quint export" (when (seq detail) (str " (" detail ")")))
+           {:malm/unsupported :quint :op op}))
 
 (def ^:dynamic *abstract-floats*
   "When true, f32/f64 values are lowered as Q16.16 fixed-point integers (scale 65536)."
@@ -278,7 +286,7 @@
   and try! early error return."
   [prog env e k]
   (let [mx (or (infer-loop-max prog e)
-               (throw (ex-info "Quint export requires bounded loop {:max N}" {:loop (:id e)})))
+               (throw (ex-info "Quint export requires bounded loop {:max N}" {:malm/unsupported :quint :loop (:id e)})))
         ws (writes (:body e))
         obrk (first (outer-break-labels (:body e)))
         brk-info (when obrk (get *qblocks* obrk))
@@ -463,7 +471,7 @@
         (map? (:e e))
         (q prog env (:e e) (fn [env v] (k env (qval prog env (assoc e :e {:op :qraw :s v :ty (:ty (:e e))})))))
         :else
-        (throw (ex-info (str "a write inside " (name (:op e)) " has no Quint export yet") {:op (:op e)}))))))
+        (throw (ex-info (str "a write inside " (name (:op e)) " has no Quint export yet") {:malm/unsupported :quint :op (:op e)}))))))
 
 (defn- q-bitop [helper t a b]
   (let [bits (c/int-bits t)
@@ -473,7 +481,7 @@
 (defn qexpr [prog e]
   (when (and (not *abstract-floats*)
              (or (c/float-type? (:ty e)) (some #(c/float-type? (:ty %)) (:args e)) (c/float-type? (:ty (:e e)))))
-    (throw (ex-info "floats have no Quint export (set :abstract-floats true for Q16.16)" {:op (:op e)})))
+    (throw (ex-info "floats have no Quint export (set :abstract-floats true for Q16.16)" {:malm/unsupported :quint :op (:op e)})))
   (case (:op e)
     :set (q prog *env* e (fn [_ v] v))
     :loop (q-loop prog *env* e (fn [_ v] v))
@@ -498,7 +506,7 @@
     :sget (str "(" (qexpr prog (:arr e)) ")[" (qexpr prog (:idx e)) "]")
     :subslice (str "(" (qexpr prog (:s e)) ").slice(" (qexpr prog (:lo e)) ", " (qexpr prog (:hi e)) ")")
     :arr-lit (str "[" (str/join ", " (map #(qexpr prog %) (:args e))) "]")
-    (:try :break) (throw (ex-info (str (name (:op e)) " reached qexpr outside CPS") {:op (:op e)}))
+    (:try :break) (throw (unsupported (:op e) "outside a block's continuation"))
     :lit (cond (= :bool (:ty e)) (if (:v e) "true" "false")
                (c/float-type? (:ty e)) (str (Math/round (* (double (:v e)) 65536.0)))
                :else (str (:v e)))
@@ -566,7 +574,9 @@
               "shl" (q-bitop "m_shl" t a b)
               "shr" (if (c/signed? t)
                       (str "m_shr_s(" a ", " b ")")
-                      (str "m_shr_u(" (c/int-bits t) ", " a ", " b ")"))))))
+                      (str "m_shr_u(" (c/int-bits t) ", " a ", " b ")"))
+              (throw (unsupported f ""))))
+    (throw (unsupported (:op e) ""))))
 
 (defn qfn
   "A pure def for f. A function with &mut parameters returns a record: res
@@ -709,26 +719,34 @@
             "}\n")))))
 
 (defn run-quint
-  "Writes .qnt to scratch and runs `quint typecheck` and `quint run --invariant=inv`."
+  "Writes the .qnt into a fresh temp directory and runs `quint typecheck`
+  and `quint run --invariant=inv` there. The directory is per call because
+  Workers run malm quint at once and one fixed path let them read each
+  other's spec; it stays so :qnt can be read after a failure."
   ([checked] (run-quint checked {:samples 1000 :steps 20}))
   ([checked {:keys [samples steps machine] :or {samples 1000 steps 20}}]
    (let [m (or machine (first (:machines checked)))
-         src (emit-quint checked m)
-         tmp (str (System/getProperty "java.io.tmpdir") "/malm-" (qident (:name m)) ".qnt")
-         _ (spit tmp src)
-         tc-res (sh/sh "quint" "typecheck" tmp)]
-     (if-not (zero? (:exit tc-res))
-       {:ok? false :stage :typecheck :err (:err tc-res) :out (:out tc-res) :qnt tmp}
-       (let [run-res (sh/sh "quint" "run" tmp (str "--main=" (qident (:name m)))
-                            "--invariant=inv" (str "--max-samples=" samples) (str "--max-steps=" steps))]
-         {:ok? (zero? (:exit run-res))
-          :stage :run
-          :machine (:name m)
-          :samples samples
-          :steps steps
-          :out (:out run-res)
-          :err (:err run-res)
-          :qnt tmp})))))
+         src (try (emit-quint checked m)
+                  (catch clojure.lang.ExceptionInfo x
+                    (if (:malm/unsupported (ex-data x)) x (throw x))))]
+     (if (instance? Throwable src)
+       {:ok? false :stage :export :machine (:name m) :err (ex-message src) :out "" :op (:op (ex-data src))}
+       (let [dir (str (fs/create-temp-dir {:prefix "malm-quint-"}))
+             tmp (str dir "/" (qident (:name m)) ".qnt")
+             _ (spit tmp src)
+             tc-res (sh/sh "quint" "typecheck" tmp :dir dir)]
+         (if-not (zero? (:exit tc-res))
+           {:ok? false :stage :typecheck :err (:err tc-res) :out (:out tc-res) :qnt tmp}
+           (let [run-res (sh/sh "quint" "run" tmp (str "--main=" (qident (:name m)))
+                                "--invariant=inv" (str "--max-samples=" samples) (str "--max-steps=" steps) :dir dir)]
+            {:ok? (zero? (:exit run-res))
+             :stage :run
+             :machine (:name m)
+             :samples samples
+             :steps steps
+             :out (:out run-res)
+             :err (:err run-res)
+             :qnt tmp})))))))
 
 (defn test-machine-pbt
   "Tier 1 stateful PBT: generates random action sequences for a defmachine,
@@ -777,12 +795,7 @@
       :trials (:num-tests res)
       :fail (when-not (:pass? res) (get-in res [:shrunk :smallest] (:fail res)))})))
 
-(defn verify-machine-smt
-  "Tier 2 inductive SMT check for a defmachine:
-  proves init => inv AND for every action (both value-returning and &mut),
-  (inv(s) => inv(post_state) and trap-freedom) via Z3."
-  ([checked] (verify-machine-smt checked {}))
-  ([checked {:keys [machine timeout-ms] :or {timeout-ms 5000} :as opts}]
+(defn- machine-induction [checked {:keys [machine] :as opts}]
    (let [m (or machine (first (:machines checked)))
          prog (interp/prepare checked)
          by-name (into {} (map (juxt :name identity) (:fns prog)))
@@ -795,7 +808,7 @@
              (let [ok (smt/enc-call base-st prog iv [s0] "true")]
                (smt/add-trap! base-st :invariant "true" (str "(not " ok ")"))))
          base-goal (smt/smt-and (cons (smt/smt-or (map second @(:traps base-st))) (map smt/smt-not @(:caps base-st))))
-         base-out (smt/first-line (smt/run-z3 (smt/z3-script prog base-st base-goal nil) timeout-ms))
+         base-out (smt/first-line (smt/run-z3 (smt/z3-script prog base-st base-goal nil) opts))
          base-res {:step :init :status (case base-out "unsat" :proved "sat" :counterexample :unknown)}
          ;; 2. Inductive step for every action
          step-results
@@ -822,22 +835,34 @@
                            (let [ok (smt/enc-call st prog iv [post-st] exit-pc)]
                              (smt/add-trap! st :invariant exit-pc (str "(not " ok ")"))))
                        goal (smt/smt-and (cons (smt/smt-or (map second @(:traps st))) (map smt/smt-not @(:caps st))))
-                       out (smt/run-z3 (smt/z3-script prog st goal leaves) timeout-ms)
+                       out (smt/run-z3 (smt/z3-script prog st goal leaves) opts)
                        ms (/ (- (System/nanoTime) t0) 1e6)
                        fl (smt/first-line out)]
                    (case fl
                      "unsat" (let [caps @(:caps st)
                                    cap-out (when (seq caps)
-                                             (smt/first-line (smt/run-z3 (smt/z3-script prog st (smt/smt-or caps) nil) timeout-ms)))]
+                                             (smt/first-line (smt/run-z3 (smt/z3-script prog st (smt/smt-or caps) nil) opts)))]
                                (if (or (empty? caps) (= "unsat" cap-out))
                                  {:step action :fn act-fn :status :proved :ms ms}
                                  {:step action :fn act-fn :status :unknown :ms ms
                                   :reason "loop without :max may exceed :unroll"}))
                      "sat" {:step action :fn act-fn :status :counterexample :ms ms
                             :args (zipmap (map :name pnames) (smt/parse-model-args prog pnames out))}
-                     {:step action :fn act-fn :status :unknown :ms ms})))
+                     {:step action :fn act-fn :status :unknown :ms ms :reason (smt/unknown-reason out opts)})))
                (:actions m))]
      {:machine (:name m)
       :proved? (and (= :proved (:status base-res)) (every? #(= :proved (:status %)) step-results))
       :init base-res
-      :actions step-results})))
+      :actions step-results}))
+
+(defn verify-machine-smt
+  "Tier 2 inductive SMT check for a defmachine:
+  proves init => inv AND for every action (both value-returning and &mut),
+  (inv(s) => inv(post_state) and trap-freedom) via Z3. A form Z3 does not
+  encode gives :proved? false and its :reason, so malm quint reports it."
+  ([checked] (verify-machine-smt checked {}))
+  ([checked opts]
+   (try (machine-induction checked opts)
+        (catch clojure.lang.ExceptionInfo x
+          {:machine (:name (or (:machine opts) (first (:machines checked))))
+           :proved? false :reason (ex-message x)}))))

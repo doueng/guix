@@ -19,6 +19,25 @@
 
 (def cache-version 1)
 
+;; Z3's rlimit counts solver steps, so a query gets the same verdict on a
+;; quiet or a loaded machine (a wall-clock -T flipped proofs to unknown under
+;; load). 40M steps is about 20 s on an M1; the hardest proof in
+;; examples/ takes 15M.
+(def default-rlimit 40000000)
+
+;; Only a hang guard: a query that hits it is reported unknown with that
+;; reason, which --fail-on-unknown still catches.
+(def default-cap-ms 300000)
+
+(defn z3-budget
+  "The query budget: :rlimit from opts, else MALM_Z3_RLIMIT, else
+  default-rlimit; :timeout-ms from opts, else default-cap-ms."
+  [opts]
+  {:rlimit (or (:rlimit opts)
+               (some-> (System/getenv "MALM_Z3_RLIMIT") str/trim not-empty parse-long)
+               default-rlimit)
+   :timeout-ms (or (:timeout-ms opts) default-cap-ms)})
+
 (defn z3-bin []
   (or *z3-cmd*
       (System/getenv "MALM_Z3")
@@ -1450,10 +1469,14 @@
   (when (seq leaves)
     (str "(get-value (" (str/join " " (map first leaves)) "))\n")))
 
-(defn run-z3 [script timeout-ms]
-  (let [cmd (z3-bin)
-        {:keys [exit out err]} (sh/sh cmd (str "-T:" (max 1 (quot timeout-ms 1000))) "-in" :in script)]
-    (when (and (not= exit 0) (not (str/includes? out "sat")) (not (str/includes? out "unsat")))
+(defn run-z3
+  "Z3's output for script under budget (see z3-budget)."
+  [script budget]
+  (let [{:keys [rlimit timeout-ms]} (z3-budget budget)
+        {:keys [exit out err]} (sh/sh (z3-bin) (str "rlimit=" rlimit) (str "-T:" (max 1 (quot timeout-ms 1000))) "-in" :in script)]
+    ;; get-value after unknown or timeout errors and exits non-zero, but the
+    ;; first line still holds the answer
+    (when (and (not= exit 0) (not (#{"sat" "unsat" "unknown" "timeout"} (some-> (first (str/split-lines out)) str/trim))))
       (throw (ex-info (str "z3 failed: " err " / " out) {:exit exit :err err :out out})))
     out))
 
@@ -1467,11 +1490,20 @@
 
 (defn first-line [out] (str/trim (first (str/split-lines out))))
 
+(defn unknown-reason
+  "Why Z3 answered neither sat nor unsat: \"unknown\" under an rlimit is
+  the step budget (the same on every run), \"timeout\" the wall-clock cap."
+  [out opts]
+  (let [{:keys [rlimit timeout-ms]} (z3-budget opts)]
+    (case (first-line out)
+      "unknown" (str "Z3 rlimit " rlimit " exhausted (raise --rlimit or MALM_Z3_RLIMIT)")
+      "timeout" (str "Z3 hit the " (quot timeout-ms 1000) " s wall-clock safety cap before rlimit " rlimit)
+      (first-line out))))
+
 (defn verify-once
   "One Z3 attempt at f with opts' :unroll."
   [checked prog f opts]
-  (let [{:keys [timeout-ms] :or {timeout-ms 5000}} opts
-        fn-name (:name f)
+  (let [fn-name (:name f)
         st (new-state opts)
         {:keys [pnames env leaves]} (build-param-setup st prog f)
         old-map (into {} (for [i (:refs f)
@@ -1490,10 +1522,10 @@
         traps @(:traps st)
         goal (smt-and (cons (smt-or (map second traps)) (map smt-not @(:caps st))))
         assumptions (vec (distinct @(:assumptions st)))
-        out (run-z3 (z3-script prog st goal leaves) timeout-ms)]
+        out (run-z3 (z3-script prog st goal leaves) opts)]
     (case (first-line out)
       "unsat" (let [caps @(:caps st)
-                    cap-out (when (seq caps) (first-line (run-z3 (z3-script prog st (smt-or caps) nil) timeout-ms)))]
+                    cap-out (when (seq caps) (first-line (run-z3 (z3-script prog st (smt-or caps) nil) opts)))]
                 (if (or (empty? caps) (= "unsat" cap-out))
                   (cond-> {:fn fn-name :status :proved :checks (count traps)}
                     @(:slices st) (assoc :slice-max (:slice-max st))
@@ -1512,7 +1544,7 @@
                  :args (zipmap (map :name pnames) args)
                  :arg-vec args
                  :replay replay}))
-      {:fn fn-name :status :unknown :raw out :reason (first-line out)})))
+      {:fn fn-name :status :unknown :raw out :reason (unknown-reason out opts)})))
 
 (defn- sha256-hex [^String s]
   (let [md (java.security.MessageDigest/getInstance "SHA-256")
@@ -1540,7 +1572,7 @@
                         (recur (rest todo) (conj seen z) acc)))
                     acc))]
     (sha256-hex (pr-str {:v cache-version
-                         :opts (select-keys opts [:unroll :slice-max :timeout-ms])
+                         :opts (assoc (select-keys opts [:unroll :slice-max]) :rlimit (:rlimit (z3-budget opts)))
                          :structs (:struct-map prog)
                          :arrays (:array-map prog)
                          :enums (:enum-map prog)
@@ -1563,7 +1595,8 @@
 
 (defn verify-fn
   "Verifies one function in a checked program with Z3 (QF_BV SROA, QF_FPBV
-  once floats appear). opts: :timeout-ms per Z3 query, :slice-max (a
+  once floats appear). opts: :rlimit (Z3 steps per query, see z3-budget),
+  :timeout-ms (the wall-clock safety cap), :slice-max (a
   slice parameter has at most that many elements, default 8) and :unroll
   (a loop without :max is unrolled that many times, default 40). Loops are
   unrolled twice first, which finds shallow counterexamples in a formula a
@@ -1641,15 +1674,16 @@
 
 (defn solve-reach
   "Uses Z3 to find a concrete witness satisfying f's :requires and reach clause idx."
-  ([checked fn-name reach-idx] (solve-reach checked fn-name reach-idx {:timeout-ms 3000}))
-  ([checked fn-name reach-idx {:keys [timeout-ms] :or {timeout-ms 3000} :as opts}]
+  ([checked fn-name reach-idx] (solve-reach checked fn-name reach-idx {}))
+  ([checked fn-name reach-idx opts]
    (let [prog (interp/prepare checked)
          f (first (filter #(= fn-name (:name %)) (:fns prog)))
          r (nth (:reach f) reach-idx)
          st (new-state opts)
          {:keys [pnames env leaves]} (build-param-setup st prog f)
          rv (enc-expr st prog env "true" r)
-         out (run-z3 (z3-script prog st rv leaves) timeout-ms)]
+         ;; a witness only aims PBT, so a smaller budget than a proof's
+         out (run-z3 (z3-script prog st rv leaves) (merge {:rlimit 5000000} opts))]
      (case (first-line out)
        "sat" (let [args (parse-model-args prog pnames out)]
                {:status :sat :args args :arg-map (zipmap (map :name pnames) args)})

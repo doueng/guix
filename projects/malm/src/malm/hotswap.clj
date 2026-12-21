@@ -181,8 +181,9 @@ int main(int argc, char **argv) {
   - :unknown / :skipped is allowed ONLY if the fn (or a callee using transcendentals)
     is marked ^:verify-pbt AND passes PBT (per design Section 8 Q2).
   - If the module has a defmachine, Z3 1-step induction must also return :proved?."
-  [chk hs & [{:keys [timeout-ms pbt-trials] :or {timeout-ms 5000 pbt-trials 60}}]]
-  (let [target-fns (reachable-local-fns chk (map :fn (:exports hs)))
+  [chk hs & [{:keys [pbt-trials] :or {pbt-trials 60} :as opts}]]
+  (let [budget (select-keys opts [:rlimit :timeout-ms])
+        target-fns (reachable-local-fns chk (map :fn (:exports hs)))
         pbt-marked? (set (keep #(when (:verify-pbt %) (:name %)) (:fns chk)))
         has-pbt-callee? (fn [f]
                           (or (:verify-pbt f)
@@ -193,7 +194,7 @@ int main(int argc, char **argv) {
         fn-results
         (mapv (fn [f]
                 (let [nm (:name f)
-                      vr (smt/verify-fn chk nm {:timeout-ms timeout-ms})]
+                      vr (smt/verify-fn chk nm budget)]
                   (case (:status vr)
                     :proved {:fn nm :gate :z3 :status :ok :ms (:ms vr)}
                     :counterexample {:fn nm :gate :z3 :status :fail :reason :counterexample :args (:args vr) :replay (:replay vr)}
@@ -207,7 +208,7 @@ int main(int argc, char **argv) {
               target-fns)
         mach-results
         (mapv (fn [m]
-                (let [sr (q/verify-machine-smt chk {:machine m :timeout-ms timeout-ms})]
+                (let [sr (q/verify-machine-smt chk (assoc budget :machine m))]
                   {:machine (:name m) :status (if (:proved? sr) :ok :fail) :smt sr}))
               (:machines chk))
         ok? (and (every? #(= :ok (:status %)) fn-results)

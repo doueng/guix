@@ -172,6 +172,15 @@ the verdict is UNKNOWN, never PROVED. Literals are folded and int ranges
 tracked, so a 32-bit value widened to i64 gets no overflow check it cannot
 fail. test/malm/verify_diff_test.clj holds the verdicts to the interpreter.
 
+Proof gates (T708). Each Z3 query gets a step budget, its rlimit (--rlimit N,
+else MALM_Z3_RLIMIT, else 40M, about 20 s on an M1), so a verdict is the same
+on a loaded machine; a 300 s wall clock only guards against hangs. A gated core
+runs malm verify FILE --fail-on-unknown, which exits 1 unless every function is
+PROVED, or ratchets: --manifest-out m.edn records each verdict, and
+--expect-manifest m.edn exits 1 when one got weaker. malm quint works in a
+fresh temp directory per run, and a form Quint or Z3 does not lower is
+reported (stage export, smt-inductive: reason), not thrown.
+
 Unions and errors (M3, T513). (defenum Name u8 [:a :b]) gives an enum an
 integer backing type (Zig enum(u8); E201 when the variants do not fit).
 (defunion Name [:a] [:b T] ...) is a Zig union(enum): a variant has no payload

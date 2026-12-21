@@ -1,0 +1,178 @@
+;; Promises of the proof gates:
+;; 1. A Z3 verdict depends on the query and its rlimit, not on machine load:
+;;    the same rlimit gives the same verdict with busy cores, and a verdict
+;;    reached at rlimit R stays at a larger R (Z3 retraces the same steps).
+;; 2. malm verify --fail-on-unknown exits 1 exactly when some function is not
+;;    PROVED (a plain run of the same rlimit is the oracle), and
+;;    --expect-manifest exits 1 exactly when a verdict recorded by
+;;    --manifest-out got weaker; a run against its own manifest passes.
+;; 3. malm quint runs at once on machines of the same name each check their
+;;    own spec: the result is the invariant's truth over the reachable
+;;    states (a model: a counter wrapping at w meets x < t iff w <= t).
+;; 4. Quint export of any generated program yields Quint or an explicit
+;;    unsupported error, never a host exception; a machine with such
+;;    a form reports :stage :export and an SMT reason instead of throwing.
+;; Soak: MALM_PROPS=full snabb test.
+(ns malm.gates-test
+  (:require [babashka.fs :as fs]
+            [clojure.edn :as edn]
+            [clojure.string :as str]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]
+            [malm.core :as m]
+            [malm.gen :as g]
+            [malm.main :as main]
+            [malm.props :as props]
+            [malm.quint :as q]
+            [malm.smt :as smt]
+            [malm.verify-diff-test :as vd]))
+
+(def hog-query
+  "A 64-bit factoring query Z3 cannot finish soon: each hog burns one core."
+  (str "(declare-const x (_ BitVec 64))(declare-const y (_ BitVec 64))"
+       "(assert (and (= (bvmul x y) #x1d6329f1c35ca4bf) (bvugt x #x0000000000000001) (bvugt y #x0000000000000001)"
+       " (bvult x #x00000000ffffffff) (bvult y #x00000000ffffffff)))(check-sat)"))
+
+(defn with-hogs
+  "(f) while n Z3 processes keep n cores busy; they are killed after."
+  [n f]
+  (let [ps (vec (for [_ (range n)]
+                  (let [p (.start (doto (ProcessBuilder. [(smt/z3-bin) "-T:600" "-in"])
+                                    (.redirectErrorStream true)
+                                    (.redirectOutput java.lang.ProcessBuilder$Redirect/DISCARD)))]
+                    (doto (.getOutputStream p) (.write (.getBytes ^String hog-query)) (.close))
+                    p)))]
+    (try (f) (finally (doseq [p ps] (.destroyForcibly ^Process p))))))
+
+(defn verdicts [chk rlimit]
+  (binding [smt/*cache?* false]
+    (into {} (map (juxt :fn :status) (smt/verify-program chk {:rlimit rlimit})))))
+
+;; Spans 1 step (nothing decided) to well past what these programs need.
+(def rlimit-menu [1 2000 20000 200000 2000000])
+
+(def prop-rlimit
+  (prop/for-all [text (gen/one-of [g/gen-clean-encodable-program vd/gen-mut-program])
+                 rlimit (gen/elements rlimit-menu)
+                 hogs (gen/elements [0 2 6])]
+    (let [chk (m/checked-library text)
+          quiet (verdicts chk rlimit)
+          loaded (with-hogs hogs #(verdicts chk rlimit))
+          raised (verdicts chk (* 8 rlimit))
+          decided (into {} (remove (comp #{:unknown} val) quiet))]
+      (props/reached! :under-load (pos? hogs))
+      (props/reached! :proved-at-limit (some #{:proved} (vals quiet)))
+      (props/reached! :unknown-at-limit (some #{:unknown} (vals quiet)))
+      (props/reached! :decided-by-raise (some (fn [[f s]] (and (= :unknown s) (not= :unknown (raised f)))) quiet))
+      (and (= quiet loaded)
+           (= decided (select-keys raised (keys decided)))))))
+
+(defn run-cli
+  "[exit edn-result] of malm args with --edn."
+  [& args]
+  (let [o (java.io.StringWriter.)
+        c (binding [*out* o *err* (java.io.StringWriter.)] (apply main/-main (concat args ["--edn"])))]
+    [c (edn/read-string (str o))]))
+
+(def prop-strict-exit
+  ;; quick-check's first sizes give programs Z3 decides in no steps at all
+  (prop/for-all [text (gen/one-of [(gen/scale #(+ 8 %) g/gen-clean-encodable-program) vd/gen-mut-program])
+                 ;; mostly a budget too small to decide everything, so the
+                 ;; gates have unknowns to catch
+                 low (gen/frequency [[3 (gen/elements [1 2000])] [1 (gen/elements rlimit-menu)]])
+                 high (gen/elements [200000 2000000])]
+    (let [dir (str (fs/create-temp-dir {:prefix "malm-gates-"}))
+          file (str dir "/p.malm")
+          mf (str dir "/m.edn")
+          _ (spit file text)
+          [plain {rs :results}] (run-cli "verify" file "--no-cache" "--rlimit" (str low))
+          [strict sres] (run-cli "verify" file "--no-cache" "--fail-on-unknown" "--rlimit" (str low))
+          [high-exit _] (run-cli "verify" file "--no-cache" "--rlimit" (str high) "--manifest-out" mf)
+          [self _] (run-cli "verify" file "--no-cache" "--rlimit" (str high) "--expect-manifest" mf)
+          [vs-low _] (run-cli "verify" file "--no-cache" "--rlimit" (str low) "--expect-manifest" mf)
+          high-v (:verdicts (edn/read-string (slurp mf)))
+          low-v (into {} (map (juxt :fn :status) rs))
+          not-proved (vec (keep #(when (not= :proved (:status %)) (:fn %)) rs))
+          weaker? (some (fn [[f s]] (and (= :proved s) (not= :proved (low-v f)))) high-v)]
+      (fs/delete-tree dir)
+      (props/reached! :strict-catches-unknown (and (zero? plain) (seq not-proved)))
+      (props/reached! :strict-all-proved (and (seq rs) (empty? not-proved)))
+      (props/reached! :manifest-regressed weaker?)
+      (and (= strict (if (or (= 1 plain) (seq not-proved)) 1 0))
+           (= (set not-proved) (set (:unproved sres)))
+           (= self high-exit)
+           (= vs-low (if (or (= 1 plain) weaker?) 1 0))))))
+
+(defn counter-machine
+  "Machine Cnt: x counts up from 0 and wraps to 0 at w; the invariant is
+  x < t. :break steps through a block, :alloc calls a helper Quint does not
+  export."
+  [[w t body]]
+  (str "(defstruct C [^u8 x])\n"
+       "(defn ^:alloc ^u8 one [^u8 v] (if-some [b (alloc u8 1usize)] (do (free! b) v) v))\n"
+       "(defn ^C c-init [] (C 0u8))\n"
+       "(defn ^bool c-inv [^C c] (< (. c :x) " t "u8))\n"
+       (case body
+         :plain (str "(defn ^C c-inc [^C c] (if (< (+ (. c :x) 1u8) " w "u8) (C (+ (. c :x) 1u8)) (C 0u8)))\n")
+         :break (str "(defn ^C c-inc [^C c] (block :b (do (if (< (+ (. c :x) 1u8) " w "u8) (break :b (C (+ (. c :x) 1u8))) (C 0u8)) (C 0u8))))\n")
+         :alloc (str "(defn ^:alloc ^C c-inc [^C c] (if (< (+ (. c :x) (one 1u8)) " w "u8) (C (+ (. c :x) 1u8)) (C 0u8)))\n"))
+       "(defmachine Cnt {:state C :init c-init :invariant c-inv :actions {:inc c-inc}})\n"))
+
+;; boundaries of w <= t: equal, one off either way, and far apart
+(def gen-machine
+  (gen/tuple (gen/elements [1 2 3 7 8]) (gen/elements [1 2 3 7 8 9])
+             (gen/frequency [[3 (gen/return :plain)] [3 (gen/return :break)] [1 (gen/return :alloc)]])))
+
+(def prop-parallel-quint
+  (prop/for-all [ms (gen/vector gen-machine 1 4)]
+    (let [chks (mapv #(m/checked-library (counter-machine %)) ms)
+          runs (mapv deref (mapv #(future (q/run-quint % {:samples 10 :steps 12})) chks))
+          smts (mapv q/verify-machine-smt (keep-indexed #(when (= :alloc (nth (nth ms %1) 2)) %2) chks))
+          outcome (fn [[w t body] chk r]
+                    (if (= :alloc body)
+                      (and (= :export (:stage r)) (false? (:ok? r)))
+                      (and (= (<= w t) (:ok? r))
+                           (= (q/emit-quint chk (first (:machines chk))) (slurp (:qnt r))))))
+          ok (mapv outcome ms chks runs)]
+      (props/reached! :concurrent-mixed (and (> (count ms) 1) (< 1 (count (set (map (fn [[w t]] (<= w t)) ms))))))
+      (props/reached! :violated (some (fn [[w t b]] (and (not= :alloc b) (> w t))) ms))
+      (props/reached! :held (some (fn [[w t b]] (and (not= :alloc b) (<= w t))) ms))
+      (props/reached! :block-break (some #(= :break (nth % 2)) ms))
+      (props/reached! :unsupported-machine (seq smts))
+      ;; only run-quint's own scratch directories, never a shared parent
+      (doseq [r runs
+              :let [d (some-> (:qnt r) fs/parent)]
+              :when (and d (str/starts-with? (str (fs/file-name d)) "malm-quint-"))]
+        (fs/delete-tree d))
+      (and (every? true? ok)
+           (apply distinct? nil (keep :qnt runs))
+           (every? #(and (false? (:proved? %)) (string? (:reason %))) smts)))))
+
+(defn export-outcome
+  "What Quint export of text gives: :ok, :unsupported, :rejected (the
+  checker's error) or [:crash class message]."
+  [text]
+  (if-let [chk (try (m/checked text) (catch clojure.lang.ExceptionInfo _ nil))]
+    (try (q/emit-quint-fns chk "P") :ok
+         (catch clojure.lang.ExceptionInfo x
+           (if (:malm/unsupported (ex-data x)) :unsupported [:crash "ExceptionInfo" (ex-message x)]))
+         (catch Exception x [:crash (.getName (class x)) (ex-message x)]))
+    :rejected))
+
+(def prop-export-total
+  (prop/for-all [text g/gen-program]
+    (let [o (export-outcome text)]
+      (props/reached! :exported-break (and (= :ok o) (str/includes? text "(break ")))
+      (props/reached! :unsupported-reported (= :unsupported o))
+      (contains? #{:ok :unsupported :rejected} o))))
+
+(defn -main []
+  (every? true?
+          [(props/check "Z3 verdicts are the same under load and monotone in rlimit" 8 prop-rlimit
+                        :reach #{:under-load :proved-at-limit :unknown-at-limit :decided-by-raise})
+           (props/check "verify --fail-on-unknown and --expect-manifest exit codes" 10 prop-strict-exit
+                        :reach #{:strict-catches-unknown :strict-all-proved :manifest-regressed})
+           (props/check "parallel malm quint runs check their own spec" 5 prop-parallel-quint
+                        :reach #{:concurrent-mixed :violated :held :block-break :unsupported-machine})
+           (props/check "Quint export reports unsupported forms, never crashes" 120 prop-export-total
+                        :reach #{:exported-break :unsupported-reported})]))

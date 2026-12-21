@@ -5,7 +5,13 @@
 ;;                                a Zig module of FILE's structs (pub, with
 ;;                                their :defaults and :methods) and functions
 ;;   malm run FILE                interpret main (the reference semantics)
-;;   malm verify FILE             prove contracts & trap-freedom with Z3 (SMT)
+;;   malm verify FILE [--only PREFIX] [--rlimit N] [--fail-on-unknown]
+;;          [--manifest] [--manifest-out OUT] [--expect-manifest IN]
+;;                                prove contracts & trap-freedom with Z3 (SMT);
+;;                                N Z3 steps per query (MALM_Z3_RLIMIT); exit 1
+;;                                on a counterexample, on any verdict short of
+;;                                PROVED under --fail-on-unknown, and on a
+;;                                verdict weaker than IN's :verdicts
 ;;   malm pbt FILE                auto-derived PBT + Z3 reach solving
 ;;   malm quint FILE              export defmachine to Quint (.qnt) and check it
 ;;   malm build FILE [-o OUT] [--mode safe|fast|small]
@@ -22,7 +28,9 @@
 ;; compile errors included (shape: the T519 evidence shape.md, README).
 (ns malm.main
   (:require [babashka.fs :as fs]
+            [clojure.edn :as edn]
             [clojure.java.shell :as sh]
+            [clojure.pprint :as pp]
             [clojure.string :as str]
             [malm.check :as c]
             [malm.core :as m]
@@ -38,7 +46,7 @@
 (def modes {"safe" "ReleaseSafe" "fast" "ReleaseFast" "small" "ReleaseSmall" "debug" "Debug"})
 
 (defn usage []
-  (println "usage: malm check|emit|run|verify|pbt|quint|expand FILE [--edn] | malm emit-quint FILE [-o OUT] | malm emit-dylib FILE [-o OUT] [--seq N] | malm swap|watch FILE [-o OUT] [--mode safe|fast|debug] [--host segel|tern] [--slot NAME] [--expect-hash HEX] [--skip-verify] [--edn] | malm map FILE [--with-verify] | malm build FILE [-o OUT] [--mode safe|fast|small] [--edn] | malm emit[-module] FILE [-o OUT] [--rt malm_rt.zig] [--fmt] [--edn] | malm emit-rt [-o OUT]")
+  (println "usage: malm check|emit|run|verify|pbt|quint|expand FILE [--edn] | malm verify FILE [--only PREFIX] [--rlimit N] [--fail-on-unknown] [--manifest] [--manifest-out OUT] [--expect-manifest IN] | malm emit-quint FILE [-o OUT] | malm emit-dylib FILE [-o OUT] [--seq N] | malm swap|watch FILE [-o OUT] [--mode safe|fast|debug] [--host segel|tern] [--slot NAME] [--expect-hash HEX] [--skip-verify] [--edn] | malm map FILE [--with-verify] | malm build FILE [-o OUT] [--mode safe|fast|small] [--edn] | malm emit[-module] FILE [-o OUT] [--rt malm_rt.zig] [--fmt] [--edn] | malm emit-rt [-o OUT]")
   2)
 
 (defn options
@@ -156,11 +164,27 @@
              {:fn nm :status :skipped
               :reason "a generic's defns are not encoded for Z3 yet: not proved"})))))
 
+(def verdict-rank
+  "How strong a verdict is, for --expect-manifest: a function may only move up."
+  {:proved 2 :unknown 1 :skipped 1 :counterexample 0})
+
+(defn manifest-regressions
+  "The functions of expected (a --manifest-out file's :verdicts) whose
+  verdict in rs is weaker, or that rs lacks: [{:fn :was :now}]."
+  [expected rs]
+  (let [now (into {} (map (juxt :fn :status) rs))]
+    (vec (for [[f was] (sort-by key expected)
+               :let [st (get now f :missing)]
+               :when (< (verdict-rank st -1) (verdict-rank was 0))]
+           {:fn f :was was :now st}))))
+
 (defn run-verify
   ([s dir] (run-verify s dir {} #{}))
   ([s dir opts flags]
    (let [chk (m/checked-library s dir)
-         vopts (cond-> {} (opts "--only") (assoc :only (opts "--only")))
+         vopts (cond-> {}
+                 (opts "--only") (assoc :only (opts "--only"))
+                 (opts "--rlimit") (assoc :rlimit (opts "--rlimit")))
          rs (binding [smt/*cache?* (not (flags "--no-cache"))]
               (verify-results chk vopts))
          manifest (smt/verdict-manifest chk rs)]
@@ -180,8 +204,20 @@
                        proved proved-unconditional failed unknown skipped total-flagged (count (:assumptions manifest))))
          (doseq [a (:assumptions manifest)]
            (out! (str "  ASSUME " (pr-str a))))))
-     [(if (some #(= :counterexample (:status %)) rs) 1 0)
-      (cond-> {:results rs} (flags "--manifest") (assoc :manifest manifest))])))
+     (when-let [o (opts "--manifest-out")]
+       (spit o (with-out-str (pp/pprint (assoc manifest
+                                                           :rlimit (:rlimit (smt/z3-budget vopts))
+                                                           :verdicts (into (sorted-map) (map (juxt :fn :status) rs)))))))
+     (let [unproved (when (flags "--fail-on-unknown") (vec (remove #(= :proved (:status %)) rs)))
+           regressed (when-let [f (opts "--expect-manifest")]
+                       (manifest-regressions (:verdicts (edn/read-string (slurp f))) rs))]
+       (doseq [r unproved] (out! (format "STRICT  %-22s not proved (%s)" (:fn r) (name (:status r)))))
+       (doseq [{f :fn :keys [was now]} regressed] (out! (format "REGRESS %-22s was %s, now %s" f (name was) (name now))))
+       [(if (or (some #(= :counterexample (:status %)) rs) (seq unproved) (seq regressed)) 1 0)
+        (cond-> {:results rs}
+          (flags "--manifest") (assoc :manifest manifest)
+          unproved (assoc :unproved (mapv :fn unproved))
+          regressed (assoc :regressed regressed))]))))
 
 (defn run-pbt
   ([s dir] (run-pbt s dir {}))
@@ -216,8 +252,9 @@
                                        (if (:ok? qr) "OK" (str "FAIL(" (name (:stage qr)) ")"))
                                        (if (:proved? sr) "PROVED" "FAIL")
                                        (if (:pass? pr) "PASS" "FAIL")
-                                       (:qnt qr)))
+                                       (or (:qnt qr) "no .qnt")))
                          (when-not (:ok? qr) (out! (str (:err qr) " " (:out qr))))
+                         (when-let [why (:reason sr)] (out! (str "  smt-inductive: " why)))
                          (cond-> {:name (:name mach) :quint-ok? (boolean (:ok? qr)) :smt-proved? (boolean (:proved? sr))
                                   :pbt-pass? (boolean (:pass? pr)) :qnt (:qnt qr)}
                            (not (:ok? qr)) (assoc :stage (:stage qr)))))
@@ -231,12 +268,27 @@
         l (ledger/ledger file chk v)]
     [0 (cond-> l rs (assoc :manifest (smt/verdict-manifest chk rs)))]))
 
+(defn pair-options
+  "args as a map of flag to value when they are distinct pairs of allowed
+  flags, else nil."
+  [allowed args]
+  (when (even? (count args))
+    (let [pairs (partition 2 args)]
+      (when (and (every? allowed (map first pairs)) (apply distinct? "" (map first pairs)))
+        (into {} (map vec pairs))))))
+
 (defn only-options
-  "verify/pbt flags (--only PREFIX) as a map, or nil."
+  "pbt's flags (--only PREFIX) as a map, or nil."
   [args]
-  (cond (empty? args) {}
-        (and (= 2 (count args)) (= "--only" (first args))) {"--only" (second args)}
-        :else nil))
+  (pair-options #{"--only"} args))
+
+(defn verify-options
+  "verify's flags as a map (--rlimit parsed to a positive number), or nil."
+  [args]
+  (when-let [o (pair-options #{"--only" "--rlimit" "--manifest-out" "--expect-manifest"} args)]
+    (if-let [r (o "--rlimit")]
+      (when-let [n (parse-long r)] (when (pos? n) (assoc o "--rlimit" n)))
+      o)))
 
 (defn module-options
   "emit-module's flags (-o OUT, --rt PATH) as a map, or nil."
@@ -265,7 +317,8 @@
     "emit-bridge" (or (empty? more) (and (= 2 (count more)) (= "-o" (first more))))
     "emit-dylib" (some? (swap-options more))
     ("swap" "watch") (some? (swap-options more))
-    ("verify" "pbt") (some? (only-options more))
+    "verify" (some? (verify-options more))
+    "pbt" (some? (only-options more))
     (empty? more)))
 
 (defn command
@@ -351,7 +404,7 @@
               (do (out! (str (:value r))) [0 {:value (str (:value r))}])
               (do (when-not *edn* (binding [*out* *err*] (println (str "malm trap: " (name (:trap r))))))
                   [70 {:trap (:trap r)}])))
-    "verify" (run-verify s dir (only-options more) flags)
+    "verify" (run-verify s dir (verify-options more) flags)
     "pbt" (run-pbt s dir (only-options more))
     "quint" (run-quint s dir)
     "expand" (let [fs (m/expanded s)]
@@ -360,7 +413,7 @@
     "map" (run-map file s dir (flags "--with-verify"))
     "build" (build file s (options more))))
 
-(def flag-words #{"--edn" "--with-verify" "--fmt" "--skip-verify" "--manifest" "--no-cache" "--proved-elide"})
+(def flag-words #{"--edn" "--with-verify" "--fmt" "--skip-verify" "--manifest" "--no-cache" "--proved-elide" "--fail-on-unknown"})
 
 (def commands #{"check" "emit" "run" "verify" "pbt" "quint" "emit-quint" "emit-glsl" "emit-bridge" "emit-dylib" "swap" "watch" "build" "emit-module" "expand" "map"})
 
@@ -393,6 +446,7 @@
                    (or (not (flags "--fmt")) (#{"emit" "emit-module" "emit-dylib"} cmd))
                    (or (not (flags "--skip-verify")) (#{"swap" "watch"} cmd))
                    (or (not (flags "--manifest")) (= cmd "verify"))
+                   (or (not (flags "--fail-on-unknown")) (= cmd "verify"))
                    (or (not (flags "--no-cache")) (#{"verify" "emit-module" "map"} cmd))
                    (or (not (flags "--proved-elide")) (= cmd "emit-module"))
                    (or (not= cmd "build") (modes (get (options more) "--mode" "safe"))))
