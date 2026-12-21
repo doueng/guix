@@ -186,6 +186,17 @@
 (defn pane-of [st pid]
   (some #(when (= pid (:id %)) %) (:tabs st)))
 
+(defn wait-launched [pane-id pred timeout-ms]
+  (let [deadline (+ (System/currentTimeMillis) timeout-ms)]
+    (loop []
+      (let [p (pane-of (live-tabs) pane-id)
+            {:keys [ok text]} (kaj-ctl "read" (str pane-id))]
+        (cond
+          (or (= "native_sgtg2" (:mode p)) (pos? (or (:pair_id p) 0))
+              (and ok (pred (str text)))) {:ok true :text (str text)}
+          (< (System/currentTimeMillis) deadline) (do (Thread/sleep 50) (recur))
+          :else {:ok false :text (str (:mode p) " " text)})))))
+
 (defn exit-inbox-if-open! []
   (when-let [pid @inbox-pane-id]
     ;; Send Escape separately so Tern parses <Esc> + ':' instead of Alt-:
@@ -336,14 +347,17 @@
           ;; dev.engstrand.KajPane glass windows stacked vertically with a compositor gap!
           (let [_ (kaj-ctl "input" (str pid) (b64 "TERN_LEADER=/dev/null varv inbox\r"))
                 ;; Wait for Tern alt-screen / split Inbox UI AND its bottom glass pair window
-                {:keys [ok text]} (wait-read pid
-                                             #(and (not (str/includes? % "TERN_LEADER=/dev/null varv inbox"))
-                                                   (or (str/includes? % "varv inbox")
-                                                       (str/includes? % "Last message")
-                                                       (str/includes? % "T5")
-                                                       (str/includes? % "no controller")
-                                                       (re-find #"(?m)^[ \t]*[•✓*]" %)))
-                                             5000)]
+                ;; Tern in kaj takes the pane natively (mode native_sgtg2) and draws over
+                ;; sgtg2, so the PTY text keeps the echoed command: launched = kaj reports
+                ;; the native mode or the pair, or a PTY-mode Tern drew the Inbox.
+                {:keys [ok text]} (wait-launched pid
+                                                 #(and (not (str/includes? % "TERN_LEADER=/dev/null varv inbox"))
+                                                       (or (str/includes? % "varv inbox")
+                                                           (str/includes? % "Last message")
+                                                           (str/includes? % "T5")
+                                                           (str/includes? % "no controller")
+                                                           (re-find #"(?m)^[ \t]*[•✓*]" %)))
+                                                 5000)]
             (if-not ok
               (do (record-bad! "varv-inbox-stalled" (str "pane=" pid " screen=" (subs text 0 (min 160 (count text)))))
                   (kaj-ctl "input" (str pid) (b64 "\u0003"))
