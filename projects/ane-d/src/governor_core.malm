@@ -2,7 +2,7 @@
 ;; governor.zig samples telemetry and steps Policy through policy-sample;
 ;; model.zig asks promote-to-resident, victim-better, pressure-evictable and
 ;; idle-ttl-ns. The machine composes those same functions with a model of the
-;; 8 model slots so Z3 (malm verify, malm quint's inductive step), Quint
+;; manager's slots so Z3 (malm verify, malm quint's inductive step), Quint
 ;; simulation and the interpreter's stateful PBT check the whole policy:
 ;;   - the pinned total never exceeds the resident cap (or the slab cap, if larger)
 ;;   - thermal and PSI pauses never chatter: a flip waits dwell-min samples
@@ -82,7 +82,10 @@
 (defn ^bool hyst-want [^bool cur ^u32 v ^u32 on-level ^u32 off-level]
   {:requires [(<= off-level on-level)]
    :ensures {:on-above (if (and % (not cur)) (> v on-level) true)
-             :off-below (if (and cur (not %)) (< v off-level) true)}}
+             :off-below (if (and cur (not %)) (< v off-level) true)}
+   :reach [(and (not cur) (> v on-level))
+           (and cur (< v off-level))
+           (and cur (>= v off-level) (<= v on-level) (< off-level on-level))]}
   (if cur (>= v off-level) (> v on-level)))
 
 (defn ^Policy policy-sample [^Policy s ^u32 heat-raw ^u32 psi-some-raw ^u32 psi-full-raw
@@ -122,7 +125,11 @@
 (defn ^:opaque ^u64 idle-ttl-ns [^u8 prio ^u64 base ^bool p0-halved ^bool tier-halved]
   {:requires [(<= base ttl-base-max-ns)]
    :ensures {:floor (>= % ttl-min-ns)
-             :p0-whole (if (and (= prio 0u8) (not p0-halved) (>= base ttl-min-ns)) (= % base) true)}}
+             :p0-whole (if (and (= prio 0u8) (not p0-halved) (>= base ttl-min-ns)) (= % base) true)}
+   :reach [(and (= prio 0u8) (not p0-halved) (>= base ttl-min-ns))
+           (and (= prio 0u8) p0-halved (>= base ttl-min-ns))
+           (and (= prio 3u8) tier-halved (>= base ttl-min-ns))
+           (< base ttl-min-ns)]}
   (let [t (if (= prio 0u8)
             (if p0-halved (quot base 2u64) base)
             (if (= prio 1u8)
@@ -138,7 +145,9 @@
 (defn ^:opaque ^bool promote-to-resident [^u64 avail ^bool pressure ^u64 pinned ^u64 full ^u64 cap ^u64 headroom]
   {:ensures {:calm (if % (not pressure) true)
              :under-cap (if % (and (<= full cap) (<= pinned (- cap full))) true)
-             :headroom (if % (and (>= avail full) (>= (- avail full) headroom)) true)}}
+             :headroom (if % (and (>= avail full) (>= (- avail full) headroom)) true)}
+   :reach [(and (not pressure) (<= full cap) (<= pinned (- cap full)) (>= avail full) (>= (- avail full) headroom))
+           (and (not pressure) (<= full cap) (> pinned (- cap full)))]}
   (and (not pressure)
        (<= full cap)
        (<= pinned (- cap full))
@@ -150,7 +159,10 @@
 (defn ^bool victim-better [^bool c-promoted ^u8 c-prio ^u64 c-last ^bool v-promoted ^u8 v-prio ^u64 v-last]
   {:ensures {:promoted-first (if (and c-promoted (not v-promoted)) % true)
              :never-over-promoted (if (and v-promoted (not c-promoted)) (not %) true)
-             :lower-prio-first (if (= c-promoted v-promoted) (if (> c-prio v-prio) % (if (< c-prio v-prio) (not %) true)) true)}}
+             :lower-prio-first (if (= c-promoted v-promoted) (if (> c-prio v-prio) % (if (< c-prio v-prio) (not %) true)) true)}
+   :reach [(and c-promoted (not v-promoted))
+           (and (= c-promoted v-promoted) (> c-prio v-prio))
+           (and (= c-promoted v-promoted) (= c-prio v-prio) (< c-last v-last))]}
   (if (not= c-promoted v-promoted)
     c-promoted
     (if (not= c-prio v-prio)
@@ -160,12 +172,15 @@
 ;; Who a request of priority req may evict to make room: an idle promoted
 ;; model always, else one of equal or lower priority (only P0 evicts P0).
 (defn ^bool may-evict [^bool promoted ^u8 prio ^u8 req]
-  {:ensures {:p0-safe (if (and (= prio 0u8) (not promoted) (not= req 0u8)) (not %) true)}}
+  {:ensures {:p0-safe (if (and (= prio 0u8) (not promoted) (not= req 0u8)) (not %) true)}
+   :reach [(and promoted (= prio 0u8) (not= req 0u8))
+           (and (not promoted) (= prio 0u8) (not= req 0u8))]}
   (or promoted (>= prio req)))
 
 ;; Under memory pressure every idle model but a streaming P0 goes.
 (defn ^bool pressure-evictable [^bool promoted ^u8 prio]
-  {:ensures {:keeps-p0 (if (and (= prio 0u8) (not promoted)) (not %) true)}}
+  {:ensures {:keeps-p0 (if (and (= prio 0u8) (not promoted)) (not %) true)}
+   :reach [(and (= prio 0u8) promoted) (and (= prio 0u8) (not promoted))]}
   (or promoted (> prio 0u8)))
 
 ;; ---- the machine: Policy plus a model of the manager's slots ----

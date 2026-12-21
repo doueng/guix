@@ -479,7 +479,7 @@ fn probeSlab(socket: [:0]const u8) u8 {
     }
     reg_req.n_mats = n_groups * g_size;
     // Keyed by content, not pid: the daemon's .anep cache keys on it, so every
-    // run reuses one 32 MiB file instead of leaving a new one behind (f104).
+    // run reuses one 32 MiB file instead of leaving a new one behind.
     _ = std.fmt.bufPrint(&reg_req.key, "slabprobe {x:0>16}", .{content.final()}) catch unreachable;
     reg_req.n_bufs = 2;
     reg_req.buf_bytes[0] = template.rows * t.k * 2;

@@ -5,7 +5,9 @@
 #      Q8_0 dequantisation; virke-guard
 #   1b. Malm: each checked-in emitted module (build.zig malm_modules) equals
 #      a fresh malm emit-module; malm verify proves every contract (Z3) and
-#      malm quint checks GovernorMachine (Quint, Z3 inductive step, stateful PBT)
+#      malm quint checks GovernorMachine (Quint, Z3 inductive step, stateful PBT);
+#      malm pbt runs random trials of each function with :reach cases and
+#      fails unless every case is reached (Z3 finds inputs the trials miss)
 #   2. ane-d probe: every template on the engine, in process, against an
 #      f64 reference (SKIPPED without /dev/accel/accel0)
 #   3. the daemon: serve on a temporary socket, probe through it (fd
@@ -24,6 +26,7 @@ echo '== Malm modules match their sources, verify and quint'
 malm=${MALM:-$(command -v malm || true)}
 if [ -z "$malm" ] && [ -x "$HOME/projects/malm/bin/malm" ]; then malm=$HOME/projects/malm/bin/malm; fi
 if [ -n "$malm" ]; then
+  grep -q '\.malm", "src/' build.zig || { echo 'FAIL: no malm_modules entries in build.zig'; exit 1; }
   sed -n 's/^ *\.{ "\(src\/[^"]*\.malm\)", "\(src\/[^"]*\.zig\)" },$/\1 \2/p' build.zig |
     while read -r src gen; do
       fresh=$(mktemp)
@@ -37,6 +40,17 @@ if [ -n "$malm" ]; then
       echo "  ok   $gen matches $src"
       "$malm" verify "$src" --fail-on-unknown
       "$malm" quint "$src"
+      # Functions taking a Policy or Gm are left to malm quint's stateful PBT:
+      # pbt's generators cannot build their invariant-laden structs.
+      awk '/^\(defn /{for (i = 2; i <= NF; i++) if ($i !~ /^\^/) { n = $i; break }} /:reach \[/{print n}' "$src" |
+        while read -r fn; do
+          res=$("$malm" pbt "$src" --only "$fn")
+          echo "$res"
+          if ! grep -q '^PASS .*reach \([0-9]*\)/\1[,)]' <<<"$res" || grep -qv '^PASS ' <<<"$res"; then
+            echo "FAIL: malm pbt $fn did not pass or missed a :reach case"
+            exit 1
+          fi
+        done
     done
 else
   echo 'SKIPPED: no malm (set MALM, or install it at ~/projects/malm)'

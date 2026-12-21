@@ -8,9 +8,9 @@
 //!     idle P3->P2->P1 (and promoted) models before earlyoom (1.5 GiB) fires;
 //!     it clears at >= 2.4 GiB and <= 5%.
 //!   - heatpipe moving average > 15 W on AC (12 W on battery), PSI some avg10
-//!     > 5%, or discharging < 20% battery: pause P3 and halve P1-P3 idle TTLs;
-//!     thermal and PSI hold each state at least 10 s, so they never chatter.
-//!   - P0's TTL halves only on battery, never on AC.
+//!     > 5%, or discharging < 20% battery: pause P3; thermal and PSI hold each
+//!     state at least 10 s, so they never chatter.
+//!   - P1-P3 idle TTLs halve on battery or heat; P0's only on battery, never on AC.
 //!   - promote_to_resident: a P0 slab-stream model loads fully resident while
 //!     MemAvailable stays >= 4.4 GiB after pinning it.
 const std = @import("std");
@@ -181,6 +181,40 @@ pub fn parsePsi(text: []const u8) struct { some: u32, full: u32 } {
         }
     }
     return .{ .some = some, .full = full };
+}
+
+test "promoteToResident never pins past the cap or into pressure, and is monotone in free memory" {
+    // Replay a failure with `zig build test -- --seed N` (zig's test runner seed).
+    const seed: u64 = std.testing.random_seed;
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    const gib: u64 = 1024 * 1024 * 1024;
+    errdefer std.debug.print("promoteToResident property failed, seed {d}\n", .{seed});
+    var promoted: u32 = 0;
+    var streamed_while_calm: u32 = 0;
+    for (0..20_000) |_| {
+        // Swarm: each case picks which dimension is near a boundary.
+        const avail = if (r.boolean()) r.uintAtMost(u64, 16 * gib) else promote_headroom_bytes + r.uintAtMost(u64, 2 * gib);
+        const full = r.uintAtMost(u64, 2 * gib);
+        const cap = if (r.uintLessThan(u8, 4) == 0) 0 else r.uintAtMost(u64, 3 * gib);
+        const pinned = r.uintAtMost(u64, cap +| gib);
+        const psi_full: u32 = if (r.uintLessThan(u8, 4) == 0) r.uintAtMost(u32, 3000) else 0;
+        const pressure = step(core.policy_init(), .{ .mem_available_bytes = avail, .psi_full_avg10_pct100 = psi_full }).mem_pressure;
+        const p = promoteToResident(avail, pressure, pinned, full, cap);
+        if (!p and !pressure) streamed_while_calm += 1;
+        if (p) {
+            promoted += 1;
+            try std.testing.expect(!pressure);
+            try std.testing.expect(pinned + full <= cap);
+            // After pinning, the governor must still see no memory pressure.
+            try std.testing.expect(!step(core.policy_init(), .{ .mem_available_bytes = avail - full, .psi_full_avg10_pct100 = psi_full }).mem_pressure);
+            // More free memory or fewer pinned bytes never turns promotion off.
+            try std.testing.expect(promoteToResident(avail +| r.uintAtMost(u64, gib), false, pinned, full, cap));
+            try std.testing.expect(promoteToResident(avail, false, pinned - r.uintAtMost(u64, pinned), full, cap));
+        }
+    }
+    // Reach: both outcomes occur without pressure (cap and headroom both bind).
+    try std.testing.expect(promoted > 1000 and streamed_while_calm > 1000);
 }
 
 test "parseMemAvailable parses /proc/meminfo" {
