@@ -192,19 +192,16 @@ Ran 2 tests containing 2 assertions.
 <section id=s7>
 <h2>7. Checking every state of the twin</h2>
 <p><span class=newthought>Random steps can miss a rare path.</span> But a twin is small. A small twin has few enough states that a computer can visit all of them. That is what a <b>model checker</b> does: it starts from the first state, tries every allowed action, and repeats until no new state appears. At each state it checks every promise.</p>
-<p>You write these twins in <b>Quint</b>, a language for exactly this. roder's twin is 153 lines. Its promises read like the property from step 2:<span class=sn></span><span class=sidenote>/<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>build/<wbr>roder/<wbr>verify/<wbr>quint/<wbr>roder.qnt lines 128 to 134.</span></p>
-<pre><code>val noDoubleEmit = not(out.bad)
-val noStuckKeys  = phys == Set() implies
-  (out.app == Set() and pending == "")
-val onePending   =
-  physKeys.filter(k => leaf.get(k) == Pend)
-          .size() &lt;= 1</code></pre>
-<p>The quick run typechecks the spec, runs its tests and a seeded random walk:</p>
-<pre><code>cd desktop/<wbr>build/<wbr>roder &amp;&amp; snabb verify:quint</code></pre>
-<pre class=out><code>ok   typecheck roder.qnt
-ok   test roder.qnt engine (4 passed)
-ok   run roder.qnt engine ok</code></pre>
-<p>That took 1.3 s. The full check, <code>snabb verify:quint-mc</code>, hands the spec to TLC, the model checker, and visits every state. Rex's tab twin has 1.37 million states.<span class=sn></span><span class=sidenote>T431. TLC comes from TLA+, which these specs were first written in (T25). T220 moved all of them to Quint with identical state counts on all 12 configurations.</span> There are 30 Quint specs across roder, Rex, rexmux, varv, Tern, skal, segel and snabb.</p>
+<p>You write these twins in <b>Quint</b>, a language for exactly this. roder goes one step further. Its engine is written in <b>Malm</b>, and <code>RoderMachine</code> drives the same press, release, timeout and touch functions that the daemon runs, over five keys. Malm turns the machine into Quint, so the twin and the code cannot drift apart. Its promises read like the property from step 2:<span class=sn></span><span class=sidenote>/<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>build/<wbr>roder/<wbr>src/<wbr>roder_engine.malm, RoderMachine and all-up-clean.</span></p>
+<pre><code>;; With every key up nothing is down,
+;; pending or layered.
+(defn all-up-clean [s]
+  (or (&gt; phys-n 0)
+      (all (= pending nil) (= stack-len 0) …)))</code></pre>
+<p>The check proves the promises by induction with an SMT solver, then runs the generated Quint spec and a random walk over it. Small tables (<code>-I verify/<wbr>small</code>) keep the state space small:</p>
+<pre><code>cd desktop/<wbr>build/<wbr>roder &amp;&amp; malm quint src/<wbr>roder_engine.malm -I verify/<wbr>small</code></pre>
+<pre class=out><code>MACHINE RoderMachine  quint:OK smt-inductive:PROVED pbt:PASS</code></pre>
+<p>A hand-written spec goes to TLC, the model checker, which visits every state. Rex's tab twin has 1.37 million states.<span class=sn></span><span class=sidenote>T431. TLC comes from TLA+, which these specs were first written in (T25). T220 moved all of them to Quint with identical state counts on all 12 configurations. T717 replaced roder's hand-written roder.qnt with RoderMachine.</span> Quint specs cover Rex, rexmux, varv, Tern, skal, segel and snabb.</p>
 <p>A twin found real bugs before any code ran: five in varv's controller and workflows in T25, and the Worker cap bug in T66.</p>
 <p class=so><b>So:</b> a model checker visits every state of a small twin, so a promise checked there holds for every path, not just the random ones.</p>
 </section>
@@ -323,7 +320,7 @@ all ok</code></pre>
 <h3>Quint specs</h3>
 <p>The bbh formal-verification skill from T25 and T66 wrote TLA+; T220 replaced it with Quint and the shared runner below. No TLA+ or Alloy files remain. Teaching specs in build-your-own-quint and system-design-prep are left out.</p>
 <ul>
-<li><b>roder</b>: <code>/<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>build/<wbr>roder/<wbr>verify/<wbr>quint/<wbr>roder.qnt</code> (noStuckKeys line 132, noDoubleEmit line 128). <span class=dim>Run:</span> <code>snabb verify:quint</code> 1.3 s (measured). <span class=dim>Runs in:</span> make test; TLC in make verify.</li>
+<li><b>roder</b>: <code>/<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>build/<wbr>roder/<wbr>src/<wbr>roder_engine.malm</code> (RoderMachine over the engine the daemon runs: app-matches-seen, all-up-clean). <span class=dim>Run:</span> <code>malm quint src/<wbr>roder_engine.malm -I verify/<wbr>small</code> (Quint, SMT induction, random walk). <span class=dim>Runs in:</span> make test.</li>
 <li><b>brygga / Rex</b>: <code>/<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>build/<wbr>brygga/<wbr>verify/<wbr>quint/<wbr>tabs.qnt</code> (invariants lines 204 to 220), <code>resume.qnt</code>, <code>restore.qnt</code>, <code>windows.qnt</code>. <span class=dim>Run:</span> <code>snabb verify:quint</code> 7.7 s (measured). <span class=dim>Runs in:</span> make test; TLC and Apalache in make verify.</li>
 <li><b>rexmux</b>: <code>/<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>build/<wbr>rexmux/<wbr>verify/<wbr>quint/<wbr>rexmux.qnt</code> (link, streams, agents, connect). <span class=dim>Run:</span> <code>snabb verify:quint</code> 4.4 s (measured). <span class=dim>Runs in:</span> make test; TLC in make verify.</li>
 <li><b>varv</b>: <code>/<wbr>home/<wbr>engstrand/<wbr>projects/<wbr>varv/<wbr>verify/<wbr>quint/<wbr>super.qnt</code> (696 lines), <code>workflow.qnt</code>, <code>effects.qnt</code>. <span class=dim>Run:</span> <code>snabb verify:quint</code>, TLC one rule per run. <span class=dim>Runs in:</span> ./check.sh (land).</li>
@@ -440,7 +437,6 @@ all ok</code></pre>
 <li><b>No fuzzing of bytes.</b> Tern's T437 crash was a byte-level bug that Bombadil hit by luck. Every parser that takes outside bytes is untested this way: Tern's text and Org code, snabb's reader, segel's IPC (T314 found four IPC bugs another way), eko's GGUF loader, ane-d's socket protocol.</li>
 <li><b>varv's land runs its properties thinly.</b> <code>snabb test</code> gives each its base trials (landing: 4 random histories). The 20× run that found T170's three data-loss bugs is in <code style='white-space:nowrap'>./check.sh --slow</code>, which nothing runs on a schedule.</li>
 <li><b>Tern's twins are not tied to Tern.</b> modal.qnt and undo.qnt are checked, but no trace replays them against the editor, as verify:tabs does for Rex.</li>
-<li><b>roder's twin and its property are separate.</b> roder.qnt and property_test.clj state the same promises, and nothing checks that the Zig engine walks roder.qnt's states.</li>
 <li><b>Bombadil on Rex and the Chrome extensions is by hand.</b> tabs.ts guards T431's fix on the real bar, yet no check runs it.</li>
 <li><b>eko, ane-d, virke and m1-av1 have no properties.</b> Their numeric kernels are checked on fixed inputs or saved answers only.</li>
 <li><b>The fd, rg and jq suites from T456 sit in a workflow's evidence</b>, not in skal, so the coming built-ins have no conformance gate.</li>
@@ -456,7 +452,6 @@ all ok</code></pre>
 <li><b>Tern: fuzz the UTF-8 and text layer.</b> A Zig fuzz test (<code>std.testing.fuzz</code>) on <code>utf8Decode</code>, the draw path and the Org parser. Promises: never panics on any bytes; valid UTF-8 round-trips; display width never exceeds the column count. Check first that Zig 0.17's fuzzer runs on aarch64; if not, the same promises over test.check byte strings through a small Zig entry point.</li>
 <li><b>varv: the 20× property run every night.</b> guix-builder already builds nightly; run <code>snabb test:props</code> there (or in make verify's :slow) so the run that found T170's bugs happens without slowing a land.</li>
 <li><b>Tern: replay undo.qnt against the editor.</b> Any edits, then undo all, gives the original buffer; undo then redo is a no-op. Copy brygga's tabs_mbt.clj pattern.</li>
-<li><b>roder: replay roder.qnt traces through <code style='white-space:nowrap'>roder sim --trace</code>.</b> The sim already prints the state the twin tracks (pending, layer, down), so the replayer is short, and it ties the 1.3 s spec to the engine you type through all day.</li>
 <li><b>segel: fuzz the control socket.</b> Random and cut-off EDN frames to <code>segel ctl</code>'s parser: segel stays up, answers the next good request, and leaks no slot. This is T314's bug class as a cheap, fast check.</li>
 <li><b>eko and ane-d: kernels against a slow reference.</b> On random shapes and values, every NEON and ANE kernel equals a plain scalar f64 version within a tolerance. ane-d's probe already does this for fixed templates.</li>
 <li><b>skal: land T456's stage 0.</b> Move harness.clj into test/<wbr>compat and add the property it proposed: random trees and ignore files give fd's exact path set.</li>

@@ -1,42 +1,108 @@
-;; roder_engine.malm — single source of truth for roder's tap-hold, layer,
-;; unmod suppression, and output refcount state machine.
-;; Compiles to zero-alloc Zig (roder_engine_malm.zig), Z3 1-step induction,
-;; Quint (.qnt), and stateful PBT — replacing hand-written roder.qnt.
+
+;; roder_engine.malm: roder's remapping engine, the one source of its
+;; transitions (tap-hold, layers, fork and app choices, unmod suppression,
+;; macros, the escape chord and the output refcounts). engine.zig only wraps
+;; it; config.zig fills its Tables.
+;;
+;; Sizes come from roder.limits. The daemon's instance is emitted with
+;; -I src/limits (768 keycodes); `malm verify` and `malm quint` run with
+;; -I verify/small, where RoderMachine drives the same functions over the
+;; five-role keymap of machine-config. checks/malm-verify.bb --fresh keeps both in step.
+(ns roder.engine (:require [roder.limits :as lim]))
 
 (defmacro all [& xs]
   (if (= 1 (count xs)) (first xs) (list 'and (first xs) (cons 'all (rest xs)))))
 
-(defenum Leaf u8 [:up :pend :own :hold :layer :unmod])
+;; ---------------------------------------------------------------- tables
 
-(defconst ^usize nphys 5usize)
-(defconst ^usize nout 7usize)
+(defenum Tag u8 [:none :key :chord :tap-hold :while-held :unmod :fork :app :macro])
 
-;; Physical key indices (matching roder's 5 key roles):
-;;   0 = T (Caps tap-hold: tap -> E, hold -> C)
-;;   1 = S (Space/Shift tap-hold: tap -> P, hold -> H)
-;;   2 = M (Cmd/Layer: while_held -> G + layer)
-;;   3 = X (under layer -> unmod G + C+X, else own X)
-;;   4 = A (regular key -> own A)
-(defconst ^u8 key-t 0u8)
-(defconst ^u8 key-s 1u8)
-(defconst ^u8 key-m 2u8)
-(defconst ^u8 key-x 3u8)
-(defconst ^u8 key-a 4u8)
+(defstruct Span [^u16 start ^u16 len] {:defaults {:start 0u16 :len 0u16}})
 
-;; Output key indices:
-;;   0=E, 1=C, 2=P, 3=H, 4=G, 5=X, 6=A
-(defconst ^u8 out-e 0u8)
-(defconst ^u8 out-c 1u8)
-(defconst ^u8 out-p 2u8)
-(defconst ^u8 out-h 3u8)
-(defconst ^u8 out-g 4u8)
-(defconst ^u8 out-x 5u8)
-(defconst ^u8 out-a 6u8)
+(defstruct Action
+  [^Tag tag ^u16 key ^Span list ^Span mods ^u16 a ^u16 b ^u8 layer]
+  {:defaults {:key 0u16 :list (Span 0u16 0u16) :mods (Span 0u16 0u16) :a 0u16 :b 0u16 :layer 0u8}})
 
-(defarray LeafArr nphys Leaf)
-(defarray CountArr nout u8)
+(defstruct Case [^u8 app ^u16 action])
+(defstruct Step [^u16 action ^u16 ms] {:defaults {:action 0u16 :ms 0u16}})
 
-;; Verified refcount/suppression emission predicates shared with engine.zig.
+(defarray LayerRow lim/nkey u16)
+(defarray Layers lim/nlayers LayerRow)
+(defarray Actions lim/nactions Action)
+(defarray Pool lim/npool u16)
+(defarray Cases lim/ncases Case)
+(defarray Steps lim/nsteps Step)
+
+;; What the engine reads of a compiled remap.edn. Action 0 is :none and a
+;; layer entry of 0 means unmapped, so an all-zero table maps nothing.
+(defstruct Tables
+  [^Layers layers ^u8 layer-count ^u8 app-count
+   ^Actions actions ^u16 action-count
+   ^Pool pool ^u16 pool-len
+   ^Cases cases ^u16 case-count
+   ^Steps steps ^u16 step-count
+   ^u32 hold-ms ^Span escape]
+  {:defaults {:layer-count 0u8 :app-count 0u8 :action-count 0u16 :pool-len 0u16
+              :case-count 0u16 :step-count 0u16 :hold-ms 200u32 :escape (Span 0u16 0u16)}})
+
+(defconst ^u16 unmapped 0u16)
+;; A held key with no mapping sends itself; its leaf records that, as no
+;; action index reaches 0xffff.
+(defconst ^u16 self-leaf 65535u16)
+(defconst ^usize max-mod-keys 8usize)
+(defconst ^u64 u64-max 18446744073709551615u64)
+
+;; ---------------------------------------------------------------- state
+
+(defenum HeldState u8 [:up :pending :leaf])
+(defstruct Held [^HeldState state ^u16 leaf ^u8 mask]
+  {:defaults {:state :up :leaf 0u16 :mask 0u8}})
+(defstruct Pending [^u16 key ^u64 deadline ^u16 action])
+(defstruct Delayed [^u64 due ^u16 action ^u16 step])
+(defstruct Layered [^u16 key ^u8 layer])
+(defstruct Out [^u16 code ^bool down])
+
+(defarray CountArr lim/nkey u8)
+(defarray SinceArr lim/nkey u32)
+(defarray HeldArr lim/nkey Held)
+(defarray PhysArr lim/nkey bool)
+(defarray Stack lim/nstack Layered)
+(defarray DelayedArr lim/ndelayed Delayed)
+(defarray OutArr lim/nout Out)
+(defarray ModOrder max-mod-keys u8)
+
+;; count: how many held leaves press each output key; supp: how many unmods
+;; hide it. The app sees a key down exactly while count > 0 and supp = 0.
+;; since orders modifiers by first press, so unmod lifts the oldest first.
+(defstruct Engine
+  [^u64 now ^u8 app
+   ^CountArr count ^CountArr supp ^SinceArr since ^u32 clock
+   ^HeldArr held ^PhysArr phys ^u16 phys-n
+   ^Stack stack ^u8 stack-len
+   ^(? Pending) pending
+   ^DelayedArr delayed ^u8 delayed-len
+   ^OutArr out ^u16 out-len
+   ^bool escaped ^u32 dropped]
+  {:defaults {:now 0u64 :app 0u8
+              :count (array-repeat CountArr 0u8) :supp (array-repeat CountArr 0u8)
+              :since (array-repeat SinceArr 0u32) :clock 0u32
+              :held (array-repeat HeldArr (Held :up 0u16 0u8))
+              :phys (array-repeat PhysArr false) :phys-n 0u16
+              :stack (array-repeat Stack (Layered 0u16 0u8)) :stack-len 0u8
+              :pending nil
+              :delayed (array-repeat DelayedArr (Delayed 0u64 0u16 0u16)) :delayed-len 0u8
+              :out (array-repeat OutArr (Out 0u16 false)) :out-len 0u16
+              :escaped false :dropped 0u32}})
+
+(defn ^:total ^Engine engine-init []
+  (Engine 0u64 0u8 (array-repeat CountArr 0u8) (array-repeat CountArr 0u8)
+          (array-repeat SinceArr 0u32) 0u32 (array-repeat HeldArr (Held :up 0u16 0u8))
+          (array-repeat PhysArr false) 0u16 (array-repeat Stack (Layered 0u16 0u8)) 0u8 nil
+          (array-repeat DelayedArr (Delayed 0u64 0u16 0u16)) 0u8
+          (array-repeat OutArr (Out 0u16 false)) 0u16 false 0u32))
+
+;; ------------------------------------------------- verified emission edges
+
 (defn ^:total ^:opaque ^bool should-emit-press [^u8 prev-count ^u8 supp]
   {:ensures {:press-edge (= % (and (= prev-count 0u8) (= supp 0u8)))}}
   (and (= prev-count 0u8) (= supp 0u8)))
@@ -53,267 +119,618 @@
   {:ensures {:restore-edge (= % (and (> count 0u8) (= prev-supp 1u8)))}}
   (and (> count 0u8) (= prev-supp 1u8)))
 
-(defstruct RoderState
-  [^u8 phys-mask
-   ^LeafArr leaf
-   ^(? u8) pending
-   ^bool layer-on
-   ^CountArr press-cnt
-   ^CountArr supp-cnt
-   ^u8 app-mask
-   ^bool protocol-bad]
-  {:defaults {:phys-mask 0u8
-              :leaf (array-repeat LeafArr :up)
-              :pending nil
-              :layer-on false
-              :press-cnt (array-repeat CountArr 0u8)
-              :supp-cnt (array-repeat CountArr 0u8)
-              :app-mask 0u8
-              :protocol-bad false}
-   :invariant [(< phys-mask 32u8) (< app-mask 128u8)]
-   :methods {:pressKey press-key
-             :releaseKey release-key
-             :onTimeout on-timeout
-             :onTouchpad on-touchpad
-             :allUpClean all-up-clean}})
+;; ---------------------------------------------------------------- helpers
 
-(defn ^:total ^RoderState roder-init []
-  (RoderState 0u8 (array-repeat LeafArr :up) nil false
-              (array-repeat CountArr 0u8) (array-repeat CountArr 0u8) 0u8 false))
+(defn- ^:total ^u64 sat-add [^u64 a ^u64 b]
+  (if (> a (- u64-max b)) u64-max (+ a b)))
 
-(defn- ^:total ^u8 bit-of [^u8 k]
-  {:requires {:valid-bit (< k 7u8)}}
-  (shl 1u8 k))
-
-(defn- ^:total ^bool bit-is-set [^u8 mask ^u8 k]
-  {:requires {:valid-bit (< k 7u8)}}
-  (not= (bit-and mask (bit-of k)) 0u8))
-
-(defn- ^:total ^u8 bit-set [^u8 mask ^u8 k]
-  {:requires {:valid-bit (< k 7u8)}}
-  (bit-or mask (bit-of k)))
-
-(defn- ^:total ^u8 bit-clear [^u8 mask ^u8 k]
-  {:requires {:valid-bit (< k 7u8)}}
-  (bit-and mask (bit-xor 255u8 (bit-of k))))
-
-(defn- ^:total ^bool emit-out! [^(&mut RoderState) s ^u8 ok ^bool down]
-  {:requires {:valid-out (< ok 7u8)}}
-  (if down
-    (do (if (bit-is-set (. s :app-mask) ok) (set! (. s :protocol-bad) true) false)
-        (set! (. s :app-mask) (bit-set (. s :app-mask) ok))
-        true)
-    (do (if (not (bit-is-set (. s :app-mask) ok)) (set! (. s :protocol-bad) true) false)
-        (set! (. s :app-mask) (bit-clear (. s :app-mask) ok))
-        true)))
-
-(defn- ^:total ^bool out-press! [^(&mut RoderState) s ^u8 ok]
-  {:requires {:valid-out (< ok 7u8)}}
-  (let [idx (as usize ok)
-        prev (aget (. s :press-cnt) idx)]
-    (if (< prev 255u8)
-      (do (set! (aget (. s :press-cnt) idx) (+ prev 1u8))
-          (if (should-emit-press prev (aget (. s :supp-cnt) idx))
-            (emit-out! s ok true)
-            false))
-      (set! (. s :protocol-bad) true))))
-
-(defn- ^:total ^bool out-release! [^(&mut RoderState) s ^u8 ok]
-  {:requires {:valid-out (< ok 7u8)}}
-  (let [idx (as usize ok)
-        prev (aget (. s :press-cnt) idx)]
-    (if (= prev 0u8)
-      false
-      (do (set! (aget (. s :press-cnt) idx) (- prev 1u8))
-          (if (should-emit-release prev (aget (. s :supp-cnt) idx))
-            (emit-out! s ok false)
-            false)))))
-
-(defn- ^:total ^bool out-suppress! [^(&mut RoderState) s ^u8 ok]
-  {:requires {:valid-out (< ok 7u8)}}
-  (let [idx (as usize ok)
-        prev-s (aget (. s :supp-cnt) idx)
-        c (aget (. s :press-cnt) idx)]
-    (if (< prev-s 255u8)
-      (do (if (should-emit-suppress c prev-s) (emit-out! s ok false) false)
-          (set! (aget (. s :supp-cnt) idx) (+ prev-s 1u8))
-          true)
-      (set! (. s :protocol-bad) true))))
-
-(defn- ^:total ^bool out-restore! [^(&mut RoderState) s ^u8 ok]
-  {:requires {:valid-out (< ok 7u8)}}
-  (let [idx (as usize ok)
-        prev-s (aget (. s :supp-cnt) idx)
-        c (aget (. s :press-cnt) idx)]
-    (if (= prev-s 0u8)
-      (set! (. s :protocol-bad) true)
-      (do (set! (aget (. s :supp-cnt) idx) (- prev-s 1u8))
-          (if (should-emit-restore c prev-s) (emit-out! s ok true) false)))))
-
-(defn- ^:total ^u8 tap-out [^u8 k]
-  (if (= k key-t) out-e out-p))
-
-(defn- ^:total ^u8 hold-out [^u8 k]
-  (if (= k key-t) out-c out-h))
-
-(defn- ^:total ^bool is-tap-hold [^u8 k]
-  (or (= k key-t) (= k key-s)))
-
-(defn- ^:total ^bool resolve-hold! [^(&mut RoderState) s]
-  (if-some [p (. s :pending)]
-    (if (< p 5u8)
-      (do (set! (. s :pending) nil)
-          (set! (aget (. s :leaf) (as usize p)) :hold)
-          (out-press! s (hold-out p)))
-      (set! (. s :protocol-bad) true))
+;; A full table or counter loses the event rather than trap: dropped counts
+;; it, and `roder state` shows it.
+(defn- ^:total ^bool drop! [^(&mut Engine) e]
+  (if (< (. e :dropped) 4294967295u32)
+    (do (set! (. e :dropped) (+ (. e :dropped) 1u32)) false)
     false))
 
-(defn ^:total ^void press-key [^(&mut RoderState) s ^u8 k]
-  {:requires {:valid-key (< k 5u8)}
-   :ensures {:key-marked-down (bit-is-set (. s :phys-mask) k)
-             :other-keys-preserved (= (bit-and (. s :phys-mask) (bit-xor 31u8 (bit-of k)))
-                                      (bit-and (. (old s) :phys-mask) (bit-xor 31u8 (bit-of k))))}}
-  (if (bit-is-set (. s :phys-mask) k)
+;; The loop end for n live items in a table of cap: loops stop at the live
+;; count, not the table size, so a key event costs what it uses.
+(defn- ^:total ^usize upto [^usize n ^usize cap] (if (< n cap) n cap))
+
+(defn- ^:total ^Action action-at [^(& Tables) cfg ^u16 i]
+  (if (< (as usize i) lim/nactions)
+    (aget (. cfg :actions) (as usize i))
+    (Action :none 0u16 (Span 0u16 0u16) (Span 0u16 0u16) 0u16 0u16 0u8)))
+
+;; The pool entry at span offset i, or 65535 (no key, which key-ok rejects)
+;; outside the pool.
+(defn- ^:total ^u16 pool-at [^(& Tables) cfg ^Span sp ^u16 i]
+  (let [j (+ (as usize (. sp :start)) (as usize i))]
+    (if (< j lim/npool) (aget (. cfg :pool) j) 65535u16)))
+
+(defn- ^:total ^bool key-ok [^u16 k] (< (as usize k) lim/nkey))
+
+(defn- ^:total ^bool emit! [^(&mut Engine) e ^u16 code ^bool down]
+  (if (< (as usize (. e :out-len)) lim/nout)
+    (do (set! (aget (. e :out) (as usize (. e :out-len))) (Out code down))
+        (set! (. e :out-len) (+ (. e :out-len) 1u16))
+        true)
+    (drop! e)))
+
+(defn- ^:total ^bool out-press! [^(&mut Engine) e ^u16 k]
+  (if (not (key-ok k))
+    (drop! e)
+    (let [i (as usize k)
+          prev (aget (. e :count) i)]
+      (if (= prev 255u8)
+        (drop! e)
+        (do (set! (aget (. e :count) i) (+ prev 1u8))
+            (if (= prev 0u8)
+              (do (set! (. e :clock) (+% (. e :clock) 1u32))
+                  (set! (aget (. e :since) i) (. e :clock))
+                  (if (should-emit-press prev (aget (. e :supp) i)) (emit! e k true) false))
+              false))))))
+
+(defn- ^:total ^bool out-release! [^(&mut Engine) e ^u16 k]
+  (if (not (key-ok k))
     false
-    (do
-      (if-some [p (. s :pending)]
-        (if (not= p k) (resolve-hold! s) false)
-        false)
-      (set! (. s :phys-mask) (bit-set (. s :phys-mask) k))
-      (if (is-tap-hold k)
-        (do (set! (aget (. s :leaf) (as usize k)) :pend)
-            (set! (. s :pending) (some k))
+    (let [i (as usize k)
+          prev (aget (. e :count) i)]
+      (if (= prev 0u8)
+        false
+        (do (set! (aget (. e :count) i) (- prev 1u8))
+            (if (should-emit-release prev (aget (. e :supp) i)) (emit! e k false) false))))))
+
+(defn- ^:total ^bool any-held [^(& Engine) e ^(& Tables) cfg ^Span mods]
+  (block :found
+    (for-range [i 0usize (upto (as usize (. mods :len)) lim/nmods)] {:max lim/nmods}
+      (let [m (pool-at cfg mods (as u16 i))]
+        (if (and (key-ok m) (> (aget (. e :count) (as usize m)) 0u8))
+          (break :found true)
+          false)))
+    false))
+
+;; The action of key k under the layer stack, newest layer first. aget-ref
+;; reads a layer's row in place, where a nested aget copies all 1.5 KB of it.
+(defn- ^:total ^u16 lookup [^(& Engine) e ^(& Tables) cfg ^u16 k]
+  (if (not (key-ok k))
+    unmapped
+    (block :found
+      (for-range [j 0usize (if (<= (as usize (. e :stack-len)) lim/nstack) (as usize (. e :stack-len)) 0usize)] {:max lim/nstack}
+        (let [l (. (aget (. e :stack) (- (- (as usize (. e :stack-len)) j) 1usize)) :layer)]
+          (if (< (as usize l) lim/nlayers)
+            (let [row (aget-ref (. cfg :layers) (as usize l))
+                  a (aget row (as usize k))]
+              (if (= a unmapped) false (break :found a)))
+            false)))
+      (let [base (aget-ref (. cfg :layers) 0usize)] (aget base (as usize k))))))
+
+;; An app choice's action for the focused app: the last case naming it, else
+;; the default.
+(defn- ^:total ^u16 app-choice [^(& Engine) e ^(& Tables) cfg ^Action act]
+  (let-mut [next (. act :a)]
+    (for-range [i 0usize (upto (as usize (. (. act :list) :len)) lim/napp-cases)] {:max lim/napp-cases}
+      (let [ci (+ (as usize (. (. act :list) :start)) i)]
+        (if (< ci lim/ncases)
+          (let [c (aget (. cfg :cases) ci)]
+            (if (= (. c :app) (. e :app)) (do (set! next (. c :action)) true) false))
+          false)))
+    next))
+
+;; Follows fork and app choices to a leaf. config.zig nests actions at most
+;; 6 deep, so the 8th step is never reached and gives :none.
+(defn- ^:total ^u16 resolve [^(& Engine) e ^(& Tables) cfg ^u16 start]
+  (let-mut [a start]
+    (block :leaf
+      (for-range [d 0usize lim/ndepth] {:max lim/ndepth}
+        (let [act (action-at cfg a)]
+          (if (= (. act :tag) :fork)
+            (do (set! a (if (any-held e cfg (. act :mods)) (. act :b) (. act :a))) true)
+            (if (= (. act :tag) :app)
+              (do (set! a (app-choice e cfg act)) true)
+              (break :leaf a)))))
+      unmapped)))
+
+;; The mods' positions, oldest first press first (ties keep span order), so
+;; unmod lifts and restores modifiers in the order they went down.
+(defn- ^:total ^ModOrder mod-order [^(& Engine) e ^(& Tables) cfg ^Span mods ^usize n]
+  {:requires {:small (<= n lim/nmods)}}
+  (let-mut [order (array-repeat ModOrder 0u8)
+            taken 0u8]
+    (for-range [j 0usize n] {:max lim/nmods}
+      (let-mut [b 8usize sb 0u32]
+        (for-range [i 0usize n] {:max lim/nmods}
+          (if (= (bit-and taken (shl 1u8 (as u8 i))) 0u8)
+            (let [m (pool-at cfg mods (as u16 i))
+                  si (if (key-ok m) (aget (. e :since) (as usize m)) 0u32)]
+              (if (or (>= b n) (< si sb)) (do (set! b i) (set! sb si) true) false))
+            false))
+        (if (< b n)
+          (do (set! (aget order j) (as u8 b))
+              (set! taken (bit-or taken (shl 1u8 (as u8 b))))
+              true)
+          false)))
+    order))
+
+(defn- ^:total ^usize mods-n [^Span mods]
+  (if (< (as usize (. mods :len)) lim/nmods) (as usize (. mods :len)) lim/nmods))
+
+(defn- ^:total ^bool push-layer! [^(&mut Engine) e ^u16 k ^u8 layer]
+  (if (< (as usize (. e :stack-len)) lim/nstack)
+    (do (set! (aget (. e :stack) (as usize (. e :stack-len))) (Layered k layer))
+        (set! (. e :stack-len) (+ (. e :stack-len) 1u8))
+        true)
+    (drop! e)))
+
+;; Removes key k's layer wherever it sits, keeping the others' order.
+(defn- ^:total ^bool pop-layer! [^(&mut Engine) e ^u16 k]
+  (let [n (if (<= (as usize (. e :stack-len)) lim/nstack) (as usize (. e :stack-len)) lim/nstack)]
+    (let-mut [at lim/nstack]
+      (for-range [i 0usize n] {:max lim/nstack}
+        (if (and (= at lim/nstack) (= (. (aget (. e :stack) i) :key) k))
+          (do (set! at i) true)
+          false))
+      (if (< at n)
+        (do (for-range [i (+ at 1usize) n] {:max lim/nstack}
+              (set! (aget (. e :stack) (- i 1usize)) (aget (. e :stack) i)))
+            (set! (. e :stack-len) (as u8 (- n 1usize)))
             true)
-        (if (= k key-m)
-          (do (set! (aget (. s :leaf) (as usize k)) :layer)
-              (set! (. s :layer-on) true)
-              (out-press! s out-g))
-          (if (and (= k key-x) (. s :layer-on))
-            (do (set! (aget (. s :leaf) (as usize k)) :unmod)
-                (out-suppress! s out-g)
-                (out-press! s out-c)
-                (out-press! s out-x))
-            (do (set! (aget (. s :leaf) (as usize k)) :own)
-                (out-press! s (if (= k key-x) out-x out-a)))))))))
+        false))))
 
-(defn ^:total ^void release-key [^(&mut RoderState) s ^u8 k]
-  {:requires {:valid-key (< k 5u8)}
-   :ensures {:key-marked-up (not (bit-is-set (. s :phys-mask) k))
-             :other-keys-preserved (= (bit-and (. s :phys-mask) (bit-xor 31u8 (bit-of k)))
-                                      (bit-and (. (old s) :phys-mask) (bit-xor 31u8 (bit-of k))))}}
-  (if (not (bit-is-set (. s :phys-mask) k))
-    false
-    (let [lf (aget (. s :leaf) (as usize k))]
-      (set! (. s :phys-mask) (bit-clear (. s :phys-mask) k))
-      (set! (aget (. s :leaf) (as usize k)) :up)
-      (match lf
-        :up false
-        :pend (do (set! (. s :pending) nil)
-                  (out-press! s (tap-out k))
-                  (out-release! s (tap-out k)))
-        :own (out-release! s (if (= k key-x) out-x out-a))
-        :hold (out-release! s (hold-out k))
-        :layer (do (set! (. s :layer-on) false)
-                   (out-release! s out-g))
-        :unmod (do (out-release! s out-x)
-                   (out-release! s out-c)
-                   (out-restore! s out-g))))))
+;; Presses leaf's outputs for key k; the mask records which mods an unmod
+;; suppressed, for leaf-up to restore.
+(defn- ^:total ^u8 leaf-down! [^(&mut Engine) e ^(& Tables) cfg ^u16 k ^u16 leaf]
+  (let [act (action-at cfg leaf)]
+    (match (. act :tag)
+      :key (do (out-press! e (. act :key)) 0u8)
+      :chord (do (for-range [i 0usize (upto (as usize (. (. act :list) :len)) lim/nlist)] {:max lim/nlist}
+                   (out-press! e (pool-at cfg (. act :list) (as u16 i))))
+                 0u8)
+      :while-held (do (out-press! e (. act :key))
+                      (push-layer! e k (. act :layer))
+                      0u8)
+      :unmod (let [mods (. act :mods)
+                   n (mods-n mods)
+                   order (mod-order e cfg mods n)]
+               (let-mut [mask 0u8]
+                 (for-range [j 0usize n] {:max lim/nmods}
+                   (let [i (aget order j)
+                         m (pool-at cfg mods (as u16 i))]
+                     (if (key-ok m)
+                       (let [prev-s (aget (. e :supp) (as usize m))]
+                         (if (< prev-s 255u8)
+                           (do (if (should-emit-suppress (aget (. e :count) (as usize m)) prev-s)
+                                 (emit! e m false)
+                                 false)
+                               (set! (aget (. e :supp) (as usize m)) (+ prev-s 1u8))
+                               (set! mask (bit-or mask (shl 1u8 i)))
+                               true)
+                           (drop! e)))
+                       false)))
+                 (for-range [i 0usize (upto (as usize (. (. act :list) :len)) lim/nlist)] {:max lim/nlist}
+                   (out-press! e (pool-at cfg (. act :list) (as u16 i))))
+                 mask))
+      :none 0u8 :tap-hold 0u8 :fork 0u8 :app 0u8 :macro 0u8)))
 
+(defn- ^:total ^bool leaf-up! [^(&mut Engine) e ^(& Tables) cfg ^u16 k ^u16 leaf ^u8 mask]
+  (let [act (action-at cfg leaf)]
+    (match (. act :tag)
+      :key (out-release! e (. act :key))
+      :chord (do (for-range [i 0usize (upto (as usize (. (. act :list) :len)) lim/nlist)] {:max lim/nlist}
+                   (out-release! e (pool-at cfg (. act :list) (as u16 i))))
+                 true)
+      :while-held (do (out-release! e (. act :key))
+                      (pop-layer! e k))
+      :unmod (let [mods (. act :mods)
+                   n (mods-n mods)
+                   order (mod-order e cfg mods n)]
+               (for-range [i 0usize (upto (as usize (. (. act :list) :len)) lim/nlist)] {:max lim/nlist}
+                 (out-release! e (pool-at cfg (. act :list) (as u16 i))))
+               (for-range [j 0usize n] {:max lim/nmods}
+                 (let [i (aget order j)
+                       m (pool-at cfg mods (as u16 i))]
+                   (if (all (key-ok m) (not= (bit-and mask (shl 1u8 i)) 0u8))
+                     (let [prev-s (aget (. e :supp) (as usize m))]
+                       (if (> prev-s 0u8)
+                         (do (set! (aget (. e :supp) (as usize m)) (- prev-s 1u8))
+                             (if (should-emit-restore (aget (. e :count) (as usize m)) prev-s)
+                               (emit! e m true)
+                               false))
+                         false))
+                     false)))
+               true)
+      :none false :tap-hold false :fork false :app false :macro false)))
+
+;; Runs macro a from step `from`: taps each step's leaf until a pause, which
+;; parks the rest in delayed for advance! to resume.
+(defn- ^:total ^bool run-macro! [^(&mut Engine) e ^(& Tables) cfg ^u16 a ^u16 from]
+  (let [act (action-at cfg a)
+        n (. (. act :list) :len)]
+    (if (not= (. act :tag) :macro)
+      false
+      (let-mut [i from stop false]
+        (for-range [_ 0usize lim/nmacro] {:max lim/nmacro}
+          (if (and (not stop) (< i n))
+            (let [si (+ (as usize (. (. act :list) :start)) (as usize i))
+                  step (if (< si lim/nsteps) (aget (. cfg :steps) si) (Step 0u16 0u16))]
+              (if (> (. step :ms) 0u16)
+                (do (set! stop true)
+                    (if (< (as usize (. e :delayed-len)) lim/ndelayed)
+                      (do (set! (aget (. e :delayed) (as usize (. e :delayed-len)))
+                                (Delayed (sat-add (. e :now) (as u64 (. step :ms))) a (+ i 1u16)))
+                          (set! (. e :delayed-len) (+ (. e :delayed-len) 1u8))
+                          true)
+                      (drop! e)))
+                (let [leaf (resolve e cfg (. step :action))
+                      mask (leaf-down! e cfg 0u16 leaf)]
+                  (leaf-up! e cfg 0u16 leaf mask)
+                  (set! i (+ i 1u16))
+                  true)))
+            false))
+        true))))
+
+;; The pending tap-hold becomes its hold leaf.
+(defn- ^:total ^bool resolve-hold! [^(&mut Engine) e ^(& Tables) cfg]
+  (if-some [p (. e :pending)]
+    (do (set! (. e :pending) nil)
+        (if (key-ok (. p :key))
+          (let [hold (resolve e cfg (. (action-at cfg (. p :action)) :b))]
+            (set! (aget (. e :held) (as usize (. p :key))) (Held :leaf hold 0u8))
+            (let [mask (leaf-down! e cfg (. p :key) hold)]
+              (set! (. (aget (. e :held) (as usize (. p :key))) :mask) mask))
+            true)
+          false))
+    false))
+
+(defn- ^:total ^bool press! [^(&mut Engine) e ^(& Tables) cfg ^u16 k]
+  {:requires {:valid-key (key-ok k)}}
+  (let [a (lookup e cfg k)
+        i (as usize k)]
+    (if (= a unmapped)
+      (do (set! (aget (. e :held) i) (Held :leaf self-leaf 0u8))
+          (out-press! e k))
+      (if (= (. (action-at cfg a) :tag) :tap-hold)
+        (do (set! (aget (. e :held) i) (Held :pending 0u16 0u8))
+            (set! (. e :pending)
+                  (some (Pending k (sat-add (sat-add (. e :now) (as u64 (. cfg :hold-ms))) 1u64) a)))
+            true)
+        (let [leaf (resolve e cfg a)]
+          (if (= (. (action-at cfg leaf) :tag) :macro)
+            (do (set! (aget (. e :held) i) (Held :leaf 0u16 0u8))
+                (run-macro! e cfg leaf 0u16))
+            (do (set! (aget (. e :held) i) (Held :leaf leaf 0u8))
+                (let [mask (leaf-down! e cfg k leaf)]
+                  (set! (. (aget (. e :held) i) :mask) mask))
+                true)))))))
+
+(defn- ^:total ^bool release! [^(&mut Engine) e ^(& Tables) cfg ^u16 k]
+  {:requires {:valid-key (key-ok k)}}
+  (let [i (as usize k)
+        h (aget (. e :held) i)]
+    (set! (aget (. e :held) i) (Held :up 0u16 0u8))
+    (match (. h :state)
+      :up false
+      :pending (if-some [p (. e :pending)]
+                 (if (= (. p :key) k)
+                   (do (set! (. e :pending) nil)
+                       (let [tap (resolve e cfg (. (action-at cfg (. p :action)) :a))
+                             mask (leaf-down! e cfg k tap)]
+                         (leaf-up! e cfg k tap mask)))
+                   false)
+                 false)
+      :leaf (if (= (. h :leaf) self-leaf)
+              (out-release! e k)
+              (leaf-up! e cfg k (. h :leaf) (. h :mask))))))
+
+;; Moves time to t (never back), firing a due hold and due macro steps. A
+;; resumed macro may park its next pause, which is due later than now, so
+;; each pass removes at most the parked count and steps past the rest.
+(defn ^:total ^void advance [^(&mut Engine) e ^(& Tables) cfg ^u64 t]
+  (if (> t (. e :now)) (do (set! (. e :now) t) true) false)
+  (if-some [p (. e :pending)]
+    (if (>= (. e :now) (. p :deadline)) (resolve-hold! e cfg) false)
+    false)
+  (let-mut [i 0u8]
+    (for-range [_ 0usize (if (= (. e :delayed-len) 0u8) 0usize lim/nadvance)] {:max lim/nadvance}
+      (if (and (< i (. e :delayed-len)) (< (as usize i) lim/ndelayed))
+        (let [d (aget (. e :delayed) (as usize i))]
+          (if (<= (. d :due) (. e :now))
+            (let [last (- (. e :delayed-len) 1u8)]
+              (if (< (as usize last) lim/ndelayed)
+                (set! (aget (. e :delayed) (as usize i)) (aget (. e :delayed) (as usize last)))
+                d)
+              (set! (. e :delayed-len) last)
+              (run-macro! e cfg (. d :action) (. d :step)))
+            (do (set! i (+ i 1u8)) true)))
+        false))))
+
+(defn- ^:total ^bool escape-held [^(& Engine) e ^(& Tables) cfg]
+  (let-mut [all-down true]
+    (for-range [i 0usize (upto (as usize (. (. cfg :escape) :len)) lim/nescape)] {:max lim/nescape}
+      (let [k (pool-at cfg (. cfg :escape) (as u16 i))]
+        (if (and (key-ok k) (aget (. e :phys) (as usize k))) true (do (set! all-down false) true))))
+    all-down))
+
+;; Lifts every key the app sees and forgets all holds, layers and macros.
+(defn ^:total ^void release-all [^(&mut Engine) e]
+  (for-range [k 0usize lim/nkey] {:max lim/nkey}
+    (if (and (> (aget (. e :count) k) 0u8) (= (aget (. e :supp) k) 0u8))
+      (emit! e (as u16 k) false)
+      false))
+  (set! (. e :count) (array-repeat CountArr 0u8))
+  (set! (. e :supp) (array-repeat CountArr 0u8))
+  (set! (. e :held) (array-repeat HeldArr (Held :up 0u16 0u8)))
+  (set! (. e :stack-len) 0u8)
+  (set! (. e :pending) nil)
+  (set! (. e :delayed-len) 0u8))
+
+;; One physical key event at time t.
+(defn ^:total ^void feed [^(&mut Engine) e ^(& Tables) cfg ^u16 code ^bool down ^u64 t]
+  (advance e cfg t)
+  (if (key-ok code)
+    (let [i (as usize code)]
+      (if down
+        (if (aget (. e :phys) i)
+          false
+          (do (set! (aget (. e :phys) i) true)
+              (if (< (. e :phys-n) 65535u16) (set! (. e :phys-n) (+ (. e :phys-n) 1u16)) 0u16)
+              (if (escape-held e cfg)
+                (do (release-all e) (set! (. e :escaped) true) true)
+                (do (if-some [p (. e :pending)]
+                      (if (not= (. p :key) code) (resolve-hold! e cfg) false)
+                      false)
+                    (press! e cfg code)))))
+        (if (aget (. e :phys) i)
+          (do (set! (aget (. e :phys) i) false)
+              (if (> (. e :phys-n) 0u16) (set! (. e :phys-n) (- (. e :phys-n) 1u16)) 0u16)
+              (release! e cfg code))
+          false)))
+    false))
+
+;; A trackpad touch settles a pending tap-hold as hold.
+(defn ^:total ^void touch [^(&mut Engine) e ^(& Tables) cfg ^u64 t]
+  (advance e cfg t)
+  (resolve-hold! e cfg))
+
+(defn ^:total ^void focus [^(&mut Engine) e ^(& Tables) cfg ^u8 app]
+  (if (< app (. cfg :app-count)) (do (set! (. e :app) app) true) false))
+
+;; After the escape chord the daemon ungrabs, so the keys still down are
+;; forgotten: their releases go to the system, not through the engine.
+(defn ^:total ^void forget-phys [^(&mut Engine) e]
+  (set! (. e :phys) (array-repeat PhysArr false))
+  (set! (. e :phys-n) 0u16))
+
+(defn ^:total ^void clear-out [^(&mut Engine) e]
+  (set! (. e :out-len) 0u16))
+
+(defn ^:total ^bool idle [^(& Engine) e]
+  (and (= (. e :phys-n) 0u16) (= (. e :pending) nil)
+       (= (. e :delayed-len) 0u8) (= (. e :stack-len) 0u8)))
+
+(defn ^:total ^(? u64) deadline [^(& Engine) e]
+  (let-mut [d (if-some [p (. e :pending)] (some (. p :deadline)) nil)]
+    (for-range [i 0usize (upto (as usize (. e :delayed-len)) lim/ndelayed)] {:max lim/ndelayed}
+      (let [due (. (aget (. e :delayed) i) :due)]
+        (set! d (if-some [x d] (if (< due x) (some due) d) (some due)))))
+    d))
+
+
+;; ------------------------------------------------- RoderMachine (verify)
+;; malm verify and malm quint check this with -I verify/small. It drives the
+;; daemon's own feed/advance/touch over machine-config, roder's five key
+;; roles, and plays the app: seen holds what the app was told is down, and
+;; bad latches a press of a key already down or a release of one already up.
+;; Keycodes: physical T=0 S=1 M=2 X=3 A=4, outputs E=5 C=6 P=7 H=8 G=9.
+;;   T: tap E, hold C       S: tap P, hold H
+;;   M: G while held, entering layer 1
+;;   X: itself, or under layer 1 unmod G and press C+X
+;;   A: itself              escape chord: T+A
+
+(defconst ^u16 key-t 0u16)
+(defconst ^u16 key-s 1u16)
+(defconst ^u16 key-m 2u16)
+(defconst ^u16 key-x 3u16)
+(defconst ^u16 key-a 4u16)
+(defconst ^u16 out-e 5u16)
+(defconst ^u16 out-c 6u16)
+(defconst ^u16 out-p 7u16)
+(defconst ^u16 out-h 8u16)
+(defconst ^u16 out-g 9u16)
+
+(defconst ^u16 act-th-t 5u16)
+(defconst ^u16 act-th-s 6u16)
+(defconst ^u16 act-layer 7u16)
+(defconst ^u16 act-unmod 8u16)
+
+(defn ^:total ^Tables machine-config []
+  (let-mut [t (Tables (array-repeat Layers (array-repeat LayerRow 0u16)) 2u8 1u8
+                      (array-repeat Actions (Action :none 0u16 (Span 0u16 0u16) (Span 0u16 0u16) 0u16 0u16 0u8)) 9u16
+                      (array-repeat Pool 0u16) 5u16
+                      (array-repeat Cases (Case 0u8 0u16)) 0u16
+                      (array-repeat Steps (Step 0u16 0u16)) 0u16
+                      200u32 (Span 3u16 2u16))]
+    (set! (aget (. t :actions) 1usize) (Action :key out-e (Span 0u16 0u16) (Span 0u16 0u16) 0u16 0u16 0u8))
+    (set! (aget (. t :actions) 2usize) (Action :key out-c (Span 0u16 0u16) (Span 0u16 0u16) 0u16 0u16 0u8))
+    (set! (aget (. t :actions) 3usize) (Action :key out-p (Span 0u16 0u16) (Span 0u16 0u16) 0u16 0u16 0u8))
+    (set! (aget (. t :actions) 4usize) (Action :key out-h (Span 0u16 0u16) (Span 0u16 0u16) 0u16 0u16 0u8))
+    (set! (aget (. t :actions) 5usize) (Action :tap-hold 0u16 (Span 0u16 0u16) (Span 0u16 0u16) 1u16 2u16 0u8))
+    (set! (aget (. t :actions) 6usize) (Action :tap-hold 0u16 (Span 0u16 0u16) (Span 0u16 0u16) 3u16 4u16 0u8))
+    (set! (aget (. t :actions) 7usize) (Action :while-held out-g (Span 0u16 0u16) (Span 0u16 0u16) 0u16 0u16 1u8))
+    (set! (aget (. t :actions) 8usize) (Action :unmod 0u16 (Span 1u16 2u16) (Span 0u16 1u16) 0u16 0u16 0u8))
+    (set! (aget (. t :pool) 0usize) out-g)
+    (set! (aget (. t :pool) 1usize) out-c)
+    (set! (aget (. t :pool) 2usize) key-x)
+    (set! (aget (. t :pool) 3usize) key-t)
+    (set! (aget (. t :pool) 4usize) key-a)
+    (set! (aget (aget (. t :layers) 0usize) 0usize) act-th-t)
+    (set! (aget (aget (. t :layers) 0usize) 1usize) act-th-s)
+    (set! (aget (aget (. t :layers) 0usize) 2usize) act-layer)
+    (set! (aget (aget (. t :layers) 1usize) 3usize) act-unmod)
+    t))
+
+(defarray SeenArr lim/nkey bool)
+(defstruct RoderState [^Engine e ^SeenArr seen ^bool bad])
+
+(defn ^:total ^RoderState roder-init []
+  (RoderState (engine-init) (array-repeat SeenArr false) false))
+
+;; Plays the step's output to the app, then does what the daemon does after
+;; the escape chord: forget the keys still down.
+(defn- ^:total ^void observe! [^(&mut RoderState) s ^(& Engine) e]
+  (for-range [i 0usize lim/nout] {:max 1024}
+    (let [o (aget (. e :out) i)
+          k (as usize (. o :code))]
+      (if (>= i (as usize (. e :out-len)))
+        false
+        (if (< k lim/nkey)
+          (if (= (aget (. s :seen) k) (. o :down))
+            (do (set! (. s :bad) true) false)
+            (do (set! (aget (. s :seen) k) (. o :down)) true))
+          (do (set! (. s :bad) true) false)))))
+  (let-mut [e2 e]
+    (clear-out e2)
+    (if (. e2 :escaped)
+      (do (forget-phys e2) (set! (. e2 :escaped) false) true)
+      false)
+    (set! (. s :e) e2)))
+
+;; The machine's five physical keys of a and b agree, except key k (5: none).
+(defn- ^:total ^bool phys-same-except [^(& Engine) a ^(& Engine) b ^u16 k]
+  (all (or (= k 0u16) (= (aget (. a :phys) 0usize) (aget (. b :phys) 0usize)))
+       (or (= k 1u16) (= (aget (. a :phys) 1usize) (aget (. b :phys) 1usize)))
+       (or (= k 2u16) (= (aget (. a :phys) 2usize) (aget (. b :phys) 2usize)))
+       (or (= k 3u16) (= (aget (. a :phys) 3usize) (aget (. b :phys) 3usize)))
+       (or (= k 4u16) (= (aget (. a :phys) 4usize) (aget (. b :phys) 4usize)))))
+
+(defn ^:total ^void press-key [^(&mut RoderState) s ^u16 k]
+  {:requires {:valid-key (< k 5u16) :reachable (roder-structural-inv s)}
+   ;; Unless the press completed the escape chord, which forgets every key.
+   :ensures {:key-marked-down (or (= (. (. s :e) :phys-n) 0u16) (aget (. (. s :e) :phys) (as usize k)))
+             :other-keys-preserved (or (= (. (. s :e) :phys-n) 0u16)
+                                       (phys-same-except (. s :e) (. (old s) :e) k))}}
+  (let-mut [e (. s :e)]
+    (feed e (machine-config) k true (. (. s :e) :now))
+    (observe! s e)))
+
+(defn ^:total ^void release-key [^(&mut RoderState) s ^u16 k]
+  {:requires {:valid-key (< k 5u16) :reachable (roder-structural-inv s)}
+   :ensures {:key-marked-up (not (aget (. (. s :e) :phys) (as usize k)))
+             :other-keys-preserved (phys-same-except (. s :e) (. (old s) :e) k)}}
+  (let-mut [e (. s :e)]
+    (feed e (machine-config) k false (. (. s :e) :now))
+    (observe! s e)))
+
+;; Time passes to the next deadline (the pending tap-hold's), resolving it.
 (defn ^:total ^void on-timeout [^(&mut RoderState) s]
-  {:ensures {:phys-unchanged (= (. s :phys-mask) (. (old s) :phys-mask))
-             :pending-cleared (or (. s :protocol-bad) (= (. s :pending) nil))}}
-  (resolve-hold! s))
+  {:requires {:reachable (roder-structural-inv s)}
+   :ensures {:phys-unchanged (phys-same-except (. s :e) (. (old s) :e) 5u16)
+             :pending-cleared (or (. s :bad) (= (. (. s :e) :pending) nil))}}
+  (let-mut [e (. s :e)]
+    (advance e (machine-config) (if-some [d (deadline (. s :e))] d (. (. s :e) :now)))
+    (observe! s e)))
 
 (defn ^:total ^void on-touchpad [^(&mut RoderState) s]
-  {:ensures {:phys-unchanged (= (. s :phys-mask) (. (old s) :phys-mask))
-             :pending-cleared (or (. s :protocol-bad) (= (. s :pending) nil))}}
-  (resolve-hold! s))
-
-;; Derived seen mask: bit ok is 1 iff press-cnt[ok] > 0 && supp-cnt[ok] == 0.
-(defn- ^:total ^u8 seen-bit [^RoderState s ^u8 ok]
-  {:requires {:valid-out (< ok 7u8)}}
-  (if (and (> (aget (. s :press-cnt) (as usize ok)) 0u8)
-           (= (aget (. s :supp-cnt) (as usize ok)) 0u8))
-    (bit-of ok)
-    0u8))
-
-(defn ^:total ^u8 seen-mask [^RoderState s]
-  (bit-or (seen-bit s 0u8)
-          (bit-or (seen-bit s 1u8)
-                  (bit-or (seen-bit s 2u8)
-                          (bit-or (seen-bit s 3u8)
-                                  (bit-or (seen-bit s 4u8)
-                                          (bit-or (seen-bit s 5u8)
-                                                  (seen-bit s 6u8))))))))
-
-;; Core safety invariants (matching roder.qnt):
-(defn ^:total ^bool no-protocol-bad [^RoderState s]
-  (not (. s :protocol-bad)))
-
-(defn ^:total ^bool app-matches-seen [^RoderState s]
-  (= (. s :app-mask) (seen-mask s)))
-
-(defn ^:total ^bool all-up-clean [^RoderState s]
-  (or (not= (. s :phys-mask) 0u8)
-      (and (= (. s :app-mask) 0u8) (= (. s :pending) nil))))
+  {:requires {:reachable (roder-structural-inv s)}
+   :ensures {:phys-unchanged (phys-same-except (. s :e) (. (old s) :e) 5u16)
+             :pending-cleared (or (. s :bad) (= (. (. s :e) :pending) nil))}}
+  (let-mut [e (. s :e)]
+    (touch e (machine-config) (. (. s :e) :now))
+    (observe! s e)))
 
 (defn- ^:total ^u8 b2u [^bool b] (if b 1u8 0u8))
 
-(defn- ^:total ^bool pend-eq [^RoderState s ^u8 k]
-  (if-some [p (. s :pending)] (= p k) false))
+(defn- ^:total ^bool held-is [^(& Engine) e ^u16 k ^HeldState st ^u16 leaf ^u8 mask]
+  {:requires {:valid-key (key-ok k)}}
+  (let [h (aget (. e :held) (as usize k))]
+    (all (= (. h :state) st) (= (. h :leaf) leaf) (= (. h :mask) mask))))
 
-(defn- ^:total ^bool pend-valid [^RoderState s]
-  (if-some [p (. s :pending)] (or (= p 0u8) (= p 1u8)) true))
+(defn- ^:total ^bool up [^(& Engine) e ^u16 k]
+  {:requires {:valid-key (key-ok k)}}
+  (held-is e k :up 0u16 0u8))
 
-;; Inductive structural invariant over all 5 physical keys and 7 output keys:
-;; implies typeOK, pendingIsHeld, onePending, layerWhileM, upWhileUnmod, and
-;; exact refcount/suppression accounting so Z3 proves preservation in 1 step.
-(defn ^:total ^bool roder-structural-inv [^RoderState s]
-  (let [l0 (aget (. s :leaf) 0usize)
-        l1 (aget (. s :leaf) 1usize)
-        l2 (aget (. s :leaf) 2usize)
-        l3 (aget (. s :leaf) 3usize)
-        l4 (aget (. s :leaf) 4usize)
-        p0 (bit-is-set (. s :phys-mask) 0u8)
-        p1 (bit-is-set (. s :phys-mask) 1u8)
-        p2 (bit-is-set (. s :phys-mask) 2u8)
-        p3 (bit-is-set (. s :phys-mask) 3u8)
-        p4 (bit-is-set (. s :phys-mask) 4u8)]
-    (all (< (. s :phys-mask) 32u8)
-         (< (. s :app-mask) 128u8)
-         (pend-valid s)
-         (= (= l0 :up) (not p0))
-         (or (= l0 :up) (= l0 :pend) (= l0 :hold))
-         (= (= l1 :up) (not p1))
-         (or (= l1 :up) (= l1 :pend) (= l1 :hold))
-         (= (= l2 :up) (not p2))
-         (or (= l2 :up) (= l2 :layer))
-         (= (= l3 :up) (not p3))
-         (or (= l3 :up) (= l3 :own) (= l3 :unmod))
-         (= (= l4 :up) (not p4))
-         (or (= l4 :up) (= l4 :own))
-         (= (= l0 :pend) (pend-eq s 0u8))
-         (= (= l1 :pend) (pend-eq s 1u8))
-         (= (. s :layer-on) (= l2 :layer))
-         (= (aget (. s :press-cnt) 0usize) 0u8)
-         (= (aget (. s :press-cnt) 1usize) (+ (b2u (= l0 :hold)) (b2u (= l3 :unmod))))
-         (= (aget (. s :press-cnt) 2usize) 0u8)
-         (= (aget (. s :press-cnt) 3usize) (b2u (= l1 :hold)))
-         (= (aget (. s :press-cnt) 4usize) (b2u (= l2 :layer)))
-         (= (aget (. s :press-cnt) 5usize) (b2u (or (= l3 :own) (= l3 :unmod))))
-         (= (aget (. s :press-cnt) 6usize) (b2u (= l4 :own)))
-         (= (aget (. s :supp-cnt) 0usize) 0u8)
-         (= (aget (. s :supp-cnt) 1usize) 0u8)
-         (= (aget (. s :supp-cnt) 2usize) 0u8)
-         (= (aget (. s :supp-cnt) 3usize) 0u8)
-         (= (aget (. s :supp-cnt) 4usize) (b2u (= l3 :unmod)))
-         (= (aget (. s :supp-cnt) 5usize) 0u8)
-         (= (aget (. s :supp-cnt) 6usize) 0u8))))
+(defn- ^:total ^bool pend-on [^(& Engine) e ^u16 k ^u16 act]
+  (if-some [p (. e :pending)] (and (= (. p :key) k) (= (. p :action) act)) false))
+
+(defn- ^:total ^bool hold-on [^(& Engine) e ^u16 k ^u16 leaf]
+  {:requires {:valid-key (key-ok k)}}
+  (held-is e k :leaf leaf 0u8))
+
+;; A tap-hold key is up, pending with its action, or holding its hold leaf.
+(defn- ^:total ^bool tap-hold-ok [^(& Engine) e ^u16 k ^u16 act ^u16 hold]
+  {:requires {:valid-key (key-ok k)}}
+  (or (and (up e k) (not (aget (. e :phys) (as usize k))) (not (pend-on e k act)))
+      (and (held-is e k :pending 0u16 0u8) (aget (. e :phys) (as usize k)) (pend-on e k act))
+      (and (hold-on e k hold) (aget (. e :phys) (as usize k)) (not (pend-on e k act)))))
+
+(defn- ^:total ^bool simple-ok [^(& Engine) e ^u16 k ^u16 leaf]
+  {:requires {:valid-key (key-ok k)}}
+  (and (= (aget (. e :phys) (as usize k)) (hold-on e k leaf))
+       (or (up e k) (hold-on e k leaf))))
+
+(defn- ^:total ^bool seen-ok [^(& RoderState) s ^usize k]
+  {:requires {:valid-key (< k lim/nkey)}}
+  (= (aget (. s :seen) k)
+     (and (> (aget (. (. s :e) :count) k) 0u8) (= (aget (. (. s :e) :supp) k) 0u8))))
+
+;; The app is told exactly what the refcounts say is down, never twice.
+(defn ^:total ^bool app-matches-seen [^(& RoderState) s]
+  (all (not (. s :bad))
+       (seen-ok s 0usize) (seen-ok s 1usize) (seen-ok s 2usize) (seen-ok s 3usize) (seen-ok s 4usize)
+       (seen-ok s 5usize) (seen-ok s 6usize) (seen-ok s 7usize) (seen-ok s 8usize) (seen-ok s 9usize)))
+
+;; With every key up nothing is down, pending or layered.
+(defn ^:total ^bool all-up-clean [^(& RoderState) s]
+  (let [e (. s :e)]
+    (or (> (. e :phys-n) 0u16)
+        (all (= (. e :pending) nil) (= (. e :stack-len) 0u8)
+             (not (aget (. s :seen) 5usize)) (not (aget (. s :seen) 6usize))
+             (not (aget (. s :seen) 7usize)) (not (aget (. s :seen) 8usize))
+             (not (aget (. s :seen) 9usize)) (not (aget (. s :seen) 3usize))
+             (not (aget (. s :seen) 4usize))))))
+
+;; Inductive strengthening: each key's held state, the pending tap-hold, the
+;; layer stack and every refcount follow from which roles are held, so Z3
+;; proves preservation in one step. dropped = 0 says no table ever filled.
+(defn ^:total ^bool roder-structural-inv [^(& RoderState) s]
+  (let [e (. s :e)
+        x-self (hold-on e key-x self-leaf)
+        x-unmod (held-is e key-x :leaf act-unmod 1u8)
+        m-on (hold-on e key-m act-layer)
+        t-hold (hold-on e key-t 2u16)
+        s-hold (hold-on e key-s 4u16)]
+    (all (tap-hold-ok e key-t act-th-t 2u16)
+         (tap-hold-ok e key-s act-th-s 4u16)
+         (simple-ok e key-m act-layer)
+         (= (aget (. e :phys) 3usize) (or x-self x-unmod))
+         (or (up e key-x) x-self x-unmod)
+         (simple-ok e key-a self-leaf)
+         (if-some [p (. e :pending)] (or (pend-on e key-t act-th-t) (pend-on e key-s act-th-s)) true)
+         (up e 5u16) (up e 6u16) (up e 7u16) (up e 8u16) (up e 9u16)
+         (not (aget (. e :phys) 5usize)) (not (aget (. e :phys) 6usize)) (not (aget (. e :phys) 7usize))
+         (not (aget (. e :phys) 8usize)) (not (aget (. e :phys) 9usize))
+         (= (. e :phys-n)
+            (as u16 (+ (b2u (aget (. e :phys) 0usize)) (b2u (aget (. e :phys) 1usize)) (b2u (aget (. e :phys) 2usize))
+                       (b2u (aget (. e :phys) 3usize)) (b2u (aget (. e :phys) 4usize)))))
+         (= (. e :stack-len) (b2u m-on))
+         (if m-on (all (= (. (aget (. e :stack) 0usize) :key) key-m) (= (. (aget (. e :stack) 0usize) :layer) 1u8)) true)
+         (= (aget (. e :count) 0usize) 0u8) (= (aget (. e :count) 1usize) 0u8) (= (aget (. e :count) 2usize) 0u8)
+         (= (aget (. e :count) 3usize) (b2u (or x-self x-unmod)))
+         (= (aget (. e :count) 4usize) (b2u (hold-on e key-a self-leaf)))
+         (= (aget (. e :count) 5usize) 0u8)
+         (= (aget (. e :count) 6usize) (+ (b2u t-hold) (b2u x-unmod)))
+         (= (aget (. e :count) 7usize) 0u8)
+         (= (aget (. e :count) 8usize) (b2u s-hold))
+         (= (aget (. e :count) 9usize) (b2u m-on))
+         (= (aget (. e :supp) 9usize) (b2u x-unmod))
+         (= (aget (. e :supp) 0usize) 0u8) (= (aget (. e :supp) 1usize) 0u8) (= (aget (. e :supp) 2usize) 0u8)
+         (= (aget (. e :supp) 3usize) 0u8) (= (aget (. e :supp) 4usize) 0u8) (= (aget (. e :supp) 5usize) 0u8)
+         (= (aget (. e :supp) 6usize) 0u8) (= (aget (. e :supp) 7usize) 0u8) (= (aget (. e :supp) 8usize) 0u8)
+         (= (. e :delayed-len) 0u8) (= (. e :out-len) 0u16) (= (. e :app) 0u8)
+         (not (. e :escaped)) (= (. e :dropped) 0u32))))
 
 (defmachine RoderMachine
   {:state RoderState
    :init roder-init
-   :invariant [no-protocol-bad app-matches-seen all-up-clean roder-structural-inv]
+   :invariant [app-matches-seen all-up-clean roder-structural-inv]
    :actions {:press press-key
              :release release-key
              :timeout on-timeout

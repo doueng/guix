@@ -2,59 +2,43 @@ const std = @import("std");
 const assert = std.debug.assert;
 const edn = @import("edn.zig");
 const keys = @import("keys.zig");
+const malm = @import("roder_engine_malm.zig");
 
-pub const max_key = 768;
-pub const max_layers = 16;
-pub const max_apps = 16;
-pub const max_actions = 512;
-pub const max_pool = 1024;
-pub const max_cases = 128;
-pub const max_steps = 128;
+// Table sizes and loop caps live in limits.malm, shared with the engine.
+const lim = @import("limits/limits_malm.zig");
+pub const max_key = lim.nkey;
+pub const max_layers = lim.nlayers;
+pub const max_apps = lim.napp_cases;
+pub const max_actions = lim.nactions;
+pub const max_pool = lim.npool;
+pub const max_cases = lim.ncases;
+pub const max_steps = lim.nsteps;
+pub const max_list = lim.nlist;
 pub const max_classes = 32;
 pub const max_mods = 16;
-pub const max_mod_keys = 8;
+pub const max_mod_keys = lim.nmods;
 
-pub const Tag = enum(u8) { none, key, chord, tap_hold, while_held, unmod, fork, app, macro };
-
-pub const Span = struct { start: u16 = 0, len: u16 = 0 };
-
-pub const Action = struct {
-    tag: Tag,
-    key: u16 = 0,
-    list: Span = .{},
-    mods: Span = .{},
-    a: u16 = 0,
-    b: u16 = 0,
-    layer: u8 = 0,
-};
-
-pub const Case = struct { app: u8, action: u16 };
-pub const Step = struct { action: u16 = 0, ms: u16 = 0 };
+// The engine's tables are roder_engine.malm's, so the compiler fills the
+// very struct the Malm transitions read.
+pub const Tag = malm.Tag;
+pub const Span = malm.Span;
+pub const Action = malm.Action;
+pub const Case = malm.Case;
+pub const Step = malm.Step;
+pub const Tables = malm.Tables;
 pub const Class = struct { class: []const u8, app: u8 };
 
 pub const unmapped: u16 = 0;
 
 pub const Config = struct {
-    layers: [max_layers][max_key]u16 = undefined,
+    t: Tables = .{ .layers = undefined, .actions = undefined, .pool = undefined, .cases = undefined, .steps = undefined },
     layer_names: [max_layers][]const u8 = undefined,
-    layer_count: u8 = 0,
     app_names: [max_apps][]const u8 = undefined,
-    app_count: u8 = 0,
-    actions: [max_actions]Action = undefined,
-    action_count: u16 = 0,
-    pool: [max_pool]u16 = undefined,
-    pool_len: u16 = 0,
-    cases: [max_cases]Case = undefined,
-    case_count: u16 = 0,
-    steps: [max_steps]Step = undefined,
-    step_count: u16 = 0,
     classes: [max_classes]Class = undefined,
     class_count: u8 = 0,
     mod_names: [max_mods][]const u8 = undefined,
     mod_spans: [max_mods]Span = undefined,
     mod_count: u8 = 0,
-    hold_ms: u32 = 200,
-    escape: Span = .{},
     device: []const u8 = "",
     trackpad: []const u8 = "",
     err: [160]u8 = undefined,
@@ -62,13 +46,13 @@ pub const Config = struct {
     err_at: u32 = 0,
 
     pub fn span(cfg: *const Config, s: Span) []const u16 {
-        assert(s.start + s.len <= cfg.pool_len);
-        return cfg.pool[s.start..][0..s.len];
+        assert(s.start + s.len <= cfg.t.pool_len);
+        return cfg.t.pool[s.start..][0..s.len];
     }
 
     pub fn action(cfg: *const Config, i: u16) *const Action {
-        assert(i < cfg.action_count);
-        return &cfg.actions[i];
+        assert(i < cfg.t.action_count);
+        return &cfg.t.actions[i];
     }
 
     pub fn appFor(cfg: *const Config, class: []const u8) u8 {
@@ -79,14 +63,14 @@ pub const Config = struct {
     }
 
     pub fn appNamed(cfg: *const Config, name: []const u8) ?u8 {
-        for (cfg.app_names[0..cfg.app_count], 0..) |n, i| {
+        for (cfg.app_names[0..cfg.t.app_count], 0..) |n, i| {
             if (std.mem.eql(u8, n, name)) return @intCast(i);
         }
         return null;
     }
 
     pub fn layerNamed(cfg: *const Config, name: []const u8) ?u8 {
-        for (cfg.layer_names[0..cfg.layer_count], 0..) |n, i| {
+        for (cfg.layer_names[0..cfg.t.layer_count], 0..) |n, i| {
             if (std.mem.eql(u8, n, name)) return @intCast(i);
         }
         return null;
@@ -135,18 +119,19 @@ const Compiler = struct {
     }
 
     fn poolPush(c: *Compiler, at: u32, v: u16) CompileError!void {
-        if (c.cfg.pool_len == max_pool) return c.fail(at, "more than {d} keys in lists", .{max_pool});
-        c.cfg.pool[c.cfg.pool_len] = v;
-        c.cfg.pool_len += 1;
+        if (c.cfg.t.pool_len == max_pool) return c.fail(at, "more than {d} keys in lists", .{max_pool});
+        c.cfg.t.pool[c.cfg.t.pool_len] = v;
+        c.cfg.t.pool_len += 1;
     }
 
     fn keyList(c: *Compiler, first: u16) CompileError!Span {
-        const start = c.cfg.pool_len;
+        const start = c.cfg.t.pool_len;
         var it = first;
         while (it != edn.none) : (it = c.n(it).next) {
             try c.poolPush(c.n(it).at, try c.key(it));
         }
-        return .{ .start = start, .len = c.cfg.pool_len - start };
+        if (c.cfg.t.pool_len - start > max_list) return c.fail(c.n(first).at, "a key list has at most {d} keys", .{max_list});
+        return .{ .start = start, .len = c.cfg.t.pool_len - start };
     }
 
     fn modsNamed(c: *Compiler, i: u16) CompileError!Span {
@@ -159,10 +144,10 @@ const Compiler = struct {
     }
 
     fn push(c: *Compiler, at: u32, a: Action) CompileError!u16 {
-        if (c.cfg.action_count == max_actions) return c.fail(at, "more than {d} actions", .{max_actions});
-        c.cfg.actions[c.cfg.action_count] = a;
-        c.cfg.action_count += 1;
-        return c.cfg.action_count - 1;
+        if (c.cfg.t.action_count == max_actions) return c.fail(at, "more than {d} actions", .{max_actions});
+        c.cfg.t.actions[c.cfg.t.action_count] = a;
+        c.cfg.t.action_count += 1;
+        return c.cfg.t.action_count - 1;
     }
 
     fn nth(c: *Compiler, v: u16, k: u16) u16 {
@@ -237,19 +222,19 @@ const Compiler = struct {
                 count += 1;
             }
             const default = try c.act(c.nth(i, 2), depth + 1, branch(ctx));
-            if (c.cfg.case_count + count > max_cases) return c.fail(node.at, "more than {d} app cases", .{max_cases});
-            const start = c.cfg.case_count;
-            @memcpy(c.cfg.cases[start..][0..count], built[0..count]);
-            c.cfg.case_count += count;
+            if (c.cfg.t.case_count + count > max_cases) return c.fail(node.at, "more than {d} app cases", .{max_cases});
+            const start = c.cfg.t.case_count;
+            @memcpy(c.cfg.t.cases[start..][0..count], built[0..count]);
+            c.cfg.t.case_count += count;
             return c.push(node.at, .{ .tag = .app, .a = default, .list = .{ .start = start, .len = count } });
         }
         if (std.mem.eql(u8, form, "macro")) {
             if (ctx == .leaf or ctx == .macro_step) return c.fail(node.at, "a macro cannot be a tap-hold branch or a macro step", .{});
-            var built: [32]Step = undefined;
+            var built: [lim.nmacro]Step = undefined;
             var count: u16 = 0;
             var it = head.next;
             while (it != edn.none) : (it = c.n(it).next) {
-                if (count == built.len) return c.fail(c.n(it).at, "a macro has at most 32 steps", .{});
+                if (count == built.len) return c.fail(c.n(it).at, "a macro has at most {d} steps", .{built.len});
                 if (c.n(it).kind == .int) {
                     const ms = c.n(it).int;
                     if (ms <= 0 or ms > 5000) return c.fail(c.n(it).at, "a macro pause is 1 to 5000 ms", .{});
@@ -261,10 +246,10 @@ const Compiler = struct {
                 count += 1;
             }
             if (count == 0) return c.fail(node.at, "empty macro", .{});
-            if (c.cfg.step_count + count > max_steps) return c.fail(node.at, "more than {d} macro steps", .{max_steps});
-            const start = c.cfg.step_count;
-            @memcpy(c.cfg.steps[start..][0..count], built[0..count]);
-            c.cfg.step_count += count;
+            if (c.cfg.t.step_count + count > max_steps) return c.fail(node.at, "more than {d} macro steps", .{max_steps});
+            const start = c.cfg.t.step_count;
+            @memcpy(c.cfg.t.steps[start..][0..count], built[0..count]);
+            c.cfg.t.step_count += count;
             return c.push(node.at, .{ .tag = .macro, .list = .{ .start = start, .len = count } });
         }
         const list = try c.keyList(node.first);
@@ -277,15 +262,15 @@ pub fn compile(cfg: *Config, doc: *const edn.Doc) CompileError!void {
     var c: Compiler = .{ .cfg = cfg, .doc = doc };
     const root = doc.root;
     if (doc.node(root).kind != .map) return c.fail(0, "remap.edn is a map", .{});
-    cfg.actions[0] = .{ .tag = .none };
-    cfg.action_count = 1;
+    cfg.t.actions[0] = .{ .tag = .none };
+    cfg.t.action_count = 1;
 
     if (field(doc, root, "device", .string)) |d| cfg.device = doc.node(d).text;
     if (field(doc, root, "trackpad", .string)) |d| cfg.trackpad = doc.node(d).text;
     if (field(doc, root, "hold-ms", .int)) |h| {
         const ms = doc.node(h).int;
         if (ms < 50 or ms > 2000) return c.fail(doc.node(h).at, ":hold-ms is 50 to 2000", .{});
-        cfg.hold_ms = @intCast(ms);
+        cfg.t.hold_ms = @intCast(ms);
     }
 
     if (field(doc, root, "mods", .map)) |m| {
@@ -302,12 +287,12 @@ pub fn compile(cfg: *Config, doc: *const edn.Doc) CompileError!void {
     }
 
     if (field(doc, root, "escape", .vector)) |e| {
-        cfg.escape = try c.keyList(doc.node(e).first);
+        cfg.t.escape = try c.keyList(doc.node(e).first);
     }
-    if (cfg.escape.len == 0 or cfg.escape.len > 4) return c.fail(0, ":escape names 1 to 4 keys", .{});
+    if (cfg.t.escape.len == 0 or cfg.t.escape.len > 4) return c.fail(0, ":escape names 1 to 4 keys", .{});
 
     cfg.app_names[0] = "base";
-    cfg.app_count = 1;
+    cfg.t.app_count = 1;
     if (field(doc, root, "apps", .map)) |m| {
         var it = doc.node(m).first;
         while (it != edn.none) : (it = doc.node(doc.node(it).next).next) {
@@ -316,10 +301,10 @@ pub fn compile(cfg: *Config, doc: *const edn.Doc) CompileError!void {
             if (class.kind != .string or app.kind != .keyword)
                 return c.fail(class.at, ":apps maps a window class string to an app keyword", .{});
             const id = cfg.appNamed(app.text) orelse blk: {
-                if (cfg.app_count == max_apps) return c.fail(app.at, "too many apps", .{});
-                cfg.app_names[cfg.app_count] = app.text;
-                cfg.app_count += 1;
-                break :blk cfg.app_count - 1;
+                if (cfg.t.app_count == max_apps) return c.fail(app.at, "too many apps", .{});
+                cfg.app_names[cfg.t.app_count] = app.text;
+                cfg.t.app_count += 1;
+                break :blk cfg.t.app_count - 1;
             };
             if (cfg.class_count == max_classes) return c.fail(class.at, "too many window classes", .{});
             cfg.classes[cfg.class_count] = .{ .class = class.text, .app = id };
@@ -330,16 +315,16 @@ pub fn compile(cfg: *Config, doc: *const edn.Doc) CompileError!void {
     const layers = field(doc, root, "layers", .map) orelse return c.fail(0, "no :layers map", .{});
     if (doc.get(layers, "base") == edn.none) return c.fail(doc.node(layers).at, "no :base layer", .{});
     cfg.layer_names[0] = "base";
-    cfg.layer_count = 1;
+    cfg.t.layer_count = 1;
     var it = doc.node(layers).first;
     while (it != edn.none) : (it = doc.node(doc.node(it).next).next) {
         const name = doc.node(it).text;
         if (std.mem.eql(u8, name, "base")) continue;
-        if (cfg.layer_count == max_layers) return c.fail(doc.node(it).at, "more than {d} layers", .{max_layers});
-        cfg.layer_names[cfg.layer_count] = name;
-        cfg.layer_count += 1;
+        if (cfg.t.layer_count == max_layers) return c.fail(doc.node(it).at, "more than {d} layers", .{max_layers});
+        cfg.layer_names[cfg.t.layer_count] = name;
+        cfg.t.layer_count += 1;
     }
-    for (0..cfg.layer_count) |l| @memset(&cfg.layers[l], unmapped);
+    for (0..cfg.t.layer_count) |l| @memset(&cfg.t.layers[l], unmapped);
     it = doc.node(layers).first;
     while (it != edn.none) : (it = doc.node(doc.node(it).next).next) {
         const l = cfg.layerNamed(doc.node(it).text).?;
@@ -348,8 +333,8 @@ pub fn compile(cfg: *Config, doc: *const edn.Doc) CompileError!void {
         var kv = doc.node(m).first;
         while (kv != edn.none) : (kv = doc.node(doc.node(kv).next).next) {
             const k = try c.key(kv);
-            if (cfg.layers[l][k] != unmapped) return c.fail(doc.node(kv).at, "key :{s} twice in a layer", .{doc.node(kv).text});
-            cfg.layers[l][k] = try c.act(doc.node(kv).next, 0, .top);
+            if (cfg.t.layers[l][k] != unmapped) return c.fail(doc.node(kv).at, "key :{s} twice in a layer", .{doc.node(kv).text});
+            cfg.t.layers[l][k] = try c.act(doc.node(kv).next, 0, .top);
         }
     }
 }

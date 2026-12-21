@@ -6,7 +6,8 @@ Zig key remapper and synthetic input daemon for M1 (`desktop/configs/keybindings
 
 - `src/edn.zig`: zero-copy EDN tokenizer.
 - `src/config.zig`: compiles `remap.edn` into fixed per-key/layer tables.
-- `src/engine.zig`: pure static state machine (remaps, layers, tap-hold, app layers, macros).
+- `src/roder_engine.malm`: the engine (remaps, layers, tap-hold, fork and app choices, unmod, macros, escape chord), and `RoderMachine`, which Z3, Quint and a property test check over the same functions. `src/roder_engine_malm.zig` is its `malm emit-module` output; `src/engine.zig` binds it to a compiled config.
+- `src/limits/limits.malm` / `verify/small/limits.malm`: table sizes and loop bounds. The daemon builds with the real ones, while the proofs run on the small ones.
 - `src/daemon.zig` / `src/synth.zig`: `roder run`, io_uring loop, watchdog, escape chord, socket requests.
 - `src/sim.zig` / `src/bench.zig` / `bench/`: simulator, live latency bench, engine microbenchmarks.
 
@@ -28,6 +29,7 @@ Safety: crash drops fd grab; 500 ms watchdog ungrabs; Left Ctrl+Space+Escape tog
 
     snabb check
     cd bench && zig build bench|perf|check-allocations|profile
-    snabb verify:quint
+    malm emit-module src/roder_engine.malm -I src/limits -o src/roder_engine_malm.zig --fmt
+    snabb ../checks/malm-verify.bb --fresh src/roder_engine.malm -I verify/small --emit-I src/limits
     snabb live.bb status|standby|measure|swap|crash|escape|rollback|soak
     test-display -- snabb e2e.bb

@@ -18,8 +18,8 @@ test "more than max_stack simultaneous while-held keys do not panic" {
     var e = engine.Engine.init(&c);
     const ks = [_]u16{ 30, 48, 46, 32, 18, 33, 34, 35, 23 }; // a b c d e f g h i
     for (ks, 0..) |k, idx| e.feed(k, true, idx);
-    try std.testing.expectEqual(@as(u8, engine.max_stack), e.stack_len);
-    try std.testing.expectEqual(@as(u32, 1), e.dropped);
+    try std.testing.expectEqual(@as(u8, engine.max_stack), e.m.stack_len);
+    try std.testing.expectEqual(@as(u32, 1), e.m.dropped);
     for (ks, 0..) |k, idx| e.feed(k, false, 100 + idx);
     try std.testing.expect(e.idle());
 }

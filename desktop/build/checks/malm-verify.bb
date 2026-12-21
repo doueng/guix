@@ -4,6 +4,9 @@
 ;; --fresh also requires each module's checked-in <name>_malm.zig to equal a fresh
 ;; `malm emit-module --fmt`, so the Zig a daemon runs is the Zig Z3 and Quint checked
 ;; (needs zig: MALM_ZIG or zig on PATH).
+;; A module built at two sizes (roder: real limits for the daemon, small ones
+;; for the proofs) names its include dirs after the file: -I DIR for verify and
+;; quint, --emit-I DIR for the freshness emit.
 (ns malm-verify
   (:require [babashka.fs :as fs]
             [clojure.java.shell :as sh]
@@ -22,28 +25,46 @@
     (flush)
     (zero? (:exit r))))
 
-(defn fresh? [malm f]
-  (let [checked-in (str/replace f #"\.malm$" "_malm.zig")
+(defn incs [flag dirs] (mapcat (fn [d] [flag d]) dirs))
+
+(defn fresh? [malm {:keys [file emit-inc]}]
+  (let [checked-in (str/replace file #"\.malm$" "_malm.zig")
         out (str (fs/create-temp-file {:suffix ".zig"}))]
     (try
       (cond
         (not (fs/exists? checked-in))
-        (do (println (str "FAIL " f ": no checked-in " checked-in)) false)
-        (not (run-cmd malm ["emit-module" f "-o" out "--fmt"])) false
+        (do (println (str "FAIL " file ": no checked-in " checked-in)) false)
+        (not (run-cmd malm (concat ["emit-module" file] (incs "-I" emit-inc) ["-o" out "--fmt"]))) false
         (not= (slurp out) (slurp checked-in))
-        (do (println (str "FAIL " checked-in " is stale: run malm emit-module " f " -o " checked-in " --fmt")) false)
+        (do (println (str "FAIL " checked-in " is stale: run malm emit-module " file
+                          (str/join (map #(str " -I " %) emit-inc)) " -o " checked-in " --fmt"))
+            false)
         :else (do (println (str "fresh " checked-in)) true))
       (finally (fs/delete-if-exists out)))))
 
+(defn parse-args
+  "FILE [-I DIR] [--emit-I DIR] ... into one map per file."
+  [args]
+  (loop [[a b & more :as xs] args acc []]
+    (cond
+      (empty? xs) acc
+      (and (#{"-I" "--emit-I"} a) (empty? acc))
+      (throw (ex-info (str a " must follow the .malm file it applies to") {}))
+      (= a "-I") (recur more (update-in acc [(dec (count acc)) :inc] conj b))
+      (= a "--emit-I") (recur more (update-in acc [(dec (count acc)) :emit-inc] conj b))
+      :else (recur (rest xs) (conj acc {:file a :inc [] :emit-inc []})))))
+
 (let [fresh-flag (some #{"--fresh"} *command-line-args*)
-      files (remove #{"--fresh"} *command-line-args*)
+      mods (parse-args (remove #{"--fresh"} *command-line-args*))
       malm (find-malm)]
-  (when (empty? files)
-    (binding [*out* *err*] (println "usage: malm-verify.bb [--fresh] FILE.malm ..."))
+  (when (empty? mods)
+    (binding [*out* *err*] (println "usage: malm-verify.bb [--fresh] FILE.malm [-I DIR] [--emit-I DIR] ..."))
     (System/exit 2))
-  (let [ok? (every? (fn [f]
-                      (and (or (not fresh-flag) (fresh? malm f))
-                           (run-cmd malm ["verify" f])
-                           (run-cmd malm ["quint" f])))
-                    files)]
+  (let [ok? (every? (fn [{:keys [file inc] :as m}]
+                      (and (or (not fresh-flag) (fresh? malm m))
+                           (run-cmd malm (concat ["verify" file] (incs "-I" inc)))
+                           ;; malm quint needs a machine; a constants-only module has none.
+                           (or (not (str/includes? (slurp file) "(defmachine"))
+                               (run-cmd malm (concat ["quint" file] (incs "-I" inc))))))
+                    mods)]
     (System/exit (if ok? 0 1))))

@@ -1,11 +1,3 @@
-{:paths ["test" "../quint/src"]
- :tasks {check {:doc "Build, unit tests, remap.edn, its chords through roder sim and the property tests (about a minute; make test)."
-                :task (shell "snabb check.bb")}
-         verify:quint {:doc "verify/quint: typecheck, tests and a seeded simulation (seconds; make test)."
-                       :requires ([babashka.fs :as fs] [quint.checks])
-                       :task (apply quint.checks/-main (str (fs/path (fs/parent (System/getProperty "babashka.config")) "verify" "quint"))
-                                    "--quick" *command-line-args*)}
-         verify:quint-mc {:doc "Model-check verify/quint with TLC over every state (make verify)."
-                          :requires ([babashka.fs :as fs] [quint.checks])
-                          :task (apply quint.checks/-main (str (fs/path (fs/parent (System/getProperty "babashka.config")) "verify" "quint"))
-                                       "--mc" *command-line-args*)}}}
+{:paths ["test"]
+ :tasks {check {:doc "Build, unit tests, the 10k-seed simulation, Malm proofs and freshness, microbenchmarks, remap.edn, its chords through roder sim and the property tests (a few minutes; make test)."
+                :task (shell "snabb check.bb")}}}

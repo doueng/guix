@@ -65,7 +65,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
             std.debug.print("engine: {d} key events, {d} ns each on average\n", .{ sim.engine_events, sim.engine_ns / sim.engine_events });
     } else if (std.mem.eql(u8, cmd, "check")) {
         try load(path);
-        std.debug.print("{s}: {d} layers, {d} apps, {d} actions, {d} window classes\n", .{ path, cfg.layer_count, cfg.app_count, cfg.action_count, cfg.class_count });
+        std.debug.print("{s}: {d} layers, {d} apps, {d} actions, {d} window classes\n", .{ path, cfg.t.layer_count, cfg.t.app_count, cfg.t.action_count, cfg.class_count });
     } else if (std.mem.eql(u8, cmd, "run")) {
         var fallback: ?[]const u8 = null;
         var run_args: [64][]const u8 = undefined;

@@ -383,11 +383,9 @@
   {:name "roder"
    :paths ["desktop/build/roder/**" "desktop/configs/keybindings/remap.edn"
            "modules/engstrand/packages/roder.scm" "modules/engstrand/features/input.scm"]
-   :checks ["cd desktop/build/roder && FAST=1 snabb check" "cd desktop/build/roder && snabb verify:quint"
-            "snabb desktop/build/checks/malm-verify.bb desktop/build/roder/src/roder_engine.malm"
+   :checks ["cd desktop/build/roder && FAST=1 snabb check"
             "cd desktop/build/pbt && snabb replay roder-engine"]
-   :slow ["cd desktop/build/roder && snabb check" "cd desktop/build/roder && snabb verify:quint-mc"
-          "test-display -- snabb desktop/build/roder/e2e.bb"]}
+   :slow ["cd desktop/build/roder && snabb check" "test-display -- snabb desktop/build/roder/e2e.bb"]}
   {:name "roder-restart-input"
    :paths ["desktop/build/roder/restart-input.bb" "modules/engstrand/packages/segel.scm"]
    :slow ["snabb desktop/build/roder/restart-input.bb"]}
@@ -433,7 +431,7 @@
    :checks ["snabb desktop/build/desktop-scripts/test.bb"]}
   {:name "malm verify"
    :paths ["desktop/build/checks/malm-verify.bb"]
-   :checks ["snabb desktop/build/checks/malm-verify.bb desktop/build/obs-sampler/src/sched_policy_core.malm desktop/build/root-helper/src/policy.malm desktop/build/beatdrop/pw/src/sink_policy.malm desktop/build/roder/src/roder_engine.malm desktop/build/biogate/src/cap_policy.malm desktop/build/biogate/src/sao_session.malm"]}
+   :checks ["snabb desktop/build/checks/malm-verify.bb desktop/build/obs-sampler/src/sched_policy_core.malm desktop/build/root-helper/src/policy.malm desktop/build/beatdrop/pw/src/sink_policy.malm desktop/build/roder/src/roder_engine.malm -I desktop/build/roder/verify/small desktop/build/biogate/src/cap_policy.malm desktop/build/biogate/src/sao_session.malm"]}
   {:name "virke.sim DST"
    :paths ["desktop/bin/sim-hunter" "desktop/lib/sim/**" "desktop/build/sim/**"
            "desktop/build/roder/src/sim_dst_test.zig"]

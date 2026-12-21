@@ -51,13 +51,13 @@ pub fn run(cfg: *const config.Config, eng: *engine.Engine, input: []const u8, w:
 fn state(cfg: *const config.Config, eng: *const engine.Engine, w: *std.Io.Writer) std.Io.Writer.Error!void {
     var down: u32 = 0;
     var unmods: u32 = 0;
-    for (eng.count, eng.supp) |c, s| {
+    for (eng.m.count, eng.m.supp) |c, s| {
         if (c > 0 and s == 0) down += 1;
         if (s > 0) unmods += 1;
     }
-    const pending = if (eng.pending) |p| keys.sim_names[p.key] else "-";
-    const layer = if (eng.stack_len > 0) cfg.layer_names[eng.stack[eng.stack_len - 1].layer] else "base";
-    try w.print("st:{s} {s} {s} {d} {d}\n", .{ pending, layer, cfg.app_names[eng.app], down, unmods });
+    const pending = if (eng.m.pending) |p| keys.sim_names[p.key] else "-";
+    const layer = if (eng.topLayer()) |l| cfg.layer_names[l] else "base";
+    try w.print("st:{s} {s} {s} {d} {d}\n", .{ pending, layer, cfg.app_names[eng.m.app], down, unmods });
 }
 
 fn bad(w: *std.Io.Writer, tok: []const u8) Error {

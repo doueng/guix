@@ -48,7 +48,7 @@ const Compile = struct {
     fn op(c: *Compile) !void {
         try c.doc.parse(remap.src);
         try roder.config.compile(&c.cfg, &c.doc);
-        bench.keep(c.cfg.app_count);
+        bench.keep(c.cfg.t.app_count);
     }
 };
 

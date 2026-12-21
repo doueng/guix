@@ -225,7 +225,7 @@ pub fn run(o: Options) !void {
     const dog = try std.Thread.spawn(.{ .stack_size = 64 * 1024 }, watchdog, .{});
     dog.detach();
 
-    log("roder: {s}, {d} layers, {d} apps; socket {s} (io_uring)", .{ o.config_path, cfg.layer_count, cfg.app_count, socket_path });
+    log("roder: {s}, {d} layers, {d} apps; socket {s} (io_uring)", .{ o.config_path, cfg.t.layer_count, cfg.t.app_count, socket_path });
     tryGrab(&st);
     stage = "loop";
 
@@ -323,7 +323,7 @@ fn maybeFlushFacts(st: *State, now_ms: u64) void {
     const eid = facts.entityId("roder/daemon", "local");
     const eng = st.o.eng;
     const cfg = st.o.cfg;
-    const top = if (eng.stack_len > 0) cfg.layer_names[eng.stack[eng.stack_len - 1].layer] else "base";
+    const top = if (eng.topLayer()) |l| cfg.layer_names[l] else "base";
     _ = r.pushInt(tx_ns, eid, "roder", "latency-p50-us", @intCast(lat.quantile(50)), .assert);
     _ = r.pushInt(tx_ns, eid, "roder", "latency-p99-us", @intCast(lat.quantile(99)), .assert);
     _ = r.pushInt(tx_ns, eid, "roder", "key-bucket", @intCast(delta_keys), .assert);
@@ -490,6 +490,9 @@ fn tryGrab(st: *State) void {
 
 fn ungrab(st: *State, why: []const u8) void {
     st.o.eng.releaseAll();
+    // The releases of keys still down now go to the system, so without this
+    // the engine stays non-idle after a regrab and a reload never swaps.
+    st.o.eng.forgetPhys();
     flushSync(st);
     for (&st.sources) |*s| {
         if (s.fd < 0 or !s.grabbed) continue;
@@ -539,11 +542,9 @@ fn handleSource(st: *State, i: u8, gen: u16, res: i32) void {
         st.o.eng.feed(ev.code, ev.value == 1, ev.ms());
         flush(st);
         if (i == 0) lat.add(sys.nowUs() -| ev.us());
-        if (st.o.eng.escaped) {
-            st.o.eng.escaped = false;
+        if (st.o.eng.takeEscaped()) {
             st.want_grab = false;
             ungrab(st, "escape chord");
-            st.o.eng.phys = @TypeOf(st.o.eng.phys).empty;
             escape_down = @TypeOf(escape_down).empty;
         }
     }
@@ -579,7 +580,7 @@ var escape_down = std.StaticBitSet(config.max_key).empty;
 fn watchEscape(st: *State, code: u16, down: bool) void {
     if (code >= config.max_key) return;
     escape_down.setValue(code, down);
-    const keys = st.o.cfg.span(st.o.cfg.escape);
+    const keys = st.o.cfg.span(st.o.cfg.t.escape);
     for (keys) |k| if (!escape_down.isSet(k)) return;
     if (!st.want_grab) {
         st.want_grab = true;
@@ -590,9 +591,8 @@ fn watchEscape(st: *State, code: u16, down: bool) void {
 fn resync(st: *State, f: i32, t: u64) void {
     var bits: [96]u8 = undefined;
     sys.keysDown(f, &bits) catch return;
-    var it = st.o.eng.phys.iterator(.{});
-    while (it.next()) |k| {
-        if (bits[k / 8] & (@as(u8, 1) << @intCast(k % 8)) == 0) st.o.eng.feed(@intCast(k), false, t);
+    for (0..config.max_key) |k| {
+        if (st.o.eng.isDown(@intCast(k)) and bits[k / 8] & (@as(u8, 1) << @intCast(k % 8)) == 0) st.o.eng.feed(@intCast(k), false, t);
     }
     flush(st);
 }
@@ -712,12 +712,12 @@ fn reload(st: *State, msg: []u8) []const u8 {
 
 fn swap(st: *State) void {
     assert(st.o.eng.idle());
-    const app = st.o.eng.app;
+    const app = st.o.eng.m.app;
     std.mem.swap(config.Config, st.o.cfg, &spare_cfg);
     std.mem.swap(edn.Doc, st.o.doc, &spare_doc);
     std.mem.swap([]const u8, &live_src, &spare_src);
     st.o.eng.* = engine.Engine.init(st.o.cfg);
-    st.o.eng.app = if (app < st.o.cfg.app_count) app else 0;
+    st.o.eng.focus(app);
     st.spare_ready = false;
     log("roder: config reloaded", .{});
 }
@@ -783,17 +783,17 @@ fn request(st: *State, line: []const u8, msg: []u8) []const u8 {
     if (std.mem.eql(u8, verb, "focus")) {
         st.sensitive_focus = facts.privacy.isSensitiveFocus(arg, "");
         eng.focus(cfg.appFor(arg));
-        return std.fmt.bufPrint(msg, "ok {s}", .{cfg.app_names[eng.app]}) catch "ok";
+        return std.fmt.bufPrint(msg, "ok {s}", .{cfg.app_names[eng.m.app]}) catch "ok";
     }
     if (std.mem.eql(u8, verb, "app")) {
         eng.focus(cfg.appNamed(arg) orelse return "error: no such app");
         return "ok";
     }
     if (std.mem.eql(u8, verb, "state")) {
-        const top = if (eng.stack_len > 0) cfg.layer_names[eng.stack[eng.stack_len - 1].layer] else "base";
+        const top = if (eng.topLayer()) |l| cfg.layer_names[l] else "base";
         const idle: i64 = if (st.last_key_ms == 0) -1 else @intCast(sys.nowMs() -| st.last_key_ms);
         return std.fmt.bufPrint(msg, "ok app={s} layer={s} held={d} grabbed={} queued={d} dropped={d} trackpad={} idle_ms={d} keys={d} lat_p50_us={d} lat_p99_us={d} lat_max_us={d}", .{
-            cfg.app_names[eng.app], top,              eng.phys.count(), st.sources[0].grabbed, st.queue.len, eng.dropped, st.trackpad >= 0, idle,
+            cfg.app_names[eng.m.app], top,            eng.physCount(),  st.sources[0].grabbed, st.queue.len, eng.m.dropped, st.trackpad >= 0, idle,
             lat.n,                  lat.quantile(50), lat.quantile(99), lat.max,
         }) catch "ok";
     }
