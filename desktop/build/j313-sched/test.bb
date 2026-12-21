@@ -31,6 +31,10 @@
            (and (zero? (:exit r)) (str/includes? (:err r) "ops=j313_ops_partial"))
            (str (:out r) (:err r))))
 
+  (let [r (p/sh daemon "--verify")]
+    (check "j313-schedd --verify without CAP_BPF exits 77 (nothing verified), never 0"
+           (= 77 (:exit r)) (str (:exit r) " " (:err r))))
+
   (let [r (p/sh ctl "abi-check")
         m (when (zero? (:exit r)) (edn/read-string (:out r)))]
     (check "j313-schedctl abi-check reports exact 64B cache-line maps and 16KiB page"
@@ -51,6 +55,16 @@
                 (str/starts-with? (str/trim (:out r)) "{")
                 (str/ends-with? (str/trim (:out r)) "}"))
            (str (:out r) (:err r)))))
+
+;; The installed daemon through the real kernel verifier (load, no attach), via
+;; the NOPASSWD sudoers rule: a rejection here is the exit-78 crash-loop Shepherd
+;; would otherwise find. Without the rule (before `make system`) nothing is verified.
+(let [bin "/run/current-system/profile/bin/j313-schedd"
+      r (when (fs/exists? bin) (p/sh "sudo" "-n" bin "--verify"))]
+  (if (and r (str/includes? (:err r) "verify"))
+    (check "the installed j313-schedd passes the kernel verifier (--verify exits 0)"
+           (zero? (:exit r)) (str (:exit r) " " (:err r)))
+    (println "INFO installed j313-schedd not verified (no sudoers rule for --verify yet, or not installed)")))
 
 ;; The A/B gate's verdict, on a short real arm of whatever scheduler is live.
 ;; Oracle independent of bench.bb's code: this test reads sysfs for the live

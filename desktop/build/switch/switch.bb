@@ -300,6 +300,20 @@
           (activate-via-sudo! program))
       :else (die "system activation via cap-execd failed with exit" exit))))
 
+(defn j313-verify!
+  "Run the kernel verifier on a system's j313-schedd (--verify loads without attaching),
+  so a rejection fails the switch instead of Shepherd crash-looping and disabling the
+  service. sudo -n: the held sudo timestamp, or the NOPASSWD rule for the installed binary."
+  [system]
+  (let [bin (str system "/profile/bin/j313-schedd")
+        {:keys [exit err]} (when (fs/exists? bin) @(p/process {:out :string :err :string} "sudo" "-n" bin "--verify"))]
+    (case exit
+      nil {:skipped :no-j313-schedd}
+      0 {:verified bin}
+      78 (die "j313-verify: the kernel verifier rejected" bin "(Shepherd would crash-loop j313-schedd):" err)
+      (do (binding [*out* *err*] (println "switch: warning: j313-verify could not run" bin (str "(exit " exit "):") (str/trim err)))
+          {:unverified exit}))))
+
 (defn system-activate!
   [{:keys [activate]} {:keys [system] program :activate}]
   (if-not activate
@@ -307,7 +321,8 @@
         (record-verified! "system-verified" system)
         (span/record! "switch.reconfigure" (System/currentTimeMillis) 0
                       {:trace trace :parent root-id :attrs {:skipped true}}))
-    (do (step "reconfigure"
+    (do (when-not (biogate-ready?) (step "j313-verify" #(j313-verify! system)))
+        (step "reconfigure"
           (fn []
             (if (biogate-ready?)
               (activate-via-biogate! program system)
@@ -317,6 +332,7 @@
                 (binding [*out* *err*]
                   (println "switch: warning: the activated system" now "is not the checked build" system))))
             {:system system}))
+        (when (biogate-ready?) (step "j313-verify" #(j313-verify! "/run/current-system")))
         (step "fonts" refresh-fonts!))))
 
 (defn home-build!

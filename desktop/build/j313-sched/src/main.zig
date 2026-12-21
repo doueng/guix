@@ -23,6 +23,7 @@ const Config = struct {
     user_uid: u32 = 1000,
     partial: bool = false,
     dry_run: bool = false,
+    verify: bool = false,
 };
 
 var cfg: Config = .{};
@@ -46,6 +47,8 @@ fn parseArgs(init: std.process.Init.Minimal) !void {
             cfg.partial = true;
         } else if (std.mem.eql(u8, arg, "--dry-run")) {
             cfg.dry_run = true;
+        } else if (std.mem.eql(u8, arg, "--verify")) {
+            cfg.verify = true;
         } else if (std.mem.eql(u8, arg, "--pin-dir")) {
             cfg.pin_dir = it.next() orelse return error.Usage;
         } else if (std.mem.eql(u8, arg, "--handoff-socket")) {
@@ -215,7 +218,7 @@ fn monoNs() u64 {
 
 pub fn main(init: std.process.Init.Minimal) !void {
     parseArgs(init) catch {
-        logMsg("usage: j313-schedd [--pin-dir PATH] [--handoff-socket PATH] [--user-uid UID] [--partial] [--dry-run]", .{});
+        logMsg("usage: j313-schedd [--pin-dir PATH] [--handoff-socket PATH] [--user-uid UID] [--partial] [--dry-run | --verify]", .{});
         linux.exit_group(2);
     };
 
@@ -246,6 +249,23 @@ pub fn main(init: std.process.Init.Minimal) !void {
             }
         }
         logMsg("dry-run ok: ELF ({d} bytes), ops={s}, 5 pinned maps verified", .{ bpf_elf.len, active_ops_name });
+        return;
+    }
+
+    // --verify: run the kernel verifier on the active ops (bpf_object__load) and
+    // exit without attaching or pinning, so a rejection fails a check instead of
+    // crash-looping the Shepherd service.  Exit 77 means no CAP_BPF, so nothing was verified.
+    if (cfg.verify) {
+        const rc = c.bpf_object__load(obj);
+        if (rc == -@as(c_int, @intFromEnum(linux.E.PERM))) {
+            logMsg("verify: no CAP_BPF/CAP_SYS_ADMIN (run as root); nothing verified", .{});
+            linux.exit_group(77);
+        }
+        if (rc != 0) {
+            logMsg("ERROR: verify: bpf_object__load({s}) failed rc={d} (verifier rejected)", .{ active_ops_name, rc });
+            linux.exit_group(78);
+        }
+        logMsg("verify ok: kernel verifier accepted ops={s}; not attached", .{active_ops_name});
         return;
     }
 
