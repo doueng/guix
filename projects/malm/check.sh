@@ -12,7 +12,7 @@
 # quiet machine: snabb bench   (results/bench.edn).
 # Soak: MALM_PROPS=full PROPS_SCALE=20 ./check.sh. Replay: MALM_PROP_SEED=n.
 # Zig 0.17.1: MALM_ZIG=path, else zig on PATH, else snabb's zig.scm
-# (SNABB_DIR, default ../snabb) through guix shell.
+# (SNABB_DIR, default ../snabb, else ~/projects/snabb) through guix shell.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -24,6 +24,7 @@ if [ -z "${MALM_ZIG:-}" ]; then
   elif command -v guix >/dev/null; then
     SNABB_SCM="${SNABB_DIR:-../snabb}/zig.scm"
     [ -f "$SNABB_SCM" ] || SNABB_SCM="../../../snabb/zig.scm"
+    [ -f "$SNABB_SCM" ] || SNABB_SCM="$HOME/projects/snabb/zig.scm"
     MALM_ZIG=$(readlink -f "$(guix shell -e "(load \"$SNABB_SCM\")" -- sh -c 'command -v zig')")
   else echo 'no Zig: set MALM_ZIG'; exit 1; fi
 fi

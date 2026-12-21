@@ -313,21 +313,25 @@ int main(int argc, char **argv) {
                    :preflight pf})))))))))
 
 (defn send-swap-ipc!
-  "Dispatches a verified .so swap to a running segel or tern instance."
+  "Dispatches a verified .so swap to a running segel. Tern is static and
+  libc-free, so it loads no .so: for tern this asks every running Tern to
+  :refresh, which restarts each in place on a new tern build (files and
+  cursors back, through tern --resume or --restore), so rebuild tern first."
   [{:keys [host slot so socket]}]
   (case host
     "segel"
     (let [sock (or socket (System/getenv "SEGEL_SOCKET"))]
       (if-not (and sock (fs/exists? sock))
         {:sent false :reason "SEGEL_SOCKET not set or missing"}
-        (let [cmd (str "(segel.hotswap/swap! :" slot " " (pr-str so) ")\n")
-              r (sh/sh "segel" "ctl" (str/trim cmd))]
+        (let [cmd (str "(segel.main/hotswap-load! :" slot " " (pr-str so) ")")
+              r (sh/sh "segel" "ctl" cmd)]
           {:sent (zero? (:exit r)) :out (str/trim (:out r)) :err (str/trim (:err r))})))
     "tern"
     (let [rdir (str (or (System/getenv "XDG_RUNTIME_DIR") "/tmp") "/tern")]
       (fs/create-dirs rdir)
-      (spit (str rdir "/request.edn") (pr-str {:id (System/currentTimeMillis) :op :hotswap :slot (keyword slot) :path so}))
-      {:sent true :path (str rdir "/request.edn")})
+      (spit (str rdir "/request.edn") (pr-str {:id (str (System/currentTimeMillis) "-malm") :op :refresh}))
+      {:sent true :path (str rdir "/request.edn") :op :refresh
+       :note "tern restarts in place on a new tern build; it loads no .so"})
     {:sent false :reason "no --host specified"}))
 
 (defn watch-and-swap!
