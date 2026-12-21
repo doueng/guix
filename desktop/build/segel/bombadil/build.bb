@@ -17,13 +17,18 @@
 (when-not (and (fs/exists? (str out "/probe")) (fs/exists? (str out "/vkbd")))
   (fs/create-dirs out)
   (let [wtype-src (str/trim (:out (p/sh "guix" "build" "--source" "wtype")))
+        ;; slurp ships the wlr-layer-shell XML it speaks, so the probe's layer mode binds what slurp binds.
+        slurp-src (str/trim (:out (p/sh "guix" "build" "--source" "slurp")))
         script (str "set -e; cd " out "; WP=$(pkg-config --variable=pkgdatadir wayland-protocols); "
                     "VK=" wtype-src "/protocol/virtual-keyboard-unstable-v1.xml; "
+                    "LS=" slurp-src "/protocol/wlr-layer-shell-unstable-v1.xml; "
+                    "wayland-scanner client-header $LS wlr-layer-shell-unstable-v1-client-protocol.h; "
+                    "wayland-scanner private-code $LS wlr-layer-shell-protocol.c; "
                     "wayland-scanner client-header $WP/stable/xdg-shell/xdg-shell.xml xdg-shell-client-protocol.h; "
                     "wayland-scanner private-code $WP/stable/xdg-shell/xdg-shell.xml xdg-shell-protocol.c; "
                     "wayland-scanner client-header $VK virtual-keyboard-unstable-v1-client-protocol.h; "
                     "wayland-scanner private-code $VK virtual-keyboard-protocol.c; "
-                    "gcc -O1 -Wall -Wextra -I. " here "/probe.c xdg-shell-protocol.c $(pkg-config --cflags --libs wayland-client) -o probe.tmp; "
+                    "gcc -O1 -Wall -Wextra -I. " here "/probe.c xdg-shell-protocol.c wlr-layer-shell-protocol.c $(pkg-config --cflags --libs wayland-client) -o probe.tmp; "
                     "gcc -O1 -Wall -Wextra -I. " here "/vkbd.c virtual-keyboard-protocol.c $(pkg-config --cflags --libs wayland-client xkbcommon) -o vkbd.tmp; "
                     "mv probe.tmp probe; mv vkbd.tmp vkbd")
         r (p/sh "guix" "shell" "gcc-toolchain" "wayland" "wayland-protocols" "libxkbcommon" "pkg-config" "--" "sh" "-c" script)]

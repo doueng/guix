@@ -35,7 +35,7 @@
     (p/sh "kill" "-9" pid)))
 
 (defn -main []
-  (let [time-s (parse-long (opt "--time" "90"))
+  (let [time-s (parse-long (opt "--time" "180"))
         seed (opt "--seed" (str (rand-int 1000000)))
         reproduce (opt "--reproduce" nil)
         shrink (opt "--shrink" nil)

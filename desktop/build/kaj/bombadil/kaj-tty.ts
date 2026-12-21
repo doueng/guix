@@ -1,14 +1,7 @@
 import { always, eventually, now } from "@antithesishq/bombadil";
 import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
 
-type Reach = {
-  tabs: number;
-  sw: number;
-  tab1: number;
-  paste: number;
-  scroll: number;
-  inbox: number;
-};
+type Reach = Record<string, number>;
 
 type View = {
   head: string;
@@ -33,14 +26,11 @@ const view = extract((s): View => {
     head,
     bad,
     act,
-    reach: {
-      tabs: parseNum(rline, "tabs"),
-      sw: parseNum(rline, "switch"),
-      tab1: parseNum(rline, "tab1"),
-      paste: parseNum(rline, "paste"),
-      scroll: parseNum(rline, "scroll"),
-      inbox: parseNum(rline, "inbox"),
-    },
+    reach: Object.fromEntries(
+      ["tabs", "switch", "tab1", "paste", "scroll", "inbox", "reload", "restart", "pair", "nav", "select", "hints"].map(
+        (k) => [k, parseNum(rline, k)],
+      ),
+    ),
   };
 });
 
@@ -69,17 +59,38 @@ export const varvInboxHasGlassPair = always(
   () => !has("varv-inbox-no-glass-pair") && !has("varv-inbox-pair-leak"),
 );
 
+// Bug classes that reached the desk: a reload or a segel restart loses no
+// PTY, kaj reconnects to the restarted segel, a raised Tern pair tab keeps
+// the list focused and j/k move in it, a pointer drag copies the row, and
+// Cmd+Y's hints keep long URLs and thread ids whole.
+export const noLostPtys = always(() => !has("pty-lost") && !has("reload-failed"));
+// A pane kept its shell, but kaj showed no echo from it within 8 s.
+export const panesShowOutput = always(() => !has("pane-output-held"));
+export const kajReconnectsToSegel = always(() => !has("kaj-no-reconnect"));
+export const pairFocusSurvivesRaise = always(() => !has("pair-focus-lost") && !has("pair-keys-elsewhere"));
+export const dragSelectCopies = always(() => !has("select-clipboard"));
+export const hintsKeepWholeTokens = always(() => !has("hint-truncated"));
+
 const settles = (kind: string, secs: number) =>
   always(now(() => has(kind)).implies(eventually(() => !has(kind)).within(secs, "seconds")));
 export const tabModelAgrees = settles("tab-mismatch", 3);
 
 // Reach / liveness properties (every risky precondition must actually fire)
 export const kajStarts = eventually(started).within(20, "seconds");
-export const reachesMultiTabs = eventually(() => v().reach.tabs >= 3).within(60, "seconds");
-export const reachesTab1Jump = eventually(() => v().reach.tab1 >= 1).within(60, "seconds");
-export const reachesPaste = eventually(() => v().reach.paste >= 1).within(60, "seconds");
-export const reachesScroll = eventually(() => v().reach.scroll >= 1).within(60, "seconds");
-export const reachesVarvInbox = eventually(() => v().reach.inbox >= 1).within(60, "seconds");
+// One window for every class: reload, restart, pair and inbox actions take
+// seconds, so a minute holds too few random actions to reach each class.
+const judged = (k: string, n = 1) => eventually(() => (v().reach[k] ?? 0) >= n).within(120, "seconds");
+export const reachesMultiTabs = judged("tabs", 3);
+export const reachesTab1Jump = judged("tab1");
+export const reachesPaste = judged("paste");
+export const reachesScroll = judged("scroll");
+export const reachesVarvInbox = judged("inbox");
+export const reachesReload = judged("reload");
+export const reachesSegelRestart = judged("restart");
+export const reachesPairFocus = judged("pair");
+export const reachesPairNav = judged("nav");
+export const reachesDragSelect = judged("select");
+export const reachesLongHints = judged("hints");
 
 const key = (k: string) => ({ TypeText: { Regexp: k.replace(/[.\[\]$^*+?(){}|\\]/g, (c) => "\\" + c) } });
 const keys = (ks: string) => actions(() => [...ks].map(key));
@@ -93,4 +104,9 @@ export const drive = weighted([
   [3, keys("s")],
   [2, keys("i")],
   [1, keys(".")],
+  [2, keys("r")],
+  [2, keys("R")],
+  [2, keys("f")],
+  [2, keys("m")],
+  [2, keys("y")],
 ]).when(started);

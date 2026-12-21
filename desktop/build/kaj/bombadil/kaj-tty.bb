@@ -50,8 +50,13 @@
   (-> (into {} (System/getenv))
       (dissoc "WAYLAND_DISPLAY" "DISPLAY" "SWAYSOCK" "SEGEL_SOCKET"
               "SGTG2_SOCKET" "KAJ_SOCKET" "KAJ_PANE" "KAJ_NATIVE_FD"
-              "DBUS_SESSION_BUS_ADDRESS" "WAYLAND_SOCKET")
+              "DBUS_SESSION_BUS_ADDRESS" "WAYLAND_SOCKET" "VIRKE_FACTS_RUNTIME_DIR")
       (assoc "XDG_RUNTIME_DIR" runtime
+             ;; The session's data dir holds varv's controller socket and token:
+             ;; varv inbox would otherwise list the person's live threads.
+             "XDG_DATA_HOME" (str root "/data")
+             "SEGEL_SAO_SOCKET" (str runtime "/sao.sock")
+             "VIRKE_FACTS_DISABLE" "1"
              "HOME" home
              "XDG_CONFIG_HOME" cfg-dir
              "XDG_STATE_HOME" state-dir
@@ -62,13 +67,38 @@
              "SEGEL_FRAME_AUDIT" "1"
              "SEGEL_LOG" "1")))
 
+(def live-paths
+  "Where the person's session lives: a harness process must not be pointed there."
+  (remove nil? [(System/getenv "XDG_RUNTIME_DIR") (System/getenv "XDG_DATA_HOME")
+                (str (System/getProperty "user.home") "/.local")]))
+
+(defn assert-isolated!
+  "Refuse to start unless every socket, runtime and data path ENV hands its
+  children is inside ROOT (wayland-N, sao.sock, factd, varv's controller)."
+  [env root]
+  (doseq [k ["XDG_RUNTIME_DIR" "XDG_DATA_HOME" "XDG_STATE_HOME" "XDG_CONFIG_HOME" "HOME" "SEGEL_SOCKET"
+             "SEGEL_LISTEN_SOCKET" "SEGEL_SAO_SOCKET" "KAJ_SOCKET" "SGTG2_SOCKET" "RODER_SOCKET" "VIRKE_FACTS_RUNTIME_DIR"]
+          :let [v (get env k)]
+          :when (and v (not= "" v))]
+    (when (or (not (str/starts-with? v root)) (some #(str/starts-with? v %) (remove #(str/starts-with? root %) live-paths)))
+      (throw (ex-info (str "refusing: " k "=" v " is outside " root) {}))))
+  (when (str/starts-with? (str (get env "WAYLAND_DISPLAY")) "/")
+    (when-not (str/starts-with? (get env "WAYLAND_DISPLAY") root)
+      (throw (ex-info (str "refusing: WAYLAND_DISPLAY outside " root) {})))))
+
 (def segel-proc (atom nil))
 (def segel-exit (atom nil))
 (def kaj-proc (atom nil))
 (def kaj-exit (atom nil))
 (def kaj-env* (atom nil))
 
-(def reached (atom {:tabs 0 :switch 0 :tab1 0 :paste 0 :scroll 0 :inbox 0}))
+(def reached (atom {:tabs 0 :switch 0 :tab1 0 :paste 0 :scroll 0 :inbox 0
+                     :reload 0 :restart 0 :pair 0 :nav 0 :select 0 :hints 0}))
+;; KAJ_TTY_MUTANT plants the fault a new property must catch: pty kills a
+;; shell across a reload, focus hands a raised pair tab to the thread pane,
+;; noreconnect stops kaj while segel comes back, select drops the copy key,
+;; hints breaks the URL at cell 128.
+(def mutant (System/getenv "KAJ_TTY_MUTANT"))
 (def sticky-bad (atom []))
 (def last-action (atom "boot"))
 (def last-screen (atom nil))
@@ -107,8 +137,7 @@
   (.encodeToString (java.util.Base64/getEncoder) (.getBytes s "UTF-8")))
 
 (defn start-segel! []
-  (when (= segel-sock (str (System/getenv "XDG_RUNTIME_DIR") "/segel.sock"))
-    (throw (ex-info "refusing: test segel socket equals session socket" {})))
+  (assert-isolated! segel-env root)
   (let [proc (own! (p/process [segel-bin "--headless"]
                               {:env segel-env :dir root :in nil
                                :out (str root "/segel.out") :err (str root "/segel.err")}))]
@@ -138,8 +167,7 @@
                                 "KAJ_SHELL" "skal"))))))
 
 (defn start-kaj! []
-  (when (= kaj-sock (str (System/getenv "XDG_RUNTIME_DIR") "/kaj/kaj.sock"))
-    (throw (ex-info "refusing: test kaj socket equals session socket" {})))
+  (assert-isolated! @kaj-env* root)
   (let [proc (own! (p/process [kaj-bin "server"]
                               {:env @kaj-env* :dir root :in nil
                                :out (str root "/kaj.out") :err (str root "/kaj.err")}))]
@@ -211,6 +239,284 @@
           (recur (inc i)))))
     (Thread/sleep 120)
     (reset! inbox-pane-id nil)))
+
+(defn shell-pids
+  "The kaj daemon's children: one shell per pane (and pair pane)."
+  []
+  (when-let [pid (some-> @kaj-proc :proc (.pid))]
+    (->> (fs/glob (str "/proc/" pid "/task") "*/children")
+         (mapcat #(str/split (str/trim (slurp (str %))) #"\s+"))
+         (remove str/blank?)
+         set)))
+
+(defn pane-ids [st]
+  (set (concat (map :id (:tabs st)) (keep #(let [p (:pair_id %)] (when (pos? (or p 0)) p)) (:tabs st)))))
+
+(defn answers?
+  "Pane PID's shell still runs and reads its PTY: an echoed token comes back."
+  [pid tag]
+  (let [tok (str tag "_" (System/nanoTime))]
+    (kaj-ctl "input" (str pid) (b64 (str "echo " tok "\r")))
+    ;; A line that is only the token is the output, not the echoed command. Just
+    ;; after a reload, under load, the shell answered after 4 s; past 8 s the
+    ;; pane counts as holding its output.
+    (or (:ok (wait-read pid (fn [s] (some #(= tok (str/trim %)) (str/split-lines s))) 8000))
+        ;; Mute pane: record whether the text came late and whether a same-size
+        ;; pane.resize (which re-syncs kaj's grid) makes new output visible.
+        (let [late (:ok (wait-read pid (fn [s] (str/includes? s tok)) 30000))
+              c (kaj-ctl "cursor" (str pid))
+              _ (kaj-ctl "pane.resize" (str pid) (str (:cols c)) (str (:rows c)))
+              tok2 (str "rz_" (System/nanoTime))
+              _ (kaj-ctl "input" (str pid) (b64 (str "echo " tok2 "\r")))
+              revived (:ok (wait-read pid #(str/includes? % tok2) 4000))]
+          (spit (str root "/mute-diag.txt")
+                (str "pane=" pid " tok=" tok " late=" late " cursor=" (pr-str c)
+                     " visible-after-resize=" revived "\n")
+                :append true)
+          false))))
+
+(defn tern-pane?
+  "`varv inbox` runs Tern inside the varv process, so its pane is titled varv."
+  [t]
+  (contains? #{"tern" "varv"} (:title t)))
+
+(defn ptys-kept!
+  "After a reload or reconnect every pane BEFORE knew is there with the same
+  shell process, and each idle shell still answers."
+  [what before-st before-pids]
+  (let [st (live-tabs)
+        lost-panes (remove (pane-ids st) (pane-ids before-st))
+        lost-pids (remove (or (shell-pids) #{}) before-pids)
+        mute (doall (for [t (:tabs st) :when (and (not= (:id t) @inbox-pane-id) (not (tern-pane? t))
+                                                 (not (answers? (:id t) what)))]
+                      (:id t)))]
+    (when (or (seq lost-panes) (seq lost-pids))
+      (record-bad! "pty-lost" (str what " panes=" (vec lost-panes) " shells=" (vec lost-pids))))
+    ;; A pane that kept its shell but showed no echo within 8 s: the PTY is
+    ;; there and kaj holds the output (seen after kaj reload).
+    (when (seq mute)
+      (record-bad! "pane-output-held" (str what " mute=" (vec mute)
+                                       (apply str (for [m mute :let [p (pane-of st m)]]
+                                                    (str " pane " m " " (pr-str (select-keys p [:title :mode :status]))
+                                                         " screen=" (pr-str (let [s (str/trim (str (:text (kaj-ctl "read" (str m)))))] (subs s (max 0 (- (count s) 200)))))))))))
+    (empty? (concat lost-panes lost-pids mute))))
+
+(def reload-n (atom 0))
+
+(defn act-reload!
+  "kaj reload onto a copy of its build at another path, so the daemon really
+  execs (reloading onto the running build is a no-op)."
+  []
+  (let [st (live-tabs)
+        pids (shell-pids)
+        dir (str root "/kaj-build-" (swap! reload-n inc) "/bin")
+        target (str dir "/kaj")]
+    (if-not (:ok st)
+      "reload no-status"
+      (do (fs/create-dirs dir)
+          (fs/copy (str (fs/canonicalize (or (fs/which kaj-bin) kaj-bin))) target {:replace-existing true})
+          (let [r (p/sh {:env @kaj-env* :continue true} target "reload")
+                after (loop [i 0]
+                        (let [s (live-tabs)]
+                          (if (or (= target (:exe s)) (>= i 60)) s (do (Thread/sleep 50) (recur (inc i))))))]
+            (when (= mutant "pty")
+              (some->> pids first (p/sh "kill" "-9")))
+            (cond
+              (not= target (:exe after))
+              (do (record-bad! "reload-failed" (str "exit=" (:exit r) " " (str/trim (str (:out r) (:err r))) " exe=" (:exe after)))
+                  "reload failed")
+              (ptys-kept! "reload" st pids)
+              (do (swap! reached update :reload inc) (str "reload ok reloads=" (:reloads after)))
+              :else "reload lost ptys"))))))
+
+(defn kaj-windows []
+  (let [w (segel-ctl "(vec (vals (:windows @segel.main/wm)))")]
+    (when (vector? w) (filter #(= "dev.engstrand.KajPane" (:class %)) w))))
+
+(defn act-segel-restart!
+  "Stop the headless segel and start another: it must take the display name
+  back, and kaj must reconnect with a window per pane and every shell kept."
+  []
+  (let [st (live-tabs)
+        pids (shell-pids)
+        wl (get @kaj-env* "WAYLAND_DISPLAY")]
+    (if-not (:ok st)
+      "restart no-status"
+      (do (some-> @segel-proc p/destroy-tree)
+          (some-> @segel-proc (deref 5000 nil))
+          ;; The dead segel's ctl socket file stays; start-segel! waits for the next one's.
+          (fs/delete-if-exists segel-sock)
+          (let [gone (:ok (kaj-ctl "wait" "10000" "wayland" "0"))]
+            (start-segel!)
+            (let [wl2 (get @kaj-env* "WAYLAND_DISPLAY")
+                  kpid (some-> @kaj-proc :proc (.pid))
+                  _ (when (= mutant "noreconnect") (p/sh "kill" "-STOP" (str kpid)))
+                  back (:ok (kaj-ctl "wait" "10000" "wayland" "1"))
+                  _ (when (= mutant "noreconnect") (p/sh "kill" "-CONT" (str kpid)))
+                  want (count (pane-ids (live-tabs)))
+                  wins (loop [i 0]
+                         (let [n (count (kaj-windows))]
+                           (if (or (= n want) (>= i 100)) n (do (Thread/sleep 100) (recur (inc i))))))]
+              (segel-ctl "(do (segel.core/inject-pointer! 400 300) :ok)")
+              (cond
+                (not gone) (do (record-bad! "kaj-no-reconnect" "kaj never saw segel go") "restart unseen")
+                (not= wl wl2) (do (record-bad! "kaj-no-reconnect" (str "segel came back on " wl2 ", not " wl)) "restart moved")
+                (not back) (do (record-bad! "kaj-no-reconnect" (str "wayland stayed down on " wl2)) "restart no-reconnect")
+                (not= wins want) (do (record-bad! "kaj-no-reconnect" (str "windows=" wins " panes=" want)) "restart windows")
+                (ptys-kept! "restart" st pids)
+                (do (swap! reached update :restart inc) (str "restart ok " wl2 " windows=" wins))
+                :else "restart lost ptys")))))))
+
+(defn focused-tag [] (segel-ctl "(let [st @segel.main/wm] (get-in st [:windows (:focused st) :tag]))"))
+
+(defn segel-keys!
+  "Type evdev key CODES through segel's keyboard, so they land where segel's focus is."
+  [& codes]
+  (doseq [c codes]
+    (segel-ctl (str "(do (segel.core/inject-key! 0 " c " true) (segel.core/inject-key! 0 " c " false) :ok)"))
+    (Thread/sleep 40)))
+
+(defn wait-until [f ms]
+  (loop [t 0] (or (f) (when (< t ms) (Thread/sleep 80) (recur (+ t 80))))))
+
+(defn pair-check!
+  "The raise-and-come-back half of act-pair-focus!: OWNER's tab at SLOT holds
+  the pair PAIR with the list focused; W holds the files Tern edits."
+  [owner slot pair w]
+  (let [ptag (str "kaj-pane-" pair)
+        other (if (< (count (:tabs (live-tabs))) 2) (do (kaj-ctl "tab.new") (wait-until #(>= (count (:tabs (live-tabs))) 2) 3000) "9") (str (if (= slot 1) 2 1)))]
+    (kaj-ctl "tab.select" other)
+    (wait-until #(not (#{(str "kaj-pane-" owner) ptag} (focused-tag))) 3000)
+    (kaj-ctl "tab.select" (str slot))
+    (wait-until #(#{(str "kaj-pane-" owner) ptag} (focused-tag)) 3000)
+    ;; Observation window: the escaped bug snapped focus back to the owner a
+    ;; frame or two after the raise, so judge only after 300 ms of quiet.
+    (Thread/sleep 300)
+    (when (= mutant "focus")
+      (kaj-ctl "pair.focus" (str owner))
+      (wait-until #(= (str "kaj-pane-" owner) (focused-tag)) 3000))
+    (let [back (focused-tag)]
+      (if (not= back ptag)
+        (do (record-bad! "pair-focus-lost" (str "raised tab focused " back ", the list is " ptag)) "pair lost")
+        (do (swap! reached update :pair inc)
+            ;; j j i x Esc: down two lines in the list and mark the line. A stall in
+            ;; segel between a key's press and release repeats it, so any line below
+            ;; the first shows j moved in the list.
+            (segel-keys! 36 36 23 45 1)
+            ;; :wa goes straight to the PTY and can overtake keys still crossing
+            ;; segel and Wayland under load, so let them land and resend it.
+            (let [ok (wait-until #(do (Thread/sleep 400)
+                                      (kaj-ctl "input" (str pair) (b64 ":wa\r"))
+                                      (Thread/sleep 300)
+                                      (some (fn [l] (str/starts-with? l "x")) (rest (str/split-lines (slurp (str w "/b.txt"))))))
+                                 4000)
+                  a (slurp (str w "/a.txt"))]
+              (if (and ok (= a "thread 1\nthread 2\n"))
+                (do (swap! reached update :nav inc) "pair ok nav ok")
+                (do (record-bad! "pair-keys-elsewhere" (str "b.txt=" (pr-str (slurp (str w "/b.txt"))) " a.txt=" (pr-str a)))
+                    "pair nav lost"))))))))
+
+(defn act-pair-focus!
+  "A Tern pair (thread over list, as the Inbox lays it out) with the list
+  focused keeps the list focused across another tab's raise and back, and j/k
+  typed through segel then move in the list."
+  []
+  (exit-inbox-if-open!)
+  (let [st (live-tabs)
+        t (active-tab st)
+        w (str home "/pair-" (System/nanoTime))]
+    (if (or (nil? t) (pos? (or (:pair_id t) 0)) (tern-pane? t))
+      "pair skip"
+      (let [owner (:id t)
+            slot (inc (.indexOf ^java.util.List (mapv :id (:tabs st)) owner))
+            quit! (fn [] (kaj-ctl "input" (str owner) (b64 "\u001b")) (Thread/sleep 60)
+                    (kaj-ctl "input" (str owner) (b64 ":qa!\r"))
+                    (wait-until #(zero? (or (:pair_id (pane-of (live-tabs) owner)) 0)) 3000))]
+        (fs/create-dirs w)
+        (spit (str w "/a.txt") "thread 1\nthread 2\n")
+        (spit (str w "/b.txt") "list 1\nlist 2\nlist 3\nlist 4\n")
+        (kaj-ctl "input" (str owner) (b64 (str "cd " w "; TERN_LEADER=/dev/null tern b.txt\r")))
+        ;; Tern draws over SGTG v2 here, so kaj ctl read is blank: wait for its title.
+        (if-not (wait-until #(tern-pane? (pane-of (live-tabs) owner)) 8000)
+          (do (record-bad! "pair-focus-lost" "tern did not start") "pair no-tern")
+          ;; Tern draws over SGTG v2, so kaj ctl shows no ready prompt to wait on;
+          ;; give it time to read its tty before typing commands at it.
+          (do (Thread/sleep 1500)
+              (doseq [cmd [":split\r" ":e a.txt\r" ":pair 8\r"]] (kaj-ctl "input" (str owner) (b64 cmd)) (Thread/sleep 150))
+              (let [pair (wait-until #(let [p (:pair_id (pane-of (live-tabs) owner))] (when (pos? (or p 0)) p)) 8000)
+                    ptag (str "kaj-pane-" pair)
+                    r (cond
+                        (not pair) (do (record-bad! "pair-focus-lost" "the pair pane never opened") "pair no-pair")
+                        (not (wait-until #(some (fn [x] (= ptag (:tag x))) (kaj-windows)) 4000)) "pair unmapped"
+                        :else (do (kaj-ctl "pair.focus" (str pair))
+                                  (wait-until #(= ptag (focused-tag)) 3000)
+                                  (pair-check! owner slot pair w)))]
+                (quit!)
+                r)))))))
+
+(defn act-select!
+  "Drag across a row with segel's pointer, copy (Ctrl+Insert) and read
+  the clipboard back from the test segel with wl-paste."
+  []
+  (let [st (live-tabs)
+        t (active-tab st)]
+    (if (or (nil? t) (= (:id t) @inbox-pane-id) (tern-pane? t) (pos? (or (:pair_id t) 0)))
+      "select skip"
+      (let [pid (:id t)
+            line (str "sel-" (.nextInt rng 100000) " drag-" (apply str (repeat (inc (.nextInt rng 4)) "word ")) "end")
+            env @kaj-env*
+            paste #(:out (p/sh {:env env :continue true :err :discard} "timeout" "3" "wl-paste" "--no-newline"))]
+        (kaj-ctl "input" (str pid) (b64 (str "clear; echo '" line "'\r")))
+        (let [{:keys [ok text]} (wait-read pid #(some (fn [l] (= line (str/trimr l))) (str/split-lines %)) 3000)
+              row (when ok (.indexOf ^java.util.List (mapv str/trimr (str/split-lines text)) line))
+              win (segel-ctl (str "(some #(when (= " (pr-str (str "kaj-pane-" pid)) " (:tag (get-in @segel.main/wm [:windows (:id %)]))) (select-keys % [:x :y :w :h])) (segel.core/scene-windows))"))
+              {:keys [cols rows]} (pane-of (live-tabs) pid)]
+          (if-not (and ok (map? win) cols rows (>= row 0))
+            (str "select no-geometry " (pr-str win))
+            (let [cw (/ (double (:w win)) cols) ch (/ (double (:h win)) rows)
+                  at (fn [c] (format "(segel.core/inject-pointer! %.1f %.1f)" (+ (:x win) (* (+ c 0.5) cw)) (+ (:y win) (* (+ row 0.5) ch))))]
+              (p/sh {:env env :continue true :out :discard :err :discard} "timeout" "3" "wl-copy" "NOTHING")
+              (segel-ctl (str "(do " (at 0) " :ok)"))
+              (Thread/sleep 50)
+              (segel-ctl "(do (segel.core/inject-button! 272 true) :ok)")
+              (doseq [c (range 1 (+ 3 (count line)))] (segel-ctl (str "(do " (at c) " :ok)")))
+              (segel-ctl "(do (segel.core/inject-button! 272 false) :ok)")
+              (Thread/sleep 100)
+              (when-not (= mutant "select")
+                (segel-ctl "(do (segel.core/inject-key! 2 110 true) (segel.core/inject-key! 2 110 false) :ok)"))
+              (let [got (wait-until #(= line (paste)) 2000)
+                    now-clip (paste)]
+                (segel-ctl "(do (segel.core/inject-pointer! 400 300) :ok)")
+                (if got
+                  (do (swap! reached update :select inc) (str "select ok " (pr-str line)))
+                  (do (record-bad! "select-clipboard" (str "want " (pr-str line) " clipboard " (pr-str now-clip)))
+                      "select wrong"))))))))))
+
+(defn act-hints!
+  "Cmd+Y's hints (kaj ctl hints) carry a URL longer than 128 cells and
+  a thread id whole."
+  []
+  (let [st (live-tabs)
+        t (active-tab st)]
+    (if (or (nil? t) (= (:id t) @inbox-pane-id) (tern-pane? t))
+      "hints skip"
+      (let [pid (:id t)
+            cols (or (:cols t) 140)
+            n (+ 129 (.nextInt rng (max 1 (- (min cols 220) 132))))
+            head "https://example.com/"
+            url (str head (apply str (take (- n (count head) 4) (cycle "seg-ment/"))) "?q=1")
+            tid (str "T" (+ 100 (.nextInt rng 9900)))]
+        (kaj-ctl "input" (str pid) (b64 (str "clear; echo '"
+                                              (if (= mutant "hints") (str (subs url 0 128) "'; echo '" (subs url 128)) url)
+                                              "'; echo " tid "\r")))
+        (if-not (:ok (wait-read pid #(some (fn [l] (= tid (str/trim l))) (str/split-lines %)) 3000))
+          "hints no-echo"
+          (let [texts (set (map :text (:hints (kaj-ctl "hints" (str pid)))))]
+            (if (and (texts url) (texts tid))
+              (do (swap! reached update :hints inc) (str "hints ok url=" (count url)))
+              (do (record-bad! "hint-truncated" (str "url " (count url) " whole=" (boolean (texts url)) " id " tid "=" (boolean (texts tid))
+                                                       " got=" (pr-str (filter #(str/starts-with? (str %) head) texts))))
+                  "hints truncated"))))))))
 
 (defn act-new-tab! []
   (let [st (live-tabs)]
@@ -414,6 +720,11 @@
     \p (act-paste!)
     \s (act-scroll!)
     \i (act-varv-inbox!)
+    \r (act-reload!)
+    \R (act-segel-restart!)
+    \f (act-pair-focus!)
+    \m (act-select!)
+    \y (act-hints!)
     \. (do (Thread/sleep 120) "tick")
     (str "noop " (int k))))
 
@@ -460,8 +771,7 @@
                                (or (:tab-leak audit) 0)
                                (or (:reversal audit) 0)
                                (or (:mismatch-frames audit) 0)))
-          (conj! lines (format "REACH tabs=%d switch=%d tab1=%d paste=%d scroll=%d inbox=%d"
-                               (:tabs rc) (:switch rc) (:tab1 rc) (:paste rc) (:scroll rc) (:inbox rc)))
+          (conj! lines (str "REACH " (str/join " " (for [[k n] (sort-by key rc)] (str (name k) "=" n)))))
           (doseq [b bad]
             (conj! lines (str "BAD " (str/join " " (map pr-str b)))))))
       (conj! lines (str "ACT " @last-action))

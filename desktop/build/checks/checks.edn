@@ -379,7 +379,7 @@
             "snabb desktop/pi/agent/skills/test-eval/scripts/eval.bb --help"]}
   {:name "kaj bombadil"
    :paths ["desktop/build/kaj/bombadil/**" "modules/engstrand/packages/kaj.scm"]
-   :slow ["snabb desktop/build/kaj/bombadil/run.bb --time 90"]}
+   :slow ["snabb desktop/build/kaj/bombadil/run.bb --time 180"]}
   {:name "roder"
    :paths ["desktop/build/roder/**" "desktop/configs/keybindings/remap.edn"
            "modules/engstrand/packages/roder.scm" "modules/engstrand/features/input.scm"]

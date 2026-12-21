@@ -1,7 +1,7 @@
 import { always, eventually, now } from "@antithesishq/bombadil";
 import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
 
-type View = { head: string; bad: string[]; act: string };
+type View = { head: string; bad: string[]; act: string; reach: Record<string, number> };
 
 const view = extract((s): View => {
   const lines: string[] = [];
@@ -9,7 +9,9 @@ const view = extract((s): View => {
   const head = lines.find((l) => /^SEGEL /.test(l)) ?? "";
   const bad = lines.filter((l) => /^BAD /.test(l)).map((l) => l.slice(4));
   const act = lines.find((l) => /^ACT /.test(l)) ?? "";
-  return { head, bad, act };
+  const reach: Record<string, number> = {};
+  for (const m of (lines.find((l) => /^REACH /.test(l)) ?? "").matchAll(/([\w-]+)=(\d+)/g)) reach[m[1]] = Number(m[2]);
+  return { head, bad, act, reach };
 });
 const v = () => view.current as View;
 const has = (kind: string) => v().bad.some((b) => b.startsWith(`"${kind}"`));
@@ -36,6 +38,23 @@ export const noBufferFdLeak = always(() => !has("fd-leak"));
 export const noStrayKeyRelease = always(() => !has("stray-release"));
 export const buttonsComeUp = always(() => !has("button-stuck"));
 
+// Layer-shell clients (slurp's picker, HUDs, bars): bug classes that reached
+// the desk once already.
+export const noClientCrashes = always(() => !has("client-crash"));
+export const pointerEnterBeforeMotion = always(() => !has("motion-before-enter") && !has("layer-pointer-lost"));
+export const overlayBlocksBackground = always(() => !has("overlay-leak") && !has("overlay-key-lost"));
+export const layersGetConfigured = always(() => !has("layer-unconfigured"));
+export const idleIsQuiet = always(() => !has("idle-repaint"));
+
+// Reach: each new action was judged, not just sent.
+const judged = (k: string) => eventually(() => (v().reach[k] ?? 0) >= 1).within(100, "seconds");
+export const reachesOverlayLayer = judged("layer");
+export const reachesTopHud = judged("hud");
+export const reachesSlotReuse = judged("slot-reuse");
+export const reachesOverlayKey = judged("overlay-key");
+export const reachesOverlayPointer = judged("overlay-ptr");
+export const reachesIdle = judged("idle");
+
 const settles = (kind: string, secs: number) =>
   always(now(() => has(kind)).implies(eventually(() => !has(kind)).within(secs, "seconds")));
 export const focusOnActiveWorkspace = settles("focus-other-ws", 2);
@@ -47,6 +66,7 @@ export const zigAndClojureAgree = settles("zig-clj-split", 2);
 export const clientsGetLayoutSize = settles("size-mismatch", 3);
 export const fullscreenAgrees = settles("fullscreen-mismatch", 3);
 export const keyboardOnFocused = settles("keyboard-elsewhere", 2);
+export const tilesAvoidExclusiveZones = settles("exclusive-overlap", 2);
 
 const key = (k: string) => ({ TypeText: { Regexp: k.replace(/[.\[\]$^*+?(){}|\\]/g, (c) => "\\" + c) } });
 const keys = (ks: string) => actions(() => [...ks].map(key));
@@ -73,4 +93,8 @@ export const drive = weighted([
   [1, keys(".")],
   [1, keys("+-")],
   [1, keys("sS")],
+  [3, keys("vV")],
+  [2, keys("Z")],
+  [2, keys("O")],
+  [1, keys("I")],
 ]).when(started);

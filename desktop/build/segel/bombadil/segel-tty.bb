@@ -17,6 +17,11 @@
             (fs/create-dirs parent)
             (str (fs/create-temp-dir {:dir parent :prefix "run-"}))))
 (def strict (some #{"--strict"} *command-line-args*))
+;; SEGEL_TTY_MUTANT plants a fault the new properties must catch: segv,
+;; noenter or nokbd (a keyboard layer that takes no keys) in the layer clients
+;; (probe.c), idle a repaint in the idle window, zone segel forgetting the
+;; exclusive zones it reserved.
+(def mutant (System/getenv "SEGEL_TTY_MUTANT"))
 ;; Real touchpad logs (segel's test/touch_corpus.bb build): key i replays one.
 (def corpus (vec (sort (map str (some-> (or (arg "--corpus") (System/getenv "SEGEL_TTY_CORPUS"))
                                         not-empty (fs/glob "*.evtrace"))))))
@@ -29,7 +34,7 @@
 (defn pick [xs] (when (seq xs) (nth (vec xs) (.nextInt rng (count xs)))))
 
 (def logf (io/writer (str root "/tty.log") :append true))
-(declare own!)
+(declare own! kbd-layer stopping)
 
 (defn log! [& xs]
   (locking logf
@@ -63,9 +68,13 @@
 
 (def base-env
   (-> (into {} (System/getenv))
-      (dissoc "WAYLAND_DISPLAY" "DISPLAY" "SWAYSOCK"
+      (dissoc "WAYLAND_DISPLAY" "DISPLAY" "SWAYSOCK" "VIRKE_FACTS_RUNTIME_DIR"
               "SEGEL_SOCKET" "DBUS_SESSION_BUS_ADDRESS" "WAYLAND_SOCKET")
       (assoc "XDG_RUNTIME_DIR" runtime
+             ;; The session's data dir holds varv's controller socket and token.
+             "XDG_DATA_HOME" (str root "/data")
+             "SEGEL_SAO_SOCKET" (str runtime "/sao.sock")
+             "VIRKE_FACTS_DISABLE" "1"
              "HOME" home
              "XDG_CONFIG_HOME" (str root "/config")
              "XDG_STATE_HOME" (str root "/state")
@@ -82,12 +91,31 @@
          (or (some->> (fs/list-dir runtime) (map (comp str fs/file-name)) (filter #(re-matches #"wayland-\d+" %)) sort first)
              "wayland-0")))
 
+(def live-paths
+  "Where the person's session lives: a harness process must not be pointed there."
+  (remove nil? [(System/getenv "XDG_RUNTIME_DIR") (System/getenv "XDG_DATA_HOME")
+                (str (System/getProperty "user.home") "/.local")]))
+
+(defn assert-isolated!
+  "Refuse to start unless every socket, runtime and data path ENV hands its
+  children is inside ROOT (wayland-N, sao.sock, factd, varv's controller)."
+  [env root]
+  (doseq [k ["XDG_RUNTIME_DIR" "XDG_DATA_HOME" "XDG_STATE_HOME" "XDG_CONFIG_HOME" "HOME" "SEGEL_SOCKET"
+             "SEGEL_LISTEN_SOCKET" "SEGEL_SAO_SOCKET" "KAJ_SOCKET" "SGTG2_SOCKET" "RODER_SOCKET" "VIRKE_FACTS_RUNTIME_DIR"]
+          :let [v (get env k)]
+          :when (and v (not= "" v))]
+    (when (or (not (str/starts-with? v root)) (some #(str/starts-with? v %) (remove #(str/starts-with? root %) live-paths)))
+      (throw (ex-info (str "refusing: " k "=" v " is outside " root) {}))))
+  (when (str/starts-with? (str (get env "WAYLAND_DISPLAY")) "/")
+    (when-not (str/starts-with? (get env "WAYLAND_DISPLAY") root)
+      (throw (ex-info (str "refusing: WAYLAND_DISPLAY outside " root) {})))))
+
 (def segel (atom nil))
 (def segel-exit (atom nil))
 
 (defn start-segel! []
-  (when (= sock (str (System/getenv "XDG_RUNTIME_DIR") "/segel.sock"))
-    (throw (ex-info "refusing: the test socket is the session's" {})))
+  (assert-isolated! base-env root)
+  (assert-isolated! (client-env) root)
   (let [proc (own! (p/process [segel-bin "--headless"]
                         {:env base-env :dir root :in nil
                          :out (str root "/segel.out") :err (str root "/segel.err")}))]
@@ -113,27 +141,44 @@
   (when (and exit (> exit 128)) (get {134 "SIGABRT" 139 "SIGSEGV" 137 "SIGKILL" 143 "SIGTERM" 133 "SIGTRAP" 135 "SIGBUS"} exit (str "signal " (- exit 128)))))
 
 (def probes (atom (sorted-map)))
+;; Layer-shell clients (probe in layer mode): slurp's picker and HUDs/bars.
+;; Kept apart from probes because they never become windows.
+(def layers (atom (sorted-map)))
 (def next-probe (atom 0))
 
-(defn probe-line! [n line]
-  (swap! probes update-in [n :lines] (fnil conj []) line)
-  (when-not (str/starts-with? line "configure") (log! "probe" n line)))
+(defn spawn-client!
+  "Start the probe as client N of the map in atom AT; EXTRA is its layer spec."
+  [at n cls extra]
+  (let [proc (own! (p/process (cond-> [probe-bin cls (str "probe " n) (format "%06x" (.nextInt rng 0xffffff))] extra (conj extra))
+                              {:env (cond-> (client-env) (and extra mutant) (assoc "PROBE_MUTANT" mutant))
+                               :in :stream :out :stream :err (str root "/probe-" n ".err")}))]
+    (swap! at assoc n {:proc proc :class cls :lines [] :born (System/currentTimeMillis) :spec extra})
+    (future (try (with-open [r (io/reader (:out proc))]
+                   (doseq [l (line-seq r)]
+                     (swap! at update-in [n :lines] (fnil conj []) l)
+                     (when-not (str/starts-with? l "configure") (log! "probe" n l))))
+                 (catch Exception _ nil))
+            (let [ex (:exit @proc)]
+              (swap! at update n assoc :dead-at (System/currentTimeMillis) :exit ex)))
+    proc))
 
 (defn open-probe! []
   (when (and probe-bin (< (count (remove (comp :dead-at val) @probes)) 10))
     (let [n (swap! next-probe inc)
-          cls (str "probe." n)
-          proc (own! (p/process [probe-bin cls (str "probe " n) (format "%06x" (.nextInt rng 0xffffff))]
-                          {:env (client-env) :in :stream :out :stream :err (str root "/probe-" n ".err")}))]
-      (swap! probes assoc n {:proc proc :class cls :lines [] :born (System/currentTimeMillis)})
-      (future (try (with-open [r (io/reader (:out proc))]
-                     (doseq [l (line-seq r)] (probe-line! n l)))
-                   (catch Exception _ nil))
-              (let [ex (:exit @proc)]
-                (swap! probes update n assoc :dead-at (System/currentTimeMillis) :exit ex)))
+          cls (str "probe." n)]
+      (spawn-client! probes n cls nil)
       (str "open " cls))))
 
 (defn live-probes [] (into {} (remove (comp :dead-at val) @probes)))
+(defn live-layers [] (into {} (remove (comp :dead-at val) @layers)))
+
+;; How often each new action was judged, not merely sent (the REACH line).
+(def reach (atom (sorted-map :layer 0 :hud 0 :slot-reuse 0 :overlay-key 0 :overlay-ptr 0 :idle 0)))
+(defn reached! [k] (swap! reach update k (fnil inc 0)))
+;; One-off findings (an idle repaint, a leak past an overlay): kept on screen,
+;; since the moment they were judged has passed by the next redraw.
+(def sticky-bad (atom []))
+(defn sticky! [b] (log! "bad" (pr-str b)) (swap! sticky-bad #(if (some #{b} %) % (conj % b))))
 
 (defn tell! [n cmd]
   (when-let [{:keys [proc]} (get (live-probes) n)]
@@ -228,7 +273,8 @@
   (let [before (into {} (for [[n v] (live-probes)] [n (count (:lines v))]))
         focus (ctl "(segel.main/focused)")
         cls (when (number? focus) (ctl (str "(:class (get-in @segel.main/wm [:windows " focus "]))")))
-        overlay (ctl "(boolean (or (:launcher @segel.main/ui-state) (:winhints @segel.main/ui-state) (:leader-panel @segel.main/ui-state)))")]
+        overlay (or (some? (kbd-layer))
+                    (ctl "(boolean (or (:launcher @segel.main/ui-state) (:winhints @segel.main/ui-state) (:leader-panel @segel.main/ui-state)))"))]
     (chord! [] ch)
     (reset! typed {:ch ch :before before :focus focus :class cls :overlay overlay :at (System/currentTimeMillis)})
     (str "type " ch)))
@@ -251,6 +297,138 @@
       (when (true? r) (swap! outputs (if (= op :add) inc dec)))
       (str (name op) "-output " (pr-str r) " outputs=" @outputs))))
 
+(def layer-specs
+  {"slurp" "layer:overlay:-1:1:all"
+   "osd" "layer:overlay:0:0:top"
+   "hud" "layer:top:40:0:top"
+   "kbd-hud" "layer:top:40:1:top"})
+
+(defn wait-for [f ms]
+  (loop [t 0] (or (f) (when (< t ms) (Thread/sleep 50) (recur (+ t 50))))))
+
+(defn layer-lines [n] (get-in @layers [n :lines]))
+(defn configured? [n] (some #(str/starts-with? % "layer configure") (layer-lines n)))
+(defn spec-part [n i] (get (str/split (str (get-in @layers [n :spec])) #":") i))
+
+(defn kbd-layer
+  "A live, mapped layer client that asked for the keyboard, or nil."
+  []
+  (some (fn [[n _]] (when (and (= "1" (spec-part n 3)) (configured? n)) n)) (live-layers)))
+
+(defn open-layer! [kind]
+  (when (and probe-bin (< (count (live-layers)) 4))
+    (let [n (swap! next-probe inc)]
+      (spawn-client! layers n (str "layer." n) (layer-specs kind))
+      (if (wait-for #(or (configured? n) (get-in @layers [n :dead-at])) 3000)
+        (when (configured? n)
+          (reached! (if (= "overlay" (spec-part n 1)) :layer :hud))
+          (when (= mutant "zone")
+            (ctl "(do (swap! segel.main/wm assoc-in [:opts :reserved] [0 0 0 0]) (segel.main/resync!) :ok)")))
+        (sticky! ["layer-unconfigured" kind n]))
+      n)))
+
+(defn send-line! [proc cmd]
+  (try (let [w (:in proc)] (.write w (.getBytes (str cmd "\n"))) (.flush w)) (catch Exception _ nil)))
+
+(defn quit-layer! [n]
+  (when-let [{:keys [proc]} (get (live-layers) n)]
+    (send-line! proc "quit")
+    (wait-for #(get-in @layers [n :dead-at]) 1500)
+    (str "quit layer." n)))
+
+(defn slurp-cycle!
+  "slurp run back to back, as a region pick does: each run maps an overlay
+  layer into the slot the last one left, gets pointer motion, and exits.
+  Motion once reached a reused slot before its enter and slurp crashed."
+  []
+  (ctl "(segel.main/close-overlays!)")
+  (let [judged (atom 0)]
+    (dotimes [_ (+ 2 (.nextInt rng 3))]
+      (when-let [n (open-layer! "slurp")]
+        (when (configured? n)
+          (let [x (+ 20 (.nextInt rng 1500)) y (+ 20 (.nextInt rng 900))
+                alone (= [n] (keys (live-layers)))]
+            (ctl (str "(do (segel.core/inject-pointer! " x " " y ") (segel.core/inject-pointer! " (+ x 9) " " (+ y 6) ") :ok)"))
+            (reset! last-pointer (System/currentTimeMillis))
+            (if (wait-for #(some (fn [l] (str/starts-with? l "ptr motion")) (layer-lines n)) 1000)
+              (swap! judged inc)
+              (when alone (sticky! ["layer-pointer-lost" (str "layer." n) x y])))))
+        (if (zero? (.nextInt rng 4))
+          (do (swap! layers assoc-in [n :expect-signal] true)
+              (some-> (get-in @layers [n :proc :proc]) (.destroyForcibly)))
+          (quit-layer! n))
+        (wait-for #(get-in @layers [n :dead-at]) 1500)))
+    (when (pos? @judged) (reached! :slot-reuse))
+    (str "slurp-cycle judged=" @judged)))
+
+(defn overlay-input!
+  "Keys and a click while a keyboard-grabbing layer is up (slurp, a launcher
+  HUD): nothing may reach the windows underneath."
+  []
+  (ctl "(segel.main/close-overlays!)")
+  ;; A leak needs a window underneath to land in, so map one first.
+  (when (and (empty? (live-probes)) (open-probe!))
+    (let [n @next-probe]
+      (wait-for #(some (fn [l] (str/starts-with? l "configure")) (get-in @probes [n :lines])) 3000)))
+  (let [kb (or (kbd-layer) (do (open-layer! "slurp") (kbd-layer)))]
+    (when (and kb (seq (live-probes)))
+      (let [before (into {} (for [[n v] (live-probes)] [n (count (:lines v))]))
+            lbefore (into {} (for [[n v] (live-layers)] [n (count (:lines v))]))
+            ch (pick ["a" "b" "d" "e"])
+            cover (some (fn [[n _]] (when (and (= "all" (spec-part n 4)) (configured? n)) n)) (live-layers))
+            [x y] [(+ 20 (.nextInt rng 1500)) (+ 60 (.nextInt rng 900))]]
+        (chord! [] ch)
+        (when cover
+          (ctl (str "(do (segel.core/inject-pointer! " x " " y ") (segel.core/inject-button! 272 true) (segel.core/inject-button! 272 false))"))
+          (reset! last-pointer (System/currentTimeMillis)))
+        (let [code (str "key " (keycode ch) " 1")
+              fresh (fn [at old n] (drop (get old n 0) (get-in @at [n :lines])))
+              _ (wait-for #(some (fn [n] (some #{code} (fresh layers lbefore n))) (keys lbefore)) 2000)
+              leaked (for [n (keys before) l (fresh probes before n)
+                           :when (or (= l code) (and cover (str/starts-with? l "ptr button ")))]
+                       [(get-in @probes [n :class]) l])
+              got (some (fn [n] (some #{code} (fresh layers lbefore n))) (keys lbefore))]
+          (when (seq leaked) (sticky! ["overlay-leak" (vec leaked)]))
+          (if got (reached! :overlay-key) (when (live-layers) (sticky! ["overlay-key-lost" ch (str "layer." kb)])))
+          (when cover (reached! :overlay-ptr))
+          (str "overlay-input " ch (when cover (str " click " x "," y)) " leaked=" (count leaked)))))))
+
+(def idling (atom false))
+(declare last-frames)
+
+(defn idle-check!
+  "Stop acting and watch segel's frame counters: nothing changed, so segel
+  must not repaint the whole screen (idle full damage burns the battery)."
+  []
+  (if (seq @reals)
+    "idle skipped: real clients draw on their own"
+    (do (reset! idling true)
+        (try
+          (let [perf #(ctl "(select-keys (segel.core/perf) [:frames :full-damage])")
+                settled (loop [prev (perf) t 0]
+                          (Thread/sleep 300)
+                          (let [cur (perf)]
+                            (cond (not (map? cur)) nil
+                                  (= cur prev) cur
+                                  (> t 4000) (do (sticky! ["idle-repaint" :never-settled cur]) nil)
+                                  :else (recur cur (+ t 300)))))]
+            (if-not settled
+              "idle unsettled"
+              (do (when (= mutant "idle")
+                    (ctl "(let [w (:active-ws @segel.main/wm)] (segel.main/switch-workspace! (if (= w 1) 2 1)) (segel.main/switch-workspace! w))"))
+                  ;; Observation window: idle means nothing repaints for a while.
+                  (Thread/sleep 1500)
+                  (let [after (perf)]
+                    (when (map? after)
+                      (reached! :idle)
+                      (when (> (:full-damage after) (:full-damage settled))
+                        (sticky! ["idle-repaint" :full (- (:full-damage after) (:full-damage settled))
+                                  :frames (- (:frames after) (:frames settled))])))
+                    (str "idle " (pr-str settled) " -> " (pr-str after))))))
+          (finally
+            (reset! idling false)
+            (swap! last-frames assoc :at (System/currentTimeMillis)))))))
+
 (def moves (atom nil))
 
 (defn act! [k]
@@ -260,8 +438,11 @@
     (case k
       \n (open-probe!)
       \q (some-> (any-probe) (tell! "quit"))
-      \A (some-> (pick (keys (live-probes))) (tell! "abort"))
+      \A (when-let [n (pick (keys (live-probes)))]
+           (swap! probes assoc-in [n :expect-signal] true)
+           (tell! n "abort"))
       \X (when-let [n (pick (keys (live-probes)))]
+           (swap! probes assoc-in [n :expect-signal] true)
            (.destroyForcibly ^Process (:proc (:proc (get @probes n))))
            (str "kill probe." n))
       \x (str "close " (ctl "(segel.main/close-focused!)"))
@@ -308,6 +489,11 @@
       \R (str "reload " (ctl "(segel.main/reload-config!)"))
       \s (start-real!)
       \S (some-> (pick (keys @reals)) stop-real!)
+      \v (some->> (open-layer! (pick (keys layer-specs))) (str "open layer."))
+      \V (some-> (pick (keys (live-layers))) quit-layer!)
+      \Z (slurp-cycle!)
+      \O (overlay-input!)
+      \I (idle-check!)
       \+ (output-op! :add)
       \- (output-op! :remove)
       nil)))
@@ -325,6 +511,7 @@
               :frames (:frames (segel.core/perf))
               :wp-cpu-bytes (:wp-cpu-bytes (segel.core/perf))
               :raw (mapv :id (segel.core/windows-raw))
+              :reserved (segel.core/layer-reserved)
               :overlay (boolean (or (:launcher u) (:winhints u) (:leader-panel u)))
               :error (:error-msg u)})))
 
@@ -412,6 +599,24 @@
               (log! "misrouted" (pr-str (dissoc @typed :before)))
               (conj! bad ["input-misrouted" ch :focus focus :want want :got (vec got)]))
             (reset! typed nil)))))
+    (doseq [at [probes layers]
+            [_ {:keys [class exit dead-at expect-signal lines]}] @at]
+      ;; A client that dies of a signal nobody sent it crashed, as slurp did with 139 in a reused slot.
+      (when (and dead-at exit (> exit 128) (not expect-signal) (not @stopping))
+        (conj! bad ["client-crash" class exit (signal-name exit)]))
+      (when-let [l (some #(when (str/starts-with? % "ptr motion-no-enter") %) lines)]
+        (conj! bad ["motion-before-enter" class l]))
+      (when (= at layers)
+        (when-let [l (some #(when (str/starts-with? % "error protocol") %) lines)]
+          (conj! bad ["protocol-error" class l]))))
+    ;; Tiles stay out of what top HUDs and bars reserve.
+    (when-let [[top right bottom left] (when (= 1 @outputs) (:reserved s))]
+      (let [[ow oh] (or output [1600 1000])]
+        (doseq [{:keys [id x y w h floating fullscreen]} solved
+                :when (and (not floating) (not fullscreen) (not= id (get fs ws)) x y w h)
+                :when (or (< y (dec top)) (< x (dec left)) (> (+ x w) (inc (- ow right))) (> (+ y h) (inc (- oh bottom))))]
+          (conj! bad ["exclusive-overlap" id [x y w h] :reserved [top right bottom left]]))))
+    (doseq [b @sticky-bad] (conj! bad b))
     (when (:error s) (conj! bad ["segel-error" (:error s)]))
     (when (and (pos? (or (:frames s) 0)) (pos? (or (:wp-cpu-bytes s) 0)))
       (conj! bad ["wp-cpu-leak" (:wp-cpu-bytes s)]))
@@ -448,7 +653,7 @@
         :else
         (let [{:keys [frames]} s
               prev @last-frames
-              stalled (and prev (pos? @outputs) (= frames (:frames prev)) (> (- now (:at prev)) 1500))]
+              stalled (and prev (not @idling) (pos? @outputs) (= frames (:frames prev)) (> (- now (:at prev)) 1500))]
           (when (or (nil? prev) (not= frames (:frames prev))) (swap! last-frames assoc :frames frames :at now))
           (conj! lines (str "SEGEL UP" (when stalled " STALLED") " outputs=" @outputs " ws=" (:ws s) " focus=" (:focused s)
                             " windows=" (count (:wins s)) " probes=" (count (live-probes)) " reals=" (count @reals)
@@ -457,6 +662,8 @@
           (let [bad (check s now)]
             (reset! last-bad bad)
             (doseq [b bad] (conj! lines (str "BAD " (str/join " " (map pr-str b))))))
+          (conj! lines (str "REACH " (str/join " " (map (fn [[k n]] (str (name k) "=" n)) @reach))
+                            " layers=" (count (live-layers))))
           (doseq [{:keys [id x y w h floating fullscreen]} (take 14 (:solved s))
                   :let [cls (:class (some #(when (= id (:id %)) %) (:wins s)))]]
             (conj! lines (str "  win " id " " cls " " w "x" h "+" x "+" y
@@ -469,9 +676,12 @@
           (print (str "\u001b[H\u001b[2J" (str/join "\r\n" out) "\r\n"))
           (flush))))))
 
+(def stopping (atom false))
+
 (defn cleanup! []
+  (reset! stopping true)
   (doseq [id (keys @reals)] (try (stop-real! id) (catch Exception _ nil)))
-  (doseq [[_ {:keys [proc]}] @probes] (try (kill-tree! proc) (catch Exception _ nil)))
+  (doseq [[_ {:keys [proc]}] (concat @probes @layers)] (try (kill-tree! proc) (catch Exception _ nil)))
   (when @vkbd (try (kill-tree! @vkbd) (catch Exception _ nil)))
   (when @segel (try (kill-tree! @segel) (catch Exception _ nil))))
 
