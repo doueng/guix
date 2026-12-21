@@ -7,18 +7,22 @@
 (def home (System/getProperty "user.home"))
 (def guix (or (System/getenv "GUIX") (str home "/.config/guix/current/bin/guix")))
 (def projects (or (System/getenv "CHECKOUTS_PROJECTS") (str home "/projects")))
-(def main-repo (or (System/getenv "CHECKOUTS_REPO")
+;; --repo DIR, anywhere on the command line, names the repo outright.
+(def repo-flag (second (drop-while #(not= "--repo" %) *command-line-args*)))
+(def cli-args (let [[a b] (split-with #(not= "--repo" %) *command-line-args*)] (concat a (drop 2 b))))
+(def main-repo (or repo-flag (System/getenv "CHECKOUTS_REPO")
                    (some-> (try (fs/real-path (fs/path home ".local/bin/checkouts")) (catch Exception _ nil))
                            fs/parent fs/parent fs/parent str)
                    here))
 ;; The repo whose lock a plain bump or status reads and writes: the one the
-;; command runs in, not the checkout ~/.local/bin/checkouts links into.
-(def repo (or (System/getenv "CHECKOUTS_REPO")
+;; command runs in, not the checkout ~/.local/bin/checkouts links into. A bump
+;; outside any repo with a lock refuses rather than falling back to that
+;; checkout: run from a Worker's workspace, it once rewrote ~/guix's lock.
+(def repo (or repo-flag (System/getenv "CHECKOUTS_REPO")
               (let [{:keys [exit out]} (try @(p/process {:out :string :err :string} "jj" "root")
                                             (catch Exception _ nil))
                     root (some-> out str/trim)]
-                (when (and (= 0 exit) (fs/exists? (fs/path root checkouts/lock-name))) root))
-              here))
+                (when (and (= 0 exit) (fs/exists? (fs/path root checkouts/lock-name))) root))))
 
 (defn die [& msg] (throw (ex-info (str/join " " msg) {:die true})))
 
@@ -74,7 +78,7 @@
 
 (defn status []
   (let [built (into {} (map (juxt :name :commit)) (or (fetch-built-pins) []))]
-    (doseq [{:keys [name commit]} (checkouts/read-lock repo)
+    (doseq [{:keys [name commit]} (checkouts/read-lock (or repo here))
             :let [tip (try (checkouts/line-tip (sibling name)) (catch Exception e (ex-message e)))
                   b (built name)]]
       (println (format "%-14s %s  %s%s" name (subs commit 0 12)
@@ -86,7 +90,7 @@
                          ""))))))
 
 (try
-  (let [[cmd & args] *command-line-args*]
+  (let [[cmd & args] cli-args]
     (case cmd
       nil (status)
       "sync-built" (if-let [built (fetch-built-pins)]
@@ -101,8 +105,10 @@
                (if-let [c (checkouts/land! main-repo #(bump-lock! % (rest args)))]
                  (println "checkouts: landed" c "in" main-repo)
                  (println "checkouts: every pin is current"))
-               (println (or (bump-lock! repo args) "checkouts: every pin is current")))
-      (die "usage: checkouts [sync-built|bump [--land] [NAME[@REV]...]]")))
+               (if repo
+                 (println (or (bump-lock! repo args) "checkouts: every pin is current"))
+                 (die "checkouts: no" checkouts/lock-name "in the jj repo here; run bump in a repo that has one, or pass --repo DIR")))
+      (die "usage: checkouts [--repo DIR] [sync-built|bump [--land] [NAME[@REV]...]]")))
   (catch clojure.lang.ExceptionInfo e
     (if (:die (ex-data e))
       (do (binding [*out* *err*] (println (ex-message e))) (System/exit 1))

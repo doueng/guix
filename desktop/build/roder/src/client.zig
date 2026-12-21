@@ -2,8 +2,12 @@ const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
 
+/// Set by a client verb's `--socket PATH`; wins over RODER_SOCKET, so a test
+/// can aim the client away from the live daemon's /run/roder.sock.
+var socket_override: ?[]const u8 = null;
+
 pub fn socketPath() []const u8 {
-    return sys.getenv("RODER_SOCKET") orelse "/run/roder.sock";
+    return socket_override orelse sys.getenv("RODER_SOCKET") orelse "/run/roder.sock";
 }
 
 pub fn run(verb: []const u8, args: []const []const u8) u8 {
@@ -13,7 +17,15 @@ pub fn run(verb: []const u8, args: []const []const u8) u8 {
         line[n] = ch;
         n += 1;
     }
-    for (args) |a| {
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        if (std.mem.eql(u8, a, "--socket")) {
+            if (i + 1 == args.len) return die("--socket needs a path");
+            socket_override = args[i + 1];
+            i += 1;
+            continue;
+        }
         if (n + 1 + a.len + 1 > line.len) return die("request too long");
         line[n] = ' ';
         @memcpy(line[n + 1 ..][0..a.len], a);

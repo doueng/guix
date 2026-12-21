@@ -139,6 +139,7 @@ fn usage() void {
         \\       roder key|raw CODE:VALUE ... | chord CHORD | type TEXT | focus CLASS
         \\       roder app NAME | state | move DX DY | click BUTTON | wheel N | backlight [N|+N|-N]
         \\       roder grab | ungrab | reload
+        \\client verbs take --socket PATH (or RODER_SOCKET; default /run/roder.sock)
         \\
     , .{});
     std.process.exit(2);
