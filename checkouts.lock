@@ -5,13 +5,13 @@
 ;; sibling updates straight to guix-builder without committing here, and make
 ;; switch batches the builder's green pins into one jj change.
 ;; SEGEL_DIR=~/projects/segel (TERN_DIR, SNABB_DIR, ...) builds a live checkout.
-(checkout (name "ane-d") (commit "49eb08effb185704f692e693e551a8d7bf0be24e") (sha256 "1hpxab08wznlrvlwxa0rjzcva8ljga93ns23f6067q1r89hwf0ca"))
+(checkout (name "ane-d") (commit "d53db885a766b749780b154a6b553881405064fd") (sha256 "1w95h4bl8pcxmfy0bvqh7nsbxadvkqxx7flyqrhvghfp18c3jm2l"))
 (checkout (name "eko") (commit "f2bfcd3ff6872ba2effe782ceefff845dc90817e") (sha256 "04kvf90qw6rp0l1phagyja8rlsz0m1m2pj8npjjq4z3ymm377wbr"))
-(checkout (name "kaj") (commit "c0e6b552022632372923e882c8e51fce7df7ebbc") (sha256 "0hp74p0xdbnwmnr43a8cci3kqzgr9lpng3q2gy71b5pgqdf0zfm6"))
+(checkout (name "kaj") (commit "1e4488148d345bb415177f90a995af81a9f21ed0") (sha256 "0d8k547ykjw2l72sw8agf18dw6nnkmfrgn2pmfc4nbzbkryg1y59"))
 (checkout (name "second-brain") (commit "4fce63c2fbcf53fc67287eb6c7339f5728e800e4") (sha256 "08hbcx710iig83qh1z7allrs5pwjny59l1wddyhxgkv7hiw27yra"))
-(checkout (name "segel") (commit "6bc097a5c3c47971d2b8bd7db6812f5bb2f5ef29") (sha256 "0ajniqg00xxip5p06jm6x8qk8chzhwg62dxby1a7lijqywzi9pd3"))
-(checkout (name "skal") (commit "58fda657feb996ff8746cbbd403f19970daea151") (sha256 "06xpk3gmrsblis98rq34swwi0xma1pz3n55r9zlc8hwjw57z40bb"))
-(checkout (name "snabb") (commit "f8c0db24936ad27a678632b65b9ee7b512654b21") (sha256 "0p5j92wnj1nmwaf11g40rvk860s99lz6zqzx3z88hpiyknqyc61r"))
+(checkout (name "segel") (commit "5efbd3671b05b85b071f6937d6fa7b91a3b3dd47") (sha256 "0v99a59v02fb2b00yl6gmrqy6m0xqbls8wrx9wk7camzwiprhvrz"))
+(checkout (name "skal") (commit "53659c75842a8f217097d237c7a9895a5263c25d") (sha256 "0w8038k12v0342xbwims5mhpfvi3bngjgq06li7s0yjwv2y1i48v"))
+(checkout (name "snabb") (commit "f20db07439caa0bcd5d7dae4b51c91ff4e47813f") (sha256 "1h9c1k4l0y5pqc7k1w4y3d6f63fdkn9nf62hm7bpg800h3kg5am0"))
 (checkout (name "socratic") (commit "264f23b374ec7684b5d9b9031524e10d53e658cb") (sha256 "0x494zqnxkqks5286lzjpsb5g7c15b23k72iljj3hvpdivpxw6ap"))
-(checkout (name "tern") (commit "48c702a23805d21aa6a0c64a8adeb9157a47c3bd") (sha256 "16k5np1hwfzc62syb1rb6jsyj2ycp2zhj6v2i1mpixkgn4k6v4j6"))
+(checkout (name "tern") (commit "f03cf8f5441c343cb3d92722de75134b93f9b851") (sha256 "0xxcgzk4krpd87g5vny4y8wvig4cmcs0dc40k6wvnr6hn4ln2hax"))
 (checkout (name "virke") (commit "f56968340a0c0c8a2c7356be8765f20f754870f8") (sha256 "068ks9q4p4jvxfhr5sfp594x2izwc2jv69qzq0y08vyfy2zxdgcj"))
