@@ -35,6 +35,8 @@
       #:zig-build-target "aarch64-linux-musl"
       #:zig-release-type "safe"
       #:install-source? #f
+      #:zig-build-flags (j313-handoff-flags)
+      #:zig-test-flags (j313-handoff-flags)
       #:phases
       #~(modify-phases #$(zig-warm-cache-phases)
           (add-after 'unpack 'add-virke

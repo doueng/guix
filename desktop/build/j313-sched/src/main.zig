@@ -11,6 +11,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const abi = @import("abi.zig");
+const handoff = abi.handoff;
 
 const c = @import("libbpf_c");
 
@@ -18,6 +19,7 @@ const bpf_elf = @embedFile("j313_bpf_obj");
 
 const Config = struct {
     pin_dir: [:0]const u8 = abi.pin_dir_default,
+    handoff_socket: [:0]const u8 = handoff.socket_path_default,
     user_uid: u32 = 1000,
     partial: bool = false,
     dry_run: bool = false,
@@ -46,6 +48,8 @@ fn parseArgs(init: std.process.Init.Minimal) !void {
             cfg.dry_run = true;
         } else if (std.mem.eql(u8, arg, "--pin-dir")) {
             cfg.pin_dir = it.next() orelse return error.Usage;
+        } else if (std.mem.eql(u8, arg, "--handoff-socket")) {
+            cfg.handoff_socket = it.next() orelse return error.Usage;
         } else if (std.mem.eql(u8, arg, "--user-uid")) {
             const s = it.next() orelse return error.Usage;
             cfg.user_uid = std.fmt.parseInt(u32, s, 10) catch return error.Usage;
@@ -137,6 +141,34 @@ fn pinMaps(obj: *c.bpf_object) !void {
     }
 }
 
+/// Serves the live map fds to obs-sampler and root-helper.  Without the
+/// socket the scheduler still runs; holders just find no maps and leave the
+/// safe defaults (stale policy, untagged tasks) in place.
+fn startHandoff(obj: *c.bpf_object) ?handoff.Server {
+    var fds: [handoff.slot_count]i32 = @splat(-1);
+    for (pinSpecs(cfg.user_uid)) |spec| {
+        const slot = std.meta.stringToEnum(handoff.Slot, spec.name) orelse continue;
+        if (c.bpf_object__find_map_by_name(obj, spec.name.ptr)) |m| fds[@intFromEnum(slot)] = c.bpf_map__fd(m);
+    }
+    if (std.fs.path.dirname(cfg.handoff_socket)) |dir| {
+        var dbuf: [512]u8 = undefined;
+        if (std.fmt.bufPrintSentinel(&dbuf, "{s}", .{dir}, 0)) |d| {
+            _ = linux.mkdir(d, 0o755);
+        } else |_| {}
+    }
+    var s = handoff.Server{
+        .generation = handoff.bootGeneration(),
+        .fds = fds,
+        .user_uid = cfg.user_uid,
+        .path = cfg.handoff_socket,
+    };
+    s.start() catch |e| {
+        logMsg("WARN: handoff socket {s} unavailable ({s}); map holders stay detached", .{ cfg.handoff_socket, @errorName(e) });
+        return null;
+    };
+    return s;
+}
+
 fn sweepDeadPids(class_fd: i32) void {
     var cur_key: u32 = 0;
     var next_key: u32 = 0;
@@ -183,7 +215,7 @@ fn monoNs() u64 {
 
 pub fn main(init: std.process.Init.Minimal) !void {
     parseArgs(init) catch {
-        logMsg("usage: j313-schedd [--pin-dir PATH] [--user-uid UID] [--partial] [--dry-run]", .{});
+        logMsg("usage: j313-schedd [--pin-dir PATH] [--handoff-socket PATH] [--user-uid UID] [--partial] [--dry-run]", .{});
         linux.exit_group(2);
     };
 
@@ -250,6 +282,9 @@ pub fn main(init: std.process.Init.Minimal) !void {
     };
     defer unpinAll();
 
+    var server = startHandoff(obj);
+    defer if (server) |*s| s.stop();
+
     const class_fd = c.bpf_map__fd(c.bpf_object__find_map_by_name(obj, "class_map").?);
     const exit_fd = c.bpf_map__fd(c.bpf_object__find_map_by_name(obj, "exit_map").?);
 
@@ -266,19 +301,25 @@ pub fn main(init: std.process.Init.Minimal) !void {
     const sfd: i32 = @intCast(sfd_rc);
     defer _ = linux.close(sfd);
 
-    logMsg("attached {s} (partial={}) pin_dir={s} user_uid={d}", .{ active_ops_name, cfg.partial, cfg.pin_dir, cfg.user_uid });
+    logMsg("attached {s} (partial={}) pin_dir={s} user_uid={d} generation={d}", .{
+        active_ops_name, cfg.partial, cfg.pin_dir, cfg.user_uid, if (server) |s| s.generation else 0,
+    });
 
     var last_sweep = monoNs();
-    var pfd = [_]linux.pollfd{.{ .fd = sfd, .events = linux.POLL.IN, .revents = 0 }};
+    var pfd = [_]linux.pollfd{
+        .{ .fd = sfd, .events = linux.POLL.IN, .revents = 0 },
+        .{ .fd = if (server) |s| s.listen_fd else -1, .events = linux.POLL.IN, .revents = 0 },
+    };
 
     while (true) {
-        const prc = linux.poll(&pfd, 1, 5000);
+        const prc = linux.poll(&pfd, pfd.len, 5000);
         if (linux.errno(prc) == .SUCCESS and prc > 0 and (pfd[0].revents & linux.POLL.IN) != 0) {
             var si: linux.signalfd_siginfo = undefined;
             _ = linux.read(sfd, std.mem.asBytes(&si).ptr, @sizeOf(linux.signalfd_siginfo));
             logMsg("signal {d} received; detaching and reverting to EEVDF", .{si.signo});
             break;
         }
+        if (server) |*s| s.pump();
 
         // Check if kernel ejected j313_sched (watchdog, SysRq-S, or scx_bpf_error).
         var zero: u32 = 0;

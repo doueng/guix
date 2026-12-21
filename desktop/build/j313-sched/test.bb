@@ -52,6 +52,53 @@
                 (str/ends-with? (str/trim (:out r)) "}"))
            (str (:out r) (:err r)))))
 
+;; The A/B gate's verdict, on a short real arm of whatever scheduler is live.
+;; Oracle independent of bench.bb's code: this test reads sysfs for the live
+;; scheduler and j313-schedctl's dispatch counters itself, before and after the
+;; whole bench run. bench.bb's per-lane deltas must lie within that bracket, and
+;; a j313 arm whose bracketed compositor+focused counters did not move must be
+;; called vacuous and exit 1 rather than report numbers.
+(defn ab-live-arm []
+  (let [rd #(try (str/trim (slurp %)) (catch Exception _ nil))]
+    (if (and (= "enabled" (rd "/sys/kernel/sched_ext/state"))
+             (some-> (rd "/sys/kernel/sched_ext/root/ops") (str/starts-with? "j313_sched")))
+      :j313 :eevdf)))
+
+(defn ab-dispatches []
+  (let [r (p/sh "j313-schedctl" "status")]
+    (when (zero? (:exit r)) (get-in (edn/read-string (:out r)) [:stats :dispatches]))))
+
+(let [out (str (fs/create-temp-dir {:prefix "j313-ab-"}))
+      bench (or (System/getenv "J313_BENCH") (str (fs/parent (fs/canonicalize *file*)) "/bench.bb"))
+      arm-before (ab-live-arm)
+      d0 (ab-dispatches)
+      r (p/sh "snabb" bench "ab" "--seconds" "3" "--workers" "2" "--seed" "7" "--out" out)
+      d1 (ab-dispatches)
+      arm-after (ab-live-arm)
+      saved (first (fs/glob out "*.edn"))
+      m (when saved (edn/read-string (slurp (str saved))))
+      lanes (:lane-dispatches m)
+      j313? (= :j313 arm-before arm-after)
+      bracket (when (and d0 d1) (into {} (for [[k v] d1] [k (- v (get d0 k 0))])))
+      moved (+ (get bracket :compositor 0) (get bracket :focused 0))]
+  (check "bench.bb names the live scheduler as sysfs does"
+         (or (not= arm-before arm-after) (= arm-before (:arm m))) (pr-str [arm-before (:arm m)]))
+  (check "bench.bb ab saves one arm with a non-empty wakeup probe"
+         (and m (pos? (get-in m [:probe :n] 0))) (str (:out r) (:err r)))
+  (check "on a j313 arm, every bench lane delta lies within this test's own counter bracket"
+         (or (not j313?) (not bracket)
+             (and (map? lanes) (every? (fn [[k v]] (<= 0 (get lanes k -1) v)) bracket)))
+         (pr-str {:bench lanes :bracket bracket}))
+  (check "an EEVDF arm is never vacuous; a j313 arm whose bracketed compositor+focused counters stayed still is"
+         (cond (= :eevdf arm-before arm-after) (false? (:vacuous? m))
+               (and j313? bracket (zero? moved)) (true? (:vacuous? m))
+               :else true)
+         (pr-str {:vacuous? (:vacuous? m) :bracket bracket}))
+  (check "a vacuous arm exits 1, a measured one exits 0"
+         (= (:exit r) (if (:vacuous? m) 1 0)) (str (:exit r) " " (:err r)))
+  (println (str "INFO live arm " (:arm m) " lanes " (pr-str lanes) " bracket " (pr-str bracket) (when (:vacuous? m) " (vacuous: j313-sched prioritised nothing)")))
+  (fs/delete-tree out))
+
 (when (pos? @failures)
   (binding [*out* *err*] (println (str @failures " failure(s)")))
   (System/exit 1))

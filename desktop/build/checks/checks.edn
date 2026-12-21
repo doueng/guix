@@ -88,7 +88,7 @@
    :slow ["snabb desktop/build/pq/check.bb"]}
   {:name "obs"
    :paths ["desktop/bin/obs" "desktop/lib/obs/**" "desktop/build/obs/**" "modules/engstrand/features/obs.scm" "desktop/build/switch/switch.bb"
-           "desktop/build/obs-sampler/**" "modules/engstrand/packages/obs-sampler.scm"
+           "desktop/build/obs-sampler/**" "desktop/build/j313-sched/src/handoff.zig" "modules/engstrand/packages/obs-sampler.scm"
            "desktop/pi/agent/skills/obs/**"]
    :checks ["snabb desktop/build/obs-sampler/built.clj test"
             "snabb desktop/build/checks/malm-verify.bb desktop/build/obs-sampler/src/sched_policy_core.malm"
@@ -110,7 +110,8 @@
           "guix build -L modules -e '(@ (engstrand asahi kernel) linux-asahi-macaudio)'"
           "snabb desktop/build/beatdrop/config-test.bb"]}
   {:name "root helper"
-   :paths ["desktop/build/root-helper/**" "modules/engstrand/system/asahi.scm" "modules/engstrand/packages/root-helper.scm"]
+   :paths ["desktop/build/root-helper/**" "desktop/build/j313-sched/src/handoff.zig" "modules/engstrand/system/asahi.scm"
+           "modules/engstrand/packages/root-helper.scm" "modules/engstrand/packages/zig-helpers.scm"]
    :checks ["cd desktop/build/root-helper && guix shell -L ../../../modules -e '(@ (engstrand packages zig) zig-0.17)' -- zig build test"
             "snabb desktop/build/checks/malm-verify.bb desktop/build/root-helper/src/policy.malm"
             "snabb desktop/build/root-helper/test.bb" "snabb desktop/build/greeter/greetd-start-test.bb"]
@@ -119,7 +120,8 @@
    :paths ["desktop/build/j313-sched/**" "modules/engstrand/packages/j313-sched.scm"
            "modules/engstrand/system/asahi.scm" "modules/engstrand/asahi/kernel.scm" "modules/engstrand/asahi/kernel.config"]
    :checks ["snabb desktop/build/j313-sched/test.bb"
-            "snabb desktop/build/j313-sched/bench.bb --dry-run"]
+            "snabb desktop/build/j313-sched/bench.bb --dry-run"
+            "snabb desktop/build/j313-sched/bench.bb ab --dry-run"]
    :slow ["guix build -L modules -e '(@ (engstrand packages j313-sched) j313-sched)'"]}
   {:name "checkouts"
    :paths ["checkouts.lock" "desktop/bin/checkouts" "desktop/lib/checkouts.clj" "desktop/build/checkouts/**"

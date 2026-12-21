@@ -82,6 +82,14 @@ pub fn build(b: *std.Build) void {
     sim_test_mod.addCSourceFile(.{ .file = b.path("src/route_export.c"), .flags = &.{ "-std=c11", "-Wall", "-Werror" } });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = sim_test_mod })).step);
 
+    // Map-fd handoff: real sockets and SCM_RIGHTS between in-process daemon and holders.
+    const handoff_test_mod = b.createModule(.{
+        .root_source_file = b.path("src/handoff.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+    });
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = handoff_test_mod })).step);
+
     const ctl_test_mod = b.createModule(.{
         .root_source_file = b.path("src/ctl.zig"),
         .target = b.graph.host,

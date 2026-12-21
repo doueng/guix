@@ -4,6 +4,8 @@ const std = @import("std");
 const linux = std.os.linux;
 
 pub const pin_dir_default = "/sys/fs/bpf/j313_sched";
+/// The fd handoff socket's wire protocol; see handoff.zig.
+pub const handoff = @import("handoff.zig");
 pub const page_size: usize = 16384;
 pub const bpf_fs_magic: i64 = 0xcafe4a11;
 

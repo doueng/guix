@@ -2,12 +2,13 @@
 //
 // Reads 5+ pre-opened sysfs/procfs fds via pread(fd, ..., 0) every 2 s active
 // (10 s idle) with zero directory scans and zero SQLite I/O, and publishes
-// locklessly into mmap'd /sys/fs/bpf/j313_sched/policy_map.
+// locklessly into j313-schedd's mmap'd policy_map, whose fd the daemon hands
+// over its map socket (handoff.zig).
 const std = @import("std");
 const linux = std.os.linux;
 const mem = std.mem;
 const core = @import("sched_policy_core_malm.zig");
-const pin_watch = @import("pin_watch.zig");
+const handoff = @import("j313_handoff");
 
 pub const Regime = enum(u32) {
     cool_ac = @intFromEnum(core.Regime.cool_ac),
@@ -155,23 +156,6 @@ fn openRo(path: [*:0]const u8) i32 {
 }
 
 const page_size: usize = 16384;
-const BPF_OBJ_GET: u32 = 7;
-const policy_map_path: [*:0]const u8 = "/sys/fs/bpf/j313_sched/policy_map";
-
-const BpfObjAttr = extern struct {
-    pathname: u64 = 0,
-    bpf_fd: u32 = 0,
-    file_flags: u32 = 0,
-    path_fd: i32 = 0,
-    _pad: u32 = 0,
-};
-
-fn bpfObjGet(path: [*:0]const u8) i32 {
-    var attr = BpfObjAttr{ .pathname = @intFromPtr(path) };
-    const rc = linux.syscall3(.bpf, BPF_OBJ_GET, @intFromPtr(&attr), @sizeOf(BpfObjAttr));
-    if (linux.errno(rc) != .SUCCESS) return -1;
-    return @intCast(rc);
-}
 
 pub const Loop = struct {
     fsm: Fsm = .{},
@@ -180,12 +164,10 @@ pub const Loop = struct {
     temp_fds: [8]i32 = @splat(-1),
     temp_len: usize = 0,
     psi_mem_fd: i32 = -1,
-    map_fd: i32 = -1,
+    /// Without j313-schedd (or its socket) this holds nothing and the loop
+    /// still runs; it only stops publishing.
+    maps: handoff.Client = .{ .want = handoff.Slot.policy_map.bit() },
     map_ptr: ?*volatile PolicyMap = null,
-    map_id: ?pin_watch.Id = null,
-    map_path: [*:0]const u8 = policy_map_path,
-    map_open: *const fn ([*:0]const u8) i32 = bpfObjGet,
-    last_map_probe_ns: u64 = 0,
     sensors_discovered: bool = false,
 
     pub fn discover(self: *Loop) void {
@@ -263,37 +245,28 @@ pub const Loop = struct {
     }
 
     fn ensureMap(self: *Loop, now_ns: u64) void {
-        if (self.map_ptr != null) {
-            // A respawned j313-schedd pins a new map at the same path; the old
-            // mapping still accepts writes but nothing reads them any more.
-            if (self.map_id) |id| if (pin_watch.current(self.map_path, id)) return;
-            self.dropMap();
-            self.last_map_probe_ns = 0;
+        switch (self.maps.refresh(now_ns)) {
+            // Unchanged: keep the mapping, or retry an mmap that failed.
+            .none => if (self.map_ptr != null or !self.maps.held()) return,
+            // A mapping outlives its fd and still takes writes the dead (or
+            // replaced) daemon's scheduler never reads, so drop it at once.
+            .lost => return self.unmap(),
+            .attached, .new_generation => self.unmap(),
         }
-        if (self.last_map_probe_ns != 0 and now_ns >= self.last_map_probe_ns and
-            (now_ns - self.last_map_probe_ns) < 5_000_000_000) return;
-        self.last_map_probe_ns = now_ns;
-
-        const got = pin_watch.open(self.map_path, self.map_open) orelse return;
-        const fd = got.fd;
-
         const prot: u32 = 0x1 | 0x2; // PROT_READ | PROT_WRITE
-        const mrc = linux.mmap(null, page_size, @bitCast(prot), .{ .TYPE = .SHARED }, fd, 0);
-        if (linux.errno(mrc) != .SUCCESS) {
-            _ = linux.close(fd);
-            return;
-        }
-        self.map_fd = fd;
+        const mrc = linux.mmap(null, page_size, @bitCast(prot), .{ .TYPE = .SHARED }, self.maps.fd(.policy_map), 0);
+        if (linux.errno(mrc) != .SUCCESS) return;
         self.map_ptr = @ptrFromInt(mrc);
-        self.map_id = got.id;
     }
 
-    fn dropMap(self: *Loop) void {
+    fn unmap(self: *Loop) void {
         if (self.map_ptr) |ptr| _ = linux.munmap(@ptrCast(@volatileCast(ptr)), page_size);
-        if (self.map_fd >= 0) _ = linux.close(self.map_fd);
         self.map_ptr = null;
-        self.map_fd = -1;
-        self.map_id = null;
+    }
+
+    pub fn deinit(self: *Loop) void {
+        self.unmap();
+        self.maps.reset();
     }
 
     pub const TickResult = struct {
@@ -398,124 +371,94 @@ test "parsePsiAvg10 extracts avg10 from /proc/pressure/memory" {
     try t.expectApproxEqAbs(@as(f64, 0.0), parsePsiAvg10(""), 0.001);
 }
 
-// Pin-following DST on real files with real inode replacement.
-// Promise: once j313-schedd re-pins policy_map (new inode at the same path) or
-// removes it, obs-sampler's next tick stops writing to the dead map, and a
-// pin that exists is mapped again within the 5 s probe interval.  Regular
-// 16 KiB files in a scratch dir stand in for the bpffs pin: replacing one by
-// rename gives a new (st_dev, st_ino) exactly like a re-pin, and an mmap'd
-// write through a stale fd lands in the unlinked inode, invisible at the path.
-
-const TestPin = struct {
-    dir: [96:0]u8 = @splat(0),
-    path: [128:0]u8 = @splat(0),
-    tmp: [128:0]u8 = @splat(0),
-
-    fn init(self: *TestPin, seed: u64) !void {
-        const d = try std.fmt.bufPrintSentinel(&self.dir, "/tmp/obs-sampler-pin-{d}-{d}", .{ linux.getpid(), seed }, 0);
-        _ = linux.mkdir(d, 0o700);
-        _ = try std.fmt.bufPrintSentinel(&self.path, "{s}/policy_map", .{d}, 0);
-        _ = try std.fmt.bufPrintSentinel(&self.tmp, "{s}/policy_map.new", .{d}, 0);
-    }
-
-    fn pin(self: *TestPin) void {
-        const rc = linux.open(&self.tmp, .{ .ACCMODE = .RDWR, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o600);
-        if (linux.errno(rc) != .SUCCESS) @panic("create pin");
-        const fd: i32 = @intCast(rc);
-        _ = linux.ftruncate(fd, page_size);
-        _ = linux.close(fd);
-        _ = linux.rename(&self.tmp, &self.path);
-    }
-
-    fn unpin(self: *TestPin) void {
-        _ = linux.unlink(&self.path);
-    }
-
-    fn exists(self: *TestPin) bool {
-        return pin_watch.idOf(&self.path) != null;
-    }
-
-    /// updated_ns as stored in the file currently pinned at path.
-    fn updatedNs(self: *TestPin) ?u64 {
-        const rc = linux.open(&self.path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
-        if (linux.errno(rc) != .SUCCESS) return null;
-        const fd: i32 = @intCast(rc);
-        defer _ = linux.close(fd);
-        var b: [8]u8 = undefined;
-        if (linux.pread(fd, &b, 8, @offsetOf(PolicyMap, "updated_ns")) != 8) return null;
-        return mem.readInt(u64, &b, .little);
-    }
-
-    fn deinit(self: *TestPin) void {
-        _ = linux.unlink(&self.path);
-        _ = linux.unlink(&self.tmp);
-        _ = linux.rmdir(&self.dir);
-    }
-};
-
-fn openRw(path: [*:0]const u8) i32 {
-    const rc = linux.open(path, .{ .ACCMODE = .RDWR, .CLOEXEC = true }, 0);
-    if (linux.errno(rc) != .SUCCESS) return -1;
-    return @intCast(rc);
-}
-
-test "policy_map writes follow the pin across re-pins and removals (seeded DST on real inodes)" {
+// Map-following DST against a real handoff socket and real files.
+// Promise: whenever obs-sampler has policy_map mapped, a publish lands in the
+// map the live j313-schedd run hands out (never a dead run's, even when the
+// new run's maps reuse the old inode); a daemon exit unmaps it at the next
+// tick; and a live daemon is remapped within one probe interval.
+test "policy_map writes follow j313-schedd respawns (seeded DST on a real handoff socket)" {
     const t = std.testing;
-    var reach_repin_followed: usize = 0;
-    var reach_vanish_dropped: usize = 0;
-    var reach_reopen_waited: usize = 0;
+    const Fake = handoff.testing.FakeDaemon;
+    var reach_respawn_followed: usize = 0;
+    var reach_same_identity_followed: usize = 0;
+    var reach_exit_unmapped: usize = 0;
+    var reach_probe_waited: usize = 0;
     var seed: u64 = 0;
     while (seed < 64) : (seed += 1) {
         var prng = std.Random.DefaultPrng.init(seed);
+        errdefer std.debug.print("failing seed {d}\n", .{seed});
         const r = prng.random();
-        var pin: TestPin = .{};
-        try pin.init(seed);
-        defer pin.deinit();
-        if (r.boolean()) pin.pin();
-        var loop = Loop{ .map_path = &pin.path, .map_open = openRw };
-        defer loop.dropMap();
-        // Swarm: per-seed op weights over {re-pin, unpin, advance clock, tick}.
-        var w: [4]u32 = undefined;
+        var d: Fake = .{};
+        try d.init("obs-sampler-handoff", seed);
+        defer d.deinit();
+        if (r.boolean()) d.startFresh();
+        var loop = Loop{ .maps = .{ .path = &d.sock, .want = handoff.Slot.policy_map.bit(), .wait_ms = 0 } };
+        defer loop.deinit();
+        // Swarm: per-seed weights over {fresh respawn, same-identity respawn, exit, pump, advance, tick}.
+        var w: [6]u32 = undefined;
         for (&w) |*x| x.* = r.uintLessThan(u32, 6);
         w[3] += 1;
+        w[5] += 1;
         const steps = ([_]u32{ 4, 40, 300 })[r.uintLessThan(usize, 3)];
         var now: u64 = 1_000_000_000;
         var marker: u64 = 1;
-        var repinned_since_tick = false;
+        var mapped_gen: u64 = 0;
+        var exited_while_mapped = false;
+        var same_identity = false;
         var step: u32 = 0;
         while (step < steps) : (step += 1) {
-            var pick = r.uintLessThan(u32, w[0] + w[1] + w[2] + w[3]);
+            var pick = r.uintLessThan(u32, blk: {
+                var s: u32 = 0;
+                for (w) |x| s += x;
+                break :blk s;
+            });
             var op: usize = 0;
             while (pick >= w[op]) : (op += 1) pick -= w[op];
             switch (op) {
-                0 => {
-                    pin.pin();
-                    repinned_since_tick = true;
+                0, 1 => {
+                    d.stop(r.boolean());
+                    if (op == 1) d.startSameIdentity() else d.startFresh();
+                    same_identity = op == 1;
                 },
-                1 => pin.unpin(),
-                2 => now += ([_]u64{ 0, 1_000_000_000, 2_000_000_000, 4_999_999_999, 5_000_000_000, 10_000_000_000 })[r.uintLessThan(usize, 6)],
+                2 => {
+                    if (loop.map_ptr != null) exited_while_mapped = true;
+                    d.stop(r.boolean());
+                },
+                3 => d.pump(),
+                4 => now += ([_]u64{ 0, 1_000_000_000, 4_999_999_999, 5_000_000_000, 10_000_000_000 })[r.uintLessThan(usize, 5)],
                 else => {
-                    const had_map = loop.map_ptr != null;
+                    const prev_gen = mapped_gen;
                     loop.ensureMap(now);
                     if (loop.map_ptr) |p| {
+                        // Safety: the write reaches the live run's map.
+                        try t.expect(d.up());
                         marker += 1;
                         p.publish(.{ .updated_ns = marker });
-                        // Safety: the write is visible at the pin path.
-                        try t.expect(pin.exists());
-                        try t.expectEqual(@as(?u64, marker), pin.updatedNs());
-                        if (had_map and repinned_since_tick) reach_repin_followed += 1;
-                    } else if (pin.exists()) {
-                        // Bounded latency: a live pin waits at most one probe interval.
-                        try t.expect(loop.last_map_probe_ns != 0 and now - loop.last_map_probe_ns < 5_000_000_000);
-                        reach_reopen_waited += 1;
-                    } else if (had_map) reach_vanish_dropped += 1;
-                    repinned_since_tick = false;
+                        var b: [8]u8 = undefined;
+                        try t.expectEqual(@as(usize, 8), linux.pread(d.liveFd(.policy_map), &b, 8, @offsetOf(PolicyMap, "updated_ns")));
+                        try t.expectEqual(marker, mem.readInt(u64, &b, .little));
+                        try t.expectEqual(d.generation, Fake.markerOf(d.liveFd(.policy_map)));
+                        mapped_gen = d.generation;
+                        if (prev_gen != 0 and prev_gen != mapped_gen) {
+                            if (same_identity) reach_same_identity_followed += 1 else reach_respawn_followed += 1;
+                        }
+                    } else {
+                        if (exited_while_mapped and !d.up()) reach_exit_unmapped += 1;
+                        if (d.up()) {
+                            // Bounded latency: a live daemon is retried within one probe.
+                            const c = &loop.maps;
+                            try t.expect(c.pending or (c.last_probe_ns != null and now - c.last_probe_ns.? < c.probe_ns));
+                            if (!c.pending) reach_probe_waited += 1;
+                        }
+                    }
+                    exited_while_mapped = false;
                 },
             }
         }
     }
-    // Reach: the swarm exercised re-pins under a live map, removals and the probe wait.
-    try t.expect(reach_repin_followed > 0);
-    try t.expect(reach_vanish_dropped > 0);
-    try t.expect(reach_reopen_waited > 0);
+    // Reach: respawns were followed (with and without inode reuse), exits unmapped, probes waited.
+    try t.expect(reach_respawn_followed > 0);
+    try t.expect(reach_same_identity_followed > 0);
+    try t.expect(reach_exit_unmapped > 0);
+    try t.expect(reach_probe_waited > 0);
 }

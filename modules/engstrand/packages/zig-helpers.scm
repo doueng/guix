@@ -3,6 +3,7 @@
   #:use-module (engstrand packages zig)
   #:use-module (guix gexp)
   #:export (repo-zig-source
+            j313-handoff-flags
             zig-warm-cache-phases))
 
 (define* (repo-zig-source relative-dir name #:optional (allowed '("build.zig" "src")))
@@ -17,6 +18,13 @@ entries in ALLOWED and dropping Zig build caches."
                       (let ((rel (string-drop file (+ 1 (string-length dir)))))
                         (and (member (car (string-split rel #\/)) allowed)
                              (not (member (basename file) '(".zig-cache" "zig-out" "zig-pkg"))))))))))
+
+(define (j313-handoff-flags)
+  "Zig flags naming j313-sched's handoff.zig, the map-fd socket protocol that
+obs-sampler and root-helper import from j313-sched's tree."
+  #~(list (string-append "-Dhandoff="
+                         #$(local-file (string-append %repo-dir "/desktop/build/j313-sched/src/handoff.zig")
+                                       "handoff.zig"))))
 
 (define (zig-warm-cache-phases)
   "Standard zig-build-system phases that unset ZIG_LIBC (so Zig uses its own

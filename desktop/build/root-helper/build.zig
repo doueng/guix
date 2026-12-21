@@ -7,18 +7,29 @@ pub fn build(b: *std.Build) void {
         .abi = .musl,
     } });
     const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .safe });
-    const exe = b.addExecutable(.{ .name = "root-helper", .root_module = b.createModule(.{
+    // j313-schedd's map handoff protocol, shared source rather than a copy; Guix passes its store path.
+    const handoff_src: std.Build.LazyPath = if (b.option([]const u8, "handoff", "path to j313-sched's src/handoff.zig")) |p|
+        .{ .cwd_relative = p }
+    else
+        b.path("../j313-sched/src/handoff.zig");
+    const handoff = b.createModule(.{ .root_source_file = handoff_src });
+
+    const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
         .strip = optimize != .debug,
-    }) });
+    });
+    mod.addImport("j313_handoff", handoff);
+    const exe = b.addExecutable(.{ .name = "root-helper", .root_module = mod });
     b.installArtifact(exe);
 
-    const tests = b.addTest(.{ .root_module = b.createModule(.{
+    const tmod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = b.graph.host,
         .optimize = .debug,
-    }) });
+    });
+    tmod.addImport("j313_handoff", handoff);
+    const tests = b.addTest(.{ .root_module = tmod });
     b.step("test", "Run the unit tests").dependOn(&b.addRunArtifact(tests).step);
 }

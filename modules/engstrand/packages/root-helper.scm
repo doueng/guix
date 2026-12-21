@@ -17,6 +17,8 @@
       #:zig-build-target "aarch64-linux-musl"
       #:zig-release-type "safe"
       #:install-source? #f
+      #:zig-build-flags (j313-handoff-flags)
+      #:zig-test-flags (j313-handoff-flags)
       #:phases (zig-warm-cache-phases)))
     (supported-systems '("aarch64-linux"))
     (home-page "https://github.com/doueng/guix")
