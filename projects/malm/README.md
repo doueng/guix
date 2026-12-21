@@ -76,7 +76,8 @@ before a write that the interpreter traps as :uninit is not encoded.
 (for-range [i start end] {:max M} body...) runs body with i from start up to
 end (evaluated once; empty when end <= start) as a plain counted while, no
 per-iteration bound; :max M claims end - start <= M, checked once (:bound).
-Z3 unrolls it to its :max (or its literal bounds), each iteration on its
+M is an integer or a defconst name, so a module built at two sizes unrolls
+each loop to its own limit. Z3 unrolls it to its :max (or its literal bounds), each iteration on its
 condition; one with neither is skipped.
 
 (let [r (aget-ref a i)] body...) binds r to an element of the array a (a

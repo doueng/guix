@@ -553,12 +553,22 @@
         (get (:unions ctx) t) (boolean (some #(and % (linear-type? ctx %)) (vals (:payload (get (:unions ctx) t)))))
         :else false))
 
+(defn loop-max
+  "A loop's :max: an integer literal or a defconst name, so a table's size
+  and its loops' bounds share one constant and a module built at two sizes
+  (malm verify on small limits, the daemon on real ones) unrolls each to
+  its own."
+  [ctx mn]
+  (let [k (when (= :sym (:k mn)) (get (:consts ctx) (:v mn)))
+        v (cond (and (= :int (:k mn)) (nil? (:ty mn))) (:v mn)
+                (and k (= :lit (:op k))) (:v k))]
+    (when-not (and (integer? v) (<= 1 v 1000000))
+      (fail :E220 ":max wants an integer between 1 and 1000000 or a constant name" mn))
+    v))
+
 (defn infer-loop-opts [ctx env2 opt-node]
   (let [m (parse-map opt-node #{"max" "bound" "invariant" "variant"})
-        mx (when-let [mn (get m "max")]
-             (when-not (and (= :int (:k mn)) (nil? (:ty mn)) (<= 1 (:v mn) 1000000))
-               (fail :E220 ":max wants an integer between 1 and 1000000" mn))
-             (:v mn))
+        mx (when-let [mn (get m "max")] (loop-max ctx mn))
         check-measure (fn [bn lbl]
                         (let [e (nontail ctx (dissoc env2 :tail) bn nil)]
                           (when-not (int-type? (:ty e))
@@ -656,10 +666,7 @@
             [opt-m forms] (if (and (> (count more) 1) (= :map (:k (first more))))
                             [(parse-map (first more) #{"max" "invariant"}) (rest more)]
                             [{} more])
-            mx (when-let [mn (get opt-m "max")]
-                 (when-not (and (= :int (:k mn)) (nil? (:ty mn)) (<= 1 (:v mn) 1000000))
-                   (fail :E220 ":max wants an integer between 1 and 1000000" mn))
-                 (:v mn))
+            mx (when-let [mn (get opt-m "max")] (loop-max ctx mn))
             _ (when (empty? forms) (fail :E208 "for-range wants a body" n))
             z (zig-ident ctx (:v s))
             blocks (get-in env [:tail :blocks])

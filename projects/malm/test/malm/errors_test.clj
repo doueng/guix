@@ -110,6 +110,8 @@
    ["(defn ^usize main [] (len 1i32))" "error E203: len wants a slice, a buf or an array"]
    ["(defconst ^u8 K 256)\n(defn ^u8 main [] K)" "1:17: error E201: 256 does not fit u8"]
    ["(defconst ^u8 K (quot 4 2))\n(defn ^u8 main [] K)" "error E220: a constant expression takes + - *, not quot"]
+   ;; T717: :max takes a literal or a defconst name, never a runtime value
+   ["(defn ^i32 main [] (let [n 3usize] (for-range [i 0usize n] {:max n} 1i32) 1i32))" "error E220: :max wants an integer between 1 and 1000000 or a constant name"]
    ["(defconst ^u8 K (* 16 16))\n(defn ^u8 main [] K)" "error E201: 256 does not fit u8"]
    ["(defconst ^u8 K (+ 1 x))\n(defn ^u8 main [] K)" "error E302"]
    ["(defconst ^f32 K (+ 1.0 2.0))\n(defn ^u8 main [] 1)" "error E220: defconst wants a literal, or + - *"]

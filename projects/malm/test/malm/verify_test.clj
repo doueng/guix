@@ -132,6 +132,25 @@
       (do (println "ok   SMT break out of an expression: proved f, h, s, u; caught g, h2, s3") true)
       (do (println "FAIL SMT break out of an expression:" r) false))))
 
+(defn test-smt-max-const
+  "T717: a loop's :max may name a defconst, so a module's loops unroll to the
+  sizes its limits module gives (verify/small in roder). The claim is K, not
+  a literal: n <= K proves, and n up to K + 1 breaks the claim once."
+  []
+  (let [src "
+(defconst ^usize K 3usize)
+(defn ^usize ok [^usize n] {:requires [(<= n K)] :ensures [(= % n)]}
+  (let-mut [c 0usize] (for-range [i 0usize n] {:max K} (set! c (+ c 1usize))) c))
+(defn ^usize over [^usize n] {:requires [(<= n 4usize)]}
+  (let-mut [c 0usize] (for-range [i 0usize n] {:max K} (set! c (+ c 1usize))) c))
+"
+        r (into {} (map (juxt :fn identity) (smt/verify-program (m/checked-library src))))
+        ok? (and (= :proved (get-in r ["ok" :status]))
+                 (= {"n" 4} (get-in r ["over" :args])))]
+    (if ok?
+      (do (println "ok   SMT :max names a defconst: proved ok, caught over (n 4 > K)") true)
+      (do (println "FAIL SMT :max names a defconst:" r) false))))
+
 (defn test-smt-unions
   "T513: Z3 encodes a union as its tag and a payload per variant (SROA) and
   an error union as a flag, a value and an error index; counterexamples
@@ -297,4 +316,4 @@
       (do (println "FAIL &mut defmachine:" {:g-qr g-qr :g-sr g-sr :g-pr g-pr :b-qr (:ok? b-qr) :b-sr (:proved? b-sr) :b-pr (:pass? b-pr) :f-qr f-qr :f-sr f-sr :f-pr f-pr}) false))))
 
 (defn -main []
-  (and (test-traps) (test-smt) (test-smt-m3) (test-smt-break) (test-smt-unions) (test-smt-m4) (test-machines) (test-mut-machines)))
+  (and (test-traps) (test-smt) (test-smt-m3) (test-smt-break) (test-smt-max-const) (test-smt-unions) (test-smt-m4) (test-machines) (test-mut-machines)))
