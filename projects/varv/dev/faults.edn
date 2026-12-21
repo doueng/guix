@@ -26,7 +26,7 @@
   {:name "timeout-passes" :file "src/varv/workflow.clj"
    :line ":pass? (and (not timed-out?)" :from "(not timed-out?)" :to "true"}
   {:name "expect-ignored" :file "src/varv/workflow.clj"
-   :line "(if (= :zero (get gate :expect :zero)) (zero? exit) (not (zero? exit))))})" :from "(= :zero (get gate :expect :zero))" :to "true"}
+   :line "(if (= :zero (get gate :expect :zero)) (zero? exit) (not (zero? exit))))}" :from "(= :zero (get gate :expect :zero))" :to "true"}
   {:name "missing-command-passes" :file "src/varv/workflow.clj"
    :line "{:index i :kind :command :pass? false" :from "false" :to "true"}
   {:name "empty-artifact-passes" :file "src/varv/workflow.clj"

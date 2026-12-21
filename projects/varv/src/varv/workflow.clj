@@ -219,13 +219,17 @@
                                    (p/shell {:dir (:cwd st) :out :string :err :string :continue true}
                                             "timeout" (str limit) "sh" "-c" cmd))
           timed-out? (= 124 exit)
+          ;; The slot wrapper gave up waiting, so the check never ran: the gate
+          ;; is pending, which records the attest without spending a visit.
+          queued? (and heavy? (= heavy/timeout-exit exit) (str/includes? (str err) "varv: gave up after "))
           text (str out err (when timed-out? (str "\ntimed out after " limit "s")))
           evidence (str (evidence-dir id) "/" (name phase) "-" visit "-" i ".txt")]
       (spit evidence (str "$ " cmd "\n" text "\nexit " exit "\n"))
-      {:index i :kind :command :cmd cmd :exit exit :evidence evidence :sha256 (sha256 text)
-       :timed-out? timed-out?
-       :pass? (and (not timed-out?)
-                   (if (= :zero (get gate :expect :zero)) (zero? exit) (not (zero? exit))))})
+      (cond-> {:index i :kind :command :cmd cmd :exit exit :evidence evidence :sha256 (sha256 text)
+               :timed-out? timed-out?
+               :pass? (and (not timed-out?) (not queued?)
+                           (if (= :zero (get gate :expect :zero)) (zero? exit) (not (zero? exit))))}
+        queued? (assoc :queued? true :pending? true)))
     (if (:optional gate)
       {:index i :kind :command :skipped? true :pass? true}
       {:index i :kind :command :pass? false
@@ -616,6 +620,7 @@
 (defn describe-gate [g]
   (case (:kind g)
     :command (cond (:skipped? g) "optional check skipped, none given at start"
+                   (:queued? g) (str "`" (:cmd g) "` queued: it gave up waiting for the heavy-job slot and did not run, so no visit was spent; attest again (" (:evidence g) ")")
                    (:detail g) (:detail g)
                    (:timed-out? g) (str "`" (:cmd g) "` timed out, output in " (:evidence g))
                    :else (str "`" (:cmd g) "` exited " (:exit g) ", output in " (:evidence g)))

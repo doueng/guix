@@ -2,7 +2,10 @@
   (:require [varv.hermetic :as hermetic]
             [babashka.fs :as fs]
             [babashka.process :as p]
+            [varv.heavy :as heavy]
             [varv.props :as props]
+            [varv.sysenv :as sysenv]
+            [cheshire.core :as json]
             [varv.workflow :as wf]
             [clojure.set :as set]
             [clojure.string :as str]
@@ -520,3 +523,65 @@
 (deftest an-observe-date-must-be-a-date
   (is (= [":diagnose gate 1 has :observe-until \"soon\", not a yyyy-mm-dd date"]
          (wf/workflow-problems (assoc-in (wf/load-workflow :bug-fix) [:phases :diagnose :gates 1 :observe-until] "soon")))))
+
+(defn- hold-lock!
+  "A flock(1) process holding LOCK until its stdin closes, returned once
+  /proc/locks shows it held."
+  [lock]
+  (let [proc (p/process {:err :string} "flock" lock "cat")]
+    (hermetic/wait-for #(:holder (heavy/queue-now lock)))
+    proc))
+
+(defn- check-slot-waits
+  "Where a quick run's `wf attest`s disagree with the model, or nil. Each step
+  is [busy? exit]: both heavy slots held through the attest's 1 s slot wait,
+  and the exit of the run's ./check.sh. The model: a busy step never runs the
+  check, so its gate is queued and the phase keeps its visit; a free step
+  runs it, so exit 0 finishes the run and any other exit, 75 among them,
+  fails and spends a visit, blocking past the third. Real wf processes and
+  flock holders."
+  [steps]
+  (let [dir (str (fs/create-temp-dir {:prefix "wf-slot"}))
+        repo (str (fs/path dir "repo"))
+        lock (str (fs/path dir "heavy.lock"))
+        env (merge (sysenv/getenv) {"XDG_STATE_HOME" (str (fs/path dir "state")) "VARV_HEAVY_LOCK" lock
+                                    "VARV_HEAVY_TIMEOUT_S" "1"})
+        wf-cli (fn [& args] (apply p/shell {:env env :dir repo :out :string :err :string :continue true}
+                                   (str (fs/path hermetic/bin-dir "wf")) args))
+        _ (fs/create-dirs repo)
+        _ (spit (str (fs/path repo "check.sh")) "#!/bin/sh\nexit $(cat exit)\n")
+        _ (fs/set-posix-file-permissions (str (fs/path repo "check.sh")) "rwxr-xr-x")
+        id (second (re-find #"run (\S+)" (:out (wf-cli "start" "quick" "--task" "t" "--check" "./check.sh" "--cwd" repo))))
+        found (loop [[[busy? exit :as step] & more] steps, model {:visit 1 :status "active"}]
+                (when (and step (= "active" (:status model)))
+                  (spit (str (fs/path repo "exit")) (str exit))
+                  (let [holders (when busy? [(hold-lock! lock) (hold-lock! (heavy/second-lock-file lock))])
+                        out (try (:out (wf-cli "attest" id "--claim" "c"))
+                                 (finally (doseq [h holders] (.close ^java.io.OutputStream (:in h)) @h)))
+                        st (json/parse-string (:out (wf-cli "status" id "--json")))
+                        [outcome model] (cond busy? ["pending" model]
+                                              (zero? exit) ["pass" (assoc model :status "done")]
+                                              (= 3 (:visit model)) ["fail" (assoc model :status "blocked")]
+                                              :else ["fail" (update model :visit inc)])
+                        want [outcome (:visit model) (:status model)]
+                        actual [(second (re-find #"attest: (\w+)" out)) (get st "visit") (get st "status")]]
+                    (props/reached! :queued busy?)
+                    (props/reached! :own-exit-75-fails (and (not busy?) (= 75 exit)))
+                    (if (= want actual)
+                      (recur more model)
+                      {:step step :want want :actual actual :out out}))))]
+    (fs/delete-tree dir)
+    found))
+
+(deftest ^:prop property-a-slot-wait-timeout-is-queued-and-spends-no-visit
+  (let [step (gen/tuple gen/boolean (gen/elements [0 1 75]))]
+    (props/check "heavy slot waits" 2
+                 ;; Every non-finishing step in some order, so each trial queues and
+                 ;; fails on the check's own 75, then a random tail.
+                 (prop/for-all [steps (gen/fmap (partial apply concat)
+                                                (gen/tuple (gen/shuffle [[true 0] [true 1] [true 75] [false 1] [false 75]])
+                                                           (gen/vector step 0 4)))]
+                   (nil? (check-slot-waits steps)))
+                 :explain check-slot-waits
+                 :full 10
+                 :reach #{:queued :own-exit-75-fails})))
