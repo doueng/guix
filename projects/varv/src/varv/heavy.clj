@@ -482,18 +482,110 @@
          "span heavy.hold \"$started\" \"$([ $rc = 0 ] && echo ok || echo error)\" " (q (str "{" attrs ",\"exit\":")) "$rc" (q ",\"capped\":") "$capped" (q ",\"lane\":") "$lane" (q "}") "\n"
          "exit $rc\n")))
 
+(defn- scan-word
+  "Next shell word in S starting at or after I, respecting single/double quotes
+  and backslash escapes. Returns {:start :end :text :unquoted} or nil at end or
+  when an unquoted shell control operator is reached."
+  [^String s i]
+  (let [n (count s)
+        i (loop [k i] (if (and (< k n) (Character/isWhitespace (.charAt s k))) (recur (inc k)) k))]
+    (when (< i n)
+      (let [c0 (.charAt s i)]
+        (when-not (or (#{\; \& \| \newline \( \) \`} c0)
+                      (and (= c0 \$) (< (inc i) n) (= \( (.charAt s (inc i)))))
+          (loop [k i, in-q nil, sb (StringBuilder.)]
+            (let [c (when (< k n) (.charAt s k))]
+              (cond
+                (nil? c) (when-not in-q {:start i :end k :raw (subs s i k) :text (.toString sb)})
+                (= in-q \') (if (= c \') (recur (inc k) nil sb) (recur (inc k) in-q (.append sb c)))
+                (= in-q \") (cond (= c \") (recur (inc k) nil sb)
+                                  (and (= c \\) (< (inc k) n)) (recur (+ k 2) in-q (.append sb (.charAt s (inc k))))
+                                  :else (recur (inc k) in-q (.append sb c)))
+                (or (= c \') (= c \")) (recur (inc k) c sb)
+                (and (= c \\) (< (inc k) n)) (recur (+ k 2) nil (.append sb (.charAt s (inc k))))
+                (or (Character/isWhitespace c) (#{\; \& \| \newline \( \) \`} c)
+                    (and (= c \$) (< (inc k) n) (= \( (.charAt s (inc k)))))
+                {:start i :end k :raw (subs s i k) :text (.toString sb)}
+                :else (recur (inc k) nil (.append sb c))))))))))
+
+(defn- has-unquoted-op?
+  "True when S contains an unquoted shell chaining or subshell operator."
+  [^String s]
+  (let [n (count s)]
+    (loop [k 0, in-q nil]
+      (if (>= k n)
+        false
+        (let [c (.charAt s k)]
+          (cond
+            (= in-q \') (recur (inc k) (when-not (= c \') in-q))
+            (= in-q \") (cond (= c \") (recur (inc k) nil)
+                              (and (= c \\) (< (inc k) n)) (recur (+ k 2) in-q)
+                              :else (recur (inc k) in-q))
+            (or (= c \') (= c \")) (recur (inc k) c)
+            (and (= c \\) (< (inc k) n)) (recur (+ k 2) nil)
+            (or (#{\; \& \| \newline \( \) \`} c)
+                (and (= c \$) (< (inc k) n) (= \( (.charAt s (inc k))))) true
+            :else (recur (inc k) nil)))))))
+
+(defn split-guix-shell
+  "When CMD is an optional `cd DIR &&` followed by `guix shell <args> -- <inner>`
+  with no shell operators outside quotes in `<args>` or `<inner>`, returns
+  {:prefix :inner :cd-dir}. Lets `guix shell` resolve its profile outside the
+  heavy slot while only `<inner>` holds the lock."
+  [cmd]
+  (when (string? cmd)
+    (let [n (count cmd)
+          skip-ws (fn [i] (loop [k i] (if (and (< k n) (Character/isWhitespace (.charAt ^String cmd k))) (recur (inc k)) k)))
+          ;; Optional leading `cd <dir> &&`
+          w0 (scan-word cmd 0)
+          [pos cd-dir]
+          (if (and w0 (= "cd" (:text w0)))
+            (let [w1 (scan-word cmd (:end w0))
+                  after (when w1 (skip-ws (:end w1)))]
+              (if (and w1 after (<= (+ after 2) n) (= "&&" (subs cmd after (+ after 2))))
+                [(skip-ws (+ after 2)) (:text w1)]
+                [0 nil]))
+            [0 nil])
+          g1 (scan-word cmd pos)
+          g2 (when (and g1 (= "guix" (:text g1))) (scan-word cmd (:end g1)))]
+      (when (and g2 (= "shell" (:text g2)))
+        (loop [k (:end g2)]
+          (when-let [w (scan-word cmd k)]
+            (if (= "--" (:text w))
+              (let [inner (str/trim (subs cmd (:end w)))]
+                (when (and (seq inner) (not (has-unquoted-op? inner)))
+                  {:prefix (subs cmd 0 (:end w)) :inner inner :cd-dir cd-dir}))
+              (recur (:end w)))))))))
+
+(defn wrap-command
+  "Wrap CMD for slot KIND (or return CMD unchanged when KIND is nil), letting a
+  top-level `guix shell ... -- <heavy>` resolve its profile outside the lock."
+  [cmd kind & {:keys [dir] :as opts}]
+  (if (nil? kind)
+    cmd
+    (let [opts (dissoc opts :dir)
+          lock (cond-> (or (:lock opts) (lock-file)) (= :light kind) light-lock-file)
+          wrap-opts (mapcat identity (merge {:kind kind :note (wait-note lock kind)} opts))]
+      (if-let [{:keys [prefix inner cd-dir]} (when (= :heavy kind) (split-guix-shell cmd))]
+        (let [eff-dir (if (and cd-dir dir) (str (fs/path (fs/expand-home (str dir)) (fs/expand-home cd-dir))) (or cd-dir dir))]
+          (if (= :heavy (slot-kind inner :dir eff-dir))
+            (str prefix " bash -c " (q (apply wrap inner wrap-opts)))
+            (apply wrap cmd wrap-opts)))
+        (apply wrap cmd wrap-opts)))))
+
 (defn command
   "CMD as it should run: wrapped in the slot slot-kind names, unless this
   process already holds the heavy slot or, for a screenshot, the screenshot
-  slot. The wait note is read now, so it shows the queue CMD joins."
+  slot. For `guix shell ... -- <heavy>`, wraps only `<heavy>` so Guix profile
+  resolution and offloaded builds do not hold the local heavy slot. The wait
+  note is read now, so it shows the queue CMD joins."
   [cmd & {:as opts}]
-  (let [kind (slot-kind cmd :dir (:dir opts))
-        opts (dissoc opts :dir)
+  (let [dir (:dir opts)
+        kind (slot-kind cmd :dir dir)
         held (or (held?) (and (= :light kind) (some? (sysenv/getenv light-held-var))))]
     (if (or (nil? kind) held)
       cmd
-      (let [lock (cond-> (or (:lock opts) (lock-file)) (= :light kind) light-lock-file)]
-        (apply wrap cmd (mapcat identity (merge {:kind kind :note (wait-note lock kind)} opts)))))))
+      (apply wrap-command cmd kind (mapcat identity opts)))))
 
 (defn reexec-held!
   "Unless this process already holds the slot, replace it with ARGV run in the

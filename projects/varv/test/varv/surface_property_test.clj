@@ -441,6 +441,36 @@
                         :offloaded :prints-only :flag-after-dashdash :script-flag :syntax-only :only-unslotted-variants
                         :estimate-huge :estimate-nil :estimate-present}))
 
+(deftest property-guix-shell-runs-outside-heavy-lock
+  (props/check "guix shell unwraps outside heavy lock" 120
+               (prop/for-all [with-cd? gen/boolean
+                              expr-arg? gen/boolean
+                              inner (gen/elements ["zig build test"
+                                                   "./check.sh"
+                                                   "make test"
+                                                   "echo hi"
+                                                   "zig build test && echo done"])]
+                 (let [cd-part (if with-cd? "cd /tmp/ws && " "")
+                       g-args (if expr-arg? "-e '(load \"guix.scm\")'" "zig glslang")
+                       cmd (str cd-part "guix shell " g-args " -- " inner)
+                       kind (heavy/slot-kind cmd :dir (@slot-dirs :plain))
+                       out (heavy/wrap-command cmd kind :dir (@slot-dirs :plain) :lock "/tmp/fake-heavy.lock")
+                       split (heavy/split-guix-shell cmd)
+                       chained? (str/includes? inner "&&")
+                       heavy-inner? (= :heavy (heavy/slot-kind inner :dir (@slot-dirs :plain)))]
+                   (props/reached! :unwrapped (and heavy-inner? (not chained?) (some? split)))
+                   (props/reached! :with-cd (and with-cd? (some? split)))
+                   (props/reached! :non-heavy-untouched (not heavy-inner?))
+                   (props/reached! :chained-falls-back (and chained? (nil? split)))
+                   (cond
+                     (not heavy-inner?) (= cmd out)
+                     chained? (and (nil? split) (str/includes? out "flock"))
+                     :else (and (some? split)
+                                (str/starts-with? out (str cd-part "guix shell " g-args " -- bash -c "))
+                                (str/includes? out "flock")
+                                (< (str/index-of out "guix shell") (str/index-of out "flock"))))))
+               :reach #{:unwrapped :with-cd :non-heavy-untouched :chained-falls-back}))
+
 ;; 7. Scale probe: model/compactable past compact-keep = 200
 
 (deftest property-compactable-scale-probe-past-200
