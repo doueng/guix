@@ -16,6 +16,7 @@ const kitty_gfx = @import("kitty_gfx.zig");
 const kitty_gfx_core = @import("kitty_gfx_core_malm.zig");
 const edit_scrollback = @import("edit_scrollback.zig");
 const kaj_main = @import("main.zig");
+const lifecycle = @import("lifecycle_core_malm.zig");
 const sys = @import("sys");
 
 test "Malm tabs: close-heir right else left, close confirmation guard, and move" {
@@ -1698,6 +1699,7 @@ test "kaj ctl redraw republishes every pane with full damage, reasserts its wind
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK, 0, &sv));
     defer _ = linux.close(sv[1]);
     d.wl = .{ .fd = sv[0], .next_id = 20 };
+    d.life = lifecycle.connect_ok(lifecycle.connect_begin(lifecycle.session_new(true, 0)));
     defer d.wl.?.deinit();
     d.wl.?.wins[0] = .{ .used = true, .pane_id = 5, .surface_id = 11, .toplevel_id = 12 };
     p.wl_surface_id = 11;
@@ -2352,10 +2354,17 @@ fn reloadCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Rel
         },
         .truncate => _ = linux.ftruncate(fd, @intCast(rnd.uintLessThan(usize, size))),
         .flip => {
-            // Most bytes are cells, where any value is a valid cell; aim half the flips
-            // at the header and first pane record, where the refusals live.
+            // Most bytes are cells, where any value is a valid cell; aim a third of the
+            // flips at the header's fixed fields (magic, version, ABI, counts), where
+            // most refusals live, and a third at the header and first pane record. With
+            // only the latter, 160 cases missed flip_refused on most seeds.
             const meta = @sizeOf(reload.ReloadHeader) + @sizeOf(reload.ReloadPaneRecord);
-            const off = rnd.uintLessThan(usize, if (rnd.boolean()) @min(size, meta) else size);
+            const fixed = @offsetOf(reload.ReloadHeader, "strip_pane_ids");
+            const off = rnd.uintLessThan(usize, switch (rnd.uintLessThan(u8, 3)) {
+                0 => @min(size, fixed),
+                1 => @min(size, meta),
+                else => size,
+            });
             var b: [1]u8 = undefined;
             _ = linux.pread(fd, &b, 1, @intCast(off));
             b[0] ^= rnd.intRangeAtMost(u8, 1, 255);
@@ -2431,4 +2440,384 @@ test "exec-reload state is taken whole or refused" {
             return error.ReachMissed;
         }
     }
+}
+
+// Kaj's session lifecycle across segel restarts, seat changes, pair focus and failed
+// exec-reloads (T711; lifecycle_core.malm proves the transitions, this drives the
+// Daemon that runs them). The promise: kaj (1) sends segel no reconcile without a
+// live compositor connection, and one for every reconcile with it; (2) holds a
+// wl_keyboard and wl_pointer exactly while the seat offers them, asking for a fresh
+// one each time a capability comes back; (3) a raise focuses the tab's pair when
+// that pane had the keyboard last and is still open, else the tab's own pane; and
+// (4) a reload whose exec fails keeps every pane, focus record and the generation,
+// and comes back to the desktop it left with a window for every pane.
+// Oracle: LcModel, written from that promise. The compositor and segel are socket
+// ends this test holds (the Desktop seam), so it never touches the live session.
+// Swarm: per-case op weights (some off), runs of 1 to 300 steps, caps drawn over
+// every seat combination, the compositor up or down at each reconnect and reload.
+// Replay a failure with KAJ_PROP_SEED=<seed>.
+var lc_up: bool = false;
+var lc_peer: i32 = -1;
+var lc_segel_path: [108]u8 = @splat(0);
+var lc_segel_len: usize = 0;
+
+fn lcConnect() ?wayland.WaylandClient {
+    const linux = std.os.linux;
+    if (!lc_up) return null;
+    var sv: [2]i32 = undefined;
+    if (linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK, 0, &sv) != 0) return null;
+    if (lc_peer >= 0) _ = linux.close(lc_peer);
+    lc_peer = sv[1];
+    return .{ .fd = sv[0], .seat_id = 7, .seat_ver = 8, .next_id = 20, .compositor_id = 2, .xdg_wm_base_id = 3 };
+}
+
+fn lcOpenSegel() segel_ipc.SegelIpc {
+    var ipc: segel_ipc.SegelIpc = .{};
+    @memcpy(ipc.ctl_path[0..lc_segel_len], lc_segel_path[0..lc_segel_len]);
+    ipc.ctl_path_len = lc_segel_len;
+    return ipc;
+}
+
+/// segel's ctl socket: answers each request so kaj's reply wait ends at once, and
+/// keeps the last one. A thread, since kaj blocks on the reply inside reconcileNow.
+const LcSegel = struct {
+    lfd: i32,
+    stop: std.atomic.Value(bool) = .init(false),
+    msgs: std.atomic.Value(usize) = .init(0),
+    last: [16384]u8 = undefined,
+    last_len: usize = 0,
+
+    fn run(self: *LcSegel) void {
+        const linux = std.os.linux;
+        while (!self.stop.load(.acquire)) {
+            var lp = [_]linux.pollfd{.{ .fd = self.lfd, .events = linux.POLL.IN, .revents = 0 }};
+            if (@as(isize, @bitCast(linux.poll(&lp, 1, 20))) <= 0) continue;
+            const rc = linux.accept4(self.lfd, null, null, linux.SOCK.CLOEXEC);
+            if (@as(isize, @bitCast(rc)) < 0) continue;
+            const cfd: i32 = @intCast(rc);
+            var n: usize = 0;
+            while (n < self.last.len) {
+                var cp = [_]linux.pollfd{.{ .fd = cfd, .events = linux.POLL.IN, .revents = 0 }};
+                if (@as(isize, @bitCast(linux.poll(&cp, 1, 2000))) <= 0) break;
+                const r: isize = @bitCast(linux.read(cfd, self.last[n..].ptr, self.last.len - n));
+                if (r <= 0) break;
+                n += @intCast(r);
+                if (self.last[n - 1] == '\n') break;
+            }
+            self.last_len = n;
+            self.msgs.store(self.msgs.load(.monotonic) + 1, .release);
+            _ = linux.write(cfd, "nil\n", 4);
+            _ = linux.close(cfd);
+        }
+    }
+};
+
+/// Reads every request kaj sent the compositor; counts wl_seat.get_keyboard and
+/// get_pointer on seat 7.
+fn lcDrain(fd: i32, get_kb: *usize, get_ptr: *usize) void {
+    var buf: [65536]u8 align(4) = undefined;
+    var len: usize = 0;
+    while (true) {
+        const rc = std.os.linux.recvfrom(fd, buf[len..].ptr, buf.len - len, std.os.linux.MSG.DONTWAIT, null, null);
+        const s: isize = @bitCast(rc);
+        if (s > 0) len += @intCast(s);
+        var off: usize = 0;
+        while (off + 8 <= len) {
+            const o = std.mem.readInt(u32, buf[off..][0..4], .little);
+            const w1 = std.mem.readInt(u32, buf[off + 4 ..][0..4], .little);
+            const size: usize = w1 >> 16;
+            if (size < 8 or off + size > len) break;
+            if (o == 7 and (w1 & 0xFFFF) == 1) get_kb.* += 1;
+            if (o == 7 and (w1 & 0xFFFF) == 0) get_ptr.* += 1;
+            off += size;
+        }
+        std.mem.copyForwards(u8, buf[0 .. len - off], buf[off..len]);
+        len -= off;
+        if (s <= 0) return;
+    }
+}
+
+const LcModel = struct {
+    live: bool = false,
+    kb: bool = false,
+    ptr: bool = false,
+    conns: usize = 0,
+    generation: u32 = 0,
+    owners: [12]u32 = @splat(0),
+    last: [12]u32 = @splat(0), // the pane that had the keyboard last: the owner or its pair
+    n: usize = 0,
+
+    fn slot(m: *const LcModel, owner: u32) ?usize {
+        for (0..m.n) |i| if (m.owners[i] == owner) return i;
+        return null;
+    }
+};
+
+const LcReach = enum {
+    pair_raise_after_reconnect,
+    reconcile_refused_offline,
+    keyboard_regained,
+    pointer_regained,
+    fallback_back_live,
+    fallback_pair_focus_kept,
+    fallback_offline,
+    reconnect_after_fallback_offline,
+};
+
+const LcPane = struct { id: u32, owner: u32, last: u32 };
+
+fn lcNewPane(d: *kaj_main.Daemon, owner: u32) ?u32 {
+    const p = testFreePane(d) orelse return null;
+    const id = d.next_pane_id;
+    d.next_pane_id += 1;
+    p.* = .{ .used = true, .id = id, .pair_owner_id = owner };
+    if (d.waylandLive()) p.wl_surface_id = d.wl.?.createWindow(id, "t") orelse 0;
+    return id;
+}
+
+fn lcDropPane(d: *kaj_main.Daemon, id: u32) void {
+    if (d.wl) |*wl| wl.destroyWindow(id);
+    d.findPane(id).?.* = .{};
+}
+
+fn lcSnapshot(d: *kaj_main.Daemon, out: *[limits.panes_max]LcPane) usize {
+    var n: usize = 0;
+    for (&d.panes) |*p| if (p.used) {
+        out[n] = .{ .id = p.id, .owner = p.pair_owner_id, .last = p.pair_last };
+        n += 1;
+    };
+    return n;
+}
+
+fn lcCase(d: *kaj_main.Daemon, seg: *LcSegel, r: std.Random, reach: *std.EnumArray(LcReach, bool)) !void {
+    const linux = std.os.linux;
+    d.* = .{ .gpa = std.testing.allocator, .desktop = .{ .connect_wl = lcConnect, .open_segel = lcOpenSegel } };
+    d.life = lifecycle.session_new(true, r.int(u32));
+    const target = "/nonexistent/kaj-T711-reload-target";
+    @memcpy(d.reload_target[0..target.len], target);
+    d.reload_target_len = target.len;
+    var m: LcModel = .{ .generation = d.life.generation };
+    var t_ms: i64 = 1000;
+    var get_kb: usize = 0;
+    var get_ptr: usize = 0;
+    var fell_offline = false;
+    lc_up = r.boolean();
+
+    var w: [12]u32 = undefined;
+    for (&w) |*x| x.* = if (r.uintLessThan(u32, 4) == 0) 0 else r.intRangeAtMost(u32, 1, 10);
+    w[4] = @max(w[4], 1);
+    const steps = switch (r.uintLessThan(u32, 3)) {
+        0 => r.intRangeAtMost(usize, 1, 8),
+        1 => r.intRangeAtMost(usize, 9, 60),
+        else => r.intRangeAtMost(usize, 61, 300),
+    };
+    // One tab to start, as a daemon always has.
+    const first = lcNewPane(d, 0).?;
+    _ = tabs.strip_open(&d.strip, first, 0);
+    m.owners[0] = first;
+    m.last[0] = first;
+    m.n = 1;
+
+    for (0..steps) |_| {
+        var total: u32 = 0;
+        for (w) |x| total += x;
+        var pick = r.uintLessThan(u32, total);
+        var op: usize = 0;
+        while (pick >= w[op]) : (op += 1) pick -= w[op];
+        switch (op) {
+            0 => if (m.n < m.owners.len) { // a new tab
+                const id = lcNewPane(d, 0) orelse continue;
+                _ = tabs.strip_open(&d.strip, id, 0);
+                m.owners[m.n] = id;
+                m.last[m.n] = id;
+                m.n += 1;
+            },
+            1 => { // a pair opens under a tab, replacing its old one
+                const i = r.uintLessThan(usize, m.n);
+                const old = testPairOf(d, m.owners[i]);
+                if (old != 0) lcDropPane(d, old);
+                _ = lcNewPane(d, m.owners[i]) orelse continue;
+            },
+            2 => { // a pair closes
+                const i = r.uintLessThan(usize, m.n);
+                const old = testPairOf(d, m.owners[i]);
+                if (old != 0) lcDropPane(d, old);
+            },
+            3 => if (m.n > 1) { // a tab closes with its pair
+                const i = r.uintLessThan(usize, m.n);
+                const owner = m.owners[i];
+                const pair = testPairOf(d, owner);
+                if (pair != 0) lcDropPane(d, pair);
+                lcDropPane(d, owner);
+                const idx = for (0..d.strip.count) |k| {
+                    if (d.strip.pane_ids[k] == owner) break k;
+                } else unreachable;
+                _ = tabs.strip_close(&d.strip, idx, true);
+                m.owners[i] = m.owners[m.n - 1];
+                m.last[i] = m.last[m.n - 1];
+                m.n -= 1;
+            },
+            4 => { // keyboard focus moves to a tab's pane or its pair
+                const i = r.uintLessThan(usize, m.n);
+                const pair = testPairOf(d, m.owners[i]);
+                const id = if (pair != 0 and r.boolean()) pair else m.owners[i];
+                d.noteFocus(id, true);
+                m.last[i] = id;
+            },
+            5 => { // a tab is raised: segel is told which pane gets the keyboard
+                d.strip.active = r.uintLessThan(usize, d.strip.count);
+                const owner = d.strip.pane_ids[d.strip.active];
+                const pair = testPairOf(d, owner);
+                const want: u32 = if (pair != 0 and m.last[m.slot(owner).?] == pair) pair else 0;
+                const before = seg.msgs.load(.acquire);
+                d.reconcileNow(true);
+                const sent = seg.msgs.load(.acquire) > before;
+                try std.testing.expectEqual(m.live, sent);
+                if (!sent) reach.set(.reconcile_refused_offline, true);
+                if (sent) {
+                    var fov_buf: [64]u8 = undefined;
+                    const fov = try std.fmt.bufPrint(&fov_buf, "fov (by-tag \"kaj-pane-{d}\")", .{want});
+                    const msg = seg.last[0..seg.last_len];
+                    if (want != 0) {
+                        try std.testing.expect(std.mem.indexOf(u8, msg, fov) != null);
+                        if (m.conns > 1) reach.set(.pair_raise_after_reconnect, true);
+                    } else try std.testing.expect(std.mem.indexOf(u8, msg, "fov ") == null);
+                }
+            },
+            6 => { // a passive reconcile (a title changed)
+                const before = seg.msgs.load(.acquire);
+                d.reconcileNow(false);
+                try std.testing.expectEqual(m.live, seg.msgs.load(.acquire) > before);
+                if (!m.live) reach.set(.reconcile_refused_offline, true);
+            },
+            7 => if (m.live) { // segel goes away (restart, crash)
+                _ = linux.close(lc_peer);
+                lc_peer = -1;
+                d.wl.?.dispatch();
+                d.noticeDesktopLoss();
+                m.live = false;
+                m.kb = false;
+                m.ptr = false;
+                lc_up = r.boolean();
+            },
+            8 => { // the once-a-second reconnect, to a compositor that may be up
+                if (r.uintLessThan(u32, 3) != 0) lc_up = true;
+                t_ms += 1000;
+                d.reconnectDesktop(t_ms);
+                if (!m.live and lc_up) {
+                    m.live = true;
+                    m.kb = false;
+                    m.ptr = false;
+                    m.conns += 1;
+                    if (fell_offline) reach.set(.reconnect_after_fallback_offline, true);
+                    fell_offline = false;
+                }
+            },
+            9 => if (m.live) { // the seat announces its capabilities (a VT switch drops them)
+                const caps = r.uintLessThan(u32, 4);
+                get_kb = 0;
+                get_ptr = 0;
+                lcDrain(lc_peer, &get_kb, &get_ptr);
+                get_kb = 0;
+                get_ptr = 0;
+                wlTestEvent(lc_peer, 7, 0, &.{caps});
+                d.wl.?.dispatch();
+                lcDrain(lc_peer, &get_kb, &get_ptr);
+                const want_kb = (caps & 2) != 0;
+                const want_ptr = (caps & 1) != 0;
+                try std.testing.expectEqual(@as(usize, if (want_kb and !m.kb) 1 else 0), get_kb);
+                try std.testing.expectEqual(@as(usize, if (want_ptr and !m.ptr) 1 else 0), get_ptr);
+                if (want_kb and !m.kb and m.conns > 0 and get_kb == 1) reach.set(.keyboard_regained, true);
+                if (want_ptr and !m.ptr and get_ptr == 1) reach.set(.pointer_regained, true);
+                m.kb = want_kb;
+                m.ptr = want_ptr;
+            },
+            10 => { // a reload whose exec fails, to a compositor that may be down meanwhile
+                var before: [limits.panes_max]LcPane = undefined;
+                const nb = lcSnapshot(d, &before);
+                const strip_before = d.strip;
+                const was_live = m.live;
+                if (r.uintLessThan(u32, 4) == 0) lc_up = false;
+                d.life = lifecycle.reload_request(d.life);
+                d.performExecReload();
+                var after: [limits.panes_max]LcPane = undefined;
+                const na = lcSnapshot(d, &after);
+                try std.testing.expectEqualSlices(LcPane, before[0..nb], after[0..na]);
+                try std.testing.expectEqual(strip_before.count, d.strip.count);
+                try std.testing.expectEqualSlices(u32, strip_before.pane_ids[0..strip_before.count], d.strip.pane_ids[0..d.strip.count]);
+                try std.testing.expectEqual(m.generation, d.life.generation);
+                m.live = was_live and lc_up;
+                m.kb = false;
+                m.ptr = false;
+                if (m.live) {
+                    m.conns += 1;
+                    reach.set(.fallback_back_live, true);
+                    for (0..m.n) |i| {
+                        const pair = testPairOf(d, m.owners[i]);
+                        if (pair != 0 and m.last[i] == pair) reach.set(.fallback_pair_focus_kept, true);
+                    }
+                }
+                if (was_live and !lc_up) {
+                    reach.set(.fallback_offline, true);
+                    fell_offline = true;
+                }
+            },
+            else => { // the active tab changes without a raise
+                d.strip.active = r.uintLessThan(usize, d.strip.count);
+            },
+        }
+        // After every step: the connection, the seat objects and every window.
+        try std.testing.expectEqual(m.live, d.waylandLive());
+        if (m.live) {
+            try std.testing.expectEqual(m.kb, d.wl.?.keyboard_id != 0);
+            try std.testing.expectEqual(m.ptr, d.wl.?.pointer_id != 0);
+            for (&d.panes) |*p| if (p.used) try std.testing.expect(p.wl_surface_id != 0);
+        }
+        // ...and what a raise of the active tab would focus.
+        const owner = d.strip.pane_ids[d.strip.active];
+        const pair = testPairOf(d, owner);
+        const want: u32 = if (pair != 0 and m.last[m.slot(owner).?] == pair) pair else 0;
+        try std.testing.expectEqual(want, d.raiseFocusPane());
+        if (m.live and lc_peer >= 0) {
+            var a: usize = 0;
+            var b: usize = 0;
+            lcDrain(lc_peer, &a, &b);
+        }
+    }
+    if (d.wl) |*wl| wl.deinit();
+    d.wl = null;
+    if (lc_peer >= 0) _ = linux.close(lc_peer);
+    lc_peer = -1;
+}
+
+test "lifecycle property: reconnects, seat regains, pair focus and failed reloads keep the session whole" {
+    const linux = std.os.linux;
+    const seed: u64 = if (sys.getenv("KAJ_PROP_SEED")) |s| try std.fmt.parseInt(u64, s, 10) else std.testing.random_seed;
+    const path = try std.fmt.bufPrint(&lc_segel_path, "/tmp/kaj-test-lc-{d}.sock", .{linux.getpid()});
+    lc_segel_len = path.len;
+    var seg: LcSegel = .{ .lfd = try testListen(path) };
+    const th = try std.Thread.spawn(.{}, LcSegel.run, .{&seg});
+    defer {
+        seg.stop.store(true, .release);
+        th.join();
+        _ = linux.close(seg.lfd);
+        _ = linux.unlink(@ptrCast(&lc_segel_path));
+    }
+    const gpa = std.testing.allocator;
+    const d = try gpa.create(kaj_main.Daemon);
+    defer gpa.destroy(d);
+    var prng = std.Random.DefaultPrng.init(seed);
+    var reach = std.EnumArray(LcReach, bool).initFill(false);
+    var case: usize = 0;
+    while (case < 300) : (case += 1) {
+        lcCase(d, &seg, prng.random(), &reach) catch |err| {
+            std.debug.print("lifecycle property failed in case {d}; replay with KAJ_PROP_SEED={d}\n", .{ case, seed });
+            return err;
+        };
+    }
+    var it = reach.iterator();
+    while (it.next()) |e| if (!e.value.*) {
+        std.debug.print("lifecycle property never reached {s}; KAJ_PROP_SEED={d}\n", .{ @tagName(e.key), seed });
+        return error.ReachMissed;
+    };
 }

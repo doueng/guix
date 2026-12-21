@@ -58,4 +58,5 @@ pub const malm_modules = [_][2][]const u8{
     .{ "src/phone_sync.malm", "src/phone_sync_malm.zig" },
     .{ "src/vt.malm", "src/vt_malm.zig" },
     .{ "src/kitty_gfx_core.malm", "src/kitty_gfx_core_malm.zig" },
+    .{ "src/lifecycle_core.malm", "src/lifecycle_core_malm.zig" },
 };

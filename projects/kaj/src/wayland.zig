@@ -12,6 +12,7 @@ const sys = @import("sys");
 const sgtg2 = @import("sgtg2");
 const limits = @import("limits.zig");
 const profile = @import("profile.zig");
+const lifecycle = @import("lifecycle_core_malm.zig");
 
 const WL_DISPLAY_ID: u32 = 1;
 
@@ -1351,24 +1352,24 @@ pub const WaylandClient = struct {
             // A capability that goes away takes its object with it: wlroots destroys our
             // wl_keyboard when segel drops the last keyboard (e.g. across a VT switch), so
             // release it and ask for a fresh one when the capability returns.
-            const caps = readU32(body, 0);
-            if ((caps & 2) != 0) {
-                if (self.keyboard_id == 0) {
-                    self.keyboard_id = self.allocId();
-                    self.sendWords(self.seat_id, 1, &.{self.keyboard_id}); // get_keyboard
-                }
-            } else if (self.keyboard_id != 0) {
+            // lifecycle_core.malm's seat-plan decides; LifecycleMachine proves a
+            // returning capability always ends with a bound object.
+            const plan = lifecycle.seat_plan(self.keyboard_id != 0, self.pointer_id != 0, readU32(body, 0) & 3);
+            if ((plan & lifecycle.seat_get_keyboard) != 0) {
+                self.keyboard_id = self.allocId();
+                self.sendWords(self.seat_id, 1, &.{self.keyboard_id}); // get_keyboard
+            }
+            if ((plan & lifecycle.seat_release_keyboard) != 0) {
                 if (self.seat_ver >= 3) self.sendWords(self.keyboard_id, 0, &.{}); // wl_keyboard.release
                 self.keyboard_id = 0;
                 self.dropKeyboardFocus();
             }
-            if ((caps & 1) != 0) {
-                if (self.pointer_id == 0) {
-                    self.pointer_id = self.allocId();
-                    self.sendWords(self.seat_id, 0, &.{self.pointer_id}); // get_pointer
-                    self.ensurePointerExtensions();
-                }
-            } else if (self.pointer_id != 0) {
+            if ((plan & lifecycle.seat_get_pointer) != 0) {
+                self.pointer_id = self.allocId();
+                self.sendWords(self.seat_id, 0, &.{self.pointer_id}); // get_pointer
+                self.ensurePointerExtensions();
+            }
+            if ((plan & lifecycle.seat_release_pointer) != 0) {
                 if (self.cursor_shape_dev_id != 0) {
                     self.sendWords(self.cursor_shape_dev_id, 0, &.{}); // destroy
                     self.cursor_shape_dev_id = 0;

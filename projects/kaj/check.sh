@@ -2,7 +2,9 @@
 # kaj verification gates:
 #   0. snabb-only check (no Python, no raw bb)
 #   1. Zig unit, Malm differential, OSC 7577, hints, phone sync tests + virke-guard (zig build test)
-#   2. Malm freshness (malm emit-module matches checked-in Zig) & Z3 proof verification (malm verify)
+#   2. Malm freshness (malm emit-module matches checked-in Zig), Z3 proof verification (malm verify),
+#      and for a module with a defmachine (lifecycle_core.malm) malm quint: Quint simulation,
+#      Z3 1-step induction and Malm's stateful PBT of the machine
 #   3. Isolated throwaway-daemon cross-process E2E (test/e2e.bb)
 #   4. Tern pair focus after a tab switch, on a headless segel (test/pair_focus_e2e.clj, T639)
 #   5. Pointer selection on a headless segel: drag, double-click word, triple-click line,
@@ -58,6 +60,9 @@ if [ -n "$malm_cmd" ]; then
       rm -f "$fresh"
       echo "  ok   $gen matches $src"
       "$malm_cmd" verify "$src"
+      if grep -q '^(defmachine' "$src"; then
+        "$malm_cmd" quint "$src" || { echo "FAIL: $src machine does not hold"; exit 1; }
+      fi
     done
 else
   echo 'SKIPPED: no malm (set MALM, or put projects/malm beside kaj)'

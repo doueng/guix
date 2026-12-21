@@ -1,0 +1,345 @@
+
+;; Kaj's session lifecycle: one verified core for the Wayland connection, the
+;; seat's keyboard and pointer, a tab's pair focus and exec-reload. main.zig keeps
+;; a Session and moves it only through these transitions; wayland.zig asks
+;; seat-plan which seat requests to send; reload.zig asks restore-verdict whether
+;; to take a handed-over state. LifecycleMachine composes the same functions over
+;; a model World so malm verify (Z3) and malm quint check them together.
+;; The bugs this replaces lived between ad-hoc flags: a seat that regained its
+;; keyboard with no wl_keyboard behind it (T555), a reconcile sent to a segel kaj
+;; was no longer connected to (T558), a raise that forgot the pair had the
+;; keyboard (T639), and an exec-reload or segel restart that came back without
+;; windows (T650).
+
+(defenum Wl u8 [:disconnected :connecting :live])
+(defenum Reload u8 [:idle :requested :prepared])
+
+(defstruct Session
+  [^Wl wl
+   ^bool wanted
+   ^Reload reload
+   ^Wl saved-wl
+   ^u32 generation
+   ^bool reconcile-due
+   ^bool reconcile-raise]
+  {:defaults {:wl :disconnected
+              :wanted false
+              :reload :idle
+              :saved-wl :disconnected
+              :generation 0u32
+              :reconcile-due false
+              :reconcile-raise false}})
+
+(defn ^Session session-new [^bool wanted ^u32 generation]
+  (Session :disconnected wanted :idle :disconnected generation false false))
+
+;; A connection is only tried for a session that asked for one (WAYLAND_DISPLAY),
+;; and never while a reload holds the state: the next process connects itself.
+(defn ^Session connect-begin [^Session s]
+  (if (and (. s :wanted) (= (. s :wl) :disconnected) (not (= (. s :reload) :prepared)))
+    (Session :connecting (. s :wanted) (. s :reload) (. s :saved-wl) (. s :generation)
+             (. s :reconcile-due) (. s :reconcile-raise))
+    s))
+
+;; A fresh connection has no windows segel knows of yet: the caller gives every
+;; pane its window again, and the reconcile this schedules names them.
+(defn ^Session connect-ok [^Session s]
+  (if (= (. s :wl) :connecting)
+    (Session :live (. s :wanted) (. s :reload) (. s :saved-wl) (. s :generation)
+             true (. s :reconcile-raise))
+    s))
+
+(defn ^Session connect-failed [^Session s]
+  (if (= (. s :wl) :connecting)
+    (Session :disconnected (. s :wanted) (. s :reload) (. s :saved-wl) (. s :generation)
+             (. s :reconcile-due) (. s :reconcile-raise))
+    s))
+
+;; The compositor went away (segel restarted or crashed).
+(defn ^Session wl-lost [^Session s]
+  (Session :disconnected (. s :wanted) (. s :reload) (. s :saved-wl) (. s :generation)
+           (. s :reconcile-due) (. s :reconcile-raise)))
+
+(defn ^bool wl-live [^Session s]
+  (= (. s :wl) :live))
+
+(defn ^Session schedule-reconcile [^Session s ^bool raise]
+  (Session (. s :wl) (. s :wanted) (. s :reload) (. s :saved-wl) (. s :generation)
+           true (or (. s :reconcile-raise) raise)))
+
+;; segel learns kaj's tabs only over a live connection: a reconcile sent without
+;; one names windows of a compositor that is gone or not yet bound (T558).
+(defn ^bool reconcile-allowed [^Session s]
+  (and (= (. s :wl) :live) (not (= (. s :reload) :prepared))))
+
+;; A reconcile attempt consumes what was due whether or not it could be sent;
+;; the next connect-ok schedules a fresh one.
+(defn ^Session reconcile-done [^Session s]
+  (Session (. s :wl) (. s :wanted) (. s :reload) (. s :saved-wl) (. s :generation)
+           false false))
+
+(defn ^Session reload-request [^Session s]
+  (if (= (. s :reload) :idle)
+    (Session (. s :wl) (. s :wanted) :requested (. s :saved-wl) (. s :generation)
+             (. s :reconcile-due) (. s :reconcile-raise))
+    s))
+
+;; The state could not be written: nothing was torn down, so nothing changes but
+;; the request.
+(defn ^Session reload-cancel [^Session s]
+  (if (= (. s :reload) :requested)
+    (Session (. s :wl) (. s :wanted) :idle (. s :saved-wl) (. s :generation)
+             (. s :reconcile-due) (. s :reconcile-raise))
+    s))
+
+;; Before exec the desktop sockets close (the next process opens its own), and
+;; the connection state is kept so a failed exec can come back to it.
+(defn ^Session reload-prepare [^Session s]
+  (if (= (. s :reload) :requested)
+    (Session :disconnected (. s :wanted) :prepared (. s :wl) (. s :generation)
+             (. s :reconcile-due) (. s :reconcile-raise))
+    s))
+
+;; The generation the state handed to the next build carries.
+(defn ^u32 reload-next-generation [^Session s]
+  (+% (. s :generation) 1u32))
+
+;; The exec took: the next build runs with the panes and the next generation.
+(defn ^Session reload-commit [^Session s]
+  (if (= (. s :reload) :prepared)
+    (Session :disconnected (. s :wanted) :idle :disconnected (reload-next-generation s)
+             (. s :reconcile-due) (. s :reconcile-raise))
+    s))
+
+;; The exec failed: this build keeps its panes and generation and reconnects if
+;; it was connected, through the same connect-ok that restores windows.
+(defn ^Session reload-fallback [^Session s]
+  (if (= (. s :reload) :prepared)
+    (Session (if (= (. s :saved-wl) :disconnected) :disconnected :connecting)
+             (. s :wanted) :idle :disconnected (. s :generation)
+             (. s :reconcile-due) (. s :reconcile-raise))
+    s))
+
+;; Seat requests as bits: 1 get_keyboard, 2 release the keyboard, 4 get_pointer,
+;; 8 release the pointer. caps is wl_seat.capabilities (1 pointer, 2 keyboard).
+;; wlroots destroys a wl_keyboard when the seat drops its last keyboard (a VT
+;; switch), so a capability that returns always gets a fresh object (T555).
+(defconst ^u32 seat-get-keyboard 1)
+(defconst ^u32 seat-release-keyboard 2)
+(defconst ^u32 seat-get-pointer 4)
+(defconst ^u32 seat-release-pointer 8)
+
+(defn ^u32 seat-plan [^bool kb ^bool ptr ^u32 caps]
+  (let [^bool want-kb (not (= (bit-and caps 2u32) 0u32))
+        ^bool want-ptr (not (= (bit-and caps 1u32) 0u32))
+        ^u32 k (if want-kb (if kb 0u32 seat-get-keyboard) (if kb seat-release-keyboard 0u32))
+        ^u32 p (if want-ptr (if ptr 0u32 seat-get-pointer) (if ptr seat-release-pointer 0u32))]
+    (bit-or k p)))
+
+(defn ^bool seat-holds-keyboard [^bool kb ^u32 plan]
+  (if (= (bit-and plan seat-get-keyboard) 0u32)
+    (and kb (= (bit-and plan seat-release-keyboard) 0u32))
+    true))
+
+(defn ^bool seat-holds-pointer [^bool ptr ^u32 plan]
+  (if (= (bit-and plan seat-get-pointer) 0u32)
+    (and ptr (= (bit-and plan seat-release-pointer) 0u32))
+    true))
+
+;; A tab records which of its panes had the keyboard last: its pair's pane id, or
+;; 0 for its own pane. Pane ids are never reused, so a record naming a pair that
+;; closed or was replaced matches no live pane.
+(defn ^u32 focus-record [^u32 pane ^bool is-pair]
+  (if is-pair pane 0u32))
+
+;; The pane a raise focuses: the tab's live pair when it had the keyboard last,
+;; else 0 (the tab's own pane) (T639).
+(defn ^u32 raise-target [^u32 recorded ^u32 live-pair]
+  (if (and (not (= recorded 0u32)) (= recorded live-pair)) live-pair 0u32))
+
+;; A handed-over state is taken whole or refused: 0 take it, 1 not a Kaj state or
+;; another version, 2 another layout (ABI), 3 counts past this build's limits.
+(defn ^u8 restore-verdict [^bool header-ok ^bool abi-ok ^u32 strip-count ^u32 pane-count
+                           ^u32 tabs-max ^u32 panes-max]
+  (cond (not header-ok) 1u8
+        (not abi-ok) 2u8
+        (or (> strip-count tabs-max) (> pane-count panes-max)) 3u8
+        :else 0u8))
+
+;; The model World: a Session plus what it governs. The seat objects and pane
+;; count stand for WaylandClient's and Daemon's; owner/pair/recorded model one
+;; tab's focus, truth and the sent-*/raise-* fields are oracles the actions
+;; update independently of the functions under test.
+(defconst ^u32 model-owner 1)
+(defconst ^u32 model-id-max 4000)
+(defconst ^u32 model-panes-max 64)
+
+(defstruct World
+  [^Session s
+   ^bool kb
+   ^bool ptr
+   ^u32 caps
+   ^u32 panes
+   ^u32 saved-panes
+   ^u32 saved-generation
+   ^bool sent-offline
+   ^bool fallback-lost
+   ^u32 pair
+   ^u32 recorded
+   ^u32 truth
+   ^u32 next-id
+   ^bool raise-wrong])
+
+(defn ^World world-init []
+  (World (session-new true 0u32) false false 0u32 1u32 1u32 0u32 false false
+         0u32 0u32 model-owner 2u32 false))
+
+(defn ^void w-connect [^(&mut World) w ^bool ok]
+  (let [^Session b (connect-begin (. w :s))]
+    (set! (. w :s) (if (= (. b :wl) :connecting)
+                     (if ok (connect-ok b) (connect-failed b))
+                     b))))
+
+;; Losing the connection takes every seat object with it.
+(defn ^void w-lost [^(&mut World) w]
+  (set! (. w :s) (wl-lost (. w :s)))
+  (set! (. w :kb) false)
+  (set! (. w :ptr) false)
+  (set! (. w :caps) 0u32))
+
+(defn ^void w-seat [^(&mut World) w ^u32 caps]
+  {:requires [(<= caps 3u32)]}
+  (if (wl-live (. w :s))
+    (let [^u32 plan (seat-plan (. w :kb) (. w :ptr) caps)]
+      (set! (. w :kb) (seat-holds-keyboard (. w :kb) plan))
+      (set! (. w :ptr) (seat-holds-pointer (. w :ptr) plan))
+      (set! (. w :caps) caps))
+    (set! (. w :caps) (. w :caps))))
+
+(defn ^void w-schedule [^(&mut World) w ^bool raise]
+  (set! (. w :s) (schedule-reconcile (. w :s) raise)))
+
+(defn ^void w-reconcile [^(&mut World) w]
+  (if (reconcile-allowed (. w :s))
+    (if (= (. (. w :s) :wl) :live)
+      (set! (. w :sent-offline) (. w :sent-offline))
+      (set! (. w :sent-offline) true))
+    (set! (. w :sent-offline) (. w :sent-offline)))
+  (set! (. w :s) (reconcile-done (. w :s))))
+
+(defn ^void w-pane-open [^(&mut World) w]
+  (if (and (< (. w :panes) model-panes-max) (not (= (. (. w :s) :reload) :prepared)))
+    (set! (. w :panes) (+ (. w :panes) 1u32))
+    (set! (. w :panes) (. w :panes))))
+
+(defn ^void w-pane-close [^(&mut World) w]
+  (if (and (> (. w :panes) 1u32) (not (= (. (. w :s) :reload) :prepared)))
+    (set! (. w :panes) (- (. w :panes) 1u32))
+    (set! (. w :panes) (. w :panes))))
+
+(defn ^void w-reload-request [^(&mut World) w]
+  (set! (. w :s) (reload-request (. w :s))))
+
+(defn ^void w-reload-cancel [^(&mut World) w]
+  (set! (. w :s) (reload-cancel (. w :s))))
+
+(defn ^void w-reload-prepare [^(&mut World) w]
+  (if (= (. (. w :s) :reload) :requested)
+    (do (set! (. w :saved-panes) (. w :panes))
+        (set! (. w :saved-generation) (. (. w :s) :generation))
+        (set! (. w :s) (reload-prepare (. w :s)))
+        (set! (. w :kb) false)
+        (set! (. w :ptr) false)
+        (set! (. w :caps) 0u32))
+    (set! (. w :caps) (. w :caps))))
+
+;; Commit stands for the next build taking the state: it runs with the same
+;; panes, so the model keeps them.
+(defn ^void w-reload-commit [^(&mut World) w]
+  (set! (. w :s) (reload-commit (. w :s))))
+
+(defn ^void w-reload-fallback [^(&mut World) w]
+  (let [^bool held (= (. (. w :s) :reload) :prepared)
+        ^Wl before (. (. w :s) :saved-wl)
+        ^Session after (reload-fallback (. w :s))
+        ^bool lost (and held
+                        (or (not (= (. w :panes) (. w :saved-panes)))
+                            (not (= (. after :generation) (. w :saved-generation)))
+                            (not (= (= (. after :wl) :connecting) (not (= before :disconnected))))))]
+    (set! (. w :s) after)
+    (set! (. w :fallback-lost) (or (. w :fallback-lost) lost))))
+
+(defn ^void w-pair-open [^(&mut World) w]
+  (if (< (. w :next-id) model-id-max)
+    (do (set! (. w :pair) (. w :next-id))
+        (set! (. w :next-id) (+ (. w :next-id) 1u32)))
+    (set! (. w :pair) (. w :pair))))
+
+(defn ^void w-pair-close [^(&mut World) w]
+  (set! (. w :pair) 0u32))
+
+(defn ^void w-focus [^(&mut World) w ^bool on-pair]
+  (if (and on-pair (not (= (. w :pair) 0u32)))
+    (do (set! (. w :recorded) (focus-record (. w :pair) true))
+        (set! (. w :truth) (. w :pair)))
+    (do (set! (. w :recorded) (focus-record model-owner false))
+        (set! (. w :truth) model-owner))))
+
+;; Oracle: the pane that really had the keyboard last, if it is still the live pair.
+(defn ^void w-raise [^(&mut World) w]
+  (let [^u32 want (if (and (not (= (. w :pair) 0u32)) (= (. w :truth) (. w :pair))) (. w :pair) 0u32)]
+    (if (= (raise-target (. w :recorded) (. w :pair)) want)
+      (set! (. w :raise-wrong) (. w :raise-wrong))
+      (set! (. w :raise-wrong) true))))
+
+(defn ^bool world-inv [^World w]
+  (let [^Session s (. w :s)
+        ^bool live (= (. s :wl) :live)]
+    (and (not (. w :sent-offline))
+         (not (. w :fallback-lost))
+         (not (. w :raise-wrong))
+         ;; seat objects exist only on a live connection and match its last caps
+         (or live (and (not (. w :kb)) (not (. w :ptr)) (= (. w :caps) 0u32)))
+         (<= (. w :caps) 3u32)
+         (= (. w :kb) (not (= (bit-and (. w :caps) 2u32) 0u32)))
+         (= (. w :ptr) (not (= (bit-and (. w :caps) 1u32) 0u32)))
+         ;; while a reload holds the state, nothing is connected and no pane changes
+         (or (not (= (. s :reload) :prepared))
+             (and (= (. s :wl) :disconnected) (= (. w :panes) (. w :saved-panes))
+                  (= (. s :generation) (. w :saved-generation))))
+         (or (= (. s :reload) :prepared) (= (. s :saved-wl) :disconnected))
+         (. s :wanted)
+         (>= (. w :panes) 1u32)
+         (<= (. w :panes) model-panes-max)
+         ;; focus: the record names the pane that had the keyboard, ids are fresh
+         (or (and (= (. w :recorded) 0u32) (= (. w :truth) model-owner))
+             (and (= (. w :recorded) (. w :truth)) (> (. w :recorded) model-owner)
+                  (< (. w :recorded) (. w :next-id))))
+         (or (= (. w :pair) 0u32) (and (> (. w :pair) model-owner) (< (. w :pair) (. w :next-id))))
+         (> (. w :next-id) model-owner)
+         (<= (. w :next-id) model-id-max))))
+
+(defmachine LifecycleMachine
+  {:state World
+   :init world-init
+   :invariant [world-inv]
+   :actions {:connect w-connect
+             :lost w-lost
+             :seat w-seat
+             :schedule w-schedule
+             :reconcile w-reconcile
+             :pane-open w-pane-open
+             :pane-close w-pane-close
+             :reload-request w-reload-request
+             :reload-cancel w-reload-cancel
+             :reload-prepare w-reload-prepare
+             :reload-commit w-reload-commit
+             :reload-fallback w-reload-fallback
+             :pair-open w-pair-open
+             :pair-close w-pair-close
+             :focus w-focus
+             :raise w-raise}
+   :domains {:connect [[true false]]
+             :seat [[0 1 2 3]]
+             :schedule [[true false]]
+             :focus [[true false]]}})

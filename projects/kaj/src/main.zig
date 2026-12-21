@@ -24,6 +24,7 @@ const segel_ipc = @import("segel_ipc.zig");
 const osc7577 = @import("osc7577.zig");
 const profile = @import("profile.zig");
 const reload = @import("reload.zig");
+const lifecycle = @import("lifecycle_core_malm.zig");
 const edit_scrollback = @import("edit_scrollback.zig");
 
 var stop_requested = std.atomic.Value(bool).init(false);
@@ -131,6 +132,13 @@ const Waiter = struct {
     }
 };
 
+/// How kaj reaches the desktop: the compositor's socket and segel's. The tests hand
+/// in ends of their own, so a property never touches the session it runs in.
+pub const Desktop = struct {
+    connect_wl: *const fn () ?wayland.WaylandClient = wayland.WaylandClient.connect,
+    open_segel: *const fn () segel_ipc.SegelIpc = segel_ipc.SegelIpc.init,
+};
+
 pub const Daemon = struct {
     gpa: std.mem.Allocator,
     strip: tabs.TabStrip = .{},
@@ -146,17 +154,16 @@ pub const Daemon = struct {
     wl: ?wayland.WaylandClient = null,
     segel: segel_ipc.SegelIpc = .{},
     last_meta_ms: i64 = 0,
+    /// When the reconcile `life` holds due goes out (coalesces map/create bursts).
     reconcile_due_ms: i64 = 0,
-    reconcile_raise: bool = false,
     reconcile_focus_pane: u32 = 0,
-    exec_reload_requested: bool = false,
+    /// Connection, reload and reconcile state, moved only by the transitions
+    /// lifecycle_core.malm proves (LifecycleMachine).
+    life: lifecycle.Session = .{},
+    desktop: Desktop = .{},
     /// Binary the next exec-reload runs; empty means this one (/proc/self/exe).
     reload_target: [512]u8 = @splat(0),
     reload_target_len: usize = 0,
-    /// Exec-reloads this daemon has been through; `kaj reload` waits for it to move.
-    reload_generation: u32 = 0,
-    /// A Wayland session was asked for, so a lost connection is retried rather than final.
-    wl_wanted: bool = false,
     wl_retry_ms: i64 = 0,
 
     fn init(gpa: std.mem.Allocator) !Daemon {
@@ -206,8 +213,8 @@ pub const Daemon = struct {
         d.listen_fd = sfd;
 
         // Connect to desktop Wayland compositor and segel SGTG v2 / ctl sockets if present
-        d.wl_wanted = wantsWayland();
-        d.wl = wayland.WaylandClient.connect();
+        d.life = lifecycle.session_new(wantsWayland(), 0);
+        _ = d.connectDesktop();
         d.segel = segel_ipc.SegelIpc.init();
 
         // Restore saved tabs from checkpoint.edn if present, otherwise open 1 default shell pane
@@ -245,10 +252,8 @@ pub const Daemon = struct {
         _ = linux.close(state_fd);
         d.listen_fd = res.listen_fd;
         d.next_pane_id = res.next_pane_id;
-        d.reload_generation = res.generation;
-
-        d.wl_wanted = wantsWayland();
-        d.wl = wayland.WaylandClient.connect();
+        d.life = lifecycle.session_new(wantsWayland(), res.generation);
+        _ = d.connectDesktop();
         d.segel = segel_ipc.SegelIpc.init();
         d.attachAllPanes();
         d.publishWindowsAndScheduleReconcile(false);
@@ -279,19 +284,36 @@ pub const Daemon = struct {
 
     /// A segel restart drops kaj's Wayland connection but not its shells. Retry once a
     /// second, since the new segel's socket appears only after it has started.
-    fn reconnectDesktop(self: *Daemon, t_ms: i64) void {
-        if (!self.wl_wanted or self.waylandLive() or t_ms < self.wl_retry_ms) return;
+    pub fn reconnectDesktop(self: *Daemon, t_ms: i64) void {
+        if (self.life.wl != .disconnected or t_ms < self.wl_retry_ms) return;
+        if (!self.life.wanted) return;
         self.wl_retry_ms = t_ms + 1000;
-        if (self.wl) |*old| old.deinit();
-        self.wl = null;
         for (&self.panes) |*p| p.wl_surface_id = 0;
-        const wl = wayland.WaylandClient.connect() orelse return;
-        self.wl = wl;
+        if (!self.connectDesktop()) return;
         // The old SGTG socket belonged to the segel that went away.
         self.segel.deinit();
-        self.segel = segel_ipc.SegelIpc.init();
+        self.segel = self.desktop.open_segel();
         self.attachAllPanes();
         self.publishWindowsAndScheduleReconcile(false);
+    }
+
+    /// Opens a compositor connection when the session wants one and holds none,
+    /// replacing a dead client. True when the session is live afterwards.
+    fn connectDesktop(self: *Daemon) bool {
+        self.life = lifecycle.connect_begin(self.life);
+        if (self.life.wl != .connecting) return self.life.wl == .live;
+        if (self.wl) |*old| old.deinit();
+        self.wl = self.desktop.connect_wl();
+        self.life = if (self.wl != null) lifecycle.connect_ok(self.life) else lifecycle.connect_failed(self.life);
+        return self.life.wl == .live;
+    }
+
+    /// WaylandClient closes its socket when the compositor hangs up; the session
+    /// learns it here, after the events read before the hangup are handled.
+    pub fn noticeDesktopLoss(self: *Daemon) void {
+        if (self.life.wl != .live) return;
+        const wl = self.wl orelse return;
+        if (wl.fd < 0) self.life = lifecycle.wl_lost(self.life);
     }
 
     /// `reload <path>`: only exec a binary that says it reads this build's state.
@@ -317,8 +339,12 @@ pub const Daemon = struct {
         return null;
     }
 
-    fn performExecReload(self: *Daemon) void {
-        const state_fd = reload.serializeToMemfd(self.listen_fd, self.next_pane_id, self.reload_generation +% 1, &self.strip, &self.panes) catch return;
+    pub fn performExecReload(self: *Daemon) void {
+        if (self.life.reload != .requested) return;
+        const state_fd = reload.serializeToMemfd(self.listen_fd, self.next_pane_id, lifecycle.reload_next_generation(self.life), &self.strip, &self.panes) catch {
+            self.life = lifecycle.reload_cancel(self.life);
+            return;
+        };
         reload.setCloexec(state_fd, false);
         reload.setFdsCloexec(self.listen_fd, &self.panes, false);
 
@@ -327,6 +353,7 @@ pub const Daemon = struct {
         }
         // Their fds close at exec; telling them why lets a waiter ask the new build again.
         for (&self.waiters) |*w| if (w.used) w.finish("{\"ok\":false,\"error\":\"reloading\"}\n");
+        self.life = lifecycle.reload_prepare(self.life);
         if (self.wl) |*wl| {
             wl.deinit();
             self.wl = null;
@@ -335,8 +362,8 @@ pub const Daemon = struct {
 
         var fd_buf: [24]u8 = @splat(0);
         const fd_s = std.fmt.bufPrint(&fd_buf, "{d}", .{state_fd}) catch {
-            reload.setFdsCloexec(self.listen_fd, &self.panes, true);
             _ = linux.close(state_fd);
+            self.reloadFallback();
             return;
         };
         fd_buf[fd_s.len] = 0;
@@ -356,11 +383,22 @@ pub const Daemon = struct {
         const target: [*:0]const u8 = if (self.reload_target_len > 0) @ptrCast(&self.reload_target) else "/proc/self/exe";
         _ = linux.execve(target, @ptrCast(&argv), sys.environZ());
 
-        // execve failed: restore CLOEXEC, close memfd, and reconnect desktop sockets
-        reload.setFdsCloexec(self.listen_fd, &self.panes, true);
         _ = linux.close(state_fd);
-        self.wl = wayland.WaylandClient.connect();
-        self.segel = segel_ipc.SegelIpc.init();
+        self.reloadFallback();
+    }
+
+    /// The exec failed: this build keeps every pane and comes back to the desktop it
+    /// left, windows included, the way a reconnect after a segel restart does.
+    fn reloadFallback(self: *Daemon) void {
+        reload.setFdsCloexec(self.listen_fd, &self.panes, true);
+        self.life = lifecycle.reload_fallback(self.life);
+        for (&self.panes) |*p| p.wl_surface_id = 0;
+        // Only a session that was connected reconnects now; one that was not keeps
+        // waiting for the once-a-second retry, as it did before the reload.
+        if (self.life.wl == .connecting) _ = self.connectDesktop();
+        self.segel = self.desktop.open_segel();
+        self.attachAllPanes();
+        self.publishWindowsAndScheduleReconcile(false);
     }
 
     fn deinit(self: *Daemon) void {
@@ -646,13 +684,12 @@ pub const Daemon = struct {
         const list = self.buildTabSnapshots(&snaps);
         segel_ipc.SegelIpc.writeWindowsEdn(self.rdir_buf[0..self.rdir_len], self.strip.active, list);
         self.reconcile_due_ms = nowMs() + 25;
-        if (raise) self.reconcile_raise = true;
+        self.life = lifecycle.schedule_reconcile(self.life, raise);
     }
 
     /// kaj holds a live compositor connection (not headless, not disconnected).
-    fn waylandLive(self: *const Daemon) bool {
-        const wl = self.wl orelse return false;
-        return wl.fd >= 0;
+    pub fn waylandLive(self: *const Daemon) bool {
+        return lifecycle.wl_live(self.life);
     }
 
     /// `kaj ctl redraw`: full-damage republish of every pane's SGTG v2 slab, re-attach the
@@ -674,9 +711,8 @@ pub const Daemon = struct {
         var snaps: [limits.tabs_max]segel_ipc.TabSnapshot = undefined;
         const list = self.buildTabSnapshots(&snaps);
         segel_ipc.SegelIpc.writeWindowsEdn(self.rdir_buf[0..self.rdir_len], self.strip.active, list);
-        const reconciled = self.segel.reconcileTabs(self.waylandLive(), self.strip.active, list, false, 0);
-        self.reconcile_due_ms = 0;
-        self.reconcile_raise = false;
+        const reconciled = self.segel.reconcileTabs(lifecycle.reconcile_allowed(self.life), self.strip.active, list, false, 0);
+        self.life = lifecycle.reconcile_done(self.life);
         self.reconcile_focus_pane = 0;
         return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"panes\":{d},\"published\":{d},\"reconciled\":{s}}}\n", .{
             panes_n, published, if (reconciled) "true" else "false",
@@ -688,11 +724,8 @@ pub const Daemon = struct {
     pub fn noteFocus(self: *Daemon, pane_id: u32, focused: bool) void {
         if (!focused) return;
         const p = self.findPane(pane_id) orelse return;
-        if (p.pair_owner_id != 0) {
-            if (self.findPane(p.pair_owner_id)) |owner| owner.pair_last = p.id;
-        } else {
-            p.pair_last = 0;
-        }
+        const owner = if (p.pair_owner_id != 0) (self.findPane(p.pair_owner_id) orelse return) else p;
+        owner.pair_last = lifecycle.focus_record(p.id, p.pair_owner_id != 0);
     }
 
     /// The pane a raise of the active tab focuses: its pair pane when that had the
@@ -702,19 +735,17 @@ pub const Daemon = struct {
     pub fn raiseFocusPane(self: *Daemon) u32 {
         if (self.strip.count == 0 or self.strip.active >= self.strip.count) return 0;
         const owner = self.findPane(self.strip.pane_ids[self.strip.active]) orelse return 0;
-        if (owner.pair_last == 0) return 0;
-        const pair = self.findPairForOwner(owner.id) orelse return 0;
-        return if (pair.id == owner.pair_last) pair.id else 0;
+        const pair: u32 = if (self.findPairForOwner(owner.id)) |pp| pp.id else 0;
+        return lifecycle.raise_target(owner.pair_last, pair);
     }
 
-    fn reconcileNow(self: *Daemon, raise: bool) void {
+    pub fn reconcileNow(self: *Daemon, raise: bool) void {
         var snaps: [limits.tabs_max]segel_ipc.TabSnapshot = undefined;
         const list = self.buildTabSnapshots(&snaps);
         segel_ipc.SegelIpc.writeWindowsEdn(self.rdir_buf[0..self.rdir_len], self.strip.active, list);
         const fov = if (self.reconcile_focus_pane != 0) self.reconcile_focus_pane else if (raise) self.raiseFocusPane() else 0;
-        _ = self.segel.reconcileTabs(self.waylandLive(), self.strip.active, list, raise, fov);
-        self.reconcile_due_ms = 0;
-        self.reconcile_raise = false;
+        _ = self.segel.reconcileTabs(lifecycle.reconcile_allowed(self.life), self.strip.active, list, raise, fov);
+        self.life = lifecycle.reconcile_done(self.life);
         self.reconcile_focus_pane = 0;
     }
 
@@ -764,7 +795,7 @@ pub const Daemon = struct {
                             // Re-attach + reassert tag on first map so segel binds reliably
                             _ = self.segel.attachPaneWithInput(p.id, p.wl_surface_id, p.slab_fd, p.wake_fd, p.input_fd);
                             wl.reassertTag(p.id);
-                            self.publishWindowsAndScheduleReconcile(self.reconcile_raise);
+                            self.publishWindowsAndScheduleReconcile(self.life.reconcile_raise);
                         }
                     }
                 },
@@ -866,7 +897,7 @@ pub const Daemon = struct {
             w.print("{{\"ok\":true,\"exe\":\"{s}\",\"abi\":\"{x:0>16}\",\"reloads\":{d},\"active\":{d},\"wayland\":{s},\"tabs\":[", .{
                 exe_buf[0..exe_len],
                 reload.ABI,
-                self.reload_generation,
+                self.life.generation,
                 self.strip.active,
                 if (self.waylandLive()) "true" else "false",
             }) catch return "{\"ok\":false}\n";
@@ -1174,7 +1205,7 @@ pub const Daemon = struct {
         } else if (std.mem.eql(u8, trimmed, "reload") or std.mem.eql(u8, trimmed, "exec-reload") or std.mem.startsWith(u8, trimmed, "reload ")) {
             const target = if (std.mem.startsWith(u8, trimmed, "reload ")) std.mem.trim(u8, trimmed[7..], " ") else "";
             if (self.acceptReloadTarget(target, reply_buf)) |refusal| return refusal;
-            self.exec_reload_requested = true;
+            self.life = lifecycle.reload_request(self.life);
             return "{\"ok\":true,\"reloading\":true}\n";
         }
         return "{\"ok\":false,\"error\":\"unknown-command\"}\n";
@@ -1217,7 +1248,7 @@ pub const Daemon = struct {
                     continue;
                 },
                 .wayland => self.waylandLive() == (w.arg != 0),
-                .reloads => self.reload_generation >= w.arg,
+                .reloads => self.life.generation >= w.arg,
             };
             if (met) {
                 w.finish("{\"ok\":true}\n");
@@ -1443,6 +1474,7 @@ pub const Daemon = struct {
                 }
             }
             self.handleWaylandEvents();
+            self.noticeDesktopLoss();
 
             // 2. PTY output drains -> Malm VT500 -> Kitty gfx uploads -> SGTG v2 publish
             var closed_panes: [limits.panes_max]u32 = undefined;
@@ -1571,14 +1603,11 @@ pub const Daemon = struct {
 
             self.checkWaiters(t_ms);
 
-            if (self.exec_reload_requested) {
-                self.exec_reload_requested = false;
-                self.performExecReload();
-            }
+            if (self.life.reload == .requested) self.performExecReload();
 
             // 5. Delayed atomic segel tab reconciliation (coalesces rapid map/create bursts)
-            if (self.reconcile_due_ms > 0 and t_ms >= self.reconcile_due_ms) {
-                self.reconcileNow(self.reconcile_raise);
+            if (self.life.reconcile_due and t_ms >= self.reconcile_due_ms) {
+                self.reconcileNow(self.life.reconcile_raise);
             }
 
             // 6. Periodic foreground process title/cwd sync & child reaping (every 500ms)

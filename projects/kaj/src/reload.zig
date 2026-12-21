@@ -11,6 +11,7 @@ const tabs = @import("tabs_malm.zig");
 const vt = @import("vt_malm.zig");
 const vt_pane = @import("vt_pane.zig");
 const osc7577 = @import("osc7577.zig");
+const lifecycle = @import("lifecycle_core_malm.zig");
 
 pub const MAGIC: u32 = 0x31524A4B; // "KJR1"
 pub const VERSION: u32 = 2;
@@ -379,9 +380,12 @@ pub fn deserializeFromFd(
     _ = linux.lseek(state_fd, 0, linux.SEEK.SET);
     var hdr: ReloadHeader = undefined;
     try readExactFd(state_fd, std.mem.asBytes(&hdr));
-    if (hdr.magic != MAGIC or hdr.version != VERSION) return error.InvalidReloadHeader;
-    if (hdr.abi != ABI) return error.ReloadAbiMismatch;
-    if (hdr.strip_count > limits.tabs_max or hdr.pane_count > limits.panes_max) return error.InvalidReloadCounts;
+    switch (lifecycle.restore_verdict(hdr.magic == MAGIC and hdr.version == VERSION, hdr.abi == ABI, hdr.strip_count, hdr.pane_count, limits.tabs_max, limits.panes_max)) {
+        0 => {},
+        1 => return error.InvalidReloadHeader,
+        2 => return error.ReloadAbiMismatch,
+        else => return error.InvalidReloadCounts,
+    }
 
     strip_out.* = .{
         .pane_ids = hdr.strip_pane_ids,
