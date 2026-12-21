@@ -21,4 +21,16 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "unit tests (no device)");
     test_step.dependOn(&run_tests.step);
     test_step.dependOn(@import("virke").guard(b, virke, &.{}));
+
+    const malm_bin = b.option([]const u8, "malm", "Path to malm binary") orelse "malm";
+    const malm_step = b.step("malm", "Regenerate Zig modules from Malm sources");
+    for (malm_modules) |m| {
+        const gen = b.addSystemCommand(&.{ malm_bin, "emit-module", m[0], "-o", m[1] });
+        malm_step.dependOn(&gen.step);
+    }
 }
+
+/// Checked-in Zig emitted from Malm; check.sh fails when one is stale.
+pub const malm_modules = [_][2][]const u8{
+    .{ "src/governor_core.malm", "src/governor_core_malm.zig" },
+};

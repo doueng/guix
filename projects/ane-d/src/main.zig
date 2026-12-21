@@ -456,15 +456,16 @@ fn probeSlab(socket: [:0]const u8) u8 {
     reg_req.header = .{ .op = .register_model, .priority = .realtime, .seq = 1 };
     reg_req.residency = .slab_stream;
     reg_req.group_size = g_size;
-    _ = std.fmt.bufPrint(&reg_req.key, "slabprobe {d}", .{linux.getpid()}) catch unreachable;
 
     var offset: u64 = 0;
+    var content: std.hash.Wyhash = .init(0);
     for (0..n_groups) |g| {
         for (0..g_size) |j| {
             const idx = g * g_size + j;
             const buf = weights[j][0..mat_elems];
             for (buf) |*v| v.* = @floatCast((r.float(f32) - 0.5) * 0.1 * @as(f32, @floatFromInt(g + 1)));
             const bytes = std.mem.sliceAsBytes(buf);
+            content.update(bytes);
             _ = linux.pwrite(mfd, bytes.ptr, bytes.len, @intCast(offset));
             reg_req.mats[idx] = .{
                 .offset = offset,
@@ -477,6 +478,9 @@ fn probeSlab(socket: [:0]const u8) u8 {
         }
     }
     reg_req.n_mats = n_groups * g_size;
+    // Keyed by content, not pid: the daemon's .anep cache keys on it, so every
+    // run reuses one 32 MiB file instead of leaving a new one behind (f104).
+    _ = std.fmt.bufPrint(&reg_req.key, "slabprobe {x:0>16}", .{content.final()}) catch unreachable;
     reg_req.n_bufs = 2;
     reg_req.buf_bytes[0] = template.rows * t.k * 2;
     reg_req.buf_bytes[1] = template.rows * t.n * 2;
@@ -562,10 +566,12 @@ fn probeAdaptive(socket: [:0]const u8) u8 {
     reg_req.buf_bytes[0] = template.rows * t.k * 2;
     reg_req.buf_bytes[1] = template.rows * t.n * 2;
     @memcpy(reg_req.path[0..tmp.len], tmp);
+    var content: std.hash.Wyhash = .init(0);
     for (0..n_mats) |idx| {
         const w = weights[0][0..mat_elems];
         for (w) |*v| v.* = @floatCast((r.float(f32) - 0.5) * 0.1);
         const bytes = std.mem.sliceAsBytes(w);
+        content.update(bytes);
         const off = @as(u64, idx) * bytes.len;
         _ = linux.pwrite(mfd, bytes.ptr, bytes.len, @intCast(off));
         reg_req.mats[idx] = .{ .offset = off, .row_bytes = @as(u64, t.k) * 2, .kind = @intFromEnum(pack.Kind.f16), .shape = @intFromEnum(template.Shape.k1024_n1024), .col0 = 0 };
@@ -586,6 +592,8 @@ fn probeAdaptive(socket: [:0]const u8) u8 {
         .{ .name = "B", .prio = .realtime, .res = .resident },
         .{ .name = "C", .prio = .interactive, .res = .slab_stream },
     };
+    // Content keys, as in probeSlab: A and C reuse their .anep files run to run.
+    const content_key = content.final();
     var conns: [cases.len]Client = undefined;
     var reps: [cases.len]proto2.Reply = undefined;
     var best: [cases.len]u64 = @splat(std.math.maxInt(u64));
@@ -595,7 +603,7 @@ fn probeAdaptive(socket: [:0]const u8) u8 {
         reg_req.header = .{ .op = .register_model, .priority = cs.prio, .seq = @intCast(ci + 1) };
         reg_req.residency = cs.res;
         reg_req.key = @splat(0);
-        _ = std.fmt.bufPrint(&reg_req.key, "adaptive {s} {d}", .{ cs.name, linux.getpid() }) catch unreachable;
+        _ = std.fmt.bufPrint(&reg_req.key, "adaptive {s} {x:0>16}", .{ cs.name, content_key }) catch unreachable;
         conns[ci].registerModelV2(&reg_req, &reps[ci]) catch fail("adaptive register {s} failed", .{cs.name});
         const xin: []f16 = @alignCast(std.mem.bytesAsSlice(f16, conns[ci].mapV2(&reps[ci], 0) catch fail("mmap in failed", .{})));
         const yout: []f16 = @alignCast(std.mem.bytesAsSlice(f16, conns[ci].mapV2(&reps[ci], 1) catch fail("mmap out failed", .{})));
@@ -735,6 +743,7 @@ fn probePreempt(socket: [:0]const u8) u8 {
         model_id: u16,
         stop: std.atomic.Value(bool) = .init(false),
         batches: std.atomic.Value(u32) = .init(0),
+        refused: std.atomic.Value(u32) = .init(0),
 
         fn run(bg: *@This()) void {
             var req: proto2.Run = std.mem.zeroes(proto2.Run);
@@ -744,7 +753,12 @@ fn probePreempt(socket: [:0]const u8) u8 {
             while (!bg.stop.load(.acquire)) {
                 var rr: proto2.Reply = undefined;
                 bg.c.runV2(&req, &rr) catch break;
-                _ = bg.batches.fetchAdd(1, .monotonic);
+                // A throttled or refused run never reached the engine.
+                if (rr.status == .ok) {
+                    _ = bg.batches.fetchAdd(1, .monotonic);
+                } else {
+                    _ = bg.refused.fetchAdd(1, .monotonic);
+                }
             }
         }
     };
@@ -792,6 +806,11 @@ fn probePreempt(socket: [:0]const u8) u8 {
         p99_q_us,
         bg.batches.load(.monotonic),
     });
+    if (bg.batches.load(.monotonic) == 0) {
+        // Without P3 work on the engine the latency above measures nothing.
+        out("FAIL (preempt): no P3 batch ran ({d} refused, e.g. P3 paused by the governor), so P0 never competed with P3\n", .{bg.refused.load(.monotonic)});
+        return 1;
+    }
     if (p99_wall_us > 2000.0) {
         out("FAIL (preempt): P0 p99 e2e latency {d:.1} us > 2000 us\n", .{p99_wall_us});
         return 1;

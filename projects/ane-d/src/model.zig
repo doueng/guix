@@ -22,6 +22,20 @@ pub const default_max_pinned_bytes: u64 = 480 * 1024 * 1024;
 /// residency (eko's encoder is 1152 MiB); 0 always streams.
 pub const default_resident_cap_bytes: u64 = 1536 * 1024 * 1024;
 
+/// Which idle TTLs apply now: GovernorMachine's tier table scaled from the
+/// P0 base (--idle-s), halved for P0 on battery and for P1-P3 on battery or heat.
+pub const Ttl = struct {
+    base_ns: u64,
+    p0_halved: bool = false,
+    tier_halved: bool = false,
+
+    pub fn of(t: Ttl, p: proto2.Priority) u64 {
+        return governor.core.idle_ttl_ns(@intFromEnum(p), @min(t.base_ns, governor.core.ttl_base_max_ns), t.p0_halved, t.tier_halved);
+    }
+};
+
+pub const IdleEviction = struct { priority: proto2.Priority, ttl_ns: u64 };
+
 /// Latest governor view of system memory, refreshed by the server before loads.
 pub const Memory = struct {
     available_bytes: u64 = std.math.maxInt(u64),
@@ -417,55 +431,71 @@ pub const Manager = struct {
         m.shared.freeAll(m.dev);
     }
 
-    /// Evicts idle models whose tier TTL has expired. Returns how many were evicted.
-    pub fn evictIdle(m: *Manager, now_ns: u64, base_p0_ns: u64, ttl_halved: bool) u32 {
-        var evicted: u32 = 0;
+    /// Evicts one idle model whose tier TTL has expired and says which tier
+    /// and TTL, so the log names the TTL that applied; null when none has.
+    pub fn evictOneIdle(m: *Manager, now_ns: u64, ttl: Ttl) ?IdleEviction {
         for (&m.slots) |*s| {
             if (!s.active or s.refcount > 0) continue;
-            const ttl = s.priority.idleTtlNs(base_p0_ns, ttl_halved);
-            if (now_ns >= s.last_use_ns and now_ns - s.last_use_ns >= ttl) {
+            const t = ttl.of(s.priority);
+            if (now_ns >= s.last_use_ns and now_ns - s.last_use_ns >= t) {
+                const e: IdleEviction = .{ .priority = s.priority, .ttl_ns = t };
                 m.evictSlot(s);
-                evicted += 1;
+                return e;
             }
         }
-        return evicted;
+        return null;
     }
 
     /// Returns milliseconds until the soonest idle model TTL expires, or null if none.
-    pub fn nextIdleDeadlineMs(m: *const Manager, now_ns: u64, base_p0_ns: u64, ttl_halved: bool) ?i32 {
+    pub fn nextIdleDeadlineMs(m: *const Manager, now_ns: u64, ttl: Ttl) ?i32 {
         var min_left: u64 = std.math.maxInt(u64);
         var any = false;
         for (&m.slots) |*s| {
             if (!s.active or s.refcount > 0) continue;
             any = true;
-            const ttl = s.priority.idleTtlNs(base_p0_ns, ttl_halved);
+            const t = ttl.of(s.priority);
             const elapsed = if (now_ns >= s.last_use_ns) now_ns - s.last_use_ns else 0;
-            const left = if (elapsed >= ttl) 0 else ttl - elapsed;
+            const left = if (elapsed >= t) 0 else t - elapsed;
             min_left = @min(min_left, left);
         }
         if (!any) return null;
         return @intCast(@min(min_left / std.time.ns_per_ms + 1, std.math.maxInt(i32)));
     }
 
-    /// Evicts idle models in P3 -> P2 -> P1 order under memory pressure.
+    /// Evicts every idle model GovernorMachine lets go under memory pressure
+    /// (promoted ones, then P3 -> P2 -> P1; a streaming P0 stays).
     pub fn evictUnderPressure(m: *Manager) u32 {
         var evicted: u32 = 0;
-        for (&m.slots) |*s| {
-            if (s.active and s.refcount == 0 and s.promoted) {
-                m.evictSlot(s);
-                evicted += 1;
-            }
-        }
-        const order = [_]proto2.Priority{ .background, .foreground, .interactive };
-        for (order) |prio| {
-            for (&m.slots) |*s| {
-                if (s.active and s.refcount == 0 and s.priority == prio) {
-                    m.evictSlot(s);
-                    evicted += 1;
-                }
-            }
+        while (m.bestVictim(.interactive, true)) |v| {
+            if (!governor.core.pressure_evictable(v.promoted, @intFromEnum(v.priority))) break;
+            m.evictSlot(v);
+            evicted += 1;
         }
         return evicted;
+    }
+
+    /// The idle slot GovernorMachine's best_victim picks for a request of
+    /// priority req: makeRoom's order (an idle promoted model first) when
+    /// promoted_first, findFreeSlot's (priority, then age) otherwise.
+    fn bestVictim(m: *Manager, req: proto2.Priority, promoted_first: bool) ?*ModelSlot {
+        const core = governor.core;
+        var victim: ?*ModelSlot = null;
+        for (&m.slots) |*s| {
+            if (!s.active or s.refcount > 0) continue;
+            const ok = if (promoted_first)
+                core.may_evict(s.promoted, @intFromEnum(s.priority), @intFromEnum(req))
+            else
+                @intFromEnum(s.priority) >= @intFromEnum(req);
+            if (!ok) continue;
+            if (victim) |v| {
+                const better = if (promoted_first)
+                    core.victim_better(s.promoted, @intFromEnum(s.priority), s.last_use_ns, v.promoted, @intFromEnum(v.priority), v.last_use_ns)
+                else
+                    core.victim_better(false, @intFromEnum(s.priority), s.last_use_ns, false, @intFromEnum(v.priority), v.last_use_ns);
+                if (better) victim = s;
+            } else victim = s;
+        }
+        return victim;
     }
 
     /// The pinned budget: the resident cap while a promoted model is loaded
@@ -482,53 +512,18 @@ pub const Manager = struct {
     /// An idle promoted model is evicted first, whatever the requester's priority.
     fn makeRoom(m: *Manager, needed_bytes: u64, req_prio: proto2.Priority, cap: u64) bool {
         while (m.totalPinnedBytes() + needed_bytes > @max(cap, m.pinnedCap())) {
-            var victim: ?*ModelSlot = null;
-            for (&m.slots) |*s| {
-                if (s.active and s.refcount == 0 and s.promoted) victim = s;
-            }
-            if (victim == null) for (&m.slots) |*s| {
-                if (!s.active or s.refcount > 0) continue;
-                // Only P0 may evict another P0 idle model; otherwise only evict lower/equal priority.
-                if (@intFromEnum(s.priority) < @intFromEnum(req_prio)) continue;
-                if (victim) |v| {
-                    if (@intFromEnum(s.priority) > @intFromEnum(v.priority) or
-                        (s.priority == v.priority and s.last_use_ns < v.last_use_ns))
-                    {
-                        victim = s;
-                    }
-                } else {
-                    victim = s;
-                }
-            };
-            if (victim) |v| {
-                m.evictSlot(v);
-            } else {
-                return false;
-            }
+            const v = m.bestVictim(req_prio, true) orelse return false;
+            m.evictSlot(v);
         }
         return true;
     }
 
     fn findFreeSlot(m: *Manager, req_prio: proto2.Priority) ?*ModelSlot {
         for (&m.slots) |*s| if (!s.active) return s;
-        // All 8 slots full: evict lowest-priority oldest idle slot.
-        var victim: ?*ModelSlot = null;
-        for (&m.slots) |*s| {
-            if (s.refcount > 0) continue;
-            if (@intFromEnum(s.priority) < @intFromEnum(req_prio)) continue;
-            if (victim) |v| {
-                if (@intFromEnum(s.priority) > @intFromEnum(v.priority) or
-                    (s.priority == v.priority and s.last_use_ns < v.last_use_ns))
-                {
-                    victim = s;
-                }
-            } else victim = s;
-        }
-        if (victim) |v| {
-            m.evictSlot(v);
-            return v;
-        }
-        return null;
+        // All 8 slots full: evict the lowest-priority oldest idle slot.
+        const v = m.bestVictim(req_prio, false) orelse return null;
+        m.evictSlot(v);
+        return v;
     }
 
     pub fn allocClientIo(m: *Manager, io: *IoSet, buf_bytes: []const u64) proto2.Status {

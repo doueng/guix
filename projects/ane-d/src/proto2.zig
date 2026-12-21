@@ -41,28 +41,6 @@ pub const Priority = enum(u8) {
             .background => 4,
         };
     }
-
-    /// Idle eviction TTL scaled from the daemon's base P0 idle timeout.
-    /// With default base_p0_ns = 60 s:
-    ///   AC:      P0=60s, P1=180s, P2=90s, P3=15s
-    ///   Battery: P0=30s, P1=60s,  P2=30s, P3=5s
-    pub fn idleTtlNs(p: Priority, base_p0_ns: u64, ttl_halved: bool) u64 {
-        const min_ns: u64 = std.time.ns_per_s;
-        if (ttl_halved) {
-            return switch (p) {
-                .realtime => @max(min_ns, base_p0_ns / 2),
-                .interactive => @max(min_ns, base_p0_ns),
-                .foreground => @max(min_ns, base_p0_ns / 2),
-                .background => @max(min_ns, base_p0_ns / 12),
-            };
-        }
-        return switch (p) {
-            .realtime => @max(min_ns, base_p0_ns),
-            .interactive => @max(min_ns, base_p0_ns * 3),
-            .foreground => @max(min_ns, (base_p0_ns * 3) / 2),
-            .background => @max(min_ns, base_p0_ns / 4),
-        };
-    }
 };
 
 pub const Residency = enum(u8) {
@@ -219,22 +197,9 @@ comptime {
     assert(@sizeOf(RegisterModel) < 64 * 1024);
 }
 
-test "priority quanta and idle TTLs match design table" {
-    const s = std.time.ns_per_s;
+test "priority quanta match design table" {
     try std.testing.expectEqual(@as(u16, 64), Priority.realtime.quantum());
     try std.testing.expectEqual(@as(u16, 16), Priority.interactive.quantum());
     try std.testing.expectEqual(@as(u16, 8), Priority.foreground.quantum());
     try std.testing.expectEqual(@as(u16, 4), Priority.background.quantum());
-
-    // AC (60s base): P0=60s, P1=180s, P2=90s, P3=15s
-    try std.testing.expectEqual(60 * s, Priority.realtime.idleTtlNs(60 * s, false));
-    try std.testing.expectEqual(180 * s, Priority.interactive.idleTtlNs(60 * s, false));
-    try std.testing.expectEqual(90 * s, Priority.foreground.idleTtlNs(60 * s, false));
-    try std.testing.expectEqual(15 * s, Priority.background.idleTtlNs(60 * s, false));
-
-    // Battery / hot (60s base): P0=30s, P1=60s, P2=30s, P3=5s
-    try std.testing.expectEqual(30 * s, Priority.realtime.idleTtlNs(60 * s, true));
-    try std.testing.expectEqual(60 * s, Priority.interactive.idleTtlNs(60 * s, true));
-    try std.testing.expectEqual(30 * s, Priority.foreground.idleTtlNs(60 * s, true));
-    try std.testing.expectEqual(5 * s, Priority.background.idleTtlNs(60 * s, true));
 }

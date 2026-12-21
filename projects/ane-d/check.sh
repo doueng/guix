@@ -3,6 +3,9 @@
 #   1. zig build test: ioctl numbers against the driver's uapi, the
 #      templates, weight packing byte-identical to mil-hwx-compiler's,
 #      Q8_0 dequantisation; virke-guard
+#   1b. Malm: each checked-in emitted module (build.zig malm_modules) equals
+#      a fresh malm emit-module; malm verify proves every contract (Z3) and
+#      malm quint checks GovernorMachine (Quint, Z3 inductive step, stateful PBT)
 #   2. ane-d probe: every template on the engine, in process, against an
 #      f64 reference (SKIPPED without /dev/accel/accel0)
 #   3. the daemon: serve on a temporary socket, probe through it (fd
@@ -17,6 +20,27 @@ if command -v guix >/dev/null; then zig() { guix shell -e '(load "zig.scm")' -- 
 
 echo '== zig build test'
 zig build test
+echo '== Malm modules match their sources, verify and quint'
+malm=${MALM:-$(command -v malm || true)}
+if [ -z "$malm" ] && [ -x "$HOME/projects/malm/bin/malm" ]; then malm=$HOME/projects/malm/bin/malm; fi
+if [ -n "$malm" ]; then
+  sed -n 's/^ *\.{ "\(src\/[^"]*\.malm\)", "\(src\/[^"]*\.zig\)" },$/\1 \2/p' build.zig |
+    while read -r src gen; do
+      fresh=$(mktemp)
+      "$malm" emit-module "$src" -o "$fresh"
+      if ! diff -u "$gen" "$fresh"; then
+        rm -f "$fresh"
+        echo "FAIL: $gen is stale; run zig build malm -Dmalm=$malm"
+        exit 1
+      fi
+      rm -f "$fresh"
+      echo "  ok   $gen matches $src"
+      "$malm" verify "$src" --fail-on-unknown
+      "$malm" quint "$src"
+    done
+else
+  echo 'SKIPPED: no malm (set MALM, or install it at ~/projects/malm)'
+fi
 echo '== zig build --release=safe'
 zig build --release=safe --prefix build
 

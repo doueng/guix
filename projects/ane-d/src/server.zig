@@ -639,6 +639,16 @@ fn stepScheduler(m: *model.Manager, gov: *const governor.Governor) void {
     }
 }
 
+/// The idle TTLs the governor's policy sets now. An explicit --idle-s (a test's
+/// short value) is taken as given: no halving on battery or heat.
+fn idleTtl(gov: *const governor.Governor, idle_ns: u64, explicit_idle_override: bool) model.Ttl {
+    return .{
+        .base_ns = idle_ns,
+        .p0_halved = gov.policy.p0_halved and !explicit_idle_override,
+        .tier_halved = gov.policy.tier_halved and !explicit_idle_override,
+    };
+}
+
 pub fn serve(m: *model.Manager, listener: linux.fd_t, idle_ns: u64, explicit_idle_override: bool) noreturn {
     m.startPrefetcher();
     var gov = governor.Governor.init();
@@ -659,8 +669,7 @@ pub fn serve(m: *model.Manager, listener: linux.fd_t, idle_ns: u64, explicit_idl
         const t_now = now();
         const queued = countQueueDepth();
         const active_models = m.activeModelCount();
-        // When --idle-s was explicitly overridden to a short test value, don't halve P0 TTL on battery.
-        const ttl_halved = gov.policy.ttl_halved and !explicit_idle_override;
+        const ttl = idleTtl(&gov, idle_ns, explicit_idle_override);
 
         var timeout: i32 = -1;
         if (queued > 0) {
@@ -668,7 +677,7 @@ pub fn serve(m: *model.Manager, listener: linux.fd_t, idle_ns: u64, explicit_idl
         } else if (active_models > 0) {
             // Zero wakeups when idle; every 2 s (or sooner for idle TTL) while models are resident.
             timeout = @intCast(governor.poll_interval_ns / std.time.ns_per_ms);
-            if (m.nextIdleDeadlineMs(t_now, idle_ns, ttl_halved)) |dl| {
+            if (m.nextIdleDeadlineMs(t_now, ttl)) |dl| {
                 timeout = @min(timeout, dl);
             }
         }
@@ -719,10 +728,13 @@ pub fn serve(m: *model.Manager, listener: linux.fd_t, idle_ns: u64, explicit_idl
                     });
                 }
             }
-            const eff_halved = gov.policy.ttl_halved and !explicit_idle_override;
-            const n_idle = m.evictIdle(t_gov, idle_ns, eff_halved);
-            if (n_idle > 0) {
-                log("unloaded after {d} s idle", .{idle_ns / std.time.ns_per_s});
+            while (m.evictOneIdle(t_gov, idleTtl(&gov, idle_ns, explicit_idle_override))) |e| {
+                // The TTL that applied, not the base: P1-P3 halve when hot, P0 on battery.
+                if (e.ttl_ns % std.time.ns_per_s == 0) {
+                    log("unloaded after {d} s idle (P{d})", .{ e.ttl_ns / std.time.ns_per_s, @intFromEnum(e.priority) });
+                } else {
+                    log("unloaded after {d} ms idle (P{d})", .{ e.ttl_ns / std.time.ns_per_ms, @intFromEnum(e.priority) });
+                }
             }
         }
 
