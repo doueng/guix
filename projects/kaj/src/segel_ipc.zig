@@ -269,7 +269,10 @@ pub const SegelIpc = struct {
         if (focus_pane_override != 0) {
             w.print("fov (by-tag \"kaj-pane-{d}\") act (or (pair-owner fov) (when (some #{{fov}} ids) fov) (by-tag \"kaj-pane-{d}\") (first ids)) foc (or fov act) ", .{ focus_pane_override, active_pane }) catch return false;
         } else if (raise) {
-            w.print("act (or (by-tag \"kaj-pane-{d}\") (first ids)) foc act ", .{active_pane}) catch return false;
+            // Until segel maps the active tab's window (just after tab.new) keep the
+            // current focus: falling back to the first tab focused its owner pane, and
+            // noteFocus then forgot that tab's focused pair pane.
+            w.print("cur (:focused @segel.main/wm) new (by-tag \"kaj-pane-{d}\") act (cond new new (some #{{cur}} ids) cur (pair-owner cur) (pair-owner cur) :else (first ids)) foc (cond new new (some #{{cur}} all-ids) cur :else act) ", .{active_pane}) catch return false;
         } else {
             // Passive reconcile (e.g. background title update, pair.open, pair.rows): preserve
             // whichever Kaj tab or pair pane segel currently has focused.
