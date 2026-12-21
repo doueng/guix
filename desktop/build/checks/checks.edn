@@ -379,6 +379,9 @@
             "cd desktop/build/pbt && snabb replay roder-engine"]
    :slow ["cd desktop/build/roder && snabb check" "cd desktop/build/roder && snabb verify:quint-mc"
           "test-display -- snabb desktop/build/roder/e2e.bb"]}
+  {:name "roder-restart-input"
+   :paths ["desktop/build/roder/restart-input.bb" "modules/engstrand/packages/segel.scm"]
+   :slow ["snabb desktop/build/roder/restart-input.bb"]}
   {:name "pbt"
    :paths ["desktop/build/pbt/**" "desktop/pi/agent/skills/agentic-pbt/**"
            "desktop/build/roder/test/**"]
