@@ -23,6 +23,7 @@
    "desktop/build/roder/src/daemon.zig" "roder's own socket, and the owner's ring it opens as root"
    "desktop/build/roder/src/client.zig" "the client default behind RODER_SOCKET"
    "desktop/build/j313-sched/src/abi.zig" "j313-sched's pin dir, the ABI every reader shares"
+   "desktop/build/j313-sched/src/handoff.zig" "j313-schedd's own map-handoff socket default, overridable by --handoff-socket"
    "desktop/build/obs-sampler/src/sched_policy.zig" "reads j313's policy map at its pinned path"
    "desktop/bin/dmabuf-snapshot" "root-helper's request dir, overridable by ROOT_HELPER_RUN"
    "desktop/bin/system-hud" "root-helper's request dir, overridable by SYSTEM_HUD_REQUESTS"
