@@ -420,7 +420,7 @@
    :paths ["desktop/build/biogate/**" "desktop/bin/touchid-prep"
            "modules/engstrand/packages/biogate.scm" "modules/engstrand/asahi/touchid.scm"]
    :checks ["cd desktop/build/biogate && guix shell -L ../../../modules -e '(@ (engstrand packages zig) zig-0.17)' -- zig build test"
-            "snabb desktop/build/checks/malm-verify.bb desktop/build/biogate/src/cap_policy.malm"
+            "guix shell -L modules -e '(@ (engstrand packages zig) zig-0.17)' -- snabb desktop/build/checks/malm-verify.bb --fresh desktop/build/biogate/src/cap_policy.malm desktop/build/biogate/src/sao_session.malm"
             "snabb desktop/build/biogate/prep-test.bb"
             "snabb desktop/build/biogate/test.bb"]
    :slow ["guix build -L modules -e '(@ (engstrand packages biogate) biogate)'"]}
@@ -430,7 +430,7 @@
    :checks ["snabb desktop/build/desktop-scripts/test.bb"]}
   {:name "malm verify"
    :paths ["desktop/build/checks/malm-verify.bb"]
-   :checks ["snabb desktop/build/checks/malm-verify.bb desktop/build/obs-sampler/src/sched_policy_core.malm desktop/build/root-helper/src/policy.malm desktop/build/beatdrop/pw/src/sink_policy.malm desktop/build/roder/src/roder_engine.malm desktop/build/biogate/src/cap_policy.malm"]}
+   :checks ["snabb desktop/build/checks/malm-verify.bb desktop/build/obs-sampler/src/sched_policy_core.malm desktop/build/root-helper/src/policy.malm desktop/build/beatdrop/pw/src/sink_policy.malm desktop/build/roder/src/roder_engine.malm desktop/build/biogate/src/cap_policy.malm desktop/build/biogate/src/sao_session.malm"]}
   {:name "virke.sim DST"
    :paths ["desktop/bin/sim-hunter" "desktop/lib/sim/**" "desktop/build/sim/**"
            "desktop/build/roder/src/sim_dst_test.zig"]

@@ -3,6 +3,9 @@
 ;; - Ephemeral Ed25519 pubkey publication & SAO HELLO trust phrase
 ;; - SAO slot: a live holder keeps it (rivals refused), it frees on disconnect, and
 ;;   --sao-exe admits only what its pinned path points to, following a repoint
+;; - SAO session property: random op sequences (chunked writes, 256+ byte unterminated
+;;   floods then close, close with unread SHOW/RESULT lines, rivals, repins) agree
+;;   with a slot model; BIOGATE_SAO_SEED replays a run
 ;; - 500ms settle-before-arm tap-ambush rejection (<500ms MATCH refused!)
 ;; - Valid MATCH after >=500ms mints 192-byte CapTokenV1 bound to this process's pid+starttime+exe
 ;; - Root-owned WebAuthn approval HTML served on loopback
@@ -11,7 +14,10 @@
 ;; - bio-ssh-agent: lists Ed25519 identity, signs SSHSIG "git" blob via biogate, refuses unknown blob
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
-         '[clojure.string :as str])
+         '[clojure.string :as str]
+         '[clojure.test.check :as tc]
+         '[clojure.test.check.generators :as gen]
+         '[clojure.test.check.properties :as prop])
 
 (load-file (str (fs/parent (fs/canonicalize *file*)) "/built.clj"))
 (def biogate-dir (str (fs/parent (fs/canonicalize *file*))))
@@ -60,6 +66,146 @@
     (let [buf (java.nio.ByteBuffer/allocate 256)
           n (.read ch buf)]
       (if (pos? n) (String. (.array buf) 0 n "UTF-8") :eof))))
+
+(defn sao-first-bytes
+  "What biogate first sends on CH within MS: the text, :eof when it closes the
+  connection (a refused peer), or :timeout. A wedged daemon must fail the check,
+  not hang it."
+  [ch ms]
+  (deref (future (try (let [buf (java.nio.ByteBuffer/allocate 256)
+                            n (.read ch buf)]
+                        (if (pos? n) (String. (.array buf) 0 n "UTF-8") :eof))
+                      (catch java.io.IOException _ :eof)))
+         ms :timeout))
+
+(def probe-ms
+  "biogate hashes each peer's executable (here the ~100 MB snabb binary), so a
+  connect can take seconds on a loaded machine; a wedged slot never answers."
+  20000)
+
+(defn hello-text? [x] (and (string? x) (str/starts-with? x "HELLO ")))
+
+(defn sao-open [sao-path]
+  (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of sao-path)))
+
+(defn write-quietly
+  "Write BS to CH; false when biogate has already closed it (an evicted holder)."
+  [ch ^bytes bs]
+  (try (let [b (java.nio.ByteBuffer/wrap bs)]
+         (while (.hasRemaining b) (.write ch b)))
+       true
+       (catch java.io.IOException _ false)))
+
+(defn line-after
+  "Bytes since the last newline once BS follow a partial line of N bytes, and
+  whether some line reached rx-cap (256) on the way: biogate must evict then."
+  [n ^bytes bs]
+  (reduce (fn [[n over] b] (if (= b 10) [0 over] [(inc n) (or over (>= (inc n) 256))]))
+          [n false] bs))
+
+;; Ops for one session trial. Byte content leans on what biogate parses (CANCEL
+;; lines, \r) but any byte may appear; :flood is a newline-free run past rx-cap,
+;; :hold-flood takes the slot first, and :flood-close is the shape that once
+;; wedged the slot: flood, then close.
+(def gen-chunks
+  (gen/vector (gen/fmap byte-array
+                        (gen/vector (gen/frequency [[8 (gen/elements (map int "CANCEL 0123456789abc\r"))]
+                                                    [2 (gen/return 10)]
+                                                    [1 gen/byte]])
+                                    1 96))
+              1 6))
+;; Mostly past rx-cap; a quarter stop just short of it, which must not evict.
+(def gen-flood (gen/tuple (gen/frequency [[3 (gen/choose 256 700)] [1 (gen/choose 200 255)]])
+                          (gen/vector (gen/choose 1 300) 1 5)))
+(def gen-sao-op
+  (gen/frequency [[4 (gen/fmap (fn [r] [:connect r]) gen/boolean)]
+                  [4 (gen/fmap (fn [c] [:send c]) gen-chunks)]
+                  [2 (gen/fmap (fn [f] (into [:flood] f)) gen-flood)]
+                  [2 (gen/fmap (fn [f] (into [:hold-flood] f)) gen-flood)]
+                  [2 (gen/fmap (fn [f] (into [:flood-close] f)) gen-flood)]
+                  [1 (gen/return [:show])]
+                  [2 (gen/return [:close])]]))
+
+(defn flood-bytes [n sizes]
+  (let [all (byte-array n (byte (int \x)))]
+    (loop [off 0 [s & more] (cycle sizes) out []]
+      (if (>= off n) out
+          (let [k (min s (- n off))]
+            (recur (+ off k) more (conj out (java.util.Arrays/copyOfRange all off (+ off k)))))))))
+
+(defn sao-step
+  "Run OP against the daemon behind SAO-PATH and REQ-PATH, starting from model M
+  ({:ch holder channel, :live? biogate should still hold it, :line partial line
+  length, :unread? biogate wrote lines it never read, :overflow? some line hit
+  rx-cap}). Returns [m' ok? detail]; REACH counts the shapes the run covered."
+  [{:keys [sao-path req-path reach] :as ctx} m [kind & args]]
+  (let [send! (fn [m chunks]
+                (if-not (:ch m)
+                  m
+                  (reduce (fn [m bs]
+                            (write-quietly (:ch m) bs)
+                            (let [[line over] (line-after (:line m) bs)]
+                              (cond-> (assoc m :line line)
+                                over (assoc :live? false :overflow? true))))
+                          m chunks)))
+        close! (fn [m] (some-> (:ch m) .close) (assoc m :ch nil :live? false))]
+    (case kind
+      :connect
+      (if (:live? m)
+        ;; A rival, even a well-behaved one, must find the slot taken.
+        (let [ch (sao-open sao-path)
+              got (sao-first-bytes ch probe-ms)]
+          (.close ch)
+          (swap! reach update :rival-refused (fnil inc 0))
+          [m (= :eof got) [:rival-got got]])
+        (let [read? (first args)
+              ch (sao-open sao-path)
+              got (when read? (sao-first-bytes ch probe-ms))
+              shape (cond (and (:overflow? m) (:ch m)) :evicted-open-then-admitted
+                          (:overflow? m) :flood-close-then-admitted
+                          (and (:unread? m) (not (:ch m))) :reset-close-then-admitted
+                          :else :admitted)]
+          ;; An evicted holder's client end may still be open; biogate closed its side.
+          (some-> (:ch m) .close)
+          (swap! reach update shape (fnil inc 0))
+          [{:ch ch :live? true :line 0 :unread? (not read?) :overflow? false}
+           (or (not read?) (hello-text? got)) [:holder-got got]]))
+      :send [(send! m (first args)) true nil]
+      :flood [(send! m (flood-bytes (first args) (second args))) true nil]
+      ;; Take the slot if it is free, then flood without closing: the holder biogate
+      ;; must evict while the client still has the socket open.
+      :hold-flood (let [[m ok detail] (if (:live? m) [m true nil] (sao-step ctx m [:connect false]))]
+                    [(send! m (flood-bytes (first args) (second args))) ok detail])
+      :flood-close [(close! (send! m (flood-bytes (first args) (second args)))) true nil]
+      :close [(close! m) true nil]
+      ;; Mock sensor answers early, so the request fails, but the holder still gets
+      ;; SHOW and RESULT lines it never reads: closing then resets the socket.
+      :show (do (req-token req-path "root_reboot" "reboot")
+                [(cond-> m (:live? m) (assoc :unread? true)) true nil]))))
+
+(defn sao-trial
+  "Run OPS from a free slot, then close the holder and require a fresh peer to get
+  HELLO: whatever the ops did, a gone holder frees the slot."
+  [ctx ops]
+  (loop [m {:live? false :line 0} [op & more] ops trace []]
+    (if op
+      (let [[m' ok detail] (sao-step ctx m op)
+            trace (conj trace [op detail])]
+        (if ok (recur m' more trace) (do (some-> (:ch m') .close) {:ok false :trace trace})))
+      ;; A live holder closes first; an evicted one stays open, as in :connect, so a
+      ;; trial ending in a flood also covers eviction of a holder that never closed.
+      (let [m (if (:live? m) (do (.close (:ch m)) (assoc m :ch nil :live? false)) m)
+            [m' ok detail] (sao-step ctx m [:connect true])]
+        (some-> (:ch m') .close)
+        {:ok ok :trace (conj trace [:final detail])}))))
+
+(defn sao-seed [] (or (some-> (System/getenv "BIOGATE_SAO_SEED") parse-long) (System/currentTimeMillis)))
+
+(defn run-property [name trials p]
+  (let [seed (sao-seed)
+        r (tc/quick-check trials p :seed seed)]
+    (check (str name " (" trials " trials, seed " seed ")") (:pass? r)
+           (pr-str (select-keys r [:seed :shrunk :fail])))))
 
 (defn start-mock-sensor! [sock-path delay-ms reply]
   (let [srv (java.nio.channels.ServerSocketChannel/open java.net.StandardProtocolFamily/UNIX)
@@ -214,10 +360,48 @@
                        "--sao-exe" (str tmp "/missing-exe") "--sao-exe" pin)]
       (try
         (eventually #(fs/exists? (str dir "/sao.sock")))
-        (check "--sao-exe refuses a peer running another executable" (not (hello?)))
-        (fs/delete pin)
-        (fs/create-sym-link pin own-exe)
-        (check "--sao-exe admits the peer once the pin points at its executable" (hello?))
+        ;; Repoints in any order: admission follows wherever the pin points now, and a
+        ;; dangling pin admits nobody. Each admitted probe closes, so the slot is free again.
+        (let [targets {:own own-exe :other (str (fs/real-path bin)) :gone (str tmp "/no-such-exe")}
+              seen (atom #{})]
+          (run-property "--sao-exe admission follows every repoint of the pin" 15
+                        (prop/for-all [ops (gen/vector (gen/one-of [(gen/fmap (fn [t] [:pin t]) (gen/elements (keys targets)))
+                                                                    (gen/return [:probe])])
+                                                       1 10)]
+                          (fs/delete-if-exists pin)
+                          (fs/create-sym-link pin (:other targets))
+                          (loop [at :other [[kind t] & more] ops]
+                            (case kind
+                              nil true
+                              :pin (do (fs/delete-if-exists pin)
+                                       (fs/create-sym-link pin (targets t))
+                                       (recur t more))
+                              :probe (do (swap! seen conj at)
+                                         (and (= (= at :own) (hello?)) (recur at more)))))))
+          (check "the repoint property probed an admitted, a refused and a dangling pin"
+                 (= #{:own :other :gone} @seen) (pr-str @seen)))
+        (finally (p/destroy-tree d))))
+
+    ;; 1c. The SAO session property: no rival takes a live holder's slot, and a holder
+    ;; that closes (EOF or ECONNRESET) or floods a line past rx-cap frees it for the next
+    ;; peer, under random write chunking. A 256+ byte line with no newline once
+    ;; wedged the slot until biogate restarted.
+    (let [dir (str tmp "/run-session")
+          d (p/process {:err :string :out :string}
+                       bin "daemon" "--run-dir" dir "--uid" uid
+                       "--mock-sensor" mock-fast "--boot-pw-cleared")
+          ctx {:sao-path (str dir "/sao.sock") :req-path (str dir "/req.sock") :reach (atom {})}]
+      (try
+        (eventually #(fs/exists? (:sao-path ctx)))
+        (run-property "SAO slot agrees with the session model" 25
+                      (prop/for-all [ops (gen/vector gen-sao-op 1 10)]
+                        (:ok (sao-trial ctx ops))))
+        (let [r @(:reach ctx)]
+          (println "session property reach:" (pr-str r))
+          (check "the session property reached rivals, flood-closes, resets and open evictions"
+                 (every? #(pos? (get r % 0)) [:rival-refused :flood-close-then-admitted
+                                              :reset-close-then-admitted :evicted-open-then-admitted])
+                 (pr-str r)))
         (finally (p/destroy-tree d))))
 
     ;; 2. Full cross-daemon capability flow: biogate + cap-execd + root-helper v2 + bio-ssh-agent

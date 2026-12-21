@@ -10,6 +10,7 @@ const cap = @import("cap.zig");
 const sep_bio = @import("sep_bio.zig");
 const webauthn = @import("webauthn.zig");
 const policy = @import("cap_policy_malm.zig");
+const sao = @import("sao_session_malm.zig");
 
 const trust_words = [_][]const u8{
     "amber",  "anchor", "birch",  "cedar",  "cinder", "cobalt", "copper", "coral",
@@ -275,9 +276,10 @@ const Daemon = struct {
     http_sock: i32 = -1,
     passkey: ?webauthn.PasskeyRecord = null,
     pending: PendingRequest = .{},
-    sao_rx_buf: [256]u8 = @splat(0),
-    sao_rx_len: usize = 0,
-    sao_cancelled_req_id: u64 = 0,
+    /// Who holds sao_client and how much of a partial line sao_rx_buf holds;
+    /// sao_client is open exactly while sao_state.held.
+    sao_state: sao.SaoSession = .{},
+    sao_rx_buf: [sao.rx_cap]u8 = @splat(0),
     sao_exe_cache: [max_sao_exes]ExeCache = @splat(.{}),
 
     fn saoExeAllowed(self: *Daemon, exe_sha256: [32]u8) bool {
@@ -294,19 +296,25 @@ const Daemon = struct {
         return self.trust_phrase_buf[0..self.trust_phrase_len];
     }
 
+    fn closeSaoClient(self: *Daemon) void {
+        _ = linux.close(self.sao_client);
+        self.sao_client = -1;
+    }
+
     fn sendSao(self: *Daemon, msg: []const u8) void {
-        if (self.sao_client < 0) return;
+        if (!self.sao_state.held) return;
         if (!writeAll(self.sao_client, msg)) {
-            _ = linux.close(self.sao_client);
-            self.sao_client = -1;
-            self.sao_rx_len = 0;
+            sao.write_failed(&self.sao_state);
+            self.closeSaoClient();
         }
     }
 
+    /// Reads until EAGAIN, so a holder that left behind any number of unread lines
+    /// still frees the slot within this one call.
     fn pollSaoClient(self: *Daemon) void {
-        if (self.sao_client < 0) return;
-        while (self.sao_rx_len < self.sao_rx_buf.len) {
-            const rc = linux.read(self.sao_client, self.sao_rx_buf[self.sao_rx_len..].ptr, self.sao_rx_buf.len - self.sao_rx_len);
+        while (self.sao_state.held) {
+            const start = self.sao_state.rx_len;
+            const rc = linux.read(self.sao_client, self.sao_rx_buf[start..].ptr, sao.rx_room(self.sao_state));
             const s: isize = @bitCast(rc);
             // A peer that closes with SHOW/RESULT lines still unread resets the
             // socket (ECONNRESET) instead of sending EOF; both mean the holder is
@@ -316,23 +324,27 @@ const Daemon = struct {
                 else => true,
             });
             if (gone) {
-                _ = linux.close(self.sao_client);
-                self.sao_client = -1;
-                self.sao_rx_len = 0;
+                sao.peer_gone(&self.sao_state);
+                self.closeSaoClient();
                 return;
             }
             if (s < 0) return;
-            self.sao_rx_len += rc;
-            while (std.mem.indexOfScalar(u8, self.sao_rx_buf[0..self.sao_rx_len], '\n')) |nl| {
-                const line = std.mem.trimEnd(u8, self.sao_rx_buf[0..nl], "\r");
+            const total = start + rc;
+            var end: usize = 0;
+            while (std.mem.indexOfScalarPos(u8, self.sao_rx_buf[0..total], end, '\n')) |nl| {
+                const line = std.mem.trimEnd(u8, self.sao_rx_buf[end..nl], "\r");
                 if (std.mem.startsWith(u8, line, "CANCEL ")) {
-                    const id = std.fmt.parseInt(u64, line[7..], 10) catch 0;
-                    if (id > 0) self.sao_cancelled_req_id = id;
+                    _ = sao.cancel_line(&self.sao_state, std.fmt.parseInt(u64, line[7..], 10) catch 0);
                 }
-                const rem = self.sao_rx_len - (nl + 1);
-                if (rem > 0) std.mem.copyForwards(u8, self.sao_rx_buf[0..rem], self.sao_rx_buf[nl + 1 .. self.sao_rx_len]);
-                self.sao_rx_len = rem;
+                end = nl + 1;
             }
+            if (!sao.rx_read(&self.sao_state, rc, end)) {
+                logMsg("evicted SAO holder: a line filled the {d}-byte buffer without a newline", .{sao.rx_cap});
+                self.closeSaoClient();
+                return;
+            }
+            const rest = self.sao_state.rx_len;
+            if (end > 0 and rest > 0) std.mem.copyForwards(u8, self.sao_rx_buf[0..rest], self.sao_rx_buf[end..total]);
         }
     }
 
@@ -358,23 +370,21 @@ const Daemon = struct {
             return;
         };
         defer peer.deinit();
-        if (peer.uid != self.cfg.uid and peer.uid != 0) {
-            logMsg("refused sao.sock peer uid={d}", .{peer.uid});
-            _ = linux.close(c);
-            return;
-        }
-        if (!self.saoExeAllowed(peer.exe_sha256)) {
-            logMsg("refused sao.sock peer pid={d}: executable is not a pinned --sao-exe", .{peer.pid});
-            _ = linux.close(c);
-            return;
-        }
-        // A live holder keeps the slot, so a later peer that passes the checks above
-        // (a test segel, or another process running the pinned binary) cannot take
-        // the trust phrase and SHOW lines from the compositor already showing them.
-        // Reading first frees a slot whose holder has gone.
+        // Hashing a pinned binary is skipped for a peer whose uid is refused anyway.
+        const exe_ok = sao.uid_allowed(peer.uid, self.cfg.uid) and self.saoExeAllowed(peer.exe_sha256);
+        // Reading first frees a slot whose holder has gone, so only a live one refuses.
         self.pollSaoClient();
-        if (self.sao_client >= 0) {
-            logMsg("refused sao.sock peer pid={d}: slot held", .{peer.pid});
+        const pid: u32 = @bitCast(peer.pid);
+        // A live holder keeps the slot (sao_session.malm's no-hijack), so a test segel or
+        // another process running the pinned binary cannot take the trust phrase.
+        const verdict = sao.peer_connect(&self.sao_state, peer.uid, self.cfg.uid, exe_ok, pid);
+        switch (verdict) {
+            sao.admit => {},
+            sao.refuse_uid => logMsg("refused sao.sock peer uid={d}", .{peer.uid}),
+            sao.refuse_exe => logMsg("refused sao.sock peer pid={d}: executable is not a pinned --sao-exe", .{peer.pid}),
+            else => logMsg("refused sao.sock peer pid={d}: slot held", .{peer.pid}),
+        }
+        if (verdict != sao.admit) {
             _ = linux.close(c);
             return;
         }
@@ -418,7 +428,7 @@ const Daemon = struct {
         }
         if (std.mem.eql(u8, reply, "MATCH")) {
             // Validate settle-before-arm guard through Malm-verified biometric_match!
-            if (!policy.biometric_match(&self.state, @intFromEnum(cap.AuthMethod.touchid_sep))) {
+            if (!policy.biometric_match(&self.state, @backingInt(cap.AuthMethod.touchid_sep))) {
                 logMsg("mock MATCH rejected by Malm policy (settle guard or lockout)", .{});
                 return null;
             }
@@ -540,7 +550,7 @@ const Daemon = struct {
             .verdict = .waiting,
         };
         @memcpy(self.pending.summary_buf[0..summary.len], summary);
-        self.sao_cancelled_req_id = 0;
+        sao.clear_cancel(&self.sao_state);
         defer self.pending.active = false;
 
         // Attestation dispatch: mock sensor (testing) -> concurrent /dev/sep-bio + WebAuthn HTTP + SAO Cancel.
@@ -570,7 +580,7 @@ const Daemon = struct {
                 while (cap.boottimeNs() < deadline_ns) {
                     self.pumpHttpAndSao();
 
-                    if (self.sao_cancelled_req_id == req_id or self.pending.verdict == .denied) {
+                    if (sao.cancelled(self.sao_state, req_id) or self.pending.verdict == .denied) {
                         if (sep_armed) if (dev_opt) |*d| d.cancel();
                         break;
                     }
@@ -581,7 +591,7 @@ const Daemon = struct {
                     if (self.pending.verdict == .webauthn_ok and settled) {
                         if (sep_armed) if (dev_opt) |*d| d.cancel();
                         self.state.now_ns = now_ns;
-                        if (policy.biometric_match(&self.state, @intFromEnum(cap.AuthMethod.webauthn_phone))) {
+                        if (policy.biometric_match(&self.state, @backingInt(cap.AuthMethod.webauthn_phone))) {
                             method_opt = .webauthn_phone;
                         } else {
                             logMsg("WebAuthn matched but policy rejected (sao_state={d}, boot_pw_cleared={}, locked_out={})", .{
@@ -619,7 +629,7 @@ const Daemon = struct {
                                 switch (outcome) {
                                     .matched => {
                                         self.state.now_ns = cap.boottimeNs();
-                                        if (policy.biometric_match(&self.state, @intFromEnum(cap.AuthMethod.touchid_sep))) {
+                                        if (policy.biometric_match(&self.state, @backingInt(cap.AuthMethod.touchid_sep))) {
                                             method_opt = .touchid_sep;
                                         } else {
                                             logMsg("SEP matched but policy rejected (sao_state={d}, boot_pw_cleared={}, locked_out={})", .{
@@ -1083,6 +1093,11 @@ fn cmdDaemon(args: []const [:0]const u8) !void {
     d.state.boot_pw_cleared = cfg.boot_pw_cleared;
     d.passkey = loadPasskeyFile(cfg.passkey_path);
     try cap.fillRandom(&d.boot_gen);
+
+    // A SAO or req.sock peer that closes before biogate writes to it must cost
+    // that write (EPIPE, then the holder is released), not the daemon.
+    const ign_pipe = linux.Sigaction{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 };
+    _ = linux.sigaction(.PIPE, &ign_pipe, null);
 
     const phrase = generateTrustPhrase(&d.trust_phrase_buf);
     d.trust_phrase_len = phrase.len;
