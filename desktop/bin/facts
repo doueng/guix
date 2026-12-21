@@ -22,7 +22,8 @@
     (apply f args)))
 
 (defn- usage []
-  (println "usage: facts <cmd> [args]")
+  (println "usage: facts [--limit N] [--pretty] <cmd> [args]")
+  (println "  results print one item per line with pr-str; --pretty uses pprint (slow on wide results)")
   (println "  status                         Show factd & store stats")
   (println "  q '<datalog-map>'              Run Datalog query over mmap segments")
   (println "  entity <ns> <key>              List datoms for deterministic entity")
@@ -75,8 +76,31 @@
       (finally
         (call-f 'close! h)))))
 
+(def ^:private opts (atom {}))
+
+(defn- parse-opts
+  "Strips --limit N and --pretty from args into opts; returns the rest."
+  [args]
+  (loop [[a & more :as args] args acc []]
+    (cond
+      (empty? args) acc
+      (= a "--pretty") (do (swap! opts assoc :pretty true) (recur more acc))
+      (= a "--limit") (do (swap! opts assoc :limit (Long/parseLong (first more)))
+                          (recur (rest more) acc))
+      :else (recur more (conj acc a)))))
+
+(defn- emit
+  "Prints a result: collections one item per line (pprint per item costs
+  ~1 s per 25 KB and made wide queries take minutes), else one form."
+  [x]
+  (let [{:keys [pretty limit]} @opts
+        out (if pretty pp/pprint (comp println pr-str))]
+    (if (and (coll? x) (not (map? x)))
+      (doseq [item (cond->> x limit (take limit))] (out item))
+      (out x))))
+
 (defn -main [& args]
-  (let [[cmd & rest-args] args]
+  (let [[cmd & rest-args] (parse-opts args)]
     (case cmd
       nil (usage)
       "-h" (usage)
@@ -84,29 +108,29 @@
       "status"
       (let [h (call-f 'open)]
         (try
-          (pp/pprint {:store (call-f 'stats h)
+          (emit {:store (call-f 'stats h)
                       :daemon (try (call-f 'status) (catch Exception e {:offline (.getMessage e)}))})
           (finally (call-f 'close! h))))
       "q"
       (let [qm (edn/read-string (first rest-args))]
-        (pp/pprint (call-f 'q qm)))
+        (emit (call-f 'q qm)))
       "entity"
       (let [[ns-s key-s] rest-args
             h (call-f 'open)]
         (try
-          (pp/pprint (call-f 'entity h (call-f 'entity-id ns-s key-s)))
+          (emit (call-f 'entity h (call-f 'entity-id ns-s key-s)))
           (finally (call-f 'close! h))))
       "as-of"
       (let [[ns-s key-s attr-s t-s] rest-args
             h (call-f 'open)]
         (try
-          (pp/pprint (call-f 'as-of h (call-f 'entity-id ns-s key-s)
+          (emit (call-f 'as-of h (call-f 'entity-id ns-s key-s)
                              (edn/read-string attr-s)
                              (when t-s (Long/parseLong t-s))))
           (finally (call-f 'close! h))))
       "range"
       (let [since (or (first rest-args) "10m")]
-        (pp/pprint (call-f 'range {:since since :limit 200})))
+        (emit (call-f 'range {:since since :limit (or (:limit @opts) 200)})))
       "watch"
       (let [attrs (when (seq rest-args) (set (map edn/read-string rest-args)))]
         (call-f 'watch (cond-> {} attrs (assoc :attrs attrs))
