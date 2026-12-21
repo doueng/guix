@@ -101,7 +101,7 @@ This evaluator compares four configurations on the same generated projects and m
 - `pi-codemode` adds Pi's built-in JavaScript codemode with `codemode.mode` set to `only`, as the production settings do.
 - `pi-sci` uses the production SCI extension and `desktop/pi/agent/AGENTS.md` guidance.
 - `varv` uses its persistent REPL and production init file, with skill discovery and poteto-mode disabled for the comparison.
-- `varv-claude` is `varv` on Claude Code, the engine production uses, with `claude/` plus `VARV_EVAL_CLAUDE_MODEL` (default `claude-opus-5-5`). Run it in a cohort whose `VARV_EVAL_MODEL` is the same model on OpenRouter, such as `anthropic/claude-opus-5.5`, so the other arms match it. It spends Claude quota.
+- `varv-claude` is `varv` on Claude Code, the engine production uses, with `claude/` plus `VARV_EVAL_CLAUDE_MODEL` (default `claude-opus-5-6`). Run it in a cohort whose `VARV_EVAL_MODEL` is the same model on OpenRouter, such as `anthropic/claude-opus-5.6`, so the other arms match it. It spends Claude quota.
 
 Pi runs with `--thinking off`, which reaches OpenRouter as reasoning effort `none`, so the OpenRouter varv profiles set the manifest's `:effort` to `none` too. Claude Code has no off level, so `varv-claude` keeps the production effort. `manifest.json` records each profile's setting under `thinking`.
 

@@ -8,13 +8,18 @@
             [clojure.edn :as edn]
             [clojure.string :as str]))
 
+(def opus
+  "The newest Opus, named in full: Claude Code's `opus` alias trails a release (2.1.321 still maps it to
+  claude-opus-5-5), so defaults that should track the top Opus point here instead."
+  "claude/claude-opus-5-6")
+
 (def available
-  ["claude/claude-opus-5-5" "claude/claude-fable-5-2" "claude/claude-haiku-5-5" "claude/claude-sonnet-5-5"
+  [opus "claude/claude-opus-5-5" "claude/claude-fable-5-2" "claude/claude-haiku-5-5" "claude/claude-sonnet-5-5"
    "openrouter/deepseek/deepseek-v4.1-flash"
    "codex/gpt-6.1-sol"])
 
 (defn default-model []
-  (or (sysenv/getenv "VARV_MODEL") "claude/claude-opus-5-5"))
+  (or (sysenv/getenv "VARV_MODEL") opus))
 
 (defn- script
   "Replies read in order from an EDN file of steps: a string answers, {:code ...}

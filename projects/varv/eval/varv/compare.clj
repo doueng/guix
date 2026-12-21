@@ -33,7 +33,7 @@
    :varv-baseline {:engine :varv :init-env "VARV_EVAL_BASELINE_INIT" :effort "none"}
    :varv-claude {:engine :varv :init (str (fs/path desktop "configs/varv/init.clj")) :claude true}})
 
-(def claude-model (or (sysenv/getenv "VARV_EVAL_CLAUDE_MODEL") "claude-opus-5-5"))
+(def claude-model (or (sysenv/getenv "VARV_EVAL_CLAUDE_MODEL") "claude-opus-5-6"))
 
 (defn thinking
   "What a profile's reasoning is set to: Pi runs --thinking off, which reaches OpenRouter as effort none."

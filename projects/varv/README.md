@@ -36,7 +36,7 @@ Both front ends share the commands `/help`, `/model`, `/port`, `/restart`, `/res
 
 ## Models
 
-Model ids are `PROVIDER/MODEL`, and `VARV_MODEL` overrides the default, `claude/claude-opus-5-5`.
+Model ids are `PROVIDER/MODEL`, and `VARV_MODEL` overrides the default, `claude/claude-opus-5-6`.
 
 - `claude/...` runs Claude Code on the Claude subscription with `--effort` from the manifest. Claude Code owns the agent loop, its prompt caching and its output limit, and calls the `clojure` tool over MCP, which the session serves itself on a loopback HTTP endpoint with a random path, so no relay process runs. Its rate-limit events feed `/usage`.
 - `openrouter/...` runs varv's own loop against OpenRouter, with the key from `OPENROUTER_API_KEY` or Pi's `auth.json`. Each request sends the conversation id as `session_id` for sticky routing, `reasoning.effort` mapped to the nearest level the model supports, and `max_tokens` up to 128,000. Anthropic models get OpenRouter's automatic `cache_control` breakpoint, and their reasoning details are sent back unchanged across tool calls. Rate limits, server errors and failed connections are retried five times with backoff, honoring `Retry-After`.

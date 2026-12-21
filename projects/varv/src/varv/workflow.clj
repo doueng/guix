@@ -549,7 +549,7 @@
 (def default-review-model
   "A reviewer must be at least as strong as the agent it judges. Haiku accepted a sloppy mechanism note that Sonnet
   rejected, and the agents doing the work include Opus and Fable."
-  "claude/opus")
+  models/opus)
 
 (defn review-model
   "The model `wf review` runs on: explicit MODEL, else WF_REVIEW_MODEL, else

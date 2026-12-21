@@ -115,7 +115,7 @@
 (defn run-batch!
   "Replay each conversation in DIRS under each arm in ARMS ({name init}), one item at a time, resuming OUT's journal.
   RUN-ITEM is injectable for tests. Returns the final states."
-  [out dirs arms {:keys [retry repo model run-item grade] :or {repo "/home/engstrand/guix" model "claude/claude-opus-5-5"
+  [out dirs arms {:keys [retry repo model run-item grade] :or {repo "/home/engstrand/guix" model "claude/claude-opus-5-6"
                                                                     run-item run-item grade grade/grade}
                   :as opts}]
   (fs/create-dirs out)

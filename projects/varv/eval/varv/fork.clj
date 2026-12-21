@@ -111,7 +111,7 @@ exec \"$@\"")
                            ["-p" "--input-format" "stream-json" "--output-format" "stream-json" "--verbose"
                             "--system-prompt-snapshot" "off" "--tools" "" "--strict-mcp-config" "--mcp-config" (json/generate-string mcp)
                             "--allowedTools" "mcp__varv__clojure" "--setting-sources" "" "--system-prompt" system
-                            "--model" (or model (:requestedModel assistant) "claude-opus-5-5")
+                            "--model" (or model (:requestedModel assistant) "claude-opus-5-6")
                             "--effort" (or effort (:effort assistant) "medium") "--max-turns" "1"]
                            (when resume? ["--resume" sid "--fork-session"])))
           events (keep #(try (json/parse-string % true) (catch Exception _ nil)) (str/split-lines (:out r)))
