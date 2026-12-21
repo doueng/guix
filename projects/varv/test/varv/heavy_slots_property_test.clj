@@ -2,7 +2,8 @@
   "The second heavy slot: a heavy command takes the first slot when it
   is free, the second only while the first is held, the second is free and
   MemAvailable reaches the threshold, and otherwise waits and times out; a
-  waiter takes the second slot once memory frees up. Real flock(1) holders
+  waiter takes the second slot once memory frees up. How long a job and a wf
+  gate wait before giving up. Real flock(1) holders
   and real bash wrappers, with the meminfo file drawn per case."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -12,7 +13,8 @@
             [clojure.test.check.properties :as prop]
             [varv.heavy :as heavy]
             [varv.hermetic :as hermetic]
-            [varv.props :as props]))
+            [varv.props :as props]
+            [varv.sysenv :as sysenv]))
 
 (use-fixtures :once hermetic/fixture)
 
@@ -139,3 +141,68 @@
    :reach #{:alone :beside-first :beside-second :joined-after-memory-freed :held-back-for-memory :both-slots-full
             :stale-holder-file-beside-a-waiter}
    :explain (fn [c] (run-case c))))
+
+(def ^:private self-check
+  "A check.sh that takes the slot itself, as varv's own does."
+  (str "#!/bin/sh\n# varv-heavy: self\n"
+       "[ -n \"$VARV_HEAVY_SLOT\" ] || exec snabb -cp " (fs/path hermetic/varv-dir "src")
+       " -e \"(require 'varv.heavy) (varv.heavy/reexec-held! [\\\"./check.sh\\\"])\"\n"))
+
+(defn- announced-limit
+  "Start a heavy ./check.sh the WAY [how self?] says while both slots are held,
+  free them once it waits, and return the give-up limit in seconds its output
+  announced. OVERRIDE is VARV_HEAVY_TIMEOUT_S, or nil."
+  [[how self?] override]
+  (let [tmp (str (fs/create-temp-dir {:prefix "heavy-limit"}))
+        lock (str (fs/path tmp "heavy.lock"))
+        repo (str (fs/create-dirs (fs/path tmp "repo")))
+        env (cond-> (assoc (sysenv/getenv) "VARV_HEAVY_LOCK" lock "XDG_STATE_HOME" (str (fs/path tmp "state"))
+                           "VARV_PORT_FILE" (str (fs/path (fs/create-dirs (fs/path tmp "session")) "repl.port")))
+              override (assoc "VARV_HEAVY_TIMEOUT_S" override))
+        run (fn [& argv] (apply p/process {:env env :dir repo :out :string :err :string} argv))
+        job (fn [cmd] (run "snabb" "-cp" (str (fs/path hermetic/varv-dir "src")) "-e"
+                           (str "(require 'varv.tools) (varv.tools/job " (pr-str cmd) ")")))
+        wf (str (fs/path hermetic/bin-dir "wf"))
+        patiently (fn [pred] (some true? (repeatedly 15 #(hermetic/wait-for pred))))
+        check (fs/path repo "check.sh")
+        _ (spit (str check) (if self? self-check "#!/bin/sh\nexit 0\n"))
+        _ (fs/set-posix-file-permissions check "rwxr-xr-x")
+        id (when (#{:gate :gate-in-job} how)
+             (second (re-find #"run (\S+)" (:out @(run wf "start" "quick" "--task" "t" "--check" "./check.sh" "--cwd" repo)))))
+        holders [(hold! lock) (hold! (heavy/second-lock-file lock))]
+        proc (case how
+               :plain (run "./check.sh")
+               :job (job "./check.sh")
+               :gate (run wf "attest" id "--claim" "c")
+               :gate-in-job (job (str wf " attest " id " --claim c")))
+        waited? (patiently #(boolean (seq (:waiters (heavy/queue-now lock)))))
+        _ (run! release! holders)
+        {:keys [err]} @proc
+        ;; A job's output is in its log and a gate's in its evidence file.
+        texts #(cons err (map (comp slurp str) (mapcat (partial fs/glob tmp) ["**/jobs/*.log" "**/evidence/*.txt"])))
+        limit #(some (fn [t] (some-> (re-find #"waiting for the heavy-job slot .*\(timeout (\d+) s\)" t) second parse-long)) (texts))]
+    (patiently #(and (some? (limit)) (or (not (#{:job :gate-in-job} how)) (boolean (seq (fs/glob tmp "**/jobs/*.exit"))))))
+    (let [found (if waited? (limit) :never-waited)]
+      (fs/delete-tree tmp)
+      found)))
+
+(def ^:private ways
+  "Every way a heavy ./check.sh reaches the slot: a fixed menu, so each trial
+  runs them all, without an override and with a drawn one."
+  [[:plain true] [:job false] [:job true] [:gate false] [:gate true] [:gate-in-job false] [:gate-in-job true]])
+
+(defn- wrong-limits [override]
+  (->> ways
+       (mapv (fn [way] [way (future (announced-limit way override))]))
+       (keep (fn [[[how _ :as way] got]]
+               (let [want (cond override (parse-long override) (= :job how) 86400 :else 1800)]
+                 (when (not= want @got) {:way way :want want :got @got}))))
+       vec))
+
+(deftest property-a-job-outwaits-the-queue-and-a-gate-gives-up
+  (props/check
+   "heavy slot give-up limit" 1
+   (prop/for-all [override (gen/elements ["900" "1801" "100000"])]
+     (empty? (mapcat wrong-limits [nil override])))
+   :full 6
+   :explain (fn [override] (mapcat wrong-limits [nil override]))))

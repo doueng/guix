@@ -3,7 +3,8 @@
   and eval replays each take a few hundred MB to a few GB, and several at once
   froze the laptop (T108). A heavy command runs under flock(1) on a lock
   file, so the next waits, printing who holds the slots, and gives up after
-  a timeout with exit 75. The lock dies with its holder, so a crash frees it.
+  a timeout with exit 75: 30 minutes, or a day in a detached job, which nobody
+  sits waiting for. The lock dies with its holder, so a crash frees it.
 
   A second slot, its own lock beside the first (second-lock-file), lets two
   heavy commands run together, but a command joins a running one, in either
@@ -20,11 +21,14 @@
 
 (def held-var "VARV_HEAVY_SLOT")
 
+(def timeout-var "VARV_HEAVY_TIMEOUT_S")
+
 (defn default-timeout-s
   "How long a heavy command waits for the slot before it gives up:
-  VARV_HEAVY_TIMEOUT_S, else 30 minutes."
-  []
-  (or (some-> (sysenv/getenv "VARV_HEAVY_TIMEOUT_S") parse-long) 1800))
+  VARV_HEAVY_TIMEOUT_S, else 30 minutes, or a day when JOB?, for a detached
+  job (varv.tools/job)."
+  [& {:keys [job?]}]
+  (or (some-> (sysenv/getenv timeout-var) parse-long) (if job? 86400 1800)))
 
 (def timeout-exit
   "The exit status of a command that timed out waiting, EX_TEMPFAIL."
@@ -393,7 +397,9 @@
 (defn wrap
   "A bash script that runs the bash script CMD in a slot: at once when free,
   else after printing who holds it, the NOTE (wait-note) and waiting up to
-  TIMEOUT-S seconds, exiting 75 if it stays taken. The exit status is CMD's.
+  TIMEOUT-S seconds, exiting 75 if it stays taken. Without TIMEOUT-S it is
+  default-timeout-s, a job's when JOB? or when this process runs inside a job
+  (VARV_JOB is set). The exit status is CMD's.
   The locks' descriptors are closed for CMD, so a process CMD leaves behind
   cannot hold a slot.
 
@@ -410,10 +416,10 @@
   heavy.wait (ok or timeout, with the holders of the busy lanes) and the hold one heavy.hold (with CMD's exit, whether it ran capped
   and which lane, 1 or 2), each with its slot, so obs trace --name heavy shows
   the queue."
-  [cmd & {:keys [who timeout-s lock requests kind note meminfo second-min-mb]}]
+  [cmd & {:keys [who timeout-s job? lock requests kind note meminfo second-min-mb]}]
   (let [kind (or kind :heavy)
         light? (= :light kind)
-        timeout-s (or timeout-s (default-timeout-s))
+        timeout-s (or timeout-s (default-timeout-s :job? (or job? (not (str/blank? (sysenv/getenv "VARV_JOB"))))))
         lock (cond-> (or lock (lock-file)) light? light-lock-file)
         lock2 (second-lock-file lock)
         holder (holder-file lock)

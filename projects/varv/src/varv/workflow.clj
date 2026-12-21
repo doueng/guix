@@ -275,14 +275,16 @@
 
 (defn- wrap-heavy-with-timeout
   "Wrap CMD with a timeout of LIMIT seconds inside the heavy slot, letting a
-  leading `guix shell ... -- <heavy>` resolve its profile outside the lock."
+  leading `guix shell ... -- <heavy>` resolve its profile outside the lock.
+  A gate gives up on the slot after default-timeout-s, even in a job."
   [cmd limit dir]
-  (if-let [{:keys [prefix inner cd-dir]} (heavy/split-guix-shell cmd)]
-    (let [eff-dir (if (and cd-dir dir) (str (fs/path (fs/expand-home (str dir)) (fs/expand-home cd-dir))) (or cd-dir dir))]
-      (if (= :heavy (heavy/slot-kind inner :dir eff-dir))
-        (str prefix " bash -c " (shell-quote (heavy/wrap (str "timeout " limit " sh -c " (shell-quote inner)))))
-        (heavy/wrap (str "timeout " limit " sh -c " (shell-quote cmd)))))
-    (heavy/wrap (str "timeout " limit " sh -c " (shell-quote cmd)))))
+  (let [wrap #(heavy/wrap (str "timeout " limit " sh -c " (shell-quote %)) :timeout-s (heavy/default-timeout-s))]
+    (if-let [{:keys [prefix inner cd-dir]} (heavy/split-guix-shell cmd)]
+      (let [eff-dir (if (and cd-dir dir) (str (fs/path (fs/expand-home (str dir)) (fs/expand-home cd-dir))) (or cd-dir dir))]
+        (if (= :heavy (heavy/slot-kind inner :dir eff-dir))
+          (str prefix " bash -c " (shell-quote (wrap inner)))
+          (wrap cmd)))
+      (wrap cmd))))
 
 (defn- run-command [id st phase visit i gate]
   (if-let [cmd (command-text st (:cmd gate))]
@@ -312,7 +314,8 @@
                                                 "bash" "-c" (wrap-heavy-with-timeout cmd limit dir))
                                        self?
                                        (p/shell {:dir (:cwd st) :out :string :err :string :continue true
-                                                 :extra-env {heavy/run-timeout-var (str limit)}}
+                                                 :extra-env {heavy/run-timeout-var (str limit)
+                                                             heavy/timeout-var (str (heavy/default-timeout-s))}}
                                                 "timeout" (str (+ limit (heavy/default-timeout-s) 60)) "sh" "-c" cmd)
                                        :else
                                        (p/shell {:dir (:cwd st) :out :string :err :string :continue true}

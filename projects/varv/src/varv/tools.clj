@@ -459,13 +459,13 @@
 (defn job
   "Start CMD with bash, detached from the REPL, in DIR (default the current directory). Returns the job id.
   SPLIT-ERR? keeps stderr in its own file. A heavy CMD, such as bb test, a guix build or a browser, waits for the
-  machine-wide heavy-job slot first and says who holds it."
+  machine-wide heavy-job slot first, up to a day, and says who holds it."
   [cmd & {:keys [dir split-err?]}]
   (let [d (jobs-dir)
         id (str (System/currentTimeMillis) "-" (rand-int 1000))
         file #(str (fs/path d (str id %)))
         eff-dir (or dir (str (fs/cwd)))
-        run (heavy-command cmd :dir dir)
+        run (heavy-command cmd :dir dir :job? true)
         ;; Snapshot the jj tree before a heavy/check command so a passing run on
         ;; an unchanged tree populates wf's check cache and wf attest skips a repeat.
         fp (when (or (not= run cmd) (re-find #"(^|\s)(\S*/)?check\.sh(\s|$)" cmd))
