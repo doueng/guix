@@ -104,7 +104,7 @@
 (deftest property-a-torn-last-journal-line-is-dropped
   (passes 60
           (prop/for-all [w (gen/elements workflows)
-                         steps (gen/vector journal-step 0 15)
+                         steps (gen/frequency [[1 (gen/return [])] [3 (gen/vector journal-step 1 15)]])
                          n gen/nat]
             (with-wf-state
               (fn [cwd]
