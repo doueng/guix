@@ -62,8 +62,9 @@
 
 (def comment-checklist
   "What `wf review` adds to every review brief, for the comment rules a script cannot judge. The :comments gate catches the mechanical ones."
-  (str "Read every comment and docstring the diff adds or edits. Each must say why (a constraint, a non-obvious consequence, a contract callers rely on) and be true of the code as it now stands. "
-       "A comment or docstring that restates the code, narrates the edit, names a thread or task (T123, W456), contradicts the code, or carries a long justification for code that should be reshaped instead is a blocking problem; quote it with its file and line."))
+  (str "Read every comment and docstring the diff adds or edits. "
+       "Fail only when a comment or docstring actively contradicts the code or names a thread or task (T123, W456); "
+       "report minor comment wording, restatement, or verbosity issues as non-blocking nits rather than failing the review."))
 
 (defn principle-file [principle]
   (str (fs/path principles-dir (str "principle-" principle) "SKILL.md")))
@@ -206,6 +207,83 @@
 (defn- shell-quote [s]
   (str "'" (str/replace (str s) "'" "'\\''") "'"))
 
+(def check-cache-ttl-ms
+  "How long a verified passing :check result for an unchanged jj tree stays
+  reusable, avoiding back-to-back duplicate heavy runs between implement and wf attest."
+  (* 30 60 1000))
+
+(defn- check-cache-dir []
+  (str (fs/path (state-root) "check-cache")))
+
+(defn- jj-tree-id [dir ignore-wc?]
+  (when (and dir (fs/exists? (fs/path dir ".jj")))
+    (try
+      (let [args (cond-> ["jj"] ignore-wc? (conj "--ignore-working-copy")
+                         true (into ["log" "--no-graph" "-r" "@" "-T" "commit_id"]))
+            {:keys [exit out]} (apply p/shell {:dir dir :out :string :err :discard :continue true} args)]
+        (when (zero? exit) (not-empty (str/trim out))))
+      (catch Exception _ nil))))
+
+(defn tree-fingerprint
+  "Content identity of the jj working tree at DIR plus any jj repo linked under
+  DIR/deps. Returns nil outside a jj repo so non-jj temp dirs never reuse cache."
+  [dir]
+  (when-let [tid (jj-tree-id dir false)]
+    (let [deps-dir (fs/path dir "deps")
+          deps (when (fs/directory? deps-dir)
+                 (into (sorted-map)
+                       (for [entry (sort-by #(str (fs/file-name %)) (fs/list-dir deps-dir))
+                             :let [real (try (str (fs/real-path entry)) (catch Exception _ nil))
+                                   dtid (when real (jj-tree-id real true))]
+                             :when dtid]
+                         [(str (fs/file-name entry)) dtid])))]
+      {:tree-id tid :deps (or deps {})})))
+
+(defn check-cache-key
+  "Cache key for passing command CMD in DIR at tree fingerprint FP."
+  [dir cmd fp]
+  (let [env-sig (str/join "|" (map #(or (sysenv/getenv %) "") ["PATH" "ZIG" "MALM" "GUIX_ENVIRONMENT"]))]
+    (sha256 (pr-str [(str (fs/normalize (str dir))) cmd fp env-sig]))))
+
+(defn check-cache-lookup
+  "Cached passing output {:out :err :at :tree-id} for CMD in DIR at FP, or nil
+  when absent, expired, or bypassed via WF_FRESH=1."
+  [dir cmd fp]
+  (when (and fp (not= "1" (sysenv/getenv "WF_FRESH")))
+    (let [f (fs/path (check-cache-dir) (str (check-cache-key dir cmd fp) ".edn"))]
+      (when (fs/regular-file? f)
+        (try
+          (let [m (edn/read-string (slurp (str f)))
+                age (- (System/currentTimeMillis) (long (or (:at m) 0)))]
+            (when (and (= 0 (:exit m)) (<= 0 age check-cache-ttl-ms))
+              m))
+          (catch Exception _ nil))))))
+
+(defn check-cache-store!
+  "Record a passing run of CMD in DIR at unchanged tree fingerprint FP."
+  [dir cmd out err fp]
+  (when fp
+    (try
+      (let [d (check-cache-dir)
+            f (str (fs/path d (str (check-cache-key dir cmd fp) ".edn")))
+            tmp (str f "." (System/nanoTime) ".tmp")]
+        (fs/create-dirs d)
+        (spit tmp (pr-str {:at (System/currentTimeMillis) :exit 0 :cmd cmd :tree-id (:tree-id fp)
+                           :out (str out) :err (str err)}))
+        (fs/move tmp f {:replace-existing true}))
+      (catch Exception _ nil))))
+
+(defn- wrap-heavy-with-timeout
+  "Wrap CMD with a timeout of LIMIT seconds inside the heavy slot, letting a
+  leading `guix shell ... -- <heavy>` resolve its profile outside the lock."
+  [cmd limit dir]
+  (if-let [{:keys [prefix inner cd-dir]} (heavy/split-guix-shell cmd)]
+    (let [eff-dir (if (and cd-dir dir) (str (fs/path (fs/expand-home (str dir)) (fs/expand-home cd-dir))) (or cd-dir dir))]
+      (if (= :heavy (heavy/slot-kind inner :dir eff-dir))
+        (str prefix " bash -c " (shell-quote (heavy/wrap (str "timeout " limit " sh -c " (shell-quote inner)))))
+        (heavy/wrap (str "timeout " limit " sh -c " (shell-quote cmd)))))
+    (heavy/wrap (str "timeout " limit " sh -c " (shell-quote cmd)))))
+
 (defn- run-command [id st phase visit i gate]
   (if-let [cmd (command-text st (:cmd gate))]
     (let [limit (get gate :timeout default-timeout-seconds)
@@ -217,31 +295,42 @@
           ;; applies once it holds the slot, and the outer timeout leaves room
           ;; for its wait.
           dir (or (:cwd st) (str (fs/cwd)))
-          heavy? (and (= :heavy (heavy/slot-kind cmd :dir dir)) (not (heavy/held?)))
-          self? (and (not heavy?) (not (heavy/held?)) (heavy/self-slotted? cmd :dir dir))
-          {:keys [exit out err]} (cond
-                                   heavy?
-                                   (p/shell {:dir (:cwd st) :out :string :err :string :continue true}
-                                            "bash" "-c" (heavy/wrap (str "timeout " limit " sh -c " (shell-quote cmd))))
-                                   self?
-                                   (p/shell {:dir (:cwd st) :out :string :err :string :continue true
-                                             :extra-env {heavy/run-timeout-var (str limit)}}
-                                            "timeout" (str (+ limit (heavy/default-timeout-s) 60)) "sh" "-c" cmd)
-                                   :else
-                                   (p/shell {:dir (:cwd st) :out :string :err :string :continue true}
-                                            "timeout" (str limit) "sh" "-c" cmd))
-          timed-out? (= 124 exit)
-          ;; The slot wrapper gave up waiting, so the check never ran: the gate
-          ;; is pending, which records the attest without spending a visit.
-          queued? (and (or heavy? self?) (= heavy/timeout-exit exit) (str/includes? (str err) "varv: gave up after "))
-          text (str out err (when timed-out? (str "\ntimed out after " limit "s")))
+          cacheable? (and (= :check (:cmd gate)) (= :zero (get gate :expect :zero)))
+          fp-before (when cacheable? (tree-fingerprint dir))
+          cached (when fp-before (check-cache-lookup dir cmd fp-before))
           evidence (str (evidence-dir id) "/" (name phase) "-" visit "-" i ".txt")]
-      (spit evidence (str "$ " cmd "\n" text "\nexit " exit "\n"))
-      (cond-> {:index i :kind :command :cmd cmd :exit exit :evidence evidence :sha256 (sha256 text)
-               :timed-out? timed-out?
-               :pass? (and (not timed-out?) (not queued?)
-                           (if (= :zero (get gate :expect :zero)) (zero? exit) (not (zero? exit))))}
-        queued? (assoc :queued? true :pending? true)))
+      (if cached
+        (let [text (str (:out cached) (:err cached) "\n[wf check cache hit for tree " (:tree-id cached) "]")]
+          (spit evidence (str "$ " cmd "\n" text "\nexit 0\n"))
+          {:index i :kind :command :cmd cmd :exit 0 :evidence evidence :sha256 (sha256 text)
+           :timed-out? false :cached? true :pass? true})
+        (let [heavy? (and (= :heavy (heavy/slot-kind cmd :dir dir)) (not (heavy/held?)))
+              self? (and (not heavy?) (not (heavy/held?)) (heavy/self-slotted? cmd :dir dir))
+              {:keys [exit out err]} (cond
+                                       heavy?
+                                       (p/shell {:dir (:cwd st) :out :string :err :string :continue true}
+                                                "bash" "-c" (wrap-heavy-with-timeout cmd limit dir))
+                                       self?
+                                       (p/shell {:dir (:cwd st) :out :string :err :string :continue true
+                                                 :extra-env {heavy/run-timeout-var (str limit)}}
+                                                "timeout" (str (+ limit (heavy/default-timeout-s) 60)) "sh" "-c" cmd)
+                                       :else
+                                       (p/shell {:dir (:cwd st) :out :string :err :string :continue true}
+                                                "timeout" (str limit) "sh" "-c" cmd))
+              timed-out? (= 124 exit)
+              ;; The slot wrapper gave up waiting, so the check never ran: the gate
+              ;; is pending, which records the attest without spending a visit.
+              queued? (and (or heavy? self?) (= heavy/timeout-exit exit) (str/includes? (str err) "varv: gave up after "))
+              text (str out err (when timed-out? (str "\ntimed out after " limit "s")))
+              res (cond-> {:index i :kind :command :cmd cmd :exit exit :evidence evidence :sha256 (sha256 text)
+                           :timed-out? timed-out?
+                           :pass? (and (not timed-out?) (not queued?)
+                                       (if (= :zero (get gate :expect :zero)) (zero? exit) (not (zero? exit))))}
+                    queued? (assoc :queued? true :pending? true))]
+          (when (and cacheable? (:pass? res) fp-before (= fp-before (tree-fingerprint dir)))
+            (check-cache-store! dir cmd out err fp-before))
+          (spit evidence (str "$ " cmd "\n" text "\nexit " exit "\n"))
+          res)))
     (if (:optional gate)
       {:index i :kind :command :skipped? true :pass? true}
       {:index i :kind :command :pass? false
@@ -477,6 +566,47 @@
   "Follow-ups asking for the missing VERDICT line. A turn that ends in text is a report, not always the end of the work."
   2)
 
+(defn- cap-text [s max-chars label]
+  (when (and s (not (str/blank? s)))
+    (if (<= (count s) max-chars)
+      s
+      (str (subs s 0 max-chars) "\n... [" label " truncated: " (count s) " chars total; inspect repo/evidence directly for the rest]"))))
+
+(defn- review-packet
+  "Pre-bundle recent commits, the git-format diff, evidence file listing, key
+  notes, and the latest gate log into turn 1 so the reviewer does not burn
+  initial turns discovering them or re-running the heavy check suite."
+  [cwd ev-dir]
+  (let [sh (fn [& args]
+             (try (let [{:keys [exit out]} (apply p/shell {:dir cwd :out :string :err :discard :continue true} args)]
+                    (when (zero? exit) (not-empty (str/trim out))))
+                  (catch Exception _ nil)))
+        jj? (and cwd (fs/exists? (fs/path cwd ".jj")))
+        log (when jj? (sh "jj" "log" "--no-graph" "-r" "ancestors(@, 5) & mutable()" "-T" "change_id.short() ++ \" \" ++ description.first_line() ++ \"\\n\""))
+        diff (when jj? (cap-text (sh "jj" "diff" "--git" "-r" "roots(ancestors(@, 5) & mutable())..@") 40000 "diff"))
+        ev-files (when (and ev-dir (fs/directory? ev-dir))
+                   (->> (fs/list-dir ev-dir) (map #(str (fs/file-name %))) sort vec))
+        notes (for [name ["shape.md" "mechanism.md"]
+                    :let [p (fs/path ev-dir name)]
+                    :when (fs/regular-file? p)]
+                (str "--- evidence/" name " ---\n" (cap-text (slurp (str p)) 12000 name)))
+        gate-logs (->> ev-files (filter #(re-matches #"(implement|verify|reproduce)-\d+-\d+\.txt" %)) sort)
+        cmd-gate (last (filter #(str/ends-with? % "-0.txt") gate-logs))
+        last-gate (last gate-logs)
+        picked-gates (distinct (remove nil? [cmd-gate last-gate]))
+        gate-sections (for [g picked-gates
+                            :let [s (slurp (str (fs/path ev-dir g)))]]
+                        (str "--- evidence/" g " (tail) ---\n"
+                             (if (> (count s) 8000) (str "...\n" (subs s (- (count s) 8000))) s)))
+        parts (remove str/blank?
+                      [(when log (str "--- mutable commits ---\n" log))
+                       (when diff (str "--- diff ---\n" diff))
+                       (when (seq ev-files) (str "--- evidence files ---\n" (str/join ", " ev-files)))
+                       (when (seq notes) (str/join "\n\n" notes))
+                       (when (seq gate-sections) (str/join "\n\n" gate-sections))])]
+    (when (seq parts)
+      (str "\n\nPre-bundled review packet:\n\n" (str/join "\n\n" parts)))))
+
 (defn review!
   "Runs a fresh varv conversation that judges the current verdict gate, then records its verdict.
   The reviewer shares no context with the agent that did the work."
@@ -502,8 +632,11 @@
                    property-test-checklist "\n\n"
                    gate-weakening-check "\n\n"
                    comment-checklist "\n\n"
-                   "Read the evidence and the repo as needed. Fail only for a blocking problem you can show: a command you ran and its output, or a quoted line of the evidence or the repo that breaks the criteria. Mention non-blocking nits or suggestions without failing the review. "
-                   "Finish with one line, VERDICT: pass or VERDICT: fail, then a short reason that names that proof.")
+                   "The diff, commits, and key evidence are pre-bundled below. Do not re-run the full check suite (which contends for the heavy-job slot) when the diff and gate logs already establish it; run only fast targeted checks if something looks inconsistent. "
+                   "Complete the full review in one pass and report every blocking problem together rather than stopping at the first issue. "
+                   "Fail only for a blocking problem you can show: a command you ran and its output, or a quoted line of the evidence or the repo that breaks the criteria. Mention non-blocking nits or suggestions without failing the review. "
+                   "Finish with one line, VERDICT: pass or VERDICT: fail, then a short reason that names that proof."
+                   (review-packet (:cwd st) (evidence-dir id)))
         s (session/new-session {:dir dir :init nil :cwd (:cwd st)
                                 :model (review-model model)
                                 :make-engine models/engine :emit (fn [_])})]

@@ -604,3 +604,70 @@
                  :explain (fn [[self? steps]] (check-slot-waits self? steps))
                  :full 10
                  :reach #{:queued :own-exit-75-fails :self-queued :self-cached-skips-a-busy-slot :self-own-exit-fails})))
+
+(defn- temp-jj-repo! []
+  (let [dir (str (fs/create-temp-dir {:prefix "wf-jj-cache"}))]
+    (spit (str (fs/path dir "a.txt")) "v1\n")
+    (doseq [args [["git" "init"] ["commit" "-m" "init"]]]
+      (let [{:keys [exit err]} (apply p/shell {:dir dir :out :string :err :string :continue true} "jj" args)]
+        (when-not (zero? exit) (throw (ex-info (str "jj " args ": " err) {})))))
+    dir))
+
+(deftest check-cache-skips-duplicate-runs-on-unchanged-jj-tree-and-invalidates-on-edit-or-dep-change
+  (let [repo (temp-jj-repo!)
+        dep (temp-jj-repo!)
+        runs-file (str (fs/path (fs/create-temp-dir {:prefix "wf-runs"}) "n"))
+        _ (fs/create-dirs (fs/path repo "deps"))
+        _ (fs/create-sym-link (fs/path repo "deps" "virke") dep)
+        ;; Ignore deps/ so changing the symlinked dep tests dep-tree tracking separately from repo tree_id.
+        _ (spit (str (fs/path repo ".gitignore")) "deps/\n")
+        cmd (str "echo x >> " runs-file " && echo ok-run")
+        id1 (wf/start! :quick {:cwd repo :task "t1" :check cmd})
+        r1 (wf/attest! id1 "first run")
+        id2 (wf/start! :quick {:cwd repo :task "t2" :check cmd})
+        r2 (wf/attest! id2 "second run on identical tree")]
+    (is (= :pass (:outcome r1)))
+    (is (not (:cached? (first (:results r1)))))
+    (is (= :pass (:outcome r2)))
+    (is (:cached? (first (:results r2))))
+    (is (= 1 (count (str/split-lines (slurp runs-file)))) "identical tree skips re-running the check")
+    ;; Mutating a file in the repo invalidates the cache.
+    (spit (str (fs/path repo "a.txt")) "v2\n")
+    (let [id3 (wf/start! :quick {:cwd repo :task "t3" :check cmd})
+          r3 (wf/attest! id3 "after repo edit")]
+      (is (= :pass (:outcome r3)))
+      (is (not (:cached? (first (:results r3)))))
+      (is (= 2 (count (str/split-lines (slurp runs-file))))))
+    ;; Mutating a linked dep repo invalidates the cache too.
+    (spit (str (fs/path dep "a.txt")) "dep-v2\n")
+    (p/shell {:dir dep :out :discard :err :discard} "jj" "status")
+    (let [id4 (wf/start! :quick {:cwd repo :task "t4" :check cmd})
+          r4 (wf/attest! id4 "after dep edit")]
+      (is (= :pass (:outcome r4)))
+      (is (not (:cached? (first (:results r4)))))
+      (is (= 3 (count (str/split-lines (slurp runs-file))))))
+    ;; WF_FRESH=1 forces a live run even when the tree is unchanged.
+    (let [id5 (wf/start! :quick {:cwd repo :task "t5" :check cmd})
+          r5 (with-redefs [sysenv/getenv (let [orig sysenv/getenv] ; test-hygiene: ok, env override for WF_FRESH bypass boundary
+                                           (fn ([k] (if (= k "WF_FRESH") "1" (orig k))) ([] (assoc (orig) "WF_FRESH" "1"))))]
+               (wf/attest! id5 "fresh forced"))]
+      (is (= :pass (:outcome r5)))
+      (is (not (:cached? (first (:results r5)))))
+      (is (= 4 (count (str/split-lines (slurp runs-file))))))))
+
+(deftest review-pre-bundles-diff-commits-and-evidence-in-turn-one
+  (let [repo (temp-jj-repo!)
+        _ (spit (str (fs/path repo "a.txt")) "v2-fixed\n")
+        id (wf/start! :change {:cwd repo :task "update a" :check "echo check-green-42"})
+        script (str (fs/path (fs/create-temp-dir {:prefix "wf-rev-pkt"}) "script.edn"))]
+    (spit script (pr-str ["VERDICT: pass\nPre-bundled diff and gate log look sound."]))
+    (evidence! id "shape.md" "Boundary: a.txt carries v2-fixed")
+    (evidence! id "verify.html" "<h1>verified</h1>")
+    (is (= :pending (:outcome (wf/attest! id "done"))))
+    (let [review (wf/review! id :model (str "script/" script))
+          msgs (apply str (map #(slurp (str %)) (fs/glob (fs/parent (:evidence (wf/status id))) "reviews/*/messages.jsonl")))]
+      (is (= :pass (:verdict review)))
+      (is (str/includes? msgs "Pre-bundled review packet:"))
+      (is (str/includes? msgs "v2-fixed"))
+      (is (str/includes? msgs "Boundary: a.txt carries v2-fixed"))
+      (is (str/includes? msgs "check-green-42")))))

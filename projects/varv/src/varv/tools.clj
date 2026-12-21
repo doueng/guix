@@ -448,6 +448,14 @@
   []
   (str (fs/path ((requiring-resolve 'varv.super.client/super-dir)) "port")))
 
+(defn- wf-tree-fp [dir]
+  (when-let [f (try (requiring-resolve 'varv.workflow/tree-fingerprint) (catch Exception _ nil))]
+    (f dir)))
+
+(defn- wf-cache-store! [dir cmd out err fp]
+  (when-let [f (try (requiring-resolve 'varv.workflow/check-cache-store!) (catch Exception _ nil))]
+    (f dir cmd out err fp)))
+
 (defn job
   "Start CMD with bash, detached from the REPL, in DIR (default the current directory). Returns the job id.
   SPLIT-ERR? keeps stderr in its own file. A heavy CMD, such as bb test, a guix build or a browser, waits for the
@@ -456,12 +464,18 @@
   (let [d (jobs-dir)
         id (str (System/currentTimeMillis) "-" (rand-int 1000))
         file #(str (fs/path d (str id %)))
-        run (heavy-command cmd :dir dir)]
+        eff-dir (or dir (str (fs/cwd)))
+        run (heavy-command cmd :dir dir)
+        ;; Snapshot the jj tree before a heavy/check command so a passing run on
+        ;; an unchanged tree populates wf's check cache and wf attest skips a repeat.
+        fp (when (or (not= run cmd) (re-find #"(^|\s)(\S*/)?check\.sh(\s|$)" cmd))
+             (wf-tree-fp eff-dir))]
     (fs/create-dirs d)
     (spit (file ".cmd") cmd)
+    (when fp (spit (file ".tree") (pr-str {:dir eff-dir :fp fp})))
     (when-not (= run cmd) (spit (file ".run") run))
     ;; setsid -f detaches the job from the REPL so a restart's kill misses it; the command runs from its file so a syntax error keeps the exit code.
-    (p/shell {:dir (or dir (str (fs/cwd))) :in "" :out :discard :err :discard
+    (p/shell {:dir eff-dir :in "" :out :discard :err :discard
               :extra-env {"VARV_JOB" (str "echo $$ >" (pr-str (file ".pid"))
                                           "; stat=$(cat /proc/$$/stat); rest=${stat##*) }; set -- $rest; shift 19; echo $1 >" (pr-str (file ".start"))
                                           "; cat /proc/sys/kernel/random/boot_id >" (pr-str (file ".boot"))
@@ -485,15 +499,28 @@
   (let [b (job-file id ".boot")]
     (and (fs/exists? b) (not= (str/trim (slurp b)) (str/trim (slurp "/proc/sys/kernel/random/boot_id"))))))
 
+(defn- maybe-cache-job! [id exit cmd]
+  (let [tf (job-file id ".tree")]
+    (when (and (some? exit) (fs/exists? tf))
+      (try
+        (let [{:keys [dir fp]} (clojure.edn/read-string (slurp tf))]
+          (fs/delete-if-exists tf)
+          (when (and (zero? exit) fp (= fp (wf-tree-fp dir)))
+            (wf-cache-store! dir cmd (slurp-if (job-file id ".log")) (slurp-if (job-file id ".err")) fp)))
+        (catch Exception _ (fs/delete-if-exists tf))))))
+
 (defn job-status
   "Job ID as {:id :cmd :done? :exit :log :tail}, with the last LINES (default 20) of output in :tail. A sh command
   that outlived its budget also has :err, the end of its stderr. A job the machine rebooted under has :lost? true."
   [id & {:keys [lines] :or {lines 20}}]
   (when-not (fs/exists? (job-file id ".cmd")) (throw (ex-info (str "no job " id) {:id id})))
   (let [end #(str/join "\n" (take-last lines (str/split-lines %)))
+        cmd (slurp (job-file id ".cmd"))
         exit (job-exit id)]
-    (when (some? exit) (spit (job-file id ".seen") ""))
-    (cond-> {:id id :cmd (slurp (job-file id ".cmd")) :done? (some? exit) :exit exit :log (job-file id ".log")
+    (when (some? exit)
+      (spit (job-file id ".seen") "")
+      (maybe-cache-job! id exit cmd))
+    (cond-> {:id id :cmd cmd :done? (some? exit) :exit exit :log (job-file id ".log")
              :tail (when (fs/exists? (job-file id ".log")) (end (slurp (job-file id ".log"))))}
       (fs/exists? (job-file id ".err")) (assoc :err (end (slurp (job-file id ".err"))))
       (and (nil? exit) (lost-in-reboot? id)) (assoc :lost? true))))
