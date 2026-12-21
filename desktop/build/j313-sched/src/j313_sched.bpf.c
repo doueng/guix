@@ -478,7 +478,14 @@ void BPF_STRUCT_OPS(j313_dispatch, s32 cpu, struct task_struct *prev)
             continue;
         if (pinned ? move_pinned_to_local(dsq, cpu) : scx_bpf_dsq_move_to_local(dsq)) {
             if (st) {
-                st->dispatches[dsq - DSQ_RT_INTERACTIVE]++;
+                /* The bpf_for_each loop in move_pinned_to_local widens dsq to an
+                 * unbounded scalar, so the range check above no longer reaches
+                 * here and the verifier rejects the load (exit 78, f130).
+                 * barrier_var stops clang folding this second check into it. */
+                __u64 idx = dsq - DSQ_RT_INTERACTIVE;
+                barrier_var(idx);
+                if (idx < CLS_COUNT)
+                    st->dispatches[idx]++;
                 if (pinned)
                     st->affinity_fallbacks++;
                 else if (dsq == DSQ_BATCH_BG && is_p_core(cpu))
