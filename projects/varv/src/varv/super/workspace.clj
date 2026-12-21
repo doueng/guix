@@ -25,6 +25,24 @@
   [{:keys [thread id title]}]
   (str (thread-prefix thread) "wip(" id ")" (when-not (str/blank? title) (str ": " title))))
 
+(def ^:private seed-dirs
+  "Ignored build-cache and dependency directories cloned copy-on-write into fresh
+  Worker workspaces so Zig builds start warm instead of recompiling from zero."
+  [".zig-cache" "deps"])
+
+(defn seed-caches!
+  "Copy-on-write clone REPO's warm build caches into WORKSPACE when absent.
+  Best-effort so a missing tool or cross-filesystem layout never blocks launch."
+  [repo workspace]
+  (doseq [sub seed-dirs
+          :let [src (fs/path repo sub)
+                dst (fs/path workspace sub)]
+          :when (and (fs/directory? src) (not (fs/exists? dst)))]
+    (try
+      (p/shell {:out :discard :err :discard :continue true}
+               "cp" "--reflink=auto" "-a" (str src) (str dst))
+      (catch Exception _ nil))))
+
 (defn workspace!
   "A jj workspace of REPO for WORKER under DIR, named <thread>-<generation>,
   its working-copy change described with (wip WORKER). Returns its path; an
@@ -40,7 +58,8 @@
       (fs/create-dirs (fs/parent path))
       ;; On the parents of the person's working copy: jj 0.48 otherwise starts it on revsets.workspace-add.
       (jj-out repo "workspace" "add" "--name" name "-r" "@-" path)
-      (jj-out path "describe" "-m" (wip worker)))
+      (jj-out path "describe" "-m" (wip worker))
+      (seed-caches! repo path))
     path))
 
 (defn- revs

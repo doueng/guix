@@ -538,6 +538,28 @@
     (is (fs/exists? (fs/path repo ".jj")))
     (is (fs/exists? (fs/path path ".jj")))))
 
+(deftest workspace-seeds-zig-cache-and-deps-isolated-from-source-repo
+  (let [dir (str (fs/create-temp-dir {:prefix "varv-super-seed"}))
+        repo (str (fs/path dir "repo"))
+        dep-target (str (fs/create-dirs (fs/path dir "dep-virke")))]
+    (fs/create-dirs repo)
+    (spit (str (fs/path repo ".gitignore")) ".zig-cache/\ndeps/\n")
+    (spit (str (fs/path repo "README")) "hi\n")
+    (doseq [args [["git" "init"] ["commit" "-m" "init"]]]
+      (let [{:keys [exit err]} (apply babashka.process/shell {:dir repo :out :string :err :string :continue true} "jj" args)]
+        (when-not (zero? exit) (throw (ex-info (str "jj " args ": " err) {})))))
+    (fs/create-dirs (fs/path repo ".zig-cache" "o"))
+    (spit (str (fs/path repo ".zig-cache" "o" "artifact")) "warm")
+    (fs/create-dirs (fs/path repo "deps"))
+    (fs/create-sym-link (fs/path repo "deps" "virke") dep-target)
+    (let [ws (workspace/workspace! dir {:repo repo :thread "T1" :id "W1" :title "t" :generation 1})]
+      (is (= "warm" (slurp (str (fs/path ws ".zig-cache" "o" "artifact")))))
+      (is (fs/sym-link? (fs/path ws "deps" "virke")))
+      (is (= dep-target (str (fs/read-link (fs/path ws "deps" "virke")))))
+      (spit (str (fs/path ws ".zig-cache" "o" "artifact")) "mutated")
+      (is (= "warm" (slurp (str (fs/path repo ".zig-cache" "o" "artifact"))))
+          "writes in the workspace cache must not mutate the source checkout's cache"))))
+
 (defn- jj-repo
   "A temporary jj repository with one committed file."
   []
