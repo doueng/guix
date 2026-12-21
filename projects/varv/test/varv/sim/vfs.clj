@@ -1,142 +1,325 @@
 (ns varv.sim.vfs
-  "Wrapper around sim/simvfs.c (fault-injecting in-memory SQLite3 WAL VFS).
-  Static snabb builds only allow SQLite/libc in babashka.ffi, so this namespace:
-  - builds .sim-cache/libsimvfs.so on demand (for dynamic FFI / Stage 3 snabb-sim),
-  - exposes native-available? to detect dynamic FFI support cleanly, and
-  - provides run-native-test! to compile and run sim/simvfs_test.c directly
-    against system libsqlite3.so.0."
+  "simvfs: a fault-injecting SQLite VFS for the deterministic simulation,
+  written against babashka.ffi so it runs inside snabb, which is static and
+  links only SQLite and libc (it cannot load a C VFS such as a libsimvfs.so).
+
+  It wraps SQLite's own unix VFS: files are real files under a world's
+  directory and SQLite's locking, WAL, wal-index and recovery code all run.
+  What it adds is a model of the disk cache. Every write or truncate first
+  saves the bytes it replaces in an undo log for its file, and a successful
+  xSync is what makes them durable: it empties that file's log instead of
+  calling fsync, which the model does not need and which would make every
+  commit wait on the real disk. `recover!` plays the logs backwards, so the
+  files hold exactly what reached xSync, as after a power cut.
+
+  A world registers its directory with a `draw` function (lo, hi-excl) -> long
+  that decides every fault, so a seeded draw replays the same faults:
+  - :crash-ppm       an xWrite (torn: only a prefix lands), xTruncate or xSync
+                     where the process dies; every later write fails
+  - :short-write-ppm an xWrite that lands a prefix and reports SQLITE_FULL,
+                     as unix's own short write does
+  - :enospc-ppm      an xWrite that lands nothing and reports SQLITE_FULL
+  - :fsync-ppm       an xSync that fails, leaving its file's bytes undurable
+  - :busy-ppm        the WAL write lock refused with SQLITE_BUSY"
   (:require [babashka.ffi :as ffi]
-            [babashka.fs :as fs]
-            [babashka.process :as p]
-            [clojure.string :as str]
-            [varv.sqlite]))
+            [varv.sqlite :as sq]))
 
-(def ^:private this-file *file*)
+(def vfs-name "simvfs")
 
-(defn- repo-root []
-  (let [here (fs/real-path this-file)]
-    ;; test/varv/sim/vfs.clj -> repo root
-    (str (fs/parent (fs/parent (fs/parent (fs/parent here)))))))
+(def ^:private OK 0)
+(def ^:private BUSY 5)
+(def ^:private IOERR 10)
+(def ^:private FULL 13)
+(def ^:private IOERR-WRITE 778)
+(def ^:private IOERR-FSYNC 1034)
+(def ^:private IOERR-TRUNCATE 1546)
+(def ^:private IOERR-DELETE 2570)
+(def ^:private SHM-LOCK 2)
+(def ^:private SHM-EXCLUSIVE 8)
 
-(defn- sqlite-dirs []
-  (let [home (System/getProperty "user.home")]
-    {:inc (str home "/.guix-home/profile/include")
-     :lib (str home "/.guix-home/profile/lib")}))
+;; Byte offsets in sqlite3_vfs (168 bytes, iVersion 3) and sqlite3_io_methods
+;; (152 bytes) on a 64-bit target.
+(def ^:private vfs-size 168)
+(def ^:private methods-size 152)
+(def ^:private io {:close 8 :read 16 :write 24 :truncate 32 :sync 40 :file-size 48
+                   :shm-lock 112 :shm-unmap 128})
 
-(defn- find-cc []
-  (or (some-> (fs/which "gcc") str)
-      (some-> (fs/which "cc") str)))
+(defonce ^:private worlds (atom {}))
+(defonce ^:private files (atom {}))
+(defonce ^:private next-id (atom 0))
+;; Our sqlite3_file is unix's own, so unix's functions take it as it is, with
+;; our file id after it, at this offset.
+(defonce ^:private id-offset (atom nil))
 
-(defn ensure-built!
-  "Build .sim-cache/libsimvfs.so from sim/simvfs.c when missing or older than source.
-  Returns the absolute path to libsimvfs.so."
-  []
-  (let [root (repo-root)
-        src (fs/path root "sim" "simvfs.c")
-        out-dir (fs/path root ".sim-cache")
-        so (fs/path out-dir "libsimvfs.so")
-        {:keys [inc lib]} (sqlite-dirs)]
-    (fs/create-dirs out-dir)
-    (when (or (not (fs/exists? so))
-              (> (.toMillis (fs/last-modified-time src))
-                 (.toMillis (fs/last-modified-time so))))
-      (let [tmp (str so "." (.pid (java.lang.ProcessHandle/current)) ".tmp")
-            cc (find-cc)
-            {:keys [exit err]}
-            (p/shell {:out :string :err :string :continue true}
-                     cc "-shared" "-fPIC" "-O2" "-Wall" "-Wextra"
-                     (str "-I" inc) (str "-L" lib) (str "-Wl,-rpath," lib)
-                     (str src) "-lsqlite3" "-o" tmp)]
-        (when-not (zero? exit)
-          (fs/delete-if-exists tmp)
-          (throw (ex-info (str "building libsimvfs.so failed: " err) {:src (str src)})))
-        (fs/move tmp so {:replace-existing true})))
-    (str so)))
+(defn- view [p n] (ffi/reinterpret p n))
 
-(defn run-native-test!
-  "Compile and run sim/simvfs_test.c + sim/simvfs.c directly against system
-  libsqlite3.so.0, proving real SQLite WAL recovery, SQLITE_FULL, SQLITE_BUSY,
-  and crash_before_fsync. Returns {:exit :out :err}."
-  []
-  (let [root (repo-root)
-        src (fs/path root "sim" "simvfs.c")
-        test-src (fs/path root "sim" "simvfs_test.c")
-        out-dir (fs/path root ".sim-cache")
-        bin (fs/path out-dir "simvfs_test")
-        {:keys [inc lib]} (sqlite-dirs)]
-    (fs/create-dirs out-dir)
-    (when (or (not (fs/exists? bin))
-              (> (.toMillis (fs/last-modified-time src)) (.toMillis (fs/last-modified-time bin)))
-              (> (.toMillis (fs/last-modified-time test-src)) (.toMillis (fs/last-modified-time bin))))
-      (let [tmp (str bin "." (.pid (java.lang.ProcessHandle/current)) ".tmp")
-            cc (find-cc)
-            {:keys [exit err]}
-            (p/shell {:out :string :err :string :continue true}
-                     cc "-O2" "-Wall" "-Wextra"
-                     (str "-I" inc) (str "-L" lib) (str "-Wl,-rpath," lib)
-                     (str test-src) (str src) "-lsqlite3" "-o" tmp)]
-        (when-not (zero? exit)
-          (fs/delete-if-exists tmp)
-          (throw (ex-info (str "compiling simvfs_test failed: " err) {:src (str test-src)})))
-        (fs/move tmp bin {:replace-existing true})))
-    (let [{:keys [exit out err]} (p/shell {:out :string :err :string :continue true} (str bin))]
-      {:exit exit :out (str/trim (str out)) :err (str/trim (str err))})))
+(def ^:private sig
+  {:close [[:pointer] :int]
+   :read [[:pointer :pointer :int :int64] :int]
+   :write [[:pointer :pointer :int :int64] :int]
+   :truncate [[:pointer :int64] :int]
+   :sync [[:pointer :int] :int]
+   :file-size [[:pointer :pointer] :int]
+   :shm-lock [[:pointer :int :int :int] :int]
+   :shm-unmap [[:pointer :int] :int]})
 
-(defonce ^:private native-state
+(def ^:private unix-fns
+  "The unix methods at native address ADDR we call into, by name."
+  (memoize (fn [addr]
+             (let [m (view (ffi/segment addr) methods-size)]
+               (into {} (for [[k off] io :let [[argtypes ret] (sig k)]]
+                          [k (ffi/cfn (ffi/read m :pointer off) argtypes ret)]))))))
+
+(defn- file-id [file] (ffi/read (view file (+ @id-offset 8)) :int64 @id-offset))
+
+(defn- file-of [file] (get @files (file-id file)))
+
+(defn- call-inner [file method & args]
+  (apply (get (:unix (file-of file)) method) file args))
+
+(defn- world-of [{:keys [root]}] (when root (get @worlds root)))
+
+(defn- root-of [path]
+  (some (fn [r] (when (.startsWith ^String path (str r "/")) r)) (keys @worlds)))
+
+(defn- draw? [root ppm]
+  (let [{:keys [draw armed? crashed?]} (get @worlds root)]
+    (and draw armed? (not crashed?) (pos? ppm) (< (draw 0 1000000) ppm))))
+
+(defn- count-fault! [root kind]
+  (swap! worlds update-in [root :stats kind] (fnil inc 0)))
+
+(defn- crash! [root]
+  (count-fault! root :crash)
+  (swap! worlds assoc-in [root :crashed?] true))
+
+(defn- file-size [file]
+  (with-open [a (ffi/confined-arena)]
+    (let [p (ffi/alloc a :int64)]
+      (call-inner file :file-size p)
+      (ffi/read p :int64))))
+
+(defn- save-undo!
+  "Log the bytes FILE holds in [OFF, OFF+N) and its size, so `recover!` can put
+  them back if no xSync makes what replaces them durable."
+  [{:keys [root path]} file off n]
+  (let [size (file-size file)
+        keep (int (max 0 (min n (- size off))))
+        old (if (pos? keep)
+              (with-open [a (ffi/confined-arena)]
+                (let [buf (ffi/alloc a keep)]
+                  (call-inner file :read buf keep (long off))
+                  (ffi/read-array buf :byte keep)))
+              (byte-array 0))]
+    (swap! worlds update-in [root :undo path] (fnil conj []) {:off off :n n :old old :size size})))
+
+(defn- x-write [file buf amt off]
+  (let [{:keys [root] :as f} (file-of file)
+        w (world-of f)
+        ppm (fn [k] (get w k 0))]
+    (cond
+      (nil? w) (call-inner file :write buf amt off)
+      (:crashed? w) IOERR-WRITE
+      (draw? root (ppm :crash-ppm))
+      (let [torn ((:draw w) 0 (max 1 amt))]
+        (save-undo! f file off amt)
+        (when (pos? torn) (call-inner file :write buf (int torn) off))
+        (crash! root)
+        IOERR-WRITE)
+      (draw? root (ppm :enospc-ppm)) (do (count-fault! root :enospc) FULL)
+      (and (> amt 1) (draw? root (ppm :short-write-ppm)))
+      (let [part ((:draw w) 1 amt)]
+        (save-undo! f file off amt)
+        (call-inner file :write buf (int part) off)
+        (count-fault! root :short-write)
+        FULL)
+      :else (do (save-undo! f file off amt)
+                (call-inner file :write buf amt off)))))
+
+(defn- x-truncate [file size]
+  (let [{:keys [root] :as f} (file-of file)
+        w (world-of f)]
+    (cond
+      (nil? w) (call-inner file :truncate size)
+      (:crashed? w) IOERR-TRUNCATE
+      (draw? root (get w :crash-ppm 0)) (do (crash! root) IOERR-TRUNCATE)
+      :else (let [cur (file-size file)]
+              (when (< size cur) (save-undo! f file size (- cur size)))
+              (call-inner file :truncate size)))))
+
+(defn- x-sync [file flags]
+  (let [{:keys [root path] :as f} (file-of file)
+        w (world-of f)]
+    (cond
+      (nil? w) (call-inner file :sync flags)
+      (:crashed? w) IOERR-FSYNC
+      (draw? root (get w :crash-ppm 0)) (do (crash! root) IOERR-FSYNC)
+      (draw? root (get w :fsync-ppm 0)) (do (count-fault! root :fsync) IOERR-FSYNC)
+      :else (do (swap! worlds update-in [root :undo] dissoc path) OK))))
+
+(defn- x-shm-lock [file offset n flags]
+  (let [{:keys [root] :as f} (file-of file)
+        w (world-of f)]
+    ;; Offset 0 is WAL_WRITE_LOCK, the lock `begin immediate` takes in WAL mode.
+    (if (and w (zero? offset) (= (bit-or SHM-LOCK SHM-EXCLUSIVE) (bit-and flags (bit-or SHM-LOCK SHM-EXCLUSIVE)))
+             (draw? root (get w :busy-ppm 0)))
+      (do (count-fault! root :busy) BUSY)
+      (call-inner file :shm-lock offset n flags))))
+
+(defn- x-shm-unmap [file delete]
+  ;; A dead process deletes nothing: the next open must find the old wal-index.
+  (call-inner file :shm-unmap (if (:crashed? (world-of (file-of file))) 0 delete)))
+
+(defn- x-close [file]
+  (let [id (file-id file)
+        rc (call-inner file :close)]
+    (swap! files dissoc id)
+    rc))
+
+(defn- guarded
+  "F as a callback body: an exception that escaped into SQLite would return 0,
+  which SQLite reads as success, so it becomes SQLITE_IOERR and is kept."
+  [f]
+  (fn [& args]
+    (try (apply f args)
+         (catch Throwable e
+           (swap! worlds assoc ::last-error e)
+           IOERR))))
+
+(def ^:private methods-for
+  "Our io methods over the unix methods at native address ADDR: unix's own
+  function pointers for every call the model leaves alone, so those cost no
+  callback, and ours for the ones it changes."
+  (memoize
+   (fn [addr]
+     (let [arena (ffi/global-arena)
+           m (ffi/alloc arena methods-size 8)]
+       (ffi/write-array m :byte (ffi/read-array (view (ffi/segment addr) methods-size) :byte methods-size))
+       ;; iVersion 2: the WAL methods, without xFetch, so SQLite never maps a
+       ;; file and every page goes through xRead and xWrite.
+       (ffi/write m :int 2 0)
+       (ffi/write m :pointer ffi/null 136)
+       (ffi/write m :pointer ffi/null 144)
+       (doseq [[k f] {:close x-close :write x-write :truncate x-truncate :sync x-sync
+                      :shm-lock x-shm-lock :shm-unmap x-shm-unmap}
+               :let [[argtypes ret] (sig k)]]
+         (ffi/write m :pointer (ffi/callback arena (guarded f) argtypes ret) (io k)))
+       m))))
+
+(def ^:private installed
   (delay
-    (varv.sqlite/version)
-    (let [path (ensure-built!)]
-      (try
-        (ffi/load-library path)
-        {:available? true
-         :path path
-         :init (ffi/cfn "simvfs_init" [] :int)
-         :reset-all (ffi/cfn "simvfs_reset_all" [] :void)
-         :configure (ffi/cfn "simvfs_configure" [:int64 :int32 :int32 :int32] :void)
-         :clear-faults (ffi/cfn "simvfs_clear_faults" [] :void)
-         :set-time-ms (ffi/cfn "simvfs_set_time_ms" [:int64] :void)
-         :crash (ffi/cfn "simvfs_crash" [] :void)
-         :stat (ffi/cfn "simvfs_stat" [:int] :int64)}
-        (catch Exception e
-          {:available? false :path path :reason (ex-message e)})))))
+    (sq/version)
+    (let [arena (ffi/global-arena)
+          find-vfs (ffi/cfn "sqlite3_vfs_find" [:pointer] :pointer)
+          register (ffi/cfn "sqlite3_vfs_register" [:pointer :int] :int)
+          unix (view (find-vfs ffi/null) vfs-size)
+          unix-open (ffi/cfn (ffi/read unix :pointer 40) [:pointer :pointer :pointer :int :pointer] :int)
+          unix-delete (ffi/cfn (ffi/read unix :pointer 48) [:pointer :pointer :int] :int)
+          off (* 8 (quot (+ (ffi/read unix :int 4) 7) 8))
+          vfs (ffi/alloc arena vfs-size 8)
+          x-open (fn [_ zname file flags out-flags]
+                   (let [rc (unix-open unix zname file flags out-flags)
+                         methods (ffi/read (view file 8) :pointer)]
+                     (when-not (ffi/null? methods)
+                       (let [path (when-not (ffi/null? zname) (ffi/ptr->string zname))
+                             id (swap! next-id inc)]
+                         (ffi/write (view file (+ off 8)) :int64 id off)
+                         (swap! files assoc id {:path path :root (some-> path root-of)
+                                                :unix (unix-fns (ffi/address methods))})
+                         (ffi/write (view file 8) :pointer (methods-for (ffi/address methods)) 0)))
+                     rc))
+          x-delete (fn [_ zname sync-dir]
+                     (let [path (ffi/ptr->string zname)
+                           root (root-of path)]
+                       (if (and root (get-in @worlds [root :crashed?]))
+                         IOERR-DELETE
+                         (do (when root (swap! worlds update-in [root :undo] dissoc path))
+                             (unix-delete unix zname sync-dir)))))
+          ;; SQLite's WAL salts and temp names come from xRandomness; a counter
+          ;; keeps them, and so the bytes on disk, the same in every run.
+          rand-state (atom 0)
+          x-random (fn [_ n out]
+                     (let [o (view out n)]
+                       (dotimes [i n] (ffi/write o :byte (unchecked-byte (swap! rand-state inc)) i))
+                       n))]
+      (reset! id-offset off)
+      (ffi/write-array vfs :byte (ffi/read-array unix :byte vfs-size))
+      (ffi/write vfs :int (+ off 8) 4)
+      (ffi/write vfs :pointer ffi/null 16)
+      (ffi/write vfs :pointer (ffi/string->ptr arena vfs-name) 24)
+      (ffi/write vfs :pointer (ffi/callback arena (guarded x-open) [:pointer :pointer :pointer :int :pointer] :int) 40)
+      (ffi/write vfs :pointer (ffi/callback arena (guarded x-delete) [:pointer :pointer :int] :int) 48)
+      (ffi/write vfs :pointer (ffi/callback arena (guarded x-random) [:pointer :int :pointer] :int) 104)
+      (ffi/write vfs :pointer (ffi/callback arena (fn [_ us] us) [:pointer :int] :int) 112)
+      (let [rc (register vfs 0)]
+        (when-not (zero? rc) (throw (ex-info "sqlite3_vfs_register failed" {:rc rc}))))
+      vfs-name)))
 
-(defn native-available? []
-  (boolean (:available? @native-state)))
+(defn register!
+  "Put the files under ROOT (a directory path) under fault injection, every
+  fault decided by DRAW and the ppm in OPTS (see the namespace doc). Faults
+  start disarmed. Returns the VFS name to open the world's databases with."
+  [root draw opts]
+  @installed
+  (swap! worlds assoc (str root) (merge {:draw draw :armed? false :crashed? false :stats {} :undo {}}
+                                        (select-keys opts [:crash-ppm :short-write-ppm :enospc-ppm :fsync-ppm :busy-ppm])))
+  vfs-name)
 
-(defn init! []
-  (when (native-available?)
-    (let [rc ((:init @native-state))]
-      (when-not (zero? rc)
-        (throw (ex-info (str "simvfs_init failed: " rc) {:rc rc}))))
-    :ok))
+(defn unregister! [root] (swap! worlds dissoc (str root)) nil)
 
-(defn reset-all! []
-  (when (native-available?)
-    (init!)
-    ((:reset-all @native-state))))
+(defn arm!
+  "Whether ROOT's faults fire from now on."
+  [root on?]
+  (swap! worlds assoc-in [(str root) :armed?] (boolean on?))
+  nil)
 
-(defn configure!
-  [{:keys [seed enospc-ppm busy-ppm crash-before-fsync-ppm]
-    :or {seed 1 enospc-ppm 0 busy-ppm 0 crash-before-fsync-ppm 0}}]
-  (when (native-available?)
-    (init!)
-    ((:configure @native-state) (long seed) (int enospc-ppm) (int busy-ppm) (int crash-before-fsync-ppm))))
+(defn crashed? [root] (boolean (get-in @worlds [(str root) :crashed?])))
 
-(defn clear-faults! []
-  (when (native-available?)
-    ((:clear-faults @native-state))))
+(defn stats
+  "ROOT's injected faults so far by kind (:crash :short-write :enospc :fsync :busy)."
+  [root]
+  (get-in @worlds [(str root) :stats] {}))
 
-(defn set-time-ms! [ms]
-  (when (native-available?)
-    ((:set-time-ms @native-state) (long ms))))
+(defn last-error
+  "The last exception a callback turned into SQLITE_IOERR, if any."
+  []
+  (::last-error @worlds))
 
-(defn crash! []
-  (when (native-available?)
-    ((:crash @native-state))))
+(defn- crash-image
+  "What a power cut leaves of a file whose bytes are now NOW and whose undo
+  ENTRIES lead back to what xSync made durable: the durable bytes, except that
+  each 512-byte sector a logged write touched may have reached the disk anyway,
+  in any order, as DRAW decides for each."
+  ^bytes [^bytes now entries draw]
+  (let [cap (reduce (fn [c {:keys [off ^bytes old size]}] (max c (+ off (alength old)) size)) (alength now) entries)
+        durable (java.util.Arrays/copyOf now (int cap))
+        dlen (reduce (fn [_ {:keys [off ^bytes old size]}]
+                       (System/arraycopy old 0 durable (int off) (alength old))
+                       size)
+                     (alength now) (rseq entries))
+        nlen (alength now)
+        dirty (into (sorted-set) (mapcat (fn [{:keys [off n]}] (range (* 512 (quot off 512)) (+ off n) 512))) entries)
+        kept (filterv (fn [s] (and (< s nlen) (pos? (draw 0 2)))) dirty)
+        len (reduce (fn [len s] (max len (min nlen (+ s 512)))) dlen kept)
+        out (java.util.Arrays/copyOf durable (int len))]
+    (when (> len dlen) (java.util.Arrays/fill out (int dlen) (int len) (byte 0)))
+    (doseq [s kept
+            :let [end (min nlen (+ s 512))]]
+      (System/arraycopy now s out s (- end s)))
+    out))
 
-(defn stats []
-  (if (native-available?)
-    (let [s (:stat @native-state)]
-      {:writes (s 0) :syncs (s 1) :enospc (s 2) :busy (s 3)
-       :crashes (s 4) :dirty-bytes-dropped (s 5) :crashed? (not (zero? (s 6)))})
-    {:native? false}))
+(defn recover!
+  "After a crash and once ROOT's connections are closed, put each file in the
+  state a power cut leaves (see `crash-image`) and let ROOT write again."
+  [root]
+  (let [root (str root)
+        {:keys [draw undo]} (get @worlds root)]
+    (doseq [[path entries] (sort-by key undo)
+            :let [f (java.io.File. ^String path)]
+            :when (.exists f)]
+      (let [img (crash-image (java.nio.file.Files/readAllBytes (.toPath f)) entries draw)]
+        (with-open [raf (java.io.RandomAccessFile. f "rw")]
+          (.setLength raf 0)
+          (.write raf img))))
+    (swap! worlds update root assoc :undo {} :crashed? false)
+    nil))

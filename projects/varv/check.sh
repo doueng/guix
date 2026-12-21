@@ -47,7 +47,7 @@
         files (sort (into #{} (for [[dir g] sources :when (fs/directory? dir)
                                     f (fs/glob dir g {:hidden true})
                                     :let [rel (str (fs/relativize root f))]
-                                    :when (and (fs/regular-file? f) (not (re-find #"^\.(jj|git|sim-cache)/" rel)))]
+                                    :when (and (fs/regular-file? f) (not (re-find #"^\.(jj|git)/" rel)))]
                                 (str f))))]
     (.update md (.getBytes (str extra) "UTF-8"))
     (doseq [f files]
@@ -56,8 +56,7 @@
     (format "%064x" (BigInteger. 1 (.digest md)))))
 
 (def tree
-  "What every step but Quint reads: this checkout (less .sim-cache, which the
-  sim tests build from sim/), the pieces of ~/guix that
+  "What every step but Quint reads: this checkout, the pieces of ~/guix that
   varv and its tests load (desktop/lib, varv's config, launchers, checks) and
   the tools on PATH, by store path."
   {:sources (into [[root "**"]]

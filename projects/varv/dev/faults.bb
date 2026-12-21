@@ -9,57 +9,17 @@
 ;;   snabb dev/faults.bb              the full run (check.sh --slow)
 ;;   snabb dev/faults.bb --self-test  each fault's line, form and plant still match (check.sh)
 ;;   snabb dev/faults.bb NAME...      only these faults
-(require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.edn :as edn] '[clojure.string :as str])
+(require '[babashka.classpath :as cp] '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.edn :as edn] '[clojure.string :as str])
 
 (def root (str (fs/parent (fs/parent (fs/real-path *file*)))))
+(cp/add-classpath (str (fs/path root "test")))
+(require '[varv.faults :refer [guard plant! problems]])
 (def spec (edn/read-string (slurp (str (fs/path root "dev" "faults.edn")))))
 (def args *command-line-args*)
 
-(defn- one-form?
-  "Whether S reads as exactly one form."
-  [s]
-  (try (= 1 (count (read-string (str "[" s "]"))))
-       (catch Exception _ false)))
-
-(defn- occurrences [s sub]
-  (loop [i 0 n 0]
-    (let [j (str/index-of s sub i)]
-      (if j (recur (inc j) (inc n)) n))))
-
-(defn- guard [{:keys [name from to]}]
-  (str "(if (contains? (set (.split (str (System/getenv \"VARV_FAULTS\")) \",\")) " (pr-str name) ") " to " " from ")"))
-
-(defn problems
-  "Why each fault in FAULTS no longer plants cleanly into the files under DIR: its
-  line must match exactly one line, its :from occur once on it and both forms read."
-  [dir faults]
-  (concat
-   (for [[n c] (frequencies (map :name faults)) :when (> c 1)] (str n ": named twice"))
-   (for [{:keys [name file line from to]} faults
-         :let [f (fs/path dir file)
-               hits (when (fs/exists? f) (filter #(str/includes? % line) (str/split-lines (slurp (str f)))))
-               why (cond (not (fs/exists? f)) (str file " is gone")
-                         (not= 1 (count hits)) (str "its line matches " (count hits) " lines of " file)
-                         (not= 1 (occurrences (first hits) from)) (str ":from occurs " (occurrences (first hits) from) " times on its line")
-                         (not (one-form? from)) ":from is not one form"
-                         (not (one-form? to)) ":to is not one form")]
-         :when why]
-     (str name ": " why))))
-
-(defn plant!
-  "Rewrite each fault's line under DIR so its :from runs as :to while VARV_FAULTS names it."
-  [dir faults]
-  (doseq [[file fs*] (group-by :file faults)
-          :let [f (str (fs/path dir file))]]
-    (spit f (str (str/join "\n" (for [l (str/split-lines (slurp f))]
-                                   (reduce (fn [l {:keys [line from] :as fault}]
-                                             (if (str/includes? l line) (str/replace-first l from (guard fault)) l))
-                                           l fs*)))
-                 "\n"))))
-
 (defn- copy-tree [dst]
   (fs/copy-tree root dst {:replace-existing true})
-  (doseq [d [".jj" ".git" ".sim-cache"]] (fs/delete-tree (fs/path dst d))))
+  (doseq [d [".jj" ".git"]] (fs/delete-tree (fs/path dst d))))
 
 (defn- runner-code [nss]
   (str "(require 'clojure.test " (str/join " " (map #(str "'" %) nss)) ")"

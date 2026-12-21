@@ -1,18 +1,23 @@
 (ns varv.sim-test
   "Stage 1 VOPR deterministic simulation tests for varv-super
   (docs/deterministic-sim-design.html):
-  - Native libsimvfs.so WAL crash recovery, ENOSPC, and SQLITE_BUSY verification
+  - run-tape on a real super.db through simvfs: torn and short writes, ENOSPC,
+    failed fsyncs, a refused WAL write lock and power cuts, each recovered by
+    SQLite and checked for integrity and for exactly the acknowledged state
   - Single-threaded varv.super/init-controller! determinism (clock/RNG/socket seams closed)
   - 100,000+ simulated hours with Swarm fault injection & mandatory reach coverage
   - Double-run state-hash determinism verification
-  - Planted-bug proofs for T170, T325, T487 (< vs <=), and outbox crash-before-fsync,
-    each shrunk by ddmin to < 15 events."
+  - Production mutations (test/varv/sim/mutations.edn) of varv.super's model and
+    store, each caught by run-tape and shrunk by ddmin to < 15 events, on a
+    scratch copy that also runs clean with none."
   (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.edn :as edn]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
+            [varv.faults :as faults]
             [varv.hermetic :as hermetic]
             [varv.inbox :as inbox]
-            [varv.sim.vfs :as vfs]
             [varv.sim.world :as sim]
             [varv.super :as super]
             [varv.super.model :as model]
@@ -21,11 +26,6 @@
             [varv.workflow :as workflow]))
 
 (use-fixtures :once hermetic/fixture)
-
-(deftest native-simvfs-wal-recovery-and-faults
-  (let [{:keys [exit out err]} (vfs/run-native-test!)]
-    (is (zero? exit) (str "simvfs_test failed: " err " " out))
-    (is (re-find #"simvfs_test: ok" out))))
 
 (deftest single-threaded-controller-is-fully-deterministic
   (let [run-one
@@ -129,65 +129,66 @@
     (is (empty? all-violations) (str "violations in 100k-hour sweep: " (pr-str (take 3 all-violations))))
     (is (>= total-hours 100000.0) (str "expected >= 100,000 virtual hours, got " total-hours))
     ;; Mandatory 'sometimes' reach coverage across the sweep
-    (doseq [tag [:crash-before-fsync
+    (doseq [tag [:disk-crash-recovered
+                 :disk-short-write
+                 :disk-enospc
+                 :disk-fsync
+                 :disk-busy
                  :outbox-sigkill-mid-send
-                 :sqlite-enospc
-                 :sqlite-busy
                  :llm-5h-limit
                  :llm-529
                  :jj-conflict
-                 :inbox-stall
                  :answered-in-chat-t-1
                  :answered-in-chat-t
                  :answered-in-chat-t+1]]
       (is (pos? (get total-reach tag 0)) (str "mandatory reach tag never fired: " tag)))))
 
-(defn- assert-planted-bug-caught-and-shrunk!
-  [mutant expected-violation seeds profile]
-  (let [found (some (fn [seed]
-                      (let [tape (sim/generate-tape seed 90)
-                            r (sim/run-tape {:seed seed :profile profile :mutant mutant :tape tape :check-liveness? false})]
-                        (when (= expected-violation (:violation-kind r))
-                          {:seed seed :tape tape :result r})))
-                    seeds)]
-    (is (some? found) (str "planted bug " mutant " was not caught across seeds"))
-    (when found
-      (let [{:keys [seed tape]} found
-            {:keys [shrunk-tape result]}
-            (sim/ddmin-shrink {:seed seed :profile profile :mutant mutant} tape expected-violation)]
-        (is (= expected-violation (:violation-kind result))
-            (str "shrunk trace for " mutant " did not reproduce " expected-violation))
-        (is (< (count shrunk-tape) 15)
-            (str "shrunk trace for " mutant " had " (count shrunk-tape) " events, expected < 15"))))))
+(def ^:private mutations-file (str (fs/path hermetic/varv-dir "test" "varv" "sim" "mutations.edn")))
 
-(deftest planted-bugs-reproduce-and-shrink-under-15-events
-  (testing "T170: landing data loss mutant"
-    (assert-planted-bug-caught-and-shrunk!
-     :t170-landing-loss
-     :t170-landed-data-loss
-     (range 1 40)
-     (assoc sim/chaos-profile :jj-conflict-ppm 800000 :crash-before-fsync-ppm 0 :sqlite-enospc-ppm 0 :sqlite-busy-ppm 0)))
+(defn- hunt-in
+  "Hunt every mutation of FAULTS in the planted copy DIR with VARV_FAULTS set
+  to ACTIVE (\"\" for none): {name (varv.sim.world/hunt result)}."
+  [dir faults active]
+  (let [code (pr-str `(do (require 'varv.sim.world)
+                          (prn (into {} (for [{:keys [~'name ~'profile ~'seeds]} '~faults]
+                                          [~'name (varv.sim.world/hunt
+                                                   {:seeds (apply range ~'seeds)
+                                                    :profile (merge (get varv.sim.world/profiles (:base ~'profile))
+                                                                    (:set ~'profile))})])))))
+        {:keys [exit out err]} (p/shell {:dir dir :out :string :err :string :continue true
+                                         :extra-env {"VARV_FAULTS" active}}
+                                        "snabb" "-cp" "src:test" "-e" code)]
+    (if (zero? exit)
+      (edn/read-string (last (str/split-lines out)))
+      {::error (str "exit " exit ": " err)})))
 
-  (testing "T325: blocking slow Inbox listener stall mutant"
-    (assert-planted-bug-caught-and-shrunk!
-     :t325-inbox-stall
-     :t325-inbox-commit-stall
-     (range 1 20)
-     (assoc sim/default-profile :inbox-stall-ppm 500000 :inbox-stall-ms 120000)))
-
-  (testing "T487: answered-in-chat < vs <= boundary mutant"
-    (assert-planted-bug-caught-and-shrunk!
-     :t487-boundary-le
-     :t487-answered-in-chat-boundary
-     (range 1 40)
-     (assoc sim/clean-profile :llm-5h-limit-ppm 0)))
-
-  (testing "Outbox crash-before-fsync / duplicate delivery mutant"
-    (assert-planted-bug-caught-and-shrunk!
-     :outbox-dupe-crash
-     :outbox-duplicate-delivery
-     (range 1 40)
-     (assoc sim/clean-profile :actor-sigkill-ppm 700000))))
+(deftest production-mutations-are-caught-and-shrunk-under-15-events
+  ;; Each fault is a regression of the real model or store (the WAL pragmas,
+  ;; the answered-in-chat boundary, the Worker cap, dead letters), not a switch
+  ;; in the harness; one planted copy runs them all, and with none active must
+  ;; be clean.
+  (let [{:keys [faults]} (edn/read-string (slurp mutations-file))
+        dir (str (fs/create-temp-dir {:prefix "varv-sim-mutants-"}))]
+    (try
+      (is (empty? (faults/problems hermetic/varv-dir faults)) "every mutation still finds its line")
+      (fs/copy-tree (fs/path hermetic/varv-dir "src") (fs/path dir "src"))
+      (fs/copy-tree (fs/path hermetic/varv-dir "test") (fs/path dir "test"))
+      (faults/plant! dir faults)
+      (let [clean-specs (map-indexed (fn [i spec] (assoc spec :name (str "clean-" i)))
+                                     (distinct (map #(select-keys % [:profile :seeds]) faults)))
+            clean-runs (mapv (fn [spec] [spec (future (hunt-in dir [spec] ""))]) clean-specs)
+            runs (into {} (for [{:keys [name] :as f} faults] [name (future (hunt-in dir [f] name))]))]
+        (doseq [[spec fut] clean-runs
+                :let [res @fut]]
+          (is (= {(:name spec) nil} res)
+              (str "with no mutation active every hunt must be clean: " (pr-str res))))
+        (doseq [{:keys [name caught-as]} faults
+                :let [found (get @(get runs name) name)]]
+          (testing name
+            (is (= caught-as (:violation found)) (str name " was not caught as " caught-as ": " (pr-str @(get runs name))))
+            (is (= caught-as (:shrunk-violation found)) (str "the shrunk tape for " name " does not reproduce it: " (pr-str found)))
+            (is (< (count (:tape found)) 15) (str "the shrunk tape for " name " has " (count (:tape found)) " events")))))
+      (finally (fs/delete-tree dir)))))
 
 ;;; ---- Deterministic single-threaded controller scenarios (migrated from super_test.clj) ----
 ;;; Zero sleeps, zero mocks: real SQLite, real varv.workflow, real varv.inbox, virtual clock.

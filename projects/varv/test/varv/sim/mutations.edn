@@ -1,0 +1,28 @@
+;; Real regressions in varv.super's model and store, planted by varv.faults
+;; into a scratch copy, that sim_test requires run-tape to catch as
+;; :caught-as and ddmin to shrink to a short tape. :profile names a profile
+;; of varv.sim.world/profiles and the rates it overrides; :seeds is the range
+;; of seeds hunted, each with a tape of 90 stimuli.
+{:faults
+ [{:name "wal-synchronous-normal" :file "src/varv/super/store.clj"
+   :line "(doseq [pragma [" :from "\"pragma synchronous=full\"" :to "\"pragma synchronous=normal\""
+   :caught-as :crash-recovery-mismatch
+   :profile {:base "clean" :set {:disk-crash-ppm 20000}} :seeds [1 40]}
+  {:name "rollback-journal-in-memory" :file "src/varv/super/store.clj"
+   :line "(doseq [pragma [" :from "\"pragma journal_mode=wal\"" :to "\"pragma journal_mode=memory\""
+   :caught-as :disk-corruption
+   :profile {:base "clean" :set {:disk-crash-ppm 20000}} :seeds [1 40]}
+  {:name "answered-in-chat-at-open" :file "src/varv/super/model.clj"
+   :line "(some-> (:opened-at %) (< prompted-at))))" :from "(some-> (:opened-at %) (< prompted-at))" :to "(some-> (:opened-at %) (<= prompted-at))"
+   :caught-as :t487-answered-in-chat-boundary
+   :profile {:base "clean"} :seeds [1 40]}
+  {:name "worker-cap-off-by-one" :file "src/varv/super/model.clj"
+   :line "(when (>= (count (remove #(= id (:id %)) (active-workers state))) (:workers policy))"
+   :from "(>= (count (remove #(= id (:id %)) (active-workers state))) (:workers policy))"
+   :to "(> (count (remove #(= id (:id %)) (active-workers state))) (:workers policy))"
+   :caught-as :worker-cap-exceeded
+   :profile {:base "clean"} :seeds [1 40]}
+  {:name "dead-letters-sent" :file "src/varv/super/model.clj"
+   :line "(cond (dead-letter? state o)" :from "(dead-letter? state o)" :to "false"
+   :caught-as :sent-to-finished-worker
+   :profile {:base "clean"} :seeds [1 40]}]}

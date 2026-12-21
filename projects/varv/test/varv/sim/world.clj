@@ -4,17 +4,24 @@
 
   Runs a single-threaded discrete-event simulation over:
   - real varv.super.model (decide, fold, outbox-plan, next-due, answered-in-chat)
-  - real varv.super.store on real SQLite (with fault-injecting crash-before-fsync,
-    SQLITE_FULL and SQLITE_BUSY simulation + full store/replay verification)
+  - real varv.super.store on a real SQLite file in WAL mode, through simvfs
+    (varv.sim.vfs): torn and short writes, ENOSPC, failed fsyncs, a refused WAL
+    write lock and power cuts mid-transaction, each followed by a reopen that
+    runs SQLite's own recovery and must give back exactly the acknowledged state
   - real varv.limits (5-hour/Opus/weekly limit parsing and transient detection)
   - SimProvider (mock Claude/Codex/OpenRouter provider protocol)
   - SimRepo (concurrent Worker + person jj edit/conflict/off-stack landing model)
   - SimHost (in-process mailboxes, session transcripts and at-most-once delivery)
-  - Slow/hung Inbox listener (notify-views! stall model)
   - Rolling state digest, double-run determinism check, mandatory reach tracking,
-    and Zeller's ddmin delta-debugging shrinker."
-  (:require [clojure.string :as str]
+    and Zeller's ddmin delta-debugging shrinker.
+
+  It plants no bugs of its own: test/varv/sim/mutations.edn mutates the real
+  model and store on a scratch copy, and sim_test shows run-tape catches each."
+  (:require [babashka.fs :as fs]
+            [clojure.string :as str]
             [varv.limits :as limits]
+            [varv.sim.vfs :as vfs]
+            [varv.sqlite :as sq]
             [varv.super.model :as model]
             [varv.super.store :as store])
   (:import [java.time Instant ZoneId]))
@@ -57,68 +64,82 @@
 
 ;;; ---- Fault Profiles (Swarm Testing) ----
 
+;; The :disk-* rates are per call simvfs sees, not per commit: one commit makes
+;; about six xWrites (a header and a page per WAL frame), one xSync and one
+;; write-lock request.
 (def clean-profile
   {:name "clean"
-   :sqlite-enospc-ppm 0
-   :sqlite-busy-ppm 0
-   :crash-before-fsync-ppm 0
+   :disk-crash-ppm 0
+   :disk-short-write-ppm 0
+   :disk-enospc-ppm 0
+   :disk-fsync-ppm 0
+   :disk-busy-ppm 0
    :actor-sigkill-ppm 0
    :llm-429-529-ppm 0
    :llm-5h-limit-ppm 0
-   :jj-conflict-ppm 0
-   :inbox-stall-ppm 0
-   :inbox-stall-ms 0})
+   :jj-conflict-ppm 0})
 
 (def default-profile
   {:name "default"
-   :sqlite-enospc-ppm 15000
-   :sqlite-busy-ppm 35000
-   :crash-before-fsync-ppm 35000
+   :disk-crash-ppm 5000
+   :disk-short-write-ppm 2000
+   :disk-enospc-ppm 2000
+   :disk-fsync-ppm 15000
+   :disk-busy-ppm 35000
    :actor-sigkill-ppm 40000
    :llm-429-529-ppm 120000
    :llm-5h-limit-ppm 80000
-   :jj-conflict-ppm 200000
-   :inbox-stall-ppm 80000
-   :inbox-stall-ms 120000})
+   :jj-conflict-ppm 200000})
 
 (def chaos-profile
   {:name "chaos"
-   :sqlite-enospc-ppm 40000
-   :sqlite-busy-ppm 80000
-   :crash-before-fsync-ppm 80000
+   :disk-crash-ppm 12000
+   :disk-short-write-ppm 6000
+   :disk-enospc-ppm 6000
+   :disk-fsync-ppm 40000
+   :disk-busy-ppm 80000
    :actor-sigkill-ppm 100000
    :llm-429-529-ppm 220000
    :llm-5h-limit-ppm 140000
-   :jj-conflict-ppm 350000
-   :inbox-stall-ppm 150000
-   :inbox-stall-ms 120000})
+   :jj-conflict-ppm 350000})
+
+(def profiles
+  "The profiles by name, for data that names one (mutations.edn)."
+  (into {} (map (juxt :name identity)) [clean-profile default-profile chaos-profile]))
+
+(def ^:private disk-keys
+  {:disk-crash-ppm :crash-ppm :disk-short-write-ppm :short-write-ppm
+   :disk-enospc-ppm :enospc-ppm :disk-fsync-ppm :fsync-ppm :disk-busy-ppm :busy-ppm})
+
+(defn- disk-faults? [profile] (some #(pos? (get profile % 0)) (keys disk-keys)))
 
 (defn swarm-draw-profile! [rng]
   (if (zero? (rand-range! rng 0 2))
     (case (int (rand-range! rng 0 4))
-      0 (assoc clean-profile :name "sparse-sqlite"
-               :sqlite-enospc-ppm (rand-range! rng 20000 80000)
-               :sqlite-busy-ppm (rand-range! rng 40000 150000)
-               :crash-before-fsync-ppm (rand-range! rng 40000 140000))
+      0 (assoc clean-profile :name "sparse-disk"
+               :disk-crash-ppm (rand-range! rng 4000 20000)
+               :disk-short-write-ppm (rand-range! rng 2000 10000)
+               :disk-enospc-ppm (rand-range! rng 2000 10000)
+               :disk-fsync-ppm (rand-range! rng 20000 80000)
+               :disk-busy-ppm (rand-range! rng 40000 150000))
       1 (assoc clean-profile :name "sparse-outbox"
                :actor-sigkill-ppm (rand-range! rng 60000 200000))
       2 (assoc clean-profile :name "sparse-llm"
                :llm-429-529-ppm (rand-range! rng 120000 350000)
                :llm-5h-limit-ppm (rand-range! rng 80000 240000))
-      (assoc clean-profile :name "sparse-jj-inbox"
-             :jj-conflict-ppm (rand-range! rng 180000 450000)
-             :inbox-stall-ppm (rand-range! rng 80000 250000)
-             :inbox-stall-ms 120000))
+      (assoc clean-profile :name "sparse-jj"
+             :jj-conflict-ppm (rand-range! rng 180000 450000)))
     (assoc chaos-profile
            :name "swarm-chaos"
-           :sqlite-enospc-ppm (rand-range! rng 5000 50000)
-           :sqlite-busy-ppm (rand-range! rng 10000 100000)
-           :crash-before-fsync-ppm (rand-range! rng 10000 100000)
+           :disk-crash-ppm (rand-range! rng 1000 15000)
+           :disk-short-write-ppm (rand-range! rng 1000 8000)
+           :disk-enospc-ppm (rand-range! rng 1000 8000)
+           :disk-fsync-ppm (rand-range! rng 5000 60000)
+           :disk-busy-ppm (rand-range! rng 10000 100000)
            :actor-sigkill-ppm (rand-range! rng 20000 120000)
            :llm-429-529-ppm (rand-range! rng 40000 220000)
            :llm-5h-limit-ppm (rand-range! rng 30000 160000)
-           :jj-conflict-ppm (rand-range! rng 80000 350000)
-           :inbox-stall-ppm (rand-range! rng 40000 180000))))
+           :jj-conflict-ppm (rand-range! rng 80000 350000))))
 
 ;;; ---- Protocols (exact Stage 1 design) ----
 
@@ -202,7 +223,7 @@
 
 ;;; ---- Synthetic jj Repository (models T170 conflict/off-stack landing) ----
 
-(defrecord MockJJRepo [state-atom profile mutant]
+(defrecord MockJJRepo [state-atom profile]
   SimRepo
   (create-workspace! [_ worker-id base-rev]
     (swap! state-atom update :workspaces assoc worker-id
@@ -230,19 +251,6 @@
                                               (contains? edits f)))
                                        (keys edits))))]
       (cond
-        ;; Planted T170 mutant: blindly force-lands even with conflict/off-stack,
-        ;; overwriting person's file and dropping person's uncommitted work!
-        (and (= mutant :t170-landing-loss) (or (seq conflicts) off-stack?))
-        (do
-          (swap! state-atom
-                 (fn [s]
-                   (-> s
-                       (update :main-rev inc)
-                       (update :main-files merge edits)
-                       (update :landed conj {:worker worker-id :rev (inc (:main-rev s)) :files edits})
-                       (assoc-in [:workspaces worker-id :landed?] true))))
-          :ok)
-
         (seq conflicts)
         {:conflict conflicts}
 
@@ -270,15 +278,14 @@
                        (assoc-in [:workspaces worker-id :landed?] true))))
           :ok)))))
 
-(defn make-repo [profile mutant]
+(defn make-repo [profile]
   (->MockJJRepo
    (atom {:main-rev 1
           :main-files {"README" "init"}
           :person-files {}
           :landed []
           :workspaces {}})
-   profile
-   mutant))
+   profile))
 
 (defn person-edit-repo!
   "Model the person editing or committing a file on main concurrently with Workers."
@@ -319,58 +326,42 @@
      :delivered (vec (sort (:delivered world)))
      :main-rev (:main-rev @(:state-atom (:repo world)))}))
 
-;;; ---- Durable SQLite Store with crash-before-fsync simulation ----
-
-(defn- open-sim-db [clock-atom]
-  (store/open nil {:now-inst #(Instant/ofEpochMilli @clock-atom)
-                   :sqlite-opts {:busy-timeout-ms 0}}))
-
-(defn- replay-durable-into-fresh-db!
-  "Reopen a fresh real SQLite :memory: store and replay only the durable
-  committed commands up to the last completed xSync (modeling real power-loss
-  WAL recovery)."
-  [clock-atom durable-log]
-  (let [db (open-sim-db clock-atom)]
-    (reduce (fn [st {:keys [at principal command]}]
-              (reset! clock-atom at)
-              (:state (store/commit! db st principal command)))
-            model/empty-state
-            durable-log)
-    db))
+(defn- open-sim-db [dir clock-atom]
+  (store/open (str (fs/path dir "super.db"))
+              {:now-inst #(Instant/ofEpochMilli @clock-atom)
+               :sqlite-opts {:vfs vfs/vfs-name :busy-timeout-ms 0}}))
 
 ;;; ---- World Initialization ----
 
 (def ^:private epoch-start-ms 1765843200000)
 
 (defn init-world
-  "Create a fresh deterministic simulation world.
+  "Create a fresh deterministic simulation world, its super.db in a scratch
+  directory under simvfs.
   OPTS:
     :seed      root u64 seed
     :profile   FaultProfile map (default default-profile)
-    :mutant    nil | :t170-landing-loss | :t325-inbox-stall |
-               :t487-boundary-le | :outbox-dupe-crash
     :max-workers policy max concurrent workers (default 3)"
-  [{:keys [seed profile mutant max-workers]
-    :or {seed 1 profile default-profile mutant nil max-workers 3}}]
+  [{:keys [seed profile max-workers]
+    :or {seed 1 profile default-profile max-workers 3}}]
   (let [rng (make-rng seed)
         clock (atom epoch-start-ms)
-        db (open-sim-db clock)
+        dir (str (fs/create-temp-dir {:prefix "varv-sim-"}))
+        ;; The disk draws from its own stream, so a change in how often SQLite
+        ;; calls the VFS moves no other fault.
+        disk-rng (fork-rng rng "disk")
+        _ (vfs/register! dir #(rand-range! disk-rng %1 %2)
+                         (into {} (map (fn [[k v]] [v (get profile k 0)])) disk-keys))
+        db (open-sim-db dir clock)
         policy (assoc model/default-policy :workers max-workers)
         ;; Register Router so outbox-plan routes Router batches realistically.
         r0 (store/commit! db model/empty-state :controller
                           {:id "boot-router"
                            :command :register-router!
                            :token-hash "sim-router-hash"
-                           :args {:conversation "router"}})
-        durable-boot [{:at @clock
-                       :principal :controller
-                       :command {:id "boot-router"
-                                 :command :register-router!
-                                 :token-hash "sim-router-hash"
-                                 :args {:conversation "router"}}}]]
+                           :args {:conversation "router"}})]
     {:seed seed
      :profile profile
-     :mutant mutant
      :policy policy
      :rng rng
      :fault-rng (fork-rng rng "faults")
@@ -378,35 +369,34 @@
      :clock clock
      :now-ms @clock
      :start-ms @clock
+     :dir dir
      :db db
+     ;; Shared by every later version of this world: the connection open now,
+     ;; which a crash replaces, so close-world! closes that one and only once.
+     :conn (volatile! db)
      :db-dirty? true
-     :durable-log durable-boot
      :state (:state r0)
      :cmd-seq 1
      :provider (->MockLLMProvider profile)
-     :repo (make-repo profile mutant)
+     :repo (make-repo profile)
      ;; SimHost: mailboxes + transcripts + delivery counts
      :files #{}
      :seen {"router" #{}}
      :delivered {}
      :sent-to-finished []
-     ;; Inbox listener latency tracking (T325)
-     :max-commit-latency-ms 0
-     :inbox-notifications 0
-     ;; Boundary ask tracking (T487)
-     :ask-boundary-checks []
      ;; Crash & telemetry
      :crashes 0
-     :enospc-count 0
-     :busy-count 0
+     :recoveries 0
      :reach {}
      :trace []
      :hash (unchecked-long 0xcbf29ce484222325)
      :violations []}))
 
 (defn close-world! [world]
-  (when-let [db (:db world)]
+  (when-let [db @(:conn world)]
     (try (store/close! db) (catch Exception _)))
+  (vfs/unregister! (:dir world))
+  (fs/delete-tree (:dir world))
   nil)
 
 (defn- hit-reach [world tag]
@@ -418,60 +408,57 @@
 (defn- next-cmd-id [world prefix]
   [(update world :cmd-seq inc) (str prefix "-" (:cmd-seq world))])
 
-(defn- simulate-notify-views!
-  "Model notify-views! after a state-changing commit.
-  In fixed code, notification is bounded/non-blocking (<= 5ms virtual overhead);
-  under :t325-inbox-stall mutant, a hung Inbox listener blocks commit for
-  :inbox-stall-ms (up to 120,000 ms)."
-  [world]
-  (let [stall? (chance?! (:fault-rng world) (:inbox-stall-ppm (:profile world)))
-        world (cond-> world stall? (hit-reach :inbox-stall))
-        latency (if stall?
-                  (if (= (:mutant world) :t325-inbox-stall)
-                    (max 1000 (:inbox-stall-ms (:profile world)))
-                    5)
-                  1)]
-    (-> world
-        (update :inbox-notifications inc)
-        (update :max-commit-latency-ms max latency))))
+(defn- shape [st]
+  {:threads (count (:threads st)) :workers (count (:workers st))
+   :outbox (count (:outbox st)) :asks (count (:asks st))})
+
+(defn- recover-from-crash!
+  "The controller died mid-I/O: close what is left, cut the power (simvfs
+  keeps only what reached xSync, plus whichever unsynced sectors it lets
+  through), reopen, and require SQLite's recovery to hand back a sound
+  database holding exactly the acknowledged state."
+  [world command]
+  (try (store/close! (:db world)) (catch Exception _))
+  (vreset! (:conn world) nil)
+  (vfs/recover! (:dir world))
+  (let [w (-> world (update :crashes inc) (update :recoveries inc) (hit-reach :disk-crash-recovered))]
+    (try
+      (let [db (vreset! (:conn w) (open-sim-db (:dir w) (:clock w)))
+            ic (:integrity_check (first (sq/query db "pragma integrity_check")))
+            replayed (store/replay db)]
+        (cond-> (assoc w :db db :db-dirty? false)
+          (not= "ok" ic)
+          (add-violation :disk-corruption {:command (:id command) :integrity-check ic})
+
+          (and (= "ok" ic) (not= replayed (:state w)))
+          (add-violation :crash-recovery-mismatch {:command (:id command)
+                                                   :acknowledged (shape (:state w))
+                                                   :recovered (shape replayed)})))
+      (catch clojure.lang.ExceptionInfo e
+        (-> w (assoc :db nil) (add-violation :disk-corruption {:command (:id command) :error (ex-message e)}))))))
 
 (defn- commit-with-faults!
-  "Commit COMMAND to real SQLite store under fault injection (ENOSPC, BUSY,
-  crash-before-fsync). Returns [world result-or-nil]."
+  "Commit COMMAND to super.db with the profile's disk faults armed. Returns
+  [world result-or-nil]: nil when an injected fault failed the commit, which
+  leaves the state as it was. A crash, even one after the commit was
+  acknowledged, is recovered from at once and checked."
   [world principal command & {:keys [allow-faults?] :or {allow-faults? true}}]
-  (let [prof (:profile world)
-        frng (:fault-rng world)]
-    (reset! (:clock world) (:now-ms world))
-    (cond
-      (and allow-faults? (chance?! frng (:sqlite-enospc-ppm prof)))
-      [(-> world (update :enospc-count inc) (hit-reach :sqlite-enospc)) nil]
-
-      (and allow-faults? (chance?! frng (:sqlite-busy-ppm prof)))
-      [(-> world (update :busy-count inc) (hit-reach :sqlite-busy)) nil]
-
-      (and allow-faults? (chance?! frng (:crash-before-fsync-ppm prof)))
-      ;; Controller SIGKILL right before fsync: discard unsynced SQLite state,
-      ;; reopen fresh real SQLite DB from durable-log, and verify store/replay!
-      (let [_ (try (store/close! (:db world)) (catch Exception _))
-            saved-now (:now-ms world)
-            db2 (replay-durable-into-fresh-db! (:clock world) (:durable-log world))
-            _ (reset! (:clock world) saved-now)
-            replayed (store/replay db2)]
-        [(-> world
-             (assoc :db db2 :state replayed :db-dirty? true)
-             (update :crashes inc)
-             (hit-reach :crash-before-fsync))
-         nil])
-
-      :else
-      (let [r (store/commit! (:db world) (:state world) principal command)
-            world' (-> world
-                       (assoc :state (:state r) :db-dirty? true)
-                       (update :durable-log conj {:at (:now-ms world)
-                                                  :principal principal
-                                                  :command command})
-                       (simulate-notify-views!))]
-        [world' r]))))
+  (if-not (:db world)
+    [world nil]
+    (let [dir (:dir world)
+          before (vfs/stats dir)
+          _ (reset! (:clock world) (:now-ms world))
+          _ (vfs/arm! dir (and allow-faults? (disk-faults? (:profile world))))
+          r (try (store/commit! (:db world) (:state world) principal command)
+                 (catch clojure.lang.ExceptionInfo e
+                   ;; A refusal is the model's answer and must not pass for a disk fault.
+                   (if (or (vfs/crashed? dir) (not= before (vfs/stats dir))) nil (throw e)))
+                 (finally (vfs/arm! dir false)))
+          injected (merge-with - (vfs/stats dir) before)
+          w (reduce (fn [w [kind n]] (cond-> w (pos? n) (hit-reach (keyword (str "disk-" (name kind))))))
+                    world injected)
+          w (cond-> w r (assoc :state (:state r) :db-dirty? true))]
+      [(if (vfs/crashed? dir) (recover-from-crash! w command) w) r])))
 
 ;;; ---- Outbox / Mailbox dispatch & SimHost delivery ----
 
@@ -520,20 +507,18 @@
 (defn- host-scan-mailboxes!
   "SimHost takes pending mailbox files for active conversations.
   Deduplicates by message-id in session transcript (exact session/take-mail!
-  behavior) unless :outbox-dupe-crash mutant disables dedup."
+  behavior)."
   [world]
-  (let [dupe-mutant? (= (:mutant world) :outbox-dupe-crash)]
-    (reduce
-     (fn [w [conv msg-id :as f]]
-       (let [seen? (contains? (get-in w [:seen conv] #{}) msg-id)]
-         (if (and seen? (not dupe-mutant?))
-           (update w :files disj f)
-           (-> w
-               (update-in [:seen conv] (fnil conj #{}) msg-id)
-               (update-in [:delivered msg-id] (fnil inc 0))
-               (update :files disj f)))))
-     world
-     (sort (:files world)))))
+  (reduce
+   (fn [w [conv msg-id :as f]]
+     (if (contains? (get-in w [:seen conv] #{}) msg-id)
+       (update w :files disj f)
+       (-> w
+           (update-in [:seen conv] (fnil conj #{}) msg-id)
+           (update-in [:delivered msg-id] (fnil inc 0))
+           (update :files disj f))))
+   world
+   (sort (:files world))))
 
 ;;; ---- Discrete Stimulus Execution ----
 
@@ -688,14 +673,7 @@
                             0 :answered-in-chat-t
                             :answered-in-chat-t+1)
                 w (hit-reach world reach-tag)
-                ;; Real model/answered-in-chat check (or T487 <= mutant)
-                answered (if (= (:mutant w) :t487-boundary-le)
-                           (when (and prompted-at (= :working (:state w-with-ask)))
-                             (->> (vals (get-in w [:state :asks]))
-                                  (filter #(and (= wid (:worker %)) (= :open (:state %))
-                                                (some-> (:opened-at %) (<= prompted-at))))
-                                  (sort-by :seq) (mapv :id) not-empty))
-                           (model/answered-in-chat (:state w) w-with-ask prompted-at))
+                answered (model/answered-in-chat (:state w) w-with-ask prompted-at)
                 should-answer? (> prompted-at opened-at)
                 answered? (boolean (some #{(:id ask)} answered))]
             (cond-> w
@@ -761,13 +739,7 @@
         max-w (:workers (:policy world))
         live-ws (count (filter #(contains? #{:starting :working :cancelling} (:state %))
                                (vals (:workers st))))
-        replayed (if (:db-dirty? world) (store/replay (:db world)) st)
-        dup-mail (filter (fn [[_ cnt]] (> cnt 1)) (:delivered world))
-        repo-st @(:state-atom (:repo world))
-        lost-person (for [[f expected] (:person-files repo-st)
-                          :let [actual (get-in repo-st [:main-files f])]
-                          :when (not= expected actual)]
-                      {:file f :expected expected :actual actual})]
+        replayed (if (and (:db world) (:db-dirty? world)) (store/replay (:db world)) st)]
     (cond-> (assoc world :db-dirty? false)
       (not= st replayed)
       (add-violation :replay-mismatch {:live-threads (count (:threads st))
@@ -776,17 +748,11 @@
       (> live-ws max-w)
       (add-violation :worker-cap-exceeded {:live live-ws :max max-w})
 
-      (seq dup-mail)
-      (add-violation :outbox-duplicate-delivery (vec dup-mail))
-
       (seq (:sent-to-finished world))
       (add-violation :sent-to-finished-worker (:sent-to-finished world))
 
-      (seq lost-person)
-      (add-violation :t170-landed-data-loss (vec lost-person))
-
-      (> (:max-commit-latency-ms world) 50)
-      (add-violation :t325-inbox-commit-stall {:max-commit-latency-ms (:max-commit-latency-ms world)}))))
+      (vfs/last-error)
+      (add-violation :vfs-callback-error (ex-message (vfs/last-error))))))
 
 (defn check-liveness!
   "Clear faults, jump virtual clock past all pending deadlines/resets, drain
@@ -870,9 +836,9 @@
 (defn run-tape
   "Replay TAPE (optionally filtered by active-indices set for ddmin) and return
   a summary map {:sim-hours :events :hash :violations :reach :trace :crashes ...}."
-  [{:keys [seed profile mutant max-workers tape active-indices check-liveness?]
+  [{:keys [seed profile max-workers tape active-indices check-liveness?]
     :or {profile default-profile max-workers 3 check-liveness? true}}]
-  (let [w0 (init-world {:seed seed :profile profile :mutant mutant :max-workers max-workers})]
+  (let [w0 (init-world {:seed seed :profile profile :max-workers max-workers})]
     (try
       (let [filtered (if active-indices
                        (filterv #(contains? active-indices (:idx %)) tape)
@@ -889,7 +855,6 @@
                  w1)]
         {:seed seed
          :profile (:name profile)
-         :mutant mutant
          :sim-hours (/ (double (- (:now-ms w2) (:start-ms w2))) 3600000.0)
          :events (count (:trace w2))
          :hash (:hash w2)
@@ -898,8 +863,8 @@
          :reach (:reach w2)
          :trace (:trace w2)
          :crashes (:crashes w2)
-         :enospc (:enospc-count w2)
-         :busy (:busy-count w2)})
+         :recoveries (:recoveries w2)
+         :disk (vfs/stats (:dir w2))})
       (finally
         (close-world! w0)))))
 
@@ -947,3 +912,18 @@
                 (recur active' 0 attempts')
                 (recur active' 1 attempts'))
               (recur active' (quot chunk-size 2) attempts'))))))))
+
+(defn hunt
+  "Run the tape of EVENTS stimuli for each seed in SEEDS under PROFILE until one
+  ends in a violation, and shrink that tape with ddmin. Returns {:seed
+  :violation :tape (the shrunk tape's event indices) :shrunk-violation}, or nil
+  when every seed's run is clean."
+  [{:keys [seeds profile events] :or {events 90}}]
+  (some (fn [seed]
+          (let [tape (generate-tape seed events)
+                r (run-tape {:seed seed :profile profile :tape tape :check-liveness? false})]
+            (when-let [kind (:violation-kind r)]
+              (let [{:keys [shrunk-tape result]} (ddmin-shrink {:seed seed :profile profile} tape kind)]
+                {:seed seed :violation kind :tape (mapv :idx shrunk-tape)
+                 :shrunk-violation (:violation-kind result)}))))
+        seeds))
