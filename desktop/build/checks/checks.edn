@@ -120,6 +120,7 @@
    :paths ["desktop/build/j313-sched/**" "modules/engstrand/packages/j313-sched.scm"
            "modules/engstrand/system/asahi.scm" "modules/engstrand/asahi/kernel.scm" "modules/engstrand/asahi/kernel.config"]
    :checks ["snabb desktop/build/j313-sched/test.bb"
+            "cmp desktop/build/j313-sched/src/handoff.zig ${SEGEL_DIR:-$HOME/projects/segel}/src/hal/j313_handoff.zig"
             "snabb desktop/build/j313-sched/bench.bb --dry-run"
             "snabb desktop/build/j313-sched/bench.bb ab --dry-run"]
    :slow ["guix build -L modules -e '(@ (engstrand packages j313-sched) j313-sched)'"]}
