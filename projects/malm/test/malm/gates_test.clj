@@ -51,14 +51,56 @@
 ;; Spans 1 step (nothing decided) to well past what these programs need.
 (def rlimit-menu [1 2000 20000 200000 2000000])
 
+(def gen-provable-program
+  "A generated program whose functions have real Z3 overflow/postcondition
+  obligations that hold for all valid inputs: unknown at rlimit 1, proved
+  well before rlimit 200000."
+  (gen/let [bound (gen/elements [100 500 1000 4000 10000])
+            c (gen/elements [-50 -7 -1 0 1 7 25 50])
+            scale (gen/elements [2 3 5 7])
+            op (gen/elements ["+" "-"])
+            shape (gen/elements [:linear :branch :loop])
+            k (gen/elements [2 3 4])]
+    (let [lo (- bound)
+          hi bound
+          safe-lo (- (+ (* scale bound) (* 2 bound) 200))]
+      (case shape
+        :linear
+        (str "(defn ^i32 lin [^i32 x ^i32 y]\n"
+             "  {:requires [(>= x " lo "i32) (<= x " hi "i32) (>= y " lo "i32) (<= y " hi "i32)]\n"
+             "   :ensures [(>= % " safe-lo "i32)]}\n"
+             "  (" op " (* x " scale "i32) (+ y " c "i32)))\n"
+             "(defn ^i32 main [] (lin " (quot bound 2) "i32 " (quot bound 3) "i32))\n")
+        :branch
+        (str "(defn ^i32 clamp-step [^i32 x ^i32 y]\n"
+             "  {:requires [(>= x " lo "i32) (<= x " hi "i32) (>= y " lo "i32) (<= y " hi "i32)]\n"
+             "   :ensures [(>= % " safe-lo "i32)]}\n"
+             "  (let [d (" op " x y)]\n"
+             "    (if (> d 0i32) (- d y) (+ d x))))\n"
+             "(defn ^i32 main [] (clamp-step " (quot bound 4) "i32 " (quot bound 5) "i32))\n")
+        :loop
+        (str "(defn ^i32 acc-sum [^i32 x ^i32 y]\n"
+             "  {:requires [(>= x -5000i32) (<= x 5000i32) (>= y -5000i32) (<= y 5000i32)]\n"
+             "   :ensures [(>= % -100000i32)]}\n"
+             "  (loop [^i32 i 0i32 ^i32 s 0i32] {:max " k "}\n"
+             "    (if (< i " k "i32)\n"
+             "      (recur (+ i 1i32) (+ s (" op " x y)))\n"
+             "      (+ s " c "i32))))\n"
+             "(defn ^i32 main [] (acc-sum 10i32 20i32))\n")))))
+
 (def prop-rlimit
-  (prop/for-all [text (gen/one-of [g/gen-clean-encodable-program vd/gen-mut-program])
-                 rlimit (gen/elements rlimit-menu)
+  (prop/for-all [text (gen/frequency [[3 gen-provable-program]
+                                      [2 (gen/scale #(+ 8 %) g/gen-clean-encodable-program)]
+                                      [1 vd/gen-mut-program]])
+                 ;; span low (unknown), middle, and high (proved) budgets
+                 rlimit (gen/frequency [[2 (gen/elements [1 2000])]
+                                        [2 (gen/elements [20000 200000])]
+                                        [1 (gen/elements rlimit-menu)]])
                  hogs (gen/elements [0 2 6])]
     (let [chk (m/checked-library text)
           quiet (verdicts chk rlimit)
           loaded (with-hogs hogs #(verdicts chk rlimit))
-          raised (verdicts chk (* 8 rlimit))
+          raised (verdicts chk (max 2000000 (* 100 rlimit)))
           decided (into {} (remove (comp #{:unknown} val) quiet))]
       (props/reached! :under-load (pos? hogs))
       (props/reached! :proved-at-limit (some #{:proved} (vals quiet)))
@@ -76,10 +118,13 @@
 
 (def prop-strict-exit
   ;; quick-check's first sizes give programs Z3 decides in no steps at all
-  (prop/for-all [text (gen/one-of [(gen/scale #(+ 8 %) g/gen-clean-encodable-program) vd/gen-mut-program])
-                 ;; mostly a budget too small to decide everything, so the
-                 ;; gates have unknowns to catch
-                 low (gen/frequency [[3 (gen/elements [1 2000])] [1 (gen/elements rlimit-menu)]])
+  (prop/for-all [text (gen/frequency [[4 gen-provable-program]
+                                      [2 (gen/scale #(+ 8 %) g/gen-clean-encodable-program)]
+                                      [1 vd/gen-mut-program]])
+                 ;; mix low (leaves obligations unknown) and high (proves all)
+                 low (gen/frequency [[3 (gen/return 1)]
+                                     [1 (gen/elements [2000 20000])]
+                                     [3 (gen/elements [200000 2000000])]])
                  high (gen/elements [200000 2000000])]
     (let [dir (str (fs/create-temp-dir {:prefix "malm-gates-"}))
           file (str dir "/p.malm")
@@ -118,13 +163,18 @@
          :alloc (str "(defn ^:alloc ^C c-inc [^C c] (if (< (+ (. c :x) (one 1u8)) " w "u8) (C (+ (. c :x) 1u8)) (C 0u8)))\n"))
        "(defmachine Cnt {:state C :init c-init :invariant c-inv :actions {:inc c-inc}})\n"))
 
-;; boundaries of w <= t: equal, one off either way, and far apart
+;; balanced between w <= t (held) and w > t (violated), including exact boundaries
 (def gen-machine
-  (gen/tuple (gen/elements [1 2 3 7 8]) (gen/elements [1 2 3 7 8 9])
-             (gen/frequency [[3 (gen/return :plain)] [3 (gen/return :break)] [1 (gen/return :alloc)]])))
+  (gen/let [w (gen/elements [2 3 5 7 8])
+            held? gen/boolean
+            t (if held?
+                (gen/elements [w (inc w) 9])
+                (gen/elements [(dec w) 1]))
+            body (gen/frequency [[3 (gen/return :plain)] [3 (gen/return :break)] [2 (gen/return :alloc)]])]
+    [w t body]))
 
 (def prop-parallel-quint
-  (prop/for-all [ms (gen/vector gen-machine 1 4)]
+  (prop/for-all [ms (gen/vector gen-machine 2 4)]
     (let [chks (mapv #(m/checked-library (counter-machine %)) ms)
           runs (mapv deref (mapv #(future (q/run-quint % {:samples 10 :steps 12})) chks))
           smts (mapv q/verify-machine-smt (keep-indexed #(when (= :alloc (nth (nth ms %1) 2)) %2) chks))
@@ -168,11 +218,11 @@
 
 (defn -main []
   (every? true?
-          [(props/check "Z3 verdicts are the same under load and monotone in rlimit" 8 prop-rlimit
+          [(props/check "Z3 verdicts are the same under load and monotone in rlimit" 12 prop-rlimit
                         :reach #{:under-load :proved-at-limit :unknown-at-limit :decided-by-raise})
-           (props/check "verify --fail-on-unknown and --expect-manifest exit codes" 10 prop-strict-exit
+           (props/check "verify --fail-on-unknown and --expect-manifest exit codes" 16 prop-strict-exit
                         :reach #{:strict-catches-unknown :strict-all-proved :manifest-regressed})
-           (props/check "parallel malm quint runs check their own spec" 5 prop-parallel-quint
+           (props/check "parallel malm quint runs check their own spec" 8 prop-parallel-quint
                         :reach #{:concurrent-mixed :violated :held :block-break :unsupported-machine})
            (props/check "Quint export reports unsupported forms, never crashes" 120 prop-export-total
                         :reach #{:exported-break :unsupported-reported})]))

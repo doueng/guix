@@ -5,6 +5,8 @@
   (:require [clojure.java.shell :as sh]
             [clojure.string :as str]
             [malm.core :as m]
+            [malm.emit :as e]
+            [malm.main :as main]
             [malm.smt :as smt]
             [malm.zig :as z]))
 
@@ -180,21 +182,48 @@ test \"a generic is a Zig function of its parameters; ^:alloc defns take the all
 
 (defn shared-rt-problems
   "The four modules above, emitted with --rt, share one malm_rt.zig and pass
-  their Zig tests together in one ReleaseSafe build."
+  their Zig tests together in one ReleaseSafe build. Also checks that the
+  canonical lib/malm_rt.zig matches emit-rt and works as a named Zig module
+  via --shared-rt malm_rt."
   []
   (let [dir (z/work-dir)
         mods {"stack" source "cfg" source-m3 "rt" source-m3-rest "ring" source-generic}
         zs (into {} (for [[stem src] mods] [stem (m/zig-module src (str stem ".malm") "." {:rt "malm_rt.zig"})]))
-        _ (spit (str dir "/malm_rt.zig") (:out (sh/sh "bin/malm" "emit-rt")))
+        rt-out (:out (sh/sh "bin/malm" "emit-rt"))
+        canonical-rt (slurp "lib/malm_rt.zig")
+        _ (spit (str dir "/malm_rt.zig") rt-out)
         _ (doseq [[stem z] zs] (spit (str dir "/" stem "_malm.zig") z))
         _ (doseq [[f t] {"stack_test.zig" zig-test "cfg_test.zig" zig-test-m3 "rt_test.zig" zig-test-m3-rest "ring_test.zig" zig-test-generic}]
             (spit (str dir "/" f) t))
         _ (spit (str dir "/all_test.zig") "test {\n    _ = @import(\"stack_test.zig\");\n    _ = @import(\"cfg_test.zig\");\n    _ = @import(\"rt_test.zig\");\n    _ = @import(\"ring_test.zig\");\n}\n")
-        {:keys [exit err]} (apply sh/sh (z/zig-bin) "test" "-OReleaseSafe" (concat (z/cache-flags) ["all_test.zig" :dir dir]))]
+        {:keys [exit err]} (apply sh/sh (z/zig-bin) "test" "-OReleaseSafe" (concat (z/cache-flags) ["all_test.zig" :dir dir]))
+        ;; --shared-rt <module-name> with a named Zig module backed by lib/malm_rt.zig
+        src-file (str dir "/shared_stack.malm")
+        mod-file (str dir "/shared_stack_malm.zig")
+        _ (spit src-file source)
+        cli-exit (binding [*out* (java.io.StringWriter.) *err* (java.io.StringWriter.)]
+                   (main/-main "emit-module" src-file "-o" mod-file "--shared-rt" "malm_rt"))
+        shared-mod (when (zero? cli-exit) (slurp mod-file))
+        _ (spit (str dir "/shared_test.zig") (str/replace zig-test "stack_malm.zig" "shared_stack_malm.zig"))
+        canonical-abs (.getAbsolutePath (java.io.File. "lib/malm_rt.zig"))
+        named-res (apply sh/sh (z/zig-bin) "test"
+                         (concat (z/cache-flags)
+                                 ["-OReleaseSafe" "--dep" "malm_rt" (str "-Mroot=" dir "/shared_test.zig")
+                                  "-OReleaseSafe" (str "-Mmalm_rt=" canonical-abs)
+                                  :dir dir]))]
     (cond-> []
+      (not= e/rt-source canonical-rt) (conj "lib/malm_rt.zig differs from malm.emit/rt-source (run bin/malm emit-rt -o lib/malm_rt.zig)")
+      (not= rt-out canonical-rt) (conj "lib/malm_rt.zig differs from bin/malm emit-rt")
       (some #(str/includes? % "fn maget(") (vals zs)) (conj "a module with --rt still carries its own helpers")
       (not (every? #(str/includes? % "const _rt = @import(\"malm_rt.zig\");") (vals zs))) (conj "a module with --rt does not import malm_rt.zig")
-      (not (zero? exit)) (conj (str "zig test (shared malm_rt.zig) failed:\n" err)))))
+      (not (zero? exit)) (conj (str "zig test (shared malm_rt.zig) failed:\n" err))
+      (not (zero? cli-exit)) (conj (str "malm emit-module --shared-rt exited " cli-exit))
+      (or (nil? shared-mod) (not (str/includes? shared-mod "const _rt = @import(\"malm_rt\");")))
+      (conj "emit-module --shared-rt malm_rt did not emit @import(\"malm_rt\")")
+      (and shared-mod (str/includes? shared-mod "fn maget("))
+      (conj "emit-module --shared-rt malm_rt still inlined runtime helpers")
+      (not (zero? (:exit named-res)))
+      (conj (str "zig test (--shared-rt malm_rt via lib/malm_rt.zig) failed:\n" (:err named-res))))))
 
 (defn ns-require-problems
   "(ns segel.input.router (:require [segel.limits :as lim])) in src/input

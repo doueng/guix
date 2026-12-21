@@ -34,7 +34,8 @@
   default-rlimit; :timeout-ms from opts, else default-cap-ms."
   [opts]
   {:rlimit (or (:rlimit opts)
-               (some-> (System/getenv "MALM_Z3_RLIMIT") str/trim not-empty parse-long)
+               (when-let [n (some-> (System/getenv "MALM_Z3_RLIMIT") str/trim not-empty parse-long)]
+                 (when (pos? n) n))
                default-rlimit)
    :timeout-ms (or (:timeout-ms opts) default-cap-ms)})
 

@@ -15,7 +15,12 @@
    ["build" "f.malm" "--mode" "turbo"] ["emit-module" "f.malm" "-o"]
    ["emit-module" "f.malm" "extra"] ["emit-module" "f.malm" "-x" "out"]
    ["run" "f.malm" "--edn" "--edn"] ["check" "f.malm" "--with-verify"] ["map" "f.malm" "extra"]
-   ["expand"] ["emit-module" "f.malm" "--rt"] ["emit-module" "f.malm" "--rt" "a" "--rt" "b"] ["emit-rt" "x"] ["run" "f.malm" "--fmt"] ["run" "f.malm" "-I"]])
+   ["expand"] ["emit-module" "f.malm" "--rt"] ["emit-module" "f.malm" "--rt" "a" "--rt" "b"]
+   ["emit-module" "f.malm" "--shared-rt"] ["emit-module" "f.malm" "--rt" "a" "--shared-rt" "b"]
+   ["verify" "f.malm" "--rlimit"] ["verify" "f.malm" "--rlimit" "0"] ["verify" "f.malm" "--rlimit" "-5"]
+   ["verify" "f.malm" "--rlimit" "abc"] ["check" "f.malm" "--fail-on-unknown"]
+   ["verify" "f.malm" "--manifest-out"] ["verify" "f.malm" "--expect-manifest"]
+   ["emit-rt" "x"] ["run" "f.malm" "--fmt"] ["run" "f.malm" "-I"]])
 
 (defn tmp [name src]
   (let [f (str (System/getProperty "java.io.tmpdir") "/" name)] (spit f src) f))

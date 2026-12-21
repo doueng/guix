@@ -288,7 +288,10 @@
   (let [mx (or (infer-loop-max prog e)
                (throw (ex-info "Quint export requires bounded loop {:max N}" {:malm/unsupported :quint :loop (:id e)})))
         ws (writes (:body e))
-        obrk (first (outer-break-labels (:body e)))
+        obrks (outer-break-labels (:body e))
+        _ (when (> (count obrks) 1)
+            (throw (unsupported :break "multiple outer block breaks inside loop")))
+        obrk (first obrks)
         brk-info (when obrk (get *qblocks* obrk))
         has-try? (boolean (some #(= :try (:op %)) (nodes (:body e))))
         err-ty (when (and has-try? (c/err-union? (:ret-ty *fn-ctx*))) (nth (:ret-ty *fn-ctx*) 2))
@@ -313,7 +316,11 @@
                  :let (q-binds prog env (:binds b) #(tail % (:body b)))
                  :let-mut (q-binds prog env (:binds b) #(tail % (:body b)))
                  :do (q-seq prog env (:stmts b) (fn [env _] (tail env (:ret b))))
-                 :break (q prog env (:v b) (fn [env bv] ((:k (get *qblocks* (:label b))) env bv)))
+                 :break (q prog env (:v b)
+                           (fn [env bv]
+                             (let [bi (get *qblocks* (:label b))]
+                               (when-not bi (throw (unsupported :break (str "unknown block label " (:label b)))))
+                               ((:k bi) env bv))))
                  (q prog env b (fn [env v] (rec env "true" (if (= :void (:ty e)) "0" v) cur-binds)))))
         inner (into {} (for [w ws] [w (fresh w)]))
         news (into {} (for [w ws] [w (fresh w)]))]
@@ -413,7 +420,7 @@
       :break (q prog env (:v e)
                 (fn [env v]
                   (let [bi (get *qblocks* (:label e))]
-                    (assert bi (str "unknown block label " (:label e)))
+                    (when-not bi (throw (unsupported :break (str "unknown block label " (:label e)))))
                     ((:k bi) env v))))
       :try (q prog env (:e e)
               (fn [env ev]

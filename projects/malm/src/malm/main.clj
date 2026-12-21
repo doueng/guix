@@ -16,9 +16,10 @@
 ;;   malm quint FILE              export defmachine to Quint (.qnt) and check it
 ;;   malm build FILE [-o OUT] [--mode safe|fast|small]
 ;;                                compile with Zig (MALM_ZIG or zig on PATH)
-;;   malm emit-module FILE [-o OUT] --rt malm_rt.zig
-;;                                the module imports the shared runtime
-;;   malm emit-rt [-o OUT]        that runtime, malm_rt.zig
+;;   malm emit-module FILE [-o OUT] [--rt|--shared-rt IMPORT]
+;;                                the module imports the shared runtime (path or
+;;                                Zig build module name, e.g. malm_rt / malm_rt.zig)
+;;   malm emit-rt [-o OUT]        that runtime, lib/malm_rt.zig
 ;;   malm expand FILE             the macro-expanded core forms, one per line
 ;;   malm map FILE [--with-verify]
 ;;                                an EDN ledger: types, fns (signatures,
@@ -46,7 +47,7 @@
 (def modes {"safe" "ReleaseSafe" "fast" "ReleaseFast" "small" "ReleaseSmall" "debug" "Debug"})
 
 (defn usage []
-  (println "usage: malm check|emit|run|verify|pbt|quint|expand FILE [--edn] | malm verify FILE [--only PREFIX] [--rlimit N] [--fail-on-unknown] [--manifest] [--manifest-out OUT] [--expect-manifest IN] | malm emit-quint FILE [-o OUT] | malm emit-dylib FILE [-o OUT] [--seq N] | malm swap|watch FILE [-o OUT] [--mode safe|fast|debug] [--host segel|tern] [--slot NAME] [--expect-hash HEX] [--skip-verify] [--edn] | malm map FILE [--with-verify] | malm build FILE [-o OUT] [--mode safe|fast|small] [--edn] | malm emit[-module] FILE [-o OUT] [--rt malm_rt.zig] [--fmt] [--edn] | malm emit-rt [-o OUT]")
+  (println "usage: malm check|emit|run|verify|pbt|quint|expand FILE [--edn] | malm verify FILE [--only PREFIX] [--rlimit N] [--fail-on-unknown] [--manifest] [--manifest-out OUT] [--expect-manifest IN] | malm emit-quint FILE [-o OUT] | malm emit-dylib FILE [-o OUT] [--seq N] | malm swap|watch FILE [-o OUT] [--mode safe|fast|debug] [--host segel|tern] [--slot NAME] [--expect-hash HEX] [--skip-verify] [--edn] | malm map FILE [--with-verify] | malm build FILE [-o OUT] [--mode safe|fast|small] [--edn] | malm emit[-module] FILE [-o OUT] [--rt|--shared-rt IMPORT] [--fmt] [--edn] | malm emit-rt [-o OUT]")
   2)
 
 (defn options
@@ -291,12 +292,13 @@
       o)))
 
 (defn module-options
-  "emit-module's flags (-o OUT, --rt PATH) as a map, or nil."
+  "emit-module's flags (-o OUT, --rt/--shared-rt IMPORT) as a map, or nil."
   [args]
-  (when (even? (count args))
-    (let [pairs (partition 2 args)]
-      (when (and (every? #{"-o" "--rt"} (map first pairs)) (apply distinct? "" (map first pairs)))
-        (into {} (map vec pairs))))))
+  (when-let [o (pair-options #{"-o" "--rt" "--shared-rt"} args)]
+    (when-not (and (contains? o "--rt") (contains? o "--shared-rt"))
+      (if-let [srt (o "--shared-rt")]
+        (-> o (dissoc "--shared-rt") (assoc "--rt" srt))
+        o))))
 
 (defn swap-options
   [args]
