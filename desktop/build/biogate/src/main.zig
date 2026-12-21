@@ -174,12 +174,12 @@ fn formatActionSummary(action: cap.ActionId, args: []const u8, out: []u8) []cons
     const arg_view = clean[0..safe_len];
     return switch (action) {
         .root_reboot => std.fmt.bufPrint(out, "Reboot laptop and arm auto-login", .{}) catch "reboot",
-        .root_system_switch => blk: {
-            if (std.mem.startsWith(u8, arg_view, "/gnu/store/") and arg_view.len >= 23) {
-                break :blk std.fmt.bufPrint(out, "Switch Guix system ({s}..)", .{arg_view[11..23]}) catch "system switch";
-            }
-            break :blk std.fmt.bufPrint(out, "Switch Guix system to {s}", .{arg_view}) catch "system switch";
-        },
+        // The program's full hash is what make switch prints for the human to compare: it names the
+        // code that runs as root, and the SAO line has room for one 32-char hash, not two paths.
+        .root_system_switch => if (cap.parseSystemSwitchArgs(args)) |sw|
+            std.fmt.bufPrint(out, "Switch system: {s}", .{sw.programHash()}) catch "system switch"
+        else
+            "system switch (malformed args)",
         .root_firewall_apply => std.fmt.bufPrint(out, "Apply iptables firewall ({s})", .{arg_view}) catch "firewall",
         .root_herd_op => std.fmt.bufPrint(out, "Shepherd service op: {s}", .{arg_view}) catch "herd op",
         .root_roder_grab => std.fmt.bufPrint(out, "Roder input grab: {s}", .{arg_view}) catch "roder grab",
@@ -494,6 +494,12 @@ const Daemon = struct {
                 _ = writeAll(client_fd, "DENIED bad args hex\n");
                 return;
             };
+
+        // A prompt for a switch must name a whole build, so a malformed one never reaches the human.
+        if (action == .root_system_switch and cap.parseSystemSwitchArgs(args_bytes) == null) {
+            _ = writeAll(client_fd, "DENIED root_system_switch args must be '<activate-system.scm> <system>' store paths\n");
+            return;
+        }
 
         // Sync Malm clock to CLOCK_BOOTTIME and transition SAO via Malm state machine.
         self.state.now_ns = cap.boottimeNs();

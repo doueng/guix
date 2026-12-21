@@ -141,6 +141,46 @@ pub fn computeArgsHash(action_id: ActionId, canonical_args: []const u8) [32]u8 {
     return out;
 }
 
+fn isNixBase32Hash(hash_part: []const u8) bool {
+    if (hash_part.len != 32) return false;
+    for (hash_part) |c| {
+        const ok_c = (c >= '0' and c <= '9') or (c >= 'a' and c <= 'z');
+        if (!ok_c or c == 'e' or c == 'o' or c == 't' or c == 'u') return false;
+    }
+    return true;
+}
+
+/// The 32-char hash of `/gnu/store/<hash><suffix>`, or null when the path has any other shape
+/// (traversal, spaces, wrong suffix), so callers never build argv or prompts from a loose path.
+pub fn storeHash(path: []const u8, suffix: []const u8) ?[]const u8 {
+    const prefix = "/gnu/store/";
+    if (path.len != prefix.len + 32 + suffix.len) return null;
+    if (!std.mem.startsWith(u8, path, prefix) or !std.mem.endsWith(u8, path, suffix)) return null;
+    const h = path[prefix.len .. prefix.len + 32];
+    return if (isNixBase32Hash(h)) h else null;
+}
+
+/// root_system_switch args: `<program> <system>`, the activate-system.scm make switch built and
+/// the -system it activates. Both sit under the token's args hash, so biogate's prompt and
+/// cap-execd's post-activation check name the same build the token was minted for.
+pub const SystemSwitchArgs = struct {
+    program: []const u8,
+    system: []const u8,
+
+    pub fn programHash(self: SystemSwitchArgs) []const u8 {
+        return self.program[11..43];
+    }
+};
+
+pub fn parseSystemSwitchArgs(args: []const u8) ?SystemSwitchArgs {
+    const sp = std.mem.indexOfScalar(u8, args, ' ') orelse return null;
+    const program = args[0..sp];
+    const system = args[sp + 1 ..];
+    _ = storeHash(program, "-activate-system.scm") orelse return null;
+    _ = storeHash(system, "-system") orelse return null;
+    return .{ .program = program, .system = system };
+}
+
 pub fn signToken(kp: Ed25519.KeyPair, body: CapTokenBody) !CapTokenV1 {
     var msg: [sig_domain.len + 128]u8 = undefined;
     @memcpy(msg[0..sig_domain.len], sig_domain);
@@ -520,6 +560,78 @@ test "CapTokenV1 layout, sign/verify, bit-flip, replay, and saturation" {
         } else {
             try t.expectEqualStrings("nonce table saturated", res.?);
         }
+    }
+}
+
+/// One generated case: a valid pair, then single-byte swaps, inserted and deleted spans, and
+/// reordered forms, each judged by an oracle that does not call storeHash.
+fn checkSwitchArgsCase(r: std.Random) !void {
+    const t = std.testing;
+    const alphabet = "0123456789abcdfghijklmnpqrsvwxyz";
+    // Bytes a loose parser would let through: path syntax, separators, near-miss hash chars.
+    const hostile = "/. \n\x00eotuA-" ++ alphabet;
+    // Hash bytes sit at [11,43) in the program and [64+11,64+43) in the system path.
+    const in_hash = struct {
+        fn f(i: usize) bool {
+            return (i >= 11 and i < 43) or (i >= 75 and i < 107);
+        }
+    }.f;
+    var buf: [114]u8 = undefined;
+    @memcpy(buf[0..11], "/gnu/store/");
+    for (buf[11..43]) |*c| c.* = alphabet[r.uintLessThan(usize, alphabet.len)];
+    @memcpy(buf[43..64], "-activate-system.scm ");
+    @memcpy(buf[64..75], "/gnu/store/");
+    for (buf[75..107]) |*c| c.* = alphabet[r.uintLessThan(usize, alphabet.len)];
+    @memcpy(buf[107..114], "-system");
+    const sw = parseSystemSwitchArgs(&buf) orelse return error.ValidPairRefused;
+    try t.expectEqualStrings(buf[11..43], sw.programHash());
+    try t.expectEqualStrings(buf[64..], sw.system);
+
+    // One byte replaced: still valid only if it lands inside a hash and stays base32.
+    const pos = r.uintLessThan(usize, buf.len);
+    const old = buf[pos];
+    const new = if (r.boolean()) r.int(u8) else hostile[r.uintLessThan(usize, hostile.len)];
+    buf[pos] = new;
+    const want = new == old or (in_hash(pos) and std.mem.indexOfScalar(u8, alphabet, new) != null);
+    if ((parseSystemSwitchArgs(&buf) != null) != want) return error.ByteSwapMisjudged;
+    buf[pos] = old;
+
+    // Every valid pair is exactly 114 bytes, so inserting or deleting any span must be refused;
+    // an insertion of "/../x" before a suffix is the traversal a loose length check would admit.
+    var grown: [114 + 16]u8 = undefined;
+    const ins_at = r.uintAtMost(usize, buf.len);
+    const ins_len = r.uintLessThanBiased(usize, 16) + 1;
+    @memcpy(grown[0..ins_at], buf[0..ins_at]);
+    for (grown[ins_at .. ins_at + ins_len]) |*c| c.* = hostile[r.uintLessThan(usize, hostile.len)];
+    @memcpy(grown[ins_at + ins_len .. buf.len + ins_len], buf[ins_at..]);
+    if (parseSystemSwitchArgs(grown[0 .. buf.len + ins_len]) != null) return error.InsertionAccepted;
+    var shrunk: [114]u8 = undefined;
+    const del_at = r.uintLessThan(usize, buf.len);
+    const del_len = r.uintLessThan(usize, buf.len - del_at) + 1;
+    @memcpy(shrunk[0..del_at], buf[0..del_at]);
+    @memcpy(shrunk[del_at .. buf.len - del_len], buf[del_at + del_len ..]);
+    if (parseSystemSwitchArgs(shrunk[0 .. buf.len - del_len]) != null) return error.DeletionAccepted;
+
+    // A lone path or the pair in system-first order names no complete build.
+    if (parseSystemSwitchArgs(buf[0..63]) != null) return error.LoneProgramAccepted;
+    if (parseSystemSwitchArgs(buf[64..]) != null) return error.LoneSystemAccepted;
+    var swapped: [114]u8 = undefined;
+    @memcpy(swapped[0..50], buf[64..114]);
+    swapped[50] = ' ';
+    @memcpy(swapped[51..114], buf[0..63]);
+    if (parseSystemSwitchArgs(&swapped) != null) return error.SwappedAccepted;
+}
+
+test "parseSystemSwitchArgs accepts exactly <program> <system> and nothing a byte away" {
+    // Each case has its own seed, printed on failure; set base_seed to it to replay that case first.
+    const base_seed: u64 = 0x5157_c4ed;
+    for (0..4000) |i| {
+        const seed = base_seed +% i;
+        var prng = std.Random.DefaultPrng.init(seed);
+        checkSwitchArgsCase(prng.random()) catch |e| {
+            std.debug.print("parseSystemSwitchArgs property failed: seed 0x{x} ({s})\n", .{ seed, @errorName(e) });
+            return e;
+        };
     }
 }
 

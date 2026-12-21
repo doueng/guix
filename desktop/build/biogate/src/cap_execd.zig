@@ -2,7 +2,8 @@
 //!
 //! Keeps root-helper's strict capability mask untouched while handling
 //! capability-gated root mutations:
-//!   - root_system_switch: validates root-owned /gnu/store/<hash>-system path & switches
+//!   - root_system_switch: runs the root-owned activate-system.scm make switch built, then checks
+//!     the system profile landed on the -system bound into the same token
 //!   - root_herd_op: allowlisted (op, service) Shepherd operations
 //!   - root_firewall_apply: legacy iptables/ip6tables reload (matching firewall.scm)
 //!   - root_log_read: allowlisted root log reads
@@ -62,37 +63,6 @@ fn readLine(fd: i32, buf: []u8) ?[]const u8 {
     }
     if (n == 0) return null;
     return std.mem.trimEnd(u8, buf[0..n], "\r\n");
-}
-
-fn isNixBase32Hash(hash_part: []const u8) bool {
-    if (hash_part.len != 32) return false;
-    for (hash_part) |c| {
-        const ok_c = (c >= '0' and c <= '9') or (c >= 'a' and c <= 'z');
-        if (!ok_c or c == 'e' or c == 'o' or c == 't' or c == 'u') return false;
-    }
-    return true;
-}
-
-/// Validate a Guix system store path strictly:
-/// must be `/gnu/store/<32-base32>-system` with no traversal, spaces, or metacharacters.
-pub fn isValidSystemStorePath(path: []const u8) bool {
-    const prefix = "/gnu/store/";
-    const suffix = "-system";
-    if (!std.mem.startsWith(u8, path, prefix)) return false;
-    if (!std.mem.endsWith(u8, path, suffix)) return false;
-    if (path.len != prefix.len + 32 + suffix.len) return false;
-    return isNixBase32Hash(path[prefix.len .. prefix.len + 32]);
-}
-
-/// Validate a Guix system activation program path strictly:
-/// must be `/gnu/store/<32-base32>-activate-system.scm` (emitted by plan.scm).
-pub fn isValidActivateProgramPath(path: []const u8) bool {
-    const prefix = "/gnu/store/";
-    const suffix = "-activate-system.scm";
-    if (!std.mem.startsWith(u8, path, prefix)) return false;
-    if (!std.mem.endsWith(u8, path, suffix)) return false;
-    if (path.len != prefix.len + 32 + suffix.len) return false;
-    return isNixBase32Hash(path[prefix.len .. prefix.len + 32]);
 }
 
 pub fn isAllowedHerdOp(args: []const u8) bool {
@@ -179,34 +149,53 @@ fn runCmd(argv: []const ?[*:0]const u8, stream_fd: ?i32) i32 {
     return 128 + @as(i32, @intCast(@intFromEnum(linux.W.TERMSIG(status))));
 }
 
+fn rootOwned(path: [*:0]const u8, kind: u32) bool {
+    var st: linux.Statx = undefined;
+    if (!cap.ok(linux.statx(linux.AT.FDCWD, path, linux.AT.SYMLINK_NOFOLLOW, .{ .UID = true, .TYPE = true, .MODE = true }, &st)))
+        return false;
+    return st.uid == 0 and (st.mode & linux.S.IFMT) == kind;
+}
+
+/// /var/guix/profiles/system -> system-N-link -> /gnu/store/<hash>-system, both links root's.
+fn systemProfileTarget(out: *[256]u8) ?[]const u8 {
+    var link_buf: [256]u8 = undefined;
+    const rc1 = linux.readlink("/var/guix/profiles/system", &link_buf, link_buf.len);
+    if (!cap.ok(rc1) or rc1 >= link_buf.len) return null;
+    var gen_buf: [256]u8 = undefined;
+    const gen = if (link_buf[0] == '/')
+        std.fmt.bufPrintSentinel(&gen_buf, "{s}", .{link_buf[0..rc1]}, 0) catch return null
+    else
+        std.fmt.bufPrintSentinel(&gen_buf, "/var/guix/profiles/{s}", .{link_buf[0..rc1]}, 0) catch return null;
+    const rc2 = linux.readlink(gen, out, out.len);
+    if (!cap.ok(rc2) or rc2 >= out.len) return null;
+    return out[0..rc2];
+}
+
 fn executeAction(cfg: Config, action: cap.ActionId, args: []const u8, client_fd: i32) ?[]const u8 {
     switch (action) {
         .root_system_switch => {
-            const is_act_prog = isValidActivateProgramPath(args);
-            const is_sys_dir = isValidSystemStorePath(args);
-            if (!is_act_prog and !is_sys_dir) return "invalid /gnu/store/...-(system|activate-system.scm) path";
+            const sw = cap.parseSystemSwitchArgs(args) orelse
+                return "args must be '/gnu/store/<hash>-activate-system.scm /gnu/store/<hash>-system'";
             if (cfg.dry_run) return null;
-            // Verify path exists and is root-owned (regular file for activate-system.scm, dir for -system).
             var p_buf: [256]u8 = undefined;
-            const pz = std.fmt.bufPrintSentinel(&p_buf, "{s}", .{args}, 0) catch return "path error";
-            var st: linux.Statx = undefined;
-            if (!cap.ok(linux.statx(linux.AT.FDCWD, pz, linux.AT.SYMLINK_NOFOLLOW, .{ .UID = true, .TYPE = true, .MODE = true }, &st)))
-                return "store path missing";
-            if (st.uid != 0) return "store path not root-owned";
-            if (is_act_prog) {
-                if ((st.mode & linux.S.IFMT) != linux.S.IFREG) return "activate program is not a regular file";
-                // Clear stale m1n1 staging files before bootloader install (matching switch.bb).
-                _ = linux.unlink("/boot/efi/m1n1/boot.bin.old");
-                _ = linux.unlink("/boot/efi/m1n1/boot.bin.new");
-                const argv = [_:null]?[*:0]const u8{ pz, null };
-                if (runCmd(&argv, client_fd) != 0) return "activation failed";
-                return null;
-            }
-            if ((st.mode & linux.S.IFMT) != linux.S.IFDIR) return "system store path is not a directory";
-            var act_buf: [256]u8 = undefined;
-            const act = std.fmt.bufPrintSentinel(&act_buf, "{s}/activate", .{args}, 0) catch return "path error";
-            const argv = [_:null]?[*:0]const u8{ act, null };
+            const pz = std.fmt.bufPrintSentinel(&p_buf, "{s}", .{sw.program}, 0) catch return "path error";
+            if (!rootOwned(pz, linux.S.IFREG)) return "activate program missing, not root-owned or not a regular file";
+            var s_buf: [256]u8 = undefined;
+            const sz = std.fmt.bufPrintSentinel(&s_buf, "{s}", .{sw.system}, 0) catch return "path error";
+            if (!rootOwned(sz, linux.S.IFDIR)) return "system missing, not root-owned or not a directory";
+            // Clear stale m1n1 staging files before bootloader install (matching switch.bb).
+            _ = linux.unlink("/boot/efi/m1n1/boot.bin.old");
+            _ = linux.unlink("/boot/efi/m1n1/boot.bin.new");
+            const argv = [_:null]?[*:0]const u8{ pz, null };
             if (runCmd(&argv, client_fd) != 0) return "activation failed";
+            // The token names this system, but the program already ran as root, so this catches a
+            // mis-landed activation (reported from root, out of a same-uid caller's reach), not a hostile one.
+            var r_buf: [256]u8 = undefined;
+            const landed = systemProfileTarget(&r_buf) orelse return "activation ran but /var/guix/profiles/system does not resolve";
+            if (!std.mem.eql(u8, landed, sw.system)) {
+                logMsg("root_system_switch: {s} switched to {s}, not the approved {s}", .{ sw.program, landed, sw.system });
+                return "activation switched to a different system than the one approved";
+            }
             return null;
         },
         .root_herd_op => {
@@ -371,14 +360,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
 test "cap-execd path and allowlist validators" {
     const t = std.testing;
-    try t.expect(isValidSystemStorePath("/gnu/store/0123456789abcdfghijklmnpqrsvwxyz-system"));
-    try t.expect(!isValidSystemStorePath("/gnu/store/../../etc/passwd-system"));
-    try t.expect(!isValidSystemStorePath("/gnu/store/short-system"));
-    try t.expect(!isValidSystemStorePath("/gnu/store/0123456789abcdfghijklmnpqrsvwxyz-other"));
-    try t.expect(isValidActivateProgramPath("/gnu/store/0123456789abcdfghijklmnpqrsvwxyz-activate-system.scm"));
-    try t.expect(!isValidActivateProgramPath("/gnu/store/0123456789abcdfghijklmnpqrsvwxye-activate-system.scm"));
-    try t.expect(!isValidActivateProgramPath("/gnu/store/../../tmp/evil-activate-system.scm"));
-    try t.expect(!isValidActivateProgramPath("/gnu/store/0123456789abcdfghijklmnpqrsvwxyz-activate-system.scm.evil"));
     try t.expect(isAllowedHerdOp("restart tailscaled"));
     try t.expect(isAllowedHerdOp("stop roder"));
     try t.expect(!isAllowedHerdOp("stop ssh-daemon"));

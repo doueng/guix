@@ -264,12 +264,60 @@
         (let [tok-tamper (req-token (str run-dir "/req.sock") "root_herd_op" "restart tailscaled")]
           (check "cap-execd refuses tampered args hash"
                  (str/includes? (unix-ask cap-sock (str tok-tamper " root_herd_op stop roder")) "args hash mismatch")))
-        (let [act-prog "/gnu/store/0123456789abcdfghijklmnpqrsvwxyz-activate-system.scm"
-              ex (p/sh bin "exec" "--socket" (str run-dir "/req.sock") "--target" cap-sock
-                       "--action" "root_system_switch" "--args" act-prog)]
-          (check "biogate exec approves and runs root_system_switch for activate-system.scm"
+        (let [act-hash "0123456789abcdfghijklmnpqrsvwxyz"
+              act-prog (str "/gnu/store/" act-hash "-activate-system.scm")
+              system "/gnu/store/zyxwvsrqpnmlkjihgfdcba9876543210-system"
+              switch! (fn [args] (p/sh bin "exec" "--socket" (str run-dir "/req.sock") "--target" cap-sock
+                                       "--action" "root_system_switch" "--args" args))
+              prompts #(count @(:received s2))
+              before (prompts)
+              ex (switch! (str act-prog " " system))
+              shown (last @(:received s2))]
+          (check "biogate exec approves and runs root_system_switch for '<activate-system.scm> <system>'"
                  (and (zero? (:exit ex)) (= "ok" (str/trim (:out ex))))
-                 (str (:exit ex) " " (:out ex) " " (:err ex))))
+                 (str (:exit ex) " " (:out ex) " " (:err ex)))
+          (check "the switch prompt shows the activate program's full 32-char store hash"
+                 (and (= (inc before) (prompts)) (str/ends-with? shown (str "Switch system: " act-hash)))
+                 (pr-str shown))
+          (doseq [[what args] [["a bare activate program (no system to bind)" act-prog]
+                               ["a bare -system path" system]
+                               ["system and program swapped" (str system " " act-prog)]
+                               ["a program outside /gnu/store" (str "/tmp/" act-hash "-activate-system.scm " system)]]]
+            (let [n (prompts)
+                  bad (switch! args)]
+              (check (str "biogate refuses root_system_switch for " what " without prompting")
+                     (and (not (zero? (:exit bad))) (= n (prompts)))
+                     (str (:exit bad) " " (:out bad) " " (:err bad))))))
+
+        ;; 2a'. cap-execd for real (no --dry-run) on a harmless store-built activate-system.scm: the
+        ;; daemon builds any such path for uid 1000, so the token must also pin the -system it lands on.
+        (let [live-sock (str tmp "/cap-execd-live.sock")
+              fake-prog (str/trim (:out (p/sh "guix" "build" "-e"
+                                              "(program-file \"activate-system.scm\" #~(begin (display \"fake activation ran\") (newline)))")))
+              landed (str (fs/real-path "/var/guix/profiles/system"))
+              other (->> (fs/glob "/var/guix/profiles" "system-*-link")
+                         (map #(str (fs/real-path %)))
+                         (remove #{landed})
+                         first)
+              ce-live (p/process {:err :string :out :string}
+                                 cap-execd-bin "--socket" live-sock "--pubkey" (str run-dir "/pubkey")
+                                 "--uid" uid "--allow-mock-tokens")
+              run! (fn [system] (p/sh bin "exec" "--socket" (str run-dir "/req.sock") "--target" live-sock
+                                      "--action" "root_system_switch" "--args" (str fake-prog " " system)))]
+          (try
+            (check "live cap-execd listens" (eventually #(fs/exists? live-sock)))
+            (let [ok-run (run! landed)]
+              (check "live cap-execd runs the bound program and accepts the system the profile landed on"
+                     (and (zero? (:exit ok-run)) (str/includes? (:out ok-run) "fake activation ran")
+                          (= "ok" (last (str/split-lines (:out ok-run)))))
+                     (pr-str ok-run)))
+            (when other
+              (let [bad-run (run! other)]
+                (check "live cap-execd reports a program that did not land on the approved system"
+                       (and (= 1 (:exit bad-run))
+                            (str/includes? (:out bad-run) "refused: activation switched to a different system than the one approved"))
+                       (pr-str bad-run))))
+            (finally (p/destroy-tree ce-live))))
 
         ;; 2b. root-helper v2: bare reboot & file-drop refused; valid CapTokenV1 succeeds once & replay fails
         (let [rh-sock (str rh-root "/run/root-helper/socket")]

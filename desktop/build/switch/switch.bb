@@ -267,19 +267,37 @@
   (sudo! {} "rm" "-f" "/boot/efi/m1n1/boot.bin.old" "/boot/efi/m1n1/boot.bin.new")
   (sudo! {} program))
 
+(defn store-hash [path] (subs path 11 43))
+
+;; A cap-execd started before bound switch tokens refuses '<program> <system>' with this message;
+;; it keeps running across a switch until restarted, so the first switch after landing hits it.
+(def legacy-cap-execd-refusal "refused: invalid /gnu/store/...-(system|activate-system.scm) path")
+
 (defn activate-via-biogate!
-  [program]
+  [program system]
   (binding [*out* *err*]
-    (println "switch: touch the power button (or approve on iPhone) to activate the new system"))
-  (let [{:keys [exit]} @(p/process {:inherit true}
-                                   biogate-bin "exec"
-                                   "--action" "root_system_switch"
-                                   "--args" program)]
+    (println "switch: activating" system)
+    (println "switch: via" program)
+    (println (str "switch: the Touch ID prompt must read \"Switch system: " (store-hash program)
+                  "\"; if it shows anything else, press Esc"))
+    (println "switch: touch the power button to approve"))
+  (let [proc (p/process {:in :inherit :err :inherit :out :stream}
+                        biogate-bin "exec"
+                        "--action" "root_system_switch"
+                        "--args" (str program " " system))
+        last-line (with-open [r (java.io.BufferedReader. (java.io.InputStreamReader. (:out proc)))]
+                    (reduce (fn [_ l] (println l) l) nil (line-seq r)))
+        {:keys [exit]} @proc]
     (cond
       (zero? exit) :ok
       (= 2 exit) (do (binding [*out* *err*]
                        (println "switch: Touch ID did not approve; falling back to sudo (Ctrl-C to cancel)"))
                      (activate-via-sudo! program))
+      (= legacy-cap-execd-refusal last-line)
+      (do (binding [*out* *err*]
+            (println "switch: the running biogate/cap-execd predate system-bound tokens; falling back to sudo")
+            (println "switch: run 'sudo herd restart biogate cap-execd' (or reboot) to use Touch ID next time"))
+          (activate-via-sudo! program))
       :else (die "system activation via cap-execd failed with exit" exit))))
 
 (defn system-activate!
@@ -292,7 +310,7 @@
     (do (step "reconfigure"
           (fn []
             (if (biogate-ready?)
-              (activate-via-biogate! program)
+              (activate-via-biogate! program system)
               (activate-via-sudo! program))
             (let [now (real "/run/current-system")]
               (when (not= now system)
