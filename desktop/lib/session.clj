@@ -1,9 +1,14 @@
 (ns session
   (:require [babashka.fs :as fs] [clojure.string :as str]))
 
+(defn login-runtime-dir
+  "logind's runtime dir for this uid. The one place that spells /run/user, so a
+  test that must not reach the live session has one function to keep away from."
+  []
+  (str "/run/user/" (fs/get-attribute "/proc/self" "unix:uid")))
+
 (defn runtime-dir []
-  (or (not-empty (System/getenv "XDG_RUNTIME_DIR"))
-      (str "/run/user/" (.. (java.lang.ProcessHandle/current) info user (orElse "")))))
+  (or (not-empty (System/getenv "XDG_RUNTIME_DIR")) (login-runtime-dir)))
 
 (defn- newest [paths]
   (some->> (seq paths) (sort-by #(fs/last-modified-time %)) last fs/file-name str))

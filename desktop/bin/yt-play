@@ -11,7 +11,8 @@
 (def bin-dir (str (fs/parent (fs/real-path *file*))))
 (classpath/add-classpath (str (fs/path bin-dir "../lib")))
 (require '[chrome-devtools :as devtools]
-         '[segel-ipc :as segel])
+         '[segel-ipc :as segel]
+         '[session])
 
 (def home (System/getProperty "user.home"))
 
@@ -21,7 +22,7 @@
   (some? (env "SEGEL_SOCKET")))
 
 (defn runtime-dir []
-  (or (env "XDG_RUNTIME_DIR") (str "/run/user/" (str/trim (:out (p/sh "id" "-u"))))))
+  (or (env "XDG_RUNTIME_DIR") (session/login-runtime-dir)))
 
 (def workspace 5)
 

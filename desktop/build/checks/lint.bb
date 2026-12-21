@@ -5,6 +5,7 @@
          '[babashka.process :as p])
 
 (load-file (str c/root "/desktop/build/chrome-guard/chrome_guard.clj"))
+(load-file (str c/root "/desktop/build/checks/live_paths.clj"))
 
 (when (= "--hazards" (first *command-line-args*))
   (let [hits (for [f (rest *command-line-args*) [n why] (chrome-guard/hazards (slurp f))] (str f ":" n ": " why))]
@@ -168,6 +169,7 @@
   [["scheme" scheme-problems]
    ["build-output" build-output-problems]
    ["hazards" hazard-problems]
+   ["live-paths" #(checks.live-paths/problems (into {} (for [f files] [f [(first-line f) (fn [] (slurp (str c/root "/" f)))]])))]
    ["test-hygiene" test-hygiene-problems]
    ["ext-reload" ext-reload-problems]
    ["tests" rule-test-problems]
@@ -195,7 +197,7 @@
    ["checks.edn" #(c/rule-problems files)]])
 
 (def ^:private reads-tree
-  #{"babashka" "no-shell" "json" "edn" "hazards" "test-hygiene" "resolve" "parinfer"
+  #{"babashka" "no-shell" "json" "edn" "hazards" "live-paths" "test-hygiene" "resolve" "parinfer"
     "snabb-only" "ext-reload" "scheme" "build-output" "design"})
 
 (let [readers (into {} (for [[n f] steps :when (reads-tree n)] [n (future (doall (f)))]))

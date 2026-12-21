@@ -1,7 +1,9 @@
 #!/usr/bin/env snabb
-(require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
+(require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
+(classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
+(require '[session])
 
-(def runtime (or (System/getenv "XDG_RUNTIME_DIR") (str "/run/user/" (str/trim (:out (p/sh "id" "-u"))))))
+(def runtime (session/runtime-dir))
 (def home (or (System/getenv "HOME") (System/getProperty "user.home")))
 (def log-file (str home "/.local/state/home-shepherd-restart.log"))
 

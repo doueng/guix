@@ -1,7 +1,8 @@
 #!/usr/bin/env snabb
 (ns sim.hunter-test
-  "Stage 4: sim-hunter's nightly over varv's real run-tape world (a planted
-  varv harness mutant is found, recorded once with its profile and replays; a
+  "Stage 4: sim-hunter's nightly over varv's real run-tape world (a real
+  regression from varv's test/varv/sim/mutations.edn, planted into a scratch
+  copy of varv, is found, recorded once with its profile and replays; a
   clean night passes; a suite that cannot run and the disk floor fail the night
   and still write last-run.edn), trace pruning, and sim.intake's gate.
   VARV_DIR names the varv checkout (default ~/projects/varv)."
@@ -24,12 +25,32 @@
 (def ^:private varv (or (System/getenv "VARV_DIR") (str (fs/home) "/projects/varv")))
 
 (defn- varv-suite
-  "The nightly's own varv suite over the real varv checkout, plus EXTRA argv."
-  [extra]
+  "The nightly's own varv suite over the varv tree at DIR."
+  [dir]
   (fn [opts]
     (let [s (some #(when (= "varv" (:component %)) %)
-                  (sim-hunter/suites (assoc opts :src (str (fs/parent varv)) :snabb "snabb")))]
-      [(-> s (assoc :dir varv) (update :argv (fn [argv] (-> (mapv #(if (= % (str (fs/parent varv) "/varv")) varv %) argv) (into extra)))))])))
+                  (sim-hunter/suites (assoc opts :src (str (fs/parent dir)) :snabb "snabb")))]
+      [(-> s (assoc :dir dir) (update :argv (fn [argv] (mapv #(if (= % (str (fs/parent dir) "/varv")) dir %) argv))))])))
+
+(def ^:private planted-fault "dead-letters-sent")
+
+(defn- planted-varv!
+  "A copy of varv under TMP with planted-fault from varv's own mutations.edn
+  written in for good, so the nightly's subprocess and the in-process replay both
+  run it without VARV_FAULTS."
+  [tmp]
+  (let [dst (str tmp "/varv")]
+    (doseq [d ["src" "test" "resources" "bb.edn" "deps.edn"] :let [s (str varv "/" d)] :when (fs/exists? s)]
+      (if (fs/directory? s) (fs/copy-tree s (str dst "/" d)) (do (fs/create-dirs dst) (fs/copy s dst))))
+    (let [fault (some #(when (= planted-fault (:name %)) %)
+                      (:faults (edn/read-string (slurp (str dst "/test/varv/sim/mutations.edn")))))
+          {:keys [file line from to]} fault
+          f (str dst "/" file)
+          lines (str/split-lines (slurp f))]
+      (assert fault (str planted-fault " is gone from varv's mutations.edn"))
+      (assert (= 1 (count (filter #(str/includes? % line) lines))) (str planted-fault " no longer names one line of " file))
+      (spit f (str/join "\n" (map #(if (str/includes? % line) (str/replace-first % from to) %) lines)))
+      dst)))
 
 (defn- night [tmp & {:as opts}]
   (sim-hunter/run-nightly! (merge {:state-dir tmp :seeds 40 :budget-sec 120 :now now
@@ -41,20 +62,21 @@
 (deftest planted-varv-bug-is-found-recorded-once-and-replays
   (let [tmp (str (fs/create-temp-dir {:prefix "sim-hunter-e2e"}))]
     (try
-      (let [res (night tmp :suites-fn (varv-suite ["--mutant" "t325-inbox-stall"]))
+      (let [planted (planted-varv! tmp)
+            res (night tmp :suites-fn (varv-suite planted))
             [f :as on-disk] (edn/read-string (slurp (str tmp "/findings.edn")))]
         (is (:ok? res) (pr-str res))
         (is (= 1 (count (:findings res))))
         (is (= 1 (count on-disk)))
-        (is (= "t325-inbox-commit-stall" (:invariant f)))
+        (is (= "sent-to-finished-worker" (:invariant f)))
         (is (true? (:determinism-verified? f)) "recorded only after the rerun failed on the same seed")
         (is (< (:seed-base f) (:seed f) (+ (:seed-base f) 41)) "the seed lies in the night's dated range")
         (is (map? (:profile f)) "the full swarm profile is stored, not its name")
-        (is (= (:invariant f) (name (sim-hunter/varv-replay varv f)))
+        (is (= (:invariant f) (name (sim-hunter/varv-replay planted f)))
             "the stored profile and shrunk tape replay the violation")
         (is (= 1 (count (str/split-lines (slurp (str tmp "/metrics.jsonl"))))))
         (testing "a second run of the same night records no duplicate"
-          (night tmp :suites-fn (varv-suite ["--mutant" "t325-inbox-stall"]))
+          (night tmp :suites-fn (varv-suite planted))
           (is (= 1 (count (edn/read-string (slurp (str tmp "/findings.edn"))))))
           (is (empty? (:findings (last-run tmp))))))
       (finally (fs/delete-tree tmp)))))
@@ -62,7 +84,7 @@
 (deftest clean-night-passes-and-a-broken-suite-fails-the-night
   (let [tmp (str (fs/create-temp-dir {:prefix "sim-hunter-clean"}))]
     (try
-      (let [res (night tmp :seeds 10 :suites-fn (varv-suite []))]
+      (let [res (night tmp :seeds 10 :suites-fn (varv-suite varv))]
         (is (:ok? res) (pr-str res))
         (is (empty? (:findings res)))
         (is (not (fs/exists? (str tmp "/findings.edn")))))

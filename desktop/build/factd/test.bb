@@ -63,6 +63,8 @@
         (assert (= 2 (:exit extra)) (str "extra argument: " extra))
         (assert (= gen-before (:manifest-gen st)) (str "refused runs must not write the manifest: " st))
         (assert (zero? (:failed-ring-batches st)) (str "status lacks :failed-ring-batches: " st))
+        (assert (zero? (:torn-bytes st)) (str "status lacks :torn-bytes: " st))
+        (assert (pos? (:manifest-segs-max st)) (str "status lacks :manifest-segs-max: " st))
         (assert (zero? (:exit (p/sh [bin "ping" "--runtime-dir" rdir]))) "first factd stopped answering"))
       (println "factd live test passed")
       (finally

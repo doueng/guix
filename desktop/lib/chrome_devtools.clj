@@ -1,5 +1,6 @@
 (ns chrome-devtools
   (:require [babashka.fs :as fs]
+            [session]
             [babashka.process :as p]
             [cheshire.core :as json]
             [clojure.string :as str]))
@@ -10,7 +11,7 @@
 
 (defn dir []
   (or (System/getenv "CHROME_DEVTOOLS_DIR")
-      (str (or (System/getenv "XDG_RUNTIME_DIR") (str "/run/user/" (str/trim (:out (p/sh "id" "-u")))))
+      (str (session/runtime-dir)
            "/chrome-devtools")))
 
 (defn held? [d]

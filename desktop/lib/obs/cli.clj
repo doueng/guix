@@ -1,5 +1,6 @@
 (ns obs.cli
   (:require [babashka.fs :as fs]
+            [session]
             [babashka.process :as p]
             [cheshire.core :as json]
             [clojure.edn :as edn]
@@ -92,7 +93,7 @@
 
 (defn- env []
   {:home (home) :data-dir (data-dir)
-   :runtime-dir (or (System/getenv "XDG_RUNTIME_DIR") (str "/run/user/" (str/trim (:out (p/sh "id" "-u")))))})
+   :runtime-dir (session/runtime-dir)})
 
 (defn cmd-logs [opts now]
   (let [cat (logs/catalog (env))

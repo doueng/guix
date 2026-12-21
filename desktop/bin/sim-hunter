@@ -11,7 +11,7 @@
 
   Subcommands:
     nightly  --git-dir G [--state DIR] [--zig ZIG] [--snabb SNABB] [--seeds N] [--budget-sec N]
-    varv-sweep --varv DIR --seed-base B [--seeds N] [--budget-sec N] [--mutant KEY]
+    varv-sweep --varv DIR --seed-base B [--seeds N] [--budget-sec N]
     replay   --sig SIG --varv DIR [--state DIR]   (varv findings: stored profile + shrunk tape)
     findings [--state DIR]   status [--state DIR]
 
@@ -129,7 +129,7 @@
   "Run varv.sim.world/run-tape over SEEDS seeds after SEED-BASE (or until BUDGET-SEC).
   Prints a `sim-hunter: varv seed` line and an EDN {:sim-hunter/finding ...} for the
   first seed whose violation replays, shrunk by ddmin. Returns {:seeds :finding}."
-  [{:keys [varv seed-base seeds budget-sec mutant] :or {seeds 100000 budget-sec 3600}}]
+  [{:keys [varv seed-base seeds budget-sec] :or {seeds 100000 budget-sec 3600}}]
   (let [w (varv-world! varv)
         deadline (+ (System/currentTimeMillis) (* 1000 (long budget-sec)))]
     (loop [i 0]
@@ -138,12 +138,12 @@
         (let [seed (+ (long seed-base) 1 i)
               profile (varv-profile w seed)
               tape ((w 'generate-tape) seed varv-tape-events)
-              opts {:seed seed :profile profile :mutant mutant}
+              opts {:seed seed :profile profile}
               r ((w 'run-tape) (assoc opts :tape tape))
               kind (:violation-kind r)]
           (if (and kind (= kind (:violation-kind ((w 'run-tape) (assoc opts :tape tape)))))
             (let [{:keys [shrunk-tape]} ((w 'ddmin-shrink) opts tape kind)
-                  finding {:seed seed :profile profile :mutant mutant :tape-events varv-tape-events
+                  finding {:seed seed :profile profile :tape-events varv-tape-events
                            :invariant (name kind) :shrunk-indices (mapv :idx shrunk-tape)
                            :sim-hours (:sim-hours r)}]
               (println (format "sim-hunter: varv seed %d (seed-base %d) violation %s" seed seed-base (name kind)))
@@ -153,9 +153,9 @@
 
 (defn varv-replay
   "Rerun a varv finding's shrunk tape with its stored profile; the violation kind or nil."
-  [varv {:keys [seed profile mutant tape-events shrunk-indices]}]
+  [varv {:keys [seed profile tape-events shrunk-indices]}]
   (let [w (varv-world! varv)]
-    (:violation-kind ((w 'run-tape) {:seed seed :profile profile :mutant mutant
+    (:violation-kind ((w 'run-tape) {:seed seed :profile profile
                                      :tape ((w 'generate-tape) seed tape-events)
                                      :active-indices (set shrunk-indices) :check-liveness? false}))))
 
@@ -334,8 +334,7 @@
       "varv-sweep"
       (let [res (varv-sweep (cond-> {:varv (:varv flags) :seed-base (num :seed-base)}
                               (num :seeds) (assoc :seeds (num :seeds))
-                              (num :budget-sec) (assoc :budget-sec (num :budget-sec))
-                              (:mutant flags) (assoc :mutant (keyword (:mutant flags)))))]
+                              (num :budget-sec) (assoc :budget-sec (num :budget-sec))))]
         (println (format "sim-hunter: varv swept %d seeds" (:seeds res)))
         (System/exit (if (:finding res) 1 0)))
 

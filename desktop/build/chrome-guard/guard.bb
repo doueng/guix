@@ -3,6 +3,8 @@
          '[clojure.edn :as edn] '[clojure.string :as str])
 (def here (str (fs/parent (fs/real-path *file*))))
 (load-file (str here "/chrome_guard.clj"))
+(babashka.classpath/add-classpath (str here "/../../lib"))
+(require '[session])
 (def root (str (fs/normalize (fs/path here ".." ".." ".."))))
 
 (def suites
@@ -34,7 +36,7 @@
     :cmd "d=$(mktemp -d); sleep 300 & echo $! > $d/pid; env kill $(cat $d/pid); pkill -f \"^sleep 301 $d\"; rm -r $d" :expect :clean}])
 
 (defn user-segel []
-  (let [rt (or (System/getenv "XDG_RUNTIME_DIR") (str "/run/user/" (str/trim (:out (p/sh "id" "-u")))))]
+  (let [rt (session/runtime-dir)]
     (some #(when (fs/exists? %) (str %))
           (cons (not-empty (System/getenv "SEGEL_SOCKET"))
                 (sort (map str (fs/glob rt "segel-wayland-*.sock")))))))

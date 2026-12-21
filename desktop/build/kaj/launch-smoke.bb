@@ -19,6 +19,9 @@
         '[java.nio ByteBuffer ByteOrder]
         '[java.nio.channels SocketChannel])
 
+(babashka.classpath/add-classpath (str (fs/path (fs/parent (fs/absolutize *file*)) "../../lib")))
+(require '[session])
+
 (def args (vec *command-line-args*))
 (defn opt [k] (second (drop-while #(not= k %) args)))
 (def failures (atom 0))
@@ -111,7 +114,7 @@
                [inode (str pid " " (str/trim (try (slurp (str d "/comm")) (catch Exception _ "?"))))]))))
 
 (defn live! []
-  (let [rt (or (System/getenv "XDG_RUNTIME_DIR") (str "/run/user/" (str/trim (:out (p/sh "id" "-u")))))
+  (let [rt (session/runtime-dir)
         listeners (wayland-listeners rt)
         owners (socket-owners (mapcat val listeners))
         who #(str/join ", " (map (fn [i] (get owners i (str "socket " i))) %))]

@@ -122,7 +122,7 @@
         choose! #(p/process {:env env :dir home :out :append :out-file (fs/file log) :err :append :err-file (fs/file log)}
                             "bb" (str root "/desktop/bin/palette") "run" %)
         choose-o-n! #(deref (choose! "desktop:leader:o n"))
-        doc-dir (str (or (get env "XDG_RUNTIME_DIR") "/run/user/1000") "/doc/by-app/com.google.Chrome")]
+        doc-dir (str (or (get env "XDG_RUNTIME_DIR") (runtime-dir)) "/doc/by-app/com.google.Chrome")]
     (println (str "document portal for Chrome: " (if (fs/exists? doc-dir) "mounted" "missing (stale portal)")))
 
     (let [r (choose-o-n!)

@@ -8,7 +8,7 @@
             [clojure.string :as str]))
 
 (classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
-(require '[builder])
+(require '[builder] '[control-loops])
 
 (def host builder/host)
 (def home (System/getProperty "user.home"))
@@ -296,18 +296,13 @@
       (try (edn/read-string (str out)) (catch Exception _ :unreadable))
       :unreadable)))
 
-(def sim-stale-hours 36)
+(def sim-alert control-loops/sim-hunter-problem)
 
-(defn sim-alert
-  "The alert line for sim-hunter's LAST-RUN (its last-run.edn) at NOW, nil when the
-  last night ran clean within sim-stale-hours."
-  [last-run now]
-  (cond
-    (= :unreadable last-run) "sim-hunter: status unreadable on the builder"
-    (nil? last-run) "sim-hunter: the nightly has never written last-run.edn"
-    (not (:ok? last-run)) (str "sim-hunter: the " (:at last-run) " night failed: " (:error last-run))
-    (>= (or (hours-since now (:at last-run)) 0) sim-stale-hours)
-    (str "sim-hunter: no nightly since " (:at last-run))))
+(def sim-status-cache (control-loops/sim-status-cache home))
+
+(defn cache-sim-status! [last-run now]
+  (fs/create-dirs (fs/parent sim-status-cache))
+  (spit sim-status-cache (pr-str {:fetched-at (str now) :last-run last-run})))
 
 (def notify-after-hours 3)
 (def unreachable-hours 2)
@@ -362,7 +357,9 @@
            (catch Exception e (println "builder prebuild: could not push" (subs tip 0 12) ":" (ex-message e)))))
     (when-not unreachable
       (pull-sim-findings!)
-      (if-let [line (sim-alert (remote-sim-status) now)]
+      (if-let [line (let [last-run (remote-sim-status)]
+                      (cache-sim-status! last-run now)
+                      (sim-alert last-run now))]
         (do (println line)
             (when notify-flag
               (require 'obs.alert)

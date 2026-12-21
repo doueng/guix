@@ -10,7 +10,10 @@
          '[clojure.pprint :as pprint]
          '[clojure.string :as str]
          '[checks.common :as checks]
+         '[control-loops :as loops]
          '[doctor]
+         '[segel-ipc]
+         '[session]
          '[jj-tidy :as tidy]
          '[obs.span :as span])
 
@@ -63,8 +66,48 @@
     (when (fs/exists? f)
       (keep #(try (json/parse-string % true) (catch Exception _ nil)) (str/split-lines (slurp f))))))
 
+;; Each probe reads a loop's counters and never writes: a stopped service
+;; reads as nil, which the verdicts in control-loops treat as skipped or down.
+(defn- edn-sh [& argv]
+  (try (let [{:keys [exit out]} (apply p/sh {:continue true :in ""} argv)]
+         (when (zero? exit) (edn/read-string out)))
+       (catch Exception _ nil)))
+
+(def idle-sample-ms 2000)
+
+(defn- segel-perf [sock]
+  (when sock
+    (try (binding [segel-ipc/*socket* sock] (edn/read-string (segel-ipc/ctl '(segel.main/perf))))
+         (catch Exception _ nil))))
+
+(defn- newest-frame-fact-age-s []
+  (let [{:keys [exit out]} (try (p/sh {:continue true :in ""} "facts" "q"
+                                      (pr-str {:find '[?t] :since (str loops/frame-fact-window-min "m")
+                                               :where '[[?f :segel/frame-draw-us ?d ?t]]}))
+                                (catch Exception _ {:exit 1}))
+        ts (when (zero? exit) (keep #(:t (try (edn/read-string %) (catch Exception _ nil))) (str/split-lines out)))]
+    (cond (not (zero? exit)) :error
+          (seq ts) (/ (- (* 1000000 (System/currentTimeMillis)) (apply max ts)) 1e9))))
+
+(defn control-loop-items []
+  (let [sock (get (session/wayland-env) "SEGEL_SOCKET")
+        segel (future (let [a (segel-perf sock)]
+                        (when a (Thread/sleep idle-sample-ms))
+                        [a (when a (segel-perf sock))]))
+        factd (future (edn-sh "factd" "status"))
+        frame-age (future (newest-frame-fact-age-s))
+        j313 (future (edn-sh "j313-schedctl" "status"))
+        cache (loops/sim-status-cache (str (fs/home)))
+        [before after] @segel]
+    (concat [(loops/segel-idle-item before after idle-sample-ms)]
+            (loops/factd-items @factd @frame-age (some? before))
+            [(loops/j313-item @j313)
+             (loops/sim-hunter-item (try (edn/read-string (slurp cache)) (catch Exception _ nil))
+                                    (java.time.Instant/now))])))
+
 (defn facts []
   (let [stale (future (edn-of "stale" "--edn"))
+        control (future (control-loop-items))
         plans (future (edn-of "jj-tidy" "--all" "--edn"))
         triage (future (edn-of "obs" "triage"))
         files (checks/tracked-files)
@@ -83,7 +126,8 @@
      :stale-rows (:rows (:ok stale-res)) :stale-error (:error stale-res)
      :tidy (:ok plans-res) :tidy-error (:error plans-res)
      :anomalies (:anomalies (:ok triage-res)) :recovered (set (:recovered (:ok triage-res)))
-     :triage-error (:error triage-res)}))
+     :triage-error (:error triage-res)
+     :loops @control}))
 
 (def fix-argv
   {:stale-refresh [snabb (str here "/desktop/bin/stale") "refresh"]

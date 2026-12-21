@@ -472,6 +472,42 @@ fn lockDir(dir: []const u8) !void {
     try sys.flock(fd, posix.LOCK.EX | posix.LOCK.NB);
 }
 
+/// Torn bytes summed over the `*.ring` headers in RINGS_DIR. It preads each
+/// header instead of mapping it, because `status` runs beside a live daemon and
+/// producers and must not hold a writable mapping of their rings.
+fn ringsTornBytes(rings_dir: []const u8) u64 {
+    var pz: [sys.max_path_bytes]u8 = undefined;
+    const dpath = std.fmt.bufPrintSentinel(&pz, "{s}", .{rings_dir}, 0) catch return 0;
+    const drc = linux.open(dpath, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0);
+    if (linux.errno(drc) != .SUCCESS) return 0;
+    const dfd: i32 = @intCast(drc);
+    defer _ = linux.close(dfd);
+    var total: u64 = 0;
+    var buf: [8192]u8 align(@alignOf(linux.dirent64)) = undefined;
+    while (true) {
+        const rc = linux.getdents64(dfd, &buf, buf.len);
+        if (linux.errno(rc) != .SUCCESS or rc == 0) break;
+        var pos: usize = 0;
+        while (pos < rc) {
+            const de: *const linux.dirent64 = @ptrCast(@alignCast(&buf[pos]));
+            pos += de.reclen;
+            const name_ptr: [*:0]const u8 = @ptrCast(&de.name);
+            if (!std.mem.endsWith(u8, std.mem.sliceTo(name_ptr, 0), ".ring")) continue;
+            const frc = linux.openat(dfd, name_ptr, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+            if (linux.errno(frc) != .SUCCESS) continue;
+            const fd: i32 = @intCast(frc);
+            defer _ = linux.close(fd);
+            var magic: [8]u8 = undefined;
+            var torn: [8]u8 = undefined;
+            if (linux.pread(fd, &magic, magic.len, 0) != magic.len) continue;
+            if (!std.mem.eql(u8, &magic, &fmt.RING_MAGIC)) continue;
+            if (linux.pread(fd, &torn, torn.len, @offsetOf(ring_mod.RingHeader, "torn_bytes")) != torn.len) continue;
+            total +|= std.mem.readInt(u64, &torn, .little);
+        }
+    }
+    return total;
+}
+
 fn lockFailed(dir: []const u8, e: anyerror) u8 {
     if (e == error.Locked) {
         printStderr("factd: another factd already serves {s}\n", .{dir});
@@ -554,7 +590,9 @@ pub fn main(init: std.process.Init) !u8 {
             printStderr("factd status failed ({s}): {s}\n", .{ sock_path, @errorName(e) });
             return 1;
         };
-        printStdout("{{:manifest-gen {d} :sealed-count {d} :hot-datoms {d} :total-tx-seq {d} :rejected-privacy {d} :recovered-dropped-batches {d} :failed-ring-batches {d}}}\n", .{
+        var rings_buf: [sys.max_path_bytes]u8 = undefined;
+        const rings_dir = std.fmt.bufPrint(&rings_buf, "{s}/rings", .{runtime_dir}) catch runtime_dir;
+        printStdout("{{:manifest-gen {d} :sealed-count {d} :hot-datoms {d} :total-tx-seq {d} :rejected-privacy {d} :recovered-dropped-batches {d} :failed-ring-batches {d} :torn-bytes {d} :manifest-segs-max {d}}}\n", .{
             rep.manifest_gen,
             rep.sealed_count,
             rep.hot_datoms,
@@ -562,6 +600,8 @@ pub fn main(init: std.process.Init) !u8 {
             rep.rejected_privacy,
             rep.recovered_dropped_batches,
             rep.failed_ring_batches,
+            ringsTornBytes(rings_dir),
+            fmt.MAX_MANIFEST_SEGS,
         });
         return 0;
     }
@@ -737,4 +777,38 @@ test "factd ingests every producer that shares a ring name, then reaps only the 
     var ctx = Ctx{ .n = &n };
     rd.scanTimeRange(now - 1, now + 10, "varv", "turn-ms", &ctx, Ctx.cb);
     try std.testing.expectEqual(@as(usize, 3), n);
+}
+
+test "status reads every ring's torn bytes from its header, and skips files that are not rings" {
+    var rnd: [8]u8 = undefined;
+    _ = linux.getrandom(&rnd, rnd.len, 0);
+    const tok = std.mem.readInt(u64, &rnd, .little);
+    var dbuf: [128]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&dbuf, "/tmp/factd-torn-{x}", .{tok});
+    try ring_mod.ensureDir0700(dir);
+    var pa: [256]u8 = undefined;
+    var pb: [256]u8 = undefined;
+    var pc: [256]u8 = undefined;
+    const a_path = try std.fmt.bufPrint(&pa, "{s}/obs.ring", .{dir});
+    const b_path = try std.fmt.bufPrint(&pb, "{s}/segel.ring", .{dir});
+    const junk_path = try std.fmt.bufPrintSentinel(&pc, "{s}/junk.ring", .{dir}, 0);
+    defer {
+        _ = sys.unlink(a_path) catch {};
+        _ = sys.unlink(b_path) catch {};
+        _ = linux.unlink(junk_path);
+        var z: [128]u8 = undefined;
+        if (std.fmt.bufPrintSentinel(&z, "{s}", .{dir}, 0)) |p| _ = linux.rmdir(p) else |_| {}
+    }
+    try std.testing.expectEqual(@as(u64, 0), ringsTornBytes(dir));
+    var a = try ring_mod.SpscRing.openOrCreate(a_path, .obs);
+    defer a.close();
+    var b = try ring_mod.SpscRing.openOrCreate(b_path, .segel);
+    defer b.close();
+    const jfd = linux.open(junk_path, .{ .ACCMODE = .WRONLY, .CREAT = true, .CLOEXEC = true }, 0o600);
+    _ = linux.write(@intCast(jfd), "not a ring header, but long enough to read", 43);
+    _ = linux.close(@intCast(jfd));
+    try std.testing.expectEqual(@as(u64, 0), ringsTornBytes(dir));
+    @atomicStore(u64, &a.hdr.torn_bytes, 7, .monotonic);
+    @atomicStore(u64, &b.hdr.torn_bytes, 5, .monotonic);
+    try std.testing.expectEqual(@as(u64, 12), ringsTornBytes(dir));
 }

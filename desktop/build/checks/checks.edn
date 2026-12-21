@@ -76,7 +76,7 @@
    :slow ["make build NAME=home"]}
   {:name "remote builder"
    :paths ["modules/engstrand/system/builder.scm" "modules/engstrand/system/builder-keys.scm" "modules/engstrand/builder/**"
-           "desktop/builder.scm" "desktop/bootloader.scm" "desktop/prebuild.scm" "desktop/bin/builder-prebuild" "desktop/lib/builder.clj" "desktop/build/builder/**"
+           "desktop/builder.scm" "desktop/bootloader.scm" "desktop/prebuild.scm" "desktop/bin/builder-prebuild" "desktop/lib/builder.clj" "desktop/lib/control_loops.clj" "desktop/build/builder/**"
            "modules/engstrand/features/builder-alert.scm" "modules/engstrand/system/reader.scm"
            "desktop/bin/reader-push"]
    :checks ["snabb desktop/build/builder/test.bb" "guix build -L modules -d -f desktop/bootloader.scm"]
@@ -131,8 +131,8 @@
    :checks ["snabb desktop/build/switch/test.bb" "snabb desktop/build/switch/activate-test.bb"]
    :slow ["snabb desktop/build/switch/survive.bb -- make home"]}
   {:name "doctor"
-   :paths ["desktop/bin/doctor" "desktop/lib/doctor.clj" "desktop/build/doctor/**" "desktop/build/checks/common.clj"]
-   :checks ["snabb desktop/build/doctor/test.bb"]
+   :paths ["desktop/bin/doctor" "desktop/lib/doctor.clj" "desktop/lib/control_loops.clj" "desktop/build/doctor/**" "desktop/build/checks/common.clj"]
+   :checks ["snabb desktop/build/doctor/test.bb" "snabb desktop/build/doctor/control-loops-test.bb"]
    :slow ["snabb desktop/bin/doctor --edn"]}
   {:name "stale"
    :paths ["desktop/bin/stale" "desktop/lib/stale.clj" "desktop/lib/stale/**" "desktop/lib/stow.clj" "desktop/stow-home" "desktop/build/stale/**"
@@ -289,6 +289,12 @@
    :paths ["desktop/configs/keybindings/remap.edn" "desktop/configs/ghostty/config"
            "desktop/build/clipboard/e2e.bb"]
    :slow ["desktop/bin/test-display --name clipboard-e2e -- snabb desktop/build/clipboard/e2e.bb"]}
+  {:name "test-env"
+   :paths ["desktop/lib/test_env.clj" "desktop/lib/session.clj" "desktop/build/test-env/**"]
+   :checks ["snabb desktop/build/test-env/test.bb"]}
+  {:name "live-paths lint"
+   :paths ["desktop/build/checks/live_paths.clj" "desktop/build/checks/live-paths-test.bb"]
+   :checks ["snabb desktop/build/checks/live-paths-test.bb"]}
   {:name "session display pick"
    :paths ["desktop/lib/session.clj" "desktop/build/session/test.bb"]
    :checks ["snabb desktop/build/session/test.bb"]}
@@ -428,8 +434,7 @@
   {:name "virke.sim DST"
    :paths ["desktop/bin/sim-hunter" "desktop/lib/sim/**" "desktop/build/sim/**"
            "desktop/build/roder/src/sim_dst_test.zig"]
-   :checks ["snabb desktop/build/sim/choreography-test.bb"
-            "snabb desktop/build/sim/hunter-test.bb"]}
+   :checks ["snabb desktop/build/sim/hunter-test.bb"]}
   {:name "docs index"
    :paths ["desktop/build/docs/**" "docs/*.html" "docs/archive/*.html"]
    :checks ["snabb desktop/build/docs/index.bb --check"]}]}

@@ -11,3 +11,4 @@ desktop/build/keybindings/leader-test.clj bb-call  # pane program names as data 
 desktop/build/root-helper/test.bb bb-call  # a process table fixture, not a call
 modules/engstrand/packages/babashka.scm bb-call  # Babashka itself, kept only as snabb's oracle
 modules/engstrand/packages/beatdrop.scm python-call  # T492: GravityLinux's own extractor (Apple tuning to AID4.json, SHA-256 pinned upstream), packaged as-is; the person chose upstream code over a port
+desktop/build/checks/live-paths-test.bb bb-call  # bb shebangs are fixtures: live-paths must read bb scripts as code

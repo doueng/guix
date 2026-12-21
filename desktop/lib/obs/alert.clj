@@ -1,5 +1,6 @@
 (ns obs.alert
   (:require [babashka.fs :as fs]
+            [session]
             [babashka.process :as p]
             [cheshire.core :as json]
             [clojure.edn :as edn]
@@ -21,7 +22,7 @@
     (or (nil? last) (>= (- now-ms last) interval-ms))))
 
 (defn- runtime-dir []
-  (or (System/getenv "XDG_RUNTIME_DIR") (str "/run/user/" (str/trim (:out (p/sh "id" "-u"))))))
+  (session/runtime-dir))
 
 (defn send-desktop! [title text urgency]
   (let [rt (runtime-dir)]

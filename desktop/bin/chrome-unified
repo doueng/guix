@@ -5,7 +5,7 @@
          '[clojure.string :as str])
 (def bin-dir (str (fs/parent (fs/real-path *file*))))
 (classpath/add-classpath (str (fs/path bin-dir "../lib")))
-(require '[chrome-devtools :as devtools])
+(require '[chrome-devtools :as devtools] '[session])
 
 (def home (System/getProperty "user.home"))
 (def flatpak-app "com.google.Chrome")
@@ -52,9 +52,7 @@
                  (when incognito? ["--incognito"])
                  (if incognito? (next args) args)))))
 
-(defn runtime-dir []
-  (or (System/getenv "XDG_RUNTIME_DIR")
-      (str "/run/user/" (str/trim (:out (p/sh "id" "-u"))))))
+(defn runtime-dir [] (session/runtime-dir))
 
 (defn docs-mounted? []
   (fs/exists? (str (or (System/getenv "CHROME_UNIFIED_DOC_DIR") (str (runtime-dir) "/doc"))

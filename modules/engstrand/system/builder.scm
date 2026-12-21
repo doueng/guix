@@ -46,7 +46,8 @@
 (define %prebuild-lib
   (file-union "prebuild-lib"
               `(("builder.clj" ,(package-asset "desktop/lib/builder.clj"))
-                ("checkouts.clj" ,(package-asset "desktop/lib/checkouts.clj")))))
+                ("checkouts.clj" ,(package-asset "desktop/lib/checkouts.clj"))
+                ("control_loops.clj" ,(package-asset "desktop/lib/control_loops.clj")))))
 
 (define %prebuild-command
   (program-file "prebuild"

@@ -1,11 +1,12 @@
 (ns runtime-dir
   (:require [babashka.fs :as fs]
+            [session]
             [babashka.process :as p]
             [clojure.string :as str]))
 
 (def idle-ms (* 30 60 1000))
 
-(defn dir [] (or (System/getenv "XDG_RUNTIME_DIR") (str "/run/user/" (str/trim (:out (p/sh "id" "-u"))))))
+(defn dir [] (session/runtime-dir))
 
 (defn usage [dir]
   (try (let [[size used] (->> (:out (p/sh "df" "-B1" "--output=size,used" (str dir)))

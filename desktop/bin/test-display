@@ -40,7 +40,7 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
       ("-h" "--help") (assoc o :mode :help)
       (die "test-display: unknown argument " a "\n" usage))))
 
-(defn runtime-dir [] (or (System/getenv "XDG_RUNTIME_DIR") (str "/run/user/" (str/trim (:out (p/sh "id" "-u"))))))
+(defn runtime-dir [] (session/runtime-dir))
 
 (defn tool-bin []
   (if-let [sway (fs/which "sway")]

@@ -103,7 +103,7 @@
          :else [(item :ok "obs triage sees no anomaly")])))
 
 (defn report [{:keys [disk disk-alerts cores stale-rows stale-error tidy tidy-error describe-action describe-flag
-                      check-problems uncovered alerts alerts-since anomalies triage-error recovered]}]
+                      check-problems uncovered alerts alerts-since anomalies triage-error recovered loops]}]
   (let [[components services] (stale-items stale-rows stale-error)]
     [{:section "disk" :items (vec (disk-items disk disk-alerts))}
      {:section "core dumps" :items (vec (core-items cores))}
@@ -112,6 +112,7 @@
      {:section "workspaces" :items (tidy-items tidy describe-action describe-flag tidy-error)}
      {:section "checks" :items (check-items check-problems uncovered)}
      {:section "anomalies" :items (anomaly-items anomalies triage-error)}
+     {:section "control loops" :items (if (seq loops) (vec loops) [(item :ok "no control-loop check ran")])}
      {:section "obs alerts" :items (alert-items alerts alerts-since recovered)}]))
 
 (defn auto-fixes [report]

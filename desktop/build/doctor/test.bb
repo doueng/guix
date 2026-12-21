@@ -15,7 +15,7 @@
 
 (deftest all-well
   (let [r (d/report base)]
-    (is (= ["disk" "core dumps" "stale" "services" "workspaces" "checks" "anomalies" "obs alerts"] (map :section r)))
+    (is (= ["disk" "core dumps" "stale" "services" "workspaces" "checks" "anomalies" "control loops" "obs alerts"] (map :section r)))
     (is (every? #(= :ok (:level %)) (mapcat :items r)))
     (is (= [] (d/auto-fixes r)))))
 

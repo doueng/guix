@@ -1,5 +1,6 @@
 (ns survivors
   (:require [babashka.fs :as fs]
+            [session]
             [babashka.process :as process]
             [clojure.string :as str]
             [stale]))
@@ -31,7 +32,7 @@
        (catch Exception _ nil)))
 
 (defn- runtime-dir []
-  (or (System/getenv "XDG_RUNTIME_DIR") (str "/run/user/" (str/trim (:out (process/sh "id" "-u"))))))
+  (session/runtime-dir))
 
 (defn- config-home []
   (or (not-empty (System/getenv "XDG_CONFIG_HOME")) (str (System/getProperty "user.home") "/.config")))
