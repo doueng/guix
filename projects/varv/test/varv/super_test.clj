@@ -617,6 +617,20 @@
       (is (not (fs/exists? other)) "continuing a thread does not bring its gone repository back empty")
       (finally (super/stop! c)))))
 
+(deftest investigation-workflow-defaults-to-quick-model
+  (with-workers {:workers 4 :quick-model "claude/claude-sonnet-5-5"
+                 :worker-models ["claude/claude-sonnet-5-5" "claude/claude-fable-5-2"]}
+    (fn [c dir repo _]
+      (dotimes [_ 4] (call dir {:command :thread! :args {:title "m"}}))
+      (call dir {:command :start-worker! :args {:thread "T1" :workflow :investigation :brief "b" :repo repo}})
+      (call dir {:command :start-worker! :args {:thread "T2" :workflow :change :brief "b" :repo repo :check "true"}})
+      (call dir {:command :start-worker! :args {:thread "T3" :workflow :quick :brief "b" :repo repo :check "true"}})
+      (call dir {:command :start-worker! :args {:thread "T4" :workflow :investigation :brief "b" :repo repo :model "claude/claude-fable-5-2"}})
+      (is (= "claude/claude-sonnet-5-5" (get-in @(:state c) [:workers "W1" :model])))
+      (is (nil? (get-in @(:state c) [:workers "W2" :model])))
+      (is (nil? (get-in @(:state c) [:workers "W3" :model])))
+      (is (= "claude/claude-fable-5-2" (get-in @(:state c) [:workers "W4" :model]))))))
+
 (deftest two-workers-get-their-own-jj-workspaces-and-the-main-checkout-is-untouched
   (with-workers
     (fn [c dir repo launches]

@@ -237,6 +237,16 @@
                   (into {}))]
     (merge used listed)))
 
+(defn- quick-workflow-model
+  "Policy's :quick-model when WORKFLOW is a read-only :investigation and that
+  model is allowed by :worker-models, so research audits do not spend top-tier
+  quota while :quick still lets medium follow-ups keep the default model."
+  [pol workflow]
+  (when (and (= :investigation (some-> workflow keyword))
+             (:quick-model pol)
+             (some #{(:quick-model pol)} (:worker-models pol)))
+    (:quick-model pol)))
+
 (defn- resolve-start
   "ARGS of start-worker! with what they leave out filled in, so a thread and a
   brief are enough to continue a thread. :project names a project, which brings
@@ -259,9 +269,11 @@
             (throw (ex-info (str "thread " thread "'s last repo " (:repo from) " is gone; name a :project or :repo")
                             {:error :no-such-repo :repo (:repo from)})))
         args (merge (select-keys last-w [:workflow]) from (dissoc args :project))
-        known (when-let [r (:repo args)] (some #(when (= (str (fs/normalize r)) (str (fs/normalize (:repo %)))) %) (vals all)))]
+        known (when-let [r (:repo args)] (some #(when (= (str (fs/normalize r)) (str (fs/normalize (:repo %)))) %) (vals all)))
+        qm (when-not (:model args) (quick-workflow-model (policy c) (:workflow args)))]
     (cond-> args
-      (and (not (:check args)) (:check known)) (assoc :check (:check known)))))
+      (and (not (:check args)) (:check known)) (assoc :check (:check known))
+      qm (assoc :model qm))))
 
 (defn- start-command
   "Start-worker! CMD as the controller commits it, with a new token: its
