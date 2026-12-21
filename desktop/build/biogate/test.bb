@@ -1,6 +1,8 @@
 #!/usr/bin/env snabb
 ;; End-to-end integration tests for biogate, cap-execd, bio-ssh-agent, and root-helper v2:
 ;; - Ephemeral Ed25519 pubkey publication & SAO HELLO trust phrase
+;; - SAO slot: a live holder keeps it (rivals refused), it frees on disconnect, and
+;;   --sao-exe admits only what its pinned path points to, following a repoint
 ;; - 500ms settle-before-arm tap-ambush rejection (<500ms MATCH refused!)
 ;; - Valid MATCH after >=500ms mints 192-byte CapTokenV1 bound to this process's pid+starttime+exe
 ;; - Root-owned WebAuthn approval HTML served on loopback
@@ -49,6 +51,15 @@
   (let [resp (unix-ask biogate-sock (str "REQ " action " 10 " (hex-encode args-str)))]
     (when (str/starts-with? resp "OK ")
       (subs resp 3))))
+
+(defn sao-hello
+  "Connect to SAO-PATH and return the HELLO line, or :eof when biogate closes the
+  connection without one (a refused peer)."
+  [sao-path]
+  (with-open [ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of sao-path))]
+    (let [buf (java.nio.ByteBuffer/allocate 256)
+          n (.read ch buf)]
+      (if (pos? n) (String. (.array buf) 0 n "UTF-8") :eof))))
 
 (defn start-mock-sensor! [sock-path delay-ms reply]
   (let [srv (java.nio.channels.ServerSocketChannel/open java.net.StandardProtocolFamily/UNIX)
@@ -142,6 +153,14 @@
             (check "SAO receives HELLO with per-boot trust phrase"
                    (str/starts-with? hello "HELLO ")
                    hello)
+            (check "a second SAO peer is refused while the first holds the slot"
+                   (= :eof (sao-hello (str run-dir "/sao.sock"))))
+            (check "the holder still gets the next SHOW after a rival was refused"
+                   (let [req (future (req-token (str run-dir "/req.sock") "root_reboot" "reboot"))
+                         buf (java.nio.ByteBuffer/allocate 1024)
+                         n (.read sao-ch buf)]
+                     @req
+                     (str/starts-with? (String. (.array buf) 0 (max n 0)) "SHOW ")))
             (check "tap-ambush (50ms MATCH) is rejected by 500ms settle guard"
                    (nil? (req-token (str run-dir "/req.sock") "root_reboot" "reboot")))
             (let [h (p/sh "curl" "-fsS" "http://127.0.0.1:18767/approve/test123")]
@@ -174,8 +193,32 @@
                      (and ep-info (zero? (:exit ep-info)) (str/includes? (:out ep-info) "\"rp_id\":\"asahi-guix.tailbf68ad.ts.net\""))
                      (when ep-info (:out ep-info))))
             (finally (.close sao-ch))))
+        ;; sao-ch closes with RESULT lines unread, so biogate sees ECONNRESET, not EOF.
+        (check "the slot frees when its holder disconnects"
+               (str/starts-with? (str (sao-hello (str run-dir "/sao.sock"))) "HELLO "))
         (finally
           (p/destroy-tree d1))))
+
+    ;; 1b. --sao-exe admits only a peer running what the pinned path points to now. The
+    ;; pin is a symlink, like /run/current-system/profile/bin/segel; repointing it
+    ;; (a system switch) must take effect without restarting biogate.
+    (let [dir (str tmp "/run-pin")
+          pin (str tmp "/pinned-exe")
+          own-exe (str (fs/real-path "/proc/self/exe"))
+          hello? #(let [got (sao-hello (str dir "/sao.sock"))]
+                    (and (string? got) (str/starts-with? got "HELLO ")))
+          _ (fs/create-sym-link pin (str (fs/real-path bin)))
+          d (p/process {:err :string :out :string}
+                       bin "daemon" "--run-dir" dir "--uid" uid
+                       "--mock-sensor" mock-fast "--boot-pw-cleared"
+                       "--sao-exe" (str tmp "/missing-exe") "--sao-exe" pin)]
+      (try
+        (eventually #(fs/exists? (str dir "/sao.sock")))
+        (check "--sao-exe refuses a peer running another executable" (not (hello?)))
+        (fs/delete pin)
+        (fs/create-sym-link pin own-exe)
+        (check "--sao-exe admits the peer once the pin points at its executable" (hello?))
+        (finally (p/destroy-tree d))))
 
     ;; 2. Full cross-daemon capability flow: biogate + cap-execd + root-helper v2 + bio-ssh-agent
     (fs/delete-tree run-dir)

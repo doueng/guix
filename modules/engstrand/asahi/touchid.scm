@@ -292,6 +292,12 @@
                     "--webauthn-rp-id" #$%biogate-rp-id
                     "--webauthn-origin" #$%biogate-origin
                     "--passkey-path" "/var/lib/touchid/passkey"
+                    ;; Only these segels get the trust phrase and prompts. biogate
+                    ;; hashes what each path points to when a peer connects, so the
+                    ;; current system's segel (where segel-session restarts onto after
+                    ;; a switch) and the booted one (the session from boot) both match.
+                    "--sao-exe" "/run/current-system/profile/bin/segel"
+                    "--sao-exe" "/run/booted-system/profile/bin/segel"
                     "--boot-pw-cleared")
               #:resource-limits '((memlock #f #f))
               #:log-file "/var/log/biogate.log"))

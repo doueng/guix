@@ -18,13 +18,48 @@ const trust_words = [_][]const u8{
     "maple",  "meadow", "nickel", "ochre",  "osprey", "pebble", "quartz", "summit",
 };
 
+const max_sao_exes = 2;
+
+/// The SHA-256 of a pinned executable, keyed by the file it resolved to, so an
+/// unchanged pin is not rehashed on every connection.
+const ExeCache = struct {
+    valid: bool = false,
+    dev_major: u32 = 0,
+    dev_minor: u32 = 0,
+    ino: u64 = 0,
+    size: u64 = 0,
+    mtime_sec: i64 = 0,
+    sha256: [32]u8 = @splat(0),
+};
+
+/// Hash of the file PATH resolves to now. Resolving on each call is what lets a
+/// pin like /run/current-system/profile/bin/segel admit the segel a switch
+/// installed, which segel-session moves onto at its next restart.
+fn pinnedExeSha256(path: [:0]const u8, cache: *ExeCache) ?[32]u8 {
+    const rc = linux.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+    if (!cap.ok(rc)) return null;
+    const fd: i32 = @intCast(rc);
+    defer _ = linux.close(fd);
+    var st: linux.Statx = undefined;
+    if (!cap.ok(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .INO = true, .SIZE = true, .MTIME = true }, &st))) return null;
+    const c = cache.*;
+    if (c.valid and c.ino == st.ino and c.dev_major == st.dev_major and c.dev_minor == st.dev_minor and
+        c.size == st.size and c.mtime_sec == st.mtime.sec) return c.sha256;
+    const h = cap.hashFdSha256(fd) orelse return null;
+    cache.* = .{ .valid = true, .dev_major = st.dev_major, .dev_minor = st.dev_minor, .ino = st.ino, .size = st.size, .mtime_sec = st.mtime.sec, .sha256 = h };
+    return h;
+}
+
 const DaemonConfig = struct {
     run_dir: []const u8 = "/run/biogate",
     uid: u32 = 1000,
     sep_device: [:0]const u8 = "/dev/sep-bio",
     sep_rearm: [:0]const u8 = "/dev/sep-bio-rearm",
     mock_sensor: ?[:0]const u8 = null,
-    sao_exe_sha256: ?[32]u8 = null,
+    /// Executables allowed to hold the SAO slot (none set: any binary). Paths, not
+    /// hashes, so a pin through /run/current-system follows each system switch.
+    sao_exes: [max_sao_exes][:0]const u8 = undefined,
+    sao_exes_len: usize = 0,
     webauthn_port: u16 = 0, // e.g. 8767 for Tailscale Serve :8446
     webauthn_rp_id: []const u8 = "asahi-guix.tailbf68ad.ts.net",
     webauthn_origin: []const u8 = "https://asahi-guix.tailbf68ad.ts.net:8446",
@@ -243,6 +278,17 @@ const Daemon = struct {
     sao_rx_buf: [256]u8 = @splat(0),
     sao_rx_len: usize = 0,
     sao_cancelled_req_id: u64 = 0,
+    sao_exe_cache: [max_sao_exes]ExeCache = @splat(.{}),
+
+    fn saoExeAllowed(self: *Daemon, exe_sha256: [32]u8) bool {
+        const n = self.cfg.sao_exes_len;
+        if (n == 0) return true;
+        for (self.cfg.sao_exes[0..n], self.sao_exe_cache[0..n]) |path, *cache| {
+            const pin = pinnedExeSha256(path, cache) orelse continue;
+            if (std.mem.eql(u8, &pin, &exe_sha256)) return true;
+        }
+        return false;
+    }
 
     fn trustPhrase(self: *const Daemon) []const u8 {
         return self.trust_phrase_buf[0..self.trust_phrase_len];
@@ -262,7 +308,14 @@ const Daemon = struct {
         while (self.sao_rx_len < self.sao_rx_buf.len) {
             const rc = linux.read(self.sao_client, self.sao_rx_buf[self.sao_rx_len..].ptr, self.sao_rx_buf.len - self.sao_rx_len);
             const s: isize = @bitCast(rc);
-            if (s == 0) {
+            // A peer that closes with SHOW/RESULT lines still unread resets the
+            // socket (ECONNRESET) instead of sending EOF; both mean the holder is
+            // gone, and keeping it would block the next compositor from the slot.
+            const gone = s == 0 or (s < 0 and switch (linux.errno(rc)) {
+                .AGAIN, .INTR => false,
+                else => true,
+            });
+            if (gone) {
                 _ = linux.close(self.sao_client);
                 self.sao_client = -1;
                 self.sao_rx_len = 0;
@@ -310,14 +363,21 @@ const Daemon = struct {
             _ = linux.close(c);
             return;
         }
-        if (self.cfg.sao_exe_sha256) |expected_exe| {
-            if (!std.mem.eql(u8, &peer.exe_sha256, &expected_exe)) {
-                logMsg("refused sao.sock peer exe hash mismatch", .{});
-                _ = linux.close(c);
-                return;
-            }
+        if (!self.saoExeAllowed(peer.exe_sha256)) {
+            logMsg("refused sao.sock peer pid={d}: executable is not a pinned --sao-exe", .{peer.pid});
+            _ = linux.close(c);
+            return;
         }
-        if (self.sao_client >= 0) _ = linux.close(self.sao_client);
+        // A live holder keeps the slot, so a later peer that passes the checks above
+        // (a test segel, or another process running the pinned binary) cannot take
+        // the trust phrase and SHOW lines from the compositor already showing them.
+        // Reading first frees a slot whose holder has gone.
+        self.pollSaoClient();
+        if (self.sao_client >= 0) {
+            logMsg("refused sao.sock peer pid={d}: slot held", .{peer.pid});
+            _ = linux.close(c);
+            return;
+        }
         self.sao_client = c;
         var hello: [128]u8 = undefined;
         const line = std.fmt.bufPrint(&hello, "HELLO {s}\n", .{self.trustPhrase()}) catch return;
@@ -990,10 +1050,10 @@ fn cmdDaemon(args: []const [:0]const u8) !void {
             cfg.passkey_path = v;
         } else if (std.mem.eql(u8, a, "--timeout-ms")) {
             cfg.timeout_ms = try std.fmt.parseInt(u64, v, 10);
-        } else if (std.mem.eql(u8, a, "--sao-exe-sha256")) {
-            var h: [32]u8 = undefined;
-            if (v.len != 64 or cap.decodeHex(v, &h) == null) return error.Usage;
-            cfg.sao_exe_sha256 = h;
+        } else if (std.mem.eql(u8, a, "--sao-exe")) {
+            if (cfg.sao_exes_len == max_sao_exes) return error.Usage;
+            cfg.sao_exes[cfg.sao_exes_len] = v;
+            cfg.sao_exes_len += 1;
         } else return error.Usage;
     }
 
