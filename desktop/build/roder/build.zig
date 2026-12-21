@@ -39,7 +39,7 @@ pub fn build(b: *std.Build) void {
     });
     sim_tmod.addImport("sim", virke_sim.module("sim"));
     sim_tmod.addImport("sys", virke_sim.module("sys"));
-    // -Dsim-perf also runs the timing budget tests, left out by default (T436).
+    // -Dsim-perf also runs the timing budget tests, left out by default.
     const sim_opts = b.addOptions();
     sim_opts.addOption(bool, "perf", b.option(bool, "sim-perf", "Also run the sim-test timing budgets") orelse false);
     sim_tmod.addOptions("sim_options", sim_opts);

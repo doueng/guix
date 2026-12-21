@@ -28,9 +28,18 @@
                            (recur (inc i) toks (.append cur ch)))))]
     {:w (parse-long (tokens 1)) :h (parse-long (tokens 2)) :px bs :off end}))
 
+;; The scenario rests the pointer at 400,300 (logical) before the picker
+;; opens; segel-native draws the cursor sprite there, over the overlay and
+;; undimmed, so that patch is the cursor's, not the picker's.
+(def ^:private cursor-at [400 300])
+
+(defn- cursor-patch? [w x y]
+  (let [k (/ w 1600.0) [cx cy] cursor-at]
+    (and (<= (* k (- cx 8)) x (* k (+ cx 48))) (<= (* k (- cy 8)) y (* k (+ cy 48))))))
+
 (defn samples
   [{:keys [w h px off]}]
-  (vec (for [y (range 4 h 16) x (range 4 w 16)]
+  (vec (for [y (range 4 h 16) x (range 4 w 16) :when (not (cursor-patch? w x y))]
          (let [i (+ off (* 3 (+ x (* y w))))]
            (mapv #(bit-and 0xff (aget px (+ i %))) [0 1 2])))))
 
@@ -60,7 +69,7 @@
     (println "picker:" (pr-str argv))
     (if-not (fs/exists? facts-file)
       (do (println "FAIL the scenario did not run" (:out r) (:err r)) (swap! fails conj :ran))
-      (let [{:keys [before frames drag exit out err output click]} (edn/read-string (slurp facts-file))
+      (let [{:keys [before frames drag exit out err output click escape after]} (edn/read-string (slurp facts-file))
             b (samples (read-ppm before))
             judged (for [[path ms] frames] {:path path :ms ms :up (not= b (samples (read-ppm path))) :wrong (judge b (samples (read-ppm path)))})
             up (filter :up judged)
@@ -75,7 +84,16 @@
         (gate! (and (= 0 exit) (re-matches #"100,100 20[01]x11[01]\s*" (str out)))
                (str "slurp prints the region dragged (got " (pr-str (str/trim (str out))) " exit " exit " " (str/trim (str err)) ")"))
         (gate! (and (= 0 (:exit click)) (= "200,150 500x400" (str/trim (str (:out click)))))
-               (str "a click takes the window under it (got " (pr-str (str/trim (str (:out click)))) " exit " (:exit click) ")"))))
+               (str "a second picker, in the first one's client slot, gets the pointer: a click takes the window under it (got "
+                    (pr-str (str/trim (str (:out click)))) " exit " (:exit click) ")"))
+        (gate! (and (= 1 (:exit escape)) (str/blank? (:out escape)))
+               (str "Escape cancels a third picker (exit " (:exit escape) ", printed " (pr-str (str/trim (str (:out escape)))) ")"))
+        (let [mean #(/ (reduce + (map lum %)) (count %))
+              m0 (mean b)]
+          (doseq [[k path] (sort after)]
+            (let [m (mean (samples (read-ppm path)))]
+              (gate! (< (abs (- m m0)) 2.0)
+                     (format "the overlay is gone after the %s picker exits (mean %.1f, before %.1f)" (name k) m m0)))))))
     (if (or keep? (seq @fails))
       (println "frames kept in" dir)
       (fs/delete-tree dir))

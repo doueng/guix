@@ -16,7 +16,7 @@ const edn = @import("edn.zig");
 const config = @import("config.zig");
 const engine = @import("engine.zig");
 // perf is set by zig build sim-test -Dsim-perf: timing budgets fail on a
-// machine loaded by other work, so only a run by hand checks them (T436).
+// machine loaded by other work, so only a run by hand checks them.
 const sim_options = @import("sim_options");
 
 const test_cfg_src =
