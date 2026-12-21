@@ -50,6 +50,8 @@ pub const SegelIpc = struct {
     ctl_path: [256]u8 = @splat(0),
     ctl_path_len: usize = 0,
     reconcile_needed: bool = false,
+    /// The last reconcile sent named a window segel had not mapped yet, or got no answer.
+    unsettled: bool = false,
     raise_on_reconcile: bool = false,
 
     pub fn init() SegelIpc {
@@ -254,12 +256,12 @@ pub const SegelIpc = struct {
         }
         // Per-tab layouts + pair->owner lookup for Tern pair bottom panes (T415)
         w.writeAll("])) pair-specs [") catch return false;
-        var any_pair = false;
+        var n_pairs: usize = 0;
         for (tabs) |t| {
             if (t.pair_pane_id != 0) {
-                if (any_pair) w.writeByte(' ') catch return false;
+                if (n_pairs > 0) w.writeByte(' ') catch return false;
                 w.print("[\"kaj-pane-{d}\" \"kaj-pane-{d}\" {d}]", .{ t.pane_id, t.pair_pane_id, t.pair_px }) catch return false;
-                any_pair = true;
+                n_pairs += 1;
             }
         }
         w.writeAll("] tlayouts (into (into {} (for [id ids] [id {:tiled []}])) (keep (fn [[ot pt px]] (when-let [oid (by-tag ot)] (when-let [pid (by-tag pt)] [oid {:tiled [pid] :below {:window pid :px px}}]))) pair-specs)) ") catch return false;
@@ -281,7 +283,10 @@ pub const SegelIpc = struct {
         w.writeAll("act-layout (get tlayouts act) tiled (vec (:tiled act-layout)) below (:below act-layout) ") catch return false;
         w.writeAll("hidden (vec (remove (set tiled) pair-ids)) ") catch return false;
         w.print("spec (cond-> {{:tabs ids :active act :focus foc :tiled tiled :hidden hidden :tab-layouts tlayouts :known all-ids :ours all-ids :labels labels :raise? {s}}} below (assoc :below below))] ", .{if (raise or focus_pane_override != 0) "true" else "false"}) catch return false;
-        w.writeAll("(when (seq ids) (segel.main/reconcile-kaj-auto! spec)))\n") catch return false;
+        // The answer says whether segel had a window for every tag named: one it has
+        // not mapped yet (a pair pane just opened) is left out, so its :below is lost
+        // until a later reconcile names it again.
+        w.print("(when (seq ids) (segel.main/reconcile-kaj-auto! spec)) (if (= (count all-ids) {d}) :settled :unmapped))\n", .{tabs.len + n_pairs}) catch return false;
 
         const msg = w.written();
         var off: usize = 0;
@@ -293,11 +298,14 @@ pub const SegelIpc = struct {
         }
 
         // Wait briefly for reply so segel finishes applying before we close (never block if timed out)
+        self.unsettled = true;
         var pfd = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
         const prc = linux.poll(&pfd, 1, 50);
         if (@as(isize, @bitCast(prc)) > 0 and (pfd[0].revents & linux.POLL.IN) != 0) {
             var reply: [512]u8 = undefined;
-            _ = linux.read(fd, &reply, reply.len);
+            const n = linux.read(fd, &reply, reply.len);
+            const got: isize = @bitCast(n);
+            if (got > 0) self.unsettled = std.mem.indexOf(u8, reply[0..@intCast(got)], ":settled") == null;
         }
         return true;
     }

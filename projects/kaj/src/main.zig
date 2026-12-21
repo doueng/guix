@@ -63,6 +63,8 @@ fn nowMs() i64 {
 const writeJsonEscaped = checkpoint.writeJsonEscaped;
 
 const SCM_RIGHTS: i32 = 1;
+/// Resent reconciles while segel maps a new window: 30 x 100 ms.
+const reconcile_retries_max: u8 = 30;
 const CmsgHdr = extern struct {
     len: usize,
     level: i32,
@@ -157,6 +159,9 @@ pub const Daemon = struct {
     /// When the reconcile `life` holds due goes out (coalesces map/create bursts).
     reconcile_due_ms: i64 = 0,
     reconcile_focus_pane: u32 = 0,
+    /// Passive reconciles resent since the last change because segel had not mapped
+    /// every window named yet (a pair pane maps after its first reconcile).
+    reconcile_retries: u8 = 0,
     /// Connection, reload and reconcile state, moved only by the transitions
     /// lifecycle_core.malm proves (LifecycleMachine).
     life: lifecycle.Session = .{},
@@ -684,6 +689,7 @@ pub const Daemon = struct {
         const list = self.buildTabSnapshots(&snaps);
         segel_ipc.SegelIpc.writeWindowsEdn(self.rdir_buf[0..self.rdir_len], self.strip.active, list);
         self.reconcile_due_ms = nowMs() + 25;
+        self.reconcile_retries = 0;
         self.life = lifecycle.schedule_reconcile(self.life, raise);
     }
 
@@ -744,9 +750,16 @@ pub const Daemon = struct {
         const list = self.buildTabSnapshots(&snaps);
         segel_ipc.SegelIpc.writeWindowsEdn(self.rdir_buf[0..self.rdir_len], self.strip.active, list);
         const fov = if (self.reconcile_focus_pane != 0) self.reconcile_focus_pane else if (raise) self.raiseFocusPane() else 0;
-        _ = self.segel.reconcileTabs(lifecycle.reconcile_allowed(self.life), self.strip.active, list, raise, fov);
+        const sent = self.segel.reconcileTabs(lifecycle.reconcile_allowed(self.life), self.strip.active, list, raise, fov);
         self.life = lifecycle.reconcile_done(self.life);
         self.reconcile_focus_pane = 0;
+        // A window segel had not mapped yet was left out (a Tern pair pane then tiles
+        // beside its owner instead of below it): name it again shortly, passively.
+        if (sent and self.segel.unsettled and self.reconcile_retries < reconcile_retries_max) {
+            self.reconcile_retries += 1;
+            self.reconcile_due_ms = nowMs() + 100;
+            self.life = lifecycle.schedule_reconcile(self.life, false);
+        }
     }
 
     fn saveCheckpoint(self: *Daemon) void {
