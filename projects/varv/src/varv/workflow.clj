@@ -481,6 +481,22 @@
 
 (declare attest-once!)
 
+(defn- diff-hash [sources] (sha256 (pr-str sources)))
+
+(defn- refuse-stale-fail!
+  "Throws when run ST waits on a review whose fail judged a diff that has
+  changed since. Attesting would spend a visit on a verdict the fix may have
+  answered. A fail on the current diff still sends the run back, and an
+  observed one blocks nothing, so both go through."
+  [wf id st]
+  (let [phase (:phase st)
+        {:keys [verdict diff]} (verdict-for st phase (get-in st [:visits phase]))]
+    (when (and (= :fail verdict) diff
+               (some #(and (= :verdict (:kind %)) (not (observing? %))) (get-in wf [:phases phase :gates]))
+               (not= diff (diff-hash (prereview/sources (:cwd st) (evidence-dir id)))))
+      (throw (ex-info "the diff changed since the latest review failed it: run wf review first. Nothing was recorded and no visit was spent."
+                      {:id id})))))
+
 (defn attest!
   "Runs the gates of run ID's phase, then records them and what follows. The
   gates can take minutes, so the record is made only if the run is still
@@ -509,6 +525,7 @@
     (when-not (= :active (:status st))
       (throw (ex-info (str "run is " (name (:status st))) {:id id})))
     (let [wf (run-workflow st)
+          _ (refuse-stale-fail! wf id st)
           results (run-gates wf id st)
           result (outcome results)]
       (locked id #(let [now (current id)]
@@ -618,7 +635,8 @@
         gate (first (filter #(= :verdict (:kind %)) (get-in wf [:phases phase :gates])))
         _ (when-not gate (throw (ex-info (str "phase " (name phase) " has no review gate"
                                           (when (:cascade wf) "; run wf attest first, which passes every gate that is ready up to the review")) {})))
-        {:keys [findings report]} (prereview/lint (:cwd st) (evidence-dir id))
+        sources (prereview/sources (:cwd st) (evidence-dir id))
+        {:keys [findings report]} (prereview/lint sources)
         _ (when (seq findings)
             (throw (ex-info (str "wf review: no reviewer started and no verdict recorded, as the diff breaks " (count findings)
                                  " rule(s) a reviewer would fail it for. Fix them and run wf review again.\n\n" report)
@@ -652,7 +670,7 @@
         (when-not v
           (throw (ex-info "reviewer gave no VERDICT line" {:reply text})))
         (append! id {:type :verdict :phase phase :visit visit :reviewer (str "varv-review/" (fs/file-name dir))
-                     :source :review :verdict v :note text})
+                     :source :review :verdict v :note text :diff (diff-hash sources)})
         {:verdict v :reviewer (str "varv-review/" (fs/file-name dir)) :reply text})
       (finally (session/close! s)))))
 

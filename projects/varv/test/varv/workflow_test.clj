@@ -613,6 +613,75 @@
         (when-not (zero? exit) (throw (ex-info (str "jj " args ": " err) {})))))
     dir))
 
+(defn- check-stale-fails
+  "Where a change run and a model of its reviews disagree after a step of
+  STEPS, or nil. The model holds what the reviewer saw as plain values, the
+  file's text and the evidence diff's: an attest on a fail is refused, moving
+  nothing, exactly when they differ from now; otherwise the fail sends the run
+  back to implement, blocking past the third visit. Real jj repo and scripted
+  reviewer."
+  [steps]
+  (let [repo (temp-jj-repo!)
+        jj! (fn [& args] (apply p/shell {:dir repo :out :string :err :string} "jj" args))
+        _ (jj! "bookmark" "create" "main" "-r" "@-")
+        id (wf/start! :change {:cwd repo :task "t" :check "true"})
+        script (str (fs/path (fs/create-temp-dir {:prefix "wf-script"}) "script.edn"))
+        attempt (fn [f] (try (f) (catch clojure.lang.ExceptionInfo e (ex-message e))))]
+    (evidence! id "verify.html" "<p>seen</p>")
+    (loop [[[op v :as step] & more] steps
+           m {:now {:file 1 :evidence nil} :phase :implement :visit 1 :status :active}]
+      (when (and step (= :active (:status m)))
+        (let [{:keys [now seen verdict phase visit]} m
+              result (attempt #(case op
+                                 :edit (spit (str (fs/path repo "a.txt")) (str "v" v "\n"))
+                                 :evidence (evidence! id "other.diff" (str "diff " v "\n"))
+                                 :commit (jj! "commit" "-m" "only the message moves")
+                                 :review (do (spit script (pr-str [(str "VERDICT: " (name v) "\nBecause.")]))
+                                             (wf/review! id :model (str "script/" script)))
+                                 :attest (wf/attest! id "done")))
+              stale? (and (= :attest op) (= :fail verdict) (not= now seen))
+              m (case op
+                  :edit (assoc-in m [:now :file] v)
+                  :evidence (assoc-in m [:now :evidence] v)
+                  :commit (assoc m :committed? true)
+                  :review (cond-> m (= :review phase) (assoc :verdict v :seen now :committed? false))
+                  :attest (cond stale? m
+                                (= :implement phase) (assoc m :phase :review)
+                                (= :pass verdict) (assoc m :status :done)
+                                (and (= :fail verdict) (= 3 visit)) (assoc m :status :blocked :verdict nil)
+                                (= :fail verdict) (assoc m :phase :implement :visit (inc visit) :verdict nil)
+                                :else m))
+              st (wf/status id)
+              refused? (and (string? result) (str/includes? result "run wf review first"))
+              want [stale? (:status m) (:phase m) (:visit m)]
+              actual [refused? (:status st) (:phase st) (get-in st [:visits :implement])]]
+          (when (= :attest op)
+            (props/reached! :refused-after-edit (and stale? (not= (:file now) (:file seen))))
+            (props/reached! :refused-after-evidence-diff (and stale? (= (:file now) (:file seen))))
+            (props/reached! :fail-on-the-reviewed-diff (and (= :fail verdict) (not stale?)))
+            (props/reached! :fail-after-a-message-only-change (and (= :fail verdict) (not stale?) (:committed? m)))
+            (props/reached! :passed-after-a-refusal (and (= :pass verdict) (:refused? m))))
+          (if (= want actual)
+            (recur more (cond-> m stale? (assoc :refused? true)))
+            {:step step :want want :actual actual :result result}))))))
+
+(deftest ^:prop property-an-attest-on-a-fail-the-diff-outdated-is-refused-and-spends-no-visit
+  (let [change (gen/one-of [(gen/tuple (gen/return :edit) (gen/choose 1 3))
+                            (gen/tuple (gen/return :evidence) (gen/choose 1 2))
+                            (gen/return [:commit])])
+        ;; A round reviews and changes something before it attests. Its first
+        ;; attest reaches the review, or repeats one that was refused.
+        round (gen/let [attests (gen/choose 0 2)
+                        v (gen/frequency [[4 (gen/return :fail)] [1 (gen/return :pass)]])
+                        changes (gen/vector change 0 3)]
+                (concat (repeat attests [:attest]) [[:review v]] changes [[:attest]]))]
+    (props/check "stale review fails" 12
+                 (prop/for-all [steps (gen/fmap #(vec (cons [:attest] (apply concat %))) (gen/vector round 1 5))]
+                   (nil? (check-stale-fails steps)))
+                 :explain check-stale-fails
+                 :reach #{:refused-after-edit :refused-after-evidence-diff :fail-on-the-reviewed-diff
+                          :fail-after-a-message-only-change :passed-after-a-refusal})))
+
 (deftest check-cache-skips-duplicate-runs-on-unchanged-jj-tree-and-invalidates-on-edit-or-dep-change
   (let [repo (temp-jj-repo!)
         dep (temp-jj-repo!)

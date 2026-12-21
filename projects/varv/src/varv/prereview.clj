@@ -69,18 +69,22 @@
   [diff]
   (into (comments/findings diff) (test-findings diff)))
 
-(defn lint
-  "The findings of the repo at CWD against its trunk and of each .diff or
-  .patch file under EVIDENCE, each tagged with its :source, and the report
-  that names them, as {:findings :report}."
+(defn sources
+  "The diffs a review judges, as [name text] pairs: the repo at CWD against
+  its trunk, and each .diff or .patch file under EVIDENCE."
   [cwd evidence]
-  (let [{:keys [diff]} (comments/repo-diff cwd)
-        sources (cond-> []
-                  diff (conj ["repo diff" diff])
-                  (and evidence (fs/exists? evidence))
-                  (into (for [f (sort (map str (fs/glob evidence "**.{diff,patch}")))]
-                          [(str (fs/relativize evidence f)) (slurp f)])))
-        found (vec (for [[src d] sources f (findings d)] (assoc f :source src)))]
+  (let [{:keys [diff]} (comments/repo-diff cwd)]
+    (cond-> []
+      diff (conj ["repo diff" diff])
+      (and evidence (fs/exists? evidence))
+      (into (for [f (sort (map str (fs/glob evidence "**.{diff,patch}")))]
+              [(str (fs/relativize evidence f)) (slurp f)])))))
+
+(defn lint
+  "The findings of the diffs in SOURCES, each tagged with its :source, and the
+  report that names them, as {:findings :report}."
+  [sources]
+  (let [found (vec (for [[src d] sources f (findings d)] (assoc f :source src)))]
     {:findings found
      :report (str/join
               (for [{:keys [source file line rule text]} found]
