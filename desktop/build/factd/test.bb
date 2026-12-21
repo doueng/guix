@@ -28,16 +28,13 @@
   (let [tmp (str (fs/create-temp-dir {:prefix "factd-live-"}))
         sdir (str tmp "/state")
         rdir (str tmp "/run")
-        proc (p/process [bin "serve" "--dir" sdir "--runtime-dir" rdir]
-                        {:out :string :err :string})]
+        proc (p/process [bin "serve" "--dir" sdir "--runtime-dir" rdir] {:err :string})
+        out (java.io.BufferedReader. (java.io.InputStreamReader. (:out proc)))]
     (try
-      ;; Wait for factd ping to succeed
-      (loop [i 0]
-        (let [res (p/sh [bin "ping" "--runtime-dir" rdir])]
-          (cond
-            (zero? (:exit res)) :ready
-            (>= i 40) (throw (ex-info "factd did not respond to ping" {:res res}))
-            :else (do (Thread/sleep 50) (recur (inc i)))))) ; test-hygiene: ok, poll factd daemon socket readiness
+      ;; serve prints one ready line once its socket listens; ping must answer right after it.
+      (let [line (deref (future (.readLine out)) 5000 ::timeout)]
+        (assert (= "factd: ready" line) (str "expected factd's ready line, got " (pr-str line)))
+        (assert (zero? (:exit (p/sh [bin "ping" "--runtime-dir" rdir]))) "ping failed right after ready"))
       (let [st (p/sh [bin "status" "--runtime-dir" rdir])]
         (assert (zero? (:exit st)) (str "status failed: " st))
         (let [m (edn/read-string (:out st))]

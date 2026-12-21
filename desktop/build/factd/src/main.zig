@@ -657,6 +657,9 @@ pub fn main(init: std.process.Init) !u8 {
     // here instead of waiting an hour.
     srv.maintain(@intCast(sys.nanoTimestamp()));
     srv.scanRingsDir();
+    // One line on stdout once the socket listens and startup work is done,
+    // so a supervisor or test can wait on it instead of polling the socket.
+    printStdout("factd: ready\n", .{});
     while (!g_stop.load(.acquire)) {
         srv.step(50);
     }
