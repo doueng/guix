@@ -126,6 +126,8 @@ pub const UiEvent = union(enum) {
     scroll: struct { pane_id: u32, lines: i32, x_256: i32 = 0, y_256: i32 = 0 },
     mouse_sel: struct { pane_id: u32, kind: MouseSelKind, x_256: i32, y_256: i32, clicks: u8 },
     action: struct { pane_id: u32, kind: ActionKind },
+    /// Segel has applied every tag sent so far: a reconcile now finds them by tag.
+    tags_synced,
 };
 
 pub const ActionKind = enum {
@@ -601,6 +603,8 @@ pub const WaylandClient = struct {
     registry_id: u32 = 0,
     sync_cb_id: u32 = 0,
     sync_done: bool = false,
+    /// The last tag request's wl_display.sync; its done means segel applied the tag.
+    tag_sync_cb_id: u32 = 0,
 
     compositor_id: u32 = 0,
     shm_id: u32 = 0,
@@ -990,6 +994,10 @@ pub const WaylandClient = struct {
                     self.sendObjString(w.toplevel_id, 2, tag);
                 }
                 self.sendWords(w.surface_id, 6, &.{});
+                // The reconcile goes over segel's ctl socket, unordered with this
+                // connection: without the sync a pair mapped under load was tiled beside.
+                self.tag_sync_cb_id = self.allocId();
+                self.sendWords(WL_DISPLAY_ID, 0, &.{self.tag_sync_cb_id});
                 return;
             }
         }
@@ -1300,6 +1308,11 @@ pub const WaylandClient = struct {
         if (obj == self.sync_cb_id and opcode == 0) {
             self.sync_done = true;
             self.sync_cb_id = 0;
+            return;
+        }
+        if (obj != 0 and obj == self.tag_sync_cb_id and opcode == 0) {
+            self.tag_sync_cb_id = 0;
+            self.pushEvent(.tags_synced);
             return;
         }
         if (obj == self.registry_id and opcode == 0 and body.len >= 12) {

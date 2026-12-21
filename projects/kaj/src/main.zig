@@ -806,6 +806,7 @@ pub const Daemon = struct {
                         _ = self.destroyPairPane(cl.pane_id);
                     }
                 },
+                .tags_synced => self.publishWindowsAndScheduleReconcile(self.life.reconcile_raise),
                 .focus => |f| {
                     self.noteFocus(f.pane_id, f.focused);
                     var owner_for_tab: u32 = f.pane_id;
