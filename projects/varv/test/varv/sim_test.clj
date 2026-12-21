@@ -3,7 +3,8 @@
   (docs/deterministic-sim-design.html):
   - run-tape on a real super.db through simvfs: torn and short writes, ENOSPC,
     failed fsyncs, a refused WAL write lock and power cuts, each recovered by
-    SQLite and checked for integrity and for exactly the acknowledged state
+    SQLite and checked for integrity and for the acknowledged state, or that plus
+    one command whose commit failed
   - Single-threaded varv.super/init-controller! determinism (clock/RNG/socket seams closed)
   - 100,000+ simulated hours with Swarm fault injection & mandatory reach coverage
   - Double-run state-hash determinism verification
@@ -130,6 +131,7 @@
     (is (>= total-hours 100000.0) (str "expected >= 100,000 virtual hours, got " total-hours))
     ;; Mandatory 'sometimes' reach coverage across the sweep
     (doseq [tag [:disk-crash-recovered
+                 :disk-in-doubt-survived
                  :disk-short-write
                  :disk-enospc
                  :disk-fsync
@@ -164,8 +166,8 @@
 
 (deftest production-mutations-are-caught-and-shrunk-under-15-events
   ;; Each fault is a regression of the real model or store (the WAL pragmas,
-  ;; the answered-in-chat boundary, the Worker cap, dead letters), not a switch
-  ;; in the harness; one planted copy runs them all, and with none active must
+  ;; the answered-in-chat boundary, the Worker cap, dead letters, message ids),
+  ;; not a switch in the harness; one planted copy runs them all, and with none active must
   ;; be clean.
   (let [{:keys [faults]} (edn/read-string (slurp mutations-file))
         dir (str (fs/create-temp-dir {:prefix "varv-sim-mutants-"}))]

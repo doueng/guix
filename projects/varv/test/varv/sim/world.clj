@@ -7,7 +7,8 @@
   - real varv.super.store on a real SQLite file in WAL mode, through simvfs
     (varv.sim.vfs): torn and short writes, ENOSPC, failed fsyncs, a refused WAL
     write lock and power cuts mid-transaction, each followed by a reopen that
-    runs SQLite's own recovery and must give back exactly the acknowledged state
+    runs SQLite's own recovery and must give back the acknowledged state, or
+    that plus one command whose commit failed
   - real varv.limits (5-hour/Opus/weekly limit parsing and transient detection)
   - SimProvider (mock Claude/Codex/OpenRouter provider protocol)
   - SimRepo (concurrent Worker + person jj edit/conflict/off-stack landing model)
@@ -384,6 +385,7 @@
      :seen {"router" #{}}
      :delivered {}
      :sent-to-finished []
+     :in-doubt []
      ;; Crash & telemetry
      :crashes 0
      :recoveries 0
@@ -416,7 +418,9 @@
   "The controller died mid-I/O: close what is left, cut the power (simvfs
   keeps only what reached xSync, plus whichever unsynced sectors it lets
   through), reopen, and require SQLite's recovery to hand back a sound
-  database holding exactly the acknowledged state."
+  database holding the acknowledged state, or that plus exactly one command
+  whose commit failed since: its frames may have reached the disk though the
+  caller was never told. The world goes on from whichever was recovered."
   [world command]
   (try (store/close! (:db world)) (catch Exception _))
   (vreset! (:conn world) nil)
@@ -425,17 +429,33 @@
     (try
       (let [db (vreset! (:conn w) (open-sim-db (:dir w) (:clock w)))
             ic (:integrity_check (first (sq/query db "pragma integrity_check")))
-            replayed (store/replay db)]
-        (cond-> (assoc w :db db :db-dirty? false)
+            replayed (store/replay db)
+            acked? (= replayed (:state w))
+            survived? (and (not acked?) (some #(= replayed %) (:in-doubt w)))]
+        (cond-> (assoc w :db db :db-dirty? false :in-doubt [])
+          (and (= "ok" ic) survived?)
+          (-> (assoc :state replayed) (hit-reach :disk-in-doubt-survived))
+
           (not= "ok" ic)
           (add-violation :disk-corruption {:command (:id command) :integrity-check ic})
 
-          (and (= "ok" ic) (not= replayed (:state w)))
+          (and (= "ok" ic) (not acked?) (not survived?))
           (add-violation :crash-recovery-mismatch {:command (:id command)
                                                    :acknowledged (shape (:state w))
                                                    :recovered (shape replayed)})))
       (catch clojure.lang.ExceptionInfo e
         (-> w (assoc :db nil) (add-violation :disk-corruption {:command (:id command) :error (ex-message e)}))))))
+
+(defn- state-if-durable
+  "The state after COMMAND if its failed commit turns out to be on disk, its
+  events numbered from LAST-SEQ, or nil when the model refuses it."
+  [{:keys [state clock]} principal command last-seq]
+  (when-let [events (try (:events (model/decide state principal command))
+                         (catch clojure.lang.ExceptionInfo _ nil))]
+    (reduce model/fold state
+            (map-indexed (fn [i e] (assoc e :seq (+ last-seq i 1) :at (str (Instant/ofEpochMilli @clock))
+                                          :v (model/version-of (:kind e))))
+                         events))))
 
 (defn- commit-with-faults!
   "Commit COMMAND to super.db with the profile's disk faults armed. Returns
@@ -448,6 +468,7 @@
     (let [dir (:dir world)
           before (vfs/stats dir)
           _ (reset! (:clock world) (:now-ms world))
+          last-seq (store/last-seq (:db world))
           _ (vfs/arm! dir (and allow-faults? (disk-faults? (:profile world))))
           r (try (store/commit! (:db world) (:state world) principal command)
                  (catch clojure.lang.ExceptionInfo e
@@ -457,7 +478,9 @@
           injected (merge-with - (vfs/stats dir) before)
           w (reduce (fn [w [kind n]] (cond-> w (pos? n) (hit-reach (keyword (str "disk-" (name kind))))))
                     world injected)
-          w (cond-> w r (assoc :state (:state r) :db-dirty? true))]
+          w (if r
+              (assoc w :state (:state r) :db-dirty? true :in-doubt [])
+              (update w :in-doubt into (some-> (state-if-durable w principal command last-seq) vector)))]
       [(if (vfs/crashed? dir) (recover-from-crash! w command) w) r])))
 
 ;;; ---- Outbox / Mailbox dispatch & SimHost delivery ----
@@ -739,7 +762,8 @@
         max-w (:workers (:policy world))
         live-ws (count (filter #(contains? #{:starting :working :cancelling} (:state %))
                                (vals (:workers st))))
-        replayed (if (and (:db world) (:db-dirty? world)) (store/replay (:db world)) st)]
+        replayed (if (and (:db world) (:db-dirty? world)) (store/replay (:db world)) st)
+        dup-mail (filter (fn [[_ cnt]] (> cnt 1)) (:delivered world))]
     (cond-> (assoc world :db-dirty? false)
       (not= st replayed)
       (add-violation :replay-mismatch {:live-threads (count (:threads st))
@@ -747,6 +771,9 @@
 
       (> live-ws max-w)
       (add-violation :worker-cap-exceeded {:live live-ws :max max-w})
+
+      (seq dup-mail)
+      (add-violation :outbox-duplicate-delivery (vec dup-mail))
 
       (seq (:sent-to-finished world))
       (add-violation :sent-to-finished-worker (:sent-to-finished world))

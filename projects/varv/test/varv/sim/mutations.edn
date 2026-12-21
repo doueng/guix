@@ -25,4 +25,9 @@
   {:name "dead-letters-sent" :file "src/varv/super/model.clj"
    :line "(cond (dead-letter? state o)" :from "(dead-letter? state o)" :to "false"
    :caught-as :sent-to-finished-worker
+   :profile {:base "clean"} :seeds [1 40]}
+  {:name "message-id-shared-by-rows" :file "src/varv/super/model.clj"
+   :line "(format \"%010d-%s\" (id-order outbox) outbox)" :from "(format \"%010d-%s\" (id-order outbox) outbox)"
+   :to "(format \"%010d-o\" (quot (id-order outbox) 2))"
+   :caught-as :outbox-duplicate-delivery
    :profile {:base "clean"} :seeds [1 40]}]}

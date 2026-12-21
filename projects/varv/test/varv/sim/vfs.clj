@@ -9,8 +9,8 @@
   saves the bytes it replaces in an undo log for its file, and a successful
   xSync is what makes them durable: it empties that file's log instead of
   calling fsync, which the model does not need and which would make every
-  commit wait on the real disk. `recover!` plays the logs backwards, so the
-  files hold exactly what reached xSync, as after a power cut.
+  commit wait on the real disk. `recover!` leaves what a power cut does: all
+  that reached xSync, and any subset of the 512-byte sectors written since.
 
   A world registers its directory with a `draw` function (lo, hi-excl) -> long
   that decides every fault, so a seeded draw replays the same faults:
@@ -289,8 +289,8 @@
   "What a power cut leaves of a file whose bytes are now NOW and whose undo
   ENTRIES lead back to what xSync made durable: the durable bytes, except that
   each 512-byte sector a logged write touched may have reached the disk anyway,
-  in any order, as DRAW decides for each."
-  ^bytes [^bytes now entries draw]
+  in any order, as KEEP? decides for each."
+  ^bytes [^bytes now entries keep?]
   (let [cap (reduce (fn [c {:keys [off ^bytes old size]}] (max c (+ off (alength old)) size)) (alength now) entries)
         durable (java.util.Arrays/copyOf now (int cap))
         dlen (reduce (fn [_ {:keys [off ^bytes old size]}]
@@ -299,7 +299,7 @@
                      (alength now) (rseq entries))
         nlen (alength now)
         dirty (into (sorted-set) (mapcat (fn [{:keys [off n]}] (range (* 512 (quot off 512)) (+ off n) 512))) entries)
-        kept (filterv (fn [s] (and (< s nlen) (pos? (draw 0 2)))) dirty)
+        kept (filterv (fn [s] (and (< s nlen) (keep?))) dirty)
         len (reduce (fn [len s] (max len (min nlen (+ s 512)))) dlen kept)
         out (java.util.Arrays/copyOf durable (int len))]
     (when (> len dlen) (java.util.Arrays/fill out (int dlen) (int len) (byte 0)))
@@ -313,11 +313,17 @@
   state a power cut leaves (see `crash-image`) and let ROOT write again."
   [root]
   (let [root (str root)
-        {:keys [draw undo]} (get @worlds root)]
+        {:keys [draw undo]} (get @worlds root)
+        ;; A coin per sector almost never keeps a whole commit, so a quarter of
+        ;; the cuts keep every sector and a quarter none.
+        keep? (case (int (draw 0 4))
+                0 (constantly true)
+                1 (constantly false)
+                #(pos? (draw 0 2)))]
     (doseq [[path entries] (sort-by key undo)
             :let [f (java.io.File. ^String path)]
             :when (.exists f)]
-      (let [img (crash-image (java.nio.file.Files/readAllBytes (.toPath f)) entries draw)]
+      (let [img (crash-image (java.nio.file.Files/readAllBytes (.toPath f)) entries keep?)]
         (with-open [raf (java.io.RandomAccessFile. f "rw")]
           (.setLength raf 0)
           (.write raf img))))
