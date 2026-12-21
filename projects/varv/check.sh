@@ -1,4 +1,5 @@
 #!/usr/bin/env snabb
+;; varv-heavy: self (see all-cached? below)
 ;; varv's checks. ./check.sh is what a Worker's land runs (policy :check);
 ;; ./check.sh --slow adds property runs and the
 ;; browser and terminal e2e suites, each of which needs a display or Chrome.
@@ -102,6 +103,18 @@
            :when slow?]
        {:label label :argv ["snabb" task] :phase :alone})
      (when slow? [{:label "planted faults" :argv ["snabb" "dev/faults.bb"] :phase :alone}]))))
+
+;; wf and job leave this script out of the heavy slot (varv.heavy/self-marker):
+;; a run whose every step has a cached green takes seconds and needs no slot,
+;; so it finishes even while another Worker holds the slot. Any other run
+;; restarts itself inside the slot here, before a step starts.
+(def all-cached?
+  (and (not fresh?) (every? :inputs steps) (every? #(fs/exists? (cache-file %)) steps)))
+
+(when-not all-cached?
+  (require '[babashka.classpath :as cp])
+  ((resolve 'babashka.classpath/add-classpath) (str root "/src"))
+  ((requiring-resolve 'varv.heavy/reexec-held!) (into [(str root "/check.sh")] *command-line-args*)))
 
 (defn- secs [t0] (format "%.1f s" (/ (- (System/currentTimeMillis) t0) 1000.0)))
 

@@ -241,13 +241,14 @@
                "./check.sh" "dev/check.sh" "zig build test" "zig test src/main.zig" "scripts/cargo test --workspace" "npm test" "npm run check"
                "pytest tests/test_rex_netem.py -k slow_clients" "cd segel-netem && .venv/bin/pytest -x" "python -m pytest" "python3.11 -u -m pytest -q"
                "uv run pytest" "cargo test -- --help" "./check.sh --help" "snabb test --help" "bash -x check.sh" "make test LIST=" "zig test src/main.zig -l c"]]
-    (is (heavy/heavy? cmd) cmd))
+    ;; Run from / , where no check.sh carries the self marker.
+    (is (heavy/heavy? cmd :dir "/") cmd))
   (doseq [cmd ["make lint" "jj log" "bb lint" "guix describe" "bb testing" "make status" "make refresh" "wf status" "python script.py" "pip install pytest-xdist"
                ;; T616: builds offload (guix-daemon --max-jobs=0), and commands that only print or plan
                "guix build -f x.scm" "guix build -L modules -e '(@ (engstrand packages tern) tern)'" "guix package -i hello"
                "guix system describe" "guix home list-generations" "guix pull -l" "guix system reconfigure -n c.scm"
                "make test LIST=1" "make -n switch" "zig build -l" "cargo test --help" "bash -n check.sh" "chromium --version"]]
-    (is (not (heavy/heavy? cmd)) cmd)))
+    (is (not (heavy/heavy? cmd :dir "/")) cmd)))
 
 (deftest screenshots-take-the-light-slot-and-message-text-takes-none
   (doseq [cmd ["timeout 90 flatpak run com.google.Chrome --headless=new --screenshot=/tmp/a.png http://x"

@@ -532,15 +532,26 @@
     (hermetic/wait-for #(:holder (heavy/queue-now lock)))
     proc))
 
+(def ^:private self-check
+  "A check.sh with the heavy/self-marker line: with every step cached (the
+  file cached) it passes without a slot, else it takes the slot itself, as
+  varv's check.sh does, with varv.heavy/reexec-held!."
+  (str "#!/bin/sh\n# varv-heavy: self\n[ -e cached ] && exit 0\n"
+       "[ -n \"$VARV_HEAVY_SLOT\" ] || exec snabb -e \"(babashka.classpath/add-classpath \\\"" (fs/path hermetic/varv-dir "src")
+       "\\\") (require 'varv.heavy) (varv.heavy/reexec-held! [\\\"./check.sh\\\"])\"\n"
+       "exit $(cat exit)\n"))
+
 (defn- check-slot-waits
   "Where a quick run's `wf attest`s disagree with the model, or nil. Each step
-  is [busy? exit]: both heavy slots held through the attest's 1 s slot wait,
-  and the exit of the run's ./check.sh. The model: a busy step never runs the
-  check, so its gate is queued and the phase keeps its visit; a free step
-  runs it, so exit 0 finishes the run and any other exit, 75 among them,
+  is [busy? exit cached?]: both heavy slots held through the attest's 1 s slot
+  wait, the exit of the run's ./check.sh and, when SELF? makes it self-check,
+  whether its steps are all cached. The model: a busy step never runs the
+  check, so its gate is queued and the phase keeps its visit, unless the
+  self-slotted check is all cached, which needs no slot and passes; a free
+  step runs it, so exit 0 finishes the run and any other exit, 75 among them,
   fails and spends a visit, blocking past the third. Real wf processes and
   flock holders."
-  [steps]
+  [self? steps]
   (let [dir (str (fs/create-temp-dir {:prefix "wf-slot"}))
         repo (str (fs/path dir "repo"))
         lock (str (fs/path dir "heavy.lock"))
@@ -549,23 +560,29 @@
         wf-cli (fn [& args] (apply p/shell {:env env :dir repo :out :string :err :string :continue true}
                                    (str (fs/path hermetic/bin-dir "wf")) args))
         _ (fs/create-dirs repo)
-        _ (spit (str (fs/path repo "check.sh")) "#!/bin/sh\nexit $(cat exit)\n")
+        _ (spit (str (fs/path repo "check.sh")) (if self? self-check "#!/bin/sh\nexit $(cat exit)\n"))
         _ (fs/set-posix-file-permissions (str (fs/path repo "check.sh")) "rwxr-xr-x")
         id (second (re-find #"run (\S+)" (:out (wf-cli "start" "quick" "--task" "t" "--check" "./check.sh" "--cwd" repo))))
-        found (loop [[[busy? exit :as step] & more] steps, model {:visit 1 :status "active"}]
+        found (loop [[[busy? exit cached? :as step] & more] steps, model {:visit 1 :status "active"}]
                 (when (and step (= "active" (:status model)))
                   (spit (str (fs/path repo "exit")) (str exit))
+                  (if cached? (spit (str (fs/path repo "cached")) "") (fs/delete-if-exists (fs/path repo "cached")))
                   (let [holders (when busy? [(hold-lock! lock) (hold-lock! (heavy/second-lock-file lock))])
                         out (try (:out (wf-cli "attest" id "--claim" "c"))
                                  (finally (doseq [h holders] (.close ^java.io.OutputStream (:in h)) @h)))
                         st (json/parse-string (:out (wf-cli "status" id "--json")))
-                        [outcome model] (cond busy? ["pending" model]
+                        exit (if (and self? cached?) 0 exit)
+                        [outcome model] (cond (and self? cached?) ["pass" (assoc model :status "done")]
+                                              busy? ["pending" model]
                                               (zero? exit) ["pass" (assoc model :status "done")]
                                               (= 3 (:visit model)) ["fail" (assoc model :status "blocked")]
                                               :else ["fail" (update model :visit inc)])
                         want [outcome (:visit model) (:status model)]
                         actual [(second (re-find #"attest: (\w+)" out)) (get st "visit") (get st "status")]]
                     (props/reached! :queued busy?)
+                    (props/reached! :self-queued (and self? busy? (not cached?)))
+                    (props/reached! :self-cached-skips-a-busy-slot (and self? busy? cached?))
+                    (props/reached! :self-own-exit-fails (and self? (not busy?) (not cached?) (pos? exit)))
                     (props/reached! :own-exit-75-fails (and (not busy?) (= 75 exit)))
                     (if (= want actual)
                       (recur more model)
@@ -574,14 +591,16 @@
     found))
 
 (deftest ^:prop property-a-slot-wait-timeout-is-queued-and-spends-no-visit
-  (let [step (gen/tuple gen/boolean (gen/elements [0 1 75]))]
-    (props/check "heavy slot waits" 2
+  (let [step (gen/tuple gen/boolean (gen/elements [0 1 75]) (gen/frequency [[3 (gen/return false)] [1 (gen/return true)]]))]
+    (props/check "heavy slot waits" 4
                  ;; Every non-finishing step in some order, so each trial queues and
-                 ;; fails on the check's own 75, then a random tail.
-                 (prop/for-all [steps (gen/fmap (partial apply concat)
-                                                (gen/tuple (gen/shuffle [[true 0] [true 1] [true 75] [false 1] [false 75]])
-                                                           (gen/vector step 0 4)))]
-                   (nil? (check-slot-waits steps)))
-                 :explain check-slot-waits
+                 ;; fails on the check's own 75, then, for a self-slotted check, a
+                 ;; busy all-cached step that finishes it, else a random tail.
+                 (prop/for-all [[self? steps] (gen/let [self? gen/boolean
+                                                        pre (gen/shuffle [[true 0 false] [true 1 false] [true 75 false] [false 1 false] [false 75 false]])
+                                                        tail (gen/vector step 0 4)]
+                                                [self? (concat pre (if self? [[true 1 true]] tail))])]
+                   (nil? (check-slot-waits self? steps)))
+                 :explain (fn [[self? steps]] (check-slot-waits self? steps))
                  :full 10
-                 :reach #{:queued :own-exit-75-fails})))
+                 :reach #{:queued :own-exit-75-fails :self-queued :self-cached-skips-a-busy-slot :self-own-exit-fails})))

@@ -32,6 +32,11 @@
 
 (def light-held-var "VARV_LIGHT_SLOT")
 
+(def run-timeout-var
+  "How many seconds a command that takes the slot itself (reexec-held!) may run
+  once it holds it: wf's gate limit, so the queue wait is not timed."
+  "VARV_SLOT_RUN_TIMEOUT_S")
+
 (def ^:private heavy-re
   "A heavy command at the start of a segment's words, joined by spaces."
   (re-pattern
@@ -136,6 +141,32 @@
               :else [ws]))]
     (mapcat unwrap (segments cmd))))
 
+(def self-marker
+  "A line that marks a check.sh as taking the heavy slot itself, once it knows
+  it has work to do, so a run whose steps are all cached green needs no slot."
+  #"(?m)^(;;|#) varv-heavy: self\b")
+
+(defn- marked-self? [dir w]
+  (let [f (fs/path (fs/expand-home (str dir)) (fs/expand-home w))]
+    (boolean (and (re-find #"^(\S*/)?check\.sh$" w) (fs/regular-file? f)
+                  (re-find self-marker (let [s (slurp (str f))] (subs s 0 (min 4096 (count s)))))))))
+
+(defn- placed
+  "CMD's commands, each with :dir, the directory it runs in after the cd
+  commands before it, starting from DIR (default the current directory)."
+  [cmd dir]
+  (first (reduce (fn [[acc d] [w x :as ws]]
+                   [(conj acc {:ws ws :dir d})
+                    (if (and (= "cd" w) x) (str (fs/path (fs/expand-home (str d)) (fs/expand-home x))) d)])
+                 [[] (or dir (str (fs/cwd)))]
+                 (commands cmd))))
+
+(defn self-slotted?
+  "Whether shell command CMD, run in DIR, runs a check.sh that takes the slot
+  itself (self-marker)."
+  [cmd & {:keys [dir]}]
+  (boolean (and (string? cmd) (some (fn [{:keys [ws dir]}] (marked-self? dir (first ws))) (placed cmd dir)))))
+
 (defn slot-kind
   "Which slot shell command CMD needs: :heavy for a test suite, a guix or make
   build, a model check, a browser session or an eval replay; :light for a
@@ -146,19 +177,24 @@
   runs with --max-jobs=0 and offloads every build to guix-builder
   (modules/engstrand/system/asahi.scm in ~/guix), outside the slot's cgroup, so
   holding the slot for one only made checks queue behind a remote build. guix
-  system and home builds keep it: they evaluate the whole configuration here."
-  [cmd]
+  system and home builds keep it: they evaluate the whole configuration here.
+  A check.sh that carries self-marker, read from DIR or the directory a cd
+  before it names, needs none from its caller: it takes the slot itself."
+  [cmd & {:keys [dir]}]
   (when (string? cmd)
-    (let [cmds (remove prints-only? (commands cmd))
+    (let [cmds (->> (placed cmd dir)
+                    (remove (fn [{:keys [ws dir]}] (marked-self? dir (first ws))))
+                    (map :ws)
+                    (remove prints-only?))
           browsers (filter #(re-find browser-re (first %)) cmds)]
       (cond (some #(re-find heavy-re (str/join " " %)) cmds) :heavy
             (some (fn [ws] (not-any? #(re-find screenshot-re %) ws)) browsers) :heavy
             (seq browsers) :light))))
 
 (defn heavy?
-  "Whether shell command CMD needs the heavy slot (see slot-kind)."
-  [cmd]
-  (= :heavy (slot-kind cmd)))
+  "Whether shell command CMD, run in DIR, needs the heavy slot (see slot-kind)."
+  [cmd & {:keys [dir]}]
+  (= :heavy (slot-kind cmd :dir dir)))
 
 (defn held?
   "Whether this process already runs inside the heavy slot."
@@ -451,7 +487,8 @@
   process already holds the heavy slot or, for a screenshot, the screenshot
   slot. The wait note is read now, so it shows the queue CMD joins."
   [cmd & {:as opts}]
-  (let [kind (slot-kind cmd)
+  (let [kind (slot-kind cmd :dir (:dir opts))
+        opts (dissoc opts :dir)
         held (or (held?) (and (= :light kind) (some? (sysenv/getenv light-held-var))))]
     (if (or (nil? kind) held)
       cmd
@@ -461,7 +498,10 @@
 (defn reexec-held!
   "Unless this process already holds the slot, replace it with ARGV run in the
   slot, so a bb task such as bb test takes the slot however it was started.
-  Returns only when the slot is held."
+  Returns only when the slot is held. With run-timeout-var set, as wf sets it
+  for a self-slotted gate, ARGV gets that many seconds once it holds the slot."
   [argv]
   (when-not (held?)
-    ((requiring-resolve 'babashka.process/exec) "bash" "-c" (wrap (str/join " " (map q argv))))))
+    (let [limit (some-> (sysenv/getenv run-timeout-var) parse-long)]
+      ((requiring-resolve 'babashka.process/exec) "bash" "-c"
+       (wrap (str (when limit (str "timeout " limit " ")) (str/join " " (map q argv))))))))

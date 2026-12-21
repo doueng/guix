@@ -456,7 +456,7 @@
   (let [d (jobs-dir)
         id (str (System/currentTimeMillis) "-" (rand-int 1000))
         file #(str (fs/path d (str id %)))
-        run (heavy-command cmd)]
+        run (heavy-command cmd :dir dir)]
     (fs/create-dirs d)
     (spit (file ".cmd") cmd)
     (when-not (= run cmd) (spit (file ".run") run))

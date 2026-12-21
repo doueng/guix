@@ -212,16 +212,28 @@
           ;; Run heavy check commands under the machine-wide heavy-job slot so
           ;; concurrent Workers' wf attest gates serialize instead of thrashing
           ;; the laptop, and time only the check itself, not queue wait.
-          heavy? (and (= :heavy (heavy/slot-kind cmd)) (not (heavy/held?)))
-          {:keys [exit out err]} (if heavy?
+          ;; A check.sh marked to take the slot itself (heavy/self-marker) runs
+          ;; outside it, so an all-cached check needs no slot; the limit then
+          ;; applies once it holds the slot, and the outer timeout leaves room
+          ;; for its wait.
+          dir (or (:cwd st) (str (fs/cwd)))
+          heavy? (and (= :heavy (heavy/slot-kind cmd :dir dir)) (not (heavy/held?)))
+          self? (and (not heavy?) (not (heavy/held?)) (heavy/self-slotted? cmd :dir dir))
+          {:keys [exit out err]} (cond
+                                   heavy?
                                    (p/shell {:dir (:cwd st) :out :string :err :string :continue true}
                                             "bash" "-c" (heavy/wrap (str "timeout " limit " sh -c " (shell-quote cmd))))
+                                   self?
+                                   (p/shell {:dir (:cwd st) :out :string :err :string :continue true
+                                             :extra-env {heavy/run-timeout-var (str limit)}}
+                                            "timeout" (str (+ limit (heavy/default-timeout-s) 60)) "sh" "-c" cmd)
+                                   :else
                                    (p/shell {:dir (:cwd st) :out :string :err :string :continue true}
                                             "timeout" (str limit) "sh" "-c" cmd))
           timed-out? (= 124 exit)
           ;; The slot wrapper gave up waiting, so the check never ran: the gate
           ;; is pending, which records the attest without spending a visit.
-          queued? (and heavy? (= heavy/timeout-exit exit) (str/includes? (str err) "varv: gave up after "))
+          queued? (and (or heavy? self?) (= heavy/timeout-exit exit) (str/includes? (str err) "varv: gave up after "))
           text (str out err (when timed-out? (str "\ntimed out after " limit "s")))
           evidence (str (evidence-dir id) "/" (name phase) "-" visit "-" i ".txt")]
       (spit evidence (str "$ " cmd "\n" text "\nexit " exit "\n"))

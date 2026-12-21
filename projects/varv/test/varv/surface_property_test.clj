@@ -379,24 +379,50 @@
             parts (gen/vector (gen/tuple gen-shell-core (gen/vector (gen/elements (vec active)) 0 3)) 1 4)
             seps (gen/vector (gen/elements [" && " "; " " || " "\n" " | "]) 3)]
     (let [texts (map (fn [[[c _] ws]] (reduce #((shell-wrappers %2) %1) c ws)) parts)
-          kinds (set (map (comp second first) parts))]
+          kinds (set (map (comp second first) parts))
+          ;; Run where check.sh carries the self marker, a check.sh needs no
+          ;; slot from its caller, unless a cd (to /tmp/w) came before it.
+          self-kinds (loop [[[[c k] ws] & more] parts, cd? false, acc #{}]
+                       (if-not c
+                         acc
+                         (let [cd? (or cd? (boolean (some #{:cd} ws)))
+                               mine? (and (not cd?) (re-find #"^(\./|dev/)?check\.sh(\s|$)" c))]
+                           (recur more cd? (conj acc (if mine? :self k))))))
+          slot (fn [ks] (cond (ks :heavy) :heavy (ks :light) :light))]
       {:cmd (apply str (first texts) (mapcat vector seps (rest texts)))
-       :want (cond (kinds :heavy) :heavy (kinds :light) :light)
+       :want (slot kinds)
+       :want-self (slot self-kinds)
+       :self-skip? (contains? self-kinds :self)
        :wrapped (some (comp seq second) parts)
        :tags (set (keep #(get (first %) 2) parts))
        :reader (some (fn [[[c k] ws]] (and (nil? k) (some #(str/includes? c %) heavy-cores) (seq ws))) parts)})))
 
+(def ^:private slot-dirs
+  "Two scratch directories with a check.sh and dev/check.sh: :self's carry the
+  heavy/self-marker line, :plain's do not."
+  (delay (into {} (for [k [:self :plain]
+                        :let [d (str (fs/create-temp-dir {:prefix "varv-slot-"}))]]
+                    (do (doseq [f ["check.sh" "dev/check.sh"]]
+                          (fs/create-dirs (fs/parent (fs/path d f)))
+                          (spit (str (fs/path d f)) (str "#!/usr/bin/env snabb\n" (when (= k :self) ";; varv-heavy: self\n") "(println 1)\n")))
+                        [k d])))))
+
 (deftest property-heavy-slot-kind-and-estimate-safety
   (props/check "heavy slot-kind and estimate" 300
-               (prop/for-all [{:keys [cmd want wrapped reader tags]} (gen/frequency [[9 gen-shell-line] [1 (gen/return {:cmd nil :want nil})]])
+               (prop/for-all [{:keys [cmd want want-self self-skip? wrapped reader tags]} (gen/frequency [[9 gen-shell-line] [1 (gen/return {:cmd nil :want nil})]])
+                              self? gen/boolean
                               durations (gen/vector (gen/one-of [(gen/choose -1000 100000) (gen/return Long/MAX_VALUE)]) 0 6)
                               elapsed (gen/one-of [(gen/return nil) (gen/choose -500 200000)])
                               ahead (gen/one-of [(gen/return nil) (gen/choose -5 10)])]
-                 (let [got-slot (heavy/slot-kind cmd)
+                 (let [got-slot (heavy/slot-kind cmd :dir (@slot-dirs (if self? :self :plain)))
+                       want (if self? want-self want)
                        est (heavy/estimate {:durations durations :elapsed-ms elapsed :ahead ahead})
                        nonneg (filter #(and (number? %) (not (neg? %))) durations)]
                    (props/reached! (or want :none))
                    (props/reached! :nil-cmd (nil? cmd))
+                   (props/reached! :self-slotted-skipped (and self? self-skip?))
+                   (props/reached! :self-slotted-still-heavy (and self? self-skip? (= :heavy want)))
+                   (props/reached! :unmarked-check-heavy (and (not self?) self-skip?))
                    (props/reached! :wrapped-heavy (and wrapped (= :heavy want)))
                    (props/reached! :wrapped-reader-only (and reader (nil? want)))
                    (doseq [t [:offloaded :prints-only :flag-after-dashdash :paths-after-dashdash :script-flag :syntax-only]]
@@ -411,7 +437,7 @@
                           (and (>= (:ms est) 0)
                                (>= (:mean est) 0)
                                (= (count nonneg) (:holds est)))))))
-               :reach #{:heavy :light :none :nil-cmd :wrapped-heavy :wrapped-reader-only
+               :reach #{:heavy :light :none :nil-cmd :wrapped-heavy :self-slotted-skipped :self-slotted-still-heavy :unmarked-check-heavy :wrapped-reader-only
                         :offloaded :prints-only :flag-after-dashdash :script-flag :syntax-only :only-unslotted-variants
                         :estimate-huge :estimate-nil :estimate-present}))
 
