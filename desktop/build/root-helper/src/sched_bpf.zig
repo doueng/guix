@@ -334,7 +334,9 @@ test "class_map/cgroup_map fds follow their pins and signal a re-tag (seeded DST
                         if (was_open) reach_repin_followed += 1;
                     }
                     if (was_open and fds[0] < 0) reach_vanish_closed += 1;
-                    if (fds[0] >= 0) opened = held;
+                    // A closed pair's inodes are freed and ext4 hands their numbers to the next pins,
+                    // so only a held pair's ids say whether the next open is new.
+                    opened = held;
                 },
             }
         }
