@@ -154,8 +154,8 @@
 
 (package
   (name "pi-coding-agent")
-  (version "1.10.0")
-  (hash "1fma5a5plqml87w047cvqc54i6as0bvb2qr27s0l513z2qx1nj4a")
+  (version "1.11.0")
+  (hash "1abc30l4a981rc4sfxl3xx533vgd9bj918mp82vw5fkvm07gngfi")
   (check (github-release (repo "earendil-works/pi") (prefix "v")))
   (rebuild "home"))
 
