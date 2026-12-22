@@ -304,25 +304,32 @@
         (if (<= sb0 0)
           (do (record-bad! "scrollback-empty" (str "pane=" pid " sb_count=" sb0))
               "scrollback empty")
-          (let [;; 1) 3 tiny sub-threshold touchpad ticks (-2.0 * 0.5 = -1.0 px each -> -3 px < 12 px)
+          (let [offset #(or (:scroll_offset (pane-of (live-tabs) pid)) 0)
+                ;; 1) 3 tiny sub-threshold touchpad ticks (-2.0 * 0.5 = -1.0 px each -> -3 px < 12 px)
                 ;;    MUST NOT jump scrollback (not oversensitive).
                 ;;    Do NOT call inject-pointer! here so we also prove segel updates pointer focus
                 ;;    on axis events after keyboard tab switches!
                 r1 (segel-ctl "(do (dotimes [_ 3] (segel.core/scroll! -2.0)) :ok)")
                 _ (Thread/sleep 60)
-                off-tiny (or (:scroll_offset (pane-of (live-tabs) pid)) 0)
-                ;; 2) Real two-finger scroll-up swipe: 8 ticks of -10.0 px (-40 px after 0.5x -> ~3 lines up)
+                off-tiny (offset)
+                ;; 2) Real two-finger scroll-up swipe: 8 ticks of -10.0 px, then the lift.
+                ;; No sleep or poll below: segel flushes each tick to kaj before its ctl returns,
+                ;; and kaj reads its Wayland socket before it answers a ctl.
                 r2 (segel-ctl "(do (dotimes [_ 8] (segel.core/scroll! -10.0)) (segel.core/scroll! 0.0) :ok)")
-                _ (Thread/sleep 80)
-                off-up (or (:scroll_offset (pane-of (live-tabs) pid)) 0)
-                ;; 3) Scroll back down to bottom
-                r3 (segel-ctl "(do (dotimes [_ 12] (segel.core/scroll! 10.0)) (segel.core/scroll! 0.0) :ok)")
-                _ (Thread/sleep 80)
-                off-down (or (:scroll_offset (pane-of (live-tabs) pid)) 0)]
+                off-up (offset)
+                ;; 3) Scroll back down to bottom. The lift above may leave the view coasting on for
+                ;; a second or more, tens of lines when a loaded machine spreads the ticks over a
+                ;; few ms, so no fixed swipe is long enough. The first tick down stops the coast;
+                ;; the fingers then travel exactly the lines still above the bottom (12 px each).
+                r3 (segel-ctl "(do (segel.core/scroll! 10.0) :ok)")
+                held (offset)
+                r4 (segel-ctl (str "(do (dotimes [_ " (+ 2 (quot (+ (* 12 held) 9) 10)) "] (segel.core/scroll! 10.0)) :ok)"))
+                off-down (offset)
+                r5 (segel-ctl "(do (segel.core/scroll! 0.0) :ok)")]
             (swap! reached update :scroll inc)
             (cond
-              (or (not= :ok r1) (not= :ok r2) (not= :ok r3))
-              (do (record-bad! "scroll-did-not-move" (str "segel-ctl error: " (pr-str [r1 r2 r3])))
+              (not-every? #{:ok} [r1 r2 r3 r4 r5])
+              (do (record-bad! "scroll-did-not-move" (str "segel-ctl error: " (pr-str [r1 r2 r3 r4 r5])))
                   "scroll ctl-err")
               (pos? off-tiny)
               (do (record-bad! "scroll-oversensitive" (str "3 tiny -2px ticks moved scroll_offset=" off-tiny))
@@ -331,7 +338,7 @@
               (do (record-bad! "scroll-did-not-move" (str "pane=" pid " sb=" sb0 " off_up=" off-up))
                   "scroll stuck")
               (> off-down 0)
-              (do (record-bad! "scroll-did-not-return" (str "pane=" pid " off_down=" off-down))
+              (do (record-bad! "scroll-did-not-return" (str "pane=" pid " off_up=" off-up " held=" held " off_down=" off-down))
                   "scroll no-return")
               :else (str "scroll ok sb=" sb0 " up=" off-up))))))))
 
