@@ -705,26 +705,38 @@
 (defn- chip [current f label]
   [:button.chip {:type "button" :class (when (= f current) "on") :on {:click #(filter! f)}} label])
 
+(def toast-ms 5000)
+
 (defn- say!
-  "Send the Inbox composer's text to the Router, or to the thread it names."
+  "Send the Inbox composer's text to the Router, or to the thread it names.
+  From the phone's sheet, success closes the sheet and a toast says where the
+  text went; a failure leaves it open with the draft."
   []
-  (let [text (str/trim (get @drafts :say ""))]
+  (let [text (str/trim (get @drafts :say ""))
+        sheet? (= :say (:sheet @state))]
     (when-not (str/blank? text)
-      (swap! state assoc :saying true)
+      (swap! state assoc :saying true :say-error nil)
       (-> (request "/api/super/say" {:method "POST" :headers {"Content-Type" "application/json"}
                                      :body (js/JSON.stringify (clj->js {:id (str "s-" (random-uuid)) :text text}))})
           (.then (fn [r]
                    (swap! drafts dissoc :say)
-                   (when-let [el (.querySelector js/document ".say input")] (set! (.-value el) ""))
-                   (swap! state assoc :said (if (:thread r) (str "Sent to " (:thread r)) "Sent to the Router"))))
-          (.catch (fn [e] (swap! state assoc :inbox-error (.-message e))))
+                   (.forEach (.querySelectorAll js/document ".say input") (fn [el] (set! (.-value el) "")))
+                   (let [said (if (:thread r) (str "Sent to " (:thread r)) "Sent to the Router")]
+                     (if sheet?
+                       (let [toast {:text said}]
+                         (swap! state (fn [s] (cond-> (assoc s :toast toast) (= :say (:sheet s)) (assoc :sheet nil))))
+                         (js/setTimeout #(swap! state (fn [s] (cond-> s (identical? toast (:toast s)) (dissoc :toast)))) toast-ms))
+                       (swap! state assoc :said said)))))
+          (.catch (fn [e] (swap! state assoc (if sheet? :say-error :inbox-error) (.-message e))))
           (.finally (fn [] (swap! state assoc :saying false) (sync-inbox!)))))))
 
-(defn- say-view [{:keys [saying said]}]
+(defn- say-view [{:keys [saying said sheet]}]
   ;; Keyed, so a list that changes above it keeps this node, and its focus.
   [:form.say {:replicant/key "say" :on {:submit (fn [e] (.preventDefault e) (say!))}}
    [:input.txt {:placeholder (or said "Tell the Router…") :aria-label "Message to the Router" :enterkeyhint "send"
-                :replicant/on-mount (fn [{:replicant/keys [node]}] (set! (.-value node) (get @drafts :say "")))
+                :replicant/on-mount (fn [{:replicant/keys [node]}]
+                                      (set! (.-value node) (get @drafts :say ""))
+                                      (when (= :say sheet) (.focus node)))
                 :on {:input (fn [e] (swap! drafts assoc :say (.. e -target -value)))}}]
    [:button.send {:type "submit" :disabled saying} (if saying "…" "Send")]])
 
@@ -770,16 +782,17 @@
   "The attributes of a link to VIEW."
   [view]
   (let [hash (str "#" (name view))]
-    {:href hash :on {:click (fn [e] (.preventDefault e) (swap! state assoc :more false) (go! hash))}}))
+    {:href hash :on {:click (fn [e] (.preventDefault e) (swap! state assoc :sheet nil) (go! hash))}}))
 
 (defn- icon [shapes]
   (into [:svg {:viewBox "0 0 24 24" :fill "none" :stroke "currentColor" :stroke-width "1.75" :aria-hidden "true"}] shapes))
 
 (defn- dock-view
   "The phone's way around, at the thumb: the Inbox and the main views, and
-  the rest in a sheet over it. A thread and a session belong to the Inbox and
-  a doc to Docs, so tapping their tab climbs out of them."
-  [{:keys [view more]}]
+  the rest in a sheet over it, where the message to the Router opens too. A
+  thread and a session belong to the Inbox and a doc to Docs, so tapping
+  their tab climbs out of them."
+  [{:keys [view sheet say-error] :as s}]
   (let [here ({:thread :inbox :session :inbox :doc :docs} (first view) (first view))
         {main false extra true} (group-by #(contains? % :note) places)
         tab (fn [v label shapes]
@@ -787,18 +800,23 @@
                              (= v here) (assoc :aria-current "page"))
                (icon shapes) label])]
     [:div.dock-wrap {:replicant/key "dock"}
-     (when more
-       [:div.sheet-scrim {:on {:click #(swap! state assoc :more false)}}
-        [:nav.sheet {:aria-label "More views"}
-         (for [{:keys [view label note]} extra]
-           [:a.sheet-row (assoc (place-link view) :replicant/key label)
-            [:b label] [:span note]])]])
+     (when sheet
+       [:div.sheet-scrim {:replicant/key sheet
+                          :on {:click (fn [e] (when (= (.-target e) (.-currentTarget e)) (swap! state assoc :sheet nil)))}}
+        (if (= :say sheet)
+          [:div.sheet {:role "dialog" :aria-label "Message to the Router"}
+           (when say-error [:p.conflict say-error])
+           (say-view s)]
+          [:nav.sheet {:aria-label "More views"}
+           (for [{:keys [view label note]} extra]
+             [:a.sheet-row (assoc (place-link view) :replicant/key label)
+              [:b label] [:span note]])])])
      [:nav.dock {:aria-label "Views"}
       (tab :inbox "Inbox" [[:path {:d "M22 12h-6l-2 3h-4l-2-3H2"}] [:path {:d "M5.5 5 2 12v7h20v-7l-3.5-7z"}]])
       (for [{:keys [view label icon]} main] (tab view label icon))
-      [:button.dock-tab {:type "button" :aria-expanded (str (boolean more))
+      [:button.dock-tab {:type "button" :aria-expanded (str (= :more sheet))
                          :class (when (some #(= here (:view %)) extra) "here")
-                         :on {:click #(swap! state update :more not)}}
+                         :on {:click #(swap! state update :sheet (fn [open] (when-not (= :more open) :more)))}}
        (icon [[:path {:d "M5 12h.01M12 12h.01M19 12h.01" :stroke-width "3" :stroke-linecap "round"}]]) "More"]]]))
 
 (defn- list-view [{:keys [inbox inbox-error live] :as s}]
@@ -824,6 +842,8 @@
      (for [{:keys [section threads]} shown]
        [:div {:replicant/key section}
         (map #(row-view selected %) threads)])
+     [:button.tell {:type "button" :replicant/key "tell" :aria-label "Tell the Router" :on {:click #(swap! state assoc :sheet :say)}}
+      (icon [[:path {:d "M12 20h9"}] [:path {:d "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"}]])]
      (say-view s)]))
 
 (defonce timers (atom {}))
@@ -999,10 +1019,11 @@
                    [:button {:type "button" :disabled busy :on {:click #(post-super! id "dismiss" {:id (str "d-" (random-uuid))})}} "Dismiss"])
                  [:button {:type "button" :disabled busy :on {:click #(post-super! id "archive" {:id (str "a-" (random-uuid))})}} "Archive"]]))))]]))
 
-(defn- toast-view [{:keys [outgoing]}]
-  (when-let [[thread {:keys [label]}] (first outgoing)]
+(defn- toast-view [{:keys [outgoing toast]}]
+  (if-let [[thread {:keys [label]}] (first outgoing)]
     [:div.toast [:span "Sending " [:b label]]
-     [:button {:type "button" :on {:click #(undo! thread)}} "Undo"]]))
+     [:button {:type "button" :on {:click #(undo! thread)}} "Undo"]]
+    (when toast [:div.toast {:role "status"} [:span (:text toast)]])))
 
 (defn- empty-detail [{:keys [inbox]}]
   [:section.detail.none
@@ -1308,7 +1329,7 @@
     ;; Any way but j or k lets the list take its current order again.
     (cond @stepping (reset! stepping false)
           (:held @state) (do (swap! state dissoc :held) (sync-inbox!)))
-    (swap! state assoc :view view :more false :kept-unread {})
+    (swap! state assoc :view view :sheet nil :kept-unread {})
     (case (first view)
       :thread (do (some-> (.querySelector js/document ".list a.row.sel") (.scrollIntoView #js {:block "nearest"}))
                   (sync-thread! (second view)))

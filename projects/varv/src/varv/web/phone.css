@@ -86,13 +86,15 @@ body {
   min-height: 64px; padding: 8px 16px;
   color: var(--muted); border: 0; border-bottom: 1px solid var(--rule); font: 14px/1.3 var(--sans);
 }
+.sheet .say { position: static; border-top: 0; }
+.sheet .conflict { margin: 8px 10px 0; }
 .sheet-row:last-child { border-bottom: 0; }
 .sheet-row:active { background: var(--wheat); }
 .sheet-row b { color: var(--black); font: 400 19px/1.2 var(--serif); }
 /* On its side a phone has little height to give. */
 @media (max-height: 480px) {
   .dock-tab { flex-direction: row; gap: 6px; min-height: 44px; }
-  .sheet { display: flex; }
+  nav.sheet { display: flex; }
   .sheet-row { flex: 1; border-bottom: 0; }
 }
 .shell {
@@ -363,8 +365,8 @@ a.ref { color: var(--teal); border-bottom-color: var(--teal); }
 .live::before { content: '\25CF  '; }
 .live.off { color: var(--claret); }
 .docked .list > .chips {
-  order: 1; position: sticky; bottom: 58px; z-index: 2;
-  gap: 0; margin-top: auto; padding: 0;
+  order: 1; position: sticky; bottom: 0; z-index: 2;
+  gap: 0; padding: 0;
   background: var(--paper); border-top: 1px solid var(--black);
 }
 .docked .list > .chips .chip {
@@ -372,11 +374,22 @@ a.ref { color: var(--teal); border-bottom-color: var(--teal); }
   color: var(--muted); background: none; border: 0; border-radius: 0; font: 600 14px/1 var(--sans);
 }
 .docked .list > .chips .chip.on { color: var(--black); background: #fff; box-shadow: inset 0 -3px 0 var(--claret); }
-.docked .list > .say { order: 2; margin-top: 0; padding-top: 6px; padding-bottom: 6px; border-top: 1px solid var(--rule); }
+/* The message to the Router waits behind a round button over the filters,
+   which leaves the list the field's row. */
+.docked .list > .say { display: none; }
+.tell {
+  order: 1; position: sticky; bottom: 57px; z-index: 2;
+  flex: none; align-self: flex-end; width: 52px; height: 52px; margin: auto 14px 12px; padding: 0;
+  display: grid; place-items: center;
+  color: #fff; background: var(--teal); border: 0; border-radius: 50%; box-shadow: 0 2px 8px rgba(51, 48, 46, 0.35);
+  -webkit-tap-highlight-color: transparent;
+}
+.tell:active { background: var(--teal-dark); }
+.tell svg { width: 24px; height: 24px; }
 /* On its side the filters scroll away with the list, which needs the room. */
 @media (max-height: 480px) {
-  .docked .list > .chips { order: 0; position: static; margin-top: 0; border: 0; }
-  .docked .list > .say { margin-top: auto; }
+  .docked .list > .chips { order: 0; position: static; border: 0; }
+  .tell { bottom: 12px; }
 }
 .chips { flex: none; display: flex; gap: 8px; padding: 10px 14px 4px; overflow-x: auto; scrollbar-width: none; }
 .chip {
@@ -526,7 +539,8 @@ button:disabled { opacity: 0.5; }
 .paused { margin: 0 12px 8px; padding: 6px 10px; color: var(--ink); border: 1px dashed var(--rule); font: 14px/1.4 var(--sans); }
 .conflict { margin: 0 0 12px; padding: 8px 10px; color: var(--claret); background: #fff; border: 1px solid var(--claret); font: 15px/1.4 var(--sans); }
 .toast {
-  position: fixed; left: 10px; right: 10px; bottom: calc(env(safe-area-inset-bottom) + 62px); z-index: 5;
+  /* Under the dock's sheets (4), so it never takes a tap meant for one. */
+  position: fixed; left: 10px; right: 10px; bottom: calc(env(safe-area-inset-bottom) + 62px); z-index: 3;
   display: flex; justify-content: space-between; align-items: center; gap: 12px;
   max-width: 30rem; margin: 0 auto; padding: 8px 8px 8px 14px;
   color: #fff; background: var(--black); font: 15px/1.3 var(--sans);
