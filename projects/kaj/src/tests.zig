@@ -444,12 +444,12 @@ test "no-op resize and focus toggle avoid full-damage republish storms" {
     try std.testing.expect(pane.publishIfDue(110) == null);
 
     // Focus change updates FLAG_FOCUSED without FLAG_FULL_DAMAGE.
-    pane.setFocused(false);
+    pane.setFocused(true);
     try std.testing.expect(!pane.full_dirty);
     const gen2 = pane.publishIfDue(120) orelse return error.TestUnexpectedResult;
     try std.testing.expect(gen2 > gen1);
     const snap = sgtg2.beginRead(pane.slab_ro.?).?;
-    try std.testing.expect((snap.meta.flags & sgtg2.FLAG_FOCUSED) == 0);
+    try std.testing.expect((snap.meta.flags & sgtg2.FLAG_FOCUSED) != 0);
     try std.testing.expect((snap.meta.flags & sgtg2.FLAG_FULL_DAMAGE) == 0);
 }
 
@@ -593,58 +593,82 @@ test "smooth touchpad scroll accumulator, wheel detents, alt-screen scroll, and 
     try std.testing.expectEqualStrings("row1\nrow2 中\n", txt[0..tn]);
 }
 
-test "focus reporting (?1004) sends CSI I / CSI O on focus change" {
-    // jjui (bubbletea ReportFocus) refreshes the log on focus-in; without these reports it
-    // never auto-refreshes under kaj (T570).
+test "focus reports (?1004) property: a program that turns them on always knows whether its pane has the keyboard" {
+    // jjui refreshes its log on focus-in, and a Tern pair frames the pane the keys
+    // go to, also when the focus arrived before the program asked.
     const gpa = std.testing.allocator;
-    var fds: [2]i32 = .{ -1, -1 };
-    try std.testing.expect(@as(isize, @bitCast(std.os.linux.pipe2(&fds, .{ .NONBLOCK = true, .CLOEXEC = true }))) >= 0);
-    defer _ = std.os.linux.close(fds[0]);
-    defer _ = std.os.linux.close(fds[1]);
+    const linux = std.os.linux;
+    const base: u64 = if (sys.getenv("KAJ_PROP_SEED")) |s| try std.fmt.parseInt(u64, s, 10) else std.testing.random_seed;
+    errdefer std.debug.print("KAJ_PROP_SEED={d}\n", .{base});
+    const Op = enum { focus, ask, stop, reset, query, text };
+    var reach: struct { new_pane: usize = 0, asked_late: usize = 0, changed: usize = 0, same: usize = 0, silent: usize = 0, reset_on: usize = 0 } = .{};
 
-    var pane: vt_pane.Pane = .{};
-    try pane.initPtyVt(gpa, 1, 20, 6);
-    defer pane.deinit(gpa);
-    pane.pty_master_fd = fds[1];
-    defer pane.pty_master_fd = -1;
+    for (0..200) |case| {
+        var prng = std.Random.DefaultPrng.init(base +% case);
+        const r = prng.random();
+        var fds: [2]i32 = .{ -1, -1 };
+        try std.testing.expect(@as(isize, @bitCast(linux.pipe2(&fds, .{ .NONBLOCK = true, .CLOEXEC = true }))) >= 0);
+        defer _ = linux.close(fds[0]);
+        defer _ = linux.close(fds[1]);
+        var pane: vt_pane.Pane = .{};
+        try pane.initPtyVt(gpa, 1, 20, 6);
+        defer pane.deinit(gpa);
+        pane.pty_master_fd = fds[1];
+        defer pane.pty_master_fd = -1;
 
-    const readPipe = struct {
-        fn drain(fd: i32, out: []u8) []const u8 {
-            const rc = std.os.linux.read(fd, out.ptr, out.len);
-            const s: isize = @bitCast(rc);
-            return if (s > 0) out[0..@intCast(s)] else "";
+        var has = false; // the compositor's word; it has given none for a new pane
+        var told = false; // the compositor has said something
+        var on = false;
+        // Swarm: each case leaves some ops out, never asking.
+        var active: [@typeInfo(Op).@"enum".field_names.len]bool = undefined;
+        for (&active) |*a| a.* = r.uintLessThan(u32, 4) != 0;
+        active[@backingInt(Op.ask)] = true;
+        for (0..r.intRangeAtMost(usize, 1, 40)) |_| {
+            const op = r.enumValue(Op);
+            if (!active[@backingInt(op)]) continue;
+            var want: []const u8 = "";
+            const word: []const u8 = if (has) "\x1b[I" else "\x1b[O";
+            switch (op) {
+                .focus => {
+                    const f = r.boolean();
+                    if (on and f != has) want = if (f) "\x1b[I" else "\x1b[O";
+                    if (on and f != has) reach.changed += 1;
+                    if (on and f == has) reach.same += 1;
+                    if (!on and f != has) reach.silent += 1;
+                    has = f;
+                    told = true;
+                    pane.setFocused(f);
+                },
+                .ask => {
+                    if (!told) reach.new_pane += 1;
+                    if (has and !on) reach.asked_late += 1;
+                    on = true;
+                    want = word;
+                    pane.feedVt("\x1b[?1004h", 0);
+                },
+                .stop => {
+                    on = false;
+                    pane.feedVt("\x1b[?1004l", 0);
+                },
+                .reset => {
+                    if (on) reach.reset_on += 1;
+                    on = false;
+                    pane.feedVt("\x1bc", 0);
+                },
+                .query => {
+                    want = if (on) "\x1b[?1004;1$y" else "\x1b[?1004;2$y";
+                    pane.feedVt("\x1b[?1004$p", 0);
+                },
+                .text => pane.feedVt("row\r\n", 0),
+            }
+            var buf: [64]u8 = undefined;
+            const got: isize = @bitCast(linux.read(fds[0], &buf, buf.len));
+            try std.testing.expectEqualStrings(want, if (got > 0) buf[0..@intCast(got)] else "");
         }
-    }.drain;
-    var rbuf: [64]u8 = undefined;
-
-    // Off by default: focus changes are silent.
-    pane.setFocused(false);
-    pane.setFocused(true);
-    try std.testing.expectEqualStrings("", readPipe(fds[0], &rbuf));
-
-    pane.feedVt("\x1b[?1004$p", 0);
-    try std.testing.expectEqualStrings("\x1b[?1004;2$y", readPipe(fds[0], &rbuf));
-    pane.feedVt("\x1b[?1004h", 0);
-    try std.testing.expectEqualStrings("", readPipe(fds[0], &rbuf));
-    pane.feedVt("\x1b[?1004$p", 0);
-    try std.testing.expectEqualStrings("\x1b[?1004;1$y", readPipe(fds[0], &rbuf));
-
-    pane.setFocused(false);
-    try std.testing.expectEqualStrings("\x1b[O", readPipe(fds[0], &rbuf));
-    pane.setFocused(false); // no change, no report
-    try std.testing.expectEqualStrings("", readPipe(fds[0], &rbuf));
-    pane.setFocused(true);
-    try std.testing.expectEqualStrings("\x1b[I", readPipe(fds[0], &rbuf));
-
-    // Disabling stops reports; RIS (ESC c) resets the mode.
-    pane.feedVt("\x1b[?1004l", 0);
-    pane.setFocused(false);
-    pane.setFocused(true);
-    try std.testing.expectEqualStrings("", readPipe(fds[0], &rbuf));
-    pane.feedVt("\x1b[?1004h\x1bc", 0);
-    _ = readPipe(fds[0], &rbuf);
-    pane.setFocused(false);
-    try std.testing.expectEqualStrings("", readPipe(fds[0], &rbuf));
+    }
+    // Asked in a pane the compositor has not spoken of, asked after the focus came,
+    // changes and repeats while on, changes while off, and a reset while on.
+    try std.testing.expect(reach.new_pane > 0 and reach.asked_late > 0 and reach.changed > 0 and reach.same > 0 and reach.silent > 0 and reach.reset_on > 0);
 }
 
 test "pty.spawn strips SGTG2_SOCKET and provides fresh KAJ_NATIVE_FD socketpair" {

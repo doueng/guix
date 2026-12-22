@@ -314,7 +314,7 @@ pub const Pane = struct {
     last_pub_cy: u16 = 0,
     last_pub_cursor_vis: bool = true,
     last_pub_cursor_style: u8 = sgtg2.CURSOR_UNDERLINE,
-    last_pub_focused: bool = true,
+    last_pub_focused: bool = false,
     cells: []sgtg2.TermCell = &.{},
     alt_cells: []sgtg2.TermCell = &.{},
     row_wrapped: []bool = &.{},
@@ -351,7 +351,9 @@ pub const Pane = struct {
     resume_dirty: bool = false,
     last_value_edn: ?[]u8 = null,
     laptop_mapped: bool = true,
-    focused: bool = true,
+    /// The keyboard is here. False until the compositor says so: a pair pane opens beside
+    /// its owner, and only one of the two has it.
+    focused: bool = false,
     wl_surface_id: u32 = 0,
     pad_x: u16 = 20,
     pad_y: u16 = 16,
@@ -887,7 +889,11 @@ pub const Pane = struct {
         const changed = self.focused != f;
         self.focused = f;
         // jjui and other bubbletea apps refresh on focus-in (?1004).
-        if (changed and self.mode_focus_report) self.writeReply(if (f) "\x1b[I" else "\x1b[O");
+        if (changed and self.mode_focus_report) self.reportFocus();
+    }
+
+    fn reportFocus(self: *Pane) void {
+        self.writeReply(if (self.focused) "\x1b[I" else "\x1b[O");
     }
 
     pub fn scrollBy(self: *Pane, lines: i32) void {
@@ -2281,7 +2287,13 @@ pub const Pane = struct {
                         1003 => {
                             if (enable) self.mode_mouse_mask |= 4 else self.mode_mouse_mask &= ~@as(u8, 4);
                         },
-                        1004 => self.mode_focus_report = enable,
+                        1004 => {
+                            self.mode_focus_report = enable;
+                            // As Ghostty does: a program that asks after the focus arrived would
+                            // otherwise not know until the next change (a Tern pair drew its focus frame
+                            // on the wrong pane).
+                            if (enable) self.reportFocus();
+                        },
                         1006 => self.mode_mouse_sgr = enable,
                         1007 => self.mode_alt_scroll = enable,
                         2004 => self.mode_bracketed_paste = enable,
