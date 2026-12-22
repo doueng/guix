@@ -5,6 +5,8 @@
          '[clojure.string :as str])
 
 (def repo (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/absolutize *file*)))))))
+(babashka.classpath/add-classpath (str repo "/desktop/lib"))
+(require '[session])
 (def script (str repo "/desktop/build/segel/segel-session.scm"))
 (def failures (atom 0))
 
@@ -129,7 +131,14 @@
                   (fs/create-dirs (fs/parent f))
                   (spit f "#!/bin/sh\nexit 0\n")
                   (fs/set-posix-file-permissions f "rwxr-xr-x")))
-            bus (p/process ["dbus-daemon" "--session" "--nofork" (str "--address=unix:path=" dir "/bus")]
+            ;; test-display's bus has no portals: a document portal started here takes
+            ;; over and then unmounts the live /run/user/<uid>/doc. Chrome's sandbox
+            ;; needs Flatpak's own portal, so that one is added.
+            display-bus (str (session/runtime-dir) "/test-display/" display "/dbus")
+            flatpak-portal "org.freedesktop.portal.Flatpak.service"
+            _ (fs/create-sym-link (str display-bus "/services/" flatpak-portal)
+                                  (str "/run/current-system/profile/share/dbus-1/services/" flatpak-portal))
+            bus (p/process ["dbus-daemon" (str "--config-file=" display-bus "/session.conf") "--nofork" (str "--address=unix:path=" dir "/bus")]
                            {:env env :out :discard :err :discard})
             _ (wait-for #(fs/exists? (str dir "/bus")) 5000)
             w (p/process [session "--headless"] {:env env :dir dir :out :discard :err :discard})
