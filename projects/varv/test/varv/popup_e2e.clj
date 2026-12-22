@@ -10,11 +10,10 @@
   closes, with no desktop notification (T382: only a failed send raises
   one); ESC in Normal state closes it and keeps the draft; the next popup
   opens with that draft, and RET in Normal state sends it and removes the
-  draft. Then, under segel nested in the same display
-  (T336), three Ghostty windows in a Rex tab group with the first focused:
+  draft. Then, under a headless segel (T336), three Ghostty windows in a Rex tab group with the first focused:
   C-n from the popup leaves focus and the active tab on that first window, not
-  on the last one mapped. Then Cmd+Shift+I's path (T353) under the same
-  nested segel: varv-popup --shot pick, a drag through segel's injected
+  on the last one mapped. Then Cmd+Shift+I's path (T353) under
+  headless segel: varv-popup --shot pick, a drag through segel's injected
   pointer, the popup with the shot, C-n, and the Router's message naming a
   private PNG of the region that varv's Claude engine attaches; --shot screen
   and ESC send nothing and delete the shot. VARV_POPUP_E2E_EVIDENCE names a
@@ -94,8 +93,8 @@
     (when-not (:ok r) (println (:error r)))
     (swap! results conj (assoc r :step what))))
 
-(defn- with-nested-segel
-  "Call F with segel --nested running inside the test display:
+(defn- with-segel
+  "Call F with segel --headless running beside the test display:
   {:ctl :in-display :client-env :type! :windows :popup-id :procs}, then stop
   what it started."
   [{:keys [segel root envs]} f]
@@ -109,15 +108,14 @@
                             (concat envs extra cmd)))
         segel-env [(str "SEGEL_LISTEN_SOCKET=" sock) (str "SEGEL_SOCKET=" sock) "SEGEL_NO_AUTOSTART=1"
                    (str "RODER_SOCKET=" (fs/path root "roder.sock"))]
-        v (in-display segel-env [segel "--nested"])
+        v (in-display segel-env [segel "--headless"])
         procs (atom [v])]
     (try
       (until "segel's Wayland socket" #(string? (ctl "(System/getenv \"WAYLAND_DISPLAY\")")) :ms 20000)
       (let [wl (str "WAYLAND_DISPLAY=" (ctl "(System/getenv \"WAYLAND_DISPLAY\")"))
             client-env (conj segel-env wl)
-            ;; Keys go to segel's own virtual keyboard: through sway they reach
-            ;; nested segel under sway's keymap, which segel does not take. A
-            ;; trailing Shift tap, since a run's last key can be lost too.
+            ;; Keys go to segel's own virtual keyboard. A trailing Shift tap,
+            ;; since a run's last key can be lost too.
             type! (fn [& args] (apply td "exec" "--" "env" wl "wtype" "-k" "Shift_L" (concat args ["-k" "Shift_L"])))
             windows #(ctl "(mapv #(select-keys % [:id :class :title]) (segel.main/windows))")
             popup-id #(some (fn [w] (when (= class (:class w)) (:id w))) (windows))]
@@ -126,11 +124,11 @@
         (doseq [pr (reverse @procs)] (p/destroy-tree pr))))))
 
 (defn- segel-focus!
-  "segel --nested inside the test display, three Ghostty windows A B C made a
+  "Under segel --headless, three Ghostty windows A B C made a
   Rex tab group with A active and focused, then the popup: what is focused and
   the tab group after C-n must equal what they were before it opened."
   [{:keys [segel root said read-probe] :as opts}]
-  (with-nested-segel opts
+  (with-segel opts
     (fn [{:keys [ctl in-display client-env type! windows popup-id procs]}]
       (let [id-of (fn [title] (some #(when (= title (:title %)) (:id %)) (windows)))
             seen #(ctl "(let [st @segel.main/wm] {:focused (:focused st) :tree (get-in st [:ws-trees (:active-ws st)])})")
@@ -172,9 +170,7 @@
       [(u32 16) (u32 20)])))
 
 (defn- drag!
-  "A left-button drag in nested segel from X,Y by DX,DY (layout px), on the
-  cursor's signals as libinput feeds them: sway's seat pointer never reaches a
-  nested segel."
+  "A left-button drag in headless segel from X,Y by DX,DY (layout px)."
   [ctl x y dx dy]
   (ctl (format "(segel.core/inject-pointer! %.1f %.1f)" (double x) (double y)))
   (Thread/sleep 100)
@@ -185,14 +181,14 @@
   (ctl "(segel.core/inject-button! 272 false)"))
 
 (defn- segel-shot!
-  "Cmd+Shift+I's path under segel --nested: varv-popup --shot pick puts slurp
+  "Cmd+Shift+I's path under segel --headless: varv-popup --shot pick puts slurp
   over the screen, a drag picks a region, grim takes it over segel's
   screencopy, the popup shows it above the box, and C-n sends the words with
   the picture: the Router's message names a private PNG of the region's size
   that varv's Claude engine attaches as an image. Then --shot screen and ESC:
   nothing is sent and the shot is deleted."
   [{:keys [root said read-probe state] :as opts}]
-  (with-nested-segel opts
+  (with-segel opts
     (fn [{:keys [ctl in-display client-env type! windows popup-id procs]}]
       (let [shots (fs/path root ".local" "state" "varv" "screenshots")
             popup! (fn [mode]
@@ -226,7 +222,7 @@
           (box-ready)
           (Thread/sleep 2000)
           (when evidence
-            (td "exec" "--" "grim" (str (fs/path evidence "popup-with-shot.png"))))
+            @(in-display client-env ["grim" (str (fs/path evidence "popup-with-shot.png"))]))
           (type! "-d" "10" "what is in this picture")
           (until "the box to hold the text" #(= "what is in this picture" (:text (read-probe))) :ms 5000)
           (type! "-M" "ctrl" "n" "-m" "ctrl")
