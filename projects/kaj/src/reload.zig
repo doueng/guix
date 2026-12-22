@@ -163,7 +163,7 @@ pub const ReloadPaneRecord = extern struct {
     bg_rgba: u32 = vt.default_bg,
     cur_attrs: u32 = 0,
 
-    mode_bits: u16 = 0, // bit0=app_cursor,1=mouse_sgr,2=alt_scroll,3=bracketed_paste,4=grapheme,5=report_vis,6=inband_resize
+    mode_bits: u16 = 0, // bit0=app_cursor,1=mouse_sgr,2=alt_scroll,3=bracketed_paste,4=grapheme,5=report_vis,6=inband_resize,7=focus_report
     mode_mouse_mask: u8 = 0,
     kitty_kb_main_len: u8 = 0,
     kitty_kb_alt_len: u8 = 0,
@@ -286,6 +286,7 @@ pub fn serializeToMemfd(
         if (p.mode_grapheme) mode_bits |= 1 << 4;
         if (p.mode_report_visibility) mode_bits |= 1 << 5;
         if (p.mode_inband_resize) mode_bits |= 1 << 6;
+        if (p.mode_focus_report) mode_bits |= 1 << 7;
 
         const sb_n: usize = if (p.scrollback != null) p.sb_count else 0;
         const val_len: usize = if (p.last_value_edn) |v| v.len else 0;
@@ -449,6 +450,7 @@ pub fn deserializeFromFd(
             .mode_grapheme = (rec.mode_bits & (1 << 4)) != 0,
             .mode_report_visibility = (rec.mode_bits & (1 << 5)) != 0,
             .mode_inband_resize = (rec.mode_bits & (1 << 6)) != 0,
+            .mode_focus_report = (rec.mode_bits & (1 << 7)) != 0,
             .mode_mouse_mask = rec.mode_mouse_mask,
             .kitty_kb_main_len = @min(rec.kitty_kb_main_len, vt_pane.KITTY_KB_STACK_CAP),
             .kitty_kb_alt_len = @min(rec.kitty_kb_alt_len, vt_pane.KITTY_KB_STACK_CAP),

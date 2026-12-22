@@ -2296,7 +2296,7 @@ test "T639 property: a raised tab focuses the pane that had the keyboard last, i
 
 // Exec-reload hands a running daemon's panes to another build through a memfd. The
 // promise: that build takes the state whole (every pane's screen and scrollback
-// text, the tabs, the reload count) or refuses it with an error, which is what lets
+// text, cursor and DEC modes, the tabs, the reload count) or refuses it with an error, which is what lets
 // `kaj server --exec-reload` hand it back instead of running on a misread state.
 // Oracle: the source panes (round trip). Mutations stand for what a different or
 // broken build sees: another ABI in the header, a truncated memfd, a flipped byte.
@@ -2335,6 +2335,10 @@ fn reloadCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Rel
         if (rnd.boolean()) {
             src[i].feedVt("\x1b[?1049hon the alt screen", 0);
             reach.set(.alt_screen, true);
+        }
+        for ([_]u16{ 1, 6, 7, 25, 1000, 1002, 1003, 1004, 1006, 1007, 2004, 2027, 2033, 2048 }) |mode| {
+            var seq: [16]u8 = undefined;
+            src[i].feedVt(std.fmt.bufPrint(&seq, "\x1b[?{d}{c}", .{ mode, @as(u8, if (rnd.boolean()) 'h' else 'l') }) catch unreachable, 0);
         }
         if (src[i].sb_count == vt_pane.SCROLLBACK_LINES) reach.set(.scrollback_full, true);
         _ = tabs.strip_open(&src_strip, id, 0);
@@ -2413,12 +2417,21 @@ fn reloadCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Rel
     try std.testing.expectEqualSlices(u32, src_strip.pane_ids[0..src_strip.count], dst_strip.pane_ids[0..dst_strip.count]);
     for (0..n_panes) |i| {
         try std.testing.expectEqual(src[i].sb_count, dst[i].sb_count);
-        try std.testing.expectEqual(src[i].cur.alt_screen, dst[i].cur.alt_screen);
+        try std.testing.expectEqual(src[i].cur, dst[i].cur);
+        inline for (@typeInfo(vt_pane.Pane).@"struct".field_names) |name| {
+            if (comptime std.mem.startsWith(u8, name, "mode_")) try std.testing.expectEqual(@field(src[i], name), @field(dst[i], name));
+        }
         const want = try src[i].scrollbackText(gpa);
         defer gpa.free(want);
         const got = try dst[i].scrollbackText(gpa);
         defer gpa.free(got);
         try std.testing.expectEqualStrings(want, got);
+        // Leaving the alt screen in the new build puts the cursor where the old one would.
+        for ([_]*vt_pane.Pane{ &src[i], &dst[i] }) |p| {
+            p.pty_master_fd = -1;
+            p.feedVt("\x1b[?1049l", 0);
+        }
+        try std.testing.expectEqual([_]u16{ src[i].cur.cx, src[i].cur.cy }, [_]u16{ dst[i].cur.cx, dst[i].cur.cy });
     }
     reach.set(.whole, true);
 }
@@ -2437,6 +2450,132 @@ test "exec-reload state is taken whole or refused" {
     for (std.enums.values(ReloadReach)) |k| {
         if (!reach.get(k)) {
             std.debug.print("reload state property never reached {s}; KAJ_PROP_SEED={d}\n", .{ @tagName(k), seed });
+            return error.ReachMissed;
+        }
+    }
+}
+
+// A window is configured several times on the way to its real size: after a kaj reload
+// segel maps each one two rows taller than its tab, then shortens it, and a pair pane
+// opening takes rows from its owner. The promise: no resize loses, repeats or reorders
+// what a pane printed, new output lands after the old, and a scrolled view stays as far
+// from the bottom as it was (or as near as the shorter history allows).
+// Oracle: the printed characters, in order. Rows wrap and blank differently at each
+// size, so spaces and newlines are dropped from both sides.
+// Swarm: each case draws which steps run and how often, sizes from the boundary menu
+// (1, 2, one or two off the current size, MAX_ROWS) or the whole range, and its length.
+// Replay a failure with KAJ_PROP_SEED=<seed>.
+const ResizeReach = enum { shrink_full_screen, grow_full_screen, grow_part_screen, reflow, on_alt_screen, while_scrolled, scrolled_past_history, print_after_shrink };
+const ResizeStep = enum { print, height, width, both, same, alt, scroll };
+
+fn resizeDim(rnd: std.Random, now: u16, max: u16) u16 {
+    return switch (rnd.uintLessThan(u8, 8)) {
+        0 => 1,
+        1 => 2,
+        2 => now -| 1,
+        3 => now -| 2,
+        4 => now + 1,
+        5 => now + 2,
+        6 => max,
+        else => rnd.intRangeAtMost(u16, 1, max),
+    };
+}
+
+fn resizeCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(ResizeReach, bool)) !void {
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 1, rnd.intRangeAtMost(u16, 1, 256), rnd.intRangeAtMost(u16, 1, 60));
+    defer pane.deinit(gpa);
+    pane.enableScrollback(gpa);
+
+    var printed: std.ArrayListUnmanaged(u8) = .empty;
+    defer printed.deinit(gpa);
+    var weights: [std.enums.values(ResizeStep).len]u32 = undefined;
+    for (&weights) |*w| w.* = if (rnd.boolean()) rnd.intRangeAtMost(u32, 1, 10) else 0;
+    weights[@intFromEnum(ResizeStep.print)] +|= 1;
+
+    const steps: usize = switch (rnd.uintLessThan(u8, 3)) {
+        0 => rnd.intRangeAtMost(usize, 1, 6),
+        1 => rnd.intRangeAtMost(usize, 7, 30),
+        else => rnd.intRangeAtMost(usize, 31, 80),
+    };
+    var shrunk = false;
+    for (0..steps) |_| {
+        const offset = pane.scroll_offset;
+        const was_cols = pane.cols;
+        const was_rows = pane.rows;
+        const full = pane.cur.cy + 1 == pane.rows;
+        const step: ResizeStep = @enumFromInt(rnd.weightedIndex(u32, &weights));
+        switch (step) {
+            .print => {
+                if (shrunk) reach.set(.print_after_shrink, true);
+                // A 1-column grid spends a row per character: keep the case under the
+                // 4096-row history, which drops its oldest rows by design.
+                const lines = rnd.uintLessThan(usize, 70);
+                for (0..lines) |_| {
+                    if (printed.items.len > 3000) break;
+                    const w = rnd.uintLessThan(usize, if (rnd.uintLessThan(u8, 8) == 0) 300 else 12);
+                    const at = printed.items.len;
+                    for (0..w) |k| try printed.append(gpa, 'a' + @as(u8, @intCast((at * 7 + k) % 26)));
+                    pane.feedVt(printed.items[at..], 0);
+                    // The last line is sometimes left open, as a prompt is.
+                    if (rnd.uintLessThan(u8, 10) != 0) pane.feedVt("\r\n", 0);
+                }
+            },
+            .scroll => pane.scrollBy(rnd.intRangeAtMost(i32, -100, 100)),
+            .height, .width, .both, .same, .alt => {
+                if (step == .alt) {
+                    reach.set(.on_alt_screen, true);
+                    pane.feedVt("\x1b[?1049h\x1b[2J\x1b[HALT", 0);
+                }
+                const rows = if (step == .width or step == .same) pane.rows else resizeDim(rnd, pane.rows, sgtg2.MAX_ROWS);
+                const cols = if (step == .height or step == .same) pane.cols else resizeDim(rnd, pane.cols, 256);
+                const old_rows = pane.rows;
+                if (cols != pane.cols) {
+                    reach.set(.reflow, true);
+                } else if (rows != 0 and rows < old_rows and full) {
+                    reach.set(.shrink_full_screen, true);
+                } else if (rows > old_rows) {
+                    reach.set(if (full and pane.sb_count > 0) .grow_full_screen else .grow_part_screen, true);
+                }
+                try pane.resizeGrid(gpa, cols, rows);
+                shrunk = pane.rows < old_rows;
+                if (offset > 0) reach.set(if (offset > pane.sb_count) .scrolled_past_history else .while_scrolled, true);
+                try std.testing.expectEqual(@min(offset, pane.sb_count), pane.scroll_offset);
+                if (step == .alt) pane.feedVt("\x1b[?1049l", 0);
+            },
+        }
+        try std.testing.expect(pane.sb_count < vt_pane.SCROLLBACK_LINES);
+        const text = try pane.scrollbackText(gpa);
+        defer gpa.free(text);
+        var n: usize = 0;
+        for (text) |c| if (c != ' ' and c != '\n') {
+            text[n] = c;
+            n += 1;
+        };
+        if (std.mem.indexOfDiff(u8, printed.items, text[0..n])) |at| {
+            const lo = at -| 10;
+            std.debug.print("text changed at character {d} by step {s}, on a {d}x{d} grid now {d}x{d}: printed {d} characters ..{s}, kept {d} ..{s}\n", .{
+                at,                @tagName(step), was_cols, was_rows,             pane.cols, pane.rows,
+                printed.items.len, printed.items[lo..@min(at + 20, printed.items.len)], n,         text[@min(lo, n)..@min(at + 20, n)],
+            });
+            return error.TextChanged;
+        }
+    }
+}
+
+test "no resize loses or reorders a pane's text, or moves a scrolled view" {
+    const seed: u64 = if (sys.getenv("KAJ_PROP_SEED")) |s| try std.fmt.parseInt(u64, s, 10) else std.testing.random_seed;
+    var prng = std.Random.DefaultPrng.init(seed);
+    var reach = std.EnumArray(ResizeReach, bool).initFill(false);
+    for (0..300) |case| {
+        resizeCase(std.testing.allocator, prng.random(), &reach) catch |err| {
+            std.debug.print("resize property failed in case {d}; replay with KAJ_PROP_SEED={d}\n", .{ case, seed });
+            return err;
+        };
+    }
+    for (std.enums.values(ResizeReach)) |k| {
+        if (!reach.get(k)) {
+            std.debug.print("resize property never reached {s}; KAJ_PROP_SEED={d}\n", .{ @tagName(k), seed });
             return error.ReachMissed;
         }
     }

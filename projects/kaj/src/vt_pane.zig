@@ -1125,18 +1125,38 @@ pub const Pane = struct {
         }
     }
 
+    /// Primary-screen rows down to the last one with content or the cursor.
+    fn usedRows(self: *const Pane, cy: usize) usize {
+        const cols: usize = self.cols;
+        const rows: usize = self.rows;
+        var last: usize = cy;
+        for (0..rows) |r| {
+            const roff = r * cols;
+            if (roff + cols > self.cells.len) break;
+            for (self.cells[roff..][0..cols]) |cell| {
+                if (!isBlankCellForTrim(cell)) {
+                    last = @max(last, r);
+                    break;
+                }
+            }
+            if (r < self.row_wrapped.len and self.row_wrapped[r] and r + 1 < rows) last = @max(last, r + 1);
+        }
+        return @min(last + 1, rows);
+    }
+
     /// Resize primary/alt grids to `(new_cols, new_rows)`.
     /// On primary-screen width change, unwraps soft-wrapped lines across scrollback + screen
     /// and re-wraps to `new_cols` while preserving cursor position.
     pub fn resizeGrid(self: *Pane, gpa: std.mem.Allocator, new_cols_in: u16, new_rows_in: u16) !void {
         const new_cols: u16 = std.math.clamp(new_cols_in, 1, 256);
-        const new_rows: u16 = std.math.clamp(new_rows_in, 1, @as(u16, sgtg2.MAX_ROWS));
+        // A slab holds MAX_CELLS and segel refuses a frame that claims more.
+        const new_rows: u16 = std.math.clamp(new_rows_in, 1, @as(u16, @intCast(@min(sgtg2.MAX_ROWS, sgtg2.MAX_CELLS / new_cols))));
         if (new_cols == self.cols and new_rows == self.rows) {
             self.cur.sync_hold = false;
             return;
         }
 
-        const new_count = @min(@as(usize, new_cols) * @as(usize, new_rows), sgtg2.MAX_CELLS);
+        const new_count = @as(usize, new_cols) * @as(usize, new_rows);
         const new_cells = try gpa.alloc(sgtg2.TermCell, new_count);
         errdefer gpa.free(new_cells);
         const new_alt = try gpa.alloc(sgtg2.TermCell, new_count);
@@ -1159,45 +1179,48 @@ pub const Pane = struct {
             }
         }
 
+        // pushScrollbackRow moves a scrolled view along with new output; rows that only
+        // change place here must not, or the view runs off to the top of history.
+        const view_offset = self.scroll_offset;
+        self.scroll_offset = 0;
+
         var main_cx: u16 = if (self.cur.alt_screen) self.saved_main_cur.cx else self.cur.cx;
         var main_cy: u16 = if (self.cur.alt_screen) self.saved_main_cur.cy else self.cur.cy;
+        // Set while the cursor waits past a full row: the next character wraps. Dropped,
+        // that character would overwrite the row's last one.
+        var main_wrap = if (self.cur.alt_screen) self.saved_main_cur.pending_wrap else self.cur.pending_wrap;
 
         if (new_cols == self.cols) {
-            // Height-only change: copy primary rows directly
-            for (0..copy_rows) |r| {
-                const old_off = r * @as(usize, self.cols);
-                const new_off = r * @as(usize, new_cols);
-                if (old_off + copy_cols <= self.cells.len and new_off + copy_cols <= new_cells.len) {
-                    @memcpy(new_cells[new_off .. new_off + copy_cols], self.cells[old_off .. old_off + copy_cols]);
-                }
-                if (r < self.row_wrapped.len) new_wrapped[r] = self.row_wrapped[r];
+            // Windows get a short configure on the way to their real height (kaj reload,
+            // a segel restart, a pair pane opening), so a shrink must give its rows back:
+            // they go to scrollback, and a grow under a full screen takes them out again.
+            const cols: usize = self.cols;
+            const used = self.usedRows(main_cy);
+            const push = used -| @as(usize, new_rows);
+            const pull = if (used == self.rows and self.scrollback != null) @min(@as(usize, new_rows) -| used, self.sb_count) else 0;
+            for (0..push) |r| self.pushScrollbackRow(self.cells[r * cols ..][0..cols], self.row_wrapped[r]);
+            for (0..pull) |i| {
+                const r = pull - 1 - i;
+                self.sb_head = (self.sb_head + SCROLLBACK_LINES - 1) % SCROLLBACK_LINES;
+                self.sb_count -= 1;
+                const len = @min(cols, if (self.sb_row_lens) |lens| @as(usize, lens[self.sb_head]) else cols);
+                @memcpy(new_cells[r * cols ..][0..len], self.scrollback.?[self.sb_head * SCROLLBACK_MAX_COLS ..][0..len]);
+                new_wrapped[r] = if (self.sb_wrapped) |sw| sw[self.sb_head] else false;
             }
-            main_cx = @min(main_cx, new_cols -| 1);
-            main_cy = @min(main_cy, new_rows -| 1);
+            const keep = used - push;
+            @memcpy(new_cells[pull * cols ..][0 .. keep * cols], self.cells[push * cols ..][0 .. keep * cols]);
+            @memcpy(new_wrapped[pull..][0..keep], self.row_wrapped[push..][0..keep]);
+            main_cy = @intCast(@as(usize, main_cy) -| push + pull);
         } else {
             // Width change -> reflow primary screen + scrollback
             const old_cols: usize = self.cols;
-            const old_rows: usize = self.rows;
             const sb_n: usize = if (self.scrollback != null) self.sb_count else 0;
 
-            var last_non_blank: usize = main_cy;
-            for (0..old_rows) |r| {
-                const roff = r * old_cols;
-                if (roff + old_cols > self.cells.len) break;
-                for (0..old_cols) |c| {
-                    if (!isBlankCellForTrim(self.cells[roff + c])) {
-                        if (r > last_non_blank) last_non_blank = r;
-                        break;
-                    }
-                }
-                if (r < self.row_wrapped.len and self.row_wrapped[r] and r + 1 < old_rows and r + 1 > last_non_blank) {
-                    last_non_blank = r + 1;
-                }
-            }
-            const active_screen_rows = @min(last_non_blank + 1, old_rows);
+            const active_screen_rows = self.usedRows(main_cy);
             const total_in_rows = sb_n + active_screen_rows;
             const cursor_in_row: usize = sb_n + @min(@as(usize, main_cy), active_screen_rows -| 1);
-            const cursor_in_col: usize = @min(@as(usize, main_cx), old_cols -| 1);
+            const cursor_in_col: usize = @min(@as(usize, main_cx), old_cols -| 1) + @intFromBool(main_wrap);
+            main_wrap = false;
 
             const OutRow = struct {
                 start: usize,
@@ -1336,6 +1359,7 @@ pub const Pane = struct {
                         if (!cursor_found and cl >= para_cells.items.len) {
                             new_cursor_row = out_rows.items.len;
                             new_cursor_col = @min(col, nc -| 1);
+                            main_wrap = col == nc and self.cur.auto_wrap;
                             cursor_found = true;
                         }
                     }
@@ -1390,15 +1414,17 @@ pub const Pane = struct {
         self.rows = new_rows;
         self.sel_active = false;
         self.sel_has_range = false;
-        self.scroll_offset = @min(self.scroll_offset, self.sb_count);
+        self.scroll_offset = @min(view_offset, self.sb_count);
         vt.cursor_resize(&self.cur, new_cols, new_rows);
         vt.cursor_resize(&self.saved_main_cur, new_cols, new_rows);
         if (self.cur.alt_screen) {
             self.saved_main_cur.cx = main_cx;
             self.saved_main_cur.cy = main_cy;
+            self.saved_main_cur.pending_wrap = main_wrap;
         } else {
             self.cur.cx = main_cx;
             self.cur.cy = main_cy;
+            self.cur.pending_wrap = main_wrap;
         }
         self.resetTabstops();
         self.full_dirty = true;
@@ -2111,7 +2137,7 @@ pub const Pane = struct {
     }
 
     fn scrollRegionUp(self: *Pane, top: u16, bottom: u16, count_in: u16) void {
-        if (bottom <= top) return;
+        if (bottom < top) return;
         const c: usize = self.cur.cols;
         const region_rows: usize = @as(usize, bottom - top) + 1;
         const n: usize = @min(@max(@as(usize, count_in), 1), region_rows);
@@ -2297,6 +2323,11 @@ pub const Pane = struct {
                                 self.cur.alt_screen = false;
                                 self.saved_state = self.saved_main_state;
                                 self.restoreCursorState();
+                                // saved_state keeps where the cursor was before any resize, and
+                                // a reload drops it; saved_main_cur follows both.
+                                self.cur.cx = self.saved_main_cur.cx;
+                                self.cur.cy = self.saved_main_cur.cy;
+                                self.cur.pending_wrap = self.saved_main_cur.pending_wrap;
                                 self.clearSelection();
                                 self.full_dirty = true;
                             }
