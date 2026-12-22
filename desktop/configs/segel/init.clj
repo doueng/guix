@@ -45,7 +45,7 @@
         deref
         (apply [{:size 20.0
                  :hide-on-type true
-                 :hide-idle-ms 0}]))
+                 :hide-idle-ms 3000}]))
 
 (let [wallpaper (str (System/getenv "HOME") "/.config/segel/wallpaper.jpg")]
   (when (fs/exists? wallpaper)
