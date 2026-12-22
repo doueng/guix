@@ -34,7 +34,11 @@
                             (json/parse-string (let [r (ctl [:hyprctl "clients"])] (if (string? r) r (json/generate-string r))) true)))
       stashed #(vec (filter (fn [w] (= class (:class w))) (ctl '(segel.main/stashed))))
       warm (p/process {:out :discard :err (str tmp "/warm.err")} "test-display" "--name" display "exec" "--"
-                      "env" (str "SEGEL_SOCKET=" (:socket v)) (str "WAYLAND_DISPLAY=" (:wayland v))
+                      "env" (str "SEGEL_SOCKET=" (:socket v))
+                      ;; A private runtime dir keeps the real session's warm lock out of
+                      ;; the test; the Wayland socket then needs its absolute path.
+                      (str "XDG_RUNTIME_DIR=" tmp)
+                      (str "WAYLAND_DISPLAY=" (str (System/getenv "XDG_RUNTIME_DIR") "/" (:wayland v)))
                       (str root "/desktop/bin/varv-popup") "--warm")
       results (atom [])]
   (try
