@@ -132,7 +132,7 @@
             bus (p/process ["dbus-daemon" "--session" "--nofork" (str "--address=unix:path=" dir "/bus")]
                            {:env env :out :discard :err :discard})
             _ (wait-for #(fs/exists? (str dir "/bus")) 5000)
-            w (p/process [session "--nested"] {:env env :dir dir :out :discard :err :discard})
+            w (p/process [session "--headless"] {:env env :dir dir :out :discard :err :discard})
             segel-log (str dir "/state/segel/segel.log")
             up? (wait-for #(and (fs/exists? segel-log) (str/includes? (slurp segel-log) "segel ready")) 15000)
             ctl (fn [expr] (:out (p/sh {:env env} (str pkg "/bin/segel") "ctl" expr)))]

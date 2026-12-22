@@ -5,12 +5,9 @@
   #:use-module (guix gexp)
   #:use-module (guix packages))
 
-;; Flip to #f for one-line rollback to wlroots segel.
-(define %segel-native? #t)
-
 (define segel-build
   (checkout-package "segel" (checkout-dir "SEGEL_DIR" "segel")
-                    #:symbol (and %segel-native? 'segel-native)))
+                    #:symbol 'segel))
 
 (define-public segel
   (package

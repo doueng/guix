@@ -41,9 +41,9 @@ const script = join(sdir, 'start.sh');
 const VKBD = process.env.VKBD || join(process.env.HOME, 'projects/segel/build/vkbd_hold');
 if (!existsSync(VKBD)) { console.log(`chrome-segel-e2e: skipped, no ${VKBD} (build segel's test/vkbd_hold.c, or set VKBD)`); process.exit(77); }
 writeFileSync(script, `#!/bin/sh
-export XDG_CONFIG_HOME='${cfg}' XDG_STATE_HOME='${sdir}/state' SEGEL_LISTEN_SOCKET='${socket}' RODER_SOCKET='${sdir}/roder.sock'
+export XDG_CONFIG_HOME='${cfg}' XDG_STATE_HOME='${sdir}/state' SEGEL_LISTEN_SOCKET='${socket}' RODER_SOCKET='${sdir}/roder.sock' SEGEL_DBUS=1
 export PATH='${ROOT}/desktop/bin':"$PATH" EXT_RELOAD_PORT='${PORT}'
-exec dbus-run-session -- '${segelBin}' --nested
+exec dbus-run-session -- '${segelBin}' --headless
 `);
 chmodSync(script, 0o755);
 
@@ -66,19 +66,19 @@ const pick = async (query, expectLabel) => {
 };
 const shot = (name) => {
   const f = join(SHOTS || tmp, `${name}.png`);
-  td('exec', '--', 'grim', f);
+  td('exec', '--', 'env', `WAYLAND_DISPLAY=${wayland}`, 'grim', f);
   return f;
 };
 const notes = () => ctlJson('(mapv #(select-keys % [:summary :body]) (segel.main/notification-history))');
 
 const hub = spawn('bb', [join(ROOT, 'desktop/bin/ext-reload'), 'serve'], { env: hubEnv, stdio: ['ignore', 'ignore', 'inherit'] });
-let chrome, segel, term, kbd;
+let chrome, segel, term, kbd, wayland;
 try {
   if (SHOTS) mkdirSync(SHOTS, { recursive: true });
   if (td('--size', '1600x1000', 'start').status !== 0) throw new Error('test-display would not start');
   const denv = Object.fromEntries(td('exec', '--', 'env').stdout.split('\n').map((l) => l.split(/=(.*)/s)).filter((kv) => kv.length > 1));
   segel = spawn('test-display', ['--name', DISPLAY, 'exec', '--', script], { stdio: ['ignore', openSync(segelOut, 'w'), openSync(segelOut, 'a')] });
-  const wayland = await until(() => (existsSync(segelOut) && /WAYLAND_DISPLAY=(\S+)/.exec(readFileSync(segelOut, 'utf8'))?.[1]), 20000);
+  wayland = await until(() => (existsSync(segelOut) && /WAYLAND_DISPLAY=(\S+)/.exec(readFileSync(segelOut, 'utf8'))?.[1]), 20000);
   await until(() => existsSync(socket), 10000);
   check('the nested segel starts with this init.clj', wayland && ctl('(some? (resolve (quote user.config/open-chrome-palette!)))') === 'true', readFileSync(segelOut, 'utf8').slice(-400));
   const clientEnv = { ...process.env, WAYLAND_DISPLAY: wayland, XDG_RUNTIME_DIR: denv.XDG_RUNTIME_DIR, TEST_DISPLAY: denv.TEST_DISPLAY };
