@@ -63,6 +63,9 @@
          test:detail-layout-e2e {:doc "The thread page at three phone widths, a notched iPhone upright and on its side, a laptop and a narrow laptop window, light and dark, in headless Chrome over a thread of unbroken words, long URLs, code and wide tables: nothing runs off or is clipped, thumb-sized controls, WCAG contrast, no faked bold or italic, tabular figures, a readable measure, the safe area, no motion when reduced motion is asked for. Not in bb test. VARV_E2E_SHOTS names the screenshot directory."
                                  :requires ([varv.detail-layout-e2e])
                                  :task (varv.detail-layout-e2e/-main)}
+         test:thumb-reach-e2e {:doc "The phone's dock in headless Chrome as an iPhone upright, on its side and small: a seeded random walk by touch over every view against a model of the history; each tap leads where it says, every view ends at the dock, the dock clears the home indicator, and controls are 44 px high. A laptop has no dock. Not in bb test. VARV_E2E_SEED replays a walk, VARV_E2E_SHOTS names the screenshot directory."
+                               :requires ([varv.thumb-reach-e2e])
+                               :task (varv.thumb-reach-e2e/-main)}
          test:inbox-keys-e2e {:doc "The Inbox's keys and font (T595) in headless Chrome at a laptop's size against a throwaway controller: j and k open the next and previous thread one row a press, and the page is in JetBrains Mono. Not in bb test. VARV_E2E_SHOTS names the screenshot directory."
                               :requires ([varv.inbox-keys-e2e])
                               :task (varv.inbox-keys-e2e/-main)}

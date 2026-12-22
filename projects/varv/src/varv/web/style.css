@@ -59,6 +59,8 @@ body {
   -webkit-text-size-adjust: 100%;
 }
 #app { height: 100%; }
+/* The phone's dock; here the Inbox's header holds its links. */
+.dock-wrap { display: none; }
 .shell {
   display: flex;
   flex-direction: column;

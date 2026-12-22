@@ -358,7 +358,7 @@
   (let [h (str/replace (str hash) #"^#" "")]
     (cond (re-matches #"T\d+" h) [:thread h]
           (= h "router") [:router]
-          (str/starts-with? h "s/") [:session (subs h 2)]
+          (str/starts-with? h "s/") [:session (not-empty (subs h 2))]
           (re-matches #"jj(/.*)?" h) [:jj (subs h 2)]
           (re-matches #"term(/.*)?" h) [:term (subs h 4)]
           (= h "docs") [:docs]
@@ -371,8 +371,10 @@
 (defn go!
   "Open HASH as a new history entry, so the phone's back button returns."
   [hash]
-  (swap! depth inc)
-  (set! (.-hash js/location) hash))
+  ;; The hash already shown adds no history entry, so it must not count as one.
+  (when (not= hash (.-hash js/location))
+    (swap! depth inc)
+    (set! (.-hash js/location) hash)))
 
 (defn back!
   "Back to where the page came from, else to HASH, the inbox by default."
@@ -568,6 +570,16 @@
   (swap! link assoc :tries 0)
   (connect!))
 
+(defn- hang-up!
+  "The page is being left. The browser may keep it whole for the way back, its
+  stream open with it, and six of those use up the connections it allows one
+  server, so the page shown next could fetch nothing. pageshow reconnects."
+  []
+  (let [{:keys [es timer]} @link]
+    (js/clearTimeout timer)
+    (some-> es .close)
+    (swap! link assoc :es nil :timer nil)))
+
 (defn- watch-link!
   "Reconnect when the stream has been quiet too long to be alive."
   []
@@ -745,6 +757,51 @@
       (if (pos? step) (first v) (peek v))
       (get v (+ i step)))))
 
+(def places
+  "The views besides the Inbox, in order: the desktop links them from the
+  Inbox's header, the phone from its dock, those with a :note under More."
+  [{:view :session :label "Sessions" :icon [[:path {:d "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"}]]}
+   {:view :router :label "Router" :icon [[:rect {:x 3 :y 4 :width 18 :height 16}] [:path {:d "M12 4v16"}]]}
+   {:view :docs :label "Docs" :icon [[:path {:d "M4 6h16M4 12h16M4 18h10"}]]}
+   {:view :jj :label "jj" :note "Changes in every repo"}
+   {:view :term :label "Term" :note "Terminal panes"}
+   {:view :laptop :label "Laptop" :note "Uptime and reboot"}])
+
+(defn- place-link
+  "The attributes of a link to VIEW: a session's names the one last shown."
+  [{:keys [current agents]} view]
+  (let [hash (if (= :session view) (str "#s/" (or current (:id (first agents)))) (str "#" (name view)))]
+    {:href hash :on {:click (fn [e] (.preventDefault e) (swap! state assoc :more false) (go! hash))}}))
+
+(defn- icon [shapes]
+  (into [:svg {:viewBox "0 0 24 24" :fill "none" :stroke "currentColor" :stroke-width "1.75" :aria-hidden "true"}] shapes))
+
+(defn- dock-view
+  "The phone's way around, at the thumb: the Inbox and the main views, and
+  the rest in a sheet over it. A thread belongs to the Inbox and a doc to
+  Docs, so tapping their tab climbs out of them."
+  [{:keys [view more] :as s}]
+  (let [here ({:thread :inbox :doc :docs} (first view) (first view))
+        {main false extra true} (group-by #(contains? % :note) places)
+        tab (fn [v label shapes]
+              [:a.dock-tab (cond-> (assoc (place-link s v) :replicant/key label)
+                             (= v here) (assoc :aria-current "page"))
+               (icon shapes) label])]
+    [:div.dock-wrap {:replicant/key "dock"}
+     (when more
+       [:div.sheet-scrim {:on {:click #(swap! state assoc :more false)}}
+        [:nav.sheet {:aria-label "More views"}
+         (for [{:keys [view label note]} extra]
+           [:a.sheet-row (assoc (place-link s view) :replicant/key label)
+            [:b label] [:span note]])]])
+     [:nav.dock {:aria-label "Views"}
+      (tab :inbox "Inbox" [[:path {:d "M22 12h-6l-2 3h-4l-2-3H2"}] [:path {:d "M5.5 5 2 12v7h20v-7l-3.5-7z"}]])
+      (for [{:keys [view label icon]} main] (tab view label icon))
+      [:button.dock-tab {:type "button" :aria-expanded (str (boolean more))
+                         :class (when (some #(= here (:view %)) extra) "here")
+                         :on {:click #(swap! state update :more not)}}
+       (icon [[:path {:d "M5 12h.01M12 12h.01M19 12h.01" :stroke-width "3" :stroke-linecap "round"}]]) "More"]]]))
+
 (defn- list-view [{:keys [inbox inbox-error live agents] :as s}]
   (let [f (:filter s "all")
         items (:needs-you inbox)
@@ -754,15 +811,8 @@
     [:section.list
      [:header.lh
       [:h1 "varv"]
-      (when (seq agents)
-        [:a.link {:href (str "#s/" (:id (first agents)))
-                  :on {:click (fn [e] (.preventDefault e) (go! (str "#s/" (or (:current s) (:id (first agents))))))}}
-         "Sessions"])
-      [:a.link {:href "#router" :on {:click (fn [e] (.preventDefault e) (go! "#router"))}} "Router"]
-      [:a.link {:href "#docs" :on {:click (fn [e] (.preventDefault e) (go! "#docs"))}} "Docs"]
-      [:a.link {:href "#jj" :on {:click (fn [e] (.preventDefault e) (go! "#jj"))}} "jj"]
-      [:a.link {:href "#term" :on {:click (fn [e] (.preventDefault e) (go! "#term"))}} "Term"]
-      [:a.link {:href "#laptop" :on {:click (fn [e] (.preventDefault e) (go! "#laptop"))}} "Laptop"]
+      (for [{:keys [view label]} places :when (or (not= :session view) (seq agents))]
+        [:a.link (merge {:replicant/key label} (place-link s view)) label])
       (live-view live)]
      [:div.chips (chip f "all" "All") (chip f "you" "Needs you") (chip f "backlog" "Backlog") (chip f "archived" "Archived")]
      (when-let [l (get-in inbox [:router :line])] [:p.paused l])
@@ -1142,7 +1192,7 @@
              (when (and machine (not can-reboot)) [:p.muted "No root helper on this machine."])])
       [:p.muted "Without the page: " [:code.path "ssh asahi-guix touch /run/root-helper/requests/reboot"]]]]))
 
-(defn- app-view [{:keys [view] :as s}]
+(defn- place-view [{:keys [view] :as s}]
   (case (first view)
     :session (session-view s)
     :router (router-view s)
@@ -1156,6 +1206,14 @@
        (list-view s)
        (if id (detail-view s id) (empty-detail s))
        (toast-view s)])))
+
+(defn- app-view
+  "The view, over the phone's dock. Term's own keys take the thumb's place, so
+  it has none."
+  [{:keys [view] :as s}]
+  (if (= :term (first view))
+    [:div.frame (place-view s)]
+    [:div.frame.docked (place-view s) (dock-view s)]))
 
 ;; Dragging must not repaint the page, so the touch lives outside `state`.
 (defonce touch (atom nil))
@@ -1251,14 +1309,14 @@
     ;; Any way but j or k lets the list take its current order again.
     (cond @stepping (reset! stepping false)
           (:held @state) (do (swap! state dissoc :held) (sync-inbox!)))
-    (swap! state assoc :view view :kept-unread {})
+    (swap! state assoc :view view :more false :kept-unread {})
     (case (first view)
       :thread (do (some-> (.querySelector js/document ".list a.row.sel") (.scrollIntoView #js {:block "nearest"}))
                   (sync-thread! (second view)))
-      :session (do (swap! state assoc :current (second view))
+      :session (do (some->> (second view) (swap! state assoc :current))
                    (to-bottom!)
                    (sync-agents!)
-                   (sync-conversation! (second view)))
+                   (some-> (second view) sync-conversation!))
       :router (do (to-bottom!) (sync-conversation! router-id))
       :docs (sync-docs!)
       :laptop (sync-machine!)
@@ -1320,6 +1378,7 @@
     ;; new stream's opening refetches what changed.
     (.addEventListener js/document "visibilitychange" #(when-not (.-hidden js/document) (kick!)))
     (.addEventListener js/window "pageshow" #(when (.-persisted %) (kick!)))
+    (.addEventListener js/window "pagehide" hang-up!)
     (.addEventListener js/window "online" #(kick!))
     (.addEventListener js/window "offline" #(swap! state assoc :live false))
     (doseq [[event handler] {"touchstart" touch-start "touchmove" touch-move
