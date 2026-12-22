@@ -1,0 +1,21 @@
+{
+  "$schema": "https://pi.dev/schemas/models.schema.json",
+  "providers": {
+    "openrouter": {
+      "models": [
+        {
+          "id": "juice/juice-1",
+          "name": "MagicPath: Juice 1",
+          "api": "openai-completions",
+          "baseUrl": "https://openrouter.ai/api/v1",
+          "reasoning": false,
+          "input": ["text", "image"],
+          "cost": { "input": 3.2, "output": 17.6, "cacheRead": 0, "cacheWrite": 0 },
+          "contextWindow": 32000,
+          "maxTokens": 28800,
+          "samplingParams": { "tools": [] }
+        }
+      ]
+    }
+  }
+}
