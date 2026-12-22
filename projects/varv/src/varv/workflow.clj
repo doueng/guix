@@ -627,6 +627,17 @@
     (when (seq parts)
       (str "\n\nPre-bundled review packet:\n\n" (str/join "\n\n" parts)))))
 
+(defn re-review-note
+  "The brief section for a re-review: the last failed verdict recorded for
+  PHASE in VERDICTS, so the reviewer checks those blockers first and does not
+  re-derive a whole new list. Nil when no review has failed yet."
+  [verdicts phase]
+  (when-let [prev (last (filter #(and (= phase (:phase %)) (= :fail (:verdict %)) (string? (:note %))) verdicts))]
+    (str "This is a re-review. The last review failed with the note below. First check each blocker it names is fixed. "
+         "Fail again only for a blocker still unfixed, or for a defect the new diff introduces that you show with a command or a quoted line; "
+         "a first review was exhaustive, so do not widen the scope.\n\nPrevious failed review:\n"
+         (cap-text (:note prev) 6000 "previous note") "\n\n")))
+
 (defn review!
   "Runs a fresh varv conversation that judges the current verdict gate, then records its verdict.
   The reviewer shares no context with the agent that did the work."
@@ -646,6 +657,7 @@
                             {:findings findings})))
         dir (str (run-dir id) "/reviews/" (name phase) "-" visit "-" (System/currentTimeMillis))
         brief (str "You are an independent reviewer. Judge one claim. Do not change any files.\n\n"
+                   (re-review-note (:verdicts st) phase)
                    "Criteria: " (:criteria gate) "\n"
                    "Task: " (:task st) "\n"
                    "Repo: " (:cwd st) "\n"

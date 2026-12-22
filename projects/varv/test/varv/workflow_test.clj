@@ -245,7 +245,7 @@
     (is (= 1 (:visit j)))
     (is (= [1 1 0] (map :visits (:phases j))))
     (is (= ["command `snabb test`" "added comments say why, not what (wf comments)"] (:gates (first (:phases j)))))
-    (is (= ["artifact verify.html"] (:gates (second (:phases j)))))))
+    (is (= ["artifact verify.md"] (:gates (second (:phases j)))))))
 
 (def ^:private shipped
   [:bug-fix :change :investigation :quick :skill-review])
@@ -349,6 +349,20 @@
                         :multi-gate-fail-outranks-pending :cascaded-fail-noop :pending-noop
                         :entered-next :reached-done :reached-block}))
 
+(deftest ^:prop re-review-note-quotes-the-last-failed-verdict-of-the-phase
+  (props/check "re-review note" 200
+               (prop/for-all [vs (gen/vector (gen/hash-map :phase (gen/elements [:review :diagnose])
+                                                           :verdict (gen/elements [:pass :fail])
+                                                           :note (gen/fmap #(str "note-" %) gen/nat))
+                                             0 8)
+                              phase (gen/elements [:review :diagnose])]
+                 (let [expected (last (filter #(and (= phase (:phase %)) (= :fail (:verdict %))) vs))
+                       out (#'wf/re-review-note vs phase)]
+                   (if expected
+                     (and (str/includes? out (str (:note expected) "\n")) (str/includes? out "re-review"))
+                     (nil? out))))
+               :reach #{}))
+
 (defn- check-gates
   "Where #'wf/run-gates and a model of the artifact and verdict gates disagree, or nil.
   The model: an artifact passes when its file exists and is not empty; the verdict
@@ -448,7 +462,7 @@
   (let [repo (buggy-repo)
         id (wf/start! :change {:cwd repo :task "t" :check "true"})]
     (is (= [:implement 1] (at id)) "change starts at the work; shape.md is no gate")
-    (evidence! id "verify.html" "<p>seen</p>")
+    (evidence! id "verify.md" "<p>seen</p>")
     (let [r (wf/attest! id "done, verified")]
       (is (= [[:implement :pass] [:verify :pass] [:review :pending]] (mapv (juxt :phase :outcome) (:steps r))))
       (is (= :pending (:outcome r)))
@@ -462,7 +476,7 @@
         id (wf/start! :change {:cwd repo :task "t" :check "true"})
         r (wf/attest! id "implemented")]
     (is (= [[:implement :pass] [:verify :fail]] (mapv (juxt :phase :outcome) (:steps r))))
-    (is (= [:verify 1] (at id)) "verify.html was missing, but the cascaded fail did not re-enter verify")
+    (is (= [:verify 1] (at id)) "verify.md was missing, but the cascaded fail did not re-enter verify")
     (is (= :fail (:outcome (wf/attest! id "still nothing"))))
     (is (= [:verify 2] (at id)) "an attest made in verify fails as before")
     (let [out (cli "attest" id "--claim" "again")]
@@ -473,13 +487,13 @@
         ordered {:workflow :change :requires [:check] :start :shape
                  :phases {:shape {:brief "Name the shape." :gates [{:kind :artifact :path "shape.md"}] :next :implement}
                           :implement {:brief "Implement." :gates [{:kind :command :cmd :check :expect :zero}] :next :verify}
-                          :verify {:brief "Verify." :gates [{:kind :artifact :path "verify.html"}] :next nil}}}
+                          :verify {:brief "Verify." :gates [{:kind :artifact :path "verify.md"}] :next nil}}}
         id (with-redefs [wf/load-workflow (constantly ordered)] (wf/start! :change {:cwd repo :task "t" :check "true"}))]
     (evidence! id "shape.md" "s")
-    (evidence! id "verify.html" "v")
+    (evidence! id "verify.md" "v")
     (is (= [:shape] (mapv :phase (:steps (wf/attest! id "shape")))) "no :cascade, so one phase per attest")
     (is (= [:implement 1] (at id)))
-    (is (= [:implement] (mapv :phase (:steps (wf/attest! id "implemented")))) "verify.html is ready, but the run still stops at verify")
+    (is (= [:implement] (mapv :phase (:steps (wf/attest! id "implemented")))) "verify.md is ready, but the run still stops at verify")
     (is (= [:verify 1] (at id)))
     (wf/attest! id "verified")
     (is (= :done (:status (wf/status id))))))
@@ -627,7 +641,7 @@
         id (wf/start! :change {:cwd repo :task "t" :check "true"})
         script (str (fs/path (fs/create-temp-dir {:prefix "wf-script"}) "script.edn"))
         attempt (fn [f] (try (f) (catch clojure.lang.ExceptionInfo e (ex-message e))))]
-    (evidence! id "verify.html" "<p>seen</p>")
+    (evidence! id "verify.md" "<p>seen</p>")
     (loop [[[op v :as step] & more] steps
            m {:now {:file 1 :evidence nil} :phase :implement :visit 1 :status :active}]
       (when (and step (= :active (:status m)))
@@ -731,7 +745,7 @@
         script (str (fs/path (fs/create-temp-dir {:prefix "wf-rev-pkt"}) "script.edn"))]
     (spit script (pr-str ["VERDICT: pass\nPre-bundled diff and gate log look sound."]))
     (evidence! id "shape.md" "Boundary: a.txt carries v2-fixed")
-    (evidence! id "verify.html" "<h1>verified</h1>")
+    (evidence! id "verify.md" "<h1>verified</h1>")
     (is (= :pending (:outcome (wf/attest! id "done"))))
     (let [review (wf/review! id :model (str "script/" script))
           msgs (apply str (map #(slurp (str %)) (fs/glob (fs/parent (:evidence (wf/status id))) "reviews/*/messages.jsonl")))]

@@ -95,7 +95,7 @@ agentic-pbt measures branch coverage of a generator. A reach claim states the co
 
 ## 6. Prove the property can fail
 
-Before trusting a new or changed property, plant one realistic bug that it targets: an off-by-one at a limit you named, a dropped event, a missed reset, a swapped branch. Run the property, check that it fails for the predicted reason with a small shrunk case, then revert. Record the planted bug, the seed and the shrunk case in verify.html.
+Before trusting a new or changed property, plant one realistic bug that it targets: an off-by-one at a limit you named, a dropped event, a missed reset, a swapped branch. Run the property, check that it fails for the predicted reason with a small shrunk case, then revert. Record the planted bug, the seed and the shrunk case in verify.md.
 
 When it survives, decide which is weak:
 
@@ -126,7 +126,7 @@ Apply this to any diff that adds or changes **any test file or `.qnt` spec**. A 
 1. **Promise:** the test states a promise users rely on, and it does not recompute the result with the code under test.
 2. **Oracle:** the oracle is independent (model, differential, round trip, metamorphic) or a stated invariant, and it checks after every step where state evolves.
 3. **Exploration:** the generators vary policy per case (action subset and weights, length across magnitudes), use boundary menus tied to the code's constants, and include invalid, empty and absent inputs. Any filter matches a physical constraint, not an assumption.
-4. **Reach:** the states the promise is about are shown to occur (reach claims, or a coverage measure in verify.html), and the gate's trial count reaches them.
+4. **Reach:** the states the promise is about are shown to occur (reach claims, or a coverage measure in verify.md), and the gate's trial count reaches them.
 5. **Replay:** randomness comes only from generators, a failure prints the seed and the shrunk input, and one variable replays it.
-6. **Can fail:** verify.html shows a planted realistic bug caught with a small shrunk case, or the reason no plant is possible.
+6. **Can fail:** verify.md shows a planted realistic bug caught with a small shrunk case, or the reason no plant is possible.
 7. **Placement:** functional properties run in the gate within seconds, and long soaks stay manual with their command named.

@@ -303,7 +303,7 @@
   with a brief built from them (model/accept-plan). Its repo and check come
   from the source thread's last Worker unless :project or :repo say otherwise.
   Low/medium follow-ups with a check default to the lightweight :quick workflow
-  (no verify.html or separate Opus review), while :high items default to :change;
+  (no verify.md or separate Opus review), while :high items default to :change;
   all-:low accepts also use policy's :quick-model when allowed in :worker-models.
   The start records the items accepted in the same commit, so a refused start
   accepts nothing; a new thread and its start are first decided on a copy of
