@@ -147,30 +147,39 @@
             :stale-holder-file-beside-a-waiter}
    :explain (fn [c] (run-case c))))
 
-(def ^:private gen-queue-case
+(defn- gen-queue-command [op]
+  (case op
+    :arrive (gen/return [:arrive])
+    :race (gen/elements [[:race :end] [:race :room]])
+    :end (gen/tuple (gen/return :end) (gen/elements [:oldest :newest]))
+    :kill (gen/tuple (gen/return :kill) (gen/choose 0 3))
+    :room (gen/tuple (gen/return :room) gen/boolean)
+    :linger (gen/return [:linger])))
+
+(defn- gen-queue-case
   "Commands for one queue: a job arrives, the oldest or newest running job ends,
   the Nth waiter is killed, memory opens or closes for a second job, or the
   waiters wait past the 2 s after which the first in line tries the slots
   again. Which commands occur and how often is drawn per case; it starts with
-  one job running and a few waiting, since an empty queue has no order. :race
-  before an arrival makes it arrive without letting the queue settle first."
+  all the jobs memory allows running and a few waiting, since an empty queue
+  has no order. :race before an arrival makes it arrive without letting the
+  queue settle first.
+  AIM, when given, is a command to run first, while those few still wait."
+  [aim]
   (gen/let [active (gen/not-empty (gen/set (gen/elements [:arrive :race :end :kill :room :linger])))
             weights (gen/vector (gen/choose 1 5) (count active))
             waiting (gen/choose 1 4)
             room (gen/frequency [[3 (gen/return false)] [1 (gen/return true)]])
+            aimed (if aim (gen/vector (gen-queue-command aim) 1) (gen/return []))
             steps (gen/vector
-                   (gen/frequency
-                    (mapv (fn [w a]
-                            [w (case a
-                                 :arrive (gen/return [:arrive])
-                                 :race (gen/elements [[:race :end] [:race :room]])
-                                 :end (gen/tuple (gen/return :end) (gen/elements [:oldest :newest]))
-                                 :kill (gen/tuple (gen/return :kill) (gen/choose 0 3))
-                                 :room (gen/tuple (gen/return :room) gen/boolean)
-                                 :linger (gen/return [:linger]))])
-                          weights (vec active)))
+                   (gen/frequency (mapv (fn [w op] [w (gen-queue-command op)]) weights (vec active)))
                    0 7)]
-    {:room room :steps (into (vec (repeat (inc waiting) [:arrive])) steps)}))
+    {:room room :steps (-> (vec (repeat (+ waiting (if room 2 1)) [:arrive])) (into aimed) (into steps))}))
+
+(def ^:private gen-queue-trial
+  "Six cases: one aimed at each command the property claims to reach that three
+  trials of random draws may leave out, and two free ones."
+  (apply gen/tuple (map gen-queue-case [:race :kill :room :linger nil nil])))
 
 (defn- admit
   "The model: while the first in line may run, alone or beside one job with
@@ -250,7 +259,7 @@
   ;; A case is mostly waiting for 2 s polls, so a trial runs six at once.
   (props/check
    "heavy queue order" 3
-   (prop/for-all [cases (gen/vector gen-queue-case 6)]
+   (prop/for-all [cases gen-queue-trial]
      (let [results (mapv deref (mapv #(future (run-queue %)) cases))]
        (doseq [label (mapcat :seen results)] (props/reached! label))
        (not-any? :bad results)))
