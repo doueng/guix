@@ -19,7 +19,7 @@ const bpf_elf = @embedFile("j313_bpf_obj");
 
 const Config = struct {
     pin_dir: [:0]const u8 = abi.pin_dir_default,
-    handoff_socket: [:0]const u8 = handoff.socket_path_default,
+    handoff_socket: [:0]const u8 = "/run/" ++ handoff.socket_run_path,
     user_uid: u32 = 1000,
     partial: bool = false,
     dry_run: bool = false,

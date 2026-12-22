@@ -32,7 +32,7 @@ fn monoNs() u64 {
 /// class_map and cgroup_map from one daemon run: the handoff refuses a
 /// Hello lacking either, so pids and cgroups never land in different runs' maps.
 pub const Maps = struct {
-    client: handoff.Client = .{ .want = handoff.Slot.class_map.bit() | handoff.Slot.cgroup_map.bit() },
+    client: handoff.Client = .{ .path = "/run/" ++ handoff.socket_run_path, .want = handoff.Slot.class_map.bit() | handoff.Slot.cgroup_map.bit() },
     /// Set when a daemon run not seen before handed its maps over; the caller
     /// re-tags every process and cgroup, because that run's maps start empty.
     reopened: bool = false,

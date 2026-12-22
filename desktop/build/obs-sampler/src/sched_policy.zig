@@ -166,7 +166,7 @@ pub const Loop = struct {
     psi_mem_fd: i32 = -1,
     /// Without j313-schedd (or its socket) this holds nothing and the loop
     /// still runs; it only stops publishing.
-    maps: handoff.Client = .{ .want = handoff.Slot.policy_map.bit() },
+    maps: handoff.Client = .{ .path = "/run/" ++ handoff.socket_run_path, .want = handoff.Slot.policy_map.bit() },
     map_ptr: ?*volatile PolicyMap = null,
     sensors_discovered: bool = false,
 
