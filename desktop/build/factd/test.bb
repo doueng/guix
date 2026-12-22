@@ -55,7 +55,7 @@
             st (edn/read-string (:out (p/sh [bin "status" "--runtime-dir" rdir])))]
         (assert (= 1 (:exit second)) (str "second factd should refuse: " second))
         (assert (str/includes? (:err second) "another factd already serves") (:err second))
-        (assert (and (zero? (:exit help)) (str/includes? (:out help) "usage: factd")) (str "--help: " help))
+        (assert (and (zero? (:exit help)) (str/includes? (:out help) "usage: factd") (str/includes? (:out help) "factd: ready")) (str "--help: " help))
         (assert (= 2 (:exit unknown)) (str "unknown option: " unknown))
         (assert (= 2 (:exit extra)) (str "extra argument: " extra))
         (assert (= gen-before (:manifest-gen st)) (str "refused runs must not write the manifest: " st))

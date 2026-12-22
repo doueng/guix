@@ -438,7 +438,8 @@ fn printStdout(comptime f: []const u8, args: anytype) void {
 const usage =
     \\usage: factd [command] [--dir STATE] [--runtime-dir RUN] [--retention-days N]
     \\
-    \\  serve                 run the daemon (default; one per state and runtime dir)
+    \\  serve                 run the daemon (default; one per state and runtime dir);
+    \\                        prints "factd: ready" once its socket listens
     \\  status                print counters as EDN
     \\  seal                  seal the hot segment now
     \\  ping                  check the daemon answers
