@@ -47,6 +47,9 @@
     :chrome (assoc m :at :chrome)
     ;; From another app these come back to Kaj's active tab, whichever it is.
     :cmd-e (show m (if (= :chrome (:at m)) (:tab m) :inbox))
+    ;; A click on a tab in the bar.
+    :click-shell (show m :shell)
+    :click-inbox (show m :inbox)
     :cmd-return (show m (if (= :chrome (:at m)) (:tab m) :shell))
     ;; Two tabs, and the steps stop at either end.
     (:ctrl-1 :leader-prev) (show m :shell)
@@ -57,7 +60,7 @@
 (defn ops-from [m]
   (cond-> [:cmd-e :cmd-return :to-list :to-thread]
     (= :chrome (:at m)) (into [:cmd-e :cmd-e])
-    (not= :chrome (:at m)) (into [:chrome :chrome :ctrl-1 :ctrl-2 :leader-prev :leader-next])))
+    (not= :chrome (:at m)) (into [:click-shell :click-inbox :chrome :chrome :ctrl-1 :ctrl-2 :leader-prev :leader-next])))
 
 (defn returns [walk]
   (set (for [[from op to] walk
@@ -67,7 +70,7 @@
 (defn leaves-list [walk]
   (set (for [[from op to] walk :when (and (= :list (keyboard from)) (= :shell (:at to)))] op)))
 
-(def must-reach #{[:cmd-e :chrome] [:cmd-e :shell] [:ctrl-2 :shell] [:leader-next :shell]})
+(def must-reach #{[:cmd-e :chrome] [:cmd-e :shell] [:ctrl-2 :shell] [:leader-next :shell] [:click-inbox :shell]})
 
 (defn draw-walk [rnd]
   (loop [m start walk []]
@@ -117,12 +120,19 @@
     (press! mods k)
     (settle! 60)))
 
+(defn click-tab!
+  "Click the bar's entry for the tab whose own window is PANE's."
+  [panes pane]
+  (@#'vm/handle-ui-click! (+ 10000 (win-of (panes pane)))))
+
 (defn act! [panes op]
   (case op
     :to-list (ctl "pair.focus" (str (:list panes)))
     :to-thread (ctl "pair.focus" (str (:thread panes)))
     :chrome (press! 8 22)
     :cmd-e (press! 8 18)
+    :click-shell (click-tab! panes :shell)
+    :click-inbox (click-tab! panes :thread)
     :cmd-return (press! 8 28)
     :ctrl-1 (press! 2 2)
     :ctrl-2 (press! 2 3)
