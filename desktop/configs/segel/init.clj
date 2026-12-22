@@ -379,6 +379,11 @@
       :shortcut "chrome-incognito"
       :source "app"
       :on-select #(defaults/spawn! chrome "--incognito")}
+     {:label "Wi-Fi: join a network"
+      :keys "wifi"
+      :shortcut "wifi"
+      :source "app"
+      :on-select #(defaults/spawn! (executable "wifi"))}
      {:label "Open oilfm"
       :keys "oilfm"
       :shortcut "oilfm"

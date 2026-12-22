@@ -1,0 +1,163 @@
+#!/usr/bin/env snabb
+(ns wifi-popup
+  (:require [babashka.classpath :as classpath]
+            [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.string :as str]))
+
+(def bin-dir (str (fs/parent (fs/real-path *file*))))
+(classpath/add-classpath (str (fs/path bin-dir "../lib")))
+(require '[picker] '[segel-ipc :as segel] '[wifi])
+
+;; Chrome upgrades most sites to HTTPS, which a portal cannot answer for;
+;; neverssl.com stays on HTTP, so the portal can put its login page there.
+(def login-url (or (System/getenv "WIFI_LOGIN_URL") "http://www.neverssl.com"))
+(def check-url (or (System/getenv "WIFI_CHECK_URL") "http://connectivitycheck.gstatic.com/generate_204"))
+(def browser (or (System/getenv "WIFI_BROWSER") (str bin-dir "/chrome-unified")))
+
+;; A portal that blocks outside DNS answers only once dns-fallback has switched
+;; to the network's own resolver, which takes it two 10 s ticks.
+(def check-ms 40000)
+
+(def nmcli-bin
+  (or (some-> (fs/which "nmcli") str) "/run/current-system/profile/bin/nmcli"))
+
+(defn nmcli [opts & args]
+  (apply p/sh (merge {:continue true :in ""} opts) nmcli-bin args))
+
+(defn tell! [title body]
+  (println (str title (when-not (str/blank? body) (str ": " body))))
+  (try (p/sh (str bin-dir "/notify-replace") "wifi" "-a" "Wi-Fi" title body)
+       (catch Exception _ nil)))
+
+(defn saved []
+  (let [uuids (for [line (str/split-lines (:out (nmcli {} "-t" "-f" "UUID,TYPE" "connection" "show")))
+                    :let [[uuid type] (str/split line #":")]
+                    :when (= "802-11-wireless" type)]
+                uuid)]
+    (if (seq uuids)
+      (wifi/parse-saved (:out (apply nmcli {} "-t" "-e" "no" "-f" "connection.uuid,connection.timestamp,802-11-wireless.ssid"
+                                       "connection" "show" uuids)))
+      {})))
+
+(defn snapshot
+  "RESCAN is nmcli's: no answers at once from the last scan, auto scans first when that is over 30 s old."
+  [rescan]
+  {:radio? (= "enabled" (str/trim (:out (nmcli {} "-t" "radio" "wifi"))))
+   :networks (wifi/networks (wifi/parse-scan (:out (nmcli {} "-t" "-e" "no" "-f" "IN-USE,SIGNAL,SECURITY,SSID"
+                                                          "device" "wifi" "list" "--rescan" rescan)))
+                            (saved))})
+
+(defn check-once []
+  ;; Not http/get: snabb's resolver gives up when a portal's DNS refuses AAAA.
+  (wifi/verdict (parse-long (:out (p/sh {:continue true} "curl" "-s" "-o" "/dev/null" "-m" "4" "-w" "%{http_code}" check-url)))))
+
+(defn check!
+  "Ask until something answers, or CHECK-MS is over."
+  []
+  (let [end (+ (System/currentTimeMillis) check-ms)]
+    (loop []
+      (let [v (check-once)]
+        (if (and (= :no-answer v) (< (System/currentTimeMillis) end))
+          (do (Thread/sleep 1000) (recur))
+          v)))))
+
+(defn open-login! []
+  ;; A Chrome that was not running stays the child, so do not wait for it to exit.
+  (deref (p/process {:out :discard :err :discard} browser login-url) 3000 nil)
+  ;; segel only marks Chrome urgent when a script opens a page in it.
+  (try (some->> (segel/clients) (filter #(= "google-chrome" (:class %))) (sort-by :focusHistoryID) first :address segel/focus!)
+       (catch Exception _ nil)))
+
+(defn sign-in!
+  "See whether SSID leads anywhere, and open its login page when it has one."
+  [ssid]
+  (case (check!)
+    :online (tell! (str "Connected to " ssid) "")
+    :portal (do (tell! (str ssid " wants you to sign in") "Opening its login page.")
+                (open-login!))
+    :no-answer (tell! (str "Connected to " ssid ", but no internet")
+                      "If it has a login page, choose Open the login page in the Wi-Fi popup.")))
+
+(defn connect!
+  "Join SSID; nil when joined, else wifi/failure. The password goes in on stdin,
+  since arguments show in ps."
+  [ssid password]
+  (let [uuid (get (saved) ssid)
+        ;; nmcli's prompt starts out holding the saved password; Ctrl+U clears it.
+        stdin (if password (str "\u0015" password "\n") "")
+        {:keys [exit err out]} (apply nmcli {:in stdin} "--ask" "--wait" "45"
+                                      (if uuid
+                                        ;; device wifi connect would first rewrite the saved connection,
+                                        ;; which wants an admin password when every user shares it.
+                                        ["connection" "up" uuid]
+                                        ;; private keeps the connection yours, which needs none.
+                                        ["device" "wifi" "connect" ssid "private" "yes"]))]
+    (when-not (zero? exit)
+      (wifi/failure (if (str/blank? err) out err)))))
+
+(defn ask-password [prompt]
+  (not-empty (picker/pick! prompt [] {:free true :secret true :glass true})))
+
+(defn forget-failed!
+  "A failed first try leaves its connection behind, wrong password and all."
+  [{:keys [ssid saved?]}]
+  (when-let [uuid (and (not saved?) (get (saved) ssid))]
+    (nmcli {} "connection" "delete" uuid)))
+
+(defn join! [{:keys [ssid] :as network}]
+  (loop [password (when (wifi/needs-password? network)
+                    (or (ask-password (str "Password for " ssid)) ::cancelled))]
+    (if (= ::cancelled password)
+      (forget-failed! network)
+      (let [_ (tell! (str "Connecting to " ssid "…") "")
+            {:keys [password? text] :as failed} (connect! ssid password)]
+        (cond
+          (nil? failed) (sign-in! ssid)
+          (and password? (= :password (:security network)))
+          (recur (or (ask-password (str "Try again: password for " ssid)) ::cancelled))
+          :else (do (forget-failed! network)
+                    (tell! (str "Could not connect to " ssid) text)))))))
+
+(defn popup! []
+  (let [id (str "wifi-" (random-uuid))
+        shown (snapshot "no")
+        by-ssid (fn [{:keys [networks]}] (into {} (map (juxt :ssid identity)) networks))
+        seen (atom (by-ssid shown))
+        open? (atom true)
+        _ (when (:radio? shown)
+            (future (while @open?
+                      (let [fresh (snapshot "auto")]
+                        (swap! seen merge (by-ssid fresh))
+                        (picker/update! id (wifi/rows fresh)))
+                      (Thread/sleep 2000))))
+        [action arg] (picker/pick! "Wi-Fi" (wifi/rows shown) {:id id :glass true})]
+    (reset! open? false)
+    (case action
+      nil nil
+      :join (join! (get @seen arg))
+      :check (sign-in! arg)
+      :login (open-login!)
+      :disconnect (doseq [line (str/split-lines (:out (nmcli {} "-t" "-f" "DEVICE,TYPE,STATE" "device")))
+                          :let [[device type state] (str/split line #":")]
+                          :when (and (= "wifi" type) (= "connected" state))]
+                    (nmcli {} "device" "disconnect" device))
+      :radio (do (nmcli {} "radio" "wifi" arg)
+                 (when (= "on" arg)
+                   (tell! "Turning Wi-Fi on…" "")
+                   ;; iwd takes a few seconds to bring the radio up and scan.
+                   (loop [tries 20]
+                     (when (and (pos? tries) (empty? (:networks (snapshot "auto"))))
+                       (Thread/sleep 500)
+                       (recur (dec tries))))
+                   (popup!))))))
+
+(let [[cmd ssid] *command-line-args*]
+  (case cmd
+    nil (popup!)
+    "list" (run! prn (:networks (snapshot "auto")))
+    "connect" (join! (or (first (filter #(= ssid (:ssid %)) (:networks (snapshot "auto"))))
+                         (do (println "wifi: no network named" ssid "in range") (System/exit 1))))
+    "login" (open-login!)
+    (do (println "usage: wifi | wifi list | wifi connect SSID | wifi login") (System/exit 2))))
+(shutdown-agents)
