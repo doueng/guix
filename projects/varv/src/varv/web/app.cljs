@@ -760,17 +760,16 @@
 (def places
   "The views besides the Inbox, in order: the desktop links them from the
   Inbox's header, the phone from its dock, those with a :note under More."
-  [{:view :session :label "Sessions" :icon [[:path {:d "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"}]]}
+  [{:view :term :label "Term" :icon [[:path {:d "M4 17l6-5-6-5M12 19h8"}]]}
    {:view :router :label "Router" :icon [[:rect {:x 3 :y 4 :width 18 :height 16}] [:path {:d "M12 4v16"}]]}
    {:view :docs :label "Docs" :icon [[:path {:d "M4 6h16M4 12h16M4 18h10"}]]}
    {:view :jj :label "jj" :note "Changes in every repo"}
-   {:view :term :label "Term" :note "Terminal panes"}
    {:view :laptop :label "Laptop" :note "Uptime and reboot"}])
 
 (defn- place-link
-  "The attributes of a link to VIEW: a session's names the one last shown."
-  [{:keys [current agents]} view]
-  (let [hash (if (= :session view) (str "#s/" (or current (:id (first agents)))) (str "#" (name view)))]
+  "The attributes of a link to VIEW."
+  [view]
+  (let [hash (str "#" (name view))]
     {:href hash :on {:click (fn [e] (.preventDefault e) (swap! state assoc :more false) (go! hash))}}))
 
 (defn- icon [shapes]
@@ -778,13 +777,13 @@
 
 (defn- dock-view
   "The phone's way around, at the thumb: the Inbox and the main views, and
-  the rest in a sheet over it. A thread belongs to the Inbox and a doc to
-  Docs, so tapping their tab climbs out of them."
-  [{:keys [view more] :as s}]
-  (let [here ({:thread :inbox :doc :docs} (first view) (first view))
+  the rest in a sheet over it. A thread and a session belong to the Inbox and
+  a doc to Docs, so tapping their tab climbs out of them."
+  [{:keys [view more]}]
+  (let [here ({:thread :inbox :session :inbox :doc :docs} (first view) (first view))
         {main false extra true} (group-by #(contains? % :note) places)
         tab (fn [v label shapes]
-              [:a.dock-tab (cond-> (assoc (place-link s v) :replicant/key label)
+              [:a.dock-tab (cond-> (assoc (place-link v) :replicant/key label)
                              (= v here) (assoc :aria-current "page"))
                (icon shapes) label])]
     [:div.dock-wrap {:replicant/key "dock"}
@@ -792,7 +791,7 @@
        [:div.sheet-scrim {:on {:click #(swap! state assoc :more false)}}
         [:nav.sheet {:aria-label "More views"}
          (for [{:keys [view label note]} extra]
-           [:a.sheet-row (assoc (place-link s view) :replicant/key label)
+           [:a.sheet-row (assoc (place-link view) :replicant/key label)
             [:b label] [:span note]])]])
      [:nav.dock {:aria-label "Views"}
       (tab :inbox "Inbox" [[:path {:d "M22 12h-6l-2 3h-4l-2-3H2"}] [:path {:d "M5.5 5 2 12v7h20v-7l-3.5-7z"}]])
@@ -802,7 +801,7 @@
                          :on {:click #(swap! state update :more not)}}
        (icon [[:path {:d "M5 12h.01M12 12h.01M19 12h.01" :stroke-width "3" :stroke-linecap "round"}]]) "More"]]]))
 
-(defn- list-view [{:keys [inbox inbox-error live agents] :as s}]
+(defn- list-view [{:keys [inbox inbox-error live] :as s}]
   (let [f (:filter s "all")
         items (:needs-you inbox)
         backlog (:backlog inbox)
@@ -811,8 +810,8 @@
     [:section.list
      [:header.lh
       [:h1 "varv"]
-      (for [{:keys [view label]} places :when (or (not= :session view) (seq agents))]
-        [:a.link (merge {:replicant/key label} (place-link s view)) label])
+      (for [{:keys [view label]} places]
+        [:a.link (merge {:replicant/key label} (place-link view)) label])
       (live-view live)]
      [:div.chips (chip f "all" "All") (chip f "you" "Needs you") (chip f "backlog" "Backlog") (chip f "archived" "Archived")]
      (when-let [l (get-in inbox [:router :line])] [:p.paused l])

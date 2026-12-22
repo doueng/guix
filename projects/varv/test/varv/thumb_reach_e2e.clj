@@ -76,7 +76,7 @@
      const controls = [...document.querySelectorAll('.frame button, .frame a, .frame input, .frame textarea, .frame select, .frame summary')].filter(e => !e.closest('.message.assistant p, .message.assistant li') && hit(e)).map(size);
      return {hash: location.hash, dock: shown, inset, vh: innerHeight, sideways: document.documentElement.scrollWidth - innerWidth,
              gap: shown ? Math.round(dock.getBoundingClientRect().top - view.bottom) : null,
-             tabs: shown ? [...dock.children].map(e => ({...size(e), hit: hit(e), bottom: Math.round(e.getBoundingClientRect().bottom)})) : [],
+             tabs: shown ? [...dock.children].map(e => ({...size(e), href: e.getAttribute('href'), hit: hit(e), bottom: Math.round(e.getBoundingClientRect().bottom)})) : [],
              small: controls.filter(c => c.h < 44)};
    })()")
 
@@ -92,13 +92,18 @@
   (str "[...document.querySelectorAll('" selector "')].find(e => e.textContent.trim().startsWith('" label "'))"))
 
 (def ^:private views
-  "Each view's name in the dock or its sheet, and the address it opens."
-  {"Inbox" #"#inbox" "Sessions" #"#s/2026.*" "Router" #"#router" "Docs" #"#docs" "jj" #"#jj" "Laptop" #"#laptop"})
+  "Each view's name in the dock or its sheet, and the address it opens. Term
+  is not walked: it has no dock, and it would show the person's live panes."
+  {"Inbox" #"#inbox" "Router" #"#router" "Docs" #"#docs" "jj" #"#jj" "Laptop" #"#laptop"})
 
 (def ^:private starts
   "Where the page opens: a notification or a kept tab can open any view, with
   no history behind it."
-  ["#inbox" "#T1" "#router" "#docs" "#jj" "#laptop"])
+  ["#inbox" "#T1" "#s/20261222-100000-000" "#router" "#docs" "#jj" "#laptop"])
+
+(def ^:private dock-links
+  "The dock's tabs in order, with the address each names; More opens the sheet."
+  [["Inbox" "#inbox"] ["Term" "#term"] ["Router" "#router"] ["Docs" "#docs"] ["More" nil]])
 
 (def ^:private in-sheet #{"jj" "Laptop"})
 
@@ -142,7 +147,8 @@
     (not (same? want hash)) (conj [:address (str want) hash])
     (not dock) (conj [:no-dock])
     (not= 0 gap) (conj [:view-and-dock-overlap-or-part gap])
-    (not= 5 (count (filter :hit tabs))) (conj [:tab-covered tabs])
+    (not= dock-links (map (juxt :text :href) tabs)) (conj [:wrong-tabs tabs])
+    (not (every? :hit tabs)) (conj [:tab-covered tabs])
     (some #(or (< (:h %) 44) (> (:bottom %) (- vh inset))) tabs) (conj [:tab-out-of-reach tabs])
     (pos? sideways) (conj [:runs-off-sideways sideways])
     (seq small) (conj [:small-targets (vec (take 6 small))])))
@@ -160,26 +166,25 @@
     (send! "Emulation.setSafeAreaInsetsOverride" {:insets (or insets {})})))
 
 (defn- walk!
-  "STEPS random taps on PHONE; {:reached :fault}, stopping at the first fault.
-  Each walk draws its own weights, so some mostly climb back and others pile
+  "STEPS random taps on PHONE from START; {:reached :fault}, stopping at the
+  first fault. The first tap stays on START, so its view is checked too. Each walk draws its own weights, so some mostly climb back and others pile
   up history."
-  [d ^java.util.Random rng url shots {:keys [name steps] :as phone}]
+  [d ^java.util.Random rng url shots {:keys [name steps start] :as phone}]
   (let [wait! #'varv.laptop-e2e/wait!
-        start (starts (.nextInt rng (count starts)))
         weight (memoize (fn [_] (inc (.nextInt rng 6))))
         shows (fn [want] (str "new RegExp(" (json/generate-string (str "^" want "$")) ").test(location.hash) && window.shown === location.hash && !document.querySelector('.sheet')"))]
     (device! d phone)
     ((:go d) "about:blank")
     ((:go d) (str url start))
-    (when-not (wait! d "document.querySelector('.dock-tab[href^=\"#s/2026\"]') !== null")
-      (throw (ex-info "the sessions never loaded" {:phone name :start start})))
+    (when-not (wait! d "document.querySelector('.dock-tab') !== null")
+      (throw (ex-info "the dock never showed" {:phone name :start start})))
     ;; The address changes a frame before the view does. The page's own listener
     ;; came first and paints before this one runs.
     ((:eval d) "(window.shown = location.hash, addEventListener('hashchange', () => { window.shown = location.hash }), true)")
     (loop [n 0 stack [start] reached {} trail []]
       (if (= n steps)
         {:reached reached}
-        (let [action (weighted rng weight (choices stack))
+        (let [action (if (zero? n) [:peek] (weighted rng weight (choices stack)))
               stack' (step stack action)
               want (peek stack')]
           (let [missed (try (act! d wait! action) nil (catch clojure.lang.ExceptionInfo e [(ex-message e) (ex-data e)]))
@@ -200,7 +205,7 @@
   (device! d {:width 1280 :height 800 :touch false})
   ((:go d) "about:blank")
   ((:go d) url)
-  (#'varv.laptop-e2e/wait! d "document.querySelectorAll('.list a.row').length > 5 && document.querySelector('.lh .link[href^=\"#s/\"]') !== null")
+  (#'varv.laptop-e2e/wait! d "document.querySelectorAll('.list a.row').length > 5 && document.querySelector('.lh .link[href=\"#router\"]') !== null")
   ((:eval d) "({dock: document.querySelector('.dock').getClientRects().length > 0, links: [...document.querySelectorAll('.lh .link')].filter(e => e.getClientRects().length).map(e => e.textContent)})"))
 
 (defn- tour [d seed shots]
@@ -217,7 +222,10 @@
         rng (java.util.Random. seed)]
     (try
       (seed! c dir opened)
-      (let [walks (vec (for [phone phones n (range (:walks phone))] (assoc (walk! d rng url shots phone) :name (str (:name phone) " " (inc n)))))
+      ;; Dealt, not drawn, so every start opens at least one walk.
+      (let [deal (cycle (let [l (java.util.ArrayList. ^java.util.Collection starts)] (java.util.Collections/shuffle l rng) (vec l)))
+            walks (vec (for [[phone start] (map vector (mapcat #(repeat (:walks %) %) phones) deal)]
+                         (assoc (walk! d rng url shots (assoc phone :start start)) :name (str (:name phone) " from " start))))
             reached (apply merge-with + (map :reached walks))
             {:keys [dock links]} (laptop d url)
             streams #(count (get @@#'web/streams dir))]
@@ -227,7 +235,7 @@
                 [["the walks reached every view" (= #{"#inbox" "#T" "#s" "#router" "#docs" "#jj" "#laptop"} (set (keys reached))) reached]
                  ["a page left behind holds no stream" (= 1 (streams)) (streams)]
                  ["a laptop has no dock" (false? dock) dock]
-                 ["and keeps its links" (= ["Sessions" "Router" "Docs" "jj" "Term" "Laptop"] links) links]]))
+                 ["and keeps its links" (= ["Term" "Router" "Docs" "jj" "Laptop"] links) links]]))
       (finally (stop) (super/stop! c)))))
 
 (defn -main [& _]
