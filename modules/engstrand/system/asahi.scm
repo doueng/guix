@@ -15,6 +15,7 @@
   #:use-module (gnu)
   #:use-module (gnu packages base)
   #:use-module (gnu packages bash)
+  #:use-module (gnu packages dns)
   #:use-module (gnu packages gnome)
   #:use-module (gnu packages linux)
   #:use-module (gnu packages ncurses)
@@ -279,6 +280,7 @@ chown \"$2\" \"$f\"
      (packages
       (cons* flatpak/stable-exports ncurses j313-sched
              brightnessctl alsa-utils network-manager
+             (list isc-bind "utils") ; dig
              (remove (lambda (p)
                        (member (package-name p) %unused-base-packages))
                      %base-packages)))
