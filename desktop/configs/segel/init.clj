@@ -85,9 +85,29 @@
   (when (string? tag)
     (some #(when (= tag (:tag %)) (:id %)) (vm/windows))))
 
+(defn- tab-panes
+  "The windows of the Kaj tab window ID is in, the tab's own first: a Tern
+  pair (the Inbox's thread over its list) is one tab of two windows."
+  [id]
+  (let [st @vm/wm
+        ws (get-in st [:windows id :ws])]
+    (or (some (fn [[tab {:keys [tiled]}]]
+                (when (some #{id} (cons tab tiled)) (into [tab] tiled)))
+              (get-in st [:ws-rex-tabs ws :layouts]))
+        [id])))
+
+(defn- last-pane
+  "The pane of ID's tab that had the keyboard last. Focusing the tab's own
+  window instead sends the Inbox list's j and k to the thread above it."
+  [id]
+  (when id
+    (let [st @vm/wm
+          history (get-in st [:focus-history (get-in st [:windows id :ws])] [])]
+      (or (some (set (tab-panes id)) (rseq history)) id))))
+
 (defn- resolve-tab-win [tab]
-  (or (window-id (:focus tab))
-      (window-id-by-tag (:tag tab))))
+  (last-pane (or (window-id (:focus tab))
+                 (window-id-by-tag (:tag tab)))))
 
 (defn- kaj-windows []
   (try (clojure.edn/read-string
@@ -107,7 +127,7 @@
 
 (defn- step-tab! [delta action]
   (let [tabs (:tabs (kaj-windows))
-        here (vm/focused)
+        here (first (tab-panes (vm/focused)))
         here-tag (get-in @vm/wm [:windows here :tag])
         i (first (keep-indexed
                   (fn [i t]
@@ -125,8 +145,7 @@
 (defn- kaj-tab! [n]
   (let [here (get-in @vm/wm [:windows (vm/focused)])
         hw (kaj-windows)
-        focus-id (or (window-id (:focus hw))
-                     (window-id-by-tag (:focus hw)))]
+        focus-id (resolve-tab-win {:focus (:focus hw) :tag (:focus hw)})]
     (cond
       (empty? (kaj-panes)) (defaults/spawn! "sh" "-c" (str "~/.local/bin/mux-tab " n))
       (= kaj-pane-class (:class here)) (show-tab! n)
