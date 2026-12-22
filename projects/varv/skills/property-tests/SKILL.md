@@ -1,7 +1,7 @@
 ---
 name: property-tests
 description: "Testing policy and property/DST/MBT/fuzz guide for all test and .qnt changes. Bans hand-written example or mocked unit tests outside 4 narrow categories, bans new with-redefs/Thread/sleep/source greps/unlinked .qnt specs, and defines the review checklist (promise, oracle, swarm generators, reach claims, replayable seeds, mutation proof)."
-created-because: "T487: green property suites in varv let bugs through (unaimed generators, no reach claims); adapted from Antithesis's agent skills."
+created-because: "T487: green property suites in varv let bugs through (unaimed generators, no reach claims); adapted from Antithesis's agent skills. Miss rates: v65, v86 (W952, W954), claims that missed at random."
 retire-when: "varv's property suites check reach claims and mutation results mechanically (a lint or wf gate), so a Worker no longer needs the checklist."
 ---
 
@@ -82,7 +82,7 @@ A passing safety property is only as good as the states it visited. For each ris
 - Assert the precondition, never the violation: `sometimes(stale-read)` and `sometimes(served)` separately, never `sometimes(stale-read and served)` next to `always(not (stale-read and served))`, since that claim only fires when the system is broken.
 - Prefer outcome markers ('retry succeeded after a failure') over path-entry markers ('entered retry').
 - Quint: write each reach claim as an invariant that should fail. `quint run --invariant=not_reached` must find a trace; if it does not, the spec never gets there. Bombadil: use `eventually` and an explicit coverage counter for the same purpose.
-- The gate's trial count must be large enough for every reach claim to fire on most seeds. If it is not, the generator needs aiming (section 3), not more trials.
+- A claim that misses at random turns every Worker's check red, so measure it: run the generator and model alone (no system under test) for 1000 seeds at the gate's trial count, and count the runs that miss each label. Aim for at most 1 in 1000 and write the counts in verify.md. A label that fires in a share p of cases is missed by (1-p)^n of runs of n trials, so 12 trials need p of about 0.44 and 100 trials about 0.07. When it misses more, aim the generator (section 3), for example by building a fixed share of cases to reach that label, rather than adding trials or dropping the claim.
 
 agentic-pbt measures branch coverage of a generator. A reach claim states the coverage you depend on, inside the test.
 
@@ -126,7 +126,7 @@ Apply this to any diff that adds or changes **any test file or `.qnt` spec**. A 
 1. **Promise:** the test states a promise users rely on, and it does not recompute the result with the code under test.
 2. **Oracle:** the oracle is independent (model, differential, round trip, metamorphic) or a stated invariant, and it checks after every step where state evolves.
 3. **Exploration:** the generators vary policy per case (action subset and weights, length across magnitudes), use boundary menus tied to the code's constants, and include invalid, empty and absent inputs. Any filter matches a physical constraint, not an assumption.
-4. **Reach:** the states the promise is about are shown to occur (reach claims, or a coverage measure in verify.md), and the gate's trial count reaches them.
+4. **Reach:** the states the promise is about are shown to occur (reach claims, or a coverage measure in verify.md), and verify.md gives each label's misses in 1000 seeds at the gate's trial count (at most 1).
 5. **Replay:** randomness comes only from generators, a failure prints the seed and the shrunk input, and one variable replays it.
 6. **Can fail:** verify.md shows a planted realistic bug caught with a small shrunk case, or the reason no plant is possible.
 7. **Placement:** functional properties run in the gate within seconds, and long soaks stay manual with their command named.
