@@ -1022,17 +1022,31 @@ fn retagOnReopen() void {
     sweepLeaves();
 }
 
+fn monoSec() i64 {
+    var ts: linux.timespec = undefined;
+    _ = linux.clock_gettime(.MONOTONIC, &ts);
+    return ts.sec;
+}
+
 fn loop() noreturn {
     epfd = @intCast(linux.epoll_create1(linux.EPOLL.CLOEXEC));
     addEpoll(inotify, @intFromEnum(Tag.inotify));
     addEpoll(proc_sock, @intFromEnum(Tag.proc));
     addEpoll(listen_sock, @intFromEnum(Tag.listen));
     var events: [8]linux.epoll_event = undefined;
+    var last_sweep = monoSec();
     while (true) {
         // Wake at least every 5 s: a j313-schedd respawn re-pins empty maps
         // without any event root-helper watches.
         const rc = linux.epoll_wait(epfd, &events, events.len, 5000);
         retagOnReopen();
+        // An exec event can be missed (connector overflow) or arrive before the
+        // process is readable, leaving a protected process at adj 0 for good.
+        const t = monoSec();
+        if (t - last_sweep >= 30) {
+            last_sweep = t;
+            protectAll();
+        }
         if (!ok(rc)) continue;
         for (events[0..rc]) |ev| switch (@as(Tag, @enumFromInt(ev.data.u64))) {
             .inotify => onInotify(),
