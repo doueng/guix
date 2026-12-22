@@ -163,7 +163,7 @@ pub const ReloadPaneRecord = extern struct {
     bg_rgba: u32 = vt.default_bg,
     cur_attrs: u32 = 0,
 
-    mode_bits: u16 = 0, // bit0=app_cursor,1=mouse_sgr,2=alt_scroll,3=bracketed_paste,4=grapheme,5=report_vis,6=inband_resize,7=focus_report
+    mode_bits: u16 = 0, // bit0=app_cursor,1=mouse_sgr,2=alt_scroll,3=bracketed_paste,4=grapheme,5=report_vis,6=inband_resize,7=focus_report,8=had the keyboard,9=pair pane that had its tab's keyboard last
     mode_mouse_mask: u8 = 0,
     kitty_kb_main_len: u8 = 0,
     kitty_kb_alt_len: u8 = 0,
@@ -287,6 +287,12 @@ pub fn serializeToMemfd(
         if (p.mode_report_visibility) mode_bits |= 1 << 5;
         if (p.mode_inband_resize) mode_bits |= 1 << 6;
         if (p.mode_focus_report) mode_bits |= 1 << 7;
+        if (p.focused) mode_bits |= 1 << 8;
+        if (p.pair_owner_id != 0) {
+            for (panes) |*o| {
+                if (o.used and o.id == p.pair_owner_id and o.pair_last == p.id) mode_bits |= 1 << 9;
+            }
+        }
 
         const sb_n: usize = if (p.scrollback != null) p.sb_count else 0;
         const val_len: usize = if (p.last_value_edn) |v| v.len else 0;
@@ -397,6 +403,7 @@ pub fn deserializeFromFd(
 
     panes_out.* = @splat(.{});
     var restored: usize = 0;
+    var pair_had: [limits.panes_max]u32 = @splat(0);
 
     for (0..hdr.pane_count) |pi| {
         var rec: ReloadPaneRecord = undefined;
@@ -451,6 +458,7 @@ pub fn deserializeFromFd(
             .mode_report_visibility = (rec.mode_bits & (1 << 5)) != 0,
             .mode_inband_resize = (rec.mode_bits & (1 << 6)) != 0,
             .mode_focus_report = (rec.mode_bits & (1 << 7)) != 0,
+            .focused = (rec.mode_bits & (1 << 8)) != 0,
             .mode_mouse_mask = rec.mode_mouse_mask,
             .kitty_kb_main_len = @min(rec.kitty_kb_main_len, vt_pane.KITTY_KB_STACK_CAP),
             .kitty_kb_alt_len = @min(rec.kitty_kb_alt_len, vt_pane.KITTY_KB_STACK_CAP),
@@ -525,7 +533,17 @@ pub fn deserializeFromFd(
                 p.slab_ro = p.vt_slab_rw;
             }
         }
+        if ((rec.mode_bits & (1 << 9)) != 0) pair_had[restored] = p.id;
         restored += 1;
+    }
+    for (pair_had) |id| {
+        if (id == 0) continue;
+        const owner = for (panes_out) |*p| {
+            if (p.used and p.id == id) break p.pair_owner_id;
+        } else 0;
+        for (panes_out) |*o| {
+            if (o.used and o.id == owner and owner != 0) o.pair_last = id;
+        }
     }
 
     setFdsCloexec(hdr.listen_fd, panes_out, true);

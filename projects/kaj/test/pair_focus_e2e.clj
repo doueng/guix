@@ -86,6 +86,28 @@
                            (str/starts-with? (slurp (str home "/w/a.txt")) "k") :thread)]
           (say "the key went to Tern's" landed "window")
           (println (if (and (= back-id pair) (= :list landed)) "PAIR-FOCUS-E2E OK" "PAIR-FOCUS-E2E FAILED: focus came back to the thread pane, so the next key left the list")))))
+    ;; kaj reload (make switch runs it) makes every window anew; the pane
+    ;; that had the keyboard has it again, whichever of the two it was.
+    (let [pair (:pair_id (first (:tabs (status))))]
+      (doseq [[what pane] [["thread" owner] ["list" pair]]
+              :let [tag (str "kaj-pane-" pane) n (:reloads (status))
+                    ;; A reload onto the running build does nothing: each goes to a new copy.
+                    next-bin (str rt "/kaj-" what)]]
+        (fs/copy (fs/real-path (if (str/includes? kaj-bin "/") kaj-bin (fs/which kaj-bin))) next-bin)
+        (fs/set-posix-file-permissions next-bin "rwxr-xr-x")
+        (ctl "pair.focus" (str pane))
+        (assert (pump-until! #(= tag (focused-tag)) 3000) (str "the " what " pane takes the focus"))
+        (pump-until! (constantly false) 300)
+        (let [pr (p/process [next-bin "reload"] {:extra-env env :out :string :err :string})]
+          (pump-until! #(not (.isAlive (:proc pr))) 10000)
+          (say (str/trim (str (:out @pr) (:err @pr)))))
+        (assert (pump-until! #(some-> (:reloads (status)) (> n)) 8000) "kaj reloads")
+        (pump-until! (constantly false) 2500)
+        (let [back (focused-tag) s (first (:tabs (status)))]
+          (say "typing in the" what "pane, after kaj reload segel focuses" back "pair_focus" (:pair_focus s))
+          (println (if (and (= tag back) (= (:pair_focus s) (if (= pane pair) pair 0)))
+                     (str "RELOAD-FOCUS-E2E OK " what)
+                     (str "RELOAD-FOCUS-E2E FAILED " what ": the keyboard moved to another pane"))))))
     (ctl "input" (str (:id (first (:tabs (status))))) (b64 ":qa!\r")))
   (catch Throwable e (println "PAIR-FOCUS-E2E FAILED:" (ex-message e)) (println (clip-tail (slurp (str rt "/kaj.err")))) (println "pane 1:" (ctl "read" "1")) (println "status:" (ctl "status")))
   (finally (p/destroy-tree kaj)

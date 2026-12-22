@@ -79,6 +79,8 @@ if command -v segel >/dev/null && command -v tern >/dev/null; then
     timeout 120 segel --headless-eval "(load-file \"$root/test/pair_focus_e2e.clj\")" 2>&1 | tail -20 || true)
   echo "$pf_out"
   echo "$pf_out" | grep -q '^PAIR-FOCUS-E2E OK' || { echo 'FAIL: pair focus e2e'; exit 1; }
+  # And after kaj reload, from either pane.
+  [ "$(echo "$pf_out" | grep -c '^RELOAD-FOCUS-E2E OK')" = 2 ] || { echo 'FAIL: the keyboard after kaj reload'; exit 1; }
 else
   echo 'SKIPPED: needs segel and tern on PATH'
 fi

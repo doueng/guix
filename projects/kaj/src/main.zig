@@ -159,6 +159,9 @@ pub const Daemon = struct {
     /// When the reconcile `life` holds due goes out (coalesces map/create bursts).
     reconcile_due_ms: i64 = 0,
     reconcile_focus_pane: u32 = 0,
+    /// After an exec-reload, the pane that had the keyboard: every window is new, and
+    /// segel focuses them as they map, so it gets the keyboard back once all have.
+    refocus_pane: u32 = 0,
     /// Passive reconciles resent since the last change because segel had not mapped
     /// every window named yet (a pair pane maps after its first reconcile).
     reconcile_retries: u8 = 0,
@@ -257,6 +260,10 @@ pub const Daemon = struct {
         _ = linux.close(state_fd);
         d.listen_fd = res.listen_fd;
         d.next_pane_id = res.next_pane_id;
+        for (&d.panes) |*p| {
+            if (p.used and p.focused) d.refocus_pane = p.id;
+            p.focused = false;
+        }
         d.life = lifecycle.session_new(wantsWayland(), res.generation);
         _ = d.connectDesktop();
         d.segel = segel_ipc.SegelIpc.init();
@@ -729,6 +736,8 @@ pub const Daemon = struct {
     /// pair pane or its own pane had it last.
     pub fn noteFocus(self: *Daemon, pane_id: u32, focused: bool) void {
         if (!focused) return;
+        // Windows mapping after a reload take the keyboard in turn; nobody chose them.
+        if (self.refocus_pane != 0 and pane_id != self.refocus_pane) return;
         const p = self.findPane(pane_id) orelse return;
         const owner = if (p.pair_owner_id != 0) (self.findPane(p.pair_owner_id) orelse return) else p;
         owner.pair_last = lifecycle.focus_record(p.id, p.pair_owner_id != 0);
@@ -749,7 +758,8 @@ pub const Daemon = struct {
         var snaps: [limits.tabs_max]segel_ipc.TabSnapshot = undefined;
         const list = self.buildTabSnapshots(&snaps);
         segel_ipc.SegelIpc.writeWindowsEdn(self.rdir_buf[0..self.rdir_len], self.strip.active, list);
-        const fov = if (self.reconcile_focus_pane != 0) self.reconcile_focus_pane else if (raise) self.raiseFocusPane() else 0;
+        if (self.reconcile_focus_pane != 0) self.refocus_pane = 0;
+        const fov = if (self.reconcile_focus_pane != 0) self.reconcile_focus_pane else if (self.refocus_pane != 0) self.refocus_pane else if (raise) self.raiseFocusPane() else 0;
         const sent = self.segel.reconcileTabs(lifecycle.reconcile_allowed(self.life), self.strip.active, list, raise, fov);
         self.life = lifecycle.reconcile_done(self.life);
         self.reconcile_focus_pane = 0;
@@ -759,6 +769,8 @@ pub const Daemon = struct {
             self.reconcile_retries += 1;
             self.reconcile_due_ms = nowMs() + 100;
             self.life = lifecycle.schedule_reconcile(self.life, false);
+        } else {
+            self.refocus_pane = 0;
         }
     }
 
@@ -828,7 +840,7 @@ pub const Daemon = struct {
                         _ = p.publishIfDue(nowMs());
                         if (p.pair_owner_id != 0) owner_for_tab = p.pair_owner_id;
                     }
-                    if (f.focused) {
+                    if (f.focused and (self.refocus_pane == 0 or self.refocus_pane == f.pane_id)) {
                         if (self.findTabIndex(owner_for_tab)) |idx| {
                             if (self.strip.active != idx) {
                                 self.strip.active = idx;
