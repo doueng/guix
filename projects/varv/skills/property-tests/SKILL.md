@@ -1,7 +1,7 @@
 ---
 name: property-tests
 description: "Testing policy and property/DST/MBT/fuzz guide for all test and .qnt changes. Bans hand-written example or mocked unit tests outside 4 narrow categories, bans new with-redefs/Thread/sleep/source greps/unlinked .qnt specs, and defines the review checklist (promise, oracle, swarm generators, reach claims, replayable seeds, mutation proof)."
-created-because: "T487: green property suites in varv let bugs through (unaimed generators, no reach claims); adapted from Antithesis's agent skills. Miss rates: v65, v86 (W952, W954), claims that missed at random."
+created-because: "T487: green property suites in varv let bugs through (unaimed generators, no reach claims); adapted from Antithesis's agent skills. Miss rates: v65, v86 (W952, W954), claims that missed at random. Gate inputs: v68, v71, v84, v85 (W948, W951, W974), checks that failed on outside state."
 retire-when: "varv's property suites check reach claims and mutation results mechanically (a lint or wf gate), so a Worker no longer needs the checklist."
 ---
 
@@ -108,6 +108,7 @@ This is Antithesis's mutation testing on a laptop budget: one mutant per propert
 ## 7. Where it runs
 
 - **Gate (the repo's check):** functional properties at trial counts that finish in seconds and still fire their reach claims.
+- **What a gate may depend on:** this repo's tree and inputs pinned in it. A gate that reads another repo's live checkout, calls a public host, or asserts wall-clock latency goes red with no fault in the diff, because other Workers edit those checkouts and run builds beside yours. Pin a copy of the input, serve the host locally, and assert on a virtual clock or a count of steps. When only real time on real hardware shows the promise, make it a manual soak with its command named.
 - **Manual or scheduled soaks:** 20 times the trials (`snabb test:props`, `PROPS_SCALE`), long Quint simulations, netem and live soaks. T436 keeps long soaks out of the gate. Name the soak command in the test's docstring so it is found.
 
 ## 8. Stack notes
@@ -129,4 +130,4 @@ Apply this to any diff that adds or changes **any test file or `.qnt` spec**. A 
 4. **Reach:** the states the promise is about are shown to occur (reach claims, or a coverage measure in verify.md), and verify.md gives each label's misses in 1000 seeds at the gate's trial count (at most 1).
 5. **Replay:** randomness comes only from generators, a failure prints the seed and the shrunk input, and one variable replays it.
 6. **Can fail:** verify.md shows a planted realistic bug caught with a small shrunk case, or the reason no plant is possible.
-7. **Placement:** functional properties run in the gate within seconds, and long soaks stay manual with their command named.
+7. **Placement:** functional properties run in the gate within seconds, and long soaks stay manual with their command named. No gate reads another repo's live checkout, calls a public host or asserts wall-clock latency.
