@@ -2,9 +2,9 @@
   "The second heavy slot: a heavy command takes the first slot when it
   is free, the second only while the first is held, the second is free and
   MemAvailable reaches the threshold, and otherwise waits and times out; a
-  waiter takes the second slot once memory frees up. How long a job and a wf
-  gate wait before giving up. Real flock(1) holders
-  and real bash wrappers, with the meminfo file drawn per case."
+  waiter takes the second slot once memory frees up. Waiters run in the order
+  they came. How long a job and a wf gate wait before giving up. Real flock(1)
+  holders and real bash wrappers, with the meminfo file drawn per case."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.string :as str]
@@ -25,6 +25,11 @@
   (let [proc (p/process {:err :string} "flock" lock "cat")]
     (hermetic/wait-for #(:holder (heavy/queue-now lock)))
     proc))
+
+(defn- patiently
+  "hermetic/wait-for with 15 times the patience, for a loaded machine."
+  [pred]
+  (boolean (some true? (repeatedly 15 #(hermetic/wait-for pred)))))
 
 (defn- release! [proc]
   (.close ^java.io.OutputStream (:in proc))
@@ -142,6 +147,117 @@
             :stale-holder-file-beside-a-waiter}
    :explain (fn [c] (run-case c))))
 
+(def ^:private gen-queue-case
+  "Commands for one queue: a job arrives, the oldest or newest running job ends,
+  the Nth waiter is killed, memory opens or closes for a second job, or the
+  waiters wait past the 2 s after which the first in line tries the slots
+  again. Which commands occur and how often is drawn per case; it starts with
+  one job running and a few waiting, since an empty queue has no order. :race
+  before an arrival makes it arrive without letting the queue settle first."
+  (gen/let [active (gen/not-empty (gen/set (gen/elements [:arrive :race :end :kill :room :linger])))
+            weights (gen/vector (gen/choose 1 5) (count active))
+            waiting (gen/choose 1 4)
+            room (gen/frequency [[3 (gen/return false)] [1 (gen/return true)]])
+            steps (gen/vector
+                   (gen/frequency
+                    (mapv (fn [w a]
+                            [w (case a
+                                 :arrive (gen/return [:arrive])
+                                 :race (gen/elements [[:race :end] [:race :room]])
+                                 :end (gen/tuple (gen/return :end) (gen/elements [:oldest :newest]))
+                                 :kill (gen/tuple (gen/return :kill) (gen/choose 0 3))
+                                 :room (gen/tuple (gen/return :room) gen/boolean)
+                                 :linger (gen/return [:linger]))])
+                          weights (vec active)))
+                   0 7)]
+    {:room room :steps (into (vec (repeat (inc waiting) [:arrive])) steps)}))
+
+(defn- admit
+  "The model: while the first in line may run, alone or beside one job with
+  room, it does. :log is every job that ever ran."
+  [{:keys [queue running room] :as m}]
+  (if (and (seq queue) (or (empty? running) (and room (= 1 (count running)))))
+    (recur (-> m (update :queue subvec 1) (update :running conj (first queue)) (update :log conj (first queue))))
+    m))
+
+(defn- run-queue
+  "Run CASE's commands on real wrappers and on the model, comparing who has
+  started each time the queue settles, then end every job in turn. Returns
+  {:seen labels}, with :bad when the two differ."
+  [{:keys [room steps]}]
+  (let [tmp (str (fs/create-temp-dir {:prefix "heavy-order"}))
+        file #(str (fs/path tmp %))
+        lock (file "heavy.lock")
+        set-room! #(spit (file "meminfo") (str "MemAvailable: " (if % 2048 0) " kB\n"))
+        started (fn [] (into #{} (map #(parse-long (str (fs/file-name %)))) (fs/glob (file "started") "*")))
+        procs (atom [])
+        seen (atom #{})
+        start! (fn [i]
+                 ;; The job marks that it started, then runs until its stdin closes.
+                 (let [proc (p/process {:out :discard :err :discard :extra-env {"OBS_DIR" (file "obs")}} "bash" "-c"
+                                       (heavy/wrap (str ": > " (file "started") "/" i "; cat") :who (str "W" i) :lock lock :timeout-s 600
+                                                   :meminfo (file "meminfo") :second-min-mb 1 :requests (file "none")))
+                       handle (.toHandle ^Process (:proc proc))
+                       ours (fn [] (into #{(.pid handle)} (map #(.pid ^java.lang.ProcessHandle %)) (iterator-seq (.iterator (.descendants handle)))))]
+                   (swap! procs conj proc)
+                   (patiently #(or (contains? (started) i) (some (ours) (heavy/heavy-waiters lock))))))
+        settle (fn [{:keys [log] :as m} step]
+                 (let [want (set log)]
+                   ;; A start the model does not allow never goes away, so stop there.
+                   (patiently #(let [s (started)] (or (= want s) (not-every? want s))))
+                   (let [got (started)]
+                     (cond-> m (not= want got) (assoc :bad {:after step :want want :got got :queue (:queue m)})))))
+        arrive (fn [{:keys [n] :as m}]
+                 (if (start! n)
+                   (admit (-> m (update :n inc) (update :queue conj n)))
+                   (assoc m :bad {:never-queued n})))
+        end (fn [{:keys [running] :as m} which]
+              (if-let [i (if (= :oldest which) (first running) (peek running))]
+                (do (release! (nth @procs i))
+                    (admit (assoc m :running (filterv #(not= i %) running))))
+                m))
+        open (fn [m room] (set-room! room) (admit (assoc m :room room)))
+        step (fn [{:keys [queue] :as m} [op arg :as command]]
+               (when (seq queue) (swap! seen conj op))
+               (let [m2 (case op
+                          :arrive (arrive m)
+                          :race (arrive (if (= :end arg) (end m :oldest) (open m true)))
+                          :end (end m arg)
+                          :room (open m arg)
+                          :linger (let [t0 (System/nanoTime)]
+                                    (patiently #(> (- (System/nanoTime) t0) 2500000000))
+                                    m)
+                          :kill (if-let [i (get queue arg)]
+                                  (do (p/destroy-tree (nth @procs i))
+                                      @(nth @procs i)
+                                      (assoc m :queue (filterv #(not= i %) queue)))
+                                  m))
+                     m2 (if (:bad m2) m2 (settle m2 command))]
+                 (when (and (> (count queue) 1) (> (count (:log m2)) (count (:log m)))) (swap! seen conj :chose-among-waiters))
+                 (if (:bad m2) (reduced m2) m2)))]
+    (try
+      (fs/create-dirs (file "started"))
+      (set-room! room)
+      (let [m (reduce step {:n 0 :queue [] :running [] :log [] :room room} steps)
+            m (if (:bad m) m (reduce step m (repeat (+ (count (:queue m)) (count (:running m))) [:end :oldest])))]
+        (cond-> {:seen @seen} (:bad m) (assoc :bad (:bad m))))
+      (finally
+        (run! p/destroy-tree @procs)
+        (run! deref @procs)
+        (fs/delete-tree tmp)))))
+
+(deftest property-heavy-waiters-run-in-the-order-they-came
+  ;; A case is mostly waiting for 2 s polls, so a trial runs six at once.
+  (props/check
+   "heavy queue order" 3
+   (prop/for-all [cases (gen/vector gen-queue-case 6)]
+     (let [results (mapv deref (mapv #(future (run-queue %)) cases))]
+       (doseq [label (mapcat :seen results)] (props/reached! label))
+       (not-any? :bad results)))
+   :full 20
+   :reach #{:arrive :race :end :kill :room :linger :chose-among-waiters}
+   :explain (fn [cases] (keep :bad (pmap run-queue cases)))))
+
 (def ^:private self-check
   "A check.sh that takes the slot itself, as varv's own does."
   (str "#!/bin/sh\n# varv-heavy: self\n"
@@ -163,7 +279,6 @@
         job (fn [cmd] (run "snabb" "-cp" (str (fs/path hermetic/varv-dir "src")) "-e"
                            (str "(require 'varv.tools) (varv.tools/job " (pr-str cmd) ")")))
         wf (str (fs/path hermetic/bin-dir "wf"))
-        patiently (fn [pred] (some true? (repeatedly 15 #(hermetic/wait-for pred))))
         check (fs/path repo "check.sh")
         _ (spit (str check) (if self? self-check "#!/bin/sh\nexit 0\n"))
         _ (fs/set-posix-file-permissions check "rwxr-xr-x")

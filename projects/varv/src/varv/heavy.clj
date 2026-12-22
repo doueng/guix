@@ -14,7 +14,11 @@
 
   A command that runs inside a held slot gets VARV_HEAVY_SLOT in its
   environment, so a heavy command it starts, such as bb test under make
-  test, runs at once instead of waiting for its own parent."
+  test, runs at once instead of waiting for its own parent.
+
+  Heavy waiters are served in the order they came. They queue in the kernel
+  for a third lock, the ticket (ticket-file); only its holder, the first in
+  line, tries the two slots, and it passes the ticket on once it has one."
   (:require [babashka.fs :as fs]
             [varv.sysenv :as sysenv]
             [clojure.string :as str]))
@@ -227,6 +231,14 @@
     (str (subs lock 0 (- (count lock) 5)) "-2.lock")
     (str lock "-2")))
 
+(defn ticket-file
+  "The lock a heavy command needs before it may take either slot, beside the
+  first slot's LOCK: whoever holds it is first in line."
+  [lock]
+  (if (str/ends-with? lock ".lock")
+    (str (subs lock 0 (- (count lock) 5)) "-ticket.lock")
+    (str lock "-ticket")))
+
 (defn second-min-mb
   "How much MemAvailable, in MB, the second heavy slot needs before it admits
   a command: VARV_HEAVY_SECOND_MIN_MB, else 5120. The /heavy cgroup caps both
@@ -315,6 +327,18 @@
            (catch Exception _ nil))
       {:holder nil :waiters []}))
 
+(defn heavy-waiters
+  "The pids waiting for the heavy slots of LOCK, first in line first: the
+  ticket's holder, which its holder file names since the flock(1) that took the
+  lock has exited, then those queued for the ticket."
+  [lock]
+  (let [ticket (ticket-file lock)
+        {:keys [holder waiters]} (queue-now ticket)
+        first-pid (when holder
+                    (or (try (some->> (slurp (holder-file ticket)) str/trim parse-long) (catch Exception _ nil))
+                        holder))]
+    (into (if first-pid [first-pid] []) waiters)))
+
 (defn hold-history
   "The durations in ms of the last N heavy-slot holds, oldest first, from the
   heavy.hold spans at the end of obs's spans file in DIR. Holds of the
@@ -381,6 +405,7 @@
   Nil when nobody holds it."
   [lock kind]
   (let [{:keys [holder waiters]} (queue-now lock)
+        waiters (if (= :heavy kind) (heavy-waiters lock) waiters)
         ;; With lane 1 free a command still waits when lane 2 runs and memory
         ;; is short, so the note follows lane 2's holder then.
         lane2 (when (and (= :heavy kind) (not holder)) (second-lock-file lock))
@@ -406,9 +431,11 @@
   KIND :heavy (the default) uses LOCK or the second slot's lock
   (second-lock-file): alone at once, but beside a command holding the other
   one only while the MemAvailable line of MEMINFO (default /proc/meminfo)
-  shows at least SECOND-MIN-MB (second-min-mb). A waiter blocks on LOCK in
-  steps of 2 s and tries the second slot between them, so it takes whichever
-  frees first while memory allows. Once it holds a slot it asks the root
+  shows at least SECOND-MIN-MB (second-min-mb). Waiters queue for the ticket
+  (ticket-file), and a new command joins that queue rather than pass them. The
+  one holding it blocks on LOCK in steps of 2 s and tries the second slot
+  between them, so it takes whichever frees first while memory allows, then
+  lets the ticket go. Once it holds a slot it asks the root
   helper to move it into its own memory-capped cgroup, so a runaway job meets
   its own OOM, and goes on uncapped after 3 s without one. KIND :light, for
   screenshots, uses the lock beside it (light-lock-file) and no cgroup, so a
@@ -422,6 +449,7 @@
         timeout-s (or timeout-s (default-timeout-s :job? (or job? (not (str/blank? (sysenv/getenv "VARV_JOB"))))))
         lock (cond-> (or lock (lock-file)) light? light-lock-file)
         lock2 (second-lock-file lock)
+        ticket (ticket-file lock)
         holder (holder-file lock)
         requests (or requests (requests-dir))
         who (or who (varv.heavy/who))
@@ -436,7 +464,8 @@
          (if light?
            (str "runs() { holder_of 9 " (q holder) "; }\n"
                 "take() { flock -n 9 && lane=1; }\n")
-           (str "exec 8>>" (q lock2) "\n"
+           (str "exec 8>>" (q lock2) " 7>>" (q ticket) "\n"
+                "ticket() { flock \"$@\" 7 && echo $$ > " (q (holder-file ticket)) "; }\n"
                 "roomy() {\n"
                 "  local k v rest\n"
                 "  [ -r " (q (or meminfo "/proc/meminfo")) " ] || return 1\n"
@@ -447,7 +476,8 @@
                 "}\n"
                 "first() { busy 8 && ! roomy && { flock -u 9; return 1; }; lane=1; }\n"
                 "runs() { local a b; a=$(holder_of 9 " (q holder) "); b=$(holder_of 8 " (q (holder-file lock2)) "); printf '%s' \"$a${a:+${b:+ and }}$b\"; }\n"
-                "take() { flock -n 9 && first || { roomy && flock -n 8 && lane=2; }; }\n"))
+                "lanes() { flock -n 9 && first || { roomy && flock -n 8 && lane=2; }; }\n"
+                "take() { ticket -n && lanes; }\n"))
          "lane=\n"
          "asked=$(date +%s%3N)\n"
          "if ! take; then\n"
@@ -457,6 +487,7 @@
          " (timeout " timeout-s " s)\" >&2\n"
          (when note (str "  echo " (q note) " >&2\n"))
          "  deadline=$((SECONDS + " timeout-s "))\n"
+         (when-not light? (str "  ticket -w " timeout-s "\n"))
          "  until [ -n \"$lane\" ]; do\n"
          "    left=$((deadline - SECONDS))\n"
          "    if [ \"$left\" -le 0 ]; then\n"
@@ -472,6 +503,7 @@
          "  done\n"
          "  span heavy.wait \"$asked\" ok " (q (str "{" attrs ",\"holder\":\"")) "\"$held_by\"" (q "\"}") "\n"
          "fi\n"
+         (when-not light? "exec 7>&-\n")
          "held=" (q holder) "\n"
          (when-not light? (str "[ \"$lane\" = 2 ] && held=" (q (holder-file lock2)) "\n"))
          "printf '%s\\n' " (q (str who ": " (label cmd))) "\" since $(date +%H:%M:%S), pid $$\" > \"$held\"\n"
