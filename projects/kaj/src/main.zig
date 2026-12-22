@@ -855,9 +855,9 @@ pub const Daemon = struct {
                 .mouse_sel => |ms| {
                     if (self.findPane(ms.pane_id)) |p| {
                         switch (ms.kind) {
-                            .press => p.selectionBegin(ms.x_256, ms.y_256, ms.clicks),
-                            .drag => p.selectionDrag(ms.x_256, ms.y_256),
-                            .release => p.selectionRelease(),
+                            .press => if (!p.pushNativePointer(.press, ms.x_256, ms.y_256, ms.clicks)) p.selectionBegin(ms.x_256, ms.y_256, ms.clicks),
+                            .drag => if (!p.pushNativePointer(.drag, ms.x_256, ms.y_256, ms.clicks)) p.selectionDrag(ms.x_256, ms.y_256),
+                            .release => if (!p.pushNativePointer(.release, ms.x_256, ms.y_256, ms.clicks)) p.selectionRelease(),
                         }
                         _ = p.publishIfDue(nowMs());
                     }
@@ -865,11 +865,11 @@ pub const Daemon = struct {
                 .action => |act| {
                     switch (act.kind) {
                         .copy => {
-                            if (self.findPane(act.pane_id)) |p| {
+                            if (self.findPane(act.pane_id)) |p| if (!p.pushNativeCopy()) {
                                 var clip: [65536]u8 = undefined;
                                 const n = p.extractSelection(&clip);
                                 if (n > 0) _ = pty.writeClipboard(clip[0..n]);
-                            }
+                            };
                         },
                         .paste => {
                             if (self.findPane(act.pane_id)) |p| {

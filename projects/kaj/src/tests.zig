@@ -1064,6 +1064,34 @@ test "native_bind maps input_fd; kaj-originated input reaches PTY and InputRing 
     try std.testing.expectEqual(@as(f32, 10), sc.x_px);
     try std.testing.expectEqual(@as(f32, 5), sc.y_px);
 
+    // A selection and the copy key are the child's (T763): its ring gets every step in physical
+    // pixels, at every scale, and our own cells, which it never drew, select nothing.
+    var sel_prng = std.Random.DefaultPrng.init(763);
+    const sr = sel_prng.random();
+    for ([_]u16{ 60, 120, 150, 180, 240, 600 }) |scale| for (0..50) |_| {
+        pane.scale_120 = scale;
+        const x = sr.intRangeAtMost(i32, -512, 4000 * 256);
+        const y = sr.intRangeAtMost(i32, -512, 4000 * 256);
+        const clicks = sr.intRangeAtMost(u8, 1, 3);
+        try std.testing.expect(pane.pushNativePointer(.press, x, y, clicks));
+        try std.testing.expect(pane.pushNativePointer(.drag, y, x, clicks));
+        try std.testing.expect(pane.pushNativePointer(.release, y, x, clicks));
+        try std.testing.expect(pane.pushNativeCopy());
+        const kinds = [_]sgtg2.InputKind{ .pointer_button, .pointer_motion, .pointer_button };
+        for (kinds, [_]u8{ 1, 1, 0 }, [_]i32{ x, y, y }) |kind, state, at| {
+            const ev = child_ring.pop() orelse return error.TestUnexpectedResult;
+            try std.testing.expectEqual(@intFromEnum(kind), ev.kind);
+            try std.testing.expectEqual(state, ev.state);
+            try std.testing.expectEqual(@as(u32, clicks), ev.keycode);
+            const logical = @as(f64, @floatFromInt(at)) / 256.0;
+            try std.testing.expectApproxEqAbs(logical * @as(f64, @floatFromInt(scale)) / 120.0, ev.x_px, 0.01);
+        }
+        const copy = child_ring.pop() orelse return error.TestUnexpectedResult;
+        try std.testing.expectEqual(@as(u32, 0x1008FF57), copy.keysym);
+        try std.testing.expect(child_ring.pop() == null);
+        try std.testing.expect(pane.normalizedSelection() == null);
+    };
+
     // detach_surface: back to .pty_vt, ring unmapped, VT slab re-attached to segel without input fd.
     try sgtg2.sendMsgWithFds(native_sv[1], .{ .opcode = @intFromEnum(sgtg2.KajOp.detach_surface) }, &.{}, &.{});
     try std.testing.expect(pane.handleNativeControl(gpa, &segel, "", 110));
@@ -1083,7 +1111,9 @@ test "native_bind maps input_fd; kaj-originated input reaches PTY and InputRing 
     try std.testing.expectEqual(@intFromEnum(sgtg2.KajOp.attach_surface), det_msg.hdr.opcode);
     try std.testing.expectEqual(@as(usize, 2), det_msg.fd_count);
 
-    // After detach, input still reaches the PTY.
+    // After detach, input still reaches the PTY, and the selection is ours again.
+    try std.testing.expect(!pane.pushNativePointer(.press, 0, 0, 1));
+    try std.testing.expect(!pane.pushNativeCopy());
     pane.writeInput("y");
     const got_y: isize = @bitCast(linux.read(pty_pipe[0], &pty_buf, pty_buf.len));
     try std.testing.expectEqualStrings("y", pty_buf[0..@intCast(got_y)]);

@@ -1575,6 +1575,33 @@ pub const Pane = struct {
         });
     }
 
+    /// Hand a step of a left-button selection to a native child: only it knows the text its
+    /// frames show, our cells hold none of it. Surface-local 24.8 in, physical pixels out (what
+    /// the child draws in); a press carries its click count in `keycode`. False: not native, the
+    /// selection is ours to make.
+    pub fn pushNativePointer(self: *Pane, kind: enum { press, drag, release }, x_256: i32, y_256: i32, clicks: u8) bool {
+        if (self.mode != .native_sgtg2) return false;
+        const ring = self.input_ring orelse return true;
+        const px = @as(f32, @floatFromInt(self.scale_120)) / (256.0 * 120.0);
+        _ = ring.push(.{
+            .kind = @intFromEnum(if (kind == .drag) sgtg2.InputKind.pointer_motion else sgtg2.InputKind.pointer_button),
+            .state = @intFromBool(kind != .release),
+            .button = 0x110,
+            .keycode = clicks,
+            .x_px = @as(f32, @floatFromInt(x_256)) * px,
+            .y_px = @as(f32, @floatFromInt(y_256)) * px,
+        });
+        return true;
+    }
+
+    /// Ask a native child to copy its selection, as the XF86Copy key. segel's own copies of keys
+    /// in the ring are no help here: a remapped Cmd+C is not among them. False as above.
+    pub fn pushNativeCopy(self: *Pane) bool {
+        if (self.mode != .native_sgtg2) return false;
+        if (self.input_ring) |ring| _ = ring.push(.{ .kind = @intFromEnum(sgtg2.InputKind.key), .state = 1, .keysym = 0x1008FF57 });
+        return true;
+    }
+
     /// Revert from `.native_sgtg2` back to `.pty_vt`, restoring the intact VT slab.
     pub fn detachNativeSgtg2(self: *Pane) bool {
         if (self.mode != .native_sgtg2) return false;
