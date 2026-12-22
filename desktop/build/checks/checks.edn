@@ -443,7 +443,7 @@
   {:name "virke.sim DST"
    :paths ["desktop/bin/sim-hunter" "desktop/bin/builder-run" "desktop/lib/sim/**" "desktop/build/sim/**"
            "desktop/build/roder/src/sim_dst_test.zig"]
-   :checks ["snabb desktop/build/sim/hunter-test.bb"]}
+   :checks ["snabb desktop/build/sim/hunter-test.bb" "snabb desktop/build/sim/builder-run-test.bb"]}
   {:name "docs index"
    :paths ["desktop/build/docs/**" "docs/*.html" "docs/archive/*.html"]
    :checks ["snabb desktop/build/docs/index.bb --check"]}]}

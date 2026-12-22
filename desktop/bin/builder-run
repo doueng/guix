@@ -11,7 +11,8 @@
   cgroup-v2 group (memory.max 3.5 GB, 1-2 cores, no swap, nice 10) beside the
   builder's guix-daemon. The log streams back; the exit code is the suite's. The
   builder refuses (exit 75) when its load, memory or disk is short, and then this
-  falls back to running locally, so a builder outage never blocks a check.
+  falls back to running locally, so a builder outage never blocks a check. A local
+  run takes varv's heavy slot (varv.heavy) itself; a remote one holds none.
   A provenance line `builder-run: {...}` (host, rev, seeds, seconds) closes every run.
   Only commits are sent, never the working copy, local/ or credentials."
   (:require [babashka.classpath :as classpath]
@@ -19,8 +20,9 @@
             [babashka.process :as p]
             [clojure.string :as str]))
 
-(classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
-(require '[builder])
+(classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib") ":"
+                              (or (System/getenv "VARV_CHECKOUT") (str (fs/home) "/projects/varv")) "/src"))
+(require '[builder] '[varv.heavy :as heavy])
 
 (def home (System/getProperty "user.home"))
 (def remote-root "/var/lib/prebuild/builder-run")
@@ -131,7 +133,8 @@ exit $rc
         d (if sub (str repo "/" sub) repo)
         cmd (argv suite {:zig zig :snabb "snabb" :seeds seeds :base base
                          :hunter (str (fs/parent (fs/real-path *file*)) "/sim-hunter")})
-        r @(p/process {:dir d :out :inherit :err :inherit} (str/join " " (map pr-str cmd)))]
+        line (str/join " " (map pr-str cmd))
+        r @(p/process {:dir d :out :inherit :err :inherit} "bash" "-c" (if (heavy/held?) line (heavy/wrap line)))]
     {:exit (:exit r) :rev (commit-of repo rev) :host "local" :seconds (/ (- (System/currentTimeMillis) t0) 1000.0)}))
 
 (defn parse-flags [args]
@@ -151,7 +154,7 @@ exit $rc
              :cores (or (some-> (:cores f) parse-long) 2) :mem-mb (or (some-> (:mem-mb f) parse-long) 3584)
              :zig (or (:zig f) "zig")}
           r (if (:local f) (run-local! suite o) (run-remote! suite o))
-          r (if (= 75 (:exit r))
+          r (if (and (= 75 (:exit r)) (not (:local f)))
               (do (println "builder-run: falling back to the laptop") (run-local! suite o))
               r)]
       (println "builder-run:" (pr-str (assoc r :suite suite :seeds (:seeds o))))
