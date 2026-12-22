@@ -1,0 +1,161 @@
+#!/usr/bin/env snabb
+(ns builder-run
+  "Run a deterministic sim sweep on guix-builder instead of the busy laptop (T747 prototype).
+
+  builder-run sim-test segel|roder|varv [--seeds N] [--seed-base B] [--rev REV]
+                                        [--local] [--zig ZIG] [--cores N] [--mem-mb M]
+
+  Exports the jj commit REV (default @) of the suite's repo and its zig deps with
+  git archive, ships it to the builder over the deploy-key ssh, and runs the same
+  command sim-hunter runs (zig build sim-test, or sim-hunter varv-sweep) inside a
+  cgroup-v2 group (memory.max 3.5 GB, 1-2 cores, no swap, nice 10) beside the
+  builder's guix-daemon. The log streams back; the exit code is the suite's. The
+  builder refuses (exit 75) when its load, memory or disk is short, and then this
+  falls back to running locally, so a builder outage never blocks a check.
+  A provenance line `builder-run: {...}` (host, rev, seeds, seconds) closes every run.
+  Only commits are sent, never the working copy, local/ or credentials."
+  (:require [babashka.classpath :as classpath]
+            [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.string :as str]))
+
+(classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
+(require '[builder])
+
+(def home (System/getProperty "user.home"))
+(def remote-root "/var/lib/prebuild/builder-run")
+(def remote-zig "/gnu/store/sjs9ris3fapl5g8dv2aa61zp6mrm9249-zig-0.17.1/bin/zig")
+
+(def suites
+  "Per suite: its source repo dir (and path inside it), zig deps, and where it runs."
+  {"segel" {:repo (str home "/projects/segel") :deps ["virke" "snabb"] :dir "segel"}
+   "roder" {:repo (str home "/guix") :sub "desktop/build/roder" :deps ["virke"]
+            :dir "guix/desktop/build/roder"}
+   "varv" {:repo (str home "/projects/varv") :deps [] :dir "varv"}})
+
+(defn out [dir & cmd]
+  (let [r (apply p/shell {:dir dir :out :string :err :string :continue true} cmd)]
+    (when-not (zero? (:exit r)) (throw (ex-info (str (str/join " " cmd) ": " (:err r)) {})))
+    (str/trim (:out r))))
+
+(defn commit-of [repo rev] (out repo "jj" "log" "-r" rev "--no-graph" "-T" "commit_id"))
+
+(defn archive-to!
+  "git archive REV (limited to SUB) of REPO into DIR."
+  [repo rev sub dir]
+  (fs/create-dirs dir)
+  (let [gdir (out repo "jj" "git" "root")
+        r @(p/process {:err :string} "sh" "-c"
+                      "git --git-dir=\"$1\" archive \"$2\" $3 | tar -x -C \"$4\""
+                      "sh" gdir rev (or sub "") dir)]
+    (when-not (zero? (:exit r)) (throw (ex-info (str "archive " repo ": " (:err r)) {})))))
+
+(defn argv
+  "The suite's command, run in its dir under ZIG/SNABB, over SEEDS seeds from BASE."
+  [suite {:keys [zig snabb seeds base cache hunter]}]
+  (if (= suite "varv")
+    [snabb hunter "varv-sweep" "--varv" "." "--seed-base" (str base) "--seeds" (str seeds)
+     "--budget-sec" "3000"]
+    (cond-> [zig "build" "sim-test" "--release=safe" (str "-Dsim-seed-base=" base)
+             (str "-Dsim-seeds=" seeds)]
+      cache (into ["--cache-dir" cache]))))
+
+(defn remote-script
+  "Bash run on the builder as root: admission control, cgroup, then the command."
+  [{:keys [id dir cmd cores mem-mb]}]
+  (str "set -u
+W=" remote-root "/run-" id "
+cd $W || exit 70
+load=$(cut -d' ' -f1 /proc/loadavg)
+avail=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
+free=$(df -BM --output=avail /var/lib/prebuild | tail -1 | tr -dc 0-9)
+if awk -v l=$load 'BEGIN{exit !(l>2.5)}' || [ $avail -lt 5000 ] || [ $free -lt 5000 ]; then
+  echo \"builder-run: builder busy (load $load, avail ${avail}M, free ${free}M)\" >&2
+  rm -rf $W; exit 75
+fi
+mountpoint -q /run/cg2 || { mkdir -p /run/cg2 && mount -t cgroup2 none /run/cg2; }
+grep -q memory /run/cg2/cgroup.subtree_control || echo '+memory +cpu +pids' > /run/cg2/cgroup.subtree_control
+G=/run/cg2/builder-run-" id "
+mkdir $G && echo " (* mem-mb 1024 1024) " > $G/memory.max && echo 0 > $G/memory.swap.max \\
+  && echo '" (* cores 100000) " 100000' > $G/cpu.max && echo 2048 > $G/pids.max || { echo 'builder-run: cgroup setup failed' >&2; rm -rf $W; exit 75; }
+mkdir -p " remote-root "/zig-global " remote-root "/cache
+export ZIG_GLOBAL_CACHE_DIR=" remote-root "/zig-global HOME=$W/home
+mkdir -p $HOME
+cleanup() { rmdir $G 2>/dev/null; rm -rf $W; }
+trap cleanup EXIT
+( echo $BASHPID > $G/cgroup.procs; cd " dir " && exec nice -n 10 " (str/join " " (map pr-str cmd)) " )
+rc=$?
+oom=$(grep -c '^oom_kill [1-9]' $G/memory.events 2>/dev/null)
+[ \"$oom\" = 1 ] && echo 'builder-run: killed by the 3.5 GB memory cap' >&2
+exit $rc
+"))
+
+(defn run-remote! [suite {:keys [rev seeds base cores mem-mb zig]}]
+  (let [{:keys [repo sub deps dir]} (suites suite)
+        id (str (System/currentTimeMillis) "-" (rand-int 10000))
+        stage (str (fs/create-temp-dir {:prefix "builder-run"}))
+        ssh (fn [& c] (apply builder/ssh builder/deploy-key "root" c))
+        rev (commit-of repo rev)]
+    (try
+      (archive-to! repo rev sub (str stage "/" (if sub (first (str/split dir #"/")) dir)))
+      (doseq [d deps]
+        (let [drepo (str home "/projects/" d)]
+          (archive-to! drepo (commit-of drepo "@") nil (str stage "/" d))))
+      (when (= suite "varv")
+        (fs/copy (str (fs/parent (fs/real-path *file*)) "/sim-hunter") (str stage "/sim-hunter")))
+      ;; zig deps are symlinks beside the project, as sim-hunter's extract-sources lays them out
+      (doseq [d deps]
+        (fs/create-dirs (str stage "/" dir "/deps"))
+        (fs/create-sym-link (str stage "/" dir "/deps/" d) (str remote-root "/run-" id "/" d)))
+      (when (some #{"snabb"} deps)
+        (fs/create-dirs (str stage "/snabb/deps"))
+        (fs/create-sym-link (str stage "/snabb/deps/virke") (str remote-root "/run-" id "/virke")))
+      (let [t0 (System/currentTimeMillis)
+            up @(p/process {:out :inherit :err :inherit :in nil}
+                           "sh" "-c" (str "tar -c -C " (pr-str stage) " . | " (str/join " " (map pr-str (ssh (str "mkdir -p " remote-root "/run-" id " && tar -x -m -C " remote-root "/run-" id))))))]
+        (if-not (zero? (:exit up))
+          {:exit 75 :why "upload failed"}
+          (let [cmd (argv suite {:zig remote-zig :snabb "/run/current-system/profile/bin/snabb"
+                                 :seeds seeds :base base :cache (str remote-root "/cache/" suite)
+                                 :hunter (str remote-root "/run-" id "/sim-hunter")})
+                proc @(p/process {:in (remote-script {:id id :dir dir :cmd cmd :cores cores :mem-mb mem-mb})
+                                  :out :inherit :err :inherit}
+                                 (str/join " " (map pr-str (ssh "bash -s"))))]
+            {:exit (:exit proc) :rev rev :host builder/host
+             :seconds (/ (- (System/currentTimeMillis) t0) 1000.0)})))
+      (finally (fs/delete-tree stage)))))
+
+(defn run-local! [suite {:keys [rev seeds base zig]}]
+  (let [{:keys [repo sub dir]} (suites suite)
+        t0 (System/currentTimeMillis)
+        d (if sub (str repo "/" sub) repo)
+        cmd (argv suite {:zig zig :snabb "snabb" :seeds seeds :base base
+                         :hunter (str (fs/parent (fs/real-path *file*)) "/sim-hunter")})
+        r @(p/process {:dir d :out :inherit :err :inherit} (str/join " " (map pr-str cmd)))]
+    {:exit (:exit r) :rev (commit-of repo rev) :host "local" :seconds (/ (- (System/currentTimeMillis) t0) 1000.0)}))
+
+(defn parse-flags [args]
+  (loop [[a & more :as all] args acc {}]
+    (cond (empty? all) acc
+          (= a "--local") (recur more (assoc acc :local true))
+          (str/starts-with? a "--") (recur (rest more) (assoc acc (keyword (subs a 2)) (first more)))
+          :else (recur more (update acc :pos (fnil conj []) a)))))
+
+(defn -main [& args]
+  (let [{:keys [pos] :as f} (parse-flags args)
+        [verb suite] pos]
+    (when-not (and (= verb "sim-test") (suites suite))
+      (println "usage: builder-run sim-test segel|roder|varv [--seeds N] [--seed-base B] [--rev REV] [--local] [--zig ZIG]")
+      (System/exit 2))
+    (let [o {:rev (or (:rev f) "@") :seeds (or (:seeds f) "16") :base (or (:seed-base f) "0")
+             :cores (or (some-> (:cores f) parse-long) 2) :mem-mb (or (some-> (:mem-mb f) parse-long) 3584)
+             :zig (or (:zig f) "zig")}
+          r (if (:local f) (run-local! suite o) (run-remote! suite o))
+          r (if (= 75 (:exit r))
+              (do (println "builder-run: falling back to the laptop") (run-local! suite o))
+              r)]
+      (println "builder-run:" (pr-str (assoc r :suite suite :seeds (:seeds o))))
+      (System/exit (:exit r)))))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (apply -main *command-line-args*))
