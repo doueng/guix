@@ -46,13 +46,25 @@
                   [1 (gen/return {:picks {"a2" "n"} :answers {"a1" "proceed"}})]
                   [1 (gen/return {:picks {} :note "note"})]]))
 
+(def ^:private gen-draft-command
+  "The :text and :view of a pick or a send said to a thread with one open ask
+  that has options, which independent draws of the two rarely give."
+  (gen/let [words (gen/elements ["send" "send" "option one" "option one and send" "option 12"])
+            ask (gen-ask 1)
+            draft gen-draft]
+    {:text (str "T1 " words)
+     :view {:asks [(assoc ask :state :open :options [{:id "y" :label "Yes, for a week"} {:id "n" :label "No"}])]
+            :draft draft}}))
+
 (def ^:private gen-case
   (gen/let [now (gen/large-integer* {:min 100000 :max 2000000000000})
             at-offset (gen/elements [0 -30000 -60000 -60001 -120000 1 nil])
-            text gen-text
-            view (gen/one-of [(gen/return nil)
-                              (gen/hash-map :asks (gen/fmap vec gen-asks)
-                                            :draft gen-draft)])
+            {:keys [text view]} (gen/frequency
+                                 [[4 (gen/hash-map :text gen-text
+                                                   :view (gen/one-of [(gen/return nil)
+                                                                      (gen/hash-map :asks (gen/fmap vec gen-asks)
+                                                                                    :draft gen-draft)]))]
+                                  [1 gen-draft-command]])
             sel-thread (gen/elements ["T1" "T2" nil])
             sel-ask (gen/elements ["a1" "a2" nil])
             mode (gen/elements [:router :selected])]

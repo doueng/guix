@@ -605,18 +605,22 @@
     found))
 
 (deftest ^:prop property-a-slot-wait-timeout-is-queued-and-spends-no-visit
-  (let [step (gen/tuple gen/boolean (gen/elements [0 1 75]) (gen/frequency [[3 (gen/return false)] [1 (gen/return true)]]))]
-    (props/check "heavy slot waits" 4
-                 ;; Every non-finishing step in some order, so each trial queues and
-                 ;; fails on the check's own 75, then, for a self-slotted check, a
-                 ;; busy all-cached step that finishes it, else a random tail.
-                 (prop/for-all [[self? steps] (gen/let [self? gen/boolean
-                                                        pre (gen/shuffle [[true 0 false] [true 1 false] [true 75 false] [false 1 false] [false 75 false]])
-                                                        tail (gen/vector step 0 4)]
-                                                [self? (concat pre (if self? [[true 1 true]] tail))])]
-                   (nil? (check-slot-waits self? steps)))
-                 :explain (fn [[self? steps]] (check-slot-waits self? steps))
-                 :full 10
+  (let [step (gen/tuple gen/boolean (gen/elements [0 1 75]) (gen/frequency [[3 (gen/return false)] [1 (gen/return true)]]))
+        ;; Every non-finishing step in some order, so each run queues and
+        ;; fails on the check's own 75, then TAIL.
+        steps (fn [tail]
+                (gen/let [pre (gen/shuffle [[true 0 false] [true 1 false] [true 75 false] [false 1 false] [false 75 false]])
+                          tail tail]
+                  (concat pre tail)))
+        disagreement (fn [plain self] (or (check-slot-waits false plain) (check-slot-waits true self)))]
+    ;; Each trial runs a plain check, with a random tail, and a self-slotted
+    ;; one, which a busy all-cached step finishes, so no run misses either.
+    (props/check "heavy slot waits" 2
+                 (prop/for-all [plain (steps (gen/vector step 0 4))
+                                self (steps (gen/return [[true 1 true]]))]
+                   (nil? (disagreement plain self)))
+                 :explain disagreement
+                 :full 5
                  :reach #{:queued :own-exit-75-fails :self-queued :self-cached-skips-a-busy-slot :self-own-exit-fails})))
 
 (defn- temp-jj-repo! []
@@ -688,9 +692,19 @@
         round (gen/let [attests (gen/choose 0 2)
                         v (gen/frequency [[4 (gen/return :fail)] [1 (gen/return :pass)]])
                         changes (gen/vector change 0 3)]
-                (concat (repeat attests [:attest]) [[:review v]] changes [[:attest]]))]
+                (concat (repeat attests [:attest]) [[:review v]] changes [[:attest]]))
+        ;; Every trial has a fail the diff outdated, refused, then a fail only
+        ;; a commit followed, which counts; then random rounds and, unless they
+        ;; ended the run, a pass. Independent rounds missed a reach claim in
+        ;; about 1 of 7 runs.
+        steps (gen/let [outdate (gen/one-of [(gen/tuple (gen/return :edit) (gen/choose 2 3))
+                                             (gen/tuple (gen/return :evidence) (gen/choose 1 2))])
+                        rounds (gen/vector round 0 3)]
+                (vec (concat [[:attest] [:review :fail] outdate [:attest] [:review :fail] [:commit] [:attest]]
+                             (apply concat rounds)
+                             [[:attest] [:review :pass] [:attest]])))]
     (props/check "stale review fails" 12
-                 (prop/for-all [steps (gen/fmap #(vec (cons [:attest] (apply concat %))) (gen/vector round 1 5))]
+                 (prop/for-all [steps steps]
                    (nil? (check-stale-fails steps)))
                  :explain check-stale-fails
                  :reach #{:refused-after-edit :refused-after-evidence-diff :fail-on-the-reviewed-diff
