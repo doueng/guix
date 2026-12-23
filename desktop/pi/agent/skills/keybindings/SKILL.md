@@ -1,6 +1,6 @@
 ---
 name: keybindings
-description: Choose, place, verify, and discover keybindings across roder, segel, Ghostty, Rex (brygga), IntelliJ, Chrome, and Vimium. Use when adding a shortcut, checking conflicts, or changing the leader or palette.
+description: Choose, place, verify, and discover keybindings across roder, segel, Ghostty, Kaj, IntelliJ, Chrome, and Vimium. Use when adding a shortcut, checking conflicts, or changing the leader or palette.
 ---
 
 # Keybindings
@@ -17,11 +17,11 @@ Weights: Consistency 35, Ergonomics 25, Conflict avoidance 20, Memorability 15, 
 
 ## Hard constraints
 - **Ctrl+Alt**: desktop control (+Shift = move).
-- **Plain Alt**: apps, EXCEPT `Alt+Space` (local leader), `Alt+W` (close window/Rex tab), `Alt+E` (Chrome tab list; passthrough elsewhere), `Alt` / `Alt+Shift` + digits (workspaces).
-- **Cmd**: partially remapped by `remap.edn` (`Cmd+S` → `Ctrl+S`, `Cmd+L` → `Right`; `terminal` layer suppresses `Cmd+Z/Shift+Z`, sends `Cmd+W/T` as `Ctrl+Shift+W/T` for tab close/new). App layers alter Cmd chords only, by window class. Target Rex by `dev.engstrand.Rex`, never `com.mitchellh.ghostty`.
+- **Plain Alt**: apps, EXCEPT `Alt+Space` (local leader), `Alt+W` (close window/Kaj tab), `Alt+E` (Chrome tab list; passthrough elsewhere), `Alt` / `Alt+Shift` + digits (workspaces).
+- **Cmd**: partially remapped by `remap.edn` (`Cmd+S` → `Ctrl+S`, `Cmd+L` → `Right`; `terminal` layer suppresses `Cmd+Z/Shift+Z`, sends `Cmd+W/T` as `Ctrl+Shift+W/T` for tab close/new). App layers alter Cmd chords only, by window class. Target Kaj by `dev.engstrand.KajPane`, never `com.mitchellh.ghostty`.
 - **Caps**: hold = Ctrl, tap = Escape. Never break this.
-- **Leaders**: never bare Space where typing occurs. Rex/Chrome = `Alt+Space`, desktop = `Cmd+Space`. Space after leader = palette (reserved). Rex has no `Ctrl+b`; put Rex actions in `leader.edn` (`:rex`).
-- **Ctrl+h/j/k/l**: universal window focus (falls through Rex → segel via `keyleader nav`). Any TUI/shell keeping them needs a `:terminal :keeps` entry in `leader.edn`. Keep `Alt+Space w h/j/k/l` on that path.
+- **Leaders**: never bare Space where typing occurs. Kaj/Chrome = `Alt+Space`, desktop = `Cmd+Space`. Space after leader = palette (reserved). Kaj has no `Ctrl+b`; put Kaj actions in `leader.edn` (`:kaj`).
+- **Ctrl+h/j/k/l**: universal window focus (via `keyleader nav`). Any TUI/shell keeping them needs a `:terminal :keeps` entry in `leader.edn`. Keep `Alt+Space w h/j/k/l` on that path.
 - Write window actions as data (`["focus" {:direction "left"}]`) via `desktop/lib/segel_ipc.clj`.
 - Chrome native shortcuts ≠ Vimium page-mode (`desktop/configs/vimium/keybindings.txt`). Never edit live Chrome LevelDB or commit private exports/blob URLs.
 - Add IntelliJ actions as `:idea` in `leader.edn` or `palette.edn`, Chrome commands in `palette.edn`. Test Cmd+Space palette in a nested segel (`desktop/lib/nested_segel.clj`), not live `roder key`.

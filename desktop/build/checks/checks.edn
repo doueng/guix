@@ -213,7 +213,7 @@
   {:name "resume"
    :paths ["desktop/build/resume/**" "desktop/lib/resume.clj" "desktop/bin/jjui"
            "desktop/lib/agy_resume.clj" "desktop/bin/agy-resume" "desktop/configs/antigravity/hooks.json"
-           "desktop/pi/agent/extensions/rex-resume.ts"]
+           "desktop/pi/agent/extensions/kaj-resume.ts"]
    :checks ["cd desktop/build/resume && snabb test"]}
   {:name "view"
    :paths ["desktop/bin/view" "desktop/build/view/**" "modules/engstrand/features/view.scm"]
@@ -403,14 +403,13 @@
    :lint ["cd desktop/build/pbt && snabb guard"]
    :checks ["cd desktop/build/pbt && snabb test" "cd desktop/build/pbt && snabb mut gate"
             "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/agentic-pbt"]}
-  {:name "rex-netem"
-   :paths ["desktop/build/rex-netem/**" "desktop/build/netem/**" "docs/rex-netem.html"]
+  {:name "netem"
+   :paths ["desktop/build/netem/**"]
    :checks ["make lint"
-            "python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' desktop/build/rex-netem/rex_netem/*.py desktop/build/rex-netem/test_rex_netem.py desktop/build/netem/netem/*.py desktop/build/netem/test_netem.py"
-            "python3 -I -m unittest discover -s desktop/build/netem"]
-   :slow ["snabb desktop/build/rex-netem/run.bb self-test"]}
+            "python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' desktop/build/netem/netem/*.py desktop/build/netem/test_netem.py"
+            "python3 -I -m unittest discover -s desktop/build/netem"]}
   {:name "varv-netem"
-   :paths ["desktop/build/varv-netem/**" "desktop/build/rex-netem/rex_netem/links.py" "desktop/build/netem/**" "docs/varv-netem.html"]
+   :paths ["desktop/build/varv-netem/**" "desktop/build/netem/**" "docs/varv-netem.html"]
    :checks ["make lint"
             "python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' desktop/build/varv-netem/varv_netem/*.py desktop/build/varv-netem/test_varv_netem.py"]
    :slow ["snabb desktop/build/varv-netem/run.bb self-test"]}

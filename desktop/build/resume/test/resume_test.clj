@@ -127,7 +127,7 @@
                      (gen/fmap #(str "/" %) gen-text)
                      (gen/elements ["rel/path" "/ok\nbad"])])))
 
-(deftest any-report-rex-gets-is-the-command-that-was-asked-for
+(deftest any-report-kaj-gets-is-the-command-that-was-asked-for
   (let [replay (some-> (System/getenv "PROP_SEED") parse-long)
         seed (or replay (System/currentTimeMillis))
         seen (atom #{})

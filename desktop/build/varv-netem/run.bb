@@ -4,7 +4,6 @@
 
 (def here (str (fs/parent (fs/absolutize *file*))))
 (def netem (str (fs/path here ".." "netem")))
-(def rex-netem (str (fs/path here ".." "rex-netem")))
 (def venv (str (fs/expand-home "~/.cache/netem/venv")))
 (def py (str venv "/bin/python"))
 
@@ -19,7 +18,7 @@
 
 (defn in-netns! [env & cmd]
   (let [r @(p/process (into ["unshare" "-rn" "sh" "-c" "ip link set lo up && exec \"$@\"" "sh" "env"
-                              (str "PYTHONPATH=" here ":" netem ":" rex-netem)]
+                              (str "PYTHONPATH=" here ":" netem)]
                             (concat (map (fn [[k v]] (str k "=" v)) env) cmd))
                       {:dir here :inherit true})]
     (System/exit (:exit r))))

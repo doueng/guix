@@ -184,8 +184,8 @@
               :sha512 agy-sha})]
     (is (= {:latest "1.6.0" :latest-build "99999" :verify-algo :sha512 :verify-digest agy-sha}
            (select-keys agy [:latest :latest-build :verify-algo :verify-digest])))
-    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"unsupported json-manifest format: rex"
-                          (check/parse-json-manifest {:format "rex" :url "https://rex/stable"} {})))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"unsupported json-manifest format: toml"
+                          (check/parse-json-manifest {:format "toml" :url "https://example.org/stable"} {})))))
 
 ;; --- updates.apply ---
 

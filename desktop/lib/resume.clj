@@ -1,5 +1,4 @@
-;; Program Resume Protocol (OSC 7577), as Kaj implements it (~/projects/kaj/src/osc7577.zig,
-;; wire-compatible with https://www.superlogical.com/rex/docs/build/program-resume).
+;; Program Resume Protocol (OSC 7577), as Kaj implements it (~/projects/kaj/src/osc7577.zig).
 (ns resume
   (:require [babashka.fs :as fs]
             [babashka.process :as p]

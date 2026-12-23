@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="The make commands in ~/guix: what make status, refresh, doctor, queue, home, system, switch, build, lint, perf, test, verify, rex, pull, gc, prebuild and builder each do, when to run which, sudo, time and what they restart">
+<meta name="description" content="The make commands in ~/guix: what make status, refresh, doctor, queue, home, system, switch, build, lint, perf, test, verify, pull, gc, prebuild and builder each do, when to run which, sudo, time and what they restart">
 <meta name="varv-doc" content="T290">
 <title>The make commands, from the ground up</title>
 <link rel="stylesheet" href="assets/tufte-fonts.css">
@@ -138,7 +138,7 @@ make refresh fixes 10, 1 need you
 
 <section id=s4>
 <h2>4. make refresh: tell running programs</h2>
-<p><code>make refresh</code> runs every fix from step 3 marked <code>(make refresh)</code>. It restarts user services with <code>herd restart</code>, reloads roder's remaps, Emacs's config, Ghostty's config and Rex clients, restarts Dusk's bb, and restarts the varv Router once it is idle. It never runs a fix marked manual. At the end it prints what still needs you.</p>
+<p><code>make refresh</code> runs every fix from step 3 marked <code>(make refresh)</code>. It restarts user services with <code>herd restart</code>, reloads roder's remaps, Emacs's config, Ghostty's config, restarts Dusk's bb, and restarts the varv Router once it is idle. It never runs a fix marked manual. At the end it prints what still needs you.</p>
 <p>Six runs this week took 15 to 28 s. No sudo. It is safe to run any time.</p>
 <p>This is the whole job after a live-link change. Edit segel's or Ghostty's config, land it, run <code>make refresh</code>.</p>
 <p class=so><b>So:</b> for config files and scripts, <code>make refresh</code> is the only command you need.</p>
@@ -202,7 +202,7 @@ make refresh fixes 10, 1 need you
 <h2>8. make build: build, activate nothing</h2>
 <p><code>make build</code> runs switch's checks and build and stops: nothing changes on the machine. Use it to see whether a change builds before you switch.</p>
 <ul>
-<li><code>NAME=home</code> builds the Home instead. Other names build one project: <code>brygga</code>, <code>oilfm</code>, <code>pi-sci</code>, <code>pierre-diff-ansi</code>, <code>varv-web-highlights</code>.</li>
+<li><code>NAME=home</code> builds the Home instead. Other names build one project: <code>oilfm</code>, <code>pi-sci</code>, <code>pierre-diff-ansi</code>, <code>varv-web-highlights</code>.</li>
 <li><code>DRY=1</code> only shows what it would fetch or build.</li>
 <li><code>REPRO=1</code> builds with exactly the pinned channels, through <code>guix time-machine</code>.</li>
 </ul>
@@ -239,8 +239,8 @@ Slow checks (make verify):
 <p>Between runs, three things keep the disk from filling (T458). The daily Home timer <code>disk-prune</code> drops Home and Guix generations older than a week (never the ten newest) and frees caches that only grow: Zig build caches over 4 GB, <code>~/.cache</code> entries idle for 30 days, and librarian checkouts not fetched in 60 days (<code>disk-prune -n</code> lists them). An hourly system job runs <code>guix gc --free-space=25G</code>. <code>obs alert</code> warns when / has under 15 GB or 15% free. System generations wait for <code>make gc</code>, since deleting them rewrites the boot menu.</p>
 <p><code>make prebuild</code> sends the current commit to the Hetzner builder and builds the system, Home and pull there, so a later switch finds them ready.</p>
 <p><code>make builder</code> checks the builder (<code>ACTION=check</code>, the default). <code>ACTION=deploy</code> updates it and <code>ACTION=create</code> makes a new one, which costs money.</p>
-<p>Three operational targets sit beside these: <code>make doctor</code> pulls stale components, failing Shepherd services, disk space, core dumps, Worker workspaces, <code>checks.edn</code> drift and obs alerts into one view with a fix for each (<code>FIX=1</code> applies the safe fixes); <code>make queue</code> shows who holds the heavy-job slot, running builds and memory (<code>WATCH=1</code> refreshes live); and <code>make rex</code> starts or focuses the Rex windows hub (<code>brygga</code>) in the current terminal with clean environment variables, matching session autostart.</p>
-<p class=so><b>So:</b> these look after health, disk space, job queues, Rex and the remote builder, not after a change.</p>
+<p>Two operational targets sit beside these: <code>make doctor</code> pulls stale components, failing Shepherd services, disk space, core dumps, Worker workspaces, <code>checks.edn</code> drift and obs alerts into one view with a fix for each (<code>FIX=1</code> applies the safe fixes), and <code>make queue</code> shows who holds the heavy-job slot, running builds and memory (<code>WATCH=1</code> refreshes live).</p>
+<p class=so><b>So:</b> these look after health, disk space, job queues and the remote builder, not after a change.</p>
 </section>
 
 <section id=whole>
@@ -298,7 +298,6 @@ Slow checks (make verify):
 <tr><td><code>perf</code></td><td>timing budgets on a quiet machine</td><td>no</td><td class=r style='white-space:nowrap'>seconds</td></tr>
 <tr><td><code>test</code></td><td>before landing by hand</td><td>no</td><td class=r style='white-space:nowrap'>seconds +</td></tr>
 <tr><td><code>verify</code></td><td>a risky change</td><td>no</td><td class=r style='white-space:nowrap'>minutes</td></tr>
-<tr><td><code>rex</code></td><td>start or attach to the Rex (brygga) hub</td><td>no</td><td class=r style='white-space:nowrap'>&lt; 1 s</td></tr>
 <tr><td><code>gc</code></td><td>the disk is full</td><td>yes</td><td class=r style='white-space:nowrap'>minutes</td></tr>
 <tr><td><code>prebuild</code></td><td>push @ to builder and prebuild there</td><td>no</td><td class=r style='white-space:nowrap'>minutes</td></tr>
 <tr><td><code>builder</code></td><td>check, deploy, or create the Hetzner builder</td><td>no</td><td class=r style='white-space:nowrap'>seconds +</td></tr>

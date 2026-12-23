@@ -26,7 +26,7 @@ make doctor      # stale state, services, disk, cores, workspaces, drift, obs (F
 make home        # build, verify Shepherd, activate Guix Home (no sudo), stow & refresh
 make switch      # build, check, activate changed system/Home (sudo only if system changed)
 make system      # build & activate system only
-make build       # build without activating (NAME=home|brygga|oilfm|pi-sci|pierre-diff-ansi|varv-web-highlights; DRY=1; REPRO=1)
+make build       # build without activating (NAME=home|oilfm|pi-sci|pierre-diff-ansi|varv-web-highlights; DRY=1; REPRO=1)
 make pull        # update Guix profile from channels.scm
 make gc          # prune generations (GC_AGE=2w, GC_KEEP=10), rewrite boot menu, gc (DRY=1)
 make prebuild    # push @ to remote builder & prebuild

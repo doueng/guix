@@ -21,7 +21,6 @@
    "testing-explained.html"
    "observability.html"
    "input-stack.html"
-   "brygga.html"
    "design-tokens.html"
    "keybindings.html"])
 

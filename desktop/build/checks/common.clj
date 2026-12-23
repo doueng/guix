@@ -12,7 +12,7 @@
     (apply p/shell (merge {:dir root :out :string :err :string :continue true} opts) args)))
 
 (def terminal-var
-  #"^(TERM_PROGRAM|TERM_PROGRAM_VERSION|MUX|KAJ_.*|REX_.*|SEGEL_.*|VELA_.*|BRYGGA_.*|GHOSTTY_.*)$")
+  #"^(TERM_PROGRAM|TERM_PROGRAM_VERSION|MUX|KAJ_.*|SEGEL_.*|VELA_.*|GHOSTTY_.*)$")
 
 (defn hermetic-env [& [extra]]
   (merge (into {} (remove (fn [[k _]] (re-matches terminal-var k))) (System/getenv)) extra))

@@ -3,7 +3,7 @@
      Parts: newthought opener, sidenote (numbered), marginnote (unnumbered), figure with
      margin caption, small multiples, command + output, table, the so: line, the closing picture. -->
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="How the laptop runs from power-on to pixels: m1n1 to Shepherd to greetd and segel, one key through roder, segel, brygga-panes, Rex and skal, then dmabufs, explicit sync, composition and DCP scanout.">
+<meta name="description" content="How the laptop runs from power-on to pixels: m1n1 to Shepherd to greetd and segel, one key through roder, segel, Kaj and skal, then dmabufs, explicit sync, composition and DCP scanout.">
 <meta name="varv-doc" content="T484">
 <title>Boot, keypress, pixels, from the ground up</title>
 <link rel="stylesheet" href="assets/tufte-fonts.css">
@@ -169,37 +169,36 @@ st.o.eng.feed(ev.code, ev.value == 1, ev.ms());</code></pre>
 <li>otherwise: forward to the focused window</li>
 </ol>
 <p><code>e</code> falls through to step 7. segel sends it over Wayland, the protocol apps and compositor speak, to the focused window.</p>
-<p>One more link closes a loop. roder needs to know which app has focus, because Cmd+W means something different in a terminal. So on every focus change segel sends roder one line, <code>focus dev.engstrand.RexPane</code>, over /run/roder.sock.<span class=sn></span><span class=sidenote>/home/engstrand/projects/segel/src/hal/roder.zig lines 30-57. remap.edn's :apps (lines 20-22) maps Ghostty and dev.engstrand.Rex to the terminal layer, but not dev.engstrand.RexPane, the class pane windows use, so pane windows get the default layer. That looks like a gap worth a test.</span></p>
+<p>One more link closes a loop. roder needs to know which app has focus, because Cmd+W means something different in a terminal. So on every focus change segel sends roder one line, <code>focus dev.engstrand.KajPane</code>, over /run/roder.sock.<span class=sn></span><span class=sidenote>/home/engstrand/projects/segel/src/hal/roder.zig lines 30-57. remap.edn's :apps maps Ghostty and dev.engstrand.KajPane, the class of Kaj's pane windows, to the terminal layer.</span></p>
 <p class=so><b>So:</b> segel's router lets emergencies, overlays, leaders and shortcuts claim a key first, and otherwise forwards it to the focused window.</p>
 </section>
 
 <section id=s8>
 <h2>8. Part 3: from the window to the shell</h2>
-<p>A terminal pane is a window drawn by <b>brygga-panes</b>, your C program built on libghostty, Ghostty's terminal library. The shell is not inside it. It runs under Rex, a terminal server that keeps your sessions alive across restarts, and a hub written in Clojure, brygga, sits between the two.</p>
+<p>A terminal pane is a window of <b>Kaj</b>, your terminal multiplexer, written in Zig and Malm. Kaj is one daemon. It owns every pane's window, keeps a copy of every pane's screen, and starts every shell, so the shells outlive segel's restarts.</p>
 <figure>
-<figcaption>The key's trip and the echo's return. Each arrow is one message. The hub waits for Rex to confirm each write, or fast typing arrived out of order (“ecoh”, T261).</figcaption>
-<svg viewBox='0 0 360 170' role=img aria-label='brygga-panes to hub to Rex to shell and back'>
+<figcaption>The key's trip and the echo's return. Kaj is the only program between segel and the shell's pty.</figcaption>
+<svg viewBox='0 0 360 130' role=img aria-label='segel to Kaj to skal and back'>
 <defs><marker id=ak viewBox='0 0 8 8' refX=7 refY=4 markerWidth=7 markerHeight=7 orient=auto><path d='M0,1 L7,4 L0,7' fill=none stroke='#33302e'/></marker>
 <marker id=akr viewBox='0 0 8 8' refX=7 refY=4 markerWidth=7 markerHeight=7 orient=auto><path d='M0,1 L7,4 L0,7' fill=none stroke='#990f3d'/></marker></defs>
 <g font-size=13>
-<text x=4 y=20>brygga-panes</text><text x=128 y=20>hub (brygga)</text><text x=232 y=20>Rex</text><text x=300 y=20>skal</text>
-<line x1=40 y1=28 x2=40 y2=165 stroke='#ccc1b7'/><line x1=160 y1=28 x2=160 y2=165 stroke='#ccc1b7'/><line x1=245 y1=28 x2=245 y2=165 stroke='#ccc1b7'/><line x1=315 y1=28 x2=315 y2=165 stroke='#ccc1b7'/>
-<line x1=40 y1=50 x2=158 y2=50 stroke='#33302e' marker-end='url(#ak)'/><text x=48 y=45 font-size=12 class=mono>k "e"</text>
-<line x1=160 y1=74 x2=243 y2=74 stroke='#33302e' marker-end='url(#ak)'/><text x=166 y=69 font-size=12>terminal.write</text>
-<line x1=245 y1=96 x2=313 y2=96 stroke='#33302e' marker-end='url(#ak)'/><text x=258 y=91 font-size=12>write</text>
-<line x1=315 y1=120 x2=247 y2=120 stroke='#990f3d' marker-end='url(#akr)'/><text x=258 y=115 font-size=12 fill='#990f3d'>echo</text>
-<line x1=245 y1=140 x2=162 y2=140 stroke='#990f3d' marker-end='url(#akr)'/>
-<line x1=160 y1=160 x2=42 y2=160 stroke='#990f3d' marker-end='url(#akr)'/><text x=48 y=155 font-size=12 class=mono fill='#990f3d'>d (output)</text>
+<text x=40 y=20 text-anchor=middle>segel</text><text x=180 y=20 text-anchor=middle>Kaj</text><text x=315 y=20 text-anchor=middle>skal</text>
+<line x1=40 y1=28 x2=40 y2=125 stroke='#ccc1b7'/><line x1=180 y1=28 x2=180 y2=125 stroke='#ccc1b7'/><line x1=315 y1=28 x2=315 y2=125 stroke='#ccc1b7'/>
+<line x1=40 y1=50 x2=178 y2=50 stroke='#33302e' marker-end='url(#ak)'/><text x=52 y=45 font-size=12>key (Wayland)</text>
+<line x1=180 y1=70 x2=313 y2=70 stroke='#33302e' marker-end='url(#ak)'/><text x=192 y=65 font-size=12>"e" to the pty</text>
+<line x1=315 y1=95 x2=182 y2=95 stroke='#990f3d' marker-end='url(#akr)'/><text x=192 y=90 font-size=12 fill='#990f3d'>echo</text>
+<line x1=180 y1=115 x2=42 y2=115 stroke='#990f3d' marker-end='url(#akr)'/><text x=52 y=110 font-size=12 fill='#990f3d'>text and colours</text>
 </g>
 </svg>
 </figure>
-<p>brygga-panes turns the key into the bytes the program in the pane expects, honouring modes like the Kitty keyboard protocol, and sends them to the hub as a <code>k</code> frame: one type byte, a 4-byte length, the payload.<span class=sn></span><span class=sidenote>key_event, /home/engstrand/guix/desktop/build/brygga/csrc/brygga-panes.c lines 2071-2106; the frame format is desktop/build/brygga/src/brygga/windows.clj line 101; the write to Rex is line 451.</span> The hub asks Rex to write them to the pane's <b>pty</b>, the pipe a shell reads its keyboard from. skal, your shell, reads <code>e</code>, prints it back, and the echo returns as a <code>d</code> frame that brygga-panes draws.</p>
-<p class=so><b>So:</b> the pane window encodes the key, the hub passes it to Rex, Rex writes it to the shell's pty, and the echo comes back the same way to be drawn.</p>
+<p>Kaj turns the key into the bytes the program in the pane expects, honouring modes like the Kitty keyboard protocol,<span class=sn></span><span class=sidenote>translateKey, /home/engstrand/projects/kaj/src/wayland.zig line 245.</span> and writes them to the pane's <b>pty</b>, the pipe a shell reads its keyboard from. skal, your shell, reads <code>e</code> and prints it back. Kaj reads the echo from the same pty and updates its copy of the screen.</p>
+<p class=so><b>So:</b> Kaj encodes the key and writes it to the shell's pty, and the echo comes back the same way.</p>
 </section>
 
 <section id=s9>
 <h2>9. Drawing: sharing a picture without copying it</h2>
-<p>brygga-panes now draws the new <code>e</code>. The picture is a <b>buffer</b>: a block of memory with a colour for every pixel. A pane 1600 pixels wide and 500 tall at 4 bytes a pixel is 3.2 MB. Copying that from the app to segel every frame would waste time and power.</p>
+<p>Kaj now has the new <code>e</code>. A terminal is mostly text, so Kaj sends segel no picture at all: it writes each pane's characters and colours into shared memory, a sealed memfd, and segel draws the letters itself on the GPU.<span class=sn></span><span class=sidenote>The format is SGTG v2, /home/engstrand/projects/virke/src/sgtg2.zig. Kaj's own Wayland buffer is a 1×1 dummy (/home/engstrand/projects/kaj/src/wayland.zig).</span></p>
+<p>Most apps, such as Chrome, draw their own picture. It is a <b>buffer</b>: a block of memory with a colour for every pixel. A window 1600 pixels wide and 500 tall at 4 bytes a pixel is 3.2 MB. Copying that from the app to segel every frame would waste time and power.</p>
 <p>On the M1, the CPU and GPU share one memory. So the app hands segel not the pixels but a <b>dmabuf</b>: a file descriptor that names the buffer in memory. segel's GPU reads the very bytes the app drew. Nothing is copied.<span class=sn></span><span class=sidenote>segel offers linux-dmabuf v4 when its renderer supports it (compositor.zig lines 605-609). Small apps that draw on the CPU, like eko's pill, use shared memory instead (shm), which segel copies to the GPU.</span></p>
 <figure>
 <figcaption>Two ways to hand over a frame. Left: copy. Right: pass a handle to the same memory.</figcaption>
@@ -217,7 +216,7 @@ st.o.eng.feed(ev.code, ev.value == 1, ev.ms());</code></pre>
 </g>
 </svg>
 </figure>
-<p class=so><b>So:</b> apps hand segel a handle to their picture in shared memory, a dmabuf, so a frame changes hands without a copy.</p>
+<p class=so><b>So:</b> Kaj shares text that segel draws, and other apps hand segel a handle to their picture, a dmabuf, so a frame changes hands without a copy.</p>
 </section>
 
 <section id=s10>
@@ -262,7 +261,7 @@ st.o.eng.feed(ev.code, ev.value == 1, ev.ms());</code></pre>
 
 <section id=whole>
 <h2>The whole picture</h2>
-<p>Five loaders start the kernel; Shepherd starts roder, greetd and the rest; greetd shows segel's login and starts segel under its supervisor. A key goes from the keyboard to roder, which remaps it; to segel, whose router forwards it; to the pane window, which encodes it; through the hub and Rex to the shell's pty. The echo comes back, the pane draws it into a buffer it shares as a dmabuf with an acquire point, segel repaints the damaged rectangle on the AGX, and the DCP scans the frame out to the panel.</p>
+<p>Five loaders start the kernel; Shepherd starts roder, greetd and the rest; greetd shows segel's login and starts segel under its supervisor. A key goes from the keyboard to roder, which remaps it; to segel, whose router forwards it; to Kaj, which encodes it and writes it to the shell's pty. The echo comes back, Kaj puts it in the text it shares with segel, segel draws the damaged rectangle on the AGX, and the DCP scans the frame out to the panel.</p>
 <figure>
 <figcaption>One letter, left to right. Grey: the process each hop runs in. Red: where the picture is made and shown.</figcaption>
 <svg viewBox='0 0 360 210' role=img aria-label='key to pixels pipeline'>
@@ -272,18 +271,16 @@ st.o.eng.feed(ev.code, ev.value == 1, ev.ms());</code></pre>
 <rect x=4 y=24 width=64 height=26 fill=none stroke='#33302e'/><text x=36 y=41 text-anchor=middle>kernel</text>
 <rect x=76 y=24 width=64 height=26 fill=none stroke='#33302e'/><text x=108 y=41 text-anchor=middle>roder</text>
 <rect x=148 y=24 width=64 height=26 fill=none stroke='#33302e'/><text x=180 y=41 text-anchor=middle>segel</text>
-<rect x=220 y=24 width=64 height=26 fill=none stroke='#33302e'/><text x=252 y=41 text-anchor=middle>pane</text>
-<rect x=292 y=24 width=64 height=26 fill=none stroke='#33302e'/><text x=324 y=41 text-anchor=middle>hub+Rex</text>
-<text x=36 y=64 text-anchor=middle fill='#66605c'>evdev</text><text x=108 y=64 text-anchor=middle fill='#66605c'>45 µs</text><text x=180 y=64 text-anchor=middle fill='#66605c'>router</text><text x=252 y=64 text-anchor=middle fill='#66605c'>k frame</text><text x=324 y=64 text-anchor=middle fill='#66605c'>pty</text>
-<path d='M324 72 L324 96 L320 96' stroke='#33302e' fill='none'/><text x=340 y=90 text-anchor=end>skal</text>
+<rect x=220 y=24 width=64 height=26 fill=none stroke='#33302e'/><text x=252 y=41 text-anchor=middle>Kaj</text>
+<rect x=292 y=24 width=64 height=26 fill=none stroke='#33302e'/><text x=324 y=41 text-anchor=middle>skal</text>
+<text x=36 y=64 text-anchor=middle fill='#66605c'>evdev</text><text x=108 y=64 text-anchor=middle fill='#66605c'>45 µs</text><text x=180 y=64 text-anchor=middle fill='#66605c'>router</text><text x=252 y=64 text-anchor=middle fill='#66605c'>encodes</text><text x=324 y=64 text-anchor=middle fill='#66605c'>pty</text>
 <text x=4 y=112 font-size=13>pixels out</text>
 <rect x=292 y=120 width=64 height=26 fill=none stroke='#33302e'/><text x=324 y=137 text-anchor=middle>echo</text>
-<rect x=220 y=120 width=64 height=26 fill=none stroke='#990f3d'/><text x=252 y=137 text-anchor=middle fill='#990f3d'>pane draws</text>
+<rect x=220 y=120 width=64 height=26 fill=none stroke='#990f3d'/><text x=252 y=137 text-anchor=middle fill='#990f3d'>Kaj's cells</text>
 <rect x=148 y=120 width=64 height=26 fill=none stroke='#990f3d'/><text x=180 y=137 text-anchor=middle fill='#990f3d'>AGX</text>
 <rect x=76 y=120 width=64 height=26 fill=none stroke='#990f3d'/><text x=108 y=137 text-anchor=middle fill='#990f3d'>DCP</text>
 <rect x=4 y=120 width=64 height=26 fill=none stroke='#33302e'/><text x=36 y=137 text-anchor=middle>panel</text>
-<text x=252 y=160 text-anchor=middle fill='#66605c'>dmabuf</text><text x=180 y=160 text-anchor=middle fill='#66605c'>damage</text><text x=108 y=160 text-anchor=middle fill='#66605c'>scanout</text>
-<text x=220 y=176 fill='#66605c'>+ acquire point</text>
+<text x=252 y=160 text-anchor=middle fill='#66605c'>memfd</text><text x=180 y=160 text-anchor=middle fill='#66605c'>damage</text><text x=108 y=160 text-anchor=middle fill='#66605c'>scanout</text>
 <text x=4 y=200 fill='#66605c'>boot: m1n1 → U-Boot → GRUB → kernel → Shepherd → greetd → segel</text>
 </g>
 </svg>

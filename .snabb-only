@@ -1,6 +1,5 @@
 # snabb-only (T404): what may stay. GLOB [RULE...]  # why. See desktop/lib/snabb_only.clj.
-desktop/build/netem/**  # T319/T325 Hegel netem harnesses, kept until its port to snabb's test.check (T404 follow-up thread)
-desktop/build/rex-netem/**  # T319 Hegel netem harness, kept until its port to snabb's test.check (T404 follow-up thread)
+desktop/build/netem/**  # T319/T325 Hegel netem harnesses, kept until their port to snabb's test.check (T404 follow-up thread)
 desktop/build/varv-netem/**  # T325 Hegel netem harness, kept until its port to snabb's test.check (T404 follow-up thread)
 desktop/build/checks/checks.edn python-call  # the netem harnesses' syntax check, until their port (T404)
 desktop/build/snabb-only/test.clj  # the lint's own fixtures

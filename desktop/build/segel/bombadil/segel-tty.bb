@@ -483,8 +483,8 @@
                            "[:vsplit {:ratio 0.3} [:win (last ids)] [:win 999]]"])]
            (str "layout " kind " "
                 (ctl (str "(let [ids (get-in @segel.main/wm [:ws-order (:active-ws @segel.main/wm)])] (when (seq ids) (segel.main/set-layout! " kind ")))"))))
-      \G (str "rex " (ctl (str "(let [w @segel.main/wm ws (:active-ws w) ids (shuffle (get-in w [:ws-order ws])) k " (.nextInt rng 4) ""
-                               " tabs (vec (take k ids))] (segel.main/reconcile-rex! {:workspace ws :tabs (conj tabs 4242)"
+      \G (str "tabs " (ctl (str "(let [w @segel.main/wm ws (:active-ws w) ids (shuffle (get-in w [:ws-order ws])) k " (.nextInt rng 4) ""
+                               " tabs (vec (take k ids))] (segel.main/reconcile-kaj! {:workspace ws :tabs (conj tabs 4242)"
                                " :active (first tabs) :tiled (vec (drop k ids)) :focus (last ids)}))")))
       \R (str "reload " (ctl "(segel.main/reload-config!)"))
       \s (start-real!)

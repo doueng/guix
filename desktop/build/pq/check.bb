@@ -17,7 +17,6 @@
   [["varv web (tailscale serve)" (str laptop ":8443") true]
    ["system-design-prep" (str laptop ":8444") true]
    ["Socratic" (str laptop ":8445") true]
-   ["Rex phone API" (str "rex." tailnet ":443") true]
    ["reader (builder)" (str builder ":443") true]
    ["second-brain (builder)" (str builder ":8443") true]
    ["personal site (GitHub Pages)" "doueng.github.io:443" true]

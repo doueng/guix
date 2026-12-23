@@ -13,7 +13,7 @@
 (def tmp (str (fs/create-temp-dir {:prefix "repos-test-"})))
 (def jj-config (str tmp "/jj.toml"))
 (spit jj-config "[user]\nname = \"t\"\nemail = \"t@example.com\"\n[remotes.origin]\nauto-track-bookmarks = \"main\"\n[revset-aliases]\n'log' = 'all()'\n")
-(def env (merge (into {} (remove (fn [[k _]] (re-matches #"^(REX_.*|SEGEL_.*|BRYGGA_.*|TERM_PROGRAM.*|JJ_.*|JJUI_.*|SWAYSOCK|WAYLAND_DISPLAY)$" k))) (System/getenv))
+(def env (merge (into {} (remove (fn [[k _]] (re-matches #"^(SEGEL_.*|TERM_PROGRAM.*|JJ_.*|JJUI_.*|SWAYSOCK|WAYLAND_DISPLAY)$" k))) (System/getenv))
                 {"HOME" tmp "JJ_CONFIG" jj-config "XDG_RUNTIME_DIR" tmp "SEGEL_SOCKET" (str tmp "/no-segel.sock")}))
 
 (defn jj [dir & args]

@@ -99,7 +99,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 <rect x=4 y=162 width=352 height=28 fill=none stroke='#33302e'/><text x=12 y=181>Asahi Linux kernel 7.3.7</text><text x=348 y=181 text-anchor=end fill='#66605c'>your config</text>
 <rect x=4 y=128 width=352 height=28 fill=none stroke='#33302e'/><text x=12 y=147>services</text><text x=90 y=147 fill='#990f3d'>roder, root-helper, ane-d, obs-sampler</text>
 <rect x=4 y=94 width=352 height=28 fill=none stroke='#33302e'/><text x=12 y=113>screen</text><text x=90 y=113 fill='#990f3d'>segel</text><text x=140 y=113 fill='#66605c'>on wlroots</text>
-<rect x=4 y=60 width=352 height=28 fill=none stroke='#33302e'/><text x=12 y=79>apps</text><text x=90 y=79 fill='#990f3d'>Tern, eko, skal, brygga</text><text x=260 y=79 fill='#66605c'>Chrome, Rex</text>
+<rect x=4 y=60 width=352 height=28 fill=none stroke='#33302e'/><text x=12 y=79>apps</text><text x=90 y=79 fill='#990f3d'>Tern, eko, skal, Kaj</text><text x=260 y=79 fill='#66605c'>Chrome</text>
 <rect x=4 y=26 width=352 height=28 fill=none stroke='#33302e'/><text x=12 y=45>scripts</text><text x=90 y=45 fill='#990f3d'>snabb</text><text x=140 y=45 fill='#66605c'>runs every bb script and make target</text>
 <text x=4 y=16 fill='#66605c'>all described and built by Guix, from /home/engstrand/guix</text>
 </g>
@@ -117,7 +117,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 <tr><td>snabb</td><td>runs Clojure scripts, as <code>bb</code></td><td>Zig</td></tr>
 <tr><td>Tern</td><td>text editor</td><td>Zig + Clojure</td></tr>
 <tr><td>eko, ane-d</td><td>dictation, on the Neural Engine</td><td>Zig</td></tr>
-<tr><td>brygga</td><td>terminal tabs and panes on top of Rex</td><td>Clojure + C</td></tr>
+<tr><td>Kaj</td><td>terminal tabs and panes; keeps your shells running</td><td>Zig + Malm</td></tr>
 <tr><td>skal</td><td>the shell</td><td>Clojure + Zig</td></tr>
 <tr><td>obs-sampler, root-helper</td><td>watch the machine; do root jobs on request</td><td>Zig</td></tr>
 <tr><td>varv</td><td>the agent harness whose Workers change these repos</td><td>Clojure</td></tr>
@@ -128,7 +128,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 
 <section id=s4>
 <h2>4. At run time: from power button to pixels</h2>
-<p>At boot, a chain of loaders starts the kernel, which starts Shepherd, which starts the services and greetd, which shows segel's login. Once you are logged in, a key travels from the keyboard to roder, to segel, to the terminal pane, through Rex to your shell, and the echo comes back as a picture shared without copying (a dmabuf), composed by the AGX and shown by the DCP.</p>
+<p>At boot, a chain of loaders starts the kernel, which starts Shepherd, which starts the services and greetd, which shows segel's login. Once you are logged in, a key travels from the keyboard to roder, to segel, to Kaj, which writes it to your shell, and the echo comes back as text in shared memory, drawn by segel on the AGX and shown by the DCP.</p>
 <p>The <a href='runtime-explained.html'>runtime page</a> follows that path step by step, with the real code at each hop.</p>
 <p class=so><b>So:</b> at run time, boot leads to segel, and every key and every frame passes through your own programs.</p>
 </section>
@@ -156,7 +156,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 <defs><marker id=ao viewBox='0 0 8 8' refX=7 refY=4 markerWidth=7 markerHeight=7 orient=auto><path d='M0,1 L7,4 L0,7' fill=none stroke='#33302e'/></marker></defs>
 <g font-size=12>
 <text x=4 y=14 font-size=13>run time</text>
-<text x=10 y=36 fill='#990f3d'>key</text><text x=10 y=56>roder</text><text x=10 y=76>segel</text><text x=10 y=96>pane, Rex, shell</text><text x=10 y=116>dmabuf, AGX</text><text x=10 y=136>DCP</text><text x=10 y=156 fill='#990f3d'>pixels</text>
+<text x=10 y=36 fill='#990f3d'>key</text><text x=10 y=56>roder</text><text x=10 y=76>segel</text><text x=10 y=96>Kaj, shell</text><text x=10 y=116>shared text, AGX</text><text x=10 y=136>DCP</text><text x=10 y=156 fill='#990f3d'>pixels</text>
 <line x1=4 y1=30 x2=4 y2=152 stroke='#33302e' marker-end='url(#ao)'/>
 <text x=190 y=14 font-size=13>build time</text>
 <text x=196 y=36 fill='#990f3d'>request</text><text x=196 y=56>Worker, gates</text><text x=196 y=76>land on your line</text><text x=196 y=96>guix-builder builds</text><text x=196 y=116>guix publish</text><text x=196 y=136 fill='#990f3d'>make switch</text><text x=196 y=156>new system</text>

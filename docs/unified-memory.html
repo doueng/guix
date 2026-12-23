@@ -250,7 +250,7 @@ chrome 18 147750912</code></pre>
 Unevictable:     1834288 kB
 Mlocked:            2256 kB
 GPUActive:             0 kB</code></pre>
-<p>Programs that lock their own memory account for only 2&nbsp;MB. Most of the other 1.75&nbsp;GiB of unevictable memory is GPU buffers, held for segel, Chrome, Rex and the other windows.<span class=sn></span><span class=sidenote>An inference, not a reading: the Asahi driver does not report memory per client yet. Its entries in /proc/PID/fdinfo show only <code>drm-driver: asahi</code> and a client id, and the <code>GPUActive</code> line stays 0 because that counter belongs to other drivers.</span></p>
+<p>Programs that lock their own memory account for only 2&nbsp;MB. Most of the other 1.75&nbsp;GiB of unevictable memory is GPU buffers, held for segel, Chrome and the other windows.<span class=sn></span><span class=sidenote>An inference, not a reading: the Asahi driver does not report memory per client yet. Its entries in /proc/PID/fdinfo show only <code>drm-driver: asahi</code> and a client id, and the <code>GPUActive</code> line stays 0 because that counter belongs to other drivers.</span></p>
 <p>That matters under pressure. On a PC, a graphics card's buffers live in VRAM and never compete with programs. Here, every GPU buffer is RAM the kernel cannot reclaim until its owner frees it.</p>
 <p class=so><b>So:</b> on Asahi, GPU memory is ordinary RAM the driver pins in place, about 1.75&nbsp;GiB right now, and it cannot be swapped out.</p>
 </section>
@@ -312,8 +312,8 @@ lzo-rle lzo lz4 [zstd]
 <pre><code>pgrep -a earlyoom</code></pre>
 <pre class=out><code>earlyoom -m 10 -s 40
   --prefer ^(java|chromium|headless_shell)$
-  --avoid ^(segel|sway|...|rex|pipewire.*|...)$</code></pre>
-<p>It kills when both hold: under 10% of RAM available, about 1.5&nbsp;GB, and under 40% of swap free, more than 4.9&nbsp;GB used. It picks the largest process, leaning toward Java and headless Chrome and away from segel, Rex and the audio stack.</p>
+  --avoid ^(segel|sway|...|kaj|pipewire.*|...)$</code></pre>
+<p>It kills when both hold: under 10% of RAM available, about 1.5&nbsp;GB, and under 40% of swap free, more than 4.9&nbsp;GB used. It picks the largest process, leaning toward Java and headless Chrome and away from segel, Kaj and the audio stack.</p>
 <p>That is what stops your Zig builds. Each compiler process holds hundreds of MB, and a build runs several at once on eight cores:</p>
 <pre><code>grep zig /var/log/earlyoom-kills.log</code></pre>
 <pre class=out><code>2026-12-03T10:55 uid=1000 name=zig
@@ -375,7 +375,7 @@ full avg10=1.95 avg60=1.34 avg300=0.45</code></pre>
 <rect x=5 y=22 width=80 height=28 fill=none stroke='#33302e'/><text x=45 y=41 font-size=12 text-anchor=middle style='fill:#33302e'>Chrome</text>
 <rect x=95 y=22 width=80 height=28 fill=none stroke='#33302e'/><text x=135 y=41 font-size=12 text-anchor=middle style='fill:#33302e'>segel</text>
 <rect x=185 y=22 width=80 height=28 fill=none stroke='#33302e'/><text x=225 y=41 font-size=12 text-anchor=middle style='fill:#33302e'>Zig, bb, Java</text>
-<rect x=275 y=22 width=80 height=28 fill=none stroke='#33302e'/><text x=315 y=41 font-size=12 text-anchor=middle style='fill:#33302e'>Rex, agents</text>
+<rect x=275 y=22 width=80 height=28 fill=none stroke='#33302e'/><text x=315 y=41 font-size=12 text-anchor=middle style='fill:#33302e'>Kaj, agents</text>
 <line x1=85 y1=36 x2=95 y2=36 stroke='#66605c'/><text x=90 y=64 font-size=12 text-anchor=middle style='fill:#66605c'>dma-buf</text>
 <text x=5 y=88 font-size=12 style='fill:#66605c'>drivers and blocks</text>
 <rect x=5 y=94 width=80 height=28 fill=none stroke='#33302e'/><text x=45 y=113 font-size=12 text-anchor=middle style='fill:#33302e'>asahi GPU</text>

@@ -1,4 +1,4 @@
-// https://www.superlogical.com/rex/docs/build/program-resume
+// Reports this session to Kaj (OSC 7577) so a restored pane resumes it; same protocol as desktop/lib/resume.clj.
 import { createHash } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -29,10 +29,10 @@ export function resumeArgv(sessionFile: string | undefined, exists: (f: string) 
 }
 
 // Pop token from env on first load (hiding it from tools) and stash on globalThis across Pi's per-session reloads.
-const g = globalThis as { rexResumeToken?: string };
-g.rexResumeToken ??= process.env.OSC7577_TOKEN;
+const g = globalThis as { kajResumeToken?: string };
+g.kajResumeToken ??= process.env.OSC7577_TOKEN;
 delete process.env.OSC7577_TOKEN;
-const token = g.rexResumeToken;
+const token = g.kajResumeToken;
 
 export default function (pi: ExtensionAPI) {
   if (!token || !/^[A-Za-z0-9_-]{22,64}$/.test(token)) return;

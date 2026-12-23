@@ -88,7 +88,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 <li>Proving the fast loop gives the same answer</li>
 <li>Tern: search went from 25 seconds to 1.5</li>
 <li>snabb: strings get 2 to 10 times faster</li>
-<li>brygga, segel, skal, roder: no SIMD needed in their own code</li>
+<li>segel, skal, roder: no SIMD needed in their own code</li>
 <li>Running on other CPUs</li>
 <li>What to adopt, in order</li>
 </ol></div>
@@ -186,9 +186,8 @@ while (at + 16 &lt;= bytes.len) : (at += 16) {
 <p>The NEON <code>memchr</code> did nothing in snabb (+0.1 %), because its regexes already use PCRE2's JIT.</p>
 <p class=so><b>So:</b> snabb's string natives, not its collections, are where SIMD pays, and the bigger the strings, the bigger the gain.</p>
 
-<h2>9. brygga, segel, skal, roder: no SIMD needed in their own code</h2>
+<h2>9. segel, skal, roder: no SIMD needed in their own code</h2>
 <ul>
-<li><b>brygga.</b> Its bytes go through libghostty-vt, which is Ghostty's own parser. The Guix build includes Google Highway and simdutf, so the SIMD from Mitchell's post is already there. Measured through the C API in 64 KB writes: a 43 MB JSON log at 2.4 GB/s, a 43 MB coloured log at 0.52 GB/s, 49 MB of dense UTF-8 at 0.38 GB/s. Catting 45 MB costs 20 to 140 ms of parsing. brygga's own C code (composing cells per frame) and Clojure never touch the stream byte by byte. <i>Inferred</i> from <code>/home/engstrand/guix/desktop/build/brygga/csrc/brygga-render.c</code>.</li>
 <li><b>segel.</b> Blending, OSD and notifications are drawn on the GPU (src/render/shaders.zig). The only CPU pixel loop box-filters a colour emoji once, when its glyph enters the atlas. segel used 816 s of CPU in 6.9 hours, 3.3 % of one core on average. <i>Inferred</i> that SIMD has nothing to speed up there. I did not profile the live compositor.</li>
 <li><b>skal.</b> It is Clojure running on snabb. Its parsing and structured output use snabb's string natives, so the step 8 changes reach it for free. <i>Inferred.</i></li>
 <li><b>roder.</b> 74 s of CPU in 6.9 hours (0.3 %), and 128 ns per key event (T268). Nothing to win.</li>
@@ -209,10 +208,10 @@ while (at + 16 &lt;= bytes.len) : (at += 16) {
 <tr><td>snabb: ASCII case, UTF-8 check that rejoins</td><td class=r>lower-case −65 %; UTF-8 check 11× on mixed text</td><td>~20 lines. Low.</td></tr>
 <tr><td>memchr in Zig's lib/c: send the fix upstream</td><td class=r>Tern −17 % (above), snabb 0</td><td>Until then, Tern's 10-line override.</td></tr>
 <tr><td>Next, not prototyped: lib_json string loop</td><td class=r><i>guess</i>: JSON parse −30 %</td><td>The reader's change, applied to JSON.</td></tr>
-<tr><td>brygga, segel, skal, roder</td><td class=r>none</td><td>Leave them.</td></tr></table>
+<tr><td>segel, skal, roder</td><td class=r>none</td><td>Leave them.</td></tr></table>
 <p>The kernels live in one file, <code>/tmp/w545/kern/simd.zig</code>, which could become a <code>virke.simd</code> module. Prototype branches, not pushed (jj bookmarks in each repo): in Tern <code>t392-simd-tern</code>, then <code>t392-search-reuse</code>, <code>t392-memchr</code> and <code>t392-pcre-jit</code> stacked on it; in snabb <code>t392-simd-snabb</code> and <code>t392-memchr-snabb</code>. The diffs are also in the evidence folder.</p>
 <p class=so><b>So:</b> adopt Tern's scan, snabb's string kernels and their two cheap non-SIMD companions; leave the rest.</p>
 
 <h2>The whole picture</h2>
-<p>A byte loop does one check per byte. The M1's NEON unit does 16 (steps 1–2). Zig writes that as <code>@Vector</code> code with the old loop as its tail (3). On the M1, turning lanes into a number is the costly step, so do it rarely (4). <code>std</code> already scans for a single byte fast, but not for substrings, and its UTF-8 check and libc's memchr fall back to bytes (5). The old loop is the test oracle (6). In Tern, SIMD made search 5.6 times faster, and small fixes around it reached 16 times (7). In snabb, string reading, printing and searching got 2 to 10 times faster on long strings (8). brygga's VT stream is already SIMD in Ghostty, segel draws on the GPU, and skal benefits through snabb (9). The same code runs on any CPU (10). What to adopt is in the table above (11).</p>
+<p>A byte loop does one check per byte. The M1's NEON unit does 16 (steps 1–2). Zig writes that as <code>@Vector</code> code with the old loop as its tail (3). On the M1, turning lanes into a number is the costly step, so do it rarely (4). <code>std</code> already scans for a single byte fast, but not for substrings, and its UTF-8 check and libc's memchr fall back to bytes (5). The old loop is the test oracle (6). In Tern, SIMD made search 5.6 times faster, and small fixes around it reached 16 times (7). In snabb, string reading, printing and searching got 2 to 10 times faster on long strings (8). segel draws on the GPU, and skal benefits through snabb (9). The same code runs on any CPU (10). What to adopt is in the table above (11).</p>
 </article></body></html>

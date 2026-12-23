@@ -300,7 +300,7 @@ test "scrub" {
     try t.expectEqualStrings("curl -H Authorization: Bearer *** https://***@x.org/a", scrub(&b, &.{ "curl", "-H", "Authorization: Bearer abc.def", "https://me:hunter2@x.org/a" }));
     try t.expectEqualStrings("tool --token=*** --password *** API_KEY=*** -v", scrub(&b, &.{ "tool", "--token=s3cret", "--password", "hunter2", "API_KEY=xyz", "-v" }));
     try t.expectEqualStrings("git push *** /gnu/store/0mcy4zq0dhdfawn7ffmf4pw31px47hmk-glibc-2.41/lib/x", scrub(&b, &.{ "git", "push", "ghp_abcdefghijklmnopqrstuvwxyz0123456789", "/gnu/store/0mcy4zq0dhdfawn7ffmf4pw31px47hmk-glibc-2.41/lib/x" }));
-    try t.expectEqualStrings("/home/engstrand/projects/segel-netem/tests/test_rex_netem.py -k slow_clients", scrub(&b, &.{ "/home/engstrand/projects/segel-netem/tests/test_rex_netem.py", "-k", "slow_clients" }));
+    try t.expectEqualStrings("/home/engstrand/projects/segel-netem/tests/test_segel_netem.py -k slow_clients", scrub(&b, &.{ "/home/engstrand/projects/segel-netem/tests/test_segel_netem.py", "-k", "slow_clients" }));
     var words: [100][]const u8 = @splat("word");
     try t.expectEqual(@as(usize, 120), try std.unicode.utf8CountCodepoints(scrub(&b, &words)));
 }

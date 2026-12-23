@@ -18,9 +18,9 @@
   (is (= "winhint" (keylog/program-id "Winhint"))))
 
 (deftest rows-round-trip-with-their-schema
-  (let [line (keylog/line "2026-10-26T10:00:00" "forward" "Rex" "Ctrl+l" "Forwarded\tto skal")]
-    (is (= "2026-10-26T10:00:00\trex\tCtrl+l\tForwarded to skal\tforward\t2\n" line))
-    (is (= {:time "2026-10-26T10:00:00" :program "rex" :keys "Ctrl+l" :effect "Forwarded to skal"
+  (let [line (keylog/line "2026-10-26T10:00:00" "forward" "Kaj" "Ctrl+l" "Forwarded\tto skal")]
+    (is (= "2026-10-26T10:00:00\tkaj\tCtrl+l\tForwarded to skal\tforward\t2\n" line))
+    (is (= {:time "2026-10-26T10:00:00" :program "kaj" :keys "Ctrl+l" :effect "Forwarded to skal"
             :kind "forward" :version 2}
            (keylog/parse-line (str/trim-newline line)))))
   (is (thrown? clojure.lang.ExceptionInfo (keylog/line "t" "pressed" "x" "k" "e")))
@@ -77,7 +77,7 @@
    (row "2026-12-06T09:00:05" "desktop" "Cmd+Space w l" "Focus right window" "action")
    (row "2026-12-06T09:00:07" "emacs" "Space w k" "Focus up" "action")
    (row "2026-12-06T09:00:08" "emacs" "Space w k" "Focus up" "action")
-   (row "2026-12-06T09:00:09" "rex" "Ctrl+l" "Forwarded to skal" "forward")])
+   (row "2026-12-06T09:00:09" "kaj" "Ctrl+l" "Forwarded to skal" "forward")])
 
 (deftest bindings-are-matched-to-leader-edn-by-the-leader-they-came-through
   (is (= [:desktop ["w" "l"]] (usage/leader-binding (nth rows 5))))
@@ -94,7 +94,7 @@
     (is (= [{:program "desktop" :keys "Cmd+Space" :opens 1 :actions 1 :cancels 0 :cancel-rate 0.0}
             {:program "desktop" :keys "Alt+Space" :opens 2 :actions 1 :cancels 1 :cancel-rate 0.5}]
            (:leaders r)))
-    (is (= [[["rex" "skal"] 1]] (:forwards r)))
+    (is (= [[["kaj" "skal"] 1]] (:forwards r)))
     (is (str/includes? (usage/render r {}) "Weighted cost: 3.50 presses per action"))))
 
 (let [{:keys [fail error]} (run-tests)]

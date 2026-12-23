@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { resumeArgv, resumeSequence } from "../../../pi/agent/extensions/rex-resume.ts";
+import { resumeArgv, resumeSequence } from "../../../pi/agent/extensions/kaj-resume.ts";
 
 const token = "dummy-token-replace-me";
 const mac = (s: string | undefined) => s?.match(/:mac=([0-9a-f]{64})\x1b\\$/)?.[1];
