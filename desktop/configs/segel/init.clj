@@ -105,9 +105,18 @@
           history (get-in st [:focus-history (get-in st [:windows id :ws])] [])]
       (or (some (set (tab-panes id)) (rseq history)) id))))
 
-(defn- resolve-tab-win [tab]
-  (last-pane (or (window-id (:focus tab))
-                 (window-id-by-tag (:tag tab)))))
+(defn- tab-win-id [tab]
+  (or (window-id (:focus tab))
+      (window-id-by-tag (:tag tab))))
+
+(defn- focus-tab-pane!
+  "Focus the last-focused pane of window ID's Kaj tab, delegating to
+  segel.main/focus-tab-pane! when available."
+  [id]
+  (when id
+    (if-let [f (resolve 'segel.main/focus-tab-pane!)]
+      (do (f id) (boolean (some #{(vm/focused)} (tab-panes id))))
+      (focus-window! (last-pane id)))))
 
 (defn- kaj-windows []
   (try (clojure.edn/read-string
@@ -121,8 +130,8 @@
 (defn- show-tab!
   ([n] (show-tab! (:tabs (kaj-windows)) n))
   ([tabs n]
-   (let [id (resolve-tab-win (tab-at tabs n))]
-     (when-not (and id (focus-window! id))
+   (let [id (tab-win-id (tab-at tabs n))]
+     (when-not (and id (focus-tab-pane! id))
        (kaj-run! (str "mx.tab.select_" n))))))
 
 (defn- step-tab! [delta action]
@@ -136,28 +145,28 @@
                       i))
                   tabs))
         j (when i (max 0 (min (dec (count tabs)) (+ i delta))))
-        id (when j (resolve-tab-win (nth tabs j)))]
+        id (when j (tab-win-id (nth tabs j)))]
     (cond
-      (and id (focus-window! id)) nil
+      (and id (focus-tab-pane! id)) nil
       (and j (< j 8)) (kaj-run! (str "mx.tab.select_" (inc j)))
       :else (kaj-run! action))))
 
 (defn- kaj-tab! [n]
   (let [here (get-in @vm/wm [:windows (vm/focused)])
         hw (kaj-windows)
-        focus-id (resolve-tab-win {:focus (:focus hw) :tag (:focus hw)})]
+        focus-id (tab-win-id {:focus (:focus hw) :tag (:focus hw)})]
     (cond
       (empty? (kaj-panes)) (defaults/spawn! "sh" "-c" (str "~/.local/bin/mux-tab " n))
       (= kaj-pane-class (:class here)) (show-tab! n)
-      :else (when-not (and focus-id (focus-window! focus-id))
+      :else (when-not (and focus-id (focus-tab-pane! focus-id))
               (defaults/spawn! "sh" "-c" (str "~/.local/bin/mux-tab " n))))))
 
 (defn- jj-tab! []
   (let [tabs (:tabs (kaj-windows))
         i (first (keep-indexed (fn [i t] (when (re-find #"^jj(ui)?( |$)" (str (:label t))) i)) tabs))
-        id (when i (resolve-tab-win (nth tabs i)))]
+        id (when i (tab-win-id (nth tabs i)))]
     (cond
-      (or (and id (focus-window! id)) (and i (< i 8) (do (kaj-run! (str "mx.tab.select_" (inc i))) true)))
+      (or (and id (focus-tab-pane! id)) (and i (< i 8) (do (kaj-run! (str "mx.tab.select_" (inc i))) true)))
       (when-not (= "jjui" (str (:label (nth tabs i))))
         (defaults/spawn! "nice" "-n" "10" "sh" "-c" "~/.local/bin/repos retitle"))
       :else (defaults/spawn! "sh" "-c" "~/.local/bin/repos tab"))))
@@ -368,7 +377,7 @@
       :keys "ghostty"
       :shortcut "ghostty"
       :source "app"
-      :on-select #(defaults/spawn! (executable "ghostty") "+new-window")}
+      :on-select #(defaults/spawn! (executable "ghostty"))}
      {:label "Open Chrome"
       :keys "chrome"
       :shortcut "chrome"

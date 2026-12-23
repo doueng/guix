@@ -5,7 +5,8 @@
             [cheshire.core :as json]
             [clojure.string :as str]
             [segel.core :as core]
-            [segel.main :as vm]))
+            [segel.main :as vm]
+            [segel.state :as state]))
 
 (def tmp (System/getenv "TAB_FOCUS_TMP"))
 (def seed (parse-long (System/getenv "TAB_FOCUS_SEED")))
@@ -120,10 +121,28 @@
     (press! mods k)
     (settle! 60)))
 
+(defn- tab-pill-center
+  "Center [x y] of the tab-bar pill for window MID in the current solved layout."
+  [mid]
+  (some (fn [{:keys [x y w h members]}]
+          (let [idx (.indexOf ^java.util.List (vec members) mid)]
+            (when (>= idx 0)
+              (let [n (max 1 (count members))
+                    gap 6
+                    pill-w (max 20 (/ (double (- w (* gap (dec n)))) n))]
+                [(+ x (* idx (+ pill-w gap)) (/ pill-w 2.0))
+                 (+ y (/ (double h) 2.0))]))))
+        (:tab-bars (state/solve-active @vm/wm))))
+
 (defn click-tab!
-  "Click the bar's entry for the tab whose own window is PANE's."
+  "Click the bar's entry for the tab whose own window is PANE's via real pointer injection."
   [panes pane]
-  (@#'vm/handle-ui-click! (+ 10000 (win-of (panes pane)))))
+  (let [mid (win-of (panes pane))
+        [x y] (tab-pill-center mid)]
+    (assert (and x y) (str "no tab bar pill found for " pane " (win " mid ")"))
+    (core/inject-pointer! x y)
+    (core/inject-button! 272 true)
+    (core/inject-button! 272 false)))
 
 (defn act! [panes op]
   (case op

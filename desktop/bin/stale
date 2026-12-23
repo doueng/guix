@@ -187,7 +187,7 @@
                                       (when (and (:refused restart) (>= (:at restart 0) t0)) restart))))]
     (cond (= done :ok) {:exit 0 :out "restarted in place"}
           (= done :gone) {:exit 1 :err "it exited"}
-          (:due done) {:exit 0 :out (str (:refused done) "; it restarts by itself once idle")}
+          (:due done) {:exit 0 :scheduled (str (:refused done) "; it restarts by itself once idle")}
           (:refused done) {:exit 1 :err (str "it refused: " (:refused done) "; SPC q r in it restarts it")}
           :else {:exit 1 :err "it did not restart within 15 s"})))
 

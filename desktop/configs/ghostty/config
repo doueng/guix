@@ -28,7 +28,7 @@ quit-after-last-window-closed = false
 confirm-close-surface = false
 
 gtk-titlebar = false
-gtk-single-instance = desktop
+gtk-single-instance = true
 
 # Ghostty 1.4 keeps default consuming ctrl+insert unless unbound first.
 keybind = ctrl+insert=unbind

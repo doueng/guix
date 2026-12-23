@@ -56,16 +56,6 @@
                 (str/ends-with? (str/trim (:out r)) "}"))
            (str (:out r) (:err r)))))
 
-;; The installed daemon through the real kernel verifier (load, no attach), via
-;; the NOPASSWD sudoers rule: a rejection here is the exit-78 crash-loop Shepherd
-;; would otherwise find. Without the rule (before `make system`) nothing is verified.
-(let [bin "/run/current-system/profile/bin/j313-schedd"
-      r (when (fs/exists? bin) (p/sh "sudo" "-n" bin "--verify"))]
-  (if (and r (str/includes? (:err r) "verify"))
-    (check "the installed j313-schedd passes the kernel verifier (--verify exits 0)"
-           (zero? (:exit r)) (str (:exit r) " " (:err r)))
-    (println "INFO installed j313-schedd not verified (no sudoers rule for --verify yet, or not installed)")))
-
 ;; The A/B gate's verdict, on a short real arm of whatever scheduler is live.
 ;; Oracle independent of bench.bb's code: this test reads sysfs for the live
 ;; scheduler and j313-schedctl's dispatch counters itself, before and after the

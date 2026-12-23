@@ -376,9 +376,13 @@ const Server = struct {
                 wire_mod.writeAllSock(cfd, std.mem.asBytes(&rep)) catch {};
                 sys.close(cfd);
             },
-            // No memfd rings yet: a hang-up is how virke's clientAttachRing
-            // learns to fall back to a named ring.
-            .ring_attach => sys.close(cfd),
+            // No memfd rings yet: reply with an explicit error status so
+            // virke's clientAttachRing falls back cleanly to a named ring.
+            .ring_attach => {
+                const rep = wire_mod.WireReply{ .magic = wire_mod.WIRE_MAGIC, .status = 6, .val0 = 0, .val1 = 0 };
+                wire_mod.writeAllSock(cfd, std.mem.asBytes(&rep)) catch {};
+                sys.close(cfd);
+            },
             .subscribe => {
                 // Keep socket open for zero-polling WireNotify pushes.
                 var stored = false;
@@ -718,7 +722,8 @@ test "factd end-to-end ring ingest, Tier B durable commit, and physical forget" 
 
     var rd = try facts.StoreReader.open(std.testing.allocator, sdir);
     defer rd.close();
-    try std.testing.expectEqual(@as(i64, 42), rd.latestAttrAsOf(host_e, "obs", "psi-some-ms", 2000).?.intVal().?);
+    const as_of: i64 = @intCast(sys.nanoTimestamp());
+    try std.testing.expectEqual(@as(i64, 42), rd.latestAttrAsOf(host_e, "obs", "psi-some-ms", as_of).?.intVal().?);
 }
 
 test "factd ingests every producer that shares a ring name, then reaps only the exited per-process rings" {
@@ -759,6 +764,7 @@ test "factd ingests every producer that shares a ring name, then reaps only the 
     srv.scanRingsDir();
     try std.testing.expectEqual(@as(usize, 3), srv.rings.items.len);
     try std.testing.expectEqual(@as(usize, 3), srv.drainAllRings());
+    const after: i64 = @intCast(sys.nanoTimestamp());
 
     // b and c exit; a (on the base name) lives on.
     b.close();
@@ -782,8 +788,41 @@ test "factd ingests every producer that shares a ring name, then reaps only the 
         }
     };
     var ctx = Ctx{ .n = &n };
-    rd.scanTimeRange(now - 1, now + 10, "varv", "turn-ms", &ctx, Ctx.cb);
+    rd.scanTimeRange(now - 1, after + 1, "varv", "turn-ms", &ctx, Ctx.cb);
     try std.testing.expectEqual(@as(usize, 3), n);
+}
+
+test "factd ring_attach replies with explicit non-zero status instead of silent hangup" {
+    var rnd: [8]u8 = undefined;
+    _ = linux.getrandom(&rnd, rnd.len, 0);
+    const tok = std.mem.readInt(u64, &rnd, .little);
+    var sbuf: [128]u8 = undefined;
+    var rbuf: [128]u8 = undefined;
+    const sdir = try std.fmt.bufPrint(&sbuf, "/tmp/factd-attach-s-{x}", .{tok});
+    const rdir = try std.fmt.bufPrint(&rbuf, "/tmp/factd-attach-r-{x}", .{tok});
+    var srv = try Server.init(std.testing.allocator, sdir, rdir, .{ .fsync_enabled = false }, 90);
+    defer {
+        srv.deinit();
+        var pbuf: [256]u8 = undefined;
+        if (std.fmt.bufPrintSentinel(&pbuf, "{s}/manifest.bin", .{sdir}, 0)) |p| _ = linux.unlink(p) else |_| {}
+        for (1..10) |id| {
+            if (std.fmt.bufPrintSentinel(&pbuf, "{s}/seg-{d:0>6}.hot", .{ sdir, id }, 0)) |p| _ = linux.unlink(p) else |_| {}
+        }
+        if (std.fmt.bufPrintSentinel(&pbuf, "{s}/rings", .{rdir}, 0)) |p| _ = linux.rmdir(p) else |_| {}
+        if (std.fmt.bufPrintSentinel(&pbuf, "{s}", .{rdir}, 0)) |p| _ = linux.rmdir(p) else |_| {}
+        if (std.fmt.bufPrintSentinel(&pbuf, "{s}", .{sdir}, 0)) |p| _ = linux.rmdir(p) else |_| {}
+    }
+
+    const cfd = try wire_mod.connectUnix(srv.sock_path);
+    defer sys.close(cfd);
+    var body: [2]u8 = undefined;
+    std.mem.writeInt(u16, &body, @backingInt(fmt.Producer.obs), .little);
+    try wire_mod.sendFrame(cfd, .ring_attach, 0, &body);
+    srv.step(10);
+    var rep: wire_mod.WireReply = undefined;
+    try wire_mod.readExactSock(cfd, std.mem.asBytes(&rep));
+    try std.testing.expectEqual(wire_mod.WIRE_MAGIC, rep.magic);
+    try std.testing.expect(rep.status != 0);
 }
 
 test "status reads every ring's torn bytes from its header, and skips files that are not rings" {

@@ -303,7 +303,9 @@
 (defn j313-verify!
   "Run the kernel verifier on a system's j313-schedd (--verify loads without attaching),
   so a rejection fails the switch instead of Shepherd crash-looping and disabling the
-  service. sudo -n: the held sudo timestamp, or the NOPASSWD rule for the installed binary."
+  service. Under sudo this runs pre-activation on the built store path; under biogate
+  pre-activation is skipped (no sudo timestamp for unactivated paths) and a post-activation
+  check runs on /run/current-system via the NOPASSWD sudoers rule."
   [system]
   (let [bin (str system "/profile/bin/j313-schedd")
         {:keys [exit err]} (when (fs/exists? bin) @(p/process {:out :string :err :string} "sudo" "-n" bin "--verify"))]
@@ -321,7 +323,12 @@
         (record-verified! "system-verified" system)
         (span/record! "switch.reconfigure" (System/currentTimeMillis) 0
                       {:trace trace :parent root-id :attrs {:skipped true}}))
-    (do (when-not (biogate-ready?) (step "j313-verify" #(j313-verify! system)))
+    (do (if (biogate-ready?)
+          (do (binding [*out* *err*]
+                (println "switch: skipping pre-activation j313-verify under biogate (no sudo timestamp for unactivated store path); will verify /run/current-system after activation"))
+              (span/record! "switch.j313-verify" (System/currentTimeMillis) 0
+                            {:trace trace :parent root-id :attrs {:skipped :biogate}}))
+          (step "j313-verify" #(j313-verify! system)))
         (step "reconfigure"
           (fn []
             (if (biogate-ready?)
@@ -332,7 +339,7 @@
                 (binding [*out* *err*]
                   (println "switch: warning: the activated system" now "is not the checked build" system))))
             {:system system}))
-        (when (biogate-ready?) (step "j313-verify" #(j313-verify! "/run/current-system")))
+        (when (biogate-ready?) (step "j313-verify-post" #(j313-verify! "/run/current-system")))
         (step "fonts" refresh-fonts!))))
 
 (defn home-build!
