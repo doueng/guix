@@ -376,6 +376,9 @@ const Server = struct {
                 wire_mod.writeAllSock(cfd, std.mem.asBytes(&rep)) catch {};
                 sys.close(cfd);
             },
+            // No memfd rings yet: a hang-up is how virke's clientAttachRing
+            // learns to fall back to a named ring.
+            .ring_attach => sys.close(cfd),
             .subscribe => {
                 // Keep socket open for zero-polling WireNotify pushes.
                 var stored = false;
