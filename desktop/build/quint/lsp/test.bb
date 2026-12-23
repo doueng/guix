@@ -1,10 +1,14 @@
 #!/usr/bin/env snabb
-(require '[babashka.fs :as fs]
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json]
          '[clojure.string :as str])
 
 (def modules (str (fs/normalize (fs/path (fs/parent (fs/absolutize *file*)) ".." ".." ".." ".." "modules"))))
+
+(classpath/add-classpath (str (fs/path (fs/parent modules) "desktop/lib")))
+(require '[test-env :as te])
 
 (def server
   (or (some-> (fs/which "quint-language-server") str)
@@ -39,9 +43,7 @@
 (future (loop [] (when-let [m (read-message (:out proc))] (swap! messages conj m) (recur))))
 (defn send! [m] (doto ^java.io.OutputStream (:in proc) (.write (.getBytes (frame (assoc m :jsonrpc "2.0")) "UTF-8")) (.flush)))
 (defn await! [pred]
-  (loop [waited 0]
-    (or (some pred @messages)
-        (when (< waited 30000) (Thread/sleep 100) (recur (+ waited 100)))))) ; test-hygiene: ok, poll quint LSP subprocess
+  (te/eventually #(some pred @messages)))
 (defn reply [id] (await! #(when (= id (:id %)) %)))
 (defn diagnostics [version]
   (await! #(when (and (= "textDocument/publishDiagnostics" (:method %)) (= version (get-in % [:params :version] version))

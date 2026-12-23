@@ -7,7 +7,7 @@
 
 (def root (str (fs/canonicalize (fs/path (fs/parent *file*) "../../.."))))
 (cp/add-classpath (str root "/desktop/lib"))
-(require '[mux])
+(require '[mux] '[test-env :as te])
 
 (def tmp (str (fs/canonicalize (fs/create-temp-dir {:prefix "jjui-ws-"}))))
 (def rt (str tmp "/run"))
@@ -34,14 +34,14 @@
     (when (zero? (:exit r))
       (if (= "read" (first args)) (:out r) (json/parse-string (:out r) true)))))
 
+(defn screen [pane] (str (kctl "read" (str pane))))
+
 (defn wait-for [pane re]
-  (let [pat (re-pattern re)
-        end (+ (System/currentTimeMillis) 20000)]
-    (loop []
-      (let [s (str (kctl "read" (str pane)))]
-        (cond (re-find pat s) true
-              (< (System/currentTimeMillis) end) (do (Thread/sleep 50) (recur)) ; test-hygiene: ok, poll live jjui TUI output
-              :else (do (println "  wait" re "timed out; screen tail:" (pr-str (take-last 5 (str/split-lines s)))) false))))))
+  (or (te/eventually #(re-find (re-pattern re) (screen pane)))
+      (println "  wait" re "timed out; screen:" (screen pane))))
+
+(defn wait-gone [pane re]
+  (te/eventually #(let [s (screen pane)] (and (seq s) (not (re-find (re-pattern re) s))))))
 
 (defn press [pane & keys]
   (doseq [k keys]
@@ -55,32 +55,40 @@
 (def kproc (proc/process ["kaj" "server"] {:env kenv :out :discard :err :discard}))
 
 (try
-  (loop [i 0]
-    (when (and (< i 80) (not (kctl "status")))
-      (Thread/sleep 50) ; test-hygiene: ok, wait for live jjui TUI input settle
-      (recur (inc i))))
+  (te/eventually #(kctl "status"))
   (let [pane (:id (first (:tabs (kctl "status"))))]
     (fs/create-sym-link (str tmp "/cfg/jjui") (str root "/desktop/configs/jjui"))
     (fs/create-sym-link (str tmp "/cfg/skal/init.clj") (str root "/desktop/configs/skal/init.clj"))
     (sh! tmp "jj" "git" "init" "repo")
-    (let [repo (str tmp "/repo")]
+    (let [repo (str tmp "/repo")
+          ;; The preview pane shows the selected change's full id.
+          selected (fn [ws] (str "Change ID: " (sh! repo "jj" "--ignore-working-copy" "log" "--no-graph" "-r" (str ws "@") "-T" "change_id")))]
       (spit (str repo "/a") "base")
       (sh! repo "jj" "commit" "-m" "base")
-      (sh! repo "jj" "workspace" "add" "../ws1")
-      (sh! repo "jj" "workspace" "add" "../ws2")
+      ;; Without -r, jj 0.48 starts them at revsets.workspace-add, below base,
+      ;; and the rows the keys walk move.
+      (sh! repo "jj" "workspace" "add" "-r" "@-" "../ws1")
+      (sh! repo "jj" "workspace" "add" "-r" "@-" "../ws2")
       (sh! (str tmp "/ws1") "jj" "describe" "-m" "ws1 work")
       (spit (str tmp "/ws2/b") "unsaved")
       (sh! (str tmp "/ws2") "jj" "status")
       (kctl "input" (str pane)
             (mux/b64 (str "cd " repo " && XDG_CONFIG_HOME=" tmp "/cfg"
                           " JJ_CONFIG=" root "/desktop/configs/jj/config.toml " jjui " -r 'all()'\r")))
-      (check "the log marks both workspaces" (and (wait-for pane "⌂ ws2") (str/includes? (str (kctl "read" (str pane))) "⌂ ws1")))
+      (check "the log marks both workspaces" (and (wait-for pane "⌂ ws2") (str/includes? (screen pane) "⌂ ws1")))
       (press pane "X")
       (check "X on the default workspace's @ refuses" (wait-for pane "no other workspace has its working copy here"))
-      (press pane "j" "X")
+      ;; Each key waits for what the last one did: a key sent while a dialog is
+      ;; closing goes to the dialog, and X acts on whatever row is selected then.
+      (press pane "j")
+      (check "j selects ws2" (wait-for pane (selected "ws2")))
+      (press pane "X")
       (check "X on ws2 asks why" (wait-for pane "Remove workspace ws2: unsaved, undescribed changes"))
       (press pane "enter")
-      (press pane "j" "X")
+      (check "skip closes the question" (wait-gone pane "Remove workspace"))
+      (press pane "j")
+      (check "j selects ws1" (wait-for pane (selected "ws1")))
+      (press pane "X")
       (check "X on ws1 offers delete" (wait-for pane "Remove workspace ws1\\s*│"))
       (press pane "enter")
       (check "X removes ws1" (wait-for pane "ws1: forgot\\+deleted"))
@@ -89,7 +97,7 @@
       (check "jj keeps default and ws2"
              (= ["default" "ws2"] (str/split-lines (sh! repo "jj" "--ignore-working-copy" "workspace" "list" "-T" "name ++ \"\\n\""))))))
   (finally
-    (proc/destroy-tree kproc)
+    (te/stop! kproc)
     (deref kproc 3000 nil)
     (fs/delete-tree tmp)))
 

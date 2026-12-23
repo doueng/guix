@@ -940,7 +940,9 @@ fn onAccept() void {
         const c: i32 = @intCast(c_rc);
         defer close(c);
         const answer = serveConnection(c);
-        _ = writeAll(c, answer);
+        // A client that hung up first must cost its answer, not the daemon: a
+        // plain write raises SIGPIPE.
+        _ = linux.sendto(c, answer.ptr, answer.len, linux.MSG.NOSIGNAL, null, 0);
     }
 }
 

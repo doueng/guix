@@ -411,12 +411,17 @@ pub fn readPidExeSha256(pid: i32) ?[32]u8 {
 }
 
 /// Inspect a connected UNIX domain socket peer using atomic SO_PEERPIDFD + SO_PEERCRED.
-pub fn inspectPeer(sock_fd: i32) ?PeerIdentity {
+pub fn peerCred(sock_fd: i32) ?Ucred {
     var cred: Ucred = undefined;
     var clen: linux.socklen_t = @sizeOf(Ucred);
     if (!ok(linux.getsockopt(sock_fd, linux.SOL.SOCKET, linux.SO.PEERCRED, @ptrCast(&cred), &clen)))
         return null;
     if (cred.pid <= 0) return null;
+    return cred;
+}
+
+pub fn inspectPeer(sock_fd: i32) ?PeerIdentity {
+    const cred = peerCred(sock_fd) orelse return null;
 
     // Acquire race-free pidfd via Linux 6.5+ SO_PEERPIDFD (falls back to pidfd_open if unsupported).
     var pidfd: i32 = -1;

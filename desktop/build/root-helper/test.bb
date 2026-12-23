@@ -1,8 +1,11 @@
 #!/usr/bin/env snabb
-(require '[babashka.fs :as fs]
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
 
+(classpath/add-classpath (str (fs/parent (fs/canonicalize *file*)) "/../../lib"))
+(require '[test-env :as te])
 (load-file (str (fs/parent (fs/canonicalize *file*)) "/built.clj"))
 (def bin (root-helper.built/binary))
 (def uid (str/trim (:out (p/sh "id" "-u"))))
@@ -25,7 +28,8 @@
 
 (defn adj [root pid] (str/trim (slurp (str root "/proc/" pid "/oom_score_adj"))))
 
-(def job (p/process "sleep" "60"))
+;; Outlives any run: when it ended first, the checks on its cgroup failed.
+(def job (p/process "sleep" "3600"))
 (def job-pid (str (.pid (:proc job))))
 
 (let [root (str (fs/create-temp-dir {:prefix "root-helper-test-"}))]
@@ -171,8 +175,6 @@
            (String. (.array buf) 0 (max n 0)))
          (finally (.close ch)))))
 
-(defn eventually [f] (loop [n 0] (cond (f) true (< n 40) (do (Thread/sleep 50) (recur (inc n))) :else false))) ; test-hygiene: ok, poll live root-helper daemon
-
 (let [root (str (fs/create-temp-dir {:prefix "root-helper-daemon-"}))
       knob (str root "/sys/class/power_supply/macsmc-battery/charge_control_end_threshold")
       log (str root "/var/log/root-helper/system.log")]
@@ -183,7 +185,10 @@
   (proc! root (.pid (java.lang.ProcessHandle/current)) ["snabb" "test.bb"] [])
   (let [daemon (p/process {:err :string :out :string} bin "--root" root "--uid" uid "--heavy-max" "1000")]
     (try
-      (check "the daemon listens on its socket" (eventually #(fs/exists? (str root "/run/root-helper/socket"))))
+      (check "the daemon listens on its socket" (te/eventually #(te/listening? (str root "/run/root-helper/socket"))))
+      ;; Whether the hang-up beats the answer is a race, so give it many chances.
+      (dotimes [_ 50] (te/listening? (str root "/run/root-helper/socket")))
+      (check "clients that hang up before their answer leave it running" (p/alive? daemon))
       (check "the socket answers a request with ok" (= "ok\n" (ask root "charge-limit-80")))
       (check "and carries it out" (= "80" (str/trim (slurp knob))))
       (check "an unknown request is refused" (str/starts-with? (ask root "rm -rf /") "refused"))
@@ -193,12 +198,12 @@
                   (fs/exists? (str root "/sys/fs/cgroup/heavy/job-" (.pid (java.lang.ProcessHandle/current))))))
       (put root "/run/root-helper/requests/dmabuf-snapshot" "")
       (check "a request file is served when written (inotify)"
-             (eventually #(fs/exists? (str root "/run/root-helper/out/dmabuf-snapshot.txt"))))
+             (te/eventually #(fs/exists? (str root "/run/root-helper/out/dmabuf-snapshot.txt"))))
       (spit (str root "/var/log/messages") "Dec  4 14:00:00 localhost NetworkManager[2]: dns: live\n" :append true)
       (check "a log line is copied when written (inotify)"
-             (eventually #(and (fs/exists? log) (str/includes? (slurp log) "dns: live"))))
+             (te/eventually #(and (fs/exists? log) (str/includes? (slurp log) "dns: live"))))
       (finally
-        (p/destroy-tree daemon)
+        (te/stop! daemon)
         (fs/delete-tree root)))))
 
 (p/destroy-tree job)

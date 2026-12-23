@@ -2,11 +2,12 @@ import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { freePort } from '../../lib/test-env.mjs';
 
 const ROOT = resolve(import.meta.dirname, '../../..');
 const KEEP = process.argv.includes('--keep');
 const SHOTS = process.argv.includes('--shots') ? process.argv[process.argv.indexOf('--shots') + 1] : null;
-const PORT = 19357 + Math.floor(Math.random() * 1000);
+const PORT = await freePort();
 const DISPLAY = `chrome-segel-${process.pid}`;
 const tmp = mkdtempSync(join(tmpdir(), 'chrome-segel-e2e-'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

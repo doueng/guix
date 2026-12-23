@@ -47,6 +47,26 @@ prints its path, one per line. The entries form one quoted list."
       (throw (ex-info (str (str/join " " args) " in " dir ": " (str/trim err)) {:exit exit})))
     (str/trim out)))
 
+(defn link-pinned!
+  "Point LINK at checkout NAME, as a Zig test's deps/NAME: env VAR when set, else
+  the commit REPO's lock pins, which is what the package builds from. A link to
+  the live ~/projects checkout made this repo's checks pass or fail with
+  whatever another Worker last committed there."
+  [repo var name link]
+  (let [target (or (not-empty (System/getenv var))
+                   (let [{:keys [commit sha256]} (first (filter #(= name (:name %)) (read-lock repo)))
+                         script (fs/create-temp-file {:prefix "checkouts-" :suffix ".scm"})]
+                     (try
+                       (spit (str script) (store-script [[name commit sha256]]))
+                       (run repo "guix" "repl" "-L" (str repo "/modules") "--" (str script))
+                       (finally (fs/delete-if-exists script)))))
+        fresh (str link "." (random-uuid))]
+    (fs/create-dirs (fs/parent link))
+    ;; Two checks can link at once; a rename never leaves the link missing.
+    (fs/create-sym-link fresh target)
+    (fs/move fresh link {:replace-existing true :atomic-move true})
+    target))
+
 (defn- jj [dir & args] (apply run dir "jj" "--no-pager" "--ignore-working-copy" args))
 
 (def line-revset

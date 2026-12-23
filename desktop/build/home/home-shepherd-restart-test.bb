@@ -1,7 +1,9 @@
 #!/usr/bin/env snabb
-(require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
+(require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
+(classpath/add-classpath (str root "/desktop/lib"))
+(require '[test-env :as te])
 (def tmp (str (fs/create-temp-dir {:prefix "hsr-"})))
 (def run-dir (str tmp "/run"))
 (def home (str tmp "/home"))
@@ -41,26 +43,30 @@
                 (when (try (str/includes? (slurp (str % "/cmdline")) conf) (catch Exception _ false)) (parse-long pid)))
              (filter #(re-matches #"\d+" (str (fs/file-name %))) (fs/list-dir "/proc")))))
 (defn napper-running? [] (str/includes? (:out (herd "status" "napper")) "running"))
-(defn wait-for [f ms] (loop [n (quot ms 100)] (cond (f) true (zero? n) false :else (do (Thread/sleep 100) (recur (dec n)))))) ; test-hygiene: ok, poll live shepherd daemon
+(defn one-shepherd
+  "The pids once a single Shepherd is left. One that is starting a service has
+  forked a child, which shows the parent's command line until it execs."
+  []
+  (te/eventually #(let [pids (shepherd-pids)] (when (= 1 (count pids)) pids))))
 
 (assert (not= (str (fs/home)) home))
 (def results (atom []))
 (defn check [name ok] (swap! results conj [name (boolean ok)]))
 (try
   (sh first-login)
-  (wait-for napper-running? 10000)
-  (let [before (shepherd-pids)]
-    (check "the first login's Shepherd answers and runs its service" (and (= 1 (count before)) (napper-running?)))
-    (let [r (sh "snabb" (str root "/desktop/bin/home-shepherd-restart") "--detached" "--wait" "30")
-          after (shepherd-pids)]
+  (te/eventually napper-running?)
+  (let [before (one-shepherd)]
+    (check "the first login's Shepherd answers and runs its service" (and before (napper-running?)))
+    (let [r (sh "snabb" (str root "/desktop/bin/home-shepherd-restart") "--detached" "--wait" "60")
+          after (one-shepherd)]
       (check "the restart exits 0" (zero? (:exit r)))
-      (check "the old Shepherd is gone and one new one answers" (and (= 1 (count after)) (empty? (filter before after))))
-      (check "the new Shepherd runs the service again" (wait-for napper-running? 10000))
+      (check "the old Shepherd is gone and one new one answers" (and after (not-any? before after)))
+      (check "the new Shepherd runs the service again" (te/eventually napper-running?))
       (check "the first-login flag is set again" (fs/exists? (str run-dir "/on-first-login-executed")))
       (check "its Shepherds log inside the sandbox" (fs/exists? (str state-dir "/shepherd/shepherd.log")))))
   (finally
     (herd "stop" "root")
-    (Thread/sleep 300) ; test-hygiene: ok, wait for shepherd restart settle
+    (te/eventually #(empty? (shepherd-pids)) 5000)
     (doseq [pid (shepherd-pids)] (p/sh {:continue true} "kill" (str pid)))
     (when (some (complement second) @results) (println (slurp (str tmp "/out.log"))))
     (fs/delete-tree tmp)))

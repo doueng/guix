@@ -282,12 +282,16 @@ const Daemon = struct {
     sao_rx_buf: [sao.rx_cap]u8 = @splat(0),
     sao_exe_cache: [max_sao_exes]ExeCache = @splat(.{}),
 
-    fn saoExeAllowed(self: *Daemon, exe_sha256: [32]u8) bool {
+    /// Hashes the peer's executable only when a pin needs it: that takes up to a
+    /// second for a large binary, during which no request is served.
+    fn saoExeAllowed(self: *Daemon, client_fd: i32) bool {
         const n = self.cfg.sao_exes_len;
         if (n == 0) return true;
+        var peer = cap.inspectPeer(client_fd) orelse return false;
+        defer peer.deinit();
         for (self.cfg.sao_exes[0..n], self.sao_exe_cache[0..n]) |path, *cache| {
             const pin = pinnedExeSha256(path, cache) orelse continue;
-            if (std.mem.eql(u8, &pin, &exe_sha256)) return true;
+            if (std.mem.eql(u8, &pin, &peer.exe_sha256)) return true;
         }
         return false;
     }
@@ -365,13 +369,12 @@ const Daemon = struct {
         const c_rc = linux.accept4(self.sao_sock, null, null, linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK);
         if (!cap.ok(c_rc)) return;
         const c: i32 = @intCast(c_rc);
-        var peer = cap.inspectPeer(c) orelse {
+        const peer = cap.peerCred(c) orelse {
             _ = linux.close(c);
             return;
         };
-        defer peer.deinit();
         // Hashing a pinned binary is skipped for a peer whose uid is refused anyway.
-        const exe_ok = sao.uid_allowed(peer.uid, self.cfg.uid) and self.saoExeAllowed(peer.exe_sha256);
+        const exe_ok = sao.uid_allowed(peer.uid, self.cfg.uid) and self.saoExeAllowed(c);
         // Reading first frees a slot whose holder has gone, so only a live one refuses.
         self.pollSaoClient();
         const pid: u32 = @bitCast(peer.pid);

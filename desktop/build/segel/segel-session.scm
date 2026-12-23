@@ -42,7 +42,9 @@
          (old (drop (sort cores string>?) (min 3 (length cores)))))
     (for-each (lambda (f) (false-if-exception (delete-file (string-append state "/" f)))) old)))
 
-(define core-dir "/var/lib/cores")
+;; session-test.bb stands in for the kernel's core handler, which drops cores
+;; when the disk is low.
+(define core-dir (or (getenv "SEGEL_SESSION_CORE_DIR") "/var/lib/cores"))
 
 (define (system-core pid started)
   (let* ((tag (string-append "." (number->string pid) "."))

@@ -13,7 +13,8 @@
 ;; segel as the keyboard would send it. After each press Chrome's window must still be up
 ;; (DevTools /json/list and segel's windows), and Cmd+W must have closed exactly one tab.
 ;;   snabb desktop/build/keybindings/cmd-w-e2e.bb
-(require '[babashka.fs :as fs]
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs]
          '[babashka.http-client :as http]
          '[babashka.process :as p]
          '[cheshire.core :as json]
@@ -21,12 +22,14 @@
          '[clojure.string :as str])
 
 (def root (str (fs/canonicalize (fs/path (fs/parent *file*) "../../.."))))
+(classpath/add-classpath (str root "/desktop/lib"))
+(require '[test-env :as te])
 
 (def remap (str root "/desktop/configs/keybindings/remap.edn"))
 (def roder-bin (or (System/getenv "RODER_BIN") "roder"))
 (def segel-bin (or (System/getenv "SEGEL_BIN") (some-> (fs/which "segel") str)))
 (def pid (.pid (java.lang.ProcessHandle/current)))
-(def port (+ 20000 (rand-int 20000)))
+(def port (te/free-port))
 (def failures (atom 0))
 
 (defn check [name ok & [detail]]
@@ -219,9 +222,9 @@
           (check (str (name what) " closes at most one tab") (<= (dec before) (tabs)) (pr-str r (tabs))))))
     (catch Exception e (check "the run" false (ex-message e)))
     (finally
-      (doseq [pr [@chrome @term @stray-term @stray] :when pr] (p/destroy-tree pr))
+      (doseq [pr [@chrome @term @stray-term @stray] :when pr] (te/stop! pr))
       (stop-profile! profile)
-      (p/destroy-tree segel)
+      (te/stop! segel)
       (.close roder-sock)
       (when (pos? @failures) (println (slurp (str tmp "/chrome.log"))))
       (fs/delete-tree tmp)

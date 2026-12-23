@@ -2,10 +2,11 @@ import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { freePort } from '../../lib/test-env.mjs';
 
 const ROOT = resolve(import.meta.dirname, '../../..');
 const KEEP = process.argv.includes('--keep');
-const PORT = 18357 + Math.floor(Math.random() * 1000);
+const PORT = await freePort();
 const DISPLAY = `chrome-palette-${process.pid}`;
 const tmp = mkdtempSync(join(tmpdir(), 'chrome-palette-e2e-'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

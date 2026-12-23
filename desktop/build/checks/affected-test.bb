@@ -26,7 +26,17 @@
             _ (with-out-str (def ff1 (run-checks! rules [fail-cmd] {:no-cache? false})))
             _ (with-out-str (def ff2 (run-checks! rules [fail-cmd] {:no-cache? false})))
             n4 (count-lines)
-            checks [["same inputs yield the same stamp key; different commands differ"
+            profile (str cache "/profile")
+            install! (fn [gen]
+                       (fs/create-dirs (str cache "/store/" gen))
+                       (fs/delete-if-exists profile)
+                       (fs/create-sym-link profile (str cache "/store/" gen))
+                       (command-stamp rules files ok-cmd (str profile ":/no/such/dir")))
+            checks [["a profile that got new packages changes the stamp key, and going back restores it"
+                     (let [[a b a2] (mapv install! ["gen-1" "gen-2" "gen-1"])] (and (= a a2) (not= a b)))]
+                    ["the key a run uses is the one for the real PATH"
+                     (= s1 (command-stamp rules files ok-cmd (System/getenv "PATH")))]
+                    ["same inputs yield the same stamp key; different commands differ"
                      (and (= s1 s2) (not= s1 s3))]
                     ["first run executes the command and records a stamp"
                      (and (empty? f1) (= 1 n1) (not (str/includes? r1 "(cached)")))]

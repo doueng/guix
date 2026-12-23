@@ -88,7 +88,7 @@
    :slow ["snabb desktop/build/pq/check.bb"]}
   {:name "obs"
    :paths ["desktop/bin/obs" "desktop/lib/obs/**" "desktop/build/obs/**" "modules/engstrand/features/obs.scm" "desktop/build/switch/switch.bb"
-           "desktop/build/obs-sampler/**" "desktop/build/j313-sched/src/handoff.zig" "modules/engstrand/packages/obs-sampler.scm"
+           "desktop/build/obs-sampler/**" "desktop/build/j313-sched/src/handoff.zig" "modules/engstrand/packages/obs-sampler.scm" "checkouts.lock"
            "desktop/pi/agent/skills/obs/**"]
    :checks ["snabb desktop/build/obs-sampler/built.clj test"
             "snabb desktop/build/checks/malm-verify.bb desktop/build/obs-sampler/src/sched_policy_core.malm"
@@ -301,8 +301,11 @@
            "desktop/build/clipboard/e2e.bb"]
    :slow ["desktop/bin/test-display --name clipboard-e2e -- snabb desktop/build/clipboard/e2e.bb"]}
   {:name "test-env"
-   :paths ["desktop/lib/test_env.clj" "desktop/lib/session.clj" "desktop/build/test-env/**"]
+   :paths ["desktop/lib/test_env.clj" "desktop/lib/test-env.mjs" "desktop/lib/session.clj" "desktop/build/test-env/**"]
    :checks ["snabb desktop/build/test-env/test.bb"]}
+  {:name "test-hygiene lint"
+   :paths ["desktop/build/checks/test_hygiene.clj" "desktop/build/checks/test-hygiene-test.bb"]
+   :checks ["snabb desktop/build/checks/test-hygiene-test.bb"]}
   {:name "live-paths lint"
    :paths ["desktop/build/checks/live_paths.clj" "desktop/build/checks/live-paths-test.bb"]
    :checks ["snabb desktop/build/checks/live-paths-test.bb"]}
@@ -390,7 +393,7 @@
    :slow ["snabb desktop/build/kaj/bombadil/run.bb --time 180"]}
   {:name "roder"
    :paths ["desktop/build/roder/**" "desktop/configs/keybindings/remap.edn"
-           "modules/engstrand/packages/roder.scm" "modules/engstrand/features/input.scm"]
+           "modules/engstrand/packages/roder.scm" "modules/engstrand/features/input.scm" "checkouts.lock"]
    :checks ["cd desktop/build/roder && FAST=1 snabb check"
             "cd desktop/build/pbt && snabb replay roder-engine"]
    :slow ["cd desktop/build/roder && snabb check" "test-display -- snabb desktop/build/roder/e2e.bb"]}
@@ -421,7 +424,7 @@
    :checks ["make build NAME=pierre-diff-ansi && snabb desktop/build/pierre-diff-ansi/test.bb"]}
   {:name "factd"
    :paths ["desktop/build/factd/**" "desktop/bin/facts" "desktop/bin/facts-restore"
-           "modules/engstrand/packages/factd.scm" "modules/engstrand/features/obs.scm"]
+           "modules/engstrand/packages/factd.scm" "modules/engstrand/features/obs.scm" "checkouts.lock"]
    :checks ["snabb desktop/build/factd/test.bb"]
    :slow ["guix build -L modules -e '(@ (engstrand packages factd) factd)'"]}
   {:name "biogate and touchid"

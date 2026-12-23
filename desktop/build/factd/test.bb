@@ -1,24 +1,17 @@
 #!/usr/bin/env snabb
 (ns factd.test
-  (:require [babashka.fs :as fs]
+  (:require [babashka.classpath :as classpath]
+            [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.edn :as edn]
             [clojure.string :as str]))
 
 (def here (str (fs/canonicalize (fs/parent *file*))))
 (def repo-root (str (fs/canonicalize (str here "/../../.."))))
-
-(defn- ensure-virke-link! []
-  (let [deps-dir (str here "/deps")
-        link (str deps-dir "/virke")]
-    (when-not (fs/exists? link)
-      (fs/create-dirs deps-dir)
-      (let [target (or (System/getenv "VIRKE_DIR")
-                       (str (System/getenv "HOME") "/projects/virke"))]
-        (fs/create-sym-link link target)))))
+(classpath/add-classpath (str repo-root "/desktop/lib"))
+(require '[checkouts] '[test-env :as te])
 
 (defn- zig-build [& args]
-  (ensure-virke-link!)
   (apply p/shell {:dir here :out *err*}
          "guix" "shell" "-L" (str repo-root "/modules")
          "-e" "(@ (engstrand packages zig) zig-0.17)" "--"
@@ -32,7 +25,7 @@
         out (java.io.BufferedReader. (java.io.InputStreamReader. (:out proc)))]
     (try
       ;; serve prints one ready line once its socket listens; ping must answer right after it.
-      (let [line (deref (future (.readLine out)) 5000 ::timeout)]
+      (let [line (deref (future (.readLine out)) te/patience-ms ::timeout)]
         (assert (= "factd: ready" line) (str "expected factd's ready line, got " (pr-str line)))
         (assert (zero? (:exit (p/sh [bin "ping" "--runtime-dir" rdir]))) "ping failed right after ready"))
       (let [st (p/sh [bin "status" "--runtime-dir" rdir])]
@@ -47,7 +40,7 @@
       (let [gen-before (:manifest-gen (edn/read-string (:out (p/sh [bin "status" "--runtime-dir" rdir]))))
             second (let [pr (p/process [bin "serve" "--dir" sdir "--runtime-dir" rdir] {:out :string :err :string})
                          ;; Bounded: without the lock the second serve runs on, and the test must fail rather than hang.
-                         r (deref pr 5000 nil)]
+                         r (deref pr te/patience-ms nil)]
                      (or r (do (p/destroy-tree pr) {:exit :hung :err "second serve kept running"})))
             help (p/sh [bin "--help" "--dir" sdir "--runtime-dir" rdir])
             unknown (p/sh [bin "--bogus" "--dir" sdir "--runtime-dir" rdir])
@@ -70,6 +63,7 @@
         (fs/delete-tree tmp)))))
 
 (defn -main []
+  (checkouts/link-pinned! repo-root "VIRKE_DIR" "virke" (str here "/deps/virke"))
   (zig-build "test")
   (zig-build "--release=safe")
   (test-live-daemon! (str here "/zig-out/bin/factd")))

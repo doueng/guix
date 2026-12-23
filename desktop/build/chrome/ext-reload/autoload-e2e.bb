@@ -9,14 +9,14 @@
 
 (def root (str (fs/canonicalize (fs/path (fs/parent *file*) "../../../.."))))
 (classpath/add-classpath (str root "/desktop/lib"))
-(require '[chrome-devtools :as devtools])
+(require '[chrome-devtools :as devtools] '[test-env :as te])
 
 (def pid (.pid (java.lang.ProcessHandle/current)))
 (def home (System/getProperty "user.home"))
 (def tmp (str home "/.var/app/com.google.Chrome/autoload-e2e-" pid))
 (def profile (str tmp "/profile"))
 (def pipe (str (fs/create-temp-dir {:prefix "autoload-e2e-"})))
-(def port (+ 17357 1000 (rand-int 1000)))
+(def port (te/free-port))
 (def bin (str root "/desktop/bin"))
 (def failures (atom 0))
 (def headful? (some #{"--headful"} *command-line-args*))
@@ -59,10 +59,10 @@
     (check "the stand-in holds the FIFOs" (wait-for #(devtools/held? d) 5000))
     (check "call! returns the answer to its own id" (= {:echo true} (:result (devtools/call! d "X.y" {} :timeout-ms 5000))))
     (check "a second caller is answered too (the first one's close is no EOF)" (= {:echo true} (:result (devtools/call! d "X.y" {} :timeout-ms 5000))))
-    (p/destroy-tree fake)
+    (te/stop! fake)
     (check "with the stand-in gone, held? says so" (wait-for #(not (devtools/held? d)) 5000))
     (check "and call! gives up after its timeout" (nil? (devtools/call! d "X.y" {} :timeout-ms 1000)))
-    (finally (p/destroy-tree fake) (fs/delete-tree d))))
+    (finally (te/stop! fake) (fs/delete-tree d))))
 (let [udd (str (fs/create-temp-dir {:prefix "autoload-profile-"}))
       dir (str (fs/create-temp-dir {:prefix "autoload-ext-"}))]
   (try
@@ -199,7 +199,7 @@
     (check "vimium-cljs's service worker runs the rebuilt code"
            (wait-for #(= "rebuilt" (sw-eval "self.__t532")) 20000) (pr-str (sw-eval "typeof self.__t532"))))
   (finally
-    (p/destroy-tree hub)
+    (te/stop! hub)
     (let [pids (chrome-pids)]
       (doseq [x pids] (p/sh "kill" (str x)))
       (wait-for #(empty? (chrome-pids)) 10000)

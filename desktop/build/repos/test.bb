@@ -163,7 +163,7 @@
 (def dirs {"guix" (str tmp "/guix") "alpha" (str tmp "/projects/alpha") "zeta" (str tmp "/projects/zeta")})
 (doseq [[n d] dirs] (jj d "describe" "-m" (str "here-" n)))
 
-(require '[mux])
+(require '[mux] '[test-env :as te])
 
 (def real-jjui
   (some #(when (str/includes? (str (fs/real-path %)) "-jjui-") (str (fs/real-path %))) (fs/which "jjui" {:all true})))
@@ -187,10 +187,7 @@
                  (let [r (apply p/sh {:env kenv :continue true} "kaj" "ctl" args)]
                    (when (zero? (:exit r))
                      (if (= "read" (first args)) (:out r) (json/parse-string (:out r) true)))))
-          _ (loop [i 0]
-              (when (and (< i 80) (not (kctl "status")))
-                (Thread/sleep 50) ; test-hygiene: ok, poll live kaj server startup
-                (recur (inc i))))
+          _ (te/eventually #(kctl "status"))
           repos (fn [& args] (apply p/sh {:env kenv :continue true} bin args))
           status (fn [] (kctl "status"))
           jj-tabs (fn [] (let [st (status)]
@@ -200,16 +197,11 @@
                                          (:tabs st))))
           screen (fn [pane] (str (kctl "read" (str pane))))
           shows? (fn [n]
-                   (let [end (+ (System/currentTimeMillis) 8000)]
-                     (loop []
-                       (let [t (first (jj-tabs))
-                             s (some-> t :id screen)
-                             ok (and s (str/includes? s (str "here-" n))
-                                     (not-any? #(str/includes? s (str "here-" %)) (remove #{n} names)))]
-                         (cond ok true
-                               (< (System/currentTimeMillis) end) (do (Thread/sleep 50) (recur)) ; test-hygiene: ok, poll live jjui TUI screen
-                               :else false)))))
-          titled? (fn [] (= ["jjui"] (map :title (jj-tabs))))
+                   (te/eventually
+                    #(when-let [s (some-> (first (jj-tabs)) :id screen)]
+                       (and (str/includes? s (str "here-" n))
+                            (not-any? (fn [o] (str/includes? s (str "here-" o))) (remove #{n} names))))))
+          titled? (fn [] (te/eventually #(= ["jjui"] (map :title (jj-tabs)))))
           press (fn [& ks]
                   (when-let [id (:id (first (jj-tabs)))]
                     (doseq [k ks]
@@ -228,7 +220,8 @@
       (press "[")
       (check "[ goes back, round the start to the last repo" (shows? "zeta") (some-> (first (jj-tabs)) :id screen))
       (press "w")
-      (Thread/sleep 300) ; test-hygiene: ok, wait for live jjui workspace picker render
+      (te/eventually #(let [s (some-> (first (jj-tabs)) :id screen)]
+                        (every? (fn [n] (re-find (re-pattern (str "[●✓] " n " ")) (str s))) names)))
       (let [s (some-> (first (jj-tabs)) :id screen)
             [header & rows] (str/split-lines (:out (repos "ls" "--tsv")))
             col (fn [text] (some #(str/index-of % text) (str/split-lines (str s))))
@@ -261,11 +254,12 @@
                [entries (:err r)])
         (check "picking in it shows the pick in the jj tab" (and (zero? (:exit r)) (shows? "guix")) (:err r)))
       (press "q")
-      (Thread/sleep 500) ; test-hygiene: ok, wait for live jjui process exit after quit
+      ;; The shell's prompt is how repos tells that jjui has quit.
+      (te/eventually #(re-find #"(?m)^(λ[\s\u00a0]|.*[$#]\s*$)" (or (some-> (first (jj-tabs)) :id screen) "")))
       (let [r (repos "show" "alpha")]
         (check "repos show remakes a jj tab whose jjui quit" (and (zero? (:exit r)) (shows? "alpha") (= 1 (count (jj-tabs)))) [(:err r) (jj-tabs)])))
     (finally
-      (p/destroy-tree kproc)
+      (te/stop! kproc)
       (deref kproc 3000 nil))))
 
 (fs/delete-tree tmp)

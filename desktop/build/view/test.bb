@@ -1,9 +1,11 @@
 #!/usr/bin/env snabb
-(require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str]
+(require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str]
          '[clojure.test :refer [deftest is run-tests]] '[org.httpkit.client :as http])
 
+(classpath/add-classpath (str (fs/path (fs/parent (fs/canonicalize *file*)) "../../lib")))
+(require '[test-env :as te])
 (def script (str (fs/canonicalize (fs/path (fs/parent *file*) "../../bin/view"))))
-(def port (+ 20000 (rand-int 20000)))
+(def port (te/free-port))
 (def origin (str "http://127.0.0.1:" port))
 
 (defn run [env & args]
@@ -155,7 +157,7 @@
 
 (deftest replaces-a-server-left-running-from-an-older-view
   (fs/with-temp-dir [d {}]
-    (let [stale-port (+ 40000 (rand-int 20000))
+    (let [stale-port (te/free-port)
           stale-origin (str "http://127.0.0.1:" stale-port)
           stale (p/process {:out :string :err :string} "snabb" "-e"
                            (str "(require '[org.httpkit.server :as s])"
@@ -164,7 +166,7 @@
                                 "@(promise)"))
           src (fs/path (html-fixture d) "doc.html")]
       (try
-        (loop [n 0] (when (and (< n 100) (not= 200 (:status (GET (str stale-origin "/health"))))) (Thread/sleep 100) (recur (inc n)))) ; test-hygiene: ok, poll subprocess HTTP /health
+        (te/eventually #(= 200 (:status (GET (str stale-origin "/health")))))
         (is (= 404 (:status (GET (str stale-origin "/view?path=" (java.net.URLEncoder/encode (str src) "UTF-8"))))))
         (let [{:keys [out err exit]} (run {"VIEW_PORT" (str stale-port)} "--no-open" (str src))
               page (GET (str/trim out))]

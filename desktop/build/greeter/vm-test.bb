@@ -1,5 +1,7 @@
 #!/usr/bin/env snabb
-(require '[babashka.process :as p] '[clojure.string :as str] '[babashka.fs :as fs])
+(require '[babashka.classpath :as classpath] '[babashka.process :as p] '[clojure.string :as str] '[babashka.fs :as fs])
+(classpath/add-classpath (str (fs/path (fs/parent (fs/absolutize *file*)) "../../lib")))
+(require '[test-env :as te])
 (import '[java.net Socket])
 
 (def image
@@ -37,7 +39,7 @@
 (def sbuf (StringBuilder.))
 (future (let [in (.getInputStream serial)] (loop [] (let [b (.read in)] (when (>= b 0) (locking sbuf (.append sbuf (char b))) (recur))))))
 (defn serial-text [] (locking sbuf (str sbuf)))
-(defn wait-serial [re ms] (let [end (+ (System/currentTimeMillis) ms)] (loop [] (cond (re-find re (serial-text)) true (> (System/currentTimeMillis) end) false :else (do (Thread/sleep 500) (recur)))))) ; test-hygiene: ok, poll QEMU VM serial console
+(defn wait-serial [re ms] (boolean (te/eventually #(re-find re (serial-text)) ms)))
 (def mon (Socket. "127.0.0.1" 14444))
 (def mon-out (.getOutputStream mon))
 (future (let [in (.getInputStream mon)] (loop [] (when (>= (.read in) 0) (recur)))))
@@ -51,12 +53,11 @@
         start (count (serial-text))
         o (.getOutputStream serial)]
     (.write o (.getBytes (str cmd "; echo ZZ$((" n "+1))ZZ\n"))) (.flush o)
-    (let [end (+ (System/currentTimeMillis) (or ms 120000))]
-      (loop []
-        (let [s (subs (serial-text) start) i (str/index-of s tag)]
-          (cond i (str/trim (str/replace (subs s 0 i) #"\r|\u001b\[\?2004[hl]" ""))
-                (> (System/currentTimeMillis) end) (str "TIMEOUT " cmd)
-                :else (do (Thread/sleep 300) (recur)))))))) ; test-hygiene: ok, poll QEMU VM serial command completion
+    (or (te/eventually #(let [s (subs (serial-text) start)]
+                          (when-let [i (str/index-of s tag)]
+                            (str/trim (str/replace (subs s 0 i) #"\r|\u001b\[\?2004[hl]" ""))))
+                       (or ms 120000))
+        (str "TIMEOUT " cmd))))
 
 (defn shot [name]
   (monitor (str "screendump " rdir "/" name ".ppm"))
@@ -92,7 +93,8 @@
   (check "VM booted to a root shell on ttyAMA0" (wait-serial #"(?m)root@greetvm.*[#] ?$" 1500000))
   (sh-vm "stty -echo; bind 'set enable-bracketed-paste off'; export PS1='# '")
   (log "uptime" (sh-vm "cat /proc/uptime"))
-  (let [ready (loop [i 0] (let [s (sh-vm "cat /var/lib/segel-greeter/greeter.log 2>/dev/null")] (if (or (re-find #"(?i)ready" s) (> i 120)) s (do (Thread/sleep 5000) (recur (inc i))))))] ; test-hygiene: ok, poll QEMU VM greeter readiness
+  (let [log-text #(sh-vm "cat /var/lib/segel-greeter/greeter.log 2>/dev/null")
+        ready (or (te/eventually #(let [s (log-text)] (when (re-find #"(?i)ready" s) s)) 600000) (log-text))]
     (log "greeter.log:" ready)
     (check "segel --greeter reported ready" (boolean (re-find #"(?i)ready" ready))))
   (log "greetd.log:" (sh-vm "tail -20 /var/log/greetd.log"))

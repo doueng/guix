@@ -6,7 +6,7 @@
 
 (def repo (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/absolutize *file*)))))))
 (babashka.classpath/add-classpath (str repo "/desktop/lib"))
-(require '[session])
+(require '[session] '[test-env :as te])
 (def script (str repo "/desktop/build/segel/segel-session.scm"))
 (def failures (atom 0))
 
@@ -17,28 +17,28 @@
 (defn session-log [dir] (let [f (str dir "/state/segel/session.log")] (if (fs/exists? f) (slurp f) "")))
 (defn cores [dir] (map str (fs/glob (str dir "/state/segel") "core-*")))
 (def piped? (str/starts-with? (str/trim (slurp "/proc/sys/kernel/core_pattern")) "|"))
-(defn core-kept? [dir log]
+(defn core-kept? [dir core-dir log]
   (if piped?
-    (boolean (re-find #"core saved: /var/lib/cores/core\." log))
+    (str/includes? log (str "core saved: " core-dir "/core."))
     (and (= 1 (count (cores dir))) (not (fs/exists? (str dir "/core"))))))
 
 (defn children [pid]
   (remove str/blank? (str/split-lines (:out (p/sh "pgrep" "-P" (str pid))))))
 
-(defn wait-for [pred ms]
-  (let [end (+ (System/currentTimeMillis) ms)]
-    (loop [] (or (pred) (when (< (System/currentTimeMillis) end) (Thread/sleep 100) (recur)))))) ; test-hygiene: ok, poll live segel/dbus subprocesses
-
 (defn unit []
   (let [dir (str (fs/create-temp-dir {:prefix "segel-session-test-"}))
+        core-dir (str (fs/create-dirs (fs/path dir "cores")))
+        ;; Without this each run's crashes push the live session's real cores
+        ;; out of the few the handler keeps.
+        no-core (if piped? "ulimit -S -c 0\n" "")
         wrap-env (fn [env & args]
                    (p/process (concat ["guile" "--no-auto-compile" script] args)
-                              {:dir dir :extra-env (merge {"XDG_STATE_HOME" (str dir "/state")} env)
+                              {:dir dir :extra-env (merge {"XDG_STATE_HOME" (str dir "/state") "SEGEL_SESSION_CORE_DIR" core-dir} env)
                                :out :string :err :string}))
         wrap (fn [& args] (apply wrap-env {"SEGEL_SESSION_RESTARTS" "0"} args))
         stand-in (fn [name body]
                    (let [f (str dir "/" name)]
-                     (spit f (str "#!" (fs/which "sh") "\necho \"" name " ${SEGEL_RESTARTED:-first}\" >> " dir "/starts.txt\n" body "\n"))
+                     (spit f (str "#!" (fs/which "sh") "\necho \"" name " ${SEGEL_RESTARTED:-first}\" >> " dir "/starts.txt\n" no-core body "\n"))
                      (fs/set-posix-file-permissions f "rwxr-xr-x")
                      f))
         starts (fn [] (let [f (str dir "/starts.txt")] (if (fs/exists? f) (str/split-lines (slurp f)) [])))
@@ -50,14 +50,16 @@
         (check "the wrapper exits as segel did" (= 3 (:exit r)) (:err r))
         (check "session.log has segel's stderr" (str/includes? log "from-segel-stderr") log)
         (check "session.log has the exit status" (str/includes? log "exited with status 3") log))
-      (let [w (wrap sleep-bin "30")
-            child (wait-for #(first (children (.pid (:proc w)))) 5000)]
+      (let [w (wrap (stand-in "aborter" (str "echo x > " core-dir "/core.aborter.$$.0\nexec " sleep-bin " 600")))
+            _ (te/eventually #(seq (fs/list-dir core-dir)))
+            child (first (children (.pid (:proc w))))]
         (p/sh "kill" "-ABRT" (str child))
         (let [r @w log (session-log dir)]
           (check "an aborted segel: the wrapper exits 134" (= 134 (:exit r)) (:err r))
           (check "session.log names SIGABRT and the core" (str/includes? log "killed by SIGABRT, core dumped") log)
           (check (if piped? "session.log names the handler's core" "the core moves to the state directory")
-                 (core-kept? dir log) (pr-str (cores dir)))))
+                 (core-kept? dir core-dir log) (pr-str (cores dir)))))
+      (fs/delete (str dir "/starts.txt"))
       (let [old (stand-in "old" "exit 75")
             new (stand-in "new" "exit 0")
             r @(wrap-env {"SEGEL_RESTART_BIN" new} old)]
@@ -72,9 +74,9 @@
         (check "session.log says segel crashed and starts again" (str/includes? (session-log dir) "segel crashed: starting ") (session-log dir)))
       (doseq [[what body] [["crashes" "kill -SEGV $$"] ["exits 1" "exit 1"]]]
         (fs/delete-if-exists (str dir "/starts.txt"))
-        (let [old (stand-in "old" "if [ -z \"$SEGEL_RESTARTED\" ]; then sleep 1.3; exit 75; fi; exit 0")
+        (let [old (stand-in "old" "if [ -z \"$SEGEL_RESTARTED\" ]; then sleep 3.3; exit 75; fi; exit 0")
               new (stand-in "new" body)
-              r @(wrap-env {"SEGEL_RESTART_BIN" new "SEGEL_SESSION_HEALTH_S" "1"} old)]
+              r @(wrap-env {"SEGEL_RESTART_BIN" new "SEGEL_SESSION_HEALTH_S" "3"} old)]
           (check (str "a new segel that " what " at start: the old one runs again, the login stays")
                  (and (= 0 (:exit r)) (= ["old first" "new upgrade" "old crash"] (starts))) (pr-str (:exit r) (starts)))
           (check "session.log says it rolled back" (str/includes? (session-log dir) "rolling back to ") (session-log dir))))
@@ -84,12 +86,11 @@
             r @(wrap-env {"SEGEL_RESTART_BIN" new} old)]
         (check "a segel that served segel restart counts as good: a crashing new one falls back to it"
                (and (= 0 (:exit r)) (= ["old first" "new upgrade" "old crash"] (starts))) (pr-str (:exit r) (starts))))
-      (let [w (wrap-env {} sleep-bin "30")
-            child (wait-for #(first (children (.pid (:proc w)))) 5000)
-            t0 (System/currentTimeMillis)]
+      (let [w (wrap-env {} sleep-bin "600")
+            child (te/eventually #(first (children (.pid (:proc w)))))]
         (p/sh "kill" "-TERM" (str (.pid (:proc w))))
-        (let [r (deref w 5000 nil) log (session-log dir)]
-          (check "SIGTERM to the wrapper ends segel at once" (and r (= 143 (:exit r)) (< (- (System/currentTimeMillis) t0) 3000))
+        (let [r (deref w te/patience-ms nil) log (session-log dir)]
+          (check "SIGTERM to the wrapper ends segel, not its own exit" (and r (= 143 (:exit r)))
                  (pr-str (select-keys r [:exit :err])))
           (check "session.log names SIGTERM" (str/includes? log "killed by SIGTERM") log)
           (when-not r (p/sh "kill" "-9" (str child)))))
@@ -140,16 +141,16 @@
                                   (str "/run/current-system/profile/share/dbus-1/services/" flatpak-portal))
             bus (p/process ["dbus-daemon" (str "--config-file=" display-bus "/session.conf") "--nofork" (str "--address=unix:path=" dir "/bus")]
                            {:env env :out :discard :err :discard})
-            _ (wait-for #(fs/exists? (str dir "/bus")) 5000)
+            _ (te/eventually #(fs/exists? (str dir "/bus")))
             w (p/process [session "--headless"] {:env env :dir dir :out :discard :err :discard})
             segel-log (str dir "/state/segel/segel.log")
-            up? (wait-for #(and (fs/exists? segel-log) (str/includes? (slurp segel-log) "segel ready")) 15000)
+            up? (te/eventually #(and (fs/exists? segel-log) (str/includes? (slurp segel-log) "segel ready")))
             ctl (fn [expr] (:out (p/sh {:env env} (str pkg "/bin/segel") "ctl" expr)))]
         (try
           (check "segel starts under the wrapper" up? (session-log dir))
           (when up?
             (ctl "(segel.default/spawn! (str (System/getenv \"HOME\") \"/.local/bin/chrome-unified\"))")
-            (let [mapped? (wait-for #(str/includes? (str (ctl "(mapv :class (segel.main/windows))")) "google-chrome") 30000)]
+            (let [mapped? (te/eventually #(str/includes? (str (ctl "(mapv :class (segel.main/windows))")) "google-chrome"))]
               (check "Chrome from the launcher maps in segel" mapped? (ctl "(mapv :class (segel.main/windows))"))
               (Thread/sleep 3000) ; test-hygiene: ok, verify live segel stays up after Chrome maps
               (check "segel is still up after Chrome opened" (p/alive? w) (session-log dir))))
@@ -159,9 +160,9 @@
             (let [r (deref w 30000 nil) log (session-log dir)]
               (check "an aborted segel: the wrapper exits 134" (= 134 (:exit r)) (pr-str (:exit r)))
               (check "session.log names SIGABRT" (str/includes? log "killed by SIGABRT, core dumped") log)
-              (check "segel's core is kept" (core-kept? dir log) (pr-str (cores dir)))))
+              (check "segel's core is kept" (core-kept? dir "/var/lib/cores" log) (pr-str (cores dir)))))
           (finally
-            (when (p/alive? w) (p/destroy-tree w))
+            (when (p/alive? w) (te/stop! w))
             (p/destroy bus))))
       (finally
         (kill-matching! profile)

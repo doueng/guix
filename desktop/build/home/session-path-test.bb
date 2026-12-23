@@ -7,7 +7,7 @@
 
 (def root (str (fs/canonicalize (fs/path (fs/parent *file*) "../../.."))))
 (cp/add-classpath (str root "/desktop/lib"))
-(require '[mux])
+(require '[mux] '[test-env :as te])
 
 (def home-dir (or (System/getenv "GUIX_HOME_DIR") (str (fs/home) "/.guix-home")))
 
@@ -57,18 +57,10 @@
       (if (= "read" (first args)) (:out r) (json/parse-string (:out r) true)))))
 
 (defn wait-screen [pane needle]
-  (let [end (+ (System/currentTimeMillis) 20000)]
-    (loop []
-      (let [s (str (kctl "read" (str pane)))]
-        (cond (str/includes? s needle) true
-              (< (System/currentTimeMillis) end) (do (Thread/sleep 50) (recur)) ; test-hygiene: ok, poll live kaj pane output
-              :else false)))))
+  (te/eventually #(str/includes? (str (kctl "read" (str pane))) needle)))
 
 (try
-  (loop [i 0]
-    (when (and (< i 80) (not (kctl "status")))
-      (Thread/sleep 50) ; test-hygiene: ok, poll live kaj server startup
-      (recur (inc i))))
+  (te/eventually #(kctl "status"))
   (let [pane (:id (first (:tabs (kctl "status"))))]
     (kctl "input" (str pane) (mux/b64 "obs\r"))
     (check "a new skal in a Kaj tab runs obs, from desktop/bin"
@@ -81,7 +73,7 @@
           ran (wait-screen pane "later-42")]
       (check "skal runs a command added to PATH after it missed it" (and missed made ran))))
   (finally
-    (p/destroy-tree kproc)
+    (te/stop! kproc)
     (deref kproc 3000 nil)
     (fs/delete-tree tmp)))
 

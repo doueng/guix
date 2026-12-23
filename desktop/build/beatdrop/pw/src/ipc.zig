@@ -9,6 +9,8 @@ pub const flag_muted: u32 = 1 << 1;
 pub const hello_bytes = 16;
 pub const header_bytes = 24;
 pub const pace_bytes = 16;
+/// A daemon that stops reading may hold PipeWire's audio thread this long.
+pub const send_timeout_ms: u32 = 25;
 pub const max_frames = 2048;
 
 pub const Hello = struct {
@@ -149,10 +151,10 @@ pub const Client = struct {
     buf: [header_bytes + max_frames * 8]u8 = undefined,
 
     pub fn connect(path: []const u8) ?Client {
-        return connectTimeout(path, 2000);
+        return connectTimeout(path, 2000, send_timeout_ms);
     }
 
-    pub fn connectTimeout(path: []const u8, rcv_timeout_ms: u32) ?Client {
+    pub fn connectTimeout(path: []const u8, rcv_timeout_ms: u32, snd_timeout_ms: u32) ?Client {
         var addr = linux.sockaddr.un{ .family = linux.AF.UNIX, .path = undefined };
         if (path.len >= addr.path.len) return null;
         @memset(&addr.path, 0);
@@ -165,7 +167,7 @@ pub const Client = struct {
             return null;
         }
         setTimeout(fd, linux.SO.RCVTIMEO, rcv_timeout_ms);
-        setTimeout(fd, linux.SO.SNDTIMEO, 25);
+        setTimeout(fd, linux.SO.SNDTIMEO, snd_timeout_ms);
         var hb: [hello_bytes]u8 = undefined;
         const hello = if (readAll(fd, &hb)) parseHello(&hb) catch null else null;
         if (hello == null) {

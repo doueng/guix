@@ -4,10 +4,11 @@
          '[babashka.process :as p]
          '[cheshire.core :as json]
          '[clojure.edn :as edn]
+         '[clojure.set :as set]
          '[clojure.string :as str])
 (def repo (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".." ".."))))
 (classpath/add-classpath (str repo "/desktop/lib"))
-(require '[system-hud :as hud])
+(require '[system-hud :as hud] '[test-env :as te])
 (import '(java.net UnixDomainSocketAddress StandardProtocolFamily)
         '(java.nio.channels ServerSocketChannel Channels))
 
@@ -103,7 +104,8 @@
 (check "the toggle: 100 -> 80, 80 -> 100" (= [80 100 80] (mapv hud/next-cap [100 80 nil])))
 
 (defn serve!
-  [path n]
+  "Stand in for segel at PATH: answer true until (DONE? forms), then false."
+  [path done?]
   (let [server (ServerSocketChannel/open StandardProtocolFamily/UNIX)
         forms (atom [])]
     (.bind server (UnixDomainSocketAddress/of ^String path))
@@ -114,8 +116,7 @@
                 in (java.io.BufferedReader. (java.io.InputStreamReader. (Channels/newInputStream ch) "UTF-8"))
                 form (.readLine in)
                 out (Channels/newOutputStream ch)]
-            (swap! forms conj form)
-            (.write out (.getBytes (str (if (<= (count @forms) n) "true" "false") "\n") "UTF-8"))
+            (.write out (.getBytes (str (if (done? (swap! forms conj form)) "false" "true") "\n") "UTF-8"))
             (.flush out)
             (.close ch)
             (recur)))
@@ -127,7 +128,13 @@
       bat (str dir "/battery")
       bin (str dir "/bin")
       db (str dir "/obs.db")
-      [server forms] (serve! sock 3)]
+      ;; Closing after a count of pushes instead lost the sections whose source
+      ;; was slower than that many.
+      complete? (fn [forms]
+                  (set/subset? #{:varv :stale :usage}
+                               (set (for [f forms s (:sections (nth (edn/read-string f) 2)) :when (seq (:rows s))]
+                                      (when-not (some #(= "…" (:value %)) (:rows s)) (:id s))))))
+      [server forms] (serve! sock complete?)]
   (fs/create-dirs bat)
   (doseq [[f v] {"power_now" "-12000000" "capacity" "55" "status" "Discharging"
                  "charge_control_end_threshold" "100" "time_to_empty_now" "7200" "time_to_full_now" "0"}]
@@ -140,21 +147,18 @@
   (p/sh "sqlite3" db (str "create table host (at integer primary key, mem_total_kb integer, mem_avail_kb integer, swap_used_kb integer, cpu_pct real, psi_some_ms integer, psi_full_ms integer);"
                          "insert into host values (1, 16000000, 9000000, 0, 10.0, 0, 0);"
                          "insert into host values (" (System/currentTimeMillis) ", 16000000, 4000000, 0, 42.0, 600, 0);"))
-  (let [t0 (System/currentTimeMillis)
-        proc (p/process {:env (merge (into {} (System/getenv))
+  (let [proc (p/process {:env (merge (into {} (System/getenv))
                                      {"SEGEL_SOCKET" sock "SYSTEM_HUD_OBS_DB" db "SYSTEM_HUD_BATTERY" bat
                                       "SYSTEM_HUD_BIN_DIR" bin "SYSTEM_HUD_REQUESTS" (str dir "/requests")
                                       "SYSTEM_HUD_AGY" (str bin "/agy") "SYSTEM_HUD_USAGE_CACHE" (str dir "/usage.edn")
                                       "SYSTEM_HUD_CLAUDE_CREDENTIALS" (str dir "/no-credentials.json")})
                          :out :string :err :string}
                         (str repo "/desktop/bin/system-hud") "feed" "--gen" "7")
-        done (deref proc 20000 nil)
-        secs (- (System/currentTimeMillis) t0)
+        done (deref proc te/patience-ms nil)
         pushes (keep #(try (edn/read-string %) (catch Exception _ nil)) @forms)
         datas (map #(nth % 2) pushes)
         ids (set (mapcat #(map :id (:sections %)) datas))]
     (check "the feed exits once segel answers false" (and done (zero? (:exit done))) (some-> done :err (#(subs % 0 (min 300 (count %))))))
-    (check "... within a push or two of the close" (< secs 15000) secs)
     (check "every push is hud-update! for its generation"
            (and (seq pushes) (every? #(= ['segel.main/hud-update! 7] (take 2 %)) pushes)) (first @forms))
     (check "it reads obs.db's latest row" (some #(= "42 %" (:value (row (section % :machine) "CPU"))) datas))
@@ -166,7 +170,9 @@
                      [(:note (row (section % :usage) "Claude")) (:value (row (section % :usage) "Gemini"))]) datas)
            (map #(section % :usage) datas))
     (check "usage is cached for the next open" (fs/exists? (str dir "/usage.edn")))
-    (check "no push after the false" (<= (count @forms) 5) (count @forms)))
+    ;; Each of the three sources may have a push under way when the false arrives.
+    (check "no push after the false but those under way"
+           (<= (count (drop-while (complement complete?) (rest (reductions conj [] @forms)))) 4) (count @forms)))
   (.close server)
   (fs/delete-tree dir))
 

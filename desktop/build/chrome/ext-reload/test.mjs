@@ -5,12 +5,12 @@ import { createHash, generateKeyPairSync } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import assert from 'node:assert/strict';
+import { eventually, freePort } from '../../../lib/test-env.mjs';
 
 const HERE = import.meta.dirname;
 const BIN = resolve(HERE, '../../../bin/ext-reload');
-const PORT = 17357 + Math.floor(Math.random() * 1000);
+const PORT = await freePort();
 const tmp = mkdtempSync(join(tmpdir(), 'ext-reload-test-'));
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const helperSrc = join(tmp, 'helper-src');
 cpSync(join(HERE, 'reloader'), helperSrc, { recursive: true });
@@ -19,7 +19,8 @@ writeFileSync(bg, readFileSync(bg, 'utf8').replace('127.0.0.1:7357', `127.0.0.1:
 const helperDir = join(tmp, 'helper');
 
 let loads = 0;
-const web = createServer((req, res) => { loads++; res.end('<title>t</title>page'); }).listen(0, '127.0.0.1');
+// Chrome asks for the favicon after a page has loaded, sometimes later than the count is read.
+const web = createServer((req, res) => { if (req.url !== '/favicon.ico') loads++; res.end('<title>t</title>page'); }).listen(0, '127.0.0.1');
 await new Promise((r) => web.once('listening', r));
 const webPort = web.address().port;
 const proj = join(tmp, 'target');
@@ -62,8 +63,7 @@ const cli = (...args) => spawnSync('bb', [BIN, ...args], { env, encoding: 'utf8'
 const hub = spawn('bb', [BIN, 'serve'], { env, stdio: ['ignore', 'inherit', 'inherit'] });
 let chrome;
 try {
-  for (let i = 0; i < 100 && !existsSync(join(helperDir, 'manifest.json')); i++) await sleep(100);
-  assert.ok(existsSync(join(helperDir, 'manifest.json')), 'hub installs the helper');
+  assert.ok(await eventually(() => existsSync(join(helperDir, 'manifest.json'))), 'hub installs the helper');
   let r = cli('target', '--no-build');
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /helper is not connected/, 'says so when Chrome has no helper');
@@ -103,33 +103,22 @@ try {
   // Developer mode, as in the user's Chrome; without it Chrome disables an unpacked extension that reloads itself.
   const { targetId: extPage } = await cdp('Target.createTarget', { url: 'chrome://extensions', background: true });
   const { sessionId: extSession } = await cdp('Target.attachToTarget', { targetId: extPage, flatten: true });
-  for (let i = 0; i < 50; i++) {
-    const r = await cdp('Runtime.evaluate', { expression: '!!(window.chrome && chrome.developerPrivate)', returnByValue: true }, extSession);
-    if (r.result.value) break;
-    await sleep(100);
-  }
+  await eventually(async () => (await cdp('Runtime.evaluate',
+    { expression: '!!(window.chrome && chrome.developerPrivate)', returnByValue: true }, extSession)).result.value);
   await cdp('Runtime.evaluate', { expression: 'chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode: true})', awaitPromise: true }, extSession);
   await cdp('Target.closeTarget', { targetId: extPage });
   assert.notEqual(oldId, keyId);
   await cdp('Target.createTarget', { url: `http://127.0.0.1:${webPort}/` });
-  const mark = async (expression = 'self.MARK') => {
-    for (let i = 0; i < 50; i++) {
-      const sw = (await cdp('Target.getTargets')).targetInfos.find((t) => t.type === 'service_worker' && t.url.includes(targetId));
-      if (sw) {
-        const { sessionId } = await cdp('Target.attachToTarget', { targetId: sw.targetId, flatten: true });
-        const v = (await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId)).result.value;
-        if (v) return v;
-      }
-      await sleep(200);
-    }
-  };
+  const mark = (expression = 'self.MARK') => eventually(async () => {
+    const sw = (await cdp('Target.getTargets')).targetInfos.find((t) => t.type === 'service_worker' && t.url.includes(targetId));
+    if (!sw) return;
+    const { sessionId } = await cdp('Target.attachToTarget', { targetId: sw.targetId, flatten: true });
+    return (await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId)).result.value;
+  });
   assert.equal(await mark(), 'one');
-  for (let i = 0; i < 100; i++) {
-    const s = await fetch(`http://127.0.0.1:${PORT}/status`, { headers: { 'x-ext-reload': '1' } }).then((r) => r.json());
-    if (s.helpers) break;
-    await sleep(200);
-  }
+  await eventually(async () => (await fetch(`http://127.0.0.1:${PORT}/status`, { headers: { 'x-ext-reload': '1' } }).then((r) => r.json())).helpers);
   assert.equal((await fetch(`http://127.0.0.1:${PORT}/status`)).status, 403, 'requests without the header are refused');
+  assert.ok(await eventually(() => loads > 0), 'the page has loaded once');
   const before = loads;
 
   r = cli('target');
@@ -142,9 +131,9 @@ try {
   assert.equal(await mark(), 'two', 'Chrome reread the rebuilt extension from disk');
   const manifestNow = 'chrome.commands.getAll().then((cs) => [chrome.runtime.getManifest().version, ...cs.map((c) => `${c.name}=${c.shortcut}`)].join(" "))';
   let now;
-  for (let i = 0; i < 50 && (now = await mark(manifestNow).catch(() => null)) !== '1.1 go=Ctrl+Shift+Y'; i++) await sleep(200);
+  await eventually(async () => (now = await mark(manifestNow).catch(() => null)) === '1.1 go=Ctrl+Shift+Y');
   assert.equal(now, '1.1 go=Ctrl+Shift+Y', 'the rebuilt manifest is in, and the command it added has its suggested key');
-  for (let i = 0; i < 30 && loads === before; i++) await sleep(100);
+  await eventually(() => loads > before);
   assert.equal(loads, before + 1, 'the matching tab was reloaded');
 
   r = cli('missing');
@@ -165,10 +154,10 @@ try {
   assert.ok(JSON.parse(r.stdout).some((w) => w.id === opened.id && w.tabs.length === 2), 'windows lists it with its tabs');
   r = cli('window', 'close', String(opened.id));
   assert.equal(r.status, 0, r.stderr);
-  for (let i = 0; i < 30 && JSON.parse(cli('windows').stdout).some((w) => w.id === opened.id); i++) await sleep(100);
-  assert.ok(!JSON.parse(cli('windows').stdout).some((w) => w.id === opened.id), 'window close closes it');
+  assert.ok(await eventually(() => !JSON.parse(cli('windows').stdout).some((w) => w.id === opened.id)), 'window close closes it');
+  const loaded = loads;
   await cdp('Target.createTarget', { url: page('zoom') });
-  await sleep(500);
+  await eventually(() => loads > loaded);
   r = cli('do', 'zoom-in');
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^Zoom 110%$/m, 'do zoom-in steps to Chrome\'s next zoom level and says so');

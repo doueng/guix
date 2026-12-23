@@ -1,8 +1,10 @@
 #!/usr/bin/env snabb
-(require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
+(require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 
 (def here (str (fs/parent (fs/real-path *file*))))
 (def repo (str (fs/normalize (fs/path here ".." ".." ".."))))
+(classpath/add-classpath (str repo "/desktop/lib"))
+(require '[test-env :as te])
 (def guix (or (System/getenv "GUIX") (str (fs/home) "/.config/guix/current/bin/guix")))
 (def dir (str (fs/create-temp-dir {:prefix "activate-test-"})))
 (def sock (str dir "/socket"))
@@ -22,8 +24,7 @@
 (let [shepherd (p/process {:out (str dir "/out") :err (str dir "/err")}
                           "shepherd" "-I" "-s" sock "-c" (str dir "/init.scm") "-l" (str dir "/log"))]
   (try
-    (loop [n 0] (when (and (< n 100) (not (fs/exists? sock))) (Thread/sleep 100) (recur (inc n)))) ; test-hygiene: ok, poll test shepherd socket startup
-    (let [before (status)
+    (let [before (te/eventually #(let [s (status)] (when (s "old") s)))
           program (str/trim (:out (p/shell {:dir repo :out :string} guix "repl" "-L" "modules" "--"
                                            "desktop/build/switch/activate-test.scm")))
           run (p/shell {:continue true :out :string :err :string :extra-env {"SHEPHERD_SOCKET" sock}} program)
@@ -41,5 +42,5 @@
         (println "before" before "after" after (:err run))
         (System/exit 1)))
     (finally
-      (p/destroy-tree shepherd)
+      (te/stop! shepherd)
       (fs/delete-tree dir))))

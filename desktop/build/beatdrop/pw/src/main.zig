@@ -43,9 +43,10 @@ const Socket = struct {
     path: []const u8,
     client: ?ipc.Client = null,
     rcv_timeout_ms: u32 = 2000,
+    snd_timeout_ms: u32 = ipc.send_timeout_ms,
 
     pub fn connect(self: *Socket) ?ipc.Hello {
-        self.client = ipc.Client.connectTimeout(self.path, self.rcv_timeout_ms);
+        self.client = ipc.Client.connectTimeout(self.path, self.rcv_timeout_ms, self.snd_timeout_ms);
         if (self.client) |c| {
             say("connected to {s}: {d} Hz, {d}-frame periods", .{ self.path, c.hello.rate, c.hello.period });
             return c.hello;
@@ -167,6 +168,7 @@ const Args = struct {
     socket: []const u8 = "/run/beatdropd/audio.sock",
     mvsc: f32 = 1.0,
     node_name: [:0]const u8 = "beatdropd.speakers",
+    send_timeout_ms: u32 = ipc.send_timeout_ms,
 };
 
 fn parseArgs(argv: []const [:0]const u8) error{Usage}!Args {
@@ -183,6 +185,8 @@ fn parseArgs(argv: []const [:0]const u8) error{Usage}!Args {
             a.mvsc = ipc.cleanMvsc(std.fmt.parseFloat(f32, v) catch return error.Usage);
         } else if (std.mem.eql(u8, k, "--node-name")) {
             a.node_name = v;
+        } else if (std.mem.eql(u8, k, "--send-timeout-ms")) {
+            a.send_timeout_ms = std.fmt.parseInt(u32, v, 10) catch return error.Usage;
         } else return error.Usage;
     }
     return a;
@@ -202,10 +206,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
         argc += 1;
     }
     const args = parseArgs(argv_buf[0..argc]) catch {
-        say("usage: beatdropd-pw [--audio-socket PATH] [--mvsc 0..1] [--node-name NAME]", .{});
+        say("usage: beatdropd-pw [--audio-socket PATH] [--mvsc 0..1] [--node-name NAME] [--send-timeout-ms N]", .{});
         linux.exit_group(2);
     };
-    socket_storage = .{ .path = args.socket };
+    socket_storage = .{ .path = args.socket, .snd_timeout_ms = args.send_timeout_ms };
     var rate: u32 = 48000;
     var period: u32 = 256;
     var tries: u32 = 0;

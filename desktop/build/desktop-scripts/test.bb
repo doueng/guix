@@ -1,8 +1,10 @@
 #!/usr/bin/env snabb
 ;; State-handoff tests for desktop/bin scripts: notify-replace ID persistence and dmabuf-snapshot request handoff.
-(require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.edn :as edn] '[clojure.string :as str])
+(require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.edn :as edn] '[clojure.string :as str])
 
 (def root (str (fs/canonicalize (fs/path (fs/parent (fs/real-path *file*)) "../../.."))))
+(classpath/add-classpath (str root "/desktop/lib"))
+(require '[test-env :as te])
 (def tmp (str (fs/canonicalize (fs/create-temp-dir {:prefix "desktop-scripts-"}))))
 (def stubs (str tmp "/bin"))
 (def log (str tmp "/calls.edn"))
@@ -41,10 +43,8 @@
   (let [rh (str tmp "/root-helper")
         none (run "dmabuf-snapshot" {"ROOT_HELPER_RUN" rh})
         _ (fs/create-dirs (str rh "/requests")) _ (fs/create-dirs (str rh "/out"))
-        server (future (loop [n 0]
-                         (if (fs/exists? (str rh "/requests/dmabuf-snapshot"))
-                           (spit (str rh "/out/dmabuf-snapshot.txt") "bufinfo\n")
-                           (when (< n 200) (Thread/sleep 25) (recur (inc n)))))) ; test-hygiene: ok, poll request file from child process
+        server (future (when (te/eventually #(fs/exists? (str rh "/requests/dmabuf-snapshot")))
+                         (spit (str rh "/out/dmabuf-snapshot.txt") "bufinfo\n")))
         served (run "dmabuf-snapshot" {"ROOT_HELPER_RUN" rh})]
     @server
     (check "dmabuf-snapshot names root-helper when its request dir is missing"

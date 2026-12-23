@@ -9,7 +9,7 @@
   Flatpak Chrome is the exception: flatpak-portal and the document portal live in
   the session's runtime dir, so Chrome must keep the session XDG_RUNTIME_DIR and
   reach the test compositor through an absolute WAYLAND_DISPLAY (`flatpak-env`)."
-  (:require [babashka.fs :as fs] [clojure.string :as str] [session]))
+  (:require [babashka.fs :as fs] [babashka.process :as p] [clojure.string :as str] [session]))
 
 (def socket-vars
   "Variables that name a daemon's socket, and the socket's name in the scratch dir."
@@ -76,3 +76,47 @@
     {"XDG_RUNTIME_DIR" session-runtime "WAYLAND_DISPLAY" (str (fs/normalize sock))}))
 
 (defn cleanup! [te] (fs/delete-tree (:root te)))
+
+(def patience-ms
+  "How long eventually waits. One bound for every test, far past what a loaded
+  laptop needs: load then moves when a check passes, never whether it does, and
+  only a real failure costs the wait."
+  60000)
+
+(defn eventually
+  "The first truthy value of (F), polled until PATIENCE-MS pass, else nil."
+  ([f] (eventually f patience-ms))
+  ([f ms]
+   (let [end (+ (System/nanoTime) (* ms 1000000))]
+     (loop []
+       (or (f)
+           (when (neg? (- (System/nanoTime) end))
+             (Thread/sleep 50)
+             (recur)))))))
+
+(defn stop!
+  "Kill PROC (a babashka process) with its descendants and wait until all are
+  gone, with SIGKILL for those that outlast GRACE-MS. One still running writes
+  into the scratch dir while delete-tree empties it, which then throws."
+  [proc & [grace-ms]]
+  (let [h (.toHandle (:proc proc))
+        ;; Listed first: a child whose parent died is no longer a descendant.
+        tree (cons h (try (vec (iterator-seq (.iterator (.descendants h)))) (catch Exception _ nil)))]
+    (p/destroy-tree proc)
+    (or (eventually (fn [] (not-any? #(.isAlive %) tree)) (or grace-ms 5000))
+        (do (run! #(.destroyForcibly %) tree)
+            (eventually (fn [] (not-any? #(.isAlive %) tree)))))))
+
+(defn free-port
+  "A TCP port the kernel had free on loopback. A fixed or guessed one collides
+  with another Worker's run of the same test, or with a live service."
+  []
+  (with-open [s (java.net.ServerSocket. 0 1 (java.net.InetAddress/getLoopbackAddress))]
+    (.getLocalPort s)))
+
+(defn listening?
+  "Whether a daemon accepts on the unix socket at PATH. The file appears at bind,
+  before listen, so a test that waits for the file alone can still be refused."
+  [path]
+  (try (with-open [_ (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of (str path)))] true)
+       (catch java.io.IOException _ false)))

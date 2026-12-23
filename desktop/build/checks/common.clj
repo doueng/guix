@@ -105,9 +105,18 @@
   (let [matchers (map matcher (distinct (mapcat :paths (filter #(some #{cmd} (rule-commands %)) rules))))]
     (filter (fn [f] (some #(% f) matchers)) files)))
 
-(defn command-stamp [rules files cmd]
-  (str "test-" (files-key (apply str cmd (map pr-str (filter #(some #{cmd} (rule-commands %)) rules)))
-                          (command-files rules files cmd))))
+(defn toolchain
+  "What the dirs of PATH resolve to: a profile's store path changes with any
+  package in it. Without it in the key, tests broken by a new jj and a new snabb
+  still read as passed, then failed the next Worker to touch their files."
+  [path]
+  (str/join ":" (map #(if (fs/exists? %) (str (fs/real-path %)) %) (str/split path #":"))))
+
+(defn command-stamp
+  ([rules files cmd] (command-stamp rules files cmd (str (System/getenv "PATH"))))
+  ([rules files cmd path]
+   (str "test-" (files-key (apply str cmd (toolchain path) (map pr-str (filter #(some #{cmd} (rule-commands %)) rules)))
+                           (command-files rules files cmd)))))
 
 (def ^:private uncacheable-cmd-rx
   #"(\$\{?(VARV_CHECKOUT|SEGEL_DIR|PI_SCI)|\$HOME/projects/|~/\.guix-home|--live\b|make builder\b|pq/check\.bb|second-brain-push\b|jobhunt scan\b|update\.bb --check|survive\.bb\b|desktop/bin/doctor\b)")

@@ -1,8 +1,10 @@
 #!/usr/bin/env snabb
-(require '[babashka.fs :as fs] '[babashka.process :as p])
+(require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p])
 
 (def here (str (fs/parent (fs/absolutize *file*))))
 (def root (str (fs/parent (fs/parent (fs/parent here)))))
+(classpath/add-classpath (str root "/desktop/lib"))
+(require '[checkouts])
 (def roder (str here "/zig-out/bin/roder"))
 
 (defn step [title & cmd]
@@ -12,12 +14,7 @@
 
 (def zig ["guix" "shell" "-L" (str root "/modules") "-e" "(@ (engstrand packages zig) zig-0.17)" "--"])
 
-(let [deps-dir (str here "/deps")
-      link (str deps-dir "/virke")]
-  (when-not (fs/exists? link)
-    (fs/create-dirs deps-dir)
-    (fs/create-sym-link link (or (System/getenv "VIRKE_DIR")
-                                 (str (System/getenv "HOME") "/projects/virke")))))
+(checkouts/link-pinned! root "VIRKE_DIR" "virke" (str here "/deps/virke"))
 
 (apply step "build" (concat zig ["zig" "build" "--release=safe"]))
 (apply step "unit tests" (concat zig ["zig" "build" "test"]))

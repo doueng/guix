@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { launch, available, sleep, ROOT } from '../lib/chrome.mjs';
 import { startServer, controller } from '../lib/server.mjs';
+import { freePort } from '../../../../../lib/test-env.mjs';
 
 const arg = (name, dflt) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : dflt; };
 const time = arg('--time', '3m');
@@ -23,7 +24,7 @@ function bombadilBin() {
 
 if (!available) { console.error('bombadil: no headless Chrome (install the com.google.Chrome flatpak or set CHROME)'); process.exit(2); }
 const bin = bombadilBin();
-const devtoolsPort = 9200 + Math.floor(Math.random() * 600);
+const devtoolsPort = await freePort();
 const b = await launch({ port: devtoolsPort });
 
 let session = null, sessionTarget = null;

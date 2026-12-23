@@ -12,7 +12,8 @@
 ;; - cap-execd: valid token executes once, replay refused ("nonce replayed"), wrong args refused
 ;; - root-helper v2: unauthenticated reboot & requests/reboot refused; CapTokenV1 succeeds once, replay refused
 ;; - bio-ssh-agent: lists Ed25519 identity, signs SSHSIG "git" blob via biogate, refuses unknown blob
-(require '[babashka.fs :as fs]
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str]
          '[clojure.test.check :as tc]
@@ -21,6 +22,10 @@
 
 (load-file (str (fs/parent (fs/canonicalize *file*)) "/built.clj"))
 (def biogate-dir (str (fs/parent (fs/canonicalize *file*))))
+(classpath/add-classpath (str biogate-dir "/../../lib"))
+(require '[test-env :as te])
+(def web-port (te/free-port))
+(def web (str "http://127.0.0.1:" web-port))
 (def bin (biogate.built/binary))
 (def cap-execd-bin (str biogate-dir "/zig-out/bin/cap-execd"))
 (def ssh-agent-bin (str biogate-dir "/zig-out/bin/bio-ssh-agent"))
@@ -35,12 +40,6 @@
   (println (str (if ok "PASS " "FAIL ") name (when (and detail (not ok)) (str " - " detail))))
   ok)
 
-(defn eventually [f]
-  (loop [n 0]
-    (cond (f) true
-          (< n 60) (do (Thread/sleep 50) (recur (inc n))) ; test-hygiene: ok, poll live biogate daemon sockets
-          :else false)))
-
 (defn hex-encode [^String s]
   (apply str (map #(format "%02x" (bit-and % 0xff)) (.getBytes s "UTF-8"))))
 
@@ -54,7 +53,7 @@
       (finally (.close ch)))))
 
 (defn req-token [biogate-sock action args-str]
-  (let [resp (unix-ask biogate-sock (str "REQ " action " 10 " (hex-encode args-str)))]
+  (let [resp (unix-ask biogate-sock (str "REQ " action " 15 " (hex-encode args-str)))]
     (when (str/starts-with? resp "OK ")
       (subs resp 3))))
 
@@ -79,9 +78,10 @@
          ms :timeout))
 
 (def probe-ms
-  "biogate hashes each peer's executable (here the ~100 MB snabb binary), so a
-  connect can take seconds on a loaded machine; a wedged slot never answers."
-  20000)
+  "With a pin set, biogate hashes each peer's executable (here the ~100 MB snabb
+  binary), so a connect can take seconds on a loaded machine; a wedged slot
+  never answers."
+  60000)
 
 (defn hello-text? [x] (and (string? x) (str/starts-with? x "HELLO ")))
 
@@ -201,9 +201,14 @@
 
 (defn sao-seed [] (or (some-> (System/getenv "BIOGATE_SAO_SEED") parse-long) (System/currentTimeMillis)))
 
-(defn run-property [name trials p]
+(defn run-property
+  "HOLDS? on REACHING, the ops that cover every shape the reach check after this
+  asks for, then on TRIALS random op vectors. Left to the random ops alone, the
+  reach check failed on the seeds that happened to miss a shape."
+  [name trials ops-gen reaching holds?]
   (let [seed (sao-seed)
-        r (tc/quick-check trials p :seed seed)]
+        r (tc/quick-check trials (prop/for-all [ops ops-gen] (holds? ops)) :seed seed)]
+    (check (str name " on the ops that reach every shape") (holds? reaching))
     (check (str name " (" trials " trials, seed " seed ")") (:pass? r)
            (pr-str (select-keys r [:seed :shrunk :fail])))))
 
@@ -281,10 +286,10 @@
     (let [d1 (p/process {:err :string :out :string}
                         bin "daemon" "--run-dir" run-dir "--uid" uid
                         "--mock-sensor" mock-fast "--boot-pw-cleared"
-                        "--webauthn-port" "18767")]
+                        "--webauthn-port" (str web-port))]
       (try
         (check "daemon publishes pubkey and sockets"
-               (eventually #(and (fs/exists? (str run-dir "/pubkey"))
+               (te/eventually #(and (fs/exists? (str run-dir "/pubkey"))
                                  (fs/exists? (str run-dir "/req.sock"))
                                  (fs/exists? (str run-dir "/sao.sock")))))
         (let [pk-text (str/trim (slurp (str run-dir "/pubkey")))]
@@ -309,22 +314,22 @@
                      (str/starts-with? (String. (.array buf) 0 (max n 0)) "SHOW ")))
             (check "tap-ambush (50ms MATCH) is rejected by 500ms settle guard"
                    (nil? (req-token (str run-dir "/req.sock") "root_reboot" "reboot")))
-            (let [h (p/sh "curl" "-fsS" "http://127.0.0.1:18767/approve/test123")]
+            (let [h (p/sh "curl" "-fsS" (str web "/approve/test123"))]
               (check "root-owned WebAuthn approval HTML served on loopback"
                      (and (zero? (:exit h)) (str/includes? (:out h) "navigator.credentials.get"))
                      (:err h)))
-            (let [health (p/sh "curl" "-fsS" "http://127.0.0.1:18767/health")]
+            (let [health (p/sh "curl" "-fsS" (str web "/health"))]
               (check "WebAuthn /health reports ok and passkey_enrolled=false"
                      (and (zero? (:exit health)) (str/includes? (:out health) "\"passkey_enrolled\":false"))
                      (:out health)))
-            (let [bad-e (p/sh "curl" "-s" "-o" "/dev/null" "-w" "%{http_code}" "http://127.0.0.1:18767/enroll/00000000000000000000000000000000")]
+            (let [bad-e (p/sh "curl" "-s" "-o" "/dev/null" "-w" "%{http_code}" (str web "/enroll/00000000000000000000000000000000"))]
               (check "WebAuthn /enroll rejects invalid token (403)"
                      (= "403" (str/trim (:out bad-e)))
                      (:out bad-e)))
             (let [ep (p/sh bin "enroll-passkey" "--run-dir" run-dir "--origin" "https://asahi-guix.tailbf68ad.ts.net:8446")
                   tok (second (re-find #"/enroll/([0-9a-f]{32})" (:out ep)))
-                  ep-page (when tok (p/sh "curl" "-fsS" (str "http://127.0.0.1:18767/enroll/" tok)))
-                  ep-info (when tok (p/sh "curl" "-fsS" (str "http://127.0.0.1:18767/api/enroll-info/" tok)))
+                  ep-page (when tok (p/sh "curl" "-fsS" (str web "/enroll/" tok)))
+                  ep-info (when tok (p/sh "curl" "-fsS" (str web "/api/enroll-info/" tok)))
                   ;; Valid P-256 generator point G uncompressed SEC1 (0x04 || Gx || Gy) in base64url
                   ;; (32-byte Gx=6b17d1f2... Gy=4fe342e2...)
                   pk-b64u "BGtX0fLhb65G8aH4V-L5_wP3uP5r8X6p5qG-9C-Q0P1P40Li_q-0F_m6F-W5E3T2V-w2N_n2T_T8C-X9A-B8C0E"
@@ -343,7 +348,7 @@
         (check "the slot frees when its holder disconnects"
                (str/starts-with? (str (sao-hello (str run-dir "/sao.sock"))) "HELLO "))
         (finally
-          (p/destroy-tree d1))))
+          (te/stop! d1))))
 
     ;; 1b. --sao-exe admits only a peer running what the pinned path points to now. The
     ;; pin is a symlink, like /run/current-system/profile/bin/segel; repointing it
@@ -359,15 +364,17 @@
                        "--mock-sensor" mock-fast "--boot-pw-cleared"
                        "--sao-exe" (str tmp "/missing-exe") "--sao-exe" pin)]
       (try
-        (eventually #(fs/exists? (str dir "/sao.sock")))
+        (te/eventually #(fs/exists? (str dir "/sao.sock")))
         ;; Repoints in any order: admission follows wherever the pin points now, and a
         ;; dangling pin admits nobody. Each admitted probe closes, so the slot is free again.
         (let [targets {:own own-exe :other (str (fs/real-path bin)) :gone (str tmp "/no-such-exe")}
               seen (atom #{})]
           (run-property "--sao-exe admission follows every repoint of the pin" 15
-                        (prop/for-all [ops (gen/vector (gen/one-of [(gen/fmap (fn [t] [:pin t]) (gen/elements (keys targets)))
-                                                                    (gen/return [:probe])])
-                                                       1 10)]
+                        (gen/vector (gen/one-of [(gen/fmap (fn [t] [:pin t]) (gen/elements (keys targets)))
+                                                 (gen/return [:probe])])
+                                    1 10)
+                        (mapcat (fn [t] [[:pin t] [:probe]]) (keys targets))
+                        (fn [ops]
                           (fs/delete-if-exists pin)
                           (fs/create-sym-link pin (:other targets))
                           (loop [at :other [[kind t] & more] ops]
@@ -380,7 +387,7 @@
                                          (and (= (= at :own) (hello?)) (recur at more)))))))
           (check "the repoint property probed an admitted, a refused and a dangling pin"
                  (= #{:own :other :gone} @seen) (pr-str @seen)))
-        (finally (p/destroy-tree d))))
+        (finally (te/stop! d))))
 
     ;; 1c. The SAO session property: no rival takes a live holder's slot, and a holder
     ;; that closes (EOF or ECONNRESET) or floods a line past rx-cap frees it for the next
@@ -392,17 +399,21 @@
                        "--mock-sensor" mock-fast "--boot-pw-cleared")
           ctx {:sao-path (str dir "/sao.sock") :req-path (str dir "/req.sock") :reach (atom {})}]
       (try
-        (eventually #(fs/exists? (:sao-path ctx)))
+        (te/eventually #(fs/exists? (:sao-path ctx)))
         (run-property "SAO slot agrees with the session model" 25
-                      (prop/for-all [ops (gen/vector gen-sao-op 1 10)]
-                        (:ok (sao-trial ctx ops))))
+                      (gen/vector gen-sao-op 1 10)
+                      [[:connect false] [:connect true]
+                       [:hold-flood 300 [100]] [:connect true]
+                       [:flood-close 300 [100]] [:connect false]
+                       [:close] [:connect true]]
+                      #(:ok (sao-trial ctx %)))
         (let [r @(:reach ctx)]
           (println "session property reach:" (pr-str r))
           (check "the session property reached rivals, flood-closes, resets and open evictions"
                  (every? #(pos? (get r % 0)) [:rival-refused :flood-close-then-admitted
                                               :reset-close-then-admitted :evicted-open-then-admitted])
                  (pr-str r)))
-        (finally (p/destroy-tree d))))
+        (finally (te/stop! d))))
 
     ;; 2. Full cross-daemon capability flow: biogate + cap-execd + root-helper v2 + bio-ssh-agent
     (fs/delete-tree run-dir)
@@ -418,7 +429,7 @@
           d2 (p/process {:err :string :out :string}
                         bin "daemon" "--run-dir" run-dir "--uid" uid
                         "--mock-sensor" mock-ok "--boot-pw-cleared")
-          _ (check "biogate daemon starts cleanly" (eventually #(fs/exists? (str run-dir "/pubkey"))))
+          _ (check "biogate daemon starts cleanly" (te/eventually #(fs/exists? (str run-dir "/pubkey"))))
           ce (p/process {:err :string :out :string}
                         cap-execd-bin "--socket" cap-sock "--pubkey" (str run-dir "/pubkey")
                         "--uid" uid "--allow-mock-tokens" "--dry-run")
@@ -433,7 +444,7 @@
                         "--allow-mock-tokens")]
       (try
         (check "cap-execd, root-helper v2, and bio-ssh-agent listen"
-               (eventually #(and (fs/exists? cap-sock)
+               (te/eventually #(and (fs/exists? cap-sock)
                                  (fs/exists? (str rh-root "/run/root-helper/socket"))
                                  (fs/exists? agent-sock))))
 
@@ -443,8 +454,8 @@
                  (and tok (= 384 (count tok))))
           (check "cap-execd accepts valid token for allowlisted herd op"
                  (= "ok" (unix-ask cap-sock (str tok " root_herd_op restart tailscaled"))))
-          (check "cap-execd refuses immediate replay of same nonce"
-                 (str/includes? (unix-ask cap-sock (str tok " root_herd_op restart tailscaled")) "nonce replayed")))
+          (let [again (unix-ask cap-sock (str tok " root_herd_op restart tailscaled"))]
+            (check "cap-execd refuses immediate replay of same nonce" (str/includes? again "nonce replayed") again)))
         (let [tok-tamper (req-token (str run-dir "/req.sock") "root_herd_op" "restart tailscaled")]
           (check "cap-execd refuses tampered args hash"
                  (str/includes? (unix-ask cap-sock (str tok-tamper " root_herd_op stop roder")) "args hash mismatch")))
@@ -489,7 +500,7 @@
               run! (fn [system] (p/sh bin "exec" "--socket" (str run-dir "/req.sock") "--target" live-sock
                                       "--action" "root_system_switch" "--args" (str fake-prog " " system)))]
           (try
-            (check "live cap-execd listens" (eventually #(fs/exists? live-sock)))
+            (check "live cap-execd listens" (te/eventually #(fs/exists? live-sock)))
             (let [ok-run (run! landed)]
               (check "live cap-execd runs the bound program and accepts the system the profile landed on"
                      (and (zero? (:exit ok-run)) (str/includes? (:out ok-run) "fake activation ran")
@@ -501,7 +512,7 @@
                        (and (= 1 (:exit bad-run))
                             (str/includes? (:out bad-run) "refused: activation switched to a different system than the one approved"))
                        (pr-str bad-run))))
-            (finally (p/destroy-tree ce-live))))
+            (finally (te/stop! ce-live))))
 
         ;; 2b. root-helper v2: bare reboot & file-drop refused; valid CapTokenV1 succeeds once & replay fails
         (let [rh-sock (str rh-root "/run/root-helper/socket")]
@@ -516,8 +527,8 @@
                    (= "ok" (unix-ask rh-sock (str "cap " tok-rb " reboot"))))
             (check "root-helper v2 ran reboot command once"
                    (and (fs/exists? ran-file) (= 1 (count (str/split-lines (slurp ran-file))))))
-            (check "root-helper v2 refuses immediate replay"
-                   (str/includes? (unix-ask rh-sock (str "cap " tok-rb " reboot")) "nonce replayed"))))
+            (let [again (unix-ask rh-sock (str "cap " tok-rb " reboot"))]
+              (check "root-helper v2 refuses immediate replay" (str/includes? again "nonce replayed") again))))
 
         ;; 2c. bio-ssh-agent: lists identity, signs SSHSIG git blob, refuses unknown blob
         (let [ids-resp (agent-rpc agent-sock (byte-array [11]))
@@ -541,10 +552,10 @@
                  (= 5 (bit-and (aget bad-resp 0) 0xff))))
 
         (finally
-          (p/destroy-tree ag)
-          (p/destroy-tree rh)
-          (p/destroy-tree ce)
-          (p/destroy-tree d2))))
+          (te/stop! ag)
+          (te/stop! rh)
+          (te/stop! ce)
+          (te/stop! d2))))
     (finally
       (.close (:server s1))
       (.close (:server s2))
