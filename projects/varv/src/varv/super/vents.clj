@@ -86,3 +86,40 @@
                  "\n")
             :append true))
     (some #(when (= id (:id %)) %) (all dir))))
+
+(def fix-workflows
+  "The workflows whose Worker lands a fix, so must settle the vents its brief
+  cites. An investigation or a skill review reads vents it does not fix."
+  #{:change :bug-fix :quick})
+
+(defn- cites
+  "The vents TEXT names, as [from to] numbers: v12 is [12 12] and v72-v78 or
+  v72 to v78 is [72 78]. A version such as v1.2 names none."
+  [text]
+  (for [[_ a b] (re-seq #"(?<![\w.-])v(\d{1,9})(?:(?:\s*[-–]\s*|\s+(?:to|through)\s+)v(\d{1,9}))?(?!\w|\.\d)" (str text))]
+    [(parse-long a) (parse-long (or b a))]))
+
+(defn unsettled
+  "The ids of DIR's vents that TEXT cites and WORKER has not settled: still open,
+  with no :note of WORKER's saying why its change leaves them so."
+  [dir worker text]
+  (let [ranges (cites text)]
+    (when (seq ranges)
+      (vec (for [{:keys [id status note closed-by]} (all dir)
+                 :let [n (some-> (re-matches #"v(\d+)" id) second parse-long)]
+                 :when (and n (= "open" status) (some (fn [[a b]] (<= a n b)) ranges)
+                            (not (and (= worker closed-by) (not (str/blank? note)))))]
+             id)))))
+
+(defn landing-gate!
+  "Refuse a :done finish by Worker W, on a fix workflow, while vents its brief
+  cites are unsettled in DIR. The person or the controller finishing a Worker
+  is not asked."
+  [dir principal w {:keys [state-after]}]
+  (when (and (vector? principal) (= :worker (first principal)) (= :done (keyword state-after))
+             (fix-workflows (:workflow w)))
+    (when-let [ids (seq (unsettled dir (:id w) (:brief w)))]
+      (throw (ex-info (str "your brief cites open vents: " (str/join ", " ids) ". Before super-done!, close each one your change fixes with "
+                           "(super-close-vent! \"" (first ids) "\" \"addressed\" :by \"" (:thread w) " <jj change id>\" :link \"<evidence path>\"), and for one it "
+                           "does not fix say why with (super-close-vent! \"" (first ids) "\" \"open\" :note \"...\")")
+                      {:error :vents-open :vents (vec ids)})))))

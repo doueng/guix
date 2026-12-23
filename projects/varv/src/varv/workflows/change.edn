@@ -16,7 +16,7 @@
    :gates [{:kind :artifact :path "verify.md"}]
    :next :review}
   :review
-  {:brief "Review the diff for bugs, regressions, missing requirements, verification integrity, and unrelated changes. Run `wf review` for an independent verdict, commit with a message that states the why, then run `wf attest`."
+  {:brief "Review the diff for bugs, regressions, missing requirements, verification integrity, and unrelated changes. Run `wf review` for an independent verdict, commit with a message that states the why, close each open vent the change fixes with its evidence (super-close-vent!), then run `wf attest`."
    :principles ["minimize-reader-load" "laziness-protocol"]
    :gates [{:kind :verdict :criteria "The diff solves the task without bugs, regressions, or unhandled edge cases; verification evidence actually exercised the changed behavior; and nothing unrelated is touched. A change that crosses a boundary (more than one repository, an interface other code or people call, a service, or a migration of stored state) has shape.md in the evidence directory naming its data shape and that boundary; other changes need none. Justified improvements over shape.md are fine if explained; do not fail solely on minor comment wording unless comments actively mislead."}]
    :next nil

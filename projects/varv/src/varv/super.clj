@@ -612,13 +612,15 @@
   slot."
   [c principal cmd]
   ;; A Worker's finish without its follow-up list, or a :done one past a wf
-  ;; run that has not passed its gates, is refused before landing, so it lands
-  ;; nothing. The run's status goes to decide* as data.
+  ;; run that has not passed its gates or with open vents its brief cites, is
+  ;; refused before landing, so it lands nothing. The run's status goes to decide* as data.
   (let [st @(:state c)
-        run (get-in st [:workers (:worker (:args (model/authorize st principal cmd))) :wf-run])
+        w (get-in st [:workers (:worker (:args (model/authorize st principal cmd)))])
+        run (:wf-run w)
         {:keys [args] :as cmd} (assoc-in cmd [:args :wf-status] (when run ((:wf-status (:launch c)) run)))
         _ (model/finish-followups! principal args)
         _ (model/landing-gate! principal (assoc args :wf-run run))
+        _ (vents/landing-gate! (:dir c) principal w args)
         r (if (= :done (keyword (:state-after args)))
             (locking land-lock
               (let [l (land-worker! c principal cmd)]

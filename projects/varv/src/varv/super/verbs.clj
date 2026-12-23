@@ -18,7 +18,7 @@
    'super-vent! {:command :vent! :args [:text]
                  :doc "Report a problem with the harness itself, not the task: a held slot, a tool that misbehaves, a rule that got in the way. It goes to a log the person reviews (super-vents) and does not stop you."}
    'super-close-vent! {:command :close-vent! :args [:id :status] :options #{:by :of :link :note}
-                       :doc "Close vent ID (v12) with STATUS: \"addressed\" with :by what resolved it (\"skill property-tests\", a commit), \"wontfix\", \"duplicate\" with :of the other vent's id, or \"open\" to reopen it. :link (a path or URL) and :note are optional."}
+                       :doc "Close vent ID (v12) with STATUS: \"addressed\" with :by what resolved it (\"skill property-tests\", a commit), \"wontfix\", \"duplicate\" with :of the other vent's id, or \"open\" to reopen it or, with a :note, to say why your change leaves it open. :link (a path or URL) and :note are otherwise optional. A Worker's super-done! is refused while its brief cites open vents it has not settled either way."}
    'super-thread {:command :thread :args [:id] :doc "Thread ID with its asks, replies, Workers and follow-ups: a map, or nil for an unknown id. The way to look at one thread rather than listing them all."}
    'super-followups {:command :followups :map #{:thread :state} :defaults {:state :open}
                      :doc "Follow-ups Workers left, oldest first: by default those that wait on the person (proposed, or deferred and due again); {:thread \"T12\"} for one thread's, {:state :all} or :accepted, :deferred, :dismissed."}

@@ -20,7 +20,7 @@
    :gates [{:kind :comments}]
    :next :verify}
   :verify
-  {:brief "Run the same repro on the same surface. It must pass now. An inconclusive or wrong-surface run does not count. Report what was broken, the root cause, the fix, and the failing and passing repro output verbatim, then run `wf attest`."
+  {:brief "Run the same repro on the same surface. It must pass now. An inconclusive or wrong-surface run does not count. Report what was broken, the root cause, the fix, and the failing and passing repro output verbatim, close each open vent the fix resolves with that evidence (super-close-vent!), then run `wf attest`."
    :principles ["prove-it-works"]
    :gates [{:kind :command :cmd :repro :expect :zero}
            {:kind :command :cmd :check :expect :zero :optional true}]
