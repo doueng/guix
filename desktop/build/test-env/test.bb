@@ -115,6 +115,20 @@
     (is (fs/exists? p))
     (is (not (te/listening? p)) "a socket file whose daemon is gone")))
 
+(deftest portal-free-dbus-config-excludes-document-portal
+  (let [d1 (str (:root t) "/dbus-none")
+        d2 (str (:root t) "/dbus-flatpak")
+        c1 (te/write-portal-free-dbus-config! d1)
+        c2 (te/write-portal-free-dbus-config! d2 {:flatpak-portal? true})
+        s1 (set (map #(str (fs/file-name %)) (fs/list-dir (str d1 "/dbus/services"))))
+        s2 (set (map #(str (fs/file-name %)) (fs/list-dir (str d2 "/dbus/services"))))]
+    (is (fs/exists? c1))
+    (is (fs/exists? c2))
+    (is (not (contains? s1 "org.freedesktop.portal.Documents.service")))
+    (is (not (contains? s2 "org.freedesktop.portal.Documents.service")))
+    (is (not (contains? s1 "org.freedesktop.portal.Flatpak.service")))
+    (is (not-any? te/portal-service? s1))))
+
 (println "test-env PBT seed" seed)
 (let [{:keys [fail error]} (try (run-tests) (finally (te/cleanup! t)))]
   (System/exit (if (pos? (+ fail error)) 1 0)))

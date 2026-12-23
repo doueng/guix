@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { freePort } from '../../lib/test-env.mjs';
+import { freePort, startPortalFreeDbus } from '../../lib/test-env.mjs';
 
 const ROOT = resolve(import.meta.dirname, '../../..');
 const KEEP = process.argv.includes('--keep');
@@ -41,10 +41,15 @@ const segelBin = process.env.SEGEL_BIN || spawnSync('sh', ['-c', 'command -v seg
 const script = join(sdir, 'start.sh');
 const VKBD = process.env.VKBD || join(process.env.HOME, 'projects/segel/build/vkbd_hold');
 if (!existsSync(VKBD)) { console.log(`chrome-segel-e2e: skipped, no ${VKBD} (build segel's test/vkbd_hold.c, or set VKBD)`); process.exit(77); }
+const privateRun = join(sdir, 'run');
+mkdirSync(privateRun, { recursive: true });
+chmodSync(privateRun, 0o700);
+const bus = await startPortalFreeDbus(sdir, { flatpakPortal: true, runtime: privateRun });
 writeFileSync(script, `#!/bin/sh
+export XDG_RUNTIME_DIR='${privateRun}' DBUS_SESSION_BUS_ADDRESS='${bus.address}'
 export XDG_CONFIG_HOME='${cfg}' XDG_STATE_HOME='${sdir}/state' SEGEL_LISTEN_SOCKET='${socket}' RODER_SOCKET='${sdir}/roder.sock' SEGEL_DBUS=1
 export PATH='${ROOT}/desktop/bin':"$PATH" EXT_RELOAD_PORT='${PORT}'
-exec dbus-run-session -- '${segelBin}' --headless
+exec '${segelBin}' --headless
 `);
 chmodSync(script, 0o755);
 
@@ -67,7 +72,7 @@ const pick = async (query, expectLabel) => {
 };
 const shot = (name) => {
   const f = join(SHOTS || tmp, `${name}.png`);
-  td('exec', '--', 'env', `WAYLAND_DISPLAY=${wayland}`, 'grim', f);
+  td('exec', '--', 'env', `XDG_RUNTIME_DIR=${privateRun}`, `WAYLAND_DISPLAY=${wayland}`, 'grim', f);
   return f;
 };
 const notes = () => ctlJson('(mapv #(select-keys % [:summary :body]) (segel.main/notification-history))');
@@ -82,7 +87,13 @@ try {
   wayland = await until(() => (existsSync(segelOut) && /WAYLAND_DISPLAY=(\S+)/.exec(readFileSync(segelOut, 'utf8'))?.[1]), 20000);
   await until(() => existsSync(socket), 10000);
   check('the nested segel starts with this init.clj', wayland && ctl('(some? (resolve (quote user.config/open-chrome-palette!)))') === 'true', readFileSync(segelOut, 'utf8').slice(-400));
-  const clientEnv = { ...process.env, WAYLAND_DISPLAY: wayland, XDG_RUNTIME_DIR: denv.XDG_RUNTIME_DIR, TEST_DISPLAY: denv.TEST_DISPLAY };
+  const clientEnv = {
+    ...process.env,
+    WAYLAND_DISPLAY: wayland,
+    XDG_RUNTIME_DIR: privateRun,
+    DBUS_SESSION_BUS_ADDRESS: bus.address,
+    TEST_DISPLAY: denv.TEST_DISPLAY,
+  };
 
   // wtype uses a custom keymap, breaking segel's evdev codes; vkbd_hold provides a US keymap.
   kbd = spawn(VKBD, [], { env: clientEnv, stdio: ['pipe', 'pipe', 'inherit'] });
@@ -243,6 +254,7 @@ try {
   for (const t of term ?? []) t.kill('SIGTERM');
   kbd?.stdin.end();
   segel?.kill('SIGTERM');
+  bus?.proc?.kill('SIGTERM');
   hub.kill('SIGTERM');
   td('stop');
   const failed = results.filter((x) => !x.ok).length;

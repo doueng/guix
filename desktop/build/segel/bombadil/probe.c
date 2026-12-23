@@ -161,8 +161,6 @@ static const struct zwlr_layer_surface_v1_listener layer_listener = { .configure
 /* SPEC is layer:<top|overlay|bottom|background>:<exclusive zone>:<keyboard 0|1>:<all|top>,
    the shapes slurp's picker (overlay, all edges, zone -1, keyboard) and a HUD or
    bar (top edge, a zone, no keyboard) take. */
-static const char *mutant(void);
-
 static bool layer_open(struct app *a, const char *spec) {
     char name[16] = "", anchor[8] = "";
     int zone = 0, kbd = 0;
@@ -179,7 +177,7 @@ static bool layer_open(struct app *a, const char *spec) {
     zwlr_layer_surface_v1_set_anchor(a->layer, edges);
     zwlr_layer_surface_v1_set_size(a->layer, 0, !strcmp(anchor, "all") ? 0 : 40);
     zwlr_layer_surface_v1_set_exclusive_zone(a->layer, zone);
-    zwlr_layer_surface_v1_set_keyboard_interactivity(a->layer, strcmp(mutant(), "nokbd") ? (uint32_t)kbd : 0);
+    zwlr_layer_surface_v1_set_keyboard_interactivity(a->layer, (uint32_t)kbd);
     wl_surface_commit(a->surface);
     return true;
 }
@@ -200,16 +198,10 @@ static const struct wl_keyboard_listener kb_listener = {
     .keymap = kb_keymap, .enter = kb_enter, .leave = kb_leave, .key = kb_key, .modifiers = kb_mods, .repeat_info = kb_repeat,
 };
 
-/* PROBE_MUTANT plants a client fault to prove the harness sees it: segv dies
-   on the first motion as slurp once did; noenter forgets each enter; nokbd
-   asks for no keyboard although its spec grabs it, so keys reach the windows
-   underneath. */
-static const char *mutant(void) { const char *m = getenv("PROBE_MUTANT"); return m ? m : ""; }
-
 static void p_enter(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface *su, wl_fixed_t x, wl_fixed_t y) {
     (void)p; (void)s; (void)su;
     struct app *a = d;
-    a->ptr_in = strcmp(mutant(), "noenter") != 0;
+    a->ptr_in = true;
     a->ptr_moved = false;
     out("ptr enter %.1f %.1f", wl_fixed_to_double(x), wl_fixed_to_double(y));
 }
@@ -221,7 +213,6 @@ static void p_leave(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface
 static void p_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
     (void)p; (void)t;
     struct app *a = d;
-    if (!strcmp(mutant(), "segv")) raise(SIGSEGV);
     if (!a->ptr_in) out("ptr motion-no-enter %.1f %.1f", wl_fixed_to_double(x), wl_fixed_to_double(y));
     else if (!a->ptr_moved) { a->ptr_moved = true; out("ptr motion"); }
 }

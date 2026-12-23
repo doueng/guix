@@ -107,20 +107,16 @@
                                           "build" "-L" "modules" "-e" "(@ (engstrand packages segel) segel)"))))
         session (str pkg "/bin/segel-session")
         desktop (slurp (str pkg "/share/wayland-sessions/segel.desktop"))
-        display (str "segel-session-" (System/currentTimeMillis))
-        dir (str (fs/create-temp-dir {:prefix "segel-session-e2e-"}))
+        scratch (te/scratch! "segel-session-e2e")
+        dir (:root scratch)
         profile (str "/tmp/" (fs/file-name dir) "-chrome")]
     (check "segel.desktop runs the wrapper" (str/includes? desktop (str "Exec=" session)) desktop)
     (try
-      (let [td (:out (p/sh "test-display" "--name" display "--size" "1600x1000" "start"))
-            outer (into {} (for [[_ k v] (re-seq #"export (\w+)=\"([^\"]*)\"" td)] [k v]))
-            env (-> (into {} (System/getenv))
-                    (dissoc "WAYLAND_DISPLAY" "DISPLAY" "SWAYSOCK")
-                    (merge outer)
-                    (assoc "RODER_SOCKET" (str dir "/roder.sock")
-                           "SEGEL_LISTEN_SOCKET" (str dir "/segel.sock")
+      (let [bus (te/start-portal-free-dbus! dir {:flatpak-portal? true :runtime (:runtime scratch)})
+            env (-> (te/isolate (into {} (System/getenv)) scratch)
+                    (assoc "SEGEL_LISTEN_SOCKET" (str dir "/segel.sock")
                            "SEGEL_SOCKET" (str dir "/segel.sock")
-                           "DBUS_SESSION_BUS_ADDRESS" (str "unix:path=" dir "/bus")
+                           "DBUS_SESSION_BUS_ADDRESS" (:address bus)
                            "SEGEL_NO_AUTOSTART" "1" "SEGEL_LOG" "1"
                            "SEGEL_SESSION_RESTARTS" "0"
                            "XDG_STATE_HOME" (str dir "/state")
@@ -132,16 +128,6 @@
                   (fs/create-dirs (fs/parent f))
                   (spit f "#!/bin/sh\nexit 0\n")
                   (fs/set-posix-file-permissions f "rwxr-xr-x")))
-            ;; test-display's bus has no portals: a document portal started here takes
-            ;; over and then unmounts the live /run/user/<uid>/doc. Chrome's sandbox
-            ;; needs Flatpak's own portal, so that one is added.
-            display-bus (str (session/runtime-dir) "/test-display/" display "/dbus")
-            flatpak-portal "org.freedesktop.portal.Flatpak.service"
-            _ (fs/create-sym-link (str display-bus "/services/" flatpak-portal)
-                                  (str "/run/current-system/profile/share/dbus-1/services/" flatpak-portal))
-            bus (p/process ["dbus-daemon" (str "--config-file=" display-bus "/session.conf") "--nofork" (str "--address=unix:path=" dir "/bus")]
-                           {:env env :out :discard :err :discard})
-            _ (te/eventually #(fs/exists? (str dir "/bus")))
             w (p/process [session "--headless"] {:env env :dir dir :out :discard :err :discard})
             segel-log (str dir "/state/segel/segel.log")
             up? (te/eventually #(and (fs/exists? segel-log) (str/includes? (slurp segel-log) "segel ready")))
@@ -163,11 +149,10 @@
               (check "segel's core is kept" (core-kept? dir "/var/lib/cores" log) (pr-str (cores dir)))))
           (finally
             (when (p/alive? w) (te/stop! w))
-            (p/destroy bus))))
+            (te/stop! (:proc bus)))))
       (finally
         (kill-matching! profile)
-        (p/sh "test-display" "--name" display "stop")
-        (fs/delete-tree dir)
+        (te/cleanup! scratch)
         (fs/delete-tree profile)))))
 
 (let [[flag pkg] *command-line-args*]

@@ -121,3 +121,71 @@
   [path]
   (try (with-open [_ (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of (str path)))] true)
        (catch java.io.IOException _ false)))
+
+(defn portal-service?
+  "A second xdg-document-portal on a test D-Bus steals and unmounts the user's
+  live /run/user/<uid>/doc FUSE mount."
+  [file-name]
+  (boolean (re-matches #"org\.freedesktop\.(impl\.)?portal\..*\.service" file-name)))
+
+(defn- session-dbus-services []
+  (let [dirs (str/split (or (System/getenv "XDG_DATA_DIRS") "/usr/local/share:/usr/share") #":")]
+    (reduce (fn [m f] (let [n (str (fs/file-name f))] (if (contains? m n) m (assoc m n (str f)))))
+            (sorted-map)
+            (for [d dirs, :let [sd (fs/path d "dbus-1" "services")] :when (fs/directory? sd)
+                  f (sort (fs/list-dir sd)) :when (str/ends-with? (str f) ".service")]
+              f))))
+
+(defn write-portal-free-dbus-config!
+  "Write a portal-free D-Bus session.conf under DIR/dbus/session.conf and return
+  its path. Excludes all org.freedesktop.(impl.)?portal.*.service files so a test
+  bus can never activate xdg-document-portal. Pass {:flatpak-portal? true} to keep
+  only org.freedesktop.portal.Flatpak.service (needed by Flatpak sub-sandboxes
+  running with --no-documents-portal)."
+  [dir & [{:keys [flatpak-portal?]}]]
+  (let [services (str dir "/dbus/services")
+        config (str dir "/dbus/session.conf")
+        keep? (fn [n] (or (not (portal-service? n))
+                          (and flatpak-portal? (= n "org.freedesktop.portal.Flatpak.service"))))]
+    (fs/delete-tree services)
+    (fs/create-dirs services)
+    (doseq [[n f] (session-dbus-services) :when (keep? n)]
+      (fs/create-sym-link (fs/path services n) f))
+    (spit config
+          (str "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\"\n"
+               " \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n"
+               "<busconfig>\n"
+               "  <type>session</type>\n"
+               "  <keep_umask/>\n"
+               "  <listen>unix:tmpdir=/tmp</listen>\n"
+               "  <auth>EXTERNAL</auth>\n"
+               "  <servicedir>" services "</servicedir>\n"
+               "  <policy context=\"default\">\n"
+               "    <allow send_destination=\"*\" eavesdrop=\"true\"/>\n"
+               "    <allow eavesdrop=\"true\"/>\n"
+               "    <allow own=\"*\"/>\n"
+               "  </policy>\n"
+               "</busconfig>\n"))
+    config))
+
+(defn start-portal-free-dbus!
+  "Start a portal-free dbus-daemon listening at DIR/bus with a private
+  XDG_RUNTIME_DIR so activated services can never touch the live /run/user/<uid>/doc.
+  Returns {:proc :address :socket :config :runtime}."
+  [dir & [{:keys [flatpak-portal? runtime env]}]]
+  (let [rt (or runtime (let [r (str dir "/run")]
+                         (fs/create-dirs r)
+                         (fs/set-posix-file-permissions r "rwx------")
+                         r))
+        config (write-portal-free-dbus-config! dir {:flatpak-portal? flatpak-portal?})
+        sock (str dir "/bus")
+        addr (str "unix:path=" sock)
+        bus-env (-> (into {} (or env (System/getenv)))
+                    (dissoc "DBUS_SESSION_BUS_ADDRESS")
+                    (assoc "XDG_RUNTIME_DIR" rt))
+        proc (p/process ["dbus-daemon" (str "--config-file=" config) "--nofork" (str "--address=" addr)]
+                        {:env bus-env :out :discard :err :discard})]
+    (when-not (eventually #(fs/exists? sock) 10000)
+      (stop! proc)
+      (throw (ex-info (str "portal-free dbus-daemon failed to bind " sock) {:dir dir})))
+    {:proc proc :address addr :socket sock :config config :runtime rt}))

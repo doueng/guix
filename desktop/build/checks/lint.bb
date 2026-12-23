@@ -120,7 +120,9 @@
 (defn test-hygiene-problems []
   (concat
    (for [f (sort files)
-         :when (or (checks.test-hygiene/test-file? f) (checks.test-hygiene/build-file? f))
+         :when (or (checks.test-hygiene/test-file? f)
+                   (checks.test-hygiene/harness-file? f)
+                   (checks.test-hygiene/build-file? f))
          [n why] (checks.test-hygiene/problems f (slurp (str c/root "/" f)))]
      (str f ":" n ": " why))
    (orphaned-qnt-problems)))

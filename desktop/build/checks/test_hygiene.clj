@@ -16,6 +16,15 @@
            (re-find #"/test\.(bb|clj|cljs)$" f)
            (re-find #"(^|/)test/" f))))
 
+(defn harness-file?
+  "E2E scripts, Bombadil harnesses, and headless compositor scenarios."
+  [f]
+  (and (not (own-file? f))
+       (boolean (re-find #"(?:[-_](?:e2e|tty)\.bb|_scenario\.clj)$" f))))
+
+(defn test-or-harness-file? [f]
+  (or (test-file? f) (harness-file? f)))
+
 (defn build-file?
   "Tests, e2e scripts and runners: the end-to-end ones are not named *test*."
   [f]
@@ -24,7 +33,7 @@
        (not (re-find #"/(vendor|node_modules)/" f))))
 
 (def rules
-  [{:rx #"\((?:clojure\.core/)?with-redefs(?:-fn)?\b" :files test-file? :excusable true
+  [{:rx #"\((?:clojure\.core/)?with-redefs(?:-fn)?\b" :files test-or-harness-file? :excusable true
     :why "with-redefs in test; prefer real boundaries/DST/PBT (or justify: ; test-hygiene: ok, <reason>)"}
    {:rx #"\((?:java\.lang\.)?Thread/sleep\b" :files test-file? :excusable true
     :why "Thread/sleep in test; prefer virtual clocks/readiness polls (or justify: ; test-hygiene: ok, <reason>)"}

@@ -16,18 +16,18 @@
 
 ;; Each block: its lines, and the word its rule's message holds, by the file kinds the rule covers.
 (def blocks
-  {:sleep {:lines ["(Thread/sleep 50)"] :in {:test ["Thread/sleep in test"] :e2e []} :excusable true}
-   :redefs {:lines ["(with-redefs [f g] (h))"] :in {:test ["with-redefs"] :e2e []} :excusable true}
+  {:sleep {:lines ["(Thread/sleep 50)"] :in {:test ["Thread/sleep in test"] :e2e [] :tty [] :scenario []} :excusable true}
+   :redefs {:lines ["(with-redefs [f g] (h))"] :in {:test ["with-redefs"] :e2e ["with-redefs"] :tty ["with-redefs"] :scenario ["with-redefs"]} :excusable true}
    :poll-1 {:lines ["(loop [] (when-not (f) (Thread/sleep 50) (recur)))"]
-            :in {:test ["Thread/sleep in test" "hand-written poll"] :e2e []} :excusable true}
+            :in {:test ["Thread/sleep in test" "hand-written poll"] :e2e [] :tty [] :scenario []} :excusable true}
    :poll-2 {:lines ["(loop [n 0] (when-not (f) (Thread/sleep 50)" "  (recur (inc n))))"]
-            :in {:test ["Thread/sleep in test" "hand-written poll"] :e2e []} :excusable true}
-   :port {:lines ["(def port (+ 20000 (rand-int 1000)))"] :in {:test ["guessed port"] :e2e ["guessed port"]}}
-   :port-js {:lines ["const PORT = 9200 + Math.floor(Math.random() * 600);"] :in {:test ["guessed port"] :e2e ["guessed port"]}}
-   :virke {:lines ["(str home \"/projects/virke\")"] :in {:test ["live virke"] :e2e ["live virke"]}}
-   :clean {:lines ["(te/eventually #(f))"] :in {:test [] :e2e []}}
-   :clean-rand {:lines ["(def seed (rand-int 1000))"] :in {:test [] :e2e []}}
-   :clean-port {:lines ["(def port (te/free-port))"] :in {:test [] :e2e []}}})
+            :in {:test ["Thread/sleep in test" "hand-written poll"] :e2e [] :tty [] :scenario []} :excusable true}
+   :port {:lines ["(def port (+ 20000 (rand-int 1000)))"] :in {:test ["guessed port"] :e2e ["guessed port"] :tty ["guessed port"] :scenario ["guessed port"]}}
+   :port-js {:lines ["const PORT = 9200 + Math.floor(Math.random() * 600);"] :in {:test ["guessed port"] :e2e ["guessed port"] :tty ["guessed port"] :scenario ["guessed port"]}}
+   :virke {:lines ["(str home \"/projects/virke\")"] :in {:test ["live virke"] :e2e ["live virke"] :tty ["live virke"] :scenario ["live virke"]}}
+   :clean {:lines ["(te/eventually #(f))"] :in {:test [] :e2e [] :tty [] :scenario []}}
+   :clean-rand {:lines ["(def seed (rand-int 1000))"] :in {:test [] :e2e [] :tty [] :scenario []}}
+   :clean-port {:lines ["(def port (te/free-port))"] :in {:test [] :e2e [] :tty [] :scenario []}}})
 
 (def marker " ; test-hygiene: ok, because")
 
@@ -41,7 +41,7 @@
   [where {:keys [kind form]}]
   (let [{:keys [lines in excusable]} (blocks kind) words (in where)
         excused? #(re-find #"Thread/sleep in test|with-redefs" %)
-        left (if (and excusable (= where :test)) (remove excused? words) words)
+        left (if (and excusable (seq (filter excused? words))) (remove excused? words) words)
         stale (when (and (= where :test) (not excusable)) [[0 "excuses nothing"]])
         at (fn [n ws] (map #(vector n %) ws))]
     (case form
@@ -52,9 +52,13 @@
 
 (deftest each-planted-pattern-is-reported-where-it-stands
   (let [r (tc/quick-check trials
-            (prop/for-all [where (gen/elements [:test :e2e])
+            (prop/for-all [where (gen/elements [:test :e2e :tty :scenario])
                            bs (gen/vector block-gen 1 8)]
-              (let [f (case where :test "desktop/build/x/test.bb" :e2e "desktop/build/x/y-e2e.bb")
+              (let [f (case where
+                        :test "desktop/build/x/test.bb"
+                        :e2e "desktop/build/x/y-e2e.bb"
+                        :tty "desktop/build/x/y-tty.bb"
+                        :scenario "desktop/build/x/y_scenario.clj")
                     ;; A blank line apart, so a marker or a recur never reaches the next block.
                     [lines want] (reduce (fn [[ls want] b]
                                            (swap! reached conj [where (:kind b) (:form b)])
@@ -67,7 +71,7 @@
             :seed seed)]
     (when-not (:pass? r) (println "test-hygiene seed" seed (pr-str (:shrunk r))))
     (is (:pass? r))
-    (is (= (* 2 4 (count blocks)) (count @reached)) "every pattern was planted in every form and kind of file")))
+    (is (= (* 4 4 (count blocks)) (count @reached)) "every pattern was planted in every form and kind of file")))
 
 (println "test-hygiene PBT seed" seed)
 (let [{:keys [fail error]} (run-tests)] (System/exit (if (pos? (+ fail error)) 1 0)))

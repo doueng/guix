@@ -94,11 +94,6 @@
 
 (def reached (atom {:tabs 0 :switch 0 :tab1 0 :paste 0 :scroll 0 :inbox 0
                      :reload 0 :restart 0 :pair 0 :nav 0 :select 0 :hints 0}))
-;; KAJ_TTY_MUTANT plants the fault a new property must catch: pty kills a
-;; shell across a reload, focus hands a raised pair tab to the thread pane,
-;; noreconnect stops kaj while segel comes back, select drops the copy key,
-;; hints breaks the URL at cell 128.
-(def mutant (System/getenv "KAJ_TTY_MUTANT"))
 (def sticky-bad (atom []))
 (def last-action (atom "boot"))
 (def last-screen (atom nil))
@@ -261,16 +256,16 @@
     ;; after a reload, under load, the shell answered after 4 s; past 8 s the
     ;; pane counts as holding its output.
     (or (:ok (wait-read pid (fn [s] (some #(= tok (str/trim %)) (str/split-lines s))) 8000))
-        ;; Mute pane: record whether the text came late and whether a same-size
-        ;; pane.resize (which re-syncs kaj's grid) makes new output visible.
-        (let [late (:ok (wait-read pid (fn [s] (str/includes? s tok)) 30000))
-              c (kaj-ctl "cursor" (str pid))
-              _ (kaj-ctl "pane.resize" (str pid) (str (:cols c)) (str (:rows c)))
+        ;; Mute pane: record cursor state and whether a same-size pane.resize
+        ;; revives output, keeping failure diagnostics bounded (~1.5 s).
+        (let [c (kaj-ctl "cursor" (str pid))
+              _ (when (and (:cols c) (:rows c))
+                  (kaj-ctl "pane.resize" (str pid) (str (:cols c)) (str (:rows c))))
               tok2 (str "rz_" (System/nanoTime))
               _ (kaj-ctl "input" (str pid) (b64 (str "echo " tok2 "\r")))
-              revived (:ok (wait-read pid #(str/includes? % tok2) 4000))]
+              revived (:ok (wait-read pid #(str/includes? % tok2) 1500))]
           (spit (str root "/mute-diag.txt")
-                (str "pane=" pid " tok=" tok " late=" late " cursor=" (pr-str c)
+                (str "pane=" pid " tok=" tok " cursor=" (pr-str c)
                      " visible-after-resize=" revived "\n")
                 :append true)
           false))))
@@ -319,8 +314,6 @@
                 after (loop [i 0]
                         (let [s (live-tabs)]
                           (if (or (= target (:exe s)) (>= i 60)) s (do (Thread/sleep 50) (recur (inc i))))))]
-            (when (= mutant "pty")
-              (some->> pids first (p/sh "kill" "-9")))
             (cond
               (not= target (:exe after))
               (do (record-bad! "reload-failed" (str "exit=" (:exit r) " " (str/trim (str (:out r) (:err r))) " exe=" (:exe after)))
@@ -349,10 +342,7 @@
           (let [gone (:ok (kaj-ctl "wait" "10000" "wayland" "0"))]
             (start-segel!)
             (let [wl2 (get @kaj-env* "WAYLAND_DISPLAY")
-                  kpid (some-> @kaj-proc :proc (.pid))
-                  _ (when (= mutant "noreconnect") (p/sh "kill" "-STOP" (str kpid)))
                   back (:ok (kaj-ctl "wait" "10000" "wayland" "1"))
-                  _ (when (= mutant "noreconnect") (p/sh "kill" "-CONT" (str kpid)))
                   want (count (pane-ids (live-tabs)))
                   wins (loop [i 0]
                          (let [n (count (kaj-windows))]
@@ -392,9 +382,6 @@
     ;; Observation window: the escaped bug snapped focus back to the owner a
     ;; frame or two after the raise, so judge only after 300 ms of quiet.
     (Thread/sleep 300)
-    (when (= mutant "focus")
-      (kaj-ctl "pair.focus" (str owner))
-      (wait-until #(= (str "kaj-pane-" owner) (focused-tag)) 3000))
     (let [back (focused-tag)]
       (if (not= back ptag)
         (do (record-bad! "pair-focus-lost" (str "raised tab focused " back ", the list is " ptag)) "pair lost")
@@ -476,14 +463,12 @@
             (let [cw (/ (double (:w win)) cols) ch (/ (double (:h win)) rows)
                   at (fn [c] (format "(segel.core/inject-pointer! %.1f %.1f)" (+ (:x win) (* (+ c 0.5) cw)) (+ (:y win) (* (+ row 0.5) ch))))]
               (p/sh {:env env :continue true :out :discard :err :discard} "timeout" "3" "wl-copy" "NOTHING")
-              (segel-ctl (str "(do " (at 0) " :ok)"))
-              (Thread/sleep 50)
-              (segel-ctl "(do (segel.core/inject-button! 272 true) :ok)")
-              (doseq [c (range 1 (+ 3 (count line)))] (segel-ctl (str "(do " (at c) " :ok)")))
-              (segel-ctl "(do (segel.core/inject-button! 272 false) :ok)")
+              (segel-ctl (str "(do " (at 0)
+                              " (segel.core/inject-button! 272 true) "
+                              (str/join " " (for [c (range 1 (+ 3 (count line)))] (at c)))
+                              " (segel.core/inject-button! 272 false) :ok)"))
               (Thread/sleep 100)
-              (when-not (= mutant "select")
-                (segel-ctl "(do (segel.core/inject-key! 2 110 true) (segel.core/inject-key! 2 110 false) :ok)"))
+              (segel-ctl "(do (segel.core/inject-key! 2 110 true) (segel.core/inject-key! 2 110 false) :ok)")
               (let [got (wait-until #(= line (paste)) 2000)
                     now-clip (paste)]
                 (segel-ctl "(do (segel.core/inject-pointer! 400 300) :ok)")
@@ -506,9 +491,7 @@
             head "https://example.com/"
             url (str head (apply str (take (- n (count head) 4) (cycle "seg-ment/"))) "?q=1")
             tid (str "T" (+ 100 (.nextInt rng 9900)))]
-        (kaj-ctl "input" (str pid) (b64 (str "clear; echo '"
-                                              (if (= mutant "hints") (str (subs url 0 128) "'; echo '" (subs url 128)) url)
-                                              "'; echo " tid "\r")))
+        (kaj-ctl "input" (str pid) (b64 (str "clear; echo '" url "'; echo " tid "\r")))
         (if-not (:ok (wait-read pid #(some (fn [l] (= tid (str/trim l))) (str/split-lines %)) 3000))
           "hints no-echo"
           (let [texts (set (map :text (:hints (kaj-ctl "hints" (str pid)))))]

@@ -1,10 +1,14 @@
 #!/usr/bin/env snabb
 
-(require '[babashka.fs :as fs]
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]
          '[clojure.java.io :as io]
          '[clojure.string :as str])
+(def repo-root (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) "../../../.."))))
+(classpath/add-classpath (str repo-root "/desktop/lib"))
+(require '[test-env :as te])
 
 (defn arg [flag]
   (second (drop-while #(not= flag %) *command-line-args*)))
@@ -17,11 +21,6 @@
             (fs/create-dirs parent)
             (str (fs/create-temp-dir {:dir parent :prefix "run-"}))))
 (def strict (some #{"--strict"} *command-line-args*))
-;; SEGEL_TTY_MUTANT plants a fault the new properties must catch: segv,
-;; noenter or nokbd (a keyboard layer that takes no keys) in the layer clients
-;; (probe.c), idle a repaint in the idle window, zone segel forgetting the
-;; exclusive zones it reserved.
-(def mutant (System/getenv "SEGEL_TTY_MUTANT"))
 ;; Real touchpad logs (segel's test/touch_corpus.bb build): key i replays one.
 (def corpus (vec (sort (map str (some-> (or (arg "--corpus") (System/getenv "SEGEL_TTY_CORPUS"))
                                         not-empty (fs/glob "*.evtrace"))))))
@@ -150,7 +149,7 @@
   "Start the probe as client N of the map in atom AT; EXTRA is its layer spec."
   [at n cls extra]
   (let [proc (own! (p/process (cond-> [probe-bin cls (str "probe " n) (format "%06x" (.nextInt rng 0xffffff))] extra (conj extra))
-                              {:env (cond-> (client-env) (and extra mutant) (assoc "PROBE_MUTANT" mutant))
+                              {:env (client-env)
                                :in :stream :out :stream :err (str root "/probe-" n ".err")}))]
     (swap! at assoc n {:proc proc :class cls :lines [] :born (System/currentTimeMillis) :spec extra})
     (future (try (with-open [r (io/reader (:out proc))]
@@ -194,17 +193,15 @@
     (let [id (str kind "-" (System/currentTimeMillis))
           dir (str root "/real/" id)
           _ (fs/create-dirs dir)
-          bus (own! (p/process ["dbus-daemon" "--session" "--nofork" (str "--address=unix:path=" dir "/bus")]
-                         {:out :discard :err :discard}))
-          _ (loop [i 0] (when (and (< i 50) (not (fs/exists? (str dir "/bus")))) (Thread/sleep 50) (recur (inc i))))
+          bus (te/start-portal-free-dbus! dir {:flatpak-portal? true :runtime runtime})
+          _ (own! (:proc bus))
           real-home (System/getProperty "user.home")
-          ;; Flatpak portal looks up instances in the real XDG_RUNTIME_DIR; pass segel's socket by full path.
           env (assoc (client-env)
-                     "XDG_RUNTIME_DIR" (System/getenv "XDG_RUNTIME_DIR")
-                     "WAYLAND_DISPLAY" (str runtime "/wayland-0")
+                     "XDG_RUNTIME_DIR" runtime
+                     "WAYLAND_DISPLAY" (str runtime "/" (get (client-env) "WAYLAND_DISPLAY"))
                      "HOME" real-home
                      "PATH" (str root "/real-shim:" (System/getenv "PATH"))
-                     "DBUS_SESSION_BUS_ADDRESS" (str "unix:path=" dir "/bus")
+                     "DBUS_SESSION_BUS_ADDRESS" (:address bus)
                      "CHROME_UNIFIED_ARGS" (str "--user-data-dir=" dir "/profile --no-first-run --no-default-browser-check")
                      "CHROME_UNIFIED_DOC_DIR" (str dir "/no-doc"))
           cmd (case kind
@@ -214,7 +211,7 @@
                 "kaj" [(str real-home "/.local/bin/mux-terminal")]
                 [kind])
           proc (own! (p/process cmd {:env env :dir dir :in nil :out (str dir "/out.log") :err (str dir "/err.log")}))]
-      (swap! reals assoc id {:proc proc :bus bus :dir dir :kind kind})
+      (swap! reals assoc id {:proc proc :bus (:proc bus) :dir dir :kind kind})
       (future (let [ex (:exit @proc)] (log! "real" id "exited" ex)))
       (str "start " id))))
 
@@ -321,9 +318,7 @@
       (spawn-client! layers n (str "layer." n) (layer-specs kind))
       (if (wait-for #(or (configured? n) (get-in @layers [n :dead-at])) 3000)
         (when (configured? n)
-          (reached! (if (= "overlay" (spec-part n 1)) :layer :hud))
-          (when (= mutant "zone")
-            (ctl "(do (swap! segel.main/wm assoc-in [:opts :reserved] [0 0 0 0]) (segel.main/resync!) :ok)")))
+          (reached! (if (= "overlay" (spec-part n 1)) :layer :hud)))
         (sticky! ["layer-unconfigured" kind n]))
       n)))
 
@@ -414,9 +409,7 @@
                                   :else (recur cur (+ t 300)))))]
             (if-not settled
               "idle unsettled"
-              (do (when (= mutant "idle")
-                    (ctl "(let [w (:active-ws @segel.main/wm)] (segel.main/switch-workspace! (if (= w 1) 2 1)) (segel.main/switch-workspace! w))"))
-                  ;; Observation window: idle means nothing repaints for a while.
+              (do ;; Observation window: idle means nothing repaints for a while.
                   (Thread/sleep 1500)
                   (let [after (perf)]
                     (when (map? after)
