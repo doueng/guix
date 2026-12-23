@@ -6,6 +6,8 @@
   while idle, frame telemetry absent from factd, a sim-hunter nightly that never
   finished. Pure: desktop/bin/doctor gathers the inputs, and each verdict
   is a doctor item {:level :ok|:warn|:bad :text ...}."
+  (:require [clojure.edn :as edn]
+            [clojure.string :as str])
   (:import [java.time Duration Instant]))
 
 (defn- item [level text & [fix]] (cond-> {:level level :text text} fix (assoc :fix fix)))
@@ -143,12 +145,29 @@
   (try (/ (.toMinutes (Duration/between (Instant/parse (str at)) now)) 60.0)
        (catch Exception _ nil)))
 
+(defn parse-sim-status
+  "The answer to `sim-hunter status` ({:exit :out :err}) as last-run.edn's map, nil when
+  no night has run, or {:error TEXT} for anything else. Prose is EDN too: read-string
+  takes `sim-hunter: 0 recorded findings` for the symbol sim-hunter:, so the text must be
+  one whole form."
+  [{:keys [exit out err]}]
+  (let [forms (when (and (= 0 exit) (not (str/blank? out)))
+                (try (edn/read-string (str "[" out "\n]")) (catch Exception _ nil)))
+        [run] forms
+        said (or (first (remove str/blank? (mapcat #(str/split-lines (str %)) [out err]))) "nothing")
+        said (str/trim (subs said 0 (min 200 (count said))))]
+    (cond
+      (not= 0 exit) {:error (str "exit " exit ": " said)}
+      (and (= 1 (count forms)) (or (nil? run) (and (map? run) (:at run)))) run
+      :else {:error (str "not a last-run.edn map: " said)})))
+
 (defn sim-hunter-problem
-  "The alert line for sim-hunter's LAST-RUN (its last-run.edn, or :unreadable) at
-  NOW, nil when the last night ran clean within sim-stale-hours."
+  "The alert line for sim-hunter's LAST-RUN (see parse-sim-status) at NOW, nil when the
+  last night ran clean within sim-stale-hours."
   [last-run now]
   (cond
-    (= :unreadable last-run) "sim-hunter: status unreadable on the builder"
+    (and (some? last-run) (nil? (:at last-run)))
+    (str "sim-hunter: status unreadable on the builder: " (or (:error last-run) (pr-str last-run)))
     (nil? last-run) "sim-hunter: the nightly has never written last-run.edn"
     (not (:ok? last-run)) (str "sim-hunter: the " (:at last-run) " night failed: " (:error last-run))
     (>= (or (hours-since now (:at last-run)) 0) sim-stale-hours)

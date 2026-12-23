@@ -41,6 +41,11 @@ fn logMsg(comptime fmt: []const u8, args: anytype) void {
     _ = linux.write(2, line.ptr, line.len);
 }
 
+fn setSigpipe(handler: ?linux.Sigaction.handler_fn) void {
+    const act = linux.Sigaction{ .handler = .{ .handler = handler }, .mask = linux.sigemptyset(), .flags = 0 };
+    _ = linux.sigaction(.PIPE, &act, null);
+}
+
 fn writeAll(fd: i32, data: []const u8) bool {
     var off: usize = 0;
     while (off < data.len) {
@@ -84,6 +89,72 @@ pub fn isAllowedLogPath(path: []const u8) bool {
     return false;
 }
 
+/// Frames output as `> <line>\n`, which no line of it can turn into a final `ok` or
+/// `refused:`. A line longer than the buffer continues on a frame of its own, since the
+/// client's buffer is finite.
+const LineFramer = struct {
+    dst: i32,
+    /// Cleared when the client stops taking output.
+    alive: bool = true,
+    buf: [1024]u8 = undefined,
+    len: usize = 0,
+
+    fn feed(self: *LineFramer, data: []const u8) void {
+        for (data) |ch| {
+            if (ch == '\n') {
+                self.emit();
+            } else if (ch != '\r') {
+                if (self.len == self.buf.len) self.emit();
+                self.buf[self.len] = ch;
+                self.len += 1;
+            }
+        }
+    }
+
+    fn finish(self: *LineFramer) void {
+        if (self.len > 0) self.emit();
+    }
+
+    fn emit(self: *LineFramer) void {
+        self.alive = self.alive and writeAll(self.dst, "> ") and
+            writeAll(self.dst, self.buf[0..self.len]) and writeAll(self.dst, "\n");
+        self.len = 0;
+    }
+};
+
+/// Stream PATH as it is now: bytes appended meanwhile are left out, so a busy log ends.
+fn streamLog(path: []const u8, client_fd: i32) ?[]const u8 {
+    var p_buf: [64]u8 = undefined;
+    const pz = std.fmt.bufPrintSentinel(&p_buf, "{s}", .{path}, 0) catch return "path error";
+    const rc = linux.open(pz, .{ .ACCMODE = .RDONLY, .CLOEXEC = true, .NOFOLLOW = true, .NONBLOCK = true }, 0);
+    if (!cap.ok(rc)) return "log cannot be opened";
+    const fd: i32 = @intCast(rc);
+    defer _ = linux.close(fd);
+    var st: linux.Statx = undefined;
+    if (!cap.ok(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .TYPE = true, .SIZE = true }, &st)) or
+        (st.mode & linux.S.IFMT) != linux.S.IFREG) return "log is not a regular file";
+
+    // cap-execd serves one client at a time; one that stops reading must not hold it, nor
+    // use up the 10 s its next client's token is good for while that client waits in line.
+    const tv = linux.timeval{ .sec = 2, .usec = 0 };
+    _ = linux.setsockopt(client_fd, linux.SOL.SOCKET, linux.SO.SNDTIMEO, @ptrCast(&tv), @sizeOf(linux.timeval));
+    var out = LineFramer{ .dst = client_fd };
+    var left: u64 = st.size;
+    var rbuf: [4096]u8 = undefined;
+    while (left > 0 and out.alive) {
+        const n = linux.read(fd, &rbuf, @min(rbuf.len, left));
+        if (!cap.ok(n)) return "log read failed";
+        if (n == 0) break;
+        out.feed(rbuf[0..n]);
+        left -= n;
+    }
+    out.finish();
+    if (out.alive) return null;
+    // Else the verdict would wait on the same client for another timeout.
+    _ = linux.shutdown(client_fd, linux.SHUT.RDWR);
+    return "client stopped reading";
+}
+
 fn runCmd(argv: []const ?[*:0]const u8, stream_fd: ?i32) i32 {
     const envp = [_:null]?[*:0]const u8{"PATH=/run/current-system/profile/bin:/run/current-system/profile/sbin"};
     var pipe_fds: [2]i32 = .{ -1, -1 };
@@ -104,39 +175,22 @@ fn runCmd(argv: []const ?[*:0]const u8, stream_fd: ?i32) i32 {
             _ = linux.dup2(pipe_fds[1], 2);
             _ = linux.close(pipe_fds[1]);
         }
+        setSigpipe(linux.SIG.DFL); // an ignored signal stays ignored across exec
         _ = linux.execve(argv[0].?, @ptrCast(argv.ptr), &envp);
         linux.exit_group(127);
     }
     if (use_pipe) {
         _ = linux.close(pipe_fds[1]);
         defer _ = linux.close(pipe_fds[0]);
-        const dst = stream_fd.?;
+        var out = LineFramer{ .dst = stream_fd.? };
         var rbuf: [1024]u8 = undefined;
-        var lbuf: [1024]u8 = undefined;
-        var llen: usize = 0;
         while (true) {
             const n = linux.read(pipe_fds[0], &rbuf, rbuf.len);
             if (!cap.ok(n) or n == 0) break;
             _ = writeAll(2, rbuf[0..n]);
-            for (rbuf[0..n]) |ch| {
-                if (ch == '\n') {
-                    _ = writeAll(dst, "> ");
-                    _ = writeAll(dst, lbuf[0..llen]);
-                    _ = writeAll(dst, "\n");
-                    llen = 0;
-                } else if (ch != '\r') {
-                    if (llen < lbuf.len) {
-                        lbuf[llen] = ch;
-                        llen += 1;
-                    }
-                }
-            }
+            out.feed(rbuf[0..n]);
         }
-        if (llen > 0) {
-            _ = writeAll(dst, "> ");
-            _ = writeAll(dst, lbuf[0..llen]);
-            _ = writeAll(dst, "\n");
-        }
+        out.finish();
     }
     var raw: i32 = 0;
     while (true) {
@@ -223,7 +277,8 @@ fn executeAction(cfg: Config, action: cap.ActionId, args: []const u8, client_fd:
         },
         .root_log_read => {
             if (!isAllowedLogPath(args)) return "log path not allowlisted";
-            return null;
+            if (cfg.dry_run) return null;
+            return streamLog(args, client_fd);
         },
         else => return "action not handled by cap-execd",
     }
@@ -264,6 +319,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
     }
 
     cap.setNonDumpable();
+    // A client that hangs up mid-output costs its own request, not the daemon.
+    setSigpipe(linux.SIG.IGN);
 
     // Ensure parent dir exists.
     if (std.mem.lastIndexOfScalar(u8, cfg.socket_path, '/')) |slash| {

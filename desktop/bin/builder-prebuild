@@ -288,13 +288,10 @@
     (catch Exception e (println "sim-hunter: could not pull findings:" (ex-message e)))))
 
 (defn remote-sim-status
-  "sim-hunter's last-run.edn on guix-builder, :unreadable when it does not answer."
+  "sim-hunter's last-run.edn on guix-builder, see control-loops/parse-sim-status."
   []
-  (let [{:keys [exit out]} (apply p/shell {:continue true :out :string :err :string}
-                                  (ssh-prebuild "sim-hunter" "status"))]
-    (if (zero? exit)
-      (try (edn/read-string (str out)) (catch Exception _ :unreadable))
-      :unreadable)))
+  (control-loops/parse-sim-status
+   (apply p/shell {:continue true :out :string :err :string} (ssh-prebuild "sim-hunter" "status"))))
 
 (def sim-alert control-loops/sim-hunter-problem)
 

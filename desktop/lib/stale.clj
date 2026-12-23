@@ -324,7 +324,7 @@
           (and (= base "segel") (not-any? #(re-find #"^(ctl|--(headless|headless-eval|nested|eval))$" %) (rest argv))) "segel")))
 
 (def ca-fix
-  {"kaj server" "restart kaj (Cmd+Space -> Restart Kaj) so it picks up the session env"
+  {"kaj server" "kill $(cat $XDG_RUNTIME_DIR/kaj/kaj.pid), then open Kaj: its next server takes the session env (Restart Kaj keeps the old one)"
    "Home Shepherd" "home-shepherd-restart, which restarts every Home service"
    "segel" "log out and in"})
 

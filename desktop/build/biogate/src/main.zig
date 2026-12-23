@@ -67,6 +67,9 @@ const DaemonConfig = struct {
     passkey_path: [:0]const u8 = "/var/lib/touchid/passkey",
     timeout_ms: u64 = 15000,
     boot_pw_cleared: bool = false,
+    /// linux-pam's unix_chkpwd and the account it checks; `biogate rearm` is refused without both.
+    password_check: ?[:0]const u8 = null,
+    password_user: ?[:0]const u8 = null,
 };
 
 fn logMsg(comptime fmt: []const u8, args: anytype) void {
@@ -99,6 +102,48 @@ fn readLine(fd: i32, buf: []u8) ?[]const u8 {
     }
     if (n == 0) return null;
     return std.mem.trimEnd(u8, buf[0..n], "\r\n");
+}
+
+/// Longest password unix_chkpwd reads, without its NUL.
+const max_password = 511;
+
+/// Ask unix_chkpwd whether PW is USER's password, so every hash the system uses works.
+fn checkPassword(checker: [:0]const u8, user: [:0]const u8, pw: []const u8) !void {
+    var fds: [2]i32 = undefined;
+    if (!cap.ok(linux.pipe2(&fds, .{ .CLOEXEC = true }))) return error.PasswordCheckFailed;
+    const pid_rc = linux.fork();
+    if (pid_rc == 0) {
+        _ = linux.dup2(fds[0], 0);
+        const argv = [_:null]?[*:0]const u8{ checker.ptr, user.ptr, "nonull", null };
+        const envp = [_:null]?[*:0]const u8{};
+        _ = linux.execve(checker.ptr, &argv, &envp);
+        linux.exit_group(127);
+    }
+    _ = linux.close(fds[0]);
+    if (!cap.ok(pid_rc)) {
+        _ = linux.close(fds[1]);
+        return error.PasswordCheckFailed;
+    }
+    // Fits the pipe, so this cannot block on a checker that never reads.
+    const sent = writeAll(fds[1], pw) and writeAll(fds[1], "\x00");
+    _ = linux.close(fds[1]);
+    var raw: i32 = 0;
+    while (true) {
+        const rc = linux.wait4(@intCast(pid_rc), &raw, 0, null);
+        if (cap.ok(rc)) break;
+        if (linux.errno(rc) != .INTR) return error.PasswordCheckFailed;
+    }
+    const status: u32 = @bitCast(raw);
+    if (!linux.W.IFEXITED(status)) return error.PasswordCheckFailed;
+    const pam_auth_err = 7;
+    switch (linux.W.EXITSTATUS(status)) {
+        0 => if (!sent) return error.PasswordCheckFailed,
+        pam_auth_err => return error.WrongPassword,
+        else => |code| {
+            logMsg("{s} exited {d} for {s}", .{ checker, code, user });
+            return error.PasswordCheckFailed;
+        },
+    }
 }
 
 fn makeUnixListener(path: [*:0]const u8, mode: linux.mode_t) !i32 {
@@ -400,7 +445,9 @@ const Daemon = struct {
 
     /// Query the mock-sensor UNIX socket for deterministic automated tests.
     /// Protocol: biogate sends `PROMPT <req_id> <action> <hash8> <summary>\n`,
-    /// mock sensor replies `MATCH\n`, `PW_OK\n`, `FAIL\n`, or `DENY\n`.
+    /// mock sensor replies `MATCH\n`, `PW_OK\n`, `FAIL\n`, or `DENY\n`. `MATCH <ns>\n` is a
+    /// finger that landed <ns> after the prompt, whatever the real clock says, so a test of
+    /// the settle guard neither waits for it nor races it.
     fn awaitMockSensor(self: *Daemon, req_id: u64, action: cap.ActionId, hash8: []const u8, summary: []const u8) ?cap.AuthMethod {
         const sock_path = self.cfg.mock_sensor orelse return null;
         const s_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
@@ -423,13 +470,17 @@ const Daemon = struct {
 
         var reply_buf: [64]u8 = undefined;
         const reply = readLine(fd, &reply_buf) orelse return null;
+        const landed_ns: ?u64 = if (std.mem.cutPrefix(u8, reply, "MATCH ")) |ns|
+            std.fmt.parseInt(u64, ns, 10) catch return null
+        else
+            null;
         // Advance Malm clock to actual CLOCK_BOOTTIME before checking 500ms settle guard!
-        const now_ns = cap.boottimeNs();
+        const now_ns = if (landed_ns) |ns| self.state.shown_at_ns +| ns else cap.boottimeNs();
         if (now_ns > self.state.now_ns) {
             const dt = @min(now_ns - self.state.now_ns, 60_000_000_000);
             policy.advance_clock(&self.state, dt);
         }
-        if (std.mem.eql(u8, reply, "MATCH")) {
+        if (landed_ns != null or std.mem.eql(u8, reply, "MATCH")) {
             // Validate settle-before-arm guard through Malm-verified biometric_match!
             if (!policy.biometric_match(&self.state, @backingInt(cap.AuthMethod.touchid_sep))) {
                 logMsg("mock MATCH rejected by Malm policy (settle guard or lockout)", .{});
@@ -448,6 +499,53 @@ const Daemon = struct {
         return null;
     }
 
+    /// End a Touch ID lockout with the account password. The driver does not check the
+    /// password: its first re-arm seals its key record with whatever it is given, so nothing
+    /// unverified may reach it. While nothing is locked the password is not checked either,
+    /// which leaves this socket no password oracle.
+    fn handleRearm(self: *Daemon, client_fd: i32, pw_hex: []const u8) void {
+        const why = self.rearm(pw_hex) catch |e| {
+            logMsg("rearm refused: {s}", .{@errorName(e)});
+            var out: [96]u8 = undefined;
+            _ = writeAll(client_fd, std.fmt.bufPrint(&out, "DENIED {s}\n", .{@errorName(e)}) catch "DENIED\n");
+            return;
+        };
+        logMsg("rearm: {s}", .{why});
+        var out: [96]u8 = undefined;
+        _ = writeAll(client_fd, std.fmt.bufPrint(&out, "OK {s}\n", .{why}) catch "OK\n");
+    }
+
+    fn rearm(self: *Daemon, pw_hex: []const u8) ![]const u8 {
+        const checker = self.cfg.password_check orelse return error.NoPasswordCheck;
+        const user = self.cfg.password_user orelse return error.NoPasswordCheck;
+
+        var pw_buf: [max_password]u8 = undefined;
+        defer std.crypto.secureZero(u8, &pw_buf);
+        const pw = cap.decodeHex(pw_hex, &pw_buf) orelse return error.BadPassword;
+        if (pw.len == 0 or std.mem.indexOfScalar(u8, pw, 0) != null) return error.BadPassword;
+
+        // A mock sensor has no SEP behind it, so only biogate's own lockout applies.
+        var dev_opt: ?sep_bio.AppleSepDevice = null;
+        if (self.cfg.mock_sensor == null) dev_opt = try sep_bio.AppleSepDevice.open(self.cfg.sep_device, self.cfg.sep_rearm);
+        defer if (dev_opt) |*d| d.close();
+
+        const sep_locked = if (dev_opt) |*d| (try d.lockoutState()).locked != 0 else false;
+        if (!self.state.locked_out and !sep_locked) return "not locked";
+
+        checkPassword(checker, user, pw) catch |e| {
+            // Same cost per guess as a wrong password at sudo.
+            const ts = linux.timespec{ .sec = 2, .nsec = 0 };
+            _ = linux.nanosleep(&ts, null);
+            return e;
+        };
+        if (dev_opt) |*d| {
+            try d.rearm(pw);
+            if ((try d.lockoutState()).locked != 0) return error.StillLocked;
+        }
+        policy.password_rearm(&self.state);
+        return "rearmed";
+    }
+
     fn handleReqConnection(self: *Daemon, client_fd: i32) void {
         defer _ = linux.close(client_fd);
         const tv = linux.timeval{ .sec = 2, .usec = 0 };
@@ -464,16 +562,21 @@ const Daemon = struct {
         }
 
         var line_buf: [2048]u8 = undefined;
+        defer std.crypto.secureZero(u8, &line_buf); // a REARM line holds the password
         const line = readLine(client_fd, &line_buf) orelse {
             _ = writeAll(client_fd, "DENIED empty request\n");
             return;
         };
-        // Grammar: REQ <action_name> <ttl_s> <args_hex>
+        // Grammar: REQ <action_name> <ttl_s> <args_hex>, or REARM <password_hex>
         var it = std.mem.tokenizeScalar(u8, line, ' ');
         const verb = it.next() orelse {
             _ = writeAll(client_fd, "DENIED bad grammar\n");
             return;
         };
+        if (std.mem.eql(u8, verb, "REARM")) {
+            self.handleRearm(client_fd, it.next() orelse "");
+            return;
+        }
         if (!std.mem.eql(u8, verb, "REQ")) {
             _ = writeAll(client_fd, "DENIED unknown verb\n");
             return;
@@ -609,7 +712,7 @@ const Daemon = struct {
                             d.startVerify(sep_nonce) catch |e| switch (e) {
                                 error.LockedOut => {
                                     self.state.locked_out = true;
-                                    logMsg("SEP locked out; password re-arm or iPhone passkey required", .{});
+                                    logMsg("SEP locked out; run `biogate rearm` or use the iPhone passkey", .{});
                                     d.close();
                                     dev_opt = null;
                                     if (!has_webauthn) break;
@@ -643,7 +746,7 @@ const Daemon = struct {
                                     },
                                     .locked_out => {
                                         self.state.locked_out = true;
-                                        logMsg("SEP locked out; password re-arm required", .{});
+                                        logMsg("SEP locked out; run `biogate rearm`", .{});
                                         if (!has_webauthn) break;
                                     },
                                     else => {
@@ -1057,6 +1160,10 @@ fn cmdDaemon(args: []const [:0]const u8) !void {
             cfg.sep_device = v;
         } else if (std.mem.eql(u8, a, "--sep-rearm")) {
             cfg.sep_rearm = v;
+        } else if (std.mem.eql(u8, a, "--password-check")) {
+            cfg.password_check = v;
+        } else if (std.mem.eql(u8, a, "--password-user")) {
+            cfg.password_user = v;
         } else if (std.mem.eql(u8, a, "--mock-sensor")) {
             cfg.mock_sensor = v;
         } else if (std.mem.eql(u8, a, "--webauthn-port")) {
@@ -1225,6 +1332,62 @@ fn cmdStatus(args: []const [:0]const u8) !void {
         });
         _ = writeAll(1, s);
     }
+}
+
+fn onSignal(_: linux.SIG) callconv(.c) void {}
+
+/// Read a password line from stdin, hiding it on a terminal. A signal ends the read, so
+/// that echo is back on before biogate exits.
+fn readPassword(buf: []u8) ![]const u8 {
+    var tio: linux.termios = undefined;
+    if (!cap.ok(linux.tcgetattr(0, &tio))) return readLine(0, buf) orelse error.NoPassword;
+    const act = linux.Sigaction{ .handler = .{ .handler = onSignal }, .mask = linux.sigemptyset(), .flags = 0 };
+    _ = linux.sigaction(.INT, &act, null);
+    _ = linux.sigaction(.TERM, &act, null);
+    const saved = tio;
+    tio.lflag.ECHO = false;
+    _ = linux.tcsetattr(0, .FLUSH, &tio);
+    defer {
+        _ = linux.tcsetattr(0, .FLUSH, &saved);
+        _ = writeAll(2, "\n");
+    }
+    _ = writeAll(2, "Password to re-arm Touch ID: ");
+    return readLine(0, buf) orelse error.NoPassword;
+}
+
+/// End a Touch ID lockout. The daemon does the work: it is root, and its own policy
+/// state stays locked until it sees the password too.
+fn cmdRearm(args: []const [:0]const u8) !void {
+    var sock_path: [:0]const u8 = "/run/biogate/req.sock";
+    if (args.len == 2 and std.mem.eql(u8, args[0], "--socket")) {
+        sock_path = args[1];
+    } else if (args.len != 0) return error.Usage;
+
+    cap.setNonDumpable();
+    var pw_buf: [max_password + 2]u8 = undefined;
+    defer std.crypto.secureZero(u8, &pw_buf);
+    const pw = try readPassword(&pw_buf);
+    if (pw.len == 0 or pw.len > max_password) return error.BadPassword;
+
+    const s_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
+    if (!cap.ok(s_rc)) return error.SocketFailed;
+    const fd: i32 = @intCast(s_rc);
+    defer _ = linux.close(fd);
+    var addr = linux.sockaddr.un{ .path = @splat(0) };
+    if (sock_path.len >= addr.path.len) return error.PathTooLong;
+    @memcpy(addr.path[0..sock_path.len], sock_path);
+    if (!cap.ok(linux.connect(fd, @ptrCast(&addr), @sizeOf(linux.sockaddr.un)))) return error.ConnectFailed;
+
+    var hex_buf: [2 * max_password]u8 = undefined;
+    defer std.crypto.secureZero(u8, &hex_buf);
+    const hex = cap.encodeHex(pw, &hex_buf);
+    if (!writeAll(fd, "REARM ") or !writeAll(fd, hex) or !writeAll(fd, "\n")) return error.WriteFailed;
+
+    var resp_buf: [128]u8 = undefined;
+    const resp = readLine(fd, &resp_buf) orelse return error.NoResponse;
+    _ = writeAll(1, resp);
+    _ = writeAll(1, "\n");
+    if (!std.mem.startsWith(u8, resp, "OK ")) linux.exit_group(2);
 }
 
 fn cmdExec(args: []const [:0]const u8) !void {
@@ -1412,7 +1575,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         argc += 1;
     }
     if (argc == 0) {
-        logMsg("usage: biogate daemon|request|exec|status|enroll|enroll-passkey [flags]", .{});
+        logMsg("usage: biogate daemon|request|exec|status|rearm|enroll|enroll-passkey [flags]", .{});
         linux.exit_group(2);
     }
     const sub = args_buf[0];
@@ -1425,6 +1588,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
         cmdExec(rest)
     else if (std.mem.eql(u8, sub, "status"))
         cmdStatus(rest)
+    else if (std.mem.eql(u8, sub, "rearm"))
+        cmdRearm(rest)
     else if (std.mem.eql(u8, sub, "enroll"))
         cmdEnroll(rest)
     else if (std.mem.eql(u8, sub, "enroll-passkey"))

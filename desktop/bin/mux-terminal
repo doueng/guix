@@ -9,6 +9,7 @@
   (if (System/getenv "MUX_TERMINAL_DRY_RUN")
     (prn argv)
     (do
+      (when (some #{"--restart"} *command-line-args*) (mux/restart-kaj-server!))
       (mux/ensure-kaj-server!)
       (if (some #{"--new" "tab.new"} *command-line-args*)
         (mux/kaj-ctl! "tab.new")

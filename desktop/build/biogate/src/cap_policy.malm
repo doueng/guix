@@ -202,6 +202,19 @@
           false)
         false))))
 
+;; Verified password given outside any prompt (`biogate rearm`): ends the lockout and
+;; approves nothing.
+(defn ^:total ^void password-rearm [^(&mut BiogateState) s]
+  {:ensures {:clears-lockout (and (. s :boot-pw-cleared)
+                                  (not (. s :locked-out))
+                                  (= (. s :failed-attempts) 0u8))
+             :never-approves (= (. s :approved-count) (. (old s) :approved-count))
+             :keeps-prompt (and (= (. s :sao-state) (. (old s) :sao-state))
+                                (= (. s :active-req) (. (old s) :active-req)))}}
+  (set! (. s :boot-pw-cleared) true)
+  (set! (. s :locked-out) false)
+  (set! (. s :failed-attempts) 0u8))
+
 ;; Biometric unlock from lockscreen (only after boot password cleared & not locked out).
 (defn ^:total ^bool biometric-unlock [^(&mut BiogateState) s ^u8 method]
   {:ensures {:from-locked (or (not %) (= (. (old s) :sao-state) sao-locked))
@@ -303,6 +316,7 @@
              :biometric-match biometric-match
              :biometric-fail biometric-fail
              :password-ok password-ok
+             :password-rearm password-rearm
              :biometric-unlock biometric-unlock
              :physical-key physical-key
              :synthetic-input synthetic-input

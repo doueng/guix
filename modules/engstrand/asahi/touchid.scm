@@ -298,6 +298,9 @@
                     ;; a switch) and the booted one (the session from boot) both match.
                     "--sao-exe" "/run/current-system/profile/bin/segel"
                     "--sao-exe" "/run/booted-system/profile/bin/segel"
+                    ;; `biogate rearm` ends a Touch ID lockout once this accepts the password.
+                    "--password-check" #$(file-append linux-pam "/sbin/unix_chkpwd")
+                    "--password-user" "engstrand"
                     "--boot-pw-cleared")
               #:resource-limits '((memlock #f #f))
               #:log-file "/var/log/biogate.log"))

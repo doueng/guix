@@ -201,6 +201,10 @@
            "desktop/bin/{mux-terminal,mux-tab}" "desktop/lib/mux.clj" "desktop/lib/nested_segel.clj"]
    :checks ["make lint"]
    :slow ["guix build -L modules -e '(@ (engstrand packages kaj) kaj)'"]}
+  {:name "kaj restart"
+   :paths ["desktop/build/kaj/restart-test.bb" "desktop/lib/mux.clj" "desktop/bin/mux-terminal"
+           "modules/engstrand/features/terminal-mux.scm"]
+   :checks ["snabb desktop/build/kaj/restart-test.bb"]}
   {:name "kaj launch smoke"
    :paths ["desktop/build/kaj/launch-smoke.bb" "modules/engstrand/packages/kaj.scm" "modules/engstrand/packages/segel.scm"
            "desktop/build/switch/switch.bb"]
@@ -437,6 +441,7 @@
    :checks ["cd desktop/build/biogate && guix shell -L ../../../modules -e '(@ (engstrand packages zig) zig-0.17)' -- zig build test"
             "guix shell -L modules -e '(@ (engstrand packages zig) zig-0.17)' -- snabb desktop/build/checks/malm-verify.bb --fresh desktop/build/biogate/src/cap_policy.malm desktop/build/biogate/src/sao_session.malm"
             "snabb desktop/build/biogate/prep-test.bb"
+            "snabb desktop/build/biogate/rearm-test.bb"
             "snabb desktop/build/biogate/test.bb"]
    :slow ["guix build -L modules -e '(@ (engstrand packages biogate) biogate)'"]}
   {:name "desktop scripts"

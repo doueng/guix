@@ -58,6 +58,40 @@
               (Thread/sleep 50)
               (recur (inc i))))))))
 
+(defn- kaj-pid
+  "The pid in kaj.pid, nil unless it still runs as kaj: a crash leaves the file behind,
+  and the kernel hands old pids to other programs."
+  []
+  (let [pid (try (str/trim (slurp (str (System/getenv "XDG_RUNTIME_DIR") "/kaj/kaj.pid")))
+                 (catch Exception _ ""))]
+    (when (and (re-matches #"[1-9][0-9]*" pid)
+               (= "kaj" (try (str/trim (slurp (str "/proc/" pid "/comm"))) (catch Exception _ nil))))
+      (parse-long pid))))
+
+(defn stop-kaj-server!
+  "Ask the server to quit, which writes its checkpoint, and wait up to 5 s for it to go.
+  `kaj ctl` exits 0 even for a command the server does not know, so only an `ok` reply
+  counts; a kaj without `quit` gets SIGTERM, which takes the same way out."
+  []
+  (when-let [pid (kaj-pid)]
+    (let [{:keys [out]} @(p/process ["timeout" "2" "kaj" "ctl" "quit"] {:out :string :err :string})]
+      (when-not (:ok (try (json/parse-string out true) (catch Exception _ nil)))
+        @(p/process ["kill" (str pid)] {:out :discard :err :discard})))
+    (loop [i 0]
+      (when (and (kaj-pid) (< i 100))
+        (Thread/sleep 50)
+        (recur (inc i))))))
+
+(defn restart-kaj-server!
+  "Move the server to the installed build. `kaj reload` keeps tabs, shells and scrollback.
+  Only when it cannot (another state layout, or a server that stopped answering) does the
+  server quit; the next one brings the tabs back from the checkpoint with fresh shells."
+  []
+  (let [{:keys [exit]} @(p/process ["timeout" "15" "kaj" "reload"] {:out :inherit :err :inherit})]
+    ;; It also exits 0 when nothing answers on the socket, which a live server that lost
+    ;; its socket looks like.
+    (when-not (and (zero? exit) (kaj-status)) (stop-kaj-server!))))
+
 (defn kaj-send!
   "Write raw UTF-8 / VT bytes to Kaj pane PANE-ID via `kaj ctl input`."
   [pane-id text]

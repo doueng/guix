@@ -3,6 +3,7 @@
 ;; the loop's own counters show it did not do its job, and never :bad when the
 ;; service is absent (doctor must stay quiet on a desktop without j313 or segel).
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs]
+         '[clojure.edn :as edn] '[clojure.string :as str]
          '[clojure.test :refer [deftest is run-tests]]
          '[clojure.test.check :as tc] '[clojure.test.check.generators :as gen]
          '[clojure.test.check.properties :as prop])
@@ -94,7 +95,7 @@
 (deftest sim-hunter-bad-exactly-on-a-failed-or-stale-night
   (is (check "sim-hunter"
              (prop/for-all [fetched-h (gen/one-of [(gen/return nil) (gen/choose 0 6)])
-                            run (gen/one-of [(gen/return nil) (gen/return :unreadable)
+                            run (gen/one-of [(gen/return nil) (gen/return {:error "not a last-run.edn map"})
                                              (gen/let [h (gen/choose 0 72) ok? gen/boolean]
                                                {:at (ago h) :ok? ok? :error "boom" :h h})])]
                (let [cache (when fetched-h {:fetched-at (ago fetched-h) :last-run run})
@@ -102,6 +103,36 @@
                      clean? (and (map? run) (:ok? run) (< (:h run) cl/sim-stale-hours))]
                  (= (:level (cl/sim-hunter-item cache now))
                     (cond (not fresh?) :warn clean? :ok :else :bad)))))))
+
+;; What a remote command can print: a real last-run.edn, `nil`, prose that starts like
+;; EDN, scalars, cut-off maps and several forms. The oracle knows which it built.
+(def status-answer-gen
+  (gen/let [run (gen/let [h (gen/choose 0 72) ok? gen/boolean e gen/string]
+                  {:at (ago h) :ok? ok? :error e})
+            words (gen/vector (gen/elements ["sim-hunter:" "0" "recorded" "findings" "{" "}" "\"" "#x" "nil"]) 0 6)
+            tail (gen/elements ["" "\n"])
+            cut (gen/choose 1 20)
+            [kind out] (gen/elements [[:run (pr-str run)] [:never "nil"] [:bad (str "sim-hunter: " (str/join " " words))]
+                                      [:bad "42"] [:bad ":unreadable"] [:bad "{}"] [:bad ""]
+                                      [:bad (subs (pr-str run) 0 cut)] [:bad (str (pr-str run) " trailing")]
+                                      [:bad (str "nil " (pr-str run))]])
+            exit (gen/frequency [[5 (gen/return 0)] [1 (gen/elements [1 127 255])]])]
+    {:kind (if (zero? exit) kind :bad) :run run :answer {:exit exit :out (str out tail) :err ""}}))
+
+(deftest sim-status-is-a-run-or-nil-or-a-structured-error
+  (let [seen (atom {})]
+    (is (check "sim-status"
+               (prop/for-all [{:keys [kind run answer]} status-answer-gen]
+                 (let [got (cl/parse-sim-status answer)
+                       line (cl/sim-hunter-problem got now)]
+                   (swap! seen update kind (fnil inc 0))
+                   (and (= got (edn/read-string (pr-str got)))
+                        (case kind
+                          :run (= run got)
+                          :never (and (nil? got) (str/includes? line "never written"))
+                          :bad (and (= [:error] (keys got)) (string? (:error got))
+                                    (str/includes? line "status unreadable"))))))))
+    (is (every? #(pos? (get @seen % 0)) [:run :never :bad]) (pr-str @seen))))
 
 (println "control-loops PBT seed" seed)
 (let [{:keys [fail error]} (run-tests)] (System/exit (if (pos? (+ fail error)) 1 0)))

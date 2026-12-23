@@ -274,14 +274,8 @@
 (defn- open-kaj! [] (sh! "KAJ_FOCUS=1 ~/.local/bin/mux-terminal"))
 (defn- restart-segel! [] (sh! "segel restart"))
 (defn- restart-kaj! []
-  (sh! (str "kaj ctl checkpoint >/dev/null 2>&1 || true; "
-            "pidf=\"${XDG_RUNTIME_DIR:-/tmp}/kaj/kaj.pid\"; "
-            "if [ -f \"$pidf\" ]; then "
-            "pid=$(cat \"$pidf\"); "
-            "kill \"$pid\" 2>/dev/null || true; "
-            "for _ in $(seq 30); do kill -0 \"$pid\" 2>/dev/null || break; sleep 0.1; done; "
-            "fi; "
-            "KAJ_FOCUS=1 ~/.local/bin/mux-terminal")))
+  ;; mux/restart-kaj-server!: `kaj reload`, which keeps the shells, else a clean quit.
+  (sh! "KAJ_FOCUS=1 ~/.local/bin/mux-terminal --restart"))
 
 (swap! vm/keyreg
        (fn [r]
