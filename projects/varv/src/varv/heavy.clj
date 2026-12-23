@@ -47,8 +47,10 @@
   [cmd]
   (let [s (str cmd)]
     (cond
-      (re-find #"(?i)\b(soak|bombadil|verify:quint|quint\s+verify|apalache-mc|test:props|make\s+verify|prebuild|--slow)\b" s) 1200
-      (re-find #"(?i)\b(guix\s+(system|home|build|pull|time-machine)|--release|ReleaseSafe|ReleaseFast)\b" s) 300
+      (or (re-find #"(?i)\b(soak|bombadil|verify:quint|quint\s+verify|apalache-mc|test:props|make\s+verify|prebuild)\b" s)
+          (re-find #"(?i)(?:^|[\s'\"])--slow(?:[\s'\"]|$)" s)) 1200
+      (or (re-find #"(?i)\b(guix\s+(system|home|build|pull|time-machine)|ReleaseSafe|ReleaseFast)\b" s)
+          (re-find #"(?i)(?:^|[\s'\"])--release(?:[\s'\"]|$)" s)) 300
       (re-find #"(?i)\b(make\s+lint|parinfer|hygiene|snabb-only)\b" s) 15
       (re-find #"(?i)(check\.sh\s+[^\n]*--fast|snabb\s+test\s+[^\n]*--fast)" s) 30
       (re-find #"(?i)\b(make\s+test|check\.sh)\b" s) 180

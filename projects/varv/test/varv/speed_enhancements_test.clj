@@ -7,7 +7,8 @@
             [clojure.test :refer [deftest is testing]]
             [varv.heavy :as heavy]
             [varv.super.model :as model]
-            [varv.super.workspace :as ws]))
+            [varv.super.workspace :as ws]
+            [varv.workflow :as wf]))
 
 (deftest sjf-orders-short-jobs-ahead-of-long-soaks-and-respects-move
   (let [tmp (str (fs/create-temp-dir {:prefix "heavy-sjf"}))
@@ -84,3 +85,42 @@
         text (get-in (first events) [:data :text])]
     (is (str/includes? text "exited with status 1"))
     (is (str/includes? text "FAIL: expected 2 got 3"))))
+
+(deftest estimate-cmd-s-matches-slow-and-release-flags
+  (testing "--slow matches standalone, after whitespace, and quoted"
+    (is (= 1200 (heavy/estimate-cmd-s "./check.sh --slow")))
+    (is (= 1200 (heavy/estimate-cmd-s "./check.sh --slow --fresh")))
+    (is (= 1200 (heavy/estimate-cmd-s "--slow")))
+    (is (= 1200 (heavy/estimate-cmd-s "'/repo/check.sh' '--slow'")))
+    (is (not= 1200 (heavy/estimate-cmd-s "./check.sh --slowly"))))
+  (testing "--release matches standalone, after whitespace, and quoted"
+    (is (= 300 (heavy/estimate-cmd-s "cargo build --release")))
+    (is (= 300 (heavy/estimate-cmd-s "cargo test --release --all")))
+    (is (= 300 (heavy/estimate-cmd-s "--release")))
+    (is (not= 300 (heavy/estimate-cmd-s "cargo build --release-notes")))))
+
+(deftest describe-gate-shows-fast-fail-skip-detail
+  (is (= "skipped: earlier fast gate failed"
+         (wf/describe-gate {:kind :command :cmd "./check.sh" :skipped? true :pass? true
+                            :detail "skipped: earlier fast gate failed"})))
+  (is (= "optional check skipped, none given at start"
+         (wf/describe-gate {:kind :command :skipped? true :pass? true}))))
+
+(deftest concurrent-save-warm-cache-leaves-no-tmp-or-old-dirs
+  (let [tmp (str (fs/create-temp-dir {:prefix "warm-zig-race"}))
+        repo (str (fs/path tmp "repo"))
+        wss (vec (for [i (range 8)] (str (fs/path tmp (str "ws" i)))))]
+    (try
+      (fs/create-dirs repo)
+      (doseq [[i w] (map-indexed vector wss)]
+        (fs/create-dirs (fs/path w ".zig-cache"))
+        (spit (str (fs/path w ".zig-cache" "stamp")) (str "ws-" i "\n")))
+      (let [futs (mapv #(future (ws/save-warm-cache! repo %)) wss)]
+        (run! deref futs))
+      (let [pool (ws/warm-cache-dir repo)
+            names (mapv #(str (fs/file-name %)) (fs/list-dir pool))]
+        (is (= [".zig-cache"] names))
+        (is (re-matches #"ws-\d+\n" (slurp (str (fs/path pool ".zig-cache" "stamp"))))))
+      (finally
+        (fs/delete-tree (ws/warm-cache-dir repo))
+        (fs/delete-tree tmp)))))

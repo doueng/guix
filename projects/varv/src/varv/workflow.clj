@@ -849,7 +849,7 @@
 
 (defn describe-gate [g]
   (case (:kind g)
-    :command (cond (:skipped? g) "optional check skipped, none given at start"
+    :command (cond (:skipped? g) (or (:detail g) "optional check skipped, none given at start")
                    (:cancelled? g) (str "`" (:cmd g) "` has no result: the person cancelled it from the heavy queue, so no visit was spent; ask before you attest again (" (:evidence g) ")")
                    (:queued? g) (str "`" (:cmd g) "` queued: it gave up waiting for the heavy-job slot and did not run, so no visit was spent; attest again (" (:evidence g) ")")
                    (:detail g) (:detail g)

@@ -60,29 +60,40 @@
 (defn- non-empty-dir? [p]
   (and (fs/directory? p) (boolean (seq (fs/list-dir p)))))
 
+(defonce ^:private warm-cache-locks (atom {}))
+
+(defn- warm-cache-lock [pool-key]
+  (or (get @warm-cache-locks pool-key)
+      (do (swap! warm-cache-locks update pool-key #(or % (Object.)))
+          (get @warm-cache-locks pool-key))))
+
 (defn save-warm-cache!
   "Atomically promote WORKSPACE's warm .zig-cache into REPO's rolling Btrfs
-  warm-cache pool via reflink copy before retirement. Best-effort."
+  warm-cache pool via reflink copy before retirement. Serialized per pool with
+  guaranteed cleanup so concurrent retirements never leak .zig-cache.tmp-* or
+  .zig-cache.old-* directories. Best-effort."
   [repo workspace]
   (when (and repo workspace)
     (let [src (fs/path workspace ".zig-cache")]
       (when (non-empty-dir? src)
-        (try
-          (let [pool (fs/path (warm-cache-dir repo))
-                dst (fs/path pool ".zig-cache")
-                tmp (fs/path pool (str ".zig-cache.tmp-" (random-uuid)))
-                old (fs/path pool (str ".zig-cache.old-" (random-uuid)))]
+        (let [pool (fs/path (warm-cache-dir repo))
+              dst (fs/path pool ".zig-cache")
+              tmp (fs/path pool (str ".zig-cache.tmp-" (random-uuid)))
+              old (fs/path pool (str ".zig-cache.old-" (random-uuid)))]
+          (try
             (fs/create-dirs pool)
             (let [{:keys [exit]} (p/shell {:out :discard :err :discard :continue true}
                                           "cp" "--reflink=auto" "-a" (str src) (str tmp))]
-              (if (zero? exit)
-                (do
+              (when (zero? exit)
+                (locking (warm-cache-lock (str pool))
                   (when (fs/exists? dst)
-                    (try (fs/move dst old {:atomic-move true}) (catch Exception _ (fs/delete-tree dst))))
-                  (fs/move tmp dst {:replace-existing true :atomic-move true})
-                  (when (fs/exists? old) (fs/delete-tree old)))
-                (when (fs/exists? tmp) (fs/delete-tree tmp)))))
-          (catch Exception _ nil))))))
+                    (try (fs/move dst old {:atomic-move true})
+                         (catch Exception _ (fs/delete-tree dst))))
+                  (fs/move tmp dst {:replace-existing true :atomic-move true}))))
+            (catch Exception _ nil)
+            (finally
+              (try (when (fs/exists? tmp) (fs/delete-tree tmp)) (catch Exception _ nil))
+              (try (when (fs/exists? old) (fs/delete-tree old)) (catch Exception _ nil)))))))))
 
 (defn seed-caches!
   "Copy-on-write clone warm build caches into WORKSPACE when absent.
