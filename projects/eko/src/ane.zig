@@ -235,7 +235,7 @@ fn isDisabled() bool {
 /// `group_size` matrices per repeating slab block) without waiting for it;
 /// `ready` collects the answer. False when there is no ane-d, ANE_DISABLE=1,
 /// or EKO_ANE=0.
-pub fn begin(path: [*:0]const u8, file_bytes: u64, mats: []const Mat, group_size: u16) bool {
+pub fn begin(path: [*:0]const u8, file_bytes: u64, mtime_ns: i128, mats: []const Mat, group_size: u16) bool {
     if (isDisabled()) return false;
     const rc = linux.socket(linux.AF.UNIX, linux.SOCK.SEQPACKET | linux.SOCK.CLOEXEC, 0);
     if (linux.errno(rc) != .SUCCESS) return false;
@@ -253,10 +253,13 @@ pub fn begin(path: [*:0]const u8, file_bytes: u64, mats: []const Mat, group_size
     const p = std.mem.span(path);
     if (p.len >= reg_v2_req.path.len) return fail();
 
-    // The key: eko's matrix layout, the file and its size.
+    // The key: eko's matrix layout, the file, its size and when it was
+    // written. ane-d keeps packed weights on disk under this key, so without
+    // the time a model retrained in place would run with its old weights.
     var h = std.hash.Wyhash.init(1);
     h.update(p);
     h.update(std.mem.asBytes(&file_bytes));
+    h.update(std.mem.asBytes(&mtime_ns));
     h.update(std.mem.sliceAsBytes(mats));
     var key: [32]u8 = @splat(0);
     _ = std.fmt.bufPrint(&key, "eko1 {x:0>16}", .{h.final()}) catch unreachable;

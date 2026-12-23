@@ -31,7 +31,7 @@ frontend: mel.Frontend = undefined,
 pool: Pool = undefined,
 text: [limits.max_text_bytes]u8 = undefined,
 timing: Timing = .{},
-ane_mats: [parakeet.ane_mats]ane.Mat = undefined,
+ane_mats: [parakeet.max_ane_mats]ane.Mat = undefined,
 
 const Engine = @This();
 
@@ -66,8 +66,8 @@ pub fn load(e: *Engine, path: [*:0]const u8) !void {
 /// is not running.
 pub fn accelBegin(e: *Engine, path: [*:0]const u8) void {
     assert(e.loaded);
-    parakeet.aneMats(&e.model, &e.ane_mats);
-    _ = ane.begin(path, e.file.map.len, &e.ane_mats, parakeet.ane_per_block);
+    const mats = parakeet.aneMats(&e.model, &e.ane_mats);
+    _ = ane.begin(path, e.file.map.len, e.file.mtime_ns, mats, parakeet.ane_per_block);
 }
 
 /// True when the encoder will run on the Neural Engine; waits up to

@@ -91,3 +91,50 @@ pass 'a recorder that ends early still yields its text'
 lines=$(grep -c 'stop to text' "$tmp/state/eko/eko.log")
 [ "$lines" -ge 7 ] || fail "log has $lines dictation lines"
 pass "the log has a timing line per dictation ($lines)"
+
+# 10. None of the dictations above kept a recording: capture is opt-in.
+kept=$(find "$tmp" -name '*.wav' ! -name zero.wav -o -name manifest.jsonl)
+[ -z "$kept" ] || fail "recordings were kept without being asked: $kept"
+pass 'without EKO_CAPTURE_DIR no recording is kept'
+
+# 11. EKO_CAPTURE_DIR where the session starts (as segel would set it): the
+#     clip is the recorder's bytes, and the manifest says what was typed.
+captured() { # DIR LINES: waits for the write, which comes after the text
+  for _ in $(seq 100); do [ "$(cat "$1/manifest.jsonl" 2>/dev/null | wc -l)" = "$2" ] && return 0; sleep 0.05; done
+  fail "$1 has $(cat "$1/manifest.jsonl" 2>/dev/null | wc -l) manifest lines, not $2"
+}
+rm -f "$EKO_TYPED"
+cap=$tmp/new/capture
+EKO_CAPTURE_DIR=$cap "$eko" dictation start; started; sleep 0.3
+"$eko" dictation stop
+captured "$cap" 1; gone capture
+row() { tail -1 "$1/manifest.jsonl" | jq -r "$2"; }
+wav=$cap/$(row "$cap" .audio_filepath)
+cmp <(EKO_FAKE_EXIT=1 "$EKO_RECORDER") <(tail -c +45 "$wav") || fail 'the clip is not what the recorder gave'
+[ "$(row "$cap" .text)" = "$jfk" ] && [ "$(cat "$EKO_TYPED")" = "$jfk" ] || fail "captured text: $(row "$cap" .text)"
+[ "$(EKO_MODEL=${EKO_MODEL:-} "$eko" transcribe "$wav" 2>/dev/null)" = "$jfk" ] || fail 'the clip does not transcribe to its text'
+[ "$(row "$cap" '.duration * 32000 | round')" = $(($(stat -c %s "$wav") - 44)) ] || fail "duration $(row "$cap" .duration) for $(stat -c %s "$wav") bytes"
+[ "$(row "$cap" .model)" = "$(basename "${EKO_MODEL:-parakeet-unified-en-0.6b-Q8_0.gguf}")" ] || fail "model $(row "$cap" .model)"
+age=$(($(date +%s) - $(row "$cap" '.timestamp | sub("\\.[0-9]+Z$"; "Z") | fromdate')))
+[ "$age" -ge 0 ] && [ "$age" -lt 120 ] || fail "timestamp $(row "$cap" .timestamp)"
+[ "$(stat -c %a "$wav" "$cap/manifest.jsonl" "$cap" | tr '\n' ' ')" = '600 600 700 ' ] || fail 'the recordings are readable by others'
+pass 'EKO_CAPTURE_DIR keeps the clip and its manifest line, private to the user'
+
+# 12. --capture-dir on the stop alone, relative to where it was typed; the
+#     directory grows by a clip and a line. Silence adds neither.
+"$eko" dictation start; started; sleep 0.3
+out=$(cd "$tmp/new" && "$eko" dictation stop --print --capture-dir capture) || fail "stop --capture-dir exited $?"
+[ "$out" = "$jfk" ] || fail "stop --capture-dir printed: $out"
+captured "$cap" 2; gone 'capture on stop'
+EKO_CAPTURE_DIR=$cap EKO_FAKE_AUDIO=$tmp/zero.wav "$eko" dictation start; started; sleep 0.2
+"$eko" dictation stop || true
+gone 'silent capture'
+[ "$(wc -l < "$cap/manifest.jsonl")" = 2 ] && [ "$(ls "$cap/wav" | wc -l)" = 2 ] || fail 'silence was captured'
+pass '--capture-dir on the stop adds to the same manifest; silence does not'
+
+# 13. A directory that cannot be written costs the clip, never the text.
+"$eko" dictation start --capture-dir /proc/eko; started; sleep 0.3
+[ "$("$eko" dictation stop --print)" = "$jfk" ] || fail 'an unwritable capture directory lost the text'
+gone 'unwritable capture'
+grep -q 'capture to /proc/eko' "$tmp/state/eko/eko.log" || fail 'the log does not say why nothing was captured'
+pass 'an unwritable capture directory only costs the clip'

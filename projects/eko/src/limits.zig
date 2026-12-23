@@ -18,7 +18,9 @@ pub const d_model = 1024;
 pub const n_heads = 8;
 pub const d_head = d_model / n_heads;
 pub const d_ff = 4096;
-pub const n_layers = 24;
+/// The most encoder blocks a model may have: Parakeet's 24, of which a
+/// depth-pruned model keeps fewer (Model.n_layers).
+pub const max_layers = 24;
 pub const conv_kernel = 9;
 pub const sub_channels = 256;
 pub const sub_freq = n_mels / 8; // 16 after three stride-2 convs

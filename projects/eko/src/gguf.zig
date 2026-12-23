@@ -72,7 +72,7 @@ pub const Value = struct {
             .i16 => std.mem.readInt(i16, v.bytes[0..2], .little),
             .u32 => std.mem.readInt(u32, v.bytes[0..4], .little),
             .i32 => std.mem.readInt(i32, v.bytes[0..4], .little),
-            .u64 => @intCast(std.mem.readInt(u64, v.bytes[0..8], .little)),
+            .u64 => std.math.cast(i64, std.mem.readInt(u64, v.bytes[0..8], .little)),
             .i64 => std.mem.readInt(i64, v.bytes[0..8], .little),
             .bool => v.bytes[0],
             else => null,
@@ -144,6 +144,8 @@ pub const Error = error{ NotGguf, UnsupportedVersion, TooManyKv, TooManyTensors,
 
 pub const File = struct {
     map: []align(std.heap.page_size_min) const u8,
+    /// When the file was last written: a retrained model keeps its path and size.
+    mtime_ns: i128 = 0,
     kv_keys: [max_kv][]const u8 = undefined,
     kv_vals: [max_kv]Value = undefined,
     kv_len: usize = 0,
@@ -262,7 +264,8 @@ pub fn parse(f: *File, bytes: []align(std.heap.page_size_min) const u8) Error!vo
 pub fn open(f: *File, path: [*:0]const u8) !void {
     const fd = try sys.openZ(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
     defer sys.close(fd);
-    const len: usize = @intCast((try sys.fstat(fd)).size);
+    const st = try sys.fstat(fd);
+    const len: usize = @intCast(st.size);
     const rc = linux.mmap(null, len, .{ .READ = true }, .{ .TYPE = .SHARED }, fd, 0);
     if (linux.errno(rc) != .SUCCESS) return error.Mmap;
     const map: [*]align(std.heap.page_size_min) const u8 = @ptrFromInt(rc);
@@ -271,6 +274,7 @@ pub fn open(f: *File, path: [*:0]const u8) !void {
     _ = linux.madvise(@ptrFromInt(rc), len, linux.MADV.RANDOM);
     errdefer _ = linux.munmap(map, len);
     try parse(f, map[0..len]);
+    f.mtime_ns = @as(i128, st.mtim.sec) * std.time.ns_per_s + st.mtim.nsec;
 }
 
 pub fn unmap(f: *File) void {

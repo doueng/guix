@@ -19,7 +19,9 @@ const proc = @import("proc.zig");
 const Engine = @import("engine.zig");
 const Pool = @import("pool.zig");
 const Hud = @import("hud.zig");
+const training = @import("capture.zig");
 const facts = @import("facts");
+const sys = @import("sys");
 
 fn countWords(text: []const u8) u64 {
     var count: u64 = 0;
@@ -37,7 +39,7 @@ fn countWords(text: []const u8) u64 {
 }
 
 /// Emit dictation metadata ONLY (:eko/span-ms, :eko/ane-active?, :eko/word-count).
-/// Strictly zero audio samples and zero transcript text are ever stored.
+/// Strictly zero audio samples and zero transcript text go to the fact ring.
 fn emitEkoFacts(span_ms: u64, ane_active: bool, word_count: u64) void {
     if (std.c.getenv("VIRKE_FACTS_DISABLE")) |v| {
         if (std.mem.eql(u8, std.mem.span(v), "1")) return;
@@ -61,8 +63,10 @@ fn cstr(comptime s: []const u8) [*:0]const u8 {
 const pw_record = cstr(options.pw_record);
 const wtype = cstr(options.wtype);
 
-/// The control protocol: the client sends one byte, the session answers
-/// with one status byte and, for `print`, the text, then closes.
+/// The control protocol: the client sends one command byte and a capture
+/// directory ended by a NUL (nothing before it: whatever the start chose);
+/// the session answers with one status byte and, for `print`, the text,
+/// then closes.
 pub const Command = enum(u8) {
     /// Stop and type the text into the focused window.
     stop = 's',
@@ -141,9 +145,30 @@ fn typeText(text: []const u8) !void {
     if (status != 0) return error.TyperFailed;
 }
 
+/// The bytes up to a NUL, or null when they do not come within 200 ms.
+fn readDir(client: proc.fd_t) ?training.Dir {
+    var d: training.Dir = .{};
+    const deadline = proc.now() + 200 * std.time.ns_per_ms;
+    while (d.len < d.buf.len) {
+        const t = proc.now();
+        if (t >= deadline) return null;
+        var fds = [_]linux.pollfd{.{ .fd = client, .events = linux.POLL.IN }};
+        if (linux.poll(&fds, 1, @intCast((deadline - t) / std.time.ns_per_ms + 1)) != 1) return null;
+        const n = proc.read(client, d.buf[d.len..]) catch return null;
+        if (n == 0) return null;
+        if (std.mem.indexOfScalar(u8, d.buf[d.len..][0..n], 0)) |end| {
+            d.len += end;
+            return d;
+        }
+        d.len += n;
+    }
+    return null;
+}
+
 /// The session: `listener` is the bound, listening control socket.
+/// `start_dir` is where to keep the clip, unless the stop names another.
 /// Returns the process exit status.
-pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8) u8 {
+pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8, start_dir: *const training.Dir) u8 {
     const t_start = proc.now();
     const recorder = proc.spawn(recorderArgv(), true) catch |e| {
         log("eko: recorder: {t}", .{e});
@@ -162,6 +187,7 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
     var t_first: u64 = 0;
     var client: proc.fd_t = -1;
     var command: Command = .stop;
+    var capture_dir = start_dir.*;
     var t_stop: u64 = 0;
     var recorder_open = true;
 
@@ -222,6 +248,10 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
     proc.close(recorder.out);
     _ = proc.wait(recorder.pid);
 
+    if (client >= 0) if (readDir(client)) |d| if (d.len > 0) {
+        capture_dir = d;
+    };
+
     const samples = got / 2;
     const lag_ms: i64 = if (t_first == 0) 0 else @as(i64, @intCast((t_stop - t_start) / std.time.ns_per_ms)) - @as(i64, @intCast(samples / 16));
     for (capture[0..samples], pcm[0..samples]) |s, *f| f.* = @as(f32, @floatFromInt(s)) / 32768.0;
@@ -248,6 +278,12 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
     const t_typed = proc.now();
     hud.hide();
     reply(client, status, if (command == .print) text else "");
+    if (capture_dir.len > 0 and text.len > 0) training.save(capture_dir.slice(), .{
+        .samples = capture[0..samples],
+        .text = text,
+        .model = std.fs.path.basename(std.mem.span(model)),
+        .unix_ns = sys.nanoTimestamp(),
+    }) catch |e| log("eko: capture to {s}: {t}", .{ capture_dir.slice(), e });
     const tm = engine.timing;
     emitEkoFacts((t_done - t_stop) / std.time.ns_per_ms, tm.ane, countWords(text));
     log("eko: {d:.2}s audio, first sample {d}ms after start, lag {d}ms, load+prefault {d}ms, mel {d}ms, encode {d}ms ({s}), decode {d}ms, stop to text {d}ms, to typed {d}ms, {d} bytes", .{

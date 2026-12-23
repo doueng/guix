@@ -1,5 +1,5 @@
 //! Parakeet Unified EN 0.6B: a FastConformer encoder (dw-striding x8
-//! subsampling, 24 macaron blocks with relative-position attention) and an
+//! subsampling, up to 24 macaron blocks with relative-position attention) and an
 //! RNN-T head (2-layer LSTM predictor, joint), computed offline over the
 //! whole recording with full attention, as Hex does without live text.
 //!
@@ -19,7 +19,7 @@ const H = limits.n_heads;
 const DH = limits.d_head;
 const FF = limits.d_ff;
 const C = limits.sub_channels;
-const L = limits.n_layers;
+const L = limits.max_layers;
 const PH = limits.pred_hidden;
 const JH = limits.joint_hidden;
 const V = limits.vocab;
@@ -74,6 +74,8 @@ pub const Model = struct {
     conv6_b: []const f32,
     pre_out: k.Q8Weight,
     pre_out_b: []const f32,
+    /// blocks[0..n_layers] are bound; the rest are undefined.
+    n_layers: usize,
     blocks: [L]Block,
     embed: k.Q8Weight,
     lstm_wx: [limits.pred_layers]k.Q8Weight,
@@ -126,6 +128,27 @@ fn expectInt(f: *const gguf.File, key: []const u8, want: i64) LoadError!void {
     if (v.int() != want) return error.WrongModel;
 }
 
+/// How many encoder blocks the file holds. `parakeet.encoder.layers` is
+/// what tools/voice/gguf_prune_pack.py writes and
+/// `stt.parakeet.encoder.n_layers` what transcribe.cpp's converter does; a
+/// file where the two disagree was half edited, so it is refused. Without
+/// either, the blocks themselves are counted.
+fn layerCount(f: *const gguf.File) LoadError!usize {
+    const ours = f.get("parakeet.encoder.layers");
+    const converter = f.get("stt.parakeet.encoder.n_layers");
+    const n: i64 = if (ours orelse converter) |v|
+        v.int() orelse return error.WrongModel
+    else blk: {
+        var i: usize = 0;
+        // One past the limit, so a deeper model is refused, not cut short.
+        while (i <= L) : (i += 1) _ = tensor(f, "enc.blocks.{d}.norm_ff1.weight", .{i}) catch break;
+        break :blk @intCast(i);
+    };
+    if (converter) |v| if (v.int() != n) return error.WrongModel;
+    if (n < 1 or n > L) return error.WrongModel;
+    return @intCast(n);
+}
+
 /// Binds every weight of the mapped file, checking the architecture is
 /// the one eko computes. Touches only the small tensors it derives from.
 pub fn load(m: *Model, f: *const gguf.File) LoadError!void {
@@ -133,7 +156,7 @@ pub fn load(m: *Model, f: *const gguf.File) LoadError!void {
     if (!std.mem.eql(u8, arch, "parakeet")) return error.WrongModel;
     const head = (f.get("stt.parakeet.head_kind") orelse return error.WrongModel).string() orelse "";
     if (!std.mem.eql(u8, head, "rnnt")) return error.WrongModel;
-    try expectInt(f, "stt.parakeet.encoder.n_layers", L);
+    m.n_layers = try layerCount(f);
     try expectInt(f, "stt.parakeet.encoder.d_model", D);
     try expectInt(f, "stt.parakeet.encoder.n_heads", H);
     try expectInt(f, "stt.parakeet.encoder.d_ff", FF);
@@ -164,7 +187,7 @@ pub fn load(m: *Model, f: *const gguf.File) LoadError!void {
     m.pre_out = try q8(f, D, C * limits.sub_freq, "enc.pre_encode.out.weight", .{});
     m.pre_out_b = try f32s(f, D, "enc.pre_encode.out.bias", .{});
 
-    for (&m.blocks, 0..) |*b, i| {
+    for (m.blocks[0..m.n_layers], 0..) |*b, i| {
         const p = "enc.blocks.{d}.";
         b.norm_ff1 = .{ try f32s(f, D, p ++ "norm_ff1.weight", .{i}), try f32s(f, D, p ++ "norm_ff1.bias", .{i}) };
         b.ff1_w1 = try q8(f, FF, D, p ++ "ff1.linear1.weight", .{i});
@@ -703,7 +726,7 @@ pub fn encode(m: *const Model, w: *Work, pool: *Pool, n_mel: usize) usize {
         std.log.warn("ane-d failed; encoding on the CPU", .{});
     }
     preEncode(m, w, pool, n_mel, T);
-    for (&m.blocks) |*b| block(pool, w, b, T);
+    for (m.blocks[0..m.n_layers]) |*b| block(pool, w, b, T);
     return T;
 }
 
@@ -723,7 +746,7 @@ fn preEncode(m: *const Model, w: *Work, pool: *Pool, n_mel: usize, T: usize) voi
 /// The programs of one block, in ane-d's matrix table at block * per_block.
 const AneMat = enum(u16) { ff1_up0, ff1_up1, ff1_dn0, ff1_dn1, q, k, v, o, pos, pw1, pw2, ff2_up0, ff2_up1, ff2_dn0, ff2_dn1 };
 pub const ane_per_block = @typeInfo(AneMat).@"enum".field_names.len;
-pub const ane_mats = L * ane_per_block;
+pub const max_ane_mats = L * ane_per_block;
 
 fn aneId(block_index: usize, mat: AneMat) u16 {
     return @intCast(block_index * ane_per_block + @intFromEnum(mat));
@@ -732,7 +755,8 @@ fn aneId(block_index: usize, mat: AneMat) u16 {
 /// Where each encoder matrix lives in the mapped GGUF, for ane-d: the
 /// d_ff-wide ones split in two (column halves of W for the up
 /// projections, row halves for the down ones, which eko sums).
-pub fn aneMats(m: *const Model, out: *[ane_mats]ane.Mat) void {
+/// Fills and returns the n_layers * ane_per_block entries of `out` in use.
+pub fn aneMats(m: *const Model, out: *[max_ane_mats]ane.Mat) []const ane.Mat {
     const base = @intFromPtr(m.file.map.ptr);
     const Src = struct {
         fn q8(b0: usize, wt: k.Q8Weight, row0: usize, col0: u32, shape: ane.Shape) ane.Mat {
@@ -743,7 +767,7 @@ pub fn aneMats(m: *const Model, out: *[ane_mats]ane.Mat) void {
             return .{ .offset = @intFromPtr(wt.data.ptr) - b0, .row_bytes = wt.cols * 2, .kind = .f16, .shape = shape, .col0 = 0 };
         }
     };
-    for (&m.blocks, 0..) |*b, i| {
+    for (m.blocks[0..m.n_layers], 0..) |*b, i| {
         const o = out[i * ane_per_block ..][0..ane_per_block];
         o[@intFromEnum(AneMat.ff1_up0)] = Src.q8(base, b.ff1_w1, 0, 0, .k1024_n2048);
         o[@intFromEnum(AneMat.ff1_up1)] = Src.q8(base, b.ff1_w1, FF / 2, 0, .k1024_n2048);
@@ -761,6 +785,7 @@ pub fn aneMats(m: *const Model, out: *[ane_mats]ane.Mat) void {
         o[@intFromEnum(AneMat.ff2_dn0)] = Src.q8(base, b.ff2_w2, 0, 0, .k2048_n1024);
         o[@intFromEnum(AneMat.ff2_dn1)] = Src.q8(base, b.ff2_w2, 0, FF / 2, .k2048_n1024);
     }
+    return out[0 .. m.n_layers * ane_per_block];
 }
 
 /// One output of a run: program `mat` into buffer `out` (n wide), then
@@ -888,7 +913,7 @@ fn blockAne(pool: *Pool, w: *Work, b: *const Block, bi: usize, T: usize) bool {
 }
 
 fn encodeAne(m: *const Model, w: *Work, pool: *Pool, T: usize) bool {
-    for (&m.blocks, 0..) |*b, i| if (!blockAne(pool, w, b, i, T)) return false;
+    for (m.blocks[0..m.n_layers], 0..) |*b, i| if (!blockAne(pool, w, b, i, T)) return false;
     for (w.x[0 .. T * D]) |v| if (!std.math.isFinite(v)) return false;
     return true;
 }
@@ -1000,4 +1025,109 @@ pub fn detokenize(m: *const Model, ids: []const u16, out: []u8) []const u8 {
         }
     }
     return out[0..n];
+}
+
+/// A GGUF image with only what layerCount reads, written by hand so the
+/// parser under test is not also the oracle.
+const TestGguf = struct {
+    buf: [16 * 1024]u8 align(std.heap.page_size_min) = undefined,
+    len: usize = 0,
+
+    fn put(g: *TestGguf, bytes: []const u8) void {
+        @memcpy(g.buf[g.len..][0..bytes.len], bytes);
+        g.len += bytes.len;
+    }
+    fn int(g: *TestGguf, comptime T: type, v: T) void {
+        g.put(std.mem.asBytes(&std.mem.nativeToLittle(T, v)));
+    }
+    fn str(g: *TestGguf, s: []const u8) void {
+        g.int(u64, s.len);
+        g.put(s);
+    }
+    /// Key KEY of a type drawn from those a writer may choose for a count.
+    fn key(g: *TestGguf, r: std.Random, name: []const u8, v: u64) void {
+        g.str(name);
+        if (v > std.math.maxInt(u32) or r.boolean()) {
+            g.int(u32, @intFromEnum(gguf.ValueType.u64));
+            g.int(u64, v);
+        } else {
+            g.int(u32, @intFromEnum(gguf.ValueType.u32));
+            g.int(u32, @intCast(v));
+        }
+    }
+};
+
+test "a file's depth is what it was written with, or the file is refused" {
+    const prop = @import("prop.zig");
+    const Kind = enum { both_keys, our_key, converter_key, no_key, no_key_gap, keys_disagree, key_not_a_number };
+    const ours = "parakeet.encoder.layers";
+    const converter = "stt.parakeet.encoder.n_layers";
+    const depths = [_]u64{ 0, 1, 2, 12, 16, L - 1, L, L + 1, 2 * L, std.math.maxInt(u32), std.math.maxInt(i64), std.math.maxInt(u64) };
+
+    const seed = prop.seed();
+    var prng: std.Random.DefaultPrng = .init(seed);
+    const r = prng.random();
+    var kinds: std.enums.EnumArray(Kind, usize) = .initFill(0);
+    const Outcome = enum { accepted, refused };
+    var outcomes: std.enums.EnumArray(Outcome, usize) = .initFill(0);
+    var f: gguf.File = undefined;
+    for (0..2000) |case| {
+        errdefer prop.report("layerCount", seed, case);
+        const kind = r.enumValue(Kind);
+        const counted = kind == .no_key or kind == .no_key_gap;
+        const depth: u64 = if (r.uintLessThan(u8, 4) == 0) r.uintAtMost(u64, L + 2) else depths[r.uintLessThan(usize, if (counted) 9 else depths.len)];
+        // With a key the blocks play no part here (load binds them next).
+        const blocks: u64 = if (counted) depth else r.uintAtMost(u64, L + 1);
+        const strays: u64 = if (kind == .no_key_gap) r.intRangeAtMost(u64, 1, 4) else 0;
+
+        var g: TestGguf = .{};
+        g.put("GGUF");
+        g.int(u32, 3);
+        g.int(u64, blocks + strays);
+        g.int(u64, switch (kind) {
+            .both_keys, .keys_disagree => 2,
+            .no_key, .no_key_gap => 0,
+            else => 1,
+        });
+        switch (kind) {
+            .both_keys => {
+                g.key(r, ours, depth);
+                g.key(r, converter, depth);
+            },
+            .keys_disagree => {
+                g.key(r, ours, depth);
+                g.key(r, converter, if (depth == 0) L else depth - 1);
+            },
+            .our_key => g.key(r, ours, depth),
+            .converter_key => g.key(r, converter, depth),
+            .key_not_a_number => {
+                g.str(if (r.boolean()) ours else converter);
+                g.int(u32, @intFromEnum(gguf.ValueType.string));
+                g.str("12");
+            },
+            .no_key, .no_key_gap => {},
+        }
+        for (0..blocks + strays) |i| {
+            var name: [64]u8 = undefined;
+            g.str(try std.fmt.bufPrint(&name, "enc.blocks.{d}.norm_ff1.weight", .{if (i < blocks) i else i + 1}));
+            g.int(u32, 1);
+            g.int(u64, 0);
+            g.int(u32, @intFromEnum(gguf.TensorType.f32));
+            g.int(u64, 0);
+        }
+        g.len = std.mem.alignForward(usize, g.len, 32);
+        try gguf.parse(&f, g.buf[0..g.len]);
+
+        const readable = kind != .keys_disagree and kind != .key_not_a_number;
+        kinds.getPtr(kind).* += 1;
+        if (readable and depth >= 1 and depth <= 24) {
+            outcomes.getPtr(.accepted).* += 1;
+            try std.testing.expectEqual(depth, try layerCount(&f));
+        } else {
+            outcomes.getPtr(.refused).* += 1;
+            try std.testing.expectError(error.WrongModel, layerCount(&f));
+        }
+    }
+    try prop.expectReached(Kind, kinds);
+    try prop.expectReached(Outcome, outcomes);
 }

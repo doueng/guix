@@ -7,6 +7,7 @@ const Engine = @import("engine.zig");
 const Pool = @import("pool.zig");
 const control = @import("control.zig");
 const session = @import("session.zig");
+const capture = @import("capture.zig");
 
 var engine: Engine = .{};
 var model_file: gguf.File = undefined;
@@ -85,14 +86,25 @@ pub fn main(init: std.process.Init.Minimal) !void {
     if (std.mem.eql(u8, cmd, "dictation")) {
         const action = args.next() orelse return usage();
         var print = false;
+        var capture_path: []const u8 = sys.getenv("EKO_CAPTURE_DIR") orelse "";
         while (args.next()) |a| {
-            if (std.mem.eql(u8, a, "--print")) print = true else return usage();
+            if (std.mem.eql(u8, a, "--print")) {
+                print = true;
+            } else if (std.mem.eql(u8, a, "--capture-dir")) {
+                capture_path = args.next() orelse return usage();
+                if (capture_path.len == 0) return usage();
+            } else return usage();
         }
-        if (std.mem.eql(u8, action, "start")) return control.start(modelPath());
+        // A bad directory must not cost the dictation: it runs uncaptured.
+        const dir = capture.Dir.from(capture_path) catch |e| bad: {
+            err("eko: not capturing: {t}\n", .{e});
+            break :bad capture.Dir{};
+        };
+        if (std.mem.eql(u8, action, "start")) return control.start(modelPath(), &dir);
         const result = if (std.mem.eql(u8, action, "stop"))
-            control.stop(if (print) .print else .stop)
+            control.stop(if (print) .print else .stop, &dir)
         else if (std.mem.eql(u8, action, "toggle"))
-            (try control.toggle(modelPath())) orelse return
+            (try control.toggle(modelPath(), &dir)) orelse return
         else
             return usage();
         if (print and result.exit == 0) out("{s}\n", .{result.text});
@@ -118,7 +130,7 @@ fn readFile(path: [:0]const u8) ![]const u8 {
 
 fn usage() void {
     out(
-        \\usage: eko dictation start|stop|toggle [--print]
+        \\usage: eko dictation start|stop|toggle [--print] [--capture-dir DIR]
         \\       eko transcribe FILE.wav...
         \\       eko inspect MODEL.gguf
         \\
@@ -138,4 +150,5 @@ test {
     _ = @import("hud.zig");
     _ = @import("tokens.zig");
     _ = @import("wayland.zig");
+    _ = capture;
 }

@@ -6,6 +6,7 @@ const std = @import("std");
 const linux = std.os.linux;
 const proc = @import("proc.zig");
 const session = @import("session.zig");
+const CaptureDir = @import("capture.zig").Dir;
 
 var path_buf: [108]u8 = undefined;
 
@@ -41,7 +42,7 @@ fn connect(path: [:0]const u8) ?proc.fd_t {
 
 /// Starts a session unless one is recording: binds the socket, then forks
 /// the session and returns, so a `stop` that follows finds it.
-pub fn start(model: [*:0]const u8) !void {
+pub fn start(model: [*:0]const u8, capture_dir: *const CaptureDir) !void {
     const path = socketPath();
     // Two starts at once: the lock lets one of them bind.
     var lock_path: [112]u8 = undefined;
@@ -69,7 +70,7 @@ pub fn start(model: [*:0]const u8) !void {
     _ = linux.setsid();
     proc.close(lock);
     redirectToLog();
-    std.c._exit(session.run(listener, path.ptr, model));
+    std.c._exit(session.run(listener, path.ptr, model, capture_dir));
 }
 
 /// Session logs: $XDG_STATE_HOME/eko/eko.log (one line per dictation),
@@ -109,7 +110,7 @@ var reply_buf: [@import("limits.zig").max_text_bytes + 1]u8 = undefined;
 /// Stops the session and waits for its answer. A press and its release
 /// run as two processes; on a quick tap the release may come first, so
 /// this waits up to 500 ms for a session to appear.
-pub fn stop(cmd: session.Command) StopResult {
+pub fn stop(cmd: session.Command, capture_dir: *const CaptureDir) StopResult {
     const path = socketPath();
     var waited: u32 = 0;
     const fd = while (true) {
@@ -119,7 +120,9 @@ pub fn stop(cmd: session.Command) StopResult {
         waited += 10;
     };
     defer proc.close(fd);
-    proc.writeAll(fd, &.{@intFromEnum(cmd)}) catch return .{ .exit = 1, .text = "" };
+    var request: [@sizeOf(CaptureDir) + 2]u8 = undefined;
+    const req = std.fmt.bufPrint(&request, "{c}{s}\x00", .{ @intFromEnum(cmd), capture_dir.slice() }) catch unreachable;
+    proc.writeAll(fd, req) catch return .{ .exit = 1, .text = "" };
     var n: usize = 0;
     while (n < reply_buf.len) {
         const got = proc.read(fd, reply_buf[n..]) catch break;
@@ -136,11 +139,11 @@ pub fn stop(cmd: session.Command) StopResult {
 }
 
 /// Stops a recording session, else starts one.
-pub fn toggle(model: [*:0]const u8) !?StopResult {
+pub fn toggle(model: [*:0]const u8, capture_dir: *const CaptureDir) !?StopResult {
     if (connect(socketPath())) |fd| {
         proc.close(fd);
-        return stop(.stop);
+        return stop(.stop, capture_dir);
     }
-    try start(model);
+    try start(model, capture_dir);
     return null;
 }
