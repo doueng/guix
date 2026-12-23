@@ -172,3 +172,53 @@
   (is (false? (c/snooze-due? 2000 1999)))
   (is (true? (c/snooze-due? 2000 2000)))
   (is (true? (c/snooze-due? -5 0)) "negative epochs compare as signed"))
+
+;; ---------------------------------------------------------------- gate, tier, mandate, ticket
+
+(deftest super-kernel-invariants
+  (testing "admit-trigger over every combination"
+    (doseq [listening [false true]
+            actor [false true]
+            explicit [false true]
+            mode c/accept-modes
+            rule [false true]
+            :let [v (c/admit-trigger {:source-listening listening :actor-allowed actor
+                                      :is-explicit explicit :accept-mode mode :has-matching-rule rule})]]
+      (when-not listening (is (= :reject v)))
+      (when (and listening explicit actor) (is (= :admit-explicit v)))
+      (when (and explicit (not actor)) (is (= :reject v)))
+      (when (and (not explicit) (= :off mode)) (is (= :reject v)))
+      (when (and (not explicit) (= :observe mode)) (is (not= :admit-inferred v)))
+      (when (= :admit-inferred v) (is (and listening (not explicit) rule (= :auto mode))))))
+
+  (testing "classify-tier over every combination"
+    (doseq [ed [false true] es [false true] rb [false true]
+            ja [false true] js [false true] jc [false true]
+            :let [t (c/classify-tier {:explicit-design ed :explicit-small es :repo-default-big rb
+                                      :jev-available ja :jev-says-small js :jev-confident jc})]]
+      (is (#{:big-design :small-project} t))
+      (when ed (is (= :big-design t)))
+      (when (and (not ed) es) (is (= :small-project t)))
+      (when (and (not es) rb (not (and ja jc))) (is (= :big-design t)))))
+
+  (testing "can-dispatch-assignment Neon Design Law over every combination"
+    (doseq [ms c/mandate-statuses mt c/mandate-tiers da [false true]
+            er c/executor-roles pv [false true] sm [false true]
+            :let [r (c/can-dispatch-assignment {:mandate-status ms :mandate-tier mt :design-approved da
+                                                :executor-role er :policy-valid pv :spec-match sm})]]
+      (when (not= :active ms) (is (= {:error :mandate-inactive} r)))
+      (when (and (= :active ms) (not pv)) (is (= {:error :policy-drift} r)))
+      (when (and (= :opus-implementer er) (= :big-design mt) (:ok r))
+        (is (and (= :active ms) pv da sm)))
+      (when (and (= :opus-implementer er) (= :implementation mt) (:ok r))
+        (is sm))))
+
+  (testing "step-ticket invariants over every combination"
+    (doseq [p c/ticket-phases ev c/ticket-events owner [false true]
+            :let [r (c/step-ticket {:phase p :event ev :owner-confirmed owner})]]
+      (when (= :stopped p) (is (:error r)))
+      (when (and (= :owner-stop ev) (not owner)) (is (:error r)))
+      (when (and (= :approve-design ev) (not owner)) (is (:error r)))
+      (when (and (= :implementing p) (= :design-gap ev)) (is (= {:ok :designing} r)))
+      (when (and (= :awaiting-design-approval p) (= :implementing (:ok r)))
+        (is (and (= :approve-design ev) owner))))))

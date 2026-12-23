@@ -13,8 +13,39 @@
 (defenum CardState u8 [:open :drafted :dispatched :resolved :dismissed :deferred])
 (defenum Action u8 [:pick :edit-draft :approve :send :accept :defer-card :dismiss])
 (defenum WorkState u8 [:idle :queued :working :waiting :done :failed :cancelled])
+(defenum AcceptMode u8 [:off :observe :auto])
+(defenum AdmitVerdict u8 [:admit-explicit :admit-inferred :observe-only :reject])
+(defenum MandateTier u8 [:big-design :small-project :implementation])
+(defenum MandateStatus u8 [:active :withdrawn :revoked])
+(defenum ExecutorRole u8 [:neon-architect :opus-implementer :local-owner])
+(defenum TicketPhase u8 [:intake :designing :awaiting-design-approval :implementing :verifying :done :stopped :failed])
+(defenum TicketEvent u8 [:start-design :propose-design :approve-design :start-impl :design-gap :finish-impl :pass-verify :fail-ticket :owner-stop])
 
-(deferror CoreErr [:NotOpen :StaleVersion :ApprovalRequired :AlreadyDispatched :InvalidAction])
+(deferror CoreErr [:NotOpen :StaleVersion :ApprovalRequired :AlreadyDispatched :InvalidAction
+                   :DesignApprovalRequired :MandateInactive :PolicyDrift :SpecMismatch :InvalidTransition])
+
+(defstruct TriggerGate
+  [^bool source-listening
+   ^bool actor-allowed
+   ^bool is-explicit
+   ^AcceptMode accept-mode
+   ^bool has-matching-rule])
+
+(defstruct TierSignals
+  [^bool explicit-design
+   ^bool explicit-small
+   ^bool repo-default-big
+   ^bool jev-available
+   ^bool jev-says-small
+   ^bool jev-confident])
+
+(defstruct DispatchCheck
+  [^MandateStatus mandate-status
+   ^MandateTier mandate-tier
+   ^bool design-approved
+   ^ExecutorRole executor-role
+   ^bool policy-valid
+   ^bool spec-match])
 
 (defstruct ThreadFlags
   [^bool has-blocking-card
@@ -217,15 +248,198 @@
              :due-at-deadline (= % (and has-snooze (<= snooze-until-ms now-ms)))}}
   (and has-snooze (<= snooze-until-ms now-ms)))
 
+;; ---------------------------------------------------------------- gate, tier, mandate, ticket
+
+(defn ^:total ^AdmitVerdict admit-trigger [^TriggerGate g]
+  {:ensures {:not-listening-rejects (or (. g :source-listening) (= % :reject))
+             :explicit-needs-actor (or (not (. g :is-explicit))
+                                       (= (= % :admit-explicit)
+                                          (and (. g :source-listening) (. g :actor-allowed))))
+             :explicit-admits-in-all-modes (or (not (and (. g :source-listening)
+                                                         (. g :is-explicit)
+                                                         (. g :actor-allowed)))
+                                               (= % :admit-explicit))
+             :off-blocks-inferred (or (. g :is-explicit)
+                                      (not= (. g :accept-mode) :off)
+                                      (= % :reject))
+             :observe-never-admits-inferred (or (. g :is-explicit)
+                                                (not= (. g :accept-mode) :observe)
+                                                (not= % :admit-inferred))
+             :inferred-needs-rule-and-auto (or (not= % :admit-inferred)
+                                               (and (. g :source-listening)
+                                                    (not (. g :is-explicit))
+                                                    (. g :has-matching-rule)
+                                                    (= (. g :accept-mode) :auto)))}}
+  (cond
+    (not (. g :source-listening)) :reject
+    (. g :is-explicit) (if (. g :actor-allowed) :admit-explicit :reject)
+    (not (. g :has-matching-rule)) :reject
+    :else (match (. g :accept-mode)
+            :off :reject
+            :observe :observe-only
+            :auto :admit-inferred)))
+
+(defn ^:total ^MandateTier classify-tier [^TierSignals s]
+  {:ensures {:explicit-design-wins (or (not (. s :explicit-design)) (= % :big-design))
+             :explicit-small-when-not-design (or (. s :explicit-design)
+                                                 (not (. s :explicit-small))
+                                                 (= % :small-project))
+             :never-returns-implementation (not= % :implementation)
+             :jev-uncertain-preserves-big-repo (or (. s :explicit-small)
+                                                   (not (. s :repo-default-big))
+                                                   (and (. s :jev-available) (. s :jev-confident))
+                                                   (= % :big-design))
+             :jev-confident-design-wins (or (. s :explicit-small)
+                                            (not (and (. s :jev-available)
+                                                      (. s :jev-confident)
+                                                      (not (. s :jev-says-small))))
+                                            (= % :big-design))}}
+  (cond
+    (. s :explicit-design) :big-design
+    (. s :explicit-small) :small-project
+    (and (. s :jev-available) (. s :jev-confident)) (if (. s :jev-says-small) :small-project :big-design)
+    (. s :repo-default-big) :big-design
+    :else :small-project))
+
+(defn ^:total ^(! bool CoreErr) can-dispatch-assignment [^DispatchCheck d]
+  {:ensures {:inactive-mandate-refused (or (= (. d :mandate-status) :active)
+                                           (match % :ok false [:err e] (= e :MandateInactive)))
+             :policy-drift-refused (or (not= (. d :mandate-status) :active)
+                                       (. d :policy-valid)
+                                       (match % :ok false [:err e] (= e :PolicyDrift)))
+             :neon-design-law (or (not= (. d :executor-role) :opus-implementer)
+                                  (not= (. d :mandate-tier) :big-design)
+                                  (match %
+                                    [:ok _] (and (. d :design-approved)
+                                                 (. d :spec-match)
+                                                 (= (. d :mandate-status) :active)
+                                                 (. d :policy-valid))
+                                    :err true))
+             :impl-needs-spec-match (or (not= (. d :executor-role) :opus-implementer)
+                                        (not= (. d :mandate-tier) :implementation)
+                                        (match % [:ok _] (. d :spec-match) :err true))
+             :small-project-opus-allowed (or (not (and (= (. d :mandate-status) :active)
+                                                       (. d :policy-valid)
+                                                       (= (. d :executor-role) :opus-implementer)
+                                                       (= (. d :mandate-tier) :small-project)))
+                                             (match % [:ok b] b :err false))}}
+  (cond
+    (not= (. d :mandate-status) :active) (err :MandateInactive)
+    (not (. d :policy-valid)) (err :PolicyDrift)
+    :else (match (. d :executor-role)
+            :neon-architect (ok true)
+            :local-owner (ok true)
+            :opus-implementer (match (. d :mandate-tier)
+                                :small-project (ok true)
+                                :big-design (cond
+                                              (not (. d :design-approved)) (err :DesignApprovalRequired)
+                                              (not (. d :spec-match)) (err :SpecMismatch)
+                                              :else (ok true))
+                                :implementation (if (. d :spec-match)
+                                                  (ok true)
+                                                  (err :SpecMismatch))))))
+
+(defn ^:total ^(! TicketPhase CoreErr) step-ticket [^TicketPhase p ^TicketEvent ev ^bool owner-confirmed]
+  {:ensures {:stopped-is-terminal (or (not= p :stopped) (match % :ok false :err true))
+             :owner-stop-needs-owner (or (not= ev :owner-stop) owner-confirmed (match % :ok false :err true))
+             :approve-design-needs-owner (or (not= ev :approve-design) owner-confirmed (match % :ok false :err true))
+             :design-gap-returns-to-designing (or (not= p :implementing)
+                                                  (not= ev :design-gap)
+                                                  (match % [:ok n] (= n :designing) :err false))
+             :approval-to-impl-only-by-owner-approve (or (not= p :awaiting-design-approval)
+                                                         (match %
+                                                           [:ok n] (or (not= n :implementing)
+                                                                       (and (= ev :approve-design) owner-confirmed))
+                                                           :err true))}}
+  (cond
+    (= p :stopped) (err :InvalidTransition)
+    (= ev :owner-stop) (if owner-confirmed (ok :stopped) (err :ApprovalRequired))
+    :else (match p
+            :intake (match ev
+                      :start-design (ok :designing)
+                      :start-impl (ok :implementing)
+                      :fail-ticket (ok :failed)
+                      :propose-design (err :InvalidTransition)
+                      :approve-design (err :InvalidTransition)
+                      :design-gap (err :InvalidTransition)
+                      :finish-impl (err :InvalidTransition)
+                      :pass-verify (err :InvalidTransition)
+                      :owner-stop (err :InvalidTransition))
+            :designing (match ev
+                         :propose-design (ok :awaiting-design-approval)
+                         :fail-ticket (ok :failed)
+                         :start-design (err :InvalidTransition)
+                         :approve-design (err :InvalidTransition)
+                         :start-impl (err :InvalidTransition)
+                         :design-gap (err :InvalidTransition)
+                         :finish-impl (err :InvalidTransition)
+                         :pass-verify (err :InvalidTransition)
+                         :owner-stop (err :InvalidTransition))
+            :awaiting-design-approval (match ev
+                                        :approve-design (if owner-confirmed (ok :implementing) (err :ApprovalRequired))
+                                        :start-design (ok :designing)
+                                        :fail-ticket (ok :failed)
+                                        :propose-design (err :InvalidTransition)
+                                        :start-impl (err :InvalidTransition)
+                                        :design-gap (err :InvalidTransition)
+                                        :finish-impl (err :InvalidTransition)
+                                        :pass-verify (err :InvalidTransition)
+                                        :owner-stop (err :InvalidTransition))
+            :implementing (match ev
+                            :design-gap (ok :designing)
+                            :finish-impl (ok :verifying)
+                            :fail-ticket (ok :failed)
+                            :start-design (err :InvalidTransition)
+                            :propose-design (err :InvalidTransition)
+                            :approve-design (err :InvalidTransition)
+                            :start-impl (err :InvalidTransition)
+                            :pass-verify (err :InvalidTransition)
+                            :owner-stop (err :InvalidTransition))
+            :verifying (match ev
+                         :pass-verify (ok :done)
+                         :start-impl (ok :implementing)
+                         :design-gap (ok :designing)
+                         :fail-ticket (ok :failed)
+                         :start-design (err :InvalidTransition)
+                         :propose-design (err :InvalidTransition)
+                         :approve-design (err :InvalidTransition)
+                         :finish-impl (err :InvalidTransition)
+                         :owner-stop (err :InvalidTransition))
+            :done (match ev
+                    :start-design (ok :designing)
+                    :start-impl (ok :implementing)
+                    :propose-design (err :InvalidTransition)
+                    :approve-design (err :InvalidTransition)
+                    :design-gap (err :InvalidTransition)
+                    :finish-impl (err :InvalidTransition)
+                    :pass-verify (err :InvalidTransition)
+                    :fail-ticket (err :InvalidTransition)
+                    :owner-stop (err :InvalidTransition))
+            :failed (match ev
+                      :start-design (ok :designing)
+                      :start-impl (ok :implementing)
+                      :propose-design (err :InvalidTransition)
+                      :approve-design (err :InvalidTransition)
+                      :design-gap (err :InvalidTransition)
+                      :finish-impl (err :InvalidTransition)
+                      :pass-verify (err :InvalidTransition)
+                      :fail-ticket (err :InvalidTransition)
+                      :owner-stop (err :InvalidTransition))
+            :stopped (err :InvalidTransition))))
+
 ;; ---------------------------------------------------------------- main
 
 ;; malm check and malm run need a program entry; a module keeps it private.
 ;; It returns 0 when an archived, snoozed thread with a blocking card still
-;; needs a decision and an unconfirmed send is refused.
+;; needs a decision, an unconfirmed send is refused, and Opus is blocked from
+;; unapproved big-design work.
 (defn- ^u8 main []
   (let [f (ThreadFlags true false false :idle false false true false true)
         bucket-ok (= (classify-bucket f) :needs-decision)
         send-refused (match (step-card :open :choice :send 1u64 1u64 false)
                        :ok false
-                       [:err e] (= e :ApprovalRequired))]
-    (if (and bucket-ok send-refused) 0u8 1u8)))
+                       [:err e] (= e :ApprovalRequired))
+        opus-blocked (match (can-dispatch-assignment (DispatchCheck :active :big-design false :opus-implementer true true))
+                       :ok false
+                       [:err e] (= e :DesignApprovalRequired))]
+    (if (and bucket-ok send-refused opus-blocked) 0u8 1u8)))

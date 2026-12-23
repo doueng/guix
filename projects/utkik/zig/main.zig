@@ -9,6 +9,10 @@
 //!   step S K A EXPECTED CURRENT OWNER -> CardState code or a negative error code
 //!   unread MILESTONE READ             -> 0/1
 //!   snooze HAS UNTIL-MS NOW-MS        -> 0/1
+//!   admit L A E MODE RULE             -> AdmitVerdict code
+//!   tier ED ES RB JA JS JC            -> MandateTier code
+//!   dispatch MS MT DA ER PV SM        -> 1 or a negative error code
+//!   ticket P EV OWNER                 -> TicketPhase code or a negative error code
 //!
 //! Codes are those of ffi.zig; a line that does not parse answers err_malformed.
 //! It exits 0 at end of input.
@@ -80,6 +84,30 @@ fn answerOr(line: []const u8) !i64 {
         const has = try a.flag();
         const until = try a.int(i64);
         break :blk @intFromBool(ffi.utkik_is_snooze_due(has, until, try a.int(i64)));
+    } else if (std.mem.eql(u8, op, "admit")) blk: {
+        const l = try a.flag();
+        const actor = try a.flag();
+        const expl = try a.flag();
+        const mode = try a.int(u8);
+        break :blk ffi.utkik_admit_trigger(l, actor, expl, mode, try a.flag());
+    } else if (std.mem.eql(u8, op, "tier")) blk: {
+        const ed = try a.flag();
+        const es = try a.flag();
+        const rb = try a.flag();
+        const ja = try a.flag();
+        const js = try a.flag();
+        break :blk ffi.utkik_classify_tier(ed, es, rb, ja, js, try a.flag());
+    } else if (std.mem.eql(u8, op, "dispatch")) blk: {
+        const ms = try a.int(u8);
+        const mt = try a.int(u8);
+        const da = try a.flag();
+        const er = try a.int(u8);
+        const pv = try a.flag();
+        break :blk ffi.utkik_can_dispatch_assignment(ms, mt, da, er, pv, try a.flag());
+    } else if (std.mem.eql(u8, op, "ticket")) blk: {
+        const p = try a.int(u8);
+        const ev = try a.int(u8);
+        break :blk ffi.utkik_step_ticket(p, ev, try a.flag());
     } else return error.Malformed;
     try a.done();
     return r;
@@ -115,7 +143,7 @@ test {
 
 test "the protocol answers through the C ABI" {
     const t = std.testing;
-    try t.expectEqual(@as(i64, 1), answer("abi"));
+    try t.expectEqual(@as(i64, 2), answer("abi"));
     try t.expectEqual(@as(i64, 0), answer("bucket 1 0 0 0 0 0 1 0 1"));
     try t.expectEqual(@as(i64, 7), answer("bucket 0 0 0 0 0 0 0 0 1"));
     try t.expectEqual(@as(i64, 1002003), answer("rank 0 2 3"));
@@ -125,6 +153,10 @@ test "the protocol answers through the C ABI" {
     try t.expectEqual(ffi.err_bad_input, answer("step 9 0 3 5 5 1"));
     try t.expectEqual(@as(i64, 1), answer("unread 4 3"));
     try t.expectEqual(@as(i64, 1), answer("snooze 1 -5 0"));
+    try t.expectEqual(@as(i64, 2), answer("admit 1 0 0 1 1"));
+    try t.expectEqual(@as(i64, 0), answer("tier 0 0 1 1 1 0"));
+    try t.expectEqual(ffi.err_design_approval_required, answer("dispatch 0 0 0 1 1 1"));
+    try t.expectEqual(@as(i64, 1), answer("ticket 3 4 0"));
     try t.expectEqual(err_malformed, answer(""));
     try t.expectEqual(err_malformed, answer("step 0 0 3 5 5"));
     try t.expectEqual(err_malformed, answer("step 0 0 3 5 5 1 9"));

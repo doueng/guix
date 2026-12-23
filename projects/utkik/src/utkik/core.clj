@@ -17,7 +17,7 @@
           (io/file "build" "utkik-core")
           .getPath)))
 
-(def abi-version 1)
+(def abi-version 2)
 
 (defn- start []
   (when-not (.exists (io/file bin-path))
@@ -65,6 +65,10 @@
 (defn- c-step-card [& args] (apply call "step" args))
 (defn- c-unread [& args] (= 1 (apply call "unread" args)))
 (defn- c-snooze-due [& args] (= 1 (apply call "snooze" args)))
+(defn- c-admit-trigger [& args] (apply call "admit" args))
+(defn- c-classify-tier [& args] (apply call "tier" args))
+(defn- c-can-dispatch [& args] (apply call "dispatch" args))
+(defn- c-step-ticket [& args] (apply call "ticket" args))
 
 (let [have (c-abi-version)]
   (when-not (= abi-version have)
@@ -78,13 +82,25 @@
 (def card-states [:open :drafted :dispatched :resolved :dismissed :deferred])
 (def actions [:pick :edit-draft :approve :send :accept :defer :dismiss])
 (def work-states [:idle :queued :working :waiting :done :failed :cancelled])
+(def accept-modes [:off :observe :auto])
+(def admit-verdicts [:admit-explicit :admit-inferred :observe-only :reject])
+(def mandate-tiers [:big-design :small-project :implementation])
+(def mandate-statuses [:active :withdrawn :revoked])
+(def executor-roles [:neon-architect :opus-implementer :local-owner])
+(def ticket-phases [:intake :designing :awaiting-design-approval :implementing :verifying :done :stopped :failed])
+(def ticket-events [:start-design :propose-design :approve-design :start-impl :design-gap :finish-impl :pass-verify :fail-ticket :owner-stop])
 
 (def ^:private errors
   {-1 :not-open
    -2 :stale-version
    -3 :approval-required
    -4 :already-dispatched
-   -5 :invalid-action})
+   -5 :invalid-action
+   -6 :design-approval-required
+   -7 :mandate-inactive
+   -8 :policy-drift
+   -9 :spec-mismatch
+   -10 :invalid-transition})
 
 (defn- code-of
   "The u8 code of keyword k in enum values, or an ex-info naming the enum."
@@ -158,3 +174,50 @@
   "Whether a snooze (snooze-until-ms, nil for none) has run out at now-ms."
   [snooze-until-ms now-ms]
   (c-snooze-due (some? snooze-until-ms) (or snooze-until-ms 0) now-ms))
+
+(defn admit-trigger
+  "Deterministic trigger admission gate: :admit-explicit, :admit-inferred,
+  :observe-only, or :reject."
+  [{:keys [source-listening actor-allowed is-explicit accept-mode has-matching-rule]}]
+  (decode admit-verdicts
+          (c-admit-trigger (boolean source-listening)
+                           (boolean actor-allowed)
+                           (boolean is-explicit)
+                           (code-of :accept-mode accept-modes (or accept-mode :observe))
+                           (boolean has-matching-rule))))
+
+(defn classify-tier
+  "Deterministic + Jev work-tier classification: :big-design or :small-project."
+  [{:keys [explicit-design explicit-small repo-default-big jev-available jev-says-small jev-confident]}]
+  (decode mandate-tiers
+          (c-classify-tier (boolean explicit-design)
+                           (boolean explicit-small)
+                           (boolean repo-default-big)
+                           (boolean jev-available)
+                           (boolean jev-says-small)
+                           (boolean jev-confident))))
+
+(defn can-dispatch-assignment
+  "Whether an assignment may dispatch under its mandate: {:ok true} or
+  {:error kw}, enforcing the Neon design approval law, policy validity,
+  and spec hash matching."
+  [{:keys [mandate-status mandate-tier design-approved executor-role policy-valid spec-match]}]
+  (let [n (c-can-dispatch (code-of :mandate-status mandate-statuses mandate-status)
+                          (code-of :mandate-tier mandate-tiers mandate-tier)
+                          (boolean design-approved)
+                          (code-of :executor-role executor-roles executor-role)
+                          (boolean policy-valid)
+                          (boolean spec-match))]
+    (if-let [e (errors n)]
+      {:error e}
+      {:ok (= 1 n)})))
+
+(defn step-ticket
+  "Applies ticket event EV to phase PHASE: {:ok next-phase} or {:error kw}."
+  [{:keys [phase event owner-confirmed]}]
+  (let [n (c-step-ticket (code-of :ticket-phase ticket-phases phase)
+                         (code-of :ticket-event ticket-events event)
+                         (boolean owner-confirmed))]
+    (if-let [e (errors n)]
+      {:error e}
+      {:ok (decode ticket-phases n)})))
