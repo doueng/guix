@@ -116,7 +116,10 @@
       (wait-until "two panes" #(re-find #"\"id\":2" (:out (kctl "status"))) 10000)
       (kctl "input" "1" (.encodeToString (java.util.Base64/getEncoder) (.getBytes ^String seed-script "UTF-8")))
       (wait-until "the app" #(= 200 (:status (http/get (str "http://127.0.0.1:" port "/api/kaj/status") {:throw false}))) 60000)
-      (reset! chrome ((requiring-resolve 'varv.perf/chrome!) devtools))
+      ;; Bombadil sets the size but not the touch screen, and without one the
+      ;; page loads the desktop's look (index.html).
+      (reset! chrome ((requiring-resolve 'varv.perf/chrome!) devtools
+                      "--blink-settings=primaryHoverType=1,availableHoverTypes=1,primaryPointerType=2,availablePointerTypes=2"))
       (let [cmd [(bombadil-bin) "browser" "test-external"
                  "--remote-debugger" (str "http://127.0.0.1:" devtools) "--create-target"
                  "--width" "390" "--height" "844" "--device-scale-factor" "3"

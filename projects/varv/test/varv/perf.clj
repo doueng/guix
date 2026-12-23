@@ -54,13 +54,13 @@
                   result)))}))
 
 (defn- chrome!
-  "Start headless Chrome with DevTools on PORT. Returns {:process :profile}."
-  [port]
+  "Start headless Chrome with DevTools on PORT and FLAGS besides. Returns {:process :profile}."
+  [port & flags]
   (let [profile (str (fs/create-temp-dir {:prefix "varv-perf-chrome-"}))
         ;; Inside test-display (T200) Chrome runs headed on its hidden sway
         ;; display, painting as on a phone; elsewhere headless.
         headed? (some? (System/getenv "TEST_DISPLAY"))
-        proc (p/process {:out :discard :err :discard}
+        proc (apply p/process {:out :discard :err :discard}
                         ;; --filesystem keeps the profile on the host's /tmp, not in Flatpak's
                         ;; private /tmp on the runtime tmpfs, where stop! cannot reach it.
                         "flatpak" "run" "--socket=wayland" (str "--filesystem=" profile) "com.google.Chrome"
@@ -69,7 +69,7 @@
                         "--disable-renderer-backgrounding" "--disable-backgrounding-occluded-windows"
                         "--disable-background-timer-throttling"
                         "--no-default-browser-check" (str "--user-data-dir=" profile)
-                        (str "--remote-debugging-port=" port) "about:blank")]
+                        (str "--remote-debugging-port=" port) (concat flags ["about:blank"]))]
     ;; Flatpak Chrome can take many seconds to start on a busy machine.
     (loop [n 300]
       (cond (try (http/get (str "http://127.0.0.1:" port "/json/version")) (catch Exception _ nil)) nil
