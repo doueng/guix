@@ -61,7 +61,7 @@
 ;; Narrowed per-step inputs so editing docs, CSS, or unrelated scripts never
 ;; invalidates every step.
 (def parinfer-inputs
-  {:sources [[root "**/*.{clj,cljs,cljc,bb,edn}"]
+  {:sources [[root "**.{clj,cljs,cljc,bb,edn}"]
              [guix "desktop/build/checks/parinfer.bb"]]
    :extra #(str (which "snabb"))})
 
@@ -86,7 +86,7 @@
 ;; whole-code-tree fast-path key excluding docs/README/evidence so unchanged
 ;; checkouts finish in milliseconds without booting test_runner.
 (def unit-inputs
-  {:sources (into [[root "src/**"] [root "test/**"] [root "config/**"] [root "dev/**"]
+  {:sources (into [[root "src/**"] [root "test/**"] [root "bin/**"] [root "config/**"] [root "dev/**"]
                    [root "principles/**"] [root "verify/quint/**"] [root "bb.edn"] [root "check.sh"]]
                   (for [g ["desktop/lib/**" "desktop/configs/varv/**" "desktop/bin/**" "desktop/build/checks/**"]]
                     [guix g]))
@@ -128,7 +128,9 @@
        :argv (cond-> ["snabb" "test"] fast? (conj "--fast") fresh? (conj "--fresh"))
        :phase :alone
        :id (if fast? "unit-fast" "unit")
-       :inputs unit-inputs}]
+       :inputs unit-inputs
+       ;; Never let an inherited VARV_TEST_BUDGET=fast poison the full "unit" cache stamp.
+       :unset-env (when-not fast? ["VARV_TEST_BUDGET"])}]
      ;; Per-entry Quint checks: --fast runs bounded --quick only on changed specs;
      ;; full/merge runs TLC per entry so editing workflow.qnt never re-runs super.qnt workers.
      (if fast?
@@ -163,15 +165,18 @@
 
 (defn- run-step
   "Run STEP; {:label :ok? :took :out}, :out nil when it streamed or was cached."
-  [{:keys [label argv inputs stream] :as step}]
+  [{:keys [label argv inputs stream unset-env] :as step}]
   (let [t0 (System/currentTimeMillis)
         cached (when inputs (cache-file step))]
     (if (step-cached? step)
       {:label label :ok? true :took "cached" :out nil}
-      (let [{:keys [exit out]} @(apply p/process (cond-> {:dir root}
-                                                   stream (assoc :inherit true)
-                                                   (not stream) (assoc :out :string :err :out))
-                                       argv)]
+      (let [env (when (seq unset-env)
+                  (apply dissoc (into {} (System/getenv)) unset-env))
+            opts (cond-> {:dir root}
+                   env (assoc :env env)
+                   stream (assoc :inherit true)
+                   (not stream) (assoc :out :string :err :out))
+            {:keys [exit out]} @(apply p/process opts argv)]
         (when (and cached (zero? exit))
           (fs/create-dirs cache-dir)
           (spit cached (str (java.time.Instant/now))))
@@ -194,8 +199,9 @@
 
 ;; 1. Run :light steps in parallel BEFORE acquiring the heavy slot.
 ;; If any light step fails, exit immediately without waiting in the heavy queue.
-;; When re-exec'd inside the heavy slot, skip re-printing already-passed light steps.
-(def light-done? (= "1" (System/getenv "VARV_CHECK_LIGHT_DONE")))
+;; When re-exec'd inside the heavy slot with --light-done, skip re-printing already-passed light steps
+;; without exporting any marker env var that would leak into child test processes.
+(def light-done? (boolean (some #{"--light-done"} *command-line-args*)))
 
 (def light-results
   (if light-done?
@@ -215,7 +221,7 @@
   (require '[babashka.classpath :as cp])
   ((resolve 'babashka.classpath/add-classpath) (str root "/src"))
   ((requiring-resolve 'varv.heavy/reexec-held!)
-   (into ["env" "VARV_CHECK_LIGHT_DONE=1" (str root "/check.sh")] *command-line-args*)))
+   (into [(str root "/check.sh") "--light-done"] (remove #{"--light-done"} *command-line-args*))))
 
 ;; 3. Run :alone steps in order, failing fast so a unit failure never runs Quint TLC.
 (def alone-results
