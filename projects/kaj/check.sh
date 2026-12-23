@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # kaj verification gates:
-#   0. snabb-only check (no Python, no raw bb)
+#   0. snabb-only check (no Python, no raw bb), and no test that depends on the machine's speed
 #   1. Zig unit, Malm differential, OSC 7577, hints, phone sync tests + virke-guard (zig build test)
 #   2. Malm freshness (malm emit-module matches checked-in Zig), Z3 proof verification (malm verify),
 #      and for a module with a defmachine (lifecycle_core.malm) malm quint: Quint simulation,
@@ -23,12 +23,36 @@ if command -v snabb-only >/dev/null; then snabb-only; else echo 'SKIPPED: no sna
 unset WAYLAND_DISPLAY SEGEL_SOCKET SGTG2_SOCKET KAJ_SOCKET KAJ_PANE KAJ_NATIVE_FD OSC7577_TOKEN HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$(mktemp -u -t kaj-check-no-bus.XXXXXX)"
 
-# Link sibling virke checkout if deps/virke is absent (works from both root and .jj-workspaces/*).
-if [ ! -e deps/virke ]; then
-  for d in ../virke ../../../virke; do
-    if [ -d "$d" ]; then mkdir -p deps && ln -sfn "$(cd "$d" && pwd)" deps/virke; break; fi
-  done
+echo '== 0b. No test waits a fixed time or shares a path'
+# Each of these made this suite fail on a loaded machine with nothing wrong in kaj.
+# Wait for the event itself, with hang-ms as the only deadline; see test/events.clj.
+flaky=$(
+  grep -nE 'Thread/sleep +[0-9]{3,}|constantly false|\((pump-until!|poll-until|wait-pane-contains|await-[a-z]+|deref|k?ctl "wait") .*[ "][0-9]{3,}"?\)' test/*.bb test/*.clj /dev/null
+  grep -nE 'getpid|"/tmp/kaj|nanosleep|linux\.poll\(.*, *[1-9][0-9]*\)|monoMs|Thread\.spawn' src/*tests.zig /dev/null
+  grep -n 'random_seed' src/*tests.zig /dev/null | tail -n +2 | sed 's/$/  <- use runSwarm/'
+) || true
+if [ -n "$flaky" ]; then echo "$flaky"; echo 'FAIL: tests that depend on timing or on a shared path'; exit 1; fi
+
+# Build against the virke commit in virke.rev, never the sibling's working copy: someone
+# else's change there turned this check red. VIRKE=dir builds against that directory.
+virke_rev=$(cat virke.rev)
+if [ -n "${VIRKE:-}" ]; then
+  virke_dir=$(realpath "$VIRKE")
+else
+  virke_dir=$PWD/deps/virke-$virke_rev
+  if [ ! -d "$virke_dir" ]; then
+    mkdir -p deps
+    for d in ../virke ../../../virke "$HOME/projects/virke"; do
+      git -C "$d" cat-file -e "$virke_rev^{commit}" 2>/dev/null || continue
+      fresh=$(mktemp -d deps/tmp.XXXXXX)
+      git -C "$d" archive "$virke_rev" | tar -x -C "$fresh"
+      mv -T "$fresh" "$virke_dir" 2>/dev/null || rm -rf "$fresh" # another check got there first
+      break
+    done
+  fi
+  [ -d "$virke_dir" ] || { echo "FAIL: no virke checkout has commit $virke_rev"; exit 1; }
 fi
+mkdir -p deps && ln -sfn "$virke_dir" deps/virke
 
 if [ -n "${ZIG:-}" ]; then
   zig() { "$ZIG" "$@"; }
@@ -38,7 +62,7 @@ elif command -v guix >/dev/null && [ -e deps/virke/zig.scm ]; then
 fi
 
 echo '== 1. Zig unit, Malm invariant, OSC 7577, hints & phone sync tests (zig build test)'
-zig build test --summary new
+zig build test --summary new --test-timeout 20m
 
 echo '== 2. Malm modules match their sources & verify cleanly'
 malm_cmd=${MALM:-$(command -v malm || true)}
@@ -51,7 +75,7 @@ if [ -n "$malm_cmd" ]; then
   sed -n 's/^ *\.{ "\(src\/[^"]*\.malm\)", "\(src\/[^"]*\.zig\)" },$/\1 \2/p' build.zig |
     while read -r src gen; do
       fresh=$(mktemp)
-      "$malm_cmd" emit-module "$src" -o "$fresh"
+      "$malm_cmd" emit-module "$src" -o "$fresh" --rt malm_rt
       if ! diff -u "$gen" "$fresh"; then
         rm -f "$fresh"
         echo "FAIL: $gen is stale; run zig build malm -Dmalm=$malm_cmd"
@@ -76,7 +100,7 @@ echo '== 4. Back on a Tern pair tab, the pane that had the keyboard has it again
 if command -v segel >/dev/null && command -v tern >/dev/null; then
   root=$PWD
   pf_out=$(cd "$(mktemp -d)" && XDG_RUNTIME_DIR="$(mktemp -d)" KAJ_BIN="$root/zig-out/bin/kaj" \
-    timeout 120 segel --headless-eval "(load-file \"$root/test/pair_focus_e2e.clj\")" 2>&1 | tail -20 || true)
+    timeout 400 segel --headless-eval "(load-file \"$root/test/pair_focus_e2e.clj\")" 2>&1 | tail -20 || true)
   echo "$pf_out"
   echo "$pf_out" | grep -q '^PAIR-FOCUS-E2E OK' || { echo 'FAIL: pair focus e2e'; exit 1; }
   # And after kaj reload, from either pane.
@@ -97,7 +121,7 @@ KAJ_BIN="$PWD/zig-out/bin/kaj" snabb test/reload_e2e.bb
 
 echo '== 7. Kaj comes back on a restarted segel with the same shells (test/segel_restart_e2e.bb, headless segels)'
 if command -v segel >/dev/null; then
-  KAJ_BIN="$PWD/zig-out/bin/kaj" timeout 150 snabb test/segel_restart_e2e.bb
+  KAJ_BIN="$PWD/zig-out/bin/kaj" timeout 400 snabb test/segel_restart_e2e.bb
 else
   echo 'SKIPPED: needs segel on PATH'
 fi

@@ -71,6 +71,12 @@ const CmsgHdr = extern struct {
     type: i32,
 };
 
+fn ctlError(cfd: i32, comptime what: []const u8) CtlServed {
+    const msg = "{\"ok\":false,\"error\":\"" ++ what ++ "\"}\n";
+    _ = linux.write(cfd, msg.ptr, msg.len);
+    return .done;
+}
+
 fn cmsgAlign(n: usize) usize {
     const a: usize = @sizeOf(usize);
     return (n + a - 1) & ~(a - 1);
@@ -121,7 +127,7 @@ const Waiter = struct {
     used: bool = false,
     fd: i32 = -1,
     deadline_ms: i64 = 0,
-    kind: enum { text, wayland, reloads } = .text,
+    kind: enum { text, wayland, reloads, settled } = .text,
     pane_id: u32 = 0,
     arg: u32 = 0,
     needle: [256]u8 = @splat(0),
@@ -133,6 +139,15 @@ const Waiter = struct {
         self.* = .{};
     }
 };
+
+/// An accepted ctl client whose request has not arrived. On a loaded machine a client can
+/// be off the CPU for seconds between connect and write, and closing on it loses input.
+const CtlClient = struct { fd: i32 = -1, deadline_ms: i64 = 0 };
+const CtlServed = enum { waiting, done, kept };
+const ctl_clients_max = 16;
+const ctl_request_ms = 30_000;
+/// With a reload pending they get this long: `kaj reload` gives up on the daemon after 10 s.
+const ctl_reload_ms = 5_000;
 
 /// How kaj reaches the desktop: the compositor's socket and segel's. The tests hand
 /// in ends of their own, so a property never touches the session it runs in.
@@ -147,6 +162,8 @@ pub const Daemon = struct {
     panes: [limits.panes_max]vt_pane.Pane = @splat(.{}),
     phone_subs: [limits.phone_clients_max]PhoneSub = @splat(.{}),
     waiters: [8]Waiter = @splat(.{}),
+    copy: pty.ClipboardWriter = .{},
+    ctl_clients: [ctl_clients_max]CtlClient = @splat(.{}),
     next_pane_id: u32 = 1,
     listen_fd: i32 = -1,
     rdir_buf: [256]u8 = @splat(0),
@@ -339,7 +356,7 @@ pub const Daemon = struct {
         @memcpy(path_z[0..target.len], target);
         const argv = [_:null]?[*:0]const u8{ @ptrCast(&path_z), "reload-abi" };
         var out: [64]u8 = undefined;
-        const n = pty.runCapture(&argv, &out, 2000);
+        const n = pty.runCapture(pty.RealClock{}, &argv, &out, 10_000);
         const theirs = std.fmt.parseInt(u64, std.mem.trim(u8, out[0..n], " \r\n"), 16) catch
             return "{\"ok\":false,\"error\":\"not-kaj\"}\n";
         if (theirs != reload.ABI) {
@@ -880,13 +897,13 @@ pub const Daemon = struct {
                             if (self.findPane(act.pane_id)) |p| if (!p.pushNativeCopy()) {
                                 var clip: [65536]u8 = undefined;
                                 const n = p.extractSelection(&clip);
-                                if (n > 0) _ = pty.writeClipboard(clip[0..n]);
+                                if (n > 0) _ = pty.writeClipboard(&self.copy, clip[0..n]);
                             };
                         },
                         .paste => {
                             if (self.findPane(act.pane_id)) |p| {
                                 var clip: [65536]u8 = undefined;
-                                const n = pty.readClipboard(&clip);
+                                const n = pty.readClipboard(&self.copy, &clip);
                                 if (n > 0) p.pasteInput(clip[0..n]);
                             }
                         },
@@ -1257,6 +1274,8 @@ pub const Daemon = struct {
         } else if (std.mem.eql(u8, kind, "wayland") or std.mem.eql(u8, kind, "reloads")) {
             w.kind = if (kind[0] == 'w') .wayland else .reloads;
             w.arg = std.fmt.parseInt(u32, it.next() orelse return false, 10) catch return false;
+        } else if (std.mem.eql(u8, kind, "settled")) {
+            w.kind = .settled;
         } else return false;
         slot.* = w;
         return true;
@@ -1275,6 +1294,8 @@ pub const Daemon = struct {
                 },
                 .wayland => self.waylandLive() == (w.arg != 0),
                 .reloads => self.life.generation >= w.arg,
+                // segel has a window for every pane and has applied the last reconcile.
+                .settled => self.waylandLive() and !self.life.reconcile_due and !self.segel.unsettled,
             };
             if (met) {
                 w.finish("{\"ok\":true}\n");
@@ -1395,6 +1416,66 @@ pub const Daemon = struct {
         }
     }
 
+    fn freeCtlClient(self: *const Daemon) enum { none, some, all } {
+        var used: usize = 0;
+        for (&self.ctl_clients) |*c| used += @intFromBool(c.fd >= 0);
+        return if (used == 0) .all else if (used == ctl_clients_max) .none else .some;
+    }
+
+    fn acceptCtl(self: *Daemon, req_buf: []u8, reply_buf: []u8, t_ms: i64) void {
+        const cfd_rc = linux.accept4(self.listen_fd, null, null, linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC);
+        if (@as(isize, @bitCast(cfd_rc)) < 0) return;
+        const cfd: i32 = @intCast(cfd_rc);
+        sgtg2.verifyPeerUid(cfd) catch {
+            _ = linux.close(cfd);
+            return;
+        };
+        switch (self.serveCtl(cfd, req_buf, reply_buf, t_ms)) {
+            .kept => {},
+            .done => _ = linux.close(cfd),
+            .waiting => for (&self.ctl_clients) |*c| {
+                if (c.fd < 0) {
+                    c.* = .{ .fd = cfd, .deadline_ms = t_ms + ctl_request_ms };
+                    break;
+                }
+            } else {
+                _ = linux.close(cfd);
+            },
+        }
+    }
+
+    /// Answers the request on `cfd` if it has arrived. `.kept`: a waiter or subscriber
+    /// owns the fd now.
+    fn serveCtl(self: *Daemon, cfd: i32, req_buf: []u8, reply_buf: []u8, t_ms: i64) CtlServed {
+        const n_rc = linux.read(cfd, req_buf.ptr, req_buf.len);
+        const n_s: isize = @bitCast(n_rc);
+        if (n_s < 0 and (linux.errno(n_rc) == .AGAIN or linux.errno(n_rc) == .INTR)) return .waiting;
+        if (n_s <= 0) return .done;
+        const req = std.mem.trim(u8, req_buf[0..@intCast(n_s)], " \t\r\n");
+        if (std.mem.eql(u8, req, "scrollback.fd") or std.mem.startsWith(u8, req, "scrollback.fd ")) {
+            const pid: u32 = if (std.mem.startsWith(u8, req, "scrollback.fd "))
+                (std.fmt.parseInt(u32, std.mem.trim(u8, req["scrollback.fd ".len..], " \t"), 10) catch 0)
+            else
+                (self.activePaneId() orelse 0);
+            const p = self.findPane(pid) orelse return ctlError(cfd, "no-pane");
+            const exp = p.exportScrollbackMemfd(self.gpa) catch return ctlError(cfd, "memfd-failed");
+            defer _ = linux.close(exp.fd);
+            const reply = std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"bytes\":{d}}}\n", .{ p.id, exp.len }) catch "{\"ok\":true}\n";
+            sendBytesWithFd(cfd, reply, exp.fd);
+        } else if (std.mem.startsWith(u8, req, "wait ")) {
+            if (self.addWaiter(cfd, req["wait ".len..], t_ms)) return .kept;
+            return ctlError(cfd, "usage: wait <ms> text <pane> <base64> | wayland <0|1> | reloads <n> | settled");
+        } else if (std.mem.startsWith(u8, req, "phone.sub ")) {
+            const pid = std.fmt.parseInt(u32, std.mem.trim(u8, req["phone.sub ".len..], " \t"), 10) catch 0;
+            if (self.addPhoneSubscriber(cfd, pid)) return .kept;
+            return ctlError(cfd, "sub-failed");
+        } else {
+            const reply = self.handleCtlCommand(req_buf[0..@intCast(n_s)], reply_buf);
+            _ = linux.write(cfd, reply.ptr, reply.len);
+        }
+        return .done;
+    }
+
     fn run(self: *Daemon) !void {
         var sa = std.mem.zeroes(linux.Sigaction);
         sa.handler = .{ .handler = handleSignal };
@@ -1411,7 +1492,7 @@ pub const Daemon = struct {
         var sdir_buf: [256]u8 = undefined;
         const sdir = stateDir(&sdir_buf);
 
-        const max_pfds = 2 * limits.panes_max + limits.phone_clients_max + 8;
+        const max_pfds = 2 * limits.panes_max + limits.phone_clients_max + ctl_clients_max + 8;
         var pfds: [max_pfds]linux.pollfd = undefined;
         var pfd_idx: [max_pfds]usize = undefined;
         var req_buf: [8192]u8 = undefined;
@@ -1421,9 +1502,17 @@ pub const Daemon = struct {
             var nfds: usize = 0;
 
             // Slot 0: kaj.sock control listener
-            const ctl_slot = nfds;
-            pfds[nfds] = .{ .fd = self.listen_fd, .events = linux.POLL.IN, .revents = 0 };
-            nfds += 1;
+            // A full table or a pending reload leaves new clients in the backlog.
+            var ctl_slot: ?usize = null;
+            if (self.life.reload != .requested and self.freeCtlClient() != .none) {
+                ctl_slot = nfds;
+                pfds[nfds] = .{ .fd = self.listen_fd, .events = linux.POLL.IN, .revents = 0 };
+                nfds += 1;
+            }
+            for (&self.ctl_clients) |*c| if (c.fd >= 0) {
+                pfds[nfds] = .{ .fd = c.fd, .events = linux.POLL.IN, .revents = 0 };
+                nfds += 1;
+            };
 
             // Optional Wayland display & repeat timer
             var wl_slot: ?usize = null;
@@ -1482,6 +1571,7 @@ pub const Daemon = struct {
 
             _ = linux.poll(&pfds, nfds, 30);
             const t_ms = nowMs();
+            _ = self.copy.running(); // reaps it
 
             // 1. Wayland display + repeat timer
             if (wl_slot) |ws| {
@@ -1569,67 +1659,23 @@ pub const Daemon = struct {
             }
 
             // 4. Control socket requests (SO_PEERCRED uid-verified, non-blocking)
-            if ((pfds[ctl_slot].revents & linux.POLL.IN) != 0) {
-                const cfd_rc = linux.accept4(self.listen_fd, null, null, linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC);
-                if (@as(isize, @bitCast(cfd_rc)) >= 0) {
-                    const cfd: i32 = @intCast(cfd_rc);
-                    var keep_open = false;
-                    defer if (!keep_open) {
-                        _ = linux.close(cfd);
-                    };
-                    sgtg2.verifyPeerUid(cfd) catch continue;
-                    var cpfd = [_]linux.pollfd{.{ .fd = cfd, .events = linux.POLL.IN, .revents = 0 }};
-                    const cprc = linux.poll(&cpfd, 1, 20);
-                    if (@as(isize, @bitCast(cprc)) > 0 and (cpfd[0].revents & linux.POLL.IN) != 0) {
-                        const n_rc = linux.read(cfd, &req_buf, req_buf.len);
-                        const n_s: isize = @bitCast(n_rc);
-                        if (n_s > 0) {
-                            const req_trimmed = std.mem.trim(u8, req_buf[0..@intCast(n_s)], " \t\r\n");
-                            if (std.mem.eql(u8, req_trimmed, "scrollback.fd") or std.mem.startsWith(u8, req_trimmed, "scrollback.fd ")) {
-                                const pid: u32 = if (std.mem.startsWith(u8, req_trimmed, "scrollback.fd "))
-                                    (std.fmt.parseInt(u32, std.mem.trim(u8, req_trimmed["scrollback.fd ".len..], " \t"), 10) catch 0)
-                                else
-                                    (self.activePaneId() orelse 0);
-                                if (self.findPane(pid)) |p| {
-                                    if (p.exportScrollbackMemfd(self.gpa)) |exp| {
-                                        defer _ = linux.close(exp.fd);
-                                        const reply = std.fmt.bufPrint(&reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"bytes\":{d}}}\n", .{ p.id, exp.len }) catch "{\"ok\":true}\n";
-                                        sendBytesWithFd(cfd, reply, exp.fd);
-                                    } else |_| {
-                                        const err_msg = "{\"ok\":false,\"error\":\"memfd-failed\"}\n";
-                                        _ = linux.write(cfd, err_msg.ptr, err_msg.len);
-                                    }
-                                } else {
-                                    const err_msg = "{\"ok\":false,\"error\":\"no-pane\"}\n";
-                                    _ = linux.write(cfd, err_msg.ptr, err_msg.len);
-                                }
-                            } else if (std.mem.startsWith(u8, req_trimmed, "wait ")) {
-                                if (self.addWaiter(cfd, req_trimmed["wait ".len..], t_ms)) {
-                                    keep_open = true;
-                                } else {
-                                    const err_msg = "{\"ok\":false,\"error\":\"usage: wait <ms> text <pane> <base64> | wayland <0|1> | reloads <n>\"}\n";
-                                    _ = linux.write(cfd, err_msg.ptr, err_msg.len);
-                                }
-                            } else if (std.mem.startsWith(u8, req_trimmed, "phone.sub ")) {
-                                const pid = std.fmt.parseInt(u32, std.mem.trim(u8, req_trimmed["phone.sub ".len..], " \t"), 10) catch 0;
-                                if (self.addPhoneSubscriber(cfd, pid)) {
-                                    keep_open = true;
-                                } else {
-                                    const err_msg = "{\"ok\":false,\"error\":\"sub-failed\"}\n";
-                                    _ = linux.write(cfd, err_msg.ptr, err_msg.len);
-                                }
-                            } else {
-                                const reply = self.handleCtlCommand(req_buf[0..@intCast(n_s)], &reply_buf);
-                                _ = linux.write(cfd, reply.ptr, reply.len);
-                            }
-                        }
-                    }
-                }
+            for (&self.ctl_clients) |*c| {
+                if (c.fd < 0) continue;
+                if (self.life.reload == .requested) c.deadline_ms = @min(c.deadline_ms, t_ms + ctl_reload_ms);
+                const end = self.serveCtl(c.fd, &req_buf, &reply_buf, t_ms);
+                if (end == .waiting and t_ms < c.deadline_ms) continue;
+                if (end != .kept) _ = linux.close(c.fd);
+                c.* = .{};
             }
+            if (ctl_slot) |cs| if ((pfds[cs].revents & linux.POLL.IN) != 0) {
+                self.acceptCtl(&req_buf, &reply_buf, t_ms);
+            };
 
             self.checkWaiters(t_ms);
 
-            if (self.life.reload == .requested) self.performExecReload();
+            // An accepted client would lose its answer at exec, so each is served first;
+            // later ones wait in the listener's backlog for the new build.
+            if (self.life.reload == .requested and self.freeCtlClient() == .all) self.performExecReload();
 
             // 5. Delayed atomic segel tab reconciliation (coalesces rapid map/create bursts)
             if (self.life.reconcile_due and t_ms >= self.reconcile_due_ms) {
@@ -1873,9 +1919,8 @@ fn sendCtl(cmd: []const u8) !void {
             coff += cmsgAlign(ch.len);
         }
     }
-    if (n_s > 0) {
-        _ = linux.write(1, &out, @intCast(n_s));
-    }
+    if (n_s <= 0) return error.NoReply;
+    _ = linux.write(1, &out, @intCast(n_s));
 }
 
 pub fn main(init: std.process.Init) !void {

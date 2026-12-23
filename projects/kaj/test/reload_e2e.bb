@@ -48,15 +48,15 @@
 (defn await-text
   "Blocks until pane ID shows S (the daemon holds the reply until it does), then reads it."
   [id s]
-  (when (:ok (ctl "wait" "5000" "text" (str id) (b64 s)))
+  (when (:ok (ctl "wait" (str hang-ms) "text" (str id) (b64 s)))
     (read-pane id)))
 
 (defn shell-pid
   "Asks the pane's shell for its pid; TAG keeps answers apart. The $((1+1)) makes the
   answer differ from the typed command, which the pane echoes first."
   [id tag]
-  (ctl "input" (str id) (b64 (str "echo " tag "=$((1+1))=$$=\r")))
-  (some->> (await-text id (str tag "=2=")) (re-find (re-pattern (str tag "=2=(\\d+)="))) second))
+  (ctl "input" (str id) (b64 (prompt-cmd (str "echo " tag "=$((1+1))=$$=") tag)))
+  (some->> (await-text id (str "<" tag ">")) (re-find (re-pattern (str tag "=2=(\\d+)="))) second))
 
 (defn fake-kaj
   "An executable that answers `reload-abi` like a kaj build would, with ABI."
@@ -72,7 +72,7 @@
 (def daemon-pid (.pid (:proc server)))
 
 (try
-  (let [st0 (when (await-line server-log #"kaj: listening" 5000) (status))
+  (let [st0 (when (await-line server-log #"kaj: listening" hang-ms) (status))
         p1 (-> st0 :tabs first :id)
         p2 (:pane_id (ctl "tab.new"))
         ;; 120 lines: more than the 40-row screen, so most of them sit in scrollback.
@@ -145,13 +145,31 @@
           m (mark server-log)
           r (ctl "reload" target)
           ;; The build that takes the state back prints its listening line again.
-          after (when (await-line server-log #"kaj: listening" 5000 :after m) (status))]
+          after (when (await-line server-log #"kaj: listening" hang-ms :after m) (status))]
       (gate! (:reloading r) (str "the probe passes the refusing build: " r))
       (gate! (fs/exists? (str dir "/handed-back")) "the new build refused the state and exec'd its fallback")
       (gate! (= new-kaj (:exe after)) (str "the daemon runs the build it ran before: " (:exe after)))
       (gate! (= daemon-pid (.pid (:proc server))) "same daemon process after the hand-back")
       (gate! (= text-before (read-pane p1)) "pane 1 screen and scrollback read back unchanged after the hand-back")
-      (gate! (= sh1 (shell-pid p1 "back1")) "pane 1 is the same shell after the hand-back")))
+      (gate! (= sh1 (shell-pid p1 "back1")) "pane 1 is the same shell after the hand-back"))
+
+    ;; 5. A client the daemon has accepted is answered before the exec closes its socket.
+    (let [next-kaj (str rt "/next-kaj")
+          sock (get env "KAJ_SOCKET")
+          _ (fs/copy kaj-bin next-kaj)
+          m (mark server-log)
+          ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of ^String sock))
+          _ (status) ; answered after CH was accepted
+          [rch replies] (unix-lines sock (str "reload " next-kaj))
+          _ (await-line replies #"reloading" hang-ms)
+          late (try (.write ch (java.nio.ByteBuffer/wrap (.getBytes "status\n")))
+                    (some-> (.readLine (java.io.BufferedReader. (java.io.InputStreamReader. (java.nio.channels.Channels/newInputStream ch))))
+                            (json/parse-string true))
+                    (catch java.io.IOException _ nil))]
+      (.close ch) (.close rch)
+      (gate! (= new-kaj (:exe late)) "a client connected before the reload gets its answer from the build that accepted it")
+      (await-line server-log #"kaj: listening" hang-ms :after m)
+      (gate! (= next-kaj (:exe (status))) "the reload goes ahead once that client is served")))
   (catch Exception e
     (gate! false (str "exception: " (ex-message e) " " (ex-data e))))
   (finally

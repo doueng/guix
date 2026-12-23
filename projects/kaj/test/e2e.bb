@@ -16,7 +16,8 @@
 ;;
 ;; Usage: KAJ_BIN=zig-out/bin/kaj snabb test/e2e.bb
 (import '[java.net UnixDomainSocketAddress StandardProtocolFamily]
-        '[java.nio.channels ServerSocketChannel]
+        '[java.nio ByteBuffer]
+        '[java.nio.channels Channels ServerSocketChannel SocketChannel]
         '[java.util Base64])
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -32,6 +33,10 @@
 (def home-dir (str rt "/home"))
 (def kaj-sock (str rt "/kaj/kaj.sock"))
 (def fake-segel-sock (str rt "/fake-segel.sock"))
+
+;; How long to wait for something that must happen: only a hang reaches it, so it is far
+;; past what a loaded machine needs and costs nothing when the check passes.
+(def hang-ms 120000)
 
 (def failures (atom []))
 (defn gate! [ok? what]
@@ -141,7 +146,7 @@
     (reset! server-pid (.pid (:proc proc))))
 
   ;; Wait for isolated kaj.sock to answer `status`
-  (let [st0 (poll-until 5000 #(let [r (ctl-raw "status")]
+  (let [st0 (poll-until hang-ms #(let [r (ctl-raw "status")]
                                 (when (zero? (:exit r))
                                   (json/parse-string (:out r) true))))]
     (gate! (and (map? st0) (:ok st0)) "isolated kaj server started and answered status")
@@ -152,13 +157,13 @@
       (let [p1 (:id (first (:tabs st0)))]
         ;; Wait for shell prompt/readiness by sending an echo probe
         (ctl-json "input" (str p1) (b64 "echo KAJ_READY_1\r"))
-        (let [screen1 (wait-pane-contains p1 "KAJ_READY_1" 5000)]
+        (let [screen1 (wait-pane-contains p1 "KAJ_READY_1" hang-ms)]
           (gate! (boolean screen1) "initial shell pane accepts input and renders output"))
 
         ;; T550: Single-delivery key input — verify `:q!` and command characters are NEVER doubled
         (let [r-in (ctl-json "input" (str p1) (b64 "printf 'T550=[%s]\\n' ':q!'\r"))]
           (gate! (true? (:ok r-in)) "kaj ctl input returns ok=true"))
-        (let [screen-t550 (wait-pane-contains p1 "T550=[:q!]" 5000)]
+        (let [screen-t550 (wait-pane-contains p1 "T550=[:q!]" hang-ms)]
           (gate! (boolean screen-t550) "single-delivery key input preserves ':q!' without doubling (T550)")
           (gate! (and screen-t550 (not (str/includes? screen-t550 "::qq!!")))
                  "no doubled '::qq!!' artifact in pane screen (T550)"))
@@ -166,17 +171,17 @@
         ;; Atomic paste delivery
         (let [r-paste (ctl-json "paste" (str p1) (b64 "echo PASTE_OK_42\r"))]
           (gate! (true? (:ok r-paste)) "kaj ctl paste returns ok=true"))
-        (gate! (boolean (wait-pane-contains p1 "PASTE_OK_42" 5000))
+        (gate! (boolean (wait-pane-contains p1 "PASTE_OK_42" hang-ms))
                "paste delivers payload cleanly once")
 
         ;; pane.resize sets the grid and the PTY's size; cursor reports where it is.
         (let [rs (ctl-json "pane.resize" (str p1) "50" "9")]
           (gate! (and (:ok rs) (= 50 (:cols rs)) (= 9 (:rows rs))) "pane.resize 50 9 answers the new size")
           (ctl-json "input" (str p1) (b64 "stty size | sed 's/^/SIZE=/'\r"))
-          (gate! (boolean (wait-pane-contains p1 "SIZE=9 50" 5000)) "the program sees the new size (stty size)")
+          (gate! (boolean (wait-pane-contains p1 "SIZE=9 50" hang-ms)) "the program sees the new size (stty size)")
           (gate! (every? #(<= (count %) 50) (str/split-lines (ctl-read p1))) "read gives lines no wider than 50")
           (ctl-json "input" (str p1) (b64 "printf '\\033[2J\\033[4;9HCUR'; read x\r"))
-          (gate! (poll-until 5000 #(let [c (ctl-json "cursor" (str p1))] (and (= 3 (:row c)) (= 11 (:col c)) (:visible c))))
+          (gate! (poll-until hang-ms #(let [c (ctl-json "cursor" (str p1))] (and (= 3 (:row c)) (= 11 (:col c)) (:visible c))))
                  "cursor reports row 3, column 11 (0-based) after CUP 4;9 and three cells")
           (ctl-json "input" (str p1) (b64 "\r")))
 
@@ -214,8 +219,8 @@
           ;; Per-pane PTY isolation: send distinct markers to p2 and p3
           (ctl-json "input" (str p2) (b64 "echo PANE_TWO_ONLY\r"))
           (ctl-json "input" (str p3) (b64 "echo PANE_THREE_ONLY\r"))
-          (let [s2 (wait-pane-contains p2 "PANE_TWO_ONLY" 5000)
-                s3 (wait-pane-contains p3 "PANE_THREE_ONLY" 5000)]
+          (let [s2 (wait-pane-contains p2 "PANE_TWO_ONLY" hang-ms)
+                s3 (wait-pane-contains p3 "PANE_THREE_ONLY" hang-ms)]
             (gate! (and (boolean s2) (not (str/includes? s2 "PANE_THREE_ONLY")))
                    "pane 2 screen is isolated from pane 3")
             (gate! (and (boolean s3) (not (str/includes? s3 "PANE_TWO_ONLY")))
@@ -237,13 +242,41 @@
           (gate! (zero? @segel-hits)
                  (str "live session isolation (T558): 0 connections to fake SEGEL_SOCKET (got " @segel-hits ")"))))))
 
+  ;; A client that is off the CPU between connect and write still gets its answer. Swarm:
+  ;; 1 to 40 raw clients (the daemon tables 16, the backlog holds the rest) connect, a
+  ;; status is served meanwhile, then each writes its request in a random order. That
+  ;; status is what makes a daemon that gives up on a silent client fail every time: it
+  ;; is answered only after the daemon has turned away from the clients before it.
+  ;; Replay with KAJ_PROP_SEED=<seed>.
+  (let [seed (or (some-> (System/getenv "KAJ_PROP_SEED") parse-long) (System/nanoTime))
+        rnd (java.util.Random. seed)
+        addr (UnixDomainSocketAddress/of kaj-sock)
+        round (fn [n]
+                (let [open #(doto (SocketChannel/open StandardProtocolFamily/UNIX) (.connect addr))
+                      early (vec (repeatedly (min n 15) open))
+                      served (:ok (ctl-json "status"))
+                      chs (into early (repeatedly (- n (count early)) open))
+                      order (let [l (java.util.ArrayList. ^java.util.Collection (range n))] (java.util.Collections/shuffle l rnd) (vec l))
+                      _ (doseq [i order]
+                          ;; A daemon that hung up already breaks the pipe: its reply is then missing.
+                          (try (.write ^SocketChannel (chs i) (ByteBuffer/wrap (.getBytes "status\n"))) (catch java.io.IOException _ nil)))
+                      replies (mapv (fn [^SocketChannel ch]
+                                      (let [r (java.io.BufferedReader. (java.io.InputStreamReader. (Channels/newInputStream ch)))]
+                                        (try (some-> (.readLine r) (json/parse-string true) :ok) (catch Exception _ nil) (finally (.close ch)))))
+                                    chs)]
+                  (and served (every? true? replies))))
+        sizes (into [1 15 16 17 40] (repeatedly 5 #(inc (.nextInt rnd 40))))
+        bad (remove round sizes)]
+    (gate! (empty? bad) (str "clients that connect first and write later are all answered"
+                             (when (seq bad) (str " (not with " (vec bad) " at once; KAJ_PROP_SEED=" seed ")")))))
+
   ;; A profile Kaj beside the main one keeps its own socket, pid and
   ;; state, numbers its panes from 2^20 (segel keys surfaces and kaj-pane-<id>
   ;; tags by pane id), and does not hand KAJ_PROFILE to its shells.
   (let [main-before (ctl-json "status")
         proc (p/process {:env (profile-env) :out :inherit :err :inherit} kaj-bin "server")
         _ (reset! profile-pid (.pid (:proc proc)))
-        st (poll-until 5000 #(profile-ctl "status"))
+        st (poll-until hang-ms #(profile-ctl "status"))
         pid-file (str rt "/kaj-drop/kaj.pid")
         dp (:id (first (:tabs st)))]
     (gate! (and (map? st) (fs/exists? (str rt "/kaj-drop/kaj.sock")))
@@ -254,7 +287,7 @@
     (gate! (and (int? dp) (>= dp 1048576)) (str "the profile Kaj numbers panes from 2^20 (got " dp ")"))
     (when (int? dp)
       (profile-ctl "input" (str dp) (b64 "echo PROFILE=[$KAJ_PROFILE]\r"))
-      (let [r (poll-until 5000 #(let [o (:out (p/shell {:out :string :err :string :continue true :env (profile-env)}
+      (let [r (poll-until hang-ms #(let [o (:out (p/shell {:out :string :err :string :continue true :env (profile-env)}
                                                        kaj-bin "ctl" "read" (str dp)))]
                                   (when (str/includes? o "PROFILE=[]") o)))]
         (gate! (boolean r) "a shell in the profile Kaj does not see KAJ_PROFILE")))
@@ -267,18 +300,18 @@
     ;; Shut down ONLY our spawned kaj server PID cleanly
     (when-let [pid @server-pid]
       (p/shell {:out :string :err :string :continue true} "kill" "-TERM" (str pid))
-      (let [dead? (poll-until 5000 #(not (pid-alive? pid)))]
+      (let [dead? (poll-until hang-ms #(not (pid-alive? pid)))]
         (when-not dead?
           (p/shell {:out :string :err :string :continue true} "kill" "-KILL" (str pid))
-          (poll-until 2000 #(not (pid-alive? pid))))
+          (poll-until hang-ms #(not (pid-alive? pid))))
         (when-let [proc @server-proc]
           (try @proc (catch Exception _ nil)))
         (gate! (not (pid-alive? pid)) (str "clean shutdown: spawned kaj PID " pid " exited with zero leaks"))))
     (when-let [pid @profile-pid]
       (p/shell {:out :string :err :string :continue true} "kill" "-TERM" (str pid))
-      (when-not (poll-until 5000 #(not (pid-alive? pid)))
+      (when-not (poll-until hang-ms #(not (pid-alive? pid)))
         (p/shell {:out :string :err :string :continue true} "kill" "-KILL" (str pid)))
-      (gate! (poll-until 2000 #(not (pid-alive? pid))) (str "the profile Kaj PID " pid " exited")))
+      (gate! (poll-until hang-ms #(not (pid-alive? pid))) (str "the profile Kaj PID " pid " exited")))
     (reset! honeypot-stop true)
     (try (.close honeypot-server) (catch Exception _ nil))
     (try @honeypot-loop (catch Exception _ nil))

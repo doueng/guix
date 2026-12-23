@@ -9,11 +9,14 @@
   (:require [babashka.process :as p] [babashka.fs :as fs] [cheshire.core :as json]
             [clojure.string :as str] [segel.core :as core] [segel.main :as vm]))
 
+;; Only a hang reaches this: far past what a loaded machine needs, free when things work.
+(def hang-ms 120000)
+
 (defn pump-until! [pred ms]
   (let [deadline (+ (System/currentTimeMillis) ms)]
     (loop [] (doseq [ev (core/step! 5)] (vm/handle-event! ev))
       (or (pred) (if (< (System/currentTimeMillis) deadline) (recur) false)))))
-(defn pump! [ms] (pump-until! (constantly false) ms))
+(defn step! [] (doseq [ev (core/step! 5)] (vm/handle-event! ev)))
 
 (def rt (str (fs/create-temp-dir {:prefix "select-e2e-"})))
 (def home (str rt "/home"))
@@ -26,12 +29,18 @@
 
 (defn run-cmd [argv]
   (let [pr (p/process argv {:extra-env env :out :string :err :string})]
-    (pump-until! #(not (.isAlive (:proc pr))) 5000)
+    (pump-until! #(not (.isAlive (:proc pr))) hang-ms)
     (when (.isAlive (:proc pr)) (p/destroy pr))
     (let [r @pr] (str (:out r) (:err r)))))
 (defn ctl [& args] (str/trim (run-cmd (into [kaj-bin "ctl"] args))))
 (defn status [] (try (json/parse-string (ctl "status") true) (catch Exception _ nil)))
-(defn paste [] (run-cmd ["wl-paste" "--no-newline"]))
+(defn paste
+  "The clipboard's text, or nil when there is none: nobody owns it, or its owner was replaced
+  and exited before it wrote any."
+  []
+  (let [pr (p/process ["wl-paste" "--no-newline"] {:extra-env env :out :string :err :string})]
+    (pump-until! #(not (.isAlive (:proc pr))) hang-ms)
+    (let [r @pr] (when (zero? (:exit r)) (not-empty (:out r))))))
 (defn say [& xs] (apply println "  " xs) (flush))
 
 ;; The M1's Apple SPI trackpad, fed as segel's scroll_cursor_e2e.clj feeds it.
@@ -50,43 +59,52 @@
 (defn pad! [frames]
   (doseq [f frames]
     (when (nil? (core/inject-evdev! :touchpad f)) (throw (ex-info "inject-evdev! needs a headless segel" {})))
-    (pump! 8)))
+    (step!)))
+(defn mouse!
+  "Presses (1) and releases (0) the mouse button. Segel stamps one call's events with one
+  time, so clicks sent together are a double-click however slowly this machine runs."
+  [& downs]
+  (when (nil? (core/inject-evdev! :mouse (mapcat (fn [d] [[1000 EV_KEY BTN_LEFT d] [1000 EV_SYN 0 0]]) downs)))
+    (throw (ex-info "inject-evdev! needs a headless segel" {})))
+  (step!))
 
 (def lines ["first-line-here" "hello wonderful-world" "third line of text"])
 (def kaj (p/process [kaj-bin "server"] {:extra-env env :out (str rt "/kaj.out") :err (str rt "/kaj.err")}))
 (try
-  (assert (pump-until! #(seq (:tabs (status))) 8000) "kaj starts")
+  (assert (pump-until! #(seq (:tabs (status))) hang-ms) "kaj starts")
   (let [{:keys [id]} (first (:tabs (status)))
         b64 #(.encodeToString (java.util.Base64/getEncoder) (.getBytes ^String %))]
-    (ctl "input" (str id) (b64 (str "clear; printf '" (str/join "\\n" lines) "\\n'\r")))
-    (assert (pump-until! #(str/includes? (ctl "read" (str id)) (last lines)) 5000) "the lines show")
-    (pump! 300)
+    (assert (str/includes? (ctl "wait" (str hang-ms) "settled") "\"ok\":true") "kaj settles")
+    ;; Wait for the prompt after the lines: the echoed command holds the lines too, and a
+    ;; `clear` that runs after the drag began would take the selection with it.
+    (ctl "input" (str id) (b64 (str "PS1='<''ready>'; clear; printf '" (str/join "\\n" lines) "\\n'\r")))
+    (assert (pump-until! #(str/includes? (ctl "read" (str id)) "<ready>") hang-ms) "the lines show")
+    ;; Kaj reads its Wayland socket before a ctl request, so once this is answered the
+    ;; grid below fits the last size segel gave the window.
+    (status)
     (let [{:keys [x y w h]} (first (core/scene-windows))
           ;; Kaj sizes its grid to the slot after it maps: ask once the lines show.
           {:keys [cols rows]} (first (:tabs (status)))
           ;; Cell (col, row) as logical px: the slot holds cols x rows cells (and a little padding).
           cw (/ (double w) cols) ch (/ (double h) rows)
           at (fn [col row] (core/inject-pointer! (+ x (* (+ col 0.5) cw)) (+ y (* (+ row 0.5) ch))))
-          btn (fn [down?] (core/inject-button! 0x110 down?) (pump! 20))
           copied (fn [] (let [pr (p/process ["wl-copy" "NOTHING"] {:extra-env env :out (str rt "/wl-copy.out") :err (str rt "/wl-copy.out")})]
                      ;; wl-copy forks a server that keeps the selection: wait for the parent only.
-                         (pump-until! #(not (.isAlive (:proc pr))) 3000))
-                   (pump! 100)
-                   (core/inject-key! 2 110 true) (core/inject-key! 2 110 false) (pump! 500) (paste))
-          drag (do (at 0 1) (pump! 50) (btn true)
-                   (doseq [c (range 1 (+ 4 (count (nth lines 1))))] (at c 1) (pump! 10))
-                   (btn false) (copied))
-          _ (pump! 700)
-          word (do (at 9 1) (pump! 50) (btn true) (btn false) (btn true) (btn false) (copied))
-          _ (pump! 700)
-          line (do (at 3 2) (pump! 50) (dotimes [_ 3] (btn true) (btn false)) (copied))
-          _ (pump! 700)
+                         (pump-until! #(not (.isAlive (:proc pr))) hang-ms))
+                   (assert (pump-until! #(= "NOTHING" (paste)) hang-ms) "wl-copy owns the clipboard")
+                   (core/inject-key! 2 110 true) (core/inject-key! 2 110 false)
+                   (pump-until! #(let [s (paste)] (when (not= "NOTHING" s) s)) hang-ms))
+          drag (do (at 0 1) (mouse! 1)
+                   (doseq [c (range 1 (+ 4 (count (nth lines 1))))] (at c 1) (step!))
+                   (mouse! 0) (copied))
+          word (do (at 9 1) (mouse! 1 0 1 0) (copied))
+          line (do (at 3 2) (mouse! 1 0 1 0 1 0) (copied))
           ;; The pad pressed down under row 1's first cell and dragged right: what the person does.
-          pad (do (at 0 1) (pump! 50)
-                  (pad! (concat [(finger 1000 -2000 -2000) (finger 1016 -2000 -2000 1)]
-                                (for [i (range 1 30)] (finger (+ 1016 (* i 12)) (+ -2000 (* i 60)) -2000))
-                                [(finger 1400 -260 -2000 0) (finger 1416 nil nil)]))
-                  (pump! 200) (copied))
+          pad (do (at 0 1)
+                  (pad! (concat [(finger 7000 -2000 -2000) (finger 7016 -2000 -2000 1)]
+                                (for [i (range 1 30)] (finger (+ 7016 (* i 12)) (+ -2000 (* i 60)) -2000))
+                                [(finger 7400 -260 -2000 0) (finger 7416 nil nil)]))
+                  (copied))
           got {:drag drag :word word :line line :pad pad}
           want {:drag (nth lines 1) :word "wonderful-world" :line (nth lines 2)
                 ;; Pad acceleration sets where the drag ends: it must start at row 1's first cell and cross the space.
@@ -97,5 +115,5 @@
                  (str "SELECT-E2E FAILED: " (str/join ", " (for [k [:drag :word :line :pad] :when (not= (get got k) (get want k))] (name k))) " selected the wrong text")))))
   (catch Throwable e (println "SELECT-E2E FAILED:" (ex-message e)) (println (slurp (str rt "/kaj.err"))))
   (finally (p/destroy-tree kaj)
-           (pump-until! #(not (.isAlive (:proc kaj))) 5000)
+           (pump-until! #(not (.isAlive (:proc kaj))) hang-ms)
            (fs/delete-tree rt)))

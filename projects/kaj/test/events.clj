@@ -4,6 +4,17 @@
 (require '[babashka.process :as p]
          '[babashka.fs :as fs])
 
+;; Only a hang reaches this: it is far past what a loaded machine needs, and costs nothing
+;; when the awaited thing comes.
+(def hang-ms 120000)
+
+(defn prompt-cmd
+  "Shell input that runs CMD and then sets a prompt showing <TAG>. The echo of the typed
+  line cannot show it (the quotes split it), so <TAG> on screen means CMD's output is
+  complete and the shell has nothing more to print."
+  [cmd tag]
+  (str cmd "; PS1='<'" tag "'> '\r"))
+
 (defn line-watch
   "Reads STREAM line by line on a background thread, echoing each line to stdout."
   [stream]

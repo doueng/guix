@@ -7,6 +7,8 @@ pub fn build(b: *std.Build) void {
     const virke = b.dependency("virke", .{ .target = target, .optimize = optimize });
     const sys = virke.module("sys");
     const sgtg2 = virke.module("sgtg2");
+    const malm_rt = virke.module("malm_rt");
+    const runtime_ctx = virke.module("runtime_ctx");
 
     const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
@@ -16,6 +18,8 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "sys", .module = sys },
             .{ .name = "sgtg2", .module = sgtg2 },
+            .{ .name = "malm_rt", .module = malm_rt },
+            .{ .name = "runtime_ctx", .module = runtime_ctx },
         },
     });
 
@@ -34,6 +38,8 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "sys", .module = sys },
             .{ .name = "sgtg2", .module = sgtg2 },
+            .{ .name = "malm_rt", .module = malm_rt },
+            .{ .name = "runtime_ctx", .module = runtime_ctx },
         },
     });
     const tests = b.addTest(.{ .root_module = tmod });
@@ -45,7 +51,7 @@ pub fn build(b: *std.Build) void {
     const malm_bin = b.option([]const u8, "malm", "Path to malm binary") orelse "malm";
     const malm_step = b.step("malm", "Regenerate Zig modules from Malm sources");
     for (malm_modules) |m| {
-        const gen = b.addSystemCommand(&.{ malm_bin, "emit-module", m[0], "-o", m[1] });
+        const gen = b.addSystemCommand(&.{ malm_bin, "emit-module", m[0], "-o", m[1], "--rt", "malm_rt" });
         gen.setCwd(b.path("."));
         gen.has_side_effects = true;
         malm_step.dependOn(&gen.step);

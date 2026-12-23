@@ -52,6 +52,9 @@ pub const SegelIpc = struct {
     reconcile_needed: bool = false,
     /// The last reconcile sent named a window segel had not mapped yet, or got no answer.
     unsettled: bool = false,
+    /// How long a reconcile waits for segel's answer. The tests set 0: their segel end
+    /// reads after kaj has closed, so no answer can come.
+    reply_wait_ms: i32 = 50,
     raise_on_reconcile: bool = false,
 
     pub fn init() SegelIpc {
@@ -300,7 +303,7 @@ pub const SegelIpc = struct {
         // Wait briefly for reply so segel finishes applying before we close (never block if timed out)
         self.unsettled = true;
         var pfd = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
-        const prc = linux.poll(&pfd, 1, 50);
+        const prc = linux.poll(&pfd, 1, self.reply_wait_ms);
         if (@as(isize, @bitCast(prc)) > 0 and (pfd[0].revents & linux.POLL.IN) != 0) {
             var reply: [512]u8 = undefined;
             const n = linux.read(fd, &reply, reply.len);

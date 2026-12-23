@@ -2,6 +2,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
+const runtime_ctx = @import("runtime_ctx");
 
 pub const Winsize = extern struct {
     ws_row: u16,
@@ -47,7 +48,12 @@ pub fn resolveExe(cmd: []const u8, out_buf: *[512]u8) ?[*:0]const u8 {
         if (isExecutable(@ptrCast(out_buf))) return @ptrCast(out_buf);
         return null;
     }
-    const path_env = sys.getenv("PATH") orelse "/run/current-system/profile/bin:/usr/bin:/bin";
+    var system_bin: [512]u8 = undefined;
+    var default_path: [600]u8 = undefined;
+    const path_env = sys.getenv("PATH") orelse blk: {
+        const profile = runtime_ctx.Ctx.fromEnv().path(&system_bin, .run, "current-system/profile/bin") catch break :blk "/usr/bin:/bin";
+        break :blk std.fmt.bufPrint(&default_path, "{s}:/usr/bin:/bin", .{profile}) catch "/usr/bin:/bin";
+    };
     var it = std.mem.splitScalar(u8, path_env, ':');
     while (it.next()) |dir| {
         if (dir.len == 0) continue;
@@ -361,7 +367,7 @@ pub fn readProcessCwd(master_fd: i32, child_pid: i32, out_buf: *[512]u8) ?[]cons
     return out_buf[0..@intCast(s)];
 }
 
-/// Upper bound on how long a clipboard helper (`wl-paste`/`wl-copy`) may run.
+/// Upper bound on how long a paste may wait for `wl-paste`.
 /// The daemon is single-threaded: an unbounded wait here freezes every pane
 /// (input, ctl, rendering) whenever the clipboard owner never answers.
 pub const clipboard_timeout_ms: i64 = 1000;
@@ -372,11 +378,10 @@ pub fn monoMs() i64 {
     return @as(i64, @intCast(ts.sec)) * 1000 + @divTrunc(@as(i64, @intCast(ts.nsec)), 1_000_000);
 }
 
-/// Fork+exec `argv` (NULL-terminated, argv[0] an absolute path) with one end of
-/// a fresh pipe dup'ed onto `child_fd` (0 = feed its stdin, 1 = capture its stdout);
-/// its other std streams go to /dev/null. Returns the child pid and the parent's
-/// non-blocking pipe end.
-fn spawnPiped(argv: [*:null]const ?[*:0]const u8, child_fd: i32) ?struct { pid: i32, fd: i32 } {
+/// Fork+exec `argv` (NULL-terminated, argv[0] an absolute path) with `end` dup'ed onto
+/// `child_fd` (0 = its stdin, 1 = its stdout); its other std streams go to /dev/null.
+/// `end` stays open here. Returns the child pid.
+fn spawnOn(argv: [*:null]const ?[*:0]const u8, end: i32, child_fd: i32) ?i32 {
     var env_ptrs: [256]?[*:0]const u8 = @splat(null);
     var env_n: usize = 0;
     for (sys.environ()) |ep| {
@@ -386,23 +391,10 @@ fn spawnPiped(argv: [*:null]const ?[*:0]const u8, child_fd: i32) ?struct { pid: 
     }
     env_ptrs[env_n] = null;
 
-    var fds: [2]i32 = .{ -1, -1 };
-    if (@as(isize, @bitCast(linux.pipe2(&fds, .{ .CLOEXEC = true }))) < 0) return null;
-    // fds[0] = read end, fds[1] = write end.
-    const child_end = if (child_fd == 0) fds[0] else fds[1];
-    const parent_end = if (child_fd == 0) fds[1] else fds[0];
-
-    const pid_rc = linux.fork();
-    const pid_s: isize = @bitCast(pid_rc);
-    if (pid_s < 0) {
-        _ = linux.close(fds[0]);
-        _ = linux.close(fds[1]);
-        return null;
-    }
-    if (pid_s == 0) {
-        _ = linux.close(parent_end);
-        _ = linux.dup3(child_end, child_fd, 0);
-        _ = linux.close(child_end);
+    const pid: isize = @bitCast(linux.fork());
+    if (pid < 0) return null;
+    if (pid == 0) {
+        _ = linux.dup3(end, child_fd, 0);
         const devnull = linux.openat(linux.AT.FDCWD, "/dev/null", .{ .ACCMODE = .RDWR }, 0);
         if (@as(isize, @bitCast(devnull)) >= 0) {
             var fd: i32 = 0;
@@ -414,14 +406,28 @@ fn spawnPiped(argv: [*:null]const ?[*:0]const u8, child_fd: i32) ?struct { pid: 
         _ = linux.execve(argv[0].?, argv, @ptrCast(&env_ptrs));
         linux.exit_group(127);
     }
-    _ = linux.close(child_end);
-    setNonblockCloexec(parent_end);
-    return .{ .pid = @intCast(pid_s), .fd = parent_end };
+    return @intCast(pid);
 }
+
+/// What the clipboard deadlines run on. The tests hand in a virtual clock, so whether a
+/// child answers in time is a fact of the case and not of the machine's load.
+pub const RealClock = struct {
+    pub fn now(_: RealClock) i64 {
+        return monoMs();
+    }
+    /// poll(2) for at most `ms`.
+    pub fn wait(_: RealClock, pfd: *[1]linux.pollfd, ms: i64) usize {
+        return linux.poll(pfd, 1, @intCast(ms));
+    }
+    pub fn sleep(_: RealClock, ms: i64) void {
+        var ts: linux.timespec = .{ .sec = 0, .nsec = ms * std.time.ns_per_ms };
+        _ = linux.nanosleep(&ts, null);
+    }
+};
 
 /// Reap `pid` without blocking past `deadline` (monotonic ms); SIGKILL it once
 /// the deadline passes. Returns true if it exited on its own with status 0.
-fn reapBounded(pid: i32, deadline: i64) bool {
+fn reapBounded(clock: anytype, pid: i32, deadline: i64) bool {
     var st: i32 = 0;
     while (true) {
         const rc = linux.wait4(pid, &st, linux.W.NOHANG, null);
@@ -431,91 +437,114 @@ fn reapBounded(pid: i32, deadline: i64) bool {
             return linux.W.IFEXITED(s) and linux.W.EXITSTATUS(s) == 0;
         }
         if (r < 0 and linux.errno(rc) != .INTR) return false;
-        if (monoMs() >= deadline) break;
-        var ts: linux.timespec = .{ .sec = 0, .nsec = 5 * std.time.ns_per_ms };
-        _ = linux.nanosleep(&ts, null);
+        if (clock.now() >= deadline) break;
+        clock.sleep(5);
     }
+    killAndReap(pid);
+    return false;
+}
+
+fn killAndReap(pid: i32) void {
     _ = linux.kill(pid, linux.SIG.KILL);
     // SIGKILL cannot be ignored, so this returns promptly.
-    while (true) {
-        const rc = linux.wait4(pid, &st, 0, null);
-        if (linux.errno(rc) != .INTR) break;
-    }
-    return false;
+    var st: i32 = 0;
+    while (linux.errno(linux.wait4(pid, &st, 0, null)) == .INTR) {}
 }
 
 /// Run `argv` and capture up to `out_buf.len` bytes of its stdout, giving up
 /// (and SIGKILLing the child) after `timeout_ms` overall. Never blocks longer.
-pub fn runCapture(argv: [*:null]const ?[*:0]const u8, out_buf: []u8, timeout_ms: i64) usize {
-    const deadline = monoMs() + timeout_ms;
-    const child = spawnPiped(argv, 1) orelse return 0;
-    defer _ = linux.close(child.fd);
+pub fn runCapture(clock: anytype, argv: [*:null]const ?[*:0]const u8, out_buf: []u8, timeout_ms: i64) usize {
+    const deadline = clock.now() + timeout_ms;
+    var fds: [2]i32 = .{ -1, -1 };
+    if (@as(isize, @bitCast(linux.pipe2(&fds, .{ .CLOEXEC = true }))) < 0) return 0;
+    const out_fd = fds[0];
+    defer _ = linux.close(out_fd);
+    const spawned = spawnOn(argv, fds[1], 1);
+    // Our copy of the write end would keep EOF from ever coming.
+    _ = linux.close(fds[1]);
+    const pid = spawned orelse return 0;
+    setNonblockCloexec(out_fd);
 
     var total: usize = 0;
     while (total < out_buf.len) {
-        const left = deadline - monoMs();
+        const left = deadline - clock.now();
         if (left <= 0) break;
-        var pfd = [_]linux.pollfd{.{ .fd = child.fd, .events = linux.POLL.IN, .revents = 0 }};
-        const prc = linux.poll(&pfd, 1, @intCast(left));
+        var pfd = [_]linux.pollfd{.{ .fd = out_fd, .events = linux.POLL.IN, .revents = 0 }};
+        const prc = clock.wait(&pfd, left);
         const ps: isize = @bitCast(prc);
         if (ps < 0 and linux.errno(prc) == .INTR) continue;
         if (ps <= 0) break;
-        const rrc = linux.read(child.fd, out_buf[total..].ptr, out_buf.len - total);
+        const rrc = linux.read(out_fd, out_buf[total..].ptr, out_buf.len - total);
         const rs: isize = @bitCast(rrc);
         if (rs < 0 and (linux.errno(rrc) == .INTR or linux.errno(rrc) == .AGAIN)) continue;
         if (rs <= 0) break; // EOF or error
         total += @intCast(rs);
     }
-    _ = reapBounded(child.pid, deadline);
+    _ = reapBounded(clock, pid, deadline);
     return total;
 }
 
-/// Run `argv` feeding `bytes` to its stdin, giving up (and SIGKILLing the
-/// child) after `timeout_ms` overall. True if every byte was written and the
-/// child exited 0 in time.
-pub fn runFeed(argv: [*:null]const ?[*:0]const u8, bytes: []const u8, timeout_ms: i64) bool {
-    const deadline = monoMs() + timeout_ms;
-    const child = spawnPiped(argv, 0) orelse return false;
+/// The program that publishes copied text. It gets the whole text as a file and nobody
+/// waits for it: a deadline here lost the copy whenever the machine was slow to run
+/// wl-copy, and the wait froze every pane.
+pub const ClipboardWriter = struct {
+    pid: i32 = 0,
 
-    var off: usize = 0;
-    while (off < bytes.len) {
-        const left = deadline - monoMs();
-        if (left <= 0) break;
-        var pfd = [_]linux.pollfd{.{ .fd = child.fd, .events = linux.POLL.OUT, .revents = 0 }};
-        const prc = linux.poll(&pfd, 1, @intCast(left));
-        const ps: isize = @bitCast(prc);
-        if (ps < 0 and linux.errno(prc) == .INTR) continue;
-        if (ps <= 0) break;
-        const wrc = linux.write(child.fd, bytes[off..].ptr, bytes.len - off);
-        const ws: isize = @bitCast(wrc);
-        if (ws > 0) {
-            off += @intCast(ws);
-        } else if (linux.errno(wrc) == .INTR or linux.errno(wrc) == .AGAIN) {
-            continue;
-        } else {
-            break; // EPIPE: child went away
+    /// Starts `argv` with `bytes` as its stdin. A copy still running is dropped: finishing
+    /// after this one, it would put the older text back.
+    pub fn start(self: *ClipboardWriter, argv: [*:null]const ?[*:0]const u8, bytes: []const u8) bool {
+        const fd_rc = linux.memfd_create("kaj-copy", linux.MFD.CLOEXEC);
+        if (linux.errno(fd_rc) != .SUCCESS) return false;
+        const fd: i32 = @intCast(fd_rc);
+        defer _ = linux.close(fd);
+        var off: usize = 0;
+        while (off < bytes.len) {
+            const rc = linux.write(fd, bytes[off..].ptr, bytes.len - off);
+            if (linux.errno(rc) == .INTR) continue;
+            if (linux.errno(rc) != .SUCCESS or rc == 0) return false;
+            off += rc;
         }
+        // The child shares this offset.
+        _ = linux.lseek(fd, 0, linux.SEEK.SET);
+        self.cancel();
+        self.pid = spawnOn(argv, fd, 0) orelse return false;
+        return true;
     }
-    _ = linux.close(child.fd);
-    const ok = reapBounded(child.pid, deadline);
-    return ok and off == bytes.len;
-}
+
+    /// Whether the last copy is still being published. Reaps it once it is not.
+    pub fn running(self: *ClipboardWriter) bool {
+        if (self.pid > 0 and pollExited(self.pid)) self.pid = 0;
+        return self.pid > 0;
+    }
+
+    /// Waits up to `timeout_ms` for the last copy, and lets it run on after that.
+    pub fn settle(self: *ClipboardWriter, clock: anytype, timeout_ms: i64) void {
+        const deadline = clock.now() + timeout_ms;
+        while (self.running() and clock.now() < deadline) clock.sleep(5);
+    }
+
+    pub fn cancel(self: *ClipboardWriter) void {
+        if (!self.running()) return;
+        killAndReap(self.pid);
+        self.pid = 0;
+    }
+};
 
 /// Read the Wayland clipboard via `wl-paste --no-newline` (bounded to `out_buf`
-/// and `clipboard_timeout_ms`).
-pub fn readClipboard(out_buf: []u8) usize {
+/// and `clipboard_timeout_ms`), after `copy` so a paste right behind it gets its text.
+pub fn readClipboard(copy: *ClipboardWriter, out_buf: []u8) usize {
     var exe_buf: [512]u8 = @splat(0);
     const exe = resolveExe("wl-paste", &exe_buf) orelse return 0;
+    copy.settle(RealClock{}, clipboard_timeout_ms);
     const argv = [_:null]?[*:0]const u8{ exe, "--no-newline" };
-    return runCapture(&argv, out_buf, clipboard_timeout_ms);
+    return runCapture(RealClock{}, &argv, out_buf, clipboard_timeout_ms);
 }
 
-/// Pipe `bytes` into `wl-copy` to publish text to the Wayland clipboard
-/// (bounded to `clipboard_timeout_ms`).
-pub fn writeClipboard(bytes: []const u8) bool {
+/// Publish `bytes` on the Wayland clipboard with `wl-copy`.
+pub fn writeClipboard(copy: *ClipboardWriter, bytes: []const u8) bool {
     if (bytes.len == 0) return false;
     var exe_buf: [512]u8 = @splat(0);
     const exe = resolveExe("wl-copy", &exe_buf) orelse return false;
     const argv = [_:null]?[*:0]const u8{exe};
-    return runFeed(&argv, bytes, clipboard_timeout_ms);
+    return copy.start(&argv, bytes);
 }

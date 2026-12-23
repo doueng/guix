@@ -19,6 +19,92 @@ const kaj_main = @import("main.zig");
 const lifecycle = @import("lifecycle_core_malm.zig");
 const sys = @import("sys");
 
+/// Runs a property over fresh seeds: at least `min` cases, then on until every label of
+/// `Reach` has been set. A fixed count under a random seed misses a rare label now and then
+/// with nothing wrong; the cap of 50 x `min` is past any label the generator can reach.
+/// Case i is seeded with base + i, so the seed a failure prints replays it as case 0.
+fn runSwarm(comptime Reach: type, min: usize, ctx: anytype, case_fn: anytype) !void {
+    const base: u64 = if (sys.getenv("KAJ_PROP_SEED")) |s| try std.fmt.parseInt(u64, s, 10) else std.testing.random_seed;
+    var reach = std.EnumArray(Reach, bool).initFill(false);
+    var i: u64 = 0;
+    while (i < min or (i < 50 * min and std.mem.indexOfScalar(bool, &reach.values, false) != null)) : (i += 1) {
+        var prng = std.Random.DefaultPrng.init(base +% i);
+        @call(.auto, case_fn, ctx ++ .{ prng.random(), &reach }) catch |err| {
+            std.debug.print("property failed in case {d}; replay with KAJ_PROP_SEED={d}\n", .{ i, base +% i });
+            return err;
+        };
+    }
+    var it = reach.iterator();
+    while (it.next()) |e| if (!e.value.*) {
+        std.debug.print("property never reached {s} in {d} cases; KAJ_PROP_SEED={d}\n", .{ @tagName(e.key), i, base });
+        return error.ReachMissed;
+    };
+}
+
+/// A directory of this test's own, so runs beside each other share no socket or file.
+const TestDir = struct {
+    tmp: std.testing.TmpDir,
+
+    fn init() TestDir {
+        return .{ .tmp = std.testing.tmpDir(.{}) };
+    }
+    fn deinit(self: *TestDir) void {
+        self.tmp.cleanup();
+    }
+    /// The path of `leaf` in it ("" for the directory itself), NUL-terminated in `buf`.
+    fn path(self: *const TestDir, buf: []u8, leaf: []const u8) ![:0]const u8 {
+        return std.fmt.bufPrintSentinel(buf, ".zig-cache/tmp/{s}{s}{s}", .{ self.tmp.sub_path, if (leaf.len > 0) "/" else "", leaf }, 0);
+    }
+};
+
+/// Time for the clipboard deadlines: it moves only when the code under test waits. Each
+/// `arrivals` entry is when the child's next pipe event counts as happening; a wait that
+/// covers it blocks until the real event, however long this machine takes to run the child.
+const TestClock = struct {
+    ms: i64 = 0,
+    arrivals: []const i64 = &.{},
+    /// After the last arrival the child still answers everything at once.
+    responsive: bool = false,
+
+    pub fn now(self: *TestClock) i64 {
+        return self.ms;
+    }
+    pub fn wait(self: *TestClock, pfd: *[1]std.os.linux.pollfd, ms: i64) usize {
+        if (self.arrivals.len > 0) {
+            if (self.arrivals[0] > self.ms + ms) {
+                self.ms += ms;
+                return 0;
+            }
+            self.ms = @max(self.ms, self.arrivals[0]);
+            self.arrivals = self.arrivals[1..];
+            return std.os.linux.poll(pfd, 1, -1);
+        }
+        if (self.responsive) return std.os.linux.poll(pfd, 1, -1);
+        self.ms += ms;
+        return 0;
+    }
+    pub fn sleep(self: *TestClock, ms: i64) void {
+        if (self.responsive) return pty.RealClock.sleep(.{}, 1);
+        self.ms += ms;
+    }
+};
+
+/// Reads the PTY until `needle` shows or the child is gone; no deadline of its own.
+fn readUntil(fd: i32, buf: []u8, needle: []const u8) []const u8 {
+    const linux = std.os.linux;
+    var n: usize = 0;
+    while (n < buf.len and std.mem.indexOf(u8, buf[0..n], needle) == null) {
+        var pfd = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
+        _ = linux.poll(&pfd, 1, -1);
+        const rc = linux.read(fd, buf[n..].ptr, buf.len - n);
+        const s: isize = @bitCast(rc);
+        if (s < 0 and (linux.errno(rc) == .AGAIN or linux.errno(rc) == .INTR)) continue;
+        if (s <= 0) break;
+        n += @intCast(s);
+    }
+    return buf[0..n];
+}
+
 test "Malm tabs: close-heir right else left, close confirmation guard, and move" {
     var s: tabs.TabStrip = .{};
     try std.testing.expect(tabs.strip_open(&s, 10, 0));
@@ -346,9 +432,9 @@ test "ARGB->RGBA packing, resizeFromPixels metrics, and real POSIX PTY drain" {
     try pane.spawnPty("/tmp", &.{ "/bin/sh", "-c", "printf KAJ_PTY_OK" });
     var found = false;
     var tries: usize = 0;
-    while (tries < 50) : (tries += 1) {
+    while (true) : (tries += 1) {
         var pfd = [_]std.os.linux.pollfd{.{ .fd = pane.pty_master_fd, .events = std.os.linux.POLL.IN, .revents = 0 }};
-        _ = std.os.linux.poll(&pfd, 1, 20);
+        _ = std.os.linux.poll(&pfd, 1, -1);
         var eof = false;
         _ = pane.drainPty(1000 + @as(i64, @intCast(tries * 20)), &eof);
         _ = pane.publishIfDue(1000 + @as(i64, @intCast(tries * 20)));
@@ -593,82 +679,78 @@ test "smooth touchpad scroll accumulator, wheel detents, alt-screen scroll, and 
     try std.testing.expectEqualStrings("row1\nrow2 中\n", txt[0..tn]);
 }
 
+/// Asked in a pane the compositor has not spoken of, asked after the focus came, changes
+/// and repeats while on, changes while off, and a reset while on.
+const FocusReach = enum { new_pane, asked_late, changed, same, silent, reset_on };
+
+fn focusReportCase(gpa: std.mem.Allocator, r: std.Random, reach: *std.EnumArray(FocusReach, bool)) !void {
+    const linux = std.os.linux;
+    const Op = enum { focus, ask, stop, reset, query, text };
+    var fds: [2]i32 = .{ -1, -1 };
+    try std.testing.expect(@as(isize, @bitCast(linux.pipe2(&fds, .{ .NONBLOCK = true, .CLOEXEC = true }))) >= 0);
+    defer _ = linux.close(fds[0]);
+    defer _ = linux.close(fds[1]);
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 1, 20, 6);
+    defer pane.deinit(gpa);
+    pane.pty_master_fd = fds[1];
+    defer pane.pty_master_fd = -1;
+
+    var has = false; // the compositor's word; it has given none for a new pane
+    var told = false; // the compositor has said something
+    var on = false;
+    // Swarm: each case leaves some ops out, never asking.
+    var active: [@typeInfo(Op).@"enum".field_names.len]bool = undefined;
+    for (&active) |*a| a.* = r.uintLessThan(u32, 4) != 0;
+    active[@backingInt(Op.ask)] = true;
+    for (0..r.intRangeAtMost(usize, 1, 40)) |_| {
+        const op = r.enumValue(Op);
+        if (!active[@backingInt(op)]) continue;
+        var want: []const u8 = "";
+        const word: []const u8 = if (has) "\x1b[I" else "\x1b[O";
+        switch (op) {
+            .focus => {
+                const f = r.boolean();
+                if (on and f != has) want = if (f) "\x1b[I" else "\x1b[O";
+                if (on and f != has) reach.set(.changed, true);
+                if (on and f == has) reach.set(.same, true);
+                if (!on and f != has) reach.set(.silent, true);
+                has = f;
+                told = true;
+                pane.setFocused(f);
+            },
+            .ask => {
+                if (!told) reach.set(.new_pane, true);
+                if (has and !on) reach.set(.asked_late, true);
+                on = true;
+                want = word;
+                pane.feedVt("\x1b[?1004h", 0);
+            },
+            .stop => {
+                on = false;
+                pane.feedVt("\x1b[?1004l", 0);
+            },
+            .reset => {
+                if (on) reach.set(.reset_on, true);
+                on = false;
+                pane.feedVt("\x1bc", 0);
+            },
+            .query => {
+                want = if (on) "\x1b[?1004;1$y" else "\x1b[?1004;2$y";
+                pane.feedVt("\x1b[?1004$p", 0);
+            },
+            .text => pane.feedVt("row\r\n", 0),
+        }
+        var buf: [64]u8 = undefined;
+        const got: isize = @bitCast(linux.read(fds[0], &buf, buf.len));
+        try std.testing.expectEqualStrings(want, if (got > 0) buf[0..@intCast(got)] else "");
+    }
+}
+
 test "focus reports (?1004) property: a program that turns them on always knows whether its pane has the keyboard" {
     // jjui refreshes its log on focus-in, and a Tern pair frames the pane the keys
     // go to, also when the focus arrived before the program asked.
-    const gpa = std.testing.allocator;
-    const linux = std.os.linux;
-    const base: u64 = if (sys.getenv("KAJ_PROP_SEED")) |s| try std.fmt.parseInt(u64, s, 10) else std.testing.random_seed;
-    errdefer std.debug.print("KAJ_PROP_SEED={d}\n", .{base});
-    const Op = enum { focus, ask, stop, reset, query, text };
-    var reach: struct { new_pane: usize = 0, asked_late: usize = 0, changed: usize = 0, same: usize = 0, silent: usize = 0, reset_on: usize = 0 } = .{};
-
-    for (0..200) |case| {
-        var prng = std.Random.DefaultPrng.init(base +% case);
-        const r = prng.random();
-        var fds: [2]i32 = .{ -1, -1 };
-        try std.testing.expect(@as(isize, @bitCast(linux.pipe2(&fds, .{ .NONBLOCK = true, .CLOEXEC = true }))) >= 0);
-        defer _ = linux.close(fds[0]);
-        defer _ = linux.close(fds[1]);
-        var pane: vt_pane.Pane = .{};
-        try pane.initPtyVt(gpa, 1, 20, 6);
-        defer pane.deinit(gpa);
-        pane.pty_master_fd = fds[1];
-        defer pane.pty_master_fd = -1;
-
-        var has = false; // the compositor's word; it has given none for a new pane
-        var told = false; // the compositor has said something
-        var on = false;
-        // Swarm: each case leaves some ops out, never asking.
-        var active: [@typeInfo(Op).@"enum".field_names.len]bool = undefined;
-        for (&active) |*a| a.* = r.uintLessThan(u32, 4) != 0;
-        active[@backingInt(Op.ask)] = true;
-        for (0..r.intRangeAtMost(usize, 1, 40)) |_| {
-            const op = r.enumValue(Op);
-            if (!active[@backingInt(op)]) continue;
-            var want: []const u8 = "";
-            const word: []const u8 = if (has) "\x1b[I" else "\x1b[O";
-            switch (op) {
-                .focus => {
-                    const f = r.boolean();
-                    if (on and f != has) want = if (f) "\x1b[I" else "\x1b[O";
-                    if (on and f != has) reach.changed += 1;
-                    if (on and f == has) reach.same += 1;
-                    if (!on and f != has) reach.silent += 1;
-                    has = f;
-                    told = true;
-                    pane.setFocused(f);
-                },
-                .ask => {
-                    if (!told) reach.new_pane += 1;
-                    if (has and !on) reach.asked_late += 1;
-                    on = true;
-                    want = word;
-                    pane.feedVt("\x1b[?1004h", 0);
-                },
-                .stop => {
-                    on = false;
-                    pane.feedVt("\x1b[?1004l", 0);
-                },
-                .reset => {
-                    if (on) reach.reset_on += 1;
-                    on = false;
-                    pane.feedVt("\x1bc", 0);
-                },
-                .query => {
-                    want = if (on) "\x1b[?1004;1$y" else "\x1b[?1004;2$y";
-                    pane.feedVt("\x1b[?1004$p", 0);
-                },
-                .text => pane.feedVt("row\r\n", 0),
-            }
-            var buf: [64]u8 = undefined;
-            const got: isize = @bitCast(linux.read(fds[0], &buf, buf.len));
-            try std.testing.expectEqualStrings(want, if (got > 0) buf[0..@intCast(got)] else "");
-        }
-    }
-    // Asked in a pane the compositor has not spoken of, asked after the focus came,
-    // changes and repeats while on, changes while off, and a reset while on.
-    try std.testing.expect(reach.new_pane > 0 and reach.asked_late > 0 and reach.changed > 0 and reach.same > 0 and reach.silent > 0 and reach.reset_on > 0);
+    try runSwarm(FocusReach, 200, .{std.testing.allocator}, focusReportCase);
 }
 
 test "pty.spawn strips SGTG2_SOCKET and provides fresh KAJ_NATIVE_FD socketpair" {
@@ -679,18 +761,7 @@ test "pty.spawn strips SGTG2_SOCKET and provides fresh KAJ_NATIVE_FD socketpair"
     try std.testing.expect(spawned.native_ctrl_fd >= 0);
 
     var out: [256]u8 = undefined;
-    var total: usize = 0;
-    for (0..80) |_| {
-        var pfd = [_]std.os.linux.pollfd{.{ .fd = spawned.master_fd, .events = std.os.linux.POLL.IN, .revents = 0 }};
-        if (@as(isize, @bitCast(std.os.linux.poll(&pfd, 1, 25))) > 0) {
-            const rc = std.os.linux.read(spawned.master_fd, out[total..].ptr, out.len - total);
-            const s: isize = @bitCast(rc);
-            if (s <= 0) break;
-            total += @intCast(s);
-            if (std.mem.indexOfScalar(u8, out[0..total], '\n') != null) break;
-        }
-    }
-    const text = out[0..total];
+    const text = readUntil(spawned.master_fd, &out, "\n");
     try std.testing.expect(std.mem.indexOf(u8, text, "S=unset;K=") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "K=unset") == null);
     const k_pos = std.mem.indexOf(u8, text, ";K=").? + 3;
@@ -715,7 +786,7 @@ test "pty.processName prefers argv[0] basename and falls back to comm" {
 }
 
 test "pty.foregroundName reports exec -a name of the foreground process, not the binary" {
-    const argv = [_][]const u8{ "/bin/sh", "-c", "exec -a skal sleep 5" };
+    const argv = [_][]const u8{ "/bin/sh", "-c", "exec -a skal /bin/sh -c 'echo ready; read x'" };
     const spawned = try pty.spawnPty(80, 24, "", &argv, 9, "");
     defer _ = std.os.linux.close(spawned.master_fd);
     defer _ = std.os.linux.close(spawned.native_ctrl_fd);
@@ -725,55 +796,85 @@ test "pty.foregroundName reports exec -a name of the foreground process, not the
         _ = std.os.linux.wait4(spawned.child_pid, &st, 0, null);
     }
     var buf: [64]u8 = undefined;
-    var last: []const u8 = "";
-    for (0..200) |_| {
-        if (pty.foregroundName(spawned.master_fd, &buf)) |n| {
-            last = n;
-            if (std.mem.eql(u8, n, "skal")) break;
-        }
-        var pfd = [_]std.os.linux.pollfd{.{ .fd = -1, .events = 0, .revents = 0 }};
-        _ = std.os.linux.poll(&pfd, 1, 10);
-    }
-    try std.testing.expectEqualStrings("skal", last);
+    var out: [64]u8 = undefined;
+    _ = readUntil(spawned.master_fd, &out, "ready"); // printed after the exec
+    try std.testing.expectEqualStrings("skal", pty.foregroundName(spawned.master_fd, &buf) orelse "");
 }
 
 test "pty.runCapture never blocks past its deadline when the child hangs (wl-paste freeze regression)" {
     // Reproduces the 2026-12-19 freeze: wl-paste wrote nothing and never exited
     // because the clipboard owner never answered; kaj sat in a blocking wait4.
-    const cases = [_]struct { script: [*:0]const u8, want: []const u8 }{
-        .{ .script = "exec sleep 30", .want = "" }, // silent and hung
-        .{ .script = "printf hi; exec sleep 30", .want = "hi" }, // partial output, then hung
-        .{ .script = "sleep 2 & printf gc", .want = "gc" }, // exits, but a grandchild keeps stdout open
+    // The hung children never exit, so a wait that skips the clock hangs the test.
+    const cases = [_]struct { script: [*:0]const u8, arrivals: []const i64, want: []const u8 }{
+        .{ .script = "exec sleep infinity", .arrivals = &.{}, .want = "" }, // silent and hung
+        .{ .script = "printf hi; exec sleep infinity", .arrivals = &.{0}, .want = "hi" }, // partial output, then hung
+        .{ .script = "sleep 2 & printf gc", .arrivals = &.{0}, .want = "gc" }, // exits, but a grandchild keeps stdout open
     };
     for (cases) |c| {
         const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", c.script };
         var out: [64]u8 = undefined;
-        const t0 = pty.monoMs();
-        const n = pty.runCapture(&argv, &out, 200);
-        const elapsed = pty.monoMs() - t0;
+        var clock: TestClock = .{ .arrivals = c.arrivals };
+        const n = pty.runCapture(&clock, &argv, &out, 200);
         try std.testing.expectEqualStrings(c.want, out[0..n]);
-        try std.testing.expect(elapsed < 1500);
+        try std.testing.expectEqual(@as(i64, 200), clock.ms);
     }
 }
 
 test "pty.runCapture waits for slow-but-finite output until EOF" {
     // The old 20 ms idle cutoff returned an empty paste for owners slower than that.
-    const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", "sleep 0.15; printf ok" };
+    const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", "printf ok" };
     var out: [64]u8 = undefined;
-    const n = pty.runCapture(&argv, &out, 2000);
+    var clock: TestClock = .{ .arrivals = &.{ 1990, 1999 }, .responsive = true };
+    const n = pty.runCapture(&clock, &argv, &out, 2000);
     try std.testing.expectEqualStrings("ok", out[0..n]);
 }
 
-test "pty.runFeed never blocks past its deadline when the child stops reading" {
-    // 256 KiB overflows the pipe buffer, so the write side would block forever.
-    const big: [256 * 1024]u8 = @splat('x');
-    const hung = [_:null]?[*:0]const u8{ "/bin/sh", "-c", "exec sleep 30" };
-    const t0 = pty.monoMs();
-    try std.testing.expect(!pty.runFeed(&hung, &big, 200));
-    try std.testing.expect(pty.monoMs() - t0 < 1500);
+const CopyReach = enum { over_a_pipe, replaced_unread, last_unread, last_published };
 
-    const sink = [_:null]?[*:0]const u8{ "/bin/sh", "-c", "cat >/dev/null" };
-    try std.testing.expect(pty.runFeed(&sink, &big, 5000));
+/// Copies in a row, each to a program that publishes its text or one that never reads it.
+fn copyCase(gpa: std.mem.Allocator, rand: std.Random, reach: *std.EnumArray(CopyReach, bool)) !void {
+    var dir = TestDir.init();
+    defer dir.deinit();
+    var path_buf: [256]u8 = undefined;
+    const path = try dir.path(&path_buf, "clipboard");
+    var writer: pty.ClipboardWriter = .{};
+    defer writer.cancel();
+
+    const max_text = 200 * 1024; // three pipe buffers
+    const text = try gpa.alloc(u8, max_text);
+    defer gpa.free(text);
+    const n = rand.intRangeAtMost(usize, 1, 4);
+    for (0..n) |k| {
+        const len = if (rand.boolean()) rand.intRangeAtMost(usize, 1, 80) else rand.intRangeAtMost(usize, 1, max_text);
+        rand.bytes(text[0..len]);
+        const stuck = rand.boolean();
+        const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", if (stuck) "exec sleep infinity" else "exec cat >\"$0\"", path };
+        // A start that waited for the program would hang here on a stuck one.
+        try std.testing.expect(writer.start(&argv, text[0..len]));
+        if (len > 64 * 1024) reach.set(.over_a_pipe, true);
+        if (stuck and k + 1 < n) reach.set(.replaced_unread, true);
+        if (k + 1 < n) continue;
+
+        if (stuck) {
+            reach.set(.last_unread, true);
+            var clock: TestClock = .{};
+            writer.settle(&clock, 200);
+            try std.testing.expectEqual(@as(i64, 200), clock.ms);
+            try std.testing.expect(writer.running()); // a slow copy is late, never lost
+        } else {
+            reach.set(.last_published, true);
+            var clock: TestClock = .{ .responsive = true };
+            writer.settle(&clock, 200);
+            try std.testing.expect(!writer.running());
+            const got = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, gpa, .unlimited);
+            defer gpa.free(got);
+            try std.testing.expectEqualSlices(u8, text[0..len], got);
+        }
+    }
+}
+
+test "copy property: never waits for the program, and the last copy is published whole however slow it is" {
+    try runSwarm(CopyReach, 40, .{std.testing.allocator}, copyCase);
 }
 
 test "Primary-screen scrollback records scrolled lines, pins viewport on PTY output, and resets on keystroke" {
@@ -868,9 +969,10 @@ test "KAJ_NATIVE_FD socketpair native_bind, attach/drop_image surface_id rewrite
     };
 
     // Temp state dir for values/<pane-id>.edn
+    var tmp = TestDir.init();
+    defer tmp.deinit();
     var state_dir_buf: [128]u8 = undefined;
-    const state_dir = try std.fmt.bufPrint(&state_dir_buf, "/tmp/kaj-test-native-{d}", .{linux.getpid()});
-    checkpoint.ensureDir0700(state_dir);
+    const state_dir = try tmp.path(&state_dir_buf, "");
 
     // 1. Native child sends KajOp.native_bind with [slab_fd, wake_fd, input_fd]
     const n_slab = try sgtg2.createSealedMemfd("test-native-slab", @sizeOf(sgtg2.Sgtg2Slab));
@@ -968,16 +1070,6 @@ test "KAJ_NATIVE_FD socketpair native_bind, attach/drop_image surface_id rewrite
     var vread_buf: [128]u8 = undefined;
     const vdisk = checkpoint.readFileToBuf(vpath, &vread_buf) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqualStrings(val_edn, vdisk);
-    var vpath_z: [204]u8 = @splat(0);
-    @memcpy(vpath_z[0..vpath.len], vpath);
-    _ = linux.unlink(@ptrCast(&vpath_z));
-    var vdir_z: [204]u8 = @splat(0);
-    const vdir = try std.fmt.bufPrint(&vdir_z, "{s}/values", .{state_dir});
-    vdir_z[vdir.len] = 0;
-    _ = linux.rmdir(@ptrCast(&vdir_z));
-    var sdir_z: [132]u8 = @splat(0);
-    @memcpy(sdir_z[0..state_dir.len], state_dir);
-    _ = linux.rmdir(@ptrCast(&sdir_z));
 
     // 5. Native child closes socket -> kaj reverts cleanly to .pty_vt and re-attaches VT slab to segel
     _ = linux.close(child_fd);
@@ -1151,19 +1243,16 @@ test "Edit scrollback: text spans scrollback and screen, file is private and exc
     defer gpa.free(text);
     try std.testing.expectEqualStrings("one\ntwo\nthree\nfour\nfive\n", text);
 
+    var tmp = TestDir.init();
+    defer tmp.deinit();
     var dir_buf: [128]u8 = undefined;
-    const dir = try std.fmt.bufPrint(&dir_buf, "/tmp/kaj-edit-sb-test-{d}", .{linux.getpid()});
-    var dz: [128]u8 = @splat(0);
-    @memcpy(dz[0..dir.len], dir);
-    _ = linux.mkdir(@ptrCast(&dz), 0o700);
-    defer _ = linux.rmdir(@ptrCast(&dz));
+    const dir = try tmp.path(&dir_buf, "");
 
     var path_buf: [256]u8 = undefined;
     const path = try edit_scrollback.tempPath(&path_buf, dir, 7, 1234);
     try std.testing.expect(std.mem.endsWith(u8, path, "/scrollback-7-1234.txt"));
     var pz: [256]u8 = @splat(0);
     @memcpy(pz[0..path.len], path);
-    defer _ = linux.unlink(@ptrCast(&pz));
 
     try edit_scrollback.writePrivateFile(path, text);
     // A second write to the same path must fail rather than clobber or follow a planted file.
@@ -1647,12 +1736,11 @@ test "wayland: keys reach the pane again after the seat drops and regains its ke
 test "segel reconcile: nothing is sent without a live Wayland connection or for panes this daemon has no window for" {
     const linux = std.os.linux;
     var path_buf: [108]u8 = @splat(0);
-    const path = try std.fmt.bufPrint(&path_buf, "/tmp/kaj-test-segel-{d}.sock", .{linux.getpid()});
+    var tmp = TestDir.init();
+    defer tmp.deinit();
+    const path = try tmp.path(&path_buf, "segel.sock");
     const lfd = try testListen(path);
-    defer {
-        _ = linux.close(lfd);
-        _ = linux.unlink(@ptrCast(&path_buf));
-    }
+    defer _ = linux.close(lfd);
     var ipc: segel_ipc.SegelIpc = .{};
     @memcpy(ipc.ctl_path[0..path.len], path);
     ipc.ctl_path_len = path.len;
@@ -1682,7 +1770,6 @@ fn testListen(path: []const u8) !i32 {
     const fd: i32 = @intCast(linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0));
     var addr: linux.sockaddr.un = .{ .family = linux.AF.UNIX, .path = @splat(0) };
     @memcpy(addr.path[0..path.len], path);
-    _ = linux.unlink(@ptrCast(&addr.path));
     if (@as(isize, @bitCast(linux.bind(fd, @ptrCast(&addr), @sizeOf(linux.sockaddr.un)))) < 0) return error.BindFailed;
     if (@as(isize, @bitCast(linux.listen(fd, 8))) < 0) return error.ListenFailed;
     return fd;
@@ -1708,16 +1795,13 @@ test "kaj ctl redraw republishes every pane with full damage, reasserts its wind
     const linux = std.os.linux;
     const gpa = std.testing.allocator;
     var path_buf: [108]u8 = @splat(0);
-    const path = try std.fmt.bufPrint(&path_buf, "/tmp/kaj-test-redraw-{d}.sock", .{linux.getpid()});
+    var tmp = TestDir.init();
+    defer tmp.deinit();
+    const path = try tmp.path(&path_buf, "segel.sock");
     const lfd = try testListen(path);
-    defer {
-        _ = linux.close(lfd);
-        _ = linux.unlink(@ptrCast(&path_buf));
-    }
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
+    defer _ = linux.close(lfd);
     var rdir_buf: [256]u8 = undefined;
-    const rdir = try std.fmt.bufPrint(&rdir_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const rdir = try tmp.path(&rdir_buf, "");
 
     const d = try gpa.create(kaj_main.Daemon);
     defer gpa.destroy(d);
@@ -2194,20 +2278,7 @@ fn checkThreadIdCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumAr
 
 test "hints: a varv thread id is a Cmd+Y hint exactly when it stands alone as a word (swarm PBT)" {
     const gpa = std.testing.allocator;
-    const seed: u64 = if (sys.getenv("KAJ_PROP_SEED")) |s| try std.fmt.parseInt(u64, s, 10) else std.testing.random_seed;
-    var prng = std.Random.DefaultPrng.init(seed);
-    var reach = std.EnumArray(IdReach, bool).initFill(false);
-    for (0..400) |i| {
-        checkThreadIdCase(gpa, prng.random(), &reach) catch |err| {
-            std.debug.print("thread-id hint property failed in case {d}; replay with KAJ_PROP_SEED={d}\n", .{ i, seed });
-            return err;
-        };
-    }
-    var it = reach.iterator();
-    while (it.next()) |e| if (!e.value.*) {
-        std.debug.print("thread-id hint property never reached {s}; KAJ_PROP_SEED={d}\n", .{ @tagName(e.key), seed });
-        return error.ReachMissed;
-    };
+    try runSwarm(IdReach, 400, .{gpa}, checkThreadIdCase);
 }
 
 /// T639 model: the pane of each tab that last had the keyboard. A raise of the active
@@ -2491,22 +2562,7 @@ fn reloadCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Rel
 }
 
 test "exec-reload state is taken whole or refused" {
-    const seed: u64 = if (sys.getenv("KAJ_PROP_SEED")) |s| try std.fmt.parseInt(u64, s, 10) else std.testing.random_seed;
-    var prng = std.Random.DefaultPrng.init(seed);
-    var reach = std.EnumArray(ReloadReach, bool).initFill(false);
-    var case: usize = 0;
-    while (case < 160) : (case += 1) {
-        reloadCase(std.testing.allocator, prng.random(), &reach) catch |err| {
-            std.debug.print("reload state property failed in case {d}; replay with KAJ_PROP_SEED={d}\n", .{ case, seed });
-            return err;
-        };
-    }
-    for (std.enums.values(ReloadReach)) |k| {
-        if (!reach.get(k)) {
-            std.debug.print("reload state property never reached {s}; KAJ_PROP_SEED={d}\n", .{ @tagName(k), seed });
-            return error.ReachMissed;
-        }
-    }
+    try runSwarm(ReloadReach, 160, .{std.testing.allocator}, reloadCase);
 }
 
 // A window is configured several times on the way to its real size: after a kaj reload
@@ -2618,21 +2674,7 @@ fn resizeCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Res
 }
 
 test "no resize loses or reorders a pane's text, or moves a scrolled view" {
-    const seed: u64 = if (sys.getenv("KAJ_PROP_SEED")) |s| try std.fmt.parseInt(u64, s, 10) else std.testing.random_seed;
-    var prng = std.Random.DefaultPrng.init(seed);
-    var reach = std.EnumArray(ResizeReach, bool).initFill(false);
-    for (0..300) |case| {
-        resizeCase(std.testing.allocator, prng.random(), &reach) catch |err| {
-            std.debug.print("resize property failed in case {d}; replay with KAJ_PROP_SEED={d}\n", .{ case, seed });
-            return err;
-        };
-    }
-    for (std.enums.values(ResizeReach)) |k| {
-        if (!reach.get(k)) {
-            std.debug.print("resize property never reached {s}; KAJ_PROP_SEED={d}\n", .{ @tagName(k), seed });
-            return error.ReachMissed;
-        }
-    }
+    try runSwarm(ResizeReach, 300, .{std.testing.allocator}, resizeCase);
 }
 
 // Kaj's session lifecycle across segel restarts, seat changes, pair focus and failed
@@ -2668,40 +2710,19 @@ fn lcOpenSegel() segel_ipc.SegelIpc {
     var ipc: segel_ipc.SegelIpc = .{};
     @memcpy(ipc.ctl_path[0..lc_segel_len], lc_segel_path[0..lc_segel_len]);
     ipc.ctl_path_len = lc_segel_len;
+    ipc.reply_wait_ms = 0;
     return ipc;
 }
 
-/// segel's ctl socket: answers each request so kaj's reply wait ends at once, and
-/// keeps the last one. A thread, since kaj blocks on the reply inside reconcileNow.
+/// segel's ctl socket, read after kaj has sent and closed: the kernel holds the whole
+/// request in the listener's backlog, so nothing here depends on scheduling.
 const LcSegel = struct {
     lfd: i32,
-    stop: std.atomic.Value(bool) = .init(false),
-    msgs: std.atomic.Value(usize) = .init(0),
     last: [16384]u8 = undefined,
-    last_len: usize = 0,
 
-    fn run(self: *LcSegel) void {
-        const linux = std.os.linux;
-        while (!self.stop.load(.acquire)) {
-            var lp = [_]linux.pollfd{.{ .fd = self.lfd, .events = linux.POLL.IN, .revents = 0 }};
-            if (@as(isize, @bitCast(linux.poll(&lp, 1, 20))) <= 0) continue;
-            const rc = linux.accept4(self.lfd, null, null, linux.SOCK.CLOEXEC);
-            if (@as(isize, @bitCast(rc)) < 0) continue;
-            const cfd: i32 = @intCast(rc);
-            var n: usize = 0;
-            while (n < self.last.len) {
-                var cp = [_]linux.pollfd{.{ .fd = cfd, .events = linux.POLL.IN, .revents = 0 }};
-                if (@as(isize, @bitCast(linux.poll(&cp, 1, 2000))) <= 0) break;
-                const r: isize = @bitCast(linux.read(cfd, self.last[n..].ptr, self.last.len - n));
-                if (r <= 0) break;
-                n += @intCast(r);
-                if (self.last[n - 1] == '\n') break;
-            }
-            self.last_len = n;
-            self.msgs.store(self.msgs.load(.monotonic) + 1, .release);
-            _ = linux.write(cfd, "nil\n", 4);
-            _ = linux.close(cfd);
-        }
+    /// What the last reconcile sent, or empty when it sent nothing.
+    fn take(self: *LcSegel) []const u8 {
+        return testAcceptRead(self.lfd, &self.last);
     }
 };
 
@@ -2862,15 +2883,14 @@ fn lcCase(d: *kaj_main.Daemon, seg: *LcSegel, r: std.Random, reach: *std.EnumArr
                 const owner = d.strip.pane_ids[d.strip.active];
                 const pair = testPairOf(d, owner);
                 const want: u32 = if (pair != 0 and m.last[m.slot(owner).?] == pair) pair else 0;
-                const before = seg.msgs.load(.acquire);
                 d.reconcileNow(true);
-                const sent = seg.msgs.load(.acquire) > before;
+                const msg = seg.take();
+                const sent = msg.len > 0;
                 try std.testing.expectEqual(m.live, sent);
                 if (!sent) reach.set(.reconcile_refused_offline, true);
                 if (sent) {
                     var fov_buf: [64]u8 = undefined;
                     const fov = try std.fmt.bufPrint(&fov_buf, "fov (by-tag \"kaj-pane-{d}\")", .{want});
-                    const msg = seg.last[0..seg.last_len];
                     if (want != 0) {
                         try std.testing.expect(std.mem.indexOf(u8, msg, fov) != null);
                         if (m.conns > 1) reach.set(.pair_raise_after_reconnect, true);
@@ -2878,9 +2898,8 @@ fn lcCase(d: *kaj_main.Daemon, seg: *LcSegel, r: std.Random, reach: *std.EnumArr
                 }
             },
             6 => { // a passive reconcile (a title changed)
-                const before = seg.msgs.load(.acquire);
                 d.reconcileNow(false);
-                try std.testing.expectEqual(m.live, seg.msgs.load(.acquire) > before);
+                try std.testing.expectEqual(m.live, seg.take().len > 0);
                 if (!m.live) reach.set(.reconcile_refused_offline, true);
             },
             7 => if (m.live) { // segel goes away (restart, crash)
@@ -2984,33 +3003,14 @@ fn lcCase(d: *kaj_main.Daemon, seg: *LcSegel, r: std.Random, reach: *std.EnumArr
 }
 
 test "lifecycle property: reconnects, seat regains, pair focus and failed reloads keep the session whole" {
-    const linux = std.os.linux;
-    const seed: u64 = if (sys.getenv("KAJ_PROP_SEED")) |s| try std.fmt.parseInt(u64, s, 10) else std.testing.random_seed;
-    const path = try std.fmt.bufPrint(&lc_segel_path, "/tmp/kaj-test-lc-{d}.sock", .{linux.getpid()});
+    var tmp = TestDir.init();
+    defer tmp.deinit();
+    const path = try tmp.path(&lc_segel_path, "segel.sock");
     lc_segel_len = path.len;
     var seg: LcSegel = .{ .lfd = try testListen(path) };
-    const th = try std.Thread.spawn(.{}, LcSegel.run, .{&seg});
-    defer {
-        seg.stop.store(true, .release);
-        th.join();
-        _ = linux.close(seg.lfd);
-        _ = linux.unlink(@ptrCast(&lc_segel_path));
-    }
+    defer _ = std.os.linux.close(seg.lfd);
     const gpa = std.testing.allocator;
     const d = try gpa.create(kaj_main.Daemon);
     defer gpa.destroy(d);
-    var prng = std.Random.DefaultPrng.init(seed);
-    var reach = std.EnumArray(LcReach, bool).initFill(false);
-    var case: usize = 0;
-    while (case < 300) : (case += 1) {
-        lcCase(d, &seg, prng.random(), &reach) catch |err| {
-            std.debug.print("lifecycle property failed in case {d}; replay with KAJ_PROP_SEED={d}\n", .{ case, seed });
-            return err;
-        };
-    }
-    var it = reach.iterator();
-    while (it.next()) |e| if (!e.value.*) {
-        std.debug.print("lifecycle property never reached {s}; KAJ_PROP_SEED={d}\n", .{ @tagName(e.key), seed });
-        return error.ReachMissed;
-    };
+    try runSwarm(LcReach, 300, .{ d, &seg }, lcCase);
 }
