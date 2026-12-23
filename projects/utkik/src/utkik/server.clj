@@ -68,29 +68,69 @@
 
 (declare run-commands!)
 
-(defn- dispatch-all!
-  "Carries each committed DECISION to its source's connector and runs the
-  inbound commands it answers with. A failure becomes the thread's :trouble."
-  [ctx id decisions]
-  (doseq [[i {:keys [thread] :as d}] (map-indexed vector decisions)
-          :let [source (get-in @(:state ctx) [:threads thread :source])
-                cid (str id "/dispatch-" i)]
-          ;; A disabled connector (UTKIK_CONNECTORS, :connectors) carries nothing out.
-          :when (or (nil? (:enabled ctx)) (contains? (:enabled ctx) source))]
-    (try
-      (let [cmds (connector/dispatch! source (:conn-ctx ctx) d)]
-        (when (seq cmds) (run-commands! ctx cid (constantly cmds))))
-      (catch Exception e
-        (binding [*out* *err*] (println "utkik: dispatching" (:action d) "on" thread "failed:" (ex-message e)))
-        (try (run-commands! ctx (str cid "/failed")
-                            (constantly [{:command :upsert-thread!
-                                          :args {:id thread :trouble (str (name (:action d)) " failed: " (ex-message e))}}]))
-             (catch Exception _ nil))))))
+(defn- transient-error?
+  "Whether exception E represents a temporary upstream failure worth retrying
+  from the durable outbox."
+  [e]
+  (or (instance? java.io.IOException e)
+      (contains? #{:down :unavailable :timeout} (:error (ex-data e)))))
+
+(defn- outbox-backoff-ms [ctx attempts]
+  (let [base (long (or (:outbox-backoff-ms ctx) 1000))
+        cap (long (or (:outbox-max-backoff-ms ctx) 30000))]
+    (min cap (* base (bit-shift-left 1 (min 15 (max 0 (dec (long attempts)))))))))
+
+(defn- wake-outbox! [ctx]
+  (when-let [a (:outbox-wake ctx)]
+    (let [p @a]
+      (reset! a (promise))
+      (deliver p true))))
+
+(defn drain-outbox!
+  "Drains due outbox rows through their connectors, marking each :done on
+  success, :pending with backoff on transient failure, or :dead on permanent
+  failure / exhausted attempts. Returns {:done n :retried n :dead n}."
+  [ctx]
+  (locking (:outbox-lock ctx)
+    (let [now (now-ms ctx)
+          rows (locking (:lock ctx) (store/due-outbox (:db ctx) now 64))
+          stats (atom {:done 0 :retried 0 :dead 0})]
+      (doseq [{:keys [id thread source payload attempts]} rows
+              :when (or (nil? (:enabled ctx)) (contains? (:enabled ctx) source))]
+        (let [now (now-ms ctx)
+              now-iso (model/iso now)
+              conn (connector/connector source)]
+          (if-not (and conn (:dispatch conn))
+            (do (locking (:lock ctx) (store/mark-outbox-done! (:db ctx) id now-iso))
+                (swap! stats update :done inc))
+            (try
+              (let [cmds (connector/dispatch! source (:conn-ctx ctx) payload)]
+                (locking (:lock ctx) (store/mark-outbox-done! (:db ctx) id now-iso))
+                (swap! stats update :done inc)
+                (when (seq cmds) (run-commands! ctx (str id "/reply") (constantly cmds))))
+              (catch Exception e
+                (let [attempts' (inc (long attempts))
+                      max-attempts (long (or (:outbox-max-attempts ctx) 5))
+                      retry? (and (transient-error? e) (< attempts' max-attempts))]
+                  (binding [*out* *err*]
+                    (println "utkik: dispatching" (:action payload) "on" thread "failed:" (ex-message e)))
+                  (if retry?
+                    (do (locking (:lock ctx)
+                          (store/mark-outbox-retry! (:db ctx) id attempts' (+ now (outbox-backoff-ms ctx attempts')) (ex-message e) now-iso))
+                        (swap! stats update :retried inc))
+                    (do (locking (:lock ctx)
+                          (store/mark-outbox-dead! (:db ctx) id attempts' (ex-message e) now-iso))
+                        (swap! stats update :dead inc)))
+                  (try (run-commands! ctx (str id "/failed-" attempts')
+                                      (constantly [{:command :upsert-thread!
+                                                    :args {:id thread :trouble (str (name (:action payload)) " failed: " (ex-message e))}}]))
+                       (catch Exception _ nil))))))))
+      @stats)))
 
 (defn run-commands!
   "Commits the commands (COMMANDS-OF state) return as one transaction under
-  command id ID, then wakes views and dispatches outbound decisions. Returns
-  the first command's result."
+  command id ID, then wakes views and drains due outbox rows. Returns the
+  first command's result."
   [ctx id commands-of]
   (let [r (locking (:lock ctx)
             (let [now (now-ms ctx)
@@ -99,7 +139,10 @@
               (reset! (:state ctx) (:state r))
               r))]
     (when (seq (:events r)) (changed! ctx))
-    (when-not (:repeat? r) (dispatch-all! ctx id (:outbound r)))
+    (when (seq (:outbox r))
+      (wake-outbox! ctx)
+      (when (:drain-on-commit ctx true)
+        (drain-outbox! ctx)))
     (:result r)))
 
 ;; ---------------------------------------------------------------- reads
@@ -133,6 +176,7 @@
       :sections (model/sections st now args)
       :thread (model/full-view st now (model/resolve-thread st (or (:id args) (:thread args))))
       :events (:events (events-after ctx {:after (:after args 0) :thread (:thread args) :limit (:limit args 20)}))
+      :outbox (locking (:lock ctx) (store/outbox-rows (:db ctx) args))
       :wait (wait! ctx args)
       ::none)))
 
@@ -195,7 +239,9 @@
   one), :connector-opts ({source options}, handed to connectors as ctx
   :options), :connectors? (default true; false starts none)."
   ([] (start! {}))
-  ([{:keys [dir port now notify connectors? connectors connector-opts] :or {connectors? true}}]
+  ([{:keys [dir port now notify connectors? connectors connector-opts
+            outbox-worker? drain-on-commit outbox-tick-ms outbox-backoff-ms outbox-max-attempts]
+     :or {connectors? true drain-on-commit true outbox-tick-ms 2000 outbox-backoff-ms 1000 outbox-max-attempts 5}}]
    (let [dir (str (or dir (client/data-dir)))
          _ (fs/create-dirs dir)
          _ (when (running-elsewhere? dir) (throw (ex-info (str "utkik is already serving " dir) {:error :running})))
@@ -205,9 +251,15 @@
          token (if (and known (re-matches #"[0-9a-f]{64}" known)) known (new-token))
          port (or port (some-> (System/getenv "UTKIK_PORT") parse-long) 0)
          server (ServerSocket. (int port) 50 (InetAddress/getByName "127.0.0.1"))
+         outbox-worker? (if (some? outbox-worker?) outbox-worker? connectors?)
          ctx {:dir dir :db db :token token :server server
               :state (atom (store/replay db))
               :lock (Object.)
+              :outbox-lock (Object.)
+              :outbox-wake (atom (promise))
+              :drain-on-commit drain-on-commit
+              :outbox-backoff-ms outbox-backoff-ms
+              :outbox-max-attempts outbox-max-attempts
               :changed (atom (promise))
               :stopped (atom false)
               :now (or now #(System/currentTimeMillis))
@@ -224,14 +276,24 @@
                        (try (let [sock (.accept server)]
                               (daemon-thread "utkik-client" (fn [] (try (serve-client ctx sock) (catch Exception _ nil)))))
                             (catch SocketException _ nil))))
-     (let [handles (when connectors? (connector/start-connectors! (:conn-ctx ctx) (:enabled ctx)))]
-       (reset! (get-in ctx [:conn-ctx :handles]) (or handles {}))
-       (assoc ctx :port (.getLocalPort server) :connectors handles)))))
+     (let [handles (when connectors? (connector/start-connectors! (:conn-ctx ctx) (:enabled ctx)))
+           _ (reset! (get-in ctx [:conn-ctx :handles]) (or handles {}))
+           pass-thread (when outbox-worker?
+                         (daemon-thread "utkik-outbox"
+                                        #(while (not @(:stopped ctx))
+                                           (try (drain-outbox! ctx)
+                                                (catch Exception e
+                                                  (binding [*out* *err*] (println "utkik: outbox pass failed:" (ex-message e)))))
+                                           (when-not @(:stopped ctx)
+                                             (deref @(:outbox-wake ctx) (long outbox-tick-ms) nil)))))]
+       (assoc ctx :port (.getLocalPort server) :connectors handles :outbox-thread pass-thread)))))
 
 (defn stop!
-  "Stops the daemon CTX: connectors, socket, port file, database."
+  "Stops the daemon CTX: connectors, outbox worker, socket, port file, database."
   [ctx]
   (reset! (:stopped ctx) true)
+  (wake-outbox! ctx)
+  (when-let [^Thread t (:outbox-thread ctx)] (.join t 3000))
   (connector/stop-connectors! (:connectors ctx))
   (.close ^ServerSocket (:server ctx))
   (let [pf (fs/path (:dir ctx) "port")]
