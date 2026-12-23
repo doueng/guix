@@ -57,8 +57,18 @@
         #{}))
     (catch Exception _ #{})))
 
+(defn- tool-sig []
+  (str/join "|" (map which-real ["snabb" "jj" "git" "sqlite3"])))
+
+(defn- file-sha256
+  "SHA-256 hex digest of a file's raw bytes."
+  [f]
+  (let [md (java.security.MessageDigest/getInstance "SHA-256")]
+    (.update md (fs/read-all-bytes f))
+    (format "%064x" (BigInteger. 1 (.digest md)))))
+
 (defn scan-graph
-  "Scan src/ and test/ under ROOT and return {:files {ns-sym path} :deps {ns-sym #{ns-sym}}}."
+  "Scan src/ and test/ under ROOT and return {:files {ns-sym path} :deps {ns-sym #{ns-sym}} :hashes (atom {path sha})}."
   [root]
   (let [bases (filter fs/directory? [(fs/path root "src") (fs/path root "test")])
         entries (for [base bases
@@ -71,7 +81,7 @@
         deps (into {}
                    (for [[sym path] files]
                      [sym (into #{} (filter files) (extract-requires (slurp path)))]))]
-    {:files files :deps deps}))
+    {:files files :deps deps :hashes (atom {}) :tool-sig (tool-sig)}))
 
 (defn transitive-deps
   "Transitive set of local namespaces reachable from NS-SYM in GRAPH (inclusive)."
@@ -110,24 +120,31 @@
                       :when (fs/regular-file? f)]
                   (str f))))))
 
-(defn- tool-sig []
-  (str/join "|" (map which-real ["snabb" "jj" "git" "sqlite3"])))
+(defn- cached-file-hash [hashes f]
+  (or (get @hashes f)
+      (let [h (file-sha256 f)]
+        (swap! hashes assoc f h)
+        h)))
 
 (defn ns-key
   "SHA-256 content key for test namespace NS-SYM under ROOT, hashing only its
-  transitive Clojure closure, declared resource globs, tools and BUDGET."
+  transitive Clojure closure, declared resource globs, tools and BUDGET.
+  Memoizes per-file digests inside GRAPH so hashing 60+ namespaces reads each
+  source file only once."
   [root graph ns-sym & {:keys [budget] :or {budget "default"}}]
   (let [md (java.security.MessageDigest/getInstance "SHA-256")
         closure (transitive-deps graph ns-sym)
         code-files (keep (:files graph) closure)
         all-files (sort (distinct (concat code-files (resolve-extra-files root ns-sym))))
-        root-path (fs/path root)]
-    (.update md (.getBytes (str cache-version "\u0000" ns-sym "\u0000" budget "\u0000" (tool-sig)) "UTF-8"))
+        root-path (fs/path root)
+        hashes (or (:hashes graph) (atom {}))
+        tsig (or (:tool-sig graph) (tool-sig))]
+    (.update md (.getBytes (str cache-version "\u0000" ns-sym "\u0000" budget "\u0000" tsig) "UTF-8"))
     (doseq [f all-files
             :when (fs/regular-file? f)
-            :let [rel (str (fs/relativize root-path f))]]
-      (.update md (.getBytes (str "\u0000" rel "\u0000") "UTF-8"))
-      (.update md (fs/read-all-bytes f)))
+            :let [rel (str (fs/relativize root-path f))
+                  fh (cached-file-hash hashes f)]]
+      (.update md (.getBytes (str "\u0000" rel "\u0000" fh) "UTF-8")))
     (format "%064x" (BigInteger. 1 (.digest md)))))
 
 (defn stamp-path [ns-sym key]

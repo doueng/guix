@@ -78,10 +78,9 @@
   (let [s (-> model/empty-state
               (assoc-in [:threads "T1"] {:id "T1" :title "t"})
               (assoc-in [:workers "W1"] {:id "W1" :thread "T1" :state :working :conversation "super-W1" :jobs {}}))
-        {:keys [events]} (model/decide s {:command :job-exited!
-                                          :principal :controller
-                                          :args {:worker "W1" :job "j1" :exit 1 :log "/tmp/j1.log"
-                                                 :seen false :tail "FAIL: expected 2 got 3"}})
+        {:keys [events]} (model/decide s :controller {:command :job-exited!
+                                                      :args {:worker "W1" :job "j1" :exit 1 :log "/tmp/j1.log"
+                                                             :seen false :tail "FAIL: expected 2 got 3"}})
         text (get-in (first events) [:data :text])]
     (is (str/includes? text "exited with status 1"))
     (is (str/includes? text "FAIL: expected 2 got 3"))))

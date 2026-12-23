@@ -144,7 +144,7 @@
             (or (nil? waited-for)
                 (= waited-for (str/join " and " (cond-> [] first-held (conj "P1: pre since 00:00:00, pid 1")
                                                      second-held (conj "P2: pre since 00:00:00, pid 1"))))))))
-   :fast 20
+   :fast 35
    :reach #{:alone :beside-first :beside-second :joined-after-memory-freed :held-back-for-memory :both-slots-full
             :stale-holder-file-beside-a-waiter}
    :explain (fn [c] (run-case c))))
@@ -421,7 +421,7 @@
   (->> ways
        (mapv (fn [way] [way (future (announced-limit way override))]))
        (keep (fn [[[how _ :as way] got]]
-               (let [want (cond override (parse-long override) (= :job how) 86400 :else 1800)]
+               (let [want (cond override (parse-long override) (= :job how) 86400 :else (heavy/default-timeout-s))]
                  (when (not= want @got) {:way way :want want :got @got}))))
        vec))
 

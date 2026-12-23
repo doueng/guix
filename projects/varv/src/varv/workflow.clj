@@ -239,11 +239,30 @@
                          [(str (fs/file-name entry)) dtid])))]
       {:tree-id tid :deps (or deps {})})))
 
+(defn- repo-identity
+  "Shared repository identity for DIR so all jj workspaces of the same repo
+  share wf's check cache, while distinct repos (including temp test repos) stay
+  isolated."
+  [dir]
+  (let [jj-repo (fs/path dir ".jj" "repo")]
+    (try
+      (cond
+        (fs/regular-file? jj-repo)
+        (let [target (str/trim (slurp (str jj-repo)))]
+          (str (fs/canonicalize (if (fs/absolute? target) target (fs/path (fs/parent jj-repo) target)))))
+        (fs/directory? jj-repo)
+        (str (fs/canonicalize jj-repo))
+        :else
+        (str (fs/normalize (str dir))))
+      (catch Exception _ (str (fs/normalize (str dir)))))))
+
 (defn check-cache-key
-  "Cache key for passing command CMD in DIR at tree fingerprint FP."
+  "Cache key for passing command CMD in DIR at tree fingerprint FP. Keys on the
+  shared jj repository identity rather than workspace path so sibling Workers on
+  the same tree share green check results."
   [dir cmd fp]
   (let [env-sig (str/join "|" (map #(or (sysenv/getenv %) "") ["PATH" "ZIG" "MALM" "GUIX_ENVIRONMENT"]))]
-    (sha256 (pr-str [(str (fs/normalize (str dir))) cmd fp env-sig]))))
+    (sha256 (pr-str [(repo-identity dir) cmd fp env-sig]))))
 
 (defn check-cache-lookup
   "Cached passing output {:out :err :at :tree-id} for CMD in DIR at FP, or nil
@@ -371,28 +390,42 @@
   [gate]
   (boolean (when-let [until (:observe-until gate)] (neg? (compare (today) until)))))
 
+(defn- diff-hash [sources] (sha256 (pr-str sources)))
+
 (defn- run-verdict
   "The verdict gate's result. In observe mode a fail passes too, marked
-  :observed, so the verdict is recorded without blocking the run."
-  [st phase visit i gate]
+  :observed, so the verdict is recorded without blocking the run.
+  An early review verdict (recorded before entering the review phase) counts
+  only while its diff hash still matches the current diff and evidence."
+  [id st phase visit i gate]
   (if-let [v (verdict-for st phase visit)]
-    (let [observed? (observing? gate)]
-      (cond-> {:index i :kind :verdict :criteria (:criteria gate) :reviewer (:reviewer v)
-               :pass? (or observed? (= :pass (:verdict v)))}
-        observed? (assoc :observed (:verdict v) :observe-until (:observe-until gate))))
+    (let [stale-early? (and (:early v) (:diff v)
+                            (not= (:diff v) (diff-hash (prereview/sources (:cwd st) (evidence-dir id)))))
+          observed? (observing? gate)]
+      (if stale-early?
+        {:index i :kind :verdict :criteria (:criteria gate) :pending? true :detail "early review diff changed; re-run wf review"}
+        (cond-> {:index i :kind :verdict :criteria (:criteria gate) :reviewer (:reviewer v)
+                 :pass? (or observed? (= :pass (:verdict v)))}
+          observed? (assoc :observed (:verdict v) :observe-until (:observe-until gate)))))
     {:index i :kind :verdict :criteria (:criteria gate) :pending? true}))
 
 (defn- run-gates [wf id st]
   (let [phase (:phase st)
-        visit (get-in st [:visits phase])]
-    (vec (map-indexed
-          (fn [i gate]
-            (case (:kind gate)
-              :command  (run-command id st phase visit i gate)
-              :artifact (run-artifact id i gate)
-              :comments (run-comments id st phase visit i)
-              :verdict  (run-verdict st phase visit i gate)))
-          (get-in wf [:phases phase :gates])))))
+        visit (get-in st [:visits phase])
+        gates (get-in wf [:phases phase :gates])]
+    (loop [idx 0 xs gates acc [] fast-failed? false]
+      (if-let [gate (first xs)]
+        (let [res (case (:kind gate)
+                    :command (if fast-failed?
+                               {:index idx :kind :command :cmd (command-text st (:cmd gate))
+                                :skipped? true :pass? true :detail "skipped: earlier fast gate failed"}
+                               (run-command id st phase visit idx gate))
+                    :artifact (run-artifact id idx gate)
+                    :comments (run-comments id st phase visit idx)
+                    :verdict  (run-verdict id st phase visit idx gate))
+              now-failed? (or fast-failed? (and (= :comments (:kind gate)) (not (:pass? res))))]
+          (recur (inc idx) (rest xs) (conj acc res) now-failed?))
+        acc))))
 
 (defn- read-journal
   "A torn last line is what a crash mid-write leaves. It was never committed, so it is dropped and the file is
@@ -487,8 +520,6 @@
               :evidence (evidence-dir id))))
 
 (declare attest-once!)
-
-(defn- diff-hash [sources] (sha256 (pr-str sources)))
 
 (defn- refuse-stale-fail!
   "Throws when run ST waits on a review whose fail judged a diff that has
@@ -642,17 +673,33 @@
          "a first review was exhaustive, so do not widen the scope.\n\nPrevious failed review:\n"
          (cap-text (:note prev) 6000 "previous note") "\n\n")))
 
+(defn- find-verdict-phase
+  "Return [phase gate] for the workflow's verdict gate (for --early parallel review)."
+  [wf]
+  (some (fn [[p defn]]
+          (when-let [g (first (filter #(= :verdict (:kind %)) (:gates defn)))]
+            [p g]))
+        (:phases wf)))
+
 (defn review!
-  "Runs a fresh varv conversation that judges the current verdict gate, then records its verdict.
-  The reviewer shares no context with the agent that did the work."
-  [id & {:keys [model]}]
+  "Runs a fresh varv conversation that judges the verdict gate, then records its verdict.
+  The reviewer shares no context with the agent that did the work.
+  With :early true, allows running the review concurrently with earlier phases
+  (such as :implement) and records the verdict for the upcoming :review visit,
+  bound to the current diff hash."
+  [id & {:keys [model early]}]
   (let [st (current id)
-        phase (:phase st)
-        visit (get-in st [:visits phase])
         wf (run-workflow st)
-        gate (first (filter #(= :verdict (:kind %)) (get-in wf [:phases phase :gates])))
-        _ (when-not gate (throw (ex-info (str "phase " (name phase) " has no review gate"
-                                          (when (:cascade wf) "; run wf attest first, which passes every gate that is ready up to the review")) {})))
+        cur-phase (:phase st)
+        cur-gate (first (filter #(= :verdict (:kind %)) (get-in wf [:phases cur-phase :gates])))
+        [phase visit gate early?]
+        (cond
+          cur-gate [cur-phase (get-in st [:visits cur-phase]) cur-gate false]
+          early (if-let [[vp vg] (find-verdict-phase wf)]
+                  [vp (inc (get-in st [:visits vp] 0)) vg true]
+                  (throw (ex-info "workflow has no review gate" {})))
+          :else (throw (ex-info (str "phase " (name cur-phase) " has no review gate"
+                                     (when (:cascade wf) "; run wf attest first, or pass --early to run review in parallel with checks")) {})))
         sources (prereview/sources (:cwd st) (evidence-dir id))
         {:keys [findings report]} (prereview/lint sources)
         _ (when (seq findings)
@@ -688,8 +735,9 @@
             v (parse-verdict text)]
         (when-not v
           (throw (ex-info "reviewer gave no VERDICT line" {:reply text})))
-        (append! id {:type :verdict :phase phase :visit visit :reviewer (str "varv-review/" (fs/file-name dir))
-                     :source :review :verdict v :note text :diff (diff-hash sources)})
+        (append! id (cond-> {:type :verdict :phase phase :visit visit :reviewer (str "varv-review/" (fs/file-name dir))
+                             :source :review :verdict v :note text :diff (diff-hash sources)}
+                      early? (assoc :early true)))
         {:verdict v :reviewer (str "varv-review/" (fs/file-name dir)) :reply text})
       (finally (session/close! s)))))
 
@@ -892,7 +940,7 @@
   wf attest [RUN] --claim TEXT
   wf set [RUN] [--repro CMD] [--check CMD] [--bench CMD]   replace run commands; the next attest uses them
   wf abandon [RUN] [--reason T]         retire a run so it is no longer the default
-  wf review [RUN]                       fresh reviewer judges the current verdict gate, after a lint of the diff
+  wf review [RUN] [--early]             fresh reviewer judges the verdict gate (--early runs in parallel with checks)
   wf verdict [RUN] --human NAME --verdict pass|fail [--note TEXT]
   wf observe [--workflow W] [--json]    verdicts of reviews in observe mode, against how each fix went
   wf comments [DIR]                     added comments that the :comments gate rejects, against trunk
@@ -910,7 +958,8 @@ RUN defaults to $WF_RUN, else the newest run started for this directory or one c
 (defn -main [& argv]
   (let [json? (boolean (some #{"--json"} argv))
         full? (boolean (some #{"--full"} argv))
-        argv (remove #{"--json" "--full"} argv)
+        early? (boolean (some #{"--early"} argv))
+        argv (remove #{"--json" "--full" "--early"} argv)
         [cmd & more] argv
         {:keys [pos flags]} (parse-args more)
         run-id (fn [] (or (first pos) (default-id) (throw (ex-info "no runs for this directory; pass RUN or set WF_RUN" {}))))]
@@ -944,7 +993,7 @@ RUN defaults to $WF_RUN, else the newest run started for this directory or one c
                       (println (json/generate-string {:summary (observe-summary rows) :runs rows}))
                       (print-observe rows)))
         "review" (let [id (run-id)
-                       {:keys [verdict reviewer reply]} (review! id)]
+                       {:keys [verdict reviewer reply]} (review! id :early early?)]
                    (println (str "review: " (name verdict) " by " reviewer))
                    (println (str/trim reply))
                    (print-status (status id)))

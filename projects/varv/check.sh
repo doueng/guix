@@ -185,15 +185,24 @@
 
 (def t0 (System/currentTimeMillis))
 
-(def {:keys [light alone]} (group-by :phase steps))
+(def grouped (group-by :phase steps))
+(def light (:light grouped))
+(def alone (:alone grouped))
 
 ;; Pre-compute keys once before any step runs.
 (run! #(when (:inputs %) (cache-file %)) steps)
 
 ;; 1. Run :light steps in parallel BEFORE acquiring the heavy slot.
 ;; If any light step fails, exit immediately without waiting in the heavy queue.
-(def light-results (mapv deref (mapv #(future (run-step %)) light)))
-(run! report! light-results)
+;; When re-exec'd inside the heavy slot, skip re-printing already-passed light steps.
+(def light-done? (= "1" (System/getenv "VARV_CHECK_LIGHT_DONE")))
+
+(def light-results
+  (if light-done?
+    (mapv (fn [s] {:label (:label s) :ok? true :took "cached" :out nil}) light)
+    (let [rs (mapv deref (mapv #(future (run-step %)) light))]
+      (run! report! rs)
+      rs)))
 
 (when-let [light-failed (seq (map :label (remove :ok? light-results)))]
   (println (str "check.sh: failed: " (str/join ", " light-failed) " in " (secs t0) " (stopped before heavy steps)"))
@@ -205,7 +214,8 @@
 (when-not alone-cached?
   (require '[babashka.classpath :as cp])
   ((resolve 'babashka.classpath/add-classpath) (str root "/src"))
-  ((requiring-resolve 'varv.heavy/reexec-held!) (into [(str root "/check.sh")] *command-line-args*)))
+  ((requiring-resolve 'varv.heavy/reexec-held!)
+   (into ["env" "VARV_CHECK_LIGHT_DONE=1" (str root "/check.sh")] *command-line-args*)))
 
 ;; 3. Run :alone steps in order, failing fast so a unit failure never runs Quint TLC.
 (def alone-results

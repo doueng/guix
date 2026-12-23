@@ -12,6 +12,7 @@
             [varv.super.final :as final]
             [varv.super.host :as host]
             [varv.super.lock :as lock]
+            [varv.super.merge-train :as merge-train]
             [varv.super.model :as model]
             [varv.super.notify :as notify]
             [varv.super.process :as process]
@@ -509,17 +510,39 @@
 
 (def ^:private land-lock (Object.))
 
+(defn- merge-check-for
+  "Tier 2 :merge-check command for REPO from policy :projects, or nil when
+  two-tier merge train is not configured for REPO."
+  [c repo]
+  (when repo
+    (let [pol (policy c)
+          norm (fn [p] (try (str (fs/real-path (fs/expand-home p))) (catch Exception _ (str (fs/normalize (fs/expand-home p))))))
+          target (norm repo)]
+      (when-not (false? (:merge-train pol))
+        (some (fn [[_ {:keys [repo merge-check merge-train]}]]
+                (when (and repo merge-check (not (false? merge-train)) (= target (norm repo)))
+                  merge-check))
+              (:projects pol))))))
+
 (defn- land-worker!
   "Land the revision of the Worker that CMD, a :done finish by PRINCIPAL, ends,
-  before the finish is committed, so a refusal leaves it running. Returns what
-  land! returns, or nil when there is nothing to land. Called under land-lock
-  with the commit, so the next one sees this one landed."
-  [{:keys [state launch]} principal cmd]
+  before the finish is committed, so a refusal leaves it running. When the
+  project configures a Tier 2 :merge-check (and no :override was given), routes
+  through the repo's Merge Train so concurrent finishers batch one full run.
+  Returns what land! returns, or nil when there is nothing to land."
+  [{:keys [dir state launch] :as c} principal cmd]
   (let [st @state
-        {:keys [worker onto]} (:args (model/authorize st principal cmd))
+        {:keys [worker onto override]} (:args (model/authorize st principal cmd))
         w (get-in st [:workers worker])]
     (when (and (:workspace w) (fs/exists? (:workspace w)) (not (#{:done :failed :cancelled} (:state w))))
-      ((:land! launch) {:workspace (:workspace w) :onto onto :thread (:thread w) :landed (workspace/landed-ids st (:repo w))}))))
+      (let [mc (when (str/blank? override) (merge-check-for c (:repo w)))]
+        (if (and mc (= (:land! launch) workspace/land!))
+          (merge-train/enqueue-and-land!
+           {:super-dir dir :repo (:repo w) :workspace (:workspace w)
+            :onto onto :thread (:thread w)
+            :landed (workspace/landed-ids st (:repo w))
+            :merge-check mc})
+          ((:land! launch) {:workspace (:workspace w) :onto onto :thread (:thread w) :landed (workspace/landed-ids st (:repo w))}))))))
 
 (defn- advance-worker!
   "After Worker WORKER landed TIP, move the user's working copy onto it with
@@ -630,12 +653,28 @@
         _ (model/landing-gate! principal (assoc args :wf-run run))
         _ (vents/landing-gate! (:dir c) principal w args)
         r (if (= :done (keyword (:state-after args)))
-            (locking land-lock
-              (let [l (land-worker! c principal cmd)]
-                (if (:conflicts l)
-                  {:conflicts (select-keys l [:conflicts :todo])}
-                  (let [r (run! c principal (assoc-in cmd [:args :landed] (:landed l)))]
-                    r))))
+            (let [mc (when (and (str/blank? (:override args))
+                                (= (:land! (:launch c)) workspace/land!))
+                       (merge-check-for c (:repo w)))]
+              (if mc
+                ;; Merge Train coalesces concurrent finishers on the same repo
+                ;; outside land-lock so N Workers share one Tier 2 check run.
+                (let [l (when (and (:workspace w) (fs/exists? (:workspace w))
+                                   (not (#{:done :failed :cancelled} (:state w))))
+                          (merge-train/enqueue-and-land!
+                           {:super-dir (:dir c) :repo (:repo w) :workspace (:workspace w)
+                            :onto (:onto args) :thread (:thread w)
+                            :landed (workspace/landed-ids @(:state c) (:repo w))
+                            :merge-check mc}))]
+                  (if (:conflicts l)
+                    {:conflicts (select-keys l [:conflicts :todo])}
+                    (locking land-lock
+                      (run! c principal (assoc-in cmd [:args :landed] (:landed l))))))
+                (locking land-lock
+                  (let [l (land-worker! c principal cmd)]
+                    (if (:conflicts l)
+                      {:conflicts (select-keys l [:conflicts :todo])}
+                      (run! c principal (assoc-in cmd [:args :landed] (:landed l))))))))
             (run! c principal cmd))]
     (if-let [conflicts (:conflicts r)]
       conflicts

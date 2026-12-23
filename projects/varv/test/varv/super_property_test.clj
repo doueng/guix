@@ -687,7 +687,7 @@
                               choices gen-choices]
                  (nil? (run-steps cap snap-at preamble? choices)))
                :explain run-steps
-               :fast 40
+               :fast 100
                :reach #{:repeat-replayed :refused :worker-queued :typed-answer-closed-an-ask :typed-at-an-asks-own-ms
                         :worker-finished-by-worker :reply-succeeded :approve-succeeded :resumed
                         :worker-prepared :draft-discarded :say-to-worker :say-to-router :no-router-refused :auto-resumed :auto-resume-capped}))
