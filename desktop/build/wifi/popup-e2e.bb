@@ -5,7 +5,7 @@
          '[clojure.string :as str])
 (def root (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) "../../.."))))
 (classpath/add-classpath (str root "/desktop/lib"))
-(require '[nested-segel :as nested])
+(require '[nested-segel :as nested] '[test-env :as te])
 
 (def dir (str (fs/create-temp-dir {:prefix "wifi-popup-"})))
 (def shots (str (fs/create-dirs (or (first *command-line-args*) (str dir "/shots")))))
@@ -15,14 +15,14 @@
 (defn check [label ok detail]
   (println (if ok "ok  " "FAIL") label (if ok "" (pr-str detail)))
   (when-not ok (swap! failures inc)))
-(defn wait-for [f]
-  (loop [i 0] (or (f) (when (< i 100) (Thread/sleep 100) (recur (inc i)))))) ; test-hygiene: ok, polls another process's window
+(defn wait-for [f] (te/eventually f 10000 100))
 
 (def nmcli
   (str "#!/bin/sh
 echo \"$*\" >> " dir "/argv
 case \"$*\" in
-  *'device wifi connect'*) cat > " dir "/stdin ;;
+  *'connection add'*) echo \"Connection 'x' (11111111-2222-3333-4444-555555555555) successfully added.\" ;;
+  *'connection up'*'passwd-file /dev/stdin'*) cat > " dir "/stdin ;;
   *'radio wifi') echo enabled ;;
   *'UUID,TYPE connection show') printf 'u1:802-11-wireless\\nu2:tun\\n' ;;
   *'802-11-wireless.ssid connection show'*) printf 'connection.uuid:u1\\nconnection.timestamp:7\\n802-11-wireless.ssid:Office\\n' ;;
@@ -68,7 +68,9 @@ esac
     (let [drawn (nested/ctl v '(pr-str (segel.ui/build-ui-tree @segel.main/ui-state [1600 1000])))]
       (check "what is drawn does not show the password" (and (str/includes? drawn "●●●") (not (str/includes? drawn "s3cret"))) drawn))
     (nested/key! v "enter")
-    (check "nmcli reads the password from stdin" (wait-for #(and (fs/exists? (str dir "/stdin")) (= (str "\u0015" password "\n") (slurp (str dir "/stdin")))))
+    (check "nmcli reads the password from stdin via passwd-file"
+           (wait-for #(and (fs/exists? (str dir "/stdin"))
+                           (= (str "802-11-wireless-security.psk:" password "\n") (slurp (str dir "/stdin")))))
            (slurp (str dir "/out")))
     (check "and never as an argument" (not (str/includes? (slurp (str dir "/argv")) "s3cret")) (slurp (str dir "/argv")))
     (p/destroy-tree run))

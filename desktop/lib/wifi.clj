@@ -2,6 +2,14 @@
   "What nmcli prints and the palette shows, as data; desktop/bin/wifi does the I/O."
   (:require [clojure.string :as str]))
 
+(defn key-mgmt
+  "Key management for a new password-protected connection from nmcli's SECURITY column."
+  [security]
+  (let [s (str security)]
+    (if (and (str/includes? s "WPA3") (not (re-find #"WPA[12]" s)))
+      :sae
+      :wpa-psk)))
+
 (defn parse-scan
   "Access points from `nmcli -t -e no -f IN-USE,SIGNAL,SECURITY,SSID device wifi list`.
   Unescaped with the SSID last, an SSID may hold any character but a newline."
@@ -10,6 +18,7 @@
         :let [[in-use signal security ssid] (str/split line #":" 4)]
         :when (not (str/blank? ssid))]
     {:ssid ssid :active? (= "*" in-use) :signal (or (parse-long signal) 0)
+     :key-mgmt (key-mgmt security)
      :security (cond (str/includes? security "802.1X") :enterprise
                      ;; OWE encrypts an open network without a password.
                      (every? #(str/starts-with? % "OWE") (re-seq #"\S+" security)) :open
@@ -58,11 +67,26 @@
           {:label (str "Disconnect from " current) :value [:disconnect]}])
        [{:label "Turn Wi-Fi off" :value [:radio "off"]}]))))
 
+(def portal-statuses #{200 301 302 303 307 308})
+
 (defn verdict
-  "What the connectivity check's HTTP status says, 0 for no answer. Only a real internet answers
-  204; a captive portal answers in its place with its page or a redirect to it."
+  "What the connectivity check's HTTP status says: 204 is :online, explicit
+  captive-portal responses (200/301/302/303/307/308) are :portal, and
+  nil/0/5xx/other errors are :no-answer."
   [status]
-  (case status 0 :no-answer 204 :online :portal))
+  (cond (= 204 status) :online
+        (portal-statuses status) :portal
+        :else :no-answer))
+
+(defn connected-state?
+  "Matches nmcli device STATE for both 'connected' and 'connected (externally)'."
+  [state]
+  (str/starts-with? (str state) "connected"))
+
+(defn parse-added-uuid
+  "Extracts the UUID from `nmcli connection add` stdout, or nil."
+  [out]
+  (second (re-find #"\(([0-9a-fA-F-]+)\)\s+successfully added" (str out))))
 
 (defn failure
   "Why nmcli's connect failed: its error, and whether another password may help."

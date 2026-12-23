@@ -254,10 +254,15 @@
             "desktop/configs/segel/init.clj"]
    :checks ["snabb desktop/build/yt-play/test.clj"]
    :slow ["snabb desktop/build/yt-play/e2e.bb" "snabb desktop/build/yt-play/popup-e2e.bb"]}
+  {:name "wifi"
+   :paths ["desktop/bin/wifi" "desktop/lib/wifi.clj" "desktop/build/wifi/test.bb"]
+   :checks ["snabb desktop/build/wifi/test.bb"]}
   {:name "wifi popup"
-   :paths ["desktop/bin/wifi" "desktop/build/wifi/**" "desktop/lib/{nested_segel,picker,segel_ipc,wifi}.clj" "desktop/configs/segel/init.clj"
-           "modules/engstrand/system/asahi.scm"]
-   :slow ["snabb desktop/build/wifi/popup-e2e.bb" "snabb desktop/build/wifi/vm-test.bb"]}
+   :paths ["desktop/bin/wifi" "desktop/build/wifi/popup-e2e.bb" "desktop/lib/{nested_segel,picker,segel_ipc,wifi}.clj" "desktop/configs/segel/init.clj"]
+   :slow ["snabb desktop/build/wifi/popup-e2e.bb"]}
+  {:name "wifi vm"
+   :paths ["desktop/bin/wifi" "desktop/lib/wifi.clj" "desktop/build/wifi/{vm.scm,vm-aps.bb,vm-client.bb,vm-test.bb}"]
+   :slow ["snabb desktop/build/wifi/vm-test.bb"]}
   {:name "Cmd+W closes one Chrome tab"
    :paths ["desktop/build/keybindings/cmd-w-e2e.bb" "desktop/configs/keybindings/remap.edn" "desktop/configs/segel/init.clj"]
    :slow ["snabb desktop/build/keybindings/cmd-w-e2e.bb"]}
