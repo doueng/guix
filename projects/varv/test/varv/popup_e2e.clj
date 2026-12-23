@@ -10,7 +10,7 @@
   closes, with no desktop notification (T382: only a failed send raises
   one); ESC in Normal state closes it and keeps the draft; the next popup
   opens with that draft, and RET in Normal state sends it and removes the
-  draft. Then, under a headless segel (T336), three Ghostty windows in a Rex tab group with the first focused:
+  draft. Then, under a headless segel (T336), three Ghostty windows in a Kaj tab group with the first focused:
   C-n from the popup leaves focus and the active tab on that first window, not
   on the last one mapped. Then Cmd+Shift+I's path (T353) under
   headless segel: varv-popup --shot pick, a drag through segel's injected
@@ -125,7 +125,7 @@
 
 (defn- segel-focus!
   "Under segel --headless, three Ghostty windows A B C made a
-  Rex tab group with A active and focused, then the popup: what is focused and
+  Kaj tab group with A active and focused, then the popup: what is focused and
   the tab group after C-n must equal what they were before it opened."
   [{:keys [segel root said read-probe] :as opts}]
   (with-segel opts
@@ -138,7 +138,7 @@
                            (until (str t " in segel") (fn [] (id-of t)) :ms 20000)
                            (id-of t))))
             [a] ids]
-        (ctl (pr-str (list 'segel.main/reconcile-rex! {:tabs ids :active a :focus a})))
+        (ctl (pr-str (list 'segel.main/reconcile-kaj! {:tabs ids :active a :focus a})))
         (ctl (pr-str (list 'segel.main/focus! a)))
         (let [before (seen)]
           (when-not (= a (:focused before)) (throw (ex-info (str "A is not focused before the popup: " (pr-str before)) {})))
@@ -341,7 +341,7 @@
                (closed! w)
                (when (fs/exists? draft) (throw (ex-info "the sent draft stayed on disk" {})))))
       (if-let [segel (segel-bin)]
-        (do (step results "under segel, C-n leaves focus and the active Rex tab on the window focused before the popup"
+        (do (step results "under segel, C-n leaves focus and the active Kaj tab on the window focused before the popup"
                   #(segel-focus! {:segel segel :root root :envs envs :said said :read-probe read-probe}))
             (step results "under segel, Cmd+Shift+I: a dragged region goes with the words to the Router as a private PNG its Claude engine attaches; ESC deletes the shot and sends nothing"
                   #(segel-shot! {:segel segel :root root :envs envs :said said :read-probe read-probe :state state})))
