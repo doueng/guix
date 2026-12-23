@@ -9,21 +9,28 @@
             [babashka.process :as p]
             [clojure.string :as str]))
 
-(defn- jj-lock-error? [err]
+(defn jj-lock-error? [err]
   (let [s (str err)]
     (or (str/includes? s "Failed to lock")
         (str/includes? s "lock file")
         (str/includes? s "Resource temporarily unavailable"))))
 
-(defn- jj-out [dir & args]
+(defn jj-shell
+  "Run `jj ARGS` in DIR, retrying transient jj lock errors up to 5 times.
+  Returns {:exit :out :err}."
+  [dir & args]
   (loop [attempt 0]
-    (let [{:keys [exit out err]} (apply p/shell {:dir dir :out :string :err :string :continue true} "jj" args)]
-      (cond
-        (zero? exit) (str/trim out)
-        (and (< attempt 5) (jj-lock-error? err))
+    (let [{:keys [exit err] :as res} (apply p/shell {:dir dir :out :string :err :string :continue true} "jj" args)]
+      (if (and (not (zero? exit)) (< attempt 5) (jj-lock-error? err))
         (do (Thread/sleep (+ 50 (* attempt 80) (rand-int 50)))
             (recur (inc attempt)))
-        :else (throw (ex-info (str "jj " (str/join " " args) ": " (str/trim err)) {:error :jj}))))))
+        res))))
+
+(defn jj-out [dir & args]
+  (let [{:keys [exit out err]} (apply jj-shell dir args)]
+    (if (zero? exit)
+      (str/trim out)
+      (throw (ex-info (str "jj " (str/join " " args) ": " (str/trim err)) {:error :jj})))))
 
 (defn thread-prefix
   "What every description of a change a Worker of THREAD lands starts with."

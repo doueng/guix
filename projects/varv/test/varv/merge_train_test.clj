@@ -3,6 +3,7 @@
   integration test for varv.super.merge-train."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
@@ -74,6 +75,134 @@
             (is (= :merge-check-failed (get-in r2 [:err :error]))))
           (testing "warm .zig-cache was promoted from the passing train run"
             (is (fs/exists? (fs/path (ws/warm-cache-dir repo) ".zig-cache" "ok"))))))
+      (finally
+        (fs/delete-tree (ws/warm-cache-dir repo))
+        (fs/delete-tree tmp)))))
+
+(defn- all-described-commits [repo]
+  (->> (jj! repo "--ignore-working-copy" "log" "--no-graph" "-r" "all() ~ root()"
+            "-T" "description.first_line() ++ \"\\n\"")
+       str/split-lines
+       (remove str/blank?)
+       frequencies))
+
+(deftest merge-train-cleans-up-partial-dups-on-conflict-and-handles-multi-commit-stacks
+  (let [tmp (str (fs/create-temp-dir {:prefix "mt-dup-clean"}))
+        repo (str (fs/path tmp "repo"))
+        super-dir (str (fs/path tmp "super"))
+        count-desc (fn [freqs suffix]
+                     (reduce + 0 (for [[k v] freqs :when (or (= k suffix) (str/ends-with? k (str "] " suffix)))] v)))]
+    (try
+      (fs/create-dirs repo)
+      (jj! repo "git" "init")
+      (spit (str (fs/path repo "shared.txt")) "base\n")
+      (jj! repo "commit" "-m" "init")
+      (jj! repo "bookmark" "create" "main" "-r" "@-")
+      ;; Part 1: 2-commit stack (W1) coalesced with a non-conflicting Worker (W2) lands cleanly via heads(...) dup-head.
+      (let [ws1 (ws/workspace! super-dir {:repo repo :thread "T1" :generation 1 :id "W1" :title "stack"})
+            ws2 (ws/workspace! super-dir {:repo repo :thread "T2" :generation 1 :id "W2" :title "peer"})]
+        (spit (str (fs/path ws1 "step1.txt")) "one\n")
+        (jj! ws1 "commit" "-m" "w1 step 1")
+        (spit (str (fs/path ws1 "step2.txt")) "two\n")
+        (jj! ws1 "commit" "-m" "w1 step 2")
+        (spit (str (fs/path ws2 "peer.txt")) "peer\n")
+        (jj! ws2 "commit" "-m" "w2 peer")
+        (let [f1 (future (mt/enqueue-and-land! {:super-dir super-dir :repo repo :workspace ws1
+                                                :landed [] :thread "T1" :merge-check "true" :coalesce-ms 150}))
+              f2 (future (mt/enqueue-and-land! {:super-dir super-dir :repo repo :workspace ws2
+                                                :landed [] :thread "T2" :merge-check "true" :coalesce-ms 150}))
+              r1 @f1
+              r2 @f2
+              freqs (all-described-commits repo)]
+          (testing "multi-commit stack and peer both land cleanly with zero leaked duplicates"
+            (is (some? (:landed r1)))
+            (is (some? (:landed r2)))
+            (is (= "one\n" (jj! repo "--ignore-working-copy" "file" "show" "-r" "main" "step1.txt")))
+            (is (= "two\n" (jj! repo "--ignore-working-copy" "file" "show" "-r" "main" "step2.txt")))
+            (is (= "peer\n" (jj! repo "--ignore-working-copy" "file" "show" "-r" "main" "peer.txt")))
+            (is (= 1 (count-desc freqs "w1 step 1")))
+            (is (= 1 (count-desc freqs "w1 step 2")))
+            (is (= 1 (count-desc freqs "w2 peer"))))))
+      ;; Part 2: conflicting batch (W3 2-commit stack vs W4 editing shared.txt) abandons ALL partial dups.
+      (let [ws3 (ws/workspace! super-dir {:repo repo :thread "T3" :generation 1 :id "W3" :title "c1"})
+            ws4 (ws/workspace! super-dir {:repo repo :thread "T4" :generation 1 :id "W4" :title "c2"})]
+        (spit (str (fs/path ws3 "w3-pre.txt")) "pre\n")
+        (jj! ws3 "commit" "-m" "w3 pre")
+        (spit (str (fs/path ws3 "shared.txt")) "from-w3\n")
+        (jj! ws3 "commit" "-m" "w3 shared")
+        (spit (str (fs/path ws4 "shared.txt")) "from-w4\n")
+        (jj! ws4 "commit" "-m" "w4 shared")
+        (let [f3 (future (mt/enqueue-and-land! {:super-dir super-dir :repo repo :workspace ws3
+                                                :landed [] :thread "T3" :merge-check "true" :coalesce-ms 150}))
+              f4 (future (mt/enqueue-and-land! {:super-dir super-dir :repo repo :workspace ws4
+                                                :landed [] :thread "T4" :merge-check "true" :coalesce-ms 150}))
+              results [@f3 @f4]
+              freqs (all-described-commits repo)]
+          (testing "exactly one conflicting Worker lands, the other reports conflicts, and zero dups leak"
+            (is (= 1 (count (filter :landed results))))
+            (is (= 1 (count (filter (comp seq :conflicts) results))))
+            (is (= 1 (count-desc freqs "w3 pre")))
+            (is (= 1 (count-desc freqs "w3 shared")))
+            (is (= 1 (count-desc freqs "w4 shared"))))))
+      (finally
+        (fs/delete-tree (ws/warm-cache-dir repo))
+        (fs/delete-tree tmp)))))
+
+(deftest merge-train-recertifies-when-trunk-moves-and-recovers-stale-train-workspace
+  (let [tmp (str (fs/create-temp-dir {:prefix "mt-trunk-move"}))
+        repo (str (fs/path tmp "repo"))
+        super-dir (str (fs/path tmp "super"))
+        land-lock (Object.)
+        started-flag (str (fs/path tmp "check-started"))
+        proceed-flag (str (fs/path tmp "check-proceed"))
+        runs-log (str (fs/path tmp "runs.log"))]
+    (try
+      (fs/create-dirs repo)
+      (jj! repo "git" "init")
+      (spit (str (fs/path repo "base.txt")) "base\n")
+      (jj! repo "commit" "-m" "init")
+      (jj! repo "bookmark" "create" "main" "-r" "@-")
+      (let [ws1 (ws/workspace! super-dir {:repo repo :thread "T1" :generation 1 :id "W1" :title "train"})
+            ws-override (ws/workspace! super-dir {:repo repo :thread "T2" :generation 1 :id "W2" :title "override"})
+            ;; First run pauses until override lands on main; second run checks that override.txt is present too!
+            merge-check (str "echo run >> " runs-log "; "
+                             "if [ ! -f " started-flag " ]; then "
+                             "touch " started-flag "; "
+                             "while [ ! -f " proceed-flag " ]; do sleep 0.05; done; "
+                             "else test -f override.txt && test -f w1.txt; fi")]
+        (spit (str (fs/path ws1 "w1.txt")) "w1\n")
+        (jj! ws1 "commit" "-m" "w1 change")
+        (spit (str (fs/path ws-override "override.txt")) "override\n")
+        (jj! ws-override "commit" "-m" "override change")
+        (let [f1 (future (mt/enqueue-and-land! {:super-dir super-dir :repo repo :workspace ws1
+                                                :landed [] :thread "T1" :land-lock land-lock
+                                                :merge-check merge-check :coalesce-ms 50}))]
+          ;; Wait for W1's merge-check to start on old trunk.
+          (let [deadline (+ (System/currentTimeMillis) 15000)]
+            (while (and (not (fs/exists? started-flag)) (< (System/currentTimeMillis) deadline))
+              (Thread/sleep 50))) ; test-hygiene: ok, poll real merge-check start flag
+          (is (fs/exists? started-flag))
+          ;; Simulate an :override landing advancing trunk under the shared land-lock while merge-check runs.
+          (locking land-lock
+            (ws/land! {:workspace ws-override :thread "T2" :landed []}))
+          (spit proceed-flag "go\n")
+          (let [r1 @f1]
+            (testing "W1 detected trunk movement, re-certified on new trunk with override.txt, and landed"
+              (is (some? (:landed r1)))
+              (is (= 2 (count (str/split-lines (str/trim (slurp runs-log)))))))))
+        ;; Now test stale train workspace recovery: abandon the train workspace's working copy commit from repo,
+        ;; making the persistent train workspace stale, then enqueue W3 and verify it recovers and lands.
+        (let [train-ws (first (map str (fs/list-dir (fs/path super-dir "train"))))
+              train-wc-id (str/trim (jj! train-ws "--ignore-working-copy" "log" "--no-graph" "-r" "@" "-T" "change_id"))]
+          (jj! repo "--ignore-working-copy" "abandon" train-wc-id)
+          (let [ws3 (ws/workspace! super-dir {:repo repo :thread "T3" :generation 1 :id "W3" :title "after-stale"})]
+            (spit (str (fs/path ws3 "w3.txt")) "w3\n")
+            (jj! ws3 "commit" "-m" "w3 change")
+            (let [r3 (mt/enqueue-and-land! {:super-dir super-dir :repo repo :workspace ws3
+                                            :landed [] :thread "T3" :land-lock land-lock
+                                            :merge-check "test -f w3.txt" :coalesce-ms 50})]
+              (testing "persistent train workspace recovered from stale state via update-stale"
+                (is (some? (:landed r3))))))))
       (finally
         (fs/delete-tree (ws/warm-cache-dir repo))
         (fs/delete-tree tmp)))))

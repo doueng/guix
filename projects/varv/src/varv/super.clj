@@ -526,23 +526,14 @@
 
 (defn- land-worker!
   "Land the revision of the Worker that CMD, a :done finish by PRINCIPAL, ends,
-  before the finish is committed, so a refusal leaves it running. When the
-  project configures a Tier 2 :merge-check (and no :override was given), routes
-  through the repo's Merge Train so concurrent finishers batch one full run.
+  before the finish is committed, so a refusal leaves it running.
   Returns what land! returns, or nil when there is nothing to land."
-  [{:keys [dir state launch] :as c} principal cmd]
+  [{:keys [state launch] :as c} principal cmd]
   (let [st @state
-        {:keys [worker onto override]} (:args (model/authorize st principal cmd))
+        {:keys [worker onto]} (:args (model/authorize st principal cmd))
         w (get-in st [:workers worker])]
     (when (and (:workspace w) (fs/exists? (:workspace w)) (not (#{:done :failed :cancelled} (:state w))))
-      (let [mc (when (str/blank? override) (merge-check-for c (:repo w)))]
-        (if (and mc (= (:land! launch) workspace/land!))
-          (merge-train/enqueue-and-land!
-           {:super-dir dir :repo (:repo w) :workspace (:workspace w)
-            :onto onto :thread (:thread w)
-            :landed (workspace/landed-ids st (:repo w))
-            :merge-check mc})
-          ((:land! launch) {:workspace (:workspace w) :onto onto :thread (:thread w) :landed (workspace/landed-ids st (:repo w))}))))))
+      ((:land! launch) {:workspace (:workspace w) :onto onto :thread (:thread w) :landed (workspace/landed-ids st (:repo w))}))))
 
 (defn- advance-worker!
   "After Worker WORKER landed TIP, move the user's working copy onto it with
@@ -665,6 +656,8 @@
                            {:super-dir (:dir c) :repo (:repo w) :workspace (:workspace w)
                             :onto (:onto args) :thread (:thread w)
                             :landed (workspace/landed-ids @(:state c) (:repo w))
+                            :landed-fn #(workspace/landed-ids @(:state c) (:repo w))
+                            :land-lock land-lock
                             :merge-check mc}))]
                   (if (:conflicts l)
                     {:conflicts (select-keys l [:conflicts :todo])}
