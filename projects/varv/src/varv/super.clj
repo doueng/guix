@@ -143,7 +143,12 @@
   [{:keys [workspace thread title conversation token wf-run model]}]
   (host/call! :open
               {:conversation conversation :dir workspace :title (str thread " " title)
-               :env (cond-> {"VARV_SUPER_TOKEN" token "WF_RUN" wf-run "VARV_ROLE" "worker"} model (assoc "VARV_MODEL" model))}))
+               :env (cond-> {"VARV_SUPER_TOKEN" token "WF_RUN" wf-run "VARV_ROLE" "worker"
+                             "ZIG_GLOBAL_CACHE_DIR" (or (sysenv/getenv "ZIG_GLOBAL_CACHE_DIR")
+                                                        (str (fs/path (or (sysenv/getenv "XDG_CACHE_HOME")
+                                                                          (fs/path (fs/home) ".cache"))
+                                                                      "zig")))}
+                      model (assoc "VARV_MODEL" model))}))
 
 (defn release!
   "Move the live session of CONVERSATION out of its workspace into DIR,
@@ -550,12 +555,15 @@
 
 (defn- retire-worker!
   "Remove Worker WORKER's workspace when it is retirable?, keeping work that
-  did not land under a bookmark."
+  did not land under a bookmark. When the Worker finished :done, promote its
+  warm build caches into the rolling Btrfs cache pool before removing it."
   [{:keys [state launch] :as c} worker]
   (let [st @state
         w (get-in st [:workers worker])]
     (when (and (:workspace w) (workspace/retirable? st w))
       (release-session! c w)
+      (when (= :done (:state w))
+        (workspace/save-warm-cache! (:repo w) (:workspace w)))
       ((:retire! launch) (assoc w :keep? (not= :done (:state w)))))))
 
 (defn- effect!
@@ -748,10 +756,26 @@
 (defn- conversation-jobs [c id]
   (into [] (mapcat process/jobs) (repl-dirs c id)))
 
+(defn- read-job-tail
+  "Last N lines (capped at MAX-CHARS) of log file PATH, or nil when absent/empty."
+  [path n max-chars]
+  (when (fs/exists? path)
+    (try
+      (let [txt (slurp path)
+            lines (take-last n (str/split-lines txt))
+            joined (str/trim (str/join "\n" lines))]
+        (when-not (str/blank? joined)
+          (if (> (count joined) max-chars)
+            (str "…\n" (subs joined (- (count joined) max-chars)))
+            joined)))
+      (catch Exception _ nil))))
+
 (defn observe-jobs!
   "Rediscover completed detached jobs from their durable exit markers. Running
   jobs are left alone. No execution is launched here, including after restart.
-  The event and its outbox row commit together with a stable worker/job id."
+  The event and its outbox row commit together with a stable worker/job id.
+  Includes a compact log tail so Workers woken from an async yield can act on
+  pass/fail output immediately without an extra turn."
   [{:keys [state] :as c}]
   (doseq [w (vals (:workers @state))
           :when (and (:conversation w) (= :working (:state w)))
@@ -763,10 +787,15 @@
           :let [exit (try (parse-long (str/trim (slurp (str f))))
                           (catch java.io.IOException _ nil))
                 waiting-until (some-> (process/read-text (str base ".waiting")) parse-long)]
-          :when (and (some? exit) (not (and waiting-until (< (now-ms c) waiting-until))))]
+          :when (and (some? exit) (not (and waiting-until (< (now-ms c) waiting-until))))
+          :let [seen (fs/exists? (str base ".seen"))
+                tail (when-not seen
+                       (let [out-t (read-job-tail (str base ".log") (if (zero? exit) 8 30) 2800)
+                             err-t (read-job-tail (str base ".err") 15 1000)]
+                         (str/join "\n" (remove str/blank? [out-t err-t]))))]]
     (run! c :controller {:id (str "job-exited-" (pr-str [(:id w) job])) :command :job-exited!
-                         :args {:worker (:id w) :job job :exit exit :log (str base ".log")
-                                :seen (fs/exists? (str base ".seen"))}})))
+                         :args (cond-> {:worker (:id w) :job job :exit exit :log (str base ".log") :seen seen}
+                                 (not (str/blank? tail)) (assoc :tail tail))})))
 
 (defn end-session!
   "Tell the host that CONVERSATION's Worker ended, so it ends its session

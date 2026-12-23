@@ -34,10 +34,26 @@
 
 (defn default-timeout-s
   "How long a heavy command waits for the slot before it gives up:
-  VARV_HEAVY_TIMEOUT_S, else 30 minutes, or a day when JOB?, for a detached
-  job (varv.tools/job)."
+  VARV_HEAVY_TIMEOUT_S, else 2 hours, or a day when JOB?, for a detached
+  job (varv.tools/job). Raising the non-job default from 30 min avoids
+  discarding queue position and livelocking under burst load."
   [& {:keys [job?]}]
-  (or (some-> (sysenv/getenv timeout-var) parse-long) (if job? 86400 1800)))
+  (or (some-> (sysenv/getenv timeout-var) parse-long) (if job? 86400 7200)))
+
+(defn estimate-cmd-s
+  "Estimated duration in seconds of heavy command CMD for SJF+aging queue
+  ordering. Equal-cost commands (including test stubs) tie-break in strict FIFO
+  order by arrival timestamp."
+  [cmd]
+  (let [s (str cmd)]
+    (cond
+      (re-find #"(?i)\b(soak|bombadil|verify:quint|quint\s+verify|apalache-mc|test:props|make\s+verify|prebuild|--slow)\b" s) 1200
+      (re-find #"(?i)\b(guix\s+(system|home|build|pull|time-machine)|--release|ReleaseSafe|ReleaseFast)\b" s) 300
+      (re-find #"(?i)\b(make\s+lint|parinfer|hygiene|snabb-only)\b" s) 15
+      (re-find #"(?i)(check\.sh\s+[^\n]*--fast|snabb\s+test\s+[^\n]*--fast)" s) 30
+      (re-find #"(?i)\b(make\s+test|check\.sh)\b" s) 180
+      (re-find #"(?i)\b(zig\s+(build|test)|cargo\s+(test|build|check)|snabb\s+test|bb\s+test|pytest|npm\s+test)\b" s) 60
+      :else 60)))
 
 (def cancelled-line
   "How the line on stderr starts when the person cancelled or stopped a command
@@ -391,24 +407,40 @@
                  :when (and f (:holder (lock-queue locks inode)))]
              f)))))
 
+(defn- waiter-est-s [dir id]
+  (or (try (some-> (slurp (str (fs/path dir (str ".est-" id)))) str/trim parse-long)
+           (catch Exception _ nil))
+      60))
+
 (defn waiting
-  "Who waits for the heavy slots of LOCK, first in line first: [{:id :pid :text
-  :since-ms}], :text the waiter's `WHO: COMMAND`. A waiter started by a varv
-  from before waiters kept files has only its :pid; it comes first, since it
-  yields the ticket to nobody."
+  "Who waits for the heavy slots of LOCK, next to run first: [{:id :pid :text
+  :since-ms :est-s}], :text the waiter's `WHO: COMMAND`. Waiters explicitly
+  ordered by move! (.order) come first; remaining waiters are ordered by
+  shortest-job-first with aging (effective score = est_s - waited_s/2,
+  tie-breaking FIFO by :id). Equal-cost waiters stay in strict FIFO order."
   [lock]
   (let [dir (waiters-dir lock)
         files (when (fs/directory? dir) (remove #(str/starts-with? (fs/file-name %) ".") (map str (fs/list-dir dir))))
-        order (try (str/split-lines (slurp (order-file lock))) (catch Exception _ nil))
+        order (try (remove str/blank? (str/split-lines (slurp (order-file lock)))) (catch Exception _ nil))
         rank (into {} (map-indexed (fn [i id] [id i])) order)
+        now-s (quot (System/currentTimeMillis) 1000)
+        sjf? (not= "0" (sysenv/getenv "VARV_HEAVY_SJF"))
         mine (->> (for [f (live-files files)
                         :let [id (str (fs/file-name f))
                               [_ ms pid] (re-matches #"(\d+)-(\d+)" id)
                               ;; Nil when the waiter started since it was listed.
                               text (when pid (try (str/trim (slurp f)) (catch Exception _ nil)))]
-                        :when text]
-                    {:id id :pid (parse-long pid) :since-ms (parse-long ms) :text text})
-                  (sort-by (juxt #(rank (:id %) (count rank)) :id)))
+                        :when text
+                        :let [since-ms (parse-long ms)
+                              est-s (waiter-est-s dir id)
+                              waited-s (max 0 (- now-s (quot since-ms 1000)))
+                              score (if sjf? (- est-s (quot waited-s 2)) 0)]]
+                    {:id id :pid (parse-long pid) :since-ms since-ms :est-s est-s :score score :text text})
+                  (sort-by (fn [{:keys [id score]}]
+                             [(if (contains? rank id) 0 1)
+                              (get rank id 0)
+                              score
+                              id])))
         known (into #{} (map :pid) mine)]
     (into (vec (for [pid (ticket-pids lock)
                      ;; A waiter's flock(1) queues for the ticket as its child.
@@ -594,10 +626,12 @@
   with the holders of the busy lanes) and the hold one heavy.hold (with CMD's
   exit, whether it ran capped and which lane, 1 or 2), each with its slot, so
   obs trace --name heavy shows the queue."
-  [cmd & {:keys [who timeout-s job? lock requests kind note meminfo second-min-mb]}]
+  [cmd & {:keys [who timeout-s job? lock requests kind note meminfo second-min-mb est-s]}]
   (let [kind (or kind :heavy)
         light? (= :light kind)
         timeout-s (or timeout-s (default-timeout-s :job? (or job? (not (str/blank? (sysenv/getenv "VARV_JOB"))))))
+        est-s (long (or est-s (estimate-cmd-s cmd)))
+        soak? (and (not light?) (>= est-s 600))
         lock (cond-> (or lock (lock-file)) light? light-lock-file)
         lock2 (second-lock-file lock)
         ticket (ticket-file lock)
@@ -607,7 +641,7 @@
         who (or who (varv.heavy/who))
         min-kb (* 1024 (long (or second-min-mb (varv.heavy/second-min-mb))))
         slot-name (if light? "screenshot slot" "heavy-job slot")
-        attrs (str "\"who\":" (json-str who) ",\"cmd\":" (json-str (label cmd)) ",\"slot\":" (json-str (name kind)))]
+        attrs (str "\"who\":" (json-str who) ",\"cmd\":" (json-str (label cmd)) ",\"slot\":" (json-str (name kind)) ",\"est_s\":" est-s)]
     (str (span-fn (obs-dir))
          "mkdir -p " (q (str (fs/parent lock))) "\n"
          "exec 9>>" (q lock) "\n"
@@ -617,19 +651,42 @@
            (str "runs() { holder_of 9 " (q holder) "; }\n"
                 "take() { flock -n 9 && lane=1; }\n")
            (str "exec 8>>" (q lock2) " 7>>" (q ticket) "\n"
-                "queue=" (q waiters) " me=$(date +%s%3N)-$$\n"
+                "queue=" (q waiters) " me=$(date +%s%3N)-$$ my_est=" est-s "\n"
                 "ticket() { flock \"$@\" 7 6>&- && echo $$ > " (q (holder-file ticket)) "; }\n"
                 ;; Named only once locked, or another waiter would take the
                 ;; file for a dead one's and remove it.
-                "enter() { mkdir -p \"$queue\" && exec 6>\"$queue/.$me\" && flock 6 && printf '%s\\n' " (q (str who ": " (label cmd))) " >&6 && mv \"$queue/.$me\" \"$queue/$me\"; }\n"
-                "leave() { unlink \"$queue/$me\" 2>/dev/null; }\n"
-                "waits() { [ -e \"$queue/$1\" ] && ! flock -n \"$queue/$1\" rm -f \"$queue/$1\"; }\n"
+                "enter() { mkdir -p \"$queue\" && printf '%s\\n' \"$my_est\" > \"$queue/.est-$me\" && exec 6>\"$queue/.$me\" && flock 6 && printf '%s\\n' " (q (str who ": " (label cmd))) " >&6 && mv \"$queue/.$me\" \"$queue/$me\"; }\n"
+                "leave() { rm -f \"$queue/.est-$me\" 2>/dev/null; unlink \"$queue/$me\" 2>/dev/null; }\n"
+                "waits() { [ -e \"$queue/$1\" ] && ! flock -n \"$queue/$1\" rm -f \"$queue/$1\" \"$queue/.est-$1\"; }\n"
+                "score_of() {\n"
+                "  local id=$1 now=$2 est since waited\n"
+                "  [ \"${VARV_HEAVY_SJF:-1}\" = 0 ] && { echo 0; return; }\n"
+                "  est=$(cat \"$queue/.est-$id\" 2>/dev/null); [ -n \"$est\" ] || est=60\n"
+                "  since=${id%%-*}; since=$((since / 1000))\n"
+                "  waited=$((now - since)); [ \"$waited\" -lt 0 ] && waited=0\n"
+                "  echo $((est - waited / 2))\n"
+                "}\n"
                 "ahead() {\n"
-                "  local id\n"
+                "  local id now my_score o_score in_order=0\n"
                 "  if [ -e \"$queue/.order\" ]; then\n"
-                "    while read -r id; do [ \"$id\" = \"$me\" ] && return 1; [ -n \"$id\" ] && waits \"$id\" && return 0; done < \"$queue/.order\"\n"
+                "    while read -r id; do\n"
+                "      [ \"$id\" = \"$me\" ] && { in_order=1; break; }\n"
+                "      [ -n \"$id\" ] && waits \"$id\" && return 0\n"
+                "    done < \"$queue/.order\"\n"
+                "    [ \"$in_order\" = 1 ] && return 1\n"
                 "  fi\n"
-                "  for id in \"$queue\"/*; do id=${id##*/}; [ \"$id\" = \"$me\" ] && return 1; waits \"$id\" && return 0; done\n"
+                "  now=$(date +%s)\n"
+                "  my_score=$(score_of \"$me\" \"$now\")\n"
+                "  for id in \"$queue\"/*; do\n"
+                "    id=${id##*/}\n"
+                "    [ \"$id\" = '*' ] && break\n"
+                "    [ \"$id\" = \"$me\" ] && continue\n"
+                "    waits \"$id\" || continue\n"
+                "    o_score=$(score_of \"$id\" \"$now\")\n"
+                "    if [ \"$o_score\" -lt \"$my_score\" ] || { [ \"$o_score\" -eq \"$my_score\" ] && [[ \"$id\" < \"$me\" ]]; }; then\n"
+                "      return 0\n"
+                "    fi\n"
+                "  done\n"
                 "  return 1\n"
                 "}\n"
                 "roomy() {\n"
@@ -697,7 +754,8 @@
          "export " (if light? light-held-var held-var) "=1\n"
          "started=$(date +%s%3N)\n"
          ;; Stop may come while the memory cap is awaited, with no command to end yet.
-         (when-not light? "[ -e \"$stopped\" ] || ") "bash -c " (q cmd) " bash 9>&-" (when-not light? " 8>&-") "\n"
+         ;; Long soak/sweep jobs run at nice 15 so interactive UI and fast checks stay responsive.
+         (when-not light? "[ -e \"$stopped\" ] || ") (when soak? "nice -n 15 ") "bash -c " (q cmd) " bash 9>&-" (when-not light? " 8>&-") "\n"
          "rc=$?\n"
          (when-not light?
            (str "if [ -e \"$stopped\" ]; then rm -f \"$stopped\"; rc=" timeout-exit "; echo " (q (str cancelled-line ": stopped while running, by the person. Do not run it again unless they ask.")) " >&2; fi\n"))

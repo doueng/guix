@@ -9,9 +9,21 @@
             [babashka.process :as p]
             [clojure.string :as str]))
 
+(defn- jj-lock-error? [err]
+  (let [s (str err)]
+    (or (str/includes? s "Failed to lock")
+        (str/includes? s "lock file")
+        (str/includes? s "Resource temporarily unavailable"))))
+
 (defn- jj-out [dir & args]
-  (let [{:keys [exit out err]} (apply p/shell {:dir dir :out :string :err :string :continue true} "jj" args)]
-    (if (zero? exit) (str/trim out) (throw (ex-info (str "jj " (str/join " " args) ": " (str/trim err)) {:error :jj})))))
+  (loop [attempt 0]
+    (let [{:keys [exit out err]} (apply p/shell {:dir dir :out :string :err :string :continue true} "jj" args)]
+      (cond
+        (zero? exit) (str/trim out)
+        (and (< attempt 5) (jj-lock-error? err))
+        (do (Thread/sleep (+ 50 (* attempt 80) (rand-int 50)))
+            (recur (inc attempt)))
+        :else (throw (ex-info (str "jj " (str/join " " args) ": " (str/trim err)) {:error :jj}))))))
 
 (defn thread-prefix
   "What every description of a change a Worker of THREAD lands starts with."
@@ -30,14 +42,63 @@
   Worker workspaces so Zig builds start warm instead of recompiling from zero."
   [".zig-cache" "deps"])
 
+(defn- sha8 [s]
+  (let [md (java.security.MessageDigest/getInstance "SHA-256")]
+    (.update md (.getBytes (str s) "UTF-8"))
+    (subs (format "%064x" (BigInteger. 1 (.digest md))) 0 8)))
+
+(defn warm-cache-dir
+  "Per-repo rolling warm build-cache directory under ~/.cache/varv/zig-warm/.
+  Updated from freshly landed Worker workspaces so fresh workspaces never clone
+  empty or weeks-stale caches from the idle main checkout."
+  [repo]
+  (let [cache-home (or (System/getenv "XDG_CACHE_HOME") (str (fs/path (fs/home) ".cache")))
+        real (try (str (fs/real-path repo)) (catch Exception _ (str (fs/normalize repo))))
+        slug (str (fs/file-name real) "-" (sha8 real))]
+    (str (fs/path cache-home "varv" "zig-warm" slug))))
+
+(defn- non-empty-dir? [p]
+  (and (fs/directory? p) (boolean (seq (fs/list-dir p)))))
+
+(defn save-warm-cache!
+  "Atomically promote WORKSPACE's warm .zig-cache into REPO's rolling Btrfs
+  warm-cache pool via reflink copy before retirement. Best-effort."
+  [repo workspace]
+  (when (and repo workspace)
+    (let [src (fs/path workspace ".zig-cache")]
+      (when (non-empty-dir? src)
+        (try
+          (let [pool (fs/path (warm-cache-dir repo))
+                dst (fs/path pool ".zig-cache")
+                tmp (fs/path pool (str ".zig-cache.tmp-" (random-uuid)))
+                old (fs/path pool (str ".zig-cache.old-" (random-uuid)))]
+            (fs/create-dirs pool)
+            (let [{:keys [exit]} (p/shell {:out :discard :err :discard :continue true}
+                                          "cp" "--reflink=auto" "-a" (str src) (str tmp))]
+              (if (zero? exit)
+                (do
+                  (when (fs/exists? dst)
+                    (try (fs/move dst old {:atomic-move true}) (catch Exception _ (fs/delete-tree dst))))
+                  (fs/move tmp dst {:replace-existing true :atomic-move true})
+                  (when (fs/exists? old) (fs/delete-tree old)))
+                (when (fs/exists? tmp) (fs/delete-tree tmp)))))
+          (catch Exception _ nil))))))
+
 (defn seed-caches!
-  "Copy-on-write clone REPO's warm build caches into WORKSPACE when absent.
-  Best-effort so a missing tool or cross-filesystem layout never blocks launch."
+  "Copy-on-write clone warm build caches into WORKSPACE when absent.
+  Prefers the rolling warm cache pool (updated on every landing) over the main
+  checkout's often-stale .zig-cache. Best-effort so a missing tool or
+  cross-filesystem layout never blocks launch."
   [repo workspace]
   (doseq [sub seed-dirs
-          :let [src (fs/path repo sub)
+          :let [warm-src (when (= ".zig-cache" sub) (fs/path (warm-cache-dir repo) sub))
+                repo-src (fs/path repo sub)
+                src (cond
+                      (and warm-src (non-empty-dir? warm-src)) warm-src
+                      (non-empty-dir? repo-src) repo-src
+                      :else nil)
                 dst (fs/path workspace sub)]
-          :when (and (fs/directory? src) (not (fs/exists? dst)))]
+          :when (and src (not (fs/exists? dst)))]
     (try
       (p/shell {:out :discard :err :discard :continue true}
                "cp" "--reflink=auto" "-a" (str src) (str dst))

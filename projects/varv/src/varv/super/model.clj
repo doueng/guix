@@ -781,17 +781,21 @@
                                   (authority state principal for))}])
      :result (cond-> {:worker (:id w)} (seq resumed) (assoc :resumed true))}))
 
-(defmethod decide* :job-exited! [state {{:keys [worker job exit log seen]} :args}]
+(defmethod decide* :job-exited! [state {{:keys [worker job exit log seen tail]} :args}]
   (let [w (or (get-in state [:workers worker]) (refuse :no-such-worker :worker worker))]
     (when-not (and (string? job) (not (str/blank? job)) (integer? exit) (string? log) (:conversation w))
       (refuse :invalid :field :job))
     (if (get-in w [:jobs job])
       {:events [] :result job}
-      {:events [{:kind :job-exited :thread (:thread w)
-                 :data (cond-> {:worker worker :job job :exit exit :log log}
-                         (not seen) (assoc :outbox (next-id state :outbox "o") :conversation (:conversation w)
-                                           :text (str "[Job " job " exited with status " exit ". Log: " log "]")))}]
-       :result job})))
+      (let [header (str "[Job " job " exited with status " exit ". Log: " log "]")
+            msg (if (and (string? tail) (not (str/blank? tail)))
+                  (str header "\n" tail)
+                  header)]
+        {:events [{:kind :job-exited :thread (:thread w)
+                   :data (cond-> {:worker worker :job job :exit exit :log log}
+                           (not seen) (assoc :outbox (next-id state :outbox "o") :conversation (:conversation w)
+                                             :text msg))}]
+         :result job}))))
 
 (def ask-text-max
   "The longest ask :text: one line the person can decide from at a glance.

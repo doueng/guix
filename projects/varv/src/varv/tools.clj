@@ -552,6 +552,19 @@
   (spit (deadline-file) (str until))
   (reset! eval-deadline until))
 
+(defn job-yield!
+  "Mark detached job ID (or a collection of job IDs) for zero-token async wake:
+  clears any .waiting suppression so the controller delivers exit status plus
+  log tail to this Worker's mailbox as soon as each job completes. End your turn
+  after calling this instead of polling job-wait."
+  [& ids]
+  (let [ids (vec (mapcat #(if (sequential? %) % [%]) ids))]
+    (doseq [id ids]
+      (fs/delete-if-exists (job-file id ".waiting")))
+    {:yielding true
+     :jobs ids
+     :note "End your turn now; the controller will wake you with exit status and log tail when each job finishes."}))
+
 (defn job-wait
   "Wait for job ID to finish, up to MS (default and most 600000), then return its job-status. Inside a varv evaluation
   the wait moves the evaluation's deadline, so it does not count against the budget. (job-wait id ms) and
