@@ -1316,7 +1316,8 @@ test "--exec-reload state serialization and deserialization round-trip" {
     src_panes[0].enableScrollback(gpa);
     src_panes[0].setTitle("work");
     src_panes[0].feedVt("0123456789wrapped\r\nl2\r\nl3\r\nl4\r\nl5", 10);
-    src_panes[0].feedVt("\x1b[?2004h\x1b[>5u", 20);
+    src_panes[0].feedVt("\x1b[?2004h\x1b[?1004h\x1b[>5u", 20);
+    src_panes[0].pair_last = 2;
     try src_panes[0].storeNativeValue(gpa, "{:k 123}", "");
     _ = src_panes[0].publishIfDue(30);
     _ = tabs.strip_open(&src_strip, 1, 0);
@@ -1324,6 +1325,7 @@ test "--exec-reload state serialization and deserialization round-trip" {
     try src_panes[1].initPtyVt(gpa, 2, 20, 6);
     src_panes[1].enableScrollback(gpa);
     src_panes[1].setTitle("tern-native");
+    src_panes[1].focused = true;
     const n_slab = try sgtg2.createSealedMemfd("reload-native-slab", @sizeOf(sgtg2.Sgtg2Slab));
     const n_wake = try sgtg2.createWakeEventfd();
     try src_panes[1].bindNativeSgtg2(n_slab, n_wake, -1);
@@ -1353,6 +1355,7 @@ test "--exec-reload state serialization and deserialization round-trip" {
     try std.testing.expectEqual(@as(i32, 99), res.listen_fd);
     try std.testing.expectEqual(@as(u32, 10), res.next_pane_id);
     try std.testing.expectEqual(@as(usize, 2), res.pane_count);
+    try std.testing.expectEqual(@as(u32, 2), res.focused_pane_id);
     try std.testing.expectEqual(@as(usize, 2), dst_strip.count);
     try std.testing.expectEqual(@as(usize, 0), dst_strip.active);
     try std.testing.expectEqual(@as(u32, 1), dst_strip.pane_ids[0]);
@@ -1362,6 +1365,10 @@ test "--exec-reload state serialization and deserialization round-trip" {
     try std.testing.expectEqual(vt_pane.PaneMode.pty_vt, dst_panes[0].mode);
     try std.testing.expectEqualStrings("work", dst_panes[0].title());
     try std.testing.expect(dst_panes[0].mode_bracketed_paste);
+    try std.testing.expect(dst_panes[0].mode_focus_report);
+    try std.testing.expectEqual(@as(u32, 2), dst_panes[0].pair_last);
+    try std.testing.expect(!dst_panes[0].focused);
+    try std.testing.expect(!dst_panes[1].focused);
     try std.testing.expectEqual(@as(u8, 5), dst_panes[0].kittyKbFlags());
     try std.testing.expectEqualStrings("{:k 123}", dst_panes[0].last_value_edn.?);
     try std.testing.expectEqual(src_panes[0].sb_count, dst_panes[0].sb_count);
@@ -1742,6 +1749,7 @@ test "segel reconcile: nothing is sent without a live Wayland connection or for 
     const lfd = try testListen(path);
     defer _ = linux.close(lfd);
     var ipc: segel_ipc.SegelIpc = .{};
+    defer ipc.deinit();
     @memcpy(ipc.ctl_path[0..path.len], path);
     ipc.ctl_path_len = path.len;
 
@@ -1806,6 +1814,7 @@ test "kaj ctl redraw republishes every pane with full damage, reasserts its wind
     const d = try gpa.create(kaj_main.Daemon);
     defer gpa.destroy(d);
     d.* = .{ .gpa = gpa };
+    defer d.segel.deinit();
     @memcpy(d.rdir_buf[0..rdir.len], rdir);
     d.rdir_len = rdir.len;
     @memcpy(d.segel.ctl_path[0..path.len], path);
@@ -3322,4 +3331,128 @@ test "ctl socket: multi-chunk request framing, >32 KiB non-blocking POLL.OUT rep
     try std.testing.expect(std.mem.indexOf(u8, b4[0..@intCast(n4)], "\"reloading\":true") != null);
     const r5 = linux.read(c5, &b5, b5.len);
     try std.testing.expect(@as(isize, @bitCast(r5)) < 0 and linux.errno(r5) == .AGAIN);
+}
+
+test "reload focus: suppresses non-target ?1004 storms, keeps refocus_pane when unsent, uses :raise? false, and settles after retries exhaust" {
+    const linux = std.os.linux;
+    const gpa = std.testing.allocator;
+    var tmp = TestDir.init();
+    defer tmp.deinit();
+    var seg_path_buf: [108]u8 = @splat(0);
+    const seg_path = try tmp.path(&seg_path_buf, "segel.sock");
+    const seg_lfd = try testListen(seg_path);
+    defer _ = linux.close(seg_lfd);
+    var rdir_buf: [256]u8 = undefined;
+    const rdir = try tmp.path(&rdir_buf, "");
+
+    const d = try gpa.create(kaj_main.Daemon);
+    defer gpa.destroy(d);
+    d.* = .{ .gpa = gpa };
+    defer d.segel.deinit();
+    @memcpy(d.rdir_buf[0..rdir.len], rdir);
+    d.rdir_len = rdir.len;
+    @memcpy(d.segel.ctl_path[0..seg_path.len], seg_path);
+    d.segel.ctl_path_len = seg_path.len;
+
+    // Two panes with ?1004 focus reporting enabled and pipes as their PTY masters so we can observe focus bytes.
+    var p1_pipe: [2]i32 = undefined;
+    var p2_pipe: [2]i32 = undefined;
+    try std.testing.expectEqual(@as(usize, 0), linux.pipe2(&p1_pipe, .{ .NONBLOCK = true, .CLOEXEC = true }));
+    defer {
+        _ = linux.close(p1_pipe[0]);
+        _ = linux.close(p1_pipe[1]);
+    }
+    try std.testing.expectEqual(@as(usize, 0), linux.pipe2(&p2_pipe, .{ .NONBLOCK = true, .CLOEXEC = true }));
+    defer {
+        _ = linux.close(p2_pipe[0]);
+        _ = linux.close(p2_pipe[1]);
+    }
+
+    try d.panes[0].initPtyVt(gpa, 1, 80, 24);
+    defer {
+        d.panes[0].pty_master_fd = -1;
+        d.panes[0].deinit(gpa);
+    }
+    d.panes[0].feedVt("\x1b[?1004h", 0);
+    d.panes[0].pty_master_fd = p1_pipe[1];
+    _ = tabs.strip_open(&d.strip, 1, 0);
+
+    try d.panes[1].initPtyVt(gpa, 2, 80, 24);
+    defer {
+        d.panes[1].pty_master_fd = -1;
+        d.panes[1].deinit(gpa);
+    }
+    d.panes[1].feedVt("\x1b[?1004h", 0);
+    d.panes[1].pty_master_fd = p2_pipe[1];
+    _ = tabs.strip_open(&d.strip, 2, 0);
+    d.strip.active = 1;
+    d.refocus_pane = 2;
+
+    // 1. Offline reconcile (sent == false) must NOT clear refocus_pane.
+    d.reconcileNow(false);
+    try std.testing.expectEqual(@as(u32, 2), d.refocus_pane);
+
+    // 2. Connect Wayland; transient focus enter+leave on non-target pane 1 must NOT send ?1004 bytes or toggle focused.
+    var sv: [2]i32 = undefined;
+    try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK, 0, &sv));
+    defer _ = linux.close(sv[1]);
+    d.wl = .{ .fd = sv[0], .next_id = 40, .keyboard_id = 30 };
+    defer d.wl.?.deinit();
+    d.wl.?.wins[0] = .{ .used = true, .pane_id = 1, .surface_id = 11, .toplevel_id = 12 };
+    d.wl.?.wins[1] = .{ .used = true, .pane_id = 2, .surface_id = 21, .toplevel_id = 22 };
+    d.panes[0].wl_surface_id = 11;
+    d.panes[1].wl_surface_id = 21;
+    d.life = lifecycle.connect_ok(lifecycle.connect_begin(lifecycle.session_new(true, 0)));
+
+    wlTestEvent(sv[1], 30, 1, &.{ 1, 11, 0 }); // enter pane 1 (non-target)
+    wlTestEvent(sv[1], 30, 2, &.{ 2, 11 }); // leave pane 1 (non-target)
+    wlTestEvent(sv[1], 30, 1, &.{ 3, 21, 0 }); // enter pane 2 (target)
+    d.wl.?.dispatch();
+    d.handleWaylandEvents();
+
+    var p1_out: [32]u8 = undefined;
+    const r1 = linux.read(p1_pipe[0], &p1_out, p1_out.len);
+    try std.testing.expect(@as(isize, @bitCast(r1)) < 0 and linux.errno(r1) == .AGAIN);
+    try std.testing.expect(!d.panes[0].focused);
+
+    var p2_out: [32]u8 = undefined;
+    const r2: isize = @bitCast(linux.read(p2_pipe[0], &p2_out, p2_out.len));
+    try std.testing.expect(r2 > 0);
+    try std.testing.expectEqualStrings("\x1b[I", p2_out[0..@intCast(r2)]);
+    try std.testing.expect(d.panes[1].focused);
+
+    // 3. Passive reload reconcile sends fov = refocus_pane WITH `:raise? false`, and awaits reply non-blockingly.
+    d.reconcileNow(false);
+    try std.testing.expect(d.segel.reconcile_fd >= 0);
+    try std.testing.expect(d.segel.unsettled);
+    try std.testing.expectEqual(@as(u32, 2), d.refocus_pane);
+
+    const acc = linux.accept4(seg_lfd, null, null, linux.SOCK.CLOEXEC);
+    try std.testing.expect(@as(isize, @bitCast(acc)) >= 0);
+    const scfd: i32 = @intCast(acc);
+    defer _ = linux.close(scfd);
+    var req_buf: [16384]u8 = undefined;
+    var req_len: usize = 0;
+    while (req_len < req_buf.len) {
+        const rr: isize = @bitCast(linux.read(scfd, req_buf[req_len..].ptr, req_buf.len - req_len));
+        if (rr <= 0) break;
+        req_len += @intCast(rr);
+    }
+    const msg = req_buf[0..req_len];
+    try std.testing.expect(std.mem.indexOf(u8, msg, "fov (by-tag \"kaj-pane-2\")") != null);
+    try std.testing.expect(std.mem.indexOf(u8, msg, ":raise? false") != null);
+
+    // Reply `:unmapped\n` -> non-blocking poll marks unsettled and schedules retry while keeping refocus_pane.
+    _ = linux.write(scfd, ":unmapped\n", 10);
+    try std.testing.expectEqual(segel_ipc.ReconcileReply.unsettled, d.segel.pollReconcileReply(1000, true));
+    d.finishReconcileAttempt(1000);
+    try std.testing.expect(d.segel.unsettled);
+    try std.testing.expectEqual(@as(u32, 2), d.refocus_pane);
+    try std.testing.expectEqual(@as(u8, 1), d.reconcile_retries);
+
+    // 4. Exhausting retries (>= 30) clears both segel.unsettled (preventing `wait settled` hang) and refocus_pane.
+    d.reconcile_retries = 30;
+    d.finishReconcileAttempt(5000);
+    try std.testing.expect(!d.segel.unsettled);
+    try std.testing.expectEqual(@as(u32, 0), d.refocus_pane);
 }

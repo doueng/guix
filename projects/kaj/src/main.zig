@@ -297,10 +297,7 @@ pub const Daemon = struct {
         _ = linux.close(state_fd);
         d.listen_fd = res.listen_fd;
         d.next_pane_id = res.next_pane_id;
-        for (&d.panes) |*p| {
-            if (p.used and p.focused) d.refocus_pane = p.id;
-            p.focused = false;
-        }
+        d.refocus_pane = res.focused_pane_id;
         d.life = lifecycle.session_new(wantsWayland(), res.generation);
         _ = d.connectDesktop();
         d.segel = segel_ipc.SegelIpc.init();
@@ -772,6 +769,9 @@ pub const Daemon = struct {
         const reconciled = self.segel.reconcileTabs(lifecycle.reconcile_allowed(self.life), self.strip.active, list, false, 0);
         self.life = lifecycle.reconcile_done(self.life);
         self.reconcile_focus_pane = 0;
+        if (reconciled and self.segel.reconcile_fd >= 0) {
+            self.segel.reconcile_deadline_ms = t_ms + @max(@as(i64, self.segel.reply_wait_ms), 100);
+        }
         return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"panes\":{d},\"published\":{d},\"reconciled\":{s}}}\n", .{
             panes_n, published, if (reconciled) "true" else "false",
         }) catch "{\"ok\":true}\n";
@@ -799,6 +799,26 @@ pub const Daemon = struct {
         return lifecycle.raise_target(owner.pair_last, pair);
     }
 
+    pub fn finishReconcileAttempt(self: *Daemon, t_ms: i64) void {
+        if (!self.segel.unsettled) {
+            self.reconcile_retries = 0;
+            self.refocus_pane = 0;
+            return;
+        }
+        // A window segel had not mapped yet was left out (a Tern pair pane then tiles
+        // beside its owner instead of below it): name it again shortly, passively.
+        if (self.reconcile_retries < reconcile_retries_max) {
+            self.reconcile_retries += 1;
+            self.reconcile_due_ms = t_ms + 100;
+            self.life = lifecycle.schedule_reconcile(self.life, false);
+        } else {
+            // Retries exhausted: clear unsettled so `wait settled` never hangs forever,
+            // and clear refocus_pane so normal focus handling resumes.
+            self.segel.unsettled = false;
+            self.refocus_pane = 0;
+        }
+    }
+
     pub fn reconcileNow(self: *Daemon, raise: bool) void {
         var snaps: [limits.tabs_max]segel_ipc.TabSnapshot = undefined;
         const list = self.buildTabSnapshots(&snaps);
@@ -808,14 +828,13 @@ pub const Daemon = struct {
         const sent = self.segel.reconcileTabs(lifecycle.reconcile_allowed(self.life), self.strip.active, list, raise, fov);
         self.life = lifecycle.reconcile_done(self.life);
         self.reconcile_focus_pane = 0;
-        // A window segel had not mapped yet was left out (a Tern pair pane then tiles
-        // beside its owner instead of below it): name it again shortly, passively.
-        if (sent and self.segel.unsettled and self.reconcile_retries < reconcile_retries_max) {
-            self.reconcile_retries += 1;
-            self.reconcile_due_ms = nowMs() + 100;
-            self.life = lifecycle.schedule_reconcile(self.life, false);
+        // Do not clear refocus_pane when nothing was sent (e.g. offline/unmapped yet).
+        if (!sent) return;
+        const t_ms = nowMs();
+        if (self.segel.reconcile_fd >= 0) {
+            self.segel.reconcile_deadline_ms = t_ms + @max(@as(i64, self.segel.reply_wait_ms), 100);
         } else {
-            self.refocus_pane = 0;
+            self.finishReconcileAttempt(t_ms);
         }
     }
 
@@ -852,7 +871,7 @@ pub const Daemon = struct {
         checkpoint.writeFileAtomic0600(path, edn) catch {};
     }
 
-    fn handleWaylandEvents(self: *Daemon) void {
+    pub fn handleWaylandEvents(self: *Daemon) void {
         const wl = &(self.wl orelse return);
         while (wl.popEvent()) |ev| {
             switch (ev) {
@@ -878,14 +897,20 @@ pub const Daemon = struct {
                 },
                 .tags_synced => self.publishWindowsAndScheduleReconcile(self.life.reconcile_raise),
                 .focus => |f| {
-                    self.noteFocus(f.pane_id, f.focused);
+                    // During reload (refocus_pane != 0), segel transiently focuses each
+                    // newly-mapped window in turn: suppress focus updates on non-target
+                    // panes so ?1004 focus-reporting apps do not receive spurious storms.
+                    const is_transient = self.refocus_pane != 0 and f.pane_id != self.refocus_pane;
+                    if (!is_transient) self.noteFocus(f.pane_id, f.focused);
                     var owner_for_tab: u32 = f.pane_id;
                     if (self.findPane(f.pane_id)) |p| {
-                        p.setFocused(f.focused);
-                        _ = p.publishIfDue(nowMs());
+                        if (!is_transient) {
+                            p.setFocused(f.focused);
+                            _ = p.publishIfDue(nowMs());
+                        }
                         if (p.pair_owner_id != 0) owner_for_tab = p.pair_owner_id;
                     }
-                    if (f.focused and (self.refocus_pane == 0 or self.refocus_pane == f.pane_id)) {
+                    if (f.focused and !is_transient) {
                         if (self.findTabIndex(owner_for_tab)) |idx| {
                             if (self.strip.active != idx) {
                                 self.strip.active = idx;
@@ -1665,6 +1690,14 @@ pub const Daemon = struct {
                 }
             }
 
+            // Pending non-blocking segel reconcile reply socket
+            var reconcile_slot: ?usize = null;
+            if (self.segel.reconcile_fd >= 0) {
+                reconcile_slot = nfds;
+                pfds[nfds] = .{ .fd = self.segel.reconcile_fd, .events = linux.POLL.IN, .revents = 0 };
+                nfds += 1;
+            }
+
             // Optional Wayland display & repeat timer
             var wl_slot: ?usize = null;
             var rep_slot: ?usize = null;
@@ -1822,6 +1855,15 @@ pub const Daemon = struct {
             if (ctl_slot) |cs| if ((pfds[cs].revents & linux.POLL.IN) != 0) {
                 self.acceptCtl(&reply_buf, t_ms);
             };
+
+            if (self.segel.reconcile_fd >= 0) {
+                const ready = if (reconcile_slot) |rs| pfds[rs].revents != 0 else false;
+                if (ready or t_ms >= self.segel.reconcile_deadline_ms) {
+                    if (self.segel.pollReconcileReply(t_ms, true) != .pending) {
+                        self.finishReconcileAttempt(t_ms);
+                    }
+                }
+            }
 
             self.checkWaiters(t_ms);
 

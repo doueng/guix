@@ -43,6 +43,8 @@ pub fn ownedTabs(active_idx: usize, tabs: []const TabSnapshot, out: []TabSnapsho
     return .{ .tabs = out[0..n], .active = active };
 }
 
+pub const ReconcileReply = enum { pending, settled, unsettled };
+
 pub const SegelIpc = struct {
     sgtg_fd: i32 = -1,
     sgtg_path: [256]u8 = @splat(0),
@@ -52,10 +54,15 @@ pub const SegelIpc = struct {
     reconcile_needed: bool = false,
     /// The last reconcile sent named a window segel had not mapped yet, or got no answer.
     unsettled: bool = false,
-    /// How long a reconcile waits for segel's answer. The tests set 0: their segel end
-    /// reads after kaj has closed, so no answer can come.
-    reply_wait_ms: i32 = 50,
+    /// Asynchronous deadline (ms) for segel's `:settled` / `:unmapped` reply in the main
+    /// poll loop (never blocks the event loop). Tests set 0 to close immediately after write.
+    reply_wait_ms: i32 = 150,
     raise_on_reconcile: bool = false,
+    /// Pending non-blocking ctl socket awaiting segel's reconcile reply.
+    reconcile_fd: i32 = -1,
+    reconcile_deadline_ms: i64 = 0,
+    reconcile_rx: [256]u8 = @splat(0),
+    reconcile_rx_len: usize = 0,
 
     pub fn init() SegelIpc {
         var self: SegelIpc = .{};
@@ -86,9 +93,25 @@ pub const SegelIpc = struct {
         return self;
     }
 
+    pub fn closeReconcileFd(self: *SegelIpc) void {
+        if (self.reconcile_fd >= 0) _ = linux.close(self.reconcile_fd);
+        self.reconcile_fd = -1;
+        self.reconcile_deadline_ms = 0;
+        self.reconcile_rx_len = 0;
+    }
+
     pub fn deinit(self: *SegelIpc) void {
+        self.closeReconcileFd();
         if (self.sgtg_fd >= 0) _ = linux.close(self.sgtg_fd);
         self.sgtg_fd = -1;
+    }
+
+    fn setNonblock(fd: i32) void {
+        const fl = linux.fcntl(fd, linux.F.GETFL, 0);
+        if (@as(isize, @bitCast(fl)) >= 0) {
+            const nb: usize = @as(u32, @bitCast(linux.O{ .NONBLOCK = true }));
+            _ = linux.fcntl(fd, linux.F.SETFL, fl | nb);
+        }
     }
 
     fn connectUnix(path: []const u8) ?i32 {
@@ -238,7 +261,8 @@ pub const SegelIpc = struct {
         const active_idx = owned.active;
         if (tabs.len == 0) return false;
         const fd = connectUnix(self.ctl_path[0..self.ctl_path_len]) orelse return false;
-        defer _ = linux.close(fd);
+        errdefer _ = linux.close(fd);
+        setNonblock(fd);
 
         var cmd_buf: [16384]u8 = undefined;
         var w: checkpoint.BufWriter = .{ .buf = &cmd_buf };
@@ -285,7 +309,7 @@ pub const SegelIpc = struct {
         }
         w.writeAll("act-layout (get tlayouts act) tiled (vec (:tiled act-layout)) below (:below act-layout) ") catch return false;
         w.writeAll("hidden (vec (remove (set tiled) pair-ids)) ") catch return false;
-        w.print("spec (cond-> {{:tabs ids :active act :focus foc :tiled tiled :hidden hidden :tab-layouts tlayouts :known all-ids :ours all-ids :labels labels :raise? {s}}} below (assoc :below below))] ", .{if (raise or focus_pane_override != 0) "true" else "false"}) catch return false;
+        w.print("spec (cond-> {{:tabs ids :active act :focus foc :tiled tiled :hidden hidden :tab-layouts tlayouts :known all-ids :ours all-ids :labels labels :raise? {s}}} below (assoc :below below))] ", .{if (raise) "true" else "false"}) catch return false;
         // The answer says whether segel had a window for every tag named: one it has
         // not mapped yet (a pair pane just opened) is left out, so its :below is lost
         // until a later reconcile names it again.
@@ -296,20 +320,68 @@ pub const SegelIpc = struct {
         while (off < msg.len) {
             const rc = linux.write(fd, msg[off..].ptr, msg.len - off);
             const s: isize = @bitCast(rc);
-            if (s <= 0) return false;
+            if (s < 0 and linux.errno(rc) == .INTR) continue;
+            if (s <= 0) {
+                _ = linux.close(fd);
+                return false;
+            }
             off += @intCast(s);
         }
+        _ = linux.shutdown(fd, linux.SHUT.WR);
 
-        // Wait briefly for reply so segel finishes applying before we close (never block if timed out)
+        // Supersede any older in-flight reconcile reply without blocking the event loop.
+        self.closeReconcileFd();
         self.unsettled = true;
-        var pfd = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
-        const prc = linux.poll(&pfd, 1, self.reply_wait_ms);
-        if (@as(isize, @bitCast(prc)) > 0 and (pfd[0].revents & linux.POLL.IN) != 0) {
-            var reply: [512]u8 = undefined;
-            const n = linux.read(fd, &reply, reply.len);
-            const got: isize = @bitCast(n);
-            if (got > 0) self.unsettled = std.mem.indexOf(u8, reply[0..@intCast(got)], ":settled") == null;
+        if (self.reply_wait_ms <= 0) {
+            _ = linux.close(fd);
+            return true;
         }
+        self.reconcile_fd = fd;
+        self.reconcile_rx_len = 0;
+        _ = self.pollReconcileReply(0, false);
         return true;
+    }
+
+    /// Non-blocking drain of segel's `:settled` / `:unmapped` reply on `reconcile_fd`.
+    pub fn pollReconcileReply(self: *SegelIpc, t_ms: i64, check_deadline: bool) ReconcileReply {
+        if (self.reconcile_fd < 0) return if (self.unsettled) .unsettled else .settled;
+        var done = false;
+        while (self.reconcile_rx_len < self.reconcile_rx.len) {
+            const rc = linux.read(
+                self.reconcile_fd,
+                self.reconcile_rx[self.reconcile_rx_len..].ptr,
+                self.reconcile_rx.len - self.reconcile_rx_len,
+            );
+            const s: isize = @bitCast(rc);
+            if (s > 0) {
+                self.reconcile_rx_len += @intCast(s);
+                if (std.mem.indexOfScalar(u8, self.reconcile_rx[0..self.reconcile_rx_len], '\n') != null) {
+                    done = true;
+                    break;
+                }
+                continue;
+            }
+            if (s == 0) {
+                done = true;
+                break;
+            }
+            const e = linux.errno(rc);
+            if (e == .INTR) continue;
+            if (e == .AGAIN) break;
+            done = true;
+            break;
+        }
+        if (done or self.reconcile_rx_len == self.reconcile_rx.len) {
+            const settled = std.mem.indexOf(u8, self.reconcile_rx[0..self.reconcile_rx_len], ":settled") != null;
+            self.unsettled = !settled;
+            self.closeReconcileFd();
+            return if (settled) .settled else .unsettled;
+        }
+        if (check_deadline and self.reconcile_deadline_ms > 0 and t_ms >= self.reconcile_deadline_ms) {
+            self.unsettled = true;
+            self.closeReconcileFd();
+            return .unsettled;
+        }
+        return .pending;
     }
 };
