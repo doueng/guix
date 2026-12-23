@@ -12,9 +12,24 @@
 #   6. kaj reload onto another build keeps shells and scrollback (test/reload_e2e.bb)
 #   7. Kaj reconnects to a restarted segel with its windows back (test/segel_restart_e2e.bb)
 #
-# Zig 0.17.1: ZIG=path, else through guix shell with deps/virke/zig.scm, else zig.
+# --fast (Tier 1): gates 0, 0b, 1 (Debug), and 2 (Malm freshness + cached Z3/Quint proofs).
+# --fresh / FRESH=1: bypass tool and Malm proof caches.
+# Zig 0.17.1: ZIG=path, else cached from deps/virke/zig.scm via guix shell, else zig.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
+
+export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/zig}"
+VARV_CACHE="${VARV_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/varv}"
+
+FAST_MODE=0
+FRESH="${FRESH:-0}"
+for arg in "$@"; do
+  case "$arg" in
+    --fast) FAST_MODE=1 ;;
+    --fresh) FRESH=1 ;;
+    *) echo "usage: ./check.sh [--fast] [--fresh]"; exit 2 ;;
+  esac
+done
 
 echo '== 0. snabb only (snabb-only: no Python, no bb)'
 if command -v snabb-only >/dev/null; then snabb-only; else echo 'SKIPPED: no snabb-only on PATH'; fi
@@ -54,12 +69,112 @@ else
 fi
 mkdir -p deps && ln -sfn "$virke_dir" deps/virke
 
-if [ -n "${ZIG:-}" ]; then
-  zig() { "$ZIG" "$@"; }
-elif command -v guix >/dev/null && [ -e deps/virke/zig.scm ]; then
-  zig_scm=$(realpath deps/virke/zig.scm)
-  zig() { guix shell -e "(load \"$zig_scm\")" -- zig "$@"; }
-fi
+resolve_zig() {
+  if [ -n "${ZIG:-}" ]; then
+    ZIG_BIN="$ZIG"
+    return
+  fi
+  local zig_scm="${1:-}"
+  if [ -n "$zig_scm" ] && [ -e "$zig_scm" ] && command -v guix >/dev/null; then
+    local scm_real hash cache_file cached
+    scm_real=$(realpath "$zig_scm")
+    hash=$(sha256sum "$scm_real" | cut -d' ' -f1)
+    cache_file="$VARV_CACHE/tools/zig-$hash"
+    if [ "$FRESH" != 1 ] && [ -f "$cache_file" ]; then
+      cached=$(cat "$cache_file")
+      if [ -x "$cached" ]; then
+        ZIG_BIN="$cached"
+        return
+      fi
+    fi
+    cached=$(guix shell -e "(load \"$scm_real\")" -- sh -c 'command -v zig')
+    if [ -x "$cached" ]; then
+      mkdir -p "$(dirname "$cache_file")"
+      local tmp="$cache_file.tmp.$$"
+      printf '%s\n' "$cached" > "$tmp" && mv -f "$tmp" "$cache_file"
+      ZIG_BIN="$cached"
+      return
+    fi
+  fi
+  ZIG_BIN=$(command -v zig)
+}
+resolve_zig "$PWD/deps/virke/zig.scm"
+zig() { "$ZIG_BIN" "$@"; }
+
+resolve_z3() {
+  if [ -n "${MALM_Z3:-}" ] && [ -x "$MALM_Z3" ]; then return; fi
+  local found
+  found=$(command -v z3 || true)
+  if [ -n "$found" ] && [ -x "$found" ]; then
+    MALM_Z3=$(realpath "$found")
+    export MALM_Z3
+    return
+  fi
+  local cache_file="$VARV_CACHE/tools/z3-path"
+  if [ "$FRESH" != 1 ] && [ -f "$cache_file" ]; then
+    found=$(cat "$cache_file")
+    if [ -x "$found" ]; then
+      MALM_Z3="$found"
+      export MALM_Z3
+      return
+    fi
+  fi
+  if command -v guix >/dev/null; then
+    found=$(guix shell z3 -- sh -c 'command -v z3' 2>/dev/null || true)
+    if [ -n "$found" ] && [ -x "$found" ]; then
+      MALM_Z3=$(realpath "$found")
+      export MALM_Z3
+      mkdir -p "$(dirname "$cache_file")"
+      local tmp="$cache_file.tmp.$$"
+      printf '%s\n' "$MALM_Z3" > "$tmp" && mv -f "$tmp" "$cache_file"
+    fi
+  fi
+}
+
+malm_closure_hash() {
+  local root="$1"
+  local -A seen=()
+  local queue=("$(realpath "$root")")
+  local files=()
+  while [ "${#queue[@]}" -gt 0 ]; do
+    local cur="${queue[0]}"
+    queue=("${queue[@]:1}")
+    [ -n "${seen[$cur]:-}" ] && continue
+    seen[$cur]=1
+    files+=("$cur")
+    local dir dep cand
+    dir=$(dirname "$cur")
+    while IFS= read -r dep; do
+      [ -z "$dep" ] && continue
+      cand="$dir/$dep"
+      if [ -f "$cand" ]; then
+        queue+=("$(realpath "$cand")")
+      elif [ -f "src/$dep" ]; then
+        queue+=("$(realpath "src/$dep")")
+      fi
+    done < <(sed -n 's/^[[:space:]]*(use[[:space:]]*"\([^"]*\.malm\)".*/\1/p' "$cur")
+  done
+  printf '%s\n' "${files[@]}" | LC_ALL=C sort | while IFS= read -r f; do
+    printf '%s ' "$(basename "$f")"
+    sha256sum < "$f"
+  done | sha256sum | cut -d' ' -f1
+}
+
+malm_compiler_fp() {
+  local bin_real malm_src
+  bin_real=$(realpath "$1")
+  malm_src="$(dirname "$bin_real")/../src/malm"
+  {
+    printf '%s\n' "$bin_real"
+    command -v snabb >/dev/null && realpath "$(command -v snabb)"
+    if [ -d "$malm_src" ]; then
+      find "$malm_src" -type f -name '*.clj' | LC_ALL=C sort | while IFS= read -r f; do
+        printf '%s ' "$(basename "$f")"
+        sha256sum < "$f"
+      done
+    fi
+  } | sha256sum | cut -d' ' -f1
+}
 
 echo '== 1. Zig unit, Malm invariant, OSC 7577, hints & phone sync tests (zig build test)'
 zig build test --summary new --test-timeout 20m
@@ -72,8 +187,17 @@ if [ -z "$malm_cmd" ]; then
   done
 fi
 if [ -n "$malm_cmd" ]; then
-  sed -n 's/^ *\.{ "\(src\/[^"]*\.malm\)", "\(src\/[^"]*\.zig\)" },$/\1 \2/p' build.zig |
-    while read -r src gen; do
+  resolve_z3
+  malm_fp=$(malm_compiler_fp "$malm_cmd")
+  malm_cas="$VARV_CACHE/cas/malm"
+  mkdir -p "$malm_cas"
+  quint_real=$(command -v quint >/dev/null && realpath "$(command -v quint)" || echo "no-quint")
+  while read -r src gen; do
+    closure=$(malm_closure_hash "$src")
+    emit_key=$(printf 'v1-emit\n%s\n%s\n%s\n--rt malm_rt\n' "$closure" "$([ -f "$gen" ] && sha256sum < "$gen" || echo missing)" "$malm_fp" | sha256sum | cut -d' ' -f1)
+    if [ "$FRESH" != 1 ] && [ -f "$malm_cas/emit-$emit_key.ok" ]; then
+      echo "  ok   $gen matches $src (cached)"
+    else
       fresh=$(mktemp)
       "$malm_cmd" emit-module "$src" -o "$fresh" --rt malm_rt
       if ! diff -u "$gen" "$fresh"; then
@@ -83,13 +207,34 @@ if [ -n "$malm_cmd" ]; then
       fi
       rm -f "$fresh"
       echo "  ok   $gen matches $src"
+      touch "$malm_cas/emit-$emit_key.ok"
+    fi
+
+    ver_key=$(printf 'v1-verify\n%s\n%s\n%s\n%s\n' "$closure" "$malm_fp" "${MALM_Z3:-z3}" "${MALM_Z3_RLIMIT:-}" | sha256sum | cut -d' ' -f1)
+    if [ "$FRESH" != 1 ] && [ -f "$malm_cas/verify-$ver_key.ok" ]; then
+      echo "  ok   verify $src (cached)"
+    else
       "$malm_cmd" verify "$src"
-      if grep -q '^(defmachine' "$src"; then
+      touch "$malm_cas/verify-$ver_key.ok"
+    fi
+
+    if grep -q '^(defmachine' "$src"; then
+      q_key=$(printf 'v1-quint\n%s\n%s\n%s\n%s\n' "$closure" "$malm_fp" "${MALM_Z3:-z3}" "$quint_real" | sha256sum | cut -d' ' -f1)
+      if [ "$FRESH" != 1 ] && [ -f "$malm_cas/quint-$q_key.ok" ]; then
+        echo "  ok   quint $src (cached)"
+      else
         "$malm_cmd" quint "$src" || { echo "FAIL: $src machine does not hold"; exit 1; }
+        touch "$malm_cas/quint-$q_key.ok"
       fi
-    done
+    fi
+  done < <(sed -n 's/^ *\.{ "\(src\/[^"]*\.malm\)", "\(src\/[^"]*\.zig\)" },$/\1 \2/p' build.zig)
 else
   echo 'SKIPPED: no malm (set MALM, or put projects/malm beside kaj)'
+fi
+
+if [ "$FAST_MODE" = 1 ]; then
+  echo '== kaj fast checks pass'
+  exit 0
 fi
 
 echo '== 3. Build kaj & run isolated cross-process E2E (test/e2e.bb)'
