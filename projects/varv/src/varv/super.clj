@@ -1045,11 +1045,12 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
            (catch Exception e (binding [*out* *err*] (println "varv super: the Router did not start:" (ex-message e))))))))
 
 (defn- ensure-router!
-  "With :manage-router, start the Router session and the Inbox when no Router
-  session runs and the host is up, at most once a restart grace. A new
+  "With :manage-router (and unless :router-enabled is false in policy.edn for
+  utkik Worker-Host mode), start the Router session and the Inbox when no
+  Router session runs and the host is up, at most once a restart grace. A new
   registration revokes the token of the session that died."
   [{:keys [state launch] :as c}]
-  (when (:manage-router c)
+  (when (and (:manage-router c) (not= false (:router-enabled (policy c))))
     (let [conversation (or (get-in @state [:router :router :conversation]) "router")
           now (now-ms c)]
       (when (and (not (inbox/agent (conversation-root c conversation)))
@@ -1078,7 +1079,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   (let [f (fs/path dir router-restart-file)
         idle-ms (or (:router-idle-ms c) 5000)
         quiet-ms 60000]
-    (when (and (:manage-router c) (fs/exists? f))
+    (when (and (:manage-router c) (not= false (:router-enabled (policy c))) (fs/exists? f))
       (let [conversation (or (get-in @state [:router :router :conversation]) "router")
             root (conversation-root c conversation)
             a (inbox/agent root)

@@ -18,9 +18,11 @@
             [varv.wake :as wake]
             [varv.web-assets :as assets]
             [cheshire.core :as json]
+            [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [org.httpkit.server :as server]))
+            [org.httpkit.server :as server])
+  (:import [java.net InetSocketAddress Socket]))
 
 (def ^:private port 8766)
 (def ^:private https-port 8443)
@@ -902,6 +904,81 @@
                          (json-response status {:error (ex-message e)})
                          (throw e)))))))
 
+(defn- utkik-dir []
+  (or (System/getenv "UTKIK_DATA_DIR")
+      (str (fs/path (or (System/getenv "XDG_DATA_HOME")
+                        (fs/path (System/getProperty "user.home") ".local" "share"))
+                    "utkik"))))
+
+(defn utkik-call
+  "Sends {:command COMMAND :args ARGS} to the local utkik daemon over loopback
+  EDN using its owner token. Returns {:ok ...} or {:error kw :message str}."
+  [dir command args]
+  (let [pf (fs/path dir "port")
+        tf (fs/path dir "token")]
+    (if-not (and (fs/exists? pf) (fs/exists? tf))
+      {:error :down :message "utkik daemon is not running"}
+      (let [port (parse-long (str/trim (slurp (str pf))))
+            token (str/trim (slurp (str tf)))]
+        (try
+          (with-open [sock (doto (Socket.)
+                             (.connect (InetSocketAddress. "127.0.0.1" (int port)) 2000)
+                             (.setSoTimeout 10000))
+                      out (io/writer (.getOutputStream sock))
+                      in (io/reader (.getInputStream sock))]
+            (.write out (pr-str {:command command :args (or args {}) :token token
+                                 :id (format "varv-web-%d-%08x" (System/currentTimeMillis) (rand-int Integer/MAX_VALUE))}))
+            (.write out "\n")
+            (.flush out)
+            (if-let [line (.readLine in)]
+              (edn/read-string line)
+              {:error :down :message "utkik closed connection"}))
+          (catch java.io.IOException e
+            {:error :down :message (ex-message e)}))))))
+
+(def ^:private utkik-allowed-posts
+  #{:pick! :answer! :discard-draft! :send! :approve! :triage! :dismiss! :note!
+    :snooze! :archive! :reopen! :read! :unread! :cancel! :ingest! :set-accept-mode!
+    :approve-design! :stop-ticket!})
+
+(defn- utkik-api
+  "/api/utkik/*: authenticated Tailscale bridge to the local utkik super-agent
+  control plane (sections, tickets, policy, and owner decision commands)."
+  [dir {:keys [uri request-method] :as request}]
+  (let [q (params request)
+        reply (fn [r]
+                (if (contains? r :ok)
+                  (json-response 200 (:ok r))
+                  (json-response (case (:error r) :down 503 :not-found 404 :unauthorized 401 400)
+                                 {:error (or (:message r) (some-> (:error r) name) "utkik error")
+                                  :code (some-> (:error r) name)})))]
+    (cond
+      (and (= uri "/api/utkik/sections") (= :get request-method))
+      (reply (utkik-call dir :sections (cond-> {:include-archived (= "1" (:all q))}
+                                         (not-empty (:source q)) (assoc :source (keyword (:source q))))))
+
+      (and (= uri "/api/utkik/thread") (= :get request-method))
+      (if-let [id (not-empty (:id q))]
+        (reply (utkik-call dir :thread {:id id}))
+        (json-response 400 {:error "id required"}))
+
+      (and (= uri "/api/utkik/tickets") (= :get request-method))
+      (reply (utkik-call dir :tickets {}))
+
+      (and (= uri "/api/utkik/policy") (= :get request-method))
+      (reply (utkik-call dir :policy {}))
+
+      (= uri "/api/utkik/cmd")
+      (cond (not= :post request-method) (json-response 405 {:error "Method not allowed"})
+            (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
+            :else (let [body (try (json/parse-string (slurp (:body request)) true) (catch Exception _ nil))
+                        cmd (some-> (:command body) name keyword)]
+                    (cond (not (map? body)) (json-response 400 {:error "Bad JSON"})
+                          (not (contains? utkik-allowed-posts cmd)) (json-response 403 {:error (str "Disallowed command " cmd)})
+                          :else (reply (utkik-call dir cmd (or (:args body) {}))))))
+
+      :else (json-response 404 {:error "Not found"}))))
+
 (defn handler
   "The app for the conversations under CONVERSATIONS, open to tailnet user OWNER,
   a function so that a slow Tailscale start does not stick. SUPER-DIR is the
@@ -920,6 +997,7 @@
           request
           (cond (or (nil? login) (not= login (owner))) (json-response 403 {:error "Tailnet owner only"})
                 (str/starts-with? uri "/api/super/") (super-api super-dir request)
+                (str/starts-with? uri "/api/utkik/") (utkik-api (utkik-dir) request)
                 (= uri "/api/docs") (if (= :get (:request-method request))
                                         (json-response 200 (docs/listing (doc-roots)))
                                         (json-response 405 {:error "Method not allowed"}))
