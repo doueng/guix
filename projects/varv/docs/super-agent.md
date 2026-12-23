@@ -144,7 +144,7 @@ Every terminal state is recorded and delivered. Dismissed never means approved. 
 ### Worker lifecycle
 
 ```
-queued (cap full) ─> starting ─> working <─> waiting (open stopped ask)
+queued (:workers) ─> starting ─> working <─> waiting (open stopped ask)
                                     │
                                     ├─> cancelling ─> cancelled
                                     ├─> done (super-done!, after landing its revision)
@@ -227,7 +227,7 @@ Once the latest Worker's turn is over (it finished, or waits on a stopped ask), 
 (approve! "T12" {:revision "c068de11" :evidence-sha ...})
 ```
 
-**Fast path.** Every input is yours in this version, so the fast path is deduplication by command id and routing by handle. `policy.edn` holds the Worker cap and how long a delivery may wait in a live Worker's mailbox.
+**Fast path.** Every input is yours in this version, so the fast path is deduplication by command id and routing by handle. `policy.edn` holds how long a delivery may wait in a live Worker's mailbox.
 
 **Routing.** Deterministic first. A handle in the text (`T12`, spoken "tee twelve") goes to that thread's Worker without a model. Everything else reaches the Router, which reads every message itself and gives noise no reply. A message routed by handle also rides along in the Router's next batch as context, and the Router does not act on it.
 
@@ -237,7 +237,7 @@ Once the latest Worker's turn is over (it finished, or waits on a stopped ask), 
 
 - `start-worker!` creates a jj workspace per Worker (`jj workspace add`), so two Workers on the same repository never share a working copy, a `@` revision or generated files. The main checkout stays yours. The Worker's `wf` evidence directory is its own already.
 - A system switch is always an `action` ask to you, never something a Worker runs.
-- A concurrency cap, `:workers` in `policy.edn`. A Worker past it is `queued`, not working.
+- Every started Worker runs at once. An optional `:workers N` in `policy.edn` limits how many do; a Worker past it is `queued`, not working. Heavy commands still take turns for the heavy-job slot.
 - A Worker's buffer opens in the background of the `varv-super` daemon, so Workers do not clutter what you are looking at.
 
 **Three kinds of input to a busy Worker.** They have different semantics and are different commands.
@@ -427,7 +427,7 @@ Each of these keeps the model above and adds an origin, a surface or a host.
 
 ## 12. Cost and measurement
 
-The DeepSeek ablation measured about 23M cache-read tokens per run for the two-level design against 6 to 11M for one session with subagents, on a synthetic load with simulated coding and five runs per design. Treat it as a direction, not a prediction for this laptop. Expect parallel Workers to use Claude subscription limits faster. Mitigations are deterministic routing by handle and the concurrency cap.
+The DeepSeek ablation measured about 23M cache-read tokens per run for the two-level design against 6 to 11M for one session with subagents, on a synthetic load with simulated coding and five runs per design. Treat it as a direction, not a prediction for this laptop. Expect parallel Workers to use Claude subscription limits faster. Mitigations are deterministic routing by handle and, when set, the `:workers` limit.
 
 Measure outcomes against today's manual Herdr workflow on a dozen real varv tasks: time from request to Worker start, time spent waiting on you, time to done, routing mistakes, duplicate deliveries, recoveries, tokens, and the number of times you were interrupted. The goal is more finished work per unit of your attention, not more parallelism.
 
@@ -440,7 +440,7 @@ The hard correctness properties come first, and the surfaces grow beside them. E
 | 0 | Plannotator spike | Done 2026-11-02: decision in section 14. |
 | 1 | Controller and store | Done: `varv super`, the store, the socket, tokens and the dispatcher. Idempotent retry, rollback and replay are tested, and a live SIGKILL mid-reply kept the events. |
 | 2 | Ask and reply protocol | Done: supersede, mark read, archive, the section rule, the `*varv inbox*` buffer and the phone's views. A stale Send is a 409 with the current asks. |
-| 3 | Worker ownership and isolation | Done: a jj workspace, a `wf` run and an Emacs buffer per Worker, the cap with queueing, generations with their own workspaces, and a finished Worker's revision landed on your line. |
+| 3 | Worker ownership and isolation | Done: a jj workspace, a `wf` run and an Emacs buffer per Worker, an optional `:workers` limit with queueing, generations with their own workspaces, and a finished Worker's revision landed on your line. |
 | 4 | Router and dispatch | Done: handles route without a model, the rest reaches the Router in batches, and the Router runs in a sandbox with no shell or files. Routing accuracy on real requests is not yet measured. |
 | 5 | Jobs and recovery | Done: job exits wake their Worker across controller restarts, jobs are never relaunched, a cancel kills only jobs whose pid and start time match, health names every needs-human reason, and a Worker whose session ended waits to be resumed and is told which jobs a reboot killed. Laptop suspend and resume is not acceptance-tested. |
 | 6 | Voice | Done: Cmd+Shift+M sends dictation through `varv say`, spoken handles and picks work, and voice cannot pick or send action asks. The recorded-clip acoustic acceptance for "tee twelve, option two" remains unverified. |

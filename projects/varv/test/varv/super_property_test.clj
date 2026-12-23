@@ -83,6 +83,11 @@
   [ids n missing]
   (if (and (seq ids) (pos? (mod n 10))) (pick ids n) missing))
 
+(defn- at-limit?
+  "Whether N running Workers fill CAP, the policy's :workers, or nil for no limit."
+  [cap n]
+  (and (some? cap) (>= n cap)))
+
 (defn- command
   "The [principal command] that random numbers [K A B C] make on STATE at step I.
   Ids come from what STATE holds, plus one that does not exist, so commands
@@ -92,7 +97,7 @@
         thread (pick-id (ids state :threads) a "T9")
         live (pick (live-workers state) a)
         worker (pick-id (if (odd? (quot a 10)) (live-workers state) (ids state :workers)) a "W9")
-        policy {:workers cap :worker-models ["claude/sonnet"] :auto-resumes auto-cap}
+        policy (cond-> {:worker-models ["claude/sonnet"] :auto-resumes auto-cap} cap (assoc :workers cap))
         start (fn [principal args]
                 [principal {:id id :command :start-worker! :token-hash (str "h" i) :policy policy :requires (if (zero? (mod c 5)) [:check] [])
                             :args (merge {:thread thread :workflow :change :brief "b" :repo "/r"} args)}])]
@@ -238,7 +243,8 @@
         open (filter #(= :open (:state %)) (vals (:asks state)))
         now (state-now state)]
     (concat
-     (when (> (count (filter #(and (launched (:id %)) (model/holds-slot? state %)) workers)) cap) [[:cap-exceeded cap]])
+     (when (and cap (> (count (filter #(and (launched (:id %)) (model/holds-slot? state %)) workers)) cap)) [[:cap-exceeded cap]])
+     (when (and (nil? cap) (some #(= :queued (:state %)) workers)) [[:queued-without-a-limit]])
      (for [[t ws] (group-by :thread workers)
            :when (> (count (filter #(or (= :queued (:state %)) (model/active-states (:state %))) ws)) 1)]
        [:two-workers-on-a-thread t])
@@ -397,7 +403,7 @@
              (and (:resolved-at t) (not refused) (get-in after [:threads (:thread args) :resolved-at])) (bad :archived-not-reopened)
              refused nil
              :else (let [w (get-in after [:workers (:id result)])
-                         full? (>= (count (filter #(model/holds-slot? before %) (vals (:workers before)))) cap)]
+                         full? (at-limit? cap (count (filter #(model/holds-slot? before %) (vals (:workers before)))))]
                      (concat
                       (when (not= (:state w) (if full? :queued :starting)) (bad :cap-decision (:state w)))
                       (when (and full? (not= (str cap " Workers already running") (:reason result))) (bad :queued-reason (:reason result)))
@@ -411,7 +417,7 @@
            (when (and (= :not-auto (:error refused)) (auto-resumable? w0))
              (bad :auto-resume-refused (:id w0)))
            (let [w (get-in after [:workers result])]
-             (concat (when (>= (count others) cap) (bad :resumed-past-the-cap))
+             (concat (when (at-limit? cap (count others)) (bad :resumed-past-the-cap))
                      (when (nil? w) (bad :resumed-missing-worker result))
                      (when (empty? (new-rows before after)) (bad :resume-sent-no-mail result))
                      (when (model/session-ended? w) (bad :resume-left-session-ended result))
@@ -421,7 +427,7 @@
                        (bad :auto-resumes-miscounted (:auto-resumes w)))))))
        :promote-worker!
        (let [queued (filter #(= :queued (:state %)) (vals (:workers before)))
-             room? (< (count (filter #(model/holds-slot? before %) (vals (:workers before)))) cap)]
+             room? (not (at-limit? cap (count (filter #(model/holds-slot? before %) (vals (:workers before))))))]
          (when (and (seq queued) room? (nil? result)) (bad :queued-left-with-a-free-slot)))
        :reply!
        (cond (and t (not= (:asks-version args) (:asks-version t)))
@@ -607,7 +613,7 @@
 
 (defn- run-steps
   "Commit the commands random CHOICES make, one at a time, on a store with a
-  Worker cap of CAP, taking a snapshot before step SNAP-AT. When PREAMBLE? is
+  Worker cap of CAP (nil: none), taking a snapshot before step SNAP-AT. When PREAMBLE? is
   false, starts from empty-state so cold-start and :no-router paths run. A
   choice can repeat an earlier accepted command with its id, which must return
   the first result and change nothing. Returns the first problem found, or nil."
@@ -675,7 +681,7 @@
 
 (deftest property-random-command-sequences-keep-the-controllers-rules
   (props/check "random command sequences" 200
-               (prop/for-all [cap (gen/frequency [[1 (gen/return 0)] [4 (gen/choose 1 3)]])
+               (prop/for-all [cap (gen/frequency [[1 (gen/return 0)] [4 (gen/choose 1 3)] [2 (gen/return nil)]])
                               snap-at (gen/choose 0 70)
                               preamble? (gen/frequency [[3 (gen/return true)] [1 (gen/return false)]])
                               choices gen-choices]
@@ -684,3 +690,40 @@
                :reach #{:repeat-replayed :refused :worker-queued :typed-answer-closed-an-ask :typed-at-an-asks-own-ms
                         :worker-finished-by-worker :reply-succeeded :approve-succeeded :resumed
                         :worker-prepared :draft-discarded :say-to-worker :say-to-router :no-router-refused :auto-resumed :auto-resume-capped}))
+
+(defn- commit
+  "[state result] once the owner runs CMD on STATE."
+  [state cmd]
+  (let [{:keys [events result]} (model/decide state :owner (assoc cmd :token-hash (:id cmd)))]
+    [(reduce (fn [s e] (model/fold s (assoc e :seq 1 :at "2026-12-23T12:00:00Z"))) state events) result]))
+
+(defn- start-many
+  "What broke when N Workers started on N threads under policy :workers LIMIT
+  (nil: left out), and then the limit was lifted: the oldest LIMIT run at once
+  and the rest queue, and without a limit nothing queues or stays queued."
+  [limit n]
+  (let [policy (if limit {:workers limit} {})
+        started (reduce (fn [state i]
+                          (let [[state thread] (commit state {:id (str "t" i) :command :thread! :args {:title "a"}})]
+                            (first (commit state {:id (str "s" i) :command :start-worker! :policy policy
+                                                  :args {:thread thread :workflow :change :brief "b" :repo "/r"}}))))
+                        model/empty-state (range n))
+        lifted (reduce (fn [state i] (first (commit state {:id (str "p" i) :command :promote-worker! :policy {}})))
+                       started (range n))
+        states (fn [state] (map :state (sort-by (comp model/id-order :id) (vals (:workers state)))))
+        now (if limit (min n limit) n)
+        want (concat (repeat now :starting) (repeat (- n now) :queued))]
+    (props/reached! :more-than-ten-at-once (and (nil? limit) (> n 10)))
+    (props/reached! :queued-then-lifted (< now n))
+    (concat (when (not= want (states started)) [[:started (frequencies (states started)) :want (frequencies want)]])
+            (when (not= (repeat n :starting) (states lifted)) [[:left-after-lifting (frequencies (states lifted))]]))))
+
+(deftest property-every-started-worker-runs-unless-policy-limits-them
+  ;; Both menus sit around 10 because a limit of 10 was once the default, so
+  ;; its return shows only past the tenth Worker.
+  (props/check "start many Workers" 100
+               (prop/for-all [limit (gen/frequency [[3 (gen/return nil)] [1 (gen/elements [0 1 9 10 11])] [1 (gen/choose 0 40)]])
+                              n (gen/frequency [[3 (gen/elements [0 1 9 10 11 12])] [1 (gen/choose 0 40)]])]
+                 (empty? (start-many limit n)))
+               :explain start-many
+               :reach #{:more-than-ten-at-once :queued-then-lifted}))

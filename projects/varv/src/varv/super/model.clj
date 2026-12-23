@@ -17,13 +17,14 @@
    :controller #{:promote-worker! :resume! :issue-token! :register-router! :outbox-sent! :outbox-acked! :outbox-dropped! :worker-running! :worker-prepared! :job-exited! :health! :machine-observed! :finish-worker! :cancel-delivered! :effect-done! :timer-fired! :limit-hit! :pause-ended! :compact!}})
 
 (def default-policy
-  "What policy.edn says when it is absent: the Worker cap, how long a live
-  Worker may leave a delivery in its mailbox before it needs you (a reply waits
-  for the current turn, which can include a 10 minute job-wait), the Router's
-  model, the per-thread soft spend warning threshold in token-equivalents, and
-  how often the controller resumes a Worker whose session ended before it waits
-  for the person instead."
-  {:workers 10 :stale-delivery-minutes 30 :worker-models [] :router-model "claude/claude-sonnet-5-5"
+  "What policy.edn says when it is absent: how long a live Worker may leave a
+  delivery in its mailbox before it needs you (a reply waits for the current
+  turn, which can include a 10 minute job-wait), the Router's model, the
+  per-thread soft spend warning threshold in token-equivalents, and how often the
+  controller resumes a Worker whose session ended before it waits for the
+  person instead. An optional :workers N lets at most N Workers run at
+  once and queues the rest; without it every started Worker runs at once."
+  {:stale-delivery-minutes 30 :worker-models [] :router-model "claude/claude-sonnet-5-5"
    :worker-budget-tokens 10000000 :auto-resumes 3})
 
 (defn authorize
@@ -137,9 +138,9 @@
   (and (#{:working :cancelling} (:state w)) (some? (:health w)) (empty? (get-in w [:health :process]))))
 
 (defn holds-slot?
-  "Whether Worker W counts against the Worker cap: it is active, its session
+  "Whether Worker W counts against a :workers limit: it is active, its session
   has not ended and its thread is not archived. One on an archived thread keeps
-  its state until cancelled but runs nothing the cap protects."
+  its state until cancelled but runs nothing a limit protects."
   [state w]
   (and (active-states (:state w)) (not (session-ended? w)) (not (get-in state [:threads (:thread w) :resolved-at]))))
 
@@ -147,9 +148,10 @@
   (filter #(holds-slot? state %) (vals (:workers state))))
 
 (defn- blocked-by
-  "Why WORKER cannot run now under POLICY, or nil: the cap is full."
+  "Why WORKER cannot run now under POLICY, or nil: its :workers limit, if it
+  sets one, is reached."
   [state policy {:keys [id]}]
-  (when (>= (count (remove #(= id (:id %)) (active-workers state))) (:workers policy))
+  (when (and (:workers policy) (>= (count (remove #(= id (:id %)) (active-workers state))) (:workers policy)))
     (str (:workers policy) " Workers already running")))
 
 (defn id-order "The order of ids of one kind: T12 → 12, so T9 comes before T10." [id] (parse-long (subs id 1)))

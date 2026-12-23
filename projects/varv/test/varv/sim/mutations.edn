@@ -17,7 +17,7 @@
    :caught-as :t487-answered-in-chat-boundary
    :profile {:base "clean"} :seeds [1 40]}
   {:name "worker-cap-off-by-one" :file "src/varv/super/model.clj"
-   :line "(when (>= (count (remove #(= id (:id %)) (active-workers state))) (:workers policy))"
+   :line "(when (and (:workers policy) (>= (count (remove #(= id (:id %)) (active-workers state))) (:workers policy)))"
    :from "(>= (count (remove #(= id (:id %)) (active-workers state))) (:workers policy))"
    :to "(> (count (remove #(= id (:id %)) (active-workers state))) (:workers policy))"
    :caught-as :worker-cap-exceeded

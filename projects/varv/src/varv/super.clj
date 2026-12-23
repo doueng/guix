@@ -196,7 +196,7 @@
 (defn- promote!
   "Start the next queued Worker that may run now, if any. Choosing it, moving
   it to :starting and issuing its token is one commit, so two
-  callers at once never launch the same Worker or pass the cap."
+  callers at once never launch the same Worker or pass a :workers limit."
   [{:keys [state] :as c}]
   (let [t (new-token (:rng c))]
     (when-let [id (:result (run! c :controller {:id (str "promote-" (sha256 t)) :command :promote-worker!
