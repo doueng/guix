@@ -159,6 +159,14 @@
                      (is (= :mandate-inactive
                             (:error (u ctx :dispatch-assignment! {:ticket uid :executor-role :neon-architect})))))))))))))))
 
+(deftest policy-expands-tilde-spec-dir
+  (let [pol (policy/load-policy {:policy {:spec-dir "~/guix/docs"}})
+        expected (str (fs/path (System/getProperty "user.home") "guix" "docs"))]
+    (is (= expected (:spec-dir pol)))
+    (is (true? (policy/spec-in-dir? pol (str expected "/u1-test-design.html"))))
+    (is (true? (policy/spec-in-dir? pol "~/guix/docs/u1-test-design.html")))
+    (is (false? (policy/spec-in-dir? pol "/tmp/escape.html")))))
+
 (deftest super-ticket-mandate-property
   (props/check
    "Neon Design Law, obs mode gates, and stopped-mandate finality hold under arbitrary event sequences"

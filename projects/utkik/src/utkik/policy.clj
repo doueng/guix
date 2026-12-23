@@ -101,7 +101,8 @@
                      (edn/read-string (slurp (str file-path))))
          merged (cond-> base
                   from-file (deep-merge from-file)
-                  policy (deep-merge policy))]
+                  policy (deep-merge policy))
+         merged (update merged :spec-dir #(str (fs/expand-home (or % (default-spec-dir)))))]
      (stamp-version merged))))
 
 (defn with-accept-mode
@@ -155,15 +156,15 @@
 (defn default-spec-path
   "Canonical Neon design doc path under POLICY's :spec-dir (~/guix/docs)."
   [policy ticket-id title]
-  (str (fs/path (or (:spec-dir policy) (default-spec-dir))
+  (str (fs/path (fs/expand-home (or (:spec-dir policy) (default-spec-dir)))
                 (str (str/lower-case (str ticket-id)) "-" (slugify title) "-design.html"))))
 
 (defn spec-in-dir?
   "Whether PATH lies inside POLICY's :spec-dir."
   [policy path]
   (when (and path (not (str/blank? (str path))))
-    (let [root (str (fs/normalize (fs/absolutize (or (:spec-dir policy) (default-spec-dir)))))
-          p (str (fs/normalize (fs/absolutize (str path))))]
+    (let [root (str (fs/normalize (fs/absolutize (fs/expand-home (or (:spec-dir policy) (default-spec-dir))))))
+          p (str (fs/normalize (fs/absolutize (fs/expand-home (str path)))))]
       (or (= p root) (str/starts-with? p (str root "/"))))))
 
 (defn revalidate-mandate
