@@ -110,7 +110,10 @@ resolve_z3() {
     export MALM_Z3
     return
   fi
-  local cache_file="$VARV_CACHE/tools/z3-path"
+  local guix_ref z3_key cache_file
+  guix_ref=$(readlink -f "$HOME/.config/guix/current" 2>/dev/null || readlink -f "$(command -v guix 2>/dev/null || echo guix)")
+  z3_key=$(printf '%s\n' "$guix_ref" | sha256sum | cut -d' ' -f1)
+  cache_file="$VARV_CACHE/tools/z3-$z3_key"
   if [ "$FRESH" != 1 ] && [ -f "$cache_file" ]; then
     found=$(cat "$cache_file")
     if [ -x "$found" ]; then

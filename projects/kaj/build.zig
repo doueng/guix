@@ -43,11 +43,7 @@ pub fn build(b: *std.Build) void {
     const run_tests = b.addRunArtifact(tests);
     const test_step = b.step("test", "Unit, Malm differential, OSC 7577, hints, and phone sync tests");
     test_step.dependOn(&run_tests.step);
-    test_step.dependOn(@import("virke").guardWith(b, virke, .{
-        .allow_paths = &.{"deps/virke"},
-        // src/pty.zig falls back to immutable Guix /run/current-system/profile/bin when PATH is unset.
-        .allow_live = &.{"src/pty.zig"},
-    }));
+    test_step.dependOn(@import("virke").guard(b, virke, &.{"deps/virke"}));
 
     const malm_bin = b.option([]const u8, "malm", "Path to malm binary") orelse "malm";
     const malm_step = b.step("malm", "Regenerate Zig modules from Malm sources");
