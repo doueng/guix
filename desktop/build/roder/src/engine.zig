@@ -65,16 +65,12 @@ pub const Engine = struct {
         return e.m.phys_n;
     }
 
-    /// True once after the escape chord, which already released every key.
+    /// True once after the escape chord, which already released every key
+    /// and cleared physical key state.
     pub fn takeEscaped(e: *Engine) bool {
         const was = e.m.escaped;
         e.m.escaped = false;
         return was;
-    }
-
-    /// After an ungrab the keys still down release to the system, not here.
-    pub fn forgetPhys(e: *Engine) void {
-        malm.forget_phys(&e.m);
     }
 
     pub fn topLayer(e: *const Engine) ?u8 {

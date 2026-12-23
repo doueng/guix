@@ -194,11 +194,10 @@ const Rig = struct {
         if (released) r.count("resync_released");
     }
 
-    /// daemon.zig ungrab: release everything, forget the keys still down.
+    /// daemon.zig ungrab: release everything (which also clears phys).
     fn ungrab(r: *Rig) !void {
         const held = r.anyOut();
         r.e.releaseAll();
-        r.e.forgetPhys();
         _ = try r.drain();
         try r.nothingDown();
         try std.testing.expect(r.e.idle());

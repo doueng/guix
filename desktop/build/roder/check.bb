@@ -21,11 +21,14 @@
 (apply step "simulation" (concat zig ["zig" "build" "sim-test"]))
 ;; The Zig engine.zig wraps is emitted from roder_engine.malm, and the sizes
 ;; config.zig shares from limits.malm: both must match a fresh emit, and
-;; RoderMachine's proofs must pass on the small limits.
+;; verify/roder_machine.malm's RoderMachine proofs must pass on the small limits.
 (apply step "malm proofs and freshness"
        (concat zig ["snabb" (str root "/desktop/build/checks/malm-verify.bb") "--fresh"
                     "src/roder_engine.malm" "-I" "verify/small" "--emit-I" "src/limits"
                     "src/limits/limits.malm"]))
+(apply step "malm RoderMachine verification"
+       (concat zig ["snabb" (str root "/desktop/build/checks/malm-verify.bb")
+                    "verify/roder_machine.malm" "-I" "verify/small" "-I" "src"]))
 (apply step "microbenchmarks" (concat zig ["sh" "-c" "cd bench && zig build check-allocations && zig build perf"]))
 (step "remap.edn compiles" roder "check" "-c" (str root "/desktop/configs/keybindings/remap.edn"))
 (step "chords" "bb" (str here "/chords.bb") roder)

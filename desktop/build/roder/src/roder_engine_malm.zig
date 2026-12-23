@@ -147,20 +147,6 @@ pub const unmapped: u16 = 0;
 pub const self_leaf: u16 = 65535;
 pub const max_mod_keys: usize = 8;
 pub const u64_max: u64 = 18446744073709551615;
-pub const key_t: u16 = 0;
-pub const key_s: u16 = 1;
-pub const key_m: u16 = 2;
-pub const key_x: u16 = 3;
-pub const key_a: u16 = 4;
-pub const out_e: u16 = 5;
-pub const out_c: u16 = 6;
-pub const out_p: u16 = 7;
-pub const out_h: u16 = 8;
-pub const out_g: u16 = 9;
-pub const act_th_t: u16 = 5;
-pub const act_th_s: u16 = 6;
-pub const act_layer: u16 = 7;
-pub const act_unmod: u16 = 8;
 pub const Span = struct {
     start: u16 = 0,
     len: u16 = 0,
@@ -176,10 +162,10 @@ pub const Action = struct {
 };
 pub const Case = struct {
     app: u8,
-    action: u16,
+    act: u16,
 };
 pub const Step = struct {
-    action: u16 = 0,
+    act: u16 = 0,
     ms: u16 = 0,
 };
 pub const Tables = struct {
@@ -205,11 +191,11 @@ pub const Held = struct {
 pub const Pending = struct {
     key: u16,
     deadline: u64,
-    action: u16,
+    act: u16,
 };
 pub const Delayed = struct {
     due: u64,
-    action: u16,
+    act: u16,
     step: u16,
 };
 pub const Layered = struct {
@@ -233,17 +219,12 @@ pub const Engine = struct {
     stack: Stack = @splat(.{ .key = 0, .layer = 0 }),
     stack_len: u8 = 0,
     pending: ?Pending = null,
-    delayed: DelayedArr = @splat(.{ .due = 0, .action = 0, .step = 0 }),
+    delayed: DelayedArr = @splat(.{ .due = 0, .act = 0, .step = 0 }),
     delayed_len: u8 = 0,
     out: OutArr = @splat(.{ .code = 0, .down = false }),
     out_len: u16 = 0,
     escaped: bool = false,
     dropped: u32 = 0,
-};
-pub const RoderState = struct {
-    e: Engine,
-    seen: SeenArr,
-    bad: bool,
 };
 pub const LayerRow = [768]u16;
 pub const Layers = [16]LayerRow;
@@ -259,143 +240,142 @@ pub const Stack = [8]Layered;
 pub const DelayedArr = [8]Delayed;
 pub const OutArr = [1024]Out;
 pub const ModOrder = [8]u8;
-pub const SeenArr = [768]bool;
 fn m_engine_init_1() Engine {
-    return Engine{ .now = rt(u64, 0), .app = rt(u8, 0), .count = @as(CountArr, @splat(rt(u8, 0))), .supp = @as(CountArr, @splat(rt(u8, 0))), .since = @as(SinceArr, @splat(rt(u32, 0))), .clock = rt(u32, 0), .held = @as(HeldArr, @splat(Held{ .state = HeldState.up, .leaf = rt(u16, 0), .mask = rt(u8, 0) })), .phys = @as(PhysArr, @splat(rt(bool, false))), .phys_n = rt(u16, 0), .stack = @as(Stack, @splat(Layered{ .key = rt(u16, 0), .layer = rt(u8, 0) })), .stack_len = rt(u8, 0), .pending = @as(?Pending, null), .delayed = @as(DelayedArr, @splat(Delayed{ .due = rt(u64, 0), .action = rt(u16, 0), .step = rt(u16, 0) })), .delayed_len = rt(u8, 0), .out = @as(OutArr, @splat(Out{ .code = rt(u16, 0), .down = rt(bool, false) })), .out_len = rt(u16, 0), .escaped = rt(bool, false), .dropped = rt(u32, 0) };
+    return Engine{ .now = rt(u64, 0), .app = rt(u8, 0), .count = @as(CountArr, @splat(rt(u8, 0))), .supp = @as(CountArr, @splat(rt(u8, 0))), .since = @as(SinceArr, @splat(rt(u32, 0))), .clock = rt(u32, 0), .held = @as(HeldArr, @splat(Held{ .state = HeldState.up, .leaf = rt(u16, 0), .mask = rt(u8, 0) })), .phys = @as(PhysArr, @splat(rt(bool, false))), .phys_n = rt(u16, 0), .stack = @as(Stack, @splat(Layered{ .key = rt(u16, 0), .layer = rt(u8, 0) })), .stack_len = rt(u8, 0), .pending = @as(?Pending, null), .delayed = @as(DelayedArr, @splat(Delayed{ .due = rt(u64, 0), .act = rt(u16, 0), .step = rt(u16, 0) })), .delayed_len = rt(u8, 0), .out = @as(OutArr, @splat(Out{ .code = rt(u16, 0), .down = rt(bool, false) })), .out_len = rt(u16, 0), .escaped = rt(bool, false), .dropped = rt(u32, 0) };
 }
-fn m_should_emit_press_2(prev_count_59: u8, supp_60: u8) bool {
-    const ret_61: bool = blk1: {
-        break :blk1 ((prev_count_59 == rt(u8, 0)) and (supp_60 == rt(u8, 0)));
+fn m_should_emit_press_2(prev_count_39: u8, supp_40: u8) bool {
+    const ret_41: bool = blk1: {
+        break :blk1 ((prev_count_39 == rt(u8, 0)) and (supp_40 == rt(u8, 0)));
     };
     if (comptime safe_mode) {
-        if (!((ret_61 == ((prev_count_59 == rt(u8, 0)) and (supp_60 == rt(u8, 0)))))) @panic("postcondition failed");
+        if (!((ret_41 == ((prev_count_39 == rt(u8, 0)) and (supp_40 == rt(u8, 0)))))) @panic("postcondition failed");
     }
-    return ret_61;
+    return ret_41;
 }
-fn m_should_emit_release_3(prev_count_62: u8, supp_63: u8) bool {
-    const ret_64: bool = blk2: {
-        break :blk2 ((prev_count_62 == rt(u8, 1)) and (supp_63 == rt(u8, 0)));
+fn m_should_emit_release_3(prev_count_42: u8, supp_43: u8) bool {
+    const ret_44: bool = blk2: {
+        break :blk2 ((prev_count_42 == rt(u8, 1)) and (supp_43 == rt(u8, 0)));
     };
     if (comptime safe_mode) {
-        if (!((ret_64 == ((prev_count_62 == rt(u8, 1)) and (supp_63 == rt(u8, 0)))))) @panic("postcondition failed");
+        if (!((ret_44 == ((prev_count_42 == rt(u8, 1)) and (supp_43 == rt(u8, 0)))))) @panic("postcondition failed");
     }
-    return ret_64;
+    return ret_44;
 }
-fn m_should_emit_suppress_4(count_65: u8, prev_supp_66: u8) bool {
-    const ret_67: bool = blk3: {
-        break :blk3 ((count_65 > rt(u8, 0)) and (prev_supp_66 == rt(u8, 0)));
+fn m_should_emit_suppress_4(count_45: u8, prev_supp_46: u8) bool {
+    const ret_47: bool = blk3: {
+        break :blk3 ((count_45 > rt(u8, 0)) and (prev_supp_46 == rt(u8, 0)));
     };
     if (comptime safe_mode) {
-        if (!((ret_67 == ((count_65 > rt(u8, 0)) and (prev_supp_66 == rt(u8, 0)))))) @panic("postcondition failed");
+        if (!((ret_47 == ((count_45 > rt(u8, 0)) and (prev_supp_46 == rt(u8, 0)))))) @panic("postcondition failed");
     }
-    return ret_67;
+    return ret_47;
 }
-fn m_should_emit_restore_5(count_68: u8, prev_supp_69: u8) bool {
-    const ret_70: bool = blk4: {
-        break :blk4 ((count_68 > rt(u8, 0)) and (prev_supp_69 == rt(u8, 1)));
+fn m_should_emit_restore_5(count_48: u8, prev_supp_49: u8) bool {
+    const ret_50: bool = blk4: {
+        break :blk4 ((count_48 > rt(u8, 0)) and (prev_supp_49 == rt(u8, 1)));
     };
     if (comptime safe_mode) {
-        if (!((ret_70 == ((count_68 > rt(u8, 0)) and (prev_supp_69 == rt(u8, 1)))))) @panic("postcondition failed");
+        if (!((ret_50 == ((count_48 > rt(u8, 0)) and (prev_supp_49 == rt(u8, 1)))))) @panic("postcondition failed");
     }
-    return ret_70;
+    return ret_50;
 }
-fn m_sat_add_6(a_71: u64, b_72: u64) u64 {
-    if ((a_71 > (rt(u64, 18446744073709551615) - b_72))) {
+fn m_sat_add_6(a_51: u64, b_52: u64) u64 {
+    if ((a_51 > (rt(u64, 18446744073709551615) - b_52))) {
         return rt(u64, 18446744073709551615);
     } else {
-        return (a_71 + b_72);
+        return (a_51 + b_52);
     }
 }
-fn m_drop__7(e_74: *Engine) bool {
-    if (((e_74.*).dropped < rt(u32, 4294967295))) {
+fn m_drop__7(e_54: *Engine) bool {
+    if (((e_54.*).dropped < rt(u32, 4294967295))) {
         {
-            const vblk5: u32 = ((e_74.*).dropped + rt(u32, 1));
-            e_74.*.dropped = vblk5;
+            const vblk5: u32 = ((e_54.*).dropped + rt(u32, 1));
+            e_54.*.dropped = vblk5;
         }
         return rt(bool, false);
     } else {
         return rt(bool, false);
     }
 }
-fn m_upto_8(n_77: usize, cap_78: usize) usize {
-    if ((n_77 < cap_78)) {
-        return n_77;
+fn m_upto_8(n_57: usize, cap_58: usize) usize {
+    if ((n_57 < cap_58)) {
+        return n_57;
     } else {
-        return cap_78;
+        return cap_58;
     }
 }
-fn m_action_at_9(cfg_80: *const Tables, i_81: u16) Action {
-    if ((@as(usize, @intCast(i_81)) < rt(usize, 512))) {
-        return maget(&((cfg_80.*).actions), @as(usize, @intCast(i_81)));
+fn m_action_at_9(cfg_60: *const Tables, i_61: u16) Action {
+    if ((@as(usize, @intCast(i_61)) < rt(usize, 512))) {
+        return maget(&((cfg_60.*).actions), @as(usize, @intCast(i_61)));
     } else {
         return Action{ .tag = Tag.none, .key = rt(u16, 0), .list = Span{ .start = rt(u16, 0), .len = rt(u16, 0) }, .mods = Span{ .start = rt(u16, 0), .len = rt(u16, 0) }, .a = rt(u16, 0), .b = rt(u16, 0), .layer = rt(u8, 0) };
     }
 }
-fn m_pool_at_10(cfg_83: *const Tables, sp_84: Span, i_85: u16) u16 {
+fn m_pool_at_10(cfg_63: *const Tables, sp_64: Span, i_65: u16) u16 {
     {
-        const j_87: usize = (@as(usize, @intCast((sp_84).start)) + @as(usize, @intCast(i_85)));
-        if ((j_87 < rt(usize, 1024))) {
-            return maget(&((cfg_83.*).pool), j_87);
+        const j_67: usize = (@as(usize, @intCast((sp_64).start)) + @as(usize, @intCast(i_65)));
+        if ((j_67 < rt(usize, 1024))) {
+            return maget(&((cfg_63.*).pool), j_67);
         } else {
             return rt(u16, 65535);
         }
     }
 }
-fn m_key_ok_11(k_88: u16) bool {
-    return (@as(usize, @intCast(k_88)) < rt(usize, 768));
+fn m_key_ok_11(k_68: u16) bool {
+    return (@as(usize, @intCast(k_68)) < rt(usize, 768));
 }
-fn m_emit__12(e_90: *Engine, code_91: u16, down_92: bool) bool {
-    if ((@as(usize, @intCast((e_90.*).out_len)) < rt(usize, 1024))) {
+fn m_emit__12(e_70: *Engine, code_71: u16, down_72: bool) bool {
+    if ((@as(usize, @intCast((e_70.*).out_len)) < rt(usize, 1024))) {
         {
-            const iblk6_1: usize = @as(usize, @intCast((e_90.*).out_len));
-            const vblk6: Out = Out{ .code = code_91, .down = down_92 };
+            const iblk6_1: usize = @as(usize, @intCast((e_70.*).out_len));
+            const vblk6: Out = Out{ .code = code_71, .down = down_72 };
             if (comptime safe_mode) {
                 if (mneg(iblk6_1) or iblk6_1 >= 1024) @panic("index out of bounds");
             }
-            e_90.*.out[@as(usize, @intCast(iblk6_1))] = vblk6;
+            e_70.*.out[@as(usize, @intCast(iblk6_1))] = vblk6;
         }
         {
-            const vblk7: u16 = ((e_90.*).out_len + rt(u16, 1));
-            e_90.*.out_len = vblk7;
+            const vblk7: u16 = ((e_70.*).out_len + rt(u16, 1));
+            e_70.*.out_len = vblk7;
         }
         return rt(bool, true);
     } else {
-        return m_drop__7(e_90);
+        return m_drop__7(e_70);
     }
 }
-fn m_out_press__13(e_95: *Engine, k_96: u16) bool {
-    if (!m_key_ok_11(k_96)) {
-        return m_drop__7(e_95);
+fn m_out_press__13(e_75: *Engine, k_76: u16) bool {
+    if (!m_key_ok_11(k_76)) {
+        return m_drop__7(e_75);
     } else {
         {
-            const i_99: usize = @as(usize, @intCast(k_96));
-            const prev_100: u8 = maget(&((e_95.*).count), i_99);
-            if ((prev_100 == rt(u8, 255))) {
-                return m_drop__7(e_95);
+            const i_79: usize = @as(usize, @intCast(k_76));
+            const prev_80: u8 = maget(&((e_75.*).count), i_79);
+            if ((prev_80 == rt(u8, 255))) {
+                return m_drop__7(e_75);
             } else {
                 {
-                    const iblk8_1: usize = i_99;
-                    const vblk8: u8 = (prev_100 + rt(u8, 1));
+                    const iblk8_1: usize = i_79;
+                    const vblk8: u8 = (prev_80 + rt(u8, 1));
                     if (comptime safe_mode) {
                         if (mneg(iblk8_1) or iblk8_1 >= 768) @panic("index out of bounds");
                     }
-                    e_95.*.count[@as(usize, @intCast(iblk8_1))] = vblk8;
+                    e_75.*.count[@as(usize, @intCast(iblk8_1))] = vblk8;
                 }
-                if ((prev_100 == rt(u8, 0))) {
+                if ((prev_80 == rt(u8, 0))) {
                     {
-                        const vblk9: u32 = ((e_95.*).clock +% rt(u32, 1));
-                        e_95.*.clock = vblk9;
+                        const vblk9: u32 = ((e_75.*).clock +% rt(u32, 1));
+                        e_75.*.clock = vblk9;
                     }
                     {
-                        const iblk10_1: usize = i_99;
-                        const vblk10: u32 = (e_95.*).clock;
+                        const iblk10_1: usize = i_79;
+                        const vblk10: u32 = (e_75.*).clock;
                         if (comptime safe_mode) {
                             if (mneg(iblk10_1) or iblk10_1 >= 768) @panic("index out of bounds");
                         }
-                        e_95.*.since[@as(usize, @intCast(iblk10_1))] = vblk10;
+                        e_75.*.since[@as(usize, @intCast(iblk10_1))] = vblk10;
                     }
-                    if (m_should_emit_press_2(prev_100, maget(&((e_95.*).supp), i_99))) {
-                        return m_emit__12(e_95, k_96, rt(bool, true));
+                    if (m_should_emit_press_2(prev_80, maget(&((e_75.*).supp), i_79))) {
+                        return m_emit__12(e_75, k_76, rt(bool, true));
                     } else {
                         return rt(bool, false);
                     }
@@ -406,26 +386,26 @@ fn m_out_press__13(e_95: *Engine, k_96: u16) bool {
         }
     }
 }
-fn m_out_release__14(e_101: *Engine, k_102: u16) bool {
-    if (!m_key_ok_11(k_102)) {
+fn m_out_release__14(e_81: *Engine, k_82: u16) bool {
+    if (!m_key_ok_11(k_82)) {
         return rt(bool, false);
     } else {
         {
-            const i_105: usize = @as(usize, @intCast(k_102));
-            const prev_106: u8 = maget(&((e_101.*).count), i_105);
-            if ((prev_106 == rt(u8, 0))) {
+            const i_85: usize = @as(usize, @intCast(k_82));
+            const prev_86: u8 = maget(&((e_81.*).count), i_85);
+            if ((prev_86 == rt(u8, 0))) {
                 return rt(bool, false);
             } else {
                 {
-                    const iblk11_1: usize = i_105;
-                    const vblk11: u8 = (prev_106 - rt(u8, 1));
+                    const iblk11_1: usize = i_85;
+                    const vblk11: u8 = (prev_86 - rt(u8, 1));
                     if (comptime safe_mode) {
                         if (mneg(iblk11_1) or iblk11_1 >= 768) @panic("index out of bounds");
                     }
-                    e_101.*.count[@as(usize, @intCast(iblk11_1))] = vblk11;
+                    e_81.*.count[@as(usize, @intCast(iblk11_1))] = vblk11;
                 }
-                if (m_should_emit_release_3(prev_106, maget(&((e_101.*).supp), i_105))) {
-                    return m_emit__12(e_101, k_102, rt(bool, false));
+                if (m_should_emit_release_3(prev_86, maget(&((e_81.*).supp), i_85))) {
+                    return m_emit__12(e_81, k_82, rt(bool, false));
                 } else {
                     return rt(bool, false);
                 }
@@ -433,18 +413,18 @@ fn m_out_release__14(e_101: *Engine, k_102: u16) bool {
         }
     }
 }
-fn m_any_held_15(e_107: *const Engine, cfg_108: *const Tables, mods_109: Span) bool {
+fn m_any_held_15(e_87: *const Engine, cfg_88: *const Tables, mods_89: Span) bool {
     {
-        var i_112: usize = rt(usize, 0);
-        const _hi114: usize = m_upto_8(@as(usize, @intCast((mods_109).len)), rt(usize, 8));
+        var i_92: usize = rt(usize, 0);
+        const _hi94: usize = m_upto_8(@as(usize, @intCast((mods_89).len)), rt(usize, 8));
         if (comptime safe_mode) {
-            if (_hi114 > i_112 and @as(i128, _hi114) - @as(i128, i_112) > 8) @panic("loop bound exceeded");
+            if (_hi94 > i_92 and @as(i128, _hi94) - @as(i128, i_92) > 8) @panic("loop bound exceeded");
         }
-        while (i_112 < _hi114) : (i_112 += 1) {
+        while (i_92 < _hi94) : (i_92 += 1) {
             _ = blk12: {
                 {
-                    const m_113: u16 = m_pool_at_10(cfg_108, mods_109, @as(u16, @intCast(i_112)));
-                    if ((m_key_ok_11(m_113) and (maget(&((e_107.*).count), @as(usize, @intCast(m_113))) > rt(u8, 0)))) {
+                    const m_93: u16 = m_pool_at_10(cfg_88, mods_89, @as(u16, @intCast(i_92)));
+                    if ((m_key_ok_11(m_93) and (maget(&((e_87.*).count), @as(usize, @intCast(m_93))) > rt(u8, 0)))) {
                         return rt(bool, true);
                     } else {
                         break :blk12 rt(bool, false);
@@ -455,28 +435,28 @@ fn m_any_held_15(e_107: *const Engine, cfg_108: *const Tables, mods_109: Span) b
     }
     return rt(bool, false);
 }
-fn m_lookup_16(e_115: *const Engine, cfg_116: *const Tables, k_117: u16) u16 {
-    if (!m_key_ok_11(k_117)) {
+fn m_lookup_16(e_95: *const Engine, cfg_96: *const Tables, k_97: u16) u16 {
+    if (!m_key_ok_11(k_97)) {
         return rt(u16, 0);
     } else {
         {
-            var j_120: usize = rt(usize, 0);
-            const _hi124: usize = (if ((@as(usize, @intCast((e_115.*).stack_len)) <= rt(usize, 8))) @as(usize, @intCast((e_115.*).stack_len)) else rt(usize, 0));
+            var j_100: usize = rt(usize, 0);
+            const _hi104: usize = (if ((@as(usize, @intCast((e_95.*).stack_len)) <= rt(usize, 8))) @as(usize, @intCast((e_95.*).stack_len)) else rt(usize, 0));
             if (comptime safe_mode) {
-                if (_hi124 > j_120 and @as(i128, _hi124) - @as(i128, j_120) > 8) @panic("loop bound exceeded");
+                if (_hi104 > j_100 and @as(i128, _hi104) - @as(i128, j_100) > 8) @panic("loop bound exceeded");
             }
-            while (j_120 < _hi124) : (j_120 += 1) {
+            while (j_100 < _hi104) : (j_100 += 1) {
                 _ = blk13: {
                     {
-                        const l_121: u8 = (maget(&((e_115.*).stack), ((@as(usize, @intCast((e_115.*).stack_len)) - j_120) - rt(usize, 1)))).layer;
-                        if ((@as(usize, @intCast(l_121)) < rt(usize, 16))) {
+                        const l_101: u8 = (maget(&((e_95.*).stack), ((@as(usize, @intCast((e_95.*).stack_len)) - j_100) - rt(usize, 1)))).layer;
+                        if ((@as(usize, @intCast(l_101)) < rt(usize, 16))) {
                             {
-                                const row_122: *const LayerRow = magetp(&((cfg_116.*).layers), @as(usize, @intCast(l_121)));
-                                const a_123: u16 = maget(&(row_122.*), @as(usize, @intCast(k_117)));
-                                if ((a_123 == rt(u16, 0))) {
+                                const row_102: *const LayerRow = magetp(&((cfg_96.*).layers), @as(usize, @intCast(l_101)));
+                                const a_103: u16 = maget(&(row_102.*), @as(usize, @intCast(k_97)));
+                                if ((a_103 == rt(u16, 0))) {
                                     break :blk13 rt(bool, false);
                                 } else {
-                                    return a_123;
+                                    return a_103;
                                 }
                             }
                         } else {
@@ -487,32 +467,32 @@ fn m_lookup_16(e_115: *const Engine, cfg_116: *const Tables, k_117: u16) u16 {
             }
         }
         {
-            const base_125: *const LayerRow = magetp(&((cfg_116.*).layers), rt(usize, 0));
-            return maget(&(base_125.*), @as(usize, @intCast(k_117)));
+            const base_105: *const LayerRow = magetp(&((cfg_96.*).layers), rt(usize, 0));
+            return maget(&(base_105.*), @as(usize, @intCast(k_97)));
         }
     }
 }
-fn m_app_choice_17(e_126: *const Engine, cfg_127: *const Tables, act_128: Action) u16 {
+fn m_app_choice_17(e_106: *const Engine, cfg_107: *const Tables, act_108: Action) u16 {
     {
-        var next_130: u16 = (act_128).a;
-        _ = &next_130;
+        var next_110: u16 = (act_108).a;
+        _ = &next_110;
         {
-            var i_131: usize = rt(usize, 0);
-            const _hi134: usize = m_upto_8(@as(usize, @intCast(((act_128).list).len)), rt(usize, 16));
+            var i_111: usize = rt(usize, 0);
+            const _hi114: usize = m_upto_8(@as(usize, @intCast(((act_108).list).len)), rt(usize, 16));
             if (comptime safe_mode) {
-                if (_hi134 > i_131 and @as(i128, _hi134) - @as(i128, i_131) > 16) @panic("loop bound exceeded");
+                if (_hi114 > i_111 and @as(i128, _hi114) - @as(i128, i_111) > 16) @panic("loop bound exceeded");
             }
-            while (i_131 < _hi134) : (i_131 += 1) {
+            while (i_111 < _hi114) : (i_111 += 1) {
                 _ = blk14: {
                     {
-                        const ci_132: usize = (@as(usize, @intCast(((act_128).list).start)) + i_131);
-                        if ((ci_132 < rt(usize, 128))) {
+                        const ci_112: usize = (@as(usize, @intCast(((act_108).list).start)) + i_111);
+                        if ((ci_112 < rt(usize, 128))) {
                             {
-                                const c_133: Case = maget(&((cfg_127.*).cases), ci_132);
-                                if (((c_133).app == (e_126.*).app)) {
+                                const c_113: Case = maget(&((cfg_107.*).cases), ci_112);
+                                if (((c_113).app == (e_106.*).app)) {
                                     {
-                                        const vblk15: u16 = (c_133).action;
-                                        next_130 = vblk15;
+                                        const vblk15: u16 = (c_113).act;
+                                        next_110 = vblk15;
                                     }
                                     break :blk14 rt(bool, true);
                                 } else {
@@ -526,38 +506,38 @@ fn m_app_choice_17(e_126: *const Engine, cfg_127: *const Tables, act_128: Action
                 };
             }
         }
-        return next_130;
+        return next_110;
     }
 }
-fn m_resolve_18(e_135: *const Engine, cfg_136: *const Tables, start_137: u16) u16 {
+fn m_resolve_18(e_115: *const Engine, cfg_116: *const Tables, start_117: u16) u16 {
     {
-        var a_139: u16 = start_137;
-        _ = &a_139;
+        var a_119: u16 = start_117;
+        _ = &a_119;
         {
-            var d_141: usize = rt(usize, 0);
-            const _hi143: usize = rt(usize, 8);
+            var d_121: usize = rt(usize, 0);
+            const _hi123: usize = rt(usize, 8);
             if (comptime safe_mode) {
-                if (_hi143 > d_141 and @as(i128, _hi143) - @as(i128, d_141) > 8) @panic("loop bound exceeded");
+                if (_hi123 > d_121 and @as(i128, _hi123) - @as(i128, d_121) > 8) @panic("loop bound exceeded");
             }
-            while (d_141 < _hi143) : (d_141 += 1) {
+            while (d_121 < _hi123) : (d_121 += 1) {
                 _ = blk16: {
                     {
-                        const act_142: Action = m_action_at_9(cfg_136, a_139);
-                        if (std.meta.eql((act_142).tag, Tag.fork)) {
+                        const act_122: Action = m_action_at_9(cfg_116, a_119);
+                        if (std.meta.eql((act_122).tag, Tag.fork)) {
                             {
-                                const vblk17: u16 = (if (m_any_held_15(e_135, cfg_136, (act_142).mods)) (act_142).b else (act_142).a);
-                                a_139 = vblk17;
+                                const vblk17: u16 = (if (m_any_held_15(e_115, cfg_116, (act_122).mods)) (act_122).b else (act_122).a);
+                                a_119 = vblk17;
                             }
                             break :blk16 rt(bool, true);
                         } else {
-                            if (std.meta.eql((act_142).tag, Tag.app)) {
+                            if (std.meta.eql((act_122).tag, Tag.app)) {
                                 {
-                                    const vblk18: u16 = m_app_choice_17(e_135, cfg_136, act_142);
-                                    a_139 = vblk18;
+                                    const vblk18: u16 = m_app_choice_17(e_115, cfg_116, act_122);
+                                    a_119 = vblk18;
                                 }
                                 break :blk16 rt(bool, true);
                             } else {
-                                return a_139;
+                                return a_119;
                             }
                         }
                     }
@@ -567,43 +547,43 @@ fn m_resolve_18(e_135: *const Engine, cfg_136: *const Tables, start_137: u16) u1
         return rt(u16, 0);
     }
 }
-fn m_mod_order_19(e_144: *const Engine, cfg_145: *const Tables, mods_146: Span, n_147: usize) ModOrder {
+fn m_mod_order_19(e_124: *const Engine, cfg_125: *const Tables, mods_126: Span, n_127: usize) ModOrder {
     if (comptime safe_mode) {
-        if (!((n_147 <= rt(usize, 8)))) @panic("precondition failed");
+        if (!((n_127 <= rt(usize, 8)))) @panic("precondition failed");
     }
     {
-        var order_149: ModOrder = @as(ModOrder, @splat(rt(u8, 0)));
-        _ = &order_149;
-        var taken_150: u8 = rt(u8, 0);
-        _ = &taken_150;
+        var order_129: ModOrder = @as(ModOrder, @splat(rt(u8, 0)));
+        _ = &order_129;
+        var taken_130: u8 = rt(u8, 0);
+        _ = &taken_130;
         {
-            var j_151: usize = rt(usize, 0);
-            const _hi158: usize = n_147;
+            var j_131: usize = rt(usize, 0);
+            const _hi138: usize = n_127;
             if (comptime safe_mode) {
-                if (_hi158 > j_151 and @as(i128, _hi158) - @as(i128, j_151) > 8) @panic("loop bound exceeded");
+                if (_hi138 > j_131 and @as(i128, _hi138) - @as(i128, j_131) > 8) @panic("loop bound exceeded");
             }
-            while (j_151 < _hi158) : (j_151 += 1) {
+            while (j_131 < _hi138) : (j_131 += 1) {
                 _ = blk19: {
                     {
-                        var b_152: usize = rt(usize, 8);
-                        _ = &b_152;
-                        var sb_153: u32 = rt(u32, 0);
-                        _ = &sb_153;
+                        var b_132: usize = rt(usize, 8);
+                        _ = &b_132;
+                        var sb_133: u32 = rt(u32, 0);
+                        _ = &sb_133;
                         {
-                            var i_154: usize = rt(usize, 0);
-                            const _hi157: usize = n_147;
+                            var i_134: usize = rt(usize, 0);
+                            const _hi137: usize = n_127;
                             if (comptime safe_mode) {
-                                if (_hi157 > i_154 and @as(i128, _hi157) - @as(i128, i_154) > 8) @panic("loop bound exceeded");
+                                if (_hi137 > i_134 and @as(i128, _hi137) - @as(i128, i_134) > 8) @panic("loop bound exceeded");
                             }
-                            while (i_154 < _hi157) : (i_154 += 1) {
+                            while (i_134 < _hi137) : (i_134 += 1) {
                                 _ = blk20: {
-                                    if (((taken_150 & mshl(rt(u8, 1), @as(u8, @intCast(i_154)))) == rt(u8, 0))) {
+                                    if (((taken_130 & mshl(rt(u8, 1), @as(u8, @intCast(i_134)))) == rt(u8, 0))) {
                                         {
-                                            const m_155: u16 = m_pool_at_10(cfg_145, mods_146, @as(u16, @intCast(i_154)));
-                                            const si_156: u32 = (if (m_key_ok_11(m_155)) maget(&((e_144.*).since), @as(usize, @intCast(m_155))) else rt(u32, 0));
-                                            if (((b_152 >= n_147) or (si_156 < sb_153))) {
-                                                b_152 = i_154;
-                                                sb_153 = si_156;
+                                            const m_135: u16 = m_pool_at_10(cfg_125, mods_126, @as(u16, @intCast(i_134)));
+                                            const si_136: u32 = (if (m_key_ok_11(m_135)) maget(&((e_124.*).since), @as(usize, @intCast(m_135))) else rt(u32, 0));
+                                            if (((b_132 >= n_127) or (si_136 < sb_133))) {
+                                                b_132 = i_134;
+                                                sb_133 = si_136;
                                                 break :blk20 rt(bool, true);
                                             } else {
                                                 break :blk20 rt(bool, false);
@@ -615,18 +595,18 @@ fn m_mod_order_19(e_144: *const Engine, cfg_145: *const Tables, mods_146: Span, 
                                 };
                             }
                         }
-                        if ((b_152 < n_147)) {
+                        if ((b_132 < n_127)) {
                             {
-                                const iblk23_0: usize = j_151;
-                                const vblk23: u8 = @as(u8, @intCast(b_152));
+                                const iblk23_0: usize = j_131;
+                                const vblk23: u8 = @as(u8, @intCast(b_132));
                                 if (comptime safe_mode) {
                                     if (mneg(iblk23_0) or iblk23_0 >= 8) @panic("index out of bounds");
                                 }
-                                order_149[@as(usize, @intCast(iblk23_0))] = vblk23;
+                                order_129[@as(usize, @intCast(iblk23_0))] = vblk23;
                             }
                             {
-                                const vblk24: u8 = (taken_150 | mshl(rt(u8, 1), @as(u8, @intCast(b_152))));
-                                taken_150 = vblk24;
+                                const vblk24: u8 = (taken_130 | mshl(rt(u8, 1), @as(u8, @intCast(b_132))));
+                                taken_130 = vblk24;
                             }
                             break :blk19 rt(bool, true);
                         } else {
@@ -636,51 +616,51 @@ fn m_mod_order_19(e_144: *const Engine, cfg_145: *const Tables, mods_146: Span, 
                 };
             }
         }
-        return order_149;
+        return order_129;
     }
 }
-fn m_mods_n_20(mods_159: Span) usize {
-    if ((@as(usize, @intCast((mods_159).len)) < rt(usize, 8))) {
-        return @as(usize, @intCast((mods_159).len));
+fn m_mods_n_20(mods_139: Span) usize {
+    if ((@as(usize, @intCast((mods_139).len)) < rt(usize, 8))) {
+        return @as(usize, @intCast((mods_139).len));
     } else {
         return rt(usize, 8);
     }
 }
-fn m_push_layer__21(e_161: *Engine, k_162: u16, layer_163: u8) bool {
-    if ((@as(usize, @intCast((e_161.*).stack_len)) < rt(usize, 8))) {
+fn m_push_layer__21(e_141: *Engine, k_142: u16, layer_143: u8) bool {
+    if ((@as(usize, @intCast((e_141.*).stack_len)) < rt(usize, 8))) {
         {
-            const iblk25_1: usize = @as(usize, @intCast((e_161.*).stack_len));
-            const vblk25: Layered = Layered{ .key = k_162, .layer = layer_163 };
+            const iblk25_1: usize = @as(usize, @intCast((e_141.*).stack_len));
+            const vblk25: Layered = Layered{ .key = k_142, .layer = layer_143 };
             if (comptime safe_mode) {
                 if (mneg(iblk25_1) or iblk25_1 >= 8) @panic("index out of bounds");
             }
-            e_161.*.stack[@as(usize, @intCast(iblk25_1))] = vblk25;
+            e_141.*.stack[@as(usize, @intCast(iblk25_1))] = vblk25;
         }
         {
-            const vblk26: u8 = ((e_161.*).stack_len + rt(u8, 1));
-            e_161.*.stack_len = vblk26;
+            const vblk26: u8 = ((e_141.*).stack_len + rt(u8, 1));
+            e_141.*.stack_len = vblk26;
         }
         return rt(bool, true);
     } else {
-        return m_drop__7(e_161);
+        return m_drop__7(e_141);
     }
 }
-fn m_pop_layer__22(e_166: *Engine, k_167: u16) bool {
+fn m_pop_layer__22(e_146: *Engine, k_147: u16) bool {
     {
-        const n_170: usize = (if ((@as(usize, @intCast((e_166.*).stack_len)) <= rt(usize, 8))) @as(usize, @intCast((e_166.*).stack_len)) else rt(usize, 8));
+        const n_150: usize = (if ((@as(usize, @intCast((e_146.*).stack_len)) <= rt(usize, 8))) @as(usize, @intCast((e_146.*).stack_len)) else rt(usize, 8));
         {
-            var at_171: usize = rt(usize, 8);
-            _ = &at_171;
+            var at_151: usize = rt(usize, 8);
+            _ = &at_151;
             {
-                var i_172: usize = rt(usize, 0);
-                const _hi173: usize = n_170;
+                var i_152: usize = rt(usize, 0);
+                const _hi153: usize = n_150;
                 if (comptime safe_mode) {
-                    if (_hi173 > i_172 and @as(i128, _hi173) - @as(i128, i_172) > 8) @panic("loop bound exceeded");
+                    if (_hi153 > i_152 and @as(i128, _hi153) - @as(i128, i_152) > 8) @panic("loop bound exceeded");
                 }
-                while (i_172 < _hi173) : (i_172 += 1) {
+                while (i_152 < _hi153) : (i_152 += 1) {
                     _ = blk27: {
-                        if (((at_171 == rt(usize, 8)) and ((maget(&((e_166.*).stack), i_172)).key == k_167))) {
-                            at_171 = i_172;
+                        if (((at_151 == rt(usize, 8)) and ((maget(&((e_146.*).stack), i_152)).key == k_147))) {
+                            at_151 = i_152;
                             break :blk27 rt(bool, true);
                         } else {
                             break :blk27 rt(bool, false);
@@ -688,30 +668,30 @@ fn m_pop_layer__22(e_166: *Engine, k_167: u16) bool {
                     };
                 }
             }
-            if ((at_171 < n_170)) {
+            if ((at_151 < n_150)) {
                 {
-                    var i_174: usize = (at_171 + rt(usize, 1));
-                    const _hi175: usize = n_170;
+                    var i_154: usize = (at_151 + rt(usize, 1));
+                    const _hi155: usize = n_150;
                     if (comptime safe_mode) {
-                        if (_hi175 > i_174 and @as(i128, _hi175) - @as(i128, i_174) > 8) @panic("loop bound exceeded");
+                        if (_hi155 > i_154 and @as(i128, _hi155) - @as(i128, i_154) > 8) @panic("loop bound exceeded");
                     }
-                    while (i_174 < _hi175) : (i_174 += 1) {
+                    while (i_154 < _hi155) : (i_154 += 1) {
                         _ = blk29: {
                             break :blk29 blk30: {
-                                const iblk30_1: usize = (i_174 - rt(usize, 1));
-                                const vblk30: Layered = maget(&((e_166.*).stack), i_174);
+                                const iblk30_1: usize = (i_154 - rt(usize, 1));
+                                const vblk30: Layered = maget(&((e_146.*).stack), i_154);
                                 if (comptime safe_mode) {
                                     if (mneg(iblk30_1) or iblk30_1 >= 8) @panic("index out of bounds");
                                 }
-                                e_166.*.stack[@as(usize, @intCast(iblk30_1))] = vblk30;
+                                e_146.*.stack[@as(usize, @intCast(iblk30_1))] = vblk30;
                                 break :blk30 vblk30;
                             };
                         };
                     }
                 }
                 {
-                    const vblk31: u8 = @as(u8, @intCast((n_170 - rt(usize, 1))));
-                    e_166.*.stack_len = vblk31;
+                    const vblk31: u8 = @as(u8, @intCast((n_150 - rt(usize, 1))));
+                    e_146.*.stack_len = vblk31;
                 }
                 return rt(bool, true);
             } else {
@@ -720,73 +700,73 @@ fn m_pop_layer__22(e_166: *Engine, k_167: u16) bool {
         }
     }
 }
-fn m_leaf_down__23(e_176: *Engine, cfg_177: *const Tables, k_178: u16, leaf_179: u16) u8 {
+fn m_leaf_down__23(e_156: *Engine, cfg_157: *const Tables, k_158: u16, leaf_159: u16) u8 {
     {
-        const act_182: Action = m_action_at_9(cfg_177, leaf_179);
-        switch ((act_182).tag) {
+        const act_162: Action = m_action_at_9(cfg_157, leaf_159);
+        switch ((act_162).tag) {
             .key => {
-                _ = m_out_press__13(e_176, (act_182).key);
+                _ = m_out_press__13(e_156, (act_162).key);
                 return rt(u8, 0);
             },
             .chord => {
                 {
-                    var i_183: usize = rt(usize, 0);
-                    const _hi184: usize = m_upto_8(@as(usize, @intCast(((act_182).list).len)), rt(usize, 16));
+                    var i_163: usize = rt(usize, 0);
+                    const _hi164: usize = m_upto_8(@as(usize, @intCast(((act_162).list).len)), rt(usize, 16));
                     if (comptime safe_mode) {
-                        if (_hi184 > i_183 and @as(i128, _hi184) - @as(i128, i_183) > 16) @panic("loop bound exceeded");
+                        if (_hi164 > i_163 and @as(i128, _hi164) - @as(i128, i_163) > 16) @panic("loop bound exceeded");
                     }
-                    while (i_183 < _hi184) : (i_183 += 1) {
+                    while (i_163 < _hi164) : (i_163 += 1) {
                         _ = blk32: {
-                            break :blk32 m_out_press__13(e_176, m_pool_at_10(cfg_177, (act_182).list, @as(u16, @intCast(i_183))));
+                            break :blk32 m_out_press__13(e_156, m_pool_at_10(cfg_157, (act_162).list, @as(u16, @intCast(i_163))));
                         };
                     }
                 }
                 return rt(u8, 0);
             },
             .while_held => {
-                _ = m_out_press__13(e_176, (act_182).key);
-                _ = m_push_layer__21(e_176, k_178, (act_182).layer);
+                _ = m_out_press__13(e_156, (act_162).key);
+                _ = m_push_layer__21(e_156, k_158, (act_162).layer);
                 return rt(u8, 0);
             },
             .unmod => {
                 {
-                    const mods_185: Span = (act_182).mods;
-                    const n_186: usize = m_mods_n_20(mods_185);
-                    const order_187: ModOrder = m_mod_order_19(e_176, cfg_177, mods_185, n_186);
+                    const mods_165: Span = (act_162).mods;
+                    const n_166: usize = m_mods_n_20(mods_165);
+                    const order_167: ModOrder = m_mod_order_19(e_156, cfg_157, mods_165, n_166);
                     {
-                        var mask_188: u8 = rt(u8, 0);
-                        _ = &mask_188;
+                        var mask_168: u8 = rt(u8, 0);
+                        _ = &mask_168;
                         {
-                            var j_189: usize = rt(usize, 0);
-                            const _hi193: usize = n_186;
+                            var j_169: usize = rt(usize, 0);
+                            const _hi173: usize = n_166;
                             if (comptime safe_mode) {
-                                if (_hi193 > j_189 and @as(i128, _hi193) - @as(i128, j_189) > 8) @panic("loop bound exceeded");
+                                if (_hi173 > j_169 and @as(i128, _hi173) - @as(i128, j_169) > 8) @panic("loop bound exceeded");
                             }
-                            while (j_189 < _hi193) : (j_189 += 1) {
+                            while (j_169 < _hi173) : (j_169 += 1) {
                                 _ = blk33: {
                                     {
-                                        const i_190: u8 = maget(&(order_187), j_189);
-                                        const m_191: u16 = m_pool_at_10(cfg_177, mods_185, @as(u16, @intCast(i_190)));
-                                        if (m_key_ok_11(m_191)) {
+                                        const i_170: u8 = maget(&(order_167), j_169);
+                                        const m_171: u16 = m_pool_at_10(cfg_157, mods_165, @as(u16, @intCast(i_170)));
+                                        if (m_key_ok_11(m_171)) {
                                             {
-                                                const prev_s_192: u8 = maget(&((e_176.*).supp), @as(usize, @intCast(m_191)));
-                                                if ((prev_s_192 < rt(u8, 255))) {
-                                                    _ = (if (m_should_emit_suppress_4(maget(&((e_176.*).count), @as(usize, @intCast(m_191))), prev_s_192)) m_emit__12(e_176, m_191, rt(bool, false)) else rt(bool, false));
+                                                const prev_s_172: u8 = maget(&((e_156.*).supp), @as(usize, @intCast(m_171)));
+                                                if ((prev_s_172 < rt(u8, 255))) {
+                                                    _ = (if (m_should_emit_suppress_4(maget(&((e_156.*).count), @as(usize, @intCast(m_171))), prev_s_172)) m_emit__12(e_156, m_171, rt(bool, false)) else rt(bool, false));
                                                     {
-                                                        const iblk34_1: usize = @as(usize, @intCast(m_191));
-                                                        const vblk34: u8 = (prev_s_192 + rt(u8, 1));
+                                                        const iblk34_1: usize = @as(usize, @intCast(m_171));
+                                                        const vblk34: u8 = (prev_s_172 + rt(u8, 1));
                                                         if (comptime safe_mode) {
                                                             if (mneg(iblk34_1) or iblk34_1 >= 768) @panic("index out of bounds");
                                                         }
-                                                        e_176.*.supp[@as(usize, @intCast(iblk34_1))] = vblk34;
+                                                        e_156.*.supp[@as(usize, @intCast(iblk34_1))] = vblk34;
                                                     }
                                                     {
-                                                        const vblk35: u8 = (mask_188 | mshl(rt(u8, 1), i_190));
-                                                        mask_188 = vblk35;
+                                                        const vblk35: u8 = (mask_168 | mshl(rt(u8, 1), i_170));
+                                                        mask_168 = vblk35;
                                                     }
                                                     break :blk33 rt(bool, true);
                                                 } else {
-                                                    break :blk33 m_drop__7(e_176);
+                                                    break :blk33 m_drop__7(e_156);
                                                 }
                                             }
                                         } else {
@@ -797,18 +777,18 @@ fn m_leaf_down__23(e_176: *Engine, cfg_177: *const Tables, k_178: u16, leaf_179:
                             }
                         }
                         {
-                            var i_194: usize = rt(usize, 0);
-                            const _hi195: usize = m_upto_8(@as(usize, @intCast(((act_182).list).len)), rt(usize, 16));
+                            var i_174: usize = rt(usize, 0);
+                            const _hi175: usize = m_upto_8(@as(usize, @intCast(((act_162).list).len)), rt(usize, 16));
                             if (comptime safe_mode) {
-                                if (_hi195 > i_194 and @as(i128, _hi195) - @as(i128, i_194) > 16) @panic("loop bound exceeded");
+                                if (_hi175 > i_174 and @as(i128, _hi175) - @as(i128, i_174) > 16) @panic("loop bound exceeded");
                             }
-                            while (i_194 < _hi195) : (i_194 += 1) {
+                            while (i_174 < _hi175) : (i_174 += 1) {
                                 _ = blk36: {
-                                    break :blk36 m_out_press__13(e_176, m_pool_at_10(cfg_177, (act_182).list, @as(u16, @intCast(i_194))));
+                                    break :blk36 m_out_press__13(e_156, m_pool_at_10(cfg_157, (act_162).list, @as(u16, @intCast(i_174))));
                                 };
                             }
                         }
-                        return mask_188;
+                        return mask_168;
                     }
                 }
             },
@@ -830,74 +810,74 @@ fn m_leaf_down__23(e_176: *Engine, cfg_177: *const Tables, k_178: u16, leaf_179:
         }
     }
 }
-fn m_leaf_up__24(e_196: *Engine, cfg_197: *const Tables, k_198: u16, leaf_199: u16, mask_200: u8) bool {
+fn m_leaf_up__24(e_176: *Engine, cfg_177: *const Tables, k_178: u16, leaf_179: u16, mask_180: u8) bool {
     {
-        const act_203: Action = m_action_at_9(cfg_197, leaf_199);
-        switch ((act_203).tag) {
+        const act_183: Action = m_action_at_9(cfg_177, leaf_179);
+        switch ((act_183).tag) {
             .key => {
-                return m_out_release__14(e_196, (act_203).key);
+                return m_out_release__14(e_176, (act_183).key);
             },
             .chord => {
                 {
-                    var i_204: usize = rt(usize, 0);
-                    const _hi205: usize = m_upto_8(@as(usize, @intCast(((act_203).list).len)), rt(usize, 16));
+                    var i_184: usize = rt(usize, 0);
+                    const _hi185: usize = m_upto_8(@as(usize, @intCast(((act_183).list).len)), rt(usize, 16));
                     if (comptime safe_mode) {
-                        if (_hi205 > i_204 and @as(i128, _hi205) - @as(i128, i_204) > 16) @panic("loop bound exceeded");
+                        if (_hi185 > i_184 and @as(i128, _hi185) - @as(i128, i_184) > 16) @panic("loop bound exceeded");
                     }
-                    while (i_204 < _hi205) : (i_204 += 1) {
+                    while (i_184 < _hi185) : (i_184 += 1) {
                         _ = blk37: {
-                            break :blk37 m_out_release__14(e_196, m_pool_at_10(cfg_197, (act_203).list, @as(u16, @intCast(i_204))));
+                            break :blk37 m_out_release__14(e_176, m_pool_at_10(cfg_177, (act_183).list, @as(u16, @intCast(i_184))));
                         };
                     }
                 }
                 return rt(bool, true);
             },
             .while_held => {
-                _ = m_out_release__14(e_196, (act_203).key);
-                return m_pop_layer__22(e_196, k_198);
+                _ = m_out_release__14(e_176, (act_183).key);
+                return m_pop_layer__22(e_176, k_178);
             },
             .unmod => {
                 {
-                    const mods_206: Span = (act_203).mods;
-                    const n_207: usize = m_mods_n_20(mods_206);
-                    const order_208: ModOrder = m_mod_order_19(e_196, cfg_197, mods_206, n_207);
+                    const mods_186: Span = (act_183).mods;
+                    const n_187: usize = m_mods_n_20(mods_186);
+                    const order_188: ModOrder = m_mod_order_19(e_176, cfg_177, mods_186, n_187);
                     {
-                        var i_209: usize = rt(usize, 0);
-                        const _hi210: usize = m_upto_8(@as(usize, @intCast(((act_203).list).len)), rt(usize, 16));
+                        var i_189: usize = rt(usize, 0);
+                        const _hi190: usize = m_upto_8(@as(usize, @intCast(((act_183).list).len)), rt(usize, 16));
                         if (comptime safe_mode) {
-                            if (_hi210 > i_209 and @as(i128, _hi210) - @as(i128, i_209) > 16) @panic("loop bound exceeded");
+                            if (_hi190 > i_189 and @as(i128, _hi190) - @as(i128, i_189) > 16) @panic("loop bound exceeded");
                         }
-                        while (i_209 < _hi210) : (i_209 += 1) {
+                        while (i_189 < _hi190) : (i_189 += 1) {
                             _ = blk38: {
-                                break :blk38 m_out_release__14(e_196, m_pool_at_10(cfg_197, (act_203).list, @as(u16, @intCast(i_209))));
+                                break :blk38 m_out_release__14(e_176, m_pool_at_10(cfg_177, (act_183).list, @as(u16, @intCast(i_189))));
                             };
                         }
                     }
                     {
-                        var j_211: usize = rt(usize, 0);
-                        const _hi215: usize = n_207;
+                        var j_191: usize = rt(usize, 0);
+                        const _hi195: usize = n_187;
                         if (comptime safe_mode) {
-                            if (_hi215 > j_211 and @as(i128, _hi215) - @as(i128, j_211) > 8) @panic("loop bound exceeded");
+                            if (_hi195 > j_191 and @as(i128, _hi195) - @as(i128, j_191) > 8) @panic("loop bound exceeded");
                         }
-                        while (j_211 < _hi215) : (j_211 += 1) {
+                        while (j_191 < _hi195) : (j_191 += 1) {
                             _ = blk39: {
                                 {
-                                    const i_212: u8 = maget(&(order_208), j_211);
-                                    const m_213: u16 = m_pool_at_10(cfg_197, mods_206, @as(u16, @intCast(i_212)));
-                                    if ((m_key_ok_11(m_213) and ((mask_200 & mshl(rt(u8, 1), i_212)) != rt(u8, 0)))) {
+                                    const i_192: u8 = maget(&(order_188), j_191);
+                                    const m_193: u16 = m_pool_at_10(cfg_177, mods_186, @as(u16, @intCast(i_192)));
+                                    if ((m_key_ok_11(m_193) and ((mask_180 & mshl(rt(u8, 1), i_192)) != rt(u8, 0)))) {
                                         {
-                                            const prev_s_214: u8 = maget(&((e_196.*).supp), @as(usize, @intCast(m_213)));
-                                            if ((prev_s_214 > rt(u8, 0))) {
+                                            const prev_s_194: u8 = maget(&((e_176.*).supp), @as(usize, @intCast(m_193)));
+                                            if ((prev_s_194 > rt(u8, 0))) {
                                                 {
-                                                    const iblk40_1: usize = @as(usize, @intCast(m_213));
-                                                    const vblk40: u8 = (prev_s_214 - rt(u8, 1));
+                                                    const iblk40_1: usize = @as(usize, @intCast(m_193));
+                                                    const vblk40: u8 = (prev_s_194 - rt(u8, 1));
                                                     if (comptime safe_mode) {
                                                         if (mneg(iblk40_1) or iblk40_1 >= 768) @panic("index out of bounds");
                                                     }
-                                                    e_196.*.supp[@as(usize, @intCast(iblk40_1))] = vblk40;
+                                                    e_176.*.supp[@as(usize, @intCast(iblk40_1))] = vblk40;
                                                 }
-                                                if (m_should_emit_restore_5(maget(&((e_196.*).count), @as(usize, @intCast(m_213))), prev_s_214)) {
-                                                    break :blk39 m_emit__12(e_196, m_213, rt(bool, true));
+                                                if (m_should_emit_restore_5(maget(&((e_176.*).count), @as(usize, @intCast(m_193))), prev_s_194)) {
+                                                    break :blk39 m_emit__12(e_176, m_193, rt(bool, true));
                                                 } else {
                                                     break :blk39 rt(bool, false);
                                                 }
@@ -933,60 +913,60 @@ fn m_leaf_up__24(e_196: *Engine, cfg_197: *const Tables, k_198: u16, leaf_199: u
         }
     }
 }
-fn m_run_macro__25(e_216: *Engine, cfg_217: *const Tables, a_218: u16, from_219: u16) bool {
+fn m_run_macro__25(e_196: *Engine, cfg_197: *const Tables, a_198: u16, from_199: u16) bool {
     {
-        const act_222: Action = m_action_at_9(cfg_217, a_218);
-        const n_223: u16 = ((act_222).list).len;
-        if ((!std.meta.eql((act_222).tag, Tag.macro))) {
+        const act_202: Action = m_action_at_9(cfg_197, a_198);
+        const n_203: u16 = ((act_202).list).len;
+        if ((!std.meta.eql((act_202).tag, Tag.macro))) {
             return rt(bool, false);
         } else {
             {
-                var i_224: u16 = from_219;
-                _ = &i_224;
-                var stop_225: bool = rt(bool, false);
-                _ = &stop_225;
+                var i_204: u16 = from_199;
+                _ = &i_204;
+                var stop_205: bool = rt(bool, false);
+                _ = &stop_205;
                 {
-                    var __226: usize = rt(usize, 0);
-                    const _hi231: usize = rt(usize, 32);
+                    var __206: usize = rt(usize, 0);
+                    const _hi211: usize = rt(usize, 32);
                     if (comptime safe_mode) {
-                        if (_hi231 > __226 and @as(i128, _hi231) - @as(i128, __226) > 32) @panic("loop bound exceeded");
+                        if (_hi211 > __206 and @as(i128, _hi211) - @as(i128, __206) > 32) @panic("loop bound exceeded");
                     }
-                    while (__226 < _hi231) : (__226 += 1) {
+                    while (__206 < _hi211) : (__206 += 1) {
                         _ = blk41: {
-                            if ((!stop_225 and (i_224 < n_223))) {
+                            if ((!stop_205 and (i_204 < n_203))) {
                                 {
-                                    const si_227: usize = (@as(usize, @intCast(((act_222).list).start)) + @as(usize, @intCast(i_224)));
-                                    const step_228: Step = (if ((si_227 < rt(usize, 128))) maget(&((cfg_217.*).steps), si_227) else Step{ .action = rt(u16, 0), .ms = rt(u16, 0) });
-                                    if (((step_228).ms > rt(u16, 0))) {
+                                    const si_207: usize = (@as(usize, @intCast(((act_202).list).start)) + @as(usize, @intCast(i_204)));
+                                    const step_208: Step = (if ((si_207 < rt(usize, 128))) maget(&((cfg_197.*).steps), si_207) else Step{ .act = rt(u16, 0), .ms = rt(u16, 0) });
+                                    if (((step_208).ms > rt(u16, 0))) {
                                         {
                                             const vblk42: bool = rt(bool, true);
-                                            stop_225 = vblk42;
+                                            stop_205 = vblk42;
                                         }
-                                        if ((@as(usize, @intCast((e_216.*).delayed_len)) < rt(usize, 8))) {
+                                        if ((@as(usize, @intCast((e_196.*).delayed_len)) < rt(usize, 8))) {
                                             {
-                                                const iblk43_1: usize = @as(usize, @intCast((e_216.*).delayed_len));
-                                                const vblk43: Delayed = Delayed{ .due = m_sat_add_6((e_216.*).now, @as(u64, @intCast((step_228).ms))), .action = a_218, .step = (i_224 + rt(u16, 1)) };
+                                                const iblk43_1: usize = @as(usize, @intCast((e_196.*).delayed_len));
+                                                const vblk43: Delayed = Delayed{ .due = m_sat_add_6((e_196.*).now, @as(u64, @intCast((step_208).ms))), .act = a_198, .step = (i_204 + rt(u16, 1)) };
                                                 if (comptime safe_mode) {
                                                     if (mneg(iblk43_1) or iblk43_1 >= 8) @panic("index out of bounds");
                                                 }
-                                                e_216.*.delayed[@as(usize, @intCast(iblk43_1))] = vblk43;
+                                                e_196.*.delayed[@as(usize, @intCast(iblk43_1))] = vblk43;
                                             }
                                             {
-                                                const vblk44: u8 = ((e_216.*).delayed_len + rt(u8, 1));
-                                                e_216.*.delayed_len = vblk44;
+                                                const vblk44: u8 = ((e_196.*).delayed_len + rt(u8, 1));
+                                                e_196.*.delayed_len = vblk44;
                                             }
                                             break :blk41 rt(bool, true);
                                         } else {
-                                            break :blk41 m_drop__7(e_216);
+                                            break :blk41 m_drop__7(e_196);
                                         }
                                     } else {
                                         {
-                                            const leaf_229: u16 = m_resolve_18(e_216, cfg_217, (step_228).action);
-                                            const mask_230: u8 = m_leaf_down__23(e_216, cfg_217, rt(u16, 0), leaf_229);
-                                            _ = m_leaf_up__24(e_216, cfg_217, rt(u16, 0), leaf_229, mask_230);
+                                            const leaf_209: u16 = m_resolve_18(e_196, cfg_197, (step_208).act);
+                                            const mask_210: u8 = m_leaf_down__23(e_196, cfg_197, rt(u16, 0), leaf_209);
+                                            _ = m_leaf_up__24(e_196, cfg_197, rt(u16, 0), leaf_209, mask_210);
                                             {
-                                                const vblk45: u16 = (i_224 + rt(u16, 1));
-                                                i_224 = vblk45;
+                                                const vblk45: u16 = (i_204 + rt(u16, 1));
+                                                i_204 = vblk45;
                                             }
                                             break :blk41 rt(bool, true);
                                         }
@@ -1003,33 +983,33 @@ fn m_run_macro__25(e_216: *Engine, cfg_217: *const Tables, a_218: u16, from_219:
         }
     }
 }
-fn m_resolve_hold__26(e_232: *Engine, cfg_233: *const Tables) bool {
-    if ((e_232.*).pending) |p_236| {
+fn m_resolve_hold__26(e_212: *Engine, cfg_213: *const Tables) bool {
+    if ((e_212.*).pending) |p_216| {
         {
             const vblk46: ?Pending = @as(?Pending, null);
-            e_232.*.pending = vblk46;
+            e_212.*.pending = vblk46;
         }
-        if (m_key_ok_11((p_236).key)) {
+        if (m_key_ok_11((p_216).key)) {
             {
-                const hold_237: u16 = m_resolve_18(e_232, cfg_233, (m_action_at_9(cfg_233, (p_236).action)).b);
+                const hold_217: u16 = m_resolve_18(e_212, cfg_213, (m_action_at_9(cfg_213, (p_216).act)).b);
                 {
-                    const iblk47_1: usize = @as(usize, @intCast((p_236).key));
-                    const vblk47: Held = Held{ .state = HeldState.leaf, .leaf = hold_237, .mask = rt(u8, 0) };
+                    const iblk47_1: usize = @as(usize, @intCast((p_216).key));
+                    const vblk47: Held = Held{ .state = HeldState.leaf, .leaf = hold_217, .mask = rt(u8, 0) };
                     if (comptime safe_mode) {
                         if (mneg(iblk47_1) or iblk47_1 >= 768) @panic("index out of bounds");
                     }
-                    e_232.*.held[@as(usize, @intCast(iblk47_1))] = vblk47;
+                    e_212.*.held[@as(usize, @intCast(iblk47_1))] = vblk47;
                 }
                 _ = blk48: {
                     {
-                        const mask_238: u8 = m_leaf_down__23(e_232, cfg_233, (p_236).key, hold_237);
+                        const mask_218: u8 = m_leaf_down__23(e_212, cfg_213, (p_216).key, hold_217);
                         break :blk48 blk49: {
-                            const iblk49_1: usize = @as(usize, @intCast((p_236).key));
-                            const vblk49: u8 = mask_238;
+                            const iblk49_1: usize = @as(usize, @intCast((p_216).key));
+                            const vblk49: u8 = mask_218;
                             if (comptime safe_mode) {
                                 if (mneg(iblk49_1) or iblk49_1 >= 768) @panic("index out of bounds");
                             }
-                            e_232.*.held[@as(usize, @intCast(iblk49_1))].mask = vblk49;
+                            e_212.*.held[@as(usize, @intCast(iblk49_1))].mask = vblk49;
                             break :blk49 vblk49;
                         };
                     }
@@ -1043,70 +1023,70 @@ fn m_resolve_hold__26(e_232: *Engine, cfg_233: *const Tables) bool {
         return rt(bool, false);
     }
 }
-fn m_press__27(e_239: *Engine, cfg_240: *const Tables, k_241: u16) bool {
+fn m_press__27(e_219: *Engine, cfg_220: *const Tables, k_221: u16) bool {
     if (comptime safe_mode) {
-        if (!(m_key_ok_11(k_241))) @panic("precondition failed");
+        if (!(m_key_ok_11(k_221))) @panic("precondition failed");
     }
     {
-        const a_244: u16 = m_lookup_16(e_239, cfg_240, k_241);
-        const i_245: usize = @as(usize, @intCast(k_241));
-        if ((a_244 == rt(u16, 0))) {
+        const a_224: u16 = m_lookup_16(e_219, cfg_220, k_221);
+        const i_225: usize = @as(usize, @intCast(k_221));
+        if ((a_224 == rt(u16, 0))) {
             {
-                const iblk50_1: usize = i_245;
+                const iblk50_1: usize = i_225;
                 const vblk50: Held = Held{ .state = HeldState.leaf, .leaf = rt(u16, 65535), .mask = rt(u8, 0) };
                 if (comptime safe_mode) {
                     if (mneg(iblk50_1) or iblk50_1 >= 768) @panic("index out of bounds");
                 }
-                e_239.*.held[@as(usize, @intCast(iblk50_1))] = vblk50;
+                e_219.*.held[@as(usize, @intCast(iblk50_1))] = vblk50;
             }
-            return m_out_press__13(e_239, k_241);
+            return m_out_press__13(e_219, k_221);
         } else {
-            if (std.meta.eql((m_action_at_9(cfg_240, a_244)).tag, Tag.tap_hold)) {
+            if (std.meta.eql((m_action_at_9(cfg_220, a_224)).tag, Tag.tap_hold)) {
                 {
-                    const iblk51_1: usize = i_245;
+                    const iblk51_1: usize = i_225;
                     const vblk51: Held = Held{ .state = HeldState.pending, .leaf = rt(u16, 0), .mask = rt(u8, 0) };
                     if (comptime safe_mode) {
                         if (mneg(iblk51_1) or iblk51_1 >= 768) @panic("index out of bounds");
                     }
-                    e_239.*.held[@as(usize, @intCast(iblk51_1))] = vblk51;
+                    e_219.*.held[@as(usize, @intCast(iblk51_1))] = vblk51;
                 }
                 {
-                    const vblk52: ?Pending = @as(?Pending, Pending{ .key = k_241, .deadline = m_sat_add_6(m_sat_add_6((e_239.*).now, @as(u64, @intCast((cfg_240.*).hold_ms))), rt(u64, 1)), .action = a_244 });
-                    e_239.*.pending = vblk52;
+                    const vblk52: ?Pending = @as(?Pending, Pending{ .key = k_221, .deadline = m_sat_add_6(m_sat_add_6((e_219.*).now, @as(u64, @intCast((cfg_220.*).hold_ms))), rt(u64, 1)), .act = a_224 });
+                    e_219.*.pending = vblk52;
                 }
                 return rt(bool, true);
             } else {
                 {
-                    const leaf_246: u16 = m_resolve_18(e_239, cfg_240, a_244);
-                    if (std.meta.eql((m_action_at_9(cfg_240, leaf_246)).tag, Tag.macro)) {
+                    const leaf_226: u16 = m_resolve_18(e_219, cfg_220, a_224);
+                    if (std.meta.eql((m_action_at_9(cfg_220, leaf_226)).tag, Tag.macro)) {
                         {
-                            const iblk53_1: usize = i_245;
+                            const iblk53_1: usize = i_225;
                             const vblk53: Held = Held{ .state = HeldState.leaf, .leaf = rt(u16, 0), .mask = rt(u8, 0) };
                             if (comptime safe_mode) {
                                 if (mneg(iblk53_1) or iblk53_1 >= 768) @panic("index out of bounds");
                             }
-                            e_239.*.held[@as(usize, @intCast(iblk53_1))] = vblk53;
+                            e_219.*.held[@as(usize, @intCast(iblk53_1))] = vblk53;
                         }
-                        return m_run_macro__25(e_239, cfg_240, leaf_246, rt(u16, 0));
+                        return m_run_macro__25(e_219, cfg_220, leaf_226, rt(u16, 0));
                     } else {
                         {
-                            const iblk54_1: usize = i_245;
-                            const vblk54: Held = Held{ .state = HeldState.leaf, .leaf = leaf_246, .mask = rt(u8, 0) };
+                            const iblk54_1: usize = i_225;
+                            const vblk54: Held = Held{ .state = HeldState.leaf, .leaf = leaf_226, .mask = rt(u8, 0) };
                             if (comptime safe_mode) {
                                 if (mneg(iblk54_1) or iblk54_1 >= 768) @panic("index out of bounds");
                             }
-                            e_239.*.held[@as(usize, @intCast(iblk54_1))] = vblk54;
+                            e_219.*.held[@as(usize, @intCast(iblk54_1))] = vblk54;
                         }
                         _ = blk55: {
                             {
-                                const mask_247: u8 = m_leaf_down__23(e_239, cfg_240, k_241, leaf_246);
+                                const mask_227: u8 = m_leaf_down__23(e_219, cfg_220, k_221, leaf_226);
                                 break :blk55 blk56: {
-                                    const iblk56_1: usize = i_245;
-                                    const vblk56: u8 = mask_247;
+                                    const iblk56_1: usize = i_225;
+                                    const vblk56: u8 = mask_227;
                                     if (comptime safe_mode) {
                                         if (mneg(iblk56_1) or iblk56_1 >= 768) @panic("index out of bounds");
                                     }
-                                    e_239.*.held[@as(usize, @intCast(iblk56_1))].mask = vblk56;
+                                    e_219.*.held[@as(usize, @intCast(iblk56_1))].mask = vblk56;
                                     break :blk56 vblk56;
                                 };
                             }
@@ -1118,36 +1098,36 @@ fn m_press__27(e_239: *Engine, cfg_240: *const Tables, k_241: u16) bool {
         }
     }
 }
-fn m_release__28(e_248: *Engine, cfg_249: *const Tables, k_250: u16) bool {
+fn m_release__28(e_228: *Engine, cfg_229: *const Tables, k_230: u16) bool {
     if (comptime safe_mode) {
-        if (!(m_key_ok_11(k_250))) @panic("precondition failed");
+        if (!(m_key_ok_11(k_230))) @panic("precondition failed");
     }
     {
-        const i_253: usize = @as(usize, @intCast(k_250));
-        const h_254: Held = maget(&((e_248.*).held), i_253);
+        const i_233: usize = @as(usize, @intCast(k_230));
+        const h_234: Held = maget(&((e_228.*).held), i_233);
         {
-            const iblk57_1: usize = i_253;
+            const iblk57_1: usize = i_233;
             const vblk57: Held = Held{ .state = HeldState.up, .leaf = rt(u16, 0), .mask = rt(u8, 0) };
             if (comptime safe_mode) {
                 if (mneg(iblk57_1) or iblk57_1 >= 768) @panic("index out of bounds");
             }
-            e_248.*.held[@as(usize, @intCast(iblk57_1))] = vblk57;
+            e_228.*.held[@as(usize, @intCast(iblk57_1))] = vblk57;
         }
-        switch ((h_254).state) {
+        switch ((h_234).state) {
             .up => {
                 return rt(bool, false);
             },
             .pending => {
-                if ((e_248.*).pending) |p_255| {
-                    if (((p_255).key == k_250)) {
+                if ((e_228.*).pending) |p_235| {
+                    if (((p_235).key == k_230)) {
                         {
                             const vblk58: ?Pending = @as(?Pending, null);
-                            e_248.*.pending = vblk58;
+                            e_228.*.pending = vblk58;
                         }
                         {
-                            const tap_256: u16 = m_resolve_18(e_248, cfg_249, (m_action_at_9(cfg_249, (p_255).action)).a);
-                            const mask_257: u8 = m_leaf_down__23(e_248, cfg_249, k_250, tap_256);
-                            return m_leaf_up__24(e_248, cfg_249, k_250, tap_256, mask_257);
+                            const tap_236: u16 = m_resolve_18(e_228, cfg_229, (m_action_at_9(cfg_229, (p_235).act)).a);
+                            const mask_237: u8 = m_leaf_down__23(e_228, cfg_229, k_230, tap_236);
+                            return m_leaf_up__24(e_228, cfg_229, k_230, tap_236, mask_237);
                         }
                     } else {
                         return rt(bool, false);
@@ -1157,61 +1137,61 @@ fn m_release__28(e_248: *Engine, cfg_249: *const Tables, k_250: u16) bool {
                 }
             },
             .leaf => {
-                if (((h_254).leaf == rt(u16, 65535))) {
-                    return m_out_release__14(e_248, k_250);
+                if (((h_234).leaf == rt(u16, 65535))) {
+                    return m_out_release__14(e_228, k_230);
                 } else {
-                    return m_leaf_up__24(e_248, cfg_249, k_250, (h_254).leaf, (h_254).mask);
+                    return m_leaf_up__24(e_228, cfg_229, k_230, (h_234).leaf, (h_234).mask);
                 }
             },
         }
     }
 }
-fn m_advance_29(e_258: *Engine, cfg_259: *const Tables, t_260: u64) void {
+fn m_advance_29(e_238: *Engine, cfg_239: *const Tables, t_240: u64) void {
     _ = blk59: {
-        _ = (if ((t_260 > (e_258.*).now)) blk60: {
+        _ = (if ((t_240 > (e_238.*).now)) blk60: {
             {
-                const vblk61: u64 = t_260;
-                e_258.*.now = vblk61;
+                const vblk61: u64 = t_240;
+                e_238.*.now = vblk61;
             }
             break :blk60 rt(bool, true);
         } else rt(bool, false));
-        _ = (if ((e_258.*).pending) |p_263| (if (((e_258.*).now >= (p_263).deadline)) m_resolve_hold__26(e_258, cfg_259) else rt(bool, false)) else rt(bool, false));
+        _ = (if ((e_238.*).pending) |p_243| (if (((e_238.*).now >= (p_243).deadline)) m_resolve_hold__26(e_238, cfg_239) else rt(bool, false)) else rt(bool, false));
         {
-            var i_264: u8 = rt(u8, 0);
-            _ = &i_264;
+            var i_244: u8 = rt(u8, 0);
+            _ = &i_244;
             {
-                var __265: usize = rt(usize, 0);
-                const _hi268: usize = (if (((e_258.*).delayed_len == rt(u8, 0))) rt(usize, 0) else rt(usize, 17));
+                var __245: usize = rt(usize, 0);
+                const _hi248: usize = (if (((e_238.*).delayed_len == rt(u8, 0))) rt(usize, 0) else rt(usize, 17));
                 if (comptime safe_mode) {
-                    if (_hi268 > __265 and @as(i128, _hi268) - @as(i128, __265) > 17) @panic("loop bound exceeded");
+                    if (_hi248 > __245 and @as(i128, _hi248) - @as(i128, __245) > 17) @panic("loop bound exceeded");
                 }
-                while (__265 < _hi268) : (__265 += 1) {
+                while (__245 < _hi248) : (__245 += 1) {
                     _ = blk62: {
-                        if (((i_264 < (e_258.*).delayed_len) and (@as(usize, @intCast(i_264)) < rt(usize, 8)))) {
+                        if (((i_244 < (e_238.*).delayed_len) and (@as(usize, @intCast(i_244)) < rt(usize, 8)))) {
                             {
-                                const d_266: Delayed = maget(&((e_258.*).delayed), @as(usize, @intCast(i_264)));
-                                if (((d_266).due <= (e_258.*).now)) {
+                                const d_246: Delayed = maget(&((e_238.*).delayed), @as(usize, @intCast(i_244)));
+                                if (((d_246).due <= (e_238.*).now)) {
                                     {
-                                        const last_267: u8 = ((e_258.*).delayed_len - rt(u8, 1));
-                                        _ = (if ((@as(usize, @intCast(last_267)) < rt(usize, 8))) blk63: {
-                                            const iblk63_1: usize = @as(usize, @intCast(i_264));
-                                            const vblk63: Delayed = maget(&((e_258.*).delayed), @as(usize, @intCast(last_267)));
+                                        const last_247: u8 = ((e_238.*).delayed_len - rt(u8, 1));
+                                        _ = (if ((@as(usize, @intCast(last_247)) < rt(usize, 8))) blk63: {
+                                            const iblk63_1: usize = @as(usize, @intCast(i_244));
+                                            const vblk63: Delayed = maget(&((e_238.*).delayed), @as(usize, @intCast(last_247)));
                                             if (comptime safe_mode) {
                                                 if (mneg(iblk63_1) or iblk63_1 >= 8) @panic("index out of bounds");
                                             }
-                                            e_258.*.delayed[@as(usize, @intCast(iblk63_1))] = vblk63;
+                                            e_238.*.delayed[@as(usize, @intCast(iblk63_1))] = vblk63;
                                             break :blk63 vblk63;
-                                        } else d_266);
+                                        } else d_246);
                                         {
-                                            const vblk64: u8 = last_267;
-                                            e_258.*.delayed_len = vblk64;
+                                            const vblk64: u8 = last_247;
+                                            e_238.*.delayed_len = vblk64;
                                         }
-                                        break :blk62 m_run_macro__25(e_258, cfg_259, (d_266).action, (d_266).step);
+                                        break :blk62 m_run_macro__25(e_238, cfg_239, (d_246).act, (d_246).step);
                                     }
                                 } else {
                                     {
-                                        const vblk65: u8 = (i_264 + rt(u8, 1));
-                                        i_264 = vblk65;
+                                        const vblk65: u8 = (i_244 + rt(u8, 1));
+                                        i_244 = vblk65;
                                     }
                                     break :blk62 rt(bool, true);
                                 }
@@ -1226,26 +1206,26 @@ fn m_advance_29(e_258: *Engine, cfg_259: *const Tables, t_260: u64) void {
         }
     };
 }
-fn m_escape_held_30(e_269: *const Engine, cfg_270: *const Tables) bool {
+fn m_escape_held_30(e_249: *const Engine, cfg_250: *const Tables) bool {
     {
-        var all_down_272: bool = rt(bool, true);
-        _ = &all_down_272;
+        var all_down_252: bool = rt(bool, true);
+        _ = &all_down_252;
         {
-            var i_273: usize = rt(usize, 0);
-            const _hi275: usize = m_upto_8(@as(usize, @intCast(((cfg_270.*).escape).len)), rt(usize, 4));
+            var i_253: usize = rt(usize, 0);
+            const _hi255: usize = m_upto_8(@as(usize, @intCast(((cfg_250.*).escape).len)), rt(usize, 4));
             if (comptime safe_mode) {
-                if (_hi275 > i_273 and @as(i128, _hi275) - @as(i128, i_273) > 4) @panic("loop bound exceeded");
+                if (_hi255 > i_253 and @as(i128, _hi255) - @as(i128, i_253) > 4) @panic("loop bound exceeded");
             }
-            while (i_273 < _hi275) : (i_273 += 1) {
+            while (i_253 < _hi255) : (i_253 += 1) {
                 _ = blk66: {
                     {
-                        const k_274: u16 = m_pool_at_10(cfg_270, (cfg_270.*).escape, @as(u16, @intCast(i_273)));
-                        if ((m_key_ok_11(k_274) and maget(&((e_269.*).phys), @as(usize, @intCast(k_274))))) {
+                        const k_254: u16 = m_pool_at_10(cfg_250, (cfg_250.*).escape, @as(u16, @intCast(i_253)));
+                        if ((m_key_ok_11(k_254) and maget(&((e_249.*).phys), @as(usize, @intCast(k_254))))) {
                             break :blk66 rt(bool, true);
                         } else {
                             {
                                 const vblk67: bool = rt(bool, false);
-                                all_down_272 = vblk67;
+                                all_down_252 = vblk67;
                             }
                             break :blk66 rt(bool, true);
                         }
@@ -1253,21 +1233,21 @@ fn m_escape_held_30(e_269: *const Engine, cfg_270: *const Tables) bool {
                 };
             }
         }
-        return all_down_272;
+        return all_down_252;
     }
 }
-fn m_release_all_31(e_276: *Engine) void {
+fn m_release_all_31(e_256: *Engine) void {
     _ = blk68: {
         {
-            var k_279: usize = rt(usize, 0);
-            const _hi280: usize = rt(usize, 768);
+            var k_259: usize = rt(usize, 0);
+            const _hi260: usize = rt(usize, 768);
             if (comptime safe_mode) {
-                if (_hi280 > k_279 and @as(i128, _hi280) - @as(i128, k_279) > 768) @panic("loop bound exceeded");
+                if (_hi260 > k_259 and @as(i128, _hi260) - @as(i128, k_259) > 768) @panic("loop bound exceeded");
             }
-            while (k_279 < _hi280) : (k_279 += 1) {
+            while (k_259 < _hi260) : (k_259 += 1) {
                 _ = blk69: {
-                    if (((maget(&((e_276.*).count), k_279) > rt(u8, 0)) and (maget(&((e_276.*).supp), k_279) == rt(u8, 0)))) {
-                        break :blk69 m_emit__12(e_276, @as(u16, @intCast(k_279)), rt(bool, false));
+                    if (((maget(&((e_256.*).count), k_259) > rt(u8, 0)) and (maget(&((e_256.*).supp), k_259) == rt(u8, 0)))) {
+                        break :blk69 m_emit__12(e_256, @as(u16, @intCast(k_259)), rt(bool, false));
                     } else {
                         break :blk69 rt(bool, false);
                     }
@@ -1276,534 +1256,155 @@ fn m_release_all_31(e_276: *Engine) void {
         }
         {
             const vblk70: CountArr = @as(CountArr, @splat(rt(u8, 0)));
-            e_276.*.count = vblk70;
+            e_256.*.count = vblk70;
         }
         {
             const vblk71: CountArr = @as(CountArr, @splat(rt(u8, 0)));
-            e_276.*.supp = vblk71;
+            e_256.*.supp = vblk71;
         }
         {
             const vblk72: HeldArr = @as(HeldArr, @splat(Held{ .state = HeldState.up, .leaf = rt(u16, 0), .mask = rt(u8, 0) }));
-            e_276.*.held = vblk72;
+            e_256.*.held = vblk72;
         }
         {
-            const vblk73: u8 = rt(u8, 0);
-            e_276.*.stack_len = vblk73;
+            const vblk73: PhysArr = @as(PhysArr, @splat(rt(bool, false)));
+            e_256.*.phys = vblk73;
         }
         {
-            const vblk74: ?Pending = @as(?Pending, null);
-            e_276.*.pending = vblk74;
+            const vblk74: u16 = rt(u16, 0);
+            e_256.*.phys_n = vblk74;
         }
-        break :blk68 blk75: {
+        {
             const vblk75: u8 = rt(u8, 0);
-            e_276.*.delayed_len = vblk75;
-            break :blk75 vblk75;
+            e_256.*.stack_len = vblk75;
+        }
+        {
+            const vblk76: ?Pending = @as(?Pending, null);
+            e_256.*.pending = vblk76;
+        }
+        break :blk68 blk77: {
+            const vblk77: u8 = rt(u8, 0);
+            e_256.*.delayed_len = vblk77;
+            break :blk77 vblk77;
         };
     };
 }
-fn m_feed_32(e_281: *Engine, cfg_282: *const Tables, code_283: u16, down_284: bool, t_285: u64) void {
-    _ = blk76: {
-        _ = m_advance_29(e_281, cfg_282, t_285);
-        if (m_key_ok_11(code_283)) {
+fn m_feed_32(e_261: *Engine, cfg_262: *const Tables, code_263: u16, down_264: bool, t_265: u64) void {
+    _ = blk78: {
+        _ = m_advance_29(e_261, cfg_262, t_265);
+        if (m_key_ok_11(code_263)) {
             {
-                const i_288: usize = @as(usize, @intCast(code_283));
-                if (down_284) {
-                    if (maget(&((e_281.*).phys), i_288)) {
-                        break :blk76 rt(bool, false);
+                const i_268: usize = @as(usize, @intCast(code_263));
+                if (down_264) {
+                    if (maget(&((e_261.*).phys), i_268)) {
+                        break :blk78 rt(bool, false);
                     } else {
                         {
-                            const iblk77_1: usize = i_288;
-                            const vblk77: bool = rt(bool, true);
+                            const iblk79_1: usize = i_268;
+                            const vblk79: bool = rt(bool, true);
                             if (comptime safe_mode) {
-                                if (mneg(iblk77_1) or iblk77_1 >= 768) @panic("index out of bounds");
+                                if (mneg(iblk79_1) or iblk79_1 >= 768) @panic("index out of bounds");
                             }
-                            e_281.*.phys[@as(usize, @intCast(iblk77_1))] = vblk77;
+                            e_261.*.phys[@as(usize, @intCast(iblk79_1))] = vblk79;
                         }
-                        _ = (if (((e_281.*).phys_n < rt(u16, 65535))) blk78: {
-                            const vblk78: u16 = ((e_281.*).phys_n + rt(u16, 1));
-                            e_281.*.phys_n = vblk78;
-                            break :blk78 vblk78;
+                        _ = (if (((e_261.*).phys_n < rt(u16, 65535))) blk80: {
+                            const vblk80: u16 = ((e_261.*).phys_n + rt(u16, 1));
+                            e_261.*.phys_n = vblk80;
+                            break :blk80 vblk80;
                         } else rt(u16, 0));
-                        if (m_escape_held_30(e_281, cfg_282)) {
-                            _ = m_release_all_31(e_281);
+                        if (m_escape_held_30(e_261, cfg_262)) {
+                            _ = m_release_all_31(e_261);
                             {
-                                const vblk79: bool = rt(bool, true);
-                                e_281.*.escaped = vblk79;
+                                const vblk81: bool = rt(bool, true);
+                                e_261.*.escaped = vblk81;
                             }
-                            break :blk76 rt(bool, true);
+                            break :blk78 rt(bool, true);
                         } else {
-                            _ = (if ((e_281.*).pending) |p_289| (if (((p_289).key != code_283)) m_resolve_hold__26(e_281, cfg_282) else rt(bool, false)) else rt(bool, false));
-                            break :blk76 m_press__27(e_281, cfg_282, code_283);
+                            _ = (if ((e_261.*).pending) |p_269| (if (((p_269).key != code_263)) m_resolve_hold__26(e_261, cfg_262) else rt(bool, false)) else rt(bool, false));
+                            break :blk78 m_press__27(e_261, cfg_262, code_263);
                         }
                     }
                 } else {
-                    if (maget(&((e_281.*).phys), i_288)) {
+                    if (maget(&((e_261.*).phys), i_268)) {
                         {
-                            const iblk80_1: usize = i_288;
-                            const vblk80: bool = rt(bool, false);
+                            const iblk82_1: usize = i_268;
+                            const vblk82: bool = rt(bool, false);
                             if (comptime safe_mode) {
-                                if (mneg(iblk80_1) or iblk80_1 >= 768) @panic("index out of bounds");
+                                if (mneg(iblk82_1) or iblk82_1 >= 768) @panic("index out of bounds");
                             }
-                            e_281.*.phys[@as(usize, @intCast(iblk80_1))] = vblk80;
+                            e_261.*.phys[@as(usize, @intCast(iblk82_1))] = vblk82;
                         }
-                        _ = (if (((e_281.*).phys_n > rt(u16, 0))) blk81: {
-                            const vblk81: u16 = ((e_281.*).phys_n - rt(u16, 1));
-                            e_281.*.phys_n = vblk81;
-                            break :blk81 vblk81;
+                        _ = (if (((e_261.*).phys_n > rt(u16, 0))) blk83: {
+                            const vblk83: u16 = ((e_261.*).phys_n - rt(u16, 1));
+                            e_261.*.phys_n = vblk83;
+                            break :blk83 vblk83;
                         } else rt(u16, 0));
-                        break :blk76 m_release__28(e_281, cfg_282, code_283);
+                        break :blk78 m_release__28(e_261, cfg_262, code_263);
                     } else {
-                        break :blk76 rt(bool, false);
+                        break :blk78 rt(bool, false);
                     }
                 }
             }
         } else {
-            break :blk76 rt(bool, false);
+            break :blk78 rt(bool, false);
         }
     };
 }
-fn m_touch_33(e_290: *Engine, cfg_291: *const Tables, t_292: u64) void {
-    _ = blk82: {
-        _ = m_advance_29(e_290, cfg_291, t_292);
-        break :blk82 m_resolve_hold__26(e_290, cfg_291);
+fn m_touch_33(e_270: *Engine, cfg_271: *const Tables, t_272: u64) void {
+    _ = blk84: {
+        _ = m_advance_29(e_270, cfg_271, t_272);
+        break :blk84 m_resolve_hold__26(e_270, cfg_271);
     };
 }
-fn m_focus_34(e_295: *Engine, cfg_296: *const Tables, app_297: u8) void {
-    _ = blk83: {
-        if ((app_297 < (cfg_296.*).app_count)) {
-            {
-                const vblk84: u8 = app_297;
-                e_295.*.app = vblk84;
-            }
-            break :blk83 rt(bool, true);
-        } else {
-            break :blk83 rt(bool, false);
-        }
-    };
-}
-fn m_forget_phys_35(e_300: *Engine) void {
+fn m_focus_34(e_275: *Engine, cfg_276: *const Tables, app_277: u8) void {
     _ = blk85: {
-        {
-            const vblk86: PhysArr = @as(PhysArr, @splat(rt(bool, false)));
-            e_300.*.phys = vblk86;
-        }
-        break :blk85 blk87: {
-            const vblk87: u16 = rt(u16, 0);
-            e_300.*.phys_n = vblk87;
-            break :blk87 vblk87;
-        };
-    };
-}
-fn m_clear_out_36(e_303: *Engine) void {
-    _ = blk88: {
-        break :blk88 blk89: {
-            const vblk89: u16 = rt(u16, 0);
-            e_303.*.out_len = vblk89;
-            break :blk89 vblk89;
-        };
-    };
-}
-fn m_idle_37(e_306: *const Engine) bool {
-    return (((e_306.*).phys_n == rt(u16, 0)) and (std.meta.eql((e_306.*).pending, @as(?Pending, null)) and (((e_306.*).delayed_len == rt(u8, 0)) and ((e_306.*).stack_len == rt(u8, 0)))));
-}
-fn m_deadline_38(e_308: *const Engine) ?u64 {
-    {
-        var d_310: ?u64 = (if ((e_308.*).pending) |p_311| @as(?u64, (p_311).deadline) else @as(?u64, null));
-        _ = &d_310;
-        {
-            var i_312: usize = rt(usize, 0);
-            const _hi315: usize = m_upto_8(@as(usize, @intCast((e_308.*).delayed_len)), rt(usize, 8));
-            if (comptime safe_mode) {
-                if (_hi315 > i_312 and @as(i128, _hi315) - @as(i128, i_312) > 8) @panic("loop bound exceeded");
+        if ((app_277 < (cfg_276.*).app_count)) {
+            {
+                const vblk86: u8 = app_277;
+                e_275.*.app = vblk86;
             }
-            while (i_312 < _hi315) : (i_312 += 1) {
-                _ = blk90: {
+            break :blk85 rt(bool, true);
+        } else {
+            break :blk85 rt(bool, false);
+        }
+    };
+}
+fn m_clear_out_35(e_280: *Engine) void {
+    _ = blk87: {
+        break :blk87 blk88: {
+            const vblk88: u16 = rt(u16, 0);
+            e_280.*.out_len = vblk88;
+            break :blk88 vblk88;
+        };
+    };
+}
+fn m_idle_36(e_283: *const Engine) bool {
+    return (((e_283.*).phys_n == rt(u16, 0)) and (std.meta.eql((e_283.*).pending, @as(?Pending, null)) and (((e_283.*).delayed_len == rt(u8, 0)) and ((e_283.*).stack_len == rt(u8, 0)))));
+}
+fn m_deadline_37(e_285: *const Engine) ?u64 {
+    {
+        var d_287: ?u64 = (if ((e_285.*).pending) |p_288| @as(?u64, (p_288).deadline) else @as(?u64, null));
+        _ = &d_287;
+        {
+            var i_289: usize = rt(usize, 0);
+            const _hi292: usize = m_upto_8(@as(usize, @intCast((e_285.*).delayed_len)), rt(usize, 8));
+            if (comptime safe_mode) {
+                if (_hi292 > i_289 and @as(i128, _hi292) - @as(i128, i_289) > 8) @panic("loop bound exceeded");
+            }
+            while (i_289 < _hi292) : (i_289 += 1) {
+                _ = blk89: {
                     {
-                        const due_313: u64 = (maget(&((e_308.*).delayed), i_312)).due;
-                        break :blk90 blk91: {
-                            const vblk91: ?u64 = (if (d_310) |x_314| (if ((due_313 < x_314)) @as(?u64, due_313) else d_310) else @as(?u64, due_313));
-                            d_310 = vblk91;
-                            break :blk91 vblk91;
+                        const due_290: u64 = (maget(&((e_285.*).delayed), i_289)).due;
+                        break :blk89 blk90: {
+                            const vblk90: ?u64 = (if (d_287) |x_291| (if ((due_290 < x_291)) @as(?u64, due_290) else d_287) else @as(?u64, due_290));
+                            d_287 = vblk90;
+                            break :blk90 vblk90;
                         };
                     }
                 };
             }
         }
-        return d_310;
-    }
-}
-fn m_machine_config_39() Tables {
-    {
-        var t_317: Tables = Tables{ .layers = @as(Layers, @splat(@as(LayerRow, @splat(rt(u16, 0))))), .layer_count = rt(u8, 2), .app_count = rt(u8, 1), .actions = @as(Actions, @splat(Action{ .tag = Tag.none, .key = rt(u16, 0), .list = Span{ .start = rt(u16, 0), .len = rt(u16, 0) }, .mods = Span{ .start = rt(u16, 0), .len = rt(u16, 0) }, .a = rt(u16, 0), .b = rt(u16, 0), .layer = rt(u8, 0) })), .action_count = rt(u16, 9), .pool = @as(Pool, @splat(rt(u16, 0))), .pool_len = rt(u16, 5), .cases = @as(Cases, @splat(Case{ .app = rt(u8, 0), .action = rt(u16, 0) })), .case_count = rt(u16, 0), .steps = @as(Steps, @splat(Step{ .action = rt(u16, 0), .ms = rt(u16, 0) })), .step_count = rt(u16, 0), .hold_ms = rt(u32, 200), .escape = Span{ .start = rt(u16, 3), .len = rt(u16, 2) } };
-        _ = &t_317;
-        {
-            const iblk92_1: usize = rt(usize, 1);
-            const vblk92: Action = Action{ .tag = Tag.key, .key = rt(u16, 5), .list = Span{ .start = rt(u16, 0), .len = rt(u16, 0) }, .mods = Span{ .start = rt(u16, 0), .len = rt(u16, 0) }, .a = rt(u16, 0), .b = rt(u16, 0), .layer = rt(u8, 0) };
-            if (comptime safe_mode) {
-                if (mneg(iblk92_1) or iblk92_1 >= 512) @panic("index out of bounds");
-            }
-            t_317.actions[@as(usize, @intCast(iblk92_1))] = vblk92;
-        }
-        {
-            const iblk93_1: usize = rt(usize, 2);
-            const vblk93: Action = Action{ .tag = Tag.key, .key = rt(u16, 6), .list = Span{ .start = rt(u16, 0), .len = rt(u16, 0) }, .mods = Span{ .start = rt(u16, 0), .len = rt(u16, 0) }, .a = rt(u16, 0), .b = rt(u16, 0), .layer = rt(u8, 0) };
-            if (comptime safe_mode) {
-                if (mneg(iblk93_1) or iblk93_1 >= 512) @panic("index out of bounds");
-            }
-            t_317.actions[@as(usize, @intCast(iblk93_1))] = vblk93;
-        }
-        {
-            const iblk94_1: usize = rt(usize, 3);
-            const vblk94: Action = Action{ .tag = Tag.key, .key = rt(u16, 7), .list = Span{ .start = rt(u16, 0), .len = rt(u16, 0) }, .mods = Span{ .start = rt(u16, 0), .len = rt(u16, 0) }, .a = rt(u16, 0), .b = rt(u16, 0), .layer = rt(u8, 0) };
-            if (comptime safe_mode) {
-                if (mneg(iblk94_1) or iblk94_1 >= 512) @panic("index out of bounds");
-            }
-            t_317.actions[@as(usize, @intCast(iblk94_1))] = vblk94;
-        }
-        {
-            const iblk95_1: usize = rt(usize, 4);
-            const vblk95: Action = Action{ .tag = Tag.key, .key = rt(u16, 8), .list = Span{ .start = rt(u16, 0), .len = rt(u16, 0) }, .mods = Span{ .start = rt(u16, 0), .len = rt(u16, 0) }, .a = rt(u16, 0), .b = rt(u16, 0), .layer = rt(u8, 0) };
-            if (comptime safe_mode) {
-                if (mneg(iblk95_1) or iblk95_1 >= 512) @panic("index out of bounds");
-            }
-            t_317.actions[@as(usize, @intCast(iblk95_1))] = vblk95;
-        }
-        {
-            const iblk96_1: usize = rt(usize, 5);
-            const vblk96: Action = Action{ .tag = Tag.tap_hold, .key = rt(u16, 0), .list = Span{ .start = rt(u16, 0), .len = rt(u16, 0) }, .mods = Span{ .start = rt(u16, 0), .len = rt(u16, 0) }, .a = rt(u16, 1), .b = rt(u16, 2), .layer = rt(u8, 0) };
-            if (comptime safe_mode) {
-                if (mneg(iblk96_1) or iblk96_1 >= 512) @panic("index out of bounds");
-            }
-            t_317.actions[@as(usize, @intCast(iblk96_1))] = vblk96;
-        }
-        {
-            const iblk97_1: usize = rt(usize, 6);
-            const vblk97: Action = Action{ .tag = Tag.tap_hold, .key = rt(u16, 0), .list = Span{ .start = rt(u16, 0), .len = rt(u16, 0) }, .mods = Span{ .start = rt(u16, 0), .len = rt(u16, 0) }, .a = rt(u16, 3), .b = rt(u16, 4), .layer = rt(u8, 0) };
-            if (comptime safe_mode) {
-                if (mneg(iblk97_1) or iblk97_1 >= 512) @panic("index out of bounds");
-            }
-            t_317.actions[@as(usize, @intCast(iblk97_1))] = vblk97;
-        }
-        {
-            const iblk98_1: usize = rt(usize, 7);
-            const vblk98: Action = Action{ .tag = Tag.while_held, .key = rt(u16, 9), .list = Span{ .start = rt(u16, 0), .len = rt(u16, 0) }, .mods = Span{ .start = rt(u16, 0), .len = rt(u16, 0) }, .a = rt(u16, 0), .b = rt(u16, 0), .layer = rt(u8, 1) };
-            if (comptime safe_mode) {
-                if (mneg(iblk98_1) or iblk98_1 >= 512) @panic("index out of bounds");
-            }
-            t_317.actions[@as(usize, @intCast(iblk98_1))] = vblk98;
-        }
-        {
-            const iblk99_1: usize = rt(usize, 8);
-            const vblk99: Action = Action{ .tag = Tag.unmod, .key = rt(u16, 0), .list = Span{ .start = rt(u16, 1), .len = rt(u16, 2) }, .mods = Span{ .start = rt(u16, 0), .len = rt(u16, 1) }, .a = rt(u16, 0), .b = rt(u16, 0), .layer = rt(u8, 0) };
-            if (comptime safe_mode) {
-                if (mneg(iblk99_1) or iblk99_1 >= 512) @panic("index out of bounds");
-            }
-            t_317.actions[@as(usize, @intCast(iblk99_1))] = vblk99;
-        }
-        {
-            const iblk100_1: usize = rt(usize, 0);
-            const vblk100: u16 = rt(u16, 9);
-            if (comptime safe_mode) {
-                if (mneg(iblk100_1) or iblk100_1 >= 1024) @panic("index out of bounds");
-            }
-            t_317.pool[@as(usize, @intCast(iblk100_1))] = vblk100;
-        }
-        {
-            const iblk101_1: usize = rt(usize, 1);
-            const vblk101: u16 = rt(u16, 6);
-            if (comptime safe_mode) {
-                if (mneg(iblk101_1) or iblk101_1 >= 1024) @panic("index out of bounds");
-            }
-            t_317.pool[@as(usize, @intCast(iblk101_1))] = vblk101;
-        }
-        {
-            const iblk102_1: usize = rt(usize, 2);
-            const vblk102: u16 = rt(u16, 3);
-            if (comptime safe_mode) {
-                if (mneg(iblk102_1) or iblk102_1 >= 1024) @panic("index out of bounds");
-            }
-            t_317.pool[@as(usize, @intCast(iblk102_1))] = vblk102;
-        }
-        {
-            const iblk103_1: usize = rt(usize, 3);
-            const vblk103: u16 = rt(u16, 0);
-            if (comptime safe_mode) {
-                if (mneg(iblk103_1) or iblk103_1 >= 1024) @panic("index out of bounds");
-            }
-            t_317.pool[@as(usize, @intCast(iblk103_1))] = vblk103;
-        }
-        {
-            const iblk104_1: usize = rt(usize, 4);
-            const vblk104: u16 = rt(u16, 4);
-            if (comptime safe_mode) {
-                if (mneg(iblk104_1) or iblk104_1 >= 1024) @panic("index out of bounds");
-            }
-            t_317.pool[@as(usize, @intCast(iblk104_1))] = vblk104;
-        }
-        {
-            const iblk105_1: usize = rt(usize, 0);
-            const iblk105_2: usize = rt(usize, 0);
-            const vblk105: u16 = rt(u16, 5);
-            if (comptime safe_mode) {
-                if (mneg(iblk105_1) or iblk105_1 >= 16) @panic("index out of bounds");
-                if (mneg(iblk105_2) or iblk105_2 >= 768) @panic("index out of bounds");
-            }
-            t_317.layers[@as(usize, @intCast(iblk105_1))][@as(usize, @intCast(iblk105_2))] = vblk105;
-        }
-        {
-            const iblk106_1: usize = rt(usize, 0);
-            const iblk106_2: usize = rt(usize, 1);
-            const vblk106: u16 = rt(u16, 6);
-            if (comptime safe_mode) {
-                if (mneg(iblk106_1) or iblk106_1 >= 16) @panic("index out of bounds");
-                if (mneg(iblk106_2) or iblk106_2 >= 768) @panic("index out of bounds");
-            }
-            t_317.layers[@as(usize, @intCast(iblk106_1))][@as(usize, @intCast(iblk106_2))] = vblk106;
-        }
-        {
-            const iblk107_1: usize = rt(usize, 0);
-            const iblk107_2: usize = rt(usize, 2);
-            const vblk107: u16 = rt(u16, 7);
-            if (comptime safe_mode) {
-                if (mneg(iblk107_1) or iblk107_1 >= 16) @panic("index out of bounds");
-                if (mneg(iblk107_2) or iblk107_2 >= 768) @panic("index out of bounds");
-            }
-            t_317.layers[@as(usize, @intCast(iblk107_1))][@as(usize, @intCast(iblk107_2))] = vblk107;
-        }
-        {
-            const iblk108_1: usize = rt(usize, 1);
-            const iblk108_2: usize = rt(usize, 3);
-            const vblk108: u16 = rt(u16, 8);
-            if (comptime safe_mode) {
-                if (mneg(iblk108_1) or iblk108_1 >= 16) @panic("index out of bounds");
-                if (mneg(iblk108_2) or iblk108_2 >= 768) @panic("index out of bounds");
-            }
-            t_317.layers[@as(usize, @intCast(iblk108_1))][@as(usize, @intCast(iblk108_2))] = vblk108;
-        }
-        return t_317;
-    }
-}
-fn m_roder_init_40() RoderState {
-    return RoderState{ .e = m_engine_init_1(), .seen = @as(SeenArr, @splat(rt(bool, false))), .bad = rt(bool, false) };
-}
-fn m_observe__41(s_319: *RoderState, e_320: *const Engine) void {
-    _ = blk109: {
-        {
-            var i_323: usize = rt(usize, 0);
-            const _hi326: usize = rt(usize, 1024);
-            if (comptime safe_mode) {
-                if (_hi326 > i_323 and @as(i128, _hi326) - @as(i128, i_323) > 1024) @panic("loop bound exceeded");
-            }
-            while (i_323 < _hi326) : (i_323 += 1) {
-                _ = blk110: {
-                    {
-                        const o_324: Out = maget(&((e_320.*).out), i_323);
-                        const k_325: usize = @as(usize, @intCast((o_324).code));
-                        if ((i_323 >= @as(usize, @intCast((e_320.*).out_len)))) {
-                            break :blk110 rt(bool, false);
-                        } else {
-                            if ((k_325 < rt(usize, 768))) {
-                                if ((maget(&((s_319.*).seen), k_325) == (o_324).down)) {
-                                    {
-                                        const vblk111: bool = rt(bool, true);
-                                        s_319.*.bad = vblk111;
-                                    }
-                                    break :blk110 rt(bool, false);
-                                } else {
-                                    {
-                                        const iblk112_1: usize = k_325;
-                                        const vblk112: bool = (o_324).down;
-                                        if (comptime safe_mode) {
-                                            if (mneg(iblk112_1) or iblk112_1 >= 768) @panic("index out of bounds");
-                                        }
-                                        s_319.*.seen[@as(usize, @intCast(iblk112_1))] = vblk112;
-                                    }
-                                    break :blk110 rt(bool, true);
-                                }
-                            } else {
-                                {
-                                    const vblk113: bool = rt(bool, true);
-                                    s_319.*.bad = vblk113;
-                                }
-                                break :blk110 rt(bool, false);
-                            }
-                        }
-                    }
-                };
-            }
-        }
-        {
-            var e2_327: Engine = e_320.*;
-            _ = &e2_327;
-            _ = m_clear_out_36(&e2_327);
-            _ = (if ((e2_327).escaped) blk114: {
-                _ = m_forget_phys_35(&e2_327);
-                {
-                    const vblk115: bool = rt(bool, false);
-                    e2_327.escaped = vblk115;
-                }
-                break :blk114 rt(bool, true);
-            } else rt(bool, false));
-            break :blk109 blk116: {
-                const vblk116: Engine = e2_327;
-                s_319.*.e = vblk116;
-                break :blk116 vblk116;
-            };
-        }
-    };
-}
-fn m_phys_same_except_42(a_328: *const Engine, b_329: *const Engine, k_330: u16) bool {
-    return (((k_330 == rt(u16, 0)) or (maget(&((a_328.*).phys), rt(usize, 0)) == maget(&((b_329.*).phys), rt(usize, 0)))) and (((k_330 == rt(u16, 1)) or (maget(&((a_328.*).phys), rt(usize, 1)) == maget(&((b_329.*).phys), rt(usize, 1)))) and (((k_330 == rt(u16, 2)) or (maget(&((a_328.*).phys), rt(usize, 2)) == maget(&((b_329.*).phys), rt(usize, 2)))) and (((k_330 == rt(u16, 3)) or (maget(&((a_328.*).phys), rt(usize, 3)) == maget(&((b_329.*).phys), rt(usize, 3)))) and ((k_330 == rt(u16, 4)) or (maget(&((a_328.*).phys), rt(usize, 4)) == maget(&((b_329.*).phys), rt(usize, 4))))))));
-}
-fn m_press_key_43(s_332: *RoderState, k_333: u16) void {
-    if (comptime safe_mode) {
-        if (!((k_333 < rt(u16, 5)))) @panic("precondition failed");
-        if (!(m_roder_structural_inv_57(s_332))) @panic("precondition failed");
-    }
-    const old_s_335: RoderState = if (comptime safe_mode) s_332.* else undefined;
-    _ = &old_s_335;
-    _ = blk117: {
-        {
-            var e_336: Engine = (s_332.*).e;
-            _ = &e_336;
-            _ = m_feed_32(&e_336, &(m_machine_config_39()), k_333, rt(bool, true), ((s_332.*).e).now);
-            break :blk117 m_observe__41(s_332, &e_336);
-        }
-    };
-    if (comptime safe_mode) {
-        if (!(((((s_332.*).e).phys_n == rt(u16, 0)) or maget(&(((s_332.*).e).phys), @as(usize, @intCast(k_333)))))) @panic("postcondition failed");
-        if (!(((((s_332.*).e).phys_n == rt(u16, 0)) or m_phys_same_except_42(&((s_332.*).e), &((old_s_335).e), k_333)))) @panic("postcondition failed");
-    }
-}
-fn m_release_key_44(s_337: *RoderState, k_338: u16) void {
-    if (comptime safe_mode) {
-        if (!((k_338 < rt(u16, 5)))) @panic("precondition failed");
-        if (!(m_roder_structural_inv_57(s_337))) @panic("precondition failed");
-    }
-    const old_s_340: RoderState = if (comptime safe_mode) s_337.* else undefined;
-    _ = &old_s_340;
-    _ = blk118: {
-        {
-            var e_341: Engine = (s_337.*).e;
-            _ = &e_341;
-            _ = m_feed_32(&e_341, &(m_machine_config_39()), k_338, rt(bool, false), ((s_337.*).e).now);
-            break :blk118 m_observe__41(s_337, &e_341);
-        }
-    };
-    if (comptime safe_mode) {
-        if (!(!maget(&(((s_337.*).e).phys), @as(usize, @intCast(k_338))))) @panic("postcondition failed");
-        if (!(m_phys_same_except_42(&((s_337.*).e), &((old_s_340).e), k_338))) @panic("postcondition failed");
-    }
-}
-fn m_on_timeout_45(s_342: *RoderState) void {
-    if (comptime safe_mode) {
-        if (!(m_roder_structural_inv_57(s_342))) @panic("precondition failed");
-    }
-    const old_s_344: RoderState = if (comptime safe_mode) s_342.* else undefined;
-    _ = &old_s_344;
-    _ = blk119: {
-        {
-            var e_345: Engine = (s_342.*).e;
-            _ = &e_345;
-            _ = m_advance_29(&e_345, &(m_machine_config_39()), (if (m_deadline_38(&((s_342.*).e))) |d_346| d_346 else ((s_342.*).e).now));
-            break :blk119 m_observe__41(s_342, &e_345);
-        }
-    };
-    if (comptime safe_mode) {
-        if (!(m_phys_same_except_42(&((s_342.*).e), &((old_s_344).e), rt(u16, 5)))) @panic("postcondition failed");
-        if (!(((s_342.*).bad or std.meta.eql(((s_342.*).e).pending, @as(?Pending, null))))) @panic("postcondition failed");
-    }
-}
-fn m_on_touchpad_46(s_347: *RoderState) void {
-    if (comptime safe_mode) {
-        if (!(m_roder_structural_inv_57(s_347))) @panic("precondition failed");
-    }
-    const old_s_349: RoderState = if (comptime safe_mode) s_347.* else undefined;
-    _ = &old_s_349;
-    _ = blk120: {
-        {
-            var e_350: Engine = (s_347.*).e;
-            _ = &e_350;
-            _ = m_touch_33(&e_350, &(m_machine_config_39()), ((s_347.*).e).now);
-            break :blk120 m_observe__41(s_347, &e_350);
-        }
-    };
-    if (comptime safe_mode) {
-        if (!(m_phys_same_except_42(&((s_347.*).e), &((old_s_349).e), rt(u16, 5)))) @panic("postcondition failed");
-        if (!(((s_347.*).bad or std.meta.eql(((s_347.*).e).pending, @as(?Pending, null))))) @panic("postcondition failed");
-    }
-}
-fn m_b2u_47(b_351: bool) u8 {
-    if (b_351) {
-        return rt(u8, 1);
-    } else {
-        return rt(u8, 0);
-    }
-}
-fn m_held_is_48(e_353: *const Engine, k_354: u16, st_355: HeldState, leaf_356: u16, mask_357: u8) bool {
-    if (comptime safe_mode) {
-        if (!(m_key_ok_11(k_354))) @panic("precondition failed");
-    }
-    {
-        const h_359: Held = maget(&((e_353.*).held), @as(usize, @intCast(k_354)));
-        return (std.meta.eql((h_359).state, st_355) and (((h_359).leaf == leaf_356) and ((h_359).mask == mask_357)));
-    }
-}
-fn m_up_49(e_360: *const Engine, k_361: u16) bool {
-    if (comptime safe_mode) {
-        if (!(m_key_ok_11(k_361))) @panic("precondition failed");
-    }
-    return m_held_is_48(e_360, k_361, HeldState.up, rt(u16, 0), rt(u8, 0));
-}
-fn m_pend_on_50(e_363: *const Engine, k_364: u16, act_365: u16) bool {
-    if ((e_363.*).pending) |p_367| {
-        return (((p_367).key == k_364) and ((p_367).action == act_365));
-    } else {
-        return rt(bool, false);
-    }
-}
-fn m_hold_on_51(e_368: *const Engine, k_369: u16, leaf_370: u16) bool {
-    if (comptime safe_mode) {
-        if (!(m_key_ok_11(k_369))) @panic("precondition failed");
-    }
-    return m_held_is_48(e_368, k_369, HeldState.leaf, leaf_370, rt(u8, 0));
-}
-fn m_tap_hold_ok_52(e_372: *const Engine, k_373: u16, act_374: u16, hold_375: u16) bool {
-    if (comptime safe_mode) {
-        if (!(m_key_ok_11(k_373))) @panic("precondition failed");
-    }
-    return ((m_up_49(e_372, k_373) and (!maget(&((e_372.*).phys), @as(usize, @intCast(k_373))) and !m_pend_on_50(e_372, k_373, act_374))) or ((m_held_is_48(e_372, k_373, HeldState.pending, rt(u16, 0), rt(u8, 0)) and (maget(&((e_372.*).phys), @as(usize, @intCast(k_373))) and m_pend_on_50(e_372, k_373, act_374))) or (m_hold_on_51(e_372, k_373, hold_375) and (maget(&((e_372.*).phys), @as(usize, @intCast(k_373))) and !m_pend_on_50(e_372, k_373, act_374)))));
-}
-fn m_simple_ok_53(e_377: *const Engine, k_378: u16, leaf_379: u16) bool {
-    if (comptime safe_mode) {
-        if (!(m_key_ok_11(k_378))) @panic("precondition failed");
-    }
-    return ((maget(&((e_377.*).phys), @as(usize, @intCast(k_378))) == m_hold_on_51(e_377, k_378, leaf_379)) and (m_up_49(e_377, k_378) or m_hold_on_51(e_377, k_378, leaf_379)));
-}
-fn m_seen_ok_54(s_381: *const RoderState, k_382: usize) bool {
-    if (comptime safe_mode) {
-        if (!((k_382 < rt(usize, 768)))) @panic("precondition failed");
-    }
-    return (maget(&((s_381.*).seen), k_382) == ((maget(&(((s_381.*).e).count), k_382) > rt(u8, 0)) and (maget(&(((s_381.*).e).supp), k_382) == rt(u8, 0))));
-}
-fn m_app_matches_seen_55(s_384: *const RoderState) bool {
-    return (!(s_384.*).bad and (m_seen_ok_54(s_384, rt(usize, 0)) and (m_seen_ok_54(s_384, rt(usize, 1)) and (m_seen_ok_54(s_384, rt(usize, 2)) and (m_seen_ok_54(s_384, rt(usize, 3)) and (m_seen_ok_54(s_384, rt(usize, 4)) and (m_seen_ok_54(s_384, rt(usize, 5)) and (m_seen_ok_54(s_384, rt(usize, 6)) and (m_seen_ok_54(s_384, rt(usize, 7)) and (m_seen_ok_54(s_384, rt(usize, 8)) and m_seen_ok_54(s_384, rt(usize, 9))))))))))));
-}
-fn m_all_up_clean_56(s_386: *const RoderState) bool {
-    {
-        const e_388: Engine = (s_386.*).e;
-        return (((e_388).phys_n > rt(u16, 0)) or (std.meta.eql((e_388).pending, @as(?Pending, null)) and (((e_388).stack_len == rt(u8, 0)) and (!maget(&((s_386.*).seen), rt(usize, 5)) and (!maget(&((s_386.*).seen), rt(usize, 6)) and (!maget(&((s_386.*).seen), rt(usize, 7)) and (!maget(&((s_386.*).seen), rt(usize, 8)) and (!maget(&((s_386.*).seen), rt(usize, 9)) and (!maget(&((s_386.*).seen), rt(usize, 3)) and !maget(&((s_386.*).seen), rt(usize, 4)))))))))));
-    }
-}
-fn m_roder_structural_inv_57(s_389: *const RoderState) bool {
-    {
-        const e_391: Engine = (s_389.*).e;
-        const x_self_392: bool = m_hold_on_51(&e_391, rt(u16, 3), rt(u16, 65535));
-        const x_unmod_393: bool = m_held_is_48(&e_391, rt(u16, 3), HeldState.leaf, rt(u16, 8), rt(u8, 1));
-        const m_on_394: bool = m_hold_on_51(&e_391, rt(u16, 2), rt(u16, 7));
-        const t_hold_395: bool = m_hold_on_51(&e_391, rt(u16, 0), rt(u16, 2));
-        const s_hold_396: bool = m_hold_on_51(&e_391, rt(u16, 1), rt(u16, 4));
-        return (m_tap_hold_ok_52(&e_391, rt(u16, 0), rt(u16, 5), rt(u16, 2)) and (m_tap_hold_ok_52(&e_391, rt(u16, 1), rt(u16, 6), rt(u16, 4)) and (m_simple_ok_53(&e_391, rt(u16, 2), rt(u16, 7)) and ((maget(&((e_391).phys), rt(usize, 3)) == (x_self_392 or x_unmod_393)) and ((m_up_49(&e_391, rt(u16, 3)) or (x_self_392 or x_unmod_393)) and (m_simple_ok_53(&e_391, rt(u16, 4), rt(u16, 65535)) and ((if ((e_391).pending) |_| (m_pend_on_50(&e_391, rt(u16, 0), rt(u16, 5)) or m_pend_on_50(&e_391, rt(u16, 1), rt(u16, 6))) else rt(bool, true)) and (m_up_49(&e_391, rt(u16, 5)) and (m_up_49(&e_391, rt(u16, 6)) and (m_up_49(&e_391, rt(u16, 7)) and (m_up_49(&e_391, rt(u16, 8)) and (m_up_49(&e_391, rt(u16, 9)) and (!maget(&((e_391).phys), rt(usize, 5)) and (!maget(&((e_391).phys), rt(usize, 6)) and (!maget(&((e_391).phys), rt(usize, 7)) and (!maget(&((e_391).phys), rt(usize, 8)) and (!maget(&((e_391).phys), rt(usize, 9)) and (((e_391).phys_n == @as(u16, @intCast(((((m_b2u_47(maget(&((e_391).phys), rt(usize, 0))) + m_b2u_47(maget(&((e_391).phys), rt(usize, 1)))) + m_b2u_47(maget(&((e_391).phys), rt(usize, 2)))) + m_b2u_47(maget(&((e_391).phys), rt(usize, 3)))) + m_b2u_47(maget(&((e_391).phys), rt(usize, 4))))))) and (((e_391).stack_len == m_b2u_47(m_on_394)) and ((if (m_on_394) (((maget(&((e_391).stack), rt(usize, 0))).key == rt(u16, 2)) and ((maget(&((e_391).stack), rt(usize, 0))).layer == rt(u8, 1))) else rt(bool, true)) and ((maget(&((e_391).count), rt(usize, 0)) == rt(u8, 0)) and ((maget(&((e_391).count), rt(usize, 1)) == rt(u8, 0)) and ((maget(&((e_391).count), rt(usize, 2)) == rt(u8, 0)) and ((maget(&((e_391).count), rt(usize, 3)) == m_b2u_47((x_self_392 or x_unmod_393))) and ((maget(&((e_391).count), rt(usize, 4)) == m_b2u_47(m_hold_on_51(&e_391, rt(u16, 4), rt(u16, 65535)))) and ((maget(&((e_391).count), rt(usize, 5)) == rt(u8, 0)) and ((maget(&((e_391).count), rt(usize, 6)) == (m_b2u_47(t_hold_395) + m_b2u_47(x_unmod_393))) and ((maget(&((e_391).count), rt(usize, 7)) == rt(u8, 0)) and ((maget(&((e_391).count), rt(usize, 8)) == m_b2u_47(s_hold_396)) and ((maget(&((e_391).count), rt(usize, 9)) == m_b2u_47(m_on_394)) and ((maget(&((e_391).supp), rt(usize, 9)) == m_b2u_47(x_unmod_393)) and ((maget(&((e_391).supp), rt(usize, 0)) == rt(u8, 0)) and ((maget(&((e_391).supp), rt(usize, 1)) == rt(u8, 0)) and ((maget(&((e_391).supp), rt(usize, 2)) == rt(u8, 0)) and ((maget(&((e_391).supp), rt(usize, 3)) == rt(u8, 0)) and ((maget(&((e_391).supp), rt(usize, 4)) == rt(u8, 0)) and ((maget(&((e_391).supp), rt(usize, 5)) == rt(u8, 0)) and ((maget(&((e_391).supp), rt(usize, 6)) == rt(u8, 0)) and ((maget(&((e_391).supp), rt(usize, 7)) == rt(u8, 0)) and ((maget(&((e_391).supp), rt(usize, 8)) == rt(u8, 0)) and (((e_391).delayed_len == rt(u8, 0)) and (((e_391).out_len == rt(u16, 0)) and (((e_391).app == rt(u8, 0)) and (!(e_391).escaped and ((e_391).dropped == rt(u32, 0))))))))))))))))))))))))))))))))))))))))))))));
+        return d_287;
     }
 }
 pub const engine_init = m_engine_init_1;
@@ -1816,16 +1417,6 @@ pub const release_all = m_release_all_31;
 pub const feed = m_feed_32;
 pub const touch = m_touch_33;
 pub const focus = m_focus_34;
-pub const forget_phys = m_forget_phys_35;
-pub const clear_out = m_clear_out_36;
-pub const idle = m_idle_37;
-pub const deadline = m_deadline_38;
-pub const machine_config = m_machine_config_39;
-pub const roder_init = m_roder_init_40;
-pub const press_key = m_press_key_43;
-pub const release_key = m_release_key_44;
-pub const on_timeout = m_on_timeout_45;
-pub const on_touchpad = m_on_touchpad_46;
-pub const app_matches_seen = m_app_matches_seen_55;
-pub const all_up_clean = m_all_up_clean_56;
-pub const roder_structural_inv = m_roder_structural_inv_57;
+pub const clear_out = m_clear_out_35;
+pub const idle = m_idle_36;
+pub const deadline = m_deadline_37;

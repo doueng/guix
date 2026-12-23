@@ -99,6 +99,7 @@
             (and st (or (pos? unmods) (not= "-" pending) (not= "base" layer))) (conj [:engine-not-idle-at-the-end st])))
         (let [[kind k] (token (:event s))
               phys' (case kind "d" (conj phys k) "u" (disj phys k) phys)
+              escaped? (and (= kind "d") (escape-chord k) (every? phys' escape-chord))
               [app' bad] (reduce (fn [[a bad] [dir key]]
                                    (if (= dir "↓")
                                      [(conj a key) (cond-> bad (a key) (conj [:pressed-twice key]))]
@@ -107,7 +108,7 @@
               problems (cond-> (into problems (map #(conj % (:event s)) bad))
                          (not= (count app') (get-in s [:state :down]))
                          (conj [:trace-disagrees (:event s) app' (:state s)])
-                         (and (= kind "d") (escape-chord k) (every? phys' escape-chord) (seq app'))
+                         (and escaped? (seq app'))
                          (conj [:escape-left-down app' (:event s)])
                          (and (= kind "d") (plain k) (= #{k} phys') (= "-" (get-in s [:state :pending]))
                               (empty? app)
@@ -116,7 +117,7 @@
                          (and (= "tp" (:event s)) (not= "-" (get-in s [:state :pending])))
                          (conj [:touch-left-pending (:state s)]))]
           (reach! s phys' app)
-          (recur ss app' phys' problems))))))
+          (recur ss app' (if escaped? #{} phys') problems))))))
 
 (defn observe
   "The engine state after each event, and labels for the paths that matter."

@@ -218,7 +218,7 @@ const Compiler = struct {
                 const app = c.cfg.appNamed(app_node.text) orelse
                     return c.fail(app_node.at, "no app :{s} in :apps", .{app_node.text});
                 if (count == max_apps) return c.fail(app_node.at, "too many app cases", .{});
-                built[count] = .{ .app = app, .action = try c.act(app_node.next, depth + 1, branch(ctx)) };
+                built[count] = .{ .app = app, .act = try c.act(app_node.next, depth + 1, branch(ctx)) };
                 count += 1;
             }
             const default = try c.act(c.nth(i, 2), depth + 1, branch(ctx));
@@ -241,7 +241,7 @@ const Compiler = struct {
                     built[count] = .{ .ms = @intCast(ms) };
                 } else {
                     const a = try c.act(it, depth + 1, .macro_step);
-                    built[count] = .{ .action = a };
+                    built[count] = .{ .act = a };
                 }
                 count += 1;
             }

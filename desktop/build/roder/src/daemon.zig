@@ -489,10 +489,9 @@ fn tryGrab(st: *State) void {
 }
 
 fn ungrab(st: *State, why: []const u8) void {
+    // releaseAll also clears phys/phys_n so releases that go to the system
+    // after ungrab never leave the engine non-idle.
     st.o.eng.releaseAll();
-    // The releases of keys still down now go to the system, so without this
-    // the engine stays non-idle after a regrab and a reload never swaps.
-    st.o.eng.forgetPhys();
     flushSync(st);
     for (&st.sources) |*s| {
         if (s.fd < 0 or !s.grabbed) continue;
