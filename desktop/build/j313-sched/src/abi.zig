@@ -62,7 +62,7 @@ pub const Regime = enum(u32) {
     }
 
     pub fn allowPSpill(self: Regime) u32 {
-        return if (self == .cool_ac) 1 else 0;
+        return if (self == .cool_ac or self == .warm) 1 else 0;
     }
 };
 

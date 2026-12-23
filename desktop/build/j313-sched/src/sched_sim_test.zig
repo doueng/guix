@@ -47,6 +47,7 @@ const cls_normal: u32 = 3;
 const cls_batch: u32 = 4;
 const reg_cool_ac: u32 = 0;
 const reg_warm: u32 = 2;
+const reg_hot_stress: u32 = 3;
 const starve_ms: u64 = 250; // J313_STARVE_NS
 const watchdog_ms: u64 = 5000; // J313_WATCHDOG_MS
 const slice_dfl_ms: u32 = 20; // SCX_SLICE_DFL
@@ -150,7 +151,7 @@ const Sim = struct {
 
     fn setRegime(s: *Sim) void {
         s.reg = s.r.uintLessThan(u32, 4);
-        s.spill = s.reg == reg_cool_ac and s.r.uintLessThan(u32, 5) != 0;
+        s.spill = (s.reg == reg_cool_ac or s.reg == reg_warm) and s.r.uintLessThan(u32, 5) != 0;
     }
 
     fn idleIn(s: *Sim, allowed: u8) ?u3 {
@@ -209,7 +210,7 @@ const Sim = struct {
         }
         const can_e = t.mask & e_mask != 0;
         const e_only = t.cls == cls_batch and !s.spill and can_e;
-        const prefer_p = t.cls <= cls_focused or (t.cls == cls_normal and s.reg == reg_cool_ac);
+        const prefer_p = t.cls <= cls_focused or (t.cls == cls_normal and s.reg <= reg_warm);
         const prev_ok = if (e_only) !isP(prev) else if (prefer_p) isP(prev) else !isP(prev);
         if (prev_ok and s.cpus[prev].idle) return s.run(prev, id);
         if (e_only) {
@@ -271,8 +272,8 @@ const Sim = struct {
             if (isP(cpu) and t.mask & e_mask != 0) {
                 if (from == dsq_batch and !s.spill)
                     s.failWith("E-capable BATCH_BG ran on a P-core without P-spill", id);
-                if (from == dsq_normal and s.reg >= reg_warm)
-                    s.failWith("E-capable NORMAL ran on a P-core in WARM/HOT", id);
+                if (from == dsq_normal and s.reg >= reg_hot_stress)
+                    s.failWith("E-capable NORMAL ran on a P-core in HOT", id);
             }
             if (expired) if (c.curr) |prev| s.enqueue(prev);
             s.run(cpu, id);
@@ -290,7 +291,7 @@ const Sim = struct {
 
     fn tick(s: *Sim) void {
         if (s.regime_period != 0 and s.r.uintLessThan(u32, s.regime_period) == 0) s.setRegime();
-        if (s.reg >= reg_warm) s.reach.hot_ticks += 1;
+        if (s.reg >= reg_hot_stress) s.reach.hot_ticks += 1;
         if (s.spill) s.reach.spill_ticks += 1;
         for (&s.cpus) |*c| {
             const id = c.curr orelse continue;

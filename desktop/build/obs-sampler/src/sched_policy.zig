@@ -338,12 +338,13 @@ test "FSM immediate escalation, 15s hysteresis dwell, and PSI instant brake" {
     try t.expectEqual(Regime.cool_bat, r.regime);
     try t.expectEqual(@as(u32, 0), r.policy.allow_p_spill);
 
-    // Plug back in & spike temperature >= 52C -> immediate WARM
-    r = fsm.step(.{ .now_ns = 15_000_000_000, .on_ac = true, .heatpipe_w = 4.0, .temp_max_c = 52.5, .mem_psi_some_avg10 = 0.0 });
+    // Plug back in & spike temperature >= 60C -> immediate WARM (keeps P-spill on AC/warm)
+    r = fsm.step(.{ .now_ns = 15_000_000_000, .on_ac = true, .heatpipe_w = 4.0, .temp_max_c = 61.0, .mem_psi_some_avg10 = 0.0 });
     try t.expectEqual(Regime.warm, r.regime);
     try t.expectEqual(@as(u32, 3000), r.policy.batch_slice_us);
+    try t.expectEqual(@as(u32, 1), r.policy.allow_p_spill);
 
-    // Drop below 48C & <4.5W -> must stay WARM for 15s dwell (anti-chatter)
+    // Drop below 55C & <7.5W -> must stay WARM for 15s dwell (anti-chatter)
     r = fsm.step(.{ .now_ns = 17_000_000_000, .on_ac = true, .heatpipe_w = 2.0, .temp_max_c = 44.0, .mem_psi_some_avg10 = 0.0 });
     try t.expectEqual(Regime.warm, r.regime);
     r = fsm.step(.{ .now_ns = 30_000_000_000, .on_ac = true, .heatpipe_w = 2.0, .temp_max_c = 44.0, .mem_psi_some_avg10 = 0.0 });
@@ -355,9 +356,10 @@ test "FSM immediate escalation, 15s hysteresis dwell, and PSI instant brake" {
     r = fsm.step(.{ .now_ns = 34_000_000_000, .on_ac = true, .heatpipe_w = 3.0, .temp_max_c = 40.0, .mem_psi_some_avg10 = 14.5 });
     try t.expectEqual(Regime.hot_stress, r.regime);
     try t.expectEqual(@as(u32, 2000), r.policy.batch_slice_us);
+    try t.expectEqual(@as(u32, 0), r.policy.allow_p_spill);
     try t.expect((r.policy.flags & policy_flag_psi_high) != 0);
 
-    // Cool down from HOT_STRESS requires PSI < 2% + <7W + <54C for 15s -> goes to WARM first
+    // Cool down from HOT_STRESS requires PSI < 2% + <11W + <65C for 15s -> goes to WARM first
     r = fsm.step(.{ .now_ns = 36_000_000_000, .on_ac = true, .heatpipe_w = 3.0, .temp_max_c = 40.0, .mem_psi_some_avg10 = 0.5 });
     try t.expectEqual(Regime.hot_stress, r.regime);
     r = fsm.step(.{ .now_ns = 51_500_000_000, .on_ac = true, .heatpipe_w = 3.0, .temp_max_c = 40.0, .mem_psi_some_avg10 = 0.5 });

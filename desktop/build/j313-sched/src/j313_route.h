@@ -53,9 +53,9 @@ J313_INLINE __u32 j313_dispatch_order(__u32 is_p, __u32 reg, __u32 spill,
         base[n++] = DSQ_RT_INTERACTIVE;
         base[n++] = DSQ_COMPOSITOR;
         base[n++] = DSQ_FOCUSED;
-        /* Firestorm takes E-capable NORMAL only when cool and E-capable
-         * BATCH_BG only with P-spill, so apple_idle can enter CPU PD. */
-        base[n++] = DSQ_NORMAL | (reg < REGIME_WARM ? 0U : J313_PINNED_ONLY);
+        /* Firestorm takes E-capable NORMAL in cool/warm (only restricted in
+         * hot-stress) and E-capable BATCH_BG whenever P-spill is active. */
+        base[n++] = DSQ_NORMAL | (reg < REGIME_HOT_STRESS ? 0U : J313_PINNED_ONLY);
         base[n++] = DSQ_BATCH_BG | (spill ? 0U : J313_PINNED_ONLY);
     } else {
         base[n++] = DSQ_RT_INTERACTIVE;

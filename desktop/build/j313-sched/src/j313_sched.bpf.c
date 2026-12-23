@@ -163,7 +163,8 @@ static __always_inline bool allow_p_spill(const struct j313_policy *pol, __u64 n
 {
     if (!policy_is_fresh(pol, now))
         return false;
-    return pol->regime == REGIME_COOL_AC && pol->allow_p_spill != 0;
+    return (pol->regime == REGIME_COOL_AC || pol->regime == REGIME_WARM) &&
+           pol->allow_p_spill != 0;
 }
 
 static __always_inline __u64 batch_slice_ns(const struct j313_policy *pol, __u64 now)
@@ -290,7 +291,7 @@ s32 BPF_STRUCT_OPS(j313_select_cpu, struct task_struct *p, s32 prev_cpu, u64 wak
     __u32 reg = effective_regime(pol, now);
     bool e_only = (cls == CLS_BATCH_BG) && !spill && can_e;
     bool prefer_p = (cls <= CLS_FOCUSED) ||
-                    (cls == CLS_NORMAL && reg == REGIME_COOL_AC);
+                    (cls == CLS_NORMAL && reg <= REGIME_WARM);
 
     __u64 slice = (cls == CLS_RT_INTERACTIVE) ? 2000000ULL :
                   (cls == CLS_COMPOSITOR)     ? 3000000ULL :

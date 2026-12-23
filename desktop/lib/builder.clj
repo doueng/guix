@@ -17,6 +17,8 @@
 (defn ssh [key user & command]
   (into ["ssh" "-i" key "-p" ssh-port "-o" (str "HostKeyAlias=" host)
          "-o" "BatchMode=yes" "-o" "ConnectTimeout=10" "-o" "IdentitiesOnly=yes"
+         "-o" "ControlMaster=auto" "-o" "ControlPersist=120"
+         "-o" "ControlPath=/tmp/varv-ssh-%C"
          (str user "@" host)]
         command))
 

@@ -54,17 +54,56 @@
       (= a "--emit-I") (recur more (update-in acc [(dec (count acc)) :emit-inc] conj b))
       :else (recur (rest xs) (conj acc {:file a :inc [] :emit-inc []})))))
 
+(defn- cas-dir []
+  (str (fs/path (or (System/getenv "XDG_CACHE_HOME")
+                    (fs/path (System/getProperty "user.home") ".cache"))
+                "varv" "cas" "malm")))
+
+(defn- real-tool [cmd]
+  (or (some-> (fs/which cmd) fs/real-path str)
+      (when (fs/exists? cmd) (str (fs/real-path cmd)))
+      (str cmd)))
+
+(defn- module-cas-key [malm fresh-flag {:keys [file inc emit-inc]}]
+  (let [md (java.security.MessageDigest/getInstance "SHA-256")
+        checked-in (str/replace file #"\.malm$" "_malm.zig")
+        z3 (or (System/getenv "MALM_Z3") (real-tool "z3"))
+        malm-real (real-tool malm)
+        inc-files (sort (into #{}
+                              (for [d (concat inc (when fresh-flag emit-inc))
+                                    :when (fs/directory? d)
+                                    f (fs/glob d "**/*.malm")
+                                    :when (fs/regular-file? f)]
+                                (str f))))
+        all-files (cond-> (vec (cons file inc-files))
+                    (and fresh-flag (fs/regular-file? checked-in)) (conj checked-in))]
+    (.update md (.getBytes (str "v1|" (boolean fresh-flag) "|" malm-real "|" z3 "|"
+                                (pr-str inc) "|" (pr-str emit-inc)) "UTF-8"))
+    (doseq [f all-files :when (fs/regular-file? f)]
+      (.update md (.getBytes (str "\u0000" (fs/file-name f) "\u0000") "UTF-8"))
+      (.update md (fs/read-all-bytes f)))
+    (format "%064x" (BigInteger. 1 (.digest md)))))
+
 (let [fresh-flag (some #{"--fresh"} *command-line-args*)
+      no-cache? (or (= "1" (System/getenv "FRESH")) (= "1" (System/getenv "MALM_NO_CACHE")))
       mods (parse-args (remove #{"--fresh"} *command-line-args*))
       malm (find-malm)]
   (when (empty? mods)
     (binding [*out* *err*] (println "usage: malm-verify.bb [--fresh] FILE.malm [-I DIR] [--emit-I DIR] ..."))
     (System/exit 2))
   (let [ok? (every? (fn [{:keys [file inc] :as m}]
-                      (and (or (not fresh-flag) (fresh? malm m))
-                           (run-cmd malm (concat ["verify" file] (incs "-I" inc)))
-                           ;; malm quint needs a machine; a constants-only module has none.
-                           (or (not (str/includes? (slurp file) "(defmachine"))
-                               (run-cmd malm (concat ["quint" file] (incs "-I" inc))))))
+                      (let [k (module-cas-key malm fresh-flag m)
+                            stamp (str (fs/path (cas-dir) (str (fs/file-name file) "-" k)))]
+                        (if (and (not no-cache?) (fs/exists? stamp))
+                          (do (println (str "cached " file)) true)
+                          (let [pass? (and (or (not fresh-flag) (fresh? malm m))
+                                           (run-cmd malm (concat ["verify" file] (incs "-I" inc)))
+                                           ;; malm quint needs a machine; a constants-only module has none.
+                                           (or (not (str/includes? (slurp file) "(defmachine"))
+                                               (run-cmd malm (concat ["quint" file] (incs "-I" inc)))))]
+                            (when pass?
+                              (fs/create-dirs (cas-dir))
+                              (spit stamp (str (java.time.Instant/now) "\n")))
+                            pass?))))
                     mods)]
     (System/exit (if ok? 0 1))))

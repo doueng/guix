@@ -2,10 +2,22 @@
  :quick-model "claude/claude-sonnet-5-5"
  :worker-models ["claude/claude-opus-5-6" "claude/claude-opus-5-5" "claude/claude-fable-5-2" "claude/claude-sonnet-5-5"]
  :worker-budget-tokens 10000000
- :projects {"guix" {:repo "~/guix" :check "make lint"
+ :projects {"guix" {:repo "~/guix" :check "make lint" :merge-check "make test"
                     :about "this Guix system and Home config: desktop, Tern, Kaj, roder, Chrome extensions (vimium-cljs, cookie-autoaccept), and varv's wiring (its services, policy, popup and links)"}
-            "varv" {:repo "~/projects/varv" :check "./check.sh"
+            "varv" {:repo "~/projects/varv" :check "./check.sh --fast" :merge-check "./check.sh"
                      :about "varv, the agent harness: sessions, the super-agent's controller, Router and Workers, wf workflows, the Inbox website and phone app"}
+            "segel" {:repo "~/projects/segel" :check "./check.sh --fast" :merge-check "./check.sh"
+                     :about "segel, the Wayland compositor in Zig and Malm"}
+            "snabb" {:repo "~/projects/snabb" :check "./check.sh --fast" :merge-check "./check.sh"
+                     :about "snabb, the fast Clojure/Babashka runtime in Zig"}
+            "tern" {:repo "~/projects/tern" :check "./check.sh --fast" :merge-check "./check.sh"
+                    :about "tern, the modal editor in Zig and Malm"}
+            "kaj" {:repo "~/projects/kaj" :check "./check.sh --fast" :merge-check "./check.sh"
+                   :about "kaj, the terminal multiplexer in Zig and Malm"}
+            "virke" {:repo "~/projects/virke" :check "./check.sh --fast" :merge-check "./check.sh"
+                     :about "virke, the Zig deterministic simulation, facts and PBT library"}
+            "skal" {:repo "~/projects/skal" :check "./check.sh --fast" :merge-check "./check.sh"
+                    :about "skal, the shell/launcher in Zig and Malm"}
             "utkik" {:repo "~/projects/utkik" :check "./check.sh"
                       :about "utkik, the standalone decision inbox: its Z3-verified Malm core, the utkik serve daemon and SQLite event log, the varv, agy and local connectors, and the CLI"}
             "cv" {:repo "~/projects/cv" :check "make"
