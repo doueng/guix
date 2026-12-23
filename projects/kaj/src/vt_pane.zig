@@ -1199,24 +1199,30 @@ pub const Pane = struct {
         if (new_cols == self.cols) {
             // Windows get a short configure on the way to their real height (kaj reload,
             // a segel restart, a pair pane opening), so a shrink must give its rows back:
-            // they go to scrollback, and a grow under a full screen takes them out again.
+            // they go to scrollback, and a grow pulls them out again using the same rule
+            // as width+height reflow (up to new_rows total on screen). Never push the
+            // cursor's own row into scrollback when non-blank rows exist below it.
             const cols: usize = self.cols;
-            const used = self.usedRows(main_cy);
-            const push = used -| @as(usize, new_rows);
-            const pull = if (used == self.rows and self.scrollback != null) @min(@as(usize, new_rows) -| used, self.sb_count) else 0;
-            for (0..push) |r| self.pushScrollbackRow(self.cells[r * cols ..][0..cols], self.row_wrapped[r]);
-            for (0..pull) |i| {
-                const r = pull - 1 - i;
-                self.sb_head = (self.sb_head + SCROLLBACK_LINES - 1) % SCROLLBACK_LINES;
-                self.sb_count -= 1;
-                const len = @min(cols, if (self.sb_row_lens) |lens| @as(usize, lens[self.sb_head]) else cols);
-                @memcpy(new_cells[r * cols ..][0..len], self.scrollback.?[self.sb_head * SCROLLBACK_MAX_COLS ..][0..len]);
-                new_wrapped[r] = if (self.sb_wrapped) |sw| sw[self.sb_head] else false;
+            const cy_clamped: usize = @min(@as(usize, main_cy), @as(usize, self.rows) -| 1);
+            const used = self.usedRows(cy_clamped);
+            const push = @min(used -| @as(usize, new_rows), cy_clamped);
+            const sb_n: usize = if (self.scrollback != null) self.sb_count else 0;
+            const pull = @min(@as(usize, new_rows) -| used, sb_n);
+            if (self.scrollback != null) {
+                for (0..push) |r| self.pushScrollbackRow(self.cells[r * cols ..][0..cols], self.row_wrapped[r]);
+                for (0..pull) |i| {
+                    const r = pull - 1 - i;
+                    self.sb_head = (self.sb_head + SCROLLBACK_LINES - 1) % SCROLLBACK_LINES;
+                    self.sb_count -= 1;
+                    const len = @min(cols, if (self.sb_row_lens) |lens| @as(usize, lens[self.sb_head]) else cols);
+                    @memcpy(new_cells[r * cols ..][0..len], self.scrollback.?[self.sb_head * SCROLLBACK_MAX_COLS ..][0..len]);
+                    new_wrapped[r] = if (self.sb_wrapped) |sw| sw[self.sb_head] else false;
+                }
             }
-            const keep = used - push;
+            const keep = @min(used - push, @as(usize, new_rows) - pull);
             @memcpy(new_cells[pull * cols ..][0 .. keep * cols], self.cells[push * cols ..][0 .. keep * cols]);
             @memcpy(new_wrapped[pull..][0..keep], self.row_wrapped[push..][0..keep]);
-            main_cy = @intCast(@as(usize, main_cy) -| push + pull);
+            main_cy = @intCast(cy_clamped - push + pull);
         } else {
             // Width change -> reflow primary screen + scrollback
             const old_cols: usize = self.cols;
@@ -1382,7 +1388,8 @@ pub const Pane = struct {
             self.sb_head = 0;
             self.sb_count = 0;
             const total_out = out_rows.items.len;
-            const overflow: usize = if (total_out > new_rows) total_out - new_rows else 0;
+            const raw_overflow: usize = total_out -| @as(usize, new_rows);
+            const overflow: usize = if (cursor_found) @min(raw_overflow, new_cursor_row) else raw_overflow;
             if (overflow > 0 and self.scrollback != null) {
                 const sb_start = if (overflow > SCROLLBACK_LINES) overflow - SCROLLBACK_LINES else 0;
                 for (sb_start..overflow) |oi| {
@@ -2205,7 +2212,7 @@ pub const Pane = struct {
     }
 
     fn scrollRegionDown(self: *Pane, top: u16, bottom: u16, count_in: u16) void {
-        if (bottom <= top) return;
+        if (bottom < top) return;
         const c: usize = self.cur.cols;
         const region_rows: usize = @as(usize, bottom - top) + 1;
         const n: usize = @min(@max(@as(usize, count_in), 1), region_rows);

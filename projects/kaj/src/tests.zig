@@ -2640,6 +2640,13 @@ fn resizeCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Res
                 const rows = if (step == .width or step == .same) pane.rows else resizeDim(rnd, pane.rows, sgtg2.MAX_ROWS);
                 const cols = if (step == .height or step == .same) pane.cols else resizeDim(rnd, pane.cols, 256);
                 const old_rows = pane.rows;
+                const old_cols = pane.cols;
+                const old_cx = if (pane.cur.alt_screen) pane.saved_main_cur.cx else pane.cur.cx;
+                const old_cy = if (pane.cur.alt_screen) pane.saved_main_cur.cy else pane.cur.cy;
+                var old_cur_row: [256]sgtg2.TermCell = undefined;
+                if (cols == old_cols) {
+                    @memcpy(old_cur_row[0..old_cols], pane.cells[@as(usize, old_cy) * old_cols ..][0..old_cols]);
+                }
                 if (cols != pane.cols) {
                     reach.set(.reflow, true);
                 } else if (rows != 0 and rows < old_rows and full) {
@@ -2648,6 +2655,13 @@ fn resizeCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Res
                     reach.set(if (full and pane.sb_count > 0) .grow_full_screen else .grow_part_screen, true);
                 }
                 try pane.resizeGrid(gpa, cols, rows);
+                if (cols == old_cols) {
+                    const new_cx = if (pane.cur.alt_screen) pane.saved_main_cur.cx else pane.cur.cx;
+                    const new_cy = if (pane.cur.alt_screen) pane.saved_main_cur.cy else pane.cur.cy;
+                    try std.testing.expectEqual(old_cx, new_cx);
+                    try std.testing.expect(new_cy < pane.rows);
+                    try std.testing.expectEqualSlices(sgtg2.TermCell, old_cur_row[0..old_cols], pane.cells[@as(usize, new_cy) * old_cols ..][0..old_cols]);
+                }
                 shrunk = pane.rows < old_rows;
                 if (offset > 0) reach.set(if (offset > pane.sb_count) .scrolled_past_history else .while_scrolled, true);
                 try std.testing.expectEqual(@min(offset, pane.sb_count), pane.scroll_offset);
@@ -2675,6 +2689,148 @@ fn resizeCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Res
 
 test "no resize loses or reorders a pane's text, or moves a scrolled view" {
     try runSwarm(ResizeReach, 300, .{std.testing.allocator}, resizeCase);
+}
+
+const ResizeCursorReach = enum {
+    cursor_above_content_height_shrink,
+    cursor_above_content_width_shrink,
+    no_scrollback_shrink,
+    grow_consistency_partial_screen,
+    scroll_down_one_row,
+};
+
+fn trimRowText(pane: *const vt_pane.Pane, row: usize, out: []u8) []const u8 {
+    const cols: usize = pane.cols;
+    var n: usize = 0;
+    for (0..cols) |c| {
+        const cp = pane.cells[row * cols + c].cp;
+        if (n < out.len) {
+            out[n] = if (cp >= 0x20 and cp < 0x7f) @intCast(cp) else ' ';
+            n += 1;
+        }
+    }
+    while (n > 0 and out[n - 1] == ' ') n -= 1;
+    return out[0..n];
+}
+
+fn resizeCursorCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(ResizeCursorReach, bool)) !void {
+    const cols: u16 = rnd.intRangeAtMost(u16, 16, 80);
+    const rows: u16 = rnd.intRangeAtMost(u16, 5, 24);
+    const with_sb = rnd.boolean();
+
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 1, cols, rows);
+    defer pane.deinit(gpa);
+    if (with_sb) pane.enableScrollback(gpa);
+
+    // Populate scrollback (if enabled) plus a screen of distinct tagged rows.
+    const sb_lines: usize = if (with_sb) rnd.intRangeAtMost(usize, 0, 12) else 0;
+    const screen_lines: usize = rnd.intRangeAtMost(usize, 3, rows);
+    var line_buf: [32]u8 = undefined;
+    for (0..sb_lines + screen_lines) |i| {
+        const s = std.fmt.bufPrint(&line_buf, "L{d:0>3}-tag", .{i}) catch unreachable;
+        pane.feedVt(s, 0);
+        if (i + 1 < sb_lines + screen_lines) pane.feedVt("\r\n", 0);
+    }
+
+    // Move cursor strictly above at least one non-blank lower row.
+    const used_before = @min(screen_lines, @as(usize, rows));
+    const target_cy: u16 = @intCast(rnd.uintLessThan(usize, used_before - 1));
+    const target_cx: u16 = rnd.uintLessThan(u16, cols);
+    var cup_buf: [32]u8 = undefined;
+    pane.feedVt(std.fmt.bufPrint(&cup_buf, "\x1b[{d};{d}H", .{ target_cy + 1, target_cx + 1 }) catch unreachable, 0);
+    try std.testing.expectEqual(target_cy, pane.cur.cy);
+    try std.testing.expectEqual(target_cx, pane.cur.cx);
+
+    var old_cells: [256]sgtg2.TermCell = undefined;
+    @memcpy(old_cells[0..cols], pane.cells[@as(usize, target_cy) * cols ..][0..cols]);
+    var old_txt_buf: [256]u8 = undefined;
+    const old_txt = trimRowText(&pane, target_cy, &old_txt_buf);
+    const sb_before = pane.sb_count;
+
+    const new_rows: u16 = rnd.intRangeAtMost(u16, 1, rows - 1);
+    const change_width = rnd.boolean();
+    const new_cols: u16 = if (change_width) cols + 1 else cols;
+
+    try pane.resizeGrid(gpa, new_cols, new_rows);
+
+    try std.testing.expect(pane.cur.cy < pane.rows);
+    try std.testing.expectEqual(target_cx, pane.cur.cx);
+    var new_txt_buf: [256]u8 = undefined;
+    const new_txt = trimRowText(&pane, pane.cur.cy, &new_txt_buf);
+    try std.testing.expectEqualStrings(old_txt, new_txt);
+
+    if (!change_width) {
+        try std.testing.expectEqualSlices(sgtg2.TermCell, old_cells[0..cols], pane.cells[@as(usize, pane.cur.cy) * cols ..][0..cols]);
+        if (with_sb) {
+            try std.testing.expect(pane.sb_count <= sb_before + target_cy);
+            if (used_before -| new_rows > target_cy) reach.set(.cursor_above_content_height_shrink, true);
+        } else {
+            try std.testing.expectEqual(@as(usize, 0), pane.sb_count);
+            reach.set(.no_scrollback_shrink, true);
+        }
+    } else {
+        if (used_before -| new_rows > target_cy) reach.set(.cursor_above_content_width_shrink, true);
+    }
+
+    // Height-only grow vs width+height grow consistency on partial screens with scrollback.
+    if (with_sb and sb_lines > 0 and rnd.uintLessThan(u8, 4) == 0) {
+        var p_h: vt_pane.Pane = .{};
+        var p_wh: vt_pane.Pane = .{};
+        try p_h.initPtyVt(gpa, 2, cols, rows);
+        defer p_h.deinit(gpa);
+        try p_wh.initPtyVt(gpa, 3, cols, rows);
+        defer p_wh.deinit(gpa);
+        p_h.enableScrollback(gpa);
+        p_wh.enableScrollback(gpa);
+        for (0..rows + sb_lines) |i| {
+            const s = std.fmt.bufPrint(&line_buf, "H{d:0>3}\r\n", .{i}) catch unreachable;
+            p_h.feedVt(s, 0);
+            p_wh.feedVt(s, 0);
+        }
+        // Clear screen and print a partial screen (< rows) while scrollback stays non-empty.
+        p_h.feedVt("\x1b[2J\x1b[Htop\r\nmid", 0);
+        p_wh.feedVt("\x1b[2J\x1b[Htop\r\nmid", 0);
+        const grow_rows: u16 = rows + rnd.intRangeAtMost(u16, 1, 10);
+        try p_h.resizeGrid(gpa, cols, grow_rows);
+        try p_wh.resizeGrid(gpa, cols + 1, grow_rows);
+        try std.testing.expectEqual(p_h.sb_count, p_wh.sb_count);
+        try std.testing.expectEqual(p_h.cur.cy, p_wh.cur.cy);
+        try std.testing.expectEqual(p_h.cur.cx, p_wh.cur.cx);
+        var buf_h: [4096]u8 = undefined;
+        var buf_wh: [4096]u8 = undefined;
+        const nh = p_h.readPlainText(0, &buf_h);
+        const nwh = p_wh.readPlainText(0, &buf_wh);
+        try std.testing.expectEqualStrings(buf_h[0..nh], buf_wh[0..nwh]);
+        reach.set(.grow_consistency_partial_screen, true);
+    }
+
+    // 1-row scrollRegionDown: CSI T / ESC M on a 1-row pane, and CSI L (IL) at scroll_bottom.
+    if (!reach.get(.scroll_down_one_row)) {
+        var one: vt_pane.Pane = .{};
+        try one.initPtyVt(gpa, 4, 10, 1);
+        defer one.deinit(gpa);
+        var one_buf: [32]u8 = undefined;
+        one.feedVt("hello\x1b[T", 0);
+        try std.testing.expectEqualStrings("", trimRowText(&one, 0, &one_buf));
+        one.feedVt("\rworld\x1bM", 0);
+        try std.testing.expectEqualStrings("", trimRowText(&one, 0, &one_buf));
+
+        var reg: vt_pane.Pane = .{};
+        try reg.initPtyVt(gpa, 5, 10, 4);
+        defer reg.deinit(gpa);
+        // Set scroll region rows 1..3 (1-based: 1;3), put cursor on scroll_bottom (row 3), CSI L inserts 1 line on that 1-row slice.
+        reg.feedVt("r0\r\nr1\r\nr2\r\nr3\x1b[1;3r\x1b[3;1H\x1b[L", 0);
+        try std.testing.expectEqualStrings("r0", trimRowText(&reg, 0, &one_buf));
+        try std.testing.expectEqualStrings("r1", trimRowText(&reg, 1, &one_buf));
+        try std.testing.expectEqualStrings("", trimRowText(&reg, 2, &one_buf));
+        try std.testing.expectEqualStrings("r3", trimRowText(&reg, 3, &one_buf));
+        reach.set(.scroll_down_one_row, true);
+    }
+}
+
+test "resize cursor safety above content, height/width pull consistency, and 1-row scrollRegionDown" {
+    try runSwarm(ResizeCursorReach, 200, .{std.testing.allocator}, resizeCursorCase);
 }
 
 // Kaj's session lifecycle across segel restarts, seat changes, pair focus and failed
