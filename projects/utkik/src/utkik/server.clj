@@ -15,7 +15,9 @@
             [utkik.conn.local]
             [utkik.conn.varv]
             [utkik.connector :as connector]
+            [utkik.jev :as jev]
             [utkik.model :as model]
+            [utkik.policy :as policy]
             [utkik.store :as store])
   (:import [java.net InetAddress ServerSocket Socket SocketException]
            [java.security SecureRandom]))
@@ -177,10 +179,35 @@
       :thread (model/full-view st now (model/resolve-thread st (or (:id args) (:thread args))))
       :events (:events (events-after ctx {:after (:after args 0) :thread (:thread args) :limit (:limit args 20)}))
       :outbox (locking (:lock ctx) (store/outbox-rows (:db ctx) args))
+      :policy @(:policy ctx)
+      :tickets (vec (sort-by :id (vals (:tickets st))))
+      :ticket (model/resolve-ticket st (or (:id args) (:ticket args)))
+      :triggers (vec (sort-by :seq (vals (:triggers st))))
       :wait (wait! ctx args)
       ::none)))
 
 ;; ---------------------------------------------------------------- requests
+
+(defn- prepare-ingest
+  "Runs Jev tier classification outside the store lock when an explicit
+  trigger has no inline override tag, and attaches the current policy."
+  [ctx args]
+  (let [pol @(:policy ctx)
+        text (str (or (:text args) (:title args) ""))
+        tags (jev/parse-inline-tags text)
+        explicit? (not= :inferred (some-> (:kind args) keyword))
+        need-jev? (and explicit?
+                       (nil? (:jev args))
+                       (nil? (:tier args))
+                       (not (:explicit-design tags))
+                       (not (:explicit-small tags))
+                       (not (str/blank? text)))
+        jev-res (when need-jev?
+                  ((:jev-classify ctx) text
+                   :project (:project args)
+                   :threshold (get-in pol [:jev :threshold] jev/default-threshold)))]
+    (cond-> (assoc args :policy pol)
+      jev-res (assoc :jev jev-res))))
 
 (defn handle
   "The response to one request map {:command :args :token :id}."
@@ -196,6 +223,17 @@
           {:ok read}
           {:ok (case command
                  :register-view! (register-view! (:dir ctx) (:port args))
+                 :set-accept-mode!
+                 (let [pol' (swap! (:policy ctx) policy/with-accept-mode (:mode args))]
+                   (run-commands! ctx id (constantly [{:command :policy-changed!
+                                                       :args {:policy-ver (:policy-ver pol')
+                                                              :accept-mode (:accept-mode pol')}}])))
+                 :ingest!
+                 (let [args' (prepare-ingest ctx args)]
+                   (run-commands! ctx id (constantly [{:command :ingest! :args args'}])))
+                 (:propose-plan! :approve-design! :dispatch-assignment! :escalate-design! :approve!)
+                 (let [args' (assoc args :policy @(:policy ctx))]
+                   (run-commands! ctx id (constantly [{:command command :args args'}])))
                  :new-thread!
                  (let [source (keyword (or (:source args) :local))
                        args (connector/prepare-thread source (:conn-ctx ctx) args)]
@@ -240,6 +278,7 @@
   :options), :connectors? (default true; false starts none)."
   ([] (start! {}))
   ([{:keys [dir port now notify connectors? connectors connector-opts
+            policy policy-path jev-classify
             outbox-worker? drain-on-commit outbox-tick-ms outbox-backoff-ms outbox-max-attempts]
      :or {connectors? true drain-on-commit true outbox-tick-ms 2000 outbox-backoff-ms 1000 outbox-max-attempts 5}}]
    (let [dir (str (or dir (client/data-dir)))
@@ -254,6 +293,8 @@
          outbox-worker? (if (some? outbox-worker?) outbox-worker? connectors?)
          ctx {:dir dir :db db :token token :server server
               :state (atom (store/replay db))
+              :policy (atom (policy/load-policy {:policy policy :policy-path policy-path}))
+              :jev-classify (or jev-classify jev/classify)
               :lock (Object.)
               :outbox-lock (Object.)
               :outbox-wake (atom (promise))

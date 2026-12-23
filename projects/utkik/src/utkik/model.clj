@@ -5,11 +5,13 @@
   core, decides every bucket, status glyph, attention rank, unread, snooze-due
   and owner card transition, so this namespace never re-derives them."
   (:require [clojure.string :as str]
-            [utkik.core :as core])
+            [utkik.core :as core]
+            [utkik.jev :as jev]
+            [utkik.policy :as policy])
   (:import [java.time Instant LocalDate LocalTime ZoneId ZonedDateTime DayOfWeek]
            [java.time.temporal TemporalAdjusters]))
 
-(def empty-state {:threads {} :cards {} :messages {} :last-seq 0})
+(def empty-state {:threads {} :cards {} :messages {} :tickets {} :assignments {} :triggers {} :last-seq 0})
 
 (def thread-fields
   [:id :source :external-id :handle :title :preview :project :jump :work-state :trouble
@@ -38,15 +40,18 @@
 
 (defn fold
   "STATE after event E. An event's :data may carry :thread-fields (merged into
-  its thread), :card (the card's whole new value), :message (appended), and
-  the flags :milestone, :archive and :read, which stamp the thread with the
-  event's own seq."
+  its thread), :card (the card's whole new value), :message (appended),
+  :ticket, :assignment, :trigger, and the flags :milestone, :archive and
+  :read, which stamp the thread with the event's own seq."
   [state {:keys [seq thread data]}]
-  (let [{:keys [thread-fields card message milestone archive read]} data]
+  (let [{:keys [thread-fields card message milestone archive read ticket assignment trigger]} data]
     (cond-> (assoc state :last-seq seq)
       thread-fields (update-in [:threads thread] merge thread-fields)
       message (update-in [:messages thread] (fnil conj []) (assoc message :seq seq))
       card (assoc-in [:cards (:id card)] (assoc card :seq seq))
+      ticket (assoc-in [:tickets (:id ticket)] (assoc ticket :seq seq))
+      assignment (assoc-in [:assignments (:id assignment)] (assoc assignment :seq seq))
+      trigger (assoc-in [:triggers (:id trigger)] (assoc trigger :seq seq))
       milestone (assoc-in [:threads thread :milestone-seq] seq)
       archive (assoc-in [:threads thread :archived-at] seq)
       read (assoc-in [:threads thread :read-seq] seq))))
@@ -344,7 +349,7 @@
 (defn- decision [action tid card & {:as more}]
   (merge {:action action :thread tid} (when card {:card card}) more))
 
-(declare decide)
+(declare decide decide-approve-design)
 
 (defn- owner-command [state now-ms command args]
   (let [tid (when-not (#{:read! :register-view! :new-thread!} command) (resolve-thread state (:thread args)))
@@ -411,10 +416,19 @@
       :approve!
       (let [card (pick-card state tid (:card args) #(and (= :approval (:kind %)) (live? %)) "approval")
             s (step! card :approve (:version args))
-            card (stepped card :approve s {})]
-        {:events [(card-event now-ms :approve card) (owner-message now-ms tid (str "Approved " (:short-id card)))]
-         :result (card-result card)
-         :outbound (decision :approve tid card)})
+            card (stepped card :approve s {})
+            base-evs [(card-event now-ms :approve card) (owner-message now-ms tid (str "Approved " (:short-id card)))]]
+        (if (= :design-approval (get-in card [:stale-meta :utkik-role]))
+          (let [st1 (fold-all state base-evs)
+                app (decide-approve-design st1 now-ms {:ticket (get-in card [:stale-meta :ticket])
+                                                       :spec-sha (get-in card [:stale-meta :spec-sha])
+                                                       :policy (:policy args)})]
+            {:events (vec (concat base-evs (:events app)))
+             :result (merge (card-result card) (:result app))
+             :outbound (:outbound app)})
+          {:events base-evs
+           :result (card-result card)
+           :outbound (decision :approve tid card)}))
 
       :triage!
       (let [d (kw (:decision args))
@@ -473,10 +487,328 @@
          :result {:thread tid :jump (:jump t)}
          :outbound (decision :open tid nil :jump (:jump t))}))))
 
+;; ---------------------------------------------------------------- super-agent tickets & mandates
+
+(defn next-ticket-id
+  "The next free top-level ticket id U<n> in STATE."
+  [state]
+  (str "U" (inc (reduce max 0 (keep #(some->> (re-matches #"U(\d+)" (str %)) second parse-long)
+                                    (keys (:tickets state)))))))
+
+(defn- next-assignment-id [state]
+  (str "A" (inc (reduce max 0 (keep #(some->> (re-matches #"A(\d+)" (str %)) second parse-long)
+                                    (keys (:assignments state)))))))
+
+(defn- ticket-thread-id [uid] (str "ticket:" uid))
+
+(defn resolve-ticket
+  "Resolves ticket ref REF (U1 or ticket:U1) in STATE or refuses :not-found."
+  [state ref]
+  (let [s (some-> ref str)
+        uid (or (second (re-matches #"ticket:(.+)" (str s))) s)]
+    (or (get-in state [:tickets uid])
+        (refuse! :not-found (str "no ticket " ref)))))
+
+(defn- step-ticket!
+  "Steps TICKET's phase with EV through Z3-verified utkik.core/step-ticket."
+  [ticket ev owner-confirmed]
+  (let [r (core/step-ticket {:phase (:phase ticket) :event ev :owner-confirmed owner-confirmed})]
+    (when-let [e (:error r)]
+      (refuse! e (str (:id ticket) " refuses " (name ev) " in " (name (:phase ticket)) ": " (name e))
+               {:ticket (:id ticket) :phase (:phase ticket) :event ev}))
+    (:ok r)))
+
+(defn- check-dispatch!
+  "Checks Z3-verified utkik.core/can-dispatch-assignment for TICKET and
+  EXECUTOR-ROLE against SPEC-SHA and POLICY."
+  [ticket executor-role spec-sha pol]
+  (let [m (:mandate ticket)
+        policy-valid (if pol (policy/revalidate-mandate pol m) true)
+        expected-sha (get-in m [:scope :spec-sha])
+        spec-match (or (nil? expected-sha)
+                       (and (some? spec-sha) (= expected-sha spec-sha)))
+        r (core/can-dispatch-assignment {:mandate-status (:status m)
+                                         :mandate-tier (:tier m)
+                                         :design-approved (boolean (:design-approved m))
+                                         :executor-role executor-role
+                                         :policy-valid policy-valid
+                                         :spec-match spec-match})]
+    (when-let [e (:error r)]
+      (refuse! e (str (:id ticket) " refuses dispatch for " (name executor-role) ": " (name e))
+               {:ticket (:id ticket) :executor-role executor-role :mandate m}))
+    true))
+
+(defn- executor-for-role [role]
+  (case role
+    :neon-architect :agy
+    :opus-implementer :varv
+    :local-owner :local))
+
+(defn- make-assignment [state now-ms ticket role spec-sha brief]
+  (let [aid (next-assignment-id state)
+        exec (executor-for-role role)]
+    {:id aid
+     :ticket (:id ticket)
+     :executor exec
+     :role role
+     :spec-sha spec-sha
+     :brief brief
+     :state :pending
+     :created-at (iso now-ms)}))
+
+(defn- decide-ingest [state now-ms args]
+  (let [pol (or (:policy args) (policy/load-policy))
+        trig-id (or (some-> (:id args) str not-empty)
+                    (str "trig-" now-ms "-" (inc (count (:triggers state)))))]
+    (if-let [seen (get-in state [:triggers trig-id])]
+      {:events [] :result seen}
+      (let [source (kw (or (:source args) :cli))
+            actor (kw (or (:actor args) (if (= :obs source) :obs :owner)))
+            kind (kw (or (:kind args) (if (= :obs source) :inferred :explicit)))
+            explicit? (= :explicit kind)
+            text (str (or (:text args) (:title args) ""))
+            _ (when (str/blank? text) (refuse! :invalid "ingest needs :text or :title"))
+            title (or (not-empty (:title args)) (first-line text))
+            matched-rules (if explicit? [] (policy/match-rules pol args))
+            verdict (core/admit-trigger {:source-listening (policy/source-listening? pol source)
+                                         :actor-allowed (policy/actor-allowed? pol source actor)
+                                         :is-explicit explicit?
+                                         :accept-mode (:accept-mode pol)
+                                         :has-matching-rule (boolean (seq matched-rules))})
+            base-trig {:id trig-id :source source :actor actor :kind kind
+                       :verdict verdict :policy-ver (:policy-ver pol)
+                       :matched-rules matched-rules :at (iso now-ms)}]
+        (case verdict
+          :reject
+          {:events [(event :trigger-rejected nil {:trigger base-trig})]
+           :result base-trig}
+
+          :observe-only
+          (let [ext (or (not-empty (:signature args)) trig-id)
+                tid (thread-id source ext)
+                rule-desc (str (str/join ", " (map name matched-rules)) " (observe mode: would accept)")
+                up (upsert-thread state now-ms {:source source :external-id ext :title title
+                                                :project (:project args) :preview (first-line text)})
+                st1 (fold-all state (:events up))
+                card-up (upsert-card st1 now-ms tid
+                                     {:kind :triage
+                                      :severity (or (kw (:severity args)) :medium)
+                                      :text title
+                                      :why rule-desc
+                                      :details (or (:fix args) text)
+                                      :evidence (:evidence args)
+                                      :due true
+                                      :blocking false
+                                      :stale-meta {:trigger trig-id :matched-rules matched-rules :policy-ver (:policy-ver pol)}})
+                trig (assoc base-trig :thread tid :card (:card card-up))]
+            {:events (vec (concat [(event :trigger-observed tid {:trigger trig})]
+                                  (:events up)
+                                  (:events card-up)))
+             :result trig})
+
+          (:admit-explicit :admit-inferred)
+          (let [rule (when-let [rid (first matched-rules)] (policy/rule-by-id pol rid))
+                project (or (:project args) (:project rule))
+                tags (jev/parse-inline-tags text)
+                jev-res (:jev args)
+                tier (if (and (= :admit-inferred verdict) (:tier rule))
+                       (:tier rule)
+                       (core/classify-tier {:explicit-design (or (:explicit-design tags) (= :big-design (kw (:tier args))))
+                                            :explicit-small (or (:explicit-small tags) (= :small-project (kw (:tier args))))
+                                            :repo-default-big (policy/repo-default-big? pol project)
+                                            :jev-available (boolean (:available jev-res))
+                                            :jev-says-small (boolean (:says-small jev-res))
+                                            :jev-confident (boolean (:confident jev-res))}))
+                uid (next-ticket-id state)
+                tid (ticket-thread-id uid)
+                spec-path (when (= :big-design tier) (policy/default-spec-path pol uid title))
+                mandate {:policy-ver (:policy-ver pol)
+                         :source source
+                         :actor actor
+                         :strength (if (= :admit-explicit verdict) :explicit :inferred)
+                         :matched-rules matched-rules
+                         :tier tier
+                         :status :active
+                         :design-approved false
+                         :scope (cond-> {:project project} spec-path (assoc :spec-path spec-path))}
+                ticket0 {:id uid :thread tid :title title :project project :trigger trig-id
+                         :phase :intake :mandate mandate :children [] :created-at (iso now-ms)
+                         :updated-at (iso now-ms)}
+                role (if (= :big-design tier) :neon-architect :opus-implementer)
+                ev-kind (if (= :big-design tier) :start-design :start-impl)
+                next-phase (step-ticket! ticket0 ev-kind true)
+                _ (check-dispatch! ticket0 role nil pol)
+                assignment (make-assignment state now-ms ticket0 role nil text)
+                ticket (assoc ticket0 :phase next-phase :active-assignment (:id assignment))
+                trig (assoc base-trig :ticket uid :thread tid :tier tier :assignment (:id assignment))
+                up (upsert-thread state now-ms {:id tid :handle uid :title title :project project
+                                                :work-state :queued :preview (first-line text)
+                                                :meta {:ticket {:id uid :tier tier :phase next-phase :executor (:executor assignment)}}})]
+            {:events (vec (concat [(event :trigger-admitted tid {:trigger trig})
+                                   (event :ticket-created tid {:ticket ticket})
+                                   (event :assignment-queued tid {:assignment assignment})]
+                                  (:events up)
+                                  [(message-event now-ms tid {:text text :from (if explicit? :owner :them) :milestone true})]))
+             :result trig
+             :outbound (decision :assign tid nil
+                                 :source (:executor assignment)
+                                 :ticket uid
+                                 :assignment (:id assignment)
+                                 :role role
+                                 :tier tier
+                                 :project project
+                                 :spec-path spec-path
+                                 :text text)}))))))
+
+(defn- decide-propose-plan [state now-ms args]
+  (let [pol (or (:policy args) (policy/load-policy))
+        t (resolve-ticket state (:ticket args))
+        spec-path (or (not-empty (:spec-path args)) (get-in t [:mandate :scope :spec-path]))
+        _ (when-not (policy/spec-in-dir? pol spec-path)
+            (refuse! :invalid (str "design spec must live under " (:spec-dir pol) ", got " (pr-str spec-path))))
+        spec-sha (or (not-empty (:spec-sha args))
+                     (when-let [body (:spec-body args)] (policy/sha256-hex body))
+                     (refuse! :invalid "propose-plan needs :spec-sha (or :spec-body)"))
+        summary (or (not-empty (:summary args)) (str "Approve Neon design spec: " spec-path))
+        next-phase (step-ticket! t :propose-design false)
+        children (vec (:children args))
+        tid (:thread t)
+        t' (-> t
+               (assoc :phase next-phase
+                      :proposed-spec {:path spec-path :sha spec-sha :summary summary :children children}
+                      :updated-at (iso now-ms))
+               (assoc-in [:mandate :scope :spec-path] spec-path)
+               (assoc-in [:mandate :scope :spec-sha] spec-sha))
+        card-up (upsert-card state now-ms tid
+                             {:kind :approval
+                              :text (first-line summary)
+                              :details (str "Spec: " spec-path " (" (subs spec-sha 0 (min 12 (count spec-sha))) ")"
+                                            (when (seq children)
+                                              (str "\nOpus child tickets: " (str/join ", " (map #(or (:title %) (pr-str %)) children)))))
+                              :evidence spec-path
+                              :blocking true
+                              :stale-meta {:utkik-role :design-approval :ticket (:id t) :spec-sha spec-sha}})]
+    {:events (vec (concat [(event :design-proposed tid {:ticket t'
+                                                        :thread-fields {:work-state :waiting :updated-at (iso now-ms)
+                                                                        :meta {:ticket {:id (:id t) :tier (get-in t' [:mandate :tier])
+                                                                                        :phase next-phase :spec-sha spec-sha}}}})]
+                          (:events card-up)))
+     :result {:ticket (:id t) :phase next-phase :spec-sha spec-sha :card (:card card-up)}}))
+
+(defn- decide-approve-design [state now-ms args]
+  (let [pol (or (:policy args) (policy/load-policy))
+        t (resolve-ticket state (:ticket args))
+        proposed (:proposed-spec t)
+        sha (or (:spec-sha args) (:sha proposed))
+        _ (when (or (str/blank? sha) (not= sha (:sha proposed)))
+            (refuse! :spec-mismatch (str (:id t) " spec-sha mismatch")))
+        next-phase (step-ticket! t :approve-design true)
+        tid (:thread t)
+        t' (-> t
+               (assoc :phase next-phase :updated-at (iso now-ms))
+               (assoc-in [:mandate :design-approved] true)
+               (assoc-in [:mandate :scope :spec-sha] sha))
+        _ (check-dispatch! t' :opus-implementer sha pol)
+        child-specs (or (seq (:children proposed)) [{:title (:title t) :brief (:summary proposed) :project (:project t)}])
+        {:keys [st events outbounds child-ids]}
+        (reduce (fn [{:keys [st events outbounds child-ids]} [i c]]
+                  (let [cid (str (:id t) "." (inc i))
+                        ctid (ticket-thread-id cid)
+                        ctitle (or (:title c) (str (:title t) " part " (inc i)))
+                        cproj (or (:project c) (:project t))
+                        cbrief (or (:brief c) (:summary proposed) ctitle)
+                        cmandate (-> (:mandate t')
+                                     (assoc :tier :implementation :design-approved true)
+                                     (assoc-in [:scope :project] cproj)
+                                     (assoc-in [:scope :spec-sha] sha))
+                        cticket {:id cid :parent (:id t) :thread ctid :title ctitle :project cproj
+                                 :phase :implementing :mandate cmandate :created-at (iso now-ms) :updated-at (iso now-ms)}
+                        _ (check-dispatch! cticket :opus-implementer sha pol)
+                        asgn (make-assignment st now-ms cticket :opus-implementer sha cbrief)
+                        cticket (assoc cticket :active-assignment (:id asgn))
+                        up (upsert-thread st now-ms {:id ctid :handle cid :title ctitle :project cproj
+                                                     :work-state :queued :preview (first-line cbrief)
+                                                     :meta {:ticket {:id cid :parent (:id t) :tier :implementation
+                                                                     :phase :implementing :executor :varv :spec-sha sha}}})
+                        evs (vec (concat [(event :ticket-created ctid {:ticket cticket})
+                                          (event :assignment-queued ctid {:assignment asgn})]
+                                         (:events up)))
+                        out (decision :assign ctid nil :source :varv :ticket cid :parent (:id t)
+                                      :assignment (:id asgn) :role :opus-implementer :tier :implementation
+                                      :project cproj :spec-path (:path proposed) :spec-sha sha :text cbrief)]
+                    {:st (fold-all st evs)
+                     :events (into events evs)
+                     :outbounds (conj outbounds out)
+                     :child-ids (conj child-ids cid)}))
+                {:st state :events [] :outbounds [] :child-ids []}
+                (map-indexed vector child-specs))
+        t'' (assoc t' :children child-ids)
+        open-design-cards (filter #(and (live? %) (= :design-approval (get-in % [:stale-meta :utkik-role])))
+                                  (thread-cards state tid))
+        resolve-cards (mapv #(event :card-resolved tid {:card (-> % (assoc :state :resolved) (update :version inc))
+                                                        :thread-fields {:updated-at (iso now-ms)}})
+                            open-design-cards)]
+    {:events (vec (concat [(event :design-approved tid {:ticket t''
+                                                        :thread-fields {:work-state :working :updated-at (iso now-ms)
+                                                                        :meta {:ticket {:id (:id t) :tier (get-in t'' [:mandate :tier])
+                                                                                        :phase next-phase :spec-sha sha}}}})]
+                          resolve-cards
+                          events))
+     :result {:ticket (:id t) :phase next-phase :spec-sha sha :children child-ids}
+     :outbound outbounds}))
+
+(defn- decide-dispatch-assignment [state now-ms args]
+  (let [pol (or (:policy args) (policy/load-policy))
+        t (resolve-ticket state (:ticket args))
+        role (check-enum "executor role" core/executor-roles (kw (:executor-role args)))
+        sha (:spec-sha args)
+        _ (check-dispatch! t role sha pol)
+        asgn (make-assignment state now-ms t role sha (or (:brief args) (:title t)))]
+    {:events [(event :assignment-queued (:thread t) {:assignment asgn
+                                                     :ticket (assoc t :active-assignment (:id asgn) :updated-at (iso now-ms))})]
+     :result asgn
+     :outbound (decision :assign (:thread t) nil :source (:executor asgn) :ticket (:id t)
+                         :assignment (:id asgn) :role role :spec-sha sha :text (:brief asgn))}))
+
+(defn- decide-escalate-design [state now-ms args]
+  (let [pol (or (:policy args) (policy/load-policy))
+        t (resolve-ticket state (:ticket args))
+        reason (or (not-empty (:reason args)) (refuse! :invalid "escalate-design needs :reason"))
+        next-phase (step-ticket! t :design-gap false)
+        tid (:thread t)
+        t' (-> t
+               (assoc :phase next-phase :updated-at (iso now-ms))
+               (assoc-in [:mandate :design-approved] false))
+        _ (check-dispatch! t' :neon-architect (get-in t' [:mandate :scope :spec-sha]) pol)
+        asgn (make-assignment state now-ms t' :neon-architect (get-in t' [:mandate :scope :spec-sha]) reason)
+        t'' (assoc t' :active-assignment (:id asgn))]
+    {:events [(event :design-escalated tid {:ticket t''
+                                            :assignment asgn
+                                            :thread-fields {:work-state :working :trouble nil :updated-at (iso now-ms)
+                                                            :meta {:ticket {:id (:id t) :phase next-phase :executor :agy}}}})
+              (message-event now-ms tid {:text (str "Design gap escalated to Neon: " reason) :from :them :milestone true})]
+     :result {:ticket (:id t) :phase next-phase :assignment (:id asgn)}
+     :outbound (decision :assign tid nil :source :agy :ticket (:id t) :assignment (:id asgn)
+                         :role :neon-architect :reason reason :evidence (:evidence args) :text reason)}))
+
+(defn- decide-stop-ticket [state now-ms args]
+  (let [t (resolve-ticket state (:ticket args))
+        next-phase (step-ticket! t :owner-stop true)
+        tid (:thread t)
+        t' (-> t
+               (assoc :phase next-phase :stopped-reason (:reason args) :updated-at (iso now-ms))
+               (assoc-in [:mandate :status] :withdrawn))]
+    {:events [(event :ticket-stopped tid {:ticket t'
+                                          :thread-fields {:work-state :cancelled :updated-at (iso now-ms)
+                                                          :meta {:ticket {:id (:id t) :phase next-phase :status :withdrawn}}}})]
+     :result {:ticket (:id t) :phase next-phase :mandate-status :withdrawn}
+     :outbound (decision :cancel tid nil :ticket (:id t) :reason (or (:reason args) "Stopped by owner"))}))
+
 (defn decide
   "What COMMAND {:command :args} does to STATE at NOW-MS:
-  {:events [...] :result value :outbound decision-or-nil}, or a refusal
-  (ex-info with :error). Owner card actions go through utkik.core/step-card."
+  {:events [...] :result value :outbound decision-or-vec-or-nil}, or a refusal
+  (ex-info with :error). Owner card actions and super-agent ticket/mandate
+  transitions go through Z3-verified utkik.core."
   [state now-ms {:keys [command args]}]
   (let [command (kw command)
         args (or args {})]
@@ -511,6 +843,16 @@
                                                :thread-fields {:updated-at (iso now-ms)}})])
          :result {:card (:id card) :state s}})
 
+      :ingest! (decide-ingest state now-ms args)
+      :propose-plan! (decide-propose-plan state now-ms args)
+      :approve-design! (decide-approve-design state now-ms args)
+      :dispatch-assignment! (decide-dispatch-assignment state now-ms args)
+      :escalate-design! (decide-escalate-design state now-ms args)
+      :stop-ticket! (decide-stop-ticket state now-ms args)
+      :policy-changed! {:events [(event :policy-changed nil {:policy-ver (:policy-ver args)
+                                                             :accept-mode (:accept-mode args)})]
+                        :result {:policy-ver (:policy-ver args) :accept-mode (:accept-mode args)}}
+
       (:pick! :answer! :discard-draft! :send! :approve! :triage! :dismiss! :note! :snooze! :archive!
               :reopen! :read! :unread! :cancel! :open!)
       (owner-command state now-ms command args)
@@ -526,8 +868,9 @@
     (if-not c
       {:events (:events acc) :result (first (:results acc)) :outbound (:outbound acc)}
       (let [{:keys [events result outbound]} (decide st now-ms c)
-            st (fold-all st events)]
+            st (fold-all st events)
+            outs (cond (nil? outbound) [] (vector? outbound) outbound :else [outbound])]
         (recur st more (-> acc
                            (update :events into events)
                            (update :results conj result)
-                           (cond-> outbound (update :outbound conj outbound))))))))
+                           (update :outbound into outs)))))))

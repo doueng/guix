@@ -1,0 +1,226 @@
+(ns utkik.super-test
+  "Utkik as super-agent base: versioned Policy, Jev tier classification with
+  fail-safe to Gemini Neon, Neon Design Approval Law (specs in guix/docs),
+  Opus child dispatch & design-gap escalation, obs inferred triggers across
+  off/observe/auto, and PBT with reach claims."
+  (:require [babashka.fs :as fs]
+            [clojure.test :refer [deftest is testing]]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]
+            [utkik.connector :as connector]
+            [utkik.jev :as jev]
+            [utkik.policy :as policy]
+            [utkik.props :as props]
+            [utkik.server :as server]))
+
+(defn- temp-dir [] (str (fs/create-temp-dir {:prefix "utkik-super"})))
+
+(defn- u [ctx command args]
+  (server/handle ctx {:token (:token ctx) :command command :args args}))
+
+(defn- with-super-daemon [opts f]
+  (let [dir (temp-dir)
+        spec-dir (str (fs/path dir "guix-docs"))
+        _ (fs/create-dirs spec-dir)
+        dispatched (atom [])
+        pol (merge {:spec-dir spec-dir} (:policy opts))
+        orig-agy (connector/connector :agy)
+        orig-varv (connector/connector :varv)]
+    (connector/register! {:source :agy :dispatch (fn [_ d] (swap! dispatched conj [:agy d]) [])})
+    (connector/register! {:source :varv :dispatch (fn [_ d] (swap! dispatched conj [:varv d]) [])})
+    (let [ctx (server/start! (merge {:dir dir :connectors [:agy :varv :local] :connectors? false
+                                     :outbox-worker? false :policy pol}
+                                    (dissoc opts :policy)))]
+      (try
+        (f ctx dispatched spec-dir)
+        (finally
+          (server/stop! ctx)
+          (if orig-agy (connector/register! orig-agy) (connector/unregister! :agy))
+          (if orig-varv (connector/register! orig-varv) (connector/unregister! :varv))
+          (fs/delete-tree dir))))))
+
+(deftest obs-inferred-modes-off-observe-auto
+  (with-super-daemon
+   {:jev-classify (fn [_ & _] {:available false :says-small false :confident false})}
+   (fn [ctx dispatched _]
+     (let [obs-trigger (fn [id]
+                         {:id id :source :obs :actor :obs :kind :inferred
+                          :severity :high :signature (str "crash:" id)
+                          :title (str "wireplumber crashed (" id ")")
+                          :text "auto-triage (high): wireplumber crashed 5 times"
+                          :evidence "/tmp/ev.txt" :fix "restart wireplumber"})]
+       (testing "default mode is :observe — emits triage card, starts no ticket or worker"
+         (is (= :observe (:accept-mode (:ok (u ctx :policy {})))))
+         (let [r (:ok (u ctx :ingest! (obs-trigger "w1")))]
+           (is (= :observe-only (:verdict r)))
+           (is (= [:obs-high-anomaly] (:matched-rules r)))
+           (is (nil? (:ticket r)))
+           (is (empty? @dispatched))
+           (let [th (:ok (u ctx :thread {:id "obs:crash:w1"}))]
+             (is (= :needs-decision (:bucket th)))
+             (is (= :triage (:kind (first (:cards th))))))))
+
+       (testing "mode :off suppresses inferred obs alerts completely"
+         (u ctx :set-accept-mode! {:mode :off})
+         (let [r (:ok (u ctx :ingest! (obs-trigger "w2")))]
+           (is (= :reject (:verdict r)))
+           (is (= :not-found (:error (u ctx :thread {:id "obs:crash:w2"}))))
+           (is (empty? @dispatched))))
+
+       (testing "explicit owner request still admits in :off mode"
+         (let [r (:ok (u ctx :ingest! {:id "exp-1" :source :tern :actor :owner :kind :explicit
+                                       :project "cv" :text "update job dates"}))]
+           (is (= :admit-explicit (:verdict r)))
+           (is (= :small-project (:tier r)))
+           (is (= :varv (ffirst @dispatched)))))
+
+       (testing "mode :auto admits obs rule as small-project Opus investigation"
+         (u ctx :set-accept-mode! {:mode :auto})
+         (let [r (:ok (u ctx :ingest! (obs-trigger "w3")))]
+           (is (= :admit-inferred (:verdict r)))
+           (is (= :small-project (:tier r)))
+           (is (some? (:ticket r)))
+           (is (= :varv (first (peek @dispatched))))))))))
+
+(deftest jev-and-neon-design-approval-law
+  (let [jev-mode (atom :down)]
+    (with-super-daemon
+     {:jev-classify (fn [_ & _]
+                      (case @jev-mode
+                        :down {:available false :says-small false :confident false}
+                        :low-conf (jev/interpret {:choice "small_project" :probabilities {:small_project 0.60 :big_design 0.40} :confidence 0.5} 0.75)
+                        :small-ok (jev/interpret {:choice "small_project" :probabilities {:small_project 0.91 :big_design 0.09} :confidence 0.9} 0.75)
+                        :big-ok (jev/interpret {:choice "big_design" :probabilities {:big_design 0.88 :small_project 0.12} :confidence 0.85} 0.75)))}
+     (fn [ctx dispatched spec-dir]
+       (testing "Jev down or low-confidence on core repo fails safe to Gemini Neon (:big-design)"
+         (let [r1 (:ok (u ctx :ingest! {:id "t-down" :source :tern :project "utkik" :text "redesign control plane"}))]
+           (is (= :big-design (:tier r1)))
+           (is (= :agy (first (peek @dispatched)))))
+         (reset! jev-mode :low-conf)
+         (let [r2 (:ok (u ctx :ingest! {:id "t-low" :source :tern :project "guix" :text "change sched"}))]
+           (is (= :big-design (:tier r2)))))
+
+       (testing "Jev high-confidence small_project routes directly to Opus"
+         (reset! jev-mode :small-ok)
+         (let [r3 (:ok (u ctx :ingest! {:id "t-small" :source :tern :project "guix" :text "fix typo in README"}))]
+           (is (= :small-project (:tier r3)))
+           (is (= :varv (first (peek @dispatched))))))
+
+       (testing "#design tag overrides Jev small_project"
+         (let [r4 (:ok (u ctx :ingest! {:id "t-tag" :source :tern :project "cv" :text "#design overhaul layout system"}))]
+           (is (= :big-design (:tier r4)))
+           (let [uid (:ticket r4)]
+             (testing "Opus dispatch is refused by Z3 core before Neon design is approved"
+               (is (= :design-approval-required
+                      (:error (u ctx :dispatch-assignment! {:ticket uid :executor-role :opus-implementer})))))
+
+             (testing "propose-plan refuses specs outside guix/docs"
+               (is (= :invalid
+                      (:error (u ctx :propose-plan! {:ticket uid :spec-path "/tmp/elsewhere.html"
+                                                     :spec-body "<html></html>" :summary "bad path"})))))
+
+             (testing "Neon proposes spec in guix/docs -> approval card -> owner approves -> Opus child tickets dispatch"
+               (let [spec (str (fs/path spec-dir "u4-layout-design.html"))
+                     body "<html><body>Neon Design Spec</body></html>"
+                     prop-res (:ok (u ctx :propose-plan! {:ticket uid :spec-path spec :spec-body body
+                                                          :summary "Layout architecture"
+                                                          :children [{:title "CSS tokens" :project "cv" :brief "implement tokens"}
+                                                                     {:title "Templates" :project "cv" :brief "update templates"}]}))
+                     sha (:spec-sha prop-res)]
+                 (is (= :awaiting-design-approval (:phase prop-res)))
+                 ;; Still refused before owner approves!
+                 (is (= :design-approval-required
+                        (:error (u ctx :dispatch-assignment! {:ticket uid :executor-role :opus-implementer :spec-sha sha}))))
+                 ;; Wrong spec-sha refused on approve-design!
+                 (is (= :spec-mismatch
+                        (:error (u ctx :approve-design! {:ticket uid :spec-sha "deadbeef"}))))
+                 ;; Owner approves via standard card approve! (same path as Tern `a` / `utkik approve U4`)
+                 (let [app (:ok (u ctx :approve! {:thread uid}))]
+                   (is (= :implementing (:phase app)))
+                   (is (= 2 (count (:children app))))
+                   (let [child (first (:children app))]
+                     ;; Mismatched spec-sha on child is refused by Z3 core!
+                     (is (= :spec-mismatch
+                            (:error (u ctx :dispatch-assignment! {:ticket child :executor-role :opus-implementer :spec-sha "stale"}))))
+                     ;; Matching spec-sha allowed!
+                     (is (:ok (u ctx :dispatch-assignment! {:ticket child :executor-role :opus-implementer :spec-sha sha})))))
+
+                 (testing "Opus escalates design gap -> returns to Neon and revokes design-approved"
+                   (let [esc (:ok (u ctx :escalate-design! {:ticket uid :reason "Grid constraint conflicts with print CSS"}))]
+                     (is (= :designing (:phase esc)))
+                     (is (= :agy (first (peek @dispatched))))
+                     (is (= :design-approval-required
+                            (:error (u ctx :dispatch-assignment! {:ticket uid :executor-role :opus-implementer :spec-sha sha}))))))
+
+                 (testing "Owner stop withdraws mandate permanently"
+                   (let [st (:ok (u ctx :stop-ticket! {:ticket uid :reason "No longer needed"}))]
+                     (is (= :stopped (:phase st)))
+                     (is (= :withdrawn (:mandate-status st)))
+                     (is (= :mandate-inactive
+                            (:error (u ctx :dispatch-assignment! {:ticket uid :executor-role :neon-architect})))))))))))))))
+
+(deftest super-ticket-mandate-property
+  (props/check
+   "Neon Design Law, obs mode gates, and stopped-mandate finality hold under arbitrary event sequences"
+   40
+   #{:opus-blocked-unapproved :obs-observed :obs-admitted :design-approved :escalated :stopped-terminal}
+   (prop/for-all [ops (gen/vector
+                       (gen/one-of
+                        [(gen/tuple (gen/return :mode) (gen/elements [:off :observe :auto]))
+                         (gen/return [:obs])
+                         (gen/return [:big])
+                         (gen/return [:try-opus])
+                         (gen/return [:propose])
+                         (gen/return [:approve])
+                         (gen/return [:escalate])
+                         (gen/return [:stop])])
+                       6 20)]
+     (with-super-daemon
+      {:jev-classify (fn [_ & _] {:available false :says-small false :confident false})}
+      (fn [ctx _ spec-dir]
+        (let [big-id (atom nil)
+              n (atom 0)
+              ok (atom true)]
+          (doseq [op ops]
+            (let [k (swap! n inc)]
+              (case (first op)
+                :mode (u ctx :set-accept-mode! {:mode (second op)})
+                :obs (let [mode (:accept-mode (:ok (u ctx :policy {})))
+                           r (:ok (u ctx :ingest! {:id (str "o" k) :source :obs :actor :obs :kind :inferred
+                                                   :severity :high :signature (str "s" k) :text "crash"}))]
+                       (when (= :observe mode)
+                         (when (not= :observe-only (:verdict r)) (reset! ok false))
+                         (props/reached! :obs-observed))
+                       (when (= :auto mode)
+                         (when (not= :admit-inferred (:verdict r)) (reset! ok false))
+                         (props/reached! :obs-admitted))
+                       (when (= :off mode)
+                         (when (not= :reject (:verdict r)) (reset! ok false))))
+                :big (when-not @big-id
+                       (let [r (:ok (u ctx :ingest! {:id (str "b" k) :source :tern :project "utkik" :text "big arch"}))]
+                         (reset! big-id (:ticket r))))
+                :try-opus (when-let [uid @big-id]
+                            (let [t (:ok (u ctx :ticket {:id uid}))
+                                  r (u ctx :dispatch-assignment! {:ticket uid :executor-role :opus-implementer
+                                                                  :spec-sha (get-in t [:mandate :scope :spec-sha])})]
+                              (when (and (= :active (get-in t [:mandate :status]))
+                                         (not (get-in t [:mandate :design-approved])))
+                                (when (not= :design-approval-required (:error r)) (reset! ok false))
+                                (props/reached! :opus-blocked-unapproved))
+                              (when (= :withdrawn (get-in t [:mandate :status]))
+                                (when (not= :mandate-inactive (:error r)) (reset! ok false))
+                                (props/reached! :stopped-terminal))))
+                :propose (when-let [uid @big-id]
+                           (u ctx :propose-plan! {:ticket uid
+                                                  :spec-path (str (fs/path spec-dir (str uid "-v" k "-design.html")))
+                                                  :spec-body (str "spec-" k)
+                                                  :summary "plan"}))
+                :approve (when-let [uid @big-id]
+                           (when (:ok (u ctx :approve-design! {:ticket uid}))
+                             (props/reached! :design-approved)))
+                :escalate (when-let [uid @big-id]
+                            (when (:ok (u ctx :escalate-design! {:ticket uid :reason "gap"}))
+                              (props/reached! :escalated)))
+                :stop (when-let [uid @big-id]
+                        (u ctx :stop-ticket! {:ticket uid :reason "done"})))))
+          @ok))))))

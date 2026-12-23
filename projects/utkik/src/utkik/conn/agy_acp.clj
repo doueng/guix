@@ -138,6 +138,9 @@
   (let [proc (:proc client)]
     (when (= :overflow reason) (p/destroy-tree proc))
     (let [exit (try (deref proc 5000 nil) (catch Exception _ nil))
+          ;; Wait for the stderr reader to finish draining before settling turns
+          ;; so turn-ended! and on-exit see the process's final stderr lines.
+          _ (when-let [ed (:err-done client)] (deref ed 1000 nil))
           [old _] (swap-vals! (:rpc client) #(first (acp/settle-all %)))]
       (doseq [e (second (acp/settle-all old))]
         (submit! client #(let [r (disconnected)]
@@ -179,7 +182,7 @@
         client {:run-id run-id :proc proc :pid (.pid ^Process (:proc proc))
                 :writer (io/writer (:in proc) :encoding "UTF-8") :write-lock (Object.)
                 :rpc (atom acp/empty-rpc) :inbound (atom {}) :stderr (atom [])
-                :alive (atom true) :stopping (atom false) :exited (promise)
+                :alive (atom true) :stopping (atom false) :exited (promise) :err-done (promise)
                 :exec (Executors/newSingleThreadExecutor)
                 :handlers {:on-notify (or on-notify (fn [_ _]))
                            :on-request (or on-request (fn [c m] (answer-once! c (:id m) {:outcome {:outcome "cancelled"}})))
@@ -187,7 +190,8 @@
     (daemon-thread "utkik-agy-acp-err"
                    #(try (doseq [l (line-seq (io/reader (:err proc)))]
                            (swap! (:stderr client) (fn [v] (vec (take-last 40 (conj v l))))))
-                         (catch IOException _ nil)))
+                         (catch IOException _ nil)
+                         (finally (deliver (:err-done client) true))))
     (daemon-thread "utkik-agy-acp-out" #(finish! client (read-loop client (:out proc) max-frame)))
     (try (assoc client :init (call! client "initialize" (acp/initialize-params version) init-timeout-ms))
          (catch Exception e

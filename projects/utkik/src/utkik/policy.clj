@@ -1,0 +1,184 @@
+(ns utkik.policy
+  "Versioned coordination policy for utkik as a super-agent base:
+  accept-mode (:off | :observe | :auto), per-source allowlists, written
+  proactive rules (starting with local obs alerts), project design tiers,
+  and the canonical Neon design spec directory (~/guix/docs).
+
+  Every policy carries a deterministic :policy-ver (SHA-256 prefix over its
+  canonical EDN) so Mandates record the exact policy they were admitted under."
+  (:require [babashka.fs :as fs]
+            [clojure.edn :as edn]
+            [clojure.string :as str])
+  (:import [java.security MessageDigest]))
+
+(defn sha256-hex
+  "Lowercase hex SHA-256 of UTF-8 string S."
+  ^String [^String s]
+  (let [md (MessageDigest/getInstance "SHA-256")
+        bs (.digest md (.getBytes (str s) "UTF-8"))]
+    (apply str (map #(format "%02x" (bit-and 0xff (int %))) bs))))
+
+(defn canonical-str
+  "Deterministic EDN rendering of X (maps sorted by key, sets sorted) so
+  identical policies always hash to the same :policy-ver."
+  [x]
+  (letfn [(norm [v]
+            (cond
+              (map? v) (into (sorted-map-by #(compare (pr-str %1) (pr-str %2)))
+                             (map (fn [[k val]] [k (norm val)])) v)
+              (set? v) (into (sorted-set-by #(compare (pr-str %1) (pr-str %2)))
+                             (map norm) v)
+              (vector? v) (mapv norm v)
+              (seq? v) (mapv norm v)
+              :else v))]
+    (pr-str (norm x))))
+
+(defn default-spec-dir []
+  (str (fs/path (System/getProperty "user.home") "guix" "docs")))
+
+(defn default-policy
+  "Built-in safe defaults: inferred work starts in :observe mode, Neon
+  design specs live under ~/guix/docs, core systems default to :big-design,
+  and smaller repos default to :small-project."
+  []
+  {:accept-mode :observe
+   :spec-dir (default-spec-dir)
+   :jev {:threshold 0.75}
+   :sources {:tern  {:listening true :allowed-actors #{:owner}}
+             :cli   {:listening true :allowed-actors #{:owner}}
+             :phone {:listening true :allowed-actors #{:owner}}
+             :voice {:listening true :allowed-actors #{:owner}}
+             :local {:listening true :allowed-actors #{:owner}}
+             :obs   {:listening true :allowed-actors #{} :inferred true}}
+   :rules [{:id :obs-high-anomaly
+            :enabled true
+            :source :obs
+            :severities #{:high :medium}
+            :tier :small-project
+            :workflow :investigation
+            :project "guix"
+            :description "Investigate high/medium obs laptop anomalies (crash loops, runaway daemons, critical disk); propose fix for approval."}]
+   :projects {"guix" {:tier :big-design}
+              "varv" {:tier :big-design}
+              "utkik" {:tier :big-design}
+              "segel" {:tier :big-design}
+              "kaj" {:tier :big-design}
+              "tern" {:tier :big-design}
+              "malm" {:tier :big-design}
+              "snabb" {:tier :big-design}
+              "virke" {:tier :big-design}
+              "cv" {:tier :small-project}
+              "c-editor" {:tier :small-project}
+              "cljs-platformer" {:tier :small-project}
+              "reader" {:tier :small-project}}})
+
+(defn stamp-version
+  "Attaches :policy-ver (16 hex chars of SHA-256) to POLICY."
+  [policy]
+  (let [clean (dissoc policy :policy-ver)]
+    (assoc clean :policy-ver (subs (sha256-hex (canonical-str clean)) 0 16))))
+
+(defn policy-file []
+  (or (System/getenv "UTKIK_POLICY_PATH")
+      (str (fs/path (or (System/getenv "XDG_CONFIG_HOME")
+                        (fs/path (System/getProperty "user.home") ".config"))
+                    "utkik" "policy.edn"))))
+
+(defn- deep-merge [a b]
+  (if (and (map? a) (map? b))
+    (merge-with deep-merge a b)
+    b))
+
+(defn load-policy
+  "Loads policy from OPTS (:policy map, or :policy-path file, else
+  policy-file when present), merged over default-policy and stamped with
+  :policy-ver."
+  ([] (load-policy {}))
+  ([{:keys [policy policy-path]}]
+   (let [base (default-policy)
+         file-path (or policy-path (policy-file))
+         from-file (when (and (nil? policy) file-path (fs/regular-file? file-path))
+                     (edn/read-string (slurp (str file-path))))
+         merged (cond-> base
+                  from-file (deep-merge from-file)
+                  policy (deep-merge policy))]
+     (stamp-version merged))))
+
+(defn with-accept-mode
+  "Returns POLICY with :accept-mode set to MODE and a fresh :policy-ver."
+  [policy mode]
+  (let [mode (keyword (name mode))]
+    (when-not (#{:off :observe :auto} mode)
+      (throw (ex-info (str "invalid accept-mode: " (pr-str mode)) {:error :invalid :allowed [:off :observe :auto]})))
+    (stamp-version (assoc policy :accept-mode mode))))
+
+(defn source-listening? [policy source]
+  (boolean (get-in policy [:sources (keyword source) :listening])))
+
+(defn actor-allowed? [policy source actor]
+  (let [allowed (get-in policy [:sources (keyword source) :allowed-actors] #{})]
+    (boolean (or (contains? allowed :*)
+                 (contains? allowed (if (keyword? actor) actor (keyword (str actor))))))))
+
+(defn match-rules
+  "Vector of enabled rule IDs in POLICY matching TRIGGER."
+  [policy {:keys [source severity signature text]}]
+  (let [src (some-> source keyword)
+        sev (some-> severity keyword)]
+    (vec (for [{:keys [id enabled severities sig-prefix pattern] rule-src :source} (:rules policy)
+               :when (and (not= false enabled)
+                          (or (nil? rule-src) (= src rule-src))
+                          (or (nil? severities) (contains? severities sev))
+                          (or (nil? sig-prefix) (and signature (str/starts-with? (str signature) sig-prefix)))
+                          (or (nil? pattern) (and text (re-find (re-pattern pattern) (str text)))))]
+           id))))
+
+(defn rule-by-id [policy id]
+  (some #(when (= id (:id %)) %) (:rules policy)))
+
+(defn repo-default-big?
+  "Whether PROJECT defaults to :big-design (true unless explicitly configured
+  as :small-project — unknown or cross-repo work fails safe to Gemini Neon)."
+  [policy project]
+  (let [tier (when project (get-in policy [:projects (str project) :tier]))]
+    (not= :small-project tier)))
+
+(defn slugify
+  "Safe filename slug for a design doc under :spec-dir."
+  [s]
+  (let [clean (-> (str s)
+                  str/lower-case
+                  (str/replace #"[^a-z0-9]+" "-")
+                  (str/replace #"^-+|-+$" ""))]
+    (if (str/blank? clean) "untitled" (subs clean 0 (min 48 (count clean))))))
+
+(defn default-spec-path
+  "Canonical Neon design doc path under POLICY's :spec-dir (~/guix/docs)."
+  [policy ticket-id title]
+  (str (fs/path (or (:spec-dir policy) (default-spec-dir))
+                (str (str/lower-case (str ticket-id)) "-" (slugify title) "-design.html"))))
+
+(defn spec-in-dir?
+  "Whether PATH lies inside POLICY's :spec-dir."
+  [policy path]
+  (when (and path (not (str/blank? (str path))))
+    (let [root (str (fs/normalize (fs/absolutize (or (:spec-dir policy) (default-spec-dir)))))
+          p (str (fs/normalize (fs/absolutize (str path))))]
+      (or (= p root) (str/starts-with? p (str root "/"))))))
+
+(defn revalidate-mandate
+  "Whether MANDATE still holds under current POLICY (DeepSeek 002-authorization
+  revalidation before dispatch/resume):
+  - Source must still listen.
+  - Explicit mandate requires actor still allowed.
+  - Inferred mandate requires accept-mode :auto and every matched rule still enabled."
+  [policy {:keys [source actor strength matched-rules]}]
+  (and (source-listening? policy source)
+       (case strength
+         :explicit (actor-allowed? policy source actor)
+         :inferred (and (= :auto (:accept-mode policy))
+                        (seq matched-rules)
+                        (every? #(let [r (rule-by-id policy %)]
+                                   (and r (not= false (:enabled r))))
+                                matched-rules))
+         false)))

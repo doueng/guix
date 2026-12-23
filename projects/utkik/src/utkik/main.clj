@@ -31,6 +31,16 @@
   archive ID | reopen ID | cancel ID | open ID
   read ID...|all | unread ID...
   register PORT                 reload the view on PORT after each change
+  policy                        show current policy version, accept-mode and spec-dir
+  mode off|observe|auto         change inferred-work accept-mode
+  ingest [--source S] [--inferred] [--project P] [--severity S] [--signature SIG] [--evidence F] TEXT
+                                ingest a trigger through the Z3 policy gate and Jev tier classifier
+  tickets | ticket ID           list tickets or show one ticket and its mandate
+  propose-plan ID SPEC SUMMARY  submit a Neon design spec (under guix/docs) for owner approval
+  approve-design ID             approve a proposed design spec and dispatch Opus child tickets
+  escalate ID REASON            escalate an implementation design gap back to Gemini Neon
+  stop-ticket ID [REASON]       withdraw a ticket's mandate and stop it permanently
+  outbox [--state S]            inspect pending/done/dead outbox effects
   inbox                         open the inbox in Tern")
 
 (defn- fail! [msg]
@@ -138,6 +148,25 @@
       (when-not (and (map? r) (:command r)) (fail! "utkik emit: each request is {:command kw :args map}"))
       (prn (req! (:command r) (:args r))))))
 
+(defn ingest-args
+  "Parses `utkik ingest ...` arguments into :ingest! args."
+  [args]
+  (let [flags {"--source" :source "--actor" :actor "--project" :project "--severity" :severity
+               "--signature" :signature "--evidence" :evidence "--fix" :fix "--id" :id "--title" :title}]
+    (loop [[x & more] args o {} pos []]
+      (cond (nil? x) (let [text (str/join " " pos)]
+                       (when (str/blank? text) (fail! usage))
+                       (cond-> (assoc o :text text)
+                         (:source o) (update :source keyword)
+                         (:actor o) (update :actor keyword)
+                         (:severity o) (update :severity keyword)))
+            (= "--inferred" x) (recur more (assoc o :kind :inferred) pos)
+            (flags x) (if (or (empty? more) (str/starts-with? (first more) "--"))
+                        (fail! (str "utkik ingest: " x " needs a value"))
+                        (recur (rest more) (assoc o (flags x) (first more)) pos))
+            (str/starts-with? x "--") (fail! (str "utkik ingest: unknown flag " x))
+            :else (recur more o (conj pos x))))))
+
 (defn run
   "Runs the CLI on ARGS. Returns nil, or throws ex-info with ::exit."
   [[cmd & args]]
@@ -173,6 +202,24 @@
       "read" (do (need 1) (prn (req! :read! (if (= ["all"] args) {:all true} {:threads (vec args)}))))
       "unread" (do (need 1) (doseq [id args] (prn (req! :unread! {:thread id}))))
       "register" (do (need 1) (prn (req! :register-view! {:port a})))
+      "policy" (let [{:keys [policy-ver accept-mode spec-dir]} (req! :policy {})]
+                 (println (format "policy %s  accept-mode=%s  spec-dir=%s" policy-ver (name accept-mode) spec-dir)))
+      "mode" (do (need 1) (prn (req! :set-accept-mode! {:mode (keyword a)})))
+      "ingest" (do (need 1) (prn (req! :ingest! (ingest-args args))))
+      "tickets" (doseq [{:keys [id phase title mandate]} (req! :tickets {})]
+                  (println (format "%-6s %-24s %-14s %s" id (name phase) (name (:tier mandate)) title)))
+      "ticket" (do (need 1) (prn (req! :ticket {:id a})))
+      "propose-plan" (do (need 3)
+                         (let [body (try (slurp b) (catch Exception _ nil))
+                               summary (str/join " " (drop 2 args))]
+                           (prn (req! :propose-plan! (cond-> {:ticket a :spec-path b :summary summary}
+                                                       body (assoc :spec-body body)
+                                                       (not body) (assoc :spec-sha (str "sha-" (hash b))))))))
+      "approve-design" (do (need 1) (prn (req! :approve-design! {:ticket a})))
+      "escalate" (do (need 2) (prn (req! :escalate-design! {:ticket a :reason (str/join " " (rest args))})))
+      "stop-ticket" (do (need 1) (prn (req! :stop-ticket! {:ticket a :reason (when b (str/join " " (rest args)))})))
+      "outbox" (doseq [r (req! :outbox (when (and (= "--state" a) b) {:state (keyword b)}))]
+                 (prn (select-keys r [:id :state :source :thread :attempts :last-error])))
       "inbox" (inbox!)
       ("help" "--help" "-h" nil) (println usage)
       (fail! (str "utkik: unknown command " cmd "\n" usage)))))
