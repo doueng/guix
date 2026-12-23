@@ -364,21 +364,25 @@ a.ref { color: var(--teal); border-bottom-color: var(--teal); }
 .live { color: var(--teal); font: var(--label); letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; }
 .live::before { content: '\25CF  '; }
 .live.off { color: var(--claret); }
+/* The filters stay under the header while the list scrolls. Sticky needs the
+   header's height, so it is fixed here, and a row scrolled to stops below both. */
+.docked .list { --head: calc(env(safe-area-inset-top) + 48px); scroll-padding-top: calc(var(--head) + 45px); }
+.docked .lh { flex: none; height: var(--head); }
 .docked .list > .chips {
-  order: 1; position: sticky; bottom: 0; z-index: 2;
+  position: sticky; top: var(--head); z-index: 2;
   gap: 0; padding: 0;
-  background: var(--paper); border-top: 1px solid var(--black);
+  background: var(--paper); border-bottom: 1px solid var(--black);
 }
 .docked .list > .chips .chip {
   flex: 1 0 auto; min-height: 44px; padding: 0 10px;
   color: var(--muted); background: none; border: 0; border-radius: 0; font: 600 14px/1 var(--sans);
 }
 .docked .list > .chips .chip.on { color: var(--black); background: #fff; box-shadow: inset 0 -3px 0 var(--claret); }
-/* The message to the Router waits behind a round button over the filters,
-   which leaves the list the field's row. */
+/* The message to the Router waits behind a round button over the list's
+   foot, which leaves the list the field's row. */
 .docked .list > .say { display: none; }
 .tell {
-  order: 1; position: sticky; bottom: 57px; z-index: 2;
+  position: sticky; bottom: 12px; z-index: 2;
   flex: none; align-self: flex-end; width: 52px; height: 52px; margin: auto 14px 12px; padding: 0;
   display: grid; place-items: center;
   color: #fff; background: var(--teal); border: 0; border-radius: 50%; box-shadow: 0 2px 8px rgba(51, 48, 46, 0.35);
@@ -388,8 +392,7 @@ a.ref { color: var(--teal); border-bottom-color: var(--teal); }
 .tell svg { width: 24px; height: 24px; }
 /* On its side the filters scroll away with the list, which needs the room. */
 @media (max-height: 480px) {
-  .docked .list > .chips { order: 0; position: static; border: 0; }
-  .tell { bottom: 12px; }
+  .docked .list > .chips { position: static; }
 }
 .chips { flex: none; display: flex; gap: 8px; padding: 10px 14px 4px; overflow-x: auto; scrollbar-width: none; }
 .chip {

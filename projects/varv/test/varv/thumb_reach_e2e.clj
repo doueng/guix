@@ -8,7 +8,8 @@
   browser's history: a stack of the views tapped through. After every step
   the address must be the model's, and the view must end where the dock
   begins, the dock clear of the home indicator, and each control a tap can
-  reach at least 44 px high. The Inbox's round button opens the message to
+  reach at least 44 px high. The Inbox's filters sit under its header,
+  however far the list is scrolled. Its round button opens the message to
   the Router: the model also keeps the draft, which outlives closing the
   sheet, moving to another view and a send that fails, and what was sent,
   which must be what the controller delivers. A laptop must see no dock, and
@@ -87,7 +88,7 @@
              gap: shown ? Math.round(dock.getBoundingClientRect().top - view.bottom) : null,
              tabs: shown ? [...dock.children].map(e => ({...size(e), href: e.getAttribute('href'), hit: hit(e), bottom: Math.round(e.getBoundingClientRect().bottom)})) : [],
              small: controls.filter(c => c.h < 44),
-             tell: box(document.querySelector('.tell')), chips: box(document.querySelector('.chips')),
+             tell: box(document.querySelector('.tell')), head: box(document.querySelector('.lh')), scrolled: document.querySelector('.list')?.scrollTop ?? 0, chips: box(document.querySelector('.chips')),
              list: box(document.querySelector('.list')), edge: innerWidth - right, field: !!box(document.querySelector('.list .say'))};
    })()")
 
@@ -126,7 +127,7 @@
     :open (if (re-matches (views target) (peek stack)) stack (conj stack (views target)))
     :thread (conj stack #"#T\d+")
     :back (if (next stack) (pop stack) ["#inbox"])
-    (:peek :tell) stack))
+    (:peek :tell :scroll) stack))
 
 (defn- same? [want hash]
   (if (string? want) (= want hash) (boolean (re-matches want hash))))
@@ -137,7 +138,7 @@
   up more often than the rest, or few walks would find a draft to go on with."
   [stack]
   (cond-> (into [[:peek] [:open "Inbox"] [:open "Inbox"]] (map (fn [v] [:open v])) (keys views))
-    (= "#inbox" (peek stack)) (into (into [[:thread] [:thread]] (mapcat #(repeat 8 [:tell %])) [:send :drop :lose]))
+    (= "#inbox" (peek stack)) (into (into [[:thread] [:thread] [:scroll 1] [:scroll 60] [:scroll 9999] [:scroll -9999]] (mapcat #(repeat 8 [:tell %])) [:send :drop :lose]))
     (not= "#inbox" (peek stack)) (into [[:back] [:back]])))
 
 (def ^:private texts
@@ -190,7 +191,8 @@
                 (tap! d (labelled ".dock-tab" "More"))
                 (wait! d "!!document.querySelector('.sheet')" 5000))
               (tap! d (labelled (if (in-sheet target) ".sheet-row" ".dock-tab") target)))
-    :thread (tap! d "document.querySelector('.list a.row')")
+    :scroll ((:eval d) (str "document.querySelector('.list').scrollBy(0, " target ")"))
+    :thread (tap! d "[...document.querySelectorAll('.list a.row')].find(e => { const r = e.getBoundingClientRect(); return e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) })")
     :back (tap! d "[...document.querySelectorAll('.back')].find(e => e.getClientRects().length)")
     :peek (do (tap! d (labelled ".dock-tab" "More"))
               (wait! d "!!document.querySelector('.sheet')" 5000)
@@ -198,16 +200,25 @@
 
 (defn- tell-faults
   "What is wrong with the Inbox's round button: it floats whole at the list's
-  right edge, just over the filters where those sit at the foot, and no
-  message field takes the list's room."
-  [{:keys [tell chips list edge field vh]}]
+  right edge, just over the list's foot, and no message field takes the
+  list's room."
+  [{:keys [tell list edge field]}]
   (let [{:keys [w h bottom right hit]} tell
-        over (when (and tell (> vh 480)) (- (:top chips) bottom))]
+        over (when tell (- (:bottom list) bottom))]
     (cond-> []
       (not (and hit (= w h) (<= 44 w 64))) (conj [:no-round-button tell])
       (and tell (not (<= 0 (- (min edge (:right list)) right) 24))) (conj [:button-off-the-edge tell])
-      (and over (not (<= 4 over 24))) (conj [:button-not-over-the-filters over])
+      (and over (not (<= 4 over 24))) (conj [:button-not-over-the-foot over])
       field (conj [:field-in-the-list]))))
+
+(defn- filter-faults
+  "What is wrong with the Inbox's filters: they sit whole under the header,
+  which is at the top. On its side a phone lets them scroll away."
+  [{:keys [head chips list scrolled vh]}]
+  (when (or (> vh 480) (zero? scrolled))
+    (cond-> []
+      (not (and head (< -1 (- (:top head) (:top list)) 1))) (conj [:header-not-at-the-top head])
+      (not (and (:hit chips) (< -1 (- (:top chips) (:bottom head)) 1))) (conj [:filters-not-under-the-header chips head scrolled]))))
 
 (defn- faults
   "What is wrong with SEEN after a step that should end at WANT."
@@ -221,7 +232,7 @@
     (some #(or (< (:h %) 44) (> (:bottom %) (- vh inset))) tabs) (conj [:tab-out-of-reach tabs])
     (pos? sideways) (conj [:runs-off-sideways sideways])
     (seq small) (conj [:small-targets (vec (take 6 small))])
-    (= "#inbox" hash) (into (tell-faults seen))))
+    (= "#inbox" hash) (into (concat (tell-faults seen) (filter-faults seen)))))
 
 (defn- weighted
   "One of CS, each as likely as WEIGHT gives its action and target."
@@ -274,6 +285,7 @@
               (assoc out :fault {:start start :step n :trail trail :faults bad})
               (recur (inc n) (conj (pop stack') (:hash seen)) draft'
                      (cond-> (update-in out [:reached view] (fnil inc 0))
+                       (and (= "#inbox" view) (> (:vh seen) 480) (> (:scrolled seen) 44)) (update :scrolled (fnil inc 0))
                        told (update-in [:told told] (fnil inc 0))
                        sent (update :sent conj sent))
                      trail))))))))
@@ -334,6 +346,7 @@
         (concat (for [{:keys [name fault]} walks]
                   [(str name ": every tap leads where it says, and the view ends at a dock in reach") (nil? fault) fault])
                 [["the walks reached every view" (= #{"#inbox" "#T" "#s" "#router" "#docs" "#jj" "#laptop" "#term"} (set (keys reached))) reached]
+                 ["the walks met the filters over a scrolled list" (some :scrolled walks) (mapv :scrolled walks)]
                  [(str "the walks sent, dropped and lost messages, new and drafted: " (pr-str told))
                   (every? told (for [from [:new :drafted] end [:send :drop :lose]] [from end])) told]
                  ["what was sent, and nothing else, reached whom it names once" (= sent (frequencies (delivered conversations)))
