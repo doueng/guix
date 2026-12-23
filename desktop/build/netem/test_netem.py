@@ -131,6 +131,49 @@ class TestShaper(unittest.TestCase):
             except OSError:
                 pass
 
+    def test_max_queue_bytes_backpressures_reads(self):
+        d = tempfile.mkdtemp(prefix='netem-cap-')
+        listen_path = os.path.join(d, 'listen.sock')
+        target_path = os.path.join(d, 'target.sock')
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(target_path)
+        srv.listen(4)
+        cap = 4096
+        shaper = Shaper(listen_path, target_path, profile=Profile(delay_ms=300), max_queue_bytes=cap)
+        try:
+            cli = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            cli.connect(listen_path)
+            peer, _ = srv.accept()
+            cli.sendall(b'a' * 4096)
+            cli.sendall(b'b' * 4096)
+            time.sleep(0.08)
+            with shaper.lock:
+                c2s = [p for p in shaper.pipes if p.bytes > 0]
+                self.assertEqual(len(c2s), 1)
+                queued = shaper._queued(c2s[0])
+            # Once the first chunk reaches cap, Shaper stops reading until queued drains below cap.
+            self.assertGreaterEqual(queued, cap)
+            self.assertLessEqual(queued, 65536)
+            shaper.heal()
+            got = b''
+            peer.settimeout(2.0)
+            while len(got) < 8192:
+                got += peer.recv(8192)
+            self.assertEqual(got, b'a' * 4096 + b'b' * 4096)
+            cli.close()
+            peer.close()
+        finally:
+            shaper.close()
+            srv.close()
+            try:
+                os.unlink(target_path)
+            except FileNotFoundError:
+                pass
+            try:
+                os.rmdir(d)
+            except OSError:
+                pass
+
     def test_kernel_netem_partition_timer_cancelled_on_set_profile_and_close(self):
         kn = KernelNetem.__new__(KernelNetem)
         kn.profile = CLEAN

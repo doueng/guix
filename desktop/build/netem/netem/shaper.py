@@ -64,11 +64,12 @@ class _Pipe:
 
 
 class Shaper:
-    def __init__(self, listen_path, target_path, profile=CLEAN, seed=0):
+    def __init__(self, listen_path, target_path, profile=CLEAN, seed=0, max_queue_bytes=None):
         self.listen_path = listen_path
         self.target_path = target_path
         self.profile = profile
         self.rng = random.Random(seed)
+        self.max_queue_bytes = max_queue_bytes
         self.partitioned_until = 0.0
         self.pipes = []
         self.conns = []
@@ -85,6 +86,12 @@ class Shaper:
         self.lsock.setblocking(False)
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
+
+    def _queued(self, p):
+        return sum(len(d) for _, d, _ in p.queue if d)
+
+    def _can_read(self, p):
+        return self.max_queue_bytes is None or self._queued(p) < self.max_queue_bytes
 
     def set_profile(self, p):
         with self.lock:
@@ -244,7 +251,8 @@ class Shaper:
             with self.lock:
                 now = time.monotonic()
                 self._accept()
-                rs = [self.lsock] + [p.src for p in self.pipes if not p.eof and p.src.fileno() >= 0]
+                rs = [self.lsock] + [p.src for p in self.pipes
+                                     if not p.eof and p.src.fileno() >= 0 and self._can_read(p)]
                 for p in self.pipes:
                     if p.src.fileno() >= 0 and p.dst.fileno() >= 0:
                         self._write(p, now)
@@ -276,7 +284,7 @@ class Shaper:
             with self.lock:
                 now = time.monotonic()
                 for p in list(self.pipes):
-                    if p.src in r:
+                    if p.src in r and self._can_read(p):
                         self._read(p, now)
                 if self.lsock in r:
                     self._accept()

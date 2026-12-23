@@ -21,8 +21,8 @@ Weights: Consistency 35, Ergonomics 25, Conflict avoidance 20, Memorability 15, 
 - **Cmd**: partially remapped by `remap.edn` (`Cmd+S` → `Ctrl+S`, `Cmd+L` → `Right`; `terminal` layer suppresses `Cmd+Z/Shift+Z`, sends `Cmd+W/T` as `Ctrl+Shift+W/T` for tab close/new). App layers alter Cmd chords only, by window class. Target Kaj by `dev.engstrand.KajPane`, never `com.mitchellh.ghostty`.
 - **Caps**: hold = Ctrl, tap = Escape. Never break this.
 - **Leaders**: never bare Space where typing occurs. Kaj/Chrome = `Alt+Space`, desktop = `Cmd+Space`. Space after leader = palette (reserved). Kaj has no `Ctrl+b`; put Kaj actions in `leader.edn` (`:kaj`).
-- **Ctrl+h/j/k/l**: universal window focus (via `keyleader nav`). Any TUI/shell keeping them needs a `:terminal :keeps` entry in `leader.edn`. Keep `Alt+Space w h/j/k/l` on that path.
-- Write window actions as data (`["focus" {:direction "left"}]`) via `desktop/lib/segel_ipc.clj`.
+- **Ctrl+h/j/k/l**: universal window focus (`keyleader term-nav` checks `:terminal :keeps` in `leader.edn` for TUIs/shells that keep them); `Alt+Space w h/j/k/l` calls `segel.main/focus-dir!` directly in `desktop/configs/segel/init.clj`.
+- Desktop window actions live in `desktop/configs/segel/init.clj` (`segel.main/focus-dir!`, `switch-workspace!`, etc.); external scripts talk to segel via `desktop/lib/segel_ipc.clj` (`segel ctl` forms, or legacy data tuples in `leader.edn`/`bindings.edn`).
 - Chrome native shortcuts ≠ Vimium page-mode (`desktop/configs/vimium/keybindings.txt`). Never edit live Chrome LevelDB or commit private exports/blob URLs.
 - Add IntelliJ actions as `:idea` in `leader.edn` or `palette.edn`, Chrome commands in `palette.edn`. Test Cmd+Space palette in a nested segel (`desktop/lib/nested_segel.clj`), not live `roder key`.
 - Cmd+/ opens `keyguide` (`guide` entries document without injecting input). No global keystroke logger; do not claim automatic prefix detection.
