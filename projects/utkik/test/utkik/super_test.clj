@@ -162,19 +162,19 @@
 (deftest super-ticket-mandate-property
   (props/check
    "Neon Design Law, obs mode gates, and stopped-mandate finality hold under arbitrary event sequences"
-   40
+   60
    #{:opus-blocked-unapproved :obs-observed :obs-admitted :design-approved :escalated :stopped-terminal}
    (prop/for-all [ops (gen/vector
-                       (gen/one-of
-                        [(gen/tuple (gen/return :mode) (gen/elements [:off :observe :auto]))
-                         (gen/return [:obs])
-                         (gen/return [:big])
-                         (gen/return [:try-opus])
-                         (gen/return [:propose])
-                         (gen/return [:approve])
-                         (gen/return [:escalate])
-                         (gen/return [:stop])])
-                       6 20)]
+                       (gen/frequency
+                        [[2 (gen/tuple (gen/return :mode) (gen/elements [:off :observe :auto]))]
+                         [2 (gen/return [:obs])]
+                         [3 (gen/return [:big])]
+                         [3 (gen/return [:try-opus])]
+                         [3 (gen/return [:propose])]
+                         [3 (gen/return [:approve])]
+                         [3 (gen/return [:escalate])]
+                         [1 (gen/return [:stop])]])
+                       10 24)]
      (with-super-daemon
       {:jev-classify (fn [_ & _] {:available false :says-small false :confident false})}
       (fn [ctx _ spec-dir]

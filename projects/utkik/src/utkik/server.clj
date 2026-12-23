@@ -231,7 +231,7 @@
                  :ingest!
                  (let [args' (prepare-ingest ctx args)]
                    (run-commands! ctx id (constantly [{:command :ingest! :args args'}])))
-                 (:propose-plan! :approve-design! :dispatch-assignment! :escalate-design! :approve!)
+                 (:propose-plan! :approve-design! :dispatch-assignment! :escalate-design! :approve! :triage!)
                  (let [args' (assoc args :policy @(:policy ctx))]
                    (run-commands! ctx id (constantly [{:command command :args args'}])))
                  :new-thread!

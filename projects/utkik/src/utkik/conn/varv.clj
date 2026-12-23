@@ -329,60 +329,89 @@
       (varv! call :reply! {:thread t :asks-version (:asks-version vt) :picks {} :note text})
       (varv! call :steer! {:thread t :text text}))))
 
+(defn implementer-brief
+  "Structured Worker brief for an Opus assignment dispatched to varv."
+  [{:keys [ticket parent spec-path spec-sha text]}]
+  (str "Utkik Implementer Assignment [" ticket "]"
+       (when parent (str " (parent design: " parent ")"))
+       "\n"
+       (when spec-path
+         (str "Approved Design Spec: " spec-path
+              (when spec-sha (str " (sha256: " (subs spec-sha 0 (min 12 (count spec-sha))) ")"))
+              "\n"))
+       "\nTask:\n" text
+       "\n\nStop-by-impact rule: Implement strictly within the approved design/mandate. "
+       "If you hit an architectural contradiction or missing design invariant, do NOT improvise — "
+       "escalate to Gemini Neon with: utkik escalate " (or parent ticket) " \"<reason>\""))
+
+(defn- assign-varv! [call {:keys [ticket assignment project workflow text] :as decision}]
+  (let [title (str "[" ticket "] " (or (first-line text) ticket))
+        vt (varv! call :thread! {:title title})
+        wf (or workflow :change)
+        brief (implementer-brief decision)]
+    (varv! call :start-worker! (cond-> {:thread vt :workflow wf :brief brief}
+                                 project (assoc :project project)))
+    [{:command :assignment-started!
+      :args {:assignment assignment
+             :external-session vt
+             :jump {:kind :varv-thread :thread vt}}}]))
+
 (defn outbound
   "Carries DECISION to varv with CALL. Returns the utkik commands that
-  follow: the card it settled, resolved."
+  follow: the card it settled, resolved, or :assignment-started! for :assign."
   [call {:keys [action thread card text draft] :as decision}]
-  (let [t (or (varv-id thread) (throw (ex-info (str "not a varv thread: " thread) {:error :invalid})))
-        sid (:short-id card)
-        meta (:stale-meta card)
-        triage? (= :triage (:kind card))
-        resolved [{:command :resolve-card! :args {:thread thread :card sid :state :resolved}}]
-        reply (fn [extra] (varv! call :reply! (merge {:thread t :asks-version (:asks-version meta) :picks {} :note ""} extra)))]
-    (case action
-      :send
-      (if card
-        (do (reply (cond (:option draft) {:picks {sid (option-id card (:option draft))}}
-                         (not (str/blank? (:text draft))) {:answers {sid (:text draft)}}
-                         :else (throw (ex-info (str sid " has nothing to send") {:error :invalid}))))
+  (if (= :assign action)
+    (assign-varv! call decision)
+    (let [t (or (varv-id thread) (throw (ex-info (str "not a varv thread: " thread) {:error :invalid})))
+          sid (:short-id card)
+          meta (:stale-meta card)
+          triage? (= :triage (:kind card))
+          resolved [{:command :resolve-card! :args {:thread thread :card sid :state :resolved}}]
+          reply (fn [extra] (varv! call :reply! (merge {:thread t :asks-version (:asks-version meta) :picks {} :note ""} extra)))]
+      (case action
+        :send
+        (if card
+          (do (reply (cond (:option draft) {:picks {sid (option-id card (:option draft))}}
+                           (not (str/blank? (:text draft))) {:answers {sid (:text draft)}}
+                           :else (throw (ex-info (str sid " has nothing to send") {:error :invalid}))))
+              resolved)
+          (do (message! call t text) []))
+
+        :note (do (message! call t text) [])
+
+        :approve
+        (do (if (:revision meta)
+              (varv! call :approve! {:thread t :ask sid :revision (:revision meta) :evidence-sha (:evidence-sha meta)})
+              (reply {:answers {sid "Approved"}}))
             resolved)
-        (do (message! call t text) []))
 
-      :note (do (message! call t text) [])
+        :accept
+        (do (when-not triage? (throw (ex-info "accept takes a follow-up" {:error :invalid})))
+            (varv! call :accept-followups! {:ids [sid]})
+            resolved)
 
-      :approve
-      (do (if (:revision meta)
-            (varv! call :approve! {:thread t :ask sid :revision (:revision meta) :evidence-sha (:evidence-sha meta)})
-            (reply {:answers {sid "Approved"}}))
-          resolved)
+        :defer
+        (do (varv! call :triage-followups!
+                   (merge {:ids [sid] :to :deferred}
+                          (if (:after decision)
+                            {:after (:after decision)}
+                            {:until (date-of (or (:due-at card) (+ (System/currentTimeMillis) 86400000)))})))
+            [])
 
-      :accept
-      (do (when-not triage? (throw (ex-info "accept takes a follow-up" {:error :invalid})))
-          (varv! call :accept-followups! {:ids [sid]})
-          resolved)
+        :dismiss
+        (do (cond triage? (varv! call :triage-followups! {:ids [sid] :to :dismissed})
+                  card (reply {:dismiss [sid]})
+                  :else (varv! call :dismiss! {:thread t}))
+            [])
 
-      :defer
-      (do (varv! call :triage-followups!
-                 (merge {:ids [sid] :to :deferred}
-                        (if (:after decision)
-                          {:after (:after decision)}
-                          {:until (date-of (or (:due-at card) (+ (System/currentTimeMillis) 86400000)))})))
-          [])
+        :cancel (do (varv! call :cancel! {:thread t :reason "Cancelled from utkik"}) [])
 
-      :dismiss
-      (do (cond triage? (varv! call :triage-followups! {:ids [sid] :to :dismissed})
-                card (reply {:dismiss [sid]})
-                :else (varv! call :dismiss! {:thread t}))
-          [])
+        :archive
+        (do (when-not (:resolved-at (varv! call :thread {:id t}))
+              (varv! call :archive! {:thread t}))
+            [])
 
-      :cancel (do (varv! call :cancel! {:thread t :reason "Cancelled from utkik"}) [])
-
-      :archive
-      (do (when-not (:resolved-at (varv! call :thread {:id t}))
-            (varv! call :archive! {:thread t}))
-          [])
-
-      [])))
+        []))))
 
 (defn dispatch [ctx decision]
   (let [call (caller (get-in ctx [:options :varv]))]

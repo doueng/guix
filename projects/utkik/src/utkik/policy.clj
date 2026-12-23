@@ -58,19 +58,19 @@
             :workflow :investigation
             :project "guix"
             :description "Investigate high/medium obs laptop anomalies (crash loops, runaway daemons, critical disk); propose fix for approval."}]
-   :projects {"guix" {:tier :big-design}
-              "varv" {:tier :big-design}
-              "utkik" {:tier :big-design}
-              "segel" {:tier :big-design}
-              "kaj" {:tier :big-design}
-              "tern" {:tier :big-design}
-              "malm" {:tier :big-design}
-              "snabb" {:tier :big-design}
-              "virke" {:tier :big-design}
-              "cv" {:tier :small-project}
-              "c-editor" {:tier :small-project}
-              "cljs-platformer" {:tier :small-project}
-              "reader" {:tier :small-project}}})
+   :projects {"guix" {:tier :big-design :repo "~/guix"}
+              "varv" {:tier :big-design :repo "~/projects/varv"}
+              "utkik" {:tier :big-design :repo "~/projects/utkik"}
+              "segel" {:tier :big-design :repo "~/projects/segel"}
+              "kaj" {:tier :big-design :repo "~/projects/kaj"}
+              "tern" {:tier :big-design :repo "~/projects/tern"}
+              "malm" {:tier :big-design :repo "~/projects/malm"}
+              "snabb" {:tier :big-design :repo "~/projects/snabb"}
+              "virke" {:tier :big-design :repo "~/projects/virke"}
+              "cv" {:tier :small-project :repo "~/projects/cv"}
+              "c-editor" {:tier :small-project :repo "~/src/c-editor"}
+              "cljs-platformer" {:tier :small-project :repo "~/src/cljs-platformer"}
+              "reader" {:tier :small-project :repo "~/projects/langchain/reader"}}})
 
 (defn stamp-version
   "Attaches :policy-ver (16 hex chars of SHA-256) to POLICY."

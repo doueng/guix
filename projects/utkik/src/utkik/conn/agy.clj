@@ -294,7 +294,8 @@
   its process gone): the thread is idle with agy's text as its final, or
   cancelled, or failed with the reason as its trouble."
   [h client sid msg]
-  (let [acc (get-in @(:state h) [:attached sid :acc])
+  (let [att (get-in @(:state h) [:attached sid])
+        acc (:acc att)
         tid (thread-id sid)
         text (some-> (:text acc) str/trim not-empty)
         stop (get-in msg [:result :stopReason])
@@ -310,6 +311,11 @@
                     (cond-> {:id tid :work-state (if (= "cancelled" stop) :cancelled :idle) :trouble nil}
                       text (assoc :preview (clean-line text 160) :final text :final-from "agy")
                       usage (assoc :meta (meta-with h tid {:usage usage})))))
+     (when-let [aid (:assignment att)]
+       (commit! h :assignment-ended!
+                {:assignment aid
+                 :outcome (cond (:error msg) :failed (= "cancelled" stop) :cancelled :else :done)
+                 :summary (or text (when (:error msg) (sign-in-message msg)))}))
     ;; Only now, so whoever waits for the turn to end sees its end committed.
      (swap! (:state h) (fn [s] (if (get-in s [:attached sid])
                                  (update-in s [:attached sid] #(-> % (dissoc :turn :acc) (assoc :last (now-ms))))
@@ -553,50 +559,93 @@
         answered (when req (agy-acp/answer-once! client acp-request outcome))]
     (if (and answered (acp/approved? outcome (get-in req [:params :options]))) :resolved :dismissed)))
 
-(defn dispatch [ctx {:keys [action thread card text] :as decision}]
-  (let [id (or (conversation-id thread) (throw (ex-info (str "not an agy thread: " thread) {:error :invalid})))
+(defn- resolve-project-cwd [ctx project]
+  (let [pol (:ok ((:call ctx) :policy {}))
+        repo (when project (get-in pol [:projects (str project) :repo]))
+        expanded (when repo (str (fs/expand-home repo)))]
+    (if (and expanded (fs/directory? expanded))
+      (str (fs/canonicalize expanded))
+      (System/getProperty "user.home"))))
+
+(defn architect-prompt
+  "Structured opening prompt for a Gemini Neon design/escalation assignment."
+  [{:keys [ticket project spec-path text reason evidence]}]
+  (str "Utkik Architect Assignment [" ticket "]"
+       (when project (str " (project: " project ")"))
+       "\n\n"
+       (if reason
+         (str "An Opus implementer escalated a design gap:\n" reason
+              (when evidence (str "\nEvidence: " evidence)))
+         (str "Request:\n" text))
+       "\n\nYour role is Gemini Neon (Architect). Own the design decision and invariants."
+       (when spec-path
+         (str "\nWrite the canonical design spec to: " spec-path
+              "\nThen submit it for owner approval with:\n"
+              "  utkik propose-plan " ticket " " spec-path " \"<one-line summary>\""))
+       "\nDo not delegate unapproved architectural changes to Opus."))
+
+(defn- assign-neon! [ctx {:keys [ticket assignment project] :as decision}]
+  (let [h (or (handle-of ctx) (throw (ex-info "the agy connector is not running" {:error :unavailable})))
         opts (get-in ctx [:options :agy])
-        h (handle-of ctx)
-        t (:ok ((:call ctx) :thread {:id thread}))
-        j (jump id (or (:jump decision) (:jump t)))
-        owner-meta (fn [o] (update (or (:meta t) {}) :agy merge {:owner o}))
-        resolve (fn [cmds] (cond-> cmds card (conj {:command :resolve-card! :args {:thread thread :card (:short-id card) :state :resolved}})))]
-    (case action
-      :open
-      (let [cmds (when (and h (contains? (:attached @(:state h)) id))
-                   (close! h id (get-in h [:opts :open-close-ms] 2000)))]
-        (into [{:command :upsert-thread! :args {:id thread :jump j :meta (owner-meta :detached)}}] cmds))
+        cwd (resolve-project-cwd ctx project)
+        client (client! h)
+        sid (:sessionId (agy-acp/call! client "session/new" {:cwd cwd :mcpServers []} 60000))]
+    (when-not (string? sid) (throw (ex-info "agy acp: session/new gave no sessionId" {:error :failed})))
+    (swap! (:state h) assoc-in [:attached sid] {:last (now-ms) :ticket ticket :assignment assignment})
+    (when-let [m (:neon-model opts)]
+      (agy-acp/call! client "session/set_config_option" {:sessionId sid :configId "model" :value (str m)} 20000))
+    (prompt! h client sid (architect-prompt decision))
+    [{:command :assignment-started!
+      :args {:assignment assignment
+             :external-session sid
+             :jump {:kind :agy :conversation sid :cwd cwd}}}]))
 
-      (:send :note)
-      (if (str/blank? text)
-        []
-        (let [pane (live-kaj-owner (or (:proc-dir opts) "/proc") id j)
-              attached (when h (get-in @(:state h) [:attached id]))
-              how (acp/route {:kaj-pane pane :attached (some? attached) :turn (:turn attached)})]
-          (if (= :paste how)
-            ;; Never ACP here, even when Kaj is down: a second writer loses turns.
-            (do (when-not ((or (:paster opts) kaj-paste!) pane text)
-                  (throw (ex-info (str "Kaj pane " pane " did not take the text; its agy holds the conversation") {:error :failed})))
-                (resolve [{:command :upsert-thread! :args {:id thread :work-state :working :meta (owner-meta :kaj)}}]))
-            (let [h (or h (throw (ex-info "the agy connector is not running" {:error :unavailable})))
-                  client (client! h)]
-              (case how
-                :steer (steer! h client id text)
-                :prompt (prompt! h client id text)
-                :load (do (load! h client id (:cwd j)) (prompt! h client id text)))
-              (resolve [{:command :upsert-thread! :args {:id thread :work-state :working :trouble nil :meta (owner-meta :acp)}}])))))
+(defn dispatch [ctx {:keys [action thread card text] :as decision}]
+  (if (= :assign action)
+    (assign-neon! ctx decision)
+    (let [id (or (conversation-id thread) (throw (ex-info (str "not an agy thread: " thread) {:error :invalid})))
+          opts (get-in ctx [:options :agy])
+          h (handle-of ctx)
+          t (:ok ((:call ctx) :thread {:id thread}))
+          j (jump id (or (:jump decision) (:jump t)))
+          owner-meta (fn [o] (update (or (:meta t) {}) :agy merge {:owner o}))
+          resolve (fn [cmds] (cond-> cmds card (conj {:command :resolve-card! :args {:thread thread :card (:short-id card) :state :resolved}})))]
+      (case action
+        :open
+        (let [cmds (when (and h (contains? (:attached @(:state h)) id))
+                     (close! h id (get-in h [:opts :open-close-ms] 2000)))]
+          (into [{:command :upsert-thread! :args {:id thread :jump j :meta (owner-meta :detached)}}] cmds))
 
-      (:approve :dismiss)
-      (if (and h card (get-in card [:stale-meta :acp-run-id]))
-        [{:command :resolve-card! :args {:thread thread :card (:short-id card) :state (answer-card! h action card)}}]
-        [])
+        (:send :note)
+        (if (str/blank? text)
+          []
+          (let [pane (live-kaj-owner (or (:proc-dir opts) "/proc") id j)
+                attached (when h (get-in @(:state h) [:attached id]))
+                how (acp/route {:kaj-pane pane :attached (some? attached) :turn (:turn attached)})]
+            (if (= :paste how)
+              ;; Never ACP here, even when Kaj is down: a second writer loses turns.
+              (do (when-not ((or (:paster opts) kaj-paste!) pane text)
+                    (throw (ex-info (str "Kaj pane " pane " did not take the text; its agy holds the conversation") {:error :failed})))
+                  (resolve [{:command :upsert-thread! :args {:id thread :work-state :working :meta (owner-meta :kaj)}}]))
+              (let [h (or h (throw (ex-info "the agy connector is not running" {:error :unavailable})))
+                    client (client! h)]
+                (case how
+                  :steer (steer! h client id text)
+                  :prompt (prompt! h client id text)
+                  :load (do (load! h client id (:cwd j)) (prompt! h client id text)))
+                (resolve [{:command :upsert-thread! :args {:id thread :work-state :working :trouble nil :meta (owner-meta :acp)}}])))))
 
-      :cancel
-      (if-let [client (and h (get-in @(:state h) [:attached id :turn]) (agy-acp/current (:sup h)))]
-        (cancel-turn! h client id)
-        [])
+        (:approve :dismiss)
+        (if (and h card (get-in card [:stale-meta :acp-run-id]))
+          [{:command :resolve-card! :args {:thread thread :card (:short-id card) :state (answer-card! h action card)}}]
+          [])
 
-      [])))
+        :cancel
+        (if-let [client (and h (get-in @(:state h) [:attached id :turn]) (agy-acp/current (:sup h)))]
+          (cancel-turn! h client id)
+          [])
+
+        []))))
 
 (connector/register! {:source :agy :start start :stop stop :dispatch dispatch
                       :prepare-thread prepare-thread :new-thread new-thread})
