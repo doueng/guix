@@ -7,6 +7,7 @@
             [cheshire.core :as json]
             [clojure.string :as str]
             [edamame.core :as edamame]
+            [varv.boundary :as boundary]
             [varv.conversation :as conversation]
             [varv.explainer :as explainer]
             [varv.llm :as llm]))
@@ -97,7 +98,8 @@
               :parameters {:type "object" :properties {:command {:type "string"}} :required ["command"]}}})
 
 (defn- run-bash [command]
-  (clip (try (let [{:keys [exit out err]} (p/shell {:continue true :out :string :err :string :timeout 600000}
+  (clip (try (let [_ (boundary/command! command)
+                   {:keys [exit out err]} (p/shell {:continue true :out :string :err :string :timeout 600000}
                                                    "bash" "-c" command)]
                (str "exit " exit "\n" out err))
              (catch Exception e (str "error: " (ex-message e))))
@@ -187,6 +189,7 @@
   rather than print more than read-lines-chars, and then ends with the call that shows the next line."
   ([path] (read-lines path 1 200))
   ([path start n]
+   (boundary/paths! "read" path)
    (let [bs (read-bytes path)
          _ (when (binary? path bs) (throw (ex-info (str "Cannot read binary file: " path) {})))
          lines (text-lines (str/replace-first (String. ^bytes bs "UTF-8") #"^\uFEFF" ""))
@@ -390,6 +393,7 @@
   60 lines). A .clj, .cljc, .cljs, .bb or .edn result that would not read is refused unless the old file already failed,
   or :force true."
   [path text & {:keys [force]}]
+  (boundary/paths! "write" path)
   (let [text (str text)
         old (when (fs/exists? path) (slurp (str path)))]
     (syntax-gate! path old text force)
@@ -410,6 +414,7 @@
   applies each pair in order and writes the file only when every pair matched. A Clojure or EDN file that would stop
   reading is left unchanged unless :force true."
   [path old & more]
+  (boundary/paths! "edit" path)
   (let [[edits {:keys [all force]}] (if (string? old)
                                       [[[old (first more)]] (apply hash-map (rest more))]
                                       [old (apply hash-map more)])
@@ -461,6 +466,7 @@
   SPLIT-ERR? keeps stderr in its own file. A heavy CMD, such as bb test, a guix build or a browser, waits for the
   machine-wide heavy-job slot first, up to a day, and says who holds it."
   [cmd & {:keys [dir split-err?]}]
+  (boundary/command! cmd :dir dir)
   (let [d (jobs-dir)
         id (str (System/currentTimeMillis) "-" (rand-int 1000))
         file #(str (fs/path d (str id %)))
@@ -496,8 +502,9 @@
 (defn- lost-in-reboot?
   "Whether job ID never finished because the machine rebooted under it."
   [id]
-  (let [b (job-file id ".boot")]
-    (and (fs/exists? b) (not= (str/trim (slurp b)) (str/trim (slurp "/proc/sys/kernel/random/boot_id"))))))
+  ;; A job just started has made the file and not yet written it.
+  (let [boot (str/trim (slurp-if (job-file id ".boot")))]
+    (and (seq boot) (not= boot (str/trim (slurp "/proc/sys/kernel/random/boot_id"))))))
 
 (defn- maybe-cache-job! [id exit cmd]
   (let [tf (job-file id ".tree")]
@@ -709,6 +716,7 @@
   "Print each PATH (default `.`): a directory's entries one level deep, the files matching a shell-style glob
   (gitignored files left out), or a file, each with its line count. Capped at 200 entries per path."
   [& paths]
+  (apply boundary/paths! "list" (or (seq paths) ["."]))
   (doseq [p (or (seq paths) ["."])]
     (let [[names render]
           (cond (glob? p)

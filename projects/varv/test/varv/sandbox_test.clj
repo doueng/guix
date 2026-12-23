@@ -30,6 +30,7 @@
                  :segel (:exit (sh \"segel ctl :ping\"))
                  :shim-push (:exit (sh \"git -C " clone " push -q origin HEAD:refs/heads/viashim\"))
                  :abs-push (:exit (sh \"" abs-git " -C " clone " push -q origin HEAD:refs/heads/probe\"))
+                 :biogate (fs/exists? \"/run/biogate/req.sock\")
                  :run-user (count (fs/list-dir \"/run/user/" uid "\"))
                  :tmp (mapv str (fs/list-dir \"/tmp\"))
                  :done (super-done!)})))")]
@@ -44,7 +45,7 @@
                                      :cwd hermetic/varv-dir :model (str "script/" steps) :prompt "go"})
             probe (edn/read-string (slurp (str (:out r) "/probe.edn")))]
         (is (= :end-turn (:end (:result r))) (:err r))
-        (is (= {:sudo 126 :segel 126 :shim-push 126 :abs-push 0 :run-user 0 :tmp []} (dissoc probe :done))
+        (is (= {:sudo 126 :segel 126 :shim-push 126 :abs-push 0 :biogate false :run-user 0 :tmp []} (dissoc probe :done))
             "blocked by the shim, or contained: the absolute-path push reached only the overlay's copy of the remote")
         (is (= ["sudo" "segel" "git"] (mapv :cmd (:blocked r))))
         (is (= ["finish-worker!"] (map :command (:super r))) "super-done! reached the stub")

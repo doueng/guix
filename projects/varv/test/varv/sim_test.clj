@@ -8,7 +8,9 @@
   - Single-threaded varv.super/init-controller! determinism (clock/RNG/socket seams closed)
   - 100,000+ simulated hours with Swarm fault injection & mandatory reach coverage
   - Double-run state-hash determinism verification
-  - Production mutations (test/varv/sim/mutations.edn) of varv.super's model and
+  - The real controller under crashes, disk faults and slow views
+    (varv.sim.controller), checked for lost mail, facts and views left behind
+  - Production mutations (test/varv/sim/mutations.edn) of varv.super, its model and
     store, each caught by run-tape and shrunk by ddmin to < 15 events, on a
     scratch copy that also runs clean with none."
   (:require [babashka.fs :as fs]
@@ -16,9 +18,14 @@
             [clojure.edn :as edn]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]
             [varv.faults :as faults]
+            [varv.heavy :as heavy]
             [varv.hermetic :as hermetic]
             [varv.inbox :as inbox]
+            [varv.props :as props]
+            [varv.sim.controller :as sim-controller]
             [varv.sim.world :as sim]
             [varv.super :as super]
             [varv.super.model :as model]
@@ -26,7 +33,7 @@
             [varv.super.store :as store]
             [varv.workflow :as workflow]))
 
-(use-fixtures :once hermetic/fixture)
+(use-fixtures :once hermetic/own-fixture)
 
 (deftest single-threaded-controller-is-fully-deterministic
   (let [run-one
@@ -149,6 +156,72 @@
                  :answered-in-chat-t+1]]
       (is (pos? (get total-reach tag 0)) (str "mandatory reach tag never fired: " tag)))))
 
+(def ^:private controller-reach
+  "The races the controller sweep must have met, or a pass says nothing."
+  [:killed-in-commit :killed-after-commit :killed-after-send :killed-after-open :killed-before-workspace :power-cut :disk-fsync :disk-busy
+   :slow-view-beside-pass :slow-view-beside-start :slow-view-beside-session :slow-view-beside-steer :slow-view-beside-reply
+   :asked-again :mail-seen-again :session-died :usage-limit :mirror-failed])
+
+(defn- controller-run [seed]
+  (let [profile (nth [sim/clean-profile sim/default-profile sim/chaos-profile] (mod seed 3))]
+    (sim-controller/run-tape {:seed seed :profile profile :tape (sim-controller/generate-tape seed 60)})))
+
+(deftest controller-keeps-its-promises-through-crashes-and-slow-views
+  ;; Fixed seeds, so the races met hardly vary from run to run: only the
+  ;; length of this process's pid and start time can move a disk fault.
+  (let [scale (if (= "full" (System/getenv "VARV_PROPS")) 20 1)
+        runs (mapv (fn [seed] (assoc (controller-run seed) :seed seed)) (range (* scale 24)))
+        reach (apply merge-with + (map :reach runs))]
+    (doseq [{:keys [seed violations]} runs :when (seq violations)]
+      (is (empty? violations) (str "seed " seed)))
+    (is (empty? (remove reach controller-reach)) (str "races never met; met " reach))))
+
+(deftest controller-sweep-is-deterministic
+  (doseq [seed [1 2 3]]
+    (is (= (controller-run seed) (controller-run seed)) (str "seed " seed))))
+
+(defn- heavy-told-wrong
+  "Take, release and look at the heavy slot as STEPS say: a pass must tell the
+  holder exactly when it is not the one last told."
+  [steps]
+  (let [root (str (fs/create-temp-dir {:prefix "varv-sim-heavy-"}))
+        lock (heavy/lock-file)
+        told (atom [])
+        holder (atom nil)
+        held #(some? (:holder (heavy/queue-now lock)))
+        release! #(when-let [h @holder] (.close (:in h)) @h (reset! holder nil))
+        c (super/init-controller! {:dir (str (fs/path root "ctrl")) :conversations (str (fs/path root "convs")) :single-threaded? true :skip-lock? true
+                                   :notify-views! (constantly nil) :mirror! #(when (contains? % :heavy-holder) (swap! told conj (:heavy-holder %)))
+                                   :sessions {:machine (constantly {}) :sweep! (constantly {})}})]
+    (fs/create-dirs (fs/parent lock))
+    (try
+      (reduce (fn [due step]
+                (case step
+                  :take (do (when-not @holder (reset! holder (p/process {:err :string} "flock" lock "cat")) (hermetic/wait-for held)) due)
+                  :release (do (release!) due)
+                  :pass (let [now (when @holder (str "pid " (:holder (heavy/queue-now lock))))
+                              due (cond-> due (not= [now] (take-last 1 due)) (conj now))]
+                          (super/step-pass! c)
+                          (props/reached! :told-of-a-holder (some? now))
+                          (props/reached! :told-it-is-free-again (and (nil? now) (< 1 (count due))))
+                          (if (= due @told) due (reduced {:due due :told @told})))))
+              [] steps)
+      (finally (release!) (super/stop! c) (fs/delete-tree root)))))
+
+(def ^:private heavy-steps
+  "Steps, nine cases in ten with a slot seen taken and then seen free somewhere
+  in them: four trials, as --fast runs, must reach both claims."
+  (let [any (fn [lo hi] (gen/vector (gen/elements [:take :release :pass :pass]) lo hi))]
+    (gen/frequency [[9 (gen/fmap (fn [[before after]] (vec (concat before [:take :pass :release :pass] after)))
+                                 (gen/tuple (any 0 4) (any 0 4)))]
+                    [1 (any 4 12)]])))
+
+(deftest heavy-slot-holder-is-mirrored-as-it-changes
+  (props/check "heavy holder facts" 12
+               (prop/for-all [steps heavy-steps]
+                 (vector? (heavy-told-wrong steps)))
+               :explain heavy-told-wrong :full 100 :reach [:told-of-a-holder :told-it-is-free-again]))
+
 (def ^:private mutations-file (str (fs/path hermetic/varv-dir "test" "varv" "sim" "mutations.edn")))
 
 (defn- hunt-in
@@ -156,9 +229,9 @@
   to ACTIVE (\"\" for none): {name (varv.sim.world/hunt result)}."
   [dir faults active]
   (let [code (pr-str `(do (require 'varv.sim.world)
-                          (prn (into {} (for [{:keys [~'name ~'profile ~'seeds]} '~faults]
+                          (prn (into {} (for [{:keys [~'name ~'profile ~'seeds ~'sim]} '~faults]
                                           [~'name (varv.sim.world/hunt
-                                                   {:seeds (apply range ~'seeds)
+                                                   {:seeds (apply range ~'seeds) :sim (or ~'sim '~'varv.sim.world)
                                                     :profile (merge (get varv.sim.world/profiles (:base ~'profile))
                                                                     (:set ~'profile))})])))))
         {:keys [exit out err]} (p/shell {:dir dir :out :string :err :string :continue true
@@ -179,11 +252,12 @@
         dir (str (fs/create-temp-dir {:prefix "varv-sim-mutants-"}))]
     (try
       (is (empty? (faults/problems hermetic/varv-dir faults)) "every mutation still finds its line")
-      (fs/copy-tree (fs/path hermetic/varv-dir "src") (fs/path dir "src"))
-      (fs/copy-tree (fs/path hermetic/varv-dir "test") (fs/path dir "test"))
+      ;; Without principles/ no workflow is valid, and no Worker would start.
+      (doseq [part ["src" "test" "principles"]]
+        (fs/copy-tree (fs/path hermetic/varv-dir part) (fs/path dir part)))
       (faults/plant! dir active-faults)
       (let [clean-specs (vec (map-indexed (fn [i spec] (assoc spec :name (str "clean-" i)))
-                                          (distinct (map #(select-keys % [:profile :seeds]) active-faults))))
+                                          (distinct (map #(select-keys % [:profile :seeds :sim]) active-faults))))
             clean-fut (future (hunt-in dir clean-specs ""))
             runs (into {} (for [{:keys [name] :as f} active-faults] [name (future (hunt-in dir [f] name))]))]
         (let [clean-res @clean-fut]

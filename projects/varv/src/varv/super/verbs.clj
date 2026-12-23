@@ -66,6 +66,8 @@
                        :doc "File ASK ({:kind :text :options :recommended :details :evidence :stopped :supersedes :revision}) and return its id. :text is one line; :details and the :evidence file hold the rest."}
           'super-answered! {:command :answered! :args [:reply] :doc "Record that reply ID has been acted on."}
           'super-note! {:command :note! :args [:text] :doc "Set the thread's summary line."}
+          'super-budget! {:command :override-budget! :map #{:extra-tokens :usd-cap}
+                          :doc "Raise the thread's spend threshold after a [Budget] warning ({:extra-tokens 5000000 :usd-cap 0}; :usd-cap is the API dollars that may go with it). Where policy.edn gates :budget.override, this waits while the person approves on the laptop or phone, and throws when they do not; without the gate only the person may."}
           'super-milestone! {:command :milestone! :args [:text] :doc "Mark progress worth the person's notice: it shows in the summary line but does not make the thread unread."}
           'super-followup! {:command :file-followup! :map #{:title :why :brief :severity :evidence}
                             :doc "File a follow-up the person triages: work you leave that a Worker could take ({:title \"one line\" :why \"why it matters\" :brief \"what to do\" :severity :low|:medium|:high :evidence \"/abs\"}). Returns its id."}

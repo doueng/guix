@@ -1399,7 +1399,9 @@
 (defmethod fold* :worker-running [state {{:keys [id outbox text conversation] :as running} :data :keys [thread]}]
   (let [w (get-in state [:workers id])]
     (-> state (bump :outbox)
-        (update-in [:workers id] merge (dissoc running :id :outbox :text) {:state :working :queued-reason nil})
+        ;; Health seen while it was queued or starting says it has no session,
+        ;; and would free the slot it now holds until the next health pass.
+        (update-in [:workers id] #(-> (merge % (dissoc running :id :outbox :text) {:state :working :queued-reason nil}) (dissoc :health)))
         (assoc-in [:threads thread :summary] nil)
         (assoc-in [:outbox outbox] {:id outbox :thread thread :reply nil :conversation conversation :text text
                                     :state :pending :message nil})

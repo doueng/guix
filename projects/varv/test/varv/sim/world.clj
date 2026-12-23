@@ -112,7 +112,12 @@
   {:disk-crash-ppm :crash-ppm :disk-short-write-ppm :short-write-ppm
    :disk-enospc-ppm :enospc-ppm :disk-fsync-ppm :fsync-ppm :disk-busy-ppm :busy-ppm})
 
-(defn- disk-faults? [profile] (some #(pos? (get profile % 0)) (keys disk-keys)))
+(defn disk-faults? [profile] (some #(pos? (get profile % 0)) (keys disk-keys)))
+
+(defn disk-ppm
+  "PROFILE's :disk-* rates under the names simvfs takes."
+  [profile]
+  (into {} (map (fn [[k v]] [v (get profile k 0)])) disk-keys))
 
 (defn swarm-draw-profile! [rng]
   (if (zero? (rand-range! rng 0 2))
@@ -352,7 +357,7 @@
         ;; calls the VFS moves no other fault.
         disk-rng (fork-rng rng "disk")
         _ (vfs/register! dir #(rand-range! disk-rng %1 %2)
-                         (into {} (map (fn [[k v]] [v (get profile k 0)])) disk-keys))
+                         (disk-ppm profile))
         db (open-sim-db dir clock)
         policy (assoc model/default-policy :workers max-workers)
         ;; Register Router so outbox-plan routes Router batches realistically.
@@ -899,9 +904,11 @@
 
 (defn ddmin-shrink
   "Minimize TAPE to the smallest subsequence reproducing TARGET-KIND.
-  Returns {:shrunk-tape [...] :attempts N :result {...}}."
+  Returns {:shrunk-tape [...] :attempts N :result {...}}. RUN-OPTS go to
+  run-tape, or to the :run they name."
   [run-opts tape target-kind & {:keys [max-attempts] :or {max-attempts 250}}]
-  (let [reproduces? (fn [indices]
+  (let [run-tape (:run run-opts run-tape)
+        reproduces? (fn [indices]
                       (let [r (run-tape (assoc run-opts
                                                :tape tape
                                                :active-indices (set indices)
@@ -944,13 +951,15 @@
   "Run the tape of EVENTS stimuli for each seed in SEEDS under PROFILE until one
   ends in a violation, and shrink that tape with ddmin. Returns {:seed
   :violation :tape (the shrunk tape's event indices) :shrunk-violation}, or nil
-  when every seed's run is clean."
-  [{:keys [seeds profile events] :or {events 90}}]
+  when every seed's run is clean. :sim names another namespace whose generate-tape
+  and run-tape to use, such as varv.sim.controller."
+  [{:keys [seeds profile events sim] :or {events 90 sim 'varv.sim.world}}]
   (some (fn [seed]
-          (let [tape (generate-tape seed events)
-                r (run-tape {:seed seed :profile profile :tape tape :check-liveness? false})]
+          (let [run (requiring-resolve (symbol (str sim) "run-tape"))
+                tape ((requiring-resolve (symbol (str sim) "generate-tape")) seed events)
+                r (run {:seed seed :profile profile :tape tape :check-liveness? false})]
             (when-let [kind (:violation-kind r)]
-              (let [{:keys [shrunk-tape result]} (ddmin-shrink {:seed seed :profile profile} tape kind)]
+              (let [{:keys [shrunk-tape result]} (ddmin-shrink {:seed seed :profile profile :run run} tape kind)]
                 {:seed seed :violation kind :tape (mapv :idx shrunk-tape)
                  :shrunk-violation (:violation-kind result)}))))
         seeds))

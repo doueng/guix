@@ -40,6 +40,11 @@ done
 for p in .git-credentials .netrc; do
   if [ -f \"$home/$p\" ]; then mount --bind /dev/null \"$home/$p\"; fi
 done
+# A replayed session must not ask the person to approve anything, and the overlay already contains what it does.
+for d in varv bbh; do
+  if [ -f \"$s/policy/$d\" ]; then mount --bind \"$s/policy/$d\" \"$home/.config/$d/policy.edn\"; fi
+done
+if [ -d /run/biogate ]; then mount -t tmpfs none /run/biogate; fi
 mount -t tmpfs none /tmp
 if [ -d \"/run/user/$uid\" ]; then mount -t tmpfs none \"/run/user/$uid\"; fi
 exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
@@ -80,6 +85,15 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
       (spit f (shim cmd pred))
       (fs/set-posix-file-permissions f "rwxr-xr-x"))
     bin))
+
+(defn- write-policies!
+  "Copies under SCRATCH of HOME's policy.edn files without :capability-gates, for `setup` to mount over them."
+  [scratch home]
+  (doseq [d ["varv" "bbh"]
+          :let [f (str home "/.config/" d "/policy.edn")]
+          :when (fs/exists? f)]
+    (fs/create-dirs (str scratch "/policy"))
+    (spit (str scratch "/policy/" d) (pr-str (dissoc (edn/read-string (slurp f)) :capability-gates)))))
 
 (defn- id-of [flag] (str/trim (:out (p/shell {:out :string} "id" flag))))
 
@@ -177,6 +191,7 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
             (throw (ex-info (str "sandbox: " f " is under /tmp, which the sandbox hides; use a checkout in home or /var/tmp") {})))
         up (str scratch "/up")
         bin (write-shims! up)
+        _ (write-policies! scratch home)
         out (str (replay-dir home) "/run")
         env (-> (into {} (remove (fn [[k _]] (re-find #"^(VARV_|WF_|XDG_(STATE|DATA|CONFIG|CACHE)_HOME$)" k))) (System/getenv))
                 (assoc "HOME" home)

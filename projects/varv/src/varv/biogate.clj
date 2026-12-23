@@ -45,17 +45,33 @@
                    default-phone-port)]
       (str "https://" host ":" port "/approve/" req-id))))
 
+(defn- read-reply
+  "The trimmed line CH sends, which may arrive in pieces."
+  [ch]
+  (loop [reply ""]
+    (let [buf (ByteBuffer/allocate 1024)
+          n (.read ch buf)
+          reply (str reply (String. (.array buf) 0 (max n 0) "UTF-8"))]
+      (if (or (neg? n) (str/includes? reply "\n"))
+        (str/trim reply)
+        (recur reply)))))
+
 (defn- send-req
-  "Send one line over biogate UNIX socket and return its trimmed reply."
-  [sock-path line]
+  "Send one line over biogate UNIX socket and return its reply, or \"no answer\"
+  after WAIT-MS. The socket is closed either way, which also ends the read."
+  [sock-path line wait-ms]
   (let [ch (SocketChannel/open (UnixDomainSocketAddress/of (str sock-path)))]
     (try
       (.write ch (ByteBuffer/wrap (.getBytes (str line "\n") "UTF-8")))
-      (let [buf (ByteBuffer/allocate 1024)
-            n (.read ch buf)]
-        (str/trim (String. (.array buf) 0 (max n 0) "UTF-8")))
+      (deref (future (try (read-reply ch) (catch java.io.IOException e (str "no answer: " (ex-message e))))) wait-ms "no answer")
       (finally
         (.close ch)))))
+
+(defn- reply-wait-ms
+  "How long to wait for the person: both of :routing's prompts and a margin."
+  [policy]
+  (let [{:keys [laptop-timeout-ms phone-timeout-ms]} (get-in policy [:capability-gates :routing])]
+    (+ (or laptop-timeout-ms 15000) (or phone-timeout-ms 60000) 5000)))
 
 (defn request-capability!
   "Request a single-use 192-byte Ed25519 CapTokenV1 from biogate for RULE-KEY
@@ -72,7 +88,7 @@
           canon (canonical-args rule payload)
           line (str "REQ " action " " ttl-s " " (hex-encode canon))]
       (try
-        (let [resp (send-req sock line)]
+        (let [resp (send-req sock line (reply-wait-ms policy))]
           (if (and (str/starts-with? resp "OK ")
                    (re-matches #"[0-9a-f]{384}" (subs resp 3)))
             {:ok true

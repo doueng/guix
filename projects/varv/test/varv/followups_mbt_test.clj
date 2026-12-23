@@ -444,6 +444,12 @@
     (gen/let [t (gen/elements threads) i (gen/elements items)]
       [[:startWorker t] [:finish t #{i}] [:deferDate i] [:dayPasses]])))
 
+(def ^:private gen-defer-after-thread
+  "A start that files an item, defers it until after the other thread and ends
+  that thread. The swarm alone missed :due-after-thread in 11 of 60 runs of 63 trials."
+  (gen/let [[t other] (gen/shuffle (:threads prop-module)) i (gen/elements (:items prop-module))]
+    [[:startWorker t] [:fileItem t i] [:deferAfter i other] [:startWorker other] [:cancel other]]))
+
 (def ^:private gen-filed-two
   "A start where a Worker files two, then the person accepts both into a
   thread, defers one and dismisses both, or leaves them to the swarm. Left to
@@ -456,9 +462,9 @@
 (def gen-actions
   "Swarm testing: each case draws which actions are active, their weights and
   a length from 0 to 120, so some cases only file, some only triage. Some
-  cases start from a date deferral that has come due, some from a Worker
-  that filed two, so accepting several is reachable."
-  (gen/let [start (gen/frequency [[3 (gen/return [])] [1 gen-defer-by-date] [1 gen-filed-two]])
+  cases start from a deferral that has come due, by date or after a thread, some
+  from a Worker that filed two, so accepting several is reachable."
+  (gen/let [start (gen/frequency [[3 (gen/return [])] [1 gen-defer-by-date] [1 gen-defer-after-thread] [1 gen-filed-two]])
             active (gen/not-empty (gen/set (gen/elements action-names)))
             weights (gen/vector (gen/choose 1 10) (count active))
             n (gen/frequency [[3 (gen/choose 0 8)] [3 (gen/choose 9 40)] [1 (gen/choose 41 120)]])]

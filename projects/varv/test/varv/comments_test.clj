@@ -222,11 +222,12 @@
 
 (def gen-new-files
   "New code files of one hunk each, no moved or context items: jj decides the
-  hunks. Half the cases end the first file with a bad comment and the rest
-  plant none, so the few trials a real repo affords see the gate both pass and fail."
+  hunks. Every other size ends the first file with a bad comment and the rest
+  plant none. quick-check grows the size by one a trial, so the few trials a real
+  repo affords always see the gate both pass and fail."
   (gen/fmap (fn [[files plant]]
               (if plant
-                (update-in files [0 :hunks 0 :items] conj plant)
+                (-> files (assoc-in [0 :generated] nil) (update-in [0 :hunks 0 :items] conj plant))
                 (mapv (fn [f] (update-in f [:hunks 0 :items] #(vec (remove (comp #{:bad :restates} first) %)))) files)))
             (gen/tuple
              (gen/fmap (fn [files] (mapv (fn [f] (-> f (assoc :deleted? false)
@@ -234,7 +235,10 @@
                                                   (update :hunks (fn [[h]] [(-> h (assoc :start 1) (update :items (fn [is] (vec (remove (comp #{:moved :context} first) is)))))]))))
                                     files))
                        gen-case)
-             (gen/one-of [(gen/return nil) (gen/fmap (fn [b] [:bad b :whole nil]) (gen/elements (:any bad)))]))))
+             (gen/sized (fn [size]
+                          (if (odd? size)
+                            (gen/fmap (fn [b] [:bad b :whole nil]) (gen/elements (:any bad)))
+                            (gen/return nil)))))))
 
 (deftest the-gate-reads-the-repo-against-trunk
   (props/check

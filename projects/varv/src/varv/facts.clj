@@ -1,7 +1,7 @@
 (ns varv.facts
   "Read-optimized mirror from varv.runs / varv.super into virke.facts SPSC ring.
    varv/super.db remains the authoritative ACID ledger (per docs/mmap-fact-store-design.html §8)."
-  (:require [clojure.string :as str]))
+  (:require [varv.sysenv :as sysenv]))
 
 (defonce ^:private ring-handle (atom nil))
 (defonce ^:private ring-tried? (atom false))
@@ -11,7 +11,7 @@
     (ns-resolve ns-obj sym)))
 
 (defn- ensure-ring! []
-  (when (and (find-ns 'snabb.facts) (not= "1" (System/getenv "VIRKE_FACTS_DISABLE")))
+  (when (and (find-ns 'snabb.facts) (not= "1" (sysenv/getenv "VIRKE_FACTS_DISABLE")))
     (or @ring-handle
         (when-not @ring-tried?
           (reset! ring-tried? true)
@@ -41,9 +41,49 @@
               nil)
             (catch Throwable _ nil)))))))
 
+(defn- thread-facts
+  "{thread {:worker-state :ask-open?}} for STATE's threads."
+  [{:keys [threads workers asks]}]
+  ;; A thread's own :worker is nobody while its new Worker is queued or starting.
+  (let [order #(parse-long (subs (:id %) 1))
+        newest (reduce (fn [m {:keys [thread] :as w}]
+                         (cond-> m (< (or (some-> (m thread) order) -1) (order w)) (assoc thread w)))
+                       {} (vals workers))
+        asking (into #{} (comp (filter #(= :open (:state %))) (map :thread)) (vals asks))]
+    (update-vals threads (fn [{:keys [id]}] {:worker-state (:state (newest id)) :ask-open? (contains? asking id)}))))
+
+(defn open-threads
+  "The ids of STATE's threads that are not archived, oldest first."
+  [state]
+  (->> (vals (:threads state)) (remove :resolved-at) (map :id)
+       (sort-by #(or (parse-long (subs % 1)) 0)) vec))
+
+(defn super-changes
+  "What `mirror-super-state!` must be told, one map per call, for the facts to
+  follow the super state from BEFORE to AFTER. Empty for a commit that touched
+  none of it, as most deliveries and health passes."
+  [before after]
+  (when-not (every? #(identical? (% before) (% after)) [:threads :workers :asks])
+    (let [was (thread-facts before)
+          open (open-threads after)]
+      (concat (for [[id now] (thread-facts after)
+                    :when (not= now (was id))]
+                (assoc now :thread-id id))
+              (when (not= open (open-threads before)) [{:open-threads open}])))))
+
+(defn renewal
+  "Every fact of STATE's open threads, as `super-changes` gives them. A starting
+  controller tells them all: the last one may have died between a commit and
+  its facts, and nothing says which."
+  [state]
+  (let [open (open-threads state)]
+    (concat (for [[id now] (thread-facts (update state :threads select-keys open))] (assoc now :thread-id id))
+            [{:open-threads open}])))
+
 (defn mirror-super-state!
-  "Mirror high-level varv super worker/thread state into virke.facts."
-  [{:keys [thread-id worker-state heavy-holder ask-open? open-threads focused-thread]}]
+  "Mirror high-level varv super worker/thread state into virke.facts. A
+  :heavy-holder of nil says the slot is free, written as \"\"."
+  [{:keys [thread-id worker-state heavy-holder ask-open? open-threads focused-thread] :as change}]
   (when-let [rh (ensure-ring!)]
     (when-let [push! (fvar 'ring-push!)]
       (when-let [eid-fn (fvar 'entity-id)]
@@ -53,7 +93,7 @@
               (when worker-state (push! rh te :varv/worker-state (name worker-state)))
               (when (some? ask-open?) (push! rh te :varv/ask-open? (boolean ask-open?)))))
           (let [se (eid-fn "varv/super" "main")]
-            (when heavy-holder (push! rh se :varv/heavy-slot-holder (str heavy-holder)))
+            (when (contains? change :heavy-holder) (push! rh se :varv/heavy-slot-holder (str heavy-holder)))
             (when open-threads (push! rh se :varv/open-threads (vec (map str open-threads)) :keyframe))
             (when focused-thread (push! rh se :varv/focused-thread (str focused-thread) :keyframe)))
           (catch Throwable _ nil))))))

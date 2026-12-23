@@ -2,7 +2,8 @@
 ;; into a scratch copy, that sim_test requires run-tape to catch as
 ;; :caught-as and ddmin to shrink to a short tape. :profile names a profile
 ;; of varv.sim.world/profiles and the rates it overrides; :seeds is the range
-;; of seeds hunted, each with a tape of 90 stimuli.
+;; of seeds hunted, each with a tape of 90 stimuli. :sim names the simulation
+;; that must catch it, varv.sim.world unless it says varv.sim.controller.
 {:faults
  [{:name "wal-synchronous-normal" :file "src/varv/super/store.clj"
    :line "(doseq [pragma [" :from "\"pragma synchronous=full\"" :to "\"pragma synchronous=normal\""
@@ -30,4 +31,23 @@
    :line "(format \"%010d-%s\" (id-order outbox) outbox)" :from "(format \"%010d-%s\" (id-order outbox) outbox)"
    :to "(format \"%010d-o\" (quot (id-order outbox) 2))"
    :caught-as :outbox-duplicate-delivery
-   :profile {:base "clean"} :seeds [1 40]}]}
+   :profile {:base "clean"} :seeds [1 40]}
+  {:name "facts-not-renewed-at-start" :file "src/varv/super.clj"
+   :line "(mirror-changes! c #(facts/renewal @(:state c)))" :from "(facts/renewal @(:state c))" :to "nil"
+   :caught-as :facts-left-behind :sim varv.sim.controller
+   :profile {:base "clean"} :seeds [1 12]}
+  {:name "queued-health-kept-by-running-worker" :file "src/varv/super/model.clj"
+   :line "{:state :working :queued-reason nil}) (dissoc :health))"
+   :from "#(-> (merge % (dissoc running :id :outbox :text) {:state :working :queued-reason nil}) (dissoc :health))"
+   :to "#(merge % (dissoc running :id :outbox :text) {:state :working :queued-reason nil})"
+   :caught-as :worker-cap-exceeded :sim varv.sim.controller
+   :profile {:base "clean"} :seeds [1 12]}
+  {:name "views-not-told-of-commits" :file "src/varv/super.clj"
+   :line "(nv dir)" :from "(nv dir)" :to "nil"
+   :caught-as :view-left-behind :sim varv.sim.controller
+   :profile {:base "clean"} :seeds [1 12]}
+  {:name "mail-acked-before-it-is-read" :file "src/varv/super.clj"
+   :line "(inbox/waiting-since (conversation-root c (:conversation o)) (:message o)))]"
+   :from "(inbox/waiting-since (conversation-root c (:conversation o)) (:message o))" :to "nil"
+   :caught-as :mail-lost :sim varv.sim.controller
+   :profile {:base "clean"} :seeds [1 12]}]}

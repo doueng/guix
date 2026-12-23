@@ -103,7 +103,7 @@
 (def ^:private extra-globs
   "Non-Clojure resource globs read by specific test namespaces so edits to those
   data/config files invalidate the right test namespaces."
-  {"varv.sim-test" ["test/varv/sim/**" "dev/faults.edn"]
+  {"varv.sim-test" ["test/varv/sim/**" "dev/faults.edn" "src/varv/workflows/**" "principles/**"]
    "varv.workflow-test" ["src/varv/workflows/**" "principles/**" "bin/**" "config/**"]
    "varv.web-test" ["src/varv/web/**" "config/**"]
    "varv.docs-test" ["docs/**"]
@@ -116,7 +116,7 @@
    "varv.comments-test" ["src/varv/workflows/**"]
    "varv.test-runner-test" ["bb.edn"]
    "varv.init-test" ["bin/**" "config/**"]
-   "varv.sandbox-test" ["bin/**" "config/**"]
+   "varv.sandbox-test" ["eval/**" "src/**" "bin/**" "config/**"]
    "varv.env-test" ["bin/**" "config/**"]
    "varv.heavy-slots-property-test" ["bin/**" "config/**"]})
 

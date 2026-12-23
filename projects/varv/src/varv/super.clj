@@ -5,6 +5,9 @@
   is the client every surface and Worker uses."
   (:require [varv.sysenv :as sysenv]
             [babashka.fs :as fs]
+            [varv.biogate :as biogate]
+            [varv.facts :as facts]
+            [varv.heavy :as heavy]
             [varv.inbox :as inbox]
             [varv.conversation :as conversation]
             [varv.runs :as runs]
@@ -87,6 +90,14 @@
               #(-> (dissoc % :jobs :effects)
                    (cond-> (:health %) (update :health dissoc :at :since))))))
 
+(defn- mirror-changes!
+  "Tell C's :mirror! of CHANGES (varv.facts/super-changes). super.db is the
+  record and the facts a copy of it, so a mirror that fails costs only its facts."
+  [{:keys [mirror!]} changes]
+  (when mirror!
+    (try (doseq [change (changes)] (mirror! change))
+         (catch Throwable e (binding [*out* *err*] (println "varv super: mirroring facts failed:" (ex-message e)))))))
+
 (defn- run!
   "Commit COMMAND for PRINCIPAL on controller C. Serialized: the controller is
   the single writer. A commit that changed what the Inbox views show reloads
@@ -96,6 +107,8 @@
                      (let [before @state
                            r (store/commit! db before principal command)]
                        (reset! state (:state r))
+                       ;; Under the lock, so the facts change in commit order.
+                       (mirror-changes! c #(facts/super-changes before (:state r)))
                        [before r]))]
     (when-not (:repeat? r)
       ;; A new commit may owe a send, a cancel or a timer: the dispatcher looks now.
@@ -190,6 +203,7 @@
   frees its slot and its thread shows why, and the caller still gets the error,
   except a session that could not open because the host is down: that Worker waits."
   [c w token]
+  (swap! (:launching c) conj (:id w))
   (try (launch-steps! c w token)
        (catch Exception e
          (if (and (= :no-host (:error (ex-data e))) (not ((get-in c [:launch :host-up?]))))
@@ -197,7 +211,8 @@
            (do (run! c :controller {:id (str "launch-failed-" (:id w)) :command :finish-worker!
                                     :args {:worker (:id w) :state-after :failed :reason (str "Launch failed: " (ex-message e))}})
                (promote! c)
-               (throw e))))))
+               (throw e))))
+       (finally (swap! (:launching c) disj (:id w)))))
 
 (defn- promote!
   "Start the next queued Worker that may run now, if any. Choosing it, moving
@@ -506,7 +521,7 @@
                    :order (model/order sections) :fresh (or fresh 0) :router (model/router-view st)})
       ::unknown)))
 
-(declare reconcile! ensure-router! conversation-root conversation-jobs)
+(declare reconcile! ensure-router! conversation-root conversation-jobs override-budget!)
 
 (def ^:private land-lock (Object.))
 
@@ -740,6 +755,7 @@
               :reply! {:ok (answer* c principal cmd)}
               :finish-worker! {:ok (finish* c principal cmd)}
               :vent! {:ok (vent! c principal (:text args))}
+              :override-budget! {:ok (override-budget! c principal args)}
               :close-vent! {:ok (vents/close! (:dir c) (first (principal-name c principal)) args)}
               {:ok (:result (run! c principal cmd))})))))
     (catch clojure.lang.ExceptionInfo e
@@ -980,7 +996,9 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
     (let [now (now-ms c)
           grace (or (:restart-grace-ms c) 30000)
           host-up? (delay ((get-in c [:launch :host-up?])))]
-      (doseq [w (vals (:workers @state))
+      ;; Read anew for each: the end of one Worker may just have launched the next.
+      (doseq [id (keys (:workers @state))
+              :let [w (get-in @state [:workers id])]
               :when (or (model/active-states (:state w)) (= :queued (:state w)))
               :let [root (when (:conversation w) (conversation-root c (:conversation w)))
                     agent (when root (inbox/agent root))
@@ -1015,6 +1033,18 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                (catch Exception e
                  (when-not (= :cap-full (:error (ex-data e)))
                    (binding [*out* *err*] (println "varv super: resuming" (:id w) "failed:" (ex-message e))))))
+
+          ;; Its launch died with an earlier controller before it recorded a
+          ;; workspace, or failed here and could not record that either. The
+          ;; grace is for one just committed whose launch has yet to begin.
+          (and (= :starting (:state w)) (not (:workspace w)) (not (contains? @(:launching c) (:id w)))
+               (or (< (:state-at w Long/MAX_VALUE) (:boot-at c)) (> (- now (:state-at w Long/MAX_VALUE)) grace))
+               @host-up?)
+          (let [token (new-token (:rng c))]
+            (run! c :controller {:id (next-id c) :command :issue-token! :token-hash (sha256 token) :args {:principal [:worker (:id w)]}})
+            (try (launch! c w token)
+                 (catch Exception e
+                   (binding [*out* *err*] (println "varv super: launching" (:id w) "again failed:" (ex-message e))))))
 
           (and (not agent) (= :starting (:state w)) (:workspace w) (:conversation w)
                (> (- now (or (:started-at w) (:boot-at c))) grace)
@@ -1255,11 +1285,37 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                          (binding [*out* *err*] (println "varv super: starting a skill review failed:" (ex-message e) (pr-str (ex-data e))))))
                   (:blocked d) (reset! (:review-at c) (+ (now-ms c) 3600000)))))))))
 
+(defn- override-budget!
+  "Raise THREAD's spend threshold by EXTRA-TOKENS token-equivalents for
+  PRINCIPAL, and let its Worker be warned again at the new one. Where the
+  policy has a :budget.override rule, biogate asks the person first; without
+  one only the owner may. Held in memory like the warnings, so a restarted
+  controller warns early rather than late."
+  [{:keys [state budget-extra budget-warned] :as c} principal {:keys [thread extra-tokens usd-cap]}]
+  (let [pol (policy c)
+        own (when (vector? principal) (get-in @state [:workers (second principal) :thread]))
+        thread (or thread own)
+        w (get-in @state [:threads thread :worker])
+        refuse (fn [error message] (throw (ex-info message {:error error})))
+        grant! (fn [_]
+                 (swap! budget-warned disj w)
+                 {:thread thread :threshold (+ (:worker-budget-tokens pol)
+                                               (get (swap! budget-extra update thread (fnil + 0) extra-tokens) thread))})]
+    (cond (and (vector? principal) (not= thread own)) (refuse :forbidden "a Worker raises its own thread's budget only")
+          (not (get-in @state [:threads thread])) (refuse :no-such-thread (str "no thread " (pr-str thread)))
+          (not (pos-int? extra-tokens)) (refuse :invalid ":extra-tokens must be a positive integer")
+          (not (and (number? usd-cap) (>= usd-cap 0))) (refuse :invalid ":usd-cap must be a number, 0 when no API dollars may be spent")
+          (biogate/rule-of pol :budget.override)
+          (biogate/gate! pol :budget.override {:thread-id thread :extra-tokens extra-tokens :usd-cap usd-cap} grant!)
+          (= :owner principal) (grant! nil)
+          :else (refuse :forbidden "only the person raises a budget, as policy.edn has no :budget.override gate"))))
+
 (defn- check-budgets!
   "Warn a working Worker once via steering when its conversation chain passes
-  policy's :worker-budget-tokens (default 10M teq, ~half a 5h window), so
+  policy's :worker-budget-tokens (default 10M teq, ~half a 5h window) plus what
+  override-budget! added for its thread, so
   runaway threads wrap up or ask the person before burning a full window."
-  [{:keys [state dir budget-warned] :as c}]
+  [{:keys [state dir budget-warned budget-extra] :as c}]
   (when-let [cap (:worker-budget-tokens (policy c))]
     (when (pos? cap)
       (let [review-worker (:worker (skill-review/live-run (skill-review/runs dir)))]
@@ -1268,15 +1324,29 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                            (:conversation w)
                            (not= (:id w) review-worker)
                            (not (contains? @budget-warned (:id w))))
-                :let [teq (runs/chain-teq (conversation-root c (:conversation w)))]
+                :let [teq (runs/chain-teq (conversation-root c (:conversation w)))
+                      extra (get @budget-extra (:thread w) 0)
+                      cap (+ cap extra)]
                 :when (>= teq cap)]
           (swap! budget-warned conj (:id w))
-          (try (run! c :owner {:id (str "budget-" (:id w)) :command :steer!
+          ;; Each threshold warns once, also across restarts.
+          (try (run! c :owner {:id (str "budget-" (:id w) (when (pos? extra) (str "-" cap))) :command :steer!
                                :args {:thread (:thread w)
                                       :text (format "[Budget] This thread has spent %.1fM token-equivalents (~%d%% of a 5h window, over the %.1fM warning threshold). Wrap up and finish if you are close, or use (super-ask! {:kind :question :stopped true ...}) before spending more."
                                                     (/ teq 1e6) (Math/round (* 100.0 (/ teq 22000000.0))) (/ (double cap) 1e6))}})
                (catch Exception e
                  (binding [*out* *err*] (println "varv super: budget steer for" (:id w) "failed:" (ex-message e))))))))))
+
+(defn- mirror-heavy!
+  "Mirror who holds the heavy-job slots when that changed since C's last pass."
+  [{:keys [heavy-seen] :as c}]
+  (when (:mirror! c)
+    (let [holders (try (seq (map #(or (:who %) (str "pid " (:pid %))) (heavy/running (heavy/lock-file))))
+                       (catch Exception _ nil))
+          holder (str/join "," holders)]
+      (when (not= holder @heavy-seen)
+        (reset! heavy-seen holder)
+        (mirror-changes! c (constantly [{:heavy-holder (not-empty holder)}]))))))
 
 (defn- pass!
   "One dispatcher pass of C. EVERY is its cadence: the health pass runs every
@@ -1293,6 +1363,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
       (try (observe-machine! c)
            (catch Exception e (binding [*out* *err*] (println "varv super: observing sessions failed:" (ex-message e)))))))
   (observe-jobs! c) (observe-limits! c) (dispatch! c) (watch-ended! c)
+  (mirror-heavy! c)
   (fire-timers! c)
   (try (compact! c)
        (catch Exception e (binding [*out* *err*] (println "varv super: compacting failed:" (ex-message e)))))
@@ -1337,9 +1408,11 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
 (defn init-controller!
   "Create a controller map C without starting accept/dispatcher threads or a
   ServerSocket (for single-threaded DST). Accepts optional :db, :store-opts,
-  :rng, :new-id, :notify-views!, :http-post, :single-threaded? and :skip-lock?."
+  :rng, :new-id, :notify-views!, :http-post, :single-threaded?, :skip-lock?
+  and :mirror!, called with each change of the super state's facts
+  (varv.facts/mirror-super-state!); without it nothing is mirrored."
   [{:keys [dir conversations scan-ms launch policy health-ms machine-ms restart-grace-ms router-idle-ms wf-root manage-router sessions reap-grace-ms notify now lock-opts skill-review
-           db store-opts rng new-id notify-views! http-post single-threaded? skip-lock?]
+           db store-opts rng new-id notify-views! http-post mirror! single-threaded? skip-lock?]
     :or {scan-ms 5000 health-ms 120000 machine-ms machine-idle-ms now #(System/currentTimeMillis)}}]
   (fs/create-dirs dir)
   (let [channel (when-not skip-lock? (lock/acquire! dir lock-opts))
@@ -1357,13 +1430,14 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
            :sessions (merge (if (:open! launch) stub-session-io session-io) sessions)
            :machine (atom nil) :stale-since (atom {}) :was-active (atom #{}) :last-machine (atom 0) :reap-grace-ms reap-grace-ms
            :scan-ms scan-ms :health-ms health-ms :machine-ms machine-ms :wake (when-not single-threaded? (wake/waker))
-           :boot-at (now) :now now :rng rng :new-id new-id :notify-views! notify-views! :http-post http-post
+           :boot-at (now) :launching (atom #{}) :now now :rng rng :new-id new-id :notify-views! notify-views! :http-post http-post
            :single-threaded? (boolean single-threaded?)
            :recovery-lock (Object.) :restart-grace-ms restart-grace-ms :last-health (atom 0) :last-compact (atom 0) :wf-root wf-root
            :db db :state (atom (store/replay db)) :server nil :lock channel :stopped (atom false) :dispatcher (atom nil)
-           :in-flight (atom 0) :skill-review skill-review :review-at (atom 0) :budget-warned (atom #{}) :manage-router manage-router :router-tried (atom 0) :router-idle-since (atom nil) :router-idle-ms router-idle-ms :web (atom nil)
+           :in-flight (atom 0) :skill-review skill-review :review-at (atom 0) :budget-warned (atom #{}) :budget-extra (atom {}) :mirror! mirror! :heavy-seen (atom nil) :manage-router manage-router :router-tried (atom 0) :router-idle-since (atom nil) :router-idle-ms router-idle-ms :web (atom nil)
            :notifier (some-> notify (notify/new-notifier (fs/path dir "notifications.edn") (- (now) notify/replay-grace-ms)))}]
     (ensure-owner-token! c)
+    (mirror-changes! c #(facts/renewal @(:state c)))
     (some-> (:notifier c) (notify/resume! @(:state c) (now)))
     c))
 
@@ -1434,5 +1508,5 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
 (defn -main
   "varv super serve: run the controller until killed or its code changes."
   []
-  (serve! {:dir (super-dir) :data-dir (str (data-dir)) :manage-router true :skill-review true :web {:publish? true} :notify notify/desktop
+  (serve! {:dir (super-dir) :data-dir (str (data-dir)) :manage-router true :skill-review true :mirror! facts/mirror-super-state! :web {:publish? true} :notify notify/desktop
            :interval-ms (some-> (sysenv/getenv "VARV_SUPER_FOLLOW_MS") parse-long)}))

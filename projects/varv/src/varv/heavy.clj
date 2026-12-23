@@ -188,7 +188,7 @@
     (boolean (and (re-find #"^(\S*/)?check\.sh$" w) (fs/regular-file? f)
                   (re-find self-marker (let [s (slurp (str f))] (subs s 0 (min 4096 (count s)))))))))
 
-(defn- placed
+(defn placed
   "CMD's commands, each with :dir, the directory it runs in after the cd
   commands before it, starting from DIR (default the current directory)."
   [cmd dir]
