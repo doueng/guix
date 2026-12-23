@@ -368,7 +368,7 @@
       :keys "ghostty"
       :shortcut "ghostty"
       :source "app"
-      :on-select #(defaults/spawn! (executable "ghostty"))}
+      :on-select #(defaults/spawn! (executable "ghostty") "+new-window")}
      {:label "Open Chrome"
       :keys "chrome"
       :shortcut "chrome"
