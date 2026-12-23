@@ -431,6 +431,24 @@
         (recur (:nextCursor r) acc (inc pages))
         (->> acc (sort-by #(str (:updatedAt %)) #(compare %2 %1)) (take limit) vec)))))
 
+(defn- poll-session!
+  "Upserts session S, whose thread is now T (nil when new), when it says
+  something new. A later :updated-at alone is not news: a working session's
+  moves at every poll, and each write is an event kept forever."
+  [{:keys [state] :as h} {:keys [sessionId] :as s} t attached]
+  (let [args (thread-args s (get-in @state [:tails sessionId :summary]) t attached)
+        news (dissoc args :updated-at)
+        ;; A reply T already has must not take the preview back from what the
+        ;; owner has said since.
+        fresh (cond-> args (= (:final args) (:final t)) (dissoc :preview))
+        changed (dissoc fresh :updated-at)]
+    ;; Against what was sent, so the hook's newer state is not undone by an
+    ;; unchanged transcript; against T, so a restart does not write it all again.
+    (when-not (= news (get-in @state [:sent sessionId]))
+      (when-not (and (not= changed (select-keys t (keys changed)))
+                     (:error (commit! h :upsert-thread! fresh)))
+        (swap! state assoc-in [:sent sessionId] news)))))
+
 (defn poll-once!
   "One poll of connector handle H: list sessions through ACP, tail the
   transcripts of those ACP does not hold, and upsert what changed. Returns
@@ -443,11 +461,12 @@
             :let [id sessionId
                   attached (contains? (:attached @state) id)]]
       (when-not attached (swap! state update :tails tail! brain id))
-      (let [t (thread-of h (thread-id id))
-            args (thread-args s (get-in @state [:tails id :summary]) t attached)]
-        (when (not= args (get-in @state [:sent id]))
-          (let [r (commit! h :upsert-thread! args)]
-            (when-not (:error r) (swap! state assoc-in [:sent id] args))))))
+      (let [{:keys [ok error message]} ((:call (:ctx h)) :thread {:id (thread-id id)})]
+        ;; A read that failed is not a new thread: taken for one, the upsert
+        ;; would replace the jump and lose the pane token the hook put there.
+        (if (contains? #{nil :not-found} error)
+          (poll-session! h s ok attached)
+          (log! "reading" (thread-id id) "failed:" message))))
     sessions))
 
 (defn start
@@ -586,14 +605,14 @@
 
 (defn- assign-neon! [ctx {:keys [ticket assignment project] :as decision}]
   (let [h (or (handle-of ctx) (throw (ex-info "the agy connector is not running" {:error :unavailable})))
-        opts (get-in ctx [:options :agy])
+        model (or (get-in ctx [:options :agy :neon-model]) (:neon-model (:ok ((:call ctx) :policy {}))))
         cwd (resolve-project-cwd ctx project)
         client (client! h)
         sid (:sessionId (agy-acp/call! client "session/new" {:cwd cwd :mcpServers []} 60000))]
     (when-not (string? sid) (throw (ex-info "agy acp: session/new gave no sessionId" {:error :failed})))
     (swap! (:state h) assoc-in [:attached sid] {:last (now-ms) :ticket ticket :assignment assignment})
-    (when-let [m (:neon-model opts)]
-      (agy-acp/call! client "session/set_config_option" {:sessionId sid :configId "model" :value (str m)} 20000))
+    (when model
+      (agy-acp/call! client "session/set_config_option" {:sessionId sid :configId "model" :value (str model)} 20000))
     (prompt! h client sid (architect-prompt decision))
     [{:command :assignment-started!
       :args {:assignment assignment

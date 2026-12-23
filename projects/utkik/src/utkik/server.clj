@@ -88,45 +88,69 @@
       (reset! a (promise))
       (deliver p true))))
 
+(defn- withdrawn-assign?
+  "Whether PAYLOAD would start an assignment that was stopped or started
+  since it was enqueued."
+  [ctx {:keys [action assignment]}]
+  (and (= :assign action) (not (model/assignment-pending? @(:state ctx) assignment))))
+
+(defn- superseded-assign?
+  "Whether PAYLOAD starts an assignment its ticket has moved on from. The
+  ticket is not in trouble when that fails, and nothing would clear it."
+  [ctx {:keys [action assignment]}]
+  (and (= :assign action) (model/assignment-superseded? @(:state ctx) assignment)))
+
+(defn- drain-pass!
+  "Delivers the outbox rows due now, counting into atom STATS."
+  [ctx stats]
+  (let [now (now-ms ctx)
+        rows (locking (:lock ctx) (store/due-outbox (:db ctx) now 64))
+        rows (filter #(or (nil? (:enabled ctx)) (contains? (:enabled ctx) (:source %))) rows)
+        ;; A reply that drained here would deliver the rest of ROWS, and then this pass would again.
+        reply-ctx (assoc ctx :drain-on-commit false)]
+    (doseq [{:keys [id thread source payload attempts]} rows]
+      (let [now (now-ms ctx)
+            now-iso (model/iso now)
+            conn (connector/connector source)]
+        (if (or (not (:dispatch conn)) (withdrawn-assign? ctx payload))
+          (do (locking (:lock ctx) (store/mark-outbox-done! (:db ctx) id now-iso))
+              (swap! stats update :done inc))
+          (try
+            (let [cmds (connector/dispatch! source (:conn-ctx ctx) payload)]
+              (locking (:lock ctx) (store/mark-outbox-done! (:db ctx) id now-iso))
+              (swap! stats update :done inc)
+              (when (seq cmds) (run-commands! reply-ctx (str id "/reply") (constantly cmds))))
+            (catch Exception e
+              (let [attempts' (inc (long attempts))
+                    max-attempts (long (or (:outbox-max-attempts ctx) 5))
+                    retry? (and (transient-error? e) (< attempts' max-attempts))]
+                (binding [*out* *err*]
+                  (println "utkik: dispatching" (:action payload) "on" thread "failed:" (ex-message e)))
+                (if retry?
+                  (do (locking (:lock ctx)
+                        (store/mark-outbox-retry! (:db ctx) id attempts' (+ now (outbox-backoff-ms ctx attempts')) (ex-message e) now-iso))
+                      (swap! stats update :retried inc))
+                  (do (locking (:lock ctx)
+                        (store/mark-outbox-dead! (:db ctx) id attempts' (ex-message e) now-iso))
+                      (swap! stats update :dead inc)))
+                ;; A ticket's executor thread clears its own trouble, so the owner is told on the ticket.
+                (when-not (superseded-assign? ctx payload)
+                  (try (run-commands! reply-ctx (str id "/failed-" attempts')
+                                      (constantly [{:command :upsert-thread!
+                                                    :args {:id (if-let [t (:ticket payload)] (str "ticket:" t) thread)
+                                                           :trouble (str (name (:action payload)) " failed: " (ex-message e))}}]))
+                       (catch Exception _ nil)))))))))
+    (boolean (seq rows))))
+
 (defn drain-outbox!
-  "Drains due outbox rows through their connectors, marking each :done on
-  success, :pending with backoff on transient failure, or :dead on permanent
-  failure / exhausted attempts. Returns {:done n :retried n :dead n}."
+  "Drains due outbox rows through their connectors, and the rows their replies
+  enqueue, marking each :done on success, :pending with backoff on transient
+  failure, or :dead on permanent failure / exhausted attempts. Returns
+  {:done n :retried n :dead n}."
   [ctx]
   (locking (:outbox-lock ctx)
-    (let [now (now-ms ctx)
-          rows (locking (:lock ctx) (store/due-outbox (:db ctx) now 64))
-          stats (atom {:done 0 :retried 0 :dead 0})]
-      (doseq [{:keys [id thread source payload attempts]} rows
-              :when (or (nil? (:enabled ctx)) (contains? (:enabled ctx) source))]
-        (let [now (now-ms ctx)
-              now-iso (model/iso now)
-              conn (connector/connector source)]
-          (if-not (and conn (:dispatch conn))
-            (do (locking (:lock ctx) (store/mark-outbox-done! (:db ctx) id now-iso))
-                (swap! stats update :done inc))
-            (try
-              (let [cmds (connector/dispatch! source (:conn-ctx ctx) payload)]
-                (locking (:lock ctx) (store/mark-outbox-done! (:db ctx) id now-iso))
-                (swap! stats update :done inc)
-                (when (seq cmds) (run-commands! ctx (str id "/reply") (constantly cmds))))
-              (catch Exception e
-                (let [attempts' (inc (long attempts))
-                      max-attempts (long (or (:outbox-max-attempts ctx) 5))
-                      retry? (and (transient-error? e) (< attempts' max-attempts))]
-                  (binding [*out* *err*]
-                    (println "utkik: dispatching" (:action payload) "on" thread "failed:" (ex-message e)))
-                  (if retry?
-                    (do (locking (:lock ctx)
-                          (store/mark-outbox-retry! (:db ctx) id attempts' (+ now (outbox-backoff-ms ctx attempts')) (ex-message e) now-iso))
-                        (swap! stats update :retried inc))
-                    (do (locking (:lock ctx)
-                          (store/mark-outbox-dead! (:db ctx) id attempts' (ex-message e) now-iso))
-                        (swap! stats update :dead inc)))
-                  (try (run-commands! ctx (str id "/failed-" attempts')
-                                      (constantly [{:command :upsert-thread!
-                                                    :args {:id thread :trouble (str (name (:action payload)) " failed: " (ex-message e))}}]))
-                       (catch Exception _ nil))))))))
+    (let [stats (atom {:done 0 :retried 0 :dead 0})]
+      (while (drain-pass! ctx stats))
       @stats)))
 
 (defn run-commands!
@@ -170,6 +194,12 @@
           (pos? left) (do (deref p left nil) (recur))
           :else {:events [] :cursor (max after last) :timeout true})))))
 
+(defn- policy-of
+  "The policy in force: the loaded one, with the accept-mode the owner last set."
+  [ctx]
+  (let [mode (:accept-mode @(:state ctx))]
+    (cond-> (:policy ctx) mode (policy/with-accept-mode mode))))
+
 (defn- read-command [ctx command args]
   (let [st @(:state ctx)
         now (now-ms ctx)]
@@ -179,9 +209,10 @@
       :thread (model/full-view st now (model/resolve-thread st (or (:id args) (:thread args))))
       :events (:events (events-after ctx {:after (:after args 0) :thread (:thread args) :limit (:limit args 20)}))
       :outbox (locking (:lock ctx) (store/outbox-rows (:db ctx) args))
-      :policy @(:policy ctx)
+      :policy (policy-of ctx)
       :tickets (vec (sort-by :id (vals (:tickets st))))
       :ticket (model/resolve-ticket st (or (:id args) (:ticket args)))
+      :assignments (vec (sort-by :seq (vals (:assignments st))))
       :triggers (vec (sort-by :seq (vals (:triggers st))))
       :wait (wait! ctx args)
       ::none)))
@@ -192,7 +223,7 @@
   "Runs Jev tier classification outside the store lock when an explicit
   trigger has no inline override tag, and attaches the current policy."
   [ctx args]
-  (let [pol @(:policy ctx)
+  (let [pol (policy-of ctx)
         text (str (or (:text args) (:title args) ""))
         tags (jev/parse-inline-tags text)
         explicit? (not= :inferred (some-> (:kind args) keyword))
@@ -224,7 +255,7 @@
           {:ok (case command
                  :register-view! (register-view! (:dir ctx) (:port args))
                  :set-accept-mode!
-                 (let [pol' (swap! (:policy ctx) policy/with-accept-mode (:mode args))]
+                 (let [pol' (policy/with-accept-mode (policy-of ctx) (:mode args))]
                    (run-commands! ctx id (constantly [{:command :policy-changed!
                                                        :args {:policy-ver (:policy-ver pol')
                                                               :accept-mode (:accept-mode pol')}}])))
@@ -232,7 +263,7 @@
                  (let [args' (prepare-ingest ctx args)]
                    (run-commands! ctx id (constantly [{:command :ingest! :args args'}])))
                  (:propose-plan! :approve-design! :dispatch-assignment! :escalate-design! :approve! :triage!)
-                 (let [args' (assoc args :policy @(:policy ctx))]
+                 (let [args' (assoc args :policy (policy-of ctx))]
                    (run-commands! ctx id (constantly [{:command command :args args'}])))
                  :new-thread!
                  (let [source (keyword (or (:source args) :local))
@@ -293,7 +324,7 @@
          outbox-worker? (if (some? outbox-worker?) outbox-worker? connectors?)
          ctx {:dir dir :db db :token token :server server
               :state (atom (store/replay db))
-              :policy (atom (policy/load-policy {:policy policy :policy-path policy-path}))
+              :policy (policy/load-policy {:policy policy :policy-path policy-path})
               :jev-classify (or jev-classify jev/classify)
               :lock (Object.)
               :outbox-lock (Object.)

@@ -51,6 +51,13 @@ unchanged, and the Clojure API uses the brief's names.
   :upsert-thread! / :upsert-card! accept any source keyword. A source with
   no connector still has its decisions recorded as events, which a script can
   follow with :wait.
+- Tickets: an admitted request becomes a ticket, which an executor works on
+  (agy designs, varv implements). A varv Worker that finishes takes its ticket
+  through :verifying to :done, and a parent is :done once its parts are.
+  Stopping a ticket stops the open ones under it and cancels their agents.
+- Policy comes from policy.edn (UTKIK_POLICY_PATH). Its :neon-model is the
+  model agy designs with. `utkik mode` is recorded in the log, so from then on
+  it overrides the file's :accept-mode.
 - `utkik help` lists the subcommands. A thread can be named by its canonical
   id (local:L1) or by a handle that matches one thread (L1).
 

@@ -32,14 +32,16 @@
   read ID...|all | unread ID...
   register PORT                 reload the view on PORT after each change
   policy                        show current policy version, accept-mode and spec-dir
-  mode off|observe|auto         change inferred-work accept-mode
+  mode off|observe|auto         change inferred-work accept-mode; it outlives restarts and
+                                overrides policy.edn
   ingest [--source S] [--inferred] [--project P] [--severity S] [--signature SIG] [--evidence F] TEXT
                                 ingest a trigger through the Z3 policy gate and Jev tier classifier
   tickets | ticket ID           list tickets or show one ticket and its mandate
   propose-plan ID SPEC SUMMARY  submit a Neon design spec (under guix/docs) for owner approval
   approve-design ID             approve a proposed design spec and dispatch Opus child tickets
   escalate ID REASON            escalate an implementation design gap back to Gemini Neon
-  stop-ticket ID [REASON]       withdraw a ticket's mandate and stop it permanently
+  stop-ticket ID [REASON]       withdraw a ticket's mandate and stop it and its open child
+                                tickets permanently, cancelling their running agents
   outbox [--state S]            inspect pending/done/dead outbox effects
   inbox                         open the inbox in Tern")
 
@@ -210,11 +212,10 @@
                   (println (format "%-6s %-24s %-14s %s" id (name phase) (name (:tier mandate)) title)))
       "ticket" (do (need 1) (prn (req! :ticket {:id a})))
       "propose-plan" (do (need 3)
-                         (let [body (try (slurp b) (catch Exception _ nil))
-                               summary (str/join " " (drop 2 args))]
-                           (prn (req! :propose-plan! (cond-> {:ticket a :spec-path b :summary summary}
-                                                       body (assoc :spec-body body)
-                                                       (not body) (assoc :spec-sha (str "sha-" (hash b))))))))
+                         (let [spec (str (fs/absolutize (fs/expand-home b)))]
+                           (when-not (fs/regular-file? spec) (fail! (str "utkik propose-plan: no spec file " spec)))
+                           (prn (req! :propose-plan! {:ticket a :spec-path spec :spec-body (slurp spec)
+                                                      :summary (str/join " " (drop 2 args))}))))
       "approve-design" (do (need 1) (prn (req! :approve-design! {:ticket a})))
       "escalate" (do (need 2) (prn (req! :escalate-design! {:ticket a :reason (str/join " " (rest args))})))
       "stop-ticket" (do (need 1) (prn (req! :stop-ticket! {:ticket a :reason (when b (str/join " " (rest args)))})))

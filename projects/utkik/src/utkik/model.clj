@@ -41,10 +41,11 @@
 (defn fold
   "STATE after event E. An event's :data may carry :thread-fields (merged into
   its thread), :card (the card's whole new value), :message (appended),
-  :ticket, :assignment, :trigger, and the flags :milestone, :archive and
-  :read, which stamp the thread with the event's own seq."
+  :ticket, :assignment, :trigger, :accept-mode (the owner's, over the policy
+  file's), and the flags :milestone, :archive and :read, which stamp the thread
+  with the event's own seq."
   [state {:keys [seq thread data]}]
-  (let [{:keys [thread-fields card message milestone archive read ticket assignment trigger]} data]
+  (let [{:keys [thread-fields card message milestone archive read ticket assignment trigger accept-mode]} data]
     (cond-> (assoc state :last-seq seq)
       thread-fields (update-in [:threads thread] merge thread-fields)
       message (update-in [:messages thread] (fnil conj []) (assoc message :seq seq))
@@ -52,6 +53,7 @@
       ticket (assoc-in [:tickets (:id ticket)] (assoc ticket :seq seq))
       assignment (assoc-in [:assignments (:id assignment)] (assoc assignment :seq seq))
       trigger (assoc-in [:triggers (:id trigger)] (assoc trigger :seq seq))
+      accept-mode (assoc :accept-mode accept-mode)
       milestone (assoc-in [:threads thread :milestone-seq] seq)
       archive (assoc-in [:threads thread :archived-at] seq)
       read (assoc-in [:threads thread :read-seq] seq))))
@@ -349,7 +351,7 @@
 (defn- decision [action tid card & {:as more}]
   (merge {:action action :thread tid} (when card {:card card}) more))
 
-(declare decide decide-approve-design next-ticket-id ticket-thread-id step-ticket! check-dispatch! make-assignment)
+(declare decide decide-approve-design roll-up next-ticket-id ticket-thread-id step-ticket! check-dispatch! make-assignment)
 
 (defn- owner-command [state now-ms command args]
   (let [tid (when-not (#{:read! :register-view! :new-thread!} command) (resolve-thread state (:thread args)))
@@ -806,9 +808,19 @@
         role (check-enum "executor role" core/executor-roles (kw (:executor-role args)))
         sha (:spec-sha args)
         _ (check-dispatch! t role sha pol)
-        asgn (make-assignment state now-ms t role sha (or (:brief args) (:title t)))]
-    {:events [(event :assignment-queued (:thread t) {:assignment asgn
-                                                     :ticket (assoc t :active-assignment (:id asgn) :updated-at (iso now-ms))})]
+        asgn (make-assignment state now-ms t role sha (or (:brief args) (:title t)))
+        ;; A failed ticket has to leave :failed, or its new Worker could not finish it.
+        retry? (= :failed (:phase t))
+        phase (if retry?
+                (step-ticket! t (if (= :neon-architect role) :start-design :start-impl) false)
+                (:phase t))
+        t' (assoc t :phase phase :active-assignment (:id asgn) :updated-at (iso now-ms))
+        queued (event :assignment-queued (:thread t)
+                      (cond-> {:assignment asgn :ticket t'}
+                        retry? (assoc :thread-fields {:work-state :queued :trouble nil :updated-at (iso now-ms)
+                                                      :meta {:ticket {:id (:id t) :parent (:parent t) :tier (get-in t [:mandate :tier])
+                                                                      :phase phase :executor (:executor asgn)}}})))]
+    {:events (into [queued] (roll-up (fold-all state [queued]) now-ms t'))
      :result asgn
      :outbound (decision :assign (:thread t) nil :source (:executor asgn) :ticket (:id t)
                          :assignment (:id asgn) :role role :spec-sha sha :text (:brief asgn))}))
@@ -834,18 +846,110 @@
      :outbound (decision :assign tid nil :source :agy :ticket (:id t) :assignment (:id asgn)
                          :role :neon-architect :reason reason :evidence (:evidence args) :text reason)}))
 
+(defn- open-ticket?
+  "Whether TICKET can still be worked on, a failed one included: the owner may
+  dispatch it again."
+  [ticket]
+  (not (#{:done :stopped} (:phase ticket))))
+
+(defn- subtickets
+  "The tickets under TICKET at any depth. It follows :parent, not :children,
+  because approving a revised design replaces :children while the Workers of
+  the earlier ones may still run."
+  [state ticket]
+  (mapcat #(cons % (subtickets state %))
+          (sort-by :id (filter #(= (:id ticket) (:parent %)) (vals (:tickets state))))))
+
+(defn- cancel-assignment
+  "The decision that stops ASGN where it runs, or nil while no executor has
+  started it."
+  [asgn reason]
+  (when-let [session (:external-session asgn)]
+    (decision :cancel (thread-id (:executor asgn) session) nil
+              :source (:executor asgn) :external-session session :ticket (:ticket asgn)
+              :assignment (:id asgn) :reason (or (not-empty reason) "Stopped by owner"))))
+
+(defn- finish-ticket
+  "The event that takes TICKET through EVS, the last of which must reach :done."
+  [now-ms ticket evs]
+  (let [t (-> (reduce #(assoc %1 :phase (step-ticket! %1 %2 false)) ticket evs)
+              (assoc :updated-at (iso now-ms)))]
+    (event :ticket-verified (:thread t)
+           {:ticket t :milestone true
+            :thread-fields {:work-state :done :trouble nil :updated-at (iso now-ms)
+                            :meta {:ticket {:id (:id t) :parent (:parent t) :tier (get-in t [:mandate :tier]) :phase (:phase t)}}}})))
+
+(defn- roll-up
+  "The events that carry a change in TICKET onto its parent, and on up. The
+  parent is done once every child is done or was stopped by the owner, who
+  thereby dropped that part; at least one must be done. A failed child leaves
+  the parent open, in trouble, since its siblings may still be running."
+  [state now-ms ticket]
+  (let [p (get-in state [:tickets (:parent ticket)])
+        kids (keep #(get-in state [:tickets %]) (:children p))
+        failed (seq (filter #(= :failed (:phase %)) kids))
+        trouble (when failed (str (str/join ", " (map :id failed)) " failed"))]
+    (cond
+      (not= :implementing (:phase p)) []
+      (and (some #(= :done (:phase %)) kids) (not-any? open-ticket? kids))
+      (let [done (finish-ticket now-ms p [:finish-impl :pass-verify])]
+        (into [done] (roll-up (fold-all state [done]) now-ms p)))
+      (= trouble (get-in state [:threads (:thread p) :trouble])) []
+      :else [(event :thread-upserted (:thread p) {:thread-fields {:trouble trouble :updated-at (iso now-ms)}
+                                                  :milestone (some? trouble)})])))
+
+(defn- stop-one
+  "The events and cancel decisions that stop TICKET alone: its mandate is
+  withdrawn, its assignments end, and its design card leaves the inbox."
+  [state now-ms ticket reason]
+  (let [next-phase (step-ticket! ticket :owner-stop true)
+        tid (:thread ticket)
+        t' (-> ticket
+               (assoc :phase next-phase :stopped-reason reason :updated-at (iso now-ms))
+               (assoc-in [:mandate :status] :withdrawn))
+        active (sort-by :id (filter #(and (= (:id ticket) (:ticket %)) (not= :ended (:state %)))
+                                    (vals (:assignments state))))
+        cards (filter #(and (live? %) (= :design-approval (get-in % [:stale-meta :utkik-role])))
+                      (thread-cards state tid))]
+    {:events (vec (concat
+                   [(event :ticket-stopped tid {:ticket t'
+                                                :thread-fields {:work-state :cancelled :updated-at (iso now-ms)
+                                                                :meta {:ticket {:id (:id ticket) :parent (:parent ticket)
+                                                                                :phase next-phase :status :withdrawn}}}})]
+                   (for [a active]
+                     (event :assignment-ended tid {:assignment (assoc a :state :ended :outcome :cancelled :ended-at (iso now-ms))}))
+                   (for [c cards]
+                     (event :card-resolved tid {:card (-> c (assoc :state :dismissed) (update :version inc))}))))
+     :outbound (vec (keep #(cancel-assignment % reason) active))}))
+
 (defn- decide-stop-ticket [state now-ms args]
   (let [t (resolve-ticket state (:ticket args))
-        next-phase (step-ticket! t :owner-stop true)
-        tid (:thread t)
-        t' (-> t
-               (assoc :phase next-phase :stopped-reason (:reason args) :updated-at (iso now-ms))
-               (assoc-in [:mandate :status] :withdrawn))]
-    {:events [(event :ticket-stopped tid {:ticket t'
-                                          :thread-fields {:work-state :cancelled :updated-at (iso now-ms)
-                                                          :meta {:ticket {:id (:id t) :phase next-phase :status :withdrawn}}}})]
-     :result {:ticket (:id t) :phase next-phase :mandate-status :withdrawn}
-     :outbound (decision :cancel tid nil :ticket (:id t) :reason (or (:reason args) "Stopped by owner"))}))
+        ;; The ticket itself first, so stopping one already stopped is refused.
+        stops (mapv #(stop-one state now-ms % (:reason args))
+                    (cons t (filter open-ticket? (subtickets state t))))
+        events (into [] (mapcat :events) stops)]
+    {:events (into events (roll-up (fold-all state events) now-ms t))
+     :result {:ticket (:id t) :phase :stopped :mandate-status :withdrawn}
+     :outbound (into [] (mapcat :outbound) stops)}))
+
+(defn assignment-pending?
+  "Whether assignment AID still waits for its executor to start it."
+  [state aid]
+  (= :pending (get-in state [:assignments aid :state])))
+
+(defn- speaks-for?
+  "Whether what ASGN does is what TICKET does: only the ticket's latest
+  assignment, and only in the phase it was given. An architect's turn often
+  ends after its plan was approved, and a replaced implementer may still finish."
+  [asgn ticket]
+  (and (= (:id asgn) (:active-assignment ticket))
+       (= (:phase ticket) (if (= :neon-architect (:role asgn)) :designing :implementing))))
+
+(defn assignment-superseded?
+  "Whether assignment AID no longer speaks for its ticket."
+  [state aid]
+  (let [asgn (get-in state [:assignments aid])]
+    (not (speaks-for? asgn (get-in state [:tickets (:ticket asgn)])))))
 
 (defn- decide-assignment-started [state now-ms args]
   (let [aid (str (:assignment args))
@@ -853,11 +957,21 @@
                  (refuse! :not-found (str "no assignment " aid)))
         t (resolve-ticket state (:ticket asgn))
         tid (:thread t)
-        asgn' (assoc asgn :state :running :external-session (:external-session args) :started-at (iso now-ms))
-        fields (cond-> {:work-state (or (kw (:work-state args)) :working) :trouble nil :updated-at (iso now-ms)}
-                 (:jump args) (assoc :jump (:jump args)))]
-    {:events [(event :assignment-started tid {:assignment asgn' :thread-fields fields})]
-     :result asgn'}))
+        started (assoc asgn :external-session (:external-session args) :started-at (iso now-ms))]
+    (if (= :ended (:state asgn))
+      ;; It ended while its executor was starting it. If the owner stopped it,
+      ;; the session is known only now, so only now can it be cancelled.
+      {:events [(event :assignment-started tid {:assignment started :thread-fields (select-keys args [:jump])})]
+       :result started
+       :outbound (when (= :cancelled (:outcome asgn)) (cancel-assignment started (:stopped-reason t)))}
+      (let [asgn' (assoc started :state :running)]
+        {:events [(event :assignment-started tid
+                         {:assignment asgn'
+                          :thread-fields (cond-> (select-keys args [:jump])
+                                           (speaks-for? asgn t)
+                                           (assoc :work-state (or (kw (:work-state args)) :working) :trouble nil
+                                                  :updated-at (iso now-ms)))})]
+         :result asgn'}))))
 
 (defn- decide-assignment-ended [state now-ms args]
   (let [aid (str (:assignment args))
@@ -866,24 +980,37 @@
         outcome (check-enum "assignment outcome" [:done :failed :cancelled] (kw (or (:outcome args) :done)))
         t (resolve-ticket state (:ticket asgn))
         tid (:thread t)
-        asgn' (assoc asgn :state :ended :outcome outcome :ended-at (iso now-ms))
-        step-ev (cond (= :failed outcome) :fail-ticket
-                      (and (= :done outcome) (= :implementing (:phase t))) :finish-impl
-                      :else nil)
-        next-phase (if step-ev
-                     (let [r (core/step-ticket {:phase (:phase t) :event step-ev :owner-confirmed false})]
-                       (or (:ok r) (:phase t)))
-                     (:phase t))
+        active? (= aid (:active-assignment t))
+        current? (speaks-for? asgn t)
+        step-ev (when current?
+                  (case outcome
+                    :failed :fail-ticket
+                    :done (when-not (or (= :neon-architect (:role asgn)) (some #(some-> (get-in state [:tickets %]) open-ticket?) (:children t))) :finish-impl)
+                    nil))
+        next-phase (if step-ev (step-ticket! t step-ev false) (:phase t))
         t' (assoc t :phase next-phase :updated-at (iso now-ms))
-        ws (case outcome :done :done :failed :failed :cancelled :cancelled)
-        fields (cond-> {:work-state ws :updated-at (iso now-ms)
-                        :meta {:ticket {:id (:id t) :tier (get-in t' [:mandate :tier]) :phase next-phase
-                                        :executor (:executor asgn)}}}
-                 (:summary args) (assoc :preview (first-line (:summary args)) :final (:summary args) :final-from (name (:executor asgn)))
-                 (= :failed outcome) (assoc :trouble (or (:summary args) "assignment failed")))]
-    {:events [(event :assignment-ended tid {:assignment asgn' :ticket t' :thread-fields fields
-                                            :milestone (not= :cancelled outcome)})]
-     :result {:assignment aid :ticket (:id t) :phase next-phase :outcome outcome}}))
+        fields (cond-> {:updated-at (iso now-ms)}
+                 current? (assoc :work-state outcome
+                                 :meta {:ticket {:id (:id t) :parent (:parent t) :tier (get-in t' [:mandate :tier]) :phase next-phase
+                                                 :executor (:executor asgn)}})
+                 (and active? (:summary args)) (assoc :preview (first-line (:summary args)) :final (:summary args)
+                                                      :final-from (name (:executor asgn)))
+                 (and current? (= :failed outcome)) (assoc :trouble (or (:summary args) "assignment failed")))
+        ended (event :assignment-ended tid {:assignment (assoc asgn :state :ended :outcome outcome :ended-at (iso now-ms))
+                                            :ticket t' :thread-fields fields
+                                            :milestone (and active? (not= :cancelled outcome))})]
+    ;; Executors may report an end twice, or after the owner stopped the ticket.
+    (if (= :ended (:state asgn))
+      {:events [] :result {:assignment aid :ticket (:id t) :phase (:phase t) :outcome (:outcome asgn)}}
+      {:events (into [ended] (roll-up (fold-all state [ended]) now-ms t'))
+       :result {:assignment aid :ticket (:id t) :phase next-phase :outcome outcome}})))
+
+(defn- decide-pass-verify [state now-ms args]
+  (let [t (resolve-ticket state (:ticket args))
+        done (finish-ticket now-ms t [:pass-verify])
+        st (fold-all state [done])]
+    {:events (into [done] (roll-up st now-ms t))
+     :result {:ticket (:id t) :phase (get-in st [:tickets (:id t) :phase])}}))
 
 (defn decide
   "What COMMAND {:command :args} does to STATE at NOW-MS:
@@ -930,55 +1057,20 @@
       :dispatch-assignment! (decide-dispatch-assignment state now-ms args)
       :assignment-started! (decide-assignment-started state now-ms args)
       :assignment-ended! (decide-assignment-ended state now-ms args)
+      :pass-verify! (decide-pass-verify state now-ms args)
       :escalate-design! (decide-escalate-design state now-ms args)
       :stop-ticket! (decide-stop-ticket state now-ms args)
-      :policy-changed! {:events [(event :policy-changed nil {:policy-ver (:policy-ver args)
-                                                             :accept-mode (:accept-mode args)})]
-                        :result {:policy-ver (:policy-ver args) :accept-mode (:accept-mode args)}}
+      :policy-changed!
+      ;; Checked here because the event is replayed at every start.
+      (let [change {:policy-ver (:policy-ver args)
+                    :accept-mode (check-enum "accept mode" core/accept-modes (kw (:accept-mode args)))}]
+        {:events [(event :policy-changed nil change)] :result change})
 
       (:pick! :answer! :discard-draft! :send! :approve! :triage! :dismiss! :note! :snooze! :archive!
               :reopen! :read! :unread! :cancel! :open!)
       (owner-command state now-ms command args)
 
       (refuse! :unknown-command (str "unknown command " (pr-str command))))))
-
-(defn- decide-assignment-started [state now-ms args]
-  (let [aid (str (:assignment args))
-        asgn (or (get-in state [:assignments aid])
-                 (refuse! :not-found (str "no assignment " aid)))
-        t (resolve-ticket state (:ticket asgn))
-        tid (:thread t)
-        asgn' (assoc asgn :state :running :external-session (:external-session args) :started-at (iso now-ms))
-        fields (cond-> {:work-state (or (kw (:work-state args)) :working) :trouble nil :updated-at (iso now-ms)}
-                 (:jump args) (assoc :jump (:jump args)))]
-    {:events [(event :assignment-started tid {:assignment asgn' :thread-fields fields})]
-     :result asgn'}))
-
-(defn- decide-assignment-ended [state now-ms args]
-  (let [aid (str (:assignment args))
-        asgn (or (get-in state [:assignments aid])
-                 (refuse! :not-found (str "no assignment " aid)))
-        outcome (check-enum "assignment outcome" [:done :failed :cancelled] (kw (or (:outcome args) :done)))
-        t (resolve-ticket state (:ticket asgn))
-        tid (:thread t)
-        asgn' (assoc asgn :state :ended :outcome outcome :ended-at (iso now-ms))
-        step-ev (cond (= :failed outcome) :fail-ticket
-                      (and (= :done outcome) (= :implementing (:phase t))) :finish-impl
-                      :else nil)
-        next-phase (if step-ev
-                     (let [r (core/step-ticket {:phase (:phase t) :event step-ev :owner-confirmed false})]
-                       (or (:ok r) (:phase t)))
-                     (:phase t))
-        t' (assoc t :phase next-phase :updated-at (iso now-ms))
-        ws (case outcome :done :done :failed :failed :cancelled :cancelled)
-        fields (cond-> {:work-state ws :updated-at (iso now-ms)
-                        :meta {:ticket {:id (:id t) :tier (get-in t' [:mandate :tier]) :phase next-phase
-                                        :executor (:executor asgn)}}}
-                 (:summary args) (assoc :preview (first-line (:summary args)) :final (:summary args) :final-from (name (:executor asgn)))
-                 (= :failed outcome) (assoc :trouble (or (:summary args) "assignment failed")))]
-    {:events [(event :assignment-ended tid {:assignment asgn' :ticket t' :thread-fields fields
-                                            :milestone (not= :cancelled outcome)})]
-     :result {:assignment aid :ticket (:id t) :phase next-phase :outcome outcome}}))
 
 (defn decide-all
   "DECIDE each of COMMANDS in turn, each against the state the earlier ones

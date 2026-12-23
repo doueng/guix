@@ -234,14 +234,46 @@
 
 (defn- log! [& xs] (binding [*out* *err*] (apply println "utkik varv:" xs)))
 
+(defn- ended-as
+  "How the Worker on varv thread ROW ended, :done, :failed or :cancelled, or
+  nil while it has not. varv shows no execution for an archived thread, so
+  there its last Worker is asked for."
+  [call {:keys [id execution resolved-at]}]
+  (let [state (if (and resolved-at (= :none execution))
+                (:state (last (:workers (varv! call :thread {:id id}))))
+                execution)]
+    (#{:done :failed :cancelled} state)))
+
+(defn- settle-assignments!
+  "Ends the varv assignments whose Worker ended on thread ROWS, and passes the
+  tickets such a Worker finished: a varv Worker is done only once its own
+  check and review gates passed. Both steps look at utkik's state rather than
+  at each other, so a crash between them is made good by the next sync."
+  [ctx call rows]
+  (let [row-of (into {} (map (juxt :id identity)) rows)
+        ours #(filter (fn [a] (= :varv (:executor a))) (ucall! ctx :assignments {}))]
+    (doseq [{:keys [id external-session state]} (ours)
+            :let [row (when (= :running state) (row-of external-session))
+                  outcome (when row (ended-as call row))]
+            :when outcome]
+      (ucall! ctx :assignment-ended!
+              {:assignment id :outcome outcome
+               :summary (if (= :failed outcome) (or (:line row) (:final row)) (or (:final row) (:line row)))}))
+    (let [done (set (map :id (filter #(= :done (:outcome %)) (ours))))]
+      (doseq [t (ucall! ctx :tickets {})
+              :when (and (= :verifying (:phase t)) (done (:active-assignment t)))]
+        (ucall! ctx :pass-verify! {:ticket (:id t)})))))
+
 (defn sync!
-  "One full sync: varv's :sections projected into utkik through CTX. Returns
-  {:threads :commands :refused}. Throws {:error :down} when varv is down."
+  "One full sync: varv's :sections projected into utkik through CTX, and the
+  assignments varv finished ended here. Returns {:threads :commands :refused}.
+  Throws {:error :down} when varv is down."
   [ctx opts]
   (locking lock
     (let [call (caller opts)
           snap (varv! call :sections {:final :full})
-          projected (mapv project-row (rows snap))
+          rows (rows snap)
+          projected (mapv project-row rows)
           cmds (plan (current-threads ctx) projected)
           refused (atom 0)]
       (doseq [{:keys [command args]} cmds]
@@ -250,6 +282,7 @@
           (when (:error r)
             (swap! refused inc)
             (log! command (or (:id args) (:thread args)) "refused:" (:message r)))))
+      (settle-assignments! ctx call rows)
       {:threads (count projected) :commands (count cmds) :refused @refused})))
 
 (defn- wait-events
@@ -408,7 +441,12 @@
                   :else (varv! call :dismiss! {:thread t}))
             [])
 
-        :cancel (do (varv! call :cancel! {:thread t :reason "Cancelled from utkik"}) [])
+        :cancel
+        (let [r (call :cancel! {:thread t :reason (or (:reason decision) "Cancelled from utkik")})]
+          ;; A stopped ticket's Worker may have ended by itself, which is what the stop wants.
+          (when-not (and (:ticket decision) (#{:not-running :no-worker} (:error r)))
+            (ok! :cancel! r))
+          [])
 
         :archive
         (do (when-not (:resolved-at (varv! call :thread {:id t}))

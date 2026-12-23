@@ -5,15 +5,16 @@
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is testing]]))
+            [clojure.test :refer [deftest is testing]]
+            [utkik.policy :as policy]))
 
 (def bin (str (fs/path (-> (fs/path *file*) fs/absolutize fs/parent fs/parent fs/parent) "bin" "utkik")))
 
 (defn- env
-  "The daemon's environment: DIR, and only the local connector, so a test
-  never syncs the live varv or agy."
+  "The daemon's environment: DIR, its policy file there, and only the local
+  connector, so a test never syncs the live varv or agy."
   [dir]
-  {"UTKIK_DATA_DIR" dir "UTKIK_CONNECTORS" "local"})
+  {"UTKIK_DATA_DIR" dir "UTKIK_CONNECTORS" "local" "UTKIK_POLICY_PATH" (str (fs/path dir "policy.edn"))})
 
 (defn- utkik
   "Runs bin/utkik ARGS against DIR: {:exit :out :err}."
@@ -38,6 +39,9 @@
 
 (deftest cli-end-to-end
   (let [dir (str (fs/create-temp-dir {:prefix "utkik-cli"}))
+        docs (fs/create-dirs (fs/path dir "docs"))
+        spec (str (fs/path docs "plan.html"))
+        _ (spit (str (fs/path dir "policy.edn")) (pr-str {:spec-dir (str docs)}))
         proc (serve! dir)]
     (try
       (is (str/includes? (out dir "status") "0 threads"))
@@ -73,12 +77,23 @@
         (is (str/includes? shown "local:L1"))
         (is (str/includes? shown "oat milk")))
       (is (= 1 (:exit (utkik dir "bogus"))))
-      (testing "kill -9 and restart: the log survives"
+      (testing "a plan needs a spec file on disk, inside the spec dir"
+        (out dir "ingest" "#design" "a new inbox")
+        (doseq [bad [spec (str docs)]
+                :let [{:keys [exit err]} (utkik dir "propose-plan" "U1" bad "The plan")]]
+          (is (= 1 exit))
+          (is (str/includes? err (str "no spec file " bad))))
+        (is (str/includes? (out dir "ticket" "U1") ":phase :designing"))
+        (spit spec "<html>the plan</html>")
+        (is (str/includes? (out dir "propose-plan" "U1" spec "The plan") (policy/sha256-hex (slurp spec)))))
+      (is (str/includes? (out dir "mode" "auto") ":auto"))
+      (testing "kill -9 and restart: the log survives, and the mode over the policy file's"
         (let [before (out dir "list" "--all")]
           (kill-9! proc)
           (let [proc2 (serve! dir)]
             (try
               (is (= before (out dir "list" "--all")))
+              (is (str/includes? (out dir "policy") "accept-mode=auto"))
               (is (= "local:L2" (out dir "new" "after restart")))
               (finally (p/destroy proc2) @proc2)))))
       (finally

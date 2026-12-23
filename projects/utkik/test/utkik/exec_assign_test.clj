@@ -39,10 +39,9 @@
                             :connectors? true
                             :connector-opts {:agy (merge (act/fake-acp-opts fake-acp)
                                                          {:brain-dir (temp-dir "utkik-p2-brain")
-                                                          :background false
-                                                          :neon-model "gemini-4-neon"})
+                                                          :background false})
                                              :varv {:call (fake-varv-host varv-log) :poll-ms 60000}}
-                            :policy {:spec-dir spec-dir}
+                            :policy {:spec-dir spec-dir :neon-model "gemini-4-neon"}
                             :jev-classify (fn [_ & _] {:available false :says-small false :confident false})})]
     (try
       (testing "1. Big design trigger dispatches Gemini Neon over real ACP stdio"

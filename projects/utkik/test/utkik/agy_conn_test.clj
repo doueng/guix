@@ -297,6 +297,25 @@
                    nil)))
              (fake-log dir))))
 
+(defn- shown
+  "What the inbox shows of the agy sessions, without when they last moved."
+  [ctx]
+  (vec (for [id ids]
+         (select-keys (:ok (u ctx :thread {:id (str "agy:" id)}))
+                      [:handle :title :project :work-state :preview :final :final-from :trouble :jump :meta]))))
+
+(defn- poll-writes-only-news!
+  "Polls, and fails if that wrote to the log though nothing an owner sees
+  changed. Returns whether something did."
+  [ctx h]
+  (let [state #(vector (shown ctx) (:seq (:ok (u ctx :ping {}))))
+        [before seq-before] (state)
+        _ (agy/poll-once! h)
+        [after seq-after] (state)]
+    (when (and (= before after) (not= seq-before seq-after))
+      (throw (ex-info "a poll wrote though nothing shown changed" {:shown after :wrote (- seq-after seq-before)})))
+    (not= before after)))
+
 (defn- poll-case
   "Runs generated agy-side events and owner actions against a fresh daemon
   whose agy connector talks to the fake agy acp (its listing the model's)
@@ -328,10 +347,15 @@
                     {:brain-dir brain :limit limit :proc-dir proc :background false
                      :paster (fn [pane text] (when-not (:kaj-down @m) (swap! pastes conj [pane text])))})
         _ (write-listing! fake {})
-        ctx (server/start! {:dir (temp-dir "utkik-agy-test") :connectors [:agy] :connector-opts {:agy opts}})
+        dir (temp-dir "utkik-agy-test")
+        start! #(server/start! {:dir dir :connectors [:agy] :connector-opts {:agy opts}})
+        ctx (start!)
         h (get-in ctx [:connectors :agy])
         poll! (fn []
-                (agy/poll-once! h)
+                (let [moved? (not= (:polled @m) (select-keys @m [:listed :records]))]
+                  (when-not (poll-writes-only-news! ctx h)
+                    (when (and moved? (:polled @m)) (props/reached! :moved-without-news))))
+                (swap! m #(assoc % :polled (select-keys % [:listed :records])))
                 (when (some #(not ((top @m limit) %)) (keys (:listed @m))) (props/reached! :beyond-limit))
                 (swap! m polled)
                 (check-polled! ctx @m (top @m limit))
@@ -420,6 +444,15 @@
                     (props/reached! :opened)))))
       (poll!)
       (finally (server/stop! ctx)))
+    ;; A third of the cases, since each restart waits for a new fake agy acp.
+    (when (and (zero? (mod (count commands) 3)) (seq (:seen @m)) (empty? (:attached @m)))
+      (let [ctx (start!)]
+        (try (when (poll-writes-only-news! ctx (get-in ctx [:connectors :agy]))
+               (throw (ex-info "a restart alone changed what the inbox shows" {:model @m})))
+             (props/reached! :restarted)
+             (when (some #(and (:final %) (str/ends-with? (str (:preview %)) " HOLD")) (shown ctx))
+               (props/reached! :restarted-after-owner-spoke))
+             (finally (server/stop! ctx)))))
     (let [calls (acp-calls fake)]
       (when-not (= (:acp @m) calls)
         (throw (ex-info "agy acp took other calls than the model" {:expected (:acp @m) :calls calls}))))
@@ -443,20 +476,32 @@
    :send (gen/tuple (gen/return :send) g-id (gen/elements ["and the tests?" "go on ✓"]))
    :open (gen/tuple (gen/return :open) g-id)})
 
+(def ^:private g-owner-speaks-last
+  "An answered session in a Kaj pane that the owner writes to: a uniform walk
+  ends this way in about one case in a thousand."
+  (gen/let [id g-id
+            text (gen/elements ["Plan the inbox" "second line first"])
+            token (gen/elements ["tok-4" "tok-5"])
+            pid (gen/choose 100 104)]
+    [[:append id [:reply text :done]] [:list id nil "/srv/listed"] [:poll] [:attach id [pid token]] [:send id "go on ✓"]]))
+
 (def ^:private g-poll-case
   "Swarm: each case draws which commands it uses (always listing and
-  polling, without which nothing is seen) and their weights."
+  polling, without which nothing is seen) and their weights. One in four ends
+  with g-owner-speaks-last."
   (gen/let [extra (gen/set (gen/elements [:append :hook :send :open :spawn :attach :exit :kaj]))
             weights (gen/vector (gen/choose 1 10) (+ 2 (count extra)))
             commands (let [active (into [:list :poll] (sort extra))
                            g (gen/frequency (mapv (fn [w a] [w (poll-command-gens a)]) weights active))]
-                       (gen/frequency [[2 (gen/vector g 0 10)] [1 (gen/vector g 0 40)]]))]
-    commands))
+                       (gen/frequency [[2 (gen/vector g 0 10)] [1 (gen/vector g 0 40)]]))
+            ending (gen/frequency [[3 (gen/return [])] [1 g-owner-speaks-last]])]
+    (into commands ending)))
 
 (deftest poller-and-dispatch-agree-with-agy
   (props/check "agy poller model" 300 #{:beyond-limit :title-from-request :title-kept :hook-first :sent :opened
                                           :pasted :kaj-down-refused :unowned-live-process :loaded :steered
-                                          :closed-before-jump}
+                                          :closed-before-jump :moved-without-news :restarted
+                                          :restarted-after-owner-spoke}
                (prop/for-all [commands g-poll-case]
                  (poll-case commands))))
 
