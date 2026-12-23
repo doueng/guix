@@ -7,11 +7,11 @@
 ;; SEGEL_DIR=~/projects/segel (TERN_DIR, SNABB_DIR, ...) builds a live checkout.
 (checkout (name "ane-d") (commit "d53db885a766b749780b154a6b553881405064fd") (sha256 "1w95h4bl8pcxmfy0bvqh7nsbxadvkqxx7flyqrhvghfp18c3jm2l"))
 (checkout (name "eko") (commit "f2bfcd3ff6872ba2effe782ceefff845dc90817e") (sha256 "04kvf90qw6rp0l1phagyja8rlsz0m1m2pj8npjjq4z3ymm377wbr"))
-(checkout (name "kaj") (commit "4c27758a88eeff6173d073c357f88cf43e14de82") (sha256 "1rg27bz2ap3q4r27z5rh1ki5lm2hhf5qib9fg5ybfbrdakf7bxq4"))
+(checkout (name "kaj") (commit "131f3a454c8539d072f60c0fcbb042b58c29c25e") (sha256 "053y1fv6y4jqnfagnwhcm8k11bz1q6jlifd7rnmpjkb8ihrb07h9"))
 (checkout (name "second-brain") (commit "4fce63c2fbcf53fc67287eb6c7339f5728e800e4") (sha256 "08hbcx710iig83qh1z7allrs5pwjny59l1wddyhxgkv7hiw27yra"))
 (checkout (name "segel") (commit "d2513ff4182a3470c0477c89754ce28a1ba99a8d") (sha256 "0dim41pr20p0ykajg749bh3kvapg0f7gpsihhy88xs7w3w0np9ls"))
 (checkout (name "skal") (commit "53659c75842a8f217097d237c7a9895a5263c25d") (sha256 "0w8038k12v0342xbwims5mhpfvi3bngjgq06li7s0yjwv2y1i48v"))
 (checkout (name "snabb") (commit "56628ad25b9ffd7fa324accd830e9c9291e2de15") (sha256 "1rwy3zjvjp2scbmr1i82gmcp25nxqdd7c1aqg8p571svp23amyqi"))
 (checkout (name "socratic") (commit "264f23b374ec7684b5d9b9031524e10d53e658cb") (sha256 "0x494zqnxkqks5286lzjpsb5g7c15b23k72iljj3hvpdivpxw6ap"))
 (checkout (name "tern") (commit "ad7a5de068f91cabbb323fadfd94c6411b1f06e1") (sha256 "1fv6ihfff2f654s9f2x666hfqjbqhrgb1isq9v75zynnnid3jbdf"))
-(checkout (name "virke") (commit "07e53c79bea0831cef459d560f3fe2866abd838b") (sha256 "1wf8bcfcwy8i9j7q59cz4h3fv90lbiha6i4i87dkn6nhxjaqhh8j"))
+(checkout (name "virke") (commit "982270dde058519ea391249110857f8cc179f07e") (sha256 "0zv38rzf6cdhlv1rlhkyfwj18b2llb6pjrasxl3xc20pzd45ap1m"))
