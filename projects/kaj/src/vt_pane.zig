@@ -1567,17 +1567,24 @@ pub const Pane = struct {
         self.input_ring = null;
     }
 
+    /// Convert a Wayland surface-local 24.8 logical coordinate into physical pixels
+    /// (matching the coordinate space native SGTG v2 children draw in).
+    fn surface256ToPhysPx(self: *const Pane, coord_256: i32) f32 {
+        const px = @as(f32, @floatFromInt(self.scale_120)) / (256.0 * 120.0);
+        return @as(f32, @floatFromInt(coord_256)) * px;
+    }
+
     /// Mirror a wheel step (`lines > 0` = up into history) as `.pointer_scroll`; segel only
     /// forwards keys, so kaj is the sole source of scroll events for native children.
-    /// `dy_px` follows Wayland's axis sign (positive = down).
+    /// Surface-local 24.8 in, physical pixels out (`x_px`, `y_px`, `dy_px`; Wayland sign: positive = down).
     pub fn pushNativeScroll(self: *Pane, lines: i32, x_256: i32, y_256: i32) void {
         const ring = self.input_ring orelse return;
         if (self.mode != .native_sgtg2 or lines == 0) return;
         const ch: f32 = @floatFromInt(@max(self.cell_h, 1));
         _ = ring.push(.{
             .kind = @intFromEnum(sgtg2.InputKind.pointer_scroll),
-            .x_px = @as(f32, @floatFromInt(x_256)) / 256.0,
-            .y_px = @as(f32, @floatFromInt(y_256)) / 256.0,
+            .x_px = self.surface256ToPhysPx(x_256),
+            .y_px = self.surface256ToPhysPx(y_256),
             .dy_px = -@as(f32, @floatFromInt(lines)) * ch,
         });
     }
@@ -1589,14 +1596,13 @@ pub const Pane = struct {
     pub fn pushNativePointer(self: *Pane, kind: enum { press, drag, release }, x_256: i32, y_256: i32, clicks: u8) bool {
         if (self.mode != .native_sgtg2) return false;
         const ring = self.input_ring orelse return true;
-        const px = @as(f32, @floatFromInt(self.scale_120)) / (256.0 * 120.0);
         _ = ring.push(.{
             .kind = @intFromEnum(if (kind == .drag) sgtg2.InputKind.pointer_motion else sgtg2.InputKind.pointer_button),
             .state = @intFromBool(kind != .release),
             .button = 0x110,
             .keycode = clicks,
-            .x_px = @as(f32, @floatFromInt(x_256)) * px,
-            .y_px = @as(f32, @floatFromInt(y_256)) * px,
+            .x_px = self.surface256ToPhysPx(x_256),
+            .y_px = self.surface256ToPhysPx(y_256),
         });
         return true;
     }

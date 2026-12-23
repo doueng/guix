@@ -1148,16 +1148,17 @@ test "native_bind maps input_fd; kaj-originated input reaches PTY and InputRing 
     try std.testing.expectEqualStrings(text, pty_buf[0..@intCast(got)]);
     try std.testing.expect(child_ring.pop() == null);
 
-    // Wheel up two lines -> one pointer_scroll event with Wayland sign (negative = up).
+    // Wheel up two lines -> one pointer_scroll event in physical pixels (default scale_120 = 240 -> 2x)
+    // with Wayland sign (negative = up).
     pane.pushNativeScroll(2, 10 * 256, 5 * 256);
     const sc = child_ring.pop() orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(@intFromEnum(sgtg2.InputKind.pointer_scroll), sc.kind);
     try std.testing.expect(sc.dy_px < 0);
-    try std.testing.expectEqual(@as(f32, 10), sc.x_px);
-    try std.testing.expectEqual(@as(f32, 5), sc.y_px);
+    try std.testing.expectEqual(@as(f32, 20), sc.x_px);
+    try std.testing.expectEqual(@as(f32, 10), sc.y_px);
 
-    // A selection and the copy key are the child's (T763): its ring gets every step in physical
-    // pixels, at every scale, and our own cells, which it never drew, select nothing.
+    // Selection, scroll, and copy all use physical pixels at every scale, and our own cells,
+    // which the native child never drew, select nothing (T763).
     var sel_prng = std.Random.DefaultPrng.init(763);
     const sr = sel_prng.random();
     for ([_]u16{ 60, 120, 150, 180, 240, 600 }) |scale| for (0..50) |_| {
@@ -1168,16 +1169,27 @@ test "native_bind maps input_fd; kaj-originated input reaches PTY and InputRing 
         try std.testing.expect(pane.pushNativePointer(.press, x, y, clicks));
         try std.testing.expect(pane.pushNativePointer(.drag, y, x, clicks));
         try std.testing.expect(pane.pushNativePointer(.release, y, x, clicks));
+        pane.pushNativeScroll(1, x, y);
         try std.testing.expect(pane.pushNativeCopy());
         const kinds = [_]sgtg2.InputKind{ .pointer_button, .pointer_motion, .pointer_button };
-        for (kinds, [_]u8{ 1, 1, 0 }, [_]i32{ x, y, y }) |kind, state, at| {
+        var press_x_px: f32 = 0;
+        var press_y_px: f32 = 0;
+        for (kinds, [_]u8{ 1, 1, 0 }, [_]i32{ x, y, y }, 0..) |kind, state, at, ki| {
             const ev = child_ring.pop() orelse return error.TestUnexpectedResult;
             try std.testing.expectEqual(@intFromEnum(kind), ev.kind);
             try std.testing.expectEqual(state, ev.state);
             try std.testing.expectEqual(@as(u32, clicks), ev.keycode);
             const logical = @as(f64, @floatFromInt(at)) / 256.0;
             try std.testing.expectApproxEqAbs(logical * @as(f64, @floatFromInt(scale)) / 120.0, ev.x_px, 0.01);
+            if (ki == 0) {
+                press_x_px = ev.x_px;
+                press_y_px = ev.y_px;
+            }
         }
+        const scroll_ev = child_ring.pop() orelse return error.TestUnexpectedResult;
+        try std.testing.expectEqual(@intFromEnum(sgtg2.InputKind.pointer_scroll), scroll_ev.kind);
+        try std.testing.expectEqual(press_x_px, scroll_ev.x_px);
+        try std.testing.expectEqual(press_y_px, scroll_ev.y_px);
         const copy = child_ring.pop() orelse return error.TestUnexpectedResult;
         try std.testing.expectEqual(@as(u32, 0x1008FF57), copy.keysym);
         try std.testing.expect(child_ring.pop() == null);
