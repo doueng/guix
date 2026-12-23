@@ -1,0 +1,7 @@
+#!/bin/sh
+# A microphone that has already heard $FAKE_DIR/pcm and then stays open.
+# Opening `heard` waits for the test's reader; closing it says all was written.
+echo $$ >> "$FAKE_DIR/recordings"
+cat "$FAKE_DIR/pcm"
+: > "$FAKE_DIR/heard"
+exec tail -f /dev/null
