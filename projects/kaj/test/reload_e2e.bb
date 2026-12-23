@@ -11,6 +11,8 @@
 ;;   4. Hand back: a build that passes the probe but still refuses the state after exec
 ;;      gives it back to the build that wrote it, with the same pid, shells and scrollback.
 ;;
+;;   5. The server lock goes with the daemon: held in every build it runs, by no shell.
+;;
 ;; Usage: KAJ_BIN=zig-out/bin/kaj snabb test/reload_e2e.bb
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -66,6 +68,18 @@
     (fs/set-posix-file-permissions f "rwx------")
     f))
 
+(defn lock-held-by
+  "Pids the kernel lists as holding kaj.lock."
+  []
+  (let [ino (str/trim (:out (p/shell {:out :string} "stat" "-c" "%i" (str rt "/kaj/kaj.lock"))))]
+    (vec (for [l (str/split-lines (slurp "/proc/locks"))
+               :let [[_ kind _ _ pid file] (str/split (str/trim l) #"\s+")]
+               :when (and (= "FLOCK" kind) (str/ends-with? (str file) (str ":" ino)))]
+           (parse-long pid)))))
+
+(defn open-files [pid]
+  (keep #(try (str (fs/read-link %)) (catch Exception _ nil)) (fs/list-dir (str "/proc/" pid "/fd"))))
+
 (fs/create-dirs (str rt "/home"))
 (def server (p/process {:env env :out :inherit :err :pipe} kaj-bin "server"))
 (def server-log (line-watch (:err server)))
@@ -88,6 +102,10 @@
         new-dir (str rt "/new-build/bin")
         new-kaj (str new-dir "/kaj")]
     (gate! (and st0 (= kaj-bin (:exe st0)) (zero? (:reloads st0))) "the daemon reports its exe, abi and a zero reload count")
+    (gate! (and (= daemon-pid (:pid st0)) (= "headless" (:wayland_state st0)) (false? (:wayland st0)))
+           "status names the daemon's pid and says it is headless")
+    (gate! (<= 0 (- (System/currentTimeMillis) (:started_ms st0)) (* 2 hang-ms)) (str "started_ms is when it started: " (:started_ms st0)))
+    (gate! (= [daemon-pid] (lock-held-by)) "the daemon holds kaj.lock")
     (gate! (and sh1 sh2) "both panes run a shell")
     (gate! (< 40 (count (re-seq #"line-\d+-of-p1" text1))) "pane 1 holds more lines than its screen")
 
@@ -108,7 +126,10 @@
       (gate! (zero? (:exit r)) (str "kaj reload exits 0: " (str/trim (str (:out r) (:err r)))))
       (gate! (= new-kaj (:exe after)) (str "the daemon now runs the new build: " (:exe after)))
       (gate! (= 1 (:reloads after)) "the reload count moved by one")
-      (gate! (= daemon-pid (.pid (:proc server))) "same daemon process")
+      (gate! (= daemon-pid (.pid (:proc server)) (:pid after)) "same daemon process")
+      ;; Both are read off the kernel's clocks, which NTP may nudge apart in between.
+      (gate! (< (abs (- (:started_ms after) (:started_ms st0))) 1000) "started_ms is still when the process started")
+      (gate! (= [daemon-pid] (lock-held-by)) "the daemon still holds kaj.lock")
       (gate! (= new-kaj (str (fs/read-link (str "/proc/" daemon-pid "/exe")))) "the daemon's /proc exe is the new build")
       (gate! (= (mapv :id (:tabs before)) (mapv :id (:tabs after))) "tabs keep their ids and order")
       (gate! (= (mapv :sb_count (:tabs before)) (mapv :sb_count (:tabs after))) "scrollback line counts are unchanged")
@@ -118,6 +139,12 @@
     ;; 2. Same shells, still answering.
     (gate! (= sh1 (shell-pid p1 "after1")) "pane 1 is the same shell process")
     (gate! (= sh2 (shell-pid p2 "after2")) "pane 2 is the same shell process")
+
+    (let [p3 (:pane_id (ctl "tab.new"))
+          sh3 (shell-pid p3 "locked")]
+      (gate! (and sh3 (not-any? #(str/includes? % "kaj.lock") (open-files sh3)))
+             "a shell started after the reload does not hold the lock open")
+      (ctl "tab.close" (str p3) "--force"))
 
     ;; Asking the running build to reload onto itself execs nothing.
     (let [r (run new-kaj "reload")]
@@ -150,6 +177,7 @@
       (gate! (fs/exists? (str dir "/handed-back")) "the new build refused the state and exec'd its fallback")
       (gate! (= new-kaj (:exe after)) (str "the daemon runs the build it ran before: " (:exe after)))
       (gate! (= daemon-pid (.pid (:proc server))) "same daemon process after the hand-back")
+      (gate! (= [daemon-pid] (lock-held-by)) "the daemon still holds kaj.lock after the hand-back")
       (gate! (= text-before (read-pane p1)) "pane 1 screen and scrollback read back unchanged after the hand-back")
       (gate! (= sh1 (shell-pid p1 "back1")) "pane 1 is the same shell after the hand-back"))
 

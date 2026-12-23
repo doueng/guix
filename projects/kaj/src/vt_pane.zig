@@ -18,6 +18,7 @@ const checkpoint = @import("checkpoint.zig");
 const segel_ipc = @import("segel_ipc.zig");
 const phone = @import("phone.zig");
 const kitty_gfx = @import("kitty_gfx.zig");
+const scrollback = @import("scrollback.zig");
 
 /// Convert Malm VT ARGB (`0xAARRGGBB`) to SGTG v2 / segel RGBA (`0xAABBGGRR`, little-endian `[R,G,B,A]`).
 pub fn argbToRgba(argb: u32) u32 {
@@ -227,8 +228,8 @@ pub const SavedCursorState = struct {
     gl_is_g1: bool = false,
 };
 
-pub const SCROLLBACK_LINES: usize = 4096;
-pub const SCROLLBACK_MAX_COLS: usize = 256;
+pub const SCROLLBACK_LINES = scrollback.LINES;
+pub const SCROLLBACK_MAX_COLS = scrollback.MAX_COLS;
 
 pub const ScrollbackExport = struct {
     fd: i32,
@@ -376,13 +377,7 @@ pub const Pane = struct {
     // Edit-scrollback tab: the pane whose scrollback it shows; focus returns there on close.
     return_pane_id: u32 = 0,
 
-    // Scrollback ring (allocated per pane; rows zeroed lazily on push)
-    scrollback: ?[]sgtg2.TermCell = null,
-    sb_wrapped: ?[]bool = null,
-    sb_row_lens: ?[]u16 = null,
-    sb_cols: u16 = 0,
-    sb_head: usize = 0,
-    sb_count: usize = 0,
+    scrollback: ?scrollback.Scrollback = null,
     scroll_offset: usize = 0,
 
     // Mouse text selection state (visible-viewport cell coordinates)
@@ -743,7 +738,8 @@ pub const Pane = struct {
         const cols: usize = self.cur.cols;
         const rows: usize = self.cur.rows;
         const grid = if (self.cur.alt_screen and self.alt_cells.len == self.cells.len) self.alt_cells else self.cells;
-        const sb_take: usize = if (self.cur.alt_screen or self.scrollback == null) 0 else @min(extra_scrollback, self.sb_count);
+        const sb_take: usize = if (self.cur.alt_screen) 0 else @min(extra_scrollback, self.sbCount());
+        var row_buf: scrollback.RowBuf = undefined;
 
         var last_vis_row: ?usize = null;
         for (0..rows) |r| {
@@ -764,10 +760,8 @@ pub const Pane = struct {
                 pos += 1;
             }
             const row_slice: []const sgtg2.TermCell = if (ri < sb_take) blk: {
-                const sb = self.scrollback.?;
-                const dist = sb_take - ri;
-                const sb_idx = (self.sb_head + SCROLLBACK_LINES - dist) % SCROLLBACK_LINES;
-                break :blk sb[sb_idx * SCROLLBACK_MAX_COLS .. sb_idx * SCROLLBACK_MAX_COLS + @min(cols, SCROLLBACK_MAX_COLS)];
+                const sb = &self.scrollback.?;
+                break :blk sb.read(sb.count - sb_take + ri, &row_buf).cells;
             } else blk: {
                 const vr = ri - sb_take;
                 const start = vr * cols;
@@ -807,7 +801,8 @@ pub const Pane = struct {
         const cols: usize = self.cur.cols;
         const rows: usize = self.cur.rows;
         const grid = self.cells;
-        const sb_take: usize = if (self.scrollback != null) self.sb_count else 0;
+        const sb_take = self.sbCount();
+        var row_buf: scrollback.RowBuf = undefined;
 
         var last_vis_row: ?usize = null;
         for (0..rows) |r| {
@@ -825,11 +820,7 @@ pub const Pane = struct {
         for (0..total_rows) |ri| {
             if (ri > 0) try out.append(gpa, '\n');
             const row_slice: []const sgtg2.TermCell = if (ri < sb_take) blk: {
-                const sb = self.scrollback.?;
-                const dist = sb_take - ri;
-                const sb_idx = (self.sb_head + SCROLLBACK_LINES - dist) % SCROLLBACK_LINES;
-                const rlen: usize = if (self.sb_row_lens) |lens| @min(@as(usize, lens[sb_idx]), SCROLLBACK_MAX_COLS) else @min(cols, SCROLLBACK_MAX_COLS);
-                break :blk sb[sb_idx * SCROLLBACK_MAX_COLS .. sb_idx * SCROLLBACK_MAX_COLS + rlen];
+                break :blk self.scrollback.?.read(ri, &row_buf).cells;
             } else blk: {
                 const vr = ri - sb_take;
                 const start = vr * cols;
@@ -897,9 +888,9 @@ pub const Pane = struct {
     }
 
     pub fn scrollBy(self: *Pane, lines: i32) void {
-        if (self.cur.alt_screen or self.sb_count == 0) return;
+        if (self.cur.alt_screen or self.sbCount() == 0) return;
         const cur_off: i64 = @intCast(self.scroll_offset);
-        const next_off = std.math.clamp(cur_off + lines, 0, @as(i64, @intCast(self.sb_count)));
+        const next_off = std.math.clamp(cur_off + lines, 0, @as(i64, @intCast(self.sbCount())));
         const next_u: usize = @intCast(next_off);
         if (next_u != self.scroll_offset) {
             self.clearSelection();
@@ -970,13 +961,11 @@ pub const Pane = struct {
     fn visibleCellAt(self: *const Pane, row: usize, col: usize) sgtg2.TermCell {
         const c_usize: usize = self.cur.cols;
         if (row >= self.cur.rows or col >= c_usize) return self.blankCell();
-        const sb_off = if (self.cur.alt_screen or self.scrollback == null) 0 else @min(self.scroll_offset, self.sb_count);
-        if (sb_off > 0 and row < sb_off) {
-            const sb = self.scrollback orelse return self.blankCell();
-            const dist_from_head = sb_off - row;
-            const sb_idx = (self.sb_head + SCROLLBACK_LINES - dist_from_head) % SCROLLBACK_LINES;
-            if (col < SCROLLBACK_MAX_COLS) return sb[sb_idx * SCROLLBACK_MAX_COLS + col];
-            return self.blankCell();
+        const sb_off = self.viewOffset();
+        if (row < sb_off) {
+            var row_buf: scrollback.RowBuf = undefined;
+            const cells = self.viewedHistoryRow(sb_off, row, &row_buf);
+            return if (col < cells.len) cells[col] else scrollback.blank;
         }
         const grid = if (self.cur.alt_screen and self.alt_cells.len == self.cells.len) self.alt_cells else self.cells;
         const idx = (row - sb_off) * c_usize + col;
@@ -1189,6 +1178,7 @@ pub const Pane = struct {
         // change place here must not, or the view runs off to the top of history.
         const view_offset = self.scroll_offset;
         self.scroll_offset = 0;
+        var row_buf: scrollback.RowBuf = undefined;
 
         var main_cx: u16 = if (self.cur.alt_screen) self.saved_main_cur.cx else self.cur.cx;
         var main_cy: u16 = if (self.cur.alt_screen) self.saved_main_cur.cy else self.cur.cy;
@@ -1206,17 +1196,16 @@ pub const Pane = struct {
             const cy_clamped: usize = @min(@as(usize, main_cy), @as(usize, self.rows) -| 1);
             const used = self.usedRows(cy_clamped);
             const push = @min(used -| @as(usize, new_rows), cy_clamped);
-            const sb_n: usize = if (self.scrollback != null) self.sb_count else 0;
+            const sb_n = self.sbCount();
             const pull = @min(@as(usize, new_rows) -| used, sb_n);
-            if (self.scrollback != null) {
+            if (self.scrollback) |*sb| {
                 for (0..push) |r| self.pushScrollbackRow(self.cells[r * cols ..][0..cols], self.row_wrapped[r]);
                 for (0..pull) |i| {
                     const r = pull - 1 - i;
-                    self.sb_head = (self.sb_head + SCROLLBACK_LINES - 1) % SCROLLBACK_LINES;
-                    self.sb_count -= 1;
-                    const len = @min(cols, if (self.sb_row_lens) |lens| @as(usize, lens[self.sb_head]) else cols);
-                    @memcpy(new_cells[r * cols ..][0..len], self.scrollback.?[self.sb_head * SCROLLBACK_MAX_COLS ..][0..len]);
-                    new_wrapped[r] = if (self.sb_wrapped) |sw| sw[self.sb_head] else false;
+                    const row = sb.pop(&row_buf).?;
+                    const len = @min(cols, row.cells.len);
+                    @memcpy(new_cells[r * cols ..][0..len], row.cells[0..len]);
+                    new_wrapped[r] = row.wrapped;
                 }
             }
             const keep = @min(used - push, @as(usize, new_rows) - pull);
@@ -1226,7 +1215,7 @@ pub const Pane = struct {
         } else {
             // Width change -> reflow primary screen + scrollback
             const old_cols: usize = self.cols;
-            const sb_n: usize = if (self.scrollback != null) self.sb_count else 0;
+            const sb_n = self.sbCount();
 
             const active_screen_rows = self.usedRows(main_cy);
             const total_in_rows = sb_n + active_screen_rows;
@@ -1259,9 +1248,7 @@ pub const Pane = struct {
                 var p_end = ri;
                 while (p_end < total_in_rows) {
                     const is_wrapped: bool = if (p_end < sb_n) blk: {
-                        const dist = sb_n - p_end;
-                        const sb_idx = (self.sb_head + SCROLLBACK_LINES - dist) % SCROLLBACK_LINES;
-                        break :blk if (self.sb_wrapped) |sw| sw[sb_idx] else false;
+                        break :blk self.scrollback.?.isWrapped(p_end);
                     } else blk: {
                         const sr = p_end - sb_n;
                         break :blk if (sr < self.row_wrapped.len) self.row_wrapped[sr] else false;
@@ -1275,11 +1262,7 @@ pub const Pane = struct {
                 while (r <= p_end) : (r += 1) {
                     const is_last = (r == p_end);
                     const row_slice: []const sgtg2.TermCell = if (r < sb_n) blk: {
-                        const sb = self.scrollback.?;
-                        const dist = sb_n - r;
-                        const sb_idx = (self.sb_head + SCROLLBACK_LINES - dist) % SCROLLBACK_LINES;
-                        const rlen: usize = if (self.sb_row_lens) |lens| @min(@as(usize, lens[sb_idx]), SCROLLBACK_MAX_COLS) else @min(old_cols, SCROLLBACK_MAX_COLS);
-                        break :blk sb[sb_idx * SCROLLBACK_MAX_COLS .. sb_idx * SCROLLBACK_MAX_COLS + rlen];
+                        break :blk self.scrollback.?.read(r, &row_buf).cells;
                     } else blk: {
                         const sr = r - sb_n;
                         const roff = sr * old_cols;
@@ -1299,10 +1282,9 @@ pub const Pane = struct {
                         // drop it if next row starts with a wide char
                         if (r + 1 <= p_end) {
                             const next_first: ?sgtg2.TermCell = if (r + 1 < sb_n) blk: {
-                                const sb = self.scrollback.?;
-                                const dist = sb_n - (r + 1);
-                                const sb_idx = (self.sb_head + SCROLLBACK_LINES - dist) % SCROLLBACK_LINES;
-                                break :blk sb[sb_idx * SCROLLBACK_MAX_COLS];
+                                var next_buf: scrollback.RowBuf = undefined;
+                                const next = self.scrollback.?.read(r + 1, &next_buf).cells;
+                                break :blk if (next.len > 0) next[0] else null;
                             } else blk: {
                                 const nsr = (r + 1) - sb_n;
                                 const nroff = nsr * old_cols;
@@ -1385,8 +1367,7 @@ pub const Pane = struct {
             }
 
             // Write reflowed rows back into scrollback + primary screen
-            self.sb_head = 0;
-            self.sb_count = 0;
+            if (self.scrollback) |*sb| sb.clear();
             const total_out = out_rows.items.len;
             const raw_overflow: usize = total_out -| @as(usize, new_rows);
             const overflow: usize = if (cursor_found) @min(raw_overflow, new_cursor_row) else raw_overflow;
@@ -1427,7 +1408,7 @@ pub const Pane = struct {
         self.rows = new_rows;
         self.sel_active = false;
         self.sel_has_range = false;
-        self.scroll_offset = @min(view_offset, self.sb_count);
+        self.scroll_offset = @min(view_offset, self.sbCount());
         vt.cursor_resize(&self.cur, new_cols, new_rows);
         vt.cursor_resize(&self.saved_main_cur, new_cols, new_rows);
         if (self.cur.alt_screen) {
@@ -1750,9 +1731,7 @@ pub const Pane = struct {
         if (self.cells.len > 0) gpa.free(self.cells);
         if (self.alt_cells.len > 0) gpa.free(self.alt_cells);
         if (self.row_wrapped.len > 0) gpa.free(self.row_wrapped);
-        if (self.scrollback) |sb| gpa.free(sb);
-        if (self.sb_wrapped) |sw| gpa.free(sw);
-        if (self.sb_row_lens) |sl| gpa.free(sl);
+        if (self.scrollback) |*sb| sb.deinit();
         if (self.hyperlinks) |hl| gpa.free(hl);
         if (self.kitty_gfx_state) |kg| {
             kg.deinit(gpa);
@@ -1782,30 +1761,30 @@ pub const Pane = struct {
 
     pub fn enableScrollback(self: *Pane, gpa: std.mem.Allocator) void {
         if (self.scrollback != null) return;
-        // Rows are cleared lazily in pushScrollbackRow before sb_count advances,
-        // keeping untouched ring pages unmapped / zero-RSS until needed.
-        self.scrollback = gpa.alloc(sgtg2.TermCell, SCROLLBACK_LINES * SCROLLBACK_MAX_COLS) catch null;
-        if (self.scrollback != null) {
-            self.sb_wrapped = gpa.alloc(bool, SCROLLBACK_LINES) catch null;
-            if (self.sb_wrapped) |sw| @memset(sw, false);
-            self.sb_row_lens = gpa.alloc(u16, SCROLLBACK_LINES) catch null;
-            if (self.sb_row_lens) |sl| @memset(sl, 0);
-        }
+        self.scrollback = scrollback.Scrollback.init(gpa) catch null;
+    }
+
+    /// Rows of history held.
+    pub fn sbCount(self: *const Pane) usize {
+        return if (self.scrollback) |*sb| sb.count else 0;
+    }
+
+    /// How many rows at the top of the view come from history.
+    fn viewOffset(self: *const Pane) usize {
+        return if (self.cur.alt_screen) 0 else @min(self.scroll_offset, self.sbCount());
+    }
+
+    /// The history row shown at view row `row` when `sb_off` rows of history are in view.
+    fn viewedHistoryRow(self: *const Pane, sb_off: usize, row: usize, buf: *scrollback.RowBuf) []const sgtg2.TermCell {
+        const sb = &self.scrollback.?;
+        return sb.read(sb.count - sb_off + row, buf).cells;
     }
 
     pub fn pushScrollbackRow(self: *Pane, row_cells: []const sgtg2.TermCell, wrapped: bool) void {
-        const sb = self.scrollback orelse return;
-        const dst_off = self.sb_head * SCROLLBACK_MAX_COLS;
-        const dst = sb[dst_off .. dst_off + SCROLLBACK_MAX_COLS];
-        self.clearSlice(dst);
-        const copy_n = @min(row_cells.len, SCROLLBACK_MAX_COLS);
-        @memcpy(dst[0..copy_n], row_cells[0..copy_n]);
-        if (self.sb_wrapped) |sw| sw[self.sb_head] = wrapped;
-        if (self.sb_row_lens) |sl| sl[self.sb_head] = @intCast(copy_n);
-        self.sb_head = (self.sb_head + 1) % SCROLLBACK_LINES;
-        if (self.sb_count < SCROLLBACK_LINES) self.sb_count += 1;
+        const sb = if (self.scrollback) |*s| s else return;
+        if (!sb.push(row_cells, wrapped)) return;
         if (self.scroll_offset > 0) {
-            self.scroll_offset = @min(self.scroll_offset + 1, self.sb_count);
+            self.scroll_offset = @min(self.scroll_offset + 1, sb.count);
             self.full_dirty = true;
         }
     }
@@ -2154,8 +2133,7 @@ pub const Pane = struct {
                 self.mode_mouse_mask = 0;
                 self.mode_mouse_sgr = false;
                 self.mode_alt_scroll = true;
-                self.sb_head = 0;
-                self.sb_count = 0;
+                if (self.scrollback) |*sb| sb.clear();
                 self.scroll_offset = 0;
                 self.mode_bracketed_paste = false;
                 self.mode_focus_report = false;
@@ -2597,8 +2575,7 @@ pub const Pane = struct {
                     },
                     3 => {
                         if (!self.cur.alt_screen) {
-                            self.sb_head = 0;
-                            self.sb_count = 0;
+                            if (self.scrollback) |*sb| sb.clear();
                             self.scroll_offset = 0;
                         }
                         self.full_dirty = true;
@@ -3008,17 +2985,15 @@ pub const Pane = struct {
         slot.meta.row_dirty = if (self.full_dirty) @splat(std.math.maxInt(u64)) else self.dirty_rows;
 
         // Publish rows (supporting scrollback view when scroll_offset > 0) with ARGB->RGBA + dim + attr conversion
-        const sb_off = if (self.cur.alt_screen or self.scrollback == null) 0 else @min(self.scroll_offset, self.sb_count);
+        const sb_off = self.viewOffset();
+        var row_buf: scrollback.RowBuf = undefined;
         for (0..r_usize) |row| {
             const dst_row = row * c_usize;
             if (dst_row + c_usize > n) break;
-            if (sb_off > 0 and row < sb_off) {
-                const sb = self.scrollback.?;
-                const dist_from_head = sb_off - row;
-                const sb_idx = (self.sb_head + SCROLLBACK_LINES - dist_from_head) % SCROLLBACK_LINES;
-                const src = sb[sb_idx * SCROLLBACK_MAX_COLS .. sb_idx * SCROLLBACK_MAX_COLS + @min(c_usize, SCROLLBACK_MAX_COLS)];
+            if (row < sb_off) {
+                const src = self.viewedHistoryRow(sb_off, row, &row_buf);
                 for (0..c_usize) |col| {
-                    const cell = if (col < src.len) src[col] else self.blankCell();
+                    const cell = if (col < src.len) src[col] else scrollback.blank;
                     const selected = self.isSelected(row, col);
                     const custom_bg = selected or (cell.bg_rgba != vt.default_bg);
                     var fg_out = mapColorToSgtg2(cell.fg_rgba, false, self.dyn_fg, self.dyn_bg);

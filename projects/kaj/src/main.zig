@@ -60,6 +60,23 @@ fn nowMs() i64 {
     return @intCast(@divTrunc(sys.nanoTimestamp(), 1_000_000));
 }
 
+/// When this process started, in epoch ms. Read from the kernel because an exec-reload
+/// keeps the process but none of its memory.
+fn processStartMs() i64 {
+    var buf: [1024]u8 = undefined;
+    const stat = checkpoint.readFileToBuf("/proc/self/stat", &buf) orelse return 0;
+    // The command name may hold spaces and parentheses; the fields after it cannot.
+    const name_end = std.mem.lastIndexOfScalar(u8, stat, ')') orelse return 0;
+    var fields = std.mem.tokenizeScalar(u8, stat[name_end + 1 ..], ' ');
+    for (3..22) |_| _ = fields.next();
+    const ticks = std.fmt.parseInt(i64, fields.next() orelse return 0, 10) catch return 0;
+    var boot: linux.timespec = undefined;
+    if (linux.clock_gettime(.BOOTTIME, &boot) != 0) return 0;
+    const boot_ms = @as(i64, boot.sec) * 1000 + @divTrunc(@as(i64, boot.nsec), 1_000_000);
+    // /proc counts in USER_HZ, which Linux fixes at 100.
+    return nowMs() - (boot_ms - ticks * 10);
+}
+
 const writeJsonEscaped = checkpoint.writeJsonEscaped;
 
 const SCM_RIGHTS: i32 = 1;
@@ -186,6 +203,10 @@ pub const Daemon = struct {
     ctl_clients: [ctl_clients_max]CtlClient = @splat(.{}),
     next_pane_id: u32 = 1,
     listen_fd: i32 = -1,
+    /// Holds the flock on kaj.lock. Open until the process dies, reloads included: the lock is
+    /// what keeps a second server off kaj.pid and kaj.sock.
+    lock_fd: i32 = -1,
+    started_ms: i64 = 0,
     rdir_buf: [256]u8 = @splat(0),
     rdir_len: usize = 0,
     sock_path: [300]u8 = @splat(0),
@@ -224,6 +245,9 @@ pub const Daemon = struct {
         var vdir_buf: [300]u8 = undefined;
         const vdir = std.fmt.bufPrint(&vdir_buf, "{s}/values", .{sdir}) catch sdir;
         checkpoint.ensureDir0700(vdir);
+
+        d.started_ms = processStartMs();
+        d.lock_fd = try claimServer(rdir);
 
         // Write PID file for kaj-save Shepherd service
         const pid_s = std.fmt.bufPrint(&d.pid_path, "{s}/kaj.pid", .{rdir}) catch return error.PathTooLong;
@@ -287,6 +311,7 @@ pub const Daemon = struct {
         const vdir = std.fmt.bufPrint(&vdir_buf, "{s}/values", .{sdir}) catch sdir;
         checkpoint.ensureDir0700(vdir);
 
+        d.started_ms = processStartMs();
         const pid_s = std.fmt.bufPrint(&d.pid_path, "{s}/kaj.pid", .{rdir}) catch return error.PathTooLong;
         var pid_txt: [32]u8 = undefined;
         const pid_line = std.fmt.bufPrint(&pid_txt, "{d}\n", .{linux.getpid()}) catch return error.PathTooLong;
@@ -296,6 +321,7 @@ pub const Daemon = struct {
         const res = try reload.deserializeFromFd(state_fd, gpa, &d.strip, &d.panes, true);
         _ = linux.close(state_fd);
         d.listen_fd = res.listen_fd;
+        d.lock_fd = res.lock_fd;
         d.next_pane_id = res.next_pane_id;
         d.refocus_pane = res.focused_pane_id;
         d.life = lifecycle.session_new(wantsWayland(), res.generation);
@@ -387,12 +413,12 @@ pub const Daemon = struct {
 
     pub fn performExecReload(self: *Daemon) void {
         if (self.life.reload != .requested) return;
-        const state_fd = reload.serializeToMemfd(self.listen_fd, self.next_pane_id, lifecycle.reload_next_generation(self.life), &self.strip, &self.panes) catch {
+        const state_fd = reload.serializeToMemfd(self.listen_fd, self.lock_fd, self.next_pane_id, lifecycle.reload_next_generation(self.life), &self.strip, &self.panes) catch {
             self.life = lifecycle.reload_cancel(self.life);
             return;
         };
         reload.setCloexec(state_fd, false);
-        reload.setFdsCloexec(self.listen_fd, &self.panes, false);
+        reload.setFdsCloexec(self.listen_fd, self.lock_fd, &self.panes, false);
 
         self.copy.cancel();
         for (&self.phone_subs) |*sub| {
@@ -437,7 +463,7 @@ pub const Daemon = struct {
     /// The exec failed: this build keeps every pane and comes back to the desktop it
     /// left, windows included, the way a reconnect after a segel restart does.
     fn reloadFallback(self: *Daemon) void {
-        reload.setFdsCloexec(self.listen_fd, &self.panes, true);
+        reload.setFdsCloexec(self.listen_fd, self.lock_fd, &self.panes, true);
         self.life = lifecycle.reload_fallback(self.life);
         for (&self.panes) |*p| p.wl_surface_id = 0;
         // Only a session that was connected reconnects now; one that was not keeps
@@ -747,6 +773,11 @@ pub const Daemon = struct {
         return lifecycle.wl_live(self.life);
     }
 
+    fn waylandState(self: *const Daemon) []const u8 {
+        if (!self.life.wanted) return "headless";
+        return if (self.waylandLive()) "connected" else "disconnected";
+    }
+
     /// `kaj ctl redraw`: full-damage republish of every pane's SGTG v2 slab, re-attach the
     /// slab and reassert the window tag so segel rebinds, then a passive tab reconcile.
     fn redrawAll(self: *Daemon, reply_buf: []u8) []const u8 {
@@ -990,12 +1021,15 @@ pub const Daemon = struct {
             var w: checkpoint.BufWriter = .{ .buf = reply_buf };
             var exe_buf: [512]u8 = @splat(0);
             const exe_len = readSelfExe(&exe_buf);
-            w.print("{{\"ok\":true,\"exe\":\"{s}\",\"abi\":\"{x:0>16}\",\"reloads\":{d},\"active\":{d},\"wayland\":{s},\"tabs\":[", .{
+            w.print("{{\"ok\":true,\"exe\":\"{s}\",\"abi\":\"{x:0>16}\",\"pid\":{d},\"started_ms\":{d},\"reloads\":{d},\"active\":{d},\"wayland\":{s},\"wayland_state\":\"{s}\",\"tabs\":[", .{
                 exe_buf[0..exe_len],
                 reload.ABI,
+                linux.getpid(),
+                self.started_ms,
                 self.life.generation,
                 self.strip.active,
                 if (self.waylandLive()) "true" else "false",
+                self.waylandState(),
             }) catch return "{\"ok\":false}\n";
             for (0..self.strip.count) |i| {
                 const pid = self.strip.pane_ids[i];
@@ -1008,7 +1042,7 @@ pub const Daemon = struct {
                 const mode = if (p) |pp| @tagName(pp.mode) else "pty_vt";
                 const guard = if (p) |pp| pp.closeGuard() else 0;
                 const st = if (p) |pp| @tagName(pp.agent_status) else "idle";
-                const sb_count = if (p) |pp| pp.sb_count else 0;
+                const sb_count = if (p) |pp| pp.sbCount() else 0;
                 const scroll_offset = if (p) |pp| pp.scroll_offset else 0;
                 const pair = self.findPairForOwner(pid);
                 const pair_id: u32 = if (pair) |pr| pr.id else 0;
@@ -2026,7 +2060,62 @@ fn handBack(fallback: [:0]const u8, fd_s: [:0]const u8, err: anyerror) void {
     _ = linux.execve(fallback.ptr, &argv, sys.environZ());
 }
 
+/// False when another server holds the lock.
+fn tryLock(fd: i32) !bool {
+    const rc = linux.flock(fd, linux_lock_ex_nb);
+    return switch (linux.errno(rc)) {
+        .SUCCESS => true,
+        .AGAIN, .INTR => false,
+        else => error.LockFailed,
+    };
+}
+
+/// A starved machine can take over 10 s to save the tabs and exit, or to answer.
+const claim_wait_ms = 60_000;
+const linux_lock_ex_nb = 2 | 4; // LOCK_EX | LOCK_NB, which std does not name
+
+/// Takes the server lock, once no server answers or still listens on the socket. The socket
+/// is asked as well because the lock does not cover all of them: a build older than the lock
+/// holds none, and $KAJ_SOCKET may name the socket of a server in another runtime directory.
+/// A server on its way out holds both for a moment, so a restart waits for it. The lock file
+/// is never unlinked: a second server could then lock a new file while the first holds the old.
+fn claimServer(rdir: []const u8) !i32 {
+    var path_buf: [300]u8 = undefined;
+    const path = std.fmt.bufPrintSentinel(&path_buf, "{s}/kaj.lock", .{rdir}, 0) catch return error.PathTooLong;
+    const fd_rc = linux.open(path, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, 0o600);
+    if (@as(isize, @bitCast(fd_rc)) < 0) return error.LockOpenFailed;
+    const fd: i32 = @intCast(fd_rc);
+    errdefer _ = linux.close(fd);
+    const deadline = nowMs() + claim_wait_ms;
+    var held = false;
+    while (true) {
+        if (!held) held = try tryLock(fd);
+        var reply: [64]u8 = undefined;
+        if (ctlRequestWithin(1000, "status\n", &reply)) |_| {
+            return error.AlreadyRunning;
+        } else |err| {
+            if (held and err == error.NoServer) return fd;
+        }
+        if (nowMs() >= deadline) return error.ServerNotAnswering;
+        var ts: linux.timespec = .{ .sec = 0, .nsec = 50 * std.time.ns_per_ms };
+        _ = linux.nanosleep(&ts, null);
+    }
+}
+
+fn runningPid(buf: []u8) []const u8 {
+    var rdir_buf: [256]u8 = undefined;
+    var path_buf: [300]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_buf, "{s}/kaj.pid", .{runtimeDir(&rdir_buf)}) catch return "unknown";
+    const raw = checkpoint.readFileToBuf(path, buf) orelse return "unknown";
+    return std.mem.trim(u8, raw, " \n");
+}
+
 fn ctlRequest(cmd: []const u8, out: []u8) ![]const u8 {
+    return ctlRequestWithin(0, cmd, out);
+}
+
+/// Each socket call gives up after `ms`; 0 waits for as long as the server takes.
+fn ctlRequestWithin(ms: u32, cmd: []const u8, out: []u8) ![]const u8 {
     var rdir_buf: [256]u8 = undefined;
     const rdir = runtimeDir(&rdir_buf);
     var sock_buf: [300]u8 = undefined;
@@ -2038,7 +2127,15 @@ fn ctlRequest(cmd: []const u8, out: []u8) ![]const u8 {
     var addr: linux.sockaddr.un = .{ .family = linux.AF.UNIX, .path = @splat(0) };
     if (sock_s.len >= addr.path.len) return error.PathTooLong;
     @memcpy(addr.path[0..sock_s.len], sock_s);
-    if (@as(isize, @bitCast(linux.connect(fd, @ptrCast(&addr), @sizeOf(linux.sockaddr.un)))) < 0) return error.ConnectFailed;
+    const patience: linux.timeval = .{ .sec = ms / 1000, .usec = (ms % 1000) * 1000 };
+    for ([_]u32{ linux.SO.RCVTIMEO, linux.SO.SNDTIMEO }) |opt| {
+        _ = linux.setsockopt(fd, linux.SOL.SOCKET, opt, std.mem.asBytes(&patience), @sizeOf(linux.timeval));
+    }
+    const conn_rc = linux.connect(fd, @ptrCast(&addr), @sizeOf(linux.sockaddr.un));
+    if (@as(isize, @bitCast(conn_rc)) < 0) return switch (linux.errno(conn_rc)) {
+        .NOENT, .CONNREFUSED => error.NoServer,
+        else => error.ConnectFailed,
+    };
     var off: usize = 0;
     while (off < cmd.len) {
         const ws: isize = @bitCast(linux.write(fd, cmd[off..].ptr, cmd.len - off));
@@ -2132,8 +2229,10 @@ fn sendCtl(cmd: []const u8) !void {
 }
 
 pub fn main(init: std.process.Init) !void {
-    const gpa = init.arena.allocator();
-    const args = try init.minimal.args.toSlice(gpa);
+    // An arena keeps freed memory until exit, and a server lives for weeks. init.gpa records
+    // stack traces for every allocation in this build mode, more than a scrollback row takes.
+    const gpa = std.heap.smp_allocator;
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help") or std.mem.eql(u8, args[1], "-h")) {
         const usage = "kaj: Zig/Malm SGTG v2 session multiplexer\nUsage: kaj server [--exec-reload <fd> [--fallback <exe>]] | kaj reload | kaj reload-abi | kaj status | kaj ctl <cmd>\n";
         _ = linux.write(1, usage.ptr, usage.len);
@@ -2146,7 +2245,18 @@ pub fn main(init: std.process.Init) !void {
                 if (args.len >= 6 and std.mem.eql(u8, args[4], "--fallback")) handBack(args[5], args[3], err);
                 return err;
             };
-        } else try Daemon.init(gpa);
+        } else Daemon.init(gpa) catch |err| switch (err) {
+            error.AlreadyRunning => {
+                var pid_buf: [32]u8 = undefined;
+                say("kaj: already running (pid {s})\n", .{runningPid(&pid_buf)});
+                return;
+            },
+            error.ServerNotAnswering => {
+                std.debug.print("kaj: another server holds this session but does not answer; stop it (kaj.pid names it) and start again\n", .{});
+                std.process.exit(1);
+            },
+            else => return err,
+        };
         defer d.deinit();
         try d.run();
     } else if (std.mem.eql(u8, args[1], "reload-abi")) {

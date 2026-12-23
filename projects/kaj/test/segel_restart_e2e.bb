@@ -99,10 +99,12 @@
         sh1 (shell-pid p1 "a1")
         sh2 (shell-pid p2 "a2")
         text1 (read-pane p1)]
+    (gate! (= "connected" (:wayland_state (kctl "status"))) "status says connected")
     (gate! shown "segel A shows both Kaj panes" (pr-str (kaj-windows)))
 
     (stop! (:proc segel-a))
     (gate! (await-wayland false) "kaj notices segel A is gone and keeps answering")
+    (gate! (= "disconnected" (:wayland_state (kctl "status"))) "status says disconnected, not headless")
     (gate! (= text1 (read-pane p1)) "pane 1 is unchanged while no compositor runs")
 
     (reset! segel-b (start-segel!))

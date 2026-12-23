@@ -7,6 +7,7 @@ const osc7577 = @import("osc7577.zig");
 const hints = @import("hints.zig");
 const checkpoint = @import("checkpoint.zig");
 const vt_pane = @import("vt_pane.zig");
+const scrollback = @import("scrollback.zig");
 const phone = @import("phone.zig");
 const wayland = @import("wayland.zig");
 const pty = @import("pty.zig");
@@ -890,7 +891,7 @@ test "Primary-screen scrollback records scrolled lines, pins viewport on PTY out
         const s = try std.fmt.bufPrint(&line, "line-{d}\r\n", .{i});
         pane.feedVt(s, 0);
     }
-    try std.testing.expect(pane.sb_count >= 7);
+    try std.testing.expect(pane.sbCount() >= 7);
     try std.testing.expectEqual(@as(usize, 0), pane.scroll_offset);
 
     // Wheel up scrolls viewport into scrollback
@@ -907,7 +908,7 @@ test "Primary-screen scrollback records scrolled lines, pins viewport on PTY out
 
     // CSI 3 J clears scrollback
     pane.feedVt("\x1b[3J", 0);
-    try std.testing.expectEqual(@as(usize, 0), pane.sb_count);
+    try std.testing.expectEqual(@as(usize, 0), pane.sbCount());
 }
 
 test "Mouse tracking modes ?1000/?1002/?1003 are independent bits and ScrollAccumulator commits on frame" {
@@ -1249,7 +1250,7 @@ test "Edit scrollback: text spans scrollback and screen, file is private and exc
     defer pane.deinit(gpa);
     pane.enableScrollback(gpa);
     pane.feedVt("one\r\ntwo\r\nthree\r\nfour\r\nfive", 0);
-    try std.testing.expect(pane.sb_count >= 2);
+    try std.testing.expect(pane.sbCount() >= 2);
 
     const text = try pane.scrollbackText(gpa);
     defer gpa.free(text);
@@ -1290,7 +1291,7 @@ test "Scrollback read-only sealed memfd export" {
     pane.enableScrollback(gpa);
 
     pane.feedVt("alpha\r\nbeta\r\ngamma\r\ndelta\r\nepsilon\r\nzeta", 0);
-    try std.testing.expect(pane.sb_count >= 2);
+    try std.testing.expect(pane.sbCount() >= 2);
 
     const exp = try pane.exportScrollbackMemfd(gpa);
     defer _ = linux.close(exp.fd);
@@ -1344,7 +1345,7 @@ test "--exec-reload state serialization and deserialization round-trip" {
     _ = tabs.strip_open(&src_strip, 2, 2);
     src_strip.active = 0;
 
-    const state_fd = try reload.serializeToMemfd(99, 10, 0, &src_strip, &src_panes);
+    const state_fd = try reload.serializeToMemfd(99, 98, 10, 0, &src_strip, &src_panes);
     defer _ = linux.close(state_fd);
 
     var dst_strip: tabs.TabStrip = .{};
@@ -1383,7 +1384,7 @@ test "--exec-reload state serialization and deserialization round-trip" {
     try std.testing.expect(!dst_panes[1].focused);
     try std.testing.expectEqual(@as(u8, 5), dst_panes[0].kittyKbFlags());
     try std.testing.expectEqualStrings("{:k 123}", dst_panes[0].last_value_edn.?);
-    try std.testing.expectEqual(src_panes[0].sb_count, dst_panes[0].sb_count);
+    try std.testing.expectEqual(src_panes[0].sbCount(), dst_panes[0].sbCount());
     try std.testing.expect(dst_panes[0].slab_rw != null);
     var txt_src: [256]u8 = undefined;
     var txt_dst: [256]u8 = undefined;
@@ -1435,9 +1436,9 @@ test "VT resize reflow unwraps and re-wraps soft-wrapped lines across screen & s
 
     // Narrow to 4x3 -> overflows top row into scrollback, then widen back to 20x5 -> restores full single line!
     try pane.resizeGrid(gpa, 4, 3);
-    try std.testing.expect(pane.sb_count >= 1);
+    try std.testing.expect(pane.sbCount() >= 1);
     try pane.resizeGrid(gpa, 20, 5);
-    try std.testing.expectEqual(@as(usize, 0), pane.sb_count);
+    try std.testing.expectEqual(@as(usize, 0), pane.sbCount());
     const n3 = pane.readPlainText(0, &txt);
     try std.testing.expectEqualStrings("0123456789ABCDEF\n", txt[0..n3]);
 }
@@ -2475,8 +2476,12 @@ fn reloadCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Rel
         for (0..lines) |l| {
             const w = rnd.uintLessThan(usize, @min(line.len, @as(usize, cols) * 2 + 1));
             for (line[0..w], 0..) |*c, k| c.* = 'a' + @as(u8, @intCast((l + k) % 26));
+            if (l % 5 == 0) {
+                var sgr: [32]u8 = undefined;
+                src[i].feedVt(std.fmt.bufPrint(&sgr, "\x1b[{d};38;2;{d};7;9;48;5;{d}m", .{ rnd.intRangeAtMost(u8, 1, 9), rnd.int(u8), rnd.int(u8) }) catch unreachable, 0);
+            }
             src[i].feedVt(line[0..w], 0);
-            src[i].feedVt("\r\n", 0);
+            src[i].feedVt("\x1b[0m\r\n", 0);
         }
         if (rnd.boolean()) {
             src[i].feedVt("\x1b[?1049hon the alt screen", 0);
@@ -2486,13 +2491,16 @@ fn reloadCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Rel
             var seq: [16]u8 = undefined;
             src[i].feedVt(std.fmt.bufPrint(&seq, "\x1b[?{d}{c}", .{ mode, @as(u8, if (rnd.boolean()) 'h' else 'l') }) catch unreachable, 0);
         }
-        if (src[i].sb_count == vt_pane.SCROLLBACK_LINES) reach.set(.scrollback_full, true);
+        if (src[i].sbCount() == vt_pane.SCROLLBACK_LINES) reach.set(.scrollback_full, true);
         _ = tabs.strip_open(&src_strip, id, 0);
     }
     if (n_panes == 3) reach.set(.three_panes, true);
 
     const generation = rnd.int(u32);
-    const fd = try reload.serializeToMemfd(7, 50, generation, &src_strip, &src);
+    // Numbers no fd here has: taking the state sets CLOEXEC on them.
+    const listen_fd = rnd.intRangeAtMost(i32, 1 << 20, 1 << 21);
+    const lock_fd = rnd.intRangeAtMost(i32, 1 << 20, 1 << 21);
+    const fd = try reload.serializeToMemfd(listen_fd, lock_fd, 50, generation, &src_strip, &src);
     defer _ = linux.close(fd);
     const size: usize = @intCast(linux.lseek(fd, 0, linux.SEEK.END));
     const m = rnd.enumValue(ReloadMutation);
@@ -2559,13 +2567,22 @@ fn reloadCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Rel
     }
     try std.testing.expectEqual(generation, res.generation);
     try std.testing.expectEqual(n_panes, res.pane_count);
+    try std.testing.expectEqual([_]i32{ listen_fd, lock_fd }, [_]i32{ res.listen_fd, res.lock_fd });
     try std.testing.expectEqual(src_strip.count, dst_strip.count);
     try std.testing.expectEqualSlices(u32, src_strip.pane_ids[0..src_strip.count], dst_strip.pane_ids[0..dst_strip.count]);
     for (0..n_panes) |i| {
-        try std.testing.expectEqual(src[i].sb_count, dst[i].sb_count);
+        try std.testing.expectEqual(src[i].sbCount(), dst[i].sbCount());
         try std.testing.expectEqual(src[i].cur, dst[i].cur);
         inline for (@typeInfo(vt_pane.Pane).@"struct".field_names) |name| {
             if (comptime std.mem.startsWith(u8, name, "mode_")) try std.testing.expectEqual(@field(src[i], name), @field(dst[i], name));
+        }
+        for (0..src[i].sbCount()) |r| {
+            var want_buf: scrollback.RowBuf = undefined;
+            var got_buf: scrollback.RowBuf = undefined;
+            const want_row = src[i].scrollback.?.read(r, &want_buf);
+            const got_row = dst[i].scrollback.?.read(r, &got_buf);
+            try std.testing.expectEqualSlices(sgtg2.TermCell, want_row.cells, got_row.cells);
+            try std.testing.expectEqual(want_row.wrapped, got_row.wrapped);
         }
         const want = try src[i].scrollbackText(gpa);
         defer gpa.free(want);
@@ -2584,6 +2601,299 @@ fn reloadCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Rel
 
 test "exec-reload state is taken whole or refused" {
     try runSwarm(ReloadReach, 160, .{std.testing.allocator}, reloadCase);
+}
+
+// The scrollback stores rows packed. The promise: whatever was pushed reads back cell for
+// cell, oldest rows leave first once the ring is full, and a popped row is the newest one.
+// Oracle: a plain list of the unpacked rows. The allocator checks that nothing leaks.
+// Swarm: each case draws its op weights, its length (up to past the 4096-row ring) and how
+// cells repeat: long runs, short runs, or every field new in every cell (the largest packed
+// row), with values from the varint boundaries as well as the whole u32 range.
+const SbReach = enum { ring_full, pop_after_full, widest_row, empty_row, all_fields_change, clear_nonempty };
+
+fn sbValue(rnd: std.Random) u32 {
+    const menu = [_]u32{ 0, 1, ' ', 0x7F, 0x80, 0x3FFF, 0x4000, 0x1FFFFF, 0x200000, 0xFFFFFFF, 0x10000000, std.math.maxInt(u32) };
+    return if (rnd.boolean()) menu[rnd.uintLessThan(usize, menu.len)] else rnd.int(u32);
+}
+
+fn sbRow(rnd: std.Random, buf: *scrollback.RowBuf, change_of_8: u8) []sgtg2.TermCell {
+    const cols: usize = switch (rnd.uintLessThan(u8, 8)) {
+        0 => 0,
+        1 => 1,
+        2 => buf.len - 1,
+        3 => buf.len,
+        else => rnd.uintAtMost(usize, buf.len),
+    };
+    var cell = scrollback.blank;
+    for (buf[0..cols]) |*out| {
+        if (rnd.uintLessThan(u8, 8) < change_of_8) cell.cp = sbValue(rnd);
+        if (rnd.uintLessThan(u8, 8) < change_of_8) cell.fg_rgba = sbValue(rnd);
+        if (rnd.uintLessThan(u8, 8) < change_of_8) cell.bg_rgba = sbValue(rnd);
+        if (rnd.uintLessThan(u8, 8) < change_of_8) cell.attrs = sbValue(rnd);
+        out.* = cell;
+    }
+    return buf[0..cols];
+}
+
+fn scrollbackCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(SbReach, bool)) !void {
+    const Kept = struct { cells: []sgtg2.TermCell, wrapped: bool };
+    var sb = try scrollback.Scrollback.init(gpa);
+    defer sb.deinit();
+    var model: std.ArrayListUnmanaged(Kept) = .empty;
+    defer {
+        for (model.items) |r| gpa.free(r.cells);
+        model.deinit(gpa);
+    }
+    // Rows the ring has dropped stay at the front of the list until the case ends.
+    var gone: usize = 0;
+    const change_of_8 = ([_]u8{ 0, 1, 4, 8 })[rnd.uintLessThan(usize, 4)];
+    const weights = [_]u32{ 200, rnd.uintAtMost(u32, 100), rnd.uintAtMost(u32, 1) };
+    const steps: usize = switch (rnd.uintLessThan(u8, 6)) {
+        0 => rnd.uintAtMost(usize, 8),
+        1 => 2 * scrollback.LINES + rnd.uintLessThan(usize, 2000),
+        else => rnd.intRangeAtMost(usize, 9, 400),
+    };
+    var full_once = false;
+    var got: scrollback.RowBuf = undefined;
+    var src: scrollback.RowBuf = undefined;
+    for (0..steps) |_| {
+        switch (rnd.weightedIndex(u32, &weights)) {
+            0 => {
+                const cells = sbRow(rnd, &src, change_of_8);
+                const wrapped = rnd.boolean();
+                try std.testing.expect(sb.push(cells, wrapped));
+                const copy = try gpa.dupe(sgtg2.TermCell, cells);
+                errdefer gpa.free(copy);
+                try model.append(gpa, .{ .cells = copy, .wrapped = wrapped });
+                if (model.items.len - gone > scrollback.LINES) gone += 1;
+                if (cells.len == src.len) reach.set(if (change_of_8 == 8) .all_fields_change else .widest_row, true);
+                if (cells.len == 0) reach.set(.empty_row, true);
+            },
+            1 => {
+                const row = sb.pop(&got);
+                if (model.items.len == gone) {
+                    try std.testing.expect(row == null);
+                } else {
+                    const want = model.pop().?;
+                    defer gpa.free(want.cells);
+                    try std.testing.expectEqualSlices(sgtg2.TermCell, want.cells, row.?.cells);
+                    try std.testing.expectEqual(want.wrapped, row.?.wrapped);
+                    if (full_once) reach.set(.pop_after_full, true);
+                }
+            },
+            else => {
+                if (sb.count > 0) reach.set(.clear_nonempty, true);
+                sb.clear();
+                gone = model.items.len;
+            },
+        }
+        const held = model.items[gone..];
+        try std.testing.expectEqual(held.len, sb.count);
+        if (held.len == scrollback.LINES) {
+            full_once = true;
+            reach.set(.ring_full, true);
+        }
+        if (held.len > 0) {
+            const i = rnd.uintLessThan(usize, held.len);
+            const row = sb.read(i, &got);
+            try std.testing.expectEqualSlices(sgtg2.TermCell, held[i].cells, row.cells);
+            try std.testing.expectEqual(held[i].wrapped, sb.isWrapped(i));
+        }
+    }
+    for (model.items[gone..], 0..) |want, i| {
+        const row = sb.read(i, &got);
+        try std.testing.expectEqualSlices(sgtg2.TermCell, want.cells, row.cells);
+        try std.testing.expectEqual(want.wrapped, row.wrapped);
+    }
+}
+
+test "scrollback rows read back as they were pushed" {
+    try runSwarm(SbReach, 60, .{std.testing.allocator}, scrollbackCase);
+}
+
+/// Counts live bytes as the daemon's smp_allocator spends them: it rounds each allocation up
+/// to a power of two.
+const LiveBytes = struct {
+    child: std.mem.Allocator,
+    live: usize = 0,
+
+    fn size(len: usize) usize {
+        return std.math.ceilPowerOfTwoAssert(usize, @max(len, 8));
+    }
+    fn allocator(self: *LiveBytes) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+    fn alloc(ctx: *anyopaque, len: usize, al: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const self: *LiveBytes = @ptrCast(@alignCast(ctx));
+        const p = self.child.rawAlloc(len, al, ra) orelse return null;
+        self.live += size(len);
+        return p;
+    }
+    fn resize(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize, _: usize) bool {
+        return false;
+    }
+    fn remap(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize, _: usize) ?[*]u8 {
+        return null;
+    }
+    fn free(ctx: *anyopaque, mem: []u8, al: std.mem.Alignment, ra: usize) void {
+        const self: *LiveBytes = @ptrCast(@alignCast(ctx));
+        self.child.rawFree(mem, al, ra);
+        self.live -= size(mem.len);
+    }
+};
+
+const LineKind = enum { log, code, listing, box, cjk, blank };
+
+/// One line of what a shell, compiler or agent prints, styled the way they style it and
+/// ending in a reset, no wider than `cols`.
+fn termLine(rnd: std.Random, kind: LineKind, cols: usize, out: *std.ArrayListUnmanaged(u8), gpa: std.mem.Allocator) !void {
+    const words = [_][]const u8{ "src/main.zig", "error:", "expected", "const", "return", "the", "of", "0x7f3a", "->", "build", "(ok)", "scrollback" };
+    var tmp: [64]u8 = undefined;
+    var left = cols - 1;
+    switch (kind) {
+        .blank => {},
+        .box => {
+            try out.appendSlice(gpa, "\x1b[38;2;137;180;250m│\x1b[0m ");
+            for (0..left / 2) |_| try out.append(gpa, 'a' + rnd.uintLessThan(u8, 26));
+            for (0..left - left / 2 -| 4) |_| try out.append(gpa, ' ');
+            try out.appendSlice(gpa, "\x1b[38;2;137;180;250m│");
+        },
+        .cjk => for (0..rnd.uintAtMost(usize, left / 2)) |_| {
+            const cp = rnd.intRangeAtMost(u21, 0x4E00, 0x9FA5);
+            const n = std.unicode.utf8Encode(cp, &tmp) catch unreachable;
+            try out.appendSlice(gpa, tmp[0..n]);
+        },
+        .log, .code, .listing => {
+            const style_of_8: u8 = switch (kind) {
+                .log => 1,
+                .listing => 2,
+                else => 5,
+            };
+            const n_words = rnd.intRangeAtMost(usize, 1, 16);
+            for (0..n_words) |_| {
+                const w = words[rnd.uintLessThan(usize, words.len)];
+                if (w.len + 1 > left) break;
+                left -= w.len + 1;
+                const styled = rnd.uintLessThan(u8, 8) < style_of_8;
+                if (styled) try out.appendSlice(gpa, if (rnd.boolean())
+                    try std.fmt.bufPrint(&tmp, "\x1b[38;2;{d};{d};{d}m", .{ rnd.int(u8), rnd.int(u8), rnd.int(u8) })
+                else
+                    try std.fmt.bufPrint(&tmp, "\x1b[1;{d}m", .{rnd.intRangeAtMost(u8, 31, 37)}));
+                try out.appendSlice(gpa, w);
+                if (styled) try out.appendSlice(gpa, "\x1b[0m");
+                try out.append(gpa, ' ');
+            }
+        },
+    }
+    try out.appendSlice(gpa, "\x1b[0m\r\n");
+}
+
+// The promise: eight tabs with full histories of ordinary output fit in 16 MiB, where a
+// flat cell array took 128 MiB, and closing them gives all of it back.
+// Swarm: each pane draws its width, up to the widest, and its mix of line kinds.
+const BudgetReach = enum { wide_pane, narrow_pane, eight_full };
+
+fn scrollbackBudgetCase(rnd: std.Random, reach: *std.EnumArray(BudgetReach, bool)) !void {
+    const gpa = std.testing.allocator;
+    var counter: LiveBytes = .{ .child = gpa };
+    var panes: [8]vt_pane.Pane = @splat(.{});
+    defer for (&panes) |*p| {
+        if (p.used) p.deinit(counter.allocator());
+    };
+    for (&panes, 1..) |*p, id| try p.initPtyVt(counter.allocator(), @intCast(id), rnd.intRangeAtMost(u16, 80, 256), 40);
+    const before = counter.live;
+    var text: std.ArrayListUnmanaged(u8) = .empty;
+    defer text.deinit(gpa);
+    var full: usize = 0;
+    for (&panes) |*p| {
+        p.enableScrollback(counter.allocator());
+        reach.set(if (p.cols > 200) .wide_pane else .narrow_pane, true);
+        var weights: [std.enums.values(LineKind).len]u32 = undefined;
+        for (&weights) |*w| w.* = rnd.intRangeAtMost(u32, 1, 10);
+        for (0..scrollback.LINES + 40) |_| {
+            text.clearRetainingCapacity();
+            try termLine(rnd, @enumFromInt(rnd.weightedIndex(u32, &weights)), p.cols, &text, gpa);
+            p.feedVt(text.items, 0);
+        }
+        if (p.sbCount() == scrollback.LINES) full += 1;
+    }
+    if (full == panes.len) reach.set(.eight_full, true);
+    const used = counter.live - before;
+    if (used > 16 << 20) {
+        std.debug.print("8 panes of scrollback hold {d} KiB\n", .{used >> 10});
+        return error.OverBudget;
+    }
+    for (&panes) |*p| p.deinit(counter.allocator());
+    try std.testing.expectEqual(@as(usize, 0), counter.live);
+}
+
+test "eight full scrollbacks fit their memory budget" {
+    try runSwarm(BudgetReach, 4, .{}, scrollbackBudgetCase);
+}
+
+// The promise: a line scrolled off the screen looks and copies the same when scrolled back
+// to. Oracle: a pane tall enough that nothing scrolls, fed the same bytes; its published
+// frame has the same cells on the rows that show the same lines.
+const ViewReach = enum { all_history, part_history, copied };
+
+fn scrolledViewCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(ViewReach, bool)) !void {
+    const cols = rnd.intRangeAtMost(u16, 40, 256);
+    const tall_rows: u16 = @intCast(@min(sgtg2.MAX_ROWS, sgtg2.MAX_CELLS / cols));
+    const rows = rnd.intRangeAtMost(u16, 2, tall_rows / 2);
+    var tall: vt_pane.Pane = .{};
+    try tall.initPtyVt(gpa, 1, cols, tall_rows);
+    defer tall.deinit(gpa);
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 2, cols, rows);
+    defer pane.deinit(gpa);
+    pane.enableScrollback(gpa);
+    const lines = rnd.intRangeAtMost(usize, rows, tall_rows - 1);
+    var text: std.ArrayListUnmanaged(u8) = .empty;
+    defer text.deinit(gpa);
+    for (0..lines) |_| try termLine(rnd, rnd.enumValue(LineKind), cols, &text, gpa);
+    tall.feedVt(text.items, 0);
+    pane.feedVt(text.items, 0);
+
+    const history = pane.sbCount();
+    try std.testing.expectEqual(lines + 1 - rows, history);
+    const offset = rnd.intRangeAtMost(usize, 1, history);
+    pane.scrollBy(@intCast(offset));
+    reach.set(if (offset >= rows) .all_history else .part_history, true);
+    const top = history - offset;
+    const want = publishedCells(&tall);
+    const got = publishedCells(&pane);
+    // Rows the tall pane shares with the view, all of it but the cursor's own.
+    for (0..rows) |r| {
+        try std.testing.expectEqualSlices(sgtg2.TermCell, want[(top + r) * cols ..][0..cols], got[r * cols ..][0..cols]);
+    }
+
+    const pick = rnd.uintLessThan(u16, rows);
+    var want_buf: [2048]u8 = undefined;
+    var got_buf: [2048]u8 = undefined;
+    const want_line = want_buf[0..selectLine(&tall, @intCast(top + pick), &want_buf)];
+    const got_line = got_buf[0..selectLine(&pane, pick, &got_buf)];
+    try std.testing.expectEqualStrings(want_line, got_line);
+    if (got_line.len > 0 and pick < offset) reach.set(.copied, true);
+}
+
+fn publishedCells(p: *vt_pane.Pane) []const sgtg2.TermCell {
+    p.full_dirty = true;
+    _ = p.publishIfDue(0);
+    const slab = p.slab_rw.?;
+    const slot = @atomicLoad(u32, &slab.hdr.published_slot, .acquire) % sgtg2.SLOTS;
+    return &slab.slots[slot].cells;
+}
+
+/// Triple-clicks view row `row` and returns the length of the text it copies.
+fn selectLine(p: *vt_pane.Pane, row: u16, out: []u8) usize {
+    const y = @as(i32, p.pad_y) + @as(i32, row) * p.cell_h + 1;
+    p.selectionBegin(0, @divTrunc(y * 256 * 120, p.scale_120) + 256, 3);
+    p.selectionRelease();
+    return p.extractSelection(out);
+}
+
+test "lines scrolled back to look and copy as they did on screen" {
+    try runSwarm(ViewReach, 60, .{std.testing.allocator}, scrolledViewCase);
 }
 
 // A window is configured several times on the way to its real size: after a kaj reload
@@ -2673,7 +2983,7 @@ fn resizeCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Res
                 } else if (rows != 0 and rows < old_rows and full) {
                     reach.set(.shrink_full_screen, true);
                 } else if (rows > old_rows) {
-                    reach.set(if (full and pane.sb_count > 0) .grow_full_screen else .grow_part_screen, true);
+                    reach.set(if (full and pane.sbCount() > 0) .grow_full_screen else .grow_part_screen, true);
                 }
                 try pane.resizeGrid(gpa, cols, rows);
                 if (cols == old_cols) {
@@ -2684,12 +2994,12 @@ fn resizeCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Res
                     try std.testing.expectEqualSlices(sgtg2.TermCell, old_cur_row[0..old_cols], pane.cells[@as(usize, new_cy) * old_cols ..][0..old_cols]);
                 }
                 shrunk = pane.rows < old_rows;
-                if (offset > 0) reach.set(if (offset > pane.sb_count) .scrolled_past_history else .while_scrolled, true);
-                try std.testing.expectEqual(@min(offset, pane.sb_count), pane.scroll_offset);
+                if (offset > 0) reach.set(if (offset > pane.sbCount()) .scrolled_past_history else .while_scrolled, true);
+                try std.testing.expectEqual(@min(offset, pane.sbCount()), pane.scroll_offset);
                 if (step == .alt) pane.feedVt("\x1b[?1049l", 0);
             },
         }
-        try std.testing.expect(pane.sb_count < vt_pane.SCROLLBACK_LINES);
+        try std.testing.expect(pane.sbCount() < vt_pane.SCROLLBACK_LINES);
         const text = try pane.scrollbackText(gpa);
         defer gpa.free(text);
         var n: usize = 0;
@@ -2767,7 +3077,7 @@ fn resizeCursorCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArr
     @memcpy(old_cells[0..cols], pane.cells[@as(usize, target_cy) * cols ..][0..cols]);
     var old_txt_buf: [256]u8 = undefined;
     const old_txt = trimRowText(&pane, target_cy, &old_txt_buf);
-    const sb_before = pane.sb_count;
+    const sb_before = pane.sbCount();
 
     const new_rows: u16 = rnd.intRangeAtMost(u16, 1, rows - 1);
     const change_width = rnd.boolean();
@@ -2784,10 +3094,10 @@ fn resizeCursorCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArr
     if (!change_width) {
         try std.testing.expectEqualSlices(sgtg2.TermCell, old_cells[0..cols], pane.cells[@as(usize, pane.cur.cy) * cols ..][0..cols]);
         if (with_sb) {
-            try std.testing.expect(pane.sb_count <= sb_before + target_cy);
+            try std.testing.expect(pane.sbCount() <= sb_before + target_cy);
             if (used_before -| new_rows > target_cy) reach.set(.cursor_above_content_height_shrink, true);
         } else {
-            try std.testing.expectEqual(@as(usize, 0), pane.sb_count);
+            try std.testing.expectEqual(@as(usize, 0), pane.sbCount());
             reach.set(.no_scrollback_shrink, true);
         }
     } else {
@@ -2815,7 +3125,7 @@ fn resizeCursorCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArr
         const grow_rows: u16 = rows + rnd.intRangeAtMost(u16, 1, 10);
         try p_h.resizeGrid(gpa, cols, grow_rows);
         try p_wh.resizeGrid(gpa, cols + 1, grow_rows);
-        try std.testing.expectEqual(p_h.sb_count, p_wh.sb_count);
+        try std.testing.expectEqual(p_h.sbCount(), p_wh.sbCount());
         try std.testing.expectEqual(p_h.cur.cy, p_wh.cur.cy);
         try std.testing.expectEqual(p_h.cur.cx, p_wh.cur.cx);
         var buf_h: [4096]u8 = undefined;

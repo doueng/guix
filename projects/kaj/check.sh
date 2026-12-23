@@ -267,6 +267,9 @@ fi
 echo '== 6. kaj reload hands the daemon to another build, shells and scrollback intact (test/reload_e2e.bb)'
 KAJ_BIN="$PWD/zig-out/bin/kaj" snabb test/reload_e2e.bb
 
+echo '== 6b. One server per session, however many start and however the last one ended (test/lock_e2e.bb)'
+KAJ_BIN="$PWD/zig-out/bin/kaj" snabb test/lock_e2e.bb
+
 echo '== 7. Kaj comes back on a restarted segel with the same shells (test/segel_restart_e2e.bb, headless segels)'
 if command -v segel >/dev/null; then
   KAJ_BIN="$PWD/zig-out/bin/kaj" timeout 400 snabb test/segel_restart_e2e.bb

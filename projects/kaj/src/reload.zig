@@ -1,6 +1,6 @@
 //! Zero-downtime `kaj server --exec-reload` state serialization and restoration via memfd.
 //!
-//! Preserves `listen_fd`, tab strip, pane metadata, PTY/native/slab/wake/input fds,
+//! Preserves `listen_fd`, `lock_fd`, tab strip, pane metadata, PTY/native/slab/wake/input fds,
 //! primary + alt screens, soft-wrap flags, scrollback history, and structured values
 //! across `execve("/proc/self/exe", ...)`.
 const std = @import("std");
@@ -10,6 +10,7 @@ const limits = @import("limits.zig");
 const tabs = @import("tabs_malm.zig");
 const vt = @import("vt_malm.zig");
 const vt_pane = @import("vt_pane.zig");
+const scrollback = @import("scrollback.zig");
 const osc7577 = @import("osc7577.zig");
 const lifecycle = @import("lifecycle_core_malm.zig");
 
@@ -68,6 +69,7 @@ pub const ReloadHeader = extern struct {
     abi: u64 = 0,
     generation: u32 = 0,
     listen_fd: i32 = -1,
+    lock_fd: i32 = -1,
     next_pane_id: u32 = 1,
     strip_count: u32 = 0,
     strip_active: u32 = 0,
@@ -189,6 +191,7 @@ pub const ReloadPaneRecord = extern struct {
 
 pub const ReloadResult = struct {
     listen_fd: i32,
+    lock_fd: i32,
     next_pane_id: u32,
     pane_count: usize,
     generation: u32,
@@ -231,9 +234,10 @@ fn readExactFd(fd: i32, out: []u8) !void {
     }
 }
 
-/// Set or clear `FD_CLOEXEC` on `listen_fd` and all open pane descriptors.
-pub fn setFdsCloexec(listen_fd: i32, panes: []const vt_pane.Pane, enable: bool) void {
+/// Set or clear `FD_CLOEXEC` on `listen_fd`, `lock_fd` and all open pane descriptors.
+pub fn setFdsCloexec(listen_fd: i32, lock_fd: i32, panes: []const vt_pane.Pane, enable: bool) void {
     setCloexec(listen_fd, enable);
+    setCloexec(lock_fd, enable);
     for (panes) |*p| {
         if (!p.used) continue;
         setCloexec(p.pty_master_fd, enable);
@@ -250,6 +254,7 @@ pub fn setFdsCloexec(listen_fd: i32, panes: []const vt_pane.Pane, enable: bool) 
 /// scrollback history, and structured values into an anonymous memfd positioned at offset 0.
 pub fn serializeToMemfd(
     listen_fd: i32,
+    lock_fd: i32,
     next_pane_id: u32,
     generation: u32,
     strip: *const tabs.TabStrip,
@@ -273,6 +278,7 @@ pub fn serializeToMemfd(
         .abi = ABI,
         .generation = generation,
         .listen_fd = listen_fd,
+        .lock_fd = lock_fd,
         .next_pane_id = next_pane_id,
         .strip_count = @intCast(strip.count),
         .strip_active = @intCast(strip.active),
@@ -294,7 +300,7 @@ pub fn serializeToMemfd(
         if (p.mode_report_visibility) mode_bits |= 1 << 5;
         if (p.mode_inband_resize) mode_bits |= 1 << 6;
 
-        const sb_n: usize = if (p.scrollback != null) p.sb_count else 0;
+        const sb_n = p.sbCount();
         const val_len: usize = if (p.last_value_edn) |v| v.len else 0;
 
         const rec: ReloadPaneRecord = .{
@@ -353,20 +359,13 @@ pub fn serializeToMemfd(
         if (p.alt_cells.len > 0) try writeAllFd(fd, std.mem.sliceAsBytes(p.alt_cells));
         if (p.row_wrapped.len > 0) try writeAllFd(fd, std.mem.sliceAsBytes(p.row_wrapped));
 
-        if (sb_n > 0) {
-            const sb = p.scrollback.?;
-            for (0..sb_n) |ri| {
-                const dist = sb_n - ri;
-                const sb_idx = (p.sb_head + vt_pane.SCROLLBACK_LINES - dist) % vt_pane.SCROLLBACK_LINES;
-                const rlen: u16 = if (p.sb_row_lens) |lens| @min(lens[sb_idx], @as(u16, vt_pane.SCROLLBACK_MAX_COLS)) else @min(p.cols, @as(u16, vt_pane.SCROLLBACK_MAX_COLS));
-                const wr: u8 = if (p.sb_wrapped) |sw| (if (sw[sb_idx]) 1 else 0) else 0;
-                const meta = [4]u8{ @truncate(rlen & 0xFF), @truncate(rlen >> 8), wr, 0 };
-                try writeAllFd(fd, &meta);
-                if (rlen > 0) {
-                    const row_slice = sb[sb_idx * vt_pane.SCROLLBACK_MAX_COLS .. sb_idx * vt_pane.SCROLLBACK_MAX_COLS + rlen];
-                    try writeAllFd(fd, std.mem.sliceAsBytes(row_slice));
-                }
-            }
+        var row_buf: scrollback.RowBuf = undefined;
+        for (0..sb_n) |ri| {
+            const row = p.scrollback.?.read(ri, &row_buf);
+            const rlen: u16 = @intCast(row.cells.len);
+            const meta = [4]u8{ @truncate(rlen), @truncate(rlen >> 8), @intFromBool(row.wrapped), 0 };
+            try writeAllFd(fd, &meta);
+            try writeAllFd(fd, std.mem.sliceAsBytes(row.cells));
         }
 
         if (p.last_value_edn) |v| {
@@ -490,7 +489,7 @@ pub fn deserializeFromFd(
 
         p.enableScrollback(gpa);
         if (rec.sb_count > 0) {
-            var tmp_row: [vt_pane.SCROLLBACK_MAX_COLS]sgtg2.TermCell = undefined;
+            var tmp_row: scrollback.RowBuf = undefined;
             for (0..rec.sb_count) |_| {
                 var meta: [4]u8 = undefined;
                 try readExactFd(state_fd, &meta);
@@ -503,7 +502,7 @@ pub fn deserializeFromFd(
                 p.pushScrollbackRow(tmp_row[0..rlen], wr);
             }
         }
-        p.scroll_offset = @min(rec.scroll_offset, p.sb_count);
+        p.scroll_offset = @min(rec.scroll_offset, p.sbCount());
 
         if (rec.last_value_len > 0) {
             const val_buf = try gpa.alloc(u8, rec.last_value_len);
@@ -537,10 +536,11 @@ pub fn deserializeFromFd(
         restored += 1;
     }
 
-    setFdsCloexec(hdr.listen_fd, panes_out, true);
+    setFdsCloexec(hdr.listen_fd, hdr.lock_fd, panes_out, true);
 
     return .{
         .listen_fd = hdr.listen_fd,
+        .lock_fd = hdr.lock_fd,
         .next_pane_id = hdr.next_pane_id,
         .pane_count = restored,
         .generation = hdr.generation,
