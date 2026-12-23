@@ -93,7 +93,7 @@
         ws (get-in st [:windows id :ws])]
     (or (some (fn [[tab {:keys [tiled]}]]
                 (when (some #{id} (cons tab tiled)) (into [tab] tiled)))
-              (get-in st [:ws-rex-tabs ws :layouts]))
+              (get-in st [:ws-kaj-tabs ws :layouts]))
         [id])))
 
 (defn- last-pane
