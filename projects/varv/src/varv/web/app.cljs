@@ -362,6 +362,7 @@
           (re-matches #"jj(/.*)?" h) [:jj (subs h 2)]
           (re-matches #"term(/.*)?" h) [:term (subs h 4)]
           (= h "docs") [:docs]
+          (= h "heavy") [:heavy]
           (= h "laptop") [:laptop]
           (str/starts-with? h "doc/") [:doc (js/decodeURIComponent (subs h 4))]
           :else [:inbox])))
@@ -776,6 +777,7 @@
    {:view :router :label "Router" :icon [[:rect {:x 3 :y 4 :width 18 :height 16}] [:path {:d "M12 4v16"}]]}
    {:view :docs :label "Docs" :icon [[:path {:d "M4 6h16M4 12h16M4 18h10"}]]}
    {:view :jj :label "jj" :note "Changes in every repo"}
+   {:view :heavy :label "Heavy" :note "Heavy jobs running and waiting, here and on the builder"}
    {:view :laptop :label "Laptop" :note "Uptime and reboot"}])
 
 (defn- place-link
@@ -1212,6 +1214,113 @@
              (when (and machine (not can-reboot)) [:p.muted "No root helper on this machine."])])
       [:p.muted "Without the page: " [:code.path "ssh asahi-guix touch /run/root-helper/requests/reboot"]]]]))
 
+;; Every change to the heavy-job queues names its item by id, so one made on an
+;; old page is refused rather than done to another item.
+
+(defonce heavy-asking (atom false))
+
+(def heavy-ms
+  "How old the shown queues may grow. Reading them walks /proc, so not every tick."
+  3500)
+
+(defn- sync-heavy! []
+  (when-not @heavy-asking
+    (reset! heavy-asking true)
+    (-> (request "/api/heavy" {})
+        (.then #(swap! state assoc :heavy % :heavy-at (js/Date.now) :heavy-error nil))
+        (.catch (fn [e] (swap! state assoc :heavy-error (.-message e))))
+        (.finally #(reset! heavy-asking false)))))
+
+(defn- change-heavy! [verb body]
+  (swap! state assoc :heavy-busy true :heavy-open nil :heavy-refused nil)
+  (-> (request (str "/api/heavy/" verb) {:method "POST" :headers {"Content-Type" "application/json"}
+                                         :body (js/JSON.stringify (clj->js body))})
+      (.catch (fn [e] (swap! state assoc :heavy-refused (.-message e))))
+      (.then #(request "/api/heavy" {}))
+      (.then #(swap! state assoc :heavy %))
+      (.catch (fn [e] (swap! state assoc :heavy-error (.-message e))))
+      (.finally #(swap! state assoc :heavy-busy false))))
+
+(defn- span-text [ms]
+  (let [s (js/Math.floor (/ (max 0 ms) 1000)) m (quot s 60)]
+    (cond (< s 60) (str s "\u00a0s")
+          (< m 60) (str m "\u00a0min")
+          :else (str (quot m 60) "\u00a0h " (rem m 60) "\u00a0min"))))
+
+(defn- gb [mb] (str (.toFixed (/ mb 1024) 1) "\u00a0GB"))
+
+(defn- heavy-item
+  "IT in the queue PLACE; ACTIONS, its buttons, show once it is tapped open."
+  [{:keys [heavy-open]} now place number {:keys [id thread title who cmd since-ms rss-kb] :as it} actions]
+  (let [k (str place "/" (or id who))
+        open? (and (seq actions) (= k heavy-open))]
+    [:li.heavy-item {:replicant/key k :class (when open? "open")}
+     [:button.heavy-row {:type "button" :aria-expanded (str open?) :disabled (empty? actions)
+                         :on {:click #(swap! state assoc :heavy-open (when-not open? k))}}
+      [:span.heavy-n (or number "▶")]
+      [:span.heavy-what
+       [:b (or title who)]
+       [:code (or cmd "?")]
+       [:small (str/join " · " (remove nil? [thread who (when since-ms (str (if number "waited " "running ") (span-text (- now since-ms))))
+                                              (when (and rss-kb (pos? rss-kb)) (gb (/ rss-kb 1024)))
+                                              (when-not (or id (nil? number)) "cannot be changed")]))]]]
+     (when open?
+       [:div.heavy-actions actions
+        (when thread [:a.heavy-act (place-link (keyword thread)) thread])])]))
+
+(defn- heavy-act [{:keys [heavy-busy]} label verb body & [class]]
+  [:button.heavy-act {:type "button" :class class :disabled heavy-busy :replicant/key label
+                      :on {:click #(change-heavy! verb body)}}
+   label])
+
+(defn- heavy-place [s now {:keys [place label running waiting]}]
+  (let [ids (vec (keep :id waiting))
+        move (fn [text id before] (heavy-act s text "move" {:place place :id id :before before}))]
+    [:section.heavy-place {:replicant/key place}
+     [:h2 label [:small (str (count running) " running, " (count waiting) " waiting")]]
+     (if (or (seq running) (seq waiting))
+       [:ol
+        (for [{:keys [id] :as it} running]
+          (heavy-item s now place nil it
+                      (when id (list (heavy-act s "Stop this job" "stop" {:place place :id id} "danger")))))
+        (map-indexed
+         (fn [n {:keys [id] :as it}]
+           (let [i (.indexOf ids id)]
+             (heavy-item s now place (inc n) it
+                         (when id
+                           (remove nil? [(when (pos? i) (move "First" id (first ids)))
+                                         (when (pos? i) (move "Up" id (get ids (dec i))))
+                                         (when (< i (dec (count ids))) (move "Down" id (get ids (+ i 2))))
+                                         (heavy-act s "Cancel" "cancel" {:place place :id id} "danger")])))))
+         waiting)]
+       [:p.muted "Nothing runs or waits."])]))
+
+(defn- heavy-view [{:keys [heavy heavy-error heavy-refused live] :as s}]
+  (let [{:keys [now places builds builder expected-ms mem-available-mb second-min-mb screenshots controller-error]} heavy
+        laptop (first places)]
+    [:div.shell.heavy
+     [:header.masthead [:button.back {:type "button" :on {:click #(back!)}} "‹ Inbox"] [:h1 "Heavy"]
+      (live-view live)]
+     [:main.thread
+      (when heavy-refused [:p.reboot-phase.error {:role "alert"} heavy-refused])
+      (when heavy-error [:p.reboot-phase.error heavy-error])
+      (when controller-error [:p.muted "Threads are unknown: " controller-error])
+      (if-not heavy
+        (when-not heavy-error [:p.empty "Loading"])
+        (list
+         (for [p places] (heavy-place s now p))
+         (when (seq builds)
+           [:section.heavy-place {:replicant/key "builds"}
+            [:h2 "Guix builds using the builder"]
+            [:ol (for [b builds] (heavy-item s now "builds" nil b nil))]])
+         [:p.muted {:replicant/key "laptop-note"}
+          (when (and expected-ms (seq (:running laptop))) (str "A new laptop job waits about " (span-text expected-ms) ". "))
+          (when mem-available-mb (str (gb mem-available-mb) " of memory is free; a second job starts beside the first from " (gb second-min-mb) ". "))
+          (when (:holder screenshots) (str "A screenshot is being taken, " (:waiting screenshots) " waiting."))]
+         [:p.muted {:replicant/key "builder-note"}
+          "guix-builder: " (if (:error builder) (:error builder) (str "load " (or (:load builder) "?") ", " (or (:disk builder) "?") " free"))
+          (when (:age-s builder) (str ", " (span-text (* 1000 (:age-s builder))) " ago")) "."]))]]))
+
 (defn- place-view [{:keys [view] :as s}]
   (case (first view)
     :session (session-view s)
@@ -1220,6 +1329,7 @@
     :term (lazy-view s :term "Term")
     :docs (docs-view s)
     :doc (doc-view s (second view))
+    :heavy (heavy-view s)
     :laptop (laptop-view s)
     (let [id (open-thread s)]
       [:div.app {:class (when id "show-detail")}
@@ -1311,6 +1421,9 @@
     (let [{:keys [view live inbox-at reboot]} @state]
       (when (or (= :laptop (first view)) (#{"asked" "down"} (:phase reboot)))
         (sync-machine!))
+      (when (and (= :heavy (first view)) (not (:heavy-busy @state))
+                 (> (- (js/Date.now) (:heavy-at @state 0)) heavy-ms))
+        (sync-heavy!))
       (when (or (= :session (first view)) (not live))
         (when (or (#{:session :router} (first view)) (> (- (js/Date.now) (or inbox-at 0)) fallback-ms))
           (reset! syncing true)
@@ -1336,6 +1449,7 @@
                    (some-> (second view) sync-conversation!))
       :router (do (to-bottom!) (sync-conversation! router-id))
       :docs (sync-docs!)
+      :heavy (do (swap! state dissoc :heavy-open :heavy-refused) (sync-heavy!))
       :laptop (sync-machine!)
       :doc (when-not (:docs @state) (sync-docs!))
       :jj (if-let [f (get-in @lazy [:jj :route!])] (f (second view)) (load-lazy! :jj))

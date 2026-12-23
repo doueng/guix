@@ -22,26 +22,16 @@
   ;; slurp reads procfs files as empty, since they report size 0.
   (try (String. (fs/read-all-bytes path)) (catch Exception _ nil)))
 
-(defn holder-label
-  "The holder file's line, `WHO: COMMAND since HH:MM:SS, pid N`, as {:who :cmd :pid}."
-  [line]
-  (when-let [[_ who cmd pid] (some->> line str/trim (re-find #"^([^:]+): (.*) since \S+, pid (\d+)$"))]
-    {:who who :cmd cmd :pid (parse-long pid)}))
-
-(defn- stat [pid]
-  (when-let [s (proc-text (str "/proc/" pid "/stat"))]
-    (str/split (subs s (+ 2 (str/last-index-of s ")"))) #"\s+")))
-
 (def ^:private boot-ms
   (delay (some->> (proc-text "/proc/stat") (re-find #"(?m)^btime (\d+)") second parse-long (* 1000))))
 
 (defn- started-ms
   "When PID started, in epoch ms (clock ticks of 10 ms)."
   [pid]
-  (when-let [ticks (some-> (stat pid) (nth 19 nil) parse-long)]
+  (when-let [ticks (some-> (heavy/proc-stat pid) (nth 19 nil) parse-long)]
     (some-> @boot-ms (+ (* 10 ticks)))))
 
-(defn- parent [pid] (some-> (stat pid) (nth 1 nil) parse-long))
+(defn- parent [pid] (some-> (heavy/proc-stat pid) (nth 1 nil) parse-long))
 
 (defn- environ [pid]
   (some->> (proc-text (str "/proc/" pid "/environ"))
@@ -76,7 +66,7 @@
   [pid]
   (let [pids (tree pid)
         rss (reduce + 0 (keep #(some->> (proc-text (str "/proc/" % "/status")) (re-find #"VmRSS:\s+(\d+)") second parse-long) pids))
-        ticks (reduce + 0 (keep #(when-let [s (stat %)] (+ (parse-long (nth s 11)) (parse-long (nth s 12)))) pids))
+        ticks (reduce + 0 (keep #(when-let [s (heavy/proc-stat %)] (+ (parse-long (nth s 11)) (parse-long (nth s 12)))) pids))
         age-ms (some->> (started-ms pid) (- (System/currentTimeMillis)))]
     {:rss-kb rss :cpu (when (and age-ms (pos? age-ms)) (/ (* 1000.0 ticks) age-ms))}))
 
@@ -208,43 +198,49 @@
 
 (defn snapshot
   "Everything varv queue shows, read now. BUILDER? refreshes guix-builder's
-  status in the background when stale."
-  [& {:keys [builder?] :or {builder? true}}]
+  status in the background when stale. Without ALL? it leaves out what takes
+  seconds on a loaded laptop, for the phone's tab, which asks every 2 s: the
+  other jobs, the builder's name, earlyoom's kills and, while nothing is
+  offloaded, the guix builds."
+  [& {:keys [builder? all?] :or {builder? true all? true}}]
   (let [now (System/currentTimeMillis)
-        guix (future (run-guix-processes))
+        offloads (offload-sessions)
+        guix (future (when (or all? (pos? offloads)) (run-guix-processes)))
         lock (heavy/lock-file)
-        {:keys [holder]} (heavy/queue-now lock)
-        waiters (heavy/heavy-waiters lock)
         light-lock (heavy/light-lock-file lock)
         light (heavy/queue-now light-lock)
         second-lock (heavy/second-lock-file lock)
         second (heavy/queue-now second-lock)
         {:keys [threads health] :as ctl} (controller)
         thread-of (into {} (keep (fn [t] (when (:worker t) [(:worker t) (:id t)]))) threads)
-        offloads (offload-sessions)
-        label (when holder (holder-label (proc-text (heavy/holder-file lock))))
+        title-of (into {} (map (juxt :id :title)) threads)
         entry (fn [pid cmd]
                 (let [{:keys [worker job job-base]} (owner pid)
                       cmd (or (read-cmd job-base) cmd)]
-                  {:pid pid :worker worker :thread (thread-of worker) :job job :cmd cmd
+                  {:pid pid :worker worker :thread (thread-of worker) :title (title-of (thread-of worker)) :job job :cmd cmd
                    :since-ms (started-ms pid)}))
-        holder (when holder
-                 (let [pid (or (:pid label) holder)
-                       e (entry pid (:cmd label))]
-                   (merge e (usage pid) {:who (:who label) :where (guix-where (:cmd e) offloads)
-                                          :since-ms (fs/file-time->millis (fs/last-modified-time (heavy/holder-file lock)))})))
-        waiters (mapv #(entry % nil) waiters)
-        queued (into #{} (keep :job) (cons holder waiters))
-        jobs (vec (for [[w {:keys [jobs]}] (sort-by key health)
+        places (vec (for [{:keys [place label lock]} (heavy/places)]
+                      {:place place :label label
+                       :running (vec (for [{:keys [pid cmd] :as r} (heavy/running lock)
+                                           :let [e (entry pid cmd)]]
+                                       (merge e (usage pid) (dissoc r :cmd) {:where (guix-where (:cmd e) offloads)})))
+                       :waiting (vec (for [{:keys [pid text] :as w} (heavy/waiting lock)
+                                           :let [[_ who cmd] (some->> text (re-find #"(?s)^([^:]+): (.*)$"))]]
+                                       (merge (entry pid cmd) (when who {:who who}) (select-keys w [:id :since-ms]))))}))
+        laptop (first places)
+        holder (some #(when (= 1 (:lane %)) %) (:running laptop))
+        waiters (:waiting laptop)
+        queued (into #{} (comp (mapcat (juxt :running :waiting)) cat (keep :job)) places)
+        jobs (vec (for [[w {:keys [jobs]}] (when all? (sort-by key health))
                         {:keys [id pid state] :as job} jobs
                         :when (and (= :running state) (not (queued id)) (process/matches? job))
                         :let [e (entry pid nil)]]
                     (merge e {:worker w :thread (thread-of w) :job id} (usage pid))))
         sessions (mapv (fn [{:keys [client cmd] :as s}]
                          (let [{:keys [worker]} (some-> client owner)]
-                           (assoc s :worker worker :thread (thread-of worker) :where (guix-where cmd offloads))))
+                           (assoc s :worker worker :thread (thread-of worker) :title (title-of (thread-of worker)) :where (guix-where cmd offloads))))
                        (guix-sessions @guix))]
-    {:now now :holder holder :waiters waiters :jobs jobs :guix sessions :offloads offloads
+    {:now now :holder holder :waiters waiters :places places :jobs jobs :guix sessions :offloads offloads
      :expected (heavy/estimate {:durations (heavy/hold-history) :ahead (count waiters)
                                 :elapsed-ms (some->> (:since-ms holder) (- now))})
      :second {:holder (when (:holder second) (some-> (proc-text (heavy/holder-file second-lock)) str/trim))
@@ -252,9 +248,9 @@
      :light {:holder (when (:holder light) (some-> (proc-text (heavy/holder-file light-lock)) str/trim))
              :waiting (count (:waiters light))}
      :controller-error (:error ctl)
-     :builder (cond-> (builder builder?) builder? (assoc :name (builder-name)))
+     :builder (cond-> (builder builder?) (and builder? all?) (assoc :name (builder-name)))
      :machine (assoc (sessions/machine)
-                     :earlyoom-recent (earlyoom-recent (try (slurp sessions/earlyoom-kills-log) (catch Exception _ nil)) now))}))
+                     :earlyoom-recent (earlyoom-recent (try (when all? (slurp sessions/earlyoom-kills-log)) (catch Exception _ nil)) now))}))
 
 (defn- dur [ms]
   (if-not ms "?"
@@ -285,7 +281,7 @@
 
 (defn render
   "The snapshot S as the text varv queue prints."
-  [{:keys [now holder waiters jobs guix offloads builder machine controller-error expected light second]}]
+  [{:keys [now holder waiters places jobs guix offloads builder machine controller-error expected light second]}]
   (let [{:keys [mem-available-mb mem-total-mb swap-used-mb earlyoom-recent]} machine]
     (str/join
      "\n"
@@ -310,6 +306,13 @@
         [(table ["#" "WHO" "JOB" "WAITED" "COMMAND"]
                 (map-indexed (fn [i w] [(str (inc i)) (who w) (or (:job w) "-") (dur (some->> (:since-ms w) (- now))) (cut (:cmd w) 60)])
                              waiters))])
+      (mapcat (fn [{:keys [label running waiting]}]
+                (when (or (seq running) (seq waiting))
+                  ["" (str "QUEUE FOR " (str/upper-case label) "  " (count running) " running, " (count waiting) " waiting")
+                   (table ["#" "WHO" "FOR" "COMMAND"]
+                          (concat (for [r running] ["-" (who r) (dur (some->> (:since-ms r) (- now))) (cut (:cmd r) 60)])
+                                  (map-indexed (fn [i w] [(str (inc i)) (who w) (dur (some->> (:since-ms w) (- now))) (cut (:cmd w) 60)]) waiting)))]))
+              (rest places))
       ["" (str "SCREENSHOT SLOT  " (if (:holder light) (str "held by " (:holder light)) "free")
                 ", " (or (:waiting light) 0) " waiting")]
       ["" (str "OTHER RUNNING JOBS  " (count jobs))]
@@ -330,6 +333,35 @@
                    (or mem-available-mb "?") (or mem-total-mb "?") (or swap-used-mb "?") (count earlyoom-recent))]
       (when-let [k (last earlyoom-recent)] [(str "  last kill: " k)])
       (when controller-error ["" (str "controller: " controller-error "; Workers and threads unknown")])))))
+
+(defn phone-view
+  "What the phone's Heavy tab shows of the snapshot S."
+  [{:keys [now places expected second light machine builder guix controller-error]}]
+  (let [item (fn [{:keys [worker who pid cmd] :as e}]
+               (assoc (select-keys e [:id :thread :title :since-ms :lane :rss-kb :cpu])
+                      :who (or worker who (str "pid " pid)) :cmd (some-> cmd (cut 300))))]
+    {:now now
+     :places (for [p places] (-> (select-keys p [:place :label])
+                                 (assoc :running (map item (:running p)) :waiting (map item (:waiting p)))))
+     :expected-ms (:ms expected) :second-min-mb (:min-mb second) :mem-available-mb (:mem-available-mb machine)
+     :screenshots light :builder (select-keys builder [:load :disk :error :age-s])
+     :builds (for [g guix :when (not= "local" (:where g))] (assoc (item (assoc g :pid (:client g))) :where (:where g)))
+     :controller-error controller-error}))
+
+(defn act!
+  "Change a queue as the person asked: VERB is :move (ID right before BEFORE, or
+  last), :cancel (a waiter) or :stop (a running command). Throws ex-info with
+  :error :bad-request, :no-place or :gone."
+  [verb {:keys [place id before]}]
+  (let [lock (some #(when (= place (:place %)) (:lock %)) (heavy/places))]
+    (cond (not (and (string? id) (or (nil? before) (string? before))))
+          (throw (ex-info "Name the item by its id" {:error :bad-request}))
+          (nil? lock) (throw (ex-info (str "No queue " place) {:error :no-place})))
+    (case verb
+      :move (heavy/move! lock id before)
+      :cancel (heavy/cancel! lock id)
+      :stop (heavy/stop! lock id))
+    nil))
 
 (defn -main
   "varv queue [--watch [SECONDS]]"

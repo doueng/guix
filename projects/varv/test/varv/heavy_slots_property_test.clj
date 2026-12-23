@@ -3,8 +3,9 @@
   is free, the second only while the first is held, the second is free and
   MemAvailable reaches the threshold, and otherwise waits and times out; a
   waiter takes the second slot once memory frees up. Waiters run in the order
-  they came. How long a job and a wf gate wait before giving up. Real flock(1)
-  holders and real bash wrappers, with the meminfo file drawn per case."
+  they came, or in the order the person put them, and one the person cancels
+  never starts. How long a job and a wf gate wait before giving up. Real
+  flock(1) holders and real bash wrappers, with the meminfo file drawn per case."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.string :as str]
@@ -154,32 +155,45 @@
     :end (gen/tuple (gen/return :end) (gen/elements [:oldest :newest]))
     :kill (gen/tuple (gen/return :kill) (gen/choose 0 3))
     :room (gen/tuple (gen/return :room) gen/boolean)
+    :move (gen/tuple (gen/return :move) (gen/choose 0 4) (gen/choose 0 4))
+    :cancel (gen/tuple (gen/return :cancel) (gen/choose 0 4))
+    :contest (gen/return [:contest])
+    :stop (gen/tuple (gen/return :stop) (gen/elements [:oldest :newest]))
+    :stale (gen/tuple (gen/return :stale) (gen/elements [:move :move-before :cancel :stop]))
     :linger (gen/return [:linger])))
 
 (defn- gen-queue-case
   "Commands for one queue: a job arrives, the oldest or newest running job ends,
   the Nth waiter is killed, memory opens or closes for a second job, or the
   waiters wait past the 2 s after which the first in line tries the slots
-  again. Which commands occur and how often is drawn per case; it starts with
+  again. The person moves the Nth waiter before the Mth, or last, cancels the
+  Nth, stops a running job, cancels the first in line just as a slot frees
+  for it, or, on an old page, does one of these to a job that
+  is gone. Which commands occur and how often is drawn per case; it starts with
   all the jobs memory allows running and a few waiting, since an empty queue
   has no order. :race before an arrival makes it arrive without letting the
   queue settle first.
   AIM, when given, is a command to run first, while those few still wait."
   [aim]
-  (gen/let [active (gen/not-empty (gen/set (gen/elements [:arrive :race :end :kill :room :linger])))
+  (gen/let [active (gen/not-empty (gen/set (gen/elements [:arrive :race :end :kill :room :linger :move :cancel :contest :stop :stale])))
             weights (gen/vector (gen/choose 1 5) (count active))
-            waiting (gen/choose 1 4)
+            waiting (gen/choose (if (= :move aim) 2 1) 4)
             room (gen/frequency [[3 (gen/return false)] [1 (gen/return true)]])
-            aimed (if aim (gen/vector (gen-queue-command aim) 1) (gen/return []))
+            aimed (case aim
+                    nil (gen/return [])
+                    ;; Drawn blind, most moves leave the queue as it was.
+                    :move (gen/fmap (fn [[from to]] [[:move from to]])
+                                    (gen/such-that #(apply not= %) (gen/vector (gen/choose 0 (dec waiting)) 2) 100))
+                    (gen/vector (gen-queue-command aim) 1))
             steps (gen/vector
                    (gen/frequency (mapv (fn [w op] [w (gen-queue-command op)]) weights (vec active)))
                    0 7)]
     {:room room :steps (-> (vec (repeat (+ waiting (if room 2 1)) [:arrive])) (into aimed) (into steps))}))
 
 (def ^:private gen-queue-trial
-  "Six cases: one aimed at each command the property claims to reach that three
+  "Eleven cases: one aimed at each command the property claims to reach that three
   trials of random draws may leave out, and two free ones."
-  (apply gen/tuple (map gen-queue-case [:race :kill :room :linger nil nil])))
+  (apply gen/tuple (map gen-queue-case [:race :kill :room :linger :move :cancel :contest :stop :stale nil nil])))
 
 (defn- admit
   "The model: while the first in line may run, alone or beside one job with
@@ -191,8 +205,8 @@
 
 (defn- run-queue
   "Run CASE's commands on real wrappers and on the model, comparing who has
-  started each time the queue settles, then end every job in turn. Returns
-  {:seen labels}, with :bad when the two differ."
+  started, and who is listed as waiting, each time the queue settles, then end
+  every job in turn. Returns {:seen labels}, with :bad when the two differ."
   [{:keys [room steps]}]
   (let [tmp (str (fs/create-temp-dir {:prefix "heavy-order"}))
         file #(str (fs/path tmp %))
@@ -214,8 +228,16 @@
                  (let [want (set log)]
                    ;; A start the model does not allow never goes away, so stop there.
                    (patiently #(let [s (started)] (or (= want s) (not-every? want s))))
-                   (let [got (started)]
-                     (cond-> m (not= want got) (assoc :bad {:after step :want want :got got :queue (:queue m)})))))
+                   (let [got (started)
+                         listed (fn [] (mapv #(some-> (re-find #"(?<=^W)\d+" (str (:text %))) parse-long) (heavy/waiting lock)))]
+                     (cond (not= want got) (assoc m :bad {:after step :want want :got got :queue (:queue m)})
+                           ;; What the person sees is the order they will run in.
+                           (not (patiently #(= (:queue m) (listed)))) (assoc m :bad {:after step :queue (:queue m) :listed (listed)})
+                           :else m))))
+        id-of (fn [entries i] (some #(when (re-find (re-pattern (str "^W" i "\\b")) (str (or (:text %) (:who %)))) (:id %)) entries))
+        gone? (fn [f] (try (f) false (catch clojure.lang.ExceptionInfo e (= :gone (:error (ex-data e))))))
+        ;; The wrapper of a job the person took out ends by itself and says so.
+        told? (fn [i] (= 75 (:exit (deref (nth @procs i) 20000 nil))))
         arrive (fn [{:keys [n] :as m}]
                  (if (start! n)
                    (admit (-> m (update :n inc) (update :queue conj n)))
@@ -236,7 +258,49 @@
                           :linger (let [t0 (System/nanoTime)]
                                     (patiently #(> (- (System/nanoTime) t0) 2500000000))
                                     m)
-                          :kill (if-let [i (get queue arg)]
+                          :move (if-let [i (get queue arg)]
+                                 (let [others (filterv #(not= i %) queue)
+                                       at (min (nth command 2) (count others))
+                                       entries (heavy/waiting lock)]
+                                   (heavy/move! lock (id-of entries i) (some->> (get others at) (id-of entries)))
+                                   (when (not= i (get queue at)) (swap! seen conj :reordered))
+                                   (admit (assoc m :queue (-> (subvec others 0 at) (conj i) (into (subvec others at))))))
+                                 m)
+                         :cancel (if-let [i (get queue arg)]
+                                   (do (heavy/cancel! lock (id-of (heavy/waiting lock) i))
+                                       (cond-> (assoc m :queue (filterv #(not= i %) queue))
+                                         (not (told? i)) (assoc :bad {:never-told i})))
+                                   m)
+                         ;; Either side may win, so the model follows the answer:
+                         ;; cancelled means it never starts, gone that it did.
+                         :contest (let [{:keys [queue running]} m
+                                        i (first queue)
+                                        ender (peek running)]
+                                    (if-not (and i ender)
+                                      m
+                                      (let [id (id-of (heavy/waiting lock) i)
+                                            _ (release! (nth @procs ender))
+                                            m (assoc m :running (pop running))]
+                                        (if (gone? #(heavy/cancel! lock id))
+                                          (admit m)
+                                          (cond-> (admit (assoc m :queue (subvec queue 1)))
+                                            (not (told? i)) (assoc :bad {:cancelled-but-ran i}))))))
+                         :stop (let [running (:running m)]
+                                 (if-let [i (if (= :oldest arg) (first running) (peek running))]
+                                   (do (heavy/stop! lock (id-of (heavy/running lock) i))
+                                       (cond-> (admit (assoc m :running (filterv #(not= i %) running)))
+                                         (not (told? i)) (assoc :bad {:never-told i})))
+                                   m))
+                         :stale (let [live (some :id (heavy/waiting lock))
+                                      old "1000000000000-1"]
+                                  (cond-> m
+                                    (not (gone? #(case arg
+                                                   :move (heavy/move! lock old live)
+                                                   :move-before (heavy/move! lock (or live old) old)
+                                                   :cancel (heavy/cancel! lock old)
+                                                   :stop (heavy/stop! lock old))))
+                                    (assoc :bad {:changed-a-gone-job arg})))
+                         :kill (if-let [i (get queue arg)]
                                   (do (p/destroy-tree (nth @procs i))
                                       @(nth @procs i)
                                       (assoc m :queue (filterv #(not= i %) queue)))
@@ -255,8 +319,8 @@
         (run! deref @procs)
         (fs/delete-tree tmp)))))
 
-(deftest property-heavy-waiters-run-in-the-order-they-came
-  ;; A case is mostly waiting for 2 s polls, so a trial runs six at once.
+(deftest property-heavy-waiters-run-in-the-order-they-came-or-were-put
+  ;; A case is mostly waiting for 2 s polls, so a trial runs eleven at once.
   (props/check
    "heavy queue order" 3
    (prop/for-all [cases gen-queue-trial]
@@ -264,8 +328,43 @@
        (doseq [label (mapcat :seen results)] (props/reached! label))
        (not-any? :bad results)))
    :full 20
-   :reach #{:arrive :race :end :kill :room :linger :chose-among-waiters}
+   :reach #{:arrive :race :end :kill :room :linger :chose-among-waiters :move :reordered :cancel :contest :stop :stale}
    :explain (fn [cases] (keep :bad (pmap run-queue cases)))))
+
+(defn- stop-early
+  "Stop a job AFTER-MS into the wait for a memory cap that never comes, so before
+  its command has started, or just after on a slow machine. The command runs
+  until told to end: {:exit, nil when the job outlived the stop, :started?}.
+  The wrapper sees the cap in its cgroup with grep, which here never finds it,
+  since a check may itself run in the capped one."
+  [after-ms]
+  (let [tmp (str (fs/create-temp-dir {:prefix "heavy-early"}))
+        file #(str (fs/path tmp %))
+        lock (file "heavy.lock")
+        _ (fs/create-dirs (file "requests"))
+        _ (fs/create-dirs (file "bin"))
+        _ (spit (file "bin/grep") "#!/bin/sh\nexit 1\n")
+        _ (fs/set-posix-file-permissions (file "bin/grep") "rwxr-xr-x")
+        proc (p/process {:out :discard :err :discard :extra-env {"OBS_DIR" (file "obs") "PATH" (str (file "bin") ":" (System/getenv "PATH"))}} "bash" "-c"
+                        (heavy/wrap (str ": > " (file "started") "; cat") :who "W1" :lock lock :requests (file "requests")))
+        id #(:id (first (heavy/running lock)))]
+    (try
+      (patiently #(some? (id)))
+      (let [t0 (System/nanoTime)] (patiently #(>= (- (System/nanoTime) t0) (* 1000000 after-ms))))
+      (heavy/stop! lock (id))
+      {:exit (:exit (deref proc 20000 nil)) :started? (fs/exists? (file "started"))}
+      (finally (p/destroy-tree proc) @proc (fs/delete-tree tmp)))))
+
+(deftest property-a-job-stopped-before-its-command-starts-ends
+  (props/check
+   "heavy early stop" 2
+   (prop/for-all [waits (gen/fmap #(conj % 0) (gen/vector (gen/choose 0 2500) 3))]
+     (let [results (mapv deref (mapv #(future (stop-early %)) waits))]
+       (props/reached! :before-the-command (not-every? :started? results))
+       (every? #(= 75 (:exit %)) results)))
+   :full 10
+   :reach #{:before-the-command}
+   :explain (fn [waits] (mapv (juxt identity stop-early) waits))))
 
 (def ^:private self-check
   "A check.sh that takes the slot itself, as varv's own does."

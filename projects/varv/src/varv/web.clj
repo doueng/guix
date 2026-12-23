@@ -11,6 +11,7 @@
             [varv.jj :as jj]
             [varv.kaj :as kaj]
             [varv.machine :as machine]
+            [varv.queue :as queue]
             [varv.super.client :as super]
             [varv.super.host :as host]
             [varv.version :as version]
@@ -882,6 +883,25 @@
         :else (try (json-response 202 (assoc (machine/request-reboot!) :ok true))
                    (catch clojure.lang.ExceptionInfo e (json-response 503 {:error (ex-message e)})))))
 
+(defn- heavy-api
+  "/api/heavy: the heavy-job queues, and /api/heavy/move, cancel and stop, which
+  change them (varv.queue/act!)."
+  [{:keys [uri request-method] :as request}]
+  (let [verb ({"/api/heavy/move" :move "/api/heavy/cancel" :cancel "/api/heavy/stop" :stop} uri)
+        body (when (and verb (= :post request-method))
+               (try (json/parse-string (slurp (:body request)) true) (catch Exception _ nil)))]
+    (cond (and (= uri "/api/heavy") (= :get request-method)) (json-response 200 (queue/phone-view (queue/snapshot :all? false)))
+          (nil? verb) (json-response 404 {:error "Not found"})
+          (not= :post request-method) (json-response 405 {:error "Method not allowed"})
+          (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
+          (not (map? body)) (json-response 400 {:error "Bad JSON"})
+          :else (try (queue/act! verb body)
+                     (json-response 200 {:ok true})
+                     (catch clojure.lang.ExceptionInfo e
+                       (if-let [status ({:bad-request 400 :no-place 404 :gone 409} (:error (ex-data e)))]
+                         (json-response status {:error (ex-message e)})
+                         (throw e)))))))
+
 (defn handler
   "The app for the conversations under CONVERSATIONS, open to tailnet user OWNER,
   a function so that a slow Tailscale start does not stick. SUPER-DIR is the
@@ -907,6 +927,7 @@
                 (str/starts-with? uri "/api/jj/") (jj-api repos request)
                 (str/starts-with? uri "/api/kaj/") (kaj-api request)
                 (str/starts-with? uri "/api/machine") (machine-api request)
+                (str/starts-with? uri "/api/heavy") (heavy-api request)
                 (str/starts-with? uri "/api/") (api conversations super-dir request)
                 :else (or (asset request) (json-response 404 {:error "Not found"}))))
          (catch Throwable e

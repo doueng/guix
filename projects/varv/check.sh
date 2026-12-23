@@ -97,7 +97,7 @@
      (for [[label task] [["properties" "test:props"] ["tern e2e" "test:tern-e2e"]
                          ["tern in rex" "test:tern-rex-e2e"] ["popup e2e" "test:popup-e2e"]
                          ["jj tab e2e" "test:jj-e2e"] ["router view e2e" "test:router-e2e"]
-                         ["laptop view e2e" "test:laptop-e2e"] ["needs you e2e" "test:needs-you-e2e"]
+                         ["laptop view e2e" "test:laptop-e2e"] ["heavy tab e2e" "test:heavy-e2e"] ["needs you e2e" "test:needs-you-e2e"]
                          ["inbox keys e2e" "test:inbox-keys-e2e"] ["thumb reach e2e" "test:thumb-reach-e2e"] ["phone look e2e" "test:phone-look-e2e"] ["detail layout e2e" "test:detail-layout-e2e"] ["reconnect e2e" "test:reconnect-e2e"]]
            :when slow?]
        {:label label :argv ["snabb" task] :phase :alone})

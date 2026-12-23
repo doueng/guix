@@ -321,15 +321,19 @@
                                        (p/shell {:dir (:cwd st) :out :string :err :string :continue true}
                                                 "timeout" (str limit) "sh" "-c" cmd))
               timed-out? (= 124 exit)
-              ;; The slot wrapper gave up waiting, so the check never ran: the gate
-              ;; is pending, which records the attest without spending a visit.
-              queued? (and (or heavy? self?) (= heavy/timeout-exit exit) (str/includes? (str err) "varv: gave up after "))
+              ;; The slot wrapper gave up waiting, or the person took the check out
+              ;; of the queue, so it has no result: the gate is pending, which
+              ;; records the attest without spending a visit.
+              cancelled? (str/includes? (str err) heavy/cancelled-line)
+              queued? (and (or heavy? self?) (= heavy/timeout-exit exit)
+                           (or cancelled? (str/includes? (str err) "varv: gave up after ")))
               text (str out err (when timed-out? (str "\ntimed out after " limit "s")))
               res (cond-> {:index i :kind :command :cmd cmd :exit exit :evidence evidence :sha256 (sha256 text)
                            :timed-out? timed-out?
                            :pass? (and (not timed-out?) (not queued?)
                                        (if (= :zero (get gate :expect :zero)) (zero? exit) (not (zero? exit))))}
-                    queued? (assoc :queued? true :pending? true))]
+                    queued? (assoc :queued? true :pending? true)
+                    (and queued? cancelled?) (assoc :cancelled? true))]
           (when (and cacheable? (:pass? res) fp-before (= fp-before (tree-fingerprint dir)))
             (check-cache-store! dir cmd out err fp-before))
           (spit evidence (str "$ " cmd "\n" text "\nexit " exit "\n"))
@@ -798,6 +802,7 @@
 (defn describe-gate [g]
   (case (:kind g)
     :command (cond (:skipped? g) "optional check skipped, none given at start"
+                   (:cancelled? g) (str "`" (:cmd g) "` has no result: the person cancelled it from the heavy queue, so no visit was spent; ask before you attest again (" (:evidence g) ")")
                    (:queued? g) (str "`" (:cmd g) "` queued: it gave up waiting for the heavy-job slot and did not run, so no visit was spent; attest again (" (:evidence g) ")")
                    (:detail g) (:detail g)
                    (:timed-out? g) (str "`" (:cmd g) "` timed out, output in " (:evidence g))

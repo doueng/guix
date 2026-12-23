@@ -16,9 +16,14 @@
   environment, so a heavy command it starts, such as bb test under make
   test, runs at once instead of waiting for its own parent.
 
-  Heavy waiters are served in the order they came. They queue in the kernel
-  for a third lock, the ticket (ticket-file); only its holder, the first in
-  line, tries the two slots, and it passes the ticket on once it has one."
+  Heavy waiters are served in the order they came, unless the person changed
+  it (move!). Each keeps a file in waiters-dir while it waits, and those files
+  are the queue: unlinking one cancels its waiter (cancel!). A third lock, the
+  ticket (ticket-file), lets one waiter at a time try the two slots; one that
+  gets it with a live waiter ahead gives it back.
+
+  The laptop's queue is one of the places a heavy command runs; the builder's
+  is the same machinery over another lock (places)."
   (:require [babashka.fs :as fs]
             [varv.sysenv :as sysenv]
             [clojure.string :as str]))
@@ -34,8 +39,14 @@
   [& {:keys [job?]}]
   (or (some-> (sysenv/getenv timeout-var) parse-long) (if job? 86400 1800)))
 
+(def cancelled-line
+  "How the line on stderr starts when the person cancelled or stopped a command
+  from the queue, which then exits with timeout-exit."
+  "varv: cancelled from the heavy queue")
+
 (def timeout-exit
-  "The exit status of a command that timed out waiting, EX_TEMPFAIL."
+  "The exit status of a command that timed out waiting or that the person
+  cancelled, EX_TEMPFAIL."
   75)
 
 (def light-held-var "VARV_LIGHT_SLOT")
@@ -239,6 +250,28 @@
     (str (subs lock 0 (- (count lock) 5)) "-ticket.lock")
     (str lock "-ticket")))
 
+(defn builder-lock-file
+  "The lock of the queue for guix-builder, beside the laptop's LOCK."
+  [lock]
+  (if (str/ends-with? lock ".lock")
+    (str (subs lock 0 (- (count lock) 5)) "-builder.lock")
+    (str lock "-builder")))
+
+(defn places
+  "Every queue of heavy work, in the order to show them: {:place :label :lock}."
+  []
+  (let [lock (lock-file)]
+    [{:place "laptop" :label "Laptop" :lock lock}
+     {:place "builder" :label "guix-builder" :lock (builder-lock-file lock)}]))
+
+(defn waiters-dir
+  "Where the waiters for LOCK's slots keep a file each, ARRIVAL-MS-PID, holding
+  `WHO: COMMAND` and flocked while the waiter lives. Its .order file, waiter
+  ids first in line first, is the order the person gave them; a waiter it does
+  not name comes after those it does, by arrival."
+  [lock]
+  (str (if (str/ends-with? lock ".lock") (subs lock 0 (- (count lock) 5)) lock) "-waiters"))
+
 (defn second-min-mb
   "How much MemAvailable, in MB, the second heavy slot needs before it admits
   a command: VARV_HEAVY_SECOND_MIN_MB, else 5120. The /heavy cgroup caps both
@@ -327,10 +360,9 @@
            (catch Exception _ nil))
       {:holder nil :waiters []}))
 
-(defn heavy-waiters
-  "The pids waiting for the heavy slots of LOCK, first in line first: the
-  ticket's holder, which its holder file names since the flock(1) that took the
-  lock has exited, then those queued for the ticket."
+(defn- ticket-pids
+  "The pids at LOCK's ticket: its holder, which its holder file names since the
+  flock(1) that took the lock has exited, then those queued for it."
   [lock]
   (let [ticket (ticket-file lock)
         {:keys [holder waiters]} (queue-now ticket)
@@ -338,6 +370,123 @@
                     (or (try (some->> (slurp (holder-file ticket)) str/trim parse-long) (catch Exception _ nil))
                         holder))]
     (into (if first-pid [first-pid] []) waiters)))
+
+(defn proc-stat
+  "The fields of /proc/PID/stat after the command name, nil once PID is gone."
+  [pid]
+  (when-let [s (try (String. (fs/read-all-bytes (str "/proc/" pid "/stat"))) (catch Exception _ nil))]
+    (str/split (subs s (+ 2 (str/last-index-of s ")"))) #"\s+")))
+
+(defn- order-file [lock] (str (fs/path (waiters-dir lock) ".order")))
+
+(defn- live-files
+  "FILES some process holds a flock on."
+  [files]
+  (when (seq files)
+    (let [out (:out (apply (requiring-resolve 'babashka.process/shell) {:out :string :err :discard :continue true}
+                           "stat" "-c" "%i %n" files))
+          locks (String. (fs/read-all-bytes "/proc/locks"))]
+      (vec (for [line (str/split-lines out)
+                 :let [[inode f] (str/split line #" " 2)]
+                 :when (and f (:holder (lock-queue locks inode)))]
+             f)))))
+
+(defn waiting
+  "Who waits for the heavy slots of LOCK, first in line first: [{:id :pid :text
+  :since-ms}], :text the waiter's `WHO: COMMAND`. A waiter started by a varv
+  from before waiters kept files has only its :pid; it comes first, since it
+  yields the ticket to nobody."
+  [lock]
+  (let [dir (waiters-dir lock)
+        files (when (fs/directory? dir) (remove #(str/starts-with? (fs/file-name %) ".") (map str (fs/list-dir dir))))
+        order (try (str/split-lines (slurp (order-file lock))) (catch Exception _ nil))
+        rank (into {} (map-indexed (fn [i id] [id i])) order)
+        mine (->> (for [f (live-files files)
+                        :let [id (str (fs/file-name f))
+                              [_ ms pid] (re-matches #"(\d+)-(\d+)" id)
+                              ;; Nil when the waiter started since it was listed.
+                              text (when pid (try (str/trim (slurp f)) (catch Exception _ nil)))]
+                        :when text]
+                    {:id id :pid (parse-long pid) :since-ms (parse-long ms) :text text})
+                  (sort-by (juxt #(rank (:id %) (count rank)) :id)))
+        known (into #{} (map :pid) mine)]
+    (into (vec (for [pid (ticket-pids lock)
+                     ;; A waiter's flock(1) queues for the ticket as its child.
+                     :when (not (or (known pid) (known (some-> (proc-stat pid) (nth 1 nil) parse-long))))]
+                 {:pid pid}))
+          mine)))
+
+(defn heavy-waiters
+  "The pids waiting for the heavy slots of LOCK, first in line first."
+  [lock]
+  (mapv :pid (waiting lock)))
+
+(defn- gone! [what]
+  (throw (ex-info what {:error :gone})))
+
+(defn move!
+  "Put waiter ID of LOCK's queue right before waiter BEFORE, or last when
+  BEFORE is nil. Throws {:error :gone} when either no longer waits."
+  [lock id before]
+  (let [ids (keep :id (waiting lock))
+        others (remove #{id} ids)]
+    (when-not (some #{id} ids) (gone! "It no longer waits."))
+    (when (and before (not (some #{before} others))) (gone! "The queue changed; look again."))
+    (let [[ahead behind] (split-with #(not= before %) others)
+          f (order-file lock)
+          tmp (str f "." (random-uuid))]
+      (spit tmp (str (str/join "\n" (concat ahead [id] behind)) "\n"))
+      (fs/move tmp f {:replace-existing true :atomic-move true})
+      nil)))
+
+(defn cancel!
+  "Take waiter ID out of LOCK's queue. A waiter must unlink its own file to
+  start, so either it starts or this cancels it, never both. Throws {:error
+  :gone} when it no longer waits."
+  [lock id]
+  (when-not (and (re-matches #"\d+-\d+" (str id))
+                 (some #{id} (map :id (waiting lock)))
+                 (fs/delete-if-exists (fs/path (waiters-dir lock) id)))
+    (gone! "It no longer waits: it started, ended or was cancelled.")))
+
+(def ^:private holder-re #"^([^:]+): (.*) since \S+, pid (\d+)$")
+
+(defn holder-label
+  "The holder file's line, `WHO: COMMAND since HH:MM:SS, pid N`, as {:who :cmd :pid}."
+  [line]
+  (when-let [[_ who cmd pid] (some->> line str/trim (re-find holder-re))]
+    {:who who :cmd cmd :pid (parse-long pid)}))
+
+(defn running
+  "The commands in LOCK's two slots: [{:id :lane :pid :who :cmd :since-ms}]. The
+  :id names the process by its start time as well as its pid, which the kernel
+  reuses."
+  [lock]
+  (vec (for [[lane l] [[1 lock] [2 (second-lock-file lock)]]
+             :let [locker (:holder (queue-now l))]
+             :when locker
+             :let [f (fs/file (holder-file l))
+                   {:keys [pid] :as label} (when (.exists f) (holder-label (slurp f)))
+                   ticks (some-> pid proc-stat (nth 19 nil))]]
+         (assoc label :lane lane :pid (or pid locker) :id (when ticks (str ticks "-" pid))
+                :since-ms (when (.exists f) (.lastModified f))))))
+
+(defn- stopped-file [lock pid] (str (fs/path (waiters-dir lock) (str ".stopped-" pid))))
+
+(defn stop!
+  "End running command ID of LOCK's slots: TERM to every process under its
+  wrapper, or KILL when it was asked to stop before. The wrapper itself lives on
+  to say what happened. Throws {:error :gone} when it no longer runs."
+  [lock id]
+  (let [{:keys [pid]} (or (some #(when (and id (= id (:id %))) %) (running lock))
+                          (gone! "It no longer runs."))
+        f (stopped-file lock pid)
+        again? (fs/exists? f)]
+    (fs/create-dirs (fs/parent f))
+    (spit f "")
+    (when-let [h (.orElse (java.lang.ProcessHandle/of pid) nil)]
+      (doseq [^java.lang.ProcessHandle child (vec (iterator-seq (.iterator (.descendants ^java.lang.ProcessHandle h))))]
+        (if again? (.destroyForcibly child) (.destroy child))))))
 
 (defn hold-history
   "The durations in ms of the last N heavy-slot holds, oldest first, from the
@@ -431,18 +580,20 @@
   KIND :heavy (the default) uses LOCK or the second slot's lock
   (second-lock-file): alone at once, but beside a command holding the other
   one only while the MemAvailable line of MEMINFO (default /proc/meminfo)
-  shows at least SECOND-MIN-MB (second-min-mb). Waiters queue for the ticket
-  (ticket-file), and a new command joins that queue rather than pass them. The
-  one holding it blocks on LOCK in steps of 2 s and tries the second slot
-  between them, so it takes whichever frees first while memory allows, then
-  lets the ticket go. Once it holds a slot it asks the root
-  helper to move it into its own memory-capped cgroup, so a runaway job meets
-  its own OOM, and goes on uncapped after 3 s without one. KIND :light, for
-  screenshots, uses the lock beside it (light-lock-file) and no cgroup, so a
-  screenshot waits only for other screenshots. A wait records an obs span
-  heavy.wait (ok or timeout, with the holders of the busy lanes) and the hold one heavy.hold (with CMD's exit, whether it ran capped
-  and which lane, 1 or 2), each with its slot, so obs trace --name heavy shows
-  the queue."
+  shows at least SECOND-MIN-MB (second-min-mb). A waiter keeps a file in
+  waiters-dir, and a new command joins that queue rather than pass it. The
+  first in line holds the ticket (ticket-file), blocks on LOCK in steps of 2 s
+  and tries the second slot between them, so it takes whichever frees first
+  while memory allows, then lets the ticket go. Each step it also looks
+  whether the person moved it back or cancelled it, which exits 75 too. Once it
+  holds a slot it asks the root helper to move it into its own memory-capped
+  cgroup, so a runaway job meets its own OOM, and goes on uncapped after 3 s
+  without one. KIND :light, for screenshots, uses the lock beside it
+  (light-lock-file) and no cgroup, so a screenshot waits only for other
+  screenshots. A wait records an obs span heavy.wait (ok, timeout or cancelled,
+  with the holders of the busy lanes) and the hold one heavy.hold (with CMD's
+  exit, whether it ran capped and which lane, 1 or 2), each with its slot, so
+  obs trace --name heavy shows the queue."
   [cmd & {:keys [who timeout-s job? lock requests kind note meminfo second-min-mb]}]
   (let [kind (or kind :heavy)
         light? (= :light kind)
@@ -451,6 +602,7 @@
         lock2 (second-lock-file lock)
         ticket (ticket-file lock)
         holder (holder-file lock)
+        waiters (waiters-dir lock)
         requests (or requests (requests-dir))
         who (or who (varv.heavy/who))
         min-kb (* 1024 (long (or second-min-mb (varv.heavy/second-min-mb))))
@@ -465,7 +617,21 @@
            (str "runs() { holder_of 9 " (q holder) "; }\n"
                 "take() { flock -n 9 && lane=1; }\n")
            (str "exec 8>>" (q lock2) " 7>>" (q ticket) "\n"
-                "ticket() { flock \"$@\" 7 && echo $$ > " (q (holder-file ticket)) "; }\n"
+                "queue=" (q waiters) " me=$(date +%s%3N)-$$\n"
+                "ticket() { flock \"$@\" 7 6>&- && echo $$ > " (q (holder-file ticket)) "; }\n"
+                ;; Named only once locked, or another waiter would take the
+                ;; file for a dead one's and remove it.
+                "enter() { mkdir -p \"$queue\" && exec 6>\"$queue/.$me\" && flock 6 && printf '%s\\n' " (q (str who ": " (label cmd))) " >&6 && mv \"$queue/.$me\" \"$queue/$me\"; }\n"
+                "leave() { unlink \"$queue/$me\" 2>/dev/null; }\n"
+                "waits() { [ -e \"$queue/$1\" ] && ! flock -n \"$queue/$1\" rm -f \"$queue/$1\"; }\n"
+                "ahead() {\n"
+                "  local id\n"
+                "  if [ -e \"$queue/.order\" ]; then\n"
+                "    while read -r id; do [ \"$id\" = \"$me\" ] && return 1; [ -n \"$id\" ] && waits \"$id\" && return 0; done < \"$queue/.order\"\n"
+                "  fi\n"
+                "  for id in \"$queue\"/*; do id=${id##*/}; [ \"$id\" = \"$me\" ] && return 1; waits \"$id\" && return 0; done\n"
+                "  return 1\n"
+                "}\n"
                 "roomy() {\n"
                 "  local k v rest\n"
                 "  [ -r " (q (or meminfo "/proc/meminfo")) " ] || return 1\n"
@@ -477,8 +643,14 @@
                 "first() { busy 8 && ! roomy && { flock -u 9; return 1; }; lane=1; }\n"
                 "runs() { local a b; a=$(holder_of 9 " (q holder) "); b=$(holder_of 8 " (q (holder-file lock2)) "); printf '%s' \"$a${a:+${b:+ and }}$b\"; }\n"
                 "lanes() { flock -n 9 && first || { roomy && flock -n 8 && lane=2; }; }\n"
-                "take() { ticket -n && lanes; }\n"))
+                "take() { ticket -n && { ! ahead || { flock -u 7; false; }; } && lanes; }\n"))
          "lane=\n"
+         (when-not light?
+           (str "cancelled() {\n"
+                "  echo " (q (str cancelled-line ": it did not run. The person cancelled it, so do not run it again unless they ask.")) " >&2\n"
+                "  span heavy.wait \"$asked\" cancelled " (q (str "{" attrs ",\"holder\":\"")) "\"$held_by\"" (q "\"}") "\n"
+                "  exit " timeout-exit "\n"
+                "}\n"))
          "asked=$(date +%s%3N)\n"
          "if ! take; then\n"
          "  held_by=$(runs)\n"
@@ -487,23 +659,32 @@
          " (timeout " timeout-s " s)\" >&2\n"
          (when note (str "  echo " (q note) " >&2\n"))
          "  deadline=$((SECONDS + " timeout-s "))\n"
-         (when-not light? (str "  ticket -w " timeout-s "\n"))
+         (when-not light? "  enter || { echo \"varv: could not join the heavy queue in $queue\" >&2; exit 1; }\n")
          "  until [ -n \"$lane\" ]; do\n"
          "    left=$((deadline - SECONDS))\n"
          "    if [ \"$left\" -le 0 ]; then\n"
          "      echo \"varv: gave up after " timeout-s " s waiting for the " slot-name " held by $(h=$(runs); echo \"${h:-another process}\")\" >&2\n"
+         (when-not light? "      leave\n")
          "      span heavy.wait \"$asked\" timeout " (q (str "{" attrs ",\"holder\":\"")) "\"$held_by\"" (q "\"}") "\n"
          "      exit " timeout-exit "\n"
          "    fi\n"
          (if light?
            "    flock -w \"$left\" 9 && lane=1\n"
            (str "    w=$((left < 2 ? left : 2))\n"
-                "    if flock -w \"$w\" 9; then first || { roomy && flock -n 8 && lane=2; } || sleep \"$w\"\n"
-                "    else roomy && flock -n 8 && lane=2; fi\n"))
+                "    [ -e \"$queue/$me\" ] || cancelled\n"
+                ;; The short wait lets a waiter behind others see its cancel;
+                ;; its place is in the queue's files, so it loses nothing.
+                "    ticket -w \"$w\" || continue\n"
+                "    if ahead; then flock -u 7; sleep 0.1 6>&-; continue; fi\n"
+                "    if flock -w \"$w\" 9 6>&-; then\n"
+                "      if ahead; then flock -u 9; continue; fi\n"
+                "      first || { roomy && flock -n 8 && lane=2; } || sleep \"$w\" 6>&-\n"
+                "    else roomy && ! ahead && flock -n 8 && lane=2; fi\n"
+                "    if [ -n \"$lane\" ]; then leave || cancelled; fi\n"))
          "  done\n"
          "  span heavy.wait \"$asked\" ok " (q (str "{" attrs ",\"holder\":\"")) "\"$held_by\"" (q "\"}") "\n"
          "fi\n"
-         (when-not light? "exec 7>&-\n")
+         (when-not light? (str "exec 7>&- 6>&-\nstopped=\"$queue/.stopped-$$\"; rm -f \"$stopped\"\n"))
          "held=" (q holder) "\n"
          (when-not light? (str "[ \"$lane\" = 2 ] && held=" (q (holder-file lock2)) "\n"))
          "printf '%s\\n' " (q (str who ": " (label cmd))) "\" since $(date +%H:%M:%S), pid $$\" > \"$held\"\n"
@@ -515,8 +696,11 @@
                 "fi\n"))
          "export " (if light? light-held-var held-var) "=1\n"
          "started=$(date +%s%3N)\n"
-         "bash -c " (q cmd) " bash 9>&-" (when-not light? " 8>&-") "\n"
+         ;; Stop may come while the memory cap is awaited, with no command to end yet.
+         (when-not light? "[ -e \"$stopped\" ] || ") "bash -c " (q cmd) " bash 9>&-" (when-not light? " 8>&-") "\n"
          "rc=$?\n"
+         (when-not light?
+           (str "if [ -e \"$stopped\" ]; then rm -f \"$stopped\"; rc=" timeout-exit "; echo " (q (str cancelled-line ": stopped while running, by the person. Do not run it again unless they ask.")) " >&2; fi\n"))
          "span heavy.hold \"$started\" \"$([ $rc = 0 ] && echo ok || echo error)\" " (q (str "{" attrs ",\"exit\":")) "$rc" (q ",\"capped\":") "$capped" (q ",\"lane\":") "$lane" (q "}") "\n"
          "exit $rc\n")))
 

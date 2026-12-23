@@ -69,6 +69,9 @@
          test:inbox-keys-e2e {:doc "The Inbox's keys and font (T595) in headless Chrome at a laptop's size against a throwaway controller: j and k open the next and previous thread one row a press, and the page is in JetBrains Mono. Not in bb test. VARV_E2E_SHOTS names the screenshot directory."
                               :requires ([varv.inbox-keys-e2e])
                               :task (varv.inbox-keys-e2e/-main)}
+         test:heavy-e2e {:doc "The Heavy tab (T800) in headless Chrome with iPhone emulation, over real heavy commands on throwaway locks: it lists the laptop's and the builder's queues, moves, cancels and stops, and the commands obey. Not in snabb test. VARV_E2E_SHOTS names the screenshot directory."
+                         :requires ([varv.heavy-e2e])
+                         :task (varv.heavy-e2e/-main)}
          test:laptop-e2e {:doc "The Laptop view (T444) in headless Chrome with iPhone emulation: Reboot laptop asks first, writes the root helper's request, says when the laptop is down and when varv answers from a new boot, across a reload. Not in bb test. VARV_E2E_SHOTS names the screenshot directory."
                           :requires ([varv.laptop-e2e])
                           :task (varv.laptop-e2e/-main)}

@@ -553,38 +553,51 @@
   (str "#!/bin/sh\n# varv-heavy: self\n[ -e cached ] && exit 0\n"
        "[ -n \"$VARV_HEAVY_SLOT\" ] || exec snabb -e \"(babashka.classpath/add-classpath \\\"" (fs/path hermetic/varv-dir "src")
        "\\\") (require 'varv.heavy) (varv.heavy/reexec-held! [\\\"./check.sh\\\"])\"\n"
-       "exit $(cat exit)\n"))
+       "[ -e slow ] && sleep 60\nexit $(cat exit)\n"))
 
 (defn- check-slot-waits
   "Where a quick run's `wf attest`s disagree with the model, or nil. Each step
   is [busy? exit cached?]: both heavy slots held through the attest's 1 s slot
-  wait, the exit of the run's ./check.sh and, when SELF? makes it self-check,
+  wait, or :cancel or :stop when the person takes the check out of the queue
+  while it waits or runs, the exit of the run's ./check.sh and, when SELF? makes it self-check,
   whether its steps are all cached. The model: a busy step never runs the
-  check, so its gate is queued and the phase keeps its visit, unless the
+  check, so its gate is queued and the phase keeps its visit, as it does when the
+  person takes the check out, unless the
   self-slotted check is all cached, which needs no slot and passes; a free
   step runs it, so exit 0 finishes the run and any other exit, 75 among them,
   fails and spends a visit, blocking past the third. Real wf processes and
   flock holders."
   [self? steps]
-  (let [dir (str (fs/create-temp-dir {:prefix "wf-slot"}))
+  (let [out-of-queue!
+        (fn [lock how]
+          (let [entry #(first (if (= :cancel how) (heavy/waiting lock) (heavy/running lock)))
+                ;; Loaded by other work, wf takes seconds to reach the slot.
+                there? (some true? (repeatedly 15 #(hermetic/wait-for (comp some? :id entry))))]
+            (when there? ((if (= :cancel how) heavy/cancel! heavy/stop!) lock (:id (entry))))))
+        dir (str (fs/create-temp-dir {:prefix "wf-slot"}))
         repo (str (fs/path dir "repo"))
         lock (str (fs/path dir "heavy.lock"))
         env (merge (sysenv/getenv) {"XDG_STATE_HOME" (str (fs/path dir "state")) "VARV_HEAVY_LOCK" lock
                                     "VARV_HEAVY_TIMEOUT_S" "1"})
-        wf-cli (fn [& args] (apply p/shell {:env env :dir repo :out :string :err :string :continue true}
+        wf-cli (fn [env & args] (apply p/shell {:env env :dir repo :out :string :err :string :continue true}
                                    (str (fs/path hermetic/bin-dir "wf")) args))
         _ (fs/create-dirs repo)
-        _ (spit (str (fs/path repo "check.sh")) (if self? self-check "#!/bin/sh\nexit $(cat exit)\n"))
+        _ (spit (str (fs/path repo "check.sh")) (if self? self-check "#!/bin/sh\n[ -e slow ] && sleep 60\nexit $(cat exit)\n"))
         _ (fs/set-posix-file-permissions (str (fs/path repo "check.sh")) "rwxr-xr-x")
-        id (second (re-find #"run (\S+)" (:out (wf-cli "start" "quick" "--task" "t" "--check" "./check.sh" "--cwd" repo))))
+        id (second (re-find #"run (\S+)" (:out (wf-cli env "start" "quick" "--task" "t" "--check" "./check.sh" "--cwd" repo))))
         found (loop [[[busy? exit cached? :as step] & more] steps, model {:visit 1 :status "active"}]
                 (when (and step (= "active" (:status model)))
                   (spit (str (fs/path repo "exit")) (str exit))
                   (if cached? (spit (str (fs/path repo "cached")) "") (fs/delete-if-exists (fs/path repo "cached")))
-                  (let [holders (when busy? [(hold-lock! lock) (hold-lock! (heavy/second-lock-file lock))])
-                        out (try (:out (wf-cli "attest" id "--claim" "c"))
+                  (if (= :stop busy?) (spit (str (fs/path repo "slow")) "") (fs/delete-if-exists (fs/path repo "slow")))
+                  (let [holders (when (#{true :cancel} busy?) [(hold-lock! lock) (hold-lock! (heavy/second-lock-file lock))])
+                        taken-out? (and (keyword? busy?) (not (and self? cached?)))
+                        out (try (let [attest (future (:out (wf-cli (cond-> env taken-out? (assoc "VARV_HEAVY_TIMEOUT_S" "120"))
+                                                                    "attest" id "--claim" "c")))]
+                                   (when taken-out? (out-of-queue! lock busy?))
+                                   @attest)
                                  (finally (doseq [h holders] (.close ^java.io.OutputStream (:in h)) @h)))
-                        st (json/parse-string (:out (wf-cli "status" id "--json")))
+                        st (json/parse-string (:out (wf-cli env "status" id "--json")))
                         exit (if (and self? cached?) 0 exit)
                         [outcome model] (cond (and self? cached?) ["pass" (assoc model :status "done")]
                                               busy? ["pending" model]
@@ -593,7 +606,9 @@
                                               :else ["fail" (update model :visit inc)])
                         want [outcome (:visit model) (:status model)]
                         actual [(second (re-find #"attest: (\w+)" out)) (get st "visit") (get st "status")]]
-                    (props/reached! :queued busy?)
+                    (props/reached! :queued (true? busy?))
+                    (props/reached! :cancelled (and (= :cancel busy?) taken-out?))
+                    (props/reached! :stopped (and (= :stop busy?) taken-out?))
                     (props/reached! :self-queued (and self? busy? (not cached?)))
                     (props/reached! :self-cached-skips-a-busy-slot (and self? busy? cached?))
                     (props/reached! :self-own-exit-fails (and self? (not busy?) (not cached?) (pos? exit)))
@@ -609,7 +624,7 @@
         ;; Every non-finishing step in some order, so each run queues and
         ;; fails on the check's own 75, then TAIL.
         steps (fn [tail]
-                (gen/let [pre (gen/shuffle [[true 0 false] [true 1 false] [true 75 false] [false 1 false] [false 75 false]])
+                (gen/let [pre (gen/shuffle [[true 0 false] [true 1 false] [true 75 false] [:cancel 1 false] [:stop 1 false] [false 1 false] [false 75 false]])
                           tail tail]
                   (concat pre tail)))
         disagreement (fn [plain self] (or (check-slot-waits false plain) (check-slot-waits true self)))]
@@ -621,7 +636,7 @@
                    (nil? (disagreement plain self)))
                  :explain disagreement
                  :full 5
-                 :reach #{:queued :own-exit-75-fails :self-queued :self-cached-skips-a-busy-slot :self-own-exit-fails})))
+                 :reach #{:queued :cancelled :stopped :own-exit-75-fails :self-queued :self-cached-skips-a-busy-slot :self-own-exit-fails})))
 
 (defn- temp-jj-repo! []
   (let [dir (str (fs/create-temp-dir {:prefix "wf-jj-cache"}))]
