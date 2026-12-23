@@ -34,7 +34,8 @@
        " (bvult x #x00000000ffffffff) (bvult y #x00000000ffffffff)))(check-sat)"))
 
 (defn with-hogs
-  "(f) while n Z3 processes keep n cores busy; they are killed after."
+  "(f) while n Z3 processes keep n cores busy; they are killed and reaped
+  after (snabb holds a pidfd for a child until then: a soak ran out of them)."
   [n f]
   (let [ps (vec (for [_ (range n)]
                   (let [p (.start (doto (ProcessBuilder. [(smt/z3-bin) "-T:600" "-in"])
@@ -42,7 +43,8 @@
                                     (.redirectOutput java.lang.ProcessBuilder$Redirect/DISCARD)))]
                     (doto (.getOutputStream p) (.write (.getBytes ^String hog-query)) (.close))
                     p)))]
-    (try (f) (finally (doseq [p ps] (.destroyForcibly ^Process p))))))
+    (try (f) (finally (doseq [p ps] (.destroyForcibly ^Process p))
+                      (doseq [p ps] (.waitFor ^Process p))))))
 
 (defn verdicts [chk rlimit]
   (binding [smt/*cache?* false]
@@ -89,25 +91,26 @@
              "(defn ^i32 main [] (acc-sum 10i32 20i32))\n")))))
 
 (def prop-rlimit
-  (prop/for-all [text (gen/frequency [[3 gen-provable-program]
+  (prop/for-all [text (gen/frequency [[5 gen-provable-program]
                                       [2 (gen/scale #(+ 8 %) g/gen-clean-encodable-program)]
                                       [1 vd/gen-mut-program]])
-                 ;; span low (unknown), middle, and high (proved) budgets
-                 rlimit (gen/frequency [[2 (gen/elements [1 2000])]
-                                        [2 (gen/elements [20000 200000])]
-                                        [1 (gen/elements rlimit-menu)]])
+                 ;; each program on a budget that leaves work undecided and
+                 ;; on one that mostly decides it
+                 tight (gen/elements [1 2000])
+                 ample (gen/frequency [[3 (gen/elements [20000 200000])]
+                                       [1 (gen/elements rlimit-menu)]])
                  hogs (gen/elements [0 2 6])]
     (let [chk (m/checked-library text)
-          quiet (verdicts chk rlimit)
-          loaded (with-hogs hogs #(verdicts chk rlimit))
-          raised (verdicts chk (max 2000000 (* 100 rlimit)))
-          decided (into {} (remove (comp #{:unknown} val) quiet))]
+          budgets [tight ample]
+          quiet (mapv #(verdicts chk %) budgets)
+          loaded (with-hogs hogs #(mapv (partial verdicts chk) budgets))
+          raised (verdicts chk (* 100 (apply max 20000 budgets)))]
       (props/reached! :under-load (pos? hogs))
-      (props/reached! :proved-at-limit (some #{:proved} (vals quiet)))
-      (props/reached! :unknown-at-limit (some #{:unknown} (vals quiet)))
-      (props/reached! :decided-by-raise (some (fn [[f s]] (and (= :unknown s) (not= :unknown (raised f)))) quiet))
+      (props/reached! :proved-at-limit (some #{:proved} (mapcat vals quiet)))
+      (props/reached! :unknown-at-limit (some #{:unknown} (mapcat vals quiet)))
+      (props/reached! :decided-by-raise (some (fn [[f s]] (and (= :unknown s) (not= :unknown (raised f)))) (mapcat seq quiet)))
       (and (= quiet loaded)
-           (= decided (select-keys raised (keys decided)))))))
+           (every? (fn [[f s]] (or (= :unknown s) (= s (raised f)))) (mapcat seq quiet))))))
 
 (defn run-cli
   "[exit edn-result] of malm args with --edn."
@@ -118,35 +121,37 @@
 
 (def prop-strict-exit
   ;; quick-check's first sizes give programs Z3 decides in no steps at all
-  (prop/for-all [text (gen/frequency [[4 gen-provable-program]
+  (prop/for-all [text (gen/frequency [[5 gen-provable-program]
                                       [2 (gen/scale #(+ 8 %) g/gen-clean-encodable-program)]
                                       [1 vd/gen-mut-program]])
-                 ;; mix low (leaves obligations unknown) and high (proves all)
-                 low (gen/frequency [[3 (gen/return 1)]
-                                     [1 (gen/elements [2000 20000])]
-                                     [3 (gen/elements [200000 2000000])]])
+                 ;; budgets held against the manifest: one that leaves
+                 ;; obligations unknown, and one that mostly proves them
+                 lows (gen/tuple (gen/return 1) (gen/elements [2000 20000 200000 2000000]))
                  high (gen/elements [200000 2000000])]
     (let [dir (str (fs/create-temp-dir {:prefix "malm-gates-"}))
           file (str dir "/p.malm")
           mf (str dir "/m.edn")
           _ (spit file text)
-          [plain {rs :results}] (run-cli "verify" file "--no-cache" "--rlimit" (str low))
-          [strict sres] (run-cli "verify" file "--no-cache" "--fail-on-unknown" "--rlimit" (str low))
           [high-exit _] (run-cli "verify" file "--no-cache" "--rlimit" (str high) "--manifest-out" mf)
           [self _] (run-cli "verify" file "--no-cache" "--rlimit" (str high) "--expect-manifest" mf)
-          [vs-low _] (run-cli "verify" file "--no-cache" "--rlimit" (str low) "--expect-manifest" mf)
           high-v (:verdicts (edn/read-string (slurp mf)))
-          low-v (into {} (map (juxt :fn :status) rs))
-          not-proved (vec (keep #(when (not= :proved (:status %)) (:fn %)) rs))
-          weaker? (some (fn [[f s]] (and (= :proved s) (not= :proved (low-v f)))) high-v)]
+          low-ok? (fn [low]
+                    (let [[plain {rs :results}] (run-cli "verify" file "--no-cache" "--rlimit" (str low))
+                          [strict sres] (run-cli "verify" file "--no-cache" "--fail-on-unknown" "--rlimit" (str low))
+                          [vs-low _] (run-cli "verify" file "--no-cache" "--rlimit" (str low) "--expect-manifest" mf)
+                          low-v (into {} (map (juxt :fn :status) rs))
+                          not-proved (vec (keep #(when (not= :proved (:status %)) (:fn %)) rs))
+                          weaker? (some (fn [[f s]] (and (= :proved s) (not= :proved (low-v f)))) high-v)]
+                      (props/reached! :strict-catches-unknown (and (zero? plain) (seq not-proved)))
+                      (props/reached! :strict-all-proved (and (seq rs) (empty? not-proved)))
+                      (props/reached! :manifest-regressed weaker?)
+                      (and (= strict (if (or (= 1 plain) (seq not-proved)) 1 0))
+                           (= (set not-proved) (set (:unproved sres)))
+                           (= vs-low (if (or (= 1 plain) weaker?) 1 0)))))
+          ok (mapv low-ok? lows)]
       (fs/delete-tree dir)
-      (props/reached! :strict-catches-unknown (and (zero? plain) (seq not-proved)))
-      (props/reached! :strict-all-proved (and (seq rs) (empty? not-proved)))
-      (props/reached! :manifest-regressed weaker?)
-      (and (= strict (if (or (= 1 plain) (seq not-proved)) 1 0))
-           (= (set not-proved) (set (:unproved sres)))
-           (= self high-exit)
-           (= vs-low (if (or (= 1 plain) weaker?) 1 0))))))
+      (and (= self high-exit)
+           (every? true? ok)))))
 
 (defn counter-machine
   "Machine Cnt: x counts up from 0 and wraps to 0 at w; the invariant is
@@ -164,17 +169,27 @@
        "(defmachine Cnt {:state C :init c-init :invariant c-inv :actions {:inc c-inc}})\n"))
 
 ;; balanced between w <= t (held) and w > t (violated), including exact boundaries
-(def gen-machine
+(defn gen-machine [gen-held? gen-body]
   (gen/let [w (gen/elements [2 3 5 7 8])
-            held? gen/boolean
+            held? gen-held?
             t (if held?
                 (gen/elements [w (inc w) 9])
                 (gen/elements [(dec w) 1]))
-            body (gen/frequency [[3 (gen/return :plain)] [3 (gen/return :break)] [2 (gen/return :alloc)]])]
+            body gen-body]
     [w t body]))
 
+(def gen-machines
+  "What runs at once: a held and a violated machine, one that does not
+  export, in any order, and sometimes one more."
+  (let [exported (gen/elements [:plain :break])]
+    (gen/let [trio (gen/tuple (gen-machine (gen/return true) exported)
+                              (gen-machine (gen/return false) exported)
+                              (gen-machine gen/boolean (gen/return :alloc)))
+              more (gen/vector (gen-machine gen/boolean (gen/elements [:plain :break :alloc])) 0 1)]
+      (gen/shuffle (into trio more)))))
+
 (def prop-parallel-quint
-  (prop/for-all [ms (gen/vector gen-machine 2 4)]
+  (prop/for-all [ms gen-machines]
     (let [chks (mapv #(m/checked-library (counter-machine %)) ms)
           runs (mapv deref (mapv #(future (q/run-quint % {:samples 10 :steps 12})) chks))
           smts (mapv q/verify-machine-smt (keep-indexed #(when (= :alloc (nth (nth ms %1) 2)) %2) chks))
@@ -209,12 +224,26 @@
          (catch Exception x [:crash (.getName (class x)) (ex-message x)]))
     :rejected))
 
+(def gen-break-program
+  "A small program with a break. gen-program's breaks mostly stand in programs
+  that Quint export does not support for some other reason."
+  (gen/let [t (gen/elements ["i32" "u8" "i64"])
+            [k v w] (gen/vector (gen/choose 0 100) 3)
+            shape (gen/elements ["(do (if (< x K) (break :b V) W) W)"
+                                 "(let [y (if (< x K) (break :b V) x)] (+% y W))"
+                                 "(if (< x K) (break :b V) W)"])]
+    (str "(defn ^" t " f [^" t " x] (block :b "
+         (str/replace shape #"[KVW]" #(str ({"K" k "V" v "W" w} %) t))
+         "))\n(defn ^" t " main [] (f 1" t "))")))
+
 (def prop-export-total
-  (prop/for-all [text g/gen-program]
-    (let [o (export-outcome text)]
-      (props/reached! :exported-break (and (= :ok o) (str/includes? text "(break ")))
-      (props/reached! :unsupported-reported (= :unsupported o))
-      (contains? #{:ok :unsupported :rejected} o))))
+  (prop/for-all [texts (gen/tuple g/gen-program gen-break-program)]
+    (every? (fn [text]
+              (let [o (export-outcome text)]
+                (props/reached! :exported-break (and (= :ok o) (str/includes? text "(break ")))
+                (props/reached! :unsupported-reported (= :unsupported o))
+                (contains? #{:ok :unsupported :rejected} o)))
+            texts)))
 
 (defn -main []
   (every? true?

@@ -7,7 +7,8 @@
             [clojure.java.shell :as sh]
             [clojure.string :as str]
             [malm.core :as m]
-            [malm.main :as main]))
+            [malm.main :as main]
+            [malm.scratch]))
 
 (def bad-args
   [[] ["run"] ["frob" "f.malm"] ["build" "f.malm" "--mode"] ["build" "f.malm" "-o"]

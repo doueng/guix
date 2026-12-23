@@ -138,7 +138,7 @@
     (gen/let [t (gen/elements [:i32 :i64])
               op (gen/elements ["quot" "rem"])
               a (gen/elements [-100000 -7 -5 -1 0 1 5 7 100000])
-              b (gen/elements [-7 -3 -2 -1 1 2 3 7])]
+              b (gen/frequency [[3 (gen/elements [-7 -3 -2 -1])] [1 (gen/elements [1 2 3 7])]])]
       (let [tn (name t)]
         (str "(defn ^" tn " main [] (" op " " a tn " " b tn "))")))
     ;; array literal + inner let-mut under if/for-range/loop

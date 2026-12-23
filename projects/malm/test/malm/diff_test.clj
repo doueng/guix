@@ -151,8 +151,38 @@
 
 (def batch-size 40)
 
+(def gen-edge-programs
+  "One small program at each boundary that gen-program meets too seldom for
+  every run to see it: * at MIN and -1, a cast of MIN, a u64 past i64, a
+  subslice and an index out of bounds, and a free! of no elements."
+  (let [lit (fn [v t] (str v (name t)))
+        signed (gen/elements [:i8 :i16 :i32 :i64])
+        slice-main (fn [body] (str "(defarray A 3 i32)\n(defn ^i32 f [^(& A) a] " body ")\n"
+                                   "(defn ^i32 main [] (f (array A 10i32 20i32 30i32)))"))]
+    (gen/tuple
+     (gen/let [t signed, op (gen/elements ["*" "*%"]), flip? gen/boolean]
+       (let [[lo] (c/int-range t)
+             [a b] (cond-> [(lit lo t) (lit -1 t)] flip? rseq)]
+         (str "(defn ^" (name t) " main [] (" op " " a " " b "))")))
+     (gen/let [from signed, to (gen/elements g/int-types)]
+       (str "(defn ^" (name to) " main [] (as " (name to) " " (lit (first (c/int-range from)) from) "))"))
+     (gen/let [k (gen/choose 0 1000)]
+       (str "(defn ^u64 main [] (- 18446744073709551615u64 " k "u64))"))
+     (gen/let [[lo hi] (gen/elements [[0 4] [2 1] [3 5] [3 0]])]
+       (slice-main (str "(as i32 (len (subslice a " lo " " hi ")))")))
+     (gen/let [lo (gen/choose 0 3), n (gen/choose 0 3), past (gen/choose 0 2)]
+       (let [hi (min 3 (+ lo n))]
+         (slice-main (str "(aget (subslice a " lo " " hi ") " (+ (- hi lo) past) "usize)"))))
+     (gen/let [t (gen/elements g/int-types)]
+       (str "(defn ^:alloc ^i32 main [] (if-some [b (alloc " (name t) " 0usize)] (do (free! b) 1i32) 2i32))")))))
+
+(def gen-batch
+  (gen/let [texts (gen/vector g/gen-program 1 batch-size)
+            edges gen-edge-programs]
+    (into texts edges)))
+
 (def prop-agree
-  (prop/for-all [texts (gen/vector g/gen-program 1 batch-size)]
+  (prop/for-all [texts gen-batch]
     (nil? (run-batch texts))))
 
 (defn explain [texts] (run-batch texts))
@@ -167,12 +197,15 @@
     :generic-call :buf-write :alloc-nil-never :free-empty})
 
 (def gen-invalid-program
-  "Systematically invalid Malm programs across 10 checker-rejection classes."
+  "Systematically invalid Malm programs across 11 checker-rejection classes."
   (gen/one-of
    [(gen/let [[t v] (gen/elements [[:u8 256] [:u8 -1] [:i8 128] [:i8 -129] [:u16 65536] [:i16 32768] [:u32 4294967296]])]
       [:bad-literal-fit (str "(defn ^" (name t) " main [] " v ")")])
-    (gen/let [[a b] (gen/elements [["1i32" "1i64"] ["1u8" "1i8"] ["true" "1i32"] ["1.0f32" "1.0f64"]])]
-      [:type-mismatch (str "(defn ^i32 main [] (+ " a " " b "))")])
+    (gen/let [[a b] (gen/elements [["1i32" "1i64"] ["1u8" "1i8"] ["true" "1i32"] ["1.0f32" "1.0f64"]])
+              [cls form] (gen/elements [[:type-mismatch "(+ A B)"]
+                                        ;; a break whose value breaks to the same block
+                                        [:nested-break-mismatch "(let [x (block :b (break :b (if true (break :b A) B)))] 0i32)"]])]
+      [cls (str "(defn ^i32 main [] " (str/replace form #"[AB]" {"A" a "B" b}) ")")])
     (gen/let [shape (gen/elements
                      ["(defn ^i32 main [] (let [x 1i32] (set! x 2i32)))"
                       "(defn ^i32 f [^i32 x] (set! x 2i32)) (defn ^i32 main [] (f 1i32))"
@@ -369,7 +402,7 @@
        (emit-module-probe-ok?)
        (props/check "checker rejects invalid programs cleanly" 300 prop-checker-rejects
                     :explain explain-checker-rejects
-                    :reach #{:bad-literal-fit :type-mismatch :immutable-set :mut-aliasing
+                    :reach #{:bad-literal-fit :type-mismatch :nested-break-mismatch :immutable-set :mut-aliasing
                              :dangling-slice :non-exhaustive-match :missing-alloc
                              :dropped-error :cyclic-type :bad-tag-or-borrow})
        (props/check "floats, SIMD, i64 for-range, loop :bound, &Arr subslice agree" 6 prop-focused-agree

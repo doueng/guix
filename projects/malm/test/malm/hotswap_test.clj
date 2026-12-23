@@ -4,10 +4,12 @@
 ;; (magic, schema_hash mismatch rejection + manifest diff, dlclose /proc/self/maps).
 (ns malm.hotswap-test
   (:require [babashka.fs :as fs]
+            [clojure.java.shell :as sh]
             [clojure.string :as str]
             [malm.check :as c]
             [malm.core :as m]
-            [malm.hotswap :as hs]))
+            [malm.hotswap :as hs]
+            [malm.scratch]))
 
 (def sample-src
   "(defenum Mode u8 [:a :b])
@@ -99,5 +101,25 @@
       (do (println (format "ok   hotswap dylib + preflight: .so built (warm %.0f ms), unmapped:true, ^:verify-pbt ok, schema-mismatch & Z3 bug rejected" (:ms r2))) true)
       (do (println "FAIL hotswap build/preflight:" {:r1 r1 :r2 r2 :r-bad-hash r-bad-hash :r-bug r-bug :r-exp r-exp}) false))))
 
+(defn test-watchdog
+  "The preflight limit is on CPU time: a module whose load spins is stopped,
+  and one whose load takes longer than the limit without computing, as when a
+  busy machine keeps it waiting, is not. Loading it is all this asks, so the
+  module has no Malm entry and stops at :dlsym."
+  []
+  (let [dir (str (fs/create-temp-dir {:prefix "malm-hs-watchdog-"}))
+        load-taking (fn [nm body]
+                      (spit (str dir "/" nm ".c")
+                            (str "#include <unistd.h>\n__attribute__((constructor)) static void on_load(void) { " body " }\n"))
+                      (let [so (str dir "/" nm ".so")
+                            {:keys [exit err]} (sh/sh (hs/zig-cmd) "cc" "-shared" "-fPIC" "-o" so (str dir "/" nm ".c"))]
+                        (if (zero? exit) (hs/preflight-so! so) {:cc err})))
+        waits (load-taking "waits" "usleep(1300000);")
+        spins (load-taking "spins" "volatile int on = 1; while (on) {}")]
+    (fs/delete-tree dir)
+    (if (and (= :dlsym (:stage waits)) (= :preflight-crash (:stage spins)) (= 124 (:exit spins)))
+      (do (println "ok   hotswap preflight watchdog: a spinning load stopped, a waiting one let through") true)
+      (do (println "FAIL hotswap preflight watchdog:" {:waits waits :spins spins}) false))))
+
 (defn -main []
-  (and (test-schema-and-checks) (test-build-and-preflight)))
+  (and (test-schema-and-checks) (test-build-and-preflight) (test-watchdog)))

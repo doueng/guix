@@ -177,6 +177,26 @@
     (gen/let [a (gen/elements [1 2 3]) b (gen/elements [-1 0 2])]
       (str "(defn ^i32 main [] (as i32 (simd-hadd (+ (simd-vec f32 " a ".0f32 " b ".0f32) (simd-vec f32 1.0f32 2.0f32)))))"))]))
 
+(def gen-trap-program
+  "A small main that traps: a cast of a float past an integer type's range,
+  an overflow, or an index out of bounds. A random program seldom ends in a
+  given one of them with Z3 deciding it."
+  (gen/one-of
+   [(gen/let [[it v] (gen/elements [[:u8 256.0] [:u8 -1.0] [:i8 128.0] [:i8 -129.0] [:u16 65536.0] [:u16 -1.0]
+                                    [:i16 32768.0] [:i16 -32769.0] [:i32 2.147483648E9] [:u32 4.294967296E9] [:u32 -1.0]])
+              t (gen/elements [:f32 :f64])
+              past (gen/elements ["0.0" "1.0" "100.75"])]
+      (str "(defn ^" (name it) " main [] (as " (name it) " (" (if (neg? v) "-" "+") " " (flit v t) " " past (name t) ")))"))
+    (gen/let [t (gen/elements g/int-types)
+              past (gen/choose 1 100)
+              up? gen/boolean]
+      (let [[lo hi] (c/int-range t)
+            tn (name t)]
+        (str "(defn ^" tn " main [] (" (if up? "+" "-") " " (if up? hi lo) tn " " past tn "))")))
+    (gen/let [i (gen/choose 0 3)
+              past (gen/choose 0 3)]
+      (str "(defarray A " (inc i) " i32) (defn ^i32 main [] (let [a (array-repeat A 7i32)] (aget a " (+ 1 i past) "usize)))"))]))
+
 (defn pinned
   "go's input when :requires pins it (the write programs, whose entry is
   go: a main takes no input, E304), else nil."
@@ -321,27 +341,35 @@
     (and (not fold) (= kind :mut) long?) (assoc :unroll 8)
     (and (not fold) (not (and (= kind :mut) long?))) (assoc :unroll 3)))
 
+(defn case-disagrees [fold long? slice-max pbt-seed [kind text]]
+  (binding [smt/*fold* fold
+            *opts* (opts-for fold kind long? slice-max)
+            *pbt-seed* pbt-seed
+            ;; Z3 decides every aimed trap: counted, they would hide unknowns
+            *unknown-stats* (when-not (= kind :trap) *unknown-stats*)]
+    (disagrees text)))
+
 (def prop-verdicts
   (prop/for-all [fold gen/boolean
                  long? gen/boolean
                  slice-max (gen/elements [2 4 8])
                  pbt-seed gen/large-integer
-                 [kind text] (gen/frequency [[3 (gen/tuple (gen/return :diff) g/gen-clean-encodable-program)]
-                                             [2 (gen/tuple (gen/return :float) gen-float-program)]
-                                             [3 (gen/tuple (gen/return :mut) gen-mut-program)]
-                                             [1 (gen/tuple (gen/return :soundness) gen-soundness-program)]])]
+                 ;; a random program, and a small one aimed at one case
+                 cases (gen/tuple
+                        (gen/frequency [[3 (gen/tuple (gen/return :diff) g/gen-clean-encodable-program)]
+                                        [2 (gen/tuple (gen/return :float) gen-float-program)]
+                                        [4 (gen/tuple (gen/return :mut) gen-mut-program)]])
+                        (gen/frequency [[3 (gen/tuple (gen/return :trap) gen-trap-program)]
+                                        [1 (gen/tuple (gen/return :soundness) gen-soundness-program)]]))]
     (props/reached! (keyword (str "slice-max-" slice-max)))
-    (props/reached! :soundness-case (= kind :soundness))
-    (binding [smt/*fold* fold
-              *opts* (opts-for fold kind long? slice-max)
-              *pbt-seed* pbt-seed]
-      (nil? (disagrees text)))))
+    (props/reached! :soundness-case (some #(= :soundness (first %)) cases))
+    (every? nil? (map #(case-disagrees fold long? slice-max pbt-seed %) cases))))
 
-(defn explain [fold long? slice-max pbt-seed [kind text]]
-  (binding [smt/*fold* fold
-            *opts* (opts-for fold kind long? slice-max)
-            *pbt-seed* pbt-seed]
-    (assoc (or (disagrees text) {}) :kind kind :fold fold :slice-max slice-max :pbt-seed pbt-seed :program text)))
+(defn explain [fold long? slice-max pbt-seed cases]
+  (vec (keep (fn [[kind text :as cs]]
+               (when-let [why (case-disagrees fold long? slice-max pbt-seed cs)]
+                 (assoc why :kind kind :fold fold :slice-max slice-max :pbt-seed pbt-seed :program text)))
+             cases)))
 
 (def reach
   #{:main-proved :main-counterexample :main-perturbed-refuted

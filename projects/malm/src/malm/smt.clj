@@ -197,7 +197,7 @@
     "+" [(+' alo blo) (+' ahi bhi)]
     "-" [(-' alo bhi) (-' ahi blo)]
     ;; the host's big integers stop at 128 bits (malm.interp/mul-wrap)
-    "*" (when (every? #(< (abs %) 9223372036854775807) [alo ahi blo bhi])
+    "*" (when (every? #(< -9223372036854775807 % 9223372036854775807) [alo ahi blo bhi])
           (let [ps [(*' alo blo) (*' alo bhi) (*' ahi blo) (*' ahi bhi)]] [(apply min ps) (apply max ps)]))
     "min" [(min alo blo) (min ahi bhi)]
     "max" [(max alo blo) (max ahi bhi)]

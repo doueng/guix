@@ -158,4 +158,9 @@
    ;; T519 (T518's generator, seeds 1797458570846 and 1797458687752): a
    ;; generic's value parameter as a statement emitted _ = k; which Zig
    ;; rejects for a parameter also read; such a statement is dropped
-   "(defgeneric G [T ^usize n ^i8 k] (defstruct G [^T v]) (defn ^G mk [^T x] (G x)) (defn ^T get [^G g] k (. g :v)) (defn ^i8 both [^G g] k k))\n(defn ^i8 main [] (let [^(G i8 2 5) g (G/mk 3i8)] (+ (G/get g) (G/both g))))"])
+   "(defgeneric G [T ^usize n ^i8 k] (defstruct G [^T v]) (defn ^G mk [^T x] (G x)) (defn ^T get [^G g] k (. g :v)) (defn ^i8 both [^G g] k k))\n(defn ^i8 main [] (let [^(G i8 2 5) g (G/mk 3i8)] (+ (G/get g) (G/both g))))"
+   ;; a break whose value breaks to the same block with another type: the
+   ;; checker let it through and Zig rejected it (seed 1798026298915, shrunk)
+   "(defn ^i32 main [] (let [a (block :b (do (if true (break :b (if true (break :b -32768i16) (+ -2147483648i32 -32768))) -32768i16) -32768i16))] 0i32))"
+   ;; verify threw "long overflow" on the range of a product with MIN (shrunk)
+   "(defn ^i64 f [^i64 a] (* 0 (if (> a 0) 0 (min -9223372036854775808i64 -9223372036854775808i64))))\n(defn ^i64 main [] (f 5i64))"])

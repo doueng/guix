@@ -26,6 +26,9 @@ measurements and the recommendation.
     MALM_PROPS=full PROPS_SCALE=20 snabb test  # the soak (MALM_ZIG set; ~15 min)
     MALM_PROP_SEED=<seed> snabb test           # replay a failure
 
+A test run writes only under its own directory (test/malm/scratch.clj), so
+several can run at once.
+
 For agents (T519): --edn after FILE makes any command print one EDN map
 ({:file f ...} with :ok, :value or :trap, :results, :machines, :out, :zig)
 in place of text, exit codes unchanged. A compile error is {:code :E203

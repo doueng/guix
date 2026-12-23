@@ -2,7 +2,7 @@
 ;; Verifies exported functions with Z3 (allowing ^:verify-pbt fallback for
 ;; transcendentals), builds a self-contained .so via `zig build-lib -dynamic`,
 ;; gates it in an out-of-process pre-flight child (ABI schema_hash, magic,
-;; 50 ms watchdog, zero-alloc check, dlclose /proc/self/maps check), and
+;; 1 s CPU watchdog, zero-alloc check, dlclose /proc/self/maps check), and
 ;; dispatches the swap to a running segel or tern host over IPC.
 (ns malm.hotswap
   (:require [babashka.fs :as fs]
@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 typedef struct {
@@ -51,7 +52,7 @@ static int is_mapped(const char *needle) {
     return found;
 }
 
-static void on_alarm(int sig) {
+static void on_watchdog(int sig) {
     (void)sig;
     fprintf(stderr, \"preflight watchdog timeout\\n\");
     _exit(124);
@@ -62,8 +63,13 @@ int main(int argc, char **argv) {
         fprintf(stderr, \"usage: malm-preflight <so-path> [expect-hash-hex]\\n\");
         return 2;
     }
-    signal(SIGALRM, on_alarm);
-    alarm(1);
+    /* CPU time, so a slow dlopen on a busy machine is not taken for a hang;
+       the alarm ends a module that blocks without using any. */
+    signal(SIGXCPU, on_watchdog);
+    signal(SIGALRM, on_watchdog);
+    struct rlimit cpu = {1, 2};
+    setrlimit(RLIMIT_CPU, &cpu);
+    alarm(30);
     const char *path = argv[1];
     const char *expect = (argc >= 3 && argv[2][0] != '\\0') ? argv[2] : NULL;
     void *h = dlopen(path, RTLD_LOCAL | RTLD_NOW);
@@ -120,14 +126,21 @@ int main(int argc, char **argv) {
 (defn zig-cmd [] (or (System/getenv "MALM_ZIG") "zig"))
 
 (defn ensure-preflight-bin!
-  "Builds (once) and caches the native malm-preflight child binary."
+  "Builds (once) and caches the native malm-preflight child binary. Its name
+  holds its source's hash and it is renamed into place, so malm processes that
+  start together, or run different versions of malm, never run a binary that
+  another is still writing."
   []
   (fs/create-dirs cache-root)
-  (let [bin (str cache-root "/malm-preflight")
-        cfile (str cache-root "/malm-preflight.c")]
-    (when-not (and (fs/exists? bin) (fs/exists? cfile) (= (slurp cfile) preflight-c-src))
-      (spit cfile preflight-c-src)
-      (let [{:keys [exit err]} (sh/sh (zig-cmd) "cc" "-O2" cfile "-ldl" "-o" bin)]
+  (let [bin (str cache-root "/malm-preflight-" (format "%08x" (hash preflight-c-src)))]
+    (when-not (fs/exists? bin)
+      (let [build (str (fs/create-temp-dir {:dir cache-root :prefix "preflight-"}))
+            cfile (str build "/malm-preflight.c")
+            _ (spit cfile preflight-c-src)
+            {:keys [exit err]} (sh/sh (zig-cmd) "cc" "-O2" cfile "-ldl" "-o" (str build "/malm-preflight"))]
+        (when (zero? exit)
+          (fs/move (str build "/malm-preflight") bin {:replace-existing true :atomic-move true}))
+        (fs/delete-tree build)
         (when-not (zero? exit)
           (throw (ex-info (str "failed to build malm-preflight: " err) {:err err})))))
     bin))

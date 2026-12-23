@@ -728,7 +728,8 @@
           (do (swap! (:deferred blk) conj (second args))
               (cond-> {:op :break :label (:z blk) :v nil :ty :never} (:crossed blk) (assoc :escape true)))
           (let [v (nontail ctx env (second args) @(:ty blk))]
-            (when-not @(:ty blk) (reset! (:ty blk) (:ty v)))
+            ;; v may hold a break to this same block, which has then typed it
+            (if @(:ty blk) (expect n v @(:ty blk)) (reset! (:ty blk) (:ty v)))
             (reset! (:hit blk) true)
             (cond-> {:op :break :label (:z blk) :v v :ty :never} (:crossed blk) (assoc :escape true)))))
 
