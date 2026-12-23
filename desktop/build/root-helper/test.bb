@@ -196,6 +196,14 @@
       (check "heavy alone moves the asking process"
              (and (= "ok\n" (ask root "heavy"))
                   (fs/exists? (str root "/sys/fs/cgroup/heavy/job-" (.pid (java.lang.ProcessHandle/current))))))
+      (let [me (.pid (java.lang.ProcessHandle/current))]
+        (check "protect-self refuses an ordinary process"
+               (and (str/starts-with? (ask root "protect-self") "refused")
+                    (= "0" (adj root me))))
+        (proc! root me ["snabb" "-m" "varv.main" "super" "serve"] [])
+        (check "protect-self protects a wanted peer synchronously on the socket"
+               (and (= "ok\n" (ask root "protect-self"))
+                    (= "-500" (adj root me)))))
       (put root "/run/root-helper/requests/dmabuf-snapshot" "")
       (check "a request file is served when written (inotify)"
              (te/eventually #(fs/exists? (str root "/run/root-helper/out/dmabuf-snapshot.txt"))))

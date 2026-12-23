@@ -13,6 +13,7 @@
 (defunion Request
   [:heavy i32]
   [:heavy-self]
+  [:protect-self]
   [:reboot]
   [:dmabuf-snapshot]
   [:charge-limit u8])
@@ -103,19 +104,21 @@
           (some :dmabuf-snapshot)
           (if (= name "heavy")
             (some :heavy-self)
-            (if (starts-with name "heavy-")
-              (if-some [pid (parse-u32-digits (subslice name 6usize n))]
-                (if (heavy-pid-allowed pid)
-                  (some [:heavy (as i32 pid)])
-                  nil)
-                nil)
-              (if (starts-with name "charge-limit-")
-                (if-some [pct (parse-u32-digits (subslice name 13usize n))]
-                  (if (charge-limit-allowed pct)
-                    (some [:charge-limit (as u8 pct)])
+            (if (= name "protect-self")
+              (some :protect-self)
+              (if (starts-with name "heavy-")
+                (if-some [pid (parse-u32-digits (subslice name 6usize n))]
+                  (if (heavy-pid-allowed pid)
+                    (some [:heavy (as i32 pid)])
                     nil)
                   nil)
-                nil))))))))
+                (if (starts-with name "charge-limit-")
+                  (if-some [pct (parse-u32-digits (subslice name 13usize n))]
+                    (if (charge-limit-allowed pct)
+                      (some [:charge-limit (as u8 pct)])
+                      nil)
+                    nil)
+                  nil)))))))))
 
 ;; ---- Single-source &mut policy state machine (Z3 induction + Quint + PBT) ----
 

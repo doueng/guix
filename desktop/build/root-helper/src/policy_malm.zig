@@ -140,7 +140,7 @@ inline fn msmoothstep(m__e0: f32, m__e1: f32, m__x: f32) f32 {
     const m__t = @max(@as(f32, 0.0), @min(@as(f32, 1.0), (m__x - m__e0) / (m__e1 - m__e0)));
     return m__t * m__t * (3.0 - 2.0 * m__t);
 }
-pub const Request = union(enum) { heavy: i32, heavy_self, reboot, dmabuf_snapshot, charge_limit: u8 };
+pub const Request = union(enum) { heavy: i32, heavy_self, protect_self, reboot, dmabuf_snapshot, charge_limit: u8 };
 pub const path_max: usize = 512;
 pub const name_max: usize = 32;
 pub const pid_max: u32 = 4194304;
@@ -397,21 +397,13 @@ fn m_parse_request_10(name_54: []const u8) ?Request {
                     if (std.mem.eql(u8, name_54, @as([]const u8, "heavy"))) {
                         return @as(?Request, @as(Request, .heavy_self));
                     } else {
-                        if (m_starts_with_8(name_54, @as([]const u8, "heavy-"))) {
-                            if (m_parse_u32_digits_9(msub(u8, name_54, rt(usize, 6), n_56))) |pid_57| {
-                                if (m_heavy_pid_allowed_3(pid_57)) {
-                                    return @as(?Request, Request{ .heavy = @as(i32, @intCast(pid_57)) });
-                                } else {
-                                    return @as(?Request, null);
-                                }
-                            } else {
-                                return @as(?Request, null);
-                            }
+                        if (std.mem.eql(u8, name_54, @as([]const u8, "protect-self"))) {
+                            return @as(?Request, @as(Request, .protect_self));
                         } else {
-                            if (m_starts_with_8(name_54, @as([]const u8, "charge-limit-"))) {
-                                if (m_parse_u32_digits_9(msub(u8, name_54, rt(usize, 13), n_56))) |pct_58| {
-                                    if (m_charge_limit_allowed_2(pct_58)) {
-                                        return @as(?Request, Request{ .charge_limit = @as(u8, @intCast(pct_58)) });
+                            if (m_starts_with_8(name_54, @as([]const u8, "heavy-"))) {
+                                if (m_parse_u32_digits_9(msub(u8, name_54, rt(usize, 6), n_56))) |pid_57| {
+                                    if (m_heavy_pid_allowed_3(pid_57)) {
+                                        return @as(?Request, Request{ .heavy = @as(i32, @intCast(pid_57)) });
                                     } else {
                                         return @as(?Request, null);
                                     }
@@ -419,7 +411,19 @@ fn m_parse_request_10(name_54: []const u8) ?Request {
                                     return @as(?Request, null);
                                 }
                             } else {
-                                return @as(?Request, null);
+                                if (m_starts_with_8(name_54, @as([]const u8, "charge-limit-"))) {
+                                    if (m_parse_u32_digits_9(msub(u8, name_54, rt(usize, 13), n_56))) |pct_58| {
+                                        if (m_charge_limit_allowed_2(pct_58)) {
+                                            return @as(?Request, Request{ .charge_limit = @as(u8, @intCast(pct_58)) });
+                                        } else {
+                                            return @as(?Request, null);
+                                        }
+                                    } else {
+                                        return @as(?Request, null);
+                                    }
+                                } else {
+                                    return @as(?Request, null);
+                                }
                             }
                         }
                     }

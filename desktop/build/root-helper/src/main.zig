@@ -283,6 +283,7 @@ fn handle(req: Request, peer: ?i32) ?[]const u8 {
     switch (req) {
         .heavy => |pid| return heavy(pid),
         .heavy_self => return if (peer) |pid| heavy(pid) else "heavy needs a pid",
+        .protect_self => return if (peer) |pid| protectSelf(pid) else "protect-self needs a socket peer",
         .reboot => return reboot(),
         .dmabuf_snapshot => return dmabufSnapshot(),
         .charge_limit => |n| return chargeLimit(n),
@@ -354,16 +355,18 @@ pub fn protectWanted(argv: []const u8, env: []const u8) bool {
 var proc_buf: [64 * 1024]u8 = undefined;
 var env_buf: [256 * 1024]u8 = undefined;
 
-fn protect(pid: u32) void {
+const ProtectOutcome = enum { protected, already, unwanted, missing, write_failed };
+
+fn protectPid(pid: u32) ProtectOutcome {
     var p_buf: [path_max]u8 = undefined;
-    const st = statOf(at(&p_buf, "/proc/{d}", .{pid})) orelse return;
+    const st = statOf(at(&p_buf, "/proc/{d}", .{pid})) orelse return .missing;
     const is_user = st.uid == cfg.uid;
     const is_root = st.uid == 0;
     const is_guixbuild = if (guixbuild_gid) |g| st.gid == g else false;
-    if (!is_user and !is_root and !is_guixbuild) return;
+    if (!is_user and !is_root and !is_guixbuild) return .unwanted;
 
-    const argv = readFile(at(&p_buf, "/proc/{d}/cmdline", .{pid}), &proc_buf) orelse return;
-    if (argv.len == 0) return;
+    const argv = readFile(at(&p_buf, "/proc/{d}/cmdline", .{pid}), &proc_buf) orelse return .missing;
+    if (argv.len == 0) return .missing;
 
     const env = if (is_user) (readFile(at(&p_buf, "/proc/{d}/environ", .{pid}), &env_buf) orelse "") else "";
     const wanted = is_user and protectWanted(argv, env);
@@ -375,11 +378,11 @@ fn protect(pid: u32) void {
         }
     }
 
-    if (!wanted) return;
+    if (!wanted) return .unwanted;
     var a_buf: [16]u8 = undefined;
-    const adj_text = readFile(at(&p_buf, "/proc/{d}/oom_score_adj", .{pid}), &a_buf) orelse return;
-    const adj = std.fmt.parseInt(i32, std.mem.trim(u8, adj_text, " \n"), 10) catch return;
-    if (adj <= protected_adj) return;
+    const adj_text = readFile(at(&p_buf, "/proc/{d}/oom_score_adj", .{pid}), &a_buf) orelse return .missing;
+    const adj = std.fmt.parseInt(i32, std.mem.trim(u8, adj_text, " \n"), 10) catch return .missing;
+    if (adj <= protected_adj) return .already;
     if (writeFile(at(&p_buf, "/proc/{d}/oom_score_adj", .{pid}), "-500")) {
         var shown: [160]u8 = undefined;
         const n = @min(argv.len, shown.len);
@@ -388,7 +391,23 @@ fn protect(pid: u32) void {
             c.* = ' ';
         };
         say("protected {d} {s}", .{ pid, shown[0..n] });
+        return .protected;
     }
+    return .write_failed;
+}
+
+fn protect(pid: u32) void {
+    _ = protectPid(pid);
+}
+
+fn protectSelf(pid: i32) ?[]const u8 {
+    if (pid <= 0) return "invalid pid";
+    return switch (protectPid(@intCast(pid))) {
+        .protected, .already => null,
+        .unwanted => "not a protected process",
+        .missing => "no such process",
+        .write_failed => "cannot set oom_score_adj",
+    };
 }
 
 fn protectEntry(_: void, name: []const u8) void {
@@ -860,6 +879,11 @@ fn startProcConnector() void {
     const s_rc = linux.socket(linux.AF.NETLINK, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK, 11);
     if (!ok(s_rc)) return;
     const s: i32 = @intCast(s_rc);
+    // Size the receive buffer generously to absorb fork/exec bursts without ENOBUFS.
+    const rcvbuf: c_int = 1024 * 1024;
+    if (!ok(linux.setsockopt(s, linux.SOL.SOCKET, linux.SO.RCVBUFFORCE, @ptrCast(&rcvbuf), @sizeOf(c_int)))) {
+        _ = linux.setsockopt(s, linux.SOL.SOCKET, linux.SO.RCVBUF, @ptrCast(&rcvbuf), @sizeOf(c_int));
+    }
     var addr = linux.sockaddr.nl{ .pid = 0, .groups = CN_IDX_PROC };
     if (!ok(linux.bind(s, @ptrCast(&addr), @sizeOf(linux.sockaddr.nl)))) {
         say("no proc connector (not root?): protecting at start only", .{});
@@ -896,15 +920,30 @@ const SockFprog = extern struct { len: u16, filter: [*]const SockFilter };
 
 fn onProc() void {
     var buf: [4096]u8 align(8) = undefined;
-    var rounds: usize = 0;
-    while (rounds < 64) : (rounds += 1) {
+    var overflowed = false;
+    var nobufs_seen: usize = 0;
+    while (true) {
         const rc = linux.recvfrom(proc_sock, &buf, buf.len, 0, null, null);
-        if (!ok(rc)) return;
+        if (!ok(rc)) {
+            const err = linux.errno(rc);
+            if (err == .INTR) continue;
+            if (err == .NOBUFS) {
+                overflowed = true;
+                nobufs_seen += 1;
+                if (nobufs_seen >= 16) break;
+                continue;
+            }
+            break;
+        }
         const base = nlmsg_len + cn_len;
         if (rc < base + 24) continue;
         if (std.mem.readInt(u32, buf[base..][0..4], .little) != PROC_EVENT_EXEC) continue;
         const tgid = std.mem.readInt(u32, buf[base + 20 ..][0..4], .little);
         protect(tgid);
+    }
+    if (overflowed) {
+        say("proc connector overflow (ENOBUFS): rescanning /proc", .{});
+        protectAll();
     }
 }
 
@@ -1024,31 +1063,17 @@ fn retagOnReopen() void {
     sweepLeaves();
 }
 
-fn monoSec() i64 {
-    var ts: linux.timespec = undefined;
-    _ = linux.clock_gettime(.MONOTONIC, &ts);
-    return ts.sec;
-}
-
 fn loop() noreturn {
     epfd = @intCast(linux.epoll_create1(linux.EPOLL.CLOEXEC));
     addEpoll(inotify, @intFromEnum(Tag.inotify));
     addEpoll(proc_sock, @intFromEnum(Tag.proc));
     addEpoll(listen_sock, @intFromEnum(Tag.listen));
     var events: [8]linux.epoll_event = undefined;
-    var last_sweep = monoSec();
     while (true) {
         // Wake at least every 5 s: a j313-schedd respawn re-pins empty maps
         // without any event root-helper watches.
         const rc = linux.epoll_wait(epfd, &events, events.len, 5000);
         retagOnReopen();
-        // An exec event can be missed (connector overflow) or arrive before the
-        // process is readable, leaving a protected process at adj 0 for good.
-        const t = monoSec();
-        if (t - last_sweep >= 30) {
-            last_sweep = t;
-            protectAll();
-        }
         if (!ok(rc)) continue;
         for (events[0..rc]) |ev| switch (@as(Tag, @enumFromInt(ev.data.u64))) {
             .inotify => onInotify(),
@@ -1127,6 +1152,7 @@ test "the request grammar is exact" {
     const t = std.testing;
     try t.expectEqual(Request{ .heavy = 1234 }, parseRequest("heavy-1234").?);
     try t.expectEqual(Request.heavy_self, parseRequest("heavy").?);
+    try t.expectEqual(Request.protect_self, parseRequest("protect-self").?);
     try t.expectEqual(Request.reboot, parseRequest("reboot").?);
     try t.expectEqual(Request.dmabuf_snapshot, parseRequest("dmabuf-snapshot").?);
     try t.expectEqual(Request{ .charge_limit = 80 }, parseRequest("charge-limit-80").?);
