@@ -11,12 +11,14 @@
 (def command-stamp c/command-stamp)
 
 (defn- heavy-serial-cmd? [cmd]
-  (boolean (re-find #"\b(make\s+(build|home|system|switch|gc)|guix\s+(build|home|system)|bombadil)\b" (str cmd))))
+  (boolean (re-find #"\b(make\s+(build|home|system|switch|gc)|guix\s+(build|home|system)|bombadil|test-display|chrome-guard|chrome-[^\s]*e2e|snabb\s+e2e|vm-test|survive\.bb)\b" (str cmd))))
 
 (defn- run-one! [rules files no-cache? capture? cmd]
   (let [cacheable? (and (not no-cache?) (c/cacheable? rules cmd))
         stamp-name (when cacheable? (command-stamp rules files cmd))
         cached? (and stamp-name (fs/exists? (c/stamp-path stamp-name)))]
+    (when-not capture?
+      (println (str "\n==> " cmd (when cached? " (cached)"))))
     (if cached?
       {:cmd cmd :ok? true :cached? true}
       (let [opts (cond-> {:dir c/root :env (c/hermetic-env) :continue true}
@@ -35,8 +37,7 @@
         ;; checks (up to 3 at once), then run heavy/build checks sequentially.
         lint-failed (doall
                      (for [cmd lint-cmds
-                           :let [r (do (println (str "\n==> " cmd))
-                                       (run-one! rules files no-cache? false cmd))]
+                           :let [r (run-one! rules files no-cache? false cmd)]
                            :when (not (:ok? r))]
                        cmd))]
     (if (seq lint-failed)
@@ -45,11 +46,7 @@
             ser-cmds (vec (filter heavy-serial-cmd? rest-cmds))
             sem (java.util.concurrent.Semaphore. 3)
             par-results (if (<= (count par-cmds) 1)
-                          (mapv (fn [cmd]
-                                  (let [r (run-one! rules files no-cache? false cmd)]
-                                    (when (:cached? r) (println (str "\n==> " cmd " (cached)")))
-                                    r))
-                                par-cmds)
+                          (mapv #(run-one! rules files no-cache? false %) par-cmds)
                           (mapv deref
                                 (mapv (fn [cmd]
                                         (future
@@ -64,8 +61,7 @@
                                       par-cmds)))
             par-failed (mapv :cmd (remove :ok? par-results))
             ser-failed (vec (for [cmd ser-cmds
-                                  :let [_ (println (str "\n==> " cmd))
-                                        r (run-one! rules files no-cache? false cmd)]
+                                  :let [r (run-one! rules files no-cache? false cmd)]
                                   :when (not (:ok? r))]
                               cmd))]
         (into par-failed ser-failed)))))

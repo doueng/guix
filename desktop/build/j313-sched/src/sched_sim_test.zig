@@ -210,7 +210,8 @@ const Sim = struct {
         }
         const can_e = t.mask & e_mask != 0;
         const e_only = t.cls == cls_batch and !s.spill and can_e;
-        const prefer_p = t.cls <= cls_focused or (t.cls == cls_normal and s.reg <= reg_warm);
+        const prefer_p = t.cls <= cls_focused or
+            (t.cls == cls_normal and (s.reg == reg_cool_ac or s.reg == reg_warm));
         const prev_ok = if (e_only) !isP(prev) else if (prefer_p) isP(prev) else !isP(prev);
         if (prev_ok and s.cpus[prev].idle) return s.run(prev, id);
         if (e_only) {

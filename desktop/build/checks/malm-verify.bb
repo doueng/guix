@@ -68,19 +68,28 @@
   (let [md (java.security.MessageDigest/getInstance "SHA-256")
         checked-in (str/replace file #"\.malm$" "_malm.zig")
         z3 (or (System/getenv "MALM_Z3") (real-tool "z3"))
+        z3-rlimit (or (System/getenv "MALM_Z3_RLIMIT") "")
+        snabb-real (real-tool "snabb")
+        quint-real (real-tool "quint")
+        zig-real (when fresh-flag (or (System/getenv "MALM_ZIG") (System/getenv "ZIG") (real-tool "zig")))
         malm-real (real-tool malm)
+        malm-src-dir (some-> (fs/parent malm-real) fs/parent (fs/path "src" "malm"))
+        malm-src-files (if (and malm-src-dir (fs/directory? malm-src-dir))
+                         (sort (map str (filter fs/regular-file? (fs/glob malm-src-dir "**.clj"))))
+                         [])
         inc-files (sort (into #{}
                               (for [d (concat inc (when fresh-flag emit-inc))
                                     :when (fs/directory? d)
-                                    f (fs/glob d "**/*.malm")
+                                    f (fs/glob d "**.malm")
                                     :when (fs/regular-file? f)]
                                 (str f))))
-        all-files (cond-> (vec (cons file inc-files))
+        all-files (cond-> (vec (concat [file] inc-files malm-src-files))
                     (and fresh-flag (fs/regular-file? checked-in)) (conj checked-in))]
-    (.update md (.getBytes (str "v1|" (boolean fresh-flag) "|" malm-real "|" z3 "|"
+    (.update md (.getBytes (str "v2|" (boolean fresh-flag) "|" malm-real "|" snabb-real "|"
+                                z3 "|" z3-rlimit "|" quint-real "|" (or zig-real "") "|"
                                 (pr-str inc) "|" (pr-str emit-inc)) "UTF-8"))
     (doseq [f all-files :when (fs/regular-file? f)]
-      (.update md (.getBytes (str "\u0000" (fs/file-name f) "\u0000") "UTF-8"))
+      (.update md (.getBytes (str "\u0000" (str f) "\u0000") "UTF-8"))
       (.update md (fs/read-all-bytes f)))
     (format "%064x" (BigInteger. 1 (.digest md)))))
 
@@ -103,7 +112,9 @@
                                                (run-cmd malm (concat ["quint" file] (incs "-I" inc)))))]
                             (when pass?
                               (fs/create-dirs (cas-dir))
-                              (spit stamp (str (java.time.Instant/now) "\n")))
+                              (let [tmp (str stamp ".tmp." (.pid (java.lang.ProcessHandle/current)))]
+                                (spit tmp (str (java.time.Instant/now) "\n"))
+                                (fs/move tmp stamp {:replace-existing true :atomic-move true})))
                             pass?))))
                     mods)]
     (System/exit (if ok? 0 1))))
