@@ -1,0 +1,55 @@
+namespace verify.kern
+
+@overflow(wrap)
+pub fn mix(z0: u64) -> u64 {
+    let z = z0
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+    z ^ (z >> 31)
+}
+
+/// Facts-store-like hot loop: generate records, push to power-of-two ring,
+/// drain into an open-addressing last-value-wins table, return a checksum.
+@overflow(wrap)
+pub fn kernel(n: u64, keyspace: u64, ring_log: u64, tab_log: u64) -> u64 {
+    let rmask: u64 = (1 << ring_log) - 1
+    let tmask: u64 = (1 << tab_log) - 1
+    let ring_k: Vec<u64> = Vec.filled(1 << ring_log, 0)
+    let ring_v: Vec<u64> = Vec.filled(1 << ring_log, 0)
+    let tk: Vec<u64> = Vec.filled(1 << tab_log, 0)
+    let tv: Vec<u64> = Vec.filled(1 << tab_log, 0)
+    let head: u64 = 0
+    let tail: u64 = 0
+    let seed: u64 = 12345
+    let count: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        seed = mix(seed + 0x9e3779b97f4a7c15)
+        let key = (seed % keyspace) + 1
+        ring_k[head & rmask] = key
+        ring_v[head & rmask] = seed >> 7
+        head += 1
+        if head - tail == (1 << ring_log) || i + 1 == n {
+            while tail < head {
+                let k = ring_k[tail & rmask]
+                let v = ring_v[tail & rmask]
+                tail += 1
+                let s = mix(k) & tmask
+                loop {
+                    if tk[s] == k { tv[s] = v; break }
+                    if tk[s] == 0 { tk[s] = k; tv[s] = v; count += 1; break }
+                    s = (s + 1) & tmask
+                }
+            }
+        }
+        i += 1
+    }
+    let sum: u64 = count
+    let j: u64 = 0
+    while j <= tmask {
+        sum += tv[j] ^ tk[j]
+        j += 1
+    }
+    sum
+}
+
