@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Architectural design for making utkik the DeepSeek-style super-agent control plane: Z3-verified Malm kernel, TypeSafe Jev tier classification, Gemini Neon for big design decisions with specs in ~/guix/docs, Claude Opus via varv as implementer/small-project Worker Host, transactional SQLite outbox, and obs as the first inferred Source.">
+<title>Utkik as a Super-Agent Base: Z3 Policy Gate, Neon Architect, Opus Worker Host</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:34px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:20px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+ul,ol{padding-left:22px}li{margin:4px 0}
+a{color:var(--lap)}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}
+.verdict{font-size:15.5px;background:var(--lapbg);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:14px 0}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+</style></head>
+<body><main>
+<h1>Utkik as a Super-Agent Base</h1>
+<p class=sub>Design &amp; implementation record, 23 Dec 2026. Sources: ~/projects/utkik, ~/projects/varv, ~/projects/tern, ~/guix.</p>
+
+<div class=verdict><b>Core architecture.</b> Invert the control plane: <b>utkik</b> becomes the DeepSeek-style Super-Agent Engine (intake, Z3-proved Policy Gate, Mandates, Tickets, transactional SQLite Outbox, Decision Inbox), while <b>agy (Gemini Neon)</b> owns big design decisions and canonical specs in <code>~/guix/docs</code>, <b>TypeSafe Jev</b> handles fast tier classification with fail-safe escalation to Neon, and <b>varv (Claude Opus)</b> runs as the Worker Host for bounded implementation and small projects. Local <b>obs</b> triage is the first inferred Source, starting in <code>:observe</code> mode.</div>
+
+<nav>
+<a href=#principles>Principles</a>
+<a href=#architecture>Architecture</a>
+<a href=#malm>Z3 Kernel</a>
+<a href=#routing>Neon / Opus Routing</a>
+<a href=#outbox>Outbox &amp; Obs</a>
+<a href=#surfaces>Surfaces &amp; Retirement</a>
+</nav>
+
+<h2 id=principles>1. First Principles</h2>
+<ol>
+<li><b>Attention is the scarce resource.</b> Quiet while working; speak only for a decision, a failure, or a reviewable result.</li>
+<li><b>Code enforces authority; prompts never do.</b> Trigger admission, <code>off</code>/<code>observe</code>/<code>auto</code>, mandate validity, and the Neon Design Law are proved by Z3 in <code>malm/utkik_core.malm</code> and executed via compiled Zig (<code>utkik-core</code> ABI v2).</li>
+<li><b>Trust-tiered cognitive roles.</b> Gemini Neon (<code>agy acp</code>) is the sole Architect for big design decisions; Claude Opus (<code>varv</code> Workers + <code>wf</code>) is the Implementer and small-project owner; TypeSafe Jev routes routine requests and fails safe to Neon on low confidence or outage.</li>
+<li><b>Stop by impact, not by effort.</b> Opus cannot improvise past an approved spec; a design contradiction calls <code>utkik escalate U&lt;n&gt;</code>, returning the ticket to <code>:designing</code> (Gemini Neon) and revoking <code>:design-approved</code>.</li>
+<li><b>Work identity outlives any session.</b> A Ticket (<code>U1</code>, <code>U1.1</code>, ...) carries an immutable Mandate and spawns multiple Assignments across models over its lifetime.</li>
+<li><b>Subtract before adding.</b> Reuse <code>varv</code>'s Worker Host (<code>jj</code> workspaces, <code>wf</code> gates, heavy-slot queue, usage-limit pause, <code>biogate</code>) and retire its duplicate Sonnet Router via <code>:router-enabled false</code>.</li>
+</ol>
+
+<h2 id=architecture>2. Control Plane Topology</h2>
+<svg viewBox='0 0 880 270' role=img aria-label='Utkik super-agent control plane topology'>
+<rect x=15 y=15 width=850 height=48 rx=8 fill='#efece4' stroke='#dedad0'/>
+<text x=440 y=35 text-anchor=middle font-size=12 font-weight=700 fill='#1c2230'>SOURCES (Inbound Triggers)</text>
+<text x=440 y=52 text-anchor=middle font-size=12 fill='#5d6678'>Tern / CLI   ·   Phone (/api/utkik/*)   ·   Voice (eko)   ·   obs.triage (inferred)   ·   Future GitHub / CI</text>
+<line x1=440 y1=63 x2=440 y2=88 stroke='#2f6f8f' stroke-width=2/>
+<rect x=40 y=88 width=800 height=88 rx=10 fill='#e6f0f5' stroke='#2f6f8f' stroke-width=1.5/>
+<text x=440 y=110 text-anchor=middle font-size=13.5 font-weight=700 fill='#1c2230'>UTKIK ENGINE (utkik serve · SQLite WAL v2 + Z3 Malm Core)</text>
+<text x=440 y=130 text-anchor=middle font-size=12 fill='#1c2230'>1. admit-trigger (Gate: off / observe / auto)   →   2. Jev + classify-tier (fail-safe to Neon)</text>
+<text x=440 y=148 text-anchor=middle font-size=12 fill='#1c2230'>3. Ticket &amp; Mandate (can-dispatch-assignment, step-ticket)   →   4. Transactional Outbox &amp; Passes</text>
+<text x=440 y=166 text-anchor=middle font-size=11.5 fill='#5d6678'>Canonical Neon design specs in ~/guix/docs/&lt;slug&gt;-design.html hashed into :spec-sha</text>
+<line x1=230 y1=176 x2=230 y2=202 stroke='#7a4fa0' stroke-width=2/>
+<line x1=650 y1=176 x2=650 y2=202 stroke='#2e7d4f' stroke-width=2/>
+<rect x=40 y=202 width=380 height=56 rx=8 fill='#f0e9f6' stroke='#7a4fa0'/>
+<text x=230 y=224 text-anchor=middle font-size=13 font-weight=700 fill='#1c2230'>exec/agy — Gemini Neon (Architect)</text>
+<text x=230 y=244 text-anchor=middle font-size=11.5 fill='#5d6678'>agy acp · Big design, invariants, ~/guix/docs specs, gap resolution</text>
+<rect x=460 y=202 width=380 height=56 rx=8 fill='#e4f3ea' stroke='#2e7d4f'/>
+<text x=650 y=224 text-anchor=middle font-size=13 font-weight=700 fill='#1c2230'>exec/varv — Claude Opus (Worker Host)</text>
+<text x=650 y=244 text-anchor=middle font-size=11.5 fill='#5d6678'>varv + wf + jj workspaces · Locked spec impl, small projects, obs</text>
+</svg>
+
+<h2 id=malm>3. Z3-Verified Invariants (malm/utkik_core.malm)</h2>
+<div class=table><table>
+<tr><th>Function</th><th>Proved Laws (Z3)</th></tr>
+<tr><td><code>admit-trigger</code></td><td>Unlistened sources always reject; explicit requests require allowed actor and admit in every mode; <code>:off</code> blocks all inferred work; <code>:observe</code> never returns <code>:admit-inferred</code>; inferred admission requires matching rule + <code>:auto</code>.</td></tr>
+<tr><td><code>classify-tier</code></td><td><code>#design</code> always yields <code>:big-design</code>; <code>#small</code> yields <code>:small-project</code> unless <code>#design</code>; when Jev is unavailable or below <code>0.75</code> confidence, big/unknown repos always fail safe to <code>:big-design</code> (Gemini Neon).</td></tr>
+<tr><td><code>can-dispatch-assignment</code></td><td><b>Neon Design Law:</b> <code>:opus-implementer</code> on <code>:big-design</code> is refused (<code>:design-approval-required</code>) unless <code>design-approved</code> and <code>spec-match</code> hold; withdrawn/revoked mandates and drifted policies always refuse.</td></tr>
+<tr><td><code>step-ticket</code></td><td><code>:stopped</code> is terminal for that mandate; <code>:owner-stop</code> and <code>:approve-design</code> require owner confirmation; <code>:design-gap</code> during <code>:implementing</code> always transitions back to <code>:designing</code>.</td></tr>
+</table></div>
+
+<h2 id=routing>4. Model Routing &amp; Handoff Lifecycle</h2>
+<pre><code>1. utkik ingest --project utkik "Redesign control plane"
+   → Gate (:admit-explicit) → Jev / repo default (:big-design)
+   → Ticket U1 (:designing) → Outbox :assign → agy ACP (Gemini Neon)
+2. Neon writes ~/guix/docs/u1-redesign-control-plane-design.html
+   → utkik propose-plan U1 ~/guix/docs/u1-...-design.html "Summary"
+   → Ticket U1 (:awaiting-design-approval) + blocking :approval card in Tern/Phone
+3. Owner hits A (Tern) or utkik approve U1
+   → Locks :spec-sha → mints child tickets U1.1, U1.2 (:implementation)
+   → Outbox :assign → varv Worker Host (Claude Opus in isolated jj workspaces)
+4. If Opus hits an architectural contradiction:
+   → utkik escalate U1 "Reason" → Ticket U1 (:designing), revokes :design-approved, wakes Neon</code></pre>
+
+<h2 id=outbox>5. Transactional Outbox &amp; obs Inferred Source</h2>
+<p><code>utkik.db</code> schema v2 writes outbound effects into the <code>outbox</code> table in the same SQLite transaction as <code>events</code> and <code>commands</code>. A dedicated <code>utkik-outbox</code> Passes loop drains due effects with exponential backoff on transient failures (<code>:down</code>, <code>:unavailable</code>, <code>:timeout</code>, <code>IOException</code>) and survives daemon restarts.</p>
+<p><code>desktop/lib/obs/triage.clj</code> now files anomalies via <code>utkik ingest --source obs --inferred ...</code> (falling back to <code>varv say --from obs</code> only if <code>utkik</code> is down). With default <code>:accept-mode :observe</code> in <code>desktop/configs/utkik/policy.edn</code>, anomalies surface as <code>:triage</code> cards; accepting one promotes it directly to a <code>varv</code> Opus <code>:investigation</code> worker, and switching to <code>utkik mode auto</code> (or <code>g m</code> in Tern) enables autonomous rule-matched admission.</p>
+
+<h2 id=surfaces>6. Unified Surfaces &amp; Retiring varv's Router</h2>
+<ul>
+<li><b>Tern (<code>tern.mod.utkik</code>):</b> displays <code>[NEON]</code> / <code>[OPUS]</code> executor badges, ticket phase &amp; parent lineage, and policy <code>accept-mode</code>; adds <code>g m</code> (cycle mode), <code>g i</code> (ingest trigger), and <code>X</code> (withdraw ticket mandate).</li>
+<li><b>Phone (<code>varv.web</code>):</b> exposes Tailscale-authenticated <code>/api/utkik/{sections,thread,tickets,policy,cmd}</code> bridged to <code>utkik serve</code>.</li>
+<li><b>varv Worker Host mode:</b> setting <code>:router-enabled false</code> in <code>desktop/configs/varv/policy.edn</code> disables <code>varv</code>'s Sonnet Router while keeping Workers, <code>wf</code>, <code>jj</code> workspaces, heavy queue, and <code>biogate</code> active underneath Utkik.</li>
+</ul>
+</main></body></html>

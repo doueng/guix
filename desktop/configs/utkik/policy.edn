@@ -1,0 +1,30 @@
+{:accept-mode :observe
+ :spec-dir "~/guix/docs"
+ :jev {:threshold 0.75}
+ :sources {:tern  {:listening true :allowed-actors #{:owner}}
+           :cli   {:listening true :allowed-actors #{:owner}}
+           :phone {:listening true :allowed-actors #{:owner}}
+           :voice {:listening true :allowed-actors #{:owner}}
+           :local {:listening true :allowed-actors #{:owner}}
+           :obs   {:listening true :allowed-actors #{} :inferred true}}
+ :rules [{:id :obs-high-anomaly
+          :enabled true
+          :source :obs
+          :severities #{:high :medium}
+          :tier :small-project
+          :workflow :investigation
+          :project "guix"
+          :description "Investigate high/medium obs laptop anomalies (crash loops, runaway daemons, critical disk); propose fix for approval."}]
+ :projects {"guix" {:tier :big-design :repo "~/guix"}
+            "varv" {:tier :big-design :repo "~/projects/varv"}
+            "utkik" {:tier :big-design :repo "~/projects/utkik"}
+            "segel" {:tier :big-design :repo "~/projects/segel"}
+            "kaj" {:tier :big-design :repo "~/projects/kaj"}
+            "tern" {:tier :big-design :repo "~/projects/tern"}
+            "malm" {:tier :big-design :repo "~/projects/malm"}
+            "snabb" {:tier :big-design :repo "~/projects/snabb"}
+            "virke" {:tier :big-design :repo "~/projects/virke"}
+            "cv" {:tier :small-project :repo "~/projects/cv"}
+            "c-editor" {:tier :small-project :repo "~/src/c-editor"}
+            "cljs-platformer" {:tier :small-project :repo "~/src/cljs-platformer"}
+            "reader" {:tier :small-project :repo "~/projects/langchain/reader"}}}

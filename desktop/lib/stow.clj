@@ -2,7 +2,7 @@
   (:require [babashka.fs :as fs]))
 
 (def config-apps
-  ["varv" "skal" "ghostty" "git" "jj" "jjui"
+  ["varv" "utkik" "skal" "ghostty" "git" "jj" "jjui"
    "keybindings" "sway" "segel" "vimium" "design"])
 
 (def claude-skills ["explain" "kaj" "obs" "test-eval"])

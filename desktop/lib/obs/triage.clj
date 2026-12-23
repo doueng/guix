@@ -10,7 +10,8 @@
   {:mode :immediate
    :min-severity :medium
    :quiet-days 7
-   :auto-fix false})
+   :auto-fix false
+   :sink :utkik})
 
 (def severity-rank {:low 0 :medium 1 :high 2})
 
@@ -115,13 +116,42 @@
           :when (< (.toMillis (fs/last-modified-time f)) (- now (* 30 day-ms)))]
     (fs/delete-if-exists f)))
 
-(defn file! [text]
+(defn utkik-ingest-argv
+  "Command argv that files anomaly A with EVIDENCE into utkik's Z3 policy gate
+  as an inferred :obs trigger."
+  [{:keys [signature severity title fix]} evidence text]
+  (let [utkik (str (System/getProperty "user.home") "/.local/bin/utkik")]
+    (cond-> [utkik "ingest" "--source" "obs" "--inferred"
+             "--severity" (name (or severity :medium))
+             "--signature" (str signature)]
+      title (into ["--title" (str title)])
+      evidence (into ["--evidence" (str evidence)])
+      fix (into ["--fix" (str fix)])
+      true (conj (str text)))))
+
+(defn file-varv! [text]
   (let [varv (str (System/getProperty "user.home") "/.local/bin/varv")
         {:keys [exit out err]} (try (p/sh {:continue true :in ""} varv "say" "--from" "obs" text)
                                     (catch Exception e {:exit 1 :err (ex-message e)}))]
     (when-not (zero? exit) (str/trim (str err out)))))
 
-(defn run! [facts {:keys [now window log-lines dry-run] send! :file! :or {send! file!} :as opts}]
+(defn file-utkik! [anomaly evidence text]
+  (let [argv (utkik-ingest-argv anomaly evidence text)
+        {:keys [exit out err]} (try (apply p/sh {:continue true :in ""} argv)
+                                    (catch Exception e {:exit 1 :err (ex-message e)}))]
+    (if (zero? exit)
+      nil
+      ;; Fall back to varv say if utkik is not serving yet.
+      (or (file-varv! text) nil))))
+
+(defn file!
+  ([text] (file-varv! text))
+  ([anomaly evidence cfg text]
+   (if (= :varv (:sink cfg))
+     (file-varv! text)
+     (file-utkik! anomaly evidence text))))
+
+(defn run! [facts {:keys [now window log-lines dry-run] send! :file! :as opts}]
   (let [cfg (merge (config) (:config opts))]
     (let [state (read-state)]
       (cond
@@ -132,7 +162,12 @@
               {:keys [file dropped] new-state :state} (gate anomalies cfg state now)
               ev #(or (:evidence %) (if dry-run "(dry run)" (evidence! % window log-lines now)))
               singles (mapv #(assoc % :evidence (ev %)) file)
-              results (when-not dry-run (mapv (fn [a] [a (send! (message a (:evidence a) cfg))]) singles))
+              dispatch-one (fn [a]
+                             (let [msg (message a (:evidence a) cfg)]
+                               (if send!
+                                 (send! msg)
+                                 (file! a (:evidence a) cfg msg))))
+              results (when-not dry-run (mapv (fn [a] [a (dispatch-one a)]) singles))
               errors (keep second results)
               sent-ok (map first (remove second results))
               ok? (set (map :signature sent-ok))
