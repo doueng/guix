@@ -252,7 +252,7 @@
                               ops gen-ops]
                  (nil? (run-world (concat [[:start 0 0] [:start 0 0]] ops) bookmark)))
                :explain #(run-world (concat [[:start 0 0] [:start 0 0]] %2) %1)
-               :max-size 30 :full 30
+               :max-size 30 :full 30 :fast 2
                ;; The gate's 4 trials can miss any stochastic branch by chance, so the full run (30 trials) claims all 9.
                :reach (when (> (props/scale) 1)
                         #{:conflicts-resolved :off-stack :landed-after-an-earlier-landing :dirty-copy-refused

@@ -25,6 +25,12 @@
    (when (and cond *reached*) (swap! *reached* update label (fnil inc 0)))
    cond))
 
+(defn fast?
+  "True when VARV_TEST_BUDGET=fast (Tier 1 iteration loop): shrinks high-trial
+  property budgets while keeping 100% of reach assertions and regression tests."
+  []
+  (= "fast" (System/getenv "VARV_TEST_BUDGET")))
+
 (defn scale
   "How many times its default trials a property runs."
   []
@@ -53,11 +59,17 @@
   record with `reached!` at least once over the run; a replayed seed skips
   that claim, since one case need not visit every state. Returns the
   quick-check result, with :reached and :reached-counts when REACH was given."
-  [name trials property & {:keys [explain max-size full reach]}]
+  [name trials property & {:keys [explain max-size full fast reach]}]
   (let [seed (some-> (System/getenv "VARV_PROP_SEED") parse-long)
         seen (atom {})
+        n-trials (cond
+                   (and full (> (scale) 1)) full
+                   (> (scale) 1) (* trials (scale))
+                   (and (fast?) fast) fast
+                   (fast?) (max 4 (quot (+ trials 3) 4))
+                   :else trials)
         result (binding [*reached* seen]
-                 (apply tc/quick-check (if (and full (> (scale) 1)) full (* trials (scale))) property
+                 (apply tc/quick-check n-trials property
                         (concat (when seed [:seed seed]) (when max-size [:max-size max-size]))))
         counts @seen
         missing (when (and reach (:pass? result) (not seed)) (unreached reach counts))]

@@ -8,6 +8,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :as t]
+            [varv.check-cache :as check-cache]
             [varv.hermetic :as hermetic]))
 
 (def ^:private result-prefix "\u0000varv-test-result ")
@@ -54,11 +55,12 @@
   "The test vars to run. ^:perf tests hold timing budgets, which a machine
   loaded by other work fails (T436), so only PERF? runs them, and only them.
   PROPS? runs property-test and mbt-test namespaces plus ^:prop-tagged deftests.
+  ONLY-NSS, when given, restricts to those namespace symbols.
   VARV_PROP_ONLY, when set, filters vars by substring match for single-property replay."
-  [& {:keys [props? perf?]}]
-  (let [nss (test-namespaces)
+  [& {:keys [props? perf? only-nss]}]
+  (let [nss (or only-nss (test-namespaces))
         only (not-empty (System/getenv "VARV_PROP_ONLY"))]
-    (apply require nss)
+    (when (seq nss) (apply require nss))
     (for [n nss, v (sort-by (comp :line meta) (vals (ns-interns n)))
           :let [m (meta v)
                 sym (symbol v)]
@@ -144,20 +146,56 @@
                       (catch Exception _ nil))]
     (max 2 (min 8 (.availableProcessors (Runtime/getRuntime)) (if avail-mb (quot avail-mb 512) 4)))))
 
+(defn all-cached?
+  "True when every test namespace has a passing per-namespace CAS stamp for ARGS,
+  so `snabb test` can finish in milliseconds without waiting for the heavy slot."
+  [args]
+  (let [props? (some #{"--props"} args)
+        perf? (some #{"--perf"} args)
+        fast? (or (some #{"--fast"} args) (= "fast" (System/getenv "VARV_TEST_BUDGET")))
+        fresh? (or (some #{"--fresh"} args) (= "1" (System/getenv "VARV_FRESH")))
+        use-cache? (and (not props?) (not perf?) (not fresh?)
+                        (nil? (not-empty (System/getenv "VARV_PROP_SEED")))
+                        (nil? (not-empty (System/getenv "VARV_PROP_ONLY"))))]
+    (when use-cache?
+      (let [root-dir (str (fs/cwd))
+            all-nss (test-namespaces)
+            graph (check-cache/scan-graph root-dir)
+            budget (if fast? "fast" "default")]
+        (every? #(check-cache/cached? % (check-cache/ns-key root-dir graph % :budget budget)) all-nss)))))
+
 (defn -main
   "Run every test var on VARV_TEST_JOBS workers (default-jobs: up to 8, as memory allows), print failures and the slowest tests,
   and exit nonzero on any failure or error. With --props, run only the property tests, each with
   PROPS_SCALE (default 20) times its default trials. With --perf, run only the ^:perf tests, the timing
-  budgets left out of the rest."
+  budgets left out of the rest. With --fast, use VARV_TEST_BUDGET=fast for Tier 1 quick feedback.
+  With --fresh (or VARV_FRESH=1), bypass the per-namespace CAS test cache."
   [& args]
   (let [props? (some #{"--props"} args)
         perf? (some #{"--perf"} args)
-        vars (all-vars :props? props? :perf? perf?)
+        fast? (or (some #{"--fast"} args) (= "fast" (System/getenv "VARV_TEST_BUDGET")))
+        fresh? (or (some #{"--fresh"} args) (= "1" (System/getenv "VARV_FRESH")))
+        budget (if fast? "fast" "default")
+        use-cache? (and (not props?) (not perf?) (not fresh?)
+                        (nil? (not-empty (System/getenv "VARV_PROP_SEED")))
+                        (nil? (not-empty (System/getenv "VARV_PROP_ONLY"))))
+        root-dir (str (fs/cwd))
+        all-nss (test-namespaces)
+        graph (when use-cache? (check-cache/scan-graph root-dir))
+        ns-keys (when use-cache?
+                  (into {} (for [n all-nss] [n (check-cache/ns-key root-dir graph n :budget budget)])))
+        cached-nss (if use-cache?
+                     (vec (filter #(check-cache/cached? % (get ns-keys %)) all-nss))
+                     [])
+        run-nss (if use-cache?
+                  (vec (remove (set cached-nss) all-nss))
+                  all-nss)
+        vars (vec (all-vars :props? props? :perf? perf? :only-nss run-nss))
         start (System/currentTimeMillis)
         marker (str (random-uuid))
         times (last-times)
         queue (java.util.concurrent.LinkedBlockingQueue. (sort-by #(- (get times % 0)) vars))
-        jobs (or (some-> (System/getenv "VARV_TEST_JOBS") parse-long) (default-jobs))
+        jobs (if (empty? vars) 0 (min (count vars) (or (some-> (System/getenv "VARV_TEST_JOBS") parse-long) (default-jobs))))
         results (atom [])
         root (str (fs/create-temp-dir {:prefix "varv-test-home"}))
         tmp (str (fs/create-dirs (fs/path root "tmp")))
@@ -170,6 +208,7 @@
                            ;; first, and nothing listens here (T589).
                            "KAJ_SOCKET" (str (fs/path root "kaj" "kaj.sock"))}
                           (when props? {"VARV_PROPS" "full"})
+                          (when fast? {"VARV_TEST_BUDGET" "fast"})
                           (hermetic/dirs root)
                           (when (and (not (System/getenv "VARV_SQLITE_LIB")) (fs/exists? sqlite))
                             {"VARV_SQLITE_LIB" sqlite}))
@@ -204,11 +243,25 @@
              (seq written) (conj {:var 'real-dirs-written :ms 0 :counters {:test 1 :error 1}}))
         total (apply merge-with + (map :counters rs))
         bad (+ (:fail total 0) (:error total 0))]
-    (when-not (or props? perf?) (spit (times-file) (pr-str (into times (map (juxt :var :ms)) rs))))
-    (println "\nSlowest tests (ms):")
-    (doseq [{:keys [var ms]} (take 10 (sort-by (comp - :ms) rs))] (println (format "%7d  %s" ms var)))
-    (println (format "\nRan %d tests containing %d assertions on %d workers in %.1f s."
+    ;; Record per-namespace CAS stamps only when no leaks/writes occurred and every var of the namespace passed.
+    (when (and use-cache? (empty? leaked) (empty? written))
+      (let [by-ns (group-by #(symbol (namespace (:var %))) @results)
+            expected-by-ns (group-by #(symbol (namespace %)) vars)]
+        (doseq [n run-nss
+                :let [got (get by-ns n [])
+                      want (get expected-by-ns n [])
+                      ns-bad (reduce + 0 (map #(+ (get-in % [:counters :fail] 0) (get-in % [:counters :error] 0)) got))]
+                :when (and (= (count got) (count want)) (zero? ns-bad))]
+          (check-cache/record-pass! n (get ns-keys n)))))
+    (when-not (or props? perf? fast?) (spit (times-file) (pr-str (into times (map (juxt :var :ms)) rs))))
+    (when (seq rs)
+      (println "\nSlowest tests (ms):")
+      (doseq [{:keys [var ms]} (take 10 (sort-by (comp - :ms) rs))] (println (format "%7d  %s" ms var))))
+    (println (format "\nRan %d tests containing %d assertions on %d workers in %.1f s%s."
                      (:test total 0) (+ (:pass total 0) (:fail total 0) (:error total 0)) jobs
-                     (/ (- (System/currentTimeMillis) start) 1000.0)))
+                     (/ (- (System/currentTimeMillis) start) 1000.0)
+                     (if (seq cached-nss)
+                       (str " (cached " (count cached-nss) "/" (count all-nss) " namespaces)")
+                       "")))
     (println (str (:fail total 0) " failures, " (:error total 0) " errors."))
     (System/exit (if (and (zero? bad) (= (count rs) (count vars))) 0 1))))

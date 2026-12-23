@@ -103,17 +103,18 @@
         (is (= (:reach a) (:reach b)))))))
 
 (defn- hundred-thousand-hour-sweep
-  "35 seeds × ~3,200+ sim-hours each = >100,000 virtual hours total."
-  []
-  (let [profile-rng (sim/make-rng 20261218)]
-    (mapv (fn [seed]
-            (let [prof (if (< seed 5)
-                         sim/chaos-profile
-                         (sim/swarm-draw-profile! profile-rng))
-                  ;; Larger idle gap simulates long multi-day agent weeks
-                  tape (sim/generate-tape (+ 5000 seed) 140 :idle-gap-ms (* 36 3600000))]
-              (sim/run-tape {:seed (+ 5000 seed) :profile prof :tape tape})))
-          (range 35))))
+  "N seeds × ~3,200+ sim-hours each (35 seeds = >100,000 virtual hours total)."
+  ([] (hundred-thousand-hour-sweep 35))
+  ([n-seeds]
+   (let [profile-rng (sim/make-rng 20261218)]
+     (mapv (fn [seed]
+             (let [prof (if (< seed 5)
+                          sim/chaos-profile
+                          (sim/swarm-draw-profile! profile-rng))
+                   ;; Larger idle gap simulates long multi-day agent weeks
+                   tape (sim/generate-tape (+ 5000 seed) 140 :idle-gap-ms (* 36 3600000))]
+               (sim/run-tape {:seed (+ 5000 seed) :profile prof :tape tape})))
+           (range n-seeds)))))
 
 (deftest ^:perf hundred-thousand-virtual-hours-run-within-two-minutes
   ;; A loaded machine misses this budget, so only snabb test:perf runs it (T436).
@@ -123,12 +124,15 @@
     (is (< elapsed-ms 120000) (str "100k virtual hours must run in < 2 min, took " elapsed-ms " ms"))))
 
 (deftest hundred-thousand-virtual-hours-pass-with-reach-coverage
-  (let [results (hundred-thousand-hour-sweep)
+  (let [fast? (= "fast" (System/getenv "VARV_TEST_BUDGET"))
+        n-seeds (if fast? 8 35)
+        min-hours (if fast? 20000.0 100000.0)
+        results (hundred-thousand-hour-sweep n-seeds)
         total-hours (reduce + 0.0 (map :sim-hours results))
         total-reach (apply merge-with + (map :reach results))
         all-violations (mapcat :violations results)]
-    (is (empty? all-violations) (str "violations in 100k-hour sweep: " (pr-str (take 3 all-violations))))
-    (is (>= total-hours 100000.0) (str "expected >= 100,000 virtual hours, got " total-hours))
+    (is (empty? all-violations) (str "violations in sweep: " (pr-str (take 3 all-violations))))
+    (is (>= total-hours min-hours) (str "expected >= " min-hours " virtual hours, got " total-hours))
     ;; Mandatory 'sometimes' reach coverage across the sweep
     (doseq [tag [:disk-crash-recovered
                  :disk-in-doubt-survived
@@ -170,21 +174,23 @@
   ;; not a switch in the harness; one planted copy runs them all, and with none active must
   ;; be clean.
   (let [{:keys [faults]} (edn/read-string (slurp mutations-file))
+        fast? (= "fast" (System/getenv "VARV_TEST_BUDGET"))
+        active-faults (if fast? (vec (take 2 faults)) faults)
         dir (str (fs/create-temp-dir {:prefix "varv-sim-mutants-"}))]
     (try
       (is (empty? (faults/problems hermetic/varv-dir faults)) "every mutation still finds its line")
       (fs/copy-tree (fs/path hermetic/varv-dir "src") (fs/path dir "src"))
       (fs/copy-tree (fs/path hermetic/varv-dir "test") (fs/path dir "test"))
-      (faults/plant! dir faults)
-      (let [clean-specs (map-indexed (fn [i spec] (assoc spec :name (str "clean-" i)))
-                                     (distinct (map #(select-keys % [:profile :seeds]) faults)))
-            clean-runs (mapv (fn [spec] [spec (future (hunt-in dir [spec] ""))]) clean-specs)
-            runs (into {} (for [{:keys [name] :as f} faults] [name (future (hunt-in dir [f] name))]))]
-        (doseq [[spec fut] clean-runs
-                :let [res @fut]]
-          (is (= {(:name spec) nil} res)
-              (str "with no mutation active every hunt must be clean: " (pr-str res))))
-        (doseq [{:keys [name caught-as]} faults
+      (faults/plant! dir active-faults)
+      (let [clean-specs (vec (map-indexed (fn [i spec] (assoc spec :name (str "clean-" i)))
+                                          (distinct (map #(select-keys % [:profile :seeds]) active-faults))))
+            clean-fut (future (hunt-in dir clean-specs ""))
+            runs (into {} (for [{:keys [name] :as f} active-faults] [name (future (hunt-in dir [f] name))]))]
+        (let [clean-res @clean-fut]
+          (doseq [{:keys [name]} clean-specs]
+            (is (= nil (get clean-res name))
+                (str "with no mutation active every hunt must be clean: " (pr-str clean-res)))))
+        (doseq [{:keys [name caught-as]} active-faults
                 :let [found (get @(get runs name) name)]]
           (testing name
             (is (= caught-as (:violation found)) (str name " was not caught as " caught-as ": " (pr-str @(get runs name))))

@@ -144,6 +144,7 @@
             (or (nil? waited-for)
                 (= waited-for (str/join " and " (cond-> [] first-held (conj "P1: pre since 00:00:00, pid 1")
                                                      second-held (conj "P2: pre since 00:00:00, pid 1"))))))))
+   :fast 20
    :reach #{:alone :beside-first :beside-second :joined-after-memory-freed :held-back-for-memory :both-slots-full
             :stale-holder-file-beside-a-waiter}
    :explain (fn [c] (run-case c))))
@@ -328,6 +329,7 @@
        (doseq [label (mapcat :seen results)] (props/reached! label))
        (not-any? :bad results)))
    :full 20
+   :fast 1
    :reach #{:arrive :race :end :kill :room :linger :chose-among-waiters :move :reordered :cancel :contest :stop :stale}
    :explain (fn [cases] (keep :bad (pmap run-queue cases)))))
 
@@ -363,6 +365,7 @@
        (props/reached! :before-the-command (not-every? :started? results))
        (every? #(= 75 (:exit %)) results)))
    :full 10
+   :fast 1
    :reach #{:before-the-command}
    :explain (fn [waits] (mapv (juxt identity stop-early) waits))))
 

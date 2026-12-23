@@ -636,6 +636,7 @@
                    (nil? (disagreement plain self)))
                  :explain disagreement
                  :full 5
+                 :fast 1
                  :reach #{:queued :cancelled :stopped :own-exit-75-fails :self-queued :self-cached-skips-a-busy-slot :self-own-exit-fails})))
 
 (defn- temp-jj-repo! []
@@ -722,6 +723,7 @@
                  (prop/for-all [steps steps]
                    (nil? (check-stale-fails steps)))
                  :explain check-stale-fails
+                 :fast 5
                  :reach #{:refused-after-edit :refused-after-evidence-diff :fail-on-the-reviewed-diff
                           :fail-after-a-message-only-change :passed-after-a-refusal})))
 
