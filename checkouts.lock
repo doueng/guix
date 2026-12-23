@@ -13,5 +13,5 @@
 (checkout (name "skal") (commit "135e3ebc734f18a76db42b7b894418c14676c669") (sha256 "1hlf55479fk1rv89pk5z6m9lb8cgs6i6jsafkgphwvy7x33qhggh"))
 (checkout (name "snabb") (commit "57e91a5fd7ee23fcd8251931220e85de5f23800a") (sha256 "11ywrqk40kr8qjp8jkgj85fzxngjigywq8amydyv1bj4p5kr1grb"))
 (checkout (name "socratic") (commit "264f23b374ec7684b5d9b9031524e10d53e658cb") (sha256 "0x494zqnxkqks5286lzjpsb5g7c15b23k72iljj3hvpdivpxw6ap"))
-(checkout (name "tern") (commit "a158e25ea63f4ee45b887fd761abeb6f8b088dfe") (sha256 "1an52ywr6py0wrd23xa3m07kdgba82fs9c04q93687nn3dwpaxwg"))
+(checkout (name "tern") (commit "9f465cb120a531717693b691388e0f0d7208b8f3") (sha256 "0i1y2cpczd5wj1qpjps8xdgf583q6kqzmsn5lc1xzqx7vjf80wl0"))
 (checkout (name "virke") (commit "af691113e8705d5095d56af95dbebd79799b365c") (sha256 "0m5dc4y8ca8jnl2hdg6h9qyd0vwajmdyfxpfczifw6a8s9hccwb0"))
