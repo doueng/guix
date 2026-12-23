@@ -1228,12 +1228,9 @@
        (toast-view s)])))
 
 (defn- app-view
-  "The view, over the phone's dock. Term's own keys take the thumb's place, so
-  it has none."
-  [{:keys [view] :as s}]
-  (if (= :term (first view))
-    [:div.frame (place-view s)]
-    [:div.frame.docked (place-view s) (dock-view s)]))
+  "The view, over the phone's dock."
+  [s]
+  [:div.frame.docked (place-view s) (dock-view s)])
 
 ;; Dragging must not repaint the page, so the touch lives outside `state`.
 (defonce touch (atom nil))

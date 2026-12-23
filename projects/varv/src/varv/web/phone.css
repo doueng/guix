@@ -652,33 +652,57 @@ button:disabled { opacity: 0.5; }
 .confirm .plain { color: var(--teal); background: transparent; border: 1px solid var(--teal); }
 .laptop code.path { display: block; margin-top: 4px; white-space: nowrap; overflow-x: auto; }
 
-/* The Term tab (T571): warm-paper HTML lines + scrollback, Markdown Reader,
-   sticky Ctrl/Alt/Shift modifiers, expandable key drawers & skal table. */
-.kaj-term { position: relative; overflow: hidden; padding-bottom: calc(env(safe-area-inset-bottom) + 4px); }
-.kaj-term .lh h1 { font-size: 20px; }
-.kaj-term .chips { padding-top: 8px; padding-bottom: 0; }
-.kaj-term .chip { min-height: 34px; padding: 0 11px; }
-.kaj-view-bar { align-items: center; }
-.kaj-font, .kaj-size { flex: none; color: var(--muted); font: 600 12px/1 var(--sans); white-space: nowrap; }
-.kaj-size { margin-left: auto; }
-.kaj-mini { min-height: 32px; padding: 0 10px; font-size: 13px; }
+/* The Term tab (T571), after a design by Juice 1 (T765): the terminal over
+   what drives it, all in thumb reach: the panes, a ruled grid of keys and the
+   command line. Settings that change rarely wait in a sheet behind View. */
+.kaj-term { position: relative; isolation: isolate; overflow: hidden; }
+.kaj-term .masthead { position: relative; z-index: 4; align-items: center; margin: 0; padding: env(safe-area-inset-top) 0 0 12px; background: var(--paper); }
+.kaj-term .masthead h1 { font-size: 22px; }
+.kaj-view-btn { min-width: 72px; min-height: 44px; margin-left: auto; padding: 0 12px; color: var(--teal); background: none; border: 0; border-left: 1px solid var(--black); font: 600 15px/1 var(--sans); }
+.kaj-view-btn[aria-expanded="true"] { color: #fff; background: var(--teal); }
+.kaj-term .chip { min-width: 44px; min-height: 44px; border-radius: 0; font: 600 14px/1 var(--sans); }
+.docked .kaj-term > .kaj-tabs { order: 1; position: static; margin: 0; border-top: 1px solid var(--black); }
+.docked .kaj-term > .kaj-tabs .chip { flex: 1 0 auto; min-width: 72px; padding: 0 12px; color: var(--ink); border-right: 1px solid var(--black); }
+.docked .kaj-term > .kaj-tabs .chip.on { color: var(--black); }
+.kaj-num { margin-right: 2px; color: var(--muted); font: 700 12px/1 var(--mono); }
+.chip.on .kaj-num { color: var(--claret); }
+.docked .kaj-term > .kaj-tabs .kaj-new { position: sticky; right: 0; flex: 0 0 48px; min-width: 48px; padding: 0; color: var(--teal); background: var(--paper); border-right: 0; font-size: 20px; }
+.kaj-mod-banner, .kaj-keys, .kaj-drawer, .kaj-cmdbar { order: 2; }
+.kaj-view-sheet { display: none; }
+.kaj-view-sheet.open { position: absolute; inset: 0; z-index: 3; display: flex; align-items: flex-end; background: rgba(51, 48, 46, 0.45); }
+.kaj-view-bar { flex: 1; flex-direction: column; gap: 0; max-height: calc(100% - env(safe-area-inset-top) - 45px); padding: 0; overflow: hidden auto; background: var(--paper); border-top: 2px solid var(--black); }
+.kaj-sheet-top { position: sticky; top: 0; flex: none; display: flex; align-items: center; padding-left: 16px; background: var(--wheat); border-bottom: 1px solid var(--black); }
+.kaj-sheet-top h2 { flex: 1; margin: 0; color: var(--black); font: 400 19px/1 var(--serif); }
+.kaj-sheet-top button { min-width: 72px; min-height: 48px; color: #fff; background: var(--teal); border: 0; font: 600 15px/1 var(--sans); }
+/* A group's options share their borders, so they read as one control. */
+.kaj-group { flex: none; display: flex; flex-wrap: wrap; align-items: center; min-height: 56px; padding: 5px 16px; border-bottom: 1px solid var(--rule); }
+.kaj-group:last-child { border-bottom: 0; }
+.kaj-glabel { flex: 1; color: var(--black); font: 600 15px/1.2 var(--sans); }
+.kaj-group .chip { min-width: 76px; border: 1px solid var(--black); }
+.kaj-group .chip + .chip { border-left: 0; }
+.kaj-group .chip.on { color: #fff; background: var(--claret); }
+.kaj-group .kaj-smaller, .kaj-group .kaj-bigger { min-width: 48px; }
+.kaj-font { min-width: 60px; padding: 14px 0; color: var(--black); background: #fffaf5; border: 1px solid var(--black); border-width: 1px 1px 1px 0; font: 600 14px/14px var(--mono); text-align: center; }
+.kaj-font + .chip { border-left: 0; }
+.kaj-size { color: var(--muted); font: 600 14px/1 var(--mono); }
+/* Copy fills its own line, over the fact of the pane's size. */
+.kaj-group .kaj-copy { order: -1; flex: 1 0 100%; margin: 6px 0; color: var(--teal); background: #fff; border-color: var(--teal); }
+.kaj-group:has(.kaj-copy) { padding-bottom: 16px; }
+.kaj-group .kaj-copy.on { background: var(--teal); }
 .kaj-status { font: var(--label); letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); white-space: nowrap; }
+.kaj-status::before { content: '\25CF  '; }
 .kaj-status.on { color: var(--teal); }
-.kaj-status.wait { color: #b5651d; }
+.kaj-status.wait { color: var(--muted); }
 .kaj-status.off { color: var(--claret); }
 .kaj-err { margin: 6px 12px 0; padding: 6px 10px; color: var(--claret); background: #fff; border-left: 3px solid var(--claret); font: 14px/1.35 var(--sans); }
-.kaj-screen-wrap { position: relative; flex: 1 1 auto; min-height: 120px; display: flex; margin: 8px 8px 0; }
-.kaj-screen-wrap > .kaj-table { margin: 0; }
+.kaj-screen-wrap { position: relative; flex: 1 1 0; min-height: 72px; display: flex; }
 .kaj-screen {
   flex: 1; min-width: 0;
   overflow: auto; overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  padding: 8px 10px;
+  padding: 8px 12px;
   color: var(--ink);
   background: #fffaf5;
-  border: 1px solid var(--rule);
-  border-top: 2px solid var(--black);
-  border-radius: 4px;
   font-family: var(--mono);
   line-height: 1.4;
   cursor: text;
@@ -702,12 +726,9 @@ button:disabled { opacity: 0.5; }
   flex: 1; min-width: 0;
   overflow: auto; overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  padding: 12px 14px;
+  padding: 12px;
   color: var(--ink);
   background: #fffaf5;
-  border: 1px solid var(--rule);
-  border-top: 2px solid var(--black);
-  border-radius: 4px;
   font: 16px/1.55 var(--serif);
   -webkit-user-select: text; user-select: text;
 }
@@ -742,89 +763,63 @@ button:disabled { opacity: 0.5; }
   pointer-events: none;
 }
 .kaj-mod-banner {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin: 6px 8px 0;
-  padding: 5px 10px;
-  background: var(--wheat);
-  border: 1px solid var(--rule);
-  border-left: 3px solid var(--teal);
-  font: 600 12.5px/1.2 var(--sans);
-  color: var(--ink);
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 0 12px; color: var(--ink); background: var(--wheat); border-top: 1px solid var(--black);
+  font: 600 14px/1.2 var(--sans);
 }
-.kaj-keys { flex: none; display: flex; flex-wrap: wrap; gap: 5px; padding: 6px 8px 2px; }
-.kaj-keys .chip { min-width: 38px; min-height: 34px; padding: 0 9px; font: 600 13px/1 var(--mono); border-radius: 6px; user-select: none; -webkit-user-select: none; }
-.kaj-mod.mod-once { color: #fff; background: var(--teal); border-color: var(--teal); }
-.kaj-mod.mod-lock { color: #fff; background: var(--claret); border-color: var(--claret); }
-.kaj-more-pin { color: var(--teal); border-color: var(--teal); }
-.kaj-more-pin.on { color: #fff; background: var(--black); border-color: var(--black); }
-.kaj-drawer {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 4px 8px 2px;
-  padding: 8px;
-  background: var(--wheat);
-  border: 1px solid var(--rule);
-  border-radius: 6px;
+.kaj-mod-banner .link { min-height: 44px; padding: 0 0 0 12px; background: none; font-size: 15px; }
+/* The grid's ink is its ruling: a gap of a pixel between keys lets it through. */
+.kaj-keys, .kaj-shortcuts, .kaj-drawer > .kaj-drawer-row { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 1px; background: var(--black); }
+.kaj-keys { flex: none; border-top: 1px solid var(--black); border-bottom: 1px solid var(--black); }
+.kaj-keys .chip, .kaj-drawer .kaj-key {
+  position: relative; min-width: 0; padding: 0; color: var(--black); background: var(--paper); border: 0;
+  font: 700 13px/1 var(--mono); -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent;
 }
-.kaj-drawer-tabs { display: flex; align-items: center; gap: 6px; }
-.kaj-drawer-close { margin-left: auto; }
-.kaj-drawer-body { display: flex; flex-direction: column; gap: 6px; }
-.kaj-drawer-row { display: flex; flex-wrap: wrap; gap: 5px; }
-.kaj-drawer .kaj-key { min-height: 34px; padding: 0 10px; font: 600 12.5px/1 var(--mono); border-radius: 6px; }
-.kaj-drawer .kaj-sym { min-width: 34px; padding: 0 8px; text-align: center; font-size: 15px; }
-.kaj-drawer .kaj-act { color: var(--teal); border-color: var(--teal); }
-.kaj-cmdbar {
-  flex: none;
-  display: flex;
-  gap: 6px;
-  padding: 6px 10px calc(env(safe-area-inset-bottom) + 4px);
-}
-.kaj-kbd-btn {
-  flex: none;
-  min-width: 44px;
-  min-height: 44px;
-  padding: 0 10px;
-  color: var(--ink);
-  background: #fff;
-  border: 1px solid var(--rule);
-  border-radius: 4px;
-  font: 600 14px/1 var(--sans);
-}
-.kaj-kbd-btn.on {
-  color: #fff;
-  background: var(--teal);
-  border-color: var(--teal);
-}
+.kaj-keys .chip:active, .kaj-drawer .kaj-key:active { background: var(--wheat); }
+.kaj-keys .kaj-enter { grid-column: span 2; }
+/* Armed for one key has a short bar, held until tapped again a long one, so
+   the two differ by more than colour. */
+.kaj-mark { display: none; }
+.kaj-keys .mod-once { color: #fff; background: var(--teal); }
+.kaj-keys .mod-lock { color: #fff; background: var(--claret); }
+.kaj-mod.mod-once::after, .kaj-mod.mod-lock::after { content: ""; position: absolute; bottom: 5px; left: calc(50% - 4px); width: 8px; height: 3px; background: #fff; }
+.kaj-mod.mod-lock::after { left: 8px; width: auto; right: 8px; }
+.kaj-keys .kaj-more-pin { background: var(--wheat); font-family: var(--sans); }
+.kaj-keys .kaj-more-pin.on { color: #fff; background: var(--black); }
+.kaj-drawer { flex: 0 1 auto; min-height: 88px; display: flex; flex-direction: column; border-bottom: 1px solid var(--black); }
+.kaj-drawer-tabs { flex: none; display: flex; border-bottom: 1px solid var(--black); }
+.kaj-drawer-tabs .chip { flex: 1; padding: 0; background: var(--wheat); border: 0; border-right: 1px solid var(--black); }
+.kaj-drawer-tabs .chip.on { color: var(--black); background: #fff; box-shadow: inset 0 -3px 0 var(--claret); }
+/* Less, in the grid above, closes the drawer. */
+.kaj-drawer-tabs .kaj-drawer-close { display: none; }
+.kaj-shortcuts, .kaj-drawer > .kaj-drawer-row { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.kaj-shortcuts .kaj-drawer-row { display: contents; }
+.kaj-shortcuts, .kaj-drawer > .kaj-fns { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.kaj-drawer .kaj-key { background: #fffaf5; font-size: 12px; }
+.kaj-drawer .kaj-sym { font-size: 17px; }
+.kaj-drawer .kaj-act { grid-column: span 3; color: var(--teal); background: #e2eff0; font: 600 15px/1 var(--sans); }
+.kaj-cmdbar { flex: none; display: flex; gap: 8px; padding: 6px 12px; }
+.kaj-kbd-btn { flex: none; min-width: 48px; min-height: 46px; padding: 0 10px; color: var(--teal); background: transparent; border: 1px solid var(--teal); font: 600 15px/1 var(--sans); }
+.kaj-kbd-btn.on { color: #fff; background: var(--teal); }
 .kaj-cmd-input {
-  flex: 1;
-  min-width: 0;
-  min-height: 44px;
-  padding: 8px 10px;
-  color: var(--ink);
-  background: #fff;
-  border: 1px solid var(--rule);
-  border-radius: 4px;
-  font: 16px/1.3 var(--mono);
-  -webkit-appearance: none;
+  flex: 1; min-width: 0; min-height: 46px; padding: 8px 10px;
+  color: var(--ink); background: #fff; border: 1px solid var(--rule); border-radius: 0;
+  font: 16px/1.3 var(--mono); -webkit-appearance: none;
 }
 .kaj-cmd-input::placeholder { color: var(--muted); }
-.kaj-table {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  margin: 8px 10px 0;
-  background: #fff;
-  border: 1px solid var(--rule);
-  border-radius: 8px;
-  overflow: hidden;
+/* With the keyboard up the dock gives its room to the terminal. */
+@media (max-width: 560px) and (max-height: 560px), (max-height: 300px) {
+  .docked:has(> .kaj-term) .dock-wrap { display: none; }
 }
+/* On its side the panes share the header's line and the keys take one row. */
+@media (max-height: 480px) and (min-width: 561px) {
+  .kaj-term { padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+  .docked .kaj-term > .kaj-tabs { position: absolute; top: 0; bottom: auto; height: 44px; left: calc(env(safe-area-inset-left) + 230px); right: calc(env(safe-area-inset-right) + 72px); z-index: 5; border: 0; }
+  .docked .kaj-term > .kaj-tabs .chip { flex: 0 0 auto; }
+  .kaj-keys { grid-template-columns: repeat(14, minmax(0, 1fr)); }
+  .kaj-shortcuts, .kaj-drawer > .kaj-drawer-row, .kaj-drawer > .kaj-fns { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+}
+.kaj-table { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: #fff; overflow: hidden; }
 .kaj-table-bar {
   flex: none;
   display: flex;
@@ -837,12 +832,12 @@ button:disabled { opacity: 0.5; }
 .kaj-table-filter {
   flex: 1;
   min-width: 0;
-  min-height: 38px;
+  min-height: 44px;
   padding: 6px 10px;
   color: var(--ink);
   background: #fff;
   border: 1px solid var(--rule);
-  border-radius: 6px;
+  border-radius: 0;
   font: 16px/1.25 var(--sans);
   -webkit-appearance: none;
 }

@@ -605,7 +605,13 @@ button:disabled { opacity: 0.5; }
 /* The Term tab (T571): HTML lines + scrollback, Markdown Reader,
    sticky Ctrl/Alt/Shift modifiers, expandable key drawers & skal table. */
 .kaj-term { position: relative; overflow: hidden; padding-bottom: calc(env(safe-area-inset-bottom) + 4px); }
-.kaj-term .lh h1 { font-size: 20px; }
+.kaj-term .masthead { flex: none; }
+.kaj-term .masthead h1 { flex: 1; }
+/* The phone keeps these in a sheet; here there is room for them in a row. */
+.kaj-view-btn, .kaj-glabel, .kaj-sheet-top { display: none; }
+.kaj-view-sheet { flex: none; }
+.kaj-group { display: contents; }
+.kaj-group:has(.kaj-history-on) .kaj-glabel { display: inline; flex: none; margin-left: 8px; color: var(--text-dim); font: 600 12px/1 var(--sans); }
 .kaj-term .chips { padding-top: 8px; padding-bottom: 0; }
 .kaj-term .chip { min-height: 34px; padding: 0 11px; }
 .kaj-view-bar { align-items: center; }

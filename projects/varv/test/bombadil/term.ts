@@ -17,7 +17,7 @@ type Last = { kind: string; text: string; pane: string | null; matched: boolean;
 type Hist = { ok: boolean; n: number; page: string; kaj: string; ms: number };
 type Facts = {
   ready: boolean; mode: string | null; screen: Box | null; docOverflow: number;
-  controlsOff: string[]; cursors: number; pane: string | null; activeTab: string | null;
+  controlsOff: string[]; small: string[]; cursors: number; pane: string | null; activeTab: string | null;
   rows: number; wrappedRows: number; fontPx: number | null; fontLabel: number | null;
   status: string; last: Last | null; hist: Hist | null;
   joinedLines: number; historyLines: number;
@@ -33,6 +33,11 @@ const facts = extract((s): Facts => {
     const r = (el as HTMLElement).getBoundingClientRect();
     if (r.left < 0 || r.right > w.innerWidth + 1 || r.top < 0 || r.bottom > w.innerHeight + 1) off.push((el as HTMLElement).textContent || el.className);
   }
+  const small: string[] = [];
+  for (const el of Array.from(d.querySelectorAll(".kaj-term button, .kaj-term input:not(.kaj-kbd-sink), .dock > *"))) {
+    const r = (el as HTMLElement).getBoundingClientRect();
+    if (r.width > 0 && (r.width < 43.5 || r.height < 43.5)) small.push(((el as HTMLElement).textContent || el.className) + " " + r.width + "x" + r.height);
+  }
   const rows = scr ? Array.from(scr.querySelectorAll(".kaj-row")) as HTMLElement[] : [];
   const lineH = scr ? parseFloat(w.getComputedStyle(scr).fontSize) * 1.3 : 0;
   const label = d.querySelector(".kaj-font")?.textContent || "";
@@ -42,6 +47,7 @@ const facts = extract((s): Facts => {
     screen: scr ? { sw: scr.scrollWidth, cw: scr.clientWidth, sh: scr.scrollHeight, ch: scr.clientHeight, top: scr.scrollTop } : null,
     docOverflow: d.documentElement.scrollWidth - w.innerWidth,
     controlsOff: term ? off : [],
+    small: term ? small : [],
     cursors: d.querySelectorAll(".kaj-cursor").length,
     pane: scr?.getAttribute("data-pane") ?? null,
     activeTab: d.querySelector(".kaj-tabs .chip.on")?.getAttribute("data-pane") ?? null,
@@ -101,6 +107,13 @@ export const wrapFitsWidth = always(() => {
 
 /** Every key, the command line and Send are fully on screen. */
 export const controlsOnScreen = always(() => f().controlsOff.length === 0);
+
+/** Every control is a thumb's size, 44 px each way, in the drawers and the
+ *  View sheet too. */
+export const controlsThumbSized = always(() => f().small.length === 0);
+
+/** Whatever is open, the terminal keeps some room. */
+export const screenKeepsRoom = always(() => !f().screen || f().screen!.ch >= 72);
 
 /** The screen's font is the size the A-/A+ label says. */
 export const fontAsLabelled = always(() => {
@@ -183,13 +196,13 @@ const history = registerCustomAction("history", async (d, window) => {
   if (!scr) return;
   const t0 = Date.now();
   // Start from no history, so a snapshot from before a `clear` is not judged.
-  const chip = () => d.querySelector(".kaj-history-chip") as HTMLElement | null;
-  if (chip()?.classList.contains("on")) { chip()!.click(); await settle(100); }
+  (d.querySelector(".kaj-history-off") as HTMLElement | null)?.click();
+  await settle(100);
   scr.scrollTop = 0;
   scr.dispatchEvent(new w.Event("scroll"));
-  // A screen too short to scroll loads it from the History chip instead.
+  // A screen too short to scroll loads it from History's On instead.
   await settle(600);
-  if (!d.querySelector(".kaj-history") && !chip()?.classList.contains("on")) chip()?.click();
+  if (!d.querySelector(".kaj-history")) (d.querySelector(".kaj-history-on") as HTMLElement | null)?.click();
   let lines: string[] = [];
   while (Date.now() - t0 < 4000) {
     await settle(150);
@@ -208,7 +221,7 @@ const history = registerCustomAction("history", async (d, window) => {
 
 // Turn Wrap on or off, so both layouts meet every other action.
 const toggleWrap = registerCustomAction("toggleWrap", async (d) => {
-  (d.querySelector(".kaj-wrap") as HTMLElement | null)?.click();
+  (d.querySelector(".kaj-wrap:not(.on), .kaj-cols:not(.on)") as HTMLElement | null)?.click();
   await settle(200);
 });
 

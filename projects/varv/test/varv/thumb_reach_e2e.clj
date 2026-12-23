@@ -22,6 +22,7 @@
             [varv.detail-layout-e2e]
             [varv.hermetic :as hermetic]
             [varv.inbox :as inbox]
+            [varv.kaj :as kaj]
             [varv.laptop-e2e]
             [varv.super :as super]
             [varv.web :as web]))
@@ -102,14 +103,13 @@
   (str "[...document.querySelectorAll('" selector "')].find(e => e.textContent.trim().startsWith('" label "'))"))
 
 (def ^:private views
-  "Each view's name in the dock or its sheet, and the address it opens. Term
-  is not walked: it has no dock, and it would show the person's live panes."
-  {"Inbox" #"#inbox" "Router" #"#router" "Docs" #"#docs" "jj" #"#jj" "Laptop" #"#laptop"})
+  "Each view's name in the dock or its sheet, and the address it opens."
+  {"Inbox" #"#inbox" "Term" #"#term" "Router" #"#router" "Docs" #"#docs" "jj" #"#jj" "Laptop" #"#laptop"})
 
 (def ^:private starts
   "Where the page opens: a notification or a kept tab can open any view, with
   no history behind it."
-  ["#inbox" "#T1" "#s/20261222-100000-000" "#router" "#docs" "#jj" "#laptop"])
+  ["#inbox" "#T1" "#s/20261222-100000-000" "#router" "#docs" "#jj" "#laptop" "#term"])
 
 (def ^:private dock-links
   "The dock's tabs in order, with the address each names; More opens the sheet."
@@ -312,6 +312,8 @@
         stop (#'varv.detail-layout-e2e/serve! port conversations dir)
         url (str "http://127.0.0.1:" port "/")
         rng (java.util.Random. seed)]
+    ;; A kaj that is not there, so Term never shows the person's live panes.
+    (alter-var-root #'kaj/socket-path (constantly (constantly (str (fs/path dir "no-kaj.sock")))))
     (try
       (seed! c dir opened)
       (#'varv.detail-layout-e2e/call dir {:command :register-router! :args {:conversation "router"}})
@@ -331,7 +333,7 @@
         (hermetic/wait-for #(= 1 (streams)))
         (concat (for [{:keys [name fault]} walks]
                   [(str name ": every tap leads where it says, and the view ends at a dock in reach") (nil? fault) fault])
-                [["the walks reached every view" (= #{"#inbox" "#T" "#s" "#router" "#docs" "#jj" "#laptop"} (set (keys reached))) reached]
+                [["the walks reached every view" (= #{"#inbox" "#T" "#s" "#router" "#docs" "#jj" "#laptop" "#term"} (set (keys reached))) reached]
                  [(str "the walks sent, dropped and lost messages, new and drafted: " (pr-str told))
                   (every? told (for [from [:new :drafted] end [:send :drop :lose]] [from end])) told]
                  ["what was sent, and nothing else, reached whom it names once" (= sent (frequencies (delivered conversations)))

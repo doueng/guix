@@ -44,6 +44,7 @@
                 :view-mode :screen
                 :mods default-mods
                 :drawer nil
+                :view-open false
                 :kbd-live false
                 :copied false
                 :last-gen 0
@@ -983,8 +984,8 @@
     :on {:mousedown keep-kbd-focus
          :click (fn [_] (toggle-mod! k))}}
    (case state
-     :once (str label " •")
-     :lock (str label " ⇪")
+     :once (list label [:span.kaj-mark " •"])
+     :lock (list label [:span.kaj-mark " ⇪"])
      label)])
 
 (defn- key-btn [lbl on-tap & [extra-class]]
@@ -1032,7 +1033,7 @@
        "✕"]]
      (case drawer
        :more
-       [:div.kaj-drawer-body
+       [:div.kaj-drawer-body.kaj-shortcuts
         [:div.kaj-drawer-row
          (for [[lbl seq-str] more-shortcuts]
            (key-btn lbl #(do (send-input! seq-str) (clear-once-mods!))))]
@@ -1047,7 +1048,7 @@
           (key-btn sym #(send-char-with-mods! sym) "kaj-sym"))]
 
        :fn
-       [:div.kaj-drawer-row
+       [:div.kaj-drawer-row.kaj-fns
         (for [fk fn-keys]
           (key-btn fk #(send-named-key! fk)))]
 
@@ -1070,6 +1071,27 @@
 ;; Main View
 ;; ---------------------------------------------------------------------------
 
+(defn- view-group
+  "CONTROLS of the view under LABEL, which only the phone's sheet shows."
+  [label & controls]
+  (into [:div.kaj-group [:span.kaj-glabel label]] controls))
+
+(defn- choice
+  "One of a group's options, ON when it is the one that holds."
+  [on class label pick!]
+  [:button.chip {:type "button"
+                 :class (cond-> [class] on (conj "on"))
+                 :aria-pressed (str (boolean on))
+                 :on {:click (fn [_] (pick!))}}
+   label])
+
+(defn- show-as! [mode] (swap! tstate assoc :view-mode mode :view-open false))
+
+(defn- set-wrap! [wrap]
+  (swap! tstate assoc :wrap wrap :view-mode :screen)
+  (reset! stuck true)
+  (save-prefs!))
+
 (defn view [_app-state]
   (let [ts @tstate
         tabs (get-in ts [:status :tabs])
@@ -1081,71 +1103,62 @@
         mods (:mods ts)
         drawer (:drawer ts)]
     [:section.list.kaj-term
-     [:header.lh
-      [:a.link {:href "#" :on {:click (fn [e] (.preventDefault e) (app/go! "#"))}} "← varv"]
-      [:h1 "kaj"]
+     [:header.masthead
+      [:button.back {:type "button" :on {:click #(app/back!)}} "‹ Inbox"]
+      [:h1 "Term"]
       [:span.kaj-status
-       {:class (cond (:connected ts) "on" (:reconnecting ts) "wait" :else "off")}
-       (cond (:reconnecting ts) "Reconnecting…"
-             (:connected ts) (str (if (= :ws (:transport ts)) "ws " "http ") "g" (:last-gen ts))
-             :else "Offline")]
-      [:button.chip {:type "button" :on {:click (fn [_] (ctl! "tab.new" nil))}} "+ Tab"]]
+       {:class (cond (:connected ts) "on" (:reconnecting ts) "wait" :else "off")
+        :title (str (name (or (:transport ts) :none)) " g" (:last-gen ts))}
+       (cond (:reconnecting ts) "Reconnecting…" (:connected ts) "Live" :else "Offline")]
+      [:button.kaj-view-btn {:type "button"
+                             :aria-expanded (str (boolean (:view-open ts)))
+                             :on {:click (fn [_] (swap! tstate update :view-open not))}}
+       "View"]]
 
-     (when (seq tabs)
-       [:div.chips.kaj-tabs
-        (for [[idx t] (map-indexed vector tabs)]
-          [:button.chip {:key (:id t)
-                         :type "button"
-                         :data-pane (str (:id t))
-                         :class (when (= (:id t) (:pane-id ts)) "on")
-                         :on {:click (fn [_]
-                                       (subscribe-pane! (:id t))
-                                       (ctl! "tab.select" (inc idx)))}}
-           (str (inc idx) ": " (:title t))])])
+     [:div.chips.kaj-tabs
+      (for [[idx t] (map-indexed vector tabs)]
+        [:button.chip {:key (:id t)
+                       :type "button"
+                       :data-pane (str (:id t))
+                       :class (when (= (:id t) (:pane-id ts)) "on")
+                       :on {:click (fn [_]
+                                     (subscribe-pane! (:id t))
+                                     (ctl! "tab.select" (inc idx)))}}
+         (list [:b.kaj-num (inc idx)] " " (:title t))])
+      [:button.chip.kaj-new {:type "button" :aria-label "New tab" :on {:click (fn [_] (ctl! "tab.new" nil))}} "+"]]
 
-     [:div.chips.kaj-view-bar
-      [:button.chip {:type "button"
-                     :class (when (= :screen mode) "on")
-                     :on {:click (fn [_] (swap! tstate assoc :view-mode :screen))}}
-       "Screen"]
-      [:button.chip.kaj-reader-chip
-       {:type "button"
-        :class (when (= :reader mode) "on")
-        :on {:click (fn [_] (swap! tstate assoc :view-mode :reader))}}
-       "Reader"]
-      (when has-table?
-        [:button.chip {:type "button"
-                       :class (when (= :table mode) "on")
-                       :on {:click (fn [_] (swap! tstate assoc :view-mode :table))}}
-         (str "Table (" table-total ")")])
-      [:button.chip.kaj-wrap {:type "button"
-                              :class (when (:wrap ts) "on")
-                              :aria-pressed (str (boolean (:wrap ts)))
-                              :on {:click (fn [_]
-                                            (swap! tstate (fn [s] (-> s (update :wrap not) (assoc :view-mode :screen))))
-                                            (reset! stuck true)
-                                            (save-prefs!))}}
-       (if (:wrap ts) "Wrap" "Cols")]
-      [:button.chip.kaj-history-chip
-       {:type "button"
-        :class (when (:history ts) "on")
-        :aria-pressed (str (boolean (:history ts)))
-        :title "kaj's scrollback above the screen (scroll to the top to refresh)"
-        :on {:click (fn [_] (if (:history ts) (swap! tstate assoc :history nil) (load-history!)))}}
-       (cond (:history-loading ts) "History…"
-             (:history ts) (str "History (" (count (get-in ts [:history :lines])) ")")
-             :else "History")]
-      [:button.chip.kaj-smaller {:type "button" :aria-label "Smaller text"
-                                 :on {:click (fn [_] (set-font! -1))}} "A−"]
-      [:span.kaj-font (str (:font-px ts) "px")]
-      [:button.chip.kaj-bigger {:type "button" :aria-label "Larger text"
-                                :on {:click (fn [_] (set-font! 1))}} "A+"]
-      [:button.chip.kaj-mini
-       {:type "button"
-        :class (when (:copied ts) "on")
-        :on {:click (fn [_] (copy-output!))}}
-       (if (:copied ts) "Copied" "Copy")]
-      [:span.kaj-size (str (:cols ts) "×" (:rows ts))]]
+     ;; A row of its own on the desktop, a sheet behind View on the phone.
+     [:div.kaj-view-sheet {:class (when (:view-open ts) "open")
+                           :on {:click (fn [e] (when (= (.-target e) (.-currentTarget e))
+                                                 (swap! tstate assoc :view-open false)))}}
+      [:div.chips.kaj-view-bar
+       [:div.kaj-sheet-top [:h2 "View"]
+        [:button {:type "button" :on {:click (fn [_] (swap! tstate assoc :view-open false))}} "Done"]]
+       (view-group "Show as"
+                   (choice (= :screen mode) "kaj-screen-chip" "Screen" #(show-as! :screen))
+                   (choice (= :reader mode) "kaj-reader-chip" "Reader" #(show-as! :reader))
+                   (when has-table? (choice (= :table mode) "kaj-table-chip" (str "Table (" table-total ")") #(show-as! :table))))
+       (view-group "Lines"
+                   (choice (:wrap ts) "kaj-wrap" "Wrap" #(set-wrap! true))
+                   (choice (not (:wrap ts)) "kaj-cols" "Columns" #(set-wrap! false)))
+       (view-group (cond (:history-loading ts) "History…"
+                         (:history ts) (str "History (" (count (get-in ts [:history :lines])) ")")
+                         :else "History")
+                   (choice (:history ts) "kaj-history-on" "On" #(when-not (:history @tstate) (load-history!)))
+                   (choice (not (:history ts)) "kaj-history-off" "Off" #(swap! tstate assoc :history nil)))
+       (view-group "Text size"
+                   [:button.chip.kaj-smaller {:type "button" :aria-label "Smaller text"
+                                              :on {:click (fn [_] (set-font! -1))}} "A−"]
+                   [:span.kaj-font (str (:font-px ts) "px")]
+                   [:button.chip.kaj-bigger {:type "button" :aria-label "Larger text"
+                                             :on {:click (fn [_] (set-font! 1))}} "A+"])
+       (view-group "Pane size"
+                   [:button.chip.kaj-mini.kaj-copy
+                    {:type "button"
+                     :class (when (:copied ts) "on")
+                     :on {:click (fn [_] (copy-output!))}}
+                    (if (:copied ts) "Copied" "Copy the screen")]
+                   [:span.kaj-size (str (:cols ts) "×" (:rows ts))])]]
 
      (when-let [err (:error ts)] [:p.kaj-err err])
 
@@ -1163,14 +1176,14 @@
       (mod-chip :alt "Alt" (:alt mods))
       (mod-chip :shift "Shift" (:shift mods))
       (key-btn "Esc" #(send-named-key! "Escape"))
-      (key-btn "^C" #(do (send-input! "\u0003") (clear-once-mods!)))
       (key-btn (if (not= :off (:shift mods)) "S-Tab" "Tab") #(send-named-key! "Tab"))
+      (key-btn "^C" #(do (send-input! "\u0003") (clear-once-mods!)))
+      (key-btn "⌫" #(send-named-key! "Backspace"))
       (key-btn "←" #(send-named-key! "ArrowLeft"))
       (key-btn "↑" #(send-named-key! "ArrowUp"))
       (key-btn "↓" #(send-named-key! "ArrowDown"))
       (key-btn "→" #(send-named-key! "ArrowRight"))
-      (key-btn "⌫" #(send-named-key! "Backspace"))
-      (key-btn "⏎" #(send-named-key! "Enter"))
+      (key-btn "Enter" #(send-named-key! "Enter") "kaj-enter")
       (key-btn (if drawer "Less" "More")
                #(swap! tstate update :drawer (fn [d] (if d nil :more)))
                (if drawer "kaj-more-pin on" "kaj-more-pin"))]
@@ -1197,6 +1210,7 @@
       [:button.send {:type "submit"} "Send"]]]))
 
 (defn route! [_sub]
+  (swap! tstate assoc :view-open false)
   (swap! ws-conn assoc :backoff-ms min-backoff-ms)
   (connect-ws!))
 
