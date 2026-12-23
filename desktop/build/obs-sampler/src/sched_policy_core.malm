@@ -32,6 +32,16 @@
              :binary (<= % 1u32)}}
   (if (or (= r :cool-ac) (= r :warm)) 1u32 0u32))
 
+;; schedutil adds 25% headroom to the hint (1024 = 2064 MHz) and rounds up to
+;; an operating point: 529-676 lands on 1704 MHz, and anything above 676 (such
+;; as the design doc's 768) runs at the full 2064 MHz.
+(defconst ^u32 e-cap-1704-mhz 640u32)
+
+(defn ^:total ^u32 e-cap-hint [^Regime r]
+  {:ensures {:only-cool-ac-uncapped (= (= % 0u32) (= r :cool-ac))
+             :lands-on-1704-mhz (or (= % 0u32) (and (>= % 529u32) (<= % 676u32)))}}
+  (if (= r :cool-ac) 0u32 e-cap-1704-mhz))
+
 (defn ^:total ^u32 policy-flags [^bool on-ac ^f64 mem-psi-some-avg10]
   {:ensures {:psi-bit (= (not= (bit-and % policy-flag-psi-high) 0u32)
                          (> mem-psi-some-avg10 10.0f64))
@@ -53,12 +63,14 @@
    ^bool changed
    ^u32 slice-us
    ^u32 p-spill
+   ^u32 e-cap
    ^u32 flags
    ^u64 updated-ns]
   {:invariant [(>= slice-us 2000u32)
                (<= slice-us 6000u32)
                (<= p-spill 1u32)
                (= (= p-spill 1u32) (or (= regime :cool-ac) (= regime :warm)))
+               (= (= e-cap 0u32) (= regime :cool-ac))
                (= (bit-and flags policy-flag-pinned) 0u32)]})
 
 (defstruct Fsm
@@ -174,6 +186,7 @@
                                   (= (. % :changed) (not= (. self :regime) (. (old self) :regime)))
                                   (= (. % :slice-us) (batch-slice-us (. self :regime)))
                                   (= (. % :p-spill) (allow-p-spill (. self :regime)))
+                                  (= (. % :e-cap) (e-cap-hint (. self :regime)))
                                   (= (. % :flags) (policy-flags (. self :on-ac) (. s :mem-psi-some-avg10)))
                                   (= (. % :updated-ns) (. s :now-ns)))}}
   (let [prev (. self :regime)
@@ -253,6 +266,7 @@
                     (not= reg prev)
                     (batch-slice-us reg)
                     (allow-p-spill reg)
+                    (e-cap-hint reg)
                     (policy-flags on-ac psi)
                     now)))))
 

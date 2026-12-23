@@ -122,7 +122,7 @@ pub const Fsm = struct {
             .p_cap_hint = 0,
             .flags = out.flags,
             .updated_ns = out.updated_ns,
-            .e_cap_hint = 0,
+            .e_cap_hint = out.e_cap,
         };
         return .{ .regime = reg, .changed = out.changed, .policy = pol };
     }
@@ -364,6 +364,59 @@ test "FSM immediate escalation, 15s hysteresis dwell, and PSI instant brake" {
     try t.expectEqual(Regime.hot_stress, r.regime);
     r = fsm.step(.{ .now_ns = 51_500_000_000, .on_ac = true, .heatpipe_w = 3.0, .temp_max_c = 40.0, .mem_psi_some_avg10 = 0.5 });
     try t.expectEqual(Regime.warm, r.regime);
+}
+
+// Promise: background work on the E-cores runs at full speed only in COOL_AC;
+// in every other regime the published hint keeps it off the 2064 MHz operating
+// point without dropping it below 1704 MHz.
+// Oracle: the kernel's own arithmetic, schedutil's 25% headroom rounded up to
+// an E-cluster operating point, applied to what a reader of the map sees.
+test "published E-core hint holds background work at 1704 MHz outside COOL_AC (seeded property)" {
+    const t = std.testing;
+    const e_opps_mhz = [_]u32{ 600, 972, 1332, 1704, 2064 };
+    var reach_regime: [4]usize = @splat(0);
+    var reach_cap_lifted: usize = 0;
+    var seed: u64 = 0;
+    while (seed < 512) : (seed += 1) {
+        errdefer std.debug.print("failing seed {d}\n", .{seed});
+        var prng = std.Random.DefaultPrng.init(seed);
+        const r = prng.random();
+        var fsm = Fsm{};
+        var page: PolicyMap = .{};
+        // Swarm: each seed picks how often each sensor moves, so some runs sit
+        // long enough in one state to serve the 15 s dwell.
+        const flip = [_]u8{ 0, 2, 20, 60 };
+        const p_ac = flip[r.uintLessThan(usize, 4)];
+        const p_heat = flip[r.uintLessThan(usize, 4)];
+        const p_psi = flip[r.uintLessThan(usize, 4)];
+        var s: Sample = .{ .now_ns = 1, .on_ac = r.boolean(), .heatpipe_w = 2.0, .temp_max_c = 40.0, .mem_psi_some_avg10 = 0.0 };
+        var was_capped = false;
+        for (0..200) |_| {
+            s.now_ns += ([_]u64{ 2, 10 })[r.uintLessThan(usize, 2)] * 1_000_000_000;
+            if (r.uintLessThan(u8, 100) < p_ac) s.on_ac = !s.on_ac;
+            if (r.uintLessThan(u8, 100) < p_heat) {
+                s.heatpipe_w = r.float(f64) * 20.0;
+                s.temp_max_c = 30.0 + r.float(f64) * 60.0;
+            }
+            if (r.uintLessThan(u8, 100) < p_psi) s.mem_psi_some_avg10 = if (r.boolean()) 0.0 else r.float(f64) * 30.0;
+            @as(*volatile PolicyMap, &page).publish(fsm.step(s).policy);
+
+            const perf: u32 = if (page.e_cap_hint == 0) 1024 else page.e_cap_hint;
+            try t.expect(perf <= 1024);
+            const want_mhz = @min(2064, (perf + perf / 4) * 2064 / 1024);
+            const mhz = for (e_opps_mhz) |opp| {
+                if (opp >= want_mhz) break opp;
+            } else unreachable;
+            const cool_ac = page.regime == @intFromEnum(Regime.cool_ac);
+            try t.expectEqual(@as(u32, if (cool_ac) 2064 else 1704), mhz);
+
+            reach_regime[page.regime] += 1;
+            if (was_capped and cool_ac) reach_cap_lifted += 1;
+            was_capped = !cool_ac;
+        }
+    }
+    for (reach_regime) |n| try t.expect(n > 1000);
+    try t.expect(reach_cap_lifted > 0);
 }
 
 test "parsePsiAvg10 extracts avg10 from /proc/pressure/memory" {

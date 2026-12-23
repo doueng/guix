@@ -10,7 +10,8 @@
  *
  * Fail-open safety:
  *   - 5 s strict watchdog (.timeout_ms = 5000) auto-ejects to EEVDF on stall
- *   - 250 ms anti-starvation floor across DSQs, plus vtime boost on BATCH_BG
+ *   - 250 ms anti-starvation floor across DSQs, plus a 1 s rescue of waiters
+ *     that vtime order keeps behind the head
  *   - Stale focus_map (>500 ms) disables focus/vblank boost cleanly
  *   - Stale policy_map (>15 s) degrades to safe E-only COOL_BAT policy
  *   - Explicit CPU affinity (e.g. virke pinFast on CPU 7) always respected
@@ -44,8 +45,9 @@
 
 struct j313_task_ctx {
     __u64 enqueued_ns;
+    __u64 slice_ns; /* slice left when the current stint began */
     __u32 cls;
-    __u32 last_cpu;
+    __u32 pad;
 };
 
 /* Pinned maps under /sys/fs/bpf/j313_sched/ */
@@ -103,6 +105,11 @@ struct {
 
 /* Monotonic vtime watermarks per class (bounded lag credit). */
 static __u64 vtime_now[CLS_COUNT];
+
+static __u64 rescue_scan_ns[J313_NR_CPUS];
+
+/* Last target per CPU: each scx_bpf_cpuperf_set re-evaluates schedutil. */
+static __u32 cpuperf_now[J313_NR_CPUS];
 
 static __always_inline bool is_p_core(s32 cpu)
 {
@@ -172,7 +179,7 @@ static __always_inline __u64 batch_slice_ns(const struct j313_policy *pol, __u64
     if (policy_is_fresh(pol, now) &&
         pol->batch_slice_us >= 1000 && pol->batch_slice_us <= 10000)
         return (__u64)pol->batch_slice_us * 1000ULL;
-    return 4000000ULL;
+    return J313_SLICE_DFL_NS;
 }
 
 static __always_inline __u32 classify_task(struct task_struct *p,
@@ -210,6 +217,18 @@ static __always_inline __u32 classify_task(struct task_struct *p,
             return *cg_cls;
     }
     return CLS_NORMAL;
+}
+
+static __always_inline struct j313_task_ctx *set_class(struct task_struct *p, __u32 cls)
+{
+    struct j313_task_ctx *tctx = bpf_task_storage_get(&task_ctx_map, p, 0,
+                                                      BPF_LOCAL_STORAGE_GET_F_CREATE);
+    if (tctx && tctx->cls != cls && cls < CLS_COUNT) {
+        scx_bpf_task_set_dsq_vtime(p, j313_class_vtime(p->scx.dsq_vtime, tctx->cls, cls,
+                                                       vtime_now[cls]));
+        tctx->cls = cls;
+    }
+    return tctx;
 }
 
 static __always_inline bool can_run_e(struct task_struct *p)
@@ -272,6 +291,7 @@ s32 BPF_STRUCT_OPS(j313_select_cpu, struct task_struct *p, s32 prev_cpu, u64 wak
     struct j313_policy *pol = bpf_map_lookup_elem(&policy_map, &zero);
     struct j313_stats *st = get_stats();
     __u32 cls = classify_task(p, f, now);
+    set_class(p, cls);
 
     /* Per-CPU pinned tasks (kworkers, virke pinFast) stay on their allowed CPU. */
     if (p->nr_cpus_allowed == 1) {
@@ -293,10 +313,7 @@ s32 BPF_STRUCT_OPS(j313_select_cpu, struct task_struct *p, s32 prev_cpu, u64 wak
     bool prefer_p = (cls <= CLS_FOCUSED) ||
                     (cls == CLS_NORMAL && (reg == REGIME_COOL_AC || reg == REGIME_WARM));
 
-    __u64 slice = (cls == CLS_RT_INTERACTIVE) ? 2000000ULL :
-                  (cls == CLS_COMPOSITOR)     ? 3000000ULL :
-                  (cls == CLS_BATCH_BG)       ? batch_slice_ns(pol, now) :
-                                                4000000ULL;
+    __u64 slice = j313_slice_ns(cls, batch_slice_ns(pol, now));
 
     /* Fast path: reuse prev_cpu if it matches cluster policy and is idle. */
     if (prev_cpu >= 0 && prev_cpu < J313_NR_CPUS) {
@@ -355,16 +372,11 @@ void BPF_STRUCT_OPS(j313_enqueue, struct task_struct *p, u64 enq_flags)
     __u64 now = bpf_ktime_get_ns();
     struct j313_focus *f = bpf_map_lookup_elem(&focus_map, &zero);
     struct j313_policy *pol = bpf_map_lookup_elem(&policy_map, &zero);
-    struct j313_stats *st = get_stats();
     __u32 cls = classify_task(p, f, now);
 
-    struct j313_task_ctx *tctx = bpf_task_storage_get(&task_ctx_map, p, 0,
-                                                      BPF_LOCAL_STORAGE_GET_F_CREATE);
-    if (tctx) {
-        tctx->cls = cls;
-        if (!tctx->enqueued_ns)
-            tctx->enqueued_ns = now;
-    }
+    struct j313_task_ctx *tctx = set_class(p, cls);
+    if (tctx && !tctx->enqueued_ns)
+        tctx->enqueued_ns = now;
 
     /* Per-CPU kernel threads go straight to SCX_DSQ_LOCAL on their CPU. */
     if ((p->flags & PF_KTHREAD) && p->nr_cpus_allowed == 1) {
@@ -394,34 +406,20 @@ void BPF_STRUCT_OPS(j313_enqueue, struct task_struct *p, u64 enq_flags)
         return;
     }
 
-    if (cls == CLS_BATCH_BG) {
-        __u64 slice = batch_slice_ns(pol, now);
-        __u64 base = vtime_now[CLS_BATCH_BG];
-        __u64 vtime = p->scx.dsq_vtime;
-        if (!vtime || vtime_before(vtime, base - slice))
-            vtime = base - slice;
+    /* CLS_FOCUSED, CLS_NORMAL or CLS_BATCH_BG */
+    __u64 slice = j313_slice_ns(cls, batch_slice_ns(pol, now));
+    __u32 idx = cls < CLS_COUNT ? cls : CLS_NORMAL;
+    __u64 vtime = j313_enqueue_vtime(p->scx.dsq_vtime, vtime_now[idx], slice);
+    scx_bpf_dsq_insert_vtime(p, j313_enqueue_dsq(cls), slice, vtime, enq_flags);
 
-        /* Anti-starvation floor: boost tasks waiting >250 ms. */
-        if (tctx && tctx->enqueued_ns && now > tctx->enqueued_ns &&
-            (now - tctx->enqueued_ns) > J313_STARVE_NS) {
-            vtime = (base > 2 * slice) ? (base - 2 * slice) : 0;
-            slice = 2000000ULL;
-            if (st)
-                st->starve_boosts++;
-        }
-        scx_bpf_dsq_insert_vtime(p, DSQ_BATCH_BG, slice, vtime, enq_flags);
-        return;
+    /* P-cores close these DSQs to E-capable tasks when the regime says so, and
+     * a task put back by a P-core has no wakeup of its own, so nothing else
+     * would rouse an idle E-core for it. */
+    if (cls >= CLS_NORMAL) {
+        s32 idle = find_idle_in_range(p, J313_E_START, J313_E_END);
+        if (idle >= 0)
+            scx_bpf_kick_cpu(idle, SCX_KICK_IDLE);
     }
-
-    /* CLS_FOCUSED or CLS_NORMAL */
-    __u64 slice = 4000000ULL;
-    __u64 dsq = j313_enqueue_dsq(cls);
-    __u32 idx = (cls == CLS_FOCUSED) ? CLS_FOCUSED : CLS_NORMAL;
-    __u64 base = vtime_now[idx];
-    __u64 vtime = p->scx.dsq_vtime;
-    if (!vtime || vtime_before(vtime, base - slice))
-        vtime = base - slice;
-    scx_bpf_dsq_insert_vtime(p, dsq, slice, vtime, enq_flags);
 }
 
 /* Bit (1 << dsq) for every DSQ whose head has waited past J313_STARVE_NS. */
@@ -434,28 +432,52 @@ static __always_inline __u32 starved_dsqs(__u64 now)
         if (!head)
             continue;
         struct j313_task_ctx *tctx = bpf_task_storage_get(&task_ctx_map, head, 0, 0);
-        if (tctx && tctx->enqueued_ns && now > tctx->enqueued_ns &&
-            (now - tctx->enqueued_ns) > J313_STARVE_NS)
+        if (tctx && j313_waited(now, tctx->enqueued_ns, J313_STARVE_NS))
             mask |= 1U << dsq;
     }
     return mask;
 }
 
-/* Move the first task in dsq that may run on cpu but on no CPU of the other
- * cluster; move_to_local would take an E-capable head onto a P-core. */
-static __always_inline bool move_pinned_to_local(__u64 dsq, s32 cpu)
+/* Move the first task in dsq that may run on cpu to it.  pinned skips tasks
+ * the other cluster could run (move_to_local would take an E-capable head onto
+ * a P-core); overdue skips those that waited under J313_OVERDUE_NS. */
+static __always_inline bool move_matching_to_local(__u64 dsq, s32 cpu, bool pinned,
+                                                   bool overdue, __u64 now)
 {
     struct task_struct *p;
     bool p_side = is_p_core(cpu);
     bpf_for_each(scx_dsq, p, dsq, 0) {
         if (!bpf_cpumask_test_cpu(cpu, p->cpus_ptr))
             continue;
-        if (p_side ? can_run_e(p) : can_run_p(p))
+        if (pinned && (p_side ? can_run_e(p) : can_run_p(p)))
             continue;
+        if (overdue) {
+            struct j313_task_ctx *tctx = bpf_task_storage_get(&task_ctx_map, p, 0, 0);
+            if (!tctx || !j313_waited(now, tctx->enqueued_ns, J313_OVERDUE_NS))
+                continue;
+        }
         if (scx_bpf_dsq_move(BPF_FOR_EACH_ITER, p, SCX_DSQ_LOCAL, 0))
             return true;
     }
     return false;
+}
+
+static __always_inline void count_dispatch(struct j313_stats *st, __u64 dsq, s32 cpu, bool pinned)
+{
+    if (!st)
+        return;
+    /* The bpf_for_each loop in move_matching_to_local widens dsq to an
+     * unbounded scalar, so the caller's range check no longer reaches here and
+     * the verifier rejects the load (exit 78, f130).  barrier_var stops clang
+     * folding this second check into it. */
+    __u64 idx = dsq - DSQ_RT_INTERACTIVE;
+    barrier_var(idx);
+    if (idx < CLS_COUNT)
+        st->dispatches[idx]++;
+    if (pinned)
+        st->affinity_fallbacks++;
+    else if (dsq == DSQ_BATCH_BG && is_p_core(cpu))
+        st->p_spills++;
 }
 
 void BPF_STRUCT_OPS(j313_dispatch, s32 cpu, struct task_struct *prev)
@@ -470,6 +492,23 @@ void BPF_STRUCT_OPS(j313_dispatch, s32 cpu, struct task_struct *prev)
     __u32 order[J313_NR_ORDER];
     __u32 n = j313_dispatch_order(is_p_core(cpu), reg, spill, starved_dsqs(now), order);
     __u32 i;
+
+    if (cpu >= 0 && cpu < J313_NR_CPUS && j313_rescue_due(now, rescue_scan_ns[cpu])) {
+        rescue_scan_ns[cpu] = now;
+        for (i = 0; i < J313_NR_ORDER; i++) {
+            if (i >= n)
+                break;
+            __u64 dsq = order[i] & J313_DSQ_MASK;
+            bool pinned = order[i] & J313_PINNED_ONLY;
+            if (move_matching_to_local(dsq, cpu, pinned, true, now)) {
+                if (st)
+                    st->starve_boosts++;
+                count_dispatch(st, dsq, cpu, pinned);
+                return;
+            }
+        }
+    }
+
     for (i = 0; i < J313_NR_ORDER; i++) {
         if (i >= n)
             break;
@@ -477,21 +516,9 @@ void BPF_STRUCT_OPS(j313_dispatch, s32 cpu, struct task_struct *prev)
         bool pinned = order[i] & J313_PINNED_ONLY;
         if (dsq < DSQ_RT_INTERACTIVE || dsq > DSQ_BATCH_BG)
             continue;
-        if (pinned ? move_pinned_to_local(dsq, cpu) : scx_bpf_dsq_move_to_local(dsq)) {
-            if (st) {
-                /* The bpf_for_each loop in move_pinned_to_local widens dsq to an
-                 * unbounded scalar, so the range check above no longer reaches
-                 * here and the verifier rejects the load (exit 78, f130).
-                 * barrier_var stops clang folding this second check into it. */
-                __u64 idx = dsq - DSQ_RT_INTERACTIVE;
-                barrier_var(idx);
-                if (idx < CLS_COUNT)
-                    st->dispatches[idx]++;
-                if (pinned)
-                    st->affinity_fallbacks++;
-                else if (dsq == DSQ_BATCH_BG && is_p_core(cpu))
-                    st->p_spills++;
-            }
+        if (pinned ? move_matching_to_local(dsq, cpu, true, false, now)
+                   : scx_bpf_dsq_move_to_local(dsq)) {
+            count_dispatch(st, dsq, cpu, pinned);
             return;
         }
     }
@@ -511,32 +538,30 @@ void BPF_STRUCT_OPS(j313_running, struct task_struct *p)
             record_wake_lat(st, now - tctx->enqueued_ns);
             tctx->enqueued_ns = 0;
         }
-        tctx->last_cpu = scx_bpf_task_cpu(p);
+        tctx->slice_ns = p->scx.slice;
     }
 
     if (cls < CLS_COUNT && vtime_before(vtime_now[cls], p->scx.dsq_vtime))
         vtime_now[cls] = p->scx.dsq_vtime;
 
-    /* Optional Stage 4 cpuperf hinting via policy_map. */
+    /* Stage 4 cpuperf hinting via policy_map. */
     struct j313_policy *pol = bpf_map_lookup_elem(&policy_map, &zero);
-    if (policy_is_fresh(pol, now)) {
-        s32 cpu = scx_bpf_task_cpu(p);
-        if (!is_p_core(cpu) && cls == CLS_BATCH_BG &&
-            pol->e_cap_hint > 0 && pol->e_cap_hint <= 1024) {
-            scx_bpf_cpuperf_set(cpu, pol->e_cap_hint);
-        } else if (is_p_core(cpu) && pol->p_cap_hint > 0 && pol->p_cap_hint <= 1024 &&
-                   cls >= CLS_NORMAL) {
-            scx_bpf_cpuperf_set(cpu, pol->p_cap_hint);
-        }
+    bool fresh = policy_is_fresh(pol, now);
+    s32 cpu = scx_bpf_task_cpu(p);
+    __u32 perf = j313_cpuperf(is_p_core(cpu), cls, fresh ? pol->e_cap_hint : 0,
+                              fresh ? pol->p_cap_hint : 0);
+    if (cpu >= 0 && cpu < J313_NR_CPUS && cpuperf_now[cpu] != perf) {
+        cpuperf_now[cpu] = perf;
+        scx_bpf_cpuperf_set(cpu, perf);
     }
 }
 
 void BPF_STRUCT_OPS(j313_stopping, struct task_struct *p, bool runnable)
 {
-    __u64 used = (4000000ULL > p->scx.slice) ? (4000000ULL - p->scx.slice) : 0;
-    __u32 weight = p->scx.weight ? p->scx.weight : 100;
-    __u64 delta = (used * 100ULL) / weight;
-    scx_bpf_task_set_dsq_vtime(p, p->scx.dsq_vtime + delta);
+    struct j313_task_ctx *tctx = bpf_task_storage_get(&task_ctx_map, p, 0, 0);
+    __u64 granted = tctx ? tctx->slice_ns : J313_SLICE_DFL_NS;
+    scx_bpf_task_set_dsq_vtime(p, p->scx.dsq_vtime +
+                                  j313_charge(granted, p->scx.slice, p->scx.weight));
 }
 
 void BPF_STRUCT_OPS(j313_exit_task, struct task_struct *p, struct scx_exit_task_args *args)

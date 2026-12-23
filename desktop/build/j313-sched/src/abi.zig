@@ -64,6 +64,11 @@ pub const Regime = enum(u32) {
     pub fn allowPSpill(self: Regime) u32 {
         return if (self == .cool_ac or self == .warm) 1 else 0;
     }
+
+    /// obs-sampler's sched_policy_core.malm derives the number (1704 MHz).
+    pub fn eCapHint(self: Regime) u32 {
+        return if (self == .cool_ac) 0 else 640;
+    }
 };
 
 pub const focus_flag_animating: u32 = 1 << 0;

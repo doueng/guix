@@ -9,8 +9,9 @@
 // E-capable NORMAL task never leaves DSQ_NORMAL onto a P-core in WARM/HOT.
 //
 // The policy under test is the real one: j313_route.h, compiled from C
-// (route_export.c) exactly as j313_sched.bpf.c includes it.  The model keeps
-// only the sched_ext semantics the promise depends on:
+// (route_export.c) exactly as j313_sched.bpf.c includes it: DSQ choice, drain
+// order, slices, vtime placement and charging, rescue and cpuperf targets.  The
+// model keeps only the sched_ext semantics the promise depends on:
 //   - scx_bpf_dsq_move_to_local takes the first queued task allowed on the CPU,
 //     and a pinned-only entry the first one also barred from the other cluster;
 //   - a DSQ is starved when its head (scx_bpf_dsq_peek) waited > 250 ms;
@@ -18,18 +19,32 @@
 //     (no SCX_OPS_ENQ_LAST), otherwise it is put back through ops.enqueue;
 //   - an idle CPU dispatches only when a wakeup targets it or it is kicked.
 // select_cpu mirrors j313_select_cpu's cluster scan and direct dispatch.
-// DSQs are FIFO. That deliberately leaves out the bounded reordering inside a DSQ
-// that vtime allows (a waiter charged above vtime_now can be overtaken by
-// newcomers clamped to base - slice). The stalls this sim checks are cross-DSQ
-// and affinity waits, which do not depend on the order inside a DSQ.
+//   - a vtime DSQ is ordered by dsq_vtime with ties in arrival order, so a
+//     newcomer overtakes every waiter with a later vtime; DSQ 1 is FIFO;
+//   - class clocks advance only when a task with a later vtime starts running;
+//   - a CPU keeps its last cpuperf target until it is set again.
+// Not modelled: RT preempt kicks of a busy P-core.
 //
-// Swarm generation: each seed draws its own task count, class and affinity
-// mix, hog ratio, burst/nap scales and regime churn.  Failures print the seed;
-// the seed range is fixed, so a failure replays by rerunning the test.
+// Three more promises follow from the vtime model: a stint is charged for exactly
+// the time it ran (scaled by weight), a waiter trails its class clock by at most
+// one stint's charge whatever class it came from, and a frequency cap never
+// reaches a latency-critical class or outlives its regime.
+//
+// Swarm generation: each seed draws its own task count, class, weight and
+// affinity mix, hog ratio, burst/nap scales, class clocks, focus churn and
+// regime churn.  Failures print the seed; the seed range is fixed, so a failure
+// replays by rerunning the test.  J313_SIM_SEEDS=N runs seeds 0..N as a soak.
 const std = @import("std");
 
 extern fn j313x_enqueue_dsq(cls: u32) u32;
 extern fn j313x_dispatch_order(is_p: u32, reg: u32, spill: u32, starved: u32, out: *[nr_order]u32) u32;
+extern fn j313x_slice_ns(cls: u32, batch_slice: u64) u64;
+extern fn j313x_class_vtime(vtime: u64, old_cls: u32, cls: u32, base: u64) u64;
+extern fn j313x_enqueue_vtime(vtime: u64, base: u64, slice: u64) u64;
+extern fn j313x_charge(granted: u64, left: u64, weight: u32) u64;
+extern fn j313x_waited(now: u64, since: u64, ns: u64) u32;
+extern fn j313x_rescue_due(now: u64, last_scan: u64) u32;
+extern fn j313x_cpuperf(is_p: u32, cls: u32, e_cap: u32, p_cap: u32) u32;
 
 const nr_cpus = 8;
 const e_mask: u8 = 0x0F;
@@ -48,10 +63,14 @@ const cls_batch: u32 = 4;
 const reg_cool_ac: u32 = 0;
 const reg_warm: u32 = 2;
 const reg_hot_stress: u32 = 3;
-const starve_ms: u64 = 250; // J313_STARVE_NS
+const ns_per_ms: u64 = 1_000_000;
+const starve_ns: u64 = 250 * ns_per_ms; // J313_STARVE_NS
+const overdue_ns: u64 = 1000 * ns_per_ms; // J313_OVERDUE_NS
+const vblank_ms: u64 = 16;
+const perf_one: u32 = 1024; // SCX_CPUPERF_ONE
 const watchdog_ms: u64 = 5000; // J313_WATCHDOG_MS
 const slice_dfl_ms: u32 = 20; // SCX_SLICE_DFL
-const max_tasks = 24;
+const max_tasks = 48;
 
 const State = enum { sleeping, queued, running };
 
@@ -66,24 +85,39 @@ const Task = struct {
     since: u64 = 0,
     prev: u3 = 0,
     dsq: u32 = 0,
+    weight: u32 = 100,
+    vtime: u64 = 0, // p->scx.dsq_vtime
+    slice_ns: u64 = 0, // p->scx.slice as inserted
+    ctx_cls: u32 = 0, // j313_task_ctx.cls, zeroed like new task storage
 };
 
 const Queue = struct {
     ids: [max_tasks]u8 = undefined,
     len: usize = 0,
 
-    fn push(q: *Queue, id: u8) void {
-        q.ids[q.len] = id;
+    /// Returns how many older waiters the task overtook.
+    fn insertVtime(q: *Queue, tasks: []const Task, id: u8) usize {
+        var at = q.len;
+        while (at > 0 and before(tasks[id].vtime, tasks[q.ids[at - 1]].vtime)) at -= 1;
+        return q.insertAt(at, id);
+    }
+
+    fn insertAt(q: *Queue, at: usize, id: u8) usize {
+        std.mem.copyBackwards(u8, q.ids[at + 1 .. q.len + 1], q.ids[at..q.len]);
+        q.ids[at] = id;
         q.len += 1;
+        return q.len - 1 - at;
     }
 
     /// First queued task allowed on cpu; with pinned, also barred from the
-    /// other cluster (move_pinned_to_local).
-    fn takeFor(q: *Queue, tasks: []const Task, cpu: u3, pinned: bool) ?u8 {
+    /// other cluster, and with overdue_at, also waiting past J313_OVERDUE_NS
+    /// at that time (move_matching_to_local).
+    fn takeFor(q: *Queue, tasks: []const Task, cpu: u3, pinned: bool, overdue_at: ?u64) ?u8 {
         const other: u8 = if (isP(cpu)) e_mask else p_mask;
         for (q.ids[0..q.len], 0..) |id, i| {
             if (tasks[id].mask & bit(cpu) == 0) continue;
             if (pinned and tasks[id].mask & other != 0) continue;
+            if (overdue_at) |now| if (j313x_waited(now, tasks[id].since * ns_per_ms, overdue_ns) == 0) continue;
             std.mem.copyForwards(u8, q.ids[i .. q.len - 1], q.ids[i + 1 .. q.len]);
             q.len -= 1;
             return id;
@@ -98,6 +132,11 @@ const Cpu = struct {
     idle: bool = true,
     resched: bool = false,
     expired: bool = false,
+    granted_ns: u64 = 0, // j313_task_ctx.slice_ns of curr
+    ran: u32 = 0,
+    kept: bool = false,
+    last_scan: u64 = 0,
+    perf: u32 = perf_one,
 };
 
 const Reach = struct {
@@ -108,6 +147,15 @@ const Reach = struct {
     pinned_tasks: u64 = 0,
     starved_dispatches: u64 = 0,
     kicks: u64 = 0,
+    requeue_kicks: u64 = 0,
+    overtakes: u64 = 0,
+    rescues: u64 = 0,
+    // Rescued although the DSQ's head was fresh: head-only checks see nothing.
+    hidden_rescues: u64 = 0,
+    class_changes: u64 = 0,
+    long_batch_stints: u64 = 0,
+    capped_stints: u64 = 0,
+    uncapped_after_cap: u64 = 0,
     from_dsq: [6]u64 = @splat(0),
     max_wait_ms: u64 = 0,
     // Failing seeds by stuck task: [class][affinity: 0 both clusters, 1 E-only, 2 P-only].
@@ -128,12 +176,13 @@ fn isP(cpu: u3) bool {
     return cpu >= 4;
 }
 
-fn sliceMs(cls: u32) u32 {
-    return switch (cls) {
-        cls_rt => 2,
-        cls_comp => 3,
-        else => 4,
-    };
+fn before(a: u64, b: u64) bool {
+    return @as(i64, @bitCast(a -% b)) < 0;
+}
+
+/// obs-sampler's batch slice per regime.
+fn batchSliceNs(reg: u32) u64 {
+    return ([_]u64{ 6, 4, 3, 2 })[reg] * ns_per_ms;
 }
 
 const Sim = struct {
@@ -146,12 +195,36 @@ const Sim = struct {
     reg: u32 = 1,
     spill: bool = false,
     regime_period: u32 = 0,
+    focus_period: u32 = 0,
+    cls_on: u8 = 0,
+    e_cap: u32 = 0,
+    p_cap: u32 = 0,
+    vtime_now: [5]u64 = @splat(0),
     reach: *Reach,
     fail: ?Failure = null,
 
     fn setRegime(s: *Sim) void {
         s.reg = s.r.uintLessThan(u32, 4);
         s.spill = (s.reg == reg_cool_ac or s.reg == reg_warm) and s.r.uintLessThan(u32, 5) != 0;
+        s.e_cap = if (s.reg == reg_cool_ac) 0 else pickMenu(s.r, &.{ 0, 1, 640, 1023, 1024 });
+        s.p_cap = if (s.reg == reg_cool_ac) 0 else pickMenu(s.r, &.{ 0, 0, 512 });
+    }
+
+    fn nowNs(s: *const Sim) u64 {
+        return s.now * ns_per_ms;
+    }
+
+    /// Focus moves, or segel's heartbeat goes stale: the task's next
+    /// select_cpu or enqueue classifies it differently.
+    fn changeClass(s: *Sim) void {
+        s.tasks[s.r.uintLessThan(usize, s.n)].cls = pickClass(s.r, s.cls_on);
+    }
+
+    fn setClass(s: *Sim, t: *Task) void {
+        if (t.ctx_cls == t.cls) return;
+        t.vtime = j313x_class_vtime(t.vtime, t.ctx_cls, t.cls, s.vtime_now[t.cls]);
+        t.ctx_cls = t.cls;
+        s.reach.class_changes += 1;
     }
 
     fn idleIn(s: *Sim, allowed: u8) ?u3 {
@@ -177,9 +250,38 @@ const Sim = struct {
         }
         t.state = .running;
         t.prev = cpu;
-        s.cpus[cpu].curr = id;
-        s.cpus[cpu].slice = sliceMs(t.cls);
-        s.cpus[cpu].idle = false;
+        const c = &s.cpus[cpu];
+        c.curr = id;
+        c.slice = @intCast(t.slice_ns / ns_per_ms);
+        c.idle = false;
+        // j313_running
+        c.granted_ns = t.slice_ns;
+        c.ran = 0;
+        c.kept = false;
+        if (before(s.vtime_now[t.ctx_cls], t.vtime)) s.vtime_now[t.ctx_cls] = t.vtime;
+        const was = c.perf;
+        c.perf = j313x_cpuperf(@intFromBool(isP(cpu)), t.ctx_cls, s.e_cap, s.p_cap);
+        if (c.perf < perf_one) s.reach.capped_stints += 1;
+        if (was < perf_one and c.perf == perf_one) s.reach.uncapped_after_cap += 1;
+        if (t.ctx_cls <= cls_focused and c.perf != perf_one)
+            s.failWith("latency-critical class ran frequency-capped", id);
+        if (s.reg == reg_cool_ac and c.perf != perf_one)
+            s.failWith("frequency cap outlived its regime", id);
+        if (!isP(cpu) and t.ctx_cls == cls_batch and s.e_cap != 0 and c.perf != s.e_cap)
+            s.failWith("BATCH_BG on an E-core ignored e_cap_hint", id);
+    }
+
+    /// j313_stopping.
+    fn stop(s: *Sim, cpu: u3, id: u8) void {
+        const c = &s.cpus[cpu];
+        const t = &s.tasks[id];
+        const charge = j313x_charge(c.granted_ns, c.slice * ns_per_ms, t.weight);
+        t.vtime +%= charge;
+        const ran = @as(u64, c.ran) * ns_per_ms * 100 / t.weight;
+        if (t.ctx_cls == cls_batch and c.ran > 4 and !c.kept) s.reach.long_batch_stints += 1;
+        // A kept task had the CPU to itself, so its extra time is free.
+        if (if (c.kept) charge > ran else charge != ran)
+            s.failWith("stint charged for time it did not run, or not charged for time it did", id);
     }
 
     fn enqueue(s: *Sim, id: u8) void {
@@ -188,11 +290,30 @@ const Sim = struct {
         t.since = s.now;
         const dsq = j313x_enqueue_dsq(t.cls);
         t.dsq = dsq;
-        s.q[dsq].push(id);
+        s.setClass(t);
+        t.slice_ns = j313x_slice_ns(t.cls, batchSliceNs(s.reg));
+        s.reach.overtakes += if (dsq == dsq_rt)
+            s.q[dsq].insertAt(s.q[dsq].len, id)
+        else blk: {
+            t.vtime = if (t.cls == cls_comp)
+                (s.now + vblank_ms - s.now % vblank_ms - 2) * ns_per_ms
+            else
+                j313x_enqueue_vtime(t.vtime, s.vtime_now[t.cls], t.slice_ns);
+            // One stint's charge is the most a task can owe its class clock.
+            const owed = batchSliceNs(reg_cool_ac) * 100 / t.weight;
+            if (t.cls != cls_comp and before(s.vtime_now[t.cls] +% owed, t.vtime))
+                s.failWith("queued farther behind its class than its own runtime", id);
+            break :blk s.q[dsq].insertVtime(&s.tasks, id);
+        };
         if (dsq == dsq_rt) {
             // j313_enqueue's RT path: scx_bpf_pick_idle_cpu(p->cpus_ptr).
             if (s.idleIn(t.mask)) |c| {
                 s.reach.kicks += 1;
+                s.wakeCpu(c);
+            }
+        } else if (t.cls >= cls_normal) {
+            if (s.idleIn(t.mask & e_mask)) |c| {
+                s.reach.requeue_kicks += 1;
                 s.wakeCpu(c);
             }
         }
@@ -201,6 +322,8 @@ const Sim = struct {
     /// j313_select_cpu, then the wakeup path into ops.enqueue.
     fn wake(s: *Sim, id: u8) void {
         const t = &s.tasks[id];
+        s.setClass(t);
+        t.slice_ns = if (@popCount(t.mask) == 1) 3 * ns_per_ms else j313x_slice_ns(t.cls, batchSliceNs(s.reg));
         t.left = if (t.hog) 1 else 1 + s.r.uintLessThan(u32, t.burst);
         var prev = t.prev;
         if (t.mask & bit(prev) == 0) prev = @intCast(@ctz(t.mask));
@@ -242,7 +365,7 @@ const Sim = struct {
         var d: u32 = 1;
         while (d <= 5) : (d += 1) {
             const q = &s.q[d];
-            if (q.len > 0 and s.now - s.tasks[q.ids[0]].since > starve_ms) m |= @as(u32, 1) << @intCast(d);
+            if (q.len > 0 and j313x_waited(s.nowNs(), s.tasks[q.ids[0]].since * ns_per_ms, starve_ns) != 0) m |= @as(u32, 1) << @intCast(d);
         }
         return m;
     }
@@ -255,15 +378,28 @@ const Sim = struct {
         const n = j313x_dispatch_order(@intFromBool(isP(cpu)), s.reg, @intFromBool(s.spill), starved, &order);
         var pick: ?u8 = null;
         var from: u32 = 0;
-        for (order[0..n]) |e| {
+        if (j313x_rescue_due(s.nowNs(), c.last_scan) != 0) {
+            c.last_scan = s.nowNs();
+            for (order[0..n]) |e| {
+                const d = e & dsq_mask;
+                if (s.q[d].takeFor(&s.tasks, cpu, e & pinned_only != 0, s.nowNs())) |id| {
+                    pick = id;
+                    from = d;
+                    s.reach.rescues += 1;
+                    if (starved & (@as(u32, 1) << @intCast(d)) == 0) s.reach.hidden_rescues += 1;
+                    break;
+                }
+            }
+        }
+        if (pick == null) for (order[0..n]) |e| {
             const d = e & dsq_mask;
-            if (s.q[d].takeFor(&s.tasks, cpu, e & pinned_only != 0)) |id| {
+            if (s.q[d].takeFor(&s.tasks, cpu, e & pinned_only != 0, null)) |id| {
                 pick = id;
                 from = d;
                 if (e & pinned_only != 0) s.reach.pinned_dispatches += 1;
                 break;
             }
-        }
+        };
         const expired = c.expired;
         c.expired = false;
         if (pick) |id| {
@@ -276,9 +412,13 @@ const Sim = struct {
                 if (from == dsq_normal and s.reg >= reg_hot_stress)
                     s.failWith("E-capable NORMAL ran on a P-core in HOT", id);
             }
-            if (expired) if (c.curr) |prev| s.enqueue(prev);
+            if (expired) if (c.curr) |prev| {
+                s.stop(cpu, prev);
+                s.enqueue(prev);
+            };
             s.run(cpu, id);
         } else if (expired and c.curr != null) {
+            c.kept = true;
             c.slice = slice_dfl_ms; // SCX_RQ_BAL_KEEP: prev keeps the CPU
         } else {
             c.curr = null;
@@ -292,14 +432,17 @@ const Sim = struct {
 
     fn tick(s: *Sim) void {
         if (s.regime_period != 0 and s.r.uintLessThan(u32, s.regime_period) == 0) s.setRegime();
+        if (s.focus_period != 0 and s.r.uintLessThan(u32, s.focus_period) == 0) s.changeClass();
         if (s.reg >= reg_hot_stress) s.reach.hot_ticks += 1;
         if (s.spill) s.reach.spill_ticks += 1;
-        for (&s.cpus) |*c| {
+        for (&s.cpus, 0..) |*c, cpu| {
             const id = c.curr orelse continue;
+            c.ran += 1;
             const t = &s.tasks[id];
             c.slice -|= 1;
             if (!t.hog) t.left -|= 1;
             if (!t.hog and t.left == 0) {
+                s.stop(@intCast(cpu), id);
                 t.state = .sleeping;
                 t.left = 1 + s.r.uintLessThan(u32, t.nap);
                 c.curr = null;
@@ -330,13 +473,15 @@ const Sim = struct {
     }
 };
 
-const Scenario = struct {
-    n: usize,
-    ms: u64,
-};
-
 fn pickMenu(r: std.Random, menu: []const u32) u32 {
     return menu[r.uintLessThan(usize, menu.len)];
+}
+
+fn pickClass(r: std.Random, on: u8) u32 {
+    while (true) {
+        const cls = r.uintLessThan(u32, 5);
+        if (on & (@as(u8, 1) << @intCast(cls)) != 0) return cls;
+    }
 }
 
 fn genMask(r: std.Random, kinds: u8) u8 {
@@ -357,21 +502,27 @@ fn runSeed(seed: u64, reach: *Reach, verbose: bool) !void {
     var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
     var s = Sim{ .r = r, .reach = reach };
-    s.n = pickMenu(r, &.{ 1, 2, 4, 5, 8, 9, 12, 16, 24 });
-    var cls_on: u8 = 0;
-    while (cls_on == 0) cls_on = r.int(u5);
+    s.n = pickMenu(r, &.{ 1, 2, 4, 5, 8, 9, 12, 16, 24, 48 });
+    while (s.cls_on == 0) s.cls_on = r.int(u5);
     var kinds: u8 = 0;
     while (kinds == 0) kinds = r.int(u5);
     const hog_pct = pickMenu(r, &.{ 0, 25, 50, 90, 100 });
     const burst = pickMenu(r, &.{ 1, 3, 10, 50, 400 });
     const nap = pickMenu(r, &.{ 1, 10, 100, 1000 });
     s.regime_period = pickMenu(r, &.{ 0, 50, 500, 3000 });
+    s.focus_period = pickMenu(r, &.{ 0, 0, 20, 500 });
+    s.now = pickMenu(r, &.{ 1, 1000, 50_000_000 });
+    for (&s.vtime_now) |*v| v.* = @as(u64, pickMenu(r, &.{ 0, 1, 5000, 40_000_000 })) * ns_per_ms;
+    const weights: []const u32 = switch (r.uintLessThan(u32, 3)) {
+        0 => &.{100},
+        1 => &.{ 10, 100, 300 },
+        else => &.{ 1, 3, 33, 100, 1000, 10000 },
+    };
     s.setRegime();
     for (s.tasks[0..s.n]) |*t| {
-        var cls: u32 = r.uintLessThan(u32, 5);
-        while (cls_on & (@as(u8, 1) << @intCast(cls)) == 0) cls = r.uintLessThan(u32, 5);
         t.* = .{
-            .cls = cls,
+            .cls = pickClass(r, s.cls_on),
+            .weight = pickMenu(r, weights),
             .mask = genMask(r, kinds),
             .hog = r.uintLessThan(u32, 100) < hog_pct,
             .burst = burst,
@@ -383,7 +534,8 @@ fn runSeed(seed: u64, reach: *Reach, verbose: bool) !void {
     }
     const ms: u64 = pickMenu(r, &.{ 12_000, 20_000 });
     reach.seeds += 1;
-    while (s.now < ms and s.fail == null) s.tick();
+    const end = s.now + ms;
+    while (s.now < end and s.fail == null) s.tick();
     if (s.fail) |f| {
         const ft = s.tasks[f.task];
         const aff: usize = if (ft.mask & p_mask == 0) 1 else if (ft.mask & e_mask == 0) 2 else 0;
@@ -403,10 +555,14 @@ fn runSeed(seed: u64, reach: *Reach, verbose: bool) !void {
     }
 }
 
-const seeds: u64 = 400;
+fn seedCount() u64 {
+    const n = std.c.getenv("J313_SIM_SEEDS") orelse return 400;
+    return std.fmt.parseInt(u64, std.mem.span(n), 10) catch @panic("J313_SIM_SEEDS must be a number");
+}
 
 test "j313 route DST: no runnable task outwaits the 5 s watchdog; thermal policy holds" {
     var reach = Reach{};
+    const seeds = seedCount();
     var failures: u32 = 0;
     var seed: u64 = 0;
     while (seed < seeds) : (seed += 1) {
@@ -415,13 +571,20 @@ test "j313 route DST: no runnable task outwaits the 5 s watchdog; thermal policy
         };
     }
     std.debug.print(
-        "j313 sim reach: seeds={d} failing={d} hot_ticks={d} spill_ticks={d} pinned_dispatches={d} pinned_tasks={d} starved_dispatches={d} kicks={d} from_dsq={any} max_wait_ms={d}\n  failing by [class][both,E-only,P-only]={any}\n",
-        .{ reach.seeds, failures, reach.hot_ticks, reach.spill_ticks, reach.pinned_dispatches, reach.pinned_tasks, reach.starved_dispatches, reach.kicks, reach.from_dsq, reach.max_wait_ms, reach.fail_by },
+        "j313 sim reach: seeds={d} failing={d} hot_ticks={d} spill_ticks={d} pinned_dispatches={d} pinned_tasks={d} starved_dispatches={d} kicks={d} requeue_kicks={d} overtakes={d} rescues={d} hidden_rescues={d} class_changes={d} long_batch_stints={d} capped_stints={d} uncapped_after_cap={d} from_dsq={any} max_wait_ms={d}\n  failing by [class][both,E-only,P-only]={any}\n",
+        .{ reach.seeds, failures, reach.hot_ticks, reach.spill_ticks, reach.pinned_dispatches, reach.pinned_tasks, reach.starved_dispatches, reach.kicks, reach.requeue_kicks, reach.overtakes, reach.rescues, reach.hidden_rescues, reach.class_changes, reach.long_batch_stints, reach.capped_stints, reach.uncapped_after_cap, reach.from_dsq, reach.max_wait_ms, reach.fail_by },
     );
     try std.testing.expectEqual(@as(u32, 0), failures);
     // Reach: the swarm must exercise every regime family, pinned affinity and every DSQ.
     try std.testing.expect(reach.hot_ticks > 0 and reach.spill_ticks > 0);
     try std.testing.expect(reach.pinned_tasks > 0 and reach.pinned_dispatches > 0);
     try std.testing.expect(reach.starved_dispatches > 0);
+    // Reach: a P-core put back a task while an E-core that could take it idled.
+    try std.testing.expect(reach.requeue_kicks > 0);
+    // Reach: the vtime order hid a waiter past the watchdog's reach, stints
+    // outran the default slice, and capped CPUs went back to full speed.
+    try std.testing.expect(reach.overtakes > 0 and reach.hidden_rescues > 0 and reach.class_changes > 0);
+    try std.testing.expect(reach.long_batch_stints > 0);
+    try std.testing.expect(reach.capped_stints > 0 and reach.uncapped_after_cap > 0);
     for (reach.from_dsq[1..]) |d| try std.testing.expect(d > 0);
 }

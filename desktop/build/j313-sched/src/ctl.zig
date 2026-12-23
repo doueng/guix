@@ -260,6 +260,7 @@ fn cmdRegime(pin_dir: []const u8, arg: []const u8) !void {
         .allow_p_spill = reg.allowPSpill(),
         .flags = abi.policy_flag_pinned,
         .updated_ns = monoNs(),
+        .e_cap_hint = reg.eCapHint(),
     });
     var buf: [128]u8 = undefined;
     const msg = std.fmt.bufPrint(&buf, "{{:regime :{s} :batch-slice-us {d} :allow-p-spill? {} :pinned? true}}\n", .{

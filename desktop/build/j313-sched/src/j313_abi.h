@@ -32,7 +32,10 @@ typedef int64_t  __s64;
 /* Safety & staleness bounds (nanoseconds). */
 #define J313_FOCUS_STALE_NS    500000000ULL   /* 500 ms segel heartbeat timeout */
 #define J313_POLICY_STALE_NS   15000000000ULL /* 15 s obs-sampler timeout       */
-#define J313_STARVE_NS         250000000ULL   /* 250 ms BATCH_BG starve floor   */
+#define J313_STARVE_NS         250000000ULL   /* 250 ms DSQ-head starve floor    */
+#define J313_OVERDUE_NS        1000000000ULL  /* 1 s: rescued from anywhere in a DSQ */
+#define J313_RESCUE_SCAN_NS    20000000ULL    /* one rescue scan per CPU per 20 ms */
+#define J313_SLICE_DFL_NS      4000000ULL     /* FOCUSED/NORMAL, stale-policy batch */
 #define J313_VBLANK_LEAD_NS    2000000ULL     /* 2 ms compositor vblank lead    */
 #define J313_VBLANK_PREEMPT_NS 4000000ULL     /* <4 ms to vblank: preempt P     */
 #define J313_WATCHDOG_MS       5000U          /* 5 s strict sched_ext watchdog  */
@@ -92,7 +95,7 @@ struct j313_policy {
     __u32 p_cap_hint;       /* 0 = uncapped, 1..1024 scx_bpf_cpuperf_set()  */
     __u32 flags;            /* J313_POLICY_FLAG_*                           */
     __u64 updated_ns;       /* CLOCK_MONOTONIC; >15 s stale => safe default */
-    __u32 e_cap_hint;       /* 0 = uncapped, 1..1024 E-core perf hint       */
+    __u32 e_cap_hint;       /* 0 = uncapped, 1..1024 BATCH_BG hint on E     */
     __u32 reserved[7];      /* pad to 64 bytes                              */
 };
 
@@ -102,7 +105,7 @@ struct j313_stats {
     __u64 dispatches[CLS_COUNT];       /* per-class dispatch count          */
     __u64 direct_local;                /* select_cpu SCX_DSQ_LOCAL hits     */
     __u64 preempt_kicks;               /* SCX_KICK_PREEMPT count            */
-    __u64 starve_boosts;               /* >250 ms anti-starvation boosts    */
+    __u64 starve_boosts;               /* >1 s waiters rescued from a DSQ   */
     __u64 p_spills;                    /* BATCH_BG run on P-core in COOL_AC */
     __u64 affinity_fallbacks;          /* pinned tasks from skipped DSQs    */
     __u64 wake_lat_buckets[J313_LAT_BUCKETS]; /* <50u,<200u,<500u,<1m,<2m,<5m,<15m,>=15m */
