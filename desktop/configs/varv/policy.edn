@@ -20,6 +20,10 @@
                     :about "skal, the shell/launcher in Zig and Malm"}
             "utkik" {:repo "~/projects/utkik" :check "./check.sh"
                       :about "utkik, the standalone decision inbox: its Z3-verified Malm core, the utkik serve daemon and SQLite event log, the varv, agy and local connectors, and the CLI"}
+            "spejare" {:repo "~/projects/spejare" :check "./check.sh"
+                       :about "spejare, the computer-use agent: its Z3-verified Malm gate, the host broker and CLI, live-desktop annotations and voice steering"}
+            "moonshine-mini" {:repo "~/projects/moonshine-mini" :check "./check.sh"
+                              :about "moonshine-mini, local Moonshine speech recognition on ONNX Runtime: the eko-compatible CLI, the bench against eko, and the Colab tuning notebook"}
             "cv" {:repo "~/projects/cv" :check "make"
                   :about "CV and cover letters, Org rendered to PDF with pandoc and Typst"}
             "iphone-agents" {:repo "~/projects/iphone_agents"
@@ -67,7 +71,19 @@
                 :bind [:host :method :body-sha256]}
    :budget.override {:action :varv_budget_override :risk :normal :ttl-s 15
                      :phone-allowed true
-                     :bind [:thread-id :extra-tokens :usd-cap]}}}
+                     :bind [:thread-id :extra-tokens :usd-cap]}
+   :cua.submit {:action :cua_submit :risk :warn :ttl-s 10
+                :phone-allowed true
+                :bind [:task-id :host :action-label :state-hash]}
+   :cua.credential {:action :cua_credential :risk :danger :ttl-s 10
+                    :phone-allowed false
+                    :bind [:task-id :host :vault-entry :state-hash]}
+   :cua.payment {:action :cua_payment :risk :danger :ttl-s 10
+                 :phone-allowed false
+                 :bind [:task-id :host :amount :state-hash]}
+   :cua.live_control {:action :cua_live_control :risk :danger :ttl-s 10
+                      :phone-allowed false
+                      :bind [:task-id :ttl-s]}}}
  :docs ["~/guix/docs"
         ["~/projects/pi-sci" "*.html"] ["~/guix/desktop/configs/keybindings" "*.html"]
         ["/tmp" "*.html"] ["~/.local/state/varv/workflows" "*/evidence/**.html"]
