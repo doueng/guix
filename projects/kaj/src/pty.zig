@@ -2,7 +2,6 @@
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
-const runtime_ctx = @import("runtime_ctx");
 
 pub const Winsize = extern struct {
     ws_row: u16,
@@ -48,12 +47,8 @@ pub fn resolveExe(cmd: []const u8, out_buf: *[512]u8) ?[*:0]const u8 {
         if (isExecutable(@ptrCast(out_buf))) return @ptrCast(out_buf);
         return null;
     }
-    var system_bin: [512]u8 = undefined;
-    var default_path: [600]u8 = undefined;
-    const path_env = sys.getenv("PATH") orelse blk: {
-        const profile = runtime_ctx.Ctx.fromEnv().path(&system_bin, .run, "current-system/profile/bin") catch break :blk "/usr/bin:/bin";
-        break :blk std.fmt.bufPrint(&default_path, "{s}:/usr/bin:/bin", .{profile}) catch "/usr/bin:/bin";
-    };
+    // Immutable Guix system profile PATH fallback: never sandbox-prefix under $VIRKE_SANDBOX.
+    const path_env = sys.getenv("PATH") orelse "/run/current-system/profile/bin:/usr/bin:/bin";
     var it = std.mem.splitScalar(u8, path_env, ':');
     while (it.next()) |dir| {
         if (dir.len == 0) continue;
@@ -394,14 +389,25 @@ fn spawnOn(argv: [*:null]const ?[*:0]const u8, end: i32, child_fd: i32) ?i32 {
     const pid: isize = @bitCast(linux.fork());
     if (pid < 0) return null;
     if (pid == 0) {
-        _ = linux.dup3(end, child_fd, 0);
+        if (end != child_fd) {
+            _ = linux.dup3(end, child_fd, 0);
+        } else {
+            _ = linux.fcntl(child_fd, linux.F.SETFD, 0);
+        }
         const devnull = linux.openat(linux.AT.FDCWD, "/dev/null", .{ .ACCMODE = .RDWR }, 0);
         if (@as(isize, @bitCast(devnull)) >= 0) {
+            const dn: i32 = @intCast(devnull);
             var fd: i32 = 0;
             while (fd <= 2) : (fd += 1) {
-                if (fd != child_fd) _ = linux.dup3(@intCast(devnull), fd, 0);
+                if (fd != child_fd) {
+                    if (dn != fd) {
+                        _ = linux.dup3(dn, fd, 0);
+                    } else {
+                        _ = linux.fcntl(fd, linux.F.SETFD, 0);
+                    }
+                }
             }
-            _ = linux.close(@intCast(devnull));
+            if (dn > 2) _ = linux.close(dn);
         }
         _ = linux.execve(argv[0].?, argv, @ptrCast(&env_ptrs));
         linux.exit_group(127);

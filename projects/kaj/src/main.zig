@@ -71,18 +71,12 @@ const CmsgHdr = extern struct {
     type: i32,
 };
 
-fn ctlError(cfd: i32, comptime what: []const u8) CtlServed {
-    const msg = "{\"ok\":false,\"error\":\"" ++ what ++ "\"}\n";
-    _ = linux.write(cfd, msg.ptr, msg.len);
-    return .done;
-}
-
 fn cmsgAlign(n: usize) usize {
     const a: usize = @sizeOf(usize);
     return (n + a - 1) & ~(a - 1);
 }
 
-fn sendBytesWithFd(sock_fd: i32, data: []const u8, pass_fd: i32) void {
+fn sendBytesWithFd(sock_fd: i32, data: []const u8, pass_fd: i32) isize {
     var iov = [1]std.posix.iovec_const{.{ .base = data.ptr, .len = data.len }};
     var cbuf: [64]u8 align(@alignOf(CmsgHdr)) = @splat(0);
     const hdr_len = cmsgAlign(@sizeOf(CmsgHdr));
@@ -103,7 +97,7 @@ fn sendBytesWithFd(sock_fd: i32, data: []const u8, pass_fd: i32) void {
         .controllen = cmsgAlign(hdr_len + data_len),
         .flags = 0,
     };
-    _ = linux.sendmsg(sock_fd, &msg, linux.MSG.NOSIGNAL);
+    return @bitCast(linux.sendmsg(sock_fd, &msg, linux.MSG.NOSIGNAL));
 }
 
 const PhoneSub = struct {
@@ -140,10 +134,36 @@ const Waiter = struct {
     }
 };
 
-/// An accepted ctl client whose request has not arrived. On a loaded machine a client can
-/// be off the CPU for seconds between connect and write, and closing on it loses input.
-const CtlClient = struct { fd: i32 = -1, deadline_ms: i64 = 0 };
-const CtlServed = enum { waiting, done, kept };
+const ctl_rx_cap = 8192;
+
+/// An accepted ctl client with per-client request framing (`rx_buf`/`rx_len`, reading until
+/// `\n`) and non-blocking reply draining (`tx_buf`/`tx_off`/`tx_len` over `POLL.OUT`).
+/// Buffers are heap-allocated on demand so idle slots stay tiny.
+pub const CtlClient = struct {
+    fd: i32 = -1,
+    deadline_ms: i64 = 0,
+    rx_buf: []u8 = &.{},
+    rx_len: usize = 0,
+    tx_buf: []u8 = &.{},
+    tx_off: usize = 0,
+    tx_len: usize = 0,
+
+    pub fn hasPendingTx(self: *const CtlClient) bool {
+        return self.tx_off < self.tx_len;
+    }
+
+    pub fn close(self: *CtlClient, gpa: std.mem.Allocator) void {
+        if (self.fd >= 0) _ = linux.close(self.fd);
+        if (self.rx_buf.len > 0) gpa.free(self.rx_buf);
+        if (self.tx_buf.len > 0) gpa.free(self.tx_buf);
+        self.* = .{};
+    }
+
+    fn detachFd(self: *CtlClient, gpa: std.mem.Allocator) void {
+        self.fd = -1;
+        self.close(gpa);
+    }
+};
 const ctl_clients_max = 16;
 const ctl_request_ms = 30_000;
 /// With a reload pending they get this long: `kaj reload` gives up on the daemon after 10 s.
@@ -377,6 +397,7 @@ pub const Daemon = struct {
         reload.setCloexec(state_fd, false);
         reload.setFdsCloexec(self.listen_fd, &self.panes, false);
 
+        self.copy.cancel();
         for (&self.phone_subs) |*sub| {
             if (sub.used) sub.close();
         }
@@ -432,6 +453,13 @@ pub const Daemon = struct {
 
     fn deinit(self: *Daemon) void {
         self.saveCheckpoint();
+        self.copy.cancel();
+        for (&self.ctl_clients) |*c| {
+            if (c.fd >= 0 or c.rx_buf.len > 0 or c.tx_buf.len > 0) c.close(self.gpa);
+        }
+        for (&self.waiters) |*w| {
+            if (w.used) w.finish("{\"ok\":false,\"error\":\"shutdown\"}\n");
+        }
         for (&self.phone_subs) |*sub| {
             if (sub.used) sub.close();
         }
@@ -1422,58 +1450,174 @@ pub const Daemon = struct {
         return if (used == 0) .all else if (used == ctl_clients_max) .none else .some;
     }
 
-    fn acceptCtl(self: *Daemon, req_buf: []u8, reply_buf: []u8, t_ms: i64) void {
-        const cfd_rc = linux.accept4(self.listen_fd, null, null, linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC);
-        if (@as(isize, @bitCast(cfd_rc)) < 0) return;
-        const cfd: i32 = @intCast(cfd_rc);
-        sgtg2.verifyPeerUid(cfd) catch {
-            _ = linux.close(cfd);
-            return;
-        };
-        switch (self.serveCtl(cfd, req_buf, reply_buf, t_ms)) {
-            .kept => {},
-            .done => _ = linux.close(cfd),
-            .waiting => for (&self.ctl_clients) |*c| {
-                if (c.fd < 0) {
-                    c.* = .{ .fd = cfd, .deadline_ms = t_ms + ctl_request_ms };
-                    break;
-                }
-            } else {
+    fn allocCtlSlot(self: *Daemon) ?*CtlClient {
+        for (&self.ctl_clients) |*c| {
+            if (c.fd < 0) return c;
+        }
+        return null;
+    }
+
+    pub fn acceptCtl(self: *Daemon, reply_buf: []u8, t_ms: i64) void {
+        while (self.life.reload != .requested) {
+            const slot = self.allocCtlSlot() orelse break;
+            const cfd_rc = linux.accept4(self.listen_fd, null, null, linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC);
+            const cfd_s: isize = @bitCast(cfd_rc);
+            if (cfd_s < 0) {
+                if (linux.errno(cfd_rc) == .INTR) continue;
+                break;
+            }
+            const cfd: i32 = @intCast(cfd_s);
+            sgtg2.verifyPeerUid(cfd) catch {
                 _ = linux.close(cfd);
-            },
+                continue;
+            };
+            slot.* = .{ .fd = cfd, .deadline_ms = t_ms + ctl_request_ms };
+            self.stepCtlClient(slot, reply_buf, t_ms, linux.POLL.IN);
         }
     }
 
-    /// Answers the request on `cfd` if it has arrived. `.kept`: a waiter or subscriber
-    /// owns the fd now.
-    fn serveCtl(self: *Daemon, cfd: i32, req_buf: []u8, reply_buf: []u8, t_ms: i64) CtlServed {
-        const n_rc = linux.read(cfd, req_buf.ptr, req_buf.len);
-        const n_s: isize = @bitCast(n_rc);
-        if (n_s < 0 and (linux.errno(n_rc) == .AGAIN or linux.errno(n_rc) == .INTR)) return .waiting;
-        if (n_s <= 0) return .done;
-        const req = std.mem.trim(u8, req_buf[0..@intCast(n_s)], " \t\r\n");
+    fn queueCtlReply(self: *Daemon, c: *CtlClient, reply: []const u8) void {
+        var off: usize = 0;
+        while (off < reply.len) {
+            const rc = linux.write(c.fd, reply[off..].ptr, reply.len - off);
+            const s: isize = @bitCast(rc);
+            if (s > 0) {
+                off += @intCast(s);
+                continue;
+            }
+            if (s < 0 and linux.errno(rc) == .INTR) continue;
+            if (s < 0 and linux.errno(rc) == .AGAIN) {
+                const rem = reply[off..];
+                const copy = self.gpa.dupe(u8, rem) catch {
+                    c.close(self.gpa);
+                    return;
+                };
+                if (c.tx_buf.len > 0) self.gpa.free(c.tx_buf);
+                c.tx_buf = copy;
+                c.tx_off = 0;
+                c.tx_len = copy.len;
+                return;
+            }
+            c.close(self.gpa);
+            return;
+        }
+        c.close(self.gpa);
+    }
+
+    fn flushCtlTx(self: *Daemon, c: *CtlClient) void {
+        while (c.tx_off < c.tx_len) {
+            const rc = linux.write(c.fd, c.tx_buf[c.tx_off..].ptr, c.tx_len - c.tx_off);
+            const s: isize = @bitCast(rc);
+            if (s > 0) {
+                c.tx_off += @intCast(s);
+                continue;
+            }
+            if (s < 0 and linux.errno(rc) == .INTR) continue;
+            if (s < 0 and linux.errno(rc) == .AGAIN) return;
+            c.close(self.gpa);
+            return;
+        }
+        c.close(self.gpa);
+    }
+
+    fn dispatchCtlRequest(self: *Daemon, c: *CtlClient, raw_req: []const u8, reply_buf: []u8, t_ms: i64) void {
+        const req = std.mem.trim(u8, raw_req, " \t\r\n");
         if (std.mem.eql(u8, req, "scrollback.fd") or std.mem.startsWith(u8, req, "scrollback.fd ")) {
             const pid: u32 = if (std.mem.startsWith(u8, req, "scrollback.fd "))
                 (std.fmt.parseInt(u32, std.mem.trim(u8, req["scrollback.fd ".len..], " \t"), 10) catch 0)
             else
                 (self.activePaneId() orelse 0);
-            const p = self.findPane(pid) orelse return ctlError(cfd, "no-pane");
-            const exp = p.exportScrollbackMemfd(self.gpa) catch return ctlError(cfd, "memfd-failed");
+            const p = self.findPane(pid) orelse {
+                self.queueCtlReply(c, "{\"ok\":false,\"error\":\"no-pane\"}\n");
+                return;
+            };
+            const exp = p.exportScrollbackMemfd(self.gpa) catch {
+                self.queueCtlReply(c, "{\"ok\":false,\"error\":\"memfd-failed\"}\n");
+                return;
+            };
             defer _ = linux.close(exp.fd);
             const reply = std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"bytes\":{d}}}\n", .{ p.id, exp.len }) catch "{\"ok\":true}\n";
-            sendBytesWithFd(cfd, reply, exp.fd);
+            const sent = sendBytesWithFd(c.fd, reply, exp.fd);
+            if (sent > 0 and @as(usize, @intCast(sent)) < reply.len) {
+                self.queueCtlReply(c, reply[@intCast(sent)..]);
+            } else {
+                c.close(self.gpa);
+            }
         } else if (std.mem.startsWith(u8, req, "wait ")) {
-            if (self.addWaiter(cfd, req["wait ".len..], t_ms)) return .kept;
-            return ctlError(cfd, "usage: wait <ms> text <pane> <base64> | wayland <0|1> | reloads <n> | settled");
+            if (self.addWaiter(c.fd, req["wait ".len..], t_ms)) {
+                c.detachFd(self.gpa);
+                return;
+            }
+            self.queueCtlReply(c, "{\"ok\":false,\"error\":\"usage: wait <ms> text <pane> <base64> | wayland <0|1> | reloads <n> | settled\"}\n");
         } else if (std.mem.startsWith(u8, req, "phone.sub ")) {
             const pid = std.fmt.parseInt(u32, std.mem.trim(u8, req["phone.sub ".len..], " \t"), 10) catch 0;
-            if (self.addPhoneSubscriber(cfd, pid)) return .kept;
-            return ctlError(cfd, "sub-failed");
+            if (self.addPhoneSubscriber(c.fd, pid)) {
+                c.detachFd(self.gpa);
+                return;
+            }
+            self.queueCtlReply(c, "{\"ok\":false,\"error\":\"sub-failed\"}\n");
         } else {
-            const reply = self.handleCtlCommand(req_buf[0..@intCast(n_s)], reply_buf);
-            _ = linux.write(cfd, reply.ptr, reply.len);
+            const reply = self.handleCtlCommand(raw_req, reply_buf);
+            self.queueCtlReply(c, reply);
         }
-        return .done;
+    }
+
+    /// Drive one ctl client according to its poll readiness (`POLL.IN`/`POLL.OUT`/`POLL.HUP`/`POLL.ERR`).
+    pub fn stepCtlClient(self: *Daemon, c: *CtlClient, reply_buf: []u8, t_ms: i64, revents: i16) void {
+        if (c.fd < 0) return;
+        if (c.hasPendingTx()) {
+            if ((revents & (linux.POLL.ERR | linux.POLL.HUP)) != 0) {
+                c.close(self.gpa);
+                return;
+            }
+            if ((revents & linux.POLL.OUT) != 0) self.flushCtlTx(c);
+            return;
+        }
+        if ((revents & linux.POLL.ERR) != 0 and (revents & linux.POLL.IN) == 0) {
+            c.close(self.gpa);
+            return;
+        }
+        if ((revents & (linux.POLL.IN | linux.POLL.HUP)) == 0) return;
+
+        if (c.rx_buf.len == 0) {
+            c.rx_buf = self.gpa.alloc(u8, ctl_rx_cap) catch {
+                c.close(self.gpa);
+                return;
+            };
+        }
+        var eof = false;
+        while (c.rx_len < c.rx_buf.len) {
+            const rc = linux.read(c.fd, c.rx_buf[c.rx_len..].ptr, c.rx_buf.len - c.rx_len);
+            const s: isize = @bitCast(rc);
+            if (s > 0) {
+                c.rx_len += @intCast(s);
+                if (std.mem.indexOfScalar(u8, c.rx_buf[0..c.rx_len], '\n') != null) break;
+                continue;
+            }
+            if (s == 0) {
+                eof = true;
+                break;
+            }
+            const e = linux.errno(rc);
+            if (e == .INTR) continue;
+            if (e == .AGAIN) break;
+            c.close(self.gpa);
+            return;
+        }
+
+        if (std.mem.indexOfScalar(u8, c.rx_buf[0..c.rx_len], '\n')) |nl| {
+            self.dispatchCtlRequest(c, c.rx_buf[0..nl], reply_buf, t_ms);
+        } else if (eof) {
+            if (c.rx_len == 0) {
+                c.close(self.gpa);
+            } else {
+                self.dispatchCtlRequest(c, c.rx_buf[0..c.rx_len], reply_buf, t_ms);
+            }
+        } else if (c.rx_len == c.rx_buf.len) {
+            self.queueCtlReply(c, "{\"ok\":false,\"error\":\"request-too-large\"}\n");
+        } else if ((revents & linux.POLL.HUP) != 0 and c.rx_len == 0) {
+            c.close(self.gpa);
+        }
     }
 
     fn run(self: *Daemon) !void {
@@ -1495,7 +1639,6 @@ pub const Daemon = struct {
         const max_pfds = 2 * limits.panes_max + limits.phone_clients_max + ctl_clients_max + 8;
         var pfds: [max_pfds]linux.pollfd = undefined;
         var pfd_idx: [max_pfds]usize = undefined;
-        var req_buf: [8192]u8 = undefined;
         var reply_buf: [65536]u8 = undefined;
 
         while (!stop_requested.load(.acquire)) {
@@ -1509,10 +1652,18 @@ pub const Daemon = struct {
                 pfds[nfds] = .{ .fd = self.listen_fd, .events = linux.POLL.IN, .revents = 0 };
                 nfds += 1;
             }
-            for (&self.ctl_clients) |*c| if (c.fd >= 0) {
-                pfds[nfds] = .{ .fd = c.fd, .events = linux.POLL.IN, .revents = 0 };
-                nfds += 1;
-            };
+            var ctl_client_slots: [ctl_clients_max]?usize = @splat(null);
+            for (&self.ctl_clients, 0..) |*c, ci| {
+                if (c.fd >= 0) {
+                    ctl_client_slots[ci] = nfds;
+                    pfds[nfds] = .{
+                        .fd = c.fd,
+                        .events = if (c.hasPendingTx()) linux.POLL.OUT else linux.POLL.IN,
+                        .revents = 0,
+                    };
+                    nfds += 1;
+                }
+            }
 
             // Optional Wayland display & repeat timer
             var wl_slot: ?usize = null;
@@ -1659,16 +1810,17 @@ pub const Daemon = struct {
             }
 
             // 4. Control socket requests (SO_PEERCRED uid-verified, non-blocking)
-            for (&self.ctl_clients) |*c| {
+            for (&self.ctl_clients, 0..) |*c, ci| {
                 if (c.fd < 0) continue;
                 if (self.life.reload == .requested) c.deadline_ms = @min(c.deadline_ms, t_ms + ctl_reload_ms);
-                const end = self.serveCtl(c.fd, &req_buf, &reply_buf, t_ms);
-                if (end == .waiting and t_ms < c.deadline_ms) continue;
-                if (end != .kept) _ = linux.close(c.fd);
-                c.* = .{};
+                if (ctl_client_slots[ci]) |slot| {
+                    const rev = pfds[slot].revents;
+                    if (rev != 0) self.stepCtlClient(c, &reply_buf, t_ms, rev);
+                }
+                if (c.fd >= 0 and t_ms >= c.deadline_ms) c.close(self.gpa);
             }
             if (ctl_slot) |cs| if ((pfds[cs].revents & linux.POLL.IN) != 0) {
-                self.acceptCtl(&req_buf, &reply_buf, t_ms);
+                self.acceptCtl(&reply_buf, t_ms);
             };
 
             self.checkWaiters(t_ms);
@@ -1886,41 +2038,55 @@ fn sendCtl(cmd: []const u8) !void {
         if (ws <= 0) break;
         off += @intCast(ws);
     }
-    var out: [65536]u8 = undefined;
-    var iov = [1]std.posix.iovec{.{ .base = &out, .len = out.len }};
-    var cbuf: [64]u8 align(@alignOf(CmsgHdr)) = @splat(0);
-    var msg: linux.msghdr = .{
-        .name = null,
-        .namelen = 0,
-        .iov = &iov,
-        .iovlen = 1,
-        .control = &cbuf,
-        .controllen = cbuf.len,
-        .flags = 0,
-    };
-    const n_rc = linux.recvmsg(fd, &msg, linux.MSG.CMSG_CLOEXEC);
-    const n_s: isize = @bitCast(n_rc);
-    if (msg.controllen >= @sizeOf(CmsgHdr)) {
-        var coff: usize = 0;
-        while (coff + @sizeOf(CmsgHdr) <= msg.controllen) {
-            const ch: *const CmsgHdr = @ptrCast(@alignCast(&cbuf[coff]));
-            if (ch.len < @sizeOf(CmsgHdr) or coff + ch.len > msg.controllen) break;
-            if (ch.level == linux.SOL.SOCKET and ch.type == SCM_RIGHTS) {
-                const hlen = cmsgAlign(@sizeOf(CmsgHdr));
-                if (ch.len > hlen) {
-                    const data = cbuf[coff + hlen .. coff + ch.len];
-                    const nf = data.len / @sizeOf(i32);
-                    for (0..nf) |k| {
-                        const rfd = std.mem.readInt(i32, data[k * 4 ..][0..4], .little);
-                        if (rfd >= 0) _ = linux.close(rfd);
+    var got_any = false;
+    while (true) {
+        var out: [65536]u8 = undefined;
+        var iov = [1]std.posix.iovec{.{ .base = &out, .len = out.len }};
+        var cbuf: [64]u8 align(@alignOf(CmsgHdr)) = @splat(0);
+        var msg: linux.msghdr = .{
+            .name = null,
+            .namelen = 0,
+            .iov = &iov,
+            .iovlen = 1,
+            .control = &cbuf,
+            .controllen = cbuf.len,
+            .flags = 0,
+        };
+        const n_rc = linux.recvmsg(fd, &msg, linux.MSG.CMSG_CLOEXEC);
+        const n_s: isize = @bitCast(n_rc);
+        if (n_s < 0 and linux.errno(n_rc) == .INTR) continue;
+        if (msg.controllen >= @sizeOf(CmsgHdr)) {
+            var coff: usize = 0;
+            while (coff + @sizeOf(CmsgHdr) <= msg.controllen) {
+                const ch: *const CmsgHdr = @ptrCast(@alignCast(&cbuf[coff]));
+                if (ch.len < @sizeOf(CmsgHdr) or coff + ch.len > msg.controllen) break;
+                if (ch.level == linux.SOL.SOCKET and ch.type == SCM_RIGHTS) {
+                    const hlen = cmsgAlign(@sizeOf(CmsgHdr));
+                    if (ch.len > hlen) {
+                        const data = cbuf[coff + hlen .. coff + ch.len];
+                        const nf = data.len / @sizeOf(i32);
+                        for (0..nf) |k| {
+                            const rfd = std.mem.readInt(i32, data[k * 4 ..][0..4], .little);
+                            if (rfd >= 0) _ = linux.close(rfd);
+                        }
                     }
                 }
+                coff += cmsgAlign(ch.len);
             }
-            coff += cmsgAlign(ch.len);
+        }
+        if (n_s <= 0) break;
+        got_any = true;
+        var woff: usize = 0;
+        const n_u: usize = @intCast(n_s);
+        while (woff < n_u) {
+            const wrc = linux.write(1, out[woff..].ptr, n_u - woff);
+            const ws: isize = @bitCast(wrc);
+            if (ws < 0 and linux.errno(wrc) == .INTR) continue;
+            if (ws <= 0) break;
+            woff += @intCast(ws);
         }
     }
-    if (n_s <= 0) return error.NoReply;
-    _ = linux.write(1, &out, @intCast(n_s));
+    if (!got_any) return error.NoReply;
 }
 
 pub fn main(init: std.process.Init) !void {

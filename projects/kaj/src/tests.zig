@@ -3170,3 +3170,156 @@ test "lifecycle property: reconnects, seat regains, pair focus and failed reload
     defer gpa.destroy(d);
     try runSwarm(LcReach, 300, .{ d, &seg }, lcCase);
 }
+
+fn testConnectUnix(path: []const u8) !i32 {
+    const linux = std.os.linux;
+    const fd_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0);
+    if (@as(isize, @bitCast(fd_rc)) < 0) return error.SocketFailed;
+    const fd: i32 = @intCast(fd_rc);
+    errdefer _ = linux.close(fd);
+    var addr: linux.sockaddr.un = .{ .family = linux.AF.UNIX, .path = @splat(0) };
+    @memcpy(addr.path[0..path.len], path);
+    if (@as(isize, @bitCast(linux.connect(fd, @ptrCast(&addr), @sizeOf(linux.sockaddr.un)))) < 0) return error.ConnectFailed;
+    return fd;
+}
+
+test "ctl socket: multi-chunk request framing, >32 KiB non-blocking POLL.OUT reply drain, and accept4 reload stop" {
+    const linux = std.os.linux;
+    const gpa = std.testing.allocator;
+    var tmp = TestDir.init();
+    defer tmp.deinit();
+    var sock_buf: [108]u8 = @splat(0);
+    const sock_path = try tmp.path(&sock_buf, "ctl.sock");
+    const lfd = try testListen(sock_path);
+    defer _ = linux.close(lfd);
+
+    // Shrink socket send buffer on the listener so accepted sockets inherit small buffers
+    // and a >32 KiB reply deterministically hits EAGAIN and exercises POLL.OUT draining.
+    const small_buf: c_int = 4096;
+    _ = linux.setsockopt(lfd, linux.SOL.SOCKET, linux.SO.SNDBUF, std.mem.asBytes(&small_buf), @sizeOf(c_int));
+
+    const d = try gpa.create(kaj_main.Daemon);
+    defer gpa.destroy(d);
+    d.* = .{ .gpa = gpa, .listen_fd = lfd };
+    defer for (&d.ctl_clients) |*c| {
+        if (c.fd >= 0 or c.rx_buf.len > 0 or c.tx_buf.len > 0) c.close(gpa);
+    };
+
+    try d.panes[0].initPtyVt(gpa, 1, 80, 24);
+    defer d.panes[0].deinit(gpa);
+    d.panes[0].enableScrollback(gpa);
+    _ = tabs.strip_open(&d.strip, 1, 0);
+
+    // Populate >45 KiB of scrollback + screen text (950 lines x 50 bytes = ~47.5 KiB).
+    var line_buf: [64]u8 = undefined;
+    for (0..950) |i| {
+        const line = std.fmt.bufPrint(&line_buf, "line-{d:0>4}-0123456789abcdefghijklmnopqrstuvwxyz!\r\n", .{i}) catch unreachable;
+        d.panes[0].feedVt(line, 0);
+    }
+    var expected_buf: [65536]u8 = undefined;
+    const expected_len = d.panes[0].readPlainText(1000, &expected_buf);
+    try std.testing.expect(expected_len > 32 * 1024);
+    const expected = expected_buf[0..expected_len];
+
+    var reply_buf: [65536]u8 = undefined;
+
+    // 1. Multi-chunk request framing: command arrives in 3 chunks before '\n'.
+    const c1 = try testConnectUnix(sock_path);
+    defer _ = linux.close(c1);
+    _ = linux.write(c1, "sta", 3);
+    d.acceptCtl(&reply_buf, 1000);
+    try std.testing.expect(d.ctl_clients[0].fd >= 0);
+    try std.testing.expectEqual(@as(usize, 3), d.ctl_clients[0].rx_len);
+    try std.testing.expect(!d.ctl_clients[0].hasPendingTx());
+
+    _ = linux.write(c1, "tu", 2);
+    d.stepCtlClient(&d.ctl_clients[0], &reply_buf, 1010, linux.POLL.IN);
+    try std.testing.expect(d.ctl_clients[0].fd >= 0);
+    try std.testing.expectEqual(@as(usize, 5), d.ctl_clients[0].rx_len);
+
+    _ = linux.write(c1, "s\n", 2);
+    d.stepCtlClient(&d.ctl_clients[0], &reply_buf, 1020, linux.POLL.IN);
+    var st_reply: [4096]u8 = undefined;
+    var st_got: usize = 0;
+    while (st_got < st_reply.len) {
+        if (d.ctl_clients[0].fd >= 0 and d.ctl_clients[0].hasPendingTx()) {
+            d.stepCtlClient(&d.ctl_clients[0], &reply_buf, 1025, linux.POLL.OUT);
+        }
+        const rc = linux.read(c1, st_reply[st_got..].ptr, st_reply.len - st_got);
+        const s: isize = @bitCast(rc);
+        if (s > 0) {
+            st_got += @intCast(s);
+            continue;
+        }
+        if (s == 0) break;
+        if (linux.errno(rc) == .AGAIN and d.ctl_clients[0].fd < 0) break;
+    }
+    try std.testing.expectEqual(@as(i32, -1), d.ctl_clients[0].fd);
+    try std.testing.expect(std.mem.indexOf(u8, st_reply[0..st_got], "\"ok\":true") != null);
+
+    // 2. Large (>32 KiB) non-blocking reply draining over POLL.OUT without truncation.
+    // Send command without '\n' first so we can shrink SO_SNDBUF directly on the accepted
+    // server fd (Linux AF_UNIX accepted sockets default to sysctl wmem_default, not listener's).
+    const c2 = try testConnectUnix(sock_path);
+    defer _ = linux.close(c2);
+    _ = linux.setsockopt(c2, linux.SOL.SOCKET, linux.SO.RCVBUF, std.mem.asBytes(&small_buf), @sizeOf(c_int));
+    const req_head = "read 1 1000";
+    _ = linux.write(c2, req_head.ptr, req_head.len);
+    d.acceptCtl(&reply_buf, 2000);
+    try std.testing.expect(d.ctl_clients[0].fd >= 0);
+    _ = linux.setsockopt(d.ctl_clients[0].fd, linux.SOL.SOCKET, linux.SO.SNDBUF, std.mem.asBytes(&small_buf), @sizeOf(c_int));
+    _ = linux.write(c2, "\n", 1);
+    d.stepCtlClient(&d.ctl_clients[0], &reply_buf, 2005, linux.POLL.IN);
+    // Must have buffered the unwritten tail and switched to POLL.OUT.
+    try std.testing.expect(d.ctl_clients[0].fd >= 0);
+    try std.testing.expect(d.ctl_clients[0].hasPendingTx());
+
+    const got_buf = try gpa.alloc(u8, expected.len + 4096);
+    defer gpa.free(got_buf);
+    var got_len: usize = 0;
+    var poll_out_steps: usize = 0;
+    var guard: usize = 0;
+    while (guard < 4096) : (guard += 1) {
+        var chunk: [2048]u8 = undefined;
+        const rrc = linux.read(c2, &chunk, chunk.len);
+        const rs: isize = @bitCast(rrc);
+        if (rs > 0) {
+            const n: usize = @intCast(rs);
+            @memcpy(got_buf[got_len .. got_len + n], chunk[0..n]);
+            got_len += n;
+        } else if (rs == 0) {
+            break;
+        }
+        if (d.ctl_clients[0].fd >= 0 and d.ctl_clients[0].hasPendingTx()) {
+            d.stepCtlClient(&d.ctl_clients[0], &reply_buf, 2010, linux.POLL.OUT);
+            poll_out_steps += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(i32, -1), d.ctl_clients[0].fd);
+    try std.testing.expect(poll_out_steps > 0);
+    try std.testing.expectEqual(expected.len, got_len);
+    try std.testing.expectEqualStrings(expected, got_buf[0..got_len]);
+
+    // 3. acceptCtl drains multiple queued clients in one tick, stopping immediately on `reload`.
+    const c3 = try testConnectUnix(sock_path);
+    defer _ = linux.close(c3);
+    const c4 = try testConnectUnix(sock_path);
+    defer _ = linux.close(c4);
+    const c5 = try testConnectUnix(sock_path);
+    defer _ = linux.close(c5);
+    _ = linux.write(c3, "status\n", 7);
+    _ = linux.write(c4, "reload\n", 7);
+    _ = linux.write(c5, "status\n", 7);
+    d.acceptCtl(&reply_buf, 3000);
+    try std.testing.expectEqual(lifecycle.Reload.requested, d.life.reload);
+    // c3 and c4 were answered; c5 stayed in the listen backlog for the new build.
+    var b3: [4096]u8 = undefined;
+    var b4: [256]u8 = undefined;
+    var b5: [256]u8 = undefined;
+    try std.testing.expect(@as(isize, @bitCast(linux.read(c3, &b3, b3.len))) > 0);
+    const n4: isize = @bitCast(linux.read(c4, &b4, b4.len));
+    try std.testing.expect(n4 > 0);
+    try std.testing.expect(std.mem.indexOf(u8, b4[0..@intCast(n4)], "\"reloading\":true") != null);
+    const r5 = linux.read(c5, &b5, b5.len);
+    try std.testing.expect(@as(isize, @bitCast(r5)) < 0 and linux.errno(r5) == .AGAIN);
+}
