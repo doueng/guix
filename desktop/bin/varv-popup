@@ -24,30 +24,6 @@
 ;; once instead of after Ghostty's cold start (about 250 ms).
 (def warm-title "varv: warm popup")
 
-(defn tern-copy
-  "PROGRAM's copy in the runtime directory's tmpfs, or PROGRAM itself when
-  there is none and MAKE? is false or fails. Under memory pressure the kernel
-  drops the pages of a program on disk, and the next key waits for a busy
-  disk to read them back, up to seconds; a tmpfs page goes to zram.
-  The copy (about 145 MB) is named after the file it copies, so a new build
-  gets its own and the old one goes."
-  [program make?]
-  (or (try
-        (when-let [run (not-empty (System/getenv "XDG_RUNTIME_DIR"))]
-          (let [src (fs/real-path program)
-                dir (fs/path run "varv-popup")
-                copy (fs/path dir (str "tern-" (Integer/toHexString (.hashCode (str src " " (fs/size src) " " (fs/last-modified-time src))))))]
-            (when (and make? (not (fs/exists? copy)))
-              (fs/create-dirs dir)
-              (run! fs/delete (fs/list-dir dir))
-              (let [part (str copy ".part")]
-                (fs/copy src part)
-                (fs/set-posix-file-permissions part "rwx------")
-                (fs/move part copy)))
-            (when (fs/executable? copy) (str copy))))
-        (catch Exception _ nil))
-      program))
-
 (defn command
   ([] (command title (tern)))
   ([title program]
@@ -139,7 +115,7 @@
   (loop [quick 0]
     (when (and (< quick 2) (= 0 (stashed-popups)))
       (let [t0 (System/currentTimeMillis)]
-        @(apply p/process {:extra-env tern-env :in :inherit :out :inherit :err :inherit} (command warm-title (tern-copy (tern) true)))
+        @(apply p/process {:extra-env tern-env :in :inherit :out :inherit :err :inherit} (command warm-title (tern)))
         (recur (if (< (- (System/currentTimeMillis) t0) 1000) (inc quick) 0))))))
 
 (defn warm!
@@ -167,6 +143,6 @@
           {:keys [exit]} @(apply p/process {:extra-env (cond-> tern-env
                                                          shot (assoc "TERN_VARV_POPUP_IMAGE" shot))
                                             :in :inherit :out :inherit :err :inherit}
-                                 (command title (tern-copy (tern) false)))]
+                                 (command title (tern)))]
       (refocus! before)
       (System/exit exit))))

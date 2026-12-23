@@ -85,13 +85,14 @@
 
 (defn eventually
   "The first truthy value of (F), polled until PATIENCE-MS pass, else nil."
-  ([f] (eventually f patience-ms))
-  ([f ms]
+  ([f] (eventually f patience-ms 50))
+  ([f ms] (eventually f ms 50))
+  ([f ms poll-ms]
    (let [end (+ (System/nanoTime) (* ms 1000000))]
      (loop []
        (or (f)
            (when (neg? (- (System/nanoTime) end))
-             (Thread/sleep 50)
+             (Thread/sleep poll-ms)
              (recur)))))))
 
 (defn stop!
