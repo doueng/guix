@@ -1,8 +1,12 @@
 (ns utkik.core-test
   "utkik.core through the compiled Malm core: named transitions, then the
   safety invariants over every input of the small enum domains."
-  (:require [clojure.test :refer [deftest is testing]]
-            [utkik.core :as c]))
+  (:require [babashka.process :as process]
+            [clojure.test :refer [deftest is testing]]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]
+            [utkik.core :as c]
+            [utkik.props :as props]))
 
 (def flag-keys [:has-blocking-card :has-due-triage :has-trouble :has-pending-sent
                 :unread :snoozed :snooze-due :archived])
@@ -163,6 +167,18 @@
   (is (thrown? Exception (c/classify-status :lost :idle false))))
 
 ;; ---------------------------------------------------------------- read, snooze
+
+(deftest answers-survive-a-dead-core
+  ;; kind 2: the pipe to a real child process that was killed between requests.
+  (props/check "core restarts" 20 #{:killed}
+               (prop/for-all [steps (gen/vector (gen/tuple gen/boolean (gen/choose 0 9) (gen/choose 0 9)) 1 8)]
+                 (every? (fn [[kill milestone read]]
+                           (when kill
+                             (c/unread? 0 0)
+                             @(process/destroy (:proc @@#'c/core))
+                             (props/reached! :killed))
+                           (= (> milestone read) (c/unread? milestone read)))
+                         steps))))
 
 (deftest unread-and-snooze
   (is (true? (c/unread? 4 3)))

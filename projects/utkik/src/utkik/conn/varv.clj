@@ -156,6 +156,7 @@
      :trouble trouble
      :final (:final row)
      :final-from (:final-from row)
+     :read (false? (:unread row))
      :updated-at (:updated-at row)
      :meta {:varv {:resolved-at (:resolved-at row) :section (:section row)}}
      :jump {:kind :varv-thread :thread (:id row) :worker worker}
@@ -180,7 +181,8 @@
   ({tid thread-view with its live :cards}), to PROJECTED (project-row
   results). A projected card that utkik lacks or no longer has live is
   (re)opened; a live card varv no longer shows is resolved, except a
-  :deferred one, which waits in utkik until its date. A thread varv newly
+  :deferred one, which waits in utkik until its date. A thread new here that
+  the owner has read in varv starts read. A thread varv newly
   archived is archived here too, marked :from-source so it is not sent back."
   [current projected]
   (let [by-id (into {} (map (juxt :id identity)) projected)]
@@ -202,6 +204,8 @@
                         [{:command :upsert-thread!
                           :args (cond-> (assoc fields :id id :cards cards')
                                   new-final (assoc :message {:text (:final p) :from :them}))}])
+                      (when (and (nil? cur) (:read p))
+                        [{:command :read! :args {:thread id}}])
                       (when archive
                         [{:command :archive! :args {:thread id :from-source true}}]))]
         c)

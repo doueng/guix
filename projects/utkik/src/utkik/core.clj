@@ -30,23 +30,31 @@
 (defonce ^:private core (atom nil))
 (def ^:private lock (Object.))
 
+(defn- ask
+  "utkik-core's answer to request LINE, or nil when it has died; the next ask
+  then starts a new one."
+  [line]
+  (let [{:keys [in out]} (or @core (reset! core (start)))
+        answer (try (.write in (str line "\n"))
+                    (.flush in)
+                    (.readLine out)
+                    (catch java.io.IOException _ nil))]
+    (when-not answer (reset! core nil))
+    answer))
+
 (defn- call
-  "Sends one request to utkik-core (started on first use) and returns its
-  answer, a long."
+  "Sends one request to utkik-core (started on first use, and again when it
+  has died) and returns its answer, a long."
   [op & args]
   (locking lock
-    (let [{:keys [in out]} (or @core (reset! core (start)))
-          line (str/join " " (cons op (map #(cond (true? %) 1 (false? %) 0 :else %) args)))]
-      (.write in (str line "\n"))
-      (.flush in)
-      (let [answer (.readLine out)]
-        (when-not answer
-          (reset! core nil)
-          (throw (ex-info "utkik-core exited" {:path bin-path :request line})))
-        (let [n (parse-long answer)]
-          (when (= -101 n)
-            (throw (ex-info "utkik-core could not parse a request" {:request line})))
-          n)))))
+    (let [line (str/join " " (cons op (map #(cond (true? %) 1 (false? %) 0 :else %) args)))
+          ;; The core keeps no state between requests, so asking a new one again is safe.
+          answer (or (ask line) (ask line)
+                     (throw (ex-info "utkik-core exited" {:path bin-path :request line})))
+          n (parse-long answer)]
+      (when (= -101 n)
+        (throw (ex-info "utkik-core could not parse a request" {:request line})))
+      n)))
 
 (defn close!
   "Stops utkik-core; the next call starts it again. Returns nil."

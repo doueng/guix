@@ -6,7 +6,8 @@
   follow-up states) is driven by generated varv events and owner decisions in
   utkik. After every sync utkik's live cards for varv are exactly varv's open
   asks and follow-ups (plus those the owner deferred), with varv's content,
-  and a second sync writes nothing. Soak: UTKIK_PROPS_SCALE=20.
+  and a second sync writes nothing. A thread first seen here is unread only if
+  it is unread in varv. Soak: UTKIK_PROPS_SCALE=20.
 
   Table (kind 3): the projection of varv's :sections wire rows.
   Transport contract (kind 2): the background loop over a real loopback socket
@@ -49,7 +50,7 @@
   {:sections [{:section :quiet
                :threads (vec (for [[t th] (sort (:threads v))]
                                {:id t :title (:title th) :execution (:execution th) :section (if (:resolved-at th) :archived :quiet)
-                                :status :quiet :asks-version (:asks-version th) :worker "W1" :resolved-at (:resolved-at th)
+                                :status :quiet :unread (:unread th) :asks-version (:asks-version th) :worker "W1" :resolved-at (:resolved-at th)
                                 :asks (vec (open-asks v t))
                                 :followups (vec (remove #(= :low (:severity %)) (visible-followups v t)))}))}]
    :backlog (vec (for [t (keys (:threads v)) f (visible-followups v t) :when (= :low (:severity f))]
@@ -127,7 +128,8 @@
   "The twin after a generated varv-side event: a Worker asking, a follow-up
   filed, coming due or dismissed elsewhere, a thread archived, varv failing."
   [v [op t x y]]
-  (let [ensure (fn [v t] (if (get-in v [:threads t]) v (assoc-in v [:threads t] {:title (str "Thread " t) :execution :working :asks-version 0 :asks {}})))]
+  (let [ensure (fn [v t] (if (get-in v [:threads t]) v (assoc-in v [:threads t] {:title (str "Thread " t) :execution :working :unread false :asks-version 0 :asks {}})))
+        news (fn [v t] (assoc-in v [:threads t :unread] true))]
     (case op
       :new-thread (ensure v t)
       :open-ask (let [v (tick (ensure v t))
@@ -136,11 +138,11 @@
                       ask (cond-> {:id id :kind x :text (str "Ask " id) :options options :state :open :seq (:n v)}
                             (and (seq options) (odd? (:n v))) (assoc :recommended (:id (peek options)))
                             (= :review x) (assoc :revision (str "rev" (:n v)) :evidence-sha (str "sha" (:n v))))]
-                  (-> v (assoc-in [:threads t :asks id] ask) (new-version t)))
+                  (-> v (assoc-in [:threads t :asks id] ask) (new-version t) (news t)))
       :close-ask (if-let [as (seq (open-asks v t))] (close-asks v t [(:id (nth as (mod x (count as))))]) v)
       :file-fu (let [v (tick (ensure v t)) id (str "f" (:n v))]
-                 (assoc-in v [:followups id] {:id id :thread t :title (str "Follow-up " id) :severity x :why "why"
-                                              :brief "brief" :state :proposed :seq (:n v)}))
+                 (assoc-in (news v t) [:followups id] {:id id :thread t :title (str "Follow-up " id) :severity x :why "why"
+                                                       :brief "brief" :state :proposed :seq (:n v)}))
       :due-fu (if-let [fs (seq (sort-by :seq (filter #(= :deferred (:state %)) (vals (:followups v)))))]
                 (assoc-in v [:followups (:id (nth fs (mod t (count fs)))) :due] true)
                 v)
@@ -150,6 +152,7 @@
       :archive-varv (if (get-in v [:threads t])
                       (let [v (tick (close-asks v t (map :id (open-asks v t))))] (assoc-in v [:threads t :resolved-at] (:n v)))
                       v)
+      :read-varv (if (get-in v [:threads t]) (assoc-in v [:threads t :unread] false) v)
       :fault (assoc v :fault true))))
 
 ;; ---------------------------------------------------------------- the run
@@ -204,6 +207,22 @@
     (when (:resolved-at th)
       (when-not (:archived-at tv) (fail! (str tid " is archived in varv, not here") data))
       (props/reached! :archived-inbound))))
+
+(defn- check-unread!
+  "After a sync from BEFORE ({tid view}, nil for a thread utkik lacked): a
+  thread new here is unread exactly when it is in varv, and one that gained a
+  card is unread."
+  [ctx v before]
+  (doseq [[tid old] before
+          :let [now (view ctx tid)
+                gained (remove (set (map :short-id (:cards old))) (map :short-id (:cards now)))]]
+    (cond (nil? old)
+          (let [unread (get-in v [:threads (varv/varv-id tid) :unread])]
+            (props/reached! (if unread :imported-unread :imported-read))
+            (expect= (str tid " unread on import") unread (:unread now) {}))
+          (seq gained)
+          (do (props/reached! :news-after-import)
+              (expect= (str tid " unread after " (vec gained)) true (:unread now) {})))))
 
 (defn- owner!
   "Runs owner decision CMD in utkik. Returns the owner-deferred set after it."
@@ -267,7 +286,7 @@
                       :when (= :deferred (:state c))]
                   [tid' s])))))
 
-(def ^:private varv-ops #{:new-thread :open-ask :close-ask :file-fu :due-fu :drop-fu :archive-varv :fault})
+(def ^:private varv-ops #{:new-thread :open-ask :close-ask :file-fu :due-fu :drop-fu :archive-varv :read-varv :fault})
 
 (defn- run-case
   "Runs generated COMMANDS (after a seeded start when SEEDED) against a fresh
@@ -279,9 +298,11 @@
         ctx (server/start! {:dir (temp-dir) :connectors [:varv] :connectors? false :connector-opts {:varv opts}})
         cctx (:conn-ctx ctx)
         sync-check! (fn [deferred]
-                      (let [before (into {} (for [t (keys (:threads @varv)) :let [tid (str "varv:" t)]]
-                                              [tid (:cards (view ctx tid))]))]
+                      (let [views (into {} (for [t (keys (:threads @varv)) :let [tid (str "varv:" t)]]
+                                             [tid (view ctx tid)]))
+                            before (update-vals views :cards)]
                         (varv/sync! cctx opts)
+                        (check-unread! ctx @varv views)
                         (doseq [[tid cards] before
                                 :let [live-after (set (map :short-id (live-cards ctx tid)))]
                                 c cards]
@@ -293,7 +314,7 @@
                         (let [seq-before (:seq (:ok (u ctx :ping {})))]
                           (varv/sync! cctx opts)
                           (expect= "a second sync writes nothing" seq-before (:seq (:ok (u ctx :ping {}))) {}))))
-        prelude (when seeded [[:open-ask "T1" :question 2] [:file-fu "T1" :medium] [:open-ask "T2" :review 0] [:sync]])]
+        prelude (when seeded [[:open-ask "T1" :question 2] [:file-fu "T1" :medium] [:open-ask "T2" :review 0] [:read-varv "T2"] [:sync]])]
     (try
       (let [deferred (reduce (fn [deferred [op :as cmd]]
                                (cond (= :sync op) (do (sync-check! deferred) deferred)
@@ -316,6 +337,7 @@
    :due-fu (gen/tuple (gen/return :due-fu) g-idx)
    :drop-fu (gen/tuple (gen/return :drop-fu) g-idx)
    :archive-varv (gen/tuple (gen/return :archive-varv) g-thread)
+   :read-varv (gen/tuple (gen/return :read-varv) g-thread)
    :fault (gen/return [:fault])
    :pick-send (gen/tuple (gen/return :pick-send) g-thread g-idx g-idx)
    :answer-send (gen/tuple (gen/return :answer-send) g-thread g-idx)
@@ -342,7 +364,7 @@
 (deftest sync-and-dispatch-agree-with-varv
   (props/check "varv sync model" 200
                #{:dropped-resolved :reopened :deferred-hidden :pick-accepted :stale-refused :approve-accepted
-                 :steer :archived-inbound :cancel-sent :archive-sent}
+                 :steer :archived-inbound :cancel-sent :archive-sent :imported-read :imported-unread :news-after-import}
                (prop/for-all [c g-case] (run-case c))))
 
 ;; ---------------------------------------------------------------- wire table
