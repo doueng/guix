@@ -15,9 +15,11 @@
 ;; - root-helper v2: unauthenticated reboot & requests/reboot refused; CapTokenV1 succeeds once, replay refused
 ;; - Spejare's cua_ actions, through varv's client and policy.edn: the prompt has the rule's
 ;;   risk and shows whole or visibly cut values, the token binds action and args
+;; - Roles: bio-ssh-agent's uid can ask biogate for signatures only, and another uid for nothing
 ;; - bio-ssh-agent: refuses to start without a key, keeps one identity across init and restart,
 ;;   and signs for the real jj, ssh-keygen and ssh one prompt at a time; a declined prompt
-;;   signs nothing, an unknown blob is refused, and a silent client holds nobody else up
+;;   signs nothing, an unknown blob is refused, a silent client holds nobody else up, and a
+;;   client of another uid gets nothing
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -41,6 +43,7 @@
 (def root-helper-bin (root-helper.built/binary))
 
 (def uid (str/trim (:out (p/sh "id" "-u"))))
+(def other-uid (str (inc (parse-long uid))))
 (def failures (atom 0))
 
 (defn check [name ok & [detail]]
@@ -601,21 +604,56 @@
                  (pr-str (into {} (remove (fn [[a who]] (= who (expected a))) got)))))
         (finally (te/stop! d))))
 
+    ;; 1f. Who may ask for what: the person's uid for every action, bio-ssh-agent's own uid for
+    ;; its two signatures only, anyone else for nothing. Every action under every role, so there is
+    ;; nothing to draw at random; the prompt is what the sensor saw, not biogate's own answer.
+    (let [mock (str tmp "/mock-roles.sock")
+          sensor (start-mock-sensor! mock 0 "DENY")
+          signatures #{"ssh_sign" "jj_commit_sign"}
+          actions (into (conj signatures "root_reboot" "root_herd_op" "root_system_switch" "root_firewall_apply"
+                              "root_roder_grab" "root_log_read" "segel_unlock")
+                        (map (comp name :action)) (vals (get-in shipped-policy [:capability-gates :rules])))
+          store "/gnu/store/0123456789abcdfghijklmnpqrsvwxyz"]
+      (try
+        (doseq [[role uids allowed] [["the person" ["--uid" uid "--agent-uid" other-uid] actions]
+                                     ["bio-ssh-agent" ["--uid" other-uid "--agent-uid" uid] signatures]
+                                     ["a stranger" ["--uid" other-uid "--agent-uid" (str (inc (parse-long other-uid)))] #{}]
+                                     ["a stranger, with no agent set" ["--uid" other-uid] #{}]]
+                :let [dir (str tmp "/run-role-" (hash role))
+                      sock (str dir "/req.sock")
+                      d (apply p/process {:err :string :out :string} bin "daemon" "--run-dir" dir
+                               "--mock-sensor" mock "--boot-pw-cleared" uids)]]
+          (try
+            (te/eventually #(te/listening? sock))
+            (let [prompted (into #{} (filter (fn [action]
+                                               (let [n (count @(:received sensor))]
+                                                 (req-token sock action (if (= action "root_system_switch")
+                                                                          (str store "-activate-system.scm " store "-system")
+                                                                          "x"))
+                                                 (< n (count @(:received sensor))))))
+                                 actions)]
+              (check (str role " can prompt for exactly the actions it may ask for") (= allowed prompted) (pr-str prompted)))
+            (check (str role (if (= role "the person") " can" " cannot") " reach the password check")
+                   (= (= role "the person") ;; It is asked and has no unix_chkpwd here to answer with.
+                      (str/includes? (unix-ask sock "REARM 61") "NoPasswordCheck")))
+            (finally (te/stop! d))))
+        (finally (.close (:server sensor)))))
+
     ;; 2. Full cross-daemon capability flow: biogate + cap-execd + root-helper v2 + bio-ssh-agent
     (fs/delete-tree run-dir)
     (let [cap-sock (str tmp "/cap-execd.sock")
           agent-sock (str tmp "/bio-ssh-agent.sock")
           home (str tmp "/home")
-          key-file (str home "/.local/share/biogate/bio-ssh-agent-key")
-          start-agent! (fn [biogate-run-dir]
+          key-file (str tmp "/agent/key")
+          start-agent! (fn [biogate-run-dir & {:keys [client-uid] :or {client-uid uid}}]
                          (fs/delete-if-exists agent-sock)
-                         (p/process {:err :string :out :string :extra-env {"HOME" home}}
-                                    ssh-agent-bin "--socket" agent-sock
+                         (p/process {:err :string :out :string}
+                                    ssh-agent-bin "--socket" agent-sock "--key-file" key-file "--uid" client-uid
                                     "--biogate-socket" (str biogate-run-dir "/req.sock")
                                     "--biogate-pubkey" (str biogate-run-dir "/pubkey")
                                     "--allow-mock-tokens"))
-          init-key! #(p/sh {:extra-env {"HOME" home}} ssh-agent-bin "init")
-          _ (fs/create-dirs (str home "/.local/share"))
+          init-key! #(p/sh ssh-agent-bin "init" "--key-file" key-file)
+          _ (fs/create-dirs home)
           _ (let [{:keys [exit err]} (deref (start-agent! run-dir) te/patience-ms nil)]
               (check "bio-ssh-agent without a key exits, names the init command and makes no key"
                      (and (= 1 exit) (str/includes? err "bio-ssh-agent init") (not (fs/exists? key-file)))
@@ -758,15 +796,15 @@
         (let [prompts #(count @(:received s2))
               client! (partial agent-client! home agent-sock)
               prompted (fn [f] (let [n (prompts) r (f)] [(- (prompts) n) r]))
-              restart-agent! (fn [biogate-run-dir]
+              restart-agent! (fn [biogate-run-dir & opts]
                                (te/stop! (peek @agents))
-                               (swap! agents conj (start-agent! biogate-run-dir))
+                               (swap! agents conj (apply start-agent! biogate-run-dir opts))
                                (te/eventually #(te/listening? agent-sock)))
               identities #(str/trim (:out (client! tmp "ssh-add" "-L")))
               repo (str tmp "/repo")
               signers (str tmp "/allowed-signers")
               trust (str "signing.backends.ssh.allowed-signers=" (pr-str signers))
-              jj! (fn [& args] (apply client! repo "jj" "--config" trust args))
+              jj! (fn [& args] (apply client! repo "jj" "--config" trust "--config" (str "signing.key=" (pr-str (str key-file ".pub"))) args))
               signature #(str/trim (:out (jj! "log" "--no-graph" "-r" % "-T" "if(signature, signature.status(), \"none\")")))
               keygen-sign! (fn [text]
                              (fs/delete-if-exists (str tmp "/note.sig"))
@@ -825,7 +863,14 @@
                 (check "a declined prompt signs nothing"
                        (and (= 1 (count @(:received s3))) (not (zero? (:exit r))) (not (fs/exists? (str tmp "/note.sig"))))
                        (pr-str @(:received s3) r)))
-              (finally (te/stop! d3) (.close (:server s3))))))
+              (finally (te/stop! d3) (.close (:server s3)))))
+
+          ;; Two uids need root, so here the test is the stranger and the agent expects another uid.
+          (restart-agent! run-dir :client-uid other-uid)
+          (let [[n r] (prompted #(vector (:exit (client! tmp "ssh-add" "-L")) (:exit (keygen-sign! "stranger"))))]
+            (check "the agent neither lists nor signs, and prompts nobody, for a uid that is not its client's"
+                   (and (zero? n) (not-any? zero? r) (not-any? #{:timeout} r) (not (fs/exists? (str tmp "/note.sig"))))
+                   (pr-str n r))))
 
         (finally
           (run! te/stop! @agents)

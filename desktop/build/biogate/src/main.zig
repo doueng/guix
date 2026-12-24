@@ -54,6 +54,8 @@ fn pinnedExeSha256(path: [:0]const u8, cache: *ExeCache) ?[32]u8 {
 const DaemonConfig = struct {
     run_dir: []const u8 = "/run/biogate",
     uid: u32 = 1000,
+    /// bio-ssh-agent's own uid, which may ask for signatures and nothing else.
+    agent_uid: ?u32 = null,
     sep_device: [:0]const u8 = "/dev/sep-bio",
     sep_rearm: [:0]const u8 = "/dev/sep-bio-rearm",
     mock_sensor: ?[:0]const u8 = null,
@@ -603,7 +605,8 @@ const Daemon = struct {
             return;
         };
         defer peer.deinit();
-        if (peer.uid != self.cfg.uid and peer.uid != 0) {
+        const owner = peer.uid == self.cfg.uid or peer.uid == 0;
+        if (!owner and peer.uid != self.cfg.agent_uid) {
             _ = writeAll(client_fd, "DENIED unauthorized uid\n");
             return;
         }
@@ -620,7 +623,7 @@ const Daemon = struct {
             _ = writeAll(client_fd, "DENIED bad grammar\n");
             return;
         };
-        if (std.mem.eql(u8, verb, "REARM")) {
+        if (owner and std.mem.eql(u8, verb, "REARM")) {
             self.handleRearm(client_fd, it.next() orelse "");
             return;
         }
@@ -636,6 +639,10 @@ const Daemon = struct {
             _ = writeAll(client_fd, "DENIED unknown action\n");
             return;
         };
+        if (!owner and action != .ssh_sign and action != .jj_commit_sign) {
+            _ = writeAll(client_fd, "DENIED action not allowed for this uid\n");
+            return;
+        }
         const ttl_str = it.next() orelse {
             _ = writeAll(client_fd, "DENIED missing ttl\n");
             return;
@@ -1207,6 +1214,8 @@ fn cmdDaemon(args: []const [:0]const u8) !void {
             cfg.run_dir = v;
         } else if (std.mem.eql(u8, a, "--uid")) {
             cfg.uid = try std.fmt.parseInt(u32, v, 10);
+        } else if (std.mem.eql(u8, a, "--agent-uid")) {
+            cfg.agent_uid = try std.fmt.parseInt(u32, v, 10);
         } else if (std.mem.eql(u8, a, "--sep-device")) {
             cfg.sep_device = v;
         } else if (std.mem.eql(u8, a, "--sep-rearm")) {

@@ -8,11 +8,11 @@
 //!       * Anything else -> REFUSED (fail closed; stops confused-deputy attacks!)
 //!     Requests a fresh CapTokenV1 from biogate before signing with its Ed25519 key.
 //!
-//! The key lives in a 0600 file (default ~/.local/share/biogate/bio-ssh-agent-key) that only
+//! The key lives in a 0600 file (default /var/lib/bio-ssh-agent/key) that only
 //! `bio-ssh-agent init` creates. The daemon loads that identity or refuses to start: a new one
 //! made on its own would invalidate every place the public key is trusted.
-//! The file keeps out other users and backups of ~/.ssh, not a process of the same uid, which
-//! can read it and sign without a touch; that needs the key under another uid or in the SEP.
+//! It runs as the system user bio-ssh-agent, so its clients (--uid, the only uid it answers)
+//! cannot read the key and sign without a touch. Root still can; only a key in the SEP stops that.
 const std = @import("std");
 const linux = std.os.linux;
 const cap = @import("cap.zig");
@@ -108,7 +108,7 @@ const KeyError = error{ NotInitialized, KeyLost, KeyExposed, KeyDamaged, PubMism
 
 fn keyErrorHelp(e: KeyError) []const u8 {
     return switch (e) {
-        error.NotInitialized => "no signing key yet; create it once with `bio-ssh-agent init`",
+        error.NotInitialized => "no signing key yet; create it once with `sudo -u bio-ssh-agent bio-ssh-agent init`",
         error.KeyLost => "the key is gone but its .pub remains; restore the key, or delete the .pub to accept a new identity from `bio-ssh-agent init`",
         error.KeyExposed => "the key must be a regular file you own with mode 0600; if nobody else read it, chmod 600 it",
         error.KeyDamaged => "the key file is damaged; restore it, or delete it and its .pub to accept a new identity from `bio-ssh-agent init`",
@@ -334,12 +334,12 @@ fn requestBiogateApproval(
 }
 
 pub fn main(init: std.process.Init.Minimal) !void {
-    var sock_path: [:0]const u8 = "/run/user/1000/bio-ssh-agent.sock";
+    var sock_path: [:0]const u8 = "/run/bio-ssh-agent/socket";
     var biogate_sock: [:0]const u8 = "/run/biogate/req.sock";
     var pubkey_path: [:0]const u8 = "/run/biogate/pubkey";
     var allow_mock = false;
-    var key_path_buf: [512]u8 = undefined;
-    var key_path: ?[:0]const u8 = null;
+    var client_uid: u32 = 1000;
+    var key_file: [:0]const u8 = "/var/lib/bio-ssh-agent/key";
 
     var args_buf: [32][:0]const u8 = undefined;
     var argc: usize = 0;
@@ -361,15 +361,9 @@ pub fn main(init: std.process.Init.Minimal) !void {
         if (i + 1 >= argc) return error.Usage;
         const v = args_buf[i + 1];
         i += 1;
-        if (std.mem.eql(u8, a, "--socket")) sock_path = v else if (std.mem.eql(u8, a, "--biogate-socket")) biogate_sock = v else if (std.mem.eql(u8, a, "--biogate-pubkey")) pubkey_path = v else if (std.mem.eql(u8, a, "--key-file")) key_path = v else return error.Usage;
+        if (std.mem.eql(u8, a, "--socket")) sock_path = v else if (std.mem.eql(u8, a, "--biogate-socket")) biogate_sock = v else if (std.mem.eql(u8, a, "--biogate-pubkey")) pubkey_path = v else if (std.mem.eql(u8, a, "--key-file")) key_file = v else if (std.mem.eql(u8, a, "--uid")) client_uid = try std.fmt.parseInt(u32, v, 10) else return error.Usage;
     }
 
-    const key_file = key_path orelse try std.fmt.bufPrintSentinel(
-        &key_path_buf,
-        "{s}/.local/share/biogate/bio-ssh-agent-key",
-        .{init.environ.getPosix("HOME") orelse return error.NoHome},
-        0,
-    );
     if (init_only) {
         const kp = initKey(key_file) catch |e| keyFail(key_file, e);
         var line_buf: [80]u8 = undefined;
@@ -399,7 +393,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
     _ = linux.unlink(sock_path);
     if (!cap.ok(linux.bind(srv, @ptrCast(&addr), @sizeOf(linux.sockaddr.un)))) return error.BindFailed;
     if (!cap.ok(linux.listen(srv, 16))) return error.ListenFailed;
-    _ = linux.chmod(sock_path, 0o600);
+    // The client has another uid, so the check after accept is what keeps the rest out.
+    _ = linux.chmod(sock_path, 0o666);
 
     var verifier = cap.CapVerifier{ .pubkey = @splat(0), .allow_mock = allow_mock };
     // The kernel reaps the per-client children.
@@ -411,6 +406,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
         if (!cap.ok(c_rc)) continue;
         const c: i32 = @intCast(c_rc);
         defer _ = linux.close(c);
+        const peer = cap.peerCred(c) orelse continue;
+        if (peer.uid != client_uid) continue;
 
         // Every ssh in the session comes here through SSH_AUTH_SOCK, so one client that waits for
         // a touch, or never hangs up, must not hold up the others.

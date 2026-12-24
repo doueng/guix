@@ -5,13 +5,14 @@
   #:use-module (engstrand packages biogate)
   #:use-module (engstrand services tailscale)
   #:use-module (gnu home services)
-  #:use-module (gnu home services shepherd)
   #:use-module (gnu packages)
+  #:use-module (gnu packages admin)
   #:use-module (gnu packages linux)
   #:use-module (gnu services)
   #:use-module (gnu services base)
   #:use-module (gnu services shepherd)
   #:use-module (gnu services sysctl)
+  #:use-module (gnu system shadow)
   #:use-module (guix gexp)
   #:use-module (guix git-download)
   #:use-module (guix packages)
@@ -28,6 +29,7 @@
             apple-sep-loader-service-type
             biogate-service-type
             cap-execd-service-type
+            bio-ssh-agent-service-type
             home-bio-ssh-agent-service-type))
 
 ;; One-switch rollback for capability gating (biogate, cap-execd, root-helper v2).
@@ -283,27 +285,34 @@
     (documentation "biogate: root-owned Touch ID and WebAuthn capability minter.")
     (respawn? #t)
     (respawn-delay 2)
-    (start #~(make-forkexec-constructor
-              (list #$(file-append biogate "/bin/biogate")
-                    "daemon"
-                    "--run-dir" "/run/biogate"
-                    "--uid" "1000"
-                    "--webauthn-port" "8767"
-                    "--webauthn-rp-id" #$%biogate-rp-id
-                    "--webauthn-origin" #$%biogate-origin
-                    "--passkey-path" "/var/lib/touchid/passkey"
-                    ;; Only these segels get the trust phrase and prompts. biogate
-                    ;; hashes what each path points to when a peer connects, so the
-                    ;; current system's segel (where segel-session restarts onto after
-                    ;; a switch) and the booted one (the session from boot) both match.
-                    "--sao-exe" "/run/current-system/profile/bin/segel"
-                    "--sao-exe" "/run/booted-system/profile/bin/segel"
-                    ;; `biogate rearm` ends a Touch ID lockout once this accepts the password.
-                    "--password-check" #$(file-append linux-pam "/sbin/unix_chkpwd")
-                    "--password-user" "engstrand"
-                    "--boot-pw-cleared")
-              #:resource-limits '((memlock #f #f))
-              #:log-file "/var/log/biogate.log"))
+    (start #~(lambda args
+               ;; Guix picks the agent's uid when it makes the account.
+               (define agent-uid
+                 (number->string (passwd:uid (getpwnam "bio-ssh-agent"))))
+               (apply
+                (make-forkexec-constructor
+                 (list #$(file-append biogate "/bin/biogate")
+                       "daemon"
+                       "--run-dir" "/run/biogate"
+                       "--uid" "1000"
+                       "--agent-uid" agent-uid
+                       "--webauthn-port" "8767"
+                       "--webauthn-rp-id" #$%biogate-rp-id
+                       "--webauthn-origin" #$%biogate-origin
+                       "--passkey-path" "/var/lib/touchid/passkey"
+                       ;; Only these segels get the trust phrase and prompts. biogate
+                       ;; hashes what each path points to when a peer connects, so the
+                       ;; current system's segel (where segel-session restarts onto after
+                       ;; a switch) and the booted one (the session from boot) both match.
+                       "--sao-exe" "/run/current-system/profile/bin/segel"
+                       "--sao-exe" "/run/booted-system/profile/bin/segel"
+                       ;; `biogate rearm` ends a Touch ID lockout once this accepts the password.
+                       "--password-check" #$(file-append linux-pam "/sbin/unix_chkpwd")
+                       "--password-user" "engstrand"
+                       "--boot-pw-cleared")
+                 #:resource-limits '((memlock #f #f))
+                 #:log-file "/var/log/biogate.log")
+                args)))
     (stop #~(make-kill-destructor)))
    ;; tailscaled denies `tailscale serve` to non-operator users, so run as root.
    (tailscale-one-shot
@@ -346,36 +355,71 @@
    (default-value #f)
    (description "Run cap-execd narrow capability-gated privileged executor.")))
 
-(define (home-bio-ssh-agent-shepherd-services _)
+(define %bio-ssh-agent-state-dir "/var/lib/bio-ssh-agent")
+(define %bio-ssh-agent-run-dir "/run/bio-ssh-agent")
+(define %bio-ssh-agent-socket (string-append %bio-ssh-agent-run-dir "/socket"))
+
+;; Its own user, so that no uid 1000 process can read the key and sign without a touch.
+(define %bio-ssh-agent-accounts
+  (list (user-group (name "bio-ssh-agent") (system? #t))
+        (user-account
+         (name "bio-ssh-agent")
+         (group "bio-ssh-agent")
+         (system? #t)
+         (comment "Touch ID gated SSH and jj signing key")
+         (home-directory %bio-ssh-agent-state-dir)
+         (create-home-directory? #f)
+         (shell (file-append shadow "/sbin/nologin")))))
+
+;; 0755: jj and ssh-keygen read the public key there. The key itself is 0600.
+(define %bio-ssh-agent-activation
+  (with-imported-modules '((guix build utils))
+    #~(begin
+        (use-modules (guix build utils))
+        (let ((user (getpwnam "bio-ssh-agent")))
+          (for-each (lambda (dir)
+                      (mkdir-p dir)
+                      (chown dir (passwd:uid user) (passwd:gid user))
+                      (chmod dir #o755))
+                    '(#$%bio-ssh-agent-state-dir #$%bio-ssh-agent-run-dir))))))
+
+(define %bio-ssh-agent-shepherd-services
   (list
    (shepherd-service
     (provision '(bio-ssh-agent))
-    (modules '((shepherd support)))
-    (requirement '())
+    (requirement '(biogate user-processes))
     (documentation "bio-ssh-agent: biogate-gated OpenSSH agent for SSH and jj signing.")
     (respawn? #t)
-    ;; Until `bio-ssh-agent init` has run, every start exits at once.
+    ;; Until `sudo -u bio-ssh-agent bio-ssh-agent init` has run, every start exits at once.
     (respawn-limit #~'(5 . 60))
     (respawn-delay 2)
     (start #~(make-forkexec-constructor
               (list #$(file-append biogate "/bin/bio-ssh-agent")
-                    "--socket" (string-append (or (getenv "XDG_RUNTIME_DIR")
-                                                  (format #f "/run/user/~a" (getuid)))
-                                              "/bio-ssh-agent.sock")
+                    "--socket" #$%bio-ssh-agent-socket
+                    "--key-file" #$(string-append %bio-ssh-agent-state-dir "/key")
+                    "--uid" "1000"
                     "--biogate-socket" "/run/biogate/req.sock"
                     "--biogate-pubkey" "/run/biogate/pubkey")
-              #:log-file (string-append %user-log-dir "/bio-ssh-agent.log")))
+              #:user "bio-ssh-agent"
+              #:group "bio-ssh-agent"
+              #:log-file "/var/log/bio-ssh-agent.log"))
     (stop #~(make-kill-destructor)))))
+
+(define bio-ssh-agent-service-type
+  (service-type
+   (name 'bio-ssh-agent)
+   (extensions
+    (list (service-extension account-service-type (const %bio-ssh-agent-accounts))
+          (service-extension activation-service-type (const %bio-ssh-agent-activation))
+          (service-extension shepherd-root-service-type (const %bio-ssh-agent-shepherd-services))))
+   (default-value #f)
+   (description "Run bio-ssh-agent as its own system user.")))
 
 (define home-bio-ssh-agent-service-type
   (service-type
    (name 'bio-ssh-agent)
    (extensions
-    (list (service-extension home-shepherd-service-type
-                             home-bio-ssh-agent-shepherd-services)
-          (service-extension home-environment-variables-service-type
-                             (const '(("SSH_AUTH_SOCK" . "$XDG_RUNTIME_DIR/bio-ssh-agent.sock"))))
-          ;; So that `bio-ssh-agent init` is the build the service runs.
-          (service-extension home-profile-service-type (const (list biogate)))))
+    (list (service-extension home-environment-variables-service-type
+                             (const `(("SSH_AUTH_SOCK" . ,%bio-ssh-agent-socket))))))
    (default-value #f)
-   (description "Run bio-ssh-agent Home Shepherd service.")))
+   (description "Point SSH_AUTH_SOCK at the system's bio-ssh-agent.")))
