@@ -22,14 +22,14 @@
 
 (defn code-lines
   "Pairs [line-number whole-line code-part], where code-part is the line in a
-  fence or the line's backtick spans."
+  fence or the line's backtick spans, kept apart so a command never spans two."
   [text]
   (loop [[l & more :as ls] (str/split-lines text) n 1 fence? false out []]
     (if (empty? ls)
       out
       (let [toggle? (str/starts-with? (str/triml l) "```")
             code (cond toggle? "" fence? l
-                       :else (str/join " " (map second (re-seq #"`([^`]+)`" l))))]
+                       :else (str/join "\u0000\n" (map second (re-seq #"`([^`]+)`" l))))]
         (recur more (inc n) (if toggle? (not fence?) fence?) (conj out [n l code]))))))
 
 (defn problems

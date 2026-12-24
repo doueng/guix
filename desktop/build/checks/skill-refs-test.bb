@@ -40,6 +40,8 @@
    :flag (gen/fmap (fn [w] [:cmd (str "make -" w) nil]) word)
    :prose (gen/fmap (fn [w] [:prose w nil]) word)
    ;; `a`/b is two words joined by a slash, not a path.
+   ;; `snabb`, `tern` are two spans, not the command snabb tern.
+   :bare-tool (gen/let [t (gen/elements ["make" "snabb"])] [:prose (str "`" t "`") nil])
    :alternatives (gen/let [a word b word] [:prose (str "`" a "`/" b) nil])})
 
 (def gen-world
