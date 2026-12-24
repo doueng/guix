@@ -36,8 +36,10 @@
                           (t/error-message (str "utkik: " (or (ex-message e) e))))))))))
 
 (defn act!
-  "COMMAND with ARGS, then MSG (a string or a fn of the result) and a reload."
-  [command args & [msg]]
+  "COMMAND with ARGS, then MSG (a string or a fn of the result) and a
+  reload. PENDING shows at once, until utkik answers."
+  [command args & [msg pending]]
+  (when pending (t/message pending))
   (async! #(call! command args)
           (fn [r] (when msg (t/message (if (fn? msg) (msg r) msg))) (refresh!))))
 
@@ -102,9 +104,16 @@
 (defonce config
   ;; :list-rows, the thread list's height under the selected thread. :panes,
   ;; whether the list shows in a Kaj pane of its own under the thread
-  ;; (tern.pair), as varv's Inbox does: TERN_UTKIK_PANES=0 or (panes! false)
-  ;; turns that off.
-  (atom {:list-rows 10 :panes (not= "0" (System/getenv "TERN_UTKIK_PANES"))}))
+  ;; (tern.pair), as varv's Inbox does: what (panes! ...) said, else nil and
+  ;; TERN_UTKIK_PANES decides (panes?). Never read the environment here: this
+  ;; form runs when Tern's heap image is built, not when Tern starts.
+  (atom {:list-rows 10 :panes nil}))
+
+(defn panes?
+  "Whether the thread list shows in a Kaj pane of its own: as (panes! ...)
+  said, else unless TERN_UTKIK_PANES=0."
+  []
+  (if-some [on (:panes @config)] on (not= "0" (System/getenv "TERN_UTKIK_PANES"))))
 
 (defonce inbox
   (atom {:view :split        ; or :outline (gv)
@@ -113,14 +122,16 @@
          :selected nil
          :show-archived false
          :filter nil          ; nil (all) or a source keyword (f)
+         :query nil           ; a substring of handle, title or project (F)
+         :limits nil          ; {group n}: threads RET asked the outline for
          :data nil            ; utkik's :sections read
          :full {}             ; {id thread}: the :thread read of threads shown whole
          :loaded? false}))
 
 (defn shown-data
-  "utkik's sections under the source filter."
+  "utkik's sections under the source filter and the search."
   ([] (shown-data @inbox))
-  ([st] (v/filter-source (:data st) (:filter st))))
+  ([st] (v/filter-text (v/filter-source (:data st) (:filter st)) (:query st))))
 
 (defn- now-ms [] (System/currentTimeMillis))
 
@@ -128,13 +139,12 @@
   (max 20 (min 86 (dec (or (some #(some-> (window-of %) :w) [thread-buf outline-buf]) 81)))))
 
 (defn thread-of
-  "Thread ID as best known: its :thread read, else its list row."
+  "Thread ID as best known: its list row, which every reload renews, over
+  its :thread read, which adds the messages and may be older."
   ([id] (thread-of @inbox id))
   ([st id]
    (let [row (some #(when (= id (:id %)) %) (v/rows (:data st)))]
-     (if-let [f (get-in st [:full id])]
-       (merge f (select-keys row [:bucket]))
-       row))))
+     (merge (get-in st [:full id]) row))))
 
 ;;; Drawing.
 
@@ -187,35 +197,84 @@
       (when (not= i (cursor-line list-buf)) (goto-line! list-buf i)))))
 
 (defn draw-outline! []
-  (let [{:keys [loaded? show-archived] :as st} @inbox
-        lines (let [ls (v/outline-lines (shown-data st) {:now (now-ms) :cols (text-cols)} show-archived)]
+  (let [{:keys [loaded? show-archived limits query selected] :as st} @inbox
+        groups (v/outline-groups (shown-data st) {:limits limits :show-archived show-archived :all? (some? query) :pin selected})
+        lines (let [ls (v/outline-lines groups {:now (now-ms) :cols (text-cols) :limits limits})]
                 (cond (seq ls) ls loaded? ["No threads"] :else ["Loading…"]))
         st (swap! inbox with-default-folds-for lines)
         {vl :lines src :src} (v/fold-view lines (:folds st))
         before (when (:outline-src st) (place (:outline-lines st) (:outline-src st) (cursor-line outline-buf)))]
-    (swap! inbox assoc :outline-lines lines :outline-src src :outline-view vl)
+    (swap! inbox assoc :outline-lines lines :outline-src src :outline-view vl
+           :outline-groups groups :outline-ids (v/key-index (mapcat :threads groups)))
     (show! outline-buf (str/join "\n" vl) :wrap true :doc (doc/org-blocks vl))
     (when before (goto-line! outline-buf (land lines src before)))))
 
 (defn badge! []
   (let [n (get-in @inbox [:data :badge] 0)
-        f (:filter @inbox)
+        {f :filter q :query} @inbox
         mode (some-> (get-in @inbox [:policy :accept-mode]) name)]
     (tern.core/status! (str (if (pos? n) (str "utkik ● " n) "")
                             (when mode (str " [" mode "]"))
-                            (when f (str " [" (name f) "]"))))))
+                            (when f (str " [" (name f) "]"))
+                            (when q (str " /" q))))))
+
+(defonce listener (atom nil))
 
 (defn redraw! []
-  (badge!)
+  ;; A read that was under way when q closed the inbox must not bring its badge back.
+  (when @listener (badge!))
   (when (or (window-of outline-buf) (current? outline-buf)) (draw-outline!))
   (when (or (window-of list-buf) (current? list-buf)) (draw-list!))
   (when (or (window-of thread-buf) (current? thread-buf)) (draw-thread!)))
+
+;;; Work that would move windows or redraw under the composer while the
+;;; person types in it waits until they are out of it.
+
+(defonce ^:private deferred (atom (sorted-map)))
+
+(defn- composing? [] (current? compose-buf))
+
+(defn- when-free!
+  "F now, or once the composer is no longer current; a later F for the same
+  K replaces one that waits."
+  [k f]
+  (if (composing?)
+    (swap! deferred assoc k f)
+    (do (swap! deferred dissoc k) (f)))
+  nil)
+
+(defn- run-deferred!
+  "What when-free! kept, posted: a hook or timer gets 50 to 200 ms and a
+  redraw of a thousand threads can take longer."
+  []
+  (when (and (seq @deferred) (not (composing?)))
+    (let [kfs @deferred]
+      (reset! deferred (sorted-map))
+      (doseq [[k f] kfs] (t/post! #(when-free! k f))))))
 
 ;;; Loading.
 
 (defonce ^:private refreshing (atom :idle))
 
 (defn- fetch-full [id] (when id (try (call! :thread {:id id}) (catch clojure.lang.ExceptionInfo _ nil))))
+
+(defn- apply-read!
+  "What refresh! read, with SEL0 selected when it asked, drawn."
+  [sel0 {:keys [data policy full]}]
+  (swap! inbox (fn [st]
+                 (let [before (v/shown-ids (shown-data st) (:show-archived st))
+                       st' (cond-> (assoc st :data data :loaded? true)
+                             policy (assoc :policy policy)
+                             (and sel0 full) (assoc-in [:full sel0] full))
+                       d' (shown-data st')
+                       now (v/shown-ids d' (:show-archived st'))
+                       sel (or (some #{(:goto st)} now)
+                               (v/choose (:selected st) before now (set (v/waiting-ids d'))))]
+                   (cond-> (assoc st' :selected sel)
+                     (some #{(:goto st)} now) (dissoc :goto)))))
+  (redraw!)
+  (let [{:keys [selected full]} @inbox]
+    (when (and selected (not= selected sel0) (not (contains? full selected))) (select! selected))))
 
 (defn refresh!
   "Read the sections and the selected thread from utkik, then redraw. The
@@ -230,23 +289,10 @@
           (async! #(let [data (call! :sections {:include-archived true :full (= :outline view)})
                          pol (try (call! :policy {}) (catch Throwable _ nil))]
                      {:data data :policy pol :full (fetch-full sel0)})
-                  (fn [{:keys [data policy full]}]
+                  (fn [r]
                     (let [again (= :again @refreshing)]
                       (reset! refreshing :idle)
-                      (swap! inbox (fn [st]
-                                     (let [before (v/shown-ids (shown-data st) (:show-archived st))
-                                           st' (cond-> (assoc st :data data :loaded? true)
-                                                 policy (assoc :policy policy)
-                                                 (and sel0 full) (assoc-in [:full sel0] full))
-                                           d' (shown-data st')
-                                           now (v/shown-ids d' (:show-archived st'))
-                                           sel (or (some #{(:goto st)} now)
-                                                   (v/choose (:selected st) before now (set (v/waiting-ids d'))))]
-                                       (cond-> (assoc st' :selected sel)
-                                         (some #{(:goto st)} now) (dissoc :goto)))))
-                      (redraw!)
-                      (let [{:keys [selected full]} @inbox]
-                        (when (and selected (not= selected sel0) (not (contains? full selected))) (select! selected)))
+                      (when-free! :read #(apply-read! sel0 r))
                       (when again (refresh!))))
                   (fn [_] (reset! refreshing :idle)))))))
 
@@ -259,7 +305,7 @@
             (fn [full]
               (swap! loader assoc :running false)
               (when full (swap! inbox assoc-in [:full id] full))
-              (when (= id (:selected @inbox)) (draw-thread!))
+              (when (= id (:selected @inbox)) (when-free! :thread draw-thread!))
               (run-loader!))
             (fn [_] (swap! loader assoc :running false) (run-loader!)))))
 
@@ -274,8 +320,6 @@
   (when id (swap! loader assoc :wanted id) (run-loader!)))
 
 ;;; Push: utkik POSTs "changed" to each registered port after a commit.
-
-(defonce listener (atom nil))
 
 (defn listen!
   "Listen on a loopback port and register it with utkik (:register-view!),
@@ -322,7 +366,7 @@
                          {:thread (:selected st) :card (when i (v/card-at tl i)) :line (when i (get tl i)) :key (when i (v/key-at tl i))})
       (= n outline-buf) (let [i (get (:outline-src st) l)
                               ls (:outline-lines st)
-                              ki (v/key-index (v/rows (:data st)))]
+                              ki (:outline-ids st)]
                           {:thread (when i (ki (v/thread-at ls i))) :card (when i (v/card-at ls i)) :line (when i (get ls i)) :key (when i (v/key-at ls i))})
       (= n compose-buf) (select-keys (:composing st) [:thread :card])
       :else {})))
@@ -367,17 +411,21 @@
         (tern.core/split-below! (:list-rows @config))
         (display! list-buf))))
 
-(defcommand utkik-inbox "Utkik's inbox: the selected thread over every source's threads (gv: one outline)." []
-  (listen!)
+(defn- lay-out! []
   (if (= :split (:view @inbox))
     (layout-split!)
     (do (t/ex! "only") (show! outline-buf "" :wrap true) (display! outline-buf)))
-  (redraw!)
+  (redraw!))
+
+(defcommand utkik-inbox "Utkik's inbox: the selected thread over every source's threads (gv: one outline)." []
+  (listen!)
+  (lay-out!)
   (refresh!))
 
 (defcommand utkik-inbox-toggle-view "Switch between the split view and the one-buffer outline (gv)." []
-  (swap! inbox (fn [st] (-> st (update :view {:split :outline :outline :split}) (assoc :seen-keys #{} :folds nil))))
-  (t/run-command "utkik-inbox"))
+  (swap! inbox (fn [st] (-> st (update :view {:split :outline :outline :split}) (assoc :seen-keys #{} :folds nil :limits nil))))
+  ;; What is loaded is current: utkik's push reloads it after each commit.
+  (if (and (:loaded? @inbox) @listener) (lay-out!) (t/run-command "utkik-inbox")))
 
 (defcommand utkik-inbox-refresh "Reload the inbox now; utkik's commits reload it by themselves (gr)." [] (refresh!))
 
@@ -395,7 +443,7 @@
 (defn- step-waiting! [n]
   (let [st @inbox
         ws (set (v/waiting-ids (shown-data st)))
-        all (vec (filter string? (:list-ids st)))
+        all (v/shown-ids (shown-data st) (:show-archived st))
         cur (or (:thread (here)) (:selected st))
         i (.indexOf ^java.util.List all cur)
         order (if (pos? n) (concat (drop (inc i) all) (take (inc i) all)) (concat (reverse (take (max i 0) all)) (reverse (drop (max i 0) all))))]
@@ -403,8 +451,10 @@
       (do (select! target)
           (draw-list!)
           (when (= :outline (:view st))
-            (let [{:keys [outline-lines outline-src]} @inbox
-                  k (some (fn [[k id]] (when (= id target) k)) (v/key-index (v/rows (:data st))))
+            ;; Drawn again with TARGET selected, which may sit past its group's page.
+            (draw-outline!)
+            (let [{:keys [outline-lines outline-src outline-ids]} @inbox
+                  k (some (fn [[k id]] (when (= id target) k)) outline-ids)
                   h (some #(when (= k (:key %)) %) (v/outline outline-lines))]
               (when h (goto-line! outline-buf (or (some (fn [[vl s]] (when (= s (:line h)) vl)) (map-indexed vector outline-src)) 0))))))
       (t/message "no thread waits on a decision"))))
@@ -418,10 +468,23 @@
 
 (defcommand utkik-other-pane "Move between the thread and the thread list (o; TAB in the list)." [] (other-pane!))
 
+(defn- show-more!
+  "RET or TAB on the outline's rest heading of GROUP: more of its threads."
+  [group]
+  (swap! inbox #(assoc % :limits (v/more-limits (:limits %) (:outline-groups %) group)))
+  (draw-outline!))
+
+(defn- rest-here
+  "The group whose rest heading the cursor is on in the outline, or nil."
+  []
+  (when (current? outline-buf) (v/rest-group (:key (here)))))
+
 (defcommand utkik-fold "Fold or unfold the heading here (TAB)." []
-  (when-let [k (:key (here))]
-    (swap! inbox update :folds #(if (contains? % k) (disj % k) (conj (or % #{}) k)))
-    (redraw!)))
+  (if-let [g (rest-here)]
+    (show-more! g)
+    (when-let [k (:key (here))]
+      (swap! inbox update :folds #(if (contains? % k) (disj % k) (conj (or % #{}) k)))
+      (redraw!))))
 
 (defcommand utkik-fold-all "Fold every subheading, or unfold them all (S-TAB)." []
   (swap! inbox (fn [{:keys [view thread-lines outline-lines folds] :as st}]
@@ -429,19 +492,39 @@
                    (assoc st :folds (if (seq folds) #{} (set (filter #(str/includes? % "/") all)))))))
   (redraw!))
 
-(defcommand utkik-filter "Show one source's threads, cycling all, varv, agy, local (f)." []
-  (swap! inbox update :filter v/next-filter)
-  (t/message (str "utkik: " (if-let [f (:filter @inbox)] (str (name f) " threads") "every source")))
-  (redraw!)
+(defn- select-shown!
+  "After a filter: the first thread left when the selected one is hidden."
+  []
   (let [ids (v/shown-ids (shown-data) (:show-archived @inbox))]
     (when-not (some #{(:selected @inbox)} ids) (select! (first ids)))))
 
+(defcommand utkik-filter "Clear the search (F) when one is on, else show one source's threads, cycling all, varv, agy, local (f)." []
+  (swap! inbox #(if (:query %) (assoc % :query nil) (update % :filter v/next-filter)))
+  (t/message (str "utkik: " (if-let [f (:filter @inbox)] (str (name f) " threads") "every source")))
+  (redraw!)
+  (select-shown!))
+
+(defn- search! [q]
+  (swap! inbox assoc :query (not-empty (str/trim (str q))))
+  (redraw!))
+
+(defcommand utkik-search "Show the threads whose handle, title or project holds what you type, as you type; empty or f clears it (F)." []
+  (let [old (:query @inbox)
+        q (t/read-line* "Threads with: " (or old "") search!)]
+    (search! (if (nil? q) old q))
+    (select-shown!)
+    (when-let [q (:query @inbox)]
+      (t/message (str "utkik: " (count (v/rows (shown-data))) " threads with \"" q "\" (f clears)")))))
+
 ;;; Decisions.
+
+(defn- pick-card-here [{:keys [thread card]}]
+  (when thread (v/pick-card (thread-of thread) card)))
 
 (defn pick! [n]
   (let [h (here)]
-    (if-let [[sid] (and (:thread h) (card-of-kind h #{:choice :draft :approval}))]
-      (act! :pick! {:thread (:thread h) :card sid :option n} (str "picked " n " on " sid " (s sends)"))
+    (if-let [sid (pick-card-here h)]
+      (act! :pick! {:thread (:thread h) :card sid :option n} (str "picked " n " on " sid " (s sends)") (str "picking " n " on " sid "…"))
       (t/message "no card to pick on here"))))
 
 (doseq [n (range 1 10)]
@@ -449,10 +532,10 @@
 
 (defcommand utkik-pick-recommended "Pick the recommended option of the card here (.)." []
   (let [h (here)
-        [sid] (when (:thread h) (card-of-kind h #{:choice :draft :approval}))
+        sid (pick-card-here h)
         c (when sid (v/card-by-id (thread-of (:thread h)) sid))]
     (if (and c (v/recommended-index c))
-      (act! :pick! {:thread (:thread h) :card sid :option :recommended} (str "picked the recommended option of " sid " (s sends)"))
+      (act! :pick! {:thread (:thread h) :card sid :option :recommended} (str "picked the recommended option of " sid " (s sends)") (str "picking the recommended option of " sid "…"))
       (t/message "nothing recommended here"))))
 
 (defcommand utkik-answer "Answer the card here in your own words, or write a note; C-n sends, C-c C-c keeps it as a draft (i)." []
@@ -469,12 +552,12 @@
   (let [h (here)
         thread (thread-here)
         [sid] (:card h)]
-    (act! :send! (cond-> {:thread thread} sid (assoc :card sid)) (str "sent " thread))))
+    (act! :send! (cond-> {:thread thread} sid (assoc :card sid)) (str "sent " thread) (str "sending " thread "…"))))
 
 (defcommand utkik-approve "Approve the approval card here (A)." []
   (let [h (here)]
     (if-let [[sid] (and (:thread h) (card-of-kind h #{:approval}))]
-      (act! :approve! {:thread (:thread h) :card sid} (str "approved " sid))
+      (act! :approve! {:thread (:thread h) :card sid} (str "approved " sid) (str "approving " sid "…"))
       (t/message "no approval card here"))))
 
 (defn- triage-card [h] (when (:thread h) (card-of-kind h #{:triage})))
@@ -589,19 +672,20 @@
 
 (defcommand utkik-ret "Pick the option here, open a link, or open the thread (RET)." []
   (let [{:keys [line thread row]} (here)]
-    (cond (= :archived row) (do (swap! inbox update :show-archived not) (draw-list!))
+    (cond (rest-here) (show-more! (rest-here))
+          (= :archived row) (do (swap! inbox update :show-archived not) (draw-list!))
           (current? list-buf) (when thread (open-thread! thread))
           (and line (v/option-at line)) (pick! (v/option-at line))
           (thing-here) (let [{:keys [url path]} (thing-here)]
                          (if url (run-action! [:url url]) (tern.core/open! path)))
           thread (open-thread! thread))))
 
-(defcommand utkik-jjui "jjui on a varv thread's workspace, through tern.mod.varv (J)." []
+(defcommand utkik-jjui "jjui in a new Kaj tab on a varv thread's workspace, found through tern.mod.varv (J)." []
   (let [th (thread-of (thread-here))]
     (if (and (= :varv (some-> (:source th) keyword)) (resolve 'tern.mod.varv/pane))
       (let [vcall (resolve 'tern.mod.varv/call!) pane (resolve 'tern.mod.varv/pane)]
         (async! #((pane 'workdir) (vcall {:command :thread :args {:id (:external-id th)}}))
-                (fn [dir] (async! #(t/sh (System/getenv "HOME") "rex-jjui" (str dir))))))
+                (fn [dir] (run-action! [:kaj-new (str dir) "jjui"]))))
       (t/message "J: only on a varv thread, with tern.mod.varv loaded"))))
 
 ;;; The composer.
@@ -663,8 +747,8 @@
   "The inbox, at thread ID (a canonical id or a handle) once it shows."
   [id]
   (when id
-    (swap! inbox assoc :goto id :selected id)
-    (t/run-command "utkik-inbox")))
+    (when-free! :goto #(do (swap! inbox assoc :goto id :selected id)
+                           (t/run-command "utkik-inbox")))))
 
 (defn open-view!
   "View S: \"inbox\" or \"goto <id>\"."
@@ -684,7 +768,12 @@
       (try (f) (catch Exception e (t/error-message "utkik: design tokens:" (ex-message e)))))
     (t/post! #(open-view! s))))
 
-(defn frontend? [] (boolean (or (not-empty (System/getenv "TERN_UTKIK")) @listener)))
+(defn- standalone?
+  "Whether this Tern was started as utkik's inbox (`utkik inbox`)."
+  []
+  (some? (not-empty (System/getenv "TERN_UTKIK"))))
+
+(defn frontend? [] (boolean (or (standalone?) @listener)))
 
 (defn views [] (when (frontend?) [{:id "inbox" :title "Utkik inbox"}]))
 
@@ -694,7 +783,7 @@
   (let [cur (or (get-in @inbox [:policy :accept-mode]) :observe)
         i (.indexOf ^java.util.List mode-order cur)
         nxt (get mode-order (mod (inc (max 0 i)) (count mode-order)))]
-    (act! :set-accept-mode! {:mode nxt} (str "utkik accept-mode: " (name nxt)))))
+    (act! :set-accept-mode! {:mode nxt} (str "utkik accept-mode: " (name nxt)) (str "accept-mode to " (name nxt) "…"))))
 
 (defcommand utkik-ingest "Ingest a new trigger through utkik's Z3 policy gate and Jev classifier (g i)." []
   (when-let [text (not-empty (str/trim (str (t/read-line* "Ingest trigger (#design / #small optional): "))))]
@@ -704,15 +793,15 @@
 (defcommand utkik-stop-ticket "Permanently withdraw the selected ticket's mandate (X)." []
   (let [tid (thread-here)]
     (if (str/starts-with? (str tid) "ticket:")
-      (act! :stop-ticket! {:ticket tid :reason "Stopped from Tern"} (str "stopped mandate " tid))
+      (act! :stop-ticket! {:ticket tid :reason "Stopped from Tern"} (str "stopped mandate " tid) (str "stopping mandate " tid "…"))
       (t/message "X: only applies to a ticket thread"))))
 
-;;; Keys: the varv Inbox's, plus c (new thread), f (source filter), g m (mode), g i (ingest), X (stop mandate).
+;;; Keys: the varv Inbox's, plus c (new thread), f (source filter), F (search), g m (mode), g i (ingest), X (stop mandate).
 
 (def action-keys
   [["RET" "utkik-ret"] ["." "utkik-pick-recommended"] ["i" "utkik-answer"] ["s" "utkik-send"]
    ["A" "utkik-approve"] ["a" "utkik-accept"] ["d" "utkik-defer"] ["x" "utkik-cancel"] ["X" "utkik-stop-ticket"]
-   ["D" "utkik-dismiss"] ["c" "utkik-new-thread"] ["f" "utkik-filter"] ["r" "utkik-read"] ["m" "utkik-read"]
+   ["D" "utkik-dismiss"] ["c" "utkik-new-thread"] ["f" "utkik-filter"] ["F" "utkik-search"] ["r" "utkik-read"] ["m" "utkik-read"]
    ["M" "utkik-read-all"] ["U" "utkik-unread"] ["u" "utkik-reopen"] ["J" "utkik-jjui"]
    ["n" "utkik-next-decision"] ["p" "utkik-previous-decision"] ["o" "utkik-other-pane"]
    ["g v" "utkik-inbox-toggle-view"] ["g r" "utkik-inbox-refresh"] ["g m" "utkik-cycle-mode"]
@@ -728,20 +817,42 @@
 
 (defcommand utkik-help "The utkik keys of this buffer (g?)." []
   (let [ks (if (current? list-buf) list-keys inbox-keys)]
+    (swap! inbox assoc-in [:help-over (tern.core/window)] (:name (t/buffer)))
     (t/show-text! help-buf (str/join "\n" (cons "utkik keys   q closes"
                                                 (for [[k c] (concat ks [["1-9" "utkik-pick-N"]])]
                                                   (format "%-8s %-26s %s" k c (first (str/split-lines (:doc (get @t/commands c) ""))))))))
+    (t/wrap! true :local)
     (glass!)))
 
-(defcommand utkik-quit "Close the inbox's views (q)." []
-  (doseq [n [list-buf thread-buf outline-buf compose-buf]] (when-let [h (handle-of n)] (tern.core/kill-buffer! h)))
-  (t/ex! "only"))
+(defcommand utkik-help-quit "Close the help: each window shows the view it covered (q)." []
+  (let [over (:help-over @inbox)
+        h (handle-of help-buf)
+        covered (for [w (tern.core/windows) :when (= h (:buffer w))] [w (get over (:index w))])
+        back? (every? #(some-> (second %) handle-of) covered)]
+    (doseq [[w n] covered :when back?] (in-window w #(display! n)))
+    (swap! inbox dissoc :help-over)
+    (when h (tern.core/kill-buffer! h))
+    (if back? (redraw!) (t/run-command "utkik-inbox"))))
+
+(defcommand utkik-quit "Close the inbox's views; in the Tern `utkik inbox` started, quit it (q)." []
+  (if (standalone?)
+    ;; The :quit hook stops listening. A file opened from a thread and left
+    ;; unsaved asks first.
+    (t/ex! (if (some #(and (:dirty %) (not (:scratch %))) (tern.core/buffers)) "qa" "qa!"))
+    (do (unlisten!)
+        ;; Not listening, sync-pane! leaves panes alone, so the list's closes here.
+        (pair/sync! :utkik nil)
+        (doseq [n [list-buf thread-buf outline-buf compose-buf help-buf]] (when-let [h (handle-of n)] (tern.core/kill-buffer! h)))
+        (swap! inbox dissoc :composing :help-over)
+        (t/ex! "only")
+        (tern.core/status! ""))))
 
 (defn bind-keys! []
   (doseq [b [thread-buf outline-buf] [k c] inbox-keys] (t/bind! [:buffer b] k c))
   (doseq [[k c] list-keys] (t/bind! [:buffer list-buf] k c))
   (doseq [n (range 1 10) b [thread-buf outline-buf list-buf]] (t/bind! [:buffer b] (str n) (str "utkik-pick-" n)))
   (doseq [[k c] compose-keys] (t/bind! [:buffer compose-buf] k c))
+  (t/bind! [:buffer help-buf] "q" "utkik-help-quit")
   (t/bind! [:normal] "SPC o u" "utkik-inbox" "Utkik inbox"))
 
 ;;; Panes: the thread list in a Kaj pane of its own under the thread's
@@ -759,23 +870,28 @@
   Tern that shows utkik, when :panes is on; a varv Inbox's pane in the same
   Tern is left alone (pair/sync!)."
   []
-  (when (and (:panes @config) (frontend?) (pair/available?))
+  (when (and (panes?) (frontend?) (pair/available?))
     (pair/sync! :utkik (pane-rows))))
 
 (defn panes!
   "Whether the thread list shows in a Kaj pane of its own: true by default
-  under Kaj. In init.clj, (tern.mod.utkik/panes! false)."
+  under Kaj, whatever TERN_UTKIK_PANES says. In init.clj,
+  (tern.mod.utkik/panes! false)."
   [on]
   (swap! config assoc :panes (boolean on))
   (when-not on (pair/sync! :utkik nil)))
+
+(defn- after-command! []
+  (run-deferred!)
+  (follow-list!))
 
 (defn init! []
   (bind-keys!)
   ;; Closing the list's pane closes the view, as closing its window would.
   (t/add-hook! :pair-closed ::panes (fn [owner] (when (and (= :utkik owner) (frontend?)) (t/ex! "qa!"))))
   (t/every! ::panes 200 sync-pane!)
-  (t/add-hook! :after-command ::follow follow-list!)
-  (t/every! ::follow 150 follow-list!)
+  (t/add-hook! :after-command ::follow after-command!)
+  (t/every! ::follow 150 after-command!)
   (t/add-hook! :startup ::env start-from-env!)
   (t/add-hook! :quit ::listener unlisten!)
   (control/view-source! :utkik views open-view!))

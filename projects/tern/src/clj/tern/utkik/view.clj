@@ -102,6 +102,15 @@
 
 (defn- cut [s n] (let [s (str s)] (if (> (count s) n) (str (subs s 0 (max 0 (dec n))) "…") s)))
 
+(defn- cut-middle
+  "S in N columns with both its ends: crash:utkik and crash:varv-super
+  start alike, recurring:utkik and crash:utkik end alike."
+  [s n]
+  (if (<= (count s) n)
+    s
+    (let [tail (quot (dec n) 2)]
+      (str (subs s 0 (- n 1 tail)) "…" (subs s (- (count s) tail))))))
+
 ;; The thread list.
 
 (defn row-right
@@ -118,12 +127,14 @@
 
 (defn row-line
   "Thread T as one list line of WIDTH columns at NOW-MS: unseen dot, status,
-  source/executor tag, handle, title, open cards (2? decisions, 1t triage) and age."
+  source/executor tag, handle, title, open cards (2? decisions, 1t triage) and age.
+  A handle longer than the 8-column field (obs's crash:varv-super) takes up
+  to a quarter of WIDTH in its own row only."
   [t width now-ms]
   (let [right (row-right t now-ms)
         rw (max 4 (count right))
         prefix (str (if (:unread t) "•" " ") (get glyphs (kw (:status t)) "·") " "
-                    (format "%-7s" (source-tag (:source t) (:meta t))) " " (format "%-8s" (cut (handle-of t) 8)) " ")
+                    (format "%-7s" (source-tag (:source t) (:meta t))) " " (format "%-8s" (cut-middle (handle-of t) (max 8 (quot width 4)))) " ")
         tw (max 8 (- width (count prefix) 1 rw))]
     (str prefix (format (str "%-" tw "s") (cut (one-line (:title t)) tw)) " " (format (str "%" rw "s") right))))
 
@@ -162,6 +173,19 @@
                                        :when (seq ts)]
                                    (assoc sec :threads ts)))))))
 
+(defn filter-text
+  "DATA with only the threads whose handle, title or project holds QUERY,
+  case aside (all when QUERY is blank); sections left empty go."
+  [data query]
+  (let [q (str/lower-case (one-line query))]
+    (if (= "" q)
+      data
+      (let [hit? (fn [t] (some #(str/includes? (str/lower-case (one-line %)) q) [(handle-of t) (:title t) (:project t)]))]
+        (assoc data :sections (vec (for [sec (:sections data)
+                                         :let [ts (filterv hit? (:threads sec))]
+                                         :when (seq ts)]
+                                     (assoc sec :threads ts))))))))
+
 (def legend "● you  ◐ working  ✖ stuck  ✓ done  ◷ snoozed  · quiet  • new")
 
 (defn list-lines
@@ -189,10 +213,13 @@
   [data show-archived]
   (vec (for [t (rows data) :when (or show-archived (not= :archived (group (:bucket t))))] (:id t))))
 
+(defn- waiting? [t]
+  (or (= :needs-decision (:bucket t)) (= :on-you (kw (:status t))) (pos? (first (counts t)))))
+
 (defn waiting-ids
   "The threads of DATA that wait on a decision, in list order."
   [data]
-  (vec (for [t (rows data) :when (or (= :needs-decision (:bucket t)) (= :on-you (kw (:status t))) (pos? (first (counts t))))] (:id t))))
+  (vec (for [t (rows data) :when (waiting? t)] (:id t))))
 
 (def choose
   "The thread to select after a reload (tern.varv.view/choose)."
@@ -216,6 +243,23 @@
           (some? r) (some (fn [i] (when (= (one-line r) (option-label (opts (dec i)))) i)) (range 1 (inc (count opts))))
           :else nil)))
 
+(defn pick-card
+  "The short id of the card that picking an option in thread T means: the
+  card AT ([short-id kind], under the cursor) when it can be picked on,
+  else T's first that can, or nil. utkik refuses a pick on an approval or
+  triage card, and a card without options has nothing to pick."
+  [t at]
+  (let [ids (for [c (open-cards t) :when (and (#{:choice :draft} (or (kw (:kind c)) :choice)) (seq (:options c)))]
+              (str (:short-id c)))]
+    (or (some #{(first at)} ids) (first ids))))
+
+(defn- due-text
+  "When triage CARD is due, or nil. Cards from before :due was a date hold
+  :due true, which says nothing to a reader."
+  [{:keys [due due-at]}]
+  (cond (and (string? due) (not (str/blank? due))) (one-line due)
+        (number? due-at) (subs (str (java.time.Instant/ofEpochMilli due-at)) 0 10)))
+
 (defn- body-lines
   "Markdown TEXT under a heading of LEVEL, as Org lines wrapped to COLS."
   [text level cols]
@@ -238,8 +282,7 @@
                            [(str "   " (str/join "  " (remove nil? [(when rev (str "revision " rev)) (when ev (str "evidence " ev)) "A approve"])))])
                :triage [(str "   Why: " (if (str/blank? (str (:why card))) "—" (one-line (:why card)))
                              (when-let [s (:severity card)] (str "  severity " (name s)))
-                             (when-let [d (or (:due card) (some-> (:due-at card) (#(when (number? %) (subs (str (java.time.Instant/ofEpochMilli %)) 0 10)))))]
-                               (str " · due " d))
+                             (when-let [d (due-text card)] (str " · due " d))
                              "  a accept  d defer  x dismiss")]
                [])]
     (vec (concat [(str "** " (:short-id card) " " (one-line first-line) "  [" (name kind) "]")]
@@ -324,11 +367,56 @@
                  ["** Progress"]
                  (or (progress-lines t progress) ["   …"])))))
 
+(def outline-page
+  "How many threads of one group the outline shows at first, and how many
+  more each RET on the group's rest heading adds: a thread costs about a
+  millisecond to lay out, and an inbox holds a thousand."
+  50)
+
+(defn- group-title [g] (if (= :decide g) "NEEDS-DECISION" (str/upper-case (name g))))
+
+(defn outline-groups
+  "What the outline of DATA shows: a {:group :threads :hidden :limit} for
+  each list group, THREADS the first LIMIT with the waiting and unread ones
+  first, HIDDEN how many it leaves out. LIMITS {group n} is what RET asked
+  for; without it a group shows up to a page of what may need you: every
+  decision and active thread, the waiting and unread of the snoozed and
+  quiet, of the archived none unless SHOW-ARCHIVED. With ALL? (a search is
+  on) every group but the archived counts as such. The thread PIN always shows."
+  [data {:keys [limits pin show-archived all?]}]
+  (vec (for [ts (partition-by (comp group :bucket) (rows data))
+             :let [g (group (:bucket (first ts)))
+                   loud? (case g
+                           (:decide :active) (constantly true)
+                           :archived (constantly (boolean show-archived))
+                           (if all? (constantly true) #(or (:unread %) (waiting? %))))
+                   {loud true quiet false} (group-by (comp boolean loud?) ts)
+                   limit (or (get limits g) (min outline-page (count loud)))
+                   [head tail] (split-at limit (concat loud quiet))
+                   shown (into (vec head) (filter #(= pin (:id %))) (when pin tail))]]
+         {:group g :threads shown :hidden (- (count ts) (count shown)) :limit limit})))
+
+(defn- rest-line
+  "The heading that stands for a group's threads the outline leaves out."
+  [g hidden]
+  (str "* " (group-title g) " " hidden " more threads  "
+       (if (pos? hidden) (str "RET shows " (min outline-page hidden)) "RET hides them again")))
+
 (defn outline-lines
-  "Every thread of DATA, in list order, as one outline (gv)."
-  [data opts show-archived]
-  (vec (mapcat #(thread-lines % opts)
-               (filter #(or show-archived (not= :archived (group (:bucket %)))) (rows data)))))
+  "GROUPS (outline-groups) as one outline (gv): each group's threads, then a
+  heading for the rest when some are hidden, or were until LIMITS asked."
+  [groups {:keys [limits] :as opts}]
+  (vec (mapcat (fn [{:keys [group threads hidden]}]
+                 (concat (mapcat #(thread-lines % opts) threads)
+                         (when (or (pos? hidden) (get limits group)) [(rest-line group hidden)])))
+               groups)))
+
+(defn more-limits
+  "LIMITS after RET on GROUP's rest heading: a page more, or back to the
+  start once nothing is hidden."
+  [limits groups group]
+  (let [{:keys [hidden limit]} (some #(when (= group (:group %)) %) groups)]
+    (if (pos? (or hidden 0)) (assoc limits group (+ limit outline-page)) (dissoc limits group))))
 
 ;; RET: where a thread's :jump leads.
 
@@ -411,7 +499,10 @@
   source:handle, a card's short id, else its words."
   [level title]
   (let [title (str/replace (str title) #" …$" "")]
-    (cond (= 1 level) (if-let [[_ src h] (re-find #"^[A-Z-]+ \[([^\]]+)\] (\S+)" title)] (str src ":" h) title)
+    (cond (= 1 level) (if-let [[_ src h] (re-find #"^[A-Z-]+ \[([^\]]+)\] (\S+)" title)]
+                        (str src ":" h)
+                        ;; Without its count, so the heading keeps its name as threads come and go.
+                        (str/replace title #"^([A-Z-]+) \d+ more threads.*" "$1 more threads"))
           (and (= 2 level) (card-heading title)) (first (card-heading title))
           (str/starts-with? title "Last message") "Last message"
           :else title)))
@@ -462,6 +553,11 @@
                            (= 1 level) (and (not split?) (or (str/starts-with? title "ARCHIVED ") (not (carded key))))
                            :else false)]
            key))))
+
+(defn rest-group
+  "The group whose rest heading KEY names, or nil."
+  [key]
+  (some #(when (= key (str (group-title %) " more threads")) %) (keys group-order)))
 
 (defn key-at
   "The key of the heading at or above source line I."

@@ -589,7 +589,12 @@ fn pairDetach(args: []Value) E!Value {
     try arity(args, 1, "pair-detach!");
     sgtg2_backend.pair.deinit();
     term.detach();
-    if (args[0].isFix()) _ = std.os.linux.close(@intCast(args[0].fix()));
+    if (args[0].isFix()) {
+        const c: std.posix.fd_t = @intCast(args[0].fix());
+        // pair-conn! still polls C, which keeps the socket open past close.
+        _ = std.os.linux.shutdown(c, std.os.linux.SHUT.RDWR);
+        _ = std.os.linux.close(c);
+    }
     draw.invalidate();
     return .nil;
 }

@@ -6,7 +6,8 @@
   Checked through Kaj: the tab's pair pane and the rows it asked for, each
   pane's screen, keys typed in either pane going to that pane's window, C-j
   and C-k moving Kaj's focus between the panes (pair.focus, the tab's
-  pair_focus), and closing the bottom pane making Tern one pane again.
+  pair_focus), and closing the bottom pane, or the pair from Tern (:pair-stop), making Tern one
+  pane again.
 
   Run: snabb test/pair_e2e.clj [rel/tern]; exits 2 without kajdrive (KAJDRIVE,
   else ~/projects/kaj/drive). KAJ_BIN picks kaj."
@@ -82,6 +83,10 @@
           (kd/ctl k "pair.close" bottom)
           (wait "closing the bottom pane leaves one pane" #(= 0 (:pair_id (tab))))
           (wait "Tern draws every window in its own pane again" #(let [t (screen top)] (and (str/includes? t "beta 1") (str/includes? t "alpha 1"))))
+          (send top ":pair 8\r")
+          (when (wait "a second pair opens" #(and (pos? (:pair_id (tab))) (not (str/includes? (screen top) "alpha 1"))))
+            (send top ":pair-stop\r")
+            (wait "closing the pair from Tern closes its pane" #(= 0 (:pair_id (tab)))))
           (send top ":qa!\r")
           (wait "Tern quits" #(empty? (:tabs (kd/ctl-json k "status"))))))
       (finally (kd/stop! k) (fs/delete-tree d)))

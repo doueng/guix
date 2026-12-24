@@ -297,24 +297,27 @@
             :else (recur query sel cur)))))))
 
 (defn read-line*
-  "Reads a line of text in the popup; nil when cancelled."
+  "Reads a line of text in the popup; nil when cancelled. ON-CHANGE, when
+  given, gets the text each time an edit changes it, before the redraw."
   ([prompt] (read-line* prompt ""))
-  ([prompt initial]
-   (loop [s initial]
+  ([prompt initial] (read-line* prompt initial nil))
+  ([prompt initial on-change]
+   (loop [s initial seen initial]
+     (when (and on-change (not= s seen)) (on-change s))
      (tern.core/popup! (str prompt s "_") [] nil false)
      (tern.core/redraw)
      (let [k (tern.core/read-key -1)]
        (cond
-         (nil? k) (recur s)
+         (nil? k) (recur s s)
          (= k k-enter) (do (tern.core/popup! nil [] nil false) s)
          (or (= k k-esc) (= k k-cg)) (do (tern.core/popup! nil [] nil false) nil)
-         (k-del k) (recur (if (seq s) (subs s 0 (dec (count s))) s))
-         (= k k-cw) (recur (str/replace s #"\S*\s*$" ""))
-         (= k k-cu) (recur "")
-         (= k k-paste) (recur (str s (pasted)))
-         (= k (tern.core/parse-key "C-v")) (recur (str s (one-line (tern.core/register "+"))))
-         (char-key? k) (recur (str s (key-char k)))
-         :else (recur s))))))
+         (k-del k) (recur (if (seq s) (subs s 0 (dec (count s))) s) s)
+         (= k k-cw) (recur (str/replace s #"\S*\s*$" "") s)
+         (= k k-cu) (recur "" s)
+         (= k k-paste) (recur (str s (pasted)) s)
+         (= k (tern.core/parse-key "C-v")) (recur (str s (one-line (tern.core/register "+"))) s)
+         (char-key? k) (recur (str s (key-char k)) s)
+         :else (recur s s))))))
 
 ;; A tip: up to 10 lines at the cursor (hover), gone at the next key.
 

@@ -332,6 +332,13 @@ echo '== varv view (tern.varv.view: folds, transcripts, images, selection, a thr
 snabb -cp src/clj test/varv/view_test.clj
 echo '== inbox docs (tern.doc: the blocks SGTG v2 lays out say what each line of the varv and utkik views is, T712)'
 snabb -cp src/clj test/doc_test.clj
+echo '== utkik view (tern.utkik.view and client: list, search, cards, folds, the outline of 1000 threads)'
+snabb -cp src/clj test/utkik/view_test.clj
+echo '== utkik keys (T837: g? and q, the composer under a push, 1-9 on the right card, gv without a read, q in an editing Tern and in `utkik inbox`, TERN_UTKIK_PANES read when Tern starts)'
+utkik_dir=$(mktemp -d)
+UTKIK_DATA_DIR=$utkik_dir TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/utkik/keys_prop.clj")'
+TERN_UTKIK=inbox TERN_UTKIK_PANES=0 UTKIK_DATA_DIR=$utkik_dir TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/utkik/keys_prop.clj")'
+rm -rf "$utkik_dir"
 echo '== pair owner (T607: neither the varv Inbox nor utkik closes or resizes a pane the other opened; no flapping)'
 snabb -cp src/clj test/pair_owner_test.clj 500
 

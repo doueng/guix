@@ -88,8 +88,11 @@
                                                           (gen/hash-map :totalTokens (gen/one-of [gen/nat gen-word]))])]
                                (cond-> {} owner (assoc :owner owner) model (assoc :model model) effort (assoc :effort effort)
                                        mode (assoc :mode mode) usage (assoc :usage usage)))])
-            cwd (gen/one-of [(gen/return nil) (gen/fmap #(str "/w/" %) gen-word) gen-word])]
-    (cond-> {:id (str (name source) ":h" i) :handle (str (str/upper-case (subs (name source) 0 1)) i)
+            cwd (gen/one-of [(gen/return nil) (gen/elements ["/w/a" "/w/b"]) (gen/fmap #(str "/w/" %) gen-word) gen-word])
+            ;; obs names a thread kind:project, longer than the list's field.
+            obs (gen/one-of [(gen/return nil) (gen/elements ["recurring:varv-super" "crash:utkik"])])
+            project (gen/one-of [(gen/return nil) gen-word])]
+    (cond-> {:id (str (name source) ":h" i) :handle (str (or obs (str/upper-case (subs (name source) 0 1))) i) :project project
              :source source :bucket bucket :status status :title title :unread unread
              :updated-at (str (java.time.Instant/ofEpochMilli (- now-ms (* 1000 age-s))))
              :cards (vec (map-indexed (fn [j c] (assoc c :short-id (str (inc j)))) cards))}
@@ -186,7 +189,188 @@
                    (= nil (nth (iterate v/next-filter nil) (count v/filters))))))
           11))
 
+(deftest long-handles-stay-distinguishable
+  ;; Promise: two obs threads never look the same in the list, however
+  ;; narrow its pane: the handle keeps what kind of trouble it is and where.
+  ;; The vocabulary is fixed: obs's kinds and this repo's projects.
+  (holds? 150
+          (prop/for-all [hs (gen/set (gen/fmap (fn [[k p]] (str k ":" p))
+                                               (gen/tuple (gen/elements ["recurring" "crash" "oom" "failed-unit"])
+                                                          (gen/elements ["varv-super" "varv" "utkik" "tern" "segel" "second-brain"])))
+                                     {:min-elements 2 :max-elements 24})
+                         width (gen/choose 60 140)]
+            (let [row #(v/row-line {:id (str "obs:" %) :handle % :source :obs :status :stuck :title "same title"} width now-ms)]
+              (saw! :handle-cut (some #(< (quot width 4) (count %)) hs))
+              (and (= (count hs) (count (set (map row hs))))
+                   (every? #(= width (count (row %))) hs)
+                   (every? #(or (< (quot width 4) (count %)) (str/includes? (row %) %)) hs))))
+          13)
+  (reached? [:handle-cut]))
+
+(deftest search-keeps-exactly-the-matches
+  ;; Promise: searching for part of a thread's handle, title or project
+  ;; shows that thread in any case; everything shown matches; typing more
+  ;; never brings a thread back; an empty search shows all. Oracle: the text
+  ;; is cut from a thread that must then be found.
+  (holds? 200
+          (prop/for-all [data gen-data which gen/nat field (gen/elements [:handle :title :project])
+                         from gen/nat len (gen/choose 1 6) upper gen/boolean other gen-text]
+            (let [ts (vec (all-threads data))
+                  t (when (seq ts) (ts (mod which (count ts))))
+                  words (str/trim (str/replace (str (field t)) #"\s+" " "))
+                  a (if (= "" words) 0 (mod from (count words)))
+                  cut (subs words a (min (count words) (+ a len)))
+                  q ((if upper str/upper-case str/lower-case) cut)
+                  ids (fn [q] (set (map :id (all-threads (v/filter-text data q)))))
+                  low #(str/lower-case (str/replace (str %) #"\s+" " "))
+                  hit? (fn [q t] (some #(str/includes? (low (% t)) (low (str/trim q))) [:handle :title :project]))]
+              (saw! [:searched field] (and t (not (str/blank? q))))
+              (saw! :search-hides (< 0 (count (ids q)) (count ts)))
+              (and (= data (v/filter-text data nil) (v/filter-text data "  "))
+                   (or (nil? t) (contains? (ids q) (:id t)))
+                   (every? (fn [q] (= (ids q) (set (map :id (filter #(hit? q %) ts))))) [q other])
+                   (every? (ids q) (ids (str q other)))
+                   (not-any? #(empty? (:threads %)) (:sections (v/filter-text data (str "x" other)))))))
+          14)
+  (reached? [[:searched :handle] [:searched :title] [:searched :project] :search-hides]))
+
+;; Cards.
+
+(deftest picking-means-a-card-with-options
+  ;; Promise: 1-9 and . go to a card utkik lets you pick on (a choice or
+  ;; draft with options): the one under the cursor, else the thread's
+  ;; first. An approval above it does not take the key.
+  (holds? 200
+          (prop/for-all [data gen-data at gen/nat]
+            (every? (fn [t]
+                      (let [open (vec (filter #(#{:open :drafted :deferred} (:state %)) (:cards t)))
+                            ok? #(boolean (and (#{:choice :draft} (:kind %)) (seq (:options %))))
+                            under (when (seq open) (get open (mod at (inc (count open)))))
+                            got (v/pick-card t (when under [(:short-id under) (:kind under)]))]
+                        (saw! :approval-first (and (= :approval (:kind (first open))) (some ok? open)))
+                        (saw! :no-options-first (and (seq open) (not= :approval (:kind (first open))) (not (ok? (first open))) (some ok? open)))
+                        (saw! :pick-under-cursor (and under (ok? under) (not= under (first (filter ok? open)))))
+                        (cond (and under (ok? under)) (= got (:short-id under))
+                              (some ok? open) (= got (:short-id (first (filter ok? open))))
+                              :else (nil? got))))
+                    (all-threads data)))
+          15)
+  (reached? [:approval-first :no-options-first :pick-under-cursor]))
+
+(deftest due-is-a-date-or-absent
+  ;; Promise: a triage card says when it is due only when it knows: cards
+  ;; stored with the old boolean :due show no due, or their :due-at's day.
+  (holds? 150
+          (prop/for-all [due (gen/elements [::none nil true true false "" "  " "tomorrow" "2027-01-02"])
+                         day (gen/one-of [(gen/return nil) (gen/choose 0 20000)])
+                         ms (gen/choose 0 86399999)]
+            (let [card (cond-> {:short-id "1" :kind :triage :state :open :text "Q" :why "w"}
+                         (not= ::none due) (assoc :due due)
+                         day (assoc :due-at (+ ms (* 86400000 day))))
+                  shown (some #(second (re-find #" · due (.*?)  a accept" %)) (v/card-lines card 72))]
+              (saw! :legacy-due (true? due))
+              (saw! :legacy-due-dated (and (true? due) day))
+              (= shown (cond (#{"tomorrow" "2027-01-02"} due) due
+                             day (str (java.time.LocalDate/ofEpochDay day))))))
+          16)
+  (reached? [:legacy-due :legacy-due-dated]))
+
+;; The outline of a large inbox.
+
+(def groups-order [:needs-decision :active :snoozed :quiet :archived])
+
+(def gen-crowd
+  "An inbox of up to 1000 bare threads: a share of buckets, unread and
+  on-you threads per case, sizes around the outline's page and large."
+  (gen/let [n (gen/frequency [[2 (gen/elements [0 1 (dec v/outline-page) v/outline-page (inc v/outline-page)])]
+                              [1 (gen/choose 0 400)] [3 (gen/return 1000)]])
+            buckets (gen/one-of [(gen/return groups-order) (gen/vector (gen/elements groups-order) 1 5)])
+            unread-in (gen/elements [1 2 7 5000])
+            on-you-in (gen/elements [1 9 5000])
+            salt (gen/choose 0 1000)]
+    {:sections [{:bucket :active
+                 :threads (vec (for [i (range n) :let [k (+ salt (* 7919 i))]]
+                                 {:id (str "varv:T" i) :handle (str "T" i) :source :varv :title "t" :cards []
+                                  :bucket (buckets (mod (quot k 3) (count buckets)))
+                                  :unread (zero? (mod k unread-in))
+                                  :status (if (zero? (mod (quot k 5) on-you-in)) :on-you :quiet)}))}]}))
+
+(defn- outline-shows
+  "The outline's thread ids and {group threads-left-out}, read back from its lines."
+  [groups limits]
+  (let [lines (v/outline-lines groups {:now now-ms :cols 80 :limits limits})
+        ki (v/key-index (mapcat :threads groups))
+        tops (filter #(= 1 (:level %)) (v/outline lines))]
+    {:ids (vec (keep #(ki (:key %)) tops))
+     :rest (into {} (keep (fn [h] (when-let [g (v/rest-group (:key h))]
+                                    [g (parse-long (second (re-find #"^\* [A-Z-]+ (\d+) more" (nth lines (:line h)))))])))
+                 tops)
+     :headings (count tops)}))
+
+(deftest outline-stays-small-and-hides-nothing-silently
+  ;; Promise: gv lays out at most a page of threads per group, however many
+  ;; there are; what may need you comes first, each group says how many it
+  ;; leaves out, the selected thread always shows, and RET on that heading
+  ;; reaches every thread a page at a time, then folds them away again.
+  (holds? 25
+          (prop/for-all [data gen-crowd pick (gen/choose 0 999)]
+            (let [ts (all-threads data)
+                  by-group (group-by #(v/group (:bucket %)) ts)
+                  pin (when (seq ts) (:id (nth ts (mod pick (count ts)))))
+                  at (fn [limits] (v/outline-groups data {:limits limits :pin pin}))
+                  first-look (outline-shows (at nil) nil)
+                  shown (set (:ids first-look))
+                  loud? #(or (#{:needs-decision :active} (:bucket %))
+                             (and (not= :archived (:bucket %)) (or (:unread %) (= :on-you (:status %)))))
+                  hidden (fn [g l] (some #(when (= g (:group %)) (:hidden %)) (at l)))
+                  walk (fn [g] (map #(hidden g %) (iterate #(v/more-limits % (at %) g) {})))]
+              (saw! :thousand (= 1000 (count ts)))
+              (saw! :page-overflows (some (fn [[_ g]] (< v/outline-page (count (filter loud? g)))) by-group))
+              (saw! :quiet-hidden (some #(and (= :quiet (:bucket %)) (not (loud? %))) ts))
+              (saw! :pin-past-page (and pin (not (contains? (set (:ids (outline-shows (v/outline-groups data {}) nil))) pin))))
+              (and (or (nil? pin) (contains? shown pin))
+                   (every? (fn [[g gts]]
+                             (let [in (filter (comp shown :id) gts)
+                                   loud (filter loud? gts)
+                                   steps (inc (quot (count gts) v/outline-page))
+                                   left (take (+ 2 steps) (walk g))]
+                               (and (= (count (remove (comp shown :id) gts)) (get (:rest first-look) g 0))
+                                    (<= (count in) (inc v/outline-page))
+                                    (if (<= (count loud) v/outline-page)
+                                      (= (set (map :id loud)) (disj (set (map :id in)) (when-not (some #(= pin (:id %)) loud) pin)))
+                                      (every? #(or (loud? %) (= pin (:id %))) in))
+                                    (some zero? left)
+                                    (every? (fn [[a b]] (or (zero? a) (and (< b a) (<= (- a b) (inc v/outline-page))))) (partition 2 1 left)))))
+                           by-group))))
+          17)
+  (reached? [:thousand :page-overflows :quiet-hidden :pin-past-page]))
+
+(deftest rest-headings-collapse-again
+  ;; Promise: RET on a rest heading with nothing left to show puts the
+  ;; group back as it was first.
+  (holds? 25
+          (prop/for-all [data gen-crowd g (gen/elements [:decide :active :snoozed :quiet :archived])]
+            (let [look #(outline-shows (v/outline-groups data {:limits %}) %)
+                  hidden (fn [l] (or (some #(when (= g (:group %)) (:hidden %)) (v/outline-groups data {:limits l})) 0))
+                  open (->> (iterate #(v/more-limits % (v/outline-groups data {:limits %}) g) {})
+                            (drop-while (comp pos? hidden))
+                            first)]
+              (saw! :opened (seq open))
+              (or (empty? open)
+                  (and (= 0 (get (:rest (look open)) g))
+                       (= (look nil) (look (v/more-limits open (v/outline-groups data {:limits open}) g)))))))
+          18)
+  (reached? [:opened]))
+
 ;; A thread's outline, read back.
+
+(def all-limits "Every group whole." (zipmap [:decide :active :snoozed :quiet :archived] (repeat 100000)))
+
+(defn- whole-outline
+  "[threads lines]: every thread of DATA in the outline's order, and the outline."
+  [data cols]
+  (let [groups (v/outline-groups data {:limits all-limits})]
+    [(mapcat :threads groups) (v/outline-lines groups {:now now-ms :cols cols})]))
 
 (defn- card-lines-of
   "[short-id kind first-line end] of each open card, by reading the outline."
@@ -200,16 +384,16 @@
   ;; shows exactly the live cards. Round trip: data -> lines -> outline.
   (holds? 150
           (prop/for-all [data gen-data cols (gen/choose 40 100)]
-            (let [ts (v/rows data)
+            (let [[ts lines] (whole-outline data cols)
                   ki (v/key-index ts)
-                  lines (v/outline-lines data {:now now-ms :cols cols} true)
                   thread-of-line (vec (mapcat (fn [t] (repeat (count (v/thread-lines t {:now now-ms :cols cols})) (:id t))) ts))
                   cards (mapcat v/open-cards ts)]
               (saw! :long-source (some #(< 5 (count (name (:source %)))) ts))
               (saw! :picked-is-recommended (some #(and (:recommended %) (= (:recommended %) (get-in % [:draft :option]))) cards))
               (saw! :every-card-kind (= #{:choice :approval :triage :draft} (set (map :kind cards))))
               (saw! :hidden-card (some #(#{:resolved :dismissed} (:state %)) (mapcat :cards ts)))
-              (and (= (count lines) (count thread-of-line))
+              (and (= (set (map :id (all-threads data))) (set (map :id ts)))
+                   (= (count lines) (count thread-of-line))
                    ;; distinct threads keep distinct keys, so headings lead back
                    (= (count ts) (count ki))
                    (every? (fn [i] (= (thread-of-line i) (ki (v/thread-at lines i)))) (range (count lines)))
@@ -244,7 +428,7 @@
   ;; source line in order.
   (holds? 120
           (prop/for-all [data gen-data split gen/boolean pick (gen/vector gen/boolean 0 40)]
-            (let [lines (v/outline-lines data {:now now-ms :cols 72} true)
+            (let [[_ lines] (whole-outline data 72)
                   o (v/outline lines)
                   folded (set (concat (map :key (keep-indexed (fn [i h] (when (get pick i) h)) o))
                                       (v/default-folds lines split)))
