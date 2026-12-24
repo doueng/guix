@@ -311,6 +311,11 @@
                     (cond-> {:id tid :work-state (if (= "cancelled" stop) :cancelled :idle) :trouble nil}
                       text (assoc :preview (clean-line text 160) :final text :final-from "agy")
                       usage (assoc :meta (meta-with h tid {:usage usage})))))
+     (when usage
+       (let [tok (+ (long (or (:inputTokens usage) (:input_tokens usage) 0))
+                    (long (or (:outputTokens usage) (:output_tokens usage) 0)))]
+         (when (pos? tok)
+           (commit! h :record-usage! {:provider :agy :tokens tok :thread tid}))))
      (when-let [aid (:assignment att)]
        (commit! h :assignment-ended!
                 {:assignment aid
@@ -603,16 +608,24 @@
               "  utkik propose-plan " ticket " " spec-path " \"<one-line summary>\""))
        "\nDo not delegate unapproved architectural changes to Opus."))
 
-(defn- assign-neon! [ctx {:keys [ticket assignment project] :as decision}]
+(defn- assign-neon! [ctx {:keys [ticket assignment project reason] :as decision}]
   (let [h (or (handle-of ctx) (throw (ex-info "the agy connector is not running" {:error :unavailable})))
-        model (or (get-in ctx [:options :agy :neon-model]) (:neon-model (:ok ((:call ctx) :policy {}))))
+        pol (:ok ((:call ctx) :policy {}))
+        model (or (get-in ctx [:options :agy :neon-model])
+                  (:model decision)
+                  (if reason (:escalation-model pol) (:neon-model pol)))
+        effort (or (get-in ctx [:options :agy :neon-effort])
+                   (:effort decision)
+                   (if reason (:escalation-effort pol) (:neon-effort pol)))
         cwd (resolve-project-cwd ctx project)
         client (client! h)
         sid (:sessionId (agy-acp/call! client "session/new" {:cwd cwd :mcpServers []} 60000))]
     (when-not (string? sid) (throw (ex-info "agy acp: session/new gave no sessionId" {:error :failed})))
     (swap! (:state h) assoc-in [:attached sid] {:last (now-ms) :ticket ticket :assignment assignment})
-    (when model
+    (when-not (str/blank? (str model))
       (agy-acp/call! client "session/set_config_option" {:sessionId sid :configId "model" :value (str model)} 20000))
+    (when-not (str/blank? (str effort))
+      (agy-acp/call! client "session/set_config_option" {:sessionId sid :configId "thought_level" :value (str effort)} 20000))
     (prompt! h client sid (architect-prompt decision))
     [{:command :assignment-started!
       :args {:assignment assignment

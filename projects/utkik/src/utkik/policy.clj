@@ -43,7 +43,21 @@
   []
   {:accept-mode :observe
    :spec-dir (default-spec-dir)
+   :neon-model "Gemini Neon (Medium)"
+   :neon-effort "medium"
+   :escalation-model "Gemini Neon (High)"
+   :escalation-effort "high"
    :jev {:threshold 0.75}
+   :varv {:trivial {:workflow :quick :model "claude/claude-sonnet-5-5"}
+          :small-project {:workflow :quick :model "claude/claude-sonnet-5-5"}
+          :implementation {:workflow :change :model "claude/claude-opus-5-6"}}
+   :budget {:daily-claude-teq 45000000
+            :daily-agy-tokens 25000000
+            :downgrade-at 0.70
+            :pause-inferred-at 0.85
+            :downgrade-varv-model "claude/claude-sonnet-5-5"
+            :downgrade-neon-model "Gemini Neon (Low)"
+            :downgrade-neon-effort "low"}
    :sources {:tern  {:listening true :allowed-actors #{:owner}}
              :cli   {:listening true :allowed-actors #{:owner}}
              :phone {:listening true :allowed-actors #{:owner}}
@@ -56,6 +70,8 @@
             :severities #{:high :medium}
             :tier :small-project
             :workflow :investigation
+            :model "claude/claude-sonnet-5-5"
+            :cooldown-minutes 120
             :project "guix"
             :description "Investigate high/medium obs laptop anomalies (crash loops, runaway daemons, critical disk); propose fix for approval."}]
    :projects {"guix" {:tier :big-design :repo "~/guix"}
@@ -166,6 +182,39 @@
     (let [root (str (fs/normalize (fs/absolutize (fs/expand-home (or (:spec-dir policy) (default-spec-dir))))))
           p (str (fs/normalize (fs/absolutize (fs/expand-home (str path)))))]
       (or (= p root) (str/starts-with? p (str root "/"))))))
+
+(defn neon-dispatch-opts
+  "Model and effort for a Gemini Neon assignment under POLICY and BUDGET.
+  Escalations from an Opus implementer keep the stronger escalation model;
+  ordinary design work steps down when the agy budget is throttled."
+  [policy escalation? budget]
+  (let [b (:budget policy)]
+    (cond
+      escalation?
+      {:model (or (:escalation-model policy) (:neon-model policy))
+       :effort (or (:escalation-effort policy) (:neon-effort policy))}
+      (:downgrade-agy? budget)
+      {:model (or (:downgrade-neon-model b) (:neon-model policy))
+       :effort (or (:downgrade-neon-effort b) "low")}
+      :else
+      {:model (:neon-model policy)
+       :effort (:neon-effort policy)})))
+
+(defn varv-dispatch-opts
+  "Workflow and model for a varv Worker assignment under POLICY, TIER, OPTS
+  (:workflow :model :size) and BUDGET. Steps down to :downgrade-varv-model
+  when the Claude budget is throttled unless an explicit model is already
+  the downgrade model."
+  [policy tier {:keys [workflow model size]} budget]
+  (let [tier-key (if (and (= :small-project tier) (= :trivial size)) :trivial tier)
+        defaults (get-in policy [:varv tier-key])
+        wf (or workflow (:workflow defaults) (if (= :small-project tier) :quick :change))
+        m (or model (:model defaults))
+        m (if (:downgrade-varv? budget)
+            (or (get-in policy [:budget :downgrade-varv-model]) m)
+            m)]
+    (cond-> {:workflow wf}
+      m (assoc :model m))))
 
 (defn revalidate-mandate
   "Whether MANDATE still holds under current POLICY (DeepSeek 002-authorization

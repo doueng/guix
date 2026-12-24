@@ -11,7 +11,9 @@
   (:import [java.time Instant LocalDate LocalTime ZoneId ZonedDateTime DayOfWeek]
            [java.time.temporal TemporalAdjusters]))
 
-(def empty-state {:threads {} :cards {} :messages {} :tickets {} :assignments {} :triggers {} :last-seq 0})
+(def empty-state {:threads {} :cards {} :messages {} :tickets {} :assignments {} :triggers {} :usage [] :last-seq 0})
+
+(declare budget-status open-ticket?)
 
 (def thread-fields
   [:id :source :external-id :handle :title :preview :project :jump :work-state :trouble
@@ -45,7 +47,7 @@
   file's), and the flags :milestone, :archive and :read, which stamp the thread
   with the event's own seq."
   [state {:keys [seq thread data]}]
-  (let [{:keys [thread-fields card message milestone archive read ticket assignment trigger accept-mode]} data]
+  (let [{:keys [thread-fields card message milestone archive read ticket assignment trigger usage accept-mode]} data]
     (cond-> (assoc state :last-seq seq)
       thread-fields (update-in [:threads thread] merge thread-fields)
       message (update-in [:messages thread] (fnil conj []) (assoc message :seq seq))
@@ -53,6 +55,8 @@
       ticket (assoc-in [:tickets (:id ticket)] (assoc ticket :seq seq))
       assignment (assoc-in [:assignments (:id assignment)] (assoc assignment :seq seq))
       trigger (assoc-in [:triggers (:id trigger)] (assoc trigger :seq seq))
+      usage (update :usage (fn [xs] (let [v (conj (or xs []) (assoc usage :seq seq))]
+                                      (if (> (count v) 2000) (subvec v (- (count v) 2000)) v))))
       accept-mode (assoc :accept-mode accept-mode)
       milestone (assoc-in [:threads thread :milestone-seq] seq)
       archive (assoc-in [:threads thread :archived-at] seq)
@@ -483,11 +487,14 @@
             obs-trig (get-in card [:stale-meta :trigger])]
         (if (and (= :accept action) obs-trig)
           (let [pol (or (:policy args) (policy/load-policy))
+                budget (budget-status state pol now-ms)
                 rule-id (first (get-in card [:stale-meta :matched-rules]))
                 rule (when rule-id (policy/rule-by-id pol rule-id))
                 project (or (:project t) (:project rule) "guix")
                 tier (or (:tier rule) :small-project)
-                wf (or (:workflow rule) :investigation)
+                vopts (policy/varv-dispatch-opts pol tier {:workflow (or (:workflow rule) :investigation)
+                                                           :model (:model rule)} budget)
+                wf (:workflow vopts)
                 uid (next-ticket-id state)
                 utid (ticket-thread-id uid)
                 title (or (:text card) (:title t) uid)
@@ -504,6 +511,7 @@
                          :design-approved false
                          :scope {:project project :trigger obs-trig :origin-source (:source t)}}
                 ticket0 {:id uid :thread utid :title title :project project :trigger obs-trig
+                         :signature (when (= :obs (:source t)) (:external-id t))
                          :phase :intake :mandate mandate :children [] :created-at (iso now-ms) :updated-at (iso now-ms)}
                 role (if (= :big-design tier) :neon-architect :opus-implementer)
                 ev-kind (if (= :big-design tier) :start-design :start-impl)
@@ -515,14 +523,18 @@
                 up (upsert-thread state now-ms {:id utid :handle uid :title title :project project
                                                 :work-state :queued :preview (first-line brief)
                                                 :meta {:ticket {:id uid :tier tier :phase next-phase :executor (:executor asgn)
-                                                                :workflow wf}}})]
+                                                                :workflow wf}}})
+                nopts (when (= :big-design tier) (policy/neon-dispatch-opts pol false budget))]
             {:events (vec (concat [(card-event now-ms action resolved-card)
                                    (event :ticket-created utid {:ticket ticket})
                                    (event :assignment-queued utid {:assignment asgn})]
                                   (:events up)))
              :result (assoc (card-result resolved-card) :ticket uid :assignment (:id asgn))
-             :outbound (decision :assign utid nil :source (:executor asgn) :ticket uid :assignment (:id asgn)
-                                 :role role :tier tier :project project :workflow wf :text brief)})
+             :outbound (apply decision :assign utid nil
+                              (concat [:source (:executor asgn) :ticket uid :assignment (:id asgn)
+                                       :role role :tier tier :project project :workflow wf :text brief]
+                                      (when-let [m (or (:model nopts) (:model vopts))] [:model m])
+                                      (when-let [e (:effort nopts)] [:effort e])))})
           {:events [(card-event now-ms action card)]
            :result (card-result card)
            :outbound (decision action tid card)}))
@@ -641,6 +653,49 @@
      :state :pending
      :created-at (iso now-ms)}))
 
+(def ^:private day-ms (* 24 60 60 1000))
+
+(defn budget-status
+  "Rolling 24-hour token usage across Claude (varv) and Gemini (agy) against
+  POLICY's :budget thresholds, returning downgrade and inferred-pause flags."
+  [state pol now-ms]
+  (let [b (:budget pol)
+        cutoff (- (long now-ms) day-ms)
+        recent (filter #(>= (long (:at-ms % 0)) cutoff) (:usage state))
+        claude-teq (reduce + 0.0 (keep #(when (= :claude (:provider %)) (double (or (:teq %) (:tokens %) 0))) recent))
+        agy-tokens (reduce + 0.0 (keep #(when (= :agy (:provider %)) (double (or (:tokens %) 0))) recent))
+        claude-cap (double (or (:daily-claude-teq b) 0))
+        agy-cap (double (or (:daily-agy-tokens b) 0))
+        c-ratio (if (pos? claude-cap) (/ claude-teq claude-cap) 0.0)
+        a-ratio (if (pos? agy-cap) (/ agy-tokens agy-cap) 0.0)
+        down-at (double (or (:downgrade-at b) 0.70))
+        pause-at (double (or (:pause-inferred-at b) 0.85))]
+    {:claude-teq (long claude-teq)
+     :agy-tokens (long agy-tokens)
+     :daily-claude-teq (long claude-cap)
+     :daily-agy-tokens (long agy-cap)
+     :claude-ratio c-ratio
+     :agy-ratio a-ratio
+     :downgrade-varv? (and (pos? claude-cap) (>= c-ratio down-at))
+     :downgrade-agy? (and (pos? agy-cap) (>= a-ratio down-at))
+     :pause-inferred? (or (and (pos? claude-cap) (>= c-ratio pause-at))
+                          (and (pos? agy-cap) (>= a-ratio pause-at)))}))
+
+(defn- inferred-throttle-reason
+  "Why an inferred trigger with SIGNATURE under RULE should be throttled at
+  NOW-MS (:active-ticket or :cooldown), or nil when it may admit."
+  [state rule signature now-ms]
+  (when-not (str/blank? (str signature))
+    (or (when (some #(and (= signature (:signature %)) (open-ticket? %)) (vals (:tickets state)))
+          :active-ticket)
+        (when-let [mins (:cooldown-minutes rule)]
+          (let [cutoff (- (long now-ms) (* 60000 (long mins)))]
+            (when (some #(and (= :admit-inferred (:verdict %))
+                              (= signature (:signature %))
+                              (some-> (:at-ms %) (>= cutoff)))
+                        (vals (:triggers state)))
+              :cooldown))))))
+
 (defn- decide-ingest [state now-ms args]
   (let [pol (or (:policy args) (policy/load-policy))
         trig-id (or (some-> (:id args) str not-empty)
@@ -657,23 +712,43 @@
                       (not-empty (first-line (jev/strip-inline-tags text)))
                       (first-line text))
             matched-rules (if explicit? [] (policy/match-rules pol args))
-            verdict (core/admit-trigger {:source-listening (policy/source-listening? pol source)
-                                         :actor-allowed (policy/actor-allowed? pol source actor)
-                                         :is-explicit explicit?
-                                         :accept-mode (:accept-mode pol)
-                                         :has-matching-rule (boolean (seq matched-rules))})
-            base-trig {:id trig-id :source source :actor actor :kind kind
-                       :verdict verdict :policy-ver (:policy-ver pol)
-                       :matched-rules matched-rules :at (iso now-ms)}]
-        (case verdict
-          :reject
+            budget (budget-status state pol now-ms)
+            raw-verdict (core/admit-trigger {:source-listening (policy/source-listening? pol source)
+                                             :actor-allowed (policy/actor-allowed? pol source actor)
+                                             :is-explicit explicit?
+                                             :accept-mode (:accept-mode pol)
+                                             :has-matching-rule (boolean (seq matched-rules))})
+            ;; When daily budget crosses pause-inferred-at, degrade auto-inferred work to observe-only.
+            verdict (if (and (= :admit-inferred raw-verdict) (:pause-inferred? budget))
+                      :observe-only
+                      raw-verdict)
+            rule (when-let [rid (first matched-rules)] (policy/rule-by-id pol rid))
+            signature (not-empty (str (:signature args)))
+            throttle (when (= :admit-inferred verdict)
+                       (inferred-throttle-reason state rule signature now-ms))
+            base-trig (cond-> {:id trig-id :source source :actor actor :kind kind
+                               :verdict (if throttle :throttled verdict)
+                               :policy-ver (:policy-ver pol)
+                               :matched-rules matched-rules :at (iso now-ms) :at-ms now-ms}
+                        signature (assoc :signature signature)
+                        throttle (assoc :throttle-reason throttle)
+                        (and (= :admit-inferred raw-verdict) (:pause-inferred? budget)) (assoc :budget-paused true))]
+        (cond
+          throttle
+          {:events [(event :trigger-throttled nil {:trigger base-trig})]
+           :result base-trig}
+
+          (= :reject verdict)
           {:events [(event :trigger-rejected nil {:trigger base-trig})]
            :result base-trig}
 
-          :observe-only
-          (let [ext (or (not-empty (:signature args)) trig-id)
+          (= :observe-only verdict)
+          (let [ext (or signature trig-id)
                 tid (thread-id source ext)
-                rule-desc (str (str/join ", " (map name matched-rules)) " (observe mode: would accept)")
+                rule-desc (str (str/join ", " (map name matched-rules))
+                               (if (:budget-paused base-trig)
+                                 " (budget pause: observe only)"
+                                 " (observe mode: would accept)"))
                 mine (filter #(get-in % [:stale-meta :trigger]) (thread-cards state tid))
                 ;; A signature keeps one card. Cards from before that have numbers.
                 card (or (first (filter live? mine)) (some #(when (= "obs" (:short-id %)) %) mine))
@@ -700,9 +775,8 @@
                                   (:events card-up)))
              :result trig})
 
-          (:admit-explicit :admit-inferred)
-          (let [rule (when-let [rid (first matched-rules)] (policy/rule-by-id pol rid))
-                project (or (:project args) (:project rule))
+          :else
+          (let [project (or (:project args) (:project rule))
                 tags (jev/parse-inline-tags text)
                 jev-res (:jev args)
                 tier (if (and (= :admit-inferred verdict) (:tier rule))
@@ -725,9 +799,10 @@
                          :status :active
                          :design-approved false
                          :scope (cond-> {:project project} spec-path (assoc :spec-path spec-path))}
-                ticket0 {:id uid :thread tid :title title :project project :trigger trig-id
-                         :phase :intake :mandate mandate :children [] :created-at (iso now-ms)
-                         :updated-at (iso now-ms)}
+                ticket0 (cond-> {:id uid :thread tid :title title :project project :trigger trig-id
+                                 :phase :intake :mandate mandate :children [] :created-at (iso now-ms)
+                                 :updated-at (iso now-ms)}
+                          signature (assoc :signature signature))
                 role (if (= :big-design tier) :neon-architect :opus-implementer)
                 ev-kind (if (= :big-design tier) :start-design :start-impl)
                 next-phase (step-ticket! ticket0 ev-kind true)
@@ -735,24 +810,36 @@
                 assignment (make-assignment state now-ms ticket0 role nil text)
                 ticket (assoc ticket0 :phase next-phase :active-assignment (:id assignment))
                 trig (assoc base-trig :ticket uid :thread tid :tier tier :assignment (:id assignment))
+                nopts (when (= :big-design tier) (policy/neon-dispatch-opts pol false budget))
+                vopts (when (not= :big-design tier)
+                        (policy/varv-dispatch-opts pol tier
+                                                   {:workflow (or (:workflow args) (:workflow rule))
+                                                    :model (or (:model args) (:model rule))
+                                                    :size (if (:explicit-quick tags) :trivial (:size jev-res))}
+                                                   budget))
                 up (upsert-thread state now-ms {:id tid :handle uid :title title :project project
                                                 :work-state :queued :preview (first-line text)
-                                                :meta {:ticket {:id uid :tier tier :phase next-phase :executor (:executor assignment)}}})]
+                                                :meta {:ticket (cond-> {:id uid :tier tier :phase next-phase :executor (:executor assignment)}
+                                                                 (:workflow vopts) (assoc :workflow (:workflow vopts))
+                                                                 (or (:model nopts) (:model vopts)) (assoc :model (or (:model nopts) (:model vopts))))}})]
             {:events (vec (concat [(event :trigger-admitted tid {:trigger trig})
                                    (event :ticket-created tid {:ticket ticket})
                                    (event :assignment-queued tid {:assignment assignment})]
                                   (:events up)
                                   [(message-event now-ms tid {:text text :from (if explicit? :owner :them) :milestone true})]))
              :result trig
-             :outbound (decision :assign tid nil
-                                 :source (:executor assignment)
-                                 :ticket uid
-                                 :assignment (:id assignment)
-                                 :role role
-                                 :tier tier
-                                 :project project
-                                 :spec-path spec-path
-                                 :text text)}))))))
+             :outbound (apply decision :assign tid nil
+                              (concat [:source (:executor assignment)
+                                       :ticket uid
+                                       :assignment (:id assignment)
+                                       :role role
+                                       :tier tier
+                                       :project project
+                                       :spec-path spec-path
+                                       :text text]
+                                      (when-let [wf (:workflow vopts)] [:workflow wf])
+                                      (when-let [m (or (:model nopts) (:model vopts))] [:model m])
+                                      (when-let [e (:effort nopts)] [:effort e])))}))))))
 
 (defn- decide-propose-plan [state now-ms args]
   (let [pol (or (:policy args) (policy/load-policy))
@@ -803,6 +890,7 @@
                (assoc-in [:mandate :design-approved] true)
                (assoc-in [:mandate :scope :spec-sha] sha))
         _ (check-dispatch! t' :opus-implementer sha pol)
+        budget (budget-status state pol now-ms)
         child-specs (or (seq (:children proposed)) [{:title (:title t) :brief (:summary proposed) :project (:project t)}])
         {:keys [st events outbounds child-ids]}
         (reduce (fn [{:keys [st events outbounds child-ids]} [i c]]
@@ -811,6 +899,8 @@
                         ctitle (or (:title c) (str (:title t) " part " (inc i)))
                         cproj (or (:project c) (:project t))
                         cbrief (or (:brief c) (:summary proposed) ctitle)
+                        vopts (policy/varv-dispatch-opts pol :implementation
+                                                         {:workflow (:workflow c) :model (:model c)} budget)
                         cmandate (-> (:mandate t')
                                      (assoc :tier :implementation :design-approved true)
                                      (assoc-in [:scope :project] cproj)
@@ -822,14 +912,19 @@
                         cticket (assoc cticket :active-assignment (:id asgn))
                         up (upsert-thread st now-ms {:id ctid :handle cid :title ctitle :project cproj
                                                      :work-state :queued :preview (first-line cbrief)
-                                                     :meta {:ticket {:id cid :parent (:id t) :tier :implementation
-                                                                     :phase :implementing :executor :varv :spec-sha sha}}})
+                                                     :meta {:ticket (cond-> {:id cid :parent (:id t) :tier :implementation
+                                                                             :phase :implementing :executor :varv :spec-sha sha}
+                                                                      (:workflow vopts) (assoc :workflow (:workflow vopts))
+                                                                      (:model vopts) (assoc :model (:model vopts)))}})
                         evs (vec (concat [(event :ticket-created ctid {:ticket cticket})
                                           (event :assignment-queued ctid {:assignment asgn})]
                                          (:events up)))
-                        out (decision :assign ctid nil :source :varv :ticket cid :parent (:id t)
-                                      :assignment (:id asgn) :role :opus-implementer :tier :implementation
-                                      :project cproj :spec-path (:path proposed) :spec-sha sha :text cbrief)]
+                        out (apply decision :assign ctid nil
+                                   (concat [:source :varv :ticket cid :parent (:id t)
+                                            :assignment (:id asgn) :role :opus-implementer :tier :implementation
+                                            :project cproj :spec-path (:path proposed) :spec-sha sha :text cbrief
+                                            :workflow (:workflow vopts)]
+                                           (when-let [m (:model vopts)] [:model m])))]
                     {:st (fold-all st evs)
                      :events (into events evs)
                      :outbounds (conj outbounds out)
@@ -885,15 +980,19 @@
                (assoc-in [:mandate :design-approved] false))
         _ (check-dispatch! t' :neon-architect (get-in t' [:mandate :scope :spec-sha]) pol)
         asgn (make-assignment state now-ms t' :neon-architect (get-in t' [:mandate :scope :spec-sha]) reason)
-        t'' (assoc t' :active-assignment (:id asgn))]
+        t'' (assoc t' :active-assignment (:id asgn))
+        nopts (policy/neon-dispatch-opts pol true (budget-status state pol now-ms))]
     {:events [(event :design-escalated tid {:ticket t''
                                             :assignment asgn
                                             :thread-fields {:work-state :working :trouble nil :updated-at (iso now-ms)
                                                             :meta {:ticket {:id (:id t) :phase next-phase :executor :agy}}}})
               (message-event now-ms tid {:text (str "Design gap escalated to Neon: " reason) :from :them :milestone true})]
      :result {:ticket (:id t) :phase next-phase :assignment (:id asgn)}
-     :outbound (decision :assign tid nil :source :agy :ticket (:id t) :assignment (:id asgn)
-                         :role :neon-architect :reason reason :evidence (:evidence args) :text reason)}))
+     :outbound (apply decision :assign tid nil
+                      (concat [:source :agy :ticket (:id t) :assignment (:id asgn)
+                               :role :neon-architect :reason reason :evidence (:evidence args) :text reason]
+                              (when-let [m (:model nopts)] [:model m])
+                              (when-let [e (:effort nopts)] [:effort e])))}))
 
 (defn- open-ticket?
   "Whether TICKET can still be worked on, a failed one included: the owner may
@@ -1110,6 +1209,14 @@
       :pass-verify! (decide-pass-verify state now-ms args)
       :escalate-design! (decide-escalate-design state now-ms args)
       :stop-ticket! (decide-stop-ticket state now-ms args)
+      :record-usage!
+      (let [prov (check-enum "provider" [:claude :agy] (kw (:provider args)))
+            entry (cond-> {:provider prov :at-ms (long (or (:at-ms args) now-ms))}
+                    (:tokens args) (assoc :tokens (long (:tokens args)))
+                    (:teq args) (assoc :teq (long (:teq args)))
+                    (:thread args) (assoc :thread (str (:thread args))))]
+        {:events [(event :usage-recorded (:thread entry) {:usage entry})]
+         :result entry})
       :policy-changed!
       ;; Checked here because the event is replayed at every start.
       (let [change {:policy-ver (:policy-ver args)

@@ -32,6 +32,7 @@
   read ID...|all | unread ID...
   register PORT                 reload the view on PORT after each change
   policy                        show current policy version, accept-mode and spec-dir
+  budget                        show rolling 24h Claude/Gemini usage and throttle flags
   mode off|observe|auto         change inferred-work accept-mode; it outlives restarts and
                                 overrides policy.edn
   ingest [--source S] [--inferred] [--project P] [--severity S] [--signature SIG] [--evidence F] TEXT
@@ -217,6 +218,12 @@
       "register" (do (need 1) (prn (req! :register-view! {:port a})))
       "policy" (let [{:keys [policy-ver accept-mode spec-dir]} (req! :policy {})]
                  (println (format "policy %s  accept-mode=%s  spec-dir=%s" policy-ver (name accept-mode) spec-dir)))
+      "budget" (let [{:keys [claude-teq daily-claude-teq claude-ratio agy-tokens daily-agy-tokens agy-ratio
+                             downgrade-varv? downgrade-agy? pause-inferred?]} (req! :budget {})]
+                 (println (format "claude: %d / %d teq (%.0f%%)  agy: %d / %d tok (%.0f%%)  downgrade-varv=%s  downgrade-agy=%s  pause-inferred=%s"
+                                  claude-teq daily-claude-teq (* 100.0 claude-ratio)
+                                  agy-tokens daily-agy-tokens (* 100.0 agy-ratio)
+                                  downgrade-varv? downgrade-agy? pause-inferred?)))
       "mode" (do (need 1) (prn (req! :set-accept-mode! {:mode (keyword a)})))
       "ingest" (do (need 1) (prn (req! :ingest! (ingest-args args))))
       "tickets" (doseq [{:keys [id phase title mandate]} (req! :tickets {})]

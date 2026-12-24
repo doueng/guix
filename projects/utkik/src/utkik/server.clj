@@ -242,6 +242,7 @@
       :events (:events (events-after ctx {:after (:after args 0) :thread (:thread args) :limit (:limit args 20)}))
       :outbox (locking (:lock ctx) (store/outbox-rows (:db ctx) args))
       :policy (policy-of ctx)
+      :budget (model/budget-status st (policy-of ctx) now)
       :tickets (vec (sort-by :id (vals (:tickets st))))
       :ticket (model/resolve-ticket st (or (:id args) (:ticket args)))
       :assignments (vec (sort-by :seq (vals (:assignments st))))

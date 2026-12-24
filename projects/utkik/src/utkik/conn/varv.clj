@@ -382,13 +382,14 @@
        "If you hit an architectural contradiction or missing design invariant, do NOT improvise — "
        "escalate to Gemini Neon with: utkik escalate " (or parent ticket) " \"<reason>\""))
 
-(defn- assign-varv! [call {:keys [ticket assignment project workflow text] :as decision}]
+(defn- assign-varv! [call {:keys [ticket assignment project workflow model text] :as decision}]
   (let [title (str "[" ticket "] " (or (first-line text) ticket))
         vt (varv! call :thread! {:title title})
         wf (or workflow :change)
         brief (implementer-brief decision)]
     (varv! call :start-worker! (cond-> {:thread vt :workflow wf :brief brief}
-                                 project (assoc :project project)))
+                                 project (assoc :project project)
+                                 model (assoc :model model)))
     [{:command :assignment-started!
       :args {:assignment assignment
              :external-session vt

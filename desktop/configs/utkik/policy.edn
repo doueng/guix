@@ -1,6 +1,20 @@
 {:accept-mode :observe
  :spec-dir "~/guix/docs"
- :jev {:threshold 0.75}
+ :neon-model "Gemini Neon (Medium)"
+ :neon-effort "medium"
+ :escalation-model "Gemini Neon (High)"
+ :escalation-effort "high"
+ :jev {:threshold 0.65}
+ :varv {:trivial {:workflow :quick :model "claude/claude-sonnet-5-5"}
+        :small-project {:workflow :quick :model "claude/claude-sonnet-5-5"}
+        :implementation {:workflow :change :model "claude/claude-opus-5-6"}}
+ :budget {:daily-claude-teq 45000000
+          :daily-agy-tokens 25000000
+          :downgrade-at 0.70
+          :pause-inferred-at 0.85
+          :downgrade-varv-model "claude/claude-sonnet-5-5"
+          :downgrade-neon-model "Gemini Neon (Low)"
+          :downgrade-neon-effort "low"}
  :sources {:tern  {:listening true :allowed-actors #{:owner}}
            :cli   {:listening true :allowed-actors #{:owner}}
            :phone {:listening true :allowed-actors #{:owner}}
@@ -13,6 +27,8 @@
           :severities #{:high :medium}
           :tier :small-project
           :workflow :investigation
+          :model "claude/claude-sonnet-5-5"
+          :cooldown-minutes 120
           :project "guix"
           :description "Investigate high/medium obs laptop anomalies (crash loops, runaway daemons, critical disk); propose fix for approval."}]
  :projects {"guix" {:tier :big-design :repo "~/guix"}

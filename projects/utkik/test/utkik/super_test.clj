@@ -332,3 +332,84 @@
                 :stop (when-let [uid @big-id]
                         (u ctx :stop-ticket! {:ticket uid :reason "done"})))))
           @ok))))))
+
+(deftest token-routing-obs-cooldown-and-budget-governor
+  (let [clock (atom t0)]
+    (with-super-daemon
+     {:now (fn [] @clock)
+      :jev-classify (fn [_ & _] (jev/interpret {:choice "trivial"
+                                                :probabilities {:trivial 0.85 :small_project 0.10 :big_design 0.05}
+                                                :confidence 0.85} 0.75))}
+     (fn [ctx dispatched spec-dir]
+       (testing "Jev :trivial and #quick route to :quick + Sonnet; :big-design uses Neon Medium and escalation uses Neon High"
+         (let [r1 (:ok (u ctx :ingest! {:id "tr-1" :source :tern :project "guix" :text "fix typo in Makefile"}))
+               [src1 d1] (peek @dispatched)]
+           (is (= :small-project (:tier r1)))
+           (is (= :varv src1))
+           (is (= :quick (:workflow d1)))
+           (is (= "claude/claude-sonnet-5-5" (:model d1))))
+         (let [r2 (:ok (u ctx :ingest! {:id "tr-2" :source :tern :project "guix" :text "#design new bus protocol"}))
+               [src2 d2] (peek @dispatched)]
+           (is (= :big-design (:tier r2)))
+           (is (= :agy src2))
+           (is (= "Gemini Neon (Medium)" (:model d2)))
+           (is (= "medium" (:effort d2)))
+           (let [uid (:ticket r2)
+                 spec (str (fs/path spec-dir "u2-bus-design.html"))]
+             (u ctx :propose-plan! {:ticket uid :spec-path spec :spec-body "<html></html>" :summary "bus"})
+             (u ctx :approve! {:thread uid})
+             (let [[src-impl d-impl] (peek @dispatched)]
+               (is (= :varv src-impl))
+               (is (= :change (:workflow d-impl)))
+               (is (= "claude/claude-opus-5-6" (:model d-impl))))
+             (u ctx :escalate-design! {:ticket uid :reason "invariant gap"})
+             (let [[src-esc d-esc] (peek @dispatched)]
+               (is (= :agy src-esc))
+               (is (= "Gemini Neon (High)" (:model d-esc)))
+               (is (= "high" (:effort d-esc)))))))
+
+       (testing "obs auto-mode deduplicates active ticket and enforces rule cooldown"
+         (u ctx :set-accept-mode! {:mode :auto})
+         (let [mk (fn [id] {:id id :source :obs :actor :obs :kind :inferred :severity :high
+                            :signature "crash:varv-super" :text "varv-super crashed"})
+               r1 (:ok (u ctx :ingest! (mk "obs-c1")))
+               r2 (:ok (u ctx :ingest! (mk "obs-c2")))]
+           (is (= :admit-inferred (:verdict r1)))
+           (is (= :throttled (:verdict r2)))
+           (is (= :active-ticket (:throttle-reason r2)))
+           ;; Stop the ticket, but still within 120m cooldown -> throttled by :cooldown
+           (u ctx :stop-ticket! {:ticket (:ticket r1) :reason "done"})
+           (swap! clock + (* 30 60 1000))
+           (let [r3 (:ok (u ctx :ingest! (mk "obs-c3")))]
+             (is (= :throttled (:verdict r3)))
+             (is (= :cooldown (:throttle-reason r3))))
+           ;; Advance past 120m cooldown -> admits again
+           (swap! clock + (* 100 60 1000))
+           (let [r4 (:ok (u ctx :ingest! (mk "obs-c4")))]
+             (is (= :admit-inferred (:verdict r4))))))
+
+       (testing "budget governor downgrades models at 70% and pauses auto-inferred at 85%"
+         ;; 75% of 45M Claude daily cap = 33.75M teq -> downgrade-varv? true, pause-inferred? false
+         (u ctx :record-usage! {:provider :claude :teq 34000000})
+         (u ctx :record-usage! {:provider :agy :tokens 18000000})
+         (let [b (:ok (u ctx :budget {}))]
+           (is (true? (:downgrade-varv? b)))
+           (is (true? (:downgrade-agy? b)))
+           (is (false? (:pause-inferred? b))))
+         (let [r (:ok (u ctx :ingest! {:id "bd-1" :source :tern :project "guix" :text "#design another spec"}))
+               [_ d-agy] (peek @dispatched)]
+           (is (= "Gemini Neon (Low)" (:model d-agy)))
+           (is (= "low" (:effort d-agy)))
+           (let [uid (:ticket r)
+                 spec (str (fs/path spec-dir "u-bd-design.html"))]
+             (u ctx :propose-plan! {:ticket uid :spec-path spec :spec-body "<html></html>" :summary "s"})
+             (u ctx :approve! {:thread uid})
+             (let [[_ d-varv] (peek @dispatched)]
+               (is (= "claude/claude-sonnet-5-5" (:model d-varv))))))
+         ;; Push past 85% -> auto-inferred degrades to :observe-only
+         (u ctx :record-usage! {:provider :claude :teq 6000000})
+         (is (true? (:pause-inferred? (:ok (u ctx :budget {})))))
+         (let [r (:ok (u ctx :ingest! {:id "obs-bp" :source :obs :actor :obs :kind :inferred
+                                       :severity :high :signature "disk:full" :text "disk 95%"}))]
+           (is (= :observe-only (:verdict r)))
+           (is (true? (:budget-paused r)))))))))

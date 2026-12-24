@@ -17,22 +17,28 @@
   {:big_design
    "Architectural change, new subsystem, cross-repo design, protocol or state-machine change, Malm invariant change, or open-ended design decision that needs a full design spec first."
    :small_project
-   "Self-contained bug fix, small bounded feature in one module, investigation, script/doc tweak, or small project that an implementer can execute directly without an architectural design phase."})
+   "Self-contained bug fix, bounded feature in one module, investigation, or small project that an implementer can execute directly without an architectural design phase."
+   :trivial
+   "Tiny mechanical tweak: typo, config flag, one-file doc/test edit, or quick read-only question suitable for a fast Sonnet :quick worker."})
 
 (defn parse-inline-tags
   "Extracts explicit override flags from trigger TEXT:
-  #design / #neon -> :explicit-design true; #small / #opus -> :explicit-small true.
+  #design / #neon -> :explicit-design true;
+  #small / #opus -> :explicit-small true;
+  #quick / #sonnet -> :explicit-small true, :explicit-quick true.
   A longer word that starts like one (#design-system) is not a tag."
   [text]
-  (let [s (str/lower-case (str text))]
+  (let [s (str/lower-case (str text))
+        quick? (boolean (re-find #"(^|\s)#(quick|sonnet)(?![\w-])" s))]
     {:explicit-design (boolean (re-find #"(^|\s)#(design|neon)(?![\w-])" s))
-     :explicit-small (boolean (re-find #"(^|\s)#(small|opus)(?![\w-])" s))}))
+     :explicit-small (or quick? (boolean (re-find #"(^|\s)#(small|opus)(?![\w-])" s)))
+     :explicit-quick quick?}))
 
 (defn strip-inline-tags
   "TEXT without the override tags parse-inline-tags reads, for a title."
   [text]
   (-> (str text)
-      (str/replace #"(?i)(^|\s)#(?:design|neon|small|opus)(?![\w-])[:,]?" "$1")
+      (str/replace #"(?i)(^|\s)#(?:design|neon|small|opus|quick|sonnet)(?![\w-])[:,]?" "$1")
       (str/replace #"[ \t]+" " ")
       str/trim))
 
@@ -52,18 +58,24 @@
 
 (defn interpret
   "Interprets a parsed TypeSafe systemone answer map against THRESHOLD into
-  the boolean signals utkik.core/classify-tier consumes."
+  the boolean signals utkik.core/classify-tier consumes, plus :size (:trivial,
+  :small or :big) for model/workflow tiering."
   [{:keys [choice probabilities confidence]} threshold]
   (let [kw (some-> choice keyword)
-        p (double (or (get probabilities kw) 0.0))
+        small? (contains? #{:small_project :trivial} kw)
+        p (if small?
+            (double (+ (or (get probabilities :small_project) 0.0)
+                       (or (get probabilities :trivial) 0.0)))
+            (double (or (get probabilities kw) 0.0)))
         conf (double (or confidence 0.0))
         thresh (double (or threshold default-threshold))]
     {:available true
      :choice kw
+     :size (case kw :trivial :trivial :small_project :small :big_design :big nil)
      :probability p
      :confidence conf
-     :says-small (= :small_project kw)
-     :confident (and (contains? #{:big_design :small_project} kw) (>= p thresh))}))
+     :says-small small?
+     :confident (and (contains? #{:big_design :small_project :trivial} kw) (>= p thresh))}))
 
 (defn classify
   "Calls TypeSafe Jev on TEXT (with optional PROJECT context and THRESHOLD).
@@ -85,7 +97,7 @@
                                  {:model model
                                   :state {:task prompt}
                                   :questions {:task {:type "choice"
-                                                     :instructions "Does this task require a big architectural design decision first (big_design), or is it a small/bounded task an implementer can take directly (small_project)?"
+                                                     :instructions "Classify this task: big_design (needs an architectural design spec first), small_project (bounded bug fix/feature/investigation), or trivial (tiny one-file/config/doc tweak or quick question)?"
                                                      :criteria tier-criteria}}})
                           :throw false :timeout timeout-ms})]
           (if (not= 200 status)
