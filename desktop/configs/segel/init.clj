@@ -73,6 +73,12 @@
 (defn- kaj-panes []
   (filter #(= kaj-pane-class (:class %)) (vm/windows)))
 
+(defn- close-kaj-window!
+  "Close every Kaj pane: to the user, all the tabs are one window. The server stays, with
+  the windows that are in no tab, and opens a fresh tab when next asked."
+  []
+  (doseq [w (kaj-panes)] (core/close! (:id w))))
+
 (defn- focus-window! [id]
   (vm/focus! id)
   (= id (vm/focused)))
@@ -313,10 +319,8 @@
              (keys/register-app-route {:class "google-chrome" :chord "ALT+E" :remap "CTRL+SHIFT+E"})
              (keys/register-app-route {:class "google-chrome" :chord "CTRL+T" :remap "CTRL+SHIFT+Y"})
              (keys/register-app-route {:class "google-chrome" :chord "CTRL+L" :remap "CTRL+SHIFT+H"})
-              ;; Option sits next to Cmd: Option+W in Chrome must not close the window (T624).
-             (keys/register-app-route {:class "google-chrome" :chord "ALT+W" :pass true})
              (keys/register-app-route {:class kaj-pane-class :chord "ALT+SPACE" :leader :local-kaj})
-             (keys/register-app-route {:class kaj-pane-class :chord "ALT+W" :label "Close Kaj tab" :fn (kaj-do "mx.tab.close")})
+             (keys/register-app-route {:class kaj-pane-class :chord "ALT+W" :label "Close Kaj window" :fn close-kaj-window!})
              ;; The < and > keys without Shift. Alt+. takes the shell's last argument in Kaj; M-< and M-> still reach the app.
              (keys/register-app-route {:class kaj-pane-class :chord "ALT+COMMA" :label "Prev Kaj tab" :fn #(step-tab! -1 "mx.tab.prev")})
              (keys/register-app-route {:class kaj-pane-class :chord "ALT+PERIOD" :label "Next Kaj tab" :fn #(step-tab! 1 "mx.tab.next")})

@@ -12,6 +12,7 @@
 ;; repo's remap.edn, in the app segel last pushed), and the chord it emits is injected into
 ;; segel as the keyboard would send it. After each press Chrome's window must still be up
 ;; (DevTools /json/list and segel's windows), and Cmd+W must have closed exactly one tab.
+;; Last, Option+W does close the window; close-window-e2e.bb covers Kaj's.
 ;;   snabb desktop/build/keybindings/cmd-w-e2e.bb
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
@@ -210,16 +211,19 @@
             (let [before (tabs) r (press! :cmd-w-beside-stray "d:lmet t:30 d:w t:80 u:w t:30 u:lmet")]
               (check "Cmd+W in Chrome beside a stray test segel closes exactly one tab" (= (dec before) (tabs)) (pr-str r (tabs)))
               (check "and leaves Chrome's window up" (alive?) (pr-str r (windows)))))))
-      ;; Option is next to Cmd: a thumb on it must not close Chrome's window either. segel
-      ;; closes windows on ALT+W, except in Chrome, which gets the chord.
-      (doseq [[what events] [[:option-w "d:lalt t:30 d:w t:80 u:w t:30 u:lalt"]
-                             [:cmd-option-w "d:lmet t:20 d:lalt t:30 d:w t:80 u:w u:lalt u:lmet"]
+      ;; Option is next to Cmd: a thumb on both must not close Chrome's window either.
+      (doseq [[what events] [[:cmd-option-w "d:lmet t:20 d:lalt t:30 d:w t:80 u:w u:lalt u:lmet"]
                              [:option-cmd-w "d:lalt t:20 d:lmet t:30 d:w t:80 u:w u:lmet u:lalt"]]
               :while (alive?)]
         (focus! (chrome-win))
         (let [before (tabs) r (press! what events)]
           (check (str (name what) " never closes Chrome's window") (alive?) (pr-str r (windows)))
-          (check (str (name what) " closes at most one tab") (<= (dec before) (tabs)) (pr-str r (tabs))))))
+          (check (str (name what) " closes at most one tab") (<= (dec before) (tabs)) (pr-str r (tabs)))))
+      ;; Option alone asks for the window.
+      (when (alive?)
+        (focus! (chrome-win))
+        (let [r (press! :option-w "d:lalt t:30 d:w t:80 u:w t:30 u:lalt")]
+          (check "Option+W closes Chrome's window" (wait-for 5000 #(nil? (chrome-win))) (pr-str r (windows))))))
     (catch Exception e (check "the run" false (ex-message e)))
     (finally
       (doseq [pr [@chrome @term @stray-term @stray] :when pr] (te/stop! pr))
