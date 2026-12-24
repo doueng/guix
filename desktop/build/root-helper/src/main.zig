@@ -177,7 +177,8 @@ fn mkdirP(path: [:0]const u8) void {
 
 fn gidOf(name: []const u8) ?u32 {
     var buf: [64 * 1024]u8 = undefined;
-    const text = readFile("/etc/group", &buf) orelse return null;
+    var p_buf: [path_max]u8 = undefined;
+    const text = readFile(at(&p_buf, "/etc/group", .{}), &buf) orelse return null;
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
         var fields = std.mem.splitScalar(u8, line, ':');
@@ -357,6 +358,17 @@ var env_buf: [256 * 1024]u8 = undefined;
 
 const ProtectOutcome = enum { protected, already, unwanted, missing, write_failed };
 
+/// guix-daemon starts builders at oom_score_adj 1000, which makes earlyoom kill
+/// any of them, however small, before everything else. At 0 they rank by size.
+fn levelBuilder(pid: u32) void {
+    var p_buf: [path_max]u8 = undefined;
+    var a_buf: [16]u8 = undefined;
+    const path = at(&p_buf, "/proc/{d}/oom_score_adj", .{pid});
+    const text = readFile(path, &a_buf) orelse return;
+    const adj = std.fmt.parseInt(i32, std.mem.trim(u8, text, " \n"), 10) catch return;
+    if (adj > 0) _ = writeFile(path, "0");
+}
+
 fn protectPid(pid: u32) ProtectOutcome {
     var p_buf: [path_max]u8 = undefined;
     const st = statOf(at(&p_buf, "/proc/{d}", .{pid})) orelse return .missing;
@@ -378,7 +390,10 @@ fn protectPid(pid: u32) ProtectOutcome {
         }
     }
 
-    if (!wanted) return .unwanted;
+    if (!wanted) {
+        if (is_guixbuild and !is_user) levelBuilder(pid);
+        return .unwanted;
+    }
     var a_buf: [16]u8 = undefined;
     const adj_text = readFile(at(&p_buf, "/proc/{d}/oom_score_adj", .{pid}), &a_buf) orelse return .missing;
     const adj = std.fmt.parseInt(i32, std.mem.trim(u8, adj_text, " \n"), 10) catch return .missing;

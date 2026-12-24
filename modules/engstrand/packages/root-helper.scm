@@ -24,8 +24,8 @@
     (home-page "https://github.com/doueng/guix")
     (synopsis "The desktop's few root tasks, for one user, driven by events")
     (description
-     "root-helper protects varv's controller from earlyoom, caps heavy jobs'
-memory in a cgroup, copies root-only log lines for the user, snapshots
-dma-buf state, reboots with a one-shot auto-login and caps the battery's
+     "root-helper protects varv's controller from earlyoom, lets Guix builders
+rank by size there, caps heavy jobs' memory in a cgroup, copies root-only
+log lines for the user, snapshots dma-buf state, reboots with a one-shot auto-login and caps the battery's
 charge, on requests from one user through a directory or a socket.")
     (license license:gpl3+)))

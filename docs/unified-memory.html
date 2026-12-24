@@ -321,7 +321,7 @@ lzo-rle lzo lz4 [zstd]
 2026-12-03T16:12 uid=999 name=zig
 2026-12-03T23:16 uid=999 name=zig
 2026-12-03T23:17 uid=999 name=zig</code></pre>
-<p>uid 999 is the Guix build user: four were package builds that ran here instead of on the builder. T322 found worse in the same log. Swap reached the full 8&nbsp;GB on five of eight days, and kills came in storms, 92 in five minutes on 1 Dec. The old rule preferred <code>bb</code>, so earlyoom killed many 68&nbsp;MB agents while a 4.8&nbsp;GB test run lived. T322 changed the rule to what you see above.<span class=sn></span><span class=sidenote>/home/engstrand/guix/docs/obs-findings.html, sections Memory and swap and Actions.</span></p>
+<p>uid 999 is the Guix build user: four were package builds that ran here instead of on the builder. T322 found worse in the same log. Swap reached the full 8&nbsp;GB on five of eight days, and kills came in storms, 92 in five minutes on 1 Dec. The old rule preferred <code>bb</code>, so earlyoom killed many 68&nbsp;MB agents while a 4.8&nbsp;GB test run lived. T322 changed the rule to what you see above. Builders had a second handicap: guix-daemon starts them at <code>oom_score_adj</code> 1000, which put even a 10&nbsp;MB fetch first in line, so <code>root-helper</code> sets it to 0 and they rank by size.<span class=sn></span><span class=sidenote>/home/engstrand/guix/docs/obs-findings.html, sections Memory and swap and Actions.</span></p>
 <p>The kernel now also reports <b>pressure stall information</b>, or <b>PSI</b>: the share of time programs waited for memory. T322 found it switched off; T332's kernel turned it on.</p>
 <pre><code>cat /proc/pressure/memory</code></pre>
 <pre class=out><code>some avg10=2.17 avg60=1.53 avg300=0.54

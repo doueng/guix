@@ -28,6 +28,22 @@
 
 (defn adj [root pid] (str/trim (slurp (str root "/proc/" pid "/oom_score_adj"))))
 
+;; guix-daemon starts every builder at 1000, so earlyoom killed a 10 MB fetch before a 1 GB java.
+(let [root (str (fs/create-temp-dir {:prefix "root-helper-guixbuild-"}))
+      gid (str/trim (:out (p/sh "id" "-g")))
+      other-uid (str (inc (parse-long uid)))]
+  (doseq [[pid a] {200 1000, 201 0, 202 -500}]
+    (proc! root pid ["git-remote-https" "origin"] [] a))
+  (let [pass! (fn [group-gid]
+                (put root "/etc/group" (str "users:x:1:\nguixbuild:x:" group-gid ":guixbuilder01\n"))
+                (p/sh bin "--once" "--root" root "--uid" other-uid))]
+    (pass! (inc (parse-long gid)))
+    (check "another group's process keeps its adj" (= "1000" (adj root 200)))
+    (pass! gid)
+    (check "a Guix builder's 1000 drops to 0, so earlyoom ranks it by size" (= "0" (adj root 200)) (adj root 200))
+    (check "a Guix builder at 0 or below is left alone" (= ["0" "-500"] [(adj root 201) (adj root 202)])))
+  (fs/delete-tree root))
+
 ;; Outlives any run: when it ended first, the checks on its cgroup failed.
 (def job (p/process "sleep" "3600"))
 (def job-pid (str (.pid (:proc job))))
