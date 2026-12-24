@@ -16,7 +16,9 @@ startup --host_jvm_args=-XX:ConcGCThreads=2
 startup --host_jvm_args=-XX:+UseCompactObjectHeaders
 startup --host_jvm_args=-XX:+UseStringDeduplication
 startup --host_jvm_args=-XX:-UsePerfData
-startup --max_idle_secs=1800
+# Stop idle per-workspace Bazel JVMs after 3 minutes so concurrent Workers do
+# not accumulate 3+ GiB of idle heap and starve heavy Lane 2's 5 GiB floor.
+startup --max_idle_secs=180
 
 # Learn about changed files from inotify instead of scanning the tree each build.
 # common, not build: a query without the flag would switch the watcher off again.
@@ -142,13 +144,14 @@ build:bolt --platforms=//platforms:aarch64_linux_gnu
 build:bolt --extra_execution_platforms=//platforms:aarch64_linux_gnu
 
 # Tag-based verification tiers (replaces ./check.sh --fast vs full vs perf).
-test:fast --test_tag_filters=-slow,-e2e,-perf,-quint-tlc
+# Quint model checks and slow/large suites run post-land in --config=verify on guix-builder.
+test:fast --test_tag_filters=-slow,-e2e,-perf,-quint,-quint-tlc
 test:verify --test_tag_filters=-perf
 test:slow --test_tag_filters=slow
 test:perf --test_tag_filters=perf --nocache_test_results --jobs=1
 
 # builder-ci runs builder-<tier>. The last --test_tag_filters wins, so each repeats
 # its tier's filter to add -apple-m1: the builder's Neoverse N1 lacks those instructions.
-test:builder-fast --config=builder --config=fast --test_tag_filters=-slow,-e2e,-perf,-quint-tlc,-apple-m1
+test:builder-fast --config=builder --config=fast --test_tag_filters=-slow,-e2e,-perf,-quint,-quint-tlc,-apple-m1
 test:builder-verify --config=builder --config=verify --test_tag_filters=-perf,-apple-m1
 test:builder-slow --config=builder --config=slow --test_tag_filters=slow,-apple-m1

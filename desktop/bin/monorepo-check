@@ -99,7 +99,10 @@
                             (run-step! repo "bazel" cmd))
                           true)
               lint-ok? (if (and bazel-ok? (:run-lint? plan))
-                         (run-step! repo "lint" ["make" "lint"])
+                         (let [lint-cmd (if (seq (:lint-files plan))
+                                          (into ["snabb" "desktop/build/checks/lint.bb" "--changed"] (:lint-files plan))
+                                          ["make" "lint"])]
+                           (run-step! repo "lint" lint-cmd))
                          bazel-ok?)]
           (if (and bazel-ok? lint-ok?)
             (do (println "monorepo-check: PASS") (System/exit 0))

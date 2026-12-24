@@ -134,6 +134,22 @@
            (.matches (.getPathMatcher (java.nio.file.FileSystems/getDefault) (str "glob:" glob))
                      (fs/path path)))))
 
+(defn findings-for-files
+  "Check only FILES in DIR against the repo allowlist (skips whole-repo
+  :unused-allow validation unless .snabb-only itself is in FILES)."
+  [dir files]
+  (let [all (vec (mapcat (fn [f] (if-let [s (text (fs/path dir f))]
+                                   (file-findings f s)
+                                   (when (str/ends-with? f ".py") [{:path f :line 0 :rule :python-file :text ""}])))
+                         files))
+        allow (allowlist dir)]
+    (vec (concat
+          (remove (fn [x] (some #(allows? % x) allow)) all)
+          (when (some #{allow-file} files)
+            (for [{:keys [line glob why] rs :rules} allow
+                  :when (or (nil? why) (some #(not (contains? rules %)) rs))]
+              {:path allow-file :line line :rule :bad-allow :text glob}))))))
+
 (defn findings [dir]
   (let [files (tracked dir)
         all (vec (mapcat (fn [f] (if-let [s (text (fs/path dir f))]

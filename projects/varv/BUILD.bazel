@@ -321,11 +321,16 @@ VARV_SHARDS = {
 }
 
 # Perf budgets fail on a machine loaded by other work, so --config=fast and
-# --config=verify leave them out.
+# --config=verify leave them out. Multi-minute large suites run post-land in
+# --config=verify on guix-builder so Tier 1 landings stay sub-15s.
 VARV_TEST_TAGS = {
+    "heavy_slots_property_test": ["slow"],
+    "host_test": ["slow"],
     "inbox_perf_test": ["perf"],
+    "session_test": ["slow"],
     "sim_test": ["slow", "dst"],
     "web_perf_test": ["perf"],
+    "workflow_test": ["slow"],
 }
 
 [

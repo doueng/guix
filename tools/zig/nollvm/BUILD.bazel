@@ -8,18 +8,23 @@ package(default_visibility = ["//visibility:public"])
 
 # Stripped Zig 0.17.1 compiler built with have_llvm = false (zero libLLVM/libclang/lld)
 # plus our content-hashed __anon_<blake3> patch, compiled via 16-shard bc_split + hermetic-llvm!
+# Tagged manual so `bazel test //...` does not bootstrap the Zig compiler from source;
+# opt-in configs (--config=zig-nollvm / --config=split-nollvm) still resolve them as toolchains.
 zig_nollvm_binary(
     name = "zig_nollvm",
     actual = "@zig_src_0_17_1//:zig_nollvm_raw",
+    tags = ["manual"],
 )
 
 zig_stripped_lib(
     name = "zig_nollvm_lib",
     srcs = ["@zig_src_0_17_1//:stripped_lib_srcs"],
+    tags = ["manual"],
 )
 
 zig_toolchain(
     name = "zig_nollvm_toolchain_impl",
+    tags = ["manual"],
     zig_cache = "/tmp/zig-cache",
     zig_exe = ":zig_nollvm",
     zig_h = "@zig_src_0_17_1//:lib/zig.h",
@@ -33,6 +38,7 @@ toolchain(
         "@platforms//os:linux",
         "@platforms//cpu:aarch64",
     ],
+    tags = ["manual"],
     target_settings = [
         "@rules_zig//zig/config/bootstrapped:bootstrap_enabled",
     ],
@@ -43,20 +49,24 @@ toolchain(
 zig_binary(
     name = "translate_c_shim_raw",
     main = "translate_c_shim.zig",
+    tags = ["manual"],
 )
 
 unsplit_zig_tool(
     name = "translate_c_shim",
     actual = ":translate_c_shim_raw",
+    tags = ["manual"],
 )
 
 zig_bootstrap_translate_c(
     name = "bootstrap_translate_c",
     shim = ":translate_c_shim",
+    tags = ["manual"],
 )
 
 translate_c_toolchain(
     name = "translate_c_toolchain_impl",
+    tags = ["manual"],
     translate_c = ":bootstrap_translate_c",
 )
 
@@ -66,6 +76,7 @@ toolchain(
         "@platforms//os:linux",
         "@platforms//cpu:aarch64",
     ],
+    tags = ["manual"],
     target_settings = [
         "@rules_zig//zig/config/use_standalone_translate_c:enabled",
     ],

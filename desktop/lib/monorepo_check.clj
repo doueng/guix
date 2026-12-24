@@ -69,12 +69,32 @@
             nexts (remove seen (get reverse-map cur #{}))]
         (recur (into seen nexts) (into (pop frontier) nexts))))))
 
+(defn doc-only-path?
+  "True when PATH is pure documentation/metadata that cannot affect Bazel builds or tests."
+  [path]
+  (boolean (re-find #"(?i)(?:^|/)(?:README[^/]*|LICENSE[^/]*|CHANGELOG[^/]*|AGENTS\.md|CLAUDE\.md)$|\.md$" (str path))))
+
 (defn path->package
-  "Return the most specific Bazel package in PACKAGES containing PATH, or nil."
+  "Return the most specific Bazel package in PACKAGES containing PATH, or nil.
+  Pure documentation files inside a package return nil so doc edits do not
+  trigger builds of the package and its reverse dependents."
   [packages path]
-  (let [matches (filter #(or (= path %) (str/starts-with? path (str % "/"))) packages)]
-    (when (seq matches)
-      (apply max-key count matches))))
+  (when-not (doc-only-path? path)
+    (let [matches (filter #(or (= path %) (str/starts-with? path (str % "/"))) packages)]
+      (when (seq matches)
+        (apply max-key count matches)))))
+
+(defn lint-domain
+  "Coarse lint domain for a non-projects/ path, used for cone disjointness."
+  [path]
+  (cond
+    (or (str/ends-with? path ".scm") (str/starts-with? path "modules/")) :lint/scheme
+    (str/starts-with? path "desktop/configs/") :lint/configs
+    (str/starts-with? path "desktop/build/checks/") :lint/checks
+    (str/starts-with? path "desktop/build/chrome/") :lint/chrome
+    (str/starts-with? path "docs/") :lint/docs
+    (#{"Makefile" "AGENTS.md"} path) :lint/root
+    :else :lint/desktop))
 
 (defn needs-lint?
   "True when PATH lives outside projects/ and should trigger `make lint`."
@@ -86,7 +106,8 @@
   "Compute the Tier 1 check plan from GRAPH ({:packages :forward}), CHANGED file
   paths, and options {:project :verify? :no-lint? :all?}.
   Returns {:bazel-targets [...] :bazel-config \"fast\"|\"verify\" :run-lint? bool
-           :noop? bool :direct-packages [...] :affected-packages [...]}."
+           :lint-files [...] :cone #{...} :noop? bool
+           :direct-packages [...] :affected-packages [...]}."
   [{:keys [packages forward]} changed {:keys [project verify? no-lint? all?]}]
   (let [changed (->> changed (remove str/blank?) distinct vec)
         rev-map (reverse-deps forward)
@@ -104,11 +125,19 @@
                   all-bazel? ["//..."]
                   (seq affected) (mapv #(str "//" % "/...") (sort affected))
                   :else [])
+        lint-files (if (or no-lint? all?)
+                     []
+                     (vec (filter needs-lint? changed)))
         run-lint? (and (not no-lint?)
-                       (or all? (boolean (some needs-lint? changed))))]
+                       (or all? (boolean (seq lint-files))))
+        cone (cond-> (if all-bazel? #{:all} (set affected))
+               all? (conj :all)
+               (seq lint-files) (into (map lint-domain lint-files)))]
     {:bazel-targets targets
      :bazel-config (if verify? "verify" "fast")
      :run-lint? run-lint?
+     :lint-files lint-files
+     :cone cone
      :noop? (and (empty? targets) (not run-lint?))
      :direct-packages (vec (sort direct))
      :affected-packages (vec (sort affected))}))

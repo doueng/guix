@@ -7,6 +7,7 @@
 (load-file (str c/root "/desktop/build/chrome-guard/chrome_guard.clj"))
 (load-file (str c/root "/desktop/build/checks/live_paths.clj"))
 (load-file (str c/root "/desktop/build/checks/test_hygiene.clj"))
+(load-file (str c/root "/desktop/lib/snabb_only.clj"))
 
 (when (= "--hazards" (first *command-line-args*))
   (let [hits (for [f (rest *command-line-args*) [n why] (chrome-guard/hazards (slurp f))] (str f ":" n ": " why))]
@@ -14,9 +15,24 @@
     (System/exit (if (seq hits) 1 0))))
 
 (def guix (or (System/getenv "GUIX") (str (fs/home) "/.config/guix/current/bin/guix")))
+;; Incremental mode (`--changed f1 f2 ...`) restricts lint to steps and files
+;; touched by the given paths so Tier 1 pre-land checks run in ~1s instead of 48s.
+(def changed-arg-files
+  (when (= "--changed" (first *command-line-args*))
+    (->> (rest *command-line-args*)
+         (remove #(or (str/blank? %) (str/starts-with? % "projects/")))
+         (filter #(fs/regular-file? (str c/root "/" %)))
+         distinct
+         vec)))
+
 ;; Projects folded under projects/ carry their own build/lint gates (Bazel & project checks).
-(def files (remove #(str/starts-with? % "projects/")
-                   (filter #(fs/regular-file? (str c/root "/" %)) (c/tracked-files))))
+(def all-files (remove #(str/starts-with? % "projects/")
+                       (filter #(fs/regular-file? (str c/root "/" %)) (c/tracked-files))))
+
+(def files (if changed-arg-files changed-arg-files all-files))
+
+(defn any-changed? [pred]
+  (or (nil? changed-arg-files) (boolean (some pred changed-arg-files))))
 
 (defn first-line [f]
   (with-open [r (clojure.java.io/reader (str c/root "/" f))] (or (.readLine r) "")))
@@ -51,47 +67,57 @@
                                  [dir (when (fs/exists? f) (c/sha256 (fs/read-all-bytes f)))])))))))
 
 (defn scheme-problems []
-  (let [scm (sort (filter #(str/ends-with? % ".scm") files))
-        key (apply c/sha256 (str (fs/real-path guix)) (slurp (str c/root "/desktop/build/checks/scheme.scm"))
-                   (pr-str (checkout-recipes))
-                   (mapcat (fn [f] [f (c/sha256 (fs/read-all-bytes (str c/root "/" f)))])
-                           (sort (distinct (concat scm (filter #(str/starts-with? % "modules/") files))))))
-        name (str "scheme-" key)
-        stamp (c/stamp-path name)]
-    (when-not (fs/exists? stamp)
-      (let [{:keys [exit out err]} (apply c/sh guix "repl" "-L" "modules" "--" "desktop/build/checks/scheme.scm" scm)]
-        (if (zero? exit)
-          (do (c/write-stamp! name "scheme-" 20) nil)
-          [(str/trim (str err out))])))))
+  (when (any-changed? #(or (str/ends-with? % ".scm")
+                           (str/starts-with? % "modules/")
+                           (#{"checkouts.lock" "pins.lock" "desktop/build/checks/scheme.scm"} %)))
+    (let [scm (sort (filter #(str/ends-with? % ".scm") all-files))
+          key (apply c/sha256 (str (fs/real-path guix)) (slurp (str c/root "/desktop/build/checks/scheme.scm"))
+                     (pr-str (checkout-recipes))
+                     (mapcat (fn [f] [f (c/sha256 (fs/read-all-bytes (str c/root "/" f)))])
+                             (sort (distinct (concat scm (filter #(str/starts-with? % "modules/") all-files))))))
+          name (str "scheme-" key)
+          stamp (c/stamp-path name)]
+      (when-not (fs/exists? stamp)
+        (let [{:keys [exit out err]} (apply c/sh guix "repl" "-L" "modules" "--" "desktop/build/checks/scheme.scm" scm)]
+          (if (zero? exit)
+            (do (c/write-stamp! name "scheme-" 20) nil)
+            [(str/trim (str err out))]))))))
 
 (defn rule-test-problems []
   (let [rules (c/rules)
+        active-rules (if changed-arg-files
+                       (filter (fn [{:keys [paths]}]
+                                 (some (fn [p] (some #((c/matcher %) p) paths)) changed-arg-files))
+                               rules)
+                       rules)
         run (fn [cmd]
-              (let [stamp (c/command-stamp rules files cmd)]
+              (let [stamp (c/command-stamp rules all-files cmd)]
                 (when-not (fs/exists? (c/stamp-path stamp))
                   (let [{:keys [exit out err]} (c/sh {:env (c/hermetic-env)} "sh" "-c" cmd)]
                     (if (zero? exit)
                       (do (c/write-stamp! stamp "test-" 200) nil)
                       (str cmd " failed:\n" (str/join "\n" (take-last 30 (c/lines (str out err))))))))))]
-    (->> (distinct (mapcat :lint rules)) (mapv #(future (run %))) (keep deref) doall)))
+    (->> (distinct (mapcat :lint active-rules)) (mapv #(future (run %))) (keep deref) doall)))
 
 (defn pbt-coverage-problems []
-  (let [suites (edn/read-string (slurp (str c/root "/desktop/build/pbt/suites.edn")))
-        pbt (some #(when (= "pbt" (:name %)) %) (c/rules))]
-    (for [f (sort (distinct (mapcat #(concat (:generators %) (:properties %)) (vals suites))))
-          :when (not-any? #((c/matcher %) f) (:paths pbt))]
-      (str "desktop/build/pbt/suites.edn names " f ", which checks.edn rule pbt does not cover"))))
+  (when (any-changed? #(#{"desktop/build/pbt/suites.edn" "desktop/build/checks/checks.edn"} %))
+    (let [suites (edn/read-string (slurp (str c/root "/desktop/build/pbt/suites.edn")))
+          pbt (some #(when (= "pbt" (:name %)) %) (c/rules))]
+      (for [f (sort (distinct (mapcat #(concat (:generators %) (:properties %)) (vals suites))))
+            :when (not-any? #((c/matcher %) f) (:paths pbt))]
+        (str "desktop/build/pbt/suites.edn names " f ", which checks.edn rule pbt does not cover")))))
 
 (defn ext-reload-problems []
-  (for [ext (sort (distinct (keep #(second (re-find #"^desktop/build/chrome/([^/]+)/bb\.edn$" %)) files)))
-        :let [dir (str "desktop/build/chrome/" ext "/")]
-        :when (some #{(str dir "ext/manifest.json")} files)
-        :when (not-any? #(let [s (slurp (str c/root "/" %))]
-                           (and (str/includes? s "(reread-manifest!)") (str/includes? s "\"manifest.json\"")
-                                (str/includes? s "js/chrome.runtime.reload")))
-                        (filter #(and (str/starts-with? % (str dir "src/")) (re-find #"\.clj[sc]?$" %)) files))]
-   (str dir ": its background never calls reread-manifest! (see vimium-cljs bg/main.cljs),"
-        " so after ext-reload Chrome keeps running its old manifest.json")))
+  (when (any-changed? #(str/starts-with? % "desktop/build/chrome/"))
+    (for [ext (sort (distinct (keep #(second (re-find #"^desktop/build/chrome/([^/]+)/bb\.edn$" %)) all-files)))
+          :let [dir (str "desktop/build/chrome/" ext "/")]
+          :when (some #{(str dir "ext/manifest.json")} all-files)
+          :when (not-any? #(let [s (slurp (str c/root "/" %))]
+                             (and (str/includes? s "(reread-manifest!)") (str/includes? s "\"manifest.json\"")
+                                  (str/includes? s "js/chrome.runtime.reload")))
+                          (filter #(and (str/starts-with? % (str dir "src/")) (re-find #"\.clj[sc]?$" %)) all-files))]
+     (str dir ": its background never calls reread-manifest! (see vimium-cljs bg/main.cljs),"
+          " so after ext-reload Chrome keeps running its old manifest.json"))))
 
 (defn hazard-problems []
   (for [f files :when (chrome-guard/hazard-file? f)
@@ -99,25 +125,28 @@
     (str f ":" n ": " why " (or say why it is safe: chrome-guard: ok, ...)")))
 
 (defn orphaned-qnt-problems []
-  (let [qnts (filter #(and (str/ends-with? % ".qnt")
-                           (not (re-find #"^docs/|(?:^|/)test/(?:.*/)?fixtures/" %)))
-                     files)
-        refs (filter #(or (re-find #"(?:^|/)(?:checks|bb|suites)\.edn$" %)
-                          (re-find #"(?:^|/)Makefile$" %)
-                          (re-find #"(?:^|/)(?:verify|check)[^/]*\.(?:bb|clj|cljs)$" %))
-                     files)
-        ref-texts (mapv (fn [r] [r (slurp (str c/root "/" r))]) refs)]
-    (for [q (sort qnts)
-          :let [q-name (str (fs/file-name q))
-                q-dir (str (fs/parent q))]
-          :when (not-any? (fn [[r txt]]
-                            (or (str/includes? txt q)
-                                (and (or (= (str (fs/parent r)) q-dir)
-                                         (str/starts-with? q-dir (str (fs/parent r) "/"))
-                                         (str/starts-with? r "desktop/build/checks/"))
-                                     (str/includes? txt q-name))))
-                          ref-texts)]
-      (str q ": orphaned .qnt spec; reference it from checks.edn, bb.edn, or a verification script"))))
+  (when (any-changed? #(or (str/ends-with? % ".qnt")
+                           (re-find #"(?:^|/)(?:checks|bb|suites)\.edn$" %)
+                           (= "Makefile" %)))
+    (let [qnts (filter #(and (str/ends-with? % ".qnt")
+                             (not (re-find #"^docs/|(?:^|/)test/(?:.*/)?fixtures/" %)))
+                       all-files)
+          refs (filter #(or (re-find #"(?:^|/)(?:checks|bb|suites)\.edn$" %)
+                            (re-find #"(?:^|/)Makefile$" %)
+                            (re-find #"(?:^|/)(?:verify|check)[^/]*\.(?:bb|clj|cljs)$" %))
+                       all-files)
+          ref-texts (mapv (fn [r] [r (slurp (str c/root "/" r))]) refs)]
+      (for [q (sort qnts)
+            :let [q-name (str (fs/file-name q))
+                  q-dir (str (fs/parent q))]
+            :when (not-any? (fn [[r txt]]
+                              (or (str/includes? txt q)
+                                  (and (or (= (str (fs/parent r)) q-dir)
+                                           (str/starts-with? q-dir (str (fs/parent r) "/"))
+                                           (str/starts-with? r "desktop/build/checks/"))
+                                       (str/includes? txt q-name))))
+                            ref-texts)]
+        (str q ": orphaned .qnt spec; reference it from checks.edn, bb.edn, or a verification script")))))
 
 (defn test-hygiene-problems []
   (concat
@@ -130,44 +159,69 @@
    (orphaned-qnt-problems)))
 
 (defn build-output-problems []
-  (let [{:keys [exit out err]} (c/sh {:in (str/join "\n" (c/tracked-files))}
-                                     "git" "check-ignore" "--no-index" "--stdin" "-v")]
-    (case exit
-      1 nil
-      0 (for [[_ src path] (re-seq #"(?m)^([^\t]+)\t(.+)$" out)]
-          (str path ": tracked, yet ignored by " src "; jj file untrack it (and delete it if it is build output)"))
-      [(str "git check-ignore failed: " (str/trim (str out err)))])))
+  (when (seq files)
+    (let [{:keys [exit out err]} (c/sh {:in (str/join "\n" (if changed-arg-files files (c/tracked-files)))}
+                                       "git" "check-ignore" "--no-index" "--stdin" "-v")]
+      (case exit
+        1 nil
+        0 (for [[_ src path] (re-seq #"(?m)^([^\t]+)\t(.+)$" out)]
+            (str path ": tracked, yet ignored by " src "; jj file untrack it (and delete it if it is build output)"))
+        [(str "git check-ignore failed: " (str/trim (str out err)))]))))
 
 (def steps
   [["scheme" scheme-problems]
    ["build-output" build-output-problems]
    ["hazards" hazard-problems]
-   ["live-paths" #(checks.live-paths/problems (into {} (for [f files] [f [(first-line f) (fn [] (slurp (str c/root "/" f)))]])))]
+   ["live-paths" #(let [probs (checks.live-paths/problems (into {} (for [f files] [f [(first-line f) (fn [] (slurp (str c/root "/" f)))]])))]
+                    (if (and changed-arg-files (not (some #{"desktop/build/checks/live_paths.clj"} changed-arg-files)))
+                      (remove (fn [p] (str/includes? p ", which no tracked file matches;")) probs)
+                      probs))]
    ["test-hygiene" test-hygiene-problems]
    ["ext-reload" ext-reload-problems]
    ["tests" rule-test-problems]
    ["pbt" pbt-coverage-problems]
-   ["design" #(let [{:keys [exit out err]} (c/sh "snabb" "desktop/build/design/gen.bb" "--check")]
-                 (when-not (zero? exit) [(str/trim (str out err))]))]
-   ["stow" #(let [{:keys [exit out err]} (c/sh "snabb" "desktop/stow-home" "--check")]
-               (when-not (zero? exit) [(str/trim (str out err))]))]
+   ["design" #(when (any-changed? (fn [f] (or (str/starts-with? f "desktop/build/design/")
+                                              (str/starts-with? f "desktop/configs/"))))
+                (let [{:keys [exit out err]} (c/sh "snabb" "desktop/build/design/gen.bb" "--check")]
+                  (when-not (zero? exit) [(str/trim (str out err))])))]
+   ["stow" #(when (any-changed? (fn [f] (or (= "desktop/stow-home" f)
+                                            (str/starts-with? f "desktop/configs/"))))
+              (let [{:keys [exit out err]} (c/sh "snabb" "desktop/stow-home" "--check")]
+                (when-not (zero? exit) [(str/trim (str out err))])))]
    ["babashka" #(parse-each (fn [s] (edamame.core/parse-string-all s {:all true :auto-resolve name :readers (fn [_] identity)}))
                             (filter (fn [f] (or (str/ends-with? f ".bb") (re-find #"^#!.*\b(bb|snabb)\b" (first-line f)))) files))]
-   ["resolve" #(let [{:keys [exit out err]} (c/sh "snabb" "desktop/build/checks/resolve.bb")]
-                  (when-not (zero? exit) (remove str/blank? (str/split-lines (str out err)))))]
+   ["resolve" #(when (any-changed? (fn [f] (or (str/starts-with? f "desktop/build/checks/")
+                                               (str/starts-with? f "desktop/bin/")
+                                               (str/starts-with? f "desktop/lib/"))))
+                 (let [{:keys [exit out err]} (c/sh "snabb" "desktop/build/checks/resolve.bb")]
+                   (when-not (zero? exit) (remove str/blank? (str/split-lines (str out err))))))]
    ["no-shell" #(for [f shell-scripts] (str f ": shell script; write it for snabb (#!/usr/bin/env snabb)"))]
-   ["snabb-only" #(let [{:keys [exit out err]} (p/sh {:continue true :dir c/root} "desktop/bin/snabb-only")]
-                     (when-not (zero? exit) (remove str/blank? (str/split-lines (str out err)))))]
+   ["snabb-only" #(if changed-arg-files
+                    (when-let [fs (seq (remove (fn [f] (re-find #"\.(png|jpg|svg|woff2|ttf|otf|pdf|html)$" f)) changed-arg-files))]
+                      (vec (snabb-only/render (snabb-only/findings-for-files c/root fs))))
+                    (let [{:keys [exit out err]} (p/sh {:continue true :dir c/root} "desktop/bin/snabb-only")]
+                      (when-not (zero? exit) (remove str/blank? (str/split-lines (str out err))))))]
    ["json" #(parse-each (fn [s] ; parse-string ignores text after the first value
                          (let [vs (doall (json/parsed-seq (java.io.StringReader. s)))]
                            (when (not= 1 (count vs)) (throw (Exception. (str (count vs) " top-level values"))))))
                        (filter (fn [f] (str/ends-with? f ".json")) files))]
    ["edn" #(parse-each (fn [s] (edn/read-string {:default tagged-literal} (str "[" s "]")))
                        (filter (fn [f] (str/ends-with? f ".edn")) files))]
-   ["parinfer" #(let [{:keys [exit out err]} (c/sh "snabb" "desktop/build/checks/parinfer.bb" "--exclude" "projects/")]
-                   (when-not (zero? exit) [(str/trim (str out err))]))]
-   ["makefile" c/makefile-problems]
-   ["checks.edn" #(c/rule-problems files)]])
+   ["parinfer" #(let [lisp-files (if changed-arg-files
+                                   (filter (fn [f] (or (re-find #"\.(clj[sc]?|bb|edn|scm|el|fnl|kbd)$" f)
+                                                       (re-find #"^#!.*\b(bb|snabb)\b" (first-line f))))
+                                           changed-arg-files)
+                                   nil)]
+                  (when (or (nil? changed-arg-files) (seq lisp-files))
+                    (let [argv (if changed-arg-files
+                                 (into ["snabb" "desktop/build/checks/parinfer.bb"] lisp-files)
+                                 ["snabb" "desktop/build/checks/parinfer.bb" "--exclude" "projects/"])
+                          {:keys [exit out err]} (apply c/sh argv)]
+                      (when-not (zero? exit) [(str/trim (str out err))]))))]
+   ["makefile" #(when (any-changed? (fn [f] (#{"Makefile" "AGENTS.md" "desktop/build/checks/checks.edn"} f)))
+                  (c/makefile-problems))]
+   ["checks.edn" #(when (any-changed? (fn [f] (= "desktop/build/checks/checks.edn" f)))
+                    (c/rule-problems all-files))]])
 
 (def ^:private reads-tree
   #{"babashka" "no-shell" "json" "edn" "hazards" "live-paths" "test-hygiene" "resolve" "parinfer"
