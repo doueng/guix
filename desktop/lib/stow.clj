@@ -6,7 +6,7 @@
    "keybindings" "sway" "segel" "vimium" "design"])
 
 (def claude-skills ["explain" "kaj" "obs" "test-eval"])
-(def agy-skills ["obs" "test-eval"])
+(def agy-skills ["kaj" "obs" "test-eval"])
 
 ;; Monorepo or sibling checkouts whose directories are stowed into Home. Each
 ;; maps a package directory in the checkout to the Home directory it lands in.

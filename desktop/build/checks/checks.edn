@@ -388,7 +388,7 @@
    :paths ["desktop/pi/agent/skills/skill-diet/**" "desktop/build/skill-diet/**"]
    :checks ["node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/skill-diet && snabb desktop/build/skill-diet/adapter-test.bb"]}
   {:name "kaj-skill"
-   :paths ["desktop/pi/agent/skills/kaj/**" ".agents/skills/kaj/**"]
+   :paths ["desktop/pi/agent/skills/kaj/**"]
    :checks ["node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/kaj"]}
   {:name "agy-varv-skill"
    :paths ["desktop/configs/antigravity/skills/varv/**"]
