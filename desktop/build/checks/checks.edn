@@ -309,7 +309,7 @@
   {:name "clipboard e2e"
    :paths ["desktop/configs/keybindings/remap.edn" "desktop/configs/ghostty/config"
            "desktop/build/clipboard/e2e.bb"]
-   :slow ["desktop/bin/test-display --name clipboard-e2e -- snabb desktop/build/clipboard/e2e.bb"]}
+   :slow ["desktop/bin/test-display --name clipboard-e2e --no-unshare -- snabb desktop/build/clipboard/e2e.bb"]}
   {:name "test-env"
    :paths ["desktop/lib/test_env.clj" "desktop/lib/test-env.mjs" "desktop/lib/session.clj" "desktop/build/test-env/**"]
    :checks ["snabb desktop/build/test-env/test.bb"]}
