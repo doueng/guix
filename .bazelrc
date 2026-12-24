@@ -97,7 +97,7 @@ build:split --config=llvm-codegen
 build:split --@rules_zig//zig/settings:bc_splitter=//tools/zig/bc_split:bc_split
 build:split --@rules_zig//zig/settings:split_shards=8
 
-# Use the stripped libLLVM-free Zig 0.17.1 SDK (~20 MB binary, content-hashed __anon globals) + split hermetic-llvm!
+# Use the stripped libLLVM-free Zig 0.17.1 SDK (38 MB ThinLTO binary, content-hashed __anon globals) + split hermetic-llvm!
 build:zig-nollvm --config=llvm-codegen
 build:zig-nollvm --@rules_zig//zig/settings:bootstrapped=true
 build:zig-nollvm --@rules_zig//zig/settings:use_standalone_translate_c=true
@@ -118,6 +118,11 @@ build:thinlto --features=-thin_lto_linkstatic_tests_use_shared_nonlto_backends
 build:split-thinlto --config=thinlto
 build:split-thinlto --@rules_zig//zig/settings:bc_splitter=//tools/zig/bc_split:bc_split
 build:split-thinlto --@rules_zig//zig/settings:split_shards=8
+
+# BOLT post-link binary optimization (requires dynamically linked GNU/Linux target + exec platform).
+build:bolt --config=split
+build:bolt --platforms=//platforms:aarch64_linux_gnu
+build:bolt --extra_execution_platforms=//platforms:aarch64_linux_gnu
 
 # Tag-based verification tiers (replaces ./check.sh --fast vs full vs perf).
 test:fast --test_tag_filters=-slow,-e2e,-perf,-quint-tlc

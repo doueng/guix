@@ -1,6 +1,9 @@
 load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("@llvm//rules/experimental:llvm_bolt_binary.bzl", "llvm_bolt_binary")
+load("@llvm//rules/experimental:llvm_fdo_binary.bzl", "llvm_fdo_binary")
+load("@llvm//rules/experimental:llvm_workload.bzl", "llvm_workload")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_configure_test", "zig_library", "zig_test")
 load("//tools/malm:defs.bzl", "malm_emit", "malm_library", "malm_quint_test", "malm_verify_test")
@@ -352,6 +355,84 @@ zig_configure_binary(
 snabb_image_binary(
     name = "segel_soft_gnu",
     raw_binary = ":segel_soft_raw_gnu",
+    tags = ["manual"],
+)
+
+# Profile-guided optimization (FDO/PGO) and BOLT binary layout optimization for segel.
+# Build FDO:  bazel build --config=split //projects/segel:segel_soft_fdo
+# Build BOLT: bazel build --config=bolt //projects/segel:segel_soft_bolt
+llvm_workload(
+    name = "segel_fdo_workload",
+    args = [
+        "--eval",
+        "(do (require (quote [segel.layout :as layout]) (quote [segel.state :as state]) (quote [segel.keys :as keys])) (dotimes [i 40] (let [wins (vec (range 1 (+ 2 (mod i 7)))) _ (layout/solve-workspace [:dwindle wins] [] nil [1600 1000] {}) _ (keys/parse-chord \"Super+Shift+Return\")] nil)) (println :segel-fdo-ok))",
+    ],
+)
+
+zig_configure_binary(
+    name = "segel_soft_raw_fdo_base",
+    actual = ":segel_soft_raw",
+    mode = "release_safe",
+    tags = ["manual"],
+    use_cc_toolchain_codegen = 1,
+)
+
+llvm_fdo_binary(
+    name = "segel_soft_raw_fdo",
+    tags = ["manual"],
+    target = ":segel_soft_raw_fdo_base",
+    workloads = [":segel_fdo_workload"],
+)
+
+snabb_image_binary(
+    name = "segel_soft_fdo",
+    raw_binary = ":segel_soft_raw_fdo",
+    tags = ["manual"],
+)
+
+zig_binary(
+    name = "segel_soft_raw_emit_relocs",
+    main = ":stage_main_zig",
+    srcs = SEGEL_COMMON_ZIG,
+    extra_srcs = SEGEL_COMMON_CLJ,
+    features = ["emit_relocs"],
+    tags = ["manual"],
+    zigopts = ["-fno-stack-check"],
+    deps = [
+        ":build_info",
+        ":native_options_soft",
+        "//projects/snabb:runtime",
+        "//projects/virke:facts",
+        "//projects/virke:j313_handoff",
+        "//projects/virke:malm_rt",
+        "//projects/virke:runtime_ctx",
+        "//projects/virke:sgtg2",
+        "//projects/virke:sys",
+        "//projects/virke:trace",
+        "@rules_zig//zig/lib:libc",
+    ],
+)
+
+zig_configure_binary(
+    name = "segel_soft_raw_gnu_bolt_base",
+    actual = ":segel_soft_raw_emit_relocs",
+    extra_toolchains = ["//platforms:guix_gnu_toolchain"],
+    mode = "release_safe",
+    tags = ["manual"],
+    target = "//platforms:aarch64_linux_gnu",
+    use_cc_toolchain_codegen = 1,
+)
+
+llvm_bolt_binary(
+    name = "segel_soft_raw_bolt",
+    tags = ["manual"],
+    target = ":segel_soft_raw_gnu_bolt_base",
+    workloads = [":segel_fdo_workload"],
+)
+
+snabb_image_binary(
+    name = "segel_soft_bolt",
+    raw_binary = ":segel_soft_raw_bolt",
     tags = ["manual"],
 )
 

@@ -1,4 +1,6 @@
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@llvm//rules/experimental:llvm_fdo_binary.bzl", "llvm_fdo_binary")
+load("@llvm//rules/experimental:llvm_workload.bzl", "llvm_workload")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_library", "zig_test")
 load("//tools/quint:defs.bzl", "quint_library", "quint_test")
 load("//tools/snabb:defs.bzl", "snabb_image_binary", "snabb_test")
@@ -149,6 +151,37 @@ zig_configure_binary(
 snabb_image_binary(
     name = "snabb_release",
     raw_binary = ":snabb_raw_release",
+    tags = ["manual"],
+)
+
+# Profile-guided optimization (FDO/PGO) via hermetic-llvm + rules_zig Clang codegen.
+# Build with: bazel build --config=split //projects/snabb:snabb_fdo
+llvm_workload(
+    name = "snabb_fdo_workload",
+    args = [
+        "-e",
+        "(do (require (quote [clojure.string :as str])) (let [xs (vec (range 600)) m (into {} (map (fn [i] [(keyword (str \"k\" i)) {:i i :s (str \"val-\" i) :sq (* i i)}]) xs))] (dotimes [_ 8] (reduce (fn [acc k] (let [v (get m k)] (+ acc (:sq v) (count (re-seq #\"[0-9]+\" (:s v)))))) 0 (keys m)))) (letfn [(fib [n] (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))] (assert (= 832040 (fib 30)))) (println :fdo-ok))",
+    ],
+)
+
+zig_configure_binary(
+    name = "snabb_raw_fdo_base",
+    actual = ":snabb_raw",
+    mode = "release_safe",
+    tags = ["manual"],
+    use_cc_toolchain_codegen = 1,
+)
+
+llvm_fdo_binary(
+    name = "snabb_raw_fdo",
+    tags = ["manual"],
+    target = ":snabb_raw_fdo_base",
+    workloads = [":snabb_fdo_workload"],
+)
+
+snabb_image_binary(
+    name = "snabb_fdo",
+    raw_binary = ":snabb_raw_fdo",
     tags = ["manual"],
 )
 

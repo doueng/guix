@@ -464,7 +464,7 @@
            "docs/bazel-hermeticbuild-design.html"]
    :checks ["guix system build -d -L modules -e '((@ (engstrand system builder) make-builder-os))'"
             "guix build -d -L modules -e '(@ (engstrand packages bazel) bazel)' -e '(@ (engstrand packages bazel) bazel-remote)'"
-            "bazel test --config=fast //projects/virke:sys_test"]
+            "bazel test --config=fast //projects/virke:sys_test //tools/zig/bc_split:bc_split_test"]
    :slow ["bazel test --config=fast //..."
           "guix build -L modules -e '(@ (engstrand packages bazel) bazel)' -e '(@ (engstrand packages bazel) bazel-remote)'"]}
   {:name "monorepo ci"
