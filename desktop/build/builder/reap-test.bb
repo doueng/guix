@@ -122,6 +122,31 @@
 (deftest only-idle-worker-dirs-go
   (check "reap" gen-tree tree-labels [:deleted :deleted-in-tmp :only-a-deep-change :cwd :fd :arg] reap-agrees?))
 
+(def ^:private gen-aged
+  (gen/hash-map :hours (gen/elements [0 11 12 13 47 48 49 72])
+                :entries (gen/fmap (fn [es] (mapv #(assoc % :fresh? false :use nil) es)) gen-tree)))
+
+(defn- old-enough? [hours {:keys [dir]}] (>= hours (if (= "/tmp" dir) 12 48)))
+
+(defn- age-labels [{:keys [hours entries]}]
+  (set (for [e entries :when (goes? e)] [(:dir e) (old-enough? hours e)])))
+
+(defn- age-agrees? [{:keys [hours entries]}]
+  (with-tmp
+    (fn [tmp]
+      (fs/create-dirs (str tmp "/keep"))
+      (run! #(make! tmp %) entries)
+      (let [made (inc (long (parse-double (cutoff! tmp))))
+            r (p/shell {:out :string :err :string :continue true}
+                       (str bin "/builder-reap") "--root" tmp "--now" (str (+ made (* 3600 hours))))]
+        (and (zero? (:exit r))
+             (every? (fn [e] (= (not (and (goes? e) (old-enough? hours e)))
+                                (fs/exists? (entry-path tmp e) {:nofollow-links true})))
+                     entries))))))
+
+(deftest each-place-keeps-its-own-hours
+  (check "age" gen-aged age-labels (for [d [home scratch "/tmp"] old? [true false]] [d old?]) age-agrees?))
+
 (def ^:private gen-runs
   (gen/vector (gen/hash-map :dir (gen/elements [:old :new nil]) :cgroup (gen/elements [:live :empty nil])) 0 12))
 

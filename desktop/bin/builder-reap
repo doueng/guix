@@ -2,22 +2,23 @@
 (ns builder-reap
   "Delete what Workers and sweeps leave behind on guix-builder.
 
-  builder-reap [--dry-run] [--before EPOCH-SECONDS] [--root DIR]
+  builder-reap [--dry-run] [--before EPOCH-SECONDS] [--root DIR] [--now EPOCH-SECONDS]
 
-  An entry goes when nothing inside it changed since --before (default 48 hours
-  ago) and no process uses it. --root moves the rules' paths and is for tests;
-  without it this runs on guix-builder only."
+  An entry goes when nothing inside it changed for its rule's :hours, or since
+  --before, and no process uses it. --root moves the rules' paths and --now sets
+  the clock, both for tests; without --root this runs on guix-builder only."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.string :as str]))
 
 (def rules
   [;; Named after the thread or Worker that made it: t847, w450, t821-reach-14123.
-   {:dir "/home/engstrand" :name #"[tw]\d+([-._].*)?" :find ["-type" "d"]}
+   {:dir "/home/engstrand" :hours 48 :name #"[tw]\d+([-._].*)?" :find ["-type" "d"]}
    ;; Only caches and run dirs live here, so losing an idle one costs a rebuild.
-   {:dir "/var/lib/prebuild/builder-run" :name #".*" :find ["-type" "d"]}
-   ;; Hidden names are shared sockets and locks, such as .X11-unix.
-   {:dir "/tmp" :name #"[^.].*" :find []}])
+   {:dir "/var/lib/prebuild/builder-run" :hours 48 :name #".*" :find ["-type" "d"]}
+   ;; Tests leave about 10 GB a day here, so 48 hours of it would keep a prebuild from
+   ;; its 25 GB. Hidden names are shared sockets and locks, such as .X11-unix.
+   {:dir "/tmp" :hours 12 :name #"[^.].*" :find []}])
 
 (defn- nul-split [s] (remove str/blank? (str/split (str s) #"\x00")))
 
@@ -69,9 +70,10 @@
 (defn- free-gb [] (/ (.getUsableSpace (java.io.File. "/")) 1e9))
 
 (defn -main [& args]
-  (let [{:strs [--before --root]} (apply hash-map (remove #{"--dry-run"} args))
+  (let [{:strs [--before --root --now]} (apply hash-map (remove #{"--dry-run"} args))
         dry? (some #{"--dry-run"} args)
-        before (or --before (- (quot (System/currentTimeMillis) 1000) (* 48 3600)))
+        now (or (some-> --now parse-long) (quot (System/currentTimeMillis) 1000))
+        before #(or --before (- now (* 3600 (:hours %))))
         root (or --root "")
         host (str/trim (slurp "/proc/sys/kernel/hostname"))
         ;; The same paths exist on the laptop, where their owner did not agree to this.
@@ -79,7 +81,7 @@
             (binding [*out* *err*] (println "builder-reap: runs on guix-builder, not" host))
             (System/exit 2))
         had (free-gb)
-        candidates (vec (for [rule rules] [(str root (:dir rule)) (stale root before rule)]))
+        candidates (vec (for [rule rules] [(str root (:dir rule)) (stale root (before rule) rule)]))
         ;; After the slow scan, so that the check is as close to the delete as it can be.
         refs (process-refs)
         doomed (vec (for [[dir paths] candidates
