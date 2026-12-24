@@ -317,6 +317,9 @@
              (keys/register-app-route {:class "google-chrome" :chord "ALT+W" :pass true})
              (keys/register-app-route {:class kaj-pane-class :chord "ALT+SPACE" :leader :local-kaj})
              (keys/register-app-route {:class kaj-pane-class :chord "ALT+W" :label "Close Kaj tab" :fn (kaj-do "mx.tab.close")})
+             ;; Alt+> and not Alt+.: skal and readline insert the last argument on Alt+.
+             (keys/register-app-route {:class kaj-pane-class :chord "ALT+COMMA" :label "Prev Kaj tab" :fn #(step-tab! -1 "mx.tab.prev")})
+             (keys/register-app-route {:class kaj-pane-class :chord "ALT+SHIFT+PERIOD" :label "Next Kaj tab" :fn #(step-tab! 1 "mx.tab.next")})
              (as-> r (reduce (fn [r n] (keys/register-app-route r {:class kaj-pane-class :chord (str "CTRL+" n) :label (str "Kaj tab " n)
                                                                    :fn #(show-tab! n)}))
                              r (range 1 10)))

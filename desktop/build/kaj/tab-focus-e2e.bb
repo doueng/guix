@@ -2,8 +2,8 @@
 ;; Coming back to a Kaj tab gives the keyboard to the pane that had it: the Inbox is a
 ;; pair of panes, the thread over the thread list, and after Cmd+E the next j or k must move in
 ;; the list. A headless segel with the repo's init.clj, a scratch kaj, a shell tab and a pair
-;; tab; a random walk leaves and comes back by Cmd+E, Cmd+Return, Cmd+U, Ctrl+1, Ctrl+2
-;; and Alt+Space t h/l, and types k after every step. Every way back must be walked.
+;; tab; a random walk leaves and comes back by Cmd+E, Cmd+Return, Cmd+U, Ctrl+1, Ctrl+2,
+;; Alt+Space t h/l, Alt+, and Alt+>, and types k after every step. Every way back must be walked.
 ;;   snabb desktop/build/kaj/tab-focus-e2e.bb        TAB_FOCUS_SEED=n replays a walk
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 
