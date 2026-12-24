@@ -17,7 +17,7 @@ CHECKS := $(BB) desktop/build/checks/affected.bb
 OBS := $(BB) desktop/bin/obs
 REV ?= @
 
-.PHONY: help lint perf test verify build switch system home status refresh reload doctor queue pull gc prebuild builder bazel-test bazel-lock
+.PHONY: help lint perf check test verify build switch system home status refresh reload doctor queue pull gc prebuild builder ci ci-status bazel-test bazel-lock
 
 help:
 	@echo 'status        what runs stale after a change, why, and the command that refreshes it; ALL=1 lists every component'
@@ -31,12 +31,15 @@ help:
 	@echo 'build         build without activating: the system, or NAME=home|oilfm|pi-sci|pierre-diff-ansi|varv-web-highlights; DRY=1 shows what it would fetch, REPRO=1 uses the pinned channels'
 	@echo 'lint          fast checks for every change: Scheme compiles, scripts parse, Lisp is parinfer-stable, docs agree'
 	@echo 'perf          the timing budgets make lint leaves out, since a machine loaded by other work misses them: vimium-cljs rank latency; run by hand on a quiet machine'
+	@echo 'check         fast Tier 1 pre-land gate: affected Bazel --config=fast targets (+ reverse dependents), plus make lint when non-projects/ files changed'
 	@echo 'test          lint, then the checks.edn checks covering files changed in REV (default @); ONLY=name[,name] picks rules by name prefix, ALL=1 every rule, LIST=1 only lists, NOCACHE=1 ignores stamps'
 	@echo 'verify        test, plus the slow and live checks of the same rules'
 	@echo 'pull          update the user Guix profile from $(CHANNELS)'
 	@echo 'gc            delete generations older than $(GC_AGE) but the $(GC_KEEP) newest, rewrite the boot menu, then collect garbage; DRY=1 shows what it would delete and builds the menu, without sudo'
 	@echo 'prebuild      push @ to the builder and build system, Home and pull there'
 	@echo 'builder       the Hetzner builder: ACTION=check (default: reachable, last prebuild, nothing to build here), deploy, or create (spends money)'
+	@echo 'ci            run full Tier 2 Bazel --config=verify remotely on guix-builder (REV=master, TARGETS=//..., CONFIG_BAZEL=verify, WAIT=1)'
+	@echo 'ci-status     show guix-builder Tier 2 CI status and shared bazel-remote cache metrics'
 	@echo 'bazel-test    run Bazel tests across the monorepo (TARGETS=//..., CONFIG_BAZEL=fast|verify|perf)'
 	@echo 'bazel-lock    refresh guix-tools.lock.json from current /gnu/store tool paths'
 
@@ -49,6 +52,9 @@ lint:
 
 perf:
 	cd desktop/build/chrome/vimium-cljs && $(BB) perf
+
+check:
+	$(BB) desktop/bin/monorepo-check
 
 test:
 	@$(CHECKS) $(if $(LIST),,--run) $(if $(NOCACHE),--no-cache) $(if $(ONLY),--only "$(ONLY)") $(if $(ALL),--all) $(REV)
@@ -169,6 +175,7 @@ ifeq ($(ACTION),check)
 	desktop/bin/builder-prebuild check
 else ifeq ($(ACTION),deploy)
 	"$(GUIX)" deploy $(COMMON) desktop/builder.scm
+	desktop/bin/builder-prebuild restart nftables
 	desktop/bin/builder-prebuild restart mcron
 else ifeq ($(ACTION),create)
 	test -r "$(BUILDER_TOKEN)" || { echo '$(BUILDER_TOKEN) is missing; see docs/remote-builder-plan.html (phase 2)' >&2; exit 1; }
@@ -181,6 +188,16 @@ endif
 BAZEL ?= bazel
 TARGETS ?= //...
 CONFIG_BAZEL ?= fast
+CI_CONFIG ?= verify
+CI_REV ?=
+WAIT ?= 1
+
+ci:
+	$(BB) desktop/bin/builder-ci run $(CI_REV) --config $(CI_CONFIG) --targets $(TARGETS) $(if $(filter 1 true yes,$(WAIT)),--wait)
+
+ci-status:
+	$(BB) desktop/bin/builder-ci status
+	$(BB) desktop/bin/builder-ci cache
 
 bazel-test:
 	$(BAZEL) test --config=$(CONFIG_BAZEL) $(TARGETS)

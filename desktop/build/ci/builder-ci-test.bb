@@ -15,10 +15,10 @@
 
 (deftest parse-bazel-summary-handles-pass-cached-fail-and-timeout
   (let [log (str "INFO: Elapsed time: 42.750s, Critical Path: 12.10s\n"
-                 "//projects/virke:sys_test                                       (cached) PASSED in 0.1s\n"
-                 "//projects/segel:malm_verify_test                                        PASSED in 3.2s\n"
-                 "//projects/varv:heavy_test                                               FAILED in 1.4s\n"
-                 "//projects/skal:slow_test                                                TIMEOUT in 60.0s\n"
+                 "//projects/alpha:sys_test                                       (cached) PASSED in 0.1s\n"
+                 "//projects/beta:malm_verify_test                                         PASSED in 3.2s\n"
+                 "//projects/gamma:heavy_test                                              FAILED in 1.4s\n"
+                 "//projects/delta:slow_test                                               TIMEOUT in 60.0s\n"
                  "Executed 3 out of 4 tests: 2 tests pass and 2 fail locally.\n")
         s (ci/parse-bazel-summary log)]
     (is (= 2 (:passed s)))
@@ -26,7 +26,7 @@
     (is (= 4 (:total s)))
     (is (= 1 (:cached s)))
     (is (= 2 (:failed s)))
-    (is (= ["//projects/varv:heavy_test" "//projects/skal:slow_test"] (:failed-targets s)))
+    (is (= ["//projects/gamma:heavy_test" "//projects/delta:slow_test"] (:failed-targets s)))
     (is (= 42.75 (:elapsed-s s)))))
 
 (deftest skip-unchanged-and-alert-verdicts

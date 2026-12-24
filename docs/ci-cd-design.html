@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Two-tier monorepo CI/CD architecture: fast affected-target Tier 1 pre-land gates on the laptop with shared bazel-remote cache, periodic and on-demand Tier 2 full verification on guix-builder, and varv Merge Train + heavy queue integration.">
+<title>Two-Tier Monorepo CI/CD</title>
+<link rel="stylesheet" href="assets/tufte-fonts.css">
+<style>
+:root{--ink:#33302e;--soft:#66605c;--out:#4d4845;--rule:#ccc1b7;--faint:#e6d9ce;--link:#0d7680;--accent:#990f3d;--paper:#fff1e5;
+ --serif:'Source Serif 4',Georgia,'Noto Serif','DejaVu Serif',serif;
+ --display:'Newsreader Display','Source Serif 4',Georgia,serif;
+ --mono:'JetBrains Mono',Consolas,Menlo,'Liberation Mono',monospace}
+*{box-sizing:border-box}
+html{font-size:15px;-webkit-text-size-adjust:100%}
+body{margin:0 auto;max-width:1400px;width:87.5%;padding:0 0 4rem 12.5%;background:var(--paper);color:var(--ink);
+ font-family:var(--serif);counter-reset:sn;font-variant-numeric:oldstyle-nums}
+h1{font-family:var(--display);font-weight:400;font-size:3rem;line-height:1.05;margin:3rem 0 .8rem}
+h2{font-weight:400;font-style:italic;font-size:2rem;line-height:1.1;margin:2.4rem 0 .5rem}
+h3{font-weight:400;font-style:italic;font-size:1.45rem;line-height:1.2;margin:1.6rem 0 .35rem}
+h1,h2,h3{text-wrap:balance}
+.subtitle{font-style:italic;font-size:1.5rem;line-height:1.25;margin:0 0 1.5rem;width:55%;color:var(--soft)}
+p,ul,ol,.so{width:55%}
+p,li,.so{font-size:1.22rem;line-height:1.42}
+p{margin:.7em 0}ul,ol{margin:.7em 0;padding-left:1.4rem}li{margin:.3em 0}
+a{color:var(--link);text-underline-offset:.12em;text-decoration-thickness:.05em}a:hover{color:var(--ink)}
+code{font-family:var(--mono);font-size:.85em;overflow-wrap:break-word}
+pre{font-family:var(--mono);font-size:.92rem;line-height:1.38;margin:.8rem 0;padding:.2rem 0 .2rem 1rem;border-left:1px solid var(--ink);overflow-x:auto;max-width:72%}
+pre code{font-size:inherit}
+table{border-collapse:collapse;font-size:1.02rem;line-height:1.35;margin:1rem 0;max-width:65%}
+th{font-weight:400;font-style:italic;text-align:left;border-bottom:1px solid var(--ink);padding:.25rem 1rem .25rem 0}
+td{padding:.3rem 1rem .3rem 0;vertical-align:top;border-bottom:1px solid var(--faint)}
+.sidenote,.marginnote{float:right;clear:right;margin-right:-60%;width:50%;margin-top:.2rem;font-size:1rem;line-height:1.28;color:var(--soft)}
+@media (max-width:760px){
+ body{width:100%;padding:0 1.1rem 3rem}
+ .subtitle,p,ul,ol,.so{width:100%}table{max-width:100%}
+ .sidenote,.marginnote{display:block;float:none;width:auto;margin:.5rem 0 .5rem 1rem;padding-left:.7rem;border-left:1px solid var(--rule)}
+ pre{max-width:100%;white-space:pre-wrap}}
+</style></head><body><article>
+<h1>Two-Tier Monorepo CI/CD</h1>
+<p class=subtitle>Fast affected-target pre-land gates on the laptop, shared remote Bazel cache on guix-builder, and periodic or on-demand full verification off the laptop’s heavy queue.</p>
+
+<h2>Why Two Tiers</h2>
+<p>Running full verification (<code>--config=verify</code>, ReleaseSafe builds, long DST sweeps, Quint TLC, E2E suites) synchronously before landing on <code>master</code> stalls <code>varv</code>’s Merge Train and clogs the 16 GiB M1 laptop’s heavy-job queue. Separating <strong>pre-land safety</strong> from <strong>post-land exhaustive verification</strong> keeps landings under ~30 seconds while still running the entire verification matrix automatically on the Hetzner <code>cax21</code> builder.</p>
+
+<table>
+<thead><tr><th>Tier</th><th>Where</th><th>When</th><th>What Runs</th><th>Target Budget</th></tr></thead>
+<tbody>
+<tr><td><strong>Tier 1 (Pre-land)</strong></td><td>Laptop + shared remote cache</td><td>Every Worker <code>wf attest</code> and Merge Train landing</td><td><code>desktop/bin/monorepo-check</code>: affected <code>bazel test --config=fast</code> + reverse dependents; <code>make lint</code> only when non-<code>projects/</code> files change</td><td>5–30 s</td></tr>
+<tr><td><strong>Tier 2 (Full CI)</strong></td><td><code>guix-builder</code> (4 ARM64 cores)</td><td>Every 4 h if <code>master</code> moved, nightly at 01:30 UTC, or manually via <code>make ci</code></td><td><code>bazel test --config=builder --config=verify //...</code> (full Zig/Malm/Z3/Quint/Snabb/DST matrix, excluding <code>perf</code> and <code>apple-m1</code>)</td><td>0 s laptop load</td></tr>
+<tr><td><strong>Nightly Guix &amp; Sim</strong></td><td><code>guix-builder</code></td><td>03:00 / 04:00 / 04:15 UTC</td><td><code>builder-prebuild</code> (system, Home, manifests), <code>green-train</code>, and <code>sim-hunter</code> (200k fresh DST seeds)</td><td>0 s laptop load</td></tr>
+</tbody>
+</table>
+
+<h2>Shared Remote Bazel Cache</h2>
+<p><span class=marginnote>Both the M1 laptop and Hetzner <code>cax21</code> are <code>aarch64-linux</code> targeting <code>//platforms:aarch64_linux_musl</code> with the same pinned Guix store paths, so actions compiled on <code>guix-builder</code> are direct cache hits on the laptop.</span>
+<code>bazel-remote</code> runs on <code>guix-builder</code> behind <code>nftables</code> on <code>tailscale0</code> (HTTP <code>:9090</code>, gRPC <code>:9092</code>, 10 GiB zstd LRU so the 75 GiB builder root preserves its 25 GiB prebuild floor). <code>.bazelrc</code> enables HTTP remote caching by default alongside <code>~/.cache/bazel-cas</code>:</p>
+<pre><code>build --remote_cache=http://guix-builder.tailbf68ad.ts.net:9090
+build --remote_local_fallback
+build --remote_retries=0
+build --remote_timeout=5s</code></pre>
+<p>HTTP shares the exact same CAS and Action Cache store as gRPC on <code>bazel-remote</code>, but degrades cleanly with a warning when the laptop is offline (whereas Bazel 9’s gRPC <code>GetCapabilities</code> fails hard when unreachable). Use <code>--config=local</code> to force local-only builds or <code>--config=remote</code> for explicit gRPC.</p>
+
+<h2>Tier 1: Affected-Target Pre-Land Gate</h2>
+<p><code>desktop/bin/monorepo-check</code> (backed by <code>desktop/lib/monorepo_check.clj</code>) scans <code>BUILD.bazel</code> files across <code>projects/</code> and <code>desktop/build/</code> in ~10 ms to build the exact cross-package dependency graph:</p>
+<ul>
+<li>Editing <code>projects/virke/</code> tests <code>//projects/virke/...</code> plus every transitive reverse dependent (<code>snabb</code>, <code>segel</code>, <code>kaj</code>, <code>tern</code>, <code>skal</code>, <code>roder</code>, etc.) with <code>--config=fast</code>, while skipping <code>make lint</code>.</li>
+<li>Editing <code>modules/</code>, <code>desktop/</code>, <code>Makefile</code>, or <code>docs/</code> runs <code>make lint</code> (plus any affected <code>//desktop/build/...</code> Zig targets).</li>
+<li>Editing root Bazel files (<code>MODULE.bazel</code>, <code>.bazelrc</code>, <code>tools/</code>, <code>platforms/</code>, <code>guix-tools.lock.json</code>) tests <code>//...</code> with <code>--config=fast</code>.</li>
+</ul>
+
+<h2>Tier 2: Remote Full CI on guix-builder</h2>
+<p><code>desktop/bin/builder-ci</code> runs on both machines. From the laptop:</p>
+<pre><code>make ci                                       # push master, run full --config=verify on guix-builder
+make ci-status                                # show last Tier 2 verdict + bazel-remote cache stats
+desktop/bin/builder-ci run @ --config fast    # test working rev remotely
+desktop/bin/builder-ci logs                   # tail the latest builder CI log</code></pre>
+<p>On <code>guix-builder</code>, <code>mcron</code> runs <code>builder-ci worker --only-if-changed --config verify --trigger periodic</code> every four hours and a full nightly run at 01:30 UTC under <code>ionice -c 3 nice -n 15</code>. Every run writes <code>/var/lib/prebuild/ci/last-run.edn</code>, populates loopback <code>grpc://127.0.0.1:9092</code>, and calls <code>bazel shutdown</code> on exit so <code>guix-daemon</code> keeps full RAM.</p>
+<p>Hourly <code>builder-prebuild alert --notify</code> fetches and caches <code>last-run.edn</code> locally, raises or resolves an <code>obs.alert</code> notification on regression/recovery, and feeds <code>desktop/bin/doctor</code> and <code>builder-site</code> (<code>/status.json</code>).</p>
+
+<h2>varv &amp; Agent Workflow Integration</h2>
+<ul>
+<li><code>desktop/configs/varv/policy.edn</code> assigns fast Tier 1 <code>:check</code> (<code>bazel test --config=fast //projects/&lt;p&gt;/...</code>) and fast Tier 1 <code>:merge-check</code> (<code>desktop/bin/monorepo-check</code>) to every monorepo project.</li>
+<li><code>varv.super/merge-check-for</code> matches by Worker <code>:project</code> before <code>:repo</code> so monorepo projects sharing <code>~/guix</code> resolve deterministically.</li>
+<li><code>varv.heavy</code> classifies <code>bazel build|test|run</code> and <code>monorepo-check</code> with short SJF estimates (<code>20s</code> for fast Tier 1 vs <code>600s</code> for <code>--config=verify</code>), preventing fast landings from stalling behind slow jobs.</li>
+<li><code>varv.super.workspace/retire!</code> calls <code>bazel shutdown</code> before deleting a finished Worker workspace so idle 1.5 GiB Bazel JVMs do not accumulate.</li>
+</ul>
+</article></body></html>

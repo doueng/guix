@@ -120,8 +120,11 @@ VARV_LARGE_NAMESPACES = [
     "heavy_slots_property_test",
     "host_test",
     "session_test",
-    "sim_test",
     "workflow_test",
+]
+
+VARV_SLOW_NAMESPACES = [
+    "sim_test",
 ]
 
 [
@@ -135,6 +138,7 @@ VARV_LARGE_NAMESPACES = [
         expr = "(require 'clojure.test 'varv.{sym}) (let [r (clojure.test/run-tests 'varv.{sym})] (shutdown-agents) (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1)))".format(
             sym = ns.replace("_", "-"),
         ),
+        tags = ["slow", "dst"] if ns in VARV_SLOW_NAMESPACES else [],
     )
     for ns in VARV_FAST_TEST_NAMESPACES
 ]

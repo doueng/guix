@@ -27,9 +27,9 @@ code{font-family:var(--mono);font-size:.85em}
 </style></head>
 <body><article>
 <h1>~/guix docs</h1>
-<p class=subtitle>79 active guides and explainers, 6 archived notes.</p>
+<p class=subtitle>80 active guides and explainers, 6 archived notes.</p>
 <p>The compositor is segel, and roder handles input. Hyprland, Dusk, kanata and hyprkan are gone (T341). Pages written before that open with a <b>History</b> note, so their Hyprland details describe the setup of that time.</p>
-<p class=nav><a href='#start'>Start here (13)</a><a href='#all'>More guides &amp; explainers (66)</a><a href='#archive'>Archive (6)</a></p>
+<p class=nav><a href='#start'>Start here (13)</a><a href='#all'>More guides &amp; explainers (67)</a><a href='#archive'>Archive (6)</a></p>
 <section id=start>
 <h2>Start here</h2>
 <table>
@@ -62,6 +62,7 @@ code{font-family:var(--mono);font-size:.85em}
 <tr><td><a href="beatdrop.html">beatdrop on the MacBook Air: enabled, safety-checked, ready to switch</a><br><span class=file>beatdrop.html</span></td><td>Gravity's beatdrop speaker stack enabled behind %speaker-stack, with limits audited against Apple and speakersafetyd, an asahi baseline measurement, and the steps to switch, reboot and roll back.</td></tr>
 <tr><td><a href="bindgen-schedstats.html">bindgen, CONFIG_SCHEDSTATS and Rust struct layouts in your Asahi kernel</a><br><span class=file>bindgen-schedstats.html</span></td><td>Aurora's bindgen sched_statistics layout bug: measured on your kernel (task_struct.mm is correct with bindgen 0.71.1), other reports, and the fix with build-time layout assertions.</td></tr>
 <tr><td><a href="builder-compute-fabric-design.html">guix-builder as an Elastic Compute Fabric</a><br><span class=file>builder-compute-fabric-design.html</span></td><td>Architectural design transforming guix-builder into an elastic compute fabric: split-plane remote varv Workers with burst Hetzner CAX nodes and FastCDC content-addressed delta NAR sync</td></tr>
+<tr><td><a href="ci-cd-design.html">Two-Tier Monorepo CI/CD</a><br><span class=file>ci-cd-design.html</span></td><td>Two-tier monorepo CI/CD architecture: fast affected-target Tier 1 pre-land gates on the laptop with shared bazel-remote cache, periodic and on-demand Tier 2 full verification on guix-builder, and varv Merge Train + heavy queue integration.</td></tr>
 <tr><td><a href="clipboard.html">Copy and paste: why Cmd+C sometimes did nothing</a><br><span class=file>clipboard.html</span></td><td>T217: the Cmd/Ctrl clipboard path through kanata, Ghostty, Emacs, Neovim and Chrome, the cause of the silent failed copies, and the one rule now.</td></tr>
 <tr><td><a href="colab-cli.html">Colab CLI on the laptop</a><br><span class=file>colab-cli.html</span></td><td>How the colab command is installed, how to sign in once, and how to run the T445 notebooks on a Colab GPU.</td></tr>
 <tr><td><a href="continuation-vs-compaction.html">Continuing instead of compacting, from the ground up</a><br><span class=file>continuation-vs-compaction.html</span></td><td>How varv continues a full Router or Worker session instead of compacting it, measured over 74 real rollovers, with the Router</td></tr>

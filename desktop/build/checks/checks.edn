@@ -465,6 +465,13 @@
             "bazel test --config=fast //projects/virke:sys_test"]
    :slow ["bazel test --config=fast //..."
           "guix build -L modules -e '(@ (engstrand packages bazel) bazel)' -e '(@ (engstrand packages bazel) bazel-remote)'"]}
+  {:name "monorepo ci"
+   :paths ["desktop/bin/monorepo-check" "desktop/lib/monorepo_check.clj"
+           "desktop/bin/builder-ci" "desktop/lib/builder_ci.clj"
+           "desktop/build/ci/**" "docs/ci-cd-design.html"]
+   :checks ["snabb desktop/build/ci/monorepo-check-test.bb"
+            "snabb desktop/build/ci/builder-ci-test.bb"]
+   :slow ["desktop/bin/builder-ci status" "desktop/bin/builder-ci cache"]}
   {:name "docs index"
    :paths ["desktop/build/docs/**" "docs/*.html" "docs/archive/*.html"]
    :checks ["snabb desktop/build/docs/index.bb --check"]}]}

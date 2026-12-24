@@ -20,11 +20,11 @@
             [babashka.process :as p]
             [clojure.string :as str]))
 
-(classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib") ":"
-                              (or (System/getenv "VARV_CHECKOUT")
-                                  (let [mono (str (fs/home) "/guix/projects/varv")]
-                                    (if (fs/directory? mono) mono (str (fs/home) "/projects/varv"))))
-                              "/src"))
+(classpath/add-classpath
+ (str (fs/path (fs/parent (fs/real-path *file*)) "../lib") ":"
+      (or (System/getenv "VARV_CHECKOUT")
+          (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".." "projects" "varv"))))
+      "/src"))
 (require '[builder] '[varv.heavy :as heavy])
 
 (def home (or (System/getenv "HOME") (System/getProperty "user.home")))
