@@ -4,25 +4,25 @@
  :worker-budget-tokens 10000000
  :projects {"guix" {:repo "~/guix" :check "make lint" :merge-check "make test"
                     :about "this Guix system and Home config: desktop, Tern, Kaj, roder, Chrome extensions (vimium-cljs, cookie-autoaccept), and varv's wiring (its services, policy, popup and links)"}
-            "varv" {:repo "~/projects/varv" :check "./check.sh --fast" :merge-check "./check.sh"
+            "varv" {:repo "~/guix" :subdir "projects/varv" :check "cd projects/varv && ./check.sh --fast" :merge-check "cd projects/varv && ./check.sh"
                      :about "varv, the agent harness: sessions, the super-agent's controller, Router and Workers, wf workflows, the Inbox website and phone app"}
-            "segel" {:repo "~/projects/segel" :check "./check.sh --fast" :merge-check "./check.sh"
+            "segel" {:repo "~/guix" :subdir "projects/segel" :check "cd projects/segel && ./check.sh --fast" :merge-check "cd projects/segel && ./check.sh"
                      :about "segel, the Wayland compositor in Zig and Malm"}
-            "snabb" {:repo "~/projects/snabb" :check "./check.sh --fast" :merge-check "./check.sh"
+            "snabb" {:repo "~/guix" :subdir "projects/snabb" :check "cd projects/snabb && ./check.sh --fast" :merge-check "cd projects/snabb && ./check.sh"
                      :about "snabb, the fast Clojure/Babashka runtime in Zig"}
-            "tern" {:repo "~/projects/tern" :check "./check.sh --fast" :merge-check "./check.sh"
+            "tern" {:repo "~/guix" :subdir "projects/tern" :check "cd projects/tern && ./check.sh --fast" :merge-check "cd projects/tern && ./check.sh"
                     :about "tern, the modal editor in Zig and Malm"}
-            "kaj" {:repo "~/projects/kaj" :check "./check.sh --fast" :merge-check "./check.sh"
+            "kaj" {:repo "~/guix" :subdir "projects/kaj" :check "cd projects/kaj && ./check.sh --fast" :merge-check "cd projects/kaj && ./check.sh"
                    :about "kaj, the terminal multiplexer in Zig and Malm"}
-            "virke" {:repo "~/projects/virke" :check "./check.sh --fast" :merge-check "./check.sh"
+            "virke" {:repo "~/guix" :subdir "projects/virke" :check "cd projects/virke && ./check.sh --fast" :merge-check "cd projects/virke && ./check.sh"
                      :about "virke, the Zig deterministic simulation, facts and PBT library"}
-            "skal" {:repo "~/projects/skal" :check "./check.sh --fast" :merge-check "./check.sh"
+            "skal" {:repo "~/guix" :subdir "projects/skal" :check "cd projects/skal && ./check.sh --fast" :merge-check "cd projects/skal && ./check.sh"
                     :about "skal, the shell/launcher in Zig and Malm"}
-            "utkik" {:repo "~/projects/utkik" :check "./check.sh"
+            "utkik" {:repo "~/guix" :subdir "projects/utkik" :check "cd projects/utkik && ./check.sh"
                       :about "utkik, the standalone decision inbox: its Z3-verified Malm core, the utkik serve daemon and SQLite event log, the varv, agy and local connectors, and the CLI"}
-            "spejare" {:repo "~/projects/spejare" :check "./check.sh"
+            "spejare" {:repo "~/guix" :subdir "projects/spejare" :check "cd projects/spejare && ./check.sh"
                        :about "spejare, the computer-use agent: its Z3-verified Malm gate, the host broker and CLI, live-desktop annotations and voice steering"}
-            "moonshine-mini" {:repo "~/projects/moonshine-mini" :check "./check.sh"
+            "moonshine-mini" {:repo "~/guix" :subdir "projects/moonshine-mini" :check "cd projects/moonshine-mini && ./check.sh"
                               :about "moonshine-mini, local Moonshine speech recognition on ONNX Runtime: the eko-compatible CLI, the bench against eko, and the Colab tuning notebook"}
             "cv" {:repo "~/projects/cv" :check "make"
                   :about "CV and cover letters, Org rendered to PDF with pandoc and Typst"}
@@ -87,5 +87,5 @@
  :docs ["~/guix/docs"
         ["~/projects/pi-sci" "*.html"] ["~/guix/desktop/configs/keybindings" "*.html"]
         ["/tmp" "*.html"] ["~/.local/state/varv/workflows" "*/evidence/**.html"]
-        "~/projects/varv/doc" "~/projects/varv/docs"
+        "~/guix/projects/varv/doc" "~/guix/projects/varv/docs"
         ["~/Pictures/varv-images" "**/gallery.html"]]}

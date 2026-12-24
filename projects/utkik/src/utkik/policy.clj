@@ -59,14 +59,14 @@
             :project "guix"
             :description "Investigate high/medium obs laptop anomalies (crash loops, runaway daemons, critical disk); propose fix for approval."}]
    :projects {"guix" {:tier :big-design :repo "~/guix"}
-              "varv" {:tier :big-design :repo "~/projects/varv"}
-              "utkik" {:tier :big-design :repo "~/projects/utkik"}
-              "segel" {:tier :big-design :repo "~/projects/segel"}
-              "kaj" {:tier :big-design :repo "~/projects/kaj"}
-              "tern" {:tier :big-design :repo "~/projects/tern"}
-              "malm" {:tier :big-design :repo "~/projects/malm"}
-              "snabb" {:tier :big-design :repo "~/projects/snabb"}
-              "virke" {:tier :big-design :repo "~/projects/virke"}
+              "varv" {:tier :big-design :repo "~/guix" :subdir "projects/varv"}
+              "utkik" {:tier :big-design :repo "~/guix" :subdir "projects/utkik"}
+              "segel" {:tier :big-design :repo "~/guix" :subdir "projects/segel"}
+              "kaj" {:tier :big-design :repo "~/guix" :subdir "projects/kaj"}
+              "tern" {:tier :big-design :repo "~/guix" :subdir "projects/tern"}
+              "malm" {:tier :big-design :repo "~/guix" :subdir "projects/malm"}
+              "snabb" {:tier :big-design :repo "~/guix" :subdir "projects/snabb"}
+              "virke" {:tier :big-design :repo "~/guix" :subdir "projects/virke"}
               "cv" {:tier :small-project :repo "~/projects/cv"}
               "c-editor" {:tier :small-project :repo "~/src/c-editor"}
               "cljs-platformer" {:tier :small-project :repo "~/src/cljs-platformer"}

@@ -155,12 +155,14 @@
       (println "checkout" name (subs commit 0 12) "from" gdir)
       (push gdir (str commit ":refs/heads/checkout-" name)))
     (prune-remote-refs! (map first pin-pairs) (map first chans))
-    ;; sim-hunter's nightly sweeps varv's run-tape world, and varv is not a pinned checkout.
-    (let [gdir (sibling-git-dir jj "varv")
-          main (some-> (p/shell {:out :string :err :string :continue true}
-                                "git" (str "--git-dir=" gdir) "rev-parse" "--verify" "refs/heads/main^{commit}")
-                       (#(when (zero? (:exit %)) (str/trim (:out %)))))]
-      (when main (push gdir (str main ":refs/heads/sim-varv"))))
+    ;; sim-hunter's nightly sweeps varv's run-tape world. In the monorepo varv lives under
+    ;; projects/varv in guix.git; still mirror a legacy sibling checkout when present.
+    (when (fs/directory? (sibling-dir "varv"))
+      (let [gdir (sibling-git-dir jj "varv")
+            main (some-> (p/shell {:out :string :err :string :continue true}
+                                  "git" (str "--git-dir=" gdir) "rev-parse" "--verify" "refs/heads/main^{commit}")
+                         (#(when (zero? (:exit %)) (str/trim (:out %)))))]
+        (when main (push gdir (str main ":refs/heads/sim-varv")))))
     (println "prebuild" rev "on" host)
     (push git-dir (str rev ":refs/heads/prebuild"))
     (if lock-text

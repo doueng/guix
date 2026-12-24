@@ -149,21 +149,23 @@
 
 (defn pins!
   []
-  (let [res (sync-built-pins! repo fetch-built-pins
-                              (fn [name from to] (checkouts/ancestor? (str projects-dir "/" name) from to))
-                              {:skip? skip-pin-sync?})]
-    (case (:status res)
-      :landed (binding [*out* *err*]
-                (println "switch: batched built pins from builder:" (:message res) (str "(" (subs (:commit res) 0 12) ")")))
-      :local-edits (binding [*out* *err*]
-                     (println "switch: checkouts.lock has local edits; skipping builder pin sync"))
-      :multi-head (binding [*out* *err*]
-                    (println "switch: repo line has multiple heads; skipping builder pin sync"))
-      nil)
-    (let [{:keys [out]} @(p/process {:out :string :err :string} snabb (str repo "/desktop/bin/checkouts"))
-          lagging (filter #(str/includes? % "line at") (str/split-lines (str out)))]
-      (doseq [l lagging] (binding [*out* *err*] (println "switch: pin" (str/replace l #"\s+" " "))))
-      (assoc res :lagging (count lagging)))))
+  (if (empty? (checkouts/read-lock repo))
+    {:status :monorepo :lagging 0}
+    (let [res (sync-built-pins! repo fetch-built-pins
+                                (fn [name from to] (checkouts/ancestor? (str projects-dir "/" name) from to))
+                                {:skip? skip-pin-sync?})]
+      (case (:status res)
+        :landed (binding [*out* *err*]
+                  (println "switch: batched built pins from builder:" (:message res) (str "(" (subs (:commit res) 0 12) ")")))
+        :local-edits (binding [*out* *err*]
+                       (println "switch: checkouts.lock has local edits; skipping builder pin sync"))
+        :multi-head (binding [*out* *err*]
+                      (println "switch: repo line has multiple heads; skipping builder pin sync"))
+        nil)
+      (let [{:keys [out]} @(p/process {:out :string :err :string} snabb (str repo "/desktop/bin/checkouts"))
+            lagging (filter #(str/includes? % "line at") (str/split-lines (str out)))]
+        (doseq [l lagging] (binding [*out* *err*] (println "switch: pin" (str/replace l #"\s+" " "))))
+        (assoc res :lagging (count lagging))))))
 
 (defn channels-current! []
   (let [commits #(sort (re-seq #"\(commit \"[0-9a-f]*\"\)" %))

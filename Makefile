@@ -89,7 +89,7 @@ $(PIERRE_DIFF)/node_modules: $(PIERRE_DIFF)/package.json $(PIERRE_DIFF)/bun.lock
 	touch $@
 
 OILFM ?= $(HOME)/projects/oilfm
-VARV ?= $(or $(VARV_CHECKOUT),$(HOME)/projects/varv)
+VARV ?= $(or $(VARV_CHECKOUT),projects/varv)
 
 build:
 ifeq ($(NAME),)

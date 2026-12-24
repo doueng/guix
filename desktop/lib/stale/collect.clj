@@ -216,11 +216,13 @@
           (#(when (fs/exists? (fs/path % "bb.edn")) (str %)))))
 
 (defn utkik-root
-  "The utkik checkout: where ~/.local/bin/utkik points, else ~/projects/utkik
-  when it exists, so its links read as missing before the first stow."
+  "The utkik checkout: where ~/.local/bin/utkik points, else in-repo
+  projects/utkik or ~/projects/utkik when it exists, so its links read as
+  missing before the first stow."
   [ctx]
   (or (some-> (real (path ctx (:home ctx) ".local/bin/utkik")) fs/parent fs/parent
               (#(when (fs/exists? (fs/path % "bin" "utkik-agy-hook")) (str %))))
+      (let [d (str (fs/path (:repo ctx) "projects" "utkik"))] (when (fs/directory? (fs/path d "bin")) d))
       (let [d (path ctx (:home ctx) "projects/utkik")] (when (fs/directory? (fs/path d "bin")) d))))
 
 (defn varv [ctx procs]

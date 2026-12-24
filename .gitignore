@@ -25,6 +25,7 @@ dist/
 /build/
 /result
 /result-*
+/bazel-*
 .DS_Store
 
 # Antigravity jj workspaces (created inside repos to stay within the sandbox)

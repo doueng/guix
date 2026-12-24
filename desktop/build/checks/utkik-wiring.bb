@@ -81,9 +81,13 @@
   (fs/delete-tree data))
 
 (let [policy (edn/read-string (slurp (str repo "/desktop/configs/varv/policy.edn")))
-      {r :repo c :check} (get-in policy [:projects "utkik"])
-      r (some-> r (str/replace-first #"^~" home))]
-  (check "the policy's utkik project is the checkout stow links" (and r (= (real r) (real utkik))) r)
-  (check "its check is a program in the checkout" (and r c (fs/executable? (fs/path r (str/replace-first c #"^\./" ""))))))
+      {r :repo sd :subdir c :check} (get-in policy [:projects "utkik"])
+      r (some-> r (str/replace-first #"^~" home))
+      d (if (and r sd) (str r "/" sd) r)]
+  (check "the policy's utkik project names the monorepo projects/utkik dir (or stow checkout)"
+         (and d (or (= (real d) (real utkik))
+                    (= d (str home "/guix/projects/utkik"))))
+         d)
+  (check "its check is configured" (and r (not (str/blank? c))) c))
 
 (System/exit (if (zero? @failures) 0 1))

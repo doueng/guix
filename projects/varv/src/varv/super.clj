@@ -284,13 +284,16 @@
             (or (get all (name project))
                 (throw (ex-info (str "no project " (pr-str (name project)) "; known: " (str/join ", " (sort (keys all))))
                                 {:error :no-such-project :projects (vec (sort (keys all)))}))))
-        from (cond p (select-keys p [:repo :check])
-                   (and last-w (or (nil? (:repo args)) (= (:repo args) (:repo last-w)))) (select-keys last-w [:repo :check :bench]))
+        from (cond p (cond-> (select-keys p [:repo :check :subdir])
+                       project (assoc :project (name project)))
+                   (and last-w (or (nil? (:repo args)) (= (:repo args) (:repo last-w)))) (select-keys last-w [:repo :check :bench :subdir :project]))
         _ (when (and (not p) (not (:repo args)) (:repo from) (not (fs/exists? (:repo from))))
             (throw (ex-info (str "thread " thread "'s last repo " (:repo from) " is gone; name a :project or :repo")
                             {:error :no-such-repo :repo (:repo from)})))
         args (merge (select-keys last-w [:workflow]) from (dissoc args :project))
-        known (when-let [r (:repo args)] (some #(when (= (str (fs/normalize r)) (str (fs/normalize (:repo %)))) %) (vals all)))
+        known (when-let [r (:repo args)]
+                (when-not (:subdir args)
+                  (some #(when (and (not (:subdir %)) (= (str (fs/normalize r)) (str (fs/normalize (:repo %))))) %) (vals all))))
         qm (when-not (:model args) (quick-workflow-model (policy c) (:workflow args)))]
     (cond-> args
       (and (not (:check args)) (:check known)) (assoc :check (:check known))

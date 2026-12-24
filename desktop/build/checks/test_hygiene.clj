@@ -42,8 +42,8 @@
     :why "hand-written poll in test; use test-env/eventually, whose one bound outlasts a loaded laptop"}
    {:rx #"(?i)\bport\b[^\n]{0,80}(?:\(rand-int\b|Math\.random\b)" :files build-file?
     :why "guessed port, which another Worker's run can hold; use free-port of desktop/lib/test_env.clj or test-env.mjs"}
-   {:rx #"projects/virke\b" :files build-file?
-    :why "reads the live virke checkout, so another Worker's commit there fails this repo's check; use checkouts/link-pinned!"}])
+   {:rx #"(?:~|/home/[^/]+|/)/projects/virke\b" :files build-file?
+    :why "reads an external live virke checkout, so another Worker's commit there fails this repo's check; use checkouts/link-pinned! or in-repo projects/virke"}])
 
 (defn- comment-line? [line] (boolean (re-find #"^\s*(;|//)" line)))
 

@@ -14,7 +14,9 @@
 
 (defn find-malm []
   (or (System/getenv "MALM")
-      (let [cands [(str (System/getProperty "user.home") "/projects/malm/bin/malm")]]
+      (let [repo (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*))))))
+            cands [(str repo "/projects/malm/bin/malm")
+                   (str (System/getProperty "user.home") "/projects/malm/bin/malm")]]
         (first (filter fs/executable? cands)))
       "malm"))
 

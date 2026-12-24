@@ -24,7 +24,10 @@
        (zero? (:exit (p/shell {:continue true :out :string :err :string} "snabb" (str repo "/desktop/stow-home") "--check"))))
 (check "~/.local/bin/varv resolves into a varv checkout" varv (real (str bin "/varv")))
 (check "~/.local/bin/wf runs from the same checkout" (and varv (= varv (checkout-of (str bin "/wf")))) (real (str bin "/wf")))
-(check "varv runs from its own repo, not this one" (and varv (not (str/starts-with? varv (str repo "/")))) varv)
+(check "varv lives under projects/varv (or legacy ~/projects/varv before re-stow)"
+       (and varv (or (= varv (real (str home "/guix/projects/varv")))
+                     (= varv (real (str home "/projects/varv")))))
+       varv)
 (check "~/.config/varv/init.clj is the checkout's config/init.clj"
        (and varv (= (real (str home "/.config/varv/init.clj")) (real (str varv "/config/init.clj"))))
        (real (str home "/.config/varv/init.clj")))
@@ -38,9 +41,15 @@
   (check "varv starts" (str/includes? (:out (run (str bin "/varv") "super" "help")) "varv super serve"))
   (check "wf starts" (str/includes? (:out (run (str bin "/wf") "--help")) "wf start")))
 (let [policy (edn/read-string (slurp (str repo "/desktop/configs/varv/policy.edn")))
-      repo-of #(some-> (get-in policy [:projects % :repo]) (str/replace-first #"^~" home))]
-  (check "the policy's varv project is the checkout varv runs from"
-         (and varv (= (real (repo-of "varv")) varv)) (repo-of "varv"))
+      repo-of #(some-> (get-in policy [:projects % :repo]) (str/replace-first #"^~" home))
+      dir-of #(let [p (get-in policy [:projects %])
+                    r (some-> (:repo p) (str/replace-first #"^~" home))]
+                (if (and r (:subdir p)) (str r "/" (:subdir p)) r))]
+  (check "the policy's varv project resolves to the monorepo projects/varv dir"
+         (let [d (dir-of "varv")]
+           (and d (or (= (real d) varv)
+                      (= d (str home "/guix/projects/varv")))))
+         (dir-of "varv"))
   (check "the policy's guix project is this repo's main checkout" (fs/directory? (repo-of "guix"))))
 
 (System/exit (if (zero? @failures) 0 1))

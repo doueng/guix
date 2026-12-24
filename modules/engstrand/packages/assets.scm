@@ -143,8 +143,15 @@ rerun desktop/bin/checkouts bump ~a" name commit added path name)))))
     (and (file-exists? dir) dir)))
 
 (define (checkout-dir var name)
-  "Return env VAR if set, else in-repo projects/NAME if present, else checkout NAME pinned in checkouts.lock."
+  "Return env VAR if set, else checkout NAME from CHECKOUTS_LOCK if explicitly
+overridden, else in-repo projects/NAME if present, else checkout NAME pinned
+in checkouts.lock."
   (or (getenv var)
+      (let ((override (getenv "CHECKOUTS_LOCK")))
+        (and override (not (string-null? override))
+             (match (assoc name (read-checkouts-lock override))
+               ((_ commit hash) (pinned-checkout name commit hash))
+               (#f #f))))
       (project-dir name)
       (match (assoc name (read-checkouts-lock))
         ((_ commit hash) (pinned-checkout name commit hash))

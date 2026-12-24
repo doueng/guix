@@ -37,9 +37,12 @@ prints its path, one per line. The entries form one quoted list."
        "))\n"))
 
 (defn names-in-modules [modules-dir]
-  (->> (fs/glob modules-dir "**.scm")
-       (mapcat #(re-seq #"\(checkout-dir\s+\"[A-Z_]+\"\s+\"([^\"]+)\"\)" (slurp (str %))))
-       (map second) distinct sort vec))
+  (let [repo-dir (fs/parent (fs/normalize modules-dir))]
+    (->> (fs/glob modules-dir "**.scm")
+         (mapcat #(re-seq #"\(checkout-dir\s+\"[A-Z_]+\"\s+\"([^\"]+)\"\)" (slurp (str %))))
+         (map second)
+         (remove #(fs/directory? (fs/path repo-dir "projects" %)))
+         distinct sort vec)))
 
 (defn- run [dir & args]
   (let [{:keys [exit out err]} @(apply p/process {:dir (str dir) :out :string :err :string} args)]
@@ -48,12 +51,14 @@ prints its path, one per line. The entries form one quoted list."
     (str/trim out)))
 
 (defn link-pinned!
-  "Point LINK at checkout NAME, as a Zig test's deps/NAME: env VAR when set, else
-  the commit REPO's lock pins, which is what the package builds from. A link to
-  the live ~/projects checkout made this repo's checks pass or fail with
-  whatever another Worker last committed there."
+  "Point LINK at checkout NAME, as a Zig test's deps/NAME: env VAR when set,
+  else in-repo REPO/projects/NAME when folded into the monorepo, else the commit
+  REPO's lock pins. A link to an external live ~/projects checkout made checks
+  pass or fail with whatever another Worker last committed there."
   [repo var name link]
-  (let [target (or (not-empty (System/getenv var))
+  (let [in-repo (str repo "/projects/" name)
+        target (or (not-empty (System/getenv var))
+                   (when (fs/directory? in-repo) in-repo)
                    (let [{:keys [commit sha256]} (first (filter #(= name (:name %)) (read-lock repo)))
                          script (fs/create-temp-file {:prefix "checkouts-" :suffix ".scm"})]
                      (try

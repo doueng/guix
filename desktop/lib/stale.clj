@@ -9,7 +9,7 @@
 
 (def components
   [{:id "segel" :label "segel" :argv0 #"^segel$" :no-arg #"^(ctl|--(headless|headless-eval|nested|eval|build-info)|reload|restart)$"
-    :source-root "~/projects/segel" :source-env "SEGEL_DIR"
+    :source-root "~/guix/projects/segel" :source-env "SEGEL_DIR"
     :sources ["src/**" "build.zig" "build.zig.zon" "guix.scm" "protocols/**"]
     :by-build true}
    {:id "roder-config" :label "roder remaps" :of-service "roder"
@@ -228,8 +228,8 @@
     (cond
       (and path (not (and built-ms (< t built-ms))))
       (assoc r :state :stale :why (str path " changed after it started")
-             :fix {:cmd "checkouts bump segel && make system, then make refresh (or SEGEL_DIR=~/projects/segel make system)"
-                   :manual "bump segel pin and make system (sudo)"})
+             :fix {:cmd "make system, then make refresh (or SEGEL_DIR=~/guix/projects/segel make system)"
+                   :manual "make system (sudo)"})
       fix (assoc r :state :stale :why why :fix fix)
       :else (assoc r :running (str (:running r) ", running the system's build")))))
 

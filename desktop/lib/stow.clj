@@ -8,19 +8,23 @@
 (def claude-skills ["explain" "kaj" "obs" "test-eval"])
 (def agy-skills ["obs" "test-eval"])
 
-;; Sibling checkouts whose directories are stowed into Home. Each maps a
-;; package directory in the checkout to the Home directory it lands in.
+;; Monorepo or sibling checkouts whose directories are stowed into Home. Each
+;; maps a package directory in the checkout to the Home directory it lands in.
 (def externals
-  [{:name :varv :env "VARV_CHECKOUT" :default "projects/varv"
+  [{:name :varv :env "VARV_CHECKOUT" :default "guix/projects/varv" :fallback "projects/varv"
     :links [["bin" ".local/bin"] ["config" ".config/varv"]]}
-   {:name :utkik :env "UTKIK_CHECKOUT" :default "projects/utkik"
+   {:name :utkik :env "UTKIK_CHECKOUT" :default "guix/projects/utkik" :fallback "projects/utkik"
     :links [["bin" ".local/bin"]]}])
 
 (defn checkout
-  "Where the external checkout `name` lives: its env var, else ~/<default>."
+  "Where checkout `name` lives: its env var, else ~/<default> when present
+  (the folded monorepo directory), else ~/<fallback>."
   [home name]
-  (let [{:keys [env default]} (first (filter #(= name (:name %)) externals))]
-    (or (System/getenv env) (str home "/" default))))
+  (let [{:keys [env default fallback]} (first (filter #(= name (:name %)) externals))
+        primary (str home "/" default)
+        legacy (str home "/" fallback)]
+    (or (System/getenv env)
+        (if (fs/directory? primary) primary legacy))))
 
 (defn- external-links [checkouts]
   (for [{:keys [name links]} externals
