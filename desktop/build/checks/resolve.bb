@@ -54,6 +54,7 @@
 (defn scripts []
   (let [globs (allowed-elsewhere)]
     (->> (tracked)
+         (remove #(str/starts-with? % "projects/"))
          (filter #(fs/regular-file? (str root "/" %)))
          (filter #(or (str/ends-with? % ".bb") (re-find #"^#!.*\bsnabb\b" (first-line %))))
          (remove #(some (fn [g] (.matches (.getPathMatcher (java.nio.file.FileSystems/getDefault) (str "glob:" g))

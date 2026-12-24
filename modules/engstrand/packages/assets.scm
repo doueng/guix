@@ -6,7 +6,7 @@
   #:use-module (guix utils)
   #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
-  #:export (package-asset %repo-dir checkout-dir checkout-package
+  #:export (package-asset %repo-dir project-dir checkout-dir checkout-package
             read-checkouts-lock pinned-checkout))
 
 (define %module-file
@@ -137,9 +137,15 @@ rerun desktop/bin/checkouts bump ~a" name commit added path name)))))
           (hash-set! %pinned-cache key path)
           path))))
 
+(define (project-dir name)
+  "Return the in-repo path %repo-dir/projects/NAME if it exists, else #f."
+  (let ((dir (string-append %repo-dir "/projects/" name)))
+    (and (file-exists? dir) dir)))
+
 (define (checkout-dir var name)
-  "Return env VAR if set, else checkout NAME pinned in checkouts.lock."
+  "Return env VAR if set, else in-repo projects/NAME if present, else checkout NAME pinned in checkouts.lock."
   (or (getenv var)
+      (project-dir name)
       (match (assoc name (read-checkouts-lock))
         ((_ commit hash) (pinned-checkout name commit hash))
         (#f (error "checkouts.lock pins no checkout" name)))))

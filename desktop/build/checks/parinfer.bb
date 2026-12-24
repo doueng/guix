@@ -53,8 +53,11 @@
       fix? (some #{"--fix"} args)
       root (or (second (drop-while #(not= "--root" %) args))
                (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/absolutize *file*)))))))
-      named (remove #(or (#{"--fix" "--root"} %) (= % root)) args)
-      files (filter #(and (fs/regular-file? %) (options %)) (or (seq named) (tracked root)))
+      excl (second (drop-while #(not= "--exclude" %) args))
+      named (remove #(or (#{"--fix" "--root" "--exclude"} %) (= % root) (= % excl)) args)
+      raw (or (seq named) (tracked root))
+      files (cond->> (filter #(and (fs/regular-file? %) (options %)) raw)
+              excl (remove #(str/starts-with? % (str root "/" excl))))
       bad (->> files (pmap (fn [f] [f (problem f)])) (filter second) doall)
       left (if fix? (doall (keep (fn [[f _]] (when-let [why (fix! f)] [f why])) bad)) bad)]
   (doseq [[f why] bad]

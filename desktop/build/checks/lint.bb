@@ -14,7 +14,9 @@
     (System/exit (if (seq hits) 1 0))))
 
 (def guix (or (System/getenv "GUIX") (str (fs/home) "/.config/guix/current/bin/guix")))
-(def files (filter #(fs/regular-file? (str c/root "/" %)) (c/tracked-files)))
+;; Projects folded under projects/ carry their own build/lint gates (Bazel & project checks).
+(def files (remove #(str/starts-with? % "projects/")
+                   (filter #(fs/regular-file? (str c/root "/" %)) (c/tracked-files))))
 
 (defn first-line [f]
   (with-open [r (clojure.java.io/reader (str c/root "/" f))] (or (.readLine r) "")))
@@ -162,7 +164,7 @@
                        (filter (fn [f] (str/ends-with? f ".json")) files))]
    ["edn" #(parse-each (fn [s] (edn/read-string {:default tagged-literal} (str "[" s "]")))
                        (filter (fn [f] (str/ends-with? f ".edn")) files))]
-   ["parinfer" #(let [{:keys [exit out err]} (c/sh "snabb" "desktop/build/checks/parinfer.bb")]
+   ["parinfer" #(let [{:keys [exit out err]} (c/sh "snabb" "desktop/build/checks/parinfer.bb" "--exclude" "projects/")]
                    (when-not (zero? exit) [(str/trim (str out err))]))]
    ["makefile" c/makefile-problems]
    ["checks.edn" #(c/rule-problems files)]])
