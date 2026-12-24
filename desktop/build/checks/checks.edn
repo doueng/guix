@@ -450,6 +450,12 @@
    :paths ["desktop/bin/sim-hunter" "desktop/bin/builder-run" "desktop/lib/sim/**" "desktop/build/sim/**"
            "desktop/build/roder/src/sim_dst_test.zig"]
    :checks ["snabb desktop/build/sim/hunter-test.bb" "snabb desktop/build/sim/builder-run-test.bb"]}
+  {:name "bazel"
+   :paths ["modules/engstrand/packages/bazel.scm" "modules/engstrand/system/bazel-cache.scm"
+           "docs/bazel-hermeticbuild-design.html"]
+   :checks ["guix system build -d -L modules -e '((@ (engstrand system builder) make-builder-os))'"
+            "guix build -d -L modules -e '(@ (engstrand packages bazel) bazel)' -e '(@ (engstrand packages bazel) bazel-remote)'"]
+   :slow ["guix build -L modules -e '(@ (engstrand packages bazel) bazel)' -e '(@ (engstrand packages bazel) bazel-remote)'"]}
   {:name "docs index"
    :paths ["desktop/build/docs/**" "docs/*.html" "docs/archive/*.html"]
    :checks ["snabb desktop/build/docs/index.bb --check"]}]}

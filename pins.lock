@@ -30,6 +30,26 @@
   (rebuild "home" "system"))
 
 (package
+  (name "bazel")
+  (version "9.4.0")
+  (hash "0b7mxmas7f9pxd19s95522qnb04371pmmgd40y2n2jp9z3ssk7qa")
+  (module (engstrand packages bazel))
+  (var bazel)
+  (check (github-release (repo "bazelbuild/bazel") (prefix "")))
+  (apply manual)
+  (rebuild "home"))
+
+(package
+  (name "bazel-remote")
+  (version "2.6.4")
+  (hash "14zg4qkf5p7cq0h4asllv09nmz5g2gycl15j1yq124l4b3ym8pi9")
+  (module (engstrand packages bazel))
+  (var bazel-remote)
+  (check (github-release (repo "buchgr/bazel-remote") (prefix "v")))
+  (apply manual)
+  (rebuild "builder"))
+
+(package
   (name "beatdropd")
   (version "0.1.0")
   (commit "f872eb0b1ba3c6ee429a5cbe2973b90be13d049f")
