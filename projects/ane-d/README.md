@@ -32,10 +32,19 @@ clients on a local socket. First client: eko's Parakeet encoder.
   scheduling (`P0` realtime through `P3` background) with step-boundary
   preemption, a 480 MiB pinned memory cap (`--max-pinned-mb`), and a
   PSI/`MemAvailable`/SMC-heatpipe/battery governor (zero wakeups when idle).
-- **Zero copy & ABI 2 ready.** On ABI 1.0, I/O buffers map through the device
-  fd; on ABI 1.1+ (`omarchy-ane` DMA-BUF export/import + batch submit), each
-  client receives isolated per-buffer dma-buf fds via `SCM_RIGHTS` and never
-  sees `/dev/accel/accel0`.
+- **Zero copy.** A client maps its I/O buffers and writes them in place. Where
+  the driver lets a client `mmap` an exported dma-buf, each client gets only
+  its own buffers' fds over `SCM_RIGHTS`; otherwise it gets the device fd and
+  offsets, and so can reach every client's buffers. `open` tries it on a
+  scratch buffer, because the ABI minor does not tell: `omarchy-ane` 0.5.15
+  (ABI 1.1) exports dma-bufs but has no `mmap` op for them, so today both 1.0
+  and 1.1 use the device fd. The `serve` log line says which (`client
+  buffers=`).
+- **ABI 1.1 calls.** With driver minor 1, the steps of a resident model go in
+  one `SUBMIT_BATCH` ioctl, and `import_io_buf` takes a dma-buf from elsewhere.
+  The driver refuses an import that is not one run of engine addresses: above
+  64 KiB that means physically contiguous memory. On minor 0, each step is its
+  own `SUBMIT` and imports answer `unsupported`.
 - **Static.** Fixed tables (8 model slots, 1024 matrices/model, 16 clients,
   16 buffers/client), no heap allocations in the daemon loop.
 

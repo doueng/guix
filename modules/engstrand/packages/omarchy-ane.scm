@@ -11,14 +11,17 @@
   #:export (omarchy-ane-module
             dtbs-with-ane))
 
-(define omarchy-ane-version (pin 'omarchy-ane 'version))
+(define omarchy-ane-commit (pin 'omarchy-ane 'commit))
+
+(define omarchy-ane-version
+  (git-version (pin 'omarchy-ane 'version) "0" omarchy-ane-commit))
 
 (define omarchy-ane-source
   (origin
     (method git-fetch)
     (uri (git-reference
           (url "https://github.com/joshuaswarren/omarchy-ane")
-          (commit (string-append "v" omarchy-ane-version))))
+          (commit omarchy-ane-commit)))
     (file-name (git-file-name "omarchy-ane" omarchy-ane-version))
     (sha256
      (base32 (pin 'omarchy-ane 'hash)))))

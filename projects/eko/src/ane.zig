@@ -3,9 +3,9 @@
 //! is up, on the NEON kernels otherwise.
 //!
 //! Speaks protocol ANE2 (P0 realtime priority, double-buffered slab streaming
-//! with per-block prefetch hints, isolated per-client I/O buffers over ABI 2
-//! dma-buf fds or ABI 1 device fd fallback), with automatic fallback to ANE1
-//! if connected to an older ane-d daemon.
+//! with per-block prefetch hints, I/O buffers mapped through their own dma-buf
+//! fds or, where the driver's cannot be mapped, the device fd), with automatic
+//! fallback to ANE1 if connected to an older ane-d daemon.
 //!
 //! Disable via ANE_DISABLE=1 or EKO_ANE=0.
 const std = @import("std");

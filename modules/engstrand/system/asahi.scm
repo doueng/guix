@@ -216,6 +216,10 @@ chown \"$2\" \"$f\"
 (define %vkms-kernel-arguments
   '("vkms.enable_overlay=1" "vkms.enable_cursor=0" "vkms.enable_writeback=0"))
 
+;; 1 skips the queue registers of channels a job leaves unused; 2 is an audit
+;; mode that reads them back instead.
+(define %ane-kernel-arguments '("ane.tq_bar_cache=1"))
+
 ;; Move vkms off seat0 before elogind's 73-seat-late.rules so live wlroots ignores it.
 (define %vkms-seat-service
   (udev-rules-service 'vkms-seat
@@ -240,6 +244,7 @@ chown \"$2\" \"$f\"
                (if (beatdrop?) (list (make-macaudio-module active-kernel)) '())))
      (kernel-arguments (cons* "net.ifnames=0"
                               (append %vkms-kernel-arguments
+                                      %ane-kernel-arguments
                                       (if (touchid-kernel?) %touchid-os-uuid-args '())
                                       %default-kernel-arguments)))
      (host-name %laptop-host)

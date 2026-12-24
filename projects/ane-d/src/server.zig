@@ -378,8 +378,9 @@ fn handleV2(m: *model.Manager, gov: *governor.Governor, c: *ClientConn, n: usize
                 });
             }
 
-            // ABI 2: export per-client dma-buf fds and NEVER send dev.fd!
-            if (m.dev.hasAbi2() and c.io.n_bufs > 0) {
+            // Where a client can map its own dma-bufs it never sees the device fd,
+            // through which it could reach every client's buffers.
+            if (m.dev.dmabuf_io and c.io.n_bufs > 0) {
                 var dmabufs: [proto2.max_bufs_per_client]linux.fd_t = @splat(-1);
                 var exported: usize = 0;
                 defer for (dmabufs[0..exported]) |dfd| {
@@ -387,7 +388,7 @@ fn handleV2(m: *model.Manager, gov: *governor.Governor, c: *ClientConn, n: usize
                 };
                 var ok = true;
                 for (c.io.bufs[0..c.io.n_bufs], 0..) |b, i| {
-                    dmabufs[i] = m.dev.boExportDmabuf(b.handle, 0o2000002) catch {
+                    dmabufs[i] = m.dev.boExportDmabuf(b.handle) catch {
                         ok = false;
                         break;
                     };
@@ -400,7 +401,7 @@ fn handleV2(m: *model.Manager, gov: *governor.Governor, c: *ClientConn, n: usize
                     return;
                 }
             }
-            // ABI 1 fallback: send device fd + buffer offsets.
+            // Otherwise the device fd and an offset per buffer.
             const fds = [_]linux.fd_t{m.dev.fd};
             replyV2(c.fd, &r, if (c.io.n_bufs > 0) &fds else &.{});
         },
@@ -419,7 +420,7 @@ fn handleV2(m: *model.Manager, gov: *governor.Governor, c: *ClientConn, n: usize
             var r: proto2.Reply = .{ .status = .bad_request, .seq = h.seq, .model_id = c.model_id };
             if (n >= @sizeOf(proto2.ImportIoBuf) and passed_fd >= 0) {
                 const req = std.mem.bytesToValue(proto2.ImportIoBuf, req_buf[0..@sizeOf(proto2.ImportIoBuf)]);
-                r.status = m.importIoBuf(&c.io, req.buf_slot, passed_fd, req.flags);
+                r.status = m.importIoBuf(&c.io, req.buf_slot, passed_fd);
                 r.n_bufs = c.io.n_bufs;
                 if (r.status == .ok) r.buf_bytes[req.buf_slot] = c.io.bufs[req.buf_slot].size;
             }

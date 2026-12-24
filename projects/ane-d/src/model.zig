@@ -50,7 +50,7 @@ pub const Config = struct {
     cache_enabled: bool = true,
 };
 
-/// Per-client isolated I/O buffers (freed on release_model or disconnect).
+/// One client's I/O buffers (freed on release_model or disconnect).
 pub const IoSet = struct {
     n_bufs: u16 = 0,
     bufs: [proto2.max_bufs_per_client]drm.Bo = @splat(.{}),
@@ -60,6 +60,41 @@ pub const IoSet = struct {
     pub fn freeAll(io: *IoSet, dev: drm.Device) void {
         for (io.bufs[0..io.n_bufs]) |*b| dev.boFree(b);
         io.* = .{};
+    }
+};
+
+/// How many client buffer slots use each GEM handle. Importing a dma-buf the
+/// device file already knows (sent twice, by two clients, or one of our own
+/// buffers sent back) yields its existing handle, and one BO_FREE drops that
+/// handle for every slot, after which the kernel may give the number to
+/// another client's buffer.
+pub const HandleRefs = struct {
+    const Entry = struct { handle: u32 = 0, refs: u16 = 0 };
+    /// One per slot, and one for a buffer about to replace a slot's.
+    entries: [proto2.max_clients * proto2.max_bufs_per_client + 1]Entry = @splat(.{}),
+
+    pub fn retain(h: *HandleRefs, handle: u32) void {
+        assert(handle != 0);
+        var free: ?*Entry = null;
+        for (&h.entries) |*e| {
+            if (e.refs == 0) {
+                free = free orelse e;
+            } else if (e.handle == handle) {
+                e.refs += 1;
+                return;
+            }
+        }
+        free.?.* = .{ .handle = handle, .refs = 1 };
+    }
+
+    /// True when no slot uses the handle any more, so it must be freed.
+    pub fn release(h: *HandleRefs, handle: u32) bool {
+        for (&h.entries) |*e| {
+            if (e.refs == 0 or e.handle != handle) continue;
+            e.refs -= 1;
+            return e.refs == 0;
+        }
+        unreachable;
     }
 };
 
@@ -406,6 +441,7 @@ pub const Manager = struct {
     slots: [proto2.max_models]ModelSlot = @splat(.{}),
     next_model_id: u16 = 1,
     client_io_bytes: u64 = 0,
+    io_refs: HandleRefs = .{},
     mem: Memory = .{},
     prefetcher: Prefetcher = .{},
     cache_dir_buf: [256]u8 = @splat(0),
@@ -604,9 +640,10 @@ pub const Manager = struct {
         }
         for (buf_bytes, 0..) |b, i| {
             io.bufs[i] = m.dev.boInit(b) catch {
-                io.freeAll(m.dev);
+                m.dropIoBufs(io);
                 return .no_memory;
             };
+            m.io_refs.retain(io.bufs[i].handle);
             io.n_bufs = @intCast(i + 1);
             io.bytes_total += io.bufs[i].size;
         }
@@ -617,21 +654,33 @@ pub const Manager = struct {
     pub fn freeClientIo(m: *Manager, io: *IoSet) void {
         assert(m.client_io_bytes >= io.bytes_total);
         m.client_io_bytes -= io.bytes_total;
-        io.freeAll(m.dev);
+        m.dropIoBufs(io);
     }
 
-    pub fn importIoBuf(m: *Manager, io: *IoSet, slot: u16, fd: linux.fd_t, flags: u32) proto2.Status {
+    fn dropIoBufs(m: *Manager, io: *IoSet) void {
+        for (io.bufs[0..io.n_bufs]) |*b| m.dropIoBuf(b);
+        io.* = .{};
+    }
+
+    fn dropIoBuf(m: *Manager, bo: *drm.Bo) void {
+        if (bo.handle == 0) return;
+        if (m.io_refs.release(bo.handle)) m.dev.boFree(bo);
+        bo.* = .{};
+    }
+
+    pub fn importIoBuf(m: *Manager, io: *IoSet, slot: u16, fd: linux.fd_t) proto2.Status {
         if (slot >= proto2.max_bufs_per_client) return .bad_request;
-        if (!m.dev.hasAbi2()) return .unsupported;
-        const bo = m.dev.boImportDmabuf(fd, flags) catch |e| {
+        const bo = m.dev.boImportDmabuf(fd) catch |e| {
             return if (e == error.Unsupported) .unsupported else .device;
         };
+        // Before the old buffer goes: the two may be the same handle.
+        m.io_refs.retain(bo.handle);
         if (slot < io.n_bufs and io.bufs[slot].handle != 0) {
             if (!io.imported[slot]) {
                 m.client_io_bytes -= io.bufs[slot].size;
                 io.bytes_total -= io.bufs[slot].size;
             }
-            m.dev.boFree(&io.bufs[slot]);
+            m.dropIoBuf(&io.bufs[slot]);
         }
         io.bufs[slot] = bo;
         io.imported[slot] = true;
@@ -944,8 +993,9 @@ pub const Manager = struct {
             if (first_g == slab_group_hint) _ = m.ensureSlabGroup(s, slab_group_hint);
         }
 
-        // Build Submit structs; use ABI 2 SUBMIT_BATCH when available and contiguous in same slab slot.
-        if (m.dev.hasAbi2() and steps.len > 1 and !s.isSlab()) {
+        // A resident model's code stays put, so its steps go in one call. A slab model may
+        // have to swap a group in between two steps.
+        if (m.dev.hasAbi11() and steps.len > 1 and !s.isSlab()) {
             var subs: [proto2.max_steps]drm.Submit = undefined;
             for (steps, 0..) |st, i| {
                 const shape = s.matShape(st.mat);
@@ -962,7 +1012,7 @@ pub const Manager = struct {
                 subs[i].handles[template.ch_in] = io.bufs[st.in].handle;
                 subs[i].handles[template.ch_out] = io.bufs[st.out].handle;
             }
-            _ = m.dev.submitBatch(subs[0..steps.len], -1, -1) catch return .device;
+            m.dev.submitBatch(subs[0..steps.len]) catch return .device;
             return .ok;
         }
 
@@ -1233,6 +1283,76 @@ test "resolveGroupSize detects Parakeet's 24x15 repeating blocks and estimates <
 
     // Small 4-matrix model (like probe) stays full-resident.
     try std.testing.expectEqual(@as(u16, 0), resolveGroupSize(mats[0..4], 0));
+}
+
+test "HandleRefs frees a GEM handle exactly when its last buffer slot lets go" {
+    // The model is the kernel's side: a buffer keeps one handle while it is
+    // open, BO_FREE closes it, and the lowest closed number is reused first.
+    // Replay a failure with `bazel test --test_arg=--seed=N //projects/ane-d:ane_d_test`.
+    const seed: u64 = std.testing.random_seed;
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    errdefer std.debug.print("HandleRefs property failed, seed {d}\n", .{seed});
+
+    const n_slots = proto2.max_clients * proto2.max_bufs_per_client;
+    var shared_drop: u32 = 0;
+    var last_drop: u32 = 0;
+    var reused: u32 = 0;
+    var same_replaced: u32 = 0;
+    var full: u32 = 0;
+    for (0..300) |_| {
+        var refs: HandleRefs = .{};
+        // slot -> buffer, buffer -> handle, handle -> buffer; 0 is none.
+        var slots: [n_slots]u16 = @splat(0);
+        var handle_of: [n_slots + 2]u16 = @splat(0);
+        var owner: [n_slots + 2]u16 = @splat(0);
+        var ever: [n_slots + 2]bool = @splat(false);
+
+        // Swarm: how many slots and distinct buffers are in play, and how
+        // often a slot is emptied rather than filled. A crowded run first
+        // gives every slot its own buffer and then replaces one with another,
+        // the most handles ever open; random picks practically never get there.
+        const crowded = r.uintLessThan(u8, 8) == 0;
+        const slots_used = if (!crowded and r.boolean()) r.intRangeAtMost(u16, 1, 6) else n_slots;
+        const bufs = if (crowded) n_slots + 1 else if (r.boolean()) r.intRangeAtMost(u16, 1, 4) else r.intRangeAtMost(u16, 1, n_slots + 1);
+        const drop_pct = r.uintAtMost(u8, 60);
+        const len: u32 = (if (crowded) @as(u32, n_slots + 1) else 0) + r.uintAtMost(u32, 60);
+        // The last pass empties every slot.
+        for (0..len + slots_used) |step| {
+            const closing = step >= len;
+            const filling = crowded and step <= n_slots;
+            const slot: usize = if (closing) step - len else if (filling and step < n_slots) step else r.uintLessThan(u16, slots_used);
+            const old = slots[slot];
+            var new: u16 = 0;
+            if (filling or (!closing and r.uintLessThan(u8, 100) >= drop_pct)) {
+                new = if (filling) @intCast(step + 1) else r.intRangeAtMost(u16, 1, bufs);
+                if (handle_of[new] == 0) {
+                    var h: u16 = 1;
+                    while (owner[h] != 0) h += 1;
+                    if (ever[h]) reused += 1;
+                    ever[h] = true;
+                    handle_of[new] = h;
+                    owner[h] = new;
+                }
+                refs.retain(handle_of[new]);
+                if (new == old) same_replaced += 1;
+                if (std.mem.indexOfScalar(u16, owner[1..], 0) == null) full += 1;
+            }
+            slots[slot] = new;
+            if (old != 0) {
+                const last = std.mem.indexOfScalar(u16, &slots, old) == null;
+                try std.testing.expectEqual(last, refs.release(handle_of[old]));
+                if (last) {
+                    last_drop += 1;
+                    owner[handle_of[old]] = 0;
+                    handle_of[old] = 0;
+                } else shared_drop += 1;
+            }
+        }
+        for (owner) |b| try std.testing.expectEqual(@as(u16, 0), b);
+        for (refs.entries) |e| try std.testing.expectEqual(@as(u16, 0), e.refs);
+    }
+    try std.testing.expect(shared_drop > 0 and last_drop > 0 and reused > 0 and same_replaced > 0 and full > 0);
 }
 
 test "MappedFile maps a file only when the directory it really lies in is allowed" {

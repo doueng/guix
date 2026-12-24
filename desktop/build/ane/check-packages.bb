@@ -9,7 +9,7 @@
 (defn build [module sym]
   (->> (str/split-lines
         (out "guix" "build" "-L" "modules" "-e"
-             (str "(@ " module " " sym ")")))
+             (str "(@@ " module " " sym ")")))
        (remove #(str/ends-with? % "-module-builder"))
        last))
 
@@ -18,7 +18,7 @@
   (println (if ok? "ok  " "FAIL") msg)
   (when-not ok? (swap! failures conj msg)))
 
-(def kernel (build "(engstrand asahi kernel)" "linux-asahi"))
+(def kernel (build "(engstrand system bootloader)" "%active-kernel"))
 (def module (build "(engstrand system bootloader)" "linux-asahi-ane"))
 (def dtbs (build "(engstrand system bootloader)" "asahi-dtbs-ane"))
 (def dtc-bin (str (last (str/split-lines (out "guix" "build" "dtc"))) "/bin/"))
@@ -29,6 +29,9 @@
         (str "ane.ko vermagic matches kernel " kernel-release))
 (check! (str/includes? (out "modinfo" "-F" "alias" ko) "of:N*T*Capple,t8103-ane")
         "ane.ko binds apple,t8103-ane")
+;; The kernel only warns about an unknown module parameter in kernel-arguments.
+(check! (str/includes? (out "modinfo" "-F" "parm" ko) "tq_bar_cache:")
+        "ane.ko takes the tq_bar_cache argument asahi.scm passes")
 
 (def board "apple/t8103-j313.dtb")
 (check! (= "apple,t8103-ane"

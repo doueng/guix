@@ -1,9 +1,9 @@
-//! The M1 ANE's DRM accel interface (omarchy-ane's `ane` module, ABI 1
-//! plus backwards-compatible ABI 1.1 / 2.0 extensions): buffer objects,
-//! synchronous SUBMIT, and optional DMA-BUF import/export + batch submit.
+//! The M1 ANE's DRM accel interface (omarchy-ane's `ane` module, ABI 1):
+//! buffer objects and synchronous SUBMIT, plus what minor 1 adds: PRIME
+//! dma-buf sharing and SUBMIT_BATCH. Upstream's ABI 2 is the M2 driver, which
+//! reuses command numbers 4-7 for other calls, so `open` refuses it.
 //! A buffer object (BO) is shmem the driver pins and maps into the engine's
-//! 32-bit address space; on ABI 1 the CPU maps pages through the device fd,
-//! and on ABI 1.1+ each client buffer is exported as an isolated dma-buf fd.
+//! 32-bit address space; the CPU maps its pages through the device fd.
 const std = @import("std");
 const linux = std.os.linux;
 const assert = std.debug.assert;
@@ -16,13 +16,13 @@ pub const abi_major = 1;
 /// BOs are 16 KiB pages (the M1's page size under Asahi).
 pub const page = 16 * 1024;
 
+/// The most programs one SUBMIT_BATCH takes (DRM_ANE_SUBMIT_BATCH_MAX).
+pub const max_batch = 64;
+
 pub const Error = error{ NoDevice, WrongDriver, Unsupported, Ioctl, Mmap };
 
-pub const bo_flag_rdonly: u32 = 1;
-pub const bo_flag_cached: u32 = 2;
-
+/// _IOWR('d', nr, T) on arm64; the driver's own calls start at DRM_COMMAND_BASE (0x40).
 fn iowr(nr: u8, comptime T: type) u32 {
-    // _IOWR('d', DRM_COMMAND_BASE + nr, T) on arm64.
     return (3 << 30) | (@as(u32, @sizeOf(T)) << 16) | (@as(u32, 'd') << 8) | nr;
 }
 
@@ -50,65 +50,42 @@ pub const Submit = extern struct {
     pad: u32 = 0,
 };
 
-pub const BoImport = extern struct {
-    fd: i32,
-    flags: u32,
-    handle: u32 = 0,
-    pad: u32 = 0,
-    size: u64 = 0,
-};
+/// struct drm_prime_handle (drm.h), for both PRIME calls.
+const PrimeHandle = extern struct { handle: u32 = 0, flags: u32 = 0, fd: i32 = -1 };
 
-pub const BoExport = extern struct {
-    handle: u32,
-    flags: u32,
-    fd: i32 = -1,
-    pad: u32 = 0,
-};
-
-pub const SubmitBatch = extern struct {
-    submits_ptr: u64,
-    count: u32,
-    completed: u32 = 0,
-    in_syncobj: i32 = -1,
-    out_syncobj: i32 = -1,
-};
-
-pub const Info = extern struct {
-    version: u32 = 0,
-    flags: u32 = 0,
-    dart_free_bytes: u64 = 0,
-    pinned_bytes: u64 = 0,
-};
+const SubmitBatch = extern struct { submits_ptr: u64, count: u32, flags: u32 = 0 };
 
 comptime {
     assert(@sizeOf(Version) == 64);
     assert(@sizeOf(BoInit) == 24);
     assert(@sizeOf(Submit) == 152);
-    assert(@sizeOf(BoImport) == 24);
-    assert(@sizeOf(BoExport) == 16);
-    assert(@sizeOf(SubmitBatch) == 24);
-    assert(@sizeOf(Info) == 24);
+    assert(@sizeOf(PrimeHandle) == 12);
+    assert(@sizeOf(SubmitBatch) == 16);
 }
 
-const ioctl_version: u32 = (3 << 30) | (@as(u32, @sizeOf(Version)) << 16) | (@as(u32, 'd') << 8) | 0x00;
+const ioctl_version = iowr(0x00, Version);
+const ioctl_prime_handle_to_fd = iowr(0x2d, PrimeHandle);
+const ioctl_prime_fd_to_handle = iowr(0x2e, PrimeHandle);
 const ioctl_bo_init = iowr(0x40 + 1, BoInit);
 const ioctl_bo_free = iowr(0x40 + 2, BoFree);
 const ioctl_submit = iowr(0x40 + 3, Submit);
-const ioctl_bo_import_dmabuf = iowr(0x40 + 4, BoImport);
-const ioctl_bo_export_dmabuf = iowr(0x40 + 5, BoExport);
-const ioctl_submit_batch = iowr(0x40 + 6, SubmitBatch);
-const ioctl_info = iowr(0x40 + 7, Info);
+const ioctl_submit_batch = iowr(0x40 + 0x0c, SubmitBatch);
+
+/// DRM_CLOEXEC | DRM_RDWR, the only flags PRIME_HANDLE_TO_FD accepts.
+const prime_flags: u32 = @bitCast(linux.O{ .ACCMODE = .RDWR, .CLOEXEC = true });
 
 pub const Bo = struct {
     handle: u32 = 0,
     size: u64 = 0,
-    /// The fake offset that maps this BO through the device fd (ABI 1).
+    /// The fake offset that maps this BO through the device fd (0 when imported).
     offset: u64 = 0,
 };
 
 pub const Device = struct {
     fd: linux.fd_t,
     abi_minor: i32 = 0,
+    /// A client can map a BO through its exported dma-buf alone.
+    dmabuf_io: bool = false,
 
     /// Opens /dev/accel/accel0 (or `path`) and checks it is the M1 `ane`
     /// driver at ABI 1.x.
@@ -122,11 +99,29 @@ pub const Device = struct {
         if (linux.errno(linux.ioctl(fd, ioctl_version, @intFromPtr(&v))) != .SUCCESS) return error.WrongDriver;
         if (v.major != abi_major) return error.WrongDriver;
         if (!std.mem.eql(u8, name[0..@min(v.name_len, name.len)], "ane")) return error.WrongDriver;
-        return .{ .fd = fd, .abi_minor = @intCast(v.minor) };
+        var d: Device = .{ .fd = fd, .abi_minor = @intCast(v.minor) };
+        d.dmabuf_io = d.probeDmabufIo();
+        return d;
     }
 
-    pub fn hasAbi2(d: Device) bool {
+    /// PRIME sharing and SUBMIT_BATCH exist.
+    pub fn hasAbi11(d: Device) bool {
         return d.abi_minor >= 1;
+    }
+
+    /// Tries it on a scratch BO, because the ABI minor does not tell: 1.1
+    /// drivers up to at least v0.5.15 export dma-bufs without an mmap op, and
+    /// a client handed such an fd can only fail.
+    fn probeDmabufIo(d: Device) bool {
+        if (!d.hasAbi11()) return false;
+        var bo = d.boInit(page) catch return false;
+        defer d.boFree(&bo);
+        const fd = d.boExportDmabuf(bo.handle) catch return false;
+        defer _ = linux.close(fd);
+        const rc = linux.mmap(null, page, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, 0);
+        if (linux.errno(rc) != .SUCCESS) return false;
+        _ = linux.munmap(@ptrFromInt(rc), page);
+        return true;
     }
 
     pub fn close(d: Device) void {
@@ -149,21 +144,29 @@ pub const Device = struct {
         bo.* = .{};
     }
 
-    /// Imports an external dma-buf fd into the ANE's 32-bit DART IOVA space (ABI 1.1+).
-    pub fn boImportDmabuf(d: Device, fd: linux.fd_t, flags: u32) Error!Bo {
-        if (!d.hasAbi2()) return error.Unsupported;
-        var a: BoImport = .{ .fd = fd, .flags = flags };
-        if (linux.errno(linux.ioctl(d.fd, ioctl_bo_import_dmabuf, @intFromPtr(&a))) != .SUCCESS) return error.Ioctl;
-        return .{ .handle = a.handle, .size = a.size, .offset = 0 };
+    /// Maps a dma-buf into the engine's address space (ABI 1.1). A dma-buf this
+    /// device file already knows comes back under its existing handle, so the
+    /// caller must count uses before it frees one.
+    ///
+    /// The driver refuses a buffer that is not one run of engine addresses,
+    /// and the kernel merges scattered pages into runs of 64 KiB at most.
+    pub fn boImportDmabuf(d: Device, fd: linux.fd_t) Error!Bo {
+        if (!d.hasAbi11()) return error.Unsupported;
+        // PRIME reports no size; a dma-buf's is where SEEK_END lands. Asked
+        // first, so that a failure leaves no handle that may be shared to free.
+        const size = linux.lseek(fd, 0, linux.SEEK.END);
+        if (linux.errno(size) != .SUCCESS) return error.Ioctl;
+        var a: PrimeHandle = .{ .fd = fd };
+        if (linux.errno(linux.ioctl(d.fd, ioctl_prime_fd_to_handle, @intFromPtr(&a))) != .SUCCESS) return error.Ioctl;
+        return .{ .handle = a.handle, .size = size };
     }
 
-    /// Exports an owned BO as an isolated dma-buf fd for one client (ABI 1.1+).
-    pub fn boExportDmabuf(d: Device, handle: u32, flags: u32) Error!linux.fd_t {
-        if (!d.hasAbi2()) return error.Unsupported;
-        var a: BoExport = .{ .handle = handle, .flags = flags };
-        if (linux.errno(linux.ioctl(d.fd, ioctl_bo_export_dmabuf, @intFromPtr(&a))) != .SUCCESS) return error.Ioctl;
-        if (a.fd < 0) return error.Ioctl;
-        return @intCast(a.fd);
+    /// A BO as a dma-buf fd that carries no access to the device (ABI 1.1).
+    pub fn boExportDmabuf(d: Device, handle: u32) Error!linux.fd_t {
+        if (!d.hasAbi11()) return error.Unsupported;
+        var a: PrimeHandle = .{ .handle = handle, .flags = prime_flags };
+        if (linux.errno(linux.ioctl(d.fd, ioctl_prime_handle_to_fd, @intFromPtr(&a))) != .SUCCESS) return error.Ioctl;
+        return a.fd;
     }
 
     pub fn map(d: Device, bo: Bo) Error![]align(page) u8 {
@@ -184,23 +187,14 @@ pub const Device = struct {
         }
     }
 
-    /// Runs 1..64 programs back-to-back in kernel without ring round-trips (ABI 1.1+).
-    pub fn submitBatch(d: Device, submits: []const Submit, in_syncobj: i32, out_syncobj: i32) Error!u32 {
-        if (!d.hasAbi2()) return error.Unsupported;
-        assert(submits.len >= 1 and submits.len <= 64);
-        var b: SubmitBatch = .{
-            .submits_ptr = @intFromPtr(submits.ptr),
-            .count = @intCast(submits.len),
-            .in_syncobj = in_syncobj,
-            .out_syncobj = out_syncobj,
-        };
-        while (true) {
-            switch (linux.errno(linux.ioctl(d.fd, ioctl_submit_batch, @intFromPtr(&b)))) {
-                .SUCCESS => return b.completed,
-                .INTR => continue,
-                else => return error.Ioctl,
-            }
-        }
+    /// Runs 1..max_batch programs in order in one call (ABI 1.1). The driver
+    /// stops at the first failure without saying which, and earlier programs
+    /// may have overwritten the inputs of a rerun, so an error is never retried.
+    pub fn submitBatch(d: Device, submits: []const Submit) Error!void {
+        if (!d.hasAbi11()) return error.Unsupported;
+        assert(submits.len >= 1 and submits.len <= max_batch);
+        var b: SubmitBatch = .{ .submits_ptr = @intFromPtr(submits.ptr), .count = @intCast(submits.len) };
+        if (linux.errno(linux.ioctl(d.fd, ioctl_submit_batch, @intFromPtr(&b))) != .SUCCESS) return error.Ioctl;
     }
 };
 
@@ -214,9 +208,9 @@ test "ioctl numbers match the driver's uapi header" {
     try std.testing.expectEqual(@as(u32, 0xc0086442), ioctl_bo_free);
     try std.testing.expectEqual(@as(u32, 0xc0986443), ioctl_submit);
     try std.testing.expectEqual(@as(u32, 0xc0406400), ioctl_version);
-    // ABI 1.1 / 2.0 extensions:
-    try std.testing.expectEqual(@as(u32, 0xc0186444), ioctl_bo_import_dmabuf);
-    try std.testing.expectEqual(@as(u32, 0xc0106445), ioctl_bo_export_dmabuf);
-    try std.testing.expectEqual(@as(u32, 0xc0186446), ioctl_submit_batch);
-    try std.testing.expectEqual(@as(u32, 0xc0186447), ioctl_info);
+    // Minor 1: the core PRIME pair (drm.h) and the driver's SUBMIT_BATCH.
+    try std.testing.expectEqual(@as(u32, 0xc00c642d), ioctl_prime_handle_to_fd);
+    try std.testing.expectEqual(@as(u32, 0xc00c642e), ioctl_prime_fd_to_handle);
+    try std.testing.expectEqual(@as(u32, 0xc010644c), ioctl_submit_batch);
+    try std.testing.expectEqual(@as(u32, 0x80002), prime_flags);
 }

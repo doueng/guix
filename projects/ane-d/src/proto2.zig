@@ -3,8 +3,8 @@
 //!
 //! Supports up to 8 resident model slots, 16 clients, 1024 matrices per model,
 //! 4-tier priority scheduling, slab streaming hints, explicit eviction, and
-//! per-client isolated I/O buffers (dma-buf fds on ABI 1.1+, device fd fallback
-//! on ABI 1.0).
+//! per-client I/O buffers (dma-buf fds where the driver lets a client map them,
+//! the device fd elsewhere).
 const std = @import("std");
 const assert = std.debug.assert;
 

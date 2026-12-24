@@ -212,13 +212,14 @@ pub fn main(init: std.process.Init.Minimal) !void {
     manager = model.Manager.init(dev, cfg);
     if (std.mem.eql(u8, cmd, "serve")) {
         const l = server.listen(socket) catch |e| fail("{s}: {t}", .{ socket, e });
-        server.log("serving {s}, idle unload after {d} s, slab_stream={s}, cap={d} MiB, P0 resident cap={d} MiB, abi=1.{d}", .{
+        server.log("serving {s}, idle unload after {d} s, slab_stream={s}, cap={d} MiB, P0 resident cap={d} MiB, abi=1.{d}, client buffers={s}", .{
             socket,
             idle_s,
             if (cfg.slab_stream) "on" else "off",
             cfg.max_pinned_bytes >> 20,
             cfg.resident_cap_bytes >> 20,
             dev.abi_minor,
+            if (dev.dmabuf_io) "dma-buf" else "device fd",
         });
         server.serve(&manager, l, idle_s * std.time.ns_per_s, explicit_idle);
     } else if (std.mem.eql(u8, cmd, "probe")) {
@@ -249,6 +250,7 @@ fn probePath(buf: []u8, name: []const u8) [:0]const u8 {
 const max_k = 2048;
 const max_n = 2048;
 var weights: [template.all.len][max_n * max_k]f16 = undefined;
+var single_out: [template.all.len][template.rows * max_n]f16 = undefined;
 var load_req: proto.Load = undefined;
 var reg_req: proto2.RegisterModel = undefined;
 var client: ?Client = null;
@@ -304,8 +306,24 @@ fn checkAccuracy(t: *const template.Template, xin: []const f16, w: []const f16, 
     return @sqrt(num / den);
 }
 
-/// Loads one matrix per template via ANE1, runs each on random input and checks
-/// 16 rows against an f64 reference.
+/// The fastest of 50 Runs of `steps`, in ns.
+fn bestRunV1(steps: []const proto.Step, slot: ?*model.ModelSlot) u64 {
+    var req: proto.Run = std.mem.zeroes(proto.Run);
+    req.header = .{ .op = .run };
+    req.n_steps = @intCast(steps.len);
+    @memcpy(req.steps[0..steps.len], steps);
+    var best: u64 = std.math.maxInt(u64);
+    for (0..50) |_| {
+        const t0 = server.now();
+        const st = doRunV1(&req, slot);
+        if (st != .ok) fail("probe run of {d} steps: {t}", .{ steps.len, st });
+        best = @min(best, server.now() - t0);
+    }
+    return best;
+}
+
+/// Loads one matrix per template via ANE1, runs each alone and all in one Run
+/// on random input, and checks 16 rows against an f64 reference.
 fn probeV1() u8 {
     var rng = std.Random.DefaultPrng.init(0x5eed);
     const r = rng.random();
@@ -332,9 +350,10 @@ fn probeV1() u8 {
         offset += bytes.len;
     }
     load_req.n_mats = template.all.len;
-    load_req.n_bufs = 2;
+    // One input, and an output for each program so that one Run can hold them all.
+    load_req.n_bufs = 1 + template.all.len;
     load_req.buf_bytes[0] = template.rows * max_k * 2;
-    load_req.buf_bytes[1] = template.rows * max_n * 2;
+    for (template.all, 1..) |t, b| load_req.buf_bytes[b] = @as(u64, template.rows) * t.n * 2;
     @memcpy(load_req.path[0..tmp.len], tmp);
     const t0 = server.now();
     var reply: proto.Reply = .{ .status = .ok };
@@ -343,30 +362,42 @@ fn probeV1() u8 {
     if (st != .ok) fail("probe load: {t}", .{st});
     out("loaded {d} programs, {d} MiB, in {d} ms{s}\n", .{ reply.n_mats, reply.resident_bytes >> 20, (server.now() - t0) / std.time.ns_per_ms, if (client != null) " (through the socket)" else "" });
     const xin: []f16 = @alignCast(std.mem.bytesAsSlice(f16, mapBufV1(reply.bufs[0])));
-    const yout: []f16 = @alignCast(std.mem.bytesAsSlice(f16, mapBufV1(reply.bufs[1])));
+    var youts: [template.all.len][]f16 = undefined;
+    for (&youts, reply.bufs[1..][0..template.all.len]) |*y, b| y.* = @alignCast(std.mem.bytesAsSlice(f16, mapBufV1(b)));
+    for (xin) |*v| v.* = @floatCast(r.float(f32) * 2 - 1);
+
+    // Every run comes before the slow CPU checks, during which an idle daemon may unload the model.
+    var best: [template.all.len]u64 = undefined;
+    for (&best, youts, 0..) |*ns, y, i| {
+        ns.* = bestRunV1(&.{.{ .mat = @intCast(i), .in = 0, .out = @intCast(1 + i) }}, slot);
+        @memcpy(single_out[i][0..y.len], y);
+        @memset(y, 0);
+    }
+    // Several steps in one Run are what an ABI 1.1 driver gets as one SUBMIT_BATCH.
+    var all_steps: [template.all.len]proto.Step = undefined;
+    for (&all_steps, 0..) |*s, i| s.* = .{ .mat = @intCast(i), .in = 0, .out = @intCast(1 + i) };
+    const all_ns = bestRunV1(&all_steps, slot);
+    var differ: usize = 0;
+    for (youts, 0..) |y, i| {
+        if (!std.mem.eql(u8, std.mem.sliceAsBytes(y), std.mem.sliceAsBytes(single_out[i][0..y.len]))) differ += 1;
+    }
+
     var worst: f64 = 0;
-    for (template.all, 0..) |t, i| {
-        for (xin[0 .. template.rows * t.k]) |*v| v.* = @floatCast(r.float(f32) * 2 - 1);
-        var req: proto.Run = std.mem.zeroes(proto.Run);
-        req.header = .{ .op = .run };
-        req.n_steps = 1;
-        req.steps[0] = .{ .mat = @intCast(i), .in = 0, .out = 1 };
-        var best: u64 = std.math.maxInt(u64);
-        for (0..50) |_| {
-            const s0 = server.now();
-            const rs = doRunV1(&req, slot);
-            if (rs != .ok) fail("probe run: {t}", .{rs});
-            best = @min(best, server.now() - s0);
-        }
-        const rel = checkAccuracy(&t, xin, weights[i][0 .. @as(usize, t.n) * t.k], yout);
+    for (template.all, best, 0..) |t, ns, i| {
+        const rel = checkAccuracy(&t, xin, weights[i][0 .. @as(usize, t.n) * t.k], single_out[i][0..youts[i].len]);
         worst = @max(worst, rel);
         const macs = @as(f64, template.rows) * @as(f64, @floatFromInt(t.k)) * @as(f64, @floatFromInt(t.n));
-        out("m256 k{d} n{d}: {d:.1} us, {d:.2} TMAC/s, rel err {e:.2}\n", .{ t.k, t.n, @as(f64, @floatFromInt(best)) / 1e3, macs / @as(f64, @floatFromInt(best)) / 1e3, rel });
+        out("m256 k{d} n{d}: {d:.1} us, {d:.2} TMAC/s, rel err {e:.2}\n", .{ t.k, t.n, @as(f64, @floatFromInt(ns)) / 1e3, macs / @as(f64, @floatFromInt(ns)) / 1e3, rel });
     }
+    out("{d} programs in one run: {d:.1} us, {d} outputs differ from single runs\n", .{ all_steps.len, @as(f64, @floatFromInt(all_ns)) / 1e3, differ });
     if (client) |*c| {
         var r2: proto.Reply = .{ .status = .ok };
         if (!keep_model) c.simple(.unload, &r2) catch {};
     } else manager.evictAll();
+    if (differ != 0) {
+        out("FAIL: programs give other results together than alone\n", .{});
+        return 1;
+    }
     if (worst > 1e-3) {
         out("FAIL: relative error {e:.2} above 1e-3\n", .{worst});
         return 1;

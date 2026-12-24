@@ -184,7 +184,7 @@ pub fn parsePsi(text: []const u8) struct { some: u32, full: u32 } {
 }
 
 test "promoteToResident never pins past the cap or into pressure, and is monotone in free memory" {
-    // Replay a failure with `zig build test -- --seed N` (zig's test runner seed).
+    // Replay a failure with `bazel test --test_arg=--seed=N //projects/ane-d:ane_d_test`.
     const seed: u64 = std.testing.random_seed;
     var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();

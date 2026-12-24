@@ -159,9 +159,10 @@
 
 (package
   (name "omarchy-ane")
-  (version "0.5.6")
-  (hash "1snwi6plrvcsys7ml1rh066bwnnv7f95wvmfa8r1fv9gspx9gkbw")
-  (check (github-release (repo "joshuaswarren/omarchy-ane") (prefix "v")))
+  (version "0.5.15")
+  (commit "ead83c9452b6ee0e3c19b69cae3a7773be74995b")
+  (hash "144grzjbycp5lg2drdv27yd5z0m5pkwji2hxyd2fh50sbv0d7dah")
+  (check (git-head (url "https://github.com/joshuaswarren/omarchy-ane")))
   (apply manual)
   (rebuild "system"))
 

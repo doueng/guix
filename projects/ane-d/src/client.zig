@@ -8,9 +8,9 @@ const proto2 = @import("proto2.zig");
 pub const Error = error{ NoDaemon, Io, Refused };
 
 fd: linux.fd_t,
-/// The device fd passed on ABI 1 loads (-1 before or when using ABI 2 dma-bufs).
+/// The device fd, passed when the driver's dma-bufs cannot be mapped (else -1).
 dev_fd: linux.fd_t = -1,
-/// Per-buffer dma-buf fds passed on ABI 2 loads.
+/// Per-buffer dma-buf fds, passed when they can.
 buf_fds: [proto2.max_bufs_per_client]linux.fd_t = @splat(-1),
 n_buf_fds: u16 = 0,
 
@@ -163,8 +163,8 @@ pub fn statusV2(c: *Client, sr: *proto2.StatusReply) Error!void {
     if (sr.status != .ok) return error.Refused;
 }
 
-/// Maps buffer `idx` from an ANE2 register_model reply (handles both ABI 2
-/// per-buffer dma-buf fds and ABI 1 device fd + offsets).
+/// Maps buffer `idx` from an ANE2 register_model reply: its own dma-buf fd, or
+/// the device fd at the buffer's offset.
 pub fn mapV2(c: *const Client, r: *const proto2.Reply, idx: usize) Error![]align(16384) u8 {
     if (idx >= r.n_bufs) return error.Io;
     const is_dmabuf = (r.reply_flags & proto2.reply_flag_dmabuf_io) != 0;
