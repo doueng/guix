@@ -56,6 +56,8 @@
                      (real (string-append libexec "/bazel-real"))
                      (bin (string-append #$output "/bin"))
                      (wrapper (string-append bin "/bazel"))
+                     ;; 1980-01-01, the earliest time a ZIP entry can hold.
+                     (zip-epoch 315532800)
                      ;; Bazel appends a ZIP payload immediately after the ELF64 section
                      ;; header table (e_shoff + e_shentsize * e_shnum).
                      (elf-end
@@ -110,15 +112,22 @@
                 ;; Set install_base_key to the 32-hex MD5 of the patched payload
                 ;; so Bazel's ServerDirectories validates it and each patched
                 ;; Guix build extracts into its own install base.
+                ;; Bazel's client runs the first entry as the server jar, and
+                ;; readdir order differs between file systems, so zip a sorted
+                ;; list: A-server.jar is named to sort first.
                 (with-directory-excursion "payload"
-                  (invoke zip-bin "-q" "-r" "-D" "-0" "../payload.zip" "." "-x" "install_base_key")
+                  (delete-file "install_base_key")
+                  (let ((files (find-files ".")))
+                    (for-each (lambda (f) (utime f zip-epoch zip-epoch 0 0)) files)
+                    (apply invoke zip-bin "-q" "-X" "-D" "-0" "../payload.zip" files))
                   (let* ((p (open-pipe* OPEN_READ "md5sum" "../payload.zip"))
                          (line (get-line p)))
                     (close-pipe p)
                     (call-with-output-file "install_base_key"
                       (lambda (port)
                         (display (substring line 0 32) port))))
-                  (invoke zip-bin "-q" "-0" "../payload.zip" "install_base_key"))
+                  (utime "install_base_key" zip-epoch zip-epoch 0 0)
+                  (invoke zip-bin "-q" "-X" "-0" "../payload.zip" "install_base_key"))
                 (mkdir-p libexec)
                 (call-with-output-file real
                   (lambda (out)
