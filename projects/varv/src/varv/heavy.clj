@@ -634,6 +634,20 @@
     (str "expected wait about " (dur (:ms e)) (when (:overrun e) " or more")
          " (mean hold " (dur (:mean e)) " over the last " (:holds e) " holds)")))
 
+(defn would-wait?
+  "Whether a heavy command for LOCK would have to wait now rather than start:
+  another waits already, or no lane admits it (wrap's rule, over the same
+  MEMINFO and SECOND-MIN-MB)."
+  [lock & {:keys [meminfo second-min-mb]}]
+  (let [free? #(nil? (:holder (queue-now %)))
+        first? (free? lock)
+        second? (free? (second-lock-file lock))
+        kb (some->> (try (String. (fs/read-all-bytes (or meminfo "/proc/meminfo"))) (catch Exception _ nil))
+                    (re-find #"(?m)^MemAvailable:\s+(\d+)") second parse-long)
+        roomy? (boolean (and kb (>= kb (* 1024 (or second-min-mb (varv.heavy/second-min-mb))))))]
+    (or (boolean (seq (heavy-waiters lock)))
+        (not (or (and first? second?) (and roomy? (or first? second?)))))))
+
 (defn wait-note
   "What a command about to wait for LOCK's slot should know: who holds it and
   for how long, how many wait ahead and, for the heavy slot, the expected wait.

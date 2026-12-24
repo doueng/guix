@@ -60,6 +60,19 @@
         (= (or config "verify") (or (:config last-status) "verify"))
         (= (vec targets) (vec (:targets last-status))))))
 
+(defn no-room
+  "Why the builder should not take a run now, or nil when it has room, from the
+  CI STATUS and its /proc/loadavg and /proc/meminfo as one TEXT (nil when it did
+  not answer). The limits are builder-run's."
+  [status text]
+  (let [load (some-> (re-find #"^\s*([0-9.]+) " (str text)) second parse-double)
+        avail-mb (some-> (re-find #"(?m)^MemAvailable:\s+(\d+)" (str text)) second parse-long (quot 1024))]
+    (cond
+      (not (and load avail-mb)) "it did not answer"
+      (= :running (:state status)) (str "it runs CI for " (:rev status))
+      (> load 2.5) (str "load " load)
+      (< avail-mb 5000) (str avail-mb " MB memory available"))))
+
 (defn- hours-since [^Instant now t]
   (when t
     (try (/ (.toMinutes (Duration/between (Instant/parse (str t)) now)) 60.0)
@@ -160,6 +173,7 @@
     (cond
       (empty? all) acc
       (= a "--wait") (recur more (assoc acc :wait? true))
+      (= a "--if-room") (recur more (assoc acc :if-room? true))
       (= a "--only-if-changed") (recur more (assoc acc :only-if-changed? true))
       (= a "--edn") (recur more (assoc acc :edn? true))
       (= a "--json") (recur more (assoc acc :json? true))

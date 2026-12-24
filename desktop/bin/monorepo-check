@@ -50,7 +50,7 @@
 
 (defn -main [& args]
   (when (some #{"-h" "--help"} args)
-    (println "Usage: monorepo-check [--project NAME] [--rev REV | --base REV] [--verify] [--no-lint] [--all] [--local] [--dry-run] [//target...]")
+    (println "Usage: monorepo-check [--project NAME] [--rev REV | --base REV] [--verify] [--no-lint] [--all] [--local | --builder] [--dry-run] [//target...]")
     (System/exit 0))
   (let [opts (mc/parse-args args)
         _ (when (:unknown opts)
@@ -84,9 +84,13 @@
           (System/exit 0))
         ;; Run Bazel first (fast with remote+disk cache), then make lint only when needed.
         (let [bazel-ok? (if (seq (:bazel-targets plan))
-                          (let [cmd (into [(bazel-bin) "test" (str "--config=" (:bazel-config plan))
-                                           (str "--config=" (mc/cache-config opts #(mc/reachable? mc/grpc-cache mc/probe-timeout-ms)))]
-                                          (:bazel-targets plan))]
+                          (let [cmd (if (:builder? opts)
+                                      ;; The commit that @ is now goes to guix-builder; lint stays here.
+                                      [(str repo "/desktop/bin/builder-ci") "run" (or (:rev opts) "@") "--if-room" "--wait"
+                                       "--config" (:bazel-config plan) "--targets" (str/join "," (:bazel-targets plan))]
+                                      (into [(bazel-bin) "test" (str "--config=" (:bazel-config plan))
+                                             (str "--config=" (mc/cache-config opts #(mc/reachable? mc/grpc-cache mc/probe-timeout-ms)))]
+                                            (:bazel-targets plan)))]
                             (run-step! repo "bazel" cmd))
                           true)
               lint-ok? (if (and bazel-ok? (:run-lint? plan))

@@ -77,7 +77,11 @@
   or [] when nothing is. The controller first rebases its revision onto the
   tip of the line; :onto commit-id names the tip when the line has two.
   When the rebase leaves conflicts it returns {:conflicts :todo} instead and
-  the Worker keeps running: resolve them, then call it again."}
+  the Worker keeps running: resolve them, then call it again. In a repository
+  with a merge check it returns {:landing :queued :todo}: the landing waits for
+  that check, whose pass finishes the Worker. End the turn and leave the
+  workspace as it is; a conflict or a failed check comes back as mail, and only
+  then call it again."}
           'super-failed! {:command :finish-worker! :args [:reason] :options #{:followups} :fixed {:state-after :failed}
                           :doc "End this Worker as failed, saying REASON; :followups as for super-done! is required."}}))
 

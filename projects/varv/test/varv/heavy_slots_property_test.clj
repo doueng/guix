@@ -103,6 +103,7 @@
             (when (or held? stale) (spit (heavy/holder-file l) (str (if held? tag "STALE") ": pre since 00:00:00, pid 1\n"))))
         holders (cond-> [] first-held (conj (hold! lock)) second-held (conj (hold! lock2)))
         probe (str "flock -n " lock " true && echo free1; flock -n " lock2 " true && echo free2; echo slot=$VARV_HEAVY_SLOT")
+        would-wait (heavy/would-wait? lock :meminfo meminfo :second-min-mb min-mb)
         w (p/process {:out :string :err err} "bash" "-c"
                      (heavy/wrap probe :who "W9" :lock lock :timeout-s (if late? 10 0) :meminfo meminfo
                                  :second-min-mb min-mb :requests (str (fs/path tmp "none"))))]
@@ -123,14 +124,14 @@
       (when (= :hung r) (p/destroy-tree w))
       (let [err-text (when (.exists err) (slurp err))]
         (fs/delete-tree tmp)
-        (assoc c :late late? :got lane :want (expected (assoc c :late-room late?)) :out (when (map? r) (:out r))
+        (assoc c :late late? :would-wait would-wait :got lane :want (expected (assoc c :late-room late?)) :out (when (map? r) (:out r))
                :waited-for (some->> err-text (re-find #"waiting for the heavy-job slot held by (.*?); a second") second))))))
 
 (deftest property-two-heavy-commands-run-together-only-while-memory-allows
   (props/check
    "heavy second slot" 60
    (prop/for-all [c gen-case]
-     (let [{:keys [got want late first-held second-held mem min-mb waited-for stale]} (run-case c)
+     (let [{:keys [got want late would-wait first-held second-held mem min-mb waited-for stale]} (run-case c)
            one-running (not= first-held second-held)]
        (props/reached! :alone (and (not first-held) (not second-held) (= 1 got)))
        (props/reached! :beside-first (and first-held (= 2 got) (not late)))
@@ -140,7 +141,9 @@
        (props/reached! :both-slots-full (and first-held second-held (= :timeout got)))
        (props/reached! :stale-holder-file-beside-a-waiter (and stale waited-for (not= first-held second-held)))
        (and (= want got)
-            ;; A waiter names who runs, in every busy lane, and nobody else.
+             ;; would-wait? foretells it: only a command that got a lane at once did not wait.
+             (= would-wait (or late (= :timeout want)))
+             ;; A waiter names who runs, in every busy lane, and nobody else.
             (or (nil? waited-for)
                 (= waited-for (str/join " and " (cond-> [] first-held (conj "P1: pre since 00:00:00, pid 1")
                                                      second-held (conj "P2: pre since 00:00:00, pid 1"))))))))

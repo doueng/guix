@@ -79,6 +79,7 @@ desktop/bin/builder-ci logs                   # tail the latest builder CI log</
 <ul>
 <li><code>desktop/configs/varv/policy.edn</code> assigns fast Tier 1 <code>:check</code> (<code>bazel test --config=fast //projects/&lt;p&gt;/...</code>) and fast Tier 1 <code>:merge-check</code> (<code>desktop/bin/monorepo-check</code>) to every monorepo project.</li>
 <li><code>varv.super/merge-check-for</code> matches by Worker <code>:project</code> before <code>:repo</code> so monorepo projects sharing <code>~/guix</code> resolve deterministically.</li>
+<li>When the laptop’s heavy slots are full, the Merge Train first tries the policy’s <code>:builder-checks</code> entry for that <code>:merge-check</code>: <code>monorepo-check --builder</code> sends the commit through <code>builder-ci run --if-room --wait</code> and runs <code>make lint</code> here. Only a recorded pass of that commit counts. A busy or unreachable builder, or a failure there, leaves the decision to the laptop’s queue.</li>
 <li><code>varv.heavy</code> classifies <code>bazel build|test|run</code> and <code>monorepo-check</code> with short SJF estimates (<code>20s</code> for fast Tier 1 vs <code>600s</code> for <code>--config=verify</code>), preventing fast landings from stalling behind slow jobs.</li>
 <li><code>varv.super.workspace/retire!</code> calls <code>bazel shutdown</code> before deleting a finished Worker workspace so idle 1.5 GiB Bazel JVMs do not accumulate.</li>
 </ul>

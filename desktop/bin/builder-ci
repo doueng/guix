@@ -2,7 +2,7 @@
 ;; Tier 2 remote full Bazel CI runner for guix-builder.
 ;;
 ;; Laptop subcommands:
-;;   builder-ci run [REV] [--config verify|fast|slow] [--targets //...] [--wait]
+;;   builder-ci run [REV] [--config verify|fast|slow] [--targets //...] [--wait] [--if-room]
 ;;   builder-ci status [--edn|--json]
 ;;   builder-ci logs [REV]
 ;;   builder-ci cache
@@ -75,7 +75,24 @@
              (str "prebuild@" builder/host ":guix.git")
              (str sha ":refs/heads/ci-target"))))
 
-(defn- cmd-run [{:keys [pos config targets wait?]}]
+(defn- fetch-remote-status []
+  (let [{:keys [exit out]} (apply p/shell {:continue true :out :string :err :string}
+                                  (ssh-prebuild "builder-ci" "remote-status"))]
+    (if (zero? exit)
+      {:ok? true :status (ci/parse-status out)}
+      {:ok? false :unreachable? true})))
+
+(defn- require-room!
+  "Exit 75, as builder-run does, when the builder has no room for a run."
+  []
+  (let [{:keys [exit out]} (apply p/shell {:continue true :out :string :err :string}
+                                  (builder/ssh builder/deploy-key "root" "cat /proc/loadavg /proc/meminfo"))]
+    (when-let [why (ci/no-room (:status (fetch-remote-status)) (when (zero? exit) out))]
+      (binding [*out* *err*] (println (str "builder-ci: no room on " builder/host ": " why)))
+      (System/exit 75))))
+
+(defn- cmd-run [{:keys [pos config targets wait? if-room?]}]
+  (when if-room? (require-room!))
   (let [revset (first pos)
         sha (resolve-rev revset)
         cfg (or config "verify")
@@ -91,14 +108,13 @@
                                 (apply ssh-prebuild remote-cmd))]
       (when-not wait?
         (println (str "builder-ci: triggered remote " cfg " run for " short "; check with `builder-ci status` or `builder-ci logs`")))
+      ;; The worker also exits 0 when another run is in progress and it tested nothing.
+      (when (and wait? (zero? exit)
+                 (not (ci/skip-unchanged? (:status (fetch-remote-status))
+                                          {:rev sha :config cfg :targets tgts :only-if-changed? true})))
+        (binding [*out* *err*] (println (str "builder-ci: no passing run of " short " is recorded, so this is not a pass")))
+        (System/exit 75))
       (System/exit exit))))
-
-(defn- fetch-remote-status []
-  (let [{:keys [exit out]} (apply p/shell {:continue true :out :string :err :string}
-                                  (ssh-prebuild "builder-ci" "remote-status"))]
-    (if (zero? exit)
-      {:ok? true :status (ci/parse-status out)}
-      {:ok? false :unreachable? true})))
 
 (defn- cmd-status [{:keys [edn? json?]}]
   (let [{:keys [ok? status]} (fetch-remote-status)
@@ -278,7 +294,7 @@
       "remote-status" (cmd-remote-status opts)
       "remote-log" (cmd-remote-log opts)
       (do
-        (println "Usage: builder-ci run [REV] [--config verify|fast|slow] [--targets //...] [--wait]")
+        (println "Usage: builder-ci run [REV] [--config verify|fast|slow] [--targets //...] [--wait] [--if-room]")
         (println "       builder-ci status [--edn|--json] | logs [REV] | cache")
         (System/exit (if (some #{"-h" "--help"} args) 0 2))))))
 

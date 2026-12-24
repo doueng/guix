@@ -45,6 +45,8 @@
                      :about "oilfm, a GPUI file manager in Rust edited as oil.nvim: core property tests, the vim editor, headless window tests"}
             "cljs-platformer" {:repo "~/src/cljs-platformer" :check "./check.sh"
                                :about "Mario-style canvas platformer in ClojureScript and shadow-cljs"}}
+ ;; How guix-builder runs a :merge-check, for when the laptop's heavy slots are full.
+ :builder-checks {"desktop/bin/monorepo-check" "timeout 1800 desktop/bin/monorepo-check --builder"}
  :stale-delivery-minutes 30
  :move-working-copy :always
  :do-not-disturb false

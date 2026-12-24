@@ -57,6 +57,20 @@
       (is (= :bad (:level (ci/doctor-item {:fetched-at "2026-12-24T11:30:00Z" :status fail-rec} now))))
       (is (= :warn (:level (ci/doctor-item {:fetched-at "2026-12-24T01:00:00Z" :status ok-rec} now)))))))
 
+;; A table of what the builder's /proc files and CI record can say.
+(deftest no-room-reads-the-builders-answer
+  (let [proc (fn [load mb] (str load " 1.00 0.50 2/300 999\nMemTotal:  8000000 kB\nMemAvailable:  " (* mb 1024) " kB\n"))]
+    (doseq [[room? status text] [[true nil (proc "0.10" 6000)]
+                                 [true {:state :failed} (proc "2.50" 5000)]
+                                 [false {:state :running :rev "aaaa"} (proc "0.10" 6000)]
+                                 [false nil (proc "2.51" 6000)]
+                                 [false nil (proc "28.43" 6000)]
+                                 [false nil (proc "0.10" 4999)]
+                                 [false nil nil]
+                                 [false nil ""]
+                                 [false nil "0.10 0.10 0.10 1/2 3\n"]]]
+      (is (= room? (nil? (ci/no-room status text))) (pr-str status text)))))
+
 (deftest format-cache-status-renders-metrics
   (let [s (ci/format-cache-status {:CurrSize (* 512 1024 1024)
                                    :UncompressedSize (* 1536 1024 1024)

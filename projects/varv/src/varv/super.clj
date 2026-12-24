@@ -662,7 +662,7 @@
                  :onto (get-in w [:landing :onto]) :landed (landed-ids) :landed-fn landed-ids
                  :wanted? #(model/landing? @state id seq) :land-lock land-lock}
         outcome (try (let [l (if-let [mc (merge-check-for c w)]
-                               (merge-train/enqueue-and-land! (assoc landing :merge-check mc))
+                               (merge-train/enqueue-and-land! (assoc landing :merge-check mc :builder-check (get-in (policy c) [:builder-checks mc])))
                                ;; The policy dropped its merge check since.
                                (locking land-lock ((:land! launch) landing)))]
                        (if (:conflicts l) {:failed (:todo l)} {:landed (:landed l)}))

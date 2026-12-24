@@ -89,16 +89,32 @@
         (ws/seed-caches! repo ws-path)))
     ws-path))
 
-(defn- run-merge-check!
-  "Run Tier 2 CHECK-CMD in TRAIN-WS, respecting varv.heavy slot wrapping unless
-  the script is self-slotted or already inside a slot."
-  [train-ws check-cmd]
-  (let [wrapped (heavy/command check-cmd :dir train-ws :job? true)
-        {:keys [exit out err]} (p/shell {:dir train-ws :out :string :err :string :continue true}
+(defn- run-check [train-ws wrapped]
+  (let [{:keys [exit out err]} (p/shell {:dir train-ws :out :string :err :string :continue true}
                                         "bash" "-c" wrapped)]
     {:ok? (zero? exit)
      :exit exit
      :tail (tail-text (str out "\n" err) 40 3500)}))
+
+(defn run-merge-check!
+  "Run Tier 2 check CMD in TRAIN-WS, respecting varv.heavy slot wrapping unless
+  the script is self-slotted or already inside a slot. When CMD would wait for
+  the laptop's slots of LOCK, BUILDER, the command that runs the same check on
+  guix-builder, goes first in the builder's queue. Only its pass counts: when
+  the builder is busy, away or fails the check, CMD decides on the laptop, so a
+  fault of the builder never bounces a Worker."
+  [train-ws {:keys [cmd builder lock]}]
+  (let [lock (or lock (heavy/lock-file))
+        remote (when (and builder (not (heavy/held?)) (heavy/heavy? cmd :dir train-ws) (heavy/would-wait? lock))
+                 (run-check train-ws (heavy/command builder :dir train-ws :heavy true :job? true :timeout-s 0
+                                                    :lock (heavy/builder-lock-file lock))))]
+    (when (and remote (not (:ok? remote)))
+      (binding [*out* *err*]
+        (println (str "varv super: merge check on guix-builder exited " (:exit remote) ", so the laptop runs it: "
+                      (last (str/split-lines (:tail remote)))))))
+    (if (:ok? remote)
+      remote
+      (run-check train-ws (heavy/command cmd :dir train-ws :job? true :lock lock)))))
 
 (defn- item-landed
   "Current landed change IDs visible for IT, combining live :landed-fn (if any)
@@ -255,7 +271,8 @@
           (get @repo-trains k)))))
 
 (defn- drain!
-  "Process all pending items in TRAIN sequentially in batches until empty."
+  "Process all pending items in TRAIN sequentially in batches until empty.
+  MERGE-CHECK is run-merge-check!'s {:cmd :builder}."
   [train super-dir repo merge-check fallback-land-lock]
   (loop []
     (let [batch (locking (:lock train)
@@ -287,7 +304,7 @@
                                                     ". In your workspace run jj rebase -b @ -d " (:onto c)
                                                     ", resolve the conflicts, then call (super-done!) again.")}})
                     (deliver reply {:error :merge-check-failed
-                                    :message (str "Tier 2 merge-check (`" merge-check "`) failed with exit " (:exit f)
+                                    :message (str "Tier 2 merge-check (`" (:cmd merge-check) "`) failed with exit " (:exit f)
                                                   ". Fix the failure and call (super-done!) again.\n" (:tail f))
                                     :exit (:exit f) :tail (:tail f)})))
 
@@ -302,9 +319,10 @@
 (defn enqueue-and-land!
   "Enqueue a Worker landing onto REPO's Merge Train, coalescing concurrent
   arrivals into a single Tier 2 MERGE-CHECK run (with automatic bisection on
-  failure). Blocks until its batch certifies. WANTED?, when given, says
+  failure), or BUILDER-CHECK, the same check on guix-builder, while the laptop's
+  heavy slots are full. Blocks until its batch certifies. WANTED?, when given, says
   whether the landing should still happen; one it no longer holds for lands nothing."
-  [{:keys [super-dir repo workspace landed landed-fn onto thread merge-check land-lock coalesce-ms wanted?]
+  [{:keys [super-dir repo workspace landed landed-fn onto thread merge-check builder-check land-lock coalesce-ms wanted?]
     :or {coalesce-ms 250 wanted? (constantly true)}}]
   ;; Fast-fail uncommitted/wip/off-stack errors before touching the train queue.
   (let [info (unlanded {:workspace workspace :landed landed :landed-fn landed-fn :onto onto :wanted? wanted?} [])]
@@ -322,7 +340,7 @@
         (when start-drainer?
           ;; Brief coalesce window so simultaneous finishers share one Tier 2 run.
           (when (pos? coalesce-ms) (Thread/sleep coalesce-ms))
-          (future (drain! train super-dir repo merge-check (or land-lock default-land-lock))))
+          (future (drain! train super-dir repo {:cmd merge-check :builder builder-check} (or land-lock default-land-lock))))
         (let [res @reply]
           (if (:error res)
             (throw (ex-info (:message res) (dissoc res :message)))
