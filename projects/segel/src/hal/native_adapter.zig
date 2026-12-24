@@ -163,6 +163,25 @@ pub const Gpu = struct {
         return if (self.wp_rgb) |b| b.len else 0;
     }
 
+    pub fn decodeIconPng(png_bytes: []const u8) ?struct { argb: []u32, w: u32, h: u32 } {
+        const decoded = image.decodeRgba(std.heap.page_allocator, png_bytes) catch return null;
+        defer std.heap.page_allocator.free(decoded.pixels);
+        const n = @as(usize, decoded.width) * @as(usize, decoded.height);
+        if (n == 0 or decoded.width > 512 or decoded.height > 512) return null;
+        const argb = std.heap.page_allocator.alloc(u32, n) catch return null;
+        for (0..n) |i| {
+            const r: u32 = decoded.pixels[i * 4];
+            const g: u32 = decoded.pixels[i * 4 + 1];
+            const b: u32 = decoded.pixels[i * 4 + 2];
+            const a: u32 = decoded.pixels[i * 4 + 3];
+            const pr: u32 = (r * a + 127) / 255;
+            const pg: u32 = (g * a + 127) / 255;
+            const pb: u32 = (b * a + 127) / 255;
+            argb[i] = (a << 24) | (pr << 16) | (pg << 8) | pb;
+        }
+        return .{ .argb = argb, .w = decoded.width, .h = decoded.height };
+    }
+
     /// Hash the frame and, when asked, write it as a binary PPM.
     fn capture(self: *Gpu, out: *nc_mod.OutputRenderer) void {
         const w: usize = out.width;
@@ -995,6 +1014,17 @@ pub const Compositor = struct {
         if (self.toplevelOf(w) != null) self.nc.wl.sendToplevelClose(w.tl.?.idx);
     }
 
+    pub fn setUiIcon(self: *Compositor, slot: u16, png_bytes: []const u8) bool {
+        const ic = Gpu.decodeIconPng(png_bytes) orelse return false;
+        defer std.heap.page_allocator.free(ic.argb);
+        const ok = self.nc.out.setUiIcon(slot, ic.argb, ic.w, ic.h);
+        if (ok) {
+            self.scene.markFullDamage();
+            self.scheduleAllOutputs();
+        }
+        return ok;
+    }
+
     /// Clojure's layout: configure each window that changes size or state in
     /// one batch and arm the configure-serial barrier across them.
     pub fn commitLayout(self: *Compositor, placed: []const scene_mod.PlacedWindow) void {
@@ -1004,13 +1034,14 @@ pub const Compositor = struct {
             const win = self.getWindowById(pw.win_id) orelse continue;
             win.has_preconfig = false;
             const tl = self.toplevelOf(win) orelse continue;
-            const want_tiled = !(pw.floating or pw.fullscreen);
+            const want_fs = pw.fullscreen or pw.chromeless;
+            const want_tiled = !(pw.floating or want_fs);
             const was_suspended = tl.suspended;
-            const states = tl.tiled != want_tiled or tl.fullscreen != pw.fullscreen or was_suspended;
+            const states = tl.tiled != want_tiled or tl.fullscreen != want_fs or was_suspended;
             tl.tiled = want_tiled;
-            tl.fullscreen = pw.fullscreen;
+            tl.fullscreen = want_fs;
             tl.suspended = false;
-            win.fs_sent = pw.fullscreen;
+            win.fs_sent = want_fs;
             // A float whose slot follows the size its client chose is no resize.
             if (pw.floating and win.mapped and !configureInFlight(win, tl) and std.mem.eql(i32, &self.windowDrawnSize(win.id), &.{ pw.w, pw.h })) {
                 win.last_w = pw.w;

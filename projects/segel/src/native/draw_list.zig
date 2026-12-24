@@ -34,6 +34,7 @@ pub const card_key: u64 = 1 << 63;
 pub const Color = math.Color;
 
 pub const Rect = math.Rect;
+pub const MAX_UI_ICONS: usize = 64;
 
 /// Where a textured quad's pixels come from.
 pub const TexSource = union(enum) {
@@ -49,6 +50,8 @@ pub const TexSource = union(enum) {
     cursor,
     /// Built-in high-DPI macOS cursor atlas (cursor_atlas.zig, 384x256 ARGB8888).
     cursor_atlas,
+    /// Uploaded UI icon slot (1..MAX_UI_ICONS), premultiplied ARGB/RGBA.
+    ui_icon: u16,
 };
 
 pub const RectCmd = struct {
@@ -560,6 +563,23 @@ pub const DrawList = struct {
                 .border = .{ .r = q.border.r, .g = q.border.g, .b = q.border.b, .a = q.border.a * q.opacity },
                 .clip = out,
             });
+            if (q.icon_id > 0 and q.icon_id <= MAX_UI_ICONS) {
+                const sz = @round(@min(r.w, r.h) * 0.62);
+                const ir: Rect = .{
+                    .x = @round(r.x + (r.w - sz) * 0.5),
+                    .y = @round(r.y + (r.h - sz) * 0.5),
+                    .w = sz,
+                    .h = sz,
+                };
+                self.addTexture(.{
+                    .src = .{ .ui_icon = q.icon_id },
+                    .rect = ir,
+                    .radius = @round(sz * 0.18),
+                    .opacity = q.opacity,
+                    .has_alpha = true,
+                    .clip = r,
+                });
+            }
             self.addGlassRim(pane);
         }
         const a = atlas orelse return;
@@ -724,6 +744,7 @@ pub const DrawList = struct {
                         .wallpaper => .{ 0, 1 << 63 },
                         .cursor => .{ 1, 1 << 63 },
                         .cursor_atlas => .{ 2, 1 << 63 },
+                        .ui_icon => |slot| .{ 4, slot },
                     };
                     h.update(std.mem.asBytes(&src));
                 },

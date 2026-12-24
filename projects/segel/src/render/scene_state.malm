@@ -9,13 +9,13 @@
 
 (defstruct PlacedWindow [^u64 win-id ^i32 x ^i32 y ^i32 w ^i32 h
                          ^f32 radius ^f32 border-w ^ui/Color border-col
-                         ^f32 opacity ^bool floating ^bool fullscreen
+                         ^f32 opacity ^bool floating ^bool fullscreen ^bool chromeless
                          ^bool opaque-surface ^bool glass ^geo/GlassOverride glass-over
                          ^geo/FRect draw ^geo/FRect from ^u8 drop]
   {:defaults {:win-id 0u64 :x 0i32 :y 0i32 :w 0i32 :h 0i32
               :radius 11.0f32 :border-w 0.0f32
               :border-col (ui/Color 0.0f32 0.0f32 0.0f32 0.0f32)
-              :opacity 1.0f32 :floating false :fullscreen false
+              :opacity 1.0f32 :floating false :fullscreen false :chromeless false
               :opaque-surface true :glass false
               :glass-over (geo/GlassOverride (nan f32) (nan f32) (nan f32) (nan f32)
                                             (nan f32) (nan f32) (nan f32) (nan f32))
@@ -55,7 +55,7 @@
 (defn- ^PlacedWindow default-win []
   (PlacedWindow 0u64 0i32 0i32 0i32 0i32 11.0f32 0.0f32
                 (ui/Color 0.0f32 0.0f32 0.0f32 0.0f32)
-                1.0f32 false false true false
+                1.0f32 false false false true false
                 (geo/GlassOverride (nan f32) (nan f32) (nan f32) (nan f32)
                                    (nan f32) (nan f32) (nan f32) (nan f32))
                 (geo/FRect 0.0f32 0.0f32 0.0f32 0.0f32)

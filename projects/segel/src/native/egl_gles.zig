@@ -378,6 +378,9 @@ const NoGpu = struct {
     pub fn setCursorImage(_: *NoGpu, _: []const u32, _: u32, _: u32) bool {
         return false;
     }
+    pub fn setUiIcon(_: *NoGpu, _: u16, _: []const u32, _: u32, _: u32) bool {
+        return false;
+    }
     pub fn createFenceFd(_: *NoGpu) i32 {
         return -1;
     }
@@ -667,6 +670,8 @@ const RealGpu = struct {
     cursor_tex: u32 = 0,
     /// Built-in macOS SDF cursor atlas (ensureCursorAtlas), the `.cursor_atlas` texture source.
     cursor_atlas_tex: u32 = 0,
+    /// Uploaded UI icon textures (1-based slots 1..dl.MAX_UI_ICONS).
+    ui_icon_tex: [dl.MAX_UI_ICONS]u32 = @splat(0),
     surfaces: [MAX_SURFACES]SurfTex = @splat(.{}),
     glyph_verts: [GLYPH_BATCH * 6 * 8]f32 = undefined,
     scratch: ?[]u8 = null,
@@ -747,6 +752,10 @@ const RealGpu = struct {
             if (self.wp_tex != 0) GlApi.glDeleteTextures(1, &self.wp_tex);
             if (self.cursor_tex != 0) GlApi.glDeleteTextures(1, &self.cursor_tex);
             if (self.cursor_atlas_tex != 0) GlApi.glDeleteTextures(1, &self.cursor_atlas_tex);
+            for (&self.ui_icon_tex) |*t| {
+                if (t.* != 0) GlApi.glDeleteTextures(1, t);
+                t.* = 0;
+            }
             self.wp_tex = 0;
             if (self.cursor_tex != 0) GlApi.glDeleteTextures(1, &self.cursor_tex);
             self.cursor_tex = 0;
@@ -1112,6 +1121,10 @@ const RealGpu = struct {
                         self.ensureCursorAtlas();
                         name = self.cursor_atlas_tex;
                     },
+                    .ui_icon => |slot| {
+                        if (slot == 0 or slot > dl.MAX_UI_ICONS) return false;
+                        name = self.ui_icon_tex[slot - 1];
+                    },
                 }
                 if (name == 0) return false;
                 const p = if (external) &self.p_ext else &self.p_tex;
@@ -1426,6 +1439,25 @@ const RealGpu = struct {
         if (self.cursor_tex != 0) GlApi.glDeleteTextures(1, &self.cursor_tex);
         self.cursor_tex = uploadRgbaTex(width, height, rgba.ptr);
         return self.cursor_tex != 0;
+    }
+
+    /// Upload a premultiplied ARGB icon into UI icon slot (1..dl.MAX_UI_ICONS).
+    pub fn setUiIcon(self: *RealGpu, slot: u16, argb: []const u32, width: u32, height: u32) bool {
+        if (slot == 0 or slot > dl.MAX_UI_ICONS) return false;
+        const n = @as(usize, width) * height;
+        if (width == 0 or height == 0 or argb.len < n) return false;
+        const rgba = std.heap.page_allocator.alloc(u8, n * 4) catch return false;
+        defer std.heap.page_allocator.free(rgba);
+        for (argb[0..n], 0..) |p, i| {
+            rgba[i * 4] = @truncate(p >> 16);
+            rgba[i * 4 + 1] = @truncate(p >> 8);
+            rgba[i * 4 + 2] = @truncate(p);
+            rgba[i * 4 + 3] = @truncate(p >> 24);
+        }
+        const t = &self.ui_icon_tex[slot - 1];
+        if (t.* != 0) GlApi.glDeleteTextures(1, t);
+        t.* = uploadRgbaTex(width, height, rgba.ptr);
+        return t.* != 0;
     }
 
     fn ensureCursorAtlas(self: *RealGpu) void {

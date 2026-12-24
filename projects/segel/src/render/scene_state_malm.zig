@@ -39,6 +39,7 @@ pub const PlacedWindow = struct {
     opacity: f32 = 1.0,
     floating: bool = false,
     fullscreen: bool = false,
+    chromeless: bool = false,
     opaque_surface: bool = true,
     glass: bool = false,
     glass_over: geo.GlassOverride = .{ .refraction = std.math.nan(f32), .bezel = std.math.nan(f32), .sharp = std.math.nan(f32), .highlight = std.math.nan(f32), .tint_r = std.math.nan(f32), .tint_g = std.math.nan(f32), .tint_b = std.math.nan(f32), .tint_a = std.math.nan(f32) },
@@ -147,7 +148,7 @@ fn m_pw_slot_1157(self_1198: PlacedWindow) geo.FRect {
     return geo.FRect{ .x = @as(f32, @floatFromInt((self_1198).x)), .y = @as(f32, @floatFromInt((self_1198).y)), .w = @as(f32, @floatFromInt((self_1198).w)), .h = @as(f32, @floatFromInt((self_1198).h)) };
 }
 fn m_default_win_1158() PlacedWindow {
-    return PlacedWindow{ .win_id = rt(u64, 0), .x = rt(i32, 0), .y = rt(i32, 0), .w = rt(i32, 0), .h = rt(i32, 0), .radius = rt(f32, 11.0), .border_w = rt(f32, 0.0), .border_col = ui.Color{ .r = rt(f32, 0.0), .g = rt(f32, 0.0), .b = rt(f32, 0.0), .a = rt(f32, 0.0) }, .opacity = rt(f32, 1.0), .floating = rt(bool, false), .fullscreen = rt(bool, false), .opaque_surface = rt(bool, true), .glass = rt(bool, false), .glass_over = geo.GlassOverride{ .refraction = std.math.nan(f32), .bezel = std.math.nan(f32), .sharp = std.math.nan(f32), .highlight = std.math.nan(f32), .tint_r = std.math.nan(f32), .tint_g = std.math.nan(f32), .tint_b = std.math.nan(f32), .tint_a = std.math.nan(f32) }, .draw = geo.FRect{ .x = rt(f32, 0.0), .y = rt(f32, 0.0), .w = rt(f32, 0.0), .h = rt(f32, 0.0) }, .from = geo.FRect{ .x = rt(f32, 0.0), .y = rt(f32, 0.0), .w = rt(f32, 0.0), .h = rt(f32, 0.0) }, .drop = rt(u8, 0) };
+    return PlacedWindow{ .win_id = rt(u64, 0), .x = rt(i32, 0), .y = rt(i32, 0), .w = rt(i32, 0), .h = rt(i32, 0), .radius = rt(f32, 11.0), .border_w = rt(f32, 0.0), .border_col = ui.Color{ .r = rt(f32, 0.0), .g = rt(f32, 0.0), .b = rt(f32, 0.0), .a = rt(f32, 0.0) }, .opacity = rt(f32, 1.0), .floating = rt(bool, false), .fullscreen = rt(bool, false), .chromeless = rt(bool, false), .opaque_surface = rt(bool, true), .glass = rt(bool, false), .glass_over = geo.GlassOverride{ .refraction = std.math.nan(f32), .bezel = std.math.nan(f32), .sharp = std.math.nan(f32), .highlight = std.math.nan(f32), .tint_r = std.math.nan(f32), .tint_g = std.math.nan(f32), .tint_b = std.math.nan(f32), .tint_a = std.math.nan(f32) }, .draw = geo.FRect{ .x = rt(f32, 0.0), .y = rt(f32, 0.0), .w = rt(f32, 0.0), .h = rt(f32, 0.0) }, .from = geo.FRect{ .x = rt(f32, 0.0), .y = rt(f32, 0.0), .w = rt(f32, 0.0), .h = rt(f32, 0.0) }, .drop = rt(u8, 0) };
 }
 fn m_default_glass_1159() geo.GlassParams {
     return geo.GlassParams{ .refraction = rt(f32, 11.0), .bezel = rt(f32, 24.0), .sharp = rt(f32, 0.6000000238418579), .highlight = rt(f32, 1.0), .tint = geo.TintVec{ rt(f32, 0.10000000149011612), rt(f32, 0.10000000149011612), rt(f32, 0.1599999964237213), rt(f32, 0.11999999731779099) }, .light = geo.LightVec{ rt(f32, 0.6000000238418579), rt(f32, 0.800000011920929) }, .levels = rt(u8, 2) };

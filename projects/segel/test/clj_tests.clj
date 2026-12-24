@@ -814,6 +814,52 @@
               (is (every? #(and (integer? %) (<= 1 % 9999) (< (+ 20000 %) 30000)) ids)
                   (str "click-id collision: " (take 5 ids))))))))))
 
+(deftest chrome-shell-chromeless-and-rail-invariants-test
+  (testing "Chromeless rule reserves vertical rail beside tiled window and preserves rounded opaque layout"
+    (let [st (-> (fx/rules-state)
+                 (state/set-rule {:name "chrome-shell" :class #"^google-chrome$"
+                                  :glass false :chromeless true :chrome-rail-width 40})
+                 (state/map-window {:id 1 :class "google-chrome" :title "Chrome"}))
+          {:keys [windows chrome-rails]} (state/solve-active st)
+          w (first windows)
+          r (first chrome-rails)]
+      (is (= 1 (count chrome-rails)))
+      (is (= {:x 9 :y 9 :w 40 :h 982 :win-id 1} r))
+      (is (= {:x 55 :y 9 :w 1536 :h 982 :fullscreen false :chromeless true}
+             (select-keys w [:x :y :w :h :fullscreen :chromeless])))
+      (testing "real DOM fullscreen hides rail and expands to full output; exit restores chromeless"
+        (let [st-fs (state/set-fullscreen st 1 true)
+              s-fs (state/solve-active st-fs)
+              st-back (state/set-fullscreen st-fs 1 false)
+              s-back (state/solve-active st-back)]
+          (is (empty? (:chrome-rails s-fs)))
+          (is (= {:x 0 :y 0 :w 1600 :h 1000 :fullscreen true}
+                 (select-keys (first (:windows s-fs)) [:x :y :w :h :fullscreen])))
+          (is (= 1 (count (:chrome-rails s-back))))
+          (is (true? (:chromeless (first (:windows s-back)))))))
+      (testing "toggle-chrome-shell temporarily restores native toolbar and hides rail"
+        (let [st-off (state/toggle-chrome-shell st)
+              s-off (state/solve-active st-off)]
+          (is (empty? (:chrome-rails s-off)))
+          (is (= {:x 9 :w 1582} (select-keys (first (:windows s-off)) [:x :w])))
+          (is (not (:chromeless (first (:windows s-off)))))))))
+
+  (testing "chrome-rail-nodes windows active tab into view, draws pinned divider, and preserves exact click-ids"
+    (let [tabs (vec (for [i (range 40)]
+                      {:id (+ 100 i) :active (= i 35) :pinned (< i 2)
+                       :audible (= i 35) :discarded false
+                       :title (str "Tab " i) :host (str "t" i ".example")
+                       :icon (when (even? i) (inc (mod i 64)))}))
+          [rail] (ui/chrome-rail-nodes [{:x 9 :y 9 :w 40 :h 500 :win-id 1}] {:tabs tabs})
+          kids (:children rail)
+          click-ids (set (keep :click-id kids))]
+      (is (true? (:blur rail)))
+      (is (contains? click-ids 70000) "pinned tab 0 stays visible")
+      (is (contains? click-ids 70001) "pinned tab 1 stays visible")
+      (is (contains? click-ids 70035) "active tab 35 is windowed into view with exact original click-id")
+      (is (contains? click-ids 79999) "new-tab '+' button present")
+      (is (some #(= 1 (:height %)) kids) "1px pinned separator present"))))
+
 (let [{:keys [fail error]} (run-tests)]
   (when (pos? (+ fail error))
     (System/exit 1)))

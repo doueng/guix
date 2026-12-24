@@ -31,7 +31,8 @@
 
 (def bin-dir (str (fs/parent (fs/real-path *file*))))
 (classpath/add-classpath (str (fs/path bin-dir "../lib")))
-(require '[chrome-devtools :as devtools])
+(require '[chrome-devtools :as devtools]
+         '[segel-ipc :as segel])
 
 (def port (parse-long (or (System/getenv "EXT_RELOAD_PORT") "7357")))
 (def home (System/getenv "HOME"))
@@ -95,10 +96,31 @@
 
 (defn send-json! [ch m] (server/send! ch (json/generate-string m)))
 
+(defn- push-tabs-to-segel! [{:keys [windowId tabs icons]}]
+  (when (segel/running?)
+    (try
+      (let [payload {:window-id windowId
+                     :tabs (mapv (fn [t]
+                                   {:id (:id t)
+                                    :active (boolean (:active t))
+                                    :pinned (boolean (:pinned t))
+                                    :audible (boolean (:audible t))
+                                    :discarded (boolean (:discarded t))
+                                    :title (or (:title t) "")
+                                    :host (or (:host t) "")
+                                    :icon-key (not-empty (:iconKey t))})
+                                 (or tabs []))
+                     :icons (into {} (for [[k v] icons] [(name k) v]))}]
+        (segel/ctl (list 'when-let ['f '(resolve 'segel.main/set-chrome-tabs!)]
+                         (list 'f payload))))
+      (catch Exception e
+        (log "tabs-state -> segel failed:" (.getMessage e))))))
+
 (defn on-message [ch text]
   (let [{:keys [id op version] :as msg} (json/parse-string text true)]
     (cond
       id (when-let [p (get @pending id)] (deliver p msg))
+      (= op "tabs-state") (future (push-tabs-to-segel! msg))
       (= op "hello") (do (log "helper connected, version" version)
                          (when (and version (not= version (helper-version reloader-dir)))
                            (log "helper is stale, asking it to reload")
@@ -384,6 +406,13 @@
              (if (:ok r)
                (when-let [m (:message r)] (println m) (notify! "Chrome" m))
                (explain r nil)))
+      "tab" (let [[_ what id-s] names
+                  tid (some-> id-s parse-long)
+                  r (case what
+                      "activate" (hub! {:op "tab-activate" :tabId tid})
+                      "close" (hub! {:op "tab-close" :tabId tid})
+                      (die "ext-reload tab activate|close TAB_ID"))]
+              (when-not (:ok r) (explain r nil)))
       "windows" (let [r (hub! {:op "windows"})] (if (:ok r) (println (json/generate-string (:windows r))) (explain r nil)))
       "window" (let [[_ what & more] names
                      r (case what

@@ -157,27 +157,47 @@
                     (get-in st [:ws-order ws] []))]
     (mapv #(get-in st [:windows %]) (cond-> (vec (remove #{f} fl)) (some #{f} fl) (conj f)))))
 
+(defn toggle-chrome-shell
+  "Toggle tiled-fullscreen chromeless mode (and its vertical glass rail) so the
+  native Chrome toolbar can be revealed temporarily when needed."
+  [st]
+  (update st :chrome-shell-disabled not))
+
 (defn solve-active
-  "Compute {:windows [...] :tab-bars [...]} for the active workspace."
+  "Compute {:windows [...] :tab-bars [...] :chrome-rails [...]} for the active workspace."
   [st]
   (let [ws (:active-ws st)
         floats (floats-of st ws)
         fs (get-in st [:ws-fullscreen ws])
         solved (layout/solve-workspace
                 (effective-tree st ws)
-                floats fs (:output st) (:opts st))]
-    ;; Liquid Glass (a :glass rule) under each window that asked for it, never
-    ;; under a fullscreen one, which should stay eligible for direct scanout.
-    ;; The drop-down goes over everything, a fullscreen window too.
-    (update solved :windows
-            (fn [wins]
-              (cond-> (mapv (fn [w]
-                              (let [g (get-in st [:windows (:id w) :glass])]
-                                (if (and g (not (:fullscreen w)))
-                                  (assoc w :glass g)
-                                  w)))
-                            wins)
-                (dropdown-placement st) (conj (dropdown-placement st)))))))
+                floats fs (:output st) (:opts st))
+        shell-on? (not (:chrome-shell-disabled st))
+        rail-gap (long (:tab-bar-gap (merge layout/default-opts (:opts st)) 6))
+        rails (atom [])
+        wins (mapv (fn [w]
+                     (let [meta-w (get-in st [:windows (:id w)])
+                           g (:glass meta-w)
+                           chromeless? (and shell-on?
+                                            (:chromeless meta-w)
+                                            (not (:floating w))
+                                            (not (:fullscreen w)))
+                           rail-w (long (or (:chrome-rail-width meta-w) 40))
+                           w (if (and chromeless? (> (:w w) (+ rail-w rail-gap 64)))
+                               (do
+                                 (swap! rails conj {:x (:x w) :y (:y w) :w rail-w :h (:h w) :win-id (:id w)})
+                                 (-> w
+                                     (assoc :x (+ (:x w) rail-w rail-gap)
+                                            :w (- (:w w) rail-w rail-gap)
+                                            :chromeless true)))
+                               w)]
+                       (if (and g (not (:fullscreen w)))
+                         (assoc w :glass g)
+                         w)))
+                   (:windows solved))]
+    (assoc solved
+           :windows (cond-> wins (dropdown-placement st) (conj (dropdown-placement st)))
+           :chrome-rails @rails)))
 
 (declare map-window focus-fullscreen)
 
@@ -476,6 +496,8 @@
                :border-color (:border-color rule)
                ;; true, false or a map of this window's own glass parameters.
                :glass (:glass rule false)
+               :chromeless (boolean (:chromeless rule))
+               :chrome-rail-width (:chrome-rail-width rule)
                :urgent false}
           await? (and (:await-place rule) (not floating?))]
       (if (and (:stash rule) (not slot) (not show))

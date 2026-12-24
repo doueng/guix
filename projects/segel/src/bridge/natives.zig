@@ -390,6 +390,7 @@ fn commitLayoutF(args: []Value) E!Value {
         const op_v = try mapGet(item, "opacity");
         const fl_v = try mapGet(item, "floating");
         const fs_v = try mapGet(item, "fullscreen");
+        const cl_v = try mapGet(item, "chromeless");
 
         var bcol = ui_mod.Color{};
         if (bc_v.is(.string)) {
@@ -408,6 +409,7 @@ fn commitLayoutF(args: []Value) E!Value {
             .opacity = if (op_v == .nil) 1.0 else try asFloat(op_v, "commit-layout!"),
             .floating = asBool(fl_v),
             .fullscreen = asBool(fs_v),
+            .chromeless = asBool(cl_v),
             .opaque_surface = true,
         };
         // :glass is true or a map of this window's own glass parameters.
@@ -1164,6 +1166,8 @@ fn buildUiNode(tree: *ui_mod.UiTree, parent: i16, m: Value, depth: usize) E!void
     if (click_v != .nil) node.click_id = @intCast(@max(0, try asInt(click_v, "commit-ui!")));
     const anim_v = try mapGet(m, "anim-id");
     if (anim_v != .nil) node.anim_id = @intCast(@max(0, try asInt(anim_v, "commit-ui!")));
+    const icon_v = try mapGet(m, "icon");
+    if (icon_v != .nil) node.icon_id = @intCast(std.math.clamp(try asInt(icon_v, "commit-ui!"), 0, 64));
 
     const idx = tree.addNode(parent, node) catch return;
 
@@ -1308,6 +1312,21 @@ fn loadWallpaperF(args: []Value) E!Value {
     comp.scene.markFullDamage();
     comp.scheduleAllOutputs();
     return if (ok) .true else .false;
+}
+
+/// (upload-icon! slot b64-png): decode a base64 PNG/JPEG into UI icon SLOT (1..64).
+fn uploadIconF(args: []Value) E!Value {
+    try arity(args, 2, "upload-icon!");
+    const slot_i = try asInt(args[0], "upload-icon!");
+    if (slot_i < 1 or slot_i > 64) return .false;
+    const b64 = try asBytes(args[1], "upload-icon!");
+    const dec = std.base64.standard.Decoder;
+    const max_len = dec.calcSizeForSlice(b64) catch return .false;
+    if (max_len == 0 or max_len > 256 * 1024) return .false;
+    const buf = std.heap.page_allocator.alloc(u8, max_len) catch return .false;
+    defer std.heap.page_allocator.free(buf);
+    dec.decode(buf, b64) catch return .false;
+    return if (comp.setUiIcon(@intCast(slot_i), buf)) .true else .false;
 }
 
 /// (set-damage-check! on?): compare every composed frame with a full redraw
@@ -1592,6 +1611,7 @@ pub fn define() !void {
     try defN(n, "commit-ui!", commitUiF);
     try defN(n, "set-visuals!", setVisualsF);
     try defN(n, "load-wallpaper!", loadWallpaperF);
+    try defN(n, "upload-icon!", uploadIconF);
     try defN(n, "screenshot!", screenshotF);
     try defN(n, "last-pixel-hash", lastPixelHashF);
     try defN(n, "ipc-reply!", ipcReplyF);

@@ -8454,6 +8454,7 @@ test "macOS cursor Phase 2: Retina SDF atlas polarity/shadow, all 34 shapes, Sof
         fn get(_: ?*anyopaque, src: dl.TexSource) ?dl.SoftImage {
             return switch (src) {
                 .cursor_atlas => .{ .pixels = ca.sharedPixels(), .width = ca.ATLAS_W, .height = ca.ATLAS_H, .stride_px = ca.ATLAS_W, .has_alpha = true },
+                .ui_icon => null,
                 else => null,
             };
         }

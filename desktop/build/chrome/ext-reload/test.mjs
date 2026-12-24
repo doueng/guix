@@ -152,6 +152,20 @@ try {
   r = cli('windows');
   assert.equal(r.status, 0, r.stderr);
   assert.ok(JSON.parse(r.stdout).some((w) => w.id === opened.id && w.tabs.length === 2), 'windows lists it with its tabs');
+  const [tabA, tabB] = opened.tabs;
+  assert.ok(Number.isInteger(tabA.id) && Number.isInteger(tabB.id), 'window tabs expose tab ids');
+  r = cli('tab', 'activate', String(tabA.id));
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(await eventually(() => {
+    const w = JSON.parse(cli('windows').stdout).find((x) => x.id === opened.id);
+    return w?.tabs.find((t) => t.id === tabA.id)?.active;
+  }), 'tab activate switches the active tab');
+  r = cli('tab', 'close', String(tabB.id));
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(await eventually(() => {
+    const w = JSON.parse(cli('windows').stdout).find((x) => x.id === opened.id);
+    return w && w.tabs.length === 1 && w.tabs[0].id === tabA.id;
+  }), 'tab close removes that tab');
   r = cli('window', 'close', String(opened.id));
   assert.equal(r.status, 0, r.stderr);
   assert.ok(await eventually(() => !JSON.parse(cli('windows').stdout).some((w) => w.id === opened.id)), 'window close closes it');

@@ -61,6 +61,47 @@
 ;; slide), until release-dropdown! takes it out of the layout.
 (defonce ^:private dropdown-leaving-at (atom nil))
 
+(defonce chrome-tabs (atom {:tabs [] :window-id nil}))
+(defonce ^:private chrome-icon-slots (atom {:by-key {} :next 1}))
+
+(defn- alloc-icon-slot! [k b64]
+  (when (and (string? k) (not (str/blank? k)))
+    (or (get-in @chrome-icon-slots [:by-key k])
+        (when (and (string? b64) (not (str/blank? b64)))
+          (let [slot (:next @chrome-icon-slots)]
+            (when (core/upload-icon! slot b64)
+              (swap! chrome-icon-slots
+                     (fn [{:keys [by-key next]}]
+                       (let [by-key (into {} (remove #(= slot (val %)) by-key))]
+                         {:by-key (assoc by-key k slot)
+                          :next (if (>= next 64) 1 (inc next))})))
+              slot))))))
+
+(declare sync-scene!)
+
+(defn set-chrome-tabs!
+  "Update the vertical Chrome rail's tab list and upload any new base64 PNG icons.
+  Called over IPC by ext-reload whenever Chrome's tabs change."
+  [{:keys [tabs icons window-id]}]
+  (doseq [[k b64] icons]
+    (alloc-icon-slot! (name k) b64))
+  (let [by-key (:by-key @chrome-icon-slots)
+        mapped (mapv (fn [t]
+                       (let [ik (:icon-key t)
+                             slot (when ik (get by-key ik))]
+                         (cond-> t slot (assoc :icon slot))))
+                     (or tabs []))]
+    (reset! chrome-tabs {:tabs mapped :window-id window-id})
+    (sync-scene!)
+    (count mapped)))
+
+(defn toggle-chrome-shell!
+  "Toggle tiled-fullscreen chromeless Chrome mode and its vertical glass rail."
+  []
+  (swap! wm state/toggle-chrome-shell)
+  (sync-scene!)
+  (not (:chrome-shell-disabled @wm)))
+
 (defn sync-scene!
   "Commit active workspace layout + unified Dusk UI tree to Zig atomically.
   Only what changed goes to Zig: a title or an overlay does not re-commit the
@@ -81,6 +122,8 @@
         tree (ui/build-ui-tree
               (assoc ui-s
                      :tab-bars (:tab-bars solved)
+                     :chrome-rails (:chrome-rails solved)
+                     :chrome-tabs @chrome-tabs
                      :windows (reduce-kv (fn [ws id l] (if (contains? ws id) (assoc-in ws [id :title] l) ws))
                                          (:windows st) (or labels {})))
               (:output st))
@@ -699,8 +742,24 @@
           (do (swap! ui-state assoc-in [:winhints :typed] t')
               (sync-scene!)))))))
 
-(defn- handle-ui-click! [click-id]
+(defn- chrome-rail-cmd! [& args]
+  (let [home (System/getProperty "user.home")
+        bin (or (when (fs/executable? (str home "/.local/bin/ext-reload"))
+                  (str home "/.local/bin/ext-reload"))
+                (some-> (fs/which "ext-reload") str)
+                "ext-reload")]
+    (apply defaults/spawn! bin args)))
+
+(defn- handle-ui-click! [click-id button]
   (cond
+    ;; Chrome vertical rail: 70000..79998 tab click, 79999 new tab
+    (= click-id 79999)
+    (chrome-rail-cmd! "do" "new-tab")
+    (and (>= click-id 70000) (< click-id 79999))
+    (when-let [tab (get (:tabs @chrome-tabs) (- click-id 70000))]
+      (if (= button 274) ; BTN_MIDDLE closes tab
+        (chrome-rail-cmd! "tab" "close" (str (:id tab)))
+        (chrome-rail-cmd! "tab" "activate" (str (:id tab)))))
     ;; Tab bar click: 10000 + win_id
     (and (>= click-id 10000) (< click-id 20000))
     (focus-tab-pane! (- click-id 10000))
@@ -1138,7 +1197,7 @@
             (:hud @ui-state) (handle-hud-key! k))))
 
       :ui-click
-      (handle-ui-click! id)
+      (handle-ui-click! id a)
 
       :notification
       (let [timeout-ms (if (>= b 0x80000000) (- b 0x100000000) b)]

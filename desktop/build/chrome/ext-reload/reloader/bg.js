@@ -5,7 +5,11 @@ function connect() {
   if (ws && ws.readyState <= WebSocket.OPEN) return;
   const sock = new WebSocket(HUB);
   ws = sock;
-  sock.onopen = () => sock.send(JSON.stringify({ op: 'hello', version: chrome.runtime.getManifest().version }));
+  sock.onopen = () => {
+    sentIcons.clear();
+    sock.send(JSON.stringify({ op: 'hello', version: chrome.runtime.getManifest().version }));
+    scheduleTabPush();
+  };
   sock.onmessage = async (e) => {
     const msg = JSON.parse(e.data);
     if (msg.op === 'ping') return sock.send(JSON.stringify({ op: 'pong' }));
@@ -98,7 +102,7 @@ async function chromeAction(action) {
 }
 
 const windowBrief = (w) => ({ id: w.id, incognito: w.incognito, focused: w.focused, type: w.type,
-  tabs: (w.tabs ?? []).map((t) => ({ url: t.pendingUrl || t.url, title: t.title, active: t.active })) });
+  tabs: (w.tabs ?? []).map((t) => ({ id: t.id, url: t.pendingUrl || t.url, title: t.title, active: t.active })) });
 
 async function windowOp({ op, urls, windowId }) {
   if (op === 'windows') return { ok: true, windows: (await chrome.windows.getAll({ populate: true })).map(windowBrief) };
@@ -117,8 +121,17 @@ async function windowOp({ op, urls, windowId }) {
   return null;
 }
 
-async function handle({ op, extId, url, urls, windowId, name, action, matches = [], tabs = 'all' }) {
+async function handle({ op, extId, url, urls, windowId, tabId, name, action, matches = [], tabs = 'all' }) {
   if (op === 'list') return { ok: true, extensions: (await dev()).map(brief) };
+  if (op === 'tab-activate') {
+    const t = await chrome.tabs.update(tabId, { active: true });
+    if (t?.windowId) await chrome.windows.update(t.windowId, { focused: true });
+    return { ok: true };
+  }
+  if (op === 'tab-close') {
+    await chrome.tabs.remove(tabId);
+    return { ok: true };
+  }
   const w = await windowOp({ op, urls, windowId });
   if (w) return w;
   if (op === 'open') {
@@ -150,6 +163,85 @@ async function handle({ op, extId, url, urls, windowId, name, action, matches = 
   return { ok: !failed.length, extensions: after.map(brief), activated: running.length === 0, tabs: reloaded,
            ...(failed.length && { error: 'did-not-load' }) };
 }
+
+const sentIcons = new Set();
+let pushTimer = null;
+
+function bytesToBase64(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function hostOf(u) {
+  try { return new URL(u).hostname || ''; } catch { return ''; }
+}
+
+async function fetchFaviconBase64(pageUrl) {
+  if (!pageUrl || (!pageUrl.startsWith('http://') && !pageUrl.startsWith('https://') && !pageUrl.startsWith('chrome://'))) return null;
+  try {
+    const favUrl = chrome.runtime.getURL(`/_favicon/?pageUrl=${encodeURIComponent(pageUrl)}&size=32`);
+    const res = await fetch(favUrl);
+    if (!res.ok) return null;
+    const buf = await res.arrayBuffer();
+    if (!buf.byteLength || buf.byteLength > 131072) return null;
+    return bytesToBase64(buf);
+  } catch {
+    return null;
+  }
+}
+
+async function pushTabsState() {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  try {
+    const wins = await chrome.windows.getAll({ populate: true, windowTypes: ['normal'] });
+    const win = wins.find((w) => w.focused) || wins[0];
+    if (!win) {
+      ws.send(JSON.stringify({ op: 'tabs-state', windowId: null, tabs: [], icons: {} }));
+      return;
+    }
+    const rawTabs = (win.tabs ?? []).slice().sort((a, b) => a.index - b.index);
+    const icons = {};
+    const tabs = [];
+    for (const t of rawTabs) {
+      const pageUrl = t.pendingUrl || t.url || '';
+      const host = hostOf(pageUrl);
+      const ready = Boolean(t.favIconUrl) || t.status === 'complete';
+      const iconKey = t.favIconUrl || (ready && host ? `host:${host}` : '');
+      if (iconKey && !sentIcons.has(iconKey)) {
+        const b64 = await fetchFaviconBase64(pageUrl);
+        if (b64) {
+          icons[iconKey] = b64;
+          sentIcons.add(iconKey);
+        }
+      }
+      tabs.push({
+        id: t.id,
+        active: Boolean(t.active),
+        pinned: Boolean(t.pinned),
+        audible: Boolean(t.audible),
+        discarded: Boolean(t.discarded),
+        title: t.title || '',
+        host,
+        iconKey: sentIcons.has(iconKey) ? iconKey : '',
+      });
+    }
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ op: 'tabs-state', windowId: win.id, tabs, icons }));
+    }
+  } catch {}
+}
+
+function scheduleTabPush() {
+  if (pushTimer) clearTimeout(pushTimer);
+  pushTimer = setTimeout(() => { pushTimer = null; pushTabsState(); }, 40);
+}
+
+for (const ev of ['onCreated', 'onRemoved', 'onUpdated', 'onActivated', 'onMoved', 'onAttached', 'onDetached']) {
+  chrome.tabs[ev].addListener(scheduleTabPush);
+}
+chrome.windows.onFocusChanged.addListener(scheduleTabPush);
 
 chrome.alarms.create('hub', { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener(connect);

@@ -512,12 +512,128 @@
                 :when (and (< y (* 4 (space :overlay))) (< x x1) (< x0 (+ x w)))]
             (+ y h (space :4)))))
 
+(defn- tab-monogram [tab]
+  (let [raw (or (not-empty (:host tab))
+                (not-empty (:title tab))
+                "•")
+        ch (str/upper-case (subs (str/replace raw #"^www\." "") 0 1))]
+    (if (str/blank? ch) "•" ch)))
+
+(defn- chrome-rail-window
+  "Pick up to MAX-TABS indexed tabs [orig-idx tab], keeping pinned tabs first
+  and sliding the unpinned window so the active tab is always visible."
+  [tabs max-tabs]
+  (let [indexed (vec (map-indexed vector tabs))]
+    (if (<= (count indexed) max-tabs)
+      indexed
+      (let [pinned (filterv (comp :pinned second) indexed)
+            unpinned (filterv (comp not :pinned second) indexed)
+            pin-keep (vec (take (max 0 (dec max-tabs)) pinned))
+            rem-slots (max 1 (- max-tabs (count pin-keep)))
+            act-pos (or (first (keep-indexed (fn [i [_ t]] (when (:active t) i)) unpinned)) 0)
+            start (max 0 (min (- (count unpinned) rem-slots)
+                              (- act-pos (quot rem-slots 2))))
+            unpin-keep (subvec unpinned start (min (count unpinned) (+ start rem-slots)))]
+        (into pin-keep unpin-keep)))))
+
+(defn chrome-rail-nodes
+  "Minimal icon-only vertical Liquid Glass tab rail beside a chromeless Chrome
+  window. One glass blur slot (reusing cached wallpaper blur), 30x30 icon
+  slots with pinned separator, active-centered windowing, sliding active
+  highlight pill, and a minimal '+' new-tab button."
+  [chrome-rails chrome-tabs]
+  (let [tabs (vec (:tabs chrome-tabs))]
+    (for [{:keys [x y w h]} chrome-rails
+          :let [pad 5
+                gap 5
+                item-sz (max 20 (- w (* 2 pad)))
+                step (+ item-sz gap)
+                has-pin-sep? (and (some :pinned tabs) (some (complement :pinned) tabs))
+                sep-h (if has-pin-sep? 7 0)
+                max-tabs (max 1 (quot (- h (* 2 pad) item-sz gap sep-h) step))
+                vis (chrome-rail-window tabs max-tabs)
+                n-pinned (count (take-while (comp :pinned second) vis))
+                show-sep? (and (pos? n-pinned) (< n-pinned (count vis)))
+                y-of (fn [i]
+                       (+ pad (* i step) (if (and show-sep? (>= i n-pinned)) sep-h 0)))
+                act-vis-idx (first (keep-indexed (fn [i [_ t]] (when (:active t) i)) vis))
+                indicator (when act-vis-idx
+                            {:kind :box
+                             :position :absolute
+                             :left pad
+                             :top (y-of act-vis-idx)
+                             :width item-sz :height item-sz
+                             :radius (rad :md)
+                             :bg (hex-alpha (color :current) 0.32)
+                             :border 1
+                             :border-color (hex-alpha (color :current) 0.72)
+                             :anim-id 9001})
+                divider (when show-sep?
+                          {:kind :box
+                           :position :absolute
+                           :left (+ pad 4)
+                           :top (+ pad (* n-pinned step) (- (quot gap 2)) 1)
+                           :width (max 6 (- item-sz 8)) :height 1
+                           :radius 0.5
+                           :bg (hex-alpha (color :outline) 0.75)})
+                tab-nodes (map-indexed
+                           (fn [i [orig-idx t]]
+                             (let [ic (:icon t)
+                                   act? (:active t)
+                                   dim? (:discarded t)]
+                               (cond-> {:kind :row
+                                        :position :absolute
+                                        :left pad
+                                        :top (y-of i)
+                                        :width item-sz :height item-sz
+                                        :radius (rad :md)
+                                        :align :center :justify :center
+                                        :bg (if act? "#00000000" (hex-alpha (color :bg) 0.12))
+                                        :click-id (+ 70000 orig-idx)}
+                                 (and ic (pos? ic)) (assoc :icon ic)
+                                 (not (and ic (pos? ic)))
+                                 (assoc :children [{:kind :text
+                                                    :text (tab-monogram t)
+                                                    :font-size (size :sm)
+                                                    :bold (boolean act?)
+                                                    :color (cond
+                                                             act? (color :text)
+                                                             dim? (color :text-faint)
+                                                             :else (color :text-dim))}])
+                                 (:audible t)
+                                 (update :children (fnil conj [])
+                                         {:kind :box :position :absolute
+                                          :left (- item-sz 7) :top 3 :width 4 :height 4
+                                          :radius 2 :bg (color :ok)}))))
+                           vis)
+                plus-top (y-of (count vis))
+                plus-btn {:kind :row
+                          :position :absolute
+                          :left pad :top plus-top
+                          :width item-sz :height item-sz
+                          :radius (rad :md)
+                          :align :center :justify :center
+                          :bg (hex-alpha (color :raised) 0.35)
+                          :click-id 79999
+                          :children [{:kind :text :text "+" :font-size (size :md) :bold true :color (color :text-dim)}]}]]
+      {:kind :box
+       :position :absolute
+       :left x :top y :width w :height h
+       :radius (rad :lg)
+       :blur true
+       :bg (hex-alpha (color :bg) (alpha :wash))
+       :children (vec (concat (when indicator [indicator])
+                              (when divider [divider])
+                              tab-nodes
+                              [plus-btn]))})))
+
 (defn build-ui-tree
   "Assemble the single unified declarative UI tree for the current frame.
   Returns nil when no UI element is visible (so direct scanout can engage!)."
-  [{:keys [tab-bars windows notifications osd launcher leader-panel winhints error-msg hud]} [vw vh]]
+  [{:keys [tab-bars chrome-rails chrome-tabs windows notifications osd launcher leader-panel winhints error-msg hud]} [vw vh]]
   (let [children (vec (concat
                        (tab-bars-nodes tab-bars windows)
+                       (chrome-rail-nodes chrome-rails chrome-tabs)
                        (keep identity
                              [(notifications-node notifications vw (top-clear tab-bars (- vw notification-width (space :overlay)) vw))
                               (osd-node osd vw vh (top-clear tab-bars (quot (- vw (first osd-size)) 2) (quot (+ vw (first osd-size)) 2)) (not (str/blank? error-msg)) (boolean (or launcher (seq (:rows leader-panel)))))

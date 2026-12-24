@@ -251,6 +251,7 @@
 (def ^:private chrome-leader
   {:title "Chrome"
    :keys [["SPC" {:label "Chrome's actions" :fn #(open-chrome-palette!)}]
+          ["b"   {:label "Toggle Chrome toolbar" :fn #(when-let [f (resolve 'segel.main/toggle-chrome-shell!)] (f))}]
           ["t"   {:title "Tab"
                   :keys [["n" {:label "New tab" :fn #(core/send-key! 3 21)}]
                          ["l" {:label "Next tab" :fn #(core/send-key! 2 109)}]
@@ -332,7 +333,7 @@
              (keys/register-app-route {:class "google-chrome" :chord "ALT+SPACE" :leader :local-chrome}))))
 
 (vm/set-rule! {:name "glass-all" :glass true})
-(vm/set-rule! {:name "chrome-opaque" :class "^google-chrome" :glass false})
+(vm/set-rule! {:name "chrome-opaque" :class "^google-chrome" :glass false :chromeless true :chrome-rail-width 40})
 (vm/set-rule! {:name "youtube-browser" :class "^(com\\.google\\.Chrome\\.flextop\\.)?chrome-www\\.youtube\\.com__-Default$" :workspace youtube-ws :glass false :fullscreen true})
 (vm/set-rule! {:name "intellij-workspace" :class "^jetbrains-idea$" :workspace 4})
 (vm/set-rule! {:name "varv-popup-warm" :class "^dev\\.engstrand\\.VarvPopup$" :title "^varv: warm popup$" :stash true})

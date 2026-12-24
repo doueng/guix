@@ -183,6 +183,8 @@ pub const OutputRenderer = struct {
     has_wallpaper: bool = false,
     /// The pointer's image (soft) or its size (gpu: the texture is egl's).
     cursor: SoftSurface = .{},
+    /// Uploaded UI icons (1-based slots 1..dl.MAX_UI_ICONS).
+    ui_icons: [dl.MAX_UI_ICONS]SoftSurface = @splat(.{}),
 
     // gpu
     gpu: egl.Gpu = .{},
@@ -290,6 +292,7 @@ pub const OutputRenderer = struct {
         self.dropSoft(&self.wallpaper);
         self.has_wallpaper = false;
         self.dropSoft(&self.cursor);
+        for (&self.ui_icons) |*ic| self.dropSoft(ic);
         self.soft_glass.deinit();
         if (self.check_fb.len > 0) gpa.free(self.check_fb);
         if (self.check_px.len > 0) gpa.free(self.check_px);
@@ -398,6 +401,12 @@ pub const OutputRenderer = struct {
                 if (px.len == 0) break :blk null;
                 break :blk .{ .pixels = px, .width = dl.cursor_atlas.ATLAS_W, .height = dl.cursor_atlas.ATLAS_H, .stride_px = dl.cursor_atlas.ATLAS_W, .has_alpha = true };
             },
+            .ui_icon => |slot| blk: {
+                if (slot == 0 or slot > dl.MAX_UI_ICONS) break :blk null;
+                const s = &self.ui_icons[slot - 1];
+                if (s.pixels.len == 0) break :blk null;
+                break :blk .{ .pixels = s.pixels, .width = s.width, .height = s.height, .stride_px = s.width, .has_alpha = true };
+            },
         };
     }
 
@@ -407,6 +416,7 @@ pub const OutputRenderer = struct {
         const n = @as(usize, width) * height;
         if (n == 0 or argb.len < n) return false;
         self.dropSoft(&self.cursor);
+        for (&self.ui_icons) |*ic| self.dropSoft(ic);
         switch (self.mode) {
             .none => return false,
             .soft => {
@@ -419,6 +429,29 @@ pub const OutputRenderer = struct {
         self.cursor.width = width;
         self.cursor.height = height;
         self.cursor.has_alpha = true;
+        self.dirty = true;
+        return true;
+    }
+
+    /// Upload a premultiplied ARGB icon into UI icon slot (1..dl.MAX_UI_ICONS).
+    pub fn setUiIcon(self: *OutputRenderer, slot: u16, argb: []const u32, width: u32, height: u32) bool {
+        if (slot == 0 or slot > dl.MAX_UI_ICONS) return false;
+        const n = @as(usize, width) * height;
+        if (n == 0 or argb.len < n) return false;
+        const dst = &self.ui_icons[slot - 1];
+        self.dropSoft(dst);
+        switch (self.mode) {
+            .none => return false,
+            .soft => {
+                const px = gpa.alloc(u32, n) catch return false;
+                @memcpy(px, argb[0..n]);
+                dst.pixels = px;
+            },
+            .gpu => if (!self.gpu_ready or !self.gpu.setUiIcon(slot, argb[0..n], width, height)) return false,
+        }
+        dst.width = width;
+        dst.height = height;
+        dst.has_alpha = true;
         self.dirty = true;
         return true;
     }

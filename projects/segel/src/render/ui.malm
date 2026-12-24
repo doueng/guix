@@ -76,7 +76,7 @@
                  ^u32 text-off ^u16 text-len ^f32 font-size ^Color text-col
                  ^Align text-align ^bool bold ^f32 progress-val ^Color progress-fill
                  ^Color progress-track ^Color caret-col
-                 ^u32 click-id ^u32 anim-id
+                 ^u32 click-id ^u32 anim-id ^u16 icon-id
                  ^f32 x ^f32 y ^f32 w ^f32 h]
   {:defaults {:kind :box :parent -1i16 :first-child -1i16 :next-sibling -1i16
               :absolute false :left 0.0f32 :top 0.0f32
@@ -94,16 +94,16 @@
               :progress-fill (Color 0.0f32 0.0f32 0.0f32 0.0f32)
               :progress-track (Color 0.0f32 0.0f32 0.0f32 0.0f32)
               :caret-col (Color 0.0f32 0.0f32 0.0f32 0.0f32)
-              :click-id 0u32 :anim-id 0u32
+              :click-id 0u32 :anim-id 0u32 :icon-id 0u16
               :x 0.0f32 :y 0.0f32 :w 0.0f32 :h 0.0f32}})
 
 (defstruct Quad [^f32 x ^f32 y ^f32 w ^f32 h ^f32 radius ^f32 border-w
                  ^Color fill ^Color border ^f32 shadow-sigma ^bool blur
-                 ^geo/GlassOverride glass ^u32 anim-id ^f32 opacity]
+                 ^geo/GlassOverride glass ^u32 anim-id ^f32 opacity ^u16 icon-id]
   {:extern true
    :defaults {:glass (geo/GlassOverride (nan f32) (nan f32) (nan f32) (nan f32)
                                         (nan f32) (nan f32) (nan f32) (nan f32))
-              :anim-id 0u32 :opacity 1.0f32}})
+              :anim-id 0u32 :opacity 1.0f32 :icon-id 0u16}})
 
 (defstruct TextRun [^f32 x ^f32 y ^f32 w ^f32 h ^u32 text-off ^u16 text-len
                     ^f32 font-size ^Color color ^Align align-h ^bool bold]
@@ -357,12 +357,13 @@
               false)
           false))
       (if (and (or (or (> (. (. n :bg) :a) 0.001f32) (> (. n :border-w) 0.0f32))
-                   (or (> (. n :shadow-sigma) 0.5f32) (. n :blur)))
+                   (or (or (> (. n :shadow-sigma) 0.5f32) (. n :blur))
+                       (not= (. n :icon-id) 0u16)))
                (< (. self :quads-len) limits/ui-quads-max))
         (do (set! (aget (. self :quads) (. self :quads-len))
                   (Quad (. n :x) (. n :y) (. n :w) (. n :h) (. n :radius) (. n :border-w)
                         (. n :bg) (. n :border-col) (. n :shadow-sigma) (. n :blur) (. n :glass)
-                        (. n :anim-id) 1.0f32))
+                        (. n :anim-id) 1.0f32 (. n :icon-id)))
             (set! (. self :quads-len) (+ (. self :quads-len) 1usize))
             false)
         false)
@@ -372,14 +373,14 @@
           (if (< (. self :quads-len) limits/ui-quads-max)
             (do (set! (aget (. self :quads) (. self :quads-len))
                       (Quad (. n :x) (. n :y) (. n :w) track-h (* track-h 0.5f32) 0.0f32
-                            (. n :progress-track) zero-col 0.0f32 false nan-glass 0u32 1.0f32))
+                            (. n :progress-track) zero-col 0.0f32 false nan-glass 0u32 1.0f32 0u16))
                 (set! (. self :quads-len) (+ (. self :quads-len) 1usize))
                 false)
             false)
           (if (and (> fw 0.5f32) (< (. self :quads-len) limits/ui-quads-max))
             (do (set! (aget (. self :quads) (. self :quads-len))
                       (Quad (. n :x) (. n :y) fw track-h (* track-h 0.5f32) 0.0f32
-                            (. n :progress-fill) zero-col 0.0f32 false nan-glass 0u32 1.0f32))
+                            (. n :progress-fill) zero-col 0.0f32 false nan-glass 0u32 1.0f32 0u16))
                 (set! (. self :quads-len) (+ (. self :quads-len) 1usize))
                 false)
             false))
