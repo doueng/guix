@@ -162,9 +162,22 @@
       (when (.tryLock ch)
         (warm-loop!)))))
 
+(defn await-popup!
+  "Before a new loop takes over from one that was killed: wait until the popup
+  that one started, unseen or open, has shown and closed. Nothing would start
+  the next after it, and a second beside it would read an older draft."
+  []
+  (loop [said nil]
+    (when-let [is (cond (open-popup) "open" (some-> (stashed-popups) pos?) "unseen")]
+      (when (not= is said)
+        (binding [*out* *err*] (println "varv-popup: waiting for the last loop's popup to close; it is" is)))
+      (Thread/sleep 1000) ; test-hygiene: ok, segel's socket has no event for a closed window
+      (recur is))))
+
 (cond
   (some #{"--print"} *command-line-args*) (println (str/join " " (command)))
-  (some #{"--warm"} *command-line-args*) (warm!)
+  (some #{"--warm"} *command-line-args*) (do (when (some #{"--replace"} *command-line-args*) (await-popup!))
+                                             (warm!))
   (some #{"--print-picker"} *command-line-args*) (prn (picker))
   :else
   (if-let [a (open-popup)]

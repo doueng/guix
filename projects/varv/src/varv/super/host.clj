@@ -18,6 +18,7 @@
             [varv.conversation :as conversation]
             [varv.inbox :as inbox]
             [varv.super.client :as client]
+            [varv.version :as version]
             [varv.sysenv :as sysenv]
             [varv.wake :as wake]
             [cheshire.core :as json]
@@ -248,12 +249,44 @@
       (when (= entry (try (edn/read-string (slurp (str f))) (catch Exception _ nil)))
         (fs/delete-if-exists f)))))
 
+(def quiet-ms
+  "How long after a prompt the Router still counts as in use."
+  60000)
+
+(defn idle?
+  "Whether ending the host now cuts no work short. A Worker's session holds it
+  until the Worker ended, even between turns: ending it would spend one of the
+  Worker's automatic resumes. The Router's holds it only while it has a turn or
+  mail, since the controller opens the Router again on its conversation."
+  ([] (idle? (System/currentTimeMillis)))
+  ([now]
+   (every? (fn [{:keys [conversation finished busy] :as s}]
+             (or (not (alive? s))
+                 (and (not @busy)
+                      (or finished
+                          (and (= "router" conversation)
+                               (not (mail-waiting? conversation))
+                               (let [a (inbox/agent (conversation/root (conversation/dir conversation)))]
+                                 (and a (not (:busy a)) (> (- now (or (:prompted-at a) 0)) quiet-ms))))))))
+           (vals @sessions))))
+
 (defn serve!
-  "`varv super host`: host sessions until the process ends. Ending it ends them."
+  "`varv super host`: host sessions until the process ends, which ends them. It
+  exits by itself once varv's code changed and it is idle?, and Shepherd starts
+  it on the new code."
   []
-  (let [stop (start! (client/super-dir))]
+  (let [super-dir (client/super-dir)
+        boot (version/fingerprint)
+        stop (start! super-dir)]
+    (version/record! (str (client/data-dir)) "host" boot)
     (.addShutdownHook (Runtime/getRuntime) (Thread. #(do (stop) (doseq [s (vals @sessions)] (stop-session! s :grace-ms 0)))))
-    (println "varv host: listening for" (client/super-dir))
+    (println "varv host: listening for" super-dir "running" boot)
+    (version/follow! {:boot boot :interval-ms (or (some-> (sysenv/getenv "VARV_SUPER_FOLLOW_MS") parse-long) 60000)
+                      :idle? idle?
+                      :gone? #(not (fs/directory? super-dir))
+                      :exit! (fn [why]
+                               (println "varv host: exiting because" why)
+                               (System/exit 0))})
     @(promise)))
 
 ;;; The controller's side.

@@ -153,6 +153,18 @@
            (re-find #"(?s)\(define %restartable-services\s+'\(([^)]*)\)") second
            (re-seq #"\"([^\"]+)\"") (map second) set))
 
+(defn switch-restarted
+  "The system services make switch restarts when they run an old build."
+  [repo]
+  (some->> (slurp-or (str repo "/modules/engstrand/system/activate.scm") nil)
+           (re-find #"(?s)\(define %restart-order\s+'\(([^)]*)\)") second str/trim
+           (#(str/split % #"\s+")) set))
+
+(defn switch-restarts
+  "How the last switch's restarts went: {:state :services}, or nil since boot."
+  [ctx]
+  (try (clojure.edn/read-string (slurp-or (path ctx "run/switch-restarts.edn") nil)) (catch Exception _ nil)))
+
 (def varv-unsafe
   #"\(defonce|\(atom[\s)]|\(volatile!|\(defrecord|\(deftype|\(defprotocol|\(defmulti|\(Thread\.|\(future[\s)]|\(promise\)|\(agent |\(ref |\(Object\.\)|\(start[\w-]*!")
 
@@ -217,6 +229,9 @@
                                  port-file (some->> (re-find #"(?:^|\x00)VARV_PORT_FILE=([^\x00]+)" env) second)]
                            :when port-file]
                        [pid port-file]))
+     ;; A host that restarts itself when idle records its version; an older one does not.
+     :host-follows (some-> (:super-dir ctx) fs/parent (fs/path "versions" "host.edn") str (slurp-or nil)
+                           (#(try (:pid (clojure.edn/read-string %)) (catch Exception _ nil))))
      :router-request (some-> (:super-dir ctx) (fs/path "restart-router") str (slurp-or nil)
                              (#(try (read-string %) (catch Exception _ {}))))}))
 
@@ -297,6 +312,8 @@
                               [b r]))
      :links (links ctx)
      :restartable (restartable (:repo ctx))
+     :switch-restarted (switch-restarted (:repo ctx))
+     :switch-restarts (switch-restarts ctx)
      :obs (obs ctx)
      :extensions (extensions ctx)
      :runtime (when-let [f (:runtime ctx)] (f))

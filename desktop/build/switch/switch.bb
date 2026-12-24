@@ -318,6 +318,29 @@
       (do (binding [*out* *err*] (println "switch: warning: j313-verify could not run" bin (str "(exit " exit "):") (str/trim err)))
           {:unverified exit}))))
 
+(def restarts-file (env "SWITCH_RESTARTS_FILE" "/run/switch-restarts.edn"))
+
+(defn service-restarts!
+  "Wait until the activation's own restarts of old system services are done or
+  wait for segel, so the report after it shows how they went. A failed one is
+  no failed switch: the system is active, and make status names it."
+  []
+  (let [end (+ (System/currentTimeMillis) 90000)
+        {:keys [state services]}
+        (loop []
+          (let [{:keys [state] :as r} (try (clojure.edn/read-string (slurp restarts-file)) (catch Exception _ nil))]
+            (if (and (= :running state) (< (System/currentTimeMillis) end))
+              (do (Thread/sleep 500) (recur)) ; test-hygiene: ok, polls a file root writes
+              r)))
+        by-result (group-by #(case (val %) "ok" :ok nil :waiting :failed) services)
+        names #(str/join ", " (map key %))]
+    (binding [*out* *err*]
+      (when-let [ok (seq (:ok by-result))] (println "switch: restarted on the new build:" (names ok)))
+      (when-let [w (seq (:waiting by-result))]
+        (println (str "switch: " (names w) (if (= :waiting state) ": restart by themselves once segel restarts" ": still restarting after 90 s"))))
+      (doseq [[name why] (:failed by-result)] (println (str "switch: warning: " name " did not restart: " why))))
+    {:restarts (into {} (map (fn [[k v]] [k (count v)])) by-result)}))
+
 (defn system-activate!
   [{:keys [activate]} {:keys [system] program :activate}]
   (if-not activate
@@ -341,6 +364,7 @@
                 (binding [*out* *err*]
                   (println "switch: warning: the activated system" now "is not the checked build" system))))
             {:system system}))
+        (step "service-restarts" service-restarts!)
         (when (biogate-ready?) (step "j313-verify-post" #(j313-verify! "/run/current-system")))
         (step "fonts" refresh-fonts!))))
 

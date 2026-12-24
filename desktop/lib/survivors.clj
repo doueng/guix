@@ -11,7 +11,8 @@
   (let [base (some-> (first argv) (str/replace #".*/" ""))
         id-arg (fn [] (second (drop-while #(not= "--id" %) argv)))]
     (cond (pair? argv "super" "serve") {:id "varv-super" :label "varv controller (varv-super)" :may-restart true}
-          (pair? argv "super" "host") {:id "varv-host" :label "varv host (varv-host: Router and Workers)"}
+          (pair? argv "super" "host") ;; It restarts itself only once no Worker runs; a Worker it took along is a problem of its own.
+          {:id "varv-host" :label "varv host (varv-host: Router and Workers)" :may-restart true}
           (and (pair? argv "varv.main" "acp") (= "router" (id-arg))) {:id "router" :label "varv Router session" :may-restart true}
           (pair? argv "varv.main" "acp") {:id (str "acp:" (id-arg)) :label (str "varv session " (id-arg))}
           (= "kaj server" (stale/env-holder argv)) {:id "kaj-server" :label "kaj server"}

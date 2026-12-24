@@ -40,12 +40,13 @@
                   "kaj-server" 15 "tern" 17 "roder" 18}
                  by-id)]
              ["nothing lost, no problem" (empty? (survivors/problems before before))]
-             ["a restarted kaj server, host or Tern, or a gone Worker, is a problem"
+             ["a restarted kaj server or Tern, or a gone Worker, is a problem"
               (let [after (map #(cond-> % (#{"kaj-server" "varv-host" "tern"} (:id %)) (assoc :start "999")) before)
                     after (remove #(= "acp:super-W1" (:id %)) after)]
-                (= 4 (count (survivors/problems before after))))]
-             ["varv-super, the Router and roder may restart, but must run again"
-              (let [after (map #(cond-> % (#{"varv-super" "router" "roder"} (:id %)) (assoc :pid 99 :start "999")) before)]
+                (= #{"kaj server" "Tern" "varv session super-W1"}
+                   (set (map #(first (str/split % #" \(pid")) (survivors/problems before after)))))]
+             ["varv-super, varv-host, the Router and roder may restart, but must run again"
+              (let [after (map #(cond-> % (#{"varv-super" "varv-host" "router" "roder"} (:id %)) (assoc :pid 99 :start "999")) before)]
                 (and (empty? (survivors/problems before after))
                      (= 1 (count (survivors/problems before (remove #(= "router" (:id %)) after))))))]
              ["closing varv's Inbox pair or a test's Tern during the run is no problem; closing the Tern editor is (T433)"

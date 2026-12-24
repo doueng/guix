@@ -53,7 +53,21 @@
                       (str "SGTG2_SOCKET=" (fs/path user-run (str "segel-sgtg2-" (:wayland v) ".sock")))]
                      cmd))
       warm (apply p/process {:out :discard :err (str tmp "/warm.err")} (in-run (str root "/desktop/bin/varv-popup") "--warm"))
-      results (atom [])]
+      results (atom [])
+      replaced (atom [])
+      loops (atom [warm])
+      ;; The new loop is one thread, so while it says it waits it starts nothing.
+      waits-on (fn [state] (wait-until #(str/includes? (slurp (str tmp "/warm2.err")) (str "it is " state))))
+      ;; As make refresh does for a changed varv-popup: the old loop dies, a new one takes over.
+      replace-loop! (fn []
+                      ;; Only the loop, as refresh kills it: Kaj's server may be its child here.
+                      (doseq [h (cons (.toHandle (:proc (peek @loops))) (iterator-seq (.iterator (.descendants (.toHandle (:proc (peek @loops)))))))
+                              :let [argv (str/split (try (String. (fs/read-all-bytes (str "/proc/" (.pid h) "/cmdline"))) (catch Exception _ "")) #"\u0000")]
+                              :when (and (re-find #"(^|/)snabb$" (first argv)) (some #(str/ends-with? % "/varv-popup") argv))]
+                        (.destroy h)
+                        (wait-until #(not (.isAlive h))))
+                      (swap! loops conj (apply p/process {:out :discard :err (str tmp "/warm2.err")}
+                                               (in-run (str root "/desktop/bin/varv-popup") "--warm" "--replace"))))]
   (try
     (dotimes [i runs]
       (let [ready (wait-until #(= 1 (count (stashed))))
@@ -68,8 +82,19 @@
         (Thread/sleep 1200)
         (ctl (list 'segel.core/close! id))
         (wait-until #(nil? (shown)))))
+    (wait-until #(= 1 (count (stashed))))
+    (let [left (:id (first (stashed)))]
+      (replace-loop!)
+      (swap! replaced conj ["the new loop waits for the unseen popup the old one left, which stays, alone"
+                            (and (waits-on "unseen") (= [left] (map :id (stashed))))])
+      (ctl (list 'segel.main/unstash! left))
+      (swap! replaced conj ["it shows, and the new loop waits on, with no second one beside it"
+                            (and (waits-on "open") (some? (shown)) (empty? (stashed)))])
+      (ctl (list 'segel.core/close! left))
+      (swap! replaced conj ["once it closes, the new loop starts the next"
+                            (some? (wait-until #(when-let [n (:id (first (stashed)))] (not= left n))))]))
     (finally
-      (te/stop! warm)
+      (run! te/stop! @loops)
       ;; varv-popup's child is Kaj's client; the server is nobody's here.
       (let [pid (fs/path run "kaj" "kaj.pid")]
         (when (fs/exists? pid) (p/sh "kill" (str/trim (slurp (str pid))))))
@@ -80,6 +105,8 @@
       (fs/delete-tree tmp)))
   (let [ms @results
         median (when (every? some? ms) (nth (sort ms) (quot (count ms) 2)))]
+    (doseq [[label ok] @replaced] (println (if ok "ok  " "FAIL") label))
+    (when-not (and (= 3 (count @replaced)) (every? second @replaced)) (System/exit 1))
     (if (and median (<= median budget-ms))
       (println "OK: every warm popup showed, at the median within" budget-ms "ms:" (str/join " " (map #(format "%.1f" %) ms)))
       (do (println "FAIL: median over" budget-ms "ms, or a popup missing:" (pr-str ms)) (System/exit 1)))))

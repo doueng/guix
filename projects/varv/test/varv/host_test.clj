@@ -2,14 +2,18 @@
   "The headless session host (T258) runs a real varv acp on a scripted model:
   mail wakes it, it answers, end stops it."
   (:require [babashka.fs :as fs]
+            [babashka.process :as p]
             [varv.hermetic :as hermetic]
+            [varv.props :as props]
             [varv.inbox :as inbox]
             [varv.conversation :as conversation]
             [varv.super.client :as client]
             [varv.super.host :as host]
             [cheshire.core :as json]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is testing use-fixtures]]))
+            [clojure.test :refer [deftest is testing use-fixtures]]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]))
 
 (use-fixtures :once hermetic/own-fixture)
 
@@ -110,6 +114,99 @@
       (finally
         (doseq [s (vals @host/sessions)] (some-> (:proc s) :proc .destroyForcibly))
         (reset! host/sessions {})))))
+
+(def ^:private holds
+  "What each kind of work under way changes in a host that has none."
+  {:worker-between-turns #(assoc-in % [:worker :finished] false)
+   :worker-in-its-last-turn #(assoc-in % [:worker :busy] true)
+   :router-in-a-mail-turn #(assoc-in % [:router :busy] true)
+   :router-in-a-typed-turn #(assoc-in % [:agent :busy] true)
+   :router-has-mail #(update % :mail conj nil)
+   :router-just-typed-in #(assoc-in % [:agent :age] (:recent %))
+   :router-starting #(assoc % :agent nil)})
+
+(def ^:private gen-host
+  (gen/let [n (gen/frequency [[1 (gen/return 0)] [3 (gen/return 1)] [1 (gen/choose 2 4)]])
+            under-way (gen/vector (gen/elements (keys holds)) n)
+            recent (gen/elements [0 1 59999 60000])
+            age (gen/elements [nil 60001 86400000])
+            cancels (gen/choose 0 2)
+            dead (gen/vector (gen/hash-map :router? gen/boolean :finished gen/boolean :busy gen/boolean) 0 2)]
+    {:under-way (set under-way) :recent recent :age age :cancels cancels :dead dead}))
+
+(deftest property-a-host-is-idle-exactly-when-no-work-is-under-way
+  (let [live (p/process ["sleep" "3600"])
+        dead (p/process ["true"])
+        _ @dead
+        router (conversation/dir "router")
+        now 1800000000000
+        session (fn [proc conv {:keys [finished busy]}] {:conversation conv :proc proc :finished finished :busy (atom (boolean busy))})
+        idle-with? (fn [{:keys [under-way recent age cancels] dead-ones :dead}]
+                     (let [h (reduce (fn [h k] ((holds k) h))
+                                     {:worker {:finished true} :router {} :agent {:age age} :recent recent
+                                      :mail (vec (repeat cancels "cancel"))}
+                                     under-way)]
+                       (fs/delete-tree router)
+                       (fs/create-dirs router)
+                       (doseq [kind (:mail h)] (inbox/send! router "m" nil {:kind kind}))
+                       (when-let [{:keys [age busy]} (:agent h)]
+                         (inbox/announce! {:root router :project "/r" :prompted-at (when age (- now age))} (boolean busy)))
+                       (reset! host/sessions
+                               (into {"super-W1" (session live "super-W1" (:worker h)) "router" (session live "router" (:router h))}
+                                     (map-indexed (fn [i d] [(str "dead-" i) (session dead (if (:router? d) "router" (str "super-W" (+ 2 i))) d)]))
+                                     dead-ones))
+                       (host/idle? now)))]
+    (try
+      (props/check "host-idle" 200
+                   (prop/for-all [c gen-host]
+                     (let [k (:under-way c)]
+                       (props/reached! (if (= 1 (count k)) (first k) :several) (seq k))
+                       (props/reached! :none-with-a-dead-busy-session (and (empty? k) (some :busy (:dead c))))
+                       (props/reached! :none-with-a-cancel-waiting (and (empty? k) (pos? (:cancels c))))
+                       (= (empty? k) (idle-with? c))))
+                   :fast 200
+                   :reach (into #{:several :none-with-a-dead-busy-session :none-with-a-cancel-waiting} (keys holds)))
+      (finally
+        (reset! host/sessions {})
+        (p/destroy-tree live)
+        (fs/delete-tree router)))))
+
+(deftest a-host-on-an-old-runtime-outlasts-its-workers-only
+  ;; A real host process whose snabb moves under it, as a new Home generation
+  ;; moves it: a Worker between turns keeps it, an idle Router does not.
+  (let [tmp (fs/create-temp-dir {:prefix "varv-host-follow"})
+        data (str (fs/path tmp "data"))
+        sd (str (fs/path data "varv" "super"))
+        bin (fs/create-dirs (fs/path tmp "bin"))
+        snabb (str (fs/real-path (fs/which "snabb")))
+        next-snabb (fs/path tmp "next-snabb")
+        script (str (fs/path tmp "script.edn"))
+        init (str (fs/path tmp "init.clj"))
+        _ (do (spit script (pr-str ["Unused."])) (spit init "") (fs/create-dirs sd)
+              (spit (str next-snabb) (str "#!/usr/bin/env bash\nexec " snabb " \"$@\"\n"))
+              (fs/set-posix-file-permissions next-snabb "rwxr-xr-x")
+              (fs/create-sym-link (fs/path bin "snabb") snabb))
+        proc (p/process {:out (str (fs/path tmp "log")) :err :out
+                         :env (merge (into {} (varv.sysenv/getenv))
+                                     {"PATH" (str bin ":" (varv.sysenv/getenv "PATH")) "XDG_DATA_HOME" data
+                                      "VARV_SUPER_FOLLOW_MS" "100" "VARV_HOST_VARV" varv-bin
+                                      "VARV_MODEL" (str "script/" script) "VARV_INIT" init})}
+                        varv-bin "super" "host")
+        log #(slurp (str (fs/path tmp "log")))
+        open #(host/call! sd :open {:conversation % :dir (str tmp) :title % :env {}})]
+    (try
+      (is (eventually 30000 #(host/up? sd)) "the host answers")
+      (run! open ["router" "super-W3"])
+      (is (eventually 60000 #(every? :sid (host/call! sd :list {}))) "both sessions started")
+      (fs/delete (fs/path bin "snabb"))
+      (fs/create-sym-link (fs/path bin "snabb") next-snabb)
+      (is (not (eventually 5000 #(not (p/alive? proc)))) (str "a Worker that has not ended keeps the host: " (log)))
+      (is (= "super-W3" (host/call! sd :end {:conversation "super-W3"})))
+      (is (eventually 30000 #(not (p/alive? proc))) (str "with the Router alone, and idle, it exits: " (log)))
+      (is (= 0 (:exit (deref proc 1000 nil))))
+      (finally
+        (p/destroy-tree proc)
+        (fs/delete-tree tmp)))))
 
 (deftest the-controller-runs-its-router-in-the-host
   (let [sd (client/super-dir)

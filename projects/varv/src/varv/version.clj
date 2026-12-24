@@ -1,8 +1,8 @@
 (ns varv.version
   "Which varv code a long-lived process runs, and following the checkout: the
-  controller and the website record the source version they booted with and
-  exit once it changed while they are idle, so Shepherd's respawn starts them
-  on the new code. `varv super list` and the Inbox header show a process that
+  controller with its website, and the session host, record the source version
+  they booted with and exit once it changed while they are idle, so
+  Shepherd's respawn starts them on the new code. `varv super list` and the Inbox header show a process that
   still runs older code."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -104,27 +104,37 @@
                            (str/trim err))))
             false))))
 
+(defn runtime
+  "The snabb a restart would run, as a store path: a new Home generation moves
+  it, and the old one is collected some day."
+  []
+  (some-> (fs/which "snabb") fs/real-path str))
+
 (defn follow!
   "Start a daemon thread that calls EXIT! with a reason once this process
   should end: when GONE? says its state went away, or when the source under
-  ROOT has a version other than BOOT that held for two looks INTERVAL-MS
-  apart, the process is IDLE?, and the new code LOADS?. A version that does
-  not load is tried once and then waited out. Returns the thread."
-  [{:keys [root boot interval-ms idle? exit! loads? gone?]
-    :or {root root interval-ms 10000 loads? loads? gone? (constantly false)}}]
-  (let [boot (or boot (fingerprint root))]
+  ROOT, or the RUNTIME, has a version other than at BOOT that held for two
+  looks INTERVAL-MS apart, the process is IDLE?, and the new code LOADS?. A
+  version that does not load is tried once and then waited out. Loading takes
+  seconds, so it asks IDLE? again after it. Returns the thread."
+  [{:keys [root boot interval-ms idle? exit! loads? gone? runtime]
+    :or {root root interval-ms 10000 loads? loads? gone? (constantly false) runtime runtime}}]
+  (let [boot (or boot (fingerprint root))
+        boot-runtime (runtime)
+        look #(let [r (runtime)]
+                (cond-> (fingerprint root) (and r (not= r boot-runtime)) (str " on " r)))]
     (doto (Thread.
            (fn []
              (loop [seen nil tried {}]
                (Thread/sleep (long interval-ms))
-               (let [v (try (fingerprint root) (catch Exception _ boot))]
+               (let [v (try (look) (catch Exception _ boot))]
                  (cond (gone?) (exit! "its state directory is gone")
                        (= v boot) (recur nil tried)
                        (not= v seen) (recur v tried)
                        (not (idle?)) (recur v tried)
                        :else (let [ok (if (contains? tried v) (tried v) (loads? root))]
-                               (if ok
-                                 (exit! (str "the source changed from " boot " to " v))
+                               (if (and ok (idle?))
+                                 (exit! (str "the code changed from " boot " to " v))
                                  (recur v (assoc tried v ok)))))))))
       (.setDaemon true)
       (.start))))

@@ -104,6 +104,48 @@
                (not-any? #(= "kaj" (last %)) runs)
                (not-any? #(#{"varv:controller" "varv:super-W9"} (:id %)) (concat auto manual))))))]
 
+   ["invariant: what make switch restarts is pending while its restarts still run, and manual with the reason once they are done; other services never look at them"
+    (prop-ok? 100
+      (prop/for-all [state (gen/elements [nil :running :waiting :done])
+                     said (gen/elements [::unlisted nil "ok" "it did not start"])
+                     stopped? gen/boolean
+                     listed? gen/boolean]
+        (let [f (cond-> (assoc base :switch-restarted (if listed? #{"biogate"} #{"cap-execd"}))
+                  state (assoc :switch-restarts {:state state :services (if (= said ::unlisted) {} {"biogate" said})})
+                  stopped? (update :services conj {:scope :system :name "biogate" :stopped? true})
+                  (not stopped?) (with-service :system "biogate" :exe old-bb))
+              r (row f "system:biogate")
+              {:keys [manual pending]} (stale/summary [r])]
+          (if (and listed? (nil? said) (#{:running :waiting} state))
+            (and (= [r] pending) (empty? manual) (string? (get-in r [:fix :pending])))
+            (and (= [r] manual) (empty? pending)
+                 (= (boolean (and listed? state (= said "it did not start")))
+                    (str/includes? (get-in r [:fix :manual]) "it did not start")))))))]
+
+   ["invariant: a stale varv-host is pending only when it recorded that it restarts itself, a fresh one is neither, and refresh never restarts it"
+    (prop-ok? 100
+      (prop/for-all [pid (gen/choose 600 603)
+                     recorded (gen/elements [nil 600 601 602 603])
+                     changed (gen/elements [500 999 1000 1001 2000])]
+        (let [r (row (-> (varv-facts {"acp.clj" changed})
+                         (update :procs conj (varv-proc pid 150 "-m" "varv.main" "super" "host"))
+                         (assoc-in [:varv :host-follows] recorded)) "varv:host")]
+          (and (not (auto? r))
+               (= (:state r) (cond (<= changed 1000) :fresh (= pid recorded) :pending :else :stale))))))]
+
+   ["invariant: refresh replaces a changed popup loop, asking once for the popup before it, and restarts no other varv-popup or script"
+    (prop-ok? 100
+      (prop/for-all [script (gen/elements ["/h/.local/bin/varv-popup" "/r/desktop/bin/varv-popup" "/h/.local/bin/view"])
+                     args (gen/vector (gen/elements ["--warm" "--replace" "--shot"]) 0 4)
+                     changed? gen/boolean]
+        (let [r (row (update base :procs conj {:pid 77 :start-ms 1000 :argv (into ["snabb" script] args) :exe (str new-bb "/bin/snabb")
+                                               :files {"desktop/bin/varv-popup" (if changed? 2000 500)}}) "script:77")
+              [op pid argv] (get-in r [:fix :run])]
+          (if (and changed? (some #{"--warm"} args) (str/ends-with? script "/varv-popup"))
+            (and (= [:respawn 77] [op pid]) (= ["snabb" script] (take 2 argv))
+                 (= 1 (count (filter #{"--replace"} argv))) (some #{"--warm"} argv))
+            (not (auto? r))))))]
+
    ["invariant: crash-loop threshold and recent-exit guard on running and stopped services"
     (prop-ok? 40
       (prop/for-all [recent-n (gen/choose 0 6)
@@ -279,6 +321,8 @@
 (put! (str fake "/super/restart-router") "{:by \"make refresh\"}")
 (fs/create-dirs (str fake "/gnu/store/sys-1"))
 (fs/create-dirs (str fake "/run"))
+(put! (str fake "/run/switch-restarts.edn") "{:state :waiting :services {\"biogate\" nil}}")
+(put! (str fake "/versions/host.edn") "{:name \"host\" :pid 4711}")
 (fs/create-sym-link (str fake "/run/current-system") (str fake "/gnu/store/sys-1"))
 (def herd
   {:home {["status"] "Started:\n + ext-reload\n + view\n + root\nStopped:\n - x\n"
@@ -332,6 +376,9 @@
          (= 46 (:ppid (some #(when (= 49 (:pid %)) %) (:procs facts)))))]
    ["a Router restart that refresh asked for is read back"
     (= {:by "make refresh"} (:router-request (:varv facts)))]
+   ["a host's own record of its pid, and how a switch's restarts went, are read back"
+    (and (= 4711 (:host-follows (:varv facts)))
+         (= {:state :waiting :services {"biogate" nil}} (:switch-restarts facts)))]
    ["a stamp written by refresh is read back"
     (do (collect/stamp! ctx "ext:vim") (contains? (collect/stamps ctx) "ext:vim"))]
    ["varv from its own checkout: the role reads its bb.edn, its code is named by absolute path"

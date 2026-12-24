@@ -4,6 +4,10 @@
 (def manual-home-services
   {"varv-host" "ends the Router and every Worker it hosts"})
 
+(def first-setup
+  "What a system service needs from its owner before its first start."
+  {"bio-ssh-agent" "before its first start it needs a key: sudo -u bio-ssh-agent bio-ssh-agent init"})
+
 (def kaj-restart-manual
   "restart kaj when no pane is mid-work (Cmd+Space -> Restart Kaj)")
 
@@ -135,13 +139,30 @@
            (assoc :state :stale :why (str path " changed after the last make home")
                   :fix {:cmd "make home" :manual "make home"})))))
 
-(defn- service-fix [restartable {:keys [scope name]}]
+(defn- switch-fix
+  "What make switch does, or did, about its own system service NAME that runs an
+  old build or does not run: {:pending ...} while its restarts still run, else a
+  manual fix that says why it is left. The first argument is what
+  /run/switch-restarts.edn holds; it names each service it is to restart, with
+  nil until it did."
+  [{:keys [state services]} name cmd]
+  (let [said (get services name)
+        due? (and (nil? said) (contains? services name))]
+    (cond
+      (and due? (= state :running)) {:pending "make switch is restarting it now" :cmd "nothing: run make status again in a minute"}
+      (and due? (= state :waiting)) {:pending "it restarts by itself after segel does"
+                                            :cmd "segel restart; until then biogate would refuse the old segel, and Touch ID prompts would show no overlay"}
+      (and said (not= said "ok")) {:cmd cmd :manual (str "make switch could not restart it: " said)}
+      :else {:cmd cmd :manual (or (first-setup name) "the next make switch that changes the system restarts it; sooner needs your sudo password")})))
+
+(defn- service-fix [{:keys [restartable switch-restarted switch-restarts]} {:keys [scope name]}]
   (cond (and (= name "root") (= scope :system)) {:cmd "sudo reboot" :manual "reboot"}
         (= name "root") {:cmd "home-shepherd-restart" :manual "restarts every Home service"}
         (and (= scope :home) (manual-home-services name))
         {:cmd (str "herd restart " name) :manual (manual-home-services name)}
         (= scope :home) {:cmd (str "herd restart " name) :run [:herd :home name]}
-        (restartable name) {:cmd (str "sudo herd restart " name) :run [:herd :system name]}
+        (contains? restartable name) {:cmd (str "sudo herd restart " name) :run [:herd :system name]}
+        (contains? switch-restarted name) (switch-fix switch-restarts name (str "sudo herd restart " name))
         :else {:cmd (str "sudo herd restart " name " (or reboot)") :manual "needs your sudo password"}))
 
 (def optional-stopped-services #{"kanata" "ydotoold" "varv-emacs"})
@@ -155,7 +176,7 @@
     (let [cutoff (- now-ms crash-window-ms)]
       (vec (filter #(>= (:at %) cutoff) exits)))))
 
-(defn- stopped-service-fix [restartable {:keys [scope name disabled?]} recent]
+(defn- stopped-service-fix [{:keys [restartable switch-restarted switch-restarts]} {:keys [scope name disabled?]} recent]
   (let [cmd (if (= scope :system)
               (if disabled?
                 (str "sudo herd enable " name " && sudo herd start " name)
@@ -164,30 +185,32 @@
                 (str "herd enable " name " && herd start " name)
                 (str "herd start " name)))]
     (cond
+      (and (= scope :system) (contains? switch-restarted name)) (switch-fix switch-restarts name cmd)
       (seq recent) {:cmd cmd :manual "repeated recent exits; inspect log before restarting"}
       (and (= scope :home) (manual-home-services name)) {:cmd cmd :manual (manual-home-services name)}
       (= scope :home) {:cmd cmd :run [:herd-enable-start :home name]}
-      (restartable name) {:cmd cmd :run [:herd-enable-start :system name]}
+      (contains? restartable name) {:cmd cmd :run [:herd-enable-start :system name]}
       :else {:cmd cmd :manual "needs your sudo password"})))
 
 (defn service-rows [facts claimed]
   (let [procs (by-pid facts)
         now-ms (:now-ms facts)
-        restartable (set (:restartable facts))]
+        with-fix (fn [m state fix] (assoc m :state (if (:pending fix) :pending state) :fix fix))]
     (keep
      (fn [{:keys [scope name pid command stopped? disabled? exits] :as svc}]
        (cond
          stopped?
          (when (or disabled? (not (optional-stopped-services name)))
            (let [recent (recent-exits now-ms exits)]
-             (row {:id (str (clojure.core/name scope) ":" name)
-                   :label name :group scope :state :down
-                   :running (if disabled? "disabled" "stopped")
-                   :why (if disabled?
-                          (str "stopped and disabled by Shepherd"
-                               (when-let [r (:reason (last exits))] (str " (" r ")")))
-                          "stopped")
-                   :fix (stopped-service-fix restartable svc recent)})))
+             (row (with-fix
+                   {:id (str (clojure.core/name scope) ":" name)
+                    :label name :group scope
+                    :running (if disabled? "disabled" "stopped")
+                    :why (if disabled?
+                           (str "stopped and disabled by Shepherd"
+                                (when-let [r (:reason (last exits))] (str " (" r ")")))
+                           "stopped")}
+                   :down (stopped-service-fix facts svc recent)))))
          (not (claimed name))
          (let [proc (cond-> (merge {:argv (str/split (or command "") #" ")} (procs pid))
                       ;; Guix Home reloads new shepherd.conf into the running Shepherd, so its initial argv path goes stale harmlessly.
@@ -203,8 +226,8 @@
                          :why (str "crash-looping: " (count recent) " exits in the last 5 min (" (:reason (last recent)) ")")
                          :fix {:cmd (str "check ~/.local/state/" name ".log") :manual "fix crash loop"})
                   (and (< (count recent) crash-threshold) why)
-                  (assoc :state :stale :why why :fix (service-fix restartable svc)
-                         :current (some->> (old-items facts proc) first (current-of (:closure facts)))))))))
+                  (-> (assoc :why why :current (some->> (old-items facts proc) first (current-of (:closure facts))))
+                      (with-fix :stale (service-fix facts svc))))))))
      (:services facts))))
 
 (defn- component-procs [facts spec]
@@ -263,6 +286,11 @@
                    :else (assoc r :state :stale :why (second (first stale))
                                 :fix (fix-for spec (ffirst stale)) :current current)))))))))
 
+(defn- popup-loop?
+  "Whether ARGV is the loop that keeps varv's next popup started ahead."
+  [argv]
+  (boolean (and (some #(str/ends-with? % "/varv-popup") argv) (some #{"--warm"} argv))))
+
 (defn script-rows [facts claimed-pids]
   (for [proc (:procs facts)
         :when (and (seq (:files proc)) (not (claimed-pids (:pid proc))))
@@ -270,7 +298,10 @@
     (row (cond-> {:id (str "script:" (:pid proc)) :label (str/join " " (take 2 (map #(str/replace % #".*/" "") (rest (:argv proc)))))
                   :group :session :pid (:pid proc)}
            why (assoc :state :stale :why why
-                      :fix {:cmd (str "restart: " (str/join " " (:argv proc))) :manual "restart it"})))))
+                      :fix (if (popup-loop? (:argv proc))
+                             {:cmd "restart it; the popup it started stays for the next Cmd+I"
+                              :run [:respawn (:pid proc) (vec (distinct (concat (:argv proc) ["--replace"])))]}
+                             {:cmd (str "restart: " (str/join " " (:argv proc))) :manual "restart it"}))))))
 
 (defn env-holder [argv]
   (let [base (str/replace (str (first argv)) #".*/" "")
@@ -353,7 +384,7 @@
         (recur (into out ready) (reduce disj todo ready))))))
 
 (defn varv-rows [{:keys [varv procs stamps] :as facts}]
-  (let [{:keys [src loads reloadable ports router-request] ns-of :ns deps :deps} varv
+  (let [{:keys [src loads reloadable ports router-request host-follows] ns-of :ns deps :deps} varv
         pids (into {} (map (juxt :pid identity)) procs)
         mine (keep #(when-let [r (varv-role (:argv %))] (assoc % :role r)) procs)
         shepherd? (fn [p] (or (= 1 (:ppid p)) (some #(re-find #"(^|/)shepherd$" %) (take 3 (get-in pids [(:ppid p) :argv])))))
@@ -373,13 +404,18 @@
      (for [p mine :when (= :controller (:role p)) :let [why (why-of p)]]
        (row (cond-> {:id "varv:controller" :label "varv controller (varv-super)" :group :home :pid (:pid p)}
               why (-> (assoc :why why :note "herd restart varv-super restarts only the controller; sessions run in varv-host")
-                      (pending (if (str/starts-with? why "runs ") "herd restart varv-super when no Worker is mid-call" "restart pending until idle")
-                               "nothing: it exits once its source changed and no request is in flight, and Shepherd respawns it")))))
+                      (pending "restart pending until idle"
+                               "nothing: it exits once its source or its snabb changed and no request is in flight, and Shepherd respawns it")))))
      (for [p mine :when (= :host (:role p)) :let [why (why-of p)]]
        (row (cond-> {:id "varv:host" :label "varv host (varv-host, Tern's sessions)" :group :home :pid (:pid p)}
-              why (assoc :state :stale :why why
-                         :fix {:cmd "herd restart varv-host once no Worker is mid-task"
-                               :manual (manual-home-services "varv-host")}))))
+              (and why (= (:pid p) host-follows))
+              (-> (assoc :why why)
+                  (pending "restarts by itself once no Worker runs"
+                           "nothing: it exits once its code changed, every Worker ended and the Router is idle; Shepherd and the controller start both again"))
+              (and why (not= (:pid p) host-follows))
+              (assoc :state :stale :why why
+                     :fix {:cmd "herd restart varv-host once no Worker runs, or reboot"
+                           :manual (str (manual-home-services "varv-host") "; this one predates restarting itself when idle")}))))
      (for [[conv ps] (sort-by key (dissoc sessions nil))
            :let [router? (= "router" conv)
                  worker? (str/starts-with? conv "super-W")
