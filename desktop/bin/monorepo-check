@@ -51,7 +51,7 @@
 (defn- run-step! [dir label argv]
   (println (str "==> " label ": " (str/join " " argv)))
   (let [{:keys [exit]} (apply p/shell {:dir dir :continue true :out :inherit :err :inherit} argv)]
-    (zero? exit)))
+    exit))
 
 (defn -main [& args]
   (when (some #{"-h" "--help"} args)
@@ -87,26 +87,29 @@
                                     "none")))
         (when (:dry-run? opts)
           (System/exit 0))
-        ;; Run Bazel first (fast with remote+disk cache), then make lint only when needed.
-        (let [bazel-ok? (if (seq (:bazel-targets plan))
-                          (let [cmd (if (:builder? opts)
-                                      ;; The commit that @ is now goes to guix-builder; lint stays here.
-                                      [(str repo "/desktop/bin/builder-ci") "run" (or (:rev opts) "@") "--if-room" "--wait"
-                                       "--config" (:bazel-config plan) "--targets" (str/join "," (:bazel-targets plan))]
-                                      (into [(bazel-bin) "test" (str "--config=" (:bazel-config plan))
-                                             (str "--config=" (mc/cache-config opts #(mc/reachable? mc/grpc-cache mc/probe-timeout-ms)))]
-                                            (:bazel-targets plan)))]
-                            (run-step! repo "bazel" cmd))
-                          true)
-              lint-ok? (if (and bazel-ok? (:run-lint? plan))
-                         (let [lint-cmd (if (seq (:lint-files plan))
-                                          (into ["snabb" "desktop/build/checks/lint.bb" "--changed"] (:lint-files plan))
-                                          ["make" "lint"])]
-                           (run-step! repo "lint" lint-cmd))
-                         bazel-ok?)]
+        ;; Run Bazel first (fast with remote+disk cache), then incremental lint only when needed.
+        (let [bazel-exit (if (seq (:bazel-targets plan))
+                           (let [cmd (if (:builder? opts)
+                                       ;; The commit that @ is now goes to guix-builder; lint stays here.
+                                       [(str repo "/desktop/bin/builder-ci") "run" (or (:rev opts) "@") "--if-room" "--wait"
+                                        "--config" (:bazel-config plan) "--targets" (str/join "," (:bazel-targets plan))]
+                                       (into [(bazel-bin) "test" (str "--config=" (:bazel-config plan))
+                                              (str "--config=" (mc/cache-config opts #(mc/reachable? mc/grpc-cache mc/probe-timeout-ms)))]
+                                             (:bazel-targets plan)))]
+                             (run-step! repo "bazel" cmd))
+                           0)
+              bazel-ok? (zero? bazel-exit)
+              lint-exit (if (and bazel-ok? (:run-lint? plan))
+                          (let [lint-cmd (if (seq (:lint-files plan))
+                                           (into ["snabb" "desktop/build/checks/lint.bb" "--changed"] (:lint-files plan))
+                                           ["make" "lint"])]
+                            (run-step! repo "lint" lint-cmd))
+                          0)
+              lint-ok? (and bazel-ok? (zero? lint-exit))]
           (if (and bazel-ok? lint-ok?)
             (do (println "monorepo-check: PASS") (System/exit 0))
-            (do (println "monorepo-check: FAIL") (System/exit 1))))))))
+            (do (println "monorepo-check: FAIL")
+                (System/exit (if-not bazel-ok? bazel-exit lint-exit)))))))))
 
 (when (= *file* (System/getProperty "babashka.file"))
   (apply -main *command-line-args*))

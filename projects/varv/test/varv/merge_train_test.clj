@@ -281,3 +281,63 @@
       (finally
         (fs/delete-tree (ws/warm-cache-dir repo))
         (fs/delete-tree tmp)))))
+
+(deftest ^:prop property-cone-disjointness-and-fast-path-soundness
+  (props/check
+   "cone disjointness and lane routing" 100
+   (prop/for-all [a (gen/set (gen/elements ["projects/varv" "projects/segel" "projects/tern" :lint/docs :all]) {:max-elements 3})
+                  b (gen/set (gen/elements ["projects/varv" "projects/segel" "projects/tern" :lint/docs :all]) {:max-elements 3})]
+     (let [disj? (mt/cones-disjoint? a b)
+           has-all? (or (contains? a :all) (contains? b :all))
+           overlap? (boolean (seq (clojure.set/intersection a b)))]
+       (props/reached! :disjoint disj?)
+       (props/reached! :overlap (and (not has-all?) overlap?))
+       (props/reached! :global-all has-all?)
+       (and (= disj? (and (not has-all?) (not overlap?)))
+            (= :wide (mt/lane-for-plan {:cone #{:all} :affected-packages []}))
+            (= :normal (mt/lane-for-plan {:cone #{"projects/varv"} :affected-packages ["projects/varv"]})))))
+   :reach #{:disjoint :overlap :global-all}))
+
+(deftest real-jj-optimistic-cone-disjoint-fast-path-skips-merge-check
+  (let [tmp (str (fs/create-temp-dir {:prefix "mt-fast-path"}))
+        repo (str (fs/path tmp "repo"))
+        super-dir (str (fs/path tmp "super"))
+        runs-log (str (fs/path tmp "check-runs.log"))
+        planner (fn [files]
+                  (let [pkgs (set (keep #(second (re-find #"^(projects/[^/]+)/" %)) files))]
+                    {:bazel-targets (mapv #(str "//" % "/...") (sort pkgs))
+                     :run-lint? false
+                     :noop? (empty? pkgs)
+                     :cone pkgs
+                     :affected-packages (vec (sort pkgs))}))]
+    (try
+      (fs/create-dirs repo)
+      (jj! repo "git" "init")
+      (fs/create-dirs (str (fs/path repo "projects" "a")))
+      (fs/create-dirs (str (fs/path repo "projects" "b")))
+      (spit (str (fs/path repo "projects" "a" "init.txt")) "a\n")
+      (spit (str (fs/path repo "projects" "b" "init.txt")) "b\n")
+      (jj! repo "commit" "-m" "init")
+      (jj! repo "bookmark" "create" "main" "-r" "@-")
+      (let [ws1 (ws/workspace! super-dir {:repo repo :thread "T1" :generation 1 :id "W1" :title "a"})
+            ws2 (ws/workspace! super-dir {:repo repo :thread "T2" :generation 1 :id "W2" :title "b"})]
+        ;; W1 lands a change in projects/a.
+        (spit (str (fs/path ws1 "projects" "a" "x.txt")) "x\n")
+        (jj! ws1 "commit" "-m" "edit a")
+        (ws/land! {:workspace ws1 :thread "T1" :landed []})
+        ;; W2 branched before W1, edits disjoint projects/b, and has a cached passing worker check.
+        (spit (str (fs/path ws2 "projects" "b" "y.txt")) "y\n")
+        (jj! ws2 "commit" "-m" "edit b")
+        (let [r (mt/enqueue-and-land! {:super-dir super-dir :repo repo :workspace ws2
+                                       :landed [] :thread "T2"
+                                       :merge-check (str "echo ran >> " runs-log "; exit 1")
+                                       :worker-check "bazel test --config=fast //projects/b/..."
+                                       :plan-fn planner
+                                       :check-cached-fn (constantly true)
+                                       :coalesce-ms 10})]
+          (testing "disjoint pre-certified Worker landed without running merge-check"
+            (is (some? (:landed r)))
+            (is (not (fs/exists? runs-log))))))
+      (finally
+        (fs/delete-tree (ws/warm-cache-dir repo))
+        (fs/delete-tree tmp)))))

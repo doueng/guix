@@ -356,11 +356,11 @@
 
 (defn second-min-mb
   "How much MemAvailable, in MB, the second heavy slot needs before it admits
-  a command: VARV_HEAVY_SECOND_MIN_MB, else 5120. The /heavy cgroup caps both
-  jobs together at 6 GB, so 5 GB free leaves room for the second to grow
-  without pushing the desktop into swap."
+  a command: VARV_HEAVY_SECOND_MIN_MB, else 3072. The /heavy cgroup caps both
+  jobs together at 6 GB, so 3 GB free leaves headroom alongside desktop apps
+  without collapsing the laptop to a single serial lane."
   []
-  (or (some-> (sysenv/getenv "VARV_HEAVY_SECOND_MIN_MB") parse-long) 5120))
+  (or (some-> (sysenv/getenv "VARV_HEAVY_SECOND_MIN_MB") parse-long) 3072))
 
 (defn who
   "Who is asking, for the waiting message: the Worker (W108) or conversation
