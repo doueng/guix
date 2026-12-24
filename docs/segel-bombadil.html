@@ -31,7 +31,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <body><main>
 <h1>Bombadil on segel: what it found</h1>
 
-<div class='card'><b>Goal:</b> more Bombadil property tests for segel, since it has been crashing (T311). <b>Result:</b> Bombadil now drives a headless segel with random keys, clicks, windows, workspaces, layouts, popups, output hotplug and real Chrome and Ghostty, and judges 24 properties. It found three real bugs, now fixed in segel, and several smaller ones listed below. In about 2.5 hours of runs segel never exited, hung or stopped drawing frames, including runs where flatpak Chrome started and stopped again and again.</div>
+<div class='card'><b>Goal:</b> more Bombadil property tests for segel, since it has been crashing (T311). <b>Result:</b> Bombadil now drives a headless segel with random keys, clicks, windows, workspaces, layouts, popups, output hotplug and real Chrome and foot (Ghostty until T883), and judges 24 properties. It found three real bugs, now fixed in segel, and several smaller ones listed below. In about 2.5 hours of runs segel never exited, hung or stopped drawing frames, including runs where flatpak Chrome started and stopped again and again.</div>
 
 <h2>How it works</h2>
 <p>Bombadil's terminal mode types random keys into <code>segel-tty.bb</code>. Each key is one action on a headless segel of its own, for example <code>n</code> opens a test client, <code>!</code> moves the focused window to workspace 1, <code>Y</code> presses one of segel's key binds and <code>+</code> plugs in an output. After each key the harness draws what segel and its clients report. Every broken rule shows as a <code>BAD</code> line, and <code>segel-tty.ts</code> turns each kind of BAD line into a property. Keys reach segel through a long-lived virtual keyboard that sends real evdev codes, so they go through segel's own key router, the same path as the laptop's keyboard.</p>
@@ -40,7 +40,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <rect x='5' y='35' width='120' height='50' rx='8' fill='#eef' stroke='#669'/><text x='65' y='57'>Bombadil</text><text x='65' y='74'>segel-tty.ts</text>
 <rect x='190' y='35' width='120' height='50' rx='8' fill='#efe' stroke='#696'/><text x='250' y='57'>segel-tty.bb</text><text x='250' y='74'>screen, BAD lines</text>
 <rect x='380' y='5' width='120' height='40' rx='8' fill='#fee' stroke='#966'/><text x='440' y='30'>segel --headless</text>
-<rect x='380' y='75' width='250' height='40' rx='8' fill='#ffe' stroke='#996'/><text x='505' y='100'>probe, vkbd, Ghostty, Chrome</text>
+<rect x='380' y='75' width='250' height='40' rx='8' fill='#ffe' stroke='#996'/><text x='505' y='100'>probe, vkbd, foot, Chrome</text>
 <path d='M125 60h60M310 50l65-20M310 70l65 25M440 45v28' stroke='#444' fill='none' marker-end='url(#a)'/>
 <defs><marker id='a' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0 0L8 4L0 8z' fill='#444'/></marker></defs>
 </g></svg>

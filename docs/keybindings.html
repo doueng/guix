@@ -31,7 +31,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <body><main>
 <h1>Key bindings: Cmd+Space launcher, Alt+Space local prefix</h1>
 <p class="legacy-note" style="border-left:3px solid #b8860b;padding:.3em .7em;background:#fbf6e9"><b>History.</b> Written while Hyprland was the compositor. Hyprland and Dusk were removed in T341, and roder replaced kanata, hyprkan and ydotool. The compositor is now segel, so read Hyprland, hyprctl and kanata here as the setup of that time; <code>segel ctl '[:hyprctl ...]'</code> is segel's compatibility query.</p>
-<div class='historical' style='border:2px solid #b8860b;background:#fff8e1;padding:.6rem .8rem;border-radius:6px;margin:.8rem 0'><b>Historical in part.</b> This T208 design names Herdr, which was removed in T236; and the Rex client that followed it, which Kaj replaced. leader.edn rows now carry <code>:kaj</code> for the terminal.</div>
+<div class='historical' style='border:2px solid #b8860b;background:#fff8e1;padding:.6rem .8rem;border-radius:6px;margin:.8rem 0'><b>Historical in part.</b> This T208 design names Herdr, which was removed in T236; the Rex client that followed it, which Kaj replaced; and Ghostty, which was removed in T883 (Kaj is the terminal, and foot the recovery one). leader.edn rows now carry <code>:kaj</code> for the terminal.</div>
 <p class='sub'>The current terminal tab keys: <a href='#terminal-tabs'>Terminal tabs</a>.</p>
 
 <p class="sub">Design note for T208, written before the change. Two keys, one table.</p>
@@ -45,7 +45,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <tr><td>Cmd+G (Super+G)</td><td>jj</td><td><code>repos tab</code>: jjui on one repo at a time</td></tr>
 <tr><td>Alt+Space t 1, 2, 3</td><td>tab N</td><td>from inside a pane</td></tr>
 <tr><td>Cmd+1 … Cmd+8 (Ctrl+1 … Ctrl+8)</td><td>tab N</td><td>Kaj's tab N, when a Kaj pane has focus</td></tr>
-<tr><td>Cmd+9 (Ctrl+9), Alt+Space t 9</td><td>the last tab</td><td>as in Chrome, Ghostty and macOS terminals</td></tr>
+<tr><td>Cmd+9 (Ctrl+9), Alt+Space t 9</td><td>the last tab</td><td>as in Chrome and macOS terminals</td></tr>
 </table></div>
 <p>Cmd+digits were already free for this: workspaces are on Alt+1 … Alt+0 (T159), and roder turns Cmd+N into Ctrl+N, the key Chrome also uses for tab N.</p>
 

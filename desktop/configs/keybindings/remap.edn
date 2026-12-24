@@ -3,8 +3,8 @@
  :escape [:lctl :spc :esc]
  :hold-ms 200
  :apps {"jetbrains-idea" :intellij
-        "com.mitchellh.ghostty" :terminal
-        "dev.engstrand.KajPane" :terminal}
+        "dev.engstrand.KajPane" :terminal
+        "foot" :terminal}
  :mods {:meta [:lmet :rmet]
         :alt [:lalt :ralt]
         :ctrl [:lctl :rctl]

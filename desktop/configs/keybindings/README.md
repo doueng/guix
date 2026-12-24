@@ -22,7 +22,7 @@ Chrome quirks (Chrome blocks extension overrides of built-in keys): segel remaps
 | Window class | Layer | Overrides |
 | --- | --- | --- |
 | `jetbrains-idea` | `intellij` | `Cmd+Shift+Z` -> `Ctrl+Shift+Z` (else `Ctrl+Y`) |
-| `com.mitchellh.ghostty`, `dev.engstrand.KajPane` | `terminal` | `Cmd+Backspace` -> `Ctrl+U`; `Cmd+W`/`Cmd+T` -> `Ctrl+Shift+W`/`Ctrl+Shift+T` (close/new tab); `Cmd+Z/Shift+Z` -> none |
+| `dev.engstrand.KajPane`, `foot` | `terminal` | `Cmd+Backspace` -> `Ctrl+U`; `Cmd+W`/`Cmd+T` -> `Ctrl+Shift+W`/`Ctrl+Shift+T` (close/new tab); `Cmd+Z/Shift+Z` -> none |
 
 - `roder reload` reloads without root.
 - Escape hatch: hold `LCtrl+Space+Esc` to release/regrab keyboard.
@@ -64,5 +64,5 @@ Validate: `keyleader --check`, `make test ONLY=keybindings`.
 
 ## Reference & maintenance
 
-- Regenerate `reference.html`: `snabb desktop/build/keybindings/generate.bb` (sources: `leader.edn`, `bindings.edn`, `remap.edn`, `ghostty/config`, `reference-notes.edn`).
+- Regenerate `reference.html`: `snabb desktop/build/keybindings/generate.bb` (sources: `leader.edn`, `bindings.edn`, `remap.edn`, `reference-notes.edn`).
 - Verify: `make test ONLY=keybindings`. Setup: [install.md](install.md).

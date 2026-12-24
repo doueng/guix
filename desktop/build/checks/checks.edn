@@ -35,7 +35,7 @@
    :paths ["modules/engstrand/system/firewall*" "desktop/build/firewall/**"]
    :checks ["snabb desktop/build/firewall/firewall.bb test"]}
   {:name "design tokens"
-   :paths ["desktop/configs/design/**" "desktop/build/design/**" "desktop/configs/ghostty/tokens.conf" "desktop/configs/jjui/config.toml"]
+   :paths ["desktop/configs/design/**" "desktop/build/design/**" "desktop/configs/jjui/config.toml"]
    :checks ["snabb desktop/build/design/gen.bb --check"]}
   {:name "segel osd"
    :paths ["desktop/configs/segel/init.clj"]
@@ -243,7 +243,7 @@
    :slow ["snabb desktop/build/ane/check-packages.bb" "snabb desktop/build/ane/check-system.bb"]}
   {:name "keybindings"
    :paths ["desktop/build/keybindings/**" "desktop/lib/{keylog,mux,picker,segel_ipc}.clj"
-           "desktop/configs/{keybindings,vimium,ghostty}/**" "desktop/pi/agent/skills/keybindings/**"
+           "desktop/configs/{keybindings,vimium}/**" "desktop/pi/agent/skills/keybindings/**"
            "desktop/bin/{keyleader,keyguide,keylog,palette,winhint,kaj-hints}" "desktop/build/checks/common.clj"]
    :lint ["KEYLOG_FILE=/dev/null KEYGUIDE_CONFIG=desktop/configs/keybindings/bindings.edn KEYLEADER_CONFIG=desktop/configs/keybindings/leader.edn snabb desktop/build/keybindings/leader-test.clj"
           "KEYLOG_FILE=/dev/null KEYGUIDE_CONFIG=desktop/configs/keybindings/bindings.edn KEYLEADER_CONFIG=desktop/configs/keybindings/leader.edn snabb desktop/build/keybindings/palette-test.clj"
@@ -307,8 +307,7 @@
    :paths ["desktop/bin/test-display" "modules/engstrand/features/agent-control.scm"]
    :slow ["desktop/bin/test-display check"]}
   {:name "clipboard e2e"
-   :paths ["desktop/configs/keybindings/remap.edn" "desktop/configs/ghostty/config"
-           "desktop/build/clipboard/e2e.bb"]
+   :paths ["desktop/configs/keybindings/remap.edn" "desktop/build/clipboard/e2e.bb"]
    :slow ["desktop/bin/test-display --name clipboard-e2e --no-unshare -- snabb desktop/build/clipboard/e2e.bb"]}
   {:name "test-env"
    :paths ["desktop/lib/test_env.clj" "desktop/lib/test-env.mjs" "desktop/lib/session.clj" "desktop/build/test-env/**"]

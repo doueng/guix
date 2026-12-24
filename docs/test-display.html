@@ -35,7 +35,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <p class=lead>Workers' live tests now run in <code>test-display</code>, a headless sway with its own Wayland socket, seat, keyboard focus and output. Their windows, keys and screenshots never reach your segel.</p>
 
 <h2>The problem</h2>
-<p>Workers tested headed Chrome, Ghostty and nested Hyprland on your session. The windows opened on the workspace you were using. <code>ydotool</code> writes to the kernel, so its keys go to whatever you have focused. A stale <code>HYPRLAND_INSTANCE_SIGNATURE</code> in an agent's environment could also make the old hide-the-window step fail silently.</p>
+<p>Workers tested headed Chrome, terminals and nested Hyprland on your session. The windows opened on the workspace you were using. <code>ydotool</code> writes to the kernel, so its keys go to whatever you have focused. A stale <code>HYPRLAND_INSTANCE_SIGNATURE</code> in an agent's environment could also make the old hide-the-window step fail silently.</p>
 
 <h2>Options weighed</h2>
 <table>

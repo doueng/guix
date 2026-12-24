@@ -62,7 +62,6 @@
     (is (>= (count (:packages parsed)) 25))
     (is (some #(= "antigravity-cli" (:name %)) (:packages parsed)))
     (is (some #(= "ntn" (:name %)) (:packages parsed)))
-    (is (some #(= "ghostty" (:name %)) (:packages parsed)))
     (is (= "btop" (:var (first (:overrides (pins/parse-pins "(override\n  (name \"btop\")\n  (version \"1.4.8\")\n  (hash \"x\")\n  (repo \"aristocratos/btop\")\n  (module (gnu packages admin))\n  (var btop))\n")))))
         "override var never eats closing parens")
     (is (not-any? #(str/includes? (str (:var %)) ")") (:overrides parsed)))))
@@ -396,13 +395,13 @@
     (is (= [["package" "fd"] ["override" "btop"] ["vendored" "retro"] ["channel" nil]]
            (mapv (juxt :source :name) (:selectors parsed)))))
   (let [items [{:source "package" :name "fd" :current "1" :latest "2" :apply :pin}
-               {:source "package" :name "ghostty" :current "1" :latest "2" :apply :manual}
+               {:source "package" :name "quint" :current "1" :latest "2" :apply :manual}
                {:source "release" :name "ripgrep" :current "1" :latest "2"}
                {:source "package" :name "broken" :current "1" :latest "2" :error "timeout"}]]
     (is (= ["fd"] (mapv :name (cli/plan-apply items [])))
         "bare apply skips manual, opt-in release, and errored items")
-    (is (= ["ghostty" "ripgrep"]
-           (mapv :name (cli/plan-apply items [(cli/normalize-selector "package/ghostty")
+    (is (= ["quint" "ripgrep"]
+           (mapv :name (cli/plan-apply items [(cli/normalize-selector "package/quint")
                                               (cli/normalize-selector "release/ripgrep")])))
         "explicit selectors include manual and opt-in items"))
   (let [ctx (cli/make-context repo)

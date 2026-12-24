@@ -272,50 +272,6 @@
            why (assoc :state :stale :why why
                       :fix {:cmd (str "restart: " (str/join " " (:argv proc))) :manual "restart it"})))))
 
-(def ghostty-new-surface-keys
-  #{"language" "font-codepoint-map" "grapheme-width-method" "input" "scrollback-limit"
-    "scrollback-limit-bytes" "scrollback-limit-lines" "window-padding-x" "window-padding-y"
-    "window-vsync" "linux-cgroup" "linux-cgroup-memory-limit" "linux-cgroup-processes-limit"
-    "linux-cgroup-hard-fail" "command" "initial-command" "shell-integration"
-    "shell-integration-features" "working-directory" "env" "term" "wait-after-command"
-    "gtk-single-instance" "class" "config-file" "config-default-files"})
-
-(defn ghostty-settings [text]
-  (reduce (fn [m [_ k v]] (update m k (fnil conj []) (str/trim v))) {}
-          (re-seq #"(?m)^\s*([a-z0-9-]+)\s*=(.*)$" (or text ""))))
-
-(defn ghostty-changed-keys [old new]
-  (let [a (ghostty-settings old) b (ghostty-settings new)]
-    (set (filter #(not= (a %) (b %)) (into (set (keys a)) (keys b))))))
-
-(defn- ghostty-restart [_class]
-  {:cmd "quit this Ghostty and start it again" :manual "restart Ghostty"})
-
-(defn ghostty-rows [{:keys [ghostty] :as facts}]
-  (for [{:keys [pid start-ms class files text snapshot pending usr2?]} ghostty
-        :let [old (seq (old-items facts (get (by-pid facts) pid {})))
-              id (str "ghostty:" pid)
-              since (loaded-ms facts id start-ms)
-              changed (sort (keep (fn [[f t]] (when (and t (> t since)) f)) files))
-              new-keys (sort (into (set pending)
-                                   (when snapshot (filter ghostty-new-surface-keys (ghostty-changed-keys snapshot text)))))
-              label (str "Ghostty (" (or class "default") ")")]]
-    (row (cond-> {:id id :label label :group :session :pid pid}
-           old
-           (assoc :state :stale :current (current-of (:closure facts) (first old))
-                  :why (str "runs " (str/join ", " (map short-name old)) ", gone from the current generation")
-                  :fix (ghostty-restart class))
-           (and (not old) (seq changed))
-           (assoc :state :stale :why (str (first changed) " changed after it loaded it")
-                  :fix (if usr2?
-                         {:cmd (str "kill -USR2 " pid) :run [:ghostty-reload pid start-ms text new-keys]}
-                         {:cmd "press Ctrl+Shift+Alt+R in its window" :manual "this Ghostty does not reload on SIGUSR2"}))
-           (and (not old) (empty? changed) (seq pending))
-           (assoc :state :stale
-                  :why (str (str/join ", " pending) " changed; Ghostty applies it only to new windows and panes")
-                  :fix {:cmd "open new windows; existing ones keep the old value until this Ghostty restarts"
-                        :manual "new windows, or quit this Ghostty"})))))
-
 (defn env-holder [argv]
   (let [base (str/replace (str (first argv)) #".*/" "")
         s (str/join " " argv)]
@@ -501,7 +457,6 @@
                  (service-rows facts claimed)
                  (keep #(component-row facts % procs-of) (remove :own-rows components))
                  (keep identity (tern-rows facts (get procs-of "tern")))
-                 (ghostty-rows facts)
                  (extension-rows facts)
                  (varv-rows facts)
                  (script-rows facts claimed-pids)))))

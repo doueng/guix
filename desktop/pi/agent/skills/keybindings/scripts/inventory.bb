@@ -18,22 +18,6 @@
         remap (clojure.edn/read-string (slurp file))]
     (doseq [[layer keys] (:layers remap) [k action] keys]
       (emit! (str "roder " (name layer)) (name k) (pr-str action) "keybindings/remap.edn" ""))))
-(defn
- ghostty!
- []
- (doseq
-  [[ln l]
-   (numbered (path "desktop/configs/ghostty/config"))
-   :let
-   [m (re-matches #"\s*keybind\s*=\s*([^=]+)=(.+)" l)]
-   :when
-   m]
-  (emit!
-   "ghostty"
-   (str/trim (nth m 1))
-   (str/trim (nth m 2))
-   "ghostty/config"
-   ln)))
 (println (str/join "\t" ["layer" "chord" "action" "source"]))
 (defn
  varv-terminal!
@@ -95,4 +79,4 @@
     (when-let [[_ chord action] (re-matches #"map\s+(\S+)\s+(.+)" line)]
       (emit! "vimium" chord action "vimium/keybindings.txt" ln))))
 
-(doseq [f [roder! ghostty! varv-terminal! vimium! leader!]] (f))
+(doseq [f [roder! varv-terminal! vimium! leader!]] (f))

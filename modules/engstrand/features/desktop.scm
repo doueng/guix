@@ -7,7 +7,6 @@
   #:use-module (engstrand packages bluetui)
   #:use-module (engstrand packages eko)
   #:use-module (engstrand packages assets)
-  #:use-module (engstrand packages ghostty)
   #:use-module (engstrand packages segel)
   #:use-module (engstrand packages slurp)
   #:use-module (gnu home services)
@@ -23,8 +22,7 @@
 (define %desktop-home-packages
   (append (list bluetui
                 eko
-                ane-d
-                ghostty)
+                ane-d)
           (map specification->package
                '("imv"
                  "foot"

@@ -12,15 +12,11 @@
          :ok "#a6e3a1"}
  :font {:mono "JetBrains Mono"
         :serif "EB Garamond"
-        :size {:xs 11 :sm 12.5 :md 14 :lg 18 :display 36}
-        :terminal-pt 9.375
-        :terminal-style {:regular "SemiBold" :bold "ExtraBold"
-                         :italic "SemiBold Italic" :bold-italic "ExtraBold Italic"}}
+        :size {:xs 11 :sm 12.5 :md 14 :lg 18 :display 36}}
  :space {:1 2 :2 4 :3 6 :4 8 :6 12 :8 16
          :window-in 5 :window-out 9 :tab 6
          :card 12
-         :overlay 12
-         :terminal [10 8]}
+         :overlay 12}
  :radius {:lg 11 :md 7 :sm 4}
  :glass {:pane {:alpha 0.55 :bezel 24 :refraction 11 :sharp 0.6 :tint-alpha 0.12 :levels 2}
          :card {:alpha 0.85}

@@ -312,7 +312,6 @@
              (keys/register-app-route {:class "google-chrome" :chord "ALT+E" :remap "CTRL+SHIFT+E"})
              (keys/register-app-route {:class "google-chrome" :chord "CTRL+T" :remap "CTRL+SHIFT+Y"})
              (keys/register-app-route {:class "google-chrome" :chord "CTRL+L" :remap "CTRL+SHIFT+H"})
-             (keys/register-app-route {:class "com.mitchellh.ghostty" :chord "ALT+SPACE" :pass true})
               ;; Option sits next to Cmd: Option+W in Chrome must not close the window (T624).
              (keys/register-app-route {:class "google-chrome" :chord "ALT+W" :pass true})
              (keys/register-app-route {:class kaj-pane-class :chord "ALT+SPACE" :leader :local-kaj})

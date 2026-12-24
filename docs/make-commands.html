@@ -121,12 +121,6 @@ make refresh fixes 10, 1 need you
     fix      herd restart view
              (make refresh)
 
-  Ghostty (default) (pid 3593)
-    why      ~/.config/ghostty/config
-             changed after it loaded it
-    fix      kill -USR2 3593
-             (make refresh)
-
   varv host (pid 1734)
     fix      herd restart varv-host once
              no Worker is mid-task
@@ -138,9 +132,9 @@ make refresh fixes 10, 1 need you
 
 <section id=s4>
 <h2>4. make refresh: tell running programs</h2>
-<p><code>make refresh</code> runs every fix from step 3 marked <code>(make refresh)</code>. It restarts user services with <code>herd restart</code>, reloads roder's remaps, Emacs's config, Ghostty's config, restarts Dusk's bb, and restarts the varv Router once it is idle. It never runs a fix marked manual. At the end it prints what still needs you.</p>
+<p><code>make refresh</code> runs every fix from step 3 marked <code>(make refresh)</code>. It restarts user services with <code>herd restart</code>, reloads roder's remaps, Emacs's config, restarts Dusk's bb, and restarts the varv Router once it is idle. It never runs a fix marked manual. At the end it prints what still needs you.</p>
 <p>Six runs this week took 15 to 28 s. No sudo. It is safe to run any time.</p>
-<p>This is the whole job after a live-link change. Edit segel's or Ghostty's config, land it, run <code>make refresh</code>.</p>
+<p>This is the whole job after a live-link change. Edit segel's or roder's config, land it, run <code>make refresh</code>.</p>
 <p class=so><b>So:</b> for config files and scripts, <code>make refresh</code> is the only command you need.</p>
 </section>
 

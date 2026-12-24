@@ -4,8 +4,7 @@
 
 1. `snabb desktop/stow-home`
 2. Save `~/.config/segel/init.clj` (`Super+,`) to hot-reload segel.
-3. Ghostty: `Ctrl+Alt+Shift+R`.
-4. `remap.edn`: `roder reload`.
+3. `remap.edn`: `roder reload`.
 
 ## Edit leader (`leader.edn`)
 
@@ -39,5 +38,4 @@ Private Vimium settings are not tracked (`blob:chrome-extension://` URLs are tra
 ## Verification
 
 - `make test ONLY=keybindings`
-- `ghostty +validate-config`
 - Decisions/gaps: `desktop/build/keybindings/decisions.tsv`.

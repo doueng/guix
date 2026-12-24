@@ -4,8 +4,7 @@
                     ["^(bash|zsh)$" "l"]
                     ["^skal$" "l"]]}
  :apps [{:class "dev.engstrand.KajPane" :alt-space :submap :context :kaj}
-        {:class "google-chrome" :alt-space :submap :context :chrome}
-        {:class "com.mitchellh.ghostty" :alt-space :pass}]
+        {:class "google-chrome" :alt-space :submap :context :chrome}]
  :groups [["w" "Windows and panes"]
           ["b" "Buffers, tabs and windows"]
           ["f" "Files"]

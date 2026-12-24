@@ -8,9 +8,9 @@
 
 (deftest the-pane-comes-from-the-innermost-terminal
   (is (nil? (keyleader/pane {})) "a plain shell or the desktop")
-  (is (nil? (keyleader/pane {"TERM_PROGRAM" "ghostty"})) "Ghostty without a multiplexer")
+  (is (nil? (keyleader/pane {"TERM_PROGRAM" "foot"})) "foot without a multiplexer")
   (is (= [:kaj "9"] (keyleader/pane {"TERM_PROGRAM" "kaj" "KAJ_PANE" "9"})))
-  (is (nil? (keyleader/pane {"TERM_PROGRAM" "ghostty" "KAJ_PANE" "9"}))
+  (is (nil? (keyleader/pane {"TERM_PROGRAM" "foot" "KAJ_PANE" "9"}))
       "a KAJ_PANE inherited from an outer Kaj does not count once another terminal sets TERM_PROGRAM")
   (is (nil? (keyleader/pane {"TERM_PROGRAM" "kaj" "KAJ_PANE" ""}))))
 

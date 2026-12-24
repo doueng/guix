@@ -109,49 +109,6 @@
         ts (keep mtime [(str dir "/obs.db") (str dir "/obs.db-wal")])]
     (when (seq ts) {:last-ms (apply max ts)})))
 
-(defn- ghostty? [{:keys [argv]}]
-  (and (re-find #"^\.?ghostty(-real)?$" (str/replace (str (first argv)) #".*/" ""))
-       (not-any? #(str/starts-with? % "+") (rest argv))))
-
-;; Bit 11 of /proc/PID/status SigCgt is SIGUSR2 (12); uncaught SIGUSR2 kills the process.
-(defn- catches-usr2? [ctx pid]
-  (boolean (some-> (slurp-or (path ctx "proc" (str pid) "status") "")
-                   (->> (re-find #"SigCgt:\s*([0-9a-fA-F]+)")) second (BigInteger. 16) (.testBit 11))))
-
-(defn- ghostty-snapshot-file [ctx pid start-ms ext]
-  (str (fs/path (:stamps ctx) "ghostty" (str pid "-" start-ms "." ext))))
-
-(defn ghostty [ctx procs]
-  (vec (for [{:keys [pid argv start-ms] :as p} procs
-             :when (ghostty? p)
-             :let [opt (fn [k] (some #(second (re-find (re-pattern (str "^--" k "=(.*)$")) %)) argv))
-                   default? (not= "false" (opt "config-default-files"))
-                   home-cfg (str (:home ctx) "/.config/ghostty")
-                   paths (concat (when default? (concat [(str home-cfg "/config")
-                                                         (str home-cfg "/tokens.conf")]
-                                                        (map str (fs/glob (path ctx home-cfg "themes") "*"))))
-                                 (keep #(second (re-find #"^--config-file=(.*)$" %)) argv))
-                   files (for [f (distinct paths)
-                               :let [f (expand ctx f)
-                                     p (if (str/starts-with? f (:root ctx "/")) f (path ctx f))]
-                               :when (fs/exists? p)]
-                           [f (mtime (real p))])
-                   snap (ghostty-snapshot-file ctx pid start-ms "conf")]]
-         {:pid pid :start-ms start-ms :class (opt "class") :usr2? (catches-usr2? ctx pid)
-          :files (into {} files)
-          :text (str/join "\n" (keep (fn [[f _]] (slurp-or (if (str/starts-with? f (:root ctx "/")) f (path ctx f)) nil)) files))
-          :snapshot (slurp-or snap nil)
-          :pending (some-> (slurp-or (ghostty-snapshot-file ctx pid start-ms "pending") nil) str/split-lines (->> (remove str/blank?)) vec)})))
-
-(defn ghostty-reloaded! [ctx pid start-ms text pending]
-  (fs/create-dirs (fs/path (:stamps ctx) "ghostty"))
-  (spit (ghostty-snapshot-file ctx pid start-ms "conf") text)
-  (spit (ghostty-snapshot-file ctx pid start-ms "pending") (str/join "\n" pending)))
-
-(defn ghostty-seed! [ctx ghosts]
-  (doseq [{:keys [pid start-ms text snapshot]} ghosts :when (nil? snapshot)]
-    (ghostty-reloaded! ctx pid start-ms text [])))
-
 (defn extensions [ctx]
   (let [root (fs/path (:repo ctx) "desktop/build/chrome")]
     (vec (for [d (when (fs/exists? root) (sort (fs/list-dir root)))
@@ -320,7 +277,6 @@
      :closure @closure
      :services @services
      :procs @procs
-     :ghostty (ghostty ctx @procs)
      :ca-env (ca-env ctx @procs)
      :sources (into {} (for [{:keys [id sources inputs source-root source-env]} stale/components
                              :let [root (or (some-> source-env System/getenv not-empty)

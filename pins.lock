@@ -104,14 +104,6 @@
   (rebuild "home"))
 
 (package
-  (name "ghostty")
-  (version "1.4.0")
-  (hash "01ghw0daf940nc75dd9qys3lq40pq3c1bvxzsxgqs9x8qg38l66b")
-  (check (github-release (repo "ghostty-org/ghostty") (prefix "v")))
-  (apply manual)
-  (rebuild "home"))
-
-(package
   (name "github-cli")
   (version "2.108.0")
   (hash "00nzcr22z2pdfd5shqbgq7kcgmz1ngpc2kd1nqbyhk68il3ipfs6")

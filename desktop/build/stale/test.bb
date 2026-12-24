@@ -57,20 +57,19 @@
                             :repl #{"heavy.clj" "acp.clj" "bb.edn"}}
                     :ports {301 "/c/router/repl.port" 401 "/c/super-W9/repl.port"}})))
 
-(def protected-ids #{"ca-env" "varv:host" "home:varv-host" "boot" "system:guix-daemon" "ghostty:74" "tern:73" "segel"})
+(def protected-ids #{"ca-env" "varv:host" "home:varv-host" "boot" "system:guix-daemon" "tern:73" "segel"})
 
 (def policy-results
   [["a fresh system has no stale or down row"
     (not-any? #(#{:stale :down} (:state %)) (stale/assess base))]
 
-   ["invariant: refresh never auto-restarts kaj (a stale kaj is only ever handed to the new build by kaj reload, which keeps its shells), varv-host, boot, non-restartable system services, old-bin Ghostty, unregistered Tern, or core-changed segel"
+   ["invariant: refresh never auto-restarts kaj (a stale kaj is only ever handed to the new build by kaj reload, which keeps its shells), varv-host, boot, non-restartable system services, unregistered Tern, or core-changed segel"
     (prop-ok? 40
       (prop/for-all [boot-diff (gen/elements [nil :kernel :initrd :args :firmware])
                      kaj-old? gen/boolean
                      ca-bad? gen/boolean
                      host-mode (gen/elements [:running-old :running-src :stopped :disabled])
                      sys-old? gen/boolean
-                     ghostty-mode (gen/elements [:old-bin :no-usr2])
                      segel-mode (gen/elements [:core-diff :unknown-running :src-newer])]
         (let [kaj-old (str (item "kaj-0.1") "/bin/kaj")
               f (cond-> (varv-facts (if (= :running-src host-mode) {"acp.clj" 2000} {}))
@@ -85,9 +84,6 @@
                   (= :stopped host-mode) (update :services conj {:scope :home :name "varv-host" :stopped? true :disabled? false})
                   (= :disabled host-mode) (update :services conj {:scope :home :name "varv-host" :stopped? true :disabled? true})
                   sys-old? (with-service :system "guix-daemon" :exe old-bb)
-                  (= :old-bin ghostty-mode) (-> (update :procs conj {:pid 74 :start-ms 1000 :exe (str (item "ghostty-1.3") "/bin/ghostty") :argv ["ghostty"] :files {}})
-                                                (assoc :ghostty [{:pid 74 :start-ms 1000 :files {} :text ""}]))
-                  (= :no-usr2 ghostty-mode) (assoc :ghostty [{:pid 74 :start-ms 100 :usr2? false :files {"/c" 200} :text ""}])
                   true (-> (assoc-in [:profile-bins "tern"] (str (item "tern-0.2") "/bin/tern"))
                            (update :procs conj {:pid 73 :start-ms 1000 :exe (str (item "tern-0.1") "/bin/tern") :argv ["varv"] :files {}}))
                   true (-> (update :procs conj {:pid 50 :start-ms 1000 :exe (str (str/replace (item "segel-0.1") "aaaa" "dddd") "/bin/segel")
@@ -138,21 +134,6 @@
           f-dis (update base :services conj {:scope :home :name (first stale/optional-stopped-services) :stopped? true :disabled? true})]
       (and (every? #(nil? (row f (str "home:" %))) stale/optional-stopped-services)
            (= :down (:state (row f-dis (str "home:" (first stale/optional-stopped-services)))))))]
-
-   ["invariant: Ghostty non-reloadable keys stay pending and manual after SIGUSR2; reloadable keys clear"
-    (prop-ok? 30
-      (prop/for-all [non-rel (gen/not-empty (gen/set (gen/elements (vec stale/ghostty-new-surface-keys)) {:max-elements 4}))
-                     rel-only? gen/boolean]
-        (let [keys-changed (if rel-only? #{"font-size"} non-rel)
-              snap (str/join "\n" (map #(str % " = a") keys-changed))
-              text (str/join "\n" (map #(str % " = b") keys-changed))
-              g {:pid 30 :start-ms 100 :usr2? true :files {"/c" 200} :snapshot snap :text text}
-              r (row (assoc base :ghostty [g]) "ghostty:30")
-              pending (last (get-in r [:fix :run]))
-              after (row (assoc base :ghostty [(assoc g :files {"/c" 50} :pending pending)]) "ghostty:30")]
-          (if rel-only?
-            (and (stale? r) (empty? pending) (not (stale? after)))
-            (and (stale? r) (= (sort non-rel) pending) (stale? after) (not (auto? after)))))))]
 
    ["invariant: timestamps and stamps/verified-ms control freshness monotonically"
     (prop-ok? 30
@@ -271,11 +252,7 @@
 (proc! 42 ["snabb" "/repo/desktop/bin/view" "serve"] 100 (str new-bb "/bin/snabb"))
 (proc! 43 [(str old-bb "/bin/snabb") "--version"] 100 (str old-bb "/bin/snabb"))
 (proc! 44 [] 1 "/nonexistent")
-(put! (str fake "/home/me/.config/ghostty/config") "font-size = 9\n")
-(put! (str fake "/home/me/.config/extra.ghostty") "shell-integration = none\n")
-(proc! 45 ["/gnu/bin/ghostty" "--class=com.mitchellh.ghostty" "--config-file=/home/me/.config/extra.ghostty"] 100 "/gnu/bin/ghostty")
-(put! (str fake "/proc/45/status") "Name:\tghostty\nSigCgt:\t0000000180014a07\n")
-(proc! 46 ["ghostty" "+show-config"] 100 "/gnu/bin/ghostty")
+(proc! 46 ["foot"] 100 "/gnu/bin/foot")
 (proc! 47 ["/gnu/store/x-kaj/bin/kaj" "server"] 100 "/nonexistent")
 (put! (str fake "/proc/47/environ") "HOME=/home/me\u0000PATH=/bin\u0000")
 (proc! 48 ["guile" "/gnu/store/x-shepherd-for-home-1.0.9/bin/shepherd" "--silent"] 100 "/nonexistent")
@@ -337,15 +314,6 @@
     (and (= ["desktop/configs/sway/config"] (filter #(str/includes? % "sway") (:missing (:links facts))))
          (not-any? #(str/includes? % "antigravity") (:missing (:links facts)))
          (= [:stow] (get-in (crow "links") [:fix :run])))]
-   ["a Ghostty window reads the default config and its --config-file; ghostty +actions are no window"
-    (let [[g & more] (:ghostty facts)]
-      (and (empty? more) (= 45 (:pid g)) (:usr2? g) (= "com.mitchellh.ghostty" (:class g))
-           (= #{"/home/me/.config/ghostty/config" "/home/me/.config/extra.ghostty"} (set (keys (:files g))))
-           (str/includes? (:text g) "shell-integration = none")))]
-   ["what refresh saves for a reloaded Ghostty comes back as its snapshot"
-    (do (collect/ghostty-reloaded! ctx 45 1001000 "font-size = 9" ["command"])
-        (let [g (first (collect/ghostty ctx (:procs facts)))]
-          (and (= "font-size = 9" (:snapshot g)) (= ["command"] (:pending g)))))]
    ["a pane parent's environ without SSL_CERT_FILE makes the ca-env row stale"
     (and (= #{[47 false] [48 true] [50 true]} (set (map (juxt :pid :ok?) (:ca-env facts))))
          (stale? (crow "ca-env")))]
