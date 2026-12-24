@@ -34,6 +34,9 @@ pub const Backend = struct {
     cell_h: u16 = 24,
     base_font_px: u16 = 20,
     asc: u16 = 19,
+    /// Where Kaj puts the grid's corner (its resize event); null until it says,
+    /// and then the grid starts at the surface's own corner.
+    pad: ?[2]u16 = null,
     scroll_y_px: f32 = 0,
     prose_mode: bool = false,
     req_seq: u64 = 1,
@@ -64,7 +67,8 @@ pub const Backend = struct {
     /// the peer's selection so two simultaneous highlights cannot exist.
     peer: ?*Backend = null,
 
-    pub const Pointer = enum { selected, copy };
+    /// placed: Kaj moved the grid, so a frame is due.
+    pub const Pointer = enum { selected, copy, placed };
 
     pub fn probe(self: *Backend) bool {
         if (self.probed) return self.active;
@@ -219,8 +223,30 @@ pub const Backend = struct {
     /// Match the host Kaj pane's physical cell size from TIOCGWINSZ so native
     /// text matches adjacent VT panes (skal, jjui) pixel-for-pixel.
     /// Published inside the seqlock window via FrameMeta (never mutating slab.hdr).
+    /// Only a guess, as those pixels include the padding: Kaj's own word stands.
     pub fn syncMetrics(self: *Backend, cw: u16, ch: u16) void {
+        if (self.pad != null or cw < 6 or ch < 10) return;
+        self.setCells(cw, ch);
+    }
+
+    /// Kaj's resize event: the grid's corner and its cells.
+    fn place(self: *Backend, ev: proto.InputEvent) void {
+        // The ring is shared memory: a wild float would trap in the casts.
+        for ([_]f32{ ev.x_px, ev.y_px, ev.dx_px, ev.dy_px }) |v| if (!(v >= 0 and v <= 1024)) return;
+        const pad = [2]u16{ @intFromFloat(ev.x_px), @intFromFloat(ev.y_px) };
+        const cw: u16 = @intFromFloat(ev.dx_px);
+        const ch: u16 = @intFromFloat(ev.dy_px);
         if (cw < 6 or ch < 10) return;
+        if (std.meta.eql(self.pad, pad) and self.cell_w == cw and self.cell_h == ch) return;
+        self.pad = pad;
+        self.setCells(cw, ch);
+        // What was left of a scroll was measured in the old cells.
+        self.scroll_y_px = 0;
+        self.last_sig = null;
+        if (self.pointer == null) self.pointer = .placed;
+    }
+
+    fn setCells(self: *Backend, cw: u16, ch: u16) void {
         if (self.cell_w == cw and self.cell_h == ch) return;
         self.cell_w = cw;
         self.cell_h = ch;
@@ -304,8 +330,8 @@ pub const Backend = struct {
     /// The next Tern key from the InputRing, or null when it is empty: a key
     /// press or repeat as keyOf reads it (unless ring_keys is off: under Kaj
     /// keys come through the PTY), a scroll as one C-e (down) or C-y (up) per
-    /// whole line. Releases, focus and resize are drained and give no key; nor
-    /// do the pointer's selecting and the copy key, which takePointer tells of.
+    /// whole line. Releases and focus are drained and give no key; nor do a
+    /// resize, the pointer's selecting and the copy key, which takePointer tells of.
     pub fn nextKey(self: *Backend) ?keys.Key {
         while (true) {
             if (self.scroll_lines != 0) self.sel = .{};
@@ -330,6 +356,7 @@ pub const Backend = struct {
                 },
                 @intFromEnum(proto.InputKind.pointer_button) => self.point(ev, if (ev.state == 0) .release else .press),
                 @intFromEnum(proto.InputKind.pointer_motion) => self.point(ev, .drag),
+                @intFromEnum(proto.InputKind.resize) => self.place(ev),
                 else => {},
             }
         }
@@ -402,14 +429,17 @@ pub const Backend = struct {
         if (!std.meta.eql(self.shape, .{ rows, cols })) self.sel = .{};
         self.shape = .{ rows, cols };
         const sig = self.frameSig(grid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, views);
+        // Every row moves with the grid, changed or not.
+        if (self.last_sig == null) prev_valid.* = false;
         // Invalidated (prev_valid false) still publishes: the host is owed a full frame.
         if (prev_valid.* and self.last_sig == sig) return;
         self.last_sig = sig;
         const slot = self.writer.beginFrame();
         // Prose headings come from cells, so not where a doc draws.
         translateGridSliceToSlot(slot, grid, prev, prev_valid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.scroll_y_px, self.prose_mode and views.len == 0, self.glass);
-        if (views.len > 0) doc_sgtg2.paint(slot, views, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.glass);
+        if (views.len > 0) doc_sgtg2.paint(slot, views, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.glass, self.pad orelse .{ 0, 0 });
         if (self.sel.range()) |r| select.paint(slot, r);
+        if (self.pad) |pad| inset(slot, pad);
         // Rows a selection left or took have cells the grid did not change.
         if (self.sel.on or self.painted_sel) slot.meta.markAllRowsDirty();
         self.painted_sel = self.sel.on;
@@ -458,6 +488,32 @@ pub const Backend = struct {
         self.publishGridSlice(grid, prev, prev_valid, 0, rows, cols, cy, cx, cursor_style, cursor_vis, &.{});
     }
 };
+
+/// Moves a frame painted from the surface's corner in by PAD. The host moves
+/// the cells itself, by pad_x and pad_y; the rest it takes as the surface's pixels.
+fn inset(slot: *proto.FrameSlot, pad: [2]u16) void {
+    const m = &slot.meta;
+    m.pad_x = pad[0];
+    m.pad_y = pad[1];
+    const dx: f32 = @floatFromInt(pad[0]);
+    const dy: f32 = @floatFromInt(pad[1]);
+    m.cursor_x_px += dx;
+    m.cursor_y_px += dy;
+    for (slot.spans[0..m.span_count]) |*s| {
+        s.x_px += dx;
+        s.y_px += dy;
+        s.clip_x +|= @intCast(pad[0]);
+        s.clip_y +|= @intCast(pad[1]);
+    }
+    for (slot.rects[0..m.rect_count]) |*r| {
+        r.x_px += dx;
+        r.y_px += dy;
+    }
+    for (slot.images[0..m.image_count]) |*im| {
+        im.dst_x += dx;
+        im.dst_y += dy;
+    }
+}
 
 pub var global: Backend = .{ .peer = &pair };
 pub var pair: Backend = .{ .probed = true, .sid_hi = 0x54455250_00000000, .peer = &global };

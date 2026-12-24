@@ -1096,6 +1096,95 @@ test "KAJ_NATIVE_FD socketpair native_bind, attach/drop_image surface_id rewrite
     try std.testing.expectEqual(@as(u32, 0), att.flags);
 }
 
+test "property: a native child is told the padding and cells the pane's own text has, whatever its size (T889)" {
+    // Oracle: the pane's own frame, which segel draws at pad_x, pad_y in cells of cell_w x cell_h,
+    // and the window's pixels, worked out here from its logical size and scale.
+    const gpa = std.testing.allocator;
+    const linux = std.os.linux;
+    const seed: u64 = 889;
+    var prng = std.Random.DefaultPrng.init(seed);
+    const rnd = prng.random();
+    var reach: struct { fits: usize = 0, tiny: usize = 0, same: usize = 0, late_bind: usize = 0 } = .{};
+    for (0..60) |case| {
+        errdefer std.debug.print("seed {d} case {d}\n", .{ seed, case });
+        var pane: vt_pane.Pane = .{};
+        try pane.initPtyVt(gpa, 44, 80, 24);
+        defer pane.deinit(gpa);
+        const slab = try sgtg2.createSealedMemfd("test-placed", @sizeOf(sgtg2.Sgtg2Slab));
+        const wake = try sgtg2.createWakeEventfd();
+        const input = try sgtg2.createSealedMemfd("test-placed-in", @sizeOf(sgtg2.InputRing));
+        const ring = try sgtg2.mmapInputRing(input, true);
+        defer sgtg2.munmapInputRing(ring);
+        ring.* = .{};
+        // The pane owns the three once bound.
+        var bound = false;
+        defer if (!bound) for ([_]i32{ slab, wake, input }) |fd| {
+            _ = linux.close(fd);
+        };
+        const steps = rnd.intRangeAtMost(usize, 1, 12);
+        const bind_at = rnd.uintLessThan(usize, steps);
+        var told: ?sgtg2.InputEvent = null;
+        var own: sgtg2.FrameMeta = undefined;
+        var w: u32 = 960;
+        var h: u32 = 640;
+        var sc: u32 = 192;
+        for (0..steps) |step| {
+            switch (rnd.uintLessThan(u8, 4)) {
+                0 => sc = ([_]u32{ 60, 120, 150, 180, 192, 240, 300, 600 })[rnd.uintLessThan(usize, 8)],
+                1 => reach.same += 1,
+                else => {
+                    w = if (rnd.uintLessThan(u8, 5) == 0) rnd.intRangeAtMost(u32, 1, 60) else rnd.intRangeAtMost(u32, 61, 1700);
+                    h = if (rnd.uintLessThan(u8, 5) == 0) rnd.intRangeAtMost(u32, 1, 60) else rnd.intRangeAtMost(u32, 61, 1000);
+                },
+            }
+            try pane.resizeFromPixels(gpa, w, h, sc);
+            // The frame the pane itself would show here: a native child leaves it unpublished.
+            if (!bound) {
+                _ = pane.publishIfDue(@intCast(step * 10_000));
+                const sl = pane.slab_rw.?;
+                own = sl.slots[sl.hdr.published_slot].meta;
+            } else {
+                var twin: vt_pane.Pane = .{};
+                try twin.initPtyVt(gpa, 45, 80, 24);
+                defer twin.deinit(gpa);
+                try twin.resizeFromPixels(gpa, w, h, sc);
+                _ = twin.publishIfDue(0);
+                const sl = twin.slab_rw.?;
+                own = sl.slots[sl.hdr.published_slot].meta;
+            }
+            if (step == bind_at) {
+                try pane.bindNativeSgtg2(slab, wake, input);
+                bound = true;
+                reach.late_bind += @intFromBool(step > 0);
+            }
+            while (ring.pop()) |ev| {
+                try std.testing.expectEqual(@intFromEnum(sgtg2.InputKind.resize), ev.kind);
+                told = ev;
+            }
+            if (!bound) {
+                try std.testing.expect(told == null);
+                continue;
+            }
+            const ev = told orelse return error.TestUnexpectedResult;
+            try std.testing.expectEqual(@as(f32, @floatFromInt(own.pad_x)), ev.x_px);
+            try std.testing.expectEqual(@as(f32, @floatFromInt(own.pad_y)), ev.y_px);
+            try std.testing.expectEqual(@as(f32, @floatFromInt(own.cell_w)), ev.dx_px);
+            try std.testing.expectEqual(@as(f32, @floatFromInt(own.cell_h)), ev.dy_px);
+            try std.testing.expect(ev.x_px > 0 and ev.y_px > 0);
+            // Below 8 by 4 cells the grid stops shrinking with the window.
+            if (pane.cols == 8 or pane.rows == 4) {
+                reach.tiny += 1;
+                continue;
+            }
+            const scale = @as(f32, @floatFromInt(sc)) / 120;
+            try std.testing.expect(2 * ev.x_px + ev.dx_px * @as(f32, @floatFromInt(pane.cols)) <= @as(f32, @floatFromInt(w)) * scale + 0.51);
+            try std.testing.expect(2 * ev.y_px + ev.dy_px * @as(f32, @floatFromInt(pane.rows)) <= @as(f32, @floatFromInt(h)) * scale + 0.51);
+            reach.fits += 1;
+        }
+    }
+    inline for (@typeInfo(@TypeOf(reach)).@"struct".field_names) |f| try std.testing.expect(@field(reach, f) > 10);
+}
+
 test "native_bind maps input_fd; kaj-originated input reaches PTY and InputRing once; detach_surface unmaps and reverts" {
     const gpa = std.testing.allocator;
     const linux = std.os.linux;
@@ -1135,6 +1224,8 @@ test "native_bind maps input_fd; kaj-originated input reaches PTY and InputRing 
     try std.testing.expect(pane.handleNativeControl(gpa, &segel, "", 100));
     try std.testing.expectEqual(vt_pane.PaneMode.native_sgtg2, pane.mode);
     try std.testing.expect(pane.input_ring != null);
+    const placed = child_ring.pop() orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@intFromEnum(sgtg2.InputKind.resize), placed.kind);
 
     var r_fds: [sgtg2.MAX_CTRL_FDS]i32 = @splat(-1);
     const bind_msg = try sgtg2.recvMsgWithFdsAlloc(segel_sv[1], gpa, 4096, &r_fds);

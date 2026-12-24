@@ -48,6 +48,9 @@ pub const Screen = struct {
     cols: u16 = 0,
     cell_w: f32 = 1,
     cell_h: f32 = 1,
+    /// The grid's corner in the surface.
+    x0: f32 = 0,
+    y0: f32 = 0,
     scroll_y: f32 = 0,
     /// The frame's own, so good until the next one is published.
     arena: []const u8 = &.{},
@@ -59,6 +62,8 @@ pub const Screen = struct {
         s.cols = m.cols;
         s.cell_w = @floatFromInt(@max(m.cell_w, 1));
         s.cell_h = @floatFromInt(@max(m.cell_h, 1));
+        s.x0 = @floatFromInt(m.pad_x);
+        s.y0 = @floatFromInt(m.pad_y);
         s.scroll_y = m.scroll_y_px;
         s.arena = slot.utf8_arena[0..m.utf8_len];
         const n = @as(usize, s.rows) * s.cols;
@@ -73,11 +78,11 @@ pub const Screen = struct {
     }
 
     fn span(s: *Screen, sp: proto.TextSpan) void {
-        const yf = sp.y_px / s.cell_h;
+        const yf = (sp.y_px - s.y0) / s.cell_h;
         if (!std.math.isFinite(yf) or yf < 0 or yf >= @as(f32, @floatFromInt(s.rows))) return;
         const y: u16 = @intFromFloat(yf);
         if (y >= s.rows) return;
-        const xf = @round(sp.x_px / s.cell_w);
+        const xf = @round((sp.x_px - s.x0) / s.cell_w);
         if (!std.math.isFinite(xf) or xf >= @as(f32, @floatFromInt(s.cols))) return;
         var col: usize = if (xf <= 0) 0 else @intFromFloat(xf);
         const line = s.glyphs[@as(usize, y) * s.cols ..][0..s.cols];
@@ -109,7 +114,7 @@ pub const Screen = struct {
                 return if (!(c > 0)) 0 else if (c >= @as(f32, @floatFromInt(n))) n -| 1 else @intFromFloat(c);
             }
         };
-        return .{ .row = f.cell(y_px + s.scroll_y, s.cell_h, s.rows), .col = f.cell(x_px, s.cell_w, s.cols) };
+        return .{ .row = f.cell(y_px - s.y0 + s.scroll_y, s.cell_h, s.rows), .col = f.cell(x_px - s.x0, s.cell_w, s.cols) };
     }
 
     fn row(s: *const Screen, r: u16) []const Glyph {

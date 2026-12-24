@@ -72,8 +72,8 @@
     (some #(when (= win (or (:id %) (:win %))) %) (core/scene-windows))))
 
 ;; Kaj sizes a grid to its slot less 10 and 8 px of padding a side (vt_pane.zig
-;; resizeFromPixels); a native pane draws that grid from the slot's corner.
-(def pad [0 0])
+;; resizeFromPixels), and tells a native pane to draw it there.
+(def pad [10 8])
 (defn point!
   "The pointer to the middle of cell [COL ROW] of a pane in SLOT of COLS by ROWS cells."
   [{:keys [x y w h]} [cols rows] [col row]]

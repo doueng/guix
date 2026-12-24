@@ -410,6 +410,7 @@ pub const InputKind = enum(u8) {
     pointer_button = 2,
     pointer_scroll = 3,
     pointer_motion = 4,
+    /// Where the producer's grid goes: its corner in x_px, y_px and one cell in dx_px, dy_px.
     resize = 5,
     focus = 6,
     table_action = 7,

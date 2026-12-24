@@ -1640,7 +1640,11 @@ pub const Pane = struct {
             // Ghostty conformance: resize clears DEC 2026 sync hold even on unchanged cell dimensions
             self.cur.sync_hold = false;
         }
-        if (changed) self.full_dirty = true;
+        if (changed) {
+            self.full_dirty = true;
+            // After the winsize, so the child reads the new rows and columns with it.
+            self.pushNativePlacement();
+        }
     }
 
     /// Refresh tab title from foreground process name (argv[0], else `/proc/<pgrp>/comm`) and cwd from `/proc/<pgrp>/cwd`.
@@ -1713,6 +1717,20 @@ pub const Pane = struct {
         self.input_ring = ring;
         self.slab_rw = null;
         self.slab_ro = ro;
+        self.pushNativePlacement();
+    }
+
+    /// Give a native child the padding and cells our own grid has here. Its winsize cannot say:
+    /// the pixels there include the padding and what is left over of a cell.
+    pub fn pushNativePlacement(self: *Pane) void {
+        const ring = self.input_ring orelse return;
+        _ = ring.push(.{
+            .kind = @intFromEnum(sgtg2.InputKind.resize),
+            .x_px = @floatFromInt(self.pad_x),
+            .y_px = @floatFromInt(self.pad_y),
+            .dx_px = @floatFromInt(self.cell_w),
+            .dy_px = @floatFromInt(self.cell_h),
+        });
     }
 
     fn releaseInputRing(self: *Pane) void {

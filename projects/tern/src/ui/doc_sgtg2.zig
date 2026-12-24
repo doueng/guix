@@ -60,8 +60,9 @@ fn faceId(f: doc.Face) u8 {
 /// selection, then pills; the slot's 128 rects go to cards first.
 const order = [_]doc.BoxKind{ .card, .stripe, .code, .select, .pill, .rule };
 
-/// The line around the window the keys go to. It stays inside the window: the
-/// grid starts at the pane's corner, so a line outside it would be cut off.
+/// The line around the window the keys go to. It stays inside the pane, or it
+/// would be cut off: where the window ends with the grid the line takes in the
+/// padding, and elsewhere it is on the window's own edge.
 /// See-through, as it is always on screen and must not pull the eye. A pane may
 /// end between two pixels, where a 1px line all but fades out.
 const frame_px: f32 = 1.5;
@@ -70,8 +71,8 @@ pub const frame_rgba = rgba(doc.col_current, 0x73);
 var out_buf: doc.Out = .{};
 
 /// VIEWS painted over SLOT, whose cells and spans the grid translation
-/// already wrote for the slice.
-pub fn paint(slot: *proto.FrameSlot, views: []const View, cell_w: u16, cell_h: u16, font_px: u16, asc: u16, glass: bool) void {
+/// already wrote for the slice. PAD is the room around the grid.
+pub fn paint(slot: *proto.FrameSlot, views: []const View, cell_w: u16, cell_h: u16, font_px: u16, asc: u16, glass: bool, pad: [2]u16) void {
     const cw: f32 = @floatFromInt(@max(cell_w, 1));
     const ch: f32 = @floatFromInt(@max(cell_h, 1));
     const asc_f: f32 = @floatFromInt(@min(@max(asc, 8), @max(cell_h, 9) - 1));
@@ -132,7 +133,13 @@ pub fn paint(slot: *proto.FrameSlot, views: []const View, cell_w: u16, cell_h: u
             }
         }
         if (v.focus == .keys and rect_n < proto.MAX_RECTS) {
-            slot.rects[rect_n] = .{ .x_px = @floatFromInt(clip_x), .y_px = @floatFromInt(clip_y), .w_px = @floatFromInt(clip_w), .h_px = @floatFromInt(clip_h), .radius_px = 10, .border_w_px = frame_px, .border_rgba = frame_rgba, .z_index = 5 };
+            const px: f32 = @floatFromInt(pad[0]);
+            const py: f32 = @floatFromInt(pad[1]);
+            const left = if (v.x == 0) px else 0;
+            const above = if (v.y == 0) py else 0;
+            const right = if (x1 == scols) px else 0;
+            const below = if (y1 == srows) py else 0;
+            slot.rects[rect_n] = .{ .x_px = @as(f32, @floatFromInt(clip_x)) - left, .y_px = @as(f32, @floatFromInt(clip_y)) - above, .w_px = @as(f32, @floatFromInt(clip_w)) + left + right, .h_px = @as(f32, @floatFromInt(clip_h)) + above + below, .radius_px = 10, .border_w_px = frame_px, .border_rgba = frame_rgba, .z_index = 5 };
             rect_n += 1;
         }
         for (o.textsSlice()) |t| {
