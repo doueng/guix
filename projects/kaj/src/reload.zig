@@ -10,6 +10,7 @@ const limits = @import("limits");
 const tabs = @import("tabs_malm");
 const vt = @import("vt_malm");
 const vt_pane = @import("vt_pane.zig");
+const ctl_args = @import("ctl_args.zig");
 const scrollback = @import("scrollback.zig");
 const osc7577 = @import("osc7577.zig");
 const lifecycle = @import("lifecycle_core_malm");
@@ -187,6 +188,13 @@ pub const ReloadPaneRecord = extern struct {
     alt_cells_count: u32 = 0,
     row_wrapped_len: u32 = 0,
     last_value_len: u32 = 0,
+
+    exit_fd: i32 = -1,
+    closing_by_ms: i64 = 0,
+    app_id_buf: [ctl_args.class_max]u8 = @splat(0),
+    app_id_len: u32 = 0,
+    standalone: u8 = 0,
+    _pad2: [3]u8 = @splat(0),
 };
 
 pub const ReloadResult = struct {
@@ -247,6 +255,7 @@ pub fn setFdsCloexec(listen_fd: i32, lock_fd: i32, panes: []const vt_pane.Pane, 
         setCloexec(p.input_fd, enable);
         setCloexec(p.vt_slab_fd, enable);
         setCloexec(p.vt_wake_fd, enable);
+        setCloexec(p.exit_fd, enable);
     }
 }
 
@@ -352,6 +361,11 @@ pub fn serializeToMemfd(
             .alt_cells_count = @intCast(p.alt_cells.len),
             .row_wrapped_len = @intCast(p.row_wrapped.len),
             .last_value_len = @intCast(val_len),
+            .exit_fd = p.exit_fd,
+            .closing_by_ms = p.closing_by_ms,
+            .app_id_buf = p.app_id_buf,
+            .app_id_len = @intCast(p.app_id_len),
+            .standalone = @intFromBool(p.standalone),
         };
         try writeAllFd(fd, std.mem.asBytes(&rec));
 
@@ -469,6 +483,11 @@ pub fn deserializeFromFd(
             .title_buf = rec.title_buf,
             .cwd_buf = rec.cwd_buf,
             .osc7577_token = rec.osc7577_token,
+            .exit_fd = rec.exit_fd,
+            .closing_by_ms = rec.closing_by_ms,
+            .app_id_buf = rec.app_id_buf,
+            .app_id_len = @min(rec.app_id_len, p.app_id_buf.len),
+            .standalone = rec.standalone != 0,
             .phone_client = .{ .pane_id = @truncate(rec.id) },
             .full_dirty = true,
         };

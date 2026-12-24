@@ -2,6 +2,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
+const ctl_args = @import("ctl_args.zig");
 
 pub const Winsize = extern struct {
     ws_row: u16,
@@ -108,13 +109,38 @@ pub fn nextSenderPid(native_fd: i32) i32 {
     return control.pid;
 }
 
+/// NUL-terminated copies of a child's argv and environment, made before the fork.
+const ZText = struct {
+    buf: [16384]u8 = undefined,
+    n: usize = 0,
+
+    fn dup(self: *ZText, s: []const u8) error{ArgvTooLong}![*:0]const u8 {
+        if (self.buf.len - self.n <= s.len) return error.ArgvTooLong;
+        const at = self.buf[self.n..];
+        @memcpy(at[0..s.len], s);
+        at[s.len] = 0;
+        self.n += s.len + 1;
+        return at[0..s.len :0].ptr;
+    }
+};
+
+/// Whether one of `pairs` sets the variable that `pair` does.
+fn setsKey(pairs: []const []const u8, pair: []const u8) bool {
+    const key = ctl_args.envKey(pair);
+    for (pairs) |p| if (std.mem.eql(u8, ctl_args.envKey(p), key)) return true;
+    return false;
+}
+
 /// Spawn a child process attached to a fresh PTY.
-/// `argv` slices (0..3): if empty, defaults to `skal`, falling back to `$SHELL`, then `/bin/sh`.
+/// An empty `argv_in`, or a program not on $PATH, gives `skal`, falling back to `$SHELL`, then
+/// `/bin/sh`. `extra_env` pairs (`K=V`, the last of a key wins) replace what the child would
+/// inherit or Kaj would set.
 pub fn spawnPty(
     cols: u16,
     rows: u16,
     cwd: []const u8,
     argv_in: []const []const u8,
+    extra_env: []const []const u8,
     pane_id: u32,
     osc7577_token: []const u8,
 ) !SpawnResult {
@@ -159,21 +185,17 @@ pub fn spawnPty(
 
     // Resolve command & build argv + envp BEFORE fork so child does zero allocations
     var exe_buf: [512]u8 = @splat(0);
-    var arg_storage: [8][512]u8 = @splat(@splat(0));
-    var argv_ptrs: [9]?[*:0]const u8 = @splat(null);
+    var text: ZText = .{};
+    var argv_ptrs: [129]?[*:0]const u8 = @splat(null);
     var argc: usize = 0;
 
     var resolved_exe: ?[*:0]const u8 = null;
     if (argv_in.len > 0 and argv_in[0].len > 0) {
         resolved_exe = resolveExe(argv_in[0], &exe_buf);
         if (resolved_exe != null) {
-            for (argv_in, 0..) |a, i| {
-                if (i >= 8 or a.len >= 512) break;
-                @memcpy(arg_storage[i][0..a.len], a);
-                arg_storage[i][a.len] = 0;
-                argv_ptrs[i] = @ptrCast(&arg_storage[i]);
-                argc += 1;
-            }
+            if (argv_in.len >= argv_ptrs.len) return error.ArgvTooLong;
+            for (argv_in, 0..) |a, i| argv_ptrs[i] = try text.dup(a);
+            argc = argv_in.len;
         }
     }
     if (resolved_exe == null) {
@@ -191,16 +213,19 @@ pub fn spawnPty(
     argv_ptrs[argc] = null;
 
     // Build environment array (inheriting current environ minus overridden keys)
-    var env_ptrs: [256]?[*:0]const u8 = @splat(null);
+    var env_ptrs: [512]?[*:0]const u8 = @splat(null);
     var env_n: usize = 0;
+    // Kaj sets six of its own.
+    if (extra_env.len > env_ptrs.len / 4) return error.ArgvTooLong;
+    const inherit_max = env_ptrs.len - extra_env.len - 8;
     const overrides = [_][]const u8{
         "TERM=", "COLORTERM=", "TERM_PROGRAM=", "KAJ_PANE=", "OSC7577_TOKEN=",
         "SGTG2_SOCKET=", "KAJ_NATIVE_FD=", "KAJ_PROFILE=",
     };
     for (sys.environ()) |ep| {
-        if (env_n >= 245) break;
+        if (env_n >= inherit_max) break;
         const s = std.mem.sliceTo(ep, 0);
-        var skip = false;
+        var skip = setsKey(extra_env, s);
         for (overrides) |ov| {
             if (std.mem.startsWith(u8, s, ov)) {
                 skip = true;
@@ -224,12 +249,16 @@ pub fn spawnPty(
     const native_env = std.fmt.bufPrint(&native_env_buf, "KAJ_NATIVE_FD={d}", .{child_native_fd}) catch "KAJ_NATIVE_FD=";
     native_env_buf[native_env.len] = 0;
 
-    env_ptrs[env_n] = "TERM=xterm-256color";
-    env_n += 1;
-    env_ptrs[env_n] = "COLORTERM=truecolor";
-    env_n += 1;
-    env_ptrs[env_n] = "TERM_PROGRAM=kaj";
-    env_n += 1;
+    for ([_][:0]const u8{ "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=kaj" }) |s| {
+        if (setsKey(extra_env, s)) continue;
+        env_ptrs[env_n] = s;
+        env_n += 1;
+    }
+    for (extra_env, 0..) |pair, i| {
+        if (setsKey(extra_env[i + 1 ..], pair)) continue;
+        env_ptrs[env_n] = try text.dup(pair);
+        env_n += 1;
+    }
     env_ptrs[env_n] = @ptrCast(&pane_env_buf);
     env_n += 1;
     env_ptrs[env_n] = @ptrCast(&native_env_buf);
@@ -313,15 +342,26 @@ pub fn writeAll(master_fd: i32, bytes: []const u8) void {
     }
 }
 
-/// Returns true if the child process has exited (non-blocking wait4).
-pub fn pollExited(pid: i32) bool {
-    if (pid <= 0) return false;
+/// `reap`'s answer for a child something else reaped, so its status is lost.
+pub const exit_unknown: u8 = 255;
+
+/// Reaps `pid` if it has ended (non-blocking wait4): its exit code, or 128 + the signal
+/// that killed it.
+pub fn reap(pid: i32) ?u8 {
+    if (pid <= 0) return null;
     var status: i32 = 0;
     const rc = linux.wait4(pid, &status, linux.W.NOHANG, null);
     const s: isize = @bitCast(rc);
-    if (s == pid) return true;
-    if (s < 0 and linux.errno(rc) == .CHILD) return true;
-    return false;
+    if (s == pid) {
+        const st: u32 = @bitCast(status);
+        return if (linux.W.IFEXITED(st)) linux.W.EXITSTATUS(st) else @intCast(128 + (st & 0x7f));
+    }
+    if (s < 0 and linux.errno(rc) == .CHILD) return exit_unknown;
+    return null;
+}
+
+pub fn pollExited(pid: i32) bool {
+    return reap(pid) != null;
 }
 
 pub fn sendHup(pid: i32) void {

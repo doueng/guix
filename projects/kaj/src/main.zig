@@ -19,6 +19,7 @@ const checkpoint = @import("checkpoint.zig");
 const hints = @import("hints.zig");
 const phone = @import("phone.zig");
 const pty = @import("pty.zig");
+const ctl_args = @import("ctl_args.zig");
 const wayland = @import("wayland.zig");
 const segel_ipc = @import("segel_ipc.zig");
 const osc7577 = @import("osc7577.zig");
@@ -183,6 +184,9 @@ pub const CtlClient = struct {
 };
 const ctl_clients_max = 16;
 const ctl_request_ms = 30_000;
+/// A program told to hang up may still be saving its state; after this it is killed, so a
+/// `window.new --wait` caller always gets its answer.
+const hangup_grace_ms = 10_000;
 /// With a reload pending they get this long: `kaj reload` gives up on the daemon after 10 s.
 const ctl_reload_ms = 5_000;
 
@@ -232,7 +236,8 @@ pub const Daemon = struct {
     reload_target_len: usize = 0,
     wl_retry_ms: i64 = 0,
 
-    fn init(gpa: std.mem.Allocator) !Daemon {
+    /// `default_tab`: open a shell when the checkpoint restored no tab.
+    fn init(gpa: std.mem.Allocator, default_tab: bool) !Daemon {
         var d: Daemon = .{ .gpa = gpa };
         d.next_pane_id = profile.firstPaneId(profile.name());
         const rdir = runtimeDir(&d.rdir_buf);
@@ -288,8 +293,8 @@ pub const Daemon = struct {
 
         // Restore saved tabs from checkpoint.edn if present, otherwise open 1 default shell pane
         const restored = d.restoreFromCheckpoint();
-        if (restored == 0) {
-            _ = try d.createPane(120, 40, "", &.{}, null);
+        if (restored == 0 and default_tab) {
+            _ = try d.createPane(120, 40, "", &.{}, &.{}, null);
         }
         const focus_on_start = if (sys.getenv("KAJ_FOCUS")) |v| std.mem.eql(u8, v, "1") else false;
         d.publishWindowsAndScheduleReconcile(focus_on_start);
@@ -323,7 +328,8 @@ pub const Daemon = struct {
         d.listen_fd = res.listen_fd;
         d.lock_fd = res.lock_fd;
         d.next_pane_id = res.next_pane_id;
-        d.refocus_pane = res.focused_pane_id;
+        // A tab reconcile is what ends the refocus, and without tabs none is sent.
+        d.refocus_pane = if (d.strip.count > 0) res.focused_pane_id else 0;
         d.life = lifecycle.session_new(wantsWayland(), res.generation);
         _ = d.connectDesktop();
         d.segel = segel_ipc.SegelIpc.init();
@@ -336,14 +342,15 @@ pub const Daemon = struct {
     /// exec-reload, and after segel restarts under panes whose shells kept running.
     fn attachAllPanes(self: *Daemon) void {
         const t_ms = nowMs();
-        for (&self.panes) |*p| {
-            if (!p.used) continue;
+        // Standalone windows map last, so they end up in front and focused, as they were.
+        for ([_]bool{ false, true }) |standalone| for (&self.panes) |*p| {
+            if (!p.used or p.standalone != standalone or p.closing_by_ms != 0) continue;
             p.wl_surface_id = 0;
             p.full_dirty = true;
             if (p.mode == .pty_vt) _ = p.publishIfDue(t_ms);
             _ = self.segel.attachPaneWithInput(p.id, 0, p.slab_fd, p.wake_fd, p.input_fd);
             if (self.wl) |*wl| {
-                if (wl.createWindow(p.id, p.title())) |surf_id| {
+                if (wl.createWindow(p.id, p.title(), windowKind(p))) |surf_id| {
                     p.wl_surface_id = surf_id;
                     wl.syncPaneKeyMode(p.id, p.kittyKbFlags(), p.mode_app_cursor);
                     wl.syncPaneMouseMode(p.id, p.modeMouseTrack());
@@ -351,7 +358,23 @@ pub const Daemon = struct {
                     wl.reassertTag(p.id);
                 }
             }
-        }
+        };
+    }
+
+    fn windowKind(p: *const vt_pane.Pane) wayland.WindowKind {
+        return if (p.standalone) .{ .standalone = p.appId() } else .grouped;
+    }
+
+    /// Show a pane just made: a first blank frame, its slab at segel, then its window.
+    fn mapPane(self: *Daemon, p: *vt_pane.Pane) void {
+        _ = p.publishIfDue(nowMs());
+        // The slab goes first, so segel binds it on the window's first set_tag.
+        _ = self.segel.attachPane(p.id, 0, p.slab_fd, p.wake_fd);
+        const wl = &(self.wl orelse return);
+        const surf_id = wl.createWindow(p.id, p.title(), windowKind(p)) orelse return;
+        p.wl_surface_id = surf_id;
+        _ = self.segel.attachPane(p.id, surf_id, p.slab_fd, p.wake_fd);
+        wl.reassertTag(p.id);
     }
 
     /// A segel restart drops kaj's Wayland connection but not its shells. Retry once a
@@ -488,6 +511,7 @@ pub const Daemon = struct {
         }
         for (&self.panes) |*p| {
             if (p.used) {
+                answerExit(p, "{\"ok\":false,\"error\":\"shutdown\"}\n");
                 if (self.wl) |*wl| wl.destroyWindow(p.id);
                 self.segel.detachPane(p.id);
                 p.deinit(self.gpa);
@@ -542,7 +566,7 @@ pub const Daemon = struct {
                 argc = 3;
             }
             const t_opt: ?[]const u8 = if (it.title().len > 0) it.title() else null;
-            const new_id = self.createPane(120, 40, it.cwd(), argv_arr[0..argc], t_opt) catch continue;
+            const new_id = self.createPane(120, 40, it.cwd(), argv_arr[0..argc], &.{}, t_opt) catch continue;
             if (self.findPane(new_id)) |np| np.resume_rec = seed;
             opened += 1;
         }
@@ -559,7 +583,7 @@ pub const Daemon = struct {
         return false;
     }
 
-    fn createPane(self: *Daemon, cols: u16, rows: u16, cwd: []const u8, argv: []const []const u8, initial_title: ?[]const u8) !u32 {
+    fn createPane(self: *Daemon, cols: u16, rows: u16, cwd: []const u8, argv: []const []const u8, extra_env: []const []const u8, initial_title: ?[]const u8) !u32 {
         for (&self.panes) |*p| {
             if (!p.used) {
                 const id = self.next_pane_id;
@@ -571,24 +595,8 @@ pub const Daemon = struct {
                     p.explicit_title = false;
                 }
                 // Spawn real shell/program on a POSIX PTY
-                p.spawnPty(cwd, argv) catch {};
-
-                // Publish initial blank frame so SGTG v2 slab is immediately ready
-                _ = p.publishIfDue(nowMs());
-
-                // Attach SGTG v2 slab BEFORE Wayland window maps so segel binds on first set_tag
-                _ = self.segel.attachPane(id, 0, p.slab_fd, p.wake_fd);
-
-                // Create desktop Wayland window (if compositor is connected)
-                if (self.wl) |*wl| {
-                    if (wl.createWindow(id, p.title())) |surf_id| {
-                        p.wl_surface_id = surf_id;
-                        // Re-attach with wl_surface_id and reassert tag for belt-and-suspenders binding
-                        _ = self.segel.attachPane(id, surf_id, p.slab_fd, p.wake_fd);
-                        wl.reassertTag(id);
-                    }
-                }
-
+                p.spawnPty(cwd, argv, extra_env) catch {};
+                self.mapPane(p);
                 _ = tabs.strip_open(&self.strip, id, p.closeGuard());
                 self.publishWindowsAndScheduleReconcile(true);
                 return id;
@@ -618,6 +626,8 @@ pub const Daemon = struct {
     fn createPairPane(self: *Daemon, owner_id: u32, rows_in: u16, argv: []const []const u8) !u32 {
         const owner = self.findPane(owner_id) orelse return error.NoOwnerPane;
         if (owner.pair_owner_id != 0) return error.NestedPairNotAllowed;
+        // Only a tab's layout places a pair below its owner.
+        if (owner.standalone) return error.StandaloneOwner;
         const init_cols = owner.cols;
         const cwd = owner.cwd_buf[0..owner.cwd_len];
         const rows: u16 = std.math.clamp(rows_in, 2, 64);
@@ -637,21 +647,80 @@ pub const Daemon = struct {
                 p.pair_rows = rows;
                 p.setTitle("tern-pair");
                 p.explicit_title = true;
-                p.spawnPty(cwd, argv) catch {};
-                _ = p.publishIfDue(nowMs());
-                _ = self.segel.attachPane(id, 0, p.slab_fd, p.wake_fd);
-                if (self.wl) |*wl| {
-                    if (wl.createWindow(id, p.title())) |surf_id| {
-                        p.wl_surface_id = surf_id;
-                        _ = self.segel.attachPane(id, surf_id, p.slab_fd, p.wake_fd);
-                        wl.reassertTag(id);
-                    }
-                }
+                p.spawnPty(cwd, argv, &.{}) catch {};
+                self.mapPane(p);
                 self.publishWindowsAndScheduleReconcile(false);
                 return id;
             }
         }
         return error.TooManyPanes;
+    }
+
+    /// `window.new`: a pane with a window of its own and no tab.
+    fn openStandalone(self: *Daemon, cwd: []const u8, launch: *const ctl_args.Launch) !*vt_pane.Pane {
+        const p = for (&self.panes) |*p| {
+            if (!p.used) break p;
+        } else return error.TooManyPanes;
+        errdefer p.deinit(self.gpa);
+        try p.initPtyVt(self.gpa, self.next_pane_id, 120, 40);
+        self.next_pane_id += 1;
+        p.enableScrollback(self.gpa);
+        p.standalone = true;
+        p.app_id_len = launch.class.len;
+        @memcpy(p.app_id_buf[0..launch.class.len], launch.class);
+        if (launch.title.len > 0) p.setTitle(launch.title);
+        try p.spawnPty(cwd, launch.argv, launch.env());
+        self.mapPane(p);
+        return p;
+    }
+
+    /// Take the window away and tell the program to hang up. The pane stays until its
+    /// program is reaped, for the exit code a `--wait` caller is owed.
+    fn closeStandalone(self: *Daemon, p: *vt_pane.Pane, t_ms: i64) void {
+        if (p.closing_by_ms != 0) return;
+        if (self.wl) |*wl| wl.destroyWindow(p.id);
+        self.segel.detachPane(p.id);
+        p.wl_surface_id = 0;
+        pty.sendHup(p.pid);
+        p.closing_by_ms = t_ms + hangup_grace_ms;
+    }
+
+    fn answerExit(p: *vt_pane.Pane, reply: []const u8) void {
+        if (p.exit_fd < 0) return;
+        _ = linux.write(p.exit_fd, reply.ptr, reply.len);
+        _ = linux.close(p.exit_fd);
+        p.exit_fd = -1;
+    }
+
+    /// Drop each standalone pane whose program has ended, and kill the ones that ignored
+    /// a hangup for too long.
+    pub fn reapStandalone(self: *Daemon, t_ms: i64) void {
+        for (&self.panes) |*p| {
+            if (!p.used or !p.standalone) continue;
+            if (!p.pollExited()) {
+                if (p.closing_by_ms != 0 and t_ms >= p.closing_by_ms) _ = linux.kill(p.pid, linux.SIG.KILL);
+                continue;
+            }
+            // Its last output may still wait in the PTY, with an OSC 52 copy in it.
+            var eof = false;
+            _ = p.drainPty(t_ms, &eof);
+            self.publishCopied(p);
+            var buf: [80]u8 = undefined;
+            answerExit(p, std.fmt.bufPrint(&buf, "{{\"ok\":true,\"pane_id\":{d},\"exit\":{d}}}\n", .{ p.id, p.exit_code.? }) catch unreachable);
+            if (self.wl) |*wl| wl.destroyWindow(p.id);
+            self.segel.detachPane(p.id);
+            // Reaped: the number may already be another process's.
+            p.pid = -1;
+            p.deinit(self.gpa);
+        }
+    }
+
+    /// Put what `p`'s program copied with OSC 52 on the clipboard.
+    fn publishCopied(self: *Daemon, p: *vt_pane.Pane) void {
+        const text = p.copied orelse return;
+        p.copied = null;
+        defer self.gpa.free(text);
+        _ = pty.writeClipboard(&self.copy, text);
     }
 
     fn closePaneByIndex(self: *Daemon, tab_idx: usize, force: bool) bool {
@@ -696,7 +765,7 @@ pub const Daemon = struct {
 
         const cwd = src.cwd_buf[0..src.cwd_len];
         const argv = edit_scrollback.argv(path);
-        const id = self.createPane(src.cols, src.rows, cwd, &argv, "scrollback") catch |e| {
+        const id = self.createPane(src.cols, src.rows, cwd, &argv, &.{}, "scrollback") catch |e| {
             var z: [path_buf.len + 1]u8 = @splat(0);
             @memcpy(z[0..path.len], path);
             _ = linux.unlink(@ptrCast(&z));
@@ -785,7 +854,7 @@ pub const Daemon = struct {
         var panes_n: usize = 0;
         var published: usize = 0;
         for (&self.panes) |*p| {
-            if (!p.used) continue;
+            if (!p.used or p.closing_by_ms != 0) continue;
             panes_n += 1;
             p.full_dirty = true;
             if (p.publishIfDue(t_ms) != null) published += 1;
@@ -915,17 +984,11 @@ pub const Daemon = struct {
                             // Re-attach + reassert tag on first map so segel binds reliably
                             _ = self.segel.attachPaneWithInput(p.id, p.wl_surface_id, p.slab_fd, p.wake_fd, p.input_fd);
                             wl.reassertTag(p.id);
-                            self.publishWindowsAndScheduleReconcile(self.life.reconcile_raise);
+                            if (!p.standalone) self.publishWindowsAndScheduleReconcile(self.life.reconcile_raise);
                         }
                     }
                 },
-                .close => |cl| {
-                    if (self.findTabIndex(cl.pane_id)) |idx| {
-                        _ = self.closePaneByIndex(idx, true);
-                    } else {
-                        _ = self.destroyPairPane(cl.pane_id);
-                    }
-                },
+                .close => |cl| self.dropPane(cl.pane_id),
                 .tags_synced => self.publishWindowsAndScheduleReconcile(self.life.reconcile_raise),
                 .focus => |f| {
                     // During reload (refocus_pane != 0), segel transiently focuses each
@@ -976,6 +1039,7 @@ pub const Daemon = struct {
                     }
                 },
                 .action => |act| {
+                    const alone: ?*vt_pane.Pane = if (self.findPane(act.pane_id)) |p| (if (p.standalone) p else null) else null;
                     switch (act.kind) {
                         .copy => {
                             if (self.findPane(act.pane_id)) |p| if (!p.pushNativeCopy()) {
@@ -991,21 +1055,25 @@ pub const Daemon = struct {
                                 if (n > 0) p.pasteInput(clip[0..n]);
                             }
                         },
-                        .tab_new => {
+                        // A standalone window has no tabs: its keys leave the strip, whose
+                        // windows are elsewhere, alone.
+                        .tab_new => if (alone == null) {
                             var cwd: []const u8 = "";
                             if (self.findPane(act.pane_id)) |p| cwd = p.cwd_buf[0..p.cwd_len];
-                            _ = self.createPane(120, 40, cwd, &.{}, null) catch {};
+                            _ = self.createPane(120, 40, cwd, &.{}, &.{}, null) catch {};
                         },
                         .tab_close => {
                             if (self.findTabIndex(act.pane_id)) |idx| {
                                 _ = self.closePaneByIndex(idx, false);
+                            } else if (alone) |p| {
+                                if (p.closeGuard() == 0) self.closeStandalone(p, nowMs());
                             }
                         },
-                        .tab_prev => {
+                        .tab_prev => if (alone == null) {
                             self.strip.active = tabs.prev_tab_index(self.strip.count, self.strip.active);
                             self.reconcileNow(true);
                         },
-                        .tab_next => {
+                        .tab_next => if (alone == null) {
                             self.strip.active = tabs.next_tab_index(self.strip.count, self.strip.active);
                             self.reconcileNow(true);
                         },
@@ -1013,6 +1081,41 @@ pub const Daemon = struct {
                 },
             }
         }
+    }
+
+    /// Close pane `id` for good, whichever kind it is.
+    fn dropPane(self: *Daemon, id: u32) void {
+        if (self.findTabIndex(id)) |idx| {
+            _ = self.closePaneByIndex(idx, true);
+        } else if (self.findPane(id)) |p| {
+            if (p.standalone) self.closeStandalone(p, nowMs()) else _ = self.destroyPairPane(id);
+        }
+    }
+
+    fn activeCwd(self: *Daemon) []const u8 {
+        const p = self.findPane(self.activePaneId() orelse return "") orelse return "";
+        return p.cwd_buf[0..p.cwd_len];
+    }
+
+    /// The program is there to run, so a typo is an error and not a default shell.
+    fn launchable(launch: *const ctl_args.Launch) bool {
+        var exe: [512]u8 = undefined;
+        return launch.argv.len == 0 or pty.resolveExe(launch.argv[0], &exe) != null;
+    }
+
+    fn windowNew(self: *Daemon, c: *CtlClient, args: []const u8, reply_buf: []u8) void {
+        var store: [ctl_rx_cap]u8 = undefined;
+        var toks: [ctl_args.tokens_max][]const u8 = undefined;
+        const tokens = ctl_args.decode(args, &store, &toks) catch |e| return self.queueCtlReply(c, ctl_args.errorReply(e));
+        const launch = ctl_args.parseLaunch(.window, tokens) catch |e| return self.queueCtlReply(c, ctl_args.errorReply(e));
+        if (!launchable(&launch)) return self.queueCtlReply(c, "{\"ok\":false,\"error\":\"no-exe\"}\n");
+        const p = self.openStandalone(self.activeCwd(), &launch) catch |e|
+            return self.queueCtlReply(c, if (e == error.TooManyPanes) "{\"ok\":false,\"error\":\"limit\"}\n" else "{\"ok\":false,\"error\":\"spawn\"}\n");
+        if (launch.wait) {
+            p.exit_fd = c.fd;
+            return c.detachFd(self.gpa);
+        }
+        self.queueCtlReply(c, std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d}}}\n", .{p.id}) catch unreachable);
     }
 
     pub fn handleCtlCommand(self: *Daemon, cmd: []const u8, reply_buf: []u8) []const u8 {
@@ -1057,14 +1160,31 @@ pub const Daemon = struct {
                     cols, rows, mode, guard, st, sb_count, scroll_offset, pair_id, pair_rows, pair_focus,
                 }) catch {};
             }
+            w.writeAll("],\"windows\":[") catch {};
+            var windows_n: usize = 0;
+            for (&self.panes) |*p| {
+                if (!p.used or !p.standalone or p.closing_by_ms != 0) continue;
+                if (windows_n > 0) w.writeByte(',') catch {};
+                windows_n += 1;
+                w.print("{{\"id\":{d},\"tag\":\"kaj-pane-{d}\",\"class\":\"", .{ p.id, p.id }) catch {};
+                var app_buf: [48]u8 = undefined;
+                writeJsonEscaped(&w, if (p.app_id_len > 0) p.appId() else profile.appId(&app_buf, profile.name())) catch {};
+                w.writeAll("\",\"title\":\"") catch {};
+                writeJsonEscaped(&w, p.title()) catch {};
+                w.print("\",\"mode\":\"{s}\"}}", .{@tagName(p.mode)}) catch {};
+            }
             w.writeAll("]}\n") catch {};
             return w.written();
-        } else if (std.mem.eql(u8, trimmed, "tab.new") or std.mem.eql(u8, trimmed, "mx.tab.new") or std.mem.eql(u8, trimmed, "mx.leader.t_n")) {
-            var cwd: []const u8 = "";
-            if (self.activePaneId()) |aid| {
-                if (self.findPane(aid)) |p| cwd = p.cwd_buf[0..p.cwd_len];
-            }
-            const id = self.createPane(120, 40, cwd, &.{}, null) catch return "{\"ok\":false,\"error\":\"limit\"}\n";
+        } else if (std.mem.eql(u8, trimmed, "mx.tab.new") or std.mem.eql(u8, trimmed, "mx.leader.t_n")) {
+            return self.handleCtlCommand("tab.new", reply_buf);
+        } else if (ctl_args.after(trimmed, "tab.new")) |args| {
+            var store: [ctl_rx_cap]u8 = undefined;
+            if (args.len > store.len) return "{\"ok\":false,\"error\":\"request-too-large\"}\n";
+            var toks: [ctl_args.tokens_max][]const u8 = undefined;
+            const tokens = ctl_args.decode(args, &store, &toks) catch |e| return ctl_args.errorReply(e);
+            const launch = ctl_args.parseLaunch(.tab, tokens) catch |e| return ctl_args.errorReply(e);
+            if (!launchable(&launch)) return "{\"ok\":false,\"error\":\"no-exe\"}\n";
+            const id = self.createPane(120, 40, self.activeCwd(), launch.argv, launch.env(), null) catch return "{\"ok\":false,\"error\":\"limit\"}\n";
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"active\":{d}}}\n", .{ id, self.strip.active }) catch "{\"ok\":true}\n";
         } else if (std.mem.startsWith(u8, trimmed, "tab.close ")) {
             const rest = std.mem.trim(u8, trimmed["tab.close ".len..], " \t");
@@ -1119,7 +1239,7 @@ pub const Daemon = struct {
             return "{\"ok\":false,\"error\":\"no-active-pane\"}\n";
         } else if (std.mem.eql(u8, trimmed, "focus")) {
             if (self.strip.count == 0) {
-                _ = self.createPane(120, 40, "", &.{}, null) catch return "{\"ok\":false}\n";
+                _ = self.createPane(120, 40, "", &.{}, &.{}, null) catch return "{\"ok\":false}\n";
             }
             self.reconcileNow(true);
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"active\":{d}}}\n", .{self.strip.active}) catch "{\"ok\":true}\n";
@@ -1135,7 +1255,7 @@ pub const Daemon = struct {
                 trimmed["mx.tab.select_".len..];
             const slot = std.fmt.parseInt(usize, std.mem.trim(u8, num_s, " \t"), 10) catch 0;
             if (self.strip.count == 0) {
-                _ = self.createPane(120, 40, "", &.{}, null) catch {};
+                _ = self.createPane(120, 40, "", &.{}, &.{}, null) catch {};
             }
             const idx = tabs.select_slot_index(self.strip.count, slot);
             if (idx < self.strip.count) self.strip.active = idx;
@@ -1615,6 +1735,8 @@ pub const Daemon = struct {
                 return;
             }
             self.queueCtlReply(c, "{\"ok\":false,\"error\":\"sub-failed\"}\n");
+        } else if (ctl_args.after(req, "window.new")) |args| {
+            self.windowNew(c, args, reply_buf);
         } else {
             const reply = self.handleCtlCommand(raw_req, reply_buf);
             self.queueCtlReply(c, reply);
@@ -1757,7 +1879,7 @@ pub const Daemon = struct {
             // Active pane PTY master fds
             const pty_start = nfds;
             for (&self.panes, 0..) |*p, pi| {
-                if (p.used and p.pty_master_fd >= 0 and nfds < pfds.len) {
+                if (p.used and p.pty_master_fd >= 0 and !p.pty_hung_up and nfds < pfds.len) {
                     pfds[nfds] = .{ .fd = p.pty_master_fd, .events = linux.POLL.IN, .revents = 0 };
                     pfd_idx[nfds] = pi;
                     nfds += 1;
@@ -1822,12 +1944,18 @@ pub const Daemon = struct {
                 if (!p.used) continue;
                 var eof = false;
                 _ = p.drainPty(t_ms, &eof);
+                self.publishCopied(p);
                 p.flushPendingImages(&self.segel);
                 if (self.wl) |*wl| {
                     wl.syncPaneKeyMode(p.id, p.kittyKbFlags(), p.mode_app_cursor);
                     wl.syncPaneMouseMode(p.id, p.modeMouseTrack());
                 }
                 _ = p.publishIfDue(t_ms);
+                if (p.standalone) {
+                    // Its window lasts as long as its program, which reapStandalone watches.
+                    p.pty_hung_up = eof;
+                    continue;
+                }
                 if (eof or (rev & linux.POLL.HUP) != 0) {
                     if (p.pollExited() or eof) {
                         closed_panes[closed_n] = p.id;
@@ -1845,13 +1973,8 @@ pub const Daemon = struct {
                 _ = p.handleNativeControl(self.gpa, &self.segel, sdir, t_ms);
             }
 
-            for (closed_panes[0..closed_n]) |pid| {
-                if (self.findTabIndex(pid)) |idx| {
-                    _ = self.closePaneByIndex(idx, true);
-                } else {
-                    _ = self.destroyPairPane(pid);
-                }
-            }
+            for (closed_panes[0..closed_n]) |pid| self.dropPane(pid);
+            self.reapStandalone(t_ms);
 
             // 3. Flush DEC 2026 timed-out publishes & stream binary deltas to phone subscribers
             for (&self.panes) |*p| if (p.used) {
@@ -1920,24 +2043,18 @@ pub const Daemon = struct {
                 var dead_ids: [limits.panes_max]u32 = undefined;
                 var dead_n: usize = 0;
                 for (&self.panes) |*p| {
-                    if (!p.used) continue;
-                    if (p.pollExited()) {
+                    if (!p.used or p.closing_by_ms != 0) continue;
+                    if (!p.standalone and p.pollExited()) {
                         dead_ids[dead_n] = p.id;
                         dead_n += 1;
                         continue;
                     }
                     if (p.refreshProcessMeta()) {
-                        any_title_changed = true;
+                        if (!p.standalone) any_title_changed = true;
                         if (self.wl) |*wl| wl.setTitle(p.id, p.title());
                     }
                 }
-                for (dead_ids[0..dead_n]) |pid| {
-                    if (self.findTabIndex(pid)) |idx| {
-                        _ = self.closePaneByIndex(idx, true);
-                    } else {
-                        _ = self.destroyPairPane(pid);
-                    }
-                }
+                for (dead_ids[0..dead_n]) |pid| self.dropPane(pid);
                 if (any_title_changed) {
                     self.publishWindowsAndScheduleReconcile(false);
                 }
@@ -2236,7 +2353,7 @@ pub fn main(init: std.process.Init) !void {
     const gpa = std.heap.smp_allocator;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help") or std.mem.eql(u8, args[1], "-h")) {
-        const usage = "kaj: Zig/Malm SGTG v2 session multiplexer\nUsage: kaj server [--exec-reload <fd> [--fallback <exe>]] | kaj reload | kaj reload-abi | kaj status | kaj ctl <cmd>\n";
+        const usage = "kaj: Zig/Malm SGTG v2 session multiplexer\nUsage: kaj server [--empty | --exec-reload <fd> [--fallback <exe>]] | kaj reload | kaj reload-abi | kaj status | kaj ctl <cmd>\n";
         _ = linux.write(1, usage.ptr, usage.len);
         return;
     }
@@ -2247,7 +2364,7 @@ pub fn main(init: std.process.Init) !void {
                 if (args.len >= 6 and std.mem.eql(u8, args[4], "--fallback")) handBack(args[5], args[3], err);
                 return err;
             };
-        } else Daemon.init(gpa) catch |err| switch (err) {
+        } else Daemon.init(gpa, !(args.len >= 3 and std.mem.eql(u8, args[2], "--empty"))) catch |err| switch (err) {
             error.AlreadyRunning => {
                 var pid_buf: [32]u8 = undefined;
                 say("kaj: already running (pid {s})\n", .{runningPid(&pid_buf)});
@@ -2271,8 +2388,16 @@ pub fn main(init: std.process.Init) !void {
             _ = linux.write(1, msg.ptr, msg.len);
         };
     } else if (std.mem.eql(u8, args[1], "ctl") and args.len >= 3) {
-        var buf: [8192]u8 = undefined;
+        var buf: [ctl_rx_cap]u8 = undefined;
         var pos: usize = 0;
+        if (ctl_args.framed(args[2])) {
+            const line = ctl_args.encode(args[2..], buf[0 .. buf.len - 1]) catch {
+                say("{{\"ok\":false,\"error\":\"request-too-large\"}}\n", .{});
+                std.process.exit(1);
+            };
+            buf[line.len] = '\n';
+            return sendCtl(buf[0 .. line.len + 1]);
+        }
         for (args[2..], 0..) |a, i| {
             if (i > 0 and pos < buf.len) {
                 buf[pos] = ' ';

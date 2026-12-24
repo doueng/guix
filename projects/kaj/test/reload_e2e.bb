@@ -11,6 +11,7 @@
 ;;   4. Hand back: a build that passes the probe but still refuses the state after exec
 ;;      gives it back to the build that wrote it, with the same pid, shells and scrollback.
 ;;
+;;   4b. A `window.new --wait` caller hears its program's exit code across the handoffs.
 ;;   5. The server lock goes with the daemon: held in every build it runs, by no shell.
 ;;
 ;; Usage: KAJ_BIN=zig-out/bin/kaj snabb test/reload_e2e.bb
@@ -96,6 +97,12 @@
         _ (await-text p2 "only-in-2-p2")
         sh1 (shell-pid p1 "before1")
         sh2 (shell-pid p2 "before2")
+        waiter (future (ctl "window.new" "--class" "dev.test.Kept" "--title" "kept window" "--wait" "--"
+                            "/bin/sh" "-c" "echo win-$((1+1))-up; read x; exit 37"))
+        ;; Pane ids count up, so the window's is the one after the last tab's.
+        win (inc p2)
+        ;; Asked again until the pane is there to wait on.
+        _ (some identity (repeatedly 200 #(await-text win "win-2-up")))
         before (status)
         text1 (read-pane p1)
         text2 (read-pane p2)
@@ -132,6 +139,8 @@
       (gate! (= [daemon-pid] (lock-held-by)) "the daemon still holds kaj.lock")
       (gate! (= new-kaj (str (fs/read-link (str "/proc/" daemon-pid "/exe")))) "the daemon's /proc exe is the new build")
       (gate! (= (mapv :id (:tabs before)) (mapv :id (:tabs after))) "tabs keep their ids and order")
+      (gate! (and (= [[win "dev.test.Kept" "kept window"]] (mapv (juxt :id :class :title) (:windows after))) (not (realized? waiter)))
+             (str "the standalone window is kept, and its caller still waits: " (:windows after)))
       (gate! (= (mapv :sb_count (:tabs before)) (mapv :sb_count (:tabs after))) "scrollback line counts are unchanged")
       (gate! (= text1 (read-pane p1)) "pane 1 screen and scrollback read back unchanged")
       (gate! (= text2 (read-pane p2)) "pane 2 screen and scrollback read back unchanged"))
@@ -197,7 +206,9 @@
       (.close ch) (.close rch)
       (gate! (= new-kaj (:exe late)) "a client connected before the reload gets its answer from the build that accepted it")
       (await-line server-log #"kaj: listening" hang-ms :after m)
-      (gate! (= next-kaj (:exe (status))) "the reload goes ahead once that client is served")))
+      (gate! (= next-kaj (:exe (status))) "the reload goes ahead once that client is served"))
+    (ctl "input" (str win) (b64 "\r"))
+    (gate! (= {:ok true :pane_id win :exit 37} (deref waiter hang-ms nil)) "the --wait caller gets the exit code after every handoff"))
   (catch Exception e
     (gate! false (str "exception: " (ex-message e) " " (ex-data e))))
   (finally

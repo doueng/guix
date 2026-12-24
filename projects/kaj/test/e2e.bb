@@ -13,6 +13,10 @@
 ;;   5b. pane.resize (grid and PTY size) and cursor
 ;;   6. KAJ_PROFILE=drop beside it: own socket, pid and state dir, panes from
 ;;      2^20, KAJ_PROFILE kept from its shells, the main daemon's tabs untouched
+;;   7. tab.new with a command, env and arguments that hold blanks; the tab goes with it
+;;   8. window.new: class, title, --wait's exit code, no tab and no change to windows.edn
+;;   9. OSC 52 from a program reaches wl-copy's stdin; a query reaches nothing
+;;  10. `kaj server --empty` starts without a tab
 ;;
 ;; Usage: KAJ_BIN=zig-out/bin/kaj snabb test/e2e.bb
 (import '[java.net UnixDomainSocketAddress StandardProtocolFamily]
@@ -46,8 +50,13 @@
 (defn b64 [^String s]
   (.encodeToString (Base64/getEncoder) (.getBytes s "UTF-8")))
 
+;; The clipboard's edge: a wl-copy that keeps what Kaj hands it, one file per copy.
+(def clip-dir (str rt "/clips"))
+(def stub-bin (str rt "/bin"))
+
 (defn base-env []
   (-> (into {} (System/getenv))
+      (update "PATH" #(str stub-bin ":" %))
       (dissoc "WAYLAND_DISPLAY" "SEGEL_SOCKET" "SGTG2_SOCKET" "KAJ_SOCKET"
               "KAJ_PANE" "KAJ_NATIVE_FD" "OSC7577_TOKEN"
               "HYPRLAND_INSTANCE_SIGNATURE" "SWAYSOCK" "DBUS_SESSION_BUS_ADDRESS")
@@ -101,6 +110,11 @@
     (zero? (:exit r))))
 
 (fs/create-dirs home-dir)
+(fs/create-dirs clip-dir)
+(fs/create-dirs stub-bin)
+(spit (str stub-bin "/wl-copy")
+      (str "#!/bin/sh\ncat > " clip-dir "/part.$$ && mv " clip-dir "/part.$$ " clip-dir "/copy.$$\n"))
+(fs/set-posix-file-permissions (str stub-bin "/wl-copy") "rwx------")
 (fs/create-dirs (str rt "/config"))
 (fs/create-dirs (str rt "/state"))
 
@@ -269,6 +283,71 @@
         bad (remove round sizes)]
     (gate! (empty? bad) (str "clients that connect first and write later are all answered"
                              (when (seq bad) (str " (not with " (vec bad) " at once; KAJ_PROP_SEED=" seed ")")))))
+
+  ;; 7. A command tab: blanks, quotes and a newline survive the ctl line.
+  (let [before (mapv :id (:tabs (ctl-json "status")))
+        r (ctl-json "tab.new" "--env" "KP_E2E=goto  T12 a\"3" "--" "/bin/sh" "-c"
+                    "printf 'ENV=[%s] ARGC=%s ARG=[%s]\\n' \"$KP_E2E\" $# \"$1\"; read x" "sh" "two  words\nand a line" "")
+        id (:pane_id r)
+        text (wait-pane-contains id "and a line]" hang-ms)]
+    (gate! (and text (str/includes? text "ENV=[goto  T12 a\"3] ARGC=2 ARG=[two  words"))
+           (str "tab.new runs its command with env and arguments whole: " (pr-str text)))
+    (gate! (= (conj before id) (mapv :id (:tabs (ctl-json "status")))) "the command got a tab of its own")
+    (ctl-json "input" (str (first before)) (b64 "echo LEAK=[$KP_E2E]\r"))
+    (gate! (boolean (wait-pane-contains (first before) "LEAK=[]" hang-ms)) "its env pair is not in another pane")
+    (ctl-json "input" (str id) (b64 "\r"))
+    (gate! (boolean (poll-until hang-ms #(= before (mapv :id (:tabs (ctl-json "status"))))))
+           "the tab closes when its command exits")
+    (gate! (= "no-exe" (:error (ctl-json "tab.new" "kaj-e2e-no-such-program"))) "a program that is not there is refused")
+    (gate! (= before (mapv :id (:tabs (ctl-json "status")))) "and opens no tab"))
+
+  ;; 8. A standalone window beside the tabs.
+  (let [edn-file (str rt "/kaj/windows.edn")
+        strip #(select-keys (ctl-json "status") [:active :tabs])
+        before (strip)
+        edn (slurp edn-file)
+        waiter (future (ctl-json "window.new" "--class" "dev.test.Popup" "--title" "varv: warm popup"
+                                 "--env" "KP_E2E=a  b" "--wait" "--" "/bin/sh" "-c" "echo \"WIN=[$KP_E2E]\"; read x; exit 37"))
+        win (poll-until hang-ms #(first (:windows (ctl-json "status"))))]
+    (gate! (= ["dev.test.Popup" "varv: warm popup"] [(:class win) (:title win)]) (str "status lists the window: " win))
+    (gate! (boolean (wait-pane-contains (:id win) "WIN=[a  b]" hang-ms)) "its program runs with the env pair")
+    (gate! (= (mapv :id (:tabs before)) (mapv :id (:tabs (strip)))) "it is no tab")
+    (gate! (= edn (slurp edn-file)) "windows.edn does not name it")
+    (gate! (not (realized? waiter)) "--wait holds the reply while it runs")
+    (ctl-json "input" (str (:id win)) (b64 "\r"))
+    (gate! (= {:ok true :pane_id (:id win) :exit 37} (deref waiter hang-ms nil)) "--wait answers with the exit code")
+    (gate! (= [] (:windows (ctl-json "status"))) "the window is gone")
+    (gate! (= (:active before) (:active (strip))) "the active tab is the one it was")
+    (let [r (ctl-json "window.new" "--" "/bin/sh" "-c" "kill -TERM $$")]
+      (gate! (= #{:ok :pane_id} (set (keys r))) "without --wait the reply comes at once"))
+    (gate! (= 143 (:exit (ctl-json "window.new" "--wait" "/bin/sh" "-c" "kill -TERM $$"))) "a signal's exit is 128 + its number"))
+
+  ;; 9. OSC 52, from programs that end right after they print it.
+  (let [clips #(set (map (comp slurp str) (fs/glob clip-dir "copy.*")))
+        osc (fn [sel payload] (ctl-json "window.new" "--wait" "--" "/bin/sh" "-c" "printf '\\033]52;%s;%s\\007' \"$1\" \"$2\"" "sh" sel payload))
+        long-text (apply str (repeat 400 "clip åäö "))]
+    (osc "c" "?")
+    (osc "p" (b64 "primary"))
+    (osc "c" "bm90!!")
+    (osc "c" (b64 long-text))
+    (gate! (boolean (poll-until hang-ms #(contains? (clips) long-text))) "an OSC 52 copy reaches wl-copy whole")
+    (osc "" (b64 "second"))
+    (gate! (boolean (poll-until hang-ms #(contains? (clips) "second"))) "and one with an empty selection")
+    (gate! (= #{long-text "second"} (clips)) "a query, the primary selection and bad base64 copy nothing"))
+
+  ;; 10. A server for callers that bring their own windows.
+  (let [rt2 (str rt "/empty")
+        env (assoc (base-env) "XDG_RUNTIME_DIR" rt2 "XDG_STATE_HOME" (str rt2 "/state") "HOME" (str rt2 "/home")
+                   "KAJ_SOCKET" (str rt2 "/kaj/kaj.sock"))
+        _ (fs/create-dirs (str rt2 "/home"))
+        proc (p/process {:env env :out :inherit :err :inherit} kaj-bin "server" "--empty")
+        ctl2 (fn [& args] (let [r (apply p/shell {:out :string :err :string :continue true :env env} kaj-bin "ctl" args)]
+                            (when (zero? (:exit r)) (json/parse-string (:out r) true))))]
+    (try
+      (gate! (= [] (:tabs (poll-until hang-ms #(ctl2 "status")))) "kaj server --empty starts without a tab")
+      (gate! (= 5 (:exit (ctl2 "window.new" "--wait" "/bin/sh" "-c" "exit 5"))) "it runs a window")
+      (gate! (= [] (:tabs (ctl2 "status"))) "and still has no tab")
+      (finally (p/destroy proc) @proc)))
 
   ;; A profile Kaj beside the main one keeps its own socket, pid and
   ;; state, numbers its panes from 2^20 (segel keys surfaces and kaj-pane-<id>

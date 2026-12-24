@@ -11,6 +11,7 @@ const scrollback = @import("scrollback.zig");
 const phone = @import("phone.zig");
 const wayland = @import("wayland.zig");
 const pty = @import("pty.zig");
+const ctl_args = @import("ctl_args.zig");
 const segel_ipc = @import("segel_ipc.zig");
 const reload = @import("reload.zig");
 const kitty_gfx = @import("kitty_gfx.zig");
@@ -431,7 +432,7 @@ test "ARGB->RGBA packing, resizeFromPixels metrics, and real POSIX PTY drain" {
     try std.testing.expect(pane.slab_ro.?.hdr.cell_h > 0);
 
     // Spawn a real shell on a POSIX PTY and verify output lands in SGTG v2 slab
-    try pane.spawnPty("/tmp", &.{ "/bin/sh", "-c", "printf KAJ_PTY_OK" });
+    try pane.spawnPty("/tmp", &.{ "/bin/sh", "-c", "printf KAJ_PTY_OK" }, &.{});
     var found = false;
     var tries: usize = 0;
     while (true) : (tries += 1) {
@@ -757,7 +758,7 @@ test "focus reports (?1004) property: a program that turns them on always knows 
 
 test "pty.spawn strips SGTG2_SOCKET and provides fresh KAJ_NATIVE_FD socketpair" {
     const argv = [_][]const u8{ "/bin/sh", "-c", "printf 'S=%s;K=%s\\n' \"${SGTG2_SOCKET:-unset}\" \"${KAJ_NATIVE_FD:-unset}\"" };
-    const spawned = try pty.spawnPty(80, 24, "", &argv, 9, "");
+    const spawned = try pty.spawnPty(80, 24, "", &argv, &.{}, 9, "");
     defer _ = std.os.linux.close(spawned.master_fd);
     defer _ = std.os.linux.close(spawned.native_ctrl_fd);
     try std.testing.expect(spawned.native_ctrl_fd >= 0);
@@ -789,7 +790,7 @@ test "pty.processName prefers argv[0] basename and falls back to comm" {
 
 test "pty.foregroundName reports exec -a name of the foreground process, not the binary" {
     const argv = [_][]const u8{ "/bin/sh", "-c", "exec -a skal /bin/sh -c 'echo ready; read x'" };
-    const spawned = try pty.spawnPty(80, 24, "", &argv, 9, "");
+    const spawned = try pty.spawnPty(80, 24, "", &argv, &.{}, 9, "");
     defer _ = std.os.linux.close(spawned.master_fd);
     defer _ = std.os.linux.close(spawned.native_ctrl_fd);
     defer {
@@ -2452,7 +2453,7 @@ test "T639 property: a raised tab focuses the pane that had the keyboard last, i
 // Swarm: pane count, sizes, line count (under a screen, past it, past the 4096-line
 // scrollback ring), line widths and alt-screen use are drawn per case.
 // Replay a failure with KAJ_PROP_SEED=<seed>.
-const ReloadReach = enum { whole, scrollback_full, alt_screen, three_panes, abi_refused, truncated_refused, flip_taken, flip_refused };
+const ReloadReach = enum { whole, standalone_closing, scrollback_full, alt_screen, three_panes, abi_refused, truncated_refused, flip_taken, flip_refused };
 const ReloadMutation = enum { none, other_abi, truncate, flip };
 
 fn reloadCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(ReloadReach, bool)) !void {
@@ -2460,6 +2461,7 @@ fn reloadCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Rel
     var src_strip: tabs.TabStrip = .{};
     var src: [limits.panes_max]vt_pane.Pane = @splat(.{});
     defer for (&src) |*p| {
+        p.exit_fd = -1;
         if (p.used) p.deinit(gpa);
     };
     const n_panes = rnd.intRangeAtMost(usize, 1, 3);
@@ -2494,7 +2496,14 @@ fn reloadCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Rel
             src[i].feedVt(std.fmt.bufPrint(&seq, "\x1b[?{d}{c}", .{ mode, @as(u8, if (rnd.boolean()) 'h' else 'l') }) catch unreachable, 0);
         }
         if (src[i].sbCount() == vt_pane.SCROLLBACK_LINES) reach.set(.scrollback_full, true);
-        _ = tabs.strip_open(&src_strip, id, 0);
+        if (rnd.boolean()) {
+            src[i].standalone = true;
+            src[i].app_id_len = rnd.uintAtMost(usize, src[i].app_id_buf.len);
+            rnd.bytes(src[i].app_id_buf[0..src[i].app_id_len]);
+            if (rnd.boolean()) src[i].exit_fd = rnd.intRangeAtMost(i32, 1 << 20, 1 << 21);
+            if (rnd.boolean()) src[i].closing_by_ms = rnd.intRangeAtMost(i64, 1, std.math.maxInt(i64));
+            if (src[i].exit_fd >= 0 and src[i].closing_by_ms != 0) reach.set(.standalone_closing, true);
+        } else _ = tabs.strip_open(&src_strip, id, 0);
     }
     if (n_panes == 3) reach.set(.three_panes, true);
 
@@ -2537,6 +2546,7 @@ fn reloadCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Rel
     // The restored fds are the source panes' own (or flipped garbage): never close them here.
     defer for (&dst) |*p| {
         if (p.used) {
+            p.exit_fd = -1;
             p.pty_master_fd = -1;
             p.native_ctrl_fd = -1;
             p.slab_fd = -1;
@@ -2575,6 +2585,10 @@ fn reloadCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Rel
     for (0..n_panes) |i| {
         try std.testing.expectEqual(src[i].sbCount(), dst[i].sbCount());
         try std.testing.expectEqual(src[i].cur, dst[i].cur);
+        try std.testing.expectEqual(src[i].standalone, dst[i].standalone);
+        try std.testing.expectEqualStrings(src[i].appId(), dst[i].appId());
+        try std.testing.expectEqual(src[i].exit_fd, dst[i].exit_fd);
+        try std.testing.expectEqual(src[i].closing_by_ms, dst[i].closing_by_ms);
         inline for (@typeInfo(vt_pane.Pane).@"struct".field_names) |name| {
             if (comptime std.mem.startsWith(u8, name, "mode_")) try std.testing.expectEqual(@field(src[i], name), @field(dst[i], name));
         }
@@ -3274,7 +3288,7 @@ fn lcNewPane(d: *kaj_main.Daemon, owner: u32) ?u32 {
     const id = d.next_pane_id;
     d.next_pane_id += 1;
     p.* = .{ .used = true, .id = id, .pair_owner_id = owner };
-    if (d.waylandLive()) p.wl_surface_id = d.wl.?.createWindow(id, "t") orelse 0;
+    if (d.waylandLive()) p.wl_surface_id = d.wl.?.createWindow(id, "t", .grouped) orelse 0;
     return id;
 }
 
@@ -4205,4 +4219,541 @@ fn checkShownCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray
 
 test "T838 property: ctl read and hints answer what each pane of a pair shows, drawn by its child or its terminal" {
     try runSwarm(ShownReach, 200, .{std.testing.allocator}, checkShownCase);
+}
+
+// `kaj ctl tab.new` and `window.new` hand a program's argv, title and environment to the
+// daemon over a one-line text protocol. The promise: whatever bytes the caller's shell
+// passed arrive as the same arguments, or the CLI refuses the command as too long; and a
+// plain line typed at the socket still splits at its blanks.
+// Oracle: round trip against the drawn launch, and for plain lines the words they were
+// built from. Swarm: per case a size class for the tokens, bytes biased to the separators
+// and the escape character, options in any order, repeated env keys.
+// Replay a failure with KAJ_PROP_SEED=<seed>.
+const CtlArgsReach = enum { blank_inside, newline, backslash, empty_token, dashes_after_end, bare_argv, repeated_env, refused_too_long, garbage_refused, garbage_taken };
+
+fn ctlToken(rnd: std.Random, buf: []u8, max: usize) []u8 {
+    const n = switch (rnd.uintLessThan(u8, 5)) {
+        0 => 0,
+        1 => 1,
+        else => rnd.uintAtMost(usize, @min(buf.len, max)),
+    };
+    const menu = " \t\n\r\\s0tnr-=;\"'";
+    for (buf[0..n]) |*c| c.* = if (rnd.boolean()) menu[rnd.uintLessThan(usize, menu.len)] else rnd.intRangeAtMost(u8, 1, 255);
+    return buf[0..n];
+}
+
+fn ctlArgsCase(rnd: std.Random, reach: *std.EnumArray(CtlArgsReach, bool)) !void {
+    const eqs = std.testing.expectEqualStrings;
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const max = ([_]usize{ 4, 40, 900 })[rnd.uintLessThan(usize, 3)];
+    const kind: ctl_args.Kind = if (rnd.boolean()) .tab else .window;
+
+    const class = ctlToken(rnd, try arena.alloc(u8, ctl_args.class_max), max);
+    const title = ctlToken(rnd, try arena.alloc(u8, 900), max);
+    const wait = rnd.boolean();
+    var env: [6][]const u8 = undefined;
+    const env_n = rnd.uintAtMost(usize, env.len);
+    for (env[0..env_n], 0..) |*e, i| {
+        const key = rnd.uintLessThan(u8, 4);
+        e.* = try std.fmt.allocPrint(arena, "K{d}={s}", .{ key, ctlToken(rnd, try arena.alloc(u8, 900), max) });
+        for (env[0..i]) |old| if (old[1] == e.*[1]) reach.set(.repeated_env, true);
+    }
+    var argv: [20][]const u8 = undefined;
+    const argv_n = rnd.intRangeAtMost(usize, @intFromBool(kind == .window), argv.len);
+    for (argv[0..argv_n]) |*a| a.* = ctlToken(rnd, try arena.alloc(u8, 900), max);
+    if (argv_n > 0 and argv[0].len == 0) argv[0] = if (rnd.boolean()) "--wait" else "tern";
+
+    var cli: [64][]const u8 = undefined;
+    var n: usize = 0;
+    cli[n] = if (kind == .tab) "tab.new" else "window.new";
+    n += 1;
+    var order = [_]u8{ 0, 1, 2, 3 };
+    rnd.shuffle(u8, &order);
+    for (order) |o| switch (o) {
+        0 => for (env[0..env_n]) |e| {
+            cli[n..][0..2].* = .{ "--env", e };
+            n += 2;
+        },
+        1 => if (kind == .window) {
+            cli[n..][0..2].* = .{ "--class", class };
+            n += 2;
+        },
+        2 => if (kind == .window) {
+            cli[n..][0..2].* = .{ "--title", title };
+            n += 2;
+        },
+        else => if (kind == .window and wait) {
+            cli[n] = "--wait";
+            n += 1;
+        },
+    };
+    const dashes = argv_n > 0 and std.mem.startsWith(u8, argv[0], "--");
+    if (dashes or rnd.boolean()) {
+        cli[n] = "--";
+        n += 1;
+        if (dashes) reach.set(.dashes_after_end, true);
+    } else if (argv_n > 0) reach.set(.bare_argv, true);
+    for (argv[0..argv_n]) |a| {
+        cli[n] = a;
+        n += 1;
+        if (a.len == 0) reach.set(.empty_token, true);
+        if (std.mem.indexOfScalar(u8, a, ' ') != null) reach.set(.blank_inside, true);
+        if (std.mem.indexOfScalar(u8, a, '\n') != null) reach.set(.newline, true);
+        if (std.mem.indexOfScalar(u8, a, '\\') != null) reach.set(.backslash, true);
+    }
+
+    var out: [8191]u8 = undefined;
+    var store: [8192]u8 = undefined;
+    var toks: [ctl_args.tokens_max][]const u8 = undefined;
+    if (ctl_args.encode(cli[0..n], &out)) |line| {
+        try std.testing.expect(std.mem.indexOfScalar(u8, line, '\n') == null);
+        const args = ctl_args.after(std.mem.trim(u8, line, " \t\r\n"), cli[0]).?;
+        const got = try ctl_args.parseLaunch(kind, try ctl_args.decode(args, &store, &toks));
+        try eqs(if (kind == .window) class else "", got.class);
+        try eqs(if (kind == .window) title else "", got.title);
+        try std.testing.expectEqual(kind == .window and wait, got.wait);
+        try std.testing.expectEqual(env_n, got.env().len);
+        for (env[0..env_n], got.env()) |want, have| try eqs(want, have);
+        try std.testing.expectEqual(argv_n, got.argv.len);
+        for (argv[0..argv_n], got.argv) |want, have| try eqs(want, have);
+    } else |_| {
+        var most: usize = 0;
+        for (cli[0..n]) |a| most += 2 * @max(a.len, 1) + 1;
+        try std.testing.expect(most > out.len);
+        reach.set(.refused_too_long, true);
+    }
+
+    // A raw client's plain words, however many blanks are between them.
+    const words = [_][]const u8{ "tern", "-c", "a=b", "x", "/tmp/f" };
+    var plain: std.ArrayListUnmanaged(u8) = .empty;
+    var want: [12][]const u8 = undefined;
+    const want_n = rnd.uintAtMost(usize, want.len);
+    for (want[0..want_n]) |*w| {
+        w.* = words[rnd.uintLessThan(usize, words.len)];
+        for (0..rnd.intRangeAtMost(usize, 1, 3)) |_| try plain.append(arena, if (rnd.boolean()) ' ' else '\t');
+        try plain.appendSlice(arena, w.*);
+    }
+    const split = try ctl_args.decode(plain.items, &store, &toks);
+    try std.testing.expectEqual(want_n, split.len);
+    for (want[0..want_n], split) |a, b| try eqs(a, b);
+
+    // Any other line is refused, or means the tokens its canonical spelling does.
+    const junk = ctlToken(rnd, try arena.alloc(u8, 60), 60);
+    if (ctl_args.decode(junk, &store, &toks)) |tokens| {
+        const again = try ctl_args.encode(tokens, &out);
+        var store2: [8192]u8 = undefined;
+        var toks2: [ctl_args.tokens_max][]const u8 = undefined;
+        const back = try ctl_args.decode(again, &store2, &toks2);
+        try std.testing.expectEqual(tokens.len, back.len);
+        for (tokens, back) |a, b| try eqs(a, b);
+        if (tokens.len > 1) reach.set(.garbage_taken, true);
+    } else |_| reach.set(.garbage_refused, true);
+}
+
+test "ctl launch property: argv, title and env cross the socket whole, and plain lines still split at blanks" {
+    try runSwarm(CtlArgsReach, 400, .{}, ctlArgsCase);
+}
+
+// A program sets the clipboard with OSC 52. The promise: a write to the clipboard selection
+// of up to 1 MiB arrives byte for byte, however the PTY cuts it up; a query, another
+// selection, bad base64, an aborted sequence or too much text publishes nothing at all (no
+// cut-off copy); and what the program prints next still shows.
+// Oracle: the bytes that were encoded, or nothing. Sizes come from the boundaries: base64's
+// padding, the 2048-byte OSC buffer the text outgrows, and the 1 MiB limit.
+// Replay a failure with KAJ_PROP_SEED=<seed>.
+const Osc52Kind = enum { good, query, other_selection, bad_byte, cut_short, aborted };
+const Osc52Reach = enum { copied_short, copied_past_osc_buf, copied_at_limit, over_limit, query, other_selection, bad_byte, cut_short, aborted };
+
+fn osc52Case(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Osc52Reach, bool)) !void {
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 1, 40, 5);
+    defer pane.deinit(gpa);
+    const max = vt_pane.OSC52_MAX_BYTES;
+    const edge = limits.osc7577_max_bytes / 4 * 3;
+    for (0..rnd.intRangeAtMost(usize, 1, 4)) |_| {
+        const len: usize = switch (rnd.uintLessThan(u8, 24)) {
+            0 => max - rnd.uintAtMost(usize, 3),
+            1 => max + rnd.intRangeAtMost(usize, 1, 200),
+            2...6 => rnd.uintAtMost(usize, 4),
+            7...13 => edge - 12 + rnd.uintAtMost(usize, 24),
+            else => rnd.uintAtMost(usize, 20_000),
+        };
+        const text = try gpa.alloc(u8, len);
+        defer gpa.free(text);
+        rnd.bytes(text);
+        const b64 = try gpa.alloc(u8, std.base64.standard.Encoder.calcSize(len));
+        defer gpa.free(b64);
+        _ = std.base64.standard.Encoder.encode(b64, text);
+
+        var kind = rnd.enumValue(Osc52Kind);
+        if (b64.len == 0 and (kind == .bad_byte or kind == .cut_short)) kind = .good;
+        const selection = if (kind == .other_selection) ([_][]const u8{ "p", "s", "q07" })[rnd.uintLessThan(usize, 3)] else ([_][]const u8{ "", "c", "pc", "cs0" })[rnd.uintLessThan(usize, 4)];
+        var payload: []const u8 = b64;
+        switch (kind) {
+            .query => payload = "?",
+            .bad_byte => b64[rnd.uintLessThan(usize, b64.len)] = "-_ ?*"[rnd.uintLessThan(usize, 5)],
+            .cut_short => payload = b64[0 .. b64.len - 1],
+            else => {},
+        }
+        var seq: std.ArrayListUnmanaged(u8) = .empty;
+        defer seq.deinit(gpa);
+        try seq.appendSlice(gpa, "\x1b]52;");
+        try seq.appendSlice(gpa, selection);
+        try seq.append(gpa, ';');
+        try seq.appendSlice(gpa, payload);
+        try seq.appendSlice(gpa, if (kind == .aborted) "\x18" else if (rnd.boolean()) "\x07" else "\x1b\\");
+        try seq.appendSlice(gpa, "\r\x1b[Kshown");
+
+        const cut = ([_]usize{ 7, 4096, 65536 })[if (seq.items.len > 100_000) 2 else rnd.uintLessThan(usize, 3)];
+        var off: usize = 0;
+        while (off < seq.items.len) {
+            const n = @min(seq.items.len - off, rnd.intRangeAtMost(usize, 1, cut));
+            pane.feedVt(seq.items[off..][0..n], 0);
+            off += n;
+        }
+        var screen: [256]u8 = undefined;
+        try std.testing.expectEqualStrings("shown", std.mem.trim(u8, screen[0..pane.readPlainText(0, &screen)], " \n"));
+
+        if (kind == .good and len > 0 and len <= max) {
+            try std.testing.expect(pane.copied != null);
+            try std.testing.expect(std.mem.eql(u8, text, pane.copied.?));
+            gpa.free(pane.copied.?);
+            pane.copied = null;
+            reach.set(if (len >= max - 3) .copied_at_limit else if (len > edge) .copied_past_osc_buf else .copied_short, true);
+        } else {
+            try std.testing.expect(pane.copied == null);
+            switch (kind) {
+                .good => if (len > max) reach.set(.over_limit, true),
+                inline else => |k| reach.set(@field(Osc52Reach, @tagName(k)), true),
+            }
+        }
+    }
+}
+
+test "OSC 52 property: a clipboard write arrives whole or not at all, and a query is never answered" {
+    try runSwarm(Osc52Reach, 60, .{std.testing.allocator}, osc52Case);
+}
+
+// The promise: a program started with `--env` pairs sees each of them (the last of a repeated
+// key), everything else as Kaj's shells do, and exactly the argv asked for; and no pair
+// reaches a program started later. Oracle: a map built from the pairs over this process's
+// own environment; the leak shows because later cases leave drawn keys out.
+// Sizes go past the buffers a fixed-size argv copy would be cut to.
+// Replay a failure with KAJ_PROP_SEED=<seed>.
+const SpawnReach = enum { set, unset_after_set, inherited_replaced, kaj_default_replaced, repeated, many_args, long_arg };
+const spawn_keys = [_][:0]const u8{ "KP_A", "KP_B", "HOME", "TERM", "KAJ_PROFILE" };
+
+fn spawnEnvCase(was_set: *[spawn_keys.len]bool, rnd: std.Random, reach: *std.EnumArray(SpawnReach, bool)) !void {
+    const linux = std.os.linux;
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const text = struct {
+        fn draw(a: std.mem.Allocator, r: std.Random, max: usize) ![]u8 {
+            const buf = try a.alloc(u8, r.uintAtMost(usize, max));
+            const menu = "ab =$\\'\"*;~";
+            for (buf) |*c| c.* = menu[r.uintLessThan(usize, menu.len)];
+            return buf;
+        }
+    };
+
+    var want: [spawn_keys.len]?[]const u8 = @splat(null);
+    var env: [8][]const u8 = undefined;
+    const env_n = rnd.uintAtMost(usize, env.len);
+    for (env[0..env_n]) |*e| {
+        const k = rnd.uintLessThan(usize, spawn_keys.len);
+        const v = try text.draw(arena, rnd, 30);
+        if (want[k] != null) reach.set(.repeated, true);
+        want[k] = v;
+        e.* = try std.fmt.allocPrint(arena, "{s}={s}", .{ spawn_keys[k], v });
+    }
+    const script =
+        \\for a in "$@"; do printf '<%s>' "$a"; done
+        \\for a in "${KP_A-unset}" "${KP_B-unset}" "${HOME-unset}" "${TERM-unset}" "${KAJ_PROFILE-unset}"; do printf '{%s}' "$a"; done
+        \\printf 'pane=%s.' "$KAJ_PANE"; read x
+    ;
+    var argv: std.ArrayListUnmanaged([]const u8) = .empty;
+    try argv.appendSlice(arena, &.{ "/bin/sh", "-c", script, "sh" });
+    var expect: std.ArrayListUnmanaged(u8) = .empty;
+    const many = rnd.boolean();
+    for (0..rnd.uintAtMost(usize, if (many) 100 else 6)) |i| {
+        const a = try text.draw(arena, rnd, if (many) 20 else 1500);
+        try argv.append(arena, a);
+        try expect.print(arena, "<{s}>", .{a});
+        if (i >= 8) reach.set(.many_args, true);
+        if (a.len >= 512) reach.set(.long_arg, true);
+    }
+    for (spawn_keys, want, was_set) |key, w, *before| {
+        const default: ?[]const u8 = if (std.mem.eql(u8, key, "TERM")) "xterm-256color" else if (std.mem.eql(u8, key, "KAJ_PROFILE")) null else sys.getenv(key);
+        try expect.print(arena, "{{{s}}}", .{w orelse default orelse "unset"});
+        if (w != null) reach.set(if (std.mem.eql(u8, key, "HOME")) .inherited_replaced else if (std.mem.eql(u8, key, "TERM")) .kaj_default_replaced else .set, true);
+        if (w == null and before.*) reach.set(.unset_after_set, true);
+        before.* = w != null;
+    }
+    try expect.appendSlice(arena, "pane=9.");
+
+    const spawned = try pty.spawnPty(80, 24, "", argv.items, env[0..env_n], 9, "");
+    defer {
+        _ = linux.close(spawned.master_fd);
+        _ = linux.close(spawned.native_ctrl_fd);
+        var status: i32 = 0;
+        _ = linux.wait4(spawned.child_pid, &status, 0, null);
+    }
+    const buf = try arena.alloc(u8, 65536);
+    try std.testing.expectEqualStrings(expect.items, readUntil(spawned.master_fd, buf, "pane=9."));
+    // A shell takes the last of two entries for a key and getenv the first: there may be one only.
+    var path_buf: [40]u8 = undefined;
+    const fd: i32 = @intCast(linux.open(try std.fmt.bufPrintSentinel(&path_buf, "/proc/{d}/environ", .{spawned.child_pid}, 0), .{ .CLOEXEC = true }, 0));
+    defer _ = linux.close(fd);
+    var len: usize = 0;
+    while (len < buf.len) {
+        const s: isize = @bitCast(linux.read(fd, buf[len..].ptr, buf.len - len));
+        if (s <= 0) break;
+        len += @intCast(s);
+    }
+    var seen: [spawn_keys.len]usize = @splat(0);
+    var it = std.mem.splitScalar(u8, buf[0..len], 0);
+    while (it.next()) |pair| for (spawn_keys, &seen) |key, *k| {
+        if (std.mem.eql(u8, ctl_args.envKey(pair), key)) k.* += 1;
+    };
+    for (want, seen) |w, k| try holds(k <= 1 and (w == null or k == 1), "a variable is in the environment once");
+}
+
+test "spawn property: a program gets its whole argv and its own env pairs, and later ones do not" {
+    var was_set: [spawn_keys.len]bool = @splat(false);
+    try runSwarm(SpawnReach, 60, .{&was_set}, spawnEnvCase);
+}
+
+// `kaj ctl window.new` in a Daemon with real programs. The promise: each standalone window
+// carries its --class and --title and is no tab (the strip, `status`'s tabs and segel's tab
+// group never change for it); it lives exactly as long as its program, or until its window
+// is closed; and a --wait caller hears the program's exit code (128+signal when killed),
+// once, after it ended, even from one that ignores the hangup.
+// Oracle: how each program was told to end. Programs are ended in a random order beside
+// each other; a pidfd says when one is dead, so nothing here waits on a clock.
+// Replay a failure with KAJ_PROP_SEED=<seed>.
+const AloneEnd = enum { exits, signalled, closed, stubborn };
+const AloneReach = enum { exits, signalled, closed, stubborn, waited, not_waited, own_class, group_class, no_tabs, beside_tabs, several };
+
+const AloneWin = struct {
+    id: u32,
+    client: i32,
+    wait: bool,
+    end: AloneEnd,
+    code: u8,
+    toplevel: u32,
+    pidfd: i32,
+};
+
+/// The last string argument sent with `obj`.`opcode` among `msgs`, or null.
+fn wlTestString(msgs: []const u8, obj: u32, opcode: u16) ?[]const u8 {
+    var off: usize = 0;
+    var last: ?[]const u8 = null;
+    while (off + 8 <= msgs.len) {
+        const w1 = std.mem.readInt(u32, msgs[off + 4 ..][0..4], .little);
+        const size: usize = w1 >> 16;
+        if (size < 8 or off + size > msgs.len) break;
+        if (std.mem.readInt(u32, msgs[off..][0..4], .little) == obj and (w1 & 0xFFFF) == opcode) {
+            last = "";
+            if (size >= 12) last = msgs[off + 12 ..][0 .. std.mem.readInt(u32, msgs[off + 8 ..][0..4], .little) - 1];
+        }
+        off += size;
+    }
+    return last;
+}
+
+fn wlTestRead(buf: []u8) []const u8 {
+    const s: isize = @bitCast(std.os.linux.recvfrom(lc_peer, buf.ptr, buf.len, std.os.linux.MSG.DONTWAIT, null, null));
+    return buf[0..@intCast(@max(s, 0))];
+}
+
+fn aloneRead(fd: i32, buf: []u8) ?[]const u8 {
+    const s: isize = @bitCast(std.os.linux.read(fd, buf.ptr, buf.len));
+    return if (s < 0) null else buf[0..@intCast(s)];
+}
+
+fn holds(ok: bool, comptime promise: []const u8) !void {
+    if (ok) return;
+    std.debug.print("broken: {s}\n", .{promise});
+    return error.PromiseBroken;
+}
+
+fn aloneCase(d: *kaj_main.Daemon, seg: *LcSegel, lfd: i32, sock: []const u8, rdir: []const u8, rnd: std.Random, reach: *std.EnumArray(AloneReach, bool)) !void {
+    const linux = std.os.linux;
+    const t = std.testing;
+    d.* = .{ .gpa = t.allocator, .listen_fd = lfd, .desktop = .{ .connect_wl = lcConnect, .open_segel = lcOpenSegel } };
+    @memcpy(d.rdir_buf[0..rdir.len], rdir);
+    d.rdir_len = rdir.len;
+    d.life = lifecycle.session_new(true, 0);
+    lc_up = true;
+    d.reconnectDesktop(1000);
+    try holds(d.waylandLive(), "kaj is on the compositor");
+    // As segel does. A compositor without it gets the pane's tag for a title instead.
+    d.wl.?.tag_mgr_id = 5;
+    defer {
+        d.wl.?.deinit();
+        d.wl = null;
+        _ = linux.close(lc_peer);
+        lc_peer = -1;
+        for (&d.panes) |*p| if (p.used and p.standalone) {
+            _ = linux.kill(p.pid, linux.SIG.KILL);
+            p.deinit(t.allocator);
+        };
+    }
+    const n_tabs = rnd.uintAtMost(usize, 3);
+    for (0..n_tabs) |_| _ = tabs.strip_open(&d.strip, lcNewPane(d, 0).?, 0);
+    if (n_tabs > 0) d.strip.active = rnd.uintLessThan(usize, n_tabs);
+    reach.set(if (n_tabs == 0) .no_tabs else .beside_tabs, true);
+    d.reconcileNow(false);
+    _ = seg.take();
+    // Nobody answers for segel here, so Kaj means to name its tabs again; that is not the windows' doing.
+    d.life = lifecycle.reconcile_done(d.life);
+    const strip = d.strip;
+
+    var wins: [4]AloneWin = undefined;
+    var n = rnd.intRangeAtMost(usize, 1, wins.len);
+    if (n > 1) reach.set(.several, true);
+    var reply: [65536]u8 = undefined;
+    var wire: [65536]u8 = undefined;
+    var got: [512]u8 = undefined;
+    for (wins[0..n], 0..) |*w, i| {
+        const end = rnd.enumValue(AloneEnd);
+        const code = rnd.int(u8);
+        const id = d.next_pane_id;
+        var script_buf: [96]u8 = undefined;
+        const script = switch (end) {
+            .stubborn => "trap '' HUP; printf up; read x",
+            else => try std.fmt.bufPrint(&script_buf, "printf up; read x; exit {d}", .{code}),
+        };
+        var name: [2][24]u8 = undefined;
+        const class = if (rnd.boolean()) try std.fmt.bufPrint(&name[0], "dev.test.Alone{d}", .{i}) else "";
+        const title = try std.fmt.bufPrint(&name[1], "varv: win \"{d}\"", .{i});
+        const wait = rnd.boolean();
+        const sh = [_][]const u8{ "/bin/sh", "-c", script };
+        const head = [_][]const u8{ "window.new", "--class", class, "--title", title, "--wait" };
+        var line: [512]u8 = undefined;
+        const req = try ctl_args.encode(head[0..if (wait) 6 else 5], &line);
+        line[req.len] = ' ';
+        const cmd = try ctl_args.encode(&sh, line[req.len + 1 ..]);
+        const total = req.len + 1 + cmd.len;
+        line[total] = '\n';
+
+        _ = wlTestRead(&wire);
+        const c = try testConnectUnix(sock);
+        _ = linux.write(c, &line, total + 1);
+        d.acceptCtl(&reply, 1000);
+        const p = d.findPane(id) orelse return error.NoWindow;
+        const toplevel = for (&d.wl.?.wins) |*win| {
+            if (win.used and win.pane_id == id) break win.toplevel_id;
+        } else return error.NoWindow;
+        const sent = wlTestRead(&wire);
+        const app_id = wlTestString(sent, toplevel, 3).?;
+        if (class.len > 0) try t.expectEqualStrings(class, app_id) else try holds(app_id.len > 0, "a window without --class has the group's app_id");
+        reach.set(if (class.len > 0) .own_class else .group_class, true);
+        try t.expectEqualStrings(title, wlTestString(sent, toplevel, 2).?);
+
+        if (wait) {
+            try holds(aloneRead(c, &got) == null, "--wait is not answered at once");
+        } else {
+            var want: [64]u8 = undefined;
+            try t.expectEqualStrings(try std.fmt.bufPrint(&want, "{{\"ok\":true,\"pane_id\":{d}}}\n", .{id}), aloneRead(c, &got).?);
+        }
+        reach.set(if (wait) .waited else .not_waited, true);
+        const pidfd: isize = @bitCast(linux.pidfd_open(p.pid, 0));
+        try holds(pidfd >= 0, "the program runs");
+        w.* = .{ .id = id, .client = c, .wait = wait, .end = end, .code = code, .toplevel = toplevel, .pidfd = @intCast(pidfd) };
+        // Its traps are set once it says so.
+        var screen: [64]u8 = undefined;
+        while (!std.mem.startsWith(u8, screen[0..p.readPlainText(0, &screen)], "up")) {
+            var pfd = [_]linux.pollfd{.{ .fd = p.pty_master_fd, .events = linux.POLL.IN, .revents = 0 }};
+            _ = linux.poll(&pfd, 1, -1);
+            var eof = false;
+            _ = p.drainPty(0, &eof);
+            if (eof) return error.ProgramEndedEarly;
+        }
+    }
+
+    while (n > 0) {
+        d.reapStandalone(0);
+        for (wins[0..n]) |w| {
+            try holds(d.findPane(w.id) != null, "a window lives while its program does");
+            var needle: [64]u8 = undefined;
+            const st = d.handleCtlCommand("status", &reply);
+            const at = std.mem.indexOf(u8, st, try std.fmt.bufPrint(&needle, "\"tag\":\"kaj-pane-{d}\"", .{w.id})) orelse return error.NotInStatus;
+            try holds(at > std.mem.indexOf(u8, st, "\"windows\":[").?, "status lists it under windows");
+        }
+        const k = rnd.uintLessThan(usize, n);
+        const w = wins[k];
+        wins[k] = wins[n - 1];
+        n -= 1;
+        const p = d.findPane(w.id).?;
+        _ = wlTestRead(&wire);
+        const sig: linux.SIG = if (w.code % 2 == 0) .KILL else .TERM;
+        const want_exit: u32 = switch (w.end) {
+            .exits => w.code,
+            .signalled => 128 + @as(u32, @intFromEnum(sig)),
+            .closed => 129,
+            .stubborn => 137,
+        };
+        switch (w.end) {
+            .exits => p.writeInput("\n"),
+            .signalled => _ = linux.kill(p.pid, sig),
+            .closed, .stubborn => {
+                wlTestEvent(lc_peer, w.toplevel, 1, &.{});
+                d.wl.?.dispatch();
+                d.handleWaylandEvents();
+                // The window is gone at once, whatever its program does.
+                try holds(wlTestString(wlTestRead(&wire), w.toplevel, 0) != null, "a closed window is gone at once");
+            },
+        }
+        var pfd = [_]linux.pollfd{.{ .fd = w.pidfd, .events = linux.POLL.IN, .revents = 0 }};
+        if (w.end == .stubborn) {
+            d.reapStandalone(p.closing_by_ms - 1);
+            try t.expectEqual(@as(usize, 0), linux.poll(&pfd, 1, 0));
+            if (w.wait) try holds(aloneRead(w.client, &got) == null, "--wait is not answered before the program ends");
+            d.reapStandalone(p.closing_by_ms);
+        }
+        _ = linux.poll(&pfd, 1, -1);
+        d.reapStandalone(0);
+        try holds(d.findPane(w.id) == null, "its pane is gone");
+        for (&d.wl.?.wins) |*win| try holds(!win.used or win.pane_id != w.id, "its window is gone");
+        if (w.wait) {
+            var want: [64]u8 = undefined;
+            try t.expectEqualStrings(try std.fmt.bufPrint(&want, "{{\"ok\":true,\"pane_id\":{d},\"exit\":{d}}}\n", .{ w.id, want_exit }), aloneRead(w.client, &got).?);
+        }
+        try t.expectEqualStrings("", aloneRead(w.client, &got).?);
+        _ = linux.close(w.client);
+        _ = linux.close(w.pidfd);
+        switch (w.end) {
+            inline else => |e| reach.set(@field(AloneReach, @tagName(e)), true),
+        }
+        // Nothing about the tabs moved, and segel was not asked to rearrange them.
+        try t.expectEqual(strip.count, d.strip.count);
+        try t.expectEqual(strip.active, d.strip.active);
+        try t.expectEqualSlices(u32, strip.pane_ids[0..strip.count], d.strip.pane_ids[0..d.strip.count]);
+        try holds(!d.life.reconcile_due, "no tab reconcile is due");
+        try t.expectEqual(@as(usize, 0), seg.take().len);
+    }
+}
+
+test "window.new property: a standalone window is no tab, lives as long as its program, and --wait hears its exit code" {
+    const linux = std.os.linux;
+    var tmp = TestDir.init();
+    defer tmp.deinit();
+    const path = try tmp.path(&lc_segel_path, "segel.sock");
+    lc_segel_len = path.len;
+    var seg: LcSegel = .{ .lfd = try testListen(path) };
+    defer _ = linux.close(seg.lfd);
+    var sock_buf: [108]u8 = undefined;
+    const sock = try tmp.path(&sock_buf, "ctl.sock");
+    const lfd = try testListen(sock);
+    defer _ = linux.close(lfd);
+    var rdir_buf: [108]u8 = undefined;
+    const rdir = try tmp.path(&rdir_buf, "");
+    const gpa = std.testing.allocator;
+    const d = try gpa.create(kaj_main.Daemon);
+    defer gpa.destroy(d);
+    try runSwarm(AloneReach, 40, .{ d, &seg, lfd, sock, rdir }, aloneCase);
 }

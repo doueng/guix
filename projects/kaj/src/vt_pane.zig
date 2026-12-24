@@ -15,6 +15,7 @@ const osc7577 = @import("osc7577.zig");
 const vt = @import("vt_malm");
 const pty = @import("pty.zig");
 const checkpoint = @import("checkpoint.zig");
+const ctl_args = @import("ctl_args.zig");
 const segel_ipc = @import("segel_ipc.zig");
 const phone = @import("phone.zig");
 const kitty_gfx = @import("kitty_gfx.zig");
@@ -368,6 +369,9 @@ pub const AgentStatus = enum(u8) {
     done = 3,
 };
 
+/// The most text one OSC 52 may copy.
+pub const OSC52_MAX_BYTES = 1024 * 1024;
+
 pub const PaneMode = enum(u8) {
     pty_vt = 0,
     native_sgtg2 = 1,
@@ -456,6 +460,11 @@ pub const Pane = struct {
 
     osc_buf: [limits.osc7577_max_bytes]u8 = @splat(0),
     osc_len: usize = 0,
+    /// An OSC 52 too long for `osc_buf`, whole; every other OSC is cut to fit there.
+    osc52: std.ArrayListUnmanaged(u8) = .empty,
+    osc52_refused: bool = false,
+    /// Text a program put on the clipboard with OSC 52, for the daemon to publish and free.
+    copied: ?[]u8 = null,
 
     // OSC 8 hyperlinks (lazily allocated bounded 256-entry URI table)
     cur_link_id: u16 = 0,
@@ -506,6 +515,21 @@ pub const Pane = struct {
     // keyboard last, so a raise of the tab focuses the pair (T639); else 0. Set by
     // Daemon.noteFocus. Ids are never reused, so a pair opened later is not it.
     pair_last: u32 = 0,
+    /// `window.new`: a window of its own, in no tab. The strip and all built from it
+    /// (windows.edn, the checkpoint, segel's tab group) never name this pane.
+    standalone: bool = false,
+    app_id_buf: [ctl_args.class_max]u8 = @splat(0),
+    app_id_len: usize = 0,
+    /// The `window.new --wait` client, answered with the exit code; -1 when nobody waits.
+    exit_fd: i32 = -1,
+    /// A standalone pane whose window is gone but whose program still has to end: when to
+    /// kill it (epoch ms), or 0.
+    closing_by_ms: i64 = 0,
+    /// The program's exit code, once reaped.
+    exit_code: ?u8 = null,
+    /// Nothing holds the terminal's other end any more; polling it would only spin.
+    pty_hung_up: bool = false,
+
     // Edit-scrollback tab: the pane whose scrollback it shows; focus returns there on close.
     return_pane_id: u32 = 0,
 
@@ -696,13 +720,13 @@ pub const Pane = struct {
         self.writer.setMetrics(self.currentMetrics());
     }
 
-    pub fn spawnPty(self: *Pane, cwd: []const u8, argv_in: []const []const u8) !void {
+    pub fn spawnPty(self: *Pane, cwd: []const u8, argv_in: []const []const u8, extra_env: []const []const u8) !void {
         if (cwd.len > 0) {
             const cn = @min(cwd.len, self.cwd_buf.len);
             @memcpy(self.cwd_buf[0..cn], cwd[0..cn]);
             self.cwd_len = cn;
         }
-        const res = try pty.spawnPty(self.cols, self.rows, cwd, argv_in, self.id, &self.osc7577_token);
+        const res = try pty.spawnPty(self.cols, self.rows, cwd, argv_in, extra_env, self.id, &self.osc7577_token);
         if (self.native_ctrl_fd >= 0) _ = linux.close(self.native_ctrl_fd);
         self.pty_master_fd = res.master_fd;
         self.pid = res.child_pid;
@@ -1641,7 +1665,12 @@ pub const Pane = struct {
     }
 
     pub fn pollExited(self: *Pane) bool {
-        return pty.pollExited(self.pid);
+        if (self.exit_code == null) self.exit_code = pty.reap(self.pid);
+        return self.exit_code != null;
+    }
+
+    pub fn appId(self: *const Pane) []const u8 {
+        return self.app_id_buf[0..self.app_id_len];
     }
 
     fn blankCell(self: *const Pane) sgtg2.TermCell {
@@ -1935,6 +1964,9 @@ pub const Pane = struct {
             gpa.destroy(kg);
         }
         if (self.last_value_edn) |v| gpa.free(v);
+        if (self.copied) |c| gpa.free(c);
+        self.osc52.deinit(gpa);
+        if (self.exit_fd >= 0) _ = linux.close(self.exit_fd);
         if (self.slab_rw) |s| {
             sgtg2.munmapSlab(s);
         } else if (self.slab_ro) |s| {
@@ -2089,12 +2121,16 @@ pub const Pane = struct {
                     .execute => self.handleC0(@truncate(step.value)),
                     .esc_dispatch => self.handleEsc(@truncate(step.value)),
                     .csi_dispatch => self.handleCsi(@truncate(step.value), now_ms),
-                    .osc_start => self.osc_len = 0,
+                    .osc_start => {
+                        self.osc_len = 0;
+                        if (self.alloc) |gpa| self.osc52.clearAndFree(gpa);
+                        self.osc52_refused = false;
+                    },
                     .osc_put => {
                         if (self.osc_len < self.osc_buf.len) {
                             self.osc_buf[self.osc_len] = @truncate(step.value);
                             self.osc_len += 1;
-                        }
+                        } else self.spillOsc52(@truncate(step.value));
                     },
                     .osc_end => self.handleOsc(@truncate(step.value)),
                     .apc_start => {
@@ -3006,7 +3042,44 @@ pub const Pane = struct {
         }
     }
 
+    fn spillOsc52(self: *Pane, b: u8) void {
+        if (self.osc52_refused or !std.mem.startsWith(u8, &self.osc_buf, "52;")) return;
+        const gpa = self.alloc orelse return;
+        if (self.osc52.items.len == 0) self.osc52.appendSlice(gpa, &self.osc_buf) catch {
+            self.osc52_refused = true;
+        };
+        // Cut short, the text could still decode, so too much of it is none at all.
+        if (self.osc52.items.len >= OSC52_MAX_BYTES / 3 * 4 + 64) self.osc52_refused = true;
+        if (!self.osc52_refused) self.osc52.append(gpa, b) catch {
+            self.osc52_refused = true;
+        };
+        if (self.osc52_refused) self.osc52.clearAndFree(gpa);
+    }
+
+    /// OSC 52 ; selection ; base64. Only writes: answering `?` would hand the clipboard to
+    /// whatever the terminal shows, such as a remote host or a file it cats.
+    fn handleClipboardOsc(self: *Pane, s: []const u8) void {
+        if (self.osc52_refused) return;
+        const semi = std.mem.indexOfScalar(u8, s, ';') orelse return;
+        const selection = s[0..semi];
+        if (selection.len > 0 and std.mem.indexOfScalar(u8, selection, 'c') == null) return;
+        const b64 = s[semi + 1 ..];
+        const len = std.base64.standard.Decoder.calcSizeForSlice(b64) catch return;
+        if (len == 0 or len > OSC52_MAX_BYTES) return;
+        const gpa = self.alloc orelse return;
+        const text = gpa.alloc(u8, len) catch return;
+        std.base64.standard.Decoder.decode(text, b64) catch return gpa.free(text);
+        if (self.copied) |old| gpa.free(old);
+        self.copied = text;
+    }
+
     fn handleOsc(self: *Pane, term: u8) void {
+        if (std.mem.startsWith(u8, self.osc_buf[0..self.osc_len], "52;")) {
+            const whole = if (self.osc52.items.len > 0) self.osc52.items else self.osc_buf[0..self.osc_len];
+            self.handleClipboardOsc(whole[3..]);
+            if (self.alloc) |gpa| self.osc52.clearAndFree(gpa);
+            return;
+        }
         const s = self.osc_buf[0..self.osc_len];
         const suf: []const u8 = if (term == 0x1B) "\x1b\\" else "\x07";
         if (std.mem.startsWith(u8, s, "2;") or std.mem.startsWith(u8, s, "0;")) {

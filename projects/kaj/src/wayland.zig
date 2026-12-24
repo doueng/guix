@@ -139,8 +139,17 @@ pub const ActionKind = enum {
     tab_next,
 };
 
+/// Which windows a pane's window belongs with, and so what the compositor calls it.
+pub const WindowKind = union(enum) {
+    /// Kaj's tab group.
+    grouped,
+    /// On its own, with this app_id (empty: the group's).
+    standalone: []const u8,
+};
+
 pub const PaneWin = struct {
     used: bool = false,
+    grouped: bool = true,
     pane_id: u32 = 0,
     surface_id: u32 = 0,
     xdg_surface_id: u32 = 0,
@@ -942,7 +951,7 @@ pub const WaylandClient = struct {
         self.sendWords(self.shm_pool_id, 0, &.{ self.shm_buf_id, 0, 1, 1, 4, 0 });
     }
 
-    pub fn createWindow(self: *WaylandClient, pane_id: u32, title: []const u8) ?u32 {
+    pub fn createWindow(self: *WaylandClient, pane_id: u32, title: []const u8, kind: WindowKind) ?u32 {
         if (self.fd < 0 or self.compositor_id == 0 or self.xdg_wm_base_id == 0) return null;
         for (&self.wins) |*w| {
             if (!w.used) {
@@ -953,6 +962,7 @@ pub const WaylandClient = struct {
 
                 w.* = .{
                     .used = true,
+                    .grouped = kind == .grouped,
                     .pane_id = pane_id,
                     .surface_id = surf_id,
                     .xdg_surface_id = xdg_surf_id,
@@ -967,7 +977,11 @@ pub const WaylandClient = struct {
                     self.sendWords(self.frac_mgr_id, 1, &.{ frac_id, surf_id }); // get_fractional_scale
                 }
                 var app_buf: [48]u8 = undefined;
-                self.sendObjString(top_id, 3, profile.appId(&app_buf, profile.name())); // set_app_id
+                const own_app_id = switch (kind) {
+                    .grouped => "",
+                    .standalone => |app_id| app_id,
+                };
+                self.sendObjString(top_id, 3, if (own_app_id.len > 0) own_app_id else profile.appId(&app_buf, profile.name()));
                 self.sendObjString(top_id, 2, if (title.len > 0) title else "kaj"); // set_title
 
                 if (self.tag_mgr_id != 0) {
@@ -994,6 +1008,8 @@ pub const WaylandClient = struct {
                     self.sendObjString(w.toplevel_id, 2, tag);
                 }
                 self.sendWords(w.surface_id, 6, &.{});
+                // The sync only tells Kaj when to reconcile the tab group.
+                if (!w.grouped) return;
                 // The reconcile goes over segel's ctl socket, unordered with this
                 // connection: without the sync a pair mapped under load was tiled beside.
                 self.tag_sync_cb_id = self.allocId();
