@@ -569,8 +569,19 @@ pub const Sim = struct {
         if (!self.map_live) return;
         if (c.animating or c.gliding or c.was_gliding or c.scene.has_pending) return;
         const cur = c.cursorPos() orelse return;
+        var buf_w = wc.buf_w;
+        var buf_h = wc.buf_h;
         const win = for (c.windows) |w| {
-            if (w.used) if (c.nc.wl.toplevel(w.tl)) |tl| if (tl.client_idx == wc.ci) break w;
+            if (w.used) if (c.nc.wl.toplevel(w.tl)) |tl| if (tl.client_idx == wc.ci) {
+                // The client's attach may still be in flight: the pointer maps
+                // onto the buffer the server holds, not the one just sent.
+                if (tl.surface_idx < c.nc.wl.surfaces.len) {
+                    const s = &c.nc.wl.surfaces[tl.surface_idx];
+                    buf_w = s.buf_w;
+                    buf_h = s.buf_h;
+                }
+                break w;
+            };
         } else return;
         const pw = for (c.scene.active_wins[0..c.scene.active_len]) |p| {
             if (p.win_id == win.id) break p;
@@ -582,9 +593,9 @@ pub const Sim = struct {
         // buffer must not scale the pointer); any other surface shows its
         // whole buffer stretched over the slot.
         const grid = wc.role == .sgtg and c.nc.sgtg2.hasReadySurface(win.id);
-        if (!grid and (wc.buf_w <= 0 or pw.w <= 0 or pw.h <= 0)) return;
-        const ex: f32 = if (grid) dx else dx * @as(f32, @floatFromInt(wc.buf_w)) / @as(f32, @floatFromInt(pw.w));
-        const ey: f32 = if (grid) dy else dy * @as(f32, @floatFromInt(wc.buf_h)) / @as(f32, @floatFromInt(pw.h));
+        if (!grid and (buf_w <= 0 or pw.w <= 0 or pw.h <= 0)) return;
+        const ex: f32 = if (grid) dx else dx * @as(f32, @floatFromInt(buf_w)) / @as(f32, @floatFromInt(pw.w));
+        const ey: f32 = if (grid) dy else dy * @as(f32, @floatFromInt(buf_h)) / @as(f32, @floatFromInt(pw.h));
         if (@abs(sx - ex) > 1.5 or @abs(sy - ey) > 1.5) {
             self.fail(.pointer_mapped_wrong);
         }
