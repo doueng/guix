@@ -1,0 +1,44 @@
+load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("//tools/snabb:defs.bzl", "snabb_library", "snabb_test")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "compiler_srcs",
+    srcs = glob([
+        "src/**/*.clj",
+        "lib/**/*",
+        "bin/*",
+        "bb.edn",
+    ]),
+)
+
+snabb_library(
+    name = "malm_lib",
+    srcs = glob(["src/**/*.clj", "test/**/*.clj"]),
+    classpath_roots = ["src", "test"],
+)
+
+snabb_test(
+    name = "malm_test",
+    main = "test/run.clj",
+    chdir = "projects/malm",
+    size = "large",
+    deps = [":malm_lib"],
+    data = glob(["bin/*", "examples/**/*", "lib/**/*", "site/**/*", "bb.edn"]),
+    env = {
+        "MALM_ZIG": GUIX_PATHS["zig"],
+        "MALM_Z3": GUIX_PATHS["z3"],
+        "MALM_QUINT": GUIX_PATHS["quint"],
+        "PATH": ":".join([
+            GUIX_PATHS["snabb"].rsplit("/", 1)[0],
+            GUIX_PATHS["zig"].rsplit("/", 1)[0],
+            GUIX_PATHS["quint"].rsplit("/", 1)[0],
+            GUIX_PATHS["z3"].rsplit("/", 1)[0],
+            "/run/current-system/profile/bin",
+            "/bin",
+            "/usr/bin",
+        ]),
+    },
+    tags = ["malm"],
+)

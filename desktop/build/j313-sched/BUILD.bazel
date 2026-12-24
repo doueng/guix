@@ -1,0 +1,37 @@
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_library", "zig_test")
+
+package(default_visibility = ["//visibility:public"])
+
+zig_library(
+    name = "handoff",
+    import_name = "j313_handoff",
+    main = "src/handoff.zig",
+)
+
+zig_binary(
+    name = "j313_schedctl",
+    main = "src/ctl.zig",
+    srcs = ["src/abi.zig", "src/handoff.zig"],
+)
+
+zig_test(
+    name = "handoff_test",
+    main = "src/handoff.zig",
+)
+
+zig_test(
+    name = "ctl_test",
+    main = "src/ctl.zig",
+    srcs = ["src/abi.zig", "src/handoff.zig"],
+)
+
+zig_test(
+    name = "sched_sim_test",
+    main = "src/sched_sim_test.zig",
+    srcs = ["src/abi.zig"],
+    extra_srcs = ["src/j313_abi.h", "src/j313_route.h"],
+    csrcs = ["src/route_export.c"],
+    copts = ["-std=c11", "-Wall", "-Werror", "-Idesktop/build/j313-sched/src"],
+    deps = ["@rules_zig//zig/lib:libc"],
+    tags = ["dst"],
+)

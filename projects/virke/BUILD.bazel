@@ -1,0 +1,248 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_test", "zig_library", "zig_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# Equivalent of b.addOptions() in projects/virke/build.zig
+write_file(
+    name = "virke_sim_options_false_zig",
+    out = "virke_sim_options_false.zig",
+    content = ["pub const sim: bool = false;"],
+)
+
+write_file(
+    name = "virke_sim_options_true_zig",
+    out = "virke_sim_options_true.zig",
+    content = ["pub const sim: bool = true;"],
+)
+
+write_file(
+    name = "virke_trace_options_false_zig",
+    out = "virke_trace_options_false.zig",
+    content = ["pub const tracy: bool = false;"],
+)
+
+zig_library(
+    name = "virke_sim_options_false",
+    import_name = "virke_sim_options",
+    main = ":virke_sim_options_false_zig",
+)
+
+zig_library(
+    name = "virke_sim_options_true",
+    import_name = "virke_sim_options",
+    main = ":virke_sim_options_true_zig",
+)
+
+zig_library(
+    name = "virke_trace_options",
+    import_name = "virke_trace_options",
+    main = ":virke_trace_options_false_zig",
+)
+
+# Core virke Zig modules (1:1 with projects/virke/build.zig)
+zig_library(
+    name = "sys",
+    main = "src/sys.zig",
+    deps = [":virke_sim_options_false"],
+)
+
+zig_library(
+    name = "sys_sim",
+    import_name = "sys",
+    main = "src/sys.zig",
+    deps = [":virke_sim_options_true"],
+)
+
+zig_library(
+    name = "alloc",
+    main = "src/alloc.zig",
+)
+
+zig_library(
+    name = "perf",
+    main = "src/perf.zig",
+)
+
+zig_library(
+    name = "bench",
+    main = "src/bench.zig",
+    deps = [":alloc", ":perf"],
+)
+
+zig_library(
+    name = "trace",
+    main = "src/trace.zig",
+    deps = [":virke_trace_options"],
+)
+
+zig_library(
+    name = "sgtg2",
+    main = "src/sgtg2.zig",
+)
+
+zig_library(
+    name = "sim",
+    main = "src/sim.zig",
+    srcs = ["src/sim_fs.zig"],
+    deps = [":sys", ":alloc"],
+)
+
+zig_library(
+    name = "sim_sim",
+    import_name = "sim",
+    main = "src/sim.zig",
+    srcs = ["src/sim_fs.zig"],
+    deps = [":sys_sim", ":alloc"],
+)
+
+zig_library(
+    name = "facts",
+    main = "src/facts.zig",
+    srcs = glob(["src/facts/**/*.zig"]),
+    deps = [":sys"],
+)
+
+zig_library(
+    name = "facts_sim",
+    import_name = "facts",
+    main = "src/facts.zig",
+    srcs = glob(["src/facts/**/*.zig"]),
+    deps = [":sys_sim"],
+)
+
+zig_library(
+    name = "runtime_ctx",
+    main = "src/runtime_ctx.zig",
+    deps = [":sys"],
+)
+
+zig_library(
+    name = "runtime_ctx_sim",
+    import_name = "runtime_ctx",
+    main = "src/runtime_ctx.zig",
+    deps = [":sys_sim"],
+)
+
+zig_library(
+    name = "j313_handoff",
+    main = "src/j313_handoff.zig",
+    srcs = glob(["src/j313_handoff/**/*.zig"]),
+    deps = [":runtime_ctx"],
+)
+
+zig_library(
+    name = "j313_handoff_sim",
+    import_name = "j313_handoff",
+    main = "src/j313_handoff.zig",
+    srcs = glob(["src/j313_handoff/**/*.zig"]),
+    deps = [":runtime_ctx_sim"],
+)
+
+zig_library(
+    name = "malm_rt",
+    main = "src/malm_rt.zig",
+)
+
+# Unit tests for virke modules
+zig_test(
+    name = "sys_test",
+    main = "test/sys_test.zig",
+    deps = [":sys"],
+)
+
+zig_test(
+    name = "alloc_test",
+    main = "test/alloc_test.zig",
+    deps = [":alloc"],
+)
+
+zig_test(
+    name = "perf_test",
+    main = "test/perf_test.zig",
+    deps = [":perf"],
+)
+
+zig_test(
+    name = "bench_test",
+    main = "test/bench_test.zig",
+    deps = [":bench", ":alloc", ":perf"],
+)
+
+zig_test(
+    name = "trace_test",
+    main = "test/trace_test.zig",
+    deps = [":trace"],
+)
+
+zig_test(
+    name = "sgtg2_test",
+    main = "test/sgtg2_test.zig",
+    deps = [":sgtg2"],
+)
+
+zig_test(
+    name = "sim_test",
+    main = "test/sim_test.zig",
+    deps = [":sim", ":sys", ":alloc"],
+)
+
+zig_test(
+    name = "facts_test",
+    main = "test/facts_test.zig",
+    deps = [":facts", ":sys", ":sim"],
+)
+
+zig_test(
+    name = "facts_memfd_test",
+    main = "test/facts_memfd_test.zig",
+    deps = [":facts", ":sys", ":sim"],
+)
+
+zig_test(
+    name = "facts_dst_test",
+    main = "test/facts_dst_test.zig",
+    deps = [":facts", ":sys", ":sim"],
+    tags = ["slow", "dst"],
+)
+
+zig_test(
+    name = "runtime_ctx_test",
+    main = "test/runtime_ctx_test.zig",
+    deps = [":runtime_ctx", ":sys"],
+)
+
+zig_test(
+    name = "j313_handoff_test",
+    main = "test/j313_handoff_test.zig",
+    deps = [":j313_handoff", ":runtime_ctx"],
+)
+
+zig_test(
+    name = "malm_rt_test",
+    main = "test/malm_rt_test.zig",
+    deps = [":malm_rt", ":sys"],
+)
+
+# Multi-mode ReleaseSafe checks (replaces virke/check.sh running Debug then ReleaseSafe)
+zig_configure_test(
+    name = "sgtg2_test_release_safe",
+    actual = ":sgtg2_test",
+    mode = "release_safe",
+)
+
+zig_configure_test(
+    name = "facts_test_release_safe",
+    actual = ":facts_test",
+    mode = "release_safe",
+)
+
+zig_binary(
+    name = "virke_guard",
+    main = "tools/guard.zig",
+)
+
+zig_test(
+    name = "virke_guard_test",
+    main = "tools/guard.zig",
+)

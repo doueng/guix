@@ -1,0 +1,21 @@
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_test")
+
+package(default_visibility = ["//visibility:public"])
+
+zig_binary(
+    name = "factd",
+    main = "src/main.zig",
+    deps = [
+        "//projects/virke:facts",
+        "//projects/virke:sys",
+    ],
+)
+
+zig_test(
+    name = "factd_test",
+    main = "src/main.zig",
+    deps = [
+        "//projects/virke:facts",
+        "//projects/virke:sys",
+    ],
+)

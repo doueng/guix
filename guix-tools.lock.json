@@ -1,0 +1,15 @@
+{
+  "snabb": "/gnu/store/mjpkb2gv4nn9jbn824qg50g5a9fpgib6-snabb-0.5.0/bin/snabb",
+  "quint": "/gnu/store/46bgprhpxds4vll6zvw4y43hn0pwg49x-quint-0.34.0/bin/quint",
+  "apalache": "/gnu/store/2mhylp9b1l9ss5zw3csxsgp0psif5pmb-apalache-0.62.4/bin/apalache-mc",
+  "z3": "/gnu/store/z58aam052rjj9fmzxq8rrfg1lhn3v1b5-z3-4.13.0/bin/z3",
+  "babashka": "/gnu/store/mwwcpclqgfxwv3vwfd2qbdlmis0ka3gy-babashka-1.13.223/bin/bb",
+  "glslang": "/gnu/store/7ixf2fqzlac5z6fyhdp8cjm79cpqbim3-glslang-1.4.335.0/bin/glslangValidator",
+  "wayland_scanner": "/gnu/store/2d1557m1h0lfwig1s2qcwd2kbvbws965-wayland-1.26.0/bin/wayland-scanner",
+  "wayland_prefix": "/gnu/store/2d1557m1h0lfwig1s2qcwd2kbvbws965-wayland-1.26.0",
+  "wayland_protocols": "/gnu/store/mxg17gcl9qp0496yxbg4q3za6pzzh2a0-wayland-protocols-1.49/share/wayland-protocols",
+  "wlr_protocols": "/gnu/store/cgjiniafn6ka8wygq5n97i3ygyg0lixs-wlr-protocols-1.0-0.2b8d433/share/wlr-protocols",
+  "mesa_prefix": "/gnu/store/fg4502nqxapg9fznr4fagbpxy4sqws6g-mesa-26.2.6",
+  "zig": "/gnu/store/sjs9ris3fapl5g8dv2aa61zp6mrm9249-zig-0.17.1/bin/zig",
+  "sqlite_src": "/home/engstrand/.cache/snabb/src/sqlite-autoconf-3530400"
+}

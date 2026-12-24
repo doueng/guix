@@ -1,0 +1,241 @@
+"""Bazel rules for Malm (.malm -> Zig codegen, Z3 verification, Quint machine proofs)."""
+
+load("@rules_zig//zig:defs.bzl", "zig_library")
+
+MalmInfo = provider(
+    doc = "Transitive .malm sources and include directories.",
+    fields = {
+        "srcs": "depset of .malm Files",
+        "include_dirs": "depset of include directory paths",
+    },
+)
+
+def _malm_library_impl(ctx):
+    direct_srcs = ctx.files.srcs
+    if ctx.attr.include_dirs:
+        direct_incs = [
+            (ctx.label.package + "/" + d if ctx.label.package else d)
+            for d in ctx.attr.include_dirs
+        ]
+    else:
+        direct_incs = [ctx.label.package] if ctx.label.package else ["."]
+    return [
+        DefaultInfo(files = depset(direct_srcs)),
+        MalmInfo(
+            srcs = depset(direct_srcs, transitive = [d[MalmInfo].srcs for d in ctx.attr.deps]),
+            include_dirs = depset(direct_incs, transitive = [d[MalmInfo].include_dirs for d in ctx.attr.deps]),
+        ),
+    ]
+
+malm_library = rule(
+    implementation = _malm_library_impl,
+    attrs = {
+        "srcs": attr.label_list(allow_files = [".malm"], mandatory = True),
+        "include_dirs": attr.string_list(default = []),
+        "deps": attr.label_list(providers = [MalmInfo]),
+    },
+)
+
+def _malm_emit_impl(ctx):
+    out_name = ctx.attr.out_name or (ctx.file.src.basename[:-len(".malm")] + "_malm.zig")
+    out = ctx.actions.declare_file(out_name)
+
+    args = ctx.actions.args()
+    args.add("emit-module")
+    args.add(ctx.file.src)
+    args.add("-o", out)
+    if ctx.attr.rt:
+        args.add("--rt", ctx.attr.rt)
+    if ctx.attr.proved_elide:
+        args.add("--proved-elide")
+
+    inc_dirs = depset(
+        [
+            (ctx.label.package + "/" + d if (ctx.label.package and not d.startswith("/")) else d)
+            for d in ctx.attr.include_dirs
+        ],
+        transitive = [d[MalmInfo].include_dirs for d in ctx.attr.deps],
+    )
+    for d in inc_dirs.to_list():
+        args.add("-I", d)
+
+    inputs = depset(
+        [ctx.file.src],
+        transitive = [d[MalmInfo].srcs for d in ctx.attr.deps],
+    )
+
+    ctx.actions.run(
+        executable = ctx.executable._malm,
+        arguments = [args],
+        inputs = inputs,
+        outputs = [out],
+        mnemonic = "MalmEmit",
+        progress_message = "Emitting Malm module %{input} -> %{output}",
+        use_default_shell_env = False,
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+malm_emit = rule(
+    implementation = _malm_emit_impl,
+    attrs = {
+        "src": attr.label(allow_single_file = [".malm"], mandatory = True),
+        "out_name": attr.string(default = ""),
+        "deps": attr.label_list(providers = [MalmInfo]),
+        "include_dirs": attr.string_list(default = []),
+        "rt": attr.string(default = "malm_rt"),
+        "proved_elide": attr.bool(default = False),
+        "_malm": attr.label(
+            default = Label("//tools/toolchains:malm"),
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+)
+
+def _malm_emit_rt_impl(ctx):
+    out = ctx.actions.declare_file(ctx.attr.out_name)
+    ctx.actions.run(
+        executable = ctx.executable._malm,
+        arguments = ["emit-rt", "-o", out.path],
+        outputs = [out],
+        mnemonic = "MalmEmitRt",
+        progress_message = "Emitting Malm runtime %{output}",
+        use_default_shell_env = False,
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+malm_emit_rt = rule(
+    implementation = _malm_emit_rt_impl,
+    attrs = {
+        "out_name": attr.string(default = "malm_rt.zig"),
+        "_malm": attr.label(
+            default = Label("//tools/toolchains:malm"),
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+)
+
+def _malm_check_test_impl(ctx):
+    runner = ctx.actions.declare_file(ctx.label.name + "_runner.sh")
+    inc_dirs = depset(
+        [
+            (ctx.label.package + "/" + d if (ctx.label.package and not d.startswith("/")) else d)
+            for d in ctx.attr.include_dirs
+        ],
+        transitive = [d[MalmInfo].include_dirs for d in ctx.attr.deps],
+    )
+    inc_flags = " ".join(["-I " + d for d in inc_dirs.to_list()])
+    extra_flags = " ".join(ctx.attr.extra_args)
+
+    script = """#!/bin/sh
+set -eu
+exec "{malm}" {subcmd} "{src}" {inc_flags} {extra_flags}
+""".format(
+        malm = ctx.executable._malm.short_path,
+        subcmd = ctx.attr.subcmd,
+        src = ctx.file.src.short_path,
+        inc_flags = inc_flags,
+        extra_flags = extra_flags,
+    )
+    ctx.actions.write(output = runner, content = script, is_executable = True)
+
+    runfiles = ctx.runfiles(
+        files = [ctx.file.src],
+        transitive_files = depset(transitive = [d[MalmInfo].srcs for d in ctx.attr.deps]),
+    ).merge(ctx.attr._malm[DefaultInfo].default_runfiles)
+
+    return [DefaultInfo(executable = runner, runfiles = runfiles)]
+
+malm_verify_test = rule(
+    implementation = _malm_check_test_impl,
+    test = True,
+    attrs = {
+        "src": attr.label(allow_single_file = [".malm"], mandatory = True),
+        "deps": attr.label_list(providers = [MalmInfo]),
+        "include_dirs": attr.string_list(default = []),
+        "subcmd": attr.string(default = "verify"),
+        "extra_args": attr.string_list(default = ["--manifest"]),
+        "_malm": attr.label(
+            default = Label("//tools/toolchains:malm"),
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+)
+
+malm_quint_test = rule(
+    implementation = _malm_check_test_impl,
+    test = True,
+    attrs = {
+        "src": attr.label(allow_single_file = [".malm"], mandatory = True),
+        "deps": attr.label_list(providers = [MalmInfo]),
+        "include_dirs": attr.string_list(default = []),
+        "subcmd": attr.string(default = "quint"),
+        "extra_args": attr.string_list(default = []),
+        "_malm": attr.label(
+            default = Label("//tools/toolchains:malm"),
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+)
+
+def malm_zig_module(
+        name,
+        src,
+        import_name = None,
+        out_name = "",
+        deps = [],
+        emit_deps = None,
+        verify_deps = None,
+        include_dirs = [],
+        zig_deps = [],
+        rt = "malm_rt",
+        rt_dep = "//projects/virke:malm_rt",
+        proved_elide = False,
+        verify = True,
+        verify_args = ["--manifest"],
+        quint = False,
+        visibility = None):
+    """Macro: emit .malm -> .zig, expose as zig_library, and attach Z3 + Quint tests."""
+    e_deps = emit_deps if emit_deps != None else deps
+    v_deps = verify_deps if verify_deps != None else deps
+    emit_name = name + "_zig"
+    malm_emit(
+        name = emit_name,
+        src = src,
+        out_name = out_name,
+        deps = e_deps,
+        include_dirs = include_dirs,
+        rt = rt,
+        proved_elide = proved_elide,
+        visibility = visibility,
+    )
+    all_zig_deps = list(zig_deps)
+    if rt and rt_dep and rt_dep not in all_zig_deps:
+        all_zig_deps.append(rt_dep)
+    zig_library(
+        name = name,
+        import_name = import_name or name,
+        main = ":" + emit_name,
+        deps = all_zig_deps,
+        visibility = visibility,
+    )
+    if verify:
+        malm_verify_test(
+            name = name + "_verify_test",
+            src = src,
+            deps = v_deps,
+            include_dirs = include_dirs,
+            extra_args = verify_args,
+            tags = ["malm", "z3"],
+        )
+    if quint:
+        malm_quint_test(
+            name = name + "_quint_test",
+            src = src,
+            deps = v_deps,
+            include_dirs = include_dirs,
+            tags = ["malm", "quint", "z3"],
+        )

@@ -1,0 +1,44 @@
+# Guix Monorepo Bazel 9 configuration
+
+# Protect the 16 GiB M1 laptop from earlyoom while keeping warm builds snappy.
+startup --host_jvm_args=-Xmx1536m
+startup --max_idle_secs=120
+
+# Always show errors on test failure.
+test --test_output=errors
+
+# Target static aarch64-linux-musl by default (matches virke/snabb/kaj/tern/skal/roder/factd).
+build --platforms=//platforms:aarch64_linux_musl
+
+# Keep actions clean of ambient terminal / session env vars (replaces hermetic-env),
+# while exposing Guix System's standard POSIX profile (/run/current-system/profile/bin)
+# so Bazel's own test-setup.sh / generate-xml.sh and sh_binary find bash and coreutils.
+build --incompatible_strict_action_env
+build --shell_executable=/run/current-system/profile/bin/bash
+build --action_env=PATH=/run/current-system/profile/bin:/bin:/usr/bin
+test --test_env=PATH=/run/current-system/profile/bin:/bin:/usr/bin
+
+# Content-addressed local disk cache (shared across workspaces and branches).
+build --disk_cache=~/.cache/bazel-cas
+
+# Shared REAPI remote cache on guix-builder (Tailscale-only, 15 GiB LRU).
+# Enable with --config=remote (or add `build --config=remote` to local/bazelrc
+# once `make builder ACTION=deploy` has started the bazel-cache service).
+build:remote --remote_cache=grpc://guix-builder.tailbf68ad.ts.net:9092
+build:remote --remote_local_fallback
+build:remote --remote_retries=0
+build:remote --remote_timeout=10s
+
+# Optional private overrides (e.g. enabling --config=remote by default).
+try-import %workspace%/local/bazelrc
+
+# Zig compilation modes via rules_zig settings.
+build:fast --@rules_zig//zig/settings:mode=debug
+build:release --@rules_zig//zig/settings:mode=release_safe
+build:release-fast --@rules_zig//zig/settings:mode=release_fast
+
+# Tag-based verification tiers (replaces ./check.sh --fast vs full vs perf).
+test:fast --test_tag_filters=-slow,-e2e,-perf,-quint-tlc
+test:verify --test_tag_filters=-perf
+test:slow --test_tag_filters=slow
+test:perf --test_tag_filters=perf --nocache_test_results --jobs=1

@@ -1,0 +1,87 @@
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_test")
+load("//tools/malm:defs.bzl", "malm_emit", "malm_verify_test")
+
+package(default_visibility = ["//visibility:public"])
+
+malm_emit(
+    name = "governor_core_gen",
+    src = "src/governor_core.malm",
+    out_name = "staged/governor_core_malm.zig",
+    rt = "",
+)
+
+malm_verify_test(
+    name = "governor_core_verify_test",
+    src = "src/governor_core.malm",
+    extra_args = [],
+    tags = ["malm", "z3"],
+)
+
+ANE_HANDWRITTEN = [
+    "main.zig",
+    "cache.zig",
+    "client.zig",
+    "drm.zig",
+    "governor.zig",
+    "model.zig",
+    "pack.zig",
+    "proto.zig",
+    "proto2.zig",
+    "server.zig",
+    "template.zig",
+]
+
+[
+    copy_file(
+        name = "stage_" + f.replace(".", "_"),
+        src = "src/" + f,
+        out = "staged/" + f,
+        allow_symlink = True,
+    )
+    for f in ANE_HANDWRITTEN
+]
+
+ANE_TEMPLATES = [
+    "m256-k1024-n1024.anec",
+    "m256-k1024-n2048.anec",
+    "m256-k2048-n1024.anec",
+    "m256-k2048-n2048.anec",
+]
+
+[
+    copy_file(
+        name = "stage_tpl_" + f.replace("-", "_").replace(".", "_"),
+        src = "src/templates/" + f,
+        out = "staged/templates/" + f,
+        allow_symlink = True,
+    )
+    for f in ANE_TEMPLATES
+]
+
+SHARED_SRCS = [
+    ":stage_" + f.replace(".", "_")
+    for f in ANE_HANDWRITTEN
+    if f != "main.zig"
+] + [":governor_core_gen"]
+
+SHARED_EXTRA_SRCS = [
+    ":stage_tpl_" + f.replace("-", "_").replace(".", "_")
+    for f in ANE_TEMPLATES
+]
+
+zig_binary(
+    name = "ane_d",
+    main = ":stage_main_zig",
+    srcs = SHARED_SRCS,
+    extra_srcs = SHARED_EXTRA_SRCS,
+    deps = ["@rules_zig//zig/lib:libc"],
+)
+
+zig_test(
+    name = "ane_d_test",
+    main = ":stage_main_zig",
+    srcs = SHARED_SRCS,
+    extra_srcs = SHARED_EXTRA_SRCS,
+    deps = ["@rules_zig//zig/lib:libc"],
+)

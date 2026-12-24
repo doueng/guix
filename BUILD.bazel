@@ -1,0 +1,4 @@
+exports_files([
+    "guix-tools.lock.json",
+    "desktop/configs/keybindings/remap.edn",
+])

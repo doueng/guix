@@ -1,0 +1,49 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_library", "zig_test")
+
+package(default_visibility = ["//visibility:public"])
+
+write_file(
+    name = "eko_options_zig",
+    out = "eko_options.zig",
+    content = [
+        'pub const pw_record: []const u8 = "pw-record";',
+        'pub const wtype: []const u8 = "wtype";',
+    ],
+)
+
+zig_library(
+    name = "options",
+    main = ":eko_options_zig",
+)
+
+EKO_SRCS = glob(
+    ["src/**/*.zig"],
+    exclude = ["src/main.zig"],
+)
+
+zig_binary(
+    name = "eko",
+    main = "src/main.zig",
+    srcs = EKO_SRCS,
+    zigopts = ["-mcpu=apple_m1"],
+    deps = [
+        ":options",
+        "//projects/virke:facts",
+        "//projects/virke:sys",
+        "@rules_zig//zig/lib:libc",
+    ],
+)
+
+zig_test(
+    name = "eko_test",
+    main = "src/main.zig",
+    srcs = EKO_SRCS,
+    zigopts = ["-mcpu=apple_m1"],
+    deps = [
+        ":options",
+        "//projects/virke:facts",
+        "//projects/virke:sys",
+        "@rules_zig//zig/lib:libc",
+    ],
+)

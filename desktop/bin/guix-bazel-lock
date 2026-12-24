@@ -1,0 +1,50 @@
+#!/usr/bin/env snabb
+;; Refresh guix-tools.lock.json with immutable /gnu/store paths for Bazel's @guix_tools repo.
+(ns guix-bazel-lock
+  (:require [babashka.fs :as fs]
+            [cheshire.core :as json]
+            [clojure.string :as str]))
+
+(def repo (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
+(def lock-path (str repo "/guix-tools.lock.json"))
+
+(defn- store-bin [cmd pattern bin-name]
+  (or (some-> (fs/which cmd) fs/real-path str (#(when (str/starts-with? % "/gnu/store/") %)))
+      (when-let [dir (->> (fs/list-dir "/gnu/store")
+                          (map str)
+                          (filter #(and (re-find pattern %)
+                                        (not (str/ends-with? % ".drv"))
+                                        (not (str/ends-with? % "-builder"))
+                                        (fs/executable? (fs/path % "bin" bin-name))))
+                          sort last)]
+        (str dir "/bin/" bin-name))))
+
+(defn- store-dir [pattern subpath]
+  (when-let [dir (->> (fs/list-dir "/gnu/store")
+                      (map str)
+                      (filter #(and (re-find pattern %)
+                                    (not (str/ends-with? % ".drv"))
+                                    (not (str/ends-with? % "-builder"))
+                                    (fs/directory? (if subpath (fs/path % subpath) %))))
+                      sort last)]
+    (if subpath (str dir "/" subpath) dir)))
+
+(let [prev (if (fs/exists? lock-path) (json/parse-string (slurp lock-path)) {})
+      next-lock
+      {"snabb" (or (store-bin "snabb" #"-snabb-\d" "snabb") (get prev "snabb"))
+       "quint" (or (store-bin "quint" #"-quint-\d" "quint") (get prev "quint"))
+       "apalache" (or (store-bin "apalache-mc" #"-apalache-\d" "apalache-mc") (get prev "apalache"))
+       "z3" (or (store-bin "z3" #"-z3-\d" "z3") (get prev "z3"))
+       "babashka" (or (store-bin "bb" #"-babashka-\d" "bb") (get prev "babashka"))
+       "glslang" (or (store-bin "glslangValidator" #"-glslang-\d" "glslangValidator") (get prev "glslang"))
+       "wayland_scanner" (or (store-bin "wayland-scanner" #"-wayland-1\." "wayland-scanner") (get prev "wayland_scanner"))
+       "wayland_prefix" (or (store-dir #"-wayland-1\." "lib") (get prev "wayland_prefix"))
+       "wayland_protocols" (or (store-dir #"-wayland-protocols-\d" "share/wayland-protocols") (get prev "wayland_protocols"))
+       "wlr_protocols" (or (store-dir #"-wlr-protocols-\d" "share/wlr-protocols") (get prev "wlr_protocols"))
+       "mesa_prefix" (or (store-dir #"-mesa-26\." "lib") (get prev "mesa_prefix"))
+       "zig" (or (store-bin "zig" #"-zig-0\.17\.1" "zig") (get prev "zig"))
+       "sqlite_src" (or (let [p (str (fs/home) "/.cache/snabb/src/sqlite-autoconf-3530400")]
+                          (when (fs/regular-file? (fs/path p "sqlite3.c")) p))
+                        (get prev "sqlite_src"))}]
+  (spit lock-path (str (json/generate-string next-lock {:pretty true}) "\n"))
+  (println "Wrote" lock-path))

@@ -1,0 +1,110 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+write_file(
+    name = "snabb_wrapper_sh",
+    out = "snabb_wrapper.sh",
+    content = [
+        "#!/bin/sh",
+        'exec "{}" "$@"'.format(GUIX_PATHS["snabb"]),
+    ],
+    is_executable = True,
+)
+
+sh_binary(
+    name = "snabb",
+    srcs = [":snabb_wrapper_sh"],
+)
+
+write_file(
+    name = "quint_wrapper_sh",
+    out = "quint_wrapper.sh",
+    content = [
+        "#!/bin/sh",
+        'exec "{}" "$@"'.format(GUIX_PATHS["quint"]),
+    ],
+    is_executable = True,
+)
+
+sh_binary(
+    name = "quint",
+    srcs = [":quint_wrapper_sh"],
+)
+
+write_file(
+    name = "z3_wrapper_sh",
+    out = "z3_wrapper.sh",
+    content = [
+        "#!/bin/sh",
+        'exec "{}" "$@"'.format(GUIX_PATHS["z3"]),
+    ],
+    is_executable = True,
+)
+
+sh_binary(
+    name = "z3",
+    srcs = [":z3_wrapper_sh"],
+)
+
+write_file(
+    name = "glslang_wrapper_sh",
+    out = "glslang_wrapper.sh",
+    content = [
+        "#!/bin/sh",
+        'exec "{}" "$@"'.format(GUIX_PATHS["glslang"]),
+    ],
+    is_executable = True,
+)
+
+sh_binary(
+    name = "glslang",
+    srcs = [":glslang_wrapper_sh"],
+)
+
+write_file(
+    name = "wayland_scanner_wrapper_sh",
+    out = "wayland_scanner_wrapper.sh",
+    content = [
+        "#!/bin/sh",
+        'exec "{}" "$@"'.format(GUIX_PATHS["wayland_scanner"]),
+    ],
+    is_executable = True,
+)
+
+sh_binary(
+    name = "wayland_scanner",
+    srcs = [":wayland_scanner_wrapper_sh"],
+)
+
+write_file(
+    name = "malm_wrapper_sh",
+    out = "malm_wrapper.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        'export MALM_Z3="${{MALM_Z3:-{z3}}}"'.format(z3 = GUIX_PATHS["z3"]),
+        'export MALM_QUINT="${{MALM_QUINT:-{quint}}}"'.format(quint = GUIX_PATHS["quint"]),
+        'export MALM_ZIG="${{MALM_ZIG:-{zig}}}"'.format(zig = GUIX_PATHS["zig"]),
+        'export PATH="{zig_dir}:{quint_dir}:{z3_dir}:$PATH"'.format(
+            zig_dir = GUIX_PATHS["zig"].rsplit("/", 1)[0],
+            quint_dir = GUIX_PATHS["quint"].rsplit("/", 1)[0],
+            z3_dir = GUIX_PATHS["z3"].rsplit("/", 1)[0],
+        ),
+        'MALM_ROOT=""',
+        'for cand in "$PWD/projects/malm" "$0.runfiles/_main/projects/malm" "${TEST_SRCDIR:-}/_main/projects/malm"; do',
+        '  if [ -d "$cand/src" ]; then MALM_ROOT="$cand"; break; fi',
+        "done",
+        'if [ -z "$MALM_ROOT" ]; then echo "malm_wrapper: could not locate projects/malm/src" >&2; exit 2; fi',
+        'exec "{snabb}" -cp "$MALM_ROOT/src" -e "(require \'malm.main) (System/exit (apply malm.main/-main *command-line-args*))" "$@"'.format(snabb = GUIX_PATHS["snabb"]),
+    ],
+    is_executable = True,
+)
+
+sh_binary(
+    name = "malm",
+    srcs = [":malm_wrapper_sh"],
+    data = ["//projects/malm:compiler_srcs"],
+)

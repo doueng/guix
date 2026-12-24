@@ -1,0 +1,62 @@
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_test")
+load("//tools/malm:defs.bzl", "malm_emit", "malm_verify_test")
+
+package(default_visibility = ["//visibility:public"])
+
+malm_emit(
+    name = "sink_policy_gen",
+    src = "src/sink_policy.malm",
+    out_name = "staged/sink_policy_malm.zig",
+    rt = "",
+)
+
+malm_verify_test(
+    name = "sink_policy_verify_test",
+    src = "src/sink_policy.malm",
+    extra_args = [],
+    tags = ["malm", "z3"],
+)
+
+BEATDROP_HANDWRITTEN = [
+    "main.zig",
+    "mockd.zig",
+    "ipc.zig",
+    "sink.zig",
+    "spa.zig",
+]
+
+[
+    copy_file(
+        name = "stage_" + f.replace(".", "_"),
+        src = "src/" + f,
+        out = "staged/" + f,
+        allow_symlink = True,
+    )
+    for f in BEATDROP_HANDWRITTEN
+]
+
+SHARED_SRCS = [
+    ":stage_ipc_zig",
+    ":stage_sink_zig",
+    ":stage_spa_zig",
+    ":sink_policy_gen",
+]
+
+zig_binary(
+    name = "beatdropd_mockd",
+    main = ":stage_mockd_zig",
+    srcs = SHARED_SRCS,
+)
+
+zig_test(
+    name = "beatdrop_pw_test",
+    main = ":stage_main_zig",
+    srcs = SHARED_SRCS,
+)
+
+zig_test(
+    name = "beatdrop_mockd_test",
+    main = ":stage_mockd_zig",
+    srcs = SHARED_SRCS,
+)

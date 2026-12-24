@@ -1,0 +1,28 @@
+module(
+    name = "guix_monorepo",
+    version = "0.1.0",
+)
+
+bazel_dep(name = "bazel_skylib", version = "1.9.0")
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "rules_cc", version = "0.2.29")
+bazel_dep(name = "rules_shell", version = "0.8.0")
+bazel_dep(name = "rules_zig", version = "0.18.0")
+
+# Hermetic Zig 0.17.1 from hermeticbuild/rules_zig (static aarch64-linux binary — runs directly on Guix).
+zig = use_extension("@rules_zig//zig:extensions.bzl", "zig")
+zig.toolchain(
+    default = True,
+    zig_version = "0.17.1",
+)
+use_repo(zig, "zig_toolchains")
+
+register_toolchains("@zig_toolchains//:all")
+
+# Immutable /gnu/store host tools pinned in guix-tools.lock.json (snabb, quint, apalache, z3, glslang, wayland, mesa, sqlite).
+guix_tools = use_extension("//tools/guix:extensions.bzl", "guix_tools")
+guix_tools.from_lock(lock = "//:guix-tools.lock.json")
+use_repo(guix_tools, "guix_tools")
+
+# Static aarch64-linux-musl binaries execute natively on our aarch64-linux host.
+register_execution_platforms("//platforms:aarch64_linux_musl")

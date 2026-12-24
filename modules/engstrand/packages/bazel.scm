@@ -31,6 +31,8 @@
      (list
       #:modules '((guix build copy-build-system)
                   (guix build utils)
+                  (ice-9 popen)
+                  (ice-9 textual-ports)
                   (rnrs bytevectors)
                   (rnrs io ports))
       #:install-plan #~'()
@@ -103,9 +105,20 @@
                     (invoke patchelf-bin "--page-size" "65536"
                             "--set-rpath" rpath prof)))
 
-                ;; 3. Re-zip payload, append to patched client ELF, and adjust offsets.
+                ;; 3. Re-zip payload with install_base_key LAST (Bazel's extractor
+                ;; stops at install_base_key) and no directory entries (-D).
+                ;; Set install_base_key to the 32-hex MD5 of the patched payload
+                ;; so Bazel's ServerDirectories validates it and each patched
+                ;; Guix build extracts into its own install base.
                 (with-directory-excursion "payload"
-                  (invoke zip-bin "-q" "-r" "-0" "../payload.zip" "."))
+                  (invoke zip-bin "-q" "-r" "-D" "-0" "../payload.zip" "." "-x" "install_base_key")
+                  (let* ((p (open-pipe* OPEN_READ "md5sum" "../payload.zip"))
+                         (line (get-line p)))
+                    (close-pipe p)
+                    (call-with-output-file "install_base_key"
+                      (lambda (port)
+                        (display (substring line 0 32) port))))
+                  (invoke zip-bin "-q" "-0" "../payload.zip" "install_base_key"))
                 (mkdir-p libexec)
                 (call-with-output-file real
                   (lambda (out)

@@ -1,0 +1,78 @@
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_test")
+load("//tools/malm:defs.bzl", "malm_emit", "malm_verify_test")
+
+package(default_visibility = ["//visibility:public"])
+
+malm_emit(
+    name = "sched_policy_core_gen",
+    src = "src/sched_policy_core.malm",
+    out_name = "staged/sched_policy_core_malm.zig",
+    rt = "",
+)
+
+malm_verify_test(
+    name = "sched_policy_core_verify_test",
+    src = "src/sched_policy_core.malm",
+    extra_args = [],
+    tags = ["malm", "z3"],
+)
+
+OBS_HANDWRITTEN = [
+    "main.zig",
+    "db.zig",
+    "label.zig",
+    "sched_policy.zig",
+]
+
+[
+    copy_file(
+        name = "stage_" + f.replace(".", "_"),
+        src = "src/" + f,
+        out = "staged/" + f,
+        allow_symlink = True,
+    )
+    for f in OBS_HANDWRITTEN
+]
+
+SHARED_SRCS = [
+    ":stage_db_zig",
+    ":stage_label_zig",
+    ":stage_sched_policy_zig",
+    ":sched_policy_core_gen",
+]
+
+SQLITE_COPTS = [
+    "-DSQLITE_THREADSAFE=0",
+    "-DSQLITE_OMIT_LOAD_EXTENSION",
+    "-DSQLITE_DQS=0",
+    "-DSQLITE_DEFAULT_MEMSTATUS=0",
+]
+
+zig_binary(
+    name = "obs_sampler",
+    main = ":stage_main_zig",
+    srcs = SHARED_SRCS,
+    extra_srcs = ["@guix_tools//:sqlite_src/sqlite3.h"],
+    csrcs = ["@guix_tools//:sqlite_src/sqlite3.c"],
+    copts = SQLITE_COPTS,
+    deps = [
+        "//desktop/build/j313-sched:handoff",
+        "//projects/virke:facts",
+        "@rules_zig//zig/lib:libc",
+    ],
+)
+
+zig_test(
+    name = "obs_sampler_test",
+    main = ":stage_main_zig",
+    srcs = SHARED_SRCS,
+    extra_srcs = ["@guix_tools//:sqlite_src/sqlite3.h"],
+    csrcs = ["@guix_tools//:sqlite_src/sqlite3.c"],
+    copts = SQLITE_COPTS,
+    deps = [
+        "//desktop/build/j313-sched:handoff",
+        "//projects/virke:facts",
+        "@rules_zig//zig/lib:libc",
+    ],
+)

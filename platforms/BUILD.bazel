@@ -1,0 +1,67 @@
+package(default_visibility = ["//visibility:public"])
+
+constraint_setting(name = "libc")
+
+constraint_value(
+    name = "musl",
+    constraint_setting = ":libc",
+)
+
+constraint_value(
+    name = "gnu",
+    constraint_setting = ":libc",
+)
+
+constraint_setting(name = "cpu_tune")
+
+constraint_value(
+    name = "neoverse_n1",
+    constraint_setting = ":cpu_tune",
+)
+
+constraint_value(
+    name = "apple_m1",
+    constraint_setting = ":cpu_tune",
+)
+
+platform(
+    name = "aarch64_linux_musl",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+        "@rules_zig//zig/platforms/abi:musl",
+        ":musl",
+    ],
+)
+
+platform(
+    name = "aarch64_linux_musl_neoverse_n1",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+        "@rules_zig//zig/platforms/abi:musl",
+        ":musl",
+        ":neoverse_n1",
+    ],
+)
+
+platform(
+    name = "aarch64_linux_musl_apple_m1",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+        "@rules_zig//zig/platforms/abi:musl",
+        ":musl",
+        ":apple_m1",
+    ],
+)
+
+platform(
+    name = "aarch64_linux_gnu",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+        "@rules_zig//zig/platforms/abi:gnu",
+        ":gnu",
+    ],
+)
