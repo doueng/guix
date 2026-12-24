@@ -3781,7 +3781,7 @@ test "reload focus: suppresses non-target ?1004 storms, keeps refocus_pane when 
     try std.testing.expectEqual(@as(u32, 0), d.refocus_pane);
 }
 
-const ShownReach = enum { cells, spans, spans_only_frame, scrolled, clipped_span, fixed_span, combining_in_span, wide_in_span, broken_span, bound_without_frame, blank_frame, owner_native, pair_native, back_to_vt, child_hung_up };
+const ShownReach = enum { cells, spans, spans_only_frame, scrolled, clipped_span, fixed_span, combining_in_span, wide_in_span, broken_span, bound_without_frame, blank_frame, owner_native, pair_native, back_to_vt, child_hung_up, child_killed, killed_unreaped, killed_before_read, old_child_gone, killed_after_reload };
 
 /// What one pane shows, as the test drew it: the `read` reply and the `hints` matches.
 const Shown = struct {
@@ -3800,23 +3800,67 @@ const Shown = struct {
     }
 };
 
-/// A stand-in for Tern: the far end of a pane's KAJ_NATIVE_FD and the slab it draws in.
+/// A stand-in for Tern: the far end of a pane's KAJ_NATIVE_FD and the slab it draws in. The
+/// bind comes from a process of its own, which then waits to be killed; the test, like the shell
+/// that runs Tern, keeps its copy of the far end.
 const TestChild = struct {
     ctrl: i32 = -1,
+    pid: i32 = -1,
     slab: ?*sgtg2.Sgtg2Slab = null,
     writer: sgtg2.SlabWriter = undefined,
     bound: bool = false,
+    /// Kaj has reloaded since the bind.
+    reloaded: bool = false,
     vt: Shown = .{},
     native: Shown = .{},
 
     fn connect(c: *TestChild, p: *vt_pane.Pane) !void {
-        const linux = std.os.linux;
-        var sv: [2]i32 = undefined;
-        if (@as(isize, @bitCast(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0, &sv))) != 0) return error.SocketFailed;
+        const sv = try pty.nativeSocketpair();
         p.native_ctrl_fd = sv[0];
         c.ctrl = sv[1];
     }
-    fn bind(c: *TestChild) !void {
+    /// A process that sends the bind; back once it has.
+    fn spawnBinder(c: *TestChild, slab_fd: i32, wake_fd: i32) !i32 {
+        const linux = std.os.linux;
+        var sent: [2]i32 = undefined;
+        if (linux.errno(linux.pipe2(&sent, .{ .CLOEXEC = true })) != .SUCCESS) return error.PipeFailed;
+        defer _ = linux.close(sent[0]);
+        const rc = linux.fork();
+        if (linux.errno(rc) != .SUCCESS) {
+            _ = linux.close(sent[1]);
+            return error.ForkFailed;
+        }
+        if (rc == 0) {
+            _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
+            sgtg2.sendMsgWithFds(c.ctrl, .{ .opcode = @intFromEnum(sgtg2.KajOp.native_bind) }, &.{}, &.{ slab_fd, wake_fd }) catch linux.exit_group(1);
+            // Holds nothing of the test's when it says so, so a hang-up still reaches Kaj.
+            _ = linux.close_range(0, sent[1] - 1, .{ .UNSHARE = false, .CLOEXEC = false });
+            _ = linux.close_range(sent[1] + 1, std.math.maxInt(i32), .{ .UNSHARE = false, .CLOEXEC = false });
+            _ = linux.write(sent[1], "s", 1);
+            while (true) _ = linux.pause();
+        }
+        _ = linux.close(sent[1]);
+        var b: [1]u8 = undefined;
+        const pid: i32 = @intCast(rc);
+        if (linux.read(sent[0], &b, 1) != 1) {
+            endProcess(pid, true);
+            return error.BindNotSent;
+        }
+        return pid;
+    }
+    /// Kills PID and waits until it has ended; unless REAP it stays a zombie.
+    fn endProcess(pid: i32, reap: bool) void {
+        const linux = std.os.linux;
+        _ = linux.kill(pid, .KILL);
+        var info: linux.siginfo_t = undefined;
+        _ = linux.waitid(.PID, pid, &info, linux.W.EXITED | (if (reap) 0 else @as(u32, linux.W.NOWAIT)), null);
+    }
+    fn endBinder(c: *TestChild) void {
+        if (c.pid > 0) endProcess(c.pid, true);
+        c.pid = -1;
+    }
+    /// Binds from a new process. Returns the one it takes over from, -1 for none.
+    fn bind(c: *TestChild) !i32 {
         const linux = std.os.linux;
         const slab_fd = try sgtg2.createSealedMemfd("test-shown", @sizeOf(sgtg2.Sgtg2Slab));
         defer _ = linux.close(slab_fd);
@@ -3825,15 +3869,29 @@ const TestChild = struct {
         c.dropSlab();
         c.slab = try sgtg2.mmapSlabReadWrite(slab_fd);
         c.writer = sgtg2.SlabWriter.init(c.slab.?, 1);
-        try sgtg2.sendMsgWithFds(c.ctrl, .{ .opcode = @intFromEnum(sgtg2.KajOp.native_bind) }, &.{}, &.{ slab_fd, wake_fd });
+        const old = c.pid;
+        c.pid = try c.spawnBinder(slab_fd, wake_fd);
         c.bound = true;
+        c.reloaded = false;
         c.native.clear();
+        return old;
+    }
+    /// Sends a bind from a process killed before Kaj reads it. Returns its pid, a zombie.
+    fn bindAndDie(c: *TestChild) !i32 {
+        const slab_fd = try sgtg2.createSealedMemfd("test-shown", @sizeOf(sgtg2.Sgtg2Slab));
+        defer _ = std.os.linux.close(slab_fd);
+        const wake_fd = try sgtg2.createWakeEventfd();
+        defer _ = std.os.linux.close(wake_fd);
+        const pid = try c.spawnBinder(slab_fd, wake_fd);
+        endProcess(pid, false);
+        return pid;
     }
     fn dropSlab(c: *TestChild) void {
         if (c.slab) |s| sgtg2.munmapSlab(s);
         c.slab = null;
     }
     fn deinit(c: *TestChild, gpa: std.mem.Allocator) void {
+        c.endBinder();
         c.dropSlab();
         _ = std.os.linux.close(c.ctrl);
         c.vt.deinit(gpa);
@@ -4017,6 +4075,24 @@ const TestChild = struct {
     }
 };
 
+/// `kaj reload`: the panes pass to a new daemon through the reload state, their descriptors as they are.
+fn reloadPanes(gpa: std.mem.Allocator, d: *kaj_main.Daemon) !void {
+    const fd = try reload.serializeToMemfd(-1, -1, 50, 0, &d.strip, &d.panes);
+    defer _ = std.os.linux.close(fd);
+    const next = try gpa.create([limits.panes_max]vt_pane.Pane);
+    defer gpa.destroy(next);
+    _ = try reload.deserializeFromFd(fd, gpa, &d.strip, next, true);
+    for (&d.panes, next) |*p, *n| {
+        if (!p.used) continue;
+        // The next configure of its window tells the new daemon the size.
+        n.phys_w = p.phys_w;
+        n.phys_h = p.phys_h;
+        inline for (.{ "pty_master_fd", "native_ctrl_fd", "slab_fd", "wake_fd", "input_fd", "vt_slab_fd", "vt_wake_fd" }) |f| @field(p, f) = -1;
+        p.deinit(gpa);
+        p.* = n.*;
+    }
+}
+
 fn checkShownCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(ShownReach, bool)) !void {
     const d = try gpa.create(kaj_main.Daemon);
     defer gpa.destroy(d);
@@ -4040,8 +4116,8 @@ fn checkShownCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray
     d.panes[1].pair_owner_id = ids[0];
     _ = tabs.strip_open(&d.strip, ids[0], 0);
 
-    const Op = enum { terminal, bind, frame, detach, hang_up };
-    var weights: [5]u8 = undefined;
+    const Op = enum { terminal, bind, frame, detach, hang_up, kill, bind_and_die, reload };
+    var weights: [std.enums.values(Op).len]u8 = undefined;
     for (&weights) |*w| w.* = rnd.uintAtMost(u8, 3);
     weights[@intFromEnum(Op.bind)] += 1;
     const steps = ([_]usize{ 2, 8, 24 })[rnd.uintLessThan(usize, 3)];
@@ -4054,8 +4130,15 @@ fn checkShownCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray
         switch (@as(Op, @enumFromInt(rnd.weightedIndex(u8, &weights)))) {
             .terminal => try c.feedTerminal(gpa, p, rnd),
             .bind => {
-                try c.bind();
+                const old = try c.bind();
+                const old_ends_first = rnd.boolean();
+                if (old > 0 and old_ends_first) TestChild.endProcess(old, true);
                 _ = p.handleNativeControl(gpa, &d.segel, "", 0);
+                if (old > 0 and !old_ends_first) {
+                    TestChild.endProcess(old, true);
+                    _ = p.handleNativeControl(gpa, &d.segel, "", 0);
+                    reach.set(.old_child_gone, true);
+                }
                 reach.set(.bound_without_frame, true);
             },
             .frame => if (c.bound) {
@@ -4074,6 +4157,30 @@ fn checkShownCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray
                 try c.connect(p);
                 if (c.bound and c.vt.text.items.len > 0) reach.set(.child_hung_up, true);
                 c.bound = false;
+            },
+            .kill => if (c.pid > 0) {
+                const reaped = rnd.boolean();
+                TestChild.endProcess(c.pid, reaped);
+                _ = p.handleNativeControl(gpa, &d.segel, "", 0);
+                if (c.bound and c.vt.text.items.len > 0) {
+                    reach.set(if (reaped) .child_killed else .killed_unreaped, true);
+                    if (c.reloaded) reach.set(.killed_after_reload, true);
+                }
+                if (!reaped) c.endBinder();
+                c.pid = -1;
+                c.bound = false;
+            },
+            .bind_and_die => {
+                const pid = try c.bindAndDie();
+                const reaped = rnd.boolean();
+                if (reaped) TestChild.endProcess(pid, true);
+                _ = p.handleNativeControl(gpa, &d.segel, "", 0);
+                if (!reaped) TestChild.endProcess(pid, true);
+                reach.set(.killed_before_read, true);
+            },
+            .reload => {
+                try reloadPanes(gpa, d);
+                for (&kids) |*kid| kid.reloaded = kid.bound;
             },
         }
         for (ids, &kids) |id, *kid| {

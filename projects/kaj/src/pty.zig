@@ -69,6 +69,45 @@ fn setNonblockCloexec(fd: i32) void {
     _ = linux.fcntl(fd, linux.F.SETFD, linux.FD_CLOEXEC);
 }
 
+/// The socketpair behind KAJ_NATIVE_FD: Kaj's end, then the child's.
+pub fn nativeSocketpair() ![2]i32 {
+    var sv: [2]i32 = undefined;
+    const rc = linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM, 0, &sv);
+    if (@as(isize, @bitCast(rc)) < 0) return error.SocketpairFailed;
+    setNonblockCloexec(sv[0]);
+    passSenderPid(sv[0]);
+    return sv;
+}
+
+/// Has the kernel stamp each message to `native_fd` with the pid that sent it. A shell and
+/// all it runs share the child's end, and peer credentials name only who made the pair: Kaj.
+pub fn passSenderPid(native_fd: i32) void {
+    const on: c_int = 1;
+    _ = linux.setsockopt(native_fd, linux.SOL.SOCKET, linux.SO.PASSCRED, std.mem.asBytes(&on), @sizeOf(c_int));
+}
+
+/// The pid that sent the next message on `native_fd`, which stays queued; 0 when unknown.
+pub fn nextSenderPid(native_fd: i32) i32 {
+    // Room for the credentials alone: descriptors in the message are left for the real read.
+    const Control = extern struct { len: usize, level: i32, type: i32, pid: i32, uid: u32, gid: u32 };
+    var control = std.mem.zeroes(Control);
+    var byte: [1]u8 = undefined;
+    var iov = [1]std.posix.iovec{.{ .base = &byte, .len = 1 }};
+    var msg: linux.msghdr = .{
+        .name = null,
+        .namelen = 0,
+        .iov = &iov,
+        .iovlen = 1,
+        .control = &control,
+        .controllen = @sizeOf(Control),
+        .flags = 0,
+    };
+    const rc = linux.recvmsg(native_fd, &msg, linux.MSG.PEEK | linux.MSG.CMSG_CLOEXEC);
+    if (@as(isize, @bitCast(rc)) <= 0) return 0;
+    if (control.level != linux.SOL.SOCKET or control.type != linux.SCM.CREDENTIALS) return 0;
+    return control.pid;
+}
+
 /// Spawn a child process attached to a fresh PTY.
 /// `argv` slices (0..3): if empty, defaults to `skal`, falling back to `$SHELL`, then `/bin/sh`.
 pub fn spawnPty(
@@ -104,14 +143,11 @@ pub fn spawnPty(
     pts_buf[pts_s.len] = 0;
 
     // Create AF_UNIX SOCK_STREAM socketpair for native SGTG v2 handoff (KAJ_NATIVE_FD)
-    var sv: [2]i32 = .{ -1, -1 };
-    const sp_rc = linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM, 0, &sv);
-    if (@as(isize, @bitCast(sp_rc)) < 0) return error.SocketpairFailed;
+    const sv = try nativeSocketpair();
     const parent_native_fd: i32 = sv[0];
     var child_native_fd: i32 = sv[1];
     errdefer _ = linux.close(parent_native_fd);
     errdefer _ = linux.close(child_native_fd);
-    setNonblockCloexec(parent_native_fd);
     // Guarantee child_native_fd > 2 so child dup3(slave, 0..2) cannot clobber it
     if (child_native_fd <= 2) {
         const dup_rc = linux.fcntl(child_native_fd, linux.F.DUPFD, 3);

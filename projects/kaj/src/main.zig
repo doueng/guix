@@ -1695,7 +1695,7 @@ pub const Daemon = struct {
         var sdir_buf: [256]u8 = undefined;
         const sdir = stateDir(&sdir_buf);
 
-        const max_pfds = 2 * limits.panes_max + limits.phone_clients_max + ctl_clients_max + 8;
+        const max_pfds = 3 * limits.panes_max + limits.phone_clients_max + ctl_clients_max + 8;
         var pfds: [max_pfds]linux.pollfd = undefined;
         var pfd_idx: [max_pfds]usize = undefined;
         var reply_buf: [65536]u8 = undefined;
@@ -1765,13 +1765,15 @@ pub const Daemon = struct {
             }
             const pty_end = nfds;
 
-            // Active pane native_ctrl_fd (KAJ_NATIVE_FD) sockets
+            // Active pane native_ctrl_fd (KAJ_NATIVE_FD) sockets, and the processes that bound a slab
             const native_start = nfds;
             for (&self.panes, 0..) |*p, pi| {
-                if (p.used and p.native_ctrl_fd >= 0 and nfds < pfds.len) {
-                    pfds[nfds] = .{ .fd = p.native_ctrl_fd, .events = linux.POLL.IN, .revents = 0 };
-                    pfd_idx[nfds] = pi;
-                    nfds += 1;
+                for ([_]i32{ p.native_ctrl_fd, p.binder_pidfd }) |fd| {
+                    if (p.used and fd >= 0 and nfds < pfds.len) {
+                        pfds[nfds] = .{ .fd = fd, .events = linux.POLL.IN, .revents = 0 };
+                        pfd_idx[nfds] = pi;
+                        nfds += 1;
+                    }
                 }
             }
             const native_end = nfds;

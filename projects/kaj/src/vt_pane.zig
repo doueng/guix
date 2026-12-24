@@ -373,6 +373,10 @@ pub const PaneMode = enum(u8) {
     native_sgtg2 = 1,
 };
 
+// asm-generic/fcntl.h; std.os.linux.F (Zig 0.17.1) has these two swapped.
+const F_SETOWN = 8;
+const F_GETOWN = 9;
+
 pub const Pane = struct {
     used: bool = false,
     id: u32 = 0,
@@ -381,6 +385,9 @@ pub const Pane = struct {
     pid: i32 = -1,
     pty_master_fd: i32 = -1,
     native_ctrl_fd: i32 = -1,
+    /// The process that bound the native slab, readable once it has ended. Killed, it sends no
+    /// detach, and the shell that ran it keeps the socket open: nothing else tells Kaj.
+    binder_pidfd: i32 = -1,
 
     // SGTG v2 shared memory & wake notification (active surface)
     slab_fd: i32 = -1,
@@ -1732,9 +1739,67 @@ pub const Pane = struct {
         return true;
     }
 
+    /// Bind for the process PID, unless it has ended: nobody would draw, or detach.
+    fn bindFrom(self: *Pane, pid: i32, slab_fd: i32, wake_fd: i32, input_fd: i32) !void {
+        const pidfd = try openPidfd(pid);
+        errdefer if (pidfd >= 0) {
+            _ = linux.close(pidfd);
+        };
+        if (pidfdEnded(pidfd)) return error.ProcessEnded;
+        try self.bindNativeSgtg2(slab_fd, wake_fd, input_fd);
+        self.watchBinder(pidfd, pid);
+    }
+
+    /// Watch the process that bound the native slab. The socket's owner carries its pid
+    /// across a reload, so the reload state (and its ABI) needs no field for it.
+    fn watchBinder(self: *Pane, pidfd: i32, pid: i32) void {
+        self.closeBinder();
+        self.binder_pidfd = pidfd;
+        _ = linux.fcntl(self.native_ctrl_fd, F_SETOWN, @intCast(pid));
+    }
+
+    /// Watch the binder again after a reload.
+    pub fn resumeBinderWatch(self: *Pane) void {
+        if (self.native_ctrl_fd < 0) return;
+        pty.passSenderPid(self.native_ctrl_fd); // a pair made by an older build
+        if (self.mode != .native_sgtg2) return;
+        const owner: isize = @bitCast(linux.fcntl(self.native_ctrl_fd, F_GETOWN, 0));
+        if (owner > 0) self.binder_pidfd = openPidfd(@intCast(owner)) catch -1;
+    }
+
+    fn closeBinder(self: *Pane) void {
+        if (self.binder_pidfd >= 0) _ = linux.close(self.binder_pidfd);
+        self.binder_pidfd = -1;
+    }
+
+    /// A descriptor that turns readable when PID ends; -1 when it cannot be watched.
+    fn openPidfd(pid: i32) error{ProcessEnded}!i32 {
+        if (pid <= 0) return -1;
+        const rc = linux.pidfd_open(pid, 0);
+        return switch (linux.errno(rc)) {
+            .SUCCESS => @intCast(rc),
+            .SRCH => error.ProcessEnded,
+            else => -1,
+        };
+    }
+
+    fn pidfdEnded(pidfd: i32) bool {
+        var pfd = [1]linux.pollfd{.{ .fd = pidfd, .events = linux.POLL.IN, .revents = 0 }};
+        return pidfd >= 0 and linux.poll(&pfd, 1, 0) == 1;
+    }
+
+    /// Leave native mode and show the terminal again, here and in segel.
+    fn leaveNative(self: *Pane, segel: *segel_ipc.SegelIpc, now_ms: i64) bool {
+        if (!self.detachNativeSgtg2()) return false;
+        _ = self.publishIfDue(now_ms);
+        _ = segel.attachPaneWithInput(self.id, self.wl_surface_id, self.slab_fd, self.wake_fd, -1);
+        return true;
+    }
+
     /// Revert from `.native_sgtg2` back to `.pty_vt`, restoring the intact VT slab.
     pub fn detachNativeSgtg2(self: *Pane) bool {
         if (self.mode != .native_sgtg2) return false;
+        self.closeBinder();
         if (self.slab_ro) |s| {
             if (self.vt_slab_rw == null or @intFromPtr(s) != @intFromPtr(self.vt_slab_rw.?)) {
                 sgtg2.munmapSlab(s);
@@ -1774,7 +1839,8 @@ pub const Pane = struct {
 
     /// Drain incoming SGTG v2 messages on `self.native_ctrl_fd` (`KAJ_NATIVE_FD` socketpair)
     /// and forward `attach_surface`/`attach_image`/`drop_image` to `segel` (rewriting `surface_id = self.id`).
-    /// On EOF or disconnect, closes `native_ctrl_fd` and cleanly reverts `.native_sgtg2` -> `.pty_vt`.
+    /// On EOF or disconnect, closes `native_ctrl_fd` and cleanly reverts `.native_sgtg2` -> `.pty_vt`;
+    /// reverts too once the process that bound the slab has ended.
     pub fn handleNativeControl(
         self: *Pane,
         gpa: std.mem.Allocator,
@@ -1787,16 +1853,13 @@ pub const Pane = struct {
         var rounds: usize = 0;
         while (rounds < 32 and self.native_ctrl_fd >= 0) : (rounds += 1) {
             var fds: [sgtg2.MAX_CTRL_FDS]i32 = @splat(-1);
+            const sender = pty.nextSenderPid(self.native_ctrl_fd);
             const res = sgtg2.recvMsgWithFdsAlloc(self.native_ctrl_fd, gpa, limits.value_blob_max_bytes, &fds) catch |err| {
                 if (err == error.WouldBlock) break;
                 // Peer closed or protocol error -> detach native mode and restore VT slab
                 _ = linux.close(self.native_ctrl_fd);
                 self.native_ctrl_fd = -1;
-                if (self.detachNativeSgtg2()) {
-                    _ = self.publishIfDue(now_ms);
-                    _ = segel.attachPaneWithInput(self.id, self.wl_surface_id, self.slab_fd, self.wake_fd, -1);
-                    handled = true;
-                }
+                if (self.leaveNative(segel, now_ms)) handled = true;
                 break;
             };
             defer gpa.free(res.payload);
@@ -1809,7 +1872,7 @@ pub const Pane = struct {
                         const w_fd = fds[1];
                         const i_fd: i32 = if (res.fd_count >= 3) fds[2] else -1;
                         for (fds[@min(3, res.fd_count)..res.fd_count]) |fd| _ = linux.close(fd);
-                        self.bindNativeSgtg2(s_fd, w_fd, i_fd) catch {
+                        self.bindFrom(sender, s_fd, w_fd, i_fd) catch {
                             _ = linux.close(s_fd);
                             _ = linux.close(w_fd);
                             if (i_fd >= 0) _ = linux.close(i_fd);
@@ -1822,10 +1885,7 @@ pub const Pane = struct {
                 },
                 @intFromEnum(sgtg2.KajOp.detach_surface) => {
                     for (0..res.fd_count) |k| _ = linux.close(fds[k]);
-                    if (self.detachNativeSgtg2()) {
-                        _ = self.publishIfDue(now_ms);
-                        _ = segel.attachPaneWithInput(self.id, self.wl_surface_id, self.slab_fd, self.wake_fd, -1);
-                    }
+                    _ = self.leaveNative(segel, now_ms);
                 },
                 @intFromEnum(sgtg2.KajOp.attach_image) => {
                     defer {
@@ -1858,6 +1918,7 @@ pub const Pane = struct {
                 },
             }
         }
+        if (pidfdEnded(self.binder_pidfd) and self.leaveNative(segel, now_ms)) handled = true;
         return handled;
     }
 

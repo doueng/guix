@@ -533,6 +533,7 @@ pub fn deserializeFromFd(
                 p.slab_ro = p.vt_slab_rw;
             }
         }
+        p.resumeBinderWatch();
         restored += 1;
     }
 
