@@ -30,6 +30,10 @@ pub fn argbToRgba(argb: u32) u32 {
     return (a << 24) | (b << 16) | (g << 8) | r;
 }
 
+/// The longest a program's last frame outlives it on screen. A shell prints its prompt, and a
+/// popup's program ends, well within this; only a program that says nothing takes all of it.
+pub const hand_back_max_ms: i64 = 500;
+
 /// Catppuccin Mocha defaults matching `desktop/configs/ghostty/{config,tokens.conf}`.
 pub const mocha_bg_rgba: u32 = 0x8C2E1E1E; // #1e1e2e @ 55% alpha (frosted glass)
 pub const mocha_bg_opaque_rgba: u32 = 0xFF2E1E1E; // #1e1e2e @ 100% alpha (for inverse/dim blend)
@@ -452,6 +456,12 @@ pub const Pane = struct {
     last_pub_cursor_vis: bool = true,
     last_pub_cursor_style: u8 = sgtg2.CURSOR_UNDERLINE,
     last_pub_focused: bool = false,
+    /// When the program gave the terminal back (left the alternate screen, or its own slab) and
+    /// has printed nothing since. What shows then is an empty screen that the program's end or
+    /// the next prompt replaces at once, so the program's last frame stays up instead.
+    handed_back_ms: ?i64 = null,
+    /// The frame that stays up is in the native child's slab: segel still has to be given ours.
+    reattach_due: bool = false,
     cells: []sgtg2.TermCell = &.{},
     alt_cells: []sgtg2.TermCell = &.{},
     row_wrapped: []bool = &.{},
@@ -1318,6 +1328,8 @@ pub const Pane = struct {
             return;
         }
 
+        self.handed_back_ms = null; // a frame of the old size cannot stay
+
         const new_count = @as(usize, new_cols) * @as(usize, new_rows);
         const new_cells = try gpa.alloc(sgtg2.TermCell, new_count);
         errdefer gpa.free(new_cells);
@@ -1711,6 +1723,8 @@ pub const Pane = struct {
         }
 
         self.mode = .native_sgtg2;
+        self.reattach_due = false;
+        self.handed_back_ms = null;
         self.slab_fd = slab_fd;
         self.wake_fd = wake_fd;
         self.input_fd = input_fd;
@@ -1835,12 +1849,31 @@ pub const Pane = struct {
         return pidfd >= 0 and linux.poll(&pfd, 1, 0) == 1;
     }
 
-    /// Leave native mode and show the terminal again, here and in segel.
-    fn leaveNative(self: *Pane, segel: *segel_ipc.SegelIpc, now_ms: i64) bool {
+    /// Leave native mode: here the terminal is current again now, for `kaj ctl read` and the
+    /// phone, and segel gets it from `reattachIfDue`.
+    fn leaveNative(self: *Pane, now_ms: i64) bool {
         if (!self.detachNativeSgtg2()) return false;
+        self.handed_back_ms = now_ms;
+        self.reattach_due = true;
+        _ = self.publishIfDue(now_ms);
+        return true;
+    }
+
+    /// Show the terminal in segel again after a native child left, once it has something to
+    /// show. Until then segel keeps its own mapping of the child's last frame.
+    pub fn reattachIfDue(self: *Pane, segel: *segel_ipc.SegelIpc, now_ms: i64) void {
+        if (!self.reattach_due or self.closing_by_ms != 0 or self.handBackHolds(now_ms)) return;
+        if (!vt.sync_may_publish(&self.cur, @max(now_ms, 0))) return;
+        self.reattach_due = false;
         _ = self.publishIfDue(now_ms);
         _ = segel.attachPaneWithInput(self.id, self.wl_surface_id, self.slab_fd, self.wake_fd, -1);
-        return true;
+    }
+
+    fn handBackHolds(self: *Pane, now_ms: i64) bool {
+        const since = self.handed_back_ms orelse return false;
+        if (now_ms >= since and now_ms - since < hand_back_max_ms) return true;
+        self.handed_back_ms = null;
+        return false;
     }
 
     /// Revert from `.native_sgtg2` back to `.pty_vt`, restoring the intact VT slab.
@@ -1906,7 +1939,7 @@ pub const Pane = struct {
                 // Peer closed or protocol error -> detach native mode and restore VT slab
                 _ = linux.close(self.native_ctrl_fd);
                 self.native_ctrl_fd = -1;
-                if (self.leaveNative(segel, now_ms)) handled = true;
+                if (self.leaveNative(now_ms)) handled = true;
                 break;
             };
             defer gpa.free(res.payload);
@@ -1932,7 +1965,7 @@ pub const Pane = struct {
                 },
                 @intFromEnum(sgtg2.KajOp.detach_surface) => {
                     for (0..res.fd_count) |k| _ = linux.close(fds[k]);
-                    _ = self.leaveNative(segel, now_ms);
+                    _ = self.leaveNative(now_ms);
                 },
                 @intFromEnum(sgtg2.KajOp.attach_image) => {
                     defer {
@@ -1965,7 +1998,7 @@ pub const Pane = struct {
                 },
             }
         }
-        if (pidfdEnded(self.binder_pidfd) and self.leaveNative(segel, now_ms)) handled = true;
+        if (pidfdEnded(self.binder_pidfd) and self.leaveNative(now_ms)) handled = true;
         return handled;
     }
 
@@ -2219,6 +2252,7 @@ pub const Pane = struct {
             cp_in;
         const w = charWidth(cp);
         if (w == 0) return; // combining/zero-width does not advance cursor
+        self.handed_back_ms = null;
         self.last_printed_cp = cp;
 
         if (self.cur.pending_wrap) {
@@ -2594,14 +2628,21 @@ pub const Pane = struct {
                                 self.saved_main_state = self.saved_state;
                                 self.saved_main_cur = self.cur;
                                 self.cur = vt.cursor_init(self.cols, self.rows);
+                                // A program wraps its first frame, this switch included, in 2026.
+                                self.cur.sync_hold = self.saved_main_cur.sync_hold;
+                                self.cur.sync_hold_since_ms = self.saved_main_cur.sync_hold_since_ms;
                                 self.cur.alt_screen = true;
                                 self.kitty_kb_alt_len = 0;
                                 self.clearSelection();
                                 self.clearSlice(self.alt_cells);
                                 self.full_dirty = true;
                             } else if (!enable and self.cur.alt_screen) {
+                                const alt = self.cur;
                                 self.cur = self.saved_main_cur;
+                                self.cur.sync_hold = alt.sync_hold;
+                                self.cur.sync_hold_since_ms = alt.sync_hold_since_ms;
                                 self.cur.alt_screen = false;
+                                if (self.mode == .pty_vt and self.handed_back_ms == null) self.handed_back_ms = now_ms;
                                 self.saved_state = self.saved_main_state;
                                 self.restoreCursorState();
                                 // saved_state keeps where the cursor was before any resize, and
@@ -3223,6 +3264,7 @@ pub const Pane = struct {
     pub fn publishIfDue(self: *Pane, now_ms: i64) ?u64 {
         if (self.mode != .pty_vt or self.slab_rw == null) return null;
         if (!vt.sync_may_publish(&self.cur, @max(now_ms, 0))) return null;
+        if (!self.reattach_due and self.handBackHolds(now_ms)) return null;
         const show_cursor = self.cur.cursor_visible and self.scroll_offset == 0;
         const cursor_changed = !self.has_published or
             self.cur.cx != self.last_pub_cx or

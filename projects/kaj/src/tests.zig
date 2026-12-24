@@ -1074,7 +1074,8 @@ test "KAJ_NATIVE_FD socketpair native_bind, attach/drop_image surface_id rewrite
     const vdisk = checkpoint.readFileToBuf(vpath, &vread_buf) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqualStrings(val_edn, vdisk);
 
-    // 5. Native child closes socket -> kaj reverts cleanly to .pty_vt and re-attaches VT slab to segel
+    // 5. Native child closes socket -> kaj reverts cleanly to .pty_vt and, once the hand-back is
+    // over, re-attaches VT slab to segel
     _ = linux.close(child_fd);
     child_fd = -1;
     try std.testing.expect(pane.handleNativeControl(gpa, &segel, state_dir, 120));
@@ -1083,6 +1084,7 @@ test "KAJ_NATIVE_FD socketpair native_bind, attach/drop_image surface_id rewrite
     try std.testing.expectEqual(pane.vt_slab_fd, pane.slab_fd);
     try std.testing.expectEqual(@as(i32, -1), pane.input_fd);
 
+    pane.reattachIfDue(&segel, 120 + vt_pane.hand_back_max_ms);
     r_fds = @splat(-1);
     const msg4 = try sgtg2.recvMsgWithFdsAlloc(segel_sv[1], gpa, 4096, &r_fds);
     defer gpa.free(msg4.payload);
@@ -1300,6 +1302,7 @@ test "native_bind maps input_fd; kaj-originated input reaches PTY and InputRing 
     try std.testing.expectEqual(pane.vt_wake_fd, pane.wake_fd);
     try std.testing.expect(pane.slab_rw != null and pane.slab_rw == pane.vt_slab_rw);
 
+    pane.reattachIfDue(&segel, 110 + vt_pane.hand_back_max_ms);
     r_fds = @splat(-1);
     const det_msg = try sgtg2.recvMsgWithFdsAlloc(segel_sv[1], gpa, 4096, &r_fds);
     defer gpa.free(det_msg.payload);
@@ -4422,6 +4425,201 @@ fn checkShownCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray
 
 test "T838 property: ctl read and hints answer what each pane of a pair shows, drawn by its child or its terminal" {
     try runSwarm(ShownReach, 200, .{std.testing.allocator}, checkShownCase);
+}
+
+// A full-screen program that starts or ends never shows a half-made screen (closing the
+// Cmd+I popup flashed a bare block cursor). The promise, whoever draws the frame (the program's
+// escapes here, or a native child in its own slab) and however the bytes and Kaj's turns fall:
+//   - a start wrapped in ?2026 goes from the screen before to the first frame, nothing between,
+//     and an end wrapped in it shows nothing until the wrap closes;
+//   - after the program hands the terminal back, its last frame stays until something is
+//     printed, or hand_back_max_ms passes, and then the terminal shows; a program that ends
+//     first never shows it.
+// Oracle: `Screen`, which follows what segel would draw: the slab Kaj last attached, and the
+// frame published there. Swarm: who draws, cuts in the bytes, the gaps between turns, how a
+// native child goes and whether its escapes come before it, the cursor it leaves behind.
+// Replay a failure with KAJ_PROP_SEED=<seed>.
+const HandBackReach = enum { cut_start, by_escapes, detached, hung_up, killed, escapes_last, prompt, silence, ended, block_cursor, wrapped_end };
+
+/// What a person sees of one pane, as segel draws it.
+const Screen = struct {
+    sock: i32,
+    slab: ?*const sgtg2.Sgtg2Slab = null,
+
+    const Sight = struct { text: [8]u8, cursor: ?u8, cx: f32, cy: f32 };
+
+    fn deinit(s: *Screen) void {
+        if (s.slab) |m| sgtg2.munmapSlab(m);
+        _ = std.os.linux.close(s.sock);
+    }
+
+    fn look(s: *Screen, gpa: std.mem.Allocator) !Sight {
+        while (true) {
+            var fds: [sgtg2.MAX_CTRL_FDS]i32 = @splat(-1);
+            const msg = sgtg2.recvMsgWithFdsAlloc(s.sock, gpa, 4096, &fds) catch |err| {
+                if (err == error.WouldBlock) break;
+                return err;
+            };
+            defer gpa.free(msg.payload);
+            defer for (fds[0..msg.fd_count]) |fd| {
+                _ = std.os.linux.close(fd);
+            };
+            if (msg.hdr.opcode != @intFromEnum(sgtg2.KajOp.attach_surface)) continue;
+            if (s.slab) |m| sgtg2.munmapSlab(m);
+            s.slab = try sgtg2.mmapSlabReadOnly(fds[0]);
+        }
+        const r = sgtg2.beginRead(s.slab orelse return error.NothingAttached) orelse return error.NoFrame;
+        var out: Sight = .{ .text = @splat(' '), .cursor = null, .cx = 0, .cy = 0 };
+        for (&out.text, r.slot.cells[0..out.text.len]) |*c, cell| {
+            if (cell.cp > ' ' and cell.cp < 127) c.* = @intCast(cell.cp);
+        }
+        if (r.meta.flags & sgtg2.FLAG_CURSOR_VIS != 0) {
+            out.cursor = r.meta.cursor_style;
+            out.cx = r.meta.cursor_x_px;
+            out.cy = r.meta.cursor_y_px;
+        }
+        return out;
+    }
+};
+
+fn checkHandBack(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(HandBackReach, bool)) !void {
+    const linux = std.os.linux;
+    const eq = std.testing.expectEqualDeep;
+    var sv: [2]i32 = .{ -1, -1 };
+    if (linux.errno(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0, &sv)) != .SUCCESS) return error.SocketpairFailed;
+    var screen: Screen = .{ .sock = sv[1] };
+    defer screen.deinit();
+    var segel: segel_ipc.SegelIpc = .{ .sgtg_fd = sv[0] };
+    defer segel.deinit();
+
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 9, 40, 6);
+    defer pane.deinit(gpa);
+    var child: TestChild = .{};
+    try child.connect(&pane);
+    defer child.deinit(gpa);
+
+    const Turn = struct {
+        pane: *vt_pane.Pane,
+        segel: *segel_ipc.SegelIpc,
+        screen: *Screen,
+        gpa: std.mem.Allocator,
+        now: i64 = 1_000,
+
+        /// One turn of Kaj's loop, in its order, and what is on the screen after it.
+        fn take(t: *@This(), bytes: []const u8) !Screen.Sight {
+            t.pane.feedVt(bytes, t.now);
+            _ = t.pane.publishIfDue(t.now);
+            _ = t.pane.handleNativeControl(t.gpa, t.segel, "", t.now);
+            t.pane.reattachIfDue(t.segel, t.now);
+            _ = t.pane.publishIfDue(t.now);
+            return t.screen.look(t.gpa);
+        }
+    };
+    var turn: Turn = .{ .pane = &pane, .segel = &segel, .screen = &screen, .gpa = gpa };
+
+    pane.feedVt("shell", turn.now);
+    _ = pane.publishIfDue(turn.now);
+    _ = segel.attachPaneWithInput(pane.id, 0, pane.slab_fd, pane.wake_fd, -1);
+    const shell = try turn.take("");
+    try std.testing.expectEqualStrings("shell   ", &shell.text);
+
+    const start = "\x1b[?2026h\x1b[?1049h\x1b[2J\x1b[Hprogram\x1b[3;4H\x1b[6 q\x1b[?2026l";
+    var at: usize = 0;
+    var frame = shell;
+    while (at < start.len) {
+        const n = if (rnd.boolean()) start.len - at else rnd.intRangeAtMost(usize, 1, start.len - at);
+        at += n;
+        turn.now += rnd.intRangeAtMost(i64, 0, 30);
+        frame = try turn.take(start[at - n .. at]);
+        if (at < start.len) {
+            reach.set(.cut_start, true);
+            try eq(shell, frame);
+        }
+    }
+    try std.testing.expectEqualStrings("program ", &frame.text);
+
+    const native = rnd.boolean();
+    if (native) {
+        _ = try child.bind();
+        const slot = child.writer.beginFrame();
+        slot.meta.flags = sgtg2.FLAG_READY;
+        slot.meta.cols = 40;
+        slot.meta.rows = 6;
+        slot.meta.cell_count = 240;
+        @memset(slot.cells[0..240], .{ .cp = 'n' });
+        _ = child.writer.commitFrame();
+        frame = try turn.take("");
+        try std.testing.expectEqualStrings("nnnnnnnn", &frame.text);
+    }
+
+    const style = rnd.uintAtMost(u8, 6);
+    if (style == 1 or style == 2) reach.set(.block_cursor, true);
+    var leave_buf: [64]u8 = undefined;
+    const wrapped = rnd.boolean();
+    if (wrapped) reach.set(.wrapped_end, true);
+    const leave = try std.fmt.bufPrint(&leave_buf, "{s}\x1b[0m\x1b[?25h\x1b[{d} q\x1b[?1049l", .{ if (wrapped) "\x1b[?2026h" else "", style });
+    // Its escapes and its going reach Kaj in one turn, or in two in either order.
+    const Order = enum { together, escapes_first, escapes_last };
+    const order: Order = if (native) rnd.enumValue(Order) else .together;
+    if (order == .escapes_first) try eq(frame, try turn.take(leave));
+    if (native) switch (rnd.uintLessThan(u8, 3)) {
+        0 => {
+            try sgtg2.sendMsgWithFds(child.ctrl, .{ .opcode = @intFromEnum(sgtg2.KajOp.detach_surface) }, &.{}, &.{});
+            reach.set(.detached, true);
+        },
+        1 => {
+            _ = linux.shutdown(child.ctrl, linux.SHUT.RDWR);
+            reach.set(.hung_up, true);
+        },
+        else => {
+            child.endBinder();
+            reach.set(.killed, true);
+        },
+    } else reach.set(.by_escapes, true);
+    const handed_back = turn.now;
+    try eq(frame, try turn.take(if (order == .together) leave else ""));
+    if (order == .escapes_last) {
+        reach.set(.escapes_last, true);
+        turn.now += rnd.intRangeAtMost(i64, 0, 30);
+        try eq(frame, try turn.take(leave));
+    }
+
+    const End = enum { prompt, silence, ended };
+    const end = rnd.enumValue(End);
+    const quiet = rnd.intRangeLessThan(i64, 0, vt_pane.hand_back_max_ms - 30);
+    while (turn.now - handed_back < quiet) {
+        turn.now = @min(turn.now + rnd.intRangeAtMost(i64, 1, 120), handed_back + quiet);
+        try eq(frame, try turn.take(""));
+    }
+    const after = switch (end) {
+        .ended => {
+            reach.set(.ended, true);
+            return;
+        },
+        .prompt => blk: {
+            reach.set(.prompt, true);
+            if (!wrapped) break :blk try turn.take("$");
+            try eq(frame, try turn.take("$"));
+            break :blk try turn.take("\x1b[?2026l");
+        },
+        .silence => blk: {
+            reach.set(.silence, true);
+            if (wrapped) try eq(frame, try turn.take("\x1b[?2026l"));
+            turn.now = handed_back + vt_pane.hand_back_max_ms;
+            break :blk try turn.take("");
+        },
+    };
+    try std.testing.expectEqualStrings(if (end == .prompt) "shell$  " else "shell   ", &after.text);
+    try std.testing.expectEqual(@as(?u8, switch (style) {
+        1, 2 => sgtg2.CURSOR_BLOCK,
+        5, 6 => sgtg2.CURSOR_BAR,
+        else => sgtg2.CURSOR_UNDERLINE,
+    }), after.cursor);
+}
+
+test "T902 property: a program that starts or ends shows no half-made screen, only the one before and the one after" {
+    try runSwarm(HandBackReach, 200, .{std.testing.allocator}, checkHandBack);
 }
 
 // `kaj ctl tab.new` and `window.new` hand a program's argv, title and environment to the

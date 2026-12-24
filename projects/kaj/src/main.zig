@@ -1979,6 +1979,7 @@ pub const Daemon = struct {
             // 3. Flush DEC 2026 timed-out publishes & stream binary deltas to phone subscribers
             for (&self.panes) |*p| if (p.used) {
                 p.flushPendingImages(&self.segel);
+                p.reattachIfDue(&self.segel, t_ms);
                 _ = p.publishIfDue(t_ms);
             };
             for (phone_start..phone_end) |fi| {

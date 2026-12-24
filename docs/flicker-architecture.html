@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="T902: the block cursor after closing the Cmd+I popup, where frame boundaries live in Tern, Kaj and segel, every place a half-updated screen can appear, and a plan ordered by value.">
+<meta name="varv-doc" content="T902">
+<title>Why the popup flickered, and how to stop flicker everywhere</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>Why the popup flickered, and how to stop flicker everywhere</h1>
+
+<h2>Short answer</h2>
+<p>Closing the Cmd+I popup showed the terminal <em>underneath</em> Tern for about 50 ms: an empty grid with a solid block cursor in its corner. Tern set that cursor, Kaj handed segel the empty grid, and segel drew it faithfully. Nothing was torn or late. Every layer showed a complete frame that nobody meant to be seen.</p>
+<p>The fix is in Kaj: when a full-screen program gives the terminal back, its last frame stays up until something is printed, the window closes, or 500 ms pass. The same rule covers every program that leaves the alternate screen the usual way (<code>?1049l</code>), not only the popup. The older <code>?47l</code> and <code>?1047l</code> do not start it.</p>
+<p>The general lesson: a frame should be shown only when its producer says it is finished, and <b>a hand-over between two producers needs that rule too</b>. Most of the holes left below are hand-overs.</p>
+
+<h2>What the screen showed</h2>
+<p>Recorded with the versions installed on 24 December, in a separate headless segel, top-left corner of the window:</p>
+<table><tr><th>Before ESC</th><th>From 7 ms, for 50 ms</th><th>After</th></tr>
+<tr><td><img alt="The popup with the draft letter a" style="width:100%;image-rendering:pixelated;border-radius:6px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAaQAAABuCAIAAADnKvAEAAACr0lEQVR42u3by0tUURzAcf+BaJHkY3SEHppW9qKiB21a9EIoohe1CiSGUMqwYrDBcip7WA3ZQ8tWZSLFCGkWgxW2GSroT+lf6MRAtSraRHP6wGdx71neH3y5h3NvxZy5lQDRq/AIALEDEDsAsQMQOwCxAxA7ALEDEDtA7ADEDkDsAMQOoCxjN6+yHqBM/Vns5lctAChHYgeIndgBYgcgdgBiByB2AGIHIHYAYgeIndgBYid2gNgBiB2A2AGIHYDYAYgdgNgBYid2gNiJHSB2f1lN7eJlrRuCcGF4QISxS9Q1dZ3pmyoUC7Ofg+mZD6fOZuuTzUYIRBW73ou50Ljb95+0p7pTnelHjyfCbTpz1QiBeGIXXuvujYxfuzVSm2gsrSQbWiYLxek3H+1ngcgPKC5fHwovd8tXbDRFIJ7YVdcs2r5rf2dXpjebKxl99jrEbtXqLaYIRBK7sHvt678T0ha2roPDo4ND3zx/8U7sgKhi17b7SOjalRsPkg0tP44ssjmxA6KK3en0pdC1bTv2/bzYPzAsdkBUses4eS507fiJnu8rjUvW5KdmxQ6IKnZr12999fbTZKGYuXBz74Gj7anusXzh7sMxsQNiO43d2XZofGKm9PtE/uX7g4eP9ZwfEDsgwu/sqqoXNi9d17pyU6KuyeSA/+WjYgCxAxA7QOz+wdhtTj/9LYMEYojdnvyXXzNIwDYWQOwAsRM7QOwAxA5A7ADEDkDsAMQOQOwAsRM7QOzEDhA7ALEDEDsAsQMQOwCxAxA7QOzEDhA7sQPEDkDsAMQOQOwAxA5A7ADEDhA7sQPETuwAsQMQOwCxAxA7ALEDEDsAsQPETuwAsRM7QOwAxA5A7ADEDkDsAMQOQOwAsRM7QOzEDhA7ALEDEDsAsQMQOwCxAxA7QOzEDojRV3kEvVuJmWHiAAAAAElFTkSuQmCC"></td><td><img alt="An empty terminal with a solid block cursor" style="width:100%;image-rendering:pixelated;border-radius:6px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAaQAAABuCAIAAADnKvAEAAABc0lEQVR42u3UMQ2AMBRF0RogDDQwsVQjMtDBhBMEseKgDQPDLyc5Ct5LbhrGDNC9ZAJA7ADEDkDsAMQOQOwAxA5A7ADEDhA7ALEDEDsAsQMIGbsprwBBvYvdvBSAiMQOEDuxA8QOQOwAxA5A7ADEDkDsAMQOEDuxA8RO7ACxq9u3s8kBQA+xu467zgGA2AGIHYDYAYgdIHZiB4id2AFiJ3aA2IkdIHYAYgcgdgBiByB2gNiJHSB2YgeIndgBYid2gNgBiB2A2AGIHYDYAWIndoDYiR0gdmIH/C92AGIHIHYAYgcgdgBiB4id2AFiJ3aA2AGIHYDYAYgdgNgBiB2A2AFiJ3aA2IkdIHYAYgcgdgBiByB2AGIHIHaA2IkdIHZiB4gdgNgBiB2A2AGIHYDYAYgdIHZiB4id2AFiByB2AGIHIHYAYgcgdgBiB4id2AFiZzJA7ADEDkDsAMQOQOwAxA5A7ACxEztA7ADEDkDsAMQO4EMPWT+/oH05E1EAAAAASUVORK5CYII="></td><td><img alt="The desktop, popup gone" style="width:100%;image-rendering:pixelated;border-radius:6px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAaQAAABuCAIAAADnKvAEAAABMElEQVR42u3UMQ0AAAgEsTdAWPCvFR2QJlVww6V6AN6LBIDZAZgdgNkBmB2A2QGYHYDZAZgdYHYAZgdgdgBmB2B2AGYHYHYAZgdgdoDZAZgdgNkBmB2A2QGYHYDZAZgdgNkBZgdgdgBmB2B2AGYHYHYAZgdgdgBmB5gdgNkBmB2A2QGYHYDZAZgdgNkBmB1gdgBmB2B2AGYHYHYAZgdgdgBmB2B2gNkBmB2A2QGYHYDZAZgdgNkBmB2A2QFmB2B2AGYHYHYAZgdgdgBmB2B2AGYHmB2A2QGYHYDZAZgdgNkBmB2A2QGYHWB2AGYHYHYAZgdgdgBmB2B2AGYHmJ0KgNkBmB2A2QGYHYDZAZgdgNkBmB1gdgBmB2B2AGYHYHYAZgdgdgBmB2B2gNkBmB3AdQtavdhwR45B9QAAAABJRU5ErkJggg=="></td></tr></table>
+<p>C-c C-k (discard) gave the same middle screen: from 11 ms, for 51 ms. At 60 Hz that is three refreshes, which is why it read as a flicker.</p>
+
+<h3>The sequence, step by step</h3>
+<ol>
+<li>Tern writes <code>CSI &lt; u</code>, <code>CSI 0 m</code>, <code>?2004l</code>, <code>?25h</code> (show cursor), <code>2 q</code> (<b>steady block</b>), <code>?1049l</code> (leave the alternate screen).</li>
+<li>Tern sends Kaj <code>detach_surface</code>: its own shared-memory frame buffer (its <em>slab</em>) is no longer the pane's picture.</li>
+<li>Kaj publishes the terminal's grid, which is empty with a visible block cursor, and attaches that slab in segel. <b>This is the bad frame.</b></li>
+<li>segel draws it at the next refresh.</li>
+<li>Tern exits, about 2 ms after step 1. Kaj learns of it on its next turn (it polls every 30 ms at the latest), removes the window, and segel shows the desktop.</li>
+</ol>
+<p>Why it came back: when the popup ran in Ghostty, a <code>cursor-opacity=0</code> setting (T579) hid exactly this cursor. The move to Kaj (T875) dropped Ghostty and that protection with it.</p>
+
+<h2>What changed</h2>
+<table><tr><th>Where</th><th>Change</th></tr>
+<tr><td>Kaj, <code>vt_pane.zig</code></td><td>After a hand-back (a native program's slab detaches, its process ends, or a program leaves the alternate screen) the last frame stays until text is printed or 500 ms pass. If the window closes first, the terminal is never shown.</td></tr>
+<tr><td>Kaj, <code>vt_pane.zig</code></td><td>Entering or leaving the alternate screen no longer cancels synchronized output (mode 2026). It did before, so a program that wrapped its first frame correctly could still show an empty screen first.</td></tr>
+<tr><td>Tern, <code>term.zig</code></td><td>On exit it restores the terminal's own cursor (<code>0 q</code>) rather than forcing a block. Your shell no longer inherits a block cursor from Tern.</td></tr>
+<tr><td><code>desktop/lib/frame_recorder.clj</code></td><td>The flicker detector, reusable for any transition (see below).</td></tr></table>
+<p><b>The cost:</b> a program that leaves the alternate screen and then stays silent keeps its last frame for up to half a second. A shell prints its prompt in milliseconds, so this should not be noticeable.</p>
+
+<h2>Where frames and cursors live</h2>
+<table><tr><th>Layer</th><th>What it owns</th><th>What makes a frame whole</th></tr>
+<tr><td><b>Tern</b></td><td>The editor's picture, and which cursor to draw</td><td>Native mode: one slab commit. Terminal mode: everything between <code>?2026h</code> and <code>?2026l</code>.</td></tr>
+<tr><td><b>Kaj</b></td><td>The terminal grid, cursor position, shape and visibility; <em>which</em> slab is the pane's picture</td><td><code>publishIfDue</code>: waits for mode 2026 to end (at most 1 s) and, new, for the hand-back to end.</td></tr>
+<tr><td><b>The slab</b></td><td>Three frame slots in shared memory; the cursor is part of each frame</td><td>A sequence number per slot, odd while being written. Cells and cursor therefore always travel together.</td></tr>
+<tr><td><b>segel</b></td><td>Window positions, and the frame sent to the display</td><td>It reads all input, then composes once, then flips once. Layout changes wait for windows to acknowledge their size (at most 80 ms).</td></tr></table>
+<p>So the cursor is <em>not</em> a separate thing that can drift from the text. It changes only when a frame does. That is a strong base: the remaining problems are about which frame is chosen, not about how it is drawn.</p>
+<p>One seam matters most. A window's <em>existence and size</em> travel over the Wayland socket, while its <em>content</em> travels over the slab socket. Nothing orders the two.</p>
+
+<h2>Every place a half-updated screen can appear</h2>
+<table><tr><th>#</th><th>Transition</th><th>What can show</th><th>Basis</th><th>State</th></tr>
+<tr><td>1</td><td>A native program exits</td><td>Empty terminal, block cursor</td><td>Recorded</td><td><b>Fixed</b></td></tr>
+<tr><td>2</td><td>A program leaves the alternate screen, then exits or prompts</td><td>The old screen for a moment before the prompt</td><td>Property test</td><td><b>Fixed</b></td></tr>
+<tr><td>3</td><td>A program enters the alternate screen inside mode 2026</td><td>An empty screen before its first frame</td><td>Property test</td><td><b>Fixed</b></td></tr>
+<tr><td>4</td><td>segel reads a slab while the program writes quickly</td><td>Rows from two different frames</td><td>Read in the code</td><td>Open</td></tr>
+<tr><td>5</td><td>A window closes</td><td>An empty window for one refresh, if segel handles the slab's removal before the window's</td><td>Read in the code</td><td>Open</td></tr>
+<tr><td>6</td><td>A window resizes</td><td>The old grid in the new rectangle, or the new grid before the program has redrawn it</td><td>Read in the code</td><td>Open</td></tr>
+<tr><td>7</td><td>A window opens</td><td>An empty terminal before the program's first frame</td><td>Read in the code; in one recorded opening only the mouse pointer's shape changed late</td><td>Open</td></tr>
+<tr><td>8</td><td>Focus moves</td><td>The cursor switches between solid and hollow a refresh or so after the window's border does, because Kaj redraws it on the focus message</td><td>Read in the code</td><td>Accepted: small, and segel could decide it alone if it ever bothers you</td></tr>
+<tr><td>9</td><td>A program holds mode 2026 for over 1 s, or a window takes over 80 ms to acknowledge a size</td><td>Whatever is there when the limit passes</td><td>By design</td><td>Accepted: the limits stop a stuck program freezing the screen</td></tr>
+<tr><td>10</td><td>A program that does not use mode 2026</td><td>Its half-drawn screen</td><td>By design</td><td>Accepted: Kaj cannot know when it is done</td></tr></table>
+
+<h3>The details behind the open ones</h3>
+<p><b>4, torn reads.</b> The slab's contract says a reader must call <code>validateSeq</code> after reading the cells. Kaj does. segel's compositor (<code>native_compositor.zig</code>, <code>addSgtg2</code>) does not. With three slots a program must publish at least two frames during one read to cause it, so it is rare, but nothing would catch it.</p>
+<p><b>5, closing.</b> Kaj destroys the window on the Wayland socket and then detaches the slab on the other. segel reads Wayland first and slabs second in each turn. If both messages land between those two reads, the window still exists with no content for one frame. I did not see it in the recordings.</p>
+<p><b>6, resizing.</b> Kaj acknowledges a new size and commits <em>before</em> it has resized its grid. segel takes the acknowledgement as &ldquo;ready&rdquo; and moves the window, so its wait protects nothing for Kaj windows.</p>
+<p><b>7, opening.</b> Kaj maps the window with its blank grid at once. The popup hides this well because the next one is started ahead of time, off screen.</p>
+
+<h2>Recommended plan, by value</h2>
+<ol>
+<li><b>Check slab reads in segel</b> (hole 4). After reading a slab, call <code>validateSeq</code>; if it fails, read again, or keep the previous frame and repaint. Small, and it closes a real break of the slab's contract. Filed as a follow-up.</li>
+<li><b>Let segel keep a window's last frame until the window is gone</b> (hole 5). On <code>detach_surface</code>, mark the slab as leaving and free it when its window is removed or a new slab arrives. Small. After this, no message order can show an empty window, and a crashed Kaj leaves its last picture up too.</li>
+<li><b>Acknowledge a size only with content of that size</b> (hole 6). Kaj resizes and publishes first, then acknowledges and commits. For native programs, wait for their first frame at the new size, with a limit below segel's 80 ms. Medium; the most visible gain in daily use, since it affects every split and resize. It ranks third because it needs care around that limit.</li>
+<li><b>Map a window on its first real frame</b> (hole 7). Kaj waits for the program's first output, or about 100 ms, before attaching the window's buffer. Medium: focus and the popup's measured opening time both depend on when a window maps.</li>
+<li><b>Record more transitions.</b> Point the detector at opening, resizing, tab switching and a Kaj reload. Do each with the fix it proves.</li></ol>
+<p>What I would <em>not</em> do: hide the cursor before teardown in every program. It treats one symptom in one program, and leaves the shell without a cursor if the program crashes at the wrong moment. Holding the last frame in Kaj covers all programs, including ones that are killed.</p>
+
+<h2>The flicker detector</h2>
+<p>The rule is: <b>a transition goes from one settled screen to the next, and any third screen in between is a fault</b>. It needs no description of the fault, so it finds block cursors, black windows and empty grids alike. It runs a separate headless segel, draws after every step, and saves each distinct screen as an image.</p>
+<p>For a transition that animates on purpose, turn the animation off first. Its limits: it samples once per step of segel, so it can miss something that both appears and disappears within one step (as a real display would), and it covers what segel draws, not the display hardware.</p>
+<pre><code>snabb desktop/build/varv-popup/exit-frames-e2e.bb --keep</code></pre>
+<p>Beside it, a property test in Kaj (<code>T902 property</code> in <code>tests.zig</code>) tries random splits of the bytes, random timing, and every way a program can go (detach, hang up, killed), and compares what segel would draw after each turn.</p>
+
+</main></body></html>
