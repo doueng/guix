@@ -11,10 +11,10 @@
 | Router popup / shot | Cmd+I (C-n/Ret send, Esc keeps draft); Cmd+Shift+I (region/win); Cmd+/ a W/S | `segel/init.clj`, `desktop/bin/varv-popup` |
 | Guide / Leader | Cmd+/; Space, Cmd+Space, Alt+Space | `keyguide`/`bindings.edn`, `keyleader`/`leader.edn`, `segel` |
 | Windows / Workspaces | Ctrl+Alt+hjkl (+Shift move), Ctrl+Alt+f/v, Alt+w, Cmd+F hints; Alt+1..0 or Ctrl+Alt+1..0 (+Shift move) | `segel`, `desktop/bin/winhint` |
-| Kaj / hints | Alt+Space prefix, Ctrl+1..9, Alt+, / Alt+> (previous / next tab); Cmd+Y copies a URL, path, hash or varv thread id (T463) by hint and opens a URL or thread | `segel`, `leader.edn`, `desktop/bin/kaj-hints`, `mux-terminal` (`dev.engstrand.KajPane`) |
+| Kaj / hints | Alt+Space prefix, Ctrl+1..9, Alt+, / Alt+. (previous / next tab); Cmd+Y copies a URL, path, hash or varv thread id (T463) by hint and opens a URL or thread | `segel`, `leader.edn`, `desktop/bin/kaj-hints`, `mux-terminal` (`dev.engstrand.KajPane`) |
 | IntelliJ / Web / Shell | Native + palette `:idea`; Vimium (`?`); native Ctrl/Alt (`skal`/bash) | App, `leader.edn`, `palette.edn` |
 
-Exceptions on plain Alt: `Alt+Space` (local prefix), `Alt+W` (close window; Chrome gets it instead, since Option sits next to Cmd and Cmd+W closes tabs), `Alt+1..0`/`Alt+Shift+1..0` (workspaces; shadows app Alt+digits), and in Kaj `Alt+,`/`Alt+>` (previous/next tab; `Alt+.` stays the shell's last argument).
+Exceptions on plain Alt: `Alt+Space` (local prefix), `Alt+W` (close window; Chrome gets it instead, since Option sits next to Cmd and Cmd+W closes tabs), `Alt+1..0`/`Alt+Shift+1..0` (workspaces; shadows app Alt+digits), and in Kaj `Alt+,`/`Alt+.` (previous/next tab; shadows the shell's last argument).
 Chrome quirks (Chrome blocks extension overrides of built-in keys): segel remaps `Ctrl+L` -> `Ctrl+Shift+H` (Vomnibar; `Alt+D` focuses address bar), `Alt+E` -> `Ctrl+Shift+E` (vertical tabs), `Cmd+T`/`Ctrl+T` -> `Ctrl+Shift+Y` (Vomnibar new-tab).
 
 ## Application layers (`remap.edn`)

@@ -17,7 +17,7 @@ Weights: Consistency 35, Ergonomics 25, Conflict avoidance 20, Memorability 15, 
 
 ## Hard constraints
 - **Ctrl+Alt**: desktop control (+Shift = move).
-- **Plain Alt**: apps, EXCEPT `Alt+Space` (local leader), `Alt+W` (close window/Kaj tab), `Alt+E` (Chrome tab list; passthrough elsewhere), `Alt+,` / `Alt+>` (Kaj previous/next tab; `Alt+.` stays the shell's), `Alt` / `Alt+Shift` + digits (workspaces).
+- **Plain Alt**: apps, EXCEPT `Alt+Space` (local leader), `Alt+W` (close window/Kaj tab), `Alt+E` (Chrome tab list; passthrough elsewhere), `Alt+,` / `Alt+.` (Kaj previous/next tab, over the shell's last argument), `Alt` / `Alt+Shift` + digits (workspaces).
 - **Cmd**: partially remapped by `remap.edn` (`Cmd+S` → `Ctrl+S`, `Cmd+L` → `Right`; `terminal` layer suppresses `Cmd+Z/Shift+Z`, sends `Cmd+W/T` as `Ctrl+Shift+W/T` for tab close/new). App layers alter Cmd chords only, by window class. Target Kaj by `dev.engstrand.KajPane`.
 - **Caps**: hold = Ctrl, tap = Escape. Never break this.
 - **Leaders**: never bare Space where typing occurs. Kaj/Chrome = `Alt+Space`, desktop = `Cmd+Space`. Space after leader = palette (reserved). Kaj has no `Ctrl+b`; put Kaj actions in `leader.edn` (`:kaj`).

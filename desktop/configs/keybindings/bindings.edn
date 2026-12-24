@@ -56,7 +56,7 @@
              {:id "s" :label "Shell editing" :chord "Ctrl+a / Ctrl+e / Ctrl+r" :tip "Use line boundaries and history search. Alt+Backspace deletes a word. roder sends Ctrl+Left/Right for Alt+Left/Right."}]}
   {:id "kaj" :label "Kaj prefix"
    :entries [{:id "l" :label "Local prefix" :chord "Alt+Space" :tip "Alt+Space is the focused program's prefix: Kaj's leader menu, Chrome's tab keys, Doom's leader in Emacs. Alt+Space t n opens a tab, t l and t h step, t d closes, t 1..9 jump."}
-             {:id "c" :label "New tab" :chord "Alt+Space t n" :tip "Alt+Space t n opens a tab in Kaj and Chrome. Ctrl+1 through Ctrl+9 select Kaj tabs directly; Alt+, and Alt+> step to the previous and next one."}
+             {:id "c" :label "New tab" :chord "Alt+Space t n" :tip "Alt+Space t n opens a tab in Kaj and Chrome. Ctrl+1 through Ctrl+9 select Kaj tabs directly; Alt+, and Alt+. step to the previous and next one."}
              {:id "a" :label "Find agent" :chord "Alt+Space a" :tip "Find an agent by name instead of scanning panes. Alt+Space u jumps to the next blocked one."}
              {:id "b" :label "Find workspace" :chord "Alt+Space ." :tip "Alt+Space . picks an open session. Alt+Space p p opens a project, and Alt+Space TAB ` returns to the last one."}
              {:id "v" :label "YouTube workspace (Cmd+O)" :chord "Ctrl+H R W" :tip "In the YouTube window (Cmd+O): Ctrl+H history, Ctrl+R recommendations, Ctrl+W watch later; Vimium's keys work as in Chrome."}

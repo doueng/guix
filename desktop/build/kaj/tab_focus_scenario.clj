@@ -54,14 +54,14 @@
     :cmd-return (show m (if (= :chrome (:at m)) (:tab m) :shell))
     ;; Two tabs, and the steps stop at either end.
     (:ctrl-1 :leader-prev :alt-comma) (show m :shell)
-    (:ctrl-2 :leader-next :alt-gt) (show m :inbox)))
+    (:ctrl-2 :leader-next :alt-dot) (show m :inbox)))
 
 (defn keyboard [m] (case (:at m) :chrome nil :shell :shell (:pane m)))
 
 (defn ops-from [m]
   (cond-> [:cmd-e :cmd-return :to-list :to-thread]
     (= :chrome (:at m)) (into [:cmd-e :cmd-e])
-    (not= :chrome (:at m)) (into [:click-shell :click-inbox :chrome :chrome :ctrl-1 :ctrl-2 :leader-prev :leader-next :alt-comma :alt-gt])))
+    (not= :chrome (:at m)) (into [:click-shell :click-inbox :chrome :chrome :ctrl-1 :ctrl-2 :leader-prev :leader-next :alt-comma :alt-dot])))
 
 (defn returns [walk]
   (set (for [[from op to] walk
@@ -71,7 +71,7 @@
 (defn leaves-list [walk]
   (set (for [[from op to] walk :when (and (= :list (keyboard from)) (= :shell (:at to)))] op)))
 
-(def must-reach #{[:cmd-e :chrome] [:cmd-e :shell] [:ctrl-2 :shell] [:leader-next :shell] [:alt-gt :shell] [:click-inbox :shell]})
+(def must-reach #{[:cmd-e :chrome] [:cmd-e :shell] [:ctrl-2 :shell] [:leader-next :shell] [:alt-dot :shell] [:click-inbox :shell]})
 
 (defn draw-walk [rnd]
   (loop [m start walk []]
@@ -158,7 +158,7 @@
     :leader-prev (leader-tab! 35)
     :leader-next (leader-tab! 38)
     :alt-comma (press! 4 51)
-    :alt-gt (press! 5 52)))
+    :alt-dot (press! 4 52)))
 
 (defn step-fault
   "Do OP and type k: nil when the pane the model names got it, else what happened."
