@@ -56,7 +56,7 @@ td{padding:.3rem 1rem .3rem 0;vertical-align:top;border-bottom:1px solid var(--f
 build --remote_local_fallback
 build --remote_retries=0
 build --remote_timeout=5s</code></pre>
-<p>HTTP shares the exact same CAS and Action Cache store as gRPC on <code>bazel-remote</code>, but degrades cleanly with a warning when the laptop is offline (whereas Bazel 9’s gRPC <code>GetCapabilities</code> fails hard when unreachable). Use <code>--config=local</code> to force local-only builds or <code>--config=remote</code> for explicit gRPC.</p>
+<p>HTTP shares the exact same CAS and Action Cache store as gRPC on <code>bazel-remote</code>, but degrades cleanly with a warning when the laptop is offline (whereas Bazel 9’s gRPC <code>GetCapabilities</code> fails hard when unreachable). Use <code>--config=local</code> to force local-only builds or <code>--config=remote</code> for explicit gRPC with zstd. <code>monorepo-check</code> picks between the two itself: it tries a 200&nbsp;ms TCP connect to <code>:9092</code>, then passes <code>--config=remote</code> when the builder answers and <code>--config=local</code> when it does not (or when given <code>--local</code>).</p>
 
 <h2>Tier 1: Affected-Target Pre-Land Gate</h2>
 <p><code>desktop/bin/monorepo-check</code> (backed by <code>desktop/lib/monorepo_check.clj</code>) scans <code>BUILD.bazel</code> files across <code>projects/</code> and <code>desktop/build/</code> in ~10 ms to build the exact cross-package dependency graph:</p>

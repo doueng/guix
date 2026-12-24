@@ -10,6 +10,7 @@
          '[clojure.pprint :as pprint]
          '[clojure.string :as str]
          '[checks.common :as checks]
+         '[bazel-bases]
          '[builder-ci :as builder-ci]
          '[control-loops :as loops]
          '[doctor]
@@ -113,11 +114,14 @@
         control (future (control-loop-items))
         plans (future (edn-of "jj-tidy" "--all" "--edn"))
         triage (future (edn-of "obs" "triage"))
+        bazel (future (try {:ok (bazel-bases/orphans (bazel-bases/default-root))}
+                           (catch Exception e {:error (or (ex-message e) (str e))})))
         files (checks/tracked-files)
         root (java.io.File. "/")
         stale-res @stale
         plans-res @plans
-        triage-res @triage]
+        triage-res @triage
+        bazel-res @bazel]
     {:disk {:path "/" :free (.getUsableSpace root) :total (.getTotalSpace root)}
      :disk-alerts (try (requiring-resolve 'obs.alert/disk-alerts) (catch Exception _ nil))
      :cores (cores)
@@ -130,11 +134,25 @@
      :tidy (:ok plans-res) :tidy-error (:error plans-res)
      :anomalies (:anomalies (:ok triage-res)) :recovered (set (:recovered (:ok triage-res)))
      :triage-error (:error triage-res)
+     :bazel-orphans (:ok bazel-res) :bazel-error (:error bazel-res)
      :loops @control}))
 
-(def fix-argv
-  {:stale-refresh [snabb (str here "/desktop/bin/stale") "refresh"]
-   :jj-tidy [snabb (str here "/desktop/bin/jj-tidy") "--apply" "--yes" "--all"]})
+(defn- run-argv! [& argv]
+  (println (str "doctor --fix: " (str/join " " (rest argv))))
+  (zero? (:exit @(p/process argv {:inherit true}))))
+
+(defn- remove-orphaned-bases! []
+  (println "doctor --fix: remove orphaned Bazel output bases")
+  (let [results (mapv #(bazel-bases/remove! "bazel" (:path %))
+                      (bazel-bases/orphans (bazel-bases/default-root)))]
+    (doseq [{:keys [path error]} results]
+      (println (if error (str "  kept " path ": " error) (str "  removed " path))))
+    (not-any? :error results)))
+
+(def fixes
+  {:stale-refresh #(run-argv! snabb (str here "/desktop/bin/stale") "refresh")
+   :jj-tidy #(run-argv! snabb (str here "/desktop/bin/jj-tidy") "--apply" "--yes" "--all")
+   :bazel-bases remove-orphaned-bases!})
 
 (defn view [] (doctor/report (facts)))
 
@@ -142,19 +160,18 @@
   nil (println (doctor/render (view)))
   "--edn" (pprint/pprint (view))
   "--fix" (let [initial (view)
-                fixes (doctor/auto-fixes initial)
+                todo (doctor/auto-fixes initial)
                 failed (atom false)]
-            (if (empty? fixes)
+            (if (empty? todo)
               (do (println "doctor: nothing to fix unattended.")
                   (println)
                   (println (doctor/render initial)))
-              (do (doseq [k fixes]
-                    (println (str "doctor --fix: " (str/join " " (rest (fix-argv k)))))
+              (do (doseq [k todo]
                     (let [t0 (System/currentTimeMillis)
-                          {:keys [exit]} @(p/process (fix-argv k) {:inherit true})]
-                      (when-not (zero? exit) (reset! failed true))
+                          ok? ((fixes k))]
+                      (when-not ok? (reset! failed true))
                       (span/record! "doctor.fix" t0 (- (System/currentTimeMillis) t0)
-                                    {:status (if (zero? exit) "ok" "error") :attrs {:fix (name k)}})))
+                                    {:status (if ok? "ok" "error") :attrs {:fix (name k)}})))
                   (println)
                   (println (doctor/render (view)))
                   (when @failed (System/exit 1)))))

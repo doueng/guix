@@ -1,0 +1,6 @@
+.jj
+.jj-workspaces
+.git
+local
+desktop/build/pierre-diff-ansi/node_modules
+desktop/build/brygga/target

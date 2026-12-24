@@ -27,7 +27,7 @@
                     base ["diff" "--from" base "--to" "@" "--name-only"]
                     :else
                     (let [trunk (or (jj-out repo "log" "--no-graph" "-r"
-                                            "latest(heads(::@ & (bookmarks(exact:\"master\") | bookmarks(exact:\"main\"))))"
+                                            "latest(heads(::@ & ::(bookmarks(exact:\"master\") | bookmarks(exact:\"main\"))))"
                                             "-T" "commit_id")
                                     (jj-out repo "log" "--no-graph" "-r" "@-" "-T" "commit_id"))]
                       (if (and trunk (not (str/blank? trunk)))
@@ -84,9 +84,9 @@
           (System/exit 0))
         ;; Run Bazel first (fast with remote+disk cache), then make lint only when needed.
         (let [bazel-ok? (if (seq (:bazel-targets plan))
-                          (let [cmd (cond-> [(bazel-bin) "test" (str "--config=" (:bazel-config plan))]
-                                      (:local? opts) (conj "--config=local")
-                                      true (into (:bazel-targets plan)))]
+                          (let [cmd (into [(bazel-bin) "test" (str "--config=" (:bazel-config plan))
+                                           (str "--config=" (mc/cache-config opts #(mc/reachable? mc/grpc-cache mc/probe-timeout-ms)))]
+                                          (:bazel-targets plan))]
                             (run-step! repo "bazel" cmd))
                           true)
               lint-ok? (if (and bazel-ok? (:run-lint? plan))

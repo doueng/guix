@@ -11,7 +11,7 @@
             [clojure.string :as str]))
 
 (def root-build-files
-  #{"MODULE.bazel" "MODULE.bazel.lock" ".bazelrc" "BUILD.bazel" "guix-tools.lock.json"})
+  #{"MODULE.bazel" "MODULE.bazel.lock" ".bazelrc" ".bazelignore" "BUILD.bazel" "guix-tools.lock.json"})
 
 (def root-build-prefixes
   ["platforms/" "tools/"])
@@ -112,6 +112,28 @@
      :noop? (and (empty? targets) (not run-lint?))
      :direct-packages (vec (sort direct))
      :affected-packages (vec (sort affected))}))
+
+(def grpc-cache {:host "guix-builder.tailbf68ad.ts.net" :port 9092})
+(def probe-timeout-ms 200)
+
+(defn reachable?
+  "True when HOST:PORT accepts a TCP connection within TIMEOUT-MS in all. The
+  connect runs in a future because its own timeout does not cover name lookup,
+  which can hang for seconds offline."
+  [{:keys [host port]} timeout-ms]
+  (deref (future
+           (try
+             (with-open [s (java.net.Socket.)]
+               (.connect s (java.net.InetSocketAddress. ^String host (int port)) (int timeout-ms))
+               true)
+             (catch Exception _ false)))
+         timeout-ms false))
+
+(defn cache-config
+  "The Bazel --config that picks the cache. Bazel's gRPC client fails the build
+  when the server is absent, so remote is chosen only after a probe answers."
+  [{:keys [local?]} probe]
+  (if (and (not local?) (probe)) "remote" "local"))
 
 (defn parse-args
   "Parse CLI arguments for desktop/bin/monorepo-check."

@@ -80,6 +80,15 @@
                :root-build-runs-all :mixed-runs-both}
              @reached)))))
 
+(deftest cache-choice-follows-a-real-tcp-probe
+  (with-open [server (java.net.ServerSocket. 0 1 (java.net.InetAddress/getByName "127.0.0.1"))]
+    (let [up {:host "127.0.0.1" :port (.getLocalPort server)}
+          choose #(mc/cache-config (mc/parse-args %) (fn [] (mc/reachable? up 5000)))]
+      (is (= "remote" (choose ["--no-lint"])))
+      (is (= "local" (choose ["--local"])) "--local wins over a reachable cache")
+      (.close server)
+      (is (= "local" (choose ["--no-lint"]))))))
+
 (deftest real-jj-repo-dry-run-boundary
   (let [tmp (str (fs/create-temp-dir {:prefix "monorepo-check-jj"}))
         jj! (fn [& args]
@@ -104,6 +113,15 @@
         (is (str/includes? out "lint=false"))
         (is (str/includes? out "//projects/a/..."))
         (is (str/includes? out "//projects/b/...")))
+      ;; Master moves past the fork point while the edit sits committed below an empty @.
+      (jj! "commit" "-m" "edit a")
+      (jj! "new" "master" "-m" "landed meanwhile")
+      (spit (str tmp "/projects/b/y.zig") "pub const y = 1;\n")
+      (jj! "bookmark" "set" "master" "-r" "@")
+      (jj! "new" "description(substring:\"edit a\")")
+      (let [{:keys [out]} (p/shell {:dir tmp :out :string :err :string :continue true}
+                                   "snabb" (str repo "/desktop/bin/monorepo-check") "--repo" tmp "--dry-run")]
+        (is (str/includes? out "//projects/a/...") out))
       (finally
         (fs/delete-tree tmp)))))
 

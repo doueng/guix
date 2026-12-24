@@ -133,8 +133,9 @@
    :checks ["snabb desktop/build/switch/test.bb" "snabb desktop/build/switch/activate-test.bb"]
    :slow ["snabb desktop/build/switch/survive.bb -- make home"]}
   {:name "doctor"
-   :paths ["desktop/bin/doctor" "desktop/lib/doctor.clj" "desktop/lib/control_loops.clj" "desktop/build/doctor/**" "desktop/build/checks/common.clj"]
-   :checks ["snabb desktop/build/doctor/test.bb" "snabb desktop/build/doctor/control-loops-test.bb"]
+   :paths ["desktop/bin/doctor" "desktop/lib/doctor.clj" "desktop/lib/bazel_bases.clj" "desktop/lib/control_loops.clj" "desktop/build/doctor/**" "desktop/build/checks/common.clj"]
+   :checks ["snabb desktop/build/doctor/test.bb" "snabb desktop/build/doctor/control-loops-test.bb"
+            "snabb desktop/build/doctor/bazel-bases-test.bb"]
    :slow ["snabb desktop/bin/doctor --edn"]}
   {:name "stale"
    :paths ["desktop/bin/stale" "desktop/lib/stale.clj" "desktop/lib/stale/**" "desktop/lib/stow.clj" "desktop/stow-home" "desktop/build/stale/**"
@@ -457,7 +458,7 @@
            "desktop/build/roder/src/sim_dst_test.zig"]
    :checks ["snabb desktop/build/sim/hunter-test.bb" "snabb desktop/build/sim/builder-run-test.bb"]}
   {:name "bazel"
-   :paths ["MODULE.bazel" ".bazelrc" "BUILD.bazel" "guix-tools.lock.json"
+   :paths ["MODULE.bazel" ".bazelrc" ".bazelignore" "BUILD.bazel" "guix-tools.lock.json"
            "platforms/**" "tools/**" "desktop/bin/guix-bazel-lock" "desktop/bin/bazel-aot"
            "modules/engstrand/packages/bazel.scm" "modules/engstrand/system/bazel-cache.scm"
            "docs/bazel-hermeticbuild-design.html"]

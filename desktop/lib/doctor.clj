@@ -68,6 +68,15 @@
                 x)]
        (if (seq xs) (vec xs) [(item :ok "no stale workspaces or leftover folders")])))))
 
+(defn bazel-items [bases error]
+  (cond
+    error [(item :bad (str "Bazel output-base check failed: " error))]
+    (empty? bases) [(item :ok "no orphaned Bazel output bases")]
+    :else [(item :warn (format "%d orphaned Bazel output base%s, %s: the workspace directory is gone"
+                               (count bases) (if (= 1 (count bases)) "" "s") (size (reduce + (map :bytes bases))))
+                 {:cmd "desktop/bin/doctor --fix" :auto :bazel-bases
+                  :why "stops each base's server, then deletes it"})]))
+
 (defn check-items [problems uncovered]
   (let [xs (concat (for [p problems] (item :bad p {:cmd "make lint" :why "fix the Makefile or checks.edn"}))
                    (for [f uncovered] (item :warn (str f ": no checks.edn rule covers it")
@@ -103,13 +112,15 @@
          :else [(item :ok "obs triage sees no anomaly")])))
 
 (defn report [{:keys [disk disk-alerts cores stale-rows stale-error tidy tidy-error describe-action describe-flag
-                      check-problems uncovered alerts alerts-since anomalies triage-error recovered loops]}]
+                      check-problems uncovered alerts alerts-since anomalies triage-error recovered loops
+                      bazel-orphans bazel-error]}]
   (let [[components services] (stale-items stale-rows stale-error)]
     [{:section "disk" :items (vec (disk-items disk disk-alerts))}
      {:section "core dumps" :items (vec (core-items cores))}
      {:section "stale" :items components}
      {:section "services" :items services}
      {:section "workspaces" :items (tidy-items tidy describe-action describe-flag tidy-error)}
+     {:section "bazel" :items (bazel-items bazel-orphans bazel-error)}
      {:section "checks" :items (check-items check-problems uncovered)}
      {:section "anomalies" :items (anomaly-items anomalies triage-error)}
      {:section "control loops" :items (if (seq loops) (vec loops) [(item :ok "no control-loop check ran")])}
@@ -117,7 +128,7 @@
 
 (defn auto-fixes [report]
   (let [ks (set (keep #(get-in % [:fix :auto]) (mapcat :items report)))]
-    (filterv ks [:stale-refresh :jj-tidy])))
+    (filterv ks [:stale-refresh :jj-tidy :bazel-bases])))
 
 (def marks {:ok "✓" :warn "!" :bad "✗"})
 
@@ -144,6 +155,7 @@
       [""
        (cond (and (zero? warn) (zero? bad)) "All well."
              (seq auto) (str bad " problem(s), " warn " warning(s). make doctor FIX=1 runs the [auto] fixes: "
-                             (str/join ", " (map {:stale-refresh "stale refresh" :jj-tidy "jj-tidy --apply --yes --all"} auto))
+                             (str/join ", " (map {:stale-refresh "stale refresh" :jj-tidy "jj-tidy --apply --yes --all"
+                                                  :bazel-bases "orphaned Bazel output bases"} auto))
                              "; the rest need you.")
              :else (str bad " problem(s), " warn " warning(s); none has an auto fix."))]))))

@@ -96,5 +96,4 @@ guix_tools_repo = repository_rule(
     attrs = {
         "lock": attr.label(mandatory = True, allow_single_file = True),
     },
-    local = True,
 )
