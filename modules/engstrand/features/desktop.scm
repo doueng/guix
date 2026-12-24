@@ -27,6 +27,7 @@
                 ghostty)
           (map specification->package
                '("imv"
+                 "foot"
                  "xdg-utils"
                  "xdg-desktop-portal"
                  "xdg-desktop-portal-gtk"

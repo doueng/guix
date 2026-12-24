@@ -20,7 +20,7 @@
 
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
 (def config (str root "/desktop/configs/sway/config"))
-(def terminal-app-id "com.mitchellh.ghostty")
+(def terminal-app-id "foot")
 
 (def failures (atom 0))
 (defn ok [pass? what]
@@ -68,9 +68,9 @@
   (deref (future (f)) ms nil))
 
 (defn live! []
-  ;; Own runtime, state dir and session bus: sway's socket, the terminal's
-  ;; single-instance D-Bus lookup and any checkpoint a spawned program writes
-  ;; can never reach the person's live session.
+  ;; Own runtime, state dir and session bus: sway's socket, any D-Bus call and
+  ;; any checkpoint a spawned program writes can never reach the person's live
+  ;; session.
   (let [dir (str (fs/create-temp-dir {:prefix "sway-fallback-"}))
         rt (str dir "/run")
         cfg (str dir "/config")
@@ -87,8 +87,8 @@
         base (-> (apply dissoc (into {} (System/getenv))
                         ["WAYLAND_DISPLAY" "SWAYSOCK" "DISPLAY" "SEGEL_SOCKET" "DBUS_SESSION_BUS_ADDRESS"])
                  (assoc "XDG_RUNTIME_DIR" rt "XDG_STATE_HOME" (str dir "/state") "WLR_BACKENDS" "headless" "WLR_LIBINPUT_NO_DEVICES" "1"))
-        ;; GTK terminals need a session bus; this one activates nothing, so no second
-        ;; xdg-desktop-portal can take the person's document mount over.
+        ;; This bus activates nothing, so no second xdg-desktop-portal can take the
+        ;; person's document mount over.
         _ (spit (str dir "/bus.conf")
                 (str "<busconfig><type>session</type><listen>unix:tmpdir=" dir "</listen><auth>EXTERNAL</auth>"
                      "<policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/>"
