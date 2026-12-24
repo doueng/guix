@@ -1,0 +1,67 @@
+# Second brain
+
+Everything you save, in one place you can search from the phone: Chrome
+bookmarks from the laptop and the iPhone, Safari exports, X bookmarks and
+likes, and links you add by hand.
+
+Each web address is one item, however many places you saved it. Items live in
+`data/brain.db` (SQLite with a full-text index). A tree of markdown under
+`data/brain/` mirrors them for an agent to read. All of `data/` is ignored by
+jj and git: your saves, the fetched pages and the raw exports never leave the
+machine through the repo.
+
+## Use
+
+It needs `snabb` (snabb), `sqlite3` and, for an X archive zip, `unzip`.
+
+| Command | What it does |
+|---------|--------------|
+| `snabb import-chrome [file]` | Chrome bookmarks, by default from the flatpak profile, which it only reads. iPhone Chrome bookmarks arrive through your Google account as `chrome-mobile`. |
+| `snabb import-html FILE [source]` | A `Bookmarks.html` from Safari (iPhone: Settings, Apps, Safari, Export) or any browser. |
+| `snabb import-x likes FILE` | `data/like.js` from your X archive, or the archive zip. |
+| `snabb import-x export FILE` | The JSON that `tools/x-export.js` downloads from your bookmarks or likes page. Steps are at the top of that file. |
+| `snabb enrich [--limit N]` | Fetches each page once and keeps its text. Marks dead links. |
+| `snabb summarize [--limit 20]` | Two sentences and up to five tags per item from a model. Sends the title and the start of the page text to OpenRouter, using `OPENROUTER_API_KEY` or `~/.env/open_router`. |
+| `snabb export` | Writes `data/brain/BRAIN.md`, `maps/` and `log/`. Leaves `inbox/` and `atoms/` alone. |
+| `snabb nightly` | Chrome import, enrich and export in one go. |
+| `snabb serve [--port 8790]` | The page, on 127.0.0.1 only. |
+| `snabb test` | The tests. |
+
+Every import can be run again: it adds what is new and changes nothing else.
+The raw file of each import is kept under `data/raw/`.
+
+## The page
+
+Search covers titles, tags, summaries and page text. Recent shows the newest
+saves, with one older item brought back each day. Topics lists the tags,
+which start as your bookmark folders. Add saves a link by hand; a `POST` to
+`/save` with `url` and `title` does the same from an iOS Shortcut.
+
+Publish it to your tailnet with `tailscale serve`, never `funnel`, and set
+`BRAIN_OWNER` to your tailnet login so that only you get in:
+
+    BRAIN_OWNER=you@example.com snabb serve --port 8790
+    tailscale serve --bg --https=8443 http://127.0.0.1:8790
+
+With `BRAIN_OWNER` set, a request must carry the login header that
+`tailscale serve` adds. That keeps other tailnet users out. It does not stop
+a program already running on the machine, which can reach the port and
+write the header itself.
+
+## Settings
+
+| Variable | Meaning | Default |
+|----------|---------|---------|
+| `BRAIN_DB` | The database file. Raw imports and the markdown tree sit beside it. | `data/brain.db` |
+| `BRAIN_OWNER` | The only tailnet login allowed in. | unset: anyone who reaches the port |
+| `BRAIN_MODEL` | The OpenRouter model for summaries. | `anthropic/claude-haiku-4.5` |
+
+## Safety
+
+- Fetched pages and posts are untrusted text. They are stored and searched.
+  The summary prompt fences them as data, and a reply is kept only as a short
+  summary and well-formed tags.
+- The fetcher refuses loopback, private and tailnet addresses, at the first
+  address and at every redirect. It resolves a name once to check it and
+  again to connect, so a name that changes its answer in between gets through.
+- The page answers only to a loopback or `.ts.net` host name.

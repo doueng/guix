@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Stands in for pw-record in the tests: writes the samples of the WAV file
+# $EKO_FAKE_AUDIO as raw s16 (what pw-record --raw writes), then stays open
+# as a microphone does until eko stops it. $EKO_FAKE_EXIT=1 exits instead;
+# $EKO_FAKE_PACE=1 writes in real time (20 ms chunks), as a microphone does.
+f=$EKO_FAKE_AUDIO
+off=$(grep -abo data "$f" | head -1 | cut -d: -f1)
+if [ "${EKO_FAKE_PACE:-}" = 1 ]; then
+  tail -c +$((off + 9)) "$f" | { while true; do chunk=$(head -c 640 | base64 -w0); [ -z "$chunk" ] && break; base64 -d <<<"$chunk"; sleep 0.02; done; }
+else
+  tail -c +$((off + 9)) "$f"
+fi
+[ "${EKO_FAKE_EXIT:-}" = 1 ] && exit 0
+exec sleep 600

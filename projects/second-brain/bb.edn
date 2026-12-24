@@ -1,0 +1,24 @@
+{:paths ["src" "test"]
+ :tasks
+ {:requires ([brain.chrome :as chrome] [brain.enrich :as enrich] [brain.export :as export])
+  test {:doc "Run the tests"
+        :task (exec 'brain.test-runner/run)}
+  import-chrome {:doc "Import Chrome bookmarks: snabb import-chrome [path-to-Bookmarks-json]"
+                 :task (exec 'brain.chrome/main)}
+  import-html {:doc "Import a Netscape Bookmarks.html (Safari export): snabb import-html FILE [source]"
+               :task (exec 'brain.html/main)}
+  import-x {:doc "Import X saves: snabb import-x likes <like.js|archive.zip> or snabb import-x export <json>"
+            :task (exec 'brain.x/main)}
+  enrich {:doc "Fetch pages not yet fetched and keep their text: snabb enrich [--limit N]"
+          :task (exec 'brain.enrich/main)}
+  summarize {:doc "Summarize and tag fetched items with a model (sends text to OpenRouter): snabb summarize [--limit 20]"
+             :task (exec 'brain.summarize/main)}
+  export {:doc "Write the markdown tree (BRAIN.md, maps/, log/) under data/brain"
+          :task (exec 'brain.export/main)}
+  nightly {:doc "Import Chrome when its file is here, fetch what is new, rewrite the markdown tree"
+           :task (do (when-let [path (chrome/default-path)] (prn (chrome/import! path)))
+                     (prn (enrich/enrich! {}))
+                     (prn (export/export!))
+                     (shutdown-agents))}
+  serve {:doc "Serve the web UI on 127.0.0.1: snabb serve [--port 8790]"
+         :task (exec 'brain.web/main)}}}

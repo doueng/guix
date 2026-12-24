@@ -1,0 +1,10 @@
+.{
+    .name = .eko,
+    .version = "0.1.0",
+    .fingerprint = 0xea591e7c0f321f97,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .virke = .{ .path = "deps/virke" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "LICENSE" },
+}

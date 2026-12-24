@@ -1,0 +1,4 @@
+# Personal data never goes in git.
+/data/
+.cpcache/
+.nrepl-port
