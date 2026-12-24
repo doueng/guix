@@ -1,0 +1,120 @@
+{:counts
+ {:proved 22,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 22,
+  :proved-unconditional 20},
+ :proved-unconditional
+ #{"cluster-begin"
+   "cluster-flush"
+   "cluster-reset-ext"
+   "cluster-step"
+   "cluster-step-ascii"
+   "is-emoji-vs-base"
+   "is-ext-pict"
+   "is-hangul-lv"
+   "is-incb-consonant"
+   "is-incb-linker"
+   "is-modifier-base"
+   "joined-width"
+   "joins"
+   "klass"
+   "next-emoji"
+   "next-incb"
+   "next-ri"
+   "prop-bit"
+   "prop-width"
+   "skip-variation-selector"},
+ :assumptions
+ [{:fn "lookup-props", :kind :slice-max, :limit 8}
+  {:kind :opaque-call,
+   :fn "klass",
+   :mode :opaque,
+   :caller "next-ri",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "klass",
+   :mode :opaque,
+   :caller "next-emoji",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "klass",
+   :mode :opaque,
+   :caller "next-incb",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "klass",
+   :mode :opaque,
+   :caller "joins",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "prop-width",
+   :mode :opaque,
+   :caller "joined-width",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "klass",
+   :mode :opaque,
+   :caller "joined-width",
+   :callee-status :proved}
+  {:fn "escape-end", :kind :slice-max, :limit 8}
+  {:kind :opaque-call,
+   :fn "prop-width",
+   :mode :opaque,
+   :caller "cluster-begin",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "prop-width",
+   :mode :opaque,
+   :caller "cluster-step-ascii",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "klass",
+   :mode :opaque,
+   :caller "cluster-step",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "next-emoji",
+   :mode :opaque,
+   :caller "cluster-step",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "next-incb",
+   :mode :opaque,
+   :caller "cluster-step",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "joined-width",
+   :mode :opaque,
+   :caller "cluster-step",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "prop-width",
+   :mode :opaque,
+   :caller "cluster-step",
+   :callee-status :proved}],
+ :rlimit 40000000,
+ :verdicts
+ {"cluster-begin" :proved,
+  "cluster-flush" :proved,
+  "cluster-reset-ext" :proved,
+  "cluster-step" :proved,
+  "cluster-step-ascii" :proved,
+  "escape-end" :proved,
+  "is-emoji-vs-base" :proved,
+  "is-ext-pict" :proved,
+  "is-hangul-lv" :proved,
+  "is-incb-consonant" :proved,
+  "is-incb-linker" :proved,
+  "is-modifier-base" :proved,
+  "joined-width" :proved,
+  "joins" :proved,
+  "klass" :proved,
+  "lookup-props" :proved,
+  "next-emoji" :proved,
+  "next-incb" :proved,
+  "next-ri" :proved,
+  "prop-bit" :proved,
+  "prop-width" :proved,
+  "skip-variation-selector" :proved}}

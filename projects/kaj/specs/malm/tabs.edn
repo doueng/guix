@@ -1,0 +1,33 @@
+{:counts
+ {:proved 6,
+  :failed 0,
+  :unknown 2,
+  :skipped 0,
+  :total-flagged 0,
+  :proved-unconditional 6},
+ :proved-unconditional
+ #{"close-heir-index"
+   "needs-close-confirm"
+   "next-tab-index"
+   "prev-tab-index"
+   "select-slot-index"
+   "strip-open"},
+ :assumptions
+ [{:fn "strip-close",
+   :kind :unknown,
+   :reason
+   "no trap in 40 iterations of each loop without :max, but one may run longer"}
+  {:fn "strip-move",
+   :kind :unknown,
+   :reason
+   "Z3 rlimit 40000000 exhausted (raise --rlimit or MALM_Z3_RLIMIT)"}],
+ :rlimit 40000000,
+ :verdicts
+ {"close-heir-index" :proved,
+  "needs-close-confirm" :proved,
+  "next-tab-index" :proved,
+  "prev-tab-index" :proved,
+  "select-slot-index" :proved,
+  "strip-close" :unknown,
+  "strip-move" :unknown,
+  "strip-open" :proved}}

@@ -1,0 +1,15 @@
+{:counts
+ {:proved 3,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 0,
+  :proved-unconditional 3},
+ :proved-unconditional
+ #{"clamp-scroll" "classify-byte" "soft-wrap-rows"},
+ :assumptions [],
+ :rlimit 40000000,
+ :verdicts
+ {"clamp-scroll" :proved,
+  "classify-byte" :proved,
+  "soft-wrap-rows" :proved}}

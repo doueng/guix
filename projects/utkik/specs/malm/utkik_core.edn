@@ -1,0 +1,45 @@
+{:counts
+ {:proved 17,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 16,
+  :proved-unconditional 17},
+ :proved-unconditional
+ #{"admit-trigger"
+   "attention-rank"
+   "can-dispatch-assignment"
+   "classify-bucket"
+   "classify-status"
+   "classify-tier"
+   "is-snooze-due"
+   "is-unread"
+   "live"
+   "main"
+   "needs-decision"
+   "outbound"
+   "step-card"
+   "step-ticket"
+   "target"
+   "terminal"
+   "work-status"},
+ :assumptions [],
+ :rlimit 40000000,
+ :verdicts
+ {"admit-trigger" :proved,
+  "attention-rank" :proved,
+  "can-dispatch-assignment" :proved,
+  "classify-bucket" :proved,
+  "classify-status" :proved,
+  "classify-tier" :proved,
+  "is-snooze-due" :proved,
+  "is-unread" :proved,
+  "live" :proved,
+  "main" :proved,
+  "needs-decision" :proved,
+  "outbound" :proved,
+  "step-card" :proved,
+  "step-ticket" :proved,
+  "target" :proved,
+  "terminal" :proved,
+  "work-status" :proved}}

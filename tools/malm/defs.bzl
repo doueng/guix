@@ -126,14 +126,19 @@ def _malm_check_test_impl(ctx):
         transitive = [d[MalmInfo].include_dirs for d in ctx.attr.deps],
     )
     inc_flags = " ".join(["-I " + d for d in inc_dirs.to_list()])
-    extra_flags = " ".join(ctx.attr.extra_args)
+    manifest = getattr(ctx.file, "expect_manifest", None)
+    extra_args = list(ctx.attr.extra_args)
+    if ctx.attr.subcmd == "verify" and not manifest:
+        # malm verify exits 0 on UNKNOWN and SKIPPED; with no record of which
+        # functions those are, a lost proof would pass.
+        extra_args.append("--fail-on-unknown")
+    extra_flags = " ".join(extra_args)
     files = [ctx.file.src]
 
     script = """#!/bin/sh
 set -eu
 exec "{malm}" {subcmd} "{src}" {inc_flags} {extra_flags}
 """
-    manifest = getattr(ctx.file, "expect_manifest", None)
     if manifest:
         files.append(manifest)
 
@@ -178,7 +183,7 @@ malm_verify_test = rule(
         "subcmd": attr.string(default = "verify"),
         "extra_args": attr.string_list(default = ["--manifest"]),
         "expect_manifest": attr.label(
-            doc = "Recorded proofs (malm verify --manifest-out); the test fails when the module's differ.",
+            doc = "Recorded proofs (malm verify --manifest-out); the test fails when the module's differ. Without them every function must be proved.",
             allow_single_file = [".edn"],
         ),
         "_malm": attr.label(
@@ -222,6 +227,7 @@ def malm_zig_module(
         proved_elide = False,
         verify = True,
         verify_args = ["--manifest"],
+        expect_manifest = None,
         quint = False,
         visibility = None):
     """Macro: emit .malm -> .zig, expose as zig_library, and attach Z3 + Quint tests.
@@ -229,7 +235,12 @@ def malm_zig_module(
     A module whose ns form requires another imports it by relative path. List the
     required module in zig_deps and map it to that path in zig_import_names, as
     Zig rejects one file in two modules.
+
+    expect_manifest names the module's recorded proofs (malm verify --manifest-out).
+    Without it every function must be proved.
     """
+    if expect_manifest and not verify:
+        fail(expect_manifest + " records proofs of " + name + ", which is not verified")
     e_deps = emit_deps if emit_deps != None else deps
     v_deps = verify_deps if verify_deps != None else deps
     emit_name = name + "_zig"
@@ -260,6 +271,7 @@ def malm_zig_module(
             src = src,
             deps = v_deps,
             include_dirs = include_dirs,
+            expect_manifest = expect_manifest,
             extra_args = verify_args,
             tags = ["malm", "z3"],
         )

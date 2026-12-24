@@ -10,7 +10,7 @@
 ;;   - the same seed and program give the same trace, and another seed
 ;;     another one;
 ;;   - a forked stream's draws depend on the seed and its name, whatever else
-;;     the program does between them.
+;;     the program does between them and whichever streams it forks.
 ;;
 ;;   build/snabb-sim test/runtime/sim.clj [SEED]
 ;;
@@ -59,7 +59,11 @@
   [seed ops]
   (sim/with-sim seed
     (fn []
-      (let [rngs (into {} (map (fn [d] [d (sim/fork-rng d)])) domains)]
+      ;; Only the streams OPS draws from, so one drawn alone is also forked
+      ;; alone: its draws may not lean on which were forked before it.
+      (let [rngs (into {} (comp (filter (comp #{:u64 :range} first)) (map second) (distinct)
+                                (map (fn [d] [d (sim/fork-rng d)])))
+                       ops)]
         (loop [ops ops mono 0 skew 0 trace [] bad []]
           (if-let [[[op a b c :as cmd] & more] (seq ops)]
             (let [out (case op
@@ -128,12 +132,17 @@
         again (:trace (run-program seed ops))
         ;; 64 bits or more drawn: another seed gives the same ones by
         ;; chance once in 2^64.
-        wide (filterv (fn [[op a]] (or (#{:u64 :uuid} op) (and (= op :secure) (>= a 8)))) ops)]
+        wide (filterv (fn [[op a]] (or (#{:u64 :uuid} op) (and (= op :secure) (>= a 8)))) ops)
+        u64s (filterv (fn [[op]] (= op :u64)) ops)
+        renamed (mapv (fn [[op d]] [op (str d "-renamed")]) u64s)
+        draws (fn [ops] (mapv second (:trace (run-program seed ops))))]
     (cond-> []
       (seq bad) (conj [:wrong-step (first bad)])
       (not= trace again) (conj [:not-replayed (first (remove (fn [[x y]] (= x y)) (map vector trace again)))])
       (and (seq wide) (= (:trace (run-program seed wide)) (:trace (run-program (bit-xor seed 1) wide))))
       (conj [:seed-ignored])
+      (and (seq u64s) (= (draws u64s) (draws renamed)))
+      (conj [:name-ignored])
       :always (into (for [d domains
                           :let [mine (draws-of d trace)
                                 alone (:trace (run-program seed (mapv first mine)))]

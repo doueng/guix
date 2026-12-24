@@ -1,0 +1,40 @@
+{:counts
+ {:proved 12,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 12,
+  :proved-unconditional 12},
+ :proved-unconditional
+ #{"cancel-line"
+   "cancelled"
+   "clear-cancel"
+   "peer-connect"
+   "peer-gone"
+   "release-slot"
+   "rx-read"
+   "rx-room"
+   "session-init"
+   "session-inv"
+   "uid-allowed"
+   "write-failed"},
+ :assumptions
+ [{:kind :opaque-call,
+   :fn "uid-allowed",
+   :mode :opaque,
+   :caller "peer-connect",
+   :callee-status :proved}],
+ :rlimit 40000000,
+ :verdicts
+ {"cancel-line" :proved,
+  "cancelled" :proved,
+  "clear-cancel" :proved,
+  "peer-connect" :proved,
+  "peer-gone" :proved,
+  "release-slot" :proved,
+  "rx-read" :proved,
+  "rx-room" :proved,
+  "session-init" :proved,
+  "session-inv" :proved,
+  "uid-allowed" :proved,
+  "write-failed" :proved}}

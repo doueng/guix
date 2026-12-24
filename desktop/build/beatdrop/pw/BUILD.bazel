@@ -14,6 +14,7 @@ malm_emit(
 malm_verify_test(
     name = "sink_policy_verify_test",
     src = "src/sink_policy.malm",
+    expect_manifest = "specs/malm/sink_policy.edn",
     extra_args = [],
     tags = ["malm", "z3"],
 )

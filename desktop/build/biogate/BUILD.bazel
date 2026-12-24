@@ -7,6 +7,7 @@ package(default_visibility = ["//visibility:public"])
     malm_zig_module(
         name = name,
         src = "src/" + name + ".malm",
+        expect_manifest = "specs/malm/" + name + ".edn",
         import_name = name + "_malm",
         quint = True,
         rt = "",

@@ -1,0 +1,21 @@
+{:counts
+ {:proved 5,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 0,
+  :proved-unconditional 5},
+ :proved-unconditional
+ #{"can-send"
+   "mark-sent"
+   "on-ack"
+   "on-server-publish"
+   "phone-may-resize-pty"},
+ :assumptions [],
+ :rlimit 40000000,
+ :verdicts
+ {"can-send" :proved,
+  "mark-sent" :proved,
+  "on-ack" :proved,
+  "on-server-publish" :proved,
+  "phone-may-resize-pty" :proved}}

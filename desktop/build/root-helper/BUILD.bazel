@@ -6,6 +6,7 @@ package(default_visibility = ["//visibility:public"])
 malm_zig_module(
     name = "policy",
     src = "src/policy.malm",
+    expect_manifest = "specs/malm/policy.edn",
     import_name = "policy_malm",
     rt = "",
     verify_args = [],

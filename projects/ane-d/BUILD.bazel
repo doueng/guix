@@ -6,6 +6,7 @@ package(default_visibility = ["//visibility:public"])
 malm_zig_module(
     name = "governor_core",
     src = "src/governor_core.malm",
+    expect_manifest = "specs/malm/governor_core.edn",
     import_name = "governor_core_malm",
     rt = "",
     verify_args = [],

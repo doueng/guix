@@ -1,0 +1,124 @@
+{:counts
+ {:proved 24,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 24,
+  :proved-unconditional 19},
+ :proved-unconditional
+ #{"cursor-advance"
+   "expected-payload-bytes"
+   "expected-png-raw-bytes"
+   "image-table-alloc-id"
+   "image-table-clear-all"
+   "image-table-delete"
+   "image-table-find"
+   "image-table-find-free"
+   "image-table-put"
+   "paeth-predictor"
+   "placement-table-clear-all"
+   "placement-table-delete-by-image"
+   "placement-table-delete-by-placement-id"
+   "placement-table-find"
+   "placement-table-find-free"
+   "placement-table-remove-for-image"
+   "placement-table-upsert"
+   "png-bpp"
+   "validate-dimensions"},
+ :assumptions
+ [{:kind :opaque-call,
+   :fn "validate-dimensions",
+   :mode :opaque,
+   :caller "expected-payload-bytes",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "validate-dimensions",
+   :mode :opaque,
+   :caller "expected-png-raw-bytes",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "png-bpp",
+   :mode :opaque,
+   :caller "expected-png-raw-bytes",
+   :callee-status :proved}
+  {:fn "parse-u32-range", :kind :slice-max, :limit 8}
+  {:fn "parse-u8-range", :kind :slice-max, :limit 8}
+  {:fn "parse-i32-range", :kind :slice-max, :limit 8}
+  {:fn "apply-param", :kind :slice-max, :limit 8}
+  {:kind :opaque-call,
+   :fn "parse-u32-range",
+   :mode :opaque,
+   :caller "apply-param",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "parse-u8-range",
+   :mode :opaque,
+   :caller "apply-param",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "parse-i32-range",
+   :mode :opaque,
+   :caller "apply-param",
+   :callee-status :proved}
+  {:fn "parse-params", :kind :slice-max, :limit 8}
+  {:kind :opaque-call,
+   :fn "apply-param",
+   :mode :opaque,
+   :caller "parse-params",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "validate-dimensions",
+   :mode :opaque,
+   :caller "image-table-put",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "image-table-find",
+   :mode :opaque,
+   :caller "image-table-put",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "image-table-find-free",
+   :mode :opaque,
+   :caller "image-table-put",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "image-table-find",
+   :mode :opaque,
+   :caller "image-table-delete",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "placement-table-find",
+   :mode :opaque,
+   :caller "placement-table-upsert",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "placement-table-find-free",
+   :mode :opaque,
+   :caller "placement-table-upsert",
+   :callee-status :proved}],
+ :rlimit 40000000,
+ :verdicts
+ {"apply-param" :proved,
+  "cursor-advance" :proved,
+  "expected-payload-bytes" :proved,
+  "expected-png-raw-bytes" :proved,
+  "image-table-alloc-id" :proved,
+  "image-table-clear-all" :proved,
+  "image-table-delete" :proved,
+  "image-table-find" :proved,
+  "image-table-find-free" :proved,
+  "image-table-put" :proved,
+  "paeth-predictor" :proved,
+  "parse-i32-range" :proved,
+  "parse-params" :proved,
+  "parse-u32-range" :proved,
+  "parse-u8-range" :proved,
+  "placement-table-clear-all" :proved,
+  "placement-table-delete-by-image" :proved,
+  "placement-table-delete-by-placement-id" :proved,
+  "placement-table-find" :proved,
+  "placement-table-find-free" :proved,
+  "placement-table-remove-for-image" :proved,
+  "placement-table-upsert" :proved,
+  "png-bpp" :proved,
+  "validate-dimensions" :proved}}

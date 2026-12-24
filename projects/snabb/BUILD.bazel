@@ -1,7 +1,7 @@
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_library", "zig_test")
 load("//tools/quint:defs.bzl", "quint_library", "quint_test")
-load("//tools/snabb:defs.bzl", "snabb_image_binary")
+load("//tools/snabb:defs.bzl", "snabb_image_binary", "snabb_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -173,6 +173,62 @@ zig_test(
 zig_test(
     name = "regex_engine_test",
     main = "runtime/regex_engine.zig",
+)
+
+# snabb with virke.sim behind its clock, randomness and syscalls (build.zig's -Dsim=true)
+zig_binary(
+    name = "snabb_sim_raw",
+    main = "runtime/main.zig",
+    srcs = SNABB_RUNTIME_ZIG,
+    extra_srcs = SNABB_RUNTIME_EXTRA,
+    zigopts = ["-fno-stack-check"],
+    deps = [
+        ":build_options_sim",
+        ":regex_engine",
+        "//projects/virke:facts_sim",
+        "//projects/virke:sim_sim",
+        "//projects/virke:sys_sim",
+        "//projects/virke:trace",
+        "//tools/sqlite:sqlite3",
+        "@rules_zig//zig/lib:libc",
+    ],
+)
+
+snabb_image_binary(
+    name = "snabb_sim",
+    raw_binary = ":snabb_sim_raw",
+)
+
+snabb_test(
+    name = "snabb_sim_test",
+    main = "test/runtime/sim.clj",
+    snabb = ":snabb_sim",
+)
+
+zig_binary(
+    name = "facts_daemon",
+    main = "test/runtime/facts_daemon.zig",
+    deps = [
+        "//projects/virke:facts",
+        "//projects/virke:sys",
+    ],
+)
+
+snabb_test(
+    name = "facts_gc_test",
+    timeout = "long",
+    args = [
+        "$(rootpath :snabb)",
+        "$(rootpath :facts_daemon)",
+    ],
+    data = [
+        ":facts_daemon",
+        ":snabb",
+    ],
+    main = "test/runtime/facts_gc.clj",
+    snabb = ":snabb",
+    # Three minutes on the Debug runtime.
+    tags = ["slow"],
 )
 
 # Quint formal models

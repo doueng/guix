@@ -1,0 +1,62 @@
+{:counts
+ {:proved 23,
+  :failed 0,
+  :unknown 1,
+  :skipped 0,
+  :total-flagged 0,
+  :proved-unconditional 23},
+ :proved-unconditional
+ #{"csi-clear"
+   "csi-push-param"
+   "cursor-advance-after-print"
+   "cursor-init"
+   "cursor-linefeed"
+   "cursor-move-down"
+   "cursor-move-left"
+   "cursor-move-right"
+   "cursor-move-to"
+   "cursor-move-up"
+   "cursor-resize"
+   "cursor-restore"
+   "cursor-reverse-index"
+   "cursor-save"
+   "cursor-set-origin-mode"
+   "cursor-set-scroll-region"
+   "pack-rgba"
+   "parser-param"
+   "parser-param-is-colon"
+   "parser-param-raw"
+   "sync-may-publish"
+   "vt-feed-byte"
+   "xterm-color256"},
+ :assumptions
+ [{:fn "cursor-cell-index",
+   :kind :unknown,
+   :reason
+   "Z3 rlimit 40000000 exhausted (raise --rlimit or MALM_Z3_RLIMIT)"}],
+ :rlimit 40000000,
+ :verdicts
+ {"csi-clear" :proved,
+  "csi-push-param" :proved,
+  "cursor-advance-after-print" :proved,
+  "cursor-cell-index" :unknown,
+  "cursor-init" :proved,
+  "cursor-linefeed" :proved,
+  "cursor-move-down" :proved,
+  "cursor-move-left" :proved,
+  "cursor-move-right" :proved,
+  "cursor-move-to" :proved,
+  "cursor-move-up" :proved,
+  "cursor-resize" :proved,
+  "cursor-restore" :proved,
+  "cursor-reverse-index" :proved,
+  "cursor-save" :proved,
+  "cursor-set-origin-mode" :proved,
+  "cursor-set-scroll-region" :proved,
+  "pack-rgba" :proved,
+  "parser-param" :proved,
+  "parser-param-is-colon" :proved,
+  "parser-param-raw" :proved,
+  "sync-may-publish" :proved,
+  "vt-feed-byte" :proved,
+  "xterm-color256" :proved}}

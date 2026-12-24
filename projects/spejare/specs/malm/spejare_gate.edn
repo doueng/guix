@@ -1,0 +1,25 @@
+{:counts
+ {:proved 7,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 6,
+  :proved-unconditional 7},
+ :proved-unconditional
+ #{"decide"
+   "decide-mark"
+   "drawing"
+   "enter-mode"
+   "high-risk"
+   "main"
+   "on-output"},
+ :assumptions [],
+ :rlimit 40000000,
+ :verdicts
+ {"decide" :proved,
+  "decide-mark" :proved,
+  "drawing" :proved,
+  "enter-mode" :proved,
+  "high-risk" :proved,
+  "main" :proved,
+  "on-output" :proved}}

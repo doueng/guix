@@ -1,0 +1,151 @@
+{:counts
+ {:proved 20,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 20,
+  :proved-unconditional 20},
+ :proved-unconditional
+ #{"advance-clock"
+   "biogate-init"
+   "biogate-inv"
+   "biometric-fail"
+   "biometric-match"
+   "biometric-unlock"
+   "lock-screen"
+   "mock-allowed"
+   "password-ok"
+   "password-rearm"
+   "physical-key"
+   "prune-nonces"
+   "redeem-token"
+   "sao-blocks-untrusted-io"
+   "settle-done"
+   "settle-guard-ok"
+   "show-prompt"
+   "synthetic-input"
+   "ttl-valid"
+   "unlock-method-allowed"},
+ :assumptions
+ [{:kind :opaque-call,
+   :fn "sao-blocks-untrusted-io",
+   :mode :opaque,
+   :caller "biogate-init",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "sao-blocks-untrusted-io",
+   :mode :opaque,
+   :caller "biogate-inv",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "sao-blocks-untrusted-io",
+   :mode :opaque,
+   :caller "show-prompt",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "sao-blocks-untrusted-io",
+   :mode :opaque,
+   :caller "biometric-match",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "unlock-method-allowed",
+   :mode :opaque,
+   :caller "biometric-match",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "settle-guard-ok",
+   :mode :opaque,
+   :caller "biometric-match",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "sao-blocks-untrusted-io",
+   :mode :opaque,
+   :caller "biometric-fail",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "sao-blocks-untrusted-io",
+   :mode :opaque,
+   :caller "password-ok",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "sao-blocks-untrusted-io",
+   :mode :opaque,
+   :caller "password-rearm",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "sao-blocks-untrusted-io",
+   :mode :opaque,
+   :caller "biometric-unlock",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "unlock-method-allowed",
+   :mode :opaque,
+   :caller "biometric-unlock",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "sao-blocks-untrusted-io",
+   :mode :opaque,
+   :caller "physical-key",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "sao-blocks-untrusted-io",
+   :mode :opaque,
+   :caller "synthetic-input",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "sao-blocks-untrusted-io",
+   :mode :opaque,
+   :caller "lock-screen",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "sao-blocks-untrusted-io",
+   :mode :opaque,
+   :caller "settle-done",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "sao-blocks-untrusted-io",
+   :mode :opaque,
+   :caller "redeem-token",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "mock-allowed",
+   :mode :opaque,
+   :caller "redeem-token",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "ttl-valid",
+   :mode :opaque,
+   :caller "redeem-token",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "sao-blocks-untrusted-io",
+   :mode :opaque,
+   :caller "prune-nonces",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "sao-blocks-untrusted-io",
+   :mode :opaque,
+   :caller "advance-clock",
+   :callee-status :proved}],
+ :rlimit 40000000,
+ :verdicts
+ {"advance-clock" :proved,
+  "biogate-init" :proved,
+  "biogate-inv" :proved,
+  "biometric-fail" :proved,
+  "biometric-match" :proved,
+  "biometric-unlock" :proved,
+  "lock-screen" :proved,
+  "mock-allowed" :proved,
+  "password-ok" :proved,
+  "password-rearm" :proved,
+  "physical-key" :proved,
+  "prune-nonces" :proved,
+  "redeem-token" :proved,
+  "sao-blocks-untrusted-io" :proved,
+  "settle-done" :proved,
+  "settle-guard-ok" :proved,
+  "show-prompt" :proved,
+  "synthetic-input" :proved,
+  "ttl-valid" :proved,
+  "unlock-method-allowed" :proved}}

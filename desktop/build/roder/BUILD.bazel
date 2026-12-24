@@ -35,6 +35,7 @@ malm_zig_module(
 malm_zig_module(
     name = "roder_engine",
     src = "src/roder_engine.malm",
+    expect_manifest = "specs/malm/roder_engine.edn",
     emit_deps = [":limits_prod_malm"],
     import_name = "roder_engine_malm",
     rt = "",
@@ -47,6 +48,7 @@ malm_zig_module(
 malm_verify_test(
     name = "roder_machine_verify_test",
     src = "verify/roder_machine.malm",
+    expect_manifest = "specs/malm/roder_machine.edn",
     deps = [":limits_small_malm", ":roder_engine_src_malm"],
     extra_args = [],
     tags = ["malm", "z3"],

@@ -1,0 +1,127 @@
+{:counts
+ {:proved 20,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 20,
+  :proved-unconditional 16},
+ :proved-unconditional
+ #{"all-up-clean"
+   "app-matches-seen"
+   "b2u"
+   "held-is"
+   "hold-on"
+   "key-ok"
+   "machine-config"
+   "observe!"
+   "pend-on"
+   "phys-same-except"
+   "roder-init"
+   "roder-structural-inv"
+   "seen-ok"
+   "simple-ok"
+   "tap-hold-ok"
+   "up"},
+ :assumptions
+ [{:kind :opaque-call,
+   :fn "should-emit-press",
+   :mode :opaque,
+   :caller "press-key",
+   :callee-status :imported}
+  {:kind :opaque-call,
+   :fn "should-emit-suppress",
+   :mode :opaque,
+   :caller "press-key",
+   :callee-status :imported}
+  {:kind :opaque-call,
+   :fn "should-emit-release",
+   :mode :opaque,
+   :caller "press-key",
+   :callee-status :imported}
+  {:kind :opaque-call,
+   :fn "should-emit-restore",
+   :mode :opaque,
+   :caller "press-key",
+   :callee-status :imported}
+  {:kind :opaque-call,
+   :fn "should-emit-press",
+   :mode :opaque,
+   :caller "release-key",
+   :callee-status :imported}
+  {:kind :opaque-call,
+   :fn "should-emit-suppress",
+   :mode :opaque,
+   :caller "release-key",
+   :callee-status :imported}
+  {:kind :opaque-call,
+   :fn "should-emit-release",
+   :mode :opaque,
+   :caller "release-key",
+   :callee-status :imported}
+  {:kind :opaque-call,
+   :fn "should-emit-restore",
+   :mode :opaque,
+   :caller "release-key",
+   :callee-status :imported}
+  {:kind :opaque-call,
+   :fn "should-emit-press",
+   :mode :opaque,
+   :caller "on-timeout",
+   :callee-status :imported}
+  {:kind :opaque-call,
+   :fn "should-emit-suppress",
+   :mode :opaque,
+   :caller "on-timeout",
+   :callee-status :imported}
+  {:kind :opaque-call,
+   :fn "should-emit-release",
+   :mode :opaque,
+   :caller "on-timeout",
+   :callee-status :imported}
+  {:kind :opaque-call,
+   :fn "should-emit-restore",
+   :mode :opaque,
+   :caller "on-timeout",
+   :callee-status :imported}
+  {:kind :opaque-call,
+   :fn "should-emit-press",
+   :mode :opaque,
+   :caller "on-touchpad",
+   :callee-status :imported}
+  {:kind :opaque-call,
+   :fn "should-emit-suppress",
+   :mode :opaque,
+   :caller "on-touchpad",
+   :callee-status :imported}
+  {:kind :opaque-call,
+   :fn "should-emit-release",
+   :mode :opaque,
+   :caller "on-touchpad",
+   :callee-status :imported}
+  {:kind :opaque-call,
+   :fn "should-emit-restore",
+   :mode :opaque,
+   :caller "on-touchpad",
+   :callee-status :imported}],
+ :rlimit 40000000,
+ :verdicts
+ {"all-up-clean" :proved,
+  "app-matches-seen" :proved,
+  "b2u" :proved,
+  "held-is" :proved,
+  "hold-on" :proved,
+  "key-ok" :proved,
+  "machine-config" :proved,
+  "observe!" :proved,
+  "on-timeout" :proved,
+  "on-touchpad" :proved,
+  "pend-on" :proved,
+  "phys-same-except" :proved,
+  "press-key" :proved,
+  "release-key" :proved,
+  "roder-init" :proved,
+  "roder-structural-inv" :proved,
+  "seen-ok" :proved,
+  "simple-ok" :proved,
+  "tap-hold-ok" :proved,
+  "up" :proved}}

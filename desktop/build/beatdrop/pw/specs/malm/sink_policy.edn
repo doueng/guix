@@ -1,0 +1,39 @@
+{:counts
+ {:proved 9,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 9,
+  :proved-unconditional 9},
+ :proved-unconditional
+ #{"clean-mvsc"
+   "framing-take"
+   "reconnect-throttled"
+   "should-send-silence"
+   "sink-connect"
+   "sink-drop"
+   "sink-init"
+   "sink-inv"
+   "sink-push-step"},
+ :assumptions
+ [{:kind :opaque-call,
+   :fn "should-send-silence",
+   :mode :opaque,
+   :caller "sink-push-step",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "framing-take",
+   :mode :opaque,
+   :caller "sink-push-step",
+   :callee-status :proved}],
+ :rlimit 40000000,
+ :verdicts
+ {"clean-mvsc" :proved,
+  "framing-take" :proved,
+  "reconnect-throttled" :proved,
+  "should-send-silence" :proved,
+  "sink-connect" :proved,
+  "sink-drop" :proved,
+  "sink-init" :proved,
+  "sink-inv" :proved,
+  "sink-push-step" :proved}}

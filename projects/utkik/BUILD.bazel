@@ -21,6 +21,7 @@ malm_emit(
 malm_verify_test(
     name = "utkik_core_verify_test",
     src = "malm/utkik_core.malm",
+    expect_manifest = "specs/malm/utkik_core.edn",
     extra_args = [],
     tags = ["malm", "z3"],
 )

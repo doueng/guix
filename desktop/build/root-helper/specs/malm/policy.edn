@@ -1,0 +1,70 @@
+{:counts
+ {:proved 15,
+  :failed 0,
+  :unknown 0,
+  :skipped 1,
+  :total-flagged 16,
+  :proved-unconditional 12},
+ :proved-unconditional
+ #{"advance-clock"
+   "charge-limit-allowed"
+   "heavy-pid-allowed"
+   "is-valid-char"
+   "path-len-safe"
+   "peer-authorized"
+   "policy-init"
+   "policy-inv"
+   "reboot-cooldown-ok"
+   "try-charge-limit"
+   "try-heavy"
+   "try-reboot"},
+ :assumptions
+ [{:fn "valid-charset", :kind :slice-max, :limit 8}
+  {:fn "starts-with", :kind :slice-max, :limit 8}
+  {:fn "parse-u32-digits", :kind :slice-max, :limit 8}
+  {:fn "parse-request",
+   :kind :skipped,
+   :reason "str-lit is not encoded for Z3: not proved"}
+  {:kind :opaque-call,
+   :fn "peer-authorized",
+   :mode :opaque,
+   :caller "try-reboot",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "peer-authorized",
+   :mode :opaque,
+   :caller "try-charge-limit",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "charge-limit-allowed",
+   :mode :opaque,
+   :caller "try-charge-limit",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "peer-authorized",
+   :mode :opaque,
+   :caller "try-heavy",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "heavy-pid-allowed",
+   :mode :opaque,
+   :caller "try-heavy",
+   :callee-status :proved}],
+ :rlimit 40000000,
+ :verdicts
+ {"advance-clock" :proved,
+  "charge-limit-allowed" :proved,
+  "heavy-pid-allowed" :proved,
+  "is-valid-char" :proved,
+  "parse-request" :skipped,
+  "parse-u32-digits" :proved,
+  "path-len-safe" :proved,
+  "peer-authorized" :proved,
+  "policy-init" :proved,
+  "policy-inv" :proved,
+  "reboot-cooldown-ok" :proved,
+  "starts-with" :proved,
+  "try-charge-limit" :proved,
+  "try-heavy" :proved,
+  "try-reboot" :proved,
+  "valid-charset" :proved}}

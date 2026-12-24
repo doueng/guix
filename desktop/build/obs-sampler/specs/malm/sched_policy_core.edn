@@ -1,0 +1,39 @@
+{:counts
+ {:proved 14,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 14,
+  :proved-unconditional 14},
+ :proved-unconditional
+ #{"ac-dwell-elapsed"
+   "allow-p-spill"
+   "batch-slice-us"
+   "cool-swap"
+   "dwell-elapsed"
+   "e-cap-hint"
+   "fsm-init"
+   "fsm-inv"
+   "fsm-step"
+   "fsm-tick"
+   "hot-cool-ok"
+   "hot-trigger"
+   "policy-flags"
+   "warm-cool-ok"},
+ :assumptions [],
+ :rlimit 40000000,
+ :verdicts
+ {"ac-dwell-elapsed" :proved,
+  "allow-p-spill" :proved,
+  "batch-slice-us" :proved,
+  "cool-swap" :proved,
+  "dwell-elapsed" :proved,
+  "e-cap-hint" :proved,
+  "fsm-init" :proved,
+  "fsm-inv" :proved,
+  "fsm-step" :proved,
+  "fsm-tick" :proved,
+  "hot-cool-ok" :proved,
+  "hot-trigger" :proved,
+  "policy-flags" :proved,
+  "warm-cool-ok" :proved}}

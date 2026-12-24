@@ -1,0 +1,44 @@
+{:counts
+ {:proved 7,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 7,
+  :proved-unconditional 1},
+ :proved-unconditional #{"sat-inc"},
+ :assumptions
+ [{:fn "at", :kind :slice-max, :limit 8}
+  {:fn "next", :kind :slice-max, :limit 8}
+  {:kind :opaque-call,
+   :fn "at",
+   :mode :opaque,
+   :caller "next",
+   :callee-status :proved}
+  {:fn "prev", :kind :slice-max, :limit 8}
+  {:kind :opaque-call,
+   :fn "at",
+   :mode :opaque,
+   :caller "prev",
+   :callee-status :proved}
+  {:fn "back", :kind :slice-max, :limit 8}
+  {:kind :opaque-call,
+   :fn "at",
+   :mode :opaque,
+   :caller "back",
+   :callee-status :proved}
+  {:fn "forward", :kind :slice-max, :limit 8}
+  {:kind :opaque-call,
+   :fn "at",
+   :mode :opaque,
+   :caller "forward",
+   :callee-status :proved}
+  {:fn "count", :kind :slice-max, :limit 8}],
+ :rlimit 40000000,
+ :verdicts
+ {"at" :proved,
+  "back" :proved,
+  "count" :proved,
+  "forward" :proved,
+  "next" :proved,
+  "prev" :proved,
+  "sat-inc" :proved}}

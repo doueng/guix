@@ -47,12 +47,13 @@ def _snabb_test_impl(ctx):
         env_items.append('export {}="{}"'.format(k, expanded))
     env_lines = "\n".join(env_items)
     cd_line = ('cd "{}"'.format(ctx.attr.chdir)) if ctx.attr.chdir else ""
+    snabb = ctx.executable.snabb or ctx.executable._snabb
     if ctx.attr.chdir:
-        snabb_path = prefix + ctx.executable._snabb.short_path
+        snabb_path = prefix + snabb.short_path
         main_path = prefix + ctx.file.main.short_path if ctx.file.main else ""
         cp_arg = ("-cp " + ":".join([prefix + c for c in cps])) if cps else ""
     else:
-        snabb_path = ctx.executable._snabb.short_path
+        snabb_path = snabb.short_path
         main_path = ctx.file.main.short_path if ctx.file.main else ""
 
     if expr:
@@ -62,7 +63,7 @@ def _snabb_test_impl(ctx):
             expr = expr.replace("'", "'\"'\"'"),
         )
     else:
-        extra = " ".join(['"{}"'.format(a) for a in ctx.attr.args])
+        extra = " ".join(['"{}"'.format(ctx.expand_location(a, ctx.attr.data)) for a in ctx.attr.args])
         exec_line = 'exec "{snabb}" {cp_arg} "{main}" {extra}'.format(
             snabb = snabb_path,
             cp_arg = cp_arg,
@@ -83,7 +84,7 @@ export PATH="$_SNABB_SHIM:${{PATH:-/run/current-system/profile/bin:/bin:/usr/bin
 {cd_line}
 {exec_line}
 """.format(
-        snabb_runfiles = ctx.executable._snabb.short_path,
+        snabb_runfiles = snabb.short_path,
         env_lines = env_lines,
         cd_line = cd_line,
         exec_line = exec_line,
@@ -97,8 +98,8 @@ export PATH="$_SNABB_SHIM:${{PATH:-/run/current-system/profile/bin:/bin:/usr/bin
         direct,
         transitive = [d[SnabbInfo].srcs for d in deps],
     )
-    runfiles = ctx.runfiles(transitive_files = transitive_files).merge(
-        ctx.attr._snabb[DefaultInfo].default_runfiles,
+    runfiles = ctx.runfiles([snabb], transitive_files = transitive_files).merge(
+        (ctx.attr.snabb or ctx.attr._snabb)[DefaultInfo].default_runfiles,
     )
     for d in ctx.attr.data:
         runfiles = runfiles.merge(d[DefaultInfo].default_runfiles)
@@ -117,6 +118,11 @@ snabb_test = rule(
         "deps": attr.label_list(providers = [SnabbInfo]),
         "data": attr.label_list(allow_files = True),
         "env": attr.string_dict(default = {}),
+        "snabb": attr.label(
+            doc = "The snabb that runs the test, when the test is of the runtime itself; else the pinned one.",
+            executable = True,
+            cfg = "target",
+        ),
         "_snabb": attr.label(
             default = Label("//tools/toolchains:snabb"),
             executable = True,

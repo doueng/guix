@@ -1,0 +1,136 @@
+{:counts
+ {:proved 30,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 0,
+  :proved-unconditional 30},
+ :proved-unconditional
+ #{"any-promoted"
+   "best-victim"
+   "budget"
+   "dwell-next"
+   "empty-slot"
+   "free-slot"
+   "gm-init"
+   "gm-inv"
+   "gm-make-room"
+   "gm-pressure"
+   "gm-register"
+   "gm-sample"
+   "gm-use"
+   "heat-ema"
+   "hyst-want"
+   "idle-ttl-ns"
+   "max-u16"
+   "may-evict"
+   "policy-init"
+   "policy-sample"
+   "pressure-evictable"
+   "promote-to-resident"
+   "put-s0"
+   "put-s1"
+   "put-s2"
+   "put-s3"
+   "slot-at"
+   "slots-put"
+   "total-pinned"
+   "victim-better"},
+ :assumptions
+ [{:kind :opaque-call,
+   :fn "put-s0",
+   :mode :opaque,
+   :caller "slots-put",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "put-s1",
+   :mode :opaque,
+   :caller "slots-put",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "put-s2",
+   :mode :opaque,
+   :caller "slots-put",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "put-s3",
+   :mode :opaque,
+   :caller "slots-put",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "promote-to-resident",
+   :mode :opaque,
+   :caller "gm-register",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "free-slot",
+   :mode :opaque,
+   :caller "gm-register",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "slots-put",
+   :mode :opaque,
+   :caller "gm-register",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "best-victim",
+   :mode :opaque,
+   :caller "gm-make-room",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "slots-put",
+   :mode :opaque,
+   :caller "gm-make-room",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "slots-put",
+   :mode :opaque,
+   :caller "gm-use",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "best-victim",
+   :mode :opaque,
+   :caller "gm-pressure",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "slots-put",
+   :mode :opaque,
+   :caller "gm-pressure",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "idle-ttl-ns",
+   :mode :opaque,
+   :caller "gm-inv",
+   :callee-status :proved}],
+ :rlimit 40000000,
+ :verdicts
+ {"any-promoted" :proved,
+  "best-victim" :proved,
+  "budget" :proved,
+  "dwell-next" :proved,
+  "empty-slot" :proved,
+  "free-slot" :proved,
+  "gm-init" :proved,
+  "gm-inv" :proved,
+  "gm-make-room" :proved,
+  "gm-pressure" :proved,
+  "gm-register" :proved,
+  "gm-sample" :proved,
+  "gm-use" :proved,
+  "heat-ema" :proved,
+  "hyst-want" :proved,
+  "idle-ttl-ns" :proved,
+  "max-u16" :proved,
+  "may-evict" :proved,
+  "policy-init" :proved,
+  "policy-sample" :proved,
+  "pressure-evictable" :proved,
+  "promote-to-resident" :proved,
+  "put-s0" :proved,
+  "put-s1" :proved,
+  "put-s2" :proved,
+  "put-s3" :proved,
+  "slot-at" :proved,
+  "slots-put" :proved,
+  "total-pinned" :proved,
+  "victim-better" :proved}}

@@ -10,6 +10,7 @@ package(default_visibility = ["//visibility:public"])
 malm_zig_module(
     name = "spejare_gate_malm",
     src = "malm/spejare_gate.malm",
+    expect_manifest = "specs/malm/spejare_gate.edn",
     verify_args = [],
 )
 

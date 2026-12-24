@@ -1,0 +1,245 @@
+{:counts
+ {:proved 37,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 37,
+  :proved-unconditional 37},
+ :proved-unconditional
+ #{"action-at"
+   "advance"
+   "any-held"
+   "app-choice"
+   "clear-out"
+   "deadline"
+   "drop!"
+   "emit!"
+   "engine-init"
+   "escape-held"
+   "feed"
+   "focus"
+   "idle"
+   "key-ok"
+   "leaf-down!"
+   "leaf-up!"
+   "lookup"
+   "mod-order"
+   "mods-n"
+   "out-press!"
+   "out-release!"
+   "pool-at"
+   "pop-layer!"
+   "press!"
+   "push-layer!"
+   "release!"
+   "release-all"
+   "resolve"
+   "resolve-hold!"
+   "run-macro!"
+   "sat-add"
+   "should-emit-press"
+   "should-emit-release"
+   "should-emit-restore"
+   "should-emit-suppress"
+   "touch"
+   "upto"},
+ :assumptions
+ [{:kind :opaque-call,
+   :fn "should-emit-press",
+   :mode :opaque,
+   :caller "out-press!",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-release",
+   :mode :opaque,
+   :caller "out-release!",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-press",
+   :mode :opaque,
+   :caller "leaf-down!",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-suppress",
+   :mode :opaque,
+   :caller "leaf-down!",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-release",
+   :mode :opaque,
+   :caller "leaf-up!",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-restore",
+   :mode :opaque,
+   :caller "leaf-up!",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-press",
+   :mode :opaque,
+   :caller "run-macro!",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-suppress",
+   :mode :opaque,
+   :caller "run-macro!",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-release",
+   :mode :opaque,
+   :caller "run-macro!",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-restore",
+   :mode :opaque,
+   :caller "run-macro!",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-press",
+   :mode :opaque,
+   :caller "resolve-hold!",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-suppress",
+   :mode :opaque,
+   :caller "resolve-hold!",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-press",
+   :mode :opaque,
+   :caller "press!",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-suppress",
+   :mode :opaque,
+   :caller "press!",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-release",
+   :mode :opaque,
+   :caller "press!",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-restore",
+   :mode :opaque,
+   :caller "press!",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-press",
+   :mode :opaque,
+   :caller "release!",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-suppress",
+   :mode :opaque,
+   :caller "release!",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-release",
+   :mode :opaque,
+   :caller "release!",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-restore",
+   :mode :opaque,
+   :caller "release!",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-press",
+   :mode :opaque,
+   :caller "advance",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-suppress",
+   :mode :opaque,
+   :caller "advance",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-release",
+   :mode :opaque,
+   :caller "advance",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-restore",
+   :mode :opaque,
+   :caller "advance",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-press",
+   :mode :opaque,
+   :caller "feed",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-suppress",
+   :mode :opaque,
+   :caller "feed",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-release",
+   :mode :opaque,
+   :caller "feed",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-restore",
+   :mode :opaque,
+   :caller "feed",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-press",
+   :mode :opaque,
+   :caller "touch",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-suppress",
+   :mode :opaque,
+   :caller "touch",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-release",
+   :mode :opaque,
+   :caller "touch",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "should-emit-restore",
+   :mode :opaque,
+   :caller "touch",
+   :callee-status :proved}],
+ :rlimit 40000000,
+ :verdicts
+ {"action-at" :proved,
+  "advance" :proved,
+  "any-held" :proved,
+  "app-choice" :proved,
+  "clear-out" :proved,
+  "deadline" :proved,
+  "drop!" :proved,
+  "emit!" :proved,
+  "engine-init" :proved,
+  "escape-held" :proved,
+  "feed" :proved,
+  "focus" :proved,
+  "idle" :proved,
+  "key-ok" :proved,
+  "leaf-down!" :proved,
+  "leaf-up!" :proved,
+  "lookup" :proved,
+  "mod-order" :proved,
+  "mods-n" :proved,
+  "out-press!" :proved,
+  "out-release!" :proved,
+  "pool-at" :proved,
+  "pop-layer!" :proved,
+  "press!" :proved,
+  "push-layer!" :proved,
+  "release!" :proved,
+  "release-all" :proved,
+  "resolve" :proved,
+  "resolve-hold!" :proved,
+  "run-macro!" :proved,
+  "sat-add" :proved,
+  "should-emit-press" :proved,
+  "should-emit-release" :proved,
+  "should-emit-restore" :proved,
+  "should-emit-suppress" :proved,
+  "touch" :proved,
+  "upto" :proved}}

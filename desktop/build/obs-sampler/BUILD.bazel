@@ -6,6 +6,7 @@ package(default_visibility = ["//visibility:public"])
 malm_zig_module(
     name = "sched_policy_core",
     src = "src/sched_policy_core.malm",
+    expect_manifest = "specs/malm/sched_policy_core.edn",
     import_name = "sched_policy_core_malm",
     rt = "",
     verify_args = [],

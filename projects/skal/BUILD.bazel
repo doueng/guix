@@ -8,6 +8,7 @@ package(default_visibility = ["//visibility:public"])
 malm_zig_module(
     name = "width_core_malm",
     src = "native/width_core.malm",
+    expect_manifest = "specs/malm/width_core.edn",
     rt = "malm_rt",
     rt_dep = "//projects/virke:malm_rt",
     verify_args = ["--manifest"],

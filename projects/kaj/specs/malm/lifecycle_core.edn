@@ -1,0 +1,89 @@
+{:counts
+ {:proved 39,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 0,
+  :proved-unconditional 39},
+ :proved-unconditional
+ #{"connect-begin"
+   "connect-failed"
+   "connect-ok"
+   "focus-record"
+   "raise-target"
+   "reconcile-allowed"
+   "reconcile-done"
+   "reload-cancel"
+   "reload-commit"
+   "reload-fallback"
+   "reload-next-generation"
+   "reload-prepare"
+   "reload-request"
+   "restore-verdict"
+   "schedule-reconcile"
+   "seat-holds-keyboard"
+   "seat-holds-pointer"
+   "seat-plan"
+   "session-new"
+   "w-connect"
+   "w-focus"
+   "w-lost"
+   "w-pair-close"
+   "w-pair-open"
+   "w-pane-close"
+   "w-pane-open"
+   "w-raise"
+   "w-reconcile"
+   "w-reload-cancel"
+   "w-reload-commit"
+   "w-reload-fallback"
+   "w-reload-prepare"
+   "w-reload-request"
+   "w-schedule"
+   "w-seat"
+   "wl-live"
+   "wl-lost"
+   "world-init"
+   "world-inv"},
+ :assumptions [],
+ :rlimit 40000000,
+ :verdicts
+ {"connect-begin" :proved,
+  "connect-failed" :proved,
+  "connect-ok" :proved,
+  "focus-record" :proved,
+  "raise-target" :proved,
+  "reconcile-allowed" :proved,
+  "reconcile-done" :proved,
+  "reload-cancel" :proved,
+  "reload-commit" :proved,
+  "reload-fallback" :proved,
+  "reload-next-generation" :proved,
+  "reload-prepare" :proved,
+  "reload-request" :proved,
+  "restore-verdict" :proved,
+  "schedule-reconcile" :proved,
+  "seat-holds-keyboard" :proved,
+  "seat-holds-pointer" :proved,
+  "seat-plan" :proved,
+  "session-new" :proved,
+  "w-connect" :proved,
+  "w-focus" :proved,
+  "w-lost" :proved,
+  "w-pair-close" :proved,
+  "w-pair-open" :proved,
+  "w-pane-close" :proved,
+  "w-pane-open" :proved,
+  "w-raise" :proved,
+  "w-reconcile" :proved,
+  "w-reload-cancel" :proved,
+  "w-reload-commit" :proved,
+  "w-reload-fallback" :proved,
+  "w-reload-prepare" :proved,
+  "w-reload-request" :proved,
+  "w-schedule" :proved,
+  "w-seat" :proved,
+  "wl-live" :proved,
+  "wl-lost" :proved,
+  "world-init" :proved,
+  "world-inv" :proved}}
