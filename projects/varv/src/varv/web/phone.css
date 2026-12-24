@@ -406,7 +406,14 @@ a.ref { color: var(--teal); border-bottom-color: var(--teal); }
   display: grid; grid-template-columns: 18px 44px minmax(0, 1fr) auto; gap: 2px 6px; align-items: baseline;
   min-height: 52px; padding: 12px 14px;
   color: var(--ink); border: 0; border-bottom: 1px solid var(--rule);
+  contain: layout style;
 }
+.more-rows {
+  display: block; width: calc(100% - 28px); min-height: 46px; margin: 12px 14px; padding: 10px 14px;
+  color: var(--teal); background: transparent; border: 1px solid var(--teal);
+  font: 600 14px/1 var(--sans); text-align: center;
+}
+.more-rows:active { background: var(--wheat); }
 .row.sel { background: var(--wheat); }
 /* A thread reads as a headline: two lines of title over a line of facts. */
 .app .row { grid-template-columns: auto auto minmax(0, 1fr) auto; gap: 5px 7px; padding: 12px 14px; }

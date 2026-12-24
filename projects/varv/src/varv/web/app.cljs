@@ -4,7 +4,10 @@
             [clojure.string :as str]
             [replicant.dom :as r]))
 
-(def poll-ms 2000)
+(def poll-ms 1000)
+
+(def default-limit 60)
+(def limit-step 100)
 
 (def router-id
   "The Router's conversation, as varv.web/router-id."
@@ -13,6 +16,7 @@
 (def image-quality 0.85)
 
 (defonce state (atom {:agents nil :current nil :conversations {} :error nil :live false :filter "all"
+                      :limit default-limit :inbox-rev nil
                       :view [:inbox] :inbox nil :inbox-at nil :inbox-error nil :threads {} :conflicts {}
                       :busy-super #{} :fu-selected #{} :outgoing {} :kept-unread {} :docs nil :docs-error nil :doc-query ""}))
 
@@ -65,9 +69,10 @@
                                          (str ": " (subs text 0 (min 200 (count text)))))))))))
 
 (def request-ms
-  "How long a request may take. A link that went away without telling either
-  end (the phone slept, changed network) would otherwise hold it for minutes."
-  10000)
+  "How long a GET request may take. Short enough that a half-open iOS Safari
+  HTTP/2 socket after sleep or network handoff aborts and retries fast instead
+  of stalling for tens of seconds."
+  4000)
 
 (defn- unreachable
   "A promise rejected with the error for a request that never got an answer,
@@ -349,7 +354,7 @@
         (not live) [:div.status "This session ended"]
         busy [:div.status "Working"]))
 
-(def fallback-ms 30000)
+(def fallback-ms 2000)
 (def undo-ms 4000)
 
 (defn- route
@@ -385,7 +390,7 @@
     (do (.replaceState js/history nil "" (or hash "#inbox"))
         (.dispatchEvent js/window (js/HashChangeEvent. "hashchange")))))
 
-(declare sync-inbox! sync-agents!)
+(declare sync-inbox! sync-agents! sync-heavy! sync-machine!)
 
 (defn- shown-conversation
   "The conversation the view shows, or nil."
@@ -435,16 +440,32 @@
                       (swap! state update :busy-super #(apply disj % ids))
                       (sync-inbox!)))))))
 
+(defn- mark-row-read [inbox id]
+  (if-not inbox
+    inbox
+    (update inbox :sections
+            (fn [ss]
+              (mapv (fn [s]
+                      (update s :threads
+                              (fn [ts]
+                                (mapv (fn [t] (if (= id (:id t)) (assoc t :unread false) t)) ts))))
+                    ss)))))
+
 (defn- sync-thread!
   "Fetch thread ID, which is open, and mark it read in the controller, which
   every view shares."
   [id]
   (-> (request (str "/api/super/threads/" id) {})
       (.then (fn [t]
-               (swap! state assoc-in [:threads id] t)
-               (swap! state assoc :inbox-error nil)
-               (when (and (> (:milestone-seq t 0) (:read-seq t 0)) (not (get-in @state [:kept-unread id])))
-                 (post-super! id "read" {}))))
+               (let [mark-read? (and (> (:milestone-seq t 0) (:read-seq t 0))
+                                     (not (get-in @state [:kept-unread id])))]
+                 (swap! state (fn [s]
+                                (cond-> (-> s
+                                            (assoc-in [:threads id] t)
+                                            (assoc :inbox-error nil))
+                                  mark-read? (update :inbox mark-row-read id))))
+                 (when mark-read?
+                   (post-super! id "read" {})))))
       (.catch #(failed! :inbox-error %))))
 
 (defn- open-thread [{:keys [view]}]
@@ -463,33 +484,98 @@
 
 (defn- threads-path
   "The list's address: with the order HELD ([[id section] ...]) while j and k
-  step, so a thread read on the way keeps its row (`model/hold`)."
-  [held]
-  (str "/api/super/threads"
-       (when (seq held) (str "?shown=" (str/join "," (for [[id section] held] (str id ":" section)))))))
+  step, so a thread read on the way keeps its row (`model/hold`); otherwise the
+  compact paginated payload matching the active filter."
+  [{:keys [held filter limit]}]
+  (if (seq held)
+    (str "/api/super/threads?shown=" (str/join "," (for [[id section] held] (str id ":" section))))
+    (str "/api/super/threads?compact=1&limit=" (or limit default-limit)
+         "&archived=" (if (= "archived" filter) "1" "0"))))
 
 (defn- fetch-inbox
   "The inbox as {ok status statusText text}: the one index.html asked for
   while Scittle loaded, taken once, else a new request."
-  []
-  (or (when-let [p (.-varvInbox js/window)]
+  [opts]
+  (or (when-let [p (and (not (:fresh? opts)) (not (:force? opts)) (.-varvInbox js/window))]
         (set! (.-varvInbox js/window) nil)
         (.then p (fn [r] (if (gone (.-status r)) (unreachable (str "Request failed: " (.-status r))) r))
                (fn [e] (unreachable (.-message e)))))
-      (-> (fetch! (threads-path (:held @state)) {})
+      (-> (fetch! (threads-path @state) (if (:fresh? opts) {:cache "no-store"} {}))
           (.then (fn [r] (.then (.text r) (fn [t] #js {:ok (.-ok r) :status (.-status r) :statusText (.-statusText r) :text t})))))))
 
 (defn- show-badge! [inbox]
   (set! (.-title js/document) (if (pos? (:badge inbox 0)) (str "(" (:badge inbox) ") varv") "varv")))
 
-(defn- sync-inbox! []
-  (-> (fetch-inbox)
-      (.then (fn [r]
-               (let [inbox (answer "/api/super/threads" r (.-text r))]
-                 (try (.setItem js/localStorage inbox-key (.-text r)) (catch :default _ nil))
-                 (swap! state assoc :inbox inbox :inbox-at (js/Date.now) :inbox-error nil)
-                 (show-badge! inbox))))
-      (.catch #(failed! :inbox-error %))))
+(defonce ^:private inbox-gen (atom 0))
+(defonce ^:private save-timer (atom nil))
+
+(defn- save-inbox-later! [raw-or-map]
+  (js/clearTimeout @save-timer)
+  (reset! save-timer
+          (js/setTimeout
+           (fn []
+             (try (.setItem js/localStorage inbox-key
+                            (if (string? raw-or-map) raw-or-map (js/JSON.stringify (clj->js raw-or-map))))
+                  (catch :default _ nil)))
+           0)))
+
+(defn- apply-inbox!
+  "Store a full INBOX snapshot in state, update the vents badge if piggybacked,
+  and persist asynchronously to localStorage."
+  ([inbox] (apply-inbox! inbox nil))
+  ([inbox raw-text]
+   (swap! inbox-gen inc)
+   (swap! state (fn [s]
+                  (cond-> (assoc s :inbox inbox :inbox-rev (:rev inbox) :inbox-at (js/Date.now) :inbox-error nil)
+                    (some? (:vents-open inbox)) (assoc-in [:vents :open] (:vents-open inbox)))))
+   (show-badge! inbox)
+   (save-inbox-later! (or raw-text inbox))))
+
+(defn- apply-patch!
+  "Apply a server-pushed delta PATCH to the held inbox. Falls back to a full
+  sync if base-rev does not match or a referenced row is missing."
+  [patch]
+  (let [cur (:inbox @state)
+        cur-rev (:inbox-rev @state)]
+    (if (or (nil? cur) (and (some? (:base-rev patch)) (not= (:base-rev patch) cur-rev)))
+      (sync-inbox! {:force? true})
+      (let [old-rows (into {} (for [{:keys [threads]} (:sections cur) t threads] [(:id t) t]))
+            upserts (into {} (map (fn [[k v]] [(name k) v])) (:upsert patch))
+            rows (merge old-rows upserts)
+            missing? (atom false)
+            sections (mapv (fn [{:keys [ids] :as sec}]
+                             (let [ts (mapv (fn [id]
+                                              (if-let [r (get rows id)]
+                                                r
+                                                (do (reset! missing? true) nil)))
+                                            ids)]
+                               (-> (dissoc sec :ids) (assoc :threads ts))))
+                           (:sections patch))]
+        (if @missing?
+          (sync-inbox! {:force? true})
+          (let [next-inbox (assoc cur
+                                  :rev (:rev patch)
+                                  :badge (:badge patch)
+                                  :vents-open (:vents-open patch)
+                                  :router (:router patch)
+                                  :needs-you (:needs-you patch)
+                                  :backlog (:backlog patch)
+                                  :sections sections)]
+            (apply-inbox! next-inbox)
+            (when-let [tid (open-thread @state)]
+              (when (contains? upserts tid)
+                (sync-thread! tid)))))))))
+
+(defn- sync-inbox!
+  ([] (sync-inbox! nil))
+  ([opts]
+   (let [g @inbox-gen]
+     (-> (fetch-inbox opts)
+         (.then (fn [r]
+                  (let [inbox (answer "/api/super/threads" r (.-text r))]
+                    (when (or (:force? opts) (= g @inbox-gen) (not= (:rev inbox) (:inbox-rev @state)))
+                      (apply-inbox! inbox (.-text r))))))
+         (.catch #(failed! :inbox-error %))))))
 
 (defn- vents-path
   "What the page asks of /api/vents: the list while the Vents filter shows it,
@@ -521,10 +607,10 @@
       (.finally (fn [] (swap! state update :busy-super disj id)))))
 
 (defn- sync-super!
-  "Refetch the list, the vents and the open thread."
-  []
-  (sync-inbox!)
-  (sync-vents!)
+  "Refetch the list, the open vents (only when showing vents), and the open thread."
+  [& [opts]]
+  (sync-inbox! opts)
+  (when (= "vents" (:filter @state)) (sync-vents!))
   (when-let [id (open-thread @state)] (sync-thread! id)))
 
 (defonce soon (atom nil))
@@ -533,44 +619,115 @@
   "The waits between tries while the controller cannot be reached: short,
   and capped low, so the page is back soon after the network is. The network
   coming back, or the page being shown again, tries at once."
-  [250 500 1000 2000])
+  [150 300 600 1200 2000])
+
+(def connect-timeout-ms
+  "If EventSource stays in CONNECTING this long (e.g. a zombie iOS Safari
+  HTTP/2 socket after wake), abort and retry immediately."
+  3500)
 
 (def quiet-ms
   "With no word on the stream for this long, it is dead: the server pings it
-  every 15 s."
-  40000)
+  every 6 s."
+  15000)
 
-;; {:es the EventSource :tries since it last opened :timer the next try :heard when it last spoke}
-(defonce link (atom {:tries 0}))
+(def ^:private touch-device?
+  (boolean (try (.-matches (js/matchMedia "(hover: none) and (pointer: coarse)")) (catch :default _ false))))
 
-(defn- heard! [] (swap! link assoc :heard (js/Date.now)))
+;; {:es EventSource :tries n :timer reconnect-timer :connect-timer connect-watchdog :hide-timer bg-close-timer :heard ms}
+(defonce link (atom {:tries 0 :heard 0}))
+
+(defn- heard! []
+  (when-let [ct (:connect-timer @link)] (js/clearTimeout ct))
+  (swap! link assoc :heard (js/Date.now) :connect-timer nil))
+
+(defn- stream-url
+  "Push-first SSE URL carrying our current rev, pagination, and open view so
+  the server immediately pushes only what we are missing in zero extra RTT."
+  [{:keys [inbox-rev limit filter view]}]
+  (let [tid (when (= :thread (first view)) (second view))
+        conv (when (= :session (first view)) (second view))]
+    (str "/api/super/stream?push=1&limit=" (or limit default-limit)
+         "&archived=" (if (= "archived" filter) "1" "0")
+         (when inbox-rev (str "&rev=" inbox-rev))
+         (when tid (str "&thread=" tid))
+         (when conv (str "&conv=" (js/encodeURIComponent conv))))))
 
 (defn- connect!
-  "Follow the controller's changes on a new stream. On opening it refetches
-  what changed meanwhile; a burst of changes refetches once. On an error it
-  closes the stream itself, since the browser gives up for good on an answer
-  such as tailscale serve's 502 while varv restarts, and tries again after
-  retry-ms."
+  "Follow the controller's changes on a push-first SSE stream. On opening, the
+  server immediately pushes `inbox` or `synced` (and `thread` if open), with
+  zero extra round-trip. On commits, the server pushes compact `patch` deltas.
+  A 3.5 s CONNECTING watchdog breaks out of zombie iOS Safari HTTP/2 sockets."
   []
-  (let [{:keys [es timer]} @link]
+  (let [{:keys [es timer connect-timer hide-timer]} @link]
     (js/clearTimeout timer)
+    (js/clearTimeout connect-timer)
+    (js/clearTimeout hide-timer)
     (some-> es .close)
-    (let [es (js/EventSource. "/api/super/stream")
-          mine? #(identical? es (:es @link))]
-      (swap! link assoc :es es :timer nil :heard (js/Date.now))
+    (let [es (js/EventSource. (stream-url @state))
+          mine? #(identical? es (:es @link))
+          ct (js/setTimeout
+              (fn []
+                (when (and (mine?) (= 0 (.-readyState es)))
+                  (.close es)
+                  (swap! link assoc :es nil :connect-timer nil)
+                  (swap! state assoc :live false)
+                  (reconnect!)))
+              connect-timeout-ms)]
+      (swap! link assoc :es es :timer nil :connect-timer ct :hide-timer nil)
+      (swap! state assoc :live false)
       (set! (.-onopen es) (fn []
                             (when (mine?)
                               (heard!)
                               (swap! link assoc :tries 0)
                               (swap! state assoc :live true)
-                              (sync-super!) (sync-agents!) (sync-shown-conversation!))))
+                              (when (= "vents" (:filter @state)) (sync-vents!))
+                              (let [v (first (:view @state))]
+                                (when (= :session v) (sync-agents!) (sync-shown-conversation!))
+                                (when (= :router v) (sync-conversation! router-id))
+                                (when (= :heavy v) (sync-heavy!))
+                                (when (= :laptop v) (sync-machine!))))))
       (set! (.-onerror es) (fn []
                              (when (mine?)
+                               (js/clearTimeout (:connect-timer @link))
                                (.close es)
-                               (swap! link assoc :es nil)
+                               (swap! link assoc :es nil :connect-timer nil)
                                (swap! state assoc :live false)
                                (reconnect!))))
       (.addEventListener es "ping" #(when (mine?) (heard!)))
+      (.addEventListener es "synced"
+                         (fn [_] (when (mine?)
+                                   (heard!)
+                                   (swap! state assoc :live true :inbox-at (js/Date.now)))))
+      (.addEventListener es "inbox"
+                         (fn [e] (when (mine?)
+                                   (heard!)
+                                   (swap! state assoc :live true)
+                                   (if (seq (:held @state))
+                                     (sync-inbox! {:force? true})
+                                     (when-let [body (parse-json (.-data e))]
+                                       (let [inbox (js->clj body :keywordize-keys true)]
+                                         (when (or (nil? (:inbox @state))
+                                                   (not= (:rev inbox) (:inbox-rev @state))
+                                                   (not= (:vents-open inbox) (get-in @state [:vents :open])))
+                                           (apply-inbox! inbox (.-data e))))))
+                                   (when (= "vents" (:filter @state)) (sync-vents!)))))
+      (.addEventListener es "patch"
+                         (fn [e] (when (mine?)
+                                   (heard!)
+                                   (swap! state assoc :live true)
+                                   (if (seq (:held @state))
+                                     (sync-inbox! {:force? true})
+                                     (when-let [body (parse-json (.-data e))]
+                                       (apply-patch! (js->clj body :keywordize-keys true))))
+                                   (when (= "vents" (:filter @state)) (sync-vents!)))))
+      (.addEventListener es "thread"
+                         (fn [e] (when (mine?)
+                                   (heard!)
+                                   (when-let [body (parse-json (.-data e))]
+                                     (let [t (js->clj body :keywordize-keys true)]
+                                       (when (:id t)
+                                         (swap! state assoc-in [:threads (:id t)] t)))))))
       (.addEventListener es "transcript"
                          (fn [e] (when (mine?)
                                    (heard!)
@@ -580,42 +737,56 @@
                          (fn [] (when (mine?)
                                   (heard!)
                                   (js/clearTimeout @soon)
-                                  (reset! soon (js/setTimeout #(do (sync-super!) (sync-agents!)) 250))))))))
+                                  (reset! soon (js/setTimeout #(do (sync-super!) (when (= :session (first (:view @state))) (sync-agents!))) 100))))))))
 
 (defn- reconnect!
   "Try the stream again after the next wait of retry-ms, unless a try is
   already due. While the phone has no network there is nothing to try: the
   online event tries."
   []
-  (let [{:keys [timer tries es]} @link]
+  (let [{:keys [timer tries es connect-timer]} @link]
     (when-not (or timer (false? (.-onLine js/navigator)))
+      (js/clearTimeout connect-timer)
       (some-> es .close)
-      (swap! link assoc :es nil :tries (inc tries)
+      (swap! link assoc :es nil :connect-timer nil :tries (inc tries)
              :timer (js/setTimeout connect! (nth retry-ms (min tries (dec (count retry-ms))))))
       (swap! state assoc :live false))))
 
 (defn- kick!
-  "The network is back or the page is shown again: the stream may have died
-  meanwhile without a word, so open a new one now, not after a wait."
+  "The network is back or the page is shown again: race a fresh push SSE stream
+  AND a direct no-store fetch in parallel so latest data paints immediately
+  even if EventSource hits a stalled socket."
   []
+  (when-let [ht (:hide-timer @link)]
+    (js/clearTimeout ht)
+    (swap! link assoc :hide-timer nil))
   (swap! link assoc :tries 0)
-  (connect!))
+  (connect!)
+  (sync-super! {:fresh? true})
+  (sync-shown-conversation!))
 
 (defn- hang-up!
-  "The page is being left. The browser may keep it whole for the way back, its
-  stream open with it, and six of those use up the connections it allows one
-  server, so the page shown next could fetch nothing. pageshow reconnects."
+  "The page is being left or backgrounded on a phone. Close the stream cleanly
+  so iOS Safari never freezes a zombie HTTP/2 stream across app switches."
   []
-  (let [{:keys [es timer]} @link]
+  (let [{:keys [es timer connect-timer hide-timer]} @link]
     (js/clearTimeout timer)
+    (js/clearTimeout connect-timer)
+    (js/clearTimeout hide-timer)
     (some-> es .close)
-    (swap! link assoc :es nil :timer nil)))
+    (swap! link assoc :es nil :timer nil :connect-timer nil :hide-timer nil)
+    (swap! state assoc :live false)))
 
 (defn- watch-link!
-  "Reconnect when the stream has been quiet too long to be alive."
+  "Reconnect when the stream has been quiet too long, stuck connecting, or lost."
   []
-  (let [{:keys [es heard]} @link]
-    (when (and es (> (- (js/Date.now) heard) quiet-ms))
+  (let [{:keys [es timer heard]} @link
+        now (js/Date.now)]
+    (cond
+      (and es (= 1 (.-readyState es)) (> (- now (or heard 0)) quiet-ms))
+      (kick!)
+
+      (and (nil? es) (nil? timer) (not (false? (.-onLine js/navigator))))
       (kick!))))
 
 (defn- live-view
@@ -630,9 +801,13 @@
 ;; As varv.super.model/badge: a stuck thread (Needs attention) is not on you (web_test).
 (def needs-you #{"stopped" "waiting" "followups"})
 
+(def ^:private iso-ms
+  "Cached ISO-8601 timestamp to epoch ms, avoiding repeated Date parsing on every render."
+  (memoize (fn [iso] (.getTime (js/Date. iso)))))
+
 (defn age-text [iso]
   (when iso
-    (let [s (quot (- (js/Date.now) (.getTime (js/Date. iso))) 1000)]
+    (let [s (quot (- (js/Date.now) (iso-ms iso)) 1000)]
       (cond (< s 60) "now" (< s 3600) (str (quot s 60) "m") (< s 86400) (str (quot s 3600) "h") :else (str (quot s 86400) "d")))))
 
 
@@ -787,9 +962,17 @@
      [:div {:replicant/key "closed"} (when closed-vents? (for [v (take closed-vents-shown closed)] (vent-view s v)))]]))
 
 (defn- filter! [f]
-  (.setItem js/localStorage "inbox-filter" f)
-  (swap! state #(-> % (assoc :filter f) (dissoc :vent-open)))
-  (when (= "vents" f) (sync-vents!)))
+  (let [prev (:filter @state)]
+    (.setItem js/localStorage "inbox-filter" f)
+    (swap! state #(-> % (assoc :filter f) (dissoc :vent-open)))
+    (when (= "vents" f) (sync-vents!))
+    (when (or (= "archived" f) (= "archived" prev))
+      (sync-inbox! {:force? true})
+      (connect!))))
+
+(defn- load-more! []
+  (swap! state update :limit (fnil + default-limit) limit-step)
+  (sync-inbox! {:force? true}))
 
 (defn- chip [current f label]
   [:button.chip {:type "button" :class (when (= f current) "on") :on {:click #(filter! f)}} label])
@@ -933,9 +1116,13 @@
      (when (= f "backlog") (backlog-view s backlog))
      (when (= f "vents") (vents-view s))
      (when (#{"all" "you"} f) (needs-you-view s items selected))
-     (for [{:keys [section threads]} shown]
+     (for [{:keys [section threads more]} shown]
        [:div {:replicant/key section}
-        (map #(row-view selected %) threads)])
+        (map #(row-view selected %) threads)
+        (when more
+          [:button.more-rows {:type "button" :replicant/key (str "more-" section)
+                              :on {:click load-more!}}
+           "Show more"])])
      [:button.tell {:type "button" :replicant/key "tell" :aria-label "Tell the Router" :on {:click #(swap! state assoc :sheet :say)}}
       (icon [[:path {:d "M12 20h9"}] [:path {:d "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"}]])]
      (say-view s)]))
@@ -1506,39 +1693,47 @@
 
 (defn- tick!
   "Poll what the stream does not push: a session while one is shown, and
-  everything while the stream is down."
+  fallback inbox sync while the stream is down."
   []
   (when-not (.-hidden js/document) (watch-link!))
   (when-not (or @syncing (.-hidden js/document))
-    (let [{:keys [view live inbox-at reboot]} @state]
-      (when (or (= :laptop (first view)) (#{"asked" "down"} (:phase reboot)))
+    (let [{:keys [view live inbox-at reboot]} @state
+          v (first view)]
+      (when (or (= :laptop v) (#{"asked" "down"} (:phase reboot)))
         (sync-machine!))
-      (when (and (= :heavy (first view)) (not (:heavy-busy @state))
+      (when (and (= :heavy v) (not (:heavy-busy @state))
                  (> (- (js/Date.now) (:heavy-at @state 0)) heavy-ms))
         (sync-heavy!))
-      (when (or (= :session (first view)) (not live))
-        (when (or (#{:session :router} (first view)) (> (- (js/Date.now) (or inbox-at 0)) fallback-ms))
+      (when (or (= :session v) (not live))
+        (when (or (#{:session :router} v) (> (- (js/Date.now) (or inbox-at 0)) fallback-ms))
           (reset! syncing true)
-          (when-not live (sync-super!))
-          (-> (js/Promise.all #js [(sync-agents!) (when (= :router (first view)) (sync-conversation! router-id))])
+          (-> (js/Promise.all
+               #js [(when-not live (sync-super! {:fresh? true}))
+                    (when (= :session v) (sync-agents!))
+                    (when (= :router v) (sync-conversation! router-id))])
               (.finally #(reset! syncing false))))))))
 
 (defonce stepping (atom false))
+
+(declare paint-now!)
 
 (defn- on-route! []
   (let [view (route (.. js/location -hash))]
     (when (= [:inbox] view) (reset! depth 0))
     ;; Any way but j or k lets the list take its current order again.
     (cond @stepping (reset! stepping false)
-          (:held @state) (do (swap! state dissoc :held) (sync-inbox!)))
+          (:held @state) (do (swap! state dissoc :held) (sync-inbox! {:force? true})))
     (swap! state assoc :view view :sheet nil :kept-unread {})
+    (paint-now!)
     (case (first view)
       :thread (do (some-> (.querySelector js/document ".list a.row.sel") (.scrollIntoView #js {:block "nearest"}))
-                  (sync-thread! (second view)))
+                  (sync-thread! (second view))
+                  (when (nil? (:agents @state)) (sync-agents!)))
       :session (do (some->> (second view) (swap! state assoc :current))
                    (to-bottom!)
                    (sync-agents!)
-                   (some-> (second view) sync-conversation!))
+                   (some-> (second view) sync-conversation!)
+                   (connect!))
       :router (do (to-bottom!) (sync-conversation! router-id))
       :docs (sync-docs!)
       :heavy (do (swap! state dissoc :heavy-open :heavy-refused) (sync-heavy!))
@@ -1574,20 +1769,35 @@
   (when-let [el (thread)]
     (< (- (.-scrollHeight el) (.-scrollTop el) (.-clientHeight el)) 120)))
 
-(defn- paint [_ _ _ new-state]
+(defonce ^:private paint-raf (atom nil))
+
+(defn- paint-now! []
+  (when-let [id @paint-raf]
+    (js/cancelAnimationFrame id)
+    (reset! paint-raf nil))
   (let [stick? (near-bottom?)]
-    (r/render (.getElementById js/document "app") (app-view new-state))
+    (r/render (.getElementById js/document "app") (app-view @state))
     (when stick? (to-bottom!))))
+
+(defn- schedule-paint! [_ _ _ _]
+  (if (or (.-hidden js/document) (not (fn? (.-requestAnimationFrame js/window))))
+    (paint-now!)
+    (when-not @paint-raf
+      (reset! paint-raf (js/requestAnimationFrame paint-now!)))))
 
 (defonce started
   (do
-    (swap! state assoc :filter (or (.getItem js/localStorage "inbox-filter") "all") :reboot (held-reboot))
-    (add-watch state :paint paint)
-    ;; What the phone kept shows at once, marked reconnecting until the
-    ;; controller answers.
-    (when-let [inbox (held-inbox)]
-      (swap! state assoc :inbox inbox)
-      (show-badge! inbox))
+    (let [inbox (held-inbox)
+          f (or (.getItem js/localStorage "inbox-filter") "all")
+          view (route (.. js/location -hash))]
+      ;; One atomic boot state + synchronous initial paint avoids 4+ redundant renders on launch.
+      (swap! state (fn [s]
+                     (cond-> (assoc s :filter f :reboot (held-reboot) :view view)
+                       inbox (assoc :inbox inbox :inbox-rev (:rev inbox))
+                       (some? (:vents-open inbox)) (assoc-in [:vents :open] (:vents-open inbox)))))
+      (when inbox (show-badge! inbox))
+      (paint-now!))
+    (add-watch state :paint schedule-paint!)
     (on-route!)
     (.addEventListener js/window "hashchange" on-route!)
     (.addEventListener js/document "keydown" step-key!)
@@ -1597,18 +1807,32 @@
                        (fn [e] (when-let [a (some-> (.-target e) (.closest "a.ref"))]
                                  (.preventDefault e)
                                  (go! (.getAttribute a "href")))))
-    ;; Back from sleep, another app or a lost network: reconnect now, and the
-    ;; new stream's opening refetches what changed.
-    (.addEventListener js/document "visibilitychange" #(when-not (.-hidden js/document) (kick!)))
+    ;; Back from sleep, another app or a lost network: race fresh fetch + new stream.
+    ;; Going hidden on a phone closes the stream cleanly after a short grace so iOS
+    ;; Safari never holds a zombie HTTP/2 socket across app switches.
+    (.addEventListener js/document "visibilitychange"
+                       (fn []
+                         (if (.-hidden js/document)
+                           (when touch-device?
+                             (js/clearTimeout (:hide-timer @link))
+                             (swap! link assoc :hide-timer (js/setTimeout hang-up! 1500)))
+                           (kick!))))
     (.addEventListener js/window "pageshow" #(when (.-persisted %) (kick!)))
     (.addEventListener js/window "pagehide" hang-up!)
     (.addEventListener js/window "online" #(kick!))
     (.addEventListener js/window "offline" #(swap! state assoc :live false))
+    (.addEventListener js/window "focus"
+                       #(when-not (.-hidden js/document)
+                          (let [{:keys [es heard]} @link]
+                            (when (or (nil? es)
+                                      (and (= 1 (.-readyState es)) (> (- (js/Date.now) (or heard 0)) 8000)))
+                              (kick!)))))
     (doseq [[event handler] {"touchstart" touch-start "touchmove" touch-move
                              "touchend" touch-end "touchcancel" touch-cancel}]
       (.addEventListener js/document event handler #js {:passive true}))
     (js/setInterval tick! poll-ms)
-    (connect!)
-    (sync-super!)
-    (sync-agents!)
+    ;; Consume the boot-script inbox fetch in parallel with opening the push stream.
+    (sync-inbox!)
+    (when (= "vents" (:filter @state)) (sync-vents!))
+    (when-not (:es @link) (connect!))
     true))

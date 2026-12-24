@@ -75,7 +75,9 @@
   (atom {:ws nil
          :backoff-ms min-backoff-ms
          :reconnect-timer nil
-         :fallback-timer nil}))
+         :fallback-timer nil
+         :probe-timer nil
+         :last-msg-at 0}))
 
 (defonce ^:private kbd-ref (atom nil))
 (defonce ^:private screen-ref (atom nil))
@@ -437,6 +439,7 @@
         (set! (.-onmessage ws)
               (fn [e]
                 (when (= ws (:ws @ws-conn))
+                  (swap! ws-conn assoc :last-msg-at (js/Date.now))
                   (let [data (.-data e)]
                     (if (instance? js/ArrayBuffer data)
                       (when-let [decoded (decode-delta data)]
@@ -1218,16 +1221,34 @@
   (do
     (.addEventListener js/document "visibilitychange"
                        (fn [_]
+                         (when-let [pt (:probe-timer @ws-conn)]
+                           (js/clearTimeout pt)
+                           (swap! ws-conn assoc :probe-timer nil))
                          (if (term-active?)
-                           (when-not (ws-open?)
-                             (swap! ws-conn assoc :backoff-ms min-backoff-ms)
-                             (connect-ws!))
+                           (let [pid (:pane-id @tstate)]
+                             ;; Always fetch a fresh frame in parallel on wake so
+                             ;; a zombie iOS WebSocket never delays latest output.
+                             (fetch-json! (str "/api/kaj/pane/" pid "/frame") apply-frame!)
+                             (if (ws-open?)
+                               (let [sent-at (js/Date.now)]
+                                 (ws-send-json! {:type "frame"})
+                                 (swap! ws-conn assoc :probe-timer
+                                        (js/setTimeout
+                                         (fn []
+                                           (when (and (term-active?) (< (:last-msg-at @ws-conn 0) sent-at))
+                                             (swap! ws-conn assoc :backoff-ms min-backoff-ms)
+                                             (connect-ws!)))
+                                         2000)))
+                               (do
+                                 (swap! ws-conn assoc :backoff-ms min-backoff-ms)
+                                 (connect-ws!))))
                            (do
                              (stop-fallback-poll!)
                              (clear-reconnect-timer!)))))
     (.addEventListener js/window "online"
                        (fn [_]
                          (when (term-active?)
+                           (fetch-json! (str "/api/kaj/pane/" (:pane-id @tstate) "/frame") apply-frame!)
                            (swap! ws-conn assoc :backoff-ms min-backoff-ms)
                            (connect-ws!))))
     (add-watch tstate ::render (fn [_ _ _ _] (swap! app/state assoc :kaj-tick (js/Date.now))))

@@ -13,9 +13,9 @@
   <!-- A touch screen gets the phone's paper look (T630); the desktop keeps its dark one (T608). -->
   <link rel="stylesheet" href="/style.css" media="not all and (hover: none) and (pointer: coarse)">
   <link rel="stylesheet" href="/phone.css" media="(hover: none) and (pointer: coarse)">
-  <script defer src="/scittle.js"></script>
-  <script defer src="/scittle.replicant.js"></script>
-  <script async src="/highlights.js"></script>
+  <script defer src="/scittle.js" fetchpriority="high"></script>
+  <script defer src="/scittle.replicant.js" fetchpriority="high"></script>
+  <script async src="/highlights.js" fetchpriority="low"></script>
   <link rel="x-varv-lazy" data-name="jj" href="/jj.cljs">
   <link rel="x-varv-lazy" data-name="term" href="/termgrid.cljc">
   <link rel="x-varv-lazy" data-name="term" href="/term.cljs">

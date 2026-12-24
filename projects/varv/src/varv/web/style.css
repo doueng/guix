@@ -335,7 +335,14 @@ a.ref { color: var(--accent); border-bottom-color: var(--accent); }
   display: grid; grid-template-columns: 16px 40px minmax(0, 1fr) auto; gap: 3px 8px; align-items: baseline;
   min-height: 48px; margin: 0 8px; padding: 10px 10px;
   color: var(--text); border: 0; border-radius: var(--radius-sm);
+  contain: layout style;
 }
+.more-rows {
+  display: block; width: calc(100% - 16px); min-height: 40px; margin: 10px 8px; padding: 8px 12px;
+  color: var(--accent); background: transparent; border: 1px solid var(--line); border-radius: var(--radius-sm);
+  font: 600 13px/1 var(--sans); text-align: center;
+}
+.more-rows:hover { border-color: var(--accent); background: var(--raised); }
 .row + .row, .needs-you + div .row:first-child, div + div > .row:first-child { box-shadow: 0 -1px 0 var(--line); }
 .row:hover { background: rgba(49, 50, 68, 0.5); }
 .row.sel, .row.sel:hover { background: var(--raised); box-shadow: inset 3px 0 0 var(--accent); }

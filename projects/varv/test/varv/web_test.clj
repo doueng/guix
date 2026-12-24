@@ -754,3 +754,113 @@
                             (= before (vents/all (:dir c)))))))
       (finally (varv.super/stop! c)))
     (is (= 503 (first (get-json s "/api/vents"))) "with the controller stopped")))
+
+(deftest compact-inbox-paginates-caches-etag-and-invalidates-on-commit
+  (let [c (start-super)
+        dir (:dir c)
+        s (assoc (site) :app (web/handler (:conversations c) (constantly "owner@example.com") dir))]
+    (try
+      (dotimes [i 8]
+        (let [id (:ok (varv.super.client/call! dir {:command :thread! :args {:title (str "Thread " i)}}))]
+          (varv.super.client/call! dir {:command :read! :args {:threads [id] :read true}})
+          (when (< i 3)
+            (varv.super.client/call! dir {:command :archive! :args {:thread id}}))))
+      (let [r1 ((:app s) {:uri "/api/super/threads" :request-method :get
+                          :headers (assoc owner-headers "accept-encoding" "gzip")
+                          :query-string "compact=1&limit=2&archived=0"})
+            etag (get-in r1 [:headers "ETag"])
+            r304 ((:app s) {:uri "/api/super/threads" :request-method :get
+                            :headers (assoc owner-headers "if-none-match" etag)
+                            :query-string "compact=1&limit=2&archived=0"})
+            [status body] (get-json s "/api/super/threads" "compact=1&limit=2&archived=0")
+            by-sec (into {} (map (juxt :section identity)) (:sections body))]
+        (is (= 200 (:status r1)))
+        (is (string? etag))
+        (is (= 304 (:status r304)) "cached compact inbox answers 304 on matching ETag")
+        (is (= 200 status))
+        (is (number? (:rev body)))
+        (is (= 0 (:vents-open body)))
+        (is (not (contains? body :order)) "compact omits unused :order")
+        (is (= 2 (count (get-in by-sec ["quiet" :threads]))) "quiet is capped at limit")
+        (is (= 5 (get-in by-sec ["quiet" :total])))
+        (is (true? (get-in by-sec ["quiet" :more])))
+        (is (= 0 (count (get-in by-sec ["archived" :threads]))) "archived=0 sends no archived rows")
+        (is (= 3 (get-in by-sec ["archived" :total])))
+        (is (true? (get-in by-sec ["archived" :more])))
+        ;; Committing a new thread bumps rev and invalidates the ETag immediately.
+        (varv.super.client/call! dir {:command :thread! :args {:title "Fresh thread"}})
+        (let [r2 ((:app s) {:uri "/api/super/threads" :request-method :get
+                            :headers (assoc owner-headers "if-none-match" etag)
+                            :query-string "compact=1&limit=2&archived=0"})
+              [_ body2] (get-json s "/api/super/threads" "compact=1&limit=2&archived=0")]
+          (is (= 200 (:status r2)) "commit invalidates cached ETag")
+          (is (> (:rev body2) (:rev body)))))
+      (finally (varv.super/stop! c)))))
+
+(deftest push-stream-sends-initial-inbox-synced-and-compact-delta-patches
+  (let [c (start-super)
+        port (+ 20000 (rand-int 20000))
+        {:keys [stop]} (web/serve! {:conversations (:conversations c) :super-dir (:dir c) :port port
+                                    :owner (constantly "owner@example.com")})
+        open-sse (fn [qs]
+                   (let [sock (doto (java.net.Socket. "127.0.0.1" (int port)) (.setSoTimeout 5000))
+                         out (.getOutputStream sock)]
+                     (.write out (.getBytes (str "GET /api/super/stream?" qs " HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                                                 "tailscale-user-login: owner@example.com\r\n\r\n")))
+                     (.flush out)
+                     (let [r (java.io.BufferedReader. (java.io.InputStreamReader. (.getInputStream sock)))]
+                       (dorun (take-while seq (repeatedly #(.readLine r))))
+                       {:sock sock :reader r})))
+        next-event (fn [^java.io.BufferedReader r]
+                     (loop [ev nil data nil]
+                       (let [line (.readLine r)]
+                         (cond (nil? line) {:event ev :data data}
+                               (re-matches #"[0-9a-f]+" line) (recur ev data)
+                               (str/blank? line) (if (or ev data) {:event ev :data data} (recur nil nil))
+                               (str/starts-with? line "event: ") (recur (subs line 7) data)
+                               (str/starts-with? line "data: ") (recur ev (subs line 6))
+                               :else (recur ev data)))))]
+    (try
+      (varv.super.client/call! (:dir c) {:command :thread! :args {:title "Initial thread"}})
+      (let [{:keys [sock reader]} (open-sse "push=1&limit=10&archived=0&thread=T1")]
+        (try
+          (let [e1 (next-event reader)
+                inbox (json/parse-string (:data e1) true)
+                e2 (next-event reader)
+                t1 (json/parse-string (:data e2) true)]
+            (is (= "inbox" (:event e1)) "push stream immediately sends initial inbox")
+            (is (number? (:rev inbox)))
+            (is (= "thread" (:event e2)) "open thread detail is pushed immediately on connect")
+            (is (= "T1" (:id t1)))
+            ;; Reconnecting with matching rev gets bodyless `synced` instead of resending inbox.
+            (let [{sock2 :sock r2 :reader} (open-sse (str "push=1&limit=10&archived=0&rev=" (:rev inbox)))]
+              (try
+                (let [s1 (next-event r2)]
+                  (is (= "synced" (:event s1)))
+                  (is (= (:rev inbox) (:rev (json/parse-string (:data s1) true)))))
+                (finally (.close ^java.net.Socket sock2))))
+            ;; A new thread emits a compact `patch` containing only the new row.
+            (varv.super.client/call! (:dir c) {:command :thread! :args {:title "Second thread"}})
+            (let [p1 (next-event reader)
+                  patch (json/parse-string (:data p1) true)]
+              (is (= "patch" (:event p1)))
+              (is (= (:rev inbox) (:base-rev patch)))
+              (is (> (:rev patch) (:rev inbox)))
+              (is (= #{:T2} (set (keys (:upsert patch)))) "patch upserts only the changed thread")))
+          (finally (.close ^java.net.Socket sock))))
+      (finally (stop) (varv.super/stop! c)))))
+
+(deftest inbox-patch-reconstructs-next-inbox-or-returns-noop
+  (let [row1 {:id "T1" :title "One" :status "working"}
+        row2 {:id "T2" :title "Two" :status "quiet"}
+        prev {:rev 1 :badge 0 :vents-open 0 :router nil :needs-you [] :backlog []
+              :sections [{:section :working :title "Working" :threads [row1]}
+                         {:section :quiet :title "Quiet" :threads [row2]}]}]
+    (is (= :noop (web/inbox-patch prev (assoc prev :rev 2))))
+    (let [row2' (assoc row2 :title "Two updated")
+          curr (assoc prev :rev 2 :sections [{:section :working :title "Working" :threads [row1]}
+                                             {:section :quiet :title "Quiet" :threads [row2']}])
+          p (web/inbox-patch prev curr)]
+      (is (= 1 (:base-rev p)))
+      (is (= 2 (:rev p)))
+      (is (= {"T2" row2'} (:upsert p))))))
