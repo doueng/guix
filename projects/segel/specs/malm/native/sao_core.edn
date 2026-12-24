@@ -41,6 +41,40 @@
    :mode :opaque,
    :caller "clamp-trust-phrase-len",
    :callee-status :proved}],
+ :contracts
+ {"allows-screencopy"
+  {:ensures
+   #{":disjoint-from-blocked (= % (not (blocks-untrusted-io st)))"
+     ":only-idle (= % (= st :idle))"}},
+  "blocks-dcp-overlay"
+  {:ensures #{":matches-untrusted-io (= % (blocks-untrusted-io st))"}},
+  "blocks-untrusted-io"
+  {:ensures #{":non-idle (= % (not= st :idle))"}},
+  "clamp-action-len" {:ensures #{":bounded (<= % action-buf-max)"}},
+  "clamp-hash8-len" {:ensures #{":bounded (<= % hash8-buf-max)"}},
+  "clamp-len"
+  {:ensures #{":le-cap (<= % cap)" ":le-raw (<= % raw-len)"}},
+  "clamp-summary-len" {:ensures #{":bounded (<= % summary-buf-max)"}},
+  "clamp-trust-phrase-len"
+  {:ensures #{":bounded (<= % trust-phrase-max)"}},
+  "settle-expired"
+  {:ensures
+   #{":only-settling (if (not= state :settling) (not %) true)"}},
+  "step-machine"
+  {:ensures
+   #{":boot-pw-monotone (or (not (. (old m) :boot-pw-cleared)) (. m :boot-pw-cleared))"
+     ":escape-clears-ok (match ev [:physical-key k] (if (= k :escape) (not (. m :last-ok)) true) :biogate-show true :biogate-match-ok true :biogate-match-fail true :biogate-cancel true :lock-requested true :settle-timer-done true)"
+     ":physical-key-never-sets-ok (match ev [:physical-key k] (if (not (. (old m) :last-ok)) (not (. m :last-ok)) true) :biogate-show true :biogate-match-ok true :biogate-match-fail true :biogate-cancel true :lock-requested true :settle-timer-done true)"
+     ":state-matches-step (= (. m :state) (step-sao (. (old m) :state) ev (. m :boot-pw-cleared)))"}},
+  "step-sao"
+  {:ensures
+   #{":cold-boot-requires-password (match ev [:biogate-match-ok m] (if (and (= state :locked) (and (not boot-pw-cleared) (not= m :pam-password))) (= % :locked) true) :biogate-show true :biogate-match-fail true :biogate-cancel true :physical-key true :lock-requested true :settle-timer-done true)"
+     ":escape-cancels-prompt (match ev [:physical-key k] (if (and (or (= state :prompting) (= state :pw-fallback)) (= k :escape)) (= % :settling) true) :biogate-show true :biogate-match-ok true :biogate-match-fail true :biogate-cancel true :lock-requested true :settle-timer-done true)"
+     ":lock-always-preempts (match ev :lock-requested (= % :locked) :biogate-show true :biogate-match-ok true :biogate-match-fail true :biogate-cancel true :physical-key true :settle-timer-done true)"
+     ":locked-only-exits-on-auth (if (= state :locked) (match ev [:biogate-match-ok m] (or (= % :locked) (or boot-pw-cleared (= m :pam-password))) :biogate-show (= % :locked) :biogate-match-fail (= % :locked) :biogate-cancel (= % :locked) :physical-key (= % :locked) :lock-requested (= % :locked) :settle-timer-done (= % :locked)) true)"
+     ":physical-other-never-approves (match ev [:physical-key k] (if (= k :other) (if (= state :prompting) (= % :prompting) (if (= state :pw-fallback) (= % :pw-fallback) (if (= state :locked) (= % :locked) true))) true) :biogate-show true :biogate-match-ok true :biogate-match-fail true :biogate-cancel true :lock-requested true :settle-timer-done true)"
+     ":sep-lockout-forces-pw-fallback (match ev [:biogate-match-fail rem] (if (and (= state :prompting) (= rem 0u8)) (= % :pw-fallback) true) :biogate-show true :biogate-match-ok true :biogate-cancel true :physical-key true :lock-requested true :settle-timer-done true)"
+     ":tab-switches-to-pw-fallback (match ev [:physical-key k] (if (and (= state :prompting) (= k :tab-password)) (= % :pw-fallback) true) :biogate-show true :biogate-match-ok true :biogate-match-fail true :biogate-cancel true :lock-requested true :settle-timer-done true)"}}},
  :rlimit 40000000,
  :verdicts
  {"allows-screencopy" :proved,

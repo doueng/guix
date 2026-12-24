@@ -24,6 +24,75 @@
    "terminal"
    "work-status"},
  :assumptions [],
+ :contracts
+ {"admit-trigger"
+  {:ensures
+   #{":explicit-admits-in-all-modes (or (not (and (. g :source-listening) (and (. g :is-explicit) (. g :actor-allowed)))) (= % :admit-explicit))"
+     ":explicit-needs-actor (or (not (. g :is-explicit)) (= (= % :admit-explicit) (and (. g :source-listening) (. g :actor-allowed))))"
+     ":inferred-needs-rule-and-auto (or (not= % :admit-inferred) (and (. g :source-listening) (and (not (. g :is-explicit)) (and (. g :has-matching-rule) (= (. g :accept-mode) :auto)))))"
+     ":not-listening-rejects (or (. g :source-listening) (= % :reject))"
+     ":observe-never-admits-inferred (or (. g :is-explicit) (or (not= (. g :accept-mode) :observe) (not= % :admit-inferred)))"
+     ":off-blocks-inferred (or (. g :is-explicit) (or (not= (. g :accept-mode) :off) (= % :reject)))"}},
+  "attention-rank"
+  {:ensures
+   #{":bounded (<= % 1999999u32)"
+     ":decision-outranks (= (>= % decision-base) (= b :needs-decision))"
+     ":more-blocking-ranks-higher (or (not= b :needs-decision) (>= % (+ decision-base (* (min open-blocking count-cap) 1000u32))))"}},
+  "can-dispatch-assignment"
+  {:ensures
+   #{":impl-needs-spec-match (or (not= (. d :executor-role) :opus-implementer) (or (not= (. d :mandate-tier) :implementation) (match % [:ok _] (. d :spec-match) :err true)))"
+     ":inactive-mandate-refused (or (= (. d :mandate-status) :active) (match % :ok false [:err e] (= e :MandateInactive)))"
+     ":neon-design-law (or (not= (. d :executor-role) :opus-implementer) (or (not= (. d :mandate-tier) :big-design) (match % [:ok _] (and (. d :design-approved) (and (. d :spec-match) (and (= (. d :mandate-status) :active) (. d :policy-valid)))) :err true)))"
+     ":policy-drift-refused (or (not= (. d :mandate-status) :active) (or (. d :policy-valid) (match % :ok false [:err e] (= e :PolicyDrift))))"
+     ":small-project-opus-allowed (or (not (and (= (. d :mandate-status) :active) (and (. d :policy-valid) (and (= (. d :executor-role) :opus-implementer) (= (. d :mandate-tier) :small-project))))) (match % [:ok b] b :err false))"}},
+  "classify-bucket"
+  {:ensures
+   #{":archive-hides (or (needs-decision f) (or (not (. f :archived)) (= % :archived)))"
+     ":archived-only-if-archived (or (not= % :archived) (. f :archived))"
+     ":decision-wins (= (= % :needs-decision) (needs-decision f))"
+     ":snooze-hides (or (needs-decision f) (or (. f :archived) (or (not (. f :snoozed)) (or (. f :snooze-due) (= % :snoozed)))))"
+     ":snoozed-only-if-snoozed (or (not= % :snoozed) (and (. f :snoozed) (not (. f :snooze-due))))"
+     ":stuck-shows (or (needs-decision f) (or (. f :archived) (or (and (. f :snoozed) (not (. f :snooze-due))) (or (not (or (. f :has-trouble) (= (. f :work-state) :failed))) (= % :stuck)))))"}},
+  "classify-status"
+  {:ensures
+   #{":archived-bucket (= (= % :archived) (= b :archived))"
+     ":on-you-iff-decision (= (= % :on-you) (= b :needs-decision))"
+     ":snoozed-bucket (= (= % :snoozed) (= b :snoozed))"
+     ":stuck-bucket (or (not= b :stuck) (= % :stuck))"}},
+  "classify-tier"
+  {:ensures
+   #{":explicit-design-wins (or (not (. s :explicit-design)) (= % :big-design))"
+     ":explicit-small-when-not-design (or (. s :explicit-design) (or (not (. s :explicit-small)) (= % :small-project)))"
+     ":jev-confident-design-wins (or (. s :explicit-small) (or (not (and (. s :jev-available) (and (. s :jev-confident) (not (. s :jev-says-small))))) (= % :big-design)))"
+     ":jev-uncertain-preserves-big-repo (or (. s :explicit-small) (or (not (. s :repo-default-big)) (or (and (. s :jev-available) (. s :jev-confident)) (= % :big-design))))"
+     ":never-returns-implementation (not= % :implementation)"}},
+  "is-snooze-due"
+  {:ensures
+   #{":due-at-deadline (= % (and has-snooze (<= snooze-until-ms now-ms)))"
+     ":no-snooze-never-due (or has-snooze (not %))"}},
+  "is-unread"
+  {:ensures #{":newer-milestone (= % (> milestone-seq read-seq))"}},
+  "step-card"
+  {:ensures
+   #{":approval-needs-approve (or (not= k :approval) (match % [:ok n] (or (not= n :dispatched) (= a :approve)) :err true))"
+     ":approval-rejects-send (or (not= k :approval) (or (not= a :send) (or (not (live k s)) (match % :ok false [:err e] (= e :ApprovalRequired)))))"
+     ":dispatch-needs-owner (match % [:ok n] (or (not= n :dispatched) (and owner-confirmed (and (= expected-ver current-ver) (outbound a)))) :err true)"
+     ":dispatched-is-already (or (not= s :dispatched) (match % :ok false [:err e] (= e :AlreadyDispatched)))"
+     ":ok-only-from-live (match % :ok (live k s) :err true)"
+     ":stale-outbound-refused (or (not (outbound a)) (or (= expected-ver current-ver) (match % :ok false :err true)))"
+     ":terminal-refuses (or (not (terminal s)) (match % :ok false :err true))"
+     ":unconfirmed-outbound-refused (or (not (outbound a)) (or owner-confirmed (match % :ok false :err true)))"}},
+  "step-ticket"
+  {:ensures
+   #{":approval-to-impl-only-by-owner-approve (or (not= p :awaiting-design-approval) (match % [:ok n] (or (not= n :implementing) (and (= ev :approve-design) owner-confirmed)) :err true))"
+     ":approve-design-needs-owner (or (not= ev :approve-design) (or owner-confirmed (match % :ok false :err true)))"
+     ":design-gap-returns-to-designing (or (not= p :implementing) (or (not= ev :design-gap) (match % [:ok n] (= n :designing) :err false)))"
+     ":owner-stop-needs-owner (or (not= ev :owner-stop) (or owner-confirmed (match % :ok false :err true)))"
+     ":stopped-is-terminal (or (not= p :stopped) (match % :ok false :err true))"}},
+  "work-status"
+  {:ensures
+   #{":never-on-you (not= % :on-you)"
+     ":trouble-is-stuck (or (not has-trouble) (= % :stuck))"}}},
  :rlimit 40000000,
  :verdicts
  {"admit-trigger" :proved,

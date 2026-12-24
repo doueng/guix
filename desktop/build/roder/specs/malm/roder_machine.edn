@@ -103,6 +103,35 @@
    :mode :opaque,
    :caller "on-touchpad",
    :callee-status :imported}],
+ :contracts
+ {"held-is" {:requires #{":valid-key (key-ok k)"}},
+  "hold-on" {:requires #{":valid-key (key-ok k)"}},
+  "on-timeout"
+  {:ensures
+   #{":pending-cleared (or (. s :bad) (= (. (. s :e) :pending) nil))"
+     ":phys-unchanged (phys-same-except (. s :e) (. (old s) :e) 5u16)"},
+   :requires #{":reachable (roder-structural-inv s)"}},
+  "on-touchpad"
+  {:ensures
+   #{":pending-cleared (or (. s :bad) (= (. (. s :e) :pending) nil))"
+     ":phys-unchanged (phys-same-except (. s :e) (. (old s) :e) 5u16)"},
+   :requires #{":reachable (roder-structural-inv s)"}},
+  "press-key"
+  {:ensures
+   #{":key-marked-down (or (= (. (. s :e) :phys-n) 0u16) (aget (. (. s :e) :phys) (as usize k)))"
+     ":other-keys-preserved (or (= (. (. s :e) :phys-n) 0u16) (phys-same-except (. s :e) (. (old s) :e) k))"},
+   :requires
+   #{":reachable (roder-structural-inv s)" ":valid-key (< k 5u16)"}},
+  "release-key"
+  {:ensures
+   #{":key-marked-up (not (aget (. (. s :e) :phys) (as usize k)))"
+     ":other-keys-preserved (phys-same-except (. s :e) (. (old s) :e) k)"},
+   :requires
+   #{":reachable (roder-structural-inv s)" ":valid-key (< k 5u16)"}},
+  "seen-ok" {:requires #{":valid-key (< k lim/nkey)"}},
+  "simple-ok" {:requires #{":valid-key (key-ok k)"}},
+  "tap-hold-ok" {:requires #{":valid-key (key-ok k)"}},
+  "up" {:requires #{":valid-key (key-ok k)"}}},
  :rlimit 40000000,
  :verdicts
  {"all-up-clean" :proved,

@@ -204,6 +204,22 @@
    :mode :opaque,
    :caller "touch",
    :callee-status :proved}],
+ :contracts
+ {"mod-order" {:requires #{":small (<= n lim/nmods)"}},
+  "press!" {:requires #{":valid-key (key-ok k)"}},
+  "release!" {:requires #{":valid-key (key-ok k)"}},
+  "should-emit-press"
+  {:ensures
+   #{":press-edge (= % (and (= prev-count 0u8) (= supp 0u8)))"}},
+  "should-emit-release"
+  {:ensures
+   #{":release-edge (= % (and (= prev-count 1u8) (= supp 0u8)))"}},
+  "should-emit-restore"
+  {:ensures
+   #{":restore-edge (= % (and (> count 0u8) (= prev-supp 1u8)))"}},
+  "should-emit-suppress"
+  {:ensures
+   #{":suppress-edge (= % (and (> count 0u8) (= prev-supp 0u8)))"}}},
  :rlimit 40000000,
  :verdicts
  {"action-at" :proved,

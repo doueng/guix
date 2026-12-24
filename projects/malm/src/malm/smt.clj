@@ -1627,10 +1627,32 @@
          (when ckey (cache-write! ckey res))
          res)))))
 
+(defn contracts
+  "What each function and struct of a checked program promises: {name {kind
+  #{clause}}}, kind :requires, :ensures or :invariant (a struct's, or those of
+  a function's loops) and a clause its label and source text. One without
+  clauses is left out."
+  [checked]
+  (let [clauses (fn [m kind es]
+                  (cond-> m
+                    (seq es) (assoc kind (into (sorted-set)
+                                               (map #(str (when-let [l (:clause-name %)] (str ":" l " ")) (:clause-text %)))
+                                               es))))
+        of-fn #(-> (sorted-map)
+                   (clauses :requires (:requires %))
+                   (clauses :ensures (:ensures %))
+                   (clauses :invariant (mapcat :invariant (filter map? (tree-seq coll? seq (:body %))))))]
+    (into (sorted-map)
+          (remove (comp empty? val))
+          (concat (for [s (:structs checked)] [(:name s) (clauses (sorted-map) :invariant (:invariant s))])
+                  (for [f (:fns checked)] [(:name f) (of-fn f)])
+                  (for [g (:generics checked) f (:fns g)] [(str (:name g) "/" (:name f)) (of-fn f)])))))
+
 (defn verdict-manifest
   "Rattle-style trust/assumptions accounting for a set of verification results.
   Computes :proved-unconditional (functions safe for --proved-elide: proved with
-  no :slice-max caveat and whose transitive opaque callees are also proved)."
+  no :slice-max caveat and whose transitive opaque callees are also proved).
+  :contracts says what was proved: a verdict alone outlives its :ensures."
   [checked results]
   (let [by-fn (into {} (map (juxt :fn identity) results))
         imported-set (set (map :name (:imported-fns checked)))
@@ -1671,7 +1693,8 @@
               :total-flagged (count total-set)
               :proved-unconditional (count uncond)}
      :proved-unconditional uncond
-     :assumptions assumptions}))
+     :assumptions assumptions
+     :contracts (contracts checked)}))
 
 (defn solve-reach
   "Uses Z3 to find a concrete witness satisfying f's :requires and reach clause idx."

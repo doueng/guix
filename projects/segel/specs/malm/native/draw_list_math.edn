@@ -20,6 +20,46 @@
    "rect-is-empty"
    "rect-unite"},
  :assumptions [],
+ :contracts
+ {"blur-level-size"
+  {:ensures
+   #{":min-8 (and (>= (aget % 0usize) 8i32) (>= (aget % 1usize) 8i32))"},
+   :requires #{":level-fits-u5 (<= level 29usize)"}},
+  "glass-advance-frame"
+  {:ensures #{":monotone (>= (. tbl :frame) (. (old tbl) :frame))"}},
+  "glass-clear-slot"
+  {:ensures
+   #{":cleared (not (. (aget (. tbl :slots) idx) :active))"
+     ":frame-preserved (= (. tbl :frame) (. (old tbl) :frame))"},
+   :requires #{":in-bounds (< idx limits/glass-live-max)"}},
+  "glass-find-key"
+  {:ensures
+   #{":in-bounds (if-some [idx %] (< idx limits/glass-live-max) true)"},
+   :invariant #{"(<= i limits/glass-live-max)"}},
+  "glass-mark-used"
+  {:ensures
+   #{":frame-preserved (= (. tbl :frame) (. (old tbl) :frame))"
+     ":slot-recorded (and (= (. (aget (. tbl :slots) idx) :active) active) (and (= (. (aget (. tbl :slots) idx) :key) key) (= (. (aget (. tbl :slots) idx) :used) (. tbl :frame))))"},
+   :requires #{":in-bounds (< idx limits/glass-live-max)"}},
+  "glass-pick-slot"
+  {:ensures
+   #{":in-bounds (if-some [idx %] (< idx limits/glass-live-max) true)"
+     ":never-evicts-current-frame (if-some [idx %] (let [s (aget-ref (. tbl :slots) idx)] (or (not (. s :active)) (or (= (. s :key) key) (not= (. s :used) (. tbl :frame))))) true)"},
+   :invariant
+   #{"(<= i limits/glass-live-max)"
+     "(if-some [f free] (and (< f i) (not (. (aget (. tbl :slots) f) :active))) true)"
+     "(if-some [o oldest] (and (< o i) (not= (. (aget (. tbl :slots) o) :used) cur-frame)) true)"}},
+  "glass-slot-expired"
+  {:ensures
+   #{":fresh-never-expired (if (<= cur-frame used-frame) (not %) true)"}},
+  "glass-slot-index" {:ensures #{":in-bounds (< % GLASS_SLOTS)"}},
+  "rect-intersect"
+  {:ensures
+   #{":non-neg-h (>= (. % :h) 0.0f32)"
+     ":non-neg-w (>= (. % :w) 0.0f32)"}},
+  "rect-is-empty"
+  {:ensures
+   #{":exact (= % (not (and (> (. r :w) 0.0f32) (> (. r :h) 0.0f32))))"}}},
  :rlimit 40000000,
  :verdicts
  {"blur-level-size" :proved,

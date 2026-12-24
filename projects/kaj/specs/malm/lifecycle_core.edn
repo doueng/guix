@@ -46,6 +46,7 @@
    "world-init"
    "world-inv"},
  :assumptions [],
+ :contracts {"w-seat" {:requires #{"(<= caps 3u32)"}}},
  :rlimit 40000000,
  :verdicts
  {"connect-begin" :proved,

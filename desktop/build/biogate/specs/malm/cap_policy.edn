@@ -127,6 +127,84 @@
    :mode :opaque,
    :caller "advance-clock",
    :callee-status :proved}],
+ :contracts
+ {"BiogateState"
+  {:invariant
+   #{"(< now-ns 1000000000000000000u64)"
+     "(<= consumed-nonces nonce-table-cap)"
+     "(<= executed-count approved-count)"
+     "(<= failed-attempts max-failures)"
+     "(<= sao-state sao-locked)"
+     "(not policy-violated)"
+     "(or (= sao-state sao-idle) (sao-blocks-untrusted-io sao-state))"
+     "(or (not (= sao-state sao-idle)) (if-some [_ active-req] false true))"
+     "(or (not (= sao-state sao-locked)) (if-some [_ active-req] false true))"}},
+  "advance-clock"
+  {:ensures #{":monotonic (>= (. s :now-ns) (. (old s) :now-ns))"},
+   :requires #{":dt-bounded (<= dt-ns 60000000000u64)"}},
+  "biometric-fail"
+  {:ensures
+   #{":lockout-at-max (or (not %) (or (< (. s :failed-attempts) max-failures) (and (. s :locked-out) (= (. s :sao-state) sao-pw-fallback))))"}},
+  "biometric-match"
+  {:ensures
+   #{":counts-approved (or (not %) (= (. s :approved-count) (+ (. (old s) :approved-count) 1u64)))"
+     ":from-prompting (or (not %) (= (. (old s) :sao-state) sao-prompting))"
+     ":method-allowed (or (not %) (unlock-method-allowed (. (old s) :boot-pw-cleared) method))"
+     ":settle-enforced (or (not %) (settle-guard-ok (. (old s) :shown-at-ns) (. (old s) :now-ns)))"
+     ":unchanged-on-reject (or % (= (. s :approved-count) (. (old s) :approved-count)))"}},
+  "biometric-unlock"
+  {:ensures
+   #{":from-locked (or (not %) (= (. (old s) :sao-state) sao-locked))"
+     ":unlocks-to-idle (or (not %) (= (. s :sao-state) sao-idle))"}},
+  "lock-screen"
+  {:ensures
+   #{":cancels-prompt (= (. s :active-req) nil)"
+     ":enters-locked (= (. s :sao-state) sao-locked)"}},
+  "mock-allowed"
+  {:ensures
+   #{":mock-gate (= % (or (not (= method auth-mock)) allow-mock))"}},
+  "password-ok"
+  {:ensures
+   #{":clears-lockout (or (not %) (and (. s :boot-pw-cleared) (and (not (. s :locked-out)) (= (. s :failed-attempts) 0u8))))"}},
+  "password-rearm"
+  {:ensures
+   #{":clears-lockout (and (. s :boot-pw-cleared) (and (not (. s :locked-out)) (= (. s :failed-attempts) 0u8)))"
+     ":keeps-prompt (and (= (. s :sao-state) (. (old s) :sao-state)) (= (. s :active-req) (. (old s) :active-req)))"
+     ":never-approves (= (. s :approved-count) (. (old s) :approved-count))"}},
+  "physical-key"
+  {:ensures
+   #{":never-approves (= (. s :approved-count) (. (old s) :approved-count))"
+     ":never-unlocks (or (not= (. (old s) :sao-state) sao-locked) (= (. s :sao-state) sao-locked))"}},
+  "prune-nonces"
+  {:ensures
+   #{":non-increasing (<= (. s :consumed-nonces) (. (old s) :consumed-nonces))"},
+   :requires #{":within-cap (<= expired nonce-table-cap)"}},
+  "redeem-token"
+  {:ensures
+   #{":single-use (or (not %) (and (= (. s :consumed-nonces) (+ (. (old s) :consumed-nonces) 1usize)) (= (. s :executed-count) (+ (. (old s) :executed-count) 1u64))))"
+     ":unchanged-on-reject (or % (= (. s :executed-count) (. (old s) :executed-count)))"}},
+  "sao-blocks-untrusted-io"
+  {:ensures #{":blocks-when-active (= % (not (= state sao-idle)))"}},
+  "settle-done"
+  {:ensures
+   #{":returns-idle (or (not %) (and (= (. s :sao-state) sao-idle) (= (. s :active-req) nil)))"}},
+  "settle-guard-ok"
+  {:ensures
+   #{":settle-window (= % (and (>= now-ns shown-at-ns) (>= (- now-ns shown-at-ns) settle-guard-ns)))"}},
+  "show-prompt"
+  {:ensures
+   #{":arms-req (or (not %) (= (. s :active-req) (some req-id)))"
+     ":blocks-io (or (not %) (sao-blocks-untrusted-io (. s :sao-state)))"
+     ":only-from-idle (or (not %) (= (. (old s) :sao-state) sao-idle))"}},
+  "synthetic-input"
+  {:ensures
+   #{":dropped-during-sao (= % (= (. (old s) :sao-state) sao-idle))"}},
+  "ttl-valid"
+  {:ensures
+   #{":ttl-window (= % (and (<= issued-ns expiry-ns) (and (<= (- expiry-ns issued-ns) max-ttl-ns) (and (>= now-ns issued-ns) (<= now-ns expiry-ns)))))"}},
+  "unlock-method-allowed"
+  {:ensures
+   #{":cold-boot-gate (= % (or (= method auth-password) (and boot-pw-cleared (or (= method auth-sep) (= method auth-webauthn)))))"}}},
  :rlimit 40000000,
  :verdicts
  {"advance-clock" :proved,

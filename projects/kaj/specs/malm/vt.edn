@@ -34,6 +34,29 @@
    :kind :unknown,
    :reason
    "Z3 rlimit 40000000 exhausted (raise --rlimit or MALM_Z3_RLIMIT)"}],
+ :contracts
+ {"TermCursor"
+  {:invariant
+   #{"(< cx cols)"
+     "(< cy rows)"
+     "(< saved-cx cols)"
+     "(< saved-cy rows)"
+     "(< scroll-bottom rows)"
+     "(<= cols 1024u16)"
+     "(<= rows 512u16)"
+     "(<= scroll-top scroll-bottom)"
+     "(>= cols 1u16)"
+     "(>= rows 1u16)"
+     "(>= sync-hold-since-ms 0i64)"}},
+  "VtParser"
+  {:invariant
+   #{"(<= param-count max-csi-params)"
+     "(<= utf8-cp 1114111u32)"
+     "(<= utf8-rem 3u8)"}},
+  "cursor-cell-index"
+  {:ensures
+   #{"(< % (* (as usize (. cur :cols)) (as usize (. cur :rows))))"}},
+  "sync-may-publish" {:requires #{"(>= now-ms 0i64)"}}},
  :rlimit 40000000,
  :verdicts
  {"csi-clear" :proved,

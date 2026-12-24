@@ -15,6 +15,17 @@
   {:fn "roder-set-grab",
    :kind :skipped,
    :reason "zig-expr is not encoded for Z3: not proved"}],
+ :contracts
+ {"RoderClient"
+  {:invariant
+   #{"(<= last-class-len 64usize)" "(<= sock-path-len 128usize)"}},
+  "roder-init"
+  {:ensures
+   #{":len-exact (= (. % :sock-path-len) (min (len path) 128usize))"},
+   :invariant #{"(<= i n)" "(= (. k :sock-path-len) n)"}},
+  "same-last-class"
+  {:invariant #{"(<= i clen)"},
+   :requires #{":clen-in-cls (<= clen (len cls))"}}},
  :rlimit 40000000,
  :verdicts
  {"roder-init" :proved,

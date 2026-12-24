@@ -24,6 +24,59 @@
    :mode :opaque,
    :caller "ticket-roundtrip",
    :callee-status :proved}],
+ :contracts
+ {"GreetdFrameCheck"
+  {:invariant
+   #{"(<= payload-len greetd-frame-max)"
+     "(<= total-bytes (+ greetd-header-bytes greetd-frame-max))"
+     "(or (not= status :ready) (= total-bytes (+ greetd-header-bytes payload-len)))"}},
+  "TicketParts" {:invariant #{"(< idx 256usize)"}},
+  "can-append"
+  {:ensures
+   #{":fits-without-overflow (if % (and (<= pending cap) (and (<= a-len (- cap pending)) (<= b-len (- (- cap pending) a-len)))) true)"}},
+  "greetd-len-valid"
+  {:ensures #{":bounded (= % (<= flen greetd-frame-max))"}},
+  "next-cap"
+  {:ensures
+   #{":at-least-double (>= % (* 2usize cur-len))"
+     ":at-least-min (>= % outbuf-min-cap)"
+     ":bounded (<= % (* 2usize outbuf-cap-ceiling))"
+     ":fits-needed (>= % needed)"},
+   :invariant
+   #{"(<= want (* 2usize outbuf-cap-ceiling))"
+     "(>= want doubled)"
+     "(>= want outbuf-min-cap)"},
+   :requires
+   #{":cur-bounded (<= cur-len outbuf-cap-ceiling)"
+     ":needed-bounded (<= needed outbuf-cap-ceiling)"}},
+  "outbuf-pending"
+  {:ensures #{":exact (= % (- tail head))"},
+   :requires #{":ordered (<= head tail)"}},
+  "pack-ticket"
+  {:ensures
+   #{":high-gen (= (shr % 8u64) (as u64 gen))"
+     ":low-byte (= (bit-and % 255u64) (as u64 idx))"},
+   :requires #{":idx-fits (< idx 256usize)"}},
+  "should-free-outbuf"
+  {:ensures #{":exact (= % (> buf-len limits/ipc-out-keep-bytes))"}},
+  "ticket-idx" {:ensures #{":in-byte (< % 256usize)"}},
+  "ticket-roundtrip"
+  {:ensures
+   #{":gen-bijective (= (. % :gen) gen)"
+     ":idx-bijective (= (. % :idx) idx)"},
+   :requires #{":idx-fits (< idx 256usize)"}},
+  "ticket-slot-valid"
+  {:ensures
+   #{":within-max (if % (< (ticket-idx tk) limits/ipc-clients-max) true)"}},
+  "unpack-ticket"
+  {:ensures
+   #{":gen-exact (= (. % :gen) (trunc u32 (shr tk 8u64)))"
+     ":idx-exact (= (. % :idx) (as usize (bit-and tk 255u64)))"}},
+  "validate-greetd-frame"
+  {:ensures
+   #{":oversize-rejected (if (and (>= buf-len greetd-header-bytes) (> (as usize wire-len) greetd-frame-max)) (= (. % :status) :too-large) true)"
+     ":ready-in-bounds (if (= (. % :status) :ready) (and (<= (. % :payload-len) greetd-frame-max) (and (<= (. % :total-bytes) buf-len) (= (. % :total-bytes) (+ greetd-header-bytes (. % :payload-len))))) true)"
+     ":short-needs-header (if (< buf-len greetd-header-bytes) (= (. % :status) :need-header) true)"}}},
  :rlimit 40000000,
  :verdicts
  {"can-append" :proved,

@@ -8,6 +8,15 @@
  :proved-unconditional
  #{"clamp-scroll" "classify-byte" "soft-wrap-rows"},
  :assumptions [],
+ :contracts
+ {"clamp-scroll"
+  {:requires
+   #{"(< (. s :col) 4611686018427387904u64)"
+     "(< (. s :left) 4611686018427387904u64)"
+     "(< (. s :width) 65536u64)"}},
+  "soft-wrap-rows"
+  {:ensures #{"(>= % 1u32)"},
+   :requires #{"(<= line-cols 1000000u32)" "(> win-cols 0u32)"}}},
  :rlimit 40000000,
  :verdicts
  {"clamp-scroll" :proved,

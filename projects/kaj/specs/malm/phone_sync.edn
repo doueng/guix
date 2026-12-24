@@ -12,6 +12,12 @@
    "on-server-publish"
    "phone-may-resize-pty"},
  :assumptions [],
+ :contracts
+ {"PhoneSync"
+  {:invariant
+   #{"(<= ack-gen sent-gen)"
+     "(<= in-flight max-in-flight)"
+     "(<= sent-gen server-gen)"}}},
  :rlimit 40000000,
  :verdicts
  {"can-send" :proved,

@@ -7,5 +7,17 @@
   :proved-unconditional 2},
  :proved-unconditional #{"isContinuation" "startsEmojiCore"},
  :assumptions [],
+ :contracts
+ {"isContinuation"
+  {:ensures
+   #{":keycap (if (= cp keycap) % true)"
+     ":vs15 (if (= cp vs15) % true)"
+     ":vs16 (if (= cp vs16) % true)"
+     ":zwj (if (= cp zwj) % true)"}},
+  "startsEmojiCore"
+  {:ensures
+   #{":needs-font (if (not emoji-has) (not %) true)"
+     ":no-cont (if (isContinuation cp) (not %) true)"
+     ":no-vs15 (if (= next vs15) (not %) true)"}}},
  :rlimit 40000000,
  :verdicts {"isContinuation" :proved, "startsEmojiCore" :proved}}

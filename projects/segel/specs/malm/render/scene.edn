@@ -45,6 +45,36 @@
    :mode :opaque,
    :caller "perf-percentile-us",
    :callee-status :skipped}],
+ :contracts
+ {"PerfStats"
+  {:invariant
+   #{"(< frame-ts-idx limits/perf-ring-max)"
+     "(< gpu-idx limits/perf-ring-max)"
+     "(< lat-idx limits/perf-ring-max)"
+     "(< ring-idx limits/perf-ring-max)"
+     "(<= gpu-count limits/perf-ring-max)"
+     "(<= lat-count limits/perf-ring-max)"
+     "(<= ring-count limits/perf-ring-max)"}},
+  "perf-percentile-of"
+  {:requires #{":n-bounded (<= n limits/perf-ring-max)"}},
+  "perf-record-damage-kind"
+  {:ensures
+   #{":partial-exact (if partial (= (. self :partial-damage-frames) (+% (. (old self) :partial-damage-frames) 1u64)) (= (. self :full-damage-frames) (+% (. (old self) :full-damage-frames) 1u64)))"}},
+  "perf-record-frame"
+  {:ensures
+   #{":count-mono (>= (. self :ring-count) (. (old self) :ring-count))"
+     ":frames-inc (= (. self :frames-total) (+% (. (old self) :frames-total) 1u64))"
+     ":last-us (= (. self :last-render-us) us)"}},
+  "perf-record-frame-start"
+  {:ensures
+   #{":ts-idx-advanced (= (. self :frame-ts-idx) (rem (+ (. (old self) :frame-ts-idx) 1usize) limits/perf-ring-max))"}},
+  "perf-record-gpu"
+  {:ensures
+   #{":count-mono (>= (. self :gpu-count) (. (old self) :gpu-count))"
+     ":gpu-inc (= (. self :gpu-frames) (+% (. (old self) :gpu-frames) 1u64))"}},
+  "perf-record-latency"
+  {:ensures
+   #{":count-mono (>= (. self :lat-count) (. (old self) :lat-count))"}}},
  :rlimit 40000000,
  :verdicts
  {"cover-rect" :proved,

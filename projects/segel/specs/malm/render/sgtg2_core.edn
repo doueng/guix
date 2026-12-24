@@ -23,6 +23,55 @@
    :mode :opaque,
    :caller "evict-one",
    :callee-status :proved}],
+ :contracts
+ {"BudgetStats"
+  {:invariant
+   #{"(<= total-bytes limits/sgtg2-image-bytes-max)"
+     "(<= used-count limits/sgtg2-images-max)"}},
+  "bytes-allowed"
+  {:ensures
+   #{":within-cap (= % (<= bytes limits/sgtg2-image-bytes-max))"}},
+  "claim-free-slot"
+  {:ensures
+   #{":bytes-exact (if-some [idx %] (= (. stats :total-bytes) (+ (. (old stats) :total-bytes) bytes)) (= (. stats :total-bytes) (. (old stats) :total-bytes)))"
+     ":evictions-unchanged (= (. stats :evictions) (. (old stats) :evictions))"
+     ":in-bounds (if-some [idx %] (< idx limits/sgtg2-images-max) true)"
+     ":used-exact (if-some [idx %] (= (. stats :used-count) (+ (. (old stats) :used-count) 1usize)) (= (. stats :used-count) (. (old stats) :used-count)))"},
+   :invariant #{"(<= i limits/sgtg2-images-max)"},
+   :requires
+   #{":bytes-fit (<= bytes (- limits/sgtg2-image-bytes-max (. stats :total-bytes)))"
+     ":slot-room (< (. stats :used-count) limits/sgtg2-images-max)"}},
+  "coalesce-limit"
+  {:ensures
+   #{":fits-u16 (<= % u16-max-usize)" ":le-row (<= % row-len)"}},
+  "evict-one"
+  {:ensures
+   #{":bytes-monotone-down (<= (. stats :total-bytes) (. (old stats) :total-bytes))"
+     ":evictions-monotone (>= (. stats :evictions) (. (old stats) :evictions))"
+     ":in-bounds (if-some [idx %] (< idx limits/sgtg2-images-max) true)"
+     ":used-monotone-down (<= (. stats :used-count) (. (old stats) :used-count))"}},
+  "find-slot"
+  {:ensures
+   #{":in-bounds (if-some [idx %] (< idx limits/sgtg2-images-max) true)"},
+   :invariant #{"(<= i limits/sgtg2-images-max)"}},
+  "is-incremental-frame"
+  {:ensures
+   #{":max-prev-not-inc (if (= prev-gen u64-max) (not %) true)"
+     ":zero-prev-not-inc (if (= prev-gen 0u64) (not %) true)"}},
+  "needs-eviction"
+  {:ensures
+   #{":cap-exact (= % (or (> bytes (- limits/sgtg2-image-bytes-max (. stats :total-bytes))) (>= (. stats :used-count) limits/sgtg2-images-max)))"}},
+  "pick-lru-victim"
+  {:ensures
+   #{":in-bounds (if-some [idx %] (< idx limits/sgtg2-images-max) true)"},
+   :invariant
+   #{"(<= i limits/sgtg2-images-max)"
+     "(if-some [v victim] (< v i) true)"}},
+  "release-slot"
+  {:ensures
+   #{":bytes-monotone-down (<= (. stats :total-bytes) (. (old stats) :total-bytes))"
+     ":evictions-unchanged (= (. stats :evictions) (. (old stats) :evictions))"
+     ":used-monotone-down (<= (. stats :used-count) (. (old stats) :used-count))"}}},
  :rlimit 40000000,
  :verdicts
  {"bytes-allowed" :proved,

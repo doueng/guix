@@ -5,7 +5,10 @@
 ;; 2. malm verify --fail-on-unknown exits 1 exactly when some function is not
 ;;    PROVED (a plain run of the same rlimit is the oracle), and
 ;;    --expect-manifest exits 1 exactly when a verdict recorded by
-;;    --manifest-out got weaker; a run against its own manifest passes.
+;;    --manifest-out got weaker; a run against its own manifest passes. It
+;;    also exits 1 when functions that stay PROVED promise less: an :ensures or
+;;    :invariant clause is gone or a :requires is new (the model: set
+;;    difference over the clauses the program was built from).
 ;; 3. malm quint runs at once on machines of the same name each check their
 ;;    own spec: the result is the invariant's truth over the reachable
 ;;    states (a model: a counter wrapping at w meets x < t iff w <= t).
@@ -153,6 +156,73 @@
       (and (= self high-exit)
            (every? true? ok)))))
 
+(def clause-pool
+  "Clauses that hold in contract-program in any combination, by place."
+  {:requires ["(>= x 0i32)" "(<= x 100i32)" "(not= x 7i32)"]
+   :ensures ["(>= % 1i32)" "(<= % 2i32)" "(not= % 0i32)"]
+   :loop ["(>= i 0i32)" "(<= i 3i32)" "(< i 100i32)"]
+   :struct ["(>= a 0i32)" "(<= a 10i32)" "(not= a 7i32)"]})
+
+(defn contract-program
+  "A program Z3 proves whatever clauses it has: {place #{[label text]}}, a nil
+  label for a clause of a vector. moved? changes where clauses stand only."
+  [clauses moved?]
+  (let [opt (fn [kind place]
+              (let [cs (cond-> (vec (sort-by second (clauses place))) moved? rseq)]
+                (cond (empty? cs) ""
+                      (ffirst cs) (str kind " {" (str/join " " (map (fn [[l t]] (str ":" l " " t)) cs)) "}")
+                      :else (str kind " [" (str/join " " (map second cs)) "]"))))]
+    (str (when moved? "; moved\n\n")
+         "(defstruct P [^i32 a] {" (opt ":invariant" :struct) "})\n"
+         "(defn ^P mk [] (P 5i32))\n"
+         "(defn ^i32 f [^i32 x] {" (opt ":requires" :requires) " " (opt ":ensures" :ensures) "}\n"
+         "  (let [n (loop [^i32 i 0i32] {" (opt ":invariant" :loop) "} (if (< i 3i32) (recur (+ i 1i32)) i))]\n"
+         "    (if (< x n) 1i32 2i32)))\n")))
+
+(def gen-contract-edit
+  "{place [before after]}, under a policy per case: every place keeps its
+  clauses, places only gain some, or each may get any subset or other labels."
+  (gen/let [policy (gen/frequency [[1 (gen/return :same)] [1 (gen/return :grow)] [4 (gen/return :mixed)]])
+            ps (gen/vector
+                (gen/let [before (gen/vector gen/boolean 3)
+                          drawn (gen/frequency [[3 (gen/return before)] [1 (gen/vector gen/boolean 3)]])
+                          labels (gen/elements [nil ["p" "q" "r"]])
+                          relabel? (gen/frequency [[9 (gen/return false)] [1 (gen/return true)]])]
+                  [before labels
+                   (case policy :same before :grow (mapv #(or %1 %2) before drawn) :mixed drawn)
+                   (if (and relabel? (= :mixed policy)) (if labels nil ["p" "q" "r"]) labels)])
+                4)]
+    (into {} (map (fn [place [before l1 after l2]]
+                    (let [pick (fn [on labels]
+                                 (set (keep-indexed (fn [i on?] (when on? [(get labels i) (get-in clause-pool [place i])])) on)))]
+                      [place [(pick before l1) (pick after l2)]]))
+                  [:requires :ensures :loop :struct] ps))))
+
+(def prop-contract-ratchet
+  (prop/for-all [edit gen-contract-edit
+                 moved? gen/boolean]
+    (let [dir (str (fs/create-temp-dir {:prefix "malm-gates-"}))
+          file (str dir "/p.malm")
+          mf (str dir "/m.edn")
+          _ (spit file (contract-program (update-vals edit first) false))
+          [before-exit _] (run-cli "verify" file "--no-cache" "--fail-on-unknown" "--manifest-out" mf)
+          _ (spit file (contract-program (update-vals edit second) moved?))
+          [after-exit _] (run-cli "verify" file "--no-cache" "--fail-on-unknown")
+          [vs-before {:keys [regressed]}] (run-cli "verify" file "--no-cache" "--expect-manifest" mf)
+          gone (fn [place] (let [[b a] (edit place)] (seq (remove a b))))
+          added (fn [place] (let [[b a] (edit place)] (seq (remove b a))))
+          weaker (cond-> #{}
+                   (or (gone :ensures) (gone :loop) (added :requires)) (conj "f")
+                   (gone :struct) (conj "P"))]
+      (fs/delete-tree dir)
+      (doseq [place [:ensures :loop :struct]] (props/reached! [:lost place] (gone place)))
+      (props/reached! :new-requires (added :requires))
+      (props/reached! :only-stronger (and (empty? weaker) (some added [:ensures :loop :struct])))
+      (props/reached! :only-moved (and moved? (every? (fn [[b a]] (= b a)) (vals edit))))
+      (and (= 0 before-exit after-exit)
+           (= vs-before (if (seq weaker) 1 0))
+           (= weaker (set (map :fn regressed)))))))
+
 (defn counter-machine
   "Machine Cnt: x counts up from 0 and wraps to 0 at w; the invariant is
   x < t. :break steps through a block, :alloc calls a helper Quint does not
@@ -251,6 +321,8 @@
                         :reach #{:under-load :proved-at-limit :unknown-at-limit :decided-by-raise})
            (props/check "verify --fail-on-unknown and --expect-manifest exit codes" 16 prop-strict-exit
                         :reach #{:strict-catches-unknown :strict-all-proved :manifest-regressed})
+           (props/check "--expect-manifest fails when a proved function promises less" 60 prop-contract-ratchet
+                        :reach #{[:lost :ensures] [:lost :loop] [:lost :struct] :new-requires :only-stronger :only-moved})
            (props/check "parallel malm quint runs check their own spec" 8 prop-parallel-quint
                         :reach #{:concurrent-mixed :violated :held :block-break :unsupported-machine})
            (props/check "Quint export reports unsupported forms, never crashes" 120 prop-export-total

@@ -21,6 +21,58 @@
    "policy-flags"
    "warm-cool-ok"},
  :assumptions [],
+ :contracts
+ {"Fsm"
+  {:invariant
+   #{"(and (or (not= regime :cool-ac) on-ac) (or (not= regime :cool-bat) (not on-ac)))"
+     "(if-some [since ac-flip-since-ns] (>= since ac-changed-ns) true)"
+     "(or (= regime :warm) (or (= regime :hot-stress) (if-some [_ cool-since-ns] false true)))"
+     "(or has-sample (if-some [_ ac-flip-since-ns] false true))"
+     "(or has-sample (if-some [_ cool-since-ns] false true))"}},
+  "PolicyStep"
+  {:invariant
+   #{"(<= p-spill 1u32)"
+     "(<= slice-us 6000u32)"
+     "(= (= e-cap 0u32) (= regime :cool-ac))"
+     "(= (= p-spill 1u32) (or (= regime :cool-ac) (= regime :warm)))"
+     "(= (bit-and flags policy-flag-pinned) 0u32)"
+     "(>= slice-us 2000u32)"}},
+  "allow-p-spill"
+  {:ensures
+   #{":binary (<= % 1u32)"
+     ":cool-or-warm (= (= % 1u32) (or (= r :cool-ac) (= r :warm)))"}},
+  "batch-slice-us"
+  {:ensures #{":bounds (and (>= % 2000u32) (<= % 6000u32))"}},
+  "e-cap-hint"
+  {:ensures
+   #{":lands-on-1704-mhz (or (= % 0u32) (and (>= % 529u32) (<= % 676u32)))"
+     ":only-cool-ac-uncapped (= (= % 0u32) (= r :cool-ac))"}},
+  "fsm-init"
+  {:ensures
+   #{":no-dwell (= (. % :cool-since-ns) nil)"
+     ":no-sample (not (. % :has-sample))"
+     ":starts-cool-bat (= (. % :regime) :cool-bat)"}},
+  "fsm-step"
+  {:ensures
+   #{":ac-debounced (or (not (. (old self) :has-sample)) (or (= (. self :on-ac) (. (old self) :on-ac)) (and (= (. self :on-ac) (. s :on-ac)) (ac-dwell-elapsed (. s :now-ns) (. (old self) :ac-flip-since-ns)))))"
+     ":ac-first-sample (or (. (old self) :has-sample) (= (. self :on-ac) (. s :on-ac)))"
+     ":ac-flips-spaced (or (not (. (old self) :has-sample)) (or (= (. self :on-ac) (. (old self) :on-ac)) (and (>= (. s :now-ns) (. (old self) :ac-changed-ns)) (and (>= (- (. s :now-ns) (. (old self) :ac-changed-ns)) ac-dwell-ns) (= (. self :ac-changed-ns) (. s :now-ns))))))"
+     ":cool-swap-spaced (or (not (. (old self) :has-sample)) (or (not (cool-swap (. (old self) :regime) (. self :regime))) (and (>= (. s :now-ns) (. (old self) :ac-changed-ns)) (>= (- (. s :now-ns) (. (old self) :ac-changed-ns)) ac-dwell-ns))))"
+     ":hot-dwell-safe (or (not (. (old self) :has-sample)) (or (not= (. (old self) :regime) :hot-stress) (or (= (. self :regime) :hot-stress) (and (= (. self :regime) :warm) (dwell-elapsed (. s :now-ns) (. (old self) :cool-since-ns))))))"
+     ":hot-immediate (or (not (hot-trigger (. s :heatpipe-ewma-w) (. s :temp-max-c) (. s :mem-psi-some-avg10))) (and (= (. self :regime) :hot-stress) (= (. self :cool-since-ns) nil)))"
+     ":policy-matches (and (= (. % :regime) (. self :regime)) (and (= (. % :changed) (not= (. self :regime) (. (old self) :regime))) (and (= (. % :slice-us) (batch-slice-us (. self :regime))) (and (= (. % :p-spill) (allow-p-spill (. self :regime))) (and (= (. % :e-cap) (e-cap-hint (. self :regime))) (and (= (. % :flags) (policy-flags (. self :on-ac) (. s :mem-psi-some-avg10))) (= (. % :updated-ns) (. s :now-ns))))))))"
+     ":sample-recorded (. self :has-sample)"
+     ":timestamp-updated (= (. self :last-ns) (. s :now-ns))"
+     ":warm-dwell-safe (or (not (. (old self) :has-sample)) (or (not= (. (old self) :regime) :warm) (or (and (not= (. self :regime) :cool-ac) (not= (. self :regime) :cool-bat)) (dwell-elapsed (. s :now-ns) (. (old self) :cool-since-ns)))))"}},
+  "fsm-tick"
+  {:requires
+   #{":clock-room (< (. self :last-ns) 1000000000000000000u64)"
+     ":dt-bounded (<= dt-ns 30000000000u64)"}},
+  "policy-flags"
+  {:ensures
+   #{":bat-bit (= (not= (bit-and % policy-flag-on-bat) 0u32) (not on-ac))"
+     ":pinned-clear (= (bit-and % policy-flag-pinned) 0u32)"
+     ":psi-bit (= (not= (bit-and % policy-flag-psi-high) 0u32) (> mem-psi-some-avg10 10.0f64))"}}},
  :rlimit 40000000,
  :verdicts
  {"ac-dwell-elapsed" :proved,

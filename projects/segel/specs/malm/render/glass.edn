@@ -10,5 +10,6 @@
  [{:fn "grade",
    :kind :skipped,
    :reason "gpu-dot is not encoded for Z3: not proved"}],
+ :contracts {},
  :rlimit 40000000,
  :verdicts {"grade" :skipped}}

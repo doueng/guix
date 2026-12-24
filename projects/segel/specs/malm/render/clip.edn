@@ -35,6 +35,22 @@
    :mode :opaque,
    :caller "boxes-subtract",
    :callee-status :proved}],
+ :contracts
+ {"Boxes" {:invariant #{"(<= len 32u64)"}},
+  "box-empty"
+  {:ensures #{":def (= % (or (<= (. b :w) 0) (<= (. b :h) 0)))"}},
+  "box-intersect"
+  {:ensures
+   #{":empty-when-a-empty (if (or (<= (. a :w) 0) (<= (. a :h) 0)) (or (= (. % :w) 0) (= (. % :h) 0)) true)"
+     ":empty-when-b-empty (if (or (<= (. b :w) 0) (<= (. b :h) 0)) (or (= (. % :w) 0) (= (. % :h) 0)) true)"
+     ":non-neg (and (>= (. % :w) 0) (>= (. % :h) 0))"
+     ":within-a-x (if (and (> (. % :w) 0) (> (. % :h) 0)) (and (>= (. % :x) (. a :x)) (<= (+ (as i64 (. % :x)) (as i64 (. % :w))) (+ (as i64 (. a :x)) (as i64 (. a :w))))) true)"
+     ":within-a-y (if (and (> (. % :w) 0) (> (. % :h) 0)) (and (>= (. % :y) (. a :y)) (<= (+ (as i64 (. % :y)) (as i64 (. % :h))) (+ (as i64 (. a :y)) (as i64 (. a :h))))) true)"}},
+  "boxes-area" {:invariant #{"(<= k (. bs :len))"}},
+  "boxes-of" {:ensures #{":bounded (<= (. % :len) 1u64)"}},
+  "boxes-subtract"
+  {:ensures #{":bounded (<= (. self :len) 32u64)"},
+   :invariant #{"(<= (. out :len) 32u64)" "(<= k (. self :len))"}}},
  :rlimit 40000000,
  :verdicts
  {"box-around" :proved,

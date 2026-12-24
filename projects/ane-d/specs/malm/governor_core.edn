@@ -102,6 +102,90 @@
    :mode :opaque,
    :caller "gm-inv",
    :callee-status :proved}],
+ :contracts
+ {"Gm"
+  {:invariant
+   #{"(<= resident-cap slot-mib-max)" "(<= slab-cap slot-mib-max)"}},
+  "Policy"
+  {:invariant
+   #{"(<= heat-avg-mw heat-max-mw)"
+     "(<= psi-dwell dwell-sat)"
+     "(<= thermal-dwell dwell-sat)"
+     "(= p0-halved on-batt)"
+     "(= p3-paused (or mem-pressure (or thermal-hot (or psi-hot low-batt))))"
+     "(= tier-halved (or on-batt thermal-hot))"
+     "(>= psi-gap dwell-min)"
+     "(>= thermal-gap dwell-min)"}},
+  "Slot"
+  {:invariant
+   #{"(<= pinned slot-mib-max)"
+     "(<= prio 3u8)"
+     "(<= refs 4u8)"
+     "(if active true (and (= pinned 0u16) (and (not promoted) (= refs 0u8))))"}},
+  "Slots"
+  {:invariant
+   #{"(= pinned-total (+ (+ (. s0 :pinned) (. s1 :pinned)) (+ (. s2 :pinned) (. s3 :pinned))))"}},
+  "best-victim"
+  {:ensures
+   #{":allowed (if (< % no-slot) (may-evict (. (slot-at ss %) :promoted) (. (slot-at ss %) :prio) req) true)"
+     ":idle (if (< % no-slot) (and (. (slot-at ss %) :active) (= (. (slot-at ss %) :refs) 0u8)) true)"
+     ":range (<= % no-slot)"}},
+  "dwell-next"
+  {:ensures #{":bounded (<= % dwell-sat)"},
+   :requires #{"(<= d dwell-sat)"}},
+  "free-slot"
+  {:ensures
+   #{":free (if (< % no-slot) (not (. (slot-at ss %) :active)) true)"
+     ":range (<= % no-slot)"}},
+  "heat-ema"
+  {:ensures
+   #{":between (or (and (<= avg %) (<= % sample)) (and (<= sample %) (<= % avg)))"
+     ":bounded (<= % heat-max-mw)"},
+   :requires #{"(<= avg heat-max-mw)" "(<= sample heat-max-mw)"}},
+  "hyst-want"
+  {:ensures
+   #{":off-below (if (and cur (not %)) (< v off-level) true)"
+     ":on-above (if (and % (not cur)) (> v on-level) true)"},
+   :requires #{"(<= off-level on-level)"}},
+  "idle-ttl-ns"
+  {:ensures
+   #{":floor (>= % ttl-min-ns)"
+     ":p0-whole (if (and (= prio 0u8) (and (not p0-halved) (>= base ttl-min-ns))) (= % base) true)"},
+   :requires #{"(<= base ttl-base-max-ns)"}},
+  "may-evict"
+  {:ensures
+   #{":p0-safe (if (and (= prio 0u8) (and (not promoted) (not= req 0u8))) (not %) true)"}},
+  "pressure-evictable"
+  {:ensures
+   #{":keeps-p0 (if (and (= prio 0u8) (not promoted)) (not %) true)"}},
+  "promote-to-resident"
+  {:ensures
+   #{":calm (if % (not pressure) true)"
+     ":headroom (if % (and (>= avail full) (>= (- avail full) headroom)) true)"
+     ":under-cap (if % (and (<= full cap) (<= pinned (- cap full))) true)"}},
+  "put-s0"
+  {:ensures
+   #{":pinned (= (+% (. % :pinned-total) (. (. ss :s0) :pinned)) (+% (. ss :pinned-total) (. s :pinned)))"}},
+  "put-s1"
+  {:ensures
+   #{":pinned (= (+% (. % :pinned-total) (. (. ss :s1) :pinned)) (+% (. ss :pinned-total) (. s :pinned)))"}},
+  "put-s2"
+  {:ensures
+   #{":pinned (= (+% (. % :pinned-total) (. (. ss :s2) :pinned)) (+% (. ss :pinned-total) (. s :pinned)))"}},
+  "put-s3"
+  {:ensures
+   #{":pinned (= (+% (. % :pinned-total) (. (. ss :s3) :pinned)) (+% (. ss :pinned-total) (. s :pinned)))"}},
+  "slot-at" {:requires #{"(< i 4u8)"}},
+  "slots-put"
+  {:ensures
+   #{":pinned-delta (and (if (= i 0u8) (= (+% (. % :pinned-total) (. (. ss :s0) :pinned)) (+% (. ss :pinned-total) (. s :pinned))) true) (and (if (= i 1u8) (= (+% (. % :pinned-total) (. (. ss :s1) :pinned)) (+% (. ss :pinned-total) (. s :pinned))) true) (and (if (= i 2u8) (= (+% (. % :pinned-total) (. (. ss :s2) :pinned)) (+% (. ss :pinned-total) (. s :pinned))) true) (if (= i 3u8) (= (+% (. % :pinned-total) (. (. ss :s3) :pinned)) (+% (. ss :pinned-total) (. s :pinned))) true))))"},
+   :requires #{"(< i 4u8)"}},
+  "total-pinned" {:ensures #{":bounded (<= % (* 4u16 slot-mib-max))"}},
+  "victim-better"
+  {:ensures
+   #{":lower-prio-first (if (= c-promoted v-promoted) (if (> c-prio v-prio) % (if (< c-prio v-prio) (not %) true)) true)"
+     ":never-over-promoted (if (and v-promoted (not c-promoted)) (not %) true)"
+     ":promoted-first (if (and c-promoted (not v-promoted)) % true)"}}},
  :rlimit 40000000,
  :verdicts
  {"any-promoted" :proved,

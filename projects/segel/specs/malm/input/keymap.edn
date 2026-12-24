@@ -16,6 +16,14 @@
    "translate-alpha-punct"
    "translate-key"},
  :assumptions [],
+ :contracts
+ {"letter" {:requires #{":ascii-lower (>= lower 32u32)"}},
+  "mod-update"
+  {:ensures
+   #{":layout-preserved (= (. st :layout) (. (old st) :layout))"
+     ":lshift-exact (if (= evdev-code 42u32) (= (. st :lshift) pressed) (= (. st :lshift) (. (old st) :lshift)))"
+     ":mask-matches (= % (mod-mask st))"
+     ":rshift-exact (if (= evdev-code 54u32) (= (. st :rshift) pressed) (= (. st :rshift) (. (old st) :rshift)))"}}},
  :rlimit 40000000,
  :verdicts
  {"is-altgr" :proved,

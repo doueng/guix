@@ -94,6 +94,60 @@
    :mode :opaque,
    :caller "cluster-step",
    :callee-status :proved}],
+ :contracts
+ {"Cluster"
+  {:invariant
+   #{":ordered (<= start end)" ":valid-width (<= width 3u8)"}},
+  "ClusterState"
+  {:invariant
+   #{":valid-emoji (<= emoji 2u8)"
+     ":valid-incb (<= incb 2u8)"
+     ":valid-width (<= cw 3u8)"}},
+  "cluster-begin"
+  {:ensures
+   #{":activated (. st :active)" ":at-start (= (. st :start) at)"}},
+  "cluster-flush"
+  {:ensures #{":cleared (not (. st :active))"},
+   :requires
+   #{":ordered (or (not (. st :active)) (<= (. st :start) at))"}},
+  "cluster-reset-ext"
+  {:ensures
+   #{":preserves-active (= (. st :active) (. (old st) :active))"
+     ":zeroed (and (= (. st :ri) 0u32) (and (= (. st :emoji) 0u8) (= (. st :incb) 0u8)))"}},
+  "cluster-step"
+  {:ensures #{":activated (. st :active)"},
+   :requires
+   #{":ordered (or (not (. st :active)) (<= (. st :start) at))"}},
+  "cluster-step-ascii"
+  {:ensures
+   #{":activated (. st :active)"
+     ":at-start (= (. st :start) at)"
+     ":zeroed-ext (and (= (. st :ri) 0u32) (and (= (. st :emoji) 0u8) (= (. st :incb) 0u8)))"},
+   :requires
+   #{":ordered (or (not (. st :active)) (<= (. st :start) at))"}},
+  "escape-end"
+  {:ensures #{":in-bounds (<= % (len b))" ":progress (> % i)"},
+   :invariant
+   #{":lb (>= j j0)"
+     ":lb (>= j j1)"
+     ":lb (>= j j2)"
+     ":ub (<= j (len b))"},
+   :requires #{":in-bounds (< i (len b))"}},
+  "joined-width"
+  {:ensures #{":valid-width (<= % 3u8)"},
+   :requires #{":valid-width (<= cur-w 3u8)"}},
+  "klass" {:ensures #{":range (<= % 15u16)"}},
+  "lookup-props"
+  {:invariant
+   #{":in-bounds (< hi (len starts))" ":ordered (<= lo hi)"},
+   :requires
+   #{":bounded (< (len starts) max-table-len)"
+     ":non-empty (> (len starts) 0usize)"
+     ":same-len (= (len values) (len starts))"}},
+  "next-emoji" {:ensures #{":state-range (<= % 2u8)"}},
+  "next-incb" {:ensures #{":state-range (<= % 2u8)"}},
+  "prop-bit" {:requires #{":valid-bit (< b 16u16)"}},
+  "prop-width" {:ensures #{":range (<= % 3u8)"}}},
  :rlimit 40000000,
  :verdicts
  {"cluster-begin" :proved,

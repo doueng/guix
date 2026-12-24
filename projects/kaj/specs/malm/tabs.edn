@@ -21,6 +21,10 @@
    :kind :unknown,
    :reason
    "Z3 rlimit 40000000 exhausted (raise --rlimit or MALM_Z3_RLIMIT)"}],
+ :contracts
+ {"TabStrip"
+  {:invariant
+   #{"(<= count max-tabs)" "(or (= count 0) (< active count))"}}},
  :rlimit 40000000,
  :verdicts
  {"close-heir-index" :proved,

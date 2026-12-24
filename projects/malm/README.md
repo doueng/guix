@@ -181,8 +181,9 @@ Proof gates (T708). Each Z3 query gets a step budget, its rlimit (--rlimit N,
 else MALM_Z3_RLIMIT, else 40M, about 20 s on an M1), so a verdict is the same
 on a loaded machine; a 300 s wall clock only guards against hangs. A gated core
 runs malm verify FILE --fail-on-unknown, which exits 1 unless every function is
-PROVED, or ratchets: --manifest-out m.edn records each verdict, and
---expect-manifest m.edn exits 1 when one got weaker. malm quint works in a
+PROVED, or ratchets: --manifest-out m.edn records each verdict and contract,
+and --expect-manifest m.edn exits 1 when a verdict got weaker, an :ensures or
+:invariant clause was lost or changed, or a :requires was added. malm quint works in a
 fresh temp directory per run, and a form Quint or Z3 does not lower is
 reported (stage export, smt-inductive: reason), not thrown.
 

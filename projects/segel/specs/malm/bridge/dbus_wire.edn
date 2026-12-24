@@ -13,6 +13,30 @@
    :mode :opaque,
    :caller "frame-bounds",
    :callee-status :proved}],
+ :contracts
+ {"FrameBounds"
+  {:invariant
+   #{"(<= body-start total-len)"
+     "(<= fields-end body-start)"
+     "(<= total-len dbus-max-msg-bytes)"}},
+  "align4"
+  {:ensures
+   #{":aligned (= (rem % 4usize) 0usize)"
+     ":ge (>= % n)"
+     ":pad-max (<= % (+ n 3usize))"},
+   :requires #{":bounded (<= n dbus-max-msg-bytes)"}},
+  "align8"
+  {:ensures
+   #{":aligned (= (rem % 8usize) 0usize)"
+     ":ge (>= % n)"
+     ":pad-max (<= % (+ n 7usize))"},
+   :requires #{":bounded (<= n dbus-max-msg-bytes)"}},
+  "next-after-string"
+  {:ensures
+   #{":advances-or-zero (or (= % 0usize) (and (> % pos) (<= % limit)))"},
+   :requires
+   #{":limit-valid (<= limit dbus-max-msg-bytes)"
+     ":pos-valid (<= pos limit)"}}},
  :rlimit 40000000,
  :verdicts
  {"align4" :proved,

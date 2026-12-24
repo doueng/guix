@@ -37,6 +37,39 @@
    :mode :opaque,
    :caller "tracked-is-newly-visible",
    :callee-status :proved}],
+ :contracts
+ {"SigHistory" {:invariant #{"(<= len 3usize)"}},
+  "TrackedWins" {:invariant #{"(<= len MAX_TRACKED_WINS)"}},
+  "clamp-area"
+  {:ensures #{":range (and (>= % 0i64) (<= % area-bound))"}},
+  "clamp-dim"
+  {:ensures
+   #{":range (and (>= % 1i64) (<= % (as i64 logical-dim-max)))"}},
+  "is-wallpaper-hole"
+  {:ensures
+   #{":needs-cur-remaining (if (= cur-tiled-count 0usize) (not %) true)"
+     ":needs-prev-multi (if (<= prev-tiled-count 1usize) (not %) true)"
+     ":needs-shrink (if (>= cur-tiled-count prev-tiled-count) (not %) true)"}},
+  "sig-history-record"
+  {:ensures
+   #{":latest-matches (= (aget (. self :hist) (- (. self :len) 1usize)) sig)"
+     ":len-monotone (>= (. self :len) (. (old self) :len))"
+     ":needs-two-prior (if (< (. (old self) :len) 2usize) (not %) true)"
+     ":non-empty (>= (. self :len) 1usize)"
+     ":same-sig-no-reversal (if (and (> (. (old self) :len) 0usize) (= (aget (. (old self) :hist) (- (. (old self) :len) 1usize)) sig)) (not %) true)"}},
+  "tracked-clamp-len"
+  {:ensures #{":bounded (<= % MAX_TRACKED_WINS)" ":le-n (<= % n)"}},
+  "tracked-clear" {:ensures #{":empty (= (. self :len) 0usize)"}},
+  "tracked-contains"
+  {:ensures
+   #{":empty-false (if (= (. self :len) 0usize) (not %) true)"},
+   :invariant #{"(<= i (. self :len))"}},
+  "tracked-is-newly-visible"
+  {:ensures #{":empty-is-new (if (= (. self :len) 0usize) % true)"}},
+  "tracked-push"
+  {:ensures
+   #{":len-monotone (>= (. self :len) (. (old self) :len))"
+     ":pushed-when-room (if (< (. (old self) :len) MAX_TRACKED_WINS) (and % (and (= (. self :len) (+ (. (old self) :len) 1usize)) (= (aget (. self :ids) (. (old self) :len)) win-id))) (and (not %) (= (. self :len) (. (old self) :len))))"}}},
  :rlimit 40000000,
  :verdicts
  {"clamp-area" :proved,

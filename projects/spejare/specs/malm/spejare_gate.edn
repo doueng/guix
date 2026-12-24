@@ -14,6 +14,41 @@
    "main"
    "on-output"},
  :assumptions [],
+ :contracts
+ {"decide"
+  {:ensures
+   #{":approval-does-not-excuse (or (= (. p :mode) :read-only-annotate) (or (not (high-risk (. p :kind))) (or (not (. p :valid-cap-token)) (= % (if (. p :human-preempted) :human-preempted (if (not= (. p :expected-hash) (. p :current-hash)) :stale-version :ok))))))"
+     ":drawing-allowed (or (not (drawing (. p :kind))) (= % :ok))"
+     ":high-risk-needs-approval (or (= (. p :mode) :read-only-annotate) (or (not (high-risk (. p :kind))) (or (. p :valid-cap-token) (= % :approval-required))))"
+     ":never-invalid (not= % :invalid-action)"
+     ":ok-input-is-fresh (or (not= % :ok) (or (drawing (. p :kind)) (and (= (. p :expected-hash) (. p :current-hash)) (not (. p :human-preempted)))))"
+     ":preempted-input-refused (or (= (. p :mode) :read-only-annotate) (or (drawing (. p :kind)) (or (high-risk (. p :kind)) (or (not (. p :human-preempted)) (= % :human-preempted)))))"
+     ":read-only-only-draws (or (not= (. p :mode) :read-only-annotate) (= % (if (drawing (. p :kind)) :ok :read-only-violation)))"
+     ":read-only-violation-only-there (or (not= % :read-only-violation) (= (. p :mode) :read-only-annotate))"
+     ":stale-input-refused (or (= (. p :mode) :read-only-annotate) (or (drawing (. p :kind)) (or (high-risk (. p :kind)) (or (. p :human-preempted) (or (= (. p :expected-hash) (. p :current-hash)) (= % :stale-version))))))"}},
+  "decide-mark"
+  {:ensures
+   #{":anchored (or (not= % :ok) (on-output (. m :a) (. m :b) (. m :out-w) (. m :out-h)))"
+     ":arrow-fits (or (not= % :ok) (or (not= (. m :shape) :arrow) (on-output (. m :c) (. m :d) (. m :out-w) (. m :out-h))))"
+     ":box-fits (or (not= % :ok) (or (not= (. m :shape) :box) (and (> (. m :c) 0i64) (and (> (. m :d) 0i64) (and (<= (. m :c) (- (. m :out-w) (. m :a))) (<= (. m :d) (- (. m :out-h) (. m :b))))))))"
+     ":capped (or (not= % :ok) (< (. m :index) max-annotations))"
+     ":ok-or-invalid (or (= % :ok) (= % :invalid-action))"
+     ":ring-fits (or (not= % :ok) (or (not= (. m :shape) :ring) (and (> (. m :c) 0i64) (<= (. m :c) (. m :out-w)))))"}},
+  "drawing"
+  {:ensures
+   #{":only-the-two (= % (or (= k :annotate) (= k :clear-annotations)))"}},
+  "enter-mode"
+  {:ensures
+   #{":control-needs-approval (or (not= m :assisted-control) (= % (if valid-cap-token :ok :approval-required)))"
+     ":no-caged-desktop (or (not= m :caged-background) (= % :invalid-action))"
+     ":read-only-is-free (or (not= m :read-only-annotate) (= % :ok))"}},
+  "high-risk"
+  {:ensures
+   #{":never-drawing (not (and % (drawing k)))"
+     ":only-the-three (= % (or (= k :form-submit) (or (= k :credential-inject) (= k :payment-confirm))))"}},
+  "on-output"
+  {:ensures
+   #{":inside (= % (and (>= x 0i64) (and (< x out-w) (and (>= y 0i64) (< y out-h)))))"}}},
  :rlimit 40000000,
  :verdicts
  {"decide" :proved,

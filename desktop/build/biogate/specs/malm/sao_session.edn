@@ -24,6 +24,45 @@
    :mode :opaque,
    :caller "peer-connect",
    :callee-status :proved}],
+ :contracts
+ {"SaoSession"
+  {:invariant
+   #{"(< rx-len rx-cap)"
+     "(<= admitted count-cap)"
+     "(<= last-gone gone-malformed)"
+     "(<= released admitted)"
+     "(not hijacked)"
+     "(or held (= rx-len 0usize))"}},
+  "cancel-line"
+  {:ensures
+   #{":only-holder (or (not %) (and (. (old s) :held) (> id 0u64)))"
+     ":records (or (not %) (= (. s :cancelled-req) id))"}},
+  "clear-cancel"
+  {:ensures #{":cleared (= (. s :cancelled-req) 0u64)"}},
+  "peer-connect"
+  {:ensures
+   #{":admit-means-checked (or (not (= % admit)) (and exe-ok (and (uid-allowed peer-uid owner-uid) (and (not (. (old s) :held)) (and (. s :held) (and (= (. s :holder-pid) pid) (= (. s :rx-len) 0usize)))))))"
+     ":no-hijack (or (not (. (old s) :held)) (and (. s :held) (= (. s :holder-pid) (. (old s) :holder-pid))))"
+     ":refusal-changes-nothing (or (= % admit) (= (. s :held) (. (old s) :held)))"}},
+  "peer-gone" {:ensures #{":frees (not (. s :held))"}},
+  "release-slot"
+  {:ensures
+   #{":drops-bytes (= (. s :rx-len) 0usize)"
+     ":frees (not (. s :held))"},
+   :requires #{":known-reason (<= why gone-malformed)"}},
+  "rx-read"
+  {:ensures
+   #{":keeps-or-frees (= % (. s :held))"
+     ":overflow-evicts (or (not (. (old s) :held)) (or (> n (- rx-cap (. (old s) :rx-len))) (or (> end (+ (. (old s) :rx-len) n)) (or (< (- (+ (. (old s) :rx-len) n) end) rx-cap) (not %)))))"
+     ":partial-fits (< (. s :rx-len) rx-cap)"}},
+  "rx-room"
+  {:ensures
+   #{":fits (<= (+ (. s :rx-len) %) rx-cap)"
+     ":room-while-held (or (not (. s :held)) (> % 0usize))"}},
+  "uid-allowed"
+  {:ensures
+   #{":owner-or-root (= % (or (= peer-uid owner-uid) (= peer-uid 0u32)))"}},
+  "write-failed" {:ensures #{":frees (not (. s :held))"}}},
  :rlimit 40000000,
  :verdicts
  {"cancel-line" :proved,

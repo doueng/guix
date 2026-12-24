@@ -96,6 +96,112 @@
    :mode :opaque,
    :caller "placement-table-upsert",
    :callee-status :proved}],
+ :contracts
+ {"CursorAdvance"
+  {:invariant #{":capped (and (<= cols 1024u16) (<= rows 512u16))"}},
+  "ImagePutResult"
+  {:invariant #{":in-bounds (< slot max-images-stored)"}},
+  "ImageTable" {:invariant #{":nonzero-auto (> next-auto-id 0u32)"}},
+  "KittyImage"
+  {:invariant
+   #{":used-valid (or (not used) (and (> id 0u32) (and (> width 0u32) (and (<= width max-image-dim) (and (> height 0u32) (<= height max-image-dim))))))"}},
+  "KittyPlacement"
+  {:invariant #{":used-has-image (or (not used) (> image-id 0u32))"}},
+  "apply-param"
+  {:requires
+   #{":valid-range (and (< val-lo val-hi) (<= val-hi (len ctrl)))"}},
+  "cursor-advance"
+  {:ensures
+   #{":policy-zero (or (= cursor-policy 0u8) (and (= (. % :cols) 0u16) (= (. % :rows) 0u16)))"},
+   :requires
+   #{":valid-dims (and (<= img-w max-image-dim) (<= img-h max-image-dim))"}},
+  "expected-payload-bytes"
+  {:ensures
+   #{":bounded (if-some [n %] (and (> n 0u64) (<= n (as u64 max-image-bytes))) true)"}},
+  "expected-png-raw-bytes"
+  {:ensures
+   #{":bounded (if-some [n %] (and (> n 0usize) (<= n (+ max-image-bytes (as usize max-image-dim)))) true)"}},
+  "image-table-alloc-id"
+  {:ensures
+   #{":auto-unchanged (or (= requested 0u32) (= (. tbl :next-auto-id) (. (old tbl) :next-auto-id)))"
+     ":nonzero (> % 0u32)"
+     ":requested-honored (or (= requested 0u32) (= % requested))"}},
+  "image-table-clear-all"
+  {:ensures
+   #{":preserves-auto (= (. tbl :next-auto-id) (. (old tbl) :next-auto-id))"},
+   :invariant
+   #{":preserves-auto (= (. tbl :next-auto-id) saved-auto)"
+     ":ub (<= i max-images-stored)"}},
+  "image-table-delete"
+  {:ensures
+   #{":preserves-auto (= (. tbl :next-auto-id) (. (old tbl) :next-auto-id))"}},
+  "image-table-find"
+  {:ensures
+   #{":in-bounds (if-some [idx %] (< idx max-images-stored) true)"
+     ":zero-none (or (not= id 0u32) (if-some [_ %] false true))"},
+   :invariant #{":ub (<= i max-images-stored)"}},
+  "image-table-find-free"
+  {:ensures
+   #{":in-bounds (if-some [idx %] (< idx max-images-stored) true)"},
+   :invariant #{":ub (<= i max-images-stored)"}},
+  "image-table-put"
+  {:ensures
+   #{":preserves-auto (= (. tbl :next-auto-id) (. (old tbl) :next-auto-id))"
+     ":stored-id (= (. (aget (. tbl :slots) (. % :slot)) :id) id)"
+     ":stored-used (. (aget (. tbl :slots) (. % :slot)) :used)"},
+   :requires
+   #{":valid-dims (validate-dimensions width height)"
+     ":valid-id (> id 0u32)"}},
+  "parse-i32-range"
+  {:invariant
+   #{":acc-fits (<= acc limit)" ":lb (>= j start)" ":ub (<= j hi)"},
+   :requires #{":valid-range (and (< lo hi) (<= hi (len s)))"}},
+  "parse-params"
+  {:invariant
+   #{":lb (>= j pos)"
+     ":ub (<= j (len ctrl))"
+     ":ub (<= pos (len ctrl))"}},
+  "parse-u32-range"
+  {:invariant
+   #{":acc-fits (<= acc 4294967295u64)"
+     ":lb (>= j lo)"
+     ":ub (<= j hi)"},
+   :requires #{":valid-range (and (< lo hi) (<= hi (len s)))"}},
+  "parse-u8-range"
+  {:invariant
+   #{":acc-fits (<= acc 255u32)" ":lb (>= j lo)" ":ub (<= j hi)"},
+   :requires #{":valid-range (and (< lo hi) (<= hi (len s)))"}},
+  "placement-table-clear-all"
+  {:invariant #{":ub (<= i max-placements)"}},
+  "placement-table-delete-by-image"
+  {:invariant #{":ub (<= i max-placements)"}},
+  "placement-table-delete-by-placement-id"
+  {:invariant #{":ub (<= i max-placements)"}},
+  "placement-table-find"
+  {:ensures
+   #{":in-bounds (if-some [idx %] (< idx max-placements) true)"
+     ":zero-none (or (not= placement-id 0u32) (if-some [_ %] false true))"},
+   :invariant #{":ub (<= i max-placements)"}},
+  "placement-table-find-free"
+  {:ensures
+   #{":in-bounds (if-some [idx %] (< idx max-placements) true)"},
+   :invariant #{":ub (<= i max-placements)"}},
+  "placement-table-remove-for-image"
+  {:ensures #{":bounded (<= % max-placements)"},
+   :invariant
+   #{":count-ok (<= removed i)" ":ub (<= i max-placements)"}},
+  "placement-table-upsert"
+  {:ensures
+   #{":in-bounds (< % max-placements)"
+     ":stored-image (= (. (aget (. tbl :slots) %) :image-id) image-id)"
+     ":stored-used (. (aget (. tbl :slots) %) :used)"},
+   :requires #{":valid-id (> image-id 0u32)"}},
+  "png-bpp"
+  {:ensures
+   #{":range (if-some [b %] (and (>= b 1usize) (<= b 4usize)) true)"}},
+  "validate-dimensions"
+  {:ensures
+   #{":dims-ok (or (not %) (and (> width 0u32) (and (> height 0u32) (and (<= width max-image-dim) (and (<= height max-image-dim) (<= (* (* (as u64 width) (as u64 height)) 4u64) (as u64 max-image-bytes)))))))"}}},
  :rlimit 40000000,
  :verdicts
  {"apply-param" :proved,

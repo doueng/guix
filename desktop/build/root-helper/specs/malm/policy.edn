@@ -50,6 +50,56 @@
    :mode :opaque,
    :caller "try-heavy",
    :callee-status :proved}],
+ :contracts
+ {"PolicyState"
+  {:invariant
+   #{"(< now-s 4000000000i64)"
+     "(< reboot-interval 86400i64)"
+     "(>= now-s 0i64)"
+     "(>= reboot-interval 600i64)"
+     "(if-some [lr last-reboot-s] (and (>= lr 0i64) (<= lr now-s)) true)"
+     "(not policy-violated)"
+     "(or (= charge-limit 80u8) (= charge-limit 100u8))"}},
+  "advance-clock"
+  {:ensures #{":monotonic (>= (. s :now-s) (. (old s) :now-s))"},
+   :requires
+   #{":dt-bounded (<= dt 1000i64)" ":dt-nonneg (>= dt 0i64)"}},
+  "charge-limit-allowed"
+  {:ensures #{":allowed-pct (= % (or (= pct 80u32) (= pct 100u32)))"}},
+  "heavy-pid-allowed"
+  {:ensures
+   #{":pid-range (= % (and (>= pid 2u32) (<= pid pid-max)))"}},
+  "parse-u32-digits" {:invariant #{":in-bounds (<= i n)"}},
+  "path-len-safe"
+  {:ensures
+   #{":fits-path-max (or (not %) (<= (+ root-len rel-len) path-max))"},
+   :requires #{":root-bounded (<= root-len 200usize)"}},
+  "peer-authorized"
+  {:ensures #{":exact-uid (= % (= expected-uid peer-uid))"}},
+  "reboot-cooldown-ok"
+  {:ensures
+   #{":first-reboot-allowed (or (if-some [_ last-s] true false) %)"},
+   :requires
+   #{":interval-bounded (< interval-s 86400i64)"
+     ":nonneg-interval (>= interval-s 0i64)"
+     ":nonneg-now (>= now-s 0i64)"
+     ":now-bounded (< now-s 4000000000i64)"}},
+  "starts-with" {:invariant #{":in-bounds (<= i (len pfx))"}},
+  "try-charge-limit"
+  {:ensures
+   #{":applied-on-accept (or (not %) (= (. s :charge-limit) (as u8 pct)))"
+     ":auth-required (or (not %) (= peer-uid (. (old s) :allowed-uid)))"
+     ":unchanged-on-deny (or % (= (. s :charge-limit) (. (old s) :charge-limit)))"}},
+  "try-heavy"
+  {:ensures
+   #{":auth-and-pid (= % (and (= peer-uid (. (old s) :allowed-uid)) (and (>= pid 2u32) (<= pid pid-max))))"}},
+  "try-reboot"
+  {:ensures
+   #{":auth-required (or (not %) (= peer-uid (. (old s) :allowed-uid)))"
+     ":cooldown-respected (or (not %) (if-some [lr (. (old s) :last-reboot-s)] (>= (- (. (old s) :now-s) lr) (. (old s) :reboot-interval)) true))"
+     ":recorded-on-accept (or (not %) (= (. s :last-reboot-s) (some (. (old s) :now-s))))"
+     ":unchanged-on-deny (or % (= (. s :last-reboot-s) (. (old s) :last-reboot-s)))"}},
+  "valid-charset" {:invariant #{":in-bounds (<= i (len s))"}}},
  :rlimit 40000000,
  :verdicts
  {"advance-clock" :proved,

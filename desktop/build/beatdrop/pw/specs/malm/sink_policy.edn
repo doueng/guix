@@ -26,6 +26,42 @@
    :mode :opaque,
    :caller "sink-push-step",
    :callee-status :proved}],
+ :contracts
+ {"SinkState"
+  {:invariant
+   #{"(<= accum-len (* 2usize (as usize period)))"
+     "(<= period max-frames)"
+     "(> period 0u32)"
+     "(not framing-bad)"}},
+  "clean-mvsc"
+  {:ensures #{":unit-interval (and (>= % 0.0f32) (<= % 1.0f32))"}},
+  "framing-take"
+  {:ensures
+   #{":at-most-rest (<= % rest-len)"
+     ":fits-chunk (<= (+ accum-len %) chunk)"},
+   :requires #{":accum-in-chunk (<= accum-len chunk)"}},
+  "reconnect-throttled"
+  {:ensures
+   #{":first-attempt-allowed (or (if-some [_ last-attempt-ms] true false) (not %))"}},
+  "should-send-silence"
+  {:ensures #{":silence-condition (= % (or (not active) muted))"}},
+  "sink-connect"
+  {:ensures
+   #{":connected-on-ok (or (not %) (. s :connected))"
+     ":fresh-accum (or (. (old s) :connected) (or (not %) (= (. s :accum-len) 0usize)))"},
+   :requires
+   #{":period-bounded (<= new-period max-frames)"
+     ":period-pos (> new-period 0u32)"}},
+  "sink-drop"
+  {:ensures
+   #{":accum-cleared (= (. s :accum-len) 0usize)"
+     ":disconnected (not (. s :connected))"}},
+  "sink-push-step"
+  {:ensures
+   #{":connected-preserved (= (. s :connected) (. (old s) :connected))"
+     ":requires-connected (or (. (old s) :connected) (not %))"
+     ":silence-clears-accum (or (not %) (or (not (should-send-silence active muted)) (and (= (. s :accum-len) 0usize) (. s :last-was-silence))))"},
+   :requires #{":samples-bounded (<= sample-count 8192usize)"}}},
  :rlimit 40000000,
  :verdicts
  {"clean-mvsc" :proved,

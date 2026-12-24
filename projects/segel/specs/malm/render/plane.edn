@@ -51,6 +51,34 @@
   {:fn "configKey",
    :kind :skipped,
    :reason "zig-expr is not encoded for Z3: not proved"}],
+ :contracts
+ {"Above" {:invariant #{"(<= len ABOVE_MAX)"}},
+  "above-add"
+  {:ensures
+   #{":len-mono (>= (. self :len) (. (old self) :len))"
+     ":overflow-mono (or (not (. (old self) :overflow)) (. self :overflow))"}},
+  "above-meets" {:invariant #{"(<= i (. self :len))"}},
+  "insetBox"
+  {:ensures
+   #{":inside-far (and (<= (+ (. % :x) (. % :w)) (+ (. r :x) (. r :w))) (<= (+ (. % :y) (. % :h)) (+ (. r :y) (. r :h))))"
+     ":inside-origin (and (>= (. % :x) (. r :x)) (>= (. % :y) (. r :y)))"
+     ":non-neg (and (>= (. % :w) 0i32) (>= (. % :h) 0i32))"},
+   :requires
+   #{"(<= (. r :h) 1000000i32)"
+     "(<= (. r :w) 1000000i32)"
+     "(<= (. r :x) 1000000i32)"
+     "(<= (. r :y) 1000000i32)"
+     "(>= (. r :h) 0i32)"
+     "(>= (. r :w) 0i32)"
+     "(>= (. r :x) -1000000i32)"
+     "(>= (. r :y) -1000000i32)"
+     "(>= px 0i32)"}},
+  "isVideoFormat"
+  {:ensures
+   #{":nv12-or-p010 (= % (or (= fourcc fourcc_nv12) (= fourcc fourcc_p010)))"}},
+  "planeColourMatches"
+  {:ensures
+   #{":bt709-limited (= % (and (or (= coefficients 0u32) (= coefficients coeffs_bt709)) (or (= range 0u32) (= range range_limited))))"}}},
  :rlimit 40000000,
  :verdicts
  {"above-add" :proved,

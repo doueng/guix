@@ -12,6 +12,27 @@
    "slice-in-bounds"
    "strike-scale"},
  :assumptions [],
+ :contracts
+ {"GlyphBox"
+  {:invariant
+   #{"(<= h max-glyph-dim)"
+     "(<= w max-glyph-dim)"
+     "(>= h 0i32)"
+     "(>= w 0i32)"}},
+  "clamp-glyph-box"
+  {:requires
+   #{"(<= x0 100000i32)"
+     "(<= x1 100000i32)"
+     "(<= y0 100000i32)"
+     "(<= y1 100000i32)"
+     "(>= x0 -100000i32)"
+     "(>= x1 -100000i32)"
+     "(>= y0 -100000i32)"
+     "(>= y1 -100000i32)"}},
+  "slice-in-bounds"
+  {:ensures
+   #{":exact (= % (and (<= offset file-len) (<= length (- file-len offset))))"},
+   :requires #{":file-limit (<= file-len max-font-bytes)"}}},
  :rlimit 40000000,
  :verdicts
  {"clamp-glyph-box" :proved,

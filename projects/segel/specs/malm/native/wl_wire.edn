@@ -18,6 +18,28 @@
    :mode :opaque,
    :caller "next-after-array",
    :callee-status :proved}],
+ :contracts
+ {"WlHeader"
+  {:invariant
+   #{"(<= msg-bytes wl-max-msg-bytes)"
+     "(or (not valid) (and (>= msg-bytes wl-hdr-bytes) (= (rem msg-bytes 4usize) 0usize)))"}},
+  "next-after-array"
+  {:ensures
+   #{":advances-or-zero (or (= % 0usize) (and (>= % pos) (<= % msg-end)))"},
+   :requires
+   #{":end-valid (<= msg-end wl-max-msg-bytes)"
+     ":pos-valid (<= pos msg-end)"}},
+  "pack-size-opcode"
+  {:requires
+   #{":max-msg (<= msg-bytes wl-max-msg-bytes)"
+     ":min-hdr (>= msg-bytes wl-hdr-bytes)"
+     ":word-aligned (= (rem msg-bytes 4usize) 0usize)"}},
+  "wl-padded-len"
+  {:ensures
+   #{":aligned (= (rem % 4usize) 0usize)"
+     ":ge (>= % raw-len)"
+     ":pad-max (<= % (+ raw-len 3usize))"},
+   :requires #{":bounded (<= raw-len wl-max-msg-bytes)"}}},
  :rlimit 40000000,
  :verdicts
  {"is-client-id" :proved,

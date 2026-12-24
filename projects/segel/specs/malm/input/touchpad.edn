@@ -7,5 +7,9 @@
   :proved-unconditional 1},
  :proved-unconditional #{"tap-button"},
  :assumptions [],
+ :contracts
+ {"tap-button"
+  {:ensures
+   #{":disabled-nil (if (not (. self :tap)) (= % nil) true)"}}},
  :rlimit 40000000,
  :verdicts {"tap-button" :proved}}

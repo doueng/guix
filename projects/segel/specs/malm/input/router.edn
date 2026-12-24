@@ -57,6 +57,46 @@
    :kind :unknown,
    :reason
    "no trap in 40 iterations of each loop without :max, but one may run longer"}],
+ :contracts
+ {"Router"
+  {:invariant
+   #{"(<= app-routes-len 64usize)"
+     "(<= bindings-len 512usize)"
+     "(<= leader-nodes-len 256usize)"}},
+  "active-hold-count"
+  {:ensures #{":at-most-8 (<= % 8usize)"},
+   :invariant #{"(<= i 8usize)" "(<= n i)"}},
+  "add-app-route" {:invariant #{"(<= i n)"}},
+  "add-binding"
+  {:ensures
+   #{":len-step (match % :ok (= (. r :bindings-len) (+ (. (old r) :bindings-len) 1usize)) [:err _] (= (. r :bindings-len) (. (old r) :bindings-len)))"}},
+  "add-leader-node"
+  {:ensures
+   #{":len-step (match % :ok (= (. r :leader-nodes-len) (+ (. (old r) :leader-nodes-len) 1usize)) [:err _] (= (. r :leader-nodes-len) (. (old r) :leader-nodes-len)))"}},
+  "admit-agent"
+  {:ensures
+   #{":armed-admitted (or (not (. r :agent-seat-active)) (or (. r :human-preempted) %))"
+     ":preempted-dropped (or (not (. r :human-preempted)) (not %))"
+     ":unarmed-dropped (or (. r :agent-seat-active) (not %))"}},
+  "clear-bindings"
+  {:ensures
+   #{":cleared (and (= (. r :bindings-len) 0usize) (and (= (. r :leader-nodes-len) 0usize) (and (= (. r :app-routes-len) 0usize) (= (. r :active-leader) nil))))"
+     ":holds-preserved (= (. r :holds) (. (old r) :holds))"}},
+  "key-in" {:requires #{"(< k keys-tracked)"}},
+  "mark-key" {:requires #{"(< k keys-tracked)"}},
+  "paired-release" {:requires #{"(< keycode keys-tracked)"}},
+  "physical-input"
+  {:ensures
+   #{":arming-kept (= (. r :agent-seat-active) (. (old r) :agent-seat-active))"
+     ":idle-seat-untouched (or (. (old r) :agent-seat-active) (= (. r :human-preempted) (. (old r) :human-preempted)))"
+     ":preempts (or (not (. (old r) :agent-seat-active)) (. r :human-preempted))"}},
+  "router-mark-press" {:requires #{"(< keycode keys-tracked)"}},
+  "router-mark-release" {:requires #{"(< keycode keys-tracked)"}},
+  "set-agent-seat"
+  {:ensures
+   #{":arming-clears (or (not on) (not (. r :human-preempted)))"
+     ":disarm-keeps (or on (= (. r :human-preempted) (. (old r) :human-preempted)))"
+     ":set (= (. r :agent-seat-active) on)"}}},
  :rlimit 40000000,
  :verdicts
  {"active-hold-count" :proved,

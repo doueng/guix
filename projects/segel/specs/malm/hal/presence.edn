@@ -15,6 +15,12 @@
  :assumptions
  [{:fn "outputs-of", :kind :slice-max, :limit 8}
   {:fn "idle-inhibited", :kind :slice-max, :limit 8}],
+ :contracts
+ {"bit" {:requires #{":slot-in-mask (< slot 8)"}},
+  "change"
+  {:ensures
+   #{":disjoint (= (bit-and (. % :enter) (. % :leave)) 0u8)"
+     ":reaches-want (= (bit-and (bit-or entered (. % :enter)) (bit-xor (. % :leave) 255u8)) want)"}}},
  :rlimit 40000000,
  :verdicts
  {"activation" :proved,

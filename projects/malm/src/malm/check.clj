@@ -581,10 +581,10 @@
         vr (when-let [vn (get m "variant")] (check-measure vn ":variant"))
         invs (when-let [iv (get m "invariant")]
                (let [es (cond
-                          (= :vec (:k iv)) (mapv #(nontail ctx (dissoc env2 :tail) % :bool) (:items iv))
+                          (= :vec (:k iv)) (mapv #(assoc (nontail ctx (dissoc env2 :tail) % :bool) :clause-text (r/print-node %)) (:items iv))
                           (= :map (:k iv)) (vec (for [[k v] (partition 2 (:items iv))]
                                                   (do (when-not (= :kw (:k k)) (fail :E220 ":invariant map keys must be keywords" k))
-                                                      (assoc (nontail ctx (dissoc env2 :tail) v :bool) :clause-name (:v k)))))
+                                                      (assoc (nontail ctx (dissoc env2 :tail) v :bool) :clause-name (:v k) :clause-text (r/print-node v)))))
                           :else (fail :E220 ":invariant wants a vector or map of boolean expressions" iv))]
                  (doseq [e es]
                    (when (some #(and (map? %) (#{:set :ref} (:op %))) (tree-seq coll? seq e))
@@ -674,10 +674,10 @@
                    blocks (assoc :tail {:blocks (update-vals blocks #(assoc % :crossed true))}))
             invs (when-let [iv (get opt-m "invariant")]
                    (let [es (cond
-                              (= :vec (:k iv)) (mapv #(nontail ctx (dissoc env2 :tail) % :bool) (:items iv))
+                              (= :vec (:k iv)) (mapv #(assoc (nontail ctx (dissoc env2 :tail) % :bool) :clause-text (r/print-node %)) (:items iv))
                               (= :map (:k iv)) (vec (for [[k v] (partition 2 (:items iv))]
                                                       (do (when-not (= :kw (:k k)) (fail :E220 ":invariant map keys must be keywords" k))
-                                                          (assoc (nontail ctx (dissoc env2 :tail) v :bool) :clause-name (:v k)))))
+                                                          (assoc (nontail ctx (dissoc env2 :tail) v :bool) :clause-name (:v k) :clause-text (r/print-node v)))))
                               :else (fail :E220 ":invariant wants a vector or map of boolean expressions" iv))]
                      (doseq [e es]
                        (when (some #(and (map? %) (#{:set :ref} (:op %))) (tree-seq coll? seq e))
@@ -1546,11 +1546,11 @@
 (defn check-bool-vec [ctx env vnode label]
   (cond
     (= :vec (:k vnode))
-    (mapv #(assoc (nontail ctx env % :bool) :span (:span %)) (:items vnode))
+    (mapv #(assoc (nontail ctx env % :bool) :clause-text (r/print-node %) :span (:span %)) (:items vnode))
     (= :map (:k vnode))
     (vec (for [[k v] (partition 2 (:items vnode))]
            (do (when-not (= :kw (:k k)) (fail :E220 (str label " map keys must be keywords") k))
-               (assoc (nontail ctx env v :bool) :clause-name (:v k) :span (:span v)))))
+               (assoc (nontail ctx env v :bool) :clause-name (:v k) :clause-text (r/print-node v) :span (:span v)))))
     :else
     (fail :E220 (str label " wants a vector or map of boolean expressions") vnode)))
 

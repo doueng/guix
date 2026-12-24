@@ -38,6 +38,10 @@
   {:fn "motion-start",
    :kind :skipped,
    :reason "unsupported param type Measure"}],
+ :contracts
+ {"UiMotion"
+  {:invariant #{"(<= len max-entries)" "(<= seen-len max-groups)"}},
+  "find-seen-idx" {:invariant #{"(<= i (. self :seen-len))"}}},
  :rlimit 40000000,
  :verdicts
  {"clamp-to-track" :proved,

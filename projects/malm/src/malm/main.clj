@@ -177,7 +177,24 @@
     (vec (for [[f was] (sort-by key expected)
                :let [st (get now f :missing)]
                :when (< (verdict-rank st -1) (verdict-rank was 0))]
-           {:fn f :was was :now st}))))
+            {:fn f :was was :now st}))))
+
+(defn contract-regressions
+  "How the contracts of now promise less than those of expected (manifests of
+  a --manifest-out file or smt/verdict-manifest): an :ensures or :invariant
+  clause is gone, or a recorded function has a new :requires clause:
+  [{:fn :kind :lost|:added clause}]. A changed clause counts as gone. A
+  manifest from before contracts were recorded expects none."
+  [expected now]
+  (when-let [was (:contracts expected)]
+    (vec (concat
+          (for [[f kinds] was, kind [:ensures :invariant]
+                clause (remove (get-in now [:contracts f kind] #{}) (get kinds kind))]
+            {:fn f :kind kind :lost clause})
+          (for [[f {:keys [requires]}] (:contracts now)
+                :when (contains? (:verdicts expected) f)
+                clause (remove (get-in was [f :requires] #{}) requires)]
+            {:fn f :kind :requires :added clause})))))
 
 (defn run-verify
   ([s dir] (run-verify s dir {} #{}))
@@ -210,10 +227,16 @@
                                                            :rlimit (:rlimit (smt/z3-budget vopts))
                                                            :verdicts (into (sorted-map) (map (juxt :fn :status) rs)))))))
      (let [unproved (when (flags "--fail-on-unknown") (vec (remove #(= :proved (:status %)) rs)))
-           regressed (when-let [f (opts "--expect-manifest")]
-                       (manifest-regressions (:verdicts (edn/read-string (slurp f))) rs))]
+           expected (when-let [f (opts "--expect-manifest")] (edn/read-string (slurp f)))
+           regressed (when expected
+                       (into (manifest-regressions (:verdicts expected) rs)
+                             (contract-regressions expected manifest)))]
        (doseq [r unproved] (out! (format "STRICT  %-22s not proved (%s)" (:fn r) (name (:status r)))))
-       (doseq [{f :fn :keys [was now]} regressed] (out! (format "REGRESS %-22s was %s, now %s" f (name was) (name now))))
+       (doseq [{f :fn :keys [was now kind lost added]} regressed]
+          (out! (format "REGRESS %-22s %s" f
+                        (cond lost (str "lost " kind " " lost)
+                              added (str "new " kind " " added)
+                              :else (str "was " (name was) ", now " (name now))))))
        [(if (or (some #(= :counterexample (:status %)) rs) (seq unproved) (seq regressed)) 1 0)
         (cond-> {:results rs}
           (flags "--manifest") (assoc :manifest manifest)

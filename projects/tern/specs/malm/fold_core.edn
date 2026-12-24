@@ -33,6 +33,39 @@
    :caller "forward",
    :callee-status :proved}
   {:fn "count", :kind :slice-max, :limit 8}],
+ :contracts
+ {"at"
+  {:ensures
+   #{":contains-l (if-some [r %] (and (<= (. r :a) l) (<= l (. r :z))) true)"},
+   :invariant
+   #{":hi-ge-l (or (= hi total) (>= (. (aget hidden hi) :z) l))"
+     ":hi-in-range (<= hi total)"
+     ":ordered (<= lo hi)"}},
+  "back"
+  {:ensures
+   #{":bounded (<= % l)" ":zero-steps (or (not= n 0u64) (= % l))"},
+   :invariant
+   #{":line-bounded (<= x l)"
+     ":origin (or (> k 0u64) (= x l))"
+     ":step-range (<= k n)"}},
+  "count"
+  {:ensures #{":at-most-span (<= % (if (<= b a) 0u64 (- b a)))"},
+   :invariant #{":bounded (<= n span)" ":idx-range (<= i total)"}},
+  "forward"
+  {:ensures
+   #{":at-least-start (>= % l)"
+     ":at-most-bound (<= % (max l last))"
+     ":zero-steps (or (not= n 0u64) (= % l))"},
+   :invariant
+   #{":line-lower (>= x l)"
+     ":line-upper (<= x (max l last))"
+     ":origin (or (> k 0u64) (= x l))"
+     ":step-range (<= k n)"}},
+  "next"
+  {:ensures
+   #{":advances (or (= l U64-MAX) (> % l))" ":monotone (>= % l)"}},
+  "prev" {:ensures #{":monotone (<= % l)"}},
+  "sat-inc" {:ensures #{":ge-input (>= % x)"}}},
  :rlimit 40000000,
  :verdicts
  {"at" :proved,
