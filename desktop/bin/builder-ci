@@ -75,27 +75,28 @@
              (str "prebuild@" builder/host ":guix.git")
              (str sha ":refs/heads/ci-target"))))
 
-(defn- fetch-remote-status []
-  (let [{:keys [exit out]} (apply p/shell {:continue true :out :string :err :string}
-                                  (ssh-prebuild "builder-ci" "remote-status"))]
+(defn- fetch-remote-status [& [cfg]]
+  (let [argv (cond-> ["builder-ci" "remote-status"] (= cfg "fast") (into ["--config" "fast"]))
+        {:keys [exit out]} (apply p/shell {:continue true :out :string :err :string}
+                                  (apply ssh-prebuild argv))]
     (if (zero? exit)
       {:ok? true :status (ci/parse-status out)}
       {:ok? false :unreachable? true})))
 
 (defn- require-room!
   "Exit 75, as builder-run does, when the builder has no room for a run."
-  []
+  [cfg]
   (let [{:keys [exit out]} (apply p/shell {:continue true :out :string :err :string}
                                   (builder/ssh builder/deploy-key "root" "cat /proc/loadavg /proc/meminfo"))]
-    (when-let [why (ci/no-room (:status (fetch-remote-status)) (when (zero? exit) out))]
+    (when-let [why (ci/no-room (:status (fetch-remote-status cfg)) (when (zero? exit) out))]
       (binding [*out* *err*] (println (str "builder-ci: no room on " builder/host ": " why)))
       (System/exit 75))))
 
 (defn- cmd-run [{:keys [pos config targets wait? if-room?]}]
-  (when if-room? (require-room!))
   (let [revset (first pos)
         sha (resolve-rev revset)
         cfg (or config "verify")
+        _ (when if-room? (require-room! cfg))
         tgts (if (seq targets) targets ["//..."])
         tgt-arg (str/join "," tgts)
         short (subs sha 0 (min 12 (count sha)))]
@@ -110,7 +111,7 @@
         (println (str "builder-ci: triggered remote " cfg " run for " short "; check with `builder-ci status` or `builder-ci logs`")))
       ;; The worker also exits 0 when another run is in progress and it tested nothing.
       (when (and wait? (zero? exit)
-                 (not (ci/skip-unchanged? (:status (fetch-remote-status))
+                 (not (ci/skip-unchanged? (:status (fetch-remote-status cfg))
                                           {:rev sha :config cfg :targets tgts :only-if-changed? true})))
         (binding [*out* *err*] (println (str "builder-ci: no passing run of " short " is recorded, so this is not a pass")))
         (System/exit 75))
@@ -199,17 +200,20 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
         git-dir (or git-dir (str state "/guix.git"))
         ci-dir (str state "/ci")
         logs-dir (str state "/logs")
-        work (str state "/work-ci")
-        last-file (str ci-dir "/last-run.edn")
-        history-file (str ci-dir "/history.jsonl")
         cfg (or config "verify")
+        fast? (= cfg "fast")
+        work (str state (if fast? "/work-ci-fast" "/work-ci"))
+        lock-name (if fast? "bazel-ci-fast.lock" "bazel-ci.lock")
+        tmp-dir (str ci-dir (if fast? "/tmp-fast" "/tmp"))
+        last-file (str ci-dir (if fast? "/last-fast-run.edn" "/last-run.edn"))
+        history-file (str ci-dir "/history.jsonl")
         tgts (if (seq targets) (vec targets) ["//..."])
         trig (keyword (or trigger "manual"))
         bazel-bin (or bazel (System/getenv "BUILDER_CI_BAZEL") (some-> (fs/which "bazel") str) "bazel")
         ci-profile (or profile (System/getenv "BUILDER_CI_PROFILE"))]
     (fs/create-dirs ci-dir)
     (fs/create-dirs logs-dir)
-    (with-open [ch (FileChannel/open (fs/path state "bazel-ci.lock")
+    (with-open [ch (FileChannel/open (fs/path state lock-name)
                                      (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE]))]
       (if-let [fl (try (.tryLock ch) (catch OverlappingFileLockException _ nil))]
         (try
@@ -247,7 +251,7 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
                       (apply p/shell {:dir work} args))))
                 (spit log (str "=== builder-ci " short " (" cfg " " (str/join " " tgts) ") started " started " ===\n"))
                 ;; --norc: under sshd, bash -c sources the system bashrc, which resets PATH.
-                (let [bazel-args (in-private-tmp (str ci-dir "/tmp")
+                (let [bazel-args (in-private-tmp tmp-dir
                                                  (into [bazel-bin "test" (str "--config=builder-" cfg)] tgts))
                       rc (try
                            (let [res (apply p/shell {:dir work :continue true
@@ -258,8 +262,11 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
                                             "bash" bazel-args)]
                              (:exit res))
                            (finally
-                             ;; Release Bazel JVM RAM after the CI run so guix-daemon prebuilds stay uncontended.
-                             (p/shell {:dir work :continue true :out :discard :err :discard} bazel-bin "shutdown")))
+                             ;; Keep the fast lane's Bazel JVM warm across back-to-back landings
+                             ;; (.bazelrc's 180s idle timeout reclaims it automatically); shut down
+                             ;; after long verify/slow runs so guix-daemon prebuilds stay uncontended.
+                             (when-not fast?
+                               (p/shell {:dir work :continue true :out :discard :err :discard} bazel-bin "shutdown"))))
                       dur (/ (- (System/currentTimeMillis) t0) 1000.0)
                       finished (str (Instant/now))
                       summary (ci/parse-bazel-summary (slurp log))
@@ -275,13 +282,13 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
                   (println (if ok?
                              (ci/ok-line rec (Instant/now))
                              (ci/alert-line rec (Instant/now))))
-                  (System/exit (if ok? 0 1))))))
+                  (System/exit (if ok? 0 (if (pos? rc) rc 1)))))))
           (finally (.release fl)))
         (do (println "builder-ci: another CI run is already in progress.")
             (System/exit 0))))))
 
-(defn- cmd-remote-status [{:keys [state]}]
-  (let [f (str (or state default-builder-state) "/ci/last-run.edn")]
+(defn- cmd-remote-status [{:keys [state config]}]
+  (let [f (str (or state default-builder-state) "/ci/" (if (= config "fast") "last-fast-run.edn" "last-run.edn"))]
     (prn (read-edn-or f nil))))
 
 (defn- cmd-remote-log [{:keys [state pos]}]
