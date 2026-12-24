@@ -1,0 +1,137 @@
+(ns monorepo-check
+  "Pure affected-target planning for Tier 1 fast pre-land checks across the
+  ~/guix monorepo.
+
+  Scans BUILD.bazel files directly (~10 ms) to build the exact cross-package
+  dependency graph, maps changed paths to affected Bazel packages (plus
+  transitive reverse dependents), and decides whether `make lint` is needed
+  (only when non-projects/ files changed)."
+  (:require [babashka.fs :as fs]
+            [clojure.set :as set]
+            [clojure.string :as str]))
+
+(def root-build-files
+  #{"MODULE.bazel" "MODULE.bazel.lock" ".bazelrc" "BUILD.bazel" "guix-tools.lock.json"})
+
+(def root-build-prefixes
+  ["platforms/" "tools/"])
+
+(defn root-build-path?
+  "True when PATH changes global Bazel rules, toolchains, or lock state."
+  [path]
+  (or (contains? root-build-files path)
+      (boolean (some #(str/starts-with? path %) root-build-prefixes))))
+
+(defn parse-build-deps
+  "Extract referenced package paths (e.g. \"projects/virke\", \"desktop/build/j313-sched\")
+  from a BUILD.bazel file's TEXT, excluding SELF-PKG."
+  [self-pkg text]
+  (let [refs (for [[_ pkg] (re-seq #"\"//((?:projects|desktop/build)/[^\":]+):" (str text))]
+               pkg)
+        ;; Any BUILD.bazel that loads //tools/malm:defs.bzl depends on //projects/malm.
+        uses-malm? (boolean (re-find #"\"//tools/malm:defs\.bzl\"" (str text)))]
+    (disj (cond-> (set refs)
+            uses-malm? (conj "projects/malm"))
+          self-pkg)))
+
+(defn discover-graph
+  "Scan ROOT for BUILD.bazel files under projects/ and desktop/build/.
+  Returns {:packages #{pkg ...} :forward {pkg #{dep-pkg ...}}}."
+  [root]
+  (let [files (concat (when (fs/directory? (fs/path root "projects"))
+                        (fs/glob (fs/path root "projects") "*/BUILD.bazel"))
+                      (when (fs/directory? (fs/path root "desktop" "build"))
+                        (fs/glob (fs/path root "desktop" "build") "**/BUILD.bazel")))]
+    (reduce (fn [{:keys [packages forward]} f]
+              (let [pkg (str (fs/relativize root (fs/parent f)))
+                    deps (parse-build-deps pkg (slurp (str f)))]
+                {:packages (conj packages pkg)
+                 :forward (assoc forward pkg deps)}))
+            {:packages #{} :forward {}}
+            files)))
+
+(defn reverse-deps
+  "Invert FORWARD {pkg #{dep ...}} into {dep #{dependent ...}}."
+  [forward]
+  (reduce-kv (fn [acc pkg deps]
+               (reduce (fn [m d] (update m d (fnil conj #{}) pkg)) acc deps))
+             {}
+             forward))
+
+(defn reverse-closure
+  "Transitive closure of SEEDS following REVERSE-MAP {dep #{dependent ...}}."
+  [reverse-map seeds]
+  (loop [seen (set seeds)
+         frontier (vec seeds)]
+    (if (empty? frontier)
+      seen
+      (let [cur (peek frontier)
+            nexts (remove seen (get reverse-map cur #{}))]
+        (recur (into seen nexts) (into (pop frontier) nexts))))))
+
+(defn path->package
+  "Return the most specific Bazel package in PACKAGES containing PATH, or nil."
+  [packages path]
+  (let [matches (filter #(or (= path %) (str/starts-with? path (str % "/"))) packages)]
+    (when (seq matches)
+      (apply max-key count matches))))
+
+(defn needs-lint?
+  "True when PATH lives outside projects/ and should trigger `make lint`."
+  [path]
+  (and (not (str/blank? path))
+       (not (str/starts-with? path "projects/"))))
+
+(defn plan
+  "Compute the Tier 1 check plan from GRAPH ({:packages :forward}), CHANGED file
+  paths, and options {:project :verify? :no-lint? :all?}.
+  Returns {:bazel-targets [...] :bazel-config \"fast\"|\"verify\" :run-lint? bool
+           :noop? bool :direct-packages [...] :affected-packages [...]}."
+  [{:keys [packages forward]} changed {:keys [project verify? no-lint? all?]}]
+  (let [changed (->> changed (remove str/blank?) distinct vec)
+        rev-map (reverse-deps forward)
+        proj-pkg (when (and project (not (str/blank? project)))
+                   (let [p (if (str/includes? project "/") project (str "projects/" project))]
+                     (when (contains? packages p) p)))
+        all-bazel? (or all? (boolean (some root-build-path? changed)))
+        direct (->> (concat (keep #(path->package packages %) changed)
+                            (when proj-pkg [proj-pkg]))
+                    set)
+        affected (if all-bazel?
+                   packages
+                   (reverse-closure rev-map direct))
+        targets (cond
+                  all-bazel? ["//..."]
+                  (seq affected) (mapv #(str "//" % "/...") (sort affected))
+                  :else [])
+        run-lint? (and (not no-lint?)
+                       (or all? (boolean (some needs-lint? changed))))]
+    {:bazel-targets targets
+     :bazel-config (if verify? "verify" "fast")
+     :run-lint? run-lint?
+     :noop? (and (empty? targets) (not run-lint?))
+     :direct-packages (vec (sort direct))
+     :affected-packages (vec (sort affected))}))
+
+(defn parse-args
+  "Parse CLI arguments for desktop/bin/monorepo-check."
+  [args]
+  (loop [[a & more :as all] args acc {:targets []}]
+    (cond
+      (empty? all) acc
+      (= a "--verify") (recur more (assoc acc :verify? true))
+      (= a "--fast") (recur more (assoc acc :verify? false))
+      (= a "--no-lint") (recur more (assoc acc :no-lint? true))
+      (= a "--all") (recur more (assoc acc :all? true))
+      (= a "--dry-run") (recur more (assoc acc :dry-run? true))
+      (= a "--local") (recur more (assoc acc :local? true))
+      (= a "--rev") (recur (rest more) (assoc acc :rev (first more)))
+      (= a "--base") (recur (rest more) (assoc acc :base (first more)))
+      (= a "--project") (recur (rest more) (assoc acc :project (first more)))
+      (= a "--repo") (recur (rest more) (assoc acc :repo (first more)))
+      (str/starts-with? a "--rev=") (recur more (assoc acc :rev (subs a 6)))
+      (str/starts-with? a "--base=") (recur more (assoc acc :base (subs a 7)))
+      (str/starts-with? a "--project=") (recur more (assoc acc :project (subs a 10)))
+      (str/starts-with? a "--repo=") (recur more (assoc acc :repo (subs a 7)))
+      (str/starts-with? a "//") (recur more (update acc :targets conj a))
+      :else (recur more (assoc acc :unknown a)))))

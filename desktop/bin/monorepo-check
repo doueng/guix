@@ -1,0 +1,100 @@
+#!/usr/bin/env snabb
+;; Tier 1 fast pre-land gate for the ~/guix monorepo.
+;; Runs only affected Bazel --config=fast targets (+ reverse dependents) and
+;; `make lint` only when non-projects/ files changed. Full Tier 2 verification
+;; runs remotely on guix-builder via `builder-ci`.
+(ns monorepo-check-cli
+  (:require [babashka.classpath :as classpath]
+            [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.string :as str]))
+
+(def script-repo (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
+(classpath/add-classpath (str script-repo "/desktop/lib"))
+(require '[monorepo-check :as mc])
+
+(defn- jj-out [dir & args]
+  (let [{:keys [exit out]} (apply p/shell {:dir dir :out :string :err :string :continue true}
+                                  "jj" args)]
+    (when (zero? exit)
+      (str/trim out))))
+
+(defn- changed-files
+  "Return changed paths for REV (single rev) or BASE..@ (default trunk..@)."
+  [repo {:keys [rev base]}]
+  (let [diff-args (cond
+                    rev ["diff" "-r" rev "--name-only"]
+                    base ["diff" "--from" base "--to" "@" "--name-only"]
+                    :else
+                    (let [trunk (or (jj-out repo "log" "--no-graph" "-r"
+                                            "latest(heads(::@ & (bookmarks(exact:\"master\") | bookmarks(exact:\"main\"))))"
+                                            "-T" "commit_id")
+                                    (jj-out repo "log" "--no-graph" "-r" "@-" "-T" "commit_id"))]
+                      (if (and trunk (not (str/blank? trunk)))
+                        ["diff" "--from" trunk "--to" "@" "--name-only"]
+                        ["diff" "-r" "@" "--name-only"])))
+        out (apply jj-out repo diff-args)]
+    (if (str/blank? out)
+      []
+      (vec (remove str/blank? (str/split-lines out))))))
+
+(defn- bazel-bin []
+  (or (System/getenv "BAZEL")
+      (some-> (fs/which "bazel") str)
+      "bazel"))
+
+(defn- run-step! [dir label argv]
+  (println (str "==> " label ": " (str/join " " argv)))
+  (let [{:keys [exit]} (apply p/shell {:dir dir :continue true :out :inherit :err :inherit} argv)]
+    (zero? exit)))
+
+(defn -main [& args]
+  (when (some #{"-h" "--help"} args)
+    (println "Usage: monorepo-check [--project NAME] [--rev REV | --base REV] [--verify] [--no-lint] [--all] [--local] [--dry-run] [//target...]")
+    (System/exit 0))
+  (let [opts (mc/parse-args args)
+        _ (when (:unknown opts)
+            (binding [*out* *err*] (println "monorepo-check: unknown argument:" (:unknown opts)))
+            (System/exit 2))
+        repo (or (:repo opts) (str (fs/cwd)))
+        repo (if (fs/exists? (fs/path repo "MODULE.bazel")) repo script-repo)
+        graph (mc/discover-graph repo)
+        changed (if (or (:all? opts) (seq (:targets opts)))
+                  []
+                  (changed-files repo opts))
+        plan (if (seq (:targets opts))
+               {:bazel-targets (:targets opts)
+                :bazel-config (if (:verify? opts) "verify" "fast")
+                :run-lint? false
+                :noop? false
+                :direct-packages []
+                :affected-packages []}
+               (mc/plan graph changed opts))]
+    (if (:noop? plan)
+      (do
+        (println "monorepo-check: no affected targets or lintable files changed.")
+        (System/exit 0))
+      (do
+        (println (str "monorepo-check: config=" (:bazel-config plan)
+                      " lint=" (:run-lint? plan)
+                      " targets=" (if (seq (:bazel-targets plan))
+                                    (str/join " " (:bazel-targets plan))
+                                    "none")))
+        (when (:dry-run? opts)
+          (System/exit 0))
+        ;; Run Bazel first (fast with remote+disk cache), then make lint only when needed.
+        (let [bazel-ok? (if (seq (:bazel-targets plan))
+                          (let [cmd (cond-> [(bazel-bin) "test" (str "--config=" (:bazel-config plan))]
+                                      (:local? opts) (conj "--config=local")
+                                      true (into (:bazel-targets plan)))]
+                            (run-step! repo "bazel" cmd))
+                          true)
+              lint-ok? (if (and bazel-ok? (:run-lint? plan))
+                         (run-step! repo "lint" ["make" "lint"])
+                         bazel-ok?)]
+          (if (and bazel-ok? lint-ok?)
+            (do (println "monorepo-check: PASS") (System/exit 0))
+            (do (println "monorepo-check: FAIL") (System/exit 1))))))))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (apply -main *command-line-args*))

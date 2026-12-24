@@ -1,0 +1,111 @@
+#!/usr/bin/env snabb
+;; Tests for desktop/lib/monorepo_check.clj and desktop/bin/monorepo-check:
+;;   1. Static graph invariant against the real monorepo BUILD.bazel files
+;;   2. Property-based tests (with reach assertions) on reverse-closure and planning
+;;   3. Thin real-boundary integration test against a temporary jj repository
+(ns monorepo-check-test
+  (:require [babashka.classpath :as classpath]
+            [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.set :as set]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is run-tests testing]]))
+
+(def repo (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".." ".."))))
+(classpath/add-classpath (str repo "/desktop/lib"))
+(require '[monorepo-check :as mc])
+
+(deftest real-monorepo-graph-invariants
+  (let [{:keys [packages forward]} (mc/discover-graph repo)
+        rev (mc/reverse-deps forward)]
+    (testing "discovers core monorepo projects and desktop Zig helpers"
+      (is (contains? packages "projects/virke"))
+      (is (contains? packages "projects/malm"))
+      (is (contains? packages "projects/segel"))
+      (is (contains? packages "projects/varv"))
+      (is (contains? packages "desktop/build/roder")))
+    (testing "every discovered dependency edge points to an existing package"
+      (doseq [[pkg deps] forward
+              dep deps]
+        (is (contains? packages dep) (str pkg " references unknown package " dep))))
+    (testing "editing virke transitively affects snabb, segel, kaj, tern, skal, and roder"
+      (let [aff (mc/reverse-closure rev #{"projects/virke"})]
+        (doseq [p ["projects/virke" "projects/snabb" "projects/segel"
+                   "projects/kaj" "projects/tern" "projects/skal" "desktop/build/roder"]]
+          (is (contains? aff p) (str "missing reverse dep " p)))))
+    (testing "editing malm transitively affects Malm consumers"
+      (let [aff (mc/reverse-closure rev #{"projects/malm"})]
+        (doseq [p ["projects/malm" "projects/kaj" "projects/segel"
+                   "projects/utkik" "projects/spejare" "desktop/build/roder"]]
+          (is (contains? aff p) (str "missing malm consumer " p)))))))
+
+(deftest property-plan-soundness-and-tier1-isolation
+  ;; Deterministic pseudo-random property sweep with reach assertions.
+  (let [graph (mc/discover-graph repo)
+        pkgs (vec (sort (:packages graph)))
+        rev (mc/reverse-deps (:forward graph))
+        rng (java.util.Random. 20261224)
+        reached (atom #{})]
+    (dotimes [_ 200]
+      (let [mode (.nextInt rng 5)
+            changed (case mode
+                      0 []
+                      1 [(str (nth pkgs (.nextInt rng (count pkgs))) "/src/foo.zig")]
+                      2 ["modules/engstrand/system/builder.scm"]
+                      3 ["MODULE.bazel"]
+                      4 [(str (nth pkgs (.nextInt rng (count pkgs))) "/src/a.zig")
+                         "desktop/bin/doctor"])
+            p (mc/plan graph changed {})]
+        (when (:noop? p) (swap! reached conj :noop))
+        (when (and (seq (:bazel-targets p)) (not (:run-lint? p)))
+          (swap! reached conj :projects-only-skips-lint))
+        (when (and (empty? (:bazel-targets p)) (:run-lint? p))
+          (swap! reached conj :guix-only-skips-bazel))
+        (when (= ["//..."] (:bazel-targets p))
+          (swap! reached conj :root-build-runs-all))
+        (when (and (seq (:bazel-targets p)) (:run-lint? p))
+          (swap! reached conj :mixed-runs-both))
+        ;; Invariant 1: default config is always fast (Tier 1).
+        (is (= "fast" (:bazel-config p)))
+        ;; Invariant 2: every directly touched package and its reverse dependents are included.
+        (doseq [d (:direct-packages p)
+                r (mc/reverse-closure rev #{d})]
+          (is (or (= ["//..."] (:bazel-targets p))
+                  (some #{(str "//" r "/...")} (:bazel-targets p)))))
+        ;; Invariant 3: pure projects/ edits NEVER run make lint.
+        (when (and (seq changed) (every? #(str/starts-with? % "projects/") changed))
+          (is (false? (:run-lint? p))))))
+    (testing "property sweep reached every planning branch"
+      (is (= #{:noop :projects-only-skips-lint :guix-only-skips-bazel
+               :root-build-runs-all :mixed-runs-both}
+             @reached)))))
+
+(deftest real-jj-repo-dry-run-boundary
+  (let [tmp (str (fs/create-temp-dir {:prefix "monorepo-check-jj"}))
+        jj! (fn [& args]
+              (let [{:keys [exit out err]} (apply p/shell {:dir tmp :out :string :err :string :continue true} "jj" args)]
+                (when-not (zero? exit) (throw (ex-info (str "jj failed: " err out) {})))
+                out))]
+    (try
+      (jj! "git" "init")
+      (spit (str tmp "/MODULE.bazel") "module(name = \"t\")\n")
+      (fs/create-dirs (str tmp "/projects/a"))
+      (fs/create-dirs (str tmp "/projects/b"))
+      (spit (str tmp "/projects/a/BUILD.bazel") "# pkg a\n")
+      (spit (str tmp "/projects/b/BUILD.bazel") "deps = [\"//projects/a:lib\"]\n")
+      (jj! "commit" "-m" "init")
+      (jj! "bookmark" "create" "master" "-r" "@-")
+      ;; Edit only projects/a: dry-run should target both //projects/a/... and //projects/b/..., lint=false.
+      (spit (str tmp "/projects/a/x.zig") "pub const x = 1;\n")
+      (let [{:keys [exit out err]} (p/shell {:dir tmp :out :string :err :string :continue true}
+                                            "snabb" (str repo "/desktop/bin/monorepo-check") "--repo" tmp "--dry-run")]
+        (is (zero? exit) (str out err))
+        (is (str/includes? out "config=fast"))
+        (is (str/includes? out "lint=false"))
+        (is (str/includes? out "//projects/a/..."))
+        (is (str/includes? out "//projects/b/...")))
+      (finally
+        (fs/delete-tree tmp)))))
+
+(let [{:keys [fail error]} (run-tests)]
+  (System/exit (if (zero? (+ fail error)) 0 1)))
