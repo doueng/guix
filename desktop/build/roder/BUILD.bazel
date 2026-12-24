@@ -84,6 +84,7 @@ zig_configure_binary(
     name = "roder_release",
     actual = ":roder",
     mode = "release_safe",
+    tags = ["manual"],
 )
 
 zig_test(

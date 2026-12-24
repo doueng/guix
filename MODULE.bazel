@@ -9,6 +9,14 @@ bazel_dep(name = "rules_cc", version = "0.2.29")
 bazel_dep(name = "rules_shell", version = "0.8.0")
 bazel_dep(name = "rules_zig", version = "0.18.0")
 
+# Bazel shares only repositories that say they are reproducible between workspaces;
+# without this each jj workspace unpacks its own 393 MB Zig SDK.
+single_version_override(
+    module_name = "rules_zig",
+    patch_strip = 1,
+    patches = ["//tools/zig:rules_zig_reproducible_sdk.patch"],
+)
+
 # Hermetic Zig 0.17.1 from hermeticbuild/rules_zig (static aarch64-linux binary — runs directly on Guix).
 zig = use_extension("@rules_zig//zig:extensions.bzl", "zig")
 zig.toolchain(
@@ -19,7 +27,28 @@ use_repo(zig, "zig_toolchains")
 
 register_toolchains("@zig_toolchains//:all")
 
-# Immutable /gnu/store host tools pinned in guix-tools.lock.json (snabb, quint, apalache, z3, glslang, wayland, mesa, sqlite).
+# rules_zig ships ZLS 0.17.0 with the absolute-path fix Zig 0.17.1 needs; `zls_completion` targets run it.
+zls = use_extension("@rules_zig//zig/zls:extensions.bzl", "zls")
+zls.toolchain(
+    zig_version = "0.17.1",
+    zls_version = "0.17.0+hermetic.1",
+)
+use_repo(zls, "zls_toolchains")
+
+register_toolchains("@zls_toolchains//:all")
+
+# Pinned by hash, so laptop and guix-builder compile the same file to the same cache key.
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "sqlite_autoconf",
+    build_file = "//tools/sqlite:sqlite_autoconf.BUILD",
+    sha256 = "0e9483900e92cd5de8fd48d16bf9200145a61f7fd5be542a5ac81d8a9516eb9c",
+    strip_prefix = "sqlite-autoconf-3530400",
+    urls = ["https://sqlite.org/2026/sqlite-autoconf-3530400.tar.gz"],
+)
+
+# Immutable /gnu/store host tools pinned in guix-tools.lock.json (snabb, quint, apalache, z3, glslang, wayland, mesa).
 guix_tools = use_extension("//tools/guix:extensions.bzl", "guix_tools")
 guix_tools.from_lock(lock = "//:guix-tools.lock.json")
 use_repo(guix_tools, "guix_tools")

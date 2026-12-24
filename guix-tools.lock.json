@@ -17,6 +17,5 @@
   "sqlite3": "/gnu/store/c3zrin1n8gk1kqnbanqaamfd4lyq0npj-sqlite-3.53.4/bin/sqlite3",
   "rg": "/gnu/store/15d2b7laykwcx5hbwwn4qpj30yk5n73d-ripgrep-15.2.0/bin/rg",
   "fd": "/gnu/store/9sv6l2qawklskl2wrgkzaib2cdfjgzii-fd-10.5.2/bin/fd",
-  "getent": "/gnu/store/0mcy4zq0dhdfawn7ffmf4pw31px47hmk-glibc-2.41/bin/getent",
-  "sqlite_src": "/home/engstrand/.cache/snabb/src/sqlite-autoconf-3530400"
+  "getent": "/gnu/store/0mcy4zq0dhdfawn7ffmf4pw31px47hmk-glibc-2.41/bin/getent"
 }

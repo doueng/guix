@@ -1,0 +1,11 @@
+--- a/zig/private/repo/zig_repository.bzl
++++ b/zig/private/repo/zig_repository.bzl
+@@ -117,6 +117,8 @@
+ 
+     integrity_override = {} if integrity else {"integrity": download.integrity}
+ 
++    if integrity:
++        return repository_ctx.repo_metadata(reproducible = True)
+     return update_attrs(repository_ctx.attr, ATTRS.keys(), integrity_override)
+ 
+ zig_repository = repository_rule(

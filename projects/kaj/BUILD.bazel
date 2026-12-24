@@ -55,6 +55,7 @@ zig_configure_binary(
     name = "kaj_release",
     actual = ":kaj",
     mode = "release_safe",
+    tags = ["manual"],
 )
 
 zig_test(

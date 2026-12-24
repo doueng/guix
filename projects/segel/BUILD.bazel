@@ -3,7 +3,6 @@ load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@guix_tools//:paths.bzl", "GUIX_PATHS")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_configure_test", "zig_library", "zig_test")
-load("//projects/snabb:defs.bzl", "SNABB_SQLITE_COPTS", "SNABB_SQLITE_CSRCS")
 load("//tools/malm:defs.bzl", "malm_emit", "malm_library", "malm_quint_test", "malm_verify_test")
 load("//tools/quint:defs.bzl", "quint_itf_traces", "quint_test")
 load("//tools/snabb:defs.bzl", "snabb_image_binary", "snabb_library", "snabb_test")
@@ -14,12 +13,6 @@ package(default_visibility = ["//visibility:public"])
 # ---------------------------------------------------------------------------
 # 1. All 26 Malm modules (emitted fresh + Z3 verified + router Quint proof)
 # ---------------------------------------------------------------------------
-
-malm_library(
-    name = "segel_malm_srcs",
-    srcs = glob(["src/**/*.malm"]),
-    include_dirs = ["src"],
-)
 
 SEGEL_MALM_MODULES = [
     ("limits", "src/limits.malm", "staged/limits.zig", False, False),
@@ -50,12 +43,37 @@ SEGEL_MALM_MODULES = [
     ("draw_list_math", "src/native/draw_list_math.malm", "staged/native/draw_list_math_malm.zig", True, False),
 ]
 
+# The modules each one names in its (use ...) forms, so editing a module reruns only
+# the proofs that read it. The sandbox fails a module whose entry misses a use.
+SEGEL_MALM_USES = {
+    "codecs": ["router", "scene", "touchpad", "ui"],
+    "draw_list_math": ["limits"],
+    "glass": ["shaders"],
+    "ipc_core": ["limits"],
+    "plane": ["clip"],
+    "scene": ["clip", "limits"],
+    "scene_state": ["limits", "scene", "ui", "ui_motion"],
+    "sgtg2_core": ["limits"],
+    "ui": ["limits", "scene"],
+    "ui_motion": ["limits", "ui"],
+}
+
+[
+    malm_library(
+        name = name + "_malm",
+        srcs = [src],
+        include_dirs = ["src"],
+        deps = [":" + used + "_malm" for used in SEGEL_MALM_USES.get(name, [])],
+    )
+    for (name, src, _out_name, _verify, _quint) in SEGEL_MALM_MODULES
+]
+
 [
     malm_emit(
         name = name + "_gen",
         src = src,
         out_name = out_name,
-        deps = [":segel_malm_srcs"],
+        deps = [":" + name + "_malm"],
         rt = "malm_rt",
     )
     for (name, src, out_name, _verify, _quint) in SEGEL_MALM_MODULES
@@ -65,7 +83,7 @@ SEGEL_MALM_MODULES = [
     malm_verify_test(
         name = name + "_verify_test",
         src = src,
-        deps = [":segel_malm_srcs"],
+        deps = [":" + name + "_malm"],
         expect_manifest = "specs/malm/" + src[len("src/"):-len(".malm")] + ".edn",
         extra_args = ["--manifest"],
         tags = ["malm", "z3"],
@@ -89,7 +107,7 @@ SEGEL_MALM_MODULES = [
     malm_quint_test(
         name = name + "_quint_test",
         src = src,
-        deps = [":segel_malm_srcs"],
+        deps = [":" + name + "_malm"],
         tags = ["malm", "quint", "z3"],
     )
     for (name, src, _out_name, _verify, quint) in SEGEL_MALM_MODULES
@@ -270,9 +288,7 @@ zig_binary(
     name = "segel_soft_raw",
     main = ":stage_main_zig",
     srcs = SEGEL_COMMON_ZIG,
-    extra_srcs = SEGEL_COMMON_CLJ + ["@guix_tools//:sqlite_src/sqlite3.h"],
-    csrcs = SNABB_SQLITE_CSRCS,
-    copts = SNABB_SQLITE_COPTS,
+    extra_srcs = SEGEL_COMMON_CLJ,
     zigopts = ["-fno-stack-check"],
     deps = [
         ":build_info",
@@ -307,11 +323,13 @@ zig_configure_binary(
     name = "segel_soft_raw_release",
     actual = ":segel_soft_raw",
     mode = "release_safe",
+    tags = ["manual"],
 )
 
 snabb_image_binary(
     name = "segel_soft_release",
     raw_binary = ":segel_soft_raw_release",
+    tags = ["manual"],
 )
 
 # ---------------------------------------------------------------------------

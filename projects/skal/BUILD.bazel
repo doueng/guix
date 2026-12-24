@@ -49,11 +49,13 @@ zig_configure_binary(
     name = "skal_raw_release",
     actual = ":skal_raw",
     mode = "release_safe",
+    tags = ["manual"],
 )
 
 snabb_image_binary(
     name = "skal_release",
     raw_binary = ":skal_raw_release",
+    tags = ["manual"],
 )
 
 zig_test(

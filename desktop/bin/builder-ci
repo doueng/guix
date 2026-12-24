@@ -214,7 +214,7 @@
                 (p/shell {:dir work} "git" "fetch" "--quiet" "origin" "+refs/heads/*:refs/remotes/origin/*")
                 (p/shell {:dir work} "git" "checkout" "--quiet" "--force" "--detach" sha)
                 ;; Keep checked-in store paths whenever present on builder so Bazel cache keys match laptop;
-                ;; regenerate locally only if any tool path is absent (e.g., sqlite_src or before Guix sync).
+                ;; regenerate locally only if any tool path is absent (e.g., before a Guix sync).
                 (let [lock-file (str work "/guix-tools.lock.json")]
                   (when (and (fs/exists? lock-file) (not (lock-paths-present? lock-file)))
                     (let [args (cond-> [(or (some-> (fs/which "snabb") str) "snabb")

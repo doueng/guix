@@ -1,0 +1,17 @@
+load("@rules_zig//zig/zls:defs.bzl", "zls_completion")
+
+package(default_visibility = ["//visibility:public"])
+
+# `bazel run //tools/zig:zls` is a ZLS that takes its modules from Bazel; an editor uses it as its zls command.
+zls_completion(
+    name = "zls",
+    deps = [
+        "//desktop/build/obs-sampler:obs_sampler",
+        "//desktop/build/roder",
+        "//projects/kaj",
+        "//projects/segel:segel_soft_raw",
+        "//projects/skal:skal_raw",
+        "//projects/snabb:snabb_raw",
+        "//projects/tern:tern_raw",
+    ],
+)

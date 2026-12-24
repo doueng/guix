@@ -1,6 +1,5 @@
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_library", "zig_test")
-load("//projects/snabb:defs.bzl", "SNABB_SQLITE_COPTS", "SNABB_SQLITE_CSRCS")
 load("//tools/quint:defs.bzl", "quint_library", "quint_test")
 load("//tools/snabb:defs.bzl", "snabb_image_binary")
 
@@ -73,13 +72,13 @@ SNABB_RUNTIME_EXTRA = glob([
     "runtime/clj/**",
 ])
 
-# Full runtime library with SQLite (binaries linking this also pass SNABB_SQLITE_CSRCS / SNABB_SQLITE_COPTS)
+# Full runtime library with SQLite
 zig_library(
     name = "runtime",
     import_name = "snabb",
     main = "runtime/main.zig",
     srcs = SNABB_RUNTIME_ZIG,
-    extra_srcs = SNABB_RUNTIME_EXTRA + ["@guix_tools//:sqlite_src/sqlite3.h"],
+    extra_srcs = SNABB_RUNTIME_EXTRA,
     zigopts = ["-fno-stack-check"],
     deps = [
         ":build_options_default",
@@ -88,6 +87,7 @@ zig_library(
         "//projects/virke:sim",
         "//projects/virke:sys",
         "//projects/virke:trace",
+        "//tools/sqlite:sqlite3",
         "@rules_zig//zig/lib:libc",
     ],
 )
@@ -114,9 +114,7 @@ zig_binary(
     name = "snabb_raw",
     main = "runtime/main.zig",
     srcs = SNABB_RUNTIME_ZIG,
-    extra_srcs = SNABB_RUNTIME_EXTRA + ["@guix_tools//:sqlite_src/sqlite3.h"],
-    csrcs = SNABB_SQLITE_CSRCS,
-    copts = SNABB_SQLITE_COPTS,
+    extra_srcs = SNABB_RUNTIME_EXTRA,
     zigopts = ["-fno-stack-check"],
     deps = [
         ":build_options_default",
@@ -125,6 +123,7 @@ zig_binary(
         "//projects/virke:sim",
         "//projects/virke:sys",
         "//projects/virke:trace",
+        "//tools/sqlite:sqlite3",
         "@rules_zig//zig/lib:libc",
     ],
 )
@@ -138,20 +137,20 @@ zig_configure_binary(
     name = "snabb_raw_release",
     actual = ":snabb_raw",
     mode = "release_safe",
+    tags = ["manual"],
 )
 
 snabb_image_binary(
     name = "snabb_release",
     raw_binary = ":snabb_raw_release",
+    tags = ["manual"],
 )
 
 zig_test(
     name = "snabb_test",
     main = "runtime/main.zig",
     srcs = SNABB_RUNTIME_ZIG,
-    extra_srcs = SNABB_RUNTIME_EXTRA + ["@guix_tools//:sqlite_src/sqlite3.h"],
-    csrcs = SNABB_SQLITE_CSRCS,
-    copts = SNABB_SQLITE_COPTS,
+    extra_srcs = SNABB_RUNTIME_EXTRA,
     zigopts = ["-fno-stack-check"],
     deps = [
         ":build_options_default",
@@ -160,6 +159,7 @@ zig_test(
         "//projects/virke:sim",
         "//projects/virke:sys",
         "//projects/virke:trace",
+        "//tools/sqlite:sqlite3",
         "@rules_zig//zig/lib:libc",
     ],
 )

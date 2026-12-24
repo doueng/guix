@@ -17,24 +17,15 @@ SHARED_SRCS = [
     "src/sched_policy.zig",
 ]
 
-SQLITE_COPTS = [
-    "-DSQLITE_THREADSAFE=0",
-    "-DSQLITE_OMIT_LOAD_EXTENSION",
-    "-DSQLITE_DQS=0",
-    "-DSQLITE_DEFAULT_MEMSTATUS=0",
-]
-
 zig_binary(
     name = "obs_sampler",
     main = "src/main.zig",
     srcs = SHARED_SRCS,
-    extra_srcs = ["@guix_tools//:sqlite_src/sqlite3.h"],
-    csrcs = ["@guix_tools//:sqlite_src/sqlite3.c"],
-    copts = SQLITE_COPTS,
     deps = [
         ":sched_policy_core",
         "//desktop/build/j313-sched:handoff",
         "//projects/virke:facts",
+        "//tools/sqlite:sqlite3",
         "@rules_zig//zig/lib:libc",
     ],
 )
@@ -43,13 +34,11 @@ zig_test(
     name = "obs_sampler_test",
     main = "src/main.zig",
     srcs = SHARED_SRCS,
-    extra_srcs = ["@guix_tools//:sqlite_src/sqlite3.h"],
-    csrcs = ["@guix_tools//:sqlite_src/sqlite3.c"],
-    copts = SQLITE_COPTS,
     deps = [
         ":sched_policy_core",
         "//desktop/build/j313-sched:handoff",
         "//projects/virke:facts",
+        "//tools/sqlite:sqlite3",
         "@rules_zig//zig/lib:libc",
     ],
 )

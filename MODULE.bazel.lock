@@ -211,7 +211,7 @@
   "moduleExtensions": {
     "//tools/guix:extensions.bzl%guix_tools": {
       "general": {
-        "bzlTransitiveDigest": "d+jF1mL1KBicEBY6UKLLP7PWCKlSKtNXOHjwaYp7Fpw=",
+        "bzlTransitiveDigest": "r/MMmHKIS6lsRrsLknFlH9gkLdqxOKwqM9+LjTdbxFc=",
         "usagesDigest": "SVZwbHU0/mmsYX7R66E4EC/2X0/o9HXT1y6ddQ5L+Hw=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
@@ -219,6 +219,28 @@
             "repoRuleId": "@@//tools/guix:repo.bzl%guix_tools_repo",
             "attributes": {
               "lock": "@@//:guix-tools.lock.json"
+            }
+          }
+        }
+      }
+    },
+    "@@pybind11_bazel+//:internal_configure.bzl%internal_configure_extension": {
+      "general": {
+        "bzlTransitiveDigest": "BsgERqYptkJeeC8wFaLj251IoTZTSy/58WA6kVp0q8I=",
+        "usagesDigest": "D1r3lfzMuUBFxgG8V6o0bQTLMk3GkaGOaPzw53wrwyw=",
+        "recordedInputs": [
+          "REPO_MAPPING:pybind11_bazel+,bazel_tools bazel_tools",
+          "FILE:@@pybind11_bazel+//MODULE.bazel e6f4c20442eaa7c90d7190d8dc539d0ab422f95c65a57cc59562170c58ae3d34"
+        ],
+        "generatedRepoSpecs": {
+          "pybind11": {
+            "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
+            "attributes": {
+              "build_file": "@@pybind11_bazel+//:pybind11-BUILD.bazel",
+              "strip_prefix": "pybind11-2.12.0",
+              "urls": [
+                "https://github.com/pybind/pybind11/archive/v2.12.0.zip"
+              ]
             }
           }
         }
@@ -481,7 +503,7 @@
     },
     "@@rules_zig+//zig:extensions.bzl%zig": {
       "general": {
-        "bzlTransitiveDigest": "jUFoPYz0MJ1MfsbjAit7sY6GEn9GbpwKjdnDCXN61QI=",
+        "bzlTransitiveDigest": "hVOZkLiVvTf+Ro7XmL3uJ3H/x/OOlvlOe1J64YiJad4=",
         "usagesDigest": "nHBokvQgISSPhWTypYe57PWx/1CmCZXtvknWjI8LLPw=",
         "recordedInputs": [
           "REPO_MAPPING:rules_zig+,bazel_skylib bazel_skylib+",
@@ -716,21 +738,90 @@
     "@@rules_zig+//zig/zls:extensions.bzl%zls": {
       "general": {
         "bzlTransitiveDigest": "DYqd0XnCD3+Pk9qY95prwBE2Em4NkpZQLOjd72W2Lh0=",
-        "usagesDigest": "SsWVbgSJd7NtEjPRv9hqEEDjyAkiaPsPwj6PzhoOL6U=",
+        "usagesDigest": "LjLK6ydogkCaZMy1oBCgox5ISohjkyyQE8omJLVw7jM=",
         "recordedInputs": [
           "REPO_MAPPING:rules_zig+,bazel_skylib bazel_skylib+",
           "REPO_MAPPING:rules_zig+,bazel_tools bazel_tools",
           "FILE:@@rules_zig+//zig/zls/private/versions.json ee5a9a984433df87ba57f8c50c4096c4bbeed3ceb9d62738b2ea3826b22e0823"
         ],
         "generatedRepoSpecs": {
+          "zls_0.17.0_Phermetic.1_aarch64-linux": {
+            "repoRuleId": "@@rules_zig+//zig/zls/private/repo:zls_repository.bzl%zls_repository",
+            "attributes": {
+              "url": "https://github.com/hermeticbuild/zls-prebuilt/releases/download/0.17.0%2Bhermetic.1/zls-aarch64-linux-0.17.0%2Bhermetic.1.tar.xz",
+              "mirrors": [],
+              "sha256": "76ed3c47b0cff3a5ff69a33bbb4b310d0005134d9506ae074628ab34033905c4",
+              "zls_version": "0.17.0+hermetic.1",
+              "platform": "aarch64-linux"
+            }
+          },
+          "zls_0.17.0_Phermetic.1_aarch64-macos": {
+            "repoRuleId": "@@rules_zig+//zig/zls/private/repo:zls_repository.bzl%zls_repository",
+            "attributes": {
+              "url": "https://github.com/hermeticbuild/zls-prebuilt/releases/download/0.17.0%2Bhermetic.1/zls-aarch64-macos-0.17.0%2Bhermetic.1.tar.xz",
+              "mirrors": [],
+              "sha256": "d4a11884562c9a0a12ee7794eb93adf99ef27454a509090e9265a5ce69c0f2f5",
+              "zls_version": "0.17.0+hermetic.1",
+              "platform": "aarch64-macos"
+            }
+          },
+          "zls_0.17.0_Phermetic.1_x86_64-linux": {
+            "repoRuleId": "@@rules_zig+//zig/zls/private/repo:zls_repository.bzl%zls_repository",
+            "attributes": {
+              "url": "https://github.com/hermeticbuild/zls-prebuilt/releases/download/0.17.0%2Bhermetic.1/zls-x86_64-linux-0.17.0%2Bhermetic.1.tar.xz",
+              "mirrors": [],
+              "sha256": "957c2b9355ffbdab6990d67497e4c9efb9bfc01899fa8071ce020a63c3a6fe70",
+              "zls_version": "0.17.0+hermetic.1",
+              "platform": "x86_64-linux"
+            }
+          },
+          "zls_0.17.0_Phermetic.1_x86_64-macos": {
+            "repoRuleId": "@@rules_zig+//zig/zls/private/repo:zls_repository.bzl%zls_repository",
+            "attributes": {
+              "url": "https://github.com/hermeticbuild/zls-prebuilt/releases/download/0.17.0%2Bhermetic.1/zls-x86_64-macos-0.17.0%2Bhermetic.1.tar.xz",
+              "mirrors": [],
+              "sha256": "9653e9cea0125322d7675558e9e3137d73699aea5c1aa2a2674c8a356265212f",
+              "zls_version": "0.17.0+hermetic.1",
+              "platform": "x86_64-macos"
+            }
+          },
           "zls_toolchains": {
             "repoRuleId": "@@rules_zig+//zig/zls/private/repo:toolchains_repo.bzl%toolchains_repo",
             "attributes": {
-              "names": [],
-              "labels": [],
-              "zig_versions": [],
-              "exec_lengths": [],
-              "exec_constraints": []
+              "names": [
+                "0.17.0_Phermetic.1_for_0.17.1_aarch64-linux",
+                "0.17.0_Phermetic.1_for_0.17.1_aarch64-macos",
+                "0.17.0_Phermetic.1_for_0.17.1_x86_64-linux",
+                "0.17.0_Phermetic.1_for_0.17.1_x86_64-macos"
+              ],
+              "labels": [
+                "@zls_0.17.0_Phermetic.1_aarch64-linux//:zls_toolchain",
+                "@zls_0.17.0_Phermetic.1_aarch64-macos//:zls_toolchain",
+                "@zls_0.17.0_Phermetic.1_x86_64-linux//:zls_toolchain",
+                "@zls_0.17.0_Phermetic.1_x86_64-macos//:zls_toolchain"
+              ],
+              "zig_versions": [
+                "0.17.1",
+                "0.17.1",
+                "0.17.1",
+                "0.17.1"
+              ],
+              "exec_lengths": [
+                2,
+                2,
+                2,
+                2
+              ],
+              "exec_constraints": [
+                "@platforms//os:linux",
+                "@platforms//cpu:aarch64",
+                "@platforms//os:macos",
+                "@platforms//cpu:aarch64",
+                "@platforms//os:linux",
+                "@platforms//cpu:x86_64",
+                "@platforms//os:macos",
+                "@platforms//cpu:x86_64"
+              ]
             }
           }
         }

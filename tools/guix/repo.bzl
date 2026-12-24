@@ -20,13 +20,12 @@ def _guix_tools_repo_impl(rctx):
         if path:
             rctx.symlink(path, dst)
 
-    # Symlink directories (protocol XML trees, native library prefixes, sqlite amalgamation)
+    # Symlink directories (protocol XML trees, native library prefixes)
     dirs = [
         ("wayland_protocols", "wayland-protocols"),
         ("wlr_protocols", "wlr-protocols"),
         ("wayland_prefix", "wayland"),
         ("mesa_prefix", "mesa"),
-        ("sqlite_src", "sqlite_src"),
     ]
     for key, dst in dirs:
         path = data.get(key)
@@ -52,8 +51,6 @@ exports_files([
     "bin/glslangValidator",
     "bin/wayland-scanner",
     "bin/zig",
-    "sqlite_src/sqlite3.c",
-    "sqlite_src/sqlite3.h",
 ])
 
 filegroup(
@@ -64,14 +61,6 @@ filegroup(
 filegroup(
     name = "wlr_protocols",
     srcs = glob(["wlr-protocols/**/*.xml"]),
-)
-
-filegroup(
-    name = "sqlite_src_files",
-    srcs = [
-        "sqlite_src/sqlite3.c",
-        "sqlite_src/sqlite3.h",
-    ],
 )
 
 filegroup(

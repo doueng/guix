@@ -68,11 +68,13 @@ zig_configure_binary(
     name = "tern_raw_release",
     actual = ":tern_raw",
     mode = "release_safe",
+    tags = ["manual"],
 )
 
 snabb_image_binary(
     name = "tern_release",
     raw_binary = ":tern_raw_release",
+    tags = ["manual"],
 )
 
 zig_test(
