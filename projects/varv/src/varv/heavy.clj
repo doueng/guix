@@ -255,6 +255,22 @@
   [cmd & {:keys [dir]}]
   (boolean (and (string? cmd) (some (fn [{:keys [ws dir]}] (marked-self? dir (first ws))) (placed cmd dir)))))
 
+(defn- slot-commands
+  "The commands CMD, run in DIR, runs that may need a slot, scripts' included:
+  all but a check.sh that takes the slot itself and those that only print."
+  [cmd dir]
+  (->> (placed-in-scripts cmd dir #{})
+       (remove (fn [{:keys [ws dir]}] (marked-self? dir (first ws))))
+       (map :ws)
+       (remove prints-only?)))
+
+(defn- heavy-words?
+  "Whether the command of words WS needs the heavy slot: a heavy tool, or a
+  browser that does more than take a screenshot."
+  [ws]
+  (boolean (or (re-find heavy-re (str/join " " ws))
+               (and (re-find browser-re (first ws)) (not-any? #(re-find screenshot-re %) ws)))))
+
 (defn slot-kind
   "Which slot shell command CMD needs: :heavy for a test suite, a guix or make
   build, a model check, a browser session or an eval replay; :light for a
@@ -265,20 +281,16 @@
   runs with --max-jobs=0 and offloads every build to guix-builder
   (modules/engstrand/system/asahi.scm in ~/guix), outside the slot's cgroup, so
   holding the slot for one only made checks queue behind a remote build. guix
-  system and home builds keep it: they evaluate the whole configuration here.
+  system and home builds need it to evaluate the whole configuration here, and
+  give it back before they build when wrap-command can split them.
   A check.sh that carries self-marker, read from DIR or the directory a cd
   before it names, needs none from its caller: it takes the slot itself. The
   first 4 KB of a script file run with bash or sh count as commands too."
   [cmd & {:keys [dir]}]
   (when (string? cmd)
-    (let [cmds (->> (placed-in-scripts cmd dir #{})
-                    (remove (fn [{:keys [ws dir]}] (marked-self? dir (first ws))))
-                    (map :ws)
-                    (remove prints-only?))
-          browsers (filter #(re-find browser-re (first %)) cmds)]
-      (cond (some #(re-find heavy-re (str/join " " %)) cmds) :heavy
-            (some (fn [ws] (not-any? #(re-find screenshot-re %) ws)) browsers) :heavy
-            (seq browsers) :light))))
+    (let [cmds (slot-commands cmd dir)]
+      (cond (some heavy-words? cmds) :heavy
+            (some #(re-find browser-re (first %)) cmds) :light))))
 
 (defn heavy?
   "Whether shell command CMD, run in DIR, needs the heavy slot (see slot-kind)."
@@ -916,13 +928,49 @@
                   {:prefix (subs cmd 0 (:end w)) :inner inner :cd-dir cd-dir}))
               (recur (:end w)))))))))
 
+(defn- splittable-guix-build?
+  "Whether the words WS are a guix home or system build that can evaluate to a
+  derivation and build that apart: only options that shape the evaluation, since
+  others, such as --root or --keep-going, would be lost to the build."
+  [[tool what action & args]]
+  (and (= "guix" tool) (#{"home" "system"} what) (= "build" action)
+       (every? #(or (not (option? %)) (re-find #"^(-L|-e|--(load-path|expression)=.*|--save-provenance)$" %)) args)))
+
+(defn- only-guix-builds-heavy?
+  "Whether every heavy command of CMD, run in DIR, is a splittable guix home or
+  system build that CMD's own shell runs by the name guix, where a shell function
+  can stand in for it. One behind env, timeout or bash -c is not."
+  [cmd dir]
+  (let [guix-build? (fn [[tool what & more]] (and (= "guix" tool) (#{"home" "system"} what) (some #{"build"} more)))
+        own (filter guix-build? (segments cmd))
+        heavy (filter heavy-words? (slot-commands cmd dir))]
+    (and (seq own) (every? splittable-guix-build? own) (= own heavy))))
+
+(defn- build-outside-slot
+  "CMD with a guix function in front that runs each guix home or system build in
+  two steps: WRAPPED-EVAL, the slot's script around the command in
+  VARV_GUIX_EVAL, prints the derivation, and guix build then builds it with no
+  slot held."
+  [cmd wrapped-eval]
+  (str "guix() {\n"
+       "  case \"$1 $2\" in 'home build'|'system build') ;; *) command guix \"$@\"; return ;; esac\n"
+       "  local eval drv\n"
+       "  printf -v eval '%q ' guix \"$@\" -d\n"
+       "  drv=$(VARV_GUIX_EVAL=$eval bash -c " (q wrapped-eval) ") && command guix build \"$drv\"\n"
+       "}\n"
+       cmd))
+
 (defn wrap-command
   "Wrap CMD for slot KIND (or return CMD unchanged when KIND is nil), letting a
-  top-level `guix shell ... -- <heavy>` resolve its profile outside the lock."
-  [cmd kind & {:keys [dir] :as opts}]
+  top-level `guix shell ... -- <heavy>` resolve its profile outside the lock.
+  When guix home and system builds are all that is heavy in CMD, only their
+  evaluation holds the slot: the builds run on guix-builder, and guix offload can
+  wait there for as long as the machine is busy (T870). WHOLE? keeps all of CMD
+  in the slot."
+  [cmd kind & {:keys [dir whole?] :as opts}]
   (if (nil? kind)
     cmd
-    (let [opts (dissoc opts :dir)
+    (let [opts (dissoc opts :dir :whole?)
           lock (cond-> (or (:lock opts) (lock-file)) (= :light kind) light-lock-file)
           wrap-opts (mapcat identity (merge {:kind kind :note (wait-note lock kind)} opts))]
       (if-let [{:keys [prefix inner cd-dir]} (when (= :heavy kind) (split-guix-shell cmd))]
@@ -930,7 +978,10 @@
           (if (= :heavy (slot-kind inner :dir eff-dir))
             (str prefix " bash -c " (q (apply wrap inner wrap-opts)))
             (apply wrap cmd wrap-opts)))
-        (apply wrap cmd wrap-opts)))))
+        (if (and (= :heavy kind) (not whole?) (only-guix-builds-heavy? cmd dir))
+          ;; The comment is the label the queue shows.
+          (build-outside-slot cmd (apply wrap (str "# " (label cmd) "\neval \"$VARV_GUIX_EVAL\"") wrap-opts))
+          (apply wrap cmd wrap-opts))))))
 
 (defn command
   "CMD as it should run: wrapped in the slot slot-kind names, unless this
@@ -946,7 +997,7 @@
         held (or (held?) (and (= :light kind) (some? (sysenv/getenv light-held-var))))]
     (if (or (nil? kind) held)
       cmd
-      (apply wrap-command cmd kind (mapcat identity opts)))))
+      (apply wrap-command cmd kind (mapcat identity (assoc opts :whole? heavy))))))
 
 (defn reexec-held!
   "Unless this process already holds the slot, replace it with ARGV run in the

@@ -455,6 +455,79 @@
      :reach #{:past-one-page}
      :explain (fn [_] (dissoc @failures :at)))))
 
+(def ^:private gen-guix-line
+  "A command line around guix home and system builds: :line, whether it is
+  :split?, so only evaluations need the slot, and the :fail step of the stub
+  guix. A line is kept whole when one of its parts is another heavy command, or a
+  build the shell function cannot stand in for or would drop an option of."
+  (let [build (gen/let [what (gen/elements ["home" "system"])
+                        opts (gen/elements ["" "-L modules " "-L 'my modules' " "--load-path=m --save-provenance "])
+                        tail (gen/elements ["" " 2>&1" " | cat" " 2>/dev/null | tail -n 1"])]
+                (str "guix " what " build " opts what ".scm" tail))
+        light (gen/elements ["echo hi" "cd /" "set -o pipefail" "guix build hello" "guix describe" "echo 'guix home build'"])
+        whole (gen/elements ["env A=1 guix home build h.scm" "timeout 60 guix system build s.scm" "bash -c 'guix home build h.scm'"
+                             "guix home build --root=r h.scm" "guix system build -k s.scm" "guix system build -d s.scm"
+                             "guix system -L m build s.scm" "guix home build -n h.scm" "zig build test"])]
+    (gen/let [before (gen/vector (gen/one-of [build light]) 0 3)
+              always build
+              odd (gen/frequency [[2 (gen/return nil)] [1 whole]])
+              after (gen/vector (gen/one-of [build light]) 0 2)
+              joint (gen/elements ["; " " && " "\n"])
+              fail (gen/elements [:none :eval :build])]
+      {:line (str/join joint (concat before [always] (when odd [odd]) after)) :split? (nil? odd) :fail fail})))
+
+(defn- guix-line-faults
+  "What went wrong when LINE ran wrapped for the slot, against LINE run plain. The
+  stub guix evaluates with -d, builds a derivation, or does both, and notes at
+  each whether the slot was held, from the lock itself."
+  [{:keys [line split? fail]}]
+  (let [tmp (str (fs/create-temp-dir {:prefix "heavy-guix"}))
+        file #(str (fs/path tmp %))
+        lock (file "heavy.lock")
+        stub (fn [tool text]
+               (spit (file (str "bin/" tool)) (str "#!/usr/bin/env bash\n" text))
+               (fs/set-posix-file-permissions (file (str "bin/" tool)) "rwxr-xr-x"))
+        run (fn [script]
+              (spit (file "log") "")
+              (let [proc (p/process {:out :string :err :discard :dir tmp
+                                     :extra-env {"OBS_DIR" (file "obs") "FAIL" (name fail) "PATH" (str (file "bin") ":" (System/getenv "PATH"))}}
+                                    "bash" "-c" script)]
+                {:exit (exit-of proc) :out (:out @proc) :steps (set (map #(str/split % #" ") (fs/read-all-lines (file "log"))))}))]
+    (try
+      (fs/create-dirs (file "bin"))
+      (stub "zig" "echo zig\n")
+      (stub "guix" (str "note() { flock -n " lock " true && echo \"$1 free\" >> " (file "log") " || echo \"$1 held\" >> " (file "log") "; [ \"$FAIL\" != \"$1\" ] || exit 3; }\n"
+                        "name=$(printf '%s,' \"$@\" | tr ' /' '__'); name=${name%-d,}\n"
+                        "case \"$1 $2 $* \" in\n"
+                        "  'build '*.drv*) note build; basename \"$2\" .drv ;;\n"
+                        "  home*' build '*' -d '*|system*' build '*' -d '*) note eval; echo \"/gnu/store/$name.drv\" ;;\n"
+                        "  home*' build '*|system*' build '*) note eval; note build; echo \"$name\" ;;\n"
+                        "  *) echo \"$*\" ;;\n"
+                        "esac\n"))
+      (let [plain (run line)
+            slotted (run (heavy/wrap-command line :heavy :dir tmp :lock lock :who "W1" :requests (file "none")))
+            lanes (fn [step] (set (keep (fn [[s lane]] (when (= step s) lane)) (:steps slotted))))]
+        (props/reached! :built-outside (and split? (seq (lanes "build"))))
+        (props/reached! :kept-whole (and (not split?) (seq (:steps slotted))))
+        (props/reached! :evaluation-failed (and split? (= :eval fail)))
+        (props/reached! :build-failed (and split? (= :build fail) (seq (lanes "build"))))
+        (cond-> []
+          (not= (dissoc plain :steps) (dissoc slotted :steps)) (conj {:line line :plain plain :slotted slotted})
+          (contains? (lanes "eval") "free") (conj {:line line :evaluated-without-slot (:steps slotted)})
+          (contains? (lanes "build") (if split? "held" "free")) (conj {:line line :split? split? :built (:steps slotted)})))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest property-a-guix-home-or-system-build-holds-the-slot-only-to-evaluate
+  (let [failures (atom {})]
+    (props/check
+     "heavy guix evaluation" 60
+     (prop/for-all [c gen-guix-line]
+       (fault-free? failures #(guix-line-faults c)))
+     :full 200
+     :fast 60
+     :reach #{:built-outside :kept-whole :evaluation-failed :build-failed}
+     :explain (fn [_] (dissoc @failures :at)))))
+
 (def ^:private self-check
   "A check.sh that takes the slot itself, as varv's own does."
   (str "#!/bin/sh\n# varv-heavy: self\n"
