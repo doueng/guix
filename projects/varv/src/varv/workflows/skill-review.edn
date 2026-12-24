@@ -4,7 +4,7 @@
  :start :review
  :phases
  {:review
-  {:brief "Propose at most four skill edits from the open vents, as your brief says, raising one ask each; land only the ones the person accepts. proposals.md in the evidence directory lists every proposal, its evidence, expected effect, retirement condition and the person's answer. The check must pass on what you land."
+  {:brief "Propose at most four skill or prompt edits from the open vents, as your brief says, raising one ask each; land only the ones the person accepts. Never propose a prompt workaround for a bug in the harness's code: a recurring one becomes a follow-up whose :brief cites its vents. Close vents you verified fixed against jj log and the code, and duplicates. proposals.md in the evidence directory lists every proposal, its evidence, expected effect, retirement condition and the person's answer, then the follow-ups and closed vents. The check must pass on what you land."
    :principles ["guard-the-context-window" "subtract-before-you-add"]
    :gates [{:kind :artifact :path "proposals.md"}
            {:kind :command :cmd :check :expect :zero}]

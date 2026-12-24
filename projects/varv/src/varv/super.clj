@@ -481,15 +481,14 @@
     [(or id (name kind)) (when (= :worker kind) (get-in @(:state c) [:workers id :thread]))]))
 
 (defn- vent!
-  "Append PRINCIPAL's report TEXT to the vents log and return the entry, with its id."
-  [c principal text]
-  (let [text (str/trim (str text))
-        [from thread] (principal-name c principal)]
-    (when (str/blank? text) (throw (ex-info "super-vent! needs text" {:error :invalid :field :text})))
-    (let [entry (vents/append! (:dir c) (cond-> {:at (str (now-inst c)) :from from :text text} thread (assoc :thread thread)))]
-      ;; A new vent may make a skill review due.
-      (some-> (:wake c) wake/poke!)
-      entry)))
+  "Record PRINCIPAL's report ARGS (vents/report) and return its vent, a new one or
+  the open one it repeats."
+  [c principal args]
+  (let [[from thread] (principal-name c principal)
+        vent (vents/append! (:dir c) (cond-> (merge {:at (str (now-inst c)) :from from} (vents/report args)) thread (assoc :thread thread)))]
+    ;; A new vent may make a skill review due.
+    (some-> (:wake c) wake/poke!)
+    vent))
 
 (defn- read-command
   "Reads never write and need no command id."
@@ -765,7 +764,7 @@
                 {:ok (if (= :ask! command) (:result (run! c principal cmd)) (answer* c principal cmd))})
               :reply! {:ok (answer* c principal cmd)}
               :finish-worker! {:ok (finish* c principal cmd)}
-              :vent! {:ok (vent! c principal (:text args))}
+              :vent! {:ok (vent! c principal args)}
               :override-budget! {:ok (override-budget! c principal args)}
               :close-vent! {:ok (vents/close! (:dir c) (first (principal-name c principal)) args)}
               {:ok (:result (run! c principal cmd))})))))
@@ -1253,22 +1252,26 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   (let [st @state
         thread (or (some #(when (get-in st [:threads (:thread %)]) (:thread %)) (rseq (vec runs)))
                    (:result (run! c :owner {:id (str "skill-review-thread-" (new-id)) :command :thread! :args {:title skill-review/thread-title}})))
-        skills (skill-review/skills workflow/skills-dir)
+        skills (skill-review/all-skills workflow/skills-dir)
+        init (fs/path workflow/skills-dir ".." "config" "init.clj")
         uses (skill-review/usage conversations (map skill-review/usage-pattern skills) 30)
         brief (skill-review/brief limits {:vents vs :past (review-past @state thread)
+                                          :clauses (when (fs/exists? init) (skill-review/prompt-clauses (slurp (str init))))
                                           :skills (mapv #(assoc % :uses (get uses (skill-review/usage-pattern %))) skills)
                                           :conversation-of #(let [d (conversation/dir conversations (str "super-" %))]
                                                               (when (fs/exists? d) (str (fs/path d "messages.jsonl"))))})
         r (start-worker* c :owner {:id (str "skill-review-" (next-id c)) :command :start-worker!
                                    :args (cond-> {:thread thread :brief brief :project (:project limits) :workflow :skill-review}
                                            (:model limits) (assoc :model (:model limits)))})]
-    (skill-review/record! dir {:event "started" :worker (:id r) :thread thread})
+    (skill-review/record! dir (cond-> {:event "started" :at (str (now-inst c)) :worker (:id r) :thread thread}
+                                (skill-review/last-vent vs) (assoc :last-vent (skill-review/last-vent vs))))
     (println "varv super: started skill review" (:id r) "on" thread)))
 
 (defn review-pass!
   "Run the skill reviewer's part of a pass on C: end the live run's ledger
-  entry when its Worker finished, and cancel it when it is over its budget,
-  looking at most once a minute; else start a run when one is due and the
+  entry when its Worker finished, and cancel it when it is over its budget
+  (time stops counting once the person answered one of its asks), looking at
+  most once a minute; else start a run when one is due and the
   month's cap allows, or look again in an hour when the cap or a failed start
   stops it."
   [{:keys [dir state] :as c}]
@@ -1279,9 +1282,11 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
           (let [_ (reset! (:review-at c) (+ (now-ms c) 60000))
                 w (get-in @state [:workers worker])
                 spent (run-spend c w)
-                ended! #(skill-review/record! dir (assoc spent :event "ended" :worker worker :why %))]
+                ;; An ask is :sent once the person replies, and :answered once the Worker acts on it.
+                landing? (some #(and (= worker (:worker %)) (#{:sent :answered} (:state %))) (vals (:asks @state)))
+                ended! #(skill-review/record! dir (assoc spent :event "ended" :at (str (now-inst c)) :worker worker :why %))]
             (cond (or (nil? w) (#{:done :failed :cancelled} (:state w))) (ended! (name (or (:state w) :gone)))
-                  :else (when-let [why (skill-review/over-budget limits spent)]
+                  :else (when-let [why (skill-review/over-budget limits spent landing?)]
                           (try (run! c :owner {:id (str "skill-review-cancel-" worker) :command :cancel! :args {:thread thread :reason (str "skill review " why)}})
                                (reconcile! c) (settle! c)
                                (catch Exception e (binding [*out* *err*] (println "varv super: cancelling skill review" worker "failed:" (ex-message e)))))

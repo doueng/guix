@@ -3,8 +3,11 @@
   super-vent!, one JSON object a line in <dir>/vents.jsonl, and whether each is
   still open. A vent's id is v<n>, its line number, so entries written before
   ids existed keep theirs. Closing one appends to <dir>/vent-status.jsonl, and
-  the latest record for an id wins, so a closed vent can be reopened. Both files
-  sit outside the event log, so an older controller still folds the log."
+  the latest record for an id wins, so a closed vent can be reopened. A report
+  of a problem that already has an open vent is a sighting of it: a record in
+  the same file with :event \"sighting\", since a line in vents.jsonl would take
+  an id. Both files sit outside the event log, so an older controller still
+  folds the log."
   (:require [babashka.fs :as fs]
             [cheshire.core :as json]
             [clojure.string :as str]))
@@ -13,6 +16,17 @@
   "What a vent can be: open, addressed (by a skill, a prompt or a fix, named in
   :by), wontfix, or a duplicate (of another vent, named in :of)."
   #{"open" "addressed" "wontfix" "duplicate"})
+
+(def kinds
+  "What a vent may say it is about: a bug in the harness's code, a check that
+  fails at random, a rule or workflow that gets in the way, or a machine,
+  network or service outside the harness."
+  #{"harness-bug" "flake" "workflow-friction" "infra"})
+
+(def storm-ms
+  "How long after a vent was last seen a report with its :area and :kind counts
+  as the same outage."
+  7200000)
 
 (defn log-file [dir] (str (fs/path dir "vents.jsonl")))
 (defn status-file [dir] (str (fs/path dir "vent-status.jsonl")))
@@ -30,16 +44,23 @@
 
 (defn all
   "Every vent under DIR, oldest first, each with its :id and :status, and the
-  :by, :of, :link, :note, :closed-at and :closed-by of its latest status record."
+  :by, :of, :link, :note, :closed-at and :closed-by of its latest status
+  record. One reported again also has its :sightings, each {:at :from :thread
+  :text}, and :count, the reports in all."
   [dir]
-  (let [closes (reduce (fn [m r] (assoc m (:id r) r)) {} (read-jsonl (status-file dir)))]
+  (let [records (read-jsonl (status-file dir))
+        sighting? #(= "sighting" (:event %))
+        closes (into {} (comp (remove sighting?) (map (juxt :id identity))) records)
+        sightings (group-by :id (filter sighting? records))]
     ;; Ids count every line, so one that does not parse still keeps its number.
     (vec (keep-indexed (fn [i line]
                          (when-let [v (try (json/parse-string line true) (catch Exception _ nil))]
                            (let [id (or (:id v) (str "v" (inc i)))
                                  c (get closes id)]
                              (cond-> (assoc v :id id :status (or (:status c) "open"))
-                               c (merge (select-keys c [:by :of :link :note]) {:closed-at (:at c) :closed-by (:from c)})))))
+                               c (merge (select-keys c [:by :of :link :note]) {:closed-at (:at c) :closed-by (:from c)})
+                               (sightings id) (assoc :count (inc (count (sightings id)))
+                                                     :sightings (mapv #(dissoc % :id :event) (sightings id)))))))
                        (let [f (log-file dir)] (if (fs/exists? f) (remove str/blank? (str/split-lines (slurp f))) []))))))
 
 (defn listing
@@ -49,18 +70,57 @@
   (let [status (some-> status name)]
     (vec (take-last (or limit 20) (cond->> (all dir) status (filter #(= status (:status %))))))))
 
+(defn- refuse [message field]
+  (throw (ex-info message {:error :invalid :field field})))
+
+(defn report
+  "What super-vent!'s ARGS put in a vent: :text and, when given, :kind, :area
+  and :signature. Areas and signatures are lower-cased, so two Workers' spellings
+  of one meet."
+  [{:keys [text kind area signature]}]
+  (let [text (str/trim (str text))
+        word #(some-> (if (keyword? %) (subs (str %) 1) %) str str/trim str/lower-case not-empty)
+        kind (word kind)]
+    (when (str/blank? text) (refuse "super-vent! needs text" :text))
+    (when-not (or (nil? kind) (kinds kind)) (refuse (str "kind is one of " (str/join ", " (sort kinds))) :kind))
+    (into {:text text} (filter val) {:kind kind :area (word area) :signature (word signature)})))
+
+(defn- seen-within?
+  "Whether vent V was last reported at most MS before or after AT."
+  [v at ms]
+  (let [millis #(try (.toEpochMilli (java.time.Instant/parse (str %))) (catch Exception _ nil))
+        last-seen (millis (:at (or (peek (:sightings v)) v)))
+        at (millis at)]
+    (boolean (and last-seen at (<= (abs (- at last-seen)) ms)))))
+
+(defn same-problem
+  "The open vent of VENTS that ENTRY reports again, or nil: the newest with its
+  :signature, else the newest with its :area and :kind seen within STORM-MS.
+  Two different signatures say two problems, however alike the rest."
+  [vents {:keys [at kind area signature]}]
+  (let [open (reverse (filter #(= "open" (:status %)) vents))]
+    (or (when signature (first (filter #(= signature (:signature %)) open)))
+        (when (and kind area)
+          (first (filter #(and (= [kind area] [(:kind %) (:area %)])
+                               (or (nil? signature) (nil? (:signature %)))
+                               (seen-within? % at storm-ms))
+                         open))))))
+
 (defn append!
-  "Append ENTRY to DIR's vents log with the next id, and return it."
+  "Record ENTRY under DIR and return its vent: a new one with the next id, or
+  the open one it repeats (same-problem), with this sighting added."
   [dir entry]
   (locking lock
     (fs/create-dirs dir)
-    (let [f (log-file dir)
-          entry (assoc entry :id (str "v" (inc (line-count f))))]
-      (spit f (str (json/generate-string entry) "\n") :append true)
-      entry)))
-
-(defn- refuse [message field]
-  (throw (ex-info message {:error :invalid :field field})))
+    (if-let [{:keys [id]} (when (or (:signature entry) (:area entry)) (same-problem (all dir) entry))]
+      (do (spit (status-file dir)
+                (str (json/generate-string (merge {:id id :event "sighting"} (select-keys entry [:at :from :thread :text]))) "\n")
+                :append true)
+          (some #(when (= id (:id %)) %) (all dir)))
+      (let [f (log-file dir)
+            entry (assoc entry :id (str "v" (inc (line-count f))))]
+        (spit f (str (json/generate-string entry) "\n") :append true)
+        entry))))
 
 (defn close!
   "Record that vent ID now has STATUS, said by FROM, and return the vent.

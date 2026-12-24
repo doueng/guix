@@ -4,7 +4,7 @@
   them, proposes at most four skill edits as asks (each with its evidence, the
   effect it expects and when to retire it), and lands only the ones the person
   accepts. Unlike autolith's background reviewer it is bounded: each run has a
-  token and a wall-time budget, measured from its own transcript and enforced by
+  token and a model-time budget, measured from its own transcript and enforced by
   cancelling it, and the runs of a calendar month share a token cap. Tokens are
   token-equivalents as T416 priced the 5-hour window: fresh input 1, cache reads
   0.05, cache writes 2, output 5; one window holds about 22 million.
@@ -20,12 +20,13 @@
 (def defaults
   "The budget and cadence, which policy.edn's :skill-review overrides key by
   key. A run may spend :run-tokens (about 3% of a 5-hour window) and
-  :run-minutes of time in turns; the month's runs together :month-tokens
-  (about a fifth of one window). A run is due when a vent arrived since the
-  last one and either :every-hours passed or :after-vents new vents are open.
+  :run-minutes of model time; the month's runs together :month-tokens
+  (about a fifth of one window). A run is due when a vent arrived that the last
+  one's brief could not list and, counted from that run's end, either
+  :every-hours passed or :min-hours passed and :after-vents new vents are open.
   {:enabled false} turns the reviewer off."
   {:enabled true :run-tokens 600000 :run-minutes 20 :month-tokens 4000000
-   :every-hours 24 :after-vents 5 :max-proposals 4 :project "varv" :model nil})
+   :every-hours 24 :min-hours 12 :after-vents 5 :max-proposals 4 :project "varv" :model nil})
 
 (defn limits
   "DEFAULTS with POLICY's :skill-review over them."
@@ -44,8 +45,9 @@
     (spit (ledger-file dir) (str (json/generate-string (assoc event :at (or (:at event) (str (java.time.Instant/now))))) "\n") :append true)))
 
 (defn runs
-  "DIR's review runs, oldest first: {:worker :thread :started} and, once over,
-  :ended :tokens :active-ms :why."
+  "DIR's review runs, oldest first: {:worker :thread :started :last-vent} and,
+  once over, :ended :tokens :active-ms :why. Runs recorded before the ledger
+  kept :last-vent, the newest vent's id when they started, lack it."
   [dir]
   (let [f (ledger-file dir)
         events (if (fs/exists? f)
@@ -53,7 +55,8 @@
                  [])]
     (reduce (fn [acc {:keys [event worker at] :as e}]
               (case event
-                "started" (conj acc {:worker worker :thread (:thread e) :started at})
+                "started" (conj acc (cond-> {:worker worker :thread (:thread e) :started at}
+                                       (:last-vent e) (assoc :last-vent (:last-vent e))))
                 "ended" (mapv #(if (and (= worker (:worker %)) (not (:ended %)))
                                  (assoc % :ended at :tokens (:tokens e) :active-ms (:active-ms e) :why (:why e))
                                  %)
@@ -74,8 +77,9 @@
 
 (defn spend
   "What the runs.jsonl records in conversation DIRS add up to: :tokens, in
-  token-equivalents, and :active-ms, the time spent in model requests and tool
-  calls, which leaves out the time waiting for the person."
+  token-equivalents, and :active-ms, the time spent in model requests. Tool time
+  stays out: a job-wait or wf attest can sit in the heavy-job queue behind other
+  Workers for longer than the whole budget."
   [dirs]
   (reduce (fn [acc dir]
             (let [f (fs/path dir "runs.jsonl")]
@@ -84,17 +88,20 @@
                 (with-open [r (clojure.java.io/reader (str f))]
                   (reduce (fn [acc line]
                             (if-let [{:keys [kind usage ms]} (try (json/parse-string line true) (catch Exception _ nil))]
-                              (cond-> (update acc :active-ms + (if (#{"llm" "tool"} kind) (or ms 0) 0))
+                              (cond-> acc
+                                (= "llm" kind) (update :active-ms + (or ms 0))
                                 (and (= "llm" kind) usage) (update :tokens + (token-equivalents usage)))
                               acc))
                           acc (line-seq r))))))
           {:tokens 0 :active-ms 0} dirs))
 
 (defn over-budget
-  "Why a run that has spent SPEND is over LIMITS, or nil."
-  [{:keys [run-tokens run-minutes]} {:keys [tokens active-ms]}]
+  "Why a run that has spent SPEND is over LIMITS, or nil. LANDING? says the
+  person answered one of its asks: time then no longer counts, since cancelling
+  would throw away an edit they accepted. The token budget always holds."
+  [{:keys [run-tokens run-minutes]} {:keys [tokens active-ms]} landing?]
   (cond (> tokens run-tokens) (format "spent %d token-equivalents, over the run budget of %d" (long tokens) (long run-tokens))
-        (> active-ms (* 60000 run-minutes)) (format "worked %d minutes, over the run budget of %d" (quot (long active-ms) 60000) (long run-minutes))))
+        (and (not landing?) (> active-ms (* 60000 run-minutes))) (format "worked %d minutes, over the run budget of %d" (quot (long active-ms) 60000) (long run-minutes))))
 
 (defn- month-of [instant] (subs (str instant) 0 7))
 
@@ -105,18 +112,42 @@
   (reduce + 0 (for [r runs :when (= (month-of now) (some-> (:started r) month-of))]
                 (if (:ended r) (or (:tokens r) 0) (or live-tokens 0)))))
 
+(defn- vent-number [id] (some->> id str (re-matches #"v(\d{1,9})") second parse-long))
+
+(defn last-vent
+  "The id of the newest of VENTS, which a run's ledger entry keeps, or nil."
+  [vents]
+  (some->> (keep (comp vent-number :id) vents) seq (reduce max) (str "v")))
+
+(defn- fresh-since
+  "The open VENTS that came after RUN started, all of them without a RUN. Ids
+  order them, since a vent's clock and the ledger's may differ; a run without
+  :last-vent falls back on the times."
+  [run vents]
+  (let [mark (vent-number (:last-vent run))
+        started (some-> (:started run) java.time.Instant/parse)]
+    (filter (fn [{:keys [id at status]}]
+              (and (= "open" status)
+                   (cond (nil? run) true
+                         mark (> (or (vent-number id) 0) mark)
+                         :else (some-> at java.time.Instant/parse (.isAfter started)))))
+            vents)))
+
 (defn due
   "Whether to start a review at NOW (an Instant): {:start true :new n}, or
   {:blocked reason} when one would be due but the month's cap is spent, or nil.
-  VENTS are every vent with its :status, RUNS the ledger's runs."
-  [{:keys [every-hours after-vents run-tokens month-tokens] :as limits} runs vents now]
+  VENTS are every vent with its :status, RUNS the ledger's runs. The cadence
+  counts from the last run's end, so a run that waited a day for the person is
+  not followed by the next one a minute later."
+  [{:keys [every-hours min-hours after-vents run-tokens month-tokens] :as limits} runs vents now]
   (when (and (:enabled limits) (not (live-run runs)))
-    (let [last-start (some-> (last runs) :started java.time.Instant/parse)
-          fresh (filter #(and (= "open" (:status %))
-                              (or (nil? last-start) (some-> (:at %) java.time.Instant/parse (.isAfter last-start))))
-                        vents)
-          hours (when last-start (/ (- (.toEpochMilli ^java.time.Instant now) (.toEpochMilli last-start)) 3600000.0))]
-      (when (and (seq fresh) (or (nil? hours) (>= hours every-hours) (>= (count fresh) after-vents)))
+    (let [run (last runs)
+          ended (some-> (:ended run) java.time.Instant/parse)
+          fresh (fresh-since run vents)
+          hours (when ended (/ (- (.toEpochMilli ^java.time.Instant now) (.toEpochMilli ended)) 3600000.0))]
+      (when (and (seq fresh)
+                 (or (nil? hours)
+                     (and (>= hours min-hours) (or (>= hours every-hours) (>= (count fresh) after-vents)))))
         (if (> (+ (month-spent runs now nil) run-tokens) month-tokens)
           {:blocked (format "the month's runs spent %d of %d token-equivalents" (long (month-spent runs now nil)) (long month-tokens))}
           {:start true :new (count fresh)})))))
@@ -163,6 +194,29 @@
              :let [fm (frontmatter (slurp f))]]
          (assoc (select-keys fm [:name :description :created-because :retire-when]) :path f))))
 
+(defn all-skills
+  "The skills in OWN, varv's skills directory, then the other skills of the
+  monorepo OWN sits in, marked :read-only: the reviewer should know of them, but
+  their edits belong to whoever keeps them."
+  [own]
+  (let [root (fs/path own ".." ".." "..")]
+    (into (skills own)
+          (for [dir [".agents/skills" "desktop/pi/agent/skills"]
+                s (skills (str (fs/normalize (fs/path root dir))))]
+            (assoc s :read-only true)))))
+
+(defn prompt-clauses
+  "The temporary clauses in init.clj's TEXT, each {:line :clause :retire-when}:
+  a comment line `; retire-when: <condition>` covers the code line below it."
+  [text]
+  (loop [[[n line] & more] (map-indexed vector (str/split-lines (str text))) condition nil acc []]
+    (let [[_ found] (some->> line (re-matches #"\s*;+\s*retire-when:\s*(.*\S)\s*"))]
+      (cond (nil? line) acc
+            found (recur more found acc)
+            (and condition (not (re-matches #"\s*(;.*)?" line)))
+            (recur more nil (conj acc {:line (inc n) :clause (str/trim line) :retire-when condition}))
+            :else (recur more condition acc)))))
+
 (defn usage-pattern
   "What a transcript that read SKILL contains: its path from skills/ on, so a
   read of any checkout's copy counts."
@@ -191,39 +245,56 @@
 (def ^:private instructions
   "What the review Worker does, as a format string: the cap, the token and
   minute budgets, and the cap again."
-  "You are the skill reviewer (T497). Turn recurring friction from the open vents into maintained skills in this repository: skills/<name>/SKILL.md, or the Router and Worker prompts in config/init.clj. Propose at most %d edits this run, new skills, edits to existing ones, or retiring a skill whose retirement condition is met or that went unused; fewer is fine and none is a valid outcome.
+  "You are the skill reviewer (T497). Turn recurring friction from the open vents into maintained skills: projects/varv/skills/<name>/SKILL.md, or the Router and Worker prompts in projects/varv/config/init.clj. Edit them in your workspace; on master they are /home/engstrand/guix/projects/varv/skills/<name>/SKILL.md and /home/engstrand/guix/projects/varv/config/init.clj. Propose at most %d edits this run: new skills, edits to existing ones, or retiring a skill or prompt clause whose retirement condition is met or that went unused; fewer is fine and none is a valid outcome.
 
-Budget: %d token-equivalents and %d minutes of work. The controller cancels this run when it goes over, so read only the transcript parts you need (grep them; do not read whole files).
+Budget: %d token-equivalents and %d minutes of model time; waiting for a check costs nothing. The controller cancels this run when it goes over, so read only the transcript parts you need (grep them; do not read whole files).
 
 Steps:
-1. Group the open vents below by cause. Read the transcripts named, only around the vent. Skip one-off outages and things a code fix should solve; say so in proposals.md.
-2. For each proposal write the full new or changed text to proposal-<n>.md in your evidence directory, and list them in proposals.md there. A new or edited SKILL.md carries in its header `created-because:` (the vents and sessions behind it, in a line) and `retire-when:` (an observable condition, such as \"no vent about X for 30 days\" or \"varv does Y itself\").
-3. Raise one ask per proposal, not stopped except the last:
+1. Group the open vents below by cause and settle the ones that need no edit, so the next run does not read them again:
+   - Already fixed: find the change in jj log and confirm in the current code that it covers the vent, then (super-close-vent! \"v3\" \"addressed\" :by \"T34 <jj change id>\" :note \"<what you checked>\"). A guess is not enough; leave it open when unsure.
+   - The same problem as another vent: (super-close-vent! \"v9\" \"duplicate\" :of \"v3\"), keeping the one with the best evidence.
+   - wontfix is the person's call.
+   Read the transcripts named, only around the vent.
+2. Decide what each remaining cause is. A skill or prompt edit is for judgment an agent lacks. A bug in the harness's code (varv, wf, the heavy slot, a flaky check) is never one: do not propose a workaround for it, in super-helpers or anywhere else. When it recurs, file one :low or :medium follow-up per cause, whose :brief says what to fix and cites the vent ids (v3, v9), since the Worker that fixes it cannot land before it closes the vents its brief cites. Check (super-followups) first, so no bug is filed twice. Skip one-off outages. Say in proposals.md where each cause went.
+3. For each proposal write the full new or changed text to proposal-<n>.md in your evidence directory, and list them in proposals.md there. A new or edited SKILL.md carries in its header `created-because:` (the vents and sessions behind it, in a line) and `retire-when:` (an observable condition, such as \"no vent about X for 30 days\" or \"varv does Y itself\"). A temporary prompt clause gets a comment line `; retire-when: <condition>` above it.
+4. Raise one ask per proposal, not stopped except the last:
    (super-ask! {:kind :question :text \"Skill <name>: <one line>\" :options [{:id \"accept\" :label \"Accept\"} {:id \"defer\" :label \"Defer\"} {:id \"dismiss\" :label \"Dismiss\"}] :recommended \"accept\" :evidence \"<evidence dir>/proposal-<n>.md\" :details \"Evidence: vents v3, v9; sessions super-W685 ...\\nEffect: ...\\nRetire when: ...\"})
    The controller refuses an ask without those three lines or options, and any past the %dth.
-4. Land only what the person accepts: apply it, run the check, commit, then close the vents it addresses with (super-close-vent! \"v3\" \"addressed\" :by \"skill <name>\" :link \"<commit>\"). Leave deferred ones' vents open. Close a vent as wontfix or duplicate only when the person's reply says so. Then `wf attest` and (super-done! {:followups [...]}), with a follow-up for each change the person deferred (its :brief the change, its :why the vents), or []. If nothing was accepted, finish the same way with no change.")
+5. Land only what the person accepts: apply it, run the check, commit, then close the vents it addresses with (super-close-vent! \"v3\" \"addressed\" :by \"skill <name>\" :link \"<commit>\"). Leave deferred ones' vents open. Then `wf attest` and (super-done! {:followups [...]}), with the harness bugs of step 2 and each change the person deferred (its :brief the change, its :why the vents), or []. If nothing was accepted, finish the same way with no change.")
 
-(defn- vent-line [conversation-of {:keys [id at from thread text]}]
+(defn- vent-line [conversation-of {:keys [id at from thread text kind area sightings] n :count}]
   (let [conv (some-> from conversation-of)]
-    (str "- " id " " (clip (subs (str at) 0 (min 10 (count (str at)))) 10) " " from (when thread (str " (" thread ")")) ": " (clip text 500)
+    (str "- " id " " (clip (subs (str at) 0 (min 10 (count (str at)))) 10) " " from (when thread (str " (" thread ")"))
+         (when (or kind area) (str " [" (str/join " " (remove nil? [kind area])) "]"))
+         (when (seq sightings) (str " seen " n " times, last " (:at (peek (vec sightings)))))
+         ": " (clip text 500)
          (when conv (str "\n  transcript: " conv)))))
 
-(defn- skill-line [{:keys [name path created-because retire-when uses]}]
+(defn- skill-line [{:keys [name path created-because retire-when uses read-only]}]
   (str "- " name " " path " uses: " (if uses uses "unknown")
-       "\n  created because: " (or created-because "not recorded")
-       "\n  retire when: " (or retire-when "not recorded")))
+       (when-not read-only
+         (str "\n  created because: " (or created-because "not recorded")
+              "\n  retire when: " (or retire-when "not recorded")))))
+
+(defn- section [title lines]
+  (str "\n\n" title ":\n" (if (seq lines) (str/join "\n" lines) "(none)")))
 
 (defn brief
   "The review Worker's brief: the budget, the open VENTS (newest MAX-VENTS),
   where their sessions' transcripts are (CONVERSATION-OF a Worker id, or nil),
-  SKILLS with their usage, and PAST proposals with the person's answers."
-  [{:keys [max-proposals run-tokens run-minutes]} {:keys [vents skills past conversation-of max-vents usage-days]}]
+  SKILLS with their usage, CLAUSES of the prompts that name when they can go
+  (prompt-clauses), and PAST proposals with the person's answers."
+  [{:keys [max-proposals run-tokens run-minutes]} {:keys [vents skills clauses past conversation-of max-vents usage-days]}]
   (let [open (take-last (or max-vents 40) (filter #(= "open" (:status %)) vents))]
     (str (format instructions max-proposals (long run-tokens) (long run-minutes) max-proposals)
-         "\n\nOpen vents (" (count open) "):\n"
-         (str/join "\n" (map #(vent-line conversation-of %) open))
-         "\n\nSkills in this repository (uses: conversations in the last " (or usage-days 30) " days that read it):\n"
-         (if (seq skills) (str/join "\n" (map skill-line skills)) "(none)")
+         (section (str "Open vents (" (count open) ")") (map #(vent-line conversation-of %) open))
+         (section (str "varv's skills (uses: conversations in the last " (or usage-days 30) " days that read it)")
+                  (map skill-line (remove :read-only skills)))
+         (section "Other skills in the monorepo, read-only (do not edit them or repeat what they say; when one is wrong, file a follow-up)"
+                  (map skill-line (filter :read-only skills)))
+         (section "Temporary prompt clauses in projects/varv/config/init.clj"
+                  (for [{:keys [line clause retire-when]} clauses]
+                    (str "- line " line ": " (clip clause 160) "\n  retire when: " retire-when)))
          (when (seq past)
            (str "\n\nEarlier proposals and the person's answers (do not raise a dismissed one again without new evidence):\n"
                 (str/join "\n" (for [{:keys [text answer]} past] (str "- " text " -> " (or answer "unanswered")))))))))

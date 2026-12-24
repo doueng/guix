@@ -15,8 +15,8 @@
    'super-projects {:command :projects :doc "The repositories Workers start in, by name: {:repo :check :about}."}
    'super-vents {:command :vents :map #{:limit :status}
                  :doc "The latest harness problems Workers and the Router reported with super-vent!, oldest first, each with its :id and :status; {:limit n}, default 20, and {:status \"open\"} for only the open ones."}
-   'super-vent! {:command :vent! :args [:text]
-                 :doc "Report a problem with the harness itself, not the task: a held slot, a tool that misbehaves, a rule that got in the way. It goes to a log the person reviews (super-vents) and does not stop you."}
+   'super-vent! {:command :vent! :args [:text] :options #{:kind :area :signature}
+                 :doc "Report a problem with the harness itself, not the task: a held slot, a tool that misbehaves, a rule that got in the way. It goes to a log the person reviews (super-vents) and does not stop you. Optional: :kind (:harness-bug, :flake, :workflow-friction or :infra), :area, a short name such as \"heavy-slot\", and :signature, a key for this very problem such as \"lsp-test/jumpOk\". A report with an open vent's :signature, or its :area and :kind within 2 hours, is added to that vent as a sighting, and that vent is returned."}
    'super-close-vent! {:command :close-vent! :args [:id :status] :options #{:by :of :link :note}
                        :doc "Close vent ID (v12) with STATUS: \"addressed\" with :by what resolved it (\"skill property-tests\", a commit), \"wontfix\", \"duplicate\" with :of the other vent's id, or \"open\" to reopen it or, with a :note, to say why your change leaves it open. :link (a path or URL) and :note are otherwise optional. A Worker's super-done! is refused while its brief cites open vents it has not settled either way."}
    'super-thread {:command :thread :args [:id] :doc "Thread ID with its asks, replies, Workers and follow-ups: a map, or nil for an unknown id. The way to look at one thread rather than listing them all."}
