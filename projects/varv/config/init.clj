@@ -249,7 +249,7 @@ Prefer these helpers to shell commands for files: their output is capped and pag
             [quint.core :as quint]
             [varv.env :refer [jev-classify-task]]
             [varv.explainer :as explainer]
-            [varv.tools :refer [delegate clip slice read-lines history write! edit! job job-file job-status job-wait job-kill!
+            [varv.tools :refer [delegate clip slice read-lines history write! edit! job job-file job-status job-wait job-yield! job-kill!
                                 jobs pwd sh $ grep ls shot-dir shot explainer! image! look]]))
 
 (defn- super-call! [command args]

@@ -14,7 +14,7 @@ Default to the current session. Work from primary sources, not memory of the con
 
 1. **Transcript.** The session file is the newest `.jsonl` in `~/.pi/agent/sessions/--<cwd>--/`, where `<cwd>` drops its leading `/` and replaces each remaining `/` with `-`. For `~/guix` that is `--home-engstrand-guix--`. `(await (fs/list {:path dir :sort "modified" :limit 1}))` returns it. Read it with `fs/read-jsonl`, project `type`, `message.role`, `message.content`, `message.isError` and `message.toolName`, and follow `:next_cursor` to the end. The projection shape is in the structured JSON section of `~/projects/pi-sci/domain-commands.md`. In SCI, extract each codemode `:code`, every error result, and every user correction.
 2. **Metrics.** Run `node ~/projects/pi-sci/scripts/session-metrics.mjs <session.jsonl>`. It counts bash escapes, validation errors, parse errors and truncation.
-3. **Vent log.** Read `VENT.md` in the workspace. A candidate that repeats an entry ranks higher. A recurrence of an entry marked resolved is a regression.
+3. **Vent log.** Read the central vent log with `varv super vents` (backed by `~/.local/share/bbh/super/vents.jsonl` and `vent-status.jsonl`), plus the fallback `VENT.md` in the workspace. A candidate that repeats an entry ranks higher. A recurrence of an entry marked resolved is a regression.
 
 ## Find candidates
 
