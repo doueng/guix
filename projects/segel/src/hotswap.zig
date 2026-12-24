@@ -9,8 +9,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const linux = std.os.linux;
-const ui_motion_malm = @import("render/ui_motion_malm.zig");
-const ui_motion_ease = @import("render/ui_motion_ease.zig");
+const ui_motion_malm = @import("ui_motion_malm");
+const ui_motion_ease = @import("ui_motion_ease");
 
 pub const MalmModuleHeader = ui_motion_malm.MalmModuleHeader;
 pub const UiMotionVTable = ui_motion_malm.UiMotionVTable;

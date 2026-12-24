@@ -17,8 +17,8 @@
 const std = @import("std");
 const sys = @import("sys");
 const posix = std.posix;
-const limits = @import("../limits.zig");
-const core = @import("ipc_core_malm.zig");
+const limits = @import("limits");
+const core = @import("ipc_core_malm");
 
 const alloc = if (@import("builtin").link_libc) std.heap.c_allocator else std.heap.page_allocator;
 

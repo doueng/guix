@@ -12,7 +12,7 @@
 //!   5. Global binding table (supports press, hold, locked, repeating)
 //!   6. Forward raw key to focused Wayland client
 const std = @import("std");
-const limits = @import("../limits.zig");
+const limits = @import("limits");
 
 /// Evdev key codes the router pairs presses and releases for (KEY_MAX is 0x2ff).
 const keys_tracked: usize = 768;

@@ -7,7 +7,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const egl = @import("egl_gles.zig");
-const clip = @import("../render/clip_malm.zig");
+const clip = @import("clip_malm");
 const plane = @import("../render/plane.zig");
 
 // Linux DRM ioctl command numbers (aarch64/generic _IO/_IOW/_IOR/_IOWR 'd')

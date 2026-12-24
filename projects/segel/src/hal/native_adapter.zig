@@ -11,7 +11,7 @@
 const std = @import("std");
 const sys = @import("sys");
 const linux = std.os.linux;
-const limits = @import("../limits.zig");
+const limits = @import("limits");
 const types = @import("types.zig");
 const router_mod = @import("../input/router.zig");
 const scene_mod = @import("../render/scene.zig");
@@ -28,7 +28,7 @@ const dbus_mod = @import("../bridge/dbus.zig");
 const greetd_mod = @import("../bridge/greetd.zig");
 const touchpad_mod = @import("../input/touchpad.zig");
 const evdev = @import("../input/evdev.zig");
-const keymap = @import("../input/keymap_malm.zig");
+const keymap = @import("keymap_malm");
 const nc_mod = @import("native_compositor.zig");
 const dl = @import("../native/draw_list.zig");
 const annotations_mod = @import("../render/annotations.zig");

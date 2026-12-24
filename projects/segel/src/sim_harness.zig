@@ -24,7 +24,7 @@
 const std = @import("std");
 const sim = @import("sim");
 const sys = @import("sys");
-const limits = @import("limits.zig");
+const limits = @import("limits");
 const scene_mod = @import("render/scene.zig");
 const roder_mod = @import("hal/roder.zig");
 const ipc_mod = @import("bridge/ipc.zig");
@@ -34,7 +34,7 @@ const sim_options = @import("sim_options");
 
 const na = @import("hal/native_adapter.zig");
 const wls = @import("native/wl_server.zig");
-const wire = @import("native/wl_wire_malm.zig");
+const wire = @import("wl_wire_malm");
 const sgtg2 = @import("sgtg2");
 const linux = std.os.linux;
 

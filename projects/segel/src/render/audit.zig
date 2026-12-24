@@ -12,7 +12,7 @@
 const std = @import("std");
 const sys = @import("sys");
 const scene_mod = @import("scene.zig");
-const core = @import("audit_core_malm.zig");
+const core = @import("audit_core_malm");
 
 pub const MAX_TRACKED_WINS = core.MAX_TRACKED_WINS;
 

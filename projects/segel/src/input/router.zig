@@ -6,8 +6,8 @@
 //! check.sh fails when the two disagree. input/router_ref.zig keeps the
 //! hand-written Zig it replaced, the oracle of tests.zig's differential test.
 const std = @import("std");
-const limits = @import("../limits.zig");
-const m = @import("router_malm.zig");
+const limits = @import("limits");
+const m = @import("router_malm");
 
 pub const Mod = struct {
     pub const shift: u8 = m.mod_shift;

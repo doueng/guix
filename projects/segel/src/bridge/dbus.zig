@@ -5,7 +5,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
-const wire = @import("dbus_wire_malm.zig");
+const wire = @import("dbus_wire_malm");
 
 pub const Notification = struct {
     id: u32 = 0,

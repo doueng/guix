@@ -15,9 +15,9 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const options = @import("native_options");
-const shaders = @import("../render/shaders_malm.zig");
+const shaders = @import("shaders_malm");
 /// Only its GLSL strings: the Liquid Glass shaders.
-const glass_glsl = @import("../render/glass_malm.zig");
+const glass_glsl = @import("glass_malm");
 const dl = @import("draw_list.zig");
 const font = @import("../render/font.zig");
 

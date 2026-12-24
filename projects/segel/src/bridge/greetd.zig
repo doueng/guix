@@ -13,7 +13,7 @@
 const std = @import("std");
 const sys = @import("sys");
 const posix = std.posix;
-const ipc_core = @import("ipc_core_malm.zig");
+const ipc_core = @import("ipc_core_malm");
 
 pub const Reply = struct {
     pub const Kind = enum(u8) { success, @"error", auth_message, lost };

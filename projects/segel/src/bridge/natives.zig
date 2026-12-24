@@ -14,7 +14,7 @@ const api = snabb.api;
 const Value = api.value.Value;
 const E = api.err.Error;
 
-const limits = @import("../limits.zig");
+const limits = @import("limits");
 const paths = @import("../paths.zig");
 const comp_mod = @import("../hal/native_adapter.zig");
 const hal = @import("../hal/types.zig");
@@ -26,7 +26,7 @@ const ui_mod = @import("../render/ui.zig");
 const annotations_mod = @import("../render/annotations.zig");
 const db_mod = @import("db.zig");
 const greetd_mod = @import("greetd.zig");
-const codecs = @import("codecs_malm.zig");
+const codecs = @import("codecs_malm");
 const hotswap = @import("../hotswap.zig");
 
 var comp_bytes: [@sizeOf(comp_mod.Compositor)]u8 align(@alignOf(comp_mod.Compositor)) = @splat(0);

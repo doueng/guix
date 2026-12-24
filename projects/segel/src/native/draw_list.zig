@@ -12,12 +12,12 @@ const sgtg2_core = @import("../render/sgtg2_core.zig");
 const font = @import("../render/font.zig");
 const ui = @import("../render/ui.zig");
 const annotations = @import("../render/annotations.zig");
-const geo = @import("../render/scene_malm.zig");
-const limits = @import("../limits.zig");
-const math = @import("draw_list_math_malm.zig");
+const geo = @import("scene_malm");
+const limits = @import("limits");
+const math = @import("draw_list_math_malm");
 // The ^:dual sd_round_box the GLES shaders also compile, so the SoftRaster
 // edge and the GPU edge stay one function.
-const shaders = @import("../render/shaders_malm.zig");
+const shaders = @import("shaders_malm");
 pub const cursor_atlas = @import("cursor_atlas.zig");
 
 /// Liquid Glass look (render/scene.malm).

@@ -1,6 +1,6 @@
 const std = @import("std");
 const sys = @import("sys");
-const limits = @import("limits.zig");
+const limits = @import("limits");
 const router_mod = @import("input/router.zig");
 const ui_mod = @import("render/ui.zig");
 const scene_mod = @import("render/scene.zig");
@@ -519,7 +519,7 @@ test "tab pills ease through the ui-motion HotSlot: a swapped-in ease moves them
     // sit on their new places from the first frame (static would still show
     // the old ones); C's frames equal A's, its slot rolls back once.
     const hotswap = @import("hotswap.zig");
-    const um = @import("render/ui_motion_malm.zig");
+    const um = @import("ui_motion_malm");
     const cfg = TestCfg.init("ui-motion-hotslot", "SEGEL_MOTION_SEED", 0x693e, "SEGEL_MOTION_CASES", 150);
     var prng = std.Random.DefaultPrng.init(cfg.seed);
     const rnd = prng.random();
@@ -2095,7 +2095,7 @@ test "Malm-generated pill motion (Rect, spring, ease) is the hand-written Zig's,
     // overshoot near 0.42) or [-0.5, 1.5]. Every result is compared by its
     // bits; the reach counts show both sides of each branch were taken.
     const ref = @import("render/ui_motion_ref.zig");
-    const got = @import("render/ui_motion_malm.zig");
+    const got = @import("ui_motion_malm");
     const cfg = TestCfg.init("ui-motion-diff", "SEGEL_MOTION_SEED", 0x5e9e1503, "SEGEL_MOTION_CASES", 4000);
     const seed: u64 = cfg.seed;
     var prng = std.Random.DefaultPrng.init(seed);
@@ -2166,7 +2166,7 @@ test "Malm-generated scene geometry is the hand-written Zig's, bit for bit" {
     // big for i32) are skipped by a guard, the same on both sides. Every
     // float result is compared by its bits.
     const ref = @import("render/scene_ref.zig");
-    const got = @import("render/scene_malm.zig");
+    const got = @import("scene_malm");
     const cfg = TestCfg.init("scene-diff", "SEGEL_SCENE_SEED", 0x5ce7e503, "SEGEL_SCENE_CASES", 20000);
     const seed: u64 = cfg.seed;
     var prng = std.Random.DefaultPrng.init(seed);
@@ -3811,7 +3811,7 @@ test "PBT: Presence (>8 outputs), Plane (insideRim negative scale, cropToOutput,
 }
 
 test "Pure Zig/Malm D-Bus wire framing bounds and alignment" {
-    const dw = @import("bridge/dbus_wire_malm.zig");
+    const dw = @import("dbus_wire_malm");
     try std.testing.expectEqual(@as(usize, 0), dw.align4(0));
     try std.testing.expectEqual(@as(usize, 4), dw.align4(1));
     try std.testing.expectEqual(@as(usize, 8), dw.align8(5));
@@ -3929,7 +3929,7 @@ test "Pure Zig/Malm TrueType rasterizer, GSUB emoji shaper, and CBDT PNG colour 
 
 test "Direct M1 evdev Force Touch trackpad, palm rejection, gestures, and Malm keymap" {
     const evdev = @import("input/evdev.zig");
-    const km = @import("input/keymap_malm.zig");
+    const km = @import("keymap_malm");
     const tp_mod = @import("input/touchpad.zig");
 
     var dev: evdev.EvdevDevice = .{
@@ -4001,7 +4001,7 @@ test "Native Wayland XML scanner, live socketpair Wayland server + SCM_RIGHTS, A
     const drm_dcp = @import("native/drm_dcp.zig");
     const session = @import("native/session.zig");
     const plane = @import("render/plane.zig");
-    const clip = @import("render/clip_malm.zig");
+    const clip = @import("clip_malm");
     const linux = std.os.linux;
 
     // 1. Parse real wlr-layer-shell XML protocol and emit Zig bindings
@@ -4304,7 +4304,7 @@ test "evdev SE keymap completeness and multi-device EvdevManager epoll + hotplug
 test "E2E NativeCompositor: Wayland SHM/xdg/popup/layer/clipboard/dmabuf/screencopy, evdev, SGTG v2 FdWatcher, seatd VT switch, Phoenix roundtrip" {
     const native_comp = @import("hal/native_compositor.zig");
     const wl_server = @import("native/wl_server.zig");
-    const wl_wire = @import("native/wl_wire_malm.zig");
+    const wl_wire = @import("wl_wire_malm");
     const session = @import("native/session.zig");
     const evdev = @import("input/evdev.zig");
     const sgtg2 = @import("sgtg2");
@@ -5252,7 +5252,7 @@ test "a Wayland client's pid is the process that connected, and the focused clie
 
 const WlT = struct {
     const wl_server = @import("native/wl_server.zig");
-    const wl_wire = @import("native/wl_wire_malm.zig");
+    const wl_wire = @import("wl_wire_malm");
     const linux = std.os.linux;
     const W = wl_server.WlWriter;
 
@@ -7938,7 +7938,7 @@ test "NativeCompositor: evdev O_NONBLOCK, startup scan, netlink add/remove hotpl
     const native_comp = @import("hal/native_compositor.zig");
     const evdev = @import("input/evdev.zig");
     const session = @import("native/session.zig");
-    const dbus_wire = @import("bridge/dbus_wire_malm.zig");
+    const dbus_wire = @import("dbus_wire_malm");
     const linux = std.os.linux;
     const gpa = std.testing.allocator;
 
@@ -8508,7 +8508,7 @@ test "macOS cursor Phase 2: Retina SDF atlas polarity/shadow, all 34 shapes, Sof
 }
 
 test "macOS physics Phase 3: C-inf S-curve pointer accel, velocity smoother, scroll accel, dominant-axis rail + breakout, pinch rotation" {
-    const gesture = @import("input/gesture_malm.zig");
+    const gesture = @import("gesture_malm");
     const evdev = @import("input/evdev.zig");
 
     // 1. Pointer accel curve: strictly monotonic, precise at low speed, fast ballistic flick at high speed

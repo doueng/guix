@@ -1,6 +1,6 @@
 ;; segel's limits, in Malm (T503): malm emit-module writes src/limits.zig
 ;; from this file (build.zig malm_modules; check.sh gate 1a holds the two
-;; together), so every @import("limits.zig") is unchanged. src/limits_ref.zig
+;; together), which Zig imports as the module limits. src/limits_ref.zig
 ;; keeps the hand-written Zig this replaced, the oracle of tests.zig's
 ;; differential test (every constant: name, type and value).
 ;;

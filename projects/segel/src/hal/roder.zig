@@ -1,6 +1,6 @@
 //! Direct non-blocking client for roder (/run/roder.sock).
 //! Migrated to Malm (src/hal/roder.malm -> roder_malm.zig).
-const m = @import("roder_malm.zig");
+const m = @import("roder_malm");
 const types = @import("types.zig");
 const paths = @import("../paths.zig");
 

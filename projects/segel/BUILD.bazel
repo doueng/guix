@@ -6,7 +6,7 @@ load("@llvm//rules/experimental:llvm_fdo_binary.bzl", "llvm_fdo_binary")
 load("@llvm//rules/experimental:llvm_workload.bzl", "llvm_workload")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_configure_test", "zig_library", "zig_test")
-load("//tools/malm:defs.bzl", "malm_emit", "malm_library", "malm_quint_test", "malm_verify_test")
+load("//tools/malm:defs.bzl", "malm_library", "malm_zig_module")
 load("//tools/quint:defs.bzl", "quint_itf_traces", "quint_test")
 load("//tools/snabb:defs.bzl", "snabb_image_binary", "snabb_library", "snabb_test")
 load("//tools/wayland:defs.bzl", "wayland_client_binary", "wayland_protocol")
@@ -17,82 +17,118 @@ package(default_visibility = ["//visibility:public"])
 # 1. All 26 Malm modules (emitted fresh + Z3 verified + router Quint proof)
 # ---------------------------------------------------------------------------
 
+# (name, source, verify, quint). Zig imports each as <name>_malm, except limits.
 SEGEL_MALM_MODULES = [
-    ("limits", "src/limits.malm", "staged/limits.zig", False, False),
-    ("ring", "src/ring.malm", "staged/ring_malm.zig", False, False),
-    ("clip", "src/render/clip.malm", "staged/render/clip_malm.zig", True, False),
-    ("touchpad", "src/input/touchpad.malm", "staged/input/touchpad_malm.zig", True, False),
-    ("gesture", "src/input/gesture.malm", "staged/input/gesture_malm.zig", False, False),
-    ("keymap", "src/input/keymap.malm", "staged/input/keymap_malm.zig", True, False),
-    ("router", "src/input/router.malm", "staged/input/router_malm.zig", True, True),
-    ("presence", "src/hal/presence.malm", "staged/hal/presence_malm.zig", True, False),
-    ("roder", "src/hal/roder.malm", "staged/hal/roder_malm.zig", True, False),
-    ("ui_motion", "src/render/ui_motion.malm", "staged/render/ui_motion_malm.zig", True, False),
-    ("scene", "src/render/scene.malm", "staged/render/scene_malm.zig", True, False),
-    ("plane", "src/render/plane.malm", "staged/render/plane_malm.zig", True, False),
-    ("ui", "src/render/ui.malm", "staged/render/ui_malm.zig", False, False),
-    ("scene_state", "src/render/scene_state.malm", "staged/render/scene_state_malm.zig", False, False),
-    ("shaders", "src/render/shaders.malm", "staged/render/shaders_malm.zig", False, False),
-    ("emoji", "src/render/emoji.malm", "staged/render/emoji_malm.zig", True, False),
-    ("ttf_math", "src/render/ttf_math.malm", "staged/render/ttf_math_malm.zig", True, False),
-    ("glass", "src/render/glass.malm", "staged/render/glass_malm.zig", True, False),
-    ("sgtg2_core", "src/render/sgtg2_core.malm", "staged/render/sgtg2_core_malm.zig", True, False),
-    ("audit_core", "src/render/audit_core.malm", "staged/render/audit_core_malm.zig", True, False),
-    ("codecs", "src/bridge/codecs.malm", "staged/bridge/codecs_malm.zig", False, False),
-    ("dbus_wire", "src/bridge/dbus_wire.malm", "staged/bridge/dbus_wire_malm.zig", True, False),
-    ("ipc_core", "src/bridge/ipc_core.malm", "staged/bridge/ipc_core_malm.zig", True, False),
-    ("wl_wire", "src/native/wl_wire.malm", "staged/native/wl_wire_malm.zig", True, False),
-    ("sao_core", "src/native/sao_core.malm", "staged/native/sao_core_malm.zig", True, False),
-    ("draw_list_math", "src/native/draw_list_math.malm", "staged/native/draw_list_math_malm.zig", True, False),
+    ("limits", "src/limits.malm", False, False),
+    ("ring", "src/ring.malm", False, False),
+    ("clip", "src/render/clip.malm", True, False),
+    ("touchpad", "src/input/touchpad.malm", True, False),
+    ("gesture", "src/input/gesture.malm", False, False),
+    ("keymap", "src/input/keymap.malm", True, False),
+    ("router", "src/input/router.malm", True, True),
+    ("presence", "src/hal/presence.malm", True, False),
+    ("roder", "src/hal/roder.malm", True, False),
+    ("ui_motion", "src/render/ui_motion.malm", True, False),
+    ("scene", "src/render/scene.malm", True, False),
+    ("plane", "src/render/plane.malm", True, False),
+    ("ui", "src/render/ui.malm", False, False),
+    ("scene_state", "src/render/scene_state.malm", False, False),
+    ("shaders", "src/render/shaders.malm", False, False),
+    ("emoji", "src/render/emoji.malm", True, False),
+    ("ttf_math", "src/render/ttf_math.malm", True, False),
+    ("glass", "src/render/glass.malm", True, False),
+    ("sgtg2_core", "src/render/sgtg2_core.malm", True, False),
+    ("audit_core", "src/render/audit_core.malm", True, False),
+    ("codecs", "src/bridge/codecs.malm", False, False),
+    ("dbus_wire", "src/bridge/dbus_wire.malm", True, False),
+    ("ipc_core", "src/bridge/ipc_core.malm", True, False),
+    ("wl_wire", "src/native/wl_wire.malm", True, False),
+    ("sao_core", "src/native/sao_core.malm", True, False),
+    ("draw_list_math", "src/native/draw_list_math.malm", True, False),
 ]
 
-# The modules each one names in its (use ...) forms, so editing a module reruns only
-# the proofs that read it. The sandbox fails a module whose entry misses a use.
+# The modules each one names in its (use ...) forms and the :zig path it gives them, so
+# editing a module reruns only the proofs that read it. The sandbox fails a module whose
+# entry misses a use. The paths stay relative because malm swap stages the emitted files
+# side by side to build a .so.
 SEGEL_MALM_USES = {
-    "codecs": ["router", "scene", "touchpad", "ui"],
-    "draw_list_math": ["limits"],
-    "glass": ["shaders"],
-    "ipc_core": ["limits"],
-    "plane": ["clip"],
-    "scene": ["clip", "limits"],
-    "scene_state": ["limits", "scene", "ui", "ui_motion"],
-    "sgtg2_core": ["limits"],
-    "ui": ["limits", "scene"],
-    "ui_motion": ["limits", "ui"],
+    "codecs": {
+        "router": "../input/router_malm.zig",
+        "scene": "../render/scene_malm.zig",
+        "touchpad": "../input/touchpad_malm.zig",
+        "ui": "../render/ui_malm.zig",
+    },
+    "draw_list_math": {"limits": "../limits.zig"},
+    "glass": {"shaders": "shaders_malm.zig"},
+    "ipc_core": {"limits": "../limits.zig"},
+    "plane": {"clip": "clip_malm.zig"},
+    "scene": {
+        "clip": "clip_malm.zig",
+        "limits": "../limits.zig",
+    },
+    "scene_state": {
+        "limits": "../limits.zig",
+        "scene": "scene_malm.zig",
+        "ui": "ui_malm.zig",
+        "ui_motion": "ui_motion_malm.zig",
+    },
+    "sgtg2_core": {"limits": "../limits.zig"},
+    "ui": {
+        "limits": "../limits.zig",
+        "scene": "scene_malm.zig",
+    },
+    "ui_motion": {
+        "limits": "../limits.zig",
+        "ui": "ui_malm.zig",
+    },
 }
+
+# The handwritten Zig a module names in its (zig-import ...) forms.
+SEGEL_MALM_ZIG_IMPORTS = {
+    "ui": {"ui_measure": "ui_measure.zig"},
+    "ui_motion": {"ui_motion_ease": "ui_motion_ease.zig"},
+}
+
+[
+    zig_library(
+        name = name,
+        main = "src/render/" + name + ".zig",
+    )
+    for name in [
+        "ui_measure",
+        "ui_motion_ease",
+    ]
+]
 
 [
     malm_library(
         name = name + "_malm",
         srcs = [src],
         include_dirs = ["src"],
-        deps = [":" + used + "_malm" for used in SEGEL_MALM_USES.get(name, [])],
+        deps = [":" + used + "_malm" for used in SEGEL_MALM_USES.get(name, {})],
     )
-    for (name, src, _out_name, _verify, _quint) in SEGEL_MALM_MODULES
+    for (name, src, _verify, _quint) in SEGEL_MALM_MODULES
 ]
 
 [
-    malm_emit(
-        name = name + "_gen",
+    malm_zig_module(
+        name = name,
         src = src,
-        out_name = out_name,
+        expect_manifest = "specs/malm/" + src[len("src/"):-len(".malm")] + ".edn" if verify else None,
+        import_name = name if name == "limits" else name + "_malm",
+        quint = quint,
+        verify = verify,
+        zig_deps = [
+            ":" + used
+            for used in SEGEL_MALM_USES.get(name, {}).keys() + SEGEL_MALM_ZIG_IMPORTS.get(name, {}).keys()
+        ] + (["//projects/virke:sys"] if name == "roder" else []),
+        zig_import_names = {
+            ":" + used: path
+            for used, path in SEGEL_MALM_USES.get(name, {}).items() + SEGEL_MALM_ZIG_IMPORTS.get(name, {}).items()
+        },
         deps = [":" + name + "_malm"],
-        rt = "malm_rt",
     )
-    for (name, src, out_name, _verify, _quint) in SEGEL_MALM_MODULES
-]
-
-[
-    malm_verify_test(
-        name = name + "_verify_test",
-        src = src,
-        deps = [":" + name + "_malm"],
-        expect_manifest = "specs/malm/" + src[len("src/"):-len(".malm")] + ".edn",
-        extra_args = ["--manifest"],
-        tags = ["malm", "z3"],
-    )
-    for (name, src, _out_name, verify, _quint) in SEGEL_MALM_MODULES
-    if verify
+    for (name, src, verify, quint) in SEGEL_MALM_MODULES
 ]
 
 # Turning a module's verify flag off would otherwise drop its proofs in silence.
@@ -101,130 +137,78 @@ SEGEL_MALM_USES = {
     for manifest in glob(["specs/malm/**/*.edn"])
     if manifest not in [
         "specs/malm/" + src[len("src/"):-len(".malm")] + ".edn"
-        for (_name, src, _out_name, verify, _quint) in SEGEL_MALM_MODULES
+        for (_name, src, verify, _quint) in SEGEL_MALM_MODULES
         if verify
     ]
 ]
 
-[
-    malm_quint_test(
-        name = name + "_quint_test",
-        src = src,
-        deps = [":" + name + "_malm"],
-        tags = ["malm", "quint", "z3"],
-    )
-    for (name, src, _out_name, _verify, quint) in SEGEL_MALM_MODULES
-    if quint
-]
+# codecs imports snabb, which only the full segel has: segel-native and the tests must
+# not link snabb's C libraries, and they never reach the codecs that need it.
+zig_library(
+    name = "codecs_snabb",
+    import_name = "codecs_malm",
+    import_names = {":" + used: path for used, path in SEGEL_MALM_USES["codecs"].items()},
+    main = ":codecs_zig",
+    deps = [":" + used for used in SEGEL_MALM_USES["codecs"]] + [
+        "//projects/snabb:runtime",
+        "//projects/virke:malm_rt",
+    ],
+)
+
+# roder on the simulated sys, since one binary cannot hold sys twice.
+zig_library(
+    name = "roder_sim",
+    import_name = "roder_malm",
+    main = ":roder_zig",
+    deps = [
+        "//projects/virke:malm_rt",
+        "//projects/virke:sys_sim",
+    ],
+)
 
 # ---------------------------------------------------------------------------
-# 2. Stage handwritten Zig and embedded Clojure alongside generated Malm Zig
+# 2. Handwritten Zig, embedded Clojure and the named modules they import
 # ---------------------------------------------------------------------------
 
-SEGEL_HANDWRITTEN_ZIG = [
-    "bench_api.zig",
-    "bridge/db.zig",
-    "bridge/dbus.zig",
-    "bridge/greetd.zig",
-    "bridge/ipc.zig",
-    "bridge/natives.zig",
-    "hal/frame_facts.zig",
-    "hal/native_adapter.zig",
-    "hal/native_compositor.zig",
-    "hal/presence.zig",
-    "hal/presence_ref.zig",
-    "hal/roder.zig",
-    "hal/sched_focus.zig",
-    "hal/types.zig",
-    "hotswap.zig",
-    "input/evdev.zig",
-    "input/router.zig",
-    "input/router_ref.zig",
-    "input/seat.zig",
-    "input/touchpad.zig",
-    "input/touchpad_ref.zig",
-    "limits_ref.zig",
-    "main.zig",
-    "native/cursor_atlas.zig",
-    "native/draw_list.zig",
-    "native/drm_dcp.zig",
-    "native/drm_probe.zig",
-    "native/egl_gles.zig",
-    "native/sao.zig",
-    "native/session.zig",
-    "native/smoke.zig",
-    "native/wayland_socket.zig",
-    "native/wl_event_since.zig",
-    "native/wl_event_since_gen.zig",
-    "native/wl_scanner.zig",
-    "native/wl_server.zig",
-    "native/xcursor.zig",
-    "native/xkb_text.zig",
-    "native_main.zig",
-    "paths.zig",
-    "render/annotations.zig",
-    "render/audit.zig",
-    "render/clip.zig",
-    "render/clip_ref.zig",
-    "render/emoji.zig",
-    "render/font.zig",
-    "render/font_scan.zig",
-    "render/glass.zig",
-    "render/image.zig",
-    "render/plane.zig",
-    "render/scene.zig",
-    "render/scene_ref.zig",
-    "render/sgtg2_core.zig",
-    "render/sgtg2_pool.zig",
-    "render/shaders.zig",
-    "render/termgrid.zig",
-    "render/ttf.zig",
-    "render/ui.zig",
-    "render/ui_measure.zig",
-    "render/ui_motion.zig",
-    "render/ui_motion_ease.zig",
-    "render/ui_motion_ref.zig",
-    "ring.zig",
-    "ring_ref.zig",
-    "sim_harness.zig",
-    "tests.zig",
+SEGEL_COMMON_ZIG = glob(
+    ["src/**/*.zig"],
+    exclude = [
+        "src/main.zig",
+        "src/native_main.zig",
+        "src/sim_harness.zig",
+        "src/tests.zig",
+        # Modules of their own; Zig rejects one file in two modules.
+        "src/limits.zig",
+        "src/**/*_malm.zig",
+        "src/render/ui_measure.zig",
+        "src/render/ui_motion_ease.zig",
+    ],
+)
+
+SEGEL_EMBEDDED_CLJ = glob(["src/clj/segel/*.clj"])
+
+SEGEL_SHARED_MODULES = [
+    ":" + name
+    for (name, _src, _verify, _quint) in SEGEL_MALM_MODULES
+    if name not in ("codecs", "roder")
+] + [
+    ":ui_measure",
+    ":ui_motion_ease",
 ]
 
-SEGEL_EMBEDDED_CLJ = [
-    "clj/segel/clipboard.clj",
-    "clj/segel/compat.clj",
-    "clj/segel/default.clj",
-    "clj/segel/facts.clj",
-    "clj/segel/greeter.clj",
-    "clj/segel/keys.clj",
-    "clj/segel/layout.clj",
-    "clj/segel/levels.clj",
-    "clj/segel/main.clj",
-    "clj/segel/state.clj",
-    "clj/segel/ui.clj",
+SEGEL_MODULES = SEGEL_SHARED_MODULES + [
+    ":codecs",
+    ":roder",
 ]
 
-[
-    copy_file(
-        name = "stage_" + f.replace("/", "_").replace(".", "_"),
-        src = "src/" + f,
-        out = "staged/" + f,
-        allow_symlink = True,
-    )
-    for f in SEGEL_HANDWRITTEN_ZIG + SEGEL_EMBEDDED_CLJ
+SEGEL_SNABB_MODULES = SEGEL_SHARED_MODULES + [
+    ":codecs_snabb",
+    ":roder",
 ]
 
-SEGEL_GENERATED_ZIG = [":" + name + "_gen" for (name, _, _, _, _) in SEGEL_MALM_MODULES]
-
-SEGEL_COMMON_ZIG = [
-    ":stage_" + f.replace("/", "_").replace(".", "_")
-    for f in SEGEL_HANDWRITTEN_ZIG
-    if f not in ("main.zig", "native_main.zig", "tests.zig", "sim_harness.zig")
-] + SEGEL_GENERATED_ZIG
-
-SEGEL_COMMON_CLJ = [
-    ":stage_" + f.replace("/", "_").replace(".", "_")
-    for f in SEGEL_EMBEDDED_CLJ
+SEGEL_SIM_MODULES = SEGEL_SHARED_MODULES + [
+    ":codecs",
+    ":roder_sim",
 ]
 
 # ---------------------------------------------------------------------------
@@ -247,10 +231,12 @@ zig_library(
 genrule(
     name = "build_info_zig",
     srcs = [
-        ":stage_main_zig",
+        "src/main.zig",
+        "src/render/ui_measure.zig",
+        "src/render/ui_motion_ease.zig",
         "//projects/snabb:core_srcs",
         "//projects/virke:core_srcs",
-    ] + SEGEL_COMMON_ZIG,
+    ] + SEGEL_COMMON_ZIG + [":" + name + "_zig" for (name, _src, _verify, _quint) in SEGEL_MALM_MODULES],
     outs = ["build_info.zig"],
     cmd = "printf 'pub const core_id = \"%s\";\\n' $$(cat $(SRCS) | sha256sum | cut -c1-16) > $@",
 )
@@ -280,9 +266,9 @@ zig_library(
 
 zig_binary(
     name = "segel_native",
-    main = ":stage_native_main_zig",
+    main = "src/native_main.zig",
     srcs = SEGEL_COMMON_ZIG,
-    deps = [
+    deps = SEGEL_MODULES + [
         ":native_options_soft",
         "//projects/virke:j313_handoff",
         "//projects/virke:malm_rt",
@@ -295,11 +281,11 @@ zig_binary(
 
 zig_binary(
     name = "segel_soft_raw",
-    main = ":stage_main_zig",
+    main = "src/main.zig",
     srcs = SEGEL_COMMON_ZIG,
-    extra_srcs = SEGEL_COMMON_CLJ,
+    extra_srcs = SEGEL_EMBEDDED_CLJ,
     zigopts = ["-fno-stack-check"],
-    deps = [
+    deps = SEGEL_SNABB_MODULES + [
         ":build_info",
         ":native_options_soft",
         "//projects/snabb:runtime",
@@ -350,6 +336,8 @@ zig_configure_binary(
     mode = "release_safe",
     target = "//platforms:aarch64_linux_gnu",
     tags = ["manual"],
+    # clang's link ignores guix_gnu's dynamic_linker, and Guix has no /lib/ld-linux.
+    use_cc_toolchain_codegen = 0,
 )
 
 snabb_image_binary(
@@ -392,13 +380,13 @@ snabb_image_binary(
 
 zig_binary(
     name = "segel_soft_raw_emit_relocs",
-    main = ":stage_main_zig",
+    main = "src/main.zig",
     srcs = SEGEL_COMMON_ZIG,
-    extra_srcs = SEGEL_COMMON_CLJ,
+    extra_srcs = SEGEL_EMBEDDED_CLJ,
     features = ["emit_relocs"],
     tags = ["manual"],
     zigopts = ["-fno-stack-check"],
-    deps = [
+    deps = SEGEL_SNABB_MODULES + [
         ":build_info",
         ":native_options_soft",
         "//projects/snabb:runtime",
@@ -442,9 +430,9 @@ snabb_image_binary(
 
 zig_test(
     name = "segel_native_test_bin",
-    main = ":stage_tests_zig",
+    main = "src/tests.zig",
     srcs = SEGEL_COMMON_ZIG,
-    deps = [
+    deps = SEGEL_MODULES + [
         ":native_options_soft",
         "//projects/virke:j313_handoff",
         "//projects/virke:malm_rt",
@@ -458,9 +446,9 @@ zig_test(
 
 zig_test(
     name = "segel_test_bin",
-    main = ":stage_tests_zig",
+    main = "src/tests.zig",
     srcs = SEGEL_COMMON_ZIG,
-    deps = [
+    deps = SEGEL_MODULES + [
         ":native_options_soft",
         "//projects/virke:j313_handoff",
         "//projects/virke:malm_rt",
@@ -507,9 +495,9 @@ zig_test(
 zig_test(
     name = "segel_sim_debug_test",
     size = "large",
-    main = ":stage_sim_harness_zig",
+    main = "src/sim_harness.zig",
     srcs = SEGEL_COMMON_ZIG,
-    deps = [
+    deps = SEGEL_SIM_MODULES + [
         ":native_options_soft",
         ":sim_options",
         "//projects/virke:alloc",
@@ -859,12 +847,12 @@ sh_test(
     name = "glsl_validate_test",
     srcs = [":glsl_check_sh"],
     args = [
-        "$(rootpath :shaders_gen)",
-        "$(rootpath :glass_gen)",
+        "$(rootpath :shaders_zig)",
+        "$(rootpath :glass_zig)",
     ],
     data = [
-        ":shaders_gen",
-        ":glass_gen",
+        ":shaders_zig",
+        ":glass_zig",
     ],
     tags = ["glsl"],
 )

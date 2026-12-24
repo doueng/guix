@@ -8,7 +8,7 @@ const std = @import("std");
 const linux = std.os.linux;
 const dl = @import("draw_list.zig");
 const font = @import("../render/font.zig");
-const core = @import("sao_core_malm.zig");
+const core = @import("sao_core_malm");
 const types = @import("../hal/types.zig");
 const paths = @import("../paths.zig");
 

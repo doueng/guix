@@ -6,7 +6,7 @@
 //! build malm regenerates touchpad_malm.zig from it, and check.sh fails when
 //! the two disagree. Config.tapButton(fingers) is the button libinput sends
 //! for such a tap, or null when it does not click.
-const m = @import("touchpad_malm.zig");
+const m = @import("touchpad_malm");
 
 /// linux/input-event-codes.h
 pub const BTN_LEFT = m.BTN_LEFT;

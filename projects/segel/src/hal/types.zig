@@ -4,7 +4,7 @@
 //! compositor is hal/native_adapter.zig.
 
 const std = @import("std");
-const limits = @import("../limits.zig");
+const limits = @import("limits");
 const ring_mod = @import("../ring.zig");
 
 pub const BackendMode = enum {
@@ -15,7 +15,7 @@ pub const BackendMode = enum {
     sim,
 };
 
-pub const EventKind = @import("../bridge/codecs_malm.zig").EventKind;
+pub const EventKind = @import("codecs_malm").EventKind;
 
 pub const Event = struct {
     kind: EventKind = .window_map,

@@ -9,8 +9,8 @@
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
-const gesture = @import("gesture_malm.zig");
-const keymap = @import("keymap_malm.zig");
+const gesture = @import("gesture_malm");
+const keymap = @import("keymap_malm");
 const touchpad = @import("touchpad.zig");
 
 /// Linux `struct input_event` (64-bit kernel ABI: 24 bytes).

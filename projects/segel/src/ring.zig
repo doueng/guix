@@ -8,6 +8,6 @@
 //! ring_malm.zig from it, and check.sh fails when the two disagree.
 //! Ring(T, initial, max){} is an empty ring; push(item, alloc) and
 //! deinit(alloc) take the allocator, pop() does not.
-const m = @import("ring_malm.zig");
+const m = @import("ring_malm");
 
 pub const Ring = m.Ring;

@@ -13,7 +13,7 @@
 //!   - `CBLC`/`CBDT` formats 17/18/19 embedded PNG decoding via `render/image.zig`
 const std = @import("std");
 const image = @import("image.zig");
-const tm = @import("ttf_math_malm.zig");
+const tm = @import("ttf_math_malm");
 
 pub const QuadCurve = struct {
     x0: f32,

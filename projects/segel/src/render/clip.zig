@@ -4,7 +4,7 @@ const std = @import("std");
 
 // Box and Boxes are Malm (render/clip.malm, T503): zig build malm regenerates
 // clip_malm.zig from it, and check.sh fails when the two disagree.
-const m = @import("clip_malm.zig");
+const m = @import("clip_malm");
 pub const Box = m.Box;
 
 pub const Clip = struct {

@@ -9,7 +9,7 @@ const builtin = @import("builtin");
 const linux = std.os.linux;
 const sys = @import("sys");
 const sgtg2 = @import("sgtg2");
-const limits = @import("../limits.zig");
+const limits = @import("limits");
 const core = @import("sgtg2_core.zig");
 const peerPid = @import("../native/wl_server.zig").peerPid;
 

@@ -8,7 +8,7 @@ const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
 const paths = @import("../paths.zig");
-const dbus_wire = @import("../bridge/dbus_wire_malm.zig");
+const dbus_wire = @import("dbus_wire_malm");
 
 // =========================================================================
 // Direct seatd binary protocol client (replaces libseat + libelogind)

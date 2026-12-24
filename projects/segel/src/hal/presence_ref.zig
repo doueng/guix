@@ -18,7 +18,7 @@
 //! workspace no longer keeps the screen on), and while the session is locked
 //! only a lock surface's inhibitor counts.
 const std = @import("std");
-const limits = @import("../limits.zig");
+const limits = @import("limits");
 
 comptime {
     std.debug.assert(limits.outputs_max <= 8);

@@ -5,8 +5,8 @@
 //! run cleanly without a display server.
 const std = @import("std");
 const sgtg2 = @import("sgtg2");
-const limits = @import("../limits.zig");
-const m = @import("sgtg2_core_malm.zig");
+const limits = @import("limits");
+const m = @import("sgtg2_core_malm");
 
 pub const BgRun = m.BgRun;
 

@@ -19,7 +19,7 @@ const drm_dcp = @import("../native/drm_dcp.zig");
 const session = @import("../native/session.zig");
 const evdev = @import("../input/evdev.zig");
 const touchpad = @import("../input/touchpad.zig");
-const keymap = @import("../input/keymap_malm.zig");
+const keymap = @import("keymap_malm");
 const sgtg2_pool = @import("../render/sgtg2_pool.zig");
 const scene_mod = @import("../render/scene.zig");
 const clip = @import("../render/clip.zig");
@@ -30,7 +30,7 @@ const font = @import("../render/font.zig");
 const ui = @import("../render/ui.zig");
 const sao_mod = @import("../native/sao.zig");
 const frame_facts = @import("frame_facts.zig");
-const limits = @import("../limits.zig");
+const limits = @import("limits");
 
 pub const Config = struct {
     output_w: i32 = 2560,

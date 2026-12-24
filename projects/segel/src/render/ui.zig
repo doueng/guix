@@ -1,8 +1,8 @@
 //! Declarative Flexbox-lite UI layout engine (replaces Dusk/GPUI).
 //! Migrated to Malm (src/render/ui.malm -> ui_malm.zig); fixed capacities from
 //! limits.zig, zero heap allocation per frame.
-const m = @import("ui_malm.zig");
-pub const Measure = @import("ui_measure.zig").Measure;
+const m = @import("ui_malm");
+pub const Measure = @import("ui_measure").Measure;
 
 pub const Color = m.Color;
 pub const NodeKind = m.NodeKind;

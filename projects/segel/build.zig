@@ -79,6 +79,7 @@ pub fn build(b: *std.Build) void {
     native_mod.addImport("trace", trace);
     native_mod.addImport("sgtg2", sgtg2);
     addVirkeShared(b, native_mod, virke);
+    addMalmImports(b, native_mod);
     native_mod.addOptions("native_options", native_opts);
     if (native_gpu) {
         for ([_][]const u8{ "EGL", "GLESv2", "gbm" }) |lib| native_mod.linkSystemLibrary(lib, .{});
@@ -121,6 +122,7 @@ pub fn build(b: *std.Build) void {
         mod.addImport("facts", snabb.import_table.get("facts").?);
         mod.addImport("sgtg2", sgtg2);
         addVirkeShared(b, mod, virke);
+        addMalmImports(b, mod);
         mod.addOptions("native_options", native_opts);
 
         // GPU composition through src/native/egl_gles.zig; nothing else.
@@ -196,6 +198,7 @@ pub fn build(b: *std.Build) void {
     tmod.addImport("trace", trace);
     tmod.addImport("sgtg2", sgtg2);
     addVirkeShared(b, tmod, virke);
+    addMalmImports(b, tmod);
     tmod.addOptions("native_options", test_native_opts);
     const tests = b.addTest(.{ .root_module = tmod });
     const run_tests = b.addRunArtifact(tests);
@@ -218,6 +221,7 @@ pub fn build(b: *std.Build) void {
     native_tmod.addImport("trace", trace);
     native_tmod.addImport("sgtg2", sgtg2);
     addVirkeShared(b, native_tmod, virke);
+    addMalmImports(b, native_tmod);
     native_tmod.addOptions("native_options", test_native_opts);
     const native_tests = b.addTest(.{ .root_module = native_tmod });
     const run_native_tests = b.addRunArtifact(native_tests);
@@ -242,6 +246,7 @@ pub fn build(b: *std.Build) void {
     sim_tmod.addImport("sgtg2", virke_sim.module("sgtg2"));
     sim_tmod.addImport("facts", virke_sim.module("facts"));
     addVirkeShared(b, sim_tmod, virke_sim);
+    addMalmImports(b, sim_tmod);
     sim_tmod.addOptions("native_options", test_native_opts);
     const sim_opts = b.addOptions();
     // guix's sim-hunter nightly sweeps fresh seeds: -Dsim-seed-base=<dated offset> -Dsim-seeds=N.
@@ -290,6 +295,7 @@ pub fn build(b: *std.Build) void {
     // Not virke.module("malm_rt"): that one has the project's mode, and the
     // router would then be timed with Debug helpers.
     bench_segel_mod.addImport("malm_rt", b.createModule(.{ .root_source_file = virke.path("src/malm_rt.zig") }));
+    addMalmImports(b, bench_segel_mod);
     @import("virke").benchSteps(b, virke, .{
         .project = "segel",
         .root_source_file = b.path("bench/main.zig"),
@@ -342,6 +348,30 @@ fn addVirkeShared(b: *std.Build, mod: *std.Build.Module, virke: *std.Build.Depen
         .root_source_file = virke.path("src/j313_handoff.zig"),
         .imports = &.{.{ .name = "runtime_ctx", .module = rctx }},
     }));
+}
+
+/// Gives `mod`, whose "malm_rt", "sys" and "snabb" imports are already set, every
+/// malm_modules output and the two Zig files those import, under the names
+/// BUILD.bazel gives them. Each root module gets its own instances, on its own sys.
+fn addMalmImports(b: *std.Build, mod: *std.Build.Module) void {
+    const imports = &mod.import_table;
+    for ([_][]const u8{ "ui_measure", "ui_motion_ease" }) |name| {
+        mod.addImport(name, b.createModule(.{ .root_source_file = b.path(b.fmt("src/render/{s}.zig", .{name})) }));
+    }
+    for (malm_modules) |m| {
+        mod.addImport(std.fs.path.stem(m[1]), b.createModule(.{
+            .root_source_file = b.path(m[1]),
+            .imports = &.{.{ .name = "malm_rt", .module = imports.get("malm_rt").? }},
+        }));
+    }
+    for (malm_uses) |use| {
+        // Malm emits relative imports; one left unmapped would put its file in two
+        // modules, which Zig rejects.
+        for (use[1]) |path| imports.get(use[0]).?.addImport(path, imports.get(std.fs.path.stem(path)).?);
+    }
+    // The bench has no sys, and only the full segel has snabb.
+    if (imports.get("sys")) |sys| imports.get("roder_malm").?.addImport("sys", sys);
+    if (imports.get("snabb")) |snabb| imports.get("codecs_malm").?.addImport("snabb", snabb);
 }
 
 /// The Malm modules that emit GLSL, checked by zig build glsl-check.
@@ -402,6 +432,21 @@ pub const malm_modules = [_][2][]const u8{
     .{ "src/native/wl_wire.malm", "src/native/wl_wire_malm.zig" },
     .{ "src/native/sao_core.malm", "src/native/sao_core_malm.zig" },
     .{ "src/native/draw_list_math.malm", "src/native/draw_list_math_malm.zig" },
+};
+
+/// The files each Malm module imports, by the relative paths malm emits
+/// (BUILD.bazel's SEGEL_MALM_USES and SEGEL_MALM_ZIG_IMPORTS).
+const malm_uses = [_]struct { []const u8, []const []const u8 }{
+    .{ "codecs_malm", &.{ "../input/router_malm.zig", "../render/scene_malm.zig", "../input/touchpad_malm.zig", "../render/ui_malm.zig" } },
+    .{ "draw_list_math_malm", &.{"../limits.zig"} },
+    .{ "glass_malm", &.{"shaders_malm.zig"} },
+    .{ "ipc_core_malm", &.{"../limits.zig"} },
+    .{ "plane_malm", &.{"clip_malm.zig"} },
+    .{ "scene_malm", &.{ "clip_malm.zig", "../limits.zig" } },
+    .{ "scene_state_malm", &.{ "../limits.zig", "scene_malm.zig", "ui_malm.zig", "ui_motion_malm.zig" } },
+    .{ "sgtg2_core_malm", &.{"../limits.zig"} },
+    .{ "ui_malm", &.{ "../limits.zig", "scene_malm.zig", "ui_measure.zig" } },
+    .{ "ui_motion_malm", &.{ "../limits.zig", "ui_malm.zig", "ui_motion_ease.zig" } },
 };
 
 /// DIR:PATHS for core_id_sh.

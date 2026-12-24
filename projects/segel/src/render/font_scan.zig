@@ -4,7 +4,7 @@
 const std = @import("std");
 const sys = @import("sys");
 const ttf = @import("ttf.zig");
-const tm = @import("ttf_math_malm.zig");
+const tm = @import("ttf_math_malm");
 const paths = @import("../paths.zig");
 
 pub fn loadFontFile(path: []const u8) ?*ttf.FontFace {

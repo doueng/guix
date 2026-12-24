@@ -63,12 +63,12 @@ echo '== 3. generated Zig matches its source'
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 "$MALM" emit-rt -o "$tmp/malm_rt.zig"
-"$MALM" emit-module "$SRC" --rt malm_rt.zig -o "$tmp/utkik_core_malm.zig" --fmt
+"$MALM" emit-module "$SRC" --rt malm_rt -o "$tmp/utkik_core_malm.zig" --fmt
 for f in malm_rt.zig utkik_core_malm.zig; do
   if ! cmp -s "$tmp/$f" "zig/$f"; then
     echo "FAIL: zig/$f is stale; regenerate it:"
     echo "  $MALM emit-rt -o zig/malm_rt.zig"
-    echo "  $MALM emit-module $SRC --rt malm_rt.zig -o zig/utkik_core_malm.zig --fmt"
+    echo "  $MALM emit-module $SRC --rt malm_rt -o zig/utkik_core_malm.zig --fmt"
     exit 1
   fi
 done

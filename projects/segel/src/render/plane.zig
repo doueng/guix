@@ -13,7 +13,7 @@
 //! last word (a rejected configuration is composed as before).
 const std = @import("std");
 const Box = @import("clip.zig").Box;
-const m = @import("plane_malm.zig");
+const m = @import("plane_malm");
 
 pub const fourcc_nv12 = m.fourcc_nv12;
 pub const fourcc_p010 = m.fourcc_p010;

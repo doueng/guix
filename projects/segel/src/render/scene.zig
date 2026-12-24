@@ -1,8 +1,8 @@
 //! Declarative scene state, atomic configure-serial barrier, damage-gated blur
 //! tracking, direct-scanout eligibility, and frame-time telemetry.
 //! 100% migrated to Malm (render/scene.malm + render/scene_state.malm).
-const geo = @import("scene_malm.zig");
-const st = @import("scene_state_malm.zig");
+const geo = @import("scene_malm");
+const st = @import("scene_state_malm");
 
 pub const Rect = geo.Rect;
 pub const toPhysical = geo.to_physical;

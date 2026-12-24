@@ -10,6 +10,13 @@ pub fn build(b: *std.Build) void {
     const optimize = b.option(std.builtin.OptimizeMode, "optimize", "build mode (default safe)") orelse .safe;
     const out_dir: std.Build.InstallDir = .{ .custom = "../build" };
 
+    const malm_rt = b.createModule(.{ .root_source_file = b.path("zig/malm_rt.zig") });
+    const core_malm = b.createModule(.{
+        .root_source_file = b.path("zig/utkik_core_malm.zig"),
+        .imports = &.{.{ .name = "malm_rt", .module = malm_rt }},
+    });
+    const imports: []const std.Build.Module.Import = &.{.{ .name = "utkik_core_malm", .module = core_malm }};
+
     const lib = b.addLibrary(.{
         .linkage = .dynamic,
         .name = "utkik_core",
@@ -17,6 +24,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("zig/ffi.zig"),
             .target = target,
             .optimize = optimize,
+            .imports = imports,
         }),
     });
     b.getInstallStep().dependOn(&b.addInstallArtifact(lib, .{
@@ -28,6 +36,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("zig/main.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = imports,
     });
     const exe = b.addExecutable(.{ .name = "utkik-core", .root_module = main_mod });
     b.getInstallStep().dependOn(&b.addInstallArtifact(exe, .{

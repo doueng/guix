@@ -4,7 +4,7 @@
 //! negative error code: the CoreErr codes below, and bad_input when an enum
 //! code is out of range (never undefined behaviour on a bad byte).
 const std = @import("std");
-const core = @import("utkik_core_malm.zig");
+const core = @import("utkik_core_malm");
 
 pub const abi_version: u32 = 3;
 

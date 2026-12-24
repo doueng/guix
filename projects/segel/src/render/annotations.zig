@@ -2,7 +2,7 @@
 //! boxes, arrows and labels over the windows. They take no input. Points are
 //! logical px, as window rectangles and the pointer are.
 const std = @import("std");
-const limits = @import("../limits.zig");
+const limits = @import("limits");
 
 pub const Kind = enum(u8) { ring, box, arrow, label };
 

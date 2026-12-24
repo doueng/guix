@@ -76,7 +76,7 @@ unchanged, and the Clojure API uses the brief's names.
 After you edit the .malm, regenerate the Zig:
 
     malm emit-rt -o zig/malm_rt.zig
-    malm emit-module malm/utkik_core.malm --rt malm_rt.zig -o zig/utkik_core_malm.zig --fmt
+    malm emit-module malm/utkik_core.malm --rt malm_rt -o zig/utkik_core_malm.zig --fmt
 
 check.sh finds Zig, Z3 and malm the way /home/engstrand/projects/malm/check.sh
 does. You can override them with MALM_ZIG, MALM_Z3 and MALM.

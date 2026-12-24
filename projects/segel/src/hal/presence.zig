@@ -5,8 +5,8 @@
 //! zig build malm regenerates presence_malm.zig from it, and check.sh fails
 //! when the two disagree.
 const std = @import("std");
-const limits = @import("../limits.zig");
-const m = @import("presence_malm.zig");
+const limits = @import("limits");
+const m = @import("presence_malm");
 
 comptime {
     std.debug.assert(limits.outputs_max <= 8);

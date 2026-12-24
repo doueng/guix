@@ -12,7 +12,7 @@
 const std = @import("std");
 // The ^:dual sd_round_box the GLES shaders compile, so cursor and window
 // corners share one distance function.
-const shaders = @import("../render/shaders_malm.zig");
+const shaders = @import("shaders_malm");
 
 pub const CELL_PX: u32 = 64;
 pub const COLS: u32 = 6;

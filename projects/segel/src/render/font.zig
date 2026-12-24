@@ -13,10 +13,10 @@
 //!   - Deterministic font directory fallback scanner (no fontconfig / libexpat)
 const std = @import("std");
 const sys = @import("sys");
-const limits = @import("../limits.zig");
+const limits = @import("limits");
 const emoji = @import("emoji.zig");
 const ttf = @import("ttf.zig");
-const tm = @import("ttf_math_malm.zig");
+const tm = @import("ttf_math_malm");
 const font_scan = @import("font_scan.zig");
 const paths = @import("../paths.zig");
 
