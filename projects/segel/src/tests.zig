@@ -52,6 +52,10 @@ const TestCfg = struct {
     }
 };
 
+test {
+    _ = @import("input/landing_test.zig");
+}
+
 test "hold-to-talk releases exactly once on key or modifier up" {
     var r = Router{};
     try r.addBinding(.{ .id = 1, .mods = Mod.super | Mod.shift, .keycode = 50, .kind = .hold });

@@ -52,6 +52,7 @@
    ^bool edge-palm
    ^bool dwt-palm
    ^bool just-touched
+   ^bool counted
    ^i32 tracking-id
    ^f32 x-mm
    ^f32 y-mm
@@ -65,6 +66,7 @@
               :edge-palm false
               :dwt-palm false
               :just-touched false
+              :counted false
               :tracking-id -1i32
               :x-mm 0.0f32
               :y-mm 0.0f32
@@ -280,7 +282,8 @@
             ^f32 f0y 0.0f32
             ^f32 f1x 0.0f32
             ^f32 f1y 0.0f32
-            ^bool any-moved false]
+            ^bool any-moved false
+            ^bool contacts-changed false]
     (let [^bool dwt-expired (or (not dwt)
                                 (or (<= dwt-ms 0i64)
                                     (or (<= (. st :last-key-ms) 0i64)
@@ -295,6 +298,7 @@
                   (do (set! (. c :start-x-mm) (. c :x-mm))
                       (set! (. c :start-y-mm) (. c :y-mm))
                       (set! (. c :just-touched) false)
+                      (set! (. c :counted) false)
                       (if (or (> (. c :major-mm) palm-major-mm) (> (* (. c :major-mm) (. c :minor-mm)) palm-area-mm2))
                         (set! (. c :palm) true)
                         false)
@@ -359,7 +363,8 @@
     ;; when another finger is active above them.
     (let [^f32 thumb-y (- (. st :height-mm) thumb-bottom-mm)]
       (for-range [i 0usize max-slots] {:max 10 :invariant [(<= i max-slots) (<= n-valid i)]}
-        (let [c (aget-ref (. st :slots) i)]
+        (let-mut [c (aget (. st :slots) i)
+                  ^bool counts false]
           (if (and (. c :active) (and (not (. c :palm)) (and (not (. c :edge-palm)) (not (. c :dwt-palm)))))
             (let [^f32 mdx (- (. c :x-mm) (. c :start-x-mm))
                   ^f32 mdy (- (. c :y-mm) (. c :start-y-mm))
@@ -379,9 +384,13 @@
                     (set! sum-y (+ sum-y (. c :y-mm)))
                     (if (> (. c :pressure) max-p) (do (set! max-p (. c :pressure)) false) false)
                     (set! n-valid (+ n-valid 1usize))
+                    (set! counts true)
                     false)
                 false))
-            false))))
+            false)
+          (if (and counts (not (. c :counted))) (set! contacts-changed true) false)
+          (set! (. c :counted) counts)
+          (set! (aget (. st :slots) i) c))))
 
     (let [^u8 nf (if (> n-valid 10usize) 10u8 (as u8 n-valid))
           ^bool now-deep (next-force-deep (. st :deep-clicked) max-p)
@@ -415,7 +424,7 @@
               ^f32 cx (* sum-x inv-n)
               ^f32 cy (* sum-y inv-n)
               ^u8 prev-nf (. st :prev-n-valid)
-              ^bool count-changed (not= nf prev-nf)
+              ^bool fingers-changed (or contacts-changed (not= nf prev-nf))
               ^GestureKind prev-g (. st :gesture)]
           ;; Track tap onset (only when starting fresh from 0 fingers)
           (if (= (. st :tap-max-fingers) 0u8)
@@ -445,9 +454,10 @@
                 false)
             false)
 
-          ;; Re-anchor centroid on any finger-count change so adding/removing a finger
-          ;; never injects a centroid teleport into pointer or scroll deltas.
-          (if count-changed
+          ;; Re-anchor the centroid whenever the counted fingers change, by contact and not
+          ;; by number: a finger landing above a resting thumb takes over from it at the
+          ;; same count of 1, and the gap between them must not reach the pointer.
+          (if fingers-changed
             (do (set! (. st :prev-cx-mm) cx)
                 (set! (. st :prev-cy-mm) cy)
                 (set! (. st :start-cx-mm) cx)
