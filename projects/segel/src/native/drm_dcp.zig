@@ -6,6 +6,7 @@
 //! NV12/P010 Overlay Plane 1), wired directly to Z3-verified `render/plane.malm`.
 const std = @import("std");
 const linux = std.os.linux;
+const egl = @import("egl_gles.zig");
 const clip = @import("../render/clip_malm.zig");
 const plane = @import("../render/plane.zig");
 
@@ -36,6 +37,7 @@ pub const DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL: u32 = 0xC018_64CD;
 pub const DRM_IOCTL_SYNCOBJ_EVENTFD: u32 = 0xC018_64CF;
 pub const DRM_IOCTL_GET_CAP: u32 = 0xC010_640C;
 
+pub const DRM_CAP_ADDFB2_MODIFIERS: u64 = 0x10;
 pub const DRM_CAP_SYNCOBJ: u64 = 0x13;
 pub const DRM_CAP_SYNCOBJ_TIMELINE: u64 = 0x14;
 
@@ -979,27 +981,31 @@ pub const DrmDevice = struct {
         return req.handle;
     }
 
+    /// A framebuffer over a single-plane buffer. A driver without format
+    /// modifiers (virtio-gpu) refuses DRM_MODE_FB_MODIFIERS even for LINEAR,
+    /// which it then takes unnamed; any other layout it could not scan out.
     pub fn addFb2(
         self: *const DrmDevice,
         width: u32,
         height: u32,
         pixel_format: u32,
-        handles: [4]u32,
-        pitches: [4]u32,
-        offsets: [4]u32,
-        modifiers: [4]u64,
-        flags: u32,
+        handle: u32,
+        pitch: u32,
+        offset: u32,
+        modifier: u64,
     ) ?u32 {
         if (self.fd < 0 or width == 0 or height == 0) return null;
+        const explicit = modifier != egl.DRM_FORMAT_MOD_INVALID and (self.getCap(DRM_CAP_ADDFB2_MODIFIERS) orelse 0) != 0;
+        if (!explicit and modifier != egl.DRM_FORMAT_MOD_INVALID and modifier != egl.DRM_FORMAT_MOD_LINEAR) return null;
         var req: DrmModeFbCmd2 = .{
             .width = width,
             .height = height,
             .pixel_format = pixel_format,
-            .flags = flags,
-            .handles = handles,
-            .pitches = pitches,
-            .offsets = offsets,
-            .modifier = modifiers,
+            .flags = if (explicit) DRM_MODE_FB_MODIFIERS else 0,
+            .handles = .{ handle, 0, 0, 0 },
+            .pitches = .{ pitch, 0, 0, 0 },
+            .offsets = .{ offset, 0, 0, 0 },
+            .modifier = .{ if (explicit) modifier else 0, 0, 0, 0 },
         };
         const rc = linux.ioctl(self.fd, DRM_IOCTL_MODE_ADDFB2, @intFromPtr(&req));
         if (@as(isize, @bitCast(rc)) < 0) return null;

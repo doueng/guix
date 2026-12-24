@@ -106,8 +106,7 @@ pub fn run(card_path: []const u8, frames: u64) !Report {
         const slot = drm_dcp.ScanoutState.SLOTS - 1;
         out.scanout[slot] = try out.gpu.allocScanout(ov_size, ov_size, egl.DRM_FORMAT_XRGB8888);
         const d = &out.scanout[slot].desc;
-        const mods: [4]u64 = @splat(d.planes[0].modifier);
-        out.fb_ids[slot] = drm.addFb2(d.width, d.height, d.format, .{ out.scanout[slot].handle, 0, 0, 0 }, .{ d.planes[0].pitch, 0, 0, 0 }, .{ d.planes[0].offset, 0, 0, 0 }, mods, if (d.planes[0].modifier != egl.DRM_FORMAT_MOD_INVALID) drm_dcp.DRM_MODE_FB_MODIFIERS else 0) orelse return error.AddFbFailed;
+        out.fb_ids[slot] = drm.addFb2(d.width, d.height, d.format, out.scanout[slot].handle, d.planes[0].pitch, d.planes[0].offset, d.planes[0].modifier) orelse return error.AddFbFailed;
         out.list.reset(ov_size, ov_size, .{ .r = 0.95, .g = 0.75, .b = 0.05, .a = 1 });
         _ = out.gpu.draw(&out.list, &out.scanout[slot].target, null);
         out.gpu.finish();

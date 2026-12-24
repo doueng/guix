@@ -54,14 +54,15 @@
           " > qemu.log 2>&1 < /dev/null &"))
 (Thread/sleep 3000) ; test-hygiene: ok, wait for QEMU VM monitor socket startup
 (def tunnel (p/process (into ["ssh"] (concat ssh-opts ["-N" "-L" "14444:127.0.0.1:4444" "-L" "14445:127.0.0.1:4445" host]))))
-(Thread/sleep 3000) ; test-hygiene: ok, wait for SSH tunnel to QEMU VM
+(defn connect [port] (or (te/eventually #(try (Socket. "127.0.0.1" port) (catch java.net.ConnectException _ nil)))
+                         (throw (ex-info (str "no SSH tunnel on port " port) {}))))
 
-(def serial (Socket. "127.0.0.1" 14445))
+(def serial (connect 14445))
 (def sbuf (StringBuilder.))
 (future (let [in (.getInputStream serial)] (loop [] (let [b (.read in)] (when (>= b 0) (locking sbuf (.append sbuf (char b))) (recur))))))
 (defn serial-text [] (locking sbuf (str sbuf)))
 (defn wait-serial [re ms] (boolean (te/eventually #(re-find re (serial-text)) ms)))
-(def mon (Socket. "127.0.0.1" 14444))
+(def mon (connect 14444))
 (def mon-out (.getOutputStream mon))
 (future (let [in (.getInputStream mon)] (loop [] (when (>= (.read in) 0) (recur)))))
 (defn monitor [cmd] (.write mon-out (.getBytes (str cmd "\n"))) (.flush mon-out) (Thread/sleep 250)) ; test-hygiene: ok, pace QEMU monitor sendkey commands
@@ -145,9 +146,15 @@
     (log s)
     (check "right password: alice's session runs segel" (boolean (re-find #"segel" s))))
   (shot "05-session")
-  (sh-vm "pkill -TERM -u alice -x segel")
-  (Thread/sleep 40000) ; test-hygiene: ok, wait for QEMU VM logout return to greeter
-  (check "logout returns to the greeter" (re-find #"segel" (sh-vm "pgrep -u greeter -a segel")))
+  ;; A segel that panicked stays in ps while its core is written.
+  (let [s (sh-vm "cat /home/alice/.local/state/segel/segel.log /home/alice/.local/state/segel/session.log")]
+    (log s)
+    (check "alice's segel is ready and has not crashed"
+           (and (str/includes? s "segel ready") (not (re-find #"panic|fault|killed by|crashed" s)))))
+  ;; The wrapper, not segel: it restarts a segel that a signal killed.
+  (sh-vm "pkill -TERM -u alice -f segel-session.scm")
+  (check "logout returns to the greeter" (te/eventually #(re-find #"segel" (sh-vm "pgrep -u greeter -a segel")) 180000))
+  (log "greeter.log after logout:" (sh-vm "tail -3 /var/lib/segel-greeter/greeter.log; cat /proc/uptime; tail -5 /home/alice/.local/state/segel/session.log"))
   (shot "06-after-logout")
   (sh-vm "pkill -SEGV -u greeter -x segel")
   (Thread/sleep 30000) ; test-hygiene: ok, wait for QEMU VM tuigreet fallback

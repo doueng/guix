@@ -704,8 +704,7 @@ pub const OutputRenderer = struct {
         for (0..self.state.slot_count) |i| {
             self.scanout[i] = try self.gpu.allocScanout(pipe.width(), pipe.height(), egl.DRM_FORMAT_XRGB8888);
             const d = &self.scanout[i].desc;
-            const mods: [4]u64 = @splat(d.planes[0].modifier);
-            self.fb_ids[i] = drm.addFb2(d.width, d.height, d.format, .{ self.scanout[i].handle, 0, 0, 0 }, .{ d.planes[0].pitch, 0, 0, 0 }, .{ d.planes[0].offset, 0, 0, 0 }, mods, if (d.planes[0].modifier != egl.DRM_FORMAT_MOD_INVALID) drm_dcp.DRM_MODE_FB_MODIFIERS else 0) orelse return error.AddFbFailed;
+            self.fb_ids[i] = drm.addFb2(d.width, d.height, d.format, self.scanout[i].handle, d.planes[0].pitch, d.planes[0].offset, d.planes[0].modifier) orelse return error.AddFbFailed;
         }
     }
 
