@@ -1,3 +1,4 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_library", "zig_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -25,13 +26,28 @@ zig_test(
     srcs = ["src/abi.zig", "src/handoff.zig"],
 )
 
+cc_library(
+    name = "route_export",
+    srcs = [
+        "src/j313_abi.h",
+        "src/j313_route.h",
+        "src/route_export.c",
+    ],
+    copts = [
+        "-std=c11",
+        "-Wall",
+        "-Werror",
+    ],
+    includes = ["src"],
+)
+
 zig_test(
     name = "sched_sim_test",
     main = "src/sched_sim_test.zig",
     srcs = ["src/abi.zig"],
-    extra_srcs = ["src/j313_abi.h", "src/j313_route.h"],
-    csrcs = ["src/route_export.c"],
-    copts = ["-std=c11", "-Wall", "-Werror", "-Idesktop/build/j313-sched/src"],
-    deps = ["@rules_zig//zig/lib:libc"],
+    deps = [
+        ":route_export",
+        "@rules_zig//zig/lib:libc",
+    ],
     tags = ["dst"],
 )

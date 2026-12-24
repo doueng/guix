@@ -68,6 +68,7 @@ build:builder --remote_cache=grpc://127.0.0.1:9092
 build:builder --disk_cache=
 build:builder --remote_download_outputs=minimal
 build:builder --jobs=4
+build:builder --@rules_zig//zig/settings:split_shards=4
 test:builder --keep_going
 
 # Optional private overrides (e.g. disabling remote cache or changing host).
@@ -82,18 +83,34 @@ common --flag_alias=zig_split_shards=@rules_zig//zig/settings:split_shards
 
 try-import %workspace%/tools/zig.bazelrc
 
+# Default Zig pipeline: pure-Zig unoptimized LLVM bitcode emission (-fllvm -fno-libllvm -fno-lld)
+# -> pure-Zig parallel bc_split (8 shards) -> hermetic-llvm Clang 22.1.8 + shared compiler_rt.
+build --@rules_zig//zig/settings:use_cc_toolchain_codegen=true
+build --@rules_zig//zig/settings:shared_compiler_rt=//tools/zig:shared_compiler_rt
+build --@rules_zig//zig/settings:bc_splitter=//tools/zig/bc_split:bc_split
+build --@rules_zig//zig/settings:split_shards=8
+
+# Escape hatch to fall back to monolithic Zig libLLVM codegen for A/B benchmarking.
+build:zig-mono --@rules_zig//zig/settings:use_cc_toolchain_codegen=false
+build:zig-mono --@rules_zig//zig/settings:shared_compiler_rt=@rules_zig//zig/settings:no_shared_compiler_rt
+build:zig-mono --@rules_zig//zig/settings:bc_splitter=@rules_zig//zig/settings:no_bc_splitter
+build:zig-mono --@rules_zig//zig/settings:split_shards=1
+
 # Zig compilation modes via rules_zig settings.
 build:fast --@rules_zig//zig/settings:mode=debug
 build:release --@rules_zig//zig/settings:mode=release_safe
 build:release-fast --@rules_zig//zig/settings:mode=release_fast
 
 # Delegate Zig machine-code generation to hermetic-llvm (Clang 22.1.8) instead of Zig's libLLVM,
-# reusing one cached Zig compiler_rt across all targets.
+# reusing one cached Zig compiler_rt across all targets (unsharded single-TU Clang codegen).
 build:llvm-codegen --@rules_zig//zig/settings:use_cc_toolchain_codegen=true
 build:llvm-codegen --@rules_zig//zig/settings:shared_compiler_rt=//tools/zig:shared_compiler_rt
+build:llvm-codegen --@rules_zig//zig/settings:bc_splitter=@rules_zig//zig/settings:no_bc_splitter
+build:llvm-codegen --@rules_zig//zig/settings:split_shards=1
 
-# Split unoptimized Zig LLVM bitcode into 8 shards with pure-Zig bc_split and compile in parallel!
-build:split --config=llvm-codegen
+# Explicit alias for the default 8-shard split-LLVM pipeline.
+build:split --@rules_zig//zig/settings:use_cc_toolchain_codegen=true
+build:split --@rules_zig//zig/settings:shared_compiler_rt=//tools/zig:shared_compiler_rt
 build:split --@rules_zig//zig/settings:bc_splitter=//tools/zig/bc_split:bc_split
 build:split --@rules_zig//zig/settings:split_shards=8
 
