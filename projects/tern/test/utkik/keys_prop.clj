@@ -7,7 +7,11 @@
 ;;     current window, the mode, the text nor the cursor, nor does a goto; what
 ;;     it brought shows once the composer closes
 ;;   - 1-9 only ever ask utkik to pick on a choice or draft card with options
-;;   - gv does not read the inbox again
+;;   - in gv, moving and folding keys stay in the outline
+;;   - gv reads the inbox again only to get whole threads for the outline
+;;   - the split view's thread, and in gv each thread that decides or works,
+;;     shows the details of its open cards as utkik has them now and the
+;;     evidence of its approvals, though a :sections row has neither
 ;;   - q closes the views and the Kaj pane they opened (never another view's)
 ;;     and stops listening, and a read then under way brings nothing back;
 ;;     started as `utkik inbox` (TERN_UTKIK), q quits Tern
@@ -32,16 +36,29 @@
 (def env-panes (System/getenv "TERN_UTKIK_PANES"))
 (def standalone (not (str/blank? (System/getenv "TERN_UTKIK"))))
 
-;;; The stand-in: answers from @threads and logs each request.
+;;; The stand-in: answers from @threads and logs each request. As in utkik,
+;;; a :sections row lacks each card's :details and :evidence unless asked :full.
 
 (def threads (atom []))
 (def requests (atom []))
 
+(def late
+  "nil, or {:taken :go}, promises: the next :thread read takes its answer now
+  and sends it once :go is delivered."
+  (atom nil))
+
+(defn row [t]
+  (-> (dissoc t :messages)
+      (update :cards (fn [cs] (mapv #(dissoc % :details :evidence) (filter #(= :open (:state %)) cs))))))
+
 (defn answer [{:keys [command args]}]
   (swap! requests conj [command args])
   (case command
-    :sections {:ok {:badge 1 :sections [{:bucket :active :threads @threads}]}}
-    :thread {:ok (some #(when (= (:id args) (:id %)) %) @threads)}
+    :sections {:ok {:badge 1 :sections [{:bucket :active :threads (mapv (if (:full args) identity row) @threads)}]}}
+    :thread (let [r {:ok (some #(when (= (:id args) (:id %)) %) @threads)}
+                  [{:keys [taken go]}] (reset-vals! late nil)]
+              (when go (deliver taken true) (deref go 5000 nil))
+              r)
     :policy {:ok {:accept-mode :observe}}
     {:ok {}}))
 
@@ -50,11 +67,13 @@
   (spit (io/file (client/data-dir) "token") "t")
   (future
     (loop []
-      (with-open [s (.accept ss)
-                  in (io/reader (.getInputStream s))
-                  out (io/writer (.getOutputStream s))]
-        (.write out (str (pr-str (answer (edn/read-string (.readLine in)))) "\n"))
-        (.flush out))
+      (let [c (.accept ss)]
+        (future
+          (with-open [s c
+                      in (io/reader (.getInputStream s))
+                      out (io/writer (.getOutputStream s))]
+            (.write out (str (pr-str (answer (edn/read-string (.readLine in)))) "\n"))
+            (.flush out))))
       (recur))))
 
 ;;; Driving Tern: its keys, and its main loop's posted work.
@@ -116,8 +135,11 @@
 ;;; Runs.
 
 (def gen-card
-  (gen/let [kind (gen/elements [:approval :choice :draft :triage]) n (gen/choose 0 3)]
-    {:kind kind :state :open :text "Q" :options (vec (for [i (range n)] (str "o" i)))}))
+  (gen/let [kind (gen/elements [:approval :choice :draft :triage]) n (gen/choose 0 3)
+            state (gen/frequency [[5 (gen/return :open)] [1 (gen/return :resolved)]])]
+    {:kind kind :state state :text "Q" :options (vec (for [i (range n)] (str "o" i)))}))
+
+(def gen-mark (gen/choose 100000 999999))
 
 (def gen-threads
   (gen/let [n (gen/choose 1 6)
@@ -128,22 +150,33 @@
                                                                            {:kind :choice :state :open :text "Q" :options ["a" "b"]}])]) n)]
                                   [1 (gen/return (vec (repeat n [{:kind :approval :state :open :text "Q" :options ["a"]}])))]])
             buckets (gen/vector (gen/elements [:needs-decision :active :quiet :archived]) n)
-            word (gen/elements ["alpha" "beta" "gamma"])]
+            word (gen/elements ["alpha" "beta" "gamma"])
+            mark gen-mark]
     (vec (for [i (range n)]
            {:id (str "varv:T" i) :handle (str "T" i) :source :varv :status :working :unread false
             ;; One live thread at least, so the list always has a row.
             :bucket (if (zero? i) :active (buckets i))
             :title (str word " " i) :messages [] :updated-at "2026-12-21T12:00:00Z"
-            :cards (vec (map-indexed (fn [j c] (assoc c :short-id (str (inc j)))) (cards i)))}))))
+            :cards (vec (map-indexed (fn [j c]
+                                        (let [m (str mark "-" i "-" j)]
+                                          (cond-> (assoc c :short-id (str (inc j)) :details (str "details-" m))
+                                            (= :approval (:kind c)) (assoc :evidence (str "/evidence-" m)))))
+                                     (cards i)))}))))
 
 (def gen-step
   (gen/one-of [(gen/tuple (gen/return :help) (gen/one-of [(gen/return nil) gen-threads]))
                (gen/tuple (gen/return :compose) gen-threads (gen/elements ["" "hello" "two words"]) (gen/elements ["C-c C-k" "C-c C-c" "C-n"]) gen/boolean
-                          (gen/frequency [[5 (gen/return 0)] [1 (gen/return 4000)]]))
+                          (gen/frequency [[3 (gen/return 0)] [1 (gen/return 4000)]]))
                (gen/tuple (gen/return :pick) (gen/elements ["1" "2" "9" "."]))
                (gen/tuple (gen/return :key) (gen/elements ["o" "j" "k" "n" "p" "TAB" "S-TAB"]))
                (gen/tuple (gen/return :view))
+               (gen/tuple (gen/return :late) gen-threads)
                (gen/tuple (gen/return :push) gen-threads)]))
+
+;; Half the runs start with n, which in the outline is pressed before there is a list.
+(def gen-steps
+  (gen/let [n? gen/boolean steps (gen/vector gen-step 1 12)]
+    (cond->> steps n? (into [[:key "n"]]))))
 
 (defn crowd
   "N quiet threads: with four thousand a redraw outlasts a hook's deadline."
@@ -155,7 +188,28 @@
 (def reach (atom {}))
 (defn saw! [k hit] (when hit (swap! reach update k (fnil inc 0))) true)
 
-(defn pickable [t] (set (for [c (:cards t) :when (and (#{:choice :draft} (:kind c)) (seq (:options c)))] (:short-id c))))
+(defn open [t] (filter #(= :open (:state %)) (:cards t)))
+
+(defn details-broke
+  "nil when the view shows the card details and evidence it should, else what
+  it shows and what it should."
+  []
+  (let [outline? (= :outline (:view @u/inbox))
+        shows (if outline?
+                (filter (comp #{:needs-decision :active} :bucket) @threads)
+                (filter #(= (:selected @u/inbox) (:id %)) @threads))
+        want (set (mapcat (juxt :details :evidence) (mapcat open shows)))
+        want (disj want nil)
+        live (set (mapcat (juxt :details :evidence) (mapcat open @threads)))
+        lines (get @u/inbox (if outline? :outline-lines :thread-lines))
+        got (set (re-seq #"(?:details|/evidence)-\d+-\d+-\d+" (str/join "\n" lines)))
+        approval? (some #(= :approval (:kind %)) (mapcat open shows))]
+    (saw! :approval-in-split (and approval? (not outline?)))
+    (saw! :approval-in-outline (and approval? outline?))
+    ;; The outline also shows quiet threads that are waiting or selected.
+    (when-not (if outline? (and (every? got want) (every? live got)) (= want got)) [:details outline? {:want want :got got}])))
+
+(defn pickable [t] (set (for [c (open t) :when (and (#{:choice :draft} (:kind c)) (seq (:options c)))] (:short-id c))))
 
 (defn step!
   "Runs one step; nil when its promise held, else what broke."
@@ -202,16 +256,38 @@
             (press! a)
             (if (and (not= "." a) (seq (pickable th))) (settle! :pick! n) (settle!))
             (let [picks (for [[cmd args] (drop n @requests) :when (= :pick! cmd)] args)]
-              (saw! :approval-first (and (= :approval (:kind (first (:cards th)))) (seq (pickable th))))
+              (saw! :approval-first (and (= :approval (:kind (first (open th)))) (seq (pickable th))))
               (saw! :nothing-to-pick (and th (empty? (pickable th))))
               (cond (not-every? #(contains? (pickable th) (:card %)) picks) [:pick-refused th picks]
                     (and (not= "." a) (not= (if (seq (pickable th)) 1 0) (count picks))) [:picks th picks])))
-    :key (do (press! a) (settle!) nil)
-    :view (let [n (asked :sections)]
+    :key (let [outline? (u/current? u/outline-buf)]
+           (saw! :next-without-a-list (and outline? (#{"n" "p"} a) (not (u/handle-of u/list-buf))
+                                           (some #(= :needs-decision (:bucket %)) @threads)))
+           (press! a)
+           (settle!)
+           (when (and outline? (not (u/current? u/outline-buf))) [:left-the-outline a (screen)]))
+    :view (let [n (asked :sections)
+                whole? (:full (second (last (filter #(= :sections (first %)) @requests))))]
             (press! "g v")
             (settle!)
-            (saw! :outline (u/current? u/outline-buf))
-            (when (not= n (asked :sections)) [:view-read-again]))
+            (let [outline? (u/current? u/outline-buf)
+                  slim? (and outline? (not whole?))]
+              (saw! :outline outline?)
+              (saw! :gv-without-a-read (not slim?))
+              (when (not= (asked :sections) (if slim? (inc n) n)) [:view-reads (- (asked :sections) n) slim?])))
+    ;; The selected thread's read is answered from before a push and comes after it.
+    :late (when (= :split (:view @u/inbox))
+            (let [{:keys [taken go] :as l} {:taken (promise) :go (promise)}]
+              (reset! late l)
+              (u/select! (:selected @u/inbox))
+              (let [took? (deref taken 5000 false)]
+                (reset! threads a)
+                (u/refresh!)
+                (let [reloaded? (work! #(= :idle @@#'u/refreshing))]
+                  (deliver go true)
+                  (settle!)
+                  (saw! :late-read (and took? reloaded?))
+                  (when-not (and took? reloaded?) [:late-read-stuck took? reloaded?])))))
     :push (do (push! a) nil)))
 
 (def views [u/list-buf u/thread-buf u/outline-buf u/compose-buf u/help-buf])
@@ -231,27 +307,30 @@
         @u/listener [:still-listening]
         (tern.core/quit?) [:quit-the-editor]))
 
-(defn run-broke [start steps reading owner]
+(defn run-broke [view start steps reading owner]
   (reset! pair/state nil)
   (reset! threads start)
+  (swap! u/inbox assoc :view view)
   (t/run-command "utkik-inbox")
   (settle!)
-  (or (some step! steps)
+  (or (details-broke)
+      (some #(or (step! %) (details-broke)) steps)
       (when-not standalone (quit-broke reading owner))))
 
 (def trials (* 60 (max 1 (or (some-> (System/getenv "TERN_PBT_SCALE") parse-long) 1))))
 
 (def result
   (tc/quick-check trials
-                  (prop/for-all [start gen-threads steps (gen/vector gen-step 1 12) reading gen/boolean
+                  (prop/for-all [view (gen/elements [:split :outline]) start gen-threads steps gen-steps reading gen/boolean
                                  owner (gen/elements [nil :utkik :varv])]
-                    (if-let [broke (run-broke start steps reading owner)]
+                    (if-let [broke (run-broke view start steps reading owner)]
                       (do (println "broke" (pr-str broke)) false)
                       true))
                   {:seed (or (some-> (System/getenv "PROP_SEED") parse-long) 837)}))
 
-(def missed (remove @reach (into [:reload-under-help :typed-under-push :goto-under-composer :crowd-under-composer :approval-first :nothing-to-pick :outline]
-                                 (when-not standalone [[:pane-at-quit :utkik] [:pane-at-quit :varv]]))))
+(def missed (remove @reach (into [:reload-under-help :typed-under-push :goto-under-composer :crowd-under-composer :approval-first :nothing-to-pick :outline
+                                  :gv-without-a-read :late-read :approval-in-split :approval-in-outline]
+                                 (when-not standalone [:next-without-a-list [:pane-at-quit :utkik] [:pane-at-quit :varv]]))))
 
 (def panes-broke
   (let [from-env (u/panes?)]

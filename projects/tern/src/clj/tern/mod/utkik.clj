@@ -125,7 +125,8 @@
          :query nil           ; a substring of handle, title or project (F)
          :limits nil          ; {group n}: threads RET asked the outline for
          :data nil            ; utkik's :sections read
-         :full {}             ; {id thread}: the :thread read of threads shown whole
+         :whole? false        ; whether :data's rows are whole threads
+         :full {}             ; {id thread}: :thread reads, none older than :data
          :loaded? false}))
 
 (defn shown-data
@@ -139,12 +140,15 @@
   (max 20 (min 86 (dec (or (some #(some-> (window-of %) :w) [thread-buf outline-buf]) 81)))))
 
 (defn thread-of
-  "Thread ID as best known: its list row, which every reload renews, over
-  its :thread read, which adds the messages and may be older."
+  "Thread ID as best known: its :thread read, else its list row. The read
+  wins: a row leaves out what the owner approves by (its cards' :details and
+  :evidence), and :full never holds a read older than the row."
   ([id] (thread-of @inbox id))
   ([st id]
    (let [row (some #(when (= id (:id %)) %) (v/rows (:data st)))]
-     (merge (get-in st [:full id]) row))))
+     (if-let [f (get-in st [:full id])]
+       (merge f (select-keys row [:bucket]))
+       row))))
 
 ;;; Drawing.
 
@@ -258,14 +262,21 @@
 
 (defn- fetch-full [id] (when id (try (call! :thread {:id id}) (catch clojure.lang.ExceptionInfo _ nil))))
 
+(defn- read-whole!
+  "Read again when the outline shows but the rows are the list's slim ones."
+  []
+  (let [{:keys [view whole?]} @inbox]
+    (when (and (= :outline view) (not whole?)) (refresh!))))
+
 (defn- apply-read!
   "What refresh! read, with SEL0 selected when it asked, drawn."
-  [sel0 {:keys [data policy full]}]
+  [sel0 {:keys [data whole? policy full]}]
   (swap! inbox (fn [st]
                  (let [before (v/shown-ids (shown-data st) (:show-archived st))
-                       st' (cond-> (assoc st :data data :loaded? true)
-                             policy (assoc :policy policy)
-                             (and sel0 full) (assoc-in [:full sel0] full))
+                       st' (cond-> (assoc st :data data :whole? whole? :loaded? true
+                                    ;; The other reads may be older than DATA now.
+                                    :full (if (and sel0 full) {sel0 full} {}))
+                             policy (assoc :policy policy))
                        d' (shown-data st')
                        now (v/shown-ids d' (:show-archived st'))
                        sel (or (some #{(:goto st)} now)
@@ -274,7 +285,9 @@
                      (some #{(:goto st)} now) (dissoc :goto)))))
   (redraw!)
   (let [{:keys [selected full]} @inbox]
-    (when (and selected (not= selected sel0) (not (contains? full selected))) (select! selected))))
+    (when (and selected (not= selected sel0) (not (contains? full selected))) (select! selected)))
+  ;; gv may have come while a read for the split view was under way.
+  (read-whole!))
 
 (defn refresh!
   "Read the sections and the selected thread from utkik, then redraw. The
@@ -285,10 +298,11 @@
   (if (not= :idle @refreshing)
     (reset! refreshing :again)
     (do (reset! refreshing :running)
-        (let [{sel0 :selected view :view} @inbox]
-          (async! #(let [data (call! :sections {:include-archived true :full (= :outline view)})
+        (let [{sel0 :selected view :view} @inbox
+              whole? (= :outline view)]
+          (async! #(let [data (call! :sections {:include-archived true :full whole?})
                          pol (try (call! :policy {}) (catch Throwable _ nil))]
-                     {:data data :policy pol :full (fetch-full sel0)})
+                     {:data data :whole? whole? :policy pol :full (fetch-full sel0)})
                   (fn [r]
                     (let [again (= :again @refreshing)]
                       (reset! refreshing :idle)
@@ -301,13 +315,17 @@
 (defn- run-loader! []
   (when-let [id (let [{:keys [running wanted]} @loader]
                   (when (and (not running) wanted) (swap! loader assoc :running true :wanted nil) wanted))]
-    (async! #(fetch-full id)
-            (fn [full]
-              (swap! loader assoc :running false)
-              (when full (swap! inbox assoc-in [:full id] full))
-              (when (= id (:selected @inbox)) (when-free! :thread draw-thread!))
-              (run-loader!))
-            (fn [_] (swap! loader assoc :running false) (run-loader!)))))
+    (let [data (:data @inbox)]
+      (async! #(fetch-full id)
+              (fn [full]
+                (swap! loader assoc :running false)
+                (let [st @inbox]
+                  (cond (identical? data (:data st)) (when full (swap! inbox assoc-in [:full id] full))
+                        ;; A reload came in between, so this read may be older than its rows.
+                        (and (= id (:selected st)) (not (contains? (:full st) id))) (swap! loader update :wanted #(or % id))))
+                (when (= id (:selected @inbox)) (when-free! :thread draw-thread!))
+                (run-loader!))
+              (fn [_] (swap! loader assoc :running false) (run-loader!))))))
 
 (defn select!
   "Thread ID becomes the selected one: the list's cursor goes to it and the
@@ -425,7 +443,9 @@
 (defcommand utkik-inbox-toggle-view "Switch between the split view and the one-buffer outline (gv)." []
   (swap! inbox (fn [st] (-> st (update :view {:split :outline :outline :split}) (assoc :seen-keys #{} :folds nil :limits nil))))
   ;; What is loaded is current: utkik's push reloads it after each commit.
-  (if (and (:loaded? @inbox) @listener) (lay-out!) (t/run-command "utkik-inbox")))
+  (if (and (:loaded? @inbox) @listener)
+    (do (lay-out!) (read-whole!))
+    (t/run-command "utkik-inbox")))
 
 (defcommand utkik-inbox-refresh "Reload the inbox now; utkik's commits reload it by themselves (gr)." [] (refresh!))
 
@@ -449,14 +469,15 @@
         order (if (pos? n) (concat (drop (inc i) all) (take (inc i) all)) (concat (reverse (take (max i 0) all)) (reverse (drop (max i 0) all))))]
     (if-let [target (some ws order)]
       (do (select! target)
-          (draw-list!)
-          (when (= :outline (:view st))
+          (if (not= :outline (:view st))
+            ;; Drawing a buffer that does not exist makes it in this window.
+            (draw-list!)
             ;; Drawn again with TARGET selected, which may sit past its group's page.
-            (draw-outline!)
-            (let [{:keys [outline-lines outline-src outline-ids]} @inbox
-                  k (some (fn [[k id]] (when (= id target) k)) outline-ids)
-                  h (some #(when (= k (:key %)) %) (v/outline outline-lines))]
-              (when h (goto-line! outline-buf (or (some (fn [[vl s]] (when (= s (:line h)) vl)) (map-indexed vector outline-src)) 0))))))
+            (do (draw-outline!)
+                (let [{:keys [outline-lines outline-src outline-ids]} @inbox
+                      k (some (fn [[k id]] (when (= id target) k)) outline-ids)
+                      h (some #(when (= k (:key %)) %) (v/outline outline-lines))]
+                  (when h (goto-line! outline-buf (or (some (fn [[vl s]] (when (= s (:line h)) vl)) (map-indexed vector outline-src)) 0)))))))
       (t/message "no thread waits on a decision"))))
 
 (defcommand utkik-next-decision "Next thread that needs a decision (n)." [] (step-waiting! 1))
