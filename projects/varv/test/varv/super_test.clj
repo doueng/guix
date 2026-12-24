@@ -8,6 +8,9 @@
             [cheshire.core]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]
+            [varv.props :as props]
             [varv.sqlite :as sq]
             [varv.super :as super]
             [varv.super.client :as client]
@@ -258,6 +261,58 @@
       (is (wait-for #(some (fn [o] (re-find #"Job \S+ exited with status 3" (:text o))) (vals (:outbox @(:state c)))))
           "the job's exit reaches its Worker without waiting for a scan")
       (finally (super/stop! c) (swap! controllers dissoc dir) (swap! opened dissoc dir) (fs/delete-tree root)))))
+
+(defn- mailed-exits
+  "Run STEPS, a vector of :sh, :sh-timeout and :job, with varv.tools in a real
+  Worker's REPL process while its controller looks at the jobs every 10 ms. Step
+  I's command exits with status 10 + I. An :sh-timeout's sh gives up on the
+  command, which then ends. Returns {:child exit, :mailed the sorted statuses
+  mailed to the Worker} once a last job's exit is mailed."
+  [steps]
+  (let [root (fs/create-temp-dir {:prefix "varv-super-mail"})
+        xdg (str (fs/path root "xdg"))
+        dir (str (fs/path xdg "varv" "super"))
+        conversations (str (fs/path root "conversations"))
+        c (super/start! {:dir dir :conversations conversations :scan-ms 10
+                         :launch (stub-launch dir (str (fs/path root "workspaces")))})
+        port-file (str (fs/path conversations "super-W1" "repl.port"))
+        go (str (fs/path root "go"))
+        mailed (fn [] (sort (keep #(some->> (:text %) (re-find #"Job \S+ exited with status (\d+)") second parse-long)
+                                  (vals (:outbox @(:state c))))))
+        last-exit (+ 10 (count steps))
+        form (fn [i step]
+               (let [end (str "exit " (+ 10 i))]
+                 (case step
+                   :sh `(varv.tools/sh ~end)
+                   :sh-timeout `(do (reset! varv.tools/eval-deadline (+ (System/currentTimeMillis) varv.tools/deadline-margin-ms 200))
+                                    (assert (:timeout (varv.tools/sh ~(str "until [ -e '" go i "' ]; do sleep 0.02; done; " end))))
+                                    (reset! varv.tools/eval-deadline nil)
+                                    (spit ~(str go i) ""))
+                   :job `(varv.tools/job ~end))))]
+    (swap! controllers assoc dir c)
+    (try
+      (call dir {:command :thread! :args {:title "mail"}})
+      (run-worker dir "T1")
+      (fs/create-dirs (fs/parent port-file))
+      (spit port-file "0")
+      (let [{:keys [exit err]} (babashka.process/shell
+                                {:dir hermetic/varv-dir :out :string :err :string :continue true
+                                 :env (assoc (hermetic/env) "XDG_DATA_HOME" xdg "VARV_PORT_FILE" port-file)}
+                                "snabb" "-cp" "src" "-e"
+                                (str/join " " (cons "(require 'varv.tools)" (map pr-str (map-indexed form (conj steps :job))))))
+            due (inc (count (remove #{:sh} steps)))]
+        (some true? (repeatedly 5 (fn [] (wait-for #(and (some #{last-exit} (mailed)) (<= due (count (mailed))))))))
+        {:child (if (zero? exit) 0 err) :mailed (mailed)})
+      (finally (super/stop! c) (swap! controllers dissoc dir) (swap! opened dissoc dir) (fs/delete-tree root)))))
+
+(deftest ^:prop property-only-a-job-the-worker-no-longer-waits-for-mails-its-exit
+  (props/check "job exit mail" 3
+               (prop/for-all [steps (gen/let [more (gen/vector (gen/elements [:sh :sh-timeout :job]) 0 4)]
+                                      (gen/shuffle (into [:sh :sh :sh :sh-timeout :job] more)))]
+                 (= {:child 0 :mailed (concat (keep-indexed #(when-not (= :sh %2) (+ 10 %1)) steps) [(+ 10 (count steps))])}
+                    (mailed-exits steps)))
+               :explain mailed-exits
+               :fast 1))
 
 (deftest job-exits-wake-the-worker-once-after-controller-restart
   (let [root (fs/create-temp-dir {:prefix "super-job-recovery"})

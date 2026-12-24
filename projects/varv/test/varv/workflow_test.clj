@@ -1,8 +1,10 @@
 (ns varv.workflow-test
-  (:require [varv.hermetic :as hermetic]
+  (:require [varv.comments :as comments]
+            [varv.hermetic :as hermetic]
             [babashka.fs :as fs]
             [babashka.process :as p]
             [varv.heavy :as heavy]
+            [varv.jj-fixture :as jj]
             [varv.props :as props]
             [varv.sysenv :as sysenv]
             [cheshire.core :as json]
@@ -559,21 +561,28 @@
   "Where a quick run's `wf attest`s disagree with the model, or nil. Each step
   is [busy? exit cached?]: both heavy slots held through the attest's 1 s slot
   wait, or :cancel or :stop when the person takes the check out of the queue
-  while it waits or runs, the exit of the run's ./check.sh and, when SELF? makes it self-check,
+  while it waits or runs, :kill when a signal ends the waiting check, or :late
+  when the slots free up while it waits, the exit of the run's ./check.sh and, when SELF? makes it self-check,
   whether its steps are all cached. The model: a busy step never runs the
   check, so its gate is queued and the phase keeps its visit, as it does when the
-  person takes the check out, unless the
-  self-slotted check is all cached, which needs no slot and passes; a free
-  step runs it, so exit 0 finishes the run and any other exit, 75 among them,
+  person takes the check out or a signal ends its wait, unless the
+  self-slotted check is all cached, which needs no slot and passes; a free or
+  late step runs it, so exit 0 finishes the run and any other exit, 75 among them,
   fails and spends a visit, blocking past the third. Real wf processes and
   flock holders."
   [self? steps]
-  (let [out-of-queue!
-        (fn [lock how]
-          (let [entry #(first (if (= :cancel how) (heavy/waiting lock) (heavy/running lock)))
+  (let [let-go! (fn [holders] (doseq [h holders] (.close ^java.io.OutputStream (:in h)) @h))
+        while-waiting!
+        (fn [lock how holders]
+          (let [entry #(first (if (= :stop how) (heavy/running lock) (heavy/waiting lock)))
                 ;; Loaded by other work, wf takes seconds to reach the slot.
                 there? (some true? (repeatedly 15 #(hermetic/wait-for (comp some? :id entry))))]
-            (when there? ((if (= :cancel how) heavy/cancel! heavy/stop!) lock (:id (entry))))))
+            (when there?
+              (case how
+                :cancel (heavy/cancel! lock (:id (entry)))
+                :stop (heavy/stop! lock (:id (entry)))
+                :kill (p/shell {:continue true} "kill" "-TERM" (str (:pid (entry))))
+                :late (let-go! holders)))))
         dir (str (fs/create-temp-dir {:prefix "wf-slot"}))
         repo (str (fs/path dir "repo"))
         lock (str (fs/path dir "heavy.lock"))
@@ -590,17 +599,19 @@
                   (spit (str (fs/path repo "exit")) (str exit))
                   (if cached? (spit (str (fs/path repo "cached")) "") (fs/delete-if-exists (fs/path repo "cached")))
                   (if (= :stop busy?) (spit (str (fs/path repo "slow")) "") (fs/delete-if-exists (fs/path repo "slow")))
-                  (let [holders (when (#{true :cancel} busy?) [(hold-lock! lock) (hold-lock! (heavy/second-lock-file lock))])
-                        taken-out? (and (keyword? busy?) (not (and self? cached?)))
-                        out (try (let [attest (future (:out (wf-cli (cond-> env taken-out? (assoc "VARV_HEAVY_TIMEOUT_S" "120"))
+                  (let [holders (when (#{true :cancel :kill :late} busy?) [(hold-lock! lock) (hold-lock! (heavy/second-lock-file lock))])
+                        waits? (and (keyword? busy?) (not (and self? cached?)))
+                        late? (= :late busy?)
+                        taken-out? (and waits? (not late?))
+                        out (try (let [attest (future (:out (wf-cli (cond-> env waits? (assoc "VARV_HEAVY_TIMEOUT_S" "120"))
                                                                     "attest" id "--claim" "c")))]
-                                   (when taken-out? (out-of-queue! lock busy?))
+                                   (when waits? (while-waiting! lock busy? holders))
                                    @attest)
-                                 (finally (doseq [h holders] (.close ^java.io.OutputStream (:in h)) @h)))
+                                 (finally (let-go! holders)))
                         st (json/parse-string (:out (wf-cli env "status" id "--json")))
                         exit (if (and self? cached?) 0 exit)
                         [outcome model] (cond (and self? cached?) ["pass" (assoc model :status "done")]
-                                              busy? ["pending" model]
+                                              (and busy? (not late?)) ["pending" model]
                                               (zero? exit) ["pass" (assoc model :status "done")]
                                               (= 3 (:visit model)) ["fail" (assoc model :status "blocked")]
                                               :else ["fail" (update model :visit inc)])
@@ -609,6 +620,8 @@
                     (props/reached! :queued (true? busy?))
                     (props/reached! :cancelled (and (= :cancel busy?) taken-out?))
                     (props/reached! :stopped (and (= :stop busy?) taken-out?))
+                    (props/reached! :killed-while-waiting (and (= :kill busy?) taken-out?))
+                    (props/reached! :own-exit-143-after-a-wait-fails (and late? waits? (= 143 exit)))
                     (props/reached! :self-queued (and self? busy? (not cached?)))
                     (props/reached! :self-cached-skips-a-busy-slot (and self? busy? cached?))
                     (props/reached! :self-own-exit-fails (and self? (not busy?) (not cached?) (pos? exit)))
@@ -624,7 +637,7 @@
         ;; Every non-finishing step in some order, so each run queues and
         ;; fails on the check's own 75, then TAIL.
         steps (fn [tail]
-                (gen/let [pre (gen/shuffle [[true 0 false] [true 1 false] [true 75 false] [:cancel 1 false] [:stop 1 false] [false 1 false] [false 75 false]])
+                (gen/let [pre (gen/shuffle [[true 0 false] [true 1 false] [true 75 false] [:cancel 1 false] [:stop 1 false] [:kill 1 false] [:late 143 false] [false 75 false]])
                           tail tail]
                   (concat pre tail)))
         disagreement (fn [plain self] (or (check-slot-waits false plain) (check-slot-waits true self)))]
@@ -637,7 +650,7 @@
                  :explain disagreement
                  :full 5
                  :fast 1
-                 :reach #{:queued :cancelled :stopped :own-exit-75-fails :self-queued :self-cached-skips-a-busy-slot :self-own-exit-fails})))
+                 :reach #{:queued :cancelled :stopped :killed-while-waiting :own-exit-143-after-a-wait-fails :own-exit-75-fails :self-queued :self-cached-skips-a-busy-slot :self-own-exit-fails})))
 
 (defn- temp-jj-repo! []
   (let [dir (str (fs/create-temp-dir {:prefix "wf-jj-cache"}))]
@@ -768,6 +781,68 @@
       (is (= :pass (:outcome r5)))
       (is (not (:cached? (first (:results r5)))))
       (is (= 4 (count (str/split-lines (slurp runs-file))))))))
+
+(defn- check-landed-left-out
+  "What a review packet and the comment gate's diff wrongly hold or miss of
+  the files committed in a repo with LANDED commits on main and OWN above
+  them, or nil. PUSHED of the landed ones are on a remote's main, none in a
+  repo with no remote. Each commit adds a file named after it, and DIRTY? puts
+  one more in the working copy. With TRUNK? false no bookmark says what landed."
+  [{:keys [landed own pushed dirty? trunk?]}]
+  (let [root (str (fs/create-temp-dir {:prefix "wf-landed"}))
+        repo (str (fs/path root "repo"))
+        jj! (fn [& args] (apply jj/sh! repo "jj" args))
+        add! #(spit (str (fs/path repo %)) (str % "\n"))
+        commit! (fn [f] (add! f) (jj! "commit" "-m" f))
+        names (fn [kind n] (mapv #(str kind % ".txt") (range n)))
+        landed-files (names "landed" landed)
+        own-files (names "own" own)]
+    (try
+      (jj/sh! root "jj" "git" "init" repo)
+      (doseq [[i f] (map-indexed vector landed-files)]
+        (commit! f)
+        (when trunk? (jj! "bookmark" "set" "main" "-r" "@-"))
+        (when (and trunk? (= (inc i) pushed))
+          (jj/sh! root "git" "init" "--bare" "-q" "-b" "main" "remote.git")
+          (jj! "git" "remote" "add" "origin" (str (fs/path root "remote.git")))
+          (jj! "bookmark" "track" "main" "--remote" "origin")
+          (jj! "git" "push" "--bookmark" "main")))
+      (run! commit! own-files)
+      (when dirty? (add! "dirty.txt"))
+      (let [own-files (cond-> own-files dirty? (conj "dirty.txt"))
+            want (if trunk? (set own-files) (set (take-last (if dirty? 5 4) (concat landed-files own-files))))
+            files (fn [text] (set (map second (re-seq #"(?m)^diff --git a/(\S+)" (str text)))))
+            packet (files (#'wf/review-packet repo nil))
+            gate (comments/repo-diff repo)]
+        (cond (not= want packet) {:packet packet :want want}
+              (and trunk? (not= want (files (:diff gate)))) {:gate gate :want want}
+              (and (not trunk?) (not (:skipped gate))) {:gate gate :want :skipped}))
+      (finally (fs/delete-tree root)))))
+
+(deftest ^:prop property-a-review-and-the-comment-gate-see-only-commits-that-have-not-landed
+  (let [repo (gen/let [trunk? (gen/frequency [[5 (gen/return true)] [1 (gen/return false)]])
+                       landed (gen/choose 1 4)
+                       pushed (gen/one-of [(gen/return 0) (gen/choose 1 landed)])
+                       own (gen/choose 0 6)
+                       dirty? gen/boolean]
+               {:trunk? trunk? :landed landed :pushed (if trunk? pushed 0) :own own :dirty? dirty?})
+        ;; One repo aimed at each kind of trunk, and two drawn freely.
+        repos (gen/tuple (gen/fmap #(assoc % :trunk? true :pushed 0) repo)
+                         (gen/fmap #(assoc % :trunk? true :landed (inc (:landed %)) :pushed 1) repo)
+                         (gen/fmap #(assoc % :trunk? false :pushed 0) repo)
+                         repo repo)
+        wrong (fn [cases] (keep #(some-> (check-landed-left-out %) (assoc :case %)) cases))]
+    (props/check "landed commits left out" 4
+                 (prop/for-all [cases repos]
+                   (doseq [{:keys [trunk? landed pushed own dirty?]} cases]
+                     (props/reached! :no-remote (and trunk? (zero? pushed)))
+                     (props/reached! :main-ahead-of-its-remote (and trunk? (< 0 pushed landed)))
+                     (props/reached! :no-trunk (not trunk?))
+                     (props/reached! :own-work (or dirty? (pos? own))))
+                   (empty? (wrong cases)))
+                 :explain wrong
+                 :fast 2
+                 :reach #{:no-remote :main-ahead-of-its-remote :no-trunk :own-work})))
 
 (deftest review-pre-bundles-diff-commits-and-evidence-in-turn-one
   (let [repo (temp-jj-repo!)

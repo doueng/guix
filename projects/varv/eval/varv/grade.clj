@@ -2,6 +2,7 @@
   "Grade a full replay against its original: metrics from both transcripts, the wf outcome, and a pairwise judge."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
+            [varv.conversation :as conversation]
             [varv.labels :as labels]
             [varv.sysenv :as sysenv]
             [varv.tool-use :as tool-use]
@@ -13,21 +14,23 @@
 (defn- jsonl [f] (if (fs/exists? f) (keep #(try (json/parse-string % true) (catch Exception _ nil)) (str/split-lines (slurp (str f)))) []))
 
 (defn metrics
-  "A conversation's cost and tool use: {:calls :sh :shell-share [n d] :errors :input :output :minutes :final}."
+  "The cost and tool use of a conversation and those it rolled over into:
+  {:calls :sh :shell-share [n d] :errors :input :output :minutes :final}."
   [dir]
   (when (fs/exists? (fs/file dir "messages.jsonl"))
-    (let [trace (traces/load-trace dir)
-          s (tool-use/summarize trace)
-          runs (jsonl (fs/file dir "runs.jsonl"))
+    (let [dirs (conversation/chain (str dir))
+          chain (mapv traces/load-trace dirs)
+          sums (map tool-use/summarize chain)
+          runs (mapcat #(jsonl (fs/file % "runs.jsonl")) dirs)
           llm (filter #(= "llm" (:kind %)) runs)]
-      {:calls (:calls s)
-       :sh (:shell-commands s)
-       :shell-share (:with-search (tool-use/shares s))
+      {:calls (reduce + (map :calls sums))
+       :sh (reduce + (map :shell-commands sums))
+       :shell-share (reduce #(mapv + %1 %2) (map (comp :with-search tool-use/shares) sums))
        :errors (count (filter #(and (:tool-call-id %) (= "error" (:status %))) runs))
        :input (reduce + (map #(get-in % [:usage :input] 0) llm))
        :output (reduce + (map #(get-in % [:usage :output] 0) llm))
        :minutes (/ (Math/round (/ (reduce + (keep #(when (or (:tool-call-id %) (= "llm" (:kind %))) (:ms %)) runs)) 6000.0)) 10.0)
-       :final (some #(when (and (= "assistant" (:role %)) (seq (:content %))) (:content %)) (reverse (:messages trace)))})))
+       :final (some #(when (and (= "assistant" (:role %)) (seq (:content %))) (:content %)) (reverse (mapcat :messages chain)))})))
 
 (defn wf-outcome
   "\"done\", \"abandoned\" or \"<phase> (active)\" from a wf journal."

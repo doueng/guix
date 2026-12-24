@@ -67,6 +67,22 @@
   from the queue, which then exits with timeout-exit."
   "varv: cancelled from the heavy queue")
 
+(def ^:private waiting-line
+  "How the line on stderr starts when a heavy command has to wait."
+  "varv: waiting for the heavy-job slot")
+
+(def ^:private started-line
+  "The line on stderr when a heavy command that waited starts."
+  "varv: got the heavy-job slot")
+
+(defn ended-waiting?
+  "Whether ERR, all a heavy command wrote to stderr before it ended, shows it
+  still waiting for the slot."
+  [err]
+  (let [err (str err)]
+    (when-let [waited (str/last-index-of err waiting-line)]
+      (nil? (str/index-of err started-line waited)))))
+
 (def timeout-exit
   "The exit status of a command that timed out waiting or that the person
   cancelled, EX_TEMPFAIL."
@@ -131,7 +147,8 @@
 (defn- segments
   "CMD split as bash would into simple commands, each a vector of its words with
   the quotes removed: a break at ; & | && || newline ( ) ` and $(. A quoted
-  word, such as a commit message or a grep pattern, stays one word."
+  word, such as a commit message or a grep pattern, stays one word, and a
+  # comment is dropped."
   [cmd]
   (let [n (count cmd)]
     (loop [i 0, in-q nil, word nil, seg [], segs []]
@@ -150,6 +167,7 @@
           (#{\; \& \| \newline \( \) \`} c)
           (let [seg (end-word seg)] (recur (inc i) nil nil [] (cond-> segs (seq seg) (conj seg))))
           (Character/isWhitespace c) (recur (inc i) nil nil (end-word seg) segs)
+          (and (= c \#) (nil? word)) (recur (or (str/index-of cmd "\n" i) n) nil nil seg segs)
           :else (recur (inc i) nil (str word c) seg segs))))))
 
 (defn- option? [w] (str/starts-with? w "-"))
@@ -158,7 +176,8 @@
   "The command lines CMD runs, each as its words from the command word on:
   past variable assignments, shell keywords and wrappers such as env, timeout,
   flatpak run or guix shell --, with bash -c's script read as commands too.
-  bash -n only reads its script for syntax, so it runs nothing. Only guix
+  bash -n only reads its script for syntax, so it runs nothing. A script file
+  named to bash or sh has :script in its words' metadata. Only guix
   shell runs the words after --: to rg, grep, jj or make they are arguments."
   [cmd]
   (letfn [(unwrap [[w & more :as ws]]
@@ -177,10 +196,14 @@
               (and (#{"flatpak" "uv" "poetry"} w) (= "run" (first more)))
               (unwrap (drop-while option? (rest more)))
               (#{"bash" "sh"} w)
-              (let [[opts args] (split-with option? more)]
+              (let [[opts args] (loop [opts [] ws more]
+                                  (cond (not (some-> (first ws) option?)) [opts ws]
+                                        ;; -o and -O, alone or last in a group, take the next word.
+                                        (re-find #"^-[A-Za-z]*[oO]$" (first ws)) (recur (conj opts (first ws)) (drop 2 ws))
+                                        :else (recur (conj opts (first ws)) (rest ws))))]
                 (cond (some #(re-find #"^-[a-z]*n" %) opts) nil
                       (some #(re-find #"^-[a-z]*c" %) opts) (some-> (first args) commands)
-                      :else (unwrap args)))
+                      (seq args) [(with-meta (vec args) {:script true})]))
               (and (= "guix" w) (= "shell" (first more)) (some #{"--"} more))
               (cons ws (unwrap (rest (drop-while #(not= "--" %) more))))
               :else [ws]))]
@@ -191,10 +214,19 @@
   it has work to do, so a run whose steps are all cached green needs no slot."
   #"(?m)^(;;|#) varv-heavy: self\b")
 
+(defn- script-file [dir w] (str (fs/path (fs/expand-home (str dir)) (fs/expand-home w))))
+
+(defn- script-head
+  "The first 4 KB of the regular file F as text, nil when there is none to read."
+  [f]
+  (when (fs/regular-file? f)
+    (try (with-open [in (java.io.FileInputStream. (str f))]
+           (String. (.readNBytes in 4096)))
+         (catch java.io.IOException _ nil))))
+
 (defn- marked-self? [dir w]
-  (let [f (fs/path (fs/expand-home (str dir)) (fs/expand-home w))]
-    (boolean (and (re-find #"^(\S*/)?check\.sh$" w) (fs/regular-file? f)
-                  (re-find self-marker (let [s (slurp (str f))] (subs s 0 (min 4096 (count s)))))))))
+  (boolean (and (re-find #"^(\S*/)?check\.sh$" w)
+                (some->> (script-head (script-file dir w)) (re-find self-marker)))))
 
 (defn placed
   "CMD's commands, each with :dir, the directory it runs in after the cd
@@ -205,6 +237,17 @@
                     (if (and (= "cd" w) x) (str (fs/path (fs/expand-home (str d)) (fs/expand-home x))) d)])
                  [[] (or dir (str (fs/cwd)))]
                  (commands cmd))))
+
+(defn- placed-in-scripts
+  "placed, with the commands in each script file that CMD names to bash or sh
+  after the script's own, and so on for scripts they name. SEEN are the files
+  already read, which a script that runs itself would read forever."
+  [cmd dir seen]
+  (mapcat (fn [{:keys [ws dir] :as p}]
+            (let [f (when (:script (meta ws)) (script-file dir (first ws)))
+                  text (when (and f (not (seen f)) (not (marked-self? dir (first ws)))) (script-head f))]
+              (cons p (when text (placed-in-scripts text dir (conj seen f))))))
+          (placed cmd dir)))
 
 (defn self-slotted?
   "Whether shell command CMD, run in DIR, runs a check.sh that takes the slot
@@ -224,10 +267,11 @@
   holding the slot for one only made checks queue behind a remote build. guix
   system and home builds keep it: they evaluate the whole configuration here.
   A check.sh that carries self-marker, read from DIR or the directory a cd
-  before it names, needs none from its caller: it takes the slot itself."
+  before it names, needs none from its caller: it takes the slot itself. The
+  first 4 KB of a script file run with bash or sh count as commands too."
   [cmd & {:keys [dir]}]
   (when (string? cmd)
-    (let [cmds (->> (placed cmd dir)
+    (let [cmds (->> (placed-in-scripts cmd dir #{})
                     (remove (fn [{:keys [ws dir]}] (marked-self? dir (first ws))))
                     (map :ws)
                     (remove prints-only?))
@@ -719,9 +763,10 @@
                 "  exit " timeout-exit "\n"
                 "}\n"))
          "asked=$(date +%s%3N)\n"
-         "if ! take; then\n"
+         "waited=\n"
+         "if ! take; then\n  waited=1\n"
          "  held_by=$(runs)\n"
-         "  echo \"varv: waiting for the " slot-name " held by ${held_by:-another process}; "
+         "  echo \"" (if light? (str "varv: waiting for the " slot-name) waiting-line) " held by ${held_by:-another process}; "
          (if light? "one screenshot runs at a time" (str "a second heavy command runs only while " (quot min-kb 1024) " MB is available"))
          " (timeout " timeout-s " s)\" >&2\n"
          (when note (str "  echo " (q note) " >&2\n"))
@@ -762,6 +807,7 @@
                 "  $capped || echo 'varv: the heavy job runs without its memory cap (the root helper did not move it)' >&2\n"
                 "fi\n"))
          "export " (if light? light-held-var held-var) "=1\n"
+         (when-not light? (str "[ -z \"$waited\" ] || echo " (q started-line) " >&2\n"))
          "started=$(date +%s%3N)\n"
          ;; Stop may come while the memory cap is awaited, with no command to end yet.
          ;; Long soak/sweep jobs run at nice 15 so interactive UI and fast checks stay responsive.
@@ -868,10 +914,12 @@
   process already holds the heavy slot or, for a screenshot, the screenshot
   slot. For `guix shell ... -- <heavy>`, wraps only `<heavy>` so Guix profile
   resolution and offloaded builds do not hold the local heavy slot. The wait
-  note is read now, so it shows the queue CMD joins."
-  [cmd & {:as opts}]
+  note is read now, so it shows the queue CMD joins. With HEAVY true, CMD takes
+  the heavy slot whatever its words say."
+  [cmd & {:keys [heavy] :as opts}]
   (let [dir (:dir opts)
-        kind (slot-kind cmd :dir dir)
+        opts (dissoc opts :heavy)
+        kind (if heavy :heavy (slot-kind cmd :dir dir))
         held (or (held?) (and (= :light kind) (some? (sysenv/getenv light-held-var))))]
     (if (or (nil? kind) held)
       cmd

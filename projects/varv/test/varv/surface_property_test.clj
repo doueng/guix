@@ -1,6 +1,6 @@
 (ns varv.surface-property-test
   "Property tests for high-value pure surfaces outside the controller state
-  machine (delimiters, web.markdown, super.final, kaj, super.notify, heavy)
+  machine (delimiters, web.markdown, super.final, kaj, super.notify, heavy, tools' edit! matching)
   plus scale probes past fixed thresholds (compact-keep = 200, max-removed-closers = 256)."
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
@@ -15,6 +15,7 @@
             [varv.super.final :as final]
             [varv.super.model :as model]
             [varv.super.notify :as notify]
+            [varv.tools :as tools]
             [varv.web.markdown :as md]))
 
 ;; 1. varv.delimiters
@@ -441,6 +442,52 @@
                         :offloaded :prints-only :flag-after-dashdash :script-flag :syntax-only :only-unslotted-variants
                         :estimate-huge :estimate-nil :estimate-present}))
 
+(def ^:private gen-script-line
+  "A line of a script and the slot it needs. Comments name heavy commands and
+  hold a lone quote, which must not hide the lines after them."
+  (gen/frequency [[4 (gen/fmap (fn [[text kind]] [text kind]) gen-shell-core)]
+                  [2 (gen/elements [["# don't run make test here" nil] ["echo hi # zig build test" nil]
+                                    ["# \"zig build test" nil] ["set -euo pipefail" nil] ["" nil]])]]))
+
+(def ^:private gen-script-run
+  "A command line that names a script file, and what it should find there.
+  Script 0 is named by the line, and each names the next one: :tail is what
+  the last does, end or run script 0 again."
+  (gen/let [scripts (gen/vector (gen/tuple (gen/vector gen-script-line 0 4) (gen/vector gen-script-line 0 2)) 1 3)
+            tail (gen/elements [:ends :runs-itself])
+            how (gen/frequency [[6 (gen/elements [["bash %s" true] ["sh %s" true] ["bash -eu %s arg" true] ["bash -eo pipefail %s" true]
+                                                  ["cd / && env A=1 bash %s | tail" true] ["echo 'it is' && bash %s # make test" true]])]
+                                [2 (gen/elements [["bash -n %s" false] ["cat %s" false] ["bash %s.missing" false]])]])
+            far? (gen/frequency [[5 (gen/return false)] [1 (gen/return true)]])]
+    {:scripts scripts :tail tail :line (first how) :runs? (second how) :far? far?}))
+
+(deftest property-a-script-run-with-bash-needs-the-slot-its-commands-need
+  (props/check "heavy scripts" 150
+               (prop/for-all [{:keys [scripts tail line runs? far?]} gen-script-run]
+                 (let [dir (str (fs/create-temp-dir {:prefix "varv-script-"}))
+                       path #(str (fs/path dir (str "s" % ".sh")))]
+                   (try
+                     (doseq [[i [before after]] (map-indexed vector scripts)
+                             :let [nxt (cond (< (inc i) (count scripts)) (inc i) (= :runs-itself tail) 0)]]
+                       (spit (path i) (str "#!/bin/sh\n"
+                                           ;; Past the 4 KB that are read, so nothing below counts.
+                                           (when (and far? (zero? i)) (str "# " (apply str (repeat 4096 "x")) "\n"))
+                                           (str/join "\n" (concat (map first before) (when nxt [(str "bash " (path nxt))]) (map first after)))
+                                           "\n")))
+                     (let [kinds (set (when (and runs? (not far?)) (for [part scripts ls part [_ kind] ls] kind)))
+                           want (cond (kinds :heavy) :heavy (kinds :light) :light)
+                           top (set (for [ls (first scripts) [_ kind] ls] kind))]
+                       (props/reached! :heavy (= :heavy want))
+                       (props/reached! :only-in-a-nested-script (and (= :heavy want) (not (top :heavy))))
+                       (props/reached! :runs-itself (and want (= :runs-itself tail)))
+                       (props/reached! :light-script (and runs? (nil? want)))
+                       (props/reached! :not-run (and (not runs?) (top :heavy)))
+                       (props/reached! :past-the-head (and far? runs? (top :heavy)))
+                       (= want (heavy/slot-kind (str/replace line "%s" (path 0)) :dir dir)))
+                     (finally (fs/delete-tree dir)))))
+               :fast 150
+               :reach #{:heavy :only-in-a-nested-script :runs-itself :light-script :not-run :past-the-head}))
+
 (deftest property-guix-shell-runs-outside-heavy-lock
   (props/check "guix shell unwraps outside heavy lock" 120
                (prop/for-all [with-cd? gen/boolean
@@ -508,3 +555,98 @@
                    (and (= expected dropped-ids)
                         (empty? (:outbox (model/compactable compacted model/compact-keep))))))
                :reach #{:compacted-rows :kept-newest-200}))
+
+;; 8. How edit! finds its anchor
+
+(def ^:private gen-code-line
+  "Lines from few words, so an anchor often fits in several places, with the
+  indents, inner runs of space, blank lines and Unicode spaces edits meet."
+  (gen/let [indent (gen/elements ["" "  " "    " "\t"])
+            words (gen/vector (gen/elements ["(a" "b)" "foo" "foo" "longer-name"]) 0 4)
+            gap (gen/frequency [[5 (gen/return " ")] [1 (gen/elements ["  " "\t" "\u00a0" "\u2003"])]])
+            end (gen/frequency [[5 (gen/return "")] [1 (gen/elements [" " "\t" "\u2003" "\r"])]])]
+    (str indent (str/join gap words) end)))
+
+(def ^:private gen-edit-anchor
+  "A file and the anchor of an edit: a stretch of it as written, or with its
+  indents, spaces or line breaks drifted, or one the file need not hold."
+  (gen/let [lines (gen/vector gen-code-line 1 14)
+            from (gen/choose 0 (dec (count lines)))
+            n (gen/choose 1 6)
+            drift (gen/elements [:none :indent :squeeze :widen :join :typo :other])
+            other (gen/vector gen-code-line 1 4)]
+    (let [part (take n (drop from lines))]
+      {:content (str/join "\n" lines)
+       :old (str/join "\n" (case drift
+                              :none part
+                              :indent (map #(str " " %) part)
+                              :squeeze (map #(str/replace (str/trim %) #"\s+" " ") part)
+                              :widen (map #(str/replace % " " "   ") part)
+                              :join [(str/join " " part)]
+                              :typo (map #(str/replace-first % "foo" "fop") part)
+                              :other other))})))
+
+(defn- blocks-by-definition
+  "What edit!'s fallbacks promise, read off their names and slow: the ranges
+  of whole lines of CONTENT, as many as OLD has (or up to five more, when only
+  whitespace differs), that say the same as OLD."
+  [content old]
+  (let [lines (vec (str/split content #"\n" -1))
+        olds (str/split old #"\n" -1)
+        n (count olds)
+        squash #(str/trim (str/replace (str/join "\n" %) #"\s+" " "))
+        ranges (fn [sizes same?]
+                 (seq (for [i (range (count lines))
+                            :let [size (first (filter #(and (<= (+ i %) (count lines)) (same? (subvec lines i (+ i %)))) sizes))]
+                            :when size
+                            :let [start (count (str/join (map #(str % "\n") (take i lines))))]]
+                        [start (+ start (count (str/join "\n" (subvec lines i (+ i size))))) size])))]
+    (or (some-> (ranges [n] #(= (map str/trim %) (map str/trim olds))) (vector "line-trimmed"))
+        (when (seq (squash olds))
+          (some-> (ranges (range n (+ n 6)) #(= (squash olds) (squash %))) (vector "whitespace-normalized"))))))
+
+(deftest property-edit-finds-a-drifted-anchor-exactly-where-the-lines-say-the-same
+  (props/check "edit! anchors" 400
+               (prop/for-all [{:keys [content old]} gen-edit-anchor]
+                 (let [old (if (= "" old) "\n" old) ; edit! refuses an empty anchor.
+                       [got label] (#'tools/find-matches content old)
+                       [want want-label] (blocks-by-definition content old)
+                       n (count (str/split old #"\n" -1))]
+                   (props/reached! :trimmed (= "line-trimmed" label))
+                   (props/reached! :normalized (= "whitespace-normalized" label))
+                   (props/reached! :spans-more-lines (and (= "whitespace-normalized" label) (some (fn [[_ _ size]] (> size n)) want)))
+                   (props/reached! :several (and label (> (count want) 1)))
+                   (props/reached! :none (nil? got))
+                   (if (str/includes? content old)
+                     (and (nil? label) (every? (fn [[s e]] (= old (subs content s e))) got))
+                     (= [(map (juxt first second) want) want-label] [(or got []) label]))))
+               :fast 200
+               :reach #{:trimmed :normalized :spans-more-lines :several :none}))
+
+(def ^:private gen-near-lines
+  "A file and an anchor of short lines over three letters: many are as close
+  as each other, or hold the same letters in another order."
+  (let [line (gen/let [indent (gen/elements ["" "  "])
+                       letters (gen/frequency [[6 (gen/vector (gen/elements "abc") 3 7)] [1 (gen/vector (gen/elements "abcxyz") 0 14)]])]
+               (str indent (apply str letters)))]
+    (gen/let [lines (gen/vector line 1 12)
+              old (gen/vector line 1 2)]
+      {:content (str/join "\n" lines) :old (str/join "\n" old)})))
+
+(deftest property-a-missed-anchor-names-the-closest-line
+  (props/check "closest line" 200
+               (prop/for-all [{:keys [content old]} gen-near-lines]
+                 (let [needle (first (remove str/blank? (map str/trim (str/split old #"\n"))))
+                       n (count needle)
+                       ranked (when (and needle (<= 3 n 200))
+                                (sort (for [[i line] (map-indexed vector (str/split content #"\n" -1))
+                                            :let [t (str/trim line)]
+                                            :when (and (seq t) (<= (abs (- (count t) n)) (max 4 (quot n 2))))]
+                                        [(#'tools/distance needle t) (inc i) line])))
+                       [d ln line] (first ranked)
+                       want (when (and d (<= d (max 3 (quot n 2)))) [ln line])]
+                   (props/reached! :close (and want (pos? d)))
+                   (props/reached! :tie (and want (= d (first (second ranked)))))
+                   (props/reached! :too-far (and (seq ranked) (nil? want)))
+                   (= want (#'tools/closest-line content old))))
+               :reach #{:close :tie :too-far}))

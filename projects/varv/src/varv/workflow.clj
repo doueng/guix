@@ -344,14 +344,18 @@
               ;; of the queue, so it has no result: the gate is pending, which
               ;; records the attest without spending a visit.
               cancelled? (str/includes? (str err) heavy/cancelled-line)
-              queued? (and (or heavy? self?) (= heavy/timeout-exit exit)
-                           (or cancelled? (str/includes? (str err) "varv: gave up after ")))
+              ;; A signal, such as job-kill!'s, that ended the wait: the check never began.
+              killed? (and (or heavy? self?) (#{130 137 143} exit) (heavy/ended-waiting? err))
+              queued? (or killed?
+                          (and (or heavy? self?) (= heavy/timeout-exit exit)
+                               (or cancelled? (str/includes? (str err) "varv: gave up after "))))
               text (str out err (when timed-out? (str "\ntimed out after " limit "s")))
               res (cond-> {:index i :kind :command :cmd cmd :exit exit :evidence evidence :sha256 (sha256 text)
                            :timed-out? timed-out?
                            :pass? (and (not timed-out?) (not queued?)
                                        (if (= :zero (get gate :expect :zero)) (zero? exit) (not (zero? exit))))}
                     queued? (assoc :queued? true :pending? true)
+                    killed? (assoc :killed? true)
                     (and queued? cancelled?) (assoc :cancelled? true))]
           (when (and cacheable? (:pass? res) fp-before (= fp-before (tree-fingerprint dir)))
             (check-cache-store! dir cmd out err fp-before))
@@ -627,8 +631,13 @@
       s
       (str (subs s 0 max-chars) "\n... [" label " truncated: " (count s) " chars total; inspect repo/evidence directly for the rest]"))))
 
+(def ^:private own-commits
+  "The revset of the commits a review judges: those under the working copy that
+  have not landed, or its last five mutable ones in a repo with no trunk."
+  (str "coalesce(" comments/landed-heads " ~ root(), roots(ancestors(@, 5) & mutable())-)..@"))
+
 (defn- review-packet
-  "Pre-bundle recent commits, the git-format diff, evidence file listing, key
+  "Pre-bundle the run's own commits, their git-format diff, evidence file listing, key
   notes, and the latest gate log into turn 1 so the reviewer does not burn
   initial turns discovering them or re-running the heavy check suite."
   [cwd ev-dir]
@@ -637,8 +646,8 @@
                     (when (zero? exit) (not-empty (str/trim out))))
                   (catch Exception _ nil)))
         jj? (and cwd (fs/exists? (fs/path cwd ".jj")))
-        log (when jj? (sh "jj" "log" "--no-graph" "-r" "ancestors(@, 5) & mutable()" "-T" "change_id.short() ++ \" \" ++ description.first_line() ++ \"\\n\""))
-        diff (when jj? (cap-text (sh "jj" "diff" "--git" "-r" "roots(ancestors(@, 5) & mutable())..@") 40000 "diff"))
+        log (when jj? (sh "jj" "log" "--no-graph" "-r" own-commits "-T" "change_id.short() ++ \" \" ++ description.first_line() ++ \"\\n\""))
+        diff (when jj? (cap-text (sh "jj" "diff" "--git" "-r" own-commits) 40000 "diff"))
         ev-files (when (and ev-dir (fs/directory? ev-dir))
                    (->> (fs/list-dir ev-dir) (map #(str (fs/file-name %))) sort vec))
         notes (for [name ["shape.md" "mechanism.md"]
@@ -654,7 +663,7 @@
                         (str "--- evidence/" g " (tail) ---\n"
                              (if (> (count s) 8000) (str "...\n" (subs s (- (count s) 8000))) s)))
         parts (remove str/blank?
-                      [(when log (str "--- mutable commits ---\n" log))
+                      [(when log (str "--- commits ---\n" log))
                        (when diff (str "--- diff ---\n" diff))
                        (when (seq ev-files) (str "--- evidence files ---\n" (str/join ", " ev-files)))
                        (when (seq notes) (str/join "\n\n" notes))
@@ -851,6 +860,7 @@
   (case (:kind g)
     :command (cond (:skipped? g) (or (:detail g) "optional check skipped, none given at start")
                    (:cancelled? g) (str "`" (:cmd g) "` has no result: the person cancelled it from the heavy queue, so no visit was spent; ask before you attest again (" (:evidence g) ")")
+                   (:killed? g) (str "`" (:cmd g) "` was killed while it waited for the heavy-job slot, before the check started, so no visit was spent; attest again (" (:evidence g) ")")
                    (:queued? g) (str "`" (:cmd g) "` queued: it gave up waiting for the heavy-job slot and did not run, so no visit was spent; attest again (" (:evidence g) ")")
                    (:detail g) (:detail g)
                    (:timed-out? g) (str "`" (:cmd g) "` timed out, output in " (:evidence g))

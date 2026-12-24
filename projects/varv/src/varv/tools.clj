@@ -10,7 +10,8 @@
             [varv.boundary :as boundary]
             [varv.conversation :as conversation]
             [varv.explainer :as explainer]
-            [varv.llm :as llm]))
+            [varv.llm :as llm]
+            [varv.sysenv :as sysenv]))
 
 (def eval-deadline (atom nil))
 
@@ -32,13 +33,17 @@
   "Pid files of sh commands in flight. They run detached, so an interrupt has to stop them by hand."
   (atom #{}))
 
+(def ^:private job-suffixes
+  "Every file a job keeps, but the .waiting marker."
+  [".cmd" ".run" ".log" ".err" ".exit" ".pid" ".start" ".boot" ".tree"])
+
 (defn kill-running!
   "Stop every sh command in flight, each with its process group."
   []
   (doseq [f @live-sh :when (fs/exists? f)
           :let [pid (str/trim (slurp f))] :when (seq pid)]
     (p/shell {:continue true :out :discard :err :discard} "kill" "-TERM" "--" (str "-" pid))
-    (doseq [suffix [".cmd" ".run" ".log" ".err" ".exit" ".pid" ".start" ".boot"]]
+    (doseq [suffix (conj job-suffixes ".waiting")]
       (fs/delete-if-exists (str/replace f #"\.pid$" suffix))))
   (reset! live-sh #{})
   nil)
@@ -256,36 +261,61 @@
              (format "note: file had mixed line endings (%d CRLF, %d LF); normalized to %s." crlf lf (if crlf? "CRLF" "LF")))}))
 
 (defn- block-matches
-  "[start end) character ranges of the blocks of CONTENT's lines, sized SIZES, that SAME? accepts."
-  [content sizes same?]
-  (let [lines (str/split content #"\n" -1)
-        starts (vec (reductions + 0 (map #(inc (count %)) lines)))]
+  "[start end) character ranges of the blocks of LINES that SIZE-AT, given the index a block starts at, returns a line
+  count for."
+  [lines size-at]
+  (let [starts (vec (reductions + 0 (map #(inc (count %)) lines)))]
     (for [i (range (count lines))
-          :let [size (first (filter #(and (<= (+ i %) (count lines)) (same? (subvec lines i (+ i %)))) sizes))]
+          :let [size (size-at i)]
           :when size]
-      [(starts i) (+ (starts i) (dec (- (starts (+ i size)) (starts i))))])))
+      [(starts i) (dec (starts (+ i size)))])))
 
-(defn- strip-min-indent [ls]
-  (let [indent (or (some->> (remove str/blank? ls) seq (map #(count (re-find #"^\s*" %))) (apply min)) 0)]
-    (mapv #(if (str/blank? %) % (subs % indent)) ls)))
+(defn- trimmed-block
+  "The size of OLDS, trimmed lines, when TRIMMED holds them from index I on; else nil."
+  [trimmed olds i]
+  (let [n (count olds)]
+    (when (<= (+ i n) (count trimmed))
+      (loop [k 0]
+        (cond (= k n) n
+              (= (nth trimmed (+ i k)) (nth olds k)) (recur (inc k)))))))
+
+(defn- squashed-block
+  "The least size from N to N + 5 at which the block of SQUASHED from index I on, its lines joined by spaces and
+  trimmed, reads WANT; else nil. SQUASHED holds lines whose whitespace runs are one space, with none at the ends. Stops
+  at the first line that differs, so most blocks cost one comparison."
+  [squashed n ^String want i]
+  (let [end (min (count squashed) (+ i n 5))
+        full (count want)]
+    (loop [k i pos 0]
+      (cond
+        (and (= pos full) (>= (- k i) n)) (- k i)
+        (< k end)
+        (let [line (nth squashed k)
+              piece (cond (= "" line) ""
+                          (zero? pos) (str/triml line)
+                          :else (str " " line))]
+          (cond (.startsWith want ^String piece (int pos)) (recur (inc k) (+ pos (count piece)))
+                ;; trimr also drops Unicode spaces, which \s does not match.
+                (= (subs want pos) (str/trimr piece)) (recur (inc k) full)))))))
 
 (defn- find-matches
-  "Ranges where OLD occurs in CONTENT and the fallback that found them, trying exact, line-trimmed,
-  whitespace-normalized and indentation-flexible matching in turn."
+  "Ranges where OLD occurs in CONTENT and the fallback that found them, trying exact, line-trimmed and
+  whitespace-normalized matching in turn. Line-trimmed matching covers a changed indentation too."
   [content old]
-  (let [olds (str/split old #"\n" -1)
-        n (count olds)
-        squash #(str/trim (str/replace (str/join "\n" %) #"\s+" " "))]
+  (let [squash #(str/replace (str/replace % #"\s+" " ") #"^ | $" "")
+        lines (delay (str/split content #"\n" -1))
+        olds (str/split old #"\n" -1)
+        want (str/trim (squash old))]
     (or (when-let [hits (seq (loop [from 0 acc []]
                                (if-let [i (str/index-of content old from)]
                                  (recur (+ i (count old)) (conj acc [i (+ i (count old))]))
                                  acc)))]
           [hits nil])
-        (some (fn [[label sizes same?]]
-                (when-let [hits (seq (block-matches content sizes same?))] [hits label]))
-              [["line-trimmed" [n] #(= (map str/trim %) (map str/trim olds))]
-               ["whitespace-normalized" (range n (+ n 6)) (let [want (squash olds)] #(and (seq want) (= want (squash %))))]
-               ["indentation-flexible" [n] #(= (strip-min-indent %) (strip-min-indent olds))]]))))
+        (when-let [hits (seq (block-matches @lines (partial trimmed-block (mapv str/trim @lines) (mapv str/trim olds))))]
+          [hits "line-trimmed"])
+        (when-let [hits (and (seq want)
+                             (seq (block-matches @lines (partial squashed-block (mapv squash @lines) (count olds) want))))]
+          [hits "whitespace-normalized"]))))
 
 (defn- disjoint [ranges]
   (reduce (fn [kept [s e]] (if (and (seq kept) (< s (second (peek kept)))) kept (conj kept [s e])))
@@ -293,18 +323,34 @@
 
 (defn- line-count [s] (count (text-lines s)))
 
+(defn- distance-floor
+  "A lower bound on the edit distance between two strings, from their character counts alone."
+  [freqs-a len-a freqs-b len-b]
+  (- (max len-a len-b)
+     (reduce-kv (fn [n c k] (+ n (min k (get freqs-b c 0)))) 0 freqs-a)))
+
 (defn- closest-line
   "The line of CONTENT closest by edit distance to the first non-blank line of OLD, when within half its length."
   [content old]
   (when-let [needle (some->> (str/split old #"\n") (map str/trim) (remove str/blank?) first)]
     (let [n (count needle)]
       (when (<= 3 n 200)
-        (let [lines (str/split content #"\n" -1)
-              candidates (for [[i line] (map-indexed vector lines)
+        (let [freqs (frequencies needle)
+              candidates (for [[i line] (map-indexed vector (str/split content #"\n" -1))
                                :let [t (str/trim line)]
-                               :when (and (seq t) (<= (count t) 260) (<= (abs (- (count t) n)) (max 4 (quot n 2))))]
-                           [(distance needle t) (inc i) line])
-              [d ln line] (first (sort-by first candidates))]
+                               :when (and (seq t) (<= (count t) 260) (<= (abs (- (count t) n)) (max 4 (quot n 2))))
+                               :let [least (distance-floor freqs n (frequencies t) (count t))]
+                               :when (<= least (max 3 (quot n 2)))]
+                           [least (inc i) line t])
+              ;; An edit distance takes milliseconds in the interpreter, so only lines
+              ;; whose floor can still beat the best one found are measured.
+              distance (memoize distance)
+              [d ln line] (reduce (fn [best [least ln line t]]
+                                    (if (and best (pos? (compare [least ln] (subvec best 0 2))))
+                                      (reduced best)
+                                      (let [found [(distance needle t) ln line]]
+                                        (if (or (nil? best) (neg? (compare (subvec found 0 2) (subvec best 0 2)))) found best))))
+                                  nil (sort-by (juxt first second) candidates))]
           (when (and d (<= d (max 3 (quot n 2))))
             [ln (if (> (count line) 140) (str (subs line 0 140) "…") line)]))))))
 
@@ -434,7 +480,7 @@
     (str (str/join "\n" summaries) (when note (str "\n" note)))))
 
 (defn- jobs-dir []
-  (if-let [port (System/getenv "VARV_PORT_FILE")]
+  (if-let [port (sysenv/getenv "VARV_PORT_FILE")]
     (conversation/file (fs/parent port) :jobs)
     (str (fs/path (fs/temp-dir) "varv-jobs"))))
 
@@ -464,14 +510,16 @@
 (defn job
   "Start CMD with bash, detached from the REPL, in DIR (default the current directory). Returns the job id.
   SPLIT-ERR? keeps stderr in its own file. A heavy CMD, such as bb test, a guix build or a browser, waits for the
-  machine-wide heavy-job slot first, up to a day, and says who holds it."
-  [cmd & {:keys [dir split-err?]}]
+  machine-wide heavy-job slot first, up to a day, and says who holds it. HEAVY makes any CMD wait for it, for one whose
+  words do not show that it is heavy. The controller mails this Worker when the job exits, but not before
+  FOREGROUND-UNTIL, a time in ms, while the caller waits for the job itself."
+  [cmd & {:keys [dir split-err? heavy foreground-until]}]
   (boundary/command! cmd :dir dir)
   (let [d (jobs-dir)
         id (str (System/currentTimeMillis) "-" (rand-int 1000))
         file #(str (fs/path d (str id %)))
         eff-dir (or dir (str (fs/cwd)))
-        run (heavy-command cmd :dir dir :job? true)
+        run (heavy-command cmd :dir dir :job? true :heavy heavy)
         ;; Snapshot the jj tree before a heavy/check command so a passing run on
         ;; an unchanged tree populates wf's check cache and wf attest skips a repeat.
         fp (when (or (not= run cmd) (re-find #"(^|\s)(\S*/)?check\.sh(\s|$)" cmd))
@@ -480,6 +528,7 @@
     (spit (file ".cmd") cmd)
     (when fp (spit (file ".tree") (pr-str {:dir eff-dir :fp fp})))
     (when-not (= run cmd) (spit (file ".run") run))
+    (when foreground-until (spit (file ".waiting") (str foreground-until)))
     ;; setsid -f detaches the job from the REPL so a restart's kill misses it; the command runs from its file so a syntax error keeps the exit code.
     (p/shell {:dir eff-dir :in "" :out :discard :err :discard
               :extra-env {"VARV_JOB" (str "echo $$ >" (pr-str (file ".pid"))
@@ -488,8 +537,9 @@
                                           "; bash " (pr-str (file (if (= run cmd) ".cmd" ".run"))) " >" (pr-str (file ".log")) " "
                                           (if split-err? (str "2>" (pr-str (file ".err"))) "2>&1")
                                           " </dev/null; echo $? >" (pr-str (file ".exit"))
-                                          ;; Tell the controller, which acts on the exit marker, that one is there.
-                                          "; { p=$(<" (pr-str (super-port-file)) ") && exec 3<>/dev/tcp/127.0.0.1/$p && echo '{:command :poke}' >&3 && read -r -t 5 _ <&3; } 2>/dev/null")}}
+                                          ;; Tell the controller, which acts on the exit marker, that one is there,
+                                          ;; unless someone waits for the job and will see it first.
+                                          "; [ -e " (pr-str (file ".waiting")) " ] || { p=$(<" (pr-str (super-port-file)) ") && exec 3<>/dev/tcp/127.0.0.1/$p && echo '{:command :poke}' >&3 && read -r -t 5 _ <&3; } 2>/dev/null")}}
              "setsid" "-f" "bash" "-c" "eval \"$VARV_JOB\"")
     id))
 
@@ -597,6 +647,18 @@
         (fs/delete-if-exists (job-file id ".waiting"))
         (when move? (move-deadline! (max before (+ (System/currentTimeMillis) margin))))))))
 
+(def ^:private spent-markers
+  "The .waiting files of finished sh commands, as [file finished-at-ms]."
+  (atom []))
+
+(defn- retire-marker!
+  "Delete .waiting file F a second from now or later, at the next call. The controller reads a job's .exit and then its
+  .waiting, so a marker deleted between the two reads would have it mail a job sh already returned."
+  [f]
+  (let [now (System/currentTimeMillis)
+        [before after] (swap-vals! spent-markers #(conj (filterv (fn [[_ at]] (< (- now at) 1000)) %) [f now]))]
+    (doseq [[old] (remove (set after) before)] (fs/delete-if-exists old))))
+
 (defn- shell-quote [s]
   (if (re-matches #"[\w@%+=:,./-]+" s) s (str "'" (str/replace s "'" "'\\''") "'")))
 
@@ -609,7 +671,8 @@
   [cmd & args]
   (let [cmd (if (seq args) (str/join " " (map (comp shell-quote str) (cons cmd args))) cmd)
         end (+ (System/currentTimeMillis) (budget-ms))
-        id (job cmd :split-err? true)
+        ;; Past END by the margin, so an exit this loop is about to see is not mailed first.
+        id (job cmd :split-err? true :foreground-until (+ end deadline-margin-ms))
         pid (job-file id ".pid")
         output (fn [] {:out (slurp-if (job-file id ".log")) :err (slurp-if (job-file id ".err"))})]
     (swap! live-sh conj pid)
@@ -617,10 +680,12 @@
       (loop [pause 2]
         (if-let [exit (job-exit id)]
           (let [result (assoc (output) :exit exit)]
-            (doseq [suffix [".cmd" ".run" ".log" ".err" ".exit" ".pid" ".start" ".boot"]] (fs/delete-if-exists (job-file id suffix)))
+            (doseq [suffix job-suffixes] (fs/delete-if-exists (job-file id suffix)))
+            (retire-marker! (job-file id ".waiting"))
             result)
           (if (>= (System/currentTimeMillis) end)
-            (assoc (output) :exit nil :timeout true :job id)
+            (do (fs/delete-if-exists (job-file id ".waiting"))
+                (assoc (output) :exit nil :timeout true :job id))
             (do (Thread/sleep pause) (recur (min 100 (* 2 pause)))))))
       (finally (swap! live-sh disj pid)))))
 

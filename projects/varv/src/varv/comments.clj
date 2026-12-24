@@ -189,15 +189,21 @@
         generated (generated-files hunks)]
     (vec (mapcat #(hunk-findings % removed) (remove #(generated (:file (first %))) hunks)))))
 
+(def landed-heads
+  "The revset of what counts as landed: trunk, and a local main or master, which
+  a repo with no remote has instead and which runs ahead of trunk between
+  pushes. Only the root commit when there is none of them."
+  "(trunk() | bookmarks(exact:main) | bookmarks(exact:master))")
+
 (defn repo-diff
-  "The diff of DIR's working copy against where it forked from trunk (else a
-  local main or master, as a repo with no remote has no trunk), as
+  "The diff of DIR's working copy against the newest commit under it that has
+  landed (landed-heads), as
   {:diff text}, or {:skipped reason} when DIR is no jj repo or has no trunk.
   Each hunk holds its whole file, so a string open where an edit starts, such
   as a docstring, is seen from its first line."
   [dir]
   (let [jj (fn [& args] (apply p/shell {:dir (str dir) :out :string :err :string :continue true} "jj" "--no-pager" args))
-        base (jj "log" "--no-graph" "-r" "fork_point(@ | coalesce(trunk() ~ root(), present(main), present(master)))" "-T" "if(root, \"root\", commit_id)")]
+        base (jj "log" "--no-graph" "-r" (str "latest(heads(::@ & ::" landed-heads "))") "-T" "if(root, \"root\", commit_id)")]
     (cond
       (not (zero? (:exit base))) {:skipped (str "no jj repo at " dir)}
       (= "root" (str/trim (:out base))) {:skipped "no trunk to diff against"}

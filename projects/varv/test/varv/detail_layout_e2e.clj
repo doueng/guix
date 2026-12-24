@@ -210,20 +210,22 @@
       (finally (stop) (super/stop! c)))))
 
 (defn -main [& _]
-  (let [shots (or (System/getenv "VARV_E2E_SHOTS") (str (fs/create-temp-dir {:prefix "varv-detail-layout-e2e"})))
-        d (#'varv.laptop-e2e/chrome)
-        failed (atom 0)]
-    (fs/create-dirs shots)
-    (try
-      (let [runs (walk d shots)]
-        (spit (str (fs/path shots "report.json")) (json/generate-string runs {:pretty true}))
-        (doseq [{:keys [run checks]} runs
-                [what ok v] checks]
-          (when-not ok (swap! failed inc))
-          (println (if ok "  ok  " "  FAIL") run what (if ok "" (clip-detail v)))))
-      (println "screenshots and report.json in" shots)
-      (catch Exception e
-        (swap! failed inc)
-        (println "  FAIL stopped:" (pr-str e)))
-      (finally ((:close d))))
-    (System/exit (if (zero? @failed) 0 1))))
+  (hermetic/fixture
+   (fn []
+     (let [shots (or (System/getenv "VARV_E2E_SHOTS") (str (fs/create-temp-dir {:prefix "varv-detail-layout-e2e"})))
+           d (#'varv.laptop-e2e/chrome)
+           failed (atom 0)]
+       (fs/create-dirs shots)
+       (try
+         (let [runs (walk d shots)]
+           (spit (str (fs/path shots "report.json")) (json/generate-string runs {:pretty true}))
+           (doseq [{:keys [run checks]} runs
+                   [what ok v] checks]
+             (when-not ok (swap! failed inc))
+             (println (if ok "  ok  " "  FAIL") run what (if ok "" (clip-detail v)))))
+         (println "screenshots and report.json in" shots)
+         (catch Exception e
+           (swap! failed inc)
+           (println "  FAIL stopped:" (pr-str e)))
+         (finally ((:close d))))
+       (System/exit (if (zero? @failed) 0 1))))))

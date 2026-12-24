@@ -1,10 +1,14 @@
 (ns varv.grade-test
   (:require [babashka.fs :as fs]
+            [varv.conversation :as conversation]
             [varv.grade :as grade]
             [varv.hermetic :as hermetic]
+            [varv.props :as props]
             [cheshire.core :as json]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is use-fixtures]]))
+            [clojure.test :refer [deftest is use-fixtures]]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]))
 
 (use-fixtures :once hermetic/fixture)
 
@@ -62,3 +66,48 @@
                 "judge sees only blinded Candidate A / Candidate B labels")
             (is (re-matches #"replay-judge:opus:[0-9a-f]{8}" (:labeler j1)))
             (is (= 2 @calls))))))))
+
+(def ^:private gen-turn
+  "One turn: a model call that says something or runs a tool that worked or failed."
+  (gen/hash-map :say (gen/elements ["" "Working." "All done."])
+                :code (gen/elements [nil "($ \"grep -n x .\")" "($ \"make\")" "(read-lines \"a\")"])
+                :ok? gen/boolean
+                :ms (gen/choose 0 90000)
+                :input (gen/choose 0 9000)
+                :output (gen/choose 0 900)))
+
+(defn- turn-rows
+  "Turn's lines for messages.jsonl and runs.jsonl, with ID naming its tool call."
+  [id {:keys [say code ok? ms input output]}]
+  {:messages (cond-> [(cond-> {:role "assistant" :content say} code (assoc :tool_calls [(call id code)]))]
+               code (conj {:role "tool" :tool_call_id id :content (if ok? "x" "err:\nboom")}))
+   :runs (cond-> [{:kind "llm" :ms ms :usage {:input input :output output}}]
+           code (conj {:kind "tool" :tool-call-id id :ms ms :status (if ok? "ok" "error")}))
+   :words? (seq say)})
+
+(deftest property-a-rollover-changes-no-metric
+  (props/check "metrics across rollovers" 60
+               (prop/for-all [turns (gen/vector gen-turn 1 8)
+                              cuts (gen/vector (gen/choose 0 8) 0 3)]
+                 (let [root (str (fs/create-temp-dir {:prefix "varv-grade-chain"}))
+                       turns (map-indexed #(turn-rows (str "c" %1) %2) turns)
+                       write! (fn [dir ts]
+                                (jsonl (str dir "/messages.jsonl") (cons {:role "user" :content "go"} (mapcat :messages ts)))
+                                (jsonl (str dir "/runs.jsonl") (mapcat :runs ts)))
+                       whole (str (fs/create-dirs (fs/path root "whole")))
+                       first-dir (str (fs/create-dirs (fs/path root "part-0")))
+                       bounds (concat [0] (sort (map #(min % (count turns)) cuts)) [(count turns)])
+                       parts (map (fn [[a b]] (take (- b a) (drop a turns))) (partition 2 1 bounds))]
+                   (try
+                     (write! whole turns)
+                     (reduce (fn [[dir i] ts]
+                               (write! dir ts)
+                               [(when (< i (count parts)) (conversation/continue! dir (str "part-" i))) (inc i)])
+                             [first-dir 1] parts)
+                     (props/reached! :rolled-over (< 1 (count (filter seq parts))))
+                     (props/reached! :rolled-over-twice (< 2 (count (filter seq parts))))
+                     (props/reached! :last-words-before-a-rollover (and (some :words? turns) (not-any? :words? (last parts))))
+                     (= (grade/metrics whole) (grade/metrics first-dir))
+                     (finally (fs/delete-tree root)))))
+               :fast 60
+               :reach #{:rolled-over :rolled-over-twice :last-words-before-a-rollover}))
