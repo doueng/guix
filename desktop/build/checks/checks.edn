@@ -458,7 +458,7 @@
    :checks ["snabb desktop/build/sim/hunter-test.bb" "snabb desktop/build/sim/builder-run-test.bb"]}
   {:name "bazel"
    :paths ["MODULE.bazel" ".bazelrc" "BUILD.bazel" "guix-tools.lock.json"
-           "platforms/**" "tools/**" "desktop/bin/guix-bazel-lock"
+           "platforms/**" "tools/**" "desktop/bin/guix-bazel-lock" "desktop/bin/bazel-aot"
            "modules/engstrand/packages/bazel.scm" "modules/engstrand/system/bazel-cache.scm"
            "docs/bazel-hermeticbuild-design.html"]
    :checks ["guix system build -d -L modules -e '((@ (engstrand system builder) make-builder-os))'"

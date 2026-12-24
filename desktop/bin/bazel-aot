@@ -1,0 +1,115 @@
+#!/usr/bin/env snabb
+;; Train the JDK AOT cache that Guix's bazel wrapper loads to start its server faster.
+;; Usage: bazel-aot [--force]
+;; BAZEL picks another bazel; BAZEL_NO_AOT=1 makes the wrapper ignore the cache.
+(ns bazel-aot
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [cheshire.core :as json]
+            [clojure.java.io :as io]
+            [clojure.string :as str])
+  (:import [java.util.zip GZIPInputStream]))
+
+(def repo (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
+
+(defn- fail! [& msg]
+  (throw (ex-info (str/join " " msg) {::expected true})))
+
+(defn- bazel-bin []
+  (let [b (or (System/getenv "BAZEL") "bazel")]
+    (or (some-> (fs/which b) str)
+        (fail! "cannot find" b))))
+
+(defn- install-base-key [bazel]
+  (or (second (re-find #"(?m)^install_base_key=([0-9a-f]{32})$" (slurp bazel)))
+      (fail! bazel "has no install_base_key line; it predates AOT support, so run make home first")))
+
+(defn- cache-dir []
+  (let [xdg (System/getenv "XDG_CACHE_HOME")]
+    (fs/path (if (str/blank? xdg) (fs/path (fs/home) ".cache") xdg) "bazel-aot")))
+
+(defn- run-bazel
+  "Run bazel in the repo, so its .bazelrc sets the JVM flags, on a server of its own."
+  [{:keys [bazel output-base env startup]} & args]
+  (apply p/shell {:dir repo :continue true :out :string :err :string
+                  :extra-env (merge {"BAZEL_NO_AOT" "1" "BAZEL_AOT_OUTPUT" ""} env)}
+         bazel (str "--output_base=" output-base) (concat startup args)))
+
+(defn- run-bazel! [session & args]
+  (let [{:keys [exit out err]} (apply run-bazel session args)]
+    (when-not (zero? exit)
+      (fail! "bazel" (str/join " " args) "exited with" (str exit ":\n" out err)))))
+
+(defn- launch-ms [profile]
+  (with-open [in (GZIPInputStream. (io/input-stream (fs/file profile)))]
+    (some #(when (= "Launch Blaze" (get % "name")) (quot (get % "dur") 1000))
+          (get (json/parse-string (slurp in)) "traceEvents"))))
+
+(defn- cold-start
+  "Milliseconds a new server takes to launch, or nil when it does not start."
+  [session]
+  (let [profile (str (:output-base session) ".profile.gz")
+        {:keys [exit]} (run-bazel session "info" (str "--profile=" profile) "server_pid")]
+    (run-bazel session "shutdown")
+    (when (zero? exit) (launch-ms profile))))
+
+(defn- cold-start-with
+  "Cold start using CACHE, or nil when the JVM rejects it: AOTMode=on refuses to start then."
+  [session cache]
+  (cold-start (assoc session :startup [(str "--host_jvm_args=-XX:AOTCache=" cache)
+                                       "--host_jvm_args=-XX:AOTMode=on"])))
+
+(defn- record! [session cache]
+  (let [session (assoc session :env {"BAZEL_AOT_OUTPUT" (str cache)})]
+    (try
+      (run-bazel! session "info")
+      (run-bazel! session "query" "//projects/virke:all")
+      (finally (run-bazel session "shutdown")))
+    (when-not (fs/exists? cache)
+      (fail! "the JVM wrote no AOT cache:\n"
+             (slurp (str (fs/path (:output-base session) "server" "jvm.out")))))))
+
+(defn- train! [session-for dir cache]
+  (let [work (fs/create-temp-dir {:dir dir :prefix "train-"})
+        fresh (fs/path work "bazel.aot")]
+    (try
+      (println "Training" (str cache))
+      (record! (session-for "record") fresh)
+      ;; Timed after recording, which may extract the install base: a one-time
+      ;; cost that would otherwise inflate "before".
+      (let [before (or (cold-start (session-for "before")) (fail! "bazel does not start without a cache"))
+            after (or (cold-start-with (session-for "after") fresh)
+                      (fail! "the JVM rejects the cache it just wrote; kept the old state"))]
+        (fs/move fresh cache {:replace-existing true :atomic-move true})
+        (println (format "Launch Blaze: %d ms before, %d ms after; cache %.1f MB"
+                         before after (/ (fs/size cache) 1e6))))
+      (finally (fs/delete-tree work {:force true})))))
+
+(defn- main [args]
+  (when-let [unknown (first (remove #{"--force"} args))]
+    (fail! "unknown argument" unknown "\nUsage: bazel-aot [--force]"))
+  (let [bazel (bazel-bin)
+        dir (cache-dir)
+        cache (fs/path dir (str (install-base-key bazel) ".aot"))
+        scratch (fs/create-temp-dir {:dir "/tmp" :prefix "bazel-aot-"})
+        session-for (fn [name] {:bazel bazel :output-base (str (fs/path scratch name))})]
+    (try
+      (fs/create-dirs dir)
+      ;; Re-extracting the install base or changing the JDK invalidates a cache
+      ;; whose key still matches, so an existing file must prove it loads.
+      (if-let [ms (and (not (some #{"--force"} args))
+                       (fs/exists? cache)
+                       (cold-start-with (session-for "check") cache))]
+        (println (format "%s is up to date: Launch Blaze %d ms, %.1f MB (--force retrains)"
+                         cache ms (/ (fs/size cache) 1e6)))
+        (train! session-for dir cache))
+      (finally (fs/delete-tree scratch {:force true})))))
+
+(try
+  (if (some #{"-h" "--help"} *command-line-args*)
+    (println "Usage: bazel-aot [--force]")
+    (main *command-line-args*))
+  (catch clojure.lang.ExceptionInfo e
+    (when-not (::expected (ex-data e)) (throw e))
+    (binding [*out* *err*] (println "bazel-aot:" (ex-message e)))
+    (System/exit 1)))

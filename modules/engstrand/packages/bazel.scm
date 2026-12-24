@@ -142,17 +142,27 @@
                 (call-with-output-file wrapper
                   (lambda (port)
                     (format port "#!~a
+install_base_key=~a
 export LD_LIBRARY_PATH=\"~a${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"
 case \"${1:-}\" in
   --version|--help|-h)
     exec ~a \"$@\"
     ;;
   *)
+    # desktop/bin/bazel-aot reads install_base_key above and trains this cache.
+    aot_cache=\"${XDG_CACHE_HOME:-$HOME/.cache}/bazel-aot/$install_base_key.aot\"
+    if [ -n \"${BAZEL_AOT_OUTPUT:-}\" ]; then
+      set -- \"--host_jvm_args=-XX:AOTCacheOutput=$BAZEL_AOT_OUTPUT\" \"$@\"
+    elif [ \"${BAZEL_NO_AOT:-}\" != 1 ] && [ -r \"$aot_cache\" ]; then
+      # auto: a cache the JVM rejects costs only the speedup; =on would abort.
+      set -- \"--host_jvm_args=-XX:AOTCache=$aot_cache\" --host_jvm_args=-XX:AOTMode=auto \"$@\"
+    fi
     exec ~a --server_javabase=~a --host_jvm_args=--enable-native-access=ALL-UNNAMED \"$@\"
     ;;
 esac
 "
                             #$(file-append bash-minimal "/bin/sh")
+                            (call-with-input-file "payload/install_base_key" get-line)
                             rpath real real jdk)))
                 (chmod wrapper #o555)
                 (invoke wrapper "--version")))))))

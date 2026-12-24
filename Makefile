@@ -17,7 +17,7 @@ CHECKS := $(BB) desktop/build/checks/affected.bb
 OBS := $(BB) desktop/bin/obs
 REV ?= @
 
-.PHONY: help lint perf check test verify build switch system home status refresh reload doctor queue pull gc prebuild builder ci ci-status bazel-test bazel-lock
+.PHONY: help lint perf check test verify build switch system home status refresh reload doctor queue pull gc prebuild builder ci ci-status bazel-test bazel-lock bazel-aot
 
 help:
 	@echo 'status        what runs stale after a change, why, and the command that refreshes it; ALL=1 lists every component'
@@ -42,6 +42,7 @@ help:
 	@echo 'ci-status     show guix-builder Tier 2 CI status and shared bazel-remote cache metrics'
 	@echo 'bazel-test    run Bazel tests across the monorepo (TARGETS=//..., CONFIG_BAZEL=fast|verify|perf)'
 	@echo 'bazel-lock    refresh guix-tools.lock.json from current /gnu/store tool paths'
+	@echo 'bazel-aot     train the JDK AOT cache that speeds up cold Bazel server starts; keeps a cache that still loads, FORCE=1 retrains'
 
 CHANNELS_CURRENT = pinned=$$(grep -o '(commit "[0-9a-f]*")' "$(CHANNELS)" | sort); \
 	pulled=$$("$(GUIX)" describe -f channels | grep -o '(commit "[0-9a-f]*")' | sort); \
@@ -204,3 +205,6 @@ bazel-test:
 
 bazel-lock:
 	$(BB) desktop/bin/guix-bazel-lock
+
+bazel-aot:
+	$(BB) desktop/bin/bazel-aot $(if $(FORCE),--force)
