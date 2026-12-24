@@ -1,0 +1,42 @@
+;; snabb verify checks each model with TLC over every state. :states is the
+;; number of distinct states TLC finds; update it when you change a model's
+;; state space. generated.qnt's tests run apart, in check.sh, with one sample
+;; each, since its machine is deterministic.
+[{:file "samples.qnt" :main "samples" :states 670
+  :invariants ["envsExist" "noRecurAcrossTry"] :properties ["envsImmutable" "outGrows"]}
+ {:file "unwind.qnt" :main "small" :states 166847
+  :invariants ["bindsMatchMarkers" "catchRestoresBindings" "finallyAtMostOnce" "goneTriesRanFinally"
+               "setNeedsBinding" "emptyStackSeesRoots"]
+  :properties ["unwindingOnlyPops"]}
+ {:file "lazy.qnt" :main "unchunked" :states 14
+  :invariants ["memoOnce" "nothingPastEnd" "inOrder" "onDemand" "someStopsAtMatch" "retryKeepsEnd"]}
+ {:file "lazy.qnt" :main "body" :states 26
+  :invariants ["memoOnce" "nothingPastEnd" "inOrder" "onDemand" "someStopsAtMatch" "retryKeepsEnd"]}
+ {:file "lazy.qnt" :main "chunked" :states 13
+  :invariants ["memoOnce" "nothingPastEnd" "inOrder" "wholeChunks" "retryKeepsEnd"]}
+ {:file "refs.qnt" :main "contention" :states 575
+  :invariants ["noLostUpdate" "validatorHolds" "watchedOnce" "fRunsEnough" "allAccounted"]}
+ {:file "refs.qnt" :main "conveyance" :states 295
+  :invariants ["futureSeesConveyed"] :properties ["deliveredOnce" "endedStays" "derefReturns"]}
+ {:file "vars.qnt" :main "small" :states 58252
+  :invariants ["mappingsLive" "ownIsHome"] :properties ["defKeepsVar" "codeFixed"]}
+ {:file "effects.qnt" :main "small" :states 195866
+  :invariants ["withinBounds" "foldersExist" "exitFlushes"] :properties ["outInOrder" "closedStaysClosed"]}
+ {:file "pumps.qnt" :main "errFirst" :states 43
+  :invariants ["neverStuck" "collectsAll" "pipesBounded"]}
+ {:file "pumps.qnt" :main "catLike" :states 52
+  :invariants ["neverStuck" "collectsAll" "pipesBounded"]}
+ {:file "pumps.qnt" :main "inOrderErrFirst"}
+ {:file "pumps.qnt" :main "inOrderCat"}
+ {:file "fibers.qnt" :main "threads" :states 1762
+  :invariants ["neverStuck" "oneRunning" "exitWaitsForThreads" "countsNonDaemon" "noLostWakeup"]}
+ {:file "fibers.qnt" :main "preemptive"}
+ {:file "nsimage.qnt" :main "small" :states 19090
+   :invariants ["noEffectImaged" "closedUnderDeps" "exclusionClosed" "mappedHolds" "roundsBounded" "buildsBounded"]}
+ {:file "heap.qnt" :main "small" :states 273
+  :invariants ["budgetHonest" "noEarlyCollection" "bitsPerObject" "withinHeap"]}
+ {:file "heap.qnt" :main "arenaMode" :states 51
+  :invariants ["arenaNeverCollects" "arenaSetsNoBits" "withinHeap"]}
+ {:file "heap.qnt" :main "unfixed"}
+ {:file "heap.qnt" :main "flat" :states 175
+  :invariants ["copiedOnce" "sameShape" "outMatchesCopied"]}]

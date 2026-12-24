@@ -1,0 +1,23 @@
+;; Local mutation (M1). Expect: 1365
+;; let-mut binds variables set! may write; a ^(&mut T) parameter is the
+;; caller's let-mut variable itself, and a ^void function returns nothing.
+(defstruct Count [^u32 n ^i64 sum] {:invariant [(<= n 100)]})
+
+;; set! writes a place: a let-mut name, then (. place :field) and
+;; (aget place i) steps. The struct's invariant is checked after the write.
+(defn ^void add! [^(&mut Count) c ^i64 v]
+  (set! (. c :sum) (+ (. c :sum) v))
+  (set! (. c :n) (+ (. c :n) 1)))
+
+;; A borrowed variable can be lent on.
+(defn ^void add-twice! [^(&mut Count) c ^i64 v]
+  (add! c v)
+  (add! c (* v 2)))
+
+(defn ^i64 main []
+  (let-mut [c (Count 0 0)]
+    (loop [^i64 i 0]
+      {:max 50}
+      (if (< i 30)
+        (do (add-twice! c i) (recur (+ i 1)))
+        (+ (. c :sum) (as i64 (. c :n)))))))

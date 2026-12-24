@@ -1,0 +1,4 @@
+;; An overflow is a trap in safe builds, as in the interpreter. Expect: trap overflow
+(defn ^u8 main []
+  (loop [i 0u8 ^u8 acc 200]
+    (if (< i 10u8) (recur (+ i 1) (+ acc 10)) acc)))

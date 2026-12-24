@@ -1,0 +1,37 @@
+{:paths ["src" "test"]
+ :tasks {pbt {:doc "test.check: built-in programs on a runtime against bb: snabb pbt [RUNTIME] [TRIALS]"
+              :requires ([snabb.pbt])
+              :task (apply snabb.pbt/-main *command-line-args*)}
+         verify {:doc "Quint checks of model/quint: snabb verify [--quick|--mc] [MODEL...]"
+                 :requires ([snabb.verify])
+                 :task (apply snabb.verify/-main *command-line-args*)}
+         soak {:doc "Looks for flakes, N rounds: the property tests at new seeds, the effects cases under load: snabb soak [N]"
+               :requires ([snabb.soak])
+               :task (apply snabb.soak/-main *command-line-args*)}
+         model {:doc "Generate core programs, bb's answers, and model/quint/generated.qnt"
+                :requires ([snabb.model.agree])
+                :task (apply snabb.model.agree/-main *command-line-args*)}
+         capped {:doc "After snabb diff snabb and snabb diff CAPPED: CAPPED's results are snabb's but for corpus/capped.edn"
+                 :requires ([snabb.compat])
+                 :task (apply snabb.compat/-main "capped" *command-line-args*)}
+         golden {:doc "Record bb's outcome for every corpus case into corpus/golden.edn"
+                 :requires ([snabb.compat])
+                 :task (apply snabb.compat/-main "golden" *command-line-args*)}
+         diff {:doc "Compare a runtime with the golden outcomes: snabb diff [bb|snabb]"
+               :requires ([snabb.compat])
+               :task (apply snabb.compat/-main "diff" *command-line-args*)}
+         gen {:doc "Programs from the generators at a fixed seed into corpus/generated.edn"
+              :requires ([snabb.corpus.generate])
+              :task (apply snabb.corpus.generate/-main *command-line-args*)}
+         mine {:doc "Mine programs from the SCI and bb test suites into corpus/mined.edn"
+               :requires ([snabb.corpus.mine])
+               :task (snabb.corpus.mine/-main)}
+         usage {:doc "Scan Clojure source for built-in use into usage/usage.edn"
+                :requires ([snabb.usage])
+                :task (snabb.usage/-main)}
+         gen-meta {:doc "bb's var metadata for the built-in namespaces into runtime/clj/meta.edn"
+                   :requires ([snabb.gen-meta])
+                   :task (snabb.gen-meta/-main)}
+         bench {:doc "Benchmarks: snabb bench baseline | snabb bench check"
+                :requires ([snabb.bench])
+                :task (apply snabb.bench/-main *command-line-args*)}}}

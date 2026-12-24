@@ -1,0 +1,9 @@
+namespace kern
+
+pub fn bench_kernel(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        acc = acc ^ kernel(200000, 50000, 12, 17)
+    }
+    acc
+}

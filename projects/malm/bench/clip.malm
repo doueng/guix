@@ -1,0 +1,85 @@
+;; Benchmark: 50,000 rounds of segel's Boxes.subtract (5 glass windows cut from
+;; a 2560x1600 M1 screen), head to head with bench/clip.zig (segel's
+;; src/render/clip.zig). Written as the Zig is: one Boxes updated in place
+;; through a &mut parameter, pieces pushed into a let-mut buffer whose slots
+;; start uninit. No struct invariants or loop bounds, which the Zig lacks too;
+;; examples/segel_clip.malm is the contract-checked, Z3-proved version.
+(defstruct Box [^i32 x ^i32 y ^i32 w ^i32 h])
+
+(defarray BoxSlots 32 Box)
+(defstruct Boxes [^BoxSlots items ^u32 len])
+
+(defn ^bool box-empty [^Box b]
+  (or (<= (. b :w) 0) (<= (. b :h) 0)))
+
+(defn ^Box box-intersect [^Box a ^Box b]
+  (let [x0 (max (. a :x) (. b :x))
+        y0 (max (. a :y) (. b :y))
+        x1 (min (+ (. a :x) (. a :w)) (+ (. b :x) (. b :w)))
+        y1 (min (+ (. a :y) (. a :h)) (+ (. b :y) (. b :h)))]
+    (Box x0 y0 (max 0 (- x1 x0)) (max 0 (- y1 y0)))))
+
+(defn ^Boxes boxes-empty []
+  (Boxes (uninit BoxSlots) 0))
+
+(defn ^Boxes boxes-of [^Box b]
+  (let-mut [z (boxes-empty)]
+    (if (box-empty b)
+      z
+      (do (set! (aget (. z :items) 0) b)
+          (set! (. z :len) 1)
+          z))))
+
+(defmacro push! [bs b]
+  (list 'do
+        (list 'set! (list 'aget (list '. bs :items) (list '. bs :len)) b)
+        (list 'set! (list '. bs :len) (list '+ (list '. bs :len) 1))))
+
+(defn ^void boxes-subtract! [^(&mut Boxes) bs ^Box cut]
+  (if (box-empty cut)
+    false
+    (let-mut [out (boxes-empty)]
+      (block :overflow
+        (loop [^u32 idx 0]
+          (if (< idx (. bs :len))
+            (let [a (aget (. bs :items) idx)
+                  i (box-intersect a cut)]
+              (if (box-empty i)
+                (if (= (. out :len) 32)
+                  (break :overflow false)
+                  (do (push! out a) (recur (+ idx 1))))
+                (let [top (Box (. a :x) (. a :y) (. a :w) (- (. i :y) (. a :y)))
+                      bot (Box (. a :x) (+ (. i :y) (. i :h)) (. a :w) (- (+ (. a :y) (. a :h)) (+ (. i :y) (. i :h))))
+                      lft (Box (. a :x) (. i :y) (- (. i :x) (. a :x)) (. i :h))
+                      rgt (Box (+ (. i :x) (. i :w)) (. i :y) (- (+ (. a :x) (. a :w)) (+ (. i :x) (. i :w))) (. i :h))
+                      need (+ (+ (if (box-empty top) 0u32 1) (if (box-empty bot) 0u32 1))
+                              (+ (if (box-empty lft) 0u32 1) (if (box-empty rgt) 0u32 1)))]
+                  (if (> (+ (. out :len) need) 32)
+                    (break :overflow false)
+                    (do (if (box-empty top) 0u32 (push! out top))
+                        (if (box-empty bot) 0u32 (push! out bot))
+                        (if (box-empty lft) 0u32 (push! out lft))
+                        (if (box-empty rgt) 0u32 (push! out rgt))
+                        (recur (+ idx 1)))))))
+            (do (set! bs out) true)))))))
+
+(defn ^i64 boxes-area [^Boxes bs]
+  (loop [^u32 i 0 ^i64 acc 0]
+    
+    (if (< i (. bs :len))
+      (let [b (aget (. bs :items) i)]
+        (recur (+ i 1) (+ acc (* (as i64 (. b :w)) (as i64 (. b :h))))))
+      acc)))
+
+(defn ^i64 main []
+  (loop [^i32 r 0 ^i64 total 0]
+    (if (< r 50000)
+      (let-mut [bs (boxes-of (Box 0 0 2560 1600))]
+        (let [off (rem r 200)]
+          (boxes-subtract! bs (Box (+ 40 off) 40 1100 720))
+          (boxes-subtract! bs (Box (+ 1200 off) 60 1100 720))
+          (boxes-subtract! bs (Box 80 (+ 820 off) 1050 640))
+          (boxes-subtract! bs (Box 1220 (+ 840 off) 1050 640))
+          (boxes-subtract! bs (Box (+ 600 off) (+ 300 off) 900 600))
+          (recur (+ r 1) (+ total (boxes-area bs)))))
+      total)))

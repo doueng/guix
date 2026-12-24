@@ -1,0 +1,14 @@
+;; The longest Collatz chain below one million: u64 arithmetic, a loop that
+;; calls a loop, and a branch in the recur. bench/collatz.zig is the same by hand.
+(defn ^u32 steps [^u64 n0]
+  (loop [n n0 ^u32 s 0]
+    (if (= n 1)
+      s
+      (recur (if (= (bit-and n 1) 0) (quot n 2) (+ (* 3 n) 1)) (+ s 1)))))
+
+(defn ^u32 main []
+  (loop [i 1u64 ^u32 best 0]
+    (if (< i 1000000)
+      (let [s (steps i)]
+        (recur (+ i 1) (if (> s best) s best)))
+      best)))

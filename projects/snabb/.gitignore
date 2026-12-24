@@ -1,0 +1,8 @@
+bench/bin/
+results/
+build/
+.cpcache/
+.zig-cache/
+zig-out/
+zig-pkg/
+/deps

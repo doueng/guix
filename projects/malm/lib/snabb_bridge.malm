@@ -1,0 +1,23 @@
+;; Standard Malm <-> Snabb FFI comptime library (Stage 3).
+;; Provides reusable enum name/parser generators alongside first-class
+;; `defcodec` (bidirectional EDN codecs with pre-interned keyword cache)
+;; and `defnative` (auto-registered snabb native trampolines + .clj stubs).
+
+(defcomptime gen-enum-name-fn [enum-sym fn-sym]
+  (let [info (type-info enum-sym)
+        arms (mapcat (fn [v] [v (name v)]) (:variants info))]
+    (list 'defn (with-meta fn-sym {:tag 'cstr})
+          [(with-meta 'k {:tag enum-sym})]
+          (apply list 'match 'k arms))))
+
+(defcomptime gen-enum-parser [enum-sym fn-sym]
+  (let [info (type-info enum-sym)
+        body (reduce (fn [else-form v]
+                       (list 'if (list '= 's (name v))
+                             (list 'some v)
+                             else-form))
+                     'nil
+                     (reverse (:variants info)))]
+    (list 'defn (with-meta fn-sym {:tag (list '? enum-sym)})
+          [(with-meta 's {:tag '(slice u8)})]
+          body)))

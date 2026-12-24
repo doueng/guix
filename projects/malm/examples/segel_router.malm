@@ -1,0 +1,151 @@
+;; Migration of segel/src/input/router.zig core as a Malm defmachine. Expect: 6
+;; One source of truth:
+;;   - Compiles to zero-alloc native Zig code (`malm build`)
+;;   - Proved inductively across ALL states/inputs by Z3 (`malm quint` SMT step)
+;;   - Checked over multi-step traces by Quint 0.34 (`malm quint`)
+;;   - Tested by stateful PBT with automatic trace shrinking
+(defmacro all [& xs]
+  (if (= 1 (count xs)) (first xs) (list 'and (first xs) (cons 'all (rest xs)))))
+
+;; Decision tags matching segel's Decision union:
+;; 0=forward 1=swallow 2=vt-switch 3=emergency-exit 4=emergency-reload
+;; 5=overlay-key 6=bind-fire 7=hold-start 8=hold-end 9=leader-enter 10=leader-cancel
+;; Tracked keycodes 0..15 represented in 16-bit masks `consumed` and `forwarded`.
+;; Modifier bits: 1=shift 2=ctrl 4=alt 8=super
+;; Sample evdev-style keys (in 0..15): 1=esc 2=backspace 3=r 4=f1 5=lshift 6=lctrl 7=lalt 8=lmeta 9=a 10=m(hold) 11=space(bind)
+(defstruct RouterState
+  [^u16 consumed
+   ^u16 forwarded
+   ^bool overlay-grab
+   ^bool session-locked
+   ^u16 active-leader
+   ^bool hold-active
+   ^u8 hold-key
+   ^u8 hold-mods
+   ^u8 last-decision])
+
+(defn ^u8 mod-bit [^u8 key]
+  (if (= key 5) 1
+      (if (= key 6) 2
+          (if (= key 7) 4
+              (if (= key 8) 8 0)))))
+
+(defn ^u16 key-bit [^u8 key]
+  {:requires [(< key 16)]}
+  (shl 1u16 (as u16 key)))
+
+(defn ^bool bit-set? [^u16 mask ^u8 key]
+  {:requires [(< key 16)]}
+  (not= (bit-and mask (key-bit key)) 0))
+
+(defn ^u16 bit-clear [^u16 mask ^u8 key]
+  {:requires [(< key 16)]}
+  (bit-and mask (bit-xor 65535u16 (key-bit key))))
+
+(defn ^RouterState router-init []
+  (RouterState 0 0 false false 0 false 0 0 0))
+
+;; Core invariants from segel/src/input/router.zig & specs/quint/segel.qnt:
+;;   1. consumed and forwarded bitsets are strictly disjoint (every press pairs cleanly)
+;;   2. session lock never coexists with an active leader prefix or active hold
+;;   3. an active hold always tracks a valid key (< 16)
+;;   4. decision tag is always in 0..10
+(defn ^bool router-inv [^RouterState s]
+  (all (= (bit-and (. s :consumed) (. s :forwarded)) 0)
+       (or (not (. s :session-locked)) (= (. s :active-leader) 0))
+       (or (not (. s :session-locked)) (not (. s :hold-active)))
+       (or (not (. s :hold-active)) (< (. s :hold-key) 16))
+       (<= (. s :last-decision) 10)))
+
+(defn ^bool hold-released? [^RouterState s ^u8 key]
+  (let [rm (mod-bit key)]
+    (and (. s :hold-active)
+         (or (= key (. s :hold-key))
+             (and (not= rm 0) (not= (bit-and (. s :hold-mods) rm) 0))))))
+
+(defn ^u8 check-escape [^u8 mods ^u8 key]
+  (let [ca (bit-or 2u8 4u8)]
+    (if (not= (bit-and mods ca) ca)
+      0
+      (if (= key 4) 2
+          (if (and (= key 2) (not= (bit-and mods 1) 0)) 3
+              (if (and (= key 3) (not= (bit-and mods 1) 0)) 4 0))))))
+
+(defn ^RouterState record-press [^RouterState s ^u8 key ^u8 dec]
+  {:requires [(< key 16) (<= dec 10)]}
+  (let [kb (key-bit key)
+        s1 (with s :last-decision dec)]
+    (if (= dec 0)
+      (with (with s1 :forwarded (bit-or (. s1 :forwarded) kb))
+            :consumed (bit-clear (. s1 :consumed) key))
+      (with (with s1 :consumed (bit-or (. s1 :consumed) kb))
+            :forwarded (bit-clear (. s1 :forwarded) key)))))
+
+(defn ^RouterState on-press [^RouterState s ^u8 mods ^u8 key]
+  {:requires [(< key 16)]}
+  (let [esc (check-escape mods key)]
+    (if (not= esc 0)
+      (record-press s key esc)
+      (if (and (. s :overlay-grab) (not (. s :session-locked)))
+        (record-press s key 5)
+        (if (and (not= (. s :active-leader) 0) (not (. s :session-locked)))
+          (if (not= (mod-bit key) 0)
+            (record-press s key 1)
+            (let [s1 (with s :active-leader 0)]
+              (record-press s1 key (if (= key 1) 10 6))))
+          (if (and (not (. s :session-locked)) (and (= mods 8) (= key 10)))
+            (if (. s :hold-active)
+              (record-press s key 1)
+              (let [s1 (with (with (with s :hold-active true) :hold-key key) :hold-mods mods)]
+                (record-press s1 key 7)))
+            (if (and (not (. s :session-locked)) (and (= mods 8) (= key 11)))
+              (record-press s key 6)
+              (record-press s key 0))))))))
+
+(defn ^RouterState on-release [^RouterState s ^u8 key]
+  {:requires [(< key 16)]}
+  (let [was-fwd (bit-set? (. s :forwarded) key)
+        was-con (bit-set? (. s :consumed) key)
+        s1 (with (with s :consumed (bit-clear (. s :consumed) key))
+                 :forwarded (bit-clear (. s :forwarded) key))]
+    (if (hold-released? s1 key)
+      (with (with s1 :hold-active false) :last-decision 8)
+      (if (or was-fwd was-con)
+        (with s1 :last-decision (if was-fwd 0 1))
+        (with s1 :last-decision 0)))))
+
+(defn ^RouterState on-lock [^RouterState s]
+  (with (with (with s :session-locked true) :active-leader 0) :hold-active false))
+
+(defn ^RouterState on-unlock [^RouterState s]
+  (with s :session-locked false))
+
+(defn ^RouterState on-overlay [^RouterState s ^bool grab]
+  (with s :overlay-grab grab))
+
+(defn ^RouterState on-enter-leader [^RouterState s]
+  (if (. s :session-locked)
+    s
+    (with (with s :active-leader 1) :last-decision 9)))
+
+(defmachine SegelRouter
+  {:state RouterState
+   :init router-init
+   :invariant router-inv
+   :actions {:press on-press
+             :release on-release
+             :lock on-lock
+             :unlock on-unlock
+             :overlay on-overlay
+             :leader on-enter-leader}
+   :domains {:press [[0 1 6 7 8] [1 2 3 4 5 6 7 8 9 10 11]]
+             :release [[1 2 3 4 5 6 7 8 9 10 11]]
+             :overlay [[true false]]}})
+
+;; Exercise: SUPER+M hold start -> release SUPER ends hold (8) -> SUPER+Space bind fire (6)
+(defn ^u8 main []
+  (let [s0 (router-init)
+        s1 (on-press s0 8 10)
+        s2 (on-release s1 8)
+        s3 (on-press s2 8 11)]
+    (. s3 :last-decision)))

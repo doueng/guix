@@ -1,0 +1,74 @@
+[{:kernel "collatz",
+  :same-output true,
+  :output "524",
+  :front-end-ms 0.449154,
+  :run
+  {:fast
+   {:malm
+    {:median-ms 366.890439,
+     :min-ms 359.81327600000003,
+     :instructions 9.364201E8,
+     :peak-rss 1638400.0},
+    :zig
+    {:median-ms 365.188601,
+     :min-ms 346.33225,
+     :instructions 9.36420143E8,
+     :peak-rss 1638400.0},
+    :ratio 1.004660161887145},
+   :safe
+   {:malm
+    {:median-ms 506.1937940000001,
+     :min-ms 492.69741600000003,
+     :instructions 1.24228631E9,
+     :peak-rss 1638400.0},
+    :zig
+    {:median-ms 527.342662,
+     :min-ms 513.78938,
+     :instructions 1.242286197E9,
+     :peak-rss 1638400.0},
+    :ratio 0.9598953971981127}},
+  :small-bytes {:malm 4912, :zig 4912},
+  :compile-ms
+  {"malm ReleaseFast" 687,
+   "malm ReleaseSafe" 990,
+   "malm ReleaseSmall" 462,
+   "zig ReleaseFast" 715,
+   "zig ReleaseSafe" 1018,
+   "zig ReleaseSmall" 492}}
+ {:kernel "fnv",
+  :same-output true,
+  :output "3793113913321772581",
+  :front-end-ms 0.204471,
+  :run
+  {:fast
+   {:malm
+    {:median-ms 354.02908400000007,
+     :min-ms 339.01040000000006,
+     :instructions 6.0638037E8,
+     :peak-rss 1638400.0},
+    :zig
+    {:median-ms 352.86069200000003,
+     :min-ms 336.512558,
+     :instructions 6.0638037E8,
+     :peak-rss 1638400.0},
+    :ratio 1.0033111990836316},
+   :safe
+   {:malm
+    {:median-ms 364.033812,
+     :min-ms 340.151136,
+     :instructions 6.06380477E8,
+     :peak-rss 1638400.0},
+    :zig
+    {:median-ms 355.12287000000003,
+     :min-ms 341.539064,
+     :instructions 6.06380498E8,
+     :peak-rss 1638400.0},
+    :ratio 1.0250925602172565}},
+  :small-bytes {:malm 4912, :zig 4912},
+  :compile-ms
+  {"malm ReleaseFast" 754,
+   "malm ReleaseSafe" 957,
+   "malm ReleaseSmall" 455,
+   "zig ReleaseFast" 725,
+   "zig ReleaseSafe" 968,
+   "zig ReleaseSmall" 436}}]
