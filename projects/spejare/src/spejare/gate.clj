@@ -19,9 +19,10 @@
 (def abi-version 1)
 
 (def ^:private bin-path
-  (-> (io/file *file*) .getCanonicalFile .getParentFile .getParentFile .getParentFile
-      (io/file "build" "spejare-gate")
-      str))
+  (or (System/getenv "SPEJARE_GATE_BIN")
+      (-> (io/file *file*) .getCanonicalFile .getParentFile .getParentFile .getParentFile
+          (io/file "build" "spejare-gate")
+          str)))
 
 (defn- start []
   (when-not (.exists (io/file bin-path))

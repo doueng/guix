@@ -1,0 +1,60 @@
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
+load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("@rules_zig//zig:defs.bzl", "zig_binary")
+load("//tools/malm:defs.bzl", "malm_emit", "malm_emit_rt", "malm_verify_test")
+load("//tools/snabb:defs.bzl", "snabb_library", "snabb_test")
+
+package(default_visibility = ["//visibility:public"])
+
+malm_emit_rt(
+    name = "malm_rt_gen",
+    out_name = "staged/malm_rt.zig",
+)
+
+malm_emit(
+    name = "spejare_gate_gen",
+    src = "malm/spejare_gate.malm",
+    out_name = "staged/spejare_gate_malm.zig",
+    rt = "malm_rt.zig",
+)
+
+malm_verify_test(
+    name = "spejare_gate_verify_test",
+    src = "malm/spejare_gate.malm",
+    extra_args = [],
+    tags = ["malm", "z3"],
+)
+
+copy_file(
+    name = "stage_main_zig",
+    src = "zig/main.zig",
+    out = "staged/main.zig",
+    allow_symlink = True,
+)
+
+zig_binary(
+    name = "spejare_gate",
+    main = ":stage_main_zig",
+    srcs = [
+        ":malm_rt_gen",
+        ":spejare_gate_gen",
+    ],
+)
+
+snabb_library(
+    name = "spejare_lib",
+    srcs = glob(["src/**/*.clj", "test/**/*.clj"]),
+    classpath_roots = ["src", "test"],
+)
+
+snabb_test(
+    name = "spejare_test",
+    main = "test/run.clj",
+    chdir = "projects/spejare",
+    deps = [":spejare_lib"],
+    data = glob(["bin/*"]) + [":spejare_gate"],
+    env = {
+        "SPEJARE_GATE_BIN": "$RUNFILES_ROOT/$(rootpath :spejare_gate)",
+        "PATH": GUIX_PATHS["snabb"].rsplit("/", 1)[0] + ":/run/current-system/profile/bin:/bin:/usr/bin",
+    },
+)

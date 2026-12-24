@@ -31,6 +31,19 @@ pub fn build(b: *std.Build) void {
     const trace = snabb.import_table.get("trace").?;
     const sgtg2 = virke_sgtg2.module("sgtg2");
 
+    const fold_core_malm = b.createModule(.{
+        .root_source_file = b.path("src/core/fold_core_malm.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "malm_rt", .module = virke.module("malm_rt") }},
+    });
+    const motion_kernel_malm = b.createModule(.{
+        .root_source_file = b.path("src/vim/motion_kernel_malm.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "malm_rt", .module = virke.module("malm_rt") }},
+    });
+
     const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
@@ -46,6 +59,8 @@ pub fn build(b: *std.Build) void {
     mod.addImport("sys", sys);
     mod.addImport("sgtg2", sgtg2);
     mod.addImport("malm_rt", virke.module("malm_rt"));
+    mod.addImport("fold_core_malm", fold_core_malm);
+    mod.addImport("motion_kernel_malm", motion_kernel_malm);
     const exe = b.addExecutable(.{ .name = "tern", .root_module = mod, .linkage = .static });
 
     // As snabb: the raw binary boots from source, saves its image, and the
@@ -71,6 +86,8 @@ pub fn build(b: *std.Build) void {
     tmod.addImport("trace", trace);
     tmod.addImport("sgtg2", sgtg2);
     tmod.addImport("malm_rt", virke.module("malm_rt"));
+    tmod.addImport("fold_core_malm", fold_core_malm);
+    tmod.addImport("motion_kernel_malm", motion_kernel_malm);
     const tests = b.addTest(.{ .root_module = tmod });
     const run_tests = b.addRunArtifact(tests);
     // ZIG_SEED / TERN_TEST_SEED / TERN_PBT_SCALE (src/core/test_seed.zig) change the cases

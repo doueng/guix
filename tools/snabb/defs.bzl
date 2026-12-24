@@ -23,7 +23,7 @@ def _snabb_library_impl(ctx):
 snabb_library = rule(
     implementation = _snabb_library_impl,
     attrs = {
-        "srcs": attr.label_list(allow_files = [".clj", ".cljc", ".cljs", ".bb", ".edn", ".html", ".css", ".js"], mandatory = True),
+        "srcs": attr.label_list(allow_files = True, mandatory = True),
         "classpath_roots": attr.string_list(default = []),
         "deps": attr.label_list(providers = [SnabbInfo]),
     },
@@ -33,11 +33,14 @@ def _snabb_test_impl(ctx):
     runner = ctx.actions.declare_file(ctx.label.name + "_runner.sh")
     cps = depset(transitive = [d[SnabbInfo].classpaths for d in ctx.attr.deps]).to_list()
     cp_arg = ("-cp " + ":".join(cps)) if cps else ""
-    env_lines = "\n".join(['export {}="{}"'.format(k, v) for k, v in ctx.attr.env.items()])
+    prefix = ("../" * len(ctx.attr.chdir.split("/"))) if ctx.attr.chdir else ""
+    env_items = []
+    for k, v in ctx.attr.env.items():
+        expanded = ctx.expand_location(v, ctx.attr.data)
+        env_items.append('export {}="{}"'.format(k, expanded))
+    env_lines = "\n".join(env_items)
     cd_line = ('cd "{}"'.format(ctx.attr.chdir)) if ctx.attr.chdir else ""
     if ctx.attr.chdir:
-        # Adjust relative paths when chdir is set (runner executes inside runfiles root)
-        prefix = "../" * len(ctx.attr.chdir.split("/"))
         snabb_path = prefix + ctx.executable._snabb.short_path
         main_path = prefix + ctx.file.main.short_path if ctx.file.main else ""
         cp_arg = ("-cp " + ":".join([prefix + c for c in cps])) if cps else ""
@@ -62,6 +65,8 @@ def _snabb_test_impl(ctx):
 
     script = """#!/bin/sh
 set -eu
+export RUNFILES_ROOT="$PWD"
+export HOME="${{TEST_TMPDIR:-/tmp}}"
 {env_lines}
 {cd_line}
 {exec_line}
@@ -82,6 +87,8 @@ set -eu
     runfiles = ctx.runfiles(transitive_files = transitive_files).merge(
         ctx.attr._snabb[DefaultInfo].default_runfiles,
     )
+    for d in ctx.attr.data:
+        runfiles = runfiles.merge(d[DefaultInfo].default_runfiles)
     return [DefaultInfo(executable = runner, runfiles = runfiles)]
 
 snabb_test = rule(
@@ -121,6 +128,7 @@ def _snabb_image_binary_impl(ctx):
         outputs = [out],
         command = 'cp "$1" "$3" && chmod u+w "$3" && truncate -s %65536 "$3" && cat "$2" >> "$3" && chmod +x "$3"',
         arguments = [raw.path, img.path, out.path],
+        use_default_shell_env = True,
         mnemonic = "SnabbAppendImage",
         progress_message = "Appending 64K-aligned core image to %{output}",
     )

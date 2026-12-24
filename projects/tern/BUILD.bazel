@@ -1,0 +1,102 @@
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_test")
+load("//tools/malm:defs.bzl", "malm_zig_module")
+load("//tools/quint:defs.bzl", "quint_test")
+load("//tools/snabb:defs.bzl", "snabb_image_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+# Malm modules as first-class named Zig libraries (emitted fresh + Z3 verified)
+malm_zig_module(
+    name = "fold_core_malm",
+    src = "src/core/fold_core.malm",
+    include_dirs = ["src"],
+    rt = "malm_rt",
+    rt_dep = "//projects/virke:malm_rt",
+    verify_args = ["--manifest"],
+)
+
+malm_zig_module(
+    name = "motion_kernel_malm",
+    src = "src/vim/motion_kernel.malm",
+    include_dirs = ["src"],
+    rt = "malm_rt",
+    rt_dep = "//projects/virke:malm_rt",
+    verify_args = ["--manifest"],
+)
+
+TERN_ZIG_SRCS = glob(
+    ["src/**/*.zig"],
+    exclude = [
+        "src/main.zig",
+        "src/tests.zig",
+        "src/core/fold_core_malm.zig",
+        "src/vim/motion_kernel_malm.zig",
+    ],
+)
+
+TERN_EXTRA_SRCS = glob([
+    "src/clj/**/*.clj",
+    "src/lisp/cases/*.json",
+])
+
+TERN_DEPS = [
+    ":fold_core_malm",
+    ":motion_kernel_malm",
+    "//projects/snabb:regex_engine",
+    "//projects/snabb:runtime_no_sqlite",
+    "//projects/virke:malm_rt",
+    "//projects/virke:sgtg2",
+    "//projects/virke:sys",
+    "//projects/virke:trace",
+]
+
+zig_binary(
+    name = "tern_raw",
+    main = "src/main.zig",
+    srcs = TERN_ZIG_SRCS,
+    extra_srcs = TERN_EXTRA_SRCS,
+    zigopts = ["-fno-stack-check"],
+    deps = TERN_DEPS,
+)
+
+snabb_image_binary(
+    name = "tern",
+    raw_binary = ":tern_raw",
+)
+
+zig_configure_binary(
+    name = "tern_raw_release",
+    actual = ":tern_raw",
+    mode = "release_safe",
+)
+
+snabb_image_binary(
+    name = "tern_release",
+    raw_binary = ":tern_raw_release",
+)
+
+zig_test(
+    name = "tern_test",
+    main = "src/tests.zig",
+    srcs = TERN_ZIG_SRCS + ["src/main.zig"],
+    extra_srcs = TERN_EXTRA_SRCS,
+    deps = TERN_DEPS,
+)
+
+quint_test(
+    name = "quint_modal_test",
+    src = "specs/quint/modal.qnt",
+    main = "modal1",
+    mode = "test",
+    max_samples = 50,
+    tags = ["quint"],
+)
+
+quint_test(
+    name = "quint_undo_test",
+    src = "specs/quint/undo.qnt",
+    main = "undo3",
+    mode = "test",
+    max_samples = 50,
+    tags = ["quint"],
+)

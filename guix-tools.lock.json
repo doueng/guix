@@ -11,5 +11,12 @@
   "wlr_protocols": "/gnu/store/cgjiniafn6ka8wygq5n97i3ygyg0lixs-wlr-protocols-1.0-0.2b8d433/share/wlr-protocols",
   "mesa_prefix": "/gnu/store/fg4502nqxapg9fznr4fagbpxy4sqws6g-mesa-26.2.6",
   "zig": "/gnu/store/sjs9ris3fapl5g8dv2aa61zp6mrm9249-zig-0.17.1/bin/zig",
+  "git": "/gnu/store/bmirr50kjmy515zfqv4bbkiaczknlaw8-git-2.55.0/bin/git",
+  "jj": "/gnu/store/36r1j1a2b28s7yknrmq8y0yw7hswjz06-jujutsu-0.48.0/bin/jj",
+  "python3": "/gnu/store/g0jnpcx1b8w98vyp7pg8wrqw6jmgybhn-python-3.12.15/bin/python3.12",
+  "sqlite3": "/gnu/store/c3zrin1n8gk1kqnbanqaamfd4lyq0npj-sqlite-3.53.4/bin/sqlite3",
+  "rg": "/gnu/store/15d2b7laykwcx5hbwwn4qpj30yk5n73d-ripgrep-15.2.0/bin/rg",
+  "fd": "/gnu/store/9sv6l2qawklskl2wrgkzaib2cdfjgzii-fd-10.5.2/bin/fd",
+  "getent": "/gnu/store/0mcy4zq0dhdfawn7ffmf4pw31px47hmk-glibc-2.41/bin/getent",
   "sqlite_src": "/home/engstrand/.cache/snabb/src/sqlite-autoconf-3530400"
 }

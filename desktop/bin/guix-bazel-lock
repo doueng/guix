@@ -43,6 +43,13 @@
        "wlr_protocols" (or (store-dir #"-wlr-protocols-\d" "share/wlr-protocols") (get prev "wlr_protocols"))
        "mesa_prefix" (or (store-dir #"-mesa-26\." "lib") (get prev "mesa_prefix"))
        "zig" (or (store-bin "zig" #"-zig-0\.17\.1" "zig") (get prev "zig"))
+       "git" (or (store-bin "git" #"-git-\d" "git") (get prev "git"))
+       "jj" (or (store-bin "jj" #"-jujutsu-\d" "jj") (get prev "jj"))
+       "python3" (or (store-bin "python3" #"-python-3\." "python3") (get prev "python3"))
+       "sqlite3" (or (store-bin "sqlite3" #"-sqlite-3\." "sqlite3") (get prev "sqlite3"))
+       "rg" (or (store-bin "rg" #"-ripgrep-\d" "rg") (get prev "rg"))
+       "fd" (or (store-bin "fd" #"-fd-\d" "fd") (get prev "fd"))
+       "getent" (or (store-bin "getent" #"-glibc-\d" "getent") (get prev "getent"))
        "sqlite_src" (or (let [p (str (fs/home) "/.cache/snabb/src/sqlite-autoconf-3530400")]
                           (when (fs/regular-file? (fs/path p "sqlite3.c")) p))
                         (get prev "sqlite_src"))}]

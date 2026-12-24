@@ -1,0 +1,112 @@
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_library", "zig_test")
+load("//tools/malm:defs.bzl", "malm_zig_module")
+load("//tools/quint:defs.bzl", "quint_test")
+load("//tools/snabb:defs.bzl", "snabb_image_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+malm_zig_module(
+    name = "width_core_malm",
+    src = "native/width_core.malm",
+    rt = "malm_rt",
+    rt_dep = "//projects/virke:malm_rt",
+    verify_args = ["--manifest"],
+)
+
+zig_library(
+    name = "embedded",
+    main = "src/embedded.zig",
+    extra_srcs = glob(["src/skal/**"]),
+)
+
+SKAL_NATIVE_SRCS = [
+    "native/natives.zig",
+    "native/sgtg2.zig",
+    "native/width.zig",
+]
+
+zig_binary(
+    name = "skal_raw",
+    main = "native/main.zig",
+    srcs = SKAL_NATIVE_SRCS,
+    zigopts = ["-fno-stack-check"],
+    deps = [
+        ":embedded",
+        ":width_core_malm",
+        "//projects/snabb:runtime_no_sqlite",
+        "//projects/virke:malm_rt",
+        "//projects/virke:sgtg2",
+        "//projects/virke:sys",
+    ],
+)
+
+snabb_image_binary(
+    name = "skal",
+    raw_binary = ":skal_raw",
+)
+
+zig_configure_binary(
+    name = "skal_raw_release",
+    actual = ":skal_raw",
+    mode = "release_safe",
+)
+
+snabb_image_binary(
+    name = "skal_release",
+    raw_binary = ":skal_raw_release",
+)
+
+zig_test(
+    name = "skal_sgtg2_test",
+    main = "native/sgtg2.zig",
+    deps = [
+        "//projects/virke:sgtg2",
+        "//projects/virke:sys",
+    ],
+)
+
+zig_test(
+    name = "skal_width_test",
+    main = "native/width.zig",
+    deps = [
+        ":embedded",
+        ":width_core_malm",
+        "//projects/virke:malm_rt",
+    ],
+)
+
+quint_test(
+    name = "quint_editor_test",
+    src = "verify/quint/editor.qnt",
+    main = "editorAll",
+    mode = "test",
+    max_samples = 50,
+    tags = ["quint"],
+)
+
+quint_test(
+    name = "quint_jobs_test",
+    src = "verify/quint/jobs.qnt",
+    main = "jobsAll",
+    mode = "test",
+    max_samples = 50,
+    tags = ["quint"],
+)
+
+quint_test(
+    name = "quint_pipeline_test",
+    src = "verify/quint/pipeline.qnt",
+    main = "programs",
+    mode = "test",
+    max_samples = 50,
+    tags = ["quint"],
+)
+
+quint_test(
+    name = "quint_reader_test",
+    src = "verify/quint/reader.qnt",
+    main = "readerAll",
+    mode = "test",
+    max_samples = 50,
+    tags = ["quint"],
+)

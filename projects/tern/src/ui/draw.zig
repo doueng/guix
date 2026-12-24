@@ -24,7 +24,7 @@ const jump = @import("../vim/jump.zig");
 const fold = @import("../core/fold.zig");
 const org = @import("../syntax/org.zig");
 const wrap = @import("../core/wrap.zig");
-const motion_kernel = @import("../vim/motion_kernel_malm.zig");
+const motion_kernel = @import("motion_kernel_malm");
 
 const gpa = std.heap.page_allocator;
 

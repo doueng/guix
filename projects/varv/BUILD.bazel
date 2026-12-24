@@ -1,0 +1,187 @@
+load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("//tools/quint:defs.bzl", "quint_library", "quint_test")
+load("//tools/snabb:defs.bzl", "snabb_library", "snabb_test")
+
+package(default_visibility = ["//visibility:public"])
+
+snabb_library(
+    name = "varv_lib",
+    srcs = glob([
+        "src/**/*",
+        "test/**/*",
+        "eval/**/*",
+        "vendor/quint/src/**/*",
+    ]),
+    classpath_roots = ["src", "test", "eval", "vendor/quint/src"],
+)
+
+VARV_DATA = glob([
+    "bb.edn",
+    "check.sh",
+    "migrate.bb",
+    ".snabb-only",
+    "bin/*",
+    "build/**",
+    "config/**",
+    "dev/**",
+    "docs/**",
+    "eval/**",
+    "principles/**",
+    "skills/**",
+    "verify/quint/**",
+    "test/**",
+], allow_empty = True)
+
+VARV_ENV = {
+    "PATH": ":".join([
+        GUIX_PATHS["snabb_bin_dir"],
+        GUIX_PATHS["git"].rsplit("/", 1)[0],
+        GUIX_PATHS["jj"].rsplit("/", 1)[0],
+        GUIX_PATHS["sqlite3"].rsplit("/", 1)[0],
+        GUIX_PATHS["python3"].rsplit("/", 1)[0],
+        GUIX_PATHS["rg"].rsplit("/", 1)[0],
+        GUIX_PATHS["fd"].rsplit("/", 1)[0],
+        GUIX_PATHS["getent"].rsplit("/", 1)[0],
+        "/run/current-system/profile/bin",
+        "/bin",
+        "/usr/bin",
+    ]),
+}
+
+# Every unit and property test namespace as an independently cached Bazel test target
+# (replaces varv.check-cache's bespoke per-namespace CAS!).
+VARV_FAST_TEST_NAMESPACES = [
+    "acp_test",
+    "biogate_test",
+    "boundary_property_test",
+    "cancel_plan_property_test",
+    "check_cache_test",
+    "claude_test",
+    "codex_test",
+    "comments_test",
+    "delimiters_test",
+    "env_test",
+    "eval_test",
+    "final_test",
+    "followups_mbt_test",
+    "fork_test",
+    "frontend_test",
+    "grade_test",
+    "harness_property_test",
+    "heavy_slots_property_test",
+    "host_test",
+    "image_test",
+    "inbox_marker_test",
+    "inbox_test",
+    "init_test",
+    "input_property_test",
+    "jj_test",
+    "kaj_history_test",
+    "kaj_web_test",
+    "landing_property_test",
+    "limits_property_test",
+    "llm_test",
+    "merge_train_test",
+    "models_test",
+    "notify_test",
+    "outbox_plan_property_test",
+    "pause_mbt_test",
+    "prereview_test",
+    "queue_test",
+    "replay_test",
+    "repl_test",
+    "router_dataset_test",
+    "runs_page_test",
+    "runs_test",
+    "sandbox_test",
+    "session_test",
+    "sessions_test",
+    "sim_test",
+    "skill_review_test",
+    "speed_enhancements_test",
+    "super_cli_test",
+    "super_lock_test",
+    "super_process_test",
+    "super_property_test",
+    "super_store_test",
+    "super_test",
+    "surface_property_test",
+    "termgrid_test",
+    "utkik_host_test",
+    "vents_property_test",
+    "version_test",
+    "voice_property_test",
+    "web_test",
+    "workers_mbt_test",
+    "workflow_test",
+]
+
+VARV_LARGE_NAMESPACES = [
+    "heavy_slots_property_test",
+    "host_test",
+    "session_test",
+    "sim_test",
+    "workflow_test",
+]
+
+[
+    snabb_test(
+        name = ns,
+        chdir = "projects/varv",
+        size = "large" if ns in VARV_LARGE_NAMESPACES else "medium",
+        deps = [":varv_lib"],
+        data = VARV_DATA,
+        env = VARV_ENV,
+        expr = "(require 'clojure.test 'varv.{sym}) (let [r (clojure.test/run-tests 'varv.{sym})] (shutdown-agents) (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1)))".format(
+            sym = ns.replace("_", "-"),
+        ),
+    )
+    for ns in VARV_FAST_TEST_NAMESPACES
+]
+
+# Perf-budget test namespaces (tagged perf, excluded from --config=fast and --config=verify)
+[
+    snabb_test(
+        name = ns,
+        chdir = "projects/varv",
+        deps = [":varv_lib"],
+        data = VARV_DATA,
+        env = VARV_ENV,
+        expr = "(require 'clojure.test 'varv.{sym}) (let [r (clojure.test/run-tests 'varv.{sym})] (shutdown-agents) (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1)))".format(
+            sym = ns.replace("_", "-"),
+        ),
+        tags = ["perf"],
+    )
+    for ns in ["inbox_perf_test", "web_perf_test"]
+]
+
+# Quint formal specs matching projects/varv/verify/quint/checks.edn
+quint_library(
+    name = "quint_models",
+    srcs = glob(["verify/quint/*.qnt"]),
+)
+
+VARV_QUINT_SPECS = [
+    ("workflow_serial", "verify/quint/workflow.qnt", "serial"),
+    ("workflow_change", "verify/quint/workflow.qnt", "change"),
+    ("followups_lifecycle", "verify/quint/followups.qnt", "lifecycle"),
+    ("effects_finish", "verify/quint/effects.qnt", "finish"),
+    ("super_asks", "verify/quint/super.qnt", "asks"),
+    ("super_cancel", "verify/quint/super.qnt", "cancel"),
+    ("super_chat", "verify/quint/super.qnt", "chat"),
+    ("super_pause", "verify/quint/super.qnt", "pause"),
+    ("super_workers", "verify/quint/super.qnt", "workers"),
+]
+
+[
+    quint_test(
+        name = "quint_" + name + "_test",
+        src = src,
+        deps = [":quint_models"],
+        main = main_mod,
+        mode = "test",
+        max_samples = 50,
+        tags = ["quint"],
+    )
+    for (name, src, main_mod) in VARV_QUINT_SPECS
+]

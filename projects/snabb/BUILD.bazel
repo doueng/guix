@@ -1,0 +1,256 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_library", "zig_test")
+load("//projects/snabb:defs.bzl", "SNABB_SQLITE_COPTS", "SNABB_SQLITE_CSRCS")
+load("//tools/quint:defs.bzl", "quint_library", "quint_test")
+load("//tools/snabb:defs.bzl", "snabb_image_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+# Build option modules matching projects/snabb/build.zig
+write_file(
+    name = "build_options_default_zig",
+    out = "build_options_default.zig",
+    content = [
+        "pub const sqlite: bool = true;",
+        "pub const sim: bool = false;",
+        "pub const gc_stress: bool = false;",
+    ],
+)
+
+write_file(
+    name = "build_options_no_sqlite_zig",
+    out = "build_options_no_sqlite.zig",
+    content = [
+        "pub const sqlite: bool = false;",
+        "pub const sim: bool = false;",
+        "pub const gc_stress: bool = false;",
+    ],
+)
+
+write_file(
+    name = "build_options_sim_zig",
+    out = "build_options_sim.zig",
+    content = [
+        "pub const sqlite: bool = true;",
+        "pub const sim: bool = true;",
+        "pub const gc_stress: bool = false;",
+    ],
+)
+
+zig_library(
+    name = "build_options_default",
+    import_name = "build_options",
+    main = ":build_options_default_zig",
+)
+
+zig_library(
+    name = "build_options_no_sqlite",
+    import_name = "build_options",
+    main = ":build_options_no_sqlite_zig",
+)
+
+zig_library(
+    name = "build_options_sim",
+    import_name = "build_options",
+    main = ":build_options_sim_zig",
+)
+
+zig_library(
+    name = "regex_engine",
+    main = "runtime/regex_engine.zig",
+)
+
+SNABB_RUNTIME_ZIG = glob(
+    ["runtime/**/*.zig"],
+    exclude = [
+        "runtime/main.zig",
+        "runtime/regex_engine.zig",
+    ],
+)
+
+SNABB_RUNTIME_EXTRA = glob([
+    "runtime/core.clj",
+    "runtime/clj/**",
+])
+
+# Full runtime library with SQLite (binaries linking this also pass SNABB_SQLITE_CSRCS / SNABB_SQLITE_COPTS)
+zig_library(
+    name = "runtime",
+    import_name = "snabb",
+    main = "runtime/main.zig",
+    srcs = SNABB_RUNTIME_ZIG,
+    extra_srcs = SNABB_RUNTIME_EXTRA + ["@guix_tools//:sqlite_src/sqlite3.h"],
+    zigopts = ["-fno-stack-check"],
+    deps = [
+        ":build_options_default",
+        ":regex_engine",
+        "//projects/virke:facts",
+        "//projects/virke:sim",
+        "//projects/virke:sys",
+        "//projects/virke:trace",
+        "@rules_zig//zig/lib:libc",
+    ],
+)
+
+# Libc-free runtime library without SQLite (used by tern and skal)
+zig_library(
+    name = "runtime_no_sqlite",
+    import_name = "snabb",
+    main = "runtime/main.zig",
+    srcs = SNABB_RUNTIME_ZIG,
+    extra_srcs = SNABB_RUNTIME_EXTRA,
+    zigopts = ["-fno-stack-check"],
+    deps = [
+        ":build_options_no_sqlite",
+        ":regex_engine",
+        "//projects/virke:facts",
+        "//projects/virke:sim",
+        "//projects/virke:sys",
+        "//projects/virke:trace",
+    ],
+)
+
+zig_binary(
+    name = "snabb_raw",
+    main = "runtime/main.zig",
+    srcs = SNABB_RUNTIME_ZIG,
+    extra_srcs = SNABB_RUNTIME_EXTRA + ["@guix_tools//:sqlite_src/sqlite3.h"],
+    csrcs = SNABB_SQLITE_CSRCS,
+    copts = SNABB_SQLITE_COPTS,
+    zigopts = ["-fno-stack-check"],
+    deps = [
+        ":build_options_default",
+        ":regex_engine",
+        "//projects/virke:facts",
+        "//projects/virke:sim",
+        "//projects/virke:sys",
+        "//projects/virke:trace",
+        "@rules_zig//zig/lib:libc",
+    ],
+)
+
+snabb_image_binary(
+    name = "snabb",
+    raw_binary = ":snabb_raw",
+)
+
+zig_configure_binary(
+    name = "snabb_raw_release",
+    actual = ":snabb_raw",
+    mode = "release_safe",
+)
+
+snabb_image_binary(
+    name = "snabb_release",
+    raw_binary = ":snabb_raw_release",
+)
+
+zig_test(
+    name = "snabb_test",
+    main = "runtime/main.zig",
+    srcs = SNABB_RUNTIME_ZIG,
+    extra_srcs = SNABB_RUNTIME_EXTRA + ["@guix_tools//:sqlite_src/sqlite3.h"],
+    csrcs = SNABB_SQLITE_CSRCS,
+    copts = SNABB_SQLITE_COPTS,
+    zigopts = ["-fno-stack-check"],
+    deps = [
+        ":build_options_default",
+        ":regex_engine",
+        "//projects/virke:facts",
+        "//projects/virke:sim",
+        "//projects/virke:sys",
+        "//projects/virke:trace",
+        "@rules_zig//zig/lib:libc",
+    ],
+)
+
+zig_test(
+    name = "regex_engine_test",
+    main = "runtime/regex_engine.zig",
+)
+
+# Quint formal models
+quint_library(
+    name = "quint_models",
+    srcs = glob(["model/quint/*.qnt"]),
+)
+
+quint_test(
+    name = "quint_generated_test",
+    src = "model/quint/generated.qnt",
+    deps = [":quint_models"],
+    main = "generated",
+    mode = "test",
+    max_samples = 1,
+    tags = ["quint"],
+)
+
+quint_test(
+    name = "quint_heap_test",
+    src = "model/quint/heap.qnt",
+    deps = [":quint_models"],
+    main = "small",
+    mode = "test",
+    max_samples = 50,
+    tags = ["quint"],
+)
+
+quint_test(
+    name = "quint_lazy_test",
+    src = "model/quint/lazy.qnt",
+    deps = [":quint_models"],
+    main = "unchunked",
+    mode = "test",
+    max_samples = 50,
+    tags = ["quint"],
+)
+
+quint_test(
+    name = "quint_nsimage_test",
+    src = "model/quint/nsimage.qnt",
+    deps = [":quint_models"],
+    main = "small",
+    mode = "test",
+    max_samples = 50,
+    tags = ["quint"],
+)
+
+quint_test(
+    name = "quint_pumps_test",
+    src = "model/quint/pumps.qnt",
+    deps = [":quint_models"],
+    main = "errFirst",
+    mode = "test",
+    max_samples = 50,
+    tags = ["quint"],
+)
+
+quint_test(
+    name = "quint_refs_test",
+    src = "model/quint/refs.qnt",
+    deps = [":quint_models"],
+    main = "contention",
+    mode = "test",
+    max_samples = 50,
+    tags = ["quint"],
+)
+
+quint_test(
+    name = "quint_unwind_test",
+    src = "model/quint/unwind.qnt",
+    deps = [":quint_models"],
+    main = "small",
+    mode = "test",
+    max_samples = 50,
+    tags = ["quint"],
+)
+
+quint_test(
+    name = "quint_vars_test",
+    src = "model/quint/vars.qnt",
+    deps = [":quint_models"],
+    main = "small",
+    mode = "test",
+    max_samples = 50,
+    tags = ["quint"],
+)

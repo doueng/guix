@@ -41,6 +41,13 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
+    const width_core_malm = b.createModule(.{
+        .root_source_file = b.path("native/width_core_malm.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "malm_rt", .module = virke.module("malm_rt") }},
+    });
+
     const root_mod = b.createModule(.{
         .root_source_file = b.path("native/main.zig"),
         .target = target,
@@ -54,6 +61,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "sys", .module = sys },
             .{ .name = "sgtg2", .module = sgtg2 },
             .{ .name = "malm_rt", .module = virke.module("malm_rt") },
+            .{ .name = "width_core_malm", .module = width_core_malm },
             .{ .name = "embedded", .module = skal_src_mod },
         },
     });
@@ -89,6 +97,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "sys", .module = snabb_rel.import_table.get("sys").? },
             .{ .name = "sgtg2", .module = virke_sgtg2.module("sgtg2") },
             .{ .name = "malm_rt", .module = virke.module("malm_rt") },
+            .{ .name = "width_core_malm", .module = width_core_malm },
             .{ .name = "embedded", .module = bench_skal_src },
         },
     });
@@ -125,6 +134,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "embedded", .module = skal_src_mod },
             .{ .name = "malm_rt", .module = virke.module("malm_rt") },
+            .{ .name = "width_core_malm", .module = width_core_malm },
         },
     }) });
     test_step.dependOn(&b.addRunArtifact(width_tests).step);

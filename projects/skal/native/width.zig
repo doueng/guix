@@ -6,7 +6,7 @@
 //! the two agree on random text before it measures them.
 const std = @import("std");
 const table_src = @import("embedded").width_table;
-const core = @import("width_core_malm.zig");
+const core = @import("width_core_malm");
 
 fn count(comptime name: []const u8) usize {
     @setEvalBranchQuota(100_000_000);

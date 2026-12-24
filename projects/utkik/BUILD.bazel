@@ -1,0 +1,78 @@
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
+load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_test")
+load("//tools/malm:defs.bzl", "malm_emit", "malm_emit_rt", "malm_verify_test")
+load("//tools/snabb:defs.bzl", "snabb_library", "snabb_test")
+
+package(default_visibility = ["//visibility:public"])
+
+malm_emit_rt(
+    name = "malm_rt_gen",
+    out_name = "staged/malm_rt.zig",
+)
+
+malm_emit(
+    name = "utkik_core_gen",
+    src = "malm/utkik_core.malm",
+    out_name = "staged/utkik_core_malm.zig",
+    rt = "malm_rt.zig",
+)
+
+malm_verify_test(
+    name = "utkik_core_verify_test",
+    src = "malm/utkik_core.malm",
+    extra_args = [],
+    tags = ["malm", "z3"],
+)
+
+copy_file(
+    name = "stage_main_zig",
+    src = "zig/main.zig",
+    out = "staged/main.zig",
+    allow_symlink = True,
+)
+
+copy_file(
+    name = "stage_ffi_zig",
+    src = "zig/ffi.zig",
+    out = "staged/ffi.zig",
+    allow_symlink = True,
+)
+
+zig_binary(
+    name = "utkik_core",
+    main = ":stage_main_zig",
+    srcs = [
+        ":stage_ffi_zig",
+        ":malm_rt_gen",
+        ":utkik_core_gen",
+    ],
+)
+
+zig_test(
+    name = "utkik_core_test",
+    main = ":stage_main_zig",
+    srcs = [
+        ":stage_ffi_zig",
+        ":malm_rt_gen",
+        ":utkik_core_gen",
+    ],
+)
+
+snabb_library(
+    name = "utkik_lib",
+    srcs = glob(["src/**/*.clj", "test/**/*.clj"]),
+    classpath_roots = ["src", "test"],
+)
+
+snabb_test(
+    name = "utkik_test",
+    main = "test/run.clj",
+    chdir = "projects/utkik",
+    deps = [":utkik_lib"],
+    data = glob(["bin/*"]) + [":utkik_core"],
+    env = {
+        "UTKIK_CORE_BIN": "$RUNFILES_ROOT/$(rootpath :utkik_core)",
+        "PATH": GUIX_PATHS["snabb"].rsplit("/", 1)[0] + ":/run/current-system/profile/bin:/bin:/usr/bin",
+    },
+)

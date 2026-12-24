@@ -1,0 +1,33 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+package(default_visibility = ["//visibility:public"])
+
+write_file(
+    name = "syntax_check_sh",
+    out = "syntax_check.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        "cd projects/moonshine-mini",
+        'for script in check.sh bin/moonshine-mini; do bash -n "$script"; done',
+        'for script in tests/fake-recorder tests/fake-typer; do sh -n "$script"; done',
+        '"{py}" -m py_compile src/moonshine_mini/*.py tests/*.py colab/build_notebook.py'.format(py = GUIX_PATHS["python3"]),
+        '"{py}" colab/build_notebook.py --check'.format(py = GUIX_PATHS["python3"]),
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "syntax_and_notebook_test",
+    srcs = [":syntax_check_sh"],
+    data = glob([
+        "check.sh",
+        "bin/*",
+        "src/**/*.py",
+        "tests/**/*",
+        "colab/**/*",
+    ]),
+    tags = ["python"],
+)

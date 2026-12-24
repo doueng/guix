@@ -10,18 +10,20 @@
             [varv.sysenv :as sysenv]))
 
 (def varv-dir
-  "This varv's root, holding bb.edn, src and test: desktop/build/varv inside
+  "This varv's root, holding bb.edn, src and test: projects/varv inside
   ~/guix, or ~/projects/varv on its own (T359)."
-  (str (fs/normalize (fs/path (fs/absolutize *file*) ".." ".." ".."))))
+  (str (fs/normalize (fs/path (fs/real-path *file*) ".." ".." ".."))))
 
 (def guix-dir
   "The guix checkout holding the desktop pieces some tests drive (the popup,
   rexdrive, desktop/lib, the Guix modules): the one this varv sits in, else
   VARV_GUIX, else ~/guix."
-  (let [up (fs/normalize (fs/path varv-dir ".." ".." ".."))]
-    (str (if (fs/exists? (fs/path up "desktop" "build" "varv" "bb.edn"))
-           up
-           (or (System/getenv "VARV_GUIX") (fs/path (System/getProperty "user.home") "guix"))))))
+  (let [up2 (fs/normalize (fs/path varv-dir ".." ".."))
+        up3 (fs/normalize (fs/path varv-dir ".." ".." ".."))]
+    (str (cond
+           (fs/exists? (fs/path up2 "projects" "varv" "bb.edn")) up2
+           (fs/exists? (fs/path up3 "desktop" "build" "varv" "bb.edn")) up3
+           :else (or (System/getenv "VARV_GUIX") (fs/path (System/getProperty "user.home") "guix"))))))
 
 (defn- first-existing [& paths] (some #(when (fs/exists? %) (str %)) paths))
 

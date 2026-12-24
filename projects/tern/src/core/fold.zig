@@ -5,7 +5,7 @@
 //! range. These are pure helpers over the sorted, disjoint hidden ranges.
 const std = @import("std");
 const test_seed = @import("test_seed.zig");
-const core = @import("fold_core_malm.zig");
+const core = @import("fold_core_malm");
 
 /// Lines a..z, both hidden.
 pub const Range = core.Range;

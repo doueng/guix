@@ -1,0 +1,48 @@
+load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("//tools/snabb:defs.bzl", "snabb_library", "snabb_test")
+
+package(default_visibility = ["//visibility:public"])
+
+snabb_library(
+    name = "second_brain_lib",
+    srcs = glob(["src/**/*.clj", "test/**/*.clj"]),
+    classpath_roots = ["src", "test"],
+)
+
+BRAIN_DATA = glob(["test/brain/fixtures/**/*"])
+
+BRAIN_ENV = {
+    "PATH": ":".join([
+        GUIX_PATHS["sqlite3"].rsplit("/", 1)[0],
+        GUIX_PATHS["snabb"].rsplit("/", 1)[0],
+        "/run/current-system/profile/bin",
+        "/bin",
+        "/usr/bin",
+    ]),
+}
+
+BRAIN_TEST_NAMESPACES = [
+    "url_test",
+    "db_test",
+    "chrome_test",
+    "html_test",
+    "x_test",
+    "enrich_test",
+    "summarize_test",
+    "export_test",
+    "web_test",
+]
+
+[
+    snabb_test(
+        name = ns,
+        chdir = "projects/second-brain",
+        deps = [":second_brain_lib"],
+        data = BRAIN_DATA,
+        env = BRAIN_ENV,
+        expr = "(require 'clojure.test 'brain.{sym}) (let [r (clojure.test/run-tests 'brain.{sym})] (shutdown-agents) (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1)))".format(
+            sym = ns.replace("_", "-"),
+        ),
+    )
+    for ns in BRAIN_TEST_NAMESPACES
+]

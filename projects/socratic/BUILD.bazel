@@ -1,0 +1,60 @@
+load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("//tools/snabb:defs.bzl", "snabb_library", "snabb_test")
+
+package(default_visibility = ["//visibility:public"])
+
+snabb_library(
+    name = "socratic_lib",
+    srcs = glob(["src/**/*.clj", "src/**/*.cljc", "test/**/*.clj", "resources/**/*"], allow_empty = True),
+    classpath_roots = ["src", "resources", "test"],
+)
+
+SOCRATIC_DATA = glob([
+    "subjects/**/*",
+    "resources/**/*",
+    "test/vectors/**/*",
+    "bb.edn",
+], allow_empty = True)
+
+SOCRATIC_ENV = {
+    "PATH": ":".join([
+        GUIX_PATHS["snabb_bin_dir"],
+        "/run/current-system/profile/bin",
+        "/bin",
+        "/usr/bin",
+    ]),
+}
+
+SOCRATIC_FAST_NAMESPACES = [
+    "refs_test",
+    "tutor_test",
+    "sync_property_test",
+    "deck_property_test",
+    "extra_property_test",
+    "server_test",
+]
+
+[
+    snabb_test(
+        name = ns,
+        chdir = "projects/socratic",
+        deps = [":socratic_lib"],
+        data = SOCRATIC_DATA,
+        env = SOCRATIC_ENV,
+        expr = "(require 'clojure.test 'socratic.{sym}) (let [r (clojure.test/run-tests 'socratic.{sym})] (shutdown-agents) (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1)))".format(
+            sym = ns.replace("_", "-"),
+        ),
+    )
+    for ns in SOCRATIC_FAST_NAMESPACES
+]
+
+# Audits live /home/engstrand/... file references in subjects/laptop/
+snabb_test(
+    name = "guide_test",
+    chdir = "projects/socratic",
+    deps = [":socratic_lib"],
+    data = SOCRATIC_DATA,
+    env = SOCRATIC_ENV,
+    expr = "(require 'clojure.test 'socratic.guide-test) (let [r (clojure.test/run-tests 'socratic.guide-test)] (shutdown-agents) (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1)))",
+    tags = ["slow", "host-audit"],
+)
