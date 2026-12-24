@@ -15,6 +15,7 @@ pub fn build(b: *std.Build) void {
         .{ .cwd_relative = p }
     else
         b.path("../j313-sched/src/handoff.zig");
+    const sched_policy_core_malm = b.createModule(.{ .root_source_file = b.path("src/sched_policy_core_malm.zig") });
 
     const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
@@ -24,6 +25,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     mod.addImport("facts", virke.module("facts"));
+    mod.addImport("sched_policy_core_malm", sched_policy_core_malm);
     mod.addImport("j313_handoff", b.createModule(.{ .root_source_file = handoff_src }));
     mod.addCSourceFile(.{ .file = .{ .cwd_relative = b.fmt("{s}/sqlite3.c", .{sqlite}) }, .flags = flags });
     const exe = b.addExecutable(.{ .name = "obs-sampler", .root_module = mod });
@@ -36,6 +38,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     tmod.addImport("facts", virke.module("facts"));
+    tmod.addImport("sched_policy_core_malm", sched_policy_core_malm);
     tmod.addImport("j313_handoff", b.createModule(.{ .root_source_file = handoff_src }));
     tmod.addCSourceFile(.{ .file = .{ .cwd_relative = b.fmt("{s}/sqlite3.c", .{sqlite}) }, .flags = flags });
     const tests = b.addTest(.{ .root_module = tmod });

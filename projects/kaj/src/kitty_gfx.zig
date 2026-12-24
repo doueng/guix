@@ -5,7 +5,7 @@ const std = @import("std");
 const linux = std.os.linux;
 const sgtg2 = @import("sgtg2");
 const segel_ipc = @import("segel_ipc.zig");
-const core = @import("kitty_gfx_core_malm.zig");
+const core = @import("kitty_gfx_core_malm");
 
 pub const F_SEAL_WRITE: usize = 0x0008;
 pub const MAX_IMAGES_STORED: usize = core.max_images_stored;

@@ -5,8 +5,8 @@
 //! state the daemon, `roder sim` and the tests read.
 const std = @import("std");
 const config = @import("config.zig");
-const malm = @import("roder_engine_malm.zig");
-const lim = @import("limits/limits_malm.zig");
+const malm = @import("roder_engine_malm");
+const lim = @import("limits_malm");
 const Config = config.Config;
 
 pub const Out = malm.Out;

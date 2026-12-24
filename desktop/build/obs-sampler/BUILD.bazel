@@ -1,45 +1,20 @@
-load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_test")
-load("//tools/malm:defs.bzl", "malm_emit", "malm_verify_test")
+load("//tools/malm:defs.bzl", "malm_zig_module")
 
 package(default_visibility = ["//visibility:public"])
 
-malm_emit(
-    name = "sched_policy_core_gen",
+malm_zig_module(
+    name = "sched_policy_core",
     src = "src/sched_policy_core.malm",
-    out_name = "staged/sched_policy_core_malm.zig",
+    import_name = "sched_policy_core_malm",
     rt = "",
+    verify_args = [],
 )
-
-malm_verify_test(
-    name = "sched_policy_core_verify_test",
-    src = "src/sched_policy_core.malm",
-    extra_args = [],
-    tags = ["malm", "z3"],
-)
-
-OBS_HANDWRITTEN = [
-    "main.zig",
-    "db.zig",
-    "label.zig",
-    "sched_policy.zig",
-]
-
-[
-    copy_file(
-        name = "stage_" + f.replace(".", "_"),
-        src = "src/" + f,
-        out = "staged/" + f,
-        allow_symlink = True,
-    )
-    for f in OBS_HANDWRITTEN
-]
 
 SHARED_SRCS = [
-    ":stage_db_zig",
-    ":stage_label_zig",
-    ":stage_sched_policy_zig",
-    ":sched_policy_core_gen",
+    "src/db.zig",
+    "src/label.zig",
+    "src/sched_policy.zig",
 ]
 
 SQLITE_COPTS = [
@@ -51,12 +26,13 @@ SQLITE_COPTS = [
 
 zig_binary(
     name = "obs_sampler",
-    main = ":stage_main_zig",
+    main = "src/main.zig",
     srcs = SHARED_SRCS,
     extra_srcs = ["@guix_tools//:sqlite_src/sqlite3.h"],
     csrcs = ["@guix_tools//:sqlite_src/sqlite3.c"],
     copts = SQLITE_COPTS,
     deps = [
+        ":sched_policy_core",
         "//desktop/build/j313-sched:handoff",
         "//projects/virke:facts",
         "@rules_zig//zig/lib:libc",
@@ -65,12 +41,13 @@ zig_binary(
 
 zig_test(
     name = "obs_sampler_test",
-    main = ":stage_main_zig",
+    main = "src/main.zig",
     srcs = SHARED_SRCS,
     extra_srcs = ["@guix_tools//:sqlite_src/sqlite3.h"],
     csrcs = ["@guix_tools//:sqlite_src/sqlite3.c"],
     copts = SQLITE_COPTS,
     deps = [
+        ":sched_policy_core",
         "//desktop/build/j313-sched:handoff",
         "//projects/virke:facts",
         "@rules_zig//zig/lib:libc",

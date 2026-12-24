@@ -2,7 +2,7 @@
 //! and trusted binary allowlist enforcement (matching tern/resume.clj & skal/resume.clj).
 const std = @import("std");
 const linux = std.os.linux;
-const limits = @import("limits.zig");
+const limits = @import("limits");
 
 pub const MAX_ARGV = 16;
 

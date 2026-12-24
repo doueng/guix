@@ -1,7 +1,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const assert = std.debug.assert;
-const policy = @import("policy_malm.zig");
+const policy = @import("policy_malm");
 const sched_bpf = @import("sched_bpf.zig");
 const cap_verify = @import("cap_verify.zig");
 

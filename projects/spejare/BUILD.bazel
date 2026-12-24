@@ -1,46 +1,22 @@
-load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@guix_tools//:paths.bzl", "GUIX_PATHS")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_zig//zig:defs.bzl", "zig_binary")
-load("//tools/malm:defs.bzl", "malm_emit", "malm_emit_rt", "malm_verify_test")
+load("//tools/malm:defs.bzl", "malm_zig_module")
 load("//tools/snabb:defs.bzl", "snabb_library", "snabb_test")
 
 package(default_visibility = ["//visibility:public"])
 
-malm_emit_rt(
-    name = "malm_rt_gen",
-    out_name = "staged/malm_rt.zig",
-)
-
-malm_emit(
-    name = "spejare_gate_gen",
+malm_zig_module(
+    name = "spejare_gate_malm",
     src = "malm/spejare_gate.malm",
-    out_name = "staged/spejare_gate_malm.zig",
-    rt = "malm_rt.zig",
-)
-
-malm_verify_test(
-    name = "spejare_gate_verify_test",
-    src = "malm/spejare_gate.malm",
-    extra_args = [],
-    tags = ["malm", "z3"],
-)
-
-copy_file(
-    name = "stage_main_zig",
-    src = "zig/main.zig",
-    out = "staged/main.zig",
-    allow_symlink = True,
+    verify_args = [],
 )
 
 zig_binary(
     name = "spejare_gate",
-    main = ":stage_main_zig",
-    srcs = [
-        ":malm_rt_gen",
-        ":spejare_gate_gen",
-    ],
+    main = "zig/main.zig",
+    deps = [":spejare_gate_malm"],
 )
 
 snabb_library(

@@ -1,8 +1,8 @@
 const std = @import("std");
 const sgtg2 = @import("sgtg2");
-const limits = @import("limits.zig");
-const tabs = @import("tabs_malm.zig");
-const ps = @import("phone_sync_malm.zig");
+const limits = @import("limits");
+const tabs = @import("tabs_malm");
+const ps = @import("phone_sync_malm");
 const osc7577 = @import("osc7577.zig");
 const hints = @import("hints.zig");
 const checkpoint = @import("checkpoint.zig");
@@ -14,10 +14,10 @@ const pty = @import("pty.zig");
 const segel_ipc = @import("segel_ipc.zig");
 const reload = @import("reload.zig");
 const kitty_gfx = @import("kitty_gfx.zig");
-const kitty_gfx_core = @import("kitty_gfx_core_malm.zig");
+const kitty_gfx_core = @import("kitty_gfx_core_malm");
 const edit_scrollback = @import("edit_scrollback.zig");
 const kaj_main = @import("main.zig");
-const lifecycle = @import("lifecycle_core_malm.zig");
+const lifecycle = @import("lifecycle_core_malm");
 const sys = @import("sys");
 
 /// Runs a property over fresh seeds: at least `min` cases, then on until every label of

@@ -7,7 +7,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const mem = std.mem;
-const core = @import("sched_policy_core_malm.zig");
+const core = @import("sched_policy_core_malm");
 const handoff = @import("j313_handoff");
 
 pub const Regime = enum(u32) {

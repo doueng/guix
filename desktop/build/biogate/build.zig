@@ -8,6 +8,11 @@ pub fn build(b: *std.Build) void {
     } });
     const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .safe });
 
+    const malm_imports: []const std.Build.Module.Import = &.{
+        .{ .name = "cap_policy_malm", .module = b.createModule(.{ .root_source_file = b.path("src/cap_policy_malm.zig") }) },
+        .{ .name = "sao_session_malm", .module = b.createModule(.{ .root_source_file = b.path("src/sao_session_malm.zig") }) },
+    };
+
     const bins = [_]struct { name: []const u8, root: []const u8 }{
         .{ .name = "biogate", .root = "src/main.zig" },
         .{ .name = "cap-execd", .root = "src/cap_execd.zig" },
@@ -23,6 +28,7 @@ pub fn build(b: *std.Build) void {
                 .target = target,
                 .optimize = optimize,
                 .strip = optimize != .debug,
+                .imports = malm_imports,
             }),
         });
         b.installArtifact(exe);
@@ -32,6 +38,7 @@ pub fn build(b: *std.Build) void {
                 .root_source_file = b.path(spec.root),
                 .target = b.graph.host,
                 .optimize = .debug,
+                .imports = malm_imports,
             }),
         });
         test_step.dependOn(&b.addRunArtifact(tests).step);

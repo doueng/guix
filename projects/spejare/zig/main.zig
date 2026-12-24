@@ -12,7 +12,7 @@
 //! is InvalidAction; a line that does not parse answers err_malformed. Neither
 //! is ever Ok, so a client that garbles a request is refused.
 const std = @import("std");
-const core = @import("spejare_gate_malm.zig");
+const core = @import("spejare_gate_malm");
 
 pub const abi_version: i64 = 1;
 pub const err_malformed: i64 = -101;

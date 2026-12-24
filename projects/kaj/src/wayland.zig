@@ -10,9 +10,9 @@ const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
 const sgtg2 = @import("sgtg2");
-const limits = @import("limits.zig");
+const limits = @import("limits");
 const profile = @import("profile.zig");
-const lifecycle = @import("lifecycle_core_malm.zig");
+const lifecycle = @import("lifecycle_core_malm");
 
 const WL_DISPLAY_ID: u32 = 1;
 

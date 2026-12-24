@@ -13,7 +13,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const sgtg2 = @import("sgtg2");
-const vt = @import("vt_malm.zig");
+const vt = @import("vt_malm");
 const vt_pane = @import("vt_pane.zig");
 
 const PipePair = struct {

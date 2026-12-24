@@ -2,10 +2,10 @@ const std = @import("std");
 const assert = std.debug.assert;
 const edn = @import("edn.zig");
 const keys = @import("keys.zig");
-const malm = @import("roder_engine_malm.zig");
+const malm = @import("roder_engine_malm");
 
 // Table sizes and loop caps live in limits.malm, shared with the engine.
-const lim = @import("limits/limits_malm.zig");
+const lim = @import("limits_malm");
 pub const max_key = lim.nkey;
 pub const max_layers = lim.nlayers;
 pub const max_apps = lim.napp_cases;

@@ -1,7 +1,6 @@
-load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_library", "zig_test")
-load("//tools/malm:defs.bzl", "malm_emit", "malm_library", "malm_quint_test", "malm_verify_test")
+load("//tools/malm:defs.bzl", "malm_library", "malm_quint_test", "malm_verify_test", "malm_zig_module")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -23,29 +22,26 @@ malm_library(
     include_dirs = ["src"],
 )
 
-# Emit production-sized Malm modules into staged/ (matching relative imports)
-malm_emit(
-    name = "limits_gen",
+malm_zig_module(
+    name = "limits",
     src = "src/limits/limits.malm",
-    out_name = "staged/limits/limits_malm.zig",
+    import_name = "limits_malm",
     rt = "",
+    verify = False,
 )
 
-malm_emit(
-    name = "roder_engine_gen",
+# Dual-bounds verification: the daemon gets the production limits, the proofs
+# run on verify/small/limits.malm (matches desktop/build/roder/check.bb)
+malm_zig_module(
+    name = "roder_engine",
     src = "src/roder_engine.malm",
-    out_name = "staged/roder_engine_malm.zig",
-    deps = [":limits_prod_malm"],
+    emit_deps = [":limits_prod_malm"],
+    import_name = "roder_engine_malm",
     rt = "",
-)
-
-# Dual-bounds verification: prove on verify/small/limits.malm (matches desktop/build/roder/check.bb)
-malm_verify_test(
-    name = "roder_engine_verify_test",
-    src = "src/roder_engine.malm",
-    deps = [":limits_small_malm"],
-    extra_args = [],
-    tags = ["malm", "z3"],
+    verify_args = [],
+    verify_deps = [":limits_small_malm"],
+    zig_deps = [":limits"],
+    zig_import_names = {":limits": "limits/limits_malm.zig"},
 )
 
 malm_verify_test(
@@ -63,44 +59,25 @@ malm_quint_test(
     tags = ["malm", "quint", "z3"],
 )
 
-RODER_HANDWRITTEN_NAMES = [
-    "main.zig",
-    "bench.zig",
-    "bench_api.zig",
-    "client.zig",
-    "config.zig",
-    "daemon.zig",
-    "edn.zig",
-    "engine.zig",
-    "engine_test.zig",
-    "keys.zig",
-    "sim.zig",
-    "sim_dst_test.zig",
-    "synth.zig",
-    "sys.zig",
-]
+RODER_COMMON_SRCS = glob(
+    ["src/*.zig"],
+    exclude = [
+        "src/main.zig",
+        "src/sim_dst_test.zig",
+        "src/*_malm.zig",
+    ],
+)
 
-[
-    copy_file(
-        name = "stage_" + f.replace(".", "_"),
-        src = "src/" + f,
-        out = "staged/" + f,
-        allow_symlink = True,
-    )
-    for f in RODER_HANDWRITTEN_NAMES
+RODER_MALM_DEPS = [
+    ":limits",
+    ":roder_engine",
 ]
-
-RODER_COMMON_SRCS = [
-    ":stage_" + f.replace(".", "_")
-    for f in RODER_HANDWRITTEN_NAMES
-    if f not in ("main.zig", "sim_dst_test.zig")
-] + [":limits_gen", ":roder_engine_gen"]
 
 zig_binary(
     name = "roder",
-    main = ":stage_main_zig",
+    main = "src/main.zig",
     srcs = RODER_COMMON_SRCS,
-    deps = ["//projects/virke:facts"],
+    deps = RODER_MALM_DEPS + ["//projects/virke:facts"],
 )
 
 zig_configure_binary(
@@ -111,9 +88,9 @@ zig_configure_binary(
 
 zig_test(
     name = "roder_test",
-    main = ":stage_main_zig",
+    main = "src/main.zig",
     srcs = RODER_COMMON_SRCS,
-    deps = ["//projects/virke:facts"],
+    deps = RODER_MALM_DEPS + ["//projects/virke:facts"],
 )
 
 # Stage 2 DST harness over virke.sim (default 10k seeds; fast 200 seeds for fast CI, 10k for verify)
@@ -135,9 +112,9 @@ zig_library(
 
 zig_test(
     name = "roder_sim_dst_test",
-    main = ":stage_sim_dst_test_zig",
+    main = "src/sim_dst_test.zig",
     srcs = RODER_COMMON_SRCS,
-    deps = [
+    deps = RODER_MALM_DEPS + [
         "//projects/virke:sim_sim",
         "//projects/virke:sys_sim",
         ":sim_options_fast",

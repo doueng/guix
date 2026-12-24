@@ -4,7 +4,7 @@
 //! ~/guix labels them in segel's hint overlay (Cmd+Y) and copies the pick.
 const std = @import("std");
 const sgtg2 = @import("sgtg2");
-const limits = @import("limits.zig");
+const limits = @import("limits");
 const checkpoint = @import("checkpoint.zig");
 const SurfaceText = @import("vt_pane.zig").SurfaceText;
 

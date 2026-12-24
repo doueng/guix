@@ -5,7 +5,7 @@
 //! Calls Z3+Quint-verified predicates from cap_policy_malm.zig.
 const std = @import("std");
 const linux = std.os.linux;
-const policy = @import("cap_policy_malm.zig");
+const policy = @import("cap_policy_malm");
 
 pub const Ed25519 = std.crypto.sign.Ed25519;
 pub const Sha256 = std.crypto.hash.sha2.Sha256;

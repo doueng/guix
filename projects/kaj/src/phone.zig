@@ -5,7 +5,7 @@
 //! format (Section 5.2).
 const std = @import("std");
 const sgtg2 = @import("sgtg2");
-const ps = @import("phone_sync_malm.zig");
+const ps = @import("phone_sync_malm");
 
 pub const PhoneClient = struct {
     pane_id: u16 = 0,

@@ -9,11 +9,20 @@ pub fn build(b: *std.Build) void {
     } });
     const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .safe });
     const virke = b.dependency("virke", .{ .target = target, .optimize = optimize });
+    const limits_malm = b.createModule(.{ .root_source_file = b.path("src/limits/limits_malm.zig") });
+    const roder_engine_malm = b.createModule(.{ .root_source_file = b.path("src/roder_engine_malm.zig") });
+    // Malm emits a relative import; unmapped, limits_malm.zig would be in two modules, which Zig rejects.
+    roder_engine_malm.addImport("limits/limits_malm.zig", limits_malm);
+    const malm_imports: []const std.Build.Module.Import = &.{
+        .{ .name = "limits_malm", .module = limits_malm },
+        .{ .name = "roder_engine_malm", .module = roder_engine_malm },
+    };
     const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
         .strip = optimize != .debug,
+        .imports = malm_imports,
     });
     if (virke.builder.modules.get("facts")) |fm| mod.addImport("facts", fm);
     const exe = b.addExecutable(.{ .name = "roder", .root_module = mod });
@@ -24,6 +33,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/main.zig"),
         .target = b.graph.host,
         .optimize = .debug,
+        .imports = malm_imports,
     });
     if (virke_host.builder.modules.get("facts")) |fm| tmod.addImport("facts", fm);
     const tests = b.addTest(.{ .root_module = tmod });
@@ -36,6 +46,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/sim_dst_test.zig"),
         .target = b.graph.host,
         .optimize = optimize,
+        .imports = malm_imports,
     });
     sim_tmod.addImport("sim", virke_sim.module("sim"));
     sim_tmod.addImport("sys", virke_sim.module("sys"));

@@ -15,7 +15,7 @@
 //!     MemAvailable stays >= 4.4 GiB after pinning it.
 const std = @import("std");
 const linux = std.os.linux;
-pub const core = @import("governor_core_malm.zig");
+pub const core = @import("governor_core_malm");
 
 pub const poll_interval_ns: u64 = 2 * std.time.ns_per_s;
 

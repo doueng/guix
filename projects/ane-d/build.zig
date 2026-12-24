@@ -13,6 +13,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
     });
+    mod.addImport("governor_core_malm", b.createModule(.{ .root_source_file = b.path("src/governor_core_malm.zig") }));
     const exe = b.addExecutable(.{ .name = "ane-d", .root_module = mod });
     b.installArtifact(exe);
 

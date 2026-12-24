@@ -9,7 +9,7 @@
 //! bytes per column.
 const std = @import("std");
 const sgtg2 = @import("sgtg2");
-const vt = @import("vt_malm.zig");
+const vt = @import("vt_malm");
 
 const Cell = sgtg2.TermCell;
 

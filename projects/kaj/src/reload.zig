@@ -6,13 +6,13 @@
 const std = @import("std");
 const linux = std.os.linux;
 const sgtg2 = @import("sgtg2");
-const limits = @import("limits.zig");
-const tabs = @import("tabs_malm.zig");
-const vt = @import("vt_malm.zig");
+const limits = @import("limits");
+const tabs = @import("tabs_malm");
+const vt = @import("vt_malm");
 const vt_pane = @import("vt_pane.zig");
 const scrollback = @import("scrollback.zig");
 const osc7577 = @import("osc7577.zig");
-const lifecycle = @import("lifecycle_core_malm.zig");
+const lifecycle = @import("lifecycle_core_malm");
 
 pub const MAGIC: u32 = 0x31524A4B; // "KJR1"
 pub const VERSION: u32 = 2;

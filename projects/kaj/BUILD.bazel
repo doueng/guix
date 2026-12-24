@@ -1,92 +1,54 @@
-load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_test")
-load("//tools/malm:defs.bzl", "malm_emit", "malm_quint_test", "malm_verify_test")
+load("//tools/malm:defs.bzl", "malm_zig_module")
 
 package(default_visibility = ["//visibility:public"])
 
-# 6 Malm modules emitted fresh from .malm (never stale!)
-MALM_MODULES = [
-    ("limits", "src/limits.malm", "staged/limits.zig", False),
-    ("tabs", "src/tabs.malm", "staged/tabs_malm.zig", False),
-    ("phone_sync", "src/phone_sync.malm", "staged/phone_sync_malm.zig", False),
-    ("vt", "src/vt.malm", "staged/vt_malm.zig", False),
-    ("kitty_gfx_core", "src/kitty_gfx_core.malm", "staged/kitty_gfx_core_malm.zig", False),
-    ("lifecycle_core", "src/lifecycle_core.malm", "staged/lifecycle_core_malm.zig", True),
-]
-
-[
-    malm_emit(
-        name = name + "_gen",
-        src = src,
-        out_name = out_name,
-        rt = "malm_rt",
-    )
-    for (name, src, out_name, _has_quint) in MALM_MODULES
-]
-
-[
-    malm_verify_test(
-        name = name + "_verify_test",
-        src = src,
-        extra_args = ["--manifest"],
-        tags = ["malm", "z3"],
-    )
-    for (name, src, _out_name, _has_quint) in MALM_MODULES
-    if name != "limits"
-]
-
-malm_quint_test(
-    name = "lifecycle_core_quint_test",
-    src = "src/lifecycle_core.malm",
-    tags = ["malm", "quint", "z3"],
+malm_zig_module(
+    name = "limits",
+    src = "src/limits.malm",
+    verify = False,
 )
 
-KAJ_HANDWRITTEN_NAMES = [
-    "main.zig",
-    "tests.zig",
-    "ghostty_vt_tests.zig",
-    "checkpoint.zig",
-    "edit_scrollback.zig",
-    "hints.zig",
-    "kitty_gfx.zig",
-    "osc7577.zig",
-    "phone.zig",
-    "profile.zig",
-    "pty.zig",
-    "reload.zig",
-    "scrollback.zig",
-    "segel_ipc.zig",
-    "vt_pane.zig",
-    "wayland.zig",
+MALM_MODULES = [
+    "kitty_gfx_core",
+    "lifecycle_core",
+    "phone_sync",
+    "tabs",
+    "vt",
 ]
 
 [
-    copy_file(
-        name = "stage_" + f.replace(".", "_"),
-        src = "src/" + f,
-        out = "staged/" + f,
-        allow_symlink = True,
+    malm_zig_module(
+        name = name,
+        src = "src/" + name + ".malm",
+        import_name = name + "_malm",
+        quint = name == "lifecycle_core",
     )
-    for f in KAJ_HANDWRITTEN_NAMES
+    for name in MALM_MODULES
 ]
 
-KAJ_GENERATED_ZIG = [":" + name + "_gen" for (name, _, _, _) in MALM_MODULES]
+KAJ_COMMON_SRCS = glob(
+    ["src/*.zig"],
+    exclude = [
+        "src/main.zig",
+        "src/tests.zig",
+        "src/ghostty_vt_tests.zig",
+        "src/limits.zig",
+        "src/*_malm.zig",
+    ],
+)
 
-KAJ_COMMON_SRCS = [
-    ":stage_" + f.replace(".", "_")
-    for f in KAJ_HANDWRITTEN_NAMES
-    if f not in ("main.zig", "tests.zig", "ghostty_vt_tests.zig")
+KAJ_DEPS = [":limits"] + [":" + name for name in MALM_MODULES] + [
+    "//projects/virke:malm_rt",
+    "//projects/virke:sgtg2",
+    "//projects/virke:sys",
 ]
 
 zig_binary(
     name = "kaj",
-    main = ":stage_main_zig",
-    srcs = KAJ_COMMON_SRCS + KAJ_GENERATED_ZIG,
-    deps = [
-        "//projects/virke:malm_rt",
-        "//projects/virke:sgtg2",
-        "//projects/virke:sys",
-    ],
+    main = "src/main.zig",
+    srcs = KAJ_COMMON_SRCS,
+    deps = KAJ_DEPS,
 )
 
 zig_configure_binary(
@@ -97,11 +59,10 @@ zig_configure_binary(
 
 zig_test(
     name = "kaj_test",
-    main = ":stage_tests_zig",
-    srcs = KAJ_COMMON_SRCS + [":stage_main_zig", ":stage_ghostty_vt_tests_zig"] + KAJ_GENERATED_ZIG,
-    deps = [
-        "//projects/virke:malm_rt",
-        "//projects/virke:sgtg2",
-        "//projects/virke:sys",
+    main = "src/tests.zig",
+    srcs = KAJ_COMMON_SRCS + [
+        "src/ghostty_vt_tests.zig",
+        "src/main.zig",
     ],
+    deps = KAJ_DEPS,
 )

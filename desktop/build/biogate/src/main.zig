@@ -9,8 +9,8 @@ const linux = std.os.linux;
 const cap = @import("cap.zig");
 const sep_bio = @import("sep_bio.zig");
 const webauthn = @import("webauthn.zig");
-const policy = @import("cap_policy_malm.zig");
-const sao = @import("sao_session_malm.zig");
+const policy = @import("cap_policy_malm");
+const sao = @import("sao_session_malm");
 
 const trust_words = [_][]const u8{
     "amber",  "anchor", "birch",  "cedar",  "cinder", "cobalt", "copper", "coral",

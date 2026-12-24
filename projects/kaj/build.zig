@@ -20,6 +20,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "malm_rt", .module = malm_rt },
         },
     });
+    addMalmImports(b, mod, malm_rt);
 
     const exe = b.addExecutable(.{
         .name = "kaj",
@@ -39,6 +40,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "malm_rt", .module = malm_rt },
         },
     });
+    addMalmImports(b, tmod, malm_rt);
     const tests = b.addTest(.{ .root_module = tmod });
     const run_tests = b.addRunArtifact(tests);
     const test_step = b.step("test", "Unit, Malm differential, OSC 7577, hints, and phone sync tests");
@@ -52,6 +54,16 @@ pub fn build(b: *std.Build) void {
         gen.setCwd(b.path("."));
         gen.has_side_effects = true;
         malm_step.dependOn(&gen.step);
+    }
+}
+
+/// Imports every malm_modules output under its file name, as BUILD.bazel names it.
+fn addMalmImports(b: *std.Build, mod: *std.Build.Module, malm_rt: *std.Build.Module) void {
+    for (malm_modules) |m| {
+        mod.addImport(std.fs.path.stem(m[1]), b.createModule(.{
+            .root_source_file = b.path(m[1]),
+            .imports = &.{.{ .name = "malm_rt", .module = malm_rt }},
+        }));
     }
 }
 

@@ -216,6 +216,7 @@ def malm_zig_module(
         verify_deps = None,
         include_dirs = [],
         zig_deps = [],
+        zig_import_names = {},
         rt = "malm_rt",
         rt_dep = "//projects/virke:malm_rt",
         proved_elide = False,
@@ -223,7 +224,12 @@ def malm_zig_module(
         verify_args = ["--manifest"],
         quint = False,
         visibility = None):
-    """Macro: emit .malm -> .zig, expose as zig_library, and attach Z3 + Quint tests."""
+    """Macro: emit .malm -> .zig, expose as zig_library, and attach Z3 + Quint tests.
+
+    A module whose ns form requires another imports it by relative path. List the
+    required module in zig_deps and map it to that path in zig_import_names, as
+    Zig rejects one file in two modules.
+    """
     e_deps = emit_deps if emit_deps != None else deps
     v_deps = verify_deps if verify_deps != None else deps
     emit_name = name + "_zig"
@@ -245,6 +251,7 @@ def malm_zig_module(
         import_name = import_name or name,
         main = ":" + emit_name,
         deps = all_zig_deps,
+        import_names = zig_import_names,
         visibility = visibility,
     )
     if verify:

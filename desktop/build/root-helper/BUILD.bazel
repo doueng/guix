@@ -1,55 +1,37 @@
-load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_test")
-load("//tools/malm:defs.bzl", "malm_emit", "malm_verify_test")
+load("//tools/malm:defs.bzl", "malm_zig_module")
 
 package(default_visibility = ["//visibility:public"])
 
-malm_emit(
-    name = "policy_gen",
+malm_zig_module(
+    name = "policy",
     src = "src/policy.malm",
-    out_name = "staged/policy_malm.zig",
+    import_name = "policy_malm",
     rt = "",
+    verify_args = [],
 )
-
-malm_verify_test(
-    name = "policy_verify_test",
-    src = "src/policy.malm",
-    extra_args = [],
-    tags = ["malm", "z3"],
-)
-
-ROOT_HELPER_HANDWRITTEN = [
-    "main.zig",
-    "cap_verify.zig",
-    "sched_bpf.zig",
-]
-
-[
-    copy_file(
-        name = "stage_" + f.replace(".", "_"),
-        src = "src/" + f,
-        out = "staged/" + f,
-        allow_symlink = True,
-    )
-    for f in ROOT_HELPER_HANDWRITTEN
-]
 
 SHARED_SRCS = [
-    ":stage_cap_verify_zig",
-    ":stage_sched_bpf_zig",
-    ":policy_gen",
+    "src/cap_verify.zig",
+    "src/sched_bpf.zig",
 ]
 
 zig_binary(
     name = "root_helper",
-    main = ":stage_main_zig",
+    main = "src/main.zig",
     srcs = SHARED_SRCS,
-    deps = ["//desktop/build/j313-sched:handoff"],
+    deps = [
+        ":policy",
+        "//desktop/build/j313-sched:handoff",
+    ],
 )
 
 zig_test(
     name = "root_helper_test",
-    main = ":stage_main_zig",
+    main = "src/main.zig",
     srcs = SHARED_SRCS,
-    deps = ["//desktop/build/j313-sched:handoff"],
+    deps = [
+        ":policy",
+        "//desktop/build/j313-sched:handoff",
+    ],
 )
