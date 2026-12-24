@@ -1,0 +1,6 @@
+#!/usr/bin/env snabb
+;; spejare: the Mode B co-pilot CLI. See src/spejare/main.clj.
+(let [root (-> (java.io.File. *file*) .getCanonicalFile .getParentFile .getParentFile)]
+  (babashka.classpath/add-classpath (str (java.io.File. root "src"))))
+(require 'spejare.main)
+(apply spejare.main/-main *command-line-args*)

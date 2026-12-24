@@ -1,0 +1,2 @@
+# snabb-only (T404): what may stay. GLOB [RULE...]  # why. See ~/guix desktop/lib/snabb_only.clj.
+test/varv/sessions_test.clj  # shell commands as data for session parsing, not calls

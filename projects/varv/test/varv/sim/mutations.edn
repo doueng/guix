@@ -1,0 +1,53 @@
+;; Real regressions in varv.super's model and store, planted by varv.faults
+;; into a scratch copy, that sim_test requires run-tape to catch as
+;; :caught-as and ddmin to shrink to a short tape. :profile names a profile
+;; of varv.sim.world/profiles and the rates it overrides; :seeds is the range
+;; of seeds hunted, each with a tape of 90 stimuli. :sim names the simulation
+;; that must catch it, varv.sim.world unless it says varv.sim.controller.
+{:faults
+ [{:name "wal-synchronous-normal" :file "src/varv/super/store.clj"
+   :line "(doseq [pragma [" :from "\"pragma synchronous=full\"" :to "\"pragma synchronous=normal\""
+   :caught-as :crash-recovery-mismatch
+   :profile {:base "clean" :set {:disk-crash-ppm 20000}} :seeds [1 40]}
+  {:name "rollback-journal-in-memory" :file "src/varv/super/store.clj"
+   :line "(doseq [pragma [" :from "\"pragma journal_mode=wal\"" :to "\"pragma journal_mode=memory\""
+   :caught-as :disk-corruption
+   :profile {:base "clean" :set {:disk-crash-ppm 20000}} :seeds [1 40]}
+  {:name "answered-in-chat-at-open" :file "src/varv/super/model.clj"
+   :line "(some-> (:opened-at %) (< prompted-at))))" :from "(some-> (:opened-at %) (< prompted-at))" :to "(some-> (:opened-at %) (<= prompted-at))"
+   :caught-as :t487-answered-in-chat-boundary
+   :profile {:base "clean"} :seeds [1 40]}
+  {:name "worker-cap-off-by-one" :file "src/varv/super/model.clj"
+   :line "(when (and (:workers policy) (>= (count (remove #(= id (:id %)) (active-workers state))) (:workers policy)))"
+   :from "(>= (count (remove #(= id (:id %)) (active-workers state))) (:workers policy))"
+   :to "(> (count (remove #(= id (:id %)) (active-workers state))) (:workers policy))"
+   :caught-as :worker-cap-exceeded
+   :profile {:base "clean"} :seeds [1 40]}
+  {:name "dead-letters-sent" :file "src/varv/super/model.clj"
+   :line "(cond (dead-letter? state o)" :from "(dead-letter? state o)" :to "false"
+   :caught-as :sent-to-finished-worker
+   :profile {:base "clean"} :seeds [1 40]}
+  {:name "message-id-shared-by-rows" :file "src/varv/super/model.clj"
+   :line "(format \"%010d-%s\" (id-order outbox) outbox)" :from "(format \"%010d-%s\" (id-order outbox) outbox)"
+   :to "(format \"%010d-o\" (quot (id-order outbox) 2))"
+   :caught-as :outbox-duplicate-delivery
+   :profile {:base "clean"} :seeds [1 40]}
+  {:name "facts-not-renewed-at-start" :file "src/varv/super.clj"
+   :line "(mirror-changes! c #(facts/renewal @(:state c)))" :from "(facts/renewal @(:state c))" :to "nil"
+   :caught-as :facts-left-behind :sim varv.sim.controller
+   :profile {:base "clean"} :seeds [1 12]}
+  {:name "queued-health-kept-by-running-worker" :file "src/varv/super/model.clj"
+   :line "{:state :working :queued-reason nil}) (dissoc :health))"
+   :from "#(-> (merge % (dissoc running :id :outbox :text) {:state :working :queued-reason nil}) (dissoc :health))"
+   :to "#(merge % (dissoc running :id :outbox :text) {:state :working :queued-reason nil})"
+   :caught-as :worker-cap-exceeded :sim varv.sim.controller
+   :profile {:base "clean"} :seeds [1 12]}
+  {:name "views-not-told-of-commits" :file "src/varv/super.clj"
+   :line "(nv dir)" :from "(nv dir)" :to "nil"
+   :caught-as :view-left-behind :sim varv.sim.controller
+   :profile {:base "clean"} :seeds [1 12]}
+  {:name "mail-acked-before-it-is-read" :file "src/varv/super.clj"
+   :line "(inbox/waiting-since (conversation-root c (:conversation o)) (:message o)))]"
+   :from "(inbox/waiting-since (conversation-root c (:conversation o)) (:message o))" :to "nil"
+   :caught-as :mail-lost :sim varv.sim.controller
+   :profile {:base "clean"} :seeds [1 12]}]}

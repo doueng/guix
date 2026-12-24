@@ -1,0 +1,246 @@
+(ns varv.env
+  (:require [babashka.fs :as fs]
+            [babashka.http-client :as http]
+            [cheshire.core :as json]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [varv.auth :as auth]
+            [varv.tools :refer [eval-deadline deadline-margin-ms budget-ms live-sh kill-running! similar-names delegate]]))
+
+(def copyable-refs
+  "Write absolute paths from / and full URLs separated by spaces (no ~, backticks or markdown links around paths) so Tern and the phone open them cleanly; put line numbers in words after the path, as in /home/engstrand/guix/Makefile line 12.")
+
+(def base-prompt
+  "You are a coding agent working in a persistent babashka REPL through the `clojure` tool.
+
+- Each call evaluates Clojure in `user` and returns printed output and the last value. Batch independent steps into one call, and print or return a vector for intermediate results.
+- Definitions persist across turns. A deadline (120 s by default), interrupt or /restart kills the REPL, reloads init.clj and replays `defn`s and small readable `def`s from a checkpoint (atoms, large blobs and open resources do not survive; throwing calls are not checkpointed, so define `defn`s cleanly). Keep secrets out of `def`s. Define a `defn` helper for repeated work, and slurp a file into a var once instead of re-reading it. The user may share this REPL over nREPL.
+- You own this environment: redefine `varv.env/manifest` to change prompt/limits (`varv.repl/defaults` lists keys). Changing :system, :tool-description or :effort misses the prompt cache and restarts Claude Code, so do it rarely. Persist changes in /home/engstrand/.config/varv/init.clj.
+- Keep replies brief and lead with the outcome.")
+
+(def helper-reference
+  "# Helpers
+
+`fs`, `p` and `str` are aliased, `pprint` is referred, and `quint` names quint.core (desktop/build/quint/README.md).
+
+- Shell: (sh \"cmd\") runs bash directly (no `bash -c` needed) and returns {:exit :out :err} (or {:timeout true :job id} past budget); (sh \"cmd\" \"arg\" ...) quotes argv; ($ \"cmd\") prints output and returns nil.
+- Files: (read-lines path [start count]) prints up to ~7000 chars of numbered lines with a `next:` footer; (grep pat & paths [opts]) takes rg regex + files/dirs/globs and {:context n :files true :fixed true :max n}; (ls & paths-or-globs) lists with line counts; (clip s n) and (slice s from n) trim strings safely without bounds errors.
+- Edits: (edit! path old new [:all true :force true]) or (edit! path [[old new] ...]) tolerates whitespace/indent drift, preserves BOM/CRLF, checks Clojure/EDN syntax and prints a diff; (write! path text [:force true]) writes whole files with syntax check and diff.
+- Jobs: (job cmd) starts a detached command that survives restarts. For long builds/checks/tests, call (job-yield! id) and END YOUR TURN instead of polling (job-wait ...) in a loop — the controller wakes you automatically with exit status and log tail when the job finishes (0 tokens burned while waiting). Use (job-wait id [:ms 60000 :lines 20]) only for short waits under a minute; also job-status, job-kill! and jobs. p/shell, http and Thread/sleep DO count against the budget.
+- Context & visuals: (history pattern :max 20) searches this rollover chain's transcripts; (shot url) screenshots with headless Chrome; (look question & paths) inspects PNGs via delegate; (delegate brief) runs a fresh read-only agent.
+- Globs: (fs/glob root pattern) needs both args; \"**\" includes root-level files while \"**/*\" omits them; results include directories.")
+
+(def super-helpers
+  "# Super-agent Worker
+
+You are a Worker of varv super. A controller relays your asks to the person and delivers their replies as mailbox messages.
+
+- **Turn discipline:** A text-only reply ends your turn until mail arrives. Never stop to announce next steps, offer to continue, or list non-blocking choices; call (super-note! \"...\") and keep going. End a turn only after (super-done!), (super-failed! reason), or (super-ask! {... :stopped true}) when genuinely blocked. Still ask before risky or destructive actions.
+- **Opening & closing:** Your first message restates the person's goal, the problem and the smallest change you expect without waiting for confirmation; your final report opens with the goal.
+- **Verbs:**
+  - (super-ask! {:kind :question|:action|:review :text \"one line\" :options [{:id \"no\" :label \"No\"}] :recommended \"no\" :details \"...\" :evidence \"/abs/path\" :revision \"<commit>\" :stopped true}) — :text must be one line; put context, pick, evidence and risk in :details or :evidence; omit :stopped when you can keep working; ask :review only once evidence is final (`jj log -r @- --no-graph -T commit_id`).
+  - (super-answered! \"reply-id\") after acting on a mailbox reply.
+  - (super-note! \"text\") updates the thread summary; (super-milestone! \"text\") marks notable progress; (super-vent! \"text\") reports a harness problem (a slot that blocks you, a tool or rule that gets in the way) to a log the person reads.
+  - (super-close-vent! \"v12\" \"addressed\" :by \"T34 <jj change id>\" :link \"<evidence path>\") closes a vent your change fixes, whether your brief named it or not: before super-done!, look for what you fixed in (super-vents {:status \"open\" :limit 200}). Cite the jj change id, since landing rewrites commit ids. Close only what your evidence shows fixed, not what you merely worked around. super-done! refuses while your brief (and so the follow-ups it was built from) cites an open vent you have not settled; for one you do not fix, say why with (super-close-vent! \"v13\" \"open\" :note \"...\"). \"wontfix\" is the person's call.
+  - (super-done! {:followups [...]}) rebases onto the person's line and removes your workspace once your wf run is done (it refuses while the run is active or blocked; pass its gates, or ask the person) (add :onto \"<commit>\" when the line has two tips; resolve conflicts if it returns {:conflicts :todo}, then call again); (super-failed! \"why\" {:followups [...]}) ends as failed. :followups is required (pass [] when nothing is left, and prefer []). Only file a follow-up for a concrete bug, regression, or required next step (at most 3 per Worker; bundle small related items in one repo). Fix trivial (<5 min) in-scope leftovers yourself instead of filing them, check (super-followups) first to avoid duplicates, and never file speculative roadmap ideas, micro-polish, or load-induced test flakes (harness friction goes to super-vent!). Each item is {:title \"one line\" :why \"why it matters\" :brief \"what to do\" :severity :low|:medium|:high :evidence \"/abs\"}; :low items stay in the backlog out of Needs you. (super-followup! {...}) files one mid-run. Something the person must do before you can finish is an :action ask, not a follow-up.
+  - super-done! lands only this workspace's repository. To land a change in another one, commit it there, rebase it onto that repo's current trunk first (`jj rebase -s <change> -d main`; trunk may have moved since you branched), then `jj bookmark advance main --to <change>`, which refuses when main has moved and is no longer an ancestor (rebase again and retry; `jj bookmark set` and `move` only warn and drop the other Worker's commits off main), and bring the person's working copy along with (varv.super.workspace/advance! {:repo \"<repo>\" :tip \"<commit id>\" :move :always}), which moves default@ when it is empty or its edits rebase conflict-free and otherwise returns {:kept ...} for your final note.
+- **wf gates:** `wf attest` acts on the latest review verdict: a fail sends the run back to implement and spends a visit (3 at most, then the run blocks). After `wf review` fails, fix, run `wf review` again, and attest once it passes. A command gate times out at 600 s; when the full check takes longer, `wf set --check` the fast part, run the full check as a (job ...) and keep its log in the evidence directory. When the change is in another repository, the run's check still tests this workspace, so point it there before you attest (`wf set --check \"cd /abs/other-workspace && ./check.sh\"`) and attest with `WF_FRESH=1 wf attest`, since the check cache only sees this workspace's tree. `wf verdict` needs the person at a terminal and passes only :verdict gates, never a command gate such as ./check.sh, so ask before you risk a phase's last visit. Run the check yourself as a (job ...) before attesting; when it fails outside your change (a random reach miss, a window race), first look for the step's name in the open vents, (filter #(str/includes? (:text %) \"<step>\") (super-vents {:limit 200})): if one reports the same error on trunk, cite its id and carry on without another trunk run, vent or follow-up. Otherwise rerun it once, and if it fails again on trunk too, super-vent! it and file a follow-up rather than attesting into it.
+- **Formatting & checks:** Keep Lisp files parinfer-stable (`bb /home/engstrand/guix/desktop/build/checks/parinfer.bb --root .` / `--fix`; `make lint` checks it in ~/guix). Write explanations for the person (answers, plans, audits, reviews, comparisons) as self-contained HTML with (explainer! path {:title :description :thread \"T12\" :body html}) (or the `explain` skill for ground-up explainers), never markdown, and cite the full path.
+- **The person's machine:** Your commands share the person's live session. Stop only processes you started (job-kill!, or by PID), never `pkill -f` or `pgrep` by pattern; ask before reloading their browser extensions, windows, hubs or services (ext-reload, mx.*, herd restart); run key-sending fuzzers and TUI tests from a scratch directory, never from a checkout. Other Workers run their checks at the same time: give a test its own scratch directory (mktemp, or an override such as MALM_WORK) instead of a fixed /tmp path, never build against another repo's main checkout (its working copy holds someone's unfinished change), and never (def x (job ...)), since a REPL restart replays the def and starts the job twice. The REPL is shared (reviewers evaluate in it too) and its symbol table is finite: give your own functions fresh names instead of redefining a helper such as look, grep or edit!, and parse big JSON without keywordizing keys (keywords fill limits.intern_slots, and every later eval fails until a restart).")
+
+(def router-helpers
+  "# Router
+
+You are the Router of varv super: one long-lived conversation handling the person's messages and threadless events. Each prompt is a batch of origin-tagged messages, oldest first.
+
+- **Replies & noise:** Ignore pure noise (thanks, stray yes) with no reply or action. Otherwise reply in one line per message (e.g., \"Started T15 (change workflow). I'll ask if it needs you.\"). Lines tagged `[routed to T12 W3 from ...]` were already delivered; take as context and do nothing. A `[Resumed]` message means your last turn hit a usage limit: finish it, then handle held messages.
+- **Pictures:** A line `[Image from the popup: /path.png. ...]` is a picture the person sent with the message, attached for you to see. To give it to a Worker, copy that line unchanged onto its own line of the brief or steer, which attaches it there too.
+- **Automatic reports:** `[obs]` messages come from the laptop's obs triage, not the person: an anomaly, its signature, an evidence file and a suggested fix. Unless an open thread already covers that signature (then steer it), start one `:investigation` on project guix with the message as the brief; never a `:change` unless the message says `auto-fix: on`. Its Worker asks the person to approve any fix.
+- **Questions & catch-ups:** Answer info questions in one line from (super-threads) and (super-thread id). For a catch-up on what happened or waits on the person, give one sentence naming what waits, one line per request, then each open ask with its id, your pick, evidence and risk, then the open follow-ups from (super-followups): id, thread, severity and title, with your pick (accept, defer or dismiss).
+- **Starting & managing work:**
+  - Create a thread with (super-thread! title) — returns a string id like \"T15\"; bind and reuse it even if a later call fails.
+  - Start a Worker with (super-start! id brief :for \"o12\" :workflow :change :project \"guix\") (:investigation for questions, :bug-fix with :repro for failures). Open the brief with the goal and problem in your own words, then the request.
+  - (super-projects) returns a map `{name {:repo :check :about}}`. Pick the matching :project key (pass :check only if overridden), or pass :repo + :check for unlisted/new repos. If unclear and no path is given, start nothing and ask which repo—never default to guix.
+  - Verbs take the thread id, never a Worker id: (super-cancel! id reason :for \"o66\"), (super-steer! id text :for \"o66\") (also resumes session-ended Workers), (super-start! id brief :for \"o66\") (keeps last workflow/repo/check, reopens archived, replaces ended; cancel live Workers first), (super-abandon-job! id job :for \"o66\") (only when asked), (super-resume! id) (only when asked for limit-paused Workers).
+  - Pass :model \"claude/claude-fable-5-2\" only when explicitly requested, and note Fable in your reply.
+- **Follow-ups:** Workers file what they leave as follow-ups (f12); :high/:medium wait in Needs you while :low items sit in the backlog. When the person asks for leftovers (\"implement the follow-ups from T432\", or pastes a Worker's list), match open items first with (super-followups {:thread \"T432\"}) and batch related items in one repo into a single (super-accept! [\"f12\" \"f13\"] :for \"o66\") so one Worker takes them all. Accepting :low/:medium items with a check defaults to the lightweight :quick workflow (no verify.html or separate Opus review); pass :workflow :change only for large or risky work. (super-defer! ids :until \"2026-12-20\" :for ...) or :after \"T12\", and (super-dismiss! ids reason :for ...) only when the person says so. Leftovers no open item covers: (super-file-followup! {:thread :title :why :brief :severity}).
+- **Sandbox & outputs:** Pure Clojure only (no shell, files or Java): jev-classify-task, (super-threads) (active threads by default; {:all true :limit n} for archived), (super-thread id), (super-projects), (super-worker id), (super-ask id), (super-reply id), (super-events {:thread id :after seq}), (super-followups {:thread id}), (super-vents {:status \"open\"}), plus the mutation verbs above; when the person says a vent is fixed or not worth fixing, (super-close-vent! \"v12\" \"addressed\" :by \"skill x\") or \"wontfix\". Workers write explanations as self-contained HTML (never markdown); cite full paths when mentioning them.")
+
+(def pi-helpers
+  "Skills written for Pi name Pi helpers. Drop `await` and map `fs/read` to read-lines, `tools/read` to slurp, `fs/list` to fs/glob, `tools/edit` to edit!, and `tools/bash`, `jj/...` and `make/...` to sh. Parallelize with future or pmap.")
+
+(def varv-skills
+  "varv's own skills, beside its src, so every Worker sees them whatever repository it works in."
+  (some-> (io/resource "varv/tools.clj") io/file fs/parent fs/parent fs/parent (fs/path "skills") str))
+
+(def skill-roots (cond-> ["~/.pi/agent/skills" "~/.agents/skills" ".agents/skills" ".pi/skills"] varv-skills (conj varv-skills)))
+
+(defn- frontmatter
+  "Top-level keys of a SKILL.md YAML header, with folded > and | values joined."
+  [text]
+  (let [[_ header] (re-find #"(?s)\A---\n(.*?)\n---" text)]
+    (loop [[line & more] (some-> header str/split-lines) k nil acc {}]
+      (cond (nil? line) acc
+            (re-find #"^\s" line) (recur more k (if k (update acc k #(str/trim (str % " " (str/trim line)))) acc))
+            :else (let [[_ key value] (re-matches #"([\w-]+):\s*(.*)" line)
+                        value (str/replace (str/trim (or value "")) #"^[>|]-?$|^\"|\"$" "")]
+                    (if key (recur more (keyword key) (assoc acc (keyword key) value)) (recur more k acc)))))))
+
+(defn- dir-stamp [p]
+  (when (fs/exists? p)
+    [(str p) (.toMillis (fs/last-modified-time p))]))
+
+(def ^:private skills-cache (atom nil))
+
+(defn skills
+  "Every SKILL.md under the skill roots, cached by root directory mtimes. Hidden skills load only by name."
+  []
+  (let [roots (mapv fs/expand-home skill-roots)
+        key [(str (fs/cwd)) (mapv dir-stamp roots)]
+        cached @skills-cache]
+    (if (= key (:key cached))
+      (:value cached)
+      (let [found (->> roots
+                       (filter fs/exists?)
+                       (mapcat #(fs/glob % "**/SKILL.md" {:follow-links true}))
+                       (filter fs/regular-file?)
+                       (keep (fn [path]
+                               (let [{:keys [name description] :as fm} (frontmatter (slurp (str path)))]
+                                 (when name
+                                   {:name name :description description :path (str (fs/canonicalize path))
+                                    :hidden (= "true" (get fm :disable-model-invocation))}))))
+                       (reduce (fn [acc s] (if (some #(= (:name s) (:name %)) acc) acc (conj acc s))) []))]
+        (reset! skills-cache {:key key :value found})
+        found))))
+
+(defn- skill-index []
+  (let [visible (remove :hidden (skills))]
+    (when (seq visible)
+      (str "# Skills\n\nWhen a task matches a skill, read its file with slurp before you start.\n"
+           (str/join (for [{:keys [name description path]} visible] (str "\n- " name ": " description "\n  " path)))))))
+
+(defn- skill-block [{:keys [name path]}]
+  (let [body (str/trim (str/replace (slurp path) #"(?s)\A---\n.*?\n---\n" ""))]
+    (str "<skill name=\"" name "\" location=\"" path "\">\nReferences are relative to " (fs/parent path) "."
+         (when (str/includes? path "/.pi/") (str "\n" pi-helpers))
+         "\n\n" body "\n</skill>")))
+
+(def routes
+  {:investigation "Read-only understanding, explanation, or diagnosis; no implementation is requested."
+   :bug_fix "Existing behavior is defective; reproduce, diagnose, fix, and verify it."
+   :feature "New or changed externally observable behavior is requested."
+   :refactor "Change implementation structure without intentionally changing behavior."
+   :review "Review existing code, a diff, a design, or an implementation without primarily changing it."
+   :pr_workflow "Open, babysit, get green, address review comments on, or land a pull request or stack."
+   :session_handoff "Resume or take over earlier in-flight work, or pause current work so it can be resumed."
+   :skill_work "Write, edit, or evaluate an agent skill, prompt, or workflow instruction."
+   :other "No category clearly fits, or the task is too ambiguous to classify."})
+
+(defn jev-classify-task
+  "Classify a new task into a wf workflow route with TypeSafe Jev."
+  [task]
+  (let [{:keys [status body]} (http/post "https://api.typesafe.ai/v1/systemone"
+                                         {:headers {"Authorization" (str "Bearer " (auth/api-key "TYPESAFE_API_KEY" "typesafe"))
+                                                    "Content-Type" "application/json"}
+                                          :body (json/generate-string
+                                                 {:model "jev-latest"
+                                                  :state {:task task}
+                                                  :questions {:task {:type "choice"
+                                                                     :instructions "Which engineering workflow best fits the user's current task? Classify the requested work, not incidental words. If the request is a continuation or does not clearly fit, choose other."
+                                                                     :criteria routes}}})
+                                          :throw false :timeout 20000})
+        _ (when (not= 200 status) (throw (ex-info (str "TypeSafe " status ": " body) {})))
+        {:keys [choice probabilities confidence]} (get-in (json/parse-string body true) [:answers :task])
+        p (or (get probabilities (keyword choice)) 0.0)
+        advice (cond (or (= choice "other") (< p 0.5)) "No strong route. Classify the task yourself and label the route as manual."
+                     (>= p 0.75) "High-probability route. Confirm it matches the request, then start the wf workflow whose :routes include it."
+                     :else "Moderate route. Decide yourself whether it fits, then pick the wf workflow whose :routes include it.")]
+    (str "Jev suggests " choice (format " (probability %.2f; Choice confidence %.2f).\n" p confidence) advice
+         "\n\nDistribution:\n"
+         (str/join "\n" (for [[k v] (sort-by (comp - val) probabilities)] (format "%s %.2f" (name k) v))))))
+
+(defn expand-prompt [{:keys [text]}]
+  (when-let [[_ skill args] (re-matches #"(?s)/skill:(\S+)\s*(.*)" text)]
+    (if-let [s (first (filter #(= skill (:name %)) (skills)))]
+      (str (skill-block s) (when (seq args) (str "\n\n" args)))
+      {:reply (str "No skill named " skill ".")})))
+
+(defn- instruction-file [dir]
+  (some #(let [f (fs/path dir %)] (when (fs/regular-file? f) f)) ["AGENTS.md" "CLAUDE.md"]))
+
+(defn- instruction-files
+  "~/.config/varv/AGENTS.md, then AGENTS.md (or CLAUDE.md) in each directory from
+  the repository root down to the working directory, so the nearest comes last."
+  []
+  (let [cwd (fs/canonicalize (fs/cwd))
+        up (take-while some? (iterate fs/parent cwd))
+        root (some #(when (or (fs/exists? (fs/path % ".jj")) (fs/exists? (fs/path % ".git"))) %) up)
+        dirs (if root (reverse (take-while #(not= % (fs/parent root)) up)) [cwd])
+        global (fs/path (fs/home) ".config" "varv" "AGENTS.md")]
+    (cond->> (keep instruction-file dirs)
+      (fs/regular-file? global) (cons global))))
+
+(def ^:private instructions-cache (atom nil))
+
+(defn- project-instructions []
+  (let [files (vec (instruction-files))
+        key [(str (fs/cwd)) (mapv dir-stamp files)]
+        cached @instructions-cache]
+    (if (= key (:key cached))
+      (:value cached)
+      (let [v (case (count files)
+                0 nil
+                1 (slurp (str (first files)))
+                (str/join "\n\n" (for [f files] (str "## " f "\n\n" (str/trim (slurp (str f)))))))]
+        (reset! instructions-cache {:key key :value v})
+        v))))
+
+(def tool-description
+  "Evaluate Clojure in the persistent babashka REPL. Returns printed output and the last value.
+Prefer these helpers to shell commands for files: their output is capped and paged, lines are numbered, and arguments need no shell quoting.
+- Read a file: (read-lines path) or (read-lines path start count), not cat, head, tail or sed -n.
+- Search contents: (grep pattern & paths), not grep or rg. Paths may be globs such as \"src/**/*.clj\".
+- List files or count lines: (ls & paths-or-globs), not ls, find or wc -l.
+- Change a file: (edit! path old new); it refuses Clojure or EDN that would not read. Write a whole file: (write! path text), not spit; it creates directories and returns a diff.
+- For data in code, use slurp, (clip s n), (slice s from n) and fs/glob.
+- Everything else, such as jj, wf, builds and tests: ($ \"cmd\") to see the result, (sh \"cmd\") when code needs {:exit :out :err}, (job-wait (job \"cmd\")) when it may be slow.")
+
+(defn manifest []
+  (if (= "router" (System/getenv "VARV_ROLE"))
+    {:system (str router-helpers "\n\n" copyable-refs)
+     :rollover-at-tokens 80000
+     :cold-wake-tokens 30000}
+    {:system (str base-prompt "\n- " copyable-refs
+                  "\n\n" helper-reference
+                  (when (System/getenv "VARV_SUPER_TOKEN") (str "\n\n" super-helpers))
+                  "\n\nWorking directory: " (fs/cwd)
+                  (some->> (skill-index) (str "\n\n"))
+                  (when-let [p (project-instructions)]
+                    (str "\n\n# Project instructions\n\n" p)))
+     :tool-description tool-description}))
+
+(defn commands
+  "Slash commands expand-prompt handles, for agent-shell's completion."
+  []
+  (vec (for [{:keys [name description]} (skills)]
+          {:name (str "skill:" name) :description description})))
+
+(ns user
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.pprint :refer [pprint]]
+            [clojure.string :as str]
+            [quint.core :as quint]
+            [varv.env :refer [jev-classify-task]]
+            [varv.explainer :as explainer]
+            [varv.tools :refer [delegate clip slice read-lines history write! edit! job job-file job-status job-wait job-kill!
+                                jobs pwd sh $ grep ls shot-dir shot explainer! image! look]]))
+
+(defn- super-call! [command args]
+  (let [{:keys [ok error message data]} ((requiring-resolve 'varv.super.client/call!) {:command command :args args})]
+    (if error (throw (ex-info (str "varv super: " (name error) (when message (str ", " message))) (or data {}))) ok)))
+
+(let [table @(requiring-resolve 'varv.super.verbs/worker)
+      usage (requiring-resolve 'varv.super.verbs/usage)]
+  (doseq [[sym f] ((requiring-resolve 'varv.super.verbs/bind) super-call! table)]
+    (intern *ns* (with-meta sym {:doc (str (usage sym (table sym)) "\n  " (:doc (table sym)))}) f)))

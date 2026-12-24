@@ -1,0 +1,28 @@
+{:workflow :bug-fix
+ :routes ["bug_fix"]
+ :start :reproduce
+ :phases
+ {:reproduce
+  {:brief "Run the repro on the real surface and confirm it fails. The gate rejects a repro that already passes. Keep the output as evidence."
+   :principles ["fix-root-causes"]
+   :gates [{:kind :command :cmd :repro :expect :nonzero}]
+   :next :diagnose}
+  :diagnose
+  {:brief "Form hypotheses and rule them out with runtime evidence. Write mechanism.md in the evidence directory naming the surviving mechanism and its evidence. Then run `wf review` for an independent verdict. Until 2026-12-23 the review only observes: its verdict is recorded and does not block, so weigh a fail on its merits."
+   :principles ["fix-root-causes" "attack-the-premise"]
+   :gates [{:kind :artifact :path "mechanism.md"}
+           {:kind :verdict :criteria "The evidence causally supports the mechanism, not just correlates with the bug."
+            :observe-until "2026-12-23"}]
+   :next :implement}
+  :implement
+  {:brief "Make the smallest change the mechanism justifies. Revert changes that a refuted hypothesis motivated. When you add or change any test or .qnt spec, follow the property-tests skill (no hand-written example or mocked unit tests). Never pass a gate by weakening it: do not loosen a test, property, check, lint rule or policy, or mark it skipped, ok or exempt, unless the person asked; when something cannot pass, say which check fails and why. Comments the diff adds must say why, not what: `wf comments` lists the ones the gate rejects. Then run `wf attest`."
+   :principles ["laziness-protocol" "test-behavior-not-implementation"]
+   :gates [{:kind :comments}]
+   :next :verify}
+  :verify
+  {:brief "Run the same repro on the same surface. It must pass now. An inconclusive or wrong-surface run does not count. Report what was broken, the root cause, the fix, and the failing and passing repro output verbatim, close each open vent the fix resolves with that evidence (super-close-vent!), then run `wf attest`."
+   :principles ["prove-it-works"]
+   :gates [{:kind :command :cmd :repro :expect :zero}
+           {:kind :command :cmd :check :expect :zero :optional true}]
+   :next nil
+   :on-fail :implement}}}

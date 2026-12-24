@@ -1,0 +1,1522 @@
+(ns app
+  (:require [varv.web.conversation :as conversation]
+            [varv.web.markdown :as md]
+            [clojure.string :as str]
+            [replicant.dom :as r]))
+
+(def poll-ms 2000)
+
+(def router-id
+  "The Router's conversation, as varv.web/router-id."
+  "router")
+(def image-px 2048)
+(def image-quality 0.85)
+
+(defonce state (atom {:agents nil :current nil :conversations {} :error nil :live false :filter "all"
+                      :view [:inbox] :inbox nil :inbox-at nil :inbox-error nil :threads {} :conflicts {}
+                      :busy-super #{} :fu-selected #{} :outgoing {} :kept-unread {} :docs nil :docs-error nil :doc-query ""}))
+
+;; Typing must not repaint the page, so drafts live outside `state`.
+(defonce drafts (atom {}))
+
+(defn- token-view [{:keys [content color italic]}]
+  [:span {:style (cond-> {:color color} italic (assoc :font-style "italic"))} content])
+
+(defn- highlight
+  "CODE in LANG as children of a code element, plain when it cannot be highlighted."
+  [lang code]
+  (let [tokens (when-let [tokenize (.-highlightCode js/window)]
+                 (tokenize code lang))]
+    (if tokens
+      (vec (interpose "\n" (map (fn [line] (into [:span] (map token-view) line))
+                                (js->clj tokens :keywordize-keys true))))
+      [code])))
+
+(def ^:private highlighted-memo (memoize highlight))
+
+(defn highlighted
+  "CODE in LANG highlighted, kept once highlights.js is in. It loads after
+  the first view (T253), so until then code is plain and nothing is kept."
+  [lang code]
+  (if (.-highlightCode js/window) (highlighted-memo lang code) [code]))
+
+(def ^:private markdown-memo (memoize (fn [text _] (md/render text highlighted))))
+
+(defn- markdown [text]
+  (markdown-memo text (boolean (.-highlightCode js/window))))
+
+(defn- parse-json
+  "TEXT as JSON, or js/undefined when it is not, since Safari's own parse
+  error reads only `The string did not match the expected pattern`."
+  [text]
+  (try (.parse js/JSON text) (catch :default _ js/undefined)))
+
+(defn- answer
+  "The body of RESPONSE, whose text is TEXT, or an error a person can read."
+  [path response text]
+  (let [body (parse-json text)
+        json? (not (undefined? body))
+        error (when (and json? (some? body)) (.-error body))]
+    (cond (and (.-ok response) json?) (js->clj body :keywordize-keys true)
+          (string? error) (throw (js/Error. error))
+          (.-ok response) (throw (js/Error. (str "The answer from " path " was not JSON")))
+          :else (throw (js/Error. (str "Request failed: " (.-status response) " " (.-statusText response)
+                                       (when-not (str/blank? text)
+                                         (str ": " (subs text 0 (min 200 (count text)))))))))))
+
+(def request-ms
+  "How long a request may take. A link that went away without telling either
+  end (the phone slept, changed network) would otherwise hold it for minutes."
+  10000)
+
+(defn- unreachable
+  "A promise rejected with the error for a request that never got an answer,
+  marked so the page shows it is reconnecting instead of an error. Not
+  thrown: Scittle rethrows a thrown error as a new one, without the mark."
+  [message]
+  (js/Promise.reject (doto (js/Error. message) (aset "unreachable" true))))
+
+(defn unreachable? [e]
+  (boolean (some-> e (aget "unreachable"))))
+
+(def ^:private gone
+  "What Tailscale's proxy answers while varv is not there, as on a restart."
+  #{502 504})
+
+(defn- fetch!
+  "fetch PATH with OPTIONS, a GET given up after request-ms. A POST may carry
+  photos over a slow link, so it takes as long as it takes."
+  [path options]
+  (let [ctl (js/AbortController.)
+        t (when (contains? #{nil "GET"} (:method options)) (js/setTimeout #(.abort ctl) request-ms))]
+    (-> (js/fetch path (doto (clj->js options) (aset "signal" (.-signal ctl))))
+        (.then (fn [r] (if (gone (.-status r)) (unreachable (str "Request failed: " (.-status r))) r))
+               (fn [e] (unreachable (if (= "AbortError" (.-name e)) "The request timed out" (.-message e)))))
+        (.finally #(some-> t js/clearTimeout)))))
+
+(defn request
+  "The JSON body of PATH, or a rejection a person can read, even when the
+  server answers with an error page or an empty body."
+  [path options]
+  (-> (fetch! path options)
+      (.then (fn [response] (.then (.text response) #(answer path response %))))))
+
+(declare reconnect!)
+
+(defn- failed!
+  "Show E under K in state, unless it is the network: then the page keeps
+  what it has, says it is reconnecting, and reconnects."
+  [k e]
+  (if (unreachable? e)
+    (do (swap! state assoc :live false) (reconnect!))
+    (swap! state assoc k (.-message e))))
+
+(defn- conversation-path [id]
+  (str "/api/agents/" id "/messages"))
+
+(defn- store-page! [id page]
+  (swap! state update-in [:conversations id] conversation/merge-page page))
+
+(defn- thread []
+  (.getElementById js/document "thread"))
+
+(defn- to-bottom! []
+  (when-let [el (thread)]
+    (set! (.-scrollTop el) (.-scrollHeight el))))
+
+(declare fill-up!)
+
+(defn- sync-conversation!
+  "Fetch what is new in session ID."
+  [id]
+  (let [total (get-in @state [:conversations id :total])]
+    (-> (request (str (conversation-path id) (when total (str "?after=" total))) {})
+        (.then (fn [page]
+                 (store-page! id page)
+                 (when-not total (to-bottom!) (fill-up! id))))
+        (.catch #(failed! :error %)))))
+
+(defn- live? [{:keys [agents]} id]
+  (some #(= id (:id %)) agents))
+
+(defn- pick-current
+  "The session to show. It never changes by itself once chosen, so a draft can
+  not go to another agent when this one ends."
+  [{:keys [current agents]}]
+  (let [hash-id (str/replace (.. js/location -hash) #"^#s/" "")]
+    (or current (some #{hash-id} (map :id agents)) (:id (first agents)))))
+
+(defn- center-tab!
+  "Scroll the strip to the current tab. scrollIntoView would also scroll the page."
+  []
+  (let [strip (.querySelector js/document ".tabs")
+        tab (.querySelector js/document ".tab.current")
+        left (- (+ (.-scrollLeft strip)
+                   (- (.-left (.getBoundingClientRect tab)) (.-left (.getBoundingClientRect strip))))
+                (/ (- (.-clientWidth strip) (.-offsetWidth tab)) 2))]
+    (.scrollTo strip #js {:left left :behavior "smooth"})))
+
+(defn- select!
+  "Show session ID. Replacing the hash keeps tabs out of the browser's history."
+  [id]
+  (.replaceState js/history nil "" (str "#s/" id))
+  (swap! state assoc :current id :view [:session id])
+  (to-bottom!)
+  (center-tab!)
+  (sync-conversation! id))
+
+(defn- load-earlier!
+  "Fetch the page before the first message held of session ID, keeping what
+  is on screen in place. One at a time."
+  [id]
+  (let [first-index (:i (first (get-in @state [:conversations id :messages])))]
+    (when (and (pos? (or first-index 0)) (not (contains? (:loading-earlier @state) id)))
+      (swap! state update :loading-earlier (fnil conj #{}) id)
+      (-> (request (str (conversation-path id) "?before=" first-index) {})
+          (.then (fn [page]
+                   (let [el (thread)
+                         height (some-> el .-scrollHeight)]
+                     (store-page! id page)
+                     (when el (set! (.-scrollTop el) (+ (.-scrollTop el) (- (.-scrollHeight el) height)))))))
+          (.catch (fn [e] (swap! state assoc :error (.-message e))))
+          (.finally (fn []
+                      (swap! state update :loading-earlier disj id)
+                      (fill-up! id)))))))
+
+(def earlier-px
+  "How near the top scrolling fetches the page before, so history keeps coming
+  as the thumb moves up."
+  800)
+
+(defn- fill-up!
+  "Fetch earlier pages of session ID while what is held does not reach
+  `earlier-px` above the view."
+  [id]
+  (when-let [el (thread)]
+    (when (< (.-scrollTop el) earlier-px)
+      (load-earlier! id))))
+
+(defn- jpeg-of
+  "The loaded IMAGE as a JPEG data URL, its longest side at most image-px."
+  [image]
+  (let [width (.-naturalWidth image)
+        height (.-naturalHeight image)
+        scale (min 1 (/ image-px (max width height)))
+        canvas (.createElement js/document "canvas")
+        context (.getContext canvas "2d")]
+    (set! (.-width canvas) (js/Math.round (* scale width)))
+    (set! (.-height canvas) (js/Math.round (* scale height)))
+    (set! (.-fillStyle context) "#fff")
+    (.fillRect context 0 0 (.-width canvas) (.-height canvas))
+    (.drawImage context image 0 0 (.-width canvas) (.-height canvas))
+    (.toDataURL canvas "image/jpeg" image-quality)))
+
+(defn- shrink
+  "A promise of FILE as a JPEG data URL. This also turns HEIC and PNG into JPEG."
+  [file]
+  (js/Promise.
+   (fn [resolve reject]
+     (let [reader (js/FileReader.)
+           image (js/Image.)]
+       (set! (.-onerror image) #(reject (js/Error. "Could not read that image")))
+       (set! (.-onload image) #(resolve (jpeg-of image)))
+       (set! (.-onerror reader) #(reject (js/Error. "Could not read that image")))
+       (set! (.-onload reader) #(set! (.-src image) (.-result reader)))
+       (.readAsDataURL reader file)))))
+
+(defn- attach! [id input]
+  (let [files (js/Array.from (.-files input))]
+    (-> (js/Promise.all (.map files shrink))
+        (.then (fn [urls]
+                 (swap! state update-in [:attachments id] (fnil into []) urls)
+                 (set! (.-value input) "")))
+        (.catch (fn [e] (swap! state assoc :error (.-message e)))))))
+
+(defn- detach! [id n]
+  (swap! state update-in [:attachments id]
+         (fn [urls] (into (subvec urls 0 n) (subvec urls (inc n))))))
+
+(defn- base64-of [data-url]
+  (subs data-url (inc (str/index-of data-url ","))))
+
+(defn- send! [id]
+  (let [text (str/trim (get @drafts id ""))
+        urls (get-in @state [:attachments id])]
+    (when (and (or (seq text) (seq urls)) (not (:sending @state)))
+      (swap! state assoc :sending true :error nil)
+      (-> (request (conversation-path id)
+                   {:method "POST"
+                    :headers {"Content-Type" "application/json"}
+                    :body (js/JSON.stringify (clj->js {:text text :images (map base64-of urls)}))})
+          (.then (fn [message]
+                   (swap! drafts dissoc id)
+                   (when-let [input (.querySelector js/document ".composer textarea")]
+                     (set! (.-value input) ""))
+                   (swap! state (fn [s] (-> s
+                                            (update :attachments dissoc id)
+                                            (update-in [:conversations id :pending] (fnil conj []) message))))
+                   (to-bottom!)))
+          (.catch (fn [e] (swap! state assoc :error (.-message e))))
+          (.finally (fn [] (swap! state assoc :sending false)))))))
+
+(defn- first-line [code]
+  (first (str/split-lines (str code " "))))
+
+(defn- tool-view [{:keys [id code]} result]
+  [:details.tool {:replicant/key id}
+   [:summary (first-line code)]
+   [:pre (into [:code] (highlighted "clojure" code))]
+   (when result [:pre result])])
+
+(defn- assistant-view [{:keys [i text calls]} results]
+  (into [:div.message.assistant {:replicant/key i}]
+        (concat (markdown text)
+                (map (fn [call] (tool-view call (get results (:id call)))) calls))))
+
+(defn- images-view [id images]
+  (when (seq images)
+    (into [:div.photos]
+          (map (fn [file]
+                 [:img {:src (str "/api/agents/" id "/images/" file)
+                        :alt "Attached image" :loading "lazy"}]))
+          images)))
+
+(def ^:private inline-memo (memoize md/inline))
+
+(defn- message-view [id called results {:keys [i role text call images origin] :as message}]
+  (case role
+    "user" [:div.message.user {:replicant/key i}
+            (when origin [:span.origin origin])
+            (into [:span.words] (inline-memo text))
+            (images-view id images)]
+    "tool" (when-not (called call)
+             [:div.message {:replicant/key i}
+              [:details.tool [:summary "Tool result"] [:pre text]]])
+    (assistant-view message results)))
+
+(defn- pending-view [session {:keys [id text images]}]
+  [:div {:replicant/key id}
+   [:div.message.user.queued text (images-view session images)]
+   [:p.note "Waiting for the agent"]])
+
+(defn- thread-view [id {:keys [messages pending]} loading]
+  (let [results (into {} (for [m messages :when (= "tool" (:role m))] [(:call m) (:text m)]))
+        called (set (for [m messages call (:calls m)] (:id call)))]
+    [:main#thread.thread {:on {:scroll #(fill-up! id)}}
+     (when (pos? (:i (first messages) 0))
+       [:button.earlier {:disabled loading :on {:click #(load-earlier! id)}} (if loading "Loading earlier…" "Load earlier")])
+     (map #(message-view id called results %) messages)
+     (map #(pending-view id %) pending)]))
+
+(defn- tab-view [current {:keys [id project title busy]}]
+  [:button.tab {:replicant/key id
+                :class (when (= id current) "current")
+                :on {:click #(select! id)}}
+   [:span.tab-project [:span.dot {:class (when busy "busy")}] project]
+   [:span.tab-title title]])
+
+(defn- attachments-view [id urls]
+  (when (seq urls)
+    (into [:div.attachments]
+          (map-indexed (fn [n url]
+                         [:div.attachment {:replicant/key url}
+                          [:img {:src url :alt "Image to send"}]
+                          [:button {:type "button" :aria-label "Remove image"
+                                    :on {:click #(detach! id n)}} "×"]]))
+          urls)))
+
+(defn- composer-view [id sending]
+  [:form.composer {:replicant/key id
+                   :on {:submit (fn [e] (.preventDefault e) (send! id))}}
+   [:textarea {:placeholder "Message"
+               :aria-label "Message"
+               :replicant/on-mount (fn [{:replicant/keys [node]}]
+                                     (set! (.-value node) (get @drafts id "")))
+               :on {:input (fn [e] (swap! drafts assoc id (.. e -target -value)))
+                    :keydown (fn [e]
+                               (when (and (= "Enter" (.-key e)) (or (.-metaKey e) (.-ctrlKey e)))
+                                 (.preventDefault e)
+                                 (send! id)))}}]
+   [:div.composer-actions
+    [:button {:type "submit" :disabled sending} (if sending "Sending" "Send")]
+    [:label.attach
+     [:input {:type "file" :accept "image/*" :multiple true
+              :on {:change (fn [e] (attach! id (.-target e)))}}]
+     "Photo"]]])
+
+(defn- status-view [live busy error]
+  (cond error [:div.status.error error]
+        (not live) [:div.status "This session ended"]
+        busy [:div.status "Working"]))
+
+(def fallback-ms 30000)
+(def undo-ms 4000)
+
+(defn- route
+  "The view a location HASH names: the inbox, a thread, a session, the docs or a doc."
+  [hash]
+  (let [h (str/replace (str hash) #"^#" "")]
+    (cond (re-matches #"T\d+" h) [:thread h]
+          (= h "router") [:router]
+          (str/starts-with? h "s/") [:session (not-empty (subs h 2))]
+          (re-matches #"jj(/.*)?" h) [:jj (subs h 2)]
+          (re-matches #"term(/.*)?" h) [:term (subs h 4)]
+          (= h "docs") [:docs]
+          (= h "heavy") [:heavy]
+          (= h "laptop") [:laptop]
+          (str/starts-with? h "doc/") [:doc (js/decodeURIComponent (subs h 4))]
+          :else [:inbox])))
+
+(defonce depth (atom 0))
+
+(defn go!
+  "Open HASH as a new history entry, so the phone's back button returns."
+  [hash]
+  ;; The hash already shown adds no history entry, so it must not count as one.
+  (when (not= hash (.-hash js/location))
+    (swap! depth inc)
+    (set! (.-hash js/location) hash)))
+
+(defn back!
+  "Back to where the page came from, else to HASH, the inbox by default."
+  [& [hash]]
+  (if (pos? @depth)
+    (do (swap! depth dec) (.back js/history))
+    (do (.replaceState js/history nil "" (or hash "#inbox"))
+        (.dispatchEvent js/window (js/HashChangeEvent. "hashchange")))))
+
+(declare sync-inbox! sync-agents!)
+
+(defn- shown-conversation
+  "The conversation the view shows, or nil."
+  [{:keys [view]}]
+  (case (first view) :router router-id :session (second view) nil))
+
+(defn- sync-shown-conversation! []
+  (when-let [id (shown-conversation @state)] (sync-conversation! id)))
+
+(defn- post-super! [thread verb body]
+  (swap! state update :busy-super conj thread)
+  (-> (request (str "/api/super/threads/" thread "/" verb)
+               {:method "POST" :headers {"Content-Type" "application/json"}
+                :body (js/JSON.stringify (clj->js body))})
+      (.catch (fn [e] (swap! state assoc :inbox-error (.-message e))))
+      (.finally (fn []
+                  (swap! state update :busy-super disj thread)
+                  (sync-inbox!)))))
+
+(defn- post-followup!
+  "Triage follow-up ID: VERB is accept, defer or dismiss, BODY its fields.
+  The id in BODY makes a retry the same command."
+  [id verb body]
+  (swap! state update :busy-super conj id)
+  (-> (request (str "/api/super/followups/" id "/" verb)
+               {:method "POST" :headers {"Content-Type" "application/json"}
+                :body (js/JSON.stringify (clj->js (assoc body :id (str verb "-" (random-uuid)))))})
+      (.then (fn [_] (swap! state #(-> % (update :triage dissoc id) (update :fu-selected disj id)))))
+      (.catch (fn [e] (swap! state assoc :inbox-error (.-message e))))
+      (.finally (fn []
+                  (swap! state update :busy-super disj id)
+                  (sync-inbox!)))))
+
+(defn- post-followups-batch!
+  "Triage follow-ups IDS together: VERB is accept or dismiss."
+  [ids verb body]
+  (let [ids (vec ids)]
+    (when (seq ids)
+      (swap! state update :busy-super into ids)
+      (-> (request (str "/api/super/followups/batch/" verb)
+                   {:method "POST" :headers {"Content-Type" "application/json"}
+                    :body (js/JSON.stringify (clj->js (assoc body :ids ids :id (str verb "-batch-" (random-uuid)))))})
+          (.then (fn [_] (swap! state #(-> % (update :fu-selected (fn [sel] (apply disj (or sel #{}) ids)))
+                                             (update :triage (fn [m] (apply dissoc m ids)))))))
+          (.catch (fn [e] (swap! state assoc :inbox-error (.-message e))))
+          (.finally (fn []
+                      (swap! state update :busy-super #(apply disj % ids))
+                      (sync-inbox!)))))))
+
+(defn- sync-thread!
+  "Fetch thread ID, which is open, and mark it read in the controller, which
+  every view shares."
+  [id]
+  (-> (request (str "/api/super/threads/" id) {})
+      (.then (fn [t]
+               (swap! state assoc-in [:threads id] t)
+               (swap! state assoc :inbox-error nil)
+               (when (and (> (:milestone-seq t 0) (:read-seq t 0)) (not (get-in @state [:kept-unread id])))
+                 (post-super! id "read" {}))))
+      (.catch #(failed! :inbox-error %))))
+
+(defn- open-thread [{:keys [view]}]
+  (when (= :thread (first view)) (second view)))
+
+(def ^:private inbox-key
+  "Where the phone keeps the last inbox, so the app opens on it offline."
+  "varv-inbox")
+
+(defn- held-inbox
+  "The inbox the phone kept, or nil."
+  []
+  (some-> (try (.getItem js/localStorage inbox-key) (catch :default _ nil))
+          parse-json
+          (#(when (object? %) (js->clj % :keywordize-keys true)))))
+
+(defn- threads-path
+  "The list's address: with the order HELD ([[id section] ...]) while j and k
+  step, so a thread read on the way keeps its row (`model/hold`)."
+  [held]
+  (str "/api/super/threads"
+       (when (seq held) (str "?shown=" (str/join "," (for [[id section] held] (str id ":" section)))))))
+
+(defn- fetch-inbox
+  "The inbox as {ok status statusText text}: the one index.html asked for
+  while Scittle loaded, taken once, else a new request."
+  []
+  (or (when-let [p (.-varvInbox js/window)]
+        (set! (.-varvInbox js/window) nil)
+        (.then p (fn [r] (if (gone (.-status r)) (unreachable (str "Request failed: " (.-status r))) r))
+               (fn [e] (unreachable (.-message e)))))
+      (-> (fetch! (threads-path (:held @state)) {})
+          (.then (fn [r] (.then (.text r) (fn [t] #js {:ok (.-ok r) :status (.-status r) :statusText (.-statusText r) :text t})))))))
+
+(defn- show-badge! [inbox]
+  (set! (.-title js/document) (if (pos? (:badge inbox 0)) (str "(" (:badge inbox) ") varv") "varv")))
+
+(defn- sync-inbox! []
+  (-> (fetch-inbox)
+      (.then (fn [r]
+               (let [inbox (answer "/api/super/threads" r (.-text r))]
+                 (try (.setItem js/localStorage inbox-key (.-text r)) (catch :default _ nil))
+                 (swap! state assoc :inbox inbox :inbox-at (js/Date.now) :inbox-error nil)
+                 (show-badge! inbox))))
+      (.catch #(failed! :inbox-error %))))
+
+(defn- sync-super!
+  "Refetch the list and the open thread."
+  []
+  (sync-inbox!)
+  (when-let [id (open-thread @state)] (sync-thread! id)))
+
+(defonce soon (atom nil))
+
+(def retry-ms
+  "The waits between tries while the controller cannot be reached: short,
+  and capped low, so the page is back soon after the network is. The network
+  coming back, or the page being shown again, tries at once."
+  [250 500 1000 2000])
+
+(def quiet-ms
+  "With no word on the stream for this long, it is dead: the server pings it
+  every 15 s."
+  40000)
+
+;; {:es the EventSource :tries since it last opened :timer the next try :heard when it last spoke}
+(defonce link (atom {:tries 0}))
+
+(defn- heard! [] (swap! link assoc :heard (js/Date.now)))
+
+(defn- connect!
+  "Follow the controller's changes on a new stream. On opening it refetches
+  what changed meanwhile; a burst of changes refetches once. On an error it
+  closes the stream itself, since the browser gives up for good on an answer
+  such as tailscale serve's 502 while varv restarts, and tries again after
+  retry-ms."
+  []
+  (let [{:keys [es timer]} @link]
+    (js/clearTimeout timer)
+    (some-> es .close)
+    (let [es (js/EventSource. "/api/super/stream")
+          mine? #(identical? es (:es @link))]
+      (swap! link assoc :es es :timer nil :heard (js/Date.now))
+      (set! (.-onopen es) (fn []
+                            (when (mine?)
+                              (heard!)
+                              (swap! link assoc :tries 0)
+                              (swap! state assoc :live true)
+                              (sync-super!) (sync-agents!) (sync-shown-conversation!))))
+      (set! (.-onerror es) (fn []
+                             (when (mine?)
+                               (.close es)
+                               (swap! link assoc :es nil)
+                               (swap! state assoc :live false)
+                               (reconnect!))))
+      (.addEventListener es "ping" #(when (mine?) (heard!)))
+      (.addEventListener es "transcript"
+                         (fn [e] (when (mine?)
+                                   (heard!)
+                                   (when (= (.-data e) (shown-conversation @state))
+                                     (sync-conversation! (.-data e))))))
+      (.addEventListener es "changed"
+                         (fn [] (when (mine?)
+                                  (heard!)
+                                  (js/clearTimeout @soon)
+                                  (reset! soon (js/setTimeout #(do (sync-super!) (sync-agents!)) 250))))))))
+
+(defn- reconnect!
+  "Try the stream again after the next wait of retry-ms, unless a try is
+  already due. While the phone has no network there is nothing to try: the
+  online event tries."
+  []
+  (let [{:keys [timer tries es]} @link]
+    (when-not (or timer (false? (.-onLine js/navigator)))
+      (some-> es .close)
+      (swap! link assoc :es nil :tries (inc tries)
+             :timer (js/setTimeout connect! (nth retry-ms (min tries (dec (count retry-ms))))))
+      (swap! state assoc :live false))))
+
+(defn- kick!
+  "The network is back or the page is shown again: the stream may have died
+  meanwhile without a word, so open a new one now, not after a wait."
+  []
+  (swap! link assoc :tries 0)
+  (connect!))
+
+(defn- hang-up!
+  "The page is being left. The browser may keep it whole for the way back, its
+  stream open with it, and six of those use up the connections it allows one
+  server, so the page shown next could fetch nothing. pageshow reconnects."
+  []
+  (let [{:keys [es timer]} @link]
+    (js/clearTimeout timer)
+    (some-> es .close)
+    (swap! link assoc :es nil :timer nil)))
+
+(defn- watch-link!
+  "Reconnect when the stream has been quiet too long to be alive."
+  []
+  (let [{:keys [es heard]} @link]
+    (when (and es (> (- (js/Date.now) heard) quiet-ms))
+      (kick!))))
+
+(defn- live-view
+  "Whether the page hears the controller: live, or, keeping what it shows,
+  reconnecting, or offline while the phone has no network."
+  [live]
+  [:span.live {:class (when-not live "off")}
+   (cond live "live" (false? (.-onLine js/navigator)) "offline" :else "reconnecting")])
+
+(def glyphs {"on-you" "●" "working" "◐" "stuck" "✖" "done" "✓" "archived" "▪" "quiet" "·"})
+
+;; As varv.super.model/badge: a stuck thread (Needs attention) is not on you (web_test).
+(def needs-you #{"stopped" "waiting" "followups"})
+
+(defn age-text [iso]
+  (when iso
+    (let [s (quot (- (js/Date.now) (.getTime (js/Date. iso))) 1000)]
+      (cond (< s 60) "now" (< s 3600) (str (quot s 60) "m") (< s 86400) (str (quot s 3600) "h") :else (str (quot s 86400) "d")))))
+
+
+(defn- row-view [selected {:keys [id title line status unread updated-at came-back model final-preview]}]
+  [:a.row {:replicant/key id :href (str "#" id)
+           :class [(when unread "unread") (when (= id selected) "sel")]
+           :on {:click (fn [e] (.preventDefault e) (go! (str "#" id)))}}
+   [:span.g {:class status} (glyphs status "·")]
+   [:span.id id]
+   [:span.t title (when model [:span.model {:title model} (str " · " (last (str/split model #"/")))])]
+   [:span.age (age-text updated-at)]
+   (cond (and line (#{"on-you" "stuck"} status))
+         [:span.ln (first (str/split-lines (str line))) (when came-back " · came back")]
+         final-preview [:span.ln.last final-preview])])
+
+(defn- triage-form
+  "The form under follow-up ID that OPEN names: :defer takes a date or a
+  thread to wait for."
+  [id open busy]
+  (let [k (fn [f] [:triage-input id f])
+        v (fn [f] (str/trim (get @drafts (k f) "")))
+        input (fn [f attrs] [:input.txt (merge {:replicant/on-mount (fn [{:replicant/keys [node]}] (set! (.-value node) (get @drafts (k f) "")))
+                                                :on {:input (fn [e] (swap! drafts assoc (k f) (.. e -target -value)))}}
+                                               attrs)])]
+    (when (= :defer open)
+      [:form.own {:on {:submit (fn [e] (.preventDefault e)
+                                 (let [until (v :until) after (v :after)]
+                                   (when (or (seq until) (seq after))
+                                     (post-followup! id "defer" (if (seq until) {:until until} {:after (str/upper-case after)})))))}}
+       (input :until {:type "date" :aria-label "Until"})
+       (input :after {:placeholder "or after T12" :aria-label "After thread" :size 8})
+       [:button.send {:type "submit" :disabled busy} "Defer"]])))
+
+(defn- followup-item [{:keys [busy-super triage fu-selected]} {:keys [id thread text item]}]
+  (let [busy (contains? busy-super id)
+        checked? (contains? fu-selected id)
+        open (get triage id)
+        toggle #(swap! state update :triage (fn [m] (if (= % (get m id)) (dissoc m id) (assoc m id %))))
+        toggle-sel #(swap! state update :fu-selected (fn [sel] (let [sel (or sel #{})] (if (contains? sel id) (disj sel id) (conj sel id)))))]
+    [:div.fu {:replicant/key id :class (when checked? "picked")}
+     [:div.fh
+      [:label.fsel [:input.fchk {:type "checkbox" :checked checked? :aria-label (str "Select " id) :on {:change toggle-sel}}]]
+      [:span.id thread]
+      [:span.t text]]
+     [:div.fm (str id " · " (:severity item) (when (:due item) " · due again") (when (:imported item) " · imported") " · from " (:by item))]
+     [:details [:summary (:why item)] [:p.detail (:brief item)] (when-let [e (:evidence item)] [:p.evidence e])]
+     [:div.acts
+      [:button {:type "button" :disabled busy :on {:click #(post-followup! id "accept" {})}} "Accept"]
+      [:button {:type "button" :disabled busy :class (when (= :defer open) "on") :on {:click #(toggle :defer)}} "Defer"]
+      [:button {:type "button" :disabled busy :on {:click #(post-followup! id "dismiss" {})}} "Dismiss"]]
+     (triage-form id open busy)]))
+
+(defn- batch-bar [{:keys [busy-super fu-selected]} items allow-dismiss-all?]
+  (let [fu-ids (vec (keep #(when (= "followup" (name (:kind %))) (:id %)) items))
+        picked (vec (filter #(contains? fu-selected %) fu-ids))
+        busy (some busy-super (if (seq picked) picked fu-ids))]
+    (cond (seq picked)
+          [:div.fu-batch {:replicant/key "fu-batch"}
+           [:span (str (count picked) " selected")]
+           [:button {:type "button" :disabled busy :on {:click #(post-followups-batch! picked "accept" {})}}
+            (str "Accept " (count picked) " as 1")]
+           [:button {:type "button" :disabled busy :on {:click #(post-followups-batch! picked "dismiss" {})}}
+            (str "Dismiss " (count picked))]
+           [:button.plain {:type "button" :disabled busy :on {:click #(swap! state assoc :fu-selected #{})}} "Clear"]]
+          (and allow-dismiss-all? (>= (count fu-ids) 2))
+          [:div.fu-batch {:replicant/key "fu-batch-all"}
+           [:span (str (count fu-ids) " low-severity items")]
+           [:button {:type "button" :disabled busy :on {:click #(post-followups-batch! fu-ids "dismiss" {})}}
+            "Dismiss all"]])))
+
+(defn- ask-item [selected {:keys [id thread text item]}]
+  [:a.row {:replicant/key id :href (str "#" thread) :class (when (= thread selected) "sel")
+           :on {:click (fn [e] (.preventDefault e) (go! (str "#" thread)))}}
+   [:span.g.on-you "●"]
+   [:span.id thread]
+   [:span.t text]
+   [:span.age (if (:stopped item) "stopped" id)]])
+
+(defn- needs-you-view
+  "What needs you, first in the list and with no heading: each open ask, then
+  each follow-up to triage."
+  [s items selected]
+  (when (seq items)
+    [:div.needs-you {:replicant/key "needs-you"}
+     (batch-bar s items false)
+     (for [it items]
+       (if (= "followup" (name (:kind it))) (followup-item s it) (ask-item selected it)))]))
+
+(defn- backlog-view
+  "Low-severity follow-ups kept out of Needs you and the badge."
+  [s items]
+  (when (seq items)
+    [:div.backlog {:replicant/key "backlog"}
+     (batch-bar s items true)
+     (for [it items] (followup-item s it))]))
+
+(defn- filter! [f]
+  (.setItem js/localStorage "inbox-filter" f)
+  (swap! state assoc :filter f))
+
+(defn- chip [current f label]
+  [:button.chip {:type "button" :class (when (= f current) "on") :on {:click #(filter! f)}} label])
+
+(def toast-ms 5000)
+
+(defn- say!
+  "Send the Inbox composer's text to the Router, or to the thread it names.
+  From the phone's sheet, success closes the sheet and a toast says where the
+  text went; a failure leaves it open with the draft."
+  []
+  (let [text (str/trim (get @drafts :say ""))
+        sheet? (= :say (:sheet @state))]
+    (when-not (str/blank? text)
+      (swap! state assoc :saying true :say-error nil)
+      (-> (request "/api/super/say" {:method "POST" :headers {"Content-Type" "application/json"}
+                                     :body (js/JSON.stringify (clj->js {:id (str "s-" (random-uuid)) :text text}))})
+          (.then (fn [r]
+                   (swap! drafts dissoc :say)
+                   (.forEach (.querySelectorAll js/document ".say input") (fn [el] (set! (.-value el) "")))
+                   (let [said (if (:thread r) (str "Sent to " (:thread r)) "Sent to the Router")]
+                     (if sheet?
+                       (let [toast {:text said}]
+                         (swap! state (fn [s] (cond-> (assoc s :toast toast) (= :say (:sheet s)) (assoc :sheet nil))))
+                         (js/setTimeout #(swap! state (fn [s] (cond-> s (identical? toast (:toast s)) (dissoc :toast)))) toast-ms))
+                       (swap! state assoc :said said)))))
+          (.catch (fn [e] (swap! state assoc (if sheet? :say-error :inbox-error) (.-message e))))
+          (.finally (fn [] (swap! state assoc :saying false) (sync-inbox!)))))))
+
+(defn- say-view [{:keys [saying said sheet]}]
+  ;; Keyed, so a list that changes above it keeps this node, and its focus.
+  [:form.say {:replicant/key "say" :on {:submit (fn [e] (.preventDefault e) (say!))}}
+   [:input.txt {:placeholder (or said "Tell the Router…") :aria-label "Message to the Router" :enterkeyhint "send"
+                :replicant/on-mount (fn [{:replicant/keys [node]}]
+                                      (set! (.-value node) (get @drafts :say ""))
+                                      (when (= :say sheet) (.focus node)))
+                :on {:input (fn [e] (swap! drafts assoc :say (.. e -target -value)))}}]
+   [:button.send {:type "submit" :disabled saying} (if saying "…" "Send")]])
+
+(defn- shown-sections
+  "The sections of thread rows the list shows under its filter. What needs
+  you shows as items ahead of them, not as thread rows; no heading or count
+  says so (T495): order and glyphs carry it."
+  [{:keys [inbox] :as s}]
+  (let [sections (:sections inbox)]
+    (case (:filter s "all")
+      ("you" "backlog") []
+      "archived" (filter #(= "archived" (:section %)) sections)
+      (remove #(or (= "archived" (:section %)) (needs-you (:section %))) sections))))
+
+(defn- list-order
+  "The thread ids the list's rows open, top to bottom: each open ask's
+  thread, then the shown sections' threads."
+  [{:keys [inbox] :as s}]
+  (distinct (concat (when (#{"all" "you"} (:filter s "all"))
+                      (for [it (:needs-you inbox) :when (not= "followup" (name (:kind it)))] (:thread it)))
+                    (for [{:keys [threads]} (shown-sections s) t threads] (:id t)))))
+
+(defn step-thread
+  "The thread STEP rows from CURRENT in ORDER: the first row (or the last,
+  going up) when CURRENT is not in it, and nil past either end."
+  [order current step]
+  (let [v (vec order)
+        i (.indexOf v current)]
+    (if (neg? i)
+      (if (pos? step) (first v) (peek v))
+      (get v (+ i step)))))
+
+(def places
+  "The views besides the Inbox, in order: the desktop links them from the
+  Inbox's header, the phone from its dock, those with a :note under More."
+  [{:view :term :label "Term" :icon [[:path {:d "M4 17l6-5-6-5M12 19h8"}]]}
+   {:view :router :label "Router" :icon [[:rect {:x 3 :y 4 :width 18 :height 16}] [:path {:d "M12 4v16"}]]}
+   {:view :docs :label "Docs" :icon [[:path {:d "M4 6h16M4 12h16M4 18h10"}]]}
+   {:view :jj :label "jj" :note "Changes in every repo"}
+   {:view :heavy :label "Heavy" :note "Heavy jobs running and waiting, here and on the builder"}
+   {:view :laptop :label "Laptop" :note "Uptime and reboot"}])
+
+(defn- place-link
+  "The attributes of a link to VIEW."
+  [view]
+  (let [hash (str "#" (name view))]
+    {:href hash :on {:click (fn [e] (.preventDefault e) (swap! state assoc :sheet nil) (go! hash))}}))
+
+(defn- icon [shapes]
+  (into [:svg {:viewBox "0 0 24 24" :fill "none" :stroke "currentColor" :stroke-width "1.75" :aria-hidden "true"}] shapes))
+
+(defn- dock-view
+  "The phone's way around, at the thumb: the Inbox and the main views, and
+  the rest in a sheet over it, where the message to the Router opens too. A
+  thread and a session belong to the Inbox and a doc to Docs, so tapping
+  their tab climbs out of them."
+  [{:keys [view sheet say-error] :as s}]
+  (let [here ({:thread :inbox :session :inbox :doc :docs} (first view) (first view))
+        {main false extra true} (group-by #(contains? % :note) places)
+        tab (fn [v label shapes]
+              [:a.dock-tab (cond-> (assoc (place-link v) :replicant/key label)
+                             (= v here) (assoc :aria-current "page"))
+               (icon shapes) label])]
+    [:div.dock-wrap {:replicant/key "dock"}
+     (when sheet
+       [:div.sheet-scrim {:replicant/key sheet
+                          :on {:click (fn [e] (when (= (.-target e) (.-currentTarget e)) (swap! state assoc :sheet nil)))}}
+        (if (= :say sheet)
+          [:div.sheet {:role "dialog" :aria-label "Message to the Router"}
+           (when say-error [:p.conflict say-error])
+           (say-view s)]
+          [:nav.sheet {:aria-label "More views"}
+           (for [{:keys [view label note]} extra]
+             [:a.sheet-row (assoc (place-link view) :replicant/key label)
+              [:b label] [:span note]])])])
+     [:nav.dock {:aria-label "Views"}
+      (tab :inbox "Inbox" [[:path {:d "M22 12h-6l-2 3h-4l-2-3H2"}] [:path {:d "M5.5 5 2 12v7h20v-7l-3.5-7z"}]])
+      (for [{:keys [view label icon]} main] (tab view label icon))
+      [:button.dock-tab {:type "button" :aria-expanded (str (= :more sheet))
+                         :class (when (some #(= here (:view %)) extra) "here")
+                         :on {:click #(swap! state update :sheet (fn [open] (when-not (= :more open) :more)))}}
+       (icon [[:path {:d "M5 12h.01M12 12h.01M19 12h.01" :stroke-width "3" :stroke-linecap "round"}]]) "More"]]]))
+
+(defn- list-view [{:keys [inbox inbox-error live] :as s}]
+  (let [f (:filter s "all")
+        items (:needs-you inbox)
+        backlog (:backlog inbox)
+        shown (shown-sections s)
+        selected (open-thread s)]
+    [:section.list
+     [:header.lh
+      [:h1 "varv"]
+      (for [{:keys [view label]} places]
+        [:a.link (merge {:replicant/key label} (place-link view)) label])
+      (live-view live)]
+     [:div.chips (chip f "all" "All") (chip f "you" "Needs you") (chip f "backlog" "Backlog") (chip f "archived" "Archived")]
+     (when-let [l (get-in inbox [:router :line])] [:p.paused l])
+     (cond inbox-error [:p.empty inbox-error]
+           (nil? inbox) [:p.empty "Loading"]
+           (and (= f "backlog") (empty? backlog)) [:p.empty "Nothing in backlog"]
+           (and (not= f "backlog") (empty? shown) (empty? items)) [:p.empty (if (= f "you") "Nothing needs you" "No threads")])
+     (when (= f "backlog") (backlog-view s backlog))
+     (when (#{"all" "you"} f) (needs-you-view s items selected))
+     (for [{:keys [section threads]} shown]
+       [:div {:replicant/key section}
+        (map #(row-view selected %) threads)])
+     [:button.tell {:type "button" :replicant/key "tell" :aria-label "Tell the Router" :on {:click #(swap! state assoc :sheet :say)}}
+      (icon [[:path {:d "M12 20h9"}] [:path {:d "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"}]])]
+     (say-view s)]))
+
+(defonce timers (atom {}))
+
+(defn- send-reply!
+  "Send BODY as THREAD's reply now. A stale reply is shown as a conflict."
+  [thread body]
+  (swap! state update :busy-super conj thread)
+  (-> (fetch! (str "/api/super/threads/" thread "/reply")
+              {:method "POST" :headers {"Content-Type" "application/json"}
+               :body (js/JSON.stringify (clj->js body))})
+      (.then (fn [response]
+               (-> (.text response)
+                   (.then (fn [text]
+                            (let [b (js->clj (parse-json text) :keywordize-keys true)]
+                              (cond (.-ok response) (swap! state update :conflicts dissoc thread)
+                                    (and (= 409 (.-status response)) (map? b)) (swap! state assoc-in [:conflicts thread] b)
+                                    :else (swap! state assoc :inbox-error
+                                                 (or (when (map? b) (:error b))
+                                                     (str "Request failed: " (.-status response) " " (.-statusText response)))))))))))
+      (.catch (fn [e] (swap! state assoc :inbox-error (.-message e))))
+      (.finally (fn []
+                  (swap! state update :busy-super disj thread)
+                  (sync-super!)))))
+
+(defn- queue-reply!
+  "Send THREAD a reply after undo-ms, unless Undo comes first. LABEL says
+  what is being sent. A second answer replaces the first one still waiting."
+  [thread label body]
+  (let [t (get-in @state [:threads thread])
+        body (merge {:id (str "p-" (random-uuid)) :asks-version (:asks-version t) :picks {} :note ""} body)]
+    (js/clearTimeout (get @timers thread))
+    (swap! timers assoc thread
+           (js/setTimeout (fn []
+                            (swap! timers dissoc thread)
+                            (swap! state update :outgoing dissoc thread)
+                            (send-reply! thread body))
+                          undo-ms))
+    (swap! state assoc-in [:outgoing thread] {:label label :body body})))
+
+(defn- undo! [thread]
+  (js/clearTimeout (get @timers thread))
+  (swap! timers dissoc thread)
+  (swap! state update :outgoing dissoc thread))
+
+(defn- ask-card [thread outgoing busy {:keys [id text options recommended stopped kind details evidence revision evidence-sha]}]
+  (let [waiting (when outgoing (some (fn [[k v]] (when (= (name k) id) v)) (get-in outgoing [:body :picks])))
+        answer-key [:answer thread id]]
+    [:div.ask {:replicant/key id :class (when stopped "stopped")}
+     [:div.kind (str (name kind) (when stopped " · stopped"))]
+     [:div.q text]
+     (when (or details evidence)
+       [:details [:summary "Details"]
+        (when details [:p.detail details])
+        (when evidence [:p.evidence evidence])])
+     (when (= "review" (name kind))
+       [:button.opt.rec {:type "button" :disabled busy
+                         :on {:click #(post-super! thread "approve" {:id (str "ap-" (random-uuid)) :ask id
+                                                                     :revision revision :evidence-sha evidence-sha})}}
+        (str "Approve " (subs (str revision) 0 (min 8 (count (str revision)))))])
+     (into [:div.opts]
+           (map (fn [{oid :id label :label}]
+                  [:button.opt {:replicant/key oid :type "button" :disabled busy
+                                :class [(when (= oid recommended) "rec") (when (= oid waiting) "picked")]
+                                :on {:click #(queue-reply! thread label {:picks {id oid}})}}
+                   [:span label]
+                   (when (= oid recommended) [:span.tag "★ recommended"])]))
+           options)
+     [:form.own {:on {:submit (fn [e]
+                                (.preventDefault e)
+                                (let [v (str/trim (get @drafts answer-key ""))]
+                                  (when-not (str/blank? v)
+                                    (swap! drafts dissoc answer-key)
+                                    (set! (.-value (.querySelector (.-target e) "input")) "")
+                                    (queue-reply! thread v {:answers {id v}}))))}}
+      [:input.txt {:placeholder "Your own answer" :aria-label (str "Answer to " id) :enterkeyhint "send"
+                   :replicant/on-mount (fn [{:replicant/keys [node]}] (set! (.-value node) (get @drafts answer-key "")))
+                   :on {:input (fn [e] (swap! drafts assoc answer-key (.. e -target -value)))}}]
+      [:button.send {:type "submit" :disabled busy} "Send"]]]))
+
+(def progress-kinds
+  {"milestone" "milestone" "note" "note" "ask-opened" "asked" "reply-sent" "replied" "worker-started" "started"
+   "worker-finished" "finished" "worker-steered" "steered" "asks-answered-in-chat" "in chat"})
+
+(defn- progress-text [asks {:keys [kind data]}]
+  (case kind
+    ("milestone" "note") (:text data)
+    "ask-opened" (:text (some #(when (= (:id data) (:id %)) %) asks) (:text data))
+    "reply-sent" (str/join "; " (remove str/blank? (concat (for [[a o] (:picks data)
+                                                                   :let [ask (some #(when (= (name a) (:id %)) %) asks)]]
+                                                               (or (some #(when (= o (:id %)) (:label %)) (:options ask)) o))
+                                                           (vals (:answers data))
+                                                           [(when (seq (:dismiss data)) "dismissed") (:note data)])))
+    "worker-started" (str (:id data) " started")
+    "worker-finished" (str (:id data) " " (:state data) (when-let [l (:landed data)] (str ", landed " (subs l 0 (min 8 (count l))))))
+    "worker-steered" "by the Router"
+    "asks-answered-in-chat" "answered in the Worker's chat"
+    ""))
+
+(defn- clock [iso]
+  (when iso
+    (let [d (js/Date. iso)
+          pad #(.padStart (str %) 2 "0")]
+      (str (pad (.getHours d)) ":" (pad (.getMinutes d))))))
+
+(defn- progress-view [t]
+  (let [evs (take-last 8 (filter (comp progress-kinds :kind) (:events t)))]
+    (when (seq evs)
+      (list [:h2 "Progress"]
+            (for [{n :seq :keys [kind at] :as e} evs]
+              [:div.ev {:replicant/key n :class (when (= "milestone" kind) "ms")}
+               [:span.w (clock at)]
+               [:span [:span.k (progress-kinds kind)] " " (progress-text (:asks t) e)]])))))
+
+(defn- note-view [id busy]
+  [:form.own.noted {:on {:submit (fn [e]
+                                  (.preventDefault e)
+                                  (let [v (str/trim (get @drafts [:note id] ""))]
+                                    (when-not (str/blank? v)
+                                      (swap! drafts dissoc [:note id])
+                                      (set! (.-value (.querySelector (.-target e) "textarea")) "")
+                                      (queue-reply! id "note" {:note v}))))}}
+   [:textarea {:placeholder "Note to the Worker" :aria-label "Note" :rows 2
+               :replicant/on-mount (fn [{:replicant/keys [node]}] (set! (.-value node) (get @drafts [:note id] "")))
+               :on {:input (fn [e] (swap! drafts assoc [:note id] (.. e -target -value)))}}]
+   [:button.send {:type "submit" :disabled busy} "Send"]])
+
+(defn- status-text [{:keys [status execution]}]
+  (case status "on-you" "waiting on you" "stuck" "needs attention" (or execution status)))
+
+(defn- detail-view [{:keys [threads conflicts busy-super inbox-error outgoing agents inbox live] :as s} id]
+  (let [t (get threads id)
+        row (some #(when (= id (:id %)) %) (mapcat :threads (:sections inbox)))
+        busy (contains? busy-super id)
+        open (sort-by :seq (filter #(= "open" (:state %)) (:asks t)))
+        w (last (:workers t))
+        session (some #(when (= (:conversation w) (:id %)) (:id %)) agents)]
+    [:section.detail
+     [:header.dh
+      [:div.top
+       [:button.back {:type "button" :on {:click #(back!)}} "‹ Inbox"]
+       [:span.id id]
+       (live-view live)]
+      [:h1 (or (:title t) (:title row))]
+      [:div.meta
+       [:span.g {:class (:status row)} (glyphs (:status row) "·")] " " [:span.standing {:class (:status row)} (status-text (merge {:execution (:execution t)} row))]
+       (when w (str " · " (:id w) " " (name (:state w))))
+       (when session
+         (list " · " [:a {:href (str "#s/" session)
+                          :on {:click (fn [e] (.preventDefault e) (go! (str "#s/" session)))}} "Transcript ›"]))]]
+     [:div.body
+      (cond (nil? t) [:p.empty (or inbox-error "Loading")]
+            :else
+            (list
+             (when-let [c (get conflicts id)]
+               [:p.conflict (str "Already answered elsewhere" (when (empty? (:asks c)) "; nothing is open"))])
+             (when inbox-error [:p.conflict inbox-error])
+             (map #(ask-card id (get outgoing id) busy %) open)
+             (for [f (:followups t) :when (or (= "proposed" (:state f)) (:due f))]
+               (followup-item s {:id (:id f) :thread id :text (:title f) :item f}))
+             (when (and (empty? open) (:summary t)) [:p.summary (:summary t)])
+             (when-let [text (:final t)]
+               [:div.final [:h2 (str "Last message from " (:final-from t))] (into [:div.md] (markdown text))])
+             (progress-view t)
+             (when-not (:resolved-at t)
+               (list
+                (note-view id busy)
+                [:div.acts
+                 [:button {:type "button" :disabled busy
+                           :on {:click (fn [] (swap! state assoc-in [:kept-unread id] true)
+                                         (post-super! id "read" {:read false}))}} "Unread"]
+                 (when (seq open)
+                   [:button {:type "button" :disabled busy :on {:click #(post-super! id "dismiss" {:id (str "d-" (random-uuid))})}} "Dismiss"])
+                 [:button {:type "button" :disabled busy :on {:click #(post-super! id "archive" {:id (str "a-" (random-uuid))})}} "Archive"]]))))]]))
+
+(defn- toast-view [{:keys [outgoing toast]}]
+  (if-let [[thread {:keys [label]}] (first outgoing)]
+    [:div.toast [:span "Sending " [:b label]]
+     [:button {:type "button" :on {:click #(undo! thread)}} "Undo"]]
+    (when toast [:div.toast {:role "status"} [:span (:text toast)]])))
+
+(defn- empty-detail [{:keys [inbox]}]
+  [:section.detail.none
+   [:p.empty (if (pos? (:badge inbox 0)) "Pick a thread" (str "Nothing needs you · " (clock (.toISOString (js/Date.)))))]])
+
+(defn- session-view [{:keys [agents current conversations error attachments sending] :as s}]
+  (let [conversation (get conversations current)
+        live (live? s current)]
+    [:div.shell
+     [:header.masthead [:button.back {:type "button" :on {:click #(back!)}} "‹ Inbox"] [:h1 "Sessions"]]
+     (into [:nav.tabs] (map #(tab-view current %)) agents)
+     (cond current (thread-view current conversation (contains? (:loading-earlier s) current))
+           (nil? agents) [:main#thread.thread (when error [:p.empty error])]
+           :else [:main#thread.thread [:p.empty "No live sessions."]])
+     (when current (status-view live (:busy conversation) error))
+     (when live (attachments-view current (get attachments current)))
+     (when live (composer-view current sending))]))
+
+(defn- router-view
+  "The Router's conversation, read-only, newest at the bottom. Sending goes
+  through the Inbox's Router box, as the controller delivers it."
+  [{:keys [conversations error live inbox] :as s}]
+  (let [conversation (get conversations router-id)]
+    [:div.shell.router
+     [:header.masthead [:button.back {:type "button" :on {:click #(back!)}} "‹ Inbox"] [:h1 "Router"]
+      (live-view live)]
+     (if conversation
+       (thread-view router-id conversation (contains? (:loading-earlier s) router-id))
+       [:main#thread.thread [:p.empty (if error "Could not load the Router's conversation" "Loading")]])
+     (cond error [:div.status.error error]
+           (get-in inbox [:router :line]) [:div.status (get-in inbox [:router :line])]
+           (:busy conversation) [:div.status "Working"])
+     (say-view s)]))
+
+(defn- sync-docs! []
+  (-> (request "/api/docs" {})
+      (.then (fn [docs] (swap! state assoc :docs docs :docs-error nil)))
+      (.catch (fn [e] (swap! state assoc :docs-error (.-message e))))))
+
+(defn- doc-hash [path]
+  (str "#doc/" (js/encodeURIComponent path)))
+
+(defn- home-path [path]
+  (str/replace path #"^/home/[^/]+/" "~/"))
+
+(defn- doc-row [{:keys [path title description thread modified temporary]}]
+  [:a.row.doc {:replicant/key path :href (doc-hash path)
+               :on {:click (fn [e] (.preventDefault e) (go! (doc-hash path)))}}
+   [:span.t title]
+   [:span.age (age-text modified)]
+   (when (seq description) [:span.ds description])
+   [:span.src (when thread [:b thread]) (when temporary [:b.tmp "temporary"]) (home-path path)]])
+
+(defn- matches? [query doc]
+  (str/includes? (str/lower-case (str/join " " ((juxt :title :description :path :thread) doc))) query))
+
+(defn- docs-view [{:keys [docs docs-error doc-query]}]
+  (let [q (str/lower-case (str/trim (str doc-query)))
+        shown (filter #(matches? q %) docs)]
+    [:div.shell.docs
+     [:header.masthead [:button.back {:type "button" :on {:click #(back!)}} "‹ Inbox"] [:h1 "Docs"]]
+     [:input.txt.search {:type "search" :placeholder "Search docs" :aria-label "Search docs"
+                         :replicant/on-mount (fn [{:replicant/keys [node]}] (set! (.-value node) doc-query))
+                         :on {:input (fn [e] (swap! state assoc :doc-query (.. e -target -value)))}}]
+     [:main.doclist
+      (cond docs-error [:p.empty (str "Could not load the docs. " docs-error)]
+            (nil? docs) [:p.empty "Loading"]
+            (empty? shown) [:p.empty (if (seq q) "No doc matches" "No docs yet")])
+      (map doc-row shown)]]))
+
+(defn- doc-view [{:keys [docs]} path]
+  (let [{:keys [title temporary]} (some #(when (= path (:path %)) %) docs)]
+    [:div.reader
+     [:header.masthead [:button.back {:type "button" :on {:click #(back! "#docs")}} "‹ Docs"]
+      [:h1 (or title (home-path path))]
+      (when temporary [:b.tmp "temporary"])]
+     [:iframe.page {:src (str "/docs/view?path=" (js/encodeURIComponent path)) :title (or title "Doc")}]]))
+
+(defonce lazy
+  (atom {}))
+
+(defn- lazy-srcs
+  "The versioned paths index.html gives the lazy files of NAME, in load
+  order, as [/jj.cljs?v=…]; a tab may load a shared .cljc first (T571)."
+  [name]
+  (let [links (.querySelectorAll js/document (str "link[rel=x-varv-lazy][data-name=" name "]"))]
+    (or (seq (map #(.getAttribute % "href") (js/Array.from links))) [(str "/" name ".cljs")])))
+
+(defonce loading (atom #{}))
+
+(defn- load-lazy!
+  "Fetch and evaluate the Scittle file NAME once, the first time its view is
+  opened, so the first load does not carry it (T253). It registers itself in
+  `lazy` and repaints."
+  [name]
+  (when-not (or (get @lazy name) (@loading name))
+    (swap! loading conj name)
+    (-> (js/Promise.all
+         (clj->js (for [src (lazy-srcs (clojure.core/name name))]
+                    (-> (js/fetch src)
+                        (.then (fn [r] (if (.-ok r) (.text r) (throw (js/Error. (str "Could not load the " (clojure.core/name name) " tab: " (.-status r)))))))))))
+        (.then (fn [codes] (doseq [code codes] (js/scittle.core.eval_string code))))
+        (.catch (fn [e] (swap! state assoc :lazy-error (.-message e))))
+        (.finally (fn [] (swap! loading disj name))))))
+
+(defn- lazy-view [s name title]
+  (if-let [view (get-in @lazy [name :view])]
+    (view s)
+    [:div.shell
+     [:header.masthead [:button.back {:type "button" :on {:click #(back!)}} "‹ Inbox"] [:h1 title]]
+     [:p.empty (or (:lazy-error s) "Loading")]]))
+
+;; The laptop (T444): which boot it is in, and a reboot with a confirm step.
+;; A reboot in progress is kept in localStorage, since the page may reload
+;; while varv is down; varv answering in a new boot means the laptop is back,
+;; logged in and locked, as varv starts with the session.
+
+(def reboot-key "varv-reboot")
+(def reboot-stuck-ms
+  "How long the old boot may keep answering before the page says the reboot
+  did not happen (the root helper looks every 2 s; shutting down takes some)."
+  90000)
+
+(defn- held-reboot []
+  (some-> (.getItem js/localStorage reboot-key) parse-json (js->clj :keywordize-keys true)))
+
+(defn- hold-reboot! [r]
+  (if r
+    (.setItem js/localStorage reboot-key (js/JSON.stringify (clj->js r)))
+    (.removeItem js/localStorage reboot-key))
+  (swap! state assoc :reboot r))
+
+(defn- sync-machine! []
+  (-> (request "/api/machine" {})
+      (.then (fn [m]
+               (swap! state assoc :machine m :machine-error nil)
+               (when-let [{:keys [from phase] :as r} (:reboot @state)]
+                 (cond (not= from (:boot-id m)) (hold-reboot! (assoc r :phase "back" :back-at (js/Date.now)))
+                       (and (not= phase "back") (> (- (js/Date.now) (:at r)) reboot-stuck-ms))
+                       (hold-reboot! (assoc r :phase "stuck"))))))
+      (.catch (fn [e]
+                (if (unreachable? e)
+                  (when (#{"asked" "down"} (:phase (:reboot @state)))
+                    (hold-reboot! (assoc (:reboot @state) :phase "down")))
+                  (swap! state assoc :machine-error (.-message e)))))))
+
+(defn- reboot! []
+  (swap! state assoc :confirm-reboot false :machine-error nil)
+  (-> (request "/api/machine/reboot" {:method "POST" :headers {"Content-Type" "application/json"} :body "{}"})
+      (.then (fn [m] (hold-reboot! {:from (:boot-id m) :at (js/Date.now) :phase "asked"})))
+      (.catch (fn [e] (swap! state assoc :machine-error (.-message e))))))
+
+(defn- since [ms]
+  (let [s (js/Math.round (/ (- (js/Date.now) ms) 1000))]
+    (if (< s 120) (str s "\u00a0s") (str (js/Math.round (/ s 60)) "\u00a0min"))))
+
+(defn- laptop-view [{:keys [machine machine-error reboot confirm-reboot live]}]
+  (let [{:keys [booted-at can-reboot reboot-log]} machine
+        {:keys [phase at back-at]} reboot]
+    [:div.shell.laptop
+     [:header.masthead [:button.back {:type "button" :on {:click #(back!)}} "‹ Inbox"] [:h1 "Laptop"]
+      (live-view live)]
+     [:main.thread
+      (case phase
+        "asked" [:p.reboot-phase "Reboot asked for " (since at) " ago; waiting for the laptop to go down."]
+        "down" [:p.reboot-phase "Rebooting: asked " (since at) " ago. The page says when varv answers again."]
+        "back" [:p.reboot-phase.back "Back: varv answers from a new boot, so you are logged in (the screen locked). " (since back-at) " ago, " (since at) " after asking."]
+        "stuck" [:p.reboot-phase.error "The laptop did not reboot. " (or reboot-log "")]
+        nil)
+      (when booted-at
+        [:p "Up since " (.toLocaleString (js/Date. (* 1000 booted-at))) "."])
+      (when (and reboot-log (not= phase "stuck")) [:p.muted reboot-log])
+      (when machine-error [:p.reboot-phase.error machine-error])
+      (cond (#{"asked" "down"} phase) nil
+            confirm-reboot
+            [:div.confirm
+             [:p "Reboot the laptop? Running agents stop. It comes back logged in with the screen locked, in about a minute."]
+             [:button.danger {:type "button" :on {:click reboot!}} "Reboot now"]
+             [:button.plain {:type "button" :on {:click #(swap! state assoc :confirm-reboot false)}} "Cancel"]]
+            :else
+            [:div.confirm
+             [:button.danger {:type "button" :disabled (not can-reboot)
+                              :on {:click #(swap! state assoc :confirm-reboot true)}}
+              "Reboot laptop…"]
+             (when phase [:button.plain {:type "button" :on {:click #(hold-reboot! nil)}} "Clear"])
+             (when (and machine (not can-reboot)) [:p.muted "No root helper on this machine."])])
+      [:p.muted "Without the page: " [:code.path "ssh asahi-guix touch /run/root-helper/requests/reboot"]]]]))
+
+;; Every change to the heavy-job queues names its item by id, so one made on an
+;; old page is refused rather than done to another item.
+
+(defonce heavy-asking (atom false))
+
+(def heavy-ms
+  "How old the shown queues may grow. Reading them walks /proc, so not every tick."
+  3500)
+
+(defn- sync-heavy! []
+  (when-not @heavy-asking
+    (reset! heavy-asking true)
+    (-> (request "/api/heavy" {})
+        (.then #(swap! state assoc :heavy % :heavy-at (js/Date.now) :heavy-error nil))
+        (.catch (fn [e] (swap! state assoc :heavy-error (.-message e))))
+        (.finally #(reset! heavy-asking false)))))
+
+(defn- change-heavy! [verb body]
+  (swap! state assoc :heavy-busy true :heavy-open nil :heavy-refused nil)
+  (-> (request (str "/api/heavy/" verb) {:method "POST" :headers {"Content-Type" "application/json"}
+                                         :body (js/JSON.stringify (clj->js body))})
+      (.catch (fn [e] (swap! state assoc :heavy-refused (.-message e))))
+      (.then #(request "/api/heavy" {}))
+      (.then #(swap! state assoc :heavy %))
+      (.catch (fn [e] (swap! state assoc :heavy-error (.-message e))))
+      (.finally #(swap! state assoc :heavy-busy false))))
+
+(defn- span-text [ms]
+  (let [s (js/Math.floor (/ (max 0 ms) 1000)) m (quot s 60)]
+    (cond (< s 60) (str s "\u00a0s")
+          (< m 60) (str m "\u00a0min")
+          :else (str (quot m 60) "\u00a0h " (rem m 60) "\u00a0min"))))
+
+(defn- gb [mb] (str (.toFixed (/ mb 1024) 1) "\u00a0GB"))
+
+(defn- heavy-item
+  "IT in the queue PLACE; ACTIONS, its buttons, show once it is tapped open."
+  [{:keys [heavy-open]} now place number {:keys [id thread title who cmd since-ms rss-kb] :as it} actions]
+  (let [k (str place "/" (or id who))
+        open? (and (seq actions) (= k heavy-open))]
+    [:li.heavy-item {:replicant/key k :class (when open? "open")}
+     [:button.heavy-row {:type "button" :aria-expanded (str open?) :disabled (empty? actions)
+                         :on {:click #(swap! state assoc :heavy-open (when-not open? k))}}
+      [:span.heavy-n (or number "▶")]
+      [:span.heavy-what
+       [:b (or title who)]
+       [:code (or cmd "?")]
+       [:small (str/join " · " (remove nil? [thread who (when since-ms (str (if number "waited " "running ") (span-text (- now since-ms))))
+                                              (when (and rss-kb (pos? rss-kb)) (gb (/ rss-kb 1024)))
+                                              (when-not (or id (nil? number)) "cannot be changed")]))]]]
+     (when open?
+       [:div.heavy-actions actions
+        (when thread [:a.heavy-act (place-link (keyword thread)) thread])])]))
+
+(defn- heavy-act [{:keys [heavy-busy]} label verb body & [class]]
+  [:button.heavy-act {:type "button" :class class :disabled heavy-busy :replicant/key label
+                      :on {:click #(change-heavy! verb body)}}
+   label])
+
+(defn- heavy-place [s now {:keys [place label running waiting]}]
+  (let [ids (vec (keep :id waiting))
+        move (fn [text id before] (heavy-act s text "move" {:place place :id id :before before}))]
+    [:section.heavy-place {:replicant/key place}
+     [:h2 label [:small (str (count running) " running, " (count waiting) " waiting")]]
+     (if (or (seq running) (seq waiting))
+       [:ol
+        (for [{:keys [id] :as it} running]
+          (heavy-item s now place nil it
+                      (when id (list (heavy-act s "Stop this job" "stop" {:place place :id id} "danger")))))
+        (map-indexed
+         (fn [n {:keys [id] :as it}]
+           (let [i (.indexOf ids id)]
+             (heavy-item s now place (inc n) it
+                         (when id
+                           (remove nil? [(when (pos? i) (move "First" id (first ids)))
+                                         (when (pos? i) (move "Up" id (get ids (dec i))))
+                                         (when (< i (dec (count ids))) (move "Down" id (get ids (+ i 2))))
+                                         (heavy-act s "Cancel" "cancel" {:place place :id id} "danger")])))))
+         waiting)]
+       [:p.muted "Nothing runs or waits."])]))
+
+(defn- heavy-view [{:keys [heavy heavy-error heavy-refused live] :as s}]
+  (let [{:keys [now places builds builder expected-ms mem-available-mb second-min-mb screenshots controller-error]} heavy
+        laptop (first places)]
+    [:div.shell.heavy
+     [:header.masthead [:button.back {:type "button" :on {:click #(back!)}} "‹ Inbox"] [:h1 "Heavy"]
+      (live-view live)]
+     [:main.thread
+      (when heavy-refused [:p.reboot-phase.error {:role "alert"} heavy-refused])
+      (when heavy-error [:p.reboot-phase.error heavy-error])
+      (when controller-error [:p.muted "Threads are unknown: " controller-error])
+      (if-not heavy
+        (when-not heavy-error [:p.empty "Loading"])
+        (list
+         (for [p places] (heavy-place s now p))
+         (when (seq builds)
+           [:section.heavy-place {:replicant/key "builds"}
+            [:h2 "Guix builds using the builder"]
+            [:ol (for [b builds] (heavy-item s now "builds" nil b nil))]])
+         [:p.muted {:replicant/key "laptop-note"}
+          (when (and expected-ms (seq (:running laptop))) (str "A new laptop job waits about " (span-text expected-ms) ". "))
+          (when mem-available-mb (str (gb mem-available-mb) " of memory is free; a second job starts beside the first from " (gb second-min-mb) ". "))
+          (when (:holder screenshots) (str "A screenshot is being taken, " (:waiting screenshots) " waiting."))]
+         [:p.muted {:replicant/key "builder-note"}
+          "guix-builder: " (if (:error builder) (:error builder) (str "load " (or (:load builder) "?") ", " (or (:disk builder) "?") " free"))
+          (when (:age-s builder) (str ", " (span-text (* 1000 (:age-s builder))) " ago")) "."]))]]))
+
+(defn- place-view [{:keys [view] :as s}]
+  (case (first view)
+    :session (session-view s)
+    :router (router-view s)
+    :jj (lazy-view s :jj "jj")
+    :term (lazy-view s :term "Term")
+    :docs (docs-view s)
+    :doc (doc-view s (second view))
+    :heavy (heavy-view s)
+    :laptop (laptop-view s)
+    (let [id (open-thread s)]
+      [:div.app {:class (when id "show-detail")}
+       (list-view s)
+       (if id (detail-view s id) (empty-detail s))
+       (toast-view s)])))
+
+(defn- app-view
+  "The view, over the phone's dock."
+  [s]
+  [:div.frame.docked (place-view s) (dock-view s)])
+
+;; Dragging must not repaint the page, so the touch lives outside `state`.
+(defonce touch (atom nil))
+
+(def edge-px 24)
+(def lock-px 10)
+(def swipe-px 70)
+
+(defn- scrolls-sideways? [node]
+  (when-let [el (.closest node "pre, .table")]
+    (> (.-scrollWidth el) (.-clientWidth el))))
+
+(defn- swipeable? [event x]
+  (let [node (.-target event)]
+    (and (= 1 (.. event -touches -length))
+         (.closest node "#thread")
+         (< edge-px x (- js/innerWidth edge-px))
+         (not (scrolls-sideways? node)))))
+
+(defn- neighbour
+  "The session STEP tabs from the current one, or nil at either end."
+  [{:keys [agents current view]} step]
+  (when-let [i (when (= :session (first view)) (first (keep-indexed (fn [i a] (when (= current (:id a)) i)) agents)))]
+    (:id (get (vec agents) (+ i step)))))
+
+(defn- drag! [dx]
+  (let [end? (nil? (neighbour @state (if (neg? dx) 1 -1)))]
+    (set! (.. (thread) -style -transform)
+          (str "translateX(" (if end? (* 0.25 dx) dx) "px)"))))
+
+(defn- touch-start [event]
+  (let [finger (aget (.-touches event) 0)
+        x (.-clientX finger)]
+    (reset! touch (when (swipeable? event x)
+                    {:x x :y (.-clientY finger) :dx 0 :axis nil}))))
+
+(defn- touch-move [event]
+  (when-let [{:keys [x y axis]} @touch]
+    (let [finger (aget (.-touches event) 0)
+          dx (- (.-clientX finger) x)
+          dy (- (.-clientY finger) y)
+          axis (or axis
+                   (when (< lock-px (max (js/Math.abs dx) (js/Math.abs dy)))
+                     (if (> (js/Math.abs dx) (js/Math.abs dy)) :x :y)))]
+      (swap! touch assoc :dx dx :axis axis)
+      (when (= :x axis) (drag! dx)))))
+
+(defn- touch-cancel [_]
+  (reset! touch nil)
+  (when-let [el (thread)]
+    (set! (.. el -style -transform) "")))
+
+(defn- touch-end [event]
+  (let [{:keys [dx axis]} @touch]
+    (touch-cancel event)
+    (when (and (= :x axis) (< swipe-px (js/Math.abs dx)))
+      (when-let [id (neighbour @state (if (neg? dx) 1 -1))]
+        (select! id)))))
+
+(defn- sync-agents! []
+  (-> (request "/api/agents" {})
+      (.then (fn [agents]
+               (swap! state (fn [s] (let [s (assoc s :agents agents :error nil)]
+                                      (cond-> s (= :session (first (:view s))) (assoc :current (pick-current s))))))
+               (let [{:keys [current view] :as s} @state]
+                 (when (and (= :session (first view)) (live? s current))
+                   (sync-conversation! current)))))
+      (.catch #(failed! :error %))))
+
+(defonce syncing (atom false))
+
+(defn- tick!
+  "Poll what the stream does not push: a session while one is shown, and
+  everything while the stream is down."
+  []
+  (when-not (.-hidden js/document) (watch-link!))
+  (when-not (or @syncing (.-hidden js/document))
+    (let [{:keys [view live inbox-at reboot]} @state]
+      (when (or (= :laptop (first view)) (#{"asked" "down"} (:phase reboot)))
+        (sync-machine!))
+      (when (and (= :heavy (first view)) (not (:heavy-busy @state))
+                 (> (- (js/Date.now) (:heavy-at @state 0)) heavy-ms))
+        (sync-heavy!))
+      (when (or (= :session (first view)) (not live))
+        (when (or (#{:session :router} (first view)) (> (- (js/Date.now) (or inbox-at 0)) fallback-ms))
+          (reset! syncing true)
+          (when-not live (sync-super!))
+          (-> (js/Promise.all #js [(sync-agents!) (when (= :router (first view)) (sync-conversation! router-id))])
+              (.finally #(reset! syncing false))))))))
+
+(defonce stepping (atom false))
+
+(defn- on-route! []
+  (let [view (route (.. js/location -hash))]
+    (when (= [:inbox] view) (reset! depth 0))
+    ;; Any way but j or k lets the list take its current order again.
+    (cond @stepping (reset! stepping false)
+          (:held @state) (do (swap! state dissoc :held) (sync-inbox!)))
+    (swap! state assoc :view view :sheet nil :kept-unread {})
+    (case (first view)
+      :thread (do (some-> (.querySelector js/document ".list a.row.sel") (.scrollIntoView #js {:block "nearest"}))
+                  (sync-thread! (second view)))
+      :session (do (some->> (second view) (swap! state assoc :current))
+                   (to-bottom!)
+                   (sync-agents!)
+                   (some-> (second view) sync-conversation!))
+      :router (do (to-bottom!) (sync-conversation! router-id))
+      :docs (sync-docs!)
+      :heavy (do (swap! state dissoc :heavy-open :heavy-refused) (sync-heavy!))
+      :laptop (sync-machine!)
+      :doc (when-not (:docs @state) (sync-docs!))
+      :jj (if-let [f (get-in @lazy [:jj :route!])] (f (second view)) (load-lazy! :jj))
+      :term (if-let [f (get-in @lazy [:term :route!])] (f (second view)) (load-lazy! :term))
+      nil)))
+
+(defn- step-key!
+  "j opens the next thread in the list and k the previous one, one row a
+  press, unless the key goes to a text field or carries a modifier."
+  [e]
+  (let [step ({"j" 1 "k" -1} (.-key e))
+        target (.-target e)
+        s @state]
+    (when (and step
+               (not (or (.-metaKey e) (.-ctrlKey e) (.-altKey e)))
+               (not (and (.-closest target) (.closest target "input, textarea, select, [contenteditable]")))
+               (#{:inbox :thread} (first (:view s))))
+      (when-let [id (step-thread (list-order s) (open-thread s) step)]
+        (.preventDefault e)
+        (when-not (:held s)
+          (swap! state assoc :held (vec (for [{:keys [section threads]} (:sections (:inbox s)) t threads] [(:id t) section]))))
+        (reset! stepping true)
+        (if (open-thread s)
+          ;; Stepping replaces the open thread, so back still leaves the list.
+          (do (.replaceState js/history nil "" (str "#" id))
+              (.dispatchEvent js/window (js/HashChangeEvent. "hashchange")))
+          (go! (str "#" id)))))))
+
+(defn- near-bottom? []
+  (when-let [el (thread)]
+    (< (- (.-scrollHeight el) (.-scrollTop el) (.-clientHeight el)) 120)))
+
+(defn- paint [_ _ _ new-state]
+  (let [stick? (near-bottom?)]
+    (r/render (.getElementById js/document "app") (app-view new-state))
+    (when stick? (to-bottom!))))
+
+(defonce started
+  (do
+    (swap! state assoc :filter (or (.getItem js/localStorage "inbox-filter") "all") :reboot (held-reboot))
+    (add-watch state :paint paint)
+    ;; What the phone kept shows at once, marked reconnecting until the
+    ;; controller answers.
+    (when-let [inbox (held-inbox)]
+      (swap! state assoc :inbox inbox)
+      (show-badge! inbox))
+    (on-route!)
+    (.addEventListener js/window "hashchange" on-route!)
+    (.addEventListener js/document "keydown" step-key!)
+    ;; A thread or Worker id, or an explainer's path, in a transcript opens
+    ;; inside the app, as a new history entry.
+    (.addEventListener js/document "click"
+                       (fn [e] (when-let [a (some-> (.-target e) (.closest "a.ref"))]
+                                 (.preventDefault e)
+                                 (go! (.getAttribute a "href")))))
+    ;; Back from sleep, another app or a lost network: reconnect now, and the
+    ;; new stream's opening refetches what changed.
+    (.addEventListener js/document "visibilitychange" #(when-not (.-hidden js/document) (kick!)))
+    (.addEventListener js/window "pageshow" #(when (.-persisted %) (kick!)))
+    (.addEventListener js/window "pagehide" hang-up!)
+    (.addEventListener js/window "online" #(kick!))
+    (.addEventListener js/window "offline" #(swap! state assoc :live false))
+    (doseq [[event handler] {"touchstart" touch-start "touchmove" touch-move
+                             "touchend" touch-end "touchcancel" touch-cancel}]
+      (.addEventListener js/document event handler #js {:passive true}))
+    (js/setInterval tick! poll-ms)
+    (connect!)
+    (sync-super!)
+    (sync-agents!)
+    true))

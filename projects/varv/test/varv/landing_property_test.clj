@@ -1,0 +1,260 @@
+(ns varv.landing-property-test
+  "Random interleavings of Workers committing in their jj workspaces, the
+  person committing and editing in theirs, and Workers landing, run on a
+  scratch repository through the controller's own land!, advance! and retire!.
+  Landing must keep history free of merges, keep everything landed before on
+  the line unrewritten, land every change a Worker committed under its thread
+  prefix, and lose none of the person's work (T56, T57, T131)."
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [varv.hermetic :as hermetic]
+            [varv.props :as props]
+            [varv.super.workspace :as workspace]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is use-fixtures]]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]))
+
+(use-fixtures :once hermetic/fixture)
+
+(defn- jj [dir & args]
+  (when-not (str/starts-with? (str dir) (System/getProperty "java.io.tmpdir"))
+    (throw (ex-info (str "jj outside the temporary directory: " dir) {})))
+  (let [{:keys [exit out err]} (apply p/shell {:dir (str dir) :out :string :err :string :continue true} "jj" args)]
+    (when-not (zero? exit) (throw (ex-info (str "jj " (str/join " " args) ": " err) {:jj args})))
+    (str/trim out)))
+
+(defn- lines [dir revset template]
+  (remove str/blank? (str/split-lines (jj dir "log" "--no-graph" "--ignore-working-copy" "-r" revset "-T" (str template " ++ \"\\n\"")))))
+
+(defn- file-at [dir rev file]
+  (try (jj dir "file" "show" "--ignore-working-copy" "-r" rev file) (catch clojure.lang.ExceptionInfo _ nil)))
+
+(defn- write! [dir file text] (spit (str (fs/path dir file)) (str text "\n")))
+
+(defn- start [root bookmark]
+  (let [repo (str (fs/create-dirs (fs/path root "repo")))]
+    (write! repo "README" "hello")
+    (jj repo "git" "init")
+    (jj repo "commit" "-m" "start")
+    (when bookmark (jj repo "bookmark" "create" bookmark "-r" "@-"))
+    {:root root :repo repo :bookmark bookmark :next 1 :workers {} :landed [] :person {}}))
+
+(defn- active [world] (vec (sort (keep (fn [[i w]] (when-not (:landed? w) i)) (:workers world)))))
+
+(defn- pick [coll n] (when (seq coll) (nth coll (mod n (count coll)))))
+
+(defn- problem [world & what] (update world :problems (fnil conj []) (vec what)))
+
+(defn- resolve-conflicts!
+  "Settle each conflicted commit of MINE, oldest first, as a Worker might:
+  edit it and write the file whole, then start a new change on what MINE
+  now reaches, which can leave the rest of its stack above the working copy."
+  [ws mine]
+  (loop [n 0]
+    (when-let [c (last (lines ws (str "(" mine ") & conflicts()") "change_id"))]
+      (when (> n 20) (throw (ex-info "conflicts do not settle" {})))
+      (jj ws "edit" c)
+      (write! ws "shared.txt" (str "resolved " c))
+      (jj ws "status")
+      (recur (inc n))))
+  (jj ws "new" (str "heads(" mine ")")))
+
+(defn- check-landing
+  "What breaks the landing rules after Worker W landed at TIP, given WORLD before."
+  [world w tip before-line]
+  (let [repo (:repo world)
+        line (set (lines repo (str "::" tip) "commit_id"))
+        mine (lines repo (str "::" tip " ~ ::" (str/join " ~ ::" (or (seq (:landed world)) ["root()"]))) "description.first_line()")]
+    (cond-> world
+      (seq (lines repo "merges()" "commit_id")) (problem :merge-in-history)
+      (seq (lines repo "description(regex:\"^.T[0-9]+. person\")" "commit_id")) (problem :person-commit-taken-as-a-workers)
+      (seq (lines repo (str "::" tip " & conflicts()") "commit_id")) (problem :conflict-on-the-line)
+      (not-every? line before-line) (problem :landed-history-rewritten)
+      (not-every? #(seq (lines repo (str % " & ::" tip) "change_id")) (:landed world)) (problem :earlier-landing-left-the-line)
+      ;; jj trims the space after a prefix on an empty description.
+      (not-every? #(str/starts-with? % (str/trim (workspace/thread-prefix (:thread w)))) (remove #{"start" "person"} mine))
+      (problem :unprefixed (vec mine))
+      true (as-> wd (reduce (fn [wd [file text]] (if (= text (file-at repo tip file)) wd (problem wd :change-lost (:thread w) file)))
+                            wd (:files w))))))
+
+(defn- land
+  "Land Worker I as the controller does on a done finish: land!, then
+  advance! the person's working copy (MOVE as policy says), then retire!."
+  [world i move]
+  (let [{:keys [ws thread dirty?] :as w} (get-in world [:workers i])
+        repo (:repo world)
+        landed (:landed world)
+        before-line (if (seq landed) (set (lines repo (str "::(" (str/join "|" landed) ")") "commit_id")) #{})
+        onto (atom nil)
+        attempt (fn [opts] (reset! onto (:onto opts))
+                  (try (workspace/land! (merge {:workspace ws :landed landed :thread thread} opts))
+                       (catch clojure.lang.ExceptionInfo e {:refused (:error (ex-data e))})))
+        r (attempt {})
+        world (cond-> world
+                (and dirty? (not= :in-progress (:refused r))) (problem :dirty-copy-landed thread r)
+                (and (not dirty?) (= :in-progress (:refused r))) (problem :clean-copy-refused thread))
+        _ (props/reached! :dirty-copy-refused (= :in-progress (:refused r)))
+        r (if (= :in-progress (:refused r)) (do (jj ws "commit" "-m" "last") (attempt {})) r)
+        heads (lines repo (str "heads(::default@-" (when (:bookmark world) (str " | ::" (:bookmark world)))
+                               " | ::(" (str/join "|" (cons "root()" landed)) "))") "commit_id")
+        world (cond-> world
+                (and (= :unclear-tip (:refused r)) (= 1 (count heads))) (problem :one-tip-called-unclear)
+                (and (not= :unclear-tip (:refused r)) (> (count heads) 1)) (problem :two-tips-not-refused r))
+        _ (props/reached! :unclear-tip (= :unclear-tip (:refused r)))
+        r (if (= :unclear-tip (:refused r))
+            (attempt {:onto (first (lines repo (str "latest(" (last landed) ")") "commit_id"))})
+            r)
+        conflicted? (atom false)
+        r (loop [r r n 0]
+            (cond (> n 8) r
+                  (:conflicts r) (do (reset! conflicted? true)
+                                     (props/reached! :conflicts-resolved)
+                                     (resolve-conflicts! ws (str (:onto r) ".." thread "-1@ ~ ::default@-"))
+                                     (recur (attempt {:onto (:onto r)}) (inc n)))
+                  (= :off-stack (:refused r)) (let [o @onto]
+                                                (props/reached! :off-stack)
+                                                (jj ws "new" (str "latest(heads(roots(" (:onto r o) "..@ ~ ::default@-)::) ~ (empty() & description(exact:\"\")))"))
+                                                (recur (attempt {:onto o}) (inc n)))
+                  :else r))]
+    (cond
+      (:refused r) (problem world :refused thread r)
+      (:conflicts r) (problem world :conflicts-after-resolving thread r)
+      (nil? (:landed r)) (do (workspace/retire! {:repo repo :workspace ws}) (assoc-in world [:workers i :landed?] true))
+      :else
+      (let [tip (first (lines repo (:landed r) "commit_id"))
+            ;; Only skip shared.txt content check when conflict resolution rewrote shared.txt
+            w-check (if @conflicted? (update w :files #(dissoc % "shared.txt")) w)
+            world (check-landing world w-check tip before-line)
+            _ (jj repo "status")
+            copy (first (lines repo "default@" "commit_id"))
+            parent (first (lines repo "default@-" "commit_id"))
+            movable? (and (empty? (lines repo (str "default@ & (::" tip " | " tip "::)") "commit_id"))
+                          (empty? (lines repo (str "parents(default@) ~ ::" tip) "commit_id")))
+            dirty? (seq (lines repo "default@ & ~empty()" "commit_id"))
+            ;; Both sides append to shared.txt, so they conflict exactly when the person's draft has a line and the tip changed the file.
+            clash? (and (:shared-draft world) (not= (file-at repo parent "shared.txt") (file-at repo tip "shared.txt")))
+            moved (workspace/advance! {:repo repo :tip tip :move move})
+            valid-moved? (or (#{:moved :current :skipped} moved)
+                             (and (map? moved) (#{:not-empty :off-line :editing :conflicts} (:kept moved))))
+            drafts (assoc (:person world) "shared.txt" (:shared-draft world))
+            _ (props/reached! :dirty-copy-moved (and dirty? (= :moved moved)))
+            _ (props/reached! :conflicting-copy-kept (= :conflicts (:kept moved)))
+            world (cond-> world
+                    (seq (lines repo "default@ & conflicts()" "commit_id")) (problem :conflicts-in-the-persons-copy moved)
+                    (and (= :always move) movable? dirty? (not clash?) (not= :moved moved)) (problem :clean-copy-left-behind moved)
+                    (and clash? (= :moved moved)) (problem :clashing-copy-moved)
+                    (and (= :conflicts (:kept moved)) (not clash?)) (problem :conflict-claimed-without-one)
+                    (and (= :conflicts (:kept moved)) (not= copy (first (lines repo "default@" "commit_id")))) (problem :kept-copy-rewritten)
+                    (and (= :moved moved) (not= [tip] (lines repo "default@-" "commit_id"))) (problem :moved-elsewhere)
+                    (and (= :moved moved) (some (fn [[f text]] (and text (not= text (file-at repo "default@" f)))) drafts))
+                    (problem :draft-changed-by-the-move))
+            _ (props/reached! :landed-after-an-earlier-landing (seq landed))
+            _ (props/reached! :landed-past-the-persons-commit (seq (:person world)))
+            _ (props/reached! :bookmark-advanced (boolean (:bookmark world)))]
+        (workspace/retire! {:repo repo :workspace ws})
+        (cond-> (-> world
+                    (assoc-in [:workers i :landed?] true)
+                    (update :landed conj (:landed r)))
+          (not valid-moved?) (problem :advance-unexpected moved))))))
+
+(defn- step [world [kind a b]]
+  (let [repo (:repo world)
+        i (pick (active world) a)
+        w (get-in world [:workers i])]
+    (case kind
+      :start (if (>= (count (active world)) 3)
+               world
+               (let [n (:next world)
+                     ws (workspace/workspace! (:root world) {:repo repo :thread (str "T" n) :id (str "W" n) :title "t" :generation 1})]
+                 (-> world (assoc-in [:workers n] {:ws ws :thread (str "T" n) :files {}}) (update :next inc))))
+      :commit (if-not w
+                world
+                (let [shared? (zero? (mod b 4))
+                      file (if shared? "shared.txt" (str (:thread w) "-" (mod b 3) ".txt"))
+                      text (str (:thread w) " " b)]
+                  (if shared?
+                    (spit (str (fs/path (:ws w) file)) (str text "\n") :append true)
+                    (write! (:ws w) file text))
+                  (jj (:ws w) "commit" "-m" (if (even? b) (str "change " b) ""))
+                  (-> world (assoc-in [:workers i :files file] (str/trim (slurp (str (fs/path (:ws w) file)))))
+                      (assoc-in [:workers i :dirty?] false))))
+      :edit (if-not w
+              world
+              (let [file (str (:thread w) "-" (mod b 3) ".txt") text (str (:thread w) " draft " b)]
+                (write! (:ws w) file text)
+                (-> world (assoc-in [:workers i :files file] text) (assoc-in [:workers i :dirty?] true))))
+      :person-commit (let [file (str "p-" (mod b 3) ".txt")]
+                       (write! repo file (str "person " b))
+                       (jj repo "commit" "-m" "person")
+                       (-> world (assoc-in [:person file] (str "person " b)) (dissoc :shared-draft)))
+      :person-share (let [line (str "person share " b)
+                          f (str (fs/path repo "shared.txt"))]
+                      (spit f (str line "\n") :append true)
+                      (assoc world :shared-draft (str/trim (slurp f))))
+      :person-edit (let [file (str "p-" (mod b 3) ".txt")]
+                     (write! repo file (str "person draft " b))
+                     (assoc-in world [:person file] (str "person draft " b)))
+      :land (if-not w world (land world i (if (odd? b) :always nil))))))
+
+(defn- run-world
+  "Run OPS on a scratch repository (optionally with BOOKMARK main/master). Returns the problems found, or nil."
+  ([ops] (run-world ops nil))
+  ([ops bookmark]
+   (let [root (str (fs/create-temp-dir {:prefix "varv-landing-property"}))]
+     (try
+       (let [world (reduce (fn [world op] (let [w (step world op)] (if (:problems w) (reduced w) w)))
+                           (start root bookmark) ops)
+             repo (:repo world)
+             lost (for [[file text] (:person world)
+                        :let [f (fs/path repo file)]
+                        :when (not= text (when (fs/exists? f) (str/trim (slurp (str f)))))]
+                    [:person-work-lost file])]
+         (seq (concat (:problems world) lost)))
+       (finally (fs/delete-tree root))))))
+
+(def ^:private op-weights
+  {:start 2 :commit 5 :edit 1 :person-commit 2 :person-edit 2 :person-share 1 :land 3})
+
+(def ^:private gen-ops
+  "One case's operations. Each case draws its own mix: the balanced
+  op-weights or a random weight per kind, and how often a commit touches the
+  shared file (b a multiple of 4), from never to most of the time, and half
+  the cases a fragment where two Workers commit to it and land, so landing's
+  conflict loop runs in the gate's few trials."
+  (gen/let [weights (gen/one-of [(gen/return op-weights)
+                                 (gen/fmap #(zipmap (keys op-weights) %) (gen/vector (gen/choose 0 6) (count op-weights)))])
+            share (gen/elements [0 1 4])
+            n (gen/choose 4 18)
+            a (gen/choose 0 100)
+            fragment (gen/frequency [[1 (gen/return [])]
+                                     [1 (gen/return [[:commit 0 0] [:commit 1 4] [:land 0 1] [:land 1 1]])]
+                                     [1 (gen/return [[:commit 0 2] [:person-edit 0 1] [:land 0 0] [:person-commit 0 2] [:commit 1 3] [:land 1 0]])]
+                                     [1 (gen/return [[:commit 0 0] [:person-share 0 0] [:land 0 1] [:person-edit 0 1] [:commit 1 1] [:land 1 1]])]])
+            at (gen/choose 0 18)]
+    (let [b (gen/frequency [[share (gen/fmap #(* 4 %) (gen/choose 0 25))] [3 (gen/choose 0 100)]])
+          kinds (for [[k w] (sort weights) :when (pos? w)] [w (gen/return k)])]
+      (gen/fmap (fn [ops]
+                  ;; Some cases carry a conflict pair or a diverged-head pair (unclear-tip), somewhere in the run.
+                  (let [[pre post] (split-at (min at (count ops)) ops)]
+                    (vec (concat pre (map (fn [[k x y]] [k (+ a x) (if (= :land k) y (* 4 (+ a y)))]) fragment) post))))
+                (gen/vector (gen/tuple (if (seq kinds) (gen/frequency kinds) (gen/return :land)) (gen/choose 0 100) b) 4 n)))))
+
+(deftest landing-regressions-the-property-found
+  (doseq [[why ops] {:stack-left-behind [[:commit 0 0] [:edit 0 0] [:start 0 0] [:commit 46 0] [:land 16 0] [:land 0 0]]
+                     :checkout-left-the-persons-commit [[:commit 0 0] [:person-edit 0 0] [:start 0 0] [:commit 46 0] [:land 0 0] [:person-commit 0 0] [:land 0 0]]
+                     :persons-commits-taken [[:person-edit 0 0] [:commit 3 0] [:land 31 0] [:person-commit 0 0] [:start 0 0] [:person-commit 0 0] [:land 7 0]]}]
+    (is (nil? (run-world (concat [[:start 0 0] [:start 0 0]] ops))) (str why))))
+
+(deftest property-landing-random-stacks-keeps-the-line-and-loses-nothing
+  (props/check "landing" 4
+               (prop/for-all [bookmark (gen/elements [nil "main" "master"])
+                              ops gen-ops]
+                 (nil? (run-world (concat [[:start 0 0] [:start 0 0]] ops) bookmark)))
+               :explain #(run-world (concat [[:start 0 0] [:start 0 0]] %2) %1)
+               :max-size 30 :full 30 :fast 2
+               ;; The gate's 4 trials can miss any stochastic branch by chance, so the full run (30 trials) claims all 9.
+               :reach (when (> (props/scale) 1)
+                        #{:conflicts-resolved :off-stack :landed-after-an-earlier-landing :dirty-copy-refused
+                          :unclear-tip :landed-past-the-persons-commit :bookmark-advanced
+                          :dirty-copy-moved :conflicting-copy-kept})))

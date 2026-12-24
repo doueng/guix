@@ -1,0 +1,6 @@
+#!/usr/bin/env snabb
+;; utkik: the decision inbox CLI and daemon (utkik serve). See src/utkik/main.clj.
+(let [root (-> (java.io.File. *file*) .getCanonicalFile .getParentFile .getParentFile)]
+  (babashka.classpath/add-classpath (str (java.io.File. root "src"))))
+(require 'utkik.main)
+(apply utkik.main/-main *command-line-args*)

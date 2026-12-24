@@ -1,0 +1,117 @@
+{:paths ["src" "test" "eval" "vendor/quint/src" "../quint/src"]
+ :tasks {eval:compare {:doc "Live Pi, Pi/SCI and varv comparison. Spends OpenRouter credits. Args: OUTPUT-DIR REPETITIONS."
+                       :requires ([varv.compare])
+                       :task (apply varv.compare/-main *command-line-args*)}
+         eval:contracts {:doc "Offline paired protocol checks. Args: OUTPUT-DIR REPETITIONS."
+                         :requires ([varv.contracts])
+                         :task (apply varv.contracts/-main *command-line-args*)}
+         eval:lint {:doc "Level 1 assertion hits and graded passes per cohort. Args: ROOT... (default: conversations and ~/.cache/varv-eval)."
+                    :requires ([varv.traces])
+                    :task (apply varv.traces/lint! *command-line-args*)}
+         eval:tools {:doc "Shell commands against REPL helpers for file work, per cohort. Args: ROOT... (default: conversations and ~/.cache/varv-eval)."
+                     :requires ([varv.tool-use])
+                     :task (apply varv.tool-use/tools! *command-line-args*)}
+         eval:fork {:doc "Resample recorded tool calls under other prompts without running them. Spends Claude quota. Args: OUT [--n N] [--per-trace K | --first K] [--samples S] [--arm NAME=INIT|recorded]... ROOT..."
+                    :requires ([varv.fork])
+                    :task (apply varv.fork/-main *command-line-args*)}
+         eval:replay {:doc "Replay recorded Worker conversations contained, one item per arm, resuming OUT/journal.edn. Spends Claude quota. Args: OUT --arm NAME=INIT... [--retry] CONVERSATION..."
+                      :requires ([varv.replay])
+                      :task (apply varv.replay/-main *command-line-args*)}
+         eval:show {:doc "Render one conversation directory as Markdown with assertion hits."
+                    :requires ([varv.traces])
+                    :task (varv.traces/show! (first *command-line-args*))}
+         eval:review {:doc "Label unlabeled traces good or bad with a critique. Args: ROOT..."
+                      :requires ([varv.labels])
+                      :task (apply varv.labels/review! *command-line-args*)}
+         eval:judge {:doc "LLM-judge traces under ROOT..., or every human-labeled trace. Spends Claude quota; VARV_JUDGE_MODEL defaults to opus."
+                     :requires ([varv.labels])
+                     :task (apply varv.labels/judge! *command-line-args*)}
+         eval:agreement {:doc "Judge precision and recall against human labels, with disagreements."
+                         :requires ([varv.labels])
+                         :task (varv.labels/agreement!)}
+         eval:graders {:doc "Reject untouched fixtures and accept reference solutions."
+                       :requires ([varv.tasks])
+                       :task (varv.tasks/verify-graders!)}
+         runs:html {:doc "HTML page of the newest varv conversations: prompts, tool calls, workflow runs and reviews. Args: [N] [OUT]."
+                    :requires ([varv.runs-page])
+                    :task (apply varv.runs-page/-main *command-line-args*)}
+         runs:metrics {:doc "Latency, tokens, cache share, cost and failures per day and model from runs.jsonl. Args: [ROOT...]."
+                       :requires ([varv.metrics])
+                       :task (apply varv.metrics/-main *command-line-args*)}
+         stats {:doc "Harness health: timeouts, restarts and errors per conversation, plus workflow runs. Args: [--since ID] [--until ID] [ROOT...]."
+                :requires ([varv.stats])
+                :task (apply varv.stats/-main *command-line-args*)}
+         verify:quint {:doc "The Quint models in verify/quint: typecheck, run tests, a seeded simulation, then TLC over every state, one rule per run (checks.edn). Args: [MAIN...] [--quick | --mc]."
+                       :requires ([babashka.fs :as fs] [quint.checks])
+                       :task (apply quint.checks/-main (str (fs/path (fs/parent (System/getProperty "babashka.config")) "verify" "quint"))
+                                    *command-line-args*)}
+         perf {:doc "Load the site (default the running one) cold and warm as the phone: headless Chrome with iPhone emulation, 2x CPU and a Tailscale-like network. Prints times and bytes; fails over budget (first content 500 ms, inbox drawn 1 s). Args: [URL]."
+               :requires ([varv.perf])
+               :task (apply varv.perf/-main *command-line-args*)}
+         test:jj-e2e {:doc "The jj tab (T260) in WebKit (MiniBrowser over WebKitWebDriver, from Guix's webkitgtk-for-gtk3) and Chrome with iPhone emulation, on a test-display it starts when not in one, against a throwaway repo. Not in bb test."
+                      :requires ([varv.jj-e2e])
+                      :task (varv.jj-e2e/-main)}
+         test:router-e2e {:doc "The Router view (T411) in headless Chrome with iPhone emulation against a throwaway Router of two sessions: paging from the bottom, scrolling back, live updates over the stream, tool folds and id links. Not in bb test. VARV_E2E_SHOTS names the screenshot directory."
+                          :requires ([varv.router-e2e])
+                          :task (varv.router-e2e/-main)}
+         test:needs-you-e2e {:doc "The phone's Needs you group (T495) in headless Chrome with iPhone emulation against a throwaway controller: an ask and three follow-ups, then accept, defer and dismiss from the page. Not in bb test. VARV_E2E_SHOTS names the screenshot directory."
+                             :requires ([varv.needs-you-e2e])
+                             :task (varv.needs-you-e2e/-main)}
+         test:phone-look-e2e {:doc "Which look a device gets (T630) in headless Chrome: a touch screen the Financial Times' paper (salmon, Georgia headlines, its browser bar colour, code colours that read on paper), a mouse and keyboard the desktop's dark look (T608), at a phone's and a laptop's width each. Not in bb test. VARV_E2E_SHOTS names the screenshot directory."
+                              :requires ([varv.phone-look-e2e])
+                              :task (varv.phone-look-e2e/-main)}
+         test:detail-layout-e2e {:doc "The thread page at three phone widths, a notched iPhone upright and on its side, a laptop and a narrow laptop window, light and dark, in headless Chrome over a thread of unbroken words, long URLs, code and wide tables: nothing runs off or is clipped, thumb-sized controls, WCAG contrast, no faked bold or italic, tabular figures, a readable measure, the safe area, no motion when reduced motion is asked for. Not in bb test. VARV_E2E_SHOTS names the screenshot directory."
+                                 :requires ([varv.detail-layout-e2e])
+                                 :task (varv.detail-layout-e2e/-main)}
+         test:thumb-reach-e2e {:doc "The phone's dock in headless Chrome as an iPhone upright, on its side and small: a seeded random walk by touch over every view against a model of the history; each tap leads where it says, every view ends at the dock, the dock clears the home indicator, and controls are 44 px high; the Inbox's filters stay under its header as the list scrolls; messages to the Router from the round button are sent, dropped and lost, against a model of the draft and what is delivered. A laptop has no dock. Not in bb test. VARV_E2E_SEED replays a walk, VARV_E2E_SHOTS names the screenshot directory."
+                               :requires ([varv.thumb-reach-e2e])
+                               :task (varv.thumb-reach-e2e/-main)}
+         test:inbox-keys-e2e {:doc "The Inbox's keys and font (T595) in headless Chrome at a laptop's size against a throwaway controller: j and k open the next and previous thread one row a press, and the page is in JetBrains Mono. Not in bb test. VARV_E2E_SHOTS names the screenshot directory."
+                              :requires ([varv.inbox-keys-e2e])
+                              :task (varv.inbox-keys-e2e/-main)}
+         test:heavy-e2e {:doc "The Heavy tab (T800) in headless Chrome with iPhone emulation, over real heavy commands on throwaway locks: it lists the laptop's and the builder's queues, moves, cancels and stops, and the commands obey. Not in snabb test. VARV_E2E_SHOTS names the screenshot directory."
+                         :requires ([varv.heavy-e2e])
+                         :task (varv.heavy-e2e/-main)}
+         test:laptop-e2e {:doc "The Laptop view (T444) in headless Chrome with iPhone emulation: Reboot laptop asks first, writes the root helper's request, says when the laptop is down and when varv answers from a new boot, across a reload. Not in bb test. VARV_E2E_SHOTS names the screenshot directory."
+                          :requires ([varv.laptop-e2e])
+                          :task (varv.laptop-e2e/-main)}
+         test:reconnect-e2e {:doc "How fast the phone's page comes back after the network goes (T417): headless Chrome with iPhone emulation against a throwaway controller through a proxy that refuses, black-holes or answers 502; times each return to live data and an offline open against a budget. Not in bb test. VARV_E2E_SHOTS names the screenshot directory, VARV_E2E_REPORT a file for the numbers."
+                             :requires ([varv.reconnect-e2e])
+                             :task (varv.reconnect-e2e/-main)}
+         test:workflow {:doc "Run the workflow engine tests, including the route check against the Jev extension."
+                        :requires ([clojure.test :as t] [varv.workflow-test])
+                        :task (let [{:keys [fail error]} (t/run-tests 'varv.workflow-test)]
+                                (System/exit (if (zero? (+ fail error)) 0 1)))}
+         test:init {:doc "Start a real varv session on init.clj and check the child REPL loads it."
+                    :requires ([clojure.test :as t] [varv.init-test])
+                    :task (let [{:keys [fail error]} (t/run-tests 'varv.init-test)]
+                            (System/exit (if (zero? (+ fail error)) 0 1)))}
+         test {:doc "Run every test/varv/*_test.clj in parallel workers (VARV_TEST_JOBS, default up to 8 as cores and free memory allow) and list the slowest tests. Args: [--fast] [--fresh]. Waits for the machine-wide heavy-job slot only when uncached tests must run."
+               :requires ([varv.test-runner] [varv.heavy])
+               :task (do (when-not (varv.test-runner/all-cached? *command-line-args*)
+                           (varv.heavy/reexec-held! (concat ["snabb"] (some->> (System/getProperty "babashka.config") (vector "--config")) ["test"] *command-line-args*)))
+                         (apply varv.test-runner/-main *command-line-args*))}
+         test:bombadil {:doc "Bombadil types into Tern's split Inbox (VARV_BOMBADIL_TERN, else as test:tern-e2e finds it) on a throwaway churning controller and checks test/bombadil/inbox-tern.ts. Not in bb test. Args: [--time S] [--seed N] [--reproduce TRACE-FILE] [--keep]."
+                        :requires ([varv.heavy])
+                        :task (do (varv.heavy/reexec-held! (concat ["bb"] (some->> (System/getProperty "babashka.config") (vector "--config")) ["test:bombadil"] *command-line-args*))
+                                  ((requiring-resolve 'varv.bombadil/-main-args) *command-line-args*))}
+         test:term-bombadil {:doc "Bombadil explores the phone's Term tab (T571) in headless Chrome at an iPhone's size against a throwaway kaj daemon running bash, and checks test/bombadil/term.ts: the screen is what kaj reads off the pane, nothing runs off sideways, keys stay on screen. Not in bb test. Args: [--time S] [--keep]."
+                             :requires ([varv.heavy])
+                             :task (do (varv.heavy/reexec-held! (concat ["bb"] (some->> (System/getProperty "babashka.config") (vector "--config")) ["test:term-bombadil"] *command-line-args*))
+                                       (apply (requiring-resolve 'varv.term-bombadil/-main) *command-line-args*))}
+         test:host-live {:doc "varv super host run live without Emacs (T258): its own process, a controller in a temp XDG root starting a real Router and a Worker there on the real model (two short turns), Tern showing the answer; fails if anything but the daemon probe calls emacsclient. Slow and spends model turns, so not in make test."
+                         :task (apply (requiring-resolve 'varv.host-live/-main) *command-line-args*)}
+         test:tern-e2e {:doc "Tern's varv module end to end on a pty against a controller in a temp root: answer an ask, write to the Router as [tern], steer a Worker, follow its transcript, open a doc, show an image, land a notification's click on its ask and answer it by voice, mark read and unread, approve, dismiss, archive, cancel, resume, jjui and do not disturb. VARV_TERN names the binary, else the newer of rel/tern and build/tern in Tern's checkout (TERN_DIR or ~/projects/tern), else tern on PATH. Not in bb test. Args: [--keep]."
+                        :task (apply (requiring-resolve 'varv.tern-e2e/-main) *command-line-args*)}
+         test:tern-rex-e2e {:doc "Tern's varv module in a real Rex pane on a throwaway Rex server (T346): test:tern-e2e's controller and seed, run as a rexdrive scenario (desktop/build/rexdrive) with Rex's terminal emulator, key events and state waits: the Inbox lists the ask, the Router shows a path and URL whole and frames (T284), and writing to the Router queues [tern]. Tern as test:tern-e2e finds it. Args: [--keep]."
+                            :task (apply (requiring-resolve 'varv.tern-rex-e2e/-main) *command-line-args*)}
+         test:popup-e2e {:doc "Cmd+I's popup (T298) on the hidden test display: desktop/bin/varv-popup opens Ghostty on Tern's popup view against a controller in a temp root; C-n sends to the Router as [popup] and closes, ESC in Normal keeps the draft, RET in Normal sends it. Tern: VARV_TERN, else as test:tern-e2e. Args: [--keep]."
+                         :task (apply (requiring-resolve 'varv.popup-e2e/-main) *command-line-args*)}
+         test:perf {:doc "Run only the ^:perf tests, the timing budgets snabb test and ./check.sh leave out because a loaded machine fails them (T436). ./check.sh --perf runs this and snabb perf."
+                    :requires ([varv.test-runner] [varv.heavy])
+                    :task (do (varv.heavy/reexec-held! (concat ["bb"] (some->> (System/getProperty "babashka.config") (vector "--config")) ["test:perf"]))
+                              (varv.test-runner/-main "--perf"))}
+         test:props {:doc "Run only the property tests, PROPS_SCALE (default 20) times their default trials; VARV_PROP_SEED replays a failure's seed."
+                     :requires ([varv.test-runner] [varv.heavy])
+                     :task (do (varv.heavy/reexec-held! (concat ["bb"] (some->> (System/getProperty "babashka.config") (vector "--config")) ["test:props"]))
+                               (varv.test-runner/-main "--props"))}}}

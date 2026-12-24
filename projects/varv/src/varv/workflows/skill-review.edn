@@ -1,0 +1,11 @@
+{:workflow :skill-review
+ :routes []
+ :requires [:check]
+ :start :review
+ :phases
+ {:review
+  {:brief "Propose at most four skill edits from the open vents, as your brief says, raising one ask each; land only the ones the person accepts. proposals.md in the evidence directory lists every proposal, its evidence, expected effect, retirement condition and the person's answer. The check must pass on what you land."
+   :principles ["guard-the-context-window" "subtract-before-you-add"]
+   :gates [{:kind :artifact :path "proposals.md"}
+           {:kind :command :cmd :check :expect :zero}]
+   :next nil}}}
