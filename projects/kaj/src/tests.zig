@@ -263,11 +263,12 @@ test "VT pane DEC 2026 sync hold + timeout, OSC 7501 status, hints, and phone de
     const gen1 = pane.publishIfDue(2050) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(@as(u64, 1), gen1);
 
-    // Tiny-finger hints extract URL and hex hash with pixel rects directly from SGTG v2 slab
-    const snap = sgtg2.beginRead(pane.slab_ro.?).?;
+    // Tiny-finger hints extract URL and hex hash with pixel rects from the shown frame
+    var surface: vt_pane.SurfaceText = undefined;
+    try std.testing.expect(pane.readSurface(&surface));
     var matches: [limits.hints_max]hints.HintMatch = undefined;
     var text_buf: [sgtg2.MAX_CELLS]u8 = undefined;
-    const n_hints = hints.extractFromSlot(snap.slot, &snap.meta, 12, 24, &matches, &text_buf);
+    const n_hints = hints.extract(&surface, &matches, &text_buf);
     try std.testing.expectEqual(@as(usize, 2), n_hints);
     try std.testing.expectEqualStrings("https://example.org/docs/sgtg", matches[0].text);
     try std.testing.expectEqualStrings("deadbeef42", matches[1].text);
@@ -281,10 +282,10 @@ test "VT pane DEC 2026 sync hold + timeout, OSC 7501 status, hints, and phone de
     try std.testing.expectEqual(@as(u32, 7), full.value.pane_id);
     try std.testing.expectEqual(@as(usize, 2), full.value.hints.len);
     try std.testing.expectEqualStrings("https://example.org/docs/sgtg", full.value.hints[0].text);
-    try std.testing.expectEqual(@as(f32, 29 * 12), full.value.hints[0].w);
-    try std.testing.expectEqual(@as(f32, 24), full.value.hints[0].h);
+    try std.testing.expectEqual(@as(f32, @floatFromInt(29 * @as(u32, pane.cell_w))), full.value.hints[0].w);
+    try std.testing.expectEqual(@as(f32, @floatFromInt(pane.cell_h)), full.value.hints[0].h);
     try std.testing.expectEqual(matches[1].x_px, full.value.hints[1].x);
-    var small: [120]u8 = undefined;
+    var small: [128]u8 = undefined;
     const cut = try std.json.parseFromSlice(Reply, gpa, hints.writeReply(&small, 7, matches[0..n_hints]), .{});
     defer cut.deinit();
     try std.testing.expectEqual(@as(usize, 1), cut.value.hints.len);
@@ -2282,10 +2283,11 @@ fn checkThreadIdCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumAr
     defer pane.deinit(gpa);
     pane.feedVt(bytes.items, 0);
     _ = pane.publishIfDue(1000) orelse return error.TestUnexpectedResult;
-    const snap = sgtg2.beginRead(pane.slab_ro.?).?;
+    var surface: vt_pane.SurfaceText = undefined;
+    try std.testing.expect(pane.readSurface(&surface));
     var matches: [limits.hints_max]hints.HintMatch = undefined;
     var text_buf: [sgtg2.MAX_CELLS]u8 = undefined;
-    const n = hints.extractFromSlot(snap.slot, &snap.meta, 12, 24, &matches, &text_buf);
+    const n = hints.extract(&surface, &matches, &text_buf);
     const want = expect.items[0..@min(expect.items.len, limits.hints_max)];
     errdefer std.debug.print("pane {d}x{d}, typed: {s}\nwant {d} hints, got {d}\n", .{ cols, rows, bytes.items, want.len, n });
     try std.testing.expectEqual(want.len, n);
@@ -2294,7 +2296,7 @@ fn checkThreadIdCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumAr
         try std.testing.expectEqual(e.row, m.row);
         try std.testing.expectEqual(e.col_start, m.col_start);
         try std.testing.expectEqual(e.col_end, m.col_end);
-        try std.testing.expectEqual(@as(f32, @floatFromInt(e.col_start)) * 12, m.x_px - @as(f32, @floatFromInt(snap.meta.pad_x)));
+        try std.testing.expectEqual(@as(f32, @floatFromInt(@as(u32, pane.pad_x) + @as(u32, e.col_start) * pane.cell_w)), m.x_px);
     }
 }
 
@@ -3777,4 +3779,323 @@ test "reload focus: suppresses non-target ?1004 storms, keeps refocus_pane when 
     d.finishReconcileAttempt(5000);
     try std.testing.expect(!d.segel.unsettled);
     try std.testing.expectEqual(@as(u32, 0), d.refocus_pane);
+}
+
+const ShownReach = enum { cells, spans, spans_only_frame, scrolled, clipped_span, fixed_span, combining_in_span, wide_in_span, broken_span, bound_without_frame, blank_frame, owner_native, pair_native, back_to_vt, child_hung_up };
+
+/// What one pane shows, as the test drew it: the `read` reply and the `hints` matches.
+const Shown = struct {
+    text: std.ArrayListUnmanaged(u8) = .empty,
+    hints: std.ArrayListUnmanaged(Hint) = .empty,
+
+    const Hint = struct { row: u16, col: u16, x: f32, y: f32, w: f32, h: f32, off: usize, len: usize };
+
+    fn clear(s: *Shown) void {
+        s.text.clearRetainingCapacity();
+        s.hints.clearRetainingCapacity();
+    }
+    fn deinit(s: *Shown, gpa: std.mem.Allocator) void {
+        s.text.deinit(gpa);
+        s.hints.deinit(gpa);
+    }
+};
+
+/// A stand-in for Tern: the far end of a pane's KAJ_NATIVE_FD and the slab it draws in.
+const TestChild = struct {
+    ctrl: i32 = -1,
+    slab: ?*sgtg2.Sgtg2Slab = null,
+    writer: sgtg2.SlabWriter = undefined,
+    bound: bool = false,
+    vt: Shown = .{},
+    native: Shown = .{},
+
+    fn connect(c: *TestChild, p: *vt_pane.Pane) !void {
+        const linux = std.os.linux;
+        var sv: [2]i32 = undefined;
+        if (@as(isize, @bitCast(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0, &sv))) != 0) return error.SocketFailed;
+        p.native_ctrl_fd = sv[0];
+        c.ctrl = sv[1];
+    }
+    fn bind(c: *TestChild) !void {
+        const linux = std.os.linux;
+        const slab_fd = try sgtg2.createSealedMemfd("test-shown", @sizeOf(sgtg2.Sgtg2Slab));
+        defer _ = linux.close(slab_fd);
+        const wake_fd = try sgtg2.createWakeEventfd();
+        defer _ = linux.close(wake_fd);
+        c.dropSlab();
+        c.slab = try sgtg2.mmapSlabReadWrite(slab_fd);
+        c.writer = sgtg2.SlabWriter.init(c.slab.?, 1);
+        try sgtg2.sendMsgWithFds(c.ctrl, .{ .opcode = @intFromEnum(sgtg2.KajOp.native_bind) }, &.{}, &.{ slab_fd, wake_fd });
+        c.bound = true;
+        c.native.clear();
+    }
+    fn dropSlab(c: *TestChild) void {
+        if (c.slab) |s| sgtg2.munmapSlab(s);
+        c.slab = null;
+    }
+    fn deinit(c: *TestChild, gpa: std.mem.Allocator) void {
+        c.dropSlab();
+        _ = std.os.linux.close(c.ctrl);
+        c.vt.deinit(gpa);
+        c.native.deinit(gpa);
+    }
+
+    /// Publishes a frame made of words, wide characters and hint tokens, at least a blank apart,
+    /// each drawn as cells or as a span, and writes down in `native` what a person then sees.
+    fn drawFrame(c: *TestChild, gpa: std.mem.Allocator, p: *vt_pane.Pane, rnd: std.Random, reach: *std.EnumArray(ShownReach, bool)) !void {
+        const shown = &c.native;
+        shown.clear();
+        const cols: u16 = ([_]u16{ 8, 40, 80, 120, 256 })[rnd.uintLessThan(usize, 5)];
+        const rows: u16 = ([_]u16{ 1, 2, 24, 128 })[rnd.uintLessThan(usize, 4)];
+        const cw: u16 = ([_]u16{ 6, 15, 24 })[rnd.uintLessThan(usize, 3)];
+        const ch: u16 = ([_]u16{ 12, 34, 60 })[rnd.uintLessThan(usize, 3)];
+        const has_grid = rnd.uintLessThan(u8, 4) != 0;
+        const span_share = rnd.uintAtMost(u8, 4); // of 4: 0 is Tern's editor, 4 is its Inbox
+        const row_share = rnd.uintAtMost(u8, 4);
+        const pad: u16 = if (has_grid and rnd.boolean()) 20 else 0;
+        const scroll: u16 = if (rnd.boolean()) rnd.uintLessThan(u16, ch) else 0;
+        p.phys_w = @as(u32, cols) * cw;
+        p.phys_h = @as(u32, rows) * ch;
+
+        c.writer.setMetrics(.{ .cell_w = cw, .cell_h = ch });
+        const slot = c.writer.beginFrame();
+        const m = &slot.meta;
+        m.flags = sgtg2.FLAG_READY;
+        m.scroll_y_px = @floatFromInt(scroll);
+        if (has_grid) {
+            m.cols = cols;
+            m.rows = rows;
+            m.cell_count = @as(u32, cols) * rows;
+            m.pad_x = pad;
+            m.pad_y = pad;
+            @memset(slot.cells[0..m.cell_count], .{ .cp = if (rnd.boolean()) ' ' else 0 });
+        } else reach.set(.spans_only_frame, true);
+        const x0: i32 = pad;
+        const y0: i32 = if (has_grid) @as(i32, pad) - scroll else 0;
+
+        if (rnd.uintLessThan(u8, 4) == 0) {
+            const bad: sgtg2.TextSpan = switch (rnd.uintLessThan(u8, 4)) {
+                0 => .{ .y_px = 5, .utf8_off = std.math.maxInt(u32), .utf8_len = 9 },
+                1 => .{ .y_px = std.math.nan(f32) },
+                2 => .{ .x_px = std.math.inf(f32), .y_px = 5 },
+                else => .{ .y_px = 1e30 },
+            };
+            slot.spans[0] = bad;
+            slot.utf8_arena[0] = '#';
+            m.utf8_len = 1;
+            if (bad.utf8_len == 0) slot.spans[0].utf8_len = 1;
+            m.span_count = 1;
+            reach.set(.broken_span, true);
+        }
+
+        var end: usize = 0;
+        for (0..rows) |r| {
+            var col: u16 = rnd.uintLessThan(u16, 4);
+            var at: u16 = 0; // columns already in the expected line
+            while (rnd.uintLessThan(u8, 4) < row_share) {
+                const Kind = enum { word, wide, url, path, id };
+                const kind: Kind = if (shown.hints.items.len >= 200) .word else rnd.enumValue(Kind);
+                var seg: [64]u8 = undefined;
+                var len: usize = 0;
+                var width: u16 = 0;
+                const head: []const u8 = switch (kind) {
+                    .word, .wide => "",
+                    .url => "https://x.org/",
+                    .path => "/tmp/",
+                    .id => "T",
+                };
+                @memcpy(seg[0..head.len], head);
+                len = head.len;
+                width = @intCast(head.len);
+                for (0..rnd.intRangeAtMost(usize, 1, 8)) |_| {
+                    if (kind == .wide) {
+                        const s = ([_][]const u8{ "日", "본", "🎉" })[rnd.uintLessThan(usize, 3)];
+                        @memcpy(seg[len..][0..s.len], s);
+                        len += s.len;
+                        width += 2;
+                    } else {
+                        // g to z: a word is never a hash, so only the tokens are hints.
+                        seg[len] = if (kind == .id) rnd.intRangeAtMost(u8, '0', '9') else rnd.intRangeAtMost(u8, 'g', 'z');
+                        len += 1;
+                        width += 1;
+                    }
+                }
+                if (col + width > cols or m.span_count == sgtg2.MAX_SPANS) break;
+                var seen_len = len;
+                if (has_grid and rnd.uintLessThan(u8, 4) >= span_share) {
+                    reach.set(.cells, true);
+                    var it = std.unicode.Utf8View.initUnchecked(seg[0..len]).iterator();
+                    var i = r * cols + col;
+                    while (it.nextCodepoint()) |cp| {
+                        slot.cells[i] = .{ .cp = cp, .attrs = if (kind == .wide) sgtg2.ATTR_WIDE else 0 };
+                        if (kind == .wide) slot.cells[i + 1] = .{ .attrs = sgtg2.ATTR_SPACER };
+                        i += if (kind == .wide) 2 else 1;
+                    }
+                } else {
+                    reach.set(.spans, true);
+                    if (kind == .wide) reach.set(.wide_in_span, true);
+                    const x = x0 + @as(i32, col) * cw;
+                    const y = y0 + @as(i32, @intCast(r)) * ch;
+                    var sp: sgtg2.TextSpan = .{ .x_px = @floatFromInt(x), .utf8_off = m.utf8_len };
+                    // Layer 0 with the flag scrolls with the page; either one off pins it.
+                    const pinned = rnd.uintLessThan(u8, 4) == 0;
+                    if (pinned) {
+                        if (rnd.boolean()) sp.flags = 0 else sp.layer = 1;
+                        if (scroll > 0) reach.set(.fixed_span, true);
+                    }
+                    sp.y_px = @floatFromInt(y + @divFloor(@as(i32, ch) * 79, 100) + (if (pinned) @as(i32, 0) else scroll));
+                    if (rnd.boolean()) {
+                        var shown_cols = width;
+                        if (kind == .word and width > 1 and rnd.boolean()) {
+                            shown_cols = rnd.intRangeLessThan(u16, 1, width);
+                            seen_len = shown_cols;
+                            reach.set(.clipped_span, true);
+                        }
+                        sp.clip_x = @intCast(x);
+                        sp.clip_y = @intCast(y);
+                        sp.clip_w = shown_cols * cw;
+                        sp.clip_h = ch;
+                    }
+                    var out: usize = m.utf8_len;
+                    slot.utf8_arena[out] = seg[0];
+                    if (kind == .word and rnd.uintLessThan(u8, 4) == 0) {
+                        // An accent of its own takes no column, and one cell keeps one character.
+                        @memcpy(slot.utf8_arena[out + 1 ..][0..2], "\u{301}");
+                        out += 2;
+                        reach.set(.combining_in_span, true);
+                    }
+                    @memcpy(slot.utf8_arena[out + 1 ..][0 .. len - 1], seg[1..len]);
+                    out += len;
+                    sp.utf8_len = @intCast(out - m.utf8_len);
+                    m.utf8_len = @intCast(out);
+                    slot.spans[m.span_count] = sp;
+                    m.span_count += 1;
+                }
+                if (scroll > 0) reach.set(.scrolled, true);
+                try shown.text.appendNTimes(gpa, ' ', col - at);
+                if (kind != .word and kind != .wide) try shown.hints.append(gpa, .{
+                    .row = @intCast(r),
+                    .col = col,
+                    .x = @floatFromInt(x0 + @as(i32, col) * cw),
+                    .y = @floatFromInt(y0 + @as(i32, @intCast(r)) * ch),
+                    .w = @floatFromInt(width * cw),
+                    .h = @floatFromInt(ch),
+                    .off = shown.text.items.len,
+                    .len = len,
+                });
+                try shown.text.appendSlice(gpa, seg[0..seen_len]);
+                at = col + (if (seen_len < len) @as(u16, @intCast(seen_len)) else width);
+                col += width + rnd.intRangeAtMost(u16, 1, 4);
+            }
+            try shown.text.append(gpa, '\n');
+            if (at > 0) end = shown.text.items.len;
+        }
+        shown.text.shrinkRetainingCapacity(end);
+        if (end == 0) reach.set(.blank_frame, true);
+        _ = c.writer.commitFrame();
+    }
+
+    /// Types a line, or nothing, on a cleared terminal screen: what is behind a native child.
+    fn feedTerminal(c: *TestChild, gpa: std.mem.Allocator, p: *vt_pane.Pane, rnd: std.Random) !void {
+        c.vt.clear();
+        p.feedVt("\x1b[2J\x1b[H", 0);
+        if (rnd.uintLessThan(u8, 4) == 0) return;
+        try c.vt.text.appendSlice(gpa, "shell /etc/");
+        for (0..rnd.intRangeAtMost(usize, 1, 40)) |_| try c.vt.text.append(gpa, rnd.intRangeAtMost(u8, 'a', 'z'));
+        p.feedVt(c.vt.text.items, 0);
+        try c.vt.hints.append(gpa, .{
+            .row = 0,
+            .col = 6,
+            .x = @floatFromInt(p.pad_x + 6 * p.cell_w),
+            .y = @floatFromInt(p.pad_y),
+            .w = @floatFromInt((c.vt.text.items.len - 6) * p.cell_w),
+            .h = @floatFromInt(p.cell_h),
+            .off = 6,
+            .len = c.vt.text.items.len - 6,
+        });
+        try c.vt.text.append(gpa, '\n');
+    }
+};
+
+fn checkShownCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(ShownReach, bool)) !void {
+    const d = try gpa.create(kaj_main.Daemon);
+    defer gpa.destroy(d);
+    d.* = .{ .gpa = gpa };
+    defer d.segel.deinit();
+    const ids = [2]u32{ 5, 6 }; // a tab's own pane, and the pair under it
+    var kids = [2]TestChild{ .{}, .{} };
+    var made: usize = 0;
+    defer for (0..made) |i| {
+        d.panes[i].deinit(gpa);
+        kids[i].deinit(gpa);
+    };
+    for (ids, 0..) |id, i| {
+        try d.panes[i].initPtyVt(gpa, id, 80, 24);
+        kids[i].connect(&d.panes[i]) catch |err| {
+            d.panes[i].deinit(gpa);
+            return err;
+        };
+        made += 1;
+    }
+    d.panes[1].pair_owner_id = ids[0];
+    _ = tabs.strip_open(&d.strip, ids[0], 0);
+
+    const Op = enum { terminal, bind, frame, detach, hang_up };
+    var weights: [5]u8 = undefined;
+    for (&weights) |*w| w.* = rnd.uintAtMost(u8, 3);
+    weights[@intFromEnum(Op.bind)] += 1;
+    const steps = ([_]usize{ 2, 8, 24 })[rnd.uintLessThan(usize, 3)];
+    const reply = try gpa.alloc(u8, 65536);
+    defer gpa.free(reply);
+    for (0..steps) |_| {
+        const i = rnd.uintLessThan(usize, 2);
+        const p = &d.panes[i];
+        const c = &kids[i];
+        switch (@as(Op, @enumFromInt(rnd.weightedIndex(u8, &weights)))) {
+            .terminal => try c.feedTerminal(gpa, p, rnd),
+            .bind => {
+                try c.bind();
+                _ = p.handleNativeControl(gpa, &d.segel, "", 0);
+                reach.set(.bound_without_frame, true);
+            },
+            .frame => if (c.bound) {
+                try c.drawFrame(gpa, p, rnd, reach);
+                reach.set(if (i == 0) .owner_native else .pair_native, true);
+            },
+            .detach => {
+                try sgtg2.sendMsgWithFds(c.ctrl, .{ .opcode = @intFromEnum(sgtg2.KajOp.detach_surface) }, &.{}, &.{});
+                _ = p.handleNativeControl(gpa, &d.segel, "", 0);
+                if (c.bound and c.vt.text.items.len > 0) reach.set(.back_to_vt, true);
+                c.bound = false;
+            },
+            .hang_up => {
+                _ = std.os.linux.close(c.ctrl);
+                _ = p.handleNativeControl(gpa, &d.segel, "", 0);
+                try c.connect(p);
+                if (c.bound and c.vt.text.items.len > 0) reach.set(.child_hung_up, true);
+                c.bound = false;
+            },
+        }
+        for (ids, &kids) |id, *kid| {
+            const want = if (kid.bound) &kid.native else &kid.vt;
+            errdefer std.debug.print("pane {d}, native {}\n", .{ id, kid.bound });
+            var cmd: [32]u8 = undefined;
+            const got = d.handleCtlCommand(try std.fmt.bufPrint(&cmd, "read {d}{s}", .{ id, if (rnd.boolean()) " 50" else "" }), reply);
+            try std.testing.expectEqualStrings(if (want.text.items.len == 0) "\n" else want.text.items, got);
+
+            const Reply = struct { ok: bool, pane_id: u32, hints: []const struct { row: u16, col: u16, x: f32, y: f32, w: f32, h: f32, text: []const u8 } };
+            const js = try std.json.parseFromSlice(Reply, gpa, d.handleCtlCommand(try std.fmt.bufPrint(&cmd, "hints {d}", .{id}), reply), .{});
+            defer js.deinit();
+            try std.testing.expectEqual(id, js.value.pane_id);
+            try std.testing.expectEqual(want.hints.items.len, js.value.hints.len);
+            for (want.hints.items, js.value.hints) |e, h| {
+                try std.testing.expectEqualStrings(want.text.items[e.off..][0..e.len], h.text);
+                try std.testing.expectEqual([_]f32{ @floatFromInt(e.row), @floatFromInt(e.col), e.x, e.y, e.w, e.h }, [_]f32{ @floatFromInt(h.row), @floatFromInt(h.col), h.x, h.y, h.w, h.h });
+            }
+        }
+    }
+}
+
+test "T838 property: ctl read and hints answer what each pane of a pair shows, drawn by its child or its terminal" {
+    try runSwarm(ShownReach, 200, .{std.testing.allocator}, checkShownCase);
 }

@@ -178,6 +178,131 @@ pub fn charWidth(cp: u32) u2 {
     return 1;
 }
 
+/// What an SGTG v2 frame shows, as text on one cell grid: its cells with its spans laid over
+/// them. Tern's Inbox draws its text as spans over blank cells, so neither alone is the screen.
+/// About 512 KB, so callers keep it in a frame of their own.
+pub const SurfaceText = struct {
+    cols: usize,
+    rows: usize,
+    /// The grid's top-left corner and cell size, in physical pixels of the surface.
+    x0: f32,
+    y0: f32,
+    cell_w: f32,
+    cell_h: f32,
+    cells: [sgtg2.MAX_CELLS]sgtg2.TermCell,
+
+    /// The frame `slab` shows now; false when its producer has not published one. A frame of
+    /// spans alone has no grid, so it gets one covering `phys_w` x `phys_h` pixels.
+    pub fn read(self: *SurfaceText, slab: *const sgtg2.Sgtg2Slab, phys_w: u32, phys_h: u32) bool {
+        // The producer only comes back to the shown slot two frames on, so a second torn copy
+        // in a row is already unlikely.
+        for (0..8) |_| {
+            const snap = sgtg2.beginRead(slab) orelse continue;
+            self.copyFrame(&slab.hdr, snap.slot, &snap.meta, phys_w, phys_h);
+            if (sgtg2.validateSeq(slab, snap.slot_idx, snap.seq)) return true;
+        }
+        return false;
+    }
+
+    pub fn row(self: *const SurfaceText, r: usize) []const sgtg2.TermCell {
+        return self.cells[r * self.cols ..][0..self.cols];
+    }
+
+    fn copyFrame(self: *SurfaceText, hdr: *const sgtg2.Sgtg2SlabHeader, slot: *const sgtg2.FrameSlot, meta: *const sgtg2.FrameMeta, phys_w: u32, phys_h: u32) void {
+        const m = meta.resolveMetrics(hdr);
+        const cw: u32 = @max(m.cell_w, 1);
+        const ch: u32 = @max(m.cell_h, 1);
+        const has_grid = meta.cols > 0 and meta.rows > 0;
+        self.cell_w = @floatFromInt(cw);
+        self.cell_h = @floatFromInt(ch);
+        self.cols = if (has_grid) meta.cols else std.math.clamp(phys_w / cw, 1, 256);
+        self.rows = if (has_grid) meta.rows else std.math.clamp(phys_h / ch, 1, sgtg2.MAX_CELLS / 256);
+        self.x0 = if (has_grid) @as(f32, @floatFromInt(meta.pad_x)) - meta.scroll_x_px else 0;
+        self.y0 = if (has_grid) @as(f32, @floatFromInt(meta.pad_y)) - meta.scroll_y_px else 0;
+
+        const n = self.cols * self.rows;
+        const drawn = if (has_grid) @min(n, meta.cell_count) else 0;
+        @memcpy(self.cells[0..drawn], slot.cells[0..drawn]);
+        @memset(self.cells[drawn..n], .{ .cp = ' ' });
+        // Any process may be the producer: a control character would break the line it is on.
+        for (self.cells[0..drawn]) |*cell| {
+            if (cell.cp < 0x20 or (cell.cp >= 0x7F and cell.cp < 0xA0) or !std.unicode.utf8ValidCodepoint(std.math.cast(u21, cell.cp) orelse 0xD800)) cell.cp = ' ';
+        }
+        for (slot.spans[0..meta.span_count]) |sp| self.addSpan(slot, meta, sp);
+    }
+
+    fn addSpan(self: *SurfaceText, slot: *const sgtg2.FrameSlot, meta: *const sgtg2.FrameMeta, sp: sgtg2.TextSpan) void {
+        const bytes = sgtg2.spanText(slot, meta, &sp) orelse return;
+        // As segel draws it (draw_list.zig): only layer 0 scrolls, and the clip never does.
+        const scrolls = sp.layer == 0 and (sp.flags & sgtg2.SPAN_APPLY_SCROLL) != 0;
+        const x = sp.x_px - (if (scrolls) meta.scroll_x_px else 0);
+        const y = sp.y_px - (if (scrolls) meta.scroll_y_px else 0);
+        const r = @floor((y - self.y0) / self.cell_h); // y is the baseline, inside its row
+        const c0 = @round((x - self.x0) / self.cell_w);
+        if (!(r >= 0 and r < @as(f32, @floatFromInt(self.rows)))) return;
+        if (!(@abs(c0) <= sgtg2.MAX_CELLS)) return;
+        const line = self.cells[@as(usize, @intFromFloat(r)) * self.cols ..][0..self.cols];
+        const clipped = sp.clip_w > 0 and sp.clip_h > 0;
+        const clip_x: f32 = @floatFromInt(sp.clip_x);
+        const clip_y: f32 = @floatFromInt(sp.clip_y);
+        const mid_y = self.y0 + (r + 0.5) * self.cell_h;
+        if (clipped and !(mid_y >= clip_y and mid_y < clip_y + @as(f32, @floatFromInt(sp.clip_h)))) return;
+
+        var col: i64 = @intFromFloat(c0);
+        var i: usize = 0;
+        while (i < bytes.len and col < self.cols) {
+            const ch = decodeShared(bytes[i..]);
+            i += ch.len;
+            const w = charWidth(ch.cp);
+            for (0..w) |k| {
+                const at = col + @as(i64, @intCast(k));
+                const mid_x = self.x0 + (@as(f32, @floatFromInt(at)) + 0.5) * self.cell_w;
+                if (at < 0 or at >= self.cols) continue;
+                if (clipped and !(mid_x >= clip_x and mid_x < clip_x + @as(f32, @floatFromInt(sp.clip_w)))) continue;
+                line[@intCast(at)] = .{ .cp = ch.cp, .attrs = if (k > 0) sgtg2.ATTR_SPACER else 0 };
+            }
+            col += w;
+        }
+    }
+};
+
+/// The character that starts `bytes`, or U+FFFD for a byte that starts none. Decoded from a
+/// copy: the producer may be rewriting the arena, and utf8Decode asserts on bytes that change
+/// after their length is taken.
+fn decodeShared(bytes: []const u8) struct { cp: u21, len: usize } {
+    var b: [4]u8 = undefined;
+    const avail = @min(b.len, bytes.len);
+    @memcpy(b[0..avail], bytes[0..avail]);
+    const len = std.unicode.utf8ByteSequenceLength(b[0]) catch return .{ .cp = 0xFFFD, .len = 1 };
+    if (len > avail) return .{ .cp = 0xFFFD, .len = 1 };
+    const cp = std.unicode.utf8Decode(b[0..len]) catch return .{ .cp = 0xFFFD, .len = 1 };
+    return .{ .cp = cp, .len = len };
+}
+
+/// How many of `cells` are left once the blanks at the end are cut.
+fn textEnd(cells: []const sgtg2.TermCell) usize {
+    var n = cells.len;
+    while (n > 0 and (cells[n - 1].cp == 0 or cells[n - 1].cp == ' ')) n -= 1;
+    return n;
+}
+
+/// A row as UTF-8 without the blanks at its end; `spacer` marks a wide character's second cell.
+fn writeRowText(cells: []const sgtg2.TermCell, spacer: u32, out: []u8) usize {
+    var pos: usize = 0;
+    for (cells[0..textEnd(cells)]) |cell| {
+        if ((cell.attrs & spacer) != 0) continue;
+        var cp: u21 = if (cell.cp == 0) ' ' else @intCast(@min(cell.cp, 0x10FFFF));
+        if (cp >= 0xD800 and cp <= 0xDFFF) cp = ' ';
+        var u8_tmp: [4]u8 = undefined;
+        const n = std.unicode.utf8Encode(cp, &u8_tmp) catch 0;
+        if (n > 0 and pos + n <= out.len) {
+            @memcpy(out[pos .. pos + n], u8_tmp[0..n]);
+            pos += n;
+        }
+    }
+    return pos;
+}
+
 fn parseHexByte(s: []const u8) ?u8 {
     if (s.len == 0) return null;
     if (s.len == 1) {
@@ -732,9 +857,36 @@ pub const Pane = struct {
         self.scrollBy(lines);
     }
 
+    /// The frame segel shows for this pane, whoever drew it; false before the first one.
+    pub fn readSurface(self: *const Pane, out: *SurfaceText) bool {
+        const slab = self.slab_ro orelse return false;
+        const w = if (self.phys_w > 0) self.phys_w else @as(u32, self.cols) * self.cell_w;
+        const h = if (self.phys_h > 0) self.phys_h else @as(u32, self.rows) * self.cell_h;
+        return out.read(slab, w, h);
+    }
+
+    fn readSurfaceText(self: *const Pane, out_buf: []u8) usize {
+        var surface: SurfaceText = undefined;
+        if (!self.readSurface(&surface)) return 0;
+        var used = surface.rows;
+        while (used > 0 and textEnd(surface.row(used - 1)) == 0) used -= 1;
+        var pos: usize = 0;
+        for (0..used) |r| {
+            pos += writeRowText(surface.row(r), sgtg2.ATTR_SPACER, out_buf[pos..]);
+            if (pos < out_buf.len) {
+                out_buf[pos] = '\n';
+                pos += 1;
+            }
+        }
+        return pos;
+    }
+
     /// Extract visible screen (plus up to `extra_scrollback` trailing scrollback rows on primary screen)
     /// as plain UTF-8 lines with trailing spaces and blank bottom rows trimmed (for `kaj ctl read`).
+    /// While a native child draws the pane that is its frame alone: our cells and scrollback hold
+    /// what was there before it.
     pub fn readPlainText(self: *const Pane, extra_scrollback: usize, out_buf: []u8) usize {
+        if (self.mode == .native_sgtg2) return self.readSurfaceText(out_buf);
         const cols: usize = self.cur.cols;
         const rows: usize = self.cur.rows;
         const grid = if (self.cur.alt_screen and self.alt_cells.len == self.cells.len) self.alt_cells else self.cells;
@@ -768,23 +920,7 @@ pub const Pane = struct {
                 if (start >= grid.len) break :blk &.{};
                 break :blk grid[start..@min(start + cols, grid.len)];
             };
-            var last_col: ?usize = null;
-            for (row_slice, 0..) |cell, c| {
-                if (cell.cp != 0 and cell.cp != ' ') last_col = c;
-            }
-            const end_c = last_col orelse continue;
-            for (0..end_c + 1) |c| {
-                const cell = row_slice[c];
-                if ((cell.attrs & cell_attr_spacer) != 0) continue;
-                var cp: u21 = if (cell.cp == 0) ' ' else @intCast(@min(cell.cp, 0x10FFFF));
-                if (cp >= 0xD800 and cp <= 0xDFFF) cp = ' ';
-                var u8_tmp: [4]u8 = undefined;
-                const n = std.unicode.utf8Encode(cp, &u8_tmp) catch 0;
-                if (n > 0 and pos + n <= out_buf.len) {
-                    @memcpy(out_buf[pos .. pos + n], u8_tmp[0..n]);
-                    pos += n;
-                }
-            }
+            pos += writeRowText(row_slice, cell_attr_spacer, out_buf[pos..]);
         }
         if (pos < out_buf.len and total_rows > 0) {
             out_buf[pos] = '\n';
@@ -1672,7 +1808,7 @@ pub const Pane = struct {
                         const s_fd = fds[0];
                         const w_fd = fds[1];
                         const i_fd: i32 = if (res.fd_count >= 3) fds[2] else -1;
-                        for (3..res.fd_count) |k| _ = linux.close(fds[k]);
+                        for (fds[@min(3, res.fd_count)..res.fd_count]) |fd| _ = linux.close(fd);
                         self.bindNativeSgtg2(s_fd, w_fd, i_fd) catch {
                             _ = linux.close(s_fd);
                             _ = linux.close(w_fd);

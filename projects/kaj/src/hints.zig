@@ -1,11 +1,12 @@
 //! Tiny-finger hint extractor for kaj (URLs, paths, hex hashes, varv thread ids
 //! such as T463). Returns physical
-//! pixel rects straight from an SGTG v2 slab's cell grid; desktop/bin/kaj-hints in
+//! pixel rects from the frame segel shows (vt_pane.SurfaceText); desktop/bin/kaj-hints in
 //! ~/guix labels them in segel's hint overlay (Cmd+Y) and copies the pick.
 const std = @import("std");
 const sgtg2 = @import("sgtg2");
 const limits = @import("limits.zig");
 const checkpoint = @import("checkpoint.zig");
+const SurfaceText = @import("vt_pane.zig").SurfaceText;
 
 pub const HintMatch = struct {
     row: u16 = 0,
@@ -15,7 +16,7 @@ pub const HintMatch = struct {
     y_px: f32 = 0,
     w_px: f32 = 0,
     h_px: f32 = 0,
-    /// The whole token (or id), however long; points into extractFromSlot's text_buf.
+    /// The whole token (or id), however long; points into extract's text_buf.
     text: []const u8 = "",
 };
 
@@ -66,15 +67,15 @@ pub fn threadIdEnd(cells: []const sgtg2.TermCell, i: usize) ?usize {
     return e;
 }
 
-fn cellMatch(meta: *const sgtg2.FrameMeta, r: usize, start: usize, end: usize, cw: f32, ch: f32, text: []const u8) HintMatch {
+fn cellMatch(s: *const SurfaceText, r: usize, start: usize, end: usize, text: []const u8) HintMatch {
     return .{
         .row = @intCast(r),
         .col_start = @intCast(start),
         .col_end = @intCast(end),
-        .x_px = @as(f32, @floatFromInt(meta.pad_x)) + @as(f32, @floatFromInt(start)) * cw,
-        .y_px = @as(f32, @floatFromInt(meta.pad_y)) + @as(f32, @floatFromInt(r)) * ch,
-        .w_px = @as(f32, @floatFromInt(end - start)) * cw,
-        .h_px = ch,
+        .x_px = s.x0 + @as(f32, @floatFromInt(start)) * s.cell_w,
+        .y_px = s.y0 + @as(f32, @floatFromInt(r)) * s.cell_h,
+        .w_px = @as(f32, @floatFromInt(end - start)) * s.cell_w,
+        .h_px = s.cell_h,
         .text = text,
     };
 }
@@ -104,29 +105,20 @@ fn writeMatch(w: *checkpoint.BufWriter, m: *const HintMatch, comma: bool) !void 
     try w.writeAll("\"}");
 }
 
-/// Extract hint matches + pixel rects directly from an SGTG v2 FrameSlot (zero heap alloc).
+/// Extract hint matches + pixel rects from a pane's shown frame (zero heap alloc).
 /// Each token's ASCII is mirrored into `text_buf` at its cell index, and the
 /// matches' text points there, so a token is never cut short.
-pub fn extractFromSlot(
-    slot: *const sgtg2.FrameSlot,
-    meta: *const sgtg2.FrameMeta,
-    cell_w: u16,
-    cell_h: u16,
+pub fn extract(
+    surface: *const SurfaceText,
     out: *[limits.hints_max]HintMatch,
     text_buf: *[sgtg2.MAX_CELLS]u8,
 ) usize {
-    const cw: f32 = @floatFromInt(@max(cell_w, 1));
-    const ch: f32 = @floatFromInt(@max(cell_h, 1));
-    const cols: usize = meta.cols;
-    const rows: usize = meta.rows;
-    const cell_limit = @min(@as(usize, meta.cell_count), sgtg2.MAX_CELLS);
+    const cols = surface.cols;
     var n: usize = 0;
 
-    for (0..rows) |r| {
-        const row_off = r * cols;
-        if (row_off + cols > cell_limit) break;
-        const row_cells = slot.cells[row_off .. row_off + cols];
-        const row_text = text_buf[row_off .. row_off + cols];
+    for (0..surface.rows) |r| {
+        const row_cells = surface.row(r);
+        const row_text = text_buf[r * cols ..][0..cols];
         var c: usize = 0;
         while (c < cols and n < limits.hints_max) {
             while (c < cols and !isTokenChar(row_cells[c].cp)) : (c += 1) {}
@@ -134,7 +126,7 @@ pub fn extractFromSlot(
             while (c < cols and isTokenChar(row_cells[c].cp)) : (c += 1) row_text[c] = @intCast(row_cells[c].cp);
             const tok = row_text[start..c];
             if (isHintWorthy(tok)) {
-                out[n] = cellMatch(meta, r, start, c, cw, ch, tok);
+                out[n] = cellMatch(surface, r, start, c, tok);
                 n += 1;
                 continue;
             }
@@ -143,7 +135,7 @@ pub fn extractFromSlot(
             var i = start;
             while (i < c and n < limits.hints_max) : (i += 1) {
                 const e = threadIdEnd(tok_cells, i) orelse continue;
-                out[n] = cellMatch(meta, r, i, e, cw, ch, row_text[i..e]);
+                out[n] = cellMatch(surface, r, i, e, row_text[i..e]);
                 n += 1;
                 i = e - 1;
             }

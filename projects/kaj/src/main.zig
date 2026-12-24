@@ -1202,7 +1202,8 @@ pub const Daemon = struct {
             }
             const p = self.findPane(pid) orelse return "{\"ok\":false,\"error\":\"no-pane\"}\n";
             const n = p.readPlainText(sb_lines, reply_buf);
-            return reply_buf[0..n];
+            // An empty reply would reach the caller as a daemon that hung up (NoReply).
+            return if (n == 0) "\n" else reply_buf[0..n];
         } else if (std.mem.startsWith(u8, trimmed, "hints ") or std.mem.eql(u8, trimmed, "hints")) {
             const pid: u32 = if (std.mem.startsWith(u8, trimmed, "hints "))
                 (std.fmt.parseInt(u32, std.mem.trim(u8, trimmed["hints ".len..], " \t"), 10) catch 0)
@@ -1210,11 +1211,10 @@ pub const Daemon = struct {
                 (self.activePaneId() orelse 0);
             const p = self.findPane(pid) orelse return "{\"ok\":false,\"error\":\"no-pane\"}\n";
             _ = p.publishIfDue(nowMs());
-            const sl = p.slab_ro orelse return "{\"ok\":false,\"error\":\"no-slab\"}\n";
-            const snap = sgtg2.beginRead(sl) orelse return "{\"ok\":true,\"hints\":[]}\n";
+            var surface: vt_pane.SurfaceText = undefined;
             var matches: [limits.hints_max]hints.HintMatch = undefined;
             var text_buf: [sgtg2.MAX_CELLS]u8 = undefined;
-            const n = hints.extractFromSlot(snap.slot, &snap.meta, p.cell_w, p.cell_h, &matches, &text_buf);
+            const n = if (p.readSurface(&surface)) hints.extract(&surface, &matches, &text_buf) else 0;
             return hints.writeReply(reply_buf, p.id, matches[0..n]);
         } else if (std.mem.startsWith(u8, trimmed, "pair.open ")) {
             // `pair.open <owner_id> <rows> [--] <exe> [args...]`
