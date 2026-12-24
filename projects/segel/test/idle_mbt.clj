@@ -11,8 +11,13 @@
 ;; input-idle 3 ticks, idle 5 ticks). A quarter tick before each tick ends,
 ;; each notification's last idled or resumed must say what the model's
 ;; does: the timers due by then have fired and none due later has. And
-;; within 150 ms of each instant action (a workspace change shows when its
-;; layout flips), segel's inhibited flag (core/idle-state) must be the model's.
+;; after each instant action (a workspace change shows when its layout
+;; flips), segel's inhibited flag (core/idle-state) becomes the model's.
+;;
+;; That holds only while the replay keeps the model's time. When it ran a
+;; quarter tick late somewhere (a busy machine, a slow renderer) a
+;; disagreement says nothing about segel, so the trace runs again with ticks
+;; twice as long, up to MAX-TICK-MS, where a disagreement counts either way.
 ;;
 ;;   segel --headless-eval '(load-file "test/idle_mbt.clj")'
 ;;
@@ -34,6 +39,7 @@
 (def client-bin (or (System/getenv "PRESENCE_CLIENT") "build/presence_client"))
 (def itf-dir (or (System/getenv "IDLE_ITF_DIR") "build/idle-itf"))
 (def tick-ms (parse-long (or (System/getenv "IDLE_TICK_MS") "500")))
+(def max-tick-ms (* 8 tick-ms))
 
 (alter-var-root #'defaults/spawn! (constantly (fn [& _] nil)))
 (def env {"WAYLAND_DISPLAY" (core/socket-name) "SEGEL_SOCKET" (core/ipc-path)})
@@ -107,21 +113,29 @@
 
 (defn model-idle [s] (into {} (for [[k n] (:notes s)] [k (:idle n)])))
 
-(defn sync! [c n]
-  ((:send! c) (str "sync " n))
-  (wait-line! c (str "synced " n)))
+(defn sync!
+  "Wait until client C has handled all sent to it so far, and segel's answers."
+  [c]
+  (let [n (swap! counter inc)]
+    ((:send! c) (str "sync " n))
+    (wait-line! c (str "synced " n))))
+
+;; The most the running trace was behind the model's time, in ms.
+(def lag (atom 0))
+(defn due! [t] (swap! lag max (- (now-ms) t)))
 
 (defn act! [s]
   (let [{:keys [w k]} (:mbt::nondetPicks s)]
     (case (:mbt::actionTaken s)
-      "input" ((:send! (@clients 1)) "move")
+      "input" (do ((:send! (@clients 1)) "move") (sync! (@clients 1)))
       "inhibit" ((:send! (@clients w)) "inhibit")
       "uninhibit" ((:send! (@clients w)) "uninhibit")
       "switchWs" (vm/switch-workspace! k)
       "moveWin" (vm/move-window-to-workspace! (win-id w) k)
       nil)))
 
-(defn run-trace [states]
+(defn run-trace [states tick-ms]
+  (reset! lag 0)
   (quit-all!)
   (vm/switch-workspace! 1)
   (let [c1 (spawn! 1) c2 (spawn! 2)]
@@ -129,14 +143,17 @@
     (vm/move-window-to-workspace! (win-id 2) 2)
     (vm/switch-workspace! 1)
     (patience/for-ms step! 300)
-    (sync! c2 0)
+    (sync! c2)
     (doseq [[k n] (:notes (first states))]
       ((:send! c1) (str "notify " k " " (* tick-ms (:timeout n)) " " (if (:obeys n) 1 0))))
-    (sync! c1 0)
+    (sync! c1)
     (let [t0 (now-ms)
           check (fn [s i]
                   ;; A quarter tick before the boundary after model time (:now s).
-                  (pump-until! (+ t0 (* tick-ms (inc (:now s))) (- (quot tick-ms 4))))
+                  (let [t (+ t0 (* tick-ms (inc (:now s))) (- (quot tick-ms 4)))]
+                    (pump-until! t)
+                    (sync! c1)
+                    (due! t))
                   (let [o (observed-idle) m (model-idle s)]
                     (when (not= o m) {:at i :now (:now s) :model m :observed o})))]
       (loop [i 1 prev (first states)]
@@ -151,9 +168,20 @@
                   ;; A workspace change shows once its layout flips.
                   (let [_ (patience/until step! #(= (:inhibited (core/idle-state)) (:inhibited s)))
                         st (core/idle-state)]
+                    (due! (+ t0 (* tick-ms (:now s))))
                     (if (not= (:inhibited st) (:inhibited s))
                       {:at i :now (:now s) :model-inhibited (:inhibited s) :segel st}
                       (recur (inc i) s)))))))))))
+
+(defn judge
+  "Where segel and the model part on STATES, or nil."
+  [f states]
+  (loop [tick tick-ms]
+    (let [bad (run-trace states tick)]
+      (if (and bad (>= @lag (quot tick 4)) (< tick max-tick-ms))
+        (do (println "  late" (fs/file-name f) "by" @lag "ms at tick" tick "ms, again at" (* 2 tick) (pr-str bad))
+            (recur (* 2 tick)))
+        bad))))
 
 (defn describe [states]
   (mapv (fn [s] (let [{:keys [w k]} (:mbt::nondetPicks s)]
@@ -175,7 +203,7 @@
 (def failures
   (vec (keep (fn [f]
                (let [states (read-trace f)
-                     bad (run-trace states)]
+                     bad (judge f states)]
                  (when bad
                    (println "  FAIL" (fs/file-name f) (pr-str bad))
                    (println "       actions:" (pr-str (describe states)))

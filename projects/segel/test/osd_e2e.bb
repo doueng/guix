@@ -75,7 +75,7 @@
 ;; brightnessctl -m set +N% | N%- against $FAKE_BACKLIGHT, as the real one
 ;; does against sysfs: steps of N% of max, clamped, one machine-readable line.
 (def fake-brightnessctl
-  (str "#!/usr/bin/env bb\n"
+  (str "#!/usr/bin/env snabb\n"
        "(let [d (System/getenv \"FAKE_BACKLIGHT\")\n"
        "      rd #(parse-long (clojure.string/trim (slurp (str d \"/\" %))))\n"
        "      mx (rd \"max_brightness\") cur (rd \"brightness\")\n"

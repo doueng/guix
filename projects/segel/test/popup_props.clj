@@ -194,7 +194,9 @@
 
 (defn screenshot []
   (let [path (str out-dir "/shot.ppm")]
-    (core/screenshot! path) (core/render-now!) (pump! 120)
+    (fs/delete-if-exists path)
+    (core/screenshot! path) (core/render-now!)
+    (patience/until step! #(fs/exists? path))
     (let [bs (fs/read-all-bytes path)
           [toks end] (loop [i 0 toks [] cur ""]
                        (let [ch (char (bit-and 0xff (aget bs i)))]
@@ -364,6 +366,8 @@
               ida (:id win) idb (:id (window-of @b))]
           (vm/set-layout! [:hsplit {:ratio (/ ratio 100.0)} [:win idb] [:win ida]])
           (wait-line c #"toplevel \d+ \d+" from)
+          (doseq [[id {:keys [pos]}] @placed :when (:reactive pos)]
+            (wait-line c (re-pattern (str "configure " id " .*")) from))
           (pump! 300)
           (let [win2 (window-of c)]
             (when (= (mapv win [:x :y :w :h]) (mapv win2 [:x :y :w :h])) (bad! :relayout-did-not-move win win2))

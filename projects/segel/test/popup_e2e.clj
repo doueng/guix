@@ -66,15 +66,27 @@
 (defn popup-state []
   (when-let [f (optional 'popup-state)] (f)))
 
+(defn await-lines!
+  "Pump until clients have logged, since the last recorded step, a line
+  starting with each prefix of WANT, {client [prefix ...]}: a software
+  renderer can take longer over one frame than any fixed pump."
+  [want]
+  (let [from (peek (:steps @facts))]
+    (doseq [[k prefixes] want, s prefixes]
+      (pump-until! (fn [] (some #(str/starts-with? % s) (drop (get from k 0) (lines k))))))))
+
 (defn record!
-  "Note where the logs stand after step WHAT, with the cursor, segel's popup
-  state and, when SHOT?, a screenshot."
-  [what shot?]
+  "Wait for the lines step WHAT must bring (await-lines!), then note where
+  the logs stand, with the cursor, segel's popup state and, when SHOT?, a
+  screenshot."
+  [what shot? want]
+  (await-lines! want)
   (pump! 150)
   (let [shot (when shot?
                (let [path (str out-dir "/" (name what) "-" (swap! shot-n inc) ".ppm")]
                  (core/screenshot! path)
                  (core/render-now!)
+                 (pump-until! #(fs/exists? path))
                  (pump! 150)
                  path))]
     (swap! facts update :steps conj
@@ -101,44 +113,44 @@
 (def ra (win-rect :a))
 (def rb (win-rect :b))
 (swap! facts assoc :a ra :b rb :output (core/output-size))
-(record! :setup false)
+(record! :setup false {})
 
 ;; :tap - a two-finger tap opens the menu; a left click on it picks an item.
 (move! (centre ra))
 (core/tap! 2)
-(record! :tap-open true)
+(record! :tap-open true {:a ["button 273 0" "popup_frame"]})
 (let [[x y] (core/cursor-pos)] (move! [(+ x 40) (+ y 30)]))
 (click! 272)
-(record! :tap-picked false)
+(record! :tap-picked false {:a ["menu_activate" "popup_closed"]})
 
 ;; :press - a two-finger physical press (clickfinger) held, then released; a
 ;; click on window B dismisses the menu.
 (move! (centre ra))
 (core/inject-button! 273 true)
 (pump! 120)
-(record! :press-held true)
+(record! :press-held true {:a ["popup_frame"]})
 (core/inject-button! 273 false)
-(record! :press-released true)
+(record! :press-released true {:a ["button 273 0"]})
 (move! (centre rb))
 (click! 272)
-(record! :press-dismissed false)
+(record! :press-dismissed false {:a ["popup_closed"] :b ["button 272 0"]})
 
 ;; :scroll - scroll, tap, scroll beside the menu, then focus moves to B and
 ;; the menu goes, as on sway; scrolling A after needs no Escape.
 (move! (centre ra))
 (doseq [dy [-3 -3 -3 0]] (scroll! dy))
 (core/tap! 2)
-(record! :scroll-tap-open true)
+(record! :scroll-tap-open true {:a ["popup_frame"]})
 (move! [(+ (:x ra) 20) (+ (:y ra) 20)])
 (scroll! -2)
 (scroll! 0)
-(record! :scroll-beside true)
+(record! :scroll-beside true {:a ["axis toplevel"]})
 (vm/focus! (:id rb))
-(record! :scroll-focus-away false)
+(record! :scroll-focus-away false {:a ["popup_closed"]})
 (move! (centre ra))
 (scroll! -2)
 (scroll! 0)
-(record! :scroll-after false)
+(record! :scroll-after false {:a ["axis toplevel"]})
 
 (spit (str out-dir "/facts.edn") (pr-str @facts))
 (p/destroy proc-a)

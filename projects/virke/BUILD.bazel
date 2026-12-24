@@ -3,6 +3,12 @@ load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_test", "zig_librar
 
 package(default_visibility = ["//visibility:public"])
 
+# What segel hashes into its core id.
+filegroup(
+    name = "core_srcs",
+    srcs = glob(["src/**/*.zig"]),
+)
+
 # Equivalent of b.addOptions() in projects/virke/build.zig
 write_file(
     name = "virke_sim_options_false_zig",

@@ -72,6 +72,12 @@ SNABB_RUNTIME_EXTRA = glob([
     "runtime/clj/**",
 ])
 
+# What segel hashes into its core id.
+filegroup(
+    name = "core_srcs",
+    srcs = glob(["runtime/**/*.zig"]),
+)
+
 # Full runtime library with SQLite
 zig_library(
     name = "runtime",

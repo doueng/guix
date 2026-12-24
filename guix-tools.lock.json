@@ -17,5 +17,17 @@
   "sqlite3": "/gnu/store/c3zrin1n8gk1kqnbanqaamfd4lyq0npj-sqlite-3.53.4/bin/sqlite3",
   "rg": "/gnu/store/15d2b7laykwcx5hbwwn4qpj30yk5n73d-ripgrep-15.2.0/bin/rg",
   "fd": "/gnu/store/9sv6l2qawklskl2wrgkzaib2cdfjgzii-fd-10.5.2/bin/fd",
+  "grim": "/gnu/store/4khsqkv2nna7zw5d4b414ybpy2sbab9n-grim-1.5.0/bin/grim",
+  "slurp": "/gnu/store/ifpmnx2qpxapraly45bi6py46yswv9mw-slurp-1.5.0/bin/slurp",
+  "wtype": "/gnu/store/ayj71j2l2x9dgwgfshrzry52irdfgvpv-wtype-0.5/bin/wtype",
+  "cjpeg": "/gnu/store/m0bbjgrxdqd9r39jd4xr79285vwj4rni-libjpeg-turbo-2.1.4/bin/cjpeg",
+  "pipewire": "/gnu/store/9gq8spphwym1x02yhlgqs96z608q3jm8-asahi-pipewire-1.6.8/bin/pipewire",
+  "wireplumber": "/gnu/store/yiqfmkg4rnmh9wjd5kdapp7z1m8gwaah-wireplumber-0.5.19/bin/wireplumber",
+  "dbus_daemon": "/gnu/store/wkpgp4m152wy15maf25s3iggfc4d153c-dbus-1.16.2/bin/dbus-daemon",
+  "notify_send": "/gnu/store/986sz3ncwd7qwja0lygxx5v3l9y7rh2y-libnotify-0.8.8/bin/notify-send",
+  "xkbcommon_prefix": "/gnu/store/d2j7lw344269hil8dffwmglakrihlzy5-libxkbcommon-1.13.1",
+  "font_dejavu": "/gnu/store/dqsfr6irdccj6xq700z5jhwj08fjn174-font-dejavu-2.37/share/fonts/truetype",
+  "font_jetbrains_mono": "/gnu/store/a2dkgyx5h234ccj0dadnk1i9n87vkwdj-font-jetbrains-mono-2.304/share/fonts/truetype",
+  "font_noto_emoji": "/gnu/store/6y9knril5q7sijn7pyybf8n95n7l1155-font-google-noto-emoji-2.051/share/fonts/truetype",
   "getent": "/gnu/store/0mcy4zq0dhdfawn7ffmf4pw31px47hmk-glibc-2.41/bin/getent"
 }

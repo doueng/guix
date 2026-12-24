@@ -1,3 +1,6 @@
+load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("@rules_zig//zig:toolchain.bzl", "zig_target_toolchain")
+
 package(default_visibility = ["//visibility:public"])
 
 constraint_setting(name = "libc")
@@ -64,4 +67,23 @@ platform(
         "@rules_zig//zig/platforms/abi:gnu",
         ":gnu",
     ],
+)
+
+# rules_zig's own gnu target is glibc 2.17 with /lib/ld-linux-aarch64.so.1, which Guix
+# lacks. For a binary that runs on the locked glibc: extra_toolchains of zig_configure_binary.
+zig_target_toolchain(
+    name = "guix_gnu",
+    dynamic_linker = GUIX_PATHS["getent"].removesuffix("/bin/getent") + "/lib/ld-linux-aarch64.so.1",
+    target = "aarch64-linux-gnu.2.38",
+)
+
+toolchain(
+    name = "guix_gnu_toolchain",
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+        "@rules_zig//zig/platforms/abi:gnu",
+    ],
+    toolchain = ":guix_gnu",
+    toolchain_type = "@rules_zig//zig/target:toolchain_type",
 )

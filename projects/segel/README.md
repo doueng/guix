@@ -95,7 +95,8 @@ The guide, with how it works and how it is tested: https://doueng.github.io/sege
 bench/baseline.json, palette, render, tiling, frame pacing, greeter latency and
 glass GPU time) only print a miss there, since a machine loaded by other work
 misses them; `./check.sh perf` runs every gate with them failing, by hand on a
-quiet machine.
+quiet machine. Bazel runs the end-to-end gates one per target:
+`bazel test --config=verify --test_tag_filters=e2e //projects/segel/...`.
 
 ## Licence
 

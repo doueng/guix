@@ -6,7 +6,7 @@ load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_conf
 load("//tools/malm:defs.bzl", "malm_emit", "malm_library", "malm_quint_test", "malm_verify_test")
 load("//tools/quint:defs.bzl", "quint_itf_traces", "quint_test")
 load("//tools/snabb:defs.bzl", "snabb_image_binary", "snabb_library", "snabb_test")
-load("//tools/wayland:defs.bzl", "wayland_protocol")
+load("//tools/wayland:defs.bzl", "wayland_client_binary", "wayland_protocol")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -240,10 +240,16 @@ zig_library(
     main = ":native_options_soft_zig",
 )
 
-write_file(
+# The native core's id: 16 hex digits over its sources, as build.zig's core_id_sh makes one.
+genrule(
     name = "build_info_zig",
-    out = "build_info.zig",
-    content = ['pub const core_id = "bazel-soft";'],
+    srcs = [
+        ":stage_main_zig",
+        "//projects/snabb:core_srcs",
+        "//projects/virke:core_srcs",
+    ] + SEGEL_COMMON_ZIG,
+    outs = ["build_info.zig"],
+    cmd = "printf 'pub const core_id = \"%s\";\\n' $$(cat $(SRCS) | sha256sum | cut -c1-16) > $@",
 )
 
 zig_library(
@@ -329,6 +335,23 @@ zig_configure_binary(
 snabb_image_binary(
     name = "segel_soft_release",
     raw_binary = ":segel_soft_raw_release",
+    tags = ["manual"],
+)
+
+# segel for the end-to-end gates: on glibc, as Guix ships it, since the static musl one
+# cannot dlopen the ease that gate 05c-hotswap swaps in.
+zig_configure_binary(
+    name = "segel_soft_raw_gnu",
+    actual = ":segel_soft_raw",
+    extra_toolchains = ["//platforms:guix_gnu_toolchain"],
+    mode = "release_safe",
+    target = "//platforms:aarch64_linux_gnu",
+    tags = ["manual"],
+)
+
+snabb_image_binary(
+    name = "segel_soft_gnu",
+    raw_binary = ":segel_soft_raw_gnu",
     tags = ["manual"],
 )
 
@@ -561,23 +584,38 @@ quint_itf_traces(
 # 8. Wayland protocol codegen & test helpers
 # ---------------------------------------------------------------------------
 
-wayland_protocol(
-    name = "proto_virtual_keyboard",
-    xml = "protocols/virtual-keyboard-unstable-v1.xml",
-    out_prefix = "virtual-keyboard-unstable-v1-client-protocol",
-)
+SEGEL_PROTOCOLS = {
+    "cursor_shape": ("@guix_tools//:wayland-protocols/staging/cursor-shape/cursor-shape-v1.xml", "cursor-shape-v1"),
+    "ext_foreign_toplevel_list": ("@guix_tools//:wayland-protocols/staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml", "ext-foreign-toplevel-list-v1"),
+    "ext_idle_notify": ("@guix_tools//:wayland-protocols/staging/ext-idle-notify/ext-idle-notify-v1.xml", "ext-idle-notify-v1"),
+    "fractional_scale": ("@guix_tools//:wayland-protocols/staging/fractional-scale/fractional-scale-v1.xml", "fractional-scale-v1"),
+    "idle_inhibit": ("@guix_tools//:wayland-protocols/unstable/idle-inhibit/idle-inhibit-unstable-v1.xml", "idle-inhibit-unstable-v1"),
+    "keyboard_shortcuts_inhibit": ("@guix_tools//:wayland-protocols/unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1.xml", "keyboard-shortcuts-inhibit-unstable-v1"),
+    "pointer_constraints": ("@guix_tools//:wayland-protocols/unstable/pointer-constraints/pointer-constraints-unstable-v1.xml", "pointer-constraints-unstable-v1"),
+    "pointer_gestures": ("@guix_tools//:wayland-protocols/unstable/pointer-gestures/pointer-gestures-unstable-v1.xml", "pointer-gestures-unstable-v1"),
+    "presentation_time": ("@guix_tools//:wayland-protocols/stable/presentation-time/presentation-time.xml", "presentation-time"),
+    "relative_pointer": ("@guix_tools//:wayland-protocols/unstable/relative-pointer/relative-pointer-unstable-v1.xml", "relative-pointer-unstable-v1"),
+    "viewporter": ("@guix_tools//:wayland-protocols/stable/viewporter/viewporter.xml", "viewporter"),
+    "virtual_keyboard": ("protocols/virtual-keyboard-unstable-v1.xml", "virtual-keyboard-unstable-v1"),
+    "wlr_foreign_toplevel": ("@guix_tools//:wlr-protocols/unstable/wlr-foreign-toplevel-management-unstable-v1.xml", "wlr-foreign-toplevel-management-unstable-v1"),
+    "wlr_layer_shell": ("protocols/wlr-layer-shell-unstable-v1.xml", "wlr-layer-shell-unstable-v1"),
+    "wlr_output_power": ("protocols/wlr-output-power-management-unstable-v1.xml", "wlr-output-power-management-unstable-v1"),
+    "wlr_virtual_pointer": ("@guix_tools//:wlr-protocols/unstable/wlr-virtual-pointer-unstable-v1.xml", "wlr-virtual-pointer-unstable-v1"),
+    "xdg_activation": ("@guix_tools//:wayland-protocols/staging/xdg-activation/xdg-activation-v1.xml", "xdg-activation-v1"),
+    "xdg_decoration": ("@guix_tools//:wayland-protocols/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml", "xdg-decoration-unstable-v1"),
+    "xdg_shell": ("@guix_tools//:wayland-protocols/stable/xdg-shell/xdg-shell.xml", "xdg-shell"),
+    "xdg_system_bell": ("@guix_tools//:wayland-protocols/staging/xdg-system-bell/xdg-system-bell-v1.xml", "xdg-system-bell-v1"),
+    "xdg_toplevel_tag": ("@guix_tools//:wayland-protocols/staging/xdg-toplevel-tag/xdg-toplevel-tag-v1.xml", "xdg-toplevel-tag-v1"),
+}
 
-wayland_protocol(
-    name = "proto_wlr_output_power",
-    xml = "protocols/wlr-output-power-management-unstable-v1.xml",
-    out_prefix = "wlr-output-power-management-unstable-v1-client-protocol",
-)
-
-wayland_protocol(
-    name = "proto_wlr_layer_shell",
-    xml = "protocols/wlr-layer-shell-unstable-v1.xml",
-    out_prefix = "wlr-layer-shell-unstable-v1-client-protocol",
-)
+[
+    wayland_protocol(
+        name = "proto_" + name,
+        xml = xml,
+        out_prefix = prefix + "-client-protocol",
+    )
+    for name, (xml, prefix) in SEGEL_PROTOCOLS.items()
+]
 
 zig_binary(
     name = "sgtg2_mock_inbox",
@@ -587,6 +625,125 @@ zig_binary(
         "//projects/virke:sys",
     ],
 )
+
+# The gates' test clients (test/<name>.c) and the protocols each speaks.
+SEGEL_E2E_CLIENTS = {
+    "ctl_rtt": [],
+    "gesture_client": ["xdg_shell", "pointer_gestures"],
+    "pattern_client": ["xdg_shell", "viewporter", "fractional_scale"],
+    "popup_client": ["xdg_shell"],
+    "positioner_client": ["xdg_shell", "presentation_time"],
+    "presence_client": [
+        "xdg_shell",
+        "ext_idle_notify",
+        "idle_inhibit",
+        "wlr_virtual_pointer",
+        "relative_pointer",
+        "pointer_constraints",
+        "keyboard_shortcuts_inhibit",
+        "xdg_system_bell",
+        "wlr_output_power",
+        "wlr_foreign_toplevel",
+        "ext_foreign_toplevel_list",
+        "xdg_activation",
+    ],
+    "scene_client": ["xdg_shell", "xdg_activation", "xdg_toplevel_tag"],
+    "vkbd_hold": ["virtual_keyboard"],
+    "vptr_client": ["wlr_virtual_pointer"],
+    "wl_client": ["xdg_shell", "xdg_decoration"],
+}
+
+[
+    wayland_client_binary(
+        name = name,
+        srcs = ["test/%s.c" % name],
+        protocols = [":proto_" + p for p in protocols],
+        xkbcommon = name == "vkbd_hold",
+        linkopts = ["-lm"],
+        tags = ["manual"],
+    )
+    for name, protocols in SEGEL_E2E_CLIENTS.items()
+]
+
+# ---------------------------------------------------------------------------
+# 8b. End-to-end gates: test/gates.sh, as ./check.sh runs them, on segel's software renderer
+# ---------------------------------------------------------------------------
+
+# Gates 03, 10 and 21 need no Wayland socket: section 6 runs their files.
+SEGEL_E2E_GATES = [
+    "05-headless",
+    "05b-glide",
+    "05c-tabmotion",
+    "05c-hotswap",
+    "05d-dropdown",
+    "05e-copilot",
+    "06-session-repro",
+    "07-smooth",
+    "08-aspect",
+    "09-gesture",
+    "11-tiling",
+    "12-osd",
+    "13-emoji",
+    "13b-tabbar",
+    "13c-hud",
+    "15-popup",
+    "16-layer",
+    "17-unified-mem",
+    "19-popup-props",
+    "22-greeter-e2e",
+    "23-reload",
+    "24-outputs-idle-input",
+    "27-notify-history",
+]
+
+SEGEL_E2E_TOOLS = [
+    "snabb",
+    "quint",
+    "z3",
+    "zig",
+    "grim",
+    "slurp",
+    "wtype",
+    "cjpeg",
+    "pipewire",
+    "wireplumber",
+    "dbus_daemon",
+    "notify_send",
+]
+
+# Exclusive: the gates time animations and idle ticks, which a busy machine stretches past
+# what they can see (vent v105).
+[
+    sh_test(
+        name = "segel_e2e_" + gate.replace("-", "_"),
+        srcs = ["test/gate.sh"],
+        args = [
+            gate,
+            "$(rootpath :segel_soft_gnu)",
+        ] + ["$(rootpath :%s)" % c for c in SEGEL_E2E_CLIENTS],
+        data = [
+            ":segel_soft_gnu",
+            "//projects/malm:compiler_srcs",
+        ] + [":" + c for c in SEGEL_E2E_CLIENTS] + glob([
+            "specs/quint/*.qnt",
+            "src/**",
+            "test/*.bb",
+            "test/*.clj",
+            "test/*.sh",
+        ]),
+        env = {
+            "GATE_PATH": ":".join([GUIX_PATHS[t].rpartition("/")[0] for t in SEGEL_E2E_TOOLS]),
+            "MALM": "projects/malm/bin/malm",
+            "SEGEL_EMOJI_FONT": GUIX_PATHS["font_noto_emoji"] + "/NotoColorEmoji.ttf",
+            "SEGEL_FONT": GUIX_PATHS["font_jetbrains_mono"] + "/JetBrainsMono-Regular.ttf",
+            "SEGEL_FONT_BOLD": GUIX_PATHS["font_jetbrains_mono"] + "/JetBrainsMono-Bold.ttf",
+            "SEGEL_FONT_PROSE": GUIX_PATHS["font_dejavu"] + "/DejaVuSans.ttf",
+        },
+        tags = ["e2e", "exclusive"],
+        timeout = "long",
+    )
+    for gate in SEGEL_E2E_GATES
+]
 
 # ---------------------------------------------------------------------------
 # 9. GLSL ES shader validation via glslangValidator

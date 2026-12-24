@@ -20,8 +20,12 @@
   #:use-module (gnu packages bash)
   #:use-module ((gnu packages commencement) #:select (gcc-toolchain-16))
   #:use-module (gnu packages curl)
+  #:use-module ((gnu packages fonts) #:select (font-dejavu font-google-noto-emoji font-jetbrains-mono))
   #:use-module (gnu packages freedesktop)
   #:use-module (gnu packages gl)
+  #:use-module ((gnu packages glib) #:select (dbus))
+  #:use-module ((gnu packages gnome) #:select (libnotify))
+  #:use-module ((gnu packages image) #:select (grim libjpeg-turbo slurp))
   #:use-module (gnu packages linux)
   #:use-module (gnu packages maths)
   #:use-module (gnu packages python)
@@ -30,6 +34,7 @@
   #:use-module (gnu packages ssh)
   #:use-module (gnu packages version-control)
   #:use-module (gnu packages vulkan)
+  #:use-module ((gnu packages xdisorg) #:select (libxkbcommon))
   #:use-module (gnu services)
   #:use-module (gnu services base)
   #:use-module (gnu services linux)
@@ -232,6 +237,11 @@ public SSH on port 22 for initial deploy before Tailscale is up."
       (packages (cons* bazel git jujutsu curl snabb quint z3 glslang
                        wayland wayland-protocols wlr-protocols mesa
                        zig-0.17 python sqlite-next ripgrep fd tailscale
+                       ;; What segel's end-to-end gates run on (guix-bazel-lock finds them in
+                       ;; the store, where the hourly guix gc would take them).
+                       dbus grim libjpeg-turbo libnotify libxkbcommon pipewire slurp
+                       wireplumber wtype
+                       font-dejavu font-google-noto-emoji font-jetbrains-mono
                        (operating-system-packages base)))
       (services
        (cons* (tailscale-service #:port %tailscale-port #:firewall-mode #f)

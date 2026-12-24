@@ -71,7 +71,7 @@
   (let [proc (p/process {:extra-env (merge {"FAKE_GREETD_SOCK" (str d "/greetd.sock")
                                             "FAKE_GREETD_LOG" (str d "/greetd.log")} env)
                          :out :inherit :err :inherit}
-                        "bb" (str here "/fake_greetd.bb"))]
+                        "snabb" (str here "/fake_greetd.bb"))]
     (check! (wait-until #(fs/exists? (str d "/greetd.sock"))) "fake greetd listens")
     proc))
 

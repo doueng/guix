@@ -26,6 +26,7 @@ def _guix_tools_repo_impl(rctx):
         ("wlr_protocols", "wlr-protocols"),
         ("wayland_prefix", "wayland"),
         ("mesa_prefix", "mesa"),
+        ("xkbcommon_prefix", "xkbcommon"),
     ]
     for key, dst in dirs:
         path = data.get(key)
@@ -53,6 +54,8 @@ exports_files([
     "bin/zig",
 ])
 
+exports_files(glob(["wayland-protocols/**/*.xml", "wlr-protocols/**/*.xml"]))
+
 filegroup(
     name = "wayland_protocols",
     srcs = glob(["wayland-protocols/**/*.xml"]),
@@ -66,6 +69,16 @@ filegroup(
 filegroup(
     name = "wayland_headers",
     srcs = glob(["wayland/include/**/*.h"]),
+)
+
+filegroup(
+    name = "wayland_client",
+    srcs = glob(["wayland/include/**/*.h", "wayland/lib/libwayland-client.so*"]),
+)
+
+filegroup(
+    name = "xkbcommon",
+    srcs = glob(["xkbcommon/include/**/*.h", "xkbcommon/lib/libxkbcommon.so*"]),
 )
 
 filegroup(
