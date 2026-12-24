@@ -28,7 +28,7 @@
 (def seed (parse-long (or (System/getenv "PROPS_SEED") "641")))
 
 (def drop-class "dev.engstrand.Kaj.drop")
-(def classes ["com.mitchellh.ghostty" "google-chrome" "dev.engstrand.KajPane" drop-class drop-class])
+(def classes ["foot" "google-chrome" "dev.engstrand.KajPane" drop-class drop-class])
 
 (def gen-id (gen/choose 1 8))
 

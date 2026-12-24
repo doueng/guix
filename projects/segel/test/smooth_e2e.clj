@@ -601,10 +601,10 @@
   here take 400 ms to redraw: slow motion, with the same frames in between."
   []
   (let [kb (attach-keyboard!)
-        [t1] (open-window! [] "com.mitchellh.ghostty" "tab-1" "3060a0" 400)
+        [t1] (open-window! [] "foot" "tab-1" "3060a0" 400)
         _ (pump! 200)
         t2 (atom nil)
-        _ (film! "open-split" 14 #(reset! t2 (spawn-client! "com.mitchellh.ghostty" "tab-2" "40a060" 400)))
+        _ (film! "open-split" 14 #(reset! t2 (spawn-client! "foot" "tab-2" "40a060" 400)))
         _ (pump-until! #(settled? [t1 @t2]))
         [ch] (open-window! [t1 @t2] "google-chrome" "Inbox - Chrome" "c05030" 400)
         all [t1 @t2 ch]]

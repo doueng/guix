@@ -1,5 +1,5 @@
 ;; Takes the screenshots on docs/index.html from a headless segel with real
-;; Ghostty windows. Run from the repo root after a build:
+;; foot windows. Run from the repo root after a build:
 ;;
 ;;   SHOTS_OUT=/tmp/segel-shots ./build/segel --headless-eval '(load-file "docs/shots.clj")'
 ;;
@@ -36,15 +36,13 @@
 (def terms (atom []))
 
 (defn term!
-  "Open a Ghostty window titled TITLE that runs SCRIPT in sh and stays open."
+  "Open a foot window titled TITLE that runs SCRIPT in sh and stays open."
   [title script]
   (let [n (count (vm/windows))]
     (swap! terms conj
-           (p/process ["ghostty" "--config-default-files=false"
-                       "--gtk-single-instance=false" "--window-decoration=none"
-                       "--window-padding-x=14" "--window-padding-y=10" "--resize-overlay=never"
-                       "--font-size=11" (str "--title=" title)
-                       "-e" "sh" "-c" (str script "; exec sleep 600")]
+           (p/process ["foot" "--config=/dev/null" "--override=csd.preferred=none" "--override=resize-by-cells=no"
+                       "--override=pad=14x10" "--font=monospace:size=11" (str "--title=" title)
+                       "--" "sh" "-c" (str script "; exec sleep 600")]
                       {:extra-env env :out :discard :err :discard}))
     (loop [i 0]
       (pump! 100)
@@ -94,7 +92,7 @@
                                         ["l" {:label "Focus right" :fn (constantly nil)}]]}]
                            ["s" {:label "Search scrollback" :fn (constantly nil)}]
                            ["SPC" {:label "Command Palette" :fn (constantly nil)}]]})
-            (keys/register-app-route {:class "com.mitchellh.ghostty" :chord "ALT+SPACE" :leader :demo})))
+            (keys/register-app-route {:class "foot" :chord "ALT+SPACE" :leader :demo})))
 (keys/sync-to-zig! @vm/keyreg)
 (vm/focus! a)
 (pump! 200)

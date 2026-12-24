@@ -53,8 +53,8 @@
     (p/check (p/sh "mkfifo" fifo))
     (let [term (p/process {:out (str dir "/term.out") :err :out
                            :extra-env (merge (nested-segel/env v true) {"XDG_CONFIG_HOME" (str dir "/config")})}
-                          "ghostty" "--title=spejare-typing" "--cursor-style-blink=false" "--gtk-single-instance=false"
-                          "-e" "sh" "-c" (str "exec 3>" fifo "; head -n1 >&3"))
+                          "foot" "--config=/dev/null" "--title=spejare-typing" "--override=cursor.blink=no"
+                          "--" "sh" "-c" (str "exec 3>" fifo "; head -n1 >&3"))
           reader (p/process {:out :string} "timeout" "90" "cat" fifo)]
       (try (f #(str/trimr (:out @reader)))
            (finally (p/destroy-tree term) (p/destroy-tree reader))))))

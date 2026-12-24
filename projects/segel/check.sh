@@ -121,13 +121,13 @@
 #      test/activation_mbt.clj replays specs/quint/activation.qnt's traces:
 #      focus and urgency after each focus, hover, token and activate agree.
 #  25. Liquid Glass and damage-limited redraws (test/glass_e2e.clj, T403), with
-#      real Ghostty windows: every frame of random typing, menus, cards, floats,
+#      real foot windows: every frame of random typing, menus, cards, floats,
 #      workspace switches and glass toggles equals a full redraw pixel for pixel;
 #      the glass rules (catch-all, Chrome opt-out, per-class map, never
 #      fullscreen); the wallpaper blur built once and the floating window's blur
 #      reused; the GPU budget (GL_EXT_disjoint_timer_query) and no frame when
 #      idle; the rim a light catch at the lit corner that fades along the
-#      edges, not a white outline; skipped without ghostty or wtype
+#      edges, not a white outline; skipped without foot or wtype
 #  26. Explicit sync (test/syncobj_e2e.clj, T420): a client that commits a dma-buf
 #      with a linux-drm-syncobj-v1 acquire point its GPU has not reached yet
 #      (test/syncobj_client.c) is not sampled before the point signals: segel
@@ -726,7 +726,7 @@ run_e2e_parallel() {
 
 run_e2e_parallel "${SEGEL_GATES[@]}"
 
-# Sequential exclusive-resource gates (Chrome flatpak, netem, vkms, Ghostty GPU, syncobj GPU).
+# Sequential exclusive-resource gates (Chrome flatpak, netem, vkms, foot GPU, syncobj GPU).
 echo "== 2d. Real Chrome scroll + cursor-visibility E2E (evdev injection, Google Chrome flatpak)"
 set +e
 run_in_env env SEGEL_BIN=build/segel snabb test/chrome_scroll_e2e.bb
@@ -776,7 +776,7 @@ chrome_rc=$?
 set -e
 if [ "$chrome_rc" -eq 77 ]; then echo "SKIPPED: no com.google.Chrome flatpak"; elif [ "$chrome_rc" -ne 0 ]; then exit "$chrome_rc"; fi
 
-echo "== 25. Liquid Glass and damage-limited redraws (real Ghostty, GPU budget)"
+echo "== 25. Liquid Glass and damage-limited redraws (real foot, GPU budget)"
 run_in_env env SEGEL_BIN=build/segel POPUP_CLIENT=build/popup_client ./build/segel --headless-eval '(load-file "test/glass_e2e.clj")'
 
 echo "== 26. Explicit sync: no client buffer shown before its acquire point signals (T420)"

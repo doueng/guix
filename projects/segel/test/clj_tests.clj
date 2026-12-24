@@ -63,7 +63,7 @@
       (let [st3 (-> st
                     (state/map-window {:id 5 :class "dev.engstrand.KajPane" :title "hidden-pane"})
                     (state/reconcile-kaj-tabs {:workspace 1 :tabs [1 2 3] :active 2 :tiled [4] :hidden [5] :focus 2})
-                    (state/map-window {:id 6 :class "com.mitchellh.ghostty" :title "Ghostty"}))
+                    (state/map-window {:id 6 :class "foot" :title "foot"}))
             vis3 (set (map :id (:windows (state/solve-active st3))))]
         (is (= #{2 4 6} vis3))
         (is (not (contains? vis3 5)))))))
@@ -210,9 +210,9 @@
       (is (nil? (:focused (state/unmap-window st 1))))))
   (testing "Closing a popup returns focus and the active tab to the window it opened over, not the last one mapped"
     (let [st (-> (fx/rules-state)
-                 (state/map-window {:id 1 :class "com.mitchellh.ghostty" :title "A"})
-                 (state/map-window {:id 2 :class "com.mitchellh.ghostty" :title "B"})
-                 (state/map-window {:id 3 :class "com.mitchellh.ghostty" :title "C"})
+                 (state/map-window {:id 1 :class "foot" :title "A"})
+                 (state/map-window {:id 2 :class "foot" :title "B"})
+                 (state/map-window {:id 3 :class "foot" :title "C"})
                  (state/reconcile-kaj-tabs {:workspace 1 :tabs [1 2 3] :active 1 :focus 1}))
           tree (get-in st [:ws-trees 1])
           closed (-> st
@@ -531,8 +531,8 @@
 (deftest focus-and-stacking-regressions-test
   ;; Minimal cases test/layout_props.clj shrinks these bugs to.
   (let [st (-> (fx/rules-state)
-               (state/map-window {:id 1 :class "com.mitchellh.ghostty"})
-               (state/map-window {:id 2 :class "com.mitchellh.ghostty"}))
+               (state/map-window {:id 1 :class "foot"})
+               (state/map-window {:id 2 :class "foot"}))
         shows? (fn [st id] (some #(= id (:id %)) (:windows (state/solve-active st))))]
     (testing "Closing a window returns the focus to the one focused before it"
       (let [st (-> st (state/focus-window 1) (state/map-window {:id 3 :class "foot"}) (state/unmap-window 3))]
@@ -681,7 +681,7 @@
     (let [st (-> (fx/rules-state)
                  (state/set-rule {:name "glass-all" :glass true})
                  (state/set-rule {:name "chrome-opaque" :class #"^google-chrome" :glass false})
-                 (state/map-window {:id 1 :class "com.mitchellh.ghostty" :title "kaj"})
+                 (state/map-window {:id 1 :class "foot" :title "kaj"})
                  (state/map-window {:id 2 :class "google-chrome" :title "Chrome"}))
           glass-of (fn [st] (into {} (map (juxt :id :glass)) (:windows (state/solve-active st))))]
       (is (= {1 true 2 nil} (glass-of st)))
@@ -691,7 +691,7 @@
   (let [before (-> (state/initial-state)
                    (state/map-window {:id 1 :class "google-chrome" :title "Mail"})
                    (state/map-window {:id 2 :class "google-chrome" :title "Docs"})
-                   (state/map-window {:id 3 :class "ghostty" :title "sh"})
+                   (state/map-window {:id 3 :class "foot" :title "sh"})
                    (state/move-to-workspace 2 4)
                    (state/move-to-workspace 3 6)
                    (state/switch-workspace 4))
@@ -699,12 +699,12 @@
         ws-of (fn [st] (into {} (map (fn [[id w]] [id (:ws w)])) (:windows st)))]
     (testing "a snapshot names each window's class, title, workspace and the active workspace"
       (is (= 4 (:active-ws snap)))
-      (is (= #{["google-chrome" "Mail" 1] ["google-chrome" "Docs" 4] ["ghostty" "sh" 6]}
+      (is (= #{["google-chrome" "Mail" 1] ["google-chrome" "Docs" 4] ["foot" "sh" 6]}
              (set (map (juxt :class :title :ws) (:windows snap))))))
     (testing "windows mapping again go back by class and title, whatever order they come in"
       (let [st (-> (state/initial-state)
                    (assoc :restore (:windows snap))
-                   (state/map-window {:id 10 :class "ghostty" :title "sh"})
+                   (state/map-window {:id 10 :class "foot" :title "sh"})
                    (state/map-window {:id 11 :class "google-chrome" :title "Docs"})
                    (state/map-window {:id 12 :class "google-chrome" :title "Mail"}))]
         (is (= {10 6 11 4 12 1} (ws-of st)))
@@ -715,15 +715,15 @@
                    (state/map-window {:id 10 :class "google-chrome" :title "New Tab"})
                    (state/map-window {:id 11 :class "google-chrome" :title "New Tab"})
                    (state/map-window {:id 12 :class "google-chrome" :title "New Tab"})
-                   (state/map-window {:id 13 :class "foot" :title "x"}))]
+                   (state/map-window {:id 13 :class "calc" :title "x"}))]
         (is (= {10 1 11 4 12 1 13 1} (ws-of st)))
-        (is (= ["ghostty"] (map :class (:restore st))))))
+        (is (= ["foot"] (map :class (:restore st))))))
     (testing "a restored slot wins over a rule's workspace"
       (let [st (-> (state/initial-state)
-                   (state/set-rule {:name "g" :class #"ghostty" :workspace 2})
+                   (state/set-rule {:name "g" :class #"foot" :workspace 2})
                    (assoc :restore (:windows snap))
-                   (state/map-window {:id 10 :class "ghostty" :title "sh"})
-                   (state/map-window {:id 11 :class "ghostty" :title "sh"}))]
+                   (state/map-window {:id 10 :class "foot" :title "sh"})
+                   (state/map-window {:id 11 :class "foot" :title "sh"}))]
         (is (= {10 6 11 2} (ws-of st)))))))
 
 (deftest pre-map-toplevel-tag-and-await-place-test

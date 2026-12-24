@@ -87,8 +87,8 @@ fn Keys(comptime R: type) type {
         fn key(k: *@This()) void {
             k.i +%= 1;
             const code: u32 = 16 + k.i % 30;
-            bench.keep(k.r.process("com.mitchellh.ghostty", 0, code, true, false));
-            bench.keep(k.r.process("com.mitchellh.ghostty", 0, code, false, false));
+            bench.keep(k.r.process("dev.engstrand.KajPane", 0, code, true, false));
+            bench.keep(k.r.process("dev.engstrand.KajPane", 0, code, false, false));
         }
     };
 }

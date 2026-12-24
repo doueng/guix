@@ -1,5 +1,5 @@
 ;; T403 Liquid Glass: before/after screenshots from a headless segel
-;; (2560x1600 @ 1.6) with real Ghostty windows: tiled windows, the floating
+;; (2560x1600 @ 1.6) with real foot windows: tiled windows, the floating
 ;; varv popup, a right-click menu, segel's launcher, OSD and notification
 ;; cards, a fullscreen window (never glass), and the Inbox as two panes.
 ;;   SHOTS_OUT=/tmp/glass SHOTS_WALLPAPER=wall.jpg POPUP_CLIENT=build/popup_client \
@@ -32,18 +32,17 @@
 (def terms (atom []))
 
 (defn term!
-  "Open a translucent Ghostty window titled TITLE (class CLASS) running SCRIPT."
+  "Open a translucent foot window titled TITLE (class CLASS) running SCRIPT."
   ([title script] (term! title script nil))
   ([title script klass]
    (let [n (count (vm/windows))]
      (swap! terms conj
-            (p/process (cond-> ["ghostty" "--config-default-files=false"
-                                "--gtk-single-instance=false" "--window-decoration=none"
-                                "--window-padding-x=14" "--window-padding-y=10" "--resize-overlay=never"
-                                "--background-opacity=0.55" "--background=#1e1e2e" "--foreground=#cdd6f4"
-                                "--font-size=11" (str "--title=" title)]
-                         klass (conj (str "--class=" klass))
-                         true (into ["-e" "sh" "-c" (str script "; exec sleep 600")]))
+            (p/process (cond-> ["foot" "--config=/dev/null" "--override=csd.preferred=none" "--override=resize-by-cells=no"
+                                "--override=pad=14x10" "--override=colors-dark.alpha=0.55"
+                                "--override=colors-dark.background=1e1e2e" "--override=colors-dark.foreground=cdd6f4"
+                                "--font=monospace:size=11" (str "--title=" title)]
+                         klass (conj (str "--app-id=" klass))
+                         true (into ["--" "sh" "-c" (str script "; exec sleep 600")]))
                        {:extra-env env :out :discard :err :discard}))
      (loop [i 0]
        (pump! 100)
@@ -77,7 +76,7 @@
 (when-let [wp (System/getenv "SHOTS_WALLPAPER")] (core/load-wallpaper! wp))
 ;; Glass for everything, the Chrome opt-out after it (later rules win), and the
 ;; floating varv popup as in ~/.config/segel/init.clj (matched by title here,
-;; since the stand-ins are all Ghostty).
+;; since the stand-ins are all foot).
 (vm/set-rule! {:name "glass-all" :glass true})
 (vm/set-rule! {:name "chrome-opaque" :title "^chrome stand-in" :glass false})
 (vm/set-rule! {:name "varv-popup" :title "^varv popup$" :float true :w 760 :h 300 :center true})

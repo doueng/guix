@@ -26,7 +26,7 @@
 ;; ------------------------------------------------------------------ commands
 
 (def ids (range 1 11))
-(def classes ["com.mitchellh.ghostty" "google-chrome" "jetbrains-idea" "dev.engstrand.VarvPopup" "dev.engstrand.KajPane"])
+(def classes ["foot" "google-chrome" "jetbrains-idea" "dev.engstrand.VarvPopup" "dev.engstrand.KajPane"])
 
 (def gen-id (gen/elements ids))
 (def gen-ws (gen/choose 1 10))
@@ -292,7 +292,7 @@
 ;; panes that exist, not mostly ids no window has.
 (def gen-start
   (gen/frequency [[1 (gen/return [])]
-                  [1 (gen/fmap (fn [n] (mapv #(vector :map % "com.mitchellh.ghostty" "a") (take n ids)))
+                  [1 (gen/fmap (fn [n] (mapv #(vector :map % "foot" "a") (take n ids)))
                                (gen/choose 1 (count ids)))]]))
 
 (def gen-run
@@ -473,7 +473,7 @@
 ;; Runs the properties above shrank to, each a bug fixed since: they run first,
 ;; against the invariants and every law.
 (def shrunk-runs
-  (let [term "com.mitchellh.ghostty"
+  (let [term "foot"
         maps (fn [& ids] (mapv #(vector :map % term "a") ids))]
     (into {}
           (for [[k cmds]

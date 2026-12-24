@@ -1543,7 +1543,7 @@ test "Stage 2: ipc.zig OutBuf backpressure & :overflow recovery over virke.sys S
     srv.clients[0].subscriber = true;
 
     // Blast events until OutBuf hits ipc_subscriber_out_bytes_max -> drops count rises.
-    const line = "{:event :window-focus :id 42 :app \"ghostty\" :title \"sim-burst-0123456789abcdef\"}\n";
+    const line = "{:event :window-focus :id 42 :app \"foot\" :title \"sim-burst-0123456789abcdef\"}\n";
     var i: usize = 0;
     while (i < 5000 and srv.clients[0].dropped_events == 0) : (i += 1) {
         srv.broadcastEvent(line);
@@ -1603,7 +1603,7 @@ test "Stage 2: roder.malm focus socket handles EPIPE disconnect & reconnect via 
     // Real Malm-compiled RoderClient (actor 2) writes focus updates through virke.sys!
     k.transport.active_actor = 2;
     var rc = roder_mod.RoderClient.init("/sim/roder.sock");
-    rc.pushFocus("ghostty");
+    rc.pushFocus("foot");
     try std.testing.expectEqual(@as(u64, 1), rc.pushes_ok);
     try std.testing.expectEqual(@as(u64, 0), rc.pushes_err);
 
@@ -1611,7 +1611,7 @@ test "Stage 2: roder.malm focus socket handles EPIPE disconnect & reconnect via 
     k.clock.advanceBy(5 * std.time.ns_per_ms);
     var buf: [64]u8 = undefined;
     const n1 = try k.transport.recv(acc1, &buf);
-    try std.testing.expectEqualStrings("focus ghostty\n", buf[0..n1]);
+    try std.testing.expectEqualStrings("focus foot\n", buf[0..n1]);
 
     // Simulated roder daemon crash (kills server listener -> connect fails -> pushes_err increments).
     k.transport.killActor(1);

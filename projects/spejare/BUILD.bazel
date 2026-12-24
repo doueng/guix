@@ -38,7 +38,7 @@ snabb_test(
     },
 )
 
-# The suite starts sway, ghostty and a D-Bus session from the person's Guix
+# The suite starts sway, foot and a D-Bus session from the person's Guix
 # profiles, and test-display and nested_segel.clj from desktop/. None of them
 # are Bazel inputs, so it runs in the source tree and is never cached.
 write_file(

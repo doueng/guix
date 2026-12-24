@@ -113,7 +113,7 @@ From /home/engstrand/guix:
     bazel test //projects/spejare:e2e_test            # bin/spejare on a throwaway segel
 
 `e2e_test` builds `//projects/segel` too, and needs a desktop's Guix profiles
-(sway, ghostty). It is tagged manual, so only its own name runs it.
+(sway, foot). It is tagged manual, so only its own name runs it.
 
 `bin/spejare` runs the gate at SPEJARE_GATE_BIN, else the one Bazel built, else
 build/spejare-gate. `voice --asr moonshine` runs SPEJARE_MOONSHINE_BIN, else

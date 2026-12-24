@@ -256,9 +256,9 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
                        :keys [["n" {:label "New tab" :fn new-tab!}]]}]
                  ["s" {:label "Search" :fn search!}]]})
        (keys/register-app-route
-         {:class "com.mitchellh.ghostty"
+         {:class "dev.engstrand.KajPane"
           :chord "ALT+SPACE" :leader :term})))</code></pre>
-<p>With that, Alt+Space in Ghostty opens the Terminal menu, and Alt+Space in any other app opens the Command Palette (step 10), segel's default. A route for one app always wins over the default for every app.</p>
+<p>With that, Alt+Space in Kaj opens the Terminal menu, and Alt+Space in any other app opens the Command Palette (step 10), segel's default. A route for one app always wins over the default for every app.</p>
 <p class=so><b>So:</b> a Zig router sorts every key into binds, holds, leader menus and per-app routes, and you describe all four as Clojure data.</p>
 </section>
 

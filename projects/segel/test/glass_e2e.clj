@@ -1,5 +1,5 @@
 ;; Liquid Glass and damage-limited redraws (T403), headless at 2560x1600 @ 1.6
-;; with real Ghostty windows (skipped without ghostty) and test/popup_client.c.
+;; with real foot windows (skipped without foot) and test/popup_client.c.
 ;;
 ;; 1. The damage property: from a seed, random actions (type into a window,
 ;;    move the pointer, the palette, notifications, the OSD, float toggles,
@@ -53,8 +53,8 @@
     (apply assert! ok msg)
     (when-not ok (println (apply str "over budget, not gated (./check.sh perf gates it): " msg)))))
 
-(when-not (and (fs/which "ghostty") (fs/which "wtype"))
-  (println "SKIPPED: ghostty or wtype not on PATH")
+(when-not (and (fs/which "foot") (fs/which "wtype"))
+  (println "SKIPPED: foot or wtype not on PATH")
   (System/exit 0))
 
 ;; A hermetic wallpaper with detail at every scale, so a blur that is wrong
@@ -77,17 +77,18 @@
 (def procs (atom []))
 
 (defn term!
-  "Open a translucent Ghostty titled TITLE with class KLASS; its window id."
+  "Open a translucent foot titled TITLE with class KLASS; its window id."
   [title klass]
   (let [n (count (vm/windows))]
     (swap! procs conj
-           (p/process ["ghostty" "--config-default-files=false" "--gtk-single-instance=false"
-                       "--window-decoration=none" "--resize-overlay=never" "--background-opacity=0.55"
+           (p/process ["foot" "--config=/dev/null" "--override=csd.preferred=none" "--override=resize-by-cells=no"
+                       "--override=colors-dark.alpha=0.55"
                        ;; A blinking cursor is real damage; idle must be still.
-                       "--cursor-style-blink=false"
-                       "--background=#1e1e2e" "--foreground=#cdd6f4" "--font-size=11"
-                       (str "--title=" title) (str "--class=" klass)
-                       "-e" "sh" "-c" "printf 'glass test\\n'; exec sleep 3600"]
+                       "--override=cursor.blink=no"
+                       "--override=colors-dark.background=1e1e2e" "--override=colors-dark.foreground=cdd6f4"
+                       "--font=monospace:size=11"
+                       (str "--title=" title) (str "--app-id=" klass)
+                       "--" "sh" "-c" "printf 'glass test\\n'; exec sleep 3600"]
                       {:extra-env env :out :discard :err :discard}))
     (loop [i 0]
       (pump! 100)
@@ -129,15 +130,13 @@
 (core/set-visuals! {:blur true :radius 11.0 :glass true :glass-layers true})
 (assert! (core/load-wallpaper! wallpaper) "load-wallpaper! failed")
 (vm/set-rule! {:name "glass-all" :glass true})
-;; Chrome opts out by class in init.clj; GTK will not take google-chrome as a
-;; Ghostty class, so the stand-in matches by title (segel.state's rule tests
-;; cover classes).
-(vm/set-rule! {:name "chrome-opaque" :title "^chrome stand-in" :glass false})
+;; Chrome opts out by class, as in init.clj.
+(vm/set-rule! {:name "chrome-opaque" :class "^google-chrome" :glass false})
 (vm/set-rule! {:name "popup" :class "^dev\\.engstrand\\.VarvPopup$" :float true :w 760 :h 300 :center true
                :glass {:tint-alpha 0.2 :bezel 28}})
 
-(def a (term! "term a" "com.mitchellh.ghostty"))
-(def b (term! "term b" "com.mitchellh.ghostty"))
+(def a (term! "term a" "foot"))
+(def b (term! "term b" "foot"))
 (def chrome (term! "chrome stand-in" "google-chrome"))
 (assert! (and a b chrome) "terminals did not map")
 (let [glass-of #(get-in @vm/wm [:windows % :glass])]
@@ -161,9 +160,10 @@
     (shot! "tiled-typed")
     (println "TILED TYPING" {:frames frames :repaint-px-per-frame px-per :glass-bg (d :glass-bg)})
     (assert! (zero? (d :glass-bg)) "typing rebuilt the wallpaper blur")
-    ;; Ghostty (GTK 4's GL renderer) damages its whole window each frame, and
-    ;; a frame repaints one box around what its buffer missed (2-3 frames), so
-    ;; a typing frame repaints about that window, not the screen.
+    ;; foot damages only the cells it drew, but segel's native adapter damages
+    ;; a committing window's whole slot, and a frame repaints one box around
+    ;; what its buffer missed (2-3 frames), so a typing frame repaints about
+    ;; that window, not the screen.
     (assert! (< px-per (* 0.8 2560 1600)) "a typing frame repainted " px-per " px, near the whole screen")))
 (assert! (<= 1 (:glass-bg (vm/perf)) 3) "wallpaper blur built " (:glass-bg (vm/perf)) " times")
 
@@ -180,10 +180,9 @@
     (assert! (>= (d :glass-reused) (* 3 (d :glass-live))) "typing in the floating glass window rebuilt its blur "
              (d :glass-live) " times and reused it " (d :glass-reused))))
 
-;; Idle: segel draws no frame without a cause. Ghostty redraws its windows
-;; on its own every ~600 ms (WAYLAND_DEBUG shows nothing from segel before
-;; those commits), and segel must draw them, so the gate is that frames never
-;; outnumber the clients' damaging commits.
+;; Idle: segel draws no frame without a cause. foot commits nothing while
+;; idle, but a client may still redraw on its own and segel must draw that, so
+;; the gate is that frames never outnumber the clients' damaging commits.
 (pump! 3000)
 (let [p0 (vm/perf)]
   (pump! 3000)
@@ -192,8 +191,8 @@
     (assert! (<= frames commits) "idle segel drew " frames " frames for " commits " client commits")))
 
 ;; Four tiled glass windows and the floating one, typed into at 60 Hz.
-(def c (term! "term c" "com.mitchellh.ghostty"))
-(def d (term! "term d" "com.mitchellh.ghostty"))
+(def c (term! "term c" "foot"))
+(def d (term! "term d" "foot"))
 (defn typing-gpu
   "GPU time while typing into windows WS in turn, glass ON? or off."
   [on? ws]
@@ -224,7 +223,7 @@
 ;; Gated: typing into the four tiled glass windows (the popup is a passing
 ;; thing, and typing into it reuses its blur). Printed: typing while the
 ;; popup floats over the windows typed into, which rebuilds its blur on
-;; every frame (Ghostty damages its whole window per keystroke).
+;; every frame (each commit damages its window's whole slot).
 (vm/focus! pop)
 (vm/move-to-workspace! 3)
 (pump! 500)
