@@ -533,10 +533,10 @@ guix shell -C --network -F …        # container, with network, FHS layout</cod
   (port 2222) (user "offload")
   (host-key "ssh-ed25519 …")
   (private-key "/etc/guix/offload/id_ed25519")
-  (parallel-builds 1)
-  (overload-threshold 0.8))</code></pre>
+  (parallel-builds 2)
+  (overload-threshold #f))</code></pre>
 <ol>
-<li>The daemon needs to build a derivation. The hook picks a machine whose <code>systems</code> match and whose load is under the threshold.</li>
+<li>The daemon needs to build a derivation. The hook picks a machine whose <code>systems</code> match and which has a build slot free. <code>#f</code> turns the load check off.</li>
 <li>It opens SSH as <code>offload</code> and copies over the .drv and any inputs the builder lacks. The builder imports them only because they are signed by the laptop's key, which is in the builder's ACL (<code>laptop-signing.pub</code> in builder.scm).</li>
 <li>The builder's own daemon runs the build in its sandbox.</li>
 <li>The output comes back signed by the builder's key, which is in the laptop's ACL. The laptop's daemon registers it as if it had built it.</li>
