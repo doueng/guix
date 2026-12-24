@@ -68,7 +68,7 @@ build:builder --remote_cache=grpc://127.0.0.1:9092
 build:builder --disk_cache=
 build:builder --remote_download_outputs=minimal
 build:builder --jobs=4
-test:builder --test_tag_filters=-perf,-apple-m1
+test:builder --keep_going
 
 # Optional private overrides (e.g. disabling remote cache or changing host).
 try-import %workspace%/local/bazelrc
@@ -89,3 +89,9 @@ test:fast --test_tag_filters=-slow,-e2e,-perf,-quint-tlc
 test:verify --test_tag_filters=-perf
 test:slow --test_tag_filters=slow
 test:perf --test_tag_filters=perf --nocache_test_results --jobs=1
+
+# builder-ci runs builder-<tier>. The last --test_tag_filters wins, so each repeats
+# its tier's filter to add -apple-m1: the builder's Neoverse N1 lacks those instructions.
+test:builder-fast --config=builder --config=fast --test_tag_filters=-slow,-e2e,-perf,-quint-tlc,-apple-m1
+test:builder-verify --config=builder --config=verify --test_tag_filters=-perf,-apple-m1
+test:builder-slow --config=builder --config=slow --test_tag_filters=slow,-apple-m1

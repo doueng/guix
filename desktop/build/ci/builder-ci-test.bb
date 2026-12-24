@@ -2,9 +2,12 @@
 ;; Tests for desktop/lib/builder_ci.clj:
 ;;   1. Bazel test summary parsing (passed, cached, failed, timeout, elapsed)
 ;;   2. Skip-if-unchanged invariant, alert-line, ok-line, doctor-item, cache formatting
+;;   3. The real worker gives Bazel a private, writable /tmp under the same user (an OS contract)
 (ns builder-ci-test
   (:require [babashka.classpath :as classpath]
             [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.edn :as edn]
             [clojure.string :as str]
             [clojure.test :refer [deftest is run-tests testing]])
   (:import [java.time Instant]))
@@ -80,6 +83,46 @@
     (is (str/includes? s "10.00 GB"))
     (is (str/includes? s "420 items"))
     (is (str/includes? s "3.0x zstd"))))
+
+(def stand-in-bazel
+  "Records what a Bazel run sees, then leaves the litter that broke later runs: a
+  fixed-name cache and a directory without write permission."
+  "#!/usr/bin/env bash
+[ \"$1\" = test ] || exit 0
+printf '{:uid %s :gid %s :tmp %s :args \"%s\"}' \"$(id -u)\" \"$(id -g)\" \"$(ls -A /tmp | wc -l)\" \"$*\" > \"$SEEN\"
+mkdir -p /tmp/zig-cache/locked && touch /tmp/zig-cache/locked/f && chmod 500 /tmp/zig-cache/locked
+")
+
+(deftest worker-runs-bazel-in-its-own-empty-tmp
+  ;; Not under /tmp: the worker mounts over it, and this Bazel must stay reachable.
+  (let [root (str (fs/create-temp-dir {:dir "/var/tmp" :prefix "builder-ci-test"}))
+        src (str root "/src")
+        seen (str root "/seen.edn")
+        bazel (str root "/bazel")
+        marker (str (fs/create-temp-file {:dir "/tmp" :prefix "builder-ci-test-another-users-file"}))
+        id (fn [flag] (parse-long (str/trim (:out (p/shell {:out :string} "id" flag)))))
+        git (fn [& args] (apply p/shell {:out :string :err :string} "git" "-c" "user.email=t@t" "-c" "user.name=t" args))]
+    (try
+      (spit bazel stand-in-bazel)
+      (fs/set-posix-file-permissions bazel "rwx------")
+      (git "init" "-q" src)
+      (git "-C" src "commit" "-q" "--allow-empty" "-m" "one")
+      ;; The second run starts from the first one's litter.
+      (dotimes [n 2]
+        (fs/delete-if-exists seen)
+        (let [{:keys [exit out err]} (p/shell {:continue true :out :string :err :string :extra-env {"SEEN" seen}}
+                                              "snabb" (str repo "/desktop/bin/builder-ci") "worker" "--rev" "HEAD"
+                                              "--state" (str root "/state") "--git-dir" (str src "/.git")
+                                              "--bazel" bazel "--config" "fast")]
+          (is (zero? exit) (str "run " n ": " out err))
+          (is (= {:uid (id "-u") :gid (id "-g") :tmp 0 :args "test --config=builder-fast //..."}
+                 (edn/read-string (slurp seen)))
+              (str "run " n))))
+      (is (fs/exists? marker) "the shared /tmp is left alone")
+      (finally
+        (fs/delete-if-exists marker)
+        (p/shell "chmod" "-R" "u+rwX" root)
+        (fs/delete-tree root)))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

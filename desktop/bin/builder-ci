@@ -171,6 +171,29 @@
                "refs/heads/prebuild^{commit}")]
     (out {} "git" (str "--git-dir=" git-dir) "rev-parse" "--verify" spec)))
 
+(def ^:private private-tmp-script
+  "Run by bash with TMP UID GID, then the command: TMP is mounted over /tmp in a
+  mount namespace of the command's own, and the command keeps its uid and gid."
+  "set -e
+tmp=\"$1\"; uid=\"$2\"; gid=\"$3\"; shift 3
+mount --bind \"$tmp\" /tmp
+exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
+
+(defn- in-private-tmp
+  "ARGV with the empty directory TMP as its /tmp. Zig's cache and several tests use
+  fixed names under /tmp, and those belong to whoever ran Bazel here by hand first.
+  Setting TMPDIR or another cache path instead would change the action keys, so CI
+  would share no cache hits with the laptop."
+  [tmp argv]
+  ;; rm needs write permission on each directory, and tests leave read-only ones.
+  (when (fs/exists? tmp)
+    (p/shell {:continue true :err :discard} "chmod" "-R" "u+rwX" tmp)
+    (p/shell "rm" "-rf" tmp))
+  (fs/create-dirs tmp)
+  (into ["unshare" "--map-root-user" "--mount" "/run/current-system/profile/bin/bash" "--norc" "-c"
+         private-tmp-script "private-tmp" tmp (out {} "id" "-u") (out {} "id" "-g")]
+        argv))
+
 (defn- cmd-worker [{:keys [state git-dir rev config targets only-if-changed? trigger bazel profile]}]
   (let [state (or state default-builder-state)
         git-dir (or git-dir (str state "/guix.git"))
@@ -224,7 +247,8 @@
                       (apply p/shell {:dir work} args))))
                 (spit log (str "=== builder-ci " short " (" cfg " " (str/join " " tgts) ") started " started " ===\n"))
                 ;; --norc: under sshd, bash -c sources the system bashrc, which resets PATH.
-                (let [bazel-args (into [bazel-bin "test" "--config=builder" (str "--config=" cfg)] tgts)
+                (let [bazel-args (in-private-tmp (str ci-dir "/tmp")
+                                                 (into [bazel-bin "test" (str "--config=builder-" cfg)] tgts))
                       rc (try
                            (let [res (apply p/shell {:dir work :continue true
                                                      :extra-env {"BUILDER_CI_LOG" log}

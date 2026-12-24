@@ -31,7 +31,7 @@
                  :shim-push (:exit (sh \"git -C " clone " push -q origin HEAD:refs/heads/viashim\"))
                  :abs-push (:exit (sh \"" abs-git " -C " clone " push -q origin HEAD:refs/heads/probe\"))
                  :biogate (fs/exists? \"/run/biogate/req.sock\")
-                 :run-user (count (fs/list-dir \"/run/user/" uid "\"))
+                 :run-user (count (when (fs/exists? \"/run/user/" uid "\") (fs/list-dir \"/run/user/" uid "\")))
                  :tmp (mapv str (fs/list-dir \"/tmp\"))
                  :done (super-done!)})))")]
     (git "init" "-q" "--bare" remote)

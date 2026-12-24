@@ -309,6 +309,8 @@ VARV_LARGE_TESTS = [
     "heavy_slots_property_test",
     "host_test",
     "session_test",
+    # 236 s alone on guix-builder, and over the default 300 s beside other tests.
+    "sim_test",
     "workflow_test",
 ]
 

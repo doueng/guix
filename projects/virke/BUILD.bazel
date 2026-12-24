@@ -207,6 +207,8 @@ zig_test(
 
 zig_test(
     name = "facts_dst_test",
+    # Its Debug run takes 727 s alone on guix-builder, near the 900 s of "long".
+    timeout = "eternal",
     main = "test/facts_dst_test.zig",
     deps = [":facts", ":sys", ":sim"],
     tags = ["slow", "dst"],
