@@ -187,7 +187,7 @@
 
 (def ^:private read-lines-chars
   "How much read-lines prints, under half the session's output cap so two batched calls never spill."
-  7000)
+  3800)
 
 (defn read-lines
   "Print N lines of PATH from line START, numbered, under a header with the file's line count. It stops early

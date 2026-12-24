@@ -152,17 +152,20 @@
 (defn open!
   "The Worker's session in the host: a varv session on the
   Worker's conversation in its jj workspace, with its token and wf run in the
-  session's environment, named after the thread, and its MODEL, when it has
-  one, as VARV_MODEL. Returns the session's name."
-  [{:keys [workspace thread title conversation token wf-run model]}]
-  (host/call! :open
-              {:conversation conversation :dir workspace :title (str thread " " title)
-               :env (cond-> {"VARV_SUPER_TOKEN" token "WF_RUN" wf-run "VARV_ROLE" "worker"
-                             "ZIG_GLOBAL_CACHE_DIR" (or (sysenv/getenv "ZIG_GLOBAL_CACHE_DIR")
-                                                        (str (fs/path (or (sysenv/getenv "XDG_CACHE_HOME")
-                                                                          (fs/path (fs/home) ".cache"))
-                                                                      "zig")))}
-                      model (assoc "VARV_MODEL" model))}))
+  session's environment, named after the thread, its MODEL as VARV_MODEL, and
+  low effort for :quick/:investigation workflows unless EFFORT overrides it.
+  Returns the session's name."
+  [{:keys [workspace thread title conversation token wf-run model workflow effort]}]
+  (let [eff (or effort (when (#{:investigation :quick} (some-> workflow keyword)) "low"))]
+    (host/call! :open
+                {:conversation conversation :dir workspace :title (str thread " " title)
+                 :env (cond-> {"VARV_SUPER_TOKEN" token "WF_RUN" wf-run "VARV_ROLE" "worker"
+                               "ZIG_GLOBAL_CACHE_DIR" (or (sysenv/getenv "ZIG_GLOBAL_CACHE_DIR")
+                                                          (str (fs/path (or (sysenv/getenv "XDG_CACHE_HOME")
+                                                                            (fs/path (fs/home) ".cache"))
+                                                                        "zig")))}
+                        model (assoc "VARV_MODEL" model)
+                        eff (assoc "VARV_EFFORT" (name eff)))})))
 
 (defn release!
   "Move the live session of CONVERSATION out of its workspace into DIR,
@@ -187,6 +190,7 @@
     ;; cleanup now, and no session opens for it.
     (when (= :starting (get-in @state [:workers (:id w) :state]))
       (let [buffer (open! {:repo (:repo w) :workspace workspace :thread (:thread w) :title (:title t) :model (:model w)
+                           :workflow (:workflow w) :effort (:effort w)
                            :conversation (fs/file-name conversation) :token token :wf-run wf-run})]
         (when (= :starting (get-in @state [:workers (:id w) :state]))
           (let [wf-brief (try (str/trim (workflow/format-status (workflow/status wf-run)))
@@ -259,11 +263,11 @@
     (merge used listed)))
 
 (defn- quick-workflow-model
-  "Policy's :quick-model when WORKFLOW is a read-only :investigation and that
-  model is allowed by :worker-models, so research audits do not spend top-tier
-  quota while :quick still lets medium follow-ups keep the default model."
+  "Policy's :quick-model when WORKFLOW is :investigation or :quick and that
+  model is allowed by :worker-models, so read-only research and small scoped
+  fixes use Sonnet instead of burning top-tier Opus quota."
   [pol workflow]
-  (when (and (= :investigation (some-> workflow keyword))
+  (when (and (#{:investigation :quick} (some-> workflow keyword))
              (:quick-model pol)
              (some #{(:quick-model pol)} (:worker-models pol)))
     (:quick-model pol)))

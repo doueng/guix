@@ -197,16 +197,17 @@
    :tool-description "Evaluate Clojure in the persistent babashka REPL. Returns printed output and the last value."
    :effort "medium"
    :deadline-ms 120000
-   :max-output-chars 16000
-   :rollover-at-tokens 200000
+   :max-output-chars 8000
+   :rollover-at-tokens 140000
    ;; When idle past :cold-wake-minutes with at least :cold-wake-tokens in context,
    ;; start a continuation instead of rewriting a cold 1-hour prompt cache at 2x.
    :cold-wake-minutes 55
    :cold-wake-tokens 60000
    ;; Read when the REPL (re)starts, so a change applies from the next restart.
    :repl-heap "256m"
-   ;; Claude Code ends after this long without a turn and resumes on the next.
-   :claude-idle-ms 600000})
+   ;; Keep Claude Code alive across the 1-hour prompt cache window (aligned with
+   ;; :cold-wake-minutes) so idle waits on job-yield! do not restart mid-TTL.
+   :claude-idle-ms 3300000})
 
 (def ^:private checks
   {:system [string? "a string"]

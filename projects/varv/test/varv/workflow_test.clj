@@ -254,9 +254,28 @@
 
 (deftest review-model-matches-fable-workers
   (is (= wf/default-review-model (wf/review-model nil)))
+  (is (= wf/sonnet-review-model (wf/review-model nil {:small-low-risk? true})))
   (is (= "claude/sonnet" (wf/review-model "claude/sonnet")))
-  (with-redefs [varv.sysenv/getenv (fn [k] (when (= "VARV_MODEL" k) "claude/claude-fable-5-2"))]
-    (is (= "claude/claude-fable-5-2" (wf/review-model nil)))))
+  (with-redefs [varv.sysenv/getenv (fn [k] (when (= "VARV_MODEL" k) "claude/claude-fable-5-2"))] ; test-hygiene: ok, tests env-var precedence seam
+    (is (= "claude/claude-fable-5-2" (wf/review-model nil)))
+    (is (= "claude/claude-fable-5-2" (wf/review-model nil {:small-low-risk? true})))))
+
+(deftest small-low-risk-diff-boundary-cases
+  (let [small-diff "--- a/src/foo.clj\n+++ b/src/foo.clj\n@@ -1 +1 @@\n-a\n+b\n"
+        big-diff (str "--- a/src/foo.clj\n+++ b/src/foo.clj\n"
+                      (apply str (repeat 150 "+line\n")))
+        malm-diff "--- a/malm/core.malm\n+++ b/malm/core.malm\n-a\n+b\n"
+        policy-diff "--- a/desktop/configs/varv/policy.edn\n+++ b/desktop/configs/varv/policy.edn\n-a\n+b\n"
+        ev (str (fs/create-temp-dir {:prefix "wf-shape"}))]
+    (try
+      (is (true? (wf/small-low-risk-diff? [["repo diff" small-diff]] ev)))
+      (is (false? (wf/small-low-risk-diff? [["repo diff" ""]] ev)))
+      (is (false? (wf/small-low-risk-diff? [["repo diff" big-diff]] ev)))
+      (is (false? (wf/small-low-risk-diff? [["repo diff" malm-diff]] ev)))
+      (is (false? (wf/small-low-risk-diff? [["repo diff" policy-diff]] ev)))
+      (spit (str (fs/path ev "shape.md")) "boundary")
+      (is (false? (wf/small-low-risk-diff? [["repo diff" small-diff]] ev)))
+      (finally (fs/delete-tree ev)))))
 
 (deftest shipped-workflows-are-valid
   (doseq [w shipped]

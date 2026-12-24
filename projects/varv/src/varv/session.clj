@@ -11,6 +11,7 @@
             [varv.limits :as limits]
             [varv.repl :as repl]
             [varv.runs :as runs]
+            [varv.sysenv :as sysenv]
             [varv.transcript :as transcript]
             [varv.usage :as usage]
             [varv.wake :as wake]
@@ -56,11 +57,12 @@
   MAKE-ENGINE builds, and EMIT receives every event. A SANDBOX? session, the super-agent's Router, evaluates in
   varv.super.sandbox instead of the REPL's own namespace and keeps no checkpoint. The REPL keeps its port file in DIR even after /resume
   moves the transcript, so a front end finds it under the id it started with."
-  [{:keys [dir init cwd model make-engine emit notes env sandbox?]}]
+  [{:keys [dir init cwd model make-engine emit notes env sandbox? effort]}]
   (let [messages (transcript/load-messages dir)
         {:keys [input at-ms]} (when (seq messages) (runs/last-llm dir))
         chain-teq (if (seq messages) (runs/chain-teq dir) 0.0)]
     (atom {:dir dir :repl-dir dir :init init :cwd (or cwd (str (fs/cwd))) :env env :sandbox? (boolean sandbox?)
+           :effort effort
            :model model :make-engine make-engine :engine (make-engine model)
            :emit (or emit (fn [_])) :notes (vec notes)
            :messages messages
@@ -344,13 +346,18 @@
 
 (defn system-prompt!
   "Refresh the manifest and return the system prompt, noting invalid entries.
-  Fable models default to high effort unless the manifest sets :effort explicitly."
+  Session :effort or VARV_EFFORT overrides the default effort when the manifest
+  does not set :effort explicitly; Fable models otherwise default to high."
   [s]
   (let [{:keys [manifest explicit problems]} (repl/manifest (:repl @s))
-        manifest (if (and (not (contains? explicit :effort))
-                          (some-> (:model @s) str (str/includes? "fable")))
+        override-effort (when-not (contains? explicit :effort)
+                          (or (:effort @s) (not-empty (sysenv/getenv "VARV_EFFORT"))))
+        manifest (cond
+                   override-effort (assoc manifest :effort override-effort)
+                   (and (not (contains? explicit :effort))
+                        (some-> (:model @s) str (str/includes? "fable")))
                    (assoc manifest :effort "high")
-                   manifest)
+                   :else manifest)
         _ (swap! s assoc :manifest manifest)
         system (cond-> (:system manifest)
                  (seq problems) (str "\n\n[varv] varv.env/manifest is invalid, so these defaults apply:\n"

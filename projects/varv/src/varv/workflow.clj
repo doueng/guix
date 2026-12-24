@@ -610,16 +610,55 @@
   rejected, and the agents doing the work include Opus and Fable."
   models/opus)
 
+(def sonnet-review-model
+  "Cheaper reviewer for small, low-risk diffs with no formal specs, security
+  surfaces, or cross-boundary shape.md contracts."
+  "claude/claude-sonnet-5-5")
+
+(def ^:private high-risk-review-path-re
+  #"(?i)(\.malm$|\.qnt$|policy\.edn$|biogate|sandbox|auth|security|MODULE\.bazel$)")
+
+(defn small-low-risk-diff?
+  "Whether SOURCES (list of [name git-diff] pairs) and optional EV-DIR represent
+  a small (< 150 changed lines), low-risk diff eligible for Sonnet review:
+  non-empty, no high-risk paths (Malm/Quint/policy/biogate/sandbox/auth/Bazel),
+  and no boundary-crossing shape.md in EV-DIR."
+  ([sources] (small-low-risk-diff? sources nil))
+  ([sources ev-dir]
+   (if (and ev-dir (fs/regular-file? (fs/path ev-dir "shape.md")))
+     false
+     (let [{:keys [changed risky?]}
+           (reduce
+            (fn [acc [_ diff]]
+              (reduce
+               (fn [{:keys [changed risky?] :as st} line]
+                 (cond
+                   (or (str/starts-with? line "+++ b/") (str/starts-with? line "--- a/"))
+                   (let [p (subs line 6)]
+                     (cond-> st (re-find high-risk-review-path-re p) (assoc :risky? true)))
+                   (or (str/starts-with? line "+++ ") (str/starts-with? line "--- "))
+                   st
+                   (or (str/starts-with? line "+") (str/starts-with? line "-"))
+                   (assoc st :changed (inc changed))
+                   :else st))
+               acc (str/split-lines (str diff))))
+            {:changed 0 :risky? false}
+            sources)]
+       (and (pos? changed) (< changed 150) (not risky?))))))
+
 (defn review-model
   "The model `wf review` runs on: explicit MODEL, else WF_REVIEW_MODEL, else
   VARV_MODEL when the Worker itself runs on a Fable model (so a Fable Worker is
-  not reviewed by a weaker Opus), else default-review-model."
-  [model]
-  (or model
-      (sysenv/getenv "WF_REVIEW_MODEL")
-      (let [wm (sysenv/getenv "VARV_MODEL")]
-        (when (and wm (str/includes? wm "fable")) wm))
-      default-review-model))
+  not reviewed by a weaker Opus), else sonnet-review-model when :small-low-risk?
+  holds, else default-review-model."
+  ([model] (review-model model nil))
+  ([model {:keys [small-low-risk?]}]
+   (or model
+       (sysenv/getenv "WF_REVIEW_MODEL")
+       (let [wm (sysenv/getenv "VARV_MODEL")]
+         (when (and wm (str/includes? wm "fable")) wm))
+       (when small-low-risk? sonnet-review-model)
+       default-review-model)))
 
 (def ^:private verdict-nudges
   "Follow-ups asking for the missing VERDICT line. A turn that ends in text is a report, not always the end of the work."
@@ -716,8 +755,10 @@
                                  " rule(s) a reviewer would fail it for. Fix them and run wf review again.\n\n" report)
                             {:findings findings})))
         dir (str (run-dir id) "/reviews/" (name phase) "-" visit "-" (System/currentTimeMillis))
+        rereview (re-review-note (:verdicts st) phase)
+        small? (small-low-risk-diff? sources (evidence-dir id))
         brief (str "You are an independent reviewer. Judge one claim. Do not change any files.\n\n"
-                   (re-review-note (:verdicts st) phase)
+                   rereview
                    "Criteria: " (:criteria gate) "\n"
                    "Task: " (:task st) "\n"
                    "Repo: " (:cwd st) "\n"
@@ -730,9 +771,10 @@
                    "Fail only for a blocking problem you can show: a command you ran and its output, or a quoted line of the evidence or the repo that breaks the criteria. Mention non-blocking nits or suggestions without failing the review. "
                    "Finish with one line, VERDICT: pass or VERDICT: fail, then a short reason that names that proof."
                    (review-packet (:cwd st) (evidence-dir id)))
-        s (session/new-session {:dir dir :init nil :cwd (:cwd st)
-                                :model (review-model model)
-                                :make-engine models/engine :emit (fn [_])})]
+        s (session/new-session (cond-> {:dir dir :init nil :cwd (:cwd st)
+                                        :model (review-model model {:small-low-risk? small?})
+                                        :make-engine models/engine :emit (fn [_])}
+                                 rereview (assoc :effort "low")))]
     (try
       (session/start-repl! s)
       (session/prompt! s brief)

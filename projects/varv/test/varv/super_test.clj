@@ -691,7 +691,7 @@
       (call dir {:command :start-worker! :args {:thread "T4" :workflow :investigation :brief "b" :repo repo :model "claude/claude-fable-5-2"}})
       (is (= "claude/claude-sonnet-5-5" (get-in @(:state c) [:workers "W1" :model])))
       (is (nil? (get-in @(:state c) [:workers "W2" :model])))
-      (is (nil? (get-in @(:state c) [:workers "W3" :model])))
+      (is (= "claude/claude-sonnet-5-5" (get-in @(:state c) [:workers "W3" :model])))
       (is (= "claude/claude-fable-5-2" (get-in @(:state c) [:workers "W4" :model]))))))
 
 (deftest two-workers-get-their-own-jj-workspaces-and-the-main-checkout-is-untouched
@@ -1170,7 +1170,7 @@
               r (:ok resp)
               w2 (get-in @(:state c) [:workers (:id r)])]
           (is (= :quick (:workflow w2)))
-          (is (nil? (:model w2))))
+          (is (= "claude/claude-sonnet-5-5" (:model w2))))
         (let [resp (call dir {:command :accept-followups! :args {:ids ["f3"]}})
               _ (is (:ok resp) (pr-str resp))
               r (:ok resp)

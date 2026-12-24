@@ -84,9 +84,9 @@
         (is (str/includes? changed "-{:a 1}\n+{:a 2}") changed)
         (is (str/starts-with? refused "Refusing to write w/d/new.edn") refused))
       (let [printed (:out (repl/eval! conn "(do (spit \"long.txt\" (apply str (repeat 300 (str (apply str (repeat 99 \"x\")) \"\\n\")))) (read-lines \"long.txt\"))" 10000))]
-        (is (< (count printed) 7200) "read-lines stays under the output cap")
-        (is (str/includes? printed "showing lines 1-66)") printed)
-        (is (str/ends-with? (str/trim printed) "next: (read-lines \"long.txt\" 67)") printed))
+        (is (< (count printed) 4000) "read-lines stays under the output cap")
+        (is (str/includes? printed "showing lines 1-36)") printed)
+        (is (str/ends-with? (str/trim printed) "next: (read-lines \"long.txt\" 37)") printed))
       (is (= {:value [true "0\n" "look needs existing png paths; not found: nil, \"missing.png\""]}
              (repl/call conn "[(:done? (job-wait (job \"true\") {:ms 10000 :lines 1}))
                                (with-out-str ($ \"echo $?\"))
