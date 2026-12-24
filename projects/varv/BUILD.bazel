@@ -4,33 +4,218 @@ load("//tools/snabb:defs.bzl", "snabb_library", "snabb_test")
 
 package(default_visibility = ["//visibility:public"])
 
+# src/ as layers, each depending only on layers above it, so an edit reruns only
+# the tests that can load it. A layer names the namespaces its own files
+# require. Three references point down the list and are left out, because as
+# deps they would be cycles: varv.super.client starts the server (varv.super),
+# varv.super serves varv.web, and varv.session evaluates in varv.super.sandbox,
+# all through requiring-resolve. A test that takes such a path lists the lower
+# layer itself.
+VARV_LAYERS = {
+    "varv_sysenv": (
+        ["src/varv/sysenv.clj"],
+        [],
+    ),
+    # The super-agent's state machine and its store.
+    "varv_model": (
+        [
+            "src/varv/limits.clj",
+            "src/varv/sqlite.clj",
+            "src/varv/super/lock.clj",
+            "src/varv/super/model.clj",
+            "src/varv/super/store.clj",
+            "src/varv/super/vents.clj",
+            "src/varv/super/verbs.clj",
+        ],
+        [],
+    ),
+    # What the web client and the terminal share: pure text and grid handling.
+    "varv_render": (
+        ["src/varv/kaj.clj"] + glob(["src/varv/web/*.cljc"]),
+        [],
+    ),
+    "varv_check_cache": (
+        ["src/varv/check_cache.clj"],
+        [],
+    ),
+    "varv_base": (
+        [
+            "src/varv/biogate.clj",
+            "src/varv/conversation.clj",
+            "src/varv/delimiters.clj",
+            "src/varv/explainer.clj",
+            "src/varv/facts.clj",
+            "src/varv/heavy.clj",
+            "src/varv/runs.clj",
+            "src/varv/super/final.clj",
+            "src/varv/super/process.clj",
+            "src/varv/transcript.clj",
+            "src/varv/wake.clj",
+        ],
+        [":varv_sysenv"],
+    ),
+    "varv_workspace": (
+        [
+            "src/varv/super/merge_train.clj",
+            "src/varv/super/workspace.clj",
+        ],
+        [":varv_base"],
+    ),
+    "varv_notify": (
+        [
+            "src/varv/super/frontend.clj",
+            "src/varv/super/notify.clj",
+            "src/varv/super/sessions.clj",
+        ],
+        [
+            ":varv_base",
+            ":varv_model",
+        ],
+    ),
+    # A model session: its REPL, its inbox and the model providers.
+    "varv_session": (
+        [
+            "src/varv/auth.clj",
+            "src/varv/checkpoint.clj",
+            "src/varv/claude.clj",
+            "src/varv/codex.clj",
+            "src/varv/inbox.clj",
+            "src/varv/llm.clj",
+            "src/varv/models.clj",
+            "src/varv/repl.clj",
+            "src/varv/session.clj",
+            "src/varv/usage.clj",
+        ],
+        [
+            ":varv_base",
+            ":varv_model",
+        ],
+    ),
+    "varv_workflow": (
+        [
+            "src/varv/comments.clj",
+            "src/varv/prereview.clj",
+            "src/varv/workflow.clj",
+        ] + glob(["src/varv/workflows/*.edn"]),
+        [":varv_session"],
+    ),
+    # Talking to a running super-agent.
+    "varv_client": (
+        [
+            "src/varv/docs.clj",
+            "src/varv/queue.clj",
+            "src/varv/super/client.clj",
+            "src/varv/super/host.clj",
+            "src/varv/super/pane.clj",
+            "src/varv/super/voice.clj",
+            "src/varv/version.clj",
+        ],
+        [
+            ":varv_notify",
+            ":varv_session",
+        ],
+    ),
+    # What config/init.clj loads into a session's REPL.
+    "varv_tools": (
+        [
+            "src/varv/boundary.clj",
+            "src/varv/image.clj",
+            "src/varv/super/sandbox.clj",
+            "src/varv/tools.clj",
+        ],
+        [
+            ":varv_client",
+            ":varv_workflow",
+        ],
+    ),
+    "varv_super": (
+        [
+            "src/varv/super.clj",
+            "src/varv/super/skill_review.clj",
+        ],
+        [
+            ":varv_client",
+            ":varv_workflow",
+            ":varv_workspace",
+        ],
+    ),
+    "varv_web": (
+        [
+            "src/varv/jj.clj",
+            "src/varv/machine.clj",
+            "src/varv/web.clj",
+            "src/varv/web_assets.clj",
+        ] + glob(
+            ["src/varv/web/**"],
+            exclude = ["src/varv/web/*.cljc"],
+        ),
+        [
+            ":varv_client",
+            ":varv_render",
+        ],
+    ),
+}
+
+[
+    snabb_library(
+        name = name,
+        srcs = srcs,
+        classpath_roots = ["src"],
+        deps = deps,
+    )
+    for name, (srcs, deps) in VARV_LAYERS.items()
+]
+
+# All of varv. A new file in src/ lands here until a layer claims it.
 snabb_library(
-    name = "varv_lib",
-    srcs = glob([
-        "src/**/*",
-        "test/**/*",
-        "eval/**/*",
-        "vendor/quint/src/**/*",
-    ]),
-    classpath_roots = ["src", "test", "eval", "vendor/quint/src"],
+    name = "varv",
+    srcs = glob(
+        ["src/**"],
+        exclude = [f for srcs, _ in VARV_LAYERS.values() for f in srcs],
+    ),
+    classpath_roots = ["src"],
+    deps = [":" + name for name in VARV_LAYERS],
 )
 
-VARV_DATA = glob([
-    "bb.edn",
-    "check.sh",
-    "migrate.bb",
-    ".snabb-only",
-    "bin/*",
-    "build/**",
-    "config/**",
-    "dev/**",
-    "docs/**",
-    "eval/**",
-    "principles/**",
+snabb_library(
+    name = "vendor_quint",
+    srcs = glob(["vendor/quint/src/**"]),
+    classpath_roots = ["vendor/quint/src"],
+)
+
+snabb_library(
+    name = "varv_eval",
+    srcs = glob([
+        "eval/varv/**",
+        "eval/*judge.md",
+    ]),
+    classpath_roots = ["eval"],
+    deps = [":varv_tools"],
+)
+
+# Only what several tests load; a namespace one test uses is in that test's data.
+snabb_library(
+    name = "test_helpers",
+    srcs = [
+        "test/varv/hermetic.clj",
+        "test/varv/jj_fixture.clj",
+        "test/varv/props.clj",
+    ],
+    classpath_roots = ["test"],
+    deps = [":varv_sysenv"],
+)
+
+# A session started with config/init.clj in varv's own directory reads these.
+VARV_INIT = [
+    "AGENTS.md",
+    "config/init.clj",
+] + glob([
+    ".agents/skills/**",
     "skills/**",
-    "verify/quint/**",
-    "test/**",
-], allow_empty = True)
+])
+
+# A workflow is valid only when the principles it names exist.
+VARV_PRINCIPLES = glob(["principles/**"])
 
 VARV_ENV = {
     "PATH": ":".join([
@@ -47,115 +232,116 @@ VARV_ENV = {
     ]),
 }
 
-# Every unit and property test namespace as an independently cached Bazel test target
-# (replaces varv.check-cache's bespoke per-namespace CAS!).
-VARV_FAST_TEST_NAMESPACES = [
-    "acp_test",
-    "biogate_test",
-    "boundary_property_test",
-    "cancel_plan_property_test",
-    "check_cache_test",
-    "claude_test",
-    "codex_test",
-    "comments_test",
-    "delimiters_test",
-    "env_test",
-    "eval_test",
-    "final_test",
-    "followups_mbt_test",
-    "fork_test",
-    "frontend_test",
-    "grade_test",
-    "harness_property_test",
+# Each test namespace is its own cached target, holding its own file, the shared
+# helpers, bb.edn (snabb reads it wherever it starts) and what is listed here:
+# (deps, data). hermetic/varv-dir resolves to the source tree, outside the
+# sandbox, so a file a test reads through it but does not list here still opens,
+# and the cached result then outlives an edit to it.
+VARV_TESTS = {
+    "acp_test": ([":varv"], []),
+    "biogate_test": ([":varv_base"], []),
+    "boundary_property_test": ([":varv_super", ":varv_tools"], VARV_PRINCIPLES),
+    "cancel_plan_property_test": ([":varv_model"], []),
+    "check_cache_test": ([":varv"], ["check.sh"]),
+    "claude_test": ([":varv_session"], ["test/fake-claude.clj"]),
+    "codex_test": ([":varv_session"], []),
+    "comments_test": ([":varv_workflow"], VARV_PRINCIPLES),
+    "delimiters_test": ([":varv_base"], []),
+    "env_test": ([":varv_tools", ":vendor_quint"], VARV_INIT),
+    "eval_test": ([":varv_eval"], ["bin/wf"] + VARV_PRINCIPLES),
+    "final_test": ([":varv_base"], []),
+    "followups_mbt_test": ([":varv_model", ":vendor_quint"], ["verify/quint/followups.qnt"]),
+    "fork_test": ([":varv_eval"], []),
+    "frontend_test": ([":varv_notify"], []),
+    "grade_test": ([":varv_eval"], []),
+    "harness_property_test": ([":varv_workflow"], VARV_PRINCIPLES),
+    "heavy_slots_property_test": ([":varv_tools"], ["bin/wf"] + VARV_PRINCIPLES),
+    "host_test": ([":varv"], ["bin/varv"]),
+    "image_test": ([":varv_tools"], []),
+    "inbox_marker_test": ([":varv_base", ":varv_model"], []),
+    "inbox_perf_test": ([":varv_client"], []),
+    "inbox_test": ([":varv_session"], []),
+    "init_test": ([":varv_tools", ":vendor_quint"], VARV_INIT),
+    "input_property_test": ([":varv_model"], []),
+    "jj_test": ([":varv_web"], []),
+    "kaj_history_test": ([":varv_render"], []),
+    "kaj_web_test": ([":varv_web"], []),
+    "landing_property_test": ([":varv_workspace"], []),
+    "limits_property_test": ([":varv_model"], ["test/varv/gens/limits.clj"]),
+    "llm_test": ([":varv_session"], []),
+    "merge_train_test": ([":varv_workspace"], []),
+    "models_test": ([":varv_session"], []),
+    "notify_test": ([":varv_notify"], []),
+    "outbox_plan_property_test": ([":varv_model"], ["test/varv/gens/outbox_plan.clj"]),
+    "pause_mbt_test": ([":varv_model", ":vendor_quint"], ["test/varv/gens/pause.clj", "verify/quint/super.qnt"]),
+    "prereview_test": ([":varv_workflow"], VARV_PRINCIPLES),
+    "queue_test": ([":varv_client"], []),
+    "repl_test": ([":varv_check_cache", ":varv_session"], ["test/varv/test_runner.clj"]),
+    "replay_test": ([":varv_eval"], []),
+    "router_dataset_test": ([], glob(["eval/colab/router/**"])),
+    "runs_page_test": ([":varv_eval"], []),
+    "runs_test": ([":varv_eval"], []),
+    "sandbox_test": ([":varv_eval", ":vendor_quint"], VARV_INIT),
+    "session_test": ([":varv_tools", ":vendor_quint"], VARV_INIT),
+    "sessions_test": ([":varv_super"], VARV_PRINCIPLES),
+    "sim_test": ([":varv"], ["test/varv/faults.clj"] + glob(["test/varv/sim/**"]) + VARV_PRINCIPLES),
+    "skill_review_test": ([":varv_super"], VARV_PRINCIPLES + glob(["skills/**"])),
+    "speed_enhancements_test": ([":varv_workflow", ":varv_workspace"], []),
+    "super_cli_test": ([":varv_super"], VARV_PRINCIPLES),
+    "super_lock_test": ([":varv_model"], []),
+    "super_process_test": ([":varv_base"], []),
+    "super_property_test": ([":varv_model"], []),
+    "super_store_test": ([":varv_model"], []),
+    "super_test": ([":varv_super", ":varv_tools", ":varv_web"], VARV_PRINCIPLES),
+    "surface_property_test": ([":varv_render", ":varv_tools"], []),
+    "termgrid_test": ([":varv_render"], []),
+    "utkik_host_test": ([":varv_web"], []),
+    "vents_property_test": ([":varv_super"], VARV_PRINCIPLES),
+    "version_test": ([":varv"], []),
+    "voice_property_test": ([":varv_client"], []),
+    "web_perf_test": ([":varv_web"], []),
+    "web_test": ([":varv_super", ":varv_web"], VARV_PRINCIPLES),
+    "workers_mbt_test": ([":varv_model", ":vendor_quint"], ["verify/quint/super.qnt"]),
+    "workflow_test": ([":varv_tools"], ["bin/wf", "config/init.clj"] + VARV_PRINCIPLES + glob(["skills/**"])),
+}
+
+VARV_LARGE_TESTS = [
     "heavy_slots_property_test",
     "host_test",
-    "image_test",
-    "inbox_marker_test",
-    "inbox_test",
-    "init_test",
-    "input_property_test",
-    "jj_test",
-    "kaj_history_test",
-    "kaj_web_test",
-    "landing_property_test",
-    "limits_property_test",
-    "llm_test",
-    "merge_train_test",
-    "models_test",
-    "notify_test",
-    "outbox_plan_property_test",
-    "pause_mbt_test",
-    "prereview_test",
-    "queue_test",
-    "replay_test",
-    "repl_test",
-    "router_dataset_test",
-    "runs_page_test",
-    "runs_test",
-    "sandbox_test",
     "session_test",
-    "sessions_test",
-    "sim_test",
-    "skill_review_test",
-    "speed_enhancements_test",
-    "super_cli_test",
-    "super_lock_test",
-    "super_process_test",
-    "super_property_test",
-    "super_store_test",
-    "super_test",
-    "surface_property_test",
-    "termgrid_test",
-    "utkik_host_test",
-    "vents_property_test",
-    "version_test",
-    "voice_property_test",
-    "web_test",
-    "workers_mbt_test",
     "workflow_test",
 ]
 
-VARV_LARGE_NAMESPACES = [
-    "heavy_slots_property_test",
-    "host_test",
-    "session_test",
-    "workflow_test",
-]
+VARV_SHARDS = {
+    "heavy_slots_property_test": 4,
+    "session_test": 4,
+    "workflow_test": 4,
+}
 
-VARV_SLOW_NAMESPACES = [
-    "sim_test",
-]
+# Perf budgets fail on a machine loaded by other work, so --config=fast and
+# --config=verify leave them out.
+VARV_TEST_TAGS = {
+    "inbox_perf_test": ["perf"],
+    "sim_test": ["slow", "dst"],
+    "web_perf_test": ["perf"],
+}
 
 [
     snabb_test(
-        name = ns,
+        name = name,
+        size = "large" if name in VARV_LARGE_TESTS else "medium",
         chdir = "projects/varv",
-        size = "large" if ns in VARV_LARGE_NAMESPACES else "medium",
-        deps = [":varv_lib"],
-        data = VARV_DATA,
+        data = [
+            "bb.edn",
+            "test/varv/%s.clj" % name,
+        ] + data,
         env = VARV_ENV,
-        expr = "(require 'clojure.test 'varv.{sym}) (let [r (clojure.test/run-tests 'varv.{sym})] (shutdown-agents) (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1)))".format(
-            sym = ns.replace("_", "-"),
-        ),
-        tags = ["slow", "dst"] if ns in VARV_SLOW_NAMESPACES else [],
+        shard_count = VARV_SHARDS.get(name),
+        tags = VARV_TEST_TAGS.get(name, []),
+        test_namespaces = ["varv." + name.replace("_", "-")],
+        deps = [":test_helpers"] + deps,
     )
-    for ns in VARV_FAST_TEST_NAMESPACES
-]
-
-# Perf-budget test namespaces (tagged perf, excluded from --config=fast and --config=verify)
-[
-    snabb_test(
-        name = ns,
-        chdir = "projects/varv",
-        deps = [":varv_lib"],
-        data = VARV_DATA,
-        env = VARV_ENV,
-        expr = "(require 'clojure.test 'varv.{sym}) (let [r (clojure.test/run-tests 'varv.{sym})] (shutdown-agents) (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1)))".format(
-            sym = ns.replace("_", "-"),
-        ),
-        tags = ["perf"],
-    )
-    for ns in ["inbox_perf_test", "web_perf_test"]
+    for name, (deps, data) in VARV_TESTS.items()
 ]
 
 # Quint formal specs matching projects/varv/verify/quint/checks.edn

@@ -1,1 +1,23 @@
+load(":defs.bzl", "snabb_library", "snabb_test")
+
 exports_files(["defs.bzl"])
+
+snabb_library(
+    name = "test_runner",
+    srcs = ["runner/snabb_test/runner.clj"],
+    classpath_roots = ["runner"],
+    visibility = ["//visibility:public"],
+)
+
+snabb_library(
+    name = "runner_test_lib",
+    srcs = ["test/snabb_test/runner_test.clj"],
+    classpath_roots = ["test"],
+)
+
+snabb_test(
+    name = "runner_test",
+    size = "small",
+    test_namespaces = ["snabb-test.runner-test"],
+    deps = [":runner_test_lib"],
+)

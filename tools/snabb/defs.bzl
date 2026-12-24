@@ -31,7 +31,14 @@ snabb_library = rule(
 
 def _snabb_test_impl(ctx):
     runner = ctx.actions.declare_file(ctx.label.name + "_runner.sh")
-    cps = depset(transitive = [d[SnabbInfo].classpaths for d in ctx.attr.deps]).to_list()
+    namespaces = ctx.attr.test_namespaces
+    if namespaces and (ctx.attr.expr or ctx.file.main):
+        fail("test_namespaces replaces main and expr; set only one of them")
+    deps = ctx.attr.deps + ([ctx.attr._test_runner] if namespaces else [])
+    expr = ctx.attr.expr
+    if namespaces:
+        expr = "(require 'snabb-test.runner) (snabb-test.runner/run-and-exit! '[{}])".format(" ".join(namespaces))
+    cps = depset(transitive = [d[SnabbInfo].classpaths for d in deps]).to_list()
     cp_arg = ("-cp " + ":".join(cps)) if cps else ""
     prefix = ("../" * len(ctx.attr.chdir.split("/"))) if ctx.attr.chdir else ""
     env_items = []
@@ -48,11 +55,11 @@ def _snabb_test_impl(ctx):
         snabb_path = ctx.executable._snabb.short_path
         main_path = ctx.file.main.short_path if ctx.file.main else ""
 
-    if ctx.attr.expr:
+    if expr:
         exec_line = 'exec "{snabb}" {cp_arg} -e \'{expr}\''.format(
             snabb = snabb_path,
             cp_arg = cp_arg,
-            expr = ctx.attr.expr.replace("'", "'\"'\"'"),
+            expr = expr.replace("'", "'\"'\"'"),
         )
     else:
         extra = " ".join(['"{}"'.format(a) for a in ctx.attr.args])
@@ -88,7 +95,7 @@ export PATH="$_SNABB_SHIM:${{PATH:-/run/current-system/profile/bin:/bin:/usr/bin
         direct.append(ctx.file.main)
     transitive_files = depset(
         direct,
-        transitive = [d[SnabbInfo].srcs for d in ctx.attr.deps],
+        transitive = [d[SnabbInfo].srcs for d in deps],
     )
     runfiles = ctx.runfiles(transitive_files = transitive_files).merge(
         ctx.attr._snabb[DefaultInfo].default_runfiles,
@@ -103,6 +110,9 @@ snabb_test = rule(
     attrs = {
         "main": attr.label(allow_single_file = [".clj", ".bb"]),
         "expr": attr.string(default = ""),
+        "test_namespaces": attr.string_list(
+            doc = "clojure.test namespaces to run instead of main or expr. Set shard_count to split their tests over that many processes.",
+        ),
         "chdir": attr.string(default = ""),
         "deps": attr.label_list(providers = [SnabbInfo]),
         "data": attr.label_list(allow_files = True),
@@ -111,6 +121,10 @@ snabb_test = rule(
             default = Label("//tools/toolchains:snabb"),
             executable = True,
             cfg = "exec",
+        ),
+        "_test_runner": attr.label(
+            default = Label("//tools/snabb:test_runner"),
+            providers = [SnabbInfo],
         ),
     },
 )

@@ -67,7 +67,11 @@ snabb_library(
 
 snabb_test(
     name = "utkik_test",
-    main = "test/run.clj",
+    shard_count = 4,
+    test_namespaces = [
+        "utkik." + f.removeprefix("test/utkik/").removesuffix(".clj").replace("_", "-")
+        for f in glob(["test/utkik/*_test.clj"])
+    ],
     chdir = "projects/utkik",
     deps = [":utkik_lib"],
     data = glob(["bin/*"]) + [":utkik_core"],
