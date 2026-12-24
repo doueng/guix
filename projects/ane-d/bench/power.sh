@@ -23,7 +23,9 @@ ane_d=${ANE_D:-$here/build/bin/ane-d}
 smc=$(grep -l macsmc_hwmon /sys/class/hwmon/hwmon*/name | head -1 | xargs dirname)
 tmp=$(mktemp -d)
 export ANE_D_SOCKET=$tmp/ane-d.sock
-"$ane_d" serve --socket "$ANE_D_SOCKET" --idle-s 3600 2>"$tmp/ane-d.log" &
+# eko runs on the CPU when ane-d refuses its model file, so allow a model anywhere.
+ANE_ALLOW_DIR=${EKO_MODEL:+$(dirname "$(realpath "$EKO_MODEL")")} \
+  "$ane_d" serve --socket "$ANE_D_SOCKET" --idle-s 3600 2>"$tmp/ane-d.log" &
 ane_pid=$!
 trap 'kill $ane_pid 2>/dev/null; rm -rf "$tmp"' EXIT
 for _ in $(seq 50); do [ -S "$ANE_D_SOCKET" ] && break; sleep 0.1; done

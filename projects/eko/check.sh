@@ -69,7 +69,8 @@ if [ -n "$ane_d" ] && [ -e /dev/accel/accel0 ]; then
     export ANE_D_SOCKET=$adir/ane-d.sock
     residency=()
     if [ $mode = stream ]; then residency=(--resident-cap-mb 0); fi
-    "$ane_d" serve --socket "$ANE_D_SOCKET" --idle-s 60 --cache-dir "$adir/cache" "${residency[@]}" 2>"$adir/log" &
+    ANE_ALLOW_DIR=$(dirname "$(realpath "$model")") \
+      "$ane_d" serve --socket "$ANE_D_SOCKET" --idle-s 60 --cache-dir "$adir/cache" "${residency[@]}" 2>"$adir/log" &
     ane_pid=$!
     trap 'kill $ane_pid 2>/dev/null; rm -rf "$adir"' EXIT
     for _ in $(seq 50); do [ -S "$ANE_D_SOCKET" ] && break; sleep 0.1; done

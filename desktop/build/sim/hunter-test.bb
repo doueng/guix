@@ -1,13 +1,15 @@
 #!/usr/bin/env snabb
 (ns sim.hunter-test
-  "Stage 4: sim-hunter's nightly over varv's real run-tape world (a real
-  regression from varv's test/varv/sim/mutations.edn, planted into a scratch
-  copy of varv, is found, recorded once with its profile and replays; a
-  clean night passes; a suite that cannot run and the disk floor fail the night
+  "Stage 4: sim-hunter's nightly over varv's two real run-tape simulations (for
+  each, a real regression from varv's test/varv/sim/mutations.edn, planted into a
+  scratch copy of varv, is found, recorded once with its profile and replays; a
+  clean night passes); a store bug planted into a copy of virke is found by its real
+  sim-test step; a suite that cannot run and the disk floor fail the night
   and still write last-run.edn), trace pruning, and sim.intake's gate.
   VARV_DIR names the varv checkout (default ~/projects/varv)."
   (:require [babashka.classpath :as cp]
             [babashka.fs :as fs]
+            [babashka.process :as p]
             [clojure.edn :as edn]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing run-tests]])
@@ -27,33 +29,44 @@
       (let [mono (str repo-root "/projects/varv")]
         (if (fs/directory? mono) mono (str (fs/home) "/projects/varv")))))
 
-(defn- varv-suite
-  "The nightly's own varv suite over the varv tree at DIR."
-  [dir]
+(defn- varv-suites
+  "The nightly's own suites for COMPONENTS over the varv tree at DIR."
+  [dir components]
   (fn [opts]
-    (let [s (some #(when (= "varv" (:component %)) %)
-                  (sim-hunter/suites (assoc opts :src (str (fs/parent dir)) :snabb "snabb")))]
-      [(-> s (assoc :dir dir) (update :argv (fn [argv] (mapv #(if (= % (str (fs/parent dir) "/varv")) dir %) argv))))])))
+    (for [s (sim-hunter/suites (assoc opts :src (str (fs/parent dir)) :snabb "snabb"))
+          :when (contains? components (:component s))]
+      (-> s (assoc :dir dir) (update :argv (fn [argv] (mapv #(if (= % (str (fs/parent dir) "/varv")) dir %) argv)))))))
 
-(def ^:private planted-fault "dead-letters-sent")
+(def ^:private planted
+  "For each varv simulation, a fault from varv's mutations.edn only it can catch."
+  {"varv" "dead-letters-sent"
+   "varv-controller" "mail-acked-before-it-is-read"})
 
 (defn- planted-varv!
-  "A copy of varv under TMP with planted-fault from varv's own mutations.edn
-  written in for good, so the nightly's subprocess and the in-process replay both
-  run it without VARV_FAULTS."
-  [tmp]
+  "A copy of varv under TMP with PLANTED-FAULT from varv's own mutations.edn
+  written in for good, so the nightly's subprocess and the replay both run it
+  without VARV_FAULTS. Returns its directory and the violation it causes."
+  [tmp planted-fault]
   (let [dst (str tmp "/varv")]
-    (doseq [d ["src" "test" "resources" "bb.edn" "deps.edn"] :let [s (str varv "/" d)] :when (fs/exists? s)]
+    ;; Without principles/ no workflow is valid, and no Worker would start.
+    (doseq [d ["src" "test" "principles" "resources" "bb.edn" "deps.edn"] :let [s (str varv "/" d)] :when (fs/exists? s)]
       (if (fs/directory? s) (fs/copy-tree s (str dst "/" d)) (do (fs/create-dirs dst) (fs/copy s dst))))
     (let [fault (some #(when (= planted-fault (:name %)) %)
                       (:faults (edn/read-string (slurp (str dst "/test/varv/sim/mutations.edn")))))
-          {:keys [file line from to]} fault
+          {:keys [file line from to caught-as]} fault
           f (str dst "/" file)
           lines (str/split-lines (slurp f))]
       (assert fault (str planted-fault " is gone from varv's mutations.edn"))
       (assert (= 1 (count (filter #(str/includes? % line) lines))) (str planted-fault " no longer names one line of " file))
       (spit f (str/join "\n" (map #(if (str/includes? % line) (str/replace-first % from to) %) lines)))
-      dst)))
+      [dst (name caught-as)])))
+
+(defn- replayed
+  "What sim-hunter's replay command prints for SIG over the varv at DIR. A
+  process of its own: one process can hold only one copy of varv."
+  [state-dir dir sig]
+  (:out (p/shell {:out :string :err :string :continue true}
+                 "snabb" (str repo-root "/desktop/bin/sim-hunter") "replay" "--state" state-dir "--varv" dir "--sig" sig)))
 
 (defn- night [tmp & {:as opts}]
   (sim-hunter/run-nightly! (merge {:state-dir tmp :seeds 40 :budget-sec 120 :now now
@@ -62,24 +75,27 @@
 
 (defn- last-run [tmp] (edn/read-string (slurp (str tmp "/last-run.edn"))))
 
-(deftest planted-varv-bug-is-found-recorded-once-and-replays
-  (let [tmp (str (fs/create-temp-dir {:prefix "sim-hunter-e2e"}))]
+(deftest planted-varv-bugs-are-found-recorded-once-and-replay
+  (is (= (set (keys planted)) (set (keys sim-hunter/varv-sims))) "every simulation is shown to find its bug")
+  (doseq [[component fault] planted
+          :let [tmp (str (fs/create-temp-dir {:prefix "sim-hunter-e2e"}))]]
     (try
-      (let [planted (planted-varv! tmp)
-            res (night tmp :suites-fn (varv-suite planted))
+      (let [[dir caught-as] (planted-varv! tmp fault)
+            suites-fn (varv-suites dir #{component})
+            res (night tmp :suites-fn suites-fn)
             [f :as on-disk] (edn/read-string (slurp (str tmp "/findings.edn")))]
         (is (:ok? res) (pr-str res))
         (is (= 1 (count (:findings res))))
         (is (= 1 (count on-disk)))
-        (is (= "sent-to-finished-worker" (:invariant f)))
+        (is (= [component caught-as] [(:component f) (:invariant f)]))
         (is (true? (:determinism-verified? f)) "recorded only after the rerun failed on the same seed")
         (is (< (:seed-base f) (:seed f) (+ (:seed-base f) 41)) "the seed lies in the night's dated range")
         (is (map? (:profile f)) "the full swarm profile is stored, not its name")
-        (is (= (:invariant f) (name (sim-hunter/varv-replay planted f)))
+        (is (= (str "replayed " caught-as "\n") (replayed tmp dir (:sig f)))
             "the stored profile and shrunk tape replay the violation")
         (is (= 1 (count (str/split-lines (slurp (str tmp "/metrics.jsonl"))))))
         (testing "a second run of the same night records no duplicate"
-          (night tmp :suites-fn (varv-suite planted))
+          (night tmp :suites-fn suites-fn)
           (is (= 1 (count (edn/read-string (slurp (str tmp "/findings.edn"))))))
           (is (empty? (:findings (last-run tmp))))))
       (finally (fs/delete-tree tmp)))))
@@ -87,7 +103,7 @@
 (deftest clean-night-passes-and-a-broken-suite-fails-the-night
   (let [tmp (str (fs/create-temp-dir {:prefix "sim-hunter-clean"}))]
     (try
-      (let [res (night tmp :seeds 10 :suites-fn (varv-suite varv))]
+      (let [res (night tmp :seeds 10 :suites-fn (varv-suites varv (set (keys sim-hunter/varv-sims))))]
         (is (:ok? res) (pr-str res))
         (is (empty? (:findings res)))
         (is (not (fs/exists? (str tmp "/findings.edn")))))
@@ -95,6 +111,48 @@
                                                 :argv ["snabb" "-e" "(System/exit 3)"]}]))]
         (is (false? (:ok? res)))
         (is (re-find #"roder did not run \(exit 3\)" (:error (last-run tmp)))))
+      (finally (fs/delete-tree tmp)))))
+
+(def ^:private real-zig
+  (delay (str/trim (:out (p/shell {:out :string :err :string}
+                                  "guix" "shell" "-L" (str repo-root "/modules")
+                                  "-e" "(@ (engstrand packages zig) zig-0.17)" "--" "sh" "-c" "command -v zig")))))
+
+(defn- planted-virke!
+  "A copy of virke under TMP whose facts store never merges a month's days."
+  [tmp]
+  (let [dst (str tmp "/virke")
+        f (str dst "/src/facts/store.zig")
+        roll-up "freed + try self.rollUp(.month, now_ns)"]
+    (fs/create-dirs dst)
+    (doseq [part (fs/list-dir (str repo-root "/projects/virke"))
+            :when (not (#{".zig-cache" "zig-out"} (fs/file-name part)))]
+      (if (fs/directory? part)
+        (fs/copy-tree part (fs/path dst (fs/file-name part)))
+        (fs/copy part dst)))
+    (let [src (slurp f)]
+      (assert (str/includes? src roll-up) "virke's month roll-up moved; plant the fault anew")
+      (spit f (str/replace-first src roll-up "freed")))))
+
+(deftest planted-virke-bug-is-found-by-the-real-sim-test-step
+  ;; A broken store fails within its first simulated months, so this costs two
+  ;; compiles and not the minutes a clean five-year seed takes.
+  (let [tmp (str (fs/create-temp-dir {:prefix "sim-hunter-virke"}))]
+    (try
+      (planted-virke! tmp)
+      (let [res (night tmp :zig @real-zig :seeds 3
+                       :suites-fn (fn [opts]
+                                    (filter #(= "virke-facts" (:component %))
+                                            (sim-hunter/suites (assoc opts :src tmp)))))
+            [f] (:findings res)
+            seed (inc (:seed-base res))]
+        (is (:ok? res) (pr-str res))
+        (is (= {:component "virke-facts" :repo "virke" :seed seed :invariant "NotRolledUp" :determinism-verified? true}
+               (select-keys f [:component :repo :seed :invariant :determinism-verified?]))
+            "the night's first seed reached the store")
+        (is (= (str "zig build sim-test --release=safe -Dsim-seed-base=" (dec seed) " -Dsim-seeds=1")
+               (second (str/split (str (:replay-cmd f)) #" && ")))
+            "the replay command runs that seed alone"))
       (finally (fs/delete-tree tmp)))))
 
 (deftest disk-floor-fails-the-night-and-says-so

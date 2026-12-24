@@ -40,7 +40,7 @@ EKO_ANE=0 runs cpu
 ane_d=${ANE_D:-$(command -v ane-d || true)}
 if [ -n "$ane_d" ] && [ -e /dev/accel/accel0 ]; then
   export ANE_D_SOCKET=$tmp/ane-d.sock
-  "$ane_d" serve --socket "$ANE_D_SOCKET" --idle-s 60 --cache-dir "$tmp/cache" 2>"$tmp/ane.log" &
+  ANE_ALLOW_DIR=$tmp "$ane_d" serve --socket "$ANE_D_SOCKET" --idle-s 60 --cache-dir "$tmp/cache" 2>"$tmp/ane.log" &
   ane_pid=$!
   for _ in $(seq 50); do [ -S "$ANE_D_SOCKET" ] && break; sleep 0.1; done
   runs ane || { cat "$tmp/ane.log"; exit 1; }

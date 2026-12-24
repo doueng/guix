@@ -49,6 +49,12 @@ clients on a local socket. First client: eko's Parakeet encoder.
     ane-d probe [--device PATH | --socket PATH [--keep] [--v2] [--slab] [--preempt] [--adaptive]]
 
 The socket is `$ANE_D_SOCKET`, else `$XDG_RUNTIME_DIR/ane-d.sock`.
+
+A client names its model file by path, and ane-d loads it only from
+`~/.local/share/eko`, `~/.local/share/ane-models`, `~/.cache/ane-d` (where the
+probes write), `/gnu/store`, or `$ANE_ALLOW_DIR` in the daemon's own
+environment: one more absolute directory, for tests. The file must really lie
+there once symlinks are resolved; anything else is refused with status `file`.
 `probe` loads a random matrix of each template shape, runs it and checks it
 against the CPU, in process or through a running daemon.
 

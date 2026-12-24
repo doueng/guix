@@ -24,6 +24,9 @@
 //! budget counted in hours of telemetry, not in samples.
 //!
 //! Seeds: VIRKE_PBT_SEED=<n> replays one; the seed in use is printed on failure.
+//! guix's sim-hunter nightly sweeps the VIRKE_SIM_SEEDS seeds after
+//! VIRKE_SIM_SEED_BASE, starting none past VIRKE_SIM_BUDGET_SEC: zig build
+//! sim-test --release=safe -Dsim-seed-base=B -Dsim-seeds=N, or --test_env in Bazel.
 const std = @import("std");
 const facts = @import("facts");
 const sim = @import("sim");
@@ -82,6 +85,12 @@ fn dstSeed() u64 {
     var rnd: [8]u8 = undefined;
     _ = linux.getrandom(&rnd, rnd.len, 0);
     return std.mem.readInt(u64, &rnd, .little);
+}
+
+fn envInt(comptime T: type, key: []const u8) ?T {
+    const s = sys.getenv(key) orelse return null;
+    // A mistyped sweep must not pass as a run of some other seeds.
+    return std.fmt.parseInt(T, s, 10) catch std.debug.panic("{s}={s} is not a number", .{ key, s });
 }
 
 /// How a producer stamps tx_ns: the clocks producers were found using in the wild.
@@ -164,6 +173,12 @@ const Stats = struct {
     as_of_reads: u64 = 0,
     value_scans: u64 = 0,
     sample_forgets: u64 = 0,
+
+    fn add(t: *Stats, o: Stats) void {
+        inline for (@typeInfo(Stats).@"struct".field_names) |n| {
+            if (comptime std.mem.eql(u8, n, "max_segs")) t.max_segs = @max(t.max_segs, o.max_segs) else @field(t, n) += @field(o, n);
+        }
+    }
 };
 
 const Sim = struct {
@@ -451,7 +466,21 @@ const Sim = struct {
             else => return e,
         };
         try std.testing.expectEqual(before - freed, w.manifest.seg_count);
+        try s.checkRolledUp(now);
         if (s.rng.chance(30_000)) try s.checkBudget(now);
+    }
+
+    /// After a compaction at `now` that succeeded: each finished month is one
+    /// manifest entry, and so is each finished day of the month under way.
+    fn checkRolledUp(s: *Sim, now: i64) !void {
+        const tierKey = store.StoreWriter.tierKey;
+        const segs = s.writer().manifest.segments[0..s.writer().manifest.seg_count];
+        for (segs[0..segs.len -| 1], segs[@min(1, segs.len)..]) |a, b| {
+            inline for (.{ .day, .month }) |tier| {
+                const key = tierKey(tier, a.max_tx_ns);
+                if (key < tierKey(tier, now) and key >= tierKey(tier, b.max_tx_ns)) return error.NotRolledUp;
+            }
+        }
     }
 
     /// After a compaction at `now` that succeeded: no warm segment holds more
@@ -1043,12 +1072,35 @@ fn runDst(gpa: std.mem.Allocator, seed: u64, hours: u64) !Stats {
     return out;
 }
 
+const five_years: u64 = 5 * 365 * 24;
+
+fn runFiveYears(seed: u64) !Stats {
+    const st = try runDst(std.testing.allocator, seed, five_years);
+    // Months roll up, so five years stay under half the 384-entry slot, also
+    // when faults cost a few midnights their roll-up as a month ends.
+    if (st.max_segs >= 192) return error.ManifestNearlyFull;
+    return st;
+}
+
 test "DST: five years of hourly seals from concurrent producers survive crashes, torn writes and a full disk with exact time scans" {
-    const seed = dstSeed();
-    errdefer std.debug.print("facts DST seed: VIRKE_PBT_SEED={d}\n", .{seed});
-    const st = try runDst(std.testing.allocator, seed, 5 * 365 * 24);
-    // Reach: the run met what it claims to cover.
-    try std.testing.expect(st.hours == 5 * 365 * 24);
+    const seeds = envInt(u32, "VIRKE_SIM_SEEDS") orelse 1;
+    const base = if (envInt(u64, "VIRKE_SIM_SEED_BASE")) |b| b else dstSeed() -% 1;
+    const budget_ns = std.time.ns_per_s * @as(u64, envInt(u32, "VIRKE_SIM_BUDGET_SEC") orelse std.math.maxInt(u32));
+    const t0 = sys.monotonicNs();
+    var st: Stats = .{};
+    var ran: u64 = 0;
+    while (ran < seeds and (ran == 0 or sys.monotonicNs() - t0 < budget_ns)) : (ran += 1) {
+        const seed = base +% 1 +% ran;
+        st.add(runFiveYears(seed) catch |e| {
+            // sim-hunter's parse-failure reads this line's shape.
+            std.debug.print("sim-hunter: virke-facts seed {d} (seed-base {d}) failed: {s}\n", .{ seed, base, @errorName(e) });
+            std.debug.print("facts DST seed: VIRKE_PBT_SEED={d}\n", .{seed});
+            return e;
+        });
+    }
+    errdefer std.debug.print("facts DST seeds: the {d} after VIRKE_SIM_SEED_BASE={d}\n", .{ ran, base });
+    // Reach: the runs met what they claim to cover.
+    try std.testing.expect(st.hours == ran * five_years);
     try std.testing.expect(st.restarts >= 20);
     try std.testing.expect(st.power_losses >= 5);
     try std.testing.expect(st.enospc_errors > 0);
@@ -1072,8 +1124,6 @@ test "DST: five years of hourly seals from concurrent producers survive crashes,
     try std.testing.expect(st.sample_forgets > 0);
     // Most samples were surplus, so keeping them would have broken the budget.
     try std.testing.expect(st.samples > 4 * st.warm_samples);
-    // Months roll up, so five years never come near the 384-entry slot.
-    try std.testing.expect(st.max_segs < 150);
 }
 
 test "DST: one seed replays the same run" {

@@ -233,6 +233,19 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
 // --- probe -----------------------------------------------------------------
 
+/// A file for a probe's weights, in a directory the daemon loads models from.
+fn probePath(buf: []u8, name: []const u8) [:0]const u8 {
+    var dir_buf: [proto2.path_bytes]u8 = undefined;
+    const dir = if (std.c.getenv("ANE_ALLOW_DIR")) |d|
+        std.mem.span(d)
+    else if (std.c.getenv("HOME")) |h|
+        std.fmt.bufPrint(&dir_buf, "{s}/" ++ model.probe_dir, .{h}) catch fail("$HOME is too long", .{})
+    else
+        fail("probe needs $HOME or $ANE_ALLOW_DIR", .{});
+    if (!cache.ensureDir(dir)) fail("cannot create {s}", .{dir});
+    return std.fmt.bufPrintSentinel(buf, "{s}/{s}-{d}.bin", .{ dir, name, linux.getpid() }, 0) catch fail("{s} is too long", .{dir});
+}
+
 const max_k = 2048;
 const max_n = 2048;
 var weights: [template.all.len][max_n * max_k]f16 = undefined;
@@ -296,9 +309,9 @@ fn checkAccuracy(t: *const template.Template, xin: []const f16, w: []const f16, 
 fn probeV1() u8 {
     var rng = std.Random.DefaultPrng.init(0x5eed);
     const r = rng.random();
-    var tmp_buf: [64]u8 = undefined;
-    const tmp = std.fmt.bufPrint(&tmp_buf, "/tmp/ane-d-probe-{d}.bin\x00", .{linux.getpid()}) catch unreachable;
-    const tmp_z: [*:0]const u8 = @ptrCast(tmp.ptr);
+    var tmp_buf: [proto2.path_bytes]u8 = undefined;
+    const tmp = probePath(&tmp_buf, "probe");
+    const tmp_z: [*:0]const u8 = tmp.ptr;
     const frc = linux.open(tmp_z, .{ .ACCMODE = .RDWR, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o600);
     if (linux.errno(frc) != .SUCCESS) fail("cannot write {s}", .{tmp});
     const mfd: linux.fd_t = @intCast(frc);
@@ -368,9 +381,9 @@ fn probeV2() u8 {
     defer c.close();
     var rng = std.Random.DefaultPrng.init(0x5eed2);
     const r = rng.random();
-    var tmp_buf: [64]u8 = undefined;
-    const tmp = std.fmt.bufPrint(&tmp_buf, "/tmp/ane-d-probe2-{d}.bin\x00", .{linux.getpid()}) catch unreachable;
-    const tmp_z: [*:0]const u8 = @ptrCast(tmp.ptr);
+    var tmp_buf: [proto2.path_bytes]u8 = undefined;
+    const tmp = probePath(&tmp_buf, "probe2");
+    const tmp_z: [*:0]const u8 = tmp.ptr;
     const frc = linux.open(tmp_z, .{ .ACCMODE = .RDWR, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o600);
     if (linux.errno(frc) != .SUCCESS) fail("cannot write {s}", .{tmp});
     const mfd: linux.fd_t = @intCast(frc);
@@ -440,9 +453,9 @@ fn probeSlab(socket: [:0]const u8) u8 {
     const t = template.get(.k1024_n1024);
     const mat_elems = @as(usize, t.n) * t.k;
 
-    var tmp_buf: [64]u8 = undefined;
-    const tmp = std.fmt.bufPrint(&tmp_buf, "/tmp/ane-d-slab-{d}.bin\x00", .{linux.getpid()}) catch unreachable;
-    const tmp_z: [*:0]const u8 = @ptrCast(tmp.ptr);
+    var tmp_buf: [proto2.path_bytes]u8 = undefined;
+    const tmp = probePath(&tmp_buf, "slab");
+    const tmp_z: [*:0]const u8 = tmp.ptr;
     const frc = linux.open(tmp_z, .{ .ACCMODE = .RDWR, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o600);
     if (linux.errno(frc) != .SUCCESS) fail("cannot write {s}", .{tmp});
     const mfd: linux.fd_t = @intCast(frc);
@@ -548,9 +561,9 @@ fn probeAdaptive(socket: [:0]const u8) u8 {
     const mat_elems = @as(usize, t.n) * t.k;
     const mat_bytes = std.mem.alignForward(u64, t.codeBytes(), drm.page);
 
-    var tmp_buf: [64]u8 = undefined;
-    const tmp = std.fmt.bufPrint(&tmp_buf, "/tmp/ane-d-adaptive-{d}.bin\x00", .{linux.getpid()}) catch unreachable;
-    const tmp_z: [*:0]const u8 = @ptrCast(tmp.ptr);
+    var tmp_buf: [proto2.path_bytes]u8 = undefined;
+    const tmp = probePath(&tmp_buf, "adaptive");
+    const tmp_z: [*:0]const u8 = tmp.ptr;
     const frc = linux.open(tmp_z, .{ .ACCMODE = .RDWR, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o600);
     if (linux.errno(frc) != .SUCCESS) fail("cannot write {s}", .{tmp});
     const mfd: linux.fd_t = @intCast(frc);
@@ -699,9 +712,9 @@ fn probeAdaptive(socket: [:0]const u8) u8 {
 /// engine with 64-step batches while a P0 realtime client sends 1-step runs;
 /// asserts P0 p99 queue wait <= 2.0 ms.
 fn probePreempt(socket: [:0]const u8) u8 {
-    var tmp_buf: [64]u8 = undefined;
-    const tmp = std.fmt.bufPrint(&tmp_buf, "/tmp/ane-d-preempt-{d}.bin\x00", .{linux.getpid()}) catch unreachable;
-    const tmp_z: [*:0]const u8 = @ptrCast(tmp.ptr);
+    var tmp_buf: [proto2.path_bytes]u8 = undefined;
+    const tmp = probePath(&tmp_buf, "preempt");
+    const tmp_z: [*:0]const u8 = tmp.ptr;
     const frc = linux.open(tmp_z, .{ .ACCMODE = .RDWR, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o600);
     if (linux.errno(frc) != .SUCCESS) fail("cannot write {s}", .{tmp});
     const mfd: linux.fd_t = @intCast(frc);

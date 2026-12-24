@@ -68,6 +68,8 @@ build/bin/ane-d probe
 
 echo '== ane-d serve, ANE1/ANE2/adaptive/slab/preempt probes, status, idle unload'
 dir=$(mktemp -d)
+# The daemons and the probes that write their models share this directory.
+export ANE_ALLOW_DIR=$dir
 pids=()
 trap 'kill "${pids[@]}" 2>/dev/null; rm -rf "$dir"' EXIT
 serve() { # serve NAME [ARGS...]: a daemon on $dir/NAME.sock, logging to $dir/NAME.log

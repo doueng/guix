@@ -102,7 +102,7 @@ pub fn resolveDir(override: ?[]const u8, out: []u8) ?[]const u8 {
     return null;
 }
 
-fn ensureDir(dir: []const u8) bool {
+pub fn ensureDir(dir: []const u8) bool {
     if (dir.len == 0 or dir.len >= 255) return false;
     var buf: [256]u8 = undefined;
     var i: usize = 1;

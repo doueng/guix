@@ -77,6 +77,18 @@ fn ageText(buf: *[24]u8, stamp_ns: u64, now: u64, none: []const u8) []const u8 {
     return std.fmt.bufPrint(buf, "{d}", .{ms}) catch none;
 }
 
+const Status = struct {
+    state: []const u8 = "",
+    switch_all: []const u8 = "",
+    nr_rejected: []const u8 = "",
+    enable_seq: []const u8 = "",
+    policy: ?abi.PolicyMap = null,
+    focus: ?abi.FocusMap = null,
+    stats: ?abi.StatsMap = null,
+    class_entries: ?u32 = null,
+    cgroup_entries: ?u32 = null,
+};
+
 fn cmdStatus(pin_dir: []const u8, as_json: bool) void {
     var s1: [64]u8 = undefined;
     var s2: [32]u8 = undefined;
@@ -120,45 +132,61 @@ fn cmdStatus(pin_dir: []const u8, as_json: bool) void {
     else
         null;
 
-    const now = monoNs();
     var out: [4096]u8 = undefined;
+    writeAll(1, renderStatus(&out, .{
+        .state = state,
+        .switch_all = switch_all,
+        .nr_rejected = nr_rejected,
+        .enable_seq = enable_seq,
+        .policy = policy_opt,
+        .focus = focus_opt,
+        .stats = stats_opt,
+        .class_entries = class_cnt,
+        .cgroup_entries = cgroup_cnt,
+    }, monoNs(), as_json));
+}
+
+fn renderStatus(out: []u8, s: Status, now: u64, as_json: bool) []const u8 {
     var len: usize = 0;
     const emit = struct {
         fn f(buf: []u8, l: *usize, comptime fmt: []const u8, args: anytype) void {
-            const s = std.fmt.bufPrint(buf[l.*..], fmt, args) catch return;
-            l.* += s.len;
+            const text = std.fmt.bufPrint(buf[l.*..], fmt, args) catch return;
+            l.* += text.len;
         }
     }.f;
 
     if (as_json) {
-        emit(&out, &len, "{{\"state\":\"{s}\",\"switch-all\":\"{s}\",\"nr-rejected\":\"{s}\",\"enable-seq\":\"{s}\"", .{
-            state, switch_all, nr_rejected, enable_seq,
+        emit(out, &len, "{{\"state\":\"{s}\",\"switch-all\":\"{s}\",\"nr-rejected\":\"{s}\",\"enable-seq\":\"{s}\"", .{
+            s.state, s.switch_all, s.nr_rejected, s.enable_seq,
         });
-        if (policy_opt) |pol| {
+        if (s.policy) |pol| {
             const reg_name = if (pol.regime <= 3) @as(abi.Regime, @enumFromInt(pol.regime)).name() else "unknown";
             var age_buf: [24]u8 = undefined;
             const age_ms = ageText(&age_buf, pol.updated_ns, now, "null");
-            emit(&out, &len, ",\"policy\":{{\"regime\":\"{s}\",\"batch-slice-us\":{d},\"allow-p-spill\":{},\"pinned\":{},\"age-ms\":{s}}}", .{
+            emit(out, &len, ",\"policy\":{{\"regime\":\"{s}\",\"batch-slice-us\":{d},\"allow-p-spill\":{},\"pinned\":{},\"p-cap-hint\":{d},\"e-cap-hint\":{d},\"age-ms\":{s}}}", .{
                 reg_name,
                 pol.batch_slice_us,
                 pol.allow_p_spill != 0,
                 (pol.flags & abi.policy_flag_pinned) != 0,
+                pol.p_cap_hint,
+                pol.e_cap_hint,
                 age_ms,
             });
         }
-        if (focus_opt) |f| {
+        if (s.focus) |f| {
             var age_buf: [24]u8 = undefined;
             const age_ms = ageText(&age_buf, f.frame_start_ns, now, "null");
-            emit(&out, &len, ",\"focus\":{{\"compositor-tgid\":{d},\"focused-tgid\":{d},\"refresh-mhz\":{d},\"animating\":{},\"age-ms\":{s}}}", .{
+            emit(out, &len, ",\"focus\":{{\"compositor-tgid\":{d},\"focused-tgid\":{d},\"focused-aux-tgid\":{d},\"refresh-mhz\":{d},\"animating\":{},\"age-ms\":{s}}}", .{
                 f.compositor_tgid,
                 f.focused_tgid,
+                f.focused_aux_tgid,
                 f.refresh_mhz,
                 (f.flags & abi.focus_flag_animating) != 0,
                 age_ms,
             });
         }
-        if (stats_opt) |st| {
-            emit(&out, &len, ",\"stats\":{{\"rt\":{d},\"compositor\":{d},\"focused\":{d},\"normal\":{d},\"batch-bg\":{d},\"direct-local\":{d},\"preempt-kicks\":{d},\"starve-boosts\":{d},\"p-spills\":{d},\"affinity-fallbacks\":{d}}}", .{
+        if (s.stats) |st| {
+            emit(out, &len, ",\"stats\":{{\"rt\":{d},\"compositor\":{d},\"focused\":{d},\"normal\":{d},\"batch-bg\":{d},\"direct-local\":{d},\"preempt-kicks\":{d},\"starve-boosts\":{d},\"p-spills\":{d},\"affinity-fallbacks\":{d}}}", .{
                 st.dispatches[0],
                 st.dispatches[1],
                 st.dispatches[2],
@@ -171,38 +199,41 @@ fn cmdStatus(pin_dir: []const u8, as_json: bool) void {
                 st.affinity_fallbacks,
             });
         }
-        if (class_cnt) |cc| emit(&out, &len, ",\"class-map-entries\":{d}", .{cc});
-        if (cgroup_cnt) |gc| emit(&out, &len, ",\"cgroup-map-entries\":{d}", .{gc});
-        emit(&out, &len, "}}\n", .{});
+        if (s.class_entries) |cc| emit(out, &len, ",\"class-map-entries\":{d}", .{cc});
+        if (s.cgroup_entries) |gc| emit(out, &len, ",\"cgroup-map-entries\":{d}", .{gc});
+        emit(out, &len, "}}\n", .{});
     } else {
-        emit(&out, &len, "{{:state \"{s}\" :switch-all \"{s}\" :nr-rejected \"{s}\" :enable-seq \"{s}\"", .{
-            state, switch_all, nr_rejected, enable_seq,
+        emit(out, &len, "{{:state \"{s}\" :switch-all \"{s}\" :nr-rejected \"{s}\" :enable-seq \"{s}\"", .{
+            s.state, s.switch_all, s.nr_rejected, s.enable_seq,
         });
-        if (policy_opt) |pol| {
+        if (s.policy) |pol| {
             const reg_name = if (pol.regime <= 3) @as(abi.Regime, @enumFromInt(pol.regime)).name() else "unknown";
             var age_buf: [24]u8 = undefined;
             const age_ms = ageText(&age_buf, pol.updated_ns, now, "nil");
-            emit(&out, &len, "\n :policy {{:regime :{s} :batch-slice-us {d} :allow-p-spill? {} :pinned? {} :age-ms {s}}}", .{
+            emit(out, &len, "\n :policy {{:regime :{s} :batch-slice-us {d} :allow-p-spill? {} :pinned? {} :p-cap-hint {d} :e-cap-hint {d} :age-ms {s}}}", .{
                 reg_name,
                 pol.batch_slice_us,
                 pol.allow_p_spill != 0,
                 (pol.flags & abi.policy_flag_pinned) != 0,
+                pol.p_cap_hint,
+                pol.e_cap_hint,
                 age_ms,
             });
         }
-        if (focus_opt) |f| {
+        if (s.focus) |f| {
             var age_buf: [24]u8 = undefined;
             const age_ms = ageText(&age_buf, f.frame_start_ns, now, "nil");
-            emit(&out, &len, "\n :focus  {{:compositor-tgid {d} :focused-tgid {d} :refresh-mhz {d} :animating? {} :age-ms {s}}}", .{
+            emit(out, &len, "\n :focus  {{:compositor-tgid {d} :focused-tgid {d} :focused-aux-tgid {d} :refresh-mhz {d} :animating? {} :age-ms {s}}}", .{
                 f.compositor_tgid,
                 f.focused_tgid,
+                f.focused_aux_tgid,
                 f.refresh_mhz,
                 (f.flags & abi.focus_flag_animating) != 0,
                 age_ms,
             });
         }
-        if (stats_opt) |st| {
-            emit(&out, &len, "\n :stats  {{:dispatches {{:rt {d} :compositor {d} :focused {d} :normal {d} :batch-bg {d}}}\n           :direct-local {d} :preempt-kicks {d} :starve-boosts {d} :p-spills {d} :affinity-fallbacks {d}\n           :wake-lat-buckets [{d} {d} {d} {d} {d} {d} {d} {d}]}}", .{
+        if (s.stats) |st| {
+            emit(out, &len, "\n :stats  {{:dispatches {{:rt {d} :compositor {d} :focused {d} :normal {d} :batch-bg {d}}}\n           :direct-local {d} :preempt-kicks {d} :starve-boosts {d} :p-spills {d} :affinity-fallbacks {d}\n           :wake-lat-buckets [{d} {d} {d} {d} {d} {d} {d} {d}]}}", .{
                 st.dispatches[0],
                 st.dispatches[1],
                 st.dispatches[2],
@@ -223,12 +254,12 @@ fn cmdStatus(pin_dir: []const u8, as_json: bool) void {
                 st.wake_lat_buckets[7],
             });
         }
-        if (class_cnt) |cc| emit(&out, &len, "\n :class-map-entries {d}", .{cc});
-        if (cgroup_cnt) |gc| emit(&out, &len, " :cgroup-map-entries {d}", .{gc});
-        emit(&out, &len, "}}\n", .{});
+        if (s.class_entries) |cc| emit(out, &len, "\n :class-map-entries {d}", .{cc});
+        if (s.cgroup_entries) |gc| emit(out, &len, " :cgroup-map-entries {d}", .{gc});
+        emit(out, &len, "}}\n", .{});
     }
 
-    writeAll(1, out[0..len]);
+    return out[0..len];
 }
 
 fn cmdRegime(pin_dir: []const u8, arg: []const u8) !void {
@@ -328,4 +359,97 @@ test "regime name parser" {
     try t.expectEqual(abi.Regime.warm, regimeFromName("warm").?);
     try t.expectEqual(abi.Regime.hot_stress, regimeFromName("hot").?);
     try t.expectEqual(@as(?abi.Regime, null), regimeFromName("bogus"));
+}
+
+/// The number `field` holds in `section` (:policy, :focus) of an EDN status.
+fn ednInt(text: []const u8, section: []const u8, field: []const u8) !u64 {
+    const from = std.mem.indexOf(u8, text, section) orelse return error.NoSection;
+    const end = std.mem.indexOfScalarPos(u8, text, from, '}') orelse return error.NoSection;
+    var it = std.mem.tokenizeAny(u8, text[from..end], " {");
+    while (it.next()) |tok| {
+        if (std.mem.eql(u8, tok, field)) return std.fmt.parseInt(u64, it.next() orelse return error.NoValue, 10);
+    }
+    return error.NoField;
+}
+
+test "status prints the policy and focus maps' numbers, in EDN and in JSON" {
+    const t = std.testing;
+    const Field = struct { json: []const u8, edn: []const u8, want: u64 };
+    var absent: u32 = 0;
+    var both: u32 = 0;
+    for (0..500) |seed| {
+        errdefer std.debug.print("ctl status: seed {d}\n", .{seed});
+        var prng = std.Random.DefaultPrng.init(seed);
+        const r = prng.random();
+        const draw = struct {
+            fn f(rnd: std.Random) u32 {
+                const menu = [_]u32{ 0, 1, 640, 1024, std.math.maxInt(u32) };
+                return if (rnd.boolean()) menu[rnd.uintLessThan(usize, menu.len)] else rnd.int(u32);
+            }
+        }.f;
+        const pol: abi.PolicyMap = .{
+            .regime = r.uintAtMost(u32, 5),
+            .batch_slice_us = draw(r),
+            .p_cap_hint = draw(r),
+            .e_cap_hint = draw(r),
+            .flags = draw(r),
+            .updated_ns = r.int(u64),
+        };
+        const foc: abi.FocusMap = .{
+            .compositor_tgid = draw(r),
+            .focused_tgid = draw(r),
+            .focused_aux_tgid = draw(r),
+            .refresh_mhz = draw(r),
+            .flags = draw(r),
+            .frame_start_ns = r.int(u64),
+        };
+        const has_policy = r.uintLessThan(u8, 4) != 0;
+        const has_focus = r.uintLessThan(u8, 4) != 0;
+        const status: Status = .{
+            .state = "enabled",
+            .policy = if (has_policy) pol else null,
+            .focus = if (has_focus) foc else null,
+            // The widest counters: a status cut short by its buffer would not parse.
+            .stats = .{ .dispatches = @splat(std.math.maxInt(u64)), .wake_lat_buckets = @splat(std.math.maxInt(u64)) },
+            .class_entries = draw(r),
+        };
+        const now = r.int(u64);
+        var edn_buf: [4096]u8 = undefined;
+        var json_buf: [4096]u8 = undefined;
+        const edn = renderStatus(&edn_buf, status, now, false);
+        const json = renderStatus(&json_buf, status, now, true);
+        const parsed = try std.json.parseFromSlice(std.json.Value, t.allocator, json, .{});
+        defer parsed.deinit();
+        const root = parsed.value.object;
+
+        const sections = [_]struct { name: []const u8, edn: []const u8, there: bool, fields: []const Field }{
+            .{ .name = "policy", .edn = ":policy", .there = has_policy, .fields = &.{
+                .{ .json = "batch-slice-us", .edn = ":batch-slice-us", .want = pol.batch_slice_us },
+                .{ .json = "p-cap-hint", .edn = ":p-cap-hint", .want = pol.p_cap_hint },
+                .{ .json = "e-cap-hint", .edn = ":e-cap-hint", .want = pol.e_cap_hint },
+            } },
+            .{ .name = "focus", .edn = ":focus ", .there = has_focus, .fields = &.{
+                .{ .json = "compositor-tgid", .edn = ":compositor-tgid", .want = foc.compositor_tgid },
+                .{ .json = "focused-tgid", .edn = ":focused-tgid", .want = foc.focused_tgid },
+                .{ .json = "focused-aux-tgid", .edn = ":focused-aux-tgid", .want = foc.focused_aux_tgid },
+                .{ .json = "refresh-mhz", .edn = ":refresh-mhz", .want = foc.refresh_mhz },
+            } },
+        };
+        for (sections) |s| {
+            if (!s.there) {
+                absent += 1;
+                try t.expect(root.get(s.name) == null);
+                try t.expect(std.mem.indexOf(u8, edn, s.edn) == null);
+                continue;
+            }
+            for (s.fields) |f| {
+                try t.expectEqual(@as(i64, @intCast(f.want)), root.get(s.name).?.object.get(f.json).?.integer);
+                try t.expectEqual(f.want, try ednInt(edn, s.edn, f.edn));
+            }
+        }
+        if (has_policy and has_focus) both += 1;
+        try t.expect(std.mem.endsWith(u8, edn, "}\n"));
+    }
+    // The seeds are fixed, so these cannot miss at random.
+    try t.expect(absent > 0 and both > 0);
 }

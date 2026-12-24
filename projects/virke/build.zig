@@ -121,6 +121,27 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    // guix's sim-hunter nightly sweeps fresh seeds: -Dsim-seed-base=<dated offset> -Dsim-seeds=N.
+    // They reach the test as environment variables, not build options, so the same
+    // knobs work from Bazel's --test_env, whose target has no options module.
+    const sim_test_mod = b.createModule(.{
+        .root_source_file = b.path("test/facts_dst_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "facts", .module = b.modules.get("facts").? },
+            .{ .name = "sim", .module = b.modules.get("sim").? },
+            .{ .name = "sys", .module = b.modules.get("sys").? },
+        },
+    });
+    const sim_test = b.addTest(.{ .root_module = sim_test_mod, .filters = &.{"five years"} });
+    sim_test.linkage = .static;
+    const sim_run = b.addRunArtifact(sim_test);
+    sim_run.setEnvironmentVariable("VIRKE_SIM_SEED_BASE", b.fmt("{d}", .{b.option(u64, "sim-seed-base", "sim-test runs the seeds after this one (default 0)") orelse 0}));
+    sim_run.setEnvironmentVariable("VIRKE_SIM_SEEDS", b.fmt("{d}", .{b.option(u32, "sim-seeds", "Seeds sim-test sweeps (default 1)") orelse 1}));
+    sim_run.setEnvironmentVariable("VIRKE_SIM_BUDGET_SEC", b.fmt("{d}", .{b.option(u32, "sim-budget-sec", "sim-test starts no seed after this many seconds (default 3000)") orelse 3000}));
+    b.step("sim-test", "the five-year facts DST over -Dsim-seeds fresh seeds").dependOn(&sim_run.step);
+
     // The harness on itself: test/bench_demo.zig through benchSteps, as a
     // project would wire it, so `zig build bench` here shows the output.
     benchStepsWith(b, .{

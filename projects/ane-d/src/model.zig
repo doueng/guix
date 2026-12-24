@@ -76,11 +76,75 @@ const SlabSlot = struct {
     written_shape: [max_slab_group]?template.Shape = @splat(null),
 };
 
+/// Where model files may live. Any same-UID client names the path to load, so
+/// without this a sandboxed one could have the daemon read whatever the user can.
+/// Paths are compared as the kernel resolved them, so a symlink counts as its target.
+const Allowlist = struct {
+    home: ?[]const u8 = null,
+    /// ANE_ALLOW_DIR: one more directory, for isolated tests and probes.
+    extra: ?[]const u8 = null,
+
+    const store = "/gnu/store";
+    const under_home = [_][]const u8{ ".local/share/eko", ".local/share/ane-models", probe_dir };
+
+    fn fromEnv() Allowlist {
+        return .{
+            .home = if (std.c.getenv("HOME")) |h| std.mem.span(h) else null,
+            .extra = if (std.c.getenv("ANE_ALLOW_DIR")) |d| std.mem.span(d) else null,
+        };
+    }
+
+    fn admits(a: Allowlist, fd: linux.fd_t) bool {
+        var buf: [linux.PATH_MAX]u8 = undefined;
+        const file = resolvedPath(fd, &buf) orelse return false;
+        if (inside(store, file)) return true;
+        if (a.home) |home| for (under_home) |sub| {
+            var dir_buf: [linux.PATH_MAX]u8 = undefined;
+            const dir = std.fmt.bufPrintSentinel(&dir_buf, "{s}/{s}", .{ home, sub }, 0) catch continue;
+            if (insideDir(dir, file)) return true;
+        };
+        if (a.extra) |extra| {
+            var dir_buf: [linux.PATH_MAX]u8 = undefined;
+            const dir = std.fmt.bufPrintSentinel(&dir_buf, "{s}", .{extra}, 0) catch return false;
+            return insideDir(dir, file);
+        }
+        return false;
+    }
+
+    /// The directory may itself be a symlink, so it is resolved like the file.
+    fn insideDir(dir: [:0]const u8, file: []const u8) bool {
+        // A relative one would depend on where the daemon was started.
+        if (!std.mem.startsWith(u8, dir, "/")) return false;
+        const rc = linux.open(dir, .{ .PATH = true, .DIRECTORY = true, .CLOEXEC = true }, 0);
+        if (linux.errno(rc) != .SUCCESS) return false;
+        const fd: linux.fd_t = @intCast(rc);
+        defer _ = linux.close(fd);
+        var buf: [linux.PATH_MAX]u8 = undefined;
+        return inside(resolvedPath(fd, &buf) orelse return false, file);
+    }
+
+    fn inside(dir: []const u8, file: []const u8) bool {
+        return file.len > dir.len and std.mem.startsWith(u8, file, dir) and file[dir.len] == '/';
+    }
+
+    fn resolvedPath(fd: linux.fd_t, buf: []u8) ?[]const u8 {
+        var link_buf: [32]u8 = undefined;
+        const link = std.fmt.bufPrintSentinel(&link_buf, "/proc/self/fd/{d}", .{fd}, 0) catch unreachable;
+        const n = linux.readlink(link, buf.ptr, buf.len);
+        // A full buffer may be a cut-off path.
+        if (linux.errno(n) != .SUCCESS or n == buf.len) return null;
+        return buf[0..n];
+    }
+};
+
+/// Under $HOME: where the probes write the models they load.
+pub const probe_dir = ".cache/ane-d";
+
 const MappedFile = struct {
     bytes: []align(drm.page) const u8 = &.{},
     valid: bool = false,
 
-    fn open(path: [*:0]const u8) ?MappedFile {
+    fn open(path: [*:0]const u8, allowed: Allowlist) ?MappedFile {
         // Reject path traversal components ("..").
         const span = std.mem.span(path);
         if (span.len == 0) return null;
@@ -88,10 +152,12 @@ const MappedFile = struct {
         while (it.next()) |comp| {
             if (std.mem.eql(u8, comp, "..")) return null;
         }
-        const rc = linux.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+        // NONBLOCK: a FIFO without a writer would otherwise hang the daemon.
+        const rc = linux.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true, .NONBLOCK = true }, 0);
         if (linux.errno(rc) != .SUCCESS) return null;
         const fd: linux.fd_t = @intCast(rc);
         defer _ = linux.close(fd);
+        if (!allowed.admits(fd)) return null;
         var st: linux.Statx = undefined;
         if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .TYPE = true, .SIZE = true }, &st)) != .SUCCESS) return null;
         if ((st.mode & linux.S.IFMT) != linux.S.IFREG or st.size == 0) return null;
@@ -596,7 +662,7 @@ pub const Manager = struct {
             return .ok;
         }
 
-        var file = MappedFile.open(@ptrCast(&req.path)) orelse return .file;
+        var file = MappedFile.open(@ptrCast(&req.path), .fromEnv()) orelse return .file;
         var keep_file = false;
         defer if (!keep_file) file.close();
 
@@ -1167,4 +1233,134 @@ test "resolveGroupSize detects Parakeet's 24x15 repeating blocks and estimates <
 
     // Small 4-matrix model (like probe) stays full-resident.
     try std.testing.expectEqual(@as(u16, 0), resolveGroupSize(mats[0..4], 0));
+}
+
+test "MappedFile maps a file only when the directory it really lies in is allowed" {
+    // Where a file may be put, below the test's own root, and what allows it there.
+    const Place = struct { dir: []const u8, by: enum { home, extra, nobody } };
+    const places = [_]Place{
+        .{ .dir = "home/.local/share/eko", .by = .home },
+        .{ .dir = "home/.local/share/eko/sub", .by = .home },
+        // ane-models is a symlink to here, as a model directory on another disk would be.
+        .{ .dir = "disk/models", .by = .home },
+        .{ .dir = "home/.cache/ane-d", .by = .home },
+        .{ .dir = "extra", .by = .extra },
+        .{ .dir = "home/.local/share/eko-other", .by = .nobody },
+        .{ .dir = "home/.local/share", .by = .nobody },
+        .{ .dir = "home", .by = .nobody },
+        .{ .dir = "extra2", .by = .nobody },
+        .{ .dir = "", .by = .nobody },
+    };
+    const Route = enum { direct, file_link, dir_link, proc_fd, dotdot };
+    const Kind = enum { file, empty, fifo, directory, missing };
+    const Extra = enum { unset, blank, relative, missing, set };
+
+    const Fs = struct {
+        root: []const u8,
+        fn path(fs: @This(), buf: []u8, comptime fmt: []const u8, args: anytype) [:0]const u8 {
+            var rest: [512]u8 = undefined;
+            const tail = std.fmt.bufPrint(&rest, fmt, args) catch unreachable;
+            return std.fmt.bufPrintSentinel(buf, "{s}/{s}", .{ fs.root, tail }, 0) catch unreachable;
+        }
+        fn ok(rc: usize) !void {
+            if (linux.errno(rc) != .SUCCESS) return error.TestSetup;
+        }
+    };
+    var root_buf: [64]u8 = undefined;
+    const fs: Fs = .{ .root = try std.fmt.bufPrint(&root_buf, "/tmp/ane-d-allow-test-{d}", .{linux.getpid()}) };
+    var b1: [1024]u8 = undefined;
+    var b2: [1024]u8 = undefined;
+    const dirs = [_][]const u8{ "", "home", "home/.local", "home/.local/share", "home/.local/share/eko", "home/.local/share/eko/sub", "home/.local/share/eko-other", "home/.cache", "home/.cache/ane-d", "disk", "disk/models", "extra", "extra2" };
+    for (dirs) |d| try Fs.ok(linux.mkdir(fs.path(&b1, "{s}", .{d}), 0o700));
+    defer {
+        var i = dirs.len;
+        while (i > 0) : (i -= 1) _ = linux.rmdir(fs.path(&b1, "{s}", .{dirs[i - 1]}));
+    }
+    try Fs.ok(linux.symlink(fs.path(&b1, "disk/models", .{}), fs.path(&b2, "home/.local/share/ane-models", .{})));
+    defer _ = linux.unlink(fs.path(&b1, "home/.local/share/ane-models", .{}));
+
+    var mapped = std.EnumArray(Route, u32).initFill(0);
+    var refused = std.EnumArray(Route, u32).initFill(0);
+    for (0..3000) |seed| {
+        var prng = std.Random.DefaultPrng.init(seed);
+        const r = prng.random();
+        const place = places[r.uintLessThan(usize, places.len)];
+        const from = places[r.uintLessThan(usize, places.len)];
+        const route = r.enumValue(Route);
+        const kind: Kind = if (r.uintLessThan(u8, 4) != 0) .file else r.enumValue(Kind);
+        const has_home = r.uintLessThan(u8, 5) != 0;
+        const extra: Extra = if (r.boolean()) .set else r.enumValue(Extra);
+        errdefer std.debug.print("allowlist seed {d}: {s} {t} in '{s}' from '{s}', home {}, extra {t}\n", .{ seed, @tagName(kind), route, place.dir, from.dir, has_home, extra });
+
+        var home_buf: [1024]u8 = undefined;
+        var extra_buf: [1024]u8 = undefined;
+        const allowed: Allowlist = .{
+            .home = if (has_home) fs.path(&home_buf, "home", .{}) else null,
+            .extra = switch (extra) {
+                .unset => null,
+                .blank => "",
+                .relative => "extra",
+                .missing => fs.path(&extra_buf, "gone", .{}),
+                .set => fs.path(&extra_buf, "extra", .{}),
+            },
+        };
+
+        var file_buf: [1024]u8 = undefined;
+        const file = fs.path(&file_buf, "{s}/m.bin", .{place.dir});
+        const content = std.mem.asBytes(&seed);
+        var held: linux.fd_t = -1;
+        switch (kind) {
+            .file, .empty => {
+                const rc = linux.open(file, .{ .ACCMODE = .RDWR, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o600);
+                try Fs.ok(rc);
+                held = @intCast(rc);
+                if (kind == .file) try std.testing.expectEqual(content.len, linux.write(held, content.ptr, content.len));
+            },
+            .fifo => try Fs.ok(linux.mknod(file, linux.S.IFIFO | 0o600, 0)),
+            .directory => try Fs.ok(linux.mkdir(file, 0o700)),
+            .missing => {},
+        }
+        defer {
+            if (held >= 0) _ = linux.close(held);
+            _ = if (kind == .directory) linux.rmdir(file) else linux.unlink(file);
+        }
+
+        var link_buf: [1024]u8 = undefined;
+        const link = fs.path(&link_buf, "{s}/link", .{from.dir});
+        defer _ = linux.unlink(link);
+        var asked_buf: [1024]u8 = undefined;
+        const asked: [:0]const u8 = switch (route) {
+            .direct => file,
+            .file_link => blk: {
+                try Fs.ok(linux.symlink(file, link));
+                break :blk link;
+            },
+            .dir_link => blk: {
+                var dir_buf: [1024]u8 = undefined;
+                try Fs.ok(linux.symlink(fs.path(&dir_buf, "{s}", .{place.dir}), link));
+                break :blk fs.path(&asked_buf, "{s}/link/m.bin", .{from.dir});
+            },
+            .proc_fd => if (held < 0) file else try std.fmt.bufPrintSentinel(&asked_buf, "/proc/self/fd/{d}", .{held}, 0),
+            .dotdot => fs.path(&asked_buf, "extra/../{s}/m.bin", .{place.dir}),
+        };
+
+        const want = kind == .file and route != .dotdot and switch (place.by) {
+            .home => has_home,
+            .extra => extra == .set,
+            .nobody => false,
+        };
+        var got = MappedFile.open(asked, allowed);
+        defer if (got) |*g| g.close();
+        try std.testing.expectEqual(want, got != null);
+        if (got) |g| try std.testing.expectEqualSlices(u8, content, g.bytes);
+        if (want) mapped.getPtr(route).* += 1 else if (kind == .file) refused.getPtr(route).* += 1;
+    }
+    // The seeds are fixed, so these cannot miss at random.
+    for (std.enums.values(Route)) |route| {
+        try std.testing.expect(refused.get(route) > 0);
+        if (route != .dotdot) try std.testing.expect(mapped.get(route) > 0);
+    }
+
+    try std.testing.expect(Allowlist.inside(Allowlist.store, "/gnu/store/abc-model/m.gguf"));
+    try std.testing.expect(!Allowlist.inside(Allowlist.store, "/gnu/store-other/m.gguf"));
 }

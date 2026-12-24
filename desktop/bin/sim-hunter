@@ -2,17 +2,19 @@
 (ns sim-hunter
   "Nightly bug-hunter for guix-builder (Stage 4 of docs/deterministic-sim-design.html).
 
-  The nightly sweeps the real DST suites over fresh seeds each night: roder's and
-  segel's zig build sim-test (-Dsim-seed-base, -Dsim-seeds) and varv's run-tape
-  world (varv-sweep). It extracts the sources from the builder's guix.git: guix at
+  The nightly sweeps the real DST suites over fresh seeds each night: roder's,
+  segel's and virke's facts store's zig build sim-test (-Dsim-seed-base,
+  -Dsim-seeds) and varv's two run-tape simulations (varv-sweep): varv, the model
+  and store, and varv-controller, the real controller with its passes and crashes.
+  It extracts the sources from the builder's guix.git: guix at
   refs/heads/prebuild, the pinned checkout-segel, checkout-virke and checkout-snabb,
   and sim-varv, which builder-prebuild pushes. The seed base is the date
   (yyyymmdd * 10^6), so every night runs seeds no earlier night ran.
 
   Subcommands:
     nightly  --git-dir G [--state DIR] [--zig ZIG] [--snabb SNABB] [--seeds N] [--budget-sec N]
-    varv-sweep --varv DIR --seed-base B [--seeds N] [--budget-sec N]
-    replay   --sig SIG --varv DIR [--state DIR]   (varv findings: stored profile + shrunk tape)
+    varv-sweep --varv DIR --seed-base B [--sim varv|varv-controller] [--seeds N] [--budget-sec N]
+    replay   --sig SIG --varv DIR [--state DIR]   (varv's findings: stored profile + shrunk tape)
     findings [--state DIR]   status [--state DIR]
 
   Every nightly writes last-run.edn and a metrics.jsonl line, also when it refuses
@@ -113,51 +115,64 @@
 
 ;;; ---- varv run-tape sweep (run in its own process by the nightly) ----
 
-(defn- varv-world! [varv]
-  (cp/add-classpath (str varv "/src:" varv "/test"))
-  (require 'varv.sim.world)
-  (fn [sym] @(resolve (symbol "varv.sim.world" (name sym)))))
+(def varv-sims
+  "varv's simulations by the component their findings carry. Each has its own, so
+  one's standing bug neither hides the other's nor shares its signature."
+  {"varv" {:ns 'varv.sim.world :events 60}
+   "varv-controller" {:ns 'varv.sim.controller :events 90}})
+
+(defn- varv-sim!
+  "SIM's :generate-tape and :run-tape and the :world's shared functions from the varv checkout."
+  [varv sim]
+  (let [{sim-ns :ns} (or (varv-sims sim) (throw (ex-info (str "no varv simulation " sim) {:error :invalid})))
+        of (fn [n] (fn [sym] @(requiring-resolve (symbol (str n) (name sym)))))]
+    (cp/add-classpath (str varv "/src:" varv "/test"))
+    {:world (of 'varv.sim.world)
+     :generate-tape ((of sim-ns) 'generate-tape)
+     ;; ddmin and older callers turn liveness off, but some violations only show
+     ;; once the tape settles, so the shrink and the replay settle as the hunt did.
+     :run-tape (fn [opts] (((of sim-ns) 'run-tape) (assoc opts :check-liveness? true)))}))
 
 (defn varv-profile
   "The swarm fault profile for SEED, drawn from the seed alone so one seed replays."
   [w seed]
   ((w 'swarm-draw-profile!) ((w 'make-rng) (bit-xor (long seed) 0x5e6e1))))
 
-(def varv-tape-events 60)
-
 (defn varv-sweep
-  "Run varv.sim.world/run-tape over SEEDS seeds after SEED-BASE (or until BUDGET-SEC).
-  Prints a `sim-hunter: varv seed` line and an EDN {:sim-hunter/finding ...} for the
+  "Run SIM's run-tape over SEEDS seeds after SEED-BASE (or until BUDGET-SEC).
+  Prints a `sim-hunter: <sim> seed` line and an EDN {:sim-hunter/finding ...} for the
   first seed whose violation replays, shrunk by ddmin. Returns {:seeds :finding}."
-  [{:keys [varv seed-base seeds budget-sec] :or {seeds 100000 budget-sec 3600}}]
-  (let [w (varv-world! varv)
+  [{:keys [varv sim seed-base seeds budget-sec] :or {sim "varv" seeds 100000 budget-sec 3600}}]
+  (let [{w :world :keys [generate-tape run-tape]} (varv-sim! varv sim)
+        events (get-in varv-sims [sim :events])
         deadline (+ (System/currentTimeMillis) (* 1000 (long budget-sec)))]
     (loop [i 0]
       (if (or (>= i seeds) (>= (System/currentTimeMillis) deadline))
         {:seeds i}
         (let [seed (+ (long seed-base) 1 i)
               profile (varv-profile w seed)
-              tape ((w 'generate-tape) seed varv-tape-events)
-              opts {:seed seed :profile profile}
-              r ((w 'run-tape) (assoc opts :tape tape))
+              tape (generate-tape seed events)
+              opts {:seed seed :profile profile :run run-tape}
+              r (run-tape (assoc opts :tape tape))
               kind (:violation-kind r)]
-          (if (and kind (= kind (:violation-kind ((w 'run-tape) (assoc opts :tape tape)))))
+          (if (and kind (= kind (:violation-kind (run-tape (assoc opts :tape tape)))))
             (let [{:keys [shrunk-tape]} ((w 'ddmin-shrink) opts tape kind)
-                  finding {:seed seed :profile profile :tape-events varv-tape-events
+                  finding {:seed seed :profile profile :tape-events events
                            :invariant (name kind) :shrunk-indices (mapv :idx shrunk-tape)
                            :sim-hours (:sim-hours r)}]
-              (println (format "sim-hunter: varv seed %d (seed-base %d) violation %s" seed seed-base (name kind)))
+              (println (format "sim-hunter: %s seed %d (seed-base %d) violation %s" sim seed seed-base (name kind)))
               (binding [*print-namespace-maps* false] (prn {:sim-hunter/finding finding}))
               {:seeds (inc i) :finding finding})
             (recur (inc i))))))))
 
 (defn varv-replay
-  "Rerun a varv finding's shrunk tape with its stored profile; the violation kind or nil."
-  [varv {:keys [seed profile tape-events shrunk-indices]}]
-  (let [w (varv-world! varv)]
-    (:violation-kind ((w 'run-tape) {:seed seed :profile profile
-                                     :tape ((w 'generate-tape) seed tape-events)
-                                     :active-indices (set shrunk-indices) :check-liveness? false}))))
+  "Rerun a varv finding's shrunk tape with its stored profile; its :invariant or nil."
+  [varv {:keys [component seed profile tape-events shrunk-indices]}]
+  (let [{:keys [generate-tape run-tape]} (varv-sim! varv component)]
+    (some-> (:violation-kind (run-tape {:seed seed :profile profile
+                                        :tape (generate-tape seed tape-events)
+                                        :active-indices (set shrunk-indices)}))
+            name)))
 
 ;;; ---- nightly ----
 
@@ -174,15 +189,23 @@
 (defn suites
   "The sweeps of one night over sources extracted into SRC."
   [{:keys [src zig snabb base seeds budget-sec]}]
-  (let [zig-sweep (fn [component dir]
-                    {:component component :repo (if (= component "roder") "guix" component) :dir dir
-                     :argv [zig "build" "sim-test" "--release=safe"
-                            (str "-Dsim-seed-base=" base) (str "-Dsim-seeds=" seeds)]})]
-    [(zig-sweep "roder" (str src "/guix/desktop/build/roder"))
-     (zig-sweep "segel" (str src "/segel"))
-     {:component "varv" :repo "varv" :dir (str src "/varv")
-      :argv [snabb here "varv-sweep" "--varv" (str src "/varv") "--seed-base" (str base)
-             "--seeds" (str seeds) "--budget-sec" (str budget-sec)]}]))
+  (let [zig-argv (fn [base seeds]
+                   [zig "build" "sim-test" "--release=safe"
+                    (str "-Dsim-seed-base=" base) (str "-Dsim-seeds=" seeds)])
+        zig-sweep (fn [component repo dir]
+                    {:component component :repo repo :dir dir :argv (zig-argv base seeds)})]
+    (into [(zig-sweep "roder" "guix" (str src "/guix/desktop/build/roder"))
+           (zig-sweep "segel" "segel" (str src "/segel"))
+           ;; One of its seeds is five simulated years, minutes of work. So time ends this
+           ;; sweep, not the count, and a rerun takes the failing seed alone: a whole
+           ;; second sweep might run out of time before it.
+           (-> (zig-sweep "virke-facts" "virke" (str src "/virke"))
+               (update :argv conj (str "-Dsim-budget-sec=" budget-sec))
+               (assoc :argv-for-seed #(zig-argv (dec %) 1)))]
+          (for [sim (sort (keys varv-sims))]
+            {:component sim :repo "varv" :dir (str src "/varv")
+             :argv [snabb here "varv-sweep" "--varv" (str src "/varv") "--sim" sim "--seed-base" (str base)
+                    "--seeds" (str seeds) "--budget-sec" (str budget-sec)]}))))
 
 (defn- git-out [git-dir & args]
   (let [{:keys [exit out err]} (apply p/shell {:continue true :out :string :err :string}
@@ -243,15 +266,17 @@
     {:exit (if done? (:exit @proc) :timeout) :log log :log-text (slurp log)}))
 
 (defn hunt-suite!
-  "Run SUITE; on failure rerun it once. {:ok? true}, {:finding ...} when the rerun
+  "Run SUITE; on failure rerun it once, or only its seed when it has an :argv-for-seed.
+  {:ok? true}, {:finding ...} when the rerun
   fails on the same seed and invariant, or {:error ...} when it cannot run or is flaky."
   [suite run! {:keys [rev at base seeds]}]
-  (let [{:keys [component repo argv dir]} suite
-        first-run (run! 1)]
+  (let [{:keys [component repo argv argv-for-seed dir]} suite
+        first-run (run! suite 1)]
     (if (= 0 (:exit first-run))
       {:ok? true}
       (let [fail (parse-failure (:log-text first-run))
-            again (when fail (parse-failure (:log-text (run! 2))))]
+            argv (if (and fail argv-for-seed) (argv-for-seed (:seed fail)) argv)
+            again (when fail (parse-failure (:log-text (run! (assoc suite :argv argv) 2))))]
         (cond
           (nil? fail) {:error (str component " did not run (exit " (:exit first-run) "), see " (:log first-run))}
           (not= (select-keys fail [:seed :invariant]) (select-keys again [:seed :invariant]))
@@ -262,9 +287,9 @@
                             :component component :repo repo :rev rev :at (str at)
                             :seed (:seed fail) :seed-base base :seeds seeds
                             :determinism-verified? true :trace-path (:log first-run)
-                            :replay-cmd (if (= component "varv")
+                            :replay-cmd (if (varv-sims component)
                                           (str "sim-hunter replay --sig <sig> --varv <varv checkout at " rev ">")
-                                          (str "cd " (fs/file-name dir) " at " rev " && " (str/join " " (rest argv))))})})))))
+                                          (str "cd " (fs/file-name dir) " at " rev " && " (str/join " " (cons (fs/file-name (first argv)) (rest argv)))))})})))))
 
 (defn run-nightly!
   "One night: refuse under the disk floor, extract sources, hunt each suite, record
@@ -299,7 +324,7 @@
                       _ (fs/create-dirs (str work "/home"))
                       day (subs (str base) 0 8)
                       results (vec (for [s (suites-fn {:src src :zig zig :snabb snabb :base base :seeds seeds :budget-sec budget-sec})]
-                                     (assoc (hunt-suite! s #(run-suite! s env (str traces "/" day "-" (:component s) "-" % ".log") (+ 1800 budget-sec))
+                                     (assoc (hunt-suite! s #(run-suite! %1 env (str traces "/" day "-" (:component s) "-" %2 ".log") (+ 1800 budget-sec))
                                                          {:rev (get revs (:repo s)) :at now :base base :seeds seeds})
                                             :component (:component s))))
                       existing (read-edn-or findings-path [])
@@ -349,16 +374,17 @@
 
       "varv-sweep"
       (let [res (varv-sweep (cond-> {:varv (:varv flags) :seed-base (num :seed-base)}
+                              (:sim flags) (assoc :sim (:sim flags))
                               (num :seeds) (assoc :seeds (num :seeds))
                               (num :budget-sec) (assoc :budget-sec (num :budget-sec))))]
-        (println (format "sim-hunter: varv swept %d seeds" (:seeds res)))
+        (println (format "sim-hunter: %s swept %d seeds" (:sim flags "varv") (:seeds res)))
         (System/exit (if (:finding res) 1 0)))
 
       "replay"
       (let [f (some #(when (= (:sig flags) (:sig %)) %) (read-edn-or (str (fs/path state-dir "findings.edn")) []))
-            kind (when (= "varv" (:component f)) (varv-replay (:varv flags) f))]
+            kind (when (varv-sims (:component f)) (varv-replay (:varv flags) f))]
         (println (cond (nil? f) (str "no finding " (:sig flags))
-                       (not= "varv" (:component f)) (str "replay: " (:replay-cmd f))
+                       (not (varv-sims (:component f))) (str "replay: " (:replay-cmd f))
                        :else (str "replayed " (or kind "no violation"))))
         (System/exit (if (and f (= (:invariant f) kind)) 0 1)))
 
