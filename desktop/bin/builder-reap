@@ -1,0 +1,105 @@
+#!/usr/bin/env snabb
+(ns builder-reap
+  "Delete what Workers and sweeps leave behind on guix-builder.
+
+  builder-reap [--dry-run] [--before EPOCH-SECONDS] [--root DIR]
+
+  An entry goes when nothing inside it changed since --before (default 48 hours
+  ago) and no process uses it. --root moves the rules' paths and is for tests;
+  without it this runs on guix-builder only."
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.string :as str]))
+
+(def rules
+  [;; Named after the thread or Worker that made it: t847, w450, t821-reach-14123.
+   {:dir "/home/engstrand" :name #"[tw]\d+([-._].*)?" :find ["-type" "d"]}
+   ;; Only caches and run dirs live here, so losing an idle one costs a rebuild.
+   {:dir "/var/lib/prebuild/builder-run" :name #".*" :find ["-type" "d"]}
+   ;; Hidden names are shared sockets and locks, such as .X11-unix.
+   {:dir "/tmp" :name #"[^.].*" :find []}])
+
+(defn- nul-split [s] (remove str/blank? (str/split (str s) #"\x00")))
+
+(defn- sh [& argv] (apply p/shell {:out :string :err :string :continue true} argv))
+
+(defn changed-in
+  "The PATHS holding anything that changed since BEFORE; all of them when find
+  fails, since silence must never read as stale. ctime, because rsync and tar
+  give fresh copies old mtimes."
+  [paths before]
+  (let [{:keys [exit out]} (apply sh "find" (concat paths ["-xdev" "-newerct" (str "@" before) "-printf" "%H\\0"]))]
+    (if (zero? exit) (set (nul-split out)) (set paths))))
+
+(defn stale
+  "Entries of the rule's directory that did not change since BEFORE."
+  [root before {:keys [dir name find]}]
+  (let [dir (str root dir)]
+    (when (fs/directory? dir)
+      (->> (apply sh "find" dir "-mindepth" "1" "-maxdepth" "1" "!" "-newerct" (str "@" before)
+                  (concat find ["-printf" "%p\\0"]))
+           :out nul-split
+           (filter #(re-matches name (str (fs/file-name %))))
+           (partition-all 200)
+           (mapcat #(remove (changed-in % before) %))
+           vec))))
+
+(defn process-refs
+  "Every path or argument a live process holds: cwd, exe, open files, listening
+  sockets and command line."
+  []
+  (let [links (str/split-lines (:out (sh "sh" "-c" "find /proc/[0-9]*/cwd /proc/[0-9]*/exe /proc/[0-9]*/fd -maxdepth 1 -type l -printf '%l\\n'")))
+        sockets (str/split-lines (slurp "/proc/net/unix"))
+        args (mapcat #(try (nul-split (slurp (str % "/cmdline"))) (catch Exception _ nil))
+                     (fs/glob "/proc" "[0-9]*"))]
+    (when-not (some #{(str (fs/real-path "."))} links)
+      (throw (ex-info "cannot read /proc, so nothing can be shown unused" {})))
+    (concat links sockets args)))
+
+(defn in-use
+  "Names of DIR's entries that REFS mention."
+  [dir refs]
+  (let [prefix (str dir "/")]
+    (set (for [ref refs
+               after (rest (str/split ref (re-pattern (java.util.regex.Pattern/quote prefix)) -1))
+               :let [name (first (str/split after #"/" 2))]
+               form [name (first (str/split name #"[\s:;,='\")]" 2))]]
+           form))))
+
+(defn- free-gb [] (/ (.getUsableSpace (java.io.File. "/")) 1e9))
+
+(defn -main [& args]
+  (let [{:strs [--before --root]} (apply hash-map (remove #{"--dry-run"} args))
+        dry? (some #{"--dry-run"} args)
+        before (or --before (- (quot (System/currentTimeMillis) 1000) (* 48 3600)))
+        root (or --root "")
+        host (str/trim (slurp "/proc/sys/kernel/hostname"))
+        ;; The same paths exist on the laptop, where their owner did not agree to this.
+        _ (when-not (or --root (= "guix-builder" host))
+            (binding [*out* *err*] (println "builder-reap: runs on guix-builder, not" host))
+            (System/exit 2))
+        had (free-gb)
+        candidates (vec (for [rule rules] [(str root (:dir rule)) (stale root before rule)]))
+        ;; After the slow scan, so that the check is as close to the delete as it can be.
+        refs (process-refs)
+        doomed (vec (for [[dir paths] candidates
+                          :let [used (in-use dir refs)]
+                          path paths
+                          :when (not (used (str (fs/file-name path))))]
+                      path))
+        failed (when-not dry?
+                 (vec (for [batch (partition-all 200 doomed)
+                            :let [{:keys [exit err]} (apply sh "rm" "-rf" "--one-file-system" "--" batch)]
+                            :when (not (zero? exit))]
+                        (str/trim err))))]
+    ;; /tmp can lose tens of thousands of entries at once, and mcron logs every line.
+    (doseq [[dir paths] (group-by (comp str fs/parent) doomed)]
+      (println (if dry? "would delete" "deleted") (count paths) "in" (str dir ":")
+               (str/join " " (map fs/file-name (take 20 paths))) (if (> (count paths) 20) "..." "")))
+    (println (format "builder-reap: %d entries, %.1f GB free before, %.1f GB after" (count doomed) had (free-gb)))
+    (when (seq failed)
+      (binding [*out* *err*] (run! println failed))
+      (System/exit 1))))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (apply -main *command-line-args*))

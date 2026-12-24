@@ -8,11 +8,12 @@
   Exports the jj commit REV (default @) of the suite's repo and its zig deps with
   git archive, ships it to the builder over the deploy-key ssh, and runs the same
   command sim-hunter runs (zig build sim-test, or sim-hunter varv-sweep) inside a
-  cgroup-v2 group (memory.max 3.5 GB, 1-2 cores, no swap, nice 10) beside the
-  builder's guix-daemon. The log streams back; the exit code is the suite's. The
-  builder refuses (exit 75) when its load, memory or disk is short, and then this
-  falls back to running locally, so a builder outage never blocks a check. A local
-  run takes varv's heavy slot (varv.heavy) itself; a remote one holds none.
+  cgroup-v2 group (memory.max 3.5 GB, --cores 2 pinned from CPU 0, no swap, nice
+  10, idle I/O) beside the builder's guix-daemon. Each run deletes its own dir and
+  cgroup, and those that killed runs left behind. The log streams back; the exit
+  code is the suite's. The builder refuses (exit 75) when its load, memory or disk
+  is short, and then this falls back to running locally, so a builder outage never
+  blocks a check. A local run takes varv's heavy slot (varv.heavy) itself; a remote one holds none.
   A provenance line `builder-run: {...}` (host, rev, seeds, seconds) closes every run.
   Only commits are sent, never the working copy, local/ or credentials."
   (:require [babashka.classpath :as classpath]
@@ -77,30 +78,54 @@
              (str "-Dsim-seeds=" seeds)]
       cache (into ["--cache-dir" cache]))))
 
+(defn prune-script
+  "Bash that deletes what killed runs left: run dirs under ROOT older than the
+  date CUTOFF whose cgroup under CG is empty, then cgroups without a run dir. An
+  upload has no cgroup yet, so only its age protects it."
+  [root cg cutoff]
+  (str "for d in " root "/run-*; do
+  [ -d $d ] && [ -z \"$(cat " cg "/builder-run-${d##*/run-}/cgroup.procs 2>/dev/null)\" ] || continue
+  [ -z \"$(find $d -maxdepth 0 ! -newerct '" cutoff "')\" ] || rm -rf $d
+done
+for g in " cg "/builder-run-*; do
+  [ -d $g ] && [ ! -d " root "/run-${g##*/builder-run-} ] && rmdir $g 2>/dev/null
+done
+"))
+
 (defn remote-script
   "Bash run on the builder as root: admission control, cgroup, then the command."
   [{:keys [id dir cmd cores mem-mb]}]
   (str "set -u
 W=" remote-root "/run-" id "
+CG=/run/cg2
+G=$CG/builder-run-" id "
+cleanup() {
+  cd /
+  if [ -d $G ]; then
+    echo 1 > $G/cgroup.kill
+    for i in 1 2 3 4 5 6 7 8 9 10; do rmdir $G 2>/dev/null && break; sleep 0.1; done
+  fi
+  rm -rf $W
+}
+trap cleanup EXIT
 cd $W || exit 70
+" (prune-script remote-root "$CG" "60 minutes ago") "
 load=$(cut -d' ' -f1 /proc/loadavg)
 avail=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
 free=$(df -BM --output=avail /var/lib/prebuild | tail -1 | tr -dc 0-9)
 if awk -v l=$load 'BEGIN{exit !(l>2.5)}' || [ $avail -lt 5000 ] || [ $free -lt 5000 ]; then
   echo \"builder-run: builder busy (load $load, avail ${avail}M, free ${free}M)\" >&2
-  rm -rf $W; exit 75
+  exit 75
 fi
-mountpoint -q /run/cg2 || { mkdir -p /run/cg2 && mount -t cgroup2 none /run/cg2; }
-grep -q memory /run/cg2/cgroup.subtree_control || echo '+memory +cpu +pids' > /run/cg2/cgroup.subtree_control
-G=/run/cg2/builder-run-" id "
+mountpoint -q $CG || { mkdir -p $CG && mount -t cgroup2 none $CG; }
+grep -q memory $CG/cgroup.subtree_control || echo '+memory +cpu +pids' > $CG/cgroup.subtree_control
 mkdir $G && echo " (* mem-mb 1024 1024) " > $G/memory.max && echo 0 > $G/memory.swap.max \\
-  && echo '" (* cores 100000) " 100000' > $G/cpu.max && echo 2048 > $G/pids.max || { echo 'builder-run: cgroup setup failed' >&2; rm -rf $W; exit 75; }
+  && echo '" (* cores 100000) " 100000' > $G/cpu.max && echo 2048 > $G/pids.max || { echo 'builder-run: cgroup setup failed' >&2; exit 75; }
 mkdir -p " remote-root "/zig-global " remote-root "/cache
 export ZIG_GLOBAL_CACHE_DIR=" remote-root "/zig-global HOME=$W/home
 mkdir -p $HOME
-cleanup() { rmdir $G 2>/dev/null; rm -rf $W; }
-trap cleanup EXIT
-( echo $BASHPID > $G/cgroup.procs; cd " dir " && exec nice -n 10 " (str/join " " (map pr-str cmd)) " )
+# The CPUs builder-ci is pinned to (builder.scm), so both together leave the rest to guix offload.
+( echo $BASHPID > $G/cgroup.procs; cd " dir " && exec taskset -c 0-" (dec cores) " ionice -c 3 nice -n 10 " (str/join " " (map pr-str cmd)) " )
 rc=$?
 oom=$(grep -c '^oom_kill [1-9]' $G/memory.events 2>/dev/null)
 [ \"$oom\" = 1 ] && echo 'builder-run: killed by the 3.5 GB memory cap' >&2
@@ -137,7 +162,7 @@ exit $rc
           (fs/create-sym-link (str snabb-stage "/deps/virke") (str remote-root "/run-" id "/virke"))))
       (let [t0 (System/currentTimeMillis)
             up @(p/process {:out :inherit :err :inherit :in nil}
-                           "sh" "-c" (str "tar -c -C " (pr-str stage) " . | " (str/join " " (map pr-str (ssh (str "mkdir -p " remote-root "/run-" id " && tar -x -m -C " remote-root "/run-" id))))))]
+                           "sh" "-c" (str "tar -c -C " (pr-str stage) " . | " (str/join " " (map pr-str (ssh (let [w (str remote-root "/run-" id)] (str "mkdir -p " w " && tar -x -m -C " w " || { rm -rf " w "; exit 1; }")))))))]
         (if-not (zero? (:exit up))
           {:exit 75 :why "upload failed"}
           (let [cmd (argv suite {:zig remote-zig :snabb "/run/current-system/profile/bin/snabb"

@@ -76,10 +76,10 @@
    :slow ["make build NAME=home"]}
   {:name "remote builder"
    :paths ["modules/engstrand/system/builder.scm" "modules/engstrand/system/builder-keys.scm" "modules/engstrand/builder/**"
-           "desktop/builder.scm" "desktop/bootloader.scm" "desktop/prebuild.scm" "desktop/bin/builder-prebuild" "desktop/lib/builder.clj" "desktop/lib/control_loops.clj" "desktop/build/builder/**"
+           "desktop/builder.scm" "desktop/bootloader.scm" "desktop/prebuild.scm" "desktop/bin/builder-prebuild" "desktop/bin/builder-reap" "desktop/bin/builder-run" "desktop/lib/builder.clj" "desktop/lib/control_loops.clj" "desktop/build/builder/**"
            "modules/engstrand/features/builder-alert.scm" "modules/engstrand/system/reader.scm"
            "desktop/bin/reader-push"]
-   :checks ["snabb desktop/build/builder/test.bb" "guix build -L modules -d -f desktop/bootloader.scm"]
+   :checks ["snabb desktop/build/builder/test.bb" "snabb desktop/build/builder/reap-test.bb" "guix build -L modules -d -f desktop/bootloader.scm"]
    :slow ["make builder"]}
   {:name "post-quantum"
    :paths ["desktop/build/pq/**" "modules/engstrand/packages/tailscale.scm" "modules/engstrand/features/tailscale.scm"

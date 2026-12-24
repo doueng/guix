@@ -18,7 +18,6 @@
   #:use-module (gnu machine hetzner)
   #:use-module (gnu packages base)
   #:use-module (gnu packages bash)
-  #:use-module ((gnu packages commencement) #:select (gcc-toolchain-16))
   #:use-module (gnu packages curl)
   #:use-module ((gnu packages fonts) #:select (font-dejavu font-google-noto-emoji font-jetbrains-mono))
   #:use-module (gnu packages freedesktop)
@@ -74,6 +73,15 @@
                          #$(package-asset "desktop/bin/builder-prebuild")
                          (cdr (command-line)))))
 
+;; CPUs 0 and 1 of the CAX21's four, which builder-run takes too, so CI and sweeps
+;; leave two to guix offload.  Offload also waits while the load average is over 3.2,
+;; which pinning lowers but does not cap: Bazel sizes its parallelism by the CPUs it may
+;; use, so .bazelrc's --jobs=4 runs two actions, but each can have several threads.
+(define %background-prefix
+  #~(list #$(file-append util-linux "/bin/taskset") "-c" "0,1"
+          #$(file-append util-linux "/bin/ionice") "-c" "3"
+          #$(file-append coreutils "/bin/nice") "-n" "15"))
+
 (define %builder-ci-command
   (program-file "builder-ci"
                 #~(begin
@@ -88,8 +96,6 @@
                                                   #$(file-append glslang "/bin") ":"
                                                   #$(file-append wayland "/bin") ":"
                                                   #$(file-append zig-0.17 "/bin") ":"
-                                                  ;; Bazel's cc toolchain detection fails without a gcc.
-                                                  #$(file-append gcc-toolchain-16 "/bin") ":"
                                                   #$(file-append python "/bin") ":"
                                                   #$(file-append sqlite-next "/bin") ":"
                                                   #$(file-append ripgrep "/bin") ":"
@@ -97,26 +103,34 @@
                                                   "/run/current-system/profile/bin:"
                                                   (or (getenv "PATH") "")))
                     (setenv "BUILDER_CI_BAZEL" #$(file-append bazel "/bin/bazel"))
-                    (apply execl #$(file-append snabb "/bin/snabb") "snabb"
-                           "-cp" #$%prebuild-lib
-                           #$(package-asset "desktop/bin/builder-ci")
-                           (cdr (command-line))))))
+                    (let* ((args (cdr (command-line)))
+                           (command (cons* #$(file-append snabb "/bin/snabb")
+                                           "-cp" #$%prebuild-lib
+                                           #$(package-asset "desktop/bin/builder-ci")
+                                           args))
+                           ;; Not status and logs: the alert reads those while CI is busy.
+                           (command (if (and (pair? args) (string=? (car args) "worker"))
+                                        (append #$%background-prefix command)
+                                        command)))
+                      (apply execl (car command) command)))))
 
 (define %builder-ci-periodic
   (program-file "builder-ci-periodic"
-                #~(execl #$(file-append util-linux "/bin/ionice") "ionice"
-                         "-c" "3"
-                         #$(file-append coreutils "/bin/nice") "-n" "15"
-                         #$%builder-ci-command "worker"
+                #~(execl #$%builder-ci-command "builder-ci" "worker"
                          "--only-if-changed" "--config" "verify" "--trigger" "periodic")))
 
 (define %builder-ci-nightly
   (program-file "builder-ci-nightly"
-                #~(execl #$(file-append util-linux "/bin/ionice") "ionice"
-                         "-c" "3"
-                         #$(file-append coreutils "/bin/nice") "-n" "15"
-                         #$%builder-ci-command "worker"
+                #~(execl #$%builder-ci-command "builder-ci" "worker"
                          "--config" "verify" "--trigger" "nightly")))
+
+(define %builder-reap-command
+  (program-file "builder-reap"
+                #~(let ((command (append #$%background-prefix
+                                         (list #$(file-append snabb "/bin/snabb")
+                                               #$(package-asset "desktop/bin/builder-reap")))))
+                    (setenv "PATH" "/run/current-system/profile/bin")
+                    (apply execl (car command) command))))
 
 (define %sim-hunter-command
   (program-file "sim-hunter"
@@ -180,10 +194,14 @@
           (let ((hook (string-append home "/guix.git/hooks/post-receive")))
             (false-if-exception (delete-file hook))
             (symlink #$%prebuild-post-receive hook))
-          ;; Not the command symlink: chown would follow it into the store.
+          ;; Not the command symlink: chown would follow it into the store.  Nor what
+          ;; is right already: a chown renews the ctime, and builder-reap goes by that.
           (for-each (lambda (file)
-                      (unless (eq? 'symlink (stat:type (lstat file)))
-                        (chown file (passwd:uid user) (passwd:gid user))))
+                      (let ((st (lstat file)))
+                        (unless (or (eq? 'symlink (stat:type st))
+                                    (and (= (stat:uid st) (passwd:uid user))
+                                         (= (stat:gid st) (passwd:gid user))))
+                          (chown file (passwd:uid user) (passwd:gid user)))))
                     (find-files home #:directories? #t))))))
 
 (define %prebuild-jobs
@@ -202,6 +220,8 @@
         #~(job "15 4 * * *"
                #$%sim-hunter-nightly
                #:user "prebuild")
+        ;; Before the nightly prebuild checks for free space at 3:00.
+        #~(job "20 2,8,14,20 * * *" #$%builder-reap-command)
         #~(job "0 * * * *" "guix gc --free-space=40G")))
 
 (define %tailscale-ssh-service
