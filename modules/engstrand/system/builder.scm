@@ -7,6 +7,10 @@
   #:use-module (engstrand system second-brain)
   #:use-module (engstrand topology)
   #:use-module (engstrand packages assets)
+  #:use-module (engstrand packages bazel)
+  #:use-module (engstrand packages fd)
+  #:use-module (engstrand packages jujutsu)
+  #:use-module (engstrand packages quint)
   #:use-module (engstrand packages snabb)
   #:use-module (engstrand packages tailscale)
   #:use-module (engstrand packages zig)
@@ -15,10 +19,16 @@
   #:use-module (gnu packages base)
   #:use-module (gnu packages bash)
   #:use-module (gnu packages curl)
+  #:use-module (gnu packages freedesktop)
+  #:use-module (gnu packages gl)
   #:use-module (gnu packages linux)
+  #:use-module (gnu packages maths)
+  #:use-module (gnu packages python)
+  #:use-module ((gnu packages rust-apps) #:select (ripgrep))
   #:use-module (gnu packages sqlite)
   #:use-module (gnu packages ssh)
   #:use-module (gnu packages version-control)
+  #:use-module (gnu packages vulkan)
   #:use-module (gnu services)
   #:use-module (gnu services base)
   #:use-module (gnu services linux)
@@ -47,6 +57,7 @@
 (define %prebuild-lib
   (file-union "prebuild-lib"
               `(("builder.clj" ,(package-asset "desktop/lib/builder.clj"))
+                ("builder_ci.clj" ,(package-asset "desktop/lib/builder_ci.clj"))
                 ("checkouts.clj" ,(package-asset "desktop/lib/checkouts.clj"))
                 ("control_loops.clj" ,(package-asset "desktop/lib/control_loops.clj")))))
 
@@ -56,6 +67,48 @@
                          "-cp" #$%prebuild-lib
                          #$(package-asset "desktop/bin/builder-prebuild")
                          (cdr (command-line)))))
+
+(define %builder-ci-command
+  (program-file "builder-ci"
+                #~(begin
+                    (setenv "PATH" (string-append #$(file-append bazel "/bin") ":"
+                                                  #$(file-append git "/bin") ":"
+                                                  #$(file-append jujutsu "/bin") ":"
+                                                  #$(file-append tar "/bin") ":"
+                                                  #$(file-append coreutils "/bin") ":"
+                                                  #$(file-append snabb "/bin") ":"
+                                                  #$(file-append quint "/bin") ":"
+                                                  #$(file-append z3 "/bin") ":"
+                                                  #$(file-append glslang "/bin") ":"
+                                                  #$(file-append wayland "/bin") ":"
+                                                  #$(file-append zig-0.17 "/bin") ":"
+                                                  #$(file-append python "/bin") ":"
+                                                  #$(file-append sqlite-next "/bin") ":"
+                                                  #$(file-append ripgrep "/bin") ":"
+                                                  #$(file-append fd "/bin") ":"
+                                                  "/run/current-system/profile/bin:"
+                                                  (or (getenv "PATH") "")))
+                    (setenv "BUILDER_CI_BAZEL" #$(file-append bazel "/bin/bazel"))
+                    (apply execl #$(file-append snabb "/bin/snabb") "snabb"
+                           "-cp" #$%prebuild-lib
+                           #$(package-asset "desktop/bin/builder-ci")
+                           (cdr (command-line))))))
+
+(define %builder-ci-periodic
+  (program-file "builder-ci-periodic"
+                #~(execl #$(file-append util-linux "/bin/ionice") "ionice"
+                         "-c" "3"
+                         #$(file-append coreutils "/bin/nice") "-n" "15"
+                         #$%builder-ci-command "worker"
+                         "--only-if-changed" "--config" "verify" "--trigger" "periodic")))
+
+(define %builder-ci-nightly
+  (program-file "builder-ci-nightly"
+                #~(execl #$(file-append util-linux "/bin/ionice") "ionice"
+                         "-c" "3"
+                         #$(file-append coreutils "/bin/nice") "-n" "15"
+                         #$%builder-ci-command "worker"
+                         "--config" "verify" "--trigger" "nightly")))
 
 (define %sim-hunter-command
   (program-file "sim-hunter"
@@ -103,13 +156,16 @@
         (let ((home #$%prebuild-home)
               (user (getpwnam "prebuild")))
           (for-each mkdir-p (map (lambda (dir) (string-append home "/" dir))
-                                 '("git-shell-commands" "roots" "logs" "sim-hunter")))
+                                 '("git-shell-commands" "roots" "logs" "sim-hunter" "ci")))
           (unless (file-exists? (string-append home "/guix.git"))
             (invoke #$(file-append git "/bin/git") "init" "--bare" "-q"
                     (string-append home "/guix.git")))
           (let ((link (string-append home "/git-shell-commands/prebuild")))
             (false-if-exception (delete-file link))
             (symlink #$%prebuild-command link))
+          (let ((link (string-append home "/git-shell-commands/builder-ci")))
+            (false-if-exception (delete-file link))
+            (symlink #$%builder-ci-command link))
           (let ((link (string-append home "/git-shell-commands/sim-hunter")))
             (false-if-exception (delete-file link))
             (symlink #$%sim-hunter-command link))
@@ -123,7 +179,13 @@
                     (find-files home #:directories? #t))))))
 
 (define %prebuild-jobs
-  (list #~(job "0 3 * * *"
+  (list #~(job "30 */4 * * *"
+               #$%builder-ci-periodic
+               #:user "prebuild")
+        #~(job "30 1 * * *"
+               #$%builder-ci-nightly
+               #:user "prebuild")
+        #~(job "0 3 * * *"
                #$(file-append %prebuild-command " nightly")
                #:user "prebuild")
         #~(job "0 4 * * *"
@@ -164,7 +226,10 @@ public SSH on port 22 for initial deploy before Tailscale is up."
                      (home-directory %prebuild-home)
                      (shell (file-append git "/bin/git-shell")))
                     %base-user-accounts))
-      (packages (cons* git curl snabb sqlite tailscale (operating-system-packages base)))
+      (packages (cons* bazel git jujutsu curl snabb quint z3 glslang
+                       wayland wayland-protocols wlr-protocols mesa
+                       zig-0.17 python sqlite-next ripgrep fd tailscale
+                       (operating-system-packages base)))
       (services
        (cons* (tailscale-service #:port %tailscale-port #:firewall-mode #f)
               %tailscale-ssh-service

@@ -71,6 +71,7 @@
   {"guix-daemon" (boolean (some daemon? procs))
    "guix-publish" (boolean (some (fn [{:keys [argv]}] (some #(re-find #"/bin/guix$" %) argv)
                                      (some #{"publish"} argv)) procs))
+   "bazel-cache" (boolean (some #(= "bazel-remote" (prog (:argv %))) procs))
    "tailscaled" (boolean (some #(= "tailscaled" (prog (:argv %))) procs))})
 
 (defn sessions
@@ -109,6 +110,15 @@
   [text]
   (vec (for [[_ name commit] (re-seq #"\(checkout \(name \"([^\"]+)\"\) \(commit \"([0-9a-f]+)\"\)" (or text ""))]
          {:name name :commit commit})))
+
+(defn ci-status [text]
+  (let [s (when text (try (edn/read-string text) (catch Exception _ nil)))]
+    (if-not (map? s)
+      {:state "none"}
+      {:state (case (:state s) :ok "ok" :running "running" :failed "failed" "none")
+       :rev (:rev s) :config (:config s) :passed (:passed s) :failed (:failed s)
+       :failed_targets (:failed-targets s) :duration_s (:duration-s s)
+       :started (:started s) :finished (:finished s)})))
 
 (defn prebuild-status [text]
   (let [s (when text (try (edn/read-string text) (catch Exception _ nil)))]
@@ -154,6 +164,7 @@
       :builders (builders procs uid->name)
       :recent (vec (for [[n t] (take 12 logs)] {:name n :age_s (max 0 (quot (- now-ms t) 1000))}))
       :prebuild pre
+      :ci (ci-status (slurp-opt (fs/path prebuild "ci" "last-run.edn")))
       :projects (mapv #(project % logs pre now-ms)
                       (pins (slurp-opt (fs/path prebuild "live-checkouts.lock"))))})))
 

@@ -198,18 +198,34 @@
    "varv" "refs/heads/sim-varv"})
 
 (defn extract-sources!
-  "Extract each tree of `source-refs` from GIT-DIR into SRC and link the Zig
-  dependencies; the commit of each, by name."
+  "Extract the monorepo from GIT-DIR (refs/heads/prebuild) into SRC. Uses in-repo
+  projects/{segel,virke,snabb,varv} when present, falling back to legacy checkout-*
+  refs for older revisions, and links Zig deps."
   [git-dir src]
   (fs/delete-tree src)
-  (let [revs (into {} (for [[name ref] source-refs]
-                        (let [rev (git-out git-dir "rev-parse" "--verify" (str ref "^{commit}"))
-                              dir (str src "/" name)]
-                          (fs/create-dirs dir)
-                          (let [{:keys [exit err]} @(p/process {:err :string} "sh" "-c" "git --git-dir=\"$1\" archive \"$2\" | tar -x -C \"$3\"" "sh" git-dir rev dir)]
-                            (when-not (zero? exit)
-                              (throw (ex-info (str "extract " name ": " err) {:error :extract}))))
-                          [name rev])))]
+  (let [guix-rev (git-out git-dir "rev-parse" "--verify" "refs/heads/prebuild^{commit}")
+        guix-dir (str src "/guix")
+        _ (fs/create-dirs guix-dir)
+        _ (let [{:keys [exit err]} @(p/process {:err :string} "sh" "-c"
+                                               "git --git-dir=\"$1\" archive \"$2\" | tar -x -C \"$3\""
+                                               "sh" git-dir guix-rev guix-dir)]
+            (when-not (zero? exit)
+              (throw (ex-info (str "extract guix: " err) {:error :extract}))))
+        revs (into {"guix" guix-rev}
+                   (for [[name ref] (dissoc source-refs "guix")
+                         :let [in-mono (str guix-dir "/projects/" name)
+                               dst (str src "/" name)]]
+                     (if (fs/directory? in-mono)
+                       (do (fs/create-sym-link dst in-mono)
+                           [name guix-rev])
+                       (let [rev (git-out git-dir "rev-parse" "--verify" (str ref "^{commit}"))]
+                         (fs/create-dirs dst)
+                         (let [{:keys [exit err]} @(p/process {:err :string} "sh" "-c"
+                                                              "git --git-dir=\"$1\" archive \"$2\" | tar -x -C \"$3\""
+                                                              "sh" git-dir rev dst)]
+                           (when-not (zero? exit)
+                             (throw (ex-info (str "extract " name ": " err) {:error :extract}))))
+                         [name rev]))))]
     (doseq [[dir deps] {(str src "/guix/desktop/build/roder") ["virke"] (str src "/segel") ["virke" "snabb"] (str src "/snabb") ["virke"]}
             dep deps]
       (fs/create-dirs (str dir "/deps"))

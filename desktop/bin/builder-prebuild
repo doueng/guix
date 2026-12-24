@@ -8,7 +8,7 @@
             [clojure.string :as str]))
 
 (classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
-(require '[builder] '[control-loops])
+(require '[builder] '[builder-ci] '[control-loops])
 
 (def host builder/host)
 (def home (System/getProperty "user.home"))
@@ -330,6 +330,17 @@
   (try (out {:dir @repo} "jj" "--ignore-working-copy" "log" "--no-graph" "-r" "@-" "-T" "commit_id")
        (catch Exception _ nil)))
 
+(defn remote-ci-status []
+  (let [{:keys [exit out]} (apply p/shell {:continue true :out :string :err :string}
+                                  (ssh-prebuild "builder-ci" "remote-status"))]
+    (when (zero? exit)
+      (builder-ci/parse-status out))))
+
+(defn cache-ci-status! [status now]
+  (let [p (builder-ci/status-cache-path home)]
+    (fs/create-dirs (fs/parent p))
+    (spit p (pr-str {:fetched-at (str now) :status status}))))
+
 (defn alert-command [args]
   (let [notify-flag (some #{"--notify"} args)
         since-file (str home "/.cache/builder-prebuild/unreachable-since")
@@ -365,7 +376,17 @@
               ((resolve 'obs.alert/notify!) :sim-hunter "sim-hunter nightly" line renotify-ms)))
         (when notify-flag
           (require 'obs.alert)
-          ((resolve 'obs.alert/resolve!) :sim-hunter))))
+          ((resolve 'obs.alert/resolve!) :sim-hunter)))
+      (let [ci-status (remote-ci-status)]
+        (cache-ci-status! ci-status now)
+        (if-let [ci-line (builder-ci/alert-line ci-status now)]
+          (do (println ci-line)
+              (when notify-flag
+                (require 'obs.alert)
+                ((resolve 'obs.alert/notify!) :builder-ci-bazel "Builder Tier 2 CI" ci-line renotify-ms)))
+          (when (and notify-flag ci-status)
+            (require 'obs.alert)
+            ((resolve 'obs.alert/resolve!) :builder-ci-bazel)))))
     (when notify-flag
       (require 'obs.alert)
       (doseq [k (resolved-keys status unreachable)] ((resolve 'obs.alert/resolve!) k)))

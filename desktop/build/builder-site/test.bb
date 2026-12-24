@@ -80,7 +80,7 @@
 (deftest reads-daemon-sessions-and-builds
   (with-builder
     (fn [st]
-      (is (= {"guix-daemon" true "guix-publish" true "tailscaled" true} (:services st)))
+      (is (= {"guix-daemon" true "guix-publish" true "bazel-cache" false "tailscaled" true} (:services st)))
       (is (= {:offload 1 :prebuild 0 :other 1} (:sessions st)))
       (is (= 2 (:builders st)) "two build users, three processes"))))
 

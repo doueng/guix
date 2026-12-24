@@ -148,10 +148,11 @@
 
 (deftest pins-of-reads-the-lock-at-a-revision
   (let [pins (into {} (bp/pins-of ["jj" "--ignore-working-copy"] "@-"))
-        ;; The lock gains repos over time (kaj, virke): name them from its text, not a fixed list.
+        ;; External pins may be empty after folding projects into the monorepo;
+        ;; verify pins-of agrees with checkouts.lock and every commit is 40-hex.
         lock (bp/lock-text-of ["jj" "--ignore-working-copy"] "@-")
-        named (set (map second (re-seq #"\(checkout \(name \"([^\"]+)\"\)" lock)))]
-    (is (<= 8 (count named)))
+        named (set (map second (re-seq #"\(checkout \(name \"([^\"]+)\"\)" (or lock ""))))]
+    (is (string? lock))
     (is (= named (set (keys pins))))
     (is (every? #(re-matches #"[0-9a-f]{40}" %) (vals pins))))
   (is (empty? (bp/pins-of ["jj" "--ignore-working-copy"] "root()")) "a revision before the lock pins nothing"))

@@ -22,7 +22,10 @@
 (load-file (str (fs/path repo-root "desktop/bin/sim-hunter")))
 
 (def ^:private now (Instant/parse "2026-12-18T05:00:00Z"))
-(def ^:private varv (or (System/getenv "VARV_DIR") (str (fs/home) "/projects/varv")))
+(def ^:private varv
+  (or (System/getenv "VARV_DIR")
+      (let [mono (str repo-root "/projects/varv")]
+        (if (fs/directory? mono) mono (str (fs/home) "/projects/varv")))))
 
 (defn- varv-suite
   "The nightly's own varv suite over the varv tree at DIR."

@@ -1,0 +1,286 @@
+#!/usr/bin/env snabb
+;; Tier 2 remote full Bazel CI runner for guix-builder.
+;;
+;; Laptop subcommands:
+;;   builder-ci run [REV] [--config verify|fast|slow] [--targets //...] [--wait]
+;;   builder-ci status [--edn|--json]
+;;   builder-ci logs [REV]
+;;   builder-ci cache
+;;
+;; Builder subcommands (exposed via git-shell-commands/builder-ci & mcron):
+;;   builder-ci worker [--rev SHA] [--config verify] [--targets //...] [--only-if-changed] [--trigger periodic|manual|nightly]
+;;   builder-ci trigger [worker args...]
+;;   builder-ci remote-status
+;;   builder-ci remote-log [REV]
+(ns builder-ci-cli
+  (:require [babashka.classpath :as classpath]
+            [babashka.fs :as fs]
+            [babashka.process :as p]
+            [cheshire.core :as json]
+            [clojure.edn :as edn]
+            [clojure.string :as str])
+  (:import [java.nio.channels FileChannel OverlappingFileLockException]
+           [java.nio.file OpenOption StandardOpenOption]
+           [java.time Instant]))
+
+(def script-dir (str (fs/parent (fs/real-path *file*))))
+(def repo-root (str (fs/normalize (fs/path script-dir ".." ".."))))
+(classpath/add-classpath (str script-dir "/../lib"))
+(require '[builder] '[builder-ci :as ci])
+
+(def home (System/getProperty "user.home"))
+(def default-builder-state "/var/lib/prebuild")
+(def cache-status-url (str "http://" builder/host ":9090/status"))
+
+(defn- die [& msg]
+  (binding [*out* *err*] (apply println msg))
+  (System/exit 1))
+
+(defn- ssh-prebuild [& command]
+  (apply builder/ssh builder/deploy-key "prebuild" command))
+
+(defn- out [opts & argv]
+  (let [{:keys [exit out err]} (apply p/shell (assoc opts :out :string :err :string :continue true) argv)]
+    (when-not (zero? exit)
+      (throw (ex-info (str (str/join " " argv) ": " (str/trim (str err out))) {:exit exit})))
+    (str/trim out)))
+
+(defn- write-edn! [path data]
+  (fs/create-dirs (fs/parent path))
+  (let [tmp (str path "." (System/nanoTime) ".tmp")]
+    (spit tmp (str (pr-str data) "\n"))
+    (fs/move tmp path {:replace-existing true :atomic-move true})))
+
+(defn- read-edn-or [path default]
+  (if (fs/exists? path)
+    (try (edn/read-string (slurp (str path))) (catch Exception _ default))
+    default))
+
+(defn- cache-status! [status]
+  (write-edn! (ci/status-cache-path home)
+              {:fetched-at (str (Instant/now)) :status status}))
+
+;;; ---- Laptop commands ----
+
+(defn- resolve-rev [revset]
+  (let [r (or revset
+              "latest(heads(::present(bookmarks(exact:\"master\")) | ::present(bookmarks(exact:\"main\")) | ::@-))")]
+    (out {:dir repo-root} "jj" "--ignore-working-copy" "log" "--no-graph" "-r" r "-T" "commit_id")))
+
+(defn- push-rev! [sha]
+  (let [gdir (out {:dir repo-root} "jj" "--ignore-working-copy" "git" "root")
+        ssh-cmd (builder/ssh-command builder/deploy-key)]
+    (p/shell {:extra-env {"GIT_SSH_COMMAND" ssh-cmd}}
+             "git" (str "--git-dir=" gdir) "push" "--force" "--quiet"
+             (str "prebuild@" builder/host ":guix.git")
+             (str sha ":refs/heads/ci-target"))))
+
+(defn- cmd-run [{:keys [pos config targets wait?]}]
+  (let [revset (first pos)
+        sha (resolve-rev revset)
+        cfg (or config "verify")
+        tgts (if (seq targets) targets ["//..."])
+        tgt-arg (str/join "," tgts)
+        short (subs sha 0 (min 12 (count sha)))]
+    (println (str "builder-ci: pushing " short " to " builder/host " (" cfg " " tgt-arg ")"))
+    (push-rev! sha)
+    (let [remote-cmd (if wait?
+                       ["builder-ci" "worker" "--rev" sha "--config" cfg "--targets" tgt-arg "--trigger" "manual"]
+                       ["builder-ci" "trigger" "--rev" sha "--config" cfg "--targets" tgt-arg "--trigger" "manual"])
+          {:keys [exit]} (apply p/shell {:continue true :out :inherit :err :inherit}
+                                (apply ssh-prebuild remote-cmd))]
+      (when-not wait?
+        (println (str "builder-ci: triggered remote " cfg " run for " short "; check with `builder-ci status` or `builder-ci logs`")))
+      (System/exit exit))))
+
+(defn- fetch-remote-status []
+  (let [{:keys [exit out]} (apply p/shell {:continue true :out :string :err :string}
+                                  (ssh-prebuild "builder-ci" "remote-status"))]
+    (if (zero? exit)
+      {:ok? true :status (ci/parse-status out)}
+      {:ok? false :unreachable? true})))
+
+(defn- cmd-status [{:keys [edn? json?]}]
+  (let [{:keys [ok? status]} (fetch-remote-status)
+        now (Instant/now)]
+    (when-not ok?
+      (die (str "builder-ci: could not reach " builder/host)))
+    (cache-status! status)
+    (cond
+      edn? (prn status)
+      json? (println (json/generate-string (or status {}) {:pretty true}))
+      :else
+      (if-let [alert (ci/alert-line status now)]
+        (do (println alert) (System/exit 1))
+        (println (ci/ok-line status now))))))
+
+(defn- cmd-logs [{:keys [pos]}]
+  (let [rev (first pos)
+        argv (cond-> ["builder-ci" "remote-log"] rev (conj rev))
+        {:keys [exit]} (apply p/shell {:continue true :out :inherit :err :inherit}
+                              (apply ssh-prebuild argv))]
+    (System/exit exit)))
+
+(defn- cmd-cache []
+  (let [{:keys [exit out err]} (p/shell {:continue true :out :string :err :string}
+                                        "curl" "-fsS" "--max-time" "5" cache-status-url)]
+    (if (zero? exit)
+      (println (ci/format-cache-status (json/parse-string out true)))
+      (die (str "bazel-remote unreachable at " cache-status-url ": " (str/trim err))))))
+
+;;; ---- Builder-side commands ----
+
+(defn- lock-paths-present? [lock-file]
+  (try
+    (let [m (json/parse-string (slurp lock-file))]
+      (every? (fn [[_ v]] (and (string? v) (fs/exists? v))) m))
+    (catch Exception _ false)))
+
+(defn- prune-ci-logs! [logs-dir]
+  (when (fs/directory? logs-dir)
+    (let [cutoff (- (System/currentTimeMillis) (* 14 24 3600 1000))
+          files (->> (fs/list-dir logs-dir)
+                     (filter #(and (fs/regular-file? %)
+                                   (str/starts-with? (str (fs/file-name %)) "bazel-ci-")
+                                   (str/ends-with? (str (fs/file-name %)) ".log")))
+                     (sort-by #(.toMillis (fs/last-modified-time %)) >)
+                     (drop 20))]
+      (doseq [f files
+              :when (< (.toMillis (fs/last-modified-time f)) cutoff)]
+        (fs/delete-if-exists f)))))
+
+(defn- resolve-builder-rev [git-dir rev]
+  (let [spec (if (and rev (not (str/blank? rev)))
+               (str rev "^{commit}")
+               "refs/heads/prebuild^{commit}")]
+    (out {} "git" (str "--git-dir=" git-dir) "rev-parse" "--verify" spec)))
+
+(defn- cmd-worker [{:keys [state git-dir rev config targets only-if-changed? trigger bazel profile]}]
+  (let [state (or state default-builder-state)
+        git-dir (or git-dir (str state "/guix.git"))
+        ci-dir (str state "/ci")
+        logs-dir (str state "/logs")
+        work (str state "/work-ci")
+        last-file (str ci-dir "/last-run.edn")
+        history-file (str ci-dir "/history.jsonl")
+        cfg (or config "verify")
+        tgts (if (seq targets) (vec targets) ["//..."])
+        trig (keyword (or trigger "manual"))
+        bazel-bin (or bazel (System/getenv "BUILDER_CI_BAZEL") (some-> (fs/which "bazel") str) "bazel")
+        ci-profile (or profile (System/getenv "BUILDER_CI_PROFILE"))]
+    (fs/create-dirs ci-dir)
+    (fs/create-dirs logs-dir)
+    (with-open [ch (FileChannel/open (fs/path state "bazel-ci.lock")
+                                     (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE]))]
+      (if-let [fl (try (.tryLock ch) (catch OverlappingFileLockException _ nil))]
+        (try
+          (let [sha (resolve-builder-rev git-dir rev)
+                short (subs sha 0 (min 12 (count sha)))
+                prev (read-edn-or last-file nil)]
+            (if (ci/skip-unchanged? prev {:rev sha :config cfg :targets tgts :only-if-changed? only-if-changed?})
+              (do
+                (println (str "builder-ci: " short " already passed (" cfg "), skipping."))
+                (System/exit 0))
+              (let [free-bytes (.getUsableSpace (java.io.File. state))
+                    started (str (Instant/now))
+                    t0 (System/currentTimeMillis)
+                    log (str logs-dir "/bazel-ci-" short ".log")]
+                (when (< free-bytes (* (long ci/min-free-gb) 1000000000))
+                  (let [msg (format "free disk %.1f GB < %d GB" (/ free-bytes 1e9) ci/min-free-gb)
+                        rec {:rev sha :state :failed :ok? false :config cfg :targets tgts :trigger trig
+                             :started started :finished (str (Instant/now)) :duration-s 0 :error msg :log log}]
+                    (write-edn! last-file rec)
+                    (die (str "builder-ci: " msg))))
+                (write-edn! last-file {:rev sha :state :running :config cfg :targets tgts :trigger trig
+                                       :started started :log log})
+                (when-not (fs/exists? work)
+                  (p/shell "git" "clone" "--quiet" git-dir work))
+                (p/shell {:dir work} "git" "fetch" "--quiet" "origin" "+refs/heads/*:refs/remotes/origin/*")
+                (p/shell {:dir work} "git" "checkout" "--quiet" "--force" "--detach" sha)
+                ;; Keep checked-in store paths whenever present on builder so Bazel cache keys match laptop;
+                ;; regenerate locally only if any tool path is absent (e.g., sqlite_src or before Guix sync).
+                (let [lock-file (str work "/guix-tools.lock.json")]
+                  (when (and (fs/exists? lock-file) (not (lock-paths-present? lock-file)))
+                    (let [args (cond-> [(or (some-> (fs/which "snabb") str) "snabb")
+                                        (str work "/desktop/bin/guix-bazel-lock")
+                                        "--out" lock-file]
+                                 ci-profile (into ["--profile" ci-profile]))]
+                      (apply p/shell {:dir work} args))))
+                (spit log (str "=== builder-ci " short " (" cfg " " (str/join " " tgts) ") started " started " ===\n"))
+                (let [bazel-args (into [bazel-bin "test" "--config=builder" (str "--config=" cfg)] tgts)
+                      rc (try
+                           (let [res (apply p/shell {:dir work :continue true
+                                                     :extra-env {"BUILDER_CI_LOG" log}
+                                                     :out :inherit :err :inherit}
+                                            "/run/current-system/profile/bin/bash" "-c"
+                                            "\"$@\" 2>&1 | tee -a \"$BUILDER_CI_LOG\"; exit ${PIPESTATUS[0]}"
+                                            "bash" bazel-args)]
+                             (:exit res))
+                           (finally
+                             ;; Release Bazel JVM RAM after the CI run so guix-daemon prebuilds stay uncontended.
+                             (p/shell {:dir work :continue true :out :discard :err :discard} bazel-bin "shutdown")))
+                      dur (/ (- (System/currentTimeMillis) t0) 1000.0)
+                      finished (str (Instant/now))
+                      summary (ci/parse-bazel-summary (slurp log))
+                      ok? (zero? rc)
+                      rec (merge summary
+                                 {:rev sha :state (if ok? :ok :failed) :ok? ok?
+                                  :exit rc :config cfg :targets tgts :trigger trig
+                                  :started started :finished finished :duration-s dur :log log})]
+                  (write-edn! last-file rec)
+                  (spit history-file (str (json/generate-string (select-keys rec [:rev :ok? :config :trigger :passed :failed :duration-s :finished])) "\n")
+                        :append true)
+                  (prune-ci-logs! logs-dir)
+                  (println (if ok?
+                             (ci/ok-line rec (Instant/now))
+                             (ci/alert-line rec (Instant/now))))
+                  (System/exit (if ok? 0 1))))))
+          (finally (.release fl)))
+        (do (println "builder-ci: another CI run is already in progress.")
+            (System/exit 0))))))
+
+(defn- cmd-remote-status [{:keys [state]}]
+  (let [f (str (or state default-builder-state) "/ci/last-run.edn")]
+    (prn (read-edn-or f nil))))
+
+(defn- cmd-remote-log [{:keys [state pos]}]
+  (let [state (or state default-builder-state)
+        rev (first pos)
+        log (if rev
+              (let [short (subs rev 0 (min 12 (count rev)))]
+                (str state "/logs/bazel-ci-" short ".log"))
+              (:log (read-edn-or (str state "/ci/last-run.edn") nil)))]
+    (if (and log (fs/exists? log))
+      (let [{:keys [exit]} (p/shell {:continue true :out :inherit :err :inherit} "tail" "-n" "120" log)]
+        (System/exit exit))
+      (die "builder-ci: no log found"))))
+
+(defn- cmd-trigger [raw-args]
+  (let [self (str (fs/real-path *file*))
+        state default-builder-state
+        log (str state "/logs/bazel-ci-trigger.log")
+        quoted (str/join " " (map #(str "'" (str/replace % "'" "'\\''") "'") (cons "worker" raw-args)))]
+    (fs/create-dirs (str state "/logs"))
+    (p/shell "/run/current-system/profile/bin/bash" "-c"
+             (str "setsid -f " self " " quoted " >> " log " 2>&1 < /dev/null"))))
+
+(defn -main [& args]
+  (let [cmd (first args)
+        rest-args (rest args)
+        opts (ci/parse-args rest-args)]
+    (case cmd
+      "run" (cmd-run opts)
+      "status" (cmd-status opts)
+      "logs" (cmd-logs opts)
+      "cache" (cmd-cache)
+      "worker" (cmd-worker opts)
+      "trigger" (cmd-trigger rest-args)
+      "remote-status" (cmd-remote-status opts)
+      "remote-log" (cmd-remote-log opts)
+      (do
+        (println "Usage: builder-ci run [REV] [--config verify|fast|slow] [--targets //...] [--wait]")
+        (println "       builder-ci status [--edn|--json] | logs [REV] | cache")
+        (System/exit (if (some #{"-h" "--help"} args) 0 2))))))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (apply -main *command-line-args*))

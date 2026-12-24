@@ -21,19 +21,34 @@
             [clojure.string :as str]))
 
 (classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib") ":"
-                              (or (System/getenv "VARV_CHECKOUT") (str (fs/home) "/projects/varv")) "/src"))
+                              (or (System/getenv "VARV_CHECKOUT")
+                                  (let [mono (str (fs/home) "/guix/projects/varv")]
+                                    (if (fs/directory? mono) mono (str (fs/home) "/projects/varv"))))
+                              "/src"))
 (require '[builder] '[varv.heavy :as heavy])
 
-(def home (System/getProperty "user.home"))
+(def home (or (System/getenv "HOME") (System/getProperty "user.home")))
 (def remote-root "/var/lib/prebuild/builder-run")
 (def remote-zig "/gnu/store/sjs9ris3fapl5g8dv2aa61zp6mrm9249-zig-0.17.1/bin/zig")
 
-(def suites
-  "Per suite: its source repo dir (and path inside it), zig deps, and where it runs."
-  {"segel" {:repo (str home "/projects/segel") :deps ["virke" "snabb"] :dir "segel"}
-   "roder" {:repo (str home "/guix") :sub "desktop/build/roder" :deps ["virke"]
-            :dir "guix/desktop/build/roder"}
-   "varv" {:repo (str home "/projects/varv") :deps [] :dir "varv"}})
+(defn- suite-spec
+  "Resolve suite source location: prefer folded ~/guix/projects/<name>, falling
+  back to legacy ~/projects/<name> (used by standalone checkouts and test fixtures)."
+  [suite]
+  (let [mono (str home "/guix")
+        in-mono? #(fs/directory? (str mono "/projects/" %))]
+    (case suite
+      "segel" (if (in-mono? "segel")
+                {:repo mono :sub "projects/segel" :deps ["virke" "snabb"] :dir "guix/projects/segel"}
+                {:repo (str home "/projects/segel") :deps ["virke" "snabb"] :dir "segel"})
+      "roder" {:repo mono :sub "desktop/build/roder" :deps ["virke"]
+               :dir "guix/desktop/build/roder"}
+      "varv" (if (in-mono? "varv")
+               {:repo mono :sub "projects/varv" :deps [] :dir "guix/projects/varv"}
+               {:repo (str home "/projects/varv") :deps [] :dir "varv"})
+      nil)))
+
+(def suites #{"segel" "roder" "varv"})
 
 (defn out [dir & cmd]
   (let [r (apply p/shell {:dir dir :out :string :err :string :continue true} cmd)]
@@ -93,7 +108,7 @@ exit $rc
 "))
 
 (defn run-remote! [suite {:keys [rev seeds base cores mem-mb zig]}]
-  (let [{:keys [repo sub deps dir]} (suites suite)
+  (let [{:keys [repo sub deps dir]} (suite-spec suite)
         id (str (System/currentTimeMillis) "-" (rand-int 10000))
         stage (str (fs/create-temp-dir {:prefix "builder-run"}))
         ssh (fn [& c] (apply builder/ssh builder/deploy-key "root" c))
@@ -101,8 +116,13 @@ exit $rc
     (try
       (archive-to! repo rev sub (str stage "/" (if sub (first (str/split dir #"/")) dir)))
       (doseq [d deps]
-        (let [drepo (str home "/projects/" d)]
-          (archive-to! drepo (commit-of drepo "@") nil (str stage "/" d))))
+        (let [mono-d (str home "/guix/projects/" d)
+              drepo (if (fs/directory? mono-d) (str home "/guix") (str home "/projects/" d))
+              dsub (when (fs/directory? mono-d) (str "projects/" d))]
+          (if dsub
+            (do (archive-to! drepo (commit-of drepo "@") dsub (str stage "/guix"))
+                (fs/create-sym-link (str stage "/" d) (str remote-root "/run-" id "/guix/projects/" d)))
+            (archive-to! drepo (commit-of drepo "@") nil (str stage "/" d)))))
       (when (= suite "varv")
         (fs/copy (str (fs/parent (fs/real-path *file*)) "/sim-hunter") (str stage "/sim-hunter")))
       ;; zig deps are symlinks beside the project, as sim-hunter's extract-sources lays them out
@@ -110,8 +130,11 @@ exit $rc
         (fs/create-dirs (str stage "/" dir "/deps"))
         (fs/create-sym-link (str stage "/" dir "/deps/" d) (str remote-root "/run-" id "/" d)))
       (when (some #{"snabb"} deps)
-        (fs/create-dirs (str stage "/snabb/deps"))
-        (fs/create-sym-link (str stage "/snabb/deps/virke") (str remote-root "/run-" id "/virke")))
+        (let [snabb-stage (if (fs/directory? (str stage "/guix/projects/snabb"))
+                            (str stage "/guix/projects/snabb")
+                            (str stage "/snabb"))]
+          (fs/create-dirs (str snabb-stage "/deps"))
+          (fs/create-sym-link (str snabb-stage "/deps/virke") (str remote-root "/run-" id "/virke"))))
       (let [t0 (System/currentTimeMillis)
             up @(p/process {:out :inherit :err :inherit :in nil}
                            "sh" "-c" (str "tar -c -C " (pr-str stage) " . | " (str/join " " (map pr-str (ssh (str "mkdir -p " remote-root "/run-" id " && tar -x -m -C " remote-root "/run-" id))))))]
@@ -128,7 +151,7 @@ exit $rc
       (finally (fs/delete-tree stage)))))
 
 (defn run-local! [suite {:keys [rev seeds base zig]}]
-  (let [{:keys [repo sub dir]} (suites suite)
+  (let [{:keys [repo sub]} (suite-spec suite)
         t0 (System/currentTimeMillis)
         d (if sub (str repo "/" sub) repo)
         cmd (argv suite {:zig zig :snabb "snabb" :seeds seeds :base base

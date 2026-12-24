@@ -10,6 +10,7 @@
          '[clojure.pprint :as pprint]
          '[clojure.string :as str]
          '[checks.common :as checks]
+         '[builder-ci :as builder-ci]
          '[control-loops :as loops]
          '[doctor]
          '[segel-ipc]
@@ -98,12 +99,14 @@
         frame-age (future (newest-frame-fact-age-s))
         j313 (future (edn-sh "j313-schedctl" "status"))
         cache (loops/sim-status-cache (str (fs/home)))
+        ci-cache (builder-ci/status-cache-path (str (fs/home)))
+        now (java.time.Instant/now)
         [before after] @segel]
     (concat [(loops/segel-idle-item before after idle-sample-ms)]
             (loops/factd-items @factd @frame-age (some? before))
             [(loops/j313-item @j313)
-             (loops/sim-hunter-item (try (edn/read-string (slurp cache)) (catch Exception _ nil))
-                                    (java.time.Instant/now))])))
+             (loops/sim-hunter-item (try (edn/read-string (slurp cache)) (catch Exception _ nil)) now)
+             (builder-ci/doctor-item (try (edn/read-string (slurp ci-cache)) (catch Exception _ nil)) now)])))
 
 (defn facts []
   (let [stale (future (edn-of "stale" "--edn"))
