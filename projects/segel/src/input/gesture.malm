@@ -1,0 +1,593 @@
+;; Direct Apple M1 SPI Force Touch trackpad multitouch, palm & thumb rejection,
+;; clickfinger button mapping, Force Click hysteresis, adaptive pointer
+;; acceleration, and 1:1 mm gesture classifier in Malm (replaces libinput + 7
+;; transitive libraries).
+
+(defconst ^usize max-slots 10usize)
+(defconst ^f32 palm-major-mm 22.0f32)
+(defconst ^f32 palm-area-mm2 440.0f32)
+(defconst ^f32 edge-zone-mm 10.0f32)
+(defconst ^f32 edge-breakout-mm 8.0f32)
+(defconst ^f32 dwt-breakout-mm 6.0f32)
+(defconst ^f32 dwt-2f-breakout-mm 2.5f32)
+(defconst ^f32 thumb-bottom-mm 18.0f32)
+(defconst ^f32 thumb-sep-mm 15.0f32)
+(defconst ^f32 thumb-move-mm 3.0f32)
+(defconst ^i64 dwt-window-ms 180i64)
+(defconst ^i64 post-gesture-ms 120i64)
+(defconst ^i64 click-guard-ms 35i64)
+(defconst ^f32 click-guard-mm 1.8f32)
+(defconst ^f32 tap-move-mm 2.5f32)
+(defconst ^i64 tap-max-ms 220i64)
+(defconst ^f32 scroll-slop-mm 1.5f32)
+(defconst ^f32 scroll-rail-breakout-mm 7.0f32)
+(defconst ^f32 drag-3f-slop-mm 2.0f32)
+(defconst ^i64 drag-3f-clutch-ms 300i64)
+(defconst ^f32 pinch-span-mm 5.5f32)
+(defconst ^f32 micro-jitter-speed 2.5f32)
+(defconst ^f32 micro-jitter-mm 0.04f32)
+(defconst ^i32 force-normal-thresh 60i32)
+(defconst ^i32 force-deep-thresh 180i32)
+(defconst ^i32 force-hysteresis 20i32)
+
+;; linux/input-event-codes.h
+(defconst ^u32 btn-left 0x110u32)
+(defconst ^u32 btn-right 0x111u32)
+(defconst ^u32 btn-middle 0x112u32)
+
+(defenum GestureKind u8
+  [:idle
+   :pointer
+   :scroll-2f
+   :pinch-2f
+   :swipe-3f
+   :swipe-4f
+   :force-click
+   :hold-2f
+   :drag-3f])
+
+(defstruct Contact
+  [^bool active
+   ^bool palm
+   ^bool edge-palm
+   ^bool dwt-palm
+   ^bool just-touched
+   ^i32 tracking-id
+   ^f32 x-mm
+   ^f32 y-mm
+   ^f32 start-x-mm
+   ^f32 start-y-mm
+   ^f32 major-mm
+   ^f32 minor-mm
+   ^i32 pressure]
+  {:defaults {:active false
+              :palm false
+              :edge-palm false
+              :dwt-palm false
+              :just-touched false
+              :tracking-id -1i32
+              :x-mm 0.0f32
+              :y-mm 0.0f32
+              :start-x-mm 0.0f32
+              :start-y-mm 0.0f32
+              :major-mm 0.0f32
+              :minor-mm 0.0f32
+              :pressure 0i32}})
+
+(defarray ContactArr max-slots Contact)
+
+(defstruct TouchpadState
+  [^ContactArr slots
+   ^usize active-count
+   ^u8 valid-fingers
+   ^u8 prev-n-valid
+   ^GestureKind gesture
+   ^f32 width-mm
+   ^f32 height-mm
+   ^f32 prev-cx-mm
+   ^f32 prev-cy-mm
+   ^f32 start-cx-mm
+   ^f32 start-cy-mm
+   ^f32 prev-span-mm
+   ^f32 start-span-mm
+   ^bool deep-clicked
+   ^i64 last-key-ms
+   ^i64 tap-start-ms
+   ^u8 tap-max-fingers
+   ^bool tap-moved
+   ^bool tap-cancelled
+   ^i64 post-gesture-until-ms
+   ^f32 guard-x-mm
+   ^f32 guard-y-mm
+   ^i64 click-guard-until-ms
+   ^f32 click-x-mm
+   ^f32 click-y-mm
+   ^bool scroll-started
+   ^u8 scroll-axis-lock
+   ^f32 scroll-lat-acc
+   ^u32 phys-btn-latched
+   ^f32 vel-d0
+   ^f32 vel-d1
+   ^f32 vel-d2
+   ^f32 vel-d3
+   ^f32 vel-dt0
+   ^f32 vel-dt1
+   ^f32 vel-dt2
+   ^f32 vel-dt3
+   ^f32 vel-prev-dx
+   ^f32 vel-prev-dy
+   ^u8 vel-count]
+  {:invariant [(<= active-count max-slots)]
+   :defaults {:slots (zeroes ContactArr)
+              :active-count 0usize
+              :valid-fingers 0u8
+              :prev-n-valid 0u8
+              :gesture :idle
+              :width-mm 114.0f32
+              :height-mm 75.0f32
+              :prev-cx-mm 0.0f32
+              :prev-cy-mm 0.0f32
+              :start-cx-mm 0.0f32
+              :start-cy-mm 0.0f32
+              :prev-span-mm 0.0f32
+              :start-span-mm 0.0f32
+              :deep-clicked false
+              :last-key-ms 0i64
+              :tap-start-ms 0i64
+              :tap-max-fingers 0u8
+              :tap-moved false
+              :tap-cancelled false
+              :post-gesture-until-ms 0i64
+              :guard-x-mm 0.0f32
+              :guard-y-mm 0.0f32
+              :click-guard-until-ms 0i64
+              :click-x-mm 0.0f32
+              :click-y-mm 0.0f32
+              :scroll-started false
+              :scroll-axis-lock 0u8
+              :scroll-lat-acc 0.0f32
+              :phys-btn-latched 0u32
+              :vel-d0 0.0f32
+              :vel-d1 0.0f32
+              :vel-d2 0.0f32
+              :vel-d3 0.0f32
+              :vel-dt0 0.008f32
+              :vel-dt1 0.008f32
+              :vel-dt2 0.008f32
+              :vel-dt3 0.008f32
+              :vel-prev-dx 0.0f32
+              :vel-prev-dy 0.0f32
+              :vel-count 0u8}})
+
+(defstruct FrameDelta
+  [^GestureKind gesture
+   ^f32 dx
+   ^f32 dy
+   ^f32 scale-delta
+   ^u8 fingers
+   ^bool force-click-edge
+   ^u8 tap-fingers]
+  {:defaults {:gesture :idle
+              :dx 0.0f32
+              :dy 0.0f32
+              :scale-delta 1.0f32
+              :fingers 0u8
+              :force-click-edge false
+              :tap-fingers 0u8}})
+
+;; True iff contact ellipse geometry or full-pad DWT window identifies a palm.
+(defn ^:total ^bool is-palm [^f32 x-mm ^f32 width-mm ^f32 major-mm ^f32 minor-mm ^i64 now-ms ^i64 last-key-ms ^bool dwt]
+  {:requires {:nonneg-times (and (>= now-ms 0i64) (>= last-key-ms 0i64))}}
+  (let [^bool big-ellipse (or (> major-mm palm-major-mm) (> (* major-mm minor-mm) palm-area-mm2))
+        ^bool typing (and dwt (and (> last-key-ms 0i64)
+                                   (and (>= now-ms last-key-ms) (< (- now-ms last-key-ms) dwt-window-ms))))]
+    (or big-ellipse typing)))
+
+;; Parameterized DWT window variant used by commit-frame-ex.
+(defn ^:total ^bool is-palm-ms [^f32 major-mm ^f32 minor-mm ^i64 now-ms ^i64 last-key-ms ^bool dwt ^i64 dwt-ms]
+  {:requires {:nonneg-times (and (>= now-ms 0i64) (>= last-key-ms 0i64))}}
+  (let [^bool big-ellipse (or (> major-mm palm-major-mm) (> (* major-mm minor-mm) palm-area-mm2))
+        ^bool typing (and dwt (and (> last-key-ms 0i64)
+                                   (and (> dwt-ms 0i64)
+                                        (and (>= now-ms last-key-ms) (< (- now-ms last-key-ms) dwt-ms)))))]
+    (or big-ellipse typing)))
+
+;; True iff contact starts in the left/right edge palm guard zone.
+(defn ^:total ^bool is-edge-zone [^f32 x-mm ^f32 width-mm]
+  (or (< x-mm edge-zone-mm) (> x-mm (- width-mm edge-zone-mm))))
+
+;; Clickfinger button mapping (macOS: 1f=left, 2f=right, 3f=middle; :lmr swaps 2/3).
+(defn ^:total ^u32 clickfinger-button [^u8 fingers ^bool lmr]
+  (if (= fingers 2u8)
+    (if lmr btn-middle btn-right)
+    (if (= fingers 3u8)
+      (if lmr btn-right btn-middle)
+      btn-left)))
+
+;; Force Touch deep-press detector with hysteresis to prevent chatter.
+(defn ^:total ^:opaque ^bool next-force-deep [^bool was-deep ^i32 max-pressure]
+  (if was-deep
+    (> max-pressure (- force-deep-thresh force-hysteresis))
+    (>= max-pressure force-deep-thresh)))
+
+;; C-infinity smooth macOS parametric S-curve pointer acceleration (mm -> logical px).
+;; speed-mm-s is causal-smoothed finger speed in mm/s; user-speed is macOS tracking speed (0..1, default 0.55).
+(defn ^:total ^:opaque ^f32 accel-gain [^f32 speed-mm-s ^f32 user-speed]
+  (let [^f32 base (+ 0.55f32 (* user-speed 1.15f32))
+        ^f32 clamped-base (if (< base 0.35f32) 0.35f32 (if (> base 2.2f32) 2.2f32 base))
+        ^f32 v (if (< speed-mm-s 0.0f32) 0.0f32 (if (> speed-mm-s 1200.0f32) 1200.0f32 speed-mm-s))
+        ^f32 vn (/ v 160.0f32)
+        ^f32 v2 (* vn vn)
+        ^f32 curve (+ 2.4f32 (* 27.6f32 (/ v2 (+ v2 0.85f32))))]
+    (* curve clamped-base)))
+
+;; C-infinity smooth macOS non-linear 2-finger scroll gain (mm -> logical px).
+;; Slow reading is 1:1 fine (~3.8 px/mm); brisk flicks ramp smoothly up to ~22 px/mm.
+(defn ^:total ^:opaque ^f32 scroll-gain [^f32 speed-mm-s]
+  (let [^f32 v (if (< speed-mm-s 0.0f32) 0.0f32 (if (> speed-mm-s 1200.0f32) 1200.0f32 speed-mm-s))
+        ^f32 vn (/ v 130.0f32)
+        ^f32 v2 (* vn vn)]
+    (+ 3.8f32 (* 20.0f32 (/ v2 (+ v2 1.0f32))))))
+
+;; Push one (dist-mm, dt-s) sample into the 4-sample causal velocity window and return smoothed mm/s.
+;; Resets cleanly on sharp direction reversal (> 90 deg) so velocity never lags across corners.
+(defn ^:total ^:opaque ^f32 push-velocity [^(&mut TouchpadState) st ^f32 dx-mm ^f32 dy-mm ^f32 dist-mm ^f32 dt-s]
+  (let [^f32 safe-dt (if (> dt-s 0.002f32) dt-s 0.008f32)
+        ^f32 dot-prev (+ (* dx-mm (. st :vel-prev-dx)) (* dy-mm (. st :vel-prev-dy)))
+        ^bool reversed (and (> (. st :vel-count) 0u8) (< dot-prev 0.0f32))]
+    (set! (. st :vel-prev-dx) dx-mm)
+    (set! (. st :vel-prev-dy) dy-mm)
+    (if reversed
+      (do (set! (. st :vel-d0) dist-mm)
+          (set! (. st :vel-dt0) safe-dt)
+          (set! (. st :vel-count) 1u8)
+          (/ dist-mm safe-dt))
+      (do (set! (. st :vel-d3) (. st :vel-d2))
+          (set! (. st :vel-dt3) (. st :vel-dt2))
+          (set! (. st :vel-d2) (. st :vel-d1))
+          (set! (. st :vel-dt2) (. st :vel-dt1))
+          (set! (. st :vel-d1) (. st :vel-d0))
+          (set! (. st :vel-dt1) (. st :vel-dt0))
+          (set! (. st :vel-d0) dist-mm)
+          (set! (. st :vel-dt0) safe-dt)
+          (let [^u8 nc (if (< (. st :vel-count) 4u8) (+ (. st :vel-count) 1u8) 4u8)]
+            (set! (. st :vel-count) nc)
+            (if (= nc 1u8)
+              (/ (. st :vel-d0) (. st :vel-dt0))
+              (if (= nc 2u8)
+                (/ (+ (* 0.6f32 (. st :vel-d0)) (* 0.4f32 (. st :vel-d1)))
+                   (+ (* 0.6f32 (. st :vel-dt0)) (* 0.4f32 (. st :vel-dt1))))
+                (if (= nc 3u8)
+                  (/ (+ (* 0.50f32 (. st :vel-d0)) (+ (* 0.33f32 (. st :vel-d1)) (* 0.17f32 (. st :vel-d2))))
+                     (+ (* 0.50f32 (. st :vel-dt0)) (+ (* 0.33f32 (. st :vel-dt1)) (* 0.17f32 (. st :vel-dt2)))))
+                  (/ (+ (* 0.45f32 (. st :vel-d0)) (+ (* 0.30f32 (. st :vel-d1)) (+ (* 0.15f32 (. st :vel-d2)) (* 0.10f32 (. st :vel-d3)))))
+                     (+ (* 0.45f32 (. st :vel-dt0)) (+ (* 0.30f32 (. st :vel-dt1)) (+ (* 0.15f32 (. st :vel-dt2)) (* 0.10f32 (. st :vel-dt3))))))))))))))
+
+;; Recompute active non-palm, non-thumb finger count and centroid/span on SYN_REPORT.
+(defn ^:total ^FrameDelta commit-frame-ex
+  [^(&mut TouchpadState) st ^i64 now-ms ^f32 dt-s ^f32 user-speed ^f32 scroll-speed ^bool dwt ^i64 dwt-ms ^bool natural-scroll ^bool scroll-axis-lock ^bool three-finger-drag]
+  {:requires {:nonneg-times (and (>= now-ms 0i64) (>= (. st :tap-start-ms) 0i64))}}
+  (let-mut [^usize n-active 0usize
+            ^usize n-nonpalm 0usize
+            ^usize n-dwt-2f-moved 0usize
+            ^bool any-dwt-broke false
+            ^f32 min-y 1000.0f32
+            ^usize n-valid 0usize
+            ^f32 sum-x 0.0f32
+            ^f32 sum-y 0.0f32
+            ^i32 max-p 0i32
+            ^f32 f0x 0.0f32
+            ^f32 f0y 0.0f32
+            ^f32 f1x 0.0f32
+            ^f32 f1y 0.0f32
+            ^bool any-moved false]
+    (let [^bool dwt-expired (or (not dwt)
+                                (or (<= dwt-ms 0i64)
+                                    (or (<= (. st :last-key-ms) 0i64)
+                                        (>= (- now-ms (. st :last-key-ms)) dwt-ms))))]
+      ;; Pass 1: finalize newly landed slots (after ABS_MT_POSITION_{X,Y} arrived)
+      ;; and evaluate sticky palm, edge-palm, and DWT breakout conditions.
+      (for-range [i 0usize max-slots] {:max 10 :invariant [(<= i max-slots) (<= n-active i)]}
+        (let-mut [c (aget (. st :slots) i)]
+          (if (. c :active)
+            (do (set! n-active (+ n-active 1usize))
+                (if (. c :just-touched)
+                  (do (set! (. c :start-x-mm) (. c :x-mm))
+                      (set! (. c :start-y-mm) (. c :y-mm))
+                      (set! (. c :just-touched) false)
+                      (if (or (> (. c :major-mm) palm-major-mm) (> (* (. c :major-mm) (. c :minor-mm)) palm-area-mm2))
+                        (set! (. c :palm) true)
+                        false)
+                      (if (not dwt-expired)
+                        (set! (. c :dwt-palm) true)
+                        false)
+                      (if (is-edge-zone (. c :x-mm) (. st :width-mm))
+                        (set! (. c :edge-palm) true)
+                        false)
+                      false)
+                  (do (if (or (> (. c :major-mm) palm-major-mm) (> (* (. c :major-mm) (. c :minor-mm)) palm-area-mm2))
+                        (set! (. c :palm) true)
+                        false)
+                      (if (. c :edge-palm)
+                        (let [^f32 ex (- (. c :x-mm) (. c :start-x-mm))
+                              ^f32 ey (- (. c :y-mm) (. c :start-y-mm))
+                              ^f32 ed (sqrt (+ (* ex ex) (* ey ey)))]
+                          (if (and (not (is-edge-zone (. c :x-mm) (. st :width-mm))) (> ed edge-breakout-mm))
+                            (set! (. c :edge-palm) false)
+                            false))
+                        false)
+                      (if (. c :dwt-palm)
+                        (let [^f32 dx-d (- (. c :x-mm) (. c :start-x-mm))
+                              ^f32 dy-d (- (. c :y-mm) (. c :start-y-mm))
+                              ^f32 dd (sqrt (+ (* dx-d dx-d) (* dy-d dy-d)))]
+                          (if (and dwt-expired (and (not (. c :palm)) (not (is-edge-zone (. c :x-mm) (. st :width-mm)))))
+                            (do (if (> dd dwt-2f-breakout-mm)
+                                  (do (set! n-dwt-2f-moved (+ n-dwt-2f-moved 1usize)) false)
+                                  false)
+                                (if (> dd dwt-breakout-mm)
+                                  (do (set! (. c :dwt-palm) false)
+                                      (set! any-dwt-broke true)
+                                      false)
+                                  false))
+                            false))
+                        false)
+                      false))
+                (set! (aget (. st :slots) i) c)
+                false)
+            false)))
+      ;; Pass 1b: if DWT expired and either a center contact broke out or 2+ center
+      ;; contacts moved together (> 2.5mm), clear dwt-palm atomically across all
+      ;; non-palm, non-edge contacts so a 2-finger scroll never splits into a 1f jump.
+      (let [^bool release-all-dwt (and dwt-expired (or any-dwt-broke (>= n-dwt-2f-moved 2usize)))]
+        (for-range [i 0usize max-slots] {:max 10 :invariant [(<= i max-slots) (<= n-nonpalm i)]}
+          (let-mut [c (aget (. st :slots) i)]
+            (if (. c :active)
+              (do (if (and release-all-dwt (and (. c :dwt-palm) (and (not (. c :palm)) (not (. c :edge-palm)))))
+                    (do (set! (. c :dwt-palm) false)
+                        (set! (aget (. st :slots) i) c)
+                        false)
+                    false)
+                  (if (and (not (. c :palm)) (and (not (. c :edge-palm)) (not (. c :dwt-palm))))
+                    (do (set! n-nonpalm (+ n-nonpalm 1usize))
+                        (if (< (. c :y-mm) min-y) (do (set! min-y (. c :y-mm)) false) false)
+                        false)
+                    false))
+              false)))))
+    (set! (. st :active-count) n-active)
+
+    ;; Pass 2: aggregate valid fingers, excluding resting thumbs in the bottom zone
+    ;; when another finger is active above them.
+    (let [^f32 thumb-y (- (. st :height-mm) thumb-bottom-mm)]
+      (for-range [i 0usize max-slots] {:max 10 :invariant [(<= i max-slots) (<= n-valid i)]}
+        (let [c (aget-ref (. st :slots) i)]
+          (if (and (. c :active) (and (not (. c :palm)) (and (not (. c :edge-palm)) (not (. c :dwt-palm)))))
+            (let [^f32 mdx (- (. c :x-mm) (. c :start-x-mm))
+                  ^f32 mdy (- (. c :y-mm) (. c :start-y-mm))
+                  ^f32 mdist (sqrt (+ (* mdx mdx) (* mdy mdy)))
+                  ^bool resting-thumb (and (> n-nonpalm 1usize)
+                                           (and (> (. c :y-mm) thumb-y)
+                                                (and (> (- (. c :y-mm) min-y) thumb-sep-mm)
+                                                     (< mdist thumb-move-mm))))]
+              (if (not resting-thumb)
+                (do (if (> mdist tap-move-mm) (set! any-moved true) false)
+                    (if (= n-valid 0usize)
+                      (do (set! f0x (. c :x-mm)) (set! f0y (. c :y-mm)) false)
+                      (if (= n-valid 1usize)
+                        (do (set! f1x (. c :x-mm)) (set! f1y (. c :y-mm)) false)
+                        false))
+                    (set! sum-x (+ sum-x (. c :x-mm)))
+                    (set! sum-y (+ sum-y (. c :y-mm)))
+                    (if (> (. c :pressure) max-p) (do (set! max-p (. c :pressure)) false) false)
+                    (set! n-valid (+ n-valid 1usize))
+                    false)
+                false))
+            false))))
+
+    (let [^u8 nf (if (> n-valid 10usize) 10u8 (as u8 n-valid))
+          ^bool now-deep (next-force-deep (. st :deep-clicked) max-p)
+          ^bool deep-edge (and now-deep (not (. st :deep-clicked)))]
+      (set! (. st :valid-fingers) nf)
+      (set! (. st :deep-clicked) now-deep)
+
+      (if (= n-valid 0usize)
+        ;; All fingers lifted: check if this completes a tap-to-click
+        (let [^u8 tapped (if (and (> (. st :tap-max-fingers) 0u8)
+                                  (and (not (. st :tap-moved))
+                                       (and (not (. st :tap-cancelled))
+                                            (and (>= now-ms (. st :tap-start-ms))
+                                                 (< (- now-ms (. st :tap-start-ms)) tap-max-ms)))))
+                           (. st :tap-max-fingers)
+                           0u8)]
+          (set! (. st :gesture) :idle)
+          (set! (. st :prev-n-valid) 0u8)
+          (set! (. st :tap-max-fingers) 0u8)
+          (set! (. st :tap-moved) false)
+          (set! (. st :tap-cancelled) false)
+          (set! (. st :prev-span-mm) 0.0f32)
+          (set! (. st :start-span-mm) 0.0f32)
+          (set! (. st :scroll-started) false)
+          (set! (. st :scroll-axis-lock) 0u8)
+          (set! (. st :scroll-lat-acc) 0.0f32)
+          (set! (. st :vel-count) 0u8)
+          (set! (. st :post-gesture-until-ms) 0i64)
+          (FrameDelta :idle 0.0f32 0.0f32 1.0f32 0u8 false tapped))
+        (let [^f32 inv-n (/ 1.0f32 (as f32 (as u32 n-valid)))
+              ^f32 cx (* sum-x inv-n)
+              ^f32 cy (* sum-y inv-n)
+              ^u8 prev-nf (. st :prev-n-valid)
+              ^bool count-changed (not= nf prev-nf)
+              ^GestureKind prev-g (. st :gesture)]
+          ;; Track tap onset (only when starting fresh from 0 fingers)
+          (if (= (. st :tap-max-fingers) 0u8)
+            (do (set! (. st :tap-start-ms) now-ms)
+                (set! (. st :tap-max-fingers) nf)
+                (set! (. st :tap-moved) false)
+                (set! (. st :prev-cx-mm) cx)
+                (set! (. st :prev-cy-mm) cy)
+                (set! (. st :start-cx-mm) cx)
+                (set! (. st :start-cy-mm) cy)
+                false)
+            (if (> nf (. st :tap-max-fingers))
+              (do (set! (. st :tap-max-fingers) nf) false)
+              false))
+
+          (if any-moved (set! (. st :tap-moved) true) false)
+
+          ;; Arm post-multitouch pointer suppression when dropping from 2+ fingers down to 1
+          (if (and (= nf 1u8)
+                   (or (>= prev-nf 2u8)
+                       (or (= prev-g :scroll-2f)
+                           (or (= prev-g :pinch-2f)
+                               (or (= prev-g :swipe-3f) (= prev-g :swipe-4f))))))
+            (do (set! (. st :post-gesture-until-ms) (+ now-ms post-gesture-ms))
+                (set! (. st :guard-x-mm) cx)
+                (set! (. st :guard-y-mm) cy)
+                false)
+            false)
+
+          ;; Re-anchor centroid on any finger-count change so adding/removing a finger
+          ;; never injects a centroid teleport into pointer or scroll deltas.
+          (if count-changed
+            (do (set! (. st :prev-cx-mm) cx)
+                (set! (. st :prev-cy-mm) cy)
+                (set! (. st :start-cx-mm) cx)
+                (set! (. st :start-cy-mm) cy)
+                (set! (. st :scroll-started) false)
+                (set! (. st :scroll-axis-lock) 0u8)
+                (set! (. st :scroll-lat-acc) 0.0f32)
+                (set! (. st :vel-count) 0u8)
+                (if (= n-valid 2usize)
+                  (let [^f32 sx0 (- f1x f0x)
+                        ^f32 sy0 (- f1y f0y)
+                        ^f32 sp0 (sqrt (+ (* sx0 sx0) (* sy0 sy0)))]
+                    (set! (. st :prev-span-mm) sp0)
+                    (set! (. st :start-span-mm) sp0)
+                    false)
+                  (do (set! (. st :prev-span-mm) 0.0f32)
+                      (set! (. st :start-span-mm) 0.0f32)
+                      false)))
+            false)
+
+          (set! (. st :prev-n-valid) nf)
+
+          (let [^f32 dx-mm (- cx (. st :prev-cx-mm))
+                ^f32 dy-mm (- cy (. st :prev-cy-mm))
+                ^f32 dist-mm (sqrt (+ (* dx-mm dx-mm) (* dy-mm dy-mm)))]
+            (set! (. st :prev-cx-mm) cx)
+            (set! (. st :prev-cy-mm) cy)
+
+            (if (= n-valid 1usize)
+              ;; Suppress stray pointer motion briefly after lifting from a 2+ finger gesture
+              ;; or during physical click press/release stabilization.
+              (let [^f32 gdx (- cx (. st :guard-x-mm))
+                    ^f32 gdy (- cy (. st :guard-y-mm))
+                    ^f32 gdist (sqrt (+ (* gdx gdx) (* gdy gdy)))
+                    ^bool in-post-guard (and (< now-ms (. st :post-gesture-until-ms)) (< gdist 6.0f32))
+                    ^f32 cdx (- cx (. st :click-x-mm))
+                    ^f32 cdy (- cy (. st :click-y-mm))
+                    ^f32 cdist (sqrt (+ (* cdx cdx) (* cdy cdy)))
+                    ^bool in-click-guard (and (< now-ms (. st :click-guard-until-ms)) (< cdist click-guard-mm))]
+                (if (or in-post-guard in-click-guard)
+                  (do (set! (. st :gesture) :idle)
+                      (FrameDelta :idle 0.0f32 0.0f32 1.0f32 1u8 deep-edge 0u8))
+                  (let [^f32 speed (push-velocity st dx-mm dy-mm dist-mm dt-s)
+                        ^f32 raw-gain (accel-gain speed user-speed)
+                        ^f32 gain (if (and (< speed micro-jitter-speed) (< dist-mm micro-jitter-mm))
+                                    (* raw-gain 0.35f32)
+                                    raw-gain)]
+                    (set! (. st :gesture) :pointer)
+                    (FrameDelta :pointer (* dx-mm gain) (* dy-mm gain) 1.0f32 1u8 deep-edge 0u8))))
+              (if (= n-valid 2usize)
+                (let [^f32 sx (- f1x f0x)
+                      ^f32 sy (- f1y f0y)
+                      ^f32 span (sqrt (+ (* sx sx) (* sy sy)))
+                      ^f32 prev-sp (. st :prev-span-mm)
+                      ^f32 start-sp (. st :start-span-mm)
+                      ^f32 s-ratio (if (> prev-sp 4.0f32) (/ span prev-sp) 1.0f32)
+                      ^f32 cum-span (if (> span start-sp) (- span start-sp) (- start-sp span))
+                      ^f32 tdx (- cx (. st :start-cx-mm))
+                      ^f32 tdy (- cy (. st :start-cy-mm))
+                      ^f32 tdist (sqrt (+ (* tdx tdx) (* tdy tdy)))]
+                  (set! (. st :prev-span-mm) span)
+                  (if (or (= prev-g :pinch-2f)
+                          (and (not (. st :scroll-started))
+                               (and (> start-sp 4.0f32) (> cum-span pinch-span-mm))))
+                    (do (set! (. st :gesture) :pinch-2f)
+                        (set! (. st :tap-cancelled) true)
+                        (FrameDelta :pinch-2f dx-mm dy-mm s-ratio 2u8 deep-edge 0u8))
+                    (if (or (. st :scroll-started) (> tdist scroll-slop-mm))
+                      (let [^bool first-scroll (not (. st :scroll-started))
+                            ^f32 raw-dx dx-mm
+                            ^f32 raw-dy dy-mm
+                            ^f32 abs-dx (if (< raw-dx 0.0f32) (- 0.0f32 raw-dx) raw-dx)
+                            ^f32 abs-dy (if (< raw-dy 0.0f32) (- 0.0f32 raw-dy) raw-dy)
+                            ^f32 abs-tdx (if (< tdx 0.0f32) (- 0.0f32 tdx) tdx)
+                            ^f32 abs-tdy (if (< tdy 0.0f32) (- 0.0f32 tdy) tdy)]
+                        ;; Dominant-axis scroll rail: lock on cumulative slop direction (>= 2:1 ratio),
+                        ;; accumulate signed lateral drift (with decay on primary-axis motion so zero-mean
+                        ;; hand tremor never unlocks the rail), and unlock smoothly past 7.0 mm.
+                        (if first-scroll
+                          (do (set! (. st :scroll-started) true)
+                              (set! (. st :scroll-lat-acc) 0.0f32)
+                              (if scroll-axis-lock
+                                (if (>= abs-tdy (* 2.0f32 abs-tdx))
+                                  (set! (. st :scroll-axis-lock) 1u8)
+                                  (if (>= abs-tdx (* 2.0f32 abs-tdy))
+                                    (set! (. st :scroll-axis-lock) 2u8)
+                                    (set! (. st :scroll-axis-lock) 0u8)))
+                                (set! (. st :scroll-axis-lock) 0u8))
+                              false)
+                          (if (= (. st :scroll-axis-lock) 1u8)
+                            (let [^f32 next-acc (if (< abs-dx (* 0.25f32 abs-dy))
+                                                  (* (. st :scroll-lat-acc) 0.85f32)
+                                                  (+ (. st :scroll-lat-acc) raw-dx))
+                                  ^f32 abs-acc (if (< next-acc 0.0f32) (- 0.0f32 next-acc) next-acc)]
+                              (set! (. st :scroll-lat-acc) next-acc)
+                              (if (> abs-acc scroll-rail-breakout-mm) (do (set! (. st :scroll-axis-lock) 0u8) false) false))
+                            (if (= (. st :scroll-axis-lock) 2u8)
+                              (let [^f32 next-acc (if (< abs-dy (* 0.25f32 abs-dx))
+                                                    (* (. st :scroll-lat-acc) 0.85f32)
+                                                    (+ (. st :scroll-lat-acc) raw-dy))
+                                    ^f32 abs-acc (if (< next-acc 0.0f32) (- 0.0f32 next-acc) next-acc)]
+                                (set! (. st :scroll-lat-acc) next-acc)
+                                (if (> abs-acc scroll-rail-breakout-mm) (do (set! (. st :scroll-axis-lock) 0u8) false) false))
+                              false)))
+                        (let [^f32 lock-dx (if (= (. st :scroll-axis-lock) 1u8) 0.0f32 raw-dx)
+                              ^f32 lock-dy (if (= (. st :scroll-axis-lock) 2u8) 0.0f32 raw-dy)
+                              ^f32 s-dist (sqrt (+ (* lock-dx lock-dx) (* lock-dy lock-dy)))
+                              ^f32 s-vel (push-velocity st lock-dx lock-dy s-dist dt-s)
+                              ^f32 s-gain (* (scroll-gain s-vel) scroll-speed)
+                              ^f32 sign (if natural-scroll -1.0f32 1.0f32)]
+                          (set! (. st :gesture) :scroll-2f)
+                          (set! (. st :tap-cancelled) true)
+                          (FrameDelta :scroll-2f (* (* lock-dx s-gain) sign) (* (* lock-dy s-gain) sign) 1.0f32 2u8 deep-edge 0u8)))
+                      (do (if (> dist-mm 0.0f32)
+                            (do (push-velocity st dx-mm dy-mm dist-mm dt-s) false)
+                            false)
+                          (set! (. st :gesture) :hold-2f)
+                          (FrameDelta :hold-2f 0.0f32 0.0f32 1.0f32 2u8 deep-edge 0u8)))))
+                (if (= n-valid 3usize)
+                  (if three-finger-drag
+                    (let [^f32 dtx (- cx (. st :start-cx-mm))
+                          ^f32 dty (- cy (. st :start-cy-mm))
+                          ^f32 dtd (sqrt (+ (* dtx dtx) (* dty dty)))]
+                      (if (or (= prev-g :drag-3f) (> dtd drag-3f-slop-mm))
+                        (let [^f32 out-dx (if (= prev-g :drag-3f) dx-mm dtx)
+                              ^f32 out-dy (if (= prev-g :drag-3f) dy-mm dty)
+                              ^f32 out-dist (sqrt (+ (* out-dx out-dx) (* out-dy out-dy)))
+                              ^f32 speed (push-velocity st out-dx out-dy out-dist dt-s)
+                              ^f32 gain (accel-gain speed user-speed)]
+                          (set! (. st :gesture) :drag-3f)
+                          (set! (. st :tap-cancelled) true)
+                          (FrameDelta :drag-3f (* out-dx gain) (* out-dy gain) 1.0f32 3u8 deep-edge 0u8))
+                        (do (set! (. st :gesture) :idle)
+                            (FrameDelta :idle 0.0f32 0.0f32 1.0f32 3u8 deep-edge 0u8))))
+                    (do (set! (. st :gesture) :swipe-3f)
+                        (FrameDelta :swipe-3f dx-mm dy-mm 1.0f32 3u8 deep-edge 0u8)))
+                  (do (set! (. st :gesture) :swipe-4f)
+                      (FrameDelta :swipe-4f dx-mm dy-mm 1.0f32 nf deep-edge 0u8)))))))))))
+
+;; Backwards-compatible wrapper with default scroll-speed, dwt-ms, axis-lock, and 3f-drag=false.
+(defn ^:total ^FrameDelta commit-frame [^(&mut TouchpadState) st ^i64 now-ms ^f32 dt-s ^f32 user-speed ^bool dwt ^bool natural-scroll]
+  {:requires {:nonneg-times (and (>= now-ms 0i64) (>= (. st :tap-start-ms) 0i64))}}
+  (commit-frame-ex st now-ms dt-s user-speed 1.0f32 dwt dwt-window-ms natural-scroll true false))

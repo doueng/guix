@@ -1,0 +1,114 @@
+;; Liquid Glass shaders (GLSL via `defshader`), which native/egl_gles.zig
+;; links and native/draw_list.zig's SoftRaster mirrors on the CPU.
+(use "shaders.malm" :as shaders :zig "shaders_malm.zig")
+
+;; ---- Typed unified CPU+GPU Liquid Glass shaders (Stage 2, zero raw GLSL) ----
+
+(defuniform GlassEdgeUniforms
+  {:layout :std140 :binding 0}
+  [^vec2 u-size
+   ^f32 u-radius
+   ^f32 u-bezel
+   ^f32 u-refr
+   ^f32 u-sharp-k
+   ^f32 u-spec
+   ^f32 u-opacity
+   ^f32 u-mode
+   ^vec4 u-blur-rect
+   ^vec4 u-sharp-rect
+   ^vec4 u-tint
+   ^vec2 u-light])
+
+(defn ^:dual ^vec3 grade [^vec3 col ^vec4 tint]
+  (let [lum (dot col (vec3 0.2126f32 0.7152f32 0.0722f32))
+        c1 (mix (vec3 lum) col 1.35f32)
+        c2 (mix c1 (.rgb tint) (.a tint))
+        c3 (* c2 (- 1.0f32 (* 0.25f32 (smoothstep 0.55f32 0.95f32 lum))))]
+    (+ c3 (* 0.06f32 (- 1.0f32 (smoothstep 0.1f32 0.45f32 lum))))))
+
+(defshader edge_frag
+  {:stage :fragment :target :gles100 :precision :highp
+   :in [^vec2 v-local]
+   :uniforms GlassEdgeUniforms
+   :samplers [^sampler2d u-blur ^sampler2d u-sharp]}
+  (let [h (* u-size 0.5f32)
+        p (- v-local h)
+        r (min u-radius (min (.x h) (.y h)))
+        d (shaders/sd-round-box p h r)
+        aa (- 1.0f32 (smoothstep -0.5f32 0.5f32 d))]
+    (if (<= aa 0.001f32) (discard!))
+    (let [bz (max u-bezel 0.001f32)
+          e (- 1.0f32 (clamp (/ (- d) bz) 0.0f32 1.0f32))
+          q (+ (- (abs p) h) (vec2 r r))
+          sg (sign p)
+          n (if (and (> (.x q) 0.0f32) (> (.y q) 0.0f32))
+              (* (normalize q) sg)
+              (if (> (.x q) (.y q))
+                (vec2 (.x sg) 0.0f32)
+                (vec2 0.0f32 (.y sg))))]
+      (if (> u-mode 1.5f32)
+        (do (frag-color! (vec4 1.0f32 0.0f32 0.0f32 1.0f32))
+            (return!)))
+      (if (> u-mode 0.5f32)
+        (let [lit (max (dot n (- u-light)) 0.0f32)
+              back (max (dot n u-light) 0.0f32)
+              lc (* (- (sign u-light)) h)
+              fall (* 8.0f32 bz)
+              catchl (+ (* (* lit lit) (+ 0.2f32 (* 0.8f32 (exp (/ (- (length (- p lc))) fall)))))
+                        (* 0.3f32 (* (* back back) (exp (/ (- (length (+ p lc))) fall)))))
+              line (+ (- 1.0f32 (smoothstep 0.0f32 1.0f32 (- d)))
+                      (* 0.3f32 (- 1.0f32 (smoothstep 0.0f32 3.0f32 (- d)))))
+              e2 (* e e)
+              hl (* u-spec (* catchl (+ (* 0.6f32 line) (* 0.12f32 (* e2 e2)))))
+              bd (.rgb (tex2d u-blur (/ (- (.xy (frag-coord)) (.xy u-blur-rect)) (.zw u-blur-rect))))
+              hue (/ bd (max (max (.r bd) (.g bd)) (max (.b bd) 0.001f32)))]
+          (frag-color! (vec4 (* (mix (vec3 1.0f32) hue 0.35f32) (* hl (* aa u-opacity))) 0.0f32))
+          (return!)))
+      (let [rf (min u-refr (* 0.45f32 bz))
+            sp (- (.xy (frag-coord)) (* (* n (* e e)) rf))]
+        (let-mut [col (.rgb (tex2d u-blur (/ (- sp (.xy u-blur-rect)) (.zw u-blur-rect))))]
+          (if (> u-sharp-k 0.0f32)
+            (let [sc (.rgb (tex2d u-sharp (/ (- sp (.xy u-sharp-rect)) (.zw u-sharp-rect))))]
+              (set! col (mix col sc (* u-sharp-k (* e (* e e)))))))
+          (frag-color! (* (vec4 (grade col u-tint) 1.0f32) (* aa u-opacity))))))))
+
+(defshader inner_frag
+  {:stage :fragment :target :gles100 :precision :highp
+   :uniforms [^vec4 u-blur-rect ^vec4 u-tint ^f32 u-opacity]
+   :samplers [^sampler2d u-blur]}
+  (let [uv (/ (- (.xy (frag-coord)) (.xy u-blur-rect)) (.zw u-blur-rect))
+        col (.rgb (tex2d u-blur uv))]
+    (frag-color! (* (vec4 (grade col u-tint) 1.0f32) u-opacity))))
+
+(defshader down_frag
+  {:stage :fragment :target :gles100 :precision :mediump
+   :in [^vec2 v-uv]
+   :uniforms [^vec2 u-halfpixel ^vec4 u-uvxf]
+   :samplers [^sampler2d u-tex]
+   :prec-overrides {:u-halfpixel :highp :u-uvxf :highp}}
+  (let [uv (+ (* v-uv (.xy u-uvxf)) (.zw u-uvxf))
+        o u-halfpixel
+        s0 (* (tex2d u-tex uv) 4.0f32)
+        s1 (+ s0 (tex2d u-tex (- uv o)))
+        s2 (+ s1 (tex2d u-tex (+ uv o)))
+        s3 (+ s2 (tex2d u-tex (+ uv (vec2 (.x o) (- (.y o))))))
+        s4 (+ s3 (tex2d u-tex (- uv (vec2 (.x o) (- (.y o))))))]
+    (frag-color! (* s4 0.125f32))))
+
+(defshader up_frag
+  {:stage :fragment :target :gles100 :precision :mediump
+   :in [^vec2 v-uv]
+   :uniforms [^vec2 u-halfpixel]
+   :samplers [^sampler2d u-tex]
+   :prec-overrides {:u-halfpixel :highp}}
+  (let [o u-halfpixel
+        s0 (tex2d u-tex (+ v-uv (vec2 (* (- (.x o)) 2.0f32) 0.0f32)))
+        s1 (+ s0 (* (tex2d u-tex (+ v-uv (vec2 (- (.x o)) (.y o)))) 2.0f32))
+        s2 (+ s1 (tex2d u-tex (+ v-uv (vec2 0.0f32 (* (.y o) 2.0f32)))))
+        s3 (+ s2 (* (tex2d u-tex (+ v-uv (vec2 (.x o) (.y o)))) 2.0f32))
+        s4 (+ s3 (tex2d u-tex (+ v-uv (vec2 (* (.x o) 2.0f32) 0.0f32))))
+        s5 (+ s4 (* (tex2d u-tex (+ v-uv (vec2 (.x o) (- (.y o))))) 2.0f32))
+        s6 (+ s5 (tex2d u-tex (+ v-uv (vec2 0.0f32 (* (- (.y o)) 2.0f32)))))
+        s7 (+ s6 (* (tex2d u-tex (+ v-uv (vec2 (- (.x o)) (- (.y o))))) 2.0f32))]
+    (frag-color! (/ s7 12.0f32))))
+

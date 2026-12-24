@@ -1,0 +1,11 @@
+--- a/src/native/wl_server.zig
++++ b/src/native/wl_server.zig
+@@ -5622,7 +5622,7 @@
+                         const key = readU32(body, &pos) orelse return;
+                         const state = readU32(body, &pos) orelse return;
+                         if (vk.keymap_fd < 0) return postError(cl, obj_id, 0, "no keymap");
+-                        const to: seat_mod.Route = if (self.seat.route(.virtual) == .drop) .drop else .focus;
++                        const to = self.seat.route(.virtual);
+                         if (to == .drop) return;
+                         const grab = to == .router;
+                         if (key < 256) {

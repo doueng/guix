@@ -1,0 +1,13 @@
+;; TigerStyle static resource bounds for kaj (Zig/Malm session multiplexer).
+(defconst ^usize sessions-max 16)
+(defconst ^usize panes-max 128)
+(defconst ^usize tabs-max 64)
+(defconst ^usize clients-max 32)
+(defconst ^usize phone-clients-max 16)
+(defconst ^u32 phone-max-in-flight 2)
+(defconst ^usize drain-max-bytes (* 4 1024 1024))
+(defconst ^usize value-blob-max-bytes (* 4 1024 1024))
+(defconst ^i64 sync-hold-timeout-ms 1000)
+(defconst ^usize osc7577-max-bytes 2048)
+(defconst ^usize scrollback-lines-max 10000)
+(defconst ^usize hints-max 256)

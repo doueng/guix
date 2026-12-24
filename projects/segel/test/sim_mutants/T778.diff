@@ -1,0 +1,11 @@
+--- a/src/hal/native_adapter.zig
++++ b/src/hal/native_adapter.zig
+@@ -914,7 +914,7 @@
+     /// the seat (input/seat.zig), which decides who has it in one atomic batch.
+     fn syncKeyboard(self: *Compositor) void {
+         const wl = &self.nc.wl;
+-        const click = wl.layer(if (self.kb_layer_click) |c| wl.layerHandle(c.idx) else null);
++        const click = wl.layer(self.kb_layer_click);
+         const w = self.getWindowById(self.focused_win_id);
+         wl.syncKeyboardClaims(
+             self.exclusiveLayer(),

@@ -1,0 +1,13 @@
+.zig-cache/
+zig-out/
+build/
+rel/
+# deps/ in the main checkout; a symlink to it in a jj workspace
+/deps
+results/
+local.env
+*.img
+/tmp/
+zig-pkg/
+build-nf/
+build-chk/

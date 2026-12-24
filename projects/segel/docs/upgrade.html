@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="How a segel or Kaj change takes effect without logging out (T391, T650): kaj reload swaps Kaj's daemon in place; init.clj reloads on save, segel reload loads segel's own Clojure live (make switch runs it when the build ids say that is enough), and segel restart or a crash starts segel again inside the same login, with the windows put back (T391).">
+<meta name="varv-doc" content="T391">
+<title>Changing segel without logging out</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style>
+<body><main>
+<h1>Changing segel without logging out</h1>
+<p class=sub>T391. Most segel fixes used to need a re-login. Now each kind of change has a way in that keeps you logged in.</p>
+
+<div class=table><table>
+<tr><th>What changed</th><th>How it takes effect</th><th>Windows</th></tr>
+<tr><td>Your <code>~/.config/segel/init.clj</code>: keys, rules, touchpad (<code>set-touchpad!</code>), visuals (<code>set-visuals!</code>)</td><td>Save the file; segel reloads it within half a second. A file that throws keeps the last good config and shows the error.</td><td>stay</td></tr>
+<tr><td>segel's own Clojure, <code>src/clj/segel/*.clj</code>: layouts, the tab bar, the palette, the OSD, notifications, theme, default keys</td><td><code>segel reload</code></td><td>stay</td></tr>
+<tr><td>segel's Zig: the Wayland server, drawing, input, protocols</td><td><code>segel restart</code></td><td>close and come back where they were; you stay logged in. Kaj's window comes back with every tab, shell and scrollback</td></tr>
+<tr><td>Kaj, the terminal</td><td><code>kaj reload</code> (<code>make refresh</code> runs it after <code>make switch</code>; <code>make reload</code> runs it with <code>segel reload</code>)</td><td>stay; the same daemon keeps its shells, scrollback and tabs</td></tr>
+<tr><td>segel crashes</td><td>segel-session starts it again, up to the third crash in a minute</td><td>close and come back where they were; you stay logged in</td></tr>
+</table></div>
+
+<h2>Which one make switch needs: build ids</h2>
+<p><code>segel --build-info</code> prints <code>{:core ID :clj ID}</code>. <code>:core</code> hashes everything compiled into the executable except segel's own Clojure: <code>src</code> without <code>src/clj</code>, <code>protocols</code>, <code>build.zig</code>, <code>build.zig.zon</code>, snabb's <code>runtime</code>, virke, and the libraries' directories (<code>-Drpath</code>, which in a Guix build are the inputs' store paths, so a rebuilt Mesa counts). <code>:clj</code> hashes the <code>segel.*</code> sources. A running segel answers <code>(segel.main/build-info)</code>. Each <code>segel reload</code> sets <code>:clj</code> to the sources it loaded, or <code>partial-…</code> when one failed. Two builds with one <code>:core</code> differ only in Clojure, so <code>segel reload</code> brings one up to the other.</p>
+<p>~/guix's <code>make status</code> compares the session's segel with <code>/run/current-system/profile/bin/segel</code>. Same ids: fresh. Same <code>:core</code>: <code>make refresh</code>, which <code>make switch</code> ends with, runs <code>segel reload</code> itself. Otherwise it lists <code>segel restart</code> for you to run when it suits you: the restart closes every window, so make switch never runs it. It never says to log out.</p>
+
+<h2>segel reload</h2>
+<p>Loads segel's namespaces into the running segel, in load order, then reads init.clj again and redraws. <code>defonce</code> state (windows, workspaces, layouts, the clipboard) stays, so nothing moves.</p>
+<pre><code>segel reload                 # the namespaces built into this segel binary
+segel reload src/clj         # a checkout's, without building anything</code></pre>
+<p>After <code>make switch</code>, plain <code>segel reload</code> runs the new binary, so it loads the new build's Clojure into the old process. A namespace that fails to load is named, and reload exits 1. The ones before it are loaded and the rest load anyway, so a restart puts everything back in step. Clojure that calls a Zig native the running segel lacks will not compile; that change needs <code>segel restart</code>.</p>
+
+<h2>segel restart</h2>
+<p>Before it exits, segel writes where every window is. segel exits with status 75. Its login wrapper, <code>segel-session</code> (~/guix <code>desktop/build/segel/segel-session.scm</code>), takes 75 as <em>start segel again</em>. It starts the newest segel (<code>/run/current-system/profile/bin/segel</code>, or <code>$SEGEL_RESTART_BIN</code>) with the same arguments, in the same login, seat and VT. The new segel shows a notification saying it took over. Clients lose their connection and close. Terminals inside Rex keep their shells, and the login is never ended.</p>
+<p><b>Display name.</b> The restarted segel listens on the same <code>WAYLAND_DISPLAY</code> as the one before, recorded in <code>$XDG_RUNTIME_DIR/segel-session.display</code> by both backends (native_full, which the session runs, and wlroots); only when that name is taken does it fall back to the first free one. Kaj, its shells and everything started from them carry that name, so Kaj's daemon, which outlives the compositor, reconnects and maps its window again with every tab, shell and scrollback intact.</p>
+<p><b>Restore.</b> segel keeps <code>restore.edn</code> beside <code>segel.db</code> (<code>~/.local/state/segel</code>): the active workspace, and each window's class, title, workspace and float. It rewrites the file whenever that changes, so a crash leaves it too. A segel that segel-session started again (<code>SEGEL_RESTARTED</code>) reads it. It switches to the old workspace and starts the programs init.clj names with <code>(segel.main/relaunch-on-restart! {class argv})</code> (~/guix: Chrome with <code>--restore-last-session</code>). For two minutes, each window that maps goes to the slot of its class, the one with the same title first. That wins over a rule's workspace. Rex pane windows come back through the session autostart, since the Rex server outlives segel.</p>
+<p><b>Rollback.</b> The wrapper remembers the last segel that ran 10 seconds (<code>SEGEL_SESSION_HEALTH_S</code>) or served a <code>segel restart</code>, by its store path. If a new build crashes or exits with an error before its 10 seconds are up, that last good segel starts again instead, so a broken build never logs you out. You get the old segel back, and session.log says <q>rolling back to</q>.</p>
+<p>A segel killed by a signal the wrapper did not send (a crash) is restarted the same way, with a notification that names the log. The third crash within a minute ends the session as before, so a segel that cannot start never loops. Logging out or shutting down (SIGTERM, SIGHUP) never restarts it. <code>SEGEL_SESSION_RESTARTS=0</code> turns restarts off.</p>
+
+<h2>Why the windows cannot stay across a Zig change</h2>
+<p>A Wayland client's state lives in the compositor's memory: every surface, buffer and object id it created. A new process could inherit the sockets, the DRM device and the input fds. It could not answer those clients, which would hit protocol errors and die. No Wayland protocol hands clients over, and only Qt 6.6+ reconnects by itself. Keeping clients across a Zig change takes swapping the code inside the one process. The restore above brings their windows back, though not their state (a shell outside Rex, a half-typed form). A prototype of that (a long-lived core with the Clojure runtime, the compositor as a reloadable library, state migrated by field name, a rollback on crash) worked headless but was set aside as too large. It is parked unlanded on the jj bookmark <code>t391-hot-swap-parked</code>.</p>
+
+<h2>Trying it the first time</h2>
+<ol>
+<li>Build and install it as usual (<code>make switch</code> in ~/guix). This first switch installs the new segel-session, which only a new login picks up, so log out and in once.</li>
+<li>Try a Clojure change: <code>segel reload</code>. Nothing on screen moves; <code>segel ctl '(segel.main/windows)'</code> lists the same windows.</li>
+<li>Save your work, then try <code>segel restart</code> (a build that fails at start falls back to the one you were running). The screen goes dark for about a second and segel comes back with a notification; you are still logged in. If it does not come back, switch to another VT (Ctrl+Alt+F2) and read <code>~/.local/state/segel/session.log</code>.</li>
+</ol>
+
+<h2>Tests</h2>
+<ul>
+<li><code>test/reload_e2e.bb</code> (check.sh gate 23), headless with real clients: the restarted segel retakes its predecessor's display name though lower names are free; reload from a checkout with a new function, which then runs on the live state, with the same windows, workspace and connected clients; a checkout whose <code>segel.ui</code> fails to compile is named, and segel runs on; the build ids (the binary's, the checkout's after a reload, partial after a failed one, the binary's again); <code>segel restart</code> ends segel with status 75, and a segel started with <code>SEGEL_RESTARTED=upgrade</code> relaunches a configured client and puts both clients back on their workspaces, with the old workspace active.</li>
+<li><code>test/clj_tests.clj</code> (restore-after-restart-test): snapshot, and windows going back by class and title in any order, a changed title, a class with no slot left, and a slot over a rule.</li>
+<li>~/guix <code>desktop/build/segel/session-test.bb</code>: status 75 starts the newest segel with <code>SEGEL_RESTARTED=upgrade</code>; crashes restart until the third in a minute; a new build that crashes or exits 1 within the health window falls back to the last good one, with the login kept; SIGTERM still ends the session at once.</li>
+</ul>
+<p class=cite>build.zig (core_id_sh), src/main.zig (segel reload, segel restart, --build-info), src/clj/segel/main.clj (reload-ns!, after-reload!, build-info, restore-session!, restart!), src/clj/segel/state.clj (snapshot, take-restore, map-window), test/reload_e2e.bb</p>
+</main></body></html>

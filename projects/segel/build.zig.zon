@@ -1,0 +1,12 @@
+.{
+    .name = .segel,
+    .version = "0.1.0",
+    .fingerprint = 0x65be0507f9c0d0cd,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .snabb = .{ .path = "deps/snabb" },
+        .virke = .{ .path = "deps/virke" },
+        .virke_sgtg2 = .{ .path = "deps/virke" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "specs", "test", "docs" },
+}

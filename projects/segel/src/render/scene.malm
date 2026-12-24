@@ -1,0 +1,312 @@
+;; The scene's geometry, in Malm (T503): damage rects, where a window's
+;; buffer and its popups go, texture coordinates, the wallpaper's cover and
+;; the resize glide's easing. build.zig compiles it with malm emit-module
+;; into scene_malm.zig, which render/scene.zig re-exports under the old
+;; names; Scene itself (damage, layout barriers, motion) stays Zig.
+;; render/scene_ref.zig keeps the hand Zig this replaced, the oracle of
+;; tests.zig's differential test. Each formula keeps the hand Zig's operand
+;; order, so results agree to the bit, and its traps (an i32 sum that
+;; overflows) come at the same steps; a float too big for i32, or NaN,
+;; saturates (clip/sat-i32) where the hand Zig trapped.
+
+;; The scene's geometry, glass parameters and telemetry, in Malm.
+(use "../limits.malm" :as limits :zig "../limits.zig")
+(use "clip.malm" :as clip :zig "clip_malm.zig")
+
+;; A damage rect in physical pixels.
+(defstruct Rect [^i32 x ^i32 y ^i32 w ^i32 h]
+  {:defaults {:x 0 :y 0 :w 0 :h 0}
+   :methods {:intersects rect-intersects :covers rect-covers :unionWith rect-union}})
+
+;; They share a pixel; an empty rect meets nothing.
+(defn ^:total ^bool rect-intersects [^Rect a ^Rect b]
+  (if (or (or (<= (. a :w) 0) (<= (. a :h) 0)) (or (<= (. b :w) 0) (<= (. b :h) 0)))
+    false
+    (and (and (< (as i64 (. a :x)) (+ (as i64 (. b :x)) (as i64 (. b :w))))
+              (< (as i64 (. b :x)) (+ (as i64 (. a :x)) (as i64 (. a :w)))))
+         (and (< (as i64 (. a :y)) (+ (as i64 (. b :y)) (as i64 (. b :h))))
+              (< (as i64 (. b :y)) (+ (as i64 (. a :y)) (as i64 (. a :h))))))))
+
+;; A holds all of B.
+(defn ^:total ^bool rect-covers [^Rect a ^Rect b]
+  (and (and (<= (. a :x) (. b :x)) (<= (. a :y) (. b :y)))
+       (and (>= (+ (as i64 (. a :x)) (as i64 (. a :w))) (+ (as i64 (. b :x)) (as i64 (. b :w))))
+            (>= (+ (as i64 (. a :y)) (as i64 (. a :h))) (+ (as i64 (. b :y)) (as i64 (. b :h)))))))
+
+;; The smallest rect around both; an empty one adds nothing.
+(defn ^:total ^Rect rect-union [^Rect a ^Rect b]
+  (if (or (<= (. a :w) 0) (<= (. a :h) 0))
+    b
+    (if (or (<= (. b :w) 0) (<= (. b :h) 0))
+      a
+      (let [x1 (min (as i64 (. a :x)) (as i64 (. b :x)))
+            y1 (min (as i64 (. a :y)) (as i64 (. b :y)))
+            x2 (max (+ (as i64 (. a :x)) (as i64 (. a :w))) (+ (as i64 (. b :x)) (as i64 (. b :w))))
+            y2 (max (+ (as i64 (. a :y)) (as i64 (. a :h))) (+ (as i64 (. b :y)) (as i64 (. b :h))))
+            w (min (- x2 x1) 2147483647i64)
+            h (min (- y2 y1) 2147483647i64)]
+        (Rect (as i32 x1) (as i32 y1) (as i32 w) (as i32 h))))))
+
+;; Snap a logical coordinate to exact physical pixels for M1's 1.6x (8/5)
+;; scale: halves away from zero. NaN or a product past i32 saturates
+;; (clip/sat-i32) where the hand Zig trapped.
+(defn ^:total ^i32 to-physical [^f32 logical ^f32 scale]
+  (clip/sat-i32 (round (* logical scale))))
+
+(defstruct FRect [^f32 x ^f32 y ^f32 w ^f32 h])
+
+;; Where a window's buffer goes for its slot PX,PY,PW,PH (physical px).
+;; The slot is the window's xdg geometry: a client that draws a shadow or
+;; other margin around it (GTK and Chrome with client-side decorations) has a
+;; buffer larger than its geometry, offset by geometry.x/y. Pointer input
+;; already maps the slot to the geometry (updatePointerFocus), so the picture
+;; must too. CLIP when the buffer is not exactly the slot; BACKDROP when the
+;; geometry is smaller than the slot (the client has not drawn its new size).
+(defstruct Placement [^f32 x ^f32 y ^f32 w ^f32 h ^bool clip ^bool backdrop])
+
+;; D is -1, 0 or 1: the hand Zig's @abs(d) <= 1. D is an i64 difference
+;; of two i32s, so it never overflows where the hand Zig's i32 one trapped.
+(defn- ^:total ^bool within-one [^i64 d]
+  (and (<= d 1i64) (>= d -1i64)))
+
+(defn ^:total ^Placement place-buffer [^i32 sw ^i32 sh ^i32 gx ^i32 gy ^i32 gw ^i32 gh ^i32 slot-w ^i32 slot-h
+                                       ^f32 px ^f32 py ^f32 pw ^f32 ph ^f32 scale]
+  (let [none (Placement px py pw ph false false)]
+    (if (or (<= sw 0) (<= sh 0))
+      none
+      (let [geo-w (if (> gw 0) gw sw)
+            geo-h (if (> gh 0) gh sh)
+            off-x (if (> gw 0) gx 0)
+            off-y (if (> gh 0) gy 0)]
+        (if (and (and (and (within-one (- (as i64 geo-w) (as i64 slot-w)))
+                           (within-one (- (as i64 geo-h) (as i64 slot-h))))
+                      (and (= off-x 0) (= off-y 0)))
+                 (and (= sw geo-w) (= sh geo-h)))
+          none
+          (Placement (- px (as f32 (to-physical (as f32 off-x) scale)))
+                     (- py (as f32 (to-physical (as f32 off-y) scale)))
+                     (as f32 (to-physical (as f32 sw) scale))
+                     (as f32 (to-physical (as f32 sh) scale))
+                     true
+                     (or (< (as i64 geo-w) (- (as i64 slot-w) 1i64))
+                         (< (as i64 geo-h) (- (as i64 slot-h) 1i64)))))))))
+
+;; Where a popup surface (a right-click menu, a dropdown) goes, in physical
+;; px: SX,SY is its offset from its window's buffer origin and SW x SH its
+;; size, both logical, as wlr_xdg_surface_for_each_popup_surface gives them;
+;; OX,OY is the buffer origin place-buffer chose. Popups are never clipped to
+;; the window's slot: a menu may hang over its edge, as on Hyprland and sway.
+(defn ^FRect popup-rect [^f32 ox ^f32 oy ^i32 sx ^i32 sy ^i32 sw ^i32 sh ^f32 scale]
+  (FRect (+ ox (as f32 (to-physical (as f32 sx) scale)))
+         (+ oy (as f32 (to-physical (as f32 sy) scale)))
+         (as f32 (to-physical (as f32 (max sw 0)) scale))
+         (as f32 (to-physical (as f32 (max sh 0)) scale))))
+
+;; Texture coordinates (u0, v0, du, dv).
+(defarray Uv 4 f32)
+
+;; The texture coordinates that sample a client's wp_viewport source box
+;; SX,SY,SW,SH out of its BW x BH buffer. A client such as Chrome rounds its
+;; buffer up (2532 px for a 2531 px window) and names the part to show with
+;; set_source; drawing the whole buffer into the window would squeeze it by a
+;; pixel and blur it most at the middle.
+(defn ^:total ^Uv source-uv [^f64 sx ^f64 sy ^f64 sw ^f64 sh ^i32 bw ^i32 bh]
+  (let-mut [uv (uninit Uv)]
+    (if (or (or (<= bw 0) (<= bh 0)) (or (<= sw 0.0f64) (<= sh 0.0f64)))
+      (do (set! (aget uv 0) 0.0f32) (set! (aget uv 1) 0.0f32)
+          (set! (aget uv 2) 1.0f32) (set! (aget uv 3) 1.0f32)
+          uv)
+      (let [fw (as f64 bw)
+            fh (as f64 bh)]
+        (set! (aget uv 0) (as f32 (/ sx fw)))
+        (set! (aget uv 1) (as f32 (/ sy fh)))
+        (set! (aget uv 2) (as f32 (/ sw fw)))
+        (set! (aget uv 3) (as f32 (/ sh fh)))
+        uv))))
+
+;; Where an IW x IH image goes to cover an OW x OH output without changing
+;; its shape, as Dusk's :fit :cover draws the wallpaper under Hyprland: one
+;; scale factor, the larger of the two that fill each side, centred, with the
+;; overflow off-screen.
+(defn ^:total ^FRect cover-rect [^i32 iw ^i32 ih ^f32 ow ^f32 oh]
+  (if (or (<= iw 0) (<= ih 0))
+    (FRect 0.0f32 0.0f32 ow oh)
+    (let [fw (as f32 iw)
+          fh (as f32 ih)
+          k (max (/ ow fw) (/ oh fh))
+          w (* fw k)
+          h (* fh k)]
+      (FRect (/ (- ow w) 2.0f32) (/ (- oh h) 2.0f32) w h))))
+
+;; Cubic ease-out: fast at first, settling gently.
+(defn ^:total ^f32 ease-out [^f32 t]
+  (let [u (- 1.0f32 (max 0.0f32 (min t 1.0f32)))]
+    (- 1.0f32 (* (* u u) u))))
+
+(defn ^:total ^FRect lerp-rect [^FRect a ^FRect b ^f32 k]
+  (FRect (+ (. a :x) (* (- (. b :x) (. a :x)) k))
+         (+ (. a :y) (* (- (. b :y) (. a :y)) k))
+         (+ (. a :w) (* (- (. b :w) (. a :w)) k))
+         (+ (. a :h) (* (- (. b :h) (. a :h)) k))))
+
+;; Within a hundredth of a pixel on every side.
+(defn ^:total ^bool same-rect [^FRect a ^FRect b]
+  (and (and (< (abs (- (. a :x) (. b :x))) 0.01f32) (< (abs (- (. a :y) (. b :y))) 0.01f32))
+       (and (< (abs (- (. a :w) (. b :w))) 0.01f32) (< (abs (- (. a :h) (. b :h))) 0.01f32))))
+
+;; ---- Liquid Glass parameters & per-window NaN-sentinel overrides ----
+
+(defarray TintVec 4 f32)
+(defarray LightVec 2 f32)
+
+(defstruct GlassParams [^f32 refraction ^f32 bezel ^f32 sharp ^f32 highlight
+                        ^TintVec tint ^LightVec light ^u8 levels]
+  {:defaults {:refraction 11.0f32 :bezel 24.0f32 :sharp 0.6f32 :highlight 1.0f32
+              :tint (array TintVec 0.10f32 0.10f32 0.16f32 0.12f32)
+              :light (array LightVec 0.6f32 0.8f32)
+              :levels 2u8}})
+
+(defstruct GlassOverride [^f32 refraction ^f32 bezel ^f32 sharp ^f32 highlight
+                          ^f32 tint-r ^f32 tint-g ^f32 tint-b ^f32 tint-a]
+  {:extern true
+   :defaults {:refraction (nan f32) :bezel (nan f32) :sharp (nan f32) :highlight (nan f32)
+              :tint-r (nan f32) :tint-g (nan f32) :tint-b (nan f32) :tint-a (nan f32)}
+   :methods {:apply glass-override-apply}})
+
+(defn ^GlassParams glass-override-apply [^GlassOverride self ^GlassParams base]
+  (let-mut [p base]
+    (if (not (nan? (. self :refraction))) (set! (. p :refraction) (. self :refraction)) 0.0f32)
+    (if (not (nan? (. self :bezel))) (set! (. p :bezel) (. self :bezel)) 0.0f32)
+    (if (not (nan? (. self :sharp))) (set! (. p :sharp) (. self :sharp)) 0.0f32)
+    (if (not (nan? (. self :highlight))) (set! (. p :highlight) (. self :highlight)) 0.0f32)
+    (if (not (nan? (. self :tint-r)))
+      (do (set! (aget (. p :tint) 0u32) (. self :tint-r))
+          (set! (aget (. p :tint) 1u32) (. self :tint-g))
+          (set! (aget (. p :tint) 2u32) (. self :tint-b))
+          0.0f32)
+      0.0f32)
+    (if (not (nan? (. self :tint-a))) (set! (aget (. p :tint) 3u32) (. self :tint-a)) 0.0f32)
+    p))
+
+;; ---- Atomic barrier & own-damage entries ----
+
+(defstruct BarrierEntry [^u64 win-id ^u32 serial ^bool acked]
+  {:defaults {:win-id 0u64 :serial 0u32 :acked false}})
+
+(defstruct OwnDamage [^u64 win-id ^Rect rect]
+  {:defaults {:win-id 0u64 :rect (Rect 0i32 0i32 0i32 0i32)}})
+
+;; ---- Frame-time & GPU telemetry ring buffers ----
+
+(defarray PerfU32Ring limits/perf-ring-max u32)
+(defarray PerfI64Ring limits/perf-ring-max i64)
+
+(defstruct PerfStats [^PerfU32Ring frame-us ^usize ring-idx ^usize ring-count
+                      ^u64 frames-total ^u64 direct-scanout-frames ^u64 dmabuf-feedback-sent
+                      ^u64 acquire-waits ^u64 overlay-frames ^u64 video-plane-frames
+                      ^u64 video-plane-rejected ^u64 partial-damage-frames ^u64 full-damage-frames
+                      ^u64 blur-passes-run ^u64 blur-passes-skipped
+                      ^u64 glass-bg-builds ^u64 glass-live-builds ^u64 glass-live-reused
+                      ^u64 client-commits ^u64 repaint-px
+                      ^PerfU32Ring gpu-us ^usize gpu-idx ^usize gpu-count ^u64 gpu-frames
+                      ^u64 damage-checked ^u64 damage-mismatch-frames ^u64 damage-mismatch-px-max
+                      ^u64 barriers-committed ^u64 barriers-timed-out ^u32 last-render-us
+                      ^u64 mismatch-frames ^u64 gap-frames ^u64 layouts-opened-now
+                      ^PerfI64Ring frame-start-us ^usize frame-ts-idx
+                      ^i64 last-flip-wait-us ^i64 staged-at-us
+                      ^PerfU32Ring lat-us ^usize lat-idx ^usize lat-count]
+  {:invariant [(< ring-idx limits/perf-ring-max)
+               (<= ring-count limits/perf-ring-max)
+               (< gpu-idx limits/perf-ring-max)
+               (<= gpu-count limits/perf-ring-max)
+               (< frame-ts-idx limits/perf-ring-max)
+               (< lat-idx limits/perf-ring-max)
+               (<= lat-count limits/perf-ring-max)]
+   :defaults {:frame-us (array-repeat PerfU32Ring 0u32) :ring-idx 0usize :ring-count 0usize
+              :frames-total 0u64 :direct-scanout-frames 0u64 :dmabuf-feedback-sent 0u64
+              :acquire-waits 0u64 :overlay-frames 0u64 :video-plane-frames 0u64
+              :video-plane-rejected 0u64 :partial-damage-frames 0u64 :full-damage-frames 0u64
+              :blur-passes-run 0u64 :blur-passes-skipped 0u64
+              :glass-bg-builds 0u64 :glass-live-builds 0u64 :glass-live-reused 0u64
+              :client-commits 0u64 :repaint-px 0u64
+              :gpu-us (array-repeat PerfU32Ring 0u32) :gpu-idx 0usize :gpu-count 0usize :gpu-frames 0u64
+              :damage-checked 0u64 :damage-mismatch-frames 0u64 :damage-mismatch-px-max 0u64
+              :barriers-committed 0u64 :barriers-timed-out 0u64 :last-render-us 0u32
+              :mismatch-frames 0u64 :gap-frames 0u64 :layouts-opened-now 0u64
+              :frame-start-us (array-repeat PerfI64Ring 0i64) :frame-ts-idx 0usize
+              :last-flip-wait-us 0i64 :staged-at-us 0i64
+              :lat-us (array-repeat PerfU32Ring 0u32) :lat-idx 0usize :lat-count 0usize}
+   :methods {:recordFrameStart perf-record-frame-start
+             :recordFrame perf-record-frame
+             :recordGpu perf-record-gpu
+             :gpuPercentileUs perf-gpu-percentile-us
+             :recordLatency perf-record-latency
+             :latencyPercentileUs perf-latency-percentile-us
+             :recordDamageKind perf-record-damage-kind
+             :percentileUs perf-percentile-us}})
+
+(defn- ^:total ^void perf-record-frame-start [^(&mut PerfStats) self ^i64 now-us]
+  {:ensures {:ts-idx-advanced (= (. self :frame-ts-idx) (rem (+ (. (old self) :frame-ts-idx) 1usize) limits/perf-ring-max))}}
+  (set! (aget (. self :frame-start-us) (. self :frame-ts-idx)) now-us)
+  (set! (. self :frame-ts-idx) (rem (+ (. self :frame-ts-idx) 1usize) limits/perf-ring-max))
+  false)
+
+(defn- ^:total ^void perf-record-frame [^(&mut PerfStats) self ^u32 us ^bool direct-scanout]
+  {:ensures {:frames-inc (= (. self :frames-total) (+% (. (old self) :frames-total) 1u64))
+             :count-mono (>= (. self :ring-count) (. (old self) :ring-count))
+             :last-us (= (. self :last-render-us) us)}}
+  (set! (aget (. self :frame-us) (. self :ring-idx)) us)
+  (set! (. self :ring-idx) (rem (+ (. self :ring-idx) 1usize) limits/perf-ring-max))
+  (if (< (. self :ring-count) limits/perf-ring-max)
+    (set! (. self :ring-count) (+ (. self :ring-count) 1usize))
+    0usize)
+  (set! (. self :frames-total) (+% (. self :frames-total) 1u64))
+  (set! (. self :last-render-us) us)
+  (if direct-scanout
+    (set! (. self :direct-scanout-frames) (+% (. self :direct-scanout-frames) 1u64))
+    0u64)
+  false)
+
+(defn- ^:total ^void perf-record-gpu [^(&mut PerfStats) self ^u32 us]
+  {:ensures {:gpu-inc (= (. self :gpu-frames) (+% (. (old self) :gpu-frames) 1u64))
+             :count-mono (>= (. self :gpu-count) (. (old self) :gpu-count))}}
+  (set! (aget (. self :gpu-us) (. self :gpu-idx)) us)
+  (set! (. self :gpu-idx) (rem (+ (. self :gpu-idx) 1usize) limits/perf-ring-max))
+  (if (< (. self :gpu-count) limits/perf-ring-max)
+    (set! (. self :gpu-count) (+ (. self :gpu-count) 1usize))
+    0usize)
+  (set! (. self :gpu-frames) (+% (. self :gpu-frames) 1u64))
+  false)
+
+(defn- ^:total ^void perf-record-latency [^(&mut PerfStats) self ^u32 us]
+  {:ensures {:count-mono (>= (. self :lat-count) (. (old self) :lat-count))}}
+  (set! (aget (. self :lat-us) (. self :lat-idx)) us)
+  (set! (. self :lat-idx) (rem (+ (. self :lat-idx) 1usize) limits/perf-ring-max))
+  (if (< (. self :lat-count) limits/perf-ring-max)
+    (set! (. self :lat-count) (+ (. self :lat-count) 1usize))
+    0usize)
+  false)
+
+(defn- ^:opaque ^u32 perf-percentile-of [^(& PerfU32Ring) ring ^usize n ^usize pct]
+  {:requires {:n-bounded (<= n limits/perf-ring-max)}}
+  (if (= n 0usize)
+    0u32
+    (zig-expr u32 "blk_p: { var tmp: [limits.perf_ring_max]u32 = undefined; @memcpy(tmp[0..$1], ($0)[0..$1]); std.mem.sort(u32, tmp[0..$1], {}, std.sort.asc(u32)); const idx = @min($1 - 1, ($1 * $2) / 100); break :blk_p tmp[idx]; }"
+              ring n pct)))
+
+(defn- ^u32 perf-gpu-percentile-us [^(& PerfStats) self ^usize pct]
+  (perf-percentile-of (. self :gpu-us) (. self :gpu-count) pct))
+
+(defn- ^u32 perf-latency-percentile-us [^(& PerfStats) self ^usize pct]
+  (perf-percentile-of (. self :lat-us) (. self :lat-count) pct))
+
+(defn- ^:total ^void perf-record-damage-kind [^(&mut PerfStats) self ^bool partial]
+  {:ensures {:partial-exact (if partial (= (. self :partial-damage-frames) (+% (. (old self) :partial-damage-frames) 1u64))
+                              (= (. self :full-damage-frames) (+% (. (old self) :full-damage-frames) 1u64)))}}
+  (if partial
+    (set! (. self :partial-damage-frames) (+% (. self :partial-damage-frames) 1u64))
+    (set! (. self :full-damage-frames) (+% (. self :full-damage-frames) 1u64)))
+  false)
+
+(defn- ^u32 perf-percentile-us [^(& PerfStats) self ^usize pct]
+  (perf-percentile-of (. self :frame-us) (. self :ring-count) pct))

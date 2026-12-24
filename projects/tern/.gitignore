@@ -1,0 +1,11 @@
+# deps is a directory in the main checkout and a symlink to it in workspaces
+/deps
+build/
+rel/
+.zig-cache/
+zig-out/
+# Local only: private notes and machine settings, never published.
+notes/
+local.env
+__pycache__/
+zig-pkg/

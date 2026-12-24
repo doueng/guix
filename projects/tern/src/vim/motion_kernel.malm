@@ -1,0 +1,47 @@
+;; Verified Vim motion & soft-wrap kernel for Tern (Stage 1). Z3 proves
+;; trap-freedom and scroll/wrap bounds; compiles to motion_kernel_malm.zig.
+;; Tern is static and libc-free, so it loads no .so: a new kernel goes live
+;; by rebuilding Tern, which restarts in place (tern.reload, tern.resume).
+
+(defenum WordClass u8 [:space :word :punct])
+
+;; One window's scroll, as ui/draw.zig scroll gathers it in visible lines
+;; (a closed fold is one line): top, the line scrolloff above the cursor (up),
+;; the top that keeps scrolloff below it (down), the highest top that still
+;; fills the window to the last line shown (cap), the buffer's last line, and
+;; the cursor's column against the window's left column and text width.
+(defstruct ScrollState [^u64 top ^u64 up ^u64 down ^u64 cap ^u64 last
+                        ^u64 col ^u64 left ^u64 width]
+  {:extern true
+   :defaults {:top 0u64 :up 0u64 :down 0u64 :cap 0u64 :last 0u64
+              :col 0u64 :left 0u64 :width 80u64}})
+
+(defn ^WordClass classify-byte [^u8 b]
+  (if (or (= b 32u8) (or (= b 9u8) (or (= b 10u8) (= b 13u8))))
+    :space
+    (if (or (= b 95u8)
+            (or (and (>= b 48u8) (<= b 57u8))
+                (or (and (>= b 65u8) (<= b 90u8))
+                    (and (>= b 97u8) (<= b 122u8)))))
+      :word
+      :punct)))
+
+(defn ^u32 soft-wrap-rows [^u32 line-cols ^u32 win-cols]
+  {:requires [(> win-cols 0u32) (<= line-cols 1000000u32)]
+   :ensures [(>= % 1u32)]}
+  (if (= line-cols 0u32)
+    1u32
+    (+ (quot (- line-cols 1u32) win-cols) 1u32)))
+
+;; Keeps the cursor on screen: top moves up to up or down to down (no
+;; further than cap, so the view stops at the last line, as in Vim), never
+;; past last; left follows the column so it stays inside width.
+(defn ^void clamp-scroll [^(&mut ScrollState) s]
+  {:requires [(< (. s :width) 65536u64)
+              (< (. s :col) 4611686018427387904u64) (< (. s :left) 4611686018427387904u64)]}
+  (let [t1 (if (< (. s :up) (. s :top)) (. s :up) (. s :top))
+        t2 (if (< t1 (. s :down)) (min (. s :down) (. s :cap)) t1)
+        l1 (if (< (. s :col) (. s :left)) (. s :col) (. s :left))
+        l2 (if (>= (. s :col) (+ l1 (. s :width))) (- (+ (. s :col) 1u64) (. s :width)) l1)]
+    (set! (. s :top) (min t2 (. s :last)))
+    (set! (. s :left) l2)))

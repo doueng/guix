@@ -1,0 +1,153 @@
+;; The repaint region's boxes, in Malm (T503): segel's first Malm module.
+;; build.zig compiles it with malm emit-module into the Zig module clip_malm,
+;; whose Box and Boxes render/clip.zig re-exports. render/clip_ref.zig keeps the hand-written Zig this
+;; replaced, the oracle of tests.zig's differential test.
+
+;; A rect in physical pixels. :methods make box-empty and friends Zig
+;; methods: b.empty(), a.intersect(b), Box.around(x, y, w, h).
+(defstruct Box [^i32 x ^i32 y ^i32 w ^i32 h]
+  {:defaults {:x 0 :y 0 :w 0 :h 0}
+   :methods {:empty box-empty :intersect box-intersect :contains box-contains :around box-around}})
+
+(defn ^:total ^:opaque ^bool box-empty [^Box b]
+  {:ensures {:def (= % (or (<= (. b :w) 0) (<= (. b :h) 0)))}}
+  (or (<= (. b :w) 0) (<= (. b :h) 0)))
+
+(defn ^:total ^:opaque ^Box box-intersect [^Box a ^Box b]
+  {:ensures {:non-neg (and (>= (. % :w) 0) (>= (. % :h) 0))
+             :empty-when-a-empty (if (or (<= (. a :w) 0) (<= (. a :h) 0)) (or (= (. % :w) 0) (= (. % :h) 0)) true)
+             :empty-when-b-empty (if (or (<= (. b :w) 0) (<= (. b :h) 0)) (or (= (. % :w) 0) (= (. % :h) 0)) true)
+             :within-a-x (if (and (> (. % :w) 0) (> (. % :h) 0))
+                           (and (>= (. % :x) (. a :x))
+                                (<= (+ (as i64 (. % :x)) (as i64 (. % :w)))
+                                    (+ (as i64 (. a :x)) (as i64 (. a :w)))))
+                           true)
+             :within-a-y (if (and (> (. % :w) 0) (> (. % :h) 0))
+                           (and (>= (. % :y) (. a :y))
+                                (<= (+ (as i64 (. % :y)) (as i64 (. % :h)))
+                                    (+ (as i64 (. a :y)) (as i64 (. a :h)))))
+                           true)}}
+  (let [x0 (max (. a :x) (. b :x))
+        y0 (max (. a :y) (. b :y))
+        ax1 (+ (as i64 (. a :x)) (as i64 (. a :w)))
+        bx1 (+ (as i64 (. b :x)) (as i64 (. b :w)))
+        ay1 (+ (as i64 (. a :y)) (as i64 (. a :h)))
+        by1 (+ (as i64 (. b :y)) (as i64 (. b :h)))
+        x1 (min ax1 bx1)
+        y1 (min ay1 by1)
+        dx (max 0i64 (- x1 (as i64 x0)))
+        dy (max 0i64 (- y1 (as i64 y0)))]
+    (Box x0 y0 (as i32 (min dx 2147483647i64)) (as i32 (min dy 2147483647i64)))))
+
+;; True when a covers b; an empty b is covered by anything.
+(defn ^:total ^bool box-contains [^Box a ^Box b]
+  (or (box-empty b)
+      (and (and (<= (. a :x) (. b :x)) (<= (. a :y) (. b :y)))
+           (and (>= (+ (as i64 (. a :x)) (as i64 (. a :w))) (+ (as i64 (. b :x)) (as i64 (. b :w))))
+                (>= (+ (as i64 (. a :y)) (as i64 (. a :h))) (+ (as i64 (. b :y)) (as i64 (. b :h))))))))
+
+;; V as i32, total: NaN is 0 and a value past i32 saturates at its end,
+;; where (as i32 v) would trap. 2147483648.0 is 2^31, the first f32 too big;
+;; NaN fails every comparison, so it lands on the last branch.
+(defn ^:total ^i32 sat-i32 [^f32 v]
+  (if (< v 2147483648.0f32)
+    (if (>= v -2147483648.0f32) (as i32 v) -2147483648i32)
+    (if (> v 0.0f32) 2147483647i32 0i32)))
+
+;; The whole pixels a float rect touches. NaN or huge edges saturate
+;; (sat-i32) instead of trapping.
+(defn ^:total ^Box box-around [^f32 x ^f32 y ^f32 w ^f32 h]
+  (let [x0 (sat-i32 (floor x))
+        y0 (sat-i32 (floor y))
+        x1 (sat-i32 (ceil (+ x w)))
+        y1 (sat-i32 (ceil (+ y h)))]
+    (Box x0 y0
+         (as i32 (min (max 0i64 (- (as i64 x1) (as i64 x0))) 2147483647i64))
+         (as i32 (min (max 0i64 (- (as i64 y1) (as i64 y0))) 2147483647i64)))))
+
+;; A region as disjoint boxes: what is left of a box after cutting others
+;; out of it (the wallpaper not hidden under opaque glass). Past its capacity
+;; it stops cutting, so it only ever errs towards covering too much. The
+;; live boxes are items[0..len]. len and the loop indices are u64, Zig's usize
+;; here (aarch64): as u32, the hand Zig itself took 23% longer to subtract.
+(defarray BoxSlots 32 Box)
+
+(defstruct Boxes [^BoxSlots items ^u64 len]
+  {:invariant [(<= len 32u64)]
+   :defaults {:items (uninit BoxSlots) :len 0}
+   :methods {:of boxes-of :subtract boxes-subtract :area boxes-area}})
+
+(defn ^:total ^Boxes boxes-of [^Box b]
+  {:ensures {:bounded (<= (. % :len) 1u64)}}
+  (let-mut [r (Boxes (uninit BoxSlots) 0)]
+    (if (box-empty b)
+      r
+      (do (set! (aget (. r :items) 0) b)
+          (set! (. r :len) 1)
+          r))))
+
+(defmacro push! [bs b]
+  (list 'do
+        (list 'set! (list 'aget (list '. bs :items) (list '. bs :len)) b)
+        (list 'set! (list '. bs :len) (list '+ (list '. bs :len) 1))))
+
+;; Push B, or with no room for it leave the enclosing block :full.
+(defmacro push-fit! [bs b]
+  (list 'if (list '= (list '. bs :len) 32)
+        (list 'break :full false)
+        (list 'push! bs b)))
+
+;; Push B unless it is empty.
+(defmacro push-some! [bs b]
+  (list 'if (list 'box-empty b) 0 (list 'push-fit! bs b)))
+
+;; Remove CUT: each box it meets splits into the bands above and below it
+;; and the pieces left and right of it, pushed in that order. When one does
+;; not fit, nothing changes (block :full leaves self as it was).
+(defn ^:total ^void boxes-subtract [^(&mut Boxes) self ^Box cut]
+  {:ensures {:bounded (<= (. self :len) 32u64)}}
+  (if (box-empty cut)
+    false
+    (let-mut [out (Boxes (uninit BoxSlots) 0)]
+      (block :full
+        (loop [^u64 k 0]
+          {:invariant [(<= k (. self :len)) (<= (. out :len) 32u64)]
+           :variant (- (. self :len) k)}
+          (if (< k (. self :len))
+            (let [a (aget (. self :items) k)
+                  i (box-intersect a cut)]
+              (if (box-empty i)
+                (push-fit! out a)
+                (let [ax (as i64 (. a :x)) ay (as i64 (. a :y))
+                      aw (as i64 (. a :w)) ah (as i64 (. a :h))
+                      ix (as i64 (. i :x)) iy (as i64 (. i :y))
+                      iw (as i64 (. i :w)) ih (as i64 (. i :h))
+                      top-h (- iy ay)
+                      bot-y (+ iy ih)
+                      bot-h (- (+ ay ah) bot-y)
+                      lft-w (- ix ax)
+                      rgt-x (+ ix iw)
+                      rgt-w (- (+ ax aw) rgt-x)]
+                  (if (and (> top-h 0i64) (<= top-h 2147483647i64))
+                    (push-some! out (Box (. a :x) (. a :y) (. a :w) (as i32 top-h)))
+                    0)
+                  (if (and (> bot-h 0i64) (<= bot-h 2147483647i64) (<= bot-y 2147483647i64))
+                    (push-some! out (Box (. a :x) (as i32 bot-y) (. a :w) (as i32 bot-h)))
+                    0)
+                  (if (and (> lft-w 0i64) (<= lft-w 2147483647i64))
+                    (push-some! out (Box (. a :x) (. i :y) (as i32 lft-w) (. i :h)))
+                    0)
+                  (if (and (> rgt-w 0i64) (<= rgt-w 2147483647i64) (<= rgt-x 2147483647i64))
+                    (push-some! out (Box (as i32 rgt-x) (. i :y) (as i32 rgt-w) (. i :h)))
+                    0)))
+              (recur (+ k 1)))
+            (do (set! self out) true)))))))
+
+(defn ^:total ^i64 boxes-area [^Boxes bs]
+  (loop [^u64 k 0 ^i64 n 0]
+    {:invariant [(<= k (. bs :len))]
+     :variant (- (. bs :len) k)}
+    (if (< k (. bs :len))
+      (let [b (aget (. bs :items) k)]
+        (recur (+ k 1) (+% n (* (as i64 (. b :w)) (as i64 (. b :h))))))
+      n)))

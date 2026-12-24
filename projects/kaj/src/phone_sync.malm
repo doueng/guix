@@ -1,0 +1,61 @@
+;; Pure verified phone delta-sync backpressure & viewport ownership model.
+;; Enforces:
+;;   1. At most 2 unacked frames in flight per phone client.
+;;   2. Intermediate dirty generations coalesce into one merged delta on ACK.
+;;   3. Laptop always owns PTY size when mapped; phone only resizes if
+;;      laptop is unmapped AND explicit fit-to-phone is enabled.
+
+(defconst ^u32 max-in-flight 2)
+
+(defstruct PhoneSync
+  [^u64 server-gen
+   ^u64 sent-gen
+   ^u64 ack-gen
+   ^u32 in-flight
+   ^bool dirty-pending]
+  {:invariant [(<= ack-gen sent-gen)
+               (<= sent-gen server-gen)
+               (<= in-flight max-in-flight)]
+   :defaults {:server-gen 0
+              :sent-gen 0
+              :ack-gen 0
+              :in-flight 0
+              :dirty-pending false}})
+
+;; Record that the pane advanced to a newer generation on the server.
+(defn ^bool on-server-publish [^(&mut PhoneSync) st ^u64 new-gen]
+  (if (> new-gen (. st :server-gen))
+    (do (set! (. st :server-gen) new-gen)
+        (set! (. st :dirty-pending) true)
+        true)
+    false))
+
+;; True iff we are allowed to transmit a delta right now without violating the
+;; 2-frame in-flight window.
+(defn ^bool can-send [^(& PhoneSync) st]
+  (and (. st :dirty-pending)
+       (> (. st :server-gen) (. st :sent-gen))
+       (< (. st :in-flight) max-in-flight)))
+
+;; Mark one coalesced delta frame (up to current server-gen) as transmitted.
+(defn ^u64 mark-sent [^(&mut PhoneSync) st]
+  (if (can-send st)
+    (do (set! (. st :sent-gen) (. st :server-gen))
+        (set! (. st :in-flight) (+ (. st :in-flight) 1))
+        (set! (. st :dirty-pending) false)
+        (. st :sent-gen))
+    0))
+
+;; Process an ACK from the phone for `acked`, freeing the backpressure window.
+(defn ^bool on-ack [^(&mut PhoneSync) st ^u64 acked]
+  (if (and (> acked (. st :ack-gen)) (<= acked (. st :sent-gen)))
+    (do (set! (. st :ack-gen) acked)
+        (if (> (. st :in-flight) 0)
+          (set! (. st :in-flight) (- (. st :in-flight) 1))
+          (set! (. st :in-flight) 0))
+        true)
+    false))
+
+;; Laptop-always-owns-PTY-size invariant.
+(defn ^bool phone-may-resize-pty [^bool laptop-mapped ^bool fit-to-phone]
+  (and (not laptop-mapped) fit-to-phone))

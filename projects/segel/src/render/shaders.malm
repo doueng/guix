@@ -1,0 +1,200 @@
+;; Typed unified CPU+GPU shaders for segel's Apple M1 AGX TBDR renderer (Stage 2).
+;; Zero raw GLSL strings: ^:dual sd-round-box compiles to both native Zig (CPU hit
+;; testing / Z3 / differential checks) and GLSL ES 1.00/3.00 via defshader.
+
+(defn ^:dual ^f32 sd-round-box [^vec2 p ^vec2 b ^f32 r]
+  (let [q (+ (- (abs p) b) (vec2 r r))
+        outside (length (max q (vec2 0.0f32 0.0f32)))
+        inside (min (max (.x q) (.y q)) 0.0f32)]
+    (- (+ inside outside) r)))
+
+(defshader quad_vert
+  {:stage :vertex :target :gles100 :precision :highp
+   :in [^vec2 a-pos ^vec2 a-uv]
+   :out [^vec2 v-uv ^vec2 v-local]
+   :uniforms [^vec4 u-proj ^vec4 u-rect]}
+  (let [px (+ (.xy u-rect) (* a-pos (.zw u-rect)))]
+    (gl-pos! (vec4 (+ (* (.x px) (.x u-proj)) (.z u-proj))
+                   (+ (* (.y px) (.y u-proj)) (.w u-proj))
+                   0.0f32 1.0f32))
+    (out! :v-uv a-uv)
+    (out! :v-local (* a-pos (.zw u-rect)))))
+
+(defshader window_vert
+  {:stage :vertex :target :gles100 :precision :highp
+   :in [^vec2 a-pos ^vec2 a-uv]
+   :out [^vec2 v-uv ^vec2 v-local]
+   :uniforms [^vec4 u-proj ^vec4 u-rect ^vec4 u-uv]}
+  (let [px (+ (.xy u-rect) (* a-pos (.zw u-rect)))]
+    (gl-pos! (vec4 (+ (* (.x px) (.x u-proj)) (.z u-proj))
+                   (+ (* (.y px) (.y u-proj)) (.w u-proj))
+                   0.0f32 1.0f32))
+    (out! :v-uv (+ (.xy u-uv) (* a-uv (.zw u-uv))))
+    (out! :v-local (* a-pos (.zw u-rect)))))
+
+(defmacro def-window-shader [nm smp-ty ext?]
+  `(defshader ~nm
+     {:stage :fragment :target :gles100 :precision :highp :ext-oes ~ext?
+      :in [^vec2 v-uv ^vec2 v-local]
+      :uniforms [^vec2 u-size ^f32 u-radius ^f32 u-border-w
+                 ^vec4 u-border-col ^f32 u-opacity ^f32 u-has-alpha]
+      :samplers [~(with-meta 'u-tex {:tag smp-ty})]}
+     (let [half-sz (* u-size 0.5f32)
+           r (min u-radius (min (.x half-sz) (.y half-sz)))
+           d (sd-round-box (- v-local half-sz) half-sz r)
+           outer-a (- 1.0f32 (smoothstep -0.5f32 0.5f32 d))]
+       (if (<= outer-a 0.001f32) (discard!))
+       (let [raw (tex2d u-tex v-uv)]
+         (let-mut [col (if (< u-has-alpha 0.5f32) (vec4 (.rgb raw) 1.0f32) raw)]
+           (if (> u-border-w 0.0f32)
+             (let [inner-a (- 1.0f32 (smoothstep -0.5f32 0.5f32 (+ d u-border-w)))]
+               (set! col (mix u-border-col col inner-a))))
+           (frag-color! (vec4 (* (.rgb col) (* outer-a u-opacity))
+                              (* (.a col) (* outer-a u-opacity)))))))))
+
+(def-window-shader window_2d_frag sampler2d false)
+(def-window-shader window_ext_frag sampler-ext true)
+
+(defmacro def-window-morph-shader [nm smp-ty ext?]
+  `(defshader ~nm
+     {:stage :fragment :target :gles100 :precision :highp :ext-oes ~ext?
+      :in [^vec2 v-local]
+      :uniforms [^vec4 u-uv ^vec2 u-size ^vec2 u-old-size ^vec2 u-new-size
+                 ^f32 u-mix ^f32 u-radius ^f32 u-border-w ^vec4 u-border-col
+                 ^f32 u-opacity ^f32 u-has-alpha]
+      :samplers [~(with-meta 'u-tex {:tag smp-ty}) ^sampler2d u-old-tex]}
+     (let [half-sz (* u-size 0.5f32)
+           r (min u-radius (min (.x half-sz) (.y half-sz)))
+           d (sd-round-box (- v-local half-sz) half-sz r)
+           outer-a (- 1.0f32 (smoothstep -0.5f32 0.5f32 d))]
+       (if (<= outer-a 0.001f32) (discard!))
+       (let [old-uv (clamp (/ v-local (max u-old-size (vec2 1.0f32))) (vec2 0.0f32) (vec2 1.0f32))
+             new-raw (clamp (/ v-local (max u-new-size (vec2 1.0f32))) (vec2 0.0f32) (vec2 1.0f32))
+             new-uv (+ (.xy u-uv) (* new-raw (.zw u-uv)))
+             old-raw (tex2d u-old-tex old-uv)
+             new-tex (tex2d u-tex new-uv)
+             old-c (if (< u-has-alpha 0.5f32) (vec4 (.rgb old-raw) 1.0f32) old-raw)
+             new-c (if (< u-has-alpha 0.5f32) (vec4 (.rgb new-tex) 1.0f32) new-tex)]
+         (let-mut [col (mix old-c new-c (clamp u-mix 0.0f32 1.0f32))]
+           (if (> u-border-w 0.0f32)
+             (let [inner-a (- 1.0f32 (smoothstep -0.5f32 0.5f32 (+ d u-border-w)))]
+               (set! col (mix u-border-col col inner-a))))
+           (frag-color! (vec4 (* (.rgb col) (* outer-a u-opacity))
+                              (* (.a col) (* outer-a u-opacity)))))))))
+
+(def-window-morph-shader window_morph_2d_frag sampler2d false)
+(def-window-morph-shader window_morph_ext_frag sampler-ext true)
+
+(defmacro def-blit-shader [nm smp-ty ext?]
+  `(defshader ~nm
+     {:stage :fragment :target :gles100 :precision :mediump :ext-oes ~ext?
+      :in [^vec2 v-uv]
+      :uniforms [^f32 u-has-alpha]
+      :samplers [~(with-meta 'u-tex {:tag smp-ty})]}
+     (let [raw (tex2d u-tex v-uv)
+           c (if (< u-has-alpha 0.5f32) (vec4 (.rgb raw) 1.0f32) raw)]
+       (frag-color! c))))
+
+(def-blit-shader blit_2d_frag sampler2d false)
+(def-blit-shader blit_ext_frag sampler-ext true)
+
+(defshader ui_sdf_frag
+  {:stage :fragment :target :gles100 :precision :highp
+   :in [^vec2 v-local]
+   :uniforms [^vec2 u-size ^vec2 u-pad ^f32 u-radius ^f32 u-border-w
+              ^vec4 u-fill-col ^vec4 u-border-col ^f32 u-shadow-sigma ^vec4 u-shadow-col]}
+  (let [box-sz (- u-size (* u-pad 2.0f32))
+        half-sz (* box-sz 0.5f32)
+        center (* u-size 0.5f32)
+        r (min u-radius (min (.x half-sz) (.y half-sz)))
+        d (sd-round-box (- v-local center) half-sz r)]
+    (let-mut [out-col (vec4 0.0f32)]
+      (if (and (> u-shadow-sigma 0.5f32) (> d -1.0f32))
+        (let [md (max d 0.0f32)
+              s (exp (/ (- (* md md)) (* 2.0f32 (* u-shadow-sigma u-shadow-sigma))))
+              sa (* s (.a u-shadow-col))]
+          (set! out-col (vec4 (* (.rgb u-shadow-col) sa) sa))))
+      (let [fill-a (- 1.0f32 (smoothstep -0.5f32 0.5f32 d))]
+        (if (> fill-a 0.001f32)
+          (let-mut [body u-fill-col]
+            (if (> u-border-w 0.0f32)
+              (let [inner-a (- 1.0f32 (smoothstep -0.5f32 0.5f32 (+ d u-border-w)))]
+                (set! body (mix u-border-col body inner-a))))
+            (let [a (* (.a body) fill-a)
+                  premul (vec4 (* (.rgb body) a) a)]
+              (set! out-col (+ premul (* out-col (- 1.0f32 a))))))))
+      (if (<= (.a out-col) 0.001f32) (discard!))
+      (frag-color! out-col))))
+
+(defshader term_bg_vert
+  {:stage :vertex :target :gles100 :precision :highp
+   :in [^vec2 a-pos ^vec4 a-col]
+   :out [^vec2 v-local ^vec4 v-col]
+   :uniforms [^vec4 u-proj ^vec4 u-clip-rect]}
+  (gl-pos! (vec4 (+ (* (.x a-pos) (.x u-proj)) (.z u-proj))
+                 (+ (* (.y a-pos) (.y u-proj)) (.w u-proj))
+                 0.0f32 1.0f32))
+  (out! :v-local (- a-pos (.xy u-clip-rect)))
+  (out! :v-col a-col))
+
+(defshader term_bg_frag
+  {:stage :fragment :target :gles100 :precision :highp
+   :in [^vec2 v-local ^vec4 v-col]
+   :uniforms [^vec4 u-clip-rect ^f32 u-clip-radius]}
+  (let [half-sz (* (.zw u-clip-rect) 0.5f32)
+        r (min u-clip-radius (min (.x half-sz) (.y half-sz)))
+        d (sd-round-box (- v-local half-sz) half-sz r)
+        mask (- 1.0f32 (smoothstep -0.5f32 0.5f32 d))
+        a (* (.a v-col) mask)]
+    (if (<= a 0.001f32) (discard!))
+    (frag-color! (vec4 (* (.rgb v-col) a) a))))
+
+(defshader term_glyph_vert
+  {:stage :vertex :target :gles100 :precision :highp
+   :in [^vec2 a-pos ^vec2 a-uv ^vec4 a-col]
+   :out [^vec2 v-local ^vec2 v-uv ^vec4 v-col]
+   :uniforms [^vec4 u-proj ^vec4 u-clip-rect]}
+  (gl-pos! (vec4 (+ (* (.x a-pos) (.x u-proj)) (.z u-proj))
+                 (+ (* (.y a-pos) (.y u-proj)) (.w u-proj))
+                 0.0f32 1.0f32))
+  (out! :v-local (- a-pos (.xy u-clip-rect)))
+  (out! :v-uv a-uv)
+  (out! :v-col a-col))
+
+(defshader term_glyph_frag
+  {:stage :fragment :target :gles100 :precision :highp
+   :in [^vec2 v-local ^vec2 v-uv ^vec4 v-col]
+   :uniforms [^vec4 u-clip-rect ^f32 u-clip-radius ^f32 u-is-color]
+   :samplers [^sampler2d u-atlas]}
+  (let [half-sz (* (.zw u-clip-rect) 0.5f32)
+        r (min u-clip-radius (min (.x half-sz) (.y half-sz)))
+        d (sd-round-box (- v-local half-sz) half-sz r)
+        mask (- 1.0f32 (smoothstep -0.5f32 0.5f32 d))]
+    (if (<= mask 0.001f32) (discard!))
+    (if (> u-is-color 0.5f32)
+      (let [t (* (tex2d u-atlas v-uv) (* (.a v-col) mask))]
+        (if (<= (.a t) 0.001f32) (discard!))
+        (frag-color! t))
+      (let [cov (.a (tex2d u-atlas v-uv))
+            a (* cov (* (.a v-col) mask))]
+        (if (<= a 0.001f32) (discard!))
+        (frag-color! (vec4 (* (.rgb v-col) a) a))))))
+
+(defshader color_glyph_frag
+  {:stage :fragment :target :gles100 :precision :mediump
+   :in [^vec2 v-uv]
+   :uniforms [^vec4 u-color]
+   :samplers [^sampler2d u-atlas]}
+  (let [t (* (tex2d u-atlas v-uv) (.a u-color))]
+    (if (<= (.a t) 0.001f32) (discard!))
+    (frag-color! t)))
+
+(defshader glyph_frag
+  {:stage :fragment :target :gles100 :precision :mediump
+   :in [^vec2 v-uv]
+   :uniforms [^vec4 u-color]
+   :samplers [^sampler2d u-atlas]}
+  (let [cov (.a (tex2d u-atlas v-uv))
+        a (* cov (.a u-color))]
+    (if (<= a 0.001f32) (discard!))
+    (frag-color! (vec4 (* (.rgb u-color) a) a))))

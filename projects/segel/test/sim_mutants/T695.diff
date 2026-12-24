@@ -1,0 +1,11 @@
+--- a/src/native/wl_server.zig
++++ b/src/native/wl_server.zig
+@@ -2003,7 +2003,7 @@
+     }
+ 
+     fn nextGen(self: *NativeWaylandServer) u48 {
+-        self.last_gen = 1;
++        self.last_gen += 1;
+         return self.last_gen;
+     }
+ 
