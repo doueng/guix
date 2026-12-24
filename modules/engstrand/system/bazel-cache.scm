@@ -18,7 +18,8 @@
 ;; with --remote_local_fallback so every .jj-workspace shares one warm cache.
 (define %bazel-cache-http-port 9090)
 (define %bazel-cache-grpc-port 9092)
-(define %bazel-cache-max-size-gib 15)
+;; Keep LRU under 10 GiB on the 75 GiB Hetzner root so Guix prebuild retains its 25 GB floor.
+(define %bazel-cache-max-size-gib 10)
 (define %bazel-cache-dir "/var/cache/bazel-remote")
 
 (define %accounts

@@ -21,15 +21,24 @@ test --test_env=PATH=/run/current-system/profile/bin:/bin:/usr/bin
 # Content-addressed local disk cache (shared across workspaces and branches).
 build --disk_cache=~/.cache/bazel-cas
 
-# Shared REAPI remote cache on guix-builder (Tailscale-only, 15 GiB LRU).
-# Enable with --config=remote (or add `build --config=remote` to local/bazelrc
-# once `make builder ACTION=deploy` has started the bazel-cache service).
-build:remote --remote_cache=grpc://guix-builder.tailbf68ad.ts.net:9092
-build:remote --remote_local_fallback
-build:remote --remote_retries=0
-build:remote --remote_timeout=10s
+# Shared REAPI remote cache on guix-builder (Tailscale-only, 10 GiB LRU).
+# HTTP shares the same bazel-remote CAS/AC store as gRPC while falling back
+# cleanly to local cache/execution when offline (unlike gRPC GetCapabilities).
+build --remote_cache=http://guix-builder.tailbf68ad.ts.net:9090
+build --remote_local_fallback
+build --remote_retries=0
+build --remote_timeout=5s
 
-# Optional private overrides (e.g. enabling --config=remote by default).
+# Explicit gRPC remote cache, local-only override, and builder-local CI config.
+build:remote --remote_cache=grpc://guix-builder.tailbf68ad.ts.net:9092
+build:remote --remote_timeout=10s
+build:local --remote_cache=
+build:builder --remote_cache=grpc://127.0.0.1:9092
+build:builder --disk_cache=
+build:builder --jobs=4
+test:builder --test_tag_filters=-perf,-apple-m1
+
+# Optional private overrides (e.g. disabling remote cache or changing host).
 try-import %workspace%/local/bazelrc
 
 # Zig compilation modes via rules_zig settings.

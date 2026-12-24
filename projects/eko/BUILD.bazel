@@ -39,6 +39,7 @@ zig_test(
     name = "eko_test",
     main = "src/main.zig",
     srcs = EKO_SRCS,
+    tags = ["apple-m1"],
     zigopts = ["-mcpu=apple_m1"],
     deps = [
         ":options",
