@@ -28,3 +28,9 @@ In any repo with `.jj`:
 - **Preferred verification:** deterministic simulation testing (DST), property-based testing with reach assertions (PBT+reach), differential testing, Malm/Z3 verified cores, fuzzing, and thin live E2E against real processes.
 - **No unlinked `.qnt` specs:** every `.qnt` model (outside `docs/` and `test/fixtures/`) must be wired into `checks.edn`, `bb.edn`, or a verification script.
 - **No untagged `with-redefs` or `Thread/sleep` in tests:** avoid mocking internals or wall-clock sleeps; if a real boundary stub or live-daemon poll is unavoidable, document it with `; test-hygiene: ok, <reason>`.
+
+## Token & model discipline
+
+- **Subagent models and fan-out:** Never leave `Model: "inherit"` on read-only `research`, audit, or file-scanning subagents when running on Neon (High/Medium). Pass `Model: "flash"` (or `"Gemini Neon (Low)"` if reasoning is needed) and cap parallel fan-out at 3–4 subagents per task unless explicitly requested.
+- **Stay under 200K context:** Gemini long-context pricing doubles above 200K tokens. Keep tool outputs concise (prefer targeted `grep` / line ranges over dumping whole files), and suggest `/compact` or a fresh conversation with a short handoff before crossing ~180K tokens.
+- **Avoid cold-cache resumes on large threads:** After a break (>10 min) on a >150K conversation, recommend starting fresh with a concise summary or artifact link rather than re-ingesting the full uncached prefix.
