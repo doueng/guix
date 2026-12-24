@@ -16,8 +16,8 @@
   view scrolled up stays put; with --display, Tern in foot on the hidden
   test display shows the same (a probe in its init.clj reports its windows),
   and Alt+k and Alt+j typed there page the Router from its box (T283).
-  The Inbox is the thread list on top, list-rows high, over the selected
-  thread: any move in the list shows the thread it lands on and the list
+  The Inbox is the selected thread over the thread list, list-rows high:
+  any move in the list shows the thread it lands on and the list
   scrolls to keep it in view, on the pty and on the display. A thread's last
   message wider than the window wraps to it, a path whole on one row, and on
   the display no line of the thread pane runs past its window (T270)."
@@ -34,7 +34,7 @@
 (def cols 160)
 
 ;;; A screen: enough of a VT100 for Tern's output (cursor moves, clears,
-;;; colours ignored) plus the Kitty graphics commands it sends.
+;;; scrolled regions, colours ignored) plus the Kitty graphics commands it sends.
 
 (defn screen [] (atom {:grid (vec (repeat rows (vec (repeat cols \space)))) :r 0 :c 0 :apc []}))
 
@@ -45,6 +45,16 @@
       (re-matches #"\p{Mn}" (String. (Character/toChars (int cp)))) s
       (>= c cols) s
       :else (-> s (assoc-in [:grid (min r (dec rows)) c] (String. (Character/toChars cp))) (update :c inc)))))
+
+(defn- scroll
+  "Screen state S with its scroll region moved N rows up, or down when N is
+  negative, blank rows coming in."
+  [{[top end] :region :or {top 0 end rows} :as s} n]
+  (let [blank (vec (repeat cols \space))
+        k (min (abs n) (- end top))
+        kept (if (pos? n) (subvec (:grid s) (+ top k) end) (subvec (:grid s) top (- end k)))
+        gap (repeat k blank)]
+    (assoc s :grid (vec (concat (subvec (:grid s) 0 top) (if (pos? n) (concat kept gap) (concat gap kept)) (subvec (:grid s) end))))))
 
 (defn- csi [s params final]
   (let [ns (mapv #(or (parse-long %) 0) (str/split params #";"))
@@ -58,13 +68,20 @@
       \C (update s :c #(min (dec cols) (+ % n1)))
       \D (update s :c #(max 0 (- % n1)))
       \G (assoc s :c (dec n1))
+      ;; Tern scrolls a window's rows in a region of their own, then resets it.
+      \r (assoc s :r 0 :c 0 :region [(dec n1) (if (pos? (get ns 1 0)) (min rows (get ns 1)) rows)])
+      \S (scroll s n1)
+      \T (scroll s (- n1))
       s)))
 
 (defn feed
-  "Screen state S after the terminal output TEXT."
-  [s ^String text]
-  (let [n (.length text)]
-    (loop [s s i 0]
+  "Screen state S after the terminal output TEXT. An escape sequence that a
+  read cut short waits in :pending for the rest."
+  [s ^String more]
+  (let [text (str (:pending s) more)
+        n (.length text)
+        wait (fn [s i] (assoc s :pending (subs text i)))]
+    (loop [s (dissoc s :pending) i 0]
       (if (>= i n)
         s
         (let [ch (.charAt text i)]
@@ -72,12 +89,13 @@
             (= ch \u001b)
             (let [nx (when (< (inc i) n) (.charAt text (inc i)))]
               (case nx
+                nil (wait s i)
                 \[ (let [j (loop [j (+ i 2)] (if (and (< j n) (not (<= 0x40 (int (.charAt text j)) 0x7e))) (recur (inc j)) j))]
-                     (if (>= j n) s (recur (csi s (str/replace (subs text (+ i 2) j) #"[?> ]" "") (.charAt text j)) (inc j))))
-                (\_ \]) (let [end (or (str/index-of text "\u001b\\" i) (when (= nx \]) (str/index-of text "\u0007" i)) n)
-                              body (subs text (+ i 2) (min n end))
-                              s (if (= nx \_) (update s :apc conj body) s)]
-                         (recur s (if (and (< end n) (= \u0007 (.charAt text end))) (inc end) (+ end 2))))
+                     (if (>= j n) (wait s i) (recur (csi s (str/replace (subs text (+ i 2) j) #"[?> ]" "") (.charAt text j)) (inc j))))
+                (\_ \]) (if-let [end (or (str/index-of text "\u001b\\" i) (when (= nx \]) (str/index-of text "\u0007" i)))]
+                          (recur (if (= nx \_) (update s :apc conj (subs text (+ i 2) end)) s)
+                                 (if (= \u0007 (.charAt text end)) (inc end) (+ end 2)))
+                          (wait s i))
                 (recur s (+ i 2))))
             (= ch \return) (recur (assoc s :c 0) (inc i))
             (= ch \newline) (recur (update s :r #(min (dec rows) (inc %))) (inc i))
@@ -138,28 +156,67 @@
   [text re]
   (last (keep-indexed #(when (re-find re %2) %1) (str/split-lines text))))
 
+(def ^:private probe-init
+  "Tern's init.clj: every 200 ms, its windows (named by buffer), the current
+  buffer's name and text, the mode, the Inbox's list and thread, and every
+  message to TERN_PROBE. varv's views have no mode line and echo no message
+  (T426), so the screen names neither a window nor what a key reported."
+  (pr-str '(tern.api/every! :e2e/probe 200
+             (fn []
+               (let [names (into {} (map (juxt :handle :name)) (tern.core/buffers))
+                     st @tern.mod.varv/inbox]
+                 (spit (System/getenv "TERN_PROBE")
+                       (pr-str {:windows (mapv (fn [w] (assoc w :name (names (:buffer w)))) (tern.core/windows))
+                                :current (:name (tern.core/current-buffer))
+                                :mode (tern.core/mode)
+                                :text (tern.core/text 0 (tern.core/buf-len))
+                                :messages (mapv :text @tern.api/message-log)
+                                :list-ids (:list-ids st)
+                                :shown (:thread-shown st)
+                                ;; T270: whether each buffer wraps, and the thread pane's lines.
+                                :wrap (into {} (map (juxt :name :wrap)) (tern.core/buffers))
+                                :thread-view (:thread-view st)})))))))
+
+(defn- read-probe
+  "What probe-init last wrote whole to FILE (a read can meet it half
+  written), or nil."
+  [file]
+  (loop [k 0]
+    (or (when (fs/exists? file) (try (edn/read-string (slurp file)) (catch Exception _ nil)))
+        (when (< k 40) (Thread/sleep 50) (recur (inc k))))))
+
+(defn- win
+  "The window of PROBE that shows buffer NAME, or nil."
+  [probe name]
+  (some #(when (= name (:name %)) %) (:windows probe)))
+
 (defn split-view
-  "The Inbox's split as the screen TEXT shows it: :mode, the row of the
-  list's mode line; :rows, the thread ids the list shows above it, in order;
-  :shown, the thread the pane under it names in its header."
-  [text]
-  (let [ls (str/split-lines text)
-        mode (row-of text #"\*varv threads\*")]
-    {:mode mode
-     :rows (vec (keep #(second (re-find #"^\s*\S?\S (T\d+)\s" %)) (take (or mode 0) ls)))
-     :shown (some #(second (re-find #"^\s*(T\d+)\s+1-9 pick" %)) (drop (inc (or mode 0)) ls))}))
+  "The Inbox's split, its windows as PROBE has them and their rows as the
+  screen TEXT shows them: :list and :thread, the windows; :rows, the thread
+  ids the list shows, in order; :shown, the thread the pane over it names in
+  its header."
+  [probe text]
+  (let [ls (vec (str/split text #"\n" -1))
+        list (win probe "*varv threads*")
+        thread (win probe "*varv thread*")
+        rows-of (fn [{:keys [y h] :or {y 0 h 0}}] (->> ls (drop y) (take h)))]
+    {:list list
+     :thread thread
+     :rows (vec (keep #(second (re-find #"^\s*\S?\S (T\d+)\s" %)) (rows-of list)))
+     :shown (some #(second (re-find #"^\s*\* \S+ (T\d+)\s" %)) (rows-of thread))}))
 
 (defn input-at-bottom
-  "A predicate on the screen: the composer's mode line (*varv write*) is the
-  last row above the command line, and NEWEST, the latest output, shows above
-  the box, so the view followed it. With DRAFT, the box still holds it."
-  [newest & [draft]]
+  "A predicate on the screen: the composer (*varv write* in the probe FILE)
+  is the bottom window, down to the command line, and NEWEST, the latest
+  output, shows above the box, so the view followed it. With DRAFT, the box
+  still holds it."
+  [file newest & [draft]]
   (fn [t]
-    (let [box (row-of t #"\*varv write\*")
+    (let [{:keys [y h]} (win (read-probe file) "*varv write*")
           out (row-of t newest)
           d (when draft (row-of t (re-pattern (java.util.regex.Pattern/quote draft))))]
-      (and box out (= box (- rows 2)) (< out (- box 5))
-           (or (nil? draft) (and d (< out d box)))))))
+      (and y out (= (+ y h) (dec rows)) (< out y)
+           (or (nil? draft) (and d (<= y d) (< d (+ y h))))))))
 
 (defn until
   "Wait up to MS for (PRED); its value, or throw naming WHAT."
@@ -307,30 +364,16 @@
     (when-not (fs/exists? shot) (throw (ex-info "no screenshot" {})))
     (println "screenshot:" shot)))
 
-(def ^:private probe-init
-  "Tern's init.clj for the display run: every 200 ms, its windows (named by
-  buffer) and the current buffer's text to TERN_PROBE, so a test can read
-  what a Tern in foot lays out."
-  (pr-str '(tern.api/every! :e2e/probe 200
-             (fn []
-               (let [names (into {} (map (juxt :handle :name)) (tern.core/buffers))]
-                 (spit (System/getenv "TERN_PROBE")
-                       (pr-str {:windows (mapv (fn [w] (assoc w :name (names (:buffer w)))) (tern.core/windows))
-                                :current (:name (tern.core/current-buffer))
-                                :mode (tern.core/mode)
-                                :text (tern.core/text 0 (tern.core/buf-len))})))))))
-
 (defn chat-layout?
   "PROBE (what probe-init writes) shows the Router as a chat: the input box
-  is the bottom window, compose-rows high, under the transcript, whose last
+  is the bottom window, list-rows high, under the transcript, whose last
   line is its bottom row with the cursor on it, so it follows what comes."
-  [{:keys [windows]}]
-  (let [by (into {} (map (juxt :name identity)) windows)
-        box (by "*varv write*")
-        tr (by "*varv Router*")
+  [{:keys [windows] :as probe}]
+  (let [box (win probe "*varv write*")
+        tr (win probe "*varv Router*")
         bottom (apply max (map #(+ (:y %) (:h %)) windows))]
-    (and box tr (= 6 (:h box)) (= bottom (+ (:y box) (:h box))) (= (:y box) (+ (:y tr) (:h tr)))
-         (= (:line tr) (:last tr)) (= (:last tr) (+ (:top tr) (:h tr) -2)))))
+    (and box tr (= 10 (:h box)) (= bottom (+ (:y box) (:h box))) (= (:y box) (+ (:y tr) (:h tr)))
+         (= (:line tr) (:last tr)) (= (:last tr) (+ (:top tr) (:h tr) -1)))))
 
 (defn- display-router!
   "The Router in Tern in foot on a hidden test display (T200), as a person
@@ -345,7 +388,7 @@
         init (fs/path root ".config" "tern" "init.clj")
         shot (str (fs/path root "router.png"))
         router (fs/path conversations "router" "messages.jsonl")
-        read-probe #(when (fs/exists? probe) (try (edn/read-string (slurp probe)) (catch Exception _ nil)))
+        read-probe #(read-probe probe)
         envs (for [[k v] (-> env (assoc "TERN_VARV" "router" "TERN_PROBE" probe) (dissoc "TERM")) :when (re-matches #"[A-Z_]+" k)] (str k "=" v))]
     (fs/create-dirs (fs/parent init))
     (spit (str init) probe-init)
@@ -426,9 +469,9 @@
 
 (defn- display-inbox!
   "The Inbox in Tern in foot on a hidden test display (T200), with
-  (tern.mod.varv/list-rows! 12) in init.clj: the list is the top window, 12
-  rows, the selected thread the rest under it, and j with wtype walks the
-  list with the thread under it following the cursor and the cursor's row
+  (tern.mod.varv/list-rows! 12) in init.clj: the list is the bottom window,
+  12 rows, the selected thread the rest over it, and j with wtype walks the
+  list with the thread over it following the cursor and the cursor's row
   in view, and r there marks the selected thread read. root/inbox.png is
   the screenshot."
   [root env {:keys [owner state]}]
@@ -436,26 +479,10 @@
         probe (str (fs/path root "probe-inbox.edn"))
         init (fs/path root ".config" "tern" "init.clj")
         shot (str (fs/path root "inbox.png"))
-        ;; The probe as last written whole: a read can meet it half written.
-        read-probe (fn [] (loop [k 0]
-                            (or (when (fs/exists? probe) (try (edn/read-string (slurp probe)) (catch Exception _ nil)))
-                                (when (< k 40) (Thread/sleep 50) (recur (inc k))))))
-        win (fn [r n] (some #(when (= n (:name %)) %) (:windows r)))
+        read-probe #(read-probe probe)
         envs (for [[k v] (-> env (assoc "TERN_VARV" "inbox" "TERN_PROBE" probe) (dissoc "TERM")) :when (re-matches #"[A-Z_]+" k)] (str k "=" v))]
     (fs/create-dirs (fs/parent init))
-    (spit (str init) (str "(tern.mod.varv/list-rows! 12)\n"
-                          (pr-str '(tern.api/every! :e2e/probe 200
-                                     (fn []
-                                       (let [names (into {} (map (juxt :handle :name)) (tern.core/buffers))
-                                             st @tern.mod.varv/inbox]
-                                         (spit (System/getenv "TERN_PROBE")
-                                               (pr-str {:windows (mapv (fn [w] (assoc w :name (names (:buffer w)))) (tern.core/windows))
-                                                        :current (:name (tern.core/current-buffer))
-                                                        :list-ids (:list-ids st)
-                                                        :shown (:thread-shown st)
-                                                        ;; T270: whether each buffer wraps, and the widest line the thread pane holds.
-                                                        :wrap (into {} (map (juxt :name :wrap)) (tern.core/buffers))
-                                                        :widest (reduce max 0 (map count (:thread-view st)))}))))))))
+    (spit (str init) (str "(tern.mod.varv/list-rows! 12)\n" probe-init))
     (td "start")
     (try
       (let [term (apply p/process {:out :discard :err :discard}
@@ -465,24 +492,32 @@
             followed? (fn [r] (let [l (win r "*varv threads*")
                                     id (get (:list-ids r) (:line l))]
                                 (and l (string? id) (= id (:shown r))
-                                     (<= (:top l) (:line l) (+ (:top l) (:h l) -2)))))
+                                     (<= (:top l) (:line l) (+ (:top l) (:h l) -1)))))
             ;; T270: no line of the thread pane runs past its window: it wraps, or fits.
-            ;; wide counts the threads with a line wider than the window, so the check bites.
-            wide (atom 0)
-            fits! (fn [r] (let [t (win r "*varv thread*")]
-                            (when (and t (> (:widest r) (:w t)))
-                              (swap! wide inc)
-                              (when-not (get-in r [:wrap "*varv thread*"])
-                                (throw (ex-info (str "a line of " (:widest r) " cells in a window " (:w t) " wide does not wrap: " (:shown r)) {}))))))]
+            ;; The hazel's last message is wider than any window here: wide says its
+            ;; pane was checked with the message's both ends in it, so the check bites.
+            hazel (some (fn [[id t]] (when (str/includes? (:title t) "wrap on hazel") id)) (:threads @state))
+            wide (atom false)
+            fits! (fn []
+                    (when (= hazel (:shown (read-probe)))
+                      (until "the hazel's last message, both ends"
+                             #(let [text (str/join "\n" (:thread-view (read-probe)))]
+                                (and (str/includes? text "wrapword00") (str/includes? text "wrapword51"))))
+                      (reset! wide true))
+                    (let [r (read-probe)
+                          t (win r "*varv thread*")
+                          widest (reduce max 0 (map count (:thread-view r)))]
+                      (when (and (> widest (:w t)) (not (get-in r [:wrap "*varv thread*"])))
+                        (throw (ex-info (str "a line of " widest " cells in a window " (:w t) " wide does not wrap: " (:shown r)) {})))))]
         (try
           (until "Tern's Inbox with its threads" #(let [r (read-probe)] (and (win r "*varv thread*") (< 12 (count (filter string? (:list-ids r)))))) :ms 20000)
           (let [r (read-probe)
                 l (win r "*varv threads*")
                 t (win r "*varv thread*")
                 bottom (apply max (map #(+ (:y %) (:h %)) (:windows r)))]
-            (fits! r)
-            (when-not (and (= 0 (:y l)) (= 12 (:h l)) (= 12 (:y t)) (= bottom (+ (:y t) (:h t))) (= (:w l) (:w t)))
-              (throw (ex-info (str "not the list over the thread, 12 rows: " (pr-str (:windows r))) {}))))
+            (fits!)
+            (when-not (and (= 0 (:y t)) (= 12 (:h l)) (= (:y l) (:h t)) (= bottom (+ (:y l) (:h l))) (= (:w l) (:w t)))
+              (throw (ex-info (str "not the thread over the list, 12 rows: " (pr-str (:windows r))) {}))))
           ;; Down the list with j to its last thread, one key at a time: after each the
           ;; thread under the cursor shows. wtype can lose a key while foot takes its
           ;; keymap, so a j that moved nothing is typed again.
@@ -495,14 +530,14 @@
                   (td "exec" "--" "wtype" "j")
                   (try (until (str "j from line " at) #(let [r (read-probe)] (and (> (:line (win r "*varv threads*")) at) (followed? r))) :ms 1500)
                        (catch clojure.lang.ExceptionInfo _ nil))
-                  (fits! (read-probe))
+                  (fits!)
                   (recur (inc k)))))
             (until "the last thread to show" #(let [r (read-probe)] (and (= last-thread (:line (win r "*varv threads*"))) (followed? r))))
             (let [r (read-probe) l (win r "*varv threads*")]
               (when-not (pos? (:top l))
                 (throw (ex-info (str "the list did not scroll: " (pr-str l)) {}))))
-            (when (zero? @wide)
-              (throw (ex-info "no thread had a line wider than the window, so wrap went unchecked" {}))))
+            (when-not @wide
+              (throw (ex-info "the list never came to the hazel's long message, so wrap went unchecked" {}))))
           ;; r in the list marks the selected thread read (T302): read! false makes it
           ;; unread, then r typed with wtype, again if foot lost it, reads it.
           (let [r (read-probe)
@@ -520,11 +555,18 @@
 
 (defn- run! [root args]
   (let [{:keys [thread worker conversations owner state stop c opens tokens new-thread!] :as ctl} (controller! root)
-        results (atom [])]
+        results (atom [])
+        probe (str (fs/path root "probe-pty.edn"))
+        init (fs/path root ".config" "tern" "init.clj")
+        ;; The newest message, which varv's views keep off the screen, matches RE.
+        said (fn [re] (fn [_] (re-find re (str (peek (:messages (read-probe probe)))))))
+        in-box? (fn [_] (= "*varv write*" (:current (read-probe probe))))]
     (try
       (seed! root ctl)
+      (fs/create-dirs (fs/parent init))
+      (spit (str init) probe-init)
       (let [env (merge (hermetic/env) (hermetic/dirs root)
-                       {"TERM" "xterm-256color" "TERN_VARV" "inbox" "SHELL" "/bin/sh"
+                       {"TERM" "xterm-256color" "TERN_VARV" "inbox" "SHELL" "/bin/sh" "TERN_PROBE" probe
                         "TERN_VARV_SRC" (str (fs/path varv-dir "src"))
                         "VARV_IMAGE_DIR" (str (fs/path root "images"))
                         "TERN_LEADER" "/dev/null"
@@ -542,24 +584,25 @@
                 #(wait-for tern "the frames" framed? :ms 5000))
           (step results "what you write to the Router is queued as [tern]"
                 #(do (type! tern "i")
-                     (wait-for tern "the composer" (has #"To the Router"))
+                     (wait-for tern "the composer" (said #"To the Router"))
+                     (wait-for tern "the cursor in the box" in-box?)
                      (type! tern "hello from tern")
                      (type! tern "\u000e")
-                     (wait-for tern "sent" (has #"sent to the Router"))
+                     (wait-for tern "sent" (said #"sent to the Router"))
                      (let [said (some (fn [row] (re-find #"\[tern\] hello from tern" (str row))) (vals (:outbox @state)))]
                        (when-not said (throw (ex-info (str "no [tern] row in the outbox: " (pr-str (:outbox @state))) {}))))))
           (step results "T1 ... from the Router's composer steers the Worker"
                 ;; As a chat, the box kept the cursor after the send.
-                #(do (wait-for tern "the box at the bottom" (input-at-bottom #"https://example\.org/run/1"))
+                #(do (wait-for tern "the box at the bottom" (input-at-bottom probe #"https://example\.org/run/1"))
                      (type! tern (str thread " check the roots too"))
                      (type! tern "\u000e")
-                     (wait-for tern "sent" (has (re-pattern (str "sent to " worker " about " thread))))))
+                     (wait-for tern "sent" (said (re-pattern (str "sent to " worker " about " thread))))))
           (step results "a message the controller refuses stays in the box, and says why"
                 ;; T265: "T99 ..." with no T99 was refused, and the box had already emptied.
                 #(do (type! tern "T99 about no thread")
                      (type! tern "\u000e")
                      (wait-for tern "the refusal" (has #"no thread T99"))
-                     (wait-for tern "the draft back in the box" (input-at-bottom #"https://example\.org/run/1" "T99 about no thread") :ms 3000)
+                     (wait-for tern "the draft back in the box" (input-at-bottom probe #"https://example\.org/run/1" "T99 about no thread") :ms 3000)
                      (type! tern "\u0003\u000b")
                      (wait-for tern "the box emptied" (complement (has #"T99 about no thread")) :ms 3000)))
           (step results "the Router's input stays at the bottom while output streams in, and a scrolled-up view stays put"
@@ -570,23 +613,24 @@
                    (doseq [[from to] [[0 10] [10 30] [30 70]]]
                      (stream! from to)
                      (wait-for tern (str "line " (dec to) " above the box")
-                               (input-at-bottom (newest (dec to)) "a draft in the box") :ms 5000))
+                               (input-at-bottom probe (newest (dec to)) "a draft in the box") :ms 5000))
                    ;; Up into the transcript and to its top: new output leaves it there.
                    (type! tern "\u001b")
                    (type! tern "\u000b")
                    (type! tern "gg")
-                   (wait-for tern "the top" (has #"Router   i or C-n write"))
+                   (wait-for tern "the top" (has #"\A\s*Router\n"))
                    (stream! 70 72)
                    (Thread/sleep 1500)
                    (let [t (text (:screen tern))]
-                     (when (or (re-find (newest 71) t) (not (re-find #"Router   i or C-n write" t)))
+                     (when (or (re-find (newest 71) t) (not (re-find #"\A\s*Router\n" t)))
                        (throw (ex-info (str "a scrolled-up view moved\n" t) {})))
-                     (when-not (= (- rows 2) (row-of t #"[*]varv write[*]"))
-                       (throw (ex-info (str "the box left the bottom\n" t) {}))))
+                     (let [{:keys [y h]} (win (read-probe probe) "*varv write*")]
+                       (when-not (and y (= (+ y h) (dec rows)))
+                         (throw (ex-info (str "the box left the bottom\n" t) {})))))
                    ;; G: at the end again, so it follows once more.
                    (type! tern "G")
                    (stream! 72 74)
-                   (wait-for tern "following again" (input-at-bottom (newest 73) "a draft in the box") :ms 5000)))
+                   (wait-for tern "following again" (input-at-bottom probe (newest 73) "a draft in the box") :ms 5000)))
           (step results "a Worker's transcript shows its tool call and result as frames and follows its messages.jsonl"
                 #(do (ex! "varv-inbox")
                      (wait-for tern "the Inbox" (has #"q001"))
@@ -600,9 +644,9 @@
                      (jsonl! (fs/path conversations (str "super-" worker) "messages.jsonl")
                              [{:role "assistant" :content "Streamed line two."}])
                      (wait-for tern "the second appended line" (has #"Streamed line two\.") :ms 5000)
-                     (wait-for tern "the steer box under the Worker's transcript" (input-at-bottom #"Streamed line two\."))
+                     (wait-for tern "the steer box under the Worker's transcript" (input-at-bottom probe #"Streamed line two\."))
                      (type! tern "i")
-                     (wait-for tern "the Worker's composer" (has (re-pattern (str "To " thread "'s Worker"))))
+                     (wait-for tern "the Worker's composer" (said (re-pattern (str "To " thread "'s Worker"))))
                      (type! tern "\u001b")))
           (step results "an ask is answered with 1 and s"
                 #(do (ex! "varv-inbox")
@@ -611,7 +655,7 @@
                      (type! tern "1")
                      (wait-for tern "the pick" (has #"<- picked"))
                      (type! tern "s")
-                     (wait-for tern "sent" (has (re-pattern (str "sent " thread))))
+                     (wait-for tern "sent" (said (re-pattern (str "sent " thread))))
                      (let [t (owner :thread {:id thread})]
                        (when (some (fn [a] (= :open (:state a))) (:asks t))
                          (throw (ex-info "the ask is still open" {}))))))
@@ -703,7 +747,10 @@
                      (type! tern "D")
                      (yes! #"Dismiss .*'s asks\?")
                      (until "the dismissal" (fn [] (= :dismissed (ask-state t ask))))
-                     (wait-for tern "the message" (has (re-pattern (str "dismissed " t))))
+                     (wait-for tern "the message" (said (re-pattern (str "dismissed " t))))
+                     ;; The dismissed thread left the row the cursor keeps, so a there would archive another.
+                     (goto! t nil)
+                     (until "the cursor back on the rowan" (fn [] (= t (:thread (selected)))))
                      (type! tern "a")
                      (until "a to archive it" (fn [] (= :archived ((requiring-resolve 'varv.super.model/section) @state (tdata t)))))))
             (step results "x cancels a Worker after asking"
@@ -752,33 +799,33 @@
                      (Thread/sleep 1500)
                      (wait-for tern "the elm still working" (mark "◐"))
                      (until "the elm's token" (fn [] (get @tokens (str "super-" w))))
-                     (as-worker w :finish-worker! {:worker w :state-after :failed :reason "e2e"})
+                     (as-worker w :finish-worker! {:worker w :state-after :failed :reason "e2e" :followups []})
                      (wait-for tern "the elm failed" (mark "✖"))
                      (let [w2 (restart!)]
                        (wait-for tern "the elm restarted after ✖" (mark "◐"))
                        (until "the second elm's token" (fn [] (get @tokens (str "super-" w2))))
-                       (as-worker w2 :finish-worker! {:worker w2 :state-after :done}))
+                       ;; Its real wf run is still active, so only the person can call it done.
+                       (owner :finish-worker! {:worker w2 :state-after :done :override "e2e"}))
                      (wait-for tern "the elm done" (mark "✓"))
                      (restart!)
                      (wait-for tern "the elm restarted after ✓" (mark "◐"))))
-            (step results "the list is on top, 10 rows; j, k, gg and a search drive the thread under it, and the list scrolls to keep it in view"
+            (step results "the list is under the thread, 10 rows; j, k, gg and a search drive the thread over it, and the list scrolls to keep it in view"
                   ;; T258 (o4829): enough threads that the list must scroll.
                   #(let [_ (dotimes [i 10] (new-thread! (str "Tern e2e split row " i)))
                          sel (fn [] (:thread (selected)))
                          ;; After a key: the details name the thread the cursor is on, and its row shows.
                          settled (fn [what]
-                                   (until what (fn [] (let [{:keys [shown rows]} (split-view (text (:screen tern)))]
+                                   (until what (fn [] (let [{:keys [shown rows]} (split-view (read-probe probe) (text (:screen tern)))]
                                                         (and shown (= shown (sel)) (some #{shown} rows)))))
                                    (sel))]
                      (ex! "varv-inbox")
                      (wait-for tern "the new threads listed" (has #"split row \d"))
-                     (let [{:keys [mode rows]} (split-view (wait-for tern "the list's mode line on row 9" (fn [t] (= 9 (:mode (split-view t))))))]
-                       ;; Ten rows, mode line included: the header and eight threads at most.
-                       (when-not (= 9 mode) (throw (ex-info (str "the list's mode line is on row " mode) {})))
-                       (when (> (count rows) 8) (throw (ex-info (str "the list shows " (count rows) " rows") {}))))
+                     (wait-for tern "the thread from the top, and the list the ten rows under it down to the command line"
+                               (fn [t] (let [{:keys [list thread]} (split-view (read-probe probe) t)]
+                                         (and (= [(- rows 11) 10] ((juxt :y :h) list)) (= [0 (- rows 11)] ((juxt :y :h) thread))))))
                      (type! tern "gg")
                      (type! tern "j")
-                     (let [first-id (settled "the first thread under the list")
+                     (let [first-id (settled "the first thread over the list")
                            seen (loop [seen [first-id] n 0]
                                   (if (= n 20)
                                     seen
@@ -789,7 +836,7 @@
                        (when (< (count seen) 12)
                          (throw (ex-info (str "j walked only " (count seen) " threads: " seen) {})))
                        ;; At the end of the list, its first thread has scrolled away.
-                       (when (some #{first-id} (:rows (split-view t)))
+                       (when (some #{first-id} (:rows (split-view (read-probe probe) t)))
                          (throw (ex-info (str "the list did not scroll\n" t) {})))
                        (type! tern "k")
                        (let [up (settled "k to show the thread above")]
@@ -815,10 +862,10 @@
                   #(let [f (fs/path root ".local" "state" "varv" "notify.edn")
                          dnd (fn [] (when (fs/exists? f) (:do-not-disturb (edn/read-string (slurp (str f))))))]
                      (type! tern "gn")
-                     (wait-for tern "do not disturb" (has #"Do not disturb: varv notifications are off"))
+                     (wait-for tern "do not disturb" (said #"Do not disturb: varv notifications are off"))
                      (until "notify.edn to say off" (fn [] (true? (dnd))))
                      (type! tern "gn")
-                     (wait-for tern "notifications on" (has #"varv notifications are on"))
+                     (wait-for tern "notifications on" (said #"^varv notifications are on"))
                      (until "notify.edn to say on" (fn [] (false? (dnd)))))))
           (finally
             (spit (str (fs/path root "screen.txt")) (text (:screen tern)))
@@ -828,7 +875,7 @@
                 #(display-shot! root env))
           (step results "on the hidden display, the Router shows its tool call and result as frames, no #+begin_ or #+end_ line, its input box stays at the bottom while output streams in, Alt+k and Alt+j page it from the box, and Ctrl+k and Ctrl+j move between the box and the Router in normal and insert state"
                 #(display-router! root env conversations))
-          (step results "on the hidden display, the Inbox's list is on top, list-rows! 12 high, j walks it with the thread under it following, and r marks the selected thread read"
+          (step results "on the hidden display, the Inbox's list is under the thread, list-rows! 12 high, j walks it with the thread over it following, and r marks the selected thread read"
                 #(display-inbox! root env ctl))))
       (finally (stop)))
     @results))
@@ -843,21 +890,19 @@
     (System/exit (if (empty? failed) 0 1))))
 
 (defn tern-bin
-  "The Tern to test: VARV_TERN, else the newest build in Tern's checkout
-  (TERN_DIR or ~/projects/tern): rel/tern, which its check.sh builds, or
-  build/tern, since it has the checkout's latest changes before make switch
-  installs them, else tern on PATH, else nil."
+  "The Tern to test: VARV_TERN, else this repo's own build (bazel build
+  //projects/tern), since it has the checkout's latest changes before make
+  switch installs them, else tern on PATH, else nil."
   []
   (or (System/getenv "VARV_TERN")
-      (let [dir (or (System/getenv "TERN_DIR") (fs/path (System/getProperty "user.home") "projects" "tern"))]
-        (some->> ["rel" "build"] (map #(fs/path dir % "tern")) (filter fs/executable?)
-                 seq (apply max-key #(.toMillis (fs/last-modified-time %))) str))
+      (let [built (fs/path varv-dir ".." ".." "bazel-bin" "projects" "tern" "tern")]
+        (when (fs/executable? built) (str (fs/canonicalize built))))
       (some-> (fs/which "tern") str)))
 
 (defn- outside! [args]
   (when-not (tern-bin)
     (binding [*out* *err*]
-      (println "varv tern e2e: no Tern to test. Set VARV_TERN, put tern on PATH (make switch installs it), or build it in ~/projects/tern (zig build)."))
+      (println "varv tern e2e: no Tern to test. Set VARV_TERN, put tern on PATH (make switch installs it), or build it (bazel build //projects/tern)."))
     (System/exit 2))
   (let [root (str (fs/create-temp-dir {:prefix "varv-tern-e2e"}))]
     (apply p/exec {:env (merge (hermetic/env) (hermetic/dirs root) {inside-var root}

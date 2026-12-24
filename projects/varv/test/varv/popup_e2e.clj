@@ -428,7 +428,7 @@
   (let [tern ((requiring-resolve 'varv.tern-e2e/tern-bin))]
     (when-not tern
       (binding [*out* *err*]
-        (println "varv popup e2e: no Tern to test. Set VARV_TERN, put tern on PATH, or build it in ~/projects/tern."))
+        (println "varv popup e2e: no Tern to test. Set VARV_TERN, put tern on PATH, or build it (bazel build //projects/tern)."))
       (System/exit 2))
     (when-not (and (segel-bin) (kaj-bin))
       (binding [*out* *err*] (println "varv popup e2e: needs segel (VARV_SEGEL) and kaj (VARV_POPUP_KAJ)."))
