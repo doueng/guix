@@ -33,6 +33,7 @@ const allowed_log_paths = [_][]const u8{
     "/var/log/beatdropd.log",
     "/var/log/biogate.log",
     "/var/log/cap-execd.log",
+    "/var/log/j313-schedd.log",
 };
 
 fn logMsg(comptime fmt: []const u8, args: anytype) void {
@@ -422,5 +423,6 @@ test "cap-execd path and allowlist validators" {
     try t.expect(!isAllowedHerdOp("stop ssh-daemon"));
     try t.expect(!isAllowedHerdOp("restart roder extra"));
     try t.expect(isAllowedLogPath("/var/log/roder.log"));
+    try t.expect(isAllowedLogPath("/var/log/j313-schedd.log"));
     try t.expect(!isAllowedLogPath("/etc/shadow"));
 }

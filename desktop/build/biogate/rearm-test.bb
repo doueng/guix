@@ -235,6 +235,12 @@
           (let [r (tc/quick-check 12 (prop/for-all [log log-gen] (whole? log)) :seed seed)]
             (check (str "any log comes back whole (seed " seed ")") (:pass? r) (get-in r [:shrunk :smallest])))
           (check "a path off the allowlist is refused" (refused? "/etc/shadow" "log path not allowlisted"))
+          (spit "/var/log/j313-schedd.log" "attached\n")
+          (spit "/var/log/j313-schedd.log.1" "rotated\n")
+          (check "the scheduler's log is readable"
+                 (= [0 "attached\nok\n"] ((juxt :exit :out) (read-log "/var/log/j313-schedd.log")))
+                 (read-log "/var/log/j313-schedd.log"))
+          (check "its rotated neighbour is not" (refused? "/var/log/j313-schedd.log.1" "log path not allowlisted"))
           (check "a missing log is refused" (refused? "/var/log/biogate.log" "log cannot be opened"))
           (fs/create-sym-link "/var/log/beatdropd.log" "/etc/shadow")
           (check "a log that is a symlink is refused" (refused? "/var/log/beatdropd.log" "log cannot be opened"))

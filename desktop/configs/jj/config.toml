@@ -12,6 +12,11 @@ conflict-marker-style = "diff-experimental"
 diff-editor = ":builtin"
 merge-editor = ":builtin"
 
+[signing]
+behavior = "keep" # "own" would ask for a touch on every rewrite; `jj sign` signs on request
+backend = "ssh"
+key = "~/.local/share/biogate/bio-ssh-agent-key.pub" # made by `bio-ssh-agent init`
+
 [templates]
 log = 'separate(" ", change_id.shortest(8), working_copies.filter(|w| w.name() != "default").map(|w| label("working_copies", "⌂ " ++ w.name())).join(" "), committer.timestamp().local().format("%Y-%m-%d"), if(local_bookmarks, "[" ++ local_bookmarks.map(|b| b.name()).join(",") ++ "]", ""), description.first_line())'
 

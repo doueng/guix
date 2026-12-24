@@ -354,6 +354,8 @@
     (requirement '())
     (documentation "bio-ssh-agent: biogate-gated OpenSSH agent for SSH and jj signing.")
     (respawn? #t)
+    ;; Until `bio-ssh-agent init` has run, every start exits at once.
+    (respawn-limit #~'(5 . 60))
     (respawn-delay 2)
     (start #~(make-forkexec-constructor
               (list #$(file-append biogate "/bin/bio-ssh-agent")
@@ -370,6 +372,10 @@
    (name 'bio-ssh-agent)
    (extensions
     (list (service-extension home-shepherd-service-type
-                             home-bio-ssh-agent-shepherd-services)))
+                             home-bio-ssh-agent-shepherd-services)
+          (service-extension home-environment-variables-service-type
+                             (const '(("SSH_AUTH_SOCK" . "$XDG_RUNTIME_DIR/bio-ssh-agent.sock"))))
+          ;; So that `bio-ssh-agent init` is the build the service runs.
+          (service-extension home-profile-service-type (const (list biogate)))))
    (default-value #f)
    (description "Run bio-ssh-agent Home Shepherd service.")))

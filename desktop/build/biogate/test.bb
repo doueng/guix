@@ -15,7 +15,9 @@
 ;; - root-helper v2: unauthenticated reboot & requests/reboot refused; CapTokenV1 succeeds once, replay refused
 ;; - Spejare's cua_ actions, through varv's client and policy.edn: the prompt has the rule's
 ;;   risk and shows whole or visibly cut values, the token binds action and args
-;; - bio-ssh-agent: lists Ed25519 identity, signs SSHSIG "git" blob via biogate, refuses unknown blob
+;; - bio-ssh-agent: refuses to start without a key, keeps one identity across init and restart,
+;;   and signs for the real jj, ssh-keygen and ssh one prompt at a time; a declined prompt
+;;   signs nothing, an unknown blob is refused, and a silent client holds nobody else up
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -352,6 +354,16 @@
           (.array body)))
       (finally (.close ch)))))
 
+(defn agent-client!
+  "Run ARGV as a program of the scratch HOME whose SSH_AUTH_SOCK is SOCK; a hang counts as exit :timeout."
+  [home sock dir & argv]
+  (let [env (assoc (select-keys (into {} (System/getenv)) ["PATH" "USER" "LANG"])
+                   "HOME" home "SSH_AUTH_SOCK" sock
+                   "JJ_CONFIG" (str biogate-dir "/../../configs/jj/config.toml"))
+        proc (apply p/process {:dir dir :env env :out :string :err :string} argv)]
+    (or (deref proc te/patience-ms nil)
+        (do (te/stop! proc) {:exit :timeout :out "" :err "timed out"}))))
+
 (let [tmp (str (fs/create-temp-dir {:prefix "biogate-e2e-"}))
       run-dir (str tmp "/run")
       mock-fast (str tmp "/mock-fast.sock")
@@ -593,6 +605,27 @@
     (fs/delete-tree run-dir)
     (let [cap-sock (str tmp "/cap-execd.sock")
           agent-sock (str tmp "/bio-ssh-agent.sock")
+          home (str tmp "/home")
+          key-file (str home "/.local/share/biogate/bio-ssh-agent-key")
+          start-agent! (fn [biogate-run-dir]
+                         (fs/delete-if-exists agent-sock)
+                         (p/process {:err :string :out :string :extra-env {"HOME" home}}
+                                    ssh-agent-bin "--socket" agent-sock
+                                    "--biogate-socket" (str biogate-run-dir "/req.sock")
+                                    "--biogate-pubkey" (str biogate-run-dir "/pubkey")
+                                    "--allow-mock-tokens"))
+          init-key! #(p/sh {:extra-env {"HOME" home}} ssh-agent-bin "init")
+          _ (fs/create-dirs (str home "/.local/share"))
+          _ (let [{:keys [exit err]} (deref (start-agent! run-dir) te/patience-ms nil)]
+              (check "bio-ssh-agent without a key exits, names the init command and makes no key"
+                     (and (= 1 exit) (str/includes? err "bio-ssh-agent init") (not (fs/exists? key-file)))
+                     (pr-str exit err)))
+          identity-line (str/trim (:out (init-key!)))
+          _ (check "init makes a private key and prints its public half"
+                   (and (str/starts-with? identity-line "ssh-ed25519 ")
+                        (= "rw-------" (fs/posix->str (fs/posix-file-permissions key-file)))
+                        (= identity-line (str/trim (slurp (str key-file ".pub"))))))
+          _ (check "a second init keeps the identity" (= identity-line (str/trim (:out (init-key!)))))
           rh-root (str tmp "/rh-root")
           ok-cmd (str rh-root "/reboot-ok")
           ran-file (str rh-root "/rebooted")
@@ -611,16 +644,12 @@
                         root-helper-bin "--root" rh-root "--uid" uid "--heavy-max" "1000"
                         "--reboot-command" ok-cmd "--biogate-pubkey" (str run-dir "/pubkey")
                         "--allow-mock-tokens")
-          ag (p/process {:err :string :out :string}
-                        ssh-agent-bin "--socket" agent-sock
-                        "--biogate-socket" (str run-dir "/req.sock")
-                        "--biogate-pubkey" (str run-dir "/pubkey")
-                        "--allow-mock-tokens")]
+          agents (atom [(start-agent! run-dir)])]
       (try
         (check "cap-execd, root-helper v2, and bio-ssh-agent listen"
                (te/eventually #(and (fs/exists? cap-sock)
                                  (fs/exists? (str rh-root "/run/root-helper/socket"))
-                                 (fs/exists? agent-sock))))
+                                 (te/listening? agent-sock))))
 
         ;; 2a. cap-execd: valid token succeeds once, immediate replay refused, args tamper refused
         (let [tok (req-token (str run-dir "/req.sock") "root_herd_op" "restart tailscaled")]
@@ -725,8 +754,81 @@
           (check "bio-ssh-agent fails closed on unrecognized blob (code 5)"
                  (= 5 (bit-and (aget bad-resp 0) 0xff))))
 
+        ;; 2d. bio-ssh-agent behind the real clients, with the shipped jj config.
+        (let [prompts #(count @(:received s2))
+              client! (partial agent-client! home agent-sock)
+              prompted (fn [f] (let [n (prompts) r (f)] [(- (prompts) n) r]))
+              restart-agent! (fn [biogate-run-dir]
+                               (te/stop! (peek @agents))
+                               (swap! agents conj (start-agent! biogate-run-dir))
+                               (te/eventually #(te/listening? agent-sock)))
+              identities #(str/trim (:out (client! tmp "ssh-add" "-L")))
+              repo (str tmp "/repo")
+              signers (str tmp "/allowed-signers")
+              trust (str "signing.backends.ssh.allowed-signers=" (pr-str signers))
+              jj! (fn [& args] (apply client! repo "jj" "--config" trust args))
+              signature #(str/trim (:out (jj! "log" "--no-graph" "-r" % "-T" "if(signature, signature.status(), \"none\")")))
+              keygen-sign! (fn [text]
+                             (fs/delete-if-exists (str tmp "/note.sig"))
+                             (spit (str tmp "/note") text)
+                             (client! tmp "ssh-keygen" "-Y" "sign" "-n" "git" "-f" (str key-file ".pub") "note"))
+              verified? (fn []
+                          (zero? (:exit (p/sh {:in (fs/file tmp "note")} "ssh-keygen" "-Y" "verify" "-n" "git" "-I" "me"
+                                              "-f" signers "-s" (str tmp "/note.sig")))))]
+          (fs/create-dirs repo)
+          (spit signers (str "* " identity-line "\n"))
+          (check "ssh-add lists the initialized identity" (= identity-line (identities)) (identities))
+          (let [[n _] (prompted #(do (client! repo "jj" "git" "init" ".") (jj! "commit" "-m" "one") (jj! "describe" "-m" "two")))]
+            (check "ordinary jj commits neither prompt nor sign" (= [0 "none"] [n (signature "@-")]) (pr-str n (signature "@-"))))
+          (let [[n r] (prompted #(jj! "sign" "-r" "@-"))]
+            (check "jj sign prompts once and leaves a good signature" (= [1 0 "good"] [n (:exit r) (signature "@-")])
+                   (pr-str n r (signature "@-"))))
+
+          (check "bio-ssh-agent restarts" (restart-agent! run-dir))
+          (check "the identity survives the restart" (= identity-line (identities)) (identities))
+          (let [[n r] (prompted #(keygen-sign! "after restart"))]
+            (check "a signature after the restart prompts once and verifies against the key trusted before it"
+                   (and (= [1 0] [n (:exit r)]) (verified?)) (pr-str n r)))
+
+          (with-open [_ (sao-open agent-sock)]
+            (check "a client that connects and says nothing does not hold up the next one"
+                   (= identity-line (identities))))
+
+          (let [port (te/free-port)
+                sshd (->> (str/split-lines (:out (p/sh "guix" "build" "openssh")))
+                          (map #(str % "/sbin/sshd")) (filter fs/exists?) first)
+                host-key (str tmp "/host-key")
+                conf (str tmp "/sshd_config")
+                _ (p/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-f" host-key)
+                _ (spit (str tmp "/authorized") (str identity-line "\n"))
+                _ (spit conf (str "ListenAddress 127.0.0.1:" port "\nHostKey " host-key "\nAuthorizedKeysFile " tmp "/authorized\n"
+                                  "PidFile none\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n"))
+                d (p/process {:out :string :err :string} sshd "-D" "-e" "-f" conf)]
+            (try
+              (check "sshd listens" (te/eventually #(try (.close (java.net.Socket. "127.0.0.1" (int port))) true
+                                                         (catch java.io.IOException _ false))))
+              (let [[n r] (prompted #(client! tmp "ssh" "-F" "/dev/null" "-o" "BatchMode=yes" "-o" "StrictHostKeyChecking=accept-new"
+                                              "-o" (str "UserKnownHostsFile=" tmp "/known") "-o" "IdentityFile=none"
+                                              "-p" (str port) (str (System/getProperty "user.name") "@127.0.0.1") "echo in"))]
+                (check "ssh logs in to a current sshd after one prompt" (= [1 0 "in\n"] [n (:exit r) (:out r)]) (pr-str n r)))
+              (finally (te/stop! d))))
+
+          (let [mock-no (str tmp "/mock-no.sock")
+                s3 (start-mock-sensor! mock-no 0 "DENY")
+                no-dir (str tmp "/run-no")
+                d3 (p/process {:err :string :out :string}
+                              bin "daemon" "--run-dir" no-dir "--uid" uid "--mock-sensor" mock-no "--boot-pw-cleared")]
+            (try
+              (check "the declining biogate listens" (te/eventually #(te/listening? (str no-dir "/req.sock"))))
+              (restart-agent! no-dir)
+              (let [r (keygen-sign! "declined")]
+                (check "a declined prompt signs nothing"
+                       (and (= 1 (count @(:received s3))) (not (zero? (:exit r))) (not (fs/exists? (str tmp "/note.sig"))))
+                       (pr-str @(:received s3) r)))
+              (finally (te/stop! d3) (.close (:server s3))))))
+
         (finally
-          (te/stop! ag)
+          (run! te/stop! @agents)
           (te/stop! rh)
           (te/stop! ce)
           (te/stop! d2))))
