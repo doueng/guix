@@ -1,4 +1,3 @@
-load("@guix_tools//:paths.bzl", "GUIX_PATHS")
 load("//tools/snabb:defs.bzl", "snabb_library", "snabb_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -17,12 +16,7 @@ SOCRATIC_DATA = glob([
 ], allow_empty = True)
 
 SOCRATIC_ENV = {
-    "PATH": ":".join([
-        GUIX_PATHS["snabb_bin_dir"],
-        "/run/current-system/profile/bin",
-        "/bin",
-        "/usr/bin",
-    ]),
+    "PATH": "/run/current-system/profile/bin:/bin:/usr/bin",
 }
 
 SOCRATIC_FAST_NAMESPACES = [

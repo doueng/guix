@@ -33,15 +33,8 @@ def _guix_tools_repo_impl(rctx):
         if path:
             rctx.symlink(path, dst)
 
-    # Provide a clean bin dir containing snabb + bb -> snabb (matching Guix Home where bb is snabb).
-    if data.get("snabb"):
-        rctx.symlink(data["snabb"], "snabb_bin/snabb")
-        rctx.symlink(data["snabb"], "snabb_bin/bb")
-
-    # Export exact store paths as Starlark constants for rules that need -rpath / include paths
-    data_with_helpers = dict(data)
-    data_with_helpers["snabb_bin_dir"] = str(rctx.path("snabb_bin"))
-    paths_bzl = "GUIX_PATHS = " + json.encode(data_with_helpers) + "\n"
+    # Export exact immutable /gnu/store paths as Starlark constants (never workspace-local paths).
+    paths_bzl = "GUIX_PATHS = " + json.encode(data) + "\n"
     rctx.file("paths.bzl", paths_bzl)
 
     rctx.file(

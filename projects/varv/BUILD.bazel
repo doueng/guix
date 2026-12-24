@@ -34,7 +34,6 @@ VARV_DATA = glob([
 
 VARV_ENV = {
     "PATH": ":".join([
-        GUIX_PATHS["snabb_bin_dir"],
         GUIX_PATHS["git"].rsplit("/", 1)[0],
         GUIX_PATHS["jj"].rsplit("/", 1)[0],
         GUIX_PATHS["sqlite3"].rsplit("/", 1)[0],

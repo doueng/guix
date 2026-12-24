@@ -67,10 +67,16 @@ def _snabb_test_impl(ctx):
 set -eu
 export RUNFILES_ROOT="$PWD"
 export HOME="${{TEST_TMPDIR:-/tmp}}"
+_SNABB_SHIM="${{TEST_TMPDIR:-/tmp}}/.snabb-bin"
+mkdir -p "$_SNABB_SHIM"
+ln -sf "$RUNFILES_ROOT/{snabb_runfiles}" "$_SNABB_SHIM/snabb"
+ln -sf "$RUNFILES_ROOT/{snabb_runfiles}" "$_SNABB_SHIM/bb"
 {env_lines}
+export PATH="$_SNABB_SHIM:${{PATH:-/run/current-system/profile/bin:/bin:/usr/bin}}"
 {cd_line}
 {exec_line}
 """.format(
+        snabb_runfiles = ctx.executable._snabb.short_path,
         env_lines = env_lines,
         cd_line = cd_line,
         exec_line = exec_line,
