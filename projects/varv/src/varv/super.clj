@@ -529,18 +529,26 @@
 (def ^:private land-lock (Object.))
 
 (defn- merge-check-for
-  "Tier 2 :merge-check command for REPO from policy :projects, or nil when
-  two-tier merge train is not configured for REPO."
-  [c repo]
-  (when repo
-    (let [pol (policy c)
-          norm (fn [p] (try (str (fs/real-path (fs/expand-home p))) (catch Exception _ (str (fs/normalize (fs/expand-home p))))))
-          target (norm repo)]
+  "Pre-land :merge-check command for Worker W from policy :projects, or nil when
+  merge train is not configured. Prefers an exact :project match (critical when
+  multiple monorepo projects share :repo), then falls back to :repo match
+  preferring a root entry without :subdir."
+  [c w]
+  (when-let [repo (:repo w)]
+    (let [pol (policy c)]
       (when-not (false? (:merge-train pol))
-        (some (fn [[_ {:keys [repo merge-check merge-train]}]]
-                (when (and repo merge-check (not (false? merge-train)) (= target (norm repo)))
-                  merge-check))
-              (:projects pol))))))
+        (let [projs (:projects pol)
+              by-project (when-let [pname (:project w)]
+                           (let [p (or (get projs pname) (get projs (name pname)))]
+                             (when (and (:merge-check p) (not (false? (:merge-train p))))
+                               (:merge-check p))))]
+          (or by-project
+              (let [norm (fn [p] (try (str (fs/real-path (fs/expand-home p))) (catch Exception _ (str (fs/normalize (fs/expand-home p))))))
+                    target (norm repo)
+                    matches (for [[_ {:keys [repo merge-check merge-train subdir]}] projs
+                                  :when (and repo merge-check (not (false? merge-train)) (= target (norm repo)))]
+                              {:cmd merge-check :root? (nil? subdir)})]
+                (:cmd (or (first (filter :root? matches)) (first matches))))))))))
 
 (defn- land-worker!
   "Land the revision of the Worker that CMD, a :done finish by PRINCIPAL, ends,
@@ -664,7 +672,7 @@
         r (if (= :done (keyword (:state-after args)))
             (let [mc (when (and (str/blank? (:override args))
                                 (= (:land! (:launch c)) workspace/land!))
-                       (merge-check-for c (:repo w)))]
+                       (merge-check-for c w))]
               (if mc
                 ;; Merge Train coalesces concurrent finishers on the same repo
                 ;; outside land-lock so N Workers share one Tier 2 check run.

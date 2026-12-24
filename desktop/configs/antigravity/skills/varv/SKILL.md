@@ -32,7 +32,7 @@ varv super start-worker! '{:thread "T542" :workflow :change :project "guix" :bri
 | `:investigation` | Read-only research/review | None | `answer.html` (no edits) |
 | `:quick` | Small scoped fixes/follow-ups | `:check` | `:check` only |
 
-- **Repo:** Pass `:project "<name>"` (inherits `:repo` and `:check`; pass `:check` only to override), or `:repo "/<abs-path>"` + `:check "<cmd>"` (nonexistent `:repo` runs `jj git init`). Never default to `guix` when unclear—ask the user.
+- **Repo:** Pass `:project "<name>"` (inherits `:repo` and fast Tier 1 `:check` + `:merge-check`; pass `:check` only to override), or `:repo "/<abs-path>"` + `:check "<cmd>"` (nonexistent `:repo` runs `jj git init`). Monorepo projects (`guix`, `varv`, `segel`, `snabb`, `tern`, `kaj`, `virke`, `skal`, `utkik`, `spejare`, `moonshine-mini`) land through fast Tier 1 gates (`bazel test --config=fast` + `desktop/bin/monorepo-check`) with full Tier 2 verification running remotely on `guix-builder` (`make ci` / `builder-ci`). Never default to `guix` when unclear—ask the user.
 - **Model:** Omit `:model` for `claude/claude-opus-5-6`; pass `"claude/claude-opus-5-5"` to pin the previous Opus. Use `"claude/claude-sonnet-5-5"` for small/fast work or `"claude/claude-fable-5-2"` only when requested (must be in `~/.config/varv/policy.edn`'s `:worker-models`).
 - **Parallelism & Router:** Independent tasks queue past policy's `:workers` cap automatically; avoid overlapping edits on the same files. Use `varv super say! '{:origin :tern :text "..."}'` only when the user wants varv's Router to triage.
 

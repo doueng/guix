@@ -295,6 +295,11 @@
                        (let [b (str "super/" name)]
                          (jj-out repo "--ignore-working-copy" "bookmark" "set" "--allow-backwards" b "-r" (str "latest(" work ")"))
                          b))))]
+    ;; Shut down any workspace-scoped Bazel JVM before deleting the workspace so retired Workers
+    ;; do not leave 1.5 GB servers idling in memory.
+    (when (and workspace (fs/exists? (fs/path workspace "MODULE.bazel")))
+      (try (p/shell {:dir workspace :out :discard :err :discard :continue true} "bazel" "shutdown")
+           (catch Exception _ nil)))
     ;; jj discards only an undescribed empty working copy on forget, so a wip one goes explicitly.
     (when known? (jj-out repo "--ignore-working-copy" "abandon" "-r" (str name "@ & " placeholder " & ~::default@")))
     (when known? (jj-out repo "--ignore-working-copy" "workspace" "forget" name))

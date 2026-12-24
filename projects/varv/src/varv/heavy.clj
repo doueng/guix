@@ -49,10 +49,15 @@
     (cond
       (or (re-find #"(?i)\b(soak|bombadil|verify:quint|quint\s+verify|apalache-mc|test:props|make\s+verify|prebuild)\b" s)
           (re-find #"(?i)(?:^|[\s'\"])--slow(?:[\s'\"]|$)" s)) 1200
+      (or (re-find #"(?i)\bbazel\s+(test|build|run)\b[^\n]*--config=(verify|slow|perf)\b" s)
+          (re-find #"(?i)\bmonorepo-check\b[^\n]*--verify\b" s)) 600
       (or (re-find #"(?i)\b(guix\s+(system|home|build|pull|time-machine)|ReleaseSafe|ReleaseFast)\b" s)
           (re-find #"(?i)(?:^|[\s'\"])--release(?:[\s'\"]|$)" s)) 300
       (re-find #"(?i)\b(make\s+lint|parinfer|hygiene|snabb-only)\b" s) 15
+      (or (re-find #"(?i)\bbazel\s+(test|build)\b[^\n]*--config=fast\b" s)
+          (re-find #"(?i)\bmonorepo-check\b" s)) 20
       (re-find #"(?i)(check\.sh\s+[^\n]*--fast|snabb\s+test\s+[^\n]*--fast)" s) 30
+      (re-find #"(?i)\bbazel\s+(build|test|run)\b" s) 45
       (re-find #"(?i)\b(make\s+test|check\.sh)\b" s) 180
       (re-find #"(?i)\b(zig\s+(build|test)|cargo\s+(test|build|check)|snabb\s+test|bb\s+test|pytest|npm\s+test)\b" s) 60
       :else 60)))
@@ -79,7 +84,9 @@
   (re-pattern
    (str "(?x)^("
         "(bb|snabb)\\s+(test(:[\\w-]+)?|verify:quint(-mc)?|eval:(replay|fork|tools|contracts|review|judge|graders|agreement))"
-        "|make\\s+(\\S+\\s+)*?(test|verify|build|switch|home|mux)"
+        "|make\\s+(\\S+\\s+)*?(test|verify|build|switch|home|mux|check|bazel-test)"
+        "|(\\S*/)?monorepo-check"
+        "|(\\S*/)?bazel\\s+(build|test|run)"
         "|(\\S*/)?check\\.sh"
         "|zig\\s+(build|test)"
         "|(\\S*/)?cargo\\s+(test|build|check|clippy)"
@@ -95,7 +102,7 @@
   "Tools whose --help and --version print and exit. A script such as check.sh
   or a bb task may ignore the flag and run, so it is not here."
   #{"make" "zig" "cargo" "npm" "npx" "guix" "quint" "apalache-mc" "playwright" "pytest" "py.test"
-    "chrome" "chromium" "com.google.Chrome"})
+    "bazel" "monorepo-check" "chrome" "chromium" "com.google.Chrome"})
 
 (defn- prints-only?
   "Whether WS, a command whose words name a heavy tool, only prints or plans:
@@ -111,6 +118,7 @@
      (or (and (info-tools tool) (has? ["--help" "--version"]))
          (and (= "make" tool) (or (has? ["-n" "--dry-run" "--just-print" "--recon" "-q" "--question"])
                                   (some #(re-find #"^LIST=." %) more)))
+         (and (= "monorepo-check" tool) (has? ["--dry-run"]))
          (and (= "zig" tool) (= "build" (first more)) (has? ["-l" "--list-steps"]))
          (and (= "guix" tool) (or (has? ["-n" "--dry-run"])
                                   (and (= "pull" (first more))

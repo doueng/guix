@@ -97,7 +97,17 @@
     (is (= 300 (heavy/estimate-cmd-s "cargo build --release")))
     (is (= 300 (heavy/estimate-cmd-s "cargo test --release --all")))
     (is (= 300 (heavy/estimate-cmd-s "--release")))
-    (is (not= 300 (heavy/estimate-cmd-s "cargo build --release-notes")))))
+    (is (not= 300 (heavy/estimate-cmd-s "cargo build --release-notes"))))
+  (testing "Bazel and monorepo-check classify heavy slots and SJF estimates by tier"
+    (is (= :heavy (heavy/slot-kind "bazel test --config=fast //projects/virke/...")))
+    (is (= :heavy (heavy/slot-kind "desktop/bin/monorepo-check")))
+    (is (nil? (heavy/slot-kind "bazel query //projects/virke/...")))
+    (is (nil? (heavy/slot-kind "bazel shutdown")))
+    (is (nil? (heavy/slot-kind "desktop/bin/monorepo-check --dry-run")))
+    (is (= 20 (heavy/estimate-cmd-s "bazel test --config=fast //projects/virke/...")))
+    (is (= 20 (heavy/estimate-cmd-s "desktop/bin/monorepo-check")))
+    (is (= 600 (heavy/estimate-cmd-s "bazel test --config=verify //...")))
+    (is (= 600 (heavy/estimate-cmd-s "desktop/bin/monorepo-check --verify")))))
 
 (deftest describe-gate-shows-fast-fail-skip-detail
   (is (= "skipped: earlier fast gate failed"
