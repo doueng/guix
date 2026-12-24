@@ -82,6 +82,20 @@
           #$(file-append util-linux "/bin/ionice") "-c" "3"
           #$(file-append coreutils "/bin/nice") "-n" "15"))
 
+;; Login shell for the account whose ssh jobs Workers start by hand.  Tailscale SSH
+;; serves those, not sshd, so a ForceCommand would not see them; every session and
+;; command does go through the login shell.
+(define %background-shell
+  (program-file "background-bash"
+                #~(let* ((bash #$(file-append bash "/bin/bash"))
+                         (args (cdr (command-line)))
+                         (command (append #$%background-prefix
+                                          (list bash)
+                                          (if (null? args) '("-l") args))))
+                    ;; What starts $SHELL again is limited already.
+                    (setenv "SHELL" bash)
+                    (apply execl (car command) command))))
+
 (define %builder-ci-command
   (program-file "builder-ci"
                 #~(begin
@@ -241,7 +255,8 @@ public SSH on port 22 for initial deploy before Tailscale is up."
       (users (cons* (user-account
                      (name %user)
                      (group "users")
-                     (comment "Douglas Engstrand"))
+                     (comment "Douglas Engstrand")
+                     (shell %background-shell))
                     (user-account
                      (name "offload")
                      (group "users")
