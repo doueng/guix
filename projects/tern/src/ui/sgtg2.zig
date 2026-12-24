@@ -37,6 +37,8 @@ pub const Backend = struct {
     /// Where Kaj puts the grid's corner (its resize event); null until it says,
     /// and then the grid starts at the surface's own corner.
     pad: ?[2]u16 = null,
+    /// The surface's pixels, as Kaj says with the pad; 0 when it did not.
+    size: [2]u32 = .{ 0, 0 },
     scroll_y_px: f32 = 0,
     prose_mode: bool = false,
     req_seq: u64 = 1,
@@ -229,21 +231,33 @@ pub const Backend = struct {
         self.setCells(cw, ch);
     }
 
-    /// Kaj's resize event: the grid's corner and its cells.
+    /// Kaj's resize event: the grid's corner, its cells and the surface's size.
     fn place(self: *Backend, ev: proto.InputEvent) void {
         // The ring is shared memory: a wild float would trap in the casts.
         for ([_]f32{ ev.x_px, ev.y_px, ev.dx_px, ev.dy_px }) |v| if (!(v >= 0 and v <= 1024)) return;
         const pad = [2]u16{ @intFromFloat(ev.x_px), @intFromFloat(ev.y_px) };
         const cw: u16 = @intFromFloat(ev.dx_px);
         const ch: u16 = @intFromFloat(ev.dy_px);
-        if (cw < 6 or ch < 10) return;
-        if (std.meta.eql(self.pad, pad) and self.cell_w == cw and self.cell_h == ch) return;
+        const size = [2]u32{ ev.width, ev.height };
+        if (cw < 6 or ch < 10 or @max(size[0], size[1]) > std.math.maxInt(u16)) return;
+        if (std.meta.eql(self.pad, pad) and std.meta.eql(self.size, size) and self.cell_w == cw and self.cell_h == ch) return;
         self.pad = pad;
+        self.size = size;
         self.setCells(cw, ch);
         // What was left of a scroll was measured in the old cells.
         self.scroll_y_px = 0;
         self.last_sig = null;
         if (self.pointer == null) self.pointer = .placed;
+    }
+
+    /// What the surface has around a grid of ROWS by COLS. Past the grid that is
+    /// the padding and what is left over of a cell.
+    fn room(self: *const Backend, rows: u16, cols: u16) doc_sgtg2.Room {
+        const pad = self.pad orelse return .{};
+        var past: [2]f32 = undefined;
+        for (&past, pad, self.size, [2]u32{ @as(u32, cols) * self.cell_w, @as(u32, rows) * self.cell_h }) |*p, before, all, grid|
+            p.* = @floatFromInt(if (all == 0) before else all -| (before + grid));
+        return .{ .left = @floatFromInt(pad[0]), .above = @floatFromInt(pad[1]), .right = past[0], .below = past[1] };
     }
 
     fn setCells(self: *Backend, cw: u16, ch: u16) void {
@@ -437,7 +451,7 @@ pub const Backend = struct {
         const slot = self.writer.beginFrame();
         // Prose headings come from cells, so not where a doc draws.
         translateGridSliceToSlot(slot, grid, prev, prev_valid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.scroll_y_px, self.prose_mode and views.len == 0, self.glass);
-        if (views.len > 0) doc_sgtg2.paint(slot, views, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.glass, self.pad orelse .{ 0, 0 });
+        if (views.len > 0) doc_sgtg2.paint(slot, views, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.glass, self.room(slot.meta.rows, slot.meta.cols));
         if (self.sel.range()) |r| select.paint(slot, r);
         if (self.pad) |pad| inset(slot, pad);
         // Rows a selection left or took have cells the grid did not change.

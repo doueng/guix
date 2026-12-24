@@ -28,6 +28,9 @@ pub const View = struct {
     select: bool = true,
     focus: Focus = .alone,
     hidden: []const fold.Range = &.{},
+    /// Rows under the window that the line round it takes in: the screen's
+    /// bottom line, which is no window's, or the line would stop short of the pane.
+    foot: u16 = 0,
 };
 
 /// Everything a view's pixels come from: the doc's hash, the window,
@@ -35,7 +38,7 @@ pub const View = struct {
 /// so the frame is not published again.
 pub fn hashViews(h: *std.hash.Wyhash, views: []const View) void {
     for (views) |v| {
-        const parts = .{ v.d.hash, v.x, v.y, v.w, v.h, v.shown, v.top, v.cursor, v.select, v.focus, v.hidden.len };
+        const parts = .{ v.d.hash, v.x, v.y, v.w, v.h, v.shown, v.top, v.cursor, v.select, v.focus, v.hidden.len, v.foot };
         inline for (parts) |p| h.update(std.mem.asBytes(&p));
         for (v.hidden) |r| h.update(std.mem.asBytes(&r));
     }
@@ -61,8 +64,8 @@ fn faceId(f: doc.Face) u8 {
 const order = [_]doc.BoxKind{ .card, .stripe, .code, .select, .pill, .rule };
 
 /// The line around the window the keys go to. It stays inside the pane, or it
-/// would be cut off: where the window ends with the grid the line takes in the
-/// padding, and elsewhere it is on the window's own edge.
+/// would be cut off: where the window ends with the grid the line is on the
+/// pane's edge, and elsewhere it is on the window's own edge.
 /// See-through, as it is always on screen and must not pull the eye. A pane may
 /// end between two pixels, where a 1px line all but fades out.
 const frame_px: f32 = 1.5;
@@ -70,9 +73,12 @@ pub const frame_rgba = rgba(doc.col_current, 0x73);
 
 var out_buf: doc.Out = .{};
 
+/// Pixels between each side of the grid and the surface's own.
+pub const Room = struct { left: f32 = 0, above: f32 = 0, right: f32 = 0, below: f32 = 0 };
+
 /// VIEWS painted over SLOT, whose cells and spans the grid translation
-/// already wrote for the slice. PAD is the room around the grid.
-pub fn paint(slot: *proto.FrameSlot, views: []const View, cell_w: u16, cell_h: u16, font_px: u16, asc: u16, glass: bool, pad: [2]u16) void {
+/// already wrote for the slice. AROUND is what the surface has past the grid.
+pub fn paint(slot: *proto.FrameSlot, views: []const View, cell_w: u16, cell_h: u16, font_px: u16, asc: u16, glass: bool, around: Room) void {
     const cw: f32 = @floatFromInt(@max(cell_w, 1));
     const ch: f32 = @floatFromInt(@max(cell_h, 1));
     const asc_f: f32 = @floatFromInt(@min(@max(asc, 8), @max(cell_h, 9) - 1));
@@ -133,12 +139,11 @@ pub fn paint(slot: *proto.FrameSlot, views: []const View, cell_w: u16, cell_h: u
             }
         }
         if (v.focus == .keys and rect_n < proto.MAX_RECTS) {
-            const px: f32 = @floatFromInt(pad[0]);
-            const py: f32 = @floatFromInt(pad[1]);
-            const left = if (v.x == 0) px else 0;
-            const above = if (v.y == 0) py else 0;
-            const right = if (x1 == scols) px else 0;
-            const below = if (y1 == srows) py else 0;
+            const left = if (v.x == 0) around.left else 0;
+            const above = if (v.y == 0) around.above else 0;
+            const right = if (x1 == scols) around.right else 0;
+            const foot = if (y1 == @as(u32, v.y) + v.h) @min(v.foot, srows - y1) else 0;
+            const below = @as(f32, @floatFromInt(foot)) * ch + if (y1 + foot == srows) around.below else 0;
             slot.rects[rect_n] = .{ .x_px = @as(f32, @floatFromInt(clip_x)) - left, .y_px = @as(f32, @floatFromInt(clip_y)) - above, .w_px = @as(f32, @floatFromInt(clip_w)) + left + right, .h_px = @as(f32, @floatFromInt(clip_h)) + above + below, .radius_px = 10, .border_w_px = frame_px, .border_rgba = frame_rgba, .z_index = 5 };
             rect_n += 1;
         }

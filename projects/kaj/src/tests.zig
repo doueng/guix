@@ -1173,6 +1173,8 @@ test "property: a native child is told the padding and cells the pane's own text
             try std.testing.expectEqual(@as(f32, @floatFromInt(own.cell_w)), ev.dx_px);
             try std.testing.expectEqual(@as(f32, @floatFromInt(own.cell_h)), ev.dy_px);
             try std.testing.expect(ev.x_px > 0 and ev.y_px > 0);
+            // The whole pane, padding and part cells too.
+            try std.testing.expectEqual([2]u32{ (w * sc + 60) / 120, (h * sc + 60) / 120 }, [2]u32{ ev.width, ev.height });
             // Below 8 by 4 cells the grid stops shrinking with the window.
             if (pane.cols == 8 or pane.rows == 4) {
                 reach.tiny += 1;

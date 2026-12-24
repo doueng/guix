@@ -1062,6 +1062,7 @@ fn docViews(ed: *Editor, r0: u16, r1: u16, editing_text: bool) []const doc_sgtg2
             .select = ed.local(s, "cursorline"),
             .focus = if (shown == 1) .alone else if (i == ed.cur) .keys else .other,
             .hidden = ed.hidden(w.buf),
+            .foot = @intFromBool(r1 == rows and w.y + ed.textRows(w) == rows - 1),
         };
         n += 1;
     }
@@ -2110,8 +2111,9 @@ test "property: the one frame is around the window the next key goes to, whichev
     // pair's two, through the real frame. Oracle (model): under a pair the
     // terminal that last reported focus gets the keys; before any report,
     // and on one terminal, the current window does. After every step the
-    // published slots hold exactly one frame, on that window's edges, and
-    // the selection is blue there only. A page alone has none.
+    // published slots hold exactly one frame, and the selection is blue there
+    // only. A page alone has none. The frame is on the pane's edges, padding
+    // and part cells too, but a status line or another window ends it.
     const t = std.testing;
     const proto = @import("sgtg2");
     const linux = std.os.linux;
@@ -2121,7 +2123,7 @@ test "property: the one frame is around the window the next key goes to, whichev
     const r = prng.random();
     const frame_rgba = doc_sgtg2.frame_rgba;
     const blue_sel: u32 = 0x2efab489;
-    var reach: struct { full: usize = 0, away: usize = 0, before: usize = 0, single: usize = 0, alone: usize = 0, blue: usize = 0 } = .{};
+    var reach: struct { four_edges: [2]usize = .{ 0, 0 }, inner: usize = 0, full: usize = 0, away: usize = 0, before: usize = 0, single: usize = 0, alone: usize = 0, blue: usize = 0 } = .{};
     const Op = enum { select, focus, stray, idle };
     for (0..test_seed.scale(40)) |trial| {
         errdefer test_seed.reportCase(seed, trial, "the frame is not around the window that gets the keys");
@@ -2151,6 +2153,8 @@ test "property: the one frame is around the window the next key goes to, whichev
             const s = ed.slot(h.*).?;
             d.edits = s.buf.?.edits;
             s.doc = d;
+            // The Inbox's pages have none.
+            if (r.uintLessThan(u8, 4) != 0) s.status = false;
         }
         defer for (hs) |h| ed.slot(h).?.doc.deinit(gpa);
         ed.show(hs[0]);
@@ -2179,6 +2183,17 @@ test "property: the one frame is around the window the next key goes to, whichev
             var fds: [proto.MAX_CTRL_FDS]i32 = @splat(-1);
             const bind = try proto.recvMsgWithFds(sv[1], &buf, &fds);
             for (fds[0..bind.fd_count]) |fd| _ = linux.close(fd);
+        }
+        // Each pane as Kaj sizes it: padding, and what is left over of a cell.
+        var pad: [2][2]u16 = undefined;
+        var size: [2][2]u32 = undefined;
+        for (0..terms) |i| {
+            const cell = [2]u16{ r.intRangeAtMost(u16, 6, 30), r.intRangeAtMost(u16, 12, 60) };
+            pad[i] = .{ r.uintAtMost(u16, 40), r.uintAtMost(u16, 40) };
+            const n = [2]u32{ cols_n, if (!two) top_n + bot_n else if (i == 0) top_n else bot_n };
+            for (&size[i], pad[i], cell, n) |*s, p, c, k| s.* = 2 * @as(u32, p) + k * c + r.uintLessThan(u32, c);
+            try t.expect(backs[i].input_ring.?.push(.{ .kind = @backingInt(proto.InputKind.resize), .x_px = @floatFromInt(pad[i][0]), .y_px = @floatFromInt(pad[i][1]), .dx_px = @floatFromInt(cell[0]), .dy_px = @floatFromInt(cell[1]), .width = size[i][0], .height = size[i][1] }));
+            try t.expect(backs[i].nextKey() == null);
         }
         const top = try testPty(if (two) top_n else top_n + bot_n, cols_n);
         const bot = try testPty(bot_n, cols_n);
@@ -2269,19 +2284,25 @@ test "property: the one frame is around the window the next key goes to, whichev
                 const row0: u16 = if (ti == 1) top_n else 0;
                 if (slot.meta.rect_count == proto.MAX_RECTS) reach.full += 1;
                 const w = &ed.wins[wins[want]];
-                const cw: f32 = @floatFromInt(b.cell_w);
                 const ch: f32 = @floatFromInt(b.cell_h);
-                const y0 = @as(f32, @floatFromInt(w.y -| row0)) * ch;
+                const py: f32 = @floatFromInt(pad[ti][1]);
+                const y0 = py + @as(f32, @floatFromInt(w.y -| row0)) * ch;
                 const y1 = y0 + @as(f32, @floatFromInt(ed.textRows(w))) * ch;
                 for (slot.rects[0..slot.meta.rect_count]) |*rc| {
                     if (rc.border_rgba == frame_rgba) {
                         frames += 1;
-                        // The window's own box, all of it on the pane. A slot holds
-                        // MAX_CELLS: a very tall one is narrower than its window.
-                        try t.expectEqual(@as(f32, 0), rc.x_px);
-                        try t.expectEqual(@as(f32, @floatFromInt(@min(w.w, slot.meta.cols))) * cw, rc.w_px);
-                        try t.expectEqual(y0, rc.y_px);
-                        try t.expectEqual(y1, rc.y_px + rc.h_px);
+                        // Both windows are as wide as the pane. Tern's bottom line, on the
+                        // last row of the last pane, belongs to the window over it.
+                        const text_end = w.y + ed.textRows(w);
+                        const pane_end = if (two and ti == 0) top_n else top_n + bot_n;
+                        const to_top = w.y == row0;
+                        const to_bottom = text_end == pane_end or (pane_end == top_n + bot_n and text_end == pane_end - 1);
+                        const wide: f32 = @floatFromInt(size[ti][0]);
+                        const high: f32 = @floatFromInt(size[ti][1]);
+                        try t.expectEqual([2]f32{ 0, wide }, [2]f32{ rc.x_px, rc.x_px + rc.w_px });
+                        try t.expectEqual(if (to_top) 0 else y0, rc.y_px);
+                        try t.expectEqual(if (to_bottom) high else y1, rc.y_px + rc.h_px);
+                        if (to_top and to_bottom) reach.four_edges[ti] += 1 else reach.inner += 1;
                         if (two) try t.expectEqual(want, ti);
                     }
                     if (rc.fill_rgba == blue_sel) {
@@ -2296,5 +2317,7 @@ test "property: the one frame is around the window the next key goes to, whichev
     }
     // Reach: slots with no room left, focus away from the current window,
     // pairs before any report, one terminal, a page alone, a selection.
+    // Each pane of a pair framed on all four edges, and a frame that stops short.
+    try t.expect(reach.four_edges[0] > 0 and reach.four_edges[1] > 0 and reach.inner > 0);
     try t.expect(reach.full > 0 and reach.away > 0 and reach.before > 0 and reach.single > 0 and reach.alone > 0 and reach.blue > 0);
 }

@@ -1734,8 +1734,9 @@ pub const Pane = struct {
         self.pushNativePlacement();
     }
 
-    /// Give a native child the padding and cells our own grid has here. Its winsize cannot say:
-    /// the pixels there include the padding and what is left over of a cell.
+    /// Give a native child the padding and cells our own grid has here, and the pane's size. Its
+    /// winsize cannot say: the pixels there include the padding and what is left over of a cell,
+    /// and are not sent again when only that changes.
     pub fn pushNativePlacement(self: *Pane) void {
         const ring = self.input_ring orelse return;
         _ = ring.push(.{
@@ -1744,6 +1745,8 @@ pub const Pane = struct {
             .y_px = @floatFromInt(self.pad_y),
             .dx_px = @floatFromInt(self.cell_w),
             .dy_px = @floatFromInt(self.cell_h),
+            .width = self.phys_w,
+            .height = self.phys_h,
         });
     }
 

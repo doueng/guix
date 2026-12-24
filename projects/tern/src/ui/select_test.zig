@@ -16,9 +16,9 @@ const cols = 90;
 const cw = 11;
 const ch = 23;
 
-/// Kaj's word on where the grid goes, in b's cells.
-fn place(b: *Backend, pad: [2]u16) !void {
-    try t.expect(b.input_ring.?.push(.{ .kind = @backingInt(proto.InputKind.resize), .x_px = @floatFromInt(pad[0]), .y_px = @floatFromInt(pad[1]), .dx_px = cw, .dy_px = ch }));
+/// Kaj's word on where the grid goes, in b's cells, on a surface of SIZE pixels.
+fn place(b: *Backend, pad: [2]u16, size: [2]u32) !void {
+    try t.expect(b.input_ring.?.push(.{ .kind = @backingInt(proto.InputKind.resize), .x_px = @floatFromInt(pad[0]), .y_px = @floatFromInt(pad[1]), .dx_px = cw, .dy_px = ch, .width = size[0], .height = size[1] }));
     try t.expect(b.nextKey() == null);
 }
 
@@ -113,7 +113,7 @@ test "property: what the pointer is dragged over is highlighted and copied, in c
         // Half a cell and more, so a pointer read from the wrong corner lands a cell off.
         if (r.uintLessThan(u8, 4) == 0) {
             pad = .{ r.uintLessThan(u16, 3 * cw), r.uintLessThan(u16, 3 * ch) };
-            try place(&b, pad);
+            try place(&b, pad, .{ 0, 0 });
             _ = b.takePointer();
         }
         reach.padded += @intFromBool(pad[0] > cw and pad[1] > ch);
@@ -247,7 +247,8 @@ test "property: what the pointer is dragged over is highlighted and copied, in c
 test "property: a placed frame is the unplaced one moved in by the padding, and all of it stays on the surface (T889)" {
     // Oracle (metamorphic): the same grid, doc and cursor published to a
     // surface Kaj has not placed. The line round the focused window is the one
-    // thing that also grows: over the padding, on the sides where it ends with the grid.
+    // thing that also grows: to the surface's edge, on the sides where it ends with the
+    // grid. A Kaj that does not say the size leaves as much after the grid as before.
     const seed = test_seed.get(889);
     errdefer test_seed.report(seed);
     var prng = std.Random.DefaultPrng.init(seed);
@@ -272,7 +273,8 @@ test "property: a placed frame is the unplaced one moved in by the padding, and 
     defer d.deinit(t.allocator);
     var pv: [2]bool = .{ false, false };
     var pad: [2]u16 = .{ 0, 0 };
-    var reach: struct { moved: usize = 0, spans: usize = 0, image: usize = 0, edge_frame: usize = 0, inner_frame: usize = 0, box: usize = 0, garbage: usize = 0 } = .{};
+    var size: [2]u32 = .{ 0, 0 };
+    var reach: struct { all_edges: usize = 0, foot: usize = 0, unsized: usize = 0, resized_only: usize = 0, moved: usize = 0, spans: usize = 0, image: usize = 0, edge_frame: usize = 0, inner_frame: usize = 0, box: usize = 0, garbage: usize = 0 } = .{};
     for (0..test_seed.scale(400)) |_| {
         for (grid[0..rows]) |*row| {
             row.* = @splat(.{});
@@ -283,16 +285,21 @@ test "property: a placed frame is the unplaced one moved in by the padding, and 
         if (r.boolean()) @memcpy(grid[r.uintLessThan(usize, rows)][0..2], &[_]draw.Cell{ .{ .cp = '*' }, .{ .cp = ' ' } });
         if (r.boolean()) grid[r.uintLessThan(usize, rows)][r.uintLessThan(usize, cols)] = .{ .cp = draw.img_placeholder, .fg = 7, .img_row = 1 };
         const lines = try doc.genDoc(r, &d, t.allocator);
-        const x = if (r.boolean()) 0 else r.uintLessThan(u16, cols - doc.min_cols);
-        const y = if (r.boolean()) 0 else r.uintLessThan(u16, rows - 2);
+        // Half are the Inbox's shape, one window over the whole surface.
+        const whole = r.boolean();
+        const x = if (whole or r.boolean()) 0 else r.uintLessThan(u16, cols - doc.min_cols);
+        const y = if (whole or r.boolean()) 0 else r.uintLessThan(u16, rows - 2);
+        // A row under the window that its line takes in.
+        const foot = r.boolean();
         const view = [_]doc_sgtg2.View{.{
             .d = &d,
             .x = x,
             .y = y,
-            .w = if (r.boolean()) cols - x else r.intRangeAtMost(u16, 1, cols - x),
-            .h = if (r.boolean()) rows - y else r.intRangeAtMost(u16, 1, rows - y),
+            .w = if (whole or r.boolean()) cols - x else r.intRangeAtMost(u16, 1, cols - x),
+            .h = if (whole) rows - @as(u16, @intFromBool(foot)) else if (r.boolean()) rows - y else r.intRangeAtMost(u16, 1, rows - y),
             .top = r.uintLessThan(u64, lines),
             .focus = r.enumValue(doc_sgtg2.Focus),
+            .foot = @intFromBool(foot),
         }};
         const views: []const doc_sgtg2.View = if (r.uintLessThan(u8, 3) == 0) &.{} else &view;
         const cy = r.uintLessThan(u16, rows);
@@ -300,9 +307,12 @@ test "property: a placed frame is the unplaced one moved in by the padding, and 
         const prose = r.boolean();
         const move = r.boolean();
         const was = pad;
+        const was_size = size;
         if (move) {
-            pad = .{ r.uintAtMost(u16, 40), r.uintAtMost(u16, 40) };
-            try place(&bs[1], pad);
+            if (r.boolean()) pad = .{ r.uintAtMost(u16, 40), r.uintAtMost(u16, 40) };
+            // Kaj fits as many cells as it can, so less than one is left over each way.
+            size = if (r.uintLessThan(u8, 3) == 0) .{ 0, 0 } else .{ 2 * @as(u32, pad[0]) + cols * cw + r.uintLessThan(u32, cw), 2 * @as(u32, pad[1]) + rows * ch + r.uintLessThan(u32, ch) };
+            try place(&bs[1], pad, size);
         }
         // Not a placement: the frame stays where it is.
         if (r.boolean()) {
@@ -323,14 +333,15 @@ test "property: a placed frame is the unplaced one moved in by the padding, and 
         const got = &bs[1].slab.?.slots[bs[1].slab.?.hdr.published_slot];
         const dx: f32 = @floatFromInt(pad[0]);
         const dy: f32 = @floatFromInt(pad[1]);
-        const wide = 2 * dx + cols * cw;
-        const high = 2 * dy + rows * ch;
+        const wide: f32 = if (size[0] == 0) 2 * dx + cols * cw else @floatFromInt(size[0]);
+        const high: f32 = if (size[1] == 0) 2 * dy + rows * ch else @floatFromInt(size[1]);
         const m = &got.meta;
         try t.expectEqual(pad, [2]u16{ m.pad_x, m.pad_y });
         try t.expectEqual([2]u16{ cw, ch }, [2]u16{ m.cell_w, m.cell_h });
         try t.expectEqual(base.meta.cursor_x_px + dx, m.cursor_x_px);
         try t.expectEqual(base.meta.cursor_y_px + dy, m.cursor_y_px);
-        if (!std.meta.eql(was, pad)) {
+        if (!std.meta.eql(was, pad) or !std.meta.eql(was_size, size)) {
+            reach.resized_only += @intFromBool(std.meta.eql(was, pad));
             // Rows the grid did not change move too.
             try t.expect(m.flags & proto.FLAG_FULL_DAMAGE != 0);
             reach.moved += 1;
@@ -363,11 +374,19 @@ test "property: a placed frame is the unplaced one moved in by the padding, and 
             if (a.border_rgba == doc_sgtg2.frame_rgba) {
                 const v = view[0];
                 const x1: f32 = if (v.x + v.w == cols) wide else dx + @as(f32, @floatFromInt(v.x + v.w)) * cw;
-                const y1: f32 = if (v.y + v.h == rows) high else dy + @as(f32, @floatFromInt(v.y + v.h)) * ch;
+                const end = @min(v.y + v.h + v.foot, rows);
+                const y1: f32 = if (end == rows) high else dy + @as(f32, @floatFromInt(end)) * ch;
                 if (v.x == 0) want.x_px = 0;
                 if (v.y == 0) want.y_px = 0;
                 want.w_px = x1 - want.x_px;
                 want.h_px = y1 - want.y_px;
+                if (v.x == 0 and v.y == 0 and v.x + v.w == cols and end == rows) {
+                    // As the Inbox's two panes are: one window, the whole surface.
+                    try t.expectEqual([4]f32{ 0, 0, wide, high }, [4]f32{ b.x_px, b.y_px, b.x_px + b.w_px, b.y_px + b.h_px });
+                    if (v.h < rows) reach.foot += 1;
+                    if (size[0] != 0) reach.all_edges += 1;
+                }
+                if (size[0] == 0 and (v.x + v.w == cols or end == rows)) reach.unsized += 1;
                 if (v.x == 0 or v.y == 0) reach.edge_frame += 1 else reach.inner_frame += 1;
             } else reach.box += 1;
             try t.expectEqual(want, b);
