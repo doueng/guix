@@ -7,7 +7,8 @@
   `kept-milestone` and `orphans` the questions that need its state."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [varv.sysenv :as sysenv]))
 
 (defn jj-lock-error? [err]
   (let [s (str err)]
@@ -298,16 +299,47 @@
                 :else {:kept :not-empty}))))
     (catch Exception e {:kept :failed :message (ex-message e)})))
 
+(defn- bazel-root
+  "Where Bazel keeps this user's output bases, as desktop/lib/bazel_bases.clj finds it."
+  []
+  (str (fs/path (or (sysenv/getenv "XDG_CACHE_HOME") (fs/path (fs/home) ".cache"))
+                "bazel" (str "_bazel_" (System/getProperty "user.name")))))
+
+(defn- output-base
+  "The output base under ROOT that Bazel gives WORKSPACE: the MD5 of its physical
+  path. Only the parent is resolved, so a WORKSPACE that is itself a symlink to
+  another checkout never names that checkout's base."
+  [root workspace]
+  (let [path (str (fs/path (fs/canonicalize (fs/parent workspace)) (fs/file-name workspace)))
+        md5 (.digest (java.security.MessageDigest/getInstance "MD5") (.getBytes path "UTF-8"))]
+    (str (fs/path root (apply str (map #(format "%02x" (bit-and % 0xff)) md5))))))
+
+(defn- delete-output-base!
+  "Delete WORKSPACE's Bazel output base under ROOT, if it has one. A failure is
+  logged, not thrown: a leaked cache must not keep a Worker from retiring."
+  [root workspace]
+  (try
+    (let [base (output-base root workspace)]
+      (when (fs/directory? base {:nofollow-links true})
+        ;; Bazel makes output directories read-only. Files keep their mode, since they may be
+        ;; hard links shared with the disk cache.
+        (p/sh "find" base "-xdev" "-type" "d" "!" "-perm" "-u+rwx" "-exec" "chmod" "u+rwx" "{}" "+")
+        (let [{:keys [exit err]} (p/sh "rm" "-rf" "--one-file-system" "--" base)]
+          (when-not (zero? exit) (throw (ex-info (str/trim err) {:base base}))))))
+    (catch Exception e
+      (binding [*out* *err*] (println "varv super: deleting the Bazel output base of" (str workspace) "failed:" (ex-message e))))))
+
 (defn retire!
-  "Forget the jj workspace of a finished Worker and delete its directory, so its
-  empty working-copy change does not dangle. Idempotent: a workspace jj already
+  "Forget the jj workspace of a finished Worker, so its empty working-copy
+  change does not dangle, and delete its directory and its Bazel output base. Idempotent: a workspace jj already
   forgot, a missing directory and a REPO that is gone are each skipped. With
   KEEP?, for work that did not land, the workspace is snapshotted first and its
   commits off the user's line get the bookmark super/<workspace name>, so they
   stay findable. A done finish was refused while the working copy had
   uncommitted changes, so it needs no KEEP?. Runs in REPO without a snapshot,
-  so the user's working copy is untouched. Returns the bookmark, or nil."
-  [{:keys [repo workspace keep?]}]
+  so the user's working copy is untouched. BAZEL and BAZEL-ROOT, the command and
+  the directory of output bases, are for tests. Returns the bookmark, or nil."
+  [{:keys [repo workspace keep? bazel bazel-root] :or {bazel "bazel" bazel-root (bazel-root)}}]
   (let [name (str (fs/file-name workspace))
         known? (and repo (fs/directory? (fs/path repo ".jj"))
                     (contains? (set (str/split-lines (jj-out repo "--ignore-working-copy" "workspace" "list" "-T" "name ++ \"\\n\""))) name))
@@ -321,11 +353,13 @@
     ;; Shut down any workspace-scoped Bazel JVM before deleting the workspace so retired Workers
     ;; do not leave 1.5 GB servers idling in memory.
     (when (and workspace (fs/exists? (fs/path workspace "MODULE.bazel")))
-      (try (p/shell {:dir workspace :out :discard :err :discard :continue true} "bazel" "shutdown")
+      (try (p/shell {:dir workspace :out :discard :err :discard :continue true} bazel "shutdown")
            (catch Exception _ nil)))
     ;; jj discards only an undescribed empty working copy on forget, so a wip one goes explicitly.
     (when known? (jj-out repo "--ignore-working-copy" "abandon" "-r" (str name "@ & " placeholder " & ~::default@")))
     (when known? (jj-out repo "--ignore-working-copy" "workspace" "forget" name))
+    ;; Before the workspace, whose directory is what sweep! finds again after a crash.
+    (delete-output-base! bazel-root workspace)
     (when (fs/exists? workspace) (fs/delete-tree workspace))
     bookmark))
 

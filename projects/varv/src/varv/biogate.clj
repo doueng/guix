@@ -9,7 +9,7 @@
            [java.nio.channels SocketChannel]))
 
 (def default-socket "/run/biogate/req.sock")
-(def default-phone-port 8444)
+(def default-phone-port 8446)
 
 (defn- hex-encode [^String s]
   (apply str (map #(format "%02x" (bit-and % 0xff)) (.getBytes s "UTF-8"))))
@@ -35,7 +35,7 @@
          (str (name k) "=" (str/replace (str v) #"[\r\n;]" "_")))))))
 
 (defn phone-approve-url
-  "Root-owned Tailscale Serve :8444 deep link for away-from-laptop WebAuthn
+  "Root-owned Tailscale Serve :8446 deep link for away-from-laptop WebAuthn
   approval, or nil when RULE forbids remote phone approval."
   [policy rule host req-id]
   (when (and (:phone-allowed rule)

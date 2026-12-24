@@ -280,6 +280,67 @@
                     (vec (concat stacked pre (map (fn [[k x y]] [k (+ a x) (if (= :land k) y (* 4 (+ a y)))]) fragment) post))))
                 (gen/vector (gen/tuple (if (seq kinds) (gen/frequency kinds) (gen/return :land)) (gen/choose 0 100) b) 4 n)))))
 
+(defn- make-base!
+  "A fake output base under BAZEL-ROOT for the workspace path WS, named by
+  md5sum so the test does not share the code's digest. READ-ONLY? locks a
+  directory in it as Bazel does."
+  [bazel-root ws read-only?]
+  (let [base (str (fs/path bazel-root (subs (:out (p/sh {:in ws} "md5sum")) 0 32)))
+        out (str (fs/create-dirs (fs/path base "execroot" "out")))]
+    (spit (str base "/README") (str "WORKSPACE: " ws "\n"))
+    (spit (str out "/lib.a") "built")
+    (when read-only? (fs/set-posix-file-permissions out "r-xr-xr-x"))
+    base))
+
+(defn- retire-problems
+  "What retiring workspace T1-1 breaks about Bazel output bases, or nil. Its base
+  must go and every other entry of the root stay: the main checkout's, those of
+  workspaces with similar names, and Bazel's own install and cache."
+  [{:keys [workspace base? read-only? bazel others]}]
+  (let [root (str (fs/canonicalize (fs/create-temp-dir {:prefix "varv-retire-bazel"})))
+        [repo spaces bazel-root] (map #(str (fs/create-dirs (fs/path root %))) ["guix" "workspaces" "bazel"])
+        ws (str (fs/path spaces "T1-1"))]
+    (try
+      (spit (str repo "/MODULE.bazel") "")
+      (case workspace
+        :present (do (fs/create-dirs ws) (spit (str ws "/MODULE.bazel") ""))
+        :symlink-to-main (fs/create-sym-link ws repo)
+        :gone nil)
+      (let [own (when base? (make-base! bazel-root ws read-only?))
+            _ (make-base! bazel-root repo read-only?)
+            _ (doseq [o others]
+                (if (#{"install" "cache"} o)
+                  (fs/create-dirs (fs/path bazel-root o))
+                  (make-base! bazel-root (str (fs/path spaces o)) read-only?)))
+            files (fn [] (set (map str (fs/glob bazel-root "**" {:hidden true}))))
+            kept (set (remove #(and own (str/starts-with? % own)) (files)))]
+        (workspace/retire! {:repo repo :workspace ws :bazel bazel :bazel-root bazel-root})
+        (props/reached! :read-only-base (and own read-only?))
+        (props/reached! :no-base (not own))
+        (props/reached! :base-outlived-its-workspace (and own (= :gone workspace)))
+        (props/reached! :symlink-to-main (= :symlink-to-main workspace))
+        (props/reached! :bazel-missing (and own (= :present workspace) (= "no-such-bazel" bazel)))
+        (seq (cond-> []
+               (not= kept (files)) (conj [:output-bases {:leaked (remove kept (files)) :lost (remove (files) kept)}])
+               (fs/exists? ws {:nofollow-links true}) (conj [:workspace-left])
+               (not (fs/exists? (str repo "/MODULE.bazel"))) (conj [:main-checkout-damaged]))))
+      (finally
+        (p/sh "chmod" "-R" "u+w" root)
+        (fs/delete-tree root)))))
+
+(deftest property-retiring-deletes-only-the-workspaces-own-output-base
+  (props/check "retire output base" 40
+               (prop/for-all [layout (gen/hash-map
+                                      :workspace (gen/elements [:present :present :symlink-to-main :gone])
+                                      :base? (gen/frequency [[3 (gen/return true)] [1 (gen/return false)]])
+                                      :read-only? gen/boolean
+                                      :bazel (gen/elements ["true" "false" "no-such-bazel" "no-such-bazel"])
+                                      :others (gen/set (gen/elements ["T1-2" "T1-11" "T1" "t1-1" "install" "cache"])))]
+                 (nil? (retire-problems layout)))
+               :explain retire-problems
+               :fast 40
+               :reach #{:read-only-base :no-base :base-outlived-its-workspace :symlink-to-main :bazel-missing}))
+
 (deftest landing-regressions-the-property-found
   (doseq [[why ops] {:stack-left-behind [[:commit 0 0] [:edit 0 0] [:start 0 0] [:commit 46 0] [:land 16 0] [:land 0 0]]
                      :checkout-left-the-persons-commit [[:commit 0 0] [:person-edit 0 0] [:start 0 0] [:commit 46 0] [:land 0 0] [:person-commit 0 0] [:land 0 0]]
