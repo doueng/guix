@@ -97,6 +97,14 @@ build:split --config=llvm-codegen
 build:split --@rules_zig//zig/settings:bc_splitter=//tools/zig/bc_split:bc_split
 build:split --@rules_zig//zig/settings:split_shards=8
 
+# Use the stripped libLLVM-free Zig 0.17.1 SDK (~20 MB binary, content-hashed __anon globals) + split hermetic-llvm!
+build:zig-nollvm --config=llvm-codegen
+build:zig-nollvm --@rules_zig//zig/settings:bootstrapped=true
+build:zig-nollvm --@rules_zig//zig/settings:use_standalone_translate_c=true
+build:split-nollvm --config=split
+build:split-nollvm --@rules_zig//zig/settings:bootstrapped=true
+build:split-nollvm --@rules_zig//zig/settings:use_standalone_translate_c=true
+
 # Incremental warm Zig worker (rules_zig#759) + split parallel Clang codegen!
 build:incremental-split --config=split
 build:incremental-split --@rules_zig//zig/settings:incremental=true

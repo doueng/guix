@@ -2,6 +2,7 @@
 
 def _unsplit_tool_transition_impl(_settings, _attr):
     return {
+        "@rules_zig//zig/settings:bootstrapped": False,
         "@rules_zig//zig/settings:bc_splitter": "@rules_zig//zig/settings:no_bc_splitter",
         "@rules_zig//zig/settings:split_shards": 1,
         "@rules_zig//zig/settings:mode": "release_fast",
@@ -9,12 +10,14 @@ def _unsplit_tool_transition_impl(_settings, _attr):
         "@rules_zig//zig/settings:use_cc_toolchain_codegen": False,
         "@rules_zig//zig/settings:host_use_cc_toolchain_codegen": False,
         "@rules_zig//zig/settings:shared_compiler_rt": "@rules_zig//zig/settings:no_shared_compiler_rt",
+        "@rules_zig//zig/settings:use_standalone_translate_c": False,
     }
 
 _unsplit_tool_transition = transition(
     implementation = _unsplit_tool_transition_impl,
     inputs = [],
     outputs = [
+        "@rules_zig//zig/settings:bootstrapped",
         "@rules_zig//zig/settings:bc_splitter",
         "@rules_zig//zig/settings:split_shards",
         "@rules_zig//zig/settings:mode",
@@ -22,6 +25,7 @@ _unsplit_tool_transition = transition(
         "@rules_zig//zig/settings:use_cc_toolchain_codegen",
         "@rules_zig//zig/settings:host_use_cc_toolchain_codegen",
         "@rules_zig//zig/settings:shared_compiler_rt",
+        "@rules_zig//zig/settings:use_standalone_translate_c",
     ],
 )
 

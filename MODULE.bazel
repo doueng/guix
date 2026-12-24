@@ -39,6 +39,11 @@ zig.toolchain(
 )
 use_repo(zig, "zig_toolchains")
 
+# Stripped libLLVM-free Zig 0.17.1 SDK (active under --@rules_zig//zig/settings:bootstrapped=true / --config=zig-nollvm).
+register_toolchains(
+    "//tools/zig/nollvm:zig_nollvm_toolchain",
+    "//tools/zig/nollvm:translate_c_toolchain",
+)
 register_toolchains("@zig_toolchains//:all")
 
 # rules_zig ships ZLS 0.17.0 with the absolute-path fix Zig 0.17.1 needs; `zls_completion` targets run it.
@@ -60,6 +65,19 @@ http_archive(
     sha256 = "0e9483900e92cd5de8fd48d16bf9200145a61f7fd5be542a5ac81d8a9516eb9c",
     strip_prefix = "sqlite-autoconf-3530400",
     urls = ["https://sqlite.org/2026/sqlite-autoconf-3530400.tar.gz"],
+)
+
+http_archive(
+    name = "zig_src_0_17_1",
+    build_file = "//tools/zig/nollvm:zig_src.BUILD",
+    patch_args = ["-p1"],
+    patches = [
+        "//tools/zig/nollvm:zig_content_hash_anon.patch",
+        "//tools/zig/nollvm:zig_smp_allocator.patch",
+    ],
+    sha256 = "1e89bf06610b769a8c77676c6c8d54b093a0db60f4891f2f91014829012f0e24",
+    strip_prefix = "zig-0.17.1",
+    urls = ["https://ziglang.org/download/0.17.1/zig-0.17.1.tar.xz"],
 )
 
 # Immutable /gnu/store host tools pinned in guix-tools.lock.json (snabb, quint, apalache, z3, glslang, wayland, mesa).

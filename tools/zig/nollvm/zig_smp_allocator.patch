@@ -1,0 +1,11 @@
+--- a/src/main.zig
++++ b/src/main.zig
+@@ -169,8 +169,6 @@
+         safe_allocator.allocator()
+     else if (native_os == .wasi)
+         std.heap.wasm_allocator
+-    else if (builtin.link_libc)
+-        std.heap.c_allocator
+     else
+         std.heap.smp_allocator;
+     defer if (use_safe_allocator) {

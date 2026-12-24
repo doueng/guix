@@ -1,0 +1,74 @@
+load("@rules_zig//zig:defs.bzl", "zig_binary")
+load("@rules_zig//zig:toolchain.bzl", "zig_toolchain")
+load("@rules_zig//zig/translate-c:toolchain.bzl", "translate_c_toolchain")
+load("//tools/zig/bc_split:defs.bzl", "unsplit_zig_tool")
+load(":defs.bzl", "zig_bootstrap_translate_c", "zig_nollvm_binary", "zig_stripped_lib")
+
+package(default_visibility = ["//visibility:public"])
+
+# Stripped Zig 0.17.1 compiler built with have_llvm = false (zero libLLVM/libclang/lld)
+# plus our content-hashed __anon_<blake3> patch, compiled via 16-shard bc_split + hermetic-llvm!
+zig_nollvm_binary(
+    name = "zig_nollvm",
+    actual = "@zig_src_0_17_1//:zig_nollvm_raw",
+)
+
+zig_stripped_lib(
+    name = "zig_nollvm_lib",
+    srcs = ["@zig_src_0_17_1//:stripped_lib_srcs"],
+)
+
+zig_toolchain(
+    name = "zig_nollvm_toolchain_impl",
+    zig_cache = "/tmp/zig-cache",
+    zig_exe = ":zig_nollvm",
+    zig_h = "@zig_src_0_17_1//:lib/zig.h",
+    zig_lib = ":zig_nollvm_lib",
+    zig_version = "0.17.1",
+)
+
+toolchain(
+    name = "zig_nollvm_toolchain",
+    exec_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
+    target_settings = [
+        "@rules_zig//zig/config/bootstrapped:bootstrap_enabled",
+    ],
+    toolchain = ":zig_nollvm_toolchain_impl",
+    toolchain_type = "@rules_zig//zig:toolchain_type",
+)
+
+zig_binary(
+    name = "translate_c_shim_raw",
+    main = "translate_c_shim.zig",
+)
+
+unsplit_zig_tool(
+    name = "translate_c_shim",
+    actual = ":translate_c_shim_raw",
+)
+
+zig_bootstrap_translate_c(
+    name = "bootstrap_translate_c",
+    shim = ":translate_c_shim",
+)
+
+translate_c_toolchain(
+    name = "translate_c_toolchain_impl",
+    translate_c = ":bootstrap_translate_c",
+)
+
+toolchain(
+    name = "translate_c_toolchain",
+    exec_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
+    target_settings = [
+        "@rules_zig//zig/config/use_standalone_translate_c:enabled",
+    ],
+    toolchain = ":translate_c_toolchain_impl",
+    toolchain_type = "@rules_zig//zig/translate-c:toolchain_type",
+)

@@ -1,0 +1,32 @@
+--- a/src/codegen/llvm.zig
++++ b/src/codegen/llvm.zig
+@@ -3882,11 +3882,28 @@
+         const llvm_name = try o.builder.strtabStringFmt("__anon_{d}", .{@backingInt(uav_val)});
+         const llvm_variable = try o.builder.addVariable(llvm_name, .void, llvm_addrspace);
+         gop.value_ptr.* = llvm_variable;
+-        try llvm_variable.setInitializer(try o.lowerValue(uav_val, .in_memory), &o.builder);
++        const init_val = try o.lowerValue(uav_val, .in_memory);
++        try llvm_variable.setInitializer(init_val, &o.builder);
+         llvm_variable.setMutability(.constant, &o.builder);
+         llvm_variable.setAlignment(@"align", &o.builder);
+         const llvm_global = llvm_variable.ptrConst(&o.builder).global;
+         llvm_global.setLinkage(if (o.builder.strip) .private else .internal, &o.builder);
+         llvm_global.setUnnamedAddr(.unnamed_addr, &o.builder);
++        {
++            var hash_buf: [256]u8 = undefined;
++            var hw: std.Io.Writer.Hashing(std.crypto.hash.Blake3) = .init(&hash_buf);
++            hw.writer.print("{f}|as={d}|al={d}", .{
++                init_val.fmt(&o.builder, .{}),
++                @backingInt(llvm_addrspace),
++                @"align".toByteUnits() orelse 0,
++            }) catch {};
++            hw.writer.flush() catch {};
++            var digest: [32]u8 = undefined;
++            hw.hasher.final(&digest);
++            const hashed_name = try o.builder.strtabStringFmt("__anon_{x}", .{digest[0..8]});
++            if (!o.builder.globals.contains(hashed_name)) {
++                try llvm_global.rename(hashed_name, &o.builder);
++            }
++        }
+         return llvm_global.toConst();
+     }
