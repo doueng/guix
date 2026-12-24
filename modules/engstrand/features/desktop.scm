@@ -7,16 +7,19 @@
   #:use-module (engstrand packages bluetui)
   #:use-module (engstrand packages eko)
   #:use-module (engstrand packages assets)
+  #:use-module (engstrand packages fonts)
   #:use-module (engstrand packages segel)
   #:use-module (engstrand packages slurp)
   #:use-module (gnu home services)
   #:use-module (gnu home services desktop)
+  #:use-module (gnu home services fontutils)
   #:use-module (gnu home services shepherd)
   #:use-module (gnu home services xdg)
   #:use-module (gnu packages)
   #:use-module (guix gexp)
   #:use-module (gnu services)
   #:use-module (gnu services desktop)
+  #:use-module (sxml simple)
   #:export (feature-familiar-desktop))
 
 (define %desktop-home-packages
@@ -38,17 +41,15 @@
 (define %desktop-system-packages
   (cons* segel
          slurp/quiet-hover
-         (map specification->package
-             '("bluez"
-               "sway"
-               "polkit-gnome"
-               "grim"
-               "libnotify"
-               ;; Fonts go in the system profile: flatpak Chrome sees only these.
-               "font-dejavu"
-               "font-jetbrains-mono"
-               "font-google-noto-emoji"
-               "adwaita-icon-theme"))))
+         ;; Fonts go in the system profile: flatpak Chrome sees only these.
+         (append %desktop-fonts
+                 (map specification->package
+                      '("bluez"
+                        "sway"
+                        "polkit-gnome"
+                        "grim"
+                        "libnotify"
+                        "adwaita-icon-theme")))))
 
 ;; Full path: reconfigure evaluates this as root, so $HOME would not be the user's.
 ;; Hand-written because xdg-desktop-entry would spell MimeType as Mimetype.
@@ -125,6 +126,15 @@ MimeType=text/markdown;text/x-markdown;
            "Record the Wayland clipboard history with cliphist."
            #:respawn-delay 5))))
 
+;; The home service takes SXML or directories, not a file, so splice the rules
+;; in from the file Chrome's copy also comes from.
+(define %fontconfig-service
+  (simple-service 'familiar-fontconfig home-fontconfig-service-type
+    (cdr (assq 'fontconfig
+               (cdr (call-with-input-file
+                        (string-append %repo-dir "/desktop/build/home/fonts.conf")
+                      (lambda (port) (xml->sxml port #:trim-whitespace? #t))))))))
+
 ;; Flatpak Chrome sandbox cannot read /gnu/store symlinks, so copy fonts.conf.
 (define %chrome-fontconfig-service
   (simple-service 'familiar-chrome-fontconfig home-activation-service-type
@@ -137,7 +147,7 @@ MimeType=text/markdown;text/x-markdown;
                         acc
                         (loop (dirname d) (cons d acc)))))
         (when (file-exists? file) (delete-file file))
-        (copy-file #$(package-asset "desktop/build/home/chrome-fonts.conf") file)
+        (copy-file #$(package-asset "desktop/build/home/fonts.conf") file)
         (chmod file #o644))))
 
 (define (feature-familiar-desktop)
@@ -158,6 +168,7 @@ MimeType=text/markdown;text/x-markdown;
                           %home-user-dirs-service
                           %clipboard-history-service
                           %ane-d-service
+                          %fontconfig-service
                           %chrome-fontconfig-service)
                     (if (beatdrop?)
                         (list (service home-beatdropd-pw-service-type))

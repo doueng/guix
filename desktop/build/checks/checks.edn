@@ -50,9 +50,9 @@
            "modules/engstrand/asahi/{home-sound,beatdrop,sound,video}.scm"
            "modules/engstrand/config.scm" "desktop/home.scm" "channels.scm" "checkouts.lock" "pins.lock"]
    :slow ["make build NAME=home"]}
-  {:name "chrome fonts"
-   :paths ["desktop/build/home/chrome-fonts.conf" "desktop/build/home/chrome-fonts-test.bb"]
-   :checks ["snabb desktop/build/home/chrome-fonts-test.bb"]}
+  {:name "fonts"
+   :paths ["desktop/build/home/fonts.conf" "desktop/build/home/fonts-test.bb" "modules/engstrand/packages/fonts.scm"]
+   :checks ["snabb desktop/build/home/fonts-test.bb"]}
   {:name "nmtui theme"
    :paths ["modules/engstrand/features/dotfiles.scm" "desktop/build/home/newt-colors-test.bb"]
    :checks ["snabb desktop/build/home/newt-colors-test.bb"]

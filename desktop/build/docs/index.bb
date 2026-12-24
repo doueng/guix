@@ -94,7 +94,7 @@
      "<link rel=\"stylesheet\" href=\"assets/tufte-fonts.css\">\n"
      "<style>\n"
      ":root{--ink:#33302e;--soft:#66605c;--rule:#ccc1b7;--faint:#e6d9ce;--link:#0d7680;--paper:#fff1e5;\n"
-     " --serif:'Source Serif 4',Georgia,'Noto Serif','DejaVu Serif',serif;\n"
+     " --serif:'Source Serif 4',Georgia,'Noto Serif',serif;\n"
      " --display:'Newsreader Display','Source Serif 4',Georgia,serif;\n"
      " --mono:'JetBrains Mono',Consolas,Menlo,'Liberation Mono',monospace}\n"
      "*{box-sizing:border-box}\n"

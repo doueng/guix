@@ -1,5 +1,5 @@
 :root{--paper:#fff1e5;--ink:#33302e;--soft:#66605c;--rule:#ccc1b7;--faint:#f2dfce;--teal:#0d7680;--claret:#990f3d;
- --serif:Georgia,'Source Serif 4','Noto Serif','DejaVu Serif',serif;--sans:-apple-system,system-ui,'Helvetica Neue',Arial,sans-serif}
+ --serif:Georgia,'Source Serif 4','Noto Serif',serif;--sans:-apple-system,system-ui,'Helvetica Neue',Arial,sans-serif}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.4 var(--serif)}

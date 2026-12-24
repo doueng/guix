@@ -806,7 +806,6 @@ SEGEL_E2E_TOOLS = [
             "SEGEL_EMOJI_FONT": GUIX_PATHS["font_noto_emoji"] + "/NotoColorEmoji.ttf",
             "SEGEL_FONT": GUIX_PATHS["font_jetbrains_mono"] + "/JetBrainsMono-Regular.ttf",
             "SEGEL_FONT_BOLD": GUIX_PATHS["font_jetbrains_mono"] + "/JetBrainsMono-Bold.ttf",
-            "SEGEL_FONT_PROSE": GUIX_PATHS["font_dejavu"] + "/DejaVuSans.ttf",
         },
         tags = ["e2e", "exclusive"],
         timeout = "long",

@@ -26,7 +26,6 @@
   "dbus_daemon": "/gnu/store/wkpgp4m152wy15maf25s3iggfc4d153c-dbus-1.16.2/bin/dbus-daemon",
   "notify_send": "/gnu/store/986sz3ncwd7qwja0lygxx5v3l9y7rh2y-libnotify-0.8.8/bin/notify-send",
   "xkbcommon_prefix": "/gnu/store/d2j7lw344269hil8dffwmglakrihlzy5-libxkbcommon-1.13.1",
-  "font_dejavu": "/gnu/store/dqsfr6irdccj6xq700z5jhwj08fjn174-font-dejavu-2.37/share/fonts/truetype",
   "font_jetbrains_mono": "/gnu/store/a2dkgyx5h234ccj0dadnk1i9n87vkwdj-font-jetbrains-mono-2.304/share/fonts/truetype",
   "font_noto_emoji": "/gnu/store/6y9knril5q7sijn7pyybf8n95n7l1155-font-google-noto-emoji-2.051/share/fonts/truetype",
   "getent": "/gnu/store/0mcy4zq0dhdfawn7ffmf4pw31px47hmk-glibc-2.41/bin/getent"

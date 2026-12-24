@@ -76,7 +76,6 @@
        "dbus_daemon" (or (store-bin profile "dbus-daemon" #"-dbus-\d" "dbus-daemon") (get prev "dbus_daemon"))
        "notify_send" (or (store-bin profile "notify-send" #"-libnotify-\d" "notify-send") (get prev "notify_send"))
        "xkbcommon_prefix" (or (store-prefix #"-libxkbcommon-\d") (get prev "xkbcommon_prefix"))
-       "font_dejavu" (or (store-dir #"-font-dejavu-\d" "share/fonts/truetype") (get prev "font_dejavu"))
        "font_jetbrains_mono" (or (store-dir #"-font-jetbrains-mono-\d" "share/fonts/truetype") (get prev "font_jetbrains_mono"))
        "font_noto_emoji" (or (store-dir #"-font-google-noto-emoji-\d" "share/fonts/truetype") (get prev "font_noto_emoji"))
        "getent" (or (store-bin profile "getent" #"-glibc-\d" "getent") (get prev "getent"))}]

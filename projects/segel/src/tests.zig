@@ -3864,14 +3864,17 @@ test "font fallback scan finds a face for a glyph the primary font lacks in syml
     const paths = @import("paths.zig");
     // Guix profiles expose fonts only as symlinks into /gnu/store; the scanner must follow them.
     const dir = paths.system_fonts_truetype;
-    const probe = paths.system_fonts_truetype ++ "/DejaVuSansMono.ttf";
-    const pf = scan.loadFontFile(probe) orelse return; // host without DejaVu: nothing to check
-    defer scan.destroy(pf);
-    if (!pf.hasChar(0x25D0)) return;
     // U+25D0 ◐ is varv's working spinner; JetBrains Mono has no glyph for it.
-    const f = scan.findFontInDirs(&.{dir}, 0x25D0, false) orelse return error.TestUnexpectedResult;
-    defer scan.destroy(f);
-    try std.testing.expect(f.hasChar(0x25D0));
+    const probes = .{ .{ "/JetBrainsMono-Regular.ttf", 'A' }, .{ "/JuliaMono-Regular.ttf", 0x25D0 } };
+    inline for (probes) |p| {
+        if (scan.loadFontFile(dir ++ p[0])) |pf| {
+            defer scan.destroy(pf);
+            try std.testing.expect(pf.hasChar(p[1]));
+            const f = scan.findFontInDirs(&.{dir}, p[1], false) orelse return error.TestUnexpectedResult;
+            defer scan.destroy(f);
+            try std.testing.expect(f.hasChar(p[1]));
+        }
+    }
 }
 
 test "Pure Zig/Malm TrueType rasterizer, GSUB emoji shaper, and CBDT PNG colour strikes" {

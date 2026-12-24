@@ -257,7 +257,7 @@
   ["modules/engstrand/features/**" "modules/engstrand/packages/**"
    "modules/engstrand/asahi/{home-sound,beatdrop,sound,video}.scm"
    "modules/engstrand/config.scm"
-   "desktop/build/home/chrome-fonts.conf"
+   "desktop/build/home/fonts.conf"
    "desktop/build/{beatdrop/pw,obs-sampler}/**"
    "desktop/home.scm" "channels.scm" "checkouts.lock" "pins.lock"])
 

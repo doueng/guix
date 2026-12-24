@@ -9,6 +9,7 @@
   #:use-module (engstrand packages assets)
   #:use-module (engstrand packages bazel)
   #:use-module (engstrand packages fd)
+  #:use-module (engstrand packages fonts)
   #:use-module (engstrand packages jujutsu)
   #:use-module (engstrand packages quint)
   #:use-module (engstrand packages snabb)
@@ -19,7 +20,6 @@
   #:use-module (gnu packages base)
   #:use-module (gnu packages bash)
   #:use-module (gnu packages curl)
-  #:use-module ((gnu packages fonts) #:select (font-dejavu font-google-noto-emoji font-jetbrains-mono))
   #:use-module (gnu packages freedesktop)
   #:use-module (gnu packages gl)
   #:use-module ((gnu packages glib) #:select (dbus))
@@ -276,8 +276,7 @@ public SSH on port 22 for initial deploy before Tailscale is up."
                        ;; the store, where the hourly guix gc would take them).
                        dbus grim libjpeg-turbo libnotify libxkbcommon pipewire slurp
                        wireplumber wtype
-                       font-dejavu font-google-noto-emoji font-jetbrains-mono
-                       (operating-system-packages base)))
+                       (append %desktop-fonts (operating-system-packages base))))
       (services
        (cons* (tailscale-service #:port %tailscale-port #:firewall-mode #f)
               %tailscale-ssh-service
