@@ -42,26 +42,48 @@
 (defn- line-count [f]
   (if (fs/exists? f) (count (remove str/blank? (str/split-lines (slurp f)))) 0))
 
+(def ^:private all-cache
+  "Parsed vents by DIR, valid while vents.jsonl and vent-status.jsonl keep
+  their size and modification time."
+  (atom {}))
+
+(defn- file-stamp [f]
+  (let [file (fs/file f)]
+    (when (.exists file) [(.length file) (.lastModified file)])))
+
 (defn all
   "Every vent under DIR, oldest first, each with its :id and :status, and the
   :by, :of, :link, :note, :closed-at and :closed-by of its latest status
   record. One reported again also has its :sightings, each {:at :from :thread
   :text}, and :count, the reports in all."
   [dir]
-  (let [records (read-jsonl (status-file dir))
-        sighting? #(= "sighting" (:event %))
-        closes (into {} (comp (remove sighting?) (map (juxt :id identity))) records)
-        sightings (group-by :id (filter sighting? records))]
-    ;; Ids count every line, so one that does not parse still keeps its number.
-    (vec (keep-indexed (fn [i line]
-                         (when-let [v (try (json/parse-string line true) (catch Exception _ nil))]
-                           (let [id (or (:id v) (str "v" (inc i)))
-                                 c (get closes id)]
-                             (cond-> (assoc v :id id :status (or (:status c) "open"))
-                               c (merge (select-keys c [:by :of :link :note]) {:closed-at (:at c) :closed-by (:from c)})
-                               (sightings id) (assoc :count (inc (count (sightings id)))
-                                                     :sightings (mapv #(dissoc % :id :event) (sightings id)))))))
-                       (let [f (log-file dir)] (if (fs/exists? f) (remove str/blank? (str/split-lines (slurp f))) []))))))
+  (let [lf (log-file dir)
+        sf (status-file dir)
+        stamp [(file-stamp lf) (file-stamp sf)]
+        hit (get @all-cache (str dir))]
+    (if (and hit (= stamp (:stamp hit)))
+      (:vents hit)
+      (let [records (read-jsonl sf)
+            sighting? #(= "sighting" (:event %))
+            closes (into {} (comp (remove sighting?) (map (juxt :id identity))) records)
+            sightings (group-by :id (filter sighting? records))
+            ;; Ids count every line, so one that does not parse still keeps its number.
+            vents (vec (keep-indexed (fn [i line]
+                                       (when-let [v (try (json/parse-string line true) (catch Exception _ nil))]
+                                         (let [id (or (:id v) (str "v" (inc i)))
+                                               c (get closes id)]
+                                           (cond-> (assoc v :id id :status (or (:status c) "open"))
+                                             c (merge (select-keys c [:by :of :link :note]) {:closed-at (:at c) :closed-by (:from c)})
+                                             (sightings id) (assoc :count (inc (count (sightings id)))
+                                                                   :sightings (mapv #(dissoc % :id :event) (sightings id)))))))
+                                     (if (fs/exists? lf) (remove str/blank? (str/split-lines (slurp lf))) [])))]
+        (swap! all-cache assoc (str dir) {:stamp stamp :vents vents})
+        vents))))
+
+(defn open-count
+  "How many vents under DIR are currently open."
+  [dir]
+  (count (filter #(= "open" (:status %)) (all dir))))
 
 (defn listing
   "The last LIMIT (default 20) vents under DIR, oldest first; with STATUS, only

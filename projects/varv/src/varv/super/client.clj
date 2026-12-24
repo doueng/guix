@@ -48,23 +48,42 @@
   []
   (format "c-%d-%04x" (System/currentTimeMillis) (rand-int 0x10000)))
 
+;; In-process controller dispatch by canonical dir path, avoiding loopback TCP
+;; and EDN serialization when the website or another caller shares the
+;; controller's JVM.
+(defonce ^:private local-handlers (atom {}))
+
+(defn register-local!
+  "Register an in-process controller HANDLE-FN and OWNER-TOKEN for DIR."
+  [dir handle-fn owner-token]
+  (swap! local-handlers assoc (str dir) {:handle handle-fn :token owner-token}))
+
+(defn unregister-local!
+  "Remove any in-process controller dispatch for DIR."
+  [dir]
+  (swap! local-handlers dissoc (str dir)))
+
 (defn call!
   "Send REQUEST {:command :args :id :token} to the controller under DIR and
   return its response map, {:ok ...} or {:error ...}. The token defaults to
-  VARV_SUPER_TOKEN, else the owner's in <dir>/token; the id to a fresh one."
+  VARV_SUPER_TOKEN, else the owner's in <dir>/token; the id to a fresh one.
+  Uses direct in-process dispatch when DIR is served by this process."
   ([request] (call! (super-dir) request))
   ([dir {:keys [token id] :as request}]
-   (let [port-file (fs/path dir "port")
-         _ (when-not (fs/exists? port-file) (throw (ex-info "varv super is not running" {:dir dir :error :down})))
-         port (parse-long (str/trim (slurp (str port-file))))
-         token (or token (sysenv/getenv "VARV_SUPER_TOKEN") (str/trim (slurp (str (fs/path dir "token")))))]
-     (with-open [sock (Socket. "127.0.0.1" (int port))
-                 out (io/writer (.getOutputStream sock))
-                 in (io/reader (.getInputStream sock))]
-       (.write out (pr-str (assoc request :token token :id (or id (new-id)))))
-       (.write out "\n")
-       (.flush out)
-       (edn/read-string (.readLine in))))))
+   (if-let [{:keys [handle] owner-token :token} (get @local-handlers (str dir))]
+     (let [tok (or token (sysenv/getenv "VARV_SUPER_TOKEN") owner-token)]
+       (handle (assoc request :token tok :id (or id (new-id)))))
+     (let [port-file (fs/path dir "port")
+           _ (when-not (fs/exists? port-file) (throw (ex-info "varv super is not running" {:dir dir :error :down})))
+           port (parse-long (str/trim (slurp (str port-file))))
+           token (or token (sysenv/getenv "VARV_SUPER_TOKEN") (str/trim (slurp (str (fs/path dir "token")))))]
+       (with-open [sock (Socket. "127.0.0.1" (int port))
+                   out (io/writer (.getOutputStream sock))
+                   in (io/reader (.getInputStream sock))]
+         (.write out (pr-str (assoc request :token token :id (or id (new-id)))))
+         (.write out "\n")
+         (.flush out)
+         (edn/read-string (.readLine in)))))))
 
 (defn machine-line
   "One line for `varv super list` from the last health pass's MACHINE report:

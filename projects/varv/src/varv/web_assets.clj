@@ -62,11 +62,29 @@
     (.readAllBytes in)))
 
 (def boot-script
-  "The inline script that asks for the inbox while Scittle loads, so the
-  first view does not wait for the app to be evaluated before it asks, and
-  starts the service worker that keeps the shell for the next open."
-  (str "window.varvInbox = fetch('/api/super/threads').then(r => r.text().then(t => ({ok: r.ok, status: r.status, statusText: r.statusText, text: t})));"
-       "if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});"))
+  "The inline script that paints the cached inbox before Scittle finishes
+  loading, asks for the compact inbox immediately (matching the saved filter),
+  and starts the service worker that keeps the shell for the next open."
+  (str "try{"
+       "var f=localStorage.getItem('inbox-filter')||'all';"
+       "var q='compact=1&limit=60'+(f==='archived'?'&archived=1':'&archived=0');"
+       "window.varvInbox=fetch('/api/super/threads?'+q).then(function(r){return r.text().then(function(t){return{ok:r.ok,status:r.status,statusText:r.statusText,text:t};});});"
+       "if(!location.hash||location.hash==='#inbox'){"
+       "var raw=localStorage.getItem('varv-inbox');"
+       "if(raw){var d=JSON.parse(raw),app=document.getElementById('app');"
+       "if(d&&d.sections&&app){"
+       "var g={'on-you':'●','working':'◐','stuck':'✖','done':'✓','archived':'▪','quiet':'·'};"
+       "var esc=function(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;');};"
+       "var h='<div class=\"frame docked\"><div class=\"app\"><section class=\"list\"><header class=\"lh\"><h1>varv</h1><span class=\"live off\">syncing</span></header>';"
+       "var ny=(d['needs-you']||[]);"
+       "if((f==='all'||f==='you')&&ny.length){h+='<div class=\"needs-you\">';for(var i=0;i<ny.length&&i<20;i++){var it=ny[i];if(it.kind!=='followup')h+='<a class=\"row\" href=\"#'+esc(it.thread)+'\"><span class=\"g on-you\">●</span><span class=\"id\">'+esc(it.thread)+'</span><span class=\"t\">'+esc(it.text)+'</span></a>';}h+='</div>';}"
+       "var secs=d.sections||[],n=0;"
+       "for(var si=0;si<secs.length&&n<30;si++){var s=secs[si];if(f==='archived'?s.section!=='archived':(s.section==='archived'||s.section==='stopped'||s.section==='waiting'||s.section==='followups'))continue;var ts=s.threads||[];for(var ti=0;ti<ts.length&&n<30;ti++,n++){var t=ts[ti];h+='<a class=\"row'+(t.unread?' unread':'')+'\" href=\"#'+esc(t.id)+'\"><span class=\"g '+esc(t.status)+'\">'+(g[t.status]||'·')+'</span><span class=\"id\">'+esc(t.id)+'</span><span class=\"t\">'+esc(t.title)+'</span></a>';}}"
+       "h+='</section></div></div>';app.innerHTML=h;}"
+       "}"
+       "}"
+       "}catch(e){window.varvInbox=window.varvInbox||fetch('/api/super/threads?compact=1&limit=60&archived=0').then(function(r){return r.text().then(function(t){return{ok:r.ok,status:r.status,statusText:r.statusText,text:t};});});}"
+       "if('serviceWorker'in navigator)navigator.serviceWorker.register('/sw.js').catch(function(){});"))
 
 (defn script-hash
   "The CSP source that lets the inline script TEXT run."
@@ -102,7 +120,7 @@
 (defn accepts-gzip? [{:keys [headers]}]
   (boolean (re-find #"\bgzip\b" (str (get headers "accept-encoding")))))
 
-(defn- not-modified? [{:keys [headers]} etag]
+(defn not-modified? [{:keys [headers]} etag]
   (when-let [held (get headers "if-none-match")]
     (some #{etag "*"} (map str/trim (str/split held #",")))))
 
@@ -130,9 +148,9 @@
 (defn compress
   "RESPONSE to REQUEST with a string body given an ETag, answered 304 when
   the phone holds it, and gzipped when it is large and the phone accepts that.
-  Any other response is left as it is."
+  Any other response (or one that already carries an ETag) is left as it is."
   [request {:keys [status body headers] :as response}]
-  (if-not (and (= 200 status) (string? body) (not (get headers "Content-Encoding")))
+  (if-not (and (= 200 status) (string? body) (not (get headers "Content-Encoding")) (not (get headers "ETag")))
     response
     (let [bytes (.getBytes ^String body "UTF-8")
           etag (str "\"" (hex (sha256 bytes) 16) "\"")

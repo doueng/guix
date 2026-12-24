@@ -516,11 +516,29 @@
       :machine @(:machine c)
       :sections (let [now ((:now c))
                       sections (model/sections st now)
-                      {held :sections fresh :fresh} (when (:shown args) (model/hold (:shown args) sections))]
-                  {:sections (sections-with-final c st (or held sections) (:final args)) :badge (model/badge sections) :machine @(:machine c)
-                   :needs-you (model/needs-you sections)
-                   :backlog (model/backlog-followups st now)
-                   :order (model/order sections) :fresh (or fresh 0) :router (model/router-view st)})
+                      {held :sections fresh :fresh} (when (:shown args) (model/hold (:shown args) sections))
+                      base (or held sections)
+                      lim (:limit args)
+                      inc-arch? (not (false? (:include-archived args)))
+                      compact? (boolean (:compact args))
+                      trimmed (if (or lim (not inc-arch?))
+                                (vec (for [{:keys [section threads] :as s} base]
+                                       (cond
+                                         (and (= :archived section) (not inc-arch?))
+                                         (assoc s :threads [] :total (count threads) :more (pos? (count threads)))
+                                         (and lim (#{:quiet :archived} section) (> (count threads) lim))
+                                         (assoc s :threads (subvec threads 0 lim) :total (count threads) :more true)
+                                         :else
+                                         (assoc s :total (count threads) :more false))))
+                                base)]
+                  (cond-> {:sections (sections-with-final c st trimmed (:final args))
+                           :badge (model/badge sections)
+                           :needs-you (model/needs-you sections)
+                           :backlog (model/backlog-followups st now)
+                           :fresh (or fresh 0)
+                           :router (model/router-view st)}
+                    (not compact?) (assoc :machine @(:machine c) :order (model/order sections))
+                    compact? (assoc :vents-open (vents/open-count (:dir c)))))
       ::unknown)))
 
 (declare reconcile! ensure-router! conversation-root conversation-jobs override-budget!)
@@ -1478,6 +1496,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
         now-inst-fn #(java.time.Instant/ofEpochMilli (long (now)))
         db (or db (store/open (str (fs/path dir "super.db"))
                               (merge {:now-inst now-inst-fn} store-opts)))
+        initial-state (store/replay db)
         c {:dir dir :conversations (or conversations (conversation/base))
            :launch (merge workspace/impl
                           {:wf-start! wf-start! :wf-close! wf-close! :wf-status wf-status :open! open! :release! release!
@@ -1491,14 +1510,16 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
            :scan-ms scan-ms :health-ms health-ms :machine-ms machine-ms :wake (when-not single-threaded? (wake/waker))
            :boot-at (now) :launching (atom #{}) :now now :rng rng :new-id new-id :notify-views! notify-views! :http-post http-post
            :single-threaded? (boolean single-threaded?)
-           :recovery-lock (Object.) :restart-grace-ms restart-grace-ms :last-health (atom 0) :last-compact (atom 0) :wf-root wf-root
-           :db db :state (atom (store/replay db)) :server nil :lock channel :stopped (atom false) :dispatcher (atom nil)
+           :recovery-lock (Object.) :restart-grace-ms restart-grace-ms
+           :last-health (atom (if (or manage-router (seq (:workers initial-state))) 0 (now)))
+           :last-compact (atom 0) :wf-root wf-root
+           :db db :state (atom initial-state) :server nil :lock channel :stopped (atom false) :dispatcher (atom nil)
            :in-flight (atom 0) :landings (atom #{}) :skill-review skill-review :review-at (atom 0) :budget-warned (atom #{}) :budget-extra (atom {}) :mirror! mirror! :heavy-seen (atom nil) :manage-router manage-router :router-tried (atom 0) :router-idle-since (atom nil) :router-idle-ms router-idle-ms :web (atom nil)
            :notifier (some-> notify (notify/new-notifier (fs/path dir "notifications.edn") (- (now) notify/replay-grace-ms)))}]
-    (ensure-owner-token! c)
-    (mirror-changes! c #(facts/renewal @(:state c)))
-    (some-> (:notifier c) (notify/resume! @(:state c) (now)))
-    c))
+    (let [owner-tok (ensure-owner-token! c)]
+      (mirror-changes! c #(facts/renewal @(:state c)))
+      (some-> (:notifier c) (notify/resume! @(:state c) (now)))
+      (assoc c :owner-token owner-tok))))
 
 (defn start!
   "Open the store under DIR, listen on a loopback port written to <dir>/port,
@@ -1513,6 +1534,12 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
         server (ServerSocket. 0 50 (InetAddress/getByName "127.0.0.1"))
         c (assoc c :server server)]
     (spit (str (fs/path dir "port")) (str (.getLocalPort server)))
+    (client/register-local! dir
+                            (fn [req]
+                              (swap! (:in-flight c) inc)
+                              (try (handle c req)
+                                   (finally (swap! (:in-flight c) dec))))
+                            (:owner-token c))
     (doto (Thread. #(while (not @(:stopped c))
                       (try (let [sock (.accept server)]
                              (.setSoTimeout sock 10000)
@@ -1537,6 +1564,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
 
 (defn stop! [{:keys [stopped server db dir lock dispatcher in-flight web notifier wake]}]
   (reset! stopped true)
+  (client/unregister-local! dir)
   (some-> wake wake/poke!)
   (some-> notifier notify/stop!)
   (some-> web deref :stop (apply [:timeout 5000]))

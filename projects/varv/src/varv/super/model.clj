@@ -1656,10 +1656,11 @@
            :text (:title f) :item (cond-> f (followup-due? f now) (assoc :due true))}))))
 
 (defn- index
-  "STATE's Workers, asks and replies grouped by thread, and asks by Worker,
-  so a read over every thread scans each once rather than once per thread."
+  "STATE's Workers (newest first per thread), asks and replies grouped by
+  thread, and asks by Worker, so a read over every thread scans each once
+  rather than once per thread."
   [state]
-  {:workers (group-by :thread (vals (:workers state)))
+  {:workers (group-by :thread (sort-by (comp - id-order :id) (vals (:workers state))))
    :asks (group-by :thread (vals (:asks state)))
    :replies (group-by :thread (vals (:replies state)))
    :followups (group-by :thread (vals (:followups state)))
@@ -1673,7 +1674,7 @@
 
 (defn- execution-in [state ix thread]
   (let [t (get-in state [:threads thread])
-        w (->> (get-in ix [:workers thread]) (sort-by (comp id-order :id)) last)
+        w (first (get-in ix [:workers thread]))
         e (get execution-of (shown-state-in (get-in ix [:worker-asks (:id w)]) w) :none)]
     (if (and (:resolved-at t) (not (#{:queued :starting :working} (:state w)))) :none e)))
 
@@ -1758,6 +1759,20 @@
   [ix thread-id]
   (sort-by :seq (filter #(= :open (:state %)) (get-in ix [:asks thread-id]))))
 
+(defn- section-in-fast [state ix {:keys [id resolved-at] :as t} execution open-asks open-fus now]
+  (let [replies (get-in ix [:replies id])]
+    (cond (some :stopped open-asks) :stopped
+          (seq open-asks) :waiting
+          ;; Before archived: archiving never hides a follow-up (T495).
+          (seq open-fus) :followups
+          resolved-at :archived
+          (and (or (= :failed execution) (trouble (get-in state [:workers (:worker (get-in state [:threads id]))]))) (empty? open-asks)) :needs-attention
+          (some #(overdue % now) (get-in ix [:workers id])) :needs-attention
+          (some #(= :sent (:state %)) replies) :sent
+          (unread? t) :new
+          (#{:working :queued} execution) :working
+          :else :quiet)))
+
 (defn sections
   "Threads of STATE grouped in the doc's order, newest (highest number) first
   within a section, each with its newest open ask,
@@ -1765,22 +1780,26 @@
   ([state] (sections state (System/currentTimeMillis)))
   ([state now]
    (let [ix (index state)
-         ;; Each thread's Workers, newest first.
-         workers-of (group-by :thread (sort-by (comp - id-order :id) (vals (:workers state))))
-         rows (for [t (map #(thread-view-in state ix % now) (sort-by (comp - id-order :id) (vals (:threads state))))
-                    :let [s (section-in state ix t now)
-                          open (open-asks-in ix (:id t))
-                          ask (last open)
+         workers-of (:workers ix)
+         rows (for [t (sort-by (comp - id-order :id) (vals (:threads state)))
+                    :let [id (:id t)
+                          exec (execution-in state ix id)
+                          fus (open-followups-in ix id now)
+                          open (vec (open-asks-in ix id))
+                          s (section-in-fast state ix t exec open fus now)
+                          ask (peek open)
+                          tws (workers-of id)
                           current-w (or (get-in state [:workers (:worker t)])
-                                        (some #(when (active-states (:state %)) %) (workers-of (:id t))))]]
-                (assoc t :section s :status (status s (:execution t) (current-trouble current-w now)) :unread (unread? t) :ask ask :asks (vec open)
-                       :followups (open-followups-in ix (:id t) now)
+                                        (some #(when (active-states (:state %)) %) tws))]]
+                (assoc t :execution exec :open-followups (mapv :id fus)
+                       :section s :status (status s exec (current-trouble current-w now)) :unread (unread? t) :ask ask :asks open
+                       :followups fus
                        :line (or (:text ask)
-                                 (some->> (open-followups-in ix (:id t) now) first :title (str "follow-up: "))
+                                 (some->> (first fus) :title (str "follow-up: "))
                                  (some-> (get-in state [:workers (:worker t) :paused]) pause-line)
                                  (some-> (get-in state [:workers (:worker t)]) (#(when (trouble %) (get-in % [:health :problem]))))
-                                 (when (= :failed (:execution t)) (get-in state [:workers (peek (:history t)) :reason]))
-                                 (some #(overdue % now) (workers-of (:id t)))
+                                 (when (= :failed exec) (get-in state [:workers (peek (:history t)) :reason]))
+                                 (some #(overdue % now) tws)
                                  (:summary t))
                        :came-back (boolean (and (:resolved-at t) (> (:milestone-seq t) (:resolved-at t))))
                        :model (get-in state [:workers (or (:worker t) (peek (:history t))) :model])))

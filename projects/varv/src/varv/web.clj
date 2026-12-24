@@ -243,11 +243,12 @@
 
 (defn- api [conversations super-dir {:keys [uri request-method] :as request}]
   (let [[_ id file] (re-matches #"/api/agents/([^/]+)/(?:messages|images/([^/]+))" uri)
-        live (agents conversations)
-        root (if (some #(= id (:id %)) live)
-               (conversation/dir conversations id)
-               (when (= :get request-method) (saved conversations id)))]
-    (cond (and (= uri "/api/agents") (= :get request-method)) (json-response 200 live)
+        valid-id? (boolean (and id (re-matches #"[A-Za-z0-9][\w-]*" id)))
+        root (when valid-id?
+               (let [d (conversation/dir conversations id)]
+                 (cond (inbox/agent d) d
+                       (= :get request-method) (saved conversations id))))]
+    (cond (and (= uri "/api/agents") (= :get request-method)) (json-response 200 (agents conversations))
           (nil? root) (json-response 404 {:error "No such session"})
           file (if (= :get request-method) (image root file) (json-response 405 {:error "Method not allowed"}))
           (= :get request-method) (json-response 200 (page root (query request)))
@@ -335,8 +336,30 @@
   (when-let [[_ q] (re-find #"(?:^|&)shown=([^&]*)" (str query-string))]
     (vec (for [[_ k v] (re-seq #"(T\d+):([a-z-]+)" q)] [k (keyword v)]))))
 
-(defonce ^:private streams
-  (atom {}))
+;; Open SSE subscribers by super-dir: {dir {ch subscriber-map}}.
+(defonce ^:private streams (atom {}))
+
+;; Per-super-dir monotonic revision and cached inbox responses:
+;; {dir {:rev long :entries {opts-key {:rev :at :data :json :bytes :gzip :etag}} :coalescing bool}}.
+(defonce ^:private dir-cache (atom {}))
+
+(def ^:private cache-ttl-ms
+  "Maximum age of a cached inbox snapshot without a commit (for time-based
+  due follow-ups / overdue checks)."
+  5000)
+
+(def ^:private push-coalesce-ms
+  "Server-side micro-coalesce window for rapid commit bursts before pushing
+  deltas to streaming phones."
+  25)
+
+(defn- current-rev [dir]
+  (or (get-in @dir-cache [dir :rev]) 1))
+
+(defn- bump-rev! [dir]
+  (get-in (swap! dir-cache update dir
+                 (fn [m] (assoc (or m {}) :rev (inc (or (:rev m) 1)) :entries {})))
+          [dir :rev]))
 
 (defonce ^:private stream-opened
   ;; One waker per thread serving streams, each poked when a page opens a
@@ -348,15 +371,186 @@
   3600000)
 
 (def ^:private ping-ms
-  "How often the stream pings: often enough that the page, which hears the
-  pings, takes a stream quiet for 40 s as dead (app.cljs quiet-ms)."
-  15000)
+  "How often the stream pings: often enough that Tailscale keeps the HTTP/2
+  stream warm and the phone detects a silent drop in 15 s (app.cljs quiet-ms)."
+  6000)
 
 (defn- broadcast!
   "Send MESSAGE to every page streaming the controller under DIR."
   [dir message]
-  (doseq [ch (get @streams dir)]
+  (doseq [ch (keys (get @streams dir))]
     (server/send! ch message false)))
+
+(defn- broadcast-legacy!
+  "Send MESSAGE to every legacy (non-push) subscriber streaming DIR."
+  [dir message]
+  (doseq [[ch {:keys [push?]}] (get @streams dir) :when (not push?)]
+    (server/send! ch message false)))
+
+(defn- parse-inbox-opts
+  "Parse query parameters for /api/super/threads and /api/super/stream."
+  [q]
+  (let [lim (when-let [s (:limit q)]
+              (when (re-matches #"\d{1,5}" s)
+                (max 1 (min 10000 (parse-long s)))))]
+    {:limit lim
+     :archived? (not= "0" (:archived q))
+     :compact? (= "1" (:compact q))}))
+
+(defn- fetch-inbox-entry
+  "Compute and cache the light-list inbox snapshot for DIR and OPTS
+  {:limit :archived? :compact?}. Returns {:rev :at :data :json :bytes :gzip :etag}
+  or throws/returns error map via super/call!."
+  [dir {:keys [limit archived? compact?] :as opts}]
+  (let [rev (current-rev dir)
+        now (System/currentTimeMillis)
+        k [limit archived? compact?]
+        hit (get-in @dir-cache [dir :entries k])]
+    (if (and hit (= rev (:rev hit)) (< (- now (:at hit)) cache-ttl-ms))
+      {:ok hit}
+      (let [args (cond-> {}
+                   limit (assoc :limit limit)
+                   (false? archived?) (assoc :include-archived false)
+                   compact? (assoc :compact true))
+            {:keys [ok error message data]} (super/call! dir {:command :sections :args args})]
+        (if error
+          {:error error :message message :data data}
+          (let [shaped (cond-> (light-list ok)
+                         compact? (assoc :rev rev))
+                json-str (json/generate-string shaped)
+                e (assets/entry (.getBytes ^String json-str "UTF-8") "application/json")
+                cached (assoc e :rev rev :at (System/currentTimeMillis) :data shaped :json json-str)]
+            ;; Only cache if no commit landed while we were building.
+            (when (= rev (current-rev dir))
+              (swap! dir-cache assoc-in [dir :entries k] cached))
+            {:ok cached}))))))
+
+(defn- respond-cached-json
+  "Respond to REQUEST from a pre-computed cached entry {:json :bytes :gzip :etag}:
+  304 when unchanged, pre-gzipped bytes when accepted and large, else String."
+  [request {:keys [json bytes gzip etag]}]
+  (let [headers {"Cache-Control" "private, no-cache" "ETag" etag "Vary" "Accept-Encoding"}]
+    (cond (assets/not-modified? request etag)
+          {:status 304 :headers headers}
+          (and (assets/accepts-gzip? request) (>= (alength ^bytes bytes) 1400))
+          {:status 200 :headers (assoc headers "Content-Type" "application/json" "Content-Encoding" "gzip")
+           :body (java.io.ByteArrayInputStream. gzip)}
+          :else
+          {:status 200 :headers (assoc headers "Content-Type" "application/json")
+           :body json})))
+
+(defn- rows-by-id [inbox]
+  (into {} (for [{:keys [threads]} (:sections inbox) t threads] [(:id t) t])))
+
+(defn- sections-shape [inbox]
+  (mapv (fn [{:keys [section title total more threads]}]
+          (cond-> {:section section :title title :ids (mapv :id threads)}
+            (some? total) (assoc :total total)
+            (some? more) (assoc :more more)))
+        (:sections inbox)))
+
+(defn inbox-patch
+  "Compute a compact delta from PREV inbox to CURR inbox, or nil when a full
+  snapshot is preferable (no prev or > 12 rows changed). Returns :noop when
+  nothing visible changed."
+  [prev curr]
+  (when prev
+    (let [old-rows (rows-by-id prev)
+          new-rows (rows-by-id curr)
+          upsert (into {} (for [[id row] new-rows
+                                :when (not= row (get old-rows id))]
+                            [id row]))
+          old-shape (sections-shape prev)
+          new-shape (sections-shape curr)
+          same-meta? (and (= (:badge prev) (:badge curr))
+                          (= (:vents-open prev) (:vents-open curr))
+                          (= (:router prev) (:router curr))
+                          (= (:needs-you prev) (:needs-you curr))
+                          (= (:backlog prev) (:backlog curr)))]
+      (cond (and same-meta? (empty? upsert) (= old-shape new-shape))
+            :noop
+            (<= (count upsert) 12)
+            {:base-rev (:rev prev)
+             :rev (:rev curr)
+             :badge (:badge curr)
+             :vents-open (:vents-open curr)
+             :router (:router curr)
+             :needs-you (:needs-you curr)
+             :backlog (:backlog curr)
+             :sections new-shape
+             :upsert upsert}
+            :else nil))))
+
+(defn- push-thread!
+  "Push thread detail THREAD-ID to subscriber SUB over SSE when its content changed."
+  [dir {:keys [ch last-thread-hash]} thread-id force?]
+  (try
+    (when-let [t (:ok (super/call! dir {:command :thread :args {:id thread-id :events true}}))]
+      (let [s (json/generate-string t)
+            h (hash s)]
+        (when (or force? (not= h @last-thread-hash))
+          (reset! last-thread-hash h)
+          (server/send! ch (str "event: thread\ndata: " s "\n\n") false))))
+    (catch Exception _ nil)))
+
+(defn- push-subscriber!
+  "Send the latest inbox (as synced, patch, or full inbox) to push subscriber SUB."
+  [dir {:keys [ch lock closed limit archived? thread last-rev last-inbox] :as sub} initial?]
+  (locking lock
+    (when-not @closed
+      (try
+        (let [{:keys [ok]} (fetch-inbox-entry dir {:limit limit :archived? archived? :compact? true})]
+          (when ok
+            (let [{:keys [rev data json]} ok
+                  prev @last-inbox
+                  c-rev @last-rev]
+              (cond
+                (and initial? (= c-rev rev))
+                (do (reset! last-inbox data)
+                    (server/send! ch (str "id: " rev "\nevent: synced\ndata: {\"rev\":" rev "}\n\n") false))
+
+                (not initial?)
+                (let [p (inbox-patch prev data)]
+                  (reset! last-rev rev)
+                  (reset! last-inbox data)
+                  (cond (= :noop p)
+                        nil
+                        (map? p)
+                        (server/send! ch (str "id: " rev "\nevent: patch\ndata: " (json/generate-string p) "\n\n") false)
+                        :else
+                        (server/send! ch (str "id: " rev "\nevent: inbox\ndata: " json "\n\n") false)))
+
+                :else
+                (do (reset! last-rev rev)
+                    (reset! last-inbox data)
+                    (server/send! ch (str "id: " rev "\nevent: inbox\ndata: " json "\n\n") false)))
+              (when thread
+                (push-thread! dir sub thread initial?)))))
+        (catch Exception _ nil)))))
+
+(defn- notify-stream-change!
+  "Handle a controller or vent change on DIR: bump revision, immediately notify
+  legacy clients, and coalesce rapid bursts before pushing deltas to push clients."
+  [dir]
+  (bump-rev! dir)
+  (broadcast-legacy! dir "event: changed\ndata: 1\n\n")
+  (when (some :push? (vals (get @streams dir)))
+    (let [schedule? (atom false)]
+      (swap! dir-cache update dir
+             (fn [m]
+               (if (:coalescing m)
+                 m
+                 (do (reset! schedule? true)
+                     (assoc (or m {}) :coalescing true)))))
+      (when @schedule?
+        (future
+          (try
+            (Thread/sleep push-coalesce-ms)
+            (swap! dir-cache assoc-in [dir :coalescing] false)
+            (doseq [sub (vals (get @streams dir)) :when (:push? sub)]
+              (push-subscriber! dir sub false))
+            (catch Throwable _
+              (swap! dir-cache assoc-in [dir :coalescing] false))))))))
 
 (def router-id
   "The Router's conversation, as varv.super registers and opens it."
@@ -371,27 +565,36 @@
         a (fs/file (conversation/file root :agent))]
     [(if (fs/exists? f) (fs/size f) 0) (.lastModified a) (.length a)]))
 
-(def ^:private watch-ms 700)
+(def ^:private watch-ms 150)
+
+(defn- watched-convs
+  "The conversation ids to watch for DIR: always router-id, plus any
+  conversation currently viewed by a streaming client."
+  [dir]
+  (into #{router-id} (keep :conv (vals (get @streams dir)))))
 
 (defn watch-router!
   "Tell the pages streaming the controller under SUPER-DIR, with an SSE
-  `transcript` event, each time the Router under CONVERSATIONS writes or its
-  turn starts or ends, so its view updates without polling. Only looks while
-  a page listens, and sleeps until one opens a stream. Returns a function that
-  stops it."
+  `transcript` event, each time the Router (or a client's watched session)
+  under CONVERSATIONS writes or its turn starts or ends, so its view updates
+  without polling. Only looks while a page listens, and sleeps until one opens
+  a stream. Returns a function that stops it."
   [conversations super-dir]
   (let [running (atom true)]
-    (doto (Thread. #(loop [last nil]
+    (doto (Thread. #(loop [marks {}]
                       (when @running
                         (if (seq (get @streams super-dir))
                           (Thread/sleep watch-ms)
                           (wake/wait! (:watch stream-opened) no-stream-ms))
                         (recur (if (seq (get @streams super-dir))
-                                 (let [now (try (mark conversations router-id) (catch Exception _ last))]
-                                   (when (and last (not= now last))
-                                     (broadcast! super-dir (str "event: transcript\ndata: " router-id "\n\n")))
-                                   now)
-                                 nil)))))
+                                 (reduce (fn [acc id]
+                                           (let [prev (get marks id)
+                                                 now (try (mark conversations id) (catch Exception _ prev))]
+                                             (when (and prev (not= now prev))
+                                               (broadcast! super-dir (str "event: transcript\ndata: " id "\n\n")))
+                                             (assoc acc id now)))
+                                         {} (watched-convs super-dir))
+                                 {})))))
       (.setDaemon true) (.start))
     #(reset! running false)))
 
@@ -411,19 +614,45 @@
     #(reset! running false)))
 
 (defn- stream
-  "/api/super/stream: a server-sent event `changed` after each commit of the
-  controller under DIR that changes what views show, so the page refetches."
+  "/api/super/stream: a server-sent event stream for the controller under DIR.
+  With ?push=1, immediately pushes an inbox snapshot (or synced if rev matches)
+  and streams compact delta patches on every commit. Without ?push=1, emits
+  legacy `changed` events."
   [dir request]
-  (server/as-channel request
-                     {:on-open (fn [ch]
-                                 (swap! streams update dir (fnil conj #{}) ch)
-                                 (run! wake/poke! (vals stream-opened))
-                                 (server/send! ch {:status 200
-                                                   :headers {"Content-Type" "text/event-stream"
-                                                             "Cache-Control" "no-store"}
-                                                   :body "retry: 3000\n\n"}
-                                               false))
-                      :on-close (fn [ch _] (swap! streams update dir disj ch))}))
+  (let [q (into {} (for [pair (str/split (str (:query-string request)) #"&")
+                         :let [[k v] (str/split pair #"=" 2)]
+                         :when (seq k)]
+                     [(keyword (java.net.URLDecoder/decode k "UTF-8"))
+                      (java.net.URLDecoder/decode (str v) "UTF-8")]))
+        push? (= "1" (:push q))
+        lim (or (when-let [s (:limit q)] (when (re-matches #"\d{1,5}" s) (max 1 (min 10000 (parse-long s))))) 60)
+        archived? (not= "0" (:archived q))
+        thread (when (and (:thread q) (re-matches #"T\d+" (:thread q))) (:thread q))
+        conv (when (and (:conv q) (re-matches #"[A-Za-z0-9][\w-]*" (:conv q))) (:conv q))
+        client-rev (or (some-> (get-in request [:headers "last-event-id"]) str/trim (#(when (re-matches #"\d+" %) (parse-long %))))
+                       (when-let [s (:rev q)] (when (re-matches #"\d+" s) (parse-long s))))]
+    (server/as-channel
+     request
+     {:on-open (fn [ch]
+                 (let [sub {:ch ch :lock (Object.) :closed (atom false)
+                            :push? push? :limit lim :archived? archived?
+                            :thread thread :conv conv
+                            :last-rev (atom client-rev) :last-inbox (atom nil)
+                            :last-thread-hash (atom nil)}]
+                   (swap! streams assoc-in [dir ch] sub)
+                   (run! wake/poke! (vals stream-opened))
+                   (server/send! ch {:status 200
+                                     :headers {"Content-Type" "text/event-stream"
+                                               "Cache-Control" "no-store"
+                                               "X-Accel-Buffering" "no"}
+                                     :body (if push? "retry: 1000\n\n" "retry: 3000\n\n")}
+                                 false)
+                   (when push?
+                     (future (push-subscriber! dir sub true)))))
+      :on-close (fn [ch _]
+                  (when-let [sub (get-in @streams [dir ch])]
+                    (reset! (:closed sub) true))
+                  (swap! streams update dir dissoc ch))})))
 
 (defn- promoted
   "The follow-ups made by promoting each vent, oldest first, by the vent's id."
@@ -460,7 +689,18 @@
     (cond (= uri "/api/super/stream")
           (if (= :get request-method) (stream dir request) (json-response 405 {:error "Method not allowed"}))
           (and (= uri "/api/super/threads") (= :get request-method))
-          (super-call dir {:command :sections :args (cond-> {} (shown request) (assoc :shown (shown request)))} 200 light-list)
+          (if-let [sh (shown request)]
+            (super-call dir {:command :sections :args {:shown sh}} 200 light-list)
+            (let [q (into {} (for [pair (str/split (str (:query-string request)) #"&")
+                                   :let [[k v] (str/split pair #"=" 2)]
+                                   :when (seq k)]
+                               [(keyword (java.net.URLDecoder/decode k "UTF-8"))
+                                (java.net.URLDecoder/decode (str v) "UTF-8")]))]
+              (when-super-up
+               #(let [{:keys [ok error message data]} (fetch-inbox-entry dir (parse-inbox-opts q))]
+                  (cond (nil? error) (respond-cached-json request ok)
+                        (= :stale error) (json-response 409 {:error "stale" :current (:current data) :asks (:asks data)})
+                        :else (json-response 400 {:error (str (name error) (when message (str ": " message)))}))))))
           (re-matches #"/api/super/followups/(?:batch|f\d+)/(accept|defer|dismiss)" uri)
           (let [[_ target verb] (re-matches #"/api/super/followups/(batch|f\d+)/(accept|defer|dismiss)" uri)
                 ids (if (= "batch" target)
@@ -608,7 +848,7 @@
                (try (json/parse-string (slurp (:body request)) true) (catch Exception _ nil)))
         ;; A vent's status is no event, so the controller does not announce it.
         announced (fn [response]
-                    (when (< (:status response) 300) (broadcast! dir "event: changed\ndata: 1\n\n"))
+                    (when (< (:status response) 300) (notify-stream-change! dir))
                     response)]
     (cond (= uri "/api/vents")
           (cond (not= :get request-method) (json-response 405 {:error "Method not allowed"})
@@ -1097,7 +1337,7 @@
   ([conversations owner super-dir] (handler conversations owner super-dir docs/roots))
   ([conversations owner super-dir doc-roots] (handler conversations owner super-dir doc-roots #(jj-repos super-dir)))
   ([conversations owner super-dir doc-roots repos]
-   (super/on-change! super-dir ::stream #(broadcast! super-dir "event: changed\ndata: 1\n\n"))
+   (super/on-change! super-dir ::stream #(notify-stream-change! super-dir))
    (fn [{:keys [uri headers] :as request}]
      (let [login (headers "tailscale-user-login")]
        ;; A failure is still JSON, so the page can say what went wrong.
