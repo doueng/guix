@@ -49,7 +49,7 @@
 (def shim (str root "/shim"))
 (def sock (str runtime "/segel.sock"))
 
-(def shimmed ["wpctl" "brightnessctl" "eko" "kaj" "varv" "grim" "slurp" "wl-copy" "ghostty" "tern"
+(def shimmed ["wpctl" "brightnessctl" "eko" "kaj" "varv" "grim" "slurp" "wl-copy" "foot" "tern"
               "flatpak" "notify-send" "loginctl" "systemctl" "herd" "shutdown" "reboot"])
 
 (defn setup-dirs! []
@@ -206,8 +206,8 @@
                      "CHROME_UNIFIED_DOC_DIR" (str dir "/no-doc"))
           cmd (case kind
                 "chrome" [(str real-home "/.local/bin/chrome-unified")]
-                "ghostty" ["ghostty" "--gtk-single-instance=false" "-e" "sh" "-c" "echo segel-tty; sleep 600"]
-                "tern" ["ghostty" "--gtk-single-instance=false" "-e" "tern" (str dir "/scratch.txt")]
+                "foot" ["foot" "--config=/dev/null" "--" "sh" "-c" "echo segel-tty; sleep 600"]
+                "tern" ["foot" "--config=/dev/null" "--" "tern" (str dir "/scratch.txt")]
                 "kaj" [(str real-home "/.local/bin/mux-terminal")]
                 [kind])
           proc (own! (p/process cmd {:env env :dir dir :in nil :out (str dir "/out.log") :err (str dir "/err.log")}))]

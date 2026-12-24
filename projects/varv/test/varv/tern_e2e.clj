@@ -13,7 +13,7 @@
   and a reply's paths and URLs with nothing attached; the Router's and a
   Worker's tool call and result show as frames with no #+begin_ or #+end_
   line (T284, on the display too). The Router and Worker views keep their input box at the bottom while output streams in, and a
-  view scrolled up stays put; with --display, Tern in Ghostty on the hidden
+  view scrolled up stays put; with --display, Tern in foot on the hidden
   test display shows the same (a probe in its init.clj reports its windows),
   and Alt+k and Alt+j typed there page the Router from its box (T283).
   The Inbox is the thread list on top, list-rows high, over the selected
@@ -288,8 +288,9 @@
     (swap! results conj (assoc r :step what))))
 
 (defn- display-shot!
-  "Tern on the Images view in Ghostty on a test display of its own, then a
-  screenshot, root/display.png, for a person or a model to look at."
+  "Tern on the Images view in foot on a test display of its own, then a
+  screenshot, root/display.png, for a person or a model to look at. foot has no
+  Kitty graphics, so only the pty step checks that Tern sends the image."
   [root env]
   (let [td (fn [& xs] (apply p/shell {:out :string :err :string :continue true} "test-display" "--name" "tern-e2e" "--size" "1400x900" xs))
         shot (str (fs/path root "display.png"))
@@ -297,7 +298,7 @@
     (td "start")
     (try
       (let [term (apply p/process {:out :discard :err :discard}
-                        "test-display" "--name" "tern-e2e" "exec" "--" "ghostty" "--window-decoration=false" "-e"
+                        "test-display" "--name" "tern-e2e" "exec" "--" "foot" "--config=/dev/null" "--"
                         "env" "-i" (concat envs [(or (System/getenv "VARV_TERN") "tern")]))]
         (Thread/sleep 6000)
         (td "exec" "--" "grim" shot)
@@ -309,7 +310,7 @@
 (def ^:private probe-init
   "Tern's init.clj for the display run: every 200 ms, its windows (named by
   buffer) and the current buffer's text to TERN_PROBE, so a test can read
-  what a Tern in Ghostty lays out."
+  what a Tern in foot lays out."
   (pr-str '(tern.api/every! :e2e/probe 200
              (fn []
                (let [names (into {} (map (juxt :handle :name)) (tern.core/buffers))]
@@ -332,7 +333,7 @@
          (= (:line tr) (:last tr)) (= (:last tr) (+ (:top tr) (:h tr) -2)))))
 
 (defn- display-router!
-  "The Router in Tern in Ghostty on a hidden test display (T200), as a person
+  "The Router in Tern in foot on a hidden test display (T200), as a person
   sees it: a draft typed into the box with wtype while output streams into
   the transcript. probe-init reports Tern's windows, so the step fails unless
   the box stays the bottom window and the transcript shows its newest line,
@@ -351,13 +352,13 @@
     (td "start")
     (try
       (let [term (apply p/process {:out :discard :err :discard}
-                        "test-display" "--name" "tern-e2e-router" "exec" "--" "ghostty" "--window-decoration=false" "-e"
+                        "test-display" "--name" "tern-e2e-router" "exec" "--" "foot" "--config=/dev/null" "--"
                         "env" "-i" (concat envs [(or (System/getenv "VARV_TERN") "tern")]))]
         (try
           (until "Tern's Router with its box" #(some (fn [w] (= "*varv write*" (:name w))) (:windows (read-probe))) :ms 20000)
           (until "the Router's call and result as frames, no #+begin_ or #+end_ line"
                  #(let [r (read-probe)] (and (= "*varv Router*" (:current r)) (framed? (:text r)))))
-          ;; i into the box; wtype can lose the first key while Ghostty takes its keymap, so again until it lands.
+          ;; i into the box; wtype can lose the first key while foot takes its keymap, so again until it lands.
           (until "i to reach the box"
                  #(or (= "*varv write*" (:current (read-probe)))
                       (do (td "exec" "--" "wtype" "-s" "300" "i") (Thread/sleep 600) (= "*varv write*" (:current (read-probe)))))
@@ -374,7 +375,7 @@
           (when-not (= "a draft on the display" (:text (read-probe)))
             (throw (ex-info "the streamed output touched the draft" {})))
           (td "exec" "--" "grim" shot)
-          ;; Alt+k and Alt+j through Ghostty page the transcript from the box,
+          ;; Alt+k and Alt+j through foot page the transcript from the box,
           ;; in insert and then normal state, as the Emacs composer's M-k and
           ;; M-j did (T283); the box keeps the cursor and the draft, and paging
           ;; down to the end makes the transcript follow again.
@@ -382,7 +383,7 @@
                 alt! (fn [k] (td "exec" "--" "wtype" "-M" "alt" k "-m" "alt"))
                 in-box? #(let [r (read-probe)] (and (= "*varv write*" (:current r)) (= "a draft on the display" (:text r))))]
             (doseq [state ["insert" "normal"]]
-              ;; wtype can lose the key while Ghostty takes its keymap: Escape until the probe says normal.
+              ;; wtype can lose the key while foot takes its keymap: Escape until the probe says normal.
               (when (= state "normal")
                 (until "Escape to normal state in the box"
                        #(or (= :normal (:mode (read-probe)))
@@ -397,9 +398,9 @@
                        #(or (and (chat-layout? (read-probe)) (in-box?))
                             (do (alt! "j") (Thread/sleep 600) (and (chat-layout? (read-probe)) (in-box?))))
                        :ms 8000)))
-            ;; Ctrl+k and Ctrl+j through Ghostty move from the box up to the
+            ;; Ctrl+k and Ctrl+j through foot move from the box up to the
             ;; transcript and back down (T297), in normal and then insert
-            ;; state. Ghostty sends Ctrl+j as LF, which Tern read as Enter;
+            ;; state. foot sends Ctrl+j as LF, which Tern read as Enter;
             ;; and in insert the box comes back in insert, the draft kept.
             (let [ctrl! (fn [k] (td "exec" "--" "wtype" "-M" "ctrl" k "-m" "ctrl"))
                   on-router? #(= "*varv Router*" (:current (read-probe)))]
@@ -424,7 +425,7 @@
     (println "screenshot:" shot)))
 
 (defn- display-inbox!
-  "The Inbox in Tern in Ghostty on a hidden test display (T200), with
+  "The Inbox in Tern in foot on a hidden test display (T200), with
   (tern.mod.varv/list-rows! 12) in init.clj: the list is the top window, 12
   rows, the selected thread the rest under it, and j with wtype walks the
   list with the thread under it following the cursor and the cursor's row
@@ -458,7 +459,7 @@
     (td "start")
     (try
       (let [term (apply p/process {:out :discard :err :discard}
-                        "test-display" "--name" "tern-e2e-inbox" "exec" "--" "ghostty" "--window-decoration=false" "-e"
+                        "test-display" "--name" "tern-e2e-inbox" "exec" "--" "foot" "--config=/dev/null" "--"
                         "env" "-i" (concat envs [(or (System/getenv "VARV_TERN") "tern")]))
             ;; The thread on the list's cursor line shows, and that line is in view.
             followed? (fn [r] (let [l (win r "*varv threads*")
@@ -483,7 +484,7 @@
             (when-not (and (= 0 (:y l)) (= 12 (:h l)) (= 12 (:y t)) (= bottom (+ (:y t) (:h t))) (= (:w l) (:w t)))
               (throw (ex-info (str "not the list over the thread, 12 rows: " (pr-str (:windows r))) {}))))
           ;; Down the list with j to its last thread, one key at a time: after each the
-          ;; thread under the cursor shows. wtype can lose a key while Ghostty takes its
+          ;; thread under the cursor shows. wtype can lose a key while foot takes its
           ;; keymap, so a j that moved nothing is typed again.
           (let [ids (:list-ids (read-probe))
                 last-thread (last (keep-indexed #(when (string? %2) %1) ids))
@@ -503,7 +504,7 @@
             (when (zero? @wide)
               (throw (ex-info "no thread had a line wider than the window, so wrap went unchecked" {}))))
           ;; r in the list marks the selected thread read (T302): read! false makes it
-          ;; unread, then r typed with wtype, again if Ghostty lost it, reads it.
+          ;; unread, then r typed with wtype, again if foot lost it, reads it.
           (let [r (read-probe)
                 id (get (:list-ids r) (:line (win r "*varv threads*")))
                 unread? #((requiring-resolve 'varv.super.model/unread?) (get-in @state [:threads id]))]
@@ -823,7 +824,7 @@
             (spit (str (fs/path root "screen.txt")) (text (:screen tern)))
             (p/destroy-tree (:proc tern))))
         (when (some #{"--display"} args)
-          (step results "on the hidden display, Ghostty draws the image (screenshot)"
+          (step results "on the hidden display, foot shows the Images view (screenshot)"
                 #(display-shot! root env))
           (step results "on the hidden display, the Router shows its tool call and result as frames, no #+begin_ or #+end_ line, its input box stays at the bottom while output streams in, Alt+k and Alt+j page it from the box, and Ctrl+k and Ctrl+j move between the box and the Router in normal and insert state"
                 #(display-router! root env conversations))

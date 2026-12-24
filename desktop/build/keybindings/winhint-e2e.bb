@@ -34,9 +34,8 @@
 (defn focused-class [] (:app_id (first (filter :focused (sway-windows)))))
 
 (def procs (atom []))
-(defn ghostty! [class & cmd]
-  (swap! procs conj (p/process (into ["ghostty" "--gtk-single-instance=false" "--config-default-files=false"
-                                      "--window-decoration=false" (str "--class=" class) "-e"] cmd)
+(defn foot! [class & cmd]
+  (swap! procs conj (p/process (into ["foot" "--config=/dev/null" (str "--app-id=" class) "--"] cmd)
                                {:out :discard :err :discard})))
 
 (defn tern-entry []
@@ -63,16 +62,16 @@
   (check (wait-for 3000 #(= want (current-buffer))) (str what ": Tern shows it") (current-buffer)))
 
 (try
-  (ghostty! "dev.engstrand.WinhintTern" "env"
+  (foot! "dev.engstrand.WinhintTern" "env"
             (str "XDG_RUNTIME_DIR=" run-dir) (str "XDG_DATA_HOME=" (str work "/data")) (str "XDG_STATE_HOME=" (str work "/state"))
             (str "XDG_CONFIG_HOME=" (str work "/config")) "TERN_VARV=router" (str "TERN_VARV_SRC=" (or (System/getenv "VARV_CHECKOUT") (str (fs/home) "/projects/varv")) "/src")
             "TERN_LEADER=/dev/null" tern a-file b-file)
   (check (wait-for 20000 #(:pid (tern-entry))) "Tern starts and registers" (str (fs/glob run-dir "tern/*")))
-  (when-not (:control (tern-entry))
+  (when-not (wait-for 5000 #(:control (tern-entry)))
     (println "FAIL: this Tern has no control port (tern.control, T273): make switch, or TERN_BIN=~/projects/tern/rel/tern")
     (throw (ex-info "no tern.control" {})))
   (check (wait-for 10000 #(= "*varv Router*" (current-buffer))) "Tern opens on varv's Router" (current-buffer))
-  (ghostty! "dev.engstrand.WinhintOther" "sleep" "600")
+  (foot! "dev.engstrand.WinhintOther" "sleep" "600")
   (check (wait-for 10000 #(= "dev.engstrand.WinhintOther" (focused-class))) "the other window has the focus")
 
   (let [{:keys [out]} (winhint "--list")

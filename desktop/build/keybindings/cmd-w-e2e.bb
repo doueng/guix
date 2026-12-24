@@ -1,7 +1,7 @@
 #!/usr/bin/env snabb
 ;; Cmd+W closes one Chrome tab and never the window (T624), end to end: a headless segel
 ;; (`segel --headless`, the installed segel-native, or SEGEL_BIN) with the repo's segel config, a real Chrome (flatpak, throwaway profile) with
-;; four tabs, a Kaj-class Ghostty window, and a stand-in for the user's roder that records the
+;; four tabs, a Kaj-class foot window, and a stand-in for the user's roder that records the
 ;; focus segel pushes.
 ;; The bug it guards: roder picks Cmd+W's chord from the last `focus CLASS` it heard, and a
 ;; second segel started without RODER_SOCKET (another check's or Worker's test segel) talked to
@@ -146,7 +146,7 @@
            (and wayland (wait-for 5000 #(true? (ctl '(some? (resolve (quote user.config/open-chrome-palette!)))))))
            (slurp (str tmp "/segel.out")))
     (fs/create-dirs profile)
-    (reset! term (spawn (str tmp "/ghostty.log") "ghostty" "--class=dev.engstrand.KajPane" "--title=kaj-pane-window"))
+    (reset! term (spawn (str tmp "/foot.log") "foot" "--config=/dev/null" "--app-id=dev.engstrand.KajPane" "--title=kaj-pane-window"))
     (reset! chrome (spawn (str tmp "/chrome.log") "flatpak" "run" "--no-documents-portal" "--nosocket=x11"
                           (str "--filesystem=" rt) (str "--env=WAYLAND_DISPLAY=" rt "/" wayland)
                           (str "--filesystem=" profile) "com.google.Chrome" "--ozone-platform=wayland"
@@ -197,7 +197,7 @@
           (when sway
             (reset! stray-term (p/process {:out (str tmp "/stray-term.log") :err (str tmp "/stray-term.log")
                                            :extra-env {"WAYLAND_DISPLAY" (str srt "/" sway) "DISPLAY" ""}}
-                                          "ghostty" "--class=dev.engstrand.KajPane" "--title=stray-kaj"))
+                                          "foot" "--config=/dev/null" "--app-id=dev.engstrand.KajPane" "--title=stray-kaj"))
             (check "the stray segel focuses its Kaj window"
                    (wait-for 15000 (fn []
                                      (let [q (fn [form] (edn/read-string (str/trim (str (:out (p/sh {:extra-env {"SEGEL_SOCKET" (str tmp "/stray.sock")}}

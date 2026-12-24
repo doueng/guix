@@ -6,7 +6,7 @@ Terminal-mode [Bombadil](https://github.com/antithesishq/bombadil) property harn
 
     snabb desktop/build/segel/bombadil/run.bb                    # 120 s, random seed
     snabb desktop/build/segel/bombadil/run.bb --time 900 --seed 7
-    snabb desktop/build/segel/bombadil/run.bb --real ghostty,chrome
+    snabb desktop/build/segel/bombadil/run.bb --real foot,chrome
     snabb desktop/build/segel/bombadil/run.bb --strict
     snabb desktop/build/segel/bombadil/run.bb --reproduce TRACE --seed N
     snabb desktop/build/segel/bombadil/run.bb --shrink TRACE --seed N --time 900

@@ -1,7 +1,7 @@
 #!/usr/bin/env snabb
 ;; Cmd+I over the Cmd+O YouTube workspace (T588): a nested segel on a test display with the repo's
-;; segel config. A Ghostty window with the YouTube app's class goes fullscreen on workspace 5 by
-;; segel's rule; then a Ghostty window with the varv popup's class (what Cmd+I opens) maps over it.
+;; segel config. A foot window with the YouTube app's class goes fullscreen on workspace 5 by
+;; segel's rule; then a foot window with the varv popup's class (what Cmd+I opens) maps over it.
 ;; The YouTube window must stay fullscreen while the popup shows and after it closes.
 ;;   snabb desktop/build/yt-play/popup-e2e.bb [--shots DIR]
 (require '[babashka.classpath :as classpath]
@@ -39,9 +39,7 @@
               (apply p/process {:out :discard :err :discard}
                          (concat ["test-display" "--name" display "exec" "--" "env"]
                                  (for [[k val] env] (str k "=" val))
-                                 ["ghostty" "--gtk-single-instance=false" (str "--class=" cls)
-                                  "--window-decoration=false" "--confirm-close-surface=false"
-                                  "--wait-after-command=false" "-e" "sleep" (str secs)])))
+                                 ["foot" "--config=/dev/null" (str "--app-id=" cls) "--" "sleep" (str secs)])))
       shot! (fn [nm] (when shots (fs/create-dirs shots)
                        (p/sh "test-display" "--name" display "exec" "--" "env" (str "WAYLAND_DISPLAY=" (:wayland v))
                              "grim" (str shots "/" nm ".png"))))

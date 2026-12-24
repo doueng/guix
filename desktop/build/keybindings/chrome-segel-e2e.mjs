@@ -100,8 +100,8 @@ try {
   const kbdReady = await new Promise((res) => { kbd.stdout.once('data', (d) => res(String(d).trim())); setTimeout(() => res('timeout'), 5000); });
   check('the nested segel\'s seat has a keyboard (vkbd_hold)', kbdReady === 'ready', kbdReady);
 
-  term = [spawn('ghostty', ['--class=dev.engstrand.KajPane', '--title=kaj-pane-window'], { env: clientEnv, stdio: 'ignore' }),
-          spawn('ghostty', ['--class=com.mitchellh.ghostty', '--title=plain-terminal'], { env: clientEnv, stdio: 'ignore' })];
+  term = [spawn('foot', ['--config=/dev/null', '--app-id=dev.engstrand.KajPane', '--title=kaj-pane-window'], { env: clientEnv, stdio: 'ignore' }),
+          spawn('foot', ['--config=/dev/null', '--app-id=foot', '--title=plain-terminal'], { env: clientEnv, stdio: 'ignore' })];
 
   for (let i = 0; i < 100 && !existsSync(join(helperDir, 'manifest.json')); i++) await sleep(100);
   const profile = join(tmp, 'profile');

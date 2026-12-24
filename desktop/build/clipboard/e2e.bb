@@ -72,20 +72,28 @@
                              (as-> s (when (str/starts-with? s "v:") (subs s 2)))))
 (defn chrome-app [] (some #(when (str/includes? (str (:app_id %)) "chrome") (:app_id %)) (windows)))
 
-(defn ghostty! [class & cmd]
-  (apply spawn! (concat ["ghostty" "--gtk-single-instance=false" "--config-default-files=false"
-                         (str "--config-file=" root "/desktop/configs/ghostty/config")
-                         (str "--class=" class) "-e"] cmd)))
+;; The chords roder sends for Cmd+C and Cmd+V. foot's own primary-paste holds Shift+Insert and
+;; it refuses a second binding of the same chord.
+(defn foot! [class & cmd]
+  (apply spawn! (concat ["foot" "--config=/dev/null" (str "--app-id=" class)
+                         "--override=key-bindings.primary-paste=none"
+                         "--override=key-bindings.clipboard-copy=Control+Insert"
+                         "--override=key-bindings.clipboard-paste=Shift+Insert" "--"] cmd)))
+
+;; foot's search leaves its match selected. The headless seat has no pointer to drag with, and foot
+;; has no select-all key.
+(defn select-in-foot [text]
+  ["-M" "ctrl" "-M" "shift" "r" "-m" "shift" "-m" "ctrl" text "-k" "Return"])
 
 (def interrupted (str tmp "/interrupted"))
 
 (try
   (let [profile (str tmp "/chrome")]
     (fs/create-dirs profile)
-    (ghostty! "clip.other" "sh" "-c" "echo GHOSTTY-SELECTION; sleep 600")
+    (foot! "clip.other" "sh" "-c" "echo FOOT-SELECTION; sleep 600")
     (apply spawn! (chrome-argv profile))
-    (ghostty! "clip.sigint" "sh" "-c" (str "trap 'echo INT > " interrupted "; exit' INT; while :; do sleep 0.1; done"))
-    (check! "windows opened (Chrome and two Ghostty)"
+    (foot! "clip.sigint" "sh" "-c" (str "trap 'echo INT > " interrupted "; exit' INT; while :; do sleep 0.1; done"))
+    (check! "windows opened (Chrome and two foot)"
             (wait-for 60000 #(every? (set (map :app_id (windows))) ["clip.chrome" "clip.other" "clip.sigint"]))
             (map :app_id (windows)))
     (Thread/sleep 1500))
@@ -111,9 +119,8 @@
 
   (switch-to! (chrome-app))
   (focus! "clip.other")
-  (apply keys! (concat ["-M" "ctrl" "-M" "shift" "a" "-m" "shift" "-m" "ctrl"] cmd-c))
-  (check! "Cmd+C in Ghostty copies Ghostty's own selection"
-          (wait-for 3000 #(str/includes? (str (clipboard)) "GHOSTTY-SELECTION")) (clipboard))
+  (apply keys! (concat (select-in-foot "FOOT-SELECTION") cmd-c))
+  (check! "Cmd+C in foot copies foot's own selection" (clipboard-is "FOOT-SELECTION") (clipboard))
 
   (switch-to! "clip.sigint")
   (apply keys! caps-c)

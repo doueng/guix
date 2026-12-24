@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Ctrl+j and Ctrl+k move focus down and up in Tern, end to end, through a
-# real Ghostty with keys typed by wtype. It sends Ctrl+j as LF (0x0a), the
+# real foot with keys typed by wtype. It sends Ctrl+j as LF (0x0a), the
 # byte Tern used to read as Enter. A Cmd-key remapper such as roder or kanata
 # passes Ctrl+j through as it is. The multiplexer's half, the bytes sent
 # into a Kaj pane, is test/kaj_screen.clj.
 #
-# The Ghostty part types into whatever Wayland display it runs on, so run it
+# The foot part types into whatever Wayland display it runs on, so run it
 # on a throwaway headless compositor, never your desktop:
 #   WAYLAND_DISPLAY=<headless sway's socket> test/ctrlj_e2e.sh rel/tern
-# Without WAYLAND_DISPLAY, or without ghostty or wtype, it is skipped.
+# Without WAYLAND_DISPLAY, or without foot or wtype, it is skipped.
 # Exits 1 on a failure.
 set -euo pipefail
 tern=$(realpath "${1:-rel/tern}")
@@ -48,25 +48,19 @@ moves() {
   ran=$((ran + 1))
 }
 
-# Ghostty with wtype. Each wtype call uploads its own keymap, and GTK drops
-# a key that comes before it has taken it: -s 300 first waits for that.
-if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v ghostty >/dev/null && command -v wtype >/dev/null; then
-  cat > "$d/ghostty" <<'EOF'
-keybind = clear
-confirm-close-surface = false
-gtk-single-instance = false
-window-decoration = false
-EOF
+# foot with wtype. Each wtype call uploads its own keymap, and a key that comes
+# before the terminal has taken it is lost: -s 300 first waits for that.
+if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v foot >/dev/null && command -v wtype >/dev/null; then
   text() { local s=${1//$'\e'/$'\x1b'}; wtype -s 300 -d 30 "$s"; sleep 0.4; }
   ctrl() { wtype -s 300 -M ctrl -k "$1" -m ctrl; sleep 0.4; }
   fresh
-  ghostty --config-default-files=false --config-file="$d/ghostty" -e "$d/run.sh" >"$d/ghostty.log" 2>&1 &
+  foot --config=/dev/null -- "$d/run.sh" >"$d/foot.log" 2>&1 &
   pids+=($!)
   sleep 3
-  moves Ghostty
+  moves foot
   kill "${pids[-1]}" 2>/dev/null || true
 else
-  echo 'skip Ghostty: needs WAYLAND_DISPLAY (a headless compositor), ghostty and wtype'
+  echo 'skip foot: needs WAYLAND_DISPLAY (a headless compositor), foot and wtype'
 fi
 
 [ $ran -gt 0 ] || { echo 'ctrlj e2e: nothing ran'; exit 2; }
