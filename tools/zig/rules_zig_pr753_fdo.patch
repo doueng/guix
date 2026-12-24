@@ -1,0 +1,387 @@
+diff --git a/README.md b/README.md
+index a05cdd8d..5e73ad4f 100644
+--- a/README.md
++++ b/README.md
+@@ -194,6 +194,22 @@ feature supports Bazel 8 and does not require the private ThinLTO providers.
+ This setting avoids libLLVM in the selected Zig code-generation actions. It
+ does not change SDK construction or C translation, or imply an LLVM-free SDK.
+ 
++#### LLVM profile-guided optimization
++
++Use Bazel 9 or newer and a Clang toolchain supporting LLVM IR profiling.
++Enable `--@rules_zig//zig/settings:use_cc_toolchain_codegen` or distributed
++ThinLTO for both builds. Build with `-c opt --fdo_instrument=.` and run with
++`LLVM_PROFILE_FILE` set to a writable path such as `/tmp/app-%m.profraw`.
++Let the program exit normally so the profiling runtime flushes its counters.
++Merge the raw profiles with the matching `llvm-profdata merge`, expose the
++resulting `.profdata` through a `fdo_profile` target, and rebuild with
++`-c opt --fdo_profile=//path:profile` in place of `--fdo_instrument`.
++
++Clang applies the profile when compiling Zig IR, including at prelink with
++distributed ThinLTO. Execution tools and the separate Zig compiler runtime
++stay outside application profiling. This support covers ordinary IR profiles
++and does not extend to Zig's internal LLVM code generator.
++
+ #### Cross-language ThinLTO
+ 
+ `--features=thin_lto` enables ThinLTO for Zig targets when the resolved C/C++
+diff --git a/e2e/workspace/cc-codegen/BUILD.bazel b/e2e/workspace/cc-codegen/BUILD.bazel
+index 6920ca54..1cc877fb 100644
+--- a/e2e/workspace/cc-codegen/BUILD.bazel
++++ b/e2e/workspace/cc-codegen/BUILD.bazel
+@@ -2,7 +2,7 @@ load("@bazel_features//:features.bzl", "bazel_features")
+ load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+ load("@rules_shell//shell:sh_test.bzl", "sh_test")
+ load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure", "zig_configure_binary", "zig_configure_test", "zig_shared_library", "zig_static_library", "zig_test")
+-load(":exec_test.bzl", "exec_test", "lto_test")
++load(":exec_test.bzl", "exec_test", "instrumented_binary", "lto_test")
+ 
+ cc_library(
+     name = "add",
+@@ -152,6 +152,7 @@ zig_binary(
+     )
+     for kind in [
+         "binary",
++        "fdo",
+         "safety",
+     ]
+     for mode in ([
+@@ -294,3 +295,34 @@ cc_test(
+         "distributed",
+     ]
+ ]
++
++zig_binary(
++    name = "fdo",
++    main = "fdo.zig",
++    tags = ["manual"],
++)
++
++instrumented_binary(
++    name = "fdo_instrumented",
++    actual = "fdo_release_fast",
++    tags = ["manual"],
++)
++
++sh_test(
++    name = "fdo_test",
++    size = "small",
++    srcs = ["fdo.sh"],
++    args = [
++        "$(rootpath fdo_instrumented)",
++        "$(rootpath @llvm//tools:llvm-profdata)",
++    ],
++    data = [
++        "fdo_instrumented",
++        "@llvm//tools:llvm-profdata",
++    ],
++    target_compatible_with = select({
++        "@platforms//os:linux": ["@platforms//cpu:x86_64"],
++        "@platforms//os:macos": [],
++        "//conditions:default": ["@platforms//:incompatible"],
++    }) if bazel_features.cc.cc_common_is_in_rules_cc else ["@platforms//:incompatible"],
++)
+diff --git a/e2e/workspace/cc-codegen/exec_test.bzl b/e2e/workspace/cc-codegen/exec_test.bzl
+index 3fce90fd..1b28d14f 100644
+--- a/e2e/workspace/cc-codegen/exec_test.bzl
++++ b/e2e/workspace/cc-codegen/exec_test.bzl
+@@ -1,4 +1,4 @@
+-"""Run codegen fixtures in execution or LTO configurations."""
++"""Run codegen fixtures in execution, FDO or LTO configurations."""
+ 
+ def _exec_test_impl(ctx):
+     target = ctx.attr.actual[0] if type(ctx.attr.actual) == "list" else ctx.attr.actual
+@@ -16,6 +16,28 @@ exec_test = rule(
+     attrs = {"actual": attr.label(mandatory = True, executable = True, cfg = "exec")},
+ )
+ 
++def _instrument_impl(_settings, _attr):
++    return {
++        "//command_line_option:compilation_mode": "opt",
++        "//command_line_option:fdo_instrument": ".",
++        "//command_line_option:fdo_profile": None,
++    }
++
++_instrument = transition(
++    implementation = _instrument_impl,
++    inputs = [],
++    outputs = ["//command_line_option:compilation_mode", "//command_line_option:fdo_instrument", "//command_line_option:fdo_profile"],
++)
++
++instrumented_binary = rule(
++    implementation = _exec_test_impl,
++    executable = True,
++    attrs = {
++        "actual": attr.label(mandatory = True, executable = True, cfg = _instrument),
++        "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
++    },
++)
++
+ def _lto_transition_impl(settings, attr):
+     distributed = attr.lto == "distributed"
+     return {
+diff --git a/e2e/workspace/cc-codegen/fdo.sh b/e2e/workspace/cc-codegen/fdo.sh
+new file mode 100755
+index 00000000..bf0b5de1
+--- /dev/null
++++ b/e2e/workspace/cc-codegen/fdo.sh
+@@ -0,0 +1,7 @@
++#!/usr/bin/env bash
++set -euo pipefail
++
++LLVM_PROFILE_FILE="$TEST_TMPDIR/zig.profraw" "$1"
++"$2" merge "$TEST_TMPDIR/zig.profraw" -o "$TEST_TMPDIR/zig.profdata"
++"$2" show --counts -function zigProbeStep "$TEST_TMPDIR/zig.profdata" |
++    grep -F 'Block counts: [3872, 224]'
+diff --git a/e2e/workspace/cc-codegen/fdo.zig b/e2e/workspace/cc-codegen/fdo.zig
+new file mode 100644
+index 00000000..0f5a7bee
+--- /dev/null
++++ b/e2e/workspace/cc-codegen/fdo.zig
+@@ -0,0 +1,13 @@
++const std = @import("std");
++
++export fn zigProbeStep(value: u32) u32 {
++    if (value % 17 == 0) return value / 17;
++    return value *% 5 +% 1;
++}
++
++pub fn main() !void {
++    var value: u32 = 19;
++    for (0..4096) |_| value = @call(.never_inline, zigProbeStep, .{value});
++    if (value == 0) return error.UnexpectedResult;
++    std.debug.print("zigProbeStep checksum {d}\n", .{value});
++}
+diff --git a/zig/private/bzlmod/BUILD.bazel b/zig/private/bzlmod/BUILD.bazel
+index 7fb319ea..b91516f7 100644
+--- a/zig/private/bzlmod/BUILD.bazel
++++ b/zig/private/bzlmod/BUILD.bazel
+@@ -26,6 +26,7 @@ bzl_library(
+     name = "cc_common_link",
+     srcs = ["cc_common_link.bzl"],
+     visibility = ["//zig:__subpackages__"],
++    deps = ["@bazel_features//:features"],
+ )
+ 
+ # Execute `bazel run //util:update_filegroups` to update this target.
+diff --git a/zig/private/bzlmod/cc_common_link.bzl b/zig/private/bzlmod/cc_common_link.bzl
+index 843c691a..1c3c0d3f 100644
+--- a/zig/private/bzlmod/cc_common_link.bzl
++++ b/zig/private/bzlmod/cc_common_link.bzl
+@@ -1,9 +1,17 @@
+-"""Implementation of a repository rule that exposes private APIs of cc_common.link."""
++"""Compatibility bindings for rules_cc APIs that differ between Bazel 8 and 9."""
++
++load("@bazel_features//:features.bzl", "bazel_features")
+ 
+ def _cc_common_link(rctx):
+     rctx.file("BUILD.bazel", """\
+-exports_files(["cc_common_link.bzl"])
++exports_files(["cc_common_link.bzl", "fdo.bzl"])
+ """)
++
++    # Bazel 8 cannot load rules_cc's Starlark compile implementation.
++    rctx.file("fdo.bzl", """\
++load("@rules_cc//cc/private/compile:compile_build_variables.bzl", _fdo = "get_fdo_variables_and_inputs")
++get_fdo_variables_and_inputs = _fdo
++""" if bazel_features.cc.cc_common_is_in_rules_cc else "get_fdo_variables_and_inputs = None\n")
+     rctx.file("cc_common_link.bzl", """\
+ load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
+ 
+diff --git a/zig/private/common/BUILD.bazel b/zig/private/common/BUILD.bazel
+index 3bc31f5e..d3d34114 100644
+--- a/zig/private/common/BUILD.bazel
++++ b/zig/private/common/BUILD.bazel
+@@ -69,6 +69,7 @@ bzl_library(
+     srcs = ["cc_common.bzl"],
+     visibility = ["//zig:__subpackages__"],
+     deps = [
++        "@build_bazel_rules_android//:fdo.bzl",
+         "@rules_cc//cc:action_names",
+         "@rules_cc//cc:find_cc_toolchain",
+         "@rules_cc//cc/common:cc_common",
+diff --git a/zig/private/common/cc_common.bzl b/zig/private/common/cc_common.bzl
+index 4794d85d..4d7d5ea3 100644
+--- a/zig/private/common/cc_common.bzl
++++ b/zig/private/common/cc_common.bzl
+@@ -1,9 +1,29 @@
+ """Private extensions to cc_common for compiling LLVM IR."""
+ 
++load("@build_bazel_rules_android//:fdo.bzl", "get_fdo_variables_and_inputs")
+ load("@rules_cc//cc:action_names.bzl", "ACTION_NAMES")
+ load("@rules_cc//cc:find_cc_toolchain.bzl", "CC_TOOLCHAIN_TYPE")
+ load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
+ 
++def _fdo_variables_and_inputs(cc_toolchain, feature_configuration):
++    # create_compile_variables omits FDO. Use rules_cc's resolved profile so
++    # the flag and action input refer to the same (possibly indexed) file.
++    if not any([
++        cc_common.is_enabled(feature_configuration = feature_configuration, feature_name = feature)
++        for feature in ("fdo_instrument", "fdo_optimize")
++    ]):
++        return {}, depset()
++    if get_fdo_variables_and_inputs == None:
++        fail("Zig FDO requires Bazel 9 or newer.")
++    if cc_toolchain._is_tool_configuration:
++        return {}, depset()
++    return get_fdo_variables_and_inputs(
++        cc_toolchain = cc_toolchain,
++        fdo_context = cc_toolchain._fdo_context,
++        feature_configuration = feature_configuration,
++        cpp_configuration = cc_toolchain._cpp_configuration,
++    )
++
+ def _llvm_ir_compile(
+         *,
+         actions,
+@@ -56,6 +76,9 @@ def _llvm_ir_compile(
+     )
+     minimized = actions.declare_file(name + ".indexing.o") if use_minimized_bitcode else None
+ 
++    extensions, fdo_inputs = _fdo_variables_and_inputs(cc_toolchain, feature_configuration)
++    if minimized:
++        extensions["lto_indexing_bitcode_file"] = minimized.path
+     variables = cc_common.create_compile_variables(
+         cc_toolchain = cc_toolchain,
+         feature_configuration = feature_configuration,
+@@ -63,7 +86,7 @@ def _llvm_ir_compile(
+         output_file = full.path,
+         use_pic = use_pic,
+         user_compile_flags = user_compile_flags + ["-x", "ir"],
+-        variables_extension = {"lto_indexing_bitcode_file": minimized.path} if minimized else {},
++        variables_extension = extensions,
+     )
+     action = ACTION_NAMES.c_compile
+     command_line = cc_common.get_memory_inefficient_command_line(
+@@ -83,7 +106,7 @@ def _llvm_ir_compile(
+             action_name = action,
+         ),
+         arguments = [args],
+-        inputs = [src],
++        inputs = depset([src], transitive = [fdo_inputs]),
+         tools = cc_toolchain.all_files,
+         outputs = [full, minimized] if minimized else [full],
+         env = cc_common.get_environment_variables(
+diff --git a/zig/private/common/zig_build.bzl b/zig/private/common/zig_build.bzl
+index ef17b87b..8f7b174f 100644
+--- a/zig/private/common/zig_build.bzl
++++ b/zig/private/common/zig_build.bzl
+@@ -907,12 +907,19 @@ def zig_build_impl(ctx, *, kind):
+                 **zig_build_kwargs
+             )
+             if cc_codegen:
++                # Keep the standalone compiler runtime outside application LTO and FDO.
++                runtime_toolchain, runtime_features = find_cc_toolchain(
++                    ctx,
++                    mandatory = True,
++                    exec_group = "cpp_compile",
++                    disabled_features = ["thin_lto", "fdo_instrument", "fdo_optimize"],
++                )
+                 runtime_outputs = zig_cc_codegen(
+                     ctx,
+                     raw = runtime_output,
+                     output = compiler_rt,
+-                    cc_toolchain = codegen_toolchain,
+-                    feature_configuration = codegen_features,
++                    cc_toolchain = runtime_toolchain,
++                    feature_configuration = runtime_features,
+                     mode = "release_small" if runtime_release_small else "release_fast",
+                     arch = zigtargetinfo.triple.arch,
+                     # Zig puts standalone compiler-rt functions and data in separate sections
+diff --git a/zig/tests/cc_codegen_test.bzl b/zig/tests/cc_codegen_test.bzl
+index 4da9f35f..529d9653 100644
+--- a/zig/tests/cc_codegen_test.bzl
++++ b/zig/tests/cc_codegen_test.bzl
+@@ -2,7 +2,9 @@
+ 
+ load("@bazel_features//:features.bzl", "bazel_features")
+ load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
++load("@bazel_skylib//rules:write_file.bzl", "write_file")
+ load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
++load("@rules_cc//cc/toolchains:fdo_profile.bzl", "fdo_profile")
+ load("//zig:defs.bzl", "zig_configure_test")
+ load("//zig/private/providers:zig_settings_info.bzl", "ZigSettingsInfo")
+ load(":util.bzl", "assert_find_action", "canonical_label")
+@@ -69,9 +71,57 @@ def _distributed_lto_test_impl(ctx):
+         asserts.true(env, compile.outputs.to_list()[0] in link.inputs.to_list())
+     return analysistest.end(env)
+ 
+-_distributed_lto_test = analysistest.make(_distributed_lto_test_impl, config_settings = _SETTINGS | {
++_DISTRIBUTED = {
+     "//command_line_option:features": ["thin_lto", "-thin_lto_all_linkstatic_use_shared_nonlto_backends"],
+-})
++}
++
++_distributed_lto_test = analysistest.make(_distributed_lto_test_impl, config_settings = _SETTINGS | _DISTRIBUTED)
++
++def _fdo_test_impl(ctx):
++    env = analysistest.begin(ctx)
++    raw = assert_find_action(env, "ZigEmitBitcode").outputs.to_list()[0]
++    profiled = []
++    for action in analysistest.target_actions(env):
++        if action.mnemonic not in ("ZigClangCompile", "ZigThinLTOPrepare", "CcLtoBackendCompile"):
++            continue
++        inputs = action.inputs.to_list()
++        flags = [arg for arg in action.argv if arg.startswith(("-fprofile-generate=", "-fprofile-use="))]
++        if raw not in inputs:
++            # Neither compiler-rt nor the ThinLTO backend should read the profile.
++            asserts.equals(env, [], flags)
++            asserts.false(env, any([f.extension == "profdata" for f in inputs]))
++            continue
++        profiled.append(action.mnemonic)
++        if ctx.attr.instrument:
++            asserts.equals(env, ["-fprofile-generate=profiles"], flags)
++        else:
++            profiles = [f.path for f in inputs if f.extension == "profdata"]
++            asserts.equals(env, 1, len(profiles))
++            asserts.equals(env, ["-fprofile-use=" + path for path in profiles], flags)
++    asserts.equals(env, [ctx.attr.compile_action], profiled)
++    return analysistest.end(env)
++
++def _fdo_test(*, instrument, distributed):
++    profile = {
++        "//command_line_option:fdo_instrument": "profiles",
++    } if instrument else {
++        "//command_line_option:fdo_profile": canonical_label("@//zig/tests:codegen_profile"),
++    }
++    return analysistest.make(
++        _fdo_test_impl,
++        attrs = {
++            "instrument": attr.bool(default = instrument),
++            "compile_action": attr.string(default = "ZigThinLTOPrepare" if distributed else "ZigClangCompile"),
++        },
++        config_settings = _SETTINGS | profile | (_DISTRIBUTED if distributed else {}) | {
++            "//command_line_option:compilation_mode": "opt",
++        },
++    )
++
++_instrument_test = _fdo_test(instrument = True, distributed = False)
++_optimize_test = _fdo_test(instrument = False, distributed = False)
++_thin_instrument_test = _fdo_test(instrument = True, distributed = True)
++_thin_optimize_test = _fdo_test(instrument = False, distributed = True)
+ 
+ def _exclude_runtime_test_impl(ctx):
+     env = analysistest.begin(ctx)
+@@ -179,6 +229,11 @@ def cc_codegen_test_suite(name):
+     Args:
+         name: Test suite name.
+     """
++    if bazel_features.cc.cc_common_is_in_rules_cc:
++        # Analysis only. No compiler reads this placeholder.
++        write_file(name = "codegen_profile_data", out = "codegen.profdata", content = [])
++        fdo_profile(name = "codegen_profile", profile = "codegen_profile_data")
++
+     tests = []
+     for suffix, test_rule, target, attrs in [
+         ("binary", _pipeline_test, "//zig/tests/simple-binary:binary", {}),
+@@ -199,6 +254,10 @@ def cc_codegen_test_suite(name):
+     ] + ([
+         ("split_exec", _split_exec_test, "//zig/tests/simple-binary:binary_split_exec", {}),
+         ("distributed_lto", _distributed_lto_test, "//zig/tests/simple-binary:binary", {}),
++        ("instrument", _instrument_test, "//zig/tests/simple-binary:binary", {}),
++        ("optimize", _optimize_test, "//zig/tests/simple-binary:binary", {}),
++        ("thin_instrument", _thin_instrument_test, "//zig/tests/simple-binary:binary", {}),
++        ("thin_optimize", _thin_optimize_test, "//zig/tests/simple-binary:binary", {}),
+     ] if bazel_features.cc.cc_common_is_in_rules_cc else []):
+         test_name = name + "_" + suffix
+         test_rule(name = test_name + "_actual", size = "small", target_under_test = target, tags = ["manual"], **attrs)

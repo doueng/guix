@@ -1,6 +1,8 @@
 """C libraries compiled once by the resolved Zig toolchain and linked into Zig targets."""
 
 load("@bazel_skylib//lib:paths.bzl", "paths")
+load("@rules_cc//cc:action_names.bzl", "C_COMPILE_ACTION_NAME")
+load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolchain")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 
@@ -90,4 +92,120 @@ zig_cc_library = rule(
         "@rules_zig//zig/target:toolchain_type",
     ],
     provides = [CcInfo],
+)
+
+def _zig_shared_compiler_rt_impl(ctx):
+    """Build Zig's compiler_rt once per target platform via Zig raw bitcode + hermetic-llvm Clang."""
+    zig = ctx.toolchains["@rules_zig//zig:toolchain_type"].zigtoolchaininfo
+    target = ctx.toolchains["@rules_zig//zig/target:toolchain_type"].zigtargetinfo
+    cc_toolchain = find_cc_toolchain(ctx)
+    feature_configuration = cc_common.configure_features(
+        ctx = ctx,
+        cc_toolchain = cc_toolchain,
+        requested_features = ctx.features,
+        unsupported_features = ctx.disabled_features + ["thin_lto", "fdo_instrument", "fdo_optimize", "cs_fdo_instrument", "cs_fdo_optimize"],
+    )
+
+    zig_exe = zig.zig_exe.file or zig.zig_exe.path
+    zig_lib = zig.zig_lib.file.path if zig.zig_lib.file else zig.zig_lib.path
+    tools = depset([f for f in [zig.zig_exe.file, zig.zig_lib.file, zig.validation] if f])
+    env = {
+        "ZIG_GLOBAL_CACHE_DIR": zig.zig_cache,
+        "ZIG_LOCAL_CACHE_DIR": zig.zig_cache,
+    }
+
+    empty_zig = ctx.actions.declare_file(ctx.label.name + "_root.zig")
+    ctx.actions.write(empty_zig, "")
+
+    raw_bc = ctx.actions.declare_file(ctx.label.name + ".raw.bc")
+    args = ctx.actions.args()
+    args.add_all([
+        "build-obj",
+        "--zig-lib-dir", zig_lib,
+        "--cache-dir", zig.zig_cache,
+        "--global-cache-dir", zig.zig_cache,
+        "-target", target.target,
+        "-lc",
+        "-fPIC",
+        "-fno-lto",
+        "-fcompiler-rt",
+        "-OReleaseFast",
+        "-fno-stack-protector",
+        "-fllvm",
+        "-fno-libllvm",
+        "-fno-lld",
+        "-fno-emit-bin",
+    ])
+    args.add(raw_bc, format = "--verbose-llvm-bc=%s")
+    args.add(empty_zig)
+    ctx.actions.run(
+        executable = zig_exe,
+        arguments = [args],
+        env = env,
+        inputs = depset([empty_zig], transitive = [tools]),
+        outputs = [raw_bc],
+        mnemonic = "ZigSharedCompilerRtEmit",
+        progress_message = "zig build-obj shared compiler-rt",
+        toolchain = "@rules_zig//zig:toolchain_type",
+    )
+
+    obj = ctx.actions.declare_file(ctx.label.name + ".o")
+    cc_exe = cc_common.get_tool_for_action(
+        feature_configuration = feature_configuration,
+        action_name = C_COMPILE_ACTION_NAME,
+    )
+    cc_env = cc_common.get_environment_variables(
+        feature_configuration = feature_configuration,
+        action_name = C_COMPILE_ACTION_NAME,
+        variables = cc_common.create_compile_variables(
+            feature_configuration = feature_configuration,
+            cc_toolchain = cc_toolchain,
+            source_file = raw_bc.path,
+            output_file = obj.path,
+            use_pic = True,
+        ),
+    )
+    cc_vars = cc_common.create_compile_variables(
+        feature_configuration = feature_configuration,
+        cc_toolchain = cc_toolchain,
+        source_file = raw_bc.path,
+        output_file = obj.path,
+        use_pic = True,
+        user_compile_flags = [
+            "-O3",
+            "-fPIC",
+            "-fno-lto",
+            "-ffunction-sections",
+            "-fdata-sections",
+            "-Xclang",
+            "-fmerge-functions",
+        ],
+    )
+    cc_cmd = cc_common.get_memory_inefficient_command_line(
+        feature_configuration = feature_configuration,
+        action_name = C_COMPILE_ACTION_NAME,
+        variables = cc_vars,
+    )
+    cc_args = ctx.actions.args()
+    cc_args.add_all(cc_cmd)
+    ctx.actions.run(
+        executable = cc_exe,
+        arguments = [cc_args],
+        env = cc_env,
+        inputs = depset([raw_bc], transitive = [cc_toolchain.all_files]),
+        outputs = [obj],
+        mnemonic = "ZigSharedCompilerRtCompile",
+        progress_message = "Compiling shared Zig compiler-rt %{output}",
+    )
+
+    return [DefaultInfo(files = depset([obj]))]
+
+zig_shared_compiler_rt = rule(
+    implementation = _zig_shared_compiler_rt_impl,
+    doc = "Compiles Zig's compiler_rt once per target platform so all Zig targets share one cached object.",
+    fragments = ["cpp"],
+    toolchains = [
+        "@rules_zig//zig:toolchain_type",
+        "@rules_zig//zig/target:toolchain_type",
+    ] + use_cc_toolchain(),
 )

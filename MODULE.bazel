@@ -4,17 +4,31 @@ module(
 )
 
 bazel_dep(name = "bazel_skylib", version = "1.9.0")
+bazel_dep(name = "llvm", version = "0.8.28")
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "rules_cc", version = "0.2.29")
 bazel_dep(name = "rules_shell", version = "0.8.0")
 bazel_dep(name = "rules_zig", version = "0.18.0")
+
+# Hermetic LLVM 22.1.8 (matching Zig 0.17.1's LLVM 22.1.8 bitcode) — static linux-arm64-musl prebuilt.
+llvm = use_extension("@llvm//extensions:llvm.bzl", "llvm")
+llvm.version(llvm_version = "22.1.8")
+llvm.configure(targets = ["AArch64"])
+use_repo(llvm, "llvm-project")
+
+register_toolchains("@llvm//toolchain:all")
 
 # Bazel shares only repositories that say they are reproducible between workspaces;
 # without this each jj workspace unpacks its own 393 MB Zig SDK.
 single_version_override(
     module_name = "rules_zig",
     patch_strip = 1,
-    patches = ["//tools/zig:rules_zig_reproducible_sdk.patch"],
+    patches = [
+        "//tools/zig:rules_zig_reproducible_sdk.patch",
+        "//tools/zig:rules_zig_pr759_incremental_cc_codegen.patch",
+        "//tools/zig:rules_zig_pr753_fdo.patch",
+        "//tools/zig:rules_zig_split_codegen.patch",
+    ],
 )
 
 # Hermetic Zig 0.17.1 from hermeticbuild/rules_zig (static aarch64-linux binary — runs directly on Guix).

@@ -1,33 +1,9 @@
-load("//tools/zig:defs.bzl", "zig_cc_library")
-
 package(default_visibility = ["//visibility:public"])
 
-# The one SQLite every Bazel binary links, so an edit to Zig code never recompiles
-# the amalgamation. The feature set is snabb's, the superset of what embedders use.
-zig_cc_library(
+# The one SQLite every Bazel binary links, compiled once by hermetic-llvm so an
+# edit to Zig code never recompiles the amalgamation and ThinLTO/FDO can optimize
+# across the Zig <-> SQLite boundary.
+alias(
     name = "sqlite3",
-    srcs = ["@sqlite_autoconf//:sqlite3.c"],
-    hdrs = ["@sqlite_autoconf//:sqlite3.h"],
-    copts = [
-        # Optimized in every mode: nothing here steps through SQLite, and debug
-        # test suites spend real time in it.
-        "-O2",
-        "-DSQLITE_THREADSAFE=0",
-        "-DSQLITE_OMIT_LOAD_EXTENSION",
-        "-DSQLITE_DEFAULT_MEMSTATUS=0",
-        "-DSQLITE_DQS=0",
-        "-DSQLITE_SECURE_DELETE",
-        "-DSQLITE_ENABLE_FTS3",
-        "-DSQLITE_ENABLE_FTS3_PARENTHESIS",
-        "-DSQLITE_ENABLE_FTS4",
-        "-DSQLITE_ENABLE_FTS5",
-        "-DSQLITE_ENABLE_RTREE",
-        "-DSQLITE_ENABLE_MATH_FUNCTIONS",
-        "-DSQLITE_ENABLE_COLUMN_METADATA",
-        "-DSQLITE_ENABLE_DBSTAT_VTAB",
-        "-DSQLITE_ENABLE_PERCENTILE",
-        "-DSQLITE_ENABLE_UNLOCK_NOTIFY",
-        "-DSQLITE_TEMP_STORE=1",
-        "-fno-sanitize=undefined",
-    ],
+    actual = "@sqlite_autoconf//:sqlite3",
 )

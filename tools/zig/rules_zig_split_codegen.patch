@@ -1,0 +1,408 @@
+diff -ruN rz_base/zig/private/common/cc_codegen.bzl rz_work/zig/private/common/cc_codegen.bzl
+--- a/zig/private/common/cc_codegen.bzl	2026-12-24 18:45:36.260866375 +0000
++++ b/zig/private/common/cc_codegen.bzl	2026-12-24 18:46:27.459890889 +0000
+@@ -56,7 +56,7 @@
+         return ["-mllvm", "-enable-machine-outliner=never"]
+     return []
+ 
+-def zig_cc_codegen(ctx, *, raw, output, cc_toolchain, feature_configuration, mode, arch, user_compile_flags = []):
++def zig_cc_codegen(ctx, *, raw, output, cc_toolchain, feature_configuration, mode, arch, user_compile_flags = [], name = None):
+     """Register a Clang compilation in the C/C++ compile execution group.
+ 
+     Compiler/IR compatibility and target alignment belong to the caller.
+@@ -108,7 +108,7 @@
+         feature_configuration = feature_configuration,
+         cc_toolchain = cc_toolchain,
+         src = raw,
+-        name = ctx.label.name,
++        name = name or ctx.label.name,
+         use_pic = True,
+         exec_group = "zig_cpp_compile",
+         output = output,
+diff -ruN rz_base/zig/private/common/thin_lto.bzl rz_work/zig/private/common/thin_lto.bzl
+--- a/zig/private/common/thin_lto.bzl	2026-12-16 15:44:01.000000000 +0000
++++ b/zig/private/common/thin_lto.bzl	2026-12-24 18:46:27.460345884 +0000
+@@ -42,7 +42,7 @@
+         if option in ("-fno-llvm", "-flibllvm", "-flld", "-fno-PIC", "-target") or option.startswith(("-ofmt=", "-flto", "-femit-", "-fno-emit-", "--verbose-llvm-bc")):
+             fail("ThinLTO cannot be combined with Zig option '{}'.".format(option))
+ 
+-def zig_thin_lto_prelink(ctx, *, raw, cc_toolchain, feature_configuration, mode, arch):
++def zig_thin_lto_prelink(ctx, *, raw, cc_toolchain, feature_configuration, mode, arch, name = None):
+     """Prepare raw bitcode for rules_cc's indexing and backend actions.
+ 
+     Zig's raw bitcode has no ThinLTO summaries. Delegate prelink optimization
+@@ -64,7 +64,7 @@
+         feature_configuration = feature_configuration,
+         cc_toolchain = cc_toolchain,
+         src = raw,
+-        name = ctx.label.name,
++        name = name or ctx.label.name,
+         use_pic = True,
+         exec_group = "cpp_link",
+         user_compile_flags = ctx.fragments.cpp.copts + ctx.fragments.cpp.conlyopts + [_OPTIMIZATION[mode]] + zig_llvm_machine_flags(arch),
+diff -ruN rz_base/zig/private/common/zig_build.bzl rz_work/zig/private/common/zig_build.bzl
+--- a/zig/private/common/zig_build.bzl	2026-12-24 18:45:36.279867888 +0000
++++ b/zig/private/common/zig_build.bzl	2026-12-24 18:48:15.038778346 +0000
+@@ -60,6 +60,13 @@
+         default = Label("//zig/private:compiler_rt_root.zig"),
+         allow_single_file = True,
+     ),
++    "_bc_splitter": attr.label(
++        default = Label("//zig/settings:bc_splitter"),
++        cfg = "exec",
++    ),
++    "_shared_compiler_rt": attr.label(
++        default = Label("//zig/settings:shared_compiler_rt"),
++    ),
+     "_worker": attr.label(
+         default = "//zig/private/worker:tool",
+         cfg = config.exec("zig"),
+@@ -845,7 +852,60 @@
+     # Perform any separate C/C++ link and prepare library link metadata.
+     compilation_outputs = None
+     if build_object and bin_output:
+-        if thin_lto:
++        splitter_exe = ctx.attr._bc_splitter[DefaultInfo].files_to_run.executable
++        use_split = (
++            settings.split_shards > 1 and
++            splitter_exe != None and
++            ctx.label != ctx.attr._bc_splitter.label and
++            (cc_codegen or thin_lto)
++        )
++        if use_split:
++            shard_bcs = [
++                ctx.actions.declare_file("{}.shard_{}.bc".format(ctx.label.name, i))
++                for i in range(settings.split_shards)
++            ]
++            split_args = ctx.actions.args()
++            split_args.add(compile_bin_output)
++            split_args.add_all(shard_bcs)
++            ctx.actions.run(
++                executable = splitter_exe,
++                arguments = [split_args],
++                inputs = [compile_bin_output],
++                outputs = shard_bcs,
++                mnemonic = "ZigSplitBitcode",
++                progress_message = "Splitting Zig LLVM IR %{{label}} into {} shards".format(settings.split_shards),
++                execution_requirements = {tag: "" for tag in ctx.attr.tags},
++            )
++            shard_outputs = []
++            obj_ext = _object_extension(zigtargetinfo.triple.os)
++            for i, shard_bc in enumerate(shard_bcs):
++                shard_name = "{}.shard_{}".format(ctx.label.name, i)
++                if thin_lto:
++                    shard_outputs.append(zig_thin_lto_prelink(
++                        ctx,
++                        raw = shard_bc,
++                        cc_toolchain = cc_toolchain,
++                        feature_configuration = feature_configuration,
++                        mode = settings.mode,
++                        arch = zigtargetinfo.triple.arch,
++                        name = shard_name,
++                    ))
++                else:
++                    shard_obj = ctx.actions.declare_file(shard_name + obj_ext)
++                    shard_outputs.append(zig_cc_codegen(
++                        ctx,
++                        raw = shard_bc,
++                        output = shard_obj,
++                        cc_toolchain = codegen_toolchain,
++                        feature_configuration = codegen_features,
++                        mode = settings.mode,
++                        arch = zigtargetinfo.triple.arch,
++                        name = shard_name,
++                    ))
++            compilation_outputs = cc_common.merge_compilation_outputs(
++                compilation_outputs = shard_outputs,
++            )
++        elif thin_lto:
+             compilation_outputs = zig_thin_lto_prelink(
+                 ctx,
+                 raw = compile_bin_output,
+@@ -874,98 +934,112 @@
+             )
+ 
+         if ctx.attr.compiler_runtime == "include" or (use_cc_common_link and ctx.attr.compiler_runtime == "default"):
+-            # Zig 0.17 omits compiler-rt exports from test-obj. Zig 0.16 can
+-            # crash when LLVM emits stack protection and compiler-rt into the
+-            # same object. Build the runtime separately with the same SDK and
+-            # target, including Zig-specific symbols such as __zig_probe_stack.
+-            # Keep this as a native object even under LTO, matching Zig
+-            # disabling LTO for its separate compiler-rt builds due to LLD bugs.
+-            compiler_rt = ctx.actions.declare_file(ctx.label.name + ".compiler_rt" + _object_extension(zigtargetinfo.triple.os))
+-
+-            runtime_args = ctx.actions.args()
+-            runtime_args.use_param_file("@%s")
+-
+-            _common_zig_args(
+-                zigtoolchaininfo = zigtoolchaininfo,
+-                settings = settings,
+-                zigtargetinfo = zigtargetinfo,
+-                args = runtime_args,
+-            )
+-
+-            # -lc sets builtin.link_libc, affecting runtime/panic code and
+-            # platform-specific exports even with an empty root. Match the
+-            # current C/C++ link path, which already includes libc.
+-            runtime_args.add("-lc")
+-
+-            # Match Zig's target-aware default compiler-rt optimization mode.
+-            runtime_release_small = settings.mode == "release_small" or (
+-                settings.mode in ("debug", "release_safe") and
+-                zigtargetinfo.triple.arch in ("wasm32", "wasm64") and
+-                zigtargetinfo.triple.os == "freestanding"
+-            )
+-            runtime_args.add_all([
+-                "-fPIC",
+-                "-fno-lto",
+-                "-fcompiler-rt",
+-                "-OReleaseSmall" if runtime_release_small else "-OReleaseFast",
+-                "-fno-stack-protector",
+-            ])
+-            runtime_output = compiler_rt
+-            if cc_codegen:
+-                runtime_output = ctx.actions.declare_file(ctx.label.name + ".compiler_rt.raw.bc")
+-                runtime_args.add_all(["-fllvm", "-fno-libllvm", "-fno-lld", "-fno-emit-bin"])
+-            runtime_args.add(runtime_output, format = "--verbose-llvm-bc=%s" if cc_codegen else "-femit-bin=%s")
+-            runtime_args.add(ctx.file._compiler_rt_src)
+-            runtime_inputs = [ctx.file._compiler_rt_src, zigtoolchaininfo.validation]
+-            if zigtoolchaininfo.zig_lib.file:
+-                runtime_inputs.append(zigtoolchaininfo.zig_lib.file)
++            shared_rt_files = ctx.files._shared_compiler_rt
++            if shared_rt_files and ctx.label != ctx.attr._shared_compiler_rt.label:
++                runtime_objects = depset(shared_rt_files)
++                runtime_outputs = cc_common.create_compilation_outputs(
++                    objects = runtime_objects,
++                    pic_objects = runtime_objects,
++                )
++                compilation_outputs = cc_common.merge_compilation_outputs(
++                    compilation_outputs = [
++                        compilation_outputs,
++                        runtime_outputs,
++                    ],
++                )
++            else:
++                # Zig 0.16 can
++                # crash when LLVM emits stack protection and compiler-rt into the
++                # same object. Build the runtime separately with the same SDK and
++                # target, including Zig-specific symbols such as __zig_probe_stack.
++                # Keep this as a native object even under LTO, matching Zig
++                # disabling LTO for its separate compiler-rt builds due to LLD bugs.
++                compiler_rt = ctx.actions.declare_file(ctx.label.name + ".compiler_rt" + _object_extension(zigtargetinfo.triple.os))
++
++                runtime_args = ctx.actions.args()
++                runtime_args.use_param_file("@%s")
++
++                _common_zig_args(
++                    zigtoolchaininfo = zigtoolchaininfo,
++                    settings = settings,
++                    zigtargetinfo = zigtargetinfo,
++                    args = runtime_args,
++                )
+ 
+-            _compile(
+-                ctx,
+-                compilation_name = None,
+-                zigtoolchaininfo = zigtoolchaininfo,
+-                command = "build-obj",
+-                compiler_args = runtime_args,
+-                worker = None,
+-                outputs = [runtime_output],
+-                inputs = runtime_inputs,
+-                mnemonic = "ZigCompilerRuntime",
+-                progress_message = "zig build-obj compiler-rt for %{label}",
+-                **zig_build_kwargs
+-            )
+-            if cc_codegen:
+-                # Keep the standalone compiler runtime outside application LTO and FDO.
+-                runtime_toolchain, runtime_features = find_cc_toolchain(
+-                    ctx,
+-                    mandatory = True,
+-                    exec_group = "cpp_compile",
+-                    disabled_features = ["thin_lto", "fdo_instrument", "fdo_optimize"],
++                # -lc sets builtin.link_libc, affecting runtime/panic code and
++                # platform-specific exports even with an empty root. Match the
++                # current C/C++ link path, which already includes libc.
++                runtime_args.add("-lc")
++
++                # Match Zig's target-aware default compiler-rt optimization mode.
++                runtime_release_small = settings.mode == "release_small" or (
++                    settings.mode in ("debug", "release_safe") and
++                    zigtargetinfo.triple.arch in ("wasm32", "wasm64") and
++                    zigtargetinfo.triple.os == "freestanding"
+                 )
+-                runtime_outputs = zig_cc_codegen(
++                runtime_args.add_all([
++                    "-fPIC",
++                    "-fno-lto",
++                    "-fcompiler-rt",
++                    "-OReleaseSmall" if runtime_release_small else "-OReleaseFast",
++                    "-fno-stack-protector",
++                ])
++                runtime_output = compiler_rt
++                if cc_codegen:
++                    runtime_output = ctx.actions.declare_file(ctx.label.name + ".compiler_rt.raw.bc")
++                    runtime_args.add_all(["-fllvm", "-fno-libllvm", "-fno-lld", "-fno-emit-bin"])
++                runtime_args.add(runtime_output, format = "--verbose-llvm-bc=%s" if cc_codegen else "-femit-bin=%s")
++                runtime_args.add(ctx.file._compiler_rt_src)
++                runtime_inputs = [ctx.file._compiler_rt_src, zigtoolchaininfo.validation]
++                if zigtoolchaininfo.zig_lib.file:
++                    runtime_inputs.append(zigtoolchaininfo.zig_lib.file)
++
++                _compile(
+                     ctx,
+-                    raw = runtime_output,
+-                    output = compiler_rt,
+-                    cc_toolchain = runtime_toolchain,
+-                    feature_configuration = runtime_features,
+-                    mode = "release_small" if runtime_release_small else "release_fast",
+-                    arch = zigtargetinfo.triple.arch,
+-                    # Zig puts standalone compiler-rt functions and data in separate sections
+-                    # in every optimization mode so the linker can discard unused helpers.
+-                    # https://codeberg.org/ziglang/zig/src/tag/0.17.1/src/Compilation.zig#L7446-L7447
+-                    user_compile_flags = ["-fno-lto", "-ffunction-sections", "-fdata-sections"],
++                    compilation_name = None,
++                    zigtoolchaininfo = zigtoolchaininfo,
++                    command = "build-obj",
++                    compiler_args = runtime_args,
++                    worker = None,
++                    outputs = [runtime_output],
++                    inputs = runtime_inputs,
++                    mnemonic = "ZigCompilerRuntime",
++                    progress_message = "zig build-obj compiler-rt for %{label}",
++                    **zig_build_kwargs
+                 )
+-            else:
+-                runtime_objects = depset([compiler_rt])
+-                runtime_outputs = cc_common.create_compilation_outputs(
+-                    objects = runtime_objects,
+-                    pic_objects = runtime_objects,
++                if cc_codegen:
++                    # Keep the standalone compiler runtime outside application LTO and FDO.
++                    runtime_toolchain, runtime_features = find_cc_toolchain(
++                        ctx,
++                        mandatory = True,
++                        exec_group = "cpp_compile",
++                        disabled_features = ["thin_lto", "fdo_instrument", "fdo_optimize"],
++                    )
++                    runtime_outputs = zig_cc_codegen(
++                        ctx,
++                        raw = runtime_output,
++                        output = compiler_rt,
++                        cc_toolchain = runtime_toolchain,
++                        feature_configuration = runtime_features,
++                        mode = "release_small" if runtime_release_small else "release_fast",
++                        arch = zigtargetinfo.triple.arch,
++                        # Zig puts standalone compiler-rt functions and data in separate sections
++                        # in every optimization mode so the linker can discard unused helpers.
++                        # https://codeberg.org/ziglang/zig/src/tag/0.17.1/src/Compilation.zig#L7446-L7447
++                        user_compile_flags = ["-fno-lto", "-ffunction-sections", "-fdata-sections"],
++                    )
++                else:
++                    runtime_objects = depset([compiler_rt])
++                    runtime_outputs = cc_common.create_compilation_outputs(
++                        objects = runtime_objects,
++                        pic_objects = runtime_objects,
++                    )
++                compilation_outputs = cc_common.merge_compilation_outputs(
++                    compilation_outputs = [
++                        compilation_outputs,
++                        runtime_outputs,
++                    ],
+                 )
+-            compilation_outputs = cc_common.merge_compilation_outputs(
+-                compilation_outputs = [
+-                    compilation_outputs,
+-                    runtime_outputs,
+-                ],
+-            )
+ 
+     if use_cc_common_link:
+         is_shared_library = kind == "zig_shared_library"
+diff -ruN rz_base/zig/private/providers/zig_settings_info.bzl rz_work/zig/private/providers/zig_settings_info.bzl
+--- a/zig/private/providers/zig_settings_info.bzl	2026-12-16 15:44:01.000000000 +0000
++++ b/zig/private/providers/zig_settings_info.bzl	2026-12-24 18:46:27.457017911 +0000
+@@ -8,6 +8,7 @@
+     "incremental": "Whether target compilations use experimental incremental compilation.",
+     "use_worker": "Whether target compilations use a worker with private Zig caches.",
+     "mode": "The Zig build mode.",
++    "split_shards": "Number of LLVM bitcode shards to split into for parallel C/C++ codegen.",
+     "use_cc_common_link": "Whether to use cc_common.link to link zig binaries, tests and shared libraries.",
+     "use_cc_toolchain_codegen": "Whether to use the C/C++ toolchain for Zig machine-code generation.",
+     "use_zig_new_linker": "Whether to use Zig's new linker for executables.",
+diff -ruN rz_base/zig/private/settings.bzl rz_work/zig/private/settings.bzl
+--- a/zig/private/settings.bzl	2026-12-16 15:44:01.000000000 +0000
++++ b/zig/private/settings.bzl	2026-12-24 18:46:27.459447437 +0000
+@@ -51,6 +51,10 @@
+         doc = "The build mode setting.",
+         mandatory = True,
+     ),
++    "split_shards": attr.label(
++        doc = "Number of LLVM bitcode shards for parallel C/C++ toolchain codegen.",
++        mandatory = True,
++    ),
+     "host_mode": attr.label(
+         doc = "The build mode setting for the host configuration.",
+         mandatory = True,
+@@ -176,6 +180,7 @@
+         incremental = not is_exec_configuration and ctx.attr.incremental[BuildSettingInfo].value,
+         use_worker = not is_exec_configuration and ctx.attr.use_worker[BuildSettingInfo].value,
+         mode = mode,
++        split_shards = 1 if is_exec_configuration else ctx.attr.split_shards[BuildSettingInfo].value,
+         threaded = threaded,
+         use_cc_common_link = use_cc_common_link,
+         use_cc_toolchain_codegen = use_cc_toolchain_codegen,
+diff -ruN rz_base/zig/settings/BUILD.bazel rz_work/zig/settings/BUILD.bazel
+--- a/zig/settings/BUILD.bazel	2026-12-16 15:44:01.000000000 +0000
++++ b/zig/settings/BUILD.bazel	2026-12-24 18:46:27.456938738 +0000
+@@ -1,4 +1,4 @@
+-load("@bazel_skylib//rules:common_settings.bzl", "bool_flag", "repeatable_string_flag", "string_flag")
++load("@bazel_skylib//rules:common_settings.bzl", "bool_flag", "int_flag", "repeatable_string_flag", "string_flag")
+ load(
+     "//zig/private:settings.bzl",
+     "MODE_VALUES",
+@@ -17,6 +17,7 @@
+     host_zigopt = ":host_zigopt",
+     incremental = ":incremental",
+     mode = ":mode",
++    split_shards = ":split_shards",
+     threaded = ":threaded",
+     use_cc_common_link = ":use_cc_common_link",
+     use_cc_toolchain_codegen = "use_cc_toolchain_codegen",
+@@ -38,6 +39,36 @@
+     visibility = ["//visibility:public"],
+ )
+ 
++int_flag(
++    name = "split_shards",
++    build_setting_default = 1,
++    visibility = ["//visibility:public"],
++)
++
++filegroup(
++    name = "no_bc_splitter",
++    srcs = [],
++    visibility = ["//visibility:public"],
++)
++
++label_flag(
++    name = "bc_splitter",
++    build_setting_default = ":no_bc_splitter",
++    visibility = ["//visibility:public"],
++)
++
++filegroup(
++    name = "no_shared_compiler_rt",
++    srcs = [],
++    visibility = ["//visibility:public"],
++)
++
++label_flag(
++    name = "shared_compiler_rt",
++    build_setting_default = ":no_shared_compiler_rt",
++    visibility = ["//visibility:public"],
++)
++
+ bazel_strip(
+     name = "strip",
+     strip = select({

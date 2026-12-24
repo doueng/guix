@@ -73,9 +73,12 @@ test:builder --keep_going
 # Optional private overrides (e.g. disabling remote cache or changing host).
 try-import %workspace%/local/bazelrc
 
-# Short names for the rules_zig settings: --zig_mode=debug, --zig_worker=true.
+# Short names for the rules_zig settings: --zig_mode=debug, --zig_worker=true, --zig_cc_codegen=true.
 common --flag_alias=zig_mode=@rules_zig//zig/settings:mode
 common --flag_alias=zig_worker=@rules_zig//zig/settings:use_worker
+common --flag_alias=zig_cc_codegen=@rules_zig//zig/settings:use_cc_toolchain_codegen
+common --flag_alias=zig_incremental=@rules_zig//zig/settings:incremental
+common --flag_alias=zig_split_shards=@rules_zig//zig/settings:split_shards
 
 try-import %workspace%/tools/zig.bazelrc
 
@@ -83,6 +86,30 @@ try-import %workspace%/tools/zig.bazelrc
 build:fast --@rules_zig//zig/settings:mode=debug
 build:release --@rules_zig//zig/settings:mode=release_safe
 build:release-fast --@rules_zig//zig/settings:mode=release_fast
+
+# Delegate Zig machine-code generation to hermetic-llvm (Clang 22.1.8) instead of Zig's libLLVM,
+# reusing one cached Zig compiler_rt across all targets.
+build:llvm-codegen --@rules_zig//zig/settings:use_cc_toolchain_codegen=true
+build:llvm-codegen --@rules_zig//zig/settings:shared_compiler_rt=//tools/zig:shared_compiler_rt
+
+# Split unoptimized Zig LLVM bitcode into 8 shards with pure-Zig bc_split and compile in parallel!
+build:split --config=llvm-codegen
+build:split --@rules_zig//zig/settings:bc_splitter=//tools/zig/bc_split:bc_split
+build:split --@rules_zig//zig/settings:split_shards=8
+
+# Incremental warm Zig worker (rules_zig#759) + split parallel Clang codegen!
+build:incremental-split --config=split
+build:incremental-split --@rules_zig//zig/settings:incremental=true
+build:incremental-split --strategy=ZigIncrementalCompile=worker
+
+# Cross-language distributed ThinLTO across Zig (sharded!) and C/C++ (e.g., snabb + sqlite3).
+build:thinlto --config=llvm-codegen
+build:thinlto --features=thin_lto
+build:thinlto --features=-thin_lto_all_linkstatic_use_shared_nonlto_backends
+build:thinlto --features=-thin_lto_linkstatic_tests_use_shared_nonlto_backends
+build:split-thinlto --config=thinlto
+build:split-thinlto --@rules_zig//zig/settings:bc_splitter=//tools/zig/bc_split:bc_split
+build:split-thinlto --@rules_zig//zig/settings:split_shards=8
 
 # Tag-based verification tiers (replaces ./check.sh --fast vs full vs perf).
 test:fast --test_tag_filters=-slow,-e2e,-perf,-quint-tlc

@@ -1,0 +1,344 @@
+From 1ccaa6cf2f51dfcea20591b7dfa9d565a65ef65e Mon Sep 17 00:00:00 2001
+From: Corentin Kerisit <corentin.kerisit@gmail.com>
+Date: Tue, 22 Dec 2026 13:58:25 +0100
+Subject: [PATCH] feat: compile incremental Zig bitcode with the C/C++
+ toolchain
+
+`use_cc_toolchain_codegen` rejected `incremental` because the persistent
+compiler had no way to publish the bitcode that Clang consumes. Teach the
+worker to emit it. Zig keeps its analysis warm and only lowers what changed,
+Clang optimizes the module. This covers binaries, tests, and static and shared
+libraries. Targets that also emit LLVM IR compile in one shot, because the
+worker tracks a single file outside Zig's cache.
+
+Zig's own incremental backends limit incremental builds to x86_64-linux. That
+check stays for them. It does not apply when Zig stops at bitcode, so this
+combination works for any target platform.
+
+Zig 0.17's LLVM backend never deletes exports during incremental updates.
+Document that removing one needs a new worker.
+---
+ README.md                         | 11 +++++--
+ zig/private/common/cc_codegen.bzl |  2 ++
+ zig/private/common/zig_build.bzl  | 27 ++++++++++------
+ zig/private/worker/worker.zig     | 52 ++++++++++++++++++++++++++++---
+ zig/tests/cc_codegen_test.bzl     | 36 ++++++++++++++++++++-
+ 5 files changed, 110 insertions(+), 18 deletions(-)
+
+diff --git a/README.md b/README.md
+index 09c04179..621ea84e 100644
+--- a/README.md
++++ b/README.md
+@@ -191,9 +191,14 @@ it does not promise identical code or performance to Zig's libLLVM pipeline.
+ Compilation uses `build-obj`/`test-obj`, so `builtin.output_mode` is `.Obj`.
+ LLVM output groups expose raw IR before Clang optimization. Auxiliary-only
+ static-library targets (`emit_bin = False`) skip native compilation and linking.
+-Assembly output, incremental/worker compilation, embedded C sources, custom
+-linker scripts and Zig fuzzing instrumentation (`-ffuzz`) are currently
+-unsupported. Build C sources in `cc_library` dependencies.
++Assembly output, `use_worker`, embedded C sources, custom linker scripts and
++Zig fuzzing instrumentation (`-ffuzz`) are currently unsupported. Build C
++sources in `cc_library` dependencies.
++
++Combine it with `incremental` to keep Zig's analysis warm between edits, on any
++target platform. Clang still compiles the entire module. Targets that set
++`emit_llvm_ir` compile in one shot. With Zig 0.17, restart the worker after removing or renaming an `export`: its LLVM backend keeps the old
++symbol until then.
+ 
+ ThreadSanitizer and trace-pc-guard coverage require configuring both Zig's
+ instrumentation options and the C/C++ toolchain's corresponding passes and
+diff --git a/zig/private/common/cc_codegen.bzl b/zig/private/common/cc_codegen.bzl
+index 7c32b2bf..ecfd9e93 100644
+--- a/zig/private/common/cc_codegen.bzl
++++ b/zig/private/common/cc_codegen.bzl
+@@ -39,6 +39,8 @@ def zig_cc_codegen_validate(ctx, *, zigtoolchaininfo, settings, root_module):
+     # -ffuzz: needs Zig's fuzzing runtime integration
+     # --debug-rt: cannot control our separately selected compiler-rt mode.
+     for option in options:
++        if settings.incremental and (option == "-fno-incremental" or option.startswith("--listen")):
++            fail("Remove Zig option '{}': incremental builds turn on -fincremental and --listen themselves.".format(option))
+         if option in ("-fno-llvm", "-flibllvm", "-flld", "-fno-PIC", "-target", "-ffuzz", "--debug-rt") or option.startswith(("-ofmt=", "-flto", "-femit-", "-fno-emit-", "--verbose-llvm-", "--debug-rt=")):
+             fail("C/C++ toolchain code generation cannot be combined with Zig option '{}'.".format(option))
+ 
+diff --git a/zig/private/common/zig_build.bzl b/zig/private/common/zig_build.bzl
+index adc39ca2..ac4e944a 100644
+--- a/zig/private/common/zig_build.bzl
++++ b/zig/private/common/zig_build.bzl
+@@ -377,6 +377,7 @@ def zig_build_impl(ctx, *, kind):
+     build_object = use_cc_common_link or thin_lto or cc_codegen
+     emit_raw_ir = thin_lto or cc_codegen
+ 
++    incremental = settings.incremental
+     codegen_toolchain, codegen_features = None, None
+     if cc_codegen:
+         codegen_toolchain, codegen_features = find_cc_toolchain(
+@@ -385,17 +386,22 @@ def zig_build_impl(ctx, *, kind):
+             exec_group = "zig_cpp_compile",
+             disabled_features = ["thin_lto"],
+         )
+-        if settings.incremental or settings.use_worker:
+-            fail("C/C++ toolchain code generation does not support incremental or worker compilation.")
++        if settings.use_worker and not incremental:
++            fail("C/C++ toolchain code generation does not support non-incremental worker compilation.")
+ 
+-    if settings.incremental and thin_lto:
++        # Zig writes raw bitcode and raw LLVM IR outside its cache. The worker
++        # tracks one such file, so targets that want both compile in one shot.
++        if ctx.attr.emit_llvm_ir:
++            incremental = False
++
++    if incremental and thin_lto:
+         fail("ThinLTO is incompatible with incremental Zig compilation.")
+     if settings.use_zig_new_linker and thin_lto:
+         fail("ThinLTO is incompatible with Zig's new linker.")
+ 
+     worker = None
+-    if settings.incremental or settings.use_worker:
+-        mode = "Incremental compilation" if settings.incremental else "Zig worker compilation"
++    if incremental or settings.use_worker:
++        mode = "Incremental compilation" if incremental else "Zig worker compilation"
+         if zigtoolchaininfo.mode != "file" or zigtoolchaininfo.zig_exe.file.basename.endswith(".exe"):
+             fail("{} requires a hermetic Zig toolchain with a POSIX worker adapter.".format(mode))
+         version = zigtoolchaininfo.zig_version
+@@ -405,8 +411,9 @@ def zig_build_impl(ctx, *, kind):
+         if not worker.executable:
+             fail("{} requires the worker tool dependency.".format(mode))
+ 
+-    if settings.incremental:
+-        if zigtargetinfo.triple.arch != "x86_64" or zigtargetinfo.triple.os != "linux":
++    if incremental:
++        # Zig's own backends limit the targets. Bitcode does not involve them.
++        if not cc_codegen and (zigtargetinfo.triple.arch != "x86_64" or zigtargetinfo.triple.os != "linux"):
+             fail("Incremental compilation currently supports x86_64-linux targets only.")
+         if ctx.attr.csrcs or ctx.attr.copts or ctx.file.linker_script:
+             fail("Incremental compilation requires no C sources/compiler options or linker scripts.")
+@@ -628,7 +635,7 @@ def zig_build_impl(ctx, *, kind):
+     if settings.use_zig_new_linker:
+         if output_kind == "executable":
+             args.add("-fnew-linker")
+-        elif output_kind == "shared_library" and settings.incremental:
++        elif output_kind == "shared_library" and incremental:
+             # Zig 0.17 defaults to the new ELF linker in incremental Debug builds.
+             # Shared libraries linked with it can crash on load.
+             args.add_all(["-fllvm", "-flld"])
+@@ -740,7 +747,7 @@ def zig_build_impl(ctx, *, kind):
+                 data = direct_data,
+             )
+ 
+-            if settings.incremental and cdeps_inputs:
++            if incremental and cdeps_inputs:
+                 # Intentional user-facing warning for the accepted compiler limitation.
+                 # buildifier: disable=print
+                 print(
+@@ -826,7 +833,7 @@ def zig_build_impl(ctx, *, kind):
+         zigtoolchaininfo = zigtoolchaininfo,
+         command = command,
+         compiler_args = args,
+-        incremental = settings.incremental,
++        incremental = incremental,
+         worker = worker,
+         outputs = compile_outputs,
+         inputs = inputs,
+diff --git a/zig/private/worker/worker.zig b/zig/private/worker/worker.zig
+index 42105bbe..fb1e555d 100644
+--- a/zig/private/worker/worker.zig
++++ b/zig/private/worker/worker.zig
+@@ -96,6 +96,7 @@ const EmitKind = enum {
+     @"asm",
+     llvm_ir,
+     llvm_bc,
++    raw_bc,
+ 
+     fn flag(kind: EmitKind) []const u8 {
+         return switch (kind) {
+@@ -103,6 +104,7 @@ const EmitKind = enum {
+             .@"asm" => "-femit-asm",
+             .llvm_ir => "-femit-llvm-ir",
+             .llvm_bc => "-femit-llvm-bc",
++            .raw_bc => "--verbose-llvm-bc",
+         };
+     }
+ };
+@@ -170,7 +172,10 @@ const Compilation = struct {
+             try outputs.append(a, output);
+             emissions_start -= 1;
+         }
+-        if (outputs.items.len == 0 or emit_bin != emitted.contains(.bin)) return error.InvalidCompilationRequest;
++        const raw = emitted.contains(.raw_bc);
++        const object = command == .@"build-obj" or command == .@"test-obj";
++        if (raw and (!object or outputs.items.len != 1)) return error.InvalidCompilationRequest;
++        if (outputs.items.len == 0 or emit_bin != (emitted.contains(.bin) or raw)) return error.InvalidCompilationRequest;
+         std.mem.reverse(EmittedOutput, outputs.items);
+ 
+         const arguments = data[0..emissions_start];
+@@ -220,7 +225,8 @@ const Compilation = struct {
+         }
+ 
+         const naming = try result.binNameOptions();
+-        if (naming.cpu_arch != .x86_64 or naming.os_tag != .linux) return error.UnsupportedCompilationRequest;
++        // Clang, not Zig's incremental backend, compiles raw bitcode.
++        if (!raw and (naming.cpu_arch != .x86_64 or naming.os_tag != .linux)) return error.UnsupportedCompilationRequest;
+         return result;
+     }
+ 
+@@ -278,6 +284,7 @@ const Compilation = struct {
+             .@"asm" => .@"asm",
+             .llvm_ir => .llvm_ir,
+             .llvm_bc => .llvm_bc,
++            .raw_bc => return error.UnsupportedCompilationRequest,
+         };
+         return artifact.cacheName(a, try self.binNameOptions());
+     }
+@@ -387,6 +394,7 @@ const Session = struct {
+     root: []const u8,
+     cwd: []const u8,
+     cache: []const u8,
++    raw_bc: ?[]const u8,
+     generation: usize,
+     stderr: Io.File,
+     stderr_offset: u64 = 0,
+@@ -495,8 +503,14 @@ const Worker = struct {
+             try argv.append("-static");
+         }
+ 
++        var raw_bc: ?[]const u8 = null;
+         var emit_bin = false;
+         for (compilation.outputs) |output| {
++            if (output.kind == .raw_bc) {
++                raw_bc = try std.fs.path.join(a, &.{ root, "raw.bc" });
++                try argv.append(try std.fmt.allocPrint(a, "{s}={s}", .{ output.kind.flag(), raw_bc.? }));
++                continue;
++            }
+             try argv.append(output.kind.flag());
+ 
+             if (output.kind == .bin) {
+@@ -504,7 +518,7 @@ const Worker = struct {
+             }
+         }
+ 
+-        if (!emit_bin) {
++        if (!emit_bin and raw_bc == null) {
+             try argv.append("-fno-emit-bin");
+         }
+ 
+@@ -524,6 +538,7 @@ const Worker = struct {
+             .root = root,
+             .cwd = cwd,
+             .cache = cache,
++            .raw_bc = raw_bc,
+             .generation = self.generation,
+             .stderr = stderr,
+             .child = undefined,
+@@ -639,6 +654,14 @@ const Worker = struct {
+         const inputs_ready_at = Io.Clock.awake.now(self.io);
+ 
+         // Artifact names are under our control, independent of Bazel's output path.
++        // Zig writes --verbose-llvm-bc outside its cache. A successful update
++        // without a new dump must fail publication instead of returning stale IR.
++        if (s.raw_bc) |path| {
++            Dir.cwd().deleteFile(self.io, path) catch |err| switch (err) {
++                error.FileNotFound => {},
++                else => return err,
++            };
++        }
+         const client: std.zig.Client = .{ .in = &s.reader.interface, .out = &s.writer.interface };
+         try client.serveBodylessMessage(.update);
+ 
+@@ -734,7 +757,7 @@ const Worker = struct {
+ 
+         const artifacts = try a.alloc([]const u8, compilation.outputs.len);
+         for (artifacts, compilation.outputs) |*artifact, output| {
+-            artifact.* = try std.fs.path.join(a, &.{
++            artifact.* = s.raw_bc orelse try std.fs.path.join(a, &.{
+                 s.cache,
+                 "o",
+                 digest orelse return error.MissingEmitDigest,
+@@ -1059,6 +1082,27 @@ const test_trailer = [_][]const u8{
+     "name=probe",
+ };
+ 
++test "raw bitcode is the only output of an incremental object request, on any platform" {
++    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
++    defer arena.deinit();
++    const a = arena.allocator();
++    const raw = [_][]const u8{"--verbose-llvm-bc=out=raw.bc"};
++    const flags = [_][]const u8{ "-fllvm", "-fno-libllvm", "-fno-lld", "-fno-emit-bin", "-Mroot=main.zig" };
++    inline for (.{ "x86_64-linux-gnu.2.28", "aarch64-linux-gnu.2.28", "aarch64-macos", "x86_64-macos" }) |target| {
++        const args = test_setup ++ [_][]const u8{ "-target", target } ++ flags;
++        const result = try Compilation.parse(a, .@"build-obj", &(args ++ raw ++ test_trailer));
++        try std.testing.expectEqualStrings("out=raw.bc", result.outputs[0].path);
++        _ = try Compilation.parse(a, .@"test-obj", &(args ++ raw ++ test_trailer));
++        try std.testing.expectEqualStrings("-Mroot=main.zig", result.arguments[result.arguments.len - 1]);
++        try std.testing.expectError(error.InvalidCompilationRequest, Compilation.parse(a, .@"build-obj", &(args ++ raw ++ [_][]const u8{"-femit-bin=probe.o"} ++ test_trailer)));
++        try std.testing.expectError(error.InvalidCompilationRequest, Compilation.parse(a, .@"build-exe", &(args ++ raw ++ test_trailer)));
++    }
++    const arm = test_setup ++ [_][]const u8{ "-target", "aarch64-linux", "-Mroot=main.zig" };
++    try std.testing.expectError(error.UnsupportedCompilationRequest, Compilation.parse(a, .@"build-obj", &(arm ++ [_][]const u8{"-femit-bin=probe.o"} ++ test_trailer)));
++    const mac = test_setup ++ [_][]const u8{ "-target", "aarch64-macos", "-Mroot=main.zig" };
++    try std.testing.expectError(error.UnsupportedCompilationRequest, Compilation.parse(a, .@"build-obj", &(mac ++ [_][]const u8{"-femit-bin=probe.o"} ++ test_trailer)));
++}
++
+ test "request framing uses the last separator and preserves compiler arguments" {
+     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+     defer arena.deinit();
+diff --git a/zig/tests/cc_codegen_test.bzl b/zig/tests/cc_codegen_test.bzl
+index 819cb698..8eb900cb 100644
+--- a/zig/tests/cc_codegen_test.bzl
++++ b/zig/tests/cc_codegen_test.bzl
+@@ -176,6 +176,32 @@ def _unsupported_test_impl(ctx):
+     asserts.expect_failure(env, ctx.attr.message)
+     return analysistest.end(env)
+ 
++def _incremental_test_impl(ctx):
++    env = analysistest.begin(ctx)
++    emit = assert_find_action(env, "ZigIncrementalCompile")
++    actions = analysistest.target_actions(env)
++    asserts.equals(env, [], [action.mnemonic for action in actions if action.mnemonic == "ZigEmitBitcode"])
++    if emit:
++        raw = emit.outputs.to_list()[0]
++        asserts.true(env, raw.basename.endswith(".raw.bc"))
++        consumers = [action for action in actions if raw in action.inputs.to_list()]
++        asserts.equals(env, ["ZigClangCompile"], [action.mnemonic for action in consumers])
++    return analysistest.end(env)
++
++def _incremental_one_shot_test_impl(ctx):
++    env = analysistest.begin(ctx)
++    assert_find_action(env, "ZigEmitBitcode")
++    actions = analysistest.target_actions(env)
++    asserts.equals(env, [], [action.mnemonic for action in actions if action.mnemonic == "ZigIncrementalCompile"])
++    return analysistest.end(env)
++
++_INCREMENTAL_SETTINGS = _SETTINGS | {canonical_label("@//zig/settings:incremental"): True}
++_incremental_test = analysistest.make(_incremental_test_impl, config_settings = _INCREMENTAL_SETTINGS)
++_incremental_aarch64_test = analysistest.make(_incremental_test_impl, config_settings = _INCREMENTAL_SETTINGS | {
++    "//command_line_option:platforms": canonical_label("@//zig/tests/platforms:aarch64-linux"),
++})
++_incremental_one_shot_test = analysistest.make(_incremental_one_shot_test_impl, config_settings = _INCREMENTAL_SETTINGS)
++
+ _worker_test = analysistest.make(_unsupported_test_impl, attrs = {"message": attr.string()}, expect_failure = True, config_settings = _SETTINGS | {canonical_label("@//zig/settings:use_worker"): True})
+ _reject_zig_flto_test = analysistest.make(_unsupported_test_impl, attrs = {"message": attr.string()}, expect_failure = True, config_settings = _SETTINGS | {canonical_label("@//zig/settings:zigopt"): ["-flto"]})
+ _fuzz_test = analysistest.make(_unsupported_test_impl, attrs = {"message": attr.string()}, expect_failure = True, config_settings = _SETTINGS | {canonical_label("@//zig/settings:zigopt"): ["-ffuzz"]})
+@@ -200,7 +226,13 @@ def cc_codegen_test_suite(name):
+         ("disabled", _disabled_test, "//zig/tests/simple-binary:binary", {}),
+         ("host_enabled", _host_enabled_test, "//zig/tests:exec_settings", {"expected": True}),
+         ("host_disabled", _host_disabled_test, "//zig/tests:exec_settings", {"expected": False}),
+-        ("worker", _worker_test, "//zig/tests/simple-binary:binary", {"message": "does not support incremental or worker compilation"}),
++        ("worker", _worker_test, "//zig/tests/simple-binary:binary", {"message": "does not support non-incremental worker compilation"}),
++        ("incremental", _incremental_test, "//zig/tests/simple-binary:binary", {}),
++        ("incremental_aarch64", _incremental_aarch64_test, "//zig/tests/simple-binary:binary", {}),
++        ("incremental_test", _incremental_test, "//zig/tests/simple-test:test", {}),
++        ("incremental_shared", _incremental_test, "//zig/tests/simple-shared-library:shared", {}),
++        ("incremental_archive", _incremental_test, "//zig/tests/simple-library:library", {}),
++        ("incremental_llvm_ir", _incremental_one_shot_test, "//zig/tests/emit-attr:static_emit_ir_and_bc_only", {}),
+         ("reject_zig_flto", _reject_zig_flto_test, "//zig/tests/simple-binary:binary", {"message": "cannot be combined with Zig option '-flto'"}),
+         ("fuzz", _fuzz_test, "//zig/tests/simple-binary:binary", {"message": "cannot be combined with Zig option '-ffuzz'"}),
+         ("runtime_mode", _runtime_mode_test, "//zig/tests/simple-binary:binary", {"message": "cannot be combined with Zig option '--debug-rt=Debug'"}),
+@@ -216,6 +248,8 @@ def cc_codegen_test_suite(name):
+             toolchains.append("@llvm//toolchain:linux_aarch64_to_linux_aarch64")
+         if suffix == "split_exec":
+             toolchains.append("@llvm//toolchain:linux_aarch64_to_linux_x86_64")
++        if suffix == "incremental_aarch64":
++            toolchains.append("@llvm//toolchain:linux_x86_64_to_linux_aarch64")
+         zig_configure_test(
+             name = test_name,
+             size = "small",

@@ -1,0 +1,20 @@
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_test")
+load(":defs.bzl", "unsplit_zig_tool")
+
+package(default_visibility = ["//visibility:public"])
+
+zig_binary(
+    name = "bc_split_raw",
+    main = "main.zig",
+)
+
+# Always build bc_split ReleaseFast with splitting disabled to avoid a self-cycle.
+unsplit_zig_tool(
+    name = "bc_split",
+    actual = ":bc_split_raw",
+)
+
+zig_test(
+    name = "bc_split_test",
+    main = "main.zig",
+)
