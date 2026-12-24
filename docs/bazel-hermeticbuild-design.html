@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Monorepo Bazel 9 + hermeticbuild.com architecture for the boatyard (virke, malm, snabb, kaj, tern, segel, skal, utkik, varv, guix helpers), custom Malm/Quint/Snabb rules, Guix packaging and shared bazel-remote cache on guix-builder, backed by live M1 Asahi prototype measurements.">
+<title>Moving the Boatyard to Bazel &amp; Hermetic Build</title>
+<link rel="stylesheet" href="assets/tufte-fonts.css">
+<style>
+:root{--ink:#33302e;--soft:#66605c;--out:#4d4845;--rule:#ccc1b7;--faint:#e6d9ce;--link:#0d7680;--accent:#990f3d;--paper:#fff1e5;
+ --serif:'Source Serif 4',Georgia,'Noto Serif','DejaVu Serif',serif;
+ --display:'Newsreader Display','Source Serif 4',Georgia,serif;
+ --mono:'JetBrains Mono',Consolas,Menlo,'Liberation Mono',monospace}
+*{box-sizing:border-box}
+html{font-size:15px;-webkit-text-size-adjust:100%}
+body{margin:0 auto;max-width:1400px;width:87.5%;padding:0 0 4rem 12.5%;background:var(--paper);color:var(--ink);
+ font-family:var(--serif);counter-reset:sn;font-variant-numeric:oldstyle-nums}
+h1{font-family:var(--display);font-weight:400;font-size:3.1rem;line-height:1.05;margin:3rem 0 .8rem}
+h2{font-weight:400;font-style:italic;font-size:2rem;line-height:1.1;margin:2.4rem 0 .5rem}
+h3{font-weight:400;font-style:italic;font-size:1.45rem;line-height:1.2;margin:1.6rem 0 .35rem}
+h1,h2,h3{text-wrap:balance}
+.subtitle{font-style:italic;font-size:1.5rem;line-height:1.25;margin:0 0 1.5rem;width:55%;color:var(--soft)}
+p,ul,ol,dl,.so,.multiples,figure{width:55%}
+p,li,dd,.so{font-size:1.25rem;line-height:1.4}
+p{margin:.7em 0}ul,ol{margin:.7em 0;padding-left:1.4rem}li{margin:.3em 0}
+a{color:var(--link);text-underline-offset:.12em;text-decoration-thickness:.05em}a:hover{color:var(--ink)}
+.newthought{font-variant:small-caps;letter-spacing:.03em;font-size:1.1em}
+b,strong{font-weight:600}
+.sn{counter-increment:sn}
+.sn::after{content:counter(sn);font-size:.75rem;vertical-align:super;line-height:0;margin-left:.1rem;font-variant-numeric:lining-nums}
+.sidenote::before{content:counter(sn) ' ';font-size:.8rem;vertical-align:super;line-height:0;font-variant-numeric:lining-nums}
+.sidenote,.marginnote{float:right;clear:right;margin-right:-60%;width:50%;margin-top:.2rem;font-size:1.02rem;line-height:1.28;position:relative;color:var(--ink)}
+.sidenote code,.marginnote code{font-size:.85rem}
+code{font-family:var(--mono);font-size:.85em;overflow-wrap:break-word}
+pre{font-family:var(--mono);font-size:.95rem;line-height:1.38;margin:.8rem 0;padding:.15rem 0 .15rem 1rem;border-left:1px solid var(--ink);overflow-x:auto;max-width:72%}
+pre code{font-size:inherit}
+pre.out{color:var(--out);border-left-color:var(--rule)}
+.so{margin:1rem 0 .4rem;padding-top:.45rem;border-top:1px solid var(--rule);font-style:italic}
+.so b{font-style:normal;font-variant:small-caps;font-weight:400;letter-spacing:.05em;font-size:1.05em}
+figure{margin:1.3rem 0;padding:0}
+figure svg{display:block;width:100%;height:auto;max-width:600px;overflow:visible}
+figcaption{float:right;clear:right;margin-right:-60%;width:50%;font-size:1.02rem;line-height:1.28;color:var(--soft)}
+svg text{font-family:var(--serif);fill:var(--ink)}
+svg .mono{font-family:var(--mono)}
+table{border-collapse:collapse;font-size:1.05rem;line-height:1.35;margin:1rem 0;max-width:62%}
+th{font-weight:400;font-style:italic;text-align:left;border-bottom:1px solid var(--ink);padding:.25rem 1rem .25rem 0}
+td{padding:.3rem 1rem .3rem 0;vertical-align:top;border-bottom:1px solid var(--faint)}
+td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
+.contents{font-size:1.05rem;line-height:1.45;margin:1.2rem 0}
+.contents ol{width:auto;padding-left:1.2rem;margin:.3rem 0}.contents li{font-size:1.05rem;margin:.1rem 0}
+.tag{font-family:var(--mono);font-size:.75em;font-variant-numeric:lining-nums;color:var(--link);font-weight:600}
+.warn{color:var(--accent);font-weight:600}
+.dim{color:var(--soft)}
+@media (max-width:760px){
+ html{font-size:14px}
+ body{width:100%;padding:0 1.1rem 3rem}
+ h1{font-size:2.1rem;margin-top:2rem}h2{font-size:1.6rem}
+ .subtitle,p,ul,ol,dl,.so,.multiples,figure{width:100%}
+ table{max-width:100%}
+ p,li,dd,.so{font-size:1.15rem;line-height:1.38}
+ .sidenote,.marginnote,figcaption{display:block;float:none;width:auto;margin:.5rem 0 .5rem 1rem;padding-left:.7rem;border-left:1px solid var(--rule)}
+ figure{display:flex;flex-direction:column}figure figcaption{order:2}
+ pre{font-size:.84rem;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
+ table{display:block;overflow-x:auto}
+}
+</style></head>
+<body><article>
+
+<h1>Moving the Boatyard to Bazel &amp; Hermetic Build</h1>
+<p class=subtitle>Architecture design and live M1 Asahi prototype report, 24 December 2026. Decisions locked: monorepo topology, named Zig modules for Malm, shared <code>bazel-remote</code> cache on <code>guix-builder</code>, and native Guix packaging for Bazel&nbsp;9.4.</p>
+
+<nav class=contents>
+<span class=marginnote>Labels throughout: <span class=tag>[M]</span> measured live on this M1 MacBook Air (<code>7.3.7-asahi-touchid</code>, Guix glibc <code>2.41</code>, Zig <code>0.17.1</code>, Snabb <code>0.5.0</code>, Quint <code>0.34.0</code>, Z3 <code>4.13.0</code>); <span class=tag>[I]</span> inferred from repo or upstream source; <span class=tag>[P]</span> proposed target state.</span>
+<ol>
+<li><a href="#why">Why you are already reinventing Bazel</a></li>
+<li><a href="#boundary">The Guix &times; Bazel boundary &amp; monorepo topology</a></li>
+<li><a href="#hermeticbuild">Hermetic Build ecosystem evaluation (empirical)</a></li>
+<li><a href="#guix-host">Running Bazel on Guix System &amp; shared cache on <code>guix-builder</code></a></li>
+<li><a href="#makefiles">Replacing Makefiles, <code>check.sh</code>, <code>bb.edn</code>, and <code>checks.edn</code></a></li>
+<li><a href="#malm">First-class Malm rules (codegen, Z3, Quint, named modules)</a></li>
+<li><a href="#quint">First-class Quint rules (typecheck, sim, TLC, MBT traces)</a></li>
+<li><a href="#snabb">First-class Snabb rules (runtime, embedders, core image, tests)</a></li>
+<li><a href="#other">Other subsystems: <code>virke</code>, <code>segel</code>, DST, perf, <code>oilfm</code>, Workers</a></li>
+<li><a href="#prototype">Live prototype measurements</a></li>
+<li><a href="#roadmap">Phased rollout &amp; rollback plan</a></li>
+</ol>
+</nav>
+
+<section id=why>
+<h2>1. Why you are already reinventing Bazel</h2>
+<p><span class=newthought>Across your projects</span> in <code>~/projects</code> and <code>~/guix</code>, seven separate hand-rolled mechanisms now duplicate core build-graph machinery:<span class=sn></span><span class=sidenote>Inspected across <code>virke</code>, <code>malm</code>, <code>snabb</code>, <code>kaj</code>, <code>tern</code>, <code>segel</code>, <code>skal</code>, <code>utkik</code>, <code>varv</code>, <code>ane-d</code>, <code>eko</code>, <code>m1-av1</code>, <code>oilfm</code>, <code>pi-sci</code>, and <code>~/guix</code> on 23&ndash;24 Dec 2026.</span></p>
+
+<table>
+<thead><tr><th>Build Primitive</th><th>Duplicated Today Across Repos</th></tr></thead>
+<tbody>
+<tr><td>Content-addressed cache</td><td><code>$VARV_CACHE/cas/malm</code> (<code>malm-verify.bb</code>, <code>segel/check.sh</code>); <code>$VARV_CACHE/cdeps/snabb-*</code> &amp; <code>snabb-model-*</code> (<code>snabb/check.sh</code>); <code>~/.cache/varv/check</code> &amp; <code>varv.check-cache</code> (<code>varv/check.sh</code>); <code>~/.cache/guix-lint/test-*</code> (<code>common.clj</code>).</td></tr>
+<tr><td>Affected-target graph</td><td>Glob-based <code>checks.edn</code> + <code>affected.bb</code>; regex <code>malm_closure_hash</code> scraping <code>(use ...)</code> in bash; <code>sed</code> scraping <code>build.zig</code> for <code>.malm</code> lists.</td></tr>
+<tr><td>Cross-repo wiring</td><td>Gitignored <code>deps/virke</code> &amp; <code>deps/snabb</code> symlinks created by every <code>check.sh</code>, patched back in by <code>with-virke</code> in <code>assets.scm</code>, pinned separately in <code>checkouts.lock</code>.</td></tr>
+<tr><td>Hermetic toolchains</td><td>Copy-pasted <code>resolve_zig</code>, <code>resolve_z3</code>, <code>ensure_segel_env</code>, and <code>malm_cmd</code> loops; terminal-var stripping in <code>checks.common/hermetic-env</code>.</td></tr>
+<tr><td>Parallel test scheduler</td><td><code>run_e2e_parallel</code> polling <code>jobs -rp</code> in <code>segel/check.sh</code>; <code>Semaphore. 3</code> + <code>heavy-serial-cmd?</code> regex in <code>affected.bb</code>; <code>QUINT_COMPILE_JOBS=3</code> in <code>quint/checks.clj</code>.</td></tr>
+<tr><td>Codegen in build graph</td><td>Checked-in <code>*_malm.zig</code>, <code>limits.zig</code>, <code>wl_event_since.zig</code> with freshness-diff gates; 40-line inline <code>wayland-scanner</code> + <code>zig cc</code> shell block in <code>segel/check.sh</code>.</td></tr>
+<tr><td>Multi-mode matrices</td><td>Repeated <code>zig build</code> loops over <code>Debug</code>, <code>ReleaseSafe</code>, <code>-Dsim</code>, <code>link_libc</code>, <code>-Dnative_gpu</code>, and <code>-Dgc-stress</code>.</td></tr>
+</tbody>
+</table>
+
+<p class=so><b>So:</b> moving compilation, codegen, formal verification, and test orchestration to Bazel removes thousands of lines of bespoke Bash/Snabb caching glue while making incremental correctness structural.</p>
+</section>
+
+<section id=boundary>
+<h2>2. The Guix &times; Bazel boundary &amp; monorepo topology</h2>
+<p><span class=newthought>Bazel and Guix solve different halves</span> of reproducibility. Bazel excels at fine-grained, multi-language incremental build and test graphs; Guix excels at immutable OS/Home profiles, Shepherd services, system libraries (Mesa, glibc, OpenJDK, Z3, Quint), and the Apple M1 Asahi kernel + ESP boot chain. Keeping that boundary sharp avoids fighting either tool.</p>
+
+<figure>
+<svg viewBox="0 0 600 220" role="img" aria-label="Architecture boundary between Monorepo Bazel, guix-builder shared cache, and GNU Guix OS layer">
+  <rect x="8" y="10" width="245" height="140" rx="4" fill="#fff1e5" stroke="#0d7680" stroke-width="1.5"/>
+  <text x="18" y="30" font-size="13" font-weight="600" fill="#0d7680">Boatyard Monorepo (Bazel 9)</text>
+  <text x="18" y="50" font-size="11.5" class="mono">//virke, //malm, //snabb, //kaj</text>
+  <text x="18" y="66" font-size="11.5" class="mono">//tern, //segel, //skal, //utkik</text>
+  <text x="18" y="82" font-size="11.5" class="mono">//varv, //desktop/build/*</text>
+  <line x1="18" y1="94" x2="240" y2="94" stroke="#ccc1b7" stroke-width="1"/>
+  <text x="18" y="112" font-size="11.5">Codegen: Malm, wayland-scanner, ITF</text>
+  <text x="18" y="128" font-size="11.5">Verify: Zig, Z3, Quint/TLC, Snabb, E2E</text>
+  <text x="18" y="143" font-size="11" fill="#66605c">One jj repo &middot; One Bazel server</text>
+
+  <rect x="347" y="10" width="245" height="140" rx="4" fill="#fff1e5" stroke="#990f3d" stroke-width="1.5"/>
+  <text x="357" y="30" font-size="13" font-weight="600" fill="#990f3d">GNU Guix (OS &amp; Delivery)</text>
+  <text x="357" y="50" font-size="11.5" class="mono">/gnu/store (immutable tools)</text>
+  <text x="357" y="66" font-size="11.5">snabb, quint, apalache, z3, mesa,</text>
+  <text x="357" y="82" font-size="11.5">openjdk, babashka, bazel, glslang</text>
+  <line x1="357" y1="94" x2="580" y2="94" stroke="#ccc1b7" stroke-width="1"/>
+  <text x="357" y="112" font-size="11.5">System &amp; Home profiles, Shepherd</text>
+  <text x="357" y="128" font-size="11.5">Asahi kernel + m1n1/ESP boot chain</text>
+  <text x="357" y="143" font-size="11" fill="#66605c">make switch / home / reload / gc</text>
+
+  <line x1="253" y1="55" x2="345" y2="55" stroke="#33302e" stroke-width="1.4"/>
+  <polygon points="347,55 340,51 340,59" fill="#33302e"/>
+  <text x="300" y="48" text-anchor="middle" font-size="10.5">release bins</text>
+
+  <line x1="347" y1="108" x2="255" y2="108" stroke="#0d7680" stroke-width="1.4"/>
+  <polygon points="253,108 260,104 260,112" fill="#0d7680"/>
+  <text x="300" y="101" text-anchor="middle" font-size="10.5" fill="#0d7680">@guix_tools</text>
+
+  <rect x="135" y="172" width="330" height="40" rx="4" fill="#fff1e5" stroke="#66605c" stroke-width="1.2"/>
+  <text x="300" y="190" text-anchor="middle" font-size="12" font-weight="600">Shared Cache: guix-builder.tailbf68ad.ts.net:9090</text>
+  <text x="300" y="205" text-anchor="middle" font-size="11" fill="#66605c">bazel-remote (15 GB LRU, tailscale0 only) + local disk_cache</text>
+
+  <line x1="180" y1="150" x2="180" y2="170" stroke="#66605c" stroke-width="1.2"/>
+  <line x1="420" y1="150" x2="420" y2="170" stroke="#66605c" stroke-width="1.2"/>
+</svg>
+<figcaption>Monorepo Bazel handles every build, codegen, and verification action; Guix supplies immutable toolchains via <code>@guix_tools</code> and owns OS/Home activation. All local shells and <code>varv</code> Workers share <code>bazel-remote</code> over Tailscale.</figcaption>
+</figure>
+
+<h3>Monorepo Layout (Decision 1)</h3>
+<p>Unifying the tightly coupled projects into one <code>jj</code> monorepo gives you <b>one Bazel server</b> (critical on a 16&nbsp;GB laptop with <code>earlyoom</code>), atomic cross-project refactors (<code>virke</code> &rarr; <code>snabb</code> &rarr; <code>segel</code>/<code>tern</code>/<code>skal</code>/<code>kaj</code> in one <code>jj</code> change), and zero <code>checkouts.lock</code> or <code>deps/virke</code> symlink gymnastics:</p>
+
+<pre><code>boatyard/
+  MODULE.bazel  .bazelrc  guix-tools.lock.json
+  platforms/BUILD.bazel            # aarch64_linux_musl, neoverse_n1, apple_m1, gnu_guix
+  tools/{malm,quint,snabb,guix,wayland}/   # shared Starlark rules
+  virke/  malm/  snabb/  kaj/  tern/  segel/  skal/  utkik/  varv/
+  ane-d/  eko/  oilfm/  m1-av1/  pi-sci/
+  guix/                            # modules/, desktop/, docs/, Makefile (thin ops)</code></pre>
+
+<p>Standalone repos that do not share build deps (<code>cv</code>, <code>personal-site</code>, <code>build-your-own-*</code>, <code>system-design-prep</code>) stay separate and lightweight. If any monorepo component (<code>snabb</code>, <code>malm</code>, <code>virke</code>, <code>segel</code>) is published publicly to GitHub, a small subtree-export script pushes its directory without splitting local development.</p>
+
+<p class=so><b>So:</b> one monorepo gives you one Bazel graph and one server for all coupled projects, while Guix remains the immutable system and toolchain substrate underneath.</p>
+</section>
+
+<section id=hermeticbuild>
+<h2>3. Hermetic Build ecosystem evaluation</h2>
+<p><span class=newthought>We inspected all 50+ repositories</span> under <code>github.com/hermeticbuild</code> and tested key tools live on this M1 Guix laptop.<span class=sn></span><span class=sidenote>Checked via GitHub API and direct downloads on 23 Dec 2026. <code>rules_zig</code>, <code>hermetic-llvm</code>, and <code>rules_rs</code> were all pushed on 23 Dec 2026.</span></p>
+
+<table>
+<thead><tr><th>Project</th><th>Live Finding on Asahi M1 Guix</th><th>Decision</th></tr></thead>
+<tbody>
+<tr><td><code>rules_zig</code> (<code>v0.18.0</code>)</td><td><span class=tag>[M]</span> Ships static <code>aarch64-linux</code> <b>Zig 0.17.1</b> (runs directly on Guix with no <code>/lib</code>) + <code>zls 0.17.0+hermetic.1</code>. Compiled and passed all <code>virke</code> and <code>kaj</code> tests cleanly, including <code>zig_configure_binary</code> / <code>zig_configure_test</code> transitions.</td><td><b>Adopt now.</b> Core Zig engine.</td></tr>
+<tr><td><code>hermetic-llvm</code></td><td><span class=tag>[I]</span> Zero-sysroot LLVM 23.1.8 cross-compiler with <code>aarch64-linux</code> musl/glibc, FDO/PGO, and BOLT. Ideal for <code>sqlite3.c</code>, <code>m1-av1</code>, and <code>segel</code> C test clients.</td><td><b>Adopt selectively</b> for pure C/C++ targets.</td></tr>
+<tr><td><code>rules_rs</code></td><td><span class=tag>[I]</span> Fast <code>crate_universe</code> + Zstd Rust toolchains. Replaces <code>oilfm</code>&rsquo;s <code>scripts/vendor-gpui</code> patch dance.</td><td><b>Adopt for <code>oilfm</code></b> (Phase 5).</td></tr>
+<tr><td><code>rules_itest</code></td><td><span class=tag>[I]</span> Hermetic service provisioning with readiness probes per integration test. Fits <code>kaj</code> throwaway daemon, headless <code>segel</code>, and private D-Bus/PipeWire E2E.</td><td><b>Adopt in Phase 3</b> for service E2E.</td></tr>
+<tr><td><code>hermetic-launcher</code></td><td><span class=tag>[I]</span> Static C++14 launcher with zero glibc/musl dependency on Linux &mdash; ideal for Guix where <code>/lib</code> does not exist.</td><td><b>Adopt</b> for custom rule launchers.</td></tr>
+<tr><td><code>zabel</code> (<code>v0.0.11</code>)</td><td><span class=tag>[M]</span> Native binary runs on Guix after one <code>patchelf</code> at <b>36&nbsp;MB RSS (no JVM!)</b>, avoiding <code>earlyoom</code>. <span class=warn>Blocker:</span> <code>zabel build</code> exits with <code>error: build requires a configured remote executor</code>; no <code>run</code> subcommand yet; cold queries re-fetch BCR.</td><td><b>Watch only.</b> Keep rules Bzlmod-clean so Zabel is a future drop-in.</td></tr>
+<tr><td><code>actiond</code> (<code>v0.0.7</code>)</td><td><span class=tag>[M]</span> Linux VM sandbox needs <code>/dev/kvm</code>, <code>/dev/vhost-vsock</code>, and <code>io_uring</code>. Neither <code>/dev/kvm</code> nor <code>/dev/vhost-vsock</code> exists on <code>7.3.7-asahi-touchid</code> (<code>kernel.config</code> has only <code>CONFIG_USER_NS=y</code>), and Hetzner <code>cax21</code> lacks nested KVM.</td><td><b>Blocked today.</b> Revisit if Asahi EL2 KVM is enabled in <code>kernel.config</code>.</td></tr>
+<tr><td><code>linux.bzl</code></td><td><span class=tag>[I]</span> Builds Linux kernels in Bazel, duplicating Guix&rsquo;s <code>linux-asahi-*</code> + m1n1/ESP boot chain.</td><td><b>Skip.</b> Keep kernel in Guix.</td></tr>
+</tbody>
+</table>
+
+<p class=so><b>So:</b> build on Bazel 9.4 + <code>rules_zig</code> + selective <code>hermetic-llvm</code>/<code>rules_itest</code>/<code>rules_rs</code> today, and keep <code>zabel</code> as a zero-JVM upgrade path once local execution or full REAPI is wired.</p>
+</section>
+
+<section id=guix-host>
+<h2>4. Running Bazel on Guix System &amp; shared cache on <code>guix-builder</code></h2>
+<p><span class=newthought>Guix System omits <code>/lib</code> and <code>/lib64</code></span> (only <code>/bin/sh</code> and <code>/usr/bin/env</code> exist). Live testing of upstream <code>bazel-9.4.0-linux-arm64</code> uncovered four sharp constraints:<span class=sn></span><span class=sidenote>Also check <code>earlyoom</code> on this host: <code>earlyoom -m 10 -s 40 --prefer ^(java|chromium|headless_shell)$</code> specifically prioritizes killing <code>java</code> under RAM pressure. Bounding Bazel&rsquo;s JVM with <code>--host_jvm_args=-Xmx1536m</code> and <code>--max_idle_secs=300</code> is mandatory.</span></p>
+<ol>
+<li><b>Naive <code>patchelf</code> on Bazel segfaults</b> <span class=tag>[M]</span>: Bazel appends a ZIP archive (<code>install_base</code>) to its ELF client binary (just like <code>snabb</code> appends its core image and <code>quint</code> appends its JS bundle). Shifting ELF program headers without adjusting ZIP central-directory offsets corrupts the archive.</li>
+<li><b>Invoking via <code>ld-linux-aarch64.so.1</code> fails</b> <span class=tag>[M]</span>: Bazel reads <code>/proc/self/exe</code> to find its appended ZIP, which then points at <code>ld.so</code>.</li>
+<li><b>Bazel 9 execution platforms</b> <span class=tag>[M]</span>: <code>--platforms=//platforms:aarch64_linux_musl</code> requires <code>register_execution_platforms("//platforms:aarch64_linux_musl")</code> so Bazel allows static musl test binaries to run on the <code>aarch64-linux</code> host.</li>
+<li><b>POSIX sandbox tools</b> <span class=tag>[M]</span>: Bazel&rsquo;s <code>generate-xml.sh</code> test wrapper expects <code>sed</code>, <code>grep</code>, <code>awk</code>, <code>find</code>, <code>diff</code>, and <code>coreutils</code> in <code>PATH</code> under <code>--incompatible_strict_action_env</code>.</li>
+</ol>
+
+<h3>Native Guix Packaging (Phase 0, implemented in this change)</h3>
+<p>We package <code>bazel</code> (<code>9.4.0</code>) in <code>modules/engstrand/packages/bazel.scm</code> from upstream <code>bazel_nojdk-9.4.0-linux-arm64</code> paired with Guix&rsquo;s <code>openjdk@25:jdk</code>: split the ELF stub from its appended ZIP, run <code>patchelf --set-interpreter ... --set-rpath ...</code> on the client ELF (and patch embedded tools or run with Guix&rsquo;s OpenJDK), re-append the ZIP, adjust offsets with <code>zip -A</code>, and wrap <code>bin/bazel</code> to pass <code>--server_javabase</code> and a clean Guix POSIX <code>PATH</code>. Both <code>bazel</code> and <code>bazel-remote</code> (<code>v2.6.4</code>, a single static Go binary) are pinned in <code>pins.lock</code>.</p>
+
+<h3>Immutable Guix Tools as Bazel Inputs (<code>@guix_tools</code>)</h3>
+<p>Instead of rebuilding Z3, Quint, Apalache, Babashka, Mesa, or Wayland protocols inside Bzlmod, a tiny repository rule reads a checked-in <code>guix-tools.lock.json</code> mapping tool names to immutable <code>/gnu/store/&lt;hash&gt;-...</code> paths. Because <code>guix-builder</code> builds the exact same Guix system/home derivations, tool paths and cache keys match bit-for-bit across machines.</p>
+
+<h3>Shared Cache on <code>guix-builder.tailbf68ad.ts.net:9090</code> (Decision 3)</h3>
+<p><code>modules/engstrand/system/bazel-cache.scm</code> runs <code>bazel-remote</code> as an unprivileged Shepherd service (user <code>bazel-cache</code>, storage <code>/var/cache/bazel-remote</code>, <code>--max_size=15</code>&nbsp;GB LRU, <code>--http_address=0.0.0.0:9090</code>, <code>--grpc_address=0.0.0.0:9092</code>), admitted solely on <code>tailscale0</code> in <code>modules/engstrand/builder/nftables.conf</code>:<span class=sn></span><span class=sidenote><code>guix-builder</code> (Hetzner <code>cax21</code>) has 75&nbsp;GB disk (42&nbsp;GB used) and 20&nbsp;TB/month traffic. A 15&nbsp;GB LRU cap leaves plenty of headroom alongside <code>guix gc --free-space=40G</code> (adjusting free-space target or cap if needed during kernel builds).</span></p>
+<pre><code># .bazelrc (laptop + every varv Worker .jj-workspace)
+build --disk_cache=~/.cache/bazel-cas
+build --remote_cache=grpc://guix-builder.tailbf68ad.ts.net:9092
+build --remote_local_fallback
+build --remote_timeout=15s</code></pre>
+<p>When offline, <code>--remote_local_fallback</code> silently uses the local <code>--disk_cache</code>. When multiple <code>varv</code> Workers run concurrently in separate <code>.jj-workspaces/T*</code> directories, every Worker hits the exact same CAS and Action Cache for Zig builds, Malm Z3 proofs, and Quint TLC runs.</p>
+
+<p class=so><b>So:</b> native Guix packaging eliminates FHS container overhead, <code>@guix_tools</code> keeps toolchains locked to <code>/gnu/store</code>, and <code>bazel-remote</code> on <code>guix-builder</code> turns every Worker checkout into a warm cache hit.</p>
+</section>
+
+<section id=makefiles>
+<h2>5. Replacing Makefiles, <code>check.sh</code>, <code>bb.edn</code>, and <code>checks.edn</code></h2>
+<p><span class=newthought>Not every command in <code>Makefile</code></span> is a pure build action. Split them cleanly along purity lines:</p>
+
+<table>
+<thead><tr><th>Current Surface</th><th>Fate</th><th>Replacement</th></tr></thead>
+<tbody>
+<tr><td><code>*/check.sh</code> (11 repos)</td><td><b>Delete</b></td><td><code>bazel test //...</code> with <code>--config=fast</code>, <code>--config=verify</code>, <code>--config=slow</code>, <code>--config=perf</code>.</td></tr>
+<tr><td><code>checks.edn</code> + <code>affected.bb</code></td><td><b>Delete</b></td><td><code>jj diff --name-only -r @</code> fed into <code>bazel query 'kind(".*_test", rdeps(//..., set(...)))'</code> (or <code>bazel-diff</code> for <code>.bzl</code> edits).</td></tr>
+<tr><td><code>malm-verify.bb</code></td><td><b>Delete</b></td><td><code>malm_verify_test</code> and <code>malm_quint_test</code> targets.</td></tr>
+<tr><td><code>lint.bb</code> (<code>make lint</code>)</td><td><b>Decompose</b></td><td>Per-package Bazel lint tests/aspects (<code>parinfer</code>, <code>snabb-only</code>, <code>test-hygiene</code>, <code>live-paths</code>, <code>chrome-guard</code>, <code>scheme.scm</code>, <code>docs-index</code>).</td></tr>
+<tr><td><code>Makefile</code> build targets (<code>pi-sci</code>, <code>oilfm</code>, <code>pierre-diff-ansi</code>, <code>varv-web-highlights</code>)</td><td><b>Replace</b></td><td><code>bazel build //pi-sci:dist</code>, <code>//oilfm</code>, <code>//pierre-diff-ansi:varv_highlights</code>.</td></tr>
+<tr><td><code>Makefile</code> stateful OS ops (<code>switch</code>, <code>system</code>, <code>home</code>, <code>reload</code>, <code>refresh</code>, <code>doctor</code>, <code>queue</code>, <code>gc</code>, <code>pull</code>, <code>prebuild</code>, <code>builder</code>)</td><td><b>Keep thin facade</b></td><td>A tiny ~60-line <code>Makefile</code> (or <code>bazel run //ops:...</code>) that runs <code>bazel build</code> for pre-activation artifacts, then executes Guix / Shepherd / Touch ID activation.</td></tr>
+</tbody>
+</table>
+
+<p>Your four verification tiers (including T436&rsquo;s separation of timing budgets from functional checks) live once in root <code>.bazelrc</code>:</p>
+<pre><code>build:fast   --@rules_zig//zig/settings:mode=debug
+test:fast    --test_tag_filters=-slow,-e2e,-perf,-quint-tlc
+
+build:verify --@rules_zig//zig/settings:mode=release_safe
+test:verify  --test_tag_filters=-perf,-live
+
+test:slow    --test_tag_filters=-perf
+
+build:perf   --@rules_zig//zig/settings:mode=release_safe
+test:perf    --test_tag_filters=perf --nocache_test_results --jobs=1</code></pre>
+
+<p class=so><b>So:</b> Bazel absorbs 100% of building, linting, affected-test selection, and caching, while a thin ops wrapper stays in charge of stateful Guix activation.</p>
+</section>
+
+<section id=malm>
+<h2>6. First-class Malm rules (Decision 2: named Zig modules)</h2>
+<p><span class=newthought>Malm becomes an in-monorepo compiler target</span> (<code>//malm:malm</code>, depending on <code>//malm:compiler_srcs</code> and <code>@guix_tools//:snabb</code>). Any edit to <code>malm/src/malm/*.clj</code> automatically invalidates every emitted Zig module, Z3 proof, and Quint machine proof across all consumers &mdash; retiring <code>malm_compiler_fp</code> and <code>malm_closure_hash</code>.</p>
+
+<h3>Named Zig Modules Over Checked-In <code>*_malm.zig</code></h3>
+<p>In our live <code>kaj</code> prototype, deleting checked-in <code>*_malm.zig</code> immediately surfaced a sharp Bazel + Zig detail <span class=tag>[M]</span>: handwritten <code>kaj/src/main.zig</code> lives in the source tree, while generated <code>tabs_malm.zig</code> lives in <code>bazel-out/.../bin/kaj/</code>, so file-relative <code>@import("tabs_malm.zig")</code> fails with <code>FileNotFound</code>.</p>
+<p>Per Decision&nbsp;2, the steady-state pattern is <b>named Zig modules</b> &mdash; matching how your Zig code already writes <code>@import("sys")</code>, <code>@import("sgtg2")</code>, and <code>@import("malm_rt")</code>:</p>
+<pre><code># kaj/BUILD.bazel (steady state: zero checked-in *_malm.zig!)
+malm_zig_module(
+    name = "tabs_malm",
+    src = "src/tabs.malm",
+    rt_dep = "//virke:malm_rt",
+    verify = True,
+)
+
+malm_zig_module(
+    name = "lifecycle_core_malm",
+    src = "src/lifecycle_core.malm",
+    rt_dep = "//virke:malm_rt",
+    verify = True,
+    quint = True,
+)</code></pre>
+<p>Handwritten Zig imports <code>@import("tabs_malm")</code> and adds <code>":tabs_malm"</code> to <code>deps</code>. During the brief transition while <code>guix.scm</code> still calls <code>zig build</code>, either use our prototype-verified <code>copy_file(..., allow_symlink = True)</code> staging shim or <code>@bazel_lib</code>&rsquo;s <code>write_source_files</code> sync target.</p>
+<ul>
+<li><b>Dual bounds (<code>roder</code>):</b> <code>malm_zig_module</code> accepts separate <code>emit_deps</code> (real daemon limits) and <code>verify_deps</code> (small proof limits).</li>
+<li><b>Sound <code>--proved-elide</code> (<code>tern</code>):</b> A Starlark <code>bool_flag</code> passes <code>--proved-elide</code> to <code>malm emit-module</code> <i>only</i> with an explicit build-graph input on the Z3 proof witness file, making unproved elision impossible.</li>
+<li><b>Hot-swap dylibs (<code>segel</code>):</b> <code>malm_dylib</code> chains <code>malm emit-dylib</code> into <code>zig_shared_library</code> for <code>hotswap_e2e.clj</code>.</li>
+</ul>
+
+<p class=so><b>So:</b> Malm modules become ordinary Bazel targets &mdash; always fresh, transitively tracked, Z3/Quint-cached per module, with zero checked-in generated Zig.</p>
+</section>
+
+<section id=quint>
+<h2>7. First-class Quint rules</h2>
+<p><span class=newthought>Every Quint spec</span> across <code>snabb</code>, <code>varv</code>, <code>segel</code>, <code>tern</code>, <code>skal</code>, and <code>malm</code> maps onto four orthogonal rules backed by <code>@guix_tools//:quint</code> and <code>@guix_tools//:apalache</code>:<span class=sn></span><span class=sidenote>Checked across all repos: there is no tool named &ldquo;quince&rdquo;; all formal specs use Quint (<code>.qnt</code>, <code>quint 0.34.0</code> + <code>apalache 0.62.4</code> + <code>desktop/build/quint/src/quint/checks.clj</code>).</span></p>
+<ol>
+<li><code>quint_library(name, srcs, deps)</code>: propagates transitive <code>.qnt</code> files via <code>QuintInfo</code>.</li>
+<li><code>quint_test(name, src, main, mode = "typecheck"|"test"|"run", ...)</code>: Tier&nbsp;1 fast Rust-evaluator checks (<code>tags = ["quint"]</code>).</li>
+<li><code>quint_tla_compile</code> + <code>quint_tlc_test(expected_states = N)</code>: splits Apalache TLA+ compilation from TLC state-space exploration so each caches independently, asserts exact distinct state counts (matching <code>verify/quint/checks.edn</code>), and declares <code>cpu:2</code> / memory resource requirements so Bazel caps concurrent JVMs without <code>QUINT_COMPILE_JOBS=3</code> (<code>tags = ["quint-tlc", "slow"]</code>).</li>
+<li><code>quint_itf_traces(name, src, main, seed, n_traces, max_steps)</code>: emits a <code>TreeArtifact</code> of deterministic <code>.itf.json</code> traces consumed directly as <code>data</code> by MBT tests (<code>segel</code>&rsquo;s <code>idle_mbt.clj</code> / <code>activation_mbt.clj</code> and <code>pbt</code>&rsquo;s <code>snabb mbt</code>).</li>
+</ol>
+<p>Orphaned-spec hygiene (<code>lint.bb</code>&rsquo;s <code>orphaned-qnt-problems</code>) becomes a 3-line query invariant: every <code>.qnt</code> file must appear in <code>deps(kind("quint_.*_test", //...))</code>.</p>
+
+<p class=so><b>So:</b> Quint typechecking, simulation, TLC state-count proofs, and MBT trace generation all share one graph and one cache.</p>
+</section>
+
+<section id=snabb>
+<h2>8. First-class Snabb rules</h2>
+<p><span class=newthought>Snabb has two roles</span> in the monorepo &mdash; as a Zig executable/embeddable runtime, and as the Clojure/Babashka script runner for <code>varv</code>, <code>malm</code>, <code>skal</code>, and <code>guix/desktop</code>:</p>
+<ul>
+<li><b>Building <code>snabb</code> &amp; embedders (<code>tern</code>, <code>segel</code>, <code>skal</code>):</b> <code>//snabb:runtime</code> and <code>//snabb:regex_engine</code> are plain <code>zig_library</code> targets sharing one <code>//virke</code> graph. <code>sqlite3.c</code> becomes a single cached <code>cc_library</code> (retiring <code>ensure_cdeps</code>, <code>cdeps.scm</code>, and <code>libsnabbc.a</code>). A reusable <code>snabb_image_binary</code> rule runs <code>--dump-image</code> + 64&nbsp;KiB <code>truncate</code> + <code>cat</code> once for <code>snabb</code>, <code>tern</code>, and <code>segel</code>. Targeting <code>//platforms:aarch64_linux_musl_neoverse_n1</code> guarantees the binary executes on both the M1 and Hetzner <code>cax21</code>.</li>
+<li><b>Build variants:</b> <code>snabb_sim</code> (<code>--//virke:sim=true</code>) and <code>snabb_gc_stress</code> (<code>--//snabb:gc_stress=true</code>) are Starlark transitions (<code>zig_configure_binary</code>). The Babashka differential oracle is explicitly bound to <code>@guix_tools//:babashka</code> (never shadowed by <code>snabb-bb</code>).</li>
+<li><b>Clojure/Snabb libraries &amp; tests:</b> <code>snabb_library</code> propagates <code>SnabbInfo</code> (transitive <code>.clj</code>/<code>.cljc</code>/<code>.edn</code> + classpath roots); <code>snabb_test</code> runs each test file with strict declared deps in <code>linux-sandbox</code>, replacing <code>varv.check-cache</code> and <code>checks.edn</code> stamps. A macro attaches per-target <code>parinfer</code> and <code>snabb-only</code> lint tests automatically.</li>
+</ul>
+
+<p class=so><b>So:</b> both halves of Snabb &mdash; the embedded Zig runtime with its 64&nbsp;KiB core image and the Clojure test suites &mdash; become first-class cached Bazel targets.</p>
+</section>
+
+<section id=other>
+<h2>9. Other subsystems: <code>virke</code>, <code>segel</code>, DST, perf, <code>oilfm</code>, Workers</h2>
+<ul>
+<li><b><code>virke</code> options &amp; guard:</b> Replace <code>b.addOptions()</code> with <code>write_file</code> + <code>zig_library</code> driven by <code>bool_flag</code>s (<code>--//virke:sim</code>, <code>--//virke:tracy</code>). Bazel&rsquo;s sandbox and <code>visibility</code> structurally enforce no cross-project file reaching; keep <code>virke-guard</code>&rsquo;s live-path scan as a lint test.</li>
+<li><b><code>segel</code> Wayland &amp; Mesa:</b> Replace the 40-line inline <code>wayland-scanner</code> + 13 <code>zig cc</code> block in <code>segel/check.sh</code> with a <code>wayland_protocol</code> rule emitting <code>CcInfo</code> + <code>cc_binary</code> test clients, plus <code>glsl_validate_test</code> (<code>@guix_tools//:glslang_validator</code>). Pure tests stay static musl; GPU <code>segel</code> targets <code>//platforms:aarch64_linux_gnu_guix</code> with <code>@guix_tools//:mesa</code> and <code>zigopts = ["-fno-PIE"]</code>.</li>
+<li><b>Service-backed E2E:</b> Pair Bazel&rsquo;s <code>linux-sandbox</code> (<code>$TEST_TMPDIR</code> isolation) with <code>hermeticbuild/rules_itest</code> for headless <code>segel</code>, throwaway <code>kaj</code>, and private D-Bus/PipeWire. Live/Chrome/Flatpak tests carry <code>tags = ["local", "exclusive", "slow"]</code>.</li>
+<li><b>DST &amp; nightly <code>sim-hunter</code>:</b> Normal <code>bazel test</code> caches fixed-seed 10k-seed DST. Nightly <code>sim-hunter</code> runs <code>bazel test //roder:sim_dst_test //segel:sim_dst_test --nocache_test_results --test_env=SIM_SEED_BASE=... --test_env=SIM_SEEDS=200000</code>.</li>
+<li><b><code>varv</code> Workers &amp; <code>.jj-workspaces</code>:</b> Each Worker worktree sits at a distinct path, which would otherwise keep a 1.5&nbsp;GB Bazel JVM alive per Worker. Pass <code>--host_jvm_args=-Xmx1536m --max_idle_secs=120</code> in Worker <code>bazel</code> invocations (plus <code>bazel shutdown</code> on Worker teardown) and point every Worker at the shared <code>--disk_cache</code> + <code>guix-builder:9092</code> remote cache.</li>
+<li><b><code>oilfm</code>, <code>m1-av1</code>, JS/CLJS:</b> <code>oilfm</code> moves to <code>hermeticbuild/rules_rs</code>; <code>m1-av1</code> can adopt <code>hermetic-llvm</code> (or keep Meson if upstreaming); <code>pi-sci</code> and <code>pierre-diff-ansi</code> become cached Bazel targets feeding <code>make home</code>.</li>
+</ul>
+</section>
+
+<section id=prototype>
+<h2>10. Live prototype measurements</h2>
+<p><span class=newthought>Before writing a single line</span> into <code>~/guix</code>, we built a standalone Bazel 9.4.0 prototype workspace outside all <code>.jj</code> repos containing real sources from <code>virke</code> (11 Zig modules + Debug &amp; ReleaseSafe tests), <code>kaj</code> (binary, ReleaseSafe transition, full test suite, and all 6 <code>.malm</code> modules with checked-in <code>*_malm.zig</code> deleted), <code>malm</code> compiler sources, <code>segel/specs/quint/idle.qnt</code>, <code>varv/verify/quint/effects.qnt</code>, and a <code>snabb_test</code> consuming Bazel-generated Quint ITF traces.</p>
+
+<table>
+<thead><tr><th>Measured Scenario <span class=tag>[M]</span></th><th class=r>Result</th><th>Details</th></tr></thead>
+<tbody>
+<tr><td>Full build &amp; test (<code>//virke:all //kaj:all //quint_demo:all //snabb_demo:all</code>)</td><td class=r><b>17 / 17 PASS</b></td><td>44 build targets + 17 test targets; <code>kaj_release --help</code> executed cleanly.</td></tr>
+<tr><td><code>kaj</code> 6 Malm Z3 + Quint proofs in parallel</td><td class=r><b>49.8&nbsp;s</b></td><td>vs <b>134.5&nbsp;s</b> serial sum (<code>vt</code> 49.8s, <code>tabs</code> 45.4s, <code>kitty_gfx</code> 21.2s, <code>lifecycle</code> quint 15.7s + z3 1.7s, <code>phone_sync</code> 0.7s).</td></tr>
+<tr><td><code>kaj_test</code> (Zig + VT500 + Malm differential)</td><td class=r><b>34.4&nbsp;s</b></td><td>Compiled from freshly emitted <code>*_malm.zig</code> with zero edits to <code>kaj/src/*.zig</code>.</td></tr>
+<tr><td>Single-file edit (<code>kaj/src/tabs.malm</code>)</td><td class=r><b>199 hits</b></td><td>Action cache hits; <code>vt</code> (49.8s), <code>kitty_gfx</code> (21.2s), <code>lifecycle</code> (15.7s), <code>virke</code>, <code>quint</code>, <code>snabb</code> stayed cached.</td></tr>
+<tr><td>Warm no-op across all 61 targets</td><td class=r><b>0.479&nbsp;s</b></td><td>0.508&nbsp;s wall clock; 17/17 <code>(cached) PASSED</code>, 0.01&nbsp;s critical path.</td></tr>
+</tbody>
+</table>
+
+<p class=so><b>So:</b> the entire polyglot pipeline &mdash; Hermetic Zig 0.17.1, Malm emission + Z3 + Quint machine proofs, standalone Quint + ITF trace handoff, and Snabb tests &mdash; is already proven end-to-end on this laptop.</p>
+</section>
+
+<section id=roadmap>
+<h2>11. Phased rollout &amp; rollback plan</h2>
+<p><span class=newthought>Every phase keeps <code>make switch</code></span> and <code>guix-builder</code> green and reversible:</p>
+<ol>
+<li><b>Phase 0 (this change):</b> Package <code>bazel</code> 9.4.0 (<code>bazel_nojdk</code> + Guix OpenJDK 25) and <code>bazel-remote</code> 2.6.4 in <code>modules/engstrand/packages/bazel.scm</code> + <code>pins.lock</code>; wire <code>bazel-remote</code> Shepherd service + <code>tailscale0</code> nftables port <code>9090</code>/<code>9092</code> on <code>guix-builder</code>; install <code>bazel</code> in Home (<code>development.scm</code>).</li>
+<li><b>Phase 1 (Zig + Malm core):</b> Create the monorepo root (<code>MODULE.bazel</code>, <code>.bazelrc</code>, <code>platforms/</code>, <code>tools/{malm,quint,snabb,guix}/</code>) and land <code>BUILD.bazel</code> for <code>virke</code>, <code>malm</code>, <code>kaj</code>, and the 7 <code>guix/desktop/build/*</code> Zig helpers; migrate Malm imports to named modules (<code>@import("tabs_malm")</code>) and retire <code>malm-verify.bb</code>.</li>
+<li><b>Phase 2 (Snabb, Tern, Skal, Utkik, Varv):</b> Port <code>snabb</code> (<code>sqlite3</code> <code>cc_library</code>, <code>snabb_image_binary</code>, <code>neoverse_n1</code> platform, Babashka oracle), embedders <code>tern</code>/<code>skal</code>, and <code>varv</code> (retiring <code>varv.check-cache</code> and <code>cdeps.scm</code>); switch <code>varv</code> Workers to <code>bazel test --config=fast</code> against <code>guix-builder:9092</code>.</li>
+<li><b>Phase 3 (Segel &amp; E2E):</b> Port <code>segel</code>&rsquo;s 26 Malm modules, <code>wayland_protocol</code> codegen, C test clients, GLSL validator, Quint MBT, Mesa GPU target, and <code>rules_itest</code> E2E suites; retire <code>segel/check.sh</code>.</li>
+<li><b>Phase 4 (Retire <code>checks.edn</code> &amp; shrink <code>Makefile</code>):</b> Move <code>lint.bb</code> checks into Bazel targets/aspects; replace <code>make test</code>/<code>make verify</code> with <code>jj diff</code> + <code>bazel query</code>/<code>bazel-diff</code>; keep a thin <code>Makefile</code> solely for stateful Guix/Shepherd ops.</li>
+<li><b>Phase 5 (Offline Bazel in Guix, <code>oilfm</code>, Zabel):</b> Add <code>modules/engstrand/build/bazel.scm</code> for offline Guix builds (retiring remaining <code>build.zig</code> files); port <code>oilfm</code> to <code>rules_rs</code>; revisit Zabel once it supports local execution or full REAPI.</li>
+</ol>
+</section>
+
+</article></body></html>
