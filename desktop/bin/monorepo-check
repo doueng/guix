@@ -33,7 +33,12 @@
                       (if (and trunk (not (str/blank? trunk)))
                         ["diff" "--from" trunk "--to" "@" "--name-only"]
                         ["diff" "-r" "@" "--name-only"])))
-        out (apply jj-out repo diff-args)]
+        {:keys [exit out err]} (apply p/shell {:dir repo :out :string :err :string :continue true}
+                                      "jj" diff-args)]
+    (when-not (zero? exit)
+      (binding [*out* *err*]
+        (println "monorepo-check: jj" (str/join " " diff-args) "failed:" (str/trim err)))
+      (System/exit 1))
     (if (str/blank? out)
       []
       (vec (remove str/blank? (str/split-lines out))))))

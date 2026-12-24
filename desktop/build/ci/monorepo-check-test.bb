@@ -122,6 +122,20 @@
       (let [{:keys [out]} (p/shell {:dir tmp :out :string :err :string :continue true}
                                    "snabb" (str repo "/desktop/bin/monorepo-check") "--repo" tmp "--dry-run")]
         (is (str/includes? out "//projects/a/...") out))
+      ;; A jj diff that fails must fail the gate, not read as 'no affected targets'.
+      (let [{:keys [exit out err]} (p/shell {:dir tmp :out :string :err :string :continue true}
+                                            "snabb" (str repo "/desktop/bin/monorepo-check")
+                                            "--repo" tmp "--rev" "nosuchrev" "--dry-run")]
+        (is (pos? exit) (str out err))
+        (is (not (str/includes? out "no affected targets")) out)
+        (is (str/includes? err "nosuchrev") err))
+      ;; An empty but successful diff stays a no-op.
+      (jj! "new" "-m" "empty")
+      (let [{:keys [exit out err]} (p/shell {:dir tmp :out :string :err :string :continue true}
+                                            "snabb" (str repo "/desktop/bin/monorepo-check")
+                                            "--repo" tmp "--rev" "@" "--dry-run")]
+        (is (zero? exit) (str out err))
+        (is (str/includes? out "no affected targets") out))
       (finally
         (fs/delete-tree tmp)))))
 
