@@ -24,6 +24,9 @@ snabb_test(
     main = "test/run.clj",
     chdir = "projects/malm",
     size = "large",
+    # linux-sandbox's own /tmp starts its Zig cache cold: 697 s on a loaded laptop, near
+    # the 900 s of "large", against 465 s warm.
+    timeout = "eternal",
     deps = [":malm_lib"],
     data = glob(["bin/*", "examples/**/*", "lib/**/*", "site/**/*", "bb.edn"]),
     env = {

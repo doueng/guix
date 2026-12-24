@@ -468,6 +468,7 @@
    :paths ["MODULE.bazel" ".bazelrc" ".bazelignore" "BUILD.bazel" "guix-tools.lock.json"
            "platforms/**" "tools/**" "desktop/bin/guix-bazel-lock" "desktop/bin/bazel-aot"
            "modules/engstrand/packages/bazel.scm" "modules/engstrand/system/bazel-cache.scm"
+           "modules/engstrand/system/bazel-sandbox.scm"
            "docs/bazel-hermeticbuild-design.html"]
    :checks ["guix system build -d -L modules -e '((@ (engstrand system builder) make-builder-os))'"
             "guix build -d -L modules -e '(@ (engstrand packages bazel) bazel)' -e '(@ (engstrand packages bazel) bazel-remote)'"

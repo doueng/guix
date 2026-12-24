@@ -230,6 +230,8 @@ VARV_ENV = {
         "/bin",
         "/usr/bin",
     ]),
+    # The warm Zig cache and the like, which linux-sandbox does not let a test write in ~/.cache.
+    "XDG_CACHE_HOME": "$HOME/.cache",
 }
 
 # Each test namespace is its own cached target, holding its own file, the shared
@@ -324,10 +326,15 @@ VARV_SHARDS = {
 # --config=verify leave them out. Multi-minute large suites run post-land in
 # --config=verify on guix-builder so Tier 1 landings stay sub-15s.
 VARV_TEST_TAGS = {
-    "heavy_slots_property_test": ["slow"],
+    # It and sessions_test read who holds a flock from /proc/locks, which in linux-sandbox's
+    # process namespace leaves out a lock whose taker, the flock command, has exited.
+    "heavy_slots_property_test": ["slow", "no-sandbox"],
     "host_test": ["slow"],
     "inbox_perf_test": ["perf"],
+    # It mounts its own overlay over the real home, which linux-sandbox makes read-only.
+    "sandbox_test": ["no-sandbox"],
     "session_test": ["slow"],
+    "sessions_test": ["no-sandbox"],
     "sim_test": ["slow", "dst"],
     "web_perf_test": ["perf"],
     "workflow_test": ["slow"],

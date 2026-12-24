@@ -5,7 +5,7 @@ startup --host_jvm_args=-Xmx1536m
 
 # G1 collects and uncommits heap only when something triggers it, so an idle
 # server would keep its peak heap. The periodic GC and low free ratios hand that
-# memory back to Linux, which is what makes the 30-minute idle timeout affordable.
+# memory back to Linux, which is what makes a warm idle server affordable.
 startup --host_jvm_args=-XX:G1PeriodicGCInterval=30000
 startup --host_jvm_args=-XX:G1PeriodicGCSystemLoadThreshold=0
 startup --host_jvm_args=-XX:MinHeapFreeRatio=10
@@ -52,7 +52,7 @@ build --sandbox_default_allow_network=false
 # Tests and `bazel run` still get their runfiles trees; plain builds skip them.
 build --nobuild_runfile_links
 
-# Shared REAPI remote cache on guix-builder (Tailscale-only, 10 GiB LRU).
+# Shared REAPI remote cache on guix-builder (Tailscale-only, 6 GiB LRU).
 # HTTP shares the same bazel-remote CAS/AC store as gRPC while falling back
 # cleanly to local cache/execution when offline (unlike gRPC GetCapabilities).
 build --remote_cache=http://guix-builder.tailbf68ad.ts.net:9090

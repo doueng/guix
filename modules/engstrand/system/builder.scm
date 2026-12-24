@@ -1,6 +1,7 @@
 (define-module (engstrand system builder)
   #:use-module (engstrand services tailscale)
   #:use-module (engstrand system bazel-cache)
+  #:use-module (engstrand system bazel-sandbox)
   #:use-module (engstrand system builder-keys)
   #:use-module (engstrand system builder-site)
   #:use-module (engstrand system reader)
@@ -280,6 +281,7 @@ public SSH on port 22 for initial deploy before Tailscale is up."
       (services
        (cons* (tailscale-service #:port %tailscale-port #:firewall-mode #f)
               %tailscale-ssh-service
+              %bazel-sandbox-service
               (service openssh-service-type
                        (openssh-configuration
                         (openssh openssh-sans-x)

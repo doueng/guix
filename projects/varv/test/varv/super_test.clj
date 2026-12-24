@@ -458,7 +458,7 @@
         conversations (str (fs/path root "conversations"))
         opts {:dir dir :conversations conversations :scan-ms 10}
         proc (babashka.process/process
-              {:out :string :err :string}
+              {:out :string :err :string :env (hermetic/env)}
               "snabb" "-cp" "src" "-e"
               (str "(require '[varv.super :as s] '[babashka.fs :as fs]) (s/start! (assoc " (pr-str opts)
                    " :launch {:workspace! (fn [_ w] (str (fs/create-dirs (fs/path " (pr-str (str root)) " (:thread w)))))"

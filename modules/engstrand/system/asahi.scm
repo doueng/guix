@@ -7,6 +7,7 @@
   #:use-module (engstrand packages flatpak)
   #:use-module (engstrand packages j313-sched)
   #:use-module (engstrand packages root-helper)
+  #:use-module (engstrand system bazel-sandbox)
   #:use-module (engstrand system bootloader)
   #:use-module (engstrand system firewall)
   #:use-module (engstrand system builder-keys)
@@ -322,6 +323,7 @@ exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +
              %mesa-calibration-activation
              %elogind-linger-activation
              %vkms-seat-service
+             %bazel-sandbox-service
              (udev-rules-service 'ane-accel
                                  (udev-rule "70-ane-accel.rules"
                                             "SUBSYSTEM==\"accel\", GROUP=\"video\", MODE=\"0660\"\n"))
