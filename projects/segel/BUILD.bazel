@@ -1,0 +1,564 @@
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_library", "zig_test")
+load("//projects/snabb:defs.bzl", "SNABB_SQLITE_COPTS", "SNABB_SQLITE_CSRCS")
+load("//tools/malm:defs.bzl", "malm_emit", "malm_library", "malm_quint_test", "malm_verify_test")
+load("//tools/quint:defs.bzl", "quint_itf_traces", "quint_test")
+load("//tools/snabb:defs.bzl", "snabb_image_binary")
+load("//tools/wayland:defs.bzl", "wayland_protocol")
+
+package(default_visibility = ["//visibility:public"])
+
+# ---------------------------------------------------------------------------
+# 1. All 26 Malm modules (emitted fresh + Z3 verified + router Quint proof)
+# ---------------------------------------------------------------------------
+
+malm_library(
+    name = "segel_malm_srcs",
+    srcs = glob(["src/**/*.malm"]),
+    include_dirs = ["src"],
+)
+
+SEGEL_MALM_MODULES = [
+    ("limits", "src/limits.malm", "staged/limits.zig", False, False),
+    ("ring", "src/ring.malm", "staged/ring_malm.zig", False, False),
+    ("clip", "src/render/clip.malm", "staged/render/clip_malm.zig", True, False),
+    ("touchpad", "src/input/touchpad.malm", "staged/input/touchpad_malm.zig", True, False),
+    ("gesture", "src/input/gesture.malm", "staged/input/gesture_malm.zig", False, False),
+    ("keymap", "src/input/keymap.malm", "staged/input/keymap_malm.zig", True, False),
+    ("router", "src/input/router.malm", "staged/input/router_malm.zig", True, True),
+    ("presence", "src/hal/presence.malm", "staged/hal/presence_malm.zig", True, False),
+    ("roder", "src/hal/roder.malm", "staged/hal/roder_malm.zig", True, False),
+    ("ui_motion", "src/render/ui_motion.malm", "staged/render/ui_motion_malm.zig", True, False),
+    ("scene", "src/render/scene.malm", "staged/render/scene_malm.zig", True, False),
+    ("plane", "src/render/plane.malm", "staged/render/plane_malm.zig", True, False),
+    ("ui", "src/render/ui.malm", "staged/render/ui_malm.zig", False, False),
+    ("scene_state", "src/render/scene_state.malm", "staged/render/scene_state_malm.zig", False, False),
+    ("shaders", "src/render/shaders.malm", "staged/render/shaders_malm.zig", False, False),
+    ("emoji", "src/render/emoji.malm", "staged/render/emoji_malm.zig", True, False),
+    ("ttf_math", "src/render/ttf_math.malm", "staged/render/ttf_math_malm.zig", True, False),
+    ("glass", "src/render/glass.malm", "staged/render/glass_malm.zig", True, False),
+    ("sgtg2_core", "src/render/sgtg2_core.malm", "staged/render/sgtg2_core_malm.zig", True, False),
+    ("audit_core", "src/render/audit_core.malm", "staged/render/audit_core_malm.zig", True, False),
+    ("codecs", "src/bridge/codecs.malm", "staged/bridge/codecs_malm.zig", False, False),
+    ("dbus_wire", "src/bridge/dbus_wire.malm", "staged/bridge/dbus_wire_malm.zig", True, False),
+    ("ipc_core", "src/bridge/ipc_core.malm", "staged/bridge/ipc_core_malm.zig", True, False),
+    ("wl_wire", "src/native/wl_wire.malm", "staged/native/wl_wire_malm.zig", True, False),
+    ("sao_core", "src/native/sao_core.malm", "staged/native/sao_core_malm.zig", True, False),
+    ("draw_list_math", "src/native/draw_list_math.malm", "staged/native/draw_list_math_malm.zig", True, False),
+]
+
+[
+    malm_emit(
+        name = name + "_gen",
+        src = src,
+        out_name = out_name,
+        deps = [":segel_malm_srcs"],
+        rt = "malm_rt",
+    )
+    for (name, src, out_name, _verify, _quint) in SEGEL_MALM_MODULES
+]
+
+[
+    malm_verify_test(
+        name = name + "_verify_test",
+        src = src,
+        deps = [":segel_malm_srcs"],
+        extra_args = ["--manifest"],
+        tags = ["malm", "z3"],
+    )
+    for (name, src, _out_name, verify, _quint) in SEGEL_MALM_MODULES
+    if verify
+]
+
+[
+    malm_quint_test(
+        name = name + "_quint_test",
+        src = src,
+        deps = [":segel_malm_srcs"],
+        tags = ["malm", "quint", "z3"],
+    )
+    for (name, src, _out_name, _verify, quint) in SEGEL_MALM_MODULES
+    if quint
+]
+
+# ---------------------------------------------------------------------------
+# 2. Stage handwritten Zig and embedded Clojure alongside generated Malm Zig
+# ---------------------------------------------------------------------------
+
+SEGEL_HANDWRITTEN_ZIG = [
+    "bench_api.zig",
+    "bridge/db.zig",
+    "bridge/dbus.zig",
+    "bridge/greetd.zig",
+    "bridge/ipc.zig",
+    "bridge/natives.zig",
+    "hal/frame_facts.zig",
+    "hal/native_adapter.zig",
+    "hal/native_compositor.zig",
+    "hal/presence.zig",
+    "hal/presence_ref.zig",
+    "hal/roder.zig",
+    "hal/sched_focus.zig",
+    "hal/types.zig",
+    "hotswap.zig",
+    "input/evdev.zig",
+    "input/router.zig",
+    "input/router_ref.zig",
+    "input/seat.zig",
+    "input/touchpad.zig",
+    "input/touchpad_ref.zig",
+    "limits_ref.zig",
+    "main.zig",
+    "native/cursor_atlas.zig",
+    "native/draw_list.zig",
+    "native/drm_dcp.zig",
+    "native/drm_probe.zig",
+    "native/egl_gles.zig",
+    "native/sao.zig",
+    "native/session.zig",
+    "native/smoke.zig",
+    "native/wayland_socket.zig",
+    "native/wl_event_since.zig",
+    "native/wl_event_since_gen.zig",
+    "native/wl_scanner.zig",
+    "native/wl_server.zig",
+    "native/xcursor.zig",
+    "native/xkb_text.zig",
+    "native_main.zig",
+    "paths.zig",
+    "render/annotations.zig",
+    "render/audit.zig",
+    "render/clip.zig",
+    "render/clip_ref.zig",
+    "render/emoji.zig",
+    "render/font.zig",
+    "render/font_scan.zig",
+    "render/glass.zig",
+    "render/image.zig",
+    "render/plane.zig",
+    "render/scene.zig",
+    "render/scene_ref.zig",
+    "render/sgtg2_core.zig",
+    "render/sgtg2_pool.zig",
+    "render/shaders.zig",
+    "render/termgrid.zig",
+    "render/ttf.zig",
+    "render/ui.zig",
+    "render/ui_measure.zig",
+    "render/ui_motion.zig",
+    "render/ui_motion_ease.zig",
+    "render/ui_motion_ref.zig",
+    "ring.zig",
+    "ring_ref.zig",
+    "sim_harness.zig",
+    "tests.zig",
+]
+
+SEGEL_EMBEDDED_CLJ = [
+    "clj/segel/clipboard.clj",
+    "clj/segel/compat.clj",
+    "clj/segel/default.clj",
+    "clj/segel/facts.clj",
+    "clj/segel/greeter.clj",
+    "clj/segel/keys.clj",
+    "clj/segel/layout.clj",
+    "clj/segel/levels.clj",
+    "clj/segel/main.clj",
+    "clj/segel/state.clj",
+    "clj/segel/ui.clj",
+]
+
+[
+    copy_file(
+        name = "stage_" + f.replace("/", "_").replace(".", "_"),
+        src = "src/" + f,
+        out = "staged/" + f,
+        allow_symlink = True,
+    )
+    for f in SEGEL_HANDWRITTEN_ZIG + SEGEL_EMBEDDED_CLJ
+]
+
+SEGEL_GENERATED_ZIG = [":" + name + "_gen" for (name, _, _, _, _) in SEGEL_MALM_MODULES]
+
+SEGEL_COMMON_ZIG = [
+    ":stage_" + f.replace("/", "_").replace(".", "_")
+    for f in SEGEL_HANDWRITTEN_ZIG
+    if f not in ("main.zig", "native_main.zig", "tests.zig", "sim_harness.zig")
+] + SEGEL_GENERATED_ZIG
+
+SEGEL_COMMON_CLJ = [
+    ":stage_" + f.replace("/", "_").replace(".", "_")
+    for f in SEGEL_EMBEDDED_CLJ
+]
+
+# ---------------------------------------------------------------------------
+# 3. Build option modules
+# ---------------------------------------------------------------------------
+
+write_file(
+    name = "native_options_soft_zig",
+    out = "native_options_soft.zig",
+    content = ["pub const native_gpu: bool = false;"],
+)
+
+zig_library(
+    name = "native_options_soft",
+    import_name = "native_options",
+    main = ":native_options_soft_zig",
+)
+
+write_file(
+    name = "build_info_zig",
+    out = "build_info.zig",
+    content = ['pub const core_id = "bazel-soft";'],
+)
+
+zig_library(
+    name = "build_info",
+    main = ":build_info_zig",
+)
+
+write_file(
+    name = "sim_options_zig",
+    out = "sim_options.zig",
+    content = [
+        "pub const seed_base: u64 = 0;",
+        "pub const seeds: u32 = 16;",
+    ],
+)
+
+zig_library(
+    name = "sim_options",
+    main = ":sim_options_zig",
+)
+
+# ---------------------------------------------------------------------------
+# 4. Binaries: segel-native (zero C libs) & segel_soft (full embedded snabb)
+# ---------------------------------------------------------------------------
+
+zig_binary(
+    name = "segel_native",
+    main = ":stage_native_main_zig",
+    srcs = SEGEL_COMMON_ZIG,
+    deps = [
+        ":native_options_soft",
+        "//projects/virke:j313_handoff",
+        "//projects/virke:malm_rt",
+        "//projects/virke:runtime_ctx",
+        "//projects/virke:sgtg2",
+        "//projects/virke:sys",
+        "//projects/virke:trace",
+    ],
+)
+
+zig_binary(
+    name = "segel_soft_raw",
+    main = ":stage_main_zig",
+    srcs = SEGEL_COMMON_ZIG,
+    extra_srcs = SEGEL_COMMON_CLJ + ["@guix_tools//:sqlite_src/sqlite3.h"],
+    csrcs = SNABB_SQLITE_CSRCS,
+    copts = SNABB_SQLITE_COPTS,
+    zigopts = ["-fno-stack-check"],
+    deps = [
+        ":build_info",
+        ":native_options_soft",
+        "//projects/snabb:runtime",
+        "//projects/virke:facts",
+        "//projects/virke:j313_handoff",
+        "//projects/virke:malm_rt",
+        "//projects/virke:runtime_ctx",
+        "//projects/virke:sgtg2",
+        "//projects/virke:sys",
+        "//projects/virke:trace",
+        "@rules_zig//zig/lib:libc",
+    ],
+)
+
+snabb_image_binary(
+    name = "segel_soft",
+    raw_binary = ":segel_soft_raw",
+)
+
+zig_configure_binary(
+    name = "segel_soft_raw_release",
+    actual = ":segel_soft_raw",
+    mode = "release_safe",
+)
+
+snabb_image_binary(
+    name = "segel_soft_release",
+    raw_binary = ":segel_soft_raw_release",
+)
+
+# ---------------------------------------------------------------------------
+# 5. Zig unit, native zero-libc, and Stage 2 DST tests
+# ---------------------------------------------------------------------------
+
+zig_test(
+    name = "segel_native_test_bin",
+    main = ":stage_tests_zig",
+    srcs = SEGEL_COMMON_ZIG,
+    deps = [
+        ":native_options_soft",
+        "//projects/virke:j313_handoff",
+        "//projects/virke:malm_rt",
+        "//projects/virke:runtime_ctx",
+        "//projects/virke:sgtg2",
+        "//projects/virke:sys",
+        "//projects/virke:trace",
+    ],
+    tags = ["manual"],
+)
+
+zig_test(
+    name = "segel_test_bin",
+    main = ":stage_tests_zig",
+    srcs = SEGEL_COMMON_ZIG,
+    deps = [
+        ":native_options_soft",
+        "//projects/virke:j313_handoff",
+        "//projects/virke:malm_rt",
+        "//projects/virke:runtime_ctx",
+        "//projects/virke:sgtg2",
+        "//projects/virke:sys",
+        "//projects/virke:trace",
+        "@rules_zig//zig/lib:libc",
+    ],
+    tags = ["manual"],
+)
+
+[
+    (
+        write_file(
+            name = name + "_sh",
+            out = name + "_runner.sh",
+            content = [
+                "#!/bin/sh",
+                "set -eu",
+                'BIN="$PWD/$TEST_BIN"',
+                "cd projects/segel",
+                'exec "$BIN"',
+            ],
+            is_executable = True,
+        ),
+        sh_test(
+            name = name,
+            srcs = [":" + name + "_sh"],
+            data = [":" + bin_target] + glob(["protocols/*.xml"]),
+            env = {
+                "TEST_BIN": "$(rootpath :" + bin_target + ")",
+            },
+        ),
+    )
+    for (name, bin_target) in [
+        ("segel_native_test", "segel_native_test_bin"),
+        ("segel_test", "segel_test_bin"),
+    ]
+]
+
+zig_test(
+    name = "segel_sim_test",
+    main = ":stage_sim_harness_zig",
+    srcs = SEGEL_COMMON_ZIG,
+    deps = [
+        ":native_options_soft",
+        ":sim_options",
+        "//projects/virke:alloc",
+        "//projects/virke:facts_sim",
+        "//projects/virke:j313_handoff_sim",
+        "//projects/virke:malm_rt",
+        "//projects/virke:runtime_ctx_sim",
+        "//projects/virke:sgtg2",
+        "//projects/virke:sim_sim",
+        "//projects/virke:sys_sim",
+        "//projects/virke:trace",
+        "@rules_zig//zig/lib:libc",
+    ],
+    tags = ["dst"],
+)
+
+# ---------------------------------------------------------------------------
+# 6. Clojure unit & property tests executed inside segel_soft --eval
+# ---------------------------------------------------------------------------
+
+SEGEL_CLJ_TEST_DATA = glob([
+    "test/**/*.clj",
+    "test/**/*.edn",
+    "src/clj/**/*.clj",
+], allow_empty = True)
+
+[
+    (
+        write_file(
+            name = name + "_sh",
+            out = name + "_runner.sh",
+            content = [
+                "#!/bin/sh",
+                "set -eu",
+                'SEGEL="$PWD/$SEGEL_SOFT_BIN"',
+                "unset WAYLAND_DISPLAY SEGEL_SOCKET HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK",
+                'export HOME="${TEST_TMPDIR:-/tmp}"',
+                'export XDG_CONFIG_HOME="${TEST_TMPDIR:-/tmp}/config"',
+                'export XDG_STATE_HOME="${TEST_TMPDIR:-/tmp}/state"',
+                'export XDG_RUNTIME_DIR="${TEST_TMPDIR:-/tmp}/run"',
+                'mkdir -p -m 700 "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$XDG_RUNTIME_DIR"',
+                "cd projects/segel",
+                'exec "$SEGEL" --eval \'(load-file "{file}")\''.format(file = clj_file),
+            ],
+            is_executable = True,
+        ),
+        sh_test(
+            name = name,
+            srcs = [":" + name + "_sh"],
+            data = [":segel_soft"] + SEGEL_CLJ_TEST_DATA,
+            env = {
+                "SEGEL_SOFT_BIN": "$(rootpath :segel_soft)",
+            },
+        ),
+    )
+    for (name, clj_file) in [
+        ("clj_tests", "test/clj_tests.clj"),
+        ("layout_props_test", "test/layout_props.clj"),
+        ("dropdown_props_test", "test/dropdown_props.clj"),
+        ("greeter_props_test", "test/greeter_props.clj"),
+    ]
+]
+
+# ---------------------------------------------------------------------------
+# 7. Quint formal models & ITF trace generation
+# ---------------------------------------------------------------------------
+
+quint_test(
+    name = "quint_segel_test",
+    src = "specs/quint/segel.qnt",
+    mode = "run",
+    max_samples = 500,
+    max_steps = 40,
+    invariant = "allInvariants",
+    tags = ["quint"],
+)
+
+quint_test(
+    name = "quint_idle_test",
+    src = "specs/quint/idle.qnt",
+    main = "idle",
+    mode = "test",
+    max_samples = 50,
+    tags = ["quint"],
+)
+
+quint_test(
+    name = "quint_activation_test",
+    src = "specs/quint/activation.qnt",
+    main = "activation",
+    mode = "test",
+    max_samples = 50,
+    tags = ["quint"],
+)
+
+quint_test(
+    name = "quint_sgtg2_triple_test",
+    src = "specs/quint/sgtg2_triple.qnt",
+    mode = "run",
+    max_samples = 500,
+    max_steps = 40,
+    invariant = "allInvariants",
+    tags = ["quint"],
+)
+
+quint_itf_traces(
+    name = "idle_itf_traces",
+    src = "specs/quint/idle.qnt",
+    main = "idle",
+    n_traces = 5,
+    max_steps = 25,
+    invariant = "allInvariants",
+    prefix = "idle",
+)
+
+quint_itf_traces(
+    name = "activation_itf_traces",
+    src = "specs/quint/activation.qnt",
+    main = "activation",
+    n_traces = 5,
+    max_steps = 25,
+    invariant = "allInvariants",
+    prefix = "activation",
+)
+
+# ---------------------------------------------------------------------------
+# 8. Wayland protocol codegen & test helpers
+# ---------------------------------------------------------------------------
+
+wayland_protocol(
+    name = "proto_virtual_keyboard",
+    xml = "protocols/virtual-keyboard-unstable-v1.xml",
+    out_prefix = "virtual-keyboard-unstable-v1-client-protocol",
+)
+
+wayland_protocol(
+    name = "proto_wlr_output_power",
+    xml = "protocols/wlr-output-power-management-unstable-v1.xml",
+    out_prefix = "wlr-output-power-management-unstable-v1-client-protocol",
+)
+
+wayland_protocol(
+    name = "proto_wlr_layer_shell",
+    xml = "protocols/wlr-layer-shell-unstable-v1.xml",
+    out_prefix = "wlr-layer-shell-unstable-v1-client-protocol",
+)
+
+zig_binary(
+    name = "sgtg2_mock_inbox",
+    main = "test/sgtg2_mock_inbox.zig",
+    deps = [
+        "//projects/virke:sgtg2",
+        "//projects/virke:sys",
+    ],
+)
+
+# ---------------------------------------------------------------------------
+# 9. GLSL ES shader validation via glslangValidator
+# ---------------------------------------------------------------------------
+
+write_file(
+    name = "glsl_check_sh",
+    out = "glsl_check.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        'export OUT="${TEST_TMPDIR:-/tmp}/shaders"',
+        'mkdir -p "$OUT"',
+        '"{snabb}" -e \''.format(snabb = GUIX_PATHS["snabb"]) +
+        '(require (quote [cheshire.core :as json]) (quote [clojure.string :as str])) ' +
+        '(doseq [f *command-line-args* [_ name lit] (re-seq #"pub const ([a-z0-9_]+_(?:vert|frag)): \\[:0\\]const u8 = (\\".*\\");" (slurp f))] ' +
+        '(let [ext (if (str/ends-with? name "_vert") "vert" "frag") src (json/parse-string lit)] ' +
+        '(spit (str (System/getenv "OUT") "/" name "." ext) src)))\' "$@"',
+        'count=0',
+        'for s in "$OUT"/*.vert "$OUT"/*.frag; do',
+        '  [ -f "$s" ] || continue',
+        '  "{glslang}" --quiet "$s"'.format(glslang = GUIX_PATHS["glslang"]),
+        '  count=$((count + 1))',
+        'done',
+        'echo "Validated $count GLSL ES shaders"',
+        'test "$count" -gt 0',
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "glsl_validate_test",
+    srcs = [":glsl_check_sh"],
+    args = [
+        "$(rootpath :shaders_gen)",
+        "$(rootpath :glass_gen)",
+    ],
+    data = [
+        ":shaders_gen",
+        ":glass_gen",
+    ],
+    tags = ["glsl"],
+)
