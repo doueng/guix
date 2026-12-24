@@ -273,8 +273,10 @@
       (die "builder-ci: no log found"))))
 
 (defn- cmd-trigger [raw-args]
-  (let [self (str (fs/real-path *file*))
-        state default-builder-state
+  (let [state default-builder-state
+        ;; Not *file*: in the store that is a plain file with neither the exec
+        ;; bit nor the PATH the wrapper sets.
+        self (str state "/git-shell-commands/builder-ci")
         log (str state "/logs/bazel-ci-trigger.log")
         quoted (str/join " " (map #(str "'" (str/replace % "'" "'\\''") "'") (cons "worker" raw-args)))]
     (fs/create-dirs (str state "/logs"))
