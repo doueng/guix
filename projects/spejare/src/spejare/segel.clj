@@ -25,10 +25,11 @@
       value)))
 
 (def ^:private observe-form
-  "One eval, so the frame hash, the seat and the layout belong together.
-  resolve, because an older segel lacks some of these."
+  "One eval, so the frame hashes, the seat and the layout belong together.
+  resolve and try, because an older segel lacks some of these."
   '(let [st (deref segel.main/wm)
-         call (fn [s] (when-let [f (resolve s)] (f)))]
+         call (fn [s] (when-let [f (resolve s)] (f)))
+         window-hash (fn [id] (try (:frame-hash (segel.main/frame-state id)) (catch Throwable _ nil)))]
      {:output (:output st)
       :focused (:focused st)
       :display (segel.core/socket-name)
@@ -36,21 +37,24 @@
       :frame (call 'segel.main/frame-state)
       :seat (call 'segel.main/agent-seat-state)
       :windows (mapv (fn [r] (merge (select-keys (get (:windows st) (:id r)) [:title :class])
-                                    (select-keys r [:id :x :y :w :h])))
+                                    (select-keys r [:id :x :y :w :h])
+                                    {:hash (window-hash (:id r))}))
                      (:windows (segel.state/solve-active st)))}))
 
 (defn observation
   "What the broker works from, out of segel's answer: the windows that show as
-  :elements with scrubbed labels, and the frame hash and seat, nil when this
-  segel has none."
+  :elements with scrubbed labels, bottom to top, and the frame hash and seat,
+  nil when this segel has none. An element's :hash covers only its window."
   [secrets {:keys [output focused display cursor frame seat windows]}]
   {:output (mapv long output)
    :display display
    :cursor (mapv long cursor)
    :hash (:frame-hash frame)
    :seat seat
-   :elements (vec (for [{:keys [id title class x y w h]} windows]
+   :elements (vec (for [{:keys [id title class x y w h hash]} windows]
                     {:id (str "w" id)
+                     :window id
+                     :hash hash
                      :label (redact/scrub secrets title)
                      :class (redact/scrub secrets class)
                      :focused (= id focused)
@@ -74,18 +78,25 @@
 (defn clear-annotations! [socket]
   (call-if-there socket 'segel.main/clear-annotations!))
 
-(defn set-agent-seat! [socket active]
-  (call-if-there socket 'segel.main/set-agent-seat! active))
+(defn arm-agent-seat!
+  "Arms the agent seat with TOKEN, biogate's for :cua.live_control. The answer
+  has :refused, the reason, when segel does not take it."
+  [socket token]
+  (call-if-there socket 'segel.main/set-agent-seat! true token))
+
+(defn disarm-agent-seat! [socket]
+  (call-if-there socket 'segel.main/set-agent-seat! false))
 
 (defn act!
   "Runs one ACTION, {:move [x y]}, {:click button} or {:keys [[mods code] ...]},
-  through the agent seat, unless the frame is no longer PLANNED-HASH. One eval,
+  through the agent seat, unless WINDOW's hash, or the whole frame's when
+  WINDOW is nil, is no longer HASH. One eval,
   so nothing changes between the comparison and the input, and segel itself
   drops it once the person has touched anything. Answers :ok, :stale or
   :dropped."
-  [socket planned-hash {:keys [move click keys]}]
+  [socket {:keys [window hash]} {:keys [move click keys]}]
   (ctl socket
-       (list 'if (list 'not= planned-hash '(:frame-hash (segel.main/frame-state)))
+       (list 'if (list 'not= hash (list :frame-hash (cons 'segel.main/frame-state (when window [window]))))
              :stale
              (list 'if (cond
                          move (list* 'segel.main/agent-pointer! move)

@@ -31,9 +31,9 @@
   (apply str (map #(format "%02x" (bit-and % 0xff)) (.getBytes s "UTF-8"))))
 
 (defn approve!
-  "Asks biogate at SOCKET-PATH for RULE-KEY bound to PAYLOAD. {:ok true} only
-  for a full token; otherwise {:ok false :reason}. The token itself goes no
-  further: nothing after the broker checks it."
+  "Asks biogate at SOCKET-PATH for RULE-KEY bound to PAYLOAD. {:ok true :token}
+  only for a full token, its 384 hex digits; otherwise {:ok false :reason}.
+  Only its shape is checked here: segel checks the signature."
   [socket-path rule-key payload]
   (let [rule (get rules rule-key)
         args (when rule (canonical-args rule payload))]
@@ -41,8 +41,8 @@
       {:ok false :reason (str rule-key " lacks an argument to approve")}
       (try
         (let [reply (wire/ask socket-path (str "REQ " (:action rule) " " token-ttl-s " " (hex args)) answer-ms)]
-          (if (re-matches #"OK [0-9a-f]{384}" reply)
-            {:ok true}
+          (if-let [[_ token] (re-matches #"OK ([0-9a-f]{384})" reply)]
+            {:ok true :token token}
             {:ok false :reason (if (str/starts-with? reply "DENIED")
                                  (str "biogate: " reply)
                                  "biogate gave no valid token")}))

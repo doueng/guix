@@ -131,10 +131,14 @@
 (defn frame-state
   "What the screen shows: :frame-hash, 16 hex digits that change when windows,
   their contents, segel's UI or the focus do, but not with the pointer or the
-  annotations; :damage-seq, how many frames were composed; :focused-window."
-  []
-  (assoc (core/frame-state)
-         :focused-window (get-in @wm [:windows (:focused @wm)])))
+  annotations; :damage-seq, how many frames were composed; :focused-window.
+  With a window ID the hash is of that window, what covers it and the focus:
+  other windows do not change it, nor does the cursor of a terminal that draws
+  through SGTG. It is nil when the screen does not show the window."
+  ([] (assoc (core/frame-state)
+             :focused-window (get-in @wm [:windows (:focused @wm)])))
+  ([id] (assoc (core/frame-state id)
+               :focused-window (get-in @wm [:windows (:focused @wm)]))))
 
 (defn agent-seat-state
   ":active when armed, :preempted when the person has used a key, the pointer
@@ -145,9 +149,11 @@
 (defn set-agent-seat!
   "Arms the agent seat, clearing :preempted, or disarms it. agent-key!,
   agent-pointer! and agent-click! are dropped unless it is armed and not
-  preempted. Returns agent-seat-state."
-  [on?]
-  (core/set-agent-seat! (boolean on?)))
+  preempted. Arming takes TOKEN, a biogate CapTokenV1 for cua_live_control as
+  384 hex digits, good once. Returns agent-seat-state, with :refused, the
+  reason, when the token does not arm it; the seat then stays as it was."
+  ([on?] (core/set-agent-seat! (boolean on?)))
+  ([on? token] (core/set-agent-seat! (boolean on?) token)))
 
 (defn agent-key!
   "Presses and releases an evdev keycode in the focused window with mods

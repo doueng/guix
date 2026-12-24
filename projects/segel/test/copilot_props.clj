@@ -10,7 +10,8 @@
 ;;          cleared the screen is pixel for pixel what it was
 ;;   frame  marks and pointer motion leave :frame-hash alone; a new layout or
 ;;          focus, a client redrawing in place and segel's own UI change it, and
-;;          :damage-seq never goes back
+;;          :damage-seq never goes back; repainting one window moves its own hash
+;;          and not its neighbour's
 ;;   seat   agent-seat-state follows arming and the person's keys, and
 ;;          agent-*! answer true exactly while the seat is armed and untouched
 ;;
@@ -232,6 +233,8 @@
 
 (defn hash-now [] (:frame-hash (core/frame-state)))
 
+(defn window-hash [id] (:frame-hash (ctl (list 'segel.main/frame-state id))))
+
 (defn settle!
   "Pump until the hash stands still, so a client's late redraw is not taken for
   the change under test."
@@ -240,7 +243,8 @@
 
 (defn frame-prop
   "A and B are window ids, PAINT! redraws a window's client in place. Every
-  case makes each kind of change once, in any order."
+  case makes each kind of change once, in any order. Painting one window moves
+  its own hash and not the other's."
   [a b paint!]
   (prop/for-all [quiet (gen/vector gen-quiet 1 4)
                  changes (gen/shuffle [:layout :focus :content :ui])
@@ -265,7 +269,9 @@
              (< (:damage-seq f0) (:damage-seq f1))
              (every? (fn [change]
                        (settle!)
-                       (let [before (frame)]
+                       (let [before (frame)
+                             other (if (= painted a) b a)
+                             [painted0 other0] (map window-hash [painted other])]
                          (case change
                            :focus (vm/focus! b)
                            :layout (vm/set-layout! [:hsplit {:ratio ratio} [:win a] [:win b]])
@@ -277,7 +283,10 @@
                          (patience/until step! #(< (:damage-seq before) (:damage-seq (core/frame-state))))
                          (hit! change)
                          (vm/close-overlays!)
-                         true))
+                         (or (not= :content change)
+                             (and painted0 other0
+                                  (not= painted0 (window-hash painted))
+                                  (= other0 (window-hash other))))))
                      changes))))))
 
 (def gen-seat-op

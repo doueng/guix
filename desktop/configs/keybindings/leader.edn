@@ -76,6 +76,8 @@
    :chrome "ctrl+shift+n"}
   {:keys ["o" "g"] :label "jjui over the panes" :kaj :layer/jjui}
   {:keys ["o" "s"] :label "Send to phone" :doom-match :differs :desktop-command ["~/.local/bin/taildrop" "send"]}
+  {:keys ["o" "a"] :label "Annotate by voice: press, say what to mark, press again" :doom-match :differs
+   :desktop-command ["~/.local/bin/spejare" "voice" "--mode" "annotate" "--toggle"]}
   {:keys ["p" "p"] :label "Switch project" :doom-match :exact
    :idea "<Action>(ManageRecentProjects)" :kaj :session/project}
   {:keys ["TAB" "."] :label "Switch workspace" :doom-match :exact :kaj :session/switch}

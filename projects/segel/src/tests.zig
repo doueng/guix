@@ -10914,3 +10914,286 @@ test "annotations: however many marks show, the biogate prompt over them is draw
     }
     try std.testing.expect(cut > 0 and whole > 0);
 }
+
+const CapForge = struct {
+    const Ed25519 = std.crypto.sign.Ed25519;
+    raw: [192]u8,
+
+    /// A token as biogate's cap.zig lays one out, good for ten seconds from ISSUED.
+    fn good(rnd: std.Random, uid: u32, issued: u64) CapForge {
+        var f: CapForge = .{ .raw = undefined };
+        rnd.bytes(&f.raw);
+        @memcpy(f.raw[0..4], "BGC\x01");
+        f.raw[4] = 1;
+        f.raw[5] = rnd.intRangeAtMost(u8, 1, 3);
+        std.mem.writeInt(u16, f.raw[6..8], 0x0404, .little);
+        std.mem.writeInt(u32, f.raw[8..12], uid, .little);
+        f.life(issued, 10 * std.time.ns_per_s);
+        return f;
+    }
+
+    fn life(f: *CapForge, issued: u64, ttl: u64) void {
+        std.mem.writeInt(u64, f.raw[24..32], issued, .little);
+        std.mem.writeInt(u64, f.raw[32..40], issued + ttl, .little);
+    }
+
+    fn sign(f: *CapForge, kp: Ed25519.KeyPair, out: *[384]u8) ![]const u8 {
+        const sig = try kp.sign("biogate-cap-v1\x00" ++ f.raw[0..128], null);
+        f.raw[128..192].* = sig.toBytes();
+        out.* = std.fmt.bytesToHex(f.raw, .lower);
+        return out;
+    }
+
+    fn keyPair(rnd: std.Random) !Ed25519.KeyPair {
+        var seed: [32]u8 = undefined;
+        rnd.bytes(&seed);
+        return Ed25519.KeyPair.generateDeterministic(seed);
+    }
+};
+
+test "agent seat: only a fresh, single-use cua_live_control token that biogate signed arms it" {
+    const sao = @import("native/sao.zig");
+    const Flaw = enum { none, missing, short, not_hex, flipped, other_key, other_action, other_user, mock, reusable, other_version, expired, not_yet, long_lived, before_start };
+    const cfg = TestCfg.init("seat-cap", "SEGEL_SEAT_CAP_SEED", 0x861, "SEGEL_SEAT_CAP_CASES", 400);
+    var prng = std.Random.DefaultPrng.init(cfg.seed);
+    const rnd = prng.random();
+    var reached = std.EnumSet(Flaw).empty;
+    const kp = try CapForge.keyPair(rnd);
+    const key = kp.public_key.toBytes();
+    const s = std.time.ns_per_s;
+    var cap: sao.SeatCap = .{};
+    var now: u64 = 1000 * s;
+    for (0..cfg.cases) |case| {
+        errdefer cfg.noteFail(case);
+        now += rnd.uintAtMost(u64, 20 * s);
+        const uid = rnd.int(u32);
+        const flaw = rnd.enumValue(Flaw);
+        reached.insert(flaw);
+        cap.since_ns = if (flaw == .before_start) now - s else 0;
+        var f = CapForge.good(rnd, uid, now - rnd.uintAtMost(u64, s));
+        var signer = kp;
+        switch (flaw) {
+            .other_key => signer = try CapForge.keyPair(rnd),
+            .other_action => {
+                const others = [_]u16{ 0x0001, 0x0101, 0x0301, 0x0401, 0x0402, 0x0403, 0x0405, 0 };
+                std.mem.writeInt(u16, f.raw[6..8], others[rnd.uintLessThan(usize, others.len)], .little);
+            },
+            .other_user => std.mem.writeInt(u32, f.raw[8..12], uid ^ (rnd.int(u32) | 1), .little),
+            .mock => f.raw[5] = 255,
+            .reusable => f.raw[4] = 0,
+            .other_version => f.raw[3] = 2,
+            .expired => f.life(now - 11 * s, 10 * s),
+            .not_yet => f.life(now + 1 + rnd.uintAtMost(u64, s), 10 * s),
+            .long_lived => f.life(now, 15 * s + 1 + rnd.uintAtMost(u64, 1000 * s)),
+            .before_start => f.life(now - 2 * s, 10 * s),
+            else => {},
+        }
+        var hex: [384]u8 = undefined;
+        var token = try f.sign(signer, &hex);
+        switch (flaw) {
+            .missing => token = "",
+            .short => token = token[0 .. 2 * rnd.uintLessThan(usize, 192)],
+            .not_hex => hex[rnd.uintLessThan(usize, 384)] = 'g',
+            .flipped => {
+                f.raw[rnd.uintLessThan(usize, 192)] ^= @as(u8, 1) << rnd.int(u3);
+                hex = std.fmt.bytesToHex(f.raw, .lower);
+            },
+            else => {},
+        }
+        const first = cap.check(key, false, token, uid, now);
+        try std.testing.expectEqual(flaw == .none, first == null);
+        if (flaw == .none) try std.testing.expect(cap.check(key, false, token, uid, now) != null);
+        if (flaw == .mock) try std.testing.expect(cap.check(key, true, token, uid, now) == null);
+    }
+    try std.testing.expect(reached.eql(std.EnumSet(Flaw).full));
+}
+
+test "agent seat: a live segel takes no test key and never arms freely" {
+    const sao = @import("native/sao.zig");
+    const types = @import("hal/types.zig");
+    const linux = std.os.linux;
+    var prng = std.Random.DefaultPrng.init(861);
+    const rnd = prng.random();
+    const kp = try CapForge.keyPair(rnd);
+    const fd: i32 = @intCast(linux.memfd_create("test-pubkey", 0));
+    defer _ = linux.close(fd);
+    const text = std.fmt.bytesToHex(kp.public_key.toBytes(), .lower) ++ " 0011223344556677\n";
+    try std.testing.expectEqual(text.len, linux.write(fd, text, text.len));
+    var path_buf: [64]u8 = undefined;
+    const now = sao.boottimeNs();
+
+    for (std.enums.values(types.BackendMode)) |mode| for ([_]bool{ false, true }) |keyed| for ([_]bool{ false, true }) |signed| {
+        const env: ?[]const u8 = if (keyed) try std.fmt.bufPrint(&path_buf, "/proc/self/fd/{d}", .{fd}) else null;
+        var hex: [384]u8 = undefined;
+        var f = CapForge.good(rnd, linux.getuid(), now);
+        const token = if (signed) try f.sign(kp, &hex) else "";
+        var cap: sao.SeatCap = .{};
+        const armed = cap.refusal(mode, env, token, now) == null;
+        try std.testing.expectEqual(mode != .auto and (!keyed or signed), armed);
+        // A key that cannot be read refuses rather than arming freely.
+        try std.testing.expect(cap.refusal(mode, "/nonexistent/pubkey", token, now) != null);
+    };
+}
+
+test "window hash: a terminal's cursor may blink, whatever its style, but its text and its rest may not change" {
+    const dl = @import("native/draw_list.zig");
+    const nc = @import("hal/native_compositor.zig");
+    const sgtg2 = @import("sgtg2");
+    const cfg = TestCfg.init("cursor-hash", "SEGEL_CURSOR_HASH_SEED", 0x863, "SEGEL_CURSOR_HASH_CASES", 300);
+    var prng = std.Random.DefaultPrng.init(cfg.seed);
+    const rnd = prng.random();
+    const NoCommits = struct {
+        pub fn of(_: @This(), _: u16) u64 {
+            return 0;
+        }
+    };
+    const slab = try std.heap.page_allocator.create(sgtg2.Sgtg2Slab);
+    defer std.heap.page_allocator.destroy(slab);
+    const out = try std.testing.allocator.create(nc.OutputRenderer);
+    defer std.testing.allocator.destroy(out);
+    out.* = .{};
+    var cmds: [1024]dl.Cmd = undefined;
+    const styles = [_]u8{ sgtg2.CURSOR_BLOCK, sgtg2.CURSOR_BAR, sgtg2.CURSOR_UNDERLINE, sgtg2.CURSOR_BLOCK_HOLLOW };
+    var reach: [styles.len][2]usize = @splat(@splat(0));
+    for (0..cfg.cases) |case| {
+        errdefer cfg.noteFail(case);
+        const cols = rnd.intRangeAtMost(u16, 1, 20);
+        const rows = rnd.intRangeAtMost(u16, 1, 8);
+        const style = rnd.uintLessThan(usize, styles.len);
+        const focused = rnd.boolean();
+        reach[style][@intFromBool(focused)] += 1;
+        const cur_x = rnd.uintLessThan(u16, cols);
+        const cur_y = rnd.uintLessThan(u16, rows);
+        const changed = rnd.uintLessThan(usize, @as(usize, cols) * rows);
+        const colour = rnd.int(u32) | 0xFF000000;
+        const Frame = enum { shown, hidden, edited };
+        var hashes: [3]u64 = undefined;
+        var drawn: [3]usize = undefined;
+        for (std.enums.values(Frame), 0..) |frame, k| {
+            slab.* = .{};
+            var w = sgtg2.SlabWriter.init(slab, 7);
+            w.setMetrics(.{ .scale_num = 120, .scale_den = 120, .base_font_px = 12, .cell_w = 9, .cell_h = 18, .asc = 14, .ul_pos = 16, .ul_th = 1, .st_pos = 9, .st_th = 1 });
+            const slot = w.beginFrame();
+            slot.meta.flags = sgtg2.FLAG_READY | (if (focused) sgtg2.FLAG_FOCUSED else 0) | (if (frame == .hidden) 0 else sgtg2.FLAG_CURSOR_VIS);
+            slot.meta.cols = cols;
+            slot.meta.rows = rows;
+            slot.meta.cell_count = @as(u32, cols) * rows;
+            slot.meta.cursor_style = styles[style];
+            slot.meta.cursor_x_px = @floatFromInt(cur_x * 9);
+            slot.meta.cursor_y_px = @floatFromInt(cur_y * 18);
+            slot.meta.cursor_w_px = 9;
+            slot.meta.cursor_h_px = 18;
+            for (0..slot.meta.cell_count) |i| {
+                const bg = if (frame == .edited and i == changed) colour ^ 0x00FFFFFF else colour;
+                slot.cells[i] = .{ .cp = ' ', .fg_rgba = 0xFFFFFFFF, .bg_rgba = bg, .attrs = sgtg2.ATTR_BG_CUSTOM };
+            }
+            _ = w.commitFrame();
+            const res = sgtg2.beginRead(slab) orelse return error.SlabUnreadable;
+            const win: dl.Rect = .{ .x = 5, .y = 3, .w = @floatFromInt(cols * 9), .h = @floatFromInt(rows * 18) };
+            out.list = dl.DrawList.init(&cmds, 800, 800, .{});
+            out.list.addSgtg2(.{ .surface_id = 7, .hdr = &slab.hdr, .meta = res.meta, .slot = res.slot }, win, 1.0, null, .{});
+            out.drawn[0] = .{ .win_id = 1, .rect = win, .first = 0 };
+            out.drawn_len = 1;
+            out.drawn_end = out.list.len;
+            drawn[k] = out.list.len;
+            var h = std.hash.Wyhash.init(0);
+            try std.testing.expect(out.hashWindow(&h, 1, out.list.len, NoCommits{}));
+            hashes[k] = h.final();
+        }
+        try std.testing.expect(drawn[0] == drawn[1] + 1);
+        try std.testing.expectEqual(hashes[0], hashes[1]);
+        try std.testing.expect(hashes[0] != hashes[2]);
+    }
+    for (reach) |by_focus| for (by_focus) |n| try std.testing.expect(n > 0);
+}
+
+test "window hash: moves with what the window shows and what covers it, and nothing else" {
+    const dl = @import("native/draw_list.zig");
+    const nc = @import("hal/native_compositor.zig");
+    const cfg = TestCfg.init("window-hash", "SEGEL_WINDOW_HASH_SEED", 0x862, "SEGEL_WINDOW_HASH_CASES", 600);
+    var prng = std.Random.DefaultPrng.init(cfg.seed);
+    const rnd = prng.random();
+    const Commits = struct {
+        at: [8]u64 = @splat(0),
+        pub fn of(c: @This(), i: u16) u64 {
+            return c.at[i];
+        }
+    };
+    const out = try std.testing.allocator.create(nc.OutputRenderer);
+    defer std.testing.allocator.destroy(out);
+    out.* = .{};
+    var cmds: [64]dl.Cmd = undefined;
+    var reach: struct { own: usize = 0, over: usize = 0, under: usize = 0, beside: usize = 0, blink: usize = 0, ui: usize = 0, ui_beside: usize = 0 } = .{};
+    for (0..cfg.cases) |case| {
+        errdefer cfg.noteFail(case);
+        const box = struct {
+            fn any(r: std.Random) dl.Rect {
+                return .{ .x = @floatFromInt(r.uintAtMost(u32, 400)), .y = @floatFromInt(r.uintAtMost(u32, 400)), .w = @floatFromInt(r.intRangeAtMost(u32, 10, 400)), .h = @floatFromInt(r.intRangeAtMost(u32, 10, 400)) };
+            }
+        }.any;
+        out.list = dl.DrawList.init(&cmds, 800, 800, .{});
+        out.drawn_len = 0;
+        const Own = struct { win: ?usize, blinks: bool };
+        var own: [64]Own = undefined;
+        const n_wins = rnd.intRangeAtMost(usize, 1, 4);
+        var commits: Commits = .{};
+        for (0..n_wins) |w| {
+            const r = box(rnd);
+            out.drawn[w] = .{ .win_id = 100 + w, .rect = r, .first = out.list.len };
+            out.drawn_len += 1;
+            own[out.list.len] = .{ .win = w, .blinks = false };
+            out.list.addTexture(.{ .src = .{ .surface = @intCast(w) }, .rect = r, .clip = r });
+            for (0..rnd.uintAtMost(usize, 3)) |_| {
+                const blinks = rnd.boolean();
+                own[out.list.len] = .{ .win = w, .blinks = blinks };
+                // Text can hang over the window's edge.
+                out.list.addRect(.{ .rect = .{ .x = r.x - 5, .y = r.y, .w = r.w + 10, .h = 9 }, .fill = .{ .a = 0.5 }, .clip = r, .blinks = blinks });
+            }
+        }
+        out.drawn_end = out.list.len;
+        for (0..rnd.uintAtMost(usize, 3)) |_| {
+            own[out.list.len] = .{ .win = null, .blinks = false };
+            out.list.addRect(.{ .rect = box(rnd), .fill = .{ .a = 0.5 }, .clip = out.list.output() });
+        }
+
+        const target = rnd.uintLessThan(usize, n_wins);
+        const hash = struct {
+            fn of(o: *const nc.OutputRenderer, id: usize, c: Commits) ?u64 {
+                var h = std.hash.Wyhash.init(0);
+                return if (o.hashWindow(&h, 100 + id, o.list.len, c)) h.final() else null;
+            }
+        }.of;
+        const before = hash(out, target, commits).?;
+        try std.testing.expect(hash(out, n_wins, commits) == null);
+
+        const i = rnd.uintLessThan(usize, out.list.len);
+        const covers = struct {
+            fn f(a: dl.Rect, b: dl.Rect) bool {
+                const w = @min(a.x + a.w, b.x + b.w) - @max(a.x, b.x);
+                const h = @min(a.y + a.h, b.y + b.h) - @max(a.y, b.y);
+                return w > 1 and h > 1;
+            }
+        }.f;
+        const there = out.drawn[target].rect;
+        const counts = if (own[i].win) |w| blk: {
+            if (w < target) {
+                reach.under += 1;
+                break :blk false;
+            }
+            const near = w == target or covers(out.drawn[w].rect, there);
+            if (!near) reach.beside += 1 else if (own[i].blinks) reach.blink += 1 else if (w == target) reach.own += 1 else reach.over += 1;
+            break :blk near and !own[i].blinks;
+        } else blk: {
+            const near = covers(out.list.cmds[i].rect.rect, there);
+            if (near) reach.ui += 1 else reach.ui_beside += 1;
+            break :blk near;
+        };
+        switch (out.list.cmds[i]) {
+            .texture => |t| commits.at[t.src.surface] += 1,
+            .rect => |*r| r.fill.r = 0.25 + r.fill.r,
+            else => unreachable,
+        }
+        try std.testing.expectEqual(counts, before != hash(out, target, commits).?);
+    }
+    inline for (@typeInfo(@TypeOf(reach)).@"struct".field_names) |f| try std.testing.expect(@field(reach, f) > 0);
+}

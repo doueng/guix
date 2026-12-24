@@ -78,12 +78,14 @@
                               cut (gen/choose 0 400)
                               there (gen/frequency [[6 (gen/return true)] [1 (gen/return false)]])]
                  (let [cut (min cut (count text))
+                       token (second (re-find #"([0-9a-f]{384})" text))
                        acts (atom [])
                        session (fn [socket]
                                  (broker/control!
                                   {:observe! (constantly {:output [100 100] :cursor [0 0] :hash "1" :elements []
                                                           :seat {:active true :preempted false}})
-                                   :arm! (fn [on] (swap! acts conj on) {:ok true})
+                                   :arm! (fn [token] (swap! acts conj token) {:active true})
+                                   :disarm! (fn [] (swap! acts conj :disarm))
                                    :act! (fn [_ action] (swap! acts conj action) :ok)
                                    :approve! (partial biogate/approve! socket)
                                    :now-ms (constantly 0) :pause! (constantly nil) :audit! (constantly nil)}
@@ -95,7 +97,7 @@
                        approved (boolean (and valid there))]
                    (props/reached! (cond (not there) :absent approved :approved :else :refused))
                    (and (= approved (= :done (:status result)))
-                        (= @acts (if approved [true {:keys [[0 45]]} false] []))
+                        (= @acts (if approved [token {:keys [[0 45]]} :disarm] []))
                         (or (not there)
                             (= requests [(str "REQ cua_live_control 10 "
                                               (apply str (map #(format "%02x" (int %)) "task-id=t1;ttl-s=120")) "\n")])))))))

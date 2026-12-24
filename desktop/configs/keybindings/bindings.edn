@@ -34,6 +34,7 @@
              {:id "S" :label "Whole screen to varv's Router, then write" :command ["~/.local/bin/varv-popup" "--shot" "screen"]}
              {:id "v" :label "Clipboard history" :chord "Cmd+Ctrl+V / Cmd+Caps+V" :command ["~/.local/bin/clipboard-history" "pick"]}
              {:id "p" :label "Send to phone (Taildrop)" :chord "Cmd+Space o s" :command ["~/.local/bin/taildrop" "send"]}
+             {:id "a" :label "Mark the screen by voice (spejare)" :chord "Cmd+Space o a" :tip "Press Cmd+Space o a, say what to mark, as in circle the budget window, and press it again. It only draws. Esc clears the marks."}
              {:id "w" :label "Wi-Fi: join a network, sign in to a captive portal" :chord "Cmd+Space wifi" :command ["~/.local/bin/wifi"]}
              {:id "d" :label "System HUD: watts, battery, memory, disk, varv, stale components" :chord "Cmd+D" :tip "Cmd+D shows a glass panel of live power, battery and its charge cap, RAM, zram and memory pressure, CPU, disk headroom, varv's Workers and threads waiting on you, and what make status finds stale. It refreshes only while it shows. C toggles the 80 % charge cap; Cmd+D again or Esc closes it."}
              {:id "/" :label "This guide" :chord "Cmd+/" :tip "Cmd+/ opens this menu from any window. Type a group name, then an action."}]}

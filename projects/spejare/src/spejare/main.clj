@@ -12,18 +12,19 @@
             [spejare.paths :as paths]
             [spejare.perceive :as perceive]
             [spejare.redact :as redact]
-            [spejare.segel :as segel]))
+            [spejare.segel :as segel]
+            [spejare.wire :as wire]))
 
 (def usage
   "usage: spejare annotate PROMPT [--dry-run] [--image PATH]
        spejare clear
        spejare control PROMPT [--allow-test-cap]
-       spejare voice [--asr eko|moonshine] [--mode annotate|control]
+       spejare voice [--asr eko|moonshine] [--mode annotate|control] [--toggle]
 options: --segel-socket PATH (else SEGEL_SOCKET, else /tmp/segel.sock)
 exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or said")
 
 (def ^:private valued #{"--segel-socket" "--image" "--asr" "--mode"})
-(def ^:private flags #{"--dry-run" "--allow-test-cap"})
+(def ^:private flags #{"--dry-run" "--allow-test-cap" "--toggle"})
 
 (def ^:private options
   {"annotate" #{"--segel-socket" "--image" "--dry-run"}
@@ -74,7 +75,8 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
      :locate (fn [prompt obs] (perceive/locate tiers prompt obs image))
      :annotate! #(segel/set-annotations! segel-socket %)
      :clear! #(segel/clear-annotations! segel-socket)
-     :arm! #(segel/set-agent-seat! segel-socket %)
+     :arm! #(segel/arm-agent-seat! segel-socket %)
+     :disarm! #(segel/disarm-agent-seat! segel-socket)
      :act! #(segel/act! segel-socket %1 %2)
      :approve! (if allow-test-cap
                  (fn [_ _] {:ok true})
@@ -86,7 +88,7 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
 ;; ---------------------------------------------------------------- commands
 
 (def ^:private exit-of
-  {:drawn 0 :dry-run 0 :cleared 0 :done 0 :unsupported 1 :refused 3 :nothing-found 4 :nothing-said 4})
+  {:drawn 0 :dry-run 0 :cleared 0 :done 0 :listening 0 :unsupported 1 :refused 3 :nothing-found 4 :nothing-said 4})
 
 (defn- explain [{:keys [status refusal reason missing]}]
   (case status
@@ -112,6 +114,18 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
       4 nil
       (throw (ex-info (str bin " failed with exit " exit) {:error :unavailable})))))
 
+(defn- start-listening!
+  "Starts an eko dictation and says whether it did: not when one is running,
+  which a connection to eko's socket shows, as in `eko dictation toggle`. An
+  exit status would not do: `stop` answers silence and no dictation alike."
+  [env]
+  (let [socket (or (not-empty (get env "EKO_SOCKET")) (str (get env "XDG_RUNTIME_DIR" "/tmp") "/eko.sock"))]
+    (when-not (wire/listening? socket)
+      (when-not (try (zero? (:exit (process/sh ["eko" "dictation" "start"])))
+                     (catch java.io.IOException _ false))
+        (throw (ex-info "eko did not start a dictation" {:error :unavailable})))
+      true)))
+
 (defn- run [env {:keys [command prompt] :as opts}]
   (let [task (subs (str (random-uuid)) 0 8)]
     (case command
@@ -127,10 +141,13 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
                   (broker/control! (port env opts task) task steps))
       "voice" (let [mode (:mode opts "annotate")]
                 (when-not (#{"annotate" "control"} mode) (usage! "--mode is annotate or control"))
-                (if-let [said (listen env (:asr opts "eko"))]
-                  ;; Speech ends in a full stop, which no step or name wants.
-                  (run env (assoc opts :command mode :prompt (str/replace said #"[.!?]+$" "")))
-                  {:status :nothing-said})))))
+                (when (and (:toggle opts) (not= "eko" (:asr opts "eko"))) (usage! "--toggle works with eko only"))
+                (if (and (:toggle opts) (start-listening! env))
+                  {:status :listening}
+                  (if-let [said (listen env (:asr opts "eko"))]
+                    ;; Speech ends in a full stop, which no step or name wants.
+                    (run env (assoc opts :command mode :prompt (str/replace said #"[.!?]+$" "")))
+                    {:status :nothing-said}))))))
 
 (defn -main [& argv]
   (let [env (into {} (System/getenv))

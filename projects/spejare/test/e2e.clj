@@ -61,6 +61,31 @@
 
 (defn has? [v sym] (true? (nested-segel/ctl v (list 'some? (list 'resolve (list 'quote sym))))))
 
+(defn voice-toggle
+  "Two presses of the leader chord, with a stand-in for eko on PATH and its
+  socket held here: the first starts a dictation, the second marks what was said."
+  [v marks]
+  (let [bin (str dir "/bin") calls (str dir "/eko.calls") sock (str dir "/eko.sock")
+        press #(let [{:keys [exit out err]}
+                     (p/sh {:extra-env {"PATH" (str bin ":" (System/getenv "PATH")) "EKO_SOCKET" sock
+                                        "VIRKE_FACTS_DISABLE" "1" "SPEJARE_GATE_BIN" gate-bin}}
+                           "timeout" "60" (str root "/bin/spejare") "voice" "--mode" "annotate" "--toggle" "--segel-socket" (:socket v))]
+                 {:exit exit :err err :status (:status (edn/read-string out)) :calls (str/split-lines (slurp calls))})]
+    (fs/create-dirs bin)
+    (spit (str bin "/eko") (str "#!/bin/sh\necho \"$*\" >> " calls "\n[ \"$2\" = stop ] && echo 'Circle the budget window.'\nexit 0\n"))
+    (fs/set-posix-file-permissions (str bin "/eko") "rwx------")
+    (let [r (press)]
+      (expect "with no dictation running, voice --toggle starts one and draws nothing"
+              (= [0 :listening ["dictation start"] []] [(:exit r) (:status r) (:calls r) (marks)]) r))
+    (with-open [srv (java.nio.channels.ServerSocketChannel/open java.net.StandardProtocolFamily/UNIX)]
+      (.bind srv (java.net.UnixDomainSocketAddress/of sock))
+      (let [r (press)]
+        (expect "with one running, it ends it and marks what was said"
+                (= [0 :drawn ["dictation start" "dictation stop --print"] 1]
+                   [(:exit r) (:status r) (:calls r) (count (marks))])
+                r)))
+    (spejare v "clear")))
+
 (defn run [v]
   (nested-segel/ctl v '(do (swap! segel.main/wm segel.state/map-window {:id 41 :class "calc" :title "Budget"})
                            (swap! segel.main/wm segel.state/map-window {:id 42 :class "term" :title "Notes"})
@@ -99,6 +124,7 @@
       (expect "clear takes the marks away"
               (and (= 0 (:exit r)) (= [] (marks)))
               [r (marks)]))
+    (voice-toggle v marks)
     (if (has? v 'segel.main/agent-seat-state)
       (in-terminal v
         (fn [said]
@@ -121,17 +147,39 @@
                 (and (= 3 (:exit r)) (= :unavailable (:refusal (:result r))) (= 0 (:actions (:result r))))
                 r)))))
 
+(defn refuse-unsigned
+  "V holds a biogate key whose private half nobody here has, as on the
+  person's desktop: neither ctl code nor spejare may arm its seat."
+  [v]
+  (doseq [[token why] {nil "needs a biogate token" "" "needs a biogate token"
+                       "00" "malformed token" (apply str (repeat 384 "5")) "bad signature"}]
+    (let [r (nested-segel/ctl v (list 'segel.main/set-agent-seat! true token))]
+      (expect (str "segel refuses the seat: " why) (and (= why (:refused r)) (false? (:active r))) r)))
+  (let [r (nested-segel/ctl v '(segel.main/set-agent-seat! true))]
+    (expect "and the seat without a token" (and (:refused r) (false? (:active r))) r))
+  (let [r (spejare v "control" "--allow-test-cap" "type hi")]
+    (expect "spejare control says that segel refused, and does nothing"
+            (and (= 3 (:exit r)) (= [:refused :approval-required 0] ((juxt :status :refusal :actions) (:result r))))
+            r)))
+
 (defn start
   "sway under test-display sometimes loses its start on a loaded machine."
-  [tries]
-  (let [v (try (nested-segel/start! dir display) (catch clojure.lang.ExceptionInfo e (if (= 1 tries) (throw e) nil)))]
-    (or v (do (println "nested segel did not start; trying again") (recur (dec tries))))))
+  [tries dir env]
+  (let [v (try (nested-segel/start! dir display nil env) (catch clojure.lang.ExceptionInfo e (if (= 1 tries) (throw e) nil)))]
+    (or v (do (println "nested segel did not start; trying again") (recur (dec tries) dir env)))))
 
 (def code
   (try
     (binding [nested-segel/*bin* segel-bin]
-      (let [v (start 3)]
-        (try (run v) 0 (finally (nested-segel/stop! v)))))
+      (let [key-file (str dir "/pubkey")
+            with-segel (fn [dir env f]
+                         (let [v (start 3 dir env)]
+                           (try (f v) (finally (nested-segel/stop! v) (p/sh "test-display" "--name" display "stop")))))]
+        ;; Ed25519's base point: a valid key.
+        (spit key-file (str "58" (apply str (repeat 31 "66")) " 0011223344556677\n"))
+        (with-segel dir {} run)
+        (with-segel (str dir "/keyed") {"SEGEL_BIOGATE_PUBKEY" key-file} refuse-unsigned)
+        0))
     (catch Exception e (println "FAIL:" (ex-message e)) 1)
     (finally
       (p/sh "test-display" "--name" display "stop")

@@ -293,6 +293,8 @@ pub const Compositor = struct {
     forwarded_keys_len: usize = 0,
 
     router: router_mod.Router = .{},
+    /// What setting the agent seat needs from biogate.
+    seat_cap: sao_mod.SeatCap = .{},
     /// A co-pilot's marks (setAnnotations); Escape clears them.
     annotations: annotations_mod.Annotations = .{},
     /// Draw commands of the last frame before its marks and pointer.
@@ -376,6 +378,7 @@ pub const Compositor = struct {
         self.* = .{};
         self.greeter = greeter;
         self.mode = mode;
+        self.seat_cap.since_ns = sao_mod.boottimeNs();
         self.facts_off = greeter or mode == .headless or mode == .sim or sys.getenv("VIRKE_FACTS_DISABLE") != null;
         self.sched_focus = if (mode == .headless or mode == .sim or sys.getenv("SEGEL_DRM_CARD") != null) .{ .disabled = true } else .live();
         self.scale = if (scale > 0) scale else limits.m1_scale;
@@ -1236,15 +1239,40 @@ pub const Compositor = struct {
     /// Identity of what the screen shows, without the pointer and the marks,
     /// so neither moves it. Commits and window placements not yet composed
     /// count too: a proposal made on the old frame is stale at once.
-    pub fn frameHash(self: *const Compositor) u64 {
+    ///
+    /// With WIN_ID only what that window shows and what covers it count, so
+    /// a cursor blinking in another window changes nothing; null when the
+    /// screen does not show the window.
+    pub fn frameHash(self: *Compositor, win_id: ?u64) ?u64 {
         const Commits = struct {
             wl: *const wl_server.NativeWaylandServer,
             pub fn of(c: @This(), i: u16) u64 {
                 return if (i < c.wl.surfaces.len) c.wl.surfaces[i].commit_count else 0;
             }
         };
-        var h = std.hash.Wyhash.init(self.nc.out.list.contentHash(self.content_len, Commits{ .wl = &self.nc.wl }));
-        for (self.scene.active_wins[0..self.scene.active_len]) |w| {
+        const commits: Commits = .{ .wl = &self.nc.wl };
+        const placed = self.scene.active_wins[0..self.scene.active_len];
+        var above = placed;
+        var h = std.hash.Wyhash.init(0);
+        if (win_id) |id| {
+            const at = for (placed, 0..) |w, i| {
+                if (w.win_id == id) break i;
+            } else return null;
+            above = placed[at..];
+            h.update(std.mem.asBytes(&[_]u32{ self.nc.out.list.width, self.nc.out.list.height }));
+            if (!self.nc.out.hashWindow(&h, id, self.content_len, commits)) return null;
+            // Its menus take the keyboard, also where they hang outside it.
+            if (surfaceOf(self, &self.nc.wl, id)) |sidx| {
+                var tree: [48]wl_server.TreeSurface = undefined;
+                for (tree[0..self.nc.wl.surfaceTree(sidx, &tree)]) |t| if (t.popup) {
+                    h.update(std.mem.asBytes(&[_]i32{ t.x, t.y, t.w, t.h }));
+                    h.update(std.mem.asBytes(&[_]u64{ t.surface_idx, commits.of(t.surface_idx) }));
+                };
+            }
+        } else h.update(std.mem.asBytes(&self.nc.out.list.contentHash(self.content_len, commits)));
+        for (above) |w| {
+            const target = above[0];
+            if (win_id != null and (w.x >= target.x + target.w or target.x >= w.x + w.w or w.y >= target.y + target.h or target.y >= w.y + w.h)) continue;
             h.update(std.mem.asBytes(&w.win_id));
             h.update(std.mem.asBytes(&[_]i32{ w.x, w.y, w.w, w.h }));
         }
@@ -1693,6 +1721,14 @@ pub const Compositor = struct {
     /// client: not to a lock screen, the SAO or an open overlay.
     fn agentAdmitted(self: *Compositor) bool {
         return self.router.admitAgent() and self.nc.wl.seat.route(.virtual) == .focus;
+    }
+
+    /// Arms the agent seat if TOKEN allows it; else says why not and leaves
+    /// the seat as it was.
+    pub fn armAgentSeat(self: *Compositor, token: []const u8) ?[]const u8 {
+        if (self.seat_cap.refusal(self.mode, sys.getenv("SEGEL_BIOGATE_PUBKEY"), token, sao_mod.boottimeNs())) |why| return why;
+        self.router.setAgentSeat(true);
+        return null;
     }
 
     /// Press and release of KEYCODE with MODS; false when dropped.

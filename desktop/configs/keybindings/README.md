@@ -39,7 +39,7 @@ Entry: `Alt+Space` (Kaj/Chrome), `Cmd+Space` (Desktop). Space after leader opens
 | `w h/j/k/l/s/v/d/m` | Focus / Split / Close / Zoom (`H/J/K/L` resize, `r` redraw via `kaj ctl redraw` in Kaj) | Desktop, Kaj, IntelliJ |
 | `b b/n/p/d` | Pick (`Ctrl+Shift+K` Chrome) / Next / Prev / Close | Desktop, Kaj, Chrome, IntelliJ |
 | `f s/r`, `s b/l`, `c d/D/r/a/x` | Save/recent, search/hints, code actions | Kaj, IntelliJ |
-| `o t/b/i/y`, `p p`, `TAB .`/`TAB \`` | Open, switch project, workspaces | Desktop, Kaj, IntelliJ |
+| `o t/b/i/y/a` (`a` marks the screen by voice, `spejare`: press, speak, press), `p p`, `TAB .`/`TAB \`` | Open, switch project, workspaces | Desktop, Kaj, IntelliJ |
 
 Validate: `keyleader --check`, `make test ONLY=keybindings`.
 

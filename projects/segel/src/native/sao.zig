@@ -40,6 +40,99 @@ test "regression: a headless or sim segel with no SEGEL_SAO_SOCKET stays off the
     }
 }
 
+/// CLOCK_BOOTTIME, the clock biogate dates tokens by; 0 if it cannot be read,
+/// which is before every token was issued.
+pub fn boottimeNs() u64 {
+    var ts: linux.timespec = undefined;
+    if (linux.errno(linux.clock_gettime(linux.CLOCK.BOOTTIME, &ts)) != .SUCCESS) return 0;
+    return @as(u64, @intCast(@max(ts.sec, 0))) * std.time.ns_per_s + @as(u64, @intCast(@max(ts.nsec, 0)));
+}
+
+/// What arms the co-pilot's seat: a biogate CapTokenV1 for cua_live_control
+/// (wire format: desktop/build/biogate/src/cap.zig). Any process of the user's
+/// can evaluate code over segel ctl, so only a signature it cannot make tells
+/// Touch ID was given.
+pub const SeatCap = struct {
+    const action_id: u16 = 0x0404;
+    const token_bytes = 192;
+    const Ed25519 = std.crypto.sign.Ed25519;
+    const sig_domain = "biogate-cap-v1\x00";
+    const body_bytes = 128;
+    const max_ttl_ns = 15 * std.time.ns_per_s;
+    const mock_method = @backingInt(AuthMethod.mock_test);
+    /// Not through paths.run: ctl code could point $VIRKE_SANDBOX at a key it made.
+    const live_key = "/run/biogate/pubkey";
+
+    const Used = struct { nonce: [16]u8 = @splat(0), expiry_ns: u64 = 0 };
+
+    /// Tokens that armed the seat and have not expired.
+    used: [16]Used = @splat(.{}),
+    /// When this segel started. `used` starts empty, so older tokens are
+    /// refused: one may have armed the segel before a restart.
+    since_ns: u64 = 0,
+
+    /// Why TOKEN, 384 hex digits, may not arm the seat at NOW_NS, or null
+    /// when it may, which uses it up. Only a headless or sim segel, which has
+    /// no person's input to take, heeds KEY_ENV (SEGEL_BIOGATE_PUBKEY): the
+    /// file of a test key, whose mock approvals count. Without one it arms freely.
+    pub fn refusal(self: *SeatCap, mode: types.BackendMode, key_env: ?[]const u8, token: []const u8, now_ns: u64) ?[]const u8 {
+        const live = switch (mode) {
+            .auto => true,
+            .headless, .sim => false,
+        };
+        const path = if (live) live_key else key_env orelse return null;
+        const key = readKey(path) orelse return "no biogate public key";
+        return self.check(key, !live, token, linux.getuid(), now_ns);
+    }
+
+    pub fn check(self: *SeatCap, key: [32]u8, allow_mock: bool, token: []const u8, uid: u32, now_ns: u64) ?[]const u8 {
+        if (token.len == 0) return "needs a biogate token";
+        var raw: [token_bytes]u8 = undefined;
+        if (token.len != 2 * raw.len) return "malformed token";
+        _ = std.fmt.hexToBytes(&raw, token) catch return "malformed token";
+        const body = raw[0..body_bytes];
+
+        const pk = Ed25519.PublicKey.fromBytes(key) catch return "bad biogate public key";
+        const sig = Ed25519.Signature.fromBytes(raw[body_bytes..].*);
+        sig.verify(sig_domain ++ body, pk) catch return "bad signature";
+
+        const single_use = body[4] & 1 != 0;
+        if (!std.mem.eql(u8, body[0..4], "BGC\x01") or !single_use) return "not a single-use v1 token";
+        if (body[5] == mock_method and !allow_mock) return "mock approval";
+        if (std.mem.readInt(u16, body[6..8], .little) != action_id) return "token is for another action";
+        if (std.mem.readInt(u32, body[8..12], .little) != uid) return "token is for another user";
+        const issued = std.mem.readInt(u64, body[24..32], .little);
+        const expiry = std.mem.readInt(u64, body[32..40], .little);
+        if (expiry < issued or expiry - issued > max_ttl_ns) return "token lives too long";
+        if (now_ns < issued or now_ns > expiry) return "token expired";
+        if (issued < self.since_ns) return "token is older than this segel";
+
+        const nonce = body[112..128];
+        var free: ?*Used = null;
+        for (&self.used) |*u| {
+            if (u.expiry_ns < now_ns) free = u else if (std.mem.eql(u8, &u.nonce, nonce)) return "token already used";
+        }
+        const slot = free orelse return "too many tokens at once";
+        slot.* = .{ .nonce = nonce.*, .expiry_ns = expiry };
+        return null;
+    }
+
+    /// The key file holds 64 hex digits, then the key's id.
+    fn readKey(path: []const u8) ?[32]u8 {
+        var zbuf: [std.posix.PATH_MAX]u8 = undefined;
+        const z = std.fmt.bufPrintSentinel(&zbuf, "{s}", .{path}, 0) catch return null;
+        const rc = linux.open(z, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+        if (linux.errno(rc) != .SUCCESS) return null;
+        const fd: i32 = @intCast(rc);
+        defer _ = linux.close(fd);
+        var text: [64]u8 = undefined;
+        if (linux.read(fd, &text, text.len) != text.len) return null;
+        var key: [32]u8 = undefined;
+        _ = std.fmt.hexToBytes(&key, &text) catch return null;
+        return key;
+    }
+};
+
 pub const SaoRisk = enum(u8) {
     normal = 0,
     warn = 1,

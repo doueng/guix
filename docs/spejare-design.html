@@ -157,8 +157,8 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 <p>Mode B needs only the computer controller, and segel gained three small additions for it:</p>
 <ol>
 <li><b>Annotations.</b> <code>set-annotations!</code> takes a bounded list of ring, box, arrow and label shapes. segel draws them above every window and panel but below biogate's overlay. <code>clear-annotations!</code>, the end of the session or a physical Esc removes them.</li>
-<li><b>Frame state.</b> <code>frame-state</code> returns a 64-bit hash of the scene, a damage counter and the focused window. The controller skips frames that did not change, and notices when the screen moved under a pending action.</li>
-<li><b>The agent seat.</b> <code>agent-key!</code>, <code>agent-pointer!</code> and <code>agent-click!</code> put the agent's input straight into segel's router, not through roder. <code>set-agent-seat!</code> arms the seat. Any key, click or touch of yours marks it <i>preempted</i>, and agent events are dropped until it is armed again. The seat cannot scroll yet.</li>
+<li><b>Frame state.</b> <code>frame-state</code> returns a 64-bit hash of the scene, a damage counter and the focused window. The controller skips frames that did not change, and notices when the screen moved under a pending action. Given a window id, the hash covers that window and what lies over it, so a cursor blinking elsewhere does not make the action stale.</li>
+<li><b>The agent seat.</b> <code>agent-key!</code>, <code>agent-pointer!</code> and <code>agent-click!</code> put the agent's input straight into segel's router, not through roder. <code>set-agent-seat!</code> arms the seat, and takes the <code>:cua.live_control</code> token: segel itself checks biogate's signature, the action, the user and the expiry, and accepts each token once. Any key, click or touch of yours marks it <i>preempted</i>, and agent events are dropped until it is armed again. The seat cannot scroll yet.</li>
 </ol>
 <p class=marginnote>What the agent asks segel to draw:</p>
 <pre><code>(segel.main/set-annotations!

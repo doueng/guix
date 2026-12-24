@@ -72,7 +72,7 @@
   (stow-package! pkg))
 
 (def owned-roots
-  (into [(fs/path repo)] (comp (filter fs/directory?) (map fs/path)) [varv-checkout utkik-checkout]))
+  (into [(fs/path repo) (fs/path (fs/parent repo) "projects")] (comp (filter fs/directory?) (map fs/path)) [varv-checkout utkik-checkout]))
 
 (defn dangling-repo-link? [path]
   (and (fs/sym-link? path)

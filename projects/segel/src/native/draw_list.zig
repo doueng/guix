@@ -58,6 +58,9 @@ pub const RectCmd = struct {
     fill: Color,
     border: Color = .{},
     clip: Rect,
+    /// A terminal's cursor: it comes and goes on a timer, so a window's hash
+    /// (hashInto) skips it.
+    blinks: bool = false,
 };
 
 pub const TexCmd = struct {
@@ -483,13 +486,13 @@ pub const DrawList = struct {
             const th = @max(@as(f32, @floatFromInt(mt.ul_th)), 1);
             const focused = (meta.flags & sgtg2.FLAG_FOCUSED) != 0;
             if (focused and meta.cursor_style == sgtg2.CURSOR_BLOCK) {
-                self.addRect(.{ .rect = .{ .x = cx0, .y = cy0, .w = cwid, .h = chei }, .fill = cc, .clip = win });
+                self.addRect(.{ .rect = .{ .x = cx0, .y = cy0, .w = cwid, .h = chei }, .fill = cc, .clip = win, .blinks = true });
             } else if (meta.cursor_style == sgtg2.CURSOR_BAR) {
-                self.addRect(.{ .rect = .{ .x = cx0, .y = cy0, .w = th, .h = chei }, .fill = cc, .clip = win });
+                self.addRect(.{ .rect = .{ .x = cx0, .y = cy0, .w = th, .h = chei }, .fill = cc, .clip = win, .blinks = true });
             } else if (meta.cursor_style == sgtg2.CURSOR_UNDERLINE) {
-                self.addRect(.{ .rect = .{ .x = cx0, .y = cy0 + chei - th, .w = cwid, .h = th }, .fill = cc, .clip = win });
+                self.addRect(.{ .rect = .{ .x = cx0, .y = cy0 + chei - th, .w = cwid, .h = th }, .fill = cc, .clip = win, .blinks = true });
             } else {
-                self.addRect(.{ .rect = .{ .x = cx0, .y = cy0, .w = cwid, .h = chei }, .fill = .{}, .border_w = @max(th * 0.5, 1), .border = cc, .clip = win });
+                self.addRect(.{ .rect = .{ .x = cx0, .y = cy0, .w = cwid, .h = chei }, .fill = .{}, .border_w = @max(th * 0.5, 1), .border = cc, .clip = win, .blinks = true });
             }
         }
 
@@ -691,25 +694,49 @@ pub const DrawList = struct {
     pub fn contentHash(self: *const DrawList, n: usize, commits: anytype) u64 {
         var h = std.hash.Wyhash.init(0);
         h.update(std.mem.asBytes(&[_]u32{ self.width, self.height }));
-        for (self.cmds[0..@min(n, self.len)]) |cmd| switch (cmd) {
-            .rect => |c| {
-                hashFloats(&h, 1, c.rect, .{ c.radius, c.border_w, c.fill.r, c.fill.g, c.fill.b, c.fill.a, c.border.r, c.border.g, c.border.b, c.border.a });
-            },
-            .texture => |c| {
-                hashFloats(&h, 2, c.rect, .{ c.uv[0], c.uv[1], c.uv[2], c.uv[3], c.radius, c.opacity });
-                const src: [2]u64 = switch (c.src) {
-                    .surface => |i| .{ i, commits.of(i) },
-                    .gl => |g| .{ g.name, 1 << 62 },
-                    .wallpaper => .{ 0, 1 << 63 },
-                    .cursor => .{ 1, 1 << 63 },
-                    .cursor_atlas => .{ 2, 1 << 63 },
-                };
-                h.update(std.mem.asBytes(&src));
-            },
-            .glyph => |c| hashFloats(&h, 3, c.rect, .{ c.uv[0], c.uv[1], c.uv[2], c.uv[3], c.color.r, c.color.g, c.color.b, c.color.a }),
-            .glass => |c| hashFloats(&h, 4, c.rect, .{ c.radius, c.opacity }),
-        };
+        self.hashInto(&h, 0, n, commits, .{});
         return h.final();
+    }
+
+    pub const HashScope = struct {
+        /// Only commands that overlap this box count.
+        within: ?Rect = null,
+        blinking: bool = true,
+    };
+
+    /// Add what commands `from`..`to` draw to `h`, as contentHash does.
+    pub fn hashInto(self: *const DrawList, h: *std.hash.Wyhash, from: usize, to: usize, commits: anytype, scope: HashScope) void {
+        const end = @min(to, self.len);
+        for (self.cmds[@min(from, end)..end]) |cmd| {
+            if (scope.within) |box| if (!switch (cmd) {
+                inline else => |c| overlaps(c.rect, box),
+            }) continue;
+            switch (cmd) {
+                .rect => |c| {
+                    if (c.blinks and !scope.blinking) continue;
+                    hashFloats(h, 1, c.rect, .{ c.radius, c.border_w, c.fill.r, c.fill.g, c.fill.b, c.fill.a, c.border.r, c.border.g, c.border.b, c.border.a });
+                },
+                .texture => |c| {
+                    hashFloats(h, 2, c.rect, .{ c.uv[0], c.uv[1], c.uv[2], c.uv[3], c.radius, c.opacity });
+                    const src: [2]u64 = switch (c.src) {
+                        .surface => |i| .{ i, commits.of(i) },
+                        .gl => |g| .{ g.name, 1 << 62 },
+                        .wallpaper => .{ 0, 1 << 63 },
+                        .cursor => .{ 1, 1 << 63 },
+                        .cursor_atlas => .{ 2, 1 << 63 },
+                    };
+                    h.update(std.mem.asBytes(&src));
+                },
+                .glyph => |c| hashFloats(h, 3, c.rect, .{ c.uv[0], c.uv[1], c.uv[2], c.uv[3], c.color.r, c.color.g, c.color.b, c.color.a }),
+                .glass => |c| hashFloats(h, 4, c.rect, .{ c.radius, c.opacity }),
+            }
+        }
+    }
+
+    /// Whether A and B share more than the pixel that rounding a tiled
+    /// window's edges to the output can make neighbours share.
+    pub fn overlaps(a: Rect, b: Rect) bool {
+        return a.x + 1 < b.x + b.w and b.x + 1 < a.x + a.w and a.y + 1 < b.y + b.h and b.y + 1 < a.y + a.h;
     }
 
     fn hashFloats(h: *std.hash.Wyhash, tag: u32, r: Rect, rest: anytype) void {

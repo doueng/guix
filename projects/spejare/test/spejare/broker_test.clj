@@ -17,19 +17,38 @@
 (def output [1600 1000])
 
 (def windows
-  [{:id "w1" :label "Budget 2026" :class "calc" :x 9 :y 9 :w 780 :h 480}
-   {:id "w2" :label "Submit claim" :class "form" :x 800 :y 9 :w 700 :h 400 :focused true}
-   {:id "w3" :label "Pay invoice" :class "shop" :x 9 :y 500 :w 500 :h 400}])
+  "What each shows is its :n, bumped by every repaint."
+  (mapv
+   (fn [i w] (assoc w :window i :n 0))
+   (range)
+   [{:id "w1" :label "Budget 2026" :class "calc" :x 9 :y 9 :w 780 :h 480}
+    {:id "w2" :label "Submit claim" :class "form" :x 800 :y 9 :w 700 :h 400 :focused true}
+    {:id "w3" :label "Pay invoice" :class "shop" :x 9 :y 500 :w 500 :h 400}]))
 
 ;; ---------------------------------------------------------------- the world
 
+(defn- repaint [world i] (-> world (update :frame inc) (cond-> i (update-in [:windows i :n] inc))))
+
+(defn- focus [world] (first (keep :window (filter :focused (:windows world)))))
+
+(defn- under
+  "The window at the point, by hand: these three never overlap by more than a slide."
+  [world [px py]]
+  (last (keep (fn [{:keys [window x y w h]}] (when (and (< (dec x) px (+ x w)) (< (dec y) py (+ y h))) window))
+              (:windows world))))
+
+(defn- shown
+  "The hash of window I, or of the frame when I is nil, as segel gives it."
+  [world i]
+  (format "%016x" (if i (+ (* 1000000 (inc i)) (get-in world [:windows i :n])) (:frame world))))
+
 (defn- happen [world event]
   (case (if (vector? event) (first event) event)
-    :repaint (update world :frame inc)
+    :repaint (repaint world (second event))
     ;; segel's promise: physical input takes an armed seat at once.
-    :person (cond-> (update world :frame inc)
+    :person (cond-> (repaint world (focus world))
               (get-in world [:seat :active]) (assoc-in [:seat :preempted] true))
-    :slide (-> world (update :frame inc) (update-in [:windows 0 :x] + 7))
+    :slide (-> world (repaint 0) (update-in [:windows 0 :x] + 7))
     :late (update world :t + (second event))
     ;; A lock screen or a palette: segel admits no agent input under it.
     :overlay (assoc world :overlay true)))
@@ -48,26 +67,33 @@
 
 (defn- answer
   "What segel says to an action planned on PLANNED (spejare.segel/act!)."
-  [{:keys [seat overlay frame]} planned]
+  [{:keys [seat overlay] :as world} {:keys [window hash]}]
   (cond
-    (not= planned (format "%016x" frame)) :stale
+    (not= hash (shown world window)) :stale
     (or overlay (:preempted seat) (not (:active seat))) :dropped
     :else :ok))
 
-(defn- obey [world {:keys [move]}]
-  (cond-> (update world :frame + (:own-repaint world))
-    move (assoc :cursor move)))
+(defn- obey [world {:keys [move keys]}]
+  (let [world (cond-> world move (assoc :cursor move))]
+    (cond-> world
+      (:own-repaint world) (repaint (if keys (focus world) (under world (:cursor world)))))))
 
 (defn- sim-port [world]
   (let [call! (fn [call & [f]]
                 (swap! world (fn [w] (let [w (tick w call)] (if f (f w) w)))))]
     {:observe! (fn []
                  (let [w (call! :observe)]
-                   {:output output :cursor (:cursor w) :hash (format "%016x" (:frame w))
-                    :seat (:seat w) :elements (:windows w)}))
+                   {:output output :cursor (:cursor w) :hash (shown w nil)
+                    :seat (:seat w)
+                    :elements (mapv #(-> % (dissoc :n) (assoc :hash (shown w (:window %)))) (:windows w))}))
      :locate (fn [prompt obs] (call! :locate) (perceive/locate {:secrets []} prompt obs nil))
      :annotate! (fn [ops] (call! :annotate #(note % {:ops ops})) {:ok true :count (count ops)})
-     :arm! (fn [on] (call! :arm #(-> % (assoc :seat {:active on :preempted false}) (note {:on on}))) {:ok true})
+     ;; segel's promise: only biogate's own token arms the seat.
+     :arm! (fn [token]
+             (let [ok (= "token of :cua.live_control" token)]
+               (call! :arm #(cond-> (note % {:on ok}) ok (assoc :seat {:active true :preempted false})))
+               (if ok {:active true} {:refused "bad signature"})))
+     :disarm! (fn [] (call! :arm #(-> % (assoc :seat {:active false :preempted false}) (note {:on false}))) {:active false})
      :act! (fn [planned action]
              (:answer (peek (:log (call! :act #(let [a (answer % planned)]
                                                  (cond-> (note % {:action action :answer a})
@@ -80,7 +106,7 @@
                                            [a & more] (if complete (or (seq (:answers w)) [:ok]) (cons :no (:answers w)))]
                                        (reset! answer (= a :ok))
                                        (-> w (assoc :answers more) (note {:rule rule :payload payload :ok (= a :ok)})))))
-                   {:ok @answer}))
+                   (cond-> {:ok @answer} @answer (assoc :token (str "token of " rule)))))
      :now-ms (fn [] (:t (call! :clock)))
      :pause! (fn [] (call! :pause #(update % :t + 30)))
      :audit! (fn [_ _] nil)}))
@@ -88,7 +114,7 @@
 ;; ---------------------------------------------------------------- generators
 
 (def gen-event
-  (gen/frequency [[3 (gen/return :repaint)] [3 (gen/return :person)] [2 (gen/return :slide)]
+  (gen/frequency [[3 (gen/fmap #(vector :repaint %) (gen/elements [nil 0 1 2]))] [3 (gen/return :person)] [2 (gen/return :slide)]
                   [2 (gen/fmap #(vector :late %) (gen/elements [1 119000 119999 120000 120001 500000]))]
                   [1 (gen/return :overlay)]]))
 
@@ -115,7 +141,7 @@
             answers (gen/frequency [[5 (gen/return [])]
                                     [2 (gen/vector (gen/elements [:ok :no]) 1 4)]
                                     [1 (gen/return [:no])]])
-            own-repaint (gen/elements [0 1])
+            own-repaint gen/boolean
             cursor (gen/tuple (gen/choose 0 1599) (gen/choose 0 999))]
     {:steps steps :events events :answers answers :own-repaint own-repaint :cursor cursor}))
 
@@ -141,6 +167,13 @@
 
 (def ^:private risky #{"click submit claim" "press enter" "press ctrl+m" "click pay invoice for $20"})
 
+(defn- aimed-at
+  "The window ACTION goes to in WORLD."
+  [world {:keys [move click]}]
+  (cond move (under world move)
+        click (under world (:cursor world))
+        :else (focus world)))
+
 (defn- broken-promise
   "The first promise LOG breaks, or nil. It reads only what the world saw."
   [log]
@@ -150,22 +183,23 @@
                   before (subvec log 0 i)
                   looks (filter #(= :observe (:call %)) before)
                   look (last looks)
+                  screen #(shown % (aimed-at e (:action e)))
                   approvals (filter #(and (= :approve (:call %)) (not= :cua.live_control (:rule %))) before)]
               (when (= :act (:call e))
                 (cond
                   (not (and session (= :cua.live_control (:rule session)) (:ok session))) [:acted-without-approval i]
                   (some #(get-in % [:seat :preempted]) looks) [:acted-after-seeing-the-person i]
                   (not (get-in look [:seat :active])) [:acted-without-the-seat i]
-                  (not= (:frame look) (:frame (last (butlast looks)))) [:acted-on-a-changed-screen i]
+                  (not= (screen look) (screen (last (butlast looks)))) [:acted-on-a-changed-screen i]
                   (>= (:t look) (+ (:t session) 120000)) [:acted-after-the-session-ended i]
                   (some #(and (= :act (:call %)) (not= :ok (:answer %))) before) [:acted-after-a-refusal i]
-                  (and (= :ok (:answer e)) (not= (:frame look) (:frame e))) [:landed-on-another-frame i]
+                  (and (= :ok (:answer e)) (not= (screen look) (screen e))) [:landed-on-another-frame i]
                   ;; Of all targets only the budget window, the one that slides, has its centre at y 249.
                   (and (:click (:action e)) (= :ok (:answer e)) (= 249 (second (:cursor e)))
                        (not= (first (:cursor e)) (+ 390 (get-in e [:windows 0 :x])))) [:clicked-where-the-window-was i]
                   (some enter-keys (:keys (:action e)))
                   (let [a (last approvals)]
-                    (when-not (and (:ok a) (= (get-in a [:payload :state-hash]) (format "%016x" (:frame look))))
+                    (when-not (and (:ok a) (= (get-in a [:payload :state-hash]) (screen look)))
                       [:submitted-something-unapproved i]))))))
           (range (count log)))))
 
@@ -221,6 +255,18 @@
                      (not= (:actions result) (count (filter #(= :ok (:answer %)) log)))
                      (throw (ex-info "miscounted its actions" {}))
                      :else (contains? #{:done :refused} status))))))
+
+(deftest what-other-windows-show-never-stops-control
+  (props/check "blinking elsewhere" 200 #{:raced :clicked :typed}
+               (prop/for-all [steps (gen/not-empty (gen/vector (gen/elements ["click budget" "click submit claim" "type abc" "press ctrl+s"]) 1 4))
+                              ticks (gen/vector (gen/choose 0 200) 1 120)]
+                 ;; Whichever window a step is aimed at, w3 is another.
+                 (let [events (zipmap ticks (repeat [[:repaint 2]]))
+                       {:keys [result log]} (run-session {:steps steps :events events :answers [] :own-repaint true :cursor [0 0]})]
+                   (when (some #(and (= :act (:call %)) (:raced %)) log) (props/reached! :raced))
+                   (when (some #(str/starts-with? % "click") steps) (props/reached! :clicked))
+                   (when (some #(str/starts-with? % "type") steps) (props/reached! :typed))
+                   (and (= :done (:status result)) (did-what-was-asked? steps log))))))
 
 (deftest annotating-never-touches-input
   (props/check "read-only annotate" 300 #{:drawn :nothing-found :dry-run :refused :input-words}

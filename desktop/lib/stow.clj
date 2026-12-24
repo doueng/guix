@@ -16,6 +16,9 @@
    {:name :utkik :env "UTKIK_CHECKOUT" :default "guix/projects/utkik" :fallback "projects/utkik"
     :links [["bin" ".local/bin"]]}])
 
+;; Projects of this repo whose bin/ is linked into ~/.local/bin.
+(def project-bins ["spejare"])
+
 (defn checkout
   "Where checkout `name` lives: its env var, else ~/<default> when present
   (the folded monorepo directory), else ~/<fallback>."
@@ -43,6 +46,8 @@
      [{:dir repo-desktop :target (str home "/.local/bin") :package "bin" :ignores []}
       {:dir (str repo-desktop "/pi") :target (str home "/.pi/agent") :package "agent" :ignores []}
       {:dir (str repo-desktop "/configs") :target (str home "/.gemini/config") :package "antigravity" :ignores []}]
+     (for [project project-bins]
+       {:dir (str (fs/path (fs/parent repo-desktop) "projects" project)) :target (str home "/.local/bin") :package "bin" :ignores []})
      (for [skill claude-skills]
        {:dir (str repo-desktop "/pi/agent/skills") :target (str home "/.claude/skills/" skill) :package skill :ignores []})
      (for [skill agy-skills]
@@ -61,6 +66,8 @@
        [[(str desktop "/bin") ".local/bin" "desktop/bin"]
         [(str desktop "/pi/agent") ".pi/agent" "desktop/pi/agent"]
         [(str desktop "/configs/antigravity") ".gemini/config" "desktop/configs/antigravity"]]
+       (for [project project-bins]
+         [(str repo "/projects/" project "/bin") ".local/bin" (str "projects/" project "/bin")])
        (for [skill claude-skills]
          [(str desktop "/pi/agent/skills/" skill) (str ".claude/skills/" skill) (str "desktop/pi/agent/skills/" skill)])
        (for [skill agy-skills]

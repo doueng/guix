@@ -669,11 +669,13 @@ fn annotationsF(args: []Value) E!Value {
 }
 
 fn frameStateF(args: []Value) E!Value {
-    try arity(args, 0, "frame-state");
+    if (args.len > 1) try arity(args, 1, "frame-state");
+    // An id no window can have, not the whole scene.
+    const win: ?u64 = if (args.len == 0) null else std.math.cast(u64, try asInt(args[0], "frame-state")) orelse 0;
     var buf: [16]u8 = undefined;
-    const hex = std.fmt.bufPrint(&buf, "{x:0>16}", .{comp.frameHash()}) catch unreachable;
+    const hash = if (comp.frameHash(win)) |h| try strV(std.fmt.bufPrint(&buf, "{x:0>16}", .{h}) catch unreachable) else .nil;
     return api.coll.mapFromKvs(&.{
-        try kwV("frame-hash"), try strV(hex),
+        try kwV("frame-hash"), hash,
         try kwV("damage-seq"), Value.makeFix(@intCast(comp.damage_seq)),
     }, false);
 }
@@ -687,8 +689,13 @@ fn agentSeatStateF(args: []Value) E!Value {
 }
 
 fn setAgentSeatF(args: []Value) E!Value {
-    try arity(args, 1, "set-agent-seat!");
-    comp.router.setAgentSeat(asBool(args[0]));
+    if (args.len != 2) try arity(args, 1, "set-agent-seat!");
+    if (!asBool(args[0])) {
+        comp.router.setAgentSeat(false);
+    } else {
+        const token = if (args.len == 2 and args[1] != .nil) try asBytes(args[1], "set-agent-seat!") else "";
+        if (comp.armAgentSeat(token)) |why| return api.coll.mapAssoc(try agentSeatStateF(&.{}), try kwV("refused"), try strV(why));
+    }
     return agentSeatStateF(&.{});
 }
 

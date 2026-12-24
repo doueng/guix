@@ -13,6 +13,7 @@ pointer and types. This is phase 1, Mode B. The caged background desktop
     bin/spejare clear
     bin/spejare control "click budget; type 42; press enter"
     bin/spejare voice --asr moonshine --mode annotate
+    bin/spejare voice --mode annotate --toggle        # Cmd+Space o a
 
 - `annotate` only draws. The prompt's words pick the shape (circle, box,
   arrow, label). It prints the marks and draws them with
@@ -24,7 +25,8 @@ pointer and types. This is phase 1, Mode B. The caged background desktop
   `X,Y`. A session lasts at most 120 s, counted
   from when it asks for approval, and ends at the first refusal.
 - `voice` ends a running dictation (`eko dictation start` begins one) and uses
-  what was said as the prompt.
+  what was said as the prompt. With `--toggle` it starts an eko dictation when
+  none is running, so one key pressed twice does both.
 
 One EDN map on stdout says what happened, and a sentence for people goes to
 stderr. Exit codes: 0 done, 1 failed or unavailable, 2 usage, 3 refused,
@@ -38,11 +40,20 @@ The segel socket is `--segel-socket`, else SEGEL_SOCKET, else /tmp/segel.sock.
   Enter, a click on something named submit, send, delete and the like, and a
   click that pays each need one of their own. No biogate, a denial or a
   malformed answer is a refusal. A biogate built before it knew the `cua_*`
-  actions denies every live session; `make switch` replaces it.
-- **A still screen.** Before each action spejare compares segel's frame hash
-  with the one the action was planned on. A change is `:stale-version`.
+  actions denies every live session; `make switch` replaces it. The session's
+  token goes on to segel, which arms its agent seat only for one that biogate
+  signed for this action and user, that has not expired and that it has not
+  seen before. So a program that talks to segel without spejare gets no seat
+  either.
+- **A still window.** Before each action spejare compares segel's hash of the
+  window it aims at, and of what covers it, with the one the action was planned
+  on. A change is `:stale-version`. Other windows may change, and so may a
+  terminal's blinking cursor where segel draws it (SGTG), as in Kaj.
 - **You, hands off.** Any key, click or touch of yours takes segel's agent
   seat back. The session stops with `:human-preempted`.
+
+A target outside every window, or a segel that cannot hash one window, is
+checked against the whole frame instead.
 
 Segel compares the hash again in the same call that delivers the input, and
 drops the input itself once you have touched anything. Up to 16 characters go

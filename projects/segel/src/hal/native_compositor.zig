@@ -30,6 +30,7 @@ const font = @import("../render/font.zig");
 const ui = @import("../render/ui.zig");
 const sao_mod = @import("../native/sao.zig");
 const frame_facts = @import("frame_facts.zig");
+const limits = @import("../limits.zig");
 
 pub const Config = struct {
     output_w: i32 = 2560,
@@ -153,6 +154,8 @@ pub const FrameReport = struct {
 /// slabs, executes it on the CPU or the GPU, and on DRM queues the result
 /// with an atomic commit (modeset first, then page flips with fences).
 pub const OutputRenderer = struct {
+    const DrawnWindow = struct { win_id: u64, rect: dl.Rect, first: usize };
+
     mode: RenderMode = .none,
     width: u32 = 0,
     height: u32 = 0,
@@ -160,6 +163,12 @@ pub const OutputRenderer = struct {
     atlas: ?*font.FontAtlas = null,
     cmds: []dl.Cmd = &.{},
     list: dl.DrawList = .{ .width = 0, .height = 0, .clear = .{}, .cmds = &.{} },
+    /// The windows of the last compose, bottom to top, and the draw commands
+    /// each owns: from its `first` to the next one's, the last one's to
+    /// `drawn_end`.
+    drawn: [limits.layout_rects_max]DrawnWindow = undefined,
+    drawn_len: usize = 0,
+    drawn_end: usize = 0,
     dirty: bool = true,
     frames: u64 = 0,
     /// When renderScanout next times a frame with glFinish (once a second,
@@ -479,6 +488,7 @@ pub const OutputRenderer = struct {
     /// and Liquid Glass under what `glass` says.
     pub fn composeWith(self: *OutputRenderer, wl: *const wl_server.NativeWaylandServer, pool: *sgtg2_pool.Sgtg2Pool, wins: []const scene_mod.PlacedWindow, scale: f32, radius: f32, surface_of: SurfaceOf, ui_tree: ?*const ui.UiTree, glass: GlassLook) void {
         self.locked = wl.seat.locked;
+        self.drawn_len = 0;
         if (self.locked) {
             self.list.reset(self.width, self.height, lock_clear);
             const full: dl.Rect = .{ .x = 0, .y = 0, .w = @floatFromInt(self.width), .h = @floatFromInt(self.height) };
@@ -506,6 +516,10 @@ pub const OutputRenderer = struct {
                 .w = @as(f32, @floatFromInt(w.w)) * s,
                 .h = @as(f32, @floatFromInt(w.h)) * s,
             };
+            if (self.drawn_len < self.drawn.len) {
+                self.drawn[self.drawn_len] = .{ .win_id = w.win_id, .rect = rect, .first = self.list.len };
+                self.drawn_len += 1;
+            }
             const r = if (w.fullscreen) 0 else radius * s;
             // scene.glassy: glass on, the window asks for it, not fullscreen.
             // Tiled windows only have the wallpaper behind them.
@@ -535,6 +549,7 @@ pub const OutputRenderer = struct {
             // the slot's rounding would shift or stretch a small one.
             for (tree[0..tn]) |t| if (!t.popup and !t.below) self.list.addTexture(.{ .src = .{ .surface = t.surface_idx }, .rect = treeRect(f, t), .uv = t.uv, .has_alpha = true, .clip = rect });
         }
+        self.drawn_end = self.list.len;
         // Popups (menus, dropdowns) above every window, clipped to the output.
         for (wins) |w| {
             if (pool.snapshotFor(w.win_id) != null) continue;
@@ -552,6 +567,26 @@ pub const OutputRenderer = struct {
         self.list.ui_shift = glass.ui_shift;
         if (ui_tree) |t| self.list.addUiTree(t, s, self.atlas, glass.cards);
         self.addLayers(wl, s, 3);
+    }
+
+    /// Add to `h` what the last compose drew of window WIN_ID and over it, in
+    /// the first `n` commands: not what lies under or beside it, nor its
+    /// blinking cursor. False when that frame did not show the window.
+    pub fn hashWindow(self: *const OutputRenderer, h: *std.hash.Wyhash, win_id: u64, n: usize, commits: anytype) bool {
+        const drawn = self.drawn[0..self.drawn_len];
+        const at = for (drawn, 0..) |d, i| {
+            if (d.win_id == win_id) break i;
+        } else return false;
+        const box = drawn[at].rect;
+        for (drawn[at..], at..) |d, i| {
+            // By window, since a neighbour's glyphs can hang over its edge
+            // and only their clip, which hashes leave out, cuts them.
+            if (i != at and !dl.DrawList.overlaps(d.rect, box)) continue;
+            const end = if (i + 1 < drawn.len) drawn[i + 1].first else self.drawn_end;
+            self.list.hashInto(h, d.first, end, commits, .{ .blinking = false });
+        }
+        self.list.hashInto(h, self.drawn_end, n, commits, .{ .within = box });
+        return true;
     }
 
     /// `r` with its corner and its size each rounded to whole output pixels,

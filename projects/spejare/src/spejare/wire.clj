@@ -21,6 +21,12 @@
             (when-not (= 10 (aget (.array buf) (dec n))) (recur)))))
       (str/trim (String. (.toByteArray got) "UTF-8")))))
 
+(defn listening?
+  "Whether anything accepts a connection to the socket at PATH."
+  [path]
+  (try (with-open [_ (SocketChannel/open (UnixDomainSocketAddress/of (str path)))] true)
+       (catch java.io.IOException _ false)))
+
 (defn ask
   "Sends LINE to the socket at PATH and returns its one-line answer, trimmed.
   Throws an IOException when nothing listens there or MS pass first."
