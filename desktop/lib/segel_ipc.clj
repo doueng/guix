@@ -6,9 +6,21 @@
 
 (def ^:dynamic *socket* nil)
 
+(defn- runtime-socket []
+  (when-let [rt (not-empty (System/getenv "XDG_RUNTIME_DIR"))]
+    (let [disp-file (java.io.File. (str rt "/segel-session.display"))
+          from-file (when (.exists disp-file)
+                      (try (not-empty (str/trim (slurp disp-file))) (catch Exception _ nil)))
+          candidates (keep identity
+                           [(when from-file (str rt "/segel-" from-file ".sock"))
+                            (when-let [wl (not-empty (System/getenv "WAYLAND_DISPLAY"))]
+                              (str rt "/segel-" wl ".sock"))])]
+      (first (filter #(.exists (java.io.File. ^String %)) candidates)))))
+
 (defn socket []
   (or *socket*
       (not-empty (System/getenv "SEGEL_SOCKET"))
+      (runtime-socket)
       "/tmp/segel.sock"))
 
 (defn running? []

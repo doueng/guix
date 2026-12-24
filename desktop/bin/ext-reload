@@ -97,22 +97,26 @@
 (defn send-json! [ch m] (server/send! ch (json/generate-string m)))
 
 (defn- push-tabs-to-segel! [{:keys [windowId tabs icons]}]
-  (when (segel/running?)
+  (if-not (segel/running?)
+    (log "tabs-state: segel socket not found at" (segel/socket))
     (try
-      (let [payload {:window-id windowId
-                     :tabs (mapv (fn [t]
-                                   {:id (:id t)
-                                    :active (boolean (:active t))
-                                    :pinned (boolean (:pinned t))
-                                    :audible (boolean (:audible t))
-                                    :discarded (boolean (:discarded t))
-                                    :title (or (:title t) "")
-                                    :host (or (:host t) "")
-                                    :icon-key (not-empty (:iconKey t))})
-                                 (or tabs []))
-                     :icons (into {} (for [[k v] icons] [(name k) v]))}]
+      (let [clean-tabs (mapv (fn [t]
+                               {:id (:id t)
+                                :active (boolean (:active t))
+                                :pinned (boolean (:pinned t))
+                                :audible (boolean (:audible t))
+                                :discarded (boolean (:discarded t))
+                                :title (or (:title t) "")
+                                :host (or (:host t) "")
+                                :icon-key (not-empty (:iconKey t))})
+                             (or tabs []))]
+        ;; Upload new favicons one per small IPC message so large icon batches never exceed IPC limits.
+        (doseq [[k v] icons
+                :when (and v (not (str/blank? (str v))))]
+          (segel/ctl (list 'when-let ['f '(resolve 'segel.main/set-chrome-tabs!)]
+                           (list 'f {:window-id windowId :tabs clean-tabs :icons {(name k) (str v)}}))))
         (segel/ctl (list 'when-let ['f '(resolve 'segel.main/set-chrome-tabs!)]
-                         (list 'f payload))))
+                         (list 'f {:window-id windowId :tabs clean-tabs :icons {}}))))
       (catch Exception e
         (log "tabs-state -> segel failed:" (.getMessage e))))))
 
