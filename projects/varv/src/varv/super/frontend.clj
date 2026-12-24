@@ -45,6 +45,6 @@
 
 (defn tern-command
   "The shell command that opens Tern on VIEW (TERN_VARV's value, such as
-  \"goto T12 a3\") in a new terminal window."
+  \"goto T12 a3\") in a new Kaj tab."
   [view]
-  (str "ghostty -e env TERN_VARV='" (str/replace view #"[^A-Za-z0-9 ._-]" "") "' tern"))
+  (str "kaj ctl tab.new --env 'TERN_VARV=" (str/replace view #"[^A-Za-z0-9 ._-]" "") "' -- tern"))

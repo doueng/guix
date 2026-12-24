@@ -1147,6 +1147,8 @@ pub fn frame(ed: *Editor, v: *Vim) void {
         } else {
             sgtg2_backend.global.publishGridSlice(&grid, &prev, &prev_valid, 0, rows, cols, cy, cx, cur_style, cur_vis, docViews(ed, 0, rows, editing_text));
         }
+        // What term-write! left for the terminal (a picture's data): no cells follow to take it out.
+        term.flush();
         return;
     }
     began = false;

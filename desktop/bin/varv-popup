@@ -4,7 +4,9 @@
          '[babashka.process :as p]
          '[clojure.string :as str])
 (classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
-(require '[segel-ipc :as segel])
+(require '[cheshire.core :as json]
+         '[mux]
+         '[segel-ipc :as segel])
 
 (def class "dev.engstrand.VarvPopup")
 
@@ -14,26 +16,42 @@
       (let [t (str (fs/expand-home "~/.guix-home/profile/bin/tern"))] (when (fs/executable? t) t))
       "tern"))
 
-;; Ghostty paints its own cursor before Tern's first frame, a stray underscore
-;; top-left (T579): its cursor stays invisible and Tern draws one in a cell
-;; (TERN_CELL_CURSOR).
+(defn kaj []
+  (or (not-empty (System/getenv "VARV_POPUP_KAJ"))
+      (some-> (fs/which "kaj") str)
+      (str (fs/expand-home "~/.guix-home/profile/bin/kaj"))))
+
 (def title "varv: write to the Router")
 
 ;; Cmd+I shows a popup started ahead: segel's varv-popup-warm rule holds
 ;; a window with this title unseen until Cmd+I unstashes it, so it shows at
-;; once instead of after Ghostty's cold start (about 250 ms).
+;; once instead of after Tern's cold start.
 (def warm-title "varv: warm popup")
 
 (defn command
-  ([] (command title (tern)))
-  ([title program]
-   ["ghostty" "--gtk-single-instance=false" (str "--class=" class) (str "--title=" title)
-    "--window-decoration=false" "--confirm-close-surface=false" "--wait-after-command=false"
-    "--cursor-opacity=0" "-e" program]))
-
-(def tern-env {"TERN_VARV" "popup" "TERN_VT" "1" "TERN_CELL_CURSOR" "1"})
+  "Open Tern's popup view in a window of its own and wait for it to close.
+  Kaj's server starts Tern, so what Tern needs beyond the session's
+  environment goes in ENV."
+  ([] (command title {}))
+  ([title env]
+   (-> [(kaj) "ctl" "window.new" "--class" class "--title" title]
+       (into (mapcat (fn [[k v]] ["--env" (str k "=" v)])) (into {"TERN_VARV" "popup"} env))
+       (conj "--wait" "--" (tern)))))
 
 (defn- quietly [f] (try (f) (catch Exception _ nil)))
+
+(defn open!
+  "Run the popup titled TITLE until it closes: {:exit code}, or {:error why}
+  when Kaj opened none or went away under it (\"shutdown\", \"no reply\")."
+  [title env]
+  (binding [mux/*kaj* (kaj)]
+    (if-not (quietly #(mux/ensure-kaj-server! "--empty"))
+      {:error "no kaj server"}
+      (let [{:keys [out]} @(p/process (command title env) {:in "" :out :string :err :inherit})
+            {:keys [ok exit error]} (quietly #(json/parse-string out true))]
+        (if (and ok exit) {:exit exit} {:error (or error "no reply")})))))
+
+(def kaj-gone? #{"shutdown" "no reply"})
 
 (defn open-popup []
   (quietly #(some (fn [c] (when (= class (:class c)) (:address c))) (segel/clients))))
@@ -106,17 +124,31 @@
   []
   (quietly #(parse-long (segel/ctl (list 'count (list 'filter (list 'fn '[w] (list '= class '(:class w))) '(segel.main/stashed)))))))
 
+(defn- kaj-back?
+  "Whether somebody starts Kaj again within 20 s, as Restart Kaj does."
+  []
+  (binding [mux/*kaj* (kaj)]
+    (let [until (+ (System/currentTimeMillis) 20000)]
+      (loop []
+        (cond (mux/kaj-status) true
+              (< (System/currentTimeMillis) until) (do (Thread/sleep 100) (recur))
+              :else false)))))
+
 (defn- warm-loop!
   "Keep one popup started ahead: start one, wait while it waits unseen and
   then shows and closes, then start the next. The next starts only once the
   last closed, so it reads the draft that one saved. Stops when segel holds
-  one already or cannot say, or when one dies at once twice running."
+  one already or cannot say, or when one fails or dies at once twice running.
+  Also stops when Kaj quit and nobody starts it again: at logout a new server
+  from here would outlive the session."
   []
   (loop [quick 0]
     (when (and (< quick 2) (= 0 (stashed-popups)))
-      (let [t0 (System/currentTimeMillis)]
-        @(apply p/process {:extra-env tern-env :in :inherit :out :inherit :err :inherit} (command warm-title (tern)))
-        (recur (if (< (- (System/currentTimeMillis) t0) 1000) (inc quick) 0))))))
+      (let [t0 (System/currentTimeMillis)
+            {:keys [error]} (open! warm-title {})
+            quick (if (or error (< (- (System/currentTimeMillis) t0) 1000)) (inc quick) 0)]
+        (when (or (not (kaj-gone? error)) (kaj-back?))
+          (recur quick))))))
 
 (defn warm!
   "warm-loop!, one at a time: a second loop would start a second popup while
@@ -140,9 +172,10 @@
         (when mode (quietly #(segel/notify! "varv" "Send or close the open popup first, then take the screenshot."))))
     (let [before (focused-window)
           shot (when mode (or (shoot! mode) (System/exit 1)))
-          {:keys [exit]} @(apply p/process {:extra-env (cond-> tern-env
-                                                         shot (assoc "TERN_VARV_POPUP_IMAGE" shot))
-                                            :in :inherit :out :inherit :err :inherit}
-                                 (command title (tern)))]
+          {:keys [exit error]} (open! title (if shot {"TERN_VARV_POPUP_IMAGE" shot} {}))]
       (refocus! before)
-      (System/exit exit))))
+      (when error
+        (binding [*out* *err*] (println "varv-popup: kaj:" error))
+        (when-not (kaj-gone? error)
+          (quietly #(segel/notify! "varv" (str "Kaj opened no popup: " error)))))
+      (System/exit (or exit 1)))))

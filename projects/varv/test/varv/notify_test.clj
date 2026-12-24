@@ -197,17 +197,18 @@
 
 (deftest segel-forms-are-edn
   (is (= "(segel.main/focus! 42)" (notify/focus-form "0x2a")))
-  (is (= "(segel.default/spawn! \"sh\" \"-c\" \"ghostty -e tern '(f \\\"T1\\\")'\")"
-         (notify/spawn-form "ghostty -e tern '(f \"T1\")'"))))
+  (is (= "(segel.default/spawn! \"sh\" \"-c\" \"kaj ctl tab.new -- tern '(f \\\"T1\\\")'\")"
+         (notify/spawn-form "kaj ctl tab.new -- tern '(f \"T1\")'"))))
 
-(deftest window-of-walks-up-or-falls-back-to-the-rex-window
+(deftest window-of-walks-up-or-falls-back-to-the-kaj-window
   (let [parent {300 200 200 100 100 1 1 nil}
         pid-of #(:pid (notify/window-of % [300] parent))]
     (is (= 100 (pid-of [{:pid 100 :class "ghostty"}])))
-    (is (= 50 (pid-of [{:pid 50 :class "dev.engstrand.Rex" :focusHistoryID 0}])))
-    (is (= 60 (pid-of [{:pid 60 :class "rexmux" :focusHistoryID 0}])) "or to the rexmux window")
-    (is (= "0x3" (:address (notify/window-of [{:address "0x3" :class "dev.engstrand.RexPane" :focusHistoryID 0}] [300] parent)))
-        "segel says no pid: a Rex pane window")
+    (is (= "0x3" (:address (notify/window-of [{:address "0x1" :class "dev.engstrand.VarvPopup" :focusHistoryID 0}
+                                              {:address "0x2" :class "dev.engstrand.KajPane" :focusHistoryID 1}
+                                              {:address "0x3" :class "dev.engstrand.KajPane" :focusHistoryID 0}]
+                                             [300] parent)))
+        "segel says no pid: the Kaj pane focused last, never the popup, which is Kaj's too")
     (is (nil? (notify/window-of [{:pid 50 :class "google-chrome"}] [300] parent)))))
 
 (deftest tick-shows-with-the-policy-expiry

@@ -334,6 +334,31 @@ pub const KittyGfxState = struct {
         res.reply_len = msg.len;
     }
 
+    /// The bytes of the image file a program names (t=f). The path is untrusted output:
+    /// without NONBLOCK, opening a FIFO nobody writes to would stall every pane.
+    fn readImageFile(gpa: std.mem.Allocator, path: []const u8) ![]u8 {
+        if (path.len == 0 or path[0] != '/' or std.mem.indexOfScalar(u8, path, 0) != null) return error.BadPath;
+        var path_buf: [linux.PATH_MAX]u8 = undefined;
+        const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{path}, 0) catch return error.BadPath;
+        const fd_rc: isize = @bitCast(linux.open(path_z, .{ .ACCMODE = .RDONLY, .CLOEXEC = true, .NONBLOCK = true, .NOCTTY = true }, 0));
+        if (fd_rc < 0) return error.OpenFailed;
+        const fd: i32 = @intCast(fd_rc);
+        defer _ = linux.close(fd);
+        var st: linux.Statx = undefined;
+        if (linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .TYPE = true, .SIZE = true }, &st) != 0) return error.StatFailed;
+        if (!linux.S.ISREG(st.mode)) return error.NotAFile;
+        if (st.size > MAX_IMAGE_BYTES) return error.TooLarge;
+        const out = try gpa.alloc(u8, @intCast(st.size));
+        errdefer gpa.free(out);
+        var got: usize = 0;
+        while (got < out.len) {
+            const n: isize = @bitCast(linux.read(fd, out[got..].ptr, out.len - got));
+            if (n <= 0) return error.ReadFailed;
+            got += @intCast(n);
+        }
+        return out;
+    }
+
     fn decodeBase64Clean(gpa: std.mem.Allocator, b64_in: []const u8) ![]u8 {
         var clean: std.ArrayListUnmanaged(u8) = .empty;
         defer clean.deinit(gpa);
@@ -454,15 +479,21 @@ pub const KittyGfxState = struct {
                 return res;
             },
             't', 'T' => {
-                if (eff_params.medium != 'd') {
+                if (eff_params.medium != 'd' and eff_params.medium != 'f') {
                     formatReply(&res, eff_params.image_id, eff_params.placement_id, false, "unsupported-medium", eff_params.quiet);
                     return res;
                 }
-                const raw = decodeBase64Clean(gpa, b64_slice) catch {
+                const payload = decodeBase64Clean(gpa, b64_slice) catch {
                     formatReply(&res, eff_params.image_id, eff_params.placement_id, false, "bad-base64", eff_params.quiet);
                     return res;
                 };
-                defer gpa.free(raw);
+                defer gpa.free(payload);
+                const file: ?[]u8 = if (eff_params.medium == 'f') readImageFile(gpa, payload) catch {
+                    formatReply(&res, eff_params.image_id, eff_params.placement_id, false, "bad-file", eff_params.quiet);
+                    return res;
+                } else null;
+                defer if (file) |b| gpa.free(b);
+                const raw = file orelse payload;
 
                 const decoded = decodePayloadToRgba(gpa, eff_params, raw) catch {
                     formatReply(&res, eff_params.image_id, eff_params.placement_id, false, "bad-image", eff_params.quiet);
@@ -485,7 +516,8 @@ pub const KittyGfxState = struct {
                     .fd = memfd,
                 });
 
-                if (eff_params.action == 'T') {
+                // A virtual placement (U=1) shows where the program writes placeholder cells, not at the cursor.
+                if (eff_params.action == 'T' and eff_params.virtual_placement == 0) {
                     self.addPlacement(img_id, eff_params, cur_col, cur_row, cell_w, cell_h, &res);
                 }
                 formatReply(&res, img_id, eff_params.placement_id, true, "", eff_params.quiet);

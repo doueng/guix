@@ -27,6 +27,7 @@
    ^u8 quiet
    ^u8 delete-sel
    ^u8 medium
+   ^u8 virtual-placement
    ^bool has-action]
   {:defaults {:action 84u8
               :fmt 32u32
@@ -46,6 +47,7 @@
               :quiet 0u8
               :delete-sel 97u8
               :medium 100u8
+              :virtual-placement 0u8
               :has-action false}})
 
 (defstruct KittyImage
@@ -383,12 +385,17 @@
       (set! (. p :medium) (aget ctrl val-lo))
       true)
 
+    (= key 85u8) ;; 'U'
+    (do
+      (set! (. p :virtual-placement) (or-else (parse-u8-range ctrl val-lo val-hi) 0u8))
+      true)
+
     :else false))
 
 ;; Parse Kitty APC control string `k=v,...` over untrusted bytes.
 ;; Proved total and bounds-safe by loop induction.
 (defn ^:total ^KittyParams parse-params [^(slice u8) ctrl]
-  (let-mut [^KittyParams p (KittyParams 84u8 32u32 0u32 0u32 0u32 0u32 0u8 0u32 0u32 0u32 0u32 0u32 0u32 0i32 0u8 0u8 97u8 100u8 false)]
+  (let-mut [^KittyParams p (KittyParams 84u8 32u32 0u32 0u32 0u32 0u32 0u8 0u32 0u32 0u32 0u32 0u32 0u32 0i32 0u8 0u8 97u8 100u8 0u8 false)]
     (loop [^usize pos 0usize]
       {:invariant {:ub (<= pos (len ctrl))}
        :variant (- (len ctrl) pos)}

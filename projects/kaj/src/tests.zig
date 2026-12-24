@@ -1668,6 +1668,118 @@ test "VT Kitty graphics APC: chunked RGBA, pure-Zig PNG decode, segel upload, Im
     try std.testing.expectEqual(@as(u32, 8), snap2.slot.images[0].image_id);
 }
 
+/// A PNG of `rgba` in stored deflate blocks.
+fn pngOf(gpa: std.mem.Allocator, w: u32, h: u32, rgba: []const u8) ![]u8 {
+    var scan: std.ArrayListUnmanaged(u8) = .empty;
+    defer scan.deinit(gpa);
+    for (0..h) |y| {
+        try scan.append(gpa, 0);
+        try scan.appendSlice(gpa, rgba[y * w * 4 ..][0 .. w * 4]);
+    }
+    var zlib: std.ArrayListUnmanaged(u8) = .empty;
+    defer zlib.deinit(gpa);
+    const len: u16 = @intCast(scan.items.len);
+    try zlib.appendSlice(gpa, &.{ 0x78, 0x01, 0x01, @truncate(len), @truncate(len >> 8), @truncate(~len), @truncate(~len >> 8) });
+    try zlib.appendSlice(gpa, scan.items);
+    var adler: std.hash.Adler32 = .{};
+    adler.update(scan.items);
+    var sum: [4]u8 = undefined;
+    std.mem.writeInt(u32, &sum, adler.adler, .big);
+    try zlib.appendSlice(gpa, &sum);
+
+    var png: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer png.deinit(gpa);
+    try png.appendSlice(gpa, &.{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' });
+    var ihdr: [13]u8 = .{ 0, 0, 0, 0, 0, 0, 0, 0, 8, 6, 0, 0, 0 };
+    std.mem.writeInt(u32, ihdr[0..4], w, .big);
+    std.mem.writeInt(u32, ihdr[4..8], h, .big);
+    try appendPngChunk(gpa, &png, "IHDR", &ihdr);
+    try appendPngChunk(gpa, &png, "IDAT", zlib.items);
+    try appendPngChunk(gpa, &png, "IEND", &.{});
+    return png.toOwnedSlice(gpa);
+}
+
+const FileImageReach = enum { png, raw, missing, fifo, directory, relative, oversized, virtual, at_cursor, chunked };
+
+fn fileImageCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(FileImageReach, bool)) !void {
+    const linux = std.os.linux;
+    const Named = enum { png, raw, missing, fifo, directory, relative, oversized };
+    var dir = TestDir.init();
+    defer dir.deinit();
+
+    const w = rnd.intRangeAtMost(u32, 1, 9);
+    const h = rnd.intRangeAtMost(u32, 1, 9);
+    var pixels: [9 * 9 * 4]u8 = undefined;
+    const rgba = pixels[0 .. w * h * 4];
+    rnd.bytes(rgba);
+    const png = try pngOf(gpa, w, h, rgba);
+    defer gpa.free(png);
+
+    const named = rnd.enumValue(Named);
+    reach.set(std.meta.stringToEnum(FileImageReach, @tagName(named)).?, true);
+    var leaf_buf: [128]u8 = undefined;
+    const leaf = try dir.path(&leaf_buf, if (named == .directory) "" else "image");
+    switch (named) {
+        .missing, .directory => {},
+        .fifo => try std.testing.expectEqual(@as(usize, 0), linux.mknodat(linux.AT.FDCWD, leaf, linux.S.IFIFO | 0o600, 0)),
+        .png, .raw, .relative, .oversized => {
+            const fd: i32 = @intCast(linux.open(leaf, .{ .ACCMODE = .WRONLY, .CREAT = true, .CLOEXEC = true }, 0o600));
+            defer _ = linux.close(fd);
+            const bytes: []const u8 = if (named == .raw) rgba else png;
+            try std.testing.expectEqual(bytes.len, linux.write(fd, bytes.ptr, bytes.len));
+            // Bytes past IEND are no error in a PNG, so only its size can refuse this one.
+            if (named == .oversized) try std.testing.expectEqual(@as(usize, 0), linux.ftruncate(fd, kitty_gfx.MAX_IMAGE_BYTES + 1));
+        },
+    }
+    var path_buf: [160]u8 = undefined;
+    const path = if (named == .relative) leaf else try std.fmt.bufPrint(&path_buf, "/proc/self/cwd/{s}", .{leaf});
+    var b64_buf: [256]u8 = undefined;
+    const b64 = std.base64.standard.Encoder.encode(&b64_buf, path);
+
+    const id = rnd.intRangeAtMost(u32, 1, 0xffffff);
+    const virtual = rnd.boolean();
+    const cut = if (rnd.boolean()) rnd.intRangeAtMost(usize, 0, b64.len) else null;
+    var ctrl_buf: [128]u8 = undefined;
+    const ctrl = try std.fmt.bufPrint(&ctrl_buf, "a=T,t=f,f={d},s={d},v={d},i={d},c=2,r=2,U={d}", .{ @as(u32, if (named == .raw) 32 else 100), w, h, id, @intFromBool(virtual) });
+
+    var pane: vt_pane.Pane = .{};
+    try pane.initPtyVt(gpa, 33, 40, 12);
+    defer pane.deinit(gpa);
+    var seq_buf: [512]u8 = undefined;
+    const seq = if (cut) |c|
+        try std.fmt.bufPrint(&seq_buf, "\x1b_G{s},m=1;{s}\x1b\\\x1b_Gm=0;{s}\x1b\\", .{ ctrl, b64[0..c], b64[c..] })
+    else
+        try std.fmt.bufPrint(&seq_buf, "\x1b_G{s};{s}\x1b\\", .{ ctrl, b64 });
+    pane.feedVt(seq, 100);
+
+    const shown = named == .png or named == .raw;
+    reach.set(.chunked, reach.get(.chunked) or (shown and cut != null));
+    reach.set(.virtual, reach.get(.virtual) or (shown and virtual));
+    reach.set(.at_cursor, reach.get(.at_cursor) or (shown and !virtual));
+
+    const gfx = pane.kitty_gfx_state.?;
+    const uploads = gfx.pending_uploads[0..gfx.pending_upload_count];
+    try std.testing.expectEqual(@as(usize, @intFromBool(shown)), uploads.len);
+    if (shown) {
+        try std.testing.expectEqual(id, uploads[0].image_id);
+        try std.testing.expectEqual(w, uploads[0].width);
+        try std.testing.expectEqual(h, uploads[0].height);
+        var got: [pixels.len + 1]u8 = undefined;
+        const n = linux.pread(uploads[0].fd, &got, got.len, 0);
+        try std.testing.expectEqualSlices(u8, rgba, got[0..n]);
+    }
+    _ = pane.publishIfDue(100) orelse return error.TestUnexpectedResult;
+    const snap = sgtg2.beginRead(pane.slab_ro.?).?;
+    try std.testing.expectEqual(@as(u32, @intFromBool(shown and !virtual)), snap.meta.image_count);
+}
+
+// t=f: the pixels of the regular file named reach segel whole, whichever way the path is cut
+// into chunks; anything else named is refused without waiting on it. U=1 draws nothing at the
+// cursor. Replay a failure with KAJ_PROP_SEED=<seed>.
+test "property: an image named by path uploads that file's pixels, and only a regular file's" {
+    try runSwarm(FileImageReach, 60, .{std.testing.allocator}, fileImageCase);
+}
+
 comptime {
     _ = @import("ghostty_vt_tests.zig");
 }

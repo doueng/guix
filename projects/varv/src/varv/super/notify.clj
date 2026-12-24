@@ -308,15 +308,13 @@
 
 (defn window-of
   "Of CLIENTS (segel's clients), the window whose process is among ANCESTORS
-  (pid -> parent pid) of PIDS, when the clients say their pid; else the
-  multiplexer's window, the brygga Ghostty, a Rex pane window or rexmux,
-  where a pane's tty belongs to the multiplexer's server, not to the window;
-  else nil."
+  (pid -> parent pid) of PIDS, when the clients say their pid; else the Kaj
+  pane window focused last, since segel's clients say none; else nil."
   [clients pids parent]
   (let [by-pid (into {} (keep #(when (:pid %) [(:pid %) %])) clients)
         up (fn [pid] (take-while some? (take 64 (iterate parent pid))))]
     (or (some #(some by-pid (up %)) pids)
-        (some #(when (re-find #"^rexmux$|^dev\.engstrand\.Rex(Pane)?$" (str (:class %))) %)
+        (some #(when (re-find #"^dev\.engstrand\.KajPane$" (str (:class %))) %)
               (sort-by :focusHistoryID clients)))))
 
 (defn focus-form

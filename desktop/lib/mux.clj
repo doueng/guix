@@ -8,6 +8,8 @@
 (def kaj-pane-class "dev.engstrand.KajPane")
 (def pane-class kaj-pane-class)
 
+(def ^:dynamic *kaj* "The kaj to run: a name on PATH or a path." "kaj")
+
 (defn kaj-pane
   ([] (kaj-pane (System/getenv)))
   ([env]
@@ -20,7 +22,7 @@
 (defn kaj-ctl!
   "Invoke `kaj ctl <cmd>` and parse its JSON response (or raw text for `read`)."
   [& args]
-  (let [{:keys [exit out err]} @(p/process (into ["kaj" "ctl"] args) {:out :string :err :string})]
+  (let [{:keys [exit out err]} @(p/process (into [*kaj* "ctl"] args) {:out :string :err :string})]
     (when-not (zero? exit)
       (throw (ex-info (str "kaj ctl: " (str/trim (str err))) {:args args :exit exit})))
     (if (= "read" (first args))
@@ -31,7 +33,7 @@
   "Query running `kaj` daemon status (returns nil if not running)."
   []
   (try
-    (let [{:keys [exit out]} @(p/process ["kaj" "status"] {:out :string :err :string})
+    (let [{:keys [exit out]} @(p/process [*kaj* "status"] {:out :string :err :string})
           parsed (when (zero? exit) (json/parse-string out true))]
       (when (:ok parsed) parsed))
     (catch Exception _ nil)))
@@ -44,13 +46,15 @@
     (try (edn/read-string (slurp path)) (catch Exception _ nil))))
 
 (defn ensure-kaj-server!
-  "Ensure `kaj server` is running for the current Wayland session; wait up to 2s for kaj.sock."
-  []
+  "Ensure `kaj server` is running for the current Wayland session; wait up to 2s for kaj.sock.
+  SERVER-ARGS go to a server started here: \"--empty\" for a caller about to open a window or
+  tab of its own, which then gets no shell tab beside it and no focus on restored tabs."
+  [& server-args]
   (or (kaj-status)
       (do
-        (p/process ["kaj" "server"]
+        (p/process (into [*kaj* "server"] server-args)
                    {:in nil :out :discard :err :discard
-                    :extra-env {"KAJ_FOCUS" "1"}})
+                    :extra-env {"KAJ_FOCUS" (if (some #{"--empty"} server-args) "0" "1")}})
         (loop [i 0]
           (if-let [st (kaj-status)]
             st

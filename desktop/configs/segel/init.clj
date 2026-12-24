@@ -289,7 +289,7 @@
              (keys/register-bind "SUPER+B" {:label "Open Kaj" :on-press open-kaj!})
              (keys/register-bind "SUPER+I" {:label "varv popup" :on-press varv-popup!})
              (keys/register-bind "SUPER+Y" {:label "Copy visible text by hint" :on-press copy-by-hint!})
-             (keys/register-bind "SUPER+COMMA" {:label "Edit segel config" :on-press #(sh! "ghostty -e tern ~/.config/segel/init.clj")})
+             (keys/register-bind "SUPER+COMMA" {:label "Edit segel config" :on-press #(sh! "~/.local/bin/mux-terminal tab.new -- tern ~/.config/segel/init.clj")})
              (keys/register-bind "SUPER+SLASH" {:label "Key guide" :on-press #(sh! "~/.local/bin/keyguide")})
              (keys/register-bind "SUPER+SHIFT+M"
                                  {:label "Agent dictation (hold)"
@@ -370,11 +370,6 @@
       :shortcut "segel-restart"
       :source "app"
       :on-select restart-segel!}
-     {:label "Open Ghostty"
-      :keys "ghostty"
-      :shortcut "ghostty"
-      :source "app"
-      :on-select #(defaults/spawn! (executable "ghostty"))}
      {:label "Open Chrome"
       :keys "chrome"
       :shortcut "chrome"

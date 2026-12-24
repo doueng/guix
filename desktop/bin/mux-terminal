@@ -10,7 +10,12 @@
     (prn argv)
     (do
       (when (some #{"--restart"} *command-line-args*) (mux/restart-kaj-server!))
-      (mux/ensure-kaj-server!)
-      (if (some #{"--new" "tab.new"} *command-line-args*)
-        (mux/kaj-ctl! "tab.new")
-        (mux/kaj-ctl! "focus")))))
+      ;; What follows tab.new is its own: options, then the program to run in the tab.
+      (if-let [[_ & tab-args] (seq (drop-while (complement #{"--new" "tab.new"}) *command-line-args*))]
+        (do (mux/ensure-kaj-server! "--empty")
+            (let [{:keys [ok error]} (apply mux/kaj-ctl! "tab.new" tab-args)]
+              (when-not ok
+                (binding [*out* *err*] (println "mux-terminal: kaj opened no tab:" error))
+                (System/exit 1))))
+        (do (mux/ensure-kaj-server!)
+            (mux/kaj-ctl! "focus"))))))
