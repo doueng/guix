@@ -1,5 +1,6 @@
 #!/usr/bin/env snabb
-(require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[clojure.test :refer [deftest is testing run-tests]])
+(require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[clojure.test :refer [deftest is testing run-tests]]
+         '[clojure.test.check :as tc] '[clojure.test.check.generators :as gen] '[clojure.test.check.properties :as prop])
 (classpath/add-classpath (str (fs/path (fs/parent (fs/absolutize *file*)) "../../lib")))
 (require '[doctor :as d])
 
@@ -69,6 +70,24 @@
         items (section (d/report (assoc base :alerts as :recovered #{"view"})) "obs alerts")]
     (is (= 2 (count items)) "old, resolved-after, and recovered crash alerts are suppressed; resolved-before is kept")
     (is (every? #(= :warn (:level %)) items))))
+
+(deftest only-an-open-past-event-can-be-marked-read
+  (let [seen (atom #{})
+        entry (gen/hash-map :key (gen/elements [":earlyoom" ":prebuild" "[:disk \"/\" :low]"]) :resolved gen/boolean)
+        p (prop/for-all [es (gen/vector entry 0 8)]
+            (let [as (map-indexed (fn [i {:keys [key resolved]}]
+                                    (cond-> {:key key :at (format "2026-12-13T%02d:00:00Z" i)}
+                                      resolved (assoc :resolved true)
+                                      (not resolved) (assoc :title key :text "x")))
+                                  es)
+                  open (set (for [[k xs] (group-by :key es) :when (not (:resolved (last xs)))] k))
+                  r (d/report (assoc base :alerts as))]
+              (swap! seen conj [(contains? open ":earlyoom") (boolean (seq (disj open ":earlyoom")))])
+              (and (= (count open) (count (filter #(= :warn (:level %)) (section r "obs alerts"))))
+                   (= (if (open ":earlyoom") [:alert-ack] []) (d/auto-fixes r)))))
+        res (tc/quick-check 200 p :seed (or (some-> (System/getenv "PROP_SEED") parse-long) (System/currentTimeMillis)))]
+    (is (:pass? res) (pr-str (select-keys res [:seed :shrunk])))
+    (is (= 4 (count @seen)) (pr-str @seen))))
 
 (deftest subprocess-errors-surface-as-bad-not-ok
   (let [r (d/report (assoc base :stale-rows nil :stale-error "stale exited 1"

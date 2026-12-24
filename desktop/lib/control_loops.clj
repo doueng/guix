@@ -163,19 +163,21 @@
 
 (defn sim-hunter-problem
   "The alert line for sim-hunter's LAST-RUN (see parse-sim-status) at NOW, nil when the
-  last night ran clean within sim-stale-hours."
-  [last-run now]
+  last night ran clean within sim-stale-hours. A builder that has just got the nightly
+  has no run yet: MISSING-SINCE, when it was first seen without one, gives it that long."
+  [last-run now & [missing-since]]
   (cond
     (and (some? last-run) (nil? (:at last-run)))
     (str "sim-hunter: status unreadable on the builder: " (or (:error last-run) (pr-str last-run)))
-    (nil? last-run) "sim-hunter: the nightly has never written last-run.edn"
+    (nil? last-run) (when-not (< (or (hours-since now missing-since) sim-stale-hours) sim-stale-hours)
+                      "sim-hunter: the nightly has never written last-run.edn")
     (not (:ok? last-run)) (str "sim-hunter: the " (:at last-run) " night failed: " (:error last-run))
     (>= (or (hours-since now (:at last-run)) 0) sim-stale-hours)
     (str "sim-hunter: no nightly since " (:at last-run))))
 
 (defn sim-hunter-item
   "Judge the status builder-prebuild alert cached from the builder (CACHE is
-  {:fetched-at :last-run}, nil when never written) at NOW."
+  {:fetched-at :last-run :missing-since}, nil when never written) at NOW."
   [cache now]
   (let [age (some->> (:fetched-at cache) (hours-since now))]
     (cond
@@ -188,6 +190,8 @@
             {:cmd "herd status builder-alert"})
 
       :else
-      (if-let [line (sim-hunter-problem (:last-run cache) now)]
+      (if-let [line (sim-hunter-problem (:last-run cache) now (:missing-since cache))]
         (item :bad line {:cmd "builder-prebuild alert" :why "the trace path is in the night's last-run.edn"})
-        (item :ok (str "sim-hunter: the " (:at (:last-run cache)) " nightly passed"))))))
+        (item :ok (if-let [run (:last-run cache)]
+                    (str "sim-hunter: the " (:at run) " nightly passed")
+                    (str "sim-hunter: waiting for its first night since " (:missing-since cache))))))))

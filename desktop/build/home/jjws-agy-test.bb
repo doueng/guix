@@ -28,6 +28,10 @@
   (doseq [n ["agy-clean" "agy-dirty"]]
     (run repo "workspace" "add" "--name" n (str ".jj-workspaces/" n)))
   (run repo "workspace" "add" "--name" "other" "../other")
+  (fs/create-dirs (str tmp "/data/bbh/super/train"))
+  (doseq [n ["train-there" "train-gone"]]
+    (run repo "workspace" "add" "--name" n (str tmp "/data/bbh/super/train/" n)))
+  (fs/delete-tree (str tmp "/data/bbh/super/train/train-gone"))
   (run (str repo "/.jj-workspaces/agy-clean") "describe" "-m" "agy: work")
   (spit (str repo "/.jj-workspaces/agy-dirty/f.txt") "unsaved")
   (run (str repo "/.jj-workspaces/agy-dirty") "status")
@@ -43,6 +47,8 @@
            (= {:act :delete} (jjws/decide (old "agy-clean") env)))
     (check "an idle agy workspace with unsaved work is asked about"
            (= {:ask "unsaved, undescribed changes"} (jjws/decide (old "agy-dirty") env)))
+    (check "varv's merge train is kept however idle, but not once its folder is gone"
+           (and (= "varv's merge train" (:keep (old "train-there"))) (nil? (:keep (old "train-gone")))))
     (check "a workspace beside the repo still asks"
            (= {:ask "outside varv's and agy's workspaces and /tmp"} (jjws/decide (old "other") env))))
   (finally (fs/delete-tree tmp)))

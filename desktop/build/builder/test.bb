@@ -1,5 +1,6 @@
 #!/usr/bin/env snabb
-(require '[babashka.fs :as fs] '[clojure.test :refer [deftest is run-tests]])
+(require '[babashka.fs :as fs] '[clojure.test :refer [deftest is run-tests]]
+         '[clojure.test.check :as tc] '[clojure.test.check.generators :as gen] '[clojure.test.check.properties :as prop])
 (load-file (str (fs/path (fs/parent *file*) "../../bin/builder-prebuild")))
 (alias 'bp 'builder-prebuild)
 (require 'obs.span 'obs.alert)
@@ -139,6 +140,38 @@
           (is (= [rev :ok] (read-string (slurp (str dir "/told.edn")))))
           (is (fs/exists? (str dir "/green.edn")))))
       (finally (fs/delete-tree dir)))))
+
+(deftest only-the-newest-outcome-stands
+  (let [seen (atom #{})
+        p (prop/for-all [outcomes (gen/vector (gen/tuple (gen/elements ["a" "b" "c"]) (gen/elements [:ok :failed :running])) 1 12)]
+            (let [dir (str (fs/create-temp-dir {:prefix "builder-ci-tell-"}))]
+              (try
+                (with-redefs [bp/ci-state dir ; test-hygiene: ok, redirect state dir and stub desktop notification boundary
+                              obs.alert/send-desktop! (fn [& _])]
+                  (binding [obs.span/*dir* dir]
+                    (with-out-str (reduce (fn [prev [r state]]
+                                            (or (bp/tell! r {:state state :error "x"} prev (str dir "/told.edn")) prev))
+                                          nil outcomes))
+                    (let [[r state] (last (remove #(= :running (second %)) outcomes))
+                          open (set (keys (:sent (obs.alert/read-state))))]
+                      (swap! seen conj state)
+                      (= open (if (= :failed state) #{[:builder-ci r :failed]} #{})))))
+                (finally (fs/delete-tree dir)))))
+        res (tc/quick-check 100 p :seed (or (some-> (System/getenv "PROP_SEED") parse-long) (System/currentTimeMillis)))]
+    (is (:pass? res) (pr-str (select-keys res [:seed :shrunk])))
+    (is (every? @seen [:ok :failed]))))
+
+(deftest a-builder-without-a-night-keeps-when-it-was-first-seen
+  (let [at #(.plusSeconds now (* 3600 %))
+        seen (atom #{})
+        p (prop/for-all [polls (gen/vector (gen/frequency [[4 (gen/return nil)] [1 (gen/return {:at "x" :ok? true})]]) 1 12)]
+            (let [entry (reduce-kv (fn [prev i run] (bp/sim-status-entry prev run (at i))) nil (vec polls))
+                  missing (count (take-while nil? (rseq (vec polls))))]
+              (swap! seen conj (pos? missing))
+              (= (:missing-since entry) (when (pos? missing) (str (at (- (count polls) missing)))))))
+        res (tc/quick-check 200 p :seed (or (some-> (System/getenv "PROP_SEED") parse-long) (System/currentTimeMillis)))]
+    (is (:pass? res) (pr-str (select-keys res [:seed :shrunk])))
+    (is (= #{true false} @seen))))
 
 (deftest the-hourly-check-resolves-what-recovered
   (is (= [:builder-unreachable :prebuild] (bp/resolved-keys {:rev rev :state :ok :ok? true} false)))

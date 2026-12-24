@@ -95,12 +95,16 @@
 (deftest sim-hunter-bad-exactly-on-a-failed-or-stale-night
   (is (check "sim-hunter"
              (prop/for-all [fetched-h (gen/one-of [(gen/return nil) (gen/choose 0 6)])
+                            missing-h (gen/one-of [(gen/return nil) (gen/choose 0 72)])
                             run (gen/one-of [(gen/return nil) (gen/return {:error "not a last-run.edn map"})
                                              (gen/let [h (gen/choose 0 72) ok? gen/boolean]
                                                {:at (ago h) :ok? ok? :error "boom" :h h})])]
-               (let [cache (when fetched-h {:fetched-at (ago fetched-h) :last-run run})
+               (let [cache (when fetched-h {:fetched-at (ago fetched-h) :last-run run
+                                            :missing-since (some-> missing-h ago)})
                      fresh? (and fetched-h (< fetched-h cl/sim-cache-stale-hours))
-                     clean? (and (map? run) (:ok? run) (< (:h run) cl/sim-stale-hours))]
+                     clean? (if (nil? run)
+                              (and missing-h (< missing-h cl/sim-stale-hours))
+                              (and (:ok? run) (< (:h run) cl/sim-stale-hours)))]
                  (= (:level (cl/sim-hunter-item cache now))
                     (cond (not fresh?) :warn clean? :ok :else :bad)))))))
 

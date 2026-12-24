@@ -16,6 +16,9 @@
 (defn varv-ws-dirs [& [env]]
   (vec (for [d (data-dirs env) app ["varv" "bbh"]] (str d "/" app "/super/workspaces"))))
 
+(defn- train-dirs [env]
+  (for [d (data-dirs env) app ["varv" "bbh"]] (str d "/" app "/super/train")))
+
 (defn jj! [env dir & args]
   (apply proc/sh {:dir (str dir) :env (env-map env) :continue true} "jj" "--no-pager" "--color=never" args))
 
@@ -81,6 +84,8 @@
           (= p here) ["the workspace you are in" nil]
           (and (agy-workspace? (assoc ws :repo main)) (agy-active? modified now))
           [(str "agy's, active " (subs (str modified) 0 10)) nil]
+          ;; varv reuses it for every landing, so an idle one is still wanted.
+          (and (fs/directory? p) (some #(under? p (canon %)) (train-dirs env))) ["varv's merge train" nil]
           (and (nil? live) (or varv-dir (re-find #"^T\d+-\d+" base))) ["varv super did not answer" nil]
           worker [(str "live Worker " worker) worker]
           (and varv-dir (fs/directory? p) (not ((:orphans live) p))) ["varv keeps it" nil])))

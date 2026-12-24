@@ -86,6 +86,9 @@
 (defn- crashed-service [k]
   (second (re-find #"^\[:crash \"([^\"]+)\"\]$" (str k))))
 
+;; Alerts about something that is over: nothing will resolve them, so reading one is the fix.
+(def event-alerts [:earlyoom])
+
 (defn alert-items [alerts since & [recovered]]
   (let [resolved (filter :resolved alerts)
         closed? (fn [{:keys [key at]}]
@@ -96,8 +99,10 @@
                              (not (closed? %)))
                        alerts)
         xs (for [[_ as] (group-by :key recent)
-                 :let [{:keys [at title text]} (last (sort-by :at as))]]
-             [at (item :warn (str title (when (> (count as) 1) (str " (" (count as) " times)")) ", last " (subs (str at) 0 (min 16 (count (str at)))) ": " text))])]
+                 :let [{:keys [at title text key]} (last (sort-by :at as))]]
+             [at (item :warn (str title (when (> (count as) 1) (str " (" (count as) " times)")) ", last " (subs (str at) 0 (min 16 (count (str at)))) ": " text)
+                       (when (some #(= key (pr-str %)) event-alerts)
+                         {:cmd "desktop/bin/doctor --fix" :auto :alert-ack :why "it is over; the fix marks it read"}))])]
     (if (seq xs)
       (mapv second (sort-by first xs))
       [(item :ok "obs sent no alert in the last day")])))
@@ -128,7 +133,7 @@
 
 (defn auto-fixes [report]
   (let [ks (set (keep #(get-in % [:fix :auto]) (mapcat :items report)))]
-    (filterv ks [:stale-refresh :jj-tidy :bazel-bases])))
+    (filterv ks [:stale-refresh :jj-tidy :bazel-bases :alert-ack])))
 
 (def marks {:ok "✓" :warn "!" :bad "✗"})
 
@@ -156,6 +161,7 @@
        (cond (and (zero? warn) (zero? bad)) "All well."
              (seq auto) (str bad " problem(s), " warn " warning(s). make doctor FIX=1 runs the [auto] fixes: "
                              (str/join ", " (map {:stale-refresh "stale refresh" :jj-tidy "jj-tidy --apply --yes --all"
-                                                  :bazel-bases "orphaned Bazel output bases"} auto))
+                                                  :bazel-bases "orphaned Bazel output bases"
+                                                  :alert-ack "mark past events read"} auto))
                              "; the rest need you.")
              :else (str bad " problem(s), " warn " warning(s); none has an auto fix."))]))))

@@ -83,22 +83,69 @@
                  :else {:name name :commit commit :path root :verdict :keep
                         :why (if jjws "not listed by jjws" "skal jjws unavailable")})))))
 
+(def leftover-idle-hours 24)
+
+(defn- stdin-lines [in & argv]
+  (let [{:keys [exit out]} (apply p/sh {:in in :continue true} argv)]
+    ;; git check-ignore exits 1 when it matches nothing.
+    (when (#{0 1} exit) (remove str/blank? (str/split-lines out)))))
+
+(defn leftover-keep
+  "Why the forgotten workspace folder PATH of the repo at DIR must stay, nil when
+  deleting it loses nothing: every file has its content in a commit jj still stores,
+  hidden ones included, or is ignored output no such commit ever tracked. Anything
+  unreadable keeps it."
+  [dir path]
+  (let [find-in (fn [& args] (let [{:keys [exit out]} (apply p/sh {:continue true} "find" path args)]
+                               (when (zero? exit) (vec (remove str/blank? (str/split out #"\x00"))))))
+        g (git-dir dir)
+        repos (find-in "-mindepth" "1" "(" "-name" ".git" "-o" "-name" ".jj" ")" "!" "-path" (str path "/.jj") "-prune" "-print0")
+        fresh (find-in "-newermt" (str "@" (- (quot (System/currentTimeMillis) 1000) (* leftover-idle-hours 3600))) "-print0" "-quit")
+        files (find-in "-path" (str path "/.jj") "-prune" "-o" "!" "-type" "d" "-print0")]
+    (cond
+      (not (and g repos fresh files)) "could not be read"
+      (seq repos) (str "holds a repository of its own: " (first repos))
+      (seq fresh) (str "changed in the last " leftover-idle-hours " h")
+      (some #(re-find #"[\n\"\\]" %) files) "has a file name git would quote"
+      :else
+      (let [rel (map #(subs % (inc (count path))) files)
+            git ["git" (str "--git-dir=" g) (str "--work-tree=" path)]
+            ignored (apply stdin-lines (str/join "\n" rel) (concat git ["-c" "core.quotePath=false" "check-ignore" "--no-index" "--stdin"]))
+            ;; jj keeps snapshotting a tracked file that an ignore rule matches.
+            {:keys [exit out]} (p/sh {:continue true} "git" (str "--git-dir=" g) "log" "--all" "-m" "--no-renames"
+                                     "--diff-filter=A" "--format=" "--name-only" "-z")
+            tracked (when (zero? exit) (set (str/split out #"[\x00\n]+")))
+            left (remove (set (remove tracked ignored)) rel)
+            full #(str path "/" %)
+            {odd true plain false} (group-by #(not (fs/regular-file? (full %) {:nofollow-links true})) left)
+            hashes (when (seq plain)
+                     (stdin-lines (str/join "\n" (map full plain)) "git" "hash-object" "--no-filters" "--stdin-paths"))
+            stored (when (seq plain)
+                     (into #{} (map #(first (str/split % #" "))) (stdin-lines "" "git" (str "--git-dir=" g) "rev-list" "--objects" "--all")))
+            unsaved (concat odd (keep (fn [[f h]] (when-not (contains? stored h) f)) (map vector plain hashes)))]
+        (cond
+          (or (nil? ignored) (nil? tracked) (not= (count hashes) (count plain))) "could not be read"
+          (seq unsaved) (str "no commit has " (first unsaved)
+                             (when (next unsaved) (str " and " (dec (count unsaved)) " more"))))))))
+
 (defn- leftover-dirs [dir roots]
   (let [store (str (fs/real-path (fs/path dir ".jj" "repo")))
         home (or (System/getenv "HOME") (str (fs/home)))
         data (remove nil? [(System/getenv "XDG_DATA_HOME") (str home "/.local/share")])
         scan (concat [(fs/parent dir) (fs/path dir ".jj-workspaces") "/tmp"]
                      (for [d data app ["bbh" "varv"]] (str d "/" app "/super/workspaces")))
-        listed (set (map #(str (fs/real-path %)) (filter fs/exists? roots)))]
-    (vec (distinct
-          (for [s scan :when (fs/directory? s)
-                d (try (fs/list-dir s) (catch Exception _ []))
-                :let [ptr (fs/path d ".jj" "repo")]
-                :when (and (fs/regular-file? ptr)
-                           (= store (try (str (fs/real-path (fs/path d ".jj" (str/trim (slurp (str ptr))))))
-                                         (catch Exception _ nil)))
-                           (not (listed (str (fs/real-path d)))))]
-            (str (fs/real-path d)))))))
+        listed (set (map #(str (fs/real-path %)) (filter fs/exists? roots)))
+        ours? (fn [d]
+                (let [ptr (fs/path d ".jj" "repo")]
+                  (and (fs/regular-file? ptr)
+                       (= store (try (str (fs/real-path (fs/path d ".jj" (str/trim (slurp (str ptr))))))
+                                     (catch Exception _ nil))))))]
+    (vec (for [path (distinct (for [s scan :when (fs/directory? s)
+                                    d (try (fs/list-dir s) (catch Exception _ []))
+                                    :when (ours? d)]
+                                (str (fs/real-path d))))
+               :when (not (listed path))]
+           {:path path :keep (leftover-keep dir path)}))))
 
 (defn- tracked-output [dir commit]
   (when-let [g (git-dir dir)]
@@ -208,6 +255,8 @@
     {:owned (vec (for [[c w] owned] {:change (:change (by c)) :workspace w}))
      :actions
      (vec (concat
+           (for [{:keys [path keep]} (:leftover-dirs facts) :when (nil? keep)]
+             {:act :delete-leftover :path path :why "idle, and every file in it is in jj's store or ignored"})
            (for [w forgets] {:act :forget-workspace :name (:name w) :path (:path w) :verdict (:verdict w) :why (:why w)})
            (for [{:keys [commit]} abandons]
              (assoc (ch commit) :act :abandon :why (if (forgot-wc commit) "empty working copy of a forgotten workspace" "empty")))
@@ -244,7 +293,7 @@
            (when (pos? (or unpushed 0)) [{:flag :unpushed :count unpushed :name tname}])
            (for [path (:tracked-output facts)] {:flag :tracked-output :path path})
            (for [{:keys [path bytes]} (:large facts)] {:flag :large-file :path path :bytes bytes})
-           (for [d (:leftover-dirs facts)] {:flag :leftover-dir :path d})
+           (for [{:keys [path keep]} (:leftover-dirs facts) :when keep] {:flag :leftover-dir :path path :why keep})
            (for [p (:not-snabb facts)] {:flag :not-snabb :path p})))}))
 
 (defn- short [c] (some-> c (subs 0 (min 8 (count c)))))
@@ -252,6 +301,7 @@
 (defn describe-action [{:keys [act name path verdict why change commit desc bookmark create from to changes check]}]
   (case act
     :forget-workspace (str "forget workspace " name (when (= :delete verdict) (str " and delete " path)) (when (seq why) (str " (" why ")")))
+    :delete-leftover (str "delete " path ", left by a forgotten workspace (" why ")")
     :abandon (str "abandon " (short change) " " (short commit) " (" why ")" (when (seq desc) (str ": " desc)))
     :simplify-parents (str "simplify parents of " (short change) " (" why ")")
     :delete-bookmark (str "delete bookmark " name " (" why ")")
@@ -273,7 +323,7 @@
    :unpushed "trunk changes origin lacks: jj git push, which needs you"
    :tracked-output "tracked build output (ignored by the git ignore rules)"
    :large-file "tracked file over 5 MB"
-   :leftover-dir "folder of a forgotten workspace: jj never saw what is in it"})
+   :leftover-dir "folder of a forgotten workspace, not safe to delete"})
 
 (defn describe-flag [{:keys [flag change desc count name path why bytes]}]
   (str (flag-words flag) ": "
@@ -339,6 +389,9 @@
     :forget-workspace (let [ws (jjws/named repo name {:cwd repo})
                             {:keys [removed why]} (jjws/apply-decision! ws (jjws/settle (jjws/decide ws) :skip))]
                         (if (= :no removed) {:error why} {:op (op-id repo) :removed (clojure.core/name removed)}))
+    :delete-leftover (if-let [why (leftover-keep repo (:path a))]
+                       {:error why}
+                       (do (fs/delete-tree (:path a)) {:removed "deleted"}))
     :abandon (jj-op! repo "abandon" (str "change_id(" change ") & empty() & mutable() ~ working_copies() ~ bookmarks()"))
     :simplify-parents (jj-op! repo "simplify-parents" "-r" (str "change_id(" change ") & mutable()"))
     :delete-bookmark (jj-op! repo "bookmark" "delete" (str "exact:" (lit name)))
@@ -350,7 +403,7 @@
 (defn- log-result! [repo {:keys [act] :as a} r]
   (log! repo (merge (select-keys a [:act :name :change :commit :bookmark :from :to :changes :path :verdict])
                     (select-keys r [:op :error :removed])
-                    (when (and (= :forget-workspace act) (= "forgot+deleted" (:removed r)))
+                    (when (#{"forgot+deleted" "deleted"} (:removed r))
                       {:note "folder deleted: not undoable by jj"})
                     (when (and (contains? r :op) (nil? (:op r)) (not (:error r))) {:error "nothing to do: it changed meanwhile"}))))
 

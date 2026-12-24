@@ -316,7 +316,7 @@ public SSH on port 22 for initial deploy before Tailscale is up."
                         (compression '(("zstd" 3)))
                         (cache "/var/cache/guix/publish")
                         (cache-bypass-threshold (* 100 1024 1024))
-                        (ttl (* 7 24 3600))
+                        (ttl (* 3 24 3600))
                         (negative-ttl 60)))
               (service zram-device-service-type
                        (zram-device-configuration

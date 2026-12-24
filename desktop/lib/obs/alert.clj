@@ -109,6 +109,13 @@
            :title (format "%s is %s: %.1f GB free" path (if critical? "almost full" "low on space") (/ free 1.0 gb))
            :text (format "%.0f%% of %.0f GB free. %s" pct (/ total 1.0 gb) hint)}])))))
 
+(defn resolve-disk!
+  "Resolve USAGE's disk alerts whose level no longer holds. The level must also be gone
+  with a tenth less free, so a disk at the limit does not alert and resolve by turns."
+  [{:keys [path free] :as usage} limits & [opts]]
+  (let [standing (set (map :key (mapcat #(disk-alerts (assoc usage :free %) limits) [free (* 0.9 free)])))]
+    (resolve! #(and (vector? %) (= [:disk path] (take 2 %)) (not (standing %))) opts)))
+
 (defn local-ms [ts]
   (.toEpochMilli (.toInstant (.atZone (java.time.LocalDateTime/parse ts (java.time.format.DateTimeFormatter/ofPattern "yyyy-MM-dd HH:mm:ss"))
                                       (java.time.ZoneId/systemDefault)))))
@@ -122,10 +129,11 @@
                 ((requiring-resolve 'obs.logs/tail-lines) shepherd-log (* 2 1024 1024)))
         parse-exit (requiring-resolve 'obs.incidents/parse-exit)
         exits (keep #(when-let [e (parse-exit %)] (assoc e :ms (local-ms (:at-local e)))) lines)
-        alerts (concat (kill-alerts kills since) (crash-alerts exits since now)
-                       (disk-alerts (or disk (disk-usage "/"))))
+        usage (or disk (disk-usage "/"))
+        alerts (concat (kill-alerts kills since) (crash-alerts exits since now) (disk-alerts usage))
         sent (vec (for [{:keys [key title text interval-ms urgency] :as a} alerts
                         :when (notify! key title text interval-ms {:now now :send! send! :urgency (or urgency :critical)})]
                     (dissoc a :interval-ms :urgency)))]
+    (resolve-disk! usage laptop-disk {:now now})
     (write-state! (assoc (read-state) :checked now))
     sent))

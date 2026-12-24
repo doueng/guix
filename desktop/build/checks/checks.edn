@@ -87,7 +87,7 @@
            "docs/post-quantum.html"]
    :slow ["snabb desktop/build/pq/check.bb"]}
   {:name "obs"
-   :paths ["desktop/bin/obs" "desktop/lib/obs/**" "desktop/build/obs/**" "modules/engstrand/features/obs.scm" "desktop/build/switch/switch.bb"
+   :paths ["desktop/bin/obs" "desktop/lib/obs/**" "desktop/lib/BUILD.bazel" "desktop/build/obs/**" "modules/engstrand/features/obs.scm" "desktop/build/switch/switch.bb"
            "desktop/build/obs-sampler/**" "desktop/build/j313-sched/src/handoff.zig" "modules/engstrand/packages/obs-sampler.scm" "checkouts.lock"
            "desktop/pi/agent/skills/obs/**"]
    :checks ["snabb desktop/build/obs-sampler/built.clj test"

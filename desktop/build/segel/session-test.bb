@@ -146,7 +146,10 @@
             (let [r (deref w 30000 nil) log (session-log dir)]
               (check "an aborted segel: the wrapper exits 134" (= 134 (:exit r)) (pr-str (:exit r)))
               (check "session.log names SIGABRT" (str/includes? log "killed by SIGABRT, core dumped") log)
-              (check "segel's core is kept" (core-kept? dir "/var/lib/cores" log) (pr-str (cores dir)))))
+              (check "segel's core is kept" (core-kept? dir "/var/lib/cores" log) (pr-str (cores dir)))
+              ;; /var/lib/cores is root's, so this can empty its core but not delete it.
+              (when-let [[_ core] (re-find #"core saved: (/var/lib/cores/core\.\S+)" log)]
+                (spit core ""))))
           (finally
             (when (p/alive? w) (te/stop! w))
             (te/stop! (:proc bus)))))

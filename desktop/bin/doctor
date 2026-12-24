@@ -61,7 +61,11 @@
          (concat (try (fs/glob core-dir "core*") (catch Exception _ nil)))
          (filter #(and (fs/regular-file? %) (or (str/starts-with? (str %) core-dir) (core-file? %))))
          (map #(str (fs/canonicalize %))) distinct
-         (mapv (fn [f] {:path f :bytes (fs/size f) :from (core-from f)})))))
+         (keep (fn [f]
+                 ;; Cores are sparse: fs/size says 7 GB for one that takes 180 MB.
+                 (let [[blocks unit] (map parse-long (re-seq #"\d+" (:out (p/sh "stat" "-c" "%b %B" f))))]
+                   (when (pos? (fs/size f)) {:path f :bytes (* (or blocks 0) (or unit 0)) :from (core-from f)}))))
+         vec)))
 
 (defn alerts []
   (let [f (str (span/state-dir) "/alerts.jsonl")]
@@ -149,10 +153,18 @@
       (println (if error (str "  kept " path ": " error) (str "  removed " path))))
     (not-any? :error results)))
 
+(defn- acknowledge-events! []
+  (doseq [k doctor/event-alerts
+          :let [{:keys [at title text]} (last (filter #(and (= (pr-str k) (:key %)) (:title %)) (alerts)))]]
+    (println (str "doctor --fix: acknowledge " title ", " at ": " text))
+    ((requiring-resolve 'obs.alert/resolve!) k))
+  true)
+
 (def fixes
   {:stale-refresh #(run-argv! snabb (str here "/desktop/bin/stale") "refresh")
    :jj-tidy #(run-argv! snabb (str here "/desktop/bin/jj-tidy") "--apply" "--yes" "--all")
-   :bazel-bases remove-orphaned-bases!})
+   :bazel-bases remove-orphaned-bases!
+   :alert-ack acknowledge-events!})
 
 (defn view [] (doctor/report (facts)))
 

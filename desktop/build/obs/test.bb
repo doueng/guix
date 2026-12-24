@@ -1,6 +1,7 @@
 #!/usr/bin/env snabb
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p]
-         '[cheshire.core :as json] '[clojure.edn :as edn] '[clojure.string :as str])
+         '[cheshire.core :as json] '[clojure.edn :as edn] '[clojure.string :as str]
+         '[clojure.test.check :as tc] '[clojure.test.check.generators :as gen] '[clojure.test.check.properties :as prop])
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
 (def varv-checkout (or (System/getenv "VARV_CHECKOUT") (str (fs/home) "/projects/varv")))
 (classpath/add-classpath (str root "/desktop/lib:" varv-checkout "/src"))
@@ -253,6 +254,27 @@
           d (fn [free] (alert/disk-alerts {:path "guix-builder:/" :free (* free gb) :total (* 79 gb)} limits))]
       (and (empty? (d 40)) (= [:disk "guix-builder:/" :low] (:key (first (d 25))))
            (= :critical (:urgency (first (d 8)))) (str/ends-with? (:text (first (d 8))) "free. h")))]
+   ["a disk alert stands while its level holds, and is resolved once the disk is a tenth clear of it"
+    (let [seen (atom #{})
+          n (atom 0)
+          level (fn [gb] (cond (< gb 20) :critical (< gb 30) :low))
+          limits {:low-gb 30 :critical-gb 20 :hint "h"}
+          p (prop/for-all [walk (gen/vector (gen/choose 10 45) 1 15)]
+              (binding [span/*dir* (str tmp "/disk" (swap! n inc))]
+                (every? true?
+                        (for [[i gb] (map-indexed vector walk)
+                              :let [usage {:path "b:/" :free (* gb 1000000000) :total 80000000000}
+                                    now (* (inc i) 100000000)
+                                    _ (doseq [{:keys [key title text interval-ms]} (alert/disk-alerts usage limits)]
+                                        (alert/notify! key title text interval-ms {:now now :send! (fn [& _])}))
+                                    _ (alert/resolve-disk! usage limits {:now now})
+                                    open (set (map peek (keys (:sent (alert/read-state)))))
+                                    may (disj (set [(level gb) (level (* 0.9 gb))]) nil)]]
+                          (do (swap! seen conj [(level gb) (count open)])
+                              (and (or (nil? (level gb)) (contains? open (level gb))) (every? may open)))))))
+          r (tc/quick-check 100 p :seed (or (some-> (System/getenv "PROP_SEED") parse-long) (System/currentTimeMillis)))]
+      (when-not (:pass? r) (prn (select-keys r [:seed :shrunk])))
+      (and (:pass? r) (every? @seen [[nil 0] [nil 1] [:low 1] [:low 2] [:critical 1]])))]
    ["an alert goes out at most once per interval per key, and is logged"
     (binding [span/*dir* (str tmp "/alerts")]
       (let [sent (atom [])

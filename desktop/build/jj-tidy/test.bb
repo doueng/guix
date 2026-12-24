@@ -252,6 +252,58 @@
   (scenario
     (let [n (atom 0)
           seen (atom #{})
+          contents {:saved "on main" :hidden "in an abandoned change" :unsaved "nowhere else"}
+          put! (fn [folder i kind]
+                 (let [f (str folder "/" kind i)]
+                   (case kind
+                     (:saved :hidden :unsaved) (spit f (contents kind))
+                     :edited-ignored (spit (str folder "/out/tracked") (contents :unsaved))
+                     :ignored (do (fs/create-dirs (str folder "/out")) (spit (str folder "/out/" i) "built"))
+                     :link (fs/create-sym-link f "a")
+                     :odd-name (spit (str f "\n") "on main")
+                     :nested (do (fs/create-dirs f) (jj f "git" "init") (spit (str f "/x") "on main"))
+                     :nested-ignored (let [r (str folder "/out/repo" i)]
+                                       (fs/create-dirs r) (jj r "git" "init") (spit (str r "/x") "work")))))
+          safe? (fn [{:keys [kinds fresh]}] (and (not fresh) (every? #{:saved :hidden :ignored} kinds)))
+          folder (gen/hash-map :fresh (gen/frequency [[5 (gen/return false)] [1 (gen/return true)]])
+                               :kinds (gen/one-of [(gen/vector (gen/elements [:saved :hidden :ignored]) 0 5)
+                                                   (gen/vector (gen/elements [:saved :hidden :ignored :unsaved :link :odd-name :nested :nested-ignored :edited-ignored]) 1 5)]))
+          p (prop/for-all [folders (gen/vector folder 1 6)]
+              (let [d (repo! (str "left-" (swap! n inc)) 0)
+                    _ (fs/create-dirs (str d "/out"))
+                    _ (commit! d "out/tracked" "tracked" "T")
+                    _ (spit (str d "/.gitignore") "out/\n")
+                    _ (commit! d "s" (:saved contents) "S")
+                    _ (jj d "bookmark" "set" "main" "-r" "@-")
+                    h (commit! d "h" (:hidden contents) "H")
+                    _ (jj d "abandon" h)
+                    paths (vec (for [[i {:keys [kinds fresh]}] (map-indexed vector folders)
+                                     :let [w (str d "/.jj-workspaces/w" i)]]
+                                 (do (fs/create-dirs (fs/parent w))
+                                     (jj d "workspace" "add" "--name" (str "w" i) "-r" "main" w)
+                                     (jj d "workspace" "forget" (str "w" i))
+                                     (doseq [[j k] (map-indexed vector kinds)] (put! w j k))
+                                     (sh! d {} "find" w "-exec" "touch" "-h" "-d" (if fresh "1 hour ago" "2 days ago") "{}" "+")
+                                     w)))
+                    files #(set (map str (fs/glob % "**" {:hidden true})))
+                    before (mapv files paths)]
+                (doseq [f folders] (swap! seen into (cons (if (safe? f) :deleted :kept) (:kinds f)))
+                  (when (:fresh f) (swap! seen conj :fresh)))
+                (tidy d "--apply" "--yes")
+                (every? true? (map (fn [f path was] (if (safe? f) (not (fs/exists? path)) (= was (files path))))
+                                   folders paths before))))
+          trials (or (some-> (first *command-line-args*) parse-long) 15)
+          replay (some-> (System/getenv "PROP_SEED") parse-long)
+          r (tc/quick-check trials p :seed (or replay (System/currentTimeMillis)))]
+      (check (str "a forgotten workspace's folder goes only when jj stores all of it (" trials " random sets)") (:pass? r)
+             (select-keys r [:shrunk :fail :seed]))
+      (when (and (:pass? r) (not replay) (>= trials 15))
+        (check "property reached deleted and kept folders, and every kind of file"
+               (every? @seen [:deleted :kept :fresh :saved :hidden :ignored :unsaved :link :odd-name :nested :nested-ignored :edited-ignored]) @seen))))
+
+  (scenario
+    (let [n (atom 0)
+          seen (atom #{})
           op (gen/one-of [(gen/tuple (gen/return :commit) gen/nat gen/boolean gen/nat)
                           (gen/tuple (gen/return :empty) gen/boolean)
                           (gen/tuple (gen/return :jump) gen/nat)

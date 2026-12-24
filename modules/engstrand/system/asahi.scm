@@ -122,9 +122,6 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
         (close-port (open-file log "a"))
         (chmod log #o644))))
 
-(define %store-gc-jobs
-  (list #~(job "23 * * * *" "guix gc --free-space=25G")))
-
 ;; Kernel ignores RLIMIT_CORE when piping core_pattern, so check %c in the handler.
 (define %core-dir "/var/lib/cores")
 
@@ -141,6 +138,7 @@ dir=~a
 mkdir -p \"$dir\" && chmod 755 \"$dir\"
 n=0
 for old in $(ls -1t \"$dir\"/core.* 2>/dev/null); do
+  [ -s \"$old\" ] || continue
   n=$((n + 1)); [ \"$n\" -ge 5 ] && rm -f -- \"$old\"
 done
 avail=$(df --output=avail -B1 \"$dir\" | tail -n 1)
@@ -159,6 +157,25 @@ chown \"$2\" \"$f\"
                     #$coreutils
                     #$%core-dir)))
         (chmod #$output #o555))))
+
+;; A test that aborts segel empties the core it made, since it cannot delete it.
+;; The hour spares one the handler has just opened.
+(define %core-prune
+  (computed-file "core-prune"
+    #~(begin
+        (call-with-output-file #$output
+          (lambda (port)
+            (format port "#!~a
+exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +60 \\) -delete
+"
+                    #$(file-append bash-minimal "/bin/bash")
+                    #$(file-append findutils "/bin/find")
+                    #$%core-dir)))
+        (chmod #$output #o555))))
+
+(define %store-gc-jobs
+  (list #~(job "23 * * * *" "guix gc --free-space=25G")
+        #~(job "40 12 * * *" #$%core-prune)))
 
 (define %core-pattern-activation
   (simple-service 'familiar-core-pattern activation-service-type
