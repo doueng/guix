@@ -4,25 +4,25 @@
  :worker-budget-tokens 10000000
  :projects {"guix" {:repo "~/guix" :check "make lint" :merge-check "make test"
                     :about "this Guix system and Home config: desktop, Tern, Kaj, roder, Chrome extensions (vimium-cljs, cookie-autoaccept), and varv's wiring (its services, policy, popup and links)"}
-            "varv" {:repo "~/guix" :subdir "projects/varv" :check "cd projects/varv && ./check.sh --fast" :merge-check "cd projects/varv && ./check.sh"
+            "varv" {:repo "~/guix" :subdir "projects/varv" :check "bazel test --config=fast //projects/varv/..." :merge-check "bazel test --config=verify //projects/varv/..."
                      :about "varv, the agent harness: sessions, the super-agent's controller, Router and Workers, wf workflows, the Inbox website and phone app"}
-            "segel" {:repo "~/guix" :subdir "projects/segel" :check "cd projects/segel && ./check.sh --fast" :merge-check "cd projects/segel && ./check.sh"
+            "segel" {:repo "~/guix" :subdir "projects/segel" :check "bazel test --config=fast //projects/segel/..." :merge-check "bazel test --config=verify //projects/segel/..."
                      :about "segel, the Wayland compositor in Zig and Malm"}
-            "snabb" {:repo "~/guix" :subdir "projects/snabb" :check "cd projects/snabb && ./check.sh --fast" :merge-check "cd projects/snabb && ./check.sh"
+            "snabb" {:repo "~/guix" :subdir "projects/snabb" :check "bazel test --config=fast //projects/snabb/..." :merge-check "bazel test --config=verify //projects/snabb/..."
                      :about "snabb, the fast Clojure/Babashka runtime in Zig"}
-            "tern" {:repo "~/guix" :subdir "projects/tern" :check "cd projects/tern && ./check.sh --fast" :merge-check "cd projects/tern && ./check.sh"
+            "tern" {:repo "~/guix" :subdir "projects/tern" :check "bazel test --config=fast //projects/tern/..." :merge-check "bazel test --config=verify //projects/tern/..."
                     :about "tern, the modal editor in Zig and Malm"}
-            "kaj" {:repo "~/guix" :subdir "projects/kaj" :check "cd projects/kaj && ./check.sh --fast" :merge-check "cd projects/kaj && ./check.sh"
+            "kaj" {:repo "~/guix" :subdir "projects/kaj" :check "bazel test --config=fast //projects/kaj/..." :merge-check "bazel test --config=verify //projects/kaj/..."
                    :about "kaj, the terminal multiplexer in Zig and Malm"}
-            "virke" {:repo "~/guix" :subdir "projects/virke" :check "cd projects/virke && ./check.sh --fast" :merge-check "cd projects/virke && ./check.sh"
+            "virke" {:repo "~/guix" :subdir "projects/virke" :check "bazel test --config=fast //projects/virke/..." :merge-check "bazel test --config=verify //projects/virke/..."
                      :about "virke, the Zig deterministic simulation, facts and PBT library"}
-            "skal" {:repo "~/guix" :subdir "projects/skal" :check "cd projects/skal && ./check.sh --fast" :merge-check "cd projects/skal && ./check.sh"
+            "skal" {:repo "~/guix" :subdir "projects/skal" :check "bazel test --config=fast //projects/skal/..." :merge-check "bazel test --config=verify //projects/skal/..."
                     :about "skal, the shell/launcher in Zig and Malm"}
-            "utkik" {:repo "~/guix" :subdir "projects/utkik" :check "cd projects/utkik && ./check.sh"
+            "utkik" {:repo "~/guix" :subdir "projects/utkik" :check "bazel test --config=fast //projects/utkik/..." :merge-check "bazel test --config=verify //projects/utkik/..."
                       :about "utkik, the standalone decision inbox: its Z3-verified Malm core, the utkik serve daemon and SQLite event log, the varv, agy and local connectors, and the CLI"}
-            "spejare" {:repo "~/guix" :subdir "projects/spejare" :check "cd projects/spejare && ./check.sh"
+            "spejare" {:repo "~/guix" :subdir "projects/spejare" :check "bazel test --config=fast //projects/spejare/..." :merge-check "bazel test --config=verify //projects/spejare/..."
                        :about "spejare, the computer-use agent: its Z3-verified Malm gate, the host broker and CLI, live-desktop annotations and voice steering"}
-            "moonshine-mini" {:repo "~/guix" :subdir "projects/moonshine-mini" :check "cd projects/moonshine-mini && ./check.sh"
+            "moonshine-mini" {:repo "~/guix" :subdir "projects/moonshine-mini" :check "bazel test --config=fast //projects/moonshine-mini/..." :merge-check "cd projects/moonshine-mini && ./check.sh"
                               :about "moonshine-mini, local Moonshine speech recognition on ONNX Runtime: the eko-compatible CLI, the bench against eko, and the Colab tuning notebook"}
             "cv" {:repo "~/projects/cv" :check "make"
                   :about "CV and cover letters, Org rendered to PDF with pandoc and Typst"}

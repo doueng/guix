@@ -12,3 +12,4 @@ modules/engstrand/packages/babashka.scm bb-call  # Babashka itself, kept only as
 modules/engstrand/packages/beatdrop.scm python-call  # T492: GravityLinux's own extractor (Apple tuning to AID4.json, SHA-256 pinned upstream), packaged as-is; the person chose upstream code over a port
 desktop/build/checks/live-paths-test.bb bb-call  # bb shebangs are fixtures: live-paths must read bb scripts as code
 projects/**  # folded monorepo projects run their own checks and Bazel targets
+guix-tools.lock.json bb-call python-call  # Bazel tool lockfile (data, not a script): pins /gnu/store paths for snabb oracle and moonshine-mini
