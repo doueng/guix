@@ -22,6 +22,8 @@
                      :about "utkik, the standalone decision inbox: its Z3-verified Malm core, the utkik serve daemon and SQLite event log, the varv, agy and local connectors, and the CLI"}
             "spejare" {:repo "~/guix" :subdir "projects/spejare" :check "bazel test --config=fast //projects/spejare/..." :merge-check "desktop/bin/monorepo-check"
                        :about "spejare, the computer-use agent: its Z3-verified Malm gate, the host broker and CLI, live-desktop annotations and voice steering"}
+            "eko" {:repo "~/guix" :subdir "projects/eko" :check "bazel test --config=fast //projects/eko/..." :merge-check "desktop/bin/monorepo-check"
+                   :about "eko, push-to-talk dictation in Zig: the Parakeet encoder and decoder on NEON and the Neural Engine, and the dictation CLI"}
             "moonshine-mini" {:repo "~/guix" :subdir "projects/moonshine-mini" :check "bazel test --config=fast //projects/moonshine-mini/..." :merge-check "desktop/bin/monorepo-check"
                               :about "moonshine-mini, local Moonshine speech recognition on ONNX Runtime: the eko-compatible CLI, the bench against eko, and the Colab tuning notebook"}
             "cv" {:repo "~/projects/cv" :check "make"

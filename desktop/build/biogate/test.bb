@@ -11,10 +11,13 @@
 ;; - Root-owned WebAuthn approval HTML served on loopback
 ;; - cap-execd: valid token executes once, replay refused ("nonce replayed"), wrong args refused
 ;; - root-helper v2: unauthenticated reboot & requests/reboot refused; CapTokenV1 succeeds once, replay refused
+;; - Spejare's cua_ actions, through varv's client and policy.edn: the prompt has the rule's
+;;   risk and shows whole or visibly cut values, the token binds action and args
 ;; - bio-ssh-agent: lists Ed25519 identity, signs SSHSIG "git" blob via biogate, refuses unknown blob
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.process :as p]
+         '[clojure.edn :as edn]
          '[clojure.string :as str]
          '[clojure.test.check :as tc]
          '[clojure.test.check.generators :as gen]
@@ -23,7 +26,8 @@
 (load-file (str (fs/parent (fs/canonicalize *file*)) "/built.clj"))
 (def biogate-dir (str (fs/parent (fs/canonicalize *file*))))
 (classpath/add-classpath (str biogate-dir "/../../lib"))
-(require '[test-env :as te])
+(classpath/add-classpath (str biogate-dir "/../../../projects/varv/src"))
+(require '[test-env :as te] '[varv.biogate :as client])
 (def web-port (te/free-port))
 (def web (str "http://127.0.0.1:" web-port))
 (def bin (biogate.built/binary))
@@ -211,6 +215,91 @@
     (check (str name " on the ops that reach every shape") (holds? reaching))
     (check (str name " (" trials " trials, seed " seed ")") (:pass? r)
            (pr-str (select-keys r [:seed :shrunk :fail])))))
+
+;; Spejare's four gates, as the shipped policy.edn states them. The clients send what it says,
+;; biogate has the names, risks and prompts compiled in, and nothing else keeps the two together.
+(def shipped-policy (edn/read-string (slurp (str biogate-dir "/../../configs/varv/policy.edn"))))
+(def cua-rules (into {} (filter (fn [[k _]] (str/starts-with? (name k) "cua.")))
+                     (get-in shipped-policy [:capability-gates :rules])))
+(def cua-shown
+  "The bound fields the person must be able to read in each prompt; :host is judged by its end."
+  {:cua.submit [:host :action-label] :cua.credential [:host :vault-entry]
+   :cua.payment [:host :amount] :cua.live_control [:ttl-s :task-id]})
+
+;; Around biogate's 32-byte limit for one shown value, and past the 160-byte line.
+(def gen-value
+  (gen/let [n (gen/frequency [[3 (gen/elements [1 2 31 32 33])] [1 (gen/choose 1 180)]])
+            alphabet (gen/elements ["abcdefghijklmnopqrstuvwxyz.-0123456789" "a b=;:\"\\" "aå→\t"])
+            cs (gen/vector (gen/elements (vec alphabet)) n)]
+    ;; A blank value is the client's to refuse, so one letter keeps every value askable.
+    (str "x" (subs (apply str cs) 1))))
+(def gen-cua-op
+  (gen/let [rule (gen/elements (vec (sort (keys cua-rules))))
+            vs (gen/vector gen-value 4)
+            damage (gen/frequency [[3 (gen/return nil)] [1 (gen/elements [:drop :blank :swap :extra])]])]
+    [rule (zipmap (:bind (cua-rules rule)) vs) damage]))
+
+(defn damaged [canon how]
+  (let [[a b & more :as fields] (str/split canon #";")]
+    (str/join ";" (case how
+                    :drop (rest fields)
+                    :blank (cons (str (first (str/split a #"=")) "=") (rest fields))
+                    :swap (list* b a more)
+                    :extra (concat fields ["host=elsewhere"])))))
+
+(defn readable?
+  "Whether SUMMARY shows VALUE whole, or a cut marked with ... that keeps 29 bytes of the end
+  END? asks for. Bytes that are not printable ASCII show as ?."
+  [summary value end?]
+  (let [v (apply str (map #(if (<= 0x20 (bit-and % 0xff) 0x7e) (char %) \?)
+                          (.getBytes (str/replace value ";" "_") "UTF-8")))]
+    (str/includes? summary (cond (<= (count v) 32) v
+                                 end? (str "..." (subs v (- (count v) 29)))
+                                 :else (str (subs v 0 29) "...")))))
+
+(defn sha256-hex [& parts]
+  (let [md (java.security.MessageDigest/getInstance "SHA-256")]
+    (doseq [^bytes b parts] (.update md b))
+    (apply str (map #(format "%02x" (bit-and % 0xff)) (.digest md)))))
+
+(defn next-show
+  "The next whole SHOW line on SAO, which may arrive in pieces; REST holds what follows it."
+  [sao rest]
+  (loop [text @rest]
+    (let [[line more] (str/split text #"\n" 2)]
+      (cond
+        (nil? more) (let [buf (java.nio.ByteBuffer/allocate 1024)
+                          n (.read sao buf)]
+                      (if (pos? n) (recur (str text (String. (.array buf) 0 n "ISO-8859-1"))) "overlay socket closed"))
+        (str/starts-with? line "SHOW ") (do (reset! rest more) line)
+        :else (recur more)))))
+
+(defn cua-ask
+  "One request at DIR's biogate: what the overlay on SAO was told and what came back."
+  [dir sao rest [rule payload damage]]
+  (let [policy (assoc-in shipped-policy [:capability-gates :biogate-socket] (str dir "/req.sock"))
+        action (name (:action (cua-rules rule)))
+        canon (cond-> (client/canonical-args (cua-rules rule) payload) damage (damaged damage))
+        token (if damage
+                (req-token (str dir "/req.sock") action canon)
+                (:token (client/request-capability! policy rule payload)))
+        ;; An unknown action is denied before any prompt, so waiting for one would only stall shrinking.
+        show (if token (deref (future (next-show sao rest)) te/patience-ms "no SHOW line") "")
+        [_ _ shown-action risk _ _ summary] (str/split show #" " 7)]
+    {:action action :canon canon :token token :shown-action shown-action :risk risk :summary (str summary)}))
+
+(defn cua-holds? [[rule payload damage] {:keys [action canon token shown-action risk summary]}]
+  (and (= action shown-action)
+       (= (name (:risk (cua-rules rule))) risk)
+       (<= (count summary) 160)
+       (if damage
+         (str/ends-with? summary "(malformed args)")
+         (every? (fn [k] (readable? summary (payload k) (= :host k))) (cua-shown rule)))
+       ;; Bytes 6..8 of the token are the action id and 80..112 the hash over it and the args.
+       (some? token)
+       (= (subs token 160 224)
+          (sha256-hex (byte-array (map #(unchecked-byte (Integer/parseInt % 16)) [(subs token 12 14) (subs token 14 16)]))
+                      (byte-array 1) (.getBytes ^String canon "UTF-8")))))
 
 (defn start-mock-sensor! [sock-path delay-ms reply]
   (let [srv (java.nio.channels.ServerSocketChannel/open java.net.StandardProtocolFamily/UNIX)
@@ -414,6 +503,43 @@
                                               :reset-close-then-admitted :evicted-open-then-admitted])
                  (pr-str r)))
         (finally (te/stop! d))))
+
+    ;; 1d. The four cua_ gates: whatever Spejare asks, the overlay names the action at the
+    ;; policy's risk and shows what is bound, and the token is for that action and those args.
+    (let [dir (str tmp "/run-cua")
+          mock (str tmp "/mock-cua.sock")
+          sensor (start-mock-sensor! mock 0 "MATCH 600000000")
+          d (p/process {:err :string :out :string}
+                       bin "daemon" "--run-dir" dir "--uid" uid "--mock-sensor" mock "--boot-pw-cleared")
+          seen (atom #{})
+          ids (atom {})]
+      (try
+        (te/eventually #(te/listening? (str dir "/req.sock")))
+        (with-open [sao (sao-open (str dir "/sao.sock"))]
+          ;; Reading HELLO first: until biogate has taken this peer, a prompt has nowhere to go.
+          (let [hello (sao-first-bytes sao te/patience-ms)
+                rest (atom "")
+                filled (fn [rule v] (zipmap (:bind (cua-rules rule)) (repeat v)))]
+            (check "the overlay peer is taken before the first cua_ prompt" (hello-text? hello) (pr-str hello))
+            (run-property "every cua_ prompt is readable, at its policy risk, and its token bound" 40
+                          (gen/vector gen-cua-op 1 6)
+                          (for [rule (keys cua-rules) [v damage] [["shop.example" nil] [(apply str (range 40)) nil]
+                                                                  ["x" :drop] ["x" :blank] ["x" :swap] ["x" :extra]]]
+                            [rule (filled rule v) damage])
+                          (fn [ops]
+                            (every? (fn [[rule _ damage :as op]]
+                                      (let [got (cua-ask dir sao rest op)]
+                                        (swap! seen conj [rule (some? damage)])
+                                        (when (:token got) (swap! ids update rule (fnil conj #{}) (subs (:token got) 12 16)))
+                                        (cua-holds? op got)))
+                                    ops)))
+            (check "the cua_ property asked all four gates, whole and malformed"
+                   (= @seen (set (for [r [:cua.submit :cua.credential :cua.payment :cua.live_control] m [true false]] [r m])))
+                   (pr-str @seen))
+            (check "each cua_ gate signs its own action id"
+                   (and (every? #(= 1 (count %)) (vals @ids)) (= 4 (count (set (vals @ids)))))
+                   (pr-str @ids))))
+        (finally (te/stop! d) (.close (:server sensor)))))
 
     ;; 2. Full cross-daemon capability flow: biogate + cap-execd + root-helper v2 + bio-ssh-agent
     (fs/delete-tree run-dir)

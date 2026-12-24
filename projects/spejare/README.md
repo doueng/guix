@@ -37,8 +37,8 @@ The segel socket is `--segel-socket`, else SEGEL_SOCKET, else /tmp/segel.sock.
 - **Approval.** Each session needs a biogate approval (`cua_live_control`).
   Enter, a click on something named submit, send, delete and the like, and a
   click that pays each need one of their own. No biogate, a denial or a
-  malformed answer is a refusal. Biogate does not know the `cua_*` actions
-  yet, so for now it denies every live session.
+  malformed answer is a refusal. A biogate built before it knew the `cua_*`
+  actions denies every live session; `make switch` replaces it.
 - **A still screen.** Before each action spejare compares segel's frame hash
   with the one the action was planned on. A change is `:stale-version`.
 - **You, hands off.** Any key, click or touch of yours takes segel's agent

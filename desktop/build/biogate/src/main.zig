@@ -210,6 +210,36 @@ fn generateTrustPhrase(out: *[48]u8) []const u8 {
     return std.fmt.bufPrint(out, "{s}-{s}", .{ w1, w2 }) catch "amber-cedar";
 }
 
+/// The values of `k=v;k=v` args, when they are exactly KEYS in order and none is empty.
+fn boundValues(comptime keys: []const []const u8, args: []const u8) ?[keys.len][]const u8 {
+    var out: [keys.len][]const u8 = undefined;
+    var it = std.mem.splitScalar(u8, args, ';');
+    for (keys, &out) |key, *value| {
+        const rest = std.mem.cutPrefix(u8, it.next() orelse return null, key) orelse return null;
+        value.* = std.mem.cutPrefix(u8, rest, "=") orelse return null;
+        if (value.len == 0) return null;
+    }
+    return if (it.next() == null) out else null;
+}
+
+/// VALUE as printable ASCII in at most buf.len bytes, with "..." where text was dropped.
+fn clipValue(value: []const u8, keep: enum { head, tail }, buf: *[32]u8) []const u8 {
+    const dots = "...";
+    const n = @min(value.len, buf.len);
+    const kept = if (keep == .head) value[0..n] else value[value.len - n ..];
+    for (kept, buf[0..n]) |ch, *b| b.* = if (std.ascii.isPrint(ch)) ch else '?';
+    if (n < value.len) @memcpy(if (keep == .head) buf[n - dots.len .. n] else buf[0..dots.len], dots);
+    return buf[0..n];
+}
+
+/// "<verb> on <host>: <what>". The host comes first and keeps its end: the overlay cuts long lines
+/// on the right, and the end of a name ("paypal.com.evil.example") says whose site it is.
+fn formatHostSummary(out: []u8, verb: []const u8, host: []const u8, what: []const u8) []const u8 {
+    var host_buf: [32]u8 = undefined;
+    var what_buf: [32]u8 = undefined;
+    return std.fmt.bufPrint(out, "{s} on {s}: {s}", .{ verb, clipValue(host, .tail, &host_buf), clipValue(what, .head, &what_buf) }) catch verb;
+}
+
 /// Format structured human-readable action summary (never freeform caller prose).
 fn formatActionSummary(action: cap.ActionId, args: []const u8, out: []u8) []const u8 {
     const safe_len = @min(args.len, 64);
@@ -237,6 +267,23 @@ fn formatActionSummary(action: cap.ActionId, args: []const u8, out: []u8) []cons
         .varv_budget_override => std.fmt.bufPrint(out, "varv budget override: {s}", .{arg_view}) catch "budget",
         .ssh_sign => std.fmt.bufPrint(out, "SSH authentication: {s}", .{arg_view}) catch "ssh sign",
         .jj_commit_sign => std.fmt.bufPrint(out, "Sign jj commit: {s}", .{arg_view}) catch "jj sign",
+        .cua_submit => if (boundValues(&.{ "action-label", "host", "state-hash", "task-id" }, args)) |v|
+            formatHostSummary(out, "Agent submit", v[1], v[0])
+        else
+            "Agent submit (malformed args)",
+        .cua_credential => if (boundValues(&.{ "host", "state-hash", "task-id", "vault-entry" }, args)) |v|
+            formatHostSummary(out, "Agent login", v[0], v[3])
+        else
+            "Agent login (malformed args)",
+        .cua_payment => if (boundValues(&.{ "amount", "host", "state-hash", "task-id" }, args)) |v|
+            formatHostSummary(out, "Agent payment", v[1], v[0])
+        else
+            "Agent payment (malformed args)",
+        .cua_live_control => if (boundValues(&.{ "task-id", "ttl-s" }, args)) |v| blk: {
+            var ttl_buf: [32]u8 = undefined;
+            var task_buf: [32]u8 = undefined;
+            break :blk std.fmt.bufPrint(out, "Agent mouse and keyboard for {s} s: {s}", .{ clipValue(v[1], .head, &ttl_buf), clipValue(v[0], .head, &task_buf) }) catch "Agent mouse and keyboard";
+        } else "Agent mouse and keyboard (malformed args)",
     };
 }
 
@@ -674,7 +721,7 @@ const Daemon = struct {
             }
             defer if (dev_opt) |*d| d.close();
 
-            const has_webauthn = self.http_sock >= 0 and self.passkey != null;
+            const has_webauthn = self.http_sock >= 0 and self.passkey != null and action.acceptsPhoneAssertion();
             if (dev_opt != null or has_webauthn) {
                 var sep_armed = false;
                 var sep_nonce: [sep_bio.SEP_BIO_NONCE_LEN]u8 = undefined;
@@ -1029,6 +1076,10 @@ const Daemon = struct {
                 const want_id = std.fmt.parseInt(u64, id_s, 10) catch 0;
                 if (want_id != self.pending.req_id) {
                     sendHttp(fd, "404 Not Found", "text/plain", "request id mismatch\n");
+                    return;
+                }
+                if (!self.pending.action.acceptsPhoneAssertion()) {
+                    sendHttp(fd, "403 Forbidden", "text/plain", "this action needs Touch ID on the laptop\n");
                     return;
                 }
                 const pk_ptr = &(self.passkey orelse {
@@ -1716,26 +1767,35 @@ test "WebAuthn HTTP endpoints: enroll -> pending -> signed P-256 assert -> webau
     Sha256.hash(d.cfg.webauthn_rp_id, &rph, .{});
     @memcpy(auth_data[0..32], &rph);
     auth_data[32] = webauthn.FLAG_UP | webauthn.FLAG_UV;
-    std.mem.writeInt(u32, auth_data[33..37], 1, .big);
     var cd_hash: [32]u8 = undefined;
     Sha256.hash(cd_json, &cd_hash, .{});
-    var signer = try p256_kp.signer(null);
-    signer.update(&auth_data);
-    signer.update(&cd_hash);
-    const sig = try signer.finalize();
-    var der_buf: [EcdsaP256.Signature.der_encoded_length_max]u8 = undefined;
-    const der = sig.toDer(&der_buf);
 
-    var ad_b64: [128]u8 = undefined;
-    var cd_b64: [512]u8 = undefined;
-    var sg_b64: [160]u8 = undefined;
-    const assert_body = try std.fmt.bufPrint(&body_buf, "{{\"authenticatorData\":\"{s}\",\"clientDataJSON\":\"{s}\",\"signature\":\"{s}\"}}", .{
-        webauthn.base64UrlNoPadEncode(&auth_data, &ad_b64),
-        webauthn.base64UrlNoPadEncode(cd_json, &cd_b64),
-        webauthn.base64UrlNoPadEncode(der, &sg_b64),
-    });
-    const assert_req = try std.fmt.bufPrint(&req_buf, "POST /api/assert/7 HTTP/1.1\r\nContent-Length: {d}\r\n\r\n{s}", .{ assert_body.len, assert_body });
-    const r3 = httpRoundtrip(&d, assert_req, &resp_buf);
-    try t.expect(std.mem.startsWith(u8, r3, "HTTP/1.1 200 OK"));
-    try t.expectEqual(PendingVerdict.webauthn_ok, d.pending.verdict);
+    // The same valid Face ID assertion for every action: policy.edn marks three cua_ rules
+    // :phone-allowed false, so those must be refused even though the signature is good.
+    const laptop_only = [_]cap.ActionId{ .cua_credential, .cua_payment, .cua_live_control };
+    for (std.enums.values(cap.ActionId), 1..) |action, sign_count| {
+        d.pending.action = action;
+        d.pending.verdict = .waiting;
+        std.mem.writeInt(u32, auth_data[33..37], @intCast(sign_count), .big);
+        var signer = try p256_kp.signer(null);
+        signer.update(&auth_data);
+        signer.update(&cd_hash);
+        const sig = try signer.finalize();
+        var der_buf: [EcdsaP256.Signature.der_encoded_length_max]u8 = undefined;
+        const der = sig.toDer(&der_buf);
+
+        var ad_b64: [128]u8 = undefined;
+        var cd_b64: [512]u8 = undefined;
+        var sg_b64: [160]u8 = undefined;
+        const assert_body = try std.fmt.bufPrint(&body_buf, "{{\"authenticatorData\":\"{s}\",\"clientDataJSON\":\"{s}\",\"signature\":\"{s}\"}}", .{
+            webauthn.base64UrlNoPadEncode(&auth_data, &ad_b64),
+            webauthn.base64UrlNoPadEncode(cd_json, &cd_b64),
+            webauthn.base64UrlNoPadEncode(der, &sg_b64),
+        });
+        const assert_req = try std.fmt.bufPrint(&req_buf, "POST /api/assert/7 HTTP/1.1\r\nContent-Length: {d}\r\n\r\n{s}", .{ assert_body.len, assert_body });
+        const r3 = httpRoundtrip(&d, assert_req, &resp_buf);
+        const refused = std.mem.indexOfScalar(cap.ActionId, &laptop_only, action) != null;
+        try t.expect(std.mem.startsWith(u8, r3, if (refused) "HTTP/1.1 403 Forbidden" else "HTTP/1.1 200 OK"));
+        try t.expectEqual(if (refused) PendingVerdict.waiting else PendingVerdict.webauthn_ok, d.pending.verdict);
+    }
 }

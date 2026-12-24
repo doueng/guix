@@ -55,6 +55,10 @@ pub const ActionId = enum(u16) {
     varv_budget_override = 0x0204,
     ssh_sign = 0x0301,
     jj_commit_sign = 0x0302,
+    cua_submit = 0x0401,
+    cua_credential = 0x0402,
+    cua_payment = 0x0403,
+    cua_live_control = 0x0404,
 
     pub fn fromName(s: []const u8) ?ActionId {
         return std.meta.stringToEnum(ActionId, s);
@@ -66,8 +70,8 @@ pub const ActionId = enum(u16) {
 
     pub fn riskLevel(self: ActionId) []const u8 {
         return switch (self) {
-            .root_reboot, .root_system_switch, .root_firewall_apply, .varv_local_access => "danger",
-            .root_herd_op, .root_roder_grab, .root_log_read, .varv_vcs_push, .varv_net_egress => "warn",
+            .root_reboot, .root_system_switch, .root_firewall_apply, .varv_local_access, .cua_credential, .cua_payment, .cua_live_control => "danger",
+            .root_herd_op, .root_roder_grab, .root_log_read, .varv_vcs_push, .varv_net_egress, .cua_submit => "warn",
             .segel_unlock, .varv_budget_override, .ssh_sign, .jj_commit_sign => "normal",
         };
     }
@@ -83,6 +87,7 @@ pub const ActionId = enum(u16) {
             .varv_budget_override,
             .ssh_sign,
             .jj_commit_sign,
+            .cua_submit,
             => true,
             .root_system_switch,
             .root_firewall_apply,
@@ -90,7 +95,20 @@ pub const ActionId = enum(u16) {
             .root_log_read,
             .segel_unlock,
             .varv_local_access,
+            .cua_credential,
+            .cua_payment,
+            .cua_live_control,
             => false,
+        };
+    }
+
+    /// Whether biogate takes a phone assertion for this action. The older actions above that are
+    /// laptop-only on paper have always accepted one (make switch with the lid closed), so only the
+    /// cua_ actions are held to allowsPhoneWebAuthn until the owner decides to close the rest.
+    pub fn acceptsPhoneAssertion(self: ActionId) bool {
+        return switch (self) {
+            .cua_submit, .cua_credential, .cua_payment, .cua_live_control => self.allowsPhoneWebAuthn(),
+            else => true,
         };
     }
 };
@@ -229,11 +247,7 @@ pub fn decodeTokenHex(hex: []const u8) ?CapTokenV1 {
     // Validate enum discriminants before interpreting bytes as CapTokenV1.
     if (AuthMethod.fromU8(raw[5]) == null) return null;
     const act_u16 = std.mem.readInt(u16, raw[6..8], .little);
-    const valid_act = switch (act_u16) {
-        0x0001...0x0006, 0x0101, 0x0201...0x0204, 0x0301, 0x0302 => true,
-        else => false,
-    };
-    if (!valid_act) return null;
+    if (std.enums.fromInt(ActionId, act_u16) == null) return null;
     return CapTokenV1.fromBytes(&raw);
 }
 
