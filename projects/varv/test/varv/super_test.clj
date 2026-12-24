@@ -635,7 +635,8 @@
 (defn- with-workers
   "A controller whose Emacs buffer and wf start are recorded instead of run, on a
   temporary jj repo, with a policy of two Workers. Calls F with the controller,
-  its dir, the repo and the atom of launches. POLICY adds to the policy."
+  its dir, the repo and the atom of launches. POLICY, or what it returns for
+  the repo, adds to the policy."
   ([f] (with-workers {} f))
   ([policy f]
    (let [dir (str (fs/create-temp-dir {:prefix "varv-super-w"}))
@@ -643,7 +644,7 @@
          repo (jj-repo)
          launches (atom [])
          c (super/start! {:dir dir :conversations conversations :scan-ms 10
-                          :policy (merge {:workers 2} policy)
+                          :policy (merge {:workers 2} (if (fn? policy) (policy repo) policy))
                           :launch {:wf-start! (fn [_ w] (str "run-" (:id w)))
                                    :open! (fn [spec] (swap! launches conj spec) (str "wC:p" (count @launches)))
                                    :release! (constantly nil)}})]
@@ -1209,6 +1210,120 @@
           (is (= :wf-unfinished (:error (call dir {:token token2 :command :finish-worker! :args {:state-after :done :followups []}}))))
           (is (= {:ok "W2"} (call dir {:command :finish-worker! :args {:worker "W2" :state-after :done :override "checked by hand"}}))
               "the person overrides with a reason"))))))
+
+(deftest a-landing-that-waits-for-a-merge-check-does-not-hold-its-caller
+  ;; v114: super-done! waited for the check past the REPL's deadline, which killed the Worker's REPL.
+  (let [gate (str (fs/create-temp-dir {:prefix "varv-super-gate"}))
+        go (str (fs/path gate "go"))
+        long-wait (fn [pred] (some true? (repeatedly 20 #(wait-for pred))))]
+    (with-workers
+      (fn [repo] {:workers 4
+                  :projects {"demo" {:repo repo :merge-check (str "while [ ! -e " go " ]; do sleep 0.02; done; test ! -f bad.flag")}}})
+      (fn [c dir repo launches]
+        (jj-in repo "bookmark" "set" "main" "-r" "@-")
+        (doseq [t ["one" "two" "three"]] (call dir {:command :thread! :args {:title t}}))
+        (let [[w1 w2 w3] (mapv #(:ok (start-worker dir % :repo repo)) ["T1" "T2" "T3"])
+              token (into {} (map (juxt :thread :token)) @launches)
+              done! (fn [t] (call dir {:token (token t) :command :finish-worker!
+                                       :args {:state-after :done :followups [{:title (str "after " t) :why "w" :brief "b" :severity :high}]}}))
+              worker #(get-in @(:state c) [:workers %])
+              mail (fn [w] (filter #(and (= (str "super-" w) (:conversation %)) (str/starts-with? (:text %) "[Not landed]")) (vals (:outbox @(:state c)))))
+              landed-files #(set (str/split-lines (jj-in repo "file" "list" "--ignore-working-copy" "-r" "main")))]
+          (commit-file (:workspace w1) "one" "1\n" "one")
+          (commit-file (:workspace w2) "bad.flag" "2\n" "two")
+          (commit-file (:workspace w3) "three" "3\n" "three")
+          (spit (str (fs/path (:workspace w1) "draft")) "x")
+          (is (= :in-progress (:error (done! "T1"))) "what the Worker must mend is still refused at once")
+          (fs/delete (fs/path (:workspace w1) "draft"))
+          (testing "the finish returns while the check cannot end, and a repeat queues nothing more"
+            (let [r (done! "T1")
+                  seq1 (get-in (worker "W1") [:landing :seq])]
+              (is (= :queued (:landing (:ok r))) (pr-str r))
+              (is (= r (done! "T1")))
+              (is (= [:working seq1] [(:state (worker "W1")) (get-in (worker "W1") [:landing :seq])]))
+              (is (int? seq1))
+              (is (not (contains? (landed-files) "one")))))
+          (is (= :queued (:landing (:ok (done! "T2")))))
+          (is (= :queued (:landing (:ok (done! "T3")))))
+          (is (:ok (call dir {:command :cancel! :args {:thread "T3" :reason "not wanted"}})))
+          (spit go "")
+          (is (long-wait #(= :done (:state (worker "W1")))) "the check passed, so W1 is done")
+          (is (long-wait #(seq (mail "W2"))) "the check failed, so W2 hears of it")
+          (is (long-wait #(zero? @(:in-flight c))))
+          (is (= [:working nil 1] [(:state (worker "W2")) (:landing (worker "W2")) (count (mail "W2"))]))
+          (is (= [true false false] (map #(contains? (landed-files) %) ["one" "bad.flag" "three"]))
+              "a failed check and a cancelled Worker land nothing")
+          (is (= ["after T1"] (map :title (vals (:followups @(:state c))))) "only what landed files its follow-ups")
+          (testing "a clash with the line comes back as mail too, and mending it lands"
+            (fs/delete (fs/path (:workspace w2) "bad.flag"))
+            (spit (str (fs/path (:workspace w2) "one")) "clash\n")
+            (jj-in (:workspace w2) "squash")
+            (is (= :queued (:landing (:ok (done! "T2")))))
+            (is (long-wait #(= 2 (count (mail "W2")))))
+            (is (str/includes? (str (:text (last (sort-by (comp model/id-order :id) (mail "W2"))))) "conflict"))
+            (is (long-wait #(zero? @(:in-flight c))))
+            (jj-in (:workspace w2) "rebase" "-b" "@" "-d" "main")
+            (spit (str (fs/path (:workspace w2) "one")) "both\n")
+            (jj-in (:workspace w2) "squash")
+            (is (= :queued (:landing (:ok (done! "T2")))))
+            (is (long-wait #(= :done (:state (worker "W2")))))
+            (is (= "both" (jj-in repo "file" "show" "--ignore-working-copy" "-r" "main" "one")))))))))
+
+(deftest a-queued-landing-outlives-its-controller
+  (let [dir (str (fs/create-temp-dir {:prefix "varv-super-q"}))
+        repo (jj-repo)
+        start (fn [check] (super/start! {:dir dir :conversations (str dir "-conv") :scan-ms 10
+                                         :policy {:workers 2 :projects {"demo" {:repo repo :merge-check check}}}
+                                         :launch {:wf-start! (fn [_ w] (str "run-" (:id w))) :open! (fn [_] "buf") :release! (constantly nil)}}))
+        worker (fn [c] (get-in @(:state c) [:workers "W1"]))
+        stopping (str (fs/path (fs/create-temp-dir {:prefix "varv-super-gate"}) "stopping"))
+        ;; Fails once the first controller stops, as a check killed with it would.
+        c (start (str "while [ ! -e " stopping " ]; do sleep 0.02; done; false"))]
+    (call dir {:command :thread! :args {:title "one"}})
+    (let [w1 (:ok (start-worker dir "T1" :repo repo))]
+      (commit-file (:workspace w1) "one" "1\n" "one")
+      (is (= :queued (:landing (:ok (call dir {:command :finish-worker! :args {:worker "W1" :state-after :done}})))))
+      (let [stop (future (super/stop! c))]
+        (is (wait-for #(deref (:stopped c))))
+        (spit stopping "")
+        @stop)
+      (is (= :working (:state (worker c))))
+      (let [c2 (start "true")]
+        (try (is (some true? (repeatedly 20 (fn [] (wait-for #(= :done (:state (worker c2))))))) "the next controller lands it")
+             (is (= ["[T1] one" "start"] (line-of repo (landed c2 "W1"))))
+             (finally (super/stop! c2)))))))
+
+(deftest property-a-view-that-is-gone-stops-no-notice
+  ;; v23: a listener file deleted between the listing and the read threw out of super-milestone!.
+  (props/check "notify views" 200
+    (prop/for-all [views (gen/vector (gen/tuple (gen/frequency [[4 (gen/return :live)] [1 (gen/return :refuses)] [1 (gen/return :garbage)]])
+                                                (gen/vector (gen/choose 0 7) 0 3))
+                                     0 8)]
+      (let [dir (str (fs/create-temp-dir {:prefix "varv-super-views"}))
+            file (fn [i] (fs/path (client/listeners-dir dir) (str (+ 5000 i))))
+            told (atom [])]
+        (try
+          (fs/create-dirs (client/listeners-dir dir))
+          (doseq [[i [kind _]] (map-indexed vector views)]
+            (spit (str (file i)) (if (= :garbage kind) "" (str (+ 5000 i)))))
+          (super/notify-views! dir (fn [port _]
+                                     (let [i (- port 5000) [kind forgets] (nth views i)]
+                                       (swap! told conj i)
+                                       (doseq [j forgets] (fs/delete-if-exists (file j)))
+                                       (when (= :refuses kind) (throw (java.net.ConnectException. "refused"))))))
+          ;; A view is told exactly when nobody told before it had it forgotten.
+          (let [[want gone] (reduce (fn [[want gone] [i [kind forgets]]]
+                                      (if (or (gone i) (= :garbage kind))
+                                        [want gone]
+                                        [(conj want i) (cond-> (into gone forgets) (= :refuses kind) (conj i))]))
+                                    [[] #{}] (map-indexed vector views))]
+            (props/reached! :gone-between-listing-and-read (some #(and (gone %) (not (some #{%} want))) (range (count views))))
+            (props/reached! :refused-then-told-the-next (some (fn [[a b]] (and (= :refuses (first (nth views a))) b)) (partition 2 1 want)))
+            (and (= want @told)
+                 (= (set (remove gone (range (count views))))
+                    (set (map #(- (parse-long (fs/file-name %)) 5000) (fs/list-dir (client/listeners-dir dir)))))))
+          (finally (fs/delete-tree dir)))))
+    :reach #{:gone-between-listing-and-read :refused-then-told-the-next}))
 
 (deftest split-sections-and-thread-events-fast-path
   ;; Split views fetch :sections {:final :none} without reading transcripts off

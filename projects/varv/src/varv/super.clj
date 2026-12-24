@@ -73,9 +73,9 @@
    (let [post! (or http-post! default-http-post!)]
      (client/changed! dir)
      (doseq [f (when (fs/exists? (client/listeners-dir dir))
-                 (sort-by str (fs/list-dir (client/listeners-dir dir))))
-             :let [port (parse-long (str/trim (slurp (str f))))]]
-       (try (post! port "changed")
+                 (sort-by str (fs/list-dir (client/listeners-dir dir))))]
+       ;; Another process may forget a view between the listing and the read.
+       (try (when-let [port (parse-long (str/trim (slurp (str f))))] (post! port "changed"))
             (catch java.io.IOException _ (fs/delete-if-exists f)))))))
 
 (defn- shown
@@ -650,13 +650,68 @@
                  (assoc row :bookmark ((:retire! launch) {:repo (:repo row) :workspace d :keep? (not= :done (:state w))})))
              row)))))
 
+(defn- land-queued!
+  "Take Worker ID's landing queued by event SEQ through the merge train and end
+  it: the Worker finishes, or gets mail saying what stopped it. A controller
+  that is stopping leaves a failure unrecorded, since stopping may have killed
+  the check; the next one lands it again."
+  [{:keys [dir state launch stopped] :as c} id seq]
+  (let [w (get-in @state [:workers id])
+        landed-ids #(workspace/landed-ids @state (:repo w))
+        landing {:super-dir dir :repo (:repo w) :workspace (:workspace w) :thread (:thread w)
+                 :onto (get-in w [:landing :onto]) :landed (landed-ids) :landed-fn landed-ids
+                 :wanted? #(model/landing? @state id seq) :land-lock land-lock}
+        outcome (try (let [l (if-let [mc (merge-check-for c w)]
+                               (merge-train/enqueue-and-land! (assoc landing :merge-check mc))
+                               ;; The policy dropped its merge check since.
+                               (locking land-lock ((:land! launch) landing)))]
+                       (if (:conflicts l) {:failed (:todo l)} {:landed (:landed l)}))
+                     (catch Exception e {:failed (or (ex-message e) (str e))}))]
+    (when-not (and (:failed outcome) @stopped)
+      (locking land-lock
+        (run! c :controller {:id (str "landing-" id "-" seq) :command :landing-ended! :args (merge {:worker id :seq seq} outcome)}))
+      (when-not (:failed outcome)
+        (settle! c)
+        (promote! c)))))
+
+(defn- drive-landings!
+  "Give each queued landing a thread of its own, once. Each counts as in
+  flight, so the controller does not restart on new code under a running check."
+  [{:keys [state landings in-flight] :as c}]
+  (doseq [w (vals (:workers @state))
+          :let [id (:id w) seq (get-in w [:landing :seq])]
+          :when seq
+          :let [[before _] (swap-vals! landings conj [id seq])]
+          :when (not (before [id seq]))]
+    (swap! in-flight inc)
+    (doto (Thread. (fn []
+                     (try (land-queued! c id seq)
+                          (catch Throwable e (binding [*out* *err*] (println "varv super: landing" id "failed:" (ex-message e))))
+                          (finally (swap! in-flight dec)))))
+      (.setDaemon true) (.start))))
+
+(defn- merge-train?
+  "Whether the :done finish of Worker W with ARGS has commits that wait for a
+  merge check. Throws what stops them from landing, so the Worker hears it at once."
+  [{:keys [state launch] :as c} w args]
+  (boolean
+   (and (str/blank? (:override args))
+        (= (:land! launch) workspace/land!)
+        (:workspace w) (fs/exists? (:workspace w))
+        (not (#{:done :failed :cancelled} (:state w)))
+        (merge-check-for c w)
+        (seq (:commits (workspace/unlanded {:workspace (:workspace w) :onto (:onto args)
+                                            :landed (workspace/landed-ids @state (:repo w))}))))))
+
 (defn- finish*
   "Finish the Worker that CMD names for PRINCIPAL. A :done finish lands its
   revision first, under land-lock with the commit, so the next landing sees this
   one, and moves the user's working copy onto it. A landing that left conflicts
   commits nothing and returns them, so the Worker resolves them and finishes
   again. Then settle! runs what its end owes and a queued Worker may take its
-  slot."
+  slot. A revision that needs a merge check, which takes longer than a caller
+  can wait, is queued instead: that returns model/landing-queued, as does a
+  repeat, and drive-landings! finishes the Worker later."
   [c principal cmd]
   ;; A Worker's finish without its follow-up list, or a :done one past a wf
   ;; run that has not passed its gates or with open vents its brief cites, is
@@ -664,41 +719,28 @@
   (let [st @(:state c)
         w (get-in st [:workers (:worker (:args (model/authorize st principal cmd)))])
         run (:wf-run w)
-        {:keys [args] :as cmd} (assoc-in cmd [:args :wf-status] (when run ((:wf-status (:launch c)) run)))
-        _ (model/finish-followups! principal args)
-        _ (model/landing-gate! principal (assoc args :wf-run run))
-        _ (vents/landing-gate! (:dir c) principal w args)
-        r (if (= :done (keyword (:state-after args)))
-            (let [mc (when (and (str/blank? (:override args))
-                                (= (:land! (:launch c)) workspace/land!))
-                       (merge-check-for c w))]
-              (if mc
-                ;; Merge Train coalesces concurrent finishers on the same repo
-                ;; outside land-lock so N Workers share one Tier 2 check run.
-                (let [l (when (and (:workspace w) (fs/exists? (:workspace w))
-                                   (not (#{:done :failed :cancelled} (:state w))))
-                          (merge-train/enqueue-and-land!
-                           {:super-dir (:dir c) :repo (:repo w) :workspace (:workspace w)
-                            :onto (:onto args) :thread (:thread w)
-                            :landed (workspace/landed-ids @(:state c) (:repo w))
-                            :landed-fn #(workspace/landed-ids @(:state c) (:repo w))
-                            :land-lock land-lock
-                            :merge-check mc}))]
-                  (if (:conflicts l)
-                    {:conflicts (select-keys l [:conflicts :todo])}
-                    (locking land-lock
-                      (run! c principal (assoc-in cmd [:args :landed] (:landed l))))))
-                (locking land-lock
-                  (let [l (land-worker! c principal cmd)]
-                    (if (:conflicts l)
-                      {:conflicts (select-keys l [:conflicts :todo])}
-                      (run! c principal (assoc-in cmd [:args :landed] (:landed l))))))))
-            (run! c principal cmd))]
-    (if-let [conflicts (:conflicts r)]
-      conflicts
-      (do (settle! c)
-          (when-not (:repeat? r) (promote! c))
-          (:result r)))))
+        ;; :queue? is finish*'s own word to decide*, never a caller's.
+        {:keys [args] :as cmd} (-> (update cmd :args dissoc :queue?)
+                                   (assoc-in [:args :wf-status] (when run ((:wf-status (:launch c)) run))))
+        done? (= :done (keyword (:state-after args)))]
+    (if (and done? (:landing w) (str/blank? (:override args)))
+      (model/landing-queued (:id w))
+      (let [_ (model/finish-followups! principal args)
+            _ (model/landing-gate! principal (assoc args :wf-run run) (model/override-approval st (:id w)))
+            _ (vents/landing-gate! (:dir c) principal w args)
+            queue? (and done? (merge-train? c w args))
+            r (cond queue? (run! c principal (assoc-in cmd [:args :queue?] true))
+                    done? (locking land-lock
+                            (let [l (land-worker! c principal cmd)]
+                              (if (:conflicts l)
+                                {:conflicts (select-keys l [:conflicts :todo])}
+                                (run! c principal (assoc-in cmd [:args :landed] (:landed l))))))
+                    :else (run! c principal cmd))]
+        (cond (:conflicts r) (:conflicts r)
+              queue? (do (drive-landings! c) (:result r))
+              :else (do (settle! c)
+                        (when-not (:repeat? r) (promote! c))
+                        (:result r)))))))
 
 (defn- review-ask-guard
   "Refuse ask ARGS from WORKER when it is the live skill review run's Worker
@@ -1451,7 +1493,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
            :single-threaded? (boolean single-threaded?)
            :recovery-lock (Object.) :restart-grace-ms restart-grace-ms :last-health (atom 0) :last-compact (atom 0) :wf-root wf-root
            :db db :state (atom (store/replay db)) :server nil :lock channel :stopped (atom false) :dispatcher (atom nil)
-           :in-flight (atom 0) :skill-review skill-review :review-at (atom 0) :budget-warned (atom #{}) :budget-extra (atom {}) :mirror! mirror! :heavy-seen (atom nil) :manage-router manage-router :router-tried (atom 0) :router-idle-since (atom nil) :router-idle-ms router-idle-ms :web (atom nil)
+           :in-flight (atom 0) :landings (atom #{}) :skill-review skill-review :review-at (atom 0) :budget-warned (atom #{}) :budget-extra (atom {}) :mirror! mirror! :heavy-seen (atom nil) :manage-router manage-router :router-tried (atom 0) :router-idle-since (atom nil) :router-idle-ms router-idle-ms :web (atom nil)
            :notifier (some-> notify (notify/new-notifier (fs/path dir "notifications.edn") (- (now) notify/replay-grace-ms)))}]
     (ensure-owner-token! c)
     (mirror-changes! c #(facts/renewal @(:state c)))
@@ -1489,6 +1531,8 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                         (wake/wait! (:wake c) (try (next-wait-ms c every) (catch Exception _ scan-ms))))))
       (.setDaemon true) (.start)))
     (when web (serve-web! c web))
+    ;; Those a crash or restart cut short.
+    (drive-landings! c)
     c))
 
 (defn stop! [{:keys [stopped server db dir lock dispatcher in-flight web notifier wake]}]

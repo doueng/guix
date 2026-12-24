@@ -47,7 +47,7 @@
 (def ^:private default-weights
   "Each command kind, as often as it should come up in a balanced session."
   {:thread! 3 :start-worker! 4 :router-start! 1 :promote-worker! 2 :worker-prepared! 2 :worker-running! 4
-   :finish-worker! 3 :cancel! 1 :cancel-delivered! 1 :health! 6 :resume! 5 :steer! 1 :ask! 5 :foreign-ask! 1
+   :finish-worker! 3 :queue-landing! 2 :landing-ended! 2 :cancel! 1 :cancel-delivered! 1 :health! 6 :resume! 5 :steer! 1 :ask! 5 :foreign-ask! 1
    :reply! 5 :approve! 4 :draft! 2 :discard-draft! 1 :read! 1 :dismiss! 1 :archive! 1 :say! 4
    :register-router! 1 :note! 1 :answered! 2 :outbox! 3 :job-exited! 1 :effect! 3 :compact! 2 :repeat 2})
 
@@ -137,6 +137,14 @@
                           [[:worker live] {:id id :command :finish-worker!
                                            :args (cond-> args (pos? (mod b 5)) (assoc :followups []))}]
                           [:controller {:id id :command :finish-worker! :args (assoc args :worker worker)}]))
+      :queue-landing! (when live
+                        [[:worker live] {:id id :command :finish-worker!
+                                         :args {:state-after :done :queue? true :followups (if (zero? (mod b 3)) [{:title (str "left " i) :why "w" :brief "b" :severity :high}] [])}}])
+      :landing-ended! (let [w (get-in state [:workers (or (pick (keep #(when (:landing %) (:id %)) (vals (:workers state))) a) worker)])
+                            queued (get-in w [:landing :seq] 0)]
+                        [:controller {:id id :command :landing-ended!
+                                      :args (merge {:worker (:id w worker) :seq (if (zero? (mod b 4)) (dec queued) queued)}
+                                                   (pick [{:landed "tip"} {:failed "the check failed"} {:landed nil}] c))}])
       :cancel! (let [archived (keep #(when (and (get-in state [:threads (:thread %) :resolved-at]) (model/active-states (:state %))) (:id %)) (vals (:workers state)))]
                  [(pick [:owner :router] c) {:id id :command :cancel!
                                              :args {:thread (thread-of state (if (and (seq archived) (odd? b)) (pick archived a) worker)) :reason (pick ["stop" "" "stop"] b)}}])
@@ -248,6 +256,8 @@
      (for [[t ws] (group-by :thread workers)
            :when (> (count (filter #(or (= :queued (:state %)) (model/active-states (:state %))) ws)) 1)]
        [:two-workers-on-a-thread t])
+     (for [w workers :when (and (:landing w) (not (#{:queued :starting :working} (:state w))))]
+       [:landing-outlived-its-worker (:id w) (:state w)])
      (for [a open :when (not (model/active-states (get-in state [:workers (:worker a) :state])))]
        [:open-ask-without-a-live-worker (:id a)])
      (for [t (vals (:threads state))
@@ -297,7 +307,7 @@
               :let [stopped? (some #(and (:stopped %) (= (:id t) (:thread %))) open)
                     any-open? (some #(= (:id t) (:thread %)) open)]
               :when (or (and stopped? (not= :stopped section))
-                        (and (not any-open?) (:resolved-at t) (not= :archived section))
+                        (and (not any-open?) (:resolved-at t) (not= (if (seq (:followups t)) :followups :archived) section))
                         (not= (:came-back t) (boolean (and (:resolved-at t) (> (:milestone-seq t) (:resolved-at t))))))]
           [:wrong-section (:id t) section])))
      (for [r (vals (:replies state))
@@ -425,6 +435,26 @@
                        (bad :auto-resumed-past-its-rule result))
                      (when (and (model/session-ended? w0) (not= (:auto-resumes w) (when (= :controller principal) (inc (:auto-resumes w0 0)))))
                        (bad :auto-resumes-miscounted (:auto-resumes w)))))))
+       :finish-worker!
+       (when (and (:queue? args) (not refused))
+         (let [id (second principal)
+               [w w'] (map #(get-in % [:workers id]) [before after])]
+           (concat (when-not (and (= :queued (:landing result)) (:landing w')) (bad :landing-not-queued result))
+                   (when (and (:landing w) (not= before after)) (bad :repeated-finish-queued-again))
+                   (when (not= (:state w) (:state w')) (bad :queued-landing-moved-the-worker))
+                   (when (not= (:followups before) (:followups after)) (bad :followups-filed-before-landing)))))
+       :landing-ended!
+       (let [[w w'] (map #(get-in % [:workers (:worker args)]) [before after])
+             new-followups (- (count (:followups after)) (count (:followups before)))]
+         (cond (or (nil? (:landing w)) (not= (:seq args) (get-in w [:landing :seq])))
+               (when (not= before after) (bad :stale-landing-changed-state))
+               (:failed args)
+               (concat (when (or (:landing w') (not= (:state w) (:state w'))) (bad :failed-landing-ended-the-worker (:state w')))
+                       (when (pos? new-followups) (bad :failed-landing-filed-followups))
+                       (when (and (:conversation w) (not-any? #(str/includes? (:text %) (:failed args)) (new-rows before after))) (bad :failed-landing-sent-no-mail)))
+               :else
+               (concat (when (not= [:done (:landed args)] [(:state w') (:landed w')]) (bad :landed-worker-not-done (:state w')))
+                       (when (not= new-followups (count (get-in w [:landing :followups]))) (bad :landing-lost-followups new-followups)))))
        :promote-worker!
        (let [queued (filter #(= :queued (:state %)) (vals (:workers before)))
              room? (not (at-limit? cap (count (filter #(model/holds-slot? before %) (vals (:workers before))))))]
@@ -595,6 +625,13 @@
     (props/reached! :refused (:refused out))
     (props/reached! :worker-queued (some #(= :queued (:state %)) (vals (:workers after))))
     (props/reached! :worker-finished-by-worker (and ok? (= :finish-worker! (:command cmd)) (vector? principal) (= :worker (first principal))))
+    (when (and ok? (= :landing-ended! (:command cmd)))
+      (let [landing (get-in before [:workers w :landing])
+            current? (and landing (= (:seq landing) (get-in cmd [:args :seq])))]
+        (props/reached! :landing-landed (and current? (not (get-in cmd [:args :failed]))))
+        (props/reached! :landing-filed-followups (and current? (seq (:followups landing)) (not (get-in cmd [:args :failed]))))
+        (props/reached! :landing-failed (and current? (get-in cmd [:args :failed])))
+        (props/reached! :stale-landing-ended (and landing (not current?)))))
     (props/reached! :reply-succeeded (and ok? (= :reply! (:command cmd))))
     (props/reached! :approve-succeeded (and ok? (= :approve! (:command cmd))))
     (props/reached! :resumed (and ok? (= :resume! (:command cmd))))
@@ -659,19 +696,34 @@
   is short in some cases and long in others, occasionally inserting a
   session-ended -> resume pair at a random position so resume paths are
   exercised from arbitrary states, by the person or by the controller, whose
-  second try in a crash loop meets its cap."
+  second try in a crash loop meets its cap. Half the cases queue a landing
+  the same way and then end it, or a repeat or a cancel comes first."
   (gen/let [weights gen-weights
             n (gen/frequency [[2 (gen/choose 1 12)] [3 (gen/choose 13 60)]])
             xs (gen/vector (gen/tuple (gen-kind weights) (gen/choose 0 1000) (gen/choose 0 1000) (gen/choose 0 1000)) 1 n)
             insert-resume? (gen/frequency [[4 (gen/return false)] [1 (gen/return true)]])
             by (gen/elements [0 1])
             loop? gen/boolean
-            at (gen/choose 0 60)]
-    (if insert-resume?
-      (let [[pre post] (split-at (min at (count xs)) xs)]
-        (vec (concat pre [[:health! 1 0 0] [:resume! by 1 0]]
-                    (when loop? [[:health! 1 0 0] [:resume! 1 1 0]]) post)))
-      xs)))
+            at (gen/choose 0 60)
+            landing (gen/frequency [[1 (gen/return [])]
+                                    [1 (gen/let [a (gen/choose 0 1000)
+                                                 between (gen/elements [[] [[:queue-landing! a 1 0]] [[:cancel! a 0 0]]])
+                                                 ended (gen/vector (gen/tuple (gen/return :landing-ended!) (gen/choose 0 1000) (gen/choose 0 1000) (gen/choose 0 1000)) 1 3)]
+                                         (vec (concat [[:queue-landing! a (* 3 (mod a 2)) 0]] between ended)))]])
+            landing-at (gen/choose 0 60)
+            ;; States a random mix reaches too seldom for the gate's trials.
+            n (gen/choose 0 1000)
+            rare (gen/frequency [[1 (gen/return [])]
+                                 [4 (gen/elements [[[:ask! n 0 0] [:health! n 1 1]]
+                                                   [[:say! (inc (* 10 n)) 1 0]]
+                                                   [[:health! 1 0 0] [:resume! 1 1 0] [:health! 1 0 0] [:resume! 1 1 0]]])]])
+            rare-at (gen/choose 0 12)
+            say-first? gen/boolean]
+    (let [insert (fn [xs at more] (let [[pre post] (split-at (min at (count xs)) xs)] (vec (concat pre more post))))]
+      (cond-> (insert (insert xs landing-at landing) rare-at rare)
+        say-first? (insert 0 [[:thread! 0 1 0] [:say! 1 0 0]])
+        insert-resume? (insert at (concat [[:health! 1 0 0] [:resume! by 1 0]]
+                                          (when loop? [[:health! 1 0 0] [:resume! 1 1 0]])))))))
 
 (deftest random-command-regressions-the-property-found
   ;; Seed 1797683302369 (f68): a reply! to a thread whose session ended resumes
@@ -690,12 +742,13 @@
                :fast 100
                :reach #{:repeat-replayed :refused :worker-queued :typed-answer-closed-an-ask :typed-at-an-asks-own-ms
                         :worker-finished-by-worker :reply-succeeded :approve-succeeded :resumed
+                        :landing-landed :landing-filed-followups :landing-failed :stale-landing-ended
                         :worker-prepared :draft-discarded :say-to-worker :say-to-router :no-router-refused :auto-resumed :auto-resume-capped}))
 
 (defn- commit
-  "[state result] once the owner runs CMD on STATE."
+  "[state result] once CMD's :principal, or else the owner, runs CMD on STATE."
   [state cmd]
-  (let [{:keys [events result]} (model/decide state :owner (assoc cmd :token-hash (:id cmd)))]
+  (let [{:keys [events result]} (model/decide state (:principal cmd :owner) (assoc cmd :token-hash (:id cmd)))]
     [(reduce (fn [s e] (model/fold s (assoc e :seq 1 :at "2026-12-23T12:00:00Z"))) state events) result]))
 
 (defn- start-many
@@ -728,3 +781,82 @@
                  (empty? (start-many limit n)))
                :explain start-many
                :reach #{:more-than-ten-at-once :queued-then-lifted}))
+
+(def ^:private option-menu
+  "Labels a Worker may offer, each with whether picking it lets the Worker land
+  past its wf gate: the wording the refusal names, and near misses."
+  [["Land with override" true] ["land with override: the check is flaky" true]
+   ["Do not land with override" false] ["Landing with overrides is fine later" false] ["Keep working" false] ["Land" false]])
+
+(defn- override-run
+  "What broke when two Workers with an unfinished wf run asked and the person
+  answered as OPS say. An op is [:ask worker labels], labels indexing
+  option-menu, or [:reply worker choices], a choice per open ask of that
+  Worker: an option's index to pick it, or :skip, :answer or :dismiss. The
+  oracle: a Worker may land exactly when the newest reply that touched an ask
+  of its offering an override picked the override on each such ask."
+  [ops]
+  (let [prepared (reduce (fn [state cmd] (first (commit state cmd))) model/empty-state
+                         (mapcat (fn [[t w]] [{:id (str "t" t) :command :thread! :args {:title "a"}}
+                                              {:id (str "s" t) :command :start-worker! :policy {}
+                                               :args {:thread t :workflow :change :brief "b" :repo "/r"}}
+                                              {:principal :controller :id (str "r" t) :command :worker-running!
+                                               :args {:worker w :conversation w :wf-run "run" :workspace "/w" :buffer "b" :started-at 0}}])
+                                 {"T1" "W1" "T2" "W2"}))
+        decide (fn [state principal cmd]
+                 (try (model/decide state principal cmd)
+                      (catch clojure.lang.ExceptionInfo e {:refused (:error (ex-data e))})))
+        finish (fn [state w more]
+                 (:refused (decide state [:worker w] {:id "f" :command :finish-worker!
+                                                      :args (merge {:state-after :done :followups [] :wf-status :active} more)})))
+        step (fn [{:keys [state allowed] :as world} [i [kind w x]]]
+               (let [open (open-asks state (thread-of state w))
+                     labels (mapv option-menu (when (= :ask kind) x))
+                     touched (when (= :reply kind) (remove (comp #{:skip} second) (map vector open x)))
+                     chosen (fn [[a c]] (if (int? c) (nth (:options a) (mod c (count (:options a)))) c))
+                     by (group-by (fn [t] (let [c (chosen t)] (if (map? c) :pick c))) touched)
+                     [principal cmd] (if (= :ask kind)
+                                       [[:worker w] {:id (str "c" i) :command :ask!
+                                                     :args {:kind :question :text "q?" :options (vec (map-indexed (fn [n [l _]] {:id (str n) :label l}) labels))}}]
+                                       [:owner {:id (str "c" i) :command :reply! :policy {} :token-hash (str i)
+                                                :args {:thread (thread-of state w) :asks-version (get-in state [:threads (thread-of state w) :asks-version])
+                                                       :picks (into {} (map (fn [[a :as t]] [(:id a) (:id (chosen t))])) (:pick by))
+                                                       :answers (into {} (map (fn [[a]] [(:id a) "yes, land with override"])) (:answer by))
+                                                       :dismiss (mapv (comp :id first) (:dismiss by))
+                                                       :note "n"}}])
+                     yes (into {} option-menu)
+                     about (filter (fn [[a]] (some (comp yes :label) (:options a))) touched)
+                     allowed' (if (seq about)
+                                (assoc allowed w (every? (fn [t] (let [c (chosen t)] (and (map? c) (yes (:label c))))) about))
+                                allowed)
+                     {:keys [events refused]} (decide state principal cmd)
+                     seqs (:seqs world)
+                     state (reduce (fn [s [n e]] (model/fold s (assoc e :seq (+ seqs n) :at "2026-12-23T12:00:00Z"))) state (map-indexed vector events))
+                     problems (concat
+                               (when refused [[:step-refused refused cmd]])
+                               (for [w ["W1" "W2"] :let [r (finish state w {})] :when (not= r (if (allowed' w) nil :wf-unfinished))]
+                                 [:gate w r :allowed (allowed' w)])
+                               (for [w ["W1" "W2"] :let [r (finish state w {:override "mine"})] :when (not= :forbidden r)]
+                                 [:worker-overrode-its-own-gate w r]))]
+                 (props/reached! :override-approved (and (allowed' w) (not (allowed w))))
+                 (props/reached! :override-taken-back (and (allowed w) (not (allowed' w))))
+                 (props/reached! :one-approved-other-not (not= (boolean (allowed' "W1")) (boolean (allowed' "W2"))))
+                 (cond-> (assoc world :state state :allowed allowed' :seqs (+ seqs (count events)))
+                   (seq problems) (-> (assoc :problems (vec problems)) reduced))))]
+    (:problems (reduce step {:state prepared :allowed {} :seqs 100} (map-indexed vector ops)))))
+
+(deftest property-only-the-persons-newest-pick-lands-a-worker-past-its-wf-gate
+  (props/check "override approval" 200
+               (prop/for-all [ops (gen/let [asks (gen/choose 1 5) replies (gen/choose 1 5)
+                                            n (gen/frequency [[3 (gen/choose 1 8)] [1 (gen/choose 9 40)]])]
+                                    (gen/vector
+                                     (gen/frequency
+                                      [[asks (gen/tuple (gen/return :ask) (gen/elements ["W1" "W2"])
+                                                        (gen/vector (gen/choose 0 (dec (count option-menu))) 1 4))]
+                                       [replies (gen/tuple (gen/return :reply) (gen/elements ["W1" "W2"])
+                                                           (gen/vector (gen/frequency [[4 (gen/choose 0 3)] [1 (gen/elements [:skip :answer :dismiss])]]) 1 4))]])
+                                     n))]
+                 (nil? (override-run ops)))
+               :explain override-run
+               :fast 100
+               :reach #{:override-approved :override-taken-back :one-approved-other-not}))

@@ -4,7 +4,8 @@
   scratch repository through the controller's own land!, advance! and retire!.
   Landing must keep history free of merges, keep everything landed before on
   the line unrewritten, land every change a Worker committed under its thread
-  prefix, and lose none of the person's work (T56, T57, T131)."
+  prefix, leave out what another Worker stacked on it, and lose none of the
+  person's work (T56, T57, T131, v95, v99)."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [varv.hermetic :as hermetic]
@@ -32,11 +33,17 @@
 
 (defn- write! [dir file text] (spit (str (fs/path dir file)) (str text "\n")))
 
-(defn- start [root bookmark]
-  (let [repo (str (fs/create-dirs (fs/path root "repo")))]
-    (write! repo "README" "hello")
+(defn- start
+  "A world on a new repository: one commit, with BOOKMARK on it unless nil, or
+  no commit at all when BOOKMARK is :no-commits."
+  [root bookmark]
+  (let [repo (str (fs/create-dirs (fs/path root "repo")))
+        bare? (= :no-commits bookmark)
+        bookmark (when-not bare? bookmark)]
     (jj repo "git" "init")
-    (jj repo "commit" "-m" "start")
+    (when-not bare?
+      (write! repo "README" "hello")
+      (jj repo "commit" "-m" "start"))
     (when bookmark (jj repo "bookmark" "create" bookmark "-r" "@-"))
     {:root root :repo repo :bookmark bookmark :next 1 :workers {} :landed [] :person {}}))
 
@@ -71,6 +78,8 @@
       (seq (lines repo "description(regex:\"^.T[0-9]+. person\")" "commit_id")) (problem :person-commit-taken-as-a-workers)
       (seq (lines repo (str "::" tip " & conflicts()") "commit_id")) (problem :conflict-on-the-line)
       (not-every? line before-line) (problem :landed-history-rewritten)
+      (some line (mapcat #(lines repo (str "present(" % ")") "commit_id") (mapcat :stacked (remove :landed? (vals (dissoc (:workers world) (:n w)))))))
+      (problem :landed-what-another-worker-stacked-on-it (:thread w))
       (not-every? #(seq (lines repo (str % " & ::" tip) "change_id")) (:landed world)) (problem :earlier-landing-left-the-line)
       ;; jj trims the space after a prefix on an empty description.
       (not-every? #(str/starts-with? % (str/trim (workspace/thread-prefix (:thread w)))) (remove #{"start" "person"} mine))
@@ -114,7 +123,7 @@
                                      (recur (attempt {:onto (:onto r)}) (inc n)))
                   (= :off-stack (:refused r)) (let [o @onto]
                                                 (props/reached! :off-stack)
-                                                (jj ws "new" (str "latest(heads(roots(" (:onto r o) "..@ ~ ::default@-)::) ~ (empty() & description(exact:\"\")))"))
+                                                (jj ws "new" (str "latest(heads((roots(" (:onto r o) "..@ ~ ::default@-)::) ~ ::working_copies() ~ (empty() & description(exact:\"\"))))"))
                                                 (recur (attempt {:onto o}) (inc n)))
                   :else r))]
     (cond
@@ -149,6 +158,8 @@
                     (and (= :moved moved) (not= [tip] (lines repo "default@-" "commit_id"))) (problem :moved-elsewhere)
                     (and (= :moved moved) (some (fn [[f text]] (and text (not= text (file-at repo "default@" f)))) drafts))
                     (problem :draft-changed-by-the-move))
+            _ (props/reached! :landed-under-anothers-stack (some #(and (= i (:on %)) (seq (:stacked %)) (not (:landed? %))) (vals (:workers world))))
+            _ (props/reached! :landed-on-no-commits (empty? (lines repo (str "::" tip " & description(regex:\"^(start|person)\")") "commit_id")))
             _ (props/reached! :landed-after-an-earlier-landing (seq landed))
             _ (props/reached! :landed-past-the-persons-commit (seq (:person world)))
             _ (props/reached! :bookmark-advanced (boolean (:bookmark world)))]
@@ -158,16 +169,38 @@
                     (update :landed conj (:landed r)))
           (not valid-moved?) (problem :advance-unexpected moved))))))
 
+(defn- base-of
+  "The Worker whose commits come first when I lands: the lowest one, not
+  landed yet, that I is stacked on, or I itself."
+  [world i]
+  (let [on (get-in world [:workers i :on])]
+    (if (and on (not (get-in world [:workers on :landed?]))) (recur world on) i)))
+
+(defn- stack
+  "Rebase Worker I's commits onto those of Worker J, as one that needs the
+  other's work does, unless either has nothing or they are stacked already."
+  [world i j]
+  (let [{:keys [ws dirty?]} (get-in world [:workers i])
+        base (first (lines (:repo world) (str "heads(::T" j "-1@ ~ (empty() & description(exact:\"\")) ~ T" j "-1@)") "commit_id"))
+        own (fn [n] (lines (:repo world) (str "::T" n "-1@- ~ ::default@- ~ ::(" (str/join "|" (cons "root()" (:landed world))) ")") "change_id"))]
+    (if (or (= i j) dirty? (get-in world [:workers j :dirty?]) (some :on (vals (:workers world))) (empty? (own i)) (empty? (own j)))
+      world
+      (let [mine (own i)]
+        (jj ws "rebase" "-b" "@" "-d" base)
+        (update-in world [:workers i] assoc :on j :stacked mine)))))
+
 (defn- step [world [kind a b]]
   (let [repo (:repo world)
         i (pick (active world) a)
         w (get-in world [:workers i])]
+    ;; Another Worker's landing or stacking may have moved this one's commits.
+    (when w (jj (:ws w) "workspace" "update-stale"))
     (case kind
       :start (if (>= (count (active world)) 3)
                world
                (let [n (:next world)
                      ws (workspace/workspace! (:root world) {:repo repo :thread (str "T" n) :id (str "W" n) :title "t" :generation 1})]
-                 (-> world (assoc-in [:workers n] {:ws ws :thread (str "T" n) :files {}}) (update :next inc))))
+                 (-> world (assoc-in [:workers n] {:n n :ws ws :thread (str "T" n) :files {}}) (update :next inc))))
       :commit (if-not w
                 world
                 (let [shared? (zero? (mod b 4))
@@ -195,10 +228,11 @@
       :person-edit (let [file (str "p-" (mod b 3) ".txt")]
                      (write! repo file (str "person draft " b))
                      (assoc-in world [:person file] (str "person draft " b)))
-      :land (if-not w world (land world i (if (odd? b) :always nil))))))
+      :stack (if-not w world (stack world i (pick (active world) b)))
+      :land (if-not w world (land world (base-of world i) (if (odd? b) :always nil))))))
 
 (defn- run-world
-  "Run OPS on a scratch repository (optionally with BOOKMARK main/master). Returns the problems found, or nil."
+  "Run OPS on a scratch repository (BOOKMARK as start takes it). Returns the problems found, or nil."
   ([ops] (run-world ops nil))
   ([ops bookmark]
    (let [root (str (fs/create-temp-dir {:prefix "varv-landing-property"}))]
@@ -210,18 +244,20 @@
                         :let [f (fs/path repo file)]
                         :when (not= text (when (fs/exists? f) (str/trim (slurp (str f)))))]
                     [:person-work-lost file])]
-         (seq (concat (:problems world) lost)))
+         ;; Read before the repository is deleted, or every file counts as lost.
+         (seq (doall (concat (:problems world) lost))))
        (finally (fs/delete-tree root))))))
 
 (def ^:private op-weights
-  {:start 2 :commit 5 :edit 1 :person-commit 2 :person-edit 2 :person-share 1 :land 3})
+  {:start 2 :commit 5 :edit 1 :person-commit 2 :person-edit 2 :person-share 1 :stack 1 :land 3})
 
 (def ^:private gen-ops
   "One case's operations. Each case draws its own mix: the balanced
   op-weights or a random weight per kind, and how often a commit touches the
   shared file (b a multiple of 4), from never to most of the time, and half
   the cases a fragment where two Workers commit to it and land, so landing's
-  conflict loop runs in the gate's few trials."
+  conflict loop runs in the gate's few trials. Two in five cases
+  open with one Worker stacking on another."
   (gen/let [weights (gen/one-of [(gen/return op-weights)
                                  (gen/fmap #(zipmap (keys op-weights) %) (gen/vector (gen/choose 0 6) (count op-weights)))])
             share (gen/elements [0 1 4])
@@ -231,13 +267,17 @@
                                      [1 (gen/return [[:commit 0 0] [:commit 1 4] [:land 0 1] [:land 1 1]])]
                                      [1 (gen/return [[:commit 0 2] [:person-edit 0 1] [:land 0 0] [:person-commit 0 2] [:commit 1 3] [:land 1 0]])]
                                      [1 (gen/return [[:commit 0 0] [:person-share 0 0] [:land 0 1] [:person-edit 0 1] [:commit 1 1] [:land 1 1]])]])
-            at (gen/choose 0 18)]
+            at (gen/choose 0 18)
+            ;; First, while two Workers are sure to be there, and with a draft of the person's for the landing to move.
+            stacked (gen/frequency [[3 (gen/return [])]
+                                    [2 (gen/elements [[[:commit 0 1] [:commit 1 2] [:stack 1 0] [:person-edit 0 1] [:land 0 1]]
+                                                      [[:commit 0 1] [:commit 0 2] [:commit 1 4] [:stack 0 1] [:person-edit 0 1] [:land 0 1]]])]])]
     (let [b (gen/frequency [[share (gen/fmap #(* 4 %) (gen/choose 0 25))] [3 (gen/choose 0 100)]])
           kinds (for [[k w] (sort weights) :when (pos? w)] [w (gen/return k)])]
       (gen/fmap (fn [ops]
                   ;; Some cases carry a conflict pair or a diverged-head pair (unclear-tip), somewhere in the run.
                   (let [[pre post] (split-at (min at (count ops)) ops)]
-                    (vec (concat pre (map (fn [[k x y]] [k (+ a x) (if (= :land k) y (* 4 (+ a y)))]) fragment) post))))
+                    (vec (concat stacked pre (map (fn [[k x y]] [k (+ a x) (if (= :land k) y (* 4 (+ a y)))]) fragment) post))))
                 (gen/vector (gen/tuple (if (seq kinds) (gen/frequency kinds) (gen/return :land)) (gen/choose 0 100) b) 4 n)))))
 
 (deftest landing-regressions-the-property-found
@@ -246,15 +286,21 @@
                      :persons-commits-taken [[:person-edit 0 0] [:commit 3 0] [:land 31 0] [:person-commit 0 0] [:start 0 0] [:person-commit 0 0] [:land 7 0]]}]
     (is (nil? (run-world (concat [[:start 0 0] [:start 0 0]] ops))) (str why))))
 
+(deftest landing-on-a-new-repository-and-under-anothers-stack
+  ;; v95: a repository with no commit has no tip. v99: another Worker rebased onto this one's commits.
+  (is (nil? (run-world [[:start 0 0] [:commit 0 1] [:land 0 1] [:start 0 0] [:commit 0 2] [:land 0 0]] :no-commits)))
+  (is (nil? (run-world [[:start 0 0] [:start 0 0] [:commit 0 1] [:commit 1 2] [:stack 1 0] [:land 0 0] [:commit 0 3] [:land 0 0]]))))
+
 (deftest property-landing-random-stacks-keeps-the-line-and-loses-nothing
   (props/check "landing" 4
-               (prop/for-all [bookmark (gen/elements [nil "main" "master"])
+               (prop/for-all [bookmark (gen/elements [nil "main" "master" :no-commits])
                               ops gen-ops]
                  (nil? (run-world (concat [[:start 0 0] [:start 0 0]] ops) bookmark)))
                :explain #(run-world (concat [[:start 0 0] [:start 0 0]] %2) %1)
                :max-size 30 :full 30 :fast 2
-               ;; The gate's 4 trials can miss any stochastic branch by chance, so the full run (30 trials) claims all 9.
+               ;; The gate's 4 trials can miss any stochastic branch by chance, so the full run (30 trials) claims all 11.
                :reach (when (> (props/scale) 1)
                         #{:conflicts-resolved :off-stack :landed-after-an-earlier-landing :dirty-copy-refused
                           :unclear-tip :landed-past-the-persons-commit :bookmark-advanced
-                          :dirty-copy-moved :conflicting-copy-kept})))
+                          :dirty-copy-moved :conflicting-copy-kept
+                          :landed-under-anothers-stack :landed-on-no-commits})))

@@ -168,6 +168,46 @@
             :when (not (str/starts-with? d prefix))]
       (jj-out workspace "describe" "-r" id "-m" (str prefix d)))))
 
+(defn trunk-tip
+  "The line a Worker in WORKSPACE lands on: {:trunk :tip :bookmark
+  :bookmark-rev}, :trunk a revset of all of it and :tip its one head's commit
+  id. LANDED and ONTO are as for land!. A repo with no commit has root() as its
+  tip. Throws :unclear-tip when there is more than one head."
+  [workspace landed onto]
+  (let [[bookmark bookmark-rev] (trunk-bookmark workspace)
+        trunk (str "(::default@-" (when bookmark-rev (str " | ::" bookmark-rev)) (apply str (for [id landed] (str " | ::present(" id ")"))) ")")
+        ;; root() looks like a placeholder, but is an ancestor of every other head, so it is the tip only when there is none.
+        heads (revs workspace (if onto (str "exactly(" onto ", 1)") (str "heads(" trunk " ~ (" placeholder " ~ root()))")))]
+    (when (not= 1 (count heads))
+      (throw (ex-info (str "the line has " (count heads) " heads, so its tip is unclear: " (str/join "; " heads)
+                           ". Ask the person which one your revision goes on, then (super-done! {:onto \"<commit id>\"}).")
+                      {:error :unclear-tip})))
+    {:trunk trunk :tip (first (str/split (first heads) #" ")) :bookmark bookmark :bookmark-rev bookmark-rev}))
+
+(defn unlanded
+  "What the Worker in WORKSPACE has to land: trunk-tip's map with :mine, the
+  revset of its commits, and :commits, their ids, empty when there are none.
+  Throws, leaving the Worker to act, when its working copy has uncommitted
+  changes, when the tip is unclear, when a commit still has the wip description
+  and when commits built on its own are under no working copy."
+  [{:keys [workspace landed onto]}]
+  (let [refuse (fn [error message] (throw (ex-info message {:error error})))
+        ;; Another Worker's landing may have rebased this one's commits, which leaves its working copy stale.
+        _ (jj-shell workspace "workspace" "update-stale")
+        _ (when (seq (revs workspace (str "@ & ~empty() & (description(exact:\"\") | " wip-description ")")))
+            (refuse :in-progress "your working copy has uncommitted changes: commit them with a real description (jj commit -m), or discard them, before super-done!"))
+        {:keys [trunk tip] :as line} (trunk-tip workspace landed onto)
+        mine (str "(" tip "..@) ~ " trunk " ~ " placeholder)]
+    (when-let [w (seq (revs workspace (str "(" mine ") & " wip-description)))]
+      (refuse :wip (str "these commits still have the wip placeholder description: " (str/join "; " w)
+                        ". Describe them (jj describe -r <id> -m ...), then (super-done!) again.")))
+    ;; Commits under another workspace's working copy are that Worker's to land: jj rebases them along with these.
+    (when-let [s (seq (revs workspace (str "((" mine ")::) ~ ::working_copies() ~ " placeholder)))]
+      (refuse :off-stack (str "these commits build on yours but are not under your working copy, so they would not land: " (str/join "; " s)
+                              ". Put your working copy on top of them (jj new <id>, or jj edit <id> for the newest), then (super-done!) again.")))
+    (assoc line :mine mine
+           :commits (vec (remove str/blank? (str/split-lines (jj-out workspace "log" "--no-graph" "-r" mine "-T" "commit_id ++ \"\\n\"")))))))
+
 (defn land!
   "Rebase the revision of the Worker in WORKSPACE, the commits its workspace has
   that the line lacks, onto the tip of the line, so finished work forms one
@@ -185,37 +225,20 @@
   the rebase leaves conflicts in its commits, {:onto tip :conflicts revs :todo
   text}: the rebase stands and the Worker resolves them, so a repeat once they
   are resolved lands."
-  [{:keys [workspace landed onto thread]}]
-  (let [refuse (fn [error message] (throw (ex-info message {:error error})))]
-    (when (seq (revs workspace (str "@ & ~empty() & (description(exact:\"\") | " wip-description ")")))
-      (refuse :in-progress "your working copy has uncommitted changes: commit them with a real description (jj commit -m), or discard them, before super-done!"))
-    (let [[bookmark bookmark-rev] (trunk-bookmark workspace)
-          trunk (str "(::default@-" (when bookmark-rev (str " | ::" bookmark-rev)) (apply str (for [id landed] (str " | ::present(" id ")"))) ")")
-          line (str trunk " ~ " placeholder)
-          heads (if onto (revs workspace (str "exactly(" onto ", 1)")) (revs workspace (str "heads(" line ")")))
-          _ (when (not= 1 (count heads))
-              (refuse :unclear-tip (str "the line has " (count heads) " heads, so its tip is unclear: " (str/join "; " heads)
-                                        ". Ask the person which one your revision goes on, then (super-done! {:onto \"<commit id>\"}).")))
-          tip (first (str/split (first heads) #" "))
-          mine (str "(" tip "..@) ~ " trunk " ~ " placeholder)
-          _ (when-let [w (seq (revs workspace (str "(" mine ") & " wip-description)))]
-              (refuse :wip (str "these commits still have the wip placeholder description: " (str/join "; " w)
-                                ". Describe them (jj describe -r <id> -m ...), then (super-done!) again.")))
-          _ (when-let [s (seq (revs workspace (str "((" mine ")::) ~ ::@ ~ " placeholder)))]
-              (refuse :off-stack (str "these commits build on yours but are not under your working copy, so they would not land: " (str/join "; " s)
-                                      ". Put your working copy on top of them (jj new <id>, or jj edit <id> for the newest), then (super-done!) again.")))]
-      (if (empty? (revs workspace mine))
-        {:onto tip :landed nil}
-        (do (when thread (prefix! workspace mine thread))
-            (jj-out workspace "rebase" "-s" (str "roots(" mine ")") "-d" tip)
-            (if-let [c (seq (revs workspace (str "(" mine ") & conflicts()")))]
-              {:onto tip :conflicts (vec c)
-               :todo (str "Landing on " tip " left conflicts in " (str/join "; " c)
-                          ". Resolve them now in your workspace (edit the files, or jj resolve), squash the fix into the conflicted commit, then call (super-done!) again.")}
-              (let [head (jj-out workspace "log" "--no-graph" "-r" (str "heads(" mine ")") "-T" "change_id")]
-                (when (and bookmark (seq (revs workspace (str bookmark-rev " & ::" head))))
-                  (jj-out workspace "bookmark" "set" bookmark "-r" head))
-                {:onto tip :landed head})))))))
+  [{:keys [workspace thread] :as worker}]
+  (let [{:keys [tip mine commits bookmark bookmark-rev]} (unlanded worker)]
+    (if (empty? commits)
+      {:onto tip :landed nil}
+      (do (when thread (prefix! workspace mine thread))
+          (jj-out workspace "rebase" "-s" (str "roots(" mine ")") "-d" tip)
+          (if-let [c (seq (revs workspace (str "(" mine ") & conflicts()")))]
+            {:onto tip :conflicts (vec c)
+             :todo (str "Landing on " tip " left conflicts in " (str/join "; " c)
+                        ". Resolve them now in your workspace (edit the files, or jj resolve), squash the fix into the conflicted commit, then call (super-done!) again.")}
+            (let [head (jj-out workspace "log" "--no-graph" "-r" (str "heads(" mine ")") "-T" "change_id")]
+              (when (and bookmark (seq (revs workspace (str bookmark-rev " & ::" head))))
+                (jj-out workspace "bookmark" "set" bookmark "-r" head))
+              {:onto tip :landed head}))))))
 
 (defn- conflicts-onto?
   "Whether default@ of REPO, rebased onto TIP, would have conflicts. Tried on a

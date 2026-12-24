@@ -100,25 +100,6 @@
      :exit exit
      :tail (tail-text (str out "\n" err) 40 3500)}))
 
-(defn- trunk-info [workspace landed onto]
-  (let [revs (fn [revset]
-               (remove str/blank?
-                       (str/split-lines
-                        (ws/jj-out workspace "log" "--no-graph" "-r" revset
-                                   "-T" "commit_id.short() ++ \" \" ++ description.first_line() ++ \"\\n\""))))
-        bookmark (some #(let [r (str "bookmarks(exact:\"" % "\")")] (when (seq (revs r)) [% r])) ["main" "master"])
-        [bname brev] bookmark
-        placeholder "(empty() & (description(exact:\"\") | description(regex:\"^.T[0-9]+. wip[(]\")))"
-        trunk (str "(::default@-" (when brev (str " | ::" brev))
-                   (apply str (for [id landed] (str " | ::present(" id ")"))) ")")
-        line (str trunk " ~ " placeholder)
-        heads (if onto (revs (str "exactly(" onto ", 1)")) (revs (str "heads(" line ")")))
-        _ (when (not= 1 (count heads))
-            (throw (ex-info (str "the line has " (count heads) " heads, so its tip is unclear: " (str/join "; " heads))
-                            {:error :unclear-tip})))
-        tip (first (str/split (first heads) #" "))]
-    {:bookmark bname :bookmark-rev brev :trunk trunk :tip tip :placeholder placeholder}))
-
 (defn- item-landed
   "Current landed change IDs visible for IT, combining live :landed-fn (if any)
   with any IDs already landed earlier in this drain batch."
@@ -126,34 +107,13 @@
   (let [base (if-let [f (:landed-fn it)] (f) (:landed it))]
     (vec (distinct (concat base batch-landed)))))
 
-(defn- worker-commits
-  "Validate Worker workspace and return {:roots :head :empty?}, without moving trunk."
-  [{:keys [workspace landed onto thread] :as it} & [batch-landed]]
-  (let [{:keys [tip trunk placeholder] :as info} (trunk-info workspace (item-landed it batch-landed) onto)
-        revs (fn [revset]
-               (remove str/blank?
-                       (str/split-lines
-                        (ws/jj-out workspace "log" "--no-graph" "-r" revset
-                                   "-T" "change_id ++ \" \" ++ description.first_line() ++ \"\\n\""))))
-        wip-re "description(regex:\"^.T[0-9]+. wip[(]\")"]
-    (when (seq (revs (str "@ & ~empty() & (description(exact:\"\") | " wip-re ")")))
-      (throw (ex-info "your working copy has uncommitted changes: commit them with a real description (jj commit -m), or discard them, before super-done!"
-                      {:error :in-progress})))
-    (let [mine (str "(" tip "..@) ~ " trunk " ~ " placeholder)
-          mine-revs (vec (revs mine))]
-      (when-let [w (seq (revs (str "(" mine ") & " wip-re)))]
-        (throw (ex-info (str "these commits still have the wip placeholder description: " (str/join "; " w))
-                        {:error :wip})))
-      (when-let [s (seq (revs (str "((" mine ")::) ~ ::@ ~ " placeholder)))]
-        (throw (ex-info (str "these commits build on yours but are not under your working copy: " (str/join "; " s)
-                             ". Put your working copy on top of them (jj new <id>, or jj edit <id> for the newest), then (super-done!) again.")
-                        {:error :off-stack})))
-      (if (empty? mine-revs)
-        (assoc info :empty? true :mine mine)
-        (let [roots (ws/jj-out workspace "log" "--no-graph" "-r" (str "roots(" mine ")") "-T" "change_id ++ \"\\n\"")
-              head (ws/jj-out workspace "log" "--no-graph" "-r" (str "heads(" mine ")") "-T" "change_id")]
-          (assoc info :empty? false :mine mine :roots (remove str/blank? (str/split-lines roots))
-                 :head head :thread thread))))))
+(defn- unlanded
+  "ws/unlanded for IT, with no :commits once its landing is no longer wanted,
+  as when its Worker was cancelled, so the batch goes on without it."
+  [it batch-landed]
+  (if ((:wanted? it (constantly true)))
+    (ws/unlanded (assoc it :landed (item-landed it batch-landed)))
+    {:commits []}))
 
 (defn- resolve-dup-head
   "Resolve the topological head change_id of scratch duplicate change IDs DUPS
@@ -169,11 +129,17 @@
 
 (defn- certify-subset-once!
   "One certification attempt for SUBSET on current trunk. Always abandons all
-  scratch duplicates on conflict, error, or completion. Returns ::trunk-moved
-  when trunk changed while MERGE-CHECK ran, otherwise {:ok? ...}."
+  scratch duplicates on conflict, error, or completion. Returns ::outdated
+  when trunk or what the Workers have to land changed while MERGE-CHECK ran, so
+  it certified something else, otherwise {:ok? ...}."
   [super-dir repo merge-check land-lock batch-landed subset]
   (let [first-it (first subset)
-        {:keys [tip]} (trunk-info (:workspace first-it) (item-landed first-it @batch-landed) (:onto first-it))
+        tip-now #(:tip (ws/trunk-tip (:workspace first-it) (item-landed first-it @batch-landed) (:onto first-it)))
+        ;; Read anew before landing, since the Workers are not blocked while the check runs.
+        todo-now (fn [] (mapv #(unlanded % @batch-landed) subset))
+        ;; Before the tip, since it refreshes a workspace another landing left stale.
+        todo (todo-now)
+        tip (tip-now)
         train-ws (ensure-train-workspace! super-dir repo tip)
         created-dups (atom [])
         abandon-dups! (fn []
@@ -188,11 +154,10 @@
       ;; never corrupt Worker workspaces or trunk, and ALL created dups are tracked
       ;; for unconditional cleanup in `finally`.
       (let [{:keys [cur-tip conflicts error]}
-            (loop [xs subset cur-tip tip]
-              (if-let [it (first xs)]
-                (let [workspace (:workspace it)
-                      {mine :mine wc-empty? :empty?} (worker-commits it @batch-landed)]
-                  (if wc-empty?
+            (loop [xs (map vector subset todo) cur-tip tip]
+              (if-let [[it {:keys [mine commits]}] (first xs)]
+                (let [workspace (:workspace it)]
+                  (if (empty? commits)
                     (recur (rest xs) cur-tip)
                     (let [{:keys [exit out err]} (ws/jj-shell workspace "duplicate" mine "--onto" cur-tip)
                           dups (mapv second (re-seq #"(?m)^Duplicated \S+ as (\S+)" (str err)))]
@@ -240,24 +205,26 @@
               (abandon-dups!)
               (if (:ok? chk)
                 (locking land-lock
-                  (let [cur-landed (item-landed first-it @batch-landed)
-                        cur-tip-now (:tip (trunk-info (:workspace first-it) cur-landed (:onto first-it)))]
-                    (if (not= cur-tip-now tip)
-                      ::trunk-moved
-                      (loop [xs subset acc {} extra-landed cur-landed]
+                  (if (not= [(map :commits todo) tip] [(map :commits (todo-now)) (tip-now)])
+                      ::outdated
+                      (loop [xs (for [[it {:keys [commits]}] (map vector subset todo) :when (seq commits)] it)
+                             acc (into {} (for [it subset] [(:id it) {:onto tip :landed nil}]))
+                             extra-landed (item-landed first-it @batch-landed)]
                         (if-let [it (first xs)]
-                          (let [r (ws/land! {:workspace (:workspace it)
-                                             :onto (:onto it)
-                                             :thread (:thread it)
-                                             :landed extra-landed})]
-                            (if (:conflicts r)
+                          (let [r (try (ws/land! {:workspace (:workspace it)
+                                                  :onto (:onto it)
+                                                  :thread (:thread it)
+                                                  :landed extra-landed})
+                                       ;; Kept to this item: failing the batch would lose what landed before it.
+                                       (catch Exception e {:error (or (:error (ex-data e)) :failed) :message (ex-message e)}))]
+                            (if (or (:conflicts r) (:error r))
                               (recur (rest xs) (assoc acc (:id it) r) extra-landed)
                               (do
                                 (when-let [lid (:landed r)]
                                   (swap! batch-landed conj lid))
                                 (recur (rest xs) (assoc acc (:id it) r)
                                        (cond-> extra-landed (:landed r) (conj (:landed r)))))))
-                          {:ok? true :results acc})))))
+                          {:ok? true :results acc}))))
                 (assoc chk :ok? false))))))
       (finally
         (abandon-dups!)))))
@@ -266,15 +233,16 @@
   "Rebase SUBSET of ready Worker requests onto trunk inside a train workspace,
   run MERGE-CHECK once on the combined tip, and advance trunk under LAND-LOCK
   only when the check passes and trunk still equals the certified base tip.
-  Re-certifies automatically if trunk moved while MERGE-CHECK ran."
+  Re-certifies automatically if trunk or the Workers' commits changed while
+  MERGE-CHECK ran."
   [super-dir repo merge-check land-lock batch-landed subset]
   (let [max-retries 3]
     (loop [attempt 0]
       (let [res (certify-subset-once! super-dir repo merge-check land-lock batch-landed subset)]
-        (if (= ::trunk-moved res)
+        (if (= ::outdated res)
           (if (< attempt max-retries)
             (recur (inc attempt))
-            {:ok? false :exit 1 :tail "trunk moved repeatedly while merge-check ran; retry (super-done!)"})
+            {:ok? false :exit 1 :tail "trunk or the Workers' commits changed repeatedly while merge-check ran; retry (super-done!)"})
           res)))))
 
 (defonce ^:private repo-trains (atom {}))
@@ -308,14 +276,16 @@
             (doseq [{:keys [id reply]} batch]
               (cond
                 (contains? landed id)
-                (deliver reply {:ok (get landed id)})
+                (let [r (get landed id)]
+                  (deliver reply (if (:error r) r {:ok r})))
 
                 (contains? failed id)
                 (let [f (get failed id)]
                   (if-let [c (:conflicts f)]
                     (deliver reply {:ok {:onto (:onto c) :conflicts (:revs c)
-                                         :todo (str "Merge train rebase onto " (:onto c) " left conflicts in "
-                                                    (str/join "; " (:revs c)) ". Resolve conflicts and call (super-done!) again.")}})
+                                         :todo (str "Your commits conflict with " (:onto c) ", the tip of the line: " (str/join "; " (:revs c))
+                                                    ". In your workspace run jj rebase -b @ -d " (:onto c)
+                                                    ", resolve the conflicts, then call (super-done!) again.")}})
                     (deliver reply {:error :merge-check-failed
                                     :message (str "Tier 2 merge-check (`" merge-check "`) failed with exit " (:exit f)
                                                   ". Fix the failure and call (super-done!) again.\n" (:tail f))
@@ -332,17 +302,18 @@
 (defn enqueue-and-land!
   "Enqueue a Worker landing onto REPO's Merge Train, coalescing concurrent
   arrivals into a single Tier 2 MERGE-CHECK run (with automatic bisection on
-  failure). Blocks the calling `finish*` request until its batch certifies."
-  [{:keys [super-dir repo workspace landed landed-fn onto thread merge-check land-lock coalesce-ms]
-    :or {coalesce-ms 250}}]
+  failure). Blocks until its batch certifies. WANTED?, when given, says
+  whether the landing should still happen; one it no longer holds for lands nothing."
+  [{:keys [super-dir repo workspace landed landed-fn onto thread merge-check land-lock coalesce-ms wanted?]
+    :or {coalesce-ms 250 wanted? (constantly true)}}]
   ;; Fast-fail uncommitted/wip/off-stack errors before touching the train queue.
-  (let [info (worker-commits {:workspace workspace :landed landed :landed-fn landed-fn :onto onto :thread thread})]
-    (if (:empty? info)
+  (let [info (unlanded {:workspace workspace :landed landed :landed-fn landed-fn :onto onto :wanted? wanted?} [])]
+    (if (empty? (:commits info))
       {:onto (:tip info) :landed nil}
       (let [train (train-for repo)
             reply (promise)
             item {:id (str (random-uuid)) :workspace workspace :landed landed :landed-fn landed-fn
-                  :onto onto :thread thread :land-lock land-lock :reply reply}
+                  :onto onto :thread thread :land-lock land-lock :wanted? wanted? :reply reply}
             start-drainer? (locking (:lock train)
                              (swap! (:pending train) conj item)
                              (when-not @(:running? train)

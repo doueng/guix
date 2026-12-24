@@ -14,7 +14,7 @@
 (def ^:private grants
   {:router #{:thread! :start-worker! :steer! :cancel! :note! :milestone! :pause-ended! :file-followup! :triage-followups!}
    :worker #{:ask! :note! :milestone! :answered! :finish-worker! :file-followup!}
-   :controller #{:promote-worker! :resume! :issue-token! :register-router! :outbox-sent! :outbox-acked! :outbox-dropped! :worker-running! :worker-prepared! :job-exited! :health! :machine-observed! :finish-worker! :cancel-delivered! :effect-done! :timer-fired! :limit-hit! :pause-ended! :compact!}})
+   :controller #{:promote-worker! :resume! :issue-token! :register-router! :outbox-sent! :outbox-acked! :outbox-dropped! :worker-running! :worker-prepared! :job-exited! :health! :machine-observed! :finish-worker! :landing-ended! :cancel-delivered! :effect-done! :timer-fired! :limit-hit! :pause-ended! :compact!}})
 
 (def default-policy
   "What policy.edn says when it is absent: how long a live Worker may leave a
@@ -538,36 +538,98 @@
   passed, so the checks and review would be advisory (f58)."
   #{:active :blocked})
 
+(defn- override-option?
+  "Whether picking OPTION lets the Worker land past its wf gate. Its label
+  decides, not a flag beside it, since the label is what the person agrees to."
+  [option]
+  (boolean (re-find #"(?i)^\s*land with override\b" (str (:label option)))))
+
+(defn override-approval
+  "The id of the ask on which the person let WORKER land past its wf gate, or
+  nil. Only their newest reply to WORKER's asks that offered an override
+  counts, so a later no takes an earlier yes back."
+  [state worker]
+  (let [offers (into {} (filter (fn [[_ a]] (and (= worker (:worker a)) (some override-option? (:options a))))) (:asks state))
+        {:keys [picks answers dismiss]} (->> (vals (:replies state))
+                                             (filter #(some offers (concat (keys (:picks %)) (keys (:answers %)) (:dismiss %))))
+                                             (sort-by :seq) last)
+        yes? (fn [[ask option]]
+               ;; Two options may share an id, and the person saw only one of their labels.
+               (every? override-option? (filter #(= option (:id %)) (:options (offers ask)))))]
+    (when-let [picked (seq (filter (comp offers key) picks))]
+      (when (and (every? yes? picked) (not-any? offers (concat (keys answers) dismiss)))
+        (key (first picked))))))
+
 (defn landing-gate!
   "Refuse a :done finish by PRINCIPAL with ARGS while :wf-status, the status of
   the Worker's wf run, is unfinished-wf. A run that is done or abandoned, or a
   Worker without one, lands. The person or the controller may land anyway with
-  an :override that says why; a Worker may not override its own gate."
-  [principal {:keys [state-after wf-run wf-status override]}]
+  an :override that says why; a Worker may not override its own gate, but lands
+  past it with APPROVED, its override-approval. Returns why the gate was passed
+  over, or nil when it was not."
+  [principal {:keys [state-after wf-run wf-status override]} approved]
   (let [by-worker? (and (vector? principal) (= :worker (first principal)))]
     (when (and by-worker? (some? override))
       (refuse :forbidden :field :override :message "only the person overrides a Worker's wf gate"))
-    (when (and (= :done (keyword state-after)) (unfinished-wf wf-status) (str/blank? override))
-      (refuse :wf-unfinished :wf-run wf-run :status wf-status
-              :message (str "wf run " wf-run " is " (name wf-status) ": pass its gates (wf status, wf attest) before super-done!, "
-                            "or ask the person, who may land anyway with :override and a reason")))))
+    (if-not (and (= :done (keyword state-after)) (unfinished-wf wf-status))
+      (some->> override (str "wf gate overridden: "))
+      (cond (not (str/blank? override)) (str "wf gate overridden: " override)
+            approved (str "wf gate overridden: the person picked it on " approved)
+            :else (refuse :wf-unfinished :wf-run wf-run :status wf-status
+                          :message (str "wf run " wf-run " is " (name wf-status) ": pass its gates (wf status, wf attest) before super-done!, "
+                                        "or ask the person: when they pick an option labelled \"Land with override\", super-done! lands past them"))))))
 
-(declare check-worker-filings!)
+(declare check-worker-filings! filings)
 
-(defmethod decide* :finish-worker! [state {{:keys [worker state-after reason landed followups] :as args} :args :keys [principal]}]
+(defn landing-queued
+  "What a finish returns while Worker WORKER's landing waits for its merge check."
+  [worker]
+  {:landing :queued :worker worker
+   :todo "The merge train lands your commits once its check passes, which finishes you. End your turn and leave the workspace as it is: a conflict or a failed check comes back as mail, and only then call (super-done!) again."})
+
+(defn landing?
+  "Whether the landing of WORKER queued by event SEQ is still wanted: it has not
+  ended, and neither has the Worker been cancelled or finished otherwise."
+  [state worker seq]
+  (and (some? seq) (= seq (get-in state [:workers worker :landing :seq]))))
+
+(defmethod decide* :finish-worker! [state {{:keys [worker state-after reason landed followups onto queue?] :as args} :args :keys [principal]}]
   (let [w (or (get-in state [:workers worker]) (refuse :no-such-worker :worker worker))
         by-worker? (and (vector? principal) (= :worker (first principal)))]
     (when (= :cancelling (:state w)) (refuse :cancelling :worker worker))
     (when-not (#{:done :failed} state-after) (refuse :invalid :field :state-after))
     (when (#{:done :failed :cancelled} (:state w)) (refuse :already-finished :worker worker))
-    (landing-gate! principal (assoc args :wf-run (:wf-run w)))
-    (let [checked (finish-followups! principal args)
+    (let [overridden (landing-gate! principal (assoc args :wf-run (:wf-run w)) (override-approval state worker))
+          reason (or reason overridden)
+          checked (finish-followups! principal args)
           _ (when by-worker? (check-worker-filings! state worker checked))
-          filed (when by-worker? (filings state (:thread w) worker followups))]
-      {:events (conj (vec filed)
-                     (finished w (cond-> {:state state-after :reason (or reason (some->> args :override (str "wf gate overridden: ")))}
-                                   (and landed (= :done state-after)) (assoc :landed landed))))
-       :result worker})))
+          followups (when by-worker? (vec followups))]
+      (cond (not queue?)
+            {:events (conj (filings state (:thread w) worker followups)
+                           (finished w (cond-> {:state state-after :reason reason}
+                                         (and landed (= :done state-after)) (assoc :landed landed))))
+             :result worker}
+
+            (:landing w) {:events [] :result (landing-queued worker)}
+
+            :else
+            {:events [{:kind :landing-queued :thread (:thread w)
+                       :data {:id worker :onto onto :reason reason :followups followups}}]
+             :result (landing-queued worker)}))))
+
+(defmethod decide* :landing-ended! [state {{:keys [worker seq landed failed]} :args}]
+  (let [w (get-in state [:workers worker])
+        {:keys [reason followups]} (:landing w)]
+    {:events (cond (not (landing? state worker seq)) []
+                   failed [{:kind :landing-failed :thread (:thread w)
+                            :data (cond-> {:id worker :reason failed}
+                                    (:conversation w)
+                                    (assoc :outbox (next-id state :outbox "o") :conversation (:conversation w)
+                                           :text (str "[Not landed] " failed)))}]
+                   ;; Its gates passed when it was queued. Refusing here would leave work on the line whose Worker still runs.
+                   :else (conj (filings state (:thread w) worker followups)
+                               (finished w (cond-> {:state :done :reason reason} landed (assoc :landed landed)))))
+     :result worker}))
 
 (defmethod decide* :cancel! [state {{:keys [reason for] :as args} :args :keys [principal]}]
   (let [thread (target-thread state args)
@@ -1424,7 +1486,7 @@
   (let [t (get-in state [:threads thread])
         w (get-in state [:workers id])]
     (-> state
-        (update-in [:workers id] #(cond-> (dissoc (assoc % :state outcome :reason reason) :paused) landed (assoc :landed landed) (not-empty owes) (assoc :owes owes)))
+        (update-in [:workers id] #(cond-> (dissoc (assoc % :state outcome :reason reason) :paused :landing) landed (assoc :landed landed) (not-empty owes) (assoc :owes owes)))
         (update :tokens #(into {} (map (fn [[h t]] [h (cond-> t (= [:worker id] (:principal t)) (assoc :revoked true))]) %)))
         (update :asks #(into {} (map (fn [[aid a]] [aid (cond-> a (and (= id (:worker a)) (= :open (:state a))) (assoc :state :superseded))]) %)))
         (update :replies update-vals #(cond-> % (and (= id (:worker %)) (= :sent (:state %))) (assoc :state :closed)))
@@ -1438,8 +1500,17 @@
               (assoc-in [:threads thread :milestone-seq] seq)
               (assoc-in [:threads thread :summary] (finish-line t w id outcome reason landed)))))))
 
+(defmethod fold* :landing-queued [state {{:keys [id] :as landing} :data :keys [seq]}]
+  (assoc-in state [:workers id :landing] (-> landing (dissoc :id) (assoc :seq seq))))
+
+(defmethod fold* :landing-failed [state {{:keys [id outbox conversation text]} :data :keys [thread]}]
+  (cond-> (update-in state [:workers id] dissoc :landing)
+    outbox (-> (bump :outbox)
+               (assoc-in [:outbox outbox] {:id outbox :thread thread :reply nil :conversation conversation :text text
+                                           :state :pending :message nil}))))
+
 (defmethod fold* :cancel-requested [state {{:keys [id reason outbox conversation text]} :data :keys [thread]}]
-  (cond-> (update-in state [:workers id] assoc :state :cancelling :cancel-reason reason)
+  (cond-> (update-in state [:workers id] #(-> % (assoc :state :cancelling :cancel-reason reason) (dissoc :landing)))
     outbox (-> (bump :outbox)
                (assoc-in [:outbox outbox] {:id outbox :thread thread :reply nil :conversation conversation :text text
                                            :state :pending :message nil :delivery :cancel}))))
