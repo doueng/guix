@@ -491,10 +491,40 @@
                  (show-badge! inbox))))
       (.catch #(failed! :inbox-error %))))
 
+(defn- vents-path
+  "What the page asks of /api/vents: the list while the Vents filter shows it,
+  else only how many are open."
+  [{:keys [closed-vents?] f :filter}]
+  (str "/api/vents?status=" (if closed-vents? "all" "open") "&limit=" (if (= "vents" f) 200 0)))
+
+(defn- sync-vents! []
+  (let [path (vents-path @state)]
+    (-> (request path {})
+        (.then (fn [r]
+                 ;; An answer to what the page showed before must not replace the list it shows now.
+                 (when (= path (vents-path @state))
+                   (swap! state assoc :vents r :vents-error nil))))
+        (.catch #(failed! :vents-error %)))))
+
+(defn- post-vent!
+  "Close, reopen or promote vent ID: VERB is close or followup."
+  [id verb body]
+  (swap! state update :busy-super conj id)
+  (-> (request (str "/api/vents/" id "/" verb)
+               {:method "POST" :headers {"Content-Type" "application/json"}
+                :body (js/JSON.stringify (clj->js body))})
+      (.then (fn [_]
+               (swap! drafts dissoc [:vent-note id])
+               (swap! state (fn [s] (cond-> s (= id (:vent-open s)) (dissoc :vent-open))))
+               (sync-vents!)))
+      (.catch (fn [e] (swap! state assoc :vents-error (.-message e))))
+      (.finally (fn [] (swap! state update :busy-super disj id)))))
+
 (defn- sync-super!
-  "Refetch the list and the open thread."
+  "Refetch the list, the vents and the open thread."
   []
   (sync-inbox!)
+  (sync-vents!)
   (when-let [id (open-thread @state)] (sync-thread! id)))
 
 (defonce soon (atom nil))
@@ -699,9 +729,67 @@
      (batch-bar s items true)
      (for [it items] (followup-item s it))]))
 
+(defn- vent-view
+  "A vent with what can be done about it. Its text folds to a few lines; a tap
+  opens it."
+  [{:keys [busy-super vent-open]} {:keys [id at from thread text status note by of closed-at kind area count sightings followup]}]
+  (let [busy (contains? busy-super id)
+        open? (= "open" status)
+        times (or count (if (sequential? sightings) (clojure.core/count sightings) sightings))
+        draft [:vent-note id]]
+    [:div.vent {:replicant/key id}
+     [:div.vh [:span.id id]
+      (for [[k v] [["kind" kind] ["area" area]] :when v] [:span.vtag {:replicant/key k} v])
+      (when (and (number? times) (< 1 times)) [:span.vtag (str "×" times)])
+      [:span.age {:title at} (age-text at)]]
+     [:details [:summary [:span.vt text]]]
+     (when note [:p.vn note])
+     [:div.fm (.toLocaleDateString (js/Date. at)) " · " from
+      (when thread (list " · " [:a {:href (str "#" thread) :on {:click (fn [e] (.preventDefault e) (go! (str "#" thread)))}} thread]))
+      (when-not open? (str " · " (case status "wontfix" "dismissed" "duplicate" (str "duplicate of " of) status)
+                           (when by (str " by " by)) (when closed-at (str ", " (age-text closed-at)))))
+      (when followup (str " · " (:id followup) " " (:state followup)))]
+     [:div.acts
+      (if open?
+        (list
+         (when-not (#{"proposed" "deferred"} (:state followup))
+           [:button {:type "button" :replicant/key "promote" :disabled busy :on {:click #(post-vent! id "followup" {})}} "Promote to follow-up"])
+         [:button {:type "button" :replicant/key "dismiss" :disabled busy :class (when (= id vent-open) "on") :aria-expanded (str (= id vent-open))
+                   :on {:click #(swap! state update :vent-open (fn [o] (when-not (= id o) id)))}} "Dismiss"])
+        ;; A status record replaces the last one, so a kept note is sent again.
+        [:button {:type "button" :replicant/key "reopen" :disabled busy :on {:click #(post-vent! id "close" {:status "open" :note note})}} "Reopen"])]
+     (when (and open? (= id vent-open))
+       [:form.own {:on {:submit (fn [e] (.preventDefault e)
+                                  (post-vent! id "close" {:status "wontfix" :note (str/trim (get @drafts draft (or note "")))}))}}
+        [:input.txt {:placeholder "Why (optional)" :aria-label (str "Why " id " is dismissed") :enterkeyhint "send"
+                     :replicant/on-mount (fn [{:replicant/keys [node]}]
+                                           (set! (.-value node) (get @drafts draft (or note "")))
+                                           (.focus node))
+                     :on {:input (fn [e] (swap! drafts assoc draft (.. e -target -value)))}}]
+        [:button.send {:type "submit" :disabled busy} "Dismiss"]])]))
+
+(def ^:private closed-vents-shown 20)
+
+(defn- vents-view
+  "The harness problems Workers reported: the open ones, then, on request, the
+  last closed."
+  [{:keys [closed-vents? vents-error] {:keys [vents]} :vents :as s}]
+  (let [{open true closed false} (group-by #(= "open" (:status %)) vents)]
+    [:div.vents {:replicant/key "vents"}
+     (when vents-error [:p.conflict {:role "alert"} vents-error])
+     (cond (nil? vents) (when-not vents-error [:p.empty "Loading"])
+           (and (empty? open) (not closed-vents?)) [:p.empty "No open vents"])
+     ;; Each list in its own node: Replicant fails to move a reopened vent past the button between them.
+     [:div {:replicant/key "open"} (for [v open] (vent-view s v))]
+     [:button.vmore {:type "button" :replicant/key "more" :aria-expanded (str (boolean closed-vents?))
+                     :on {:click #(do (swap! state update :closed-vents? not) (sync-vents!))}}
+      (if closed-vents? "Hide closed" "Show recently closed")]
+     [:div {:replicant/key "closed"} (when closed-vents? (for [v (take closed-vents-shown closed)] (vent-view s v)))]]))
+
 (defn- filter! [f]
   (.setItem js/localStorage "inbox-filter" f)
-  (swap! state assoc :filter f))
+  (swap! state #(-> % (assoc :filter f) (dissoc :vent-open)))
+  (when (= "vents" f) (sync-vents!)))
 
 (defn- chip [current f label]
   [:button.chip {:type "button" :class (when (= f current) "on") :on {:click #(filter! f)}} label])
@@ -748,7 +836,7 @@
   [{:keys [inbox] :as s}]
   (let [sections (:sections inbox)]
     (case (:filter s "all")
-      ("you" "backlog") []
+      ("you" "backlog" "vents") []
       "archived" (filter #(= "archived" (:section %)) sections)
       (remove #(or (= "archived" (:section %)) (needs-you (:section %))) sections))))
 
@@ -833,13 +921,17 @@
       (for [{:keys [view label]} places]
         [:a.link (merge {:replicant/key label} (place-link view)) label])
       (live-view live)]
-     [:div.chips (chip f "all" "All") (chip f "you" "Needs you") (chip f "backlog" "Backlog") (chip f "archived" "Archived")]
+     [:div.chips (chip f "all" "All") (chip f "you" "Needs you") (chip f "backlog" "Backlog") (chip f "archived" "Archived")
+      (let [n (get-in s [:vents :open] 0)]
+        ;; Its own filter stays while it shows, or closing the last vent would leave no chip lit.
+        (when (or (pos? n) (= f "vents")) (chip f "vents" (if (pos? n) (list "Vents " [:span.vcount n]) "Vents"))))]
      (when-let [l (get-in inbox [:router :line])] [:p.paused l])
      (cond inbox-error [:p.empty inbox-error]
            (nil? inbox) [:p.empty "Loading"]
            (and (= f "backlog") (empty? backlog)) [:p.empty "Nothing in backlog"]
-           (and (not= f "backlog") (empty? shown) (empty? items)) [:p.empty (if (= f "you") "Nothing needs you" "No threads")])
+           (and (not (#{"backlog" "vents"} f)) (empty? shown) (empty? items)) [:p.empty (if (= f "you") "Nothing needs you" "No threads")])
      (when (= f "backlog") (backlog-view s backlog))
+     (when (= f "vents") (vents-view s))
      (when (#{"all" "you"} f) (needs-you-view s items selected))
      (for [{:keys [section threads]} shown]
        [:div {:replicant/key section}

@@ -14,7 +14,11 @@
             [varv.web.markdown :as md]
             [cheshire.core :as json]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is testing use-fixtures]]))
+            [clojure.test :refer [deftest is testing use-fixtures]]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]
+            [varv.props :as props]
+            [varv.super.vents :as vents]))
 
 (use-fixtures :once hermetic/fixture)
 
@@ -322,15 +326,16 @@
 
 (defn- start-super
   "A controller in a temporary directory whose launch makes plain directories
-  and keeps the open! spec instead of opening Emacs."
-  []
+  and keeps the open! spec instead of opening Emacs. OPTS go to start!."
+  [& {:as opts}]
   (let [dir (str (fs/create-temp-dir {:prefix "varv-web-super"}))
         conversations (str (fs/create-temp-dir {:prefix "varv-web-super-conv"}))
         opened (atom nil)]
-    (assoc (varv.super/start! {:dir dir :conversations conversations :scan-ms 10
-                               :launch {:workspace! (fn [_ w] (str (fs/create-dirs (fs/path dir "ws" (:thread w)))))
-                                        :open! (fn [spec] (reset! opened spec) "buf")
-                                        :retire! (constantly nil) :release! (constantly nil)}})
+    (assoc (varv.super/start! (merge {:dir dir :conversations conversations :scan-ms 10
+                                      :launch {:workspace! (fn [_ w] (str (fs/create-dirs (fs/path dir "ws" (:thread w)))))
+                                               :open! (fn [spec] (reset! opened spec) "buf")
+                                               :retire! (constantly nil) :release! (constantly nil)}}
+                                     opts))
            ::opened opened)))
 
 (defn- run-worker
@@ -551,3 +556,201 @@
       (let [[_ body] (get-json s "/api/super/threads")]
         (is (empty? (:backlog body)))
         (is (empty? (filter #(= "followup" (:kind %)) (:needs-you body))))))))
+
+;; The person triages vents from the page. The promise: the page lists
+;; what the log holds, each close, reopen and promotion does what it says once,
+;; a refused one changes nothing, and a promoted vent binds whoever fixes it.
+
+(def ^:private gen-vent
+  "A line of vents.jsonl, without an id, as old entries are."
+  (gen/let [text (gen/frequency [[4 (gen/elements ["slot held" "wf attest hung\non its check" "å 文档 🚀 fails" "SGTG v2 and v1.2 render blank" "\"quoted\" \\ path"])]
+                                 [1 (gen/fmap #(apply str (repeat % "harness ")) (gen/elements [14 15 16 100]))]
+                                 [1 (gen/fmap #(apply str (repeat % "x")) (gen/elements [119 120 121 160 161]))]])
+            thread (gen/elements ["T1" "T1" nil])
+            more (gen/elements [{} {} {:kind "flake" :area "wf" :count 3} {:sightings 2}])]
+    (cond-> (merge {:at "2026-12-20T10:00:00Z" :from "W7" :text text} more) thread (assoc :thread thread))))
+
+(def ^:private gen-triage
+  "A run of steps over vents 1 to 7, of which some may not exist. Each case
+  draws its own weights, so some mostly close and some mostly promote."
+  (let [n (gen/choose 1 7)
+        note (gen/elements [nil "" "not ours" "  spaced  "])
+        close (gen/let [i n status (gen/elements ["wontfix" "wontfix" "addressed" "duplicate" "open" "gone" nil])
+                        by (gen/elements [nil "" "skill obs"]) of (gen/one-of [(gen/return nil) (gen/fmap #(str "v" %) n)]) note note]
+                [[:close i {:status status :by by :of of :note note}]])
+        steps [(gen/fmap (fn [v] [[:report v]]) gen-vent)
+               close
+               (gen/fmap (fn [i] [[:close i {:status "wontfix"}] [:promote i] [:close i {:status "open" :note "again"}]]) n)
+               (gen/fmap (fn [i] [[:promote i]]) n)
+               (gen/let [i n to (gen/elements ["dismiss" "defer"])] [[:promote i] [:triage i to] [:promote i]])
+               (gen/let [i n worked (gen/elements [[] [[:worker]]])] (into worked [[:promote i] [:triage i "accept"] [:promote i]]))
+               (gen/fmap (fn [i] [[:foreign i]]) n)
+               (gen/fmap (fn [k] [[:limit k]]) (gen/choose 0 4))]]
+    (gen/let [start (gen/vector gen-vent 0 5)
+              ;; Once T1 has had a Worker it always has, so accepts before that need a place of their own.
+              early (gen/elements [[] [] [[:promote 1] [:triage 1 "accept"]]])
+              weights (gen/vector (gen/choose 1 8) (count steps))
+              size (gen/frequency [[3 (gen/choose 1 6)] [2 (gen/choose 7 20)]])
+              runs (gen/vector (gen/frequency (mapv vector weights steps)) size)]
+      (into (into (mapv (fn [v] [:report v]) start) early) cat runs))))
+
+(defn- triage-step
+  "The model: STATE is {:vents [...] :clock n :next-followup n :worked? bool},
+  the last for T1 having had a Worker, a vent
+  {:line :status :note :by :of :closed :followup}. Returns [state' answer],
+  the HTTP status the step must get."
+  [{:keys [vents clock next-followup] :as state} [op a b]]
+  (let [i (when (number? a) (dec a))
+        v (when i (get vents i))
+        blank? #(str/blank? (str %))]
+    (case op
+      :report [(update state :vents conj {:line a :status "open"}) nil]
+      :limit [state nil]
+      :worker [(assoc state :worked? true) nil]
+      :foreign [state 403]
+      :close (let [{:keys [status by of note]} b
+                   ok? (and v (case status
+                                ("wontfix" "open") true
+                                "addressed" (not (blank? by))
+                                "duplicate" (and of (not= of (str "v" a)) (<= (parse-long (subs of 1)) (count vents)))
+                                false))]
+               (if ok?
+                 [(-> (assoc state :clock (inc clock))
+                      (assoc-in [:vents i] (cond-> {:line (:line v) :status status :closed clock :followup (:followup v)}
+                                             (not (blank? note)) (assoc :note (str/trim note))
+                                             (not (blank? by)) (assoc :by by)
+                                             (= "duplicate" status) (assoc :of of))))
+                  200]
+                 [state 400]))
+      :promote (cond (nil? v) [state 404]
+                     (not= "open" (:status v)) [state 409]
+                     (#{"proposed" "deferred"} (:state (:followup v))) [state 202]
+                     :else [(-> (update state :next-followup inc)
+                                (assoc-in [:vents i :followup] {:id (str "f" next-followup) :state "proposed"}))
+                            202])
+      :triage (if (#{"proposed" "deferred"} (:state (:followup v)))
+                [(assoc-in state [:vents i :followup :state] ({"dismiss" "dismissed" "defer" "deferred" "accept" "accepted"} b)) 202]
+                [state nil]))))
+
+(defn- listed
+  "The vents the page must be given for MODEL's, by id, in order."
+  [vents status]
+  (let [vs (map-indexed (fn [i v] (assoc v :id (str "v" (inc i)) :i i)) vents)
+        open (sort-by (comp - :i) (filter #(= "open" (:status %)) vs))
+        closed (sort-by (comp - :closed) (remove #(= "open" (:status %)) vs))]
+    (for [{:keys [line id] :as v} (if (= "all" status) (concat open closed) open)]
+      (merge line {:id id} (into {} (filter val) (select-keys v [:status :note :by :of :followup]))))))
+
+(defn- triage-reached
+  "The risky states STEP visited, going from MODEL to MODEL' with answer WANT."
+  [model [op a b] model' want]
+  (let [before (when (number? a) (get-in model [:vents (dec a)]))
+        open? (= "open" (:status before))
+        closes (and (= :close op) (= 200 want))
+        promoted (when (and (= :promote op) (= 202 want)) (get-in model' [:vents (dec a) :followup]))
+        accepted (and (= :triage op) (= "accept" b) (= 202 want))]
+    (set (for [[label hit]
+               {:closed (and closes (not= "open" (:status b)))
+                :reopened (and closes (= "open" (:status b)) (not open?))
+                :close-refused (and (= :close op) (= 400 want) before)
+                :closed-vent-not-promoted (= 409 want)
+                :promoted-again-is-the-same (and promoted (= (:id promoted) (get-in before [:followup :id])))
+                :promoted-anew-after-a-dismissal (and promoted (= "dismissed" (get-in before [:followup :state])))
+                :promoted-anew-after-an-accept (and promoted (= "accepted" (get-in before [:followup :state])))
+                :accepted-where-its-thread-worked (and accepted (:worked? model) (:thread (:line before)))
+                :accepted-from-a-thread-without-a-worker (and accepted (not (:worked? model)) (:thread (:line before)))
+                :accepted-without-a-thread (and accepted (nil? (:thread (:line before))))
+                :promoted-without-a-thread (and promoted (nil? (:thread (:line before))))
+                :foreign-refused-on-an-open-vent (and (= :foreign op) open?)
+                :limit-cuts (and (= :limit op) (< a (count (filter #(= "open" (:status %)) (:vents model')))))}
+               :when hit]
+           label))))
+
+(defn- triage-problems
+  "What broke when STEPS ran over HTTP against a fresh controller."
+  [steps]
+  (let [[harness elsewhere] (repeatedly 2 #(str (fs/create-temp-dir {:prefix "varv-web-repo"})))
+        c (start-super :policy {:workers 1 :projects {"varv" {:repo harness :check "true"}}})
+        dir (:dir c)
+        s (assoc (site) :app (web/handler (:conversations c) (constantly "owner@example.com") dir))
+        send! (fn [[op a b] model]
+                (case op
+                  :worker (when-not (:worked? model)
+                            (varv.super.client/call! dir {:command :start-worker! :args {:thread "T1" :workflow :investigation :brief "look" :repo elsewhere}})
+                            nil)
+                  :report (do (spit (vents/log-file dir) (str (json/generate-string a) "\n") :append true) nil)
+                  :limit nil
+                  :foreign (post-super s (str "/api/vents/v" a (if (odd? a) "/close" "/followup")) {:status "wontfix"} {})
+                  :close (post-super s (str "/api/vents/v" a "/close") b from-page)
+                  :promote (post-super s (str "/api/vents/v" a "/followup") {} from-page)
+                  :triage (when-let [f (get-in model [:vents (dec a) :followup])]
+                            (when (#{"proposed" "deferred"} (:state f))
+                              (post-super s (str "/api/super/followups/" (:id f) "/" b)
+                                          {:id (str (random-uuid)) :until "2999-01-01"} from-page)))))
+        look (fn [query] (let [[status body] (get-json s "/api/vents" query)]
+                           [status (:open body) (mapv #(dissoc % :closed-at) (:vents body))]))]
+    (try
+      (varv.super.client/call! dir {:command :thread! :args {:title "where vents come from"}})
+      (loop [model {:vents [] :clock 0 :next-followup 1} [step & more] steps]
+        (if-not step
+          []
+          (let [[{:keys [vents] :as model'} want] (triage-step model step)
+                [status body] (send! step model)
+                [op a b] step
+                before (when (number? a) (get-in model [:vents (dec a)]))
+                followup (when (and (= :promote op) (= 202 want)) (get-in vents [(dec a) :followup]))
+                n (count (filter #(= "open" (:status %)) vents))
+                started (when (= [:triage "accept" 202] [op b status])
+                          (:repo (:ok (varv.super.client/call! dir {:command :worker :args {:id (:id body)}}))))
+                filed (when followup
+                        (some #(when (= (:id followup) (:id %)) %) (:ok (varv.super.client/call! dir {:command :followups}))))
+                problems
+                (cond-> []
+                  (not= want status) (conj [:answer step :want want :got status body])
+                  (and (= [:triage "accept" 202] [op b want])
+                       (not= started (if (and (:worked? model) (:thread (:line before))) elsewhere harness))) (conj [:started-in step started])
+                  (and followup (not= (:id followup) (:followup body))) (conj [:followup step :want followup :got body])
+                  (and followup (not (some #{(str "v" a)} (vents/unsettled dir "W99" (:brief filed))))) (conj [:brief-does-not-bind step filed])
+                  (and followup (:thread (:line before)) (not= "T1" (:thread filed))) (conj [:filed-elsewhere step filed]))
+                problems
+                (into problems
+                      (for [[query want] [[nil (listed vents "open")] ["status=all" (listed vents "all")]
+                                          [(str "limit=" (if (= :limit op) a 0)) (take (if (= :limit op) a 0) (listed vents "open"))]]
+                            :let [got (look query)]
+                            :when (not= [200 n (vec want)] got)]
+                        [:list step query :want [200 n (vec want)] :got got]))]
+            (run! props/reached! (triage-reached model step model' want))
+            (if (seq problems) problems (recur model' more)))))
+      (finally (varv.super/stop! c)))))
+
+(deftest property-vents-are-triaged-from-the-page
+  (props/check "triage vents over http" 60
+               (prop/for-all [steps gen-triage] (empty? (triage-problems steps)))
+               :fast 40
+               :explain triage-problems
+               :reach #{:closed :reopened :close-refused :closed-vent-not-promoted :promoted-again-is-the-same
+                        :promoted-anew-after-a-dismissal :promoted-anew-after-an-accept :promoted-without-a-thread
+                        :accepted-where-its-thread-worked :accepted-from-a-thread-without-a-worker :accepted-without-a-thread :foreign-refused-on-an-open-vent :limit-cuts}))
+
+(deftest property-a-bad-vents-request-is-refused
+  (let [c (start-super)
+        s (assoc (site) :app (web/handler (:conversations c) (constantly "owner@example.com") (:dir c)))]
+    (try
+      (spit (vents/log-file (:dir c)) (str (json/generate-string {:at "2026-12-20T10:00:00Z" :from "W7" :text "slot held"}) "\n"))
+      (props/check "bad vents requests" 100
+                   (prop/for-all [[query uri method body want]
+                                  (gen/one-of
+                                   [(gen/fmap (fn [q] [q "/api/vents" :get nil 400])
+                                              (gen/elements ["status=closed" "limit=-1" "limit=ten" "limit=1.5" "limit=9999999999"]))
+                                    (gen/fmap (fn [b] [nil "/api/vents/v1/close" :post b 400])
+                                              (gen/elements [[] 7 nil {} {:status 7} {:status "wontfix" :note {:a 1}} {:status "duplicate" :of "v1"}]))
+                                    (gen/fmap (fn [n] [nil "/api/vents/v1/close" :post {:status "wontfix" :note (apply str (repeat n "n"))} 413])
+                                              (gen/elements [100001 100002]))
+                                    (gen/fmap (fn [u] [nil u :post {} 404])
+                                              (gen/elements ["/api/vents/x1/close" "/api/vents/v1" "/api/vents/v1/drop" "/api/vents/v1/close/x"]))
+                                    (gen/fmap (fn [u] [nil u :get nil 405]) (gen/elements ["/api/vents/v1/close" "/api/vents/v1/followup"]))])]
+                     (let [before (vents/all (:dir c))]
+                       (and (= want (first (if (= :get method) (get-json s uri query) (post-super s uri body from-page))))
+                            (= before (vents/all (:dir c)))))))
+      (finally (varv.super/stop! c)))
+    (is (= 503 (first (get-json s "/api/vents"))) "with the controller stopped")))

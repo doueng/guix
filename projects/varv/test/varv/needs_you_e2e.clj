@@ -5,7 +5,8 @@
   Chrome with iPhone emulation shows the ask and the three items, most severe
   first, then accepts one (a Worker starts on a new thread under it), defers
   one to a date and dismisses one with a reason, each leaving Needs you while
-  the controller records it. `bb test:needs-you-e2e` runs it; VARV_E2E_SHOTS
+  the controller records it. Then two vents are triaged under the Vents
+  filter, at a phone's and a laptop's size. `bb test:needs-you-e2e` runs it; VARV_E2E_SHOTS
   names where its screenshots go."
   (:require [babashka.fs :as fs]
             [varv.hermetic :as hermetic]
@@ -13,6 +14,7 @@
             [varv.super :as super]
             [varv.super.client :as client]
             [varv.super.pane :as pane]
+            [varv.super.vents :as vents]
             [varv.web :as web]
             [clojure.string :as str]
             [org.httpkit.server :as server]))
@@ -115,6 +117,43 @@
       (ev "[...document.querySelectorAll('.chip')].find(c => c.textContent === 'All').click()")
       (check! "the ask still waits" (wait! d "document.querySelector('.needs-you .row') !== null"))
       (shot! "5-triaged.png")
+      (check! "no Vents filter while none is open" (= 4 (wait! d "document.querySelectorAll('.chip').length")))
+      (doseq [[text thread more] [["wf attest: killing a job that was still queued for the heavy slot was recorded as a failed check and spent a visit, though the check never started. Log: /home/engstrand/.local/state/varv/workflows/20261223-224348-242-change/evidence/check.log. It should be told apart from a check that ran and failed, and the visit given back." "T1" {}]
+                                  ["edit! hung past the deadline" "T2" {:kind "bug" :area "repl" :count 3}]]]
+        (vents/append! dir (merge {:at "2026-12-22T10:00:00Z" :from "W1" :text text :thread thread} more)))
+      (let [ids "[...document.querySelectorAll('.vent .id')].map(e => e.textContent)"
+            chip "[...document.querySelectorAll('.chip')].find(c => c.textContent.startsWith('Vents'))"
+            press (fn [id label] (ev (str "[...[...document.querySelectorAll('.vent')].find(e => e.querySelector('.id').textContent === '" id "').querySelectorAll('button')].find(b => b.textContent.startsWith('" label "')).click()")))
+            vent (fn [id] (some #(when (= id (:id %)) %) (vents/all dir)))]
+        (call dir {:command :thread! :args {:title "Something changes"}})
+        (check! "the filter shows how many are open" (= "Vents 2" (wait! d (str chip "?.textContent"))))
+        (ev (str chip ".click()"))
+        (check! "open vents, newest first" (= ["v2" "v1"] (wait! d (str "(" ids ").length === 2 && " ids))))
+        (check! "kind, area and count show" (= ["bug" "repl" "×3"] (ev "[...document.querySelectorAll('.vent')[0].querySelectorAll('.vtag')].map(e => e.textContent)")))
+        (check! "nothing runs off the side" (ev "document.querySelector('.list').scrollWidth <= document.querySelector('.list').clientWidth && [...document.querySelectorAll('.vents *')].every(e => e.getBoundingClientRect().right <= innerWidth + 1)"))
+        (check! "its buttons are thumb-sized" (ev "[...document.querySelectorAll('.vents button')].every(e => e.getBoundingClientRect().height >= 44)"))
+        (shot! "6-vents.png")
+        (press "v1" "Promote")
+        (check! "a promoted vent names its follow-up and stays" (wait! d "document.querySelectorAll('.vent')[1].textContent.includes('f4 proposed')"))
+        (check! "which binds whoever takes it" (= ["v1"] (vents/unsettled dir "W9" (:brief (state-of "f4")))))
+        (press "v2" "Dismiss")
+        (check! "Dismiss asks why" (wait! d "document.querySelector('.vent form input') !== null"))
+        (ev "(() => { const i = document.querySelector('.vent form input'); i.value = 'not ours'; i.dispatchEvent(new Event('input', {bubbles: true})); return true })()")
+        (shot! "7-dismiss.png")
+        (ev "document.querySelector('.vent form button').click()")
+        (check! "it leaves the list and the count" (= ["v1"] (wait! d (str chip ".textContent === 'Vents 1' && (" ids ").length === 1 && " ids))))
+        (check! "the log says why" (= ["wontfix" "not ours"] ((juxt :status :note) (vent "v2"))))
+        (ev "document.querySelector('.vmore').click()")
+        (check! "closed ones show on request" (= ["v1" "v2"] (wait! d (str "(" ids ").length === 2 && " ids))))
+        (shot! "8-closed.png")
+        (press "v2" "Reopen")
+        (check! "Reopen brings it back with its note" (hermetic/wait-for #(= ["open" "not ours"] ((juxt :status :note) (vent "v2")))))
+        (check! "and the count" (wait! d (str chip ".textContent === 'Vents 2'")))
+        ((:send! d) "Emulation.setDeviceMetricsOverride" {:width 1280 :height 800 :deviceScaleFactor 1 :mobile false})
+        ((:send! d) "Emulation.setTouchEmulationEnabled" {:enabled false})
+        ((:go d) (str "http://127.0.0.1:" port "/#T1"))
+        (check! "a laptop shows the vents beside the thread" (wait! d (str "(" ids ").length === 2 && document.querySelector('.detail h1') !== null && getComputedStyle(document.querySelector('.detail')).display === 'block'")))
+        (shot! "9-laptop.png"))
       @results
       (finally (stop) (super/stop! c)))))
 

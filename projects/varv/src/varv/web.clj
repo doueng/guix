@@ -425,6 +425,32 @@
                                                false))
                       :on-close (fn [ch _] (swap! streams update dir disj ch))}))
 
+(defn- promoted
+  "The follow-ups made by promoting each vent, oldest first, by the vent's id."
+  [followups]
+  (group-by #(second (re-find #"^Vent (v\d+)\b" (str (:brief %)))) followups))
+
+(defn- super-ok!
+  "The controller's answer to REQUEST under DIR, or its refusal thrown, which
+  when-super-up turns into a 400."
+  [dir request]
+  (let [{:keys [ok error message]} (super/call! dir request)]
+    (when error (throw (ex-info (str (name error) (when message (str ": " message))) {:error error})))
+    ok))
+
+(def ^:private harness-project "varv")
+
+(defn- vent-project
+  "The project to name when accepting follow-up ID, or nil for the one its
+  thread's last Worker used. A vent can come from a thread that never had a
+  Worker, and the controller refuses an accept with no repo to start in."
+  [dir id]
+  (let [f (some #(when (= id (:id %)) %) (super-ok! dir {:command :followups}))]
+    (when (and (some key (promoted [f]))
+               (empty? (:workers (super-ok! dir {:command :thread :args {:id (:thread f)}})))
+               (contains? (super-ok! dir {:command :projects}) harness-project))
+      harness-project)))
+
 (defn- super-api
   "/api/super: the inbox for the phone, over the controller under DIR."
   [dir {:keys [uri request-method] :as request}]
@@ -447,17 +473,19 @@
                   (not (string? (:id body))) (json-response 400 {:error (str "A " verb " needs an id")})
                   (empty? ids) (json-response 400 {:error "Batch triage needs a non-empty list of follow-up ids"})
                   (> (count (str (:reason body) (:brief body))) max-text) (json-response 413 {:error "Too long"})
-                  :else (super-call dir {:command (if (= "accept" verb) :accept-followups! :triage-followups!) :id (:id body)
-                                         :args (case verb
-                                                 "accept" (cond-> {:ids ids}
-                                                            (string? (:brief body)) (assoc :brief (:brief body))
-                                                            (string? (:workflow body)) (assoc :workflow (keyword (:workflow body))))
-                                                 "defer" (cond-> {:ids ids :to :deferred}
-                                                           (string? (:until body)) (assoc :until (:until body))
-                                                           (string? (:after body)) (assoc :after (:after body)))
-                                                 "dismiss" (cond-> {:ids ids :to :dismissed}
-                                                             (not (str/blank? (str (:reason body)))) (assoc :reason (str (:reason body)))))}
-                                    202)))
+                  :else (when-super-up #(super-call dir {:command (if (= "accept" verb) :accept-followups! :triage-followups!) :id (:id body)
+                                                         :args (case verb
+                                                                 "accept" (let [project (vent-project dir (first ids))]
+                                                                            (cond-> {:ids ids}
+                                                                              project (assoc :project project)
+                                                                              (string? (:brief body)) (assoc :brief (:brief body))
+                                                                              (string? (:workflow body)) (assoc :workflow (keyword (:workflow body)))))
+                                                                 "defer" (cond-> {:ids ids :to :deferred}
+                                                                           (string? (:until body)) (assoc :until (:until body))
+                                                                           (string? (:after body)) (assoc :after (:after body)))
+                                                                 "dismiss" (cond-> {:ids ids :to :dismissed}
+                                                                             (not (str/blank? (str (:reason body)))) (assoc :reason (str (:reason body)))))}
+                                         202))))
           (= uri "/api/super/say")
           (cond (not= :post request-method) (json-response 405 {:error "Method not allowed"})
                 (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
@@ -517,6 +545,87 @@
                  :let [[k v] (str/split pair #"=" 2)]
                  :when (seq k)]
              [(keyword (java.net.URLDecoder/decode k "UTF-8")) (java.net.URLDecoder/decode (str v) "UTF-8")])))
+
+(def ^:private vent-keys
+  [:id :at :from :thread :text :status :note :by :of :closed-at :kind :area :count :sightings])
+
+(defn- vents-view
+  "VENTS (oldest first) as the page lists them: open ones newest first, then,
+  unless STATUS is open, closed ones from the last closed. LIMIT cuts the list
+  and not the :open count, which the page's badge shows."
+  [vents followups status limit]
+  (let [{open true closed false} (group-by #(= "open" (:status %)) vents)
+        by-vent (promoted followups)]
+    {:open (count open)
+     :vents (vec (for [v (take limit (concat (rseq (vec open))
+                                             (when (= "all" status)
+                                               (sort-by #(or (some-> (:closed-at %) java.time.Instant/parse) java.time.Instant/EPOCH)
+                                                        #(compare %2 %1) closed))))
+                       :let [f (last (by-vent (:id v)))]]
+                   (cond-> (select-keys v vent-keys)
+                     f (assoc :followup (select-keys f [:id :state])))))}))
+
+(defn- vent-followup
+  "The follow-up that asks for a fix of vent V. Its brief cites V, so
+  vents/landing-gate! has the Worker that takes it settle V."
+  [{:keys [id at from thread text note]}]
+  (let [line (str/replace (str/trim text) #"\s+" " ")
+        title (str "Fix vent " id ": " (re-find #"^.{0,120}" line))]
+    {:title (if (<= (count line) 120) title (str (str/replace title #"\s+\S*$" "") "…"))
+     :why (str from " reported it" (when thread (str " on " thread)) " at " at ", and it is still open.")
+     :brief (str "Vent " id ", from the log of harness problems:\n\n" text
+                 (when-not (str/blank? note) (str "\n\nNoted since: " note))
+                 "\n\nFind the cause and fix it, then close the vent with (super-close-vent! \"" id
+                 "\" \"addressed\" :by \"<thread> <jj change id>\" :link \"<evidence path>\").")
+     :severity :medium}))
+
+(defn- all-vents [dir]
+  (super-ok! dir {:command :vents :args {:limit Integer/MAX_VALUE}}))
+
+(defn- promote-vent!
+  "File vent ID as a follow-up with the controller under DIR."
+  [dir id]
+  (let [ok! #(super-ok! dir %)
+        v (some #(when (= id (:id %)) %) (all-vents dir))]
+    (cond (nil? v) (json-response 404 {:error (str "No vent " id)})
+          (not= "open" (:status v)) (json-response 409 {:error (str id " is already " (:status v))})
+          :else
+          (let [;; The controller runs a command id once, so numbering it by the promotions already
+                ;; triaged makes a double tap one follow-up, and a dismissed one can be filed again.
+                n (count (filter #(#{:accepted :dismissed} (:state %)) (get (promoted (ok! {:command :followups})) id)))
+                thread (or (:thread v) (ok! {:command :thread! :id (str "vent-thread-" id) :args {:title (str "Vent " id)}}))]
+            (json-response 202 {:followup (ok! {:command :file-followup! :id (str "vent-followup-" id "-" n)
+                                                :args (assoc (vent-followup v) :thread thread)})})))))
+
+(defn- vents-api
+  "/api/vents: the harness problems reported to the controller under DIR."
+  [dir {:keys [uri request-method] :as request}]
+  (let [[_ id verb] (re-matches #"/api/vents/(v\d+)/(close|followup)" uri)
+        {:keys [status limit]} (params request)
+        status (or (not-empty status) "open")
+        limit (if (str/blank? limit) 200 (when (re-matches #"\d{1,9}" limit) (parse-long limit)))
+        body (when (and id (= :post request-method))
+               (try (json/parse-string (slurp (:body request)) true) (catch Exception _ nil)))
+        ;; A vent's status is no event, so the controller does not announce it.
+        announced (fn [response]
+                    (when (< (:status response) 300) (broadcast! dir "event: changed\ndata: 1\n\n"))
+                    response)]
+    (cond (= uri "/api/vents")
+          (cond (not= :get request-method) (json-response 405 {:error "Method not allowed"})
+                (not (#{"open" "all"} status)) (json-response 400 {:error "status is open or all"})
+                (nil? limit) (json-response 400 {:error "limit is a whole number"})
+                :else (when-super-up
+                       #(json-response 200 (vents-view (all-vents dir) (when (pos? limit) (super-ok! dir {:command :followups})) status limit))))
+          (nil? id) (json-response 404 {:error "Not found"})
+          (not= :post request-method) (json-response 405 {:error "Method not allowed"})
+          (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
+          (not (map? body)) (json-response 400 {:error "Bad JSON"})
+          (= "followup" verb) (when-super-up #(promote-vent! dir id))
+          (not (every? #(or (nil? %) (string? %)) (map body [:status :note :by :of])))
+          (json-response 400 {:error "status, note, by and of are text"})
+          (some #(> (count %) max-text) (map body [:note :by])) (json-response 413 {:error "Note too long"})
+          :else (announced (super-call dir {:command :close-vent! :args (assoc (select-keys body [:status :note :by :of]) :id id)}
+                                       200 #(select-keys % vent-keys))))))
 
 (defn jj-repos
   "The jj repos the jj tab offers, name to path: the controller's projects
@@ -997,6 +1106,7 @@
           request
           (cond (or (nil? login) (not= login (owner))) (json-response 403 {:error "Tailnet owner only"})
                 (str/starts-with? uri "/api/super/") (super-api super-dir request)
+                (re-matches #"/api/vents(/.*)?" uri) (vents-api super-dir request)
                 (str/starts-with? uri "/api/utkik/") (utkik-api (utkik-dir) request)
                 (= uri "/api/docs") (if (= :get (:request-method request))
                                         (json-response 200 (docs/listing (doc-roots)))
