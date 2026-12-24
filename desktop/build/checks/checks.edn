@@ -212,7 +212,7 @@
            "desktop/build/switch/switch.bb"]
    :slow ["snabb desktop/build/kaj/launch-smoke.bb"]}
   {:name "kaj tab focus"
-   :paths ["desktop/build/kaj/tab{-focus-e2e.bb,_focus_scenario.clj}" "desktop/configs/segel/init.clj"
+   :paths ["desktop/build/kaj/tab{-focus-e2e.bb,_harness.clj,_focus_scenario.clj,_move_scenario.clj}" "desktop/configs/segel/init.clj"
            "modules/engstrand/packages/{kaj,segel}.scm"]
    :slow ["snabb desktop/build/kaj/tab-focus-e2e.bb"]}
   {:name "resume"

@@ -198,9 +198,10 @@ module segel {
     overlayOpen' = overlayOpen,
   }
 
-  action leaderAdvanceOrFire = all {
+  // A fired leaf ends the leader, or stays in its repeat mode (a sub-prefix).
+  action leaderAdvanceOrFire(repeats: bool): bool = all {
     activeLeader > 0,
-    activeLeader' = if (activeLeader == 1) 2 else 0,
+    activeLeader' = if (activeLeader == 1 or repeats) 2 else 0,
     activeWs' = activeWs,
     focused' = focused,
     winWs' = winWs,
@@ -243,7 +244,8 @@ module segel {
     holdRelease,
     enterLeader,
     leaderModifierPress,
-    leaderAdvanceOrFire,
+    nondet repeats = oneOf(Set(false, true))
+    leaderAdvanceOrFire(repeats),
     toggleOverlay,
   }
 

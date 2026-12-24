@@ -38,6 +38,7 @@ Entry: `Alt+Space` (Kaj/Chrome), `Cmd+Space` (Desktop). Space after leader opens
 | `d` / `e` | Close pane / Edit scrollback | Kaj |
 | `w h/j/k/l/s/v/d/m` | Focus / Split / Close / Zoom (`H/J/K/L` resize, `r` redraw via `kaj ctl redraw` in Kaj) | Desktop, Kaj, IntelliJ |
 | `b b/n/p/d` | Pick (`Ctrl+Shift+K` Chrome) / Next / Prev / Close | Desktop, Kaj, Chrome, IntelliJ |
+| `t H/L` | Move the tab left / right; then `H`/`L` alone move it again (Esc, another key or 1.5 s ends it) | Kaj |
 | `f s/r`, `s b/l`, `c d/D/r/a/x` | Save/recent, search/hints, code actions | Kaj, IntelliJ |
 | `o t/b/i/y/a` (`a` marks the screen by voice, `spejare`: press, speak, press), `p p`, `TAB .`/`TAB \`` | Open, switch project, workspaces | Desktop, Kaj, IntelliJ |
 

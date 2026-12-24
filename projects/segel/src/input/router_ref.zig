@@ -84,6 +84,7 @@ pub const LeaderNode = struct {
     allow_alt_held: bool = true,
     kind: LeaderNodeKind = .root,
     action_id: u32 = 0,
+    next_leader: u16 = 0,
 };
 
 pub const AppRouteKind = enum(u8) {
@@ -313,7 +314,7 @@ pub const Router = struct {
                     self.active_leader = node.id;
                     return .{ .leader_enter = node.id };
                 }
-                self.active_leader = null;
+                self.active_leader = if (node.next_leader == 0) null else node.next_leader;
                 return .{ .leader_fire = node.action_id };
             }
         }

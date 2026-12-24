@@ -503,7 +503,7 @@ fn addBindingF(args: []Value) E!Value {
 }
 
 fn addLeaderNodeF(args: []Value) E!Value {
-    try arity(args, 7, "add-leader-node!");
+    try arity(args, 8, "add-leader-node!");
     const id: u16 = @intCast(@max(0, try asInt(args[0], "add-leader-node!")));
     const parent_id: u16 = @intCast(@max(0, try asInt(args[1], "add-leader-node!")));
     const mods: u8 = @intCast(try asInt(args[2], "add-leader-node!") & 0xff);
@@ -512,6 +512,7 @@ fn addLeaderNodeF(args: []Value) E!Value {
     const kind_s = try asBytes(args[5], "add-leader-node!");
     const kind: router_mod.LeaderNodeKind = codecs.parseLeaderNodeKind(kind_s) orelse .leaf;
     const action_id: u32 = @intCast(@max(0, try asInt(args[6], "add-leader-node!")));
+    const next_leader: u16 = @intCast(@max(0, try asInt(args[7], "add-leader-node!")));
 
     comp.router.addLeaderNode(.{
         .id = id,
@@ -521,6 +522,7 @@ fn addLeaderNodeF(args: []Value) E!Value {
         .allow_alt_held = allow_alt,
         .kind = kind,
         .action_id = action_id,
+        .next_leader = next_leader,
     }) catch return fail("segel.core/add-leader-node!: leader table full", .{});
     return .nil;
 }

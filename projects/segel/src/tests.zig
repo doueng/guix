@@ -2356,9 +2356,10 @@ test "Malm-generated router routes as the hand-written Zig it replaced" {
             }
         }
         /// One key event to both routers. paths counts the preconditions
-        /// of three rare rules: a release paired with its press, a hold
-        /// ended by releasing one of its modifiers, and a route whose class
-        /// fills ClassBuf matched by the window class.
+        /// of four rare rules: a release paired with its press, a hold
+        /// ended by releasing one of its modifiers, a route whose class
+        /// fills ClassBuf matched by the window class, and a leaf fired that
+        /// leaves a leader active.
         fn step(a: *Router, b: *ref.Router, cls: []const u8, md: u8, kc: u32, p: bool, rep: bool, tags: []usize, paths: []usize) !void {
             if (!p and kc < 768 and (b.consumed.isSet(kc) or b.forwarded.isSet(kc))) paths[0] += 1;
             if (p and cls.len == 64) {
@@ -2370,6 +2371,7 @@ test "Malm-generated router routes as the hand-written Zig it replaced" {
             try sameDecision(want, a.process(cls, md, kc, p, rep));
             tags[@intFromEnum(want)] += 1;
             if (want == .hold_end and router_mod.isModifierKeycode(kc)) paths[1] += 1;
+            if (want == .leader_fire and b.active_leader != null) paths[3] += 1;
         }
         fn sameResult(want: anyerror!void, got: router_mod.RouterError!void) !void {
             if (want) |_| {
@@ -2401,7 +2403,7 @@ test "Malm-generated router routes as the hand-written Zig it replaced" {
             }
             for (b.leader_nodes[0..b.leader_nodes_len], a.leader_nodes[0..a.leader_nodes_len]) |x, y| {
                 try std.testing.expect(x.id == y.id and x.parent_id == y.parent_id and x.mods == y.mods and x.keycode == y.keycode and
-                    x.allow_alt_held == y.allow_alt_held and std.mem.eql(u8, @tagName(x.kind), @tagName(y.kind)) and x.action_id == y.action_id);
+                    x.allow_alt_held == y.allow_alt_held and std.mem.eql(u8, @tagName(x.kind), @tagName(y.kind)) and x.action_id == y.action_id and x.next_leader == y.next_leader);
             }
             for (b.app_routes[0..b.app_routes_len], a.app_routes[0..a.app_routes_len]) |x, y| {
                 try std.testing.expectEqualStrings(x.classSlice(), y.class_buf[0..y.class_len]);
@@ -2417,7 +2419,7 @@ test "Malm-generated router routes as the hand-written Zig it replaced" {
     // How often each Decision tag and each table error happened.
     var tags: [std.meta.fieldNames(ref.Decision).len]usize = @splat(0);
     var fulls: [3]usize = @splat(0);
-    var paths: [3]usize = @splat(0);
+    var paths: [4]usize = @splat(0);
     const a = try std.testing.allocator.create(Router);
     defer std.testing.allocator.destroy(a);
     const b = try std.testing.allocator.create(ref.Router);
@@ -2457,9 +2459,9 @@ test "Malm-generated router routes as the hand-written Zig it replaced" {
                 .add_leader => {
                     const kinds = [_]router_mod.LeaderNodeKind{ .root, .prefix, .leaf };
                     const k = r.uintLessThan(usize, 3);
-                    const n: router_mod.LeaderNode = .{ .id = r.uintLessThan(u16, 6), .parent_id = r.uintLessThan(u16, 6), .mods = S.mods(r), .keycode = S.keycode(r), .allow_alt_held = r.boolean(), .kind = kinds[k], .action_id = r.uintLessThan(u32, 50) };
+                    const n: router_mod.LeaderNode = .{ .id = r.uintLessThan(u16, 6), .parent_id = r.uintLessThan(u16, 6), .mods = S.mods(r), .keycode = S.keycode(r), .allow_alt_held = r.boolean(), .kind = kinds[k], .action_id = r.uintLessThan(u32, 50), .next_leader = r.uintLessThan(u16, 6) };
                     const rkinds = [_]ref.LeaderNodeKind{ .root, .prefix, .leaf };
-                    try S.sameResult(b.addLeaderNode(.{ .id = n.id, .parent_id = n.parent_id, .mods = n.mods, .keycode = n.keycode, .allow_alt_held = n.allow_alt_held, .kind = rkinds[k], .action_id = n.action_id }), a.addLeaderNode(n));
+                    try S.sameResult(b.addLeaderNode(.{ .id = n.id, .parent_id = n.parent_id, .mods = n.mods, .keycode = n.keycode, .allow_alt_held = n.allow_alt_held, .kind = rkinds[k], .action_id = n.action_id, .next_leader = n.next_leader }), a.addLeaderNode(n));
                     tables = true;
                 },
                 .add_route => {
@@ -2591,7 +2593,7 @@ test "Malm-generated router routes as the hand-written Zig it replaced" {
     if (sys.getenv("SEGEL_ROUTER_REPORT") != null) {
         std.debug.print("router differential, seed {d}, {d} cases\n", .{ env_seed, cases });
         for (tags, 0..) |n, i| std.debug.print("  {s}: {d}\n", .{ std.meta.fieldNames(ref.Decision)[i], n });
-        std.debug.print("  bindings, leader nodes, app routes full: {any}\n  paired release, hold ended by a modifier, 64-byte class route: {any}\n", .{ fulls, paths });
+        std.debug.print("  bindings, leader nodes, app routes full: {any}\n  paired release, hold ended by a modifier, 64-byte class route, leaf fired into a mode: {any}\n", .{ fulls, paths });
     }
 }
 

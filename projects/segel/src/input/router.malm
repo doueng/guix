@@ -65,9 +65,12 @@
 
 (defenum LeaderNodeKind u8 [:root :prefix :leaf])
 
+;; next-leader is the node a fired leaf leaves active, 0 for none: node ids
+;; start at 1.
 (defstruct LeaderNode [^u16 id ^u16 parent-id ^u8 mods ^u32 keycode ^bool allow-alt-held
-                       ^LeaderNodeKind kind ^u32 action-id]
-  {:defaults {:id 0 :parent-id 0 :mods 0 :keycode 0 :allow-alt-held true :kind :root :action-id 0}})
+                       ^LeaderNodeKind kind ^u32 action-id ^u16 next-leader]
+  {:defaults {:id 0 :parent-id 0 :mods 0 :keycode 0 :allow-alt-held true :kind :root :action-id 0
+              :next-leader 0}})
 
 (defenum AppRouteKind u8 [:pass :remap :leader :action])
 
@@ -128,7 +131,7 @@
                (<= leader-nodes-len 256usize)
                (<= app-routes-len 64usize)]
    :defaults {:bindings (array-repeat Bindings (Binding 0 0 0 :press false false)) :bindings-len 0
-              :leader-nodes (array-repeat LeaderNodes (LeaderNode 0 0 0 0 true :root 0)) :leader-nodes-len 0
+              :leader-nodes (array-repeat LeaderNodes (LeaderNode 0 0 0 0 true :root 0 0)) :leader-nodes-len 0
               :app-routes (array-repeat AppRoutes (AppRoute (array-repeat ClassBuf 0) 0 0 0 :pass 0 0 0 0))
               :app-routes-len 0
               :holds (array-repeat Holds (ActiveHold false 0 0 0))
@@ -268,7 +271,9 @@
 ;; A key while leader node CURRENT is active: a child it names (exact
 ;; modifiers, or those plus Alt when the node allows Alt held) enters that
 ;; prefix or fires its leaf; Esc or any other key cancels. Modifier presses
-;; and releases are swallowed and never cancel.
+;; and releases are swallowed and never cancel. A leaf with a next-leader (a
+;; repeat mode's node) makes that active here and not in Clojure, which sees
+;; the event later: a quick second press would reach the window.
 (defn- ^Decision handle-leader [^(&mut Router) r ^u16 current ^u8 mods ^u32 keycode ^bool pressed]
   (if (any (is-modifier-keycode keycode) (not pressed))
     :swallow
@@ -284,7 +289,7 @@
               (if (= (. node :kind) :prefix)
                 (do (set! (. r :active-leader) (some (. node :id)))
                     [:leader-enter (. node :id)])
-                (do (set! (. r :active-leader) nil)
+                (do (set! (. r :active-leader) (if (= (. node :next-leader) 0) nil (some (. node :next-leader))))
                     [:leader-fire (. node :action-id)]))
               (recur (+ i 1))))
           (do (set! (. r :active-leader) nil) :leader-cancel))))))
@@ -449,7 +454,7 @@
 ;; (64-bit KeySet across all 12 words = 768 keys) and lock/leader invariants.
 (defn- ^Router router-machine-init []
   (Router (array-repeat Bindings (Binding 0u32 0u8 0u32 :press false false)) 0usize
-          (array-repeat LeaderNodes (LeaderNode 0u16 0u16 0u8 0u32 true :root 0u32)) 0usize
+          (array-repeat LeaderNodes (LeaderNode 0u16 0u16 0u8 0u32 true :root 0u32 0u16)) 0usize
           (array-repeat AppRoutes (AppRoute (array-repeat ClassBuf 0u8) 0u8 0u8 0u32 :pass 0u8 0u32 0u16 0u32)) 0usize
           (array-repeat Holds (ActiveHold false 0u32 0u32 0u8))
           nil false false

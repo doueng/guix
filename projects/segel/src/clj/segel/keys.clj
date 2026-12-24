@@ -137,7 +137,9 @@
   Spec format:
     {:title \"Kaj\"
      :keys [[\"w\" {:title \"Window\" :keys [[\"h\" {:label \"Focus left\" :fn ...}]]}]
-            [\",\" {:label \"Switch buffer\" :fn ...}]]}"
+            [\",\" {:label \"Switch buffer\" :fn ...}]]}
+  Leaves of one menu that share a :repeat title form a repeat mode: firing one
+  shows that title with only those keys, which fire again without the prefix."
   [reg root-key spec]
   (let [root-id (:next-node-id reg)
         reg (-> reg
@@ -148,41 +150,56 @@
                            :title (:title spec (name root-key))
                            :rows (mapv (fn [[k v]] [k (or (:label v) (str "+" (:title v)))])
                                        (:keys spec))}))]
-    (letfn [(add-children [r parent-id items]
-              (reduce
-               (fn [acc [k entry]]
-                 (let [chord-str (if (and (= 1 (count k)) (re-matches #"[A-Z]" k))
-                                   (str "SHIFT+" k)
-                                   (case k
-                                     "?" "SHIFT+SLASH"
-                                     "SPC" "SPACE"
-                                     "`" "GRAVE"
-                                     k))
-                       {:keys [mods keycode]} (parse-chord chord-str)
-                       nid (:next-node-id acc)]
-                   (if (:keys entry)
-                     (let [rows (mapv (fn [[ck cv]] [ck (or (:label cv) (str "+" (:title cv)))])
-                                      (:keys entry))
-                           acc (-> acc
-                                   (update :next-node-id inc)
-                                   (assoc-in [:leader-nodes nid]
-                                             {:id nid :parent parent-id :mods mods :keycode keycode
-                                              :kind :prefix :title (:title entry) :rows rows}))]
-                       (add-children acc nid (:keys entry)))
-                     (let [aid (:next-id acc)
-                           acc (-> acc
-                                   (update :next-id inc)
-                                   (update :next-node-id inc)
-                                   (assoc-in [:actions aid]
-                                             {:on-press (:fn entry)
-                                              :chord (str (name root-key) " " k)
-                                              :label (:label entry)})
-                                   (assoc-in [:leader-nodes nid]
-                                             {:id nid :parent parent-id :mods mods :keycode keycode
-                                              :kind :leaf :action-id aid :label (:label entry)}))]
-                       acc))))
-               r
-               items))]
+    (letfn [(add-mode [[r modes] [title items]]
+              (let [nid (:next-node-id r)]
+                [(-> r
+                     (update :next-node-id inc)
+                     ;; Parent 0 is no node, so only a fired leaf enters the mode.
+                     (assoc-in [:leader-nodes nid]
+                               {:id nid :parent 0 :mods 0 :keycode 0 :kind :prefix :title title
+                                :rows (mapv (fn [[k v]] [k (:label v)]) items)}))
+                 (assoc modes title nid)]))
+            (add-leaf [r parent-id leaf]
+              (let [nid (:next-node-id r)]
+                (-> r
+                    (update :next-node-id inc)
+                    (assoc-in [:leader-nodes nid] (assoc leaf :id nid :parent parent-id :kind :leaf)))))
+            (add-item [r parent-id modes [k entry]]
+              (let [chord-str (if (and (= 1 (count k)) (re-matches #"[A-Z]" k))
+                                (str "SHIFT+" k)
+                                (case k
+                                  "?" "SHIFT+SLASH"
+                                  "SPC" "SPACE"
+                                  "`" "GRAVE"
+                                  k))
+                    {:keys [mods keycode]} (parse-chord chord-str)]
+                (if (:keys entry)
+                  (let [nid (:next-node-id r)
+                        rows (mapv (fn [[ck cv]] [ck (or (:label cv) (str "+" (:title cv)))])
+                                   (:keys entry))]
+                    (-> r
+                        (update :next-node-id inc)
+                        (assoc-in [:leader-nodes nid]
+                                  {:id nid :parent parent-id :mods mods :keycode keycode
+                                   :kind :prefix :title (:title entry) :rows rows})
+                        (add-children nid (:keys entry))))
+                  (let [aid (:next-id r)
+                        mode (get modes (:repeat entry))
+                        leaf {:mods mods :keycode keycode :action-id aid
+                              :label (:label entry) :next (or mode 0)}]
+                    (cond-> (-> r
+                                (update :next-id inc)
+                                (assoc-in [:actions aid]
+                                          {:on-press (:fn entry)
+                                           :chord (str (name root-key) " " k)
+                                           :label (:label entry)
+                                           :mode mode})
+                                (add-leaf parent-id leaf))
+                      mode (add-leaf mode leaf))))))
+            (add-children [r parent-id items]
+              (let [[r modes] (reduce add-mode [r {}]
+                                      (dissoc (group-by (comp :repeat second) items) nil))]
+                (reduce #(add-item %1 parent-id modes %2) r items)))]
       (add-children reg root-id (:keys spec)))))
 
 (defn register-app-route
@@ -244,7 +261,7 @@
   (doseq [b (sort-by #(- (popcount (:mods %))) (:bindings reg))]
     (core/add-binding! (:id b) (:mods b) (:keycode b) (:kind b) (:locked b) (:repeating b)))
   (doseq [n (sort-by :id (vals (:leader-nodes reg)))]
-    (core/add-leader-node! (:id n) (:parent n) (:mods n) (:keycode n) true (:kind n) (:action-id n 0)))
+    (core/add-leader-node! (:id n) (:parent n) (:mods n) (:keycode n) true (:kind n) (:action-id n 0) (:next n 0)))
   (doseq [r (routes-in-order reg)]
     (core/add-app-route! (:class r) (:mods r) (:keycode r) (:kind r)
                          (:out-mods r) (:out-keycode r) (:leader-root r) (:action-id r))))

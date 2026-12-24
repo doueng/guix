@@ -1080,6 +1080,10 @@
       :else
       (core/ipc-reply! client-idx (eval-ipc-expr expr-str)))))
 
+(def leader-repeat-ms
+  "How long a leader's repeat mode waits for the next press."
+  1500)
+
 (defn handle-event! [{:keys [kind id a b text extra]}]
   (try
     (case kind
@@ -1178,11 +1182,14 @@
         (sync-scene!))
 
       :leader-fire
-      (do (swap! ui-state assoc :leader-panel nil)
-          (sync-scene!)
-          (when-let [{:keys [on-press chord label]} (get-in @keyreg [:actions id])]
-            (clip/log-key! :leader chord label)
-            (when on-press (on-press))))
+      (let [{:keys [on-press chord label mode] :as action} (get-in @keyreg [:actions id])]
+        (swap! ui-state assoc :leader-panel
+               (when-let [{:keys [title rows]} (get-in @keyreg [:leader-nodes mode])]
+                 {:title title :rows rows :until (+ (System/currentTimeMillis) leader-repeat-ms)}))
+        (sync-scene!)
+        (when action
+          (clip/log-key! :leader chord label)
+          (when on-press (on-press))))
 
       :leader-cancel
       (do (swap! ui-state assoc :leader-panel nil)
@@ -1235,6 +1242,15 @@
     "crash" (notify! "segel restarted after a crash" "You are still logged in. The log is in ~/.local/state/segel/session.log." :urgency 2 :timeout-ms 15000)
     nil))
 
+(defn expire-leader!
+  "End a leader's repeat mode once leader-repeat-ms pass without a press. Call it
+  after a step's events, so a press the router already took extends the mode."
+  []
+  (when (some-> @ui-state :leader-panel :until (<= (System/currentTimeMillis)))
+    (swap! ui-state assoc :leader-panel nil)
+    (core/set-leader-active! nil)
+    (sync-scene!)))
+
 (defn main []
   (init-runtime!)
   (loop [tick 0]
@@ -1248,6 +1264,7 @@
               osd-expired? (and osd (>= now osd-until))
               notif-expired? (some #(and (:expires-at %) (>= now (:expires-at %))) notifications)]
           (release-dropdown!)
+          (expire-leader!)
           (when (or osd-expired? notif-expired?)
             (swap! ui-state
                    (fn [u]

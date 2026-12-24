@@ -4,7 +4,11 @@
 ;; the list. A headless segel with the repo's init.clj, a scratch kaj, a shell tab and a pair
 ;; tab; a random walk leaves and comes back by Cmd+E, Cmd+Return, Cmd+U, Ctrl+1, Ctrl+2,
 ;; Alt+Space t h/l, Alt+, and Alt+., and types k after every step. Every way back must be walked.
-;;   snabb desktop/build/kaj/tab-focus-e2e.bb        TAB_FOCUS_SEED=n replays a walk
+;; The move walk (tab_move_scenario.clj) moves tabs with Alt+Space t H/L and then H and L alone,
+;; which must go on moving the tab until Escape, another key or the timeout, and never reach it.
+;;   snabb desktop/build/kaj/tab-focus-e2e.bb [focus|move]    TAB_FOCUS_SEED=n replays a walk
+;; SEGEL_BIN must draw on the GPU, as Guix builds it: Bazel's segel_soft takes seconds a frame,
+;; and Kaj's tab lists then reach segel too late for the move walk.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 
 (def here (fs/parent (fs/real-path *file*)))
@@ -17,14 +21,14 @@
   (println "FAIL needs segel and kaj on PATH")
   (System/exit 2))
 
-(defn run! []
+(defn run! [scenario]
  (let [tmp (str (fs/create-temp-dir {:prefix "tabf-"}))
        rt (str tmp "/rt")]
    (try
      (doseq [d ["home" "cfg/segel"]] (fs/create-dirs (fs/path tmp d)))
      (fs/create-dirs rt {:posix-file-permissions "rwx------"})
      (fs/copy (str root "/desktop/configs/segel/init.clj") (str tmp "/cfg/segel/init.clj"))
-     (println "seed" seed)
+     (println scenario "seed" seed)
      (let [{:keys [out err]}
            (p/shell {:out :string :err :string :continue true :dir tmp
                      :extra-env {"HOME" (str tmp "/home") "XDG_RUNTIME_DIR" rt "XDG_CONFIG_HOME" (str tmp "/cfg")
@@ -33,13 +37,15 @@
                                  "RODER_SOCKET" (str tmp "/roder.sock") "SEGEL_NO_AUTOSTART" "1" "KEYLOG_FILE" "/dev/null"
                                  "TAB_FOCUS_TMP" tmp "TAB_FOCUS_SEED" seed}}
                     "timeout" "150" segel-bin "--headless-eval"
-                    (str "(load-file " (pr-str (str here "/tab_focus_scenario.clj")) ")"))
-           ok? (str/includes? out "TAB-FOCUS-E2E OK")]
+                    (str "(do (load-file " (pr-str (str here "/tab_harness.clj")) ")"
+                         " (load-file " (pr-str (str here "/tab_" scenario "_scenario.clj")) "))"))
+           done (str "TAB-" (str/upper-case scenario) "-E2E")
+           ok? (str/includes? out (str done " OK"))]
        (println (str/trim out))
-       (when-not (str/includes? out "TAB-FOCUS-E2E")
+       (when-not (str/includes? out done)
          (println "FAIL the scenario did not finish")
          (println (str/join "\n" (take-last 30 (str/split-lines err)))))
        ok?)
      (finally (fs/delete-tree tmp {:force true})))))
 
-(System/exit (if (run!) 0 1))
+(System/exit (if (every? true? (mapv run! (or (seq *command-line-args*) ["focus" "move"]))) 0 1))
