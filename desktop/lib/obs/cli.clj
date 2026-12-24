@@ -6,6 +6,7 @@
             [clojure.edn :as edn]
             [clojure.pprint :as pprint]
             [clojure.string :as str]
+            [obs.facts :as facts]
             [obs.logs :as logs]
             [obs.span :as span]
             [obs.trace :as trace]))
@@ -80,10 +81,12 @@
            :top ((store-fn "mem-top") db since {:by (if (= "group" (:by opts)) :group :label) :n (n-of opts 15)})})))))
 
 (defn cmd-cpu [opts now]
-  (let [since (or (since-ms (:since opts) now) (since-ms "1h" now))]
-    (with-store
-      #(hash-map :since (iso since)
-                 :top ((store-fn "cpu-top") % since {:by (if (= "group" (:by opts)) :group :label) :n (n-of opts 15)})))))
+  (let [since (or (since-ms (:since opts) now) (since-ms "1h" now))
+        args {:by (if (= "group" (:by opts)) :group :label) :n (n-of opts 15)}
+        answer (fn [source top] {:since (iso since) :source source :top top})]
+    (if-let [top (facts/cpu-top now since args)]
+      (answer :facts top)
+      (with-store #(answer :obs-db ((store-fn "cpu-top") % since args))))))
 
 (defn cmd-host [opts now]
   (let [since (or (since-ms (:since opts) now) (since-ms "1d" now))]

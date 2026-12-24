@@ -142,7 +142,8 @@ Pss:   48653 kB</code></pre>
 {:name "emacs", :cpu-s 34.93, :core-pct 5.8}
 {:name "claude-code", :cpu-s 28.25, :core-pct 4.7}
 {:name "varv", :cpu-s 11.77, :core-pct 1.9}</code></pre>
-<p>In those ten minutes Chrome held 5.5 GB at its peak and used half of one core, far more than varv’s 0.9 GB. Each line also says the mean, the latest, and when the peak was (trimmed here).</p><p><code>obs mem --label 'varv sandbox' --bucket 1h</code> follows one label through the day; <code>obs host --bucket 1h</code> does the same for the machine; <code>obs now</code> takes a live sample and needs no store.</p>
+<p>In those ten minutes Chrome held 5.5 GB at its peak and used half of one core, far more than varv’s 0.9 GB. Each line also says the mean, the latest, and when the peak was (trimmed here).</p>
+<p>For ages up to 47 hours <code>obs cpu</code> reads the fact store, where the sampler writes the same samples, and falls back to <code>obs.db</code> when that store is missing or empty; <code>:source</code> says which one answered. Further back the fact store keeps only each hour’s extremes, so <code>obs.db</code> answers. The other commands read <code>obs.db</code>.</p><p><code>obs mem --label 'varv sandbox' --bucket 1h</code> follows one label through the day; <code>obs host --bucket 1h</code> does the same for the machine; <code>obs now</code> takes a live sample and needs no store.</p>
 <p class=so><b>So:</b> “what used memory today” is one command with an answer an agent can parse.</p>
 </section>
 

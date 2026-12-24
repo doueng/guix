@@ -374,6 +374,26 @@ fn parseClauseList(vt: *VarTable, vec_v: Value) E![]Clause {
     return out;
 }
 
+/// The first `buf.len` items of a list form.
+fn listItems(form: Value, buf: []Value) []Value {
+    var len: usize = 0;
+    var cur = form;
+    while (cur != .nil and len < buf.len) {
+        if (cur.is(.list)) {
+            const l = cur.as(value.List);
+            if (l.count == 0) break;
+            buf[len] = l.first;
+            cur = l.rest;
+        } else if (cur.is(.cons)) {
+            const co = cur.as(value.Cons);
+            buf[len] = co.first;
+            cur = co.more;
+        } else break;
+        len += 1;
+    }
+    return buf[0..len];
+}
+
 fn parseClause(vt: *VarTable, c: Value) E!Clause {
     if (!c.is(.vector)) return err.throwf(.IllegalArgumentException, "snabb.facts/q: clause must be a vector", .{});
     const n = coll.vecCount(c);
@@ -382,23 +402,9 @@ fn parseClause(vt: *VarTable, c: Value) E!Clause {
 
     // Predicate / near? / optional clause: [(op ...)]
     if (first.is(.list) or first.is(.cons)) {
-        // Extract list items into small stack array.
-        var items: [16]Value = undefined;
-        var len: usize = 0;
-        var cur = first;
-        while (cur != .nil and len < items.len) {
-            if (cur.is(.list)) {
-                const l = cur.as(value.List);
-                if (l.count == 0) break;
-                items[len] = l.first;
-                cur = l.rest;
-            } else if (cur.is(.cons)) {
-                const co = cur.as(value.Cons);
-                items[len] = co.first;
-                cur = co.more;
-            } else break;
-            len += 1;
-        }
+        var buf: [16]Value = undefined;
+        const items = listItems(first, &buf);
+        const len = items.len;
         if (len == 0 or !items[0].is(.symbol)) return err.throwf(.IllegalArgumentException, "snabb.facts/q: bad expression clause", .{});
         const op_name = items[0].as(value.Symbol).name.as(value.Str).bytes();
 
@@ -526,12 +532,435 @@ fn evalPred(row: *const BindingRow, p: PredClause) E!bool {
 
 const RowList = heap.List(BindingRow);
 
+/// How a pattern joins the rows bound so far. Each way gives the same rows;
+/// `auto` picks by cost, the others let a test or a benchmark hold one still.
+const JoinMode = enum { auto, hash, nested };
+
 const EvalCtx = struct {
     h: *ReaderHandle,
     since_ns: i64,
     until_ns: i64,
     as_of_ns: ?i64,
+    join: JoinMode = .auto,
 };
+
+const Window = struct { since: i64, until: i64 };
+
+const KeyRange = struct { lo: u64 = 0, hi: u64 = std.math.maxInt(u64) };
+
+/// The AVET keys of the datoms whose value can equal `v`, or null where a key
+/// does not tell: a keyword's is its segment's dictionary id, and a compound
+/// value's an arena offset.
+fn equalKeys(v: Value) ?KeyRange {
+    if (v.is(.double)) {
+        const d = v.as(value.Double).v;
+        // 0.0 and -0.0 are equal and have neighbouring keys.
+        if (d == 0) return .{ .lo = fmt.valKeyFloat(-0.0), .hi = fmt.valKeyFloat(0.0) };
+        return .{ .lo = fmt.valKeyFloat(d), .hi = fmt.valKeyFloat(d) };
+    }
+    const k: u64 = if (v.isFix())
+        fmt.valKeySigned(v.fix())
+    else if (v.is(.long))
+        fmt.valKeySigned(v.as(value.Long).v)
+    else if (v.is(.string))
+        fmt.valKeyBytes(str.bytesOf(v))
+    else if (v == .true or v == .false or v == .nil)
+        v.bits()
+    else
+        return null;
+    return .{ .lo = k, .hi = k };
+}
+
+/// The AVET keys of the datoms that can satisfy `(op ?v c)`. Longs and doubles
+/// are keyed in two separate orders while predicates compare across them, so
+/// the range has to reach into both.
+fn predKeys(op: PredOp, c: Value) E!?KeyRange {
+    if (!(c.isFix() or c.is(.long) or c.is(.double))) return null;
+    if (op == .ne_op) return null;
+    if (op == .eq_op) return equalKeys(c);
+    const d = try num.toDouble(c);
+    // Past 2^53 the predicate's own rounding makes neighbours equal.
+    if (!(@abs(d) < 1 << 53)) return null;
+    return switch (op) {
+        .gt, .ge => .{ .lo = @min(fmt.valKeySigned(@intFromFloat(@floor(d))), fmt.valKeyFloat(if (d == 0) -0.0 else d)) },
+        .lt, .le => .{ .hi = @max(fmt.valKeySigned(@intFromFloat(@ceil(d))), fmt.valKeyFloat(if (d == 0) 0.0 else d)) },
+        .eq_op, .ne_op => unreachable,
+    };
+}
+
+const Pos = enum { e, a, v, t };
+const positions = [_]Pos{ .e, .a, .v, .t };
+
+fn patTerm(pat: *const PatternClause, pos: Pos) Term {
+    return switch (pos) {
+        .e => pat.e,
+        .a => if (pat.a_var) |av| .{ .var_idx = av } else .wildcard,
+        .v => pat.v,
+        .t => pat.t,
+    };
+}
+
+/// A scanned datom whose terms become Values when first asked for, so that a
+/// row rejected on its entity never decodes a compound value.
+const ScannedDatom = struct {
+    h: *ReaderHandle,
+    rd: reader_mod.ResolvedDatom,
+    terms: [positions.len]?Value = @splat(null),
+
+    /// Null for an attribute the segment cannot name.
+    fn term(self: *ScannedDatom, pos: Pos) E!?Value {
+        const i = @backingInt(pos);
+        if (self.terms[i]) |v| return v;
+        const v: Value = switch (pos) {
+            .e => try makeEntityVal(self.rd.datom.entity),
+            .a => blk: {
+                const an = self.rd.attrName() orelse return null;
+                break :blk try makeKw(an.ns, an.name);
+            },
+            .v => try resolvedValToSnabb(self.h, self.rd),
+            .t => try num.makeLong(self.rd.datom.tx_ns),
+        };
+        self.terms[i] = v;
+        return v;
+    }
+
+    fn unify(self: *ScannedDatom, pat: *const PatternClause, row: *BindingRow) E!bool {
+        for (positions) |pos| {
+            const t = patTerm(pat, pos);
+            if (t == .wildcard) continue;
+            const v = (try self.term(pos)) orelse return false;
+            if (!try unifyTerm(row, t, v)) return false;
+        }
+        return true;
+    }
+};
+
+/// A pattern with what the clause after it lets a scan skip: that clause still
+/// runs, so these only have to keep every datom it would.
+const PatternScan = struct {
+    ectx: *EvalCtx,
+    pat: PatternClause,
+    near: ?struct { other: Term, win_ns: i64 } = null,
+    pred_keys: ?KeyRange = null,
+
+    fn init(ectx: *EvalCtx, pat: PatternClause, next: ?Clause) E!PatternScan {
+        var self: PatternScan = .{ .ectx = ectx, .pat = pat };
+        switch (next orelse return self) {
+            .near => |nc| if (pat.t == .var_idx) {
+                const tv = pat.t.var_idx;
+                if (nc.t1 == .var_idx and nc.t1.var_idx == tv) {
+                    self.near = .{ .other = nc.t2, .win_ns = nc.window_ns };
+                } else if (nc.t2 == .var_idx and nc.t2.var_idx == tv) {
+                    self.near = .{ .other = nc.t1, .win_ns = nc.window_ns };
+                }
+            },
+            .pred => |pr| if (pat.v == .var_idx and pr.lhs == .var_idx and pr.lhs.var_idx == pat.v.var_idx and pr.rhs == .constant) {
+                self.pred_keys = try predKeys(pr.op, pr.rhs.constant);
+            },
+            else => {},
+        }
+        return self;
+    }
+
+    fn window(self: *const PatternScan, row: *const BindingRow) E!Window {
+        var w: Window = .{ .since = self.ectx.since_ns, .until = self.ectx.until_ns };
+        if (self.near) |nw| if (evalTerm(row, nw.other)) |other| {
+            const center = try num.toLong(other);
+            w.since = @max(w.since, center -| nw.win_ns);
+            w.until = @min(w.until, center +| nw.win_ns);
+        };
+        return w;
+    }
+
+    fn attrKnown(self: *const PatternScan) bool {
+        return self.pat.attr_ns != null and self.pat.attr_name != null;
+    }
+
+    /// Calls cb with every datom that can match the pattern for a row binding
+    /// these terms, from the narrowest index that has them all.
+    fn scan(self: *const PatternScan, e: ?Value, v: ?Value, w: Window, ctx: anytype, comptime cb: fn (@TypeOf(ctx), reader_mod.ResolvedDatom) bool) E!void {
+        const rd = &self.ectx.h.rd;
+        const pat = &self.pat;
+        const until = self.ectx.as_of_ns orelse w.until;
+        if (e) |ev| return rd.scanEntity(try entityArg(ev), pat.attr_ns, pat.attr_name, until, ctx, cb);
+        if (self.attrKnown()) {
+            const by_value = if (v) |vv| equalKeys(vv) else null;
+            if (by_value orelse self.pred_keys) |r|
+                return rd.scanAvet(pat.attr_ns.?, pat.attr_name.?, r.lo, r.hi, w.since, until, ctx, cb);
+        }
+        rd.scanTimeRange(w.since, until, pat.attr_ns, pat.attr_name, ctx, cb);
+    }
+};
+
+fn isAssertedIn(d: fmt.Datom, w: Window) bool {
+    return d.op != .retract and d.op != .tombstone and d.tx_ns >= w.since and d.tx_ns <= w.until;
+}
+
+/// One index lookup per row.
+fn nestedJoin(ps: *const PatternScan, rows: *RowList) E!void {
+    var arena = raw.Arena.init(gpa);
+    defer arena.deinit();
+    // Many rows name few entities, and each as-of lookup walks the hot log.
+    var latest: std.AutoHashMapUnmanaged(u64, ?reader_mod.ResolvedDatom) = .{};
+
+    var next_rows: RowList = .{};
+    const Ctx = struct {
+        ps: *const PatternScan,
+        row: *const BindingRow,
+        w: Window,
+        out: *RowList,
+        failed: ?E = null,
+
+        fn onDatom(self: *@This(), rd: reader_mod.ResolvedDatom) bool {
+            self.add(rd) catch |e| {
+                self.failed = e;
+                return false;
+            };
+            return true;
+        }
+
+        fn add(self: *@This(), rd: reader_mod.ResolvedDatom) E!void {
+            if (!isAssertedIn(rd.datom, self.w)) return;
+            var d: ScannedDatom = .{ .h = self.ps.ectx.h, .rd = rd };
+            var row = self.row.*;
+            if (try d.unify(&self.ps.pat, &row)) try self.out.append(row);
+        }
+    };
+
+    for (rows.items()) |*row| {
+        const e = evalTerm(row, ps.pat.e);
+        if (ps.ectx.as_of_ns) |as_of| if (e != null and ps.attrKnown()) {
+            const eid = try entityArg(e.?);
+            const slot = latest.getOrPut(arena.allocator().stdAlloc(), eid) catch return oom();
+            if (!slot.found_existing)
+                slot.value_ptr.* = ps.ectx.h.rd.latestAttrAsOf(eid, ps.pat.attr_ns.?, ps.pat.attr_name.?, as_of);
+            if (slot.value_ptr.*) |rd| {
+                var d: ScannedDatom = .{ .h = ps.ectx.h, .rd = rd };
+                var out = row.*;
+                if (try d.unify(&ps.pat, &out)) try next_rows.append(out);
+            }
+            continue;
+        };
+        var ctx: Ctx = .{ .ps = ps, .row = row, .w = try ps.window(row), .out = &next_rows };
+        try ps.scan(e, evalTerm(row, ps.pat.v), ctx.w, &ctx, Ctx.onDatom);
+        if (ctx.failed) |fe| return fe;
+    }
+    rows.* = next_rows;
+}
+
+/// When entities were first tombstoned. An entity lookup shows nothing of an
+/// entity tombstoned by then, a scan over values or times does not know; the
+/// hash join scans where the nested loop looked up, so it has to ask.
+const Tombstones = struct {
+    rd: *const reader_mod.StoreReader,
+    alloc: std.mem.Allocator,
+    hot: std.AutoHashMapUnmanaged(u64, i64) = .{},
+    first: std.AutoHashMapUnmanaged(u64, i64) = .{},
+
+    const never = std.math.maxInt(i64);
+
+    fn init(rd: *const reader_mod.StoreReader, alloc: std.mem.Allocator) E!Tombstones {
+        var self: Tombstones = .{ .rd = rd, .alloc = alloc };
+        if (rd.hot) |*h| for (h.tlogSlice(h.watermark().datom_count)) |d| {
+            if (d.op != .tombstone) continue;
+            const slot = self.hot.getOrPut(alloc, d.entity) catch return oom();
+            slot.value_ptr.* = if (slot.found_existing) @min(slot.value_ptr.*, d.tx_ns) else d.tx_ns;
+        };
+        return self;
+    }
+
+    fn hides(self: *Tombstones, entity: u64, until: i64) E!bool {
+        const slot = self.first.getOrPut(self.alloc, entity) catch return oom();
+        if (!slot.found_existing) {
+            var t = self.hot.get(entity) orelse never;
+            for (self.rd.sealed.items) |*s| {
+                if (!fmt.bloomMayContain(fmt.segmentBloom(s.hdr), entity)) continue;
+                const eavt = s.eavtSlice();
+                const tlog = s.tlogSlice(s.hdr.datom_count);
+                var i = s.eavtLowerBound(entity, null);
+                while (i < eavt.len and eavt[i].entity == entity) : (i += 1) {
+                    const d = tlog[eavt[i].datom_idx];
+                    if (d.op == .tombstone) t = @min(t, d.tx_ns);
+                }
+            }
+            slot.value_ptr.* = t;
+        }
+        return slot.value_ptr.* != never and slot.value_ptr.* <= until;
+    }
+};
+
+/// The pattern's positions whose variable every row has bound.
+fn joinKeys(pat: *const PatternClause, bound_in_all: u32, buf: *[positions.len]Pos) []const Pos {
+    var n: usize = 0;
+    for (positions) |pos| switch (patTerm(pat, pos)) {
+        .var_idx => |i| if (bound_in_all & (@as(u32, 1) << @intCast(i)) != 0) {
+            buf[n] = pos;
+            n += 1;
+        },
+        else => {},
+    };
+    return buf[0..n];
+}
+
+/// Whether one scan of the pattern's datoms beats a lookup per row. False too
+/// where a single scan cannot give what the lookups would.
+fn hashJoinPays(ps: *const PatternScan, rows: []const BindingRow, keys: []const Pos, bound_in_some: u32) bool {
+    if (keys.len == 0 or ps.ectx.join == .nested) return false;
+    const pat = &ps.pat;
+    const e_const = pat.e == .constant;
+    const e_key = std.mem.indexOfScalar(Pos, keys, .e) != null;
+    // After an optional clause some rows would look the entity up, some scan.
+    if (pat.e == .var_idx and !e_key and bound_in_some & (@as(u32, 1) << @intCast(pat.e.var_idx)) != 0) return false;
+    // As of a time, a known entity has one value per attribute.
+    if (ps.ectx.as_of_ns != null and (e_const or e_key) and ps.attrKnown()) return false;
+    // Each row's window decides which tombstones its lookup sees.
+    if (e_const and ps.near != null) return false;
+    if (ps.ectx.join == .hash) return true;
+    if (rows.len < 2) return false;
+
+    const rd = &ps.ectx.h.rd;
+    const until = ps.ectx.as_of_ns orelse ps.ectx.until_ns;
+    // A hot log has no index: every lookup walks it. Sealed ones are searched.
+    const hot: u64 = if (rd.hot) |*h| h.watermark().datom_count else 0;
+    var full = hot;
+    for (rd.sealed.items) |*s| {
+        if (s.hdr.max_tx_ns >= ps.ectx.since_ns and s.hdr.min_tx_ns <= until) full += s.hdr.datom_count;
+    }
+    const v_indexed = ps.attrKnown() and
+        if (evalTerm(&rows[0], pat.v)) |v| equalKeys(v) != null else ps.pred_keys != null;
+    const search = hot + 32 * @as(u64, rd.sealed.items.len) + 1;
+    const lookup = if (e_const or e_key or v_indexed) search else full;
+    const one_scan = if (e_const or (pat.v == .constant and v_indexed)) search else full;
+    return lookup *| rows.len >= one_scan;
+}
+
+/// The rows of nestedJoin, in its order of rows, from one scan of the
+/// pattern's datoms against a hash table of the rows.
+fn hashJoin(ps: *const PatternScan, keys: []const Pos, rows: *RowList) E!void {
+    const none = std.math.maxInt(u32);
+    var arena = raw.Arena.init(gpa);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const n = rows.len;
+    const buckets = alloc.alloc(u32, std.math.ceilPowerOfTwo(usize, n * 2) catch return oom()) catch return oom();
+    @memset(buckets, none);
+    const chain = alloc.alloc(u32, n) catch return oom();
+    const hashes = alloc.alloc(u32, n) catch return oom();
+    const windows = alloc.alloc(Window, n) catch return oom();
+    var all: Window = .{ .since = std.math.maxInt(i64), .until = std.math.minInt(i64) };
+    for (rows.items(), 0..) |*row, i| {
+        var h: u32 = 0;
+        for (keys) |pos| {
+            const v = evalTerm(row, patTerm(&ps.pat, pos)).?;
+            // An entity that is no number is an error, as in a lookup.
+            if (pos == .e) _ = try entityArg(v);
+            h = 31 *% h +% try eq.hasheq(v);
+        }
+        hashes[i] = h;
+        const b = &buckets[h & (buckets.len - 1)];
+        chain[i] = b.*;
+        b.* = @intCast(i);
+        windows[i] = try ps.window(row);
+        all.since = @min(all.since, windows[i].since);
+        all.until = @max(all.until, windows[i].until);
+    }
+
+    var found: RowList = .{};
+    const Ctx = struct {
+        ps: *const PatternScan,
+        keys: []const Pos,
+        rows: []const BindingRow,
+        buckets: []const u32,
+        chain: []const u32,
+        hashes: []const u32,
+        windows: []const Window,
+        all: Window,
+        tombs: ?Tombstones,
+        alloc: std.mem.Allocator,
+        out: *RowList,
+        /// out's rows, by the index of the row each extends.
+        from: std.ArrayListUnmanaged(u32) = .empty,
+        failed: ?E = null,
+
+        fn onDatom(self: *@This(), rd: reader_mod.ResolvedDatom) bool {
+            self.probe(rd) catch |e| {
+                self.failed = e;
+                return false;
+            };
+            return true;
+        }
+
+        fn probe(self: *@This(), rd: reader_mod.ResolvedDatom) E!void {
+            if (!isAssertedIn(rd.datom, self.all)) return;
+            var d: ScannedDatom = .{ .h = self.ps.ectx.h, .rd = rd };
+            var h: u32 = 0;
+            for (self.keys) |pos| h = 31 *% h +% try eq.hasheq((try d.term(pos)) orelse return);
+            var i = self.buckets[h & (self.buckets.len - 1)];
+            while (i != none) : (i = self.chain[i]) {
+                if (self.hashes[i] != h or !isAssertedIn(rd.datom, self.windows[i])) continue;
+                var row = self.rows[i];
+                if (!try d.unify(&self.ps.pat, &row)) continue;
+                if (self.tombs) |*t| {
+                    if (try t.hides(rd.datom.entity, self.ps.ectx.as_of_ns orelse self.windows[i].until)) continue;
+                }
+                try self.out.append(row);
+                self.from.append(self.alloc, i) catch return oom();
+            }
+        }
+    };
+    const e_key = std.mem.indexOfScalar(Pos, keys, .e) != null;
+    var ctx: Ctx = .{
+        .ps = ps,
+        .keys = keys,
+        .rows = rows.items(),
+        .buckets = buckets,
+        .chain = chain,
+        .hashes = hashes,
+        .windows = windows,
+        .all = all,
+        .tombs = if (e_key) try Tombstones.init(&ps.ectx.h.rd, alloc.stdAlloc()) else null,
+        .alloc = alloc.stdAlloc(),
+        .out = &found,
+    };
+    const no_row: BindingRow = .{};
+    try ps.scan(evalTerm(&no_row, ps.pat.e), evalTerm(&no_row, ps.pat.v), all, &ctx, Ctx.onDatom);
+    if (ctx.failed) |fe| return fe;
+
+    // Back to the order of the rows (a counting sort): the first clause's
+    // order, usually time, is what a reader of the results expects.
+    const ends = alloc.alloc(usize, n) catch return oom();
+    @memset(ends, 0);
+    for (ctx.from.items) |i| ends[i] += 1;
+    var at: usize = 0;
+    for (ends) |*slot| {
+        const count = slot.*;
+        slot.* = at;
+        at += count;
+    }
+    var sorted: RowList = .{};
+    try sorted.ensureCapacity(found.len);
+    sorted.len = found.len;
+    for (found.items(), ctx.from.items) |row, i| {
+        sorted.set(ends[i], row);
+        ends[i] += 1;
+    }
+    rows.* = sorted;
+}
+
+fn evalPattern(ectx: *EvalCtx, pat: PatternClause, next: ?Clause, rows: *RowList) E!void {
+    const ps = try PatternScan.init(ectx, pat, next);
+    var in_all: u32 = std.math.maxInt(u32);
+    var in_some: u32 = 0;
+    for (rows.items()) |*row| {
+        in_all &= row.bound_mask;
+        in_some |= row.bound_mask;
+    }
+    var buf: [positions.len]Pos = undefined;
+    const keys = joinKeys(&ps.pat, in_all, &buf);
+    if (hashJoinPays(&ps, rows.items(), keys, in_some)) return hashJoin(&ps, keys, rows);
+    return nestedJoin(&ps, rows);
+}
 
 fn evalClauses(
     ectx: *EvalCtx,
@@ -582,188 +1011,7 @@ fn evalClauses(
                 }
                 rows.* = next_rows;
             },
-            .pattern => |pat| {
-                // Look ahead for a tight time window from an immediately following `near?` clause
-                // or a tight AVET range from a following numeric predicate on `pat.v`!
-                var near_window_opt: ?struct { other_term: Term, win_ns: i64 } = null;
-                var avet_min_vk: u64 = 0;
-                var avet_max_vk: u64 = std.math.maxInt(u64);
-                var has_avet_bound = false;
-
-                if (ci + 1 < clauses.len) {
-                    switch (clauses[ci + 1]) {
-                        .near => |nc| {
-                            if (pat.t == .var_idx) {
-                                const tv = pat.t.var_idx;
-                                if (nc.t1 == .var_idx and nc.t1.var_idx == tv) {
-                                    near_window_opt = .{ .other_term = nc.t2, .win_ns = nc.window_ns };
-                                } else if (nc.t2 == .var_idx and nc.t2.var_idx == tv) {
-                                    near_window_opt = .{ .other_term = nc.t1, .win_ns = nc.window_ns };
-                                }
-                            }
-                        },
-                        .pred => |pr| {
-                            if (pat.v == .var_idx and pr.lhs == .var_idx and pr.lhs.var_idx == pat.v.var_idx and pr.rhs == .constant) {
-                                const c = pr.rhs.constant;
-                                if (c.isFix() or c.is(.long) or c.is(.double)) {
-                                    const vk = snabbValToKey(c) catch 0;
-                                    switch (pr.op) {
-                                        .gt => {
-                                            avet_min_vk = vk +| 1;
-                                            has_avet_bound = true;
-                                        },
-                                        .ge => {
-                                            avet_min_vk = vk;
-                                            has_avet_bound = true;
-                                        },
-                                        .lt => {
-                                            avet_max_vk = vk -| 1;
-                                            has_avet_bound = true;
-                                        },
-                                        .le => {
-                                            avet_max_vk = vk;
-                                            has_avet_bound = true;
-                                        },
-                                        .eq_op => {
-                                            avet_min_vk = vk;
-                                            avet_max_vk = vk;
-                                            has_avet_bound = true;
-                                        },
-                                        .ne_op => {},
-                                    }
-                                }
-                            }
-                        },
-                        else => {},
-                    }
-                }
-
-                var next_rows: RowList = .{};
-
-                for (rows.items()) |row| {
-                    var scan_since = ectx.since_ns;
-                    var scan_until = ectx.until_ns;
-                    if (near_window_opt) |nw| {
-                        if (evalTerm(&row, nw.other_term)) |other_v| {
-                            const center = try num.toLong(other_v);
-                            const lo = center -| nw.win_ns;
-                            const hi = center +| nw.win_ns;
-                            if (lo > scan_since) scan_since = lo;
-                            if (hi < scan_until) scan_until = hi;
-                        }
-                    }
-
-                    const bound_e = evalTerm(&row, pat.e);
-                    const bound_v = evalTerm(&row, pat.v);
-
-                    // As-of entity + attribute point lookup fast path!
-                    if (ectx.as_of_ns) |as_of| {
-                        if (bound_e != null and pat.attr_ns != null and pat.attr_name != null) {
-                            const eid = try entityArg(bound_e.?);
-                            if (ectx.h.rd.latestAttrAsOf(eid, pat.attr_ns.?, pat.attr_name.?, as_of)) |res| {
-                                var r2 = row;
-                                const vv = try resolvedValToSnabb(ectx.h, res);
-                                if (try unifyTerm(&r2, pat.v, vv) and try unifyTerm(&r2, pat.t, try num.makeLong(res.datom.tx_ns))) {
-                                    try next_rows.append(r2);
-                                }
-                            }
-                            continue;
-                        }
-                    }
-
-                    const CollectCtx = struct {
-                        ectx: *EvalCtx,
-                        base_row: BindingRow,
-                        pat: PatternClause,
-                        out: *RowList,
-                        failed: ?E = null,
-                        scan_since: i64,
-                        scan_until: i64,
-
-                        fn onDatom(self: *@This(), rd: reader_mod.ResolvedDatom) bool {
-                            if (rd.datom.op == .retract or rd.datom.op == .tombstone) return true;
-                            if (rd.datom.tx_ns < self.scan_since or rd.datom.tx_ns > self.scan_until) return true;
-                            var r2 = self.base_row;
-                            const ev = makeEntityVal(rd.datom.entity) catch |e| {
-                                self.failed = e;
-                                return false;
-                            };
-                            if (!(unifyTerm(&r2, self.pat.e, ev) catch |e| {
-                                self.failed = e;
-                                return false;
-                            })) return true;
-
-                            if (self.pat.a_var) |av| {
-                                const an = rd.attrName() orelse return true;
-                                const akw = makeKw(an.ns, an.name) catch |e| {
-                                    self.failed = e;
-                                    return false;
-                                };
-                                if (!(unifyTerm(&r2, .{ .var_idx = av }, akw) catch |e| {
-                                    self.failed = e;
-                                    return false;
-                                })) return true;
-                            }
-
-                            const vv = resolvedValToSnabb(self.ectx.h, rd) catch |e| {
-                                self.failed = e;
-                                return false;
-                            };
-                            if (!(unifyTerm(&r2, self.pat.v, vv) catch |e| {
-                                self.failed = e;
-                                return false;
-                            })) return true;
-
-                            const tv = num.makeLong(rd.datom.tx_ns) catch |e| {
-                                self.failed = e;
-                                return false;
-                            };
-                            if (!(unifyTerm(&r2, self.pat.t, tv) catch |e| {
-                                self.failed = e;
-                                return false;
-                            })) return true;
-
-                            self.out.append(r2) catch |e| {
-                                self.failed = e;
-                                return false;
-                            };
-                            return true;
-                        }
-                    };
-
-                    var cc = CollectCtx{
-                        .ectx = ectx,
-                        .base_row = row,
-                        .pat = pat,
-                        .out = &next_rows,
-                        .scan_since = scan_since,
-                        .scan_until = scan_until,
-                    };
-
-                    if (bound_e) |ev| {
-                        // Index 1: EAVT lookup on bound entity!
-                        const eid = try entityArg(ev);
-                        ectx.h.rd.scanEntity(eid, pat.attr_ns, pat.attr_name, ectx.as_of_ns orelse scan_until, &cc, CollectCtx.onDatom);
-                    } else if (pat.attr_ns != null and pat.attr_name != null and (bound_v != null or has_avet_bound)) {
-                        // Index 2: AVET range scan with zone-map pruning!
-                        var lo = avet_min_vk;
-                        var hi = avet_max_vk;
-                        if (bound_v) |bv| {
-                            const vk = snabbValToKey(bv) catch 0;
-                            lo = vk;
-                            hi = vk;
-                        }
-                        ectx.h.rd.scanAvet(pat.attr_ns.?, pat.attr_name.?, lo, hi, scan_since, ectx.as_of_ns orelse scan_until, &cc, CollectCtx.onDatom);
-                    } else {
-                        // Index 3: T-log time-range binary search!
-                        ectx.h.rd.scanTimeRange(scan_since, ectx.as_of_ns orelse scan_until, pat.attr_ns, pat.attr_name, &cc, CollectCtx.onDatom);
-                    }
-
-                    if (cc.failed) |fe| return fe;
-                }
-
-                rows.* = next_rows;
-            },
+            .pattern => |pat| try evalPattern(ectx, pat, if (ci + 1 < clauses.len) clauses[ci + 1] else null, rows),
         }
     }
 }
@@ -968,7 +1216,163 @@ fn avetRangeF(args: []Value) E!Value {
     return coll.vectorFrom(out.items());
 }
 
-/// (snabb.facts/q query-map) or (snabb.facts/q handle query-map)
+const AggOp = enum { count, min, max, sum };
+
+const FindItem = struct {
+    /// Null for a plain ?var, which the aggregates beside it are grouped by.
+    agg: ?AggOp,
+    var_idx: usize,
+    key: Value,
+};
+
+/// Parses `?x` (key :x) or `(op ?x)` (key :op-x).
+fn parseFindItem(vt: *VarTable, form: Value) E!FindItem {
+    if (isLogicVar(form)) {
+        const name = form.as(value.Symbol).name.as(value.Str).bytes();
+        return .{ .agg = null, .var_idx = try vt.intern(name), .key = try makeKw("", name[1..]) };
+    }
+    var buf: [3]Value = undefined;
+    const items: []const Value = if (form.is(.list) or form.is(.cons)) listItems(form, &buf) else &.{};
+    if (items.len != 2 or !items[0].is(.symbol) or !isLogicVar(items[1]))
+        return err.throwf(.IllegalArgumentException, "snabb.facts/q: :find items must be ?vars or (count|min|max|sum ?var)", .{});
+    const op_name = items[0].as(value.Symbol).name.as(value.Str).bytes();
+    const op = std.meta.stringToEnum(AggOp, op_name) orelse
+        return err.throwf(.IllegalArgumentException, "snabb.facts/q: unknown aggregate {s} (count, min, max or sum)", .{op_name});
+    const name = items[1].as(value.Symbol).name.as(value.Str).bytes();
+    // A misspelt plain var shows as nil in every row; a misspelt aggregate
+    // would look like a real answer.
+    const idx = vt.find(name) orelse
+        return err.throwf(.IllegalArgumentException, "snabb.facts/q: {s} is in :find but not in :where", .{name});
+    var kbuf: [256]u8 = undefined;
+    const key = std.fmt.bufPrint(&kbuf, "{s}-{s}", .{ op_name, name[1..] }) catch
+        return err.throwf(.IllegalArgumentException, "snabb.facts/q: variable name too long: {s}", .{name});
+    return .{ .agg = op, .var_idx = idx, .key = try makeKw("", key) };
+}
+
+/// One aggregate over one group. It holds no Value: `best` is a row's index,
+/// so the accumulators can live outside the collected heap.
+const Acc = struct {
+    n: u64 = 0,
+    best: ?u32 = null,
+    // Apart until the end, so that neither the order of the rows nor a sum
+    // passing beyond a long on its way changes an all-integer answer.
+    ints: i128 = 0,
+    floats: f64 = 0,
+    any_float: bool = false,
+
+    fn add(self: *Acc, op: AggOp, rows: []const BindingRow, row: u32, var_idx: usize) E!void {
+        const v = rows[row].get(var_idx) orelse return;
+        if (v == .nil) return;
+        self.n += 1;
+        switch (op) {
+            .count => {},
+            .sum => {
+                if (!num.isNumber(v)) return num.notNumber(v);
+                if (num.isLong(v)) {
+                    self.ints += num.longOf(v);
+                } else {
+                    self.floats += try num.toDouble(v);
+                    self.any_float = true;
+                }
+            },
+            .min, .max => {
+                const b = self.best orelse {
+                    self.best = row;
+                    return;
+                };
+                if (try better(op, v, rows[b].get(var_idx).?)) self.best = row;
+            },
+        }
+    }
+
+    /// NaN beats every number, as in Clojure's min and max, and of two equal
+    /// numbers a long beats a double, so the order of the rows does not show.
+    fn better(op: AggOp, v: Value, best: Value) E!bool {
+        if (num.isNumber(v) and num.isNumber(best)) {
+            if (std.math.isNan(try num.toDouble(best))) return false;
+            if (std.math.isNan(try num.toDouble(v))) return true;
+            const c = try num.compare(v, best);
+            if (c == 0) return @backingInt(num.kind(v)) < @backingInt(num.kind(best));
+            return if (op == .min) c < 0 else c > 0;
+        }
+        const c = try eq.compare(v, best);
+        return if (op == .min) c < 0 else c > 0;
+    }
+
+    fn result(self: *const Acc, op: AggOp, rows: []const BindingRow, var_idx: usize) E!Value {
+        switch (op) {
+            .count => return num.makeLong(@intCast(self.n)),
+            .min, .max => return if (self.best) |b| rows[b].get(var_idx).? else .nil,
+            .sum => {
+                if (self.n == 0) return .nil;
+                if (self.any_float) return num.makeDouble(self.floats + @as(f64, @floatFromInt(self.ints)));
+                if (std.math.cast(i64, self.ints)) |l| return num.makeLong(l);
+                return num.makeBig(self.ints);
+            },
+        }
+    }
+};
+
+/// One map per distinct tuple of the plain ?vars, in order of first
+/// appearance. An aggregate skips rows where its variable is nil (an optional
+/// clause that found nothing); no rows at all make no group, so no result.
+fn aggregate(find: []const FindItem, rows: []const BindingRow) E!Value {
+    const none = std.math.maxInt(u32);
+    var arena = raw.Arena.init(gpa);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const Group = struct { hash: u32, row: u32, next: u32 };
+    var groups: std.ArrayListUnmanaged(Group) = .empty;
+    var accs: std.ArrayListUnmanaged(Acc) = .empty;
+    const buckets = alloc.alloc(u32, std.math.ceilPowerOfTwo(usize, @max(rows.len, 1)) catch return oom()) catch return oom();
+    @memset(buckets, none);
+
+    for (rows, 0..) |*row, ri| {
+        var h: u32 = 0;
+        for (find) |f| {
+            if (f.agg == null) h = 31 *% h +% try eq.hasheq(row.get(f.var_idx) orelse .nil);
+        }
+        const b = &buckets[h & (buckets.len - 1)];
+        var g = b.*;
+        while (g != none) : (g = groups.items[g].next) {
+            if (groups.items[g].hash == h and try sameGroup(find, row, &rows[groups.items[g].row])) break;
+        }
+        if (g == none) {
+            g = @intCast(groups.items.len);
+            groups.append(alloc.stdAlloc(), .{ .hash = h, .row = @intCast(ri), .next = b.* }) catch return oom();
+            accs.appendNTimes(alloc.stdAlloc(), .{}, find.len) catch return oom();
+            b.* = g;
+        }
+        for (find, accs.items[g * find.len ..][0..find.len]) |f, *acc| {
+            if (f.agg) |op| try acc.add(op, rows, @intCast(ri), f.var_idx);
+        }
+    }
+
+    var results: coll.ValueList = .{};
+    var kvs: [MAX_VARS * 2]Value = undefined;
+    for (groups.items, 0..) |g, gi| {
+        for (find, accs.items[gi * find.len ..][0..find.len], 0..) |f, *acc, i| {
+            kvs[i * 2] = f.key;
+            kvs[i * 2 + 1] = if (f.agg) |op| try acc.result(op, rows, f.var_idx) else rows[g.row].get(f.var_idx) orelse .nil;
+        }
+        try results.append(try coll.mapFromKvs(kvs[0 .. find.len * 2], false));
+    }
+    return coll.vectorFrom(results.items());
+}
+
+fn sameGroup(find: []const FindItem, a: *const BindingRow, b: *const BindingRow) E!bool {
+    for (find) |f| {
+        if (f.agg == null and !try eq.equiv(a.get(f.var_idx) orelse .nil, b.get(f.var_idx) orelse .nil)) return false;
+    }
+    return true;
+}
+
+/// (snabb.facts/q query-map) or (snabb.facts/q handle query-map).
+/// :find takes ?vars, giving a map per matching row keyed by the names without
+/// their `?`, and (count|min|max|sum ?var), keyed :count-var and so on, over
+/// the rows that agree on the plain ?vars.
+/// :join :hash or :nested fixes how patterns join, for tests and benchmarks.
 fn qF(args: []Value) E!Value {
     if (args.len < 1 or args.len > 2) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.facts/q", .{args.len});
     const h = if (args.len == 2) try getHandle(args[0]) else try getDefaultHandle();
@@ -995,8 +1399,27 @@ fn qF(args: []Value) E!Value {
     const aov = try coll.mapGet(qm, try makeKw("", "as-of"), .nil);
     if (aov != .nil) as_of_ns = try num.toLong(aov);
 
+    var join: JoinMode = .auto;
+    const jv = try coll.mapGet(qm, try makeKw("", "join"), .nil);
+    if (jv != .nil) join = std.meta.stringToEnum(JoinMode, (try kwParts(jv)).name) orelse
+        return err.throwf(.IllegalArgumentException, "snabb.facts/q: :join must be :auto, :hash or :nested", .{});
+
     var vt: VarTable = .{};
     const clauses = try parseClauseList(&vt, where_v);
+
+    const find_n = coll.vecCount(find_v);
+    if (find_n > MAX_VARS) return err.throwf(.IllegalArgumentException, "snabb.facts/q: too many :find items", .{});
+    var find_buf: [MAX_VARS]FindItem = undefined;
+    var aggregates = false;
+    for (0..find_n) |i| {
+        find_buf[i] = try parseFindItem(&vt, coll.vecNth(find_v, @intCast(i)));
+        aggregates = aggregates or find_buf[i].agg != null;
+    }
+    const find = find_buf[0..find_n];
+    // (min ?t) and a variable ?min-t would share a key, and one would vanish.
+    if (aggregates) for (find, 0..) |f, i| for (find[0..i]) |g| {
+        if (f.key == g.key) return err.throwf(.IllegalArgumentException, "snabb.facts/q: two :find items are named :{s}", .{(try kwParts(f.key)).name});
+    };
 
     var rows: RowList = .{};
     try rows.append(.{});
@@ -1006,32 +1429,20 @@ fn qF(args: []Value) E!Value {
         .since_ns = since_ns,
         .until_ns = until_ns,
         .as_of_ns = as_of_ns,
+        .join = join,
     };
     try evalClauses(&ectx, clauses, &rows);
 
-    // Project :find vars into a vector of maps keyed by stripped keyword (e.g. ?psi -> :psi).
-    const fn_count = coll.vecCount(find_v);
-    var find_idxs: [MAX_VARS]usize = undefined;
-    var find_kws: [MAX_VARS]Value = undefined;
-    if (fn_count > MAX_VARS) return err.throwf(.IllegalArgumentException, "snabb.facts/q: too many :find vars", .{});
-    for (0..fn_count) |i| {
-        const fv = coll.vecNth(find_v, @intCast(i));
-        if (!isLogicVar(fv)) return err.throwf(.IllegalArgumentException, "snabb.facts/q: :find items must be ?vars", .{});
-        const name = fv.as(value.Symbol).name.as(value.Str).bytes();
-        find_idxs[i] = vt.find(name) orelse try vt.intern(name);
-        find_kws[i] = try makeKw("", name[1..]); // strip leading '?'
-    }
+    if (aggregates) return aggregate(find, rows.items());
 
     var results: coll.ValueList = .{};
     var kvs_buf: [MAX_VARS * 2]Value = undefined;
-
     for (rows.items()) |row| {
-        for (0..fn_count) |i| {
-            kvs_buf[i * 2] = find_kws[i];
-            kvs_buf[i * 2 + 1] = row.get(find_idxs[i]) orelse .nil;
+        for (find, 0..) |f, i| {
+            kvs_buf[i * 2] = f.key;
+            kvs_buf[i * 2 + 1] = row.get(f.var_idx) orelse .nil;
         }
-        const m = try coll.mapFromKvs(kvs_buf[0 .. fn_count * 2], false);
-        try results.append(m);
+        try results.append(try coll.mapFromKvs(kvs_buf[0 .. find.len * 2], false));
     }
     return coll.vectorFrom(results.items());
 }

@@ -1,0 +1,21 @@
+load("//tools/snabb:defs.bzl", "snabb_test")
+
+snabb_test(
+    name = "facts_parity_test",
+    data = [
+        "//desktop/build/factd",
+        "//desktop/build/obs-sampler:obs_sampler",
+        "//projects/snabb",
+    ],
+    env = {
+        "FACTD": "$(rootpath //desktop/build/factd)",
+        "OBS_CLASSPATH": "desktop/lib:projects/varv/src",
+        "OBS_SAMPLER": "$(rootpath //desktop/build/obs-sampler:obs_sampler)",
+        "SNABB_UNDER_TEST": "$(rootpath //projects/snabb)",
+    },
+    main = "facts_parity.clj",
+    deps = [
+        "//desktop/lib:obs",
+        "//projects/varv:varv_model",
+    ],
+)

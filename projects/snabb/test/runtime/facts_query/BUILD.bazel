@@ -1,0 +1,25 @@
+load("@rules_zig//zig:defs.bzl", "zig_binary")
+load("//tools/snabb:defs.bzl", "snabb_test")
+
+# facts_daemon.zig is a link: //projects/snabb does not export the file.
+zig_binary(
+    name = "facts_daemon",
+    main = "facts_daemon.zig",
+    deps = [
+        "//projects/virke:facts",
+        "//projects/virke:sys",
+    ],
+)
+
+snabb_test(
+    name = "facts_query_test",
+    data = [
+        ":facts_daemon",
+        "//projects/snabb",
+    ],
+    env = {
+        "FACTS_DAEMON": "$(rootpath :facts_daemon)",
+        "SNABB_UNDER_TEST": "$(rootpath //projects/snabb)",
+    },
+    main = "facts_query.clj",
+)

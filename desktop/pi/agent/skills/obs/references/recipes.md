@@ -23,6 +23,13 @@ facts q '{:find [?t ?p99 ?layer] :since "1h" :where [[?r :roder/latency-p99-us ?
 facts q '{:find [?t ?ms ?exit ?cwd] :since "2h" :where [[?s :skal/cmd-ms ?ms ?t] [(> ?ms 5000)] [?s :skal/cmd-exit ?exit ?te] [(near? ?t ?te 500)] [?s :skal/cwd ?cwd ?tc] [(near? ?t ?tc 500)]]}'
 ```
 
+### Totals per entity (`count`, `min`, `max`, `sum`)
+Aggregates are grouped by the plain `?vars` beside them and named after both: `(sum ?ms)` is `:sum-ms`. Group by `?e` and look labels up apart: producers assert a label with every sample, so joining it multiplies each value.
+```bash
+facts q '{:find [?e (sum ?ms) (max ?ms)] :since "1h" :where [[?e :proc/cpu-ms ?ms]]}'
+facts q '{:find [?e ?l (count ?t)] :since "1h" :where [[?e :proc/label ?l ?t]]}'
+```
+
 ### Producer attribute catalog
 
 | Producer | Ring | Entity `(ns, key)` | Key attributes |

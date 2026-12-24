@@ -3,6 +3,9 @@
 //!
 //!   VIRKE_FACTS_DIR=STATE VIRKE_FACTS_RUNTIME_DIR=RUN facts-daemon serve
 //!
+//! With TEST_PRODUCER_CLOCK=1 a datom keeps the :t it was sent with, so a test
+//! can choose times that are equal, near or out of order.
+//!
 //! Built by this repo's build.zig from the virke that build/snabb reads
 //! stores with. factd itself lives in another repo and is installed on its own
 //! schedule; when its virke had another store format, these tests failed with
@@ -59,7 +62,10 @@ pub fn main() !void {
     var path_buf: [sys.max_path_bytes]u8 = undefined;
     const sock_path = try std.fmt.bufPrint(&path_buf, "{s}/factd.sock", .{run});
 
-    var writer = try Writer.open(gpa, state, .{ .fsync_enabled = false });
+    var writer = try Writer.open(gpa, state, .{
+        .fsync_enabled = false,
+        .tx_clock = if (sys.getenv("TEST_PRODUCER_CLOCK") != null) .producer else .server,
+    });
     defer writer.close();
 
     sys.unlink(sock_path) catch |e| switch (e) {

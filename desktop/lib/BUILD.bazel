@@ -1,0 +1,8 @@
+load("//tools/snabb:defs.bzl", "snabb_library")
+
+package(default_visibility = ["//visibility:public"])
+
+snabb_library(
+    name = "obs",
+    srcs = ["session.clj"] + glob(["obs/*.clj"]),
+)

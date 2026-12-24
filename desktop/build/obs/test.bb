@@ -101,7 +101,8 @@
                                        {:at "2026-11-26T11:00:00Z" :kind "worker-prepared" :thread "T2" :data "{:worker \"W2\"}"}])))
 
 (defn obs [& args]
-  (let [r (apply p/sh {:continue true :extra-env {"OBS_DIR" (str tmp "/live") "OBS_RUNTIME_DIR" (str tmp "/live") "OBS_SAMPLER" sampler}}
+  (let [r (apply p/sh {:continue true :extra-env {"OBS_DIR" (str tmp "/live") "OBS_RUNTIME_DIR" (str tmp "/live") "OBS_SAMPLER" sampler
+                                                  "VIRKE_FACTS_DIR" (str tmp "/live") "VIRKE_FACTS_RUNTIME_DIR" (str tmp "/live")}}
                  "bb" (str root "/desktop/bin/obs") args)]
     (assoc r :edn (try (edn/read-string (:out r)) (catch Exception _ nil)))))
 (fs/create-dirs (str tmp "/live"))
