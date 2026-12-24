@@ -82,3 +82,36 @@
         (is (= {:outbox 0 :workers 0} (:result (store/commit! db after :controller {:id "k2" :command :compact! :args {:newest 1}})))
             "a second pass finds nothing"))
       (finally (store/close! db)))))
+
+(deftest sqlite-text-preserves-embedded-nul-and-utf8
+  (let [db (sq/open nil)
+        samples ["" "plain" "before\u0000after" "\u0000leading" "trailing\u0000"
+                 "two clients map\n\u0000\u0000\u0000ok — 日本語 🚀"]]
+    (try
+      (sq/execute! db "create table t (i integer primary key, s text not null)")
+      (sq/create-function! db "echo_text" 1 (fn [s] (str s "\u0000!")))
+      (doseq [[i s] (map-indexed vector samples)]
+        (sq/execute! db ["insert into t (i, s) values (?, ?)" i s]))
+      (is (= samples (mapv :s (sq/query db "select s from t order by i"))))
+      (is (= "a\u0000b\u0000!" (:v (first (sq/query db ["select echo_text(?) as v" "a\u0000b"])))))
+      (finally (sq/close! db)))))
+
+(deftest store-replays-events-with-embedded-nul-in-job-tail
+  ;; Regression for super.db replay crash: a job log containing NUL bytes used to
+  ;; truncate the serialized EDN in sqlite3_bind_text(-1), failing edn/read-string
+  ;; with "EOF while reading string" on the next restart.
+  (let [db (store/open nil)
+        tail "ok   two clients map\n\u0000\u0000\u0000ok   after nul"]
+    (try
+      (let [s0 (store/replay db)
+            {s1 :state} (store/commit! db s0 :owner {:id "c1" :command :thread! :args {:title "t"}})
+            {s2 :state} (store/commit! db s1 :owner {:id "c2" :command :start-worker!
+                                                     :args {:thread "T1" :repo "/tmp/r" :workflow :quick :check "true" :brief "b"}})
+            {s3 :state} (store/commit! db s2 :controller {:id "c3" :command :worker-running!
+                                                          :args {:worker "W1" :conversation "super-W1"}})
+            {s4 :state} (store/commit! db s3 :controller {:id "c4" :command :job-exited!
+                                                          :args {:worker "W1" :job "j1" :exit 0 :log "/tmp/j1.log" :tail tail}})]
+        (is (= s4 (store/replay db)) "replay round-trips embedded NULs without truncating EDN")
+        (store/snapshot! db s4)
+        (is (= s4 (store/replay db)) "snapshot + replay preserves embedded NULs"))
+      (finally (store/close! db)))))

@@ -815,11 +815,12 @@
   (into [] (mapcat process/jobs) (repl-dirs c id)))
 
 (defn- read-job-tail
-  "Last N lines (capped at MAX-CHARS) of log file PATH, or nil when absent/empty."
+  "Last N lines (capped at MAX-CHARS) of log file PATH, or nil when absent/empty.
+  Strips embedded NUL bytes that sparse/binary logs can leave behind."
   [path n max-chars]
   (when (fs/exists? path)
     (try
-      (let [txt (slurp path)
+      (let [txt (str/replace (slurp path) "\u0000" "")
             lines (take-last n (str/split-lines txt))
             joined (str/trim (str/join "\n" lines))]
         (when-not (str/blank? joined)

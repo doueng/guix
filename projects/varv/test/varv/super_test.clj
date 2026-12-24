@@ -367,6 +367,13 @@
         (swap! opened dissoc dir) (swap! controllers dissoc dir)
         (fs/delete-tree root)))))
 
+(deftest read-job-tail-strips-embedded-nul-bytes
+  (let [f (str (fs/create-temp-file {:prefix "varv-job-tail-" :suffix ".log"}))]
+    (try
+      (spit f "ok   before\n\u0000\u0000\u0000ok   after\n")
+      (is (= "ok   before\nok   after" (#'super/read-job-tail f 8 2800)))
+      (finally (fs/delete-if-exists f)))))
+
 (deftest incomplete-exit-markers-and-unowned-jobs-do-not-wake-workers
   (with-controller
     (fn [c dir conversations]
