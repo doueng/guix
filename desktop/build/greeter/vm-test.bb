@@ -4,6 +4,26 @@
 (require '[test-env :as te])
 (import '[java.net Socket])
 
+(def host "guix-builder")
+(def ssh-opts ["-o" "BatchMode=yes" "-o" "ConnectTimeout=15" "-o" "ServerAliveInterval=10" "-o" "ServerAliveCountMax=3"])
+;; ssh's own timeouts end at login: Tailscale SSH holds the login open until
+;; someone visits its re-auth link, so only a deadline on the command ends it.
+(defn bounded [secs prog & args]
+  (let [{:keys [exit out err]} (apply p/shell {:out :string :err :string :continue true} "timeout" "-k" "5" (str secs) prog (concat ssh-opts args))]
+    {:exit exit :text (str out err)}))
+(defn remote! [secs what prog & args]
+  (let [{:keys [exit text]} (apply bounded secs prog args)]
+    (when-not (zero? exit)
+      (binding [*out* *err*]
+        (println (str "vm-test: " what " on " host (if (#{124 137} exit) (str " did not finish in " secs " s") (str " failed, exit " exit)) ":"))
+        (println (str/trim text))
+        (when (re-find #"login\.tailscale\.com" text)
+          (println "vm-test: Tailscale SSH wants a re-auth: open the link above, then run this again.")))
+      (System/exit 1))
+    text))
+;; Before the image, which takes minutes to build.
+(remote! 30 "ssh login" "ssh" host "true")
+
 (def image
   (or (not-empty (first *command-line-args*))
       (-> (p/shell {:out :string} (str (fs/home) "/.config/guix/current/bin/guix")
@@ -11,18 +31,19 @@
                    "--image-size=6G" "-L" "modules" "desktop/build/greeter/vm.scm")
           :out str/trim str/split-lines last)))
 (def out (fs/create-dirs (or (second *command-line-args*) (str (fs/create-temp-dir {:prefix "greeter-vm-"})))))
-(def host "guix-builder")
 (def rdir "/tmp/t370vm")
-(defn ssh [& cmd] (let [r (apply p/shell {:out :string :err :string :continue true} "ssh" "-o" "BatchMode=yes" host cmd)] (str (:out r) (:err r))))
+(defn ssh [& cmd] (:text (apply bounded 300 "ssh" host cmd)))
+(defn fetch! [file] (bounded 120 "scp" "-q" (str host ":" rdir "/" file) (str out "/" file)))
 (def t0 (System/currentTimeMillis))
 (defn log [& xs] (let [s (str (format "%7.1fs " (/ (- (System/currentTimeMillis) t0) 1000.0)) (str/join " " xs))] (println s) (spit (str out "/run.log") (str s "\n") :append true)))
 (def results (atom []))
 (defn check [name ok? & [detail]] (swap! results conj [name ok?]) (log (if ok? "ok  " "FAIL") name (or detail "")))
 
 (log "copying image" image)
-(p/shell "ssh" "-o" "BatchMode=yes" host (str "rm -rf " rdir "; mkdir -p " rdir))
-(p/shell "scp" "-q" image (str host ":" rdir "/disk.qcow2"))
-(ssh (str "cd " rdir " && chmod u+w disk.qcow2 && setsid nohup guix shell qemu ovmf-aarch64 -- sh -c '"
+(remote! 60 "making the work directory" "ssh" host (str "rm -rf " rdir "; mkdir -p " rdir))
+(remote! 1800 "copying the image" "scp" "-q" image (str host ":" rdir "/disk.qcow2"))
+(remote! 60 "starting the VM" "ssh" host
+     (str "cd " rdir " && chmod u+w disk.qcow2 || exit 1; setsid nohup guix shell qemu ovmf-aarch64 -- sh -c '"
           "exec qemu-system-aarch64 -M virt -cpu max -smp 4 -m 2048 "
           "-bios $GUIX_ENVIRONMENT/share/firmware/ovmf_aarch64.bin "
           "-drive file=disk.qcow2,if=virtio,snapshot=on "
@@ -32,7 +53,7 @@
           "-device virtconsole,chardev=c0 -monitor tcp:127.0.0.1:4444,server,nowait'"
           " > qemu.log 2>&1 < /dev/null &"))
 (Thread/sleep 3000) ; test-hygiene: ok, wait for QEMU VM monitor socket startup
-(def tunnel (p/process ["ssh" "-o" "BatchMode=yes" "-N" "-L" "14444:127.0.0.1:4444" "-L" "14445:127.0.0.1:4445" host]))
+(def tunnel (p/process (into ["ssh"] (concat ssh-opts ["-N" "-L" "14444:127.0.0.1:4444" "-L" "14445:127.0.0.1:4445" host]))))
 (Thread/sleep 3000) ; test-hygiene: ok, wait for SSH tunnel to QEMU VM
 
 (def serial (Socket. "127.0.0.1" 14445))
@@ -63,8 +84,8 @@
   (monitor (str "screendump " rdir "/" name ".ppm"))
   (Thread/sleep 2000) ; test-hygiene: ok, wait for QEMU screendump PPM flush
   (ssh (str "cd " rdir " && guix shell netpbm -- pnmtopng " name ".ppm > " name ".png 2>/dev/null"))
-  (p/shell {:continue true} "scp" "-q" (str host ":" rdir "/" name ".png") (str out "/" name ".png"))
-  (p/shell {:continue true} "scp" "-q" (str host ":" rdir "/" name ".ppm") (str out "/" name ".ppm"))
+  (fetch! (str name ".png"))
+  (fetch! (str name ".ppm"))
   (str out "/" name ".ppm"))
 
 (defn pixels [path]

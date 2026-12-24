@@ -219,7 +219,7 @@ pub const SpscRing = struct {
             0,
         );
         if (isErr(rc)) return error.MmapFailed;
-        const base: [*]align(fmt.PAGE_SIZE) u8 = @ptrFromInt(rc);
+        const base: [*]align(std.heap.page_size_min) u8 = @ptrFromInt(rc);
         _ = linux.madvise(base, RING_TOTAL_SIZE, fmt.MADV_NOHUGEPAGE);
 
         const hdr: *RingHeader = @ptrCast(base);
@@ -310,7 +310,7 @@ pub const SpscRing = struct {
         return mapExisting(fd, true);
     }
 
-    fn mapRing(fd: sys.fd_t) RingError![*]align(fmt.PAGE_SIZE) u8 {
+    fn mapRing(fd: sys.fd_t) RingError![*]align(std.heap.page_size_min) u8 {
         const rc = linux.mmap(
             null,
             RING_TOTAL_SIZE,
@@ -320,7 +320,7 @@ pub const SpscRing = struct {
             0,
         );
         if (isErr(rc)) return error.MmapFailed;
-        const base: [*]align(fmt.PAGE_SIZE) u8 = @ptrFromInt(rc);
+        const base: [*]align(std.heap.page_size_min) u8 = @ptrFromInt(rc);
         _ = linux.madvise(base, RING_TOTAL_SIZE, fmt.MADV_NOHUGEPAGE);
         return base;
     }
@@ -344,8 +344,8 @@ pub const SpscRing = struct {
         };
     }
 
-    /// Creates an in-memory ring backed by a caller-provided 16 KB-aligned buffer (tests/benches).
-    pub fn initInMemory(buf: []align(fmt.PAGE_SIZE) u8, producer: fmt.Producer) SpscRing {
+    /// Creates an in-memory ring backed by a caller-provided page-aligned buffer (tests/benches).
+    pub fn initInMemory(buf: []align(std.heap.page_size_min) u8, producer: fmt.Producer) SpscRing {
         std.debug.assert(buf.len >= RING_TOTAL_SIZE);
         @memset(buf[0..fmt.PAGE_SIZE], 0);
         const hdr: *RingHeader = @ptrCast(buf.ptr);

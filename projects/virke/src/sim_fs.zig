@@ -30,12 +30,18 @@ const sim = @import("sim.zig");
 
 pub const PAGE: usize = 16 * 1024;
 
+/// What a mapping's address is a multiple of, and no more: a 4 KB-page kernel
+/// promises only this, so code that assumes 16 KB fails here on any host.
+pub const MAP_ALIGN: usize = std.heap.page_size_min;
+
 pub const Error = error{ FileNotFound, NoSpaceLeft, Io, Crashed };
 
 pub const OpenMode = enum { read, read_write, create, create_trunc };
 
 const File = struct {
-    buf: []align(PAGE) u8,
+    /// Owns buf, which starts MAP_ALIGN into it.
+    raw: []align(PAGE) u8,
+    buf: []align(MAP_ALIGN) u8,
     len: usize = 0,
     disk: []u8,
     disk_len: usize = 0,
@@ -110,7 +116,7 @@ pub const SimFs = struct {
     }
 
     fn destroy(self: *SimFs, f: *File) void {
-        self.gpa.free(f.buf);
+        self.gpa.free(f.raw);
         self.gpa.free(f.disk);
         self.gpa.destroy(f);
     }
@@ -177,9 +183,11 @@ pub const SimFs = struct {
                 // writing to freed memory, which no real file allows.
                 if (f.maps > 0) return error.Io;
                 const cap = std.mem.alignForward(usize, @max(new_len, f.buf.len * 2), PAGE);
-                const nb = self.gpa.alignedAlloc(u8, .fromByteUnits(PAGE), cap) catch return error.Io;
+                const raw = self.gpa.alignedAlloc(u8, .fromByteUnits(PAGE), MAP_ALIGN + cap) catch return error.Io;
+                const nb = raw[MAP_ALIGN..];
                 @memcpy(nb[0..f.len], f.buf[0..f.len]);
-                self.gpa.free(f.buf);
+                self.gpa.free(f.raw);
+                f.raw = raw;
                 f.buf = nb;
             }
             @memset(f.buf[f.len..new_len], 0);
@@ -195,7 +203,7 @@ pub const SimFs = struct {
         const f = self.live.get(path) orelse blk: {
             if (mode == .read or mode == .read_write) return error.FileNotFound;
             const nf = self.gpa.create(File) catch return error.Io;
-            nf.* = .{ .buf = &.{}, .disk = &.{} };
+            nf.* = .{ .raw = &.{}, .buf = &.{}, .disk = &.{} };
             self.setName(&self.live, path, nf, true) catch |e| {
                 self.gpa.destroy(nf);
                 return e;
@@ -265,7 +273,7 @@ pub const SimFs = struct {
         f.disk_len = f.len;
     }
 
-    pub fn map(self: *SimFs, h: i32, len: usize, writable: bool) Error![]align(PAGE) u8 {
+    pub fn map(self: *SimFs, h: i32, len: usize, writable: bool) Error![]align(MAP_ALIGN) u8 {
         _ = writable;
         const f = try self.file(h);
         if (len > f.len or len == 0) return error.Io;
@@ -282,7 +290,7 @@ pub const SimFs = struct {
         return f.buf[0..len];
     }
 
-    pub fn unmap(self: *SimFs, m: []align(PAGE) u8) void {
+    pub fn unmap(self: *SimFs, m: []align(MAP_ALIGN) u8) void {
         const f = self.mappings.get(@intFromPtr(m.ptr)) orelse return;
         f.maps -= 1;
         if (f.maps == 0) _ = self.mappings.remove(@intFromPtr(m.ptr));
@@ -472,10 +480,10 @@ fn Adapter(comptime M: type) type {
         fn sync(ctx: ?*anyopaque, h: i32) M.Error!void {
             return me(ctx).sync(h);
         }
-        fn map(ctx: ?*anyopaque, h: i32, len: usize, writable: bool) M.Error![]align(PAGE) u8 {
+        fn map(ctx: ?*anyopaque, h: i32, len: usize, writable: bool) M.Error![]align(MAP_ALIGN) u8 {
             return me(ctx).map(h, len, writable);
         }
-        fn unmap(ctx: ?*anyopaque, m: []align(PAGE) u8) void {
+        fn unmap(ctx: ?*anyopaque, m: []align(MAP_ALIGN) u8) void {
             me(ctx).unmap(m);
         }
         fn rename(ctx: ?*anyopaque, old: []const u8, new: []const u8) M.Error!void {

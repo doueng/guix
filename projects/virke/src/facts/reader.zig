@@ -88,7 +88,7 @@ pub const ResolvedDatom = struct {
 pub const MappedSegment = struct {
     seg_id: u64,
     is_hot: bool,
-    base: [*]align(fmt.PAGE_SIZE) const u8,
+    base: [*]align(std.heap.page_size_min) const u8,
     len: usize,
     hdr: *const fmt.SegmentHeader,
     /// Optional opaque pointer for consumer-attached LUT (e.g. snabb's kw_lut).
@@ -107,7 +107,7 @@ pub const MappedSegment = struct {
         const len: usize = @intCast(size);
 
         const mapped = fs.map(fd, len, false) catch return error.MmapFailed;
-        const base: [*]align(fmt.PAGE_SIZE) const u8 = mapped.ptr;
+        const base: [*]align(std.heap.page_size_min) const u8 = mapped.ptr;
 
         const hdr: *const fmt.SegmentHeader = @ptrCast(base);
         if (!std.mem.eql(u8, &hdr.magic, &fmt.SEG_MAGIC) or hdr.version != fmt.FORMAT_VERSION) {

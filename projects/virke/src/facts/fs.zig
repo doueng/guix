@@ -10,7 +10,11 @@ const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
 
-pub const PAGE_SIZE: usize = 16 * 1024;
+/// The alignment a mapping is sure to have: the smallest page a kernel for this
+/// target can run with (4 KB on aarch64), so it holds on Asahi's 16 KB pages and
+/// on guix-builder's 4 KB ones. The files' own page, format.PAGE_SIZE, stays
+/// 16 KB everywhere, or a store could not move between the two.
+pub const PAGE_SIZE: usize = std.heap.page_size_min;
 
 pub const Error = error{
     FileNotFound,

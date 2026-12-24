@@ -159,7 +159,7 @@ pub const StoreWriter = struct {
 
     // Currently mapped hot segment
     hot_fd: fsmod.Handle = -1,
-    hot_map: ?[]align(fmt.PAGE_SIZE) u8 = null,
+    hot_map: ?[]align(std.heap.page_size_min) u8 = null,
     hot_hdr: ?*fmt.SegmentHeader = null,
     hot_created_ns: i64 = 0,
     /// The last tx_ns the server clock handed out; the next is past it even
@@ -369,7 +369,7 @@ pub const StoreWriter = struct {
     }
 
     /// Maps a sealed segment read-only. The mapping outlives the handle.
-    fn mapSealed(self: *StoreWriter, path: []const u8) StoreError![]align(fmt.PAGE_SIZE) u8 {
+    fn mapSealed(self: *StoreWriter, path: []const u8) StoreError![]align(std.heap.page_size_min) u8 {
         const fd = self.fs.open(path, .read) catch |e| return ioErr(e, error.OpenFailed);
         defer self.fs.close(fd);
         const size = self.fs.size(fd) catch |e| return ioErr(e, error.OpenFailed);
@@ -614,7 +614,7 @@ pub const StoreWriter = struct {
 
     /// The producer-time column of a hot segment that has one: an i64 per
     /// datom slot, written with the datom and covered by its batch CRC.
-    fn hotSrcColumn(hdr: *const fmt.SegmentHeader, base: [*]align(fmt.PAGE_SIZE) u8, len: usize) ?[]i64 {
+    fn hotSrcColumn(hdr: *const fmt.SegmentHeader, base: [*]align(std.heap.page_size_min) u8, len: usize) ?[]i64 {
         const src_off = fmt.segmentSrcOff(hdr);
         if (src_off < fmt.PAGE_SIZE) return null;
         const off: usize = @intCast(src_off);
@@ -629,7 +629,7 @@ pub const StoreWriter = struct {
     /// per batch slot just past the column, and hash the slots it added.
     /// Sized from the file, not the config: a restart with another
     /// hot_max_batches must hash the same slots recovery does.
-    fn hotDictLog(hdr: *const fmt.SegmentHeader, base: [*]align(fmt.PAGE_SIZE) u8, len: usize) ?[]u32 {
+    fn hotDictLog(hdr: *const fmt.SegmentHeader, base: [*]align(std.heap.page_size_min) u8, len: usize) ?[]u32 {
         const src_off = fmt.segmentSrcOff(hdr);
         if (src_off < fmt.PAGE_SIZE) return null;
         const src_bytes = fmt.alignPage(@as(usize, @intCast(hdr.max_datoms)) * @sizeOf(i64));
@@ -642,7 +642,7 @@ pub const StoreWriter = struct {
 
     /// How many batches this hot file has room for, whatever the config now
     /// says: its BatchCheck array (and dict log) were sized when it was made.
-    fn hotBatchCap(hdr: *const fmt.SegmentHeader, base: [*]align(fmt.PAGE_SIZE) u8, len: usize) usize {
+    fn hotBatchCap(hdr: *const fmt.SegmentHeader, base: [*]align(std.heap.page_size_min) u8, len: usize) usize {
         const checks: usize = @intCast(hdr.eavt_off);
         const src_off = fmt.segmentSrcOff(hdr);
         const end: usize = if (src_off >= fmt.PAGE_SIZE) @intCast(src_off) else len;
@@ -1807,7 +1807,7 @@ const TimedDatom = struct {
 };
 
 /// The producer-time column of a sealed segment that has one.
-pub fn sealedSrc(hdr: *const fmt.SegmentHeader, base: [*]align(fmt.PAGE_SIZE) const u8, len: usize) ?[]const i64 {
+pub fn sealedSrc(hdr: *const fmt.SegmentHeader, base: [*]align(std.heap.page_size_min) const u8, len: usize) ?[]const i64 {
     const src_off = fmt.segmentSrcOff(hdr);
     if (src_off < fmt.PAGE_SIZE) return null;
     const off: usize = @intCast(src_off);
