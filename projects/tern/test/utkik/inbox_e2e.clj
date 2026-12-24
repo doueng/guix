@@ -115,6 +115,11 @@
   (swap! dump assoc :outline ol)
   (check "the outline holds each source's thread heading"
          (every? (fn [tag] (some #(and (str/starts-with? % "* ") (str/includes? % tag)) ol)) ["[varv]" "[agy]" "[local]"]) ol))
+;; A approves from here, so nothing the decision rests on may be missing.
+(let [whole (for [s (:sections (client/request! :sections {:full true})) th (:threads s)] th)
+      n (count (filter #(not (str/blank? (str (:details %)))) (mapcat :cards whole)))]
+  (check "gv has the Details of every open card that has any"
+         (until #(<= n (count (filter (fn [l] (str/starts-with? l "*** Details")) (lines u/outline-buf))))) n))
 
 (spit (or (System/getenv "UTKIK_E2E_DUMP") "/dev/null") (pr-str @dump))
 (if (seq @fails)

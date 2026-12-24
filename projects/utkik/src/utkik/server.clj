@@ -173,6 +173,37 @@
 
 ;; ---------------------------------------------------------------- reads
 
+(defn- views
+  "{:views model/views :sections atom}, the reads of state ST at NOW, kept
+  until an event is written or a snooze or deferral runs out. The lock makes
+  concurrent readers of a new state wait for one computation instead of each
+  making their own."
+  [ctx st now]
+  (locking (:views ctx)
+    (let [{:keys [seq from until] :as kept} @(:views ctx)]
+      (if (and (= seq (:last-seq st)) (<= from now) (or (nil? until) (< now until)))
+        kept
+        (reset! (:views ctx) {:seq (:last-seq st) :from now :until (model/views-until st now)
+                              :views (model/views st now) :sections (atom {})})))))
+
+(defn- sections
+  "model/sections over the kept views, itself kept with them. Printing it
+  takes longer than making it, so its text is kept too, as metadata that
+  `response-text` finds."
+  [ctx st now {:keys [source include-archived full]}]
+  (let [args {:source (some-> source keyword) :include-archived (boolean include-archived) :full (boolean full)}
+        {:keys [views sections]} (views ctx st now)]
+    (or (get @sections args)
+        (let [r (model/sections views args)
+              r (with-meta r {::text (delay (pr-str r))})]
+          (swap! sections assoc args r)
+          r))))
+
+(defn- response-text [response]
+  (if-let [text (::text (meta (:ok response)))]
+    (str "{:ok " @text "}")
+    (pr-str response)))
+
 (defn- events-after [ctx {:keys [after thread limit]}]
   (locking (:lock ctx)
     (let [tid (when thread (model/resolve-thread @(:state ctx) thread))]
@@ -204,8 +235,9 @@
   (let [st @(:state ctx)
         now (now-ms ctx)]
     (case command
-      :ping {:pong true :seq (:last-seq st) :threads (count (:threads st)) :sources (vec (connector/sources))}
-      :sections (model/sections st now args)
+      :ping {:pong true :seq (:last-seq st) :threads (count (:threads st)) :sources (vec (connector/sources))
+             :badge (model/badge (:views (views ctx st now)))}
+      :sections (sections ctx st now args)
       :thread (model/full-view st now (model/resolve-thread st (or (:id args) (:thread args))))
       :events (:events (events-after ctx {:after (:after args 0) :thread (:thread args) :limit (:limit args 20)}))
       :outbox (locking (:lock ctx) (store/outbox-rows (:db ctx) args))
@@ -283,7 +315,7 @@
           response (try (let [req (edn/read-string line)]
                           (if (map? req) (handle ctx req) {:error :bad-request :message "a request is one EDN map"}))
                         (catch Exception e {:error :bad-request :message (ex-message e)}))]
-      (.write out (pr-str response))
+      (.write out ^String (response-text response))
       (.write out "\n")
       (.flush out))))
 
@@ -324,6 +356,7 @@
          outbox-worker? (if (some? outbox-worker?) outbox-worker? connectors?)
          ctx {:dir dir :db db :token token :server server
               :state (atom (store/replay db))
+              :views (atom nil)
               :policy (policy/load-policy {:policy policy :policy-path policy-path})
               :jev-classify (or jev-classify jev/classify)
               :lock (Object.)

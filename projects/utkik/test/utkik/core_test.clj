@@ -180,6 +180,49 @@
                            (= (> milestone read) (c/unread? milestone read)))
                          steps))))
 
+(def ^:private g-thread
+  "One thread's inputs, each number near a limit the core compares or caps at."
+  (gen/let [read (gen/elements [0 1 7 4294967296])
+            ahead (gen/elements [-1 0 1])
+            until (gen/one-of [(gen/return nil) (gen/elements [-1 0 999 1000 1001 1766140000000])])
+            ob (gen/frequency [[3 (gen/return 0)] [2 (gen/elements [1 2 998 999 1000 4294967295])]])
+            dt (gen/frequency [[3 (gen/return 0)] [2 (gen/elements [1 2 998 999 1000 4294967295])]])
+            ws (gen/elements (cons nil c/work-states))
+            archived (gen/elements [nil 0 12])
+            trouble (gen/elements [nil true false])
+            sent (gen/elements [nil true])]
+    {:milestone-seq (max 0 (+ read ahead)) :read-seq read :snoozed-until until :archived archived
+     :open-blocking ob :due-triage dt :has-trouble trouble :work-state ws :has-pending-sent sent}))
+
+(deftest classify-threads-is-the-single-questions-batched
+  ;; kind 4: differential, one batch against the five questions it replaces.
+  ;; The lengths straddle a batch, whose answers must not shift by a thread.
+  (props/check "classify-threads" 60 #{:one-batch :batches :none}
+               (prop/for-all [some-threads (gen/vector g-thread 1 12)
+                              n (gen/frequency [[4 (gen/choose 1 40)] [1 (gen/return 0)] [2 (gen/elements [511 512 513 1024 1025])]])
+                              now (gen/elements [0 1000 1766140000000])]
+                 (let [threads (vec (take n (cycle some-threads)))
+                       single (memoize
+                               (fn [{:keys [open-blocking due-triage has-trouble work-state] :as t}]
+                                 (let [ws (or work-state :idle)
+                                       unread (c/unread? (:milestone-seq t) (:read-seq t))
+                                       bucket (c/classify-bucket
+                                               {:has-blocking-card (pos? open-blocking) :has-due-triage (pos? due-triage)
+                                                :has-trouble (boolean has-trouble) :work-state ws
+                                                :has-pending-sent (boolean (:has-pending-sent t)) :unread unread
+                                                :snoozed (some? (:snoozed-until t))
+                                                :snooze-due (c/snooze-due? (:snoozed-until t) now)
+                                                :archived (some? (:archived t))})]
+                                   {:bucket bucket :unread unread
+                                    :status (c/classify-status bucket ws (boolean has-trouble))
+                                    :rank (c/attention-rank bucket open-blocking due-triage)})))
+                       before @c/round-trips
+                       batched (c/classify-threads now threads)
+                       trips (- @c/round-trips before)]
+                   (props/reached! (cond (zero? n) :none (> n 512) :batches :else :one-batch))
+                   (and (= (quot (+ n 511) 512) trips)
+                        (= (mapv single threads) batched))))))
+
 (deftest unread-and-snooze
   (is (true? (c/unread? 4 3)))
   (is (false? (c/unread? 3 3)))

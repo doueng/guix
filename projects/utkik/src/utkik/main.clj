@@ -70,24 +70,35 @@
           (if-let [d (:draft c)] (str " draft: " (or (:text d) (str (:option d) ". " (:label d)))) "")
           (or (:text c) "")))
 
+(defn- column
+  "F of each thread in THREADS, padded to the longest of them and to LEAST. A
+  long handle is not cut, since it is what the person types back."
+  [least f threads]
+  (let [width (reduce max least (map (comp count str f) threads))]
+    #(format (str "%-" width "s") (str (f %)))))
+
 (defn list-text
   "What `utkik list` prints for a :sections response. ALL adds previews."
   [{:keys [badge sources sections]} all]
-  (str/join
-   "\n"
-   (concat
-    [(str badge " need you"
-          (when (seq sources)
-            (str "  (" (str/join ", " (map #(str (name (:source %)) " " (:threads %)) sources)) ")")))]
-    (mapcat (fn [{:keys [title threads]}]
-              (concat ["" (str/upper-case title)]
-                      (for [t threads
-                            row (cons (format "  %-10s %-6s %-8s %s%s" (:handle t) (source-tag t) (name (:status t)) (:title t)
-                                              (if (pos? (:badge t)) (str "  [" (:badge t) "]") ""))
-                                      (concat (map card-line (:cards t))
-                                              (when (and all (:preview t)) [(str "             " (:preview t))])))]
-                        row)))
-            sections))))
+  (let [shown (mapcat :threads sections)
+        handle (column 10 :handle shown)
+        source (column 6 source-tag shown)
+        status (column 8 (comp name :status) shown)]
+    (str/join
+     "\n"
+     (concat
+      [(str badge " need you"
+            (when (seq sources)
+              (str "  (" (str/join ", " (map #(str (name (:source %)) " " (:threads %)) sources)) ")")))]
+      (mapcat (fn [{:keys [title threads]}]
+                (concat ["" (str/upper-case title)]
+                        (for [t threads
+                              row (cons (str "  " (handle t) " " (source t) " " (status t) " " (:title t)
+                                             (if (pos? (:badge t)) (str "  [" (:badge t) "]") ""))
+                                        (concat (map card-line (:cards t))
+                                                (when (and all (:preview t)) [(str "             " (:preview t))])))]
+                          row)))
+              sections)))))
 
 (defn show-text [t]
   (str/join
@@ -176,9 +187,9 @@
         need (fn [n] (when (< (count args) n) (fail! usage)))]
     (case cmd
       "serve" ((requiring-resolve 'utkik.server/serve!) {})
-      "status" (let [{:keys [seq threads]} (req! :ping {})
-                     {:keys [badge]} (req! :sections {})]
-                 (println (format "utkik serving %s: %d threads, %d need you, event %d" (client/data-dir) threads badge seq)))
+      "status" (let [{:keys [seq threads badge]} (req! :ping {})]
+                 ;; A daemon started before :ping had a :badge still answers.
+                 (println (format "utkik serving %s: %d threads, %s need you, event %d" (client/data-dir) threads (or badge "?") seq)))
       "list" (let [opts (loop [[x & more] args o {}]
                           (cond (nil? x) o
                                 (= "--all" x) (recur more (assoc o :all true))

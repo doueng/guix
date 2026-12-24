@@ -21,11 +21,20 @@
 
 (defn parse-inline-tags
   "Extracts explicit override flags from trigger TEXT:
-  #design / #neon -> :explicit-design true; #small / #opus -> :explicit-small true."
+  #design / #neon -> :explicit-design true; #small / #opus -> :explicit-small true.
+  A longer word that starts like one (#design-system) is not a tag."
   [text]
   (let [s (str/lower-case (str text))]
-    {:explicit-design (boolean (re-find #"(^|\s)#(design|neon)\b" s))
-     :explicit-small (boolean (re-find #"(^|\s)#(small|opus)\b" s))}))
+    {:explicit-design (boolean (re-find #"(^|\s)#(design|neon)(?![\w-])" s))
+     :explicit-small (boolean (re-find #"(^|\s)#(small|opus)(?![\w-])" s))}))
+
+(defn strip-inline-tags
+  "TEXT without the override tags parse-inline-tags reads, for a title."
+  [text]
+  (-> (str text)
+      (str/replace #"(?i)(^|\s)#(?:design|neon|small|opus)(?![\w-])[:,]?" "$1")
+      (str/replace #"[ \t]+" " ")
+      str/trim))
 
 (defn api-key
   "Resolves the TypeSafe Jev key from TYPESAFE_API_KEY, ~/.env/jev, or

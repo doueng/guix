@@ -6,7 +6,7 @@
 const std = @import("std");
 const core = @import("utkik_core_malm.zig");
 
-pub const abi_version: u32 = 2;
+pub const abi_version: u32 = 3;
 
 pub const err_not_open: i32 = -1;
 pub const err_stale_version: i32 = -2;

@@ -4,9 +4,10 @@
   malm/utkik_core.malm is compiled through Zig into build/libutkik_core.so
   (C ABI, zig/ffi.zig) and build/utkik-core (the same ABI as a line
   protocol, zig/main.zig). snabb is static and cannot load the library, so
-  this namespace starts utkik-core once and asks it one line per call (about
-  10 us). It speaks keywords: enums cross as their u8 codes, in the order
-  the .malm declares them. UTKIK_CORE_BIN overrides the executable path."
+  this namespace starts utkik-core once and asks it one line per call, or
+  many lines in one round trip (classify-threads). It speaks keywords:
+  enums cross as their u8 codes, in the order the .malm declares them.
+  UTKIK_CORE_BIN overrides the executable path."
   (:require [babashka.process :as process]
             [clojure.java.io :as io]
             [clojure.string :as str]))
@@ -17,7 +18,11 @@
           (io/file "build" "utkik-core")
           .getPath)))
 
-(def abi-version 2)
+(def abi-version 3)
+
+(defonce ^{:doc "How often utkik-core was written to and waited for. Tests bound a read's
+  cost by it, since wall-clock time varies with the machine."}
+  round-trips (atom 0))
 
 (defn- start []
   (when-not (.exists (io/file bin-path))
@@ -31,30 +36,44 @@
 (def ^:private lock (Object.))
 
 (defn- ask
-  "utkik-core's answer to request LINE, or nil when it has died; the next ask
-  then starts a new one."
-  [line]
+  "utkik-core's answers to request LINES in one round trip, or nil when it has
+  died; the next ask then starts a new one."
+  [lines]
   (let [{:keys [in out]} (or @core (reset! core (start)))
-        answer (try (.write in (str line "\n"))
-                    (.flush in)
-                    (.readLine out)
-                    (catch java.io.IOException _ nil))]
-    (when-not answer (reset! core nil))
-    answer))
+        _ (swap! round-trips inc)
+        answers (try (doseq [line lines] (.write in (str line "\n")))
+                     (.flush in)
+                     (mapv (fn [_] (.readLine out)) lines)
+                     (catch java.io.IOException _ nil))]
+    (if (and answers (every? some? answers))
+      answers
+      (reset! core nil))))
 
-(defn- call
-  "Sends one request to utkik-core (started on first use, and again when it
-  has died) and returns its answer, a long."
-  [op & args]
+(def ^:private max-pipelined
+  "Lines per round trip. Their answers are read only once every line is
+  written, so they must fit a pipe (64 KiB), or both sides would block."
+  512)
+
+(defn- call-all
+  "Sends REQUESTS, each [op & args], to utkik-core (started on first use, and
+  again when it has died) and returns their answers, longs, in order."
+  [requests]
   (locking lock
-    (let [line (str/join " " (cons op (map #(cond (true? %) 1 (false? %) 0 :else %) args)))
-          ;; The core keeps no state between requests, so asking a new one again is safe.
-          answer (or (ask line) (ask line)
-                     (throw (ex-info "utkik-core exited" {:path bin-path :request line})))
-          n (parse-long answer)]
-      (when (= -101 n)
-        (throw (ex-info "utkik-core could not parse a request" {:request line})))
-      n)))
+    (into []
+          (mapcat (fn [chunk]
+                    (let [lines (mapv (fn [r] (str/join " " (map #(cond (true? %) 1 (false? %) 0 :else %) r))) chunk)
+                          ;; The core keeps no state between requests, so asking a new one again is safe.
+                          answers (or (ask lines) (ask lines)
+                                      (throw (ex-info "utkik-core exited" {:path bin-path :request (first lines)})))]
+                      (mapv (fn [line answer]
+                              (let [n (parse-long answer)]
+                                (when (= -101 n)
+                                  (throw (ex-info "utkik-core could not parse a request" {:request line})))
+                                n))
+                            lines answers))))
+          (partition-all max-pipelined requests))))
+
+(defn- call [op & args] (first (call-all [(cons op args)])))
 
 (defn close!
   "Stops utkik-core; the next call starts it again. Returns nil."
@@ -155,6 +174,27 @@
   every other bucket; counts are capped at 999."
   [bucket open-blocking due-triage]
   (c-attention-rank (code-of :bucket buckets bucket) open-blocking due-triage))
+
+(defn classify-threads
+  "What classify-bucket, classify-status, attention-rank, unread? and
+  snooze-due? say of each of THREADS at NOW-MS, asked in one round trip per
+  512 threads: a vector of {:bucket :status :rank :unread}. A thread is
+  {:milestone-seq :read-seq :snoozed-until (ms, nil for none) :archived
+  :open-blocking :due-triage (card counts) :has-trouble :work-state
+  :has-pending-sent}."
+  [now-ms threads]
+  (mapv (fn [n]
+          (when (neg? n) (throw (ex-info "utkik-core refused its input" {:code n})))
+          {:rank (quot n 1000)
+           :bucket (nth buckets (rem (quot n 100) 10))
+           :status (nth statuses (rem (quot n 10) 10))
+           :unread (odd? n)})
+        (call-all (map (fn [{:keys [milestone-seq read-seq snoozed-until archived open-blocking due-triage
+                                    has-trouble work-state has-pending-sent]}]
+                         ["thread" milestone-seq read-seq (some? snoozed-until) (or snoozed-until 0) now-ms
+                          (boolean archived) open-blocking due-triage (boolean has-trouble)
+                          (code-of :work-state work-states (or work-state :idle)) (boolean has-pending-sent)])
+                       threads))))
 
 (defn step-card
   "Applies an owner action to a decision card: {:ok next-state} or

@@ -4,6 +4,7 @@
   Opus child dispatch & design-gap escalation, obs inferred triggers across
   off/observe/auto, and PBT with reach claims."
   (:require [babashka.fs :as fs]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
@@ -158,6 +159,105 @@
                      (is (= :withdrawn (:mandate-status st)))
                      (is (= :mandate-inactive
                             (:error (u ctx :dispatch-assignment! {:ticket uid :executor-role :neon-architect})))))))))))))))
+
+(def ^:private t0 1766140000000)
+
+(def ^:private g-obs-steps
+  "Swarm over two signatures: each case draws which steps it uses, their
+  weights and a length."
+  (let [g-sig (gen/elements ["crash:a" "oom"])
+        gens {:fire (gen/tuple (gen/return :fire) g-sig (gen/elements [:high :medium]) (gen/elements ["it crashed" "it crashed again"]))
+              :dismiss (gen/tuple (gen/return :dismiss) g-sig)
+              :defer (gen/tuple (gen/return :defer) g-sig (gen/elements [1 1000 60000]))
+              :accept (gen/tuple (gen/return :accept) g-sig)
+              :advance (gen/tuple (gen/return :advance) (gen/elements [0 1 999 1000 60000]))}]
+    (gen/let [active (gen/set (gen/elements (sort (keys gens))))
+              weights (gen/vector (gen/choose 1 10) (inc (count active)))
+              numbered (gen/elements [0 0 1 3])
+              ;; A repeat while put off needs two steps first, which a uniform walk seldom takes.
+              start (gen/frequency [[2 (gen/return [])]
+                                    [1 (gen/let [sig g-sig ms (gen/elements [1 1000 60000])]
+                                         [[:fire sig :high "it crashed"] [:defer sig ms] [:fire sig :high "it crashed again"]])]])
+              steps (let [g (gen/frequency (mapv (fn [w a] [w (gens a)]) weights (cons :fire (sort active))))]
+                      (gen/frequency [[3 (gen/vector g 1 10)] [1 (gen/vector g 11 40)]]))]
+      {:numbered numbered :steps (into start steps)})))
+
+(deftest a-signature-keeps-one-triage-card
+  ;; kind 4, twin: the live card each signature should have. Promise: an
+  ;; anomaly that repeats is one decision, however often it fires, one put off
+  ;; stays put off, and one decided is asked again only when it fires again.
+  (props/check
+   "one card per obs signature" 60 #{:repeated :fired-while-deferred :fired-after-decision :numbered-before}
+   (prop/for-all [{:keys [numbered steps]} g-obs-steps]
+     (let [clock (atom t0)
+           twin (atom {})
+           k (atom 0)]
+       (with-super-daemon
+        {:now (fn [] @clock) :jev-classify (fn [_ & _] {:available false :says-small false :confident false})}
+        (fn [ctx _ _]
+          ;; The log of a daemon from before: a numbered card for each firing, with a boolean :due.
+          (dotimes [i numbered]
+            (u ctx :upsert-thread! {:id "obs:oom" :title "oom"
+                                    :cards [{:short-id (str (inc i)) :kind :triage :severity :high :text "oom" :due true
+                                             :blocking false :stale-meta {:trigger (str "old" i) :matched-rules [:obs-high-anomaly]}}]}))
+          (every?
+           (fn [[op sig a b]]
+             (let [state (get @twin sig)
+                   old (when (= "oom" sig) numbered)
+                   thread #(:ok (u ctx :thread {:id (str "obs:" sig)}))]
+               (case op
+                 :advance (do (swap! clock + sig) true)
+                 :fire
+                 (let [live #(count (filter (comp #{:open :deferred} :state) %))
+                       before (live (:cards (thread)))
+                       r (:ok (u ctx :ingest! {:id (str "t" (swap! k inc)) :source :obs :actor :obs :kind :inferred
+                                               :severity a :signature sig :title b :text b}))
+                       cards (:cards (thread))
+                       card (first (filter #(= (:card r) (:id %)) cards))]
+                   (cond (pos? (or old 0)) (props/reached! :numbered-before)
+                         (= :open state) (props/reached! :repeated)
+                         (= :deferred state) (props/reached! :fired-while-deferred)
+                         (= :decided state) (props/reached! :fired-after-decision))
+                   (swap! twin assoc sig (if (= :deferred state) :deferred :open))
+                   (and (= (max 1 before) (live cards))
+                        (<= (count cards) (inc (or old 0)))
+                        (= b (:text card))
+                        (nil? (:due card))
+                        (or (pos? (or old 0)) (= (get @twin sig) (:state card)))))
+                 (let [r (u ctx :triage! (cond-> {:thread (str "obs:" sig) :decision op}
+                                           (= :defer op) (assoc :until (+ @clock a))))]
+                   (when (and (:ok r) state)
+                     (swap! twin assoc sig (if (= :defer op) :deferred :decided)))
+                   (or (some? old) (= (contains? #{:open :deferred} state) (contains? r :ok)))))))
+           steps)))))))
+
+(deftest override-tags-stay-out-of-titles
+  ;; kind 4, round trip: words with tags strewn among them give the words back.
+  (props/check
+   "title without tags" 80 #{:big :small :looks-like-a-tag :only-tags}
+   (prop/for-all [tag (gen/elements ["#design" "#neon" "#small" "#opus"])
+                  words (gen/vector (gen/elements ["Refactor" "the" "inbox" "#design-system" "#smaller" "C#" "issue#design" "#42"]) 0 6)
+                  at (gen/vector (gen/choose 0 6) 1 3)
+                  in-title gen/boolean]
+     (with-super-daemon
+      {:jev-classify (fn [_ & _] {:available false :says-small false :confident false})}
+      (fn [ctx _ _]
+        (let [tagged (reduce (fn [ws i] (let [[a b] (split-at i ws)] (vec (concat a [tag] b)))) words at)
+              text (str/join " " tagged)
+              r (:ok (u ctx :ingest! (cond-> {:source :tern :project "cv" :text text} in-title (assoc :title text))))
+              t (:ok (u ctx :ticket {:id (:ticket r)}))
+              title (str/join " " words)
+              big (contains? #{"#design" "#neon"} tag)
+              spec (get-in t [:mandate :scope :spec-path])]
+          (props/reached! (if big :big :small))
+          (when (some #{"#design-system" "#smaller"} words) (props/reached! :looks-like-a-tag))
+          (when (empty? words) (props/reached! :only-tags))
+          (and (= (if big :big-design :small-project) (:tier r))
+               ;; With nothing but tags, the tags are the only name there is.
+               (= (if (seq words) title text) (:title t))
+               (= big (some? spec))
+               (or (not big) (empty? words)
+                   (str/ends-with? spec (str "/u1-" (policy/slugify title) "-design.html"))))))))))
 
 (deftest policy-expands-tilde-spec-dir
   (let [pol (policy/load-policy {:policy {:spec-dir "~/guix/docs"}})

@@ -23,7 +23,8 @@ connector and the CLI. The varv and agy connectors and the Tern UI come later.
 - src/utkik/core.clj: the snabb API. It starts `utkik-core` once and makes
   one call per line, about 10 µs each: `classify-bucket`, `classify-status`,
   `attention-rank`, `step-card` (returns `{:ok state}` or `{:error kw}`),
-  `unread?`, `snooze-due?`.
+  `unread?`, `snooze-due?`. `classify-threads` asks the thread questions for
+  many threads in one round trip per 512 of them.
 
 Malm's Zig names differ in two places. Action `:defer` is `:defer-card`,
 because `defer` is a Zig keyword. The predicates are `is-unread` and
@@ -46,7 +47,11 @@ unchanged, and the Clojure API uses the brief's names.
   :args :token :id}` gets back `{:ok ...}` or `{:error kw :message str}`.
   After each commit it POSTs `changed` to the ports in listeners/. The
   protocol is described in src/utkik/client.clj (call!) and
-  src/utkik/connector.clj (the connector boundary).
+  src/utkik/connector.clj (the connector boundary). `:sections` answers rows
+  with what a list shows; `:thread` has the messages, the card details and
+  the connector's :meta, and `:sections {:full true}` has all but the
+  messages. The server keeps the views until an event is written or a snooze
+  or deferral runs out.
 - src/utkik/conn/local.clj: local threads (L1, L2, ...). `utkik emit` and
   :upsert-thread! / :upsert-card! accept any source keyword. A source with
   no connector still has its decisions recorded as events, which a script can

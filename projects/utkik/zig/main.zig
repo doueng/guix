@@ -3,6 +3,9 @@
 //! One request a line on stdin, one decimal answer a line on stdout:
 //!
 //!   abi                               -> abi version
+//!   thread MS RS S UNTIL NOW A OB DT T WS P
+//!                                     -> RANK*1000 + Bucket*100 + Status*10 + unread:
+//!                                        one thread's unread, snooze, bucket, status, rank
 //!   bucket B D T WS P U S SD A        -> Bucket code (flags 0/1, WS a WorkState code)
 //!   status B WS T                     -> Status code
 //!   rank B OPEN-BLOCKING DUE-TRIAGE   -> rank
@@ -15,6 +18,8 @@
 //!   ticket P EV OWNER                 -> TicketPhase code or a negative error code
 //!
 //! Codes are those of ffi.zig; a line that does not parse answers err_malformed.
+//! Requests may be pipelined: answers are flushed once no whole request is
+//! left in the input buffer, so many lines cost few system calls.
 //! It exits 0 at end of input.
 const std = @import("std");
 const ffi = @import("ffi.zig");
@@ -51,7 +56,28 @@ fn answerOr(line: []const u8) !i64 {
     const op = a.it.next() orelse return error.Malformed;
     const r: i64 = if (std.mem.eql(u8, op, "abi"))
         ffi.utkik_abi_version()
-    else if (std.mem.eql(u8, op, "bucket")) blk: {
+    else if (std.mem.eql(u8, op, "thread")) blk: {
+        const milestone = try a.int(u64);
+        const read = try a.int(u64);
+        const snoozed = try a.flag();
+        const until = try a.int(i64);
+        const now = try a.int(i64);
+        const archived = try a.flag();
+        const open_blocking = try a.int(u32);
+        const due_triage = try a.int(u32);
+        const trouble = try a.flag();
+        const ws = try a.int(u8);
+        const pending = try a.flag();
+        const unread = ffi.utkik_is_unread(milestone, read);
+        const snooze_due = ffi.utkik_is_snooze_due(snoozed, until, now);
+        const b = ffi.utkik_classify_bucket(open_blocking > 0, due_triage > 0, trouble, ws, pending, unread, snoozed, snooze_due, archived);
+        if (b < 0) break :blk b;
+        const s = ffi.utkik_classify_status(@intCast(b), ws, trouble);
+        const rank = ffi.utkik_attention_rank(@intCast(b), open_blocking, due_triage);
+        // Bucket and Status travel as one decimal digit each, so an eleventh code must not pass.
+        std.debug.assert(b < 10 and s >= 0 and s < 10 and rank >= 0);
+        break :blk rank * 1000 + @as(i64, b) * 100 + @as(i64, s) * 10 + @intFromBool(unread);
+    } else if (std.mem.eql(u8, op, "bucket")) blk: {
         const blocking = try a.flag();
         const due = try a.flag();
         const trouble = try a.flag();
@@ -133,7 +159,9 @@ pub fn main(init: std.process.Init) !void {
             else => |x| return x,
         };
         try w.print("{d}\n", .{r});
-        try w.flush();
+        // A buffered whole line is answered before the next read can block, so its
+        // client is not left waiting on an answer held back here.
+        if (std.mem.indexOfScalar(u8, in.interface.buffered(), '\n') == null) try w.flush();
     }
 }
 
@@ -143,7 +171,11 @@ test {
 
 test "the protocol answers through the C ABI" {
     const t = std.testing;
-    try t.expectEqual(@as(i64, 2), answer("abi"));
+    try t.expectEqual(@as(i64, 3), answer("abi"));
+    try t.expectEqual(@as(i64, 1002003001), answer("thread 4 3 1 9 5 1 2 3 0 0 0"));
+    try t.expectEqual(@as(i64, 200640), answer("thread 3 3 1 9 5 0 0 0 1 2 0"));
+    try t.expectEqual(ffi.err_bad_input, answer("thread 3 3 0 0 5 0 0 0 0 7 0"));
+    try t.expectEqual(err_malformed, answer("thread 3 3 0 0 5 0 0 0 0 0"));
     try t.expectEqual(@as(i64, 0), answer("bucket 1 0 0 0 0 0 1 0 1"));
     try t.expectEqual(@as(i64, 7), answer("bucket 0 0 0 0 0 0 0 0 1"));
     try t.expectEqual(@as(i64, 1002003), answer("rank 0 2 3"));

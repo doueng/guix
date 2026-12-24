@@ -218,14 +218,16 @@
 (defn- fetch-full [id] (when id (try (call! :thread {:id id}) (catch clojure.lang.ExceptionInfo _ nil))))
 
 (defn refresh!
-  "Read the sections and the selected thread from utkik, then redraw. One
-  read at a time: asks while one runs make one more after it."
+  "Read the sections and the selected thread from utkik, then redraw. The
+  outline shows every thread whole, so it asks for whole threads; the list's
+  rows lack the card details and the last message. One read at a time: asks
+  while one runs make one more after it."
   []
   (if (not= :idle @refreshing)
     (reset! refreshing :again)
     (do (reset! refreshing :running)
-        (let [sel0 (:selected @inbox)]
-          (async! #(let [data (call! :sections {:include-archived true})
+        (let [{sel0 :selected view :view} @inbox]
+          (async! #(let [data (call! :sections {:include-archived true :full (= :outline view)})
                          pol (try (call! :policy {}) (catch Throwable _ nil))]
                      {:data data :policy pol :full (fetch-full sel0)})
                   (fn [{:keys [data policy full]}]

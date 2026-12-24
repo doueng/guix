@@ -1,6 +1,6 @@
 (ns utkik.model
   "utkik's domain. The state is `fold` over the events and nothing else.
-  `decide` turns one command into events or refuses it, and `thread-view`
+  `decide` turns one command into events or refuses it, and `full-view`
   and `sections` derive what a surface shows. utkik.core, the compiled Malm
   core, decides every bucket, status glyph, attention rank, unread, snooze-due
   and owner card transition, so this namespace never re-derives them."
@@ -117,13 +117,19 @@
   [state tid]
   (->> (vals (:cards state)) (filter #(= tid (:thread %))) (sort-by card-order) vec))
 
+(def ^:private takes-dismiss?
+  "Memoized, since every read asks it of every card: the core's answer to a
+  current, confirmed dismiss depends on the state and kind alone."
+  (memoize (fn [state kind]
+             (contains? (core/step-card {:state state :kind kind :action :dismiss
+                                         :expected-ver 0 :current-ver 0 :owner-confirmed true})
+                        :ok))))
+
 (defn live?
   "Whether CARD still takes owner actions. Every kind takes :dismiss in
   exactly its live states, so utkik.core's answer to a dismiss is the test."
-  [{:keys [state kind version]}]
-  (contains? (core/step-card {:state state :kind kind :action :dismiss
-                              :expected-ver version :current-ver version :owner-confirmed true})
-             :ok))
+  [{:keys [state kind]}]
+  (takes-dismiss? state kind))
 
 (defn- card-ref [tid ref]
   (let [ref (str ref)]
@@ -164,39 +170,49 @@
        (live? card)
        (or (nil? (:due-at card)) (core/snooze-due? (:due-at card) now-ms))))
 
-(defn thread-view
-  "Thread TID as a surface shows it: its fields, :bucket :status :rank
-  :unread :badge from utkik.core, and its live :cards. FULL adds every card
-  and the :messages."
-  ([state now-ms tid] (thread-view state now-ms tid (thread-cards state tid) false))
-  ([state now-ms tid cards full]
-   (let [t (get-in state [:threads tid])
-         live (filterv live? cards)
-         ob (count (filter open-blocking? live))
-         dt (count (filter #(due-triage? now-ms %) live))
-         unread (core/unread? (:milestone-seq t 0) (:read-seq t 0))
-         snooze (:snoozed-until t)
-         ws (or (:work-state t) :idle)
-         bucket (core/classify-bucket {:has-blocking-card (pos? ob)
-                                       :has-due-triage (pos? dt)
-                                       :has-trouble (some? (:trouble t))
-                                       :work-state ws
-                                       :has-pending-sent (boolean (some #(= :dispatched (:state %)) cards))
-                                       :unread unread
-                                       :snoozed (some? snooze)
-                                       :snooze-due (core/snooze-due? snooze now-ms)
-                                       :archived (some? (:archived-at t))})]
-     (cond-> (assoc t
-                    :bucket bucket
-                    :status (core/classify-status bucket ws (some? (:trouble t)))
-                    :rank (core/attention-rank bucket ob dt)
-                    :unread unread
-                    :badge (+ ob dt)
-                    :cards (if full cards live))
-       full (assoc :messages (get-in state [:messages tid] []))))))
+(defn- view-threads
+  "Each [thread cards] of PAIRS as a surface shows it: the thread's fields,
+  :bucket :status :rank :unread from utkik.core, :badge, and its live :cards."
+  [now-ms pairs]
+  (let [rows (mapv (fn [[t cards]]
+                     (let [live (filterv live? cards)]
+                       {:t t :live live
+                        :ob (count (filter open-blocking? live))
+                        :dt (count (filter #(due-triage? now-ms %) live))
+                        :sent (some #(= :dispatched (:state %)) cards)}))
+                   pairs)]
+    (mapv (fn [{:keys [t live ob dt]} classes]
+            (merge t classes {:badge (+ ob dt) :cards live}))
+          rows
+          (core/classify-threads now-ms
+                                 (for [{:keys [t ob dt sent]} rows]
+                                   {:milestone-seq (:milestone-seq t 0) :read-seq (:read-seq t 0)
+                                    :snoozed-until (:snoozed-until t) :archived (:archived-at t)
+                                    :open-blocking ob :due-triage dt :has-trouble (some? (:trouble t))
+                                    :work-state (:work-state t) :has-pending-sent sent})))))
 
-(defn full-view [state now-ms tid]
-  (thread-view state now-ms tid (thread-cards state tid) true))
+(defn full-view
+  "Thread TID whole: its view with every card, live or not, and its :messages."
+  [state now-ms tid]
+  (let [cards (thread-cards state tid)]
+    (assoc (first (view-threads now-ms [[(get-in state [:threads tid]) cards]]))
+           :cards cards
+           :messages (get-in state [:messages tid] []))))
+
+(defn views
+  "Every thread's view with its live cards. They hold until an event is
+  written or `views-until`."
+  [state now-ms]
+  (let [by-thread (group-by :thread (sort-by card-order (vals (:cards state))))]
+    (view-threads now-ms (for [[tid t] (:threads state)] [t (vec (by-thread tid))]))))
+
+(defn views-until
+  "The first ms after NOW-MS at which a snooze or a card's :due-at runs out,
+  which changes a view without an event; nil when none will."
+  [state now-ms]
+  (->> (concat (map :snoozed-until (vals (:threads state))) (map :due-at (vals (:cards state))))
+       (filter #(and % (> % now-ms)))
+       (reduce (fn [a b] (if a (min a b) b)) nil)))
 
 (defn- by-attention
   "Higher rank first, then the most recently updated, then by id."
@@ -205,30 +221,54 @@
         c (if (zero? c) (compare (str (:updated-at b)) (str (:updated-at a))) c)]
     (if (zero? c) (compare (:id a) (:id b)) c)))
 
+(def row-fields
+  "What a :sections row keeps of its thread's view: what a list shows. The
+  :thread read has the rest, whose size grows with what agents write."
+  [:id :source :external-id :handle :title :preview :project :jump :work-state :trouble :updated-at :created-at
+   :bucket :status :rank :unread :badge :snoozed-until :archived-at :draft])
+
+(def row-card-fields
+  "What a :sections row keeps of each live card."
+  [:id :short-id :kind :state :version :text :options :recommended :severity :why :due :due-at :blocking
+   :stale-meta :draft])
+
+(defn- row [{:keys [meta cards] :as view}]
+  (let [tags (cond-> (select-keys meta [:ticket])
+               (:agy meta) (assoc :agy (select-keys (:agy meta) [:owner :model :effort :mode :usage])))]
+    (cond-> (assoc (select-keys view row-fields) :cards (mapv #(select-keys % row-card-fields) cards))
+      (seq tags) (assoc :meta tags))))
+
+(defn badge
+  "How many open decisions VIEWS hold."
+  [views]
+  (reduce + 0 (map :badge views)))
+
 (defn sections
-  "The :sections read: every thread grouped by bucket in utkik.core's order,
-  highest rank first, then most recently updated. SOURCE keeps one source;
-  archived threads only with INCLUDE-ARCHIVED. :badge counts open decisions
-  across every source."
-  [state now-ms {:keys [source include-archived]}]
-  (let [source (some-> source keyword)
-        by-thread (group-by :thread (sort-by card-order (vals (:cards state))))
-        views (mapv #(thread-view state now-ms % (vec (by-thread %)) false) (keys (:threads state)))
-        shown (cond->> views source (filter #(= source (:source %))))
-        order (into {} (map-indexed (fn [i b] [b i]) core/buckets))]
-    {:badge (reduce + 0 (map :badge views))
-     :sources (->> (group-by :source views)
-                   (map (fn [[s vs]] {:source s :threads (count vs) :badge (reduce + 0 (map :badge vs))}))
-                   (sort-by (comp name :source))
-                   vec)
-     :sections (->> shown
-                    (remove #(and (= :archived (:bucket %)) (not include-archived)))
-                    (group-by :bucket)
-                    (sort-by (comp order key))
-                    (mapv (fn [[b ts]]
-                            {:bucket b
-                             :title (bucket-titles b)
-                             :threads (vec (sort by-attention ts))})))}))
+  "The :sections read over VIEWS (views of STATE at NOW-MS): the threads
+  grouped by bucket in utkik.core's order, highest rank first, then most
+  recently updated. SOURCE keeps one source; archived threads only with
+  INCLUDE-ARCHIVED. Each thread
+  is a row (row-fields, row-card-fields), or its whole view with FULL, for a
+  connector that compares what utkik has with its source. :badge counts open
+  decisions across every source."
+  ([state now-ms args] (sections (views state now-ms) args))
+  ([views {:keys [source include-archived full]}]
+   (let [source (some-> source keyword)
+         shown (cond->> views source (filter #(= source (:source %))))
+         order (into {} (map-indexed (fn [i b] [b i]) core/buckets))]
+     {:badge (badge views)
+      :sources (->> (group-by :source views)
+                    (map (fn [[s vs]] {:source s :threads (count vs) :badge (badge vs)}))
+                    (sort-by (comp name :source))
+                    vec)
+      :sections (->> shown
+                     (remove #(and (= :archived (:bucket %)) (not include-archived)))
+                     (group-by :bucket)
+                     (sort-by (comp order key))
+                     (mapv (fn [[b ts]]
+                             {:bucket b
+                              :title (bucket-titles b)
+                              :threads (mapv (if full identity row) (sort by-attention ts))})))})))
 
 ;; ---------------------------------------------------------------- decide
 
@@ -613,7 +653,9 @@
             explicit? (= :explicit kind)
             text (str (or (:text args) (:title args) ""))
             _ (when (str/blank? text) (refuse! :invalid "ingest needs :text or :title"))
-            title (or (not-empty (:title args)) (first-line text))
+            title (or (not-empty (jev/strip-inline-tags (:title args)))
+                      (not-empty (first-line (jev/strip-inline-tags text)))
+                      (first-line text))
             matched-rules (if explicit? [] (policy/match-rules pol args))
             verdict (core/admit-trigger {:source-listening (policy/source-listening? pol source)
                                          :actor-allowed (policy/actor-allowed? pol source actor)
@@ -632,19 +674,26 @@
           (let [ext (or (not-empty (:signature args)) trig-id)
                 tid (thread-id source ext)
                 rule-desc (str (str/join ", " (map name matched-rules)) " (observe mode: would accept)")
+                mine (filter #(get-in % [:stale-meta :trigger]) (thread-cards state tid))
+                ;; A signature keeps one card. Cards from before that have numbers.
+                card (or (first (filter live? mine)) (some #(when (= "obs" (:short-id %)) %) mine))
                 up (upsert-thread state now-ms {:source source :external-id ext :title title
                                                 :project (:project args) :preview (first-line text)})
                 st1 (fold-all state (:events up))
                 card-up (upsert-card st1 now-ms tid
-                                     {:kind :triage
-                                      :severity (or (kw (:severity args)) :medium)
-                                      :text title
-                                      :why rule-desc
-                                      :details (or (:fix args) text)
-                                      :evidence (:evidence args)
-                                      :due true
-                                      :blocking false
-                                      :stale-meta {:trigger trig-id :matched-rules matched-rules :policy-ver (:policy-ver pol)}})
+                                     (cond-> {:short-id (:short-id card "obs")
+                                              :kind :triage
+                                              :severity (or (kw (:severity args)) :medium)
+                                              :text title
+                                              :why rule-desc
+                                              :details (or (:fix args) text)
+                                              :evidence (:evidence args)
+                                              :due nil
+                                              :blocking false
+                                              :stale-meta {:trigger trig-id :matched-rules matched-rules :policy-ver (:policy-ver pol)}}
+                                       ;; The owner is done with the card, but the anomaly came back: due at
+                                       ;; once, whatever date the card was put off to before.
+                                       (and card (not (live? card))) (assoc :state :open :due-at nil)))
                 trig (assoc base-trig :thread tid :card (:card card-up))]
             {:events (vec (concat [(event :trigger-observed tid {:trigger trig})]
                                   (:events up)
@@ -905,6 +954,7 @@
   (let [next-phase (step-ticket! ticket :owner-stop true)
         tid (:thread ticket)
         t' (-> ticket
+               (dissoc :active-assignment)
                (assoc :phase next-phase :stopped-reason reason :updated-at (iso now-ms))
                (assoc-in [:mandate :status] :withdrawn))
         active (sort-by :id (filter #(and (= (:id ticket) (:ticket %)) (not= :ended (:state %)))

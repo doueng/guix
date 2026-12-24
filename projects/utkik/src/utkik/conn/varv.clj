@@ -178,7 +178,7 @@
 
 (defn plan
   "The utkik commands that bring CURRENT, the varv threads utkik has
-  ({tid thread-view with its live :cards}), to PROJECTED (project-row
+  ({tid view with its live :cards}), to PROJECTED (project-row
   results). A projected card that utkik lacks or no longer has live is
   (re)opened; a live card varv no longer shows is resolved, except a
   :deferred one, which waits in utkik until its date. A thread new here that
@@ -226,9 +226,10 @@
     (if (contains? r :ok) (:ok r) (throw (ex-info (str "utkik " (name command) ": " (:message r)) r)))))
 
 (defn current-threads
-  "The varv threads utkik has, by id, each with its live cards."
+  "The varv threads utkik has, by id, each with its live cards: whole views,
+  since plan compares fields that a list row leaves out."
   [ctx]
-  (into {} (for [s (:sections (ucall! ctx :sections {:source :varv :include-archived true}))
+  (into {} (for [s (:sections (ucall! ctx :sections {:source :varv :include-archived true :full true}))
                  t (:threads s)]
              [(:id t) t])))
 

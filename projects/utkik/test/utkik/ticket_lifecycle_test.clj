@@ -165,6 +165,8 @@
   (let [m @model]
     (expect= "ticket phases" (update-vals (:tickets m) :status)
              (into {} (map (juxt :id :phase)) (ok! @ctx :tickets {})) {:model m})
+    (expect= "stopped tickets with an assignment at work" []
+             (filterv #(and (= :stopped (:phase %)) (:active-assignment %)) (ok! @ctx :tickets {})) {:model m})
     (expect= "accept-mode" (:mode m) (:accept-mode (ok! @ctx :policy {})) {})))
 
 (defn- sync! [{:keys [ctx model twin varv-opts]} torn?]
