@@ -721,7 +721,7 @@ const Daemon = struct {
             }
             defer if (dev_opt) |*d| d.close();
 
-            const has_webauthn = self.http_sock >= 0 and self.passkey != null and action.acceptsPhoneAssertion();
+            const has_webauthn = self.http_sock >= 0 and self.passkey != null and action.allowsPhoneWebAuthn();
             if (dev_opt != null or has_webauthn) {
                 var sep_armed = false;
                 var sep_nonce: [sep_bio.SEP_BIO_NONCE_LEN]u8 = undefined;
@@ -1078,7 +1078,7 @@ const Daemon = struct {
                     sendHttp(fd, "404 Not Found", "text/plain", "request id mismatch\n");
                     return;
                 }
-                if (!self.pending.action.acceptsPhoneAssertion()) {
+                if (!self.pending.action.allowsPhoneWebAuthn()) {
                     sendHttp(fd, "403 Forbidden", "text/plain", "this action needs Touch ID on the laptop\n");
                     return;
                 }
@@ -1770,9 +1770,13 @@ test "WebAuthn HTTP endpoints: enroll -> pending -> signed P-256 assert -> webau
     var cd_hash: [32]u8 = undefined;
     Sha256.hash(cd_json, &cd_hash, .{});
 
-    // The same valid Face ID assertion for every action: policy.edn marks three cua_ rules
-    // :phone-allowed false, so those must be refused even though the signature is good.
-    const laptop_only = [_]cap.ActionId{ .cua_credential, .cua_payment, .cua_live_control };
+    // The same valid Face ID assertion for every action: the laptop-only ones must be refused
+    // even though the signature is good.
+    const laptop_only = [_]cap.ActionId{
+        .root_system_switch, .root_firewall_apply, .root_roder_grab,
+        .root_log_read,      .segel_unlock,        .varv_local_access,
+        .cua_credential,     .cua_payment,         .cua_live_control,
+    };
     for (std.enums.values(cap.ActionId), 1..) |action, sign_count| {
         d.pending.action = action;
         d.pending.verdict = .waiting;

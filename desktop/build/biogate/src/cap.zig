@@ -78,8 +78,8 @@ pub const ActionId = enum(u16) {
 
     pub fn allowsPhoneWebAuthn(self: ActionId) bool {
         return switch (self) {
-            // Root-equivalent system mutations & local/ secrets require local confirmation
-            // unless explicitly overridden in policy; safe remote ops allow iPhone Face ID.
+            // Root-equivalent system mutations & local/ secrets require Touch ID on the laptop;
+            // safe remote ops allow iPhone Face ID.
             .root_reboot,
             .root_herd_op,
             .varv_vcs_push,
@@ -99,16 +99,6 @@ pub const ActionId = enum(u16) {
             .cua_payment,
             .cua_live_control,
             => false,
-        };
-    }
-
-    /// Whether biogate takes a phone assertion for this action. The older actions above that are
-    /// laptop-only on paper have always accepted one (make switch with the lid closed), so only the
-    /// cua_ actions are held to allowsPhoneWebAuthn until the owner decides to close the rest.
-    pub fn acceptsPhoneAssertion(self: ActionId) bool {
-        return switch (self) {
-            .cua_submit, .cua_credential, .cua_payment, .cua_live_control => self.allowsPhoneWebAuthn(),
-            else => true,
         };
     }
 };

@@ -9,6 +9,8 @@
 ;; - 500ms settle-before-arm tap-ambush rejection (<500ms MATCH refused!)
 ;; - Valid MATCH after >=500ms mints 192-byte CapTokenV1 bound to this process's pid+starttime+exe
 ;; - Root-owned WebAuthn approval HTML served on loopback
+;; - Phone approval: with no Touch ID sensor, laptop-only actions are refused without being
+;;   offered to an enrolled phone, and the rest are offered (policy.edn decides where it has a rule)
 ;; - cap-execd: valid token executes once, replay refused ("nonce replayed"), wrong args refused
 ;; - root-helper v2: unauthenticated reboot & requests/reboot refused; CapTokenV1 succeeds once, replay refused
 ;; - Spejare's cua_ actions, through varv's client and policy.edn: the prompt has the rule's
@@ -540,6 +542,52 @@
                    (and (every? #(= 1 (count %)) (vals @ids)) (= 4 (count (set (vals @ids)))))
                    (pr-str @ids))))
         (finally (te/stop! d) (.close (:server sensor)))))
+
+    ;; 1e. With the phone as the only approver (passkey enrolled, no Touch ID sensor, as with the
+    ;; lid closed), biogate refuses a laptop-only action at once and never offers it to the phone.
+    (let [dir (str tmp "/run-phone")
+          port (te/free-port)
+          url (str "http://127.0.0.1:" port)
+          store "/gnu/store/0123456789abcdfghijklmnpqrsvwxyz"
+          b64 (fn [^bytes bs] (.encodeToString (.withoutPadding (java.util.Base64/getUrlEncoder)) bs))
+          ;; The P-256 generator point: a valid public key, and nothing here signs with it.
+          point (str "04" "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"
+                     "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")
+          curl (fn [& args] (:out (apply p/sh "curl" "-s" args)))
+          d (p/process {:err :string :out :string}
+                       bin "daemon" "--run-dir" dir "--uid" uid "--boot-pw-cleared"
+                       "--sep-device" (str tmp "/sep-missing") "--passkey-path" (str tmp "/passkey")
+                       "--webauthn-port" (str port))
+          approver (fn [action]
+                     (let [args (if (= action "root_system_switch")
+                                  (str store "-activate-system.scm " store "-system")
+                                  "x")
+                           reply (future (req-token (str dir "/req.sock") action args))
+                           offered #(second (re-find (re-pattern (str "\"id\":(\\d+),\"action\":\"" action "\""))
+                                                     (curl (str url "/api/pending"))))
+                           id (te/eventually #(or (offered) (when (realized? reply) :refused)))]
+                       (when (string? id) (curl "-X" "POST" (str url "/api/deny/" id)))
+                       (when-not (nil? (deref reply te/patience-ms :no-reply))
+                         (throw (ex-info "biogate signed or hung without an approval" {:action action})))
+                       (if (string? id) :phone :laptop)))
+          expected (merge (zipmap ["root_reboot" "root_herd_op" "ssh_sign" "jj_commit_sign"] (repeat :phone))
+                          (zipmap ["root_firewall_apply" "root_roder_grab" "root_log_read" "segel_unlock"]
+                                  (repeat :laptop))
+                          ;; policy.edn decides for every action it has a rule for.
+                          (into {} (for [rule (vals (get-in shipped-policy [:capability-gates :rules]))]
+                                     [(name (:action rule)) (if (:phone-allowed rule) :phone :laptop)])))]
+      (try
+        (te/eventually #(te/listening? (str dir "/req.sock")))
+        (let [ep (p/sh bin "enroll-passkey" "--run-dir" dir)
+              tok (second (re-find #"/enroll/([0-9a-f]{32})" (:out ep)))
+              body (str "{\"credId\":\"" (b64 (.getBytes "phone")) "\",\"pubkeySec1\":\""
+                        (b64 (byte-array (map #(unchecked-byte (Integer/parseInt (apply str %) 16)) (partition 2 point)))) "\"}")
+              enrolled (curl "-X" "POST" "-d" body (str url "/api/enroll/" tok))]
+          (check "the test phone's passkey is enrolled" (str/includes? enrolled "\"ok\":true") enrolled))
+        (let [got (into {} (for [action (keys expected)] [action (approver action)]))]
+          (check "the phone is offered exactly the actions it may approve" (= expected got)
+                 (pr-str (into {} (remove (fn [[a who]] (= who (expected a))) got)))))
+        (finally (te/stop! d))))
 
     ;; 2. Full cross-daemon capability flow: biogate + cap-execd + root-helper v2 + bio-ssh-agent
     (fs/delete-tree run-dir)
