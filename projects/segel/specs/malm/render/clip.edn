@@ -1,0 +1,47 @@
+{:counts
+ {:proved 8,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 8,
+  :proved-unconditional 8},
+ :proved-unconditional
+ #{"box-around"
+   "box-contains"
+   "box-empty"
+   "box-intersect"
+   "boxes-area"
+   "boxes-of"
+   "boxes-subtract"
+   "sat-i32"},
+ :assumptions
+ [{:kind :opaque-call,
+   :fn "box-empty",
+   :mode :opaque,
+   :caller "box-contains",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "box-empty",
+   :mode :opaque,
+   :caller "boxes-of",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "box-empty",
+   :mode :opaque,
+   :caller "boxes-subtract",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "box-intersect",
+   :mode :opaque,
+   :caller "boxes-subtract",
+   :callee-status :proved}],
+ :rlimit 40000000,
+ :verdicts
+ {"box-around" :proved,
+  "box-contains" :proved,
+  "box-empty" :proved,
+  "box-intersect" :proved,
+  "boxes-area" :proved,
+  "boxes-of" :proved,
+  "boxes-subtract" :proved,
+  "sat-i32" :proved}}

@@ -1,0 +1,21 @@
+{:counts
+ {:proved 4,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 4,
+  :proved-unconditional 4},
+ :proved-unconditional
+ #{"align4" "align8" "frame-bounds" "next-after-string"},
+ :assumptions
+ [{:kind :opaque-call,
+   :fn "align8",
+   :mode :opaque,
+   :caller "frame-bounds",
+   :callee-status :proved}],
+ :rlimit 40000000,
+ :verdicts
+ {"align4" :proved,
+  "align8" :proved,
+  "frame-bounds" :proved,
+  "next-after-string" :proved}}

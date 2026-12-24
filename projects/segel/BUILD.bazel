@@ -66,11 +66,23 @@ SEGEL_MALM_MODULES = [
         name = name + "_verify_test",
         src = src,
         deps = [":segel_malm_srcs"],
+        expect_manifest = "specs/malm/" + src[len("src/"):-len(".malm")] + ".edn",
         extra_args = ["--manifest"],
         tags = ["malm", "z3"],
     )
     for (name, src, _out_name, verify, _quint) in SEGEL_MALM_MODULES
     if verify
+]
+
+# Turning a module's verify flag off would otherwise drop its proofs in silence.
+[
+    fail(manifest + " records proofs of a module that SEGEL_MALM_MODULES does not verify")
+    for manifest in glob(["specs/malm/**/*.edn"])
+    if manifest not in [
+        "specs/malm/" + src[len("src/"):-len(".malm")] + ".edn"
+        for (_name, src, _out_name, verify, _quint) in SEGEL_MALM_MODULES
+        if verify
+    ]
 ]
 
 [

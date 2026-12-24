@@ -1,0 +1,37 @@
+{:counts
+ {:proved 13,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 13,
+  :proved-unconditional 13},
+ :proved-unconditional
+ #{"blur-level-size"
+   "color-from-argb"
+   "color-from-sgtg"
+   "glass-advance-frame"
+   "glass-clear-slot"
+   "glass-find-key"
+   "glass-mark-used"
+   "glass-pick-slot"
+   "glass-slot-expired"
+   "glass-slot-index"
+   "rect-intersect"
+   "rect-is-empty"
+   "rect-unite"},
+ :assumptions [],
+ :rlimit 40000000,
+ :verdicts
+ {"blur-level-size" :proved,
+  "color-from-argb" :proved,
+  "color-from-sgtg" :proved,
+  "glass-advance-frame" :proved,
+  "glass-clear-slot" :proved,
+  "glass-find-key" :proved,
+  "glass-mark-used" :proved,
+  "glass-pick-slot" :proved,
+  "glass-slot-expired" :proved,
+  "glass-slot-index" :proved,
+  "rect-intersect" :proved,
+  "rect-is-empty" :proved,
+  "rect-unite" :proved}}

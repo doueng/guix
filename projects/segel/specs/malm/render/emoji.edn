@@ -1,0 +1,11 @@
+{:counts
+ {:proved 2,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 2,
+  :proved-unconditional 2},
+ :proved-unconditional #{"isContinuation" "startsEmojiCore"},
+ :assumptions [],
+ :rlimit 40000000,
+ :verdicts {"isContinuation" :proved, "startsEmojiCore" :proved}}

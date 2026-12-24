@@ -6,9 +6,10 @@
 #      60 real ChromiumOS touchpad logs on the M1 pad, as recorded and mutated: bounded
 #      deltas, every button released, scrolls and gestures closed, a clean slide after),
 #      then that each checked-in Malm module (src/**/*_malm.zig) is what malm emit-module
-#      makes of its .malm, that Z3 finds no counterexample in the verified ones (zig
-#      build malm-verify), then the microbenchmarks' allocation check (bench/main.zig),
-#      then glslangValidator on every GLSL ES shader the Malm modules emit (zig build glsl-check)
+#      makes of its .malm, that Z3 finds no counterexample in the verified ones and
+#      proves no less than specs/malm records (zig build malm-verify), then the
+#      microbenchmarks' allocation check (bench/main.zig), then glslangValidator
+#      on every GLSL ES shader the Malm modules emit (zig build glsl-check)
 #   2. ReleaseSafe build with appended pre-booted snabb core image, then the Guix recipe
 #      itself (guix build -f guix.scm: baseline aarch64-linux-gnu.<glibc>, vendored PCRE2,
 #      SQLite and zlib, Mesa its only library, sources as guix.scm selects them, the
@@ -342,6 +343,11 @@ malm_compiler_fp() {
   } | sha256sum | cut -d' ' -f1
 }
 
+malm_manifest_of() {
+  local rel=${1#src/}
+  printf 'specs/malm/%s.edn\n' "${rel%.malm}"
+}
+
 malm_cmd=${MALM:-$(command -v malm || true)}
 [ -z "$malm_cmd" ] && [ -x ../malm/bin/malm ] && malm_cmd=$PWD/../malm/bin/malm
 [ -z "$malm_cmd" ] && [ -x ../../../malm/bin/malm ] && malm_cmd=$PWD/../../../malm/bin/malm
@@ -380,19 +386,50 @@ run_malm_checks() {
 
   # build.zig's verified_malm_modules: cached per-module Z3 verification
   # (an :ensures Z3 refutes, or a cast or overflow trap it can reach).
-  echo "== 1b. Malm proofs hold (cached per-module malm verify)"
+  # No function may prove less than its module's manifest in specs/malm records.
+  echo "== 1b. Malm proofs hold and match specs/malm (cached per-module malm verify)"
+  local verified
+  verified=$(sed -n '/^pub const verified_malm_modules/,/^};/s/^ *"\(src\/[^"]*\.malm\)",$/\1/p' build.zig)
   while IFS= read -r src; do
     [ -z "$src" ] && continue
-    local closure ver_key
+    local closure ver_key want got remake
     closure=$(malm_closure_hash "$src")
-    ver_key=$(printf 'v1-verify\n%s\n%s\n%s\n%s\n-I src --manifest\n' "$closure" "$malm_fp" "${MALM_Z3:-z3}" "${MALM_Z3_RLIMIT:-}" | sha256sum | cut -d' ' -f1)
+    want=$(malm_manifest_of "$src")
+    remake="MALM_Z3=${MALM_Z3:-z3} $malm_cmd verify $src -I src --manifest-out $want"
+    if [ ! -f "$want" ]; then
+      echo "FAIL: $src has no recorded proofs; run mkdir -p $(dirname "$want") && $remake"
+      exit 1
+    fi
+    ver_key=$(printf 'v2-verify\n%s\n%s\n%s\n%s\n%s\n-I src --manifest --expect-manifest\n' "$closure" "$(sha256sum < "$want")" "$malm_fp" "${MALM_Z3:-z3}" "${MALM_Z3_RLIMIT:-}" | sha256sum | cut -d' ' -f1)
     if [ "$FRESH" != 1 ] && [ -f "$malm_cas/verify-$ver_key.ok" ]; then
       echo "  ok   verify $src (cached)"
     else
-      "$malm_cmd" verify "$src" -I src --manifest
+      got=$(mktemp)
+      if ! "$malm_cmd" verify "$src" -I src --manifest --expect-manifest "$want" --manifest-out "$got"; then
+        rm -f "$got"
+        echo "FAIL: $src: a counterexample, or a proof weaker than $want records"
+        exit 1
+      fi
+      # --expect-manifest passes a function the manifest lacks and a proof that
+      # came to lean on an assumption: unrecorded, either could rot unseen.
+      if ! diff -u "$want" "$got"; then
+        rm -f "$got"
+        echo "FAIL: $want is stale; if the change above is meant, run $remake"
+        exit 1
+      fi
+      rm -f "$got"
       touch "$malm_cas/verify-$ver_key.ok"
     fi
-  done < <(sed -n '/^pub const verified_malm_modules/,/^};/s/^ *"\(src\/[^"]*\.malm\)",$/\1/p' build.zig)
+  done <<< "$verified"
+
+  # Dropping a module from the list would otherwise drop its proofs in silence.
+  while IFS= read -r want; do
+    src=src/${want#specs/malm/}
+    if ! grep -qxF "${src%.edn}.malm" <<< "$verified"; then
+      echo "FAIL: $want records proofs of ${src%.edn}.malm, which build.zig's verified_malm_modules no longer names"
+      exit 1
+    fi
+  done < <(find specs/malm -name '*.edn' | LC_ALL=C sort)
 }
 
 run_malm_quint() {

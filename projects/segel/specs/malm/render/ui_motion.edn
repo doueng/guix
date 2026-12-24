@@ -1,0 +1,59 @@
+{:counts
+ {:proved 12,
+  :failed 0,
+  :unknown 0,
+  :skipped 5,
+  :total-flagged 12,
+  :proved-unconditional 11},
+ :proved-unconditional
+ #{"clamp-to-track"
+   "clamp01-m"
+   "find-seen-idx"
+   "motion-active"
+   "place-quad"
+   "place-run"
+   "rect-dot"
+   "rect-join"
+   "rect-lerp"
+   "rect-same"
+   "rect-seed"},
+ :assumptions
+ [{:fn "spring",
+   :kind :skipped,
+   :reason "exp is not encoded for Z3 (libm, not IEEE): not proved"}
+  {:kind :opaque-call,
+   :fn "spring",
+   :mode :pbt,
+   :caller "ease",
+   :callee-status :skipped}
+  {:fn "motion-capture",
+   :kind :skipped,
+   :reason "unsupported param type Measure"}
+  {:fn "has-group",
+   :kind :skipped,
+   :reason "unsupported param type Measure"}
+  {:fn "motion-apply",
+   :kind :skipped,
+   :reason "unsupported param type Measure"}
+  {:fn "motion-start",
+   :kind :skipped,
+   :reason "unsupported param type Measure"}],
+ :rlimit 40000000,
+ :verdicts
+ {"clamp-to-track" :proved,
+  "clamp01-m" :proved,
+  "ease" :proved,
+  "find-seen-idx" :proved,
+  "has-group" :skipped,
+  "motion-active" :proved,
+  "motion-apply" :skipped,
+  "motion-capture" :skipped,
+  "motion-start" :skipped,
+  "place-quad" :proved,
+  "place-run" :proved,
+  "rect-dot" :proved,
+  "rect-join" :proved,
+  "rect-lerp" :proved,
+  "rect-same" :proved,
+  "rect-seed" :proved,
+  "spring" :skipped}}

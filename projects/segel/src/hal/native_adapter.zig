@@ -509,12 +509,7 @@ pub const Compositor = struct {
     }
 
     fn syncSchedFocus(self: *Compositor) void {
-        const pid = self.nc.wl.focusedClientPid();
-        if (pid != self.sched_focus.focused_tgid) {
-            self.sched_focus.setFocus(pid, 0);
-        } else if (self.sched_focus.maps.fd() >= 0) {
-            self.sched_focus.poll();
-        }
+        self.sched_focus.follow(self.nc.wl.focusedClientPid());
         self.schedFocusWatch();
     }
 

@@ -318,7 +318,8 @@ pub fn build(b: *std.Build) void {
 
     const malm_verify_step = b.step("malm-verify", "Run Z3 formal verification + verdict manifests across segel's verified Malm modules");
     for (verified_malm_modules) |src| {
-        const v = b.addSystemCommand(&.{ malm_bin, "verify", src, "-I", "src", "--manifest" });
+        const manifest = b.fmt("specs/malm/{s}.edn", .{src["src/".len .. src.len - ".malm".len]});
+        const v = b.addSystemCommand(&.{ malm_bin, "verify", src, "-I", "src", "--manifest", "--expect-manifest", manifest });
         v.setCwd(b.path("."));
         v.has_side_effects = true;
         malm_verify_step.dependOn(&v.step);
@@ -349,8 +350,8 @@ const glsl_modules = .{
     .{ "glass", @import("src/render/glass_malm.zig") },
 };
 
-/// Core pure/verified Malm modules gated by `zig build malm-verify` (0 counterexamples;
-/// check.sh gate 1b runs it).
+/// Core pure/verified Malm modules gated by `zig build malm-verify` (0 counterexamples,
+/// nothing weaker than specs/malm/<path>.edn records; check.sh gate 1b checks the same).
 pub const verified_malm_modules = [_][]const u8{
     "src/input/touchpad.malm",
     "src/input/keymap.malm",

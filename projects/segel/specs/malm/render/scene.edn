@@ -1,0 +1,71 @@
+{:counts
+ {:proved 20,
+  :failed 0,
+  :unknown 0,
+  :skipped 2,
+  :total-flagged 16,
+  :proved-unconditional 17},
+ :proved-unconditional
+ #{"cover-rect"
+   "ease-out"
+   "lerp-rect"
+   "perf-record-damage-kind"
+   "perf-record-frame"
+   "perf-record-frame-start"
+   "perf-record-gpu"
+   "perf-record-latency"
+   "place-buffer"
+   "popup-rect"
+   "rect-covers"
+   "rect-intersects"
+   "rect-union"
+   "same-rect"
+   "source-uv"
+   "to-physical"
+   "within-one"},
+ :assumptions
+ [{:fn "glass-override-apply",
+   :kind :skipped,
+   :reason "nan? is not encoded for Z3: not proved"}
+  {:fn "perf-percentile-of",
+   :kind :skipped,
+   :reason "zig-expr is not encoded for Z3: not proved"}
+  {:kind :opaque-call,
+   :fn "perf-percentile-of",
+   :mode :opaque,
+   :caller "perf-gpu-percentile-us",
+   :callee-status :skipped}
+  {:kind :opaque-call,
+   :fn "perf-percentile-of",
+   :mode :opaque,
+   :caller "perf-latency-percentile-us",
+   :callee-status :skipped}
+  {:kind :opaque-call,
+   :fn "perf-percentile-of",
+   :mode :opaque,
+   :caller "perf-percentile-us",
+   :callee-status :skipped}],
+ :rlimit 40000000,
+ :verdicts
+ {"cover-rect" :proved,
+  "ease-out" :proved,
+  "glass-override-apply" :skipped,
+  "lerp-rect" :proved,
+  "perf-gpu-percentile-us" :proved,
+  "perf-latency-percentile-us" :proved,
+  "perf-percentile-of" :skipped,
+  "perf-percentile-us" :proved,
+  "perf-record-damage-kind" :proved,
+  "perf-record-frame" :proved,
+  "perf-record-frame-start" :proved,
+  "perf-record-gpu" :proved,
+  "perf-record-latency" :proved,
+  "place-buffer" :proved,
+  "popup-rect" :proved,
+  "rect-covers" :proved,
+  "rect-intersects" :proved,
+  "rect-union" :proved,
+  "same-rect" :proved,
+  "source-uv" :proved,
+  "to-physical" :proved,
+  "within-one" :proved}}

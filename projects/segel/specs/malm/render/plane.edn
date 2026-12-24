@@ -1,0 +1,64 @@
+{:counts
+ {:proved 8,
+  :failed 0,
+  :unknown 0,
+  :skipped 1,
+  :total-flagged 8,
+  :proved-unconditional 3},
+ :proved-unconditional
+ #{"insetBox" "isVideoFormat" "planeColourMatches"},
+ :assumptions
+ [{:kind :opaque-call,
+   :fn "box-intersect",
+   :mode :opaque,
+   :caller "cropToOutput",
+   :callee-status :imported}
+  {:kind :opaque-call,
+   :fn "box-empty",
+   :mode :opaque,
+   :caller "cropToOutput",
+   :callee-status :imported}
+  {:kind :opaque-call,
+   :fn "box-empty",
+   :mode :opaque,
+   :caller "above-add",
+   :callee-status :imported}
+  {:kind :opaque-call,
+   :fn "box-empty",
+   :mode :opaque,
+   :caller "above-add-corners",
+   :callee-status :imported}
+  {:kind :opaque-call,
+   :fn "above-add",
+   :mode :opaque,
+   :caller "above-add-corners",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "box-intersect",
+   :mode :opaque,
+   :caller "above-meets",
+   :callee-status :imported}
+  {:kind :opaque-call,
+   :fn "box-empty",
+   :mode :opaque,
+   :caller "above-meets",
+   :callee-status :imported}
+  {:kind :opaque-call,
+   :fn "box-empty",
+   :mode :opaque,
+   :caller "insideRim",
+   :callee-status :imported}
+  {:fn "configKey",
+   :kind :skipped,
+   :reason "zig-expr is not encoded for Z3: not proved"}],
+ :rlimit 40000000,
+ :verdicts
+ {"above-add" :proved,
+  "above-add-corners" :proved,
+  "above-meets" :proved,
+  "configKey" :skipped,
+  "cropToOutput" :proved,
+  "insetBox" :proved,
+  "insideRim" :proved,
+  "isVideoFormat" :proved,
+  "planeColourMatches" :proved}}

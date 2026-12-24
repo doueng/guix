@@ -1,0 +1,27 @@
+{:counts
+ {:proved 8,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 8,
+  :proved-unconditional 6},
+ :proved-unconditional
+ #{"activation"
+   "bit"
+   "change"
+   "change-none"
+   "inhibitor-active"
+   "overlaps"},
+ :assumptions
+ [{:fn "outputs-of", :kind :slice-max, :limit 8}
+  {:fn "idle-inhibited", :kind :slice-max, :limit 8}],
+ :rlimit 40000000,
+ :verdicts
+ {"activation" :proved,
+  "bit" :proved,
+  "change" :proved,
+  "change-none" :proved,
+  "idle-inhibited" :proved,
+  "inhibitor-active" :proved,
+  "outputs-of" :proved,
+  "overlaps" :proved}}

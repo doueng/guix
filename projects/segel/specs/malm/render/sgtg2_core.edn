@@ -1,0 +1,38 @@
+{:counts
+ {:proved 11,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 11,
+  :proved-unconditional 11},
+ :proved-unconditional
+ #{"bytes-allowed"
+   "claim-free-slot"
+   "coalesce-limit"
+   "evict-one"
+   "find-slot"
+   "is-incremental-frame"
+   "needs-eviction"
+   "pick-lru-victim"
+   "release-slot"
+   "touch-slot"
+   "unpack-rgba"},
+ :assumptions
+ [{:kind :opaque-call,
+   :fn "release-slot",
+   :mode :opaque,
+   :caller "evict-one",
+   :callee-status :proved}],
+ :rlimit 40000000,
+ :verdicts
+ {"bytes-allowed" :proved,
+  "claim-free-slot" :proved,
+  "coalesce-limit" :proved,
+  "evict-one" :proved,
+  "find-slot" :proved,
+  "is-incremental-frame" :proved,
+  "needs-eviction" :proved,
+  "pick-lru-victim" :proved,
+  "release-slot" :proved,
+  "touch-slot" :proved,
+  "unpack-rgba" :proved}}

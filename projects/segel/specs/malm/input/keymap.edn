@@ -1,0 +1,29 @@
+{:counts
+ {:proved 9,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 9,
+  :proved-unconditional 9},
+ :proved-unconditional
+ #{"is-altgr"
+   "is-caps"
+   "is-shift"
+   "letter"
+   "mod-mask"
+   "mod-update"
+   "pair"
+   "translate-alpha-punct"
+   "translate-key"},
+ :assumptions [],
+ :rlimit 40000000,
+ :verdicts
+ {"is-altgr" :proved,
+  "is-caps" :proved,
+  "is-shift" :proved,
+  "letter" :proved,
+  "mod-mask" :proved,
+  "mod-update" :proved,
+  "pair" :proved,
+  "translate-alpha-punct" :proved,
+  "translate-key" :proved}}

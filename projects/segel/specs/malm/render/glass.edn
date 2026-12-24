@@ -1,0 +1,14 @@
+{:counts
+ {:proved 0,
+  :failed 0,
+  :unknown 0,
+  :skipped 1,
+  :total-flagged 0,
+  :proved-unconditional 0},
+ :proved-unconditional #{},
+ :assumptions
+ [{:fn "grade",
+   :kind :skipped,
+   :reason "gpu-dot is not encoded for Z3: not proved"}],
+ :rlimit 40000000,
+ :verdicts {"grade" :skipped}}

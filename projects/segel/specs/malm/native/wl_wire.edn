@@ -1,0 +1,28 @@
+{:counts
+ {:proved 6,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 6,
+  :proved-unconditional 6},
+ :proved-unconditional
+ #{"is-client-id"
+   "is-server-id"
+   "next-after-array"
+   "pack-size-opcode"
+   "parse-header"
+   "wl-padded-len"},
+ :assumptions
+ [{:kind :opaque-call,
+   :fn "wl-padded-len",
+   :mode :opaque,
+   :caller "next-after-array",
+   :callee-status :proved}],
+ :rlimit 40000000,
+ :verdicts
+ {"is-client-id" :proved,
+  "is-server-id" :proved,
+  "next-after-array" :proved,
+  "pack-size-opcode" :proved,
+  "parse-header" :proved,
+  "wl-padded-len" :proved}}

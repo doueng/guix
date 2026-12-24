@@ -127,21 +127,42 @@ def _malm_check_test_impl(ctx):
     )
     inc_flags = " ".join(["-I " + d for d in inc_dirs.to_list()])
     extra_flags = " ".join(ctx.attr.extra_args)
+    files = [ctx.file.src]
 
     script = """#!/bin/sh
 set -eu
 exec "{malm}" {subcmd} "{src}" {inc_flags} {extra_flags}
-""".format(
+"""
+    manifest = getattr(ctx.file, "expect_manifest", None)
+    if manifest:
+        files.append(manifest)
+
+        # --expect-manifest passes a function the manifest lacks and a proof that
+        # came to lean on an assumption: unrecorded, either could rot unseen.
+        script = """#!/bin/sh
+set -eu
+got="$TEST_TMPDIR/manifest.edn"
+if ! "{malm}" {subcmd} "{src}" {inc_flags} {extra_flags} --expect-manifest "{manifest}" --manifest-out "$got"; then
+  echo "FAIL: {src}: a counterexample, or a proof weaker than {manifest} records"
+  exit 1
+fi
+if ! diff -u "{manifest}" "$got"; then
+  echo "FAIL: {manifest} is stale; if the change above is meant, run malm verify {src} {inc_flags} --manifest-out {manifest}"
+  exit 1
+fi
+"""
+    script = script.format(
         malm = ctx.executable._malm.short_path,
         subcmd = ctx.attr.subcmd,
         src = ctx.file.src.short_path,
         inc_flags = inc_flags,
         extra_flags = extra_flags,
+        manifest = manifest.short_path if manifest else "",
     )
     ctx.actions.write(output = runner, content = script, is_executable = True)
 
     runfiles = ctx.runfiles(
-        files = [ctx.file.src],
+        files = files,
         transitive_files = depset(transitive = [d[MalmInfo].srcs for d in ctx.attr.deps]),
     ).merge(ctx.attr._malm[DefaultInfo].default_runfiles)
 
@@ -156,6 +177,10 @@ malm_verify_test = rule(
         "include_dirs": attr.string_list(default = []),
         "subcmd": attr.string(default = "verify"),
         "extra_args": attr.string_list(default = ["--manifest"]),
+        "expect_manifest": attr.label(
+            doc = "Recorded proofs (malm verify --manifest-out); the test fails when the module's differ.",
+            allow_single_file = [".edn"],
+        ),
         "_malm": attr.label(
             default = Label("//tools/toolchains:malm"),
             executable = True,

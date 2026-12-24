@@ -1,0 +1,11 @@
+{:counts
+ {:proved 1,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 1,
+  :proved-unconditional 1},
+ :proved-unconditional #{"tap-button"},
+ :assumptions [],
+ :rlimit 40000000,
+ :verdicts {"tap-button" :proved}}

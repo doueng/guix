@@ -1,0 +1,23 @@
+{:counts
+ {:proved 2,
+  :failed 0,
+  :unknown 0,
+  :skipped 2,
+  :total-flagged 2,
+  :proved-unconditional 0},
+ :proved-unconditional #{},
+ :assumptions
+ [{:fn "roder-init", :kind :slice-max, :limit 8}
+  {:fn "same-last-class", :kind :slice-max, :limit 8}
+  {:fn "roder-push-focus",
+   :kind :skipped,
+   :reason "str-lit is not encoded for Z3: not proved"}
+  {:fn "roder-set-grab",
+   :kind :skipped,
+   :reason "zig-expr is not encoded for Z3: not proved"}],
+ :rlimit 40000000,
+ :verdicts
+ {"roder-init" :proved,
+  "roder-push-focus" :skipped,
+  "roder-set-grab" :skipped,
+  "same-last-class" :proved}}

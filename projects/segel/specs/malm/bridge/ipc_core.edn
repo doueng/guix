@@ -1,0 +1,40 @@
+{:counts
+ {:proved 12,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 12,
+  :proved-unconditional 12},
+ :proved-unconditional
+ #{"can-append"
+   "greetd-len-valid"
+   "next-cap"
+   "outbuf-pending"
+   "pack-ticket"
+   "should-free-outbuf"
+   "ticket-gen"
+   "ticket-idx"
+   "ticket-roundtrip"
+   "ticket-slot-valid"
+   "unpack-ticket"
+   "validate-greetd-frame"},
+ :assumptions
+ [{:kind :opaque-call,
+   :fn "pack-ticket",
+   :mode :opaque,
+   :caller "ticket-roundtrip",
+   :callee-status :proved}],
+ :rlimit 40000000,
+ :verdicts
+ {"can-append" :proved,
+  "greetd-len-valid" :proved,
+  "next-cap" :proved,
+  "outbuf-pending" :proved,
+  "pack-ticket" :proved,
+  "should-free-outbuf" :proved,
+  "ticket-gen" :proved,
+  "ticket-idx" :proved,
+  "ticket-roundtrip" :proved,
+  "ticket-slot-valid" :proved,
+  "unpack-ticket" :proved,
+  "validate-greetd-frame" :proved}}

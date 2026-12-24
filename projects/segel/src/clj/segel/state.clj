@@ -382,23 +382,27 @@
 
 (defn snapshot
   "What a restarted segel needs to put the windows back: the active workspace
-  and each window's class, title, workspace and float, in workspace order."
+  and each window's class, title, tag, workspace and float, in workspace order."
   [st]
   {:active-ws (:active-ws st)
    :windows (vec (for [ws (sort (keys (:ws-order st)))
                        id (get-in st [:ws-order ws])
                        :let [w (get-in st [:windows id])]
                        :when w]
-                   (select-keys w [:class :title :ws :floating])))})
+                   (select-keys w [:class :title :tag :ws :floating])))})
 
 (defn take-restore
-  "[slot rest]: the first slot of RESTORE (a snapshot's :windows) for a
-  window of CLASS and TITLE, else the first for CLASS, and RESTORE without
-  it; [nil RESTORE] when none is for CLASS."
-  [restore class title]
+  "[slot rest]: the slot of RESTORE (a snapshot's :windows) for a window of
+  CLASS, TITLE and TAG, and RESTORE without it: the first of CLASS with TAG
+  (Kaj's kaj-pane-N tells apart panes that share a title), else with TITLE,
+  else the first of CLASS; [nil RESTORE] when none is for CLASS. A tag is
+  only unique within its app, so another class's equal tag is no match."
+  [restore {:keys [class title tag]}]
   (let [restore (vec restore)
         at (fn [ok?] (first (keep-indexed (fn [i r] (when (ok? r) i)) restore)))
-        i (or (at #(and (= class (:class %)) (= title (:title %))))
+        i (or (when (not-empty tag)
+                (at #(and (= class (:class %)) (= tag (:tag %)))))
+              (at #(and (= class (:class %)) (= title (:title %))))
               (at #(= class (:class %))))]
     (if i
       [(nth restore i) (into (subvec restore 0 i) (subvec restore (inc i)))]
@@ -448,7 +452,7 @@
   [st {:keys [id class title tag at show dialog w h]}]
   (let [tag (or (not-empty tag) (get-in st [:pending-tags id]) "")
           st (update st :pending-tags dissoc id)
-          [slot restore] (take-restore (:restore st) (or class "") (or title ""))
+          [slot restore] (take-restore (:restore st) {:class (or class "") :title (or title "") :tag tag})
           st (if slot (assoc st :restore restore) st)
           rule (match-rule (:rules st) {:class class :title title :tag tag})
           ws (clamp-ws (or (:ws slot) (:workspace rule) (:active-ws st)))

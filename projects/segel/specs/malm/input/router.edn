@@ -1,0 +1,93 @@
+{:counts
+ {:proved 26,
+  :failed 0,
+  :unknown 6,
+  :skipped 0,
+  :total-flagged 11,
+  :proved-unconditional 24},
+ :proved-unconditional
+ #{"active-hold-count"
+   "add-binding"
+   "add-leader-node"
+   "admit-agent"
+   "check-escape-hatch"
+   "check-hold-release"
+   "clear-bindings"
+   "drain-active-hold"
+   "has-hold-for-key"
+   "is-modifier-keycode"
+   "key-in"
+   "mark-key"
+   "mod-bit-for-keycode"
+   "paired-release"
+   "physical-input"
+   "process-inhibited"
+   "record-hold"
+   "router-lock"
+   "router-machine-init"
+   "router-machine-inv"
+   "router-mark-press"
+   "router-mark-release"
+   "router-unlock"
+   "set-agent-seat"},
+ :assumptions
+ [{:fn "add-app-route", :kind :slice-max, :limit 8}
+  {:fn "handle-leader",
+   :kind :unknown,
+   :reason
+   "no trap in 40 iterations of each loop without :max, but one may run longer"}
+  {:fn "class-matches", :kind :slice-max, :limit 8}
+  {:fn "handle-app-route",
+   :kind :unknown,
+   :reason
+   "no trap in 40 iterations of each loop without :max, but one may run longer"}
+  {:fn "global-binding",
+   :kind :unknown,
+   :reason
+   "no trap in 40 iterations of each loop without :max, but one may run longer"}
+  {:fn "leader-step",
+   :kind :unknown,
+   :reason
+   "no trap in 40 iterations of each loop without :max, but one may run longer"}
+  {:fn "decide",
+   :kind :unknown,
+   :reason
+   "no trap in 40 iterations of each loop without :max, but one may run longer"}
+  {:fn "process",
+   :kind :unknown,
+   :reason
+   "no trap in 40 iterations of each loop without :max, but one may run longer"}],
+ :rlimit 40000000,
+ :verdicts
+ {"active-hold-count" :proved,
+  "add-app-route" :proved,
+  "add-binding" :proved,
+  "add-leader-node" :proved,
+  "admit-agent" :proved,
+  "check-escape-hatch" :proved,
+  "check-hold-release" :proved,
+  "class-matches" :proved,
+  "clear-bindings" :proved,
+  "decide" :unknown,
+  "drain-active-hold" :proved,
+  "global-binding" :unknown,
+  "handle-app-route" :unknown,
+  "handle-leader" :unknown,
+  "has-hold-for-key" :proved,
+  "is-modifier-keycode" :proved,
+  "key-in" :proved,
+  "leader-step" :unknown,
+  "mark-key" :proved,
+  "mod-bit-for-keycode" :proved,
+  "paired-release" :proved,
+  "physical-input" :proved,
+  "process" :unknown,
+  "process-inhibited" :proved,
+  "record-hold" :proved,
+  "router-lock" :proved,
+  "router-machine-init" :proved,
+  "router-machine-inv" :proved,
+  "router-mark-press" :proved,
+  "router-mark-release" :proved,
+  "router-unlock" :proved,
+  "set-agent-seat" :proved}}

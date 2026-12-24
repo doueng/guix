@@ -1,0 +1,21 @@
+{:counts
+ {:proved 5,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 5,
+  :proved-unconditional 5},
+ :proved-unconditional
+ #{"clamp-glyph-box"
+   "coverage-to-alpha"
+   "quad-bezier-1d"
+   "slice-in-bounds"
+   "strike-scale"},
+ :assumptions [],
+ :rlimit 40000000,
+ :verdicts
+ {"clamp-glyph-box" :proved,
+  "coverage-to-alpha" :proved,
+  "quad-bezier-1d" :proved,
+  "slice-in-bounds" :proved,
+  "strike-scale" :proved}}

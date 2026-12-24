@@ -652,6 +652,61 @@
            (= expected-focus (:focused st6))
            (not (get-in st6 [:windows (:focused st6) :floating]))))))
 
+(def restore-tag-reach (atom {:twins-out-of-order 0 :retitled 0 :tag-before-map 0 :other-app-same-tag 0}))
+
+(def pane-class "dev.engstrand.KajPane")
+
+(def gen-restore-case
+  ;; Panes of one class, each with its tag, from so few titles that most share
+  ;; one, beside windows of an app that reuses the panes' tags.
+  (gen/let [n (gen/choose 1 8)
+            foreign (gen/choose 0 3)
+            wins (gen/vector (gen/hash-map :title (gen/elements ["agy" "zsh"])
+                                           :retitle (gen/elements [nil nil "agy" "new"])
+                                           :ws gen-ws :floating gen/boolean
+                                           :announce? gen/boolean :order (gen/choose 0 1000))
+                             (+ n foreign))]
+    (vec (map-indexed (fn [i w]
+                        (let [pane? (< i n)]
+                          (assoc w
+                                 :class (if pane? pane-class "org.other.App")
+                                 :tag (str "kaj-pane-" (if pane? (inc i) (- i n -1))))))
+                      wins))))
+
+(def prop-restore-by-tag
+  ;; Promise: across a restart every tagged window goes back to its own
+  ;; workspace and float, however many share its title, whatever order they
+  ;; return in and whatever their titles are by then. The oracle is the case
+  ;; itself, never the snapshot.
+  (prop/for-all [windows gen-restore-case]
+    (let [open (fn [st id {:keys [class tag announce?]} title]
+                 (if announce?
+                   (-> st (state/update-tag id tag) (state/map-window {:id id :class class :title title}))
+                   (state/map-window st {:id id :class class :title title :tag tag})))
+          before (reduce (fn [st [id {:keys [ws floating title] :as w}]]
+                           (cond-> (state/move-to-workspace (open st id w title) id ws)
+                             floating (state/toggle-float id)))
+                         (state/initial-state)
+                         (map-indexed vector windows))
+          saved (read-string (pr-str (state/snapshot before)))
+          returning (sort-by :order windows)
+          after (reduce (fn [st [i w]] (open st (+ 100 i) w (or (:retitle w) (:title w))))
+                        (assoc (state/initial-state) :restore (:windows saved))
+                        (map-indexed vector returning))
+          place (juxt :class :tag :ws :floating)
+          pane? #(= pane-class (:class %))]
+      (swap! restore-tag-reach
+             #(cond-> %
+                (some (fn [twins] (and (> (count (set (map :ws twins))) 1)
+                                       (not= (map :tag twins) (map :tag (sort-by :ws twins)))))
+                      (vals (group-by :title (filter pane? returning))))
+                (update :twins-out-of-order inc)
+                (some (fn [w] (and (:retitle w) (not= (:title w) (:retitle w)))) windows) (update :retitled inc)
+                (some :announce? windows) (update :tag-before-map inc)
+                (not-every? pane? windows) (update :other-app-same-tag inc)))
+      (and (= (set (map place windows)) (set (map place (vals (:windows after)))))
+           (empty? (:restore after))))))
+
 ;; ------------------------------------------------------------------ runner
 
 (defn check [idx k p & {:keys [cases] :or {cases n-tests}}]
@@ -677,7 +732,8 @@
          [:solve-workspace-tiny-and-zero prop-solve-workspace-tiny-and-zero 200]
          [:neighbor-in-direction prop-neighbor-in-direction n-tests]
          [:scale-dwindle-640x400 prop-scale-dwindle-640x400 50]
-         [:focus-tab prop-focus-tab-activates-and-picks-non-floating n-tests]]
+         [:focus-tab prop-focus-tab-activates-and-picks-non-floating n-tests]
+         [:restore-by-tag prop-restore-by-tag n-tests]]
         (for [[k holds?] laws] [k (prop/for-all [run gen-run] (holds? run)) n-tests])))
 
 (def results
@@ -691,11 +747,12 @@
                     (pos? (:smart-gaps r)) (pos? (:reserved r)) (pos? (:split3 r)) (>= (count (:workspaces r)) 5)
                     (pos? (:stashed r)) (pos? (:stashed-over-fullscreen r))
                     (every? pos? (vals @dialog-reach))
-                    (every? pos? (vals @focus-tab-reach)))
+                    (every? pos? (vals @focus-tab-reach))
+                    (every? pos? (vals @restore-tag-reach)))
       bad (remove :pass? results)]
-  (println "  reach:" (update r :workspaces count) "dialogs:" @dialog-reach "focus-tab:" @focus-tab-reach)
+  (println "  reach:" (update r :workspaces count) "dialogs:" @dialog-reach "focus-tab:" @focus-tab-reach "restore-by-tag:" @restore-tag-reach)
   (when-not reach-ok
-    (println "  FAIL reach assertion:" r @dialog-reach))
+    (println "  FAIL reach assertion:" r @dialog-reach @restore-tag-reach))
   (doseq [[k p] broken-shrunk-runs]
     (println "  FAIL shrunk run" k "breaks" p))
   (doseq [res bad :when (= :invariants (:name res))]

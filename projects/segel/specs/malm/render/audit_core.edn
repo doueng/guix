@@ -1,0 +1,51 @@
+{:counts
+ {:proved 10,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 10,
+  :proved-unconditional 10},
+ :proved-unconditional
+ #{"clamp-area"
+   "clamp-dim"
+   "is-wallpaper-hole"
+   "sig-history-record"
+   "tracked-clamp-len"
+   "tracked-clear"
+   "tracked-contains"
+   "tracked-is-newly-visible"
+   "tracked-push"
+   "within-reversal-window"},
+ :assumptions
+ [{:kind :opaque-call,
+   :fn "within-reversal-window",
+   :mode :opaque,
+   :caller "sig-history-record",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "clamp-dim",
+   :mode :opaque,
+   :caller "is-wallpaper-hole",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "clamp-area",
+   :mode :opaque,
+   :caller "is-wallpaper-hole",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "tracked-contains",
+   :mode :opaque,
+   :caller "tracked-is-newly-visible",
+   :callee-status :proved}],
+ :rlimit 40000000,
+ :verdicts
+ {"clamp-area" :proved,
+  "clamp-dim" :proved,
+  "is-wallpaper-hole" :proved,
+  "sig-history-record" :proved,
+  "tracked-clamp-len" :proved,
+  "tracked-clear" :proved,
+  "tracked-contains" :proved,
+  "tracked-is-newly-visible" :proved,
+  "tracked-push" :proved,
+  "within-reversal-window" :proved}}

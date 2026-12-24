@@ -1,0 +1,59 @@
+{:counts
+ {:proved 14,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 14,
+  :proved-unconditional 14},
+ :proved-unconditional
+ #{"allows-screencopy"
+   "blocks-dcp-overlay"
+   "blocks-untrusted-io"
+   "clamp-action-len"
+   "clamp-hash8-len"
+   "clamp-len"
+   "clamp-summary-len"
+   "clamp-trust-phrase-len"
+   "consume-approval"
+   "reconnect-allowed"
+   "risk-border-argb"
+   "settle-expired"
+   "step-machine"
+   "step-sao"},
+ :assumptions
+ [{:kind :opaque-call,
+   :fn "clamp-len",
+   :mode :opaque,
+   :caller "clamp-action-len",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "clamp-len",
+   :mode :opaque,
+   :caller "clamp-hash8-len",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "clamp-len",
+   :mode :opaque,
+   :caller "clamp-summary-len",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "clamp-len",
+   :mode :opaque,
+   :caller "clamp-trust-phrase-len",
+   :callee-status :proved}],
+ :rlimit 40000000,
+ :verdicts
+ {"allows-screencopy" :proved,
+  "blocks-dcp-overlay" :proved,
+  "blocks-untrusted-io" :proved,
+  "clamp-action-len" :proved,
+  "clamp-hash8-len" :proved,
+  "clamp-len" :proved,
+  "clamp-summary-len" :proved,
+  "clamp-trust-phrase-len" :proved,
+  "consume-approval" :proved,
+  "reconnect-allowed" :proved,
+  "risk-border-argb" :proved,
+  "settle-expired" :proved,
+  "step-machine" :proved,
+  "step-sao" :proved}}
