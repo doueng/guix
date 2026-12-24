@@ -449,17 +449,24 @@
 
 (defn- order-file [lock] (str (fs/path (waiters-dir lock) ".order")))
 
-(defn- live-files
-  "FILES some process holds a flock on."
-  [files]
-  (when (seq files)
+(defn- held-by
+  "The entries [PID FILE] of HOLDS where PID holds a flock on FILE, from the
+  process's own fdinfo. The kernel hands out /proc/locks a page at a time, so
+  once the machine's locks fill more than one, a read misses held locks while
+  others come and go, and a live job looked gone."
+  [holds]
+  (when (seq holds)
     (let [out (:out (apply (requiring-resolve 'babashka.process/shell) {:out :string :err :discard :continue true}
-                           "stat" "-c" "%i %n" files))
-          locks (String. (fs/read-all-bytes "/proc/locks"))]
-      (vec (for [line (str/split-lines out)
-                 :let [[inode f] (str/split line #" " 2)]
-                 :when (and f (:holder (lock-queue locks inode)))]
-             f)))))
+                           "stat" "-c" "%i %n" (map second holds)))
+          inodes (into {} (map #(vec (reverse (str/split % #" " 2)))) (str/split-lines out))
+          fdinfo (fn [pid]
+                   (try (vec (for [f (fs/list-dir (str "/proc/" pid "/fdinfo"))]
+                               (try (String. (fs/read-all-bytes f)) (catch Exception _ ""))))
+                        (catch Exception _ nil)))]
+      (filterv (fn [[pid f]]
+                 (when-let [inode (get inodes (str f))]
+                   (some #(re-find (re-pattern (str "(?m)^lock:.* FLOCK .*:" inode " ")) %) (fdinfo pid))))
+               holds))))
 
 (defn- waiter-est-s [dir id]
   (or (try (some-> (slurp (str (fs/path dir (str ".est-" id)))) str/trim parse-long)
@@ -479,17 +486,17 @@
         rank (into {} (map-indexed (fn [i id] [id i])) order)
         now-s (quot (System/currentTimeMillis) 1000)
         sjf? (not= "0" (sysenv/getenv "VARV_HEAVY_SJF"))
-        mine (->> (for [f (live-files files)
+        mine (->> (for [[pid f] (held-by (keep (fn [f] (some-> (re-find #"/\d+-(\d+)$" f) second parse-long (vector f))) files))
                         :let [id (str (fs/file-name f))
-                              [_ ms pid] (re-matches #"(\d+)-(\d+)" id)
+                              ms (re-find #"^\d+" id)
                               ;; Nil when the waiter started since it was listed.
-                              text (when pid (try (str/trim (slurp f)) (catch Exception _ nil)))]
+                              text (try (str/trim (slurp f)) (catch Exception _ nil))]
                         :when text
                         :let [since-ms (parse-long ms)
                               est-s (waiter-est-s dir id)
                               waited-s (max 0 (- now-s (quot since-ms 1000)))
                               score (if sjf? (- est-s (quot waited-s 2)) 0)]]
-                    {:id id :pid (parse-long pid) :since-ms since-ms :est-s est-s :score score :text text})
+                    {:id id :pid pid :since-ms since-ms :est-s est-s :score score :text text})
                   (sort-by (fn [{:keys [id score]}]
                              [(if (contains? rank id) 0 1)
                               (get rank id 0)
@@ -549,11 +556,11 @@
   reuses."
   [lock]
   (vec (for [[lane l] [[1 lock] [2 (second-lock-file lock)]]
-             :let [locker (:holder (queue-now l))]
-             :when locker
              :let [f (fs/file (holder-file l))
                    {:keys [pid] :as label} (when (.exists f) (holder-label (slurp f)))
-                   ticks (some-> pid proc-stat (nth 19 nil))]]
+                   locker (if (and pid (seq (held-by [[pid l]]))) pid (:holder (queue-now l)))]
+             :when locker
+             :let [ticks (some-> pid proc-stat (nth 19 nil))]]
          (assoc label :lane lane :pid (or pid locker) :id (when ticks (str ticks "-" pid))
                 :since-ms (when (.exists f) (.lastModified f))))))
 
@@ -823,9 +830,11 @@
          "export " (if light? light-held-var held-var) "=1\n"
          (when-not light? (str "[ -z \"$waited\" ] || echo " (q started-line) " >&2\n"))
          "started=$(date +%s%3N)\n"
-         ;; Stop may come while the memory cap is awaited, with no command to end yet.
+         ;; Stop may come while the memory cap is awaited, with no command to end yet, or
+         ;; just as the command starts. stop! marks before it lists the processes, so a
+         ;; subshell it did not list sees the mark here and never becomes the command.
          ;; Long soak/sweep jobs run at nice 15 so interactive UI and fast checks stay responsive.
-         (when-not light? "[ -e \"$stopped\" ] || ") (when soak? "nice -n 15 ") "bash -c " (q cmd) " bash 9>&-" (when-not light? " 8>&-") "\n"
+         (when-not light? "( [ -e \"$stopped\" ] || exec ") (when soak? "nice -n 15 ") "bash -c " (q cmd) " bash 9>&-" (when-not light? " 8>&- )") "\n"
          "rc=$?\n"
          (when-not light?
            (str "if [ -e \"$stopped\" ]; then rm -f \"$stopped\"; rc=" timeout-exit "; echo " (q (str cancelled-line ": stopped while running, by the person. Do not run it again unless they ask.")) " >&2; fi\n"))

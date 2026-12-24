@@ -231,20 +231,26 @@
            (tool-results h)))))
 
 (deftest job-wait-moves-the-deadline-instead-of-timing-out
-  (let [init hermetic/init-file
-        h (harness (str "(load-file " (pr-str init) ") (ns varv.env) (def manifest {:deadline-ms 1000})")
-                   [{:code "(def j (job \"sleep 2; echo finished\")) (select-keys (job-wait j) [:done? :tail])"}
-                    {:code "(select-keys (job-wait (job \"sleep 4\") 500) [:done?])"}
+  ;; Only what the deadline is about runs under the short one: starting a job
+  ;; takes longer than that on a loaded machine. The job ends when told to, so
+  ;; no order of events depends on how fast the machine is.
+  (let [dir (str (fs/create-temp-dir {:prefix "varv-test"}))
+        go (str (fs/path dir "go"))
+        h (harness (str "(load-file " (pr-str hermetic/init-file) ")")
+                   [{:code (str "(def j (job " (pr-str (str "for _ in $(seq 3000); do [ -e " go " ] && break; sleep 0.1; done; echo finished")) "))"
+                                " (intern 'varv.env 'manifest {:deadline-ms 3000}) :short")}
+                    {:code "(select-keys (job-wait j 500) [:done?])"}
+                    {:code (str "(p/process \"bash\" \"-c\" " (pr-str (str "sleep 5; : > " go)) ") (select-keys (job-wait j) [:done? :tail])")}
                     {:code "(loop [] (recur))"}
-                    "ok"])
-        start (System/currentTimeMillis)]
+                    "ok"]
+                   dir)]
     (session/prompt! (:s h) "wait")
     (stop! h)
-    (let [[waited short spin] (tool-results h)]
-      (is (= "=> {:done? true, :tail \"finished\"}" waited))
+    (let [[_ short waited spin] (tool-results h)]
       (is (= "=> {:done? false}" short) "the positional wait is honoured and stops early")
-      (is (str/starts-with? spin "Timed out after 1000 ms.") "an evaluation that does not wait keeps its deadline"))
-    (is (< (- (System/currentTimeMillis) start) 10000))))
+      (is (= "=> {:done? true, :tail \"finished\"}" waited) "a wait 2 s longer than the deadline is not cut off")
+      (is (str/starts-with? spin "Timed out after 3000 ms.") "an evaluation that does not wait keeps its deadline")
+      (is (not (fs/exists? (conversation/file dir :deadline))) "the wait's later deadline did not carry over to the next evaluation"))))
 
 (deftest an-unresolved-symbol-gets-similar-names-from-the-env
   (let [init hermetic/init-file

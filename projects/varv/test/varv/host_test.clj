@@ -70,7 +70,8 @@
     (is (not (host/up? sd)) "the last host's exit removes its entry")))
 
 (defn- path-of
-  "The PATH process PID started with."
+  "The PATH process PID started with, nil while the kernel is still loading its
+  program, when environ reads as empty."
   [pid]
   (some #(second (re-matches #"(?s)PATH=(.*)" %)) (str/split (slurp (str "/proc/" pid "/environ")) #"\x00")))
 
@@ -98,7 +99,7 @@
         (testing "the session's PATH is the login shell's, not the host's"
           ;; /proc shows no environment, or the host's, until the spawned process has run exec.
           (let [pid (.pid (:proc (:proc (get @host/sessions conv))))]
-            (is (eventually 10000 #(= local-bin (some-> (path-of pid) (str/split #":") first))) (path-of pid))))
+            (is (eventually 60000 #(= local-bin (some-> (path-of pid) (str/split #":") first))) (path-of pid))))
         (is (eventually 60000 #(:sid (get @host/sessions conv))) "the session started")
         (inbox/send! (conversation/dir conv) "look at the alder")
         (testing "a turn that fails reaches the host's log"
