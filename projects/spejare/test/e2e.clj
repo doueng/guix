@@ -1,21 +1,34 @@
 #!/usr/bin/env snabb
 ;; snabb test/e2e.clj: bin/spejare against a real segel, headless and
 ;; throwaway (nested_segel.clj). It never uses the session's sockets, and
-;; the command runs without any API key. SEGEL_BIN picks the segel; NESTED_SEGEL
-;; the harness.
+;; the command runs without any API key. SEGEL_BIN picks the segel, else the
+;; monorepo's Bazel build, else PATH; SPEJARE_GATE_BIN the gate, as in
+;; paths.clj; NESTED_SEGEL the harness.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]
          '[clojure.string :as str])
 
-(def harness (or (System/getenv "NESTED_SEGEL")
-                 (str (System/getenv "HOME") "/guix/desktop/lib/nested_segel.clj")))
+(def root (str (fs/parent (fs/parent (fs/real-path *file*)))))
+(babashka.classpath/add-classpath (str root "/src"))
+(require '[spejare.paths :as paths])
+(def monorepo (or (paths/monorepo root) (str (System/getenv "HOME") "/guix")))
+
+(def harness (or (System/getenv "NESTED_SEGEL") (str monorepo "/desktop/lib/nested_segel.clj")))
 (when-not (fs/exists? harness)
   (println "FAIL: no" harness "; set NESTED_SEGEL")
   (System/exit 1))
 (load-file harness)
 
-(def root (str (fs/parent (fs/parent (fs/real-path *file*)))))
+(def segel-bin
+  (let [built (str monorepo "/bazel-bin/projects/segel/segel")]
+    (or (not-empty (System/getenv "SEGEL_BIN"))
+        (when (fs/exists? built) built)
+        (nested-segel/bin))))
+(def gate-bin (paths/gate (System/getenv) root))
+(println "segel:" segel-bin)
+(println "gate: " gate-bin)
+
 (def dir (str (fs/create-temp-dir {:prefix "spejare-e2e-"})))
 (def display (str "spejare-e2e-" (.pid (java.lang.ProcessHandle/current))))
 
@@ -23,7 +36,7 @@
   (let [{:keys [exit out err]}
         ;; A command that hangs is a failure, not a stuck check.
         (apply p/sh {:env (merge (into {} (filter #(#{"PATH" "HOME" "XDG_RUNTIME_DIR"} (key %)) (System/getenv)))
-                                 {"VIRKE_FACTS_DISABLE" "1"})}
+                                 {"VIRKE_FACTS_DISABLE" "1" "SPEJARE_GATE_BIN" gate-bin})}
                "timeout" "60" (str root "/bin/spejare") (first args) "--segel-socket" (:socket v) (rest args))]
     {:exit exit :err err
      :result (when-not (str/blank? out) (edn/read-string out))}))
@@ -116,8 +129,9 @@
 
 (def code
   (try
-    (let [v (start 3)]
-      (try (run v) 0 (finally (nested-segel/stop! v))))
+    (binding [nested-segel/*bin* segel-bin]
+      (let [v (start 3)]
+        (try (run v) 0 (finally (nested-segel/stop! v)))))
     (catch Exception e (println "FAIL:" (ex-message e)) 1)
     (finally
       (p/sh "test-display" "--name" display "stop")

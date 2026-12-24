@@ -282,6 +282,15 @@ snabb_image_binary(
     raw_binary = ":segel_soft_raw",
 )
 
+# The segel other projects' tests run, at the path a person would guess.
+copy_file(
+    name = "segel",
+    src = ":segel_soft",
+    out = "segel",
+    allow_symlink = True,
+    is_executable = True,
+)
+
 zig_configure_binary(
     name = "segel_soft_raw_release",
     actual = ":segel_soft_raw",

@@ -14,6 +14,7 @@
             [spejare.keys :as keys]
             [spejare.local :as local]
             [spejare.main :as main]
+            [spejare.paths :as paths]
             [spejare.perceive :as perceive]
             [spejare.props :as props]
             [spejare.segel :as segel])
@@ -253,6 +254,30 @@
                        (= (= :scratch at)
                           (main/isolated? {"SEGEL_SOCKET" (str dir (if live-by-link "/link" "/live")) "XDG_RUNTIME_DIR" (str dir "/user")}
                                           {:segel-socket (path at)}))))))))
+
+(def programs
+  "Each program's variable, its place in the monorepo, and its fallback."
+  [[paths/gate "SPEJARE_GATE_BIN" "bazel-bin/projects/spejare/spejare_gate" #(str % "/projects/spejare/build/spejare-gate")]
+   [paths/moonshine "SPEJARE_MOONSHINE_BIN" "projects/moonshine-mini/bin/moonshine-mini" (constantly "moonshine-mini")]])
+
+(deftest a-program-is-named-then-the-monorepos-then-the-fallback
+  (props/check "program lookup" 100 #{:named :built :not-built :lone-checkout}
+               (prop/for-all [[lookup variable in-monorepo fallback] (gen/elements programs)
+                              named (gen/frequency [[1 (gen/elements ["/opt/x y" "/nonexistent"])] [3 (gen/elements [nil ""])]])
+                              workspace gen/boolean
+                              built gen/boolean]
+                 (with-dir
+                   (fn [dir]
+                     (let [root (str (fs/real-path dir))
+                           project (str root "/projects/spejare")
+                           file (str root "/" in-monorepo)
+                           got (do (fs/create-dirs project)
+                                   (when workspace (spit (str root "/MODULE.bazel") ""))
+                                   (when built (fs/create-dirs (fs/parent file)) (spit file ""))
+                                   (lookup (cond-> {} named (assoc variable named)) project))
+                           at (cond (seq named) :named (not workspace) :lone-checkout built :built :else :not-built)]
+                       (props/reached! at)
+                       (= got (case at :named named :built file (fallback root)))))))))
 
 ;; ---------------------------------------------------------------- the command line
 

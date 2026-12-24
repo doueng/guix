@@ -12,7 +12,7 @@ Everything runs on Guix's ONNX Runtime: no pip, no venv, nothing resident.
 
 ## Quickstart
 
-    ln -s /home/engstrand/projects/moonshine-mini/bin/moonshine-mini ~/.local/bin/
+    ln -s /home/engstrand/guix/projects/moonshine-mini/bin/moonshine-mini ~/.local/bin/
     moonshine-mini download tiny
     moonshine-mini transcribe tests/samples/jfk.wav
     moonshine-mini bench tests/samples --models tiny --with-eko
@@ -87,7 +87,11 @@ Edit colab/build_notebook.py, not the notebook, and run it to regenerate.
 
 ## Check
 
-    ./check.sh
+    bazel test --config=fast //projects/moonshine-mini/...   # from /home/engstrand/guix
+    ./check.sh                                               # from this directory
+
+The Bazel tests take seconds: syntax, the notebook, and the command line's exit codes
+where no model is needed. They use plain Python, so the properties run only in check.sh.
 
 Properties run on real ONNX Runtime sessions over small generated graphs of both
 model shapes, on real processes and sockets, and on Moonshine's own weights where

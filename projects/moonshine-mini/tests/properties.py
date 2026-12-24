@@ -14,7 +14,6 @@ import shutil
 import signal
 import socket
 import struct
-import subprocess
 import sys
 import tempfile
 import threading
@@ -22,15 +21,16 @@ import time
 import wave
 from pathlib import Path
 
+import boundary
 import graphs
 import numpy as np
+from boundary import cli
 from hypothesis import given
 from hypothesis import strategies as st
 from props import main, prop, reached
 
 from moonshine_mini import bench, dictation, model, models, score, wav
 
-CLI = [sys.executable, "-m", "moonshine_mini"]
 TMP = Path(tempfile.mkdtemp(prefix="moonshine-mini-test."))
 
 
@@ -364,15 +364,8 @@ def a_download_installs_the_pinned_files_or_changes_nothing(old, new, damage, da
 # --- The command line, as processes ----------------------------------------------
 
 
-def cli(*args, **env):
-    done = subprocess.run(
-        [*CLI, *map(str, args)], capture_output=True, text=True, env={**os.environ, **env}
-    )
-    return done.returncode, done.stdout, done.stderr
-
-
 def exit_codes():
-    """What scripts such as spejare branch on."""
+    """What scripts such as spejare branch on once there is a model; the rest is in boundary.py."""
     good, silent, stereo = (TMP / n for n in ("good.wav", "silent.wav", "stereo.wav"))
     # Hears 7, then 7 + 4 * BOS = 11, and so on: any text will do here.
     good.write_bytes(wav_bytes(speech([7], 16000)))
@@ -382,13 +375,6 @@ def exit_codes():
     stereo.write_bytes(data)
     text = spoken(graphs.expected(speech([7], 16000).tolist(), 7)) + "\n"
     table = [
-        ([], 2, ""),
-        (["transcribe"], 2, ""),
-        (["download", "huge"], 2, ""),
-        (["download", "tiny", "--quant", "int4"], 2, ""),
-        (["dictation", "pause"], 2, ""),
-        (["download", "small", "--quant", "fp32"], 1, ""),
-        (["transcribe", "--model", "absent", good], 1, ""),
         (["transcribe", "--model-dir", TMP, good], 1, ""),
         (["transcribe", "--model", "streaming", TMP / "absent.wav"], 1, ""),
         (["transcribe", "--model", "streaming", good], 0, text),
@@ -396,15 +382,8 @@ def exit_codes():
         # One bad file does not lose the others.
         (["transcribe", "--model", "streaming", stereo, good], 1, text),
         (["bench", TMP / "absent", "--models", "streaming"], 1, ""),
-        (["dictation", "start", "--model", "absent"], 1, ""),
-        (["dictation", "stop"], 0, ""),
-        (["dictation", "stop", "--print"], 4, ""),
     ]
-    for args, status, out in table:
-        got = cli(*args)
-        assert got[:2] == (status, out), (args, got)
-        assert "Traceback" not in got[2], (args, got)
-        assert not (status and status != 4) or got[2], (args, "failed without a reason")
+    boundary.check_exits(table)
     print(f"ok exit_codes ({len(table)} rows)", flush=True)
 
 
@@ -539,7 +518,10 @@ def key_presses(draw):
         [("start", "speech"), ("start", "silence"), ("print", None)],
         [("start", "silence"), (draw(st.sampled_from(["stop", "print"])), None)],
         [("start", "speech"), ("unplug", None), ("start", "speech"), ("print", None)],
-        [("toggle", draw(sound)), (draw(st.sampled_from(["toggle", "stop", "print"])), None)],
+        [
+            ("toggle", draw(sound)),
+            (draw(st.sampled_from(["toggle", "stop", "print"])), draw(sound)),
+        ],
         [(draw(st.sampled_from(["stop", "print"])), None)],
     ]
     presses = [press for block in draw(st.permutations(blocks)) for press in block]
@@ -624,5 +606,6 @@ if __name__ == "__main__":
         stack.callback(shutil.rmtree, TMP, ignore_errors=True)
         stack.callback(end_sessions)
         if len(sys.argv) == 1:
+            boundary.exit_codes()
             exit_codes()
         main(sys.argv[1:])

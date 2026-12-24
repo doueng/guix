@@ -9,6 +9,7 @@
             [spejare.facts :as facts]
             [spejare.gate :as gate]
             [spejare.local :as local]
+            [spejare.paths :as paths]
             [spejare.perceive :as perceive]
             [spejare.redact :as redact]
             [spejare.segel :as segel]))
@@ -95,15 +96,14 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
     :nothing-said "nothing was said"
     nil))
 
-(def ^:private asr-commands
-  {"eko" ["eko"]
-   "moonshine" ["/home/engstrand/projects/moonshine-mini/bin/moonshine-mini"]})
-
 (defn- listen
   "Ends the running dictation and returns what was said, or nil. `eko dictation
   start` on key press begins it."
-  [asr]
-  (let [[bin] (or (asr-commands asr) (usage! "--asr is eko or moonshine"))
+  [env asr]
+  (let [bin (case asr
+              "eko" "eko"
+              "moonshine" (paths/moonshine env paths/project)
+              (usage! "--asr is eko or moonshine"))
         {:keys [exit out]} (try (process/sh [bin "dictation" "stop" "--print"])
                                 (catch java.io.IOException _
                                   (throw (ex-info (str "cannot run " bin) {:error :unavailable}))))]
@@ -127,7 +127,7 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
                   (broker/control! (port env opts task) task steps))
       "voice" (let [mode (:mode opts "annotate")]
                 (when-not (#{"annotate" "control"} mode) (usage! "--mode is annotate or control"))
-                (if-let [said (listen (:asr opts "eko"))]
+                (if-let [said (listen env (:asr opts "eko"))]
                   ;; Speech ends in a full stop, which no step or name wants.
                   (run env (assoc opts :command mode :prompt (str/replace said #"[.!?]+$" "")))
                   {:status :nothing-said})))))

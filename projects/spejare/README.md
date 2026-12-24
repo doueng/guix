@@ -79,7 +79,8 @@ SPEJARE_VLM_MODEL picks another model.
   read-only session only draws, that no input passes on a stale frame or
   after you took over, and that submit, credential, payment and starting
   control all need approval. zig/spejare_gate_malm.zig is generated from it.
-- zig/main.zig: `build/spejare-gate`, the policy as a line protocol.
+- zig/main.zig: `spejare-gate`, the policy as a line protocol.
+- src/spejare/paths.clj: where the programs it runs are.
 - src/spejare/broker.clj: runs a prompt, and asks the gate before every mark
   and every action.
 - src/spejare/perceive.clj, local.clj: the tiers. keys.clj: text as key codes.
@@ -93,6 +94,22 @@ The proofs cover the policy's answers. That the broker asks at the right
 moment is tested, not proved.
 
 ## Build and check
+
+From /home/engstrand/guix:
+
+    bazel build //projects/spejare:spejare_gate
+    bazel test --config=fast //projects/spejare/...   # proofs and property tests
+    bazel test //projects/spejare:e2e_test            # bin/spejare on a throwaway segel
+
+`e2e_test` builds `//projects/segel` too, and needs a desktop's Guix profiles
+(sway, ghostty). It is tagged manual, so only its own name runs it.
+
+`bin/spejare` runs the gate at SPEJARE_GATE_BIN, else the one Bazel built, else
+build/spejare-gate. `voice --asr moonshine` runs SPEJARE_MOONSHINE_BIN, else
+/home/engstrand/guix/projects/moonshine-mini/bin/moonshine-mini, else
+`moonshine-mini` on PATH.
+
+Without Bazel, from /home/engstrand/guix/projects/spejare:
 
     zig build        # build/spejare-gate (Zig 0.17.1)
     ./check.sh       # everything below

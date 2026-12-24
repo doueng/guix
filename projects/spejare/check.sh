@@ -18,7 +18,6 @@ cd "$(dirname "$0")"
 
 MALM=${MALM:-$(command -v malm || true)}
 [ -z "$MALM" ] && [ -x ../malm/bin/malm ] && MALM=$(readlink -f ../malm/bin/malm)
-[ -z "$MALM" ] && [ -x "$HOME/projects/malm/bin/malm" ] && MALM=$HOME/projects/malm/bin/malm
 [ -n "$MALM" ] || { echo 'no malm: set MALM'; exit 1; }
 echo "== malm: $MALM"
 
@@ -28,7 +27,6 @@ if [ -z "${MALM_ZIG:-}" ]; then
   elif [ -x "$ZIG_STORE" ]; then MALM_ZIG=$ZIG_STORE
   elif command -v guix >/dev/null; then
     SNABB_SCM="${SNABB_DIR:-../snabb}/zig.scm"
-    [ -f "$SNABB_SCM" ] || SNABB_SCM="$HOME/projects/snabb/zig.scm"
     MALM_ZIG=$(readlink -f "$(guix shell -e "(load \"$SNABB_SCM\")" -- sh -c 'command -v zig')")
   else echo 'no Zig: set MALM_ZIG'; exit 1; fi
 fi
@@ -79,6 +77,8 @@ export ZIG_GLOBAL_CACHE_DIR=${ZIG_GLOBAL_CACHE_DIR:-$HOME/.cache/zig}
 "$MALM_ZIG" build
 
 echo '== 5. snabb test/run.clj'
+# A bazel-bin gate would otherwise win over the one step 4 just built.
+export SPEJARE_GATE_BIN=$PWD/build/spejare-gate
 snabb test/run.clj
 
 echo '== 6. snabb test/e2e.clj'

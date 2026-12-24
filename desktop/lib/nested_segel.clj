@@ -4,9 +4,12 @@
             [clojure.edn :as edn]
             [clojure.string :as str]))
 
+(def ^:dynamic *bin* "The segel to run, when the caller has already found one." nil)
+
 (defn bin
   []
-  (or (not-empty (System/getenv "SEGEL_BIN"))
+  (or *bin*
+      (not-empty (System/getenv "SEGEL_BIN"))
       (some-> (fs/which "segel") str)
       (throw (ex-info "segel not found: set SEGEL_BIN or install segel" {}))))
 

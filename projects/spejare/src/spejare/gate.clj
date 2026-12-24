@@ -1,11 +1,12 @@
 (ns spejare.gate
   "The verified policy core (malm/spejare_gate.malm), called from snabb.
-  build/spejare-gate runs once and answers one line per question. Any answer
+  spejare-gate runs once and answers one line per question. Any answer
   but a known Decision code throws, so a broken gate stops the caller rather
   than letting it act."
   (:require [babashka.process :as process]
             [clojure.java.io :as io]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [spejare.paths :as paths]))
 
 ;; Declaration order in the .malm: the index is the wire code.
 (def modes [:read-only-annotate :assisted-control :caged-background])
@@ -18,16 +19,13 @@
 
 (def abi-version 1)
 
-(def ^:private bin-path
-  (or (System/getenv "SPEJARE_GATE_BIN")
-      (-> (io/file *file*) .getCanonicalFile .getParentFile .getParentFile .getParentFile
-          (io/file "build" "spejare-gate")
-          str)))
+(def ^:private bin-path (delay (paths/gate (System/getenv) paths/project)))
 
 (defn- start []
-  (when-not (.exists (io/file bin-path))
-    (throw (ex-info (str "no " bin-path ": run ./check.sh or zig build") {:error :unavailable})))
-  (let [proc (process/process [bin-path] {:err :inherit})]
+  (when-not (.exists (io/file @bin-path))
+    (throw (ex-info (str "no " @bin-path ": run bazel build //projects/spejare:spejare_gate, or zig build in " paths/project)
+                    {:error :unavailable})))
+  (let [proc (process/process [@bin-path] {:err :inherit})]
     {:proc proc :in (io/writer (:in proc)) :out (io/reader (:out proc))}))
 
 (defonce ^:private core (atom nil))
