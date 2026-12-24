@@ -43,6 +43,9 @@
                       sort last)]
     (if subpath (str dir "/" subpath) dir)))
 
+(defn- store-prefix [pattern]
+  (some-> (store-dir pattern "include") fs/parent str))
+
 (defn- ensure-sqlite-src [prev-path]
   (let [cache-dir (str (fs/home) "/.cache/snabb/src/sqlite-autoconf-3530400")]
     (cond
@@ -50,10 +53,11 @@
       (fs/regular-file? (fs/path cache-dir "sqlite3.c")) cache-dir
       :else
       ;; On guix-builder or a clean machine, unpack the sqlite amalgamation tarball from /gnu/store.
-      (when-let [tarball (->> (fs/list-dir "/gnu/store")
-                              (map str)
-                              (filter #(re-find #"-sqlite-autoconf-3530400\.tar\.gz$" %))
-                              sort last)]
+      (when-let [tarball (or (System/getenv "SQLITE_AUTOCONF_TARBALL")
+                             (->> (fs/list-dir "/gnu/store")
+                                  (map str)
+                                  (filter #(re-find #"-sqlite-autoconf-3530400\.tar\.gz$" %))
+                                  sort last))]
         (fs/create-dirs (fs/parent cache-dir))
         (let [{:keys [exit]} (p/shell {:continue true :out :string :err :string}
                                       "tar" "-xzf" tarball "-C" (str (fs/parent cache-dir)))]
@@ -71,10 +75,10 @@
        "babashka" (or (store-bin profile "bb" #"-babashka-\d" "bb") (get prev "babashka"))
        "glslang" (or (store-bin profile "glslangValidator" #"-glslang-\d" "glslangValidator") (get prev "glslang"))
        "wayland_scanner" (or (store-bin profile "wayland-scanner" #"-wayland-1\." "wayland-scanner") (get prev "wayland_scanner"))
-       "wayland_prefix" (or (store-dir #"-wayland-1\." "lib") (get prev "wayland_prefix"))
+       "wayland_prefix" (or (store-prefix #"/[0-9a-z]{32}-wayland-1\.") (get prev "wayland_prefix"))
        "wayland_protocols" (or (store-dir #"-wayland-protocols-\d" "share/wayland-protocols") (get prev "wayland_protocols"))
        "wlr_protocols" (or (store-dir #"-wlr-protocols-\d" "share/wlr-protocols") (get prev "wlr_protocols"))
-       "mesa_prefix" (or (store-dir #"-mesa-26\." "lib") (get prev "mesa_prefix"))
+       "mesa_prefix" (or (store-prefix #"-mesa-26\.") (get prev "mesa_prefix"))
        "zig" (or (store-bin profile "zig" #"-zig-0\.17\.1" "zig") (get prev "zig"))
        "git" (or (store-bin profile "git" #"-git-\d" "git") (get prev "git"))
        "jj" (or (store-bin profile "jj" #"-jujutsu-\d" "jj") (get prev "jj"))

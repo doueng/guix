@@ -38,6 +38,7 @@
   #:use-module (gnu services ssh)
   #:use-module (gnu services sysctl)
   #:use-module (guix gexp)
+  #:use-module ((guix packages) #:select (package-source))
   #:use-module ((guix utils) #:select (string-replace-substring))
   #:use-module (ice-9 textual-ports)
   #:use-module (srfi srfi-1)
@@ -89,6 +90,9 @@
                                                   "/run/current-system/profile/bin:"
                                                   (or (getenv "PATH") "")))
                     (setenv "BUILDER_CI_BAZEL" #$(file-append bazel "/bin/bazel"))
+                    ;; guix-bazel-lock unpacks this; naming it here keeps guix gc
+                    ;; from deleting it.
+                    (setenv "SQLITE_AUTOCONF_TARBALL" #$(package-source sqlite-next))
                     (apply execl #$(file-append snabb "/bin/snabb") "snabb"
                            "-cp" #$%prebuild-lib
                            #$(package-asset "desktop/bin/builder-ci")
