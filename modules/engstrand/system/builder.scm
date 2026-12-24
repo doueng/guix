@@ -18,6 +18,7 @@
   #:use-module (gnu machine hetzner)
   #:use-module (gnu packages base)
   #:use-module (gnu packages bash)
+  #:use-module ((gnu packages commencement) #:select (gcc-toolchain-16))
   #:use-module (gnu packages curl)
   #:use-module (gnu packages freedesktop)
   #:use-module (gnu packages gl)
@@ -83,6 +84,8 @@
                                                   #$(file-append glslang "/bin") ":"
                                                   #$(file-append wayland "/bin") ":"
                                                   #$(file-append zig-0.17 "/bin") ":"
+                                                  ;; Bazel's cc toolchain detection fails without a gcc.
+                                                  #$(file-append gcc-toolchain-16 "/bin") ":"
                                                   #$(file-append python "/bin") ":"
                                                   #$(file-append sqlite-next "/bin") ":"
                                                   #$(file-append ripgrep "/bin") ":"
