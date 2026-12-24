@@ -223,12 +223,13 @@
                                  ci-profile (into ["--profile" ci-profile]))]
                       (apply p/shell {:dir work} args))))
                 (spit log (str "=== builder-ci " short " (" cfg " " (str/join " " tgts) ") started " started " ===\n"))
+                ;; --norc: under sshd, bash -c sources the system bashrc, which resets PATH.
                 (let [bazel-args (into [bazel-bin "test" "--config=builder" (str "--config=" cfg)] tgts)
                       rc (try
                            (let [res (apply p/shell {:dir work :continue true
                                                      :extra-env {"BUILDER_CI_LOG" log}
                                                      :out :inherit :err :inherit}
-                                            "/run/current-system/profile/bin/bash" "-c"
+                                            "/run/current-system/profile/bin/bash" "--norc" "-c"
                                             "\"$@\" 2>&1 | tee -a \"$BUILDER_CI_LOG\"; exit ${PIPESTATUS[0]}"
                                             "bash" bazel-args)]
                              (:exit res))
@@ -277,7 +278,7 @@
         log (str state "/logs/bazel-ci-trigger.log")
         quoted (str/join " " (map #(str "'" (str/replace % "'" "'\\''") "'") (cons "worker" raw-args)))]
     (fs/create-dirs (str state "/logs"))
-    (p/shell "/run/current-system/profile/bin/bash" "-c"
+    (p/shell "/run/current-system/profile/bin/bash" "--norc" "-c"
              (str "setsid -f " self " " quoted " >> " log " 2>&1 < /dev/null"))))
 
 (defn -main [& args]
