@@ -2,11 +2,11 @@ load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@guix_tools//:paths.bzl", "GUIX_PATHS")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_library", "zig_test")
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_configure_test", "zig_library", "zig_test")
 load("//projects/snabb:defs.bzl", "SNABB_SQLITE_COPTS", "SNABB_SQLITE_CSRCS")
 load("//tools/malm:defs.bzl", "malm_emit", "malm_library", "malm_quint_test", "malm_verify_test")
 load("//tools/quint:defs.bzl", "quint_itf_traces", "quint_test")
-load("//tools/snabb:defs.bzl", "snabb_image_binary")
+load("//tools/snabb:defs.bzl", "snabb_image_binary", "snabb_library", "snabb_test")
 load("//tools/wayland:defs.bzl", "wayland_protocol")
 
 package(default_visibility = ["//visibility:public"])
@@ -380,8 +380,11 @@ zig_test(
     ]
 ]
 
+# Debug takes about 420 s on a loaded laptop, over the 300 s timeout, so it runs
+# in Tier 2; the gate runs the same tests ReleaseSafe, the mode build.zig prefers.
 zig_test(
-    name = "segel_sim_test",
+    name = "segel_sim_debug_test",
+    size = "large",
     main = ":stage_sim_harness_zig",
     srcs = SEGEL_COMMON_ZIG,
     deps = [
@@ -398,6 +401,13 @@ zig_test(
         "//projects/virke:trace",
         "@rules_zig//zig/lib:libc",
     ],
+    tags = ["dst", "slow"],
+)
+
+zig_configure_test(
+    name = "segel_sim_test",
+    actual = ":segel_sim_debug_test",
+    mode = "release_safe",
     tags = ["dst"],
 )
 
@@ -433,20 +443,39 @@ SEGEL_CLJ_TEST_DATA = glob([
         ),
         sh_test(
             name = name,
+            size = "large" if slow else "medium",
             srcs = [":" + name + "_sh"],
             data = [":segel_soft"] + SEGEL_CLJ_TEST_DATA,
             env = {
                 "SEGEL_SOFT_BIN": "$(rootpath :segel_soft)",
             },
+            tags = ["slow"] if slow else [],
         ),
     )
-    for (name, clj_file) in [
-        ("clj_tests", "test/clj_tests.clj"),
-        ("layout_props_test", "test/layout_props.clj"),
-        ("dropdown_props_test", "test/dropdown_props.clj"),
-        ("greeter_props_test", "test/greeter_props.clj"),
+    for (name, clj_file, slow) in [
+        ("clj_tests", "test/clj_tests.clj", False),
+        ("layout_props_embedded_test", "test/layout_props.clj", True),
+        ("dropdown_props_test", "test/dropdown_props.clj", False),
+        ("greeter_props_test", "test/greeter_props.clj", False),
     ]
 ]
+
+snabb_library(
+    name = "segel_clj_lib",
+    srcs = glob(["src/clj/**/*.clj"]),
+    classpath_roots = ["src/clj"],
+)
+
+# The window model is pure Clojure, so the gate runs its properties on the pinned
+# release snabb. Tier 2 repeats them in segel_soft (layout_props_embedded_test),
+# whose Debug interpreter takes about 420 s on a loaded laptop.
+snabb_test(
+    name = "layout_props_test",
+    main = "test/layout_props.clj",
+    chdir = "projects/segel",
+    data = ["test/fixtures.clj"],
+    deps = [":segel_clj_lib"],
+)
 
 # ---------------------------------------------------------------------------
 # 7. Quint formal models & ITF trace generation

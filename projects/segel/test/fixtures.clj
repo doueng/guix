@@ -1,8 +1,7 @@
 (ns segel.test-fixtures
   "Config the tests share: the window rules and the leader menu a user's
   init.clj might add, which segel's defaults no longer carry."
-  (:require [segel.keys :as keys]
-            [segel.state :as state]))
+  (:require [segel.state :as state]))
 
 (def example-rules
   [{:name "ide-workspace" :class #"^jetbrains-idea$" :workspace 4}
@@ -26,9 +25,13 @@
 
 (defn install-term-leader!
   "Alt+Space in a dev.engstrand.KajPane window opens term-leader, as a user's
-  init.clj sets it up. Takes segel.main's keyreg atom."
+  init.clj sets it up. Takes segel.main's keyreg atom. Resolves segel.keys at the
+  call: it needs segel's natives, and layout_props.clj runs on plain snabb."
   [keyreg]
-  (swap! keyreg #(-> %
-                     (keys/register-leader-tree :local-kaj term-leader)
-                     (keys/register-app-route {:class "dev.engstrand.KajPane" :chord "ALT+SPACE" :leader :local-kaj})))
-  (keys/sync-to-zig! @keyreg))
+  (let [register-leader-tree (requiring-resolve 'segel.keys/register-leader-tree)
+        register-app-route (requiring-resolve 'segel.keys/register-app-route)
+        sync-to-zig! (requiring-resolve 'segel.keys/sync-to-zig!)]
+    (swap! keyreg #(-> %
+                       (register-leader-tree :local-kaj term-leader)
+                       (register-app-route {:class "dev.engstrand.KajPane" :chord "ALT+SPACE" :leader :local-kaj})))
+    (sync-to-zig! @keyreg)))

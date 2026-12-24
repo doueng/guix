@@ -7,7 +7,7 @@
 ;; every step, algebraic laws, direct layout/solve-node & neighbor-in-direction PBTs,
 ;; reach assertions, and a 20-30 window scale probe on 640x400.
 ;;
-;;   segel --eval '(load-file "test/layout_props.clj")'   (or bb -cp src/clj ...)
+;;   segel --eval '(load-file "test/layout_props.clj")'   (or snabb -cp src/clj test/layout_props.clj)
 ;;
 ;; PROPS_N (default 300) cases per property, PROPS_SEED (default 335) the seed.
 (load-file "test/fixtures.clj")
