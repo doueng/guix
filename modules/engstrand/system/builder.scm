@@ -74,9 +74,9 @@
                          (cdr (command-line)))))
 
 ;; CPUs 0 and 1 of the CAX21's four, which builder-run takes too, so CI and sweeps
-;; leave two to guix offload.  Offload also waits while the load average is over 3.2,
-;; which pinning lowers but does not cap: Bazel sizes its parallelism by the CPUs it may
-;; use, so .bazelrc's --jobs=4 runs two actions, but each can have several threads.
+;; leave two to guix offload.  Bazel sizes its parallelism by the CPUs it may use, so
+;; .bazelrc's --jobs=4 runs two actions, but each can have several threads.  Pinning
+;; does not cap the load average, so offload ignores that (asahi.scm).
 (define %background-prefix
   #~(list #$(file-append util-linux "/bin/taskset") "-c" "0,1"
           #$(file-append util-linux "/bin/ionice") "-c" "3"

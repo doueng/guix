@@ -93,7 +93,9 @@
                (host-key #$%builder-host-key)
                (private-key "/etc/guix/offload/id_ed25519")
                (parallel-builds 2)
-               (overload-threshold 0.8)))
+               ;; Ignore the load average: it counts the queued threads of CI and ssh
+               ;; jobs, which leave two CPUs free (%background-prefix in builder.scm).
+               (overload-threshold #f)))
       '()))
 
 (define %local-max-jobs (if %builder? "0" "2"))

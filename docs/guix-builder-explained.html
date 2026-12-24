@@ -104,8 +104,8 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 <pre><code>(build-machine (name "guix-builder.tailbf68ad.ts.net")
                (systems '("aarch64-linux"))
                (port 2222) (user "offload")
-               (parallel-builds 2) (overload-threshold 0.8))</code></pre>
-<p>That is /home/engstrand/guix/modules/engstrand/system/asahi.scm lines 83-96. The builder runs two builds at a time, so an agent's build does not queue behind your switch (T388).</p>
+               (parallel-builds 2) (overload-threshold #f))</code></pre>
+<p>That is /home/engstrand/guix/modules/engstrand/system/asahi.scm lines 86-99. The builder runs two builds at a time, so an agent's build does not queue behind your switch (T388). <code>#f</code> makes offloading ignore the builder's load average, which background jobs keep high even though they leave two CPUs free (T874).</p>
 <p class=so><b>So:</b> offloading sends each build over SSH to guix-builder and brings the result back.</p>
 </section>
 
