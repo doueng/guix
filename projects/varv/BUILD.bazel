@@ -227,7 +227,7 @@ VARV_TESTS = {
     "biogate_test": ([":varv_base"], []),
     "boundary_property_test": ([":varv_super", ":varv_tools"], VARV_PRINCIPLES),
     "cancel_plan_property_test": ([":varv_model"], []),
-    "check_cache_test": ([":varv"], ["check.sh"]),
+    "check_cache_test": ([":varv"], []),
     "claude_test": ([":varv_session"], ["test/fake-claude.clj"]),
     "codex_test": ([":varv_session"], []),
     "comments_test": ([":varv_workflow"], VARV_PRINCIPLES),

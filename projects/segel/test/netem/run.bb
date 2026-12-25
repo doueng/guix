@@ -18,10 +18,11 @@
 (defn segel-bin []
   (if-let [b (System/getenv "SEGEL_BIN")]
     (str (fs/absolutize b))
-    (let [bin (str repo "/build/segel")]
+    (let [monorepo (str (fs/normalize (fs/path repo ".." "..")))
+          bin (str monorepo "/bazel-bin/projects/segel/segel_soft")]
       (when-not (fs/executable? bin)
-        (binding [*out* *err*] (println "segel-netem: building" bin))
-        (p/shell {:dir repo} "./check.sh" "build"))
+        (binding [*out* *err*] (println "segel-netem: building //projects/segel:segel_soft"))
+        (p/shell {:dir monorepo} "bazel" "build" "//projects/segel:segel_soft"))
       bin)))
 
 (defn kernel-netem? []

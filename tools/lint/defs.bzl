@@ -5,7 +5,7 @@ load("@guix_tools//:paths.bzl", "GUIX_PATHS")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//tools/snabb:defs.bzl", "snabb_test")
 
-def snabb_only_test(name = "snabb_only_test", srcs = None, tags = None, size = "small"):
+def snabb_only_test(name = "snabb_only_test", srcs = None, tags = None, size = "medium"):
     """Verify project files do not shell out to raw `bb` or unallowed Python (replaces check.sh snabb-only)."""
     pkg = native.package_name()
     if srcs == None:
