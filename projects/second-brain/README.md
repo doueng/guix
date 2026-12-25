@@ -20,6 +20,8 @@ It needs `snabb` (snabb), `sqlite3` and, for an X archive zip, `unzip`.
 | `snabb import-html FILE [source]` | A `Bookmarks.html` from Safari (iPhone: Settings, Apps, Safari, Export) or any browser. |
 | `snabb import-x likes FILE` | `data/like.js` from your X archive, or the archive zip. |
 | `snabb import-x export FILE` | The JSON that `tools/x-export.js` downloads from your bookmarks or likes page. Steps are at the top of that file. |
+| `snabb import-x api FILE` | A response from the X API v2 bookmarks endpoint. The laptop reads and sends these itself, see below. |
+| `snabb import-x linear FILE` | The old bookmarks kept as text in a Linear issue. |
 | `snabb enrich [--limit N]` | Fetches each page once and keeps its text. Marks dead links. |
 | `snabb summarize [--limit 20]` | Two sentences and up to five tags per item from a model. Sends the title and the start of the page text to OpenRouter, using `OPENROUTER_API_KEY` or `~/.env/open_router`. |
 | `snabb export` | Writes `data/brain/BRAIN.md`, `maps/` and `log/`. Leaves `inbox/` and `atoms/` alone. |
@@ -29,6 +31,19 @@ It needs `snabb` (snabb), `sqlite3` and, for an X archive zip, `unzip`.
 
 Every import can be run again: it adds what is new and changes nothing else.
 The raw file of each import is kept under `data/raw/`.
+
+## X bookmarks from the official API
+
+Make an app at https://developer.x.com with OAuth 2.0 on and the callback
+`http://127.0.0.1:8799/callback`. Put `X_CLIENT_ID=...` in `~/.env/x_api`, and
+`X_CLIENT_SECRET=...` too when the app has a secret. Then run
+`second-brain-x-auth` once and open the address it prints.
+
+After that a timer runs `second-brain-push x-api` every four hours. X bills
+each post read, so a run stops at the first page that holds a post it has
+sent before. A run with nothing new still reads one page of up to 100 posts.
+`second-brain-push x-api --full` reads and sends everything again. Tokens and
+the ids already sent are in `~/.local/state/second-brain-x`, readable only by you.
 
 ## The page
 

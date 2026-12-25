@@ -1,0 +1,32 @@
+{
+  "data": [
+    {"id": "2003000000000000001", "author_id": "11", "created_at": "2025-12-22T10:00:00.000Z",
+     "text": "A long post that X cuts off here… https://t.co/cut",
+     "note_tweet": {
+       "text": "A long post that X cuts off here, but the note goes on: a &lt; b &amp;&amp; c, see https://t.co/ab and https://t.co/abc",
+       "entities": {"urls": [
+         {"url": "https://t.co/ab", "expanded_url": "https://example.com/one"},
+         {"url": "https://t.co/abc", "expanded_url": "https://github.com/aws/neptune-memory?utm_source=x"}]}},
+     "entities": {"urls": [
+       {"url": "https://t.co/cut", "expanded_url": "https://x.com/i/web/status/2003000000000000001"}]}},
+    {"id": "2003000000000000002", "author_id": "12", "created_at": "2025-12-21T10:00:00.000Z",
+     "text": "Worth reading https://t.co/q https://t.co/pic",
+     "referenced_tweets": [{"type": "replied_to", "id": "2002"}, {"type": "quoted", "id": "2001"}],
+     "entities": {"urls": [
+       {"url": "https://t.co/q", "expanded_url": "https://twitter.com/quoted_one/status/2001"},
+       {"url": "https://t.co/pic", "expanded_url": "https://x.com/second/status/2003000000000000002/photo/1"}]}},
+    {"id": "2003000000000000003", "author_id": "99", "created_at": "2025-12-20T10:00:00.000Z",
+     "text": "The quoted post is gone",
+     "referenced_tweets": [{"type": "quoted", "id": "404"}]}
+  ],
+  "includes": {
+    "users": [{"id": "11", "username": "first", "name": "First"},
+              {"id": "12", "username": "second", "name": "Second"},
+              {"id": "13", "username": "quoted_one", "name": "Quoted"}],
+    "tweets": [{"id": "2002", "author_id": "11", "text": "not the quoted one"},
+               {"id": "2001", "author_id": "13", "text": "The quoted words https://t.co/deep",
+                "entities": {"urls": [{"url": "https://t.co/deep", "expanded_url": "https://example.org/deep"}]}}]
+  },
+  "errors": [{"resource_id": "404", "title": "Not Found Error"}],
+  "meta": {"result_count": 3}
+}

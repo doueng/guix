@@ -59,6 +59,31 @@
         (die "second-brain-push: the import failed on the builder")))
     (import-file "x-likes" file)))
 
+;; Loaded here so that the other commands do not pay for it.
+(defn x-api [flag]
+  (when-not (contains? #{nil "--full"} flag) (die "usage: second-brain-push x-api [--full]"))
+  (classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../../projects/second-brain/src")))
+  (require 'brain.x-api)
+  (let [api #(deref (ns-resolve 'brain.x-api %))
+        exit (atom nil)
+        later #(println "second-brain-push: X unreachable; will retry:" %)]
+    (try
+      (let [[outcome n] ((api 'sync!) ((api 'config)) (= flag "--full")
+                                      #(zero? (reset! exit (push! "x-api" (.getBytes ^String % "UTF-8")))))]
+        (case outcome
+          :not-set-up (println "second-brain-push: X is not set up; run second-brain-x-auth")
+          :nothing-new (println "second-brain-push: no new X bookmarks")
+          :pushed (println "second-brain-push: sent" n "X bookmarks")
+          :push-failed (if (= 255 @exit)
+                         (println "second-brain-push: builder unreachable; will retry")
+                         (die "second-brain-push: the import failed on the builder; nothing was marked as read"))))
+      (catch java.io.IOException e (later (str (.getSimpleName (class e)) " " (ex-message e))))
+      (catch clojure.lang.ExceptionInfo e
+        (let [status (:status (ex-data e))]
+          (if (and status (or (= 429 status) (<= 500 status)))
+            (later (ex-message e))
+            (die "second-brain-push:" (ex-message e))))))))
+
 (defn status []
   (let [r @(p/process (ssh deploy-key "root"
                            (str "herd status second-brain | head -3; "
@@ -81,5 +106,7 @@
                (import-file (str "html " (or b "safari")) a))
     "x-likes" (x-likes a)
     "x-export" (import-file "x-export" a)
+    "x-api" (x-api a)
+    "x-linear" (import-file "x-linear" a)
     "status" (status)
-    (die "usage: second-brain-push chrome | html FILE [SRC] | x-likes FILE | x-export FILE | status")))
+    (die "usage: second-brain-push chrome | html FILE [SRC] | x-likes FILE | x-export FILE | x-api [--full] | x-linear FILE | status")))

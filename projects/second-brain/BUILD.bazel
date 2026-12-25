@@ -27,6 +27,7 @@ BRAIN_TEST_NAMESPACES = [
     "chrome_test",
     "html_test",
     "x_test",
+    "x_api_test",
     "enrich_test",
     "summarize_test",
     "export_test",

@@ -12,11 +12,15 @@
   (is (= ["import-x" "likes" "/var/lib/second-brain/inbox/like.js"]
          (:args (b/parse-command " x-likes "))))
   (is (= ["import-x" "export" "/var/lib/second-brain/inbox/x-export.json"]
-         (:args (b/parse-command "x-export")))))
+         (:args (b/parse-command "x-export"))))
+  (is (= ["import-x" "api" "/var/lib/second-brain/inbox/x-api.json"]
+         (:args (b/parse-command "x-api"))))
+  (is (= ["import-x" "linear" "/var/lib/second-brain/inbox/x-linear.txt"]
+         (:args (b/parse-command "x-linear")))))
 
 (deftest refuses-everything-else
   (doseq [c [nil "" "sh" "chrome extra" "html" "html ../../etc" "html Safari"
-             "html safari more" "x-likes /etc/passwd" "rm -rf /" "chrome; id"]]
+             "html safari more" "x-likes /etc/passwd" "x-api --full" "x-linear ../x" "rm -rf /" "chrome; id"]]
     (is (nil? (b/parse-command c)) (pr-str c))))
 
 (deftest owner-from-status

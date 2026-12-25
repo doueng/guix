@@ -12,7 +12,13 @@
            "41 * * * *"
            '("~/.local/bin/second-brain-push" "chrome")
            "Push Chrome's bookmarks to the builder's second brain when they change."
-           #:max-duration 300))))
+           #:max-duration 300)
+          (home-timer-service
+           'second-brain-push-x
+           "23 */4 * * *"
+           '("~/.local/bin/second-brain-push" "x-api")
+           "Push new X bookmarks to the builder's second brain once X is set up."
+           #:max-duration 600))))
 
 (define (feature-familiar-second-brain)
   (feature-package-set

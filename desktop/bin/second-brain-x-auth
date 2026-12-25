@@ -1,0 +1,23 @@
+#!/usr/bin/env snabb
+(ns second-brain-x-auth
+  (:require [babashka.classpath :as classpath]
+            [babashka.fs :as fs]))
+
+(classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../../projects/second-brain/src")))
+(require '[brain.x-api :as x-api])
+
+(try
+  (let [{:keys [username]}
+        (x-api/sign-in! (x-api/config)
+                        (fn [url]
+                          (println "Open this address in a browser where you are signed in to X:")
+                          (println)
+                          (println url)
+                          (println)
+                          (println "Waiting up to 10 minutes for X to send you back."))
+                        (* 10 60 1000))]
+    (println (str "Signed in as @" username ". second-brain-push x-api now reads your bookmarks.")))
+  (System/exit 0)
+  (catch Exception e
+    (binding [*out* *err*] (println "second-brain-x-auth:" (ex-message e)))
+    (System/exit 1)))

@@ -2,7 +2,7 @@
   (:require [clojure.test :as t]))
 
 (def namespaces '[brain.url-test brain.db-test brain.chrome-test brain.html-test
-                  brain.x-test brain.enrich-test brain.summarize-test brain.export-test
+                  brain.x-test brain.x-api-test brain.enrich-test brain.summarize-test brain.export-test
                   brain.web-test])
 
 (defn run [& _]

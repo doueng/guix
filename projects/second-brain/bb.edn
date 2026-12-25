@@ -7,7 +7,7 @@
                  :task (exec 'brain.chrome/main)}
   import-html {:doc "Import a Netscape Bookmarks.html (Safari export): snabb import-html FILE [source]"
                :task (exec 'brain.html/main)}
-  import-x {:doc "Import X saves: snabb import-x likes <like.js|archive.zip> or snabb import-x export <json>"
+  import-x {:doc "Import X saves: snabb import-x likes <like.js|archive.zip> or snabb import-x export|api <json> or snabb import-x linear <txt>"
             :task (exec 'brain.x/main)}
   enrich {:doc "Fetch pages not yet fetched and keep their text: snabb enrich [--limit N]"
           :task (exec 'brain.enrich/main)}
