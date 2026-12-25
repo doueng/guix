@@ -776,8 +776,12 @@
           (into [{:command :upsert-thread! :args {:id thread :jump j :meta (owner-meta :detached)}}] cmds))
 
         (:send :note)
-        (if (str/blank? text)
-          []
+        (cond
+          (str/blank? text) []
+          ;; agy cannot tell a repeated :request-id, so a send that may have gone out is not sent again.
+          (:repeat decision)
+          (throw (ex-info "an earlier attempt to send this to agy has an unknown outcome; not sending it twice" {:error :failed}))
+          :else
           (let [pane (live-kaj-owner (or (:proc-dir opts) "/proc") id j)
                 attached (when h (get-in @(:state h) [:attached id]))
                 how (acp/route {:kaj-pane pane :attached (some? attached) :turn (:turn attached)})]

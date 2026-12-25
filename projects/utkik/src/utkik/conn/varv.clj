@@ -384,7 +384,7 @@
        "If you hit an architectural contradiction or missing design invariant, do NOT improvise — "
        "escalate to Gemini Neon with: utkik escalate " (or parent ticket) " \"<reason>\""))
 
-(defn- assign-varv! [call {:keys [ticket assignment project workflow model text request-id] :as decision}]
+(defn- assign-varv! [call {:keys [ticket assignment project workflow model text request-id withdrawn] :as decision}]
   (let [title (str "[" ticket "] " (or (first-line text) ticket))
         vt (varv! call :thread! {:title title} (some-> request-id (str "/thread")))
         wf (or workflow :change)
@@ -393,10 +393,15 @@
                                  project (assoc :project project)
                                  model (assoc :model model))
            (some-> request-id (str "/worker")))
-    [{:command :assignment-started!
-      :args {:assignment assignment
-             :external-session vt
-             :jump {:kind :varv-thread :thread vt}}}]))
+    ;; The ticket was stopped while the answer to its start was lost: the repeat names the Worker, and it ends.
+    (if withdrawn
+      (let [r (call :cancel! {:thread vt :reason "Cancelled from utkik"} (some-> request-id (str "/cancel")))]
+        (when-not (#{:not-running :no-worker} (:error r)) (ok! :cancel! r))
+        [])
+      [{:command :assignment-started!
+        :args {:assignment assignment
+               :external-session vt
+               :jump {:kind :varv-thread :thread vt}}}])))
 
 (defn outbound
   "Carries DECISION to varv with CALL. Returns the utkik commands that

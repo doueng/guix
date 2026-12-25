@@ -262,8 +262,7 @@
           (violate! :failure-untold "a row died and the owner was not told" {:row id}))))
     (doseq [a (vals (:assignments state))
             :let [[t thread] (by-title (:ticket a))]
-            ;; An assignment stopped before varv's answer arrived has no Worker utkik knows of.
-            :when (and t (not= :none (:state thread)))]
+            :when t]
       (when-not (or (= t (:external-session a)) (= :cancelled (:outcome a))
                     (some #(and (= :dead (:state %)) (<= max-attempts (:attempts %)) (= (:id a) (get-in % [:payload :assignment]))) all))
         (violate! :reply-lost "varv started a Worker utkik does not know of" {:assignment a :thread t}))

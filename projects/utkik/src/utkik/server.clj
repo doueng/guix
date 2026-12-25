@@ -136,13 +136,18 @@
   the same :request-id. Returns :done, :retried or :dead. A storage failure is
   thrown and leaves the row due, and what the connector answered is kept in
   :delivered so that this process settles it later without sending again."
-  [ctx {:keys [id source payload] :as row}]
+  [ctx {:keys [id source payload attempts] :as row}]
   (let [done (fn [db] (store/mark-outbox-done! db id (model/iso (now-ms ctx))))
         sent? (contains? @(:delivered ctx) id)]
-    (if (and (not sent?) (or (not (:dispatch (connector/connector source))) (withdrawn-assign? ctx payload)))
+    (if (and (not sent?) (or (not (:dispatch (connector/connector source)))
+                             ;; A start that may have gone out is repeated, to name its Worker and cancel it.
+                             (and (withdrawn-assign? ctx payload) (not (and (= :varv source) (pos? (long attempts)))))))
       (do (locking (:lock ctx) (done (:db ctx))) :done)
       (let [error (when-not sent?
-                    (try (let [cmds (connector/dispatch! source (:conn-ctx ctx) (assoc payload :request-id id))]
+                    (try (let [cmds (connector/dispatch! source (:conn-ctx ctx)
+                                                         (cond-> (assoc payload :request-id id)
+                                                           (withdrawn-assign? ctx payload) (assoc :withdrawn true)
+                                                           (pos? (long attempts)) (assoc :repeat true)))]
                            (swap! (:delivered ctx) assoc id cmds)
                            nil)
                          (catch Exception e e)))

@@ -10,8 +10,7 @@
   - varv carries each outbox row out once, first tries in commit order, and in
     the end every row is delivered or its failure told
   - utkik knows every Worker varv started for it, and stops those of a stopped
-    ticket. The exception is a ticket stopped while the answer to its start is
-    lost, whose Worker utkik cannot name
+    ticket, also one stopped while the answer to its start was lost
   - the same seed and tape give the same run, byte for byte.
 
   Soak: UTKIK_PROPS_SCALE=50 snabb test/run.clj utkik.sim-test.

@@ -200,8 +200,8 @@
     (expect= "undelivered effects" [] (vec (remove #(= :done (:state %)) (ok! @ctx :outbox {}))) {})
     (doseq [[sid {:keys [asgn state cancels] :as s}] (:sessions @twin)]
       (when (and ((:owed m) asgn) (= :working state)) (throw (ex-info (str sid " runs on after its ticket stopped") {:session s :model m})))
-      (when (and (pos? cancels) (not ((:owed m) asgn))) (throw (ex-info (str sid " was cancelled though nobody stopped its ticket") {:session s :model m})))
-      (when ((:barred m) asgn) (throw (ex-info (str sid " was started for a ticket already stopped") {:session s :model m}))))
+      (when (and (pos? cancels) (not ((:owed m) asgn)) (not ((:barred m) asgn))) (throw (ex-info (str sid " was cancelled though nobody stopped its ticket") {:session s :model m})))
+      (when (and ((:barred m) asgn) (zero? cancels)) (throw (ex-info (str sid " was started for a ticket already stopped and not cancelled") {:session s :model m}))))
     (doseq [[id {:keys [status kids]}] (:tickets m)
             :let [{:keys [work-state trouble]} (ok! @ctx :thread {:id (str "ticket:" id)})]]
       (when-let [ws ({:done :done :stopped :cancelled :failed :failed} status)] (expect= (str id " work state") ws work-state {:model m}))
