@@ -17,6 +17,8 @@
 const std = @import("std");
 const text = @import("../core/text.zig");
 const fold = @import("../core/fold.zig");
+const Buffer = @import("../core/buffer.zig").Buffer;
+const Region = @import("../vim/engine.zig").Region;
 const test_seed = @import("../core/test_seed.zig");
 
 pub const Rgb = u24;
@@ -405,6 +407,11 @@ fn wrapRow(s: []const u8, from: usize, avail: u16) Row {
 
 pub const Face = enum(u8) { regular, bold, italic };
 
+/// A mark the layout draws, not a word: one character, no letter or digit.
+fn isGlyph(s: []const u8) bool {
+    return decode(s, 0).n == s.len and !std.ascii.isAlphanumeric(s[0]);
+}
+
 /// Which part of its block a text is: the body (a wrapped value, title or
 /// prose, whose rows hang under one column) or a label, mark or meta.
 /// A run is the rest of a body's row after a change of style.
@@ -422,7 +429,7 @@ pub const Text = struct {
     part: Part = .body,
 };
 
-pub const BoxKind = enum(u8) { card, stripe, code, select, pill, rule };
+pub const BoxKind = enum(u8) { card, stripe, code, select, region, pill, rule };
 
 pub const Box = struct { kind: BoxKind, row: u16, rows: u16, col: u16, cols: u16, rgb: Rgb };
 
@@ -464,7 +471,28 @@ pub const View = struct {
     cursor: u64 = 0,
     select: bool = true,
     hidden: []const fold.Range = &.{},
+    mark: ?Mark = null,
 };
+
+/// A Visual selection of the buffer the doc stands for: boxed behind the
+/// layout's own text, which keeps its look.
+pub const Mark = struct {
+    b: *const Buffer,
+    r: Region,
+    ts: u64,
+
+    fn touches(m: Mark, b: Block) bool {
+        return b.line <= m.r.l2 and @as(u64, b.line) + b.lines > m.r.l1;
+    }
+
+    /// Whether whole lines are selected and B stands for no others.
+    fn covers(m: Mark, b: Block) bool {
+        return m.r.kind == .line and b.line >= m.r.l1 and @as(u64, b.line) + b.lines <= m.r.l2 + 1;
+    }
+};
+
+/// The buffer text of the block whose marked text is being placed.
+var raw_buf: [1 << 16]u8 = undefined;
 
 /// The widest a card or a paragraph grows: past it, lines are too long to read.
 pub const measure_max: u16 = 100;
@@ -479,6 +507,16 @@ const Lay = struct {
     r: u16,
     sel: ?u32,
     cursor: u64,
+    mark_: ?Mark = null,
+    /// The block raw_buf holds the lines of (index + 1, 0 none), how much of
+    /// it is read, where that starts in the buffer, and how far into it the
+    /// block's texts so far reach.
+    raw_bi: u32 = 0,
+    raw: []const u8 = "",
+    raw_pos: u64 = 0,
+    raw_at: usize = 0,
+    /// The last region box: the next row's joins it.
+    region_box: ?usize = null,
     stack: [8]Card = undefined,
     sn: u8 = 0,
 
@@ -534,6 +572,8 @@ const Lay = struct {
 
     fn put(l: *Lay, y: i32, col: u16, bytes: []const u8, face: Face, rgb: Rgb, bi: u32, part: Part) void {
         const o = l.out orelse return;
+        // Before the rows off screen go: the text on them has its place in the lines too.
+        l.markText(y, col, bytes, bi, part);
         if (y < 0 or y >= l.h or bytes.len == 0) return;
         if (o.n_text >= max_texts) {
             o.dropped += 1;
@@ -543,16 +583,80 @@ const Lay = struct {
         o.n_text += 1;
     }
 
+    /// Boxes what of BYTES, drawn at COL of row Y, is selected. The layout
+    /// drops the lines' marks and breaks and adds glyphs of its own, so each
+    /// word is looked for in block BI's lines from where the last one ended;
+    /// one that is not there is not the buffer's.
+    fn markText(l: *Lay, y: i32, col: u16, bytes: []const u8, bi: u32, part: Part) void {
+        const m = l.mark_ orelse return;
+        const b = l.d.blocks.items[bi];
+        // V boxes whole rows, in content; only a paragraph taken in part is left.
+        if (!m.touches(b) or m.covers(b) or (m.r.kind == .line and b.kind == .code)) return;
+        if (l.raw_bi != bi + 1) {
+            l.raw_bi = bi + 1;
+            l.raw_at = 0;
+            l.raw_pos = text.start(m.b, b.line);
+            const end = text.nul(m.b, @as(u64, b.line) + b.lines - 1);
+            l.raw = m.b.read(l.raw_pos, raw_buf[0..@intCast(@min(end - l.raw_pos, raw_buf.len))]);
+        }
+        var x = col;
+        var run: ?u16 = null;
+        var i: usize = 0;
+        while (i < bytes.len) {
+            const e = std.mem.indexOfScalarPos(u8, bytes, i, ' ') orelse bytes.len;
+            const word = bytes[i..e];
+            const at: ?usize = if (word.len == 0 or (part != .body and part != .run and isGlyph(word))) null else std.mem.indexOfPos(u8, l.raw, l.raw_at, word);
+            const next = if (at) |a| a + word.len else l.raw_at;
+            var k: usize = 0;
+            // The word, then the blank after it.
+            while (k < word.len or (k == word.len and e < bytes.len)) {
+                const c = decode(bytes, i + k);
+                const sel = if (k < word.len)
+                    at != null and l.selected(m, at.? + k)
+                else
+                    run != null and l.selected(m, next);
+                if (sel and run == null) run = x;
+                if (!sel) if (run) |x0| {
+                    l.box(.region, y, 1, x0, x - x0, col_current);
+                    run = null;
+                };
+                x += cpCols(c.cp);
+                k += c.n;
+            }
+            // A heading's status is drawn before its title, which its line has first.
+            if (part != .meta) l.raw_at = next;
+            i = e + 1;
+        }
+        if (run) |x0| l.box(.region, y, 1, x0, x - x0, col_current);
+    }
+
+    fn selected(l: *const Lay, m: Mark, at: usize) bool {
+        const pos = l.raw_pos + at;
+        if (m.r.kind != .block) return pos >= m.r.from and pos < m.r.to;
+        const line = text.lineOf(m.b, pos);
+        const c = text.column(m.b, pos, m.ts);
+        return line >= m.r.l1 and line <= m.r.l2 and c >= m.r.c1 and c < m.r.c2;
+    }
+
     fn box(l: *Lay, kind: BoxKind, y: i32, rows_n: u32, col: u16, ncols: u16, rgb: Rgb) void {
         const o = l.out orelse return;
         const top: i32 = @max(y, 0);
         const bot: i32 = @min(y + @as(i32, @intCast(rows_n)), @as(i32, l.h));
         if (bot <= top or ncols == 0) return;
+        // One box for a run of selected rows: a frame holds only so many.
+        if (kind == .region) if (l.region_box) |i| {
+            const p = &o.boxes[i];
+            if (p.row + p.rows == top and p.col == col and p.cols == ncols) {
+                p.rows += @intCast(bot - top);
+                return;
+            }
+        };
         if (o.n_box >= max_boxes) {
             o.dropped += 1;
             return;
         }
         o.boxes[o.n_box] = .{ .kind = kind, .row = @intCast(top), .rows = @intCast(bot - top), .col = col, .cols = ncols, .rgb = rgb };
+        if (kind == .region) l.region_box = o.n_box;
         o.n_box += 1;
     }
 
@@ -783,6 +887,8 @@ const Lay = struct {
             .code => {
                 // The language on the frame's first row, then each body
                 // line cut into rows at the edge, spaces kept.
+                const marked = if (l.mark_) |m| m.r.kind == .line and m.touches(b) else false;
+                if (marked and l.mark_.?.r.l1 <= b.line) l.box(.region, y, 1, x0, x1 - x0, col_current);
                 _ = l.clip(y, x0 + 1, if (s0.len > 0) s0 else "code", x1 -| (x0 + 1), .italic, col_faint, bi, .label);
                 l.mark(y, bi, true);
                 var r: u32 = 1;
@@ -803,7 +909,10 @@ const Lay = struct {
                         if (f.end >= e or f.end == k) break;
                         k = f.end;
                     }
-                    if (l.sel == bi and l.cursor == @as(u64, b.line) + 1 + j)
+                    const line = @as(u64, b.line) + 1 + j;
+                    if (marked and line >= l.mark_.?.r.l1 and line <= l.mark_.?.r.l2)
+                        l.box(.region, y + @as(i32, @intCast(first)), r - first, x0, x1 - x0, col_current)
+                    else if (l.sel == bi and l.cursor == line)
                         l.box(.select, y + @as(i32, @intCast(first)), r - first, x0, x1 - x0, col_current);
                     if (e >= s1.len) break;
                     at = e + 1;
@@ -835,13 +944,16 @@ const Lay = struct {
                 if (rw > 0) l.put(y, right_x, s2, .regular, col_dim, bi, .meta);
             },
         }
-        if (l.sel == bi and b.kind != .code) {
+        const covered = if (l.mark_) |m| m.covers(b) else false;
+        if ((covered or l.sel == bi) and b.kind != .code) {
+            // The selection takes the cursor line's place.
+            const kind: BoxKind = if (covered) .region else .select;
             const first: i32 = if (b.kind == .card) y + 1 else y;
             const n: u32 = if (b.kind == .card) rows_n - 1 else rows_n;
             if (b.kind == .row or l.level() == 0)
-                l.box(.select, first, n, 0, l.w, col_current)
+                l.box(kind, first, n, 0, l.w, col_current)
             else
-                l.box(.select, first, n, x0 - 1, x1 + 1 - (x0 - 1), col_current);
+                l.box(kind, first, n, x0 - 1, x1 + 1 - (x0 - 1), col_current);
         }
         return rows_n;
     }
@@ -892,7 +1004,7 @@ pub fn layout(d: *const Doc, v: View, out: *Out) void {
     @memset(out.block[0..h], 0);
     const bs = d.blocks.items;
     if (!d.ok or bs.len == 0 or v.w < min_cols or h == 0) return;
-    const base = Lay{ .d = d, .out = null, .w = v.w, .h = h, .r = @min(v.w, measure_max), .sel = null, .cursor = v.cursor };
+    const base = Lay{ .d = d, .out = null, .w = v.w, .h = h, .r = @min(v.w, measure_max), .sel = null, .cursor = v.cursor, .mark_ = v.mark };
     const n: u32 = @intCast(bs.len);
     // The block at the top line and the one the cursor is on.
     var tb: ?u32 = null;

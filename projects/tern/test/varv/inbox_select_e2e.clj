@@ -6,7 +6,8 @@
   triple-click finds the row of a known line, a drag over part of it (forwards
   and backwards) copies exactly those columns, a double-click its word, and a
   click alone copies nothing. The line round the pane with the keys is on that
-  pane's edge on all four sides, in a screenshot of each. Prints INBOX-SELECT-E2E OK, or FAILED with what each gesture
+  pane's edge on all four sides, in a screenshot of each. V changes no pixel outside the
+  selected line, and Escape puts those back. Prints INBOX-SELECT-E2E OK, or FAILED with what each gesture
   copied. KAJ_BIN and TERN_BIN pick the binaries."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -172,6 +173,50 @@
   (let [at (fn [pane] (ctl "pair.focus" (str pane)) (pump! 700) (shot!))]
     (changed (slot id) (at other) (at id))))
 
+(defn key!
+  "Key CODE pressed and let go, with MODS held."
+  [mods code]
+  (core/inject-key! mods code true)
+  (pump! 30)
+  (core/inject-key! mods code false)
+  (pump! 400))
+
+(defn keep-shot!
+  "SHOT as NAME.ppm in INBOX_E2E_SHOTS, when that names a directory."
+  [shot name]
+  (when-let [dir (System/getenv "INBOX_E2E_SHOTS")]
+    (fs/create-dirs dir)
+    (fs/write-bytes (str dir "/" name ".ppm") (:px shot)))
+  shot)
+
+(defn changed-rows
+  "The pixel rows of SLOT where shots A and B differ, as [first last], or nil."
+  [{:keys [x y w h]} a b]
+  (let [scale (nth (core/output-size) 2)
+        [x0 y0 x1 y1] (map #(Math/round (* (double scale) %)) [x y (+ x w) (+ y h)])
+        at (fn [s cx cy c] (bit-and 255 (aget ^bytes (:px s) (+ (:off s) (* 3 (+ cx (* cy (:w s)))) c))))
+        differs? (fn [cy] (some (fn [cx] (some #(> (abs (- (at a cx cy %) (at b cx cy %))) 16) [0 1 2])) (range x0 x1 2)))
+        rows (filterv differs? (range y0 y1 2))]
+    (when (seq rows) [(first rows) (peek rows)])))
+
+(defn visual
+  "V in pane ID of ROWS rows, then Escape: {:rows [n want] :after [rows want]}.
+  Only the selected line's rows may change, and none once it is let go."
+  [id rows]
+  (ctl "pair.focus" (str id))
+  (pump! 700)
+  (let [s (slot id)
+        name (str "pane-" id)
+        before (keep-shot! (shot!) (str name "-1-before"))
+        _ (key! 1 47)
+        during (keep-shot! (shot!) (str name "-2-selected"))
+        _ (key! 0 1)
+        after (keep-shot! (shot!) (str name "-3-after"))
+        [a z] (changed-rows s before during)
+        cell (* (nth (core/output-size) 2) (/ (- (:h s) 16.0) rows))]
+    {:rows [(if a (long (Math/ceil (/ (- z a) cell))) :unchanged) 1]
+     :after [(changed-rows s before after) nil]}))
+
 (def kaj (p/process [kaj-bin "server"] {:extra-env env :out (str rt "/kaj.out") :err (str rt "/kaj.err")}))
 (try
   (assert (pump-until! tab 8000) "kaj starts with a tab")
@@ -185,12 +230,15 @@
           pair (:pair_id t)
           gaps {:thread (frame-gaps owner pair) :list (frame-gaps pair owner)}
           _ (doseq [[pane sides] gaps] (say pane "focus line, px from the pane's left, top, right and bottom:" (pr-str sides)))
+          visuals {:thread (visual owner (:rows t)) :list (visual pair (:pair_rows t))}
           ;; INBOX_E2E=frame leaves out the selecting, which takes most of the time.
           got (when-not (= "frame" (System/getenv "INBOX_E2E"))
                 {:thread (check-pane owner [(:cols t) (:rows t)])
                  :list (check-pane pair [(:cols t) (:pair_rows t)])})
-          bad (concat (for [[pane gs] got [g [have want]] gs :when (not= have want)] [pane g])
+          bad (concat (for [[pane gs] visuals [g [have want]] gs :when (not= have want)] [pane :visual g])
+                      (for [[pane gs] got [g [have want]] gs :when (not= have want)] [pane g])
                       (for [[pane sides] gaps :when (not (every? #(and % (<= % 1)) sides))] [pane :frame]))]
+      (doseq [[pane gs] visuals [g [have want]] gs] (say pane "V" g (pr-str have) "want" (pr-str want)))
       (doseq [[pane gs] got [g [have want]] gs] (say pane g "copied" (pr-str have) "want" (pr-str want)))
       (println (if (empty? bad) "INBOX-SELECT-E2E OK" (str "INBOX-SELECT-E2E FAILED: " (pr-str (vec bad)))))))
   (catch Throwable e

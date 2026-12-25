@@ -1032,15 +1032,16 @@ pub fn syncFocus(ed: *Editor, v: *Vim) void {
 
 /// The windows in rows [r0..r1) whose buffer has a doc (set-doc!) that
 /// still says what its lines are, for SGTG v2 to lay out in place of their
-/// cells. None while text is being inserted or selected: those show the
-/// buffer's own text, where the change and the region are. Nor under a
+/// cells. None while text is being inserted: that shows the buffer's own
+/// text, where the change is. A selection is boxed in the layout (doc.Mark),
+/// so selecting changes nothing else of what is seen. Nor under a
 /// popup at the cursor, which sits by the cursor's cell; one above the
 /// status line keeps its rows and the layout shows down to it. A window too
 /// narrow for a layout keeps its cells.
 var doc_views: [ed_mod.wins_max]doc_sgtg2.View = undefined;
-fn docViews(ed: *Editor, r0: u16, r1: u16, editing_text: bool) []const doc_sgtg2.View {
+fn docViews(ed: *Editor, v: *Vim, r0: u16, r1: u16) []const doc_sgtg2.View {
     const p = &ed.popup;
-    if (editing_text or (p.visible and p.at_cursor)) return &.{};
+    if (v.mode == .insert or v.mode == .replace or (p.visible and p.at_cursor)) return &.{};
     const free = if (p.visible) rows -| 2 -| popupRows(p) else rows;
     var shown: usize = 0;
     for (&ed.wins) |*w| shown += @intFromBool(w.used);
@@ -1062,6 +1063,7 @@ fn docViews(ed: *Editor, r0: u16, r1: u16, editing_text: bool) []const doc_sgtg2
             .select = ed.local(s, "cursorline"),
             .focus = if (shown == 1) .alone else if (i == ed.cur) .keys else .other,
             .hidden = ed.hidden(w.buf),
+            .mark = if (i == ed.cur and v.isVisual()) .{ .b = b, .r = v.selection(), .ts = ed.opts.tabstop } else null,
             .foot = @intFromBool(r1 == rows and w.y + ed.textRows(w) == rows - 1),
         };
         n += 1;
@@ -1137,16 +1139,15 @@ pub fn frame(ed: *Editor, v: *Vim) void {
         };
         if (term.cellSizeOf(0)) |px| sgtg2_backend.global.syncMetrics(px.w, px.h);
         sgtg2_backend.global.glass = ed.opts.glass;
-        const editing_text = (v.mode == .insert or v.mode == .replace or v.mode == .visual or v.mode == .visual_line or v.mode == .visual_block);
         if (two != null and sgtg2_backend.pair.active) {
             const top_r = @min(split, rows);
             const bot_r = rows -| top_r;
             if (term.cellSizeOf(1)) |px| sgtg2_backend.pair.syncMetrics(px.w, px.h);
             sgtg2_backend.pair.glass = ed.opts.glass;
-            sgtg2_backend.global.publishGridSlice(&grid, &prev, &prev_valid, 0, top_r, cols, cy, cx, cur_style, cur_vis and cy < top_r, docViews(ed, 0, top_r, editing_text));
-            sgtg2_backend.pair.publishGridSlice(&grid, &prev, &prev_pair_valid, top_r, bot_r, cols, cy -| top_r, cx, cur_style, cur_vis and cy >= top_r, docViews(ed, top_r, rows, editing_text));
+            sgtg2_backend.global.publishGridSlice(&grid, &prev, &prev_valid, 0, top_r, cols, cy, cx, cur_style, cur_vis and cy < top_r, docViews(ed, v, 0, top_r));
+            sgtg2_backend.pair.publishGridSlice(&grid, &prev, &prev_pair_valid, top_r, bot_r, cols, cy -| top_r, cx, cur_style, cur_vis and cy >= top_r, docViews(ed, v, top_r, rows));
         } else {
-            sgtg2_backend.global.publishGridSlice(&grid, &prev, &prev_valid, 0, rows, cols, cy, cx, cur_style, cur_vis, docViews(ed, 0, rows, editing_text));
+            sgtg2_backend.global.publishGridSlice(&grid, &prev, &prev_valid, 0, rows, cols, cy, cx, cur_style, cur_vis, docViews(ed, v, 0, rows));
         }
         // What term-write! left for the terminal (a picture's data): no cells follow to take it out.
         term.flush();
@@ -2320,4 +2321,323 @@ test "property: the one frame is around the window the next key goes to, whichev
     // Each pane of a pair framed on all four edges, and a frame that stops short.
     try t.expect(reach.four_edges[0] > 0 and reach.four_edges[1] > 0 and reach.inner > 0);
     try t.expect(reach.full > 0 and reach.away > 0 and reach.before > 0 and reach.single > 0 and reach.alone > 0 and reach.blue > 0);
+}
+
+/// What the person sees of a doc: its text with colour and weight, and the
+/// boxes behind it, copied out of the published slot.
+const DocShot = struct {
+    const proto = @import("sgtg2");
+    spans: [proto.MAX_SPANS]proto.TextSpan = undefined,
+    n_span: usize = 0,
+    bytes: [proto.MAX_UTF8_BYTES]u8 = undefined,
+    n_byte: usize = 0,
+    rects: [proto.MAX_RECTS]proto.LayerRect = undefined,
+    n_rect: usize = 0,
+
+    fn take(s: *DocShot) void {
+        const slab = sgtg2_backend.global.slab.?;
+        const slot = &slab.slots[slab.hdr.published_slot];
+        s.n_span = slot.meta.span_count;
+        s.n_byte = slot.meta.utf8_len;
+        s.n_rect = slot.meta.rect_count;
+        @memcpy(s.spans[0..s.n_span], slot.spans[0..s.n_span]);
+        @memcpy(s.bytes[0..s.n_byte], slot.utf8_arena[0..s.n_byte]);
+        @memcpy(s.rects[0..s.n_rect], slot.rects[0..s.n_rect]);
+    }
+
+    fn holds(s: *const DocShot, want: proto.LayerRect) bool {
+        for (s.rects[0..s.n_rect]) |rc| if (std.meta.eql(rc, want)) return true;
+        return false;
+    }
+
+    /// Whether a box PLAIN has not lies under the point.
+    fn marked(s: *const DocShot, plain: *const DocShot, x: f32, y: f32) bool {
+        for (s.rects[0..s.n_rect]) |rc| {
+            if (x >= rc.x_px and x < rc.x_px + rc.w_px and y >= rc.y_px and y < rc.y_px + rc.h_px and !plain.holds(rc)) return true;
+        }
+        return false;
+    }
+
+    fn sameText(a: *const DocShot, b: *const DocShot) !void {
+        try std.testing.expectEqual(a.n_span, b.n_span);
+        for (a.spans[0..a.n_span], b.spans[0..b.n_span]) |x, y| {
+            try std.testing.expectEqual(x, y);
+            try std.testing.expectEqualStrings(a.bytes[x.utf8_off..][0..x.utf8_len], b.bytes[y.utf8_off..][0..y.utf8_len]);
+        }
+    }
+
+    /// The cursor line's own box, which a line selection takes the place of.
+    fn isCursorBox(rc: proto.LayerRect) bool {
+        return rc.fill_rgba == 0x2efab489;
+    }
+};
+
+/// A native surface of its own for a test, its host's end in peer.
+const TestSurface = struct {
+    saved: @TypeOf(sgtg2_backend.global),
+    saved_out: [2]i32,
+    peer: i32,
+    pty: @typeInfo(@typeInfo(@TypeOf(testPty)).@"fn".return_type.?).error_union.payload,
+
+    fn open(rows_n: u16, cols_n: u16) !TestSurface {
+        const proto = @import("sgtg2");
+        const linux = std.os.linux;
+        var sv: [2]i32 = undefined;
+        try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &sv));
+        const s = TestSurface{ .saved = sgtg2_backend.global, .saved_out = term.fd_out, .peer = sv[1], .pty = try testPty(rows_n, cols_n) };
+        sgtg2_backend.global = .{ .probed = true };
+        try std.testing.expect(sgtg2_backend.global.attachSocket(sv[0], true));
+        var buf: [256]u8 = undefined;
+        var fds: [proto.MAX_CTRL_FDS]i32 = @splat(-1);
+        const bind = try proto.recvMsgWithFds(sv[1], &buf, &fds);
+        for (fds[0..bind.fd_count]) |fd| sys.close(fd);
+        term.fd_out = .{ s.pty.slave, -1 };
+        invalidate();
+        return s;
+    }
+
+    fn close(s: *const TestSurface) void {
+        sgtg2_backend.global.deinit();
+        sgtg2_backend.global = s.saved;
+        term.fd_out = s.saved_out;
+        for ([_]i32{ s.peer, s.pty.master, s.pty.slave }) |fd| sys.close(fd);
+        invalidate();
+    }
+};
+
+const visual_keys = [_]@import("../keys.zig").Key{ 'V', 'v', @import("../keys.zig").ctrlKey('v') };
+
+test "property: selecting in a window with a doc keeps every colour, weight and box, and marks the lines V takes (T906)" {
+    // Metamorphic, through the real frame: the same window with a selection
+    // and without one publishes the same text spans (bytes, place, face,
+    // colour) and the same boxes, but for the selection's own. Selecting
+    // once swapped the layout for the buffer's plain text. Under V each
+    // block whose lines are all selected is marked, and no other one is.
+    const t = std.testing;
+    const seed = test_seed.get(906);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    const shots = try gpa.alloc(DocShot, 3);
+    defer gpa.free(shots);
+    const before, const during, const after = .{ &shots[0], &shots[1], &shots[2] };
+    const out = try gpa.create(doc.Out);
+    defer gpa.destroy(out);
+    var reach: struct { modes: [3]usize = @splat(0), styled: usize = 0, pills: usize = 0, on: usize = 0, off: usize = 0, many: usize = 0, still: usize = 0 } = .{};
+    for (0..test_seed.scale(60)) |trial| {
+        errdefer test_seed.reportCase(seed, trial, "a selection changed what the doc looks like");
+        const ed = try gpa.create(Editor);
+        defer gpa.destroy(ed);
+        ed.* = .{};
+        try ed.init();
+        ed.opts.glass = r.boolean();
+        const rows_n = r.intRangeAtMost(u16, 8, 50);
+        const cols_n = r.intRangeAtMost(u16, 24, 200);
+        var d: doc.Doc = .{};
+        const lines: u32 = if (r.boolean()) try doc.genDoc(r, &d, gpa) else blk: {
+            const n = r.intRangeAtMost(u32, 1, 40);
+            for (0..n) |i| try d.add(gpa, .{ .kind = .row, .tone = .on_you, .line = @intCast(i) }, &.{ "T906", "a thread", "1h", "varv" });
+            d.finish();
+            break :blk n;
+        };
+        var txt: std.ArrayList(u8) = .empty;
+        defer txt.deinit(t.allocator);
+        for (0..lines) |i| try txt.print(t.allocator, "{s}line {d}", .{ if (i > 0) "\n" else "", i });
+        const h = try ed.scratch("*varv threads*", txt.items);
+        const s = ed.slot(h).?;
+        const b = s.buf.?;
+        d.edits = b.edits;
+        s.doc = d;
+        defer s.doc.deinit(gpa);
+        ed.show(h);
+        const w = ed.win();
+        w.cursor = text.start(b, r.uintLessThan(u64, lines));
+        var v = engine.Vim{ .ed = ed };
+        const surface = try TestSurface.open(rows_n, cols_n);
+        defer surface.close();
+        frame(ed, &v);
+        before.take();
+
+        const mode = r.uintLessThan(usize, visual_keys.len);
+        reach.modes[mode] += 1;
+        try v.feed(visual_keys[mode], true, false);
+        const moves = r.uintAtMost(usize, 6);
+        for (0..moves) |_| try v.feed("jjkl"[r.uintLessThan(usize, 4)], true, false);
+        try t.expect(v.isVisual());
+        const sel = v.selection();
+        frame(ed, &v);
+        during.take();
+        try v.feed(@import("../keys.zig").esc, true, false);
+        try t.expect(!v.isVisual());
+        frame(ed, &v);
+        after.take();
+
+        try during.sameText(after);
+        // Room for every box: a slot that ran out leaves some of either's out.
+        const full = during.n_rect >= DocShot.proto.MAX_RECTS - 1 or after.n_rect >= DocShot.proto.MAX_RECTS - 1;
+        if (!full) for (after.rects[0..after.n_rect]) |rc| {
+            if (!DocShot.isCursorBox(rc) and !during.holds(rc)) {
+                std.debug.print("mode {d} sel {any} lost {any}\n", .{ mode, sel, rc });
+                return error.BoxLost;
+            }
+        };
+        if (moves == 0) {
+            reach.still += 1;
+            try before.sameText(after);
+            try t.expectEqual(before.n_rect, after.n_rect);
+        }
+        for (after.spans[0..after.n_span]) |sp| reach.styled += @intFromBool(sp.fg_rgba != after.spans[0].fg_rgba or sp.face_id != after.spans[0].face_id);
+        if (mode != 0 or full) continue;
+
+        const tr = ed.textRows(w);
+        doc.layout(&s.doc, .{ .w = w.w, .h = tr, .top = w.top, .cursor = text.lineOf(b, w.cursor), .select = false }, out);
+        reach.many += @intFromBool(sel.l2 > sel.l1);
+        for (out.boxesSlice()) |bx| reach.pills += @intFromBool(bx.kind == .pill and bx.row < tr);
+        const ch: f32 = @floatFromInt(sgtg2_backend.global.cell_h);
+        const mid = @as(f32, @floatFromInt(@min(w.w, doc.measure_max) / 2)) * @as(f32, @floatFromInt(sgtg2_backend.global.cell_w));
+        for (0..out.rows) |row| {
+            const bi = out.block[row];
+            if (bi == 0) continue;
+            const blk = s.doc.blocks.items[bi - 1];
+            const last = @as(u64, blk.line) + blk.lines - 1;
+            const lit = during.marked(after, mid, (@as(f32, @floatFromInt(w.y + row)) + 0.5) * ch);
+            if (last < sel.l1 or blk.line > sel.l2) {
+                try t.expect(!lit);
+                reach.off += 1;
+            } else if (blk.line >= sel.l1 and last <= sel.l2 and (row + 1 == out.rows or out.block[row + 1] != bi)) {
+                // Its last row: a card's first is the gap above it.
+                if (out.block[row] == bi and (blk.kind != .card or (row > 0 and out.block[row - 1] == bi))) {
+                    try t.expect(lit);
+                    reach.on += 1;
+                }
+            }
+        }
+    }
+    for (reach.modes) |n| try t.expect(n > 5);
+    try t.expect(reach.styled > 100 and reach.pills > 5 and reach.on > 3 and reach.off > 50 and reach.many > 1 and reach.still > 1);
+}
+
+test "property: what a selection marks in a doc is what y copies (T906)" {
+    // Lines as the Inbox writes them, with Org marks and hard breaks the
+    // layout takes out. Oracle: the letters and digits under the selection's
+    // boxes are those of the selected bytes, in order.
+    const t = std.testing;
+    const seed = test_seed.get(9061);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    const shots = try gpa.alloc(DocShot, 2);
+    defer gpa.free(shots);
+    var reach: struct { modes: [3]usize = @splat(0), wrapped: usize = 0, part: usize = 0, marks: usize = 0 } = .{};
+    for (0..test_seed.scale(80)) |trial| {
+        errdefer test_seed.reportCase(seed, trial, "the marked text is not the selected text");
+        const ed = try gpa.create(Editor);
+        defer gpa.destroy(ed);
+        ed.* = .{};
+        try ed.init();
+        var d: doc.Doc = .{};
+        var raw: std.ArrayList(u8) = .empty;
+        defer raw.deinit(t.allocator);
+        var line: u32 = 0;
+        for (0..r.intRangeAtMost(usize, 1, 7)) |_| {
+            var body: std.ArrayList(u8) = .empty;
+            defer body.deinit(t.allocator);
+            var runs: std.ArrayList(u8) = .empty;
+            defer runs.deinit(t.allocator);
+            const row = r.boolean();
+            const first = line;
+            if (row) try raw.print(t.allocator, "· T{d} [varv] ", .{r.uintLessThan(u32, 1000)});
+            const id = if (row) raw.items[std.mem.lastIndexOfScalar(u8, raw.items, 'T').?..] else "";
+            var id_buf: [8]u8 = undefined;
+            const id_n = std.mem.indexOfScalar(u8, id, ' ') orelse 0;
+            @memcpy(id_buf[0..id_n], id[0..id_n]);
+            const words_n = if (row) r.intRangeAtMost(usize, 1, 5) else r.intRangeAtMost(usize, 1, 40);
+            for (0..words_n) |i| {
+                if (i > 0) {
+                    try body.append(t.allocator, ' ');
+                    // A hard break in the source is a blank in the layout.
+                    const nl = !row and r.uintLessThan(u8, 12) == 0;
+                    try raw.append(t.allocator, if (nl) '\n' else ' ');
+                    line += @intFromBool(nl);
+                }
+                var word: [12]u8 = undefined;
+                const wd = try std.fmt.bufPrint(&word, "{s}{d}", .{ ([_][]const u8{ "w", "é", "字" })[r.uintLessThan(usize, 3)], r.uintLessThan(u32, 500) });
+                const strong = !row and r.uintLessThan(u8, 4) == 0;
+                if (strong) try runs.print(t.allocator, "{d} {d} b ", .{ body.items.len, wd.len });
+                reach.marks += @intFromBool(strong);
+                try body.appendSlice(t.allocator, wd);
+                try raw.print(t.allocator, "{s}{s}{s}", .{ if (strong) "*" else "", wd, if (strong) "*" else "" });
+            }
+            if (row) {
+                try raw.appendSlice(t.allocator, "  · 3h");
+                try d.add(gpa, .{ .kind = .row, .tone = .quiet, .line = first }, &.{ id_buf[0..id_n], body.items, "· 3h", "varv" });
+            } else try d.add(gpa, .{ .kind = .prose, .line = first, .lines = line - first + 1 }, &.{ body.items, "", "", runs.items });
+            try raw.append(t.allocator, '\n');
+            line += 1;
+        }
+        _ = raw.pop();
+        d.finish();
+        const h = try ed.scratch("*varv thread*", raw.items);
+        const s = ed.slot(h).?;
+        const b = s.buf.?;
+        d.edits = b.edits;
+        s.doc = d;
+        defer s.doc.deinit(gpa);
+        ed.show(h);
+        const w = ed.win();
+        w.cursor = text.start(b, r.uintLessThan(u64, line));
+        var v = engine.Vim{ .ed = ed };
+        // Wide enough for a whole title, tall enough for every row.
+        const surface = try TestSurface.open(80, r.intRangeAtMost(u16, 60, 160));
+        defer surface.close();
+        for (0..r.uintAtMost(usize, 12)) |_| try v.feed('w', true, false);
+        const mode = r.uintLessThan(usize, visual_keys.len);
+        try v.feed(visual_keys[mode], true, false);
+        for (0..r.uintAtMost(usize, 9)) |_| try v.feed("wwejkl0$b"[r.uintLessThan(usize, 9)], true, false);
+        const sel = v.selection();
+        try t.expect(v.isVisual());
+        frame(ed, &v);
+        shots[0].take();
+        try v.feed(@import("../keys.zig").esc, true, false);
+        frame(ed, &v);
+        shots[1].take();
+
+        const Plain = struct {
+            fn keep(cp: u21) bool {
+                return cp >= '0' and cp <= '9' or cp >= 'a' and cp <= 'z' or cp >= 'A' and cp <= 'Z' or cp == 'é' or cp == '字';
+            }
+        };
+        var want: std.ArrayList(u8) = .empty;
+        defer want.deinit(t.allocator);
+        var it = std.unicode.Utf8View.initUnchecked(raw.items).iterator();
+        while (true) {
+            const pos = it.i;
+            const bytes = it.nextCodepointSlice() orelse break;
+            const l = text.lineOf(b, pos);
+            if (Plain.keep(try std.unicode.utf8Decode(bytes)) and inSel(sel, b, pos, l, text.column(b, pos, ed.opts.tabstop), ed.opts.tabstop)) try want.appendSlice(t.allocator, bytes);
+        }
+        var got: std.ArrayList(u8) = .empty;
+        defer got.deinit(t.allocator);
+        const cw: f32 = @floatFromInt(sgtg2_backend.global.cell_w);
+        for (shots[0].spans[0..shots[0].n_span]) |sp| {
+            var x = sp.x_px;
+            var si = std.unicode.Utf8View.initUnchecked(shots[0].bytes[sp.utf8_off..][0..sp.utf8_len]).iterator();
+            while (si.nextCodepointSlice()) |bytes| {
+                const cp = try std.unicode.utf8Decode(bytes);
+                if (Plain.keep(cp) and shots[0].marked(&shots[1], x + cw / 2, sp.y_px - 2)) try got.appendSlice(t.allocator, bytes);
+                x += cw * @as(f32, @floatFromInt(doc.cpCols(cp)));
+            }
+        }
+        if (!std.mem.eql(u8, want.items, got.items)) {
+            std.debug.print("vkind {d} sel {any}\nraw {s}\n", .{ mode, sel, raw.items });
+            for (shots[0].rects[0..shots[0].n_rect]) |rc| std.debug.print("  {x} {d} {d} {d} {d}\n", .{ rc.fill_rgba, rc.x_px, rc.y_px, rc.w_px, rc.h_px });
+            for (shots[0].spans[0..shots[0].n_span]) |sp| std.debug.print("  {d} {d} {s}\n", .{ sp.x_px, sp.y_px, shots[0].bytes[sp.utf8_off..][0..sp.utf8_len] });
+        }
+        try t.expectEqualStrings(want.items, got.items);
+        reach.modes[mode] += @intFromBool(want.items.len > 0);
+        reach.part += @intFromBool(want.items.len > 0 and mode == 1);
+        for (s.doc.blocks.items) |blk| reach.wrapped += @intFromBool(blk.kind == .prose and blk.lines > 1);
+    }
+    for (reach.modes) |n| try t.expect(n > 5);
+    try t.expect(reach.wrapped > 20 and reach.part > 10 and reach.marks > 50);
 }

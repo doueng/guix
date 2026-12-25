@@ -28,19 +28,21 @@ pub const View = struct {
     select: bool = true,
     focus: Focus = .alone,
     hidden: []const fold.Range = &.{},
+    mark: ?doc.Mark = null,
     /// Rows under the window that the line round it takes in: the screen's
     /// bottom line, which is no window's, or the line would stop short of the pane.
     foot: u16 = 0,
 };
 
 /// Everything a view's pixels come from: the doc's hash, the window,
-/// where it is scrolled, the cursor's line and the focus. Equal for an idle redraw,
+/// where it is scrolled, the cursor's line, the focus and what is selected. Equal for an idle redraw,
 /// so the frame is not published again.
 pub fn hashViews(h: *std.hash.Wyhash, views: []const View) void {
     for (views) |v| {
         const parts = .{ v.d.hash, v.x, v.y, v.w, v.h, v.shown, v.top, v.cursor, v.select, v.focus, v.hidden.len, v.foot };
         inline for (parts) |p| h.update(std.mem.asBytes(&p));
         for (v.hidden) |r| h.update(std.mem.asBytes(&r));
+        if (v.mark) |m| inline for (.{ m.b.edits, m.r.kind, m.r.from, m.r.to, m.r.l1, m.r.l2, m.r.c1, m.r.c2, m.ts }) |p| h.update(std.mem.asBytes(&p));
     }
 }
 
@@ -60,8 +62,8 @@ fn faceId(f: doc.Face) u8 {
 }
 
 /// Draw order and z: cards under their stripes, code frames, the
-/// selection, then pills; the slot's 128 rects go to cards first.
-const order = [_]doc.BoxKind{ .card, .stripe, .code, .select, .pill, .rule };
+/// cursor's line, what is selected, then pills; the slot's 128 rects go to cards first.
+const order = [_]doc.BoxKind{ .card, .stripe, .code, .select, .region, .pill, .rule };
 
 /// The line around the window the keys go to. It stays inside the pane, or it
 /// would be cut off: where the window ends with the grid the line is on the
@@ -110,7 +112,7 @@ pub fn paint(slot: *proto.FrameSlot, views: []const View, cell_w: u16, cell_h: u
         }
         slot.meta.image_count = keep;
         const o = &out_buf;
-        doc.layout(v.d, .{ .w = @intCast(x1 - v.x), .h = @intCast(full - v.y), .top = v.top, .cursor = v.cursor, .select = v.select, .hidden = v.hidden }, o);
+        doc.layout(v.d, .{ .w = @intCast(x1 - v.x), .h = @intCast(full - v.y), .top = v.top, .cursor = v.cursor, .select = v.select, .hidden = v.hidden, .mark = v.mark }, o);
         const clip_x: i16 = @intFromFloat(@as(f32, @floatFromInt(v.x)) * cw);
         const clip_y: i16 = @intFromFloat(@as(f32, @floatFromInt(v.y)) * ch);
         const clip_w: u16 = @intFromFloat(@as(f32, @floatFromInt(x1 - v.x)) * cw);
@@ -132,6 +134,8 @@ pub fn paint(slot: *proto.FrameSlot, views: []const View, cell_w: u16, cell_h: u
                     .stripe => .{ .x_px = bx + 1, .y_px = by + 6, .w_px = 3, .h_px = @max(bh - 12, 0), .radius_px = 1.5, .fill_rgba = rgba(b.rgb, 0xff), .z_index = 1 },
                     .code => .{ .x_px = bx, .y_px = by + 1, .w_px = bw, .h_px = bh - 2, .radius_px = 6, .fill_rgba = rgba(b.rgb, 0xcc), .z_index = 2 },
                     .select => .{ .x_px = bx, .y_px = by + 1, .w_px = bw, .h_px = bh - 2, .radius_px = 6, .fill_rgba = if (v.focus == .other) rgba(doc.col_dim, 0x1c) else rgba(b.rgb, 0x2e), .z_index = 3 },
+                    // See-through and under the pills, so every colour on it stays.
+                    .region => .{ .x_px = bx, .y_px = by, .w_px = bw, .h_px = bh, .radius_px = 3, .fill_rgba = rgba(b.rgb, 0x50), .z_index = 3 },
                     .pill => .{ .x_px = bx, .y_px = by + 3, .w_px = bw, .h_px = bh - 6, .radius_px = (bh - 6) / 2, .fill_rgba = rgba(b.rgb, 0x30), .z_index = 4 },
                     .rule => .{ .x_px = bx, .y_px = by + bh / 2, .w_px = bw, .h_px = 1, .fill_rgba = rgba(b.rgb, 0x66), .z_index = 1 },
                 };
