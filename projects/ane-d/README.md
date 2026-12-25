@@ -36,10 +36,11 @@ clients on a local socket. First client: eko's Parakeet encoder.
   the driver lets a client `mmap` an exported dma-buf, each client gets only
   its own buffers' fds over `SCM_RIGHTS`; otherwise it gets the device fd and
   offsets, and so can reach every client's buffers. `open` tries it on a
-  scratch buffer, because the ABI minor does not tell: `omarchy-ane` 0.5.15
-  (ABI 1.1) exports dma-bufs but has no `mmap` op for them, so today both 1.0
-  and 1.1 use the device fd. The `serve` log line says which (`client
-  buffers=`).
+  scratch buffer, because the ABI minor does not tell: upstream `omarchy-ane`
+  0.5.15 (ABI 1.1) exports dma-bufs without an `mmap` op, which this repo's
+  package adds (`patches/omarchy-ane-dmabuf-mmap.patch`). The `serve` log line
+  says which (`client buffers=dma-buf` or `device fd`). An ANE1 client gets the
+  device fd either way, since its protocol has only offsets into it.
 - **ABI 1.1 calls.** With driver minor 1, the steps of a resident model go in
   one `SUBMIT_BATCH` ioctl, and `import_io_buf` takes a dma-buf from elsewhere.
   The driver refuses an import that is not one run of engine addresses: above

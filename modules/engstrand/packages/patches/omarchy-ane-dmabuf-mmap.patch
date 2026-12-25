@@ -1,0 +1,141 @@
+ane: let an exported dma-buf be mmapped, so a client can be given one buffer
+instead of the device fd, which reaches every client's buffers.
+
+Upstream (f6da1158, 2026-12-25) still exports without the op. The mapping is
+the device file's own: same pages, same cacheability. The fault handler
+now honours vm_pgoff, a mapping that fails gives its BO reference back, and
+an exported fd holds the drm_device, which it can outlive now that a client
+keeps it.
+
+diff --git a/ane/src/ane_drv.c b/ane/src/ane_drv.c
+index 6d09c6b6..7ae33304 100644
+--- a/ane/src/ane_drv.c
++++ b/ane/src/ane_drv.c
+@@ -436,7 +436,9 @@ static vm_fault_t ane_gem_vm_fault(struct vm_fault *vmf)
+ 	if (!bo->pages)
+ 		return VM_FAULT_SIGBUS;
+ 
+-	offset = (vmf->address - vma->vm_start) >> PAGE_SHIFT;
++	/* Not relative to vm_start: a dma-buf mapping may start past the BO's
++	 * first page, and unmapping its head moves vm_start. */
++	offset = vmf->pgoff;
+ 	if (offset >= bo->npages)
+ 		return VM_FAULT_SIGBUS;
+ 	page = bo->pages[offset];
+@@ -1009,11 +1011,18 @@ static void ane_dmabuf_unmap_dma_buf(struct dma_buf_attachment *attach,
+ 	kfree(sgt);
+ }
+ 
+-static void ane_dmabuf_release(struct dma_buf *dma_buf)
++static int ane_map_bo_pages(struct vm_area_struct *vma);
++
++static int ane_dmabuf_mmap(struct dma_buf *dma_buf, struct vm_area_struct *vma)
+ {
+ 	struct drm_gem_object *gem = dma_buf->priv;
++	int err;
+ 
+-	drm_gem_object_put(gem);
++	/* The dma-buf core has checked vm_pgoff + size against the buffer. */
++	err = drm_gem_mmap_obj(gem, gem->size, vma);
++	if (err < 0)
++		return err;
++	return ane_map_bo_pages(vma);
+ }
+ 
+ static int ane_dmabuf_begin_cpu_access(struct dma_buf *dma_buf,
+@@ -1033,7 +1042,10 @@ static const struct dma_buf_ops ane_dmabuf_ops = {
+ 	.detach = ane_dmabuf_detach,
+ 	.map_dma_buf = ane_dmabuf_map_dma_buf,
+ 	.unmap_dma_buf = ane_dmabuf_unmap_dma_buf,
+-	.release = ane_dmabuf_release,
++	/* Pairs with drm_gem_dmabuf_export(): also drops the drm_device
++	 * reference that lets an fd or mapping outlive the device file. */
++	.release = drm_gem_dmabuf_release,
++	.mmap = ane_dmabuf_mmap,
+ 	.begin_cpu_access = ane_dmabuf_begin_cpu_access,
+ 	.end_cpu_access = ane_dmabuf_end_cpu_access,
+ };
+@@ -1041,7 +1053,6 @@ static const struct dma_buf_ops ane_dmabuf_ops = {
+ static struct dma_buf *ane_gem_export(struct drm_gem_object *gem, int flags)
+ {
+ 	struct ane_bo *bo = to_bo(gem);
+-	struct dma_buf *dma_buf;
+ 	DEFINE_DMA_BUF_EXPORT_INFO(exp_info);
+ 
+ 	if (!bo->pages || !bo->npages)
+@@ -1059,11 +1070,7 @@ static struct dma_buf *ane_gem_export(struct drm_gem_object *gem, int flags)
+ 	exp_info.flags = flags;
+ 	exp_info.resv = gem->resv;
+ 
+-	drm_gem_object_get(gem);
+-	dma_buf = dma_buf_export(&exp_info);
+-	if (IS_ERR(dma_buf))
+-		drm_gem_object_put(gem); /* export failed: release never runs */
+-	return dma_buf;
++	return drm_gem_dmabuf_export(gem->dev, &exp_info);
+ }
+ 
+ static int ane_submit_sync(struct drm_device *drm, void *data,
+@@ -1433,27 +1440,14 @@ static int ane_drm_release(struct inode *inode, struct file *file)
+ 	return err;
+ }
+ 
+-static int ane_drm_mmap(struct file *file, struct vm_area_struct *vma)
++/* Maps the BO's pages from vm_pgoff on, into a vma that drm_gem_mmap_obj()
++ * has set up. */
++static int ane_map_bo_pages(struct vm_area_struct *vma)
+ {
+-	struct drm_gem_object *gem;
+-	struct ane_bo *bo;
++	struct drm_gem_object *gem = vma->vm_private_data;
++	struct ane_bo *bo = to_bo(gem);
+ 	int err;
+ 
+-	err = drm_gem_mmap(file, vma);
+-	if (err < 0)
+-		return err;
+-
+-	/*
+-	 * Set vm_pgoff (used as a fake buffer offset by DRM) to 0 and map the
+-	 * whole buffer from the start.
+-	 */
+-	vma->vm_pgoff = 0;
+-	gem = vma->vm_private_data;
+-	bo = to_bo(gem);
+-
+-	if (vma_pages(vma) == 0)
+-		return -ENXIO;
+-
+ 	/*
+ 	 * Cacheable CPU mapping when bit 1 of map_mode is set, paired with
+ 	 * IOMMU_CACHE DART descriptors: device accesses cohere with the CPU
+@@ -1472,7 +1466,28 @@ static int ane_drm_mmap(struct file *file, struct vm_area_struct *vma)
+ 		vma->vm_page_prot = pgprot_decrypted(vma->vm_page_prot);
+ 	}
+ 
+-	return vm_map_pages(vma, bo->pages, bo->npages);
++	err = vm_map_pages(vma, bo->pages, bo->npages);
++	/* The mm never calls vm_ops->close() on a vma whose mmap failed, so
++	 * drop the reference drm_gem_mmap_obj() took for it. */
++	if (err < 0)
++		drm_gem_object_put(gem);
++	return err;
++}
++
++static int ane_drm_mmap(struct file *file, struct vm_area_struct *vma)
++{
++	int err;
++
++	err = drm_gem_mmap(file, vma);
++	if (err < 0)
++		return err;
++
++	/*
++	 * Set vm_pgoff (used as a fake buffer offset by DRM) to 0 and map the
++	 * whole buffer from the start.
++	 */
++	vma->vm_pgoff = 0;
++	return ane_map_bo_pages(vma);
+ }
+ 
+ static const struct file_operations ane_drm_fops = {

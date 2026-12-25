@@ -8,9 +8,8 @@ const proto2 = @import("proto2.zig");
 pub const Error = error{ NoDaemon, Io, Refused };
 
 fd: linux.fd_t,
-/// The device fd, passed when the driver's dma-bufs cannot be mapped (else -1).
-dev_fd: linux.fd_t = -1,
-/// Per-buffer dma-buf fds, passed when they can.
+/// What the last load passed: a dma-buf per buffer, or the device fd alone
+/// where the driver's dma-bufs cannot be mapped.
 buf_fds: [proto2.max_bufs_per_client]linux.fd_t = @splat(-1),
 n_buf_fds: u16 = 0,
 
@@ -34,10 +33,6 @@ pub fn connect(path: [:0]const u8) Error!Client {
 }
 
 fn closePassedFds(c: *Client) void {
-    if (c.dev_fd >= 0) {
-        _ = linux.close(c.dev_fd);
-        c.dev_fd = -1;
-    }
     for (c.buf_fds[0..c.n_buf_fds]) |*f| {
         if (f.* >= 0) _ = linux.close(f.*);
         f.* = -1;
@@ -80,7 +75,6 @@ fn recvRaw(c: *Client, out: []u8, expect_fds: bool) Error!usize {
                         c.closePassedFds();
                         for (0..count) |i| c.buf_fds[i] = cmsg.fds[i];
                         c.n_buf_fds = @intCast(count);
-                        if (count == 1) c.dev_fd = cmsg.fds[0];
                     } else {
                         for (0..count) |i| _ = linux.close(cmsg.fds[i]);
                     }
@@ -120,7 +114,7 @@ pub fn simple(c: *Client, op: proto.Op, r: *proto.Reply) Error!void {
 
 /// Maps an ANE1 buffer through the passed device fd.
 pub fn map(c: *const Client, b: proto.Buf) Error![]align(16384) u8 {
-    const rc = linux.mmap(null, b.bytes, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, c.dev_fd, @intCast(b.offset));
+    const rc = linux.mmap(null, b.bytes, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, c.buf_fds[0], @intCast(b.offset));
     if (linux.errno(rc) != .SUCCESS) return error.Io;
     const p: [*]align(16384) u8 = @ptrFromInt(rc);
     return p[0..b.bytes];
@@ -168,7 +162,7 @@ pub fn statusV2(c: *Client, sr: *proto2.StatusReply) Error!void {
 pub fn mapV2(c: *const Client, r: *const proto2.Reply, idx: usize) Error![]align(16384) u8 {
     if (idx >= r.n_bufs) return error.Io;
     const is_dmabuf = (r.reply_flags & proto2.reply_flag_dmabuf_io) != 0;
-    const fd = if (is_dmabuf) c.buf_fds[idx] else c.dev_fd;
+    const fd = c.buf_fds[if (is_dmabuf) idx else 0];
     const off: i64 = if (is_dmabuf) 0 else @intCast(r.buf_offsets[idx]);
     if (fd < 0) return error.Io;
     const rc = linux.mmap(null, r.buf_bytes[idx], .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, off);

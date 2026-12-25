@@ -89,12 +89,13 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <h3>2.2 Lever B — <code>omarchy-ane</code> ABI 2: <code>DMA_BUF</code> Import/Export &amp; Batch Submit</h3>
 <p>The current driver in <code>modules/engstrand/packages/omarchy-ane.scm</code> (v0.5.6) exposes only three ioctls: <code>BO_INIT</code> (<code>0xc0186441</code>), <code>BO_FREE</code> (<code>0xc0086442</code>), and synchronous <code>SUBMIT</code> (<code>0xc0986443</code>) <span class="tag measured">M</span> <span class="cite">ane-d/src/drm.zig</span>. Adding four backwards-compatible ABI 2 ioctls (checked via <code>DRM_IOCTL_VERSION</code> minor &ge; 1, keeping ABI 1 intact) unlocks inter-device zero-copy and per-client isolation:</p>
 
-<div class="card warn"><b>What upstream shipped instead (December 2026).</b> The proposal below was never built. <code>omarchy-ane</code> 0.5.15 has its own ABI 1.1, and <code>modules/engstrand/packages/omarchy-ane.scm</code> now packages it without patches:
+<div class="card warn"><b>What upstream shipped instead (December 2026).</b> The proposal below was never built. <code>omarchy-ane</code> 0.5.15 has its own ABI 1.1, and <code>modules/engstrand/packages/omarchy-ane.scm</code> now packages it with one patch:
 <ul>
 <li><b>Sharing</b> uses the kernel's standard calls, <code>DRM_IOCTL_PRIME_HANDLE_TO_FD</code> (<code>0xc00c642d</code>) and <code>DRM_IOCTL_PRIME_FD_TO_HANDLE</code> (<code>0xc00c642e</code>).</li>
 <li><b><code>SUBMIT_BATCH</code></b> is <code>0xc010644c</code>, with a 16-byte struct of <code>submits_ptr</code>, <code>count</code> and <code>flags</code>. It has no sync objects and does not report how many programs finished.</li>
 <li><b>Numbers <code>0x44</code>–<code>0x47</code></b> belong to upstream's M2 driver (ABI 2). There is no <code>INFO</code> call.</li>
-<li><b>Two limits remain.</b> An exported dma-buf has no <code>mmap</code>, so clients still need the device fd and the isolation below is not in place yet. An import must be one run of engine addresses, which above 64&nbsp;KiB means physically contiguous memory, so a screen framebuffer may be refused.</li>
+<li><b>Our patch</b> gives an exported dma-buf the <code>mmap</code> upstream leaves out, so an ANE2 client gets only its own buffers. ANE1 clients still get the device fd.</li>
+<li><b>One limit remains.</b> An import must be one run of engine addresses, which above 64&nbsp;KiB means physically contiguous memory, so a screen framebuffer may be refused.</li>
 </ul></div>
 
 <pre><code>/* Proposed patch to omarchy-ane/ane/uapi/ane_accel.h (ABI 1.1 / 2.0) */

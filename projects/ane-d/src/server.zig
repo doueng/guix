@@ -3,6 +3,7 @@
 //! priority scheduling with step-boundary preemption, and PSI/thermal/battery
 //! governor polling (zero wakeups when idle).
 const std = @import("std");
+const Client = @import("client.zig");
 const linux = std.os.linux;
 const assert = std.debug.assert;
 const drm = @import("drm.zig");
@@ -46,11 +47,17 @@ const ClientConn = struct {
     io: model.IoSet = .{},
     job: PendingRun = .{},
 
+    /// Lets go of the ANE2 model and every buffer slot. A slot can be in use
+    /// without a model: import_io_buf does not ask for one.
+    fn detach(c: *ClientConn, m: *model.Manager, now_ns: u64) void {
+        if (c.is_v2 and c.model_id != 0) m.releaseModel(c.model_id, now_ns);
+        c.model_id = 0;
+        c.is_v2 = false;
+        m.freeClientIo(&c.io);
+    }
+
     fn reset(c: *ClientConn, m: *model.Manager, now_ns: u64) void {
-        if (c.is_v2) {
-            if (c.model_id != 0) m.releaseModel(c.model_id, now_ns);
-            m.freeClientIo(&c.io);
-        }
+        c.detach(m, now_ns);
         if (c.fd >= 0) _ = linux.close(c.fd);
         c.* = .{};
     }
@@ -165,15 +172,23 @@ fn recvReq(fd: linux.fd_t, out_fd: *linux.fd_t) ?usize {
         .iov = &iov,
         .iovlen = 1,
         .control = &cmsg,
-        .controllen = @sizeOf(Cmsg),
+        // Room for one fd only: the padding would hold a second, which nobody
+        // would close. The kernel drops what does not fit.
+        .controllen = @offsetOf(Cmsg, "pad"),
         .flags = 0,
     };
     const rc = linux.recvmsg(fd, &msg, linux.MSG.CMSG_CLOEXEC);
-    if (linux.errno(rc) != .SUCCESS or rc == 0) return null;
+    if (linux.errno(rc) != .SUCCESS) return null;
     if (msg.controllen >= @sizeOf(linux.cmsghdr) + @sizeOf(linux.fd_t) and
         cmsg.hdr.level == linux.SOL.SOCKET and cmsg.hdr.type == linux.SCM.RIGHTS)
     {
         out_fd.* = cmsg.fd;
+    }
+    if (rc == 0) {
+        // The peer hung up, or sent nothing but an fd.
+        if (out_fd.* >= 0) _ = linux.close(out_fd.*);
+        out_fd.* = -1;
+        return null;
     }
     return rc;
 }
@@ -212,6 +227,8 @@ fn handleV1(m: *model.Manager, c: *ClientConn, n: usize, now_ns: u64) void {
                     const was_resident = for (&m.slots) |*s| {
                         if (s.active and std.mem.eql(u8, &s.key, &load_v1_req.key)) break true;
                     } else false;
+                    // Before the load, which may find the slot this frees.
+                    if (c.is_v2) c.detach(m, now_ns);
                     var slot: *model.ModelSlot = undefined;
                     r.status = m.loadV1(&load_v1_req, now_ns, &slot);
                     r.ns = now() - now_ns;
@@ -386,20 +403,22 @@ fn handleV2(m: *model.Manager, gov: *governor.Governor, c: *ClientConn, n: usize
                 defer for (dmabufs[0..exported]) |dfd| {
                     _ = linux.close(dfd);
                 };
-                var ok = true;
                 for (c.io.bufs[0..c.io.n_bufs], 0..) |b, i| {
                     dmabufs[i] = m.dev.boExportDmabuf(b.handle) catch {
-                        ok = false;
-                        break;
+                        // Not the device fd instead: a client could get it by
+                        // using up the daemon's fds.
+                        log("ANE2 register_model refused: cannot export buffer {d}", .{i});
+                        c.detach(m, now_ns);
+                        const refused: proto2.Reply = .{ .status = .device, .seq = h.seq, .pinned_bytes_total = m.totalPinnedBytes() };
+                        replyV2(c.fd, &refused, &.{});
+                        return;
                     };
                     exported = i + 1;
                 }
-                if (ok) {
-                    r.reply_flags = proto2.reply_flag_dmabuf_io;
-                    r.buf_offsets = @splat(0);
-                    replyV2(c.fd, &r, dmabufs[0..exported]);
-                    return;
-                }
+                r.reply_flags = proto2.reply_flag_dmabuf_io;
+                r.buf_offsets = @splat(0);
+                replyV2(c.fd, &r, dmabufs[0..exported]);
+                return;
             }
             // Otherwise the device fd and an offset per buffer.
             const fds = [_]linux.fd_t{m.dev.fd};
@@ -407,11 +426,7 @@ fn handleV2(m: *model.Manager, gov: *governor.Governor, c: *ClientConn, n: usize
         },
         .release_model => {
             var r: proto2.Reply = .{ .status = .ok, .seq = h.seq, .model_id = h.model_id };
-            if (c.is_v2 and c.model_id != 0 and (h.model_id == 0 or h.model_id == c.model_id)) {
-                m.releaseModel(c.model_id, now_ns);
-                c.model_id = 0;
-                m.freeClientIo(&c.io);
-            }
+            if (c.is_v2 and c.model_id != 0 and (h.model_id == 0 or h.model_id == c.model_id)) c.detach(m, now_ns);
             r.active_models = m.activeModelCount();
             r.pinned_bytes_total = m.totalPinnedBytes();
             replyV2(c.fd, &r, &.{});
@@ -742,4 +757,103 @@ pub fn serve(m: *model.Manager, listener: linux.fd_t, idle_ns: u64, explicit_idl
         // Execute one priority-scheduled quantum.
         stepScheduler(m, &gov);
     }
+}
+
+/// The process's open fds below 256, as a set.
+fn openFds() std.StaticBitSet(256) {
+    var s = std.StaticBitSet(256).empty;
+    for (0..256) |i| {
+        if (linux.errno(linux.fcntl(@intCast(i), linux.F.GETFD, 0)) == .SUCCESS) s.set(i);
+    }
+    return s;
+}
+
+test "an fd sent either way over the socket is held where the protocol says and nowhere else" {
+    // The model is which files each side should hold after every message. A
+    // file's size tells which one an fd is. Replay a failure with
+    // `bazel test --test_arg=--seed=N //projects/ane-d:ane_d_test`.
+    const seed: u64 = std.testing.random_seed;
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    errdefer std.debug.print("fd passing property failed, seed {d}\n", .{seed});
+
+    const max = proto2.max_bufs_per_client;
+    const before = openFds();
+    var files: [max]linux.fd_t = undefined;
+    for (&files, 1..) |*f, size| {
+        const rc = linux.memfd_create("ane-d-test", linux.MFD.CLOEXEC);
+        try std.testing.expectEqual(.SUCCESS, linux.errno(rc));
+        f.* = @intCast(rc);
+        try std.testing.expectEqual(.SUCCESS, linux.errno(linux.ftruncate(f.*, @intCast(size))));
+    }
+    var filled: u32 = 0;
+    var replaced: u32 = 0;
+    var unwanted: u32 = 0;
+    var surplus: u32 = 0;
+    var bare: u32 = 0;
+    for (0..200) |_| {
+        var pair: [2]i32 = undefined;
+        try std.testing.expectEqual(.SUCCESS, linux.errno(linux.socketpair(linux.AF.UNIX, linux.SOCK.SEQPACKET | linux.SOCK.CLOEXEC, 0, &pair)));
+        var client: Client = .{ .fd = pair[1] };
+        const idle = openFds();
+        var held: [max]usize = undefined;
+        var n_held: usize = 0;
+        for (0..r.uintAtMost(u8, 12)) |_| {
+            var sent: [max]linux.fd_t = undefined;
+            var which: [max]usize = undefined;
+            const k: usize = switch (r.uintLessThan(u8, 4)) {
+                0 => 0,
+                1 => max,
+                else => r.intRangeAtMost(usize, 1, max),
+            };
+            for (sent[0..k], which[0..k]) |*f, *w| {
+                w.* = r.uintLessThan(usize, max);
+                f.* = files[w.*];
+            }
+            if (r.boolean()) { // The daemon answers a load, or a call that passes no fds.
+                const wanted = r.boolean();
+                replyV2(pair[0], &.{ .status = if (r.boolean()) .ok else .device }, sent[0..k]);
+                var rep: proto2.Reply = undefined;
+                var req = std.mem.zeroes(proto2.RegisterModel);
+                (if (wanted) client.registerModelV2(&req, &rep) else client.releaseModelV2(0, &rep)) catch |e|
+                    try std.testing.expectEqual(error.Refused, e);
+                var passed: linux.fd_t = undefined;
+                try std.testing.expect(recvReq(pair[0], &passed) != null);
+                try std.testing.expectEqual(-1, passed);
+                if (wanted and k > 0) {
+                    if (n_held > 0) replaced += 1;
+                    if (k == max) filled += 1;
+                    held = which;
+                    n_held = k;
+                } else if (k > 0) unwanted += 1;
+            } else { // A client sends the daemon a request, with more fds than it may.
+                const len = if (r.boolean()) r.intRangeAtMost(usize, 1, 64) else 0;
+                const bytes: [64]u8 = @splat(0);
+                sendBytesWithFds(pair[1], bytes[0..len], sent[0..k]);
+                var passed: linux.fd_t = undefined;
+                const got = recvReq(pair[0], &passed);
+                try std.testing.expectEqual(if (len == 0) null else len, got);
+                if (len > 0 and k > 0) {
+                    try std.testing.expectEqual(which[0] + 1, linux.lseek(passed, 0, linux.SEEK.END));
+                    _ = linux.close(passed);
+                    if (k > 1) surplus += 1;
+                } else {
+                    try std.testing.expectEqual(-1, passed);
+                    if (k > 0) bare += 1;
+                }
+            }
+            var expected = idle;
+            for (client.buf_fds[0..client.n_buf_fds], 0..) |f, i| {
+                try std.testing.expectEqual(held[i] + 1, linux.lseek(f, 0, linux.SEEK.END));
+                expected.set(@intCast(f));
+            }
+            try std.testing.expectEqual(n_held, client.n_buf_fds);
+            try std.testing.expectEqual(expected, openFds());
+        }
+        client.close();
+        _ = linux.close(pair[0]);
+    }
+    for (files) |f| _ = linux.close(f);
+    try std.testing.expectEqual(before, openFds());
+    try std.testing.expect(filled > 0 and replaced > 0 and unwanted > 0 and surplus > 0 and bare > 0);
 }

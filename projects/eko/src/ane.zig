@@ -153,7 +153,7 @@ pub fn inBuf(k: usize) Buf {
 }
 
 var sock: linux.fd_t = -1;
-var dev_fd: linux.fd_t = -1;
+/// What the load passed: a dma-buf per buffer, or the device fd alone.
 var buf_fds: [max_bufs]linux.fd_t = @splat(-1);
 var n_buf_fds: usize = 0;
 var pending = false;
@@ -183,10 +183,6 @@ fn closeFds() void {
     for (&maps) |*m| {
         if (m.len > 0) _ = linux.munmap(m.ptr, m.len);
         m.* = &.{};
-    }
-    if (dev_fd >= 0) {
-        _ = linux.close(dev_fd);
-        dev_fd = -1;
     }
     for (buf_fds[0..n_buf_fds]) |*f| {
         if (f.* >= 0) _ = linux.close(f.*);
@@ -340,7 +336,6 @@ fn recvRaw(out_buf: []u8, expect_fds: bool) ?usize {
                         closeFds();
                         for (0..count) |i| buf_fds[i] = cmsg.fds[i];
                         n_buf_fds = count;
-                        if (count == 1) dev_fd = cmsg.fds[0];
                     } else {
                         for (0..count) |i| _ = linux.close(cmsg.fds[i]);
                     }
@@ -374,10 +369,10 @@ pub fn ready(timeout_ms: i32) bool {
         model_id = r.model_id;
         const is_dmabuf = (r.reply_flags & reply_flag_dmabuf_io) != 0;
         if (is_dmabuf and n_buf_fds < buf_bytes.len) return fail();
-        if (!is_dmabuf and dev_fd < 0) return fail();
+        if (!is_dmabuf and n_buf_fds != 1) return fail();
         for (&maps, 0..) |*m, i| {
             if (r.buf_bytes[i] < buf_bytes[i]) return fail();
-            const fd = if (is_dmabuf) buf_fds[i] else dev_fd;
+            const fd = buf_fds[if (is_dmabuf) i else 0];
             const off: i64 = if (is_dmabuf) 0 else @intCast(r.buf_offsets[i]);
             const rc = linux.mmap(null, r.buf_bytes[i], .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, off);
             if (linux.errno(rc) != .SUCCESS) return fail();
@@ -397,10 +392,10 @@ pub fn ready(timeout_ms: i32) bool {
         const nr = recvRaw(std.mem.asBytes(&r1), true) orelse return fail();
         if (nr != @sizeOf(ReplyV1) or r1.magic != magic_v1 or r1.status != .ok) return fail();
         load_ns = r1.ns;
-        if (dev_fd < 0 or r1.n_bufs != buf_bytes.len) return fail();
+        if (n_buf_fds != 1 or r1.n_bufs != buf_bytes.len) return fail();
         for (&maps, 0..) |*m, i| {
             if (r1.bufs[i].bytes < buf_bytes[i]) return fail();
-            const rc = linux.mmap(null, r1.bufs[i].bytes, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, dev_fd, @intCast(r1.bufs[i].offset));
+            const rc = linux.mmap(null, r1.bufs[i].bytes, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, buf_fds[0], @intCast(r1.bufs[i].offset));
             if (linux.errno(rc) != .SUCCESS) return fail();
             m.* = @as([*]align(16384) u8, @ptrFromInt(rc))[0..r1.bufs[i].bytes];
         }

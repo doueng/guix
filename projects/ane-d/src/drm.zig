@@ -109,9 +109,10 @@ pub const Device = struct {
         return d.abi_minor >= 1;
     }
 
-    /// Tries it on a scratch BO, because the ABI minor does not tell: 1.1
-    /// drivers up to at least v0.5.15 export dma-bufs without an mmap op, and
-    /// a client handed such an fd can only fail.
+    /// Tries it on a scratch BO, because the ABI minor does not tell: upstream
+    /// 1.1 drivers up to at least v0.5.15 export dma-bufs without an mmap op
+    /// (our package patches it in), and a client handed such an fd can only
+    /// fail.
     fn probeDmabufIo(d: Device) bool {
         if (!d.hasAbi11()) return false;
         var bo = d.boInit(page) catch return false;

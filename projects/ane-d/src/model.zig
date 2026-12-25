@@ -176,7 +176,7 @@ const Allowlist = struct {
 pub const probe_dir = ".cache/ane-d";
 
 const MappedFile = struct {
-    bytes: []align(drm.page) const u8 = &.{},
+    bytes: []align(std.heap.page_size_min) const u8 = &.{},
     valid: bool = false,
 
     fn open(path: [*:0]const u8, allowed: Allowlist) ?MappedFile {
@@ -199,7 +199,7 @@ const MappedFile = struct {
         const end: usize = @intCast(st.size);
         const p = linux.mmap(null, end, .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0);
         if (linux.errno(p) != .SUCCESS) return null;
-        const ptr: [*]align(drm.page) const u8 = @ptrFromInt(p);
+        const ptr: [*]align(std.heap.page_size_min) const u8 = @ptrFromInt(p);
         return .{ .bytes = ptr[0..end], .valid = true };
     }
 

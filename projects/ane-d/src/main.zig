@@ -283,7 +283,7 @@ fn doRunV1(req: *const proto.Run, slot: ?*model.ModelSlot) proto.Status {
 }
 
 fn mapBufV1(b: proto.Buf) []align(drm.page) u8 {
-    const fd = if (client) |c| c.dev_fd else manager.dev.fd;
+    const fd = if (client) |c| c.buf_fds[0] else manager.dev.fd;
     const rc = linux.mmap(null, b.bytes, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, @intCast(b.offset));
     if (linux.errno(rc) != .SUCCESS) fail("mmap of a buffer failed", .{});
     const p: [*]align(drm.page) u8 = @ptrFromInt(rc);

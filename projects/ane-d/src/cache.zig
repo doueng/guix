@@ -32,7 +32,7 @@ comptime {
 }
 
 pub const MappedCache = struct {
-    bytes: []align(drm.page) const u8 = &.{},
+    bytes: []align(std.heap.page_size_min) const u8 = &.{},
     mat_offsets: [proto2.max_mats_per_model]u64 = @splat(0),
     n_mats: u32 = 0,
     valid: bool = false,
@@ -126,7 +126,7 @@ fn openExisting(path_z: [*:0]const u8, expected_hash: [16]u8, mats: []const prot
     if (linux.errno(end) != .SUCCESS or end < header_bytes) return null;
     const p = linux.mmap(null, end, .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0);
     if (linux.errno(p) != .SUCCESS) return null;
-    const ptr: [*]align(drm.page) const u8 = @ptrFromInt(p);
+    const ptr: [*]align(std.heap.page_size_min) const u8 = @ptrFromInt(p);
     const bytes = ptr[0..end];
 
     const hdr: *const Header = @ptrCast(@alignCast(bytes.ptr));
@@ -235,7 +235,7 @@ pub fn openOrBuild(
     if (linux.errno(linux.ftruncate(fd, @intCast(total))) != .SUCCESS) return null;
     const mp = linux.mmap(null, total, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, 0);
     if (linux.errno(mp) != .SUCCESS) return null;
-    const dst: [*]align(drm.page) u8 = @ptrFromInt(mp);
+    const dst: [*]align(std.heap.page_size_min) u8 = @ptrFromInt(mp);
     defer _ = linux.munmap(dst, total);
 
     var job: BuildJob = .{

@@ -1,5 +1,6 @@
 (define-module (engstrand packages omarchy-ane)
   #:use-module (engstrand asahi kernel)
+  #:use-module (engstrand packages assets)
   #:use-module (engstrand packages pins)
   #:use-module (gnu packages bootloaders)
   #:use-module (guix build-system copy)
@@ -24,7 +25,10 @@
           (commit omarchy-ane-commit)))
     (file-name (git-file-name "omarchy-ane" omarchy-ane-version))
     (sha256
-     (base32 (pin 'omarchy-ane 'hash)))))
+     (base32 (pin 'omarchy-ane 'hash)))
+    (patches
+     (list (package-asset
+            "modules/engstrand/packages/patches/omarchy-ane-dmabuf-mmap.patch")))))
 
 (define (omarchy-ane-module linux)
   "ane.ko, the M1-family ANE driver, built for LINUX."
