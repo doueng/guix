@@ -244,6 +244,11 @@ zig_binary(
     main = "tools/guard.zig",
 )
 
+filegroup(
+    name = "src_files",
+    srcs = glob(["src/**/*.zig"]),
+)
+
 zig_test(
     name = "virke_guard_test",
     main = "tools/guard.zig",

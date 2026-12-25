@@ -1,4 +1,7 @@
-load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_test")
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_configure_test", "zig_test")
+load("//tools/lint:defs.bzl", "virke_guard_test")
 load("//tools/malm:defs.bzl", "malm_zig_module")
 
 package(default_visibility = ["//visibility:public"])
@@ -8,8 +11,42 @@ malm_zig_module(
     src = "src/governor_core.malm",
     expect_manifest = "specs/malm/governor_core.edn",
     import_name = "governor_core_malm",
+    quint = True,
     rt = "",
     verify_args = [],
+)
+
+write_file(
+    name = "governor_core_pbt_sh",
+    out = "governor_core_pbt.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        'malm="$1"',
+        'src="$2"',
+        'fns=$(awk \'/^\\(defn /{for (i = 2; i <= NF; i++) if ($i !~ /^\\^/) { n = $i; break }} /:reach \\[/{print n}\' "$src")',
+        'for fn in $fns; do',
+        '  res=$("$malm" pbt "$src" --only "$fn")',
+        '  echo "$res"',
+        '  printf "%s\\n" "$res" | grep -q \'^PASS .*reach \\([0-9]*\\)/\\1[,)]\' || { echo "FAIL: malm pbt $fn missed :reach"; exit 1; }',
+        '  if printf "%s\\n" "$res" | grep -qv \'^PASS \'; then echo "FAIL: malm pbt $fn failed"; exit 1; fi',
+        "done",
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "governor_core_pbt_test",
+    srcs = [":governor_core_pbt_sh"],
+    args = [
+        "$(location //tools/toolchains:malm)",
+        "$(location src/governor_core.malm)",
+    ],
+    data = [
+        "src/governor_core.malm",
+        "//tools/toolchains:malm",
+    ],
+    tags = ["malm", "pbt"],
 )
 
 ANE_SRCS = glob(
@@ -35,10 +72,67 @@ zig_binary(
     deps = ANE_DEPS,
 )
 
+zig_configure_binary(
+    name = "ane_d_release",
+    actual = ":ane_d",
+    mode = "release_safe",
+    tags = ["manual"],
+)
+
 zig_test(
     name = "ane_d_test",
     main = "src/main.zig",
     srcs = ANE_SRCS,
     extra_srcs = ANE_TEMPLATES,
     deps = ANE_DEPS,
+)
+
+zig_configure_test(
+    name = "ane_d_test_release_safe",
+    actual = ":ane_d_test",
+    mode = "release_safe",
+    tags = ["slow"],
+)
+
+virke_guard_test(
+    srcs = ANE_SRCS + ["src/main.zig"],
+)
+
+write_file(
+    name = "ane_d_hw_e2e_sh",
+    out = "ane_d_hw_e2e.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        'bin="$PWD/$1"',
+        '[ -e /dev/accel/accel0 ] || { echo "SKIPPED: no /dev/accel/accel0"; exit 0; }',
+        '"$bin" probe',
+        'dir=$(mktemp -d)',
+        'export ANE_ALLOW_DIR="$dir"',
+        'pids=""',
+        'cleanup() { for p in $pids; do kill "$p" 2>/dev/null || true; done; rm -rf "$dir"; }',
+        "trap cleanup EXIT",
+        'serve() { name=$1; shift; "$bin" serve --socket "$dir/$name.sock" --idle-s 2 --cache-dir "$dir/cache-$name" "$@" 2>"$dir/$name.log" & pids="$pids $!"; i=0; while [ $i -lt 50 ]; do [ -S "$dir/$name.sock" ] && break; sleep 0.1; i=$((i+1)); done; }',
+        "serve adaptive",
+        "serve stream --resident-cap-mb 0",
+        'sock="$dir/adaptive.sock"',
+        '"$bin" probe --socket "$sock" --v2',
+        '"$bin" probe --socket "$sock" --adaptive',
+        '"$bin" probe --socket "$dir/stream.sock" --slab',
+        '"$bin" probe --socket "$sock" --preempt',
+        '"$bin" probe --socket "$sock" --keep',
+        '"$bin" status --socket "$sock" | grep -q "^resident: 4 matrices" || { echo "FAIL: not resident"; "$bin" status --socket "$sock"; exit 1; }',
+        "sleep 3",
+        '"$bin" status --socket "$sock" | grep -q "^no model" || { echo "FAIL: not unloaded"; cat "$dir/adaptive.log"; exit 1; }',
+        'grep -q "unloaded after 2 s idle" "$dir/adaptive.log" || { echo "FAIL: no idle unload log"; cat "$dir/adaptive.log"; exit 1; }',
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "ane_d_hw_e2e_test",
+    srcs = [":ane_d_hw_e2e_sh"],
+    args = ["$(location :ane_d_release)"],
+    data = [":ane_d_release"],
+    tags = ["apple-m1", "e2e", "exclusive", "local", "manual"],
 )

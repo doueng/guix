@@ -1,6 +1,12 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//tools/lint:defs.bzl", "snabb_only_test")
 load("//tools/snabb:defs.bzl", "snabb_library", "snabb_test")
 
 package(default_visibility = ["//visibility:public"])
+
+snabb_only_test()
 
 snabb_library(
     name = "socratic_lib",
@@ -50,4 +56,50 @@ snabb_test(
     env = SOCRATIC_ENV,
     expr = "(require 'clojure.test 'socratic.guide-test) (let [r (clojure.test/run-tests 'socratic.guide-test)] (shutdown-agents) (System/exit (if (zero? (+ (:fail r) (:error r))) 0 1)))",
     tags = ["slow", "host-audit"],
+)
+
+write_file(
+    name = "js_fsrs_sh",
+    out = "js_fsrs.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        'dir=$(dirname "$(readlink -f projects/socratic/bb.edn)")',
+        'cd "$dir"',
+        'export PATH="$HOME/.guix-home/profile/bin:$HOME/.guix-profile/bin:$PATH"',
+        '[ -d node_modules/ts-fsrs ] || npm install --no-audit --no-fund --omit=optional',
+        "exec node --test test/js/*.test.mjs",
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "js_fsrs_test",
+    srcs = [":js_fsrs_sh"],
+    data = glob(["bb.edn", "package*.json", "test/js/**/*", "src/**/*"], allow_empty = True),
+    env_inherit = ["HOME"],
+    tags = ["local", "manual"],
+)
+
+write_file(
+    name = "e2e_sh",
+    out = "e2e.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        'dir=$(dirname "$(readlink -f projects/socratic/bb.edn)")',
+        'cd "$dir"',
+        'export PATH="$HOME/.guix-home/profile/bin:$HOME/.guix-profile/bin:$HOME/.config/guix/current/bin:$PATH"',
+        '"{snabb}" build'.format(snabb = GUIX_PATHS["snabb"]),
+        'exec "{snabb}" e2e'.format(snabb = GUIX_PATHS["snabb"]),
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "e2e_test",
+    srcs = [":e2e_sh"],
+    data = ["bb.edn"],
+    env_inherit = ["HOME", "XDG_RUNTIME_DIR"],
+    tags = ["e2e", "local", "manual", "slow"],
 )

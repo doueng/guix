@@ -1,5 +1,7 @@
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
-load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_library", "zig_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_library", "zig_test")
+load("//tools/lint:defs.bzl", "virke_guard_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -47,4 +49,109 @@ zig_test(
         "//projects/virke:sys",
         "@rules_zig//zig/lib:libc",
     ],
+)
+
+zig_configure_binary(
+    name = "eko_release_fast",
+    actual = ":eko",
+    mode = "release_fast",
+    tags = ["manual"],
+)
+
+virke_guard_test(
+    srcs = EKO_SRCS + ["src/main.zig"],
+)
+
+write_file(
+    name = "eko_perf_sh",
+    out = "eko_perf.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        'bin="$PWD/$1"',
+        "cd projects/eko",
+        'model="${EKO_MODEL:-$HOME/.local/share/eko/parakeet-unified-en-0.6b-Q8_0.gguf}"',
+        '[ -f "$model" ] || { echo "no model at $model"; exit 1; }',
+        "status=0",
+        'while read -r name budget_ms; do',
+        '  [ -z "$name" ] || [ "${name#\\#}" != "$name" ] && continue',
+        '  best=$(for _ in 1 2 3 4 5; do EKO_MODEL="$model" "$bin" transcribe "test/samples/$name.wav" 2>&1 >/dev/null | sed -n \'s/.*total \\([0-9]*\\)ms/\\1/p\'; done | sort -n | head -1)',
+        '  if [ "$best" -le "$budget_ms" ]; then echo "ok: $name ${best}ms (budget ${budget_ms}ms)"; else echo "OVER: $name ${best}ms (budget ${budget_ms}ms)"; status=1; fi',
+        "done < bench/budgets",
+        "exit $status",
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "eko_perf_test",
+    srcs = [":eko_perf_sh"],
+    args = ["$(location :eko_release_fast)"],
+    data = [":eko_release_fast", "bench/budgets"] + glob(["test/samples/*.wav"]),
+    env_inherit = ["HOME", "EKO_MODEL"],
+    tags = ["apple-m1", "exclusive", "local", "perf"],
+)
+
+write_file(
+    name = "eko_golden_e2e_sh",
+    out = "eko_golden_e2e.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        'bin="$PWD/$1"',
+        'ane_d="$PWD/$2"',
+        "cd projects/eko",
+        'model="${EKO_MODEL:-$HOME/.local/share/eko/parakeet-unified-en-0.6b-Q8_0.gguf}"',
+        '[ -f "$model" ] || { echo "SKIPPED: no model at $model"; exit 0; }',
+        'for wav in test/samples/*.wav; do',
+        '  name=$(basename "$wav" .wav)',
+        '  got=$(EKO_ANE=0 EKO_MODEL="$model" "$bin" transcribe "$wav" 2>/dev/null)',
+        '  want=$(cat "test/golden/$name.txt")',
+        '  [ "$got" = "$want" ] || { printf "FAIL %s\\n  got:  %s\\n  want: %s\\n" "$name" "$got" "$want"; exit 1; }',
+        "done",
+        'if [ -e /dev/accel/accel0 ]; then',
+        '  for mode in default stream; do',
+        '    adir=$(mktemp -d)',
+        '    export ANE_D_SOCKET="$adir/ane-d.sock"',
+        '    residency=""',
+        '    [ "$mode" = stream ] && residency="--resident-cap-mb 0"',
+        '    ANE_ALLOW_DIR=$(dirname "$(realpath "$model")") "$ane_d" serve --socket "$ANE_D_SOCKET" --idle-s 60 --cache-dir "$adir/cache" $residency 2>"$adir/log" &',
+        '    ane_pid=$!',
+        '    i=0; while [ $i -lt 50 ]; do [ -S "$ANE_D_SOCKET" ] && break; sleep 0.1; i=$((i+1)); done',
+        '    for wav in test/samples/*.wav; do',
+        '      name=$(basename "$wav" .wav)',
+        '      got=$(EKO_MODEL="$model" "$bin" transcribe "$wav" 2>"$adir/err")',
+        '      want=$(cat "test/golden/$name.txt")',
+        '      grep -q ", ane)" "$adir/err" || { echo "FAIL $name: did not run on ANE"; cat "$adir/err" "$adir/log"; kill "$ane_pid" 2>/dev/null || true; exit 1; }',
+        '      [ "$got" = "$want" ] || { echo "FAIL $name (ANE)"; kill "$ane_pid" 2>/dev/null || true; exit 1; }',
+        '    done',
+        '    st=$("$ane_d" status --socket "$ANE_D_SOCKET")',
+        '    pinned_mb=$(printf "%s\\n" "$st" | sed -n \'s/^resident: [^,]*, [^,]*, \\([0-9]*\\) MiB.*/\\1/p\' | head -1)',
+        '    if [ "$mode" = stream ] && { [ -z "$pinned_mb" ] || [ "$pinned_mb" -gt 150 ]; }; then echo "FAIL: pinned ${pinned_mb:-unknown} MiB > 150"; kill "$ane_pid" 2>/dev/null || true; exit 1; fi',
+        '    ANE_DISABLE=1 EKO_MODEL="$model" "$bin" transcribe test/samples/jfk.wav >/dev/null 2>"$adir/err_off"',
+        '    grep -q ", cpu)" "$adir/err_off" || { echo "FAIL: ANE_DISABLE=1"; kill "$ane_pid" 2>/dev/null || true; exit 1; }',
+        '    kill "$ane_pid" 2>/dev/null || true; wait "$ane_pid" 2>/dev/null || true; rm -rf "$adir"',
+        '  done',
+        '  unset ANE_D_SOCKET',
+        "fi",
+        'EKO_MODEL="$model" test/dictation.sh "$bin"',
+        'EKO_MODEL="$model" test/hud.sh "$bin"',
+        'EKO_MODEL="$model" test/voice.sh "$bin"',
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "eko_e2e_test",
+    srcs = [":eko_golden_e2e_sh"],
+    args = [
+        "$(location :eko_release_fast)",
+        "$(location //projects/ane-d:ane_d_release)",
+    ],
+    data = [
+        ":eko_release_fast",
+        "//projects/ane-d:ane_d_release",
+    ] + glob(["test/**/*"]),
+    env_inherit = ["HOME", "EKO_MODEL", "XDG_RUNTIME_DIR"],
+    tags = ["apple-m1", "e2e", "exclusive", "local", "manual"],
 )

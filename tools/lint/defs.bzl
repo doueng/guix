@@ -60,10 +60,9 @@ def snabb_only_test(name = "snabb_only_test", srcs = None, tags = None, size = "
         tags = tags if tags != None else ["lint"],
     )
 
-def virke_guard_test(name = "virke_guard_test", srcs = None, dirs = None, tags = None, size = "small"):
-    """Run virke-guard over Zig source directories (replaces build.zig virke.guard step)."""
-    pkg = native.package_name()
-    target_dirs = dirs if dirs != None else ["src"]
+def virke_guard_test(name = "virke_guard_test", srcs = None, allow_paths = None, tags = None, size = "small"):
+    """Run virke-guard over a Zig project root (replaces build.zig virke.guard step)."""
+    pkg = native.package_name() or "."
     script_name = name + "_sh"
     write_file(
         name = script_name,
@@ -77,14 +76,21 @@ def virke_guard_test(name = "virke_guard_test", srcs = None, dirs = None, tags =
         ],
         is_executable = True,
     )
+    args = [
+        "$(location //projects/virke:virke_guard)",
+        pkg,
+        "projects/virke/src",
+    ]
+    for p in (allow_paths or []):
+        args.extend(["--allow-path", p])
     sh_test(
         name = name,
         srcs = [":" + script_name],
-        args = ["$(location //projects/virke:virke_guard)"] + [
-            "{}/{}".format(pkg, d) if pkg else d
-            for d in target_dirs
-        ],
-        data = ["//projects/virke:virke_guard"] + (srcs if srcs != None else []),
+        args = args,
+        data = [
+            "//projects/virke:virke_guard",
+            "//projects/virke:src_files",
+        ] + (srcs if srcs != None else []),
         size = size,
         tags = tags if tags != None else ["lint"],
     )

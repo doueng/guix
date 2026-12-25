@@ -11,7 +11,7 @@ write_file(
         "#!/bin/sh",
         "set -eu",
         "cd projects/moonshine-mini",
-        'for script in check.sh bin/moonshine-mini; do bash -n "$script"; done',
+        'bash -n bin/moonshine-mini',
         'for script in tests/fake-recorder tests/fake-typer; do sh -n "$script"; done',
         '"{py}" -m py_compile src/moonshine_mini/*.py tests/*.py colab/build_notebook.py'.format(py = GUIX_PATHS["python3"]),
         '"{py}" colab/build_notebook.py --check'.format(py = GUIX_PATHS["python3"]),
@@ -23,7 +23,6 @@ sh_test(
     name = "syntax_and_notebook_test",
     srcs = [":syntax_check_sh"],
     data = glob([
-        "check.sh",
         "bin/*",
         "src/**/*.py",
         "tests/**/*",
@@ -51,4 +50,64 @@ sh_test(
     srcs = [":boundary_sh"],
     data = glob(["src/**/*.py"]) + ["tests/boundary.py"],
     tags = ["python"],
+)
+
+write_file(
+    name = "ruff_and_properties_sh",
+    out = "ruff_and_properties.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        'dir=$(dirname "$(readlink -f projects/moonshine-mini/manifest.scm)")',
+        'cd "$dir"',
+        'export PATH="$HOME/.config/guix/current/bin:$HOME/.guix-home/profile/bin:$PATH"',
+        """exec guix shell -m manifest.scm -- bash -euo pipefail -c '
+export PYTHONPATH="$PWD/src" PYTHONDONTWRITEBYTECODE=1 RUFF_NO_CACHE=true
+python3 -c "import sys, hypothesis, numpy, onnx, onnxruntime; bad=[m.__name__ for m in (hypothesis,numpy,onnx,onnxruntime) if \\"/gnu/store/\\" not in m.__file__]; sys.exit(f\\"not from Guix: {bad}\\" if bad else 0)"
+ruff check .
+ruff format --check .
+python3 tests/properties.py
+'""",
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "ruff_and_properties_test",
+    srcs = [":ruff_and_properties_sh"],
+    data = glob([
+        "manifest.scm",
+        "src/**/*.py",
+        "tests/**/*",
+        "colab/**/*",
+    ]),
+    env_inherit = ["HOME"],
+    tags = ["python", "local", "manual"],
+)
+
+write_file(
+    name = "published_model_sh",
+    out = "published_model.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        'dir=$(dirname "$(readlink -f projects/moonshine-mini/manifest.scm)")',
+        'cd "$dir"',
+        'export PATH="$HOME/.config/guix/current/bin:$HOME/.guix-home/profile/bin:$PATH"',
+        'export PYTHONPATH="$PWD/src" PYTHONDONTWRITEBYTECODE=1',
+        'exec guix shell -m manifest.scm -- python3 tests/published.py',
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "published_model_test",
+    srcs = [":published_model_sh"],
+    data = glob([
+        "manifest.scm",
+        "src/**/*.py",
+        "tests/**/*",
+    ]),
+    env_inherit = ["HOME", "XDG_DATA_HOME"],
+    tags = ["python", "e2e", "local", "manual"],
 )

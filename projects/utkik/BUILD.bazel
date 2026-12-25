@@ -1,6 +1,7 @@
 load("@guix_tools//:paths.bzl", "GUIX_PATHS")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_test")
-load("//tools/malm:defs.bzl", "malm_zig_module")
+load("//tools/lint:defs.bzl", "snabb_only_test")
+load("//tools/malm:defs.bzl", "malm_run_test", "malm_zig_module")
 load("//tools/snabb:defs.bzl", "snabb_library", "snabb_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -11,6 +12,15 @@ malm_zig_module(
     expect_manifest = "specs/malm/utkik_core.edn",
     verify_args = [],
 )
+
+malm_run_test(
+    name = "utkik_core_malm_run_test",
+    src = "malm/utkik_core.malm",
+    expected = "0",
+    tags = ["malm"],
+)
+
+snabb_only_test()
 
 zig_binary(
     name = "utkik_core",

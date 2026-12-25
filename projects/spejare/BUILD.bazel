@@ -2,10 +2,13 @@ load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@guix_tools//:paths.bzl", "GUIX_PATHS")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_zig//zig:defs.bzl", "zig_binary")
+load("//tools/lint:defs.bzl", "snabb_only_test")
 load("//tools/malm:defs.bzl", "malm_zig_module")
 load("//tools/snabb:defs.bzl", "snabb_library", "snabb_test")
 
 package(default_visibility = ["//visibility:public"])
+
+snabb_only_test()
 
 malm_zig_module(
     name = "spejare_gate_malm",
