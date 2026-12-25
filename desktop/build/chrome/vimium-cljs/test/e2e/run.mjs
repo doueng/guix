@@ -133,6 +133,41 @@ test('i hints the inputs in view when there are several; the hint focuses that o
   await keys('<esc>', 200);
 });
 
+function editorPages(seed, n) {
+  let s = seed >>> 0;
+  const rnd = (k) => { s = (s + 0x6d2b79f5) >>> 0; let t = Math.imul(s ^ (s >>> 15), s | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) % k; };
+  const kids = (depth) => Array.from({ length: rnd(4) }, () => [['p', 'div', 'span', 'b'][rnd(4)], ['', 'x', 'some words'][rnd(3)], depth ? kids(depth - 1) : []]);
+  return Array.from({ length: n }, () => Array.from({ length: rnd(2) ? 1 : 1 + rnd(5) }, (_, i) =>
+    ({ id: 'e' + i, kind: ['input', 'area', 'rich', 'rich', 'bare'][rnd(5)], shadow: rnd(3) === 0, kids: kids(rnd(3)) })));
+}
+
+test('i counts an editor as one input whatever it holds: a lone one gets the focus, several get one hint each', { skip, timeout: 120000 }, async () => {
+  await open('/editors.html', 0);
+  const seed = Number(process.env.E2E_SEED || Date.now() % 1e9);
+  const state = () => evaluate(b.cdp, page, 'window.__editors()');
+  const settle = async (pred) => { let x; for (let i = 0; i < 40; i++) { x = await state(); if (pred(x)) break; await sleep(50); } return x; };
+  const gemini = [{ id: 'e0', kind: 'rich', shadow: false, kids: [['p', '', []]] }];
+  const two = [gemini[0], { id: 'e1', kind: 'bare', shadow: true, kids: [['p', 'x', [['b', 'x', []]]]] }];
+  for (const fields of [gemini, two, ...editorPages(seed, 24)]) {
+    const why = `E2E_SEED=${seed} ${JSON.stringify(fields)}`;
+    await evaluate(b.cdp, page, `window.__build(${JSON.stringify(fields)})`);
+    await keys('i', 0);
+    let x = await settle((x) => x.mode !== 'normal');
+    if (fields.length === 1) {
+      assert.deepEqual([x.mode, x.active, x.hinted], ['focus-input', 'e0', []], why);
+      await keys('hej', 0);
+      x = await settle((x) => x.text.e0.includes('hej'));
+      assert.ok(x.text.e0.includes('hej'), `typing goes to it: ${x.text.e0} ${why}`);
+    } else {
+      assert.equal(x.mode, 'hints', why);
+      assert.deepEqual(x.hinted.sort(), fields.map((f) => f.id), why);
+    }
+    await keys('<esc>', 0);
+    x = await settle((x) => x.mode === 'normal' && !x.active);
+    assert.deepEqual([x.mode, x.active, x.hinted], ['normal', null, []], 'Escape leaves: ' + why);
+  }
+});
+
 test('i focuses the only input at once, without hints', T, async () => {
   await open('/frame.html', 0);
   await keys('iabc', 400);

@@ -121,11 +121,16 @@
                   [el r])))
             out)))))
 
+;; isContentEditable is inherited: the <p> in Gemini's Quill editor is not an input of its own.
+(defn- inside-editor? [^js el]
+  (boolean (and (not (#{"input" "textarea"} (tag el)))
+                (some-> ^js (.-parentElement el) .-isContentEditable))))
+
 (defn text-inputs []
   (let [out (array)]
     (when-let [body (.-body js/document)]
       (walk-elements body (fn [^js el]
-                            (when (and (editable? el) (not= "select" (tag el)))
+                            (when (and (editable? el) (not= "select" (tag el)) (not (inside-editor? el)))
                               (when-let [r (in-viewport-rect el)]
                                 (.push out [el r]))))))
     (vec out)))

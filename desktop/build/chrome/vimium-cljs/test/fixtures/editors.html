@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="vimium-cljs-test" content="1">
+<title>vimium-cljs editors fixture</title>
+<style>body { font: 14px/1.4 sans-serif; } .box { display: block; min-height: 20px; width: 400px; margin: 6px; border: 1px solid #ccc; } p { margin: 0; }</style>
+<script src="/probe.js"></script>
+</head>
+<body><main id="main"></main>
+<script>
+const nest = (kids) => kids.map(([tag, text, sub]) => `<${tag}>${text}${nest(sub)}${text || sub.length ? '' : '<br>'}</${tag}>`).join('');
+const markup = ({ kind, id, kids }) => ({
+  input: `<input class="box" id="${id}">`,
+  area: `<textarea class="box" id="${id}"></textarea>`,
+  rich: `<div class="box" id="${id}" role="textbox" contenteditable="true">${nest(kids)}</div>`,
+  bare: `<div class="box" id="${id}" contenteditable>${nest(kids)}</div>`,
+})[kind];
+window.__build = (fields) => {
+  document.activeElement?.blur();
+  const main = document.getElementById('main');
+  main.replaceChildren();
+  for (const f of fields) {
+    const wrap = document.createElement(f.shadow ? 'rich-textarea' : 'div');
+    main.append(wrap);
+    const root = f.shadow ? wrap.attachShadow({ mode: 'open' }) : wrap;
+    root.innerHTML = (f.shadow ? '<style>.box { display: block; min-height: 20px; width: 400px; margin: 6px; border: 1px solid #ccc; } p { margin: 0; }</style>' : '') + markup(f);
+  }
+};
+window.__editors = () => {
+  const hinted = [], text = {};
+  const walk = (root) => { for (const el of root.querySelectorAll('*')) {
+    if (el.hasAttribute('data-vimium-cljs-hint')) hinted.push(el.id || `${el.tagName} in ${el.closest('[id]')?.id}`);
+    if (el.classList.contains('box')) text[el.id] = el.value ?? el.textContent;
+    if (el.shadowRoot) walk(el.shadowRoot); } };
+  walk(document.getElementById('main'));
+  let a = document.activeElement;
+  while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
+  return { mode: document.documentElement.dataset.vimiumCljsMode || 'normal', active: a?.id || null, hinted, text };
+};
+</script>
+</body></html>
