@@ -1,0 +1,20 @@
+# Declarative Cloudflare Worker + R2 binding for private Guix substitutes.
+# Strictly read-only (GET/HEAD) with a constant-time secret path prefix:
+#   https://<worker-or-custom-domain>/<SUBSTITUTE_SECRET>/<key>
+#
+# First-time setup (never commit credentials or SUBSTITUTE_SECRET):
+#   wrangler r2 bucket create guix-substitutes
+#   wrangler r2 bucket create bazel-remote-cache
+#   wrangler r2 bucket lifecycle add guix-substitutes expire-45d --expire-days 45
+#   wrangler r2 bucket lifecycle add bazel-remote-cache expire-30d --expire-days 30
+#   openssl rand -hex 32 | wrangler secret put SUBSTITUTE_SECRET
+#   wrangler deploy
+
+name = "guix-substitutes"
+main = "src/index.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[[r2_buckets]]
+binding = "GUIX_SUBSTITUTES"
+bucket_name = "guix-substitutes"
