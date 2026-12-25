@@ -1,7 +1,10 @@
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@guix_tools//:paths.bzl", "GUIX_PATHS")
 load("@llvm//rules/experimental:llvm_fdo_binary.bzl", "llvm_fdo_binary")
 load("@llvm//rules/experimental:llvm_workload.bzl", "llvm_workload")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_library", "zig_test")
+load("//tools/lint:defs.bzl", "snabb_only_test", "virke_guard_test")
 load("//tools/quint:defs.bzl", "quint_library", "quint_test")
 load("//tools/snabb:defs.bzl", "snabb_image_binary", "snabb_test")
 
@@ -35,6 +38,22 @@ write_file(
         "pub const sim: bool = true;",
         "pub const gc_stress: bool = false;",
     ],
+)
+
+write_file(
+    name = "build_options_gc_stress_zig",
+    out = "build_options_gc_stress.zig",
+    content = [
+        "pub const sqlite: bool = true;",
+        "pub const sim: bool = false;",
+        "pub const gc_stress: bool = true;",
+    ],
+)
+
+zig_library(
+    name = "build_options_gc_stress",
+    import_name = "build_options",
+    main = ":build_options_gc_stress_zig",
 )
 
 zig_library(
@@ -339,4 +358,155 @@ quint_test(
     mode = "test",
     max_samples = 50,
     tags = ["quint"],
+)
+
+snabb_only_test()
+
+virke_guard_test(
+    allow_paths = ["deps/virke"],
+    srcs = SNABB_RUNTIME_ZIG + ["runtime/main.zig", "runtime/regex_engine.zig"],
+)
+
+write_file(
+    name = "libc_exports_sh",
+    out = "libc_exports.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        "cd projects/snabb",
+        'libc_s=$("{zig}" env | sed -n \'s/^ *\\.lib_dir = "\\(.*\\)",$/\\1/p\')/libc/musl/libc.S'.format(zig = GUIX_PATHS["zig"]),
+        '"{snabb}" test/libc_exports.bb "$libc_s" runtime bench'.format(snabb = GUIX_PATHS["snabb"]),
+        '"{snabb}" test/libc_exports.bb "$libc_s" test/libc_exports/good'.format(snabb = GUIX_PATHS["snabb"]),
+        'if "{snabb}" test/libc_exports.bb "$libc_s" test/libc_exports/bad >/dev/null 2>&1; then'.format(snabb = GUIX_PATHS["snabb"]),
+        '  echo "FAIL: libc_exports passed test/libc_exports/bad" >&2; exit 1',
+        "fi",
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "libc_exports_test",
+    size = "small",
+    srcs = [":libc_exports_sh"],
+    data = glob([
+        "test/libc_exports.bb",
+        "test/libc_exports/**/*",
+        "runtime/**/*",
+        "bench/**/*",
+    ], allow_empty = True),
+)
+
+zig_binary(
+    name = "snabb_gc_stress_raw",
+    main = "runtime/main.zig",
+    srcs = SNABB_RUNTIME_ZIG,
+    extra_srcs = SNABB_RUNTIME_EXTRA,
+    tags = ["manual"],
+    zigopts = ["-fno-stack-check"],
+    deps = [
+        ":build_options_gc_stress",
+        ":regex_engine",
+        "//projects/virke:facts",
+        "//projects/virke:sim",
+        "//projects/virke:sys",
+        "//projects/virke:trace",
+        "//tools/sqlite:sqlite3",
+        "@rules_zig//zig/lib:libc",
+    ],
+)
+
+snabb_image_binary(
+    name = "snabb_gc_stress",
+    raw_binary = ":snabb_gc_stress_raw",
+    tags = ["manual"],
+)
+
+# Standalone runtime tests migrated from test/runtimes.sh
+[
+    snabb_test(
+        name = name,
+        main = main,
+        snabb = ":snabb",
+        args = args,
+        data = data,
+        env = env,
+        tags = tags,
+    )
+    for name, main, args, data, env, tags in [
+        ("leaks_test", "test/runtime/leaks.clj", [], [], {"FBB_GC_BUDGET_KB": "4096"}, []),
+        ("uring_test", "test/runtime/uring.clj", [], [], {}, []),
+        ("uring_no_uring_test", "test/runtime/uring.clj", [], [], {"FBB_NO_URING": "1"}, []),
+        ("pty_test", "test/runtime/pty.clj", [], [], {}, []),
+        ("pty_no_uring_test", "test/runtime/pty.clj", [], [], {"FBB_NO_URING": "1"}, []),
+        ("tasks_order_test", "test/runtime/tasks_order.clj", ["$(rootpath :snabb)"], [":snabb"], {}, []),
+        ("array_map_order_test", "test/runtime/array_map_order.clj", [], [], {}, []),
+        ("mkdirs_race_test", "test/runtime/mkdirs_race.clj", ["$(rootpath :snabb)"], [":snabb"], {}, []),
+        ("flat_test", "test/runtime/flat.clj", [], [], {}, []),
+        ("flat_gc_test", "test/runtime/flat.clj", [], [], {"FBB_GC_BUDGET_KB": "256"}, []),
+        ("gc_stress_test", "test/runtime/gc_stress.clj", [], [], {"FBB_GC_STRESS": "1"}, ["slow"]),
+        ("gc_stress_verify_test", "test/runtime/gc_stress.clj", [], [], {"FBB_GC_VERIFY": "1", "FBB_GC_STRESS": "1"}, ["slow"]),
+        ("vm_jit_gc_props_test", "test/runtime/vm_jit_gc_props.clj", ["$(rootpath :snabb)"], [":snabb"], {}, ["slow"]),
+        ("gc_roots_props_test", "test/runtime/gc_roots_props.clj", ["$(rootpath :snabb_gc_stress)", "$(rootpath :facts_daemon)"], [":snabb_gc_stress", ":facts_daemon"], {}, ["slow"]),
+    ]
+]
+
+# Full differential + memcap + hermetic internet suite (replaces test/hermetic/run.sh test/runtimes.sh)
+write_file(
+    name = "runtimes_e2e_sh",
+    out = "runtimes_e2e.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        'snabb_bin="$PWD/$1"; facts_bin="$PWD/$2"; gc_bin="$PWD/$3"',
+        'dir=$(dirname "$(readlink -f projects/snabb/bb.edn)")',
+        'cd "$dir"',
+        "mkdir -p build",
+        'ln -sf "$snabb_bin" build/snabb',
+        'ln -sf "$facts_bin" build/facts-daemon',
+        'ln -sf "$gc_bin" build/snabb-gc-stress',
+        'export PATH="$HOME/.guix-home/profile/bin:$HOME/.guix-profile/bin:$PATH"',
+        "exec test/hermetic/run.sh test/runtimes.sh",
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "runtimes_e2e_test",
+    srcs = [":runtimes_e2e_sh"],
+    args = [
+        "$(location :snabb_release)",
+        "$(location :facts_daemon)",
+        "$(location :snabb_gc_stress)",
+    ],
+    data = [
+        "bb.edn",
+        ":facts_daemon",
+        ":snabb_gc_stress",
+        ":snabb_release",
+    ],
+    env_inherit = ["HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "SNABB_LOCAL", "SNABB_ORACLE"],
+    tags = ["e2e", "local", "manual", "slow"],
+)
+
+write_file(
+    name = "snabb_perf_sh",
+    out = "snabb_perf.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        'dir=$(dirname "$(readlink -f projects/snabb/bb.edn)")',
+        'cd "$dir"',
+        'export PATH="$HOME/.guix-home/profile/bin:$HOME/.config/guix/current/bin:$PATH"',
+        '"{snabb}" bench check'.format(snabb = GUIX_PATHS["snabb"]),
+        'exec "{zig}" build perf'.format(zig = GUIX_PATHS["zig"]),
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "snabb_perf_test",
+    srcs = [":snabb_perf_sh"],
+    data = ["bb.edn"],
+    env_inherit = ["HOME"],
+    tags = ["exclusive", "local", "perf"],
 )

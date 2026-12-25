@@ -4948,7 +4948,7 @@ const PhTty = struct {
         var n: usize = 0;
         while (n < len) {
             var pfd = [_]std.os.linux.pollfd{.{ .fd = self.fd, .events = std.os.linux.POLL.IN, .revents = 0 }};
-            _ = std.os.linux.poll(&pfd, 1, 5000);
+            _ = std.os.linux.poll(&pfd, 1, -1);
             const rc: isize = @bitCast(std.os.linux.read(self.fd, out[n..].ptr, out.len - n));
             if (rc <= 0) break;
             n += @intCast(rc);

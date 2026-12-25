@@ -193,7 +193,11 @@ pub fn main(init: std.process.Init) !void {
         defer src.close(io);
         var it = src.iterate();
         while (try it.next(io)) |e| {
-            if (e.kind != .file or !std.mem.endsWith(u8, e.name, ".zig")) continue;
+            if ((e.kind != .file and e.kind != .sym_link) or !std.mem.endsWith(u8, e.name, ".zig")) continue;
+            if (e.kind == .sym_link) {
+                const st = src.statFile(io, e.name, .{}) catch continue;
+                if (st.kind != .file) continue;
+            }
             const name = try gpa.dupe(u8, e.name);
             const text = try src.readFileAlloc(io, name, gpa, .limited(1 << 24));
             try modules.append(gpa, try loadModule(gpa, name, text));
@@ -206,10 +210,14 @@ pub fn main(init: std.process.Init) !void {
     defer walker.deinit();
     var files: usize = 0;
     while (try walker.next(io)) |e| {
-        if (e.kind != .file or skippedDir(e.path)) continue;
+        if ((e.kind != .file and e.kind != .sym_link) or skippedDir(e.path)) continue;
         const is_zig = std.mem.endsWith(u8, e.basename, ".zig");
         const is_zon = std.mem.eql(u8, e.basename, "build.zig.zon");
         if (!is_zig and !is_zon) continue;
+        if (e.kind == .sym_link) {
+            const st = e.dir.statFile(io, e.basename, .{}) catch continue;
+            if (st.kind != .file) continue;
+        }
         const path = try gpa.dupe(u8, e.path);
         const text = try e.dir.readFileAlloc(io, e.basename, gpa, .limited(1 << 26));
         files += 1;

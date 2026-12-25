@@ -1,4 +1,8 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_test")
+load("//tools/lint:defs.bzl", "pattern_lint_test", "snabb_only_test", "virke_guard_test")
 load("//tools/malm:defs.bzl", "malm_zig_module")
 
 package(default_visibility = ["//visibility:public"])
@@ -6,7 +10,7 @@ package(default_visibility = ["//visibility:public"])
 malm_zig_module(
     name = "limits",
     src = "src/limits.malm",
-    verify = False,
+    verify = True,
 )
 
 MALM_MODULES = [
@@ -67,4 +71,101 @@ zig_test(
         "src/main.zig",
     ],
     deps = KAJ_DEPS,
+)
+
+snabb_only_test()
+
+virke_guard_test(
+    allow_paths = ["deps/virke"],
+    srcs = KAJ_COMMON_SRCS + [
+        "src/ghostty_vt_tests.zig",
+        "src/main.zig",
+        "src/tests.zig",
+    ],
+)
+
+pattern_lint_test(
+    name = "anti_flake_lint_test",
+    srcs = glob(["test/*.bb", "test/*.clj", "src/*tests.zig"], allow_empty = True),
+    script_lines = [
+        "flaky=$({",
+        "  grep -nE 'Thread/sleep +[0-9]{3,}|constantly false|\\((pump-until!|poll-until|wait-pane-contains|await-[a-z]+|deref|k?ctl \"wait\") .*[ \"][0-9]{3,}\"?\\)' test/*.bb test/*.clj /dev/null || true",
+        "  grep -nE 'getpid|\"/tmp/kaj|nanosleep|linux\\.poll\\(.*, *[1-9][0-9]*\\)|monoMs|Thread\\.spawn' src/*tests.zig /dev/null || true",
+        "  grep -n 'random_seed' src/*tests.zig /dev/null | tail -n +2 | sed 's/$/  <- use runSwarm/' || true",
+        "})",
+        'if [ -n "$flaky" ]; then printf "%s\\n" "$flaky" >&2; echo "FAIL: tests that depend on timing or a shared path" >&2; exit 1; fi',
+    ],
+)
+
+[
+    (
+        write_file(
+            name = name + "_sh",
+            out = name + ".sh",
+            content = [
+                "#!/bin/sh",
+                "set -eu",
+                "unset WAYLAND_DISPLAY SEGEL_SOCKET SGTG2_SOCKET KAJ_SOCKET KAJ_PANE KAJ_NATIVE_FD OSC7577_TOKEN HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK",
+                'export KAJ_BIN="$PWD/$1"',
+                'export DBUS_SESSION_BUS_ADDRESS="unix:path=$(mktemp -u -t kaj-e2e-no-bus.XXXXXX)"',
+                "cd projects/kaj",
+                'exec "{snabb}" "{script}"'.format(snabb = GUIX_PATHS["snabb"], script = script),
+            ],
+            is_executable = True,
+        ),
+        sh_test(
+            name = name,
+            srcs = [":" + name + "_sh"],
+            args = ["$(location :kaj)"],
+            data = [":kaj"] + glob(["test/**/*"]),
+            env_inherit = ["HOME"],
+            tags = ["e2e", "local", "manual"],
+        ),
+    )
+    for name, script in [
+        ("e2e_test", "test/e2e.bb"),
+        ("reload_e2e_test", "test/reload_e2e.bb"),
+        ("lock_e2e_test", "test/lock_e2e.bb"),
+    ]
+]
+
+write_file(
+    name = "segel_e2e_suite_sh",
+    out = "segel_e2e_suite.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        "unset WAYLAND_DISPLAY SEGEL_SOCKET SGTG2_SOCKET KAJ_SOCKET KAJ_PANE KAJ_NATIVE_FD OSC7577_TOKEN HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK",
+        'export KAJ_BIN="$PWD/$1" SEGEL="$PWD/$2"',
+        'bin_dir=$(mktemp -d)',
+        'ln -sf "$PWD/$2" "$bin_dir/segel"',
+        'ln -sf "$PWD/$3" "$bin_dir/tern"',
+        'export PATH="$bin_dir:$HOME/.guix-home/profile/bin:$PATH"',
+        'root=$(dirname "$(readlink -f projects/kaj/test/pair_focus_e2e.clj)")/..',
+        'pf_out=$(cd "$(mktemp -d)" && XDG_RUNTIME_DIR="$(mktemp -d)" timeout 400 segel --headless-eval "(load-file \\"$root/test/pair_focus_e2e.clj\\")" 2>&1 | tail -20 || true)',
+        'printf "%s\\n" "$pf_out"',
+        'printf "%s\\n" "$pf_out" | grep -q "^PAIR-FOCUS-E2E OK"',
+        '[ "$(printf "%s\\n" "$pf_out" | grep -c "^RELOAD-FOCUS-E2E OK")" = 2 ]',
+        'cd "$root"',
+        "test/select_e2e.sh",
+        'exec timeout 400 "{snabb}" test/segel_restart_e2e.bb'.format(snabb = GUIX_PATHS["snabb"]),
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "segel_e2e_suite_test",
+    srcs = [":segel_e2e_suite_sh"],
+    args = [
+        "$(location :kaj)",
+        "$(location //projects/segel)",
+        "$(location //projects/tern)",
+    ],
+    data = [
+        ":kaj",
+        "//projects/segel",
+        "//projects/tern",
+    ] + glob(["test/**/*"]),
+    env_inherit = ["HOME"],
+    tags = ["e2e", "exclusive", "local", "manual", "slow"],
 )

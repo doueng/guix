@@ -1,5 +1,8 @@
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_test", "zig_library", "zig_test")
+load("//tools/lint:defs.bzl", "snabb_only_test", "zig_fmt_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -252,4 +255,108 @@ filegroup(
 zig_test(
     name = "virke_guard_test",
     main = "tools/guard.zig",
+)
+
+snabb_only_test()
+
+zig_fmt_test(
+    srcs = glob(["build.zig", "src/**/*.zig", "test/**/*.zig"]),
+    paths = ["build.zig", "src", "test"],
+)
+
+# -Dsim=true test matrix (Debug)
+zig_test(
+    name = "sys_sim_test",
+    main = "test/sys_test.zig",
+    deps = [":sys_sim"],
+)
+
+zig_test(
+    name = "sim_sim_test",
+    main = "test/sim_test.zig",
+    deps = [":sim_sim", ":sys_sim", ":alloc"],
+)
+
+zig_test(
+    name = "facts_sim_test",
+    main = "test/facts_test.zig",
+    deps = [":facts_sim", ":sys_sim", ":sim_sim"],
+)
+
+zig_test(
+    name = "runtime_ctx_sim_test",
+    main = "test/runtime_ctx_test.zig",
+    deps = [":runtime_ctx_sim", ":sys_sim"],
+)
+
+zig_test(
+    name = "j313_handoff_sim_test",
+    main = "test/j313_handoff_test.zig",
+    deps = [":j313_handoff_sim", ":runtime_ctx_sim"],
+)
+
+# ReleaseSafe matrix
+zig_configure_test(
+    name = "sys_test_release_safe",
+    actual = ":sys_test",
+    mode = "release_safe",
+    tags = ["slow"],
+)
+
+zig_configure_test(
+    name = "sim_test_release_safe",
+    actual = ":sim_test",
+    mode = "release_safe",
+    tags = ["slow"],
+)
+
+zig_configure_test(
+    name = "facts_sim_test_release_safe",
+    actual = ":facts_sim_test",
+    mode = "release_safe",
+    tags = ["slow"],
+)
+
+zig_configure_test(
+    name = "facts_dst_test_release_safe",
+    actual = ":facts_dst_test",
+    mode = "release_safe",
+    tags = ["slow", "dst"],
+)
+
+# virke-guard CLI integration tests (clean + reaching)
+write_file(
+    name = "virke_guard_cli_sh",
+    out = "virke_guard_cli.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        'guard="$1"',
+        '"$guard" projects/virke/test/guard/clean projects/virke/src --allow-path deps/allowed',
+        'if err=$("$guard" projects/virke/test/guard/reaching projects/virke/src 2>&1); then',
+        '  echo "FAIL: virke-guard exited 0 on test/guard/reaching" >&2; exit 1',
+        "fi",
+        'for want in \\',
+        '  \'zon: build.zig.zon: dependency by path "../other"\' \\',
+        '  \'zon: build.zig.zon: dependency by file:// URL\' \\',
+        '  \'import: src/main.zig: "../../other/src/x.zig" is outside the project\' \\',
+        '  \'import: src/main.zig: "../../other/clj/core.clj" is outside the project\' \\',
+        '  \'build: build.zig: "../snabb/runtime/main.zig" names another checkout\' \\',
+        '  \'copy: src/sys.zig: repeats virke\'"\'"\'s sys.zig\' \\',
+        '  \'live: src/main.zig: "/run/user/1000/virke-facts/factd.sock" is a live system path\'; do',
+        '  printf "%s\\n" "$err" | grep -qF "$want" || { echo "FAIL: missing stderr line: $want" >&2; printf "%s\\n" "$err" >&2; exit 1; }',
+        "done",
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "virke_guard_cli_test",
+    size = "small",
+    srcs = [":virke_guard_cli_sh"],
+    args = ["$(location :virke_guard)"],
+    data = [
+        ":src_files",
+        ":virke_guard",
+    ] + glob(["test/guard/**/*"]),
 )
