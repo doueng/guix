@@ -55,7 +55,7 @@
 (define %prebuild-home "/var/lib/prebuild")
 ;; Local guix-publish disk cache TTL.  Once /var/lib/prebuild/r2.edn mirrors
 ;; prebuilt NARs to Cloudflare R2, drop this to (* 2 3600) to reclaim ~8-9 GB.
-(define %publish-cache-ttl (* 3 24 3600))
+(define %publish-cache-ttl (* 2 3600))
 
 (define (authorized users+files)
   (filter-map (lambda (entry)

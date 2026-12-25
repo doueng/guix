@@ -46,7 +46,7 @@ wrangler or Vite in `node_modules`. A later deploy keeps the secret.
 1. **Create two scoped R2 API Tokens** in Cloudflare Dashboard → R2 → Manage R2 API Tokens (Object Read & Write, scoped per bucket):
    - `bazel-remote-cache` token → on `guix-builder`, write `/etc/bazel-cache/r2.yaml` (`chmod 600`, `chown bazel-cache:bazel-cache`):
      ```yaml
-     s3:
+     s3_proxy:
        endpoint: <ACCOUNT_ID>.r2.cloudflarestorage.com
        bucket: bazel-remote-cache
        prefix: cas/

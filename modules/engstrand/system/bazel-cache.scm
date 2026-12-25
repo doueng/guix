@@ -56,21 +56,34 @@
 (define %bazel-cache-launcher
   (program-file "bazel-cache-launch"
     #~(let* ((r2-cfg #$%bazel-cache-r2-config)
-             (r2? (file-exists? r2-cfg))
-             (max-gib (if r2? #$%bazel-cache-r2-local-gib #$%bazel-cache-max-size-gib))
-             (args (append
-                    (list #$(file-append bazel-remote "/bin/bazel-remote")
-                          "--dir" #$%bazel-cache-dir
-                          "--max_size" (number->string max-gib)
-                          "--max_size_hard_limit" (number->string (+ 1 max-gib))
-                          "--storage_mode" "zstd"
-                          "--http_address" #$(format #f "0.0.0.0:~a" %bazel-cache-http-port)
-                          "--grpc_address" #$(format #f "0.0.0.0:~a" %bazel-cache-grpc-port)
-                          ;; Only these counters tell a full LRU from a thrashing one.
-                          "--enable_endpoint_metrics"
-                          "--access_log_level" "none")
-                    (if r2? (list "--config_file" r2-cfg) '()))))
-        (apply execl (car args) args))))
+             (bin #$(file-append bazel-remote "/bin/bazel-remote"))
+             (http #$(format #f "0.0.0.0:~a" %bazel-cache-http-port))
+             (grpc #$(format #f "0.0.0.0:~a" %bazel-cache-grpc-port)))
+        (use-modules (ice-9 textual-ports))
+        (if (file-exists? r2-cfg)
+            ;; bazel-remote ignores every CLI flag when --config_file is given,
+            ;; so merge the non-secret keys and the R2 secrets into one 0600 file.
+            (let ((merged (string-append #$%bazel-cache-dir "/.config.yaml"))
+                  (gib #$%bazel-cache-r2-local-gib))
+              (umask #o077)
+              (call-with-output-file merged
+                (lambda (out)
+                  (format out "dir: ~a~%max_size: ~a~%max_size_hard_limit: ~a~%storage_mode: zstd~%http_address: \"~a\"~%grpc_address: \"~a\"~%enable_endpoint_metrics: true~%access_log_level: none~%"
+                          #$%bazel-cache-dir gib (+ 1 gib) http grpc)
+                  (display (call-with-input-file r2-cfg get-string-all) out)))
+              (chmod merged #o600)
+              (execl bin bin "--config_file" merged))
+            (let ((args (list bin
+                              "--dir" #$%bazel-cache-dir
+                              "--max_size" (number->string #$%bazel-cache-max-size-gib)
+                              "--max_size_hard_limit" (number->string (+ 1 #$%bazel-cache-max-size-gib))
+                              "--storage_mode" "zstd"
+                              "--http_address" http
+                              "--grpc_address" grpc
+                              ;; Only these counters tell a full LRU from a thrashing one.
+                              "--enable_endpoint_metrics"
+                              "--access_log_level" "none")))
+              (apply execl bin args))))))
 
 (define %shepherd-services
   (list
