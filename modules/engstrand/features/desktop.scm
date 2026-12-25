@@ -48,6 +48,7 @@
                         "sway"
                         "polkit-gnome"
                         "grim"
+                        "tesseract-ocr"
                         "libnotify"
                         "adwaita-icon-theme")))))
 
