@@ -1,4 +1,7 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//tools/lint:defs.bzl", "snabb_only_test")
 load("//tools/quint:defs.bzl", "quint_library", "quint_test")
 load("//tools/snabb:defs.bzl", "snabb_library", "snabb_test")
 
@@ -381,3 +384,80 @@ VARV_QUINT_SPECS = [
     )
     for (name, src, main_mod) in VARV_QUINT_SPECS
 ]
+
+snabb_only_test()
+
+snabb_test(
+    name = "test_hygiene_test",
+    size = "small",
+    chdir = "projects/varv",
+    data = glob(["test/**/*", "verify/quint/**/*", "bb.edn"], allow_empty = True),
+    main = "test/test_hygiene.bb",
+    tags = ["lint"],
+)
+
+snabb_test(
+    name = "migrate_test",
+    size = "small",
+    chdir = "projects/varv",
+    data = ["migrate.bb", "bb.edn"] + glob(["test/migrate_test.bb", "src/**/*.clj"], allow_empty = True),
+    env = VARV_ENV,
+    main = "test/migrate_test.bb",
+)
+
+snabb_test(
+    name = "faults_self_test",
+    size = "small",
+    args = ["--self-test"],
+    chdir = "projects/varv",
+    data = ["dev/faults.bb", "bb.edn"] + glob(["src/**/*.clj", "test/**/*.clj", "principles/**"], allow_empty = True),
+    env = VARV_ENV,
+    main = "dev/faults.bb",
+)
+
+write_file(
+    name = "varv_e2e_suite_sh",
+    out = "varv_e2e_suite.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        'dir=$(dirname "$(readlink -f projects/varv/bb.edn)")',
+        'cd "$dir"',
+        'export PATH="$HOME/.guix-home/profile/bin:$PATH"',
+        'for task in test:props test:tern-e2e test:popup-e2e test:jj-e2e test:router-e2e test:laptop-e2e test:heavy-e2e test:needs-you-e2e test:utkik-e2e test:inbox-keys-e2e test:thumb-reach-e2e test:phone-look-e2e test:detail-layout-e2e test:reconnect-e2e; do',
+        '  "{snabb}" "$task"'.format(snabb = GUIX_PATHS["snabb"]),
+        "done",
+        'exec "{snabb}" dev/faults.bb'.format(snabb = GUIX_PATHS["snabb"]),
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "varv_e2e_suite_test",
+    srcs = [":varv_e2e_suite_sh"],
+    data = ["bb.edn"],
+    env_inherit = ["HOME", "XDG_RUNTIME_DIR"],
+    tags = ["e2e", "local", "manual", "slow"],
+)
+
+write_file(
+    name = "varv_site_perf_sh",
+    out = "varv_site_perf.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        'dir=$(dirname "$(readlink -f projects/varv/bb.edn)")',
+        'cd "$dir"',
+        'export PATH="$HOME/.guix-home/profile/bin:$PATH"',
+        'exec "{snabb}" perf'.format(snabb = GUIX_PATHS["snabb"]),
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "varv_site_perf_test",
+    srcs = [":varv_site_perf_sh"],
+    data = ["bb.edn"],
+    env_inherit = ["HOME", "XDG_RUNTIME_DIR"],
+    tags = ["exclusive", "local", "perf"],
+)

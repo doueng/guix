@@ -60,7 +60,7 @@ def snabb_only_test(name = "snabb_only_test", srcs = None, tags = None, size = "
         tags = tags if tags != None else ["lint"],
     )
 
-def virke_guard_test(name = "virke_guard_test", srcs = None, allow_paths = None, tags = None, size = "small"):
+def virke_guard_test(name = "virke_guard_test", srcs = None, allow_paths = None, allow_live = None, tags = None, size = "small"):
     """Run virke-guard over a Zig project root (replaces build.zig virke.guard step)."""
     pkg = native.package_name() or "."
     script_name = name + "_sh"
@@ -83,6 +83,8 @@ def virke_guard_test(name = "virke_guard_test", srcs = None, allow_paths = None,
     ]
     for p in (allow_paths or []):
         args.extend(["--allow-path", p])
+    for f in (allow_live or []):
+        args.extend(["--allow-live", f])
     sh_test(
         name = name,
         srcs = [":" + script_name],

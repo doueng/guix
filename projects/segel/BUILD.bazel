@@ -6,6 +6,7 @@ load("@llvm//rules/experimental:llvm_fdo_binary.bzl", "llvm_fdo_binary")
 load("@llvm//rules/experimental:llvm_workload.bzl", "llvm_workload")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_configure_test", "zig_library", "zig_test")
+load("//tools/lint:defs.bzl", "pattern_lint_test", "snabb_only_test", "virke_guard_test")
 load("//tools/malm:defs.bzl", "malm_library", "malm_zig_module")
 load("//tools/quint:defs.bzl", "quint_itf_traces", "quint_test")
 load("//tools/snabb:defs.bzl", "snabb_image_binary", "snabb_library", "snabb_test")
@@ -432,7 +433,10 @@ zig_test(
                 "#!/bin/sh",
                 "set -eu",
                 'BIN="$PWD/$TEST_BIN"',
+                'export SEGEL_TOUCH_CORPUS="${TEST_TMPDIR:-/tmp}/touch-corpus"',
+                'mkdir -p "$SEGEL_TOUCH_CORPUS"',
                 "cd projects/segel",
+                '"{snabb}" test/touch_corpus.bb build "$SEGEL_TOUCH_CORPUS"'.format(snabb = GUIX_PATHS["snabb"]),
                 'exec "$BIN"',
             ],
             is_executable = True,
@@ -440,7 +444,11 @@ zig_test(
         sh_test(
             name = name,
             srcs = [":" + name + "_sh"],
-            data = [":" + bin_target] + glob(["protocols/*.xml"]),
+            data = [
+                ":" + bin_target,
+                "test/touch_corpus.bb",
+                "test/corpus/chromeos_touchpad.txt.gz",
+            ] + glob(["protocols/*.xml"]),
             env = {
                 "TEST_BIN": "$(rootpath :" + bin_target + ")",
             },
@@ -544,7 +552,7 @@ quint_test(
     name = "quint_segel_test",
     src = "specs/quint/segel.qnt",
     mode = "run",
-    max_samples = 500,
+    max_samples = 2000,
     max_steps = 40,
     invariant = "allInvariants",
     tags = ["quint"],
@@ -560,6 +568,17 @@ quint_test(
 )
 
 quint_test(
+    name = "quint_idle_run_test",
+    src = "specs/quint/idle.qnt",
+    main = "idle",
+    mode = "run",
+    max_samples = 2000,
+    max_steps = 40,
+    invariant = "allInvariants",
+    tags = ["quint"],
+)
+
+quint_test(
     name = "quint_activation_test",
     src = "specs/quint/activation.qnt",
     main = "activation",
@@ -569,13 +588,89 @@ quint_test(
 )
 
 quint_test(
+    name = "quint_activation_run_test",
+    src = "specs/quint/activation.qnt",
+    main = "activation",
+    mode = "run",
+    max_samples = 2000,
+    max_steps = 30,
+    invariant = "allInvariants",
+    tags = ["quint"],
+)
+
+quint_test(
     name = "quint_sgtg2_triple_test",
     src = "specs/quint/sgtg2_triple.qnt",
     mode = "run",
-    max_samples = 500,
+    max_samples = 2000,
     max_steps = 40,
     invariant = "allInvariants",
     tags = ["quint"],
+)
+
+snabb_only_test()
+
+virke_guard_test(
+    allow_live = ["src/native/sao.zig"],
+    allow_paths = ["deps/snabb", "deps/virke"],
+    srcs = SEGEL_COMMON_ZIG + ["src/main.zig", "src/tests.zig", "src/sim_harness.zig"],
+)
+
+pattern_lint_test(
+    name = "gate0_lint_test",
+    srcs = glob(["test/*.clj", "test/*.bb"], allow_empty = True),
+    script_lines = [
+        "if grep -nE '\\(\\+ \\((System/(currentTimeMillis|nanoTime)|now|now-ms)\\)' test/*.clj test/*.bb | grep -v '^test/patience\\.clj:'; then",
+        '  echo "FAIL: wait with segel.patience/until or pump with segel.patience/for-ms" >&2; exit 1',
+        "fi",
+        'if grep -nE \'"/tmp\' test/*.clj test/*_e2e.bb test/fake_greetd.bb; then',
+        '  echo "FAIL: fixed /tmp path in test; use segel.scratch/dir or fs/create-temp-dir" >&2; exit 1',
+        "fi",
+    ],
+)
+
+pattern_lint_test(
+    name = "sim_mutants_lint_test",
+    srcs = glob(["test/sim_mutants/T*.diff", "src/**/*.zig"], allow_empty = True),
+    tags = ["lint", "manual"],
+    script_lines = [
+        'work="${TEST_TMPDIR:-/tmp}/sim-mutants-work"',
+        'rm -rf "$work" && mkdir -p "$work"',
+        'cp -rL src "$work/src"',
+        "for m in test/sim_mutants/T*.diff; do",
+        '  [ -f "$m" ] || continue',
+        '  patch -d "$work" -p1 -R --dry-run -s < "$m" || { echo "FAIL: mutant $m no longer applies cleanly" >&2; exit 1; }',
+        "done",
+    ],
+)
+
+write_file(
+    name = "segel_hw_chrome_e2e_sh",
+    out = "segel_hw_chrome_e2e.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        'segel_bin="$PWD/$1"',
+        'dir=$(dirname "$(readlink -f projects/segel/test/gates.sh)")/..',
+        'cd "$dir"',
+        'export SEGEL_BIN="$segel_bin"',
+        'export PATH="$HOME/.guix-home/profile/bin:$PATH"',
+        'for s in test/chrome_scroll_e2e.bb test/chrome_click_e2e.bb test/chrome_omnibox_e2e.bb test/chrome_popup_e2e.bb test/chrome_fullscreen_e2e.bb; do',
+        '  rc=0; "{snabb}" "$s" || rc=$?'.format(snabb = GUIX_PATHS["snabb"]),
+        '  [ "$rc" = 0 ] || [ "$rc" = 77 ] || exit "$rc"',
+        "done",
+        'exec "{snabb}" test/netem/run.bb self-test'.format(snabb = GUIX_PATHS["snabb"]),
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "segel_hw_chrome_e2e_test",
+    srcs = [":segel_hw_chrome_e2e_sh"],
+    args = ["$(location :segel_soft)"],
+    data = [":segel_soft", "test/gates.sh"],
+    env_inherit = ["HOME", "XDG_RUNTIME_DIR"],
+    tags = ["apple-m1", "e2e", "exclusive", "local", "manual", "slow"],
 )
 
 quint_itf_traces(

@@ -10,6 +10,8 @@ load("//tools/snabb:defs.bzl", "snabb_image_binary", "snabb_test")
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["test/libc_exports.bb"])
+
 write_file(
     name = "build_options_default_zig",
     out = "build_options_default.zig",

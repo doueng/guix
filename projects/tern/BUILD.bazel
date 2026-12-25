@@ -1,5 +1,8 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_test")
+load("//tools/lint:defs.bzl", "snabb_only_test", "virke_guard_test")
 load("//tools/malm:defs.bzl", "malm_zig_module")
 load("//tools/quint:defs.bzl", "quint_test")
 load("//tools/snabb:defs.bzl", "snabb_image_binary", "snabb_library", "snabb_test")
@@ -123,4 +126,149 @@ quint_test(
     mode = "test",
     max_samples = 50,
     tags = ["quint"],
+)
+
+snabb_only_test()
+
+virke_guard_test(
+    allow_paths = ["deps/snabb", "deps/virke"],
+    srcs = TERN_ZIG_SRCS + ["src/main.zig", "src/tests.zig"],
+)
+
+write_file(
+    name = "libc_exports_sh",
+    out = "libc_exports.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        'checker="$PWD/$1"',
+        "cd projects/tern",
+        'libc_s=$("{zig}" env | sed -n \'s/^ *\\.lib_dir = "\\(.*\\)",$/\\1/p\')/libc/musl/libc.S'.format(zig = GUIX_PATHS["zig"]),
+        'exec "{snabb}" "$checker" "$libc_s" src'.format(snabb = GUIX_PATHS["snabb"]),
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "libc_exports_test",
+    size = "small",
+    srcs = [":libc_exports_sh"],
+    args = ["$(location //projects/snabb:test/libc_exports.bb)"],
+    data = ["//projects/snabb:test/libc_exports.bb"] + TERN_ZIG_SRCS + ["src/main.zig"],
+)
+
+snabb_test(
+    name = "lscolors_test",
+    size = "small",
+    args = ["100"],
+    main = "test/lscolors_test.clj",
+    deps = [":tern_clj"],
+)
+
+snabb_test(
+    name = "tree_plan_test",
+    size = "medium",
+    args = ["300"],
+    main = "test/tree/plan_test.clj",
+    deps = [":tern_clj"],
+)
+
+[
+    (
+        write_file(
+            name = name + "_sh",
+            out = name + ".sh",
+            content = [
+                "#!/bin/sh",
+                "set -eu",
+                'TERN="$PWD/$1"',
+                "unset WAYLAND_DISPLAY SEGEL_SOCKET OSC7577_TOKEN REX_BLOCK REX_SERVER KAJ_NATIVE_FD KAJ_PANE KAJ_FOCUS",
+                'export HOME="${TEST_TMPDIR:-/tmp}"',
+                'export XDG_RUNTIME_DIR="${TEST_TMPDIR:-/tmp}/run"',
+                'export XDG_STATE_HOME="${TEST_TMPDIR:-/tmp}/state"',
+                'export XDG_DATA_HOME=$(mktemp -d /tmp/tern-data.XXXXXX)',
+                'export XDG_CONFIG_HOME="${TEST_TMPDIR:-/tmp}/config"',
+                'export TERN_LEADER=/dev/null TERN_KEYLEADER=""',
+                'mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME"',
+                "cd projects/tern",
+                'export PATH="$PWD/test/lsp/bin:{snabb_dir}:{git_dir}:/run/current-system/profile/bin:/bin:/usr/bin"'.format(
+                    snabb_dir = GUIX_PATHS["snabb"].rsplit("/", 1)[0],
+                    git_dir = GUIX_PATHS["git"].rsplit("/", 1)[0],
+                ),
+                'exec "$TERN" --eval \'(load-file "{script}")\''.format(script = script),
+            ],
+            is_executable = True,
+        ),
+        sh_test(
+            name = name,
+            size = "medium",
+            srcs = [":" + name + "_sh"],
+            args = ["$(location :tern)"],
+            data = [":tern"] + glob(["test/**/*", "src/clj/**/*"], allow_empty = True),
+            tags = tags,
+        ),
+    )
+    for name, script, tags in [
+        ("notify_test", "test/notify_test.clj", []),
+        ("line_numbers_test", "test/line_numbers.clj", []),
+        ("wrap_clj_test", "test/wrap.clj", []),
+        ("readonly_test", "test/readonly.clj", []),
+        ("org_test", "test/org/org_test.clj", []),
+        ("tree_test", "test/tree/tree_test.clj", []),
+        ("lsp_test", "test/lsp.clj", ["slow"]),
+        ("varv_popup_test", "test/varv/popup_test.clj", []),
+        ("varv_nav_popup_property_test", "test/varv/nav_popup_property_test.clj", ["slow"]),
+    ]
+]
+
+write_file(
+    name = "tern_e2e_suite_sh",
+    out = "tern_e2e_suite.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        'tern_bin="$PWD/$1"',
+        'dir=$(dirname "$(readlink -f projects/tern/test/screen.clj)")/..',
+        'cd "$dir"',
+        'export PATH="$HOME/.guix-home/profile/bin:$PATH"',
+        '"{snabb}" test/resume_test.clj "$tern_bin"'.format(snabb = GUIX_PATHS["snabb"]),
+        '"{snabb}" test/scroll_frames.clj "$tern_bin"'.format(snabb = GUIX_PATHS["snabb"]),
+        'for s in reload wrap clipboard popup popup-stall glass varv-glass varv-pages latin1 anchor messages shebang filecolor; do',
+        '  "{snabb}" test/screen.clj "$s" "$tern_bin"'.format(snabb = GUIX_PATHS["snabb"]),
+        "done",
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "tern_e2e_suite_test",
+    srcs = [":tern_e2e_suite_sh"],
+    args = ["$(location :tern_release)"],
+    data = [":tern_release", "test/screen.clj"],
+    env_inherit = ["HOME"],
+    tags = ["e2e", "local", "manual", "slow"],
+)
+
+write_file(
+    name = "tern_perf_sh",
+    out = "tern_perf.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        'tern_bin="$PWD/$1"',
+        'dir=$(dirname "$(readlink -f projects/tern/test/bench.clj)")/..',
+        'cd "$dir"',
+        'export PATH="$HOME/.guix-home/profile/bin:$PATH"',
+        'exec "{snabb}" test/bench.clj "$tern_bin"'.format(snabb = GUIX_PATHS["snabb"]),
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "tern_perf_test",
+    srcs = [":tern_perf_sh"],
+    args = ["$(location :tern_release)"],
+    data = [":tern_release", "test/bench.clj"],
+    env_inherit = ["HOME"],
+    tags = ["exclusive", "local", "perf"],
 )

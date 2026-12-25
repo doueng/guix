@@ -1,7 +1,11 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_library", "zig_test")
+load("//tools/lint:defs.bzl", "pattern_lint_test", "snabb_only_test", "virke_guard_test")
 load("//tools/malm:defs.bzl", "malm_zig_module")
 load("//tools/quint:defs.bzl", "quint_test")
-load("//tools/snabb:defs.bzl", "snabb_image_binary")
+load("//tools/snabb:defs.bzl", "snabb_image_binary", "snabb_library", "snabb_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -112,4 +116,98 @@ quint_test(
     mode = "test",
     max_samples = 50,
     tags = ["quint"],
+)
+
+snabb_only_test()
+
+virke_guard_test(
+    allow_paths = ["deps/snabb", "deps/virke"],
+    srcs = SKAL_NATIVE_SRCS + ["native/main.zig", "src/embedded.zig"],
+)
+
+pattern_lint_test(
+    name = "embedded_completeness_test",
+    srcs = ["src/embedded.zig"] + glob(["src/skal/*.clj"]),
+    script_lines = [
+        'for f in src/skal/*.clj; do',
+        '  base=$(basename "$f")',
+        '  grep -qF "skal/$base" src/embedded.zig || { echo "FAIL: $f missing from src/embedded.zig" >&2; exit 1; }',
+        "done",
+    ],
+)
+
+snabb_library(
+    name = "skal_clj_lib",
+    srcs = glob(["src/**/*.clj", "src/**/*.edn", "test/**/*.clj"]),
+    classpath_roots = ["src", "test"],
+)
+
+snabb_test(
+    name = "skal_test",
+    size = "large",
+    chdir = "projects/skal",
+    deps = [":skal_clj_lib"],
+    data = glob(["bb.edn", "config/**/*", "test/**/*", "verify/quint/*.qnt"], allow_empty = True),
+    env = {
+        "PATH": ":".join([
+            GUIX_PATHS["snabb"].rsplit("/", 1)[0],
+            GUIX_PATHS["git"].rsplit("/", 1)[0],
+            GUIX_PATHS["jj"].rsplit("/", 1)[0],
+            "/run/current-system/profile/bin",
+            "/bin",
+            "/usr/bin",
+        ]),
+    },
+    expr = "(require 'skal.test-runner) (skal.test-runner/-main)",
+)
+
+write_file(
+    name = "skal_pty_e2e_sh",
+    out = "skal_pty_e2e.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        "unset KAJ_PANE KAJ_NATIVE_FD",
+        'dir=$(dirname "$(readlink -f projects/skal/bb.edn)")',
+        'cd "$dir"',
+        'export XDG_DATA_HOME=$(mktemp -d) XDG_CACHE_HOME=$(mktemp -d)',
+        'trap \'rm -rf "$XDG_DATA_HOME" "$XDG_CACHE_HOME"\' EXIT',
+        'export PATH="$HOME/.guix-home/profile/bin:$PATH"',
+        '"{snabb}" test/clipboard_session.clj'.format(snabb = GUIX_PATHS["snabb"]),
+        '"{snabb}" test/paren_session.clj'.format(snabb = GUIX_PATHS["snabb"]),
+        '"{snabb}" test/hangup_session.clj'.format(snabb = GUIX_PATHS["snabb"]),
+        '"{snabb}" test/values_session.clj'.format(snabb = GUIX_PATHS["snabb"]),
+        'exec test/day_in_the_life.sh',
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "skal_pty_e2e_test",
+    srcs = [":skal_pty_e2e_sh"],
+    data = ["bb.edn"],
+    env_inherit = ["HOME"],
+    tags = ["e2e", "local", "manual", "slow"],
+)
+
+write_file(
+    name = "skal_perf_sh",
+    out = "skal_perf.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        'dir=$(dirname "$(readlink -f projects/skal/bb.edn)")',
+        'cd "$dir"',
+        'export PATH="$HOME/.guix-home/profile/bin:$PATH"',
+        'exec "{snabb}" bench/bench.clj'.format(snabb = GUIX_PATHS["snabb"]),
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "skal_perf_test",
+    srcs = [":skal_perf_sh"],
+    data = ["bb.edn"],
+    env_inherit = ["HOME"],
+    tags = ["exclusive", "local", "perf"],
 )
