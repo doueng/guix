@@ -42,7 +42,6 @@
                            %swappable-services)
                (list (string-append %bin "roder bench")
                      (string-append %bin "roder bench *")
-                     ;; Loads j313_sched through the kernel verifier and exits, never attaching.
                      (string-append %bin "j313-schedd --verify")))
        ", ")))))
 

@@ -6,7 +6,6 @@
 <meta name="theme-color" content="#11111b">
 <title>Tailnet sites</title>
 <style>
-  /* The desktop's design tokens (T447, desktop/configs/design/tokens.edn). */
   :root {
     --bg: 30 30 46; --bg-deep: #11111b; --raised: #313244; --outline: #45475a;
     --text: #cdd6f4; --text-dim: #a6adc8; --text-faint: #6c7086;
@@ -56,8 +55,6 @@
 </main>
 <script id="site-list" type="application/json">@SITES@</script>
 <script>
-  // The list comes from %tailnet-sites in modules/engstrand/features/tailnet-index.scm;
-  // status.json is the tailnet-index-probe timer's latest HTTP code for each URL.
   const sites = JSON.parse(document.getElementById("site-list").textContent);
   const list = document.getElementById("sites");
   const rows = new Map();
@@ -71,7 +68,7 @@
     const li = document.createElement("li"); li.append(a); list.append(li);
     rows.set(s.url, a);
   }
-  const STALE = 180;  // seconds; the probe runs every 30
+  const STALE_SECONDS = 180;
   async function refresh() {
     let status = null;
     try {
@@ -79,7 +76,7 @@
       if (r.ok) status = await r.json();
     } catch (e) {}
     const age = status ? Math.round(Date.now() / 1000 - status.checked) : null;
-    const fresh = age !== null && age < STALE;
+    const fresh = age !== null && age < STALE_SECONDS;
     for (const [url, a] of rows) {
       const code = fresh ? status.codes[url] : undefined;
       const up = code >= 200 && code < 500;

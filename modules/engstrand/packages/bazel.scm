@@ -69,8 +69,7 @@
                                   (shnum (bytevector-u16-ref hdr 60 (endianness little))))
                               (+ shoff (* shentsize shnum)))))
                         #:binary #t)))
-                ;; 1. Extract the ELF client stub and patch its interpreter only
-                ;; (--set-rpath on the client ELF segfaults on 16 KiB M1 pages).
+                ;; Patch interpreter only: --set-rpath on the client ELF segfaults on 16 KiB M1 pages.
                 (call-with-input-file "bazel-nojdk"
                   (lambda (in)
                     (call-with-output-file "client.elf"
@@ -82,7 +81,6 @@
                 (invoke patchelf-bin "--page-size" "65536"
                         "--set-interpreter" ld "client.elf")
 
-                ;; 2. Unpack appended install_base ZIP and patch embedded native tools.
                 (mkdir-p "payload")
                 ;; unzip exits 1 on warning ("extra bytes at beginning of zipfile").
                 (let ((st (status:exit-val (system* unzip-bin "-q" "bazel-nojdk" "-d" "payload"))))
@@ -107,14 +105,9 @@
                     (invoke patchelf-bin "--page-size" "65536"
                             "--set-rpath" rpath prof)))
 
-                ;; 3. Re-zip payload with install_base_key LAST (Bazel's extractor
-                ;; stops at install_base_key) and no directory entries (-D).
-                ;; Set install_base_key to the 32-hex MD5 of the patched payload
-                ;; so Bazel's ServerDirectories validates it and each patched
-                ;; Guix build extracts into its own install base.
-                ;; Bazel's client runs the first entry as the server jar, and
-                ;; readdir order differs between file systems, so zip a sorted
-                ;; list: A-server.jar is named to sort first.
+                ;; Bazel's extractor stops at install_base_key (must be last, 32-hex MD5
+                ;; of the patched payload), rejects directory entries (-D), and runs the
+                ;; first entry as the server jar (A-server.jar sorts first).
                 (with-directory-excursion "payload"
                   (delete-file "install_base_key")
                   (let ((files (find-files ".")))
@@ -146,7 +139,6 @@
                 (invoke zip-bin "-q" "-A" real)
                 (chmod real #o555)
 
-                ;; 4. Wrap with Guix's OpenJDK and client-side library path.
                 (mkdir-p bin)
                 (call-with-output-file wrapper
                   (lambda (port)
@@ -158,7 +150,6 @@ case \"${1:-}\" in
     exec ~a \"$@\"
     ;;
   *)
-    # desktop/bin/bazel-aot reads install_base_key above and trains this cache.
     aot_cache=\"${XDG_CACHE_HOME:-$HOME/.cache}/bazel-aot/$install_base_key.aot\"
     if [ -n \"${BAZEL_AOT_OUTPUT:-}\" ]; then
       set -- \"--host_jvm_args=-XX:AOTCacheOutput=$BAZEL_AOT_OUTPUT\" \"$@\"

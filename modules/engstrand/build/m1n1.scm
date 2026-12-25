@@ -39,7 +39,6 @@
   (let ((new-file (string-append target ".new"))
         (old-file (string-append target ".old")))
     (write-m1n1 m1n1 new-file #:dtbs dtbs #:u-boot u-boot)
-    ;; Copy backup before atomic rename so boot.bin has no power-loss window.
     (when (file-exists? target)
       (copy-file target old-file))
     (rename-file new-file target)))

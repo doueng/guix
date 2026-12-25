@@ -218,7 +218,6 @@
                                 (copy-recursively dir
                                                   (string-append builder-dir "/" dir)))
                               '("include" "scripts" "arch/arm64/include"))
-                    ;; Export vmlinux.h for hermetic BPF CO-RE builds (e.g. j313-sched).
                     (when (file-exists? "vmlinux")
                       (invoke "sh" "-c"
                               (string-append "bpftool btf dump file vmlinux format c > "
@@ -363,7 +362,6 @@ planes, for testing compositors without real display hardware.")
            #:phases
            #~(modify-phases %standard-phases
                (add-after 'unpack 'apply-patches
-                 ;; Kernel-tree patches applied to drivers/media/platform/apple/avd alone.
                  (lambda _
                    (for-each (lambda (patch)
                                (invoke "patch" "-p6" "--fuzz=0"

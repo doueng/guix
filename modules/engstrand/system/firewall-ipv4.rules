@@ -1,8 +1,3 @@
-# Inbound filter for the laptop (T457).  The familiar-firewall service
-# (modules/engstrand/system/firewall.scm) loads it with --noflush into its own
-# chain and jumps to it from INPUT, so tailscaled's ts-input chain stays.
-# Asahi's kernel has no nf_tables ip/ip6/inet families, hence legacy iptables.
-# desktop/build/firewall/firewall.bb test runs it in a network namespace.
 *filter
 :familiar-input - [0:0]
 -A familiar-input -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
@@ -10,11 +5,8 @@
 -A familiar-input -i tailscale0 -j ACCEPT
 -A familiar-input -m conntrack --ctstate INVALID -j DROP
 -A familiar-input -p icmp -j ACCEPT
-# DHCP replies, once NetworkManager's client renews over a UDP socket.
 -A familiar-input -p udp -m udp --sport 67 --dport 68 -j ACCEPT
-# Tailscale's WireGuard port, pinned in features/tailscale.scm.
 -A familiar-input -p udp -m udp --dport 41641 -j ACCEPT
-# mDNS answers, for Chrome's cast discovery.
 -A familiar-input -d 224.0.0.251/32 -p udp -m udp --dport 5353 -j ACCEPT
 -A familiar-input -j DROP
 COMMIT

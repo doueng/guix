@@ -9,8 +9,6 @@
 
 (define %chrome-dir "guix/desktop/build/chrome")
 
-;; Read-only unpacked extensions, plus write access to the XDG launcher and icon
-;; dirs so Chrome can install and remove PWA shortcuts (chrome://apps).
 (define %flatpak-grants-service
   (simple-service 'familiar-ext-reload-flatpak-grants home-activation-service-type
     #~(let ((flatpak "/run/current-system/profile/bin/flatpak"))

@@ -9,14 +9,9 @@
   #:export (services-program
             activate-program))
 
-;; Restarted when a switch leaves them on an old build, in this order: biogate makes a new
-;; key pair, which cap-execd and bio-ssh-agent need, and may wait for segel, so what does not
-;; need it comes first. desktop/lib/stale/collect.clj reads this list too. A restart of
-;; these loses no session, connection or build; docs/reloading.html says what the others lose.
 (define %restart-order
   '(j313-schedd root-helper biogate cap-execd bio-ssh-agent))
 
-;; Until its owner made the key (`bio-ssh-agent init`), a start only trips the respawn limit.
 (define %needs-key
   '((bio-ssh-agent . "/var/lib/bio-ssh-agent/key")))
 
@@ -89,7 +84,6 @@
          (parameterize ((%shepherd-socket-file socket)
                         (%root root)
                         (shepherd-message-port (%make-void-port "w")))
-           ;; One from an earlier switch may still wait for segel, with that switch's services.
            (attempt (stop-service 'switch-restarts))
            (let ((names (map first (due '#$(restart-targets services)))))
              (write-state state-file (if (null? names) 'done 'running)

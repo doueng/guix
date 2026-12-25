@@ -53,9 +53,6 @@
 
 (define %builder-server-type "cax21")
 (define %prebuild-home "/var/lib/prebuild")
-;; guix-publish runs with (cache #f): it streams NARs on demand with 0 disk
-;; usage while Cloudflare R2 (guix-substitutes) holds the prebuilt NARs.
-;; The TTL only sets the Cache-Control max-age on responses.
 (define %publish-cache-ttl (* 2 3600))
 
 (define (authorized users+files)
@@ -79,10 +76,6 @@
                          #$(package-asset "desktop/bin/builder-prebuild")
                          (cdr (command-line)))))
 
-;; CPUs 0 and 1 of the CAX21's four, which builder-run takes too, so CI and sweeps
-;; leave two to guix offload.  Bazel sizes its parallelism by the CPUs it may use, so
-;; .bazelrc's --jobs=4 runs two actions, but each can have several threads.  Pinning
-;; does not cap the load average, so offload ignores that (asahi.scm).
 (define %background-prefix
   #~(list #$(file-append util-linux "/bin/taskset") "-c" "0,1"
           #$(file-append util-linux "/bin/ionice") "-c" "3"
@@ -98,7 +91,6 @@
                          (command (append #$%background-prefix
                                           (list bash)
                                           (if (null? args) '("-l") args))))
-                    ;; What starts $SHELL again is limited already.
                     (setenv "SHELL" bash)
                     (apply execl (car command) command))))
 
@@ -128,7 +120,6 @@
                                            "-cp" #$%prebuild-lib
                                            #$(package-asset "desktop/bin/builder-ci")
                                            args))
-                           ;; Not status and logs: the alert reads those while CI is busy.
                            (command (if (and (pair? args) (string=? (car args) "worker"))
                                         (append #$%background-prefix command)
                                         command)))
@@ -155,7 +146,6 @@
 (define %sim-hunter-command
   (program-file "sim-hunter"
                 #~(begin
-                    ;; The nightly extracts its sources with git archive piped to tar.
                     (setenv "PATH" (string-append #$(file-append git "/bin") ":"
                                                   #$(file-append tar "/bin") ":"
                                                   #$(file-append coreutils "/bin") ":"
@@ -164,8 +154,6 @@
                            #$(package-asset "desktop/bin/sim-hunter")
                            (cdr (command-line))))))
 
-;; Sweeps the roder and segel zig sim-test and the varv run-tape world over
-;; fresh seeds each night; builder-prebuild alert reports a failed or missing night.
 (define %sim-hunter-nightly
   (program-file "sim-hunter-nightly"
                 #~(execl #$(file-append util-linux "/bin/ionice") "ionice"
@@ -214,8 +202,6 @@
           (let ((hook (string-append home "/guix.git/hooks/post-receive")))
             (false-if-exception (delete-file hook))
             (symlink #$%prebuild-post-receive hook))
-          ;; Not the command symlink: chown would follow it into the store.  Nor what
-          ;; is right already: a chown renews the ctime, and builder-reap goes by that.
           (for-each (lambda (file)
                       (let ((st (lstat file)))
                         (unless (or (eq? 'symlink (stat:type st))
@@ -240,7 +226,6 @@
         #~(job "15 4 * * *"
                #$%sim-hunter-nightly
                #:user "prebuild")
-        ;; Before the nightly prebuild checks for free space at 3:00.
         #~(job "20 2,8,14,20 * * *" #$%builder-reap-command)
         #~(job "0 * * * *" "guix gc --free-space=40G")))
 
@@ -278,8 +263,6 @@ public SSH on port 22 for initial deploy before Tailscale is up."
       (packages (cons* bazel git jujutsu curl snabb quint z3 glslang
                        wayland wayland-protocols wlr-protocols mesa
                        zig-0.17 python sqlite-next ripgrep fd tailscale
-                       ;; What segel's end-to-end gates run on (guix-bazel-lock finds them in
-                       ;; the store, where the hourly guix gc would take them).
                        dbus grim libjpeg-turbo libnotify libxkbcommon pipewire slurp
                        wireplumber wtype
                        (append %desktop-fonts (operating-system-packages base))))

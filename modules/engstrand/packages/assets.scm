@@ -157,10 +157,6 @@ in checkouts.lock."
         ((_ commit hash) (pinned-checkout name commit hash))
         (#f (error "checkouts.lock pins no checkout" name)))))
 
-;; tern and segel name virke by path, deps/virke (a gitignored symlink to the
-;; virke checkout), which their recipes do not copy in. Put the pinned virke
-;; there after unpack-dependencies, which would otherwise zig fetch --save
-;; into virke's own build.zig.zon.
 (define (virke-path-dep? dir)
   (let ((zon (string-append dir "/build.zig.zon")))
     (and (file-exists? zon)

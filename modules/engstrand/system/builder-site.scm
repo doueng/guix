@@ -11,10 +11,6 @@
   #:export (%builder-site-port
             %builder-site-services))
 
-;; The builder's live status page: desktop/build/builder-site/status.bb serves
-;; the page (index.html, built by malm's site/build.clj) and /status.json on
-;; loopback, read-only and unprivileged; tailscale serve publishes it at
-;; https://guix-builder.<tailnet>:10000.
 (define %builder-site-port 8791)
 
 (define %site

@@ -10,12 +10,6 @@
   #:use-module (guix gexp)
   #:export (stop-kaj-servers feature-familiar-terminal-mux))
 
-;; A procedure of the directory holding each user's XDG_RUNTIME_DIR by uid. It asks every
-;; kaj there to quit, so it writes its checkpoint (~/.local/state/kaj/checkpoint.edn) and
-;; skal values, and waits up to 5 s. kaj answers only its own user, so `kaj ctl` runs as
-;; that user. It exits 0 even for a command the server does not know, so only an ok reply
-;; counts; without one the server gets SIGTERM, which takes the same way out. A pid now
-;; held by another program is left alone.
 (define stop-kaj-servers
   #~(lambda (run-user)
       (use-modules (ice-9 ftw) (ice-9 textual-ports) (srfi srfi-1))

@@ -52,7 +52,6 @@
              (chmod key #o600)
              (chmod (string-append key ".pub") #o644)))))))
 
-;; Bypass captive/corporate resolvers that sinkhole tailscale.{com,io}.
 (define %tailscale-control-dns
   (plain-file "tailscale-control.conf"
               (string-append
@@ -61,7 +60,6 @@
                "server=/tailscale.io/1.1.1.1\n"
                "server=/tailscale.io/9.9.9.9\n")))
 
-;; Raise NetworkManager's dnsmasq cache from its 400-entry default.
 (define %dnsmasq-cache
   (plain-file "cache-size.conf" "cache-size=4096\n"))
 
@@ -99,8 +97,6 @@
                (host-key #$%builder-host-key)
                (private-key "/etc/guix/offload/id_ed25519")
                (parallel-builds 2)
-               ;; Ignore the load average: it counts the queued threads of CI and ssh
-               ;; jobs, which leave two CPUs free (%background-prefix in builder.scm).
                (overload-threshold #f)))
       '()))
 
@@ -164,8 +160,6 @@ chown \"$2\" \"$f\"
                     #$%core-dir)))
         (chmod #$output #o555))))
 
-;; A test that aborts segel empties the core it made, since it cannot delete it.
-;; The hour spares one the handler has just opened.
 (define %core-prune
   (computed-file "core-prune"
     #~(begin
@@ -216,7 +210,6 @@ exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +
            (provision '(j313-schedd))
            (requirement '(file-systems user-processes))
            (documentation "Load and supervise the J313 M1 sched_ext BPF scheduler.")
-           ;; Stop respawning after 3 exits in 60 s and leave the kernel on EEVDF.
            (respawn? #t)
            (respawn-delay 10)
            (respawn-limit #~'(3 . 60))
@@ -239,8 +232,6 @@ exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +
 (define %vkms-kernel-arguments
   '("vkms.enable_overlay=1" "vkms.enable_cursor=0" "vkms.enable_writeback=0"))
 
-;; 1 skips the queue registers of channels a job leaves unused; 2 is an audit
-;; mode that reads them back instead.
 (define %ane-kernel-arguments '("ane.tq_bar_cache=1"))
 
 ;; Let iwd own roaming decisions instead of brcmfmac's internal firmware roamer.
@@ -323,7 +314,7 @@ exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +
      (packages
       (cons* flatpak/stable-exports ncurses j313-sched
              brightnessctl alsa-utils network-manager
-             (list isc-bind "utils") ; dig
+             (list isc-bind "utils")
              (remove (lambda (p)
                        (member (package-name p) %unused-base-packages))
                      %base-packages)))

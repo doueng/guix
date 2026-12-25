@@ -6,8 +6,6 @@
   #:use-module (guix packages)
   #:export (font-noto-scripts %desktop-fonts))
 
-;; Only the scripts JuliaMono lacks: all of font-google-noto is 440 MB in
-;; 2,171 files, and segel's font scan stops after 256 files.
 (define font-noto-scripts
   (package
     (name "font-noto-scripts")
@@ -33,8 +31,6 @@
 Old Italic and mathematics.")
     (license (package-license font-google-noto))))
 
-;; JetBrains Mono, then what it lacks. WenQuanYi rather than Noto CJK because
-;; segel draws only TrueType outlines and Noto CJK has CFF ones.
 (define %desktop-fonts
   (list font-jetbrains-mono
         font-juliamono

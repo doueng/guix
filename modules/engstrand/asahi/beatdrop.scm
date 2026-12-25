@@ -48,7 +48,6 @@
        (call-with-output-file (string-append #$output "/chosen/apple,acoustic-id")
          (lambda (port)
            (let ((bv (make-bytevector 4)))
-             ;; Device-tree cells are big-endian.
              (bytevector-u32-set! bv 0 #$%beatdrop-acoustic-id (endianness big))
              (put-bytevector port bv)))))))
 
@@ -155,11 +154,9 @@
                         ","))
                       "--keep=1" "--user=beatdropd" "--iab=^cap_sys_rawio"
                       "--no-new-privs"
-                      ;; capsh execs --shell with the arguments after --.
                       (string-append "--shell=" (car command))
                       "--")
                 (cdr command)))
-              ;; beatdropd asks for SCHED_FIFO 70 and mlockall itself.
               #:resource-limits '((rtprio 95 95) (memlock #f #f))
               #:log-file "/var/log/beatdropd.log"))
     (stop #~(make-kill-destructor)))))

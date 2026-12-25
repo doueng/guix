@@ -1,6 +1,3 @@
-;; Restart the system services a switch left running code from the generation before.
-;; %restart-order in (engstrand system activate) names them.
-
 (define-module (engstrand build switch-restarts)
   #:use-module (gnu services herd)
   #:use-module (ice-9 ftw)
@@ -15,7 +12,6 @@
             attempt
             restart-all))
 
-;; Where key files and the /proc that shows segel are looked for: a test's own directory.
 (define %root (make-parameter ""))
 
 (define-syntax-rule (attempt exp)
@@ -35,7 +31,6 @@
        (list-matches "/gnu/store/[0-9a-z]{32}-[^/ \"'=:]+" str)))
 
 (define (live-pid name)
-  "The process of service NAME, or #f."
   (match (attempt (current-service name))
     ((? live-service? s)
      (match (live-service-running s)
@@ -45,12 +40,10 @@
     (_ #f)))
 
 (define (old? pid definition)
-  "Whether PID's command names a store item that the service file DEFINITION does not."
   (let ((text (read-file definition)))
     (any (lambda (item) (not (string-contains text item)))
          (store-items (command "/proc" pid)))))
 
-;; A target is (NAME DEFINITION KEY): KEY is #f, or a file without which NAME cannot run.
 (define (due? target)
   (match target
     ((name definition key)
@@ -75,7 +68,6 @@ each service to restart to its result, #f until it has one."
     (rename-file tmp file)))
 
 (define (restart name definition)
-  "Restart NAME and return \"ok\" once its new process has stayed up, else why not."
   (let ((said (attempt (begin
                          ;; Shepherd refuses to start a service its respawn limit disabled.
                          (with-shepherd-action name ('enable) _ #t)
@@ -90,9 +82,6 @@ each service to restart to its result, #f until it has one."
             (else "ok")))))
 
 (define (overlay-would-go?)
-  "Whether the session's segel runs a build that biogate no longer pins (--sao-exe). biogate
-checks the pin when segel connects, so a restarted biogate would refuse this one, and Touch ID
-prompts would come without the overlay that says what they approve."
   (define (real file) (false-if-exception (canonicalize-path file)))
   (define proc (string-append (%root) "/proc"))
   (define pins
@@ -102,7 +91,6 @@ prompts would come without the overlay that says what they approve."
          (let ((exe (false-if-exception (readlink (string-append proc "/" pid "/exe")))))
            (and exe
                 (string=? "segel" (basename exe))
-                ;; The session's segel takes no arguments; the greeter, a headless one and segel ctl do.
                 (= 1 (length (string-tokenize (command proc (string->number pid)))))
                 (not (member exe pins)))))
        (or (scandir proc string->number) '())))

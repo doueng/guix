@@ -14,16 +14,8 @@
             %bazel-cache-dir
             %bazel-cache-services))
 
-;; Shared Bazel REAPI v2 gRPC + HTTP remote cache on guix-builder, admitted
-;; only over tailscale0 (modules/engstrand/builder/nftables.conf).  Laptop
-;; shells and varv Workers point --remote_cache=grpc://guix-builder.<tailnet>:9092
-;; with --remote_local_fallback so every .jj-workspace shares one warm cache.
 (define %bazel-cache-http-port 9090)
 (define %bazel-cache-grpc-port 9092)
-;; Local NVMe cap stays at 6 GiB without R2 because the 75.7 GB disk must keep
-;; 25 GB free for builder-prebuild.  When /etc/bazel-cache/r2.yaml is present
-;; (Cloudflare R2 S3 backend, mode 0600, owned by bazel-cache), the hot local
-;; NVMe LRU shrinks to 3 GiB while cold CAS/AC blobs live in R2 at $0 egress.
 (define %bazel-cache-max-size-gib 6)
 (define %bazel-cache-r2-local-gib 3)
 (define %bazel-cache-r2-config "/etc/bazel-cache/r2.yaml")
@@ -80,7 +72,6 @@
                               "--storage_mode" "zstd"
                               "--http_address" http
                               "--grpc_address" grpc
-                              ;; Only these counters tell a full LRU from a thrashing one.
                               "--enable_endpoint_metrics"
                               "--access_log_level" "none")))
               (apply execl bin args))))))

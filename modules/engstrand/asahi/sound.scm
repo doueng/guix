@@ -80,7 +80,6 @@ hardware.")
               (file-name (git-file-name name version))
               (sha256
                (base32 "12mfl28s70zv37d44l0zqzbbasg2y9l57a0k5zvdsh5nggidmbm5"))
-              ;; Aurora Silicon's J313 true-peak limiter (MIT); see the patch.
               (patches
                (list (package-asset "modules/engstrand/asahi/files/asahi-audio-j313-limiter.patch")))))
     (build-system gnu-build-system)

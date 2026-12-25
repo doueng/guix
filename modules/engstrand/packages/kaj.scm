@@ -10,9 +10,6 @@
 (define (kaj-source-dir)
   (checkout-dir "KAJ_DIR" "kaj"))
 
-;; kaj's build.zig.zon takes virke from the path deps/virke, a gitignored
-;; symlink to the virke checkout, which keep-kaj-file? drops; the build copies
-;; it back in from VIRKE_DIR, else the pinned virke.
 (define (virke-source-dir)
   (checkout-dir "VIRKE_DIR" "virke"))
 

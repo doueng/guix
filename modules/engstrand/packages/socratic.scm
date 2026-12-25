@@ -79,7 +79,6 @@
       #~(modify-phases %standard-phases
           (add-before 'install 'run-tests
             (lambda* (#:key tests? #:allow-other-keys)
-              ;; Pure tests only; server/e2e tests need a display and network.
               (when tests?
                 (setenv "HOME" (getcwd))
                 (setenv "SOCRATIC_SQLITE_LIB" #$(file-append sqlite "/lib/libsqlite3.so.0"))

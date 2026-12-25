@@ -14,7 +14,6 @@
       ("XCURSOR_THEME" . "Adwaita")
       ("XCURSOR_SIZE" . "20")
       ("GTK_THEME" . "Adwaita:dark")
-      ;; Use system nss-certs instead of node/uv bundled CAs.
       ("NODE_OPTIONS" . "--use-openssl-ca")
       ("UV_SYSTEM_CERTS" . "1")
       ;; Newt ignores NEWT_COLORS_FILE and only accepts slang color names.

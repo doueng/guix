@@ -164,13 +164,13 @@ ar = \"" (which "ar") "\"
     (synopsis "Boot loader and experimentation playground for Apple Silicon")
     (description "m1n1 is the bootloader developed by the Asahi Linux project to bridge
 the Apple (XNU) boot ecosystem to the Linux boot ecosystem.")
-    (license (list license:gpl2+       ; m1n1 itself
-                   license:bsd-2       ; libfdt
-                   license:expat       ; minlzma
-                   license:zlib        ; tinf
-                   license:bsd-3       ; arm-trusted-firmware
-                   license:cc0         ; dlmalloc, PDCLib
-                   license:silofl1.1)))) ; Source Code Pro
+    (license (list license:gpl2+
+                   license:bsd-2
+                   license:expat
+                   license:zlib
+                   license:bsd-3
+                   license:cc0
+                   license:silofl1.1))))
 
 (define-public asahi-u-boot
   (let ((base (make-u-boot-package "apple_m1" "aarch64-linux-gnu")))

@@ -111,13 +111,11 @@ VAStatus __vaDriverInit_1_0(VADriverContextP va_ctx)
             ;; The ThreadSanitizer pass compiles with $CC, else cc.
             (lambda _ (setenv "CC" #$(cc-for-target))))
           (add-after 'install 'link-asahi-driver-name
-            ;; libva resolves <drm-driver>_drv_video.so by default.
             (lambda _
               (with-directory-excursion (string-append #$output "/lib/dri")
                 (symlink "v4l2_request_drv_video.so"
                          "asahi_drv_video.so")))))))
     (native-inputs (list pkg-config python))
-    ;; The stateless codec UAPI of the running kernel (7.3).
     (inputs (list libdrm libva linux-libre-headers-7.3))
     (home-page "https://github.com/aurora-silicon/libva-v4l2_request")
     (synopsis "VA-API driver for the Apple Silicon video decoder")

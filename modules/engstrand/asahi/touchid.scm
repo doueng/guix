@@ -1,5 +1,3 @@
-;; Sovereign Hardware Identity: Touch ID (Aurora apple_sep) & biogate capability services.
-;; See docs/touch-id-plan.html and docs/touch-id-capability-design.html.
 (define-module (engstrand asahi touchid)
   #:use-module (engstrand asahi kernel)
   #:use-module (engstrand packages biogate)
@@ -32,12 +30,9 @@
             bio-ssh-agent-service-type
             home-bio-ssh-agent-service-type))
 
-;; One-switch rollback for capability gating (biogate, cap-execd, root-helper v2).
 (define %biogate? #t)
 (define (biogate?) %biogate?)
 
-;; Opt-in kernel switch: #f uses stock linux-asahi; #t uses linux-asahi-touchid
-;; (stock linux-asahi 7.3.7-1 with ONLY Aurora's apple_sep Touch ID grafted in).
 (define %touchid-kernel? #t)
 (define (touchid-kernel?) %touchid-kernel?)
 
@@ -48,8 +43,6 @@
   '("apple_sep.os_uuid_hi=0xea8adc5bec2d4df1"
     "apple_sep.os_uuid_lo=0x913bf0f05ff85367"))
 
-;; Pinned Aurora Silicon Linux checkout used SOLELY as a source of apple_sep
-;; Touch ID driver files; the kernel itself remains stock linux-asahi 7.3.7-1.
 (define %aurora-commit "85e255df9d40ea45d974802d49c78dc922549dad")
 (define %aurora-hash "0bzil1y5lpfy5633jiz94ag914bvmjqncv9mngyyfz89kzikqk6a")
 
@@ -58,8 +51,6 @@
       (and (string-prefix? "# CONFIG_" line)
            (string-suffix? " is not set" line))))
 
-;; Reuse the exact J313 kernel.config plus the options required by apple_sep
-;; (OF_DYNAMIC for sensor DT bring-up, TRUSTED_KEYS/ENCRYPTED_KEYS for key store).
 (define %touchid-kernel-options
   (plain-file
    "linux-asahi-touchid.config"
@@ -92,8 +83,6 @@
     (search-path %load-path
                  "engstrand/asahi/patches/linux-asahi-touchid.patch"))))
 
-;; Exact list of Touch ID (apple_sep) files lifted from %aurora-source into
-;; stock linux-asahi 7.3.7-1. Nothing else (no aurora GPU, DCP, sleep, etc.).
 (define %aurora-touchid-files
   '("drivers/soc/apple/attach.rs"
     "drivers/soc/apple/attach_shim.c"
@@ -162,9 +151,6 @@
     "rust/helpers/suspend.c"
     "security/keys/trusted-keys/trusted_core.c"))
 
-;; Stock linux-asahi 7.3.7-1 with ONLY Aurora's Touch ID (apple_sep) grafted in.
-;; Keeps stock asahi.ko GPU driver (compatible with upstream Mesa 26.2.6),
-;; stock appledrm display driver, and stock Asahi subsystems.
 (define linux-asahi-touchid
   (package
     (inherit linux-asahi)
@@ -213,14 +199,10 @@
                   (verify-config ".config" #$%touchid-kernel-options))))))))
     (synopsis "Asahi Linux kernel with Aurora Touch ID (apple_sep) only")))
 
-;; Enforce Zone A (uid=1000 Workers) -> Zone B (segel / varv-super) boundary
-;; against same-UID ptrace / /proc/<pid>/mem tampering.
 (define %ptrace-hardening-sysctl
   (simple-service 'familiar-ptrace-hardening sysctl-service-type
                   '(("kernel.yama.ptrace_scope" . "2"))))
 
-;; Copy per-machine factory Mesa calibration into tmpfs firmware path at boot
-;; without ever placing it in world-readable /gnu/store.
 (define %mesa-calibration-activation
   (simple-service
    'familiar-mesa-calibration activation-service-type
@@ -235,8 +217,6 @@
              (copy-file src dst)
              (chmod dst #o644)))))))
 
-;; One-shot Shepherd loader for Aurora's apple_sep module (replaces aurora-sep-load.sh).
-;; Never reloads apple_sep; reboot to retry.
 (define %apple-sep-loader-services
   (list
    (shepherd-service
@@ -286,7 +266,6 @@
     (respawn? #t)
     (respawn-delay 2)
     (start #~(lambda args
-               ;; Guix picks the agent's uid when it makes the account.
                (define agent-uid
                  (number->string (passwd:uid (getpwnam "bio-ssh-agent"))))
                (apply
@@ -300,16 +279,9 @@
                        "--webauthn-rp-id" #$%biogate-rp-id
                        "--webauthn-origin" #$%biogate-origin
                        "--passkey-path" "/var/lib/touchid/passkey"
-                       ;; Hex Ed25519 public key of the phone (agents-gw phones[].approval);
-                       ;; without it /api/approve-signed answers 403.
                        "--approval-key" "/var/lib/touchid/approval-key"
-                       ;; Only these segels get the trust phrase and prompts. biogate
-                       ;; hashes what each path points to when a peer connects, so the
-                       ;; current system's segel (where segel-session restarts onto after
-                       ;; a switch) and the booted one (the session from boot) both match.
                        "--sao-exe" "/run/current-system/profile/bin/segel"
                        "--sao-exe" "/run/booted-system/profile/bin/segel"
-                       ;; `biogate rearm` ends a Touch ID lockout once this accepts the password.
                        "--password-check" #$(file-append linux-pam "/sbin/unix_chkpwd")
                        "--password-user" "engstrand"
                        "--boot-pw-cleared")
@@ -362,7 +334,6 @@
 (define %bio-ssh-agent-run-dir "/run/bio-ssh-agent")
 (define %bio-ssh-agent-socket (string-append %bio-ssh-agent-run-dir "/socket"))
 
-;; Its own user, so that no uid 1000 process can read the key and sign without a touch.
 (define %bio-ssh-agent-accounts
   (list (user-group (name "bio-ssh-agent") (system? #t))
         (user-account
@@ -374,7 +345,6 @@
          (create-home-directory? #f)
          (shell (file-append shadow "/sbin/nologin")))))
 
-;; 0755: jj and ssh-keygen read the public key there. The key itself is 0600.
 (define %bio-ssh-agent-activation
   (with-imported-modules '((guix build utils))
     #~(begin
@@ -393,7 +363,6 @@
     (requirement '(biogate user-processes))
     (documentation "bio-ssh-agent: biogate-gated OpenSSH agent for SSH and jj signing.")
     (respawn? #t)
-    ;; Until `sudo -u bio-ssh-agent bio-ssh-agent init` has run, every start exits at once.
     (respawn-limit #~'(5 . 60))
     (respawn-delay 2)
     (start #~(make-forkexec-constructor
