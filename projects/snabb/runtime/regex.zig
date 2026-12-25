@@ -1,7 +1,3 @@
-//! Regex: java.util.regex semantics on our pure-Zig regex engine
-//! (runtime/regex_engine.zig). Find, split and replace follow Matcher's rules
-//! for empty matches. Offsets inside are UTF-8 bytes; Java's UTF-16 indexes
-//! appear only where a script reads them (.start, .end).
 const std = @import("std");
 const value = @import("value.zig");
 const heap = @import("heap.zig");
@@ -28,7 +24,6 @@ const reg_alloc = raw.smp;
 
 const unset: usize = engine.unset;
 
-/// java.util.regex.Pattern flags.
 pub const flag = struct {
     pub const unix_lines: u32 = 1;
     pub const case_insensitive: u32 = 2;
@@ -37,14 +32,12 @@ pub const flag = struct {
     pub const literal: u32 = 16;
     pub const dotall: u32 = 32;
     pub const unicode_case: u32 = 64;
-    pub const canon_eq: u32 = 128; // accepted, not applied
+    pub const canon_eq: u32 = 128;
     pub const unicode_character_class: u32 = 256;
 };
 
-/// Patterns compiled into native memory; the core image needs none at save.
 pub var compiled_count: u32 = 0;
 
-/// Shared ovector for the active match: read before any Clojure code runs.
 var shared_ov: [2 * (limits.regex_groups_max + 1)]usize = undefined;
 
 const Interned = struct { prog: *anyopaque, groups: u32 };
@@ -62,9 +55,6 @@ fn release(rx: *Regex) void {
     compiled_count -= 1;
 }
 
-/// While the core image is dumped (main.zig sets it): the patterns compiled
-/// meanwhile, so releaseForImage can give back their memory and the image
-/// holds them uncompiled, to compile again on first use.
 pub var tracking = false;
 var tracked: [1024]*Regex = undefined;
 var tracked_len: usize = 0;
@@ -73,8 +63,6 @@ pub fn releaseForImage() void {
     for (tracked[0..tracked_len]) |rx| release(rx);
     tracked_len = 0;
 }
-
-// ---------------------------------------------------------------- compiling
 
 fn code(rx: *Regex) *const engine.Compiled {
     return @ptrCast(@alignCast(rx.prog.?));
@@ -93,10 +81,8 @@ fn flagsToOpts(f: u32) engine.CompileOptions {
     };
 }
 
-/// Compile rx on first use using our pure-Zig regex engine.
 pub fn compiled(rx: *Regex) E!void {
     if (rx.prog != null) return;
-    // The key: the flags' four bytes, then the source.
     const src = str.bytesOf(rx.src);
     const key: ?[]u8 = if (tracking) null else reg_alloc.alloc(u8, 4 + src.len) catch null;
     if (key) |k| {
@@ -156,8 +142,6 @@ fn strArg(v: Value, who: []const u8) E![]const u8 {
 
 pub const Mode = enum { find, full, prefix };
 
-/// Match rx against s from byte offset from. Returns the ovector (pairs of
-/// byte offsets, unset groups as maxInt) or null.
 pub fn exec(rx: *Regex, s: []const u8, from: usize, mode: Mode, checked: bool) E!?[]usize {
     _ = checked;
     std.debug.assert(rx.prog != null);
@@ -176,8 +160,6 @@ pub fn exec(rx: *Regex, s: []const u8, from: usize, mode: Mode, checked: bool) E
     return shared_ov[0..nslots];
 }
 
-/// Where the next find starts after a match [start, end): Java moves past
-/// an empty match by one character.
 pub fn nextFrom(s: []const u8, start: usize, end: usize) usize {
     if (end != start) return end;
     if (end >= s.len) return end + 1;
@@ -189,7 +171,6 @@ fn group(s: []const u8, ov: []const usize, g: usize) E!Value {
     return str.fromBytes(s[ov[2 * g]..ov[2 * g + 1]]);
 }
 
-/// re-groups of a match: the string, or [whole g1 g2 ...] when rx has groups.
 pub fn groups(rx: *Regex, s: []const u8, ov: []const usize) E!Value {
     if (rx.groups == 0) return group(s, ov, 0);
     var buf: [limits.regex_groups_max + 1]Value = undefined;
@@ -198,8 +179,6 @@ pub fn groups(rx: *Regex, s: []const u8, ov: []const usize) E!Value {
     while (g <= rx.groups) : (g += 1) buf[g] = try group(s, ov, g);
     return coll.vectorFrom(buf[0 .. rx.groups + 1]);
 }
-
-// ---------------------------------------------------------------- matcher
 
 pub fn makeMatcher(rx: *Regex, s: Value) E!Value {
     const m = try heap.alloc(value.Matcher, 0);
@@ -214,7 +193,6 @@ fn spansOf(ov: []const usize) E!Value {
     return coll.vectorFrom(buf[0..ov.len]);
 }
 
-/// Matcher.find, matches or lookingAt: true when it matched.
 pub fn matcherRun(m: *value.Matcher, mode: Mode) E!bool {
     const s = str.bytesOf(m.s);
     const from = if (mode == .find) m.from else 0;
@@ -237,7 +215,6 @@ fn needMatch(m: *value.Matcher) E!void {
     if (m.spans == .nil) return err.throwf(.IllegalStateException, "No match found", .{});
 }
 
-/// Matcher.group(g): the text of group g of the last match, or nil.
 pub fn matcherGroup(m: *value.Matcher, g: usize) E!Value {
     try needMatch(m);
     if (g > m.re.groups) return err.throwf(.IndexOutOfBoundsException, "No group {d}", .{g});
@@ -255,7 +232,6 @@ pub fn matcherGroups(m: *value.Matcher) E!Value {
     return coll.vectorFrom(buf[0 .. m.re.groups + 1]);
 }
 
-/// Matcher.start(g) or end(g) as a UTF-16 index, -1 when the group is unset.
 pub fn matcherIndex(m: *value.Matcher, g: usize, end: bool) E!Value {
     try needMatch(m);
     if (g > m.re.groups) return err.throwf(.IndexOutOfBoundsException, "No group {d}", .{g});
@@ -270,9 +246,6 @@ pub fn groupNumber(rx: *Regex, name: []const u8) E!usize {
     return n;
 }
 
-// ---------------------------------------------------------------- replace and split
-
-/// Java's appendReplacement: $n and ${name} are groups, \x is x.
 fn appendReplacement(b: *B, rx: *Regex, s: []const u8, ov: []const usize, repl: []const u8) E!void {
     var i: usize = 0;
     while (i < repl.len) {
@@ -300,7 +273,6 @@ fn appendReplacement(b: *B, rx: *Regex, s: []const u8, ov: []const usize, repl: 
             g = repl[i] - '0';
             if (g > rx.groups) return err.throwf(.IndexOutOfBoundsException, "No group {d}", .{g});
             i += 1;
-            // More digits while the number stays a group (Java's rule).
             while (i < repl.len and std.ascii.isDigit(repl[i])) {
                 const ng = g * 10 + (repl[i] - '0');
                 if (ng > rx.groups) break;
@@ -312,8 +284,6 @@ fn appendReplacement(b: *B, rx: *Regex, s: []const u8, ov: []const usize, repl: 
     }
 }
 
-/// clojure.string/replace and replace-first with a regex; repl is a string
-/// (with $n references) or a fn of the match's groups.
 pub fn replaceImpl(args: []Value, first_only: bool) E!Value {
     if (args.len != 3) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: clojure.string/replace", .{args.len});
     const s = try strArg(args[0], "replace");
@@ -346,7 +316,6 @@ pub fn replaceImpl(args: []Value, first_only: bool) E!Value {
     return b.toValue();
 }
 
-/// Pattern.split(s, limit) as Java does it.
 pub fn split(rx: *Regex, sv: Value, limit: i64) E!Value {
     const s = str.bytesOf(sv);
     var out = coll.empty_vector;
@@ -404,8 +373,6 @@ pub fn splitF(args: []Value) E!Value {
     const limit: i64 = if (args.len == 3) try num.toLong(args[2]) else 0;
     return split(rx, args[0], limit);
 }
-
-// ---------------------------------------------------------------- clojure.core
 
 fn rePattern(args: []Value) E!Value {
     try arity(args, 1, 1, "re-pattern");
@@ -479,7 +446,6 @@ fn quoteReplacement(args: []Value) E!Value {
     return b.toValue();
 }
 
-/// (regex-compile* src flags): Pattern/compile with flags.
 fn compileF(args: []Value) E!Value {
     try arity(args, 1, 2, "Pattern/compile");
     _ = try strArg(args[0], "Pattern/compile");
@@ -489,7 +455,6 @@ fn compileF(args: []Value) E!Value {
     return v;
 }
 
-/// Pattern/quote: a pattern source that matches s literally.
 fn quoteF(args: []Value) E!Value {
     try arity(args, 1, 1, "Pattern/quote");
     const s = try strArg(args[0], "Pattern/quote");
@@ -506,7 +471,6 @@ fn quoteF(args: []Value) E!Value {
     return b.toValue();
 }
 
-/// Pattern/matches: does the whole string match the source?
 fn matchesF(args: []Value) E!Value {
     try arity(args, 2, 2, "Pattern/matches");
     const re = if (args[0].is(.regex)) args[0] else try rt.makeRegex(args[0]);
@@ -514,9 +478,6 @@ fn matchesF(args: []Value) E!Value {
     return Value.bool_(try reMatches(&a) != .nil);
 }
 
-// ---------------------------------------------------------------- interop
-
-/// A String[] of Java's split, as an Object array of the vector's items.
 fn toArray(v: Value) E!Value {
     const n = coll.vecCount(v);
     const a = try heap.alloc(value.Array, @as(usize, n) * 8);
@@ -531,8 +492,6 @@ fn isM(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
 }
 
-/// Methods of Pattern, Matcher and the regex methods of String; null when
-/// the method is not one of them.
 pub fn method(target: Value, name: []const u8, args: []Value) E!?Value {
     if (target.is(.regex)) {
         const rx = try regexArg(target, name);
@@ -601,7 +560,6 @@ pub fn method(target: Value, name: []const u8, args: []Value) E!?Value {
     return null;
 }
 
-/// Pattern's static members.
 pub fn staticMember(member: []const u8) E!?Value {
     if (isM(member, "compile")) return try builtins.nativeByName("regex-compile*");
     if (isM(member, "quote")) return try builtins.nativeByName("regex-quote*");

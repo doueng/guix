@@ -1,4 +1,3 @@
-;; clojure.core.protocols: Datafiable and Navigable, as Clojure's.
 (ns clojure.core.protocols)
 
 (defprotocol Datafiable
@@ -20,7 +19,6 @@ defaults to returning v."))
   Object
   (nav [_ _ x] x))
 
-;; bb exposes IKVReduce for satisfies? only, and every value satisfies it.
 (defprotocol IKVReduce
   (kv-reduce [amap f init]))
 

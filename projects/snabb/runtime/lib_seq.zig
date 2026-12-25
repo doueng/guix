@@ -1,8 +1,3 @@
-//! The hot seq library as natives: map, filter, reduce, range and the
-//! lazy steps behind them, chunk-aware as Clojure's (lazy.qnt: chunks of
-//! 32 realised whole). Transducer arities call Clojure helpers in core.clj.
-//! Estimate: a chunked map step costs one call per element plus one
-//! 32-slot allocation per chunk, about 10 ns per element over a native fn.
 const std = @import("std");
 const value = @import("value.zig");
 const heap = @import("heap.zig");
@@ -24,8 +19,6 @@ fn xform(name: []const u8, args: []const Value) E!Value {
     const v = ns.data(ns.core).mappings.get(try ns.intern(null, name)) orelse return err.throwf(.IllegalStateException, "missing {s}", .{name});
     return eval.call(try eval.deref(v.as(value.Var)), args);
 }
-
-// ---------------------------------------------------------------- map
 
 fn mapStep(ls: *value.LazySeq) E!Value {
     const f = ls.a;
@@ -50,8 +43,6 @@ fn mapNStep(ls: *value.LazySeq) E!Value {
     const f = ls.a;
     const colls = ls.b.as(value.Vector);
     const n = colls.count;
-    // Up to 16 colls on the native stack; more, as (apply map f rows) over
-    // a table's rows, in heap buffers (the collector scans both, gc.zig).
     var small_firsts: [16]Value = undefined;
     var small_rests: [16]Value = undefined;
     const firsts: [*]Value = if (n <= 16) &small_firsts else @ptrCast(@alignCast(try heap.bytes(@as(usize, n) * 8)));
@@ -78,8 +69,6 @@ fn mapF(args: []Value) E!Value {
     return seq.lazy(mapNStep, args[0], try coll.vectorFrom(args[1..]), .nil);
 }
 
-// ---------------------------------------------------------------- filter
-
 fn filterStep(ls: *value.LazySeq) E!Value {
     const pred = ls.a;
     const keep = ls.c == .true;
@@ -99,7 +88,6 @@ fn filterStep(ls: *value.LazySeq) E!Value {
                 }
             }
             if (n == 0) {
-                // An empty chunk: keep going without nesting lazy seqs.
                 s = try seq.seq(try seq.chunkRest(s));
                 continue;
             }
@@ -126,8 +114,6 @@ fn removeF(args: []Value) E!Value {
     if (args.len == 1) return xform("remove-xf", args);
     return seq.lazy(filterStep, args[0], args[1], .false);
 }
-
-// ---------------------------------------------------------------- take, drop
 
 fn takeStep(ls: *value.LazySeq) E!Value {
     const n = ls.a.fix();
@@ -189,10 +175,7 @@ fn dropWhileF(args: []Value) E!Value {
     return seq.lazy(dropWhileStep, args[0], args[1], .nil);
 }
 
-// ---------------------------------------------------------------- concat, range, repeat, iterate
-
 fn concatStep(ls: *value.LazySeq) E!Value {
-    // a: current seq, b: vector of remaining colls, c: index into b
     var cur = try seq.seq(ls.a);
     var idx = ls.c.fix();
     const rest_colls = ls.b;
@@ -256,7 +239,6 @@ fn repeatF(args: []Value) E!Value {
 }
 
 fn iterateStep(ls: *value.LazySeq) E!Value {
-    // a: f, b: current value (already computed)
     const x = ls.b;
     const f = ls.a;
     const next_ls = try seq.lazy(iterateNext, f, x, .nil);
@@ -278,8 +260,6 @@ fn lazySeqStar(args: []Value) E!Value {
     return seq.lazyFn(args[0]);
 }
 
-// ---------------------------------------------------------------- reduce
-
 fn unreduced(v: Value) Value {
     if (v.is(.reduced) and v.obj().aux == 0) return v.as(value.Reduced).val;
     return v;
@@ -289,8 +269,6 @@ inline fn isReduced(v: Value) bool {
     return v.is(.reduced) and v.obj().aux == 0;
 }
 
-/// Fold f over coll from init, honouring reduced. Ranges, vectors and
-/// chunked seqs are walked without building cells.
 pub fn reduceFrom(f: Value, init_: Value, c: Value) E!Value {
     var acc = init_;
     if (c == .nil) return acc;
@@ -353,14 +331,9 @@ noinline fn firstRest(c: Value) E!?[2]Value {
 fn reduceF(args: []Value) E!Value {
     try arity(args, 2, 3, "reduce");
     const f = args[0];
-    // The coll's slot is a root while reduce runs: cleared, so a lazy seq's
-    // realised head can be collected behind the walk, as Clojure's locals
-    // clearing lets it.
     const c = args[args.len - 1];
     args[args.len - 1] = .nil;
     if (args.len == 3) return reduceFrom(f, args[1], c);
-    // No seq value is live in this frame across a call, so none is left in
-    // a callee-saved register that the walk below would save and keep.
     const p = (try firstRest(c)) orelse return eval.call(f, &.{});
     return reduceFrom(f, p[0], p[1]);
 }
@@ -408,8 +381,6 @@ fn ensureReduced(args: []Value) E!Value {
     return reducedF(args);
 }
 
-// ---------------------------------------------------------------- into, apply
-
 fn intoF(args: []Value) E!Value {
     try arity(args, 0, 3, "into");
     if (args.len == 0) return coll.empty_vector;
@@ -447,8 +418,6 @@ fn applyF(args: []Value) E!Value {
     return eval.apply(f, args[1 .. args.len - 1], args[args.len - 1]);
 }
 
-// ---------------------------------------------------------------- forcing, predicates
-
 fn dorunF(args: []Value) E!Value {
     try arity(args, 1, 2, "dorun");
     var s = try seq.seq(args[args.len - 1]);
@@ -477,8 +446,6 @@ fn everyP(args: []Value) E!Value {
     return .true;
 }
 
-/// some stops at its match (lazy.qnt: someStopsAtMatch, a rule another
-/// Clojure runtime broke): it reads no element past the first truthy result.
 fn someF(args: []Value) E!Value {
     try arity(args, 2, 2, "some");
     var s = try seq.seq(args[1]);
@@ -526,8 +493,6 @@ fn nthrestF(args: []Value) E!Value {
     return s;
 }
 
-// ---------------------------------------------------------------- sort
-
 const SortCtx = struct { cmp: Value, keyfn: Value, failed: bool = false };
 var sort_err: ?E = null;
 
@@ -546,7 +511,6 @@ fn sortLessKeyed(ctx: *SortCtx, a: KeyPair, b: KeyPair) bool {
     return sortLess(ctx, a.k, b.k);
 }
 
-/// A stable merge sort, as java.util.Arrays.sort on objects.
 fn sortSlice(items: []Value, cmp: Value) E!void {
     var ctx = SortCtx{ .cmp = cmp, .keyfn = .nil };
     std.sort.insertion(Value, items[0..0], &ctx, sortLess);
@@ -593,8 +557,6 @@ fn shuffleF(args: []Value) E!Value {
     builtins.shuffleSlice(copy[0..items.len]);
     return coll.vectorFrom(copy[0..items.len]);
 }
-
-// ---------------------------------------------------------------- chunks
 
 fn chunkBuffer(args: []Value) E!Value {
     try arity(args, 1, 1, "chunk-buffer");

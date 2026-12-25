@@ -1,4 +1,3 @@
-// test/libc_exports.bb passes these: names libc does not define.
 export fn snabb_memchr(p: ?*const anyopaque, n: usize) callconv(.c) usize {
     _ = p;
     return n;

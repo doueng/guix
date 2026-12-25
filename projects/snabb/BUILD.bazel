@@ -7,7 +7,6 @@ load("//tools/snabb:defs.bzl", "snabb_image_binary", "snabb_test")
 
 package(default_visibility = ["//visibility:public"])
 
-# Build option modules matching projects/snabb/build.zig
 write_file(
     name = "build_options_default_zig",
     out = "build_options_default.zig",
@@ -74,13 +73,11 @@ SNABB_RUNTIME_EXTRA = glob([
     "runtime/clj/**",
 ])
 
-# What segel hashes into its core id.
 filegroup(
     name = "core_srcs",
     srcs = glob(["runtime/**/*.zig"]),
 )
 
-# Full runtime library with SQLite
 zig_library(
     name = "runtime",
     import_name = "snabb",
@@ -100,7 +97,6 @@ zig_library(
     ],
 )
 
-# Libc-free runtime library without SQLite (used by tern and skal)
 zig_library(
     name = "runtime_no_sqlite",
     import_name = "snabb",
@@ -154,8 +150,6 @@ snabb_image_binary(
     tags = ["manual"],
 )
 
-# Profile-guided optimization (FDO/PGO) via hermetic-llvm + rules_zig Clang codegen.
-# Build with: bazel build --config=split //projects/snabb:snabb_fdo
 llvm_workload(
     name = "snabb_fdo_workload",
     args = [
@@ -208,7 +202,6 @@ zig_test(
     main = "runtime/regex_engine.zig",
 )
 
-# snabb with virke.sim behind its clock, randomness and syscalls (build.zig's -Dsim=true)
 zig_binary(
     name = "snabb_sim_raw",
     main = "runtime/main.zig",
@@ -260,11 +253,9 @@ snabb_test(
     ],
     main = "test/runtime/facts_gc.clj",
     snabb = ":snabb",
-    # Three minutes on the Debug runtime.
     tags = ["slow"],
 )
 
-# Quint formal models
 quint_library(
     name = "quint_models",
     srcs = glob(["model/quint/*.qnt"]),

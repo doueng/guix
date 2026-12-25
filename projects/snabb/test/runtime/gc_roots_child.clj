@@ -1,8 +1,3 @@
-;; The child half of gc_roots_props.clj: build/snabb-gc-stress runs this
-;; file, which stays small because every collection scans what loading it
-;; left live. gc_roots_props.clj loads it too, for coll-ops and gunzip.
-;;
-;;   snabb-gc-stress test/runtime/gc_roots_child.clj --child CASE.edn OUT-DIR
 (require '[babashka.fs :as fs]
          '[clojure.edn :as edn]
          '[clojure.walk])

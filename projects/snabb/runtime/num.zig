@@ -1,8 +1,3 @@
-//! The numeric tower: long (fixnum or boxed), double, ratio, bigint and
-//! bigdec, with Clojure's contagion (long < bigint < ratio < bigdec <
-//! double), its = categories and overflow as ArithmeticException.
-//! Estimate: fixnum + fixnum is decode, add with overflow branch, encode:
-//! a few ns, no allocation unless the result leaves 61 bits.
 const std = @import("std");
 const value = @import("value.zig");
 const heap = @import("heap.zig");
@@ -40,8 +35,6 @@ pub fn makeLong(i: i64) E!Value {
     return Value.fromObj(l);
 }
 
-/// A boxed integer's Java class, in its header's aux: Long unless
-/// (byte x), (short x) or a byte[] or short[] made it a Byte or Short.
 pub const Width = enum(u8) { long = 0, int = 1, short = 2, byte = 3 };
 
 pub fn widthOf(v: Value) Width {
@@ -49,8 +42,6 @@ pub fn widthOf(v: Value) Width {
     return @fromBackingInt(@intCast(v.obj().aux));
 }
 
-/// Every Byte, made once as Java's Byte cache is: a byte[] element is one
-/// of these, so reading bytes allocates nothing.
 pub var byte_boxes: [256]Value = @splat(.nil);
 
 pub fn makeByte(i: i8) E!Value {
@@ -77,7 +68,6 @@ pub fn makeShort(i: i16) E!Value {
     return v;
 }
 
-/// Shorts -128..127, cached as Java's Short.valueOf does.
 pub var short_boxes: [256]Value = @splat(.nil);
 
 pub fn makeDouble(d: f64) E!Value {
@@ -94,7 +84,6 @@ pub fn makeBig(i: i128) E!Value {
     return Value.fromObj(o);
 }
 
-/// n/d in lowest terms; a whole result is a long (or bigint).
 pub fn makeRatio(n0: i128, d0: i128) E!Value {
     if (d0 == 0) return err.throwf(.ArithmeticException, "Divide by zero", .{});
     var n = n0;
@@ -153,7 +142,6 @@ pub fn toDouble(v: Value) E!f64 {
     };
 }
 
-/// An integer's value, a long's or a BigInt's; null for any other number.
 pub fn integerOf(v: Value) ?i128 {
     if (!isNumber(v)) return null;
     return switch (kind(v)) {
@@ -170,7 +158,6 @@ fn toI128(v: Value) i128 {
     };
 }
 
-/// A long from any number, truncating as (long x) does.
 pub fn toLong(v: Value) E!i64 {
     if (v.isFix()) return v.fix();
     if (!isNumber(v)) return notNumber(v);
@@ -189,8 +176,6 @@ pub fn toLong(v: Value) E!i64 {
 }
 
 pub fn notNumber(v: Value) E {
-    // nil is a NullPointerException with no message, as Clojure's Numbers
-    // unboxing it is (corpus case core-arith-nil).
     if (v == .nil) return err.throwValue(try err.make(.NullPointerException, .nil, .nil, .nil));
     var b = str.Builder{};
     printer.className(&b, v) catch {};
@@ -221,13 +206,10 @@ fn overflow() E {
 
 pub const Op = enum { add, sub, mul };
 
-/// + - * with Clojure's contagion; promote makes long overflow a bigint
-/// (+' -' *').
 pub fn arith(op: Op, a: Value, b: Value, promote: bool) E!Value {
     if (a.isFix() and b.isFix()) {
         const x = a.fix();
         const y = b.fix();
-        // Fixnums are 61 bits, so add and sub cannot overflow i64.
         switch (op) {
             .add => return makeLong(x + y),
             .sub => return makeLong(x - y),
@@ -291,8 +273,6 @@ pub fn arith(op: Op, a: Value, b: Value, promote: bool) E!Value {
     }
 }
 
-/// new BigDecimal(String) and (bigdec s): the text as Java accepts it, held
-/// as the reader holds an M literal (its double and its text).
 pub fn bigDecOfString(s: []const u8) E!Value {
     for (s, 0..) |c, i| {
         const ok = std.ascii.isDigit(c) or c == '.' or c == 'e' or c == 'E' or ((c == '-' or c == '+') and (i == 0 or s[i - 1] == 'e' or s[i - 1] == 'E'));
@@ -399,7 +379,6 @@ pub fn compare(a: Value, b: Value) E!i32 {
     }
 }
 
-/// Ordered comparison as < does: false whenever a NaN is involved.
 pub fn lessThan(a: Value, b: Value) E!bool {
     if (a.isFix() and b.isFix()) return a.fix() < b.fix();
     const k = try check2(a, b);
@@ -414,7 +393,6 @@ pub fn lessEq(a: Value, b: Value) E!bool {
     return (try compare(a, b)) <= 0;
 }
 
-/// ==: numeric equality across categories.
 pub fn numEq(a: Value, b: Value) E!bool {
     if (a.isFix() and b.isFix()) return a == b;
     const k = try check2(a, b);
@@ -432,7 +410,6 @@ fn category(v: Value) Category {
     };
 }
 
-/// = on numbers: equal only within one category, (= 1 1.0) is false.
 pub fn equiv(a: Value, b: Value) E!bool {
     if (category(a) != category(b)) return false;
     if (category(a) == .floating) return (try toDouble(a)) == (try toDouble(b));
@@ -440,7 +417,6 @@ pub fn equiv(a: Value, b: Value) E!bool {
 }
 
 fn bigHash(i: i128) u32 {
-    // BigInteger.hashCode: 31-polynomial over 32-bit magnitude words, times signum.
     if (i == 0) return 0;
     var mag: u128 = if (i < 0) @intCast(-i) else @intCast(i);
     var words: [4]u32 = undefined;

@@ -1,26 +1,3 @@
-;; snabb.facts results survive collections (f117): range, entity and q
-;; gathered their result maps in a page_allocator list the conservative
-;; collector never scans, so a collection mid-scan freed the maps already
-;; gathered, and the next read panicked with 'switch on corrupt value'.
-;;
-;; Property: for random datoms (strings, big and small longs, doubles,
-;; keywords, compound EDN) committed to a scratch factd, part sealed and
-;; part hot, every read returns exactly the [e a v] multiset written.
-;; The reads run in a child snabb with a small collector budget, so
-;; collections land mid-scan, and a crash there still stops the daemon:
-;;
-;;   build/snabb test/runtime/facts_gc.clj build/snabb build/facts-daemon [SEED]
-;;
-;; The seed is fixed, so one commit gives one answer; `snabb soak` draws new
-;; ones.
-;;
-;; The second property holds what it read. Strings and big longs point into
-;; the segment's mapping, which refresh! after a seal or a compaction, and
-;; close!, once unmapped at once: the next look at such a value was a
-;; SIGSEGV. For random commits, seals (each rolls finished days up,
-;; as factd does), forgets, opens, refreshes, closes, reads, drops and forced
-;; collections, every value still held equals the one written, after every
-;; command; and once all is dropped and closed, the mappings are gone.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]
@@ -38,8 +15,6 @@
   [dir want-file]
   (let [want (edn/read-string (slurp want-file))
         h (snabb.facts/open dir)
-        ;; Two full reads held at once, then sets over both: the shape
-        ;; that panicked (f117).
         all (snabb.facts/range h {:limit 100000000})
         again (snabb.facts/range h {:since 0 :limit 100000000})
         ta (set (map :tx all))
@@ -217,7 +192,6 @@
 
 (def gen-desc
   (gen/let [kind (gen/frequency [[4 (gen/return :str)] [2 (gen/return :long)] [1 (gen/return :edn)]])
-            ;; Empty, around a word, around a collector line, past a 16 KB page.
             n (gen/frequency [[3 (gen/elements [0 1 7 8 9 127 128 129 16383 16384 16385])] [2 (gen/choose 0 40000)]])
             salt (gen/choose 0 999)]
     [kind n salt]))
@@ -249,8 +223,6 @@
             sealed (gen/return [[:commit [[:str 100 1] [:long 3 1]]] [:seal] [:open]])
             read (cmd-gens :read)
             commit (cmd-gens :commit)
-            ;; The last holds a sealed segment's values over its compaction,
-            ;; which random commands alone seldom line up.
             start (gen/elements [[] [[:open]] sealed (conj sealed read commit [:seal] [:refresh 0])])
             n (gen/frequency [[1 (gen/choose 0 8)] [3 (gen/choose 9 60)] [2 (gen/choose 61 150)]])
             cmds (gen-weighted (vec (sort (if whole (into some-kinds [:commit :seal :open :refresh :close :read :churn])
@@ -307,7 +279,6 @@
                                   :heap (let [rows (read-rows h c es)] {:rows (constantly rows)})
                                   :closure (let [fs (mapv (fn [[i v]] (fn [] [i v])) (read-rows h c es))]
                                              {:rows #(mapv (fn [f] (f)) fs)})
-                                  ;; Only the parked fiber's stack points at these.
                                   :fiber (let [ready (promise) go (promise)
                                                fiber (future (let [rows (read-rows h c es)]
                                                                (deliver ready true)
@@ -342,8 +313,6 @@
 (defn hold-child
   "The child: prints what hold-all found and how many mappings outlived it."
   [dir sock cmds-file]
-  ;; On a fiber: the collector never scans a finished one's stack, where a
-  ;; stale word would keep all that was held.
   (let [bad @(future (hold-all dir sock cmds-file))]
     (loop [depth 0]
       (when (and (< depth 40) (> (mappings dir) max-still-mapped))
@@ -408,7 +377,6 @@
   (case a
     "--read" (read-back b c)
     "--hold" (hold-child b c d)
-    ;; How many of 1000 runs' cases would miss each label, with no store.
     "--reach" (let [runs (for [seed (range 1000)]
                            (into #{} (mapcat #(:reach (plan %)))
                                  (map #(gen/generate gen-cmds 60 (+ (* 1000 seed) %)) (range hold-trials))))]

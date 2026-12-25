@@ -1,6 +1,3 @@
-;; clojure.java.io over snabb's host classes (clj/host.clj): files and
-;; URLs, and readers and writers on files. A reader on a file holds its
-;; whole text; a writer writes through to the file.
 (ns clojure.java.io
   (:require [clojure.string :as str]))
 
@@ -85,7 +82,6 @@
     (cond (writer? x) x
           (instance? java.io.File x) (snabb.impl/file-writer* (.getPath x) append)
           (string? x) (snabb.impl/file-writer* x append)
-          ;; A child's stdin (clj/process.clj): a writer straight to its pipe.
           (instance? snabb.process/PipeOutputStream x) (snabb.impl/fd-writer* (snabb.process/take-fd! x))
           (instance? java.io.OutputStream x) (java.io.OutputStreamWriter. x (or (:encoding (apply hash-map opts)) "UTF-8"))
           (snabb.impl/method* x :write) x
@@ -163,7 +159,6 @@
 (defn resource
   "Returns the URL for a named resource on the classpath, or nil."
   ([n] (some (fn [dir]
-               ;; Under the entry made absolute and normal, as bb's classpath is.
                (let [f (java.io.File. (str (.normalize (.toAbsolutePath (.toPath (java.io.File. dir))))) n)]
                  (when (.exists f) (.toURL (.toURI (.getAbsoluteFile f))))))
              (snabb.impl/classpath*)))

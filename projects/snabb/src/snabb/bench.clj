@@ -239,7 +239,6 @@
         workloads (workloads)]
     (case cmd
       "baseline"
-      ;; The local workloads' numbers go to the local baseline.
       (let [res (measure :bb workloads {:runs 15})
             mine (set (map :id (local/read-edn "bench/workloads.edn" [])))
             write (fn [f m]
@@ -255,11 +254,6 @@
         (println "wrote bench/baseline-bb.edn"))
 
       "check"
-      ;; Each available runtime against its budgets; a runtime not built yet is skipped.
-      ;; A machine shared with other work slows a run now and then, which one
-      ;; load factor at the start can miss: a runtime whose budgets fail is
-      ;; measured once more, on the workloads that failed, with the load
-      ;; measured again, and fails only if they fail again.
       (let [budgets (budgets workloads)
             baseline (merge (read-edn "bench/baseline-bb.edn") (local/read-edn "bench/baseline-bb.edn" {}))
             factor (load-factor baseline)

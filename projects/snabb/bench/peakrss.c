@@ -1,6 +1,3 @@
-// peakrss: run a command, then print its wall time and peak RSS.
-// Output, on stderr, one EDN map: {:wall-us N :maxrss-kb N :exit N}.
-// Used by bench/run.clj so budgets need no GNU time.
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>

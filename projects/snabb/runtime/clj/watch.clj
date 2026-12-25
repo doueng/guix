@@ -1,6 +1,3 @@
-;; Descriptors the script serves while it waits (lib_proc.zig): each watched
-;; descriptor has a fn, called with it when it is ready to read. A server
-;; (clj/httpkit_server.clj) watches its listening socket and connections.
 (ns snabb.watch)
 
 (def ^:private handlers (atom {}))

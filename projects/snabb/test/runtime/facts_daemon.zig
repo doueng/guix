@@ -1,15 +1,3 @@
-//! The part of factd that the facts tests need: a virke fact store behind
-//! factd's socket, taking commits and seals one at a time.
-//!
-//!   VIRKE_FACTS_DIR=STATE VIRKE_FACTS_RUNTIME_DIR=RUN facts-daemon serve
-//!
-//! With TEST_PRODUCER_CLOCK=1 a datom keeps the :t it was sent with, so a test
-//! can choose times that are equal, near or out of order.
-//!
-//! Built by this repo's build.zig from the virke that build/snabb reads
-//! stores with. factd itself lives in another repo and is installed on its own
-//! schedule; when its virke had another store format, these tests failed with
-//! nothing wrong in snabb.
 const std = @import("std");
 const posix = std.posix;
 const sys = @import("sys");
@@ -18,8 +6,6 @@ const wire = facts.wire;
 
 const Writer = facts.store.StoreWriter;
 
-/// An estimate that is short makes the append fail and roll back; a fresh
-/// segment then takes the batch, as in factd.
 fn append(w: *Writer, items: []const facts.store.InputDatom) !u64 {
     return w.appendBatch(items, false) catch |e| switch (e) {
         error.SegmentFull, error.DictFull => {
@@ -41,8 +27,6 @@ fn answer(arena: std.mem.Allocator, w: *Writer, conn: sys.socket_t) !void {
         },
         .seal => {
             try w.sealCurrentHot();
-            // factd rolls finished days up on its own clock; here it follows
-            // each seal, so a test decides when segments go away.
             _ = try w.compactFinishedDays(@intCast(sys.nanoTimestamp()));
             rep.val0 = w.manifest.seg_count;
         },
@@ -87,7 +71,6 @@ pub fn main() !void {
         const conn = try sys.accept(listener, null, null, posix.SOCK.CLOEXEC);
         defer sys.close(conn);
         defer _ = req_arena.reset(.{ .retain_with_limit = 256 * 1024 });
-        // The client sees a hang-up and fails its test; the reason is here.
         answer(req_arena.allocator(), &writer, conn) catch |e| std.debug.print("facts-daemon: {s}\n", .{@errorName(e)});
     }
 }

@@ -1,10 +1,3 @@
-//! The evaluator: analysed nodes run against a frame of slots on the
-//! runtime's fixed value stack (eval.qnt: a CEK machine; here the
-//! continuation is the native stack, bounded by limits.call_depth_max).
-//! Calls evaluate their arguments straight into the callee's frame, so a
-//! call to a fn of fixed arity copies nothing. Closures are flat: each fn
-//! value holds the captured values it needs (eval.qnt: closures capture
-//! environments that never change).
 const std = @import("std");
 const value = @import("value.zig");
 const heap = @import("heap.zig");
@@ -44,15 +37,10 @@ pub const FnProto = struct {
     file: Value = .nil,
     line: i32 = 0,
     col: i32 = 0,
-    /// Set when def binds this fn to a var: arity errors then name the var.
     def_var: bool = false,
-    /// A macro's fn: its first two parameters are &form and &env, which
-    /// arity errors leave out.
     macro: bool = false,
 };
 
-/// SCI's class for an anonymous fn of one arity: fixed arities have ids
-/// 1518 + n(n+7)/2 and variadic ones 1224 + n(n+9)/2 (bb 1.13's build).
 pub fn sciArityId(nparams: u32, variadic: bool) u32 {
     if (variadic) return 1224 + nparams * (nparams + 9) / 2;
     return 1518 + nparams * (nparams + 7) / 2;
@@ -62,7 +50,6 @@ pub fn isMultiArity(p: *FnProto) bool {
     return p.fixed.len + @intFromBool(p.variadic != null) > 1;
 }
 
-/// The one arity of a single-arity fn.
 pub fn soleArity(p: *FnProto) *Arity {
     std.debug.assert(!isMultiArity(p));
     if (p.variadic) |v| return v;
@@ -123,15 +110,8 @@ pub const Node = union(enum) {
     kw_get: struct { kw: Value, coll: *Node, nf: ?*Node, ic: *KwIC },
     new_: struct { class: Value, args: []*Node },
     letfn: struct { slots: []u32, fns: []*Node, body: *Node },
-    /// A call of a clojure.core primitive (+, <, inc, nil? ...) with its
-    /// fixnum or identity case inline. orig is the native the var held at
-    /// analysis; a rebound or redefined var takes the generic call.
-    /// fast, when every operand is a local or a constant, computes the
-    /// inline case for that op and those operand kinds (fast1For, fast2For).
     prim1: struct { op: PrimOp, v: *value.Var, orig: Value, a: *Node, fast: ?Fast1 = null },
     prim2: struct { op: PrimOp, v: *value.Var, orig: Value, a: *Node, b: *Node, fast: ?Fast2 = null },
-    /// (loop [...] (if test (recur ...) other)), or with the branches the
-    /// other way: the test and the recur run in one Zig loop.
     loop_if: *LoopIf,
 };
 
@@ -145,12 +125,6 @@ pub const LoopIf = struct {
     other: *Node,
 };
 
-/// Counts calls and loop turns; every 4096 the running fiber may yield its
-/// time slice (lib_fiber.preempt), so a busy fiber does not starve one whose
-/// child or socket is done, as bb's threads, which run in parallel, do not.
-/// Never in the namespaces of the runtime's own concurrency and servers
-/// (their host classes check, then act, assuming no switch between): a
-/// slice that ends there waits for the next tick elsewhere.
 var ticks: u32 = 0;
 var slice_due = false;
 
@@ -230,7 +204,6 @@ pub const PrimOp = enum(u8) { add, sub, mul, lt, gt, le, ge, num_eq, eq, identic
 
 pub const Prim = struct { name: []const u8, op: PrimOp, nargs: u8 };
 
-/// The primitives the analyser inlines, by clojure.core name and arity.
 pub const prims = [_]Prim{
     .{ .name = "+", .op = .add, .nargs = 2 },           .{ .name = "-", .op = .sub, .nargs = 2 },
     .{ .name = "*", .op = .mul, .nargs = 2 },           .{ .name = "<", .op = .lt, .nargs = 2 },
@@ -245,20 +218,11 @@ pub const prims = [_]Prim{
     .{ .name = "some?", .op = .some_p, .nargs = 1 },
 };
 
-// ---------------------------------------------------------------- stacks
-
 pub var stack: [*]Value = undefined;
-/// The running value stack's capacity: the main one's value_stack_slots,
-/// a fiber's memcap.sizes.fiber_value_slots.
 pub var stack_slots: u32 = limits.value_stack_slots;
 pub var stack_top: u32 = 0;
 pub var depth: u32 = 0;
-/// Active FnProto at each Clojure call depth, for zero-cost stack traces.
 pub var call_frames: [limits.call_depth_max + 4]?*FnProto = @splat(null);
-/// The lowest native stack address a call may start at: the running
-/// stack's low end plus limits.stack_guard_bytes. A deeper call is a
-/// StackOverflowError, so a stack sized down under a memory cap (memcap.zig)
-/// costs depth, not a fault. lib_fiber sets it as it switches stacks.
 pub var native_floor: usize = 0;
 
 pub const Binding = struct { v: *value.Var, val: Value, frame: u32 };
@@ -266,10 +230,6 @@ var bindings: [limits.binding_stack_max]Binding = undefined;
 pub var bindings_len: u32 = 0;
 var binding_frame: u32 = 0;
 
-/// What each fiber (lib_fiber.zig) has of its own here: its value stack,
-/// call depth and dynamic bindings. The running fiber's bindings live in
-/// the one static array, which the hot paths index directly; a switch
-/// copies the live ones out to the fiber's own buffer and back.
 pub const State = struct { stack: [*]Value, slots: u32, top: u32, depth: u32, bindings: [*]Binding, blen: u32, bframe: u32 };
 
 pub fn saveState(buf: [*]Binding) State {
@@ -288,14 +248,10 @@ pub fn loadState(s: State) void {
     binding_frame = s.bframe;
 }
 
-/// A new fiber's state over its own stacks, with the current bindings
-/// when convey (a future's, as Clojure's binding conveyance), each var
-/// counted as bound once more.
 pub fn freshState(vstack: [*]Value, slots: u32, bs: [*]Binding, convey: bool) State {
     std.debug.assert(slots > limits.gc_stack_margin_slots);
     var n: u32 = 0;
     if (convey) {
-        // Innermost binding of each var only, in one frame.
         var i = bindings_len;
         while (i > 0) {
             i -= 1;
@@ -313,7 +269,6 @@ pub fn freshState(vstack: [*]Value, slots: u32, bs: [*]Binding, convey: bool) St
     return .{ .stack = vstack, .slots = slots, .top = 0, .depth = 0, .bindings = bs, .blen = n, .bframe = if (n > 0) 1 else 0 };
 }
 
-/// Drops every binding of the current fiber, as it ends.
 pub fn dropBindings() void {
     while (bindings_len > 0) {
         bindings_len -= 1;
@@ -323,14 +278,11 @@ pub fn dropBindings() void {
 }
 
 pub fn init() !void {
-    // Outside the heap, so the core image does not carry it.
     const len = @as(usize, limits.value_stack_slots) * 8;
     const p = try std.posix.mmap(null, len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .NORESERVE = true }, -1, 0);
     heap.noHugePages(p.ptr, len);
     stack = @ptrCast(@alignCast(p.ptr));
 }
-
-// ---------------------------------------------------------------- vars
 
 pub inline fn deref(v: *value.Var) E!Value {
     if (v.bound_count > 0) {
@@ -345,13 +297,10 @@ pub inline fn deref(v: *value.Var) E!Value {
 }
 
 fn unboundVar(v: *value.Var) E!Value {
-    // bb returns the unbound var's placeholder object; a call fails later.
-    // Here deref of an unbound var is the error Clojure gives on call.
     _ = v;
     return .unbound;
 }
 
-/// push-thread-bindings: a map of var to value, one frame.
 pub fn pushBindings(m: Value) E!void {
     binding_frame += 1;
     if (m == .nil) return;
@@ -381,7 +330,6 @@ pub fn popBindings() void {
     binding_frame -= 1;
 }
 
-/// set! of a dynamic var: the innermost binding, else an error.
 pub fn setVar(v: *value.Var, x: Value) E!Value {
     var i = bindings_len;
     while (i > 0) {
@@ -396,7 +344,6 @@ pub fn setVar(v: *value.Var, x: Value) E!Value {
     return err.throwf(.IllegalStateException, "Can't change/establish root binding of {s} with set", .{b.slice()});
 }
 
-/// The bindings in effect, as a map (get-thread-bindings, bound-fn).
 pub fn currentBindings() E!Value {
     var m = coll.empty_map;
     var i: u32 = 0;
@@ -410,7 +357,6 @@ fn save() Saved {
     return .{ .top = stack_top, .depth = depth, .blen = bindings_len, .bframe = binding_frame };
 }
 
-/// Unwind to a saved point (unwind.qnt: catchRestoresBindings).
 fn restore(s: Saved) void {
     stack_top = s.top;
     depth = s.depth;
@@ -422,27 +368,18 @@ fn restore(s: Saved) void {
     std.debug.assert(bindings_len == s.blen);
 }
 
-// ---------------------------------------------------------------- eval
-
-/// A node's value with locals and constants read in place: most operands
-/// are one or the other, and this saves the recursive call.
 inline fn opnd(n: *Node, fr: [*]Value, cl: ?*value.Fn) E!Value {
     return switch (n.*) {
         .local => |i| fr[i],
         .constant => |v| v,
-        // Primitives nest ((+ acc (bit-and i 255))): small frames of their
-        // own instead of ev's.
         .prim1 => |*x| evPrim1(x, fr, cl),
         .prim2 => |*x| evPrim2(x, fr, cl),
-        // Calls nest too ((assoc m (keyword (str ...)))): straight to the
-        // call's own small frame.
         .invoke => |x| invokeNode(x.f, x.args, fr, cl),
         .kw_get => |x| evKwGet(x.kw, x.coll, x.nf, x.ic, fr, cl),
         else => ev(n, fr, cl),
     };
 }
 
-/// A local's or a constant's value, or null for anything else.
 inline fn leafVal(n: *Node, fr: [*]Value) ?Value {
     return switch (n.*) {
         .local => |i| fr[i],
@@ -451,15 +388,8 @@ inline fn leafVal(n: *Node, fr: [*]Value) ?Value {
     };
 }
 
-/// opnd that also computes a primitive of leaves in place ((inc i),
-/// (< i n), (bit-and i 255)): the hot operands of loops. Used by the small
-/// evaluators below, not by ev, whose frame it would grow.
-/// True while every var of an inlined primitive (prims) holds the native it
-/// held at boot and cannot be bound: then a prim node's inline case needs no
-/// check of its var. varChanged clears it for good, and the images keep it.
 pub var prims_intact: bool = true;
 
-/// Called before a var's root is replaced or it is made dynamic.
 pub fn varChanged(v: *value.Var) void {
     if (!prims_intact or v.ns != ns.core) return;
     const name = ns.symName(Value.fromObj(v.sym));
@@ -469,7 +399,6 @@ pub fn varChanged(v: *value.Var) void {
     };
 }
 
-/// A prim node's var still holds the native the node was analysed with.
 inline fn primOk(v: *value.Var, orig: Value) bool {
     return prims_intact or (v.root == orig and v.bound_count == 0);
 }
@@ -498,9 +427,6 @@ inline fn opndL(n: *Node, fr: [*]Value, cl: ?*value.Fn) E!Value {
     }
 }
 
-/// opndL with a primitive of leaves through its node's fast handler: in
-/// evPrim1 and evPrim2, where the inline case of every op would crowd the
-/// frame.
 inline fn opndF(n: *Node, fr: [*]Value, cl: ?*value.Fn) E!Value {
     switch (n.*) {
         .local => |i| return fr[i],
@@ -597,7 +523,6 @@ pub fn ev(n: *Node, fr: [*]Value, cl: ?*value.Fn) E!Value {
     }
 }
 
-/// The inline case of a one-argument primitive, or null for the generic call.
 inline fn prim1Fast(op: PrimOp, a: Value) ?Value {
     switch (op) {
         .nil_p => return Value.bool_(a == .nil),
@@ -617,7 +542,6 @@ inline fn prim1Fast(op: PrimOp, a: Value) ?Value {
     };
 }
 
-/// The inline case of a two-argument primitive, or null for the generic call.
 inline fn prim2Fast(op: PrimOp, a: Value, b: Value) ?Value {
     if (op == .identical) return Value.bool_(a == b);
     if (op == .eq and a == b and !a.isObj()) return .true;
@@ -692,8 +616,6 @@ const fast2_table = blk: {
     break :blk t;
 };
 
-/// The analyser's pick of a prim node's fast handler, or null when an
-/// operand is not a leaf.
 pub fn fast1For(op: PrimOp, a: *const Node) ?Fast1 {
     const ka = leafKind(a) orelse return null;
     return fast1_table[@backingInt(op)][@backingInt(ka)];
@@ -705,8 +627,6 @@ pub fn fast2For(op: PrimOp, a: *const Node, b: *const Node) ?Fast2 {
     return fast2_table[@backingInt(op)][@backingInt(ka)][@backingInt(kb)];
 }
 
-/// A comparison with a double on either side ((< x 1e15)): as doubles, the
-/// long converted, as Clojure's Numbers compares them; NaN compares false.
 inline fn cmpFloat(op: PrimOp, a: Value, b: Value) ?Value {
     switch (op) {
         .lt, .gt, .le, .ge => {},
@@ -815,7 +735,6 @@ noinline fn evCase(expr: *Node, keys: []Value, bodies: []*Node, default: ?*Node,
 noinline fn evLetfn(slots: []u32, fns: []*Node, body: *Node, fr: [*]Value, cl: ?*value.Fn) E!Value {
     for (slots) |s| fr[s] = .nil;
     for (slots, fns) |s, f| fr[s] = try ev(f, fr, cl);
-    // Refill captures now every name is bound, so the fns see each other.
     for (slots, fns) |s, f| {
         const fnv = fr[s].as(value.Fn);
         @import("gc.zig").writeBarrier(@intFromPtr(fnv));
@@ -826,9 +745,6 @@ noinline fn evLetfn(slots: []u32, fns: []*Node, body: *Node, fr: [*]Value, cl: ?
     }
     return ev(body, fr, cl);
 }
-
-// The cases of ev that need scratch arrays live in their own functions, so
-// ev's frame stays small: ReleaseSafe fills undefined memory on every entry.
 
 noinline fn evRecur(slots: []u32, args: []*Node, fr: [*]Value, cl: ?*value.Fn) E!Value {
     if (args.len == 1) {
@@ -924,7 +840,6 @@ noinline fn dupKey(k: Value) E!Value {
     return err.throwf(.IllegalArgumentException, "Duplicate key: {s}", .{b.slice()});
 }
 
-/// The value of an unbound var, which prints as Unbound and fails on call.
 fn unboundValue(v: *value.Var) E!Value {
     return rt.unboundMarker(v);
 }
@@ -946,20 +861,13 @@ noinline fn makeClosure(proto: *FnProto, caps: []Capture, meta: ?*Node, fr: [*]V
     return Value.fromObj(f);
 }
 
-/// def: the symbol's metadata, evaluated, with :name and :ns, becomes the
-/// var's; then the root.
 noinline fn evDef(v: *value.Var, init_: ?*Node, meta_node: ?*Node, fr: [*]Value, cl: ?*value.Fn) E!Value {
     varChanged(v);
     var meta = if (meta_node) |m| try ev(m, fr, cl) else coll.empty_map;
     if (meta == .nil) meta = coll.empty_map;
-    // As in Clojure, a def replaces the flags with its metadata's, so
-    // (declare f) after (defn- f ...) makes f public again.
     v.dynamic = if (try coll.mapFind(meta, try ns.kw("dynamic"))) |p| p.*.truthy() else false;
     v.private = if (try coll.mapFind(meta, try ns.kw("private"))) |p| p.*.truthy() else false;
-    // In a sci.core sandbox, metadata (even computed) cannot make a macro.
     v.macro = if (ns.data(v.ns).sandbox) false else if (try coll.mapFind(meta, try ns.kw("macro"))) |p| p.*.truthy() else false;
-    // bb's order: the symbol's metadata, :line and :column, :ns, :name,
-    // then :file (an array map keeps insertion order).
     const file_kw = try ns.kw("file");
     const file = if (try coll.mapFind(meta, file_kw)) |p| p.* else Value.unbound;
     if (file != .unbound) meta = try coll.mapDissoc(meta, file_kw);
@@ -982,7 +890,7 @@ noinline fn evDef(v: *value.Var, init_: ?*Node, meta_node: ?*Node, fr: [*]Value,
 }
 
 fn classMatches(c: Value, ex: Value) bool {
-    if (c == .nil) return true; // catch :default and Throwable
+    if (c == .nil) return true;
     const cls = c.as(value.Class);
     const exc = if (ex.is(.exception)) ex.as(value.Exception).class else return cls == classes.get(.Throwable) or cls == classes.get(.Object);
     return classes.isa(exc, cls);
@@ -1017,22 +925,15 @@ noinline fn evTry(body: *Node, catches: []Catch, finally: ?*Node, fr: [*]Value, 
     return result;
 }
 
-// ---------------------------------------------------------------- calls
-
 fn overflow() E {
     return err.throwf(.StackOverflowError, "", .{});
 }
 
-/// An argument's value into its value stack slot: the result passes
-/// through this frame, which is gone when the call runs, not through
-/// invokeNode's, which stays for as long as the call does and would keep a
-/// lazy seq's head reachable by the collector's stack scan.
 noinline fn argInto(a: *Node, fr: [*]Value, cl: ?*value.Fn, dst: *Value) E!void {
     dst.* = try opnd(a, fr, cl);
 }
 
 noinline fn invokeNode(fnode: *Node, args: []*Node, fr: [*]Value, cl: ?*value.Fn) E!Value {
-    // Most heads are a var with a root and no binding: read it in place.
     const f = switch (fnode.*) {
         .var_ref => |v| if (v.bound_count == 0 and v.root != .unbound) v.root else try ev(fnode, fr, cl),
         .local => |i| fr[i],
@@ -1049,7 +950,6 @@ noinline fn invokeNode(fnode: *Node, args: []*Node, fr: [*]Value, cl: ?*value.Fn
     return callAt(f, base, @intCast(args.len));
 }
 
-/// Call f with the n arguments at stack[base..]; stack_top is base + n.
 fn callAt(f: Value, base: u32, n: u32) E!Value {
     if (f.is(.fn_)) return invokeFn(f.as(value.Fn), base, n);
     if (f.is(.native)) {
@@ -1083,7 +983,6 @@ fn invokeFn(f: *value.Fn, base: u32, n: u32) E!Value {
         return arityError(f, n);
     }
     if (ar.variadic) {
-        // Pack the rest into a seq in the rest slot.
         const rest_items = stack[base + ar.nparams .. base + n];
         stack[base + ar.nparams] = try seq.arrSeqCopy(rest_items);
     }
@@ -1123,8 +1022,6 @@ fn runArity(f: *value.Fn, ar: *Arity, base: u32) E!Value {
     defer depth -= 1;
     if (depth > limits.call_depth_max) return overflow();
     call_frames[depth - 1] = @ptrCast(@alignCast(f.proto));
-    // Every 32nd level: 32 calls take well under the 1 MB guard below the
-    // floor, and the test rides on depth, already in a register.
     if (depth % 32 == 0 and @frameAddress() < native_floor) return overflow();
     stack_top = base + ar.frame_size;
     const fr = stack + base;
@@ -1137,7 +1034,6 @@ fn runArity(f: *value.Fn, ar: *Arity, base: u32) E!Value {
     }
 }
 
-/// Call any invokable with args (from Zig: natives, the seq library).
 pub fn call(f: Value, args: []const Value) E!Value {
     const base = stack_top;
     defer stack_top = base;
@@ -1147,9 +1043,6 @@ pub fn call(f: Value, args: []const Value) E!Value {
     return callAt(f, base, @intCast(args.len));
 }
 
-/// apply: fixed args then a seq of the rest. A variadic fn gets the seq
-/// itself as its rest, so (apply f (range)) stays lazy.
-/// apply's wide case, kept out of line so it does not grow apply's frame.
 noinline fn applyNativeWide(f: Value, fixed: []const Value, items: []Value) E!Value {
     const total = fixed.len + items.len;
     if (fixed.len == 0) return f.as(value.Native).f()(items);
@@ -1164,7 +1057,6 @@ pub fn apply(f: Value, fixed: []const Value, more: Value) E!Value {
         const fnv = f.as(value.Fn);
         const p: *FnProto = @ptrCast(@alignCast(fnv.proto));
         if (p.variadic) |v| {
-            // Take only as many as the fixed arities could use.
             var max_fixed: u32 = 0;
             for (p.fixed) |a| max_fixed = @max(max_fixed, a.nparams);
             const need = @max(v.nparams, max_fixed + 1);
@@ -1173,8 +1065,6 @@ pub fn apply(f: Value, fixed: []const Value, more: Value) E!Value {
             if (base + need + fixed.len + 2 >= stack_slots) return overflow();
             @memcpy(stack[base .. base + fixed.len], fixed);
             var n: u32 = @intCast(fixed.len);
-            // The slots below stack_top are the collector's roots, so each
-            // is counted before the next step can allocate.
             stack_top = base + n;
             var s = try seq.seq(more);
             while (n < need and s != .nil) : (n += 1) {
@@ -1185,7 +1075,6 @@ pub fn apply(f: Value, fixed: []const Value, more: Value) E!Value {
             }
             stack_top = base + n;
             if (s == .nil or n < v.nparams) return callAt(f, base, n);
-            // More than any fixed arity: the variadic arity, rest unrealised.
             const ar = v;
             const rest_start = ar.nparams;
             const extra = try seq.arrSeqCopy(stack[base + rest_start .. base + n]);
@@ -1195,9 +1084,6 @@ pub fn apply(f: Value, fixed: []const Value, more: Value) E!Value {
     }
     const items = try seq.toSlice(more);
     const total = fixed.len + items.len;
-    // Past the value stack's share for one call, a native (str, +, max)
-    // takes its arguments where they are, as Clojure's apply does. Every
-    // one stays reachable through more, an argument of this apply.
     if (total > limits.call_args_max and f.is(.native)) return applyNativeWide(f, fixed, items);
     const base = stack_top;
     defer stack_top = base;
@@ -1208,7 +1094,6 @@ pub fn apply(f: Value, fixed: []const Value, more: Value) E!Value {
     return callAt(f, base, @intCast(total));
 }
 
-/// Evaluate a node at top level, in a fresh frame.
 pub fn evalTop(n: *Node, frame_size: u32) E!Value {
     const base = stack_top;
     defer stack_top = base;
@@ -1226,14 +1111,11 @@ pub fn evalTop(n: *Node, frame_size: u32) E!Value {
     return r;
 }
 
-/// The value stack's live slots and a margin past them, for the collector.
 pub fn liveSlots() []const Value {
     const n = @min(@as(usize, stack_top) + limits.gc_stack_margin_slots, stack_slots);
     return stack[0..n];
 }
 
-/// Snapshot the top active Clojure call frames (innermost first) as a vector of
-/// {:ns :name :file :line :col} maps, for Exception.trace and stack traces.
 pub fn captureTrace() E!Value {
     const d = @min(depth, limits.call_depth_max);
     if (d == 0) return coll.empty_vector;

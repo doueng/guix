@@ -1,7 +1,3 @@
-//! snabb: snabb's runtime. Usage as bb's: snabb [-cp PATH] [-e EXPR | FILE] [ARGS...]
-//! Start-up maps the heap, interns the core's symbols, defines the natives
-//! and loads clojure.core's Clojure part (core.clj, embedded), then runs
-//! the script on a thread with a stack sized for limits.call_depth_max.
 const std = @import("std");
 const sys = @import("sys");
 const value = @import("value.zig");
@@ -32,16 +28,12 @@ const net_src = @embedFile("clj/net.clj");
 const process_src = @embedFile("clj/process.clj");
 const cli_src = @embedFile("clj/cli.clj");
 
-/// An embedded library's source, in a section of its own: the sources are
-/// read only when required, and among the hot read-only data they spread
-/// what an idle process touches over more pages (bench :idle).
 fn lib(comptime path: []const u8) []const u8 {
     return &struct {
         const data linksection("fbb_libs") = @embedFile(path).*;
     }.data;
 }
 
-/// A namespace's source that require finds without the classpath.
 pub const Lib = struct { name: []const u8, src: []const u8 };
 
 /// A program that embeds the runtime, such as an editor scripted in
@@ -57,7 +49,6 @@ pub const Embed = struct {
 };
 pub var embed: ?Embed = null;
 
-/// The runtime's modules, for an embedder's natives.
 pub const api = struct {
     pub const value = @import("value.zig");
     pub const heap = @import("heap.zig");
@@ -194,11 +185,9 @@ pub const embedded_libs = [_]Lib{
     .{ .name = "rewrite-clj.zip.whitespace", .src = lib("clj/rewrite_clj_zip_whitespace.clj") },
 };
 
-/// Embedded libraries loaded at boot, and so in the core image.
 const preloaded = [_][]const u8{ "clojure.java.io", "babashka.fs", "babashka.process", "cheshire.core", "clojure.pprint" };
 
 var exit_code: u8 = 0;
-/// --dump-image PATH: boot from source and save the core image.
 var dumping = false;
 var argv: []const [:0]const u8 = &.{};
 
@@ -208,8 +197,6 @@ fn dynVar(n: *value.Namespace, name: []const u8, root: Value) !*value.Var {
     return v;
 }
 
-/// The builder's (require 'NAME), at top level so the stacks are empty
-/// after; a failure is ns_image's to note.
 fn requireForImage(name: []const u8) void {
     var b = str.Builder{};
     b.append("(require '") catch return;
@@ -218,7 +205,6 @@ fn requireForImage(name: []const u8) void {
     _ = rt.loadString(b.slice(), .nil) catch {};
 }
 
-/// The command line, for a builder that runs itself again.
 pub fn commandLine() []const [:0]const u8 {
     return argv;
 }
@@ -248,7 +234,6 @@ fn boot() !void {
     @import("lib_io.zig").in_var = try dynVar(ns.core, "*in*", try @import("lib_io.zig").wrap(.LineNumberingPushbackReader, try @import("lib_io.zig").source(.InputStreamReader, .nil)));
     rt.print_meta_var = try dynVar(ns.core, "*print-meta*", .false);
     rt.print_readably_var = try dynVar(ns.core, "*print-readably*", .true);
-    // bb's root is true, as in a REPL: pr writes #:a{:b 1}.
     rt.print_ns_maps_var = try dynVar(ns.core, "*print-namespace-maps*", .true);
     rt.flush_on_newline_var = try dynVar(ns.core, "*flush-on-newline*", .true);
     _ = try dynVar(ns.core, "*warn-on-reflection*", .false);
@@ -258,7 +243,6 @@ fn boot() !void {
     rt.default_reader_var = try dynVar(ns.core, "*default-data-reader-fn*", .nil);
     _ = try dynVar(ns.core, "*clojure-version*", try coll.mapFromKvs(&.{ try ns.kw("major"), Value.makeFix(1), try ns.kw("minor"), Value.makeFix(12), try ns.kw("incremental"), Value.makeFix(0) }, false));
     _ = try dynVar(ns.core, "*command-line-args*", .nil);
-    // clojure.core loads in clojure.core.
     try eval.pushBindings(try coll.mapFromKvs(&.{ Value.fromObj(rt.ns_var), Value.fromObj(ns.core) }, false));
     rt.booting = true;
     _ = try rt.loadString(core_src, try str.fromBytes("clojure/core.clj"));
@@ -273,12 +257,7 @@ fn boot() !void {
     _ = try rt.loadString(process_src, try str.fromBytes("snabb/process.clj"));
     _ = try rt.loadString(cli_src, try str.fromBytes("snabb/cli.clj"));
     eval.popBindings();
-    // bb preloads its libraries; snabb creates their namespaces empty and
-    // fills one on first use (rt.ensureLoaded). The user namespace starts
-    // with bb's default aliases for the ones snabb has.
     for (embedded_libs) |l| _ = try ns.findOrCreateNs(try ns.intern(null, l.name));
-    // The libraries most scripts require go into the image loaded, so a
-    // require of them costs nothing at start (bench/programs/libs.clj).
     for (preloaded) |name| try rt.ensureLoaded(ns.findNs(try ns.intern(null, name)).?);
     const aliases = [_][2][]const u8{ .{ "str", "clojure.string" }, .{ "set", "clojure.set" }, .{ "edn", "clojure.edn" }, .{ "io", "clojure.java.io" }, .{ "json", "cheshire.core" }, .{ "wait", "babashka.wait" }, .{ "fs", "babashka.fs" }, .{ "shell", "clojure.java.shell" } };
     for (aliases) |a| {
@@ -297,9 +276,6 @@ pub fn embeddedSource(name: []const u8) ?[]const u8 {
     return null;
 }
 
-/// An uncaught exception's report on stderr, and the exit code: 1, or
-/// the :babashka/exit of an ex-info's data, whose message alone is printed
-/// (none when nil), as bb does.
 fn reportUncaught() u8 {
     const ex = err.thrown;
     var b = str.Builder{};
@@ -366,19 +342,13 @@ fn reportUncaught() u8 {
     return 1;
 }
 
-/// Set once boot has reserved and filled the heap: before that nothing of
-/// the runtime may run, not even the shutdown hooks.
 var booted = false;
 
 fn run() void {
-    // Frames above this one hold no values: the collector's stack ends here.
     gc.stack_hi = @frameAddress() + 16 * 8;
-    // The thread's stack is the eval_stack bytes below its top, which is a
-    // little above this frame: the estimate errs low, inside the guard.
     const stack_lo = @frameAddress() - memcap.sizes.eval_stack + (256 << 10);
     @import("lib_fiber.zig").init(stack_lo);
     if (runChecked()) |_| {
-        // As the JVM, the script ends when its non-daemon Threads have.
         @import("lib_fiber.zig").awaitNonDaemon();
     } else |e| {
         if (e == error.Thrown) {
@@ -395,7 +365,6 @@ fn run() void {
     lib_str.flushStdout();
 }
 
-/// bb --version: the bb version snabb follows (babashka.version).
 fn version() void {
     lib_str.flushStdout();
     _ = sys.write(1, "babashka v1.13.232\n") catch {};
@@ -406,7 +375,6 @@ fn usage() noreturn {
     sys.exit(2);
 }
 
-/// FBB_STATS=1: heap and code use on stderr, after boot and at exit.
 fn stats(when: []const u8) void {
     if (sys.getenv("FBB_STATS") == null) return;
     const ps = gc.pauses();
@@ -420,16 +388,12 @@ fn stats(when: []const u8) void {
 var config_buf: [std.fs.max_path_bytes]u8 = undefined;
 var file_buf: [std.fs.max_path_bytes]u8 = undefined;
 
-/// PATH made absolute against the working directory, as Java's
-/// File.getAbsolutePath: not resolved, so .. and links stay. PATH itself
-/// when it does not fit.
 fn absolute(buf: []u8, path: []const u8) []const u8 {
     if (path.len > 0 and path[0] == '/') return path;
     const cwd = @import("lib_fs.zig").userDir() orelse return path;
     return std.fmt.bufPrint(buf, "{s}/{s}", .{ cwd, path }) catch path;
 }
 
-/// Calls snabb.cli/NAME (clj/cli.clj) on args.
 fn cli(name: []const u8, args: []const Value) !Value {
     const n = ns.findNs(try ns.intern(null, "snabb.cli")).?;
     const v = ns.lookup(n, try ns.intern(null, name)).?;
@@ -441,14 +405,11 @@ fn runChecked() !void {
     dumping = argv.len > 1 and std.mem.eql(u8, argv[1], "--dump-image");
     const nsi = @import("ns_image.zig");
     if (!dumping) nsi.init(argv);
-    // A builder saves compiled regexes uncompiled, as --dump-image does.
     @import("regex.zig").tracking = dumping or nsi.building;
     try boot();
     booted = true;
     if (!dumping) {
-        // Booting from source: what it allocated is permanent, like an image.
         if (heap.coll_lo == heap.heap_base) heap.seal();
-        // A builder's heap is saved whole: no collection may reuse it.
         if (!nsi.building) {
             @import("lib_proc.zig").initRing();
             if (sys.getenv("FBB_ARENA") != null) heap.enterArena() else gc.enable();
@@ -504,10 +465,7 @@ fn runChecked() !void {
         } else if (std.mem.eql(u8, a, "--version") or std.mem.eql(u8, a, "version")) {
             return version();
         } else if (std.mem.startsWith(u8, a, "-X") or std.mem.startsWith(u8, a, "-J")) {
-            // bb's native-image options (-Xmx32m): snabb's heap is its own
-            // (FBB_HEAP_MB), so they are accepted and do nothing.
         } else if (std.mem.startsWith(u8, a, "-D") and a.len > 2) {
-            // -Dkey=value, as bb's: a system property (-Djava.io.tmpdir=DIR).
             const kv = a[2..];
             const eq = std.mem.indexOfScalar(u8, kv, '=') orelse kv.len;
             const v = if (eq < kv.len) kv[eq + 1 ..] else "";
@@ -533,7 +491,6 @@ fn runChecked() !void {
         const v = ns.data(ns.core).mappings.get(try ns.intern(null, "*command-line-args*")).?;
         v.as(value.Var).root = try @import("seq.zig").seq(rest);
     }
-    // bb.edn: --config's, or the working directory's when there is one.
     const lr = @import("lib_ref.zig");
     if (config) |c| {
         lr.config_file = absolute(&config_buf, c);
@@ -558,15 +515,11 @@ fn runChecked() !void {
         return;
     }
     if (file) |f| {
-        // bb's NAME that is no file: a task, `tasks` or `run TASK`.
         const is_file = if (std.Io.Dir.cwd().statFile(sys.io(), f, .{})) |st| st.kind != .directory else |_| false;
         if (!is_file) {
             if (try cli("task!", &.{ try str.fromBytes(f), try @import("seq.zig").seq(rest) }) == .true) return;
         }
         lr.script_file = absolute(&file_buf, f);
-        // *file* is the absolute path, as bb's, so the script's own
-        // (= *file* (System/getProperty "babashka.file")) holds when it is
-        // run by a relative path.
         _ = try rt.loadFile(lr.script_file orelse f);
         return;
     }

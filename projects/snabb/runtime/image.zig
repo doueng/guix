@@ -1,17 +1,3 @@
-//! The core image (docs/index.html#image): the runtime's state right after
-//! clojure.core loads, saved at build time and appended to the binary, so
-//! a start maps it instead of reading and evaluating core.clj.
-//!
-//! The heap and the code arena live at fixed addresses (heap.zig) and the
-//! binary is static and not position independent, so every pointer in the
-//! image is valid as saved: the start maps the heap and code bytes copy on
-//! write and copies back the globals below. Pages a script never touches
-//! are never read, and untouched ones stay shared with the page cache.
-//!
-//! Layout, every section aligned to align bytes from the image's start:
-//!   header | globals | heap bytes | code bytes | trailer
-//! The trailer (the image's length and a magic) ends the file, so the
-//! image is found from the end of /proc/self/exe.
 const std = @import("std");
 const sys = @import("sys");
 const heap = @import("heap.zig");
@@ -33,12 +19,8 @@ const printer = @import("printer.zig");
 
 const magic = "FBBIMG02".*;
 const trailer_magic = "FBBTRLR2".*;
-/// Sections start on this boundary, a multiple of any page size in use
-/// (4K, 16K on Apple silicon, 64K).
 const alignment: u64 = 64 << 10;
 
-/// Every global the runtime holds after boot. A new global that outlives
-/// boot must be listed here, or an image start loses it.
 const roots = .{
     &analyze.syms,            &builtins.impl_ns,            &classes.table,
     &coll.empty_list,         &coll.empty_vector,           &coll.empty_map,
@@ -57,7 +39,6 @@ const roots = .{
     &interop.builtin_methods, &ns.var_serial,               &num.byte_boxes,
     &num.short_boxes,         &classes.host_full_hash,      &classes.host_short_hash,
     &printer.print_hook,      &printer.print_hook_classes,
-        // snabb.watch sets it as it loads (ns_image.zig).
      &@import("lib_proc.zig").watch_hook,
     &eval.prims_intact,
 };
@@ -70,8 +51,6 @@ pub fn globalsLen() usize {
 
 const Header = extern struct {
     magic: [8]u8,
-    /// Ties the image to this binary: the address of save and the size of
-    /// the globals both change when the code does.
     check: u64,
     globals_len: u64,
     heap_off: u64,
@@ -90,18 +69,13 @@ fn alignUp(x: u64) u64 {
     return std.mem.alignForward(u64, x, alignment);
 }
 
-/// Write the image of the booted runtime to path.
 pub fn save(path: []const u8) !void {
-    // State that must not outlive this process: compiled regexes and the
-    // match context live in C memory, and stacks must be empty.
     regex.releaseForImage();
     std.debug.assert(regex.compiled_count == 0);
     std.debug.assert(eval.bindings_len == 0 and eval.stack_top == 0);
     const g = globalsLen();
     const heap_bytes = heap.heapSlice();
     const code_bytes = heap.codeSlice();
-    // Every start must map it, the smallest heap memcap gives included,
-    // with room left to run: past this, raise limits.heap_bytes_min.
     if (heap_bytes.len + (32 << 20) > @import("limits.zig").heap_bytes_min) return error.ImageTooBig;
     if (code_bytes.len + (8 << 20) > @import("limits.zig").code_bytes_min) return error.ImageTooBig;
     const heap_off = alignUp(@sizeOf(Header) + g);
@@ -118,10 +92,6 @@ pub fn save(path: []const u8) !void {
     try f.writePositionalAll(sys.io(), std.mem.asBytes(&t), end);
 }
 
-/// Map the image appended to this binary, or the image file FBB_IMAGE
-/// names (bench/main.zig dumps its own and boots from it, as an embedder
-/// does), if it fits this binary; false means boot from source. Call after
-/// heap.init and before anything allocates.
 pub fn load() bool {
     std.debug.assert(heap.used() == 0 and heap.codeUsed() == 0);
     if (sys.getenv("FBB_NO_IMAGE") != null) return false;
@@ -145,7 +115,6 @@ pub fn load() bool {
     return true;
 }
 
-/// The globals as save wrote them (a namespace image keeps its own).
 pub fn restoreGlobals(g: *const [globalsLen()]u8) void {
     var off: usize = 0;
     inline for (roots) |r| {

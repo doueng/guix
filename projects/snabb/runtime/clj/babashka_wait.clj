@@ -1,4 +1,3 @@
-;; babashka.wait: wait for a TCP port to accept or a path to exist.
 (ns babashka.wait)
 
 (defn wait-for-port

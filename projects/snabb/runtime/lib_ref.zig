@@ -1,7 +1,3 @@
-//! Reference types (refs.qnt: atoms as compare-and-set with validators and
-//! watches, delays and promises run once, futures see the bindings of
-//! their creation), vars and namespaces (vars.qnt), eval and require, and
-//! the java.lang statics the core needs.
 const std = @import("std");
 const sys = @import("sys");
 const value = @import("value.zig");
@@ -26,8 +22,6 @@ const E = err.Error;
 const arity = builtins.arity;
 const className = builtins.className;
 const Entry = builtins.Entry;
-
-// ---------------------------------------------------------------- atoms
 
 fn atomF(args: []Value) E!Value {
     try arity(args, 1, std.math.maxInt(usize), "atom");
@@ -54,7 +48,6 @@ fn validate(f: Value, x: Value) E!void {
     if (!ok.truthy()) return err.throwf(.IllegalStateException, "Invalid reference state", .{});
 }
 
-/// Set the atom and notify each watch once (refs.qnt: watchesOnce).
 fn setAtom(a: *value.Atom, old: Value, new: Value) E!void {
     try validate(a.validator, new);
     a.val = new;
@@ -66,10 +59,6 @@ fn setAtom(a: *value.Atom, old: Value, new: Value) E!void {
     }
 }
 
-/// swap!, reset! and friends on a reify, deftype or defrecord that
-/// implements clojure.lang.IAtom: its method, with the args past two
-/// folded into a seq as IAtom's widest swap takes them. Null when the
-/// target has no such method.
 fn iatomCall(args: []Value, method: []const u8) E!?Value {
     if (!args[0].is(.record)) return null;
     const f = (try rt.objMethod(args[0], method)) orelse return null;
@@ -78,9 +67,6 @@ fn iatomCall(args: []Value, method: []const u8) E!?Value {
     return try rt.callObjMethod(f, args[0], &.{ args[1], args[2], args[3], rest });
 }
 
-/// swap!'s old and new values. f runs again when another fiber set the
-/// atom while it ran (it may switch: a wait, or a slice's end), as
-/// Clojure's compare-and-set loop runs it again.
 fn swapCore(args: []Value, name: []const u8) E!struct { old: Value, new: Value } {
     const a = try atomArg(args[0], name);
     var call_args: [32]Value = undefined;
@@ -133,7 +119,6 @@ fn casF(args: []Value) E!Value {
     if (try iatomCall(args, "compareAndSet")) |r| return r;
     const a = try atomArg(args[0], "compare-and-set!");
     if (a.val != args[1]) {
-        // Identity, as the JVM compares; small numbers are interned there.
         if (!(num.isNumber(a.val) and num.isNumber(args[1]) and try eq.equiv(a.val, args[1]) and a.val.isFix())) return .false;
     }
     try setAtom(a, a.val, args[2]);
@@ -148,7 +133,6 @@ fn addWatch(args: []Value) E!Value {
     return args[0];
 }
 
-/// (ref-watches* a): the atom's watches, a map.
 fn refWatches(args: []Value) E!Value {
     try arity(args, 1, 1, "ref-watches*");
     const a = try atomArg(args[0], "getWatches");
@@ -200,8 +184,6 @@ fn volatileP(args: []Value) E!Value {
     return Value.bool_(args[0].is(.volatile_));
 }
 
-// ---------------------------------------------------------------- delays, futures, promises
-
 fn newDelay(kind: u8, f: Value) E!*value.Delay {
     const d = try heap.alloc(value.Delay, 0);
     d.* = .{ .h = .{ .tag = .delay }, .fn_ = f, .val = .nil, .err = .nil, .kind = kind, .done = false };
@@ -213,8 +195,6 @@ fn delayStar(args: []Value) E!Value {
     return Value.fromObj(try newDelay(0, args[0]));
 }
 
-/// Run a delay's body once; a body that throws throws again on each force.
-/// While another fiber runs it (its fn taken, not done), this one waits.
 pub fn forceDelay(d: *value.Delay) E!Value {
     const fiber = @import("lib_fiber.zig");
     var rounds: u64 = 0;
@@ -229,7 +209,6 @@ pub fn forceDelay(d: *value.Delay) E!Value {
     d.fn_ = .nil;
     defer _ = fiber.unpark(@intFromPtr(d));
     const r = eval.call(f, &.{}) catch |e| {
-        // A future cancelled meanwhile keeps its cancel.
         if (d.done) return e;
         d.err = err.thrown;
         @import("gc.zig").writeBarrier(@intFromPtr(d));
@@ -243,24 +222,16 @@ pub fn forceDelay(d: *value.Delay) E!Value {
     return r;
 }
 
-/// A future runs in a daemon fiber of its own, with the bindings of its
-/// creation (refs.qnt: futureSeesCreationBindings).
 fn futureCall(args: []Value) E!Value {
     try arity(args, 1, 1, "future-call");
     const d = try newDelay(1, args[0]);
-    // aux 1: its own fiber runs it, so a deref waits for that.
     d.h.aux = 1;
     _ = try @import("lib_fiber.zig").spawn(.delay, Value.fromObj(d), true, true);
     return Value.fromObj(d);
 }
 
-/// aux 3: a future cancelled before it ended; its err the
-/// CancellationException a deref throws.
 const cancelled_aux = 3;
 
-/// (future-cancel* f) -> true when future f had not ended: it is done,
-/// cancelled, and the fiber running it interrupted, as bb's
-/// future-cancel interrupts its thread.
 fn futureCancel(args: []Value) E!Value {
     try arity(args, 1, 1, "future-cancel*");
     if (!args[0].is(.delay)) return .false;
@@ -277,15 +248,11 @@ fn futureCancel(args: []Value) E!Value {
     return .true;
 }
 
-/// (future-cancelled?* f) -> whether future-cancel* cancelled f.
 fn futureCancelled(args: []Value) E!Value {
     try arity(args, 1, 1, "future-cancelled?*");
     return Value.bool_(args[0].is(.delay) and args[0].as(value.Delay).kind == 1 and args[0].as(value.Delay).h.aux == cancelled_aux);
 }
 
-/// (pending-future* f): a future whose body runs when it is first
-/// dereferenced, for work a pool thread would do while the script goes on,
-/// such as collecting a child's output (clj/process.clj).
 fn pendingFuture(args: []Value) E!Value {
     try arity(args, 1, 1, "pending-future*");
     return Value.fromObj(try newDelay(1, args[0]));
@@ -296,7 +263,6 @@ fn promiseF(args: []Value) E!Value {
     return Value.fromObj(try newDelay(2, .nil));
 }
 
-/// A promise keeps its first value (refs.qnt: promiseFirstWins).
 fn deliverF(args: []Value) E!Value {
     try arity(args, 2, 2, "deliver");
     if (!args[0].is(.delay)) return err.throwf(.ClassCastException, "{s} cannot be cast to clojure.lang.IPending", .{try className(args[0])});
@@ -325,12 +291,6 @@ pub fn derefValue(x: Value, timeout_ms: ?Value, timeout: ?Value) E!Value {
         .record => if (try rt.objMethod(x, "deref")) |f| return rt.callObjMethod(f, x, &.{}) else return cantDeref(x),
         .delay => {
             const d = x.as(value.Delay);
-            // An undelivered promise, or a future another fiber runs: park
-            // until it is done or the timeout passes. Thread.interrupt ends
-            // the wait with InterruptedException, as the JVM's latch and
-            // FutureTask.get do (a shell's Ctrl+C on a Clojure line). A
-            // promise checks first even when delivered: clojure.core's
-            // deref awaits its latch every time.
             if (d.kind == 2) try @import("lib_fiber.zig").throwIfInterrupted();
             if (!d.done and (d.kind == 2 or (d.kind == 1 and (d.h.aux == 1 or d.fn_ == .nil)))) {
                 const limit: i64 = if (timeout_ms) |m| try num.toLong(m) else -1;
@@ -360,8 +320,6 @@ fn cantDeref(x: Value) E {
 
 fn derefF(args: []Value) E!Value {
     try arity(args, 1, 3, "deref");
-    // A record implementing IBlockingDeref (babashka.process's Process): its
-    // deref of three arguments.
     if (args.len == 3 and args[0].is(.record)) {
         if (try rt.objMethod(args[0], "deref")) |f| return rt.callObjMethod(f, args[0], &.{ args[1], args[2] });
     }
@@ -383,8 +341,6 @@ fn futureDone(args: []Value) E!Value {
     if (args[0].is(.delay)) return Value.bool_(args[0].as(value.Delay).done);
     return .true;
 }
-
-// ---------------------------------------------------------------- vars
 
 fn varArg(v: Value) E!*value.Var {
     if (!v.is(.var_)) return err.throwf(.ClassCastException, "{s} cannot be cast to clojure.lang.Var", .{try className(v)});
@@ -457,7 +413,6 @@ fn resolveIn(n: *value.Namespace, s: Value) E!Value {
 
 fn resolveF(args: []Value) E!Value {
     try arity(args, 1, 2, "resolve");
-    // (resolve env sym): a local in env shadows any var.
     if (args.len == 2 and args[0] != .nil and (try coll.mapFind(args[0], args[1])) != null) return .nil;
     return resolveIn(rt.currentNs(), args[args.len - 1]);
 }
@@ -485,15 +440,12 @@ fn internF(args: []Value) E!Value {
     return Value.fromObj(v);
 }
 
-/// (def-class* 'Name class): Name resolves to the class in this namespace.
 fn defClass(args: []Value) E!Value {
     try arity(args, 2, 2, "def-class*");
     try ns.data(rt.currentNs()).mappings.put(args[0].as(value.Symbol), args[1]);
     return args[1];
 }
 
-/// (sandbox-ns* 'name): a namespace that resolves only its own mappings,
-/// with no implicit clojure.core, for snabb's sci.core contexts.
 fn sandboxNs(args: []Value) E!Value {
     try arity(args, 1, 1, "sandbox-ns*");
     if (!args[0].is(.symbol)) return err.throwf(.IllegalArgumentException, "sandbox-ns* needs a symbol", .{});
@@ -539,8 +491,6 @@ fn getThreadBindings(args: []Value) E!Value {
     return eval.currentBindings();
 }
 
-// ---------------------------------------------------------------- metadata
-
 fn metaF(args: []Value) E!Value {
     try arity(args, 1, 1, "meta");
     return rt.meta(args[0]);
@@ -570,7 +520,6 @@ fn resetMeta(args: []Value) E!Value {
             x.as(value.Namespace).meta = args[1];
             @import("gc.zig").writeBarrier(@intFromPtr(x.obj()));
         },
-        // A deftype implementing clojure.lang.IReference (SCI's vars).
         .record => if (try rt.objMethod(x, "resetMeta")) |f| {
             return rt.callObjMethod(f, x, &.{args[1]});
         } else return err.throwf(.ClassCastException, "{s} cannot be cast to clojure.lang.IReference", .{try className(x)}),
@@ -578,8 +527,6 @@ fn resetMeta(args: []Value) E!Value {
     }
     return args[1];
 }
-
-// ---------------------------------------------------------------- namespaces
 
 pub fn theNs(v: Value) E!*value.Namespace {
     if (v.is(.namespace)) {
@@ -631,18 +578,14 @@ fn inNs(args: []Value) E!Value {
     return Value.fromObj(n);
 }
 
-/// clojure.core's public var named s, if any.
 fn coreVar(s: *value.Symbol) ?Value {
     const v = ns.data(ns.core).mappings.get(s) orelse return null;
     return if (v.is(.var_) and !v.as(value.Var).private) v else null;
 }
 
-/// Mappings of ns as a map; which: 0 publics, 1 interns, 2 all, 3 refers.
 fn nsTable(n: *value.Namespace, which: u8) E!Value {
     var m = coll.empty_map;
     const d = ns.data(n);
-    // Vars in creation order, as SCI's maps assoc them; a namespace past
-    // the buffer keeps its table order.
     const Mapping = struct { serial: u32, k: ?*value.Symbol, v: Value };
     var buf: [2048]Mapping = undefined;
     var ks: [2048]?*value.Symbol = undefined;
@@ -687,7 +630,6 @@ fn nsTable(n: *value.Namespace, which: u8) E!Value {
         for (c.mappings.keys, c.mappings.vals) |k, v| {
             const s = k orelse continue;
             if (!v.is(.var_) or v.as(value.Var).private) continue;
-            // Names :exclude or ns-unmap hid are not listed (bb 1.13.230).
             if (d.mappings.get(s) != null or d.excludes.get(s) != null) continue;
             m = try coll.mapAssoc(m, Value.fromObj(s), v);
         }
@@ -696,13 +638,10 @@ fn nsTable(n: *value.Namespace, which: u8) E!Value {
     return m;
 }
 
-/// bb's default imports (java.lang and a few more), by short name.
 const default_imports = [_][]const u8{
     "AbstractMethodError", "Appendable", "ArithmeticException", "AssertionError", "BigDecimal", "BigInteger", "Boolean", "Byte", "Callable", "CharSequence", "Character", "Class", "ClassCastException", "ClassNotFoundException", "Comparable", "Double", "Error", "Exception", "ExceptionInInitializerError", "File", "Float", "IllegalArgumentException", "IllegalStateException", "IndexOutOfBoundsException", "Integer", "InterruptedException", "Iterable", "LinkageError", "Long", "Math", "NoSuchMethodException", "NullPointerException", "Number", "NumberFormatException", "Object", "Process", "ProcessBuilder", "Runnable", "Runtime", "RuntimeException", "SecurityException", "Short", "StackOverflowError", "StackTraceElement", "String", "StringBuilder", "System", "Thread", "ThreadLocal", "Throwable", "UnsupportedOperationException", "VirtualMachineError",
 };
 
-/// m with n's class imports: the defaults snabb knows, unless ns-unmap
-/// hid them, and classes import mapped into n.
 fn addImports(n: *value.Namespace, m0: Value) E!Value {
     var m = m0;
     const d = ns.data(n);
@@ -715,9 +654,6 @@ fn addImports(n: *value.Namespace, m0: Value) E!Value {
     return m;
 }
 
-/// (import* "pkg.Class"): map the short name to the class in the
-/// current namespace (undoing an ns-unmap). A class snabb lacks is let
-/// through, as scripts import more than they use.
 fn importStar(args: []Value) E!Value {
     try arity(args, 1, 1, "import*");
     const full = str.bytesOf(args[0]);
@@ -773,9 +709,6 @@ fn nsUnmap(args: []Value) E!Value {
     const n = try theNs(args[0]);
     const s = args[1].as(value.Symbol);
     const d = ns.data(n);
-    // Like SCI (bb 1.13.230): the namespace's own mapping goes and so
-    // does clojure.core's implicit refer of the name; a default class
-    // import is hidden.
     const had = d.mappings.get(s.base) != null;
     try d.mappings.remove(s.base);
     if (n != ns.core) {
@@ -805,7 +738,6 @@ fn aliasF(args: []Value) E!Value {
     return .nil;
 }
 
-/// (refer* ns-sym filters-map): :only, :exclude and :rename.
 fn referStar(args: []Value) E!Value {
     try arity(args, 2, 2, "refer*");
     const from = try theNs(args[0]);
@@ -815,9 +747,6 @@ fn referStar(args: []Value) E!Value {
     const exclude = try rt.get(opts, try ns.kw("exclude"), .nil);
     const rename = try rt.get(opts, try ns.kw("rename"), .nil);
     if (from == ns.core and only == .nil) {
-        // (:refer-clojure :exclude [...]) keeps the implicit refer, its
-        // filters replacing earlier ones: what an earlier :exclude or
-        // ns-unmap hid comes back unless excluded again.
         var kept: ns.SymTable = .{};
         for (cur.excludes.keys, cur.excludes.vals) |k, v| {
             const s = k orelse continue;
@@ -836,8 +765,6 @@ fn referStar(args: []Value) E!Value {
         }
         return .nil;
     }
-    // SCI ignores :only for clojure.core: its implicit refer stays, and
-    // the names :only lists come back if ns-unmap hid them.
     if (from == ns.core and only != .nil) {
         for (try seq.toSlice(only)) |s| try cur.excludes.remove(s.as(value.Symbol).base);
         return .nil;
@@ -931,8 +858,6 @@ fn specialSymbolP(args: []Value) E!Value {
     return Value.bool_(args[0].as(value.Symbol).ns == .nil and analyze.isSpecial(args[0].as(value.Symbol)));
 }
 
-// ---------------------------------------------------------------- statics
-
 fn slurpF(args: []Value) E!Value {
     try arity(args, 1, std.math.maxInt(usize), "slurp");
     if (@import("lib_io.zig").isReader(args[0])) return builtins.callNative("reader-rest*", &.{args[0]});
@@ -940,13 +865,10 @@ fn slurpF(args: []Value) E!Value {
         return builtins.callNative("reader-rest*", &.{try @import("lib_io.zig").wrap(.InputStreamReader, args[0])});
     const path = try @import("interop.zig").pathArg(args[0]);
     const src = rt.readFile(path) orelse return openError(path);
-    // As Java's UTF-8 decoder: a malformed sequence becomes U+FFFD.
     if (@import("simd.zig").utf8Valid(src)) return str.fromBytes(src);
     return @import("lib_str.zig").decode(src, .utf8);
 }
 
-/// FileNotFoundException as java.io's FileInputStream and FileOutputStream
-/// word it: why PATH could not be opened.
 fn openError(path: []const u8) E {
     var buf: [std.posix.PATH_MAX + 1]u8 = undefined;
     if (path.len <= std.posix.PATH_MAX) {
@@ -1013,8 +935,6 @@ fn sysExit(args: []Value) E!Value {
     const code: u8 = if (args.len > 0) @truncate(@as(u64, @bitCast(try num.toLong(args[0])))) else 0;
     sys.exit(code);
 }
-/// Field i of this process's uid's line in /etc/passwd (0 the name, 5
-/// the home directory), or null.
 fn passwdField(i: usize) ?[]const u8 {
     const uid = std.os.linux.getuid();
     const text = rt.readFile("/etc/passwd") orelse return null;
@@ -1033,16 +953,11 @@ fn passwdField(i: usize) ?[]const u8 {
     return null;
 }
 
-/// user.home as Java has it: the home directory of this process's uid in
-/// /etc/passwd, not HOME, else HOME. Tests that point HOME at a temp root
-/// still see the user's own configs through user.home, as on bb.
 fn userHome() E!Value {
     if (passwdField(5)) |h| if (h.len > 0) return str.fromBytes(h);
     return if (sys.getenv("HOME")) |h| str.fromBytes(h) else .nil;
 }
 
-/// user.name as Java has it: the name of this process's uid in
-/// /etc/passwd, else USER.
 fn userName() E!Value {
     const uid = std.os.linux.getuid();
     if (rt.readFile("/etc/passwd")) |text| {
@@ -1060,7 +975,6 @@ fn userName() E!Value {
     return if (sys.getenv("USER")) |u| str.fromBytes(u) else .nil;
 }
 
-/// babashka.file and babashka.config, set by main.zig as absolute paths.
 pub var script_file: ?[]const u8 = null;
 pub var config_file: ?[]const u8 = null;
 
@@ -1088,7 +1002,6 @@ fn sysProperty(args: []Value) E!Value {
     if (std.mem.eql(u8, k, "babashka.config")) if (config_file) |f| return str.fromBytes(f);
     return if (args.len == 2) args[1] else .nil;
 }
-/// (isatty* fd): whether descriptor fd is a terminal.
 fn isattyF(args: []Value) E!Value {
     try arity(args, 1, 1, "isatty*");
     const fd = try num.toLong(args[0]);
@@ -1100,15 +1013,10 @@ fn isattyF(args: []Value) E!Value {
 
 fn sysSleep(args: []Value) E!Value {
     try arity(args, 1, 2, "Thread/sleep");
-    // A java.time.Duration (clj/time.clj) sleeps its millis.
     const ms = if (args[0].is(.record)) (if (try rt.objMethod(args[0], "toMillis")) |f| try num.toLong(try rt.callObjMethod(f, args[0], &.{})) else try num.toLong(args[0])) else try num.toLong(args[0]);
-    // A server the script runs answers while it sleeps (lib_proc.zig);
-    // Thread.interrupt ends the sleep, as Java's.
     if (ms > 0) _ = try @import("lib_fiber.zig").parkInterruptibly(0, ms, "");
     return .nil;
 }
-/// System/arraycopy between arrays of one kind; overlapping ranges copy
-/// as if through a temporary, as in Java.
 fn arraycopy(args: []Value) E!Value {
     try arity(args, 5, 5, "System/arraycopy");
     if (!args[0].is(.array) or !args[2].is(.array)) return err.throwf(.NullPointerException, "arraycopy: array is null or not an array", .{});
@@ -1143,7 +1051,6 @@ fn d1(args: []Value, name: []const u8) E!f64 {
 fn mathSqrt(args: []Value) E!Value {
     return num.makeDouble(@sqrt(try d1(args, "Math/sqrt")));
 }
-/// Float/floatToIntBits and friends, for ByteBuffer (clj/nio.clj).
 fn floatToIntBits(args: []Value) E!Value {
     const f: f32 = @floatCast(try d1(args, "Float/floatToIntBits"));
     const bits: i32 = if (std.math.isNan(f)) 0x7fc00000 else @bitCast(f);
@@ -1298,10 +1205,6 @@ fn infiniteP(args: []Value) E!Value {
     return Value.bool_(std.math.isInf(d));
 }
 
-// Integer's and Long's statics that scripts call (the usage
-// scan): Integer/toHexString, Integer/toUnsignedLong, Long/toUnsignedString,
-// and Long/toHexString beside them.
-
 fn intToHexString(args: []Value) E!Value {
     try arity(args, 1, 1, "Integer/toHexString");
     const n: i32 = @truncate(try num.toLong(args[0]));
@@ -1313,8 +1216,6 @@ fn longToHexString(args: []Value) E!Value {
     var buf: [24]u8 = undefined;
     return str.fromBytes(std.fmt.bufPrint(&buf, "{x}", .{@as(u64, @bitCast(try num.toLong(args[0])))}) catch unreachable);
 }
-/// Long/toString and Integer/toString: in a radix of 2 to 36, else 10, with
-/// a leading minus as Java writes it.
 fn radixString(args: []Value, name: []const u8, comptime T: type) E!Value {
     try arity(args, 1, 2, name);
     const n: T = @truncate(try num.toLong(args[0]));
@@ -1349,20 +1250,17 @@ fn longToUnsignedString(args: []Value) E!Value {
     return str.fromBytes(std.fmt.bufPrint(&buf, "{d}", .{@as(u64, @bitCast(try num.toLong(args[0])))}) catch unreachable);
 }
 
-// Numbers/reduceBigInt: an integer as a long when it fits, else a BigInt.
 fn rtReduceBigInt(args: []Value) E!Value {
     try arity(args, 1, 1, "Numbers/reduceBigInt");
     const i = num.integerOf(args[0]) orelse return err.throwf(.ClassCastException, "{s} cannot be cast to clojure.lang.BigInt", .{try builtins.showValue(args[0])});
     return if (std.math.cast(i64, i)) |l| num.makeLong(l) else num.makeBig(i);
 }
-// BigInt/fromBigInteger and BigInt/valueOf: snabb's BigInteger is a BigInt.
 fn bigintOf(args: []Value) E!Value {
     try arity(args, 1, 1, "BigInt/fromBigInteger");
     const i = num.integerOf(args[0]) orelse return err.throwf(.ClassCastException, "{s} cannot be cast to java.math.BigInteger", .{try builtins.showValue(args[0])});
     return num.makeBig(i);
 }
 
-// Long's bit statics, which clojure.test.check.random and generators call.
 fn longArg(args: []Value, name: []const u8) E!u64 {
     try arity(args, 1, 1, name);
     return @bitCast(try num.toLong(args[0]));
@@ -1403,15 +1301,12 @@ fn longRotateRight(args: []Value) E!Value {
     return longRotate(args, false);
 }
 
-/// Math/scalb: d times 2 to the n, as Java rounds it.
 fn mathScalb(args: []Value) E!Value {
     try arity(args, 2, 2, "Math/scalb");
     const d = try num.toDouble(args[0]);
     const n = std.math.clamp(try num.toLong(args[1]), -2200, 2200);
     return num.makeDouble(std.math.ldexp(d, @intCast(n)));
 }
-/// Math/getExponent: the unbiased exponent, 1024 for NaN and infinities,
-/// -1023 for zero and subnormals.
 fn mathGetExponent(args: []Value) E!Value {
     try arity(args, 1, 1, "Math/getExponent");
     const bits: u64 = @bitCast(try num.toDouble(args[0]));
@@ -1440,8 +1335,6 @@ fn charWhitespace(args: []Value) E!Value {
     const c = try charArg(args, "Character/isWhitespace");
     return Value.bool_(c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == 0x0b or c == 0x0c or (c >= 0x1c and c <= 0x1f));
 }
-/// Character/toChars: the code point's UTF-16 chars, a surrogate pair for
-/// a supplementary one, as in Java.
 fn charToChars(args: []Value) E!Value {
     try arity(args, 1, 1, "Character/toChars");
     const n = try num.toLong(args[0]);
@@ -1457,13 +1350,10 @@ fn charToChars(args: []Value) E!Value {
     return Value.fromObj(a);
 }
 
-/// Character/charCount: 2 for a supplementary code point, else 1.
 fn charCharCount(args: []Value) E!Value {
     try arity(args, 1, 1, "Character/charCount");
     return Value.makeFix(if (try num.toLong(args[0]) >= 0x10000) 2 else 1);
 }
-/// Character/isValidCodePoint, isBmpCodePoint, isSupplementaryCodePoint:
-/// where an int falls in Unicode's code space, as in Java.
 fn codePointArg(args: []Value, name: []const u8) E!i64 {
     try arity(args, 1, 1, name);
     return num.toLong(args[0]);
@@ -1491,7 +1381,6 @@ fn charLower(args: []Value) E!Value {
 fn charToUpper(args: []Value) E!Value {
     const c = try charArg(args, "Character/toUpperCase");
     const u: u21 = if (c < 128) std.ascii.toUpper(@intCast(c)) else c;
-    // A code point (an int) maps to an int, as Java's overload does.
     return if (args[0].isChar()) Value.makeChar(u) else Value.makeFix(u);
 }
 fn charToLower(args: []Value) E!Value {

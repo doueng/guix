@@ -1,14 +1,10 @@
-//! zlib's deflate at its default level (6), ported from deflate.c and
-//! trees.c of zlib 1.3.1: lazy matching (deflate_slow) over a 32 KiB window
-//! with memLevel 8, and zlib's Huffman tree construction, so the raw deflate
-//! bytes are the ones Java's Deflater (and so GZIPOutputStream) writes.
 const std = @import("std");
 
 const w_bits = 15;
 const w_size: u32 = 1 << w_bits;
 const w_mask: u32 = w_size - 1;
 const window_size: u32 = 2 * w_size;
-const hash_bits = 8 + 7; // memLevel 8
+const hash_bits = 8 + 7;
 const hash_size: u32 = 1 << hash_bits;
 const hash_mask: u32 = hash_size - 1;
 const hash_shift: u5 = (hash_bits + min_match - 1) / min_match;
@@ -21,7 +17,6 @@ const min_lookahead: u32 = max_match + min_match + 1;
 const max_dist: u32 = w_size - min_lookahead;
 const too_far = 4096;
 
-// Level 6 of configuration_table.
 const good_match = 8;
 const max_lazy_match = 16;
 const nice_match = 128;
@@ -128,8 +123,6 @@ fn dCode(dist: u32) u8 {
     return if (dist < 256) tables.dist_code[dist] else tables.dist_code[256 + (dist >> 7)];
 }
 
-/// One Huffman tree under construction: trees.c's ct_data split into its
-/// two unions (freq/code and dad/len).
 fn Tree(comptime n: usize) type {
     return struct {
         freq: [n]u16 = @splat(0),
@@ -188,8 +181,6 @@ pub const State = struct {
     bi_buf: u64 = 0,
     bi_valid: u6 = 0,
 
-    // ---- bit output ----
-
     fn sendBits(s: *State, value: u32, length: u32) error{OutOfMemory}!void {
         s.bi_buf |= @as(u64, value) << s.bi_valid;
         s.bi_valid += @intCast(length);
@@ -205,8 +196,6 @@ pub const State = struct {
         s.bi_buf = 0;
         s.bi_valid = 0;
     }
-
-    // ---- trees.c ----
 
     fn initBlock(s: *State) void {
         @memset(s.ltree.freq[0..l_codes], 0);
@@ -548,8 +537,6 @@ pub const State = struct {
         return s.sym_next == sym_end;
     }
 
-    // ---- deflate.c ----
-
     fn updateHash(h: u32, c: u8) u32 {
         return ((h << hash_shift) ^ c) & hash_mask;
     }
@@ -618,7 +605,6 @@ pub const State = struct {
             if (!(w[match + best_len] != scan_end or w[match + best_len - 1] != scan_end1 or
                 w[match] != w[scan] or w[match + 1] != w[scan + 1]))
             {
-                // scan[2] equals match[2] when the hashes and two bytes match.
                 var len: u32 = 3;
                 while (len < max_match and w[scan + len] == w[match + len]) len += 1;
                 if (len > best_len) {
@@ -637,7 +623,6 @@ pub const State = struct {
         return if (best_len <= s.lookahead) best_len else s.lookahead;
     }
 
-    /// deflate_slow, called once with all the input and Z_FINISH.
     fn deflateSlow(s: *State) !void {
         while (true) {
             if (s.lookahead < min_lookahead) {
@@ -688,8 +673,6 @@ pub const State = struct {
     }
 };
 
-/// Appends the raw deflate stream of input to out, as zlib writes it at
-/// level 6 given all the input and Z_FINISH.
 pub fn deflateRaw(alloc: std.mem.Allocator, input: []const u8, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
     const s = try alloc.create(State);
     defer alloc.destroy(s);
@@ -701,11 +684,6 @@ pub fn deflateRaw(alloc: std.mem.Allocator, input: []const u8, out: *std.ArrayLi
     try s.deflateSlow();
 }
 
-// Property: inflating what deflateRaw writes gives the input back, for
-// seeded swarm inputs: empty to 300 KB (several blocks and window slides),
-// alphabets of 1 to 256 bytes, runs, and words with lines. std's inflater
-// is the oracle; that the bytes are zlib's is corpus/effects.edn's
-// effects-gzip-output-is-javas, against Java's.
 test "deflateRaw round-trips through inflate for swarm inputs" {
     const a = std.testing.allocator;
     const seed: u64 = 0x7668;
@@ -733,7 +711,6 @@ test "deflateRaw round-trips through inflate for swarm inputs" {
             const reps = if (run_bias == 0) 1 + r.uintLessThan(usize, 300) else 1;
             try input.appendNTimes(a, b, @min(reps, len - input.items.len));
             if (run_bias == 1 and input.items.len > 8 and r.uintLessThan(u8, 8) == 0) {
-                // Copy an earlier stretch, as text repeats words.
                 const from = r.uintLessThan(usize, input.items.len - 4);
                 const n = @min(1 + r.uintLessThan(usize, 600), input.items.len - from, len - input.items.len);
                 try input.ensureUnusedCapacity(a, n);

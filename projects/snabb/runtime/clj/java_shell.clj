@@ -1,6 +1,3 @@
-;; clojure.java.shell as Clojure 1.12 has it, over snabb's ProcessBuilder
-;; (clj/process.clj): :in goes to the child by a pump, :out and :err are
-;; collected by pumps while it runs, as Clojure's futures collect them.
 (ns clojure.java.shell
   (:require [clojure.java.io :as io]))
 

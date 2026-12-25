@@ -1,21 +1,3 @@
-//! The collector: a non-moving mark-region collector over heap.zig's
-//! blocks and lines (docs/index.html#memory), conservative throughout.
-//! It needs no type layouts: any word that points into an object keeps it,
-//! wherever the word is, and an object's words are scanned the same way.
-//! So a Zig local, a Value in a raw buffer and an interior pointer into a
-//! string are all roots without being declared.
-//!
-//! Roots: the evaluator thread's native stack and callee-saved registers,
-//! the binary's writable segments (the runtime's static tables), the value
-//! stack, the code arena, and the permanent region below heap.coll_lo. The
-//! permanent region and the code arena come from the core image copy on
-//! write, so only their pages written since start can point at new
-//! objects; /proc/self/pagemap says which those are.
-//!
-//! Estimate: marking costs about 1 ns per word of live data and roots, and
-//! a collection runs once per max(gc_budget_bytes_min, live bytes)
-//! allocated, so collecting costs about one scanned word per allocated
-//! word, plus sweeping the side tables (1/64 of the heap's bytes).
 const std = @import("std");
 const sys = @import("sys");
 const builtin = @import("builtin");
@@ -30,79 +12,46 @@ pub var collections: u32 = 0;
 pub var minor_collections: u32 = 0;
 pub var major_collections: u32 = 0;
 pub var collect_ns: u64 = 0;
-/// Each collection's pause in ns, the last pause_log.len of them, with
-/// the longest of all: FBB_STATS reports their p50, p99 and max, and the
-/// bench (bench/main.zig) its pause cases.
 pub var pause_log: [1024]u32 = @splat(0);
 pub var pause_max_ns: u64 = 0;
-/// The same pauses in the collecting thread's CPU time: what the collector
-/// itself cost, without the time another process held the core (the
-/// bench's pause budget gates on it).
 pub var pause_cpu_log: [1024]u32 = @splat(0);
 pub var pause_cpu_max_ns: u64 = 0;
-/// Pauses logged since start or resetPauses.
 pub var pause_count: u32 = 0;
-/// Bytes idle collections gave back to the system (FBB_STATS).
 pub var released_bytes: usize = 0;
 var on = false;
-/// limits.gc_budget_bytes_min, or FBB_GC_BUDGET_KB when set: a small
-/// budget collects often, so a test run finds a missing root fast.
 var budget_min: usize = limits.gc_budget_bytes_min;
-/// Young-generation (minor GC) allocation budget: 8 MB by default so short
-/// scripts never collect, while allocating workloads reclaim dead young
-/// objects in ~100 us and stay in cache with low RSS.
 var minor_budget_bytes: usize = 8 << 20;
 const remset_cap: usize = 16384;
-const remset_tab_cap: usize = 32768; // power of 2, <= 50% load factor
+const remset_tab_cap: usize = 32768;
 var remset: [*]usize = undefined;
 var remset_tab_addr: [*]usize = undefined;
 var remset_tab_epoch: [*]u32 = undefined;
 var remset_len: usize = 0;
 var remset_last: usize = 0;
 var remset_epoch: u32 = 1;
-/// True when sticky marks from the last collection are valid for a minor GC.
 var gen_minor_ok: bool = false;
 var old_live_after_major: usize = 0;
-/// Bytes minor collections promoted since the last major: lines marked in
-/// young blocks past what those blocks held before (block_lines).
 var minor_live_added: usize = 0;
-/// Each small block's marked lines at the last sweep: a minor collection
-/// recounts only the blocks allocated in since, as the others' line marks
-/// cannot change, and a young block's growth is what it promoted.
 var block_lines: [*]u16 = undefined;
-/// The top of the evaluator thread's stack, set where that thread starts.
 pub var stack_hi: usize = 0;
 
-/// Read-only mappings that hold objects the program may still point at
-/// (snabb.facts segments), handed over by retireMapping when their owner is
-/// done with them. Sorted by address and disjoint. In page_allocator
-/// memory, which no scan reads, so the list keeps nothing alive itself.
 const Retired = struct { mem: []align(std.heap.page_size_min) const u8, live: bool = false };
 var retired: std.ArrayListUnmanaged(Retired) = .empty;
-/// Set for a major collection's scans while mappings are retired.
 var mark_retired = false;
 
-/// Objects marked and not yet scanned, memcap.markSlots of them: fewer
-/// than a heap can hold, so a full stack drops the push and sets
-/// mark_overflowed, and drain then rescans every marked object until none
-/// is left unscanned (FBB_GC_MARK_SLOTS shrinks it, for the tests).
 var mark_stack: [*]usize = undefined;
 var mark_cap: usize = 0;
 var mark_len: usize = 0;
 var mark_overflowed = false;
-/// FBB_GC_VERIFY=1: after every minor GC mark phase, trace all objects from
-/// roots ignoring sticky marks and panic if minor GC missed any reachable object.
 var verify_on = false;
 var verify_bits: [*]u64 = undefined;
 var verify_stack: [*]usize = undefined;
 var verify_len: usize = 0;
 var verify_overflowed = false;
 var verify_parent: usize = 0;
-/// Rescans of the marked objects after the mark stack filled, for FBB_STATS.
 pub var mark_rescans: u64 = 0;
 
 const Range = struct { lo: usize, hi: usize };
-/// The binary's writable segments, found once.
 var segments: [limits.gc_segments_max]Range = undefined;
 var segments_len: u32 = 0;
 var pagemap_fd: ?std.posix.fd_t = null;
@@ -126,9 +75,6 @@ pub fn init(heap_len: usize) !void {
     std.debug.assert(mark_cap > 0 and mark_len == 0);
 }
 
-/// Write barrier for sticky-mark-bit generational Immix: when an already-marked
-/// (old) object is mutated, record it in the remembered set so minor GC scans
-/// it for young pointers.
 pub inline fn writeBarrier(obj_addr: usize) void {
     if (!gen_minor_ok) return;
     if (obj_addr < heap.coll_lo or obj_addr >= heap.frontier) return;
@@ -169,7 +115,6 @@ fn clearRemset() void {
     }
 }
 
-/// Collect from now on: after boot, with stack_hi set.
 pub fn enable() void {
     std.debug.assert(stack_hi != 0 and !on);
     findSegments();
@@ -181,20 +126,13 @@ pub fn enable() void {
     minor_budget_bytes = @min(budget_min, 8 << 20);
     stress = build_options.gc_stress or sys.getenv("FBB_GC_STRESS") != null;
     trace_on = sys.getenv("FBB_GC_TRACE") != null;
-    // Start with budget_min (128 MB by default, or FBB_GC_BUDGET_KB) so short
-    // scripts stay collection-free; once a workload exceeds budget_min, the
-    // generational minor/major cycle keeps RSS low and pauses sub-millisecond.
     heap.budget_bytes = budget_min;
-    // Close on exec: a child that inherited it would read its own pagemap
-    // with it only by chance, and each generation of snabb kept one more.
     pagemap_fd = sys.open("/proc/self/pagemap", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0) catch null;
     on = true;
 }
 
 pub const Pauses = struct { n: u32, p50_ns: u64, p90_ns: u64, p99_ns: u64, max_ns: u64 };
 
-/// The logged pauses' p50, p90 and p99 (nearest rank) and the longest pause,
-/// in wall time, or with cpu in the collecting thread's CPU time.
 pub fn pauses() Pauses {
     return ranked(&pause_log, pause_max_ns);
 }
@@ -222,33 +160,21 @@ fn threadCpuNs() u64 {
     return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
 }
 
-/// Start the pause log over: for a measurement of one workload's pauses.
 pub fn resetPauses() void {
     pause_count = 0;
     pause_max_ns = 0;
     pause_cpu_max_ns = 0;
 }
 
-/// Unmaps MEM once a major collection finds no word pointing into it: the
-/// caller's munmap, for a mapping whose objects were handed out as Values.
-/// Its first byte is never an object (a segment's header is there), so a
-/// pointer to exactly that, as the owner's records keep, holds nothing.
-///
-/// The bytes count as allocated, as a large object's do, and a minor
-/// collection cannot free them, so the next collection is a major one:
-/// a program that retires much and allocates little still gives them back.
 pub fn retireMapping(mem: []align(std.heap.page_size_min) const u8) void {
     const lo = @intFromPtr(mem.ptr);
     const at = retiredIndex(lo);
     std.debug.assert(at == retired.items.len or lo + mem.len <= @intFromPtr(retired.items[at].mem.ptr));
-    // Without room for the record the mapping stays for the process's life:
-    // memory lost, where an unmap could leave a Value pointing at nothing.
     retired.insert(std.heap.page_allocator, at, .{ .mem = mem }) catch return;
     gen_minor_ok = false;
     heap.allocated_bytes += mem.len;
 }
 
-/// How many retired mappings start at or below w.
 fn retiredIndex(w: usize) usize {
     var lo: usize = 0;
     var hi: usize = retired.items.len;
@@ -309,20 +235,11 @@ fn segmentFound(info: *std.posix.dl_phdr_info, size: usize, _: void) error{Segme
     }
 }
 
-/// Collect the heap: minor generational collection when sticky marks hold,
-/// else full major mark-region collection.
 pub noinline fn collect() void {
     collectKind(!gen_minor_ok or minor_live_added >= majorAfter());
 }
 
-/// Promoted bytes that call for a major collection: half the old live
-/// bytes, or two nurseries when that is more. Old garbage is at most what
-/// was promoted since the last major, so the heap stays within about
-/// 1.5 times live plus three nurseries, and a workload whose young
-/// objects die young (a frame's maps, a request's strings) runs only
-/// minor collections.
 fn majorAfter() usize {
-    // @min with a comptime bound is a u24: widen before doubling.
     const nursery: usize = @min(budget_min, @as(usize, 8 << 20));
     return @max(2 * nursery, old_live_after_major / 2);
 }
@@ -367,8 +284,6 @@ noinline fn collectKind(major: bool) void {
         minor_live_added = 0;
         gen_minor_ok = true;
         major_collections += 1;
-        // Adaptive nursery: if most of the heap survived (e.g. long live chains),
-        // back off the minor budget so we don't thrash; when live is small, keep 8 MB.
         const base_minor = @min(budget_min, @as(usize, 8 << 20));
         heap.budget_bytes = @min(@max(budget_min, live), @max(base_minor, live / 2));
     } else {
@@ -378,7 +293,6 @@ noinline fn collectKind(major: bool) void {
         minor_collections += 1;
         const base_minor = @min(budget_min, @as(usize, 8 << 20));
         if (added * 2 > alloc_before) {
-            // High survival rate: grow minor budget up to major threshold.
             heap.budget_bytes = @min(@max(budget_min, old_live_after_major), @max(base_minor, heap.budget_bytes * 2));
         } else {
             heap.budget_bytes = base_minor;
@@ -397,15 +311,6 @@ noinline fn collectKind(major: bool) void {
     std.mem.doNotOptimizeAway(&regs);
 }
 
-/// Before a long wait (lib_fiber): collect when enough was allocated since
-/// the last collection, then hand the system back each run of blocks and
-/// each page the collection left empty. They stay free blocks; reuse zeroes them anyway
-/// (heap.nextBlock), so their pages fault back in as zeros.
-///
-/// Release only straight after a collection made here: objects allocated
-/// since an earlier one sit on lines it never marked, so their pages would
-/// read back as zeros. So after a budget collection the next idle wait
-/// collects once more, even under idle_gc_bytes_min.
 pub fn idle() void {
     @import("ns_image.zig").request();
     if (!on) return;
@@ -418,13 +323,6 @@ pub fn idle() void {
 
 var released_after: u32 = 0;
 
-/// For an embedder between frames, or at any short idle moment (segel
-/// after it presents a frame, Tern after a burst of output): run the
-/// collection that is due soon now, so it does not land in the next frame.
-/// A major once promotion is three quarters of the way to majorAfter,
-/// else a collection once three quarters of the budget is allocated, else
-/// nothing: a call costs a few compares when none is near. True when it
-/// collected. Unlike idle, it gives no memory back.
 pub fn betweenFrames() bool {
     if (!on) return false;
     heap.retireHole();
@@ -439,16 +337,9 @@ pub fn betweenFrames() bool {
     return false;
 }
 
-/// FBB_GC_STRESS=1: collect at every allocation (heap.bytes takes its slow
-/// path each time), so a value some code holds where the collector cannot
-/// see it, or a store into an old object with no write barrier, fails at
-/// once and not one run in thousands. Slow: for tests.
 pub var stress = false;
-/// FBB_GC_TRACE=1: each collection's phases on stderr.
 var trace_on = false;
 
-/// From coll_lo only: below it is the core image's private file mapping,
-/// which DONTNEED would put back to the file's bytes.
 fn releaseFree() void {
     const page = std.heap.pageSize();
     const hi = (heap.frontier - heap.heap_base) / heap.block_bytes;
@@ -461,7 +352,6 @@ fn releaseFree() void {
                 release(heap.heap_base + first * heap.block_bytes, heap.heap_base + b * heap.block_bytes, page);
             },
             .small => {
-                // Each page of the block with no line marked holds nothing live.
                 if (page <= heap.block_bytes) {
                     const lines = page / heap.line_bytes;
                     const marks = heap.line_marks[b * heap.lines_per_block ..][0..heap.lines_per_block];
@@ -484,10 +374,8 @@ fn releaseFree() void {
     release(heap.frontier, @min(std.mem.alignForward(usize, heap.frontier, huge_page_max), heap.heap_base + heap.blocksCount() * heap.block_bytes), page);
 }
 
-/// The largest transparent huge page: 32 MB with 16 KB base pages.
 const huge_page_max: usize = 32 << 20;
 
-/// The whole pages within [lo, hi) back to the system.
 fn release(lo: usize, hi: usize, page: usize) void {
     const a = std.mem.alignForward(usize, lo, page);
     const z = std.mem.alignBackward(usize, hi, page);
@@ -497,9 +385,6 @@ fn release(lo: usize, hi: usize, page: usize) void {
     released_bytes += z - a;
 }
 
-/// Callee-saved registers into r, which is on the stack scanned: a pointer
-/// held only in one of them is a root too. Caller-saved ones are already in
-/// their callers' frames.
 fn spillRegisters(r: *[16]usize) void {
     switch (builtin.cpu.arch) {
         .aarch64 => asm volatile (
@@ -539,10 +424,6 @@ fn clearMarks() void {
 }
 
 fn scanRoots() void {
-    // The binary's writable segments as the image's pages: only those
-    // written since exec. A page never written holds what the linker put
-    // there, which cannot point into a heap mapped at run time, and most of
-    // the 2.5 MB is buffers and stacks never or barely touched.
     for (segments[0..segments_len]) |s| scanWritten(s.lo, s.hi);
     const slots = eval.liveSlots();
     scanRange(@intFromPtr(slots.ptr), @intFromPtr(slots.ptr + slots.len));
@@ -553,9 +434,6 @@ fn scanRoots() void {
     scanRange(heap.image_end, heap.coll_lo);
 }
 
-/// The pages of [lo, hi) written since exec: a private file page (the
-/// image, a segment's .data) becomes anonymous when written, and an
-/// untouched .bss page is not present.
 fn scanWritten(lo: usize, hi: usize) void {
     if (hi <= lo) return;
     const fd = pagemap_fd orelse return scanRange(lo, hi);
@@ -587,8 +465,6 @@ fn scanRange(lo: usize, hi: usize) void {
     if (mark_retired) markRetired(words[0..n]);
     const clo = heap.coll_lo;
     const span = heap.frontier - clo;
-    // Most words are not pointers into the collectable region: test four
-    // at a time (two NEON compares) and look at one only when it is.
     const V = @Vector(4, usize);
     const vclo: V = @splat(clo);
     const vspan: V = @splat(span);
@@ -607,7 +483,6 @@ fn scanRange(lo: usize, hi: usize) void {
 
 const Found = struct { start: usize, last: usize };
 
-/// The object w points into: its first byte and its last granule's address.
 fn find(w: usize) ?Found {
     const b = (w - heap.heap_base) / heap.block_bytes;
     switch (heap.block_kinds[b]) {
@@ -631,7 +506,6 @@ fn find(w: usize) ?Found {
     }
 }
 
-/// The highest set bit at or below g, not below lo (a multiple of 64).
 fn prevSet(bits: [*]const u64, g: usize, lo: usize) ?usize {
     std.debug.assert(lo % 64 == 0 and g >= lo);
     var wi = g / 64;
@@ -647,7 +521,6 @@ fn prevSet(bits: [*]const u64, g: usize, lo: usize) ?usize {
     unreachable;
 }
 
-/// The lowest set bit at or above g, below hi (a multiple of 64).
 fn nextSet(bits: [*]const u64, g: usize, hi: usize) ?usize {
     std.debug.assert(hi % 64 == 0 and g < hi);
     var wi = g / 64;
@@ -664,17 +537,12 @@ fn nextSet(bits: [*]const u64, g: usize, hi: usize) ?usize {
 }
 
 fn markWord(w: usize) void {
-    // A small object's start first, and its end only when it is not
-    // marked yet: most words found point at objects already marked (shared
-    // keywords, symbols, old objects in a minor collection), and the start
-    // bit and mark bit are all they need.
     const b0 = (w - heap.heap_base) / heap.block_bytes;
     var f: Found = undefined;
     if (heap.block_kinds[b0] == .small) {
         const block_g = b0 * (heap.block_bytes / 8);
         const wg = heap.granuleOf(w);
         const sg = prevSet(heap.start_bits, wg, block_g) orelse return;
-        // Marked: w is in that object, or in a gap after it with no object.
         if (heap.testBit(heap.mark_bits, sg)) return;
         const eg = nextSet(heap.end_bits, sg, block_g + heap.block_bytes / 8) orelse unreachable;
         if (wg > eg) return;
@@ -693,7 +561,6 @@ fn markWord(w: usize) void {
         std.debug.assert(l1 - l0 < heap.lines_per_block);
         @memset(heap.line_marks[l0 .. l1 + 1], 1);
     }
-    // Full: the object stays marked and unscanned; drain finds it again.
     if (mark_len == mark_cap) {
         mark_overflowed = true;
         return;
@@ -703,9 +570,6 @@ fn markWord(w: usize) void {
     mark_len += 1;
 }
 
-/// A mark stack entry: the object's start, and above bit 48 its granules
-/// less one when they fit 16 bits, so drain need not find its end again
-/// (0 there: find it). Heap addresses sit below 2^48.
 fn packMark(f: Found) usize {
     comptime std.debug.assert(heap.heap_base < 1 << 47);
     const n = (f.last - f.start) / 8;
@@ -723,8 +587,6 @@ fn unpackMark(e: usize) Found {
     return .{ .start = s, .last = s + (n - 1) * 8 };
 }
 
-/// An object's words: scalar, as most are a few words and dense with
-/// pointers, where scanRange's four-wide test only adds work.
 fn scanObject(lo: usize, hi: usize) void {
     const words: [*]const usize = @ptrFromInt(lo);
     if (mark_retired) markRetired(words[0 .. (hi - lo) / 8]);
@@ -735,8 +597,6 @@ fn scanObject(lo: usize, hi: usize) void {
     }
 }
 
-/// Scan marked objects until none is left unscanned. Each rescan follows
-/// one that marked something new, so they end within the heap's granules.
 fn drain() void {
     drainStack();
     var rescans: usize = 0;
@@ -759,8 +619,6 @@ fn drainStack() void {
     }
 }
 
-/// Scan every marked object again, draining after each: what a full stack
-/// dropped is marked, so its children are found from it here.
 fn rescanMarked() void {
     const lo = heap.granuleOf(heap.coll_lo);
     const hi = heap.granuleOf(heap.frontier);
@@ -780,8 +638,6 @@ fn rescanMarked() void {
     }
 }
 
-/// Major sweep: keep sticky marks in mark_bits/mark_end_bits for subsequent
-/// minor collections, copy them to start_bits/end_bits, queue free/hole blocks.
 fn sweepMajor() usize {
     const wlo = heap.granuleOf(heap.coll_lo) / 64;
     const whi = heap.granuleOf(heap.frontier) / 64;
@@ -838,7 +694,6 @@ fn sweepMajor() usize {
     return live;
 }
 
-/// Block b's marked lines (each mark 0 or 1), 32 at a time.
 fn countLines(b: usize) u16 {
     const V = @Vector(32, u8);
     const marks = heap.line_marks[b * heap.lines_per_block ..][0..heap.lines_per_block];
@@ -851,8 +706,6 @@ fn countLines(b: usize) u16 {
     return @reduce(.Add, @as(@Vector(32, u16), acc));
 }
 
-/// Minor sweep: only touches start/end bitmaps of blocks that received young
-/// allocations since the last collection; keeps sticky marks intact.
 fn sweepMinor() usize {
     const words_per_block = heap.block_bytes / 8 / 64;
     var added_live: usize = 0;
@@ -880,7 +733,6 @@ fn sweepMinor() usize {
                 }
                 const lines = if (is_young) countLines(b) else block_lines[b];
                 if (is_young) {
-                    // Sticky marks keep the old lines marked: the rest is promoted.
                     added_live += @as(usize, lines -| block_lines[b]) * heap.line_bytes;
                     block_lines[b] = lines;
                 }

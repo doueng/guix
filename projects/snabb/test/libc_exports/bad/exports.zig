@@ -1,4 +1,3 @@
-// test/libc_exports.bb must flag each of these.
 export fn memchr(p: ?*const anyopaque, v: c_int, n: usize) callconv(.c) ?*anyopaque {
     _ = v;
     _ = n;

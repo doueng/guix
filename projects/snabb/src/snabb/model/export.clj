@@ -48,7 +48,7 @@
                   (nil? f) (add! {:op "nil"})
                   (boolean? f) (add! {:op "bool" :n (if f 1 0)})
                   (symbol? f) (add! {:op "local" :s (name f)})
-                  (map? f) (add! {:op "nil"})  ; the data map of ex-info, unused by the subset
+                  (map? f) (add! {:op "nil"})
                   (seq? f)
                   (let [[h & args] f]
                     (case h

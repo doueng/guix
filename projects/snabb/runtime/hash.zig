@@ -1,5 +1,3 @@
-//! Clojure's hashes, bit for bit (clojure.lang.Murmur3 and Util), because
-//! the HAMT's iteration order, and so printed maps and sets, follow them.
 const std = @import("std");
 
 const c1: u32 = 0xcc9e2d51;
@@ -42,7 +40,6 @@ pub fn hashLong(input: i64) u32 {
     return fmix(h1, 8);
 }
 
-/// Murmur3.hashUnencodedChars over UTF-16 units.
 pub fn hashUnits(units: []const u16) u32 {
     var h1: u32 = 0;
     var i: usize = 1;
@@ -60,14 +57,11 @@ pub fn mixCollHash(hash: u32, count: u64) u32 {
     return fmix(mixH1(0, mixK1(hash)), @truncate(count));
 }
 
-/// Util.hashCombine, with Java's arithmetic shift on int.
 pub fn combine(seed: u32, h: u32) u32 {
     const sar: u32 = @bitCast(@as(i32, @bitCast(seed)) >> 2);
     return seed ^ (h +% 0x9e3779b9 +% (seed << 6) +% sar);
 }
 
-/// Utf-8 to UTF-16 units into buf; returns the units written. The caller
-/// sizes buf from the string's unit count.
 pub fn toUnits(utf8: []const u8, buf: []u16) usize {
     var n: usize = 0;
     var view = std.unicode.Utf8View.initUnchecked(utf8);
@@ -87,7 +81,6 @@ pub fn toUnits(utf8: []const u8, buf: []u16) usize {
     return n;
 }
 
-/// Java String.hashCode over the UTF-16 units of a UTF-8 string.
 pub fn javaStringHash(utf8: []const u8) u32 {
     var h: u32 = 0;
     var view = std.unicode.Utf8View.initUnchecked(utf8);
@@ -104,14 +97,12 @@ pub fn javaStringHash(utf8: []const u8) u32 {
     return h;
 }
 
-/// Murmur3.hashUnencodedChars of a UTF-8 string.
 pub fn hashChars(utf8: []const u8) u32 {
     var stack_buf: [256]u16 = undefined;
     if (utf8.len <= stack_buf.len) {
         const n = toUnits(utf8, &stack_buf);
         return hashUnits(stack_buf[0..n]);
     }
-    // Long names are rare; hash in pairs without a buffer.
     var h1: u32 = 0;
     var pending: ?u16 = null;
     var count: u32 = 0;

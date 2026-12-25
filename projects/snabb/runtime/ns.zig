@@ -1,6 +1,3 @@
-//! Symbols and keywords (interned), namespaces and vars (vars.qnt: def
-//! keeps the var, so callers see the new value; ns-unmap then def makes a
-//! new var). The intern table is sized once (limits.intern_slots).
 const std = @import("std");
 const value = @import("value.zig");
 const heap = @import("heap.zig");
@@ -42,7 +39,6 @@ fn strEq(v: Value, s: ?[]const u8) bool {
     return v == .nil;
 }
 
-/// The interned symbol ns/name.
 pub fn intern(ns: ?[]const u8, name: []const u8) E!*value.Symbol {
     const mask = syms.len - 1;
     var i = nameHash(ns, name) & mask;
@@ -69,8 +65,6 @@ pub fn internV(ns: Value, name: Value) E!*value.Symbol {
     return intern(if (ns == .nil) null else ns.as(value.Str).bytes(), name.as(value.Str).bytes());
 }
 
-/// A symbol from text, splitting ns/name at the first slash (but / alone
-/// and clojure.core// are names).
 pub fn symbolFromText(t: []const u8) E!Value {
     return Value.fromObj(try internText(t));
 }
@@ -124,10 +118,6 @@ pub fn symNs(v: Value) ?[]u8 {
     return n.as(value.Str).bytes();
 }
 
-// ---------------------------------------------------------------- namespaces
-
-/// A symbol-keyed table, open addressing on the interned symbol pointer,
-/// grown by doubling (namespaces gain vars as code loads).
 pub const SymTable = struct {
     keys: []?*value.Symbol = &.{},
     vals: []Value = &.{},
@@ -158,7 +148,6 @@ pub const SymTable = struct {
     }
     pub fn remove(self: *SymTable, k: *value.Symbol) E!void {
         if (self.get(k) == null) return;
-        // Rebuild without k: removal is rare (ns-unmap).
         const old_k = self.keys;
         const old_v = self.vals;
         self.keys = &.{};
@@ -196,15 +185,9 @@ pub const NsData = struct {
     ns: *value.Namespace,
     mappings: SymTable = .{},
     aliases: SymTable = .{},
-    /// Symbols excluded from clojure.core by :refer-clojure :exclude.
     excludes: SymTable = .{},
     refer_core: bool = true,
-    /// A sci.core context's namespace (sandbox-ns*): no implicit
-    /// clojure.core, and a def there never makes a macro (only the
-    /// context's own checked defmacro does, through set-macro*).
     sandbox: bool = false,
-    /// remove-ns drops a namespace from the table but keeps its slot (and
-    /// name, for aliases still pointing at it), so indexes stay stable.
     removed: bool = false,
 };
 
@@ -259,10 +242,8 @@ pub fn nsName(n: *value.Namespace) []u8 {
     return n.name.name.as(value.Str).bytes();
 }
 
-/// Vars made so far, numbering them in creation order (Var.serial).
 pub var var_serial: u32 = 0;
 
-/// The var ns/sym, created unbound if absent (def, declare, intern).
 pub fn internVar(n: *value.Namespace, s: *value.Symbol) E!*value.Var {
     const d = data(n);
     if (d.mappings.get(s)) |m| {
@@ -275,7 +256,6 @@ pub fn internVar(n: *value.Namespace, s: *value.Symbol) E!*value.Var {
     return v;
 }
 
-/// A var defined from Zig: ns/name with a root value.
 pub fn defNative(n: *value.Namespace, name: []const u8, root: Value) E!*value.Var {
     const v = try internVar(n, try intern(null, name));
     if (v.root != .unbound) @import("eval.zig").varChanged(v);
@@ -290,7 +270,6 @@ pub fn init2() !void {
     user = try findOrCreateNs(try intern(null, "user"));
 }
 
-/// Resolve an unqualified symbol in ns: own mappings, then clojure.core.
 pub fn lookup(n: *value.Namespace, s: *value.Symbol) ?Value {
     const d = data(n);
     if (d.mappings.get(s)) |m| return m;
@@ -302,7 +281,6 @@ pub fn lookup(n: *value.Namespace, s: *value.Symbol) ?Value {
     return null;
 }
 
-/// The namespace an alias or full name denotes in ns.
 pub fn resolveNs(n: *value.Namespace, s: *value.Symbol) ?*value.Namespace {
     if (data(n).aliases.get(s)) |a| return a.as(value.Namespace);
     return findNs(s);

@@ -1,7 +1,3 @@
-;; java.nio.file.Files and its attribute classes over lib_fs natives: the
-;; calls scripts make before babashka.fs (stage 4 grows this to the effects
-;; corpus). Paths are snabb.host's UnixPath; a missing file is
-;; NoSuchFileException with the path as given, as in Java.
 (ns snabb.files
   (:require [snabb.host :refer [defhost new*]]))
 
@@ -22,8 +18,6 @@
 (defn- stat! [p follow]
   (or (stat p follow) (throw (java.nio.file.NoSuchFileException. (pstr p)))))
 
-;; ---------------------------------------------------------------- options
-
 (def OpenOption (snabb.host/interface* "java.nio.file.OpenOption"))
 (def CopyOption (snabb.host/interface* "java.nio.file.CopyOption"))
 (def FileAttribute (snabb.host/interface* "java.nio.file.attribute.FileAttribute"))
@@ -42,8 +36,6 @@
 
 (snabb.impl/host-statics!* LinkOption {"NOFOLLOW_LINKS" (new* LinkOption "NOFOLLOW_LINKS")})
 
-;; ---------------------------------------------------------------- FileTime
-
 (defhost FileTime "java.nio.file.attribute.FileTime" [ms]
   {:ifaces [Comparable]}
   (toMillis [_] ms)
@@ -58,8 +50,6 @@
  {"fromMillis" (fn [ms] (new* FileTime ms))
   "from" (fn ([inst] (new* FileTime (.toEpochMilli inst)))
              ([n unit] (new* FileTime (.toMillis unit n))))})
-
-;; ---------------------------------------------------------------- principals
 
 (def UserPrincipal (snabb.host/interface* "java.nio.file.attribute.UserPrincipal"))
 (def GroupPrincipal (snabb.host/interface* "java.nio.file.attribute.GroupPrincipal"))
@@ -86,8 +76,6 @@
 (defn- user [uid] (new* User uid (get (id-names "/etc/passwd") uid (str uid))))
 (defn- group [gid] (new* Group gid (get (id-names "/etc/group") gid (str gid))))
 
-;; ---------------------------------------------------------------- permissions
-
 (snabb.host/defenum PosixFilePermission "java.nio.file.attribute.PosixFilePermission"
   ["OWNER_READ" "OWNER_WRITE" "OWNER_EXECUTE" "GROUP_READ" "GROUP_WRITE" "GROUP_EXECUTE" "OTHERS_READ" "OTHERS_WRITE" "OTHERS_EXECUTE"])
 
@@ -99,8 +87,6 @@
 
 (def ^:private bit-by-name (into {} (map-indexed (fn [i nm] [nm (- 8 i)]) perm-names)))
 
-;; A file listing asks for every file's permissions (an ls of 47000
-;; names), so each of the 512 modes' set and string is made once.
 (def ^:private sets-by-mode
   (delay (let [ps @perms-in-order]
            (mapv (fn [mode] (set (keep-indexed (fn [i p] (when (bit-test mode (- 8 i)) p)) ps))) (range 512)))))
@@ -128,8 +114,6 @@
                      (throw (IllegalArgumentException. "Invalid mode")))
                    (mode->perms (reduce (fn [m [i c]] (if (= c \-) m (bit-set m (- 8 i)))) 0 (map-indexed vector s))))
   "asFileAttribute" (fn [perms] {:snabb/perms perms})})
-
-;; ---------------------------------------------------------------- attributes
 
 (def BasicFileAttributes (snabb.host/interface* "java.nio.file.attribute.BasicFileAttributes"))
 (def PosixFileAttributes (snabb.host/interface* "java.nio.file.attribute.PosixFileAttributes"))
@@ -161,13 +145,10 @@
   (setPermissions [_ perms] (snabb.impl/file-chmod* (abs path) (perms->mode perms)) nil)
   (setTimes [_ mtime _ _] (when mtime (snabb.impl/file-set-mtime* (abs path) (.toMillis mtime))) nil))
 
-;; Extended attributes are not read: the view exists, its list is empty.
 (defhost UserAttributeView "sun.nio.fs.LinuxUserDefinedFileAttributeView" [path]
   {:ifaces [UserDefinedFileAttributeView FileAttributeView]}
   (name [_] "user")
   (list [_] (java.util.ArrayList.)))
-
-;; ---------------------------------------------------------------- directory streams
 
 (def DirectoryStream (snabb.host/interface* "java.nio.file.DirectoryStream"))
 
@@ -213,8 +194,6 @@
                  #(if (fn? f) (f %) (.accept f %)))]
      (new* DirStream (vec (filter keep? (dir-entries dir)))))))
 
-;; ---------------------------------------------------------------- Files
-
 (defn- read-bytes [p]
   (when-not (stat p) (throw (java.nio.file.NoSuchFileException. (pstr p))))
   (or (snabb.impl/file-read-bytes* (abs p)) (throw (java.nio.file.AccessDeniedException. (pstr p)))))
@@ -236,9 +215,6 @@
     (cond (= :dir (first st)) p
           st (throw (java.nio.file.FileAlreadyExistsException. (pstr p)))
           :else (do (when-let [parent (.getParent (.toAbsolutePath p))] (create-directories parent))
-                    ;; Another process or fiber may make it meanwhile: as
-                    ;; Java's, that is no error when a directory is there
-                    ;; (T261: bbh launches failed with the wf run's path).
                     (cond (snabb.impl/file-mkdir* (abs p)) p
                           (= :dir (first (stat p))) p
                           (stat p false) (throw (java.nio.file.FileAlreadyExistsException. (pstr p)))
@@ -250,10 +226,6 @@
         (throw (java.nio.file.DirectoryNotEmptyException. (pstr p)))
         (throw (java.nio.file.NoSuchFileException. (pstr p))))))
 
-;; Files.copy(Path, Path) as Java's on Linux: nothing for the same file; a
-;; target replaced is deleted first; the copy is created with the source's
-;; mode less the umask, and under COPY_ATTRIBUTES gets its exact mode and
-;; times.
 (defn- copy-attributes? [opts]
   (some #(= "COPY_ATTRIBUTES" (str %)) (if (and (= 1 (count opts)) (some-> (first opts) class .isArray)) (seq (first opts)) opts)))
 
@@ -266,7 +238,6 @@
       :else
       (do (when target (delete! b))
           (if (= :dir kind)
-            ;; mkdir's 0777 less the umask, narrowed to the source's bits.
             (do (create-directory b)
                 (snabb.impl/file-chmod* (abs b) (bit-and mode (nth (stat b false) 3))))
             (snabb.impl/file-write-bytes* (abs b) (read-bytes a) false mode))
@@ -307,8 +278,6 @@
 
 (def Files (snabb.impl/host-class* "java.nio.file.Files" nil [] [] {}))
 
-;; probeContentType by extension, as the JDK's built-in table answers when
-;; neither ~/.mime.types nor /etc/mime.types exists (as here); nil otherwise.
 (def ^:private content-types
   {"txt" "text/plain" "text" "text/plain" "html" "text/html" "htm" "text/html" "css" "text/css"
    "js" "text/javascript" "csv" "text/csv" "md" "text/markdown" "xml" "application/xml"
@@ -370,7 +339,6 @@
   "createTempFile" (fn [& args]
                        (let [[dir prefix suffix & attrs] (if (string? (first args)) (cons nil args) args)
                              p (.toPath (snabb.host/make-temp-file* (or prefix "") (or suffix ".tmp") dir))]
-                         ;; Java creates temp files 0600 unless attributes say otherwise.
                          (snabb.impl/file-chmod* (abs p) 0600)
                          (with-perms p attrs)))
   "createTempDirectory" (fn [& args]
@@ -386,13 +354,11 @@
   "copy" (fn [a b & opts]
              (let [replace? (some #(= "REPLACE_EXISTING" (str %)) (if (and (= 1 (count opts)) (some-> (first opts) class .isArray)) (seq (first opts)) opts))]
                (cond
-                 ;; Files.copy(InputStream, Path): the count of bytes copied.
                  (instance? java.io.InputStream a)
                  (let [bs (.readAllBytes a)]
                    (when (and (stat b false) (not replace?)) (throw (java.nio.file.FileAlreadyExistsException. (pstr b))))
                    (write-bytes b bs nil)
                    (long (alength bs)))
-                 ;; Files.copy(Path, OutputStream)
                  (instance? java.io.OutputStream b)
                  (let [bs (read-bytes a)] (.write b bs) (long (alength bs)))
                  :else
@@ -406,8 +372,6 @@
   "list" (fn [dir] (snabb.jdk/stream* (dir-entries dir)))
   "newDirectoryStream" new-directory-stream
   "newBufferedReader" (fn [p & cs] (java.io.BufferedReader. (java.io.StringReader. (String. (read-bytes p) (str (or (first cs) "UTF-8"))))))})
-
-;; ---------------------------------------------------------------- FileSystems
 
 (defhost PathMatcher "sun.nio.fs.UnixFileSystem$3" [re]
   {}
@@ -438,8 +402,6 @@
                       (if (= "file" (.getScheme uri))
                         default-fs
                         (throw (java.nio.file.FileSystemNotFoundException.))))})
-
-;; ---------------------------------------------------------------- walking, links, attributes by name
 
 (snabb.host/defenum FileVisitResult "java.nio.file.FileVisitResult"
   ["CONTINUE" "TERMINATE" "SKIP_SUBTREE" "SKIP_SIBLINGS"])
@@ -554,8 +516,6 @@
                  (throw (java.nio.file.NoSuchFileException. (pstr p)))))
              (new* snabb.nio/FileChannelImpl (abs p) (boolean (opts "WRITE")) (volatile! 0) (volatile! nil))))})
 
-;; java.util.zip's entry streams are not here yet: babashka.fs names them,
-;; and zip and unzip throw until they are.
 (def ZipEntry (snabb.host/interface* "java.util.zip.ZipEntry"))
 (def ZipInputStream (snabb.host/interface* "java.util.zip.ZipInputStream"))
 (def ZipOutputStream (snabb.host/interface* "java.util.zip.ZipOutputStream"))

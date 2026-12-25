@@ -1,10 +1,3 @@
-//! Register bytecode compiler and tail-call threaded VM.
-//!
-//! Compiles analysed eval.Node trees into fixed-width 64-bit register
-//! instructions targeting the same frame slots on eval.stack. Handlers use
-//! @call(.always_tail, ...) with a plain Value return (Value.thrown on error),
-//! so LLVM emits direct indirect jumps (br xN) with zero C-stack growth.
-//! Hot or looping Code objects are further compiled to native ARM64 by jit.zig.
 const std = @import("std");
 const value = @import("value.zig");
 const heap = @import("heap.zig");
@@ -102,8 +95,6 @@ pub const Code = struct {
     jit_gen: u32 = 0,
     jit_failed: bool = false,
 };
-
-// ---------------------------------------------------------------- compiler
 
 const max_insns = 4096;
 const max_consts = 512;
@@ -228,8 +219,6 @@ const Compiler = struct {
         return @intCast(r);
     }
 
-    /// Evaluate n into a register: if it's already a local slot, return it
-    /// without emitting a copy; otherwise evaluate into a fresh temporary.
     fn compileToReg(self: *Compiler, n: *Node, top: *u32) u8 {
         if (n.* == .local) {
             const s = n.local;
@@ -327,7 +316,6 @@ const Compiler = struct {
                 self.loops[self.loops_len] = .{ .pc = target };
                 self.loops_len += 1;
 
-                // Jump to `other` when test != recur_on_true; else run recur inline.
                 const j_other = self.emitBranch(x.test_, x.recur_on_true, top);
                 self.compileRecur(x.rslots, x.rargs, top);
                 self.patch(j_other, self.insns_len);
@@ -362,7 +350,6 @@ const Compiler = struct {
             },
             .prim2 => |*x| {
                 const vi = self.addVar(x.v);
-                // Immediate RHS fast forms: (+ x 1), (- x 2), (bit-and x 255)
                 if (x.b.* == .constant and x.b.constant.isFix()) {
                     const imm = x.b.constant.fix();
                     if (imm >= std.math.minInt(i32) and imm <= std.math.maxInt(i32) and vi < 256) {
@@ -450,8 +437,6 @@ const Compiler = struct {
                 for (x.args, 0..) |a, i| self.compileExpr(a, base + 1 + @as(u8, @intCast(i)), top, false);
                 _ = self.emit(.{ .op = .call_reg, .a = dst, .b = base, .c = @intCast(x.args.len) });
             },
-            // Fallback nodes: abort compile if they contain a recur (so recur
-            // stays handled cleanly by eval.ev); otherwise run via eval_node.
             .try_, .case_, .letfn => {
                 if (containsRecur(n)) {
                     self.failed = true;
@@ -476,8 +461,6 @@ const Compiler = struct {
         self.patch(j_end, self.insns_len);
     }
 
-    /// Emit a conditional jump taken when `cond` evaluates to `!want_true`
-    /// (i.e., jump to the alternate branch). Fuses (< a b), (<= a b), (> a b), (>= a b).
     fn emitBranch(self: *Compiler, cond: *Node, want_true: bool, temp_top: u32) u32 {
         var top = temp_top;
         if (cond.* == .prim2) {
@@ -553,9 +536,6 @@ const Compiler = struct {
 
 pub fn worthCompiling(n: *const Node, self_slot: ?u32) bool {
     if (hasLoop(n)) return true;
-    // Compile pure arithmetic/comparison/kw_get leaf fns and self-recursive fns
-    // (like fib, #(* % %), #(< % 1e15)); leave call-heavy lazy-seq plumbing on
-    // eval.ev's zero-copy invokeNode.
     return isFastEligible(n, self_slot);
 }
 
@@ -702,8 +682,6 @@ fn compileBody(body: *Node, frame_size: u32, nparams: u32, variadic: bool, self_
     };
     return code;
 }
-
-// ---------------------------------------------------------------- VM execution
 
 pub fn exec(code: *Code, fr: [*]Value, cl: ?*value.Fn) E!Value {
     code.calls +%= 1;
@@ -1146,11 +1124,6 @@ inline fn jmpCmp(comptime kind: enum { lt, le, gt, ge }, comptime is_const: bool
         if (take) return jump(pc, i.d, fr, cl, code);
         return step(pc, fr, cl, code);
     }
-    // Slow path: note that the jump condition was inverted for `want_true`,
-    // whereas code.vars[i.c] is the ORIGINAL comparison var! Wait: to keep
-    // the slow path exact regardless of inversion, compare via slowPrim2 on
-    // the original operator? Wait: emitBranch stored the original var, which
-    // may be `<` while kind is `ge` (inverted!). So check if kind matches var:
     const v = code.vars[i.c];
     const r = slowPrim2(v, a, b);
     if (r == .thrown) return .thrown;
@@ -1224,8 +1197,6 @@ fn hShapeMap(pc: [*]const Inst, fr: [*]Value, cl: ?*value.Fn, code: *const Code)
     return step(pc, fr, cl, code);
 }
 
-/// Move args from caller frame into eval.stack[base..], clearing any caller
-/// temporary slots (>= base_regs) so lazy-seq heads are never retained across calls.
 pub noinline fn callFromFrame(f: Value, fr: [*]Value, arg_start: u8, nargs: u8, base_regs: u32) E!Value {
     const base = eval.stack_top;
     defer eval.stack_top = base;

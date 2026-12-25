@@ -1,6 +1,3 @@
-//! pr, print and str, as bb prints: Java's Double.toString, Clojure's
-//! escapes, *print-length* and *print-level*, records as #ns.Rec{...}.
-//! Nesting is bounded by limits.printer_depth_max.
 const std = @import("std");
 const value = @import("value.zig");
 const err = @import("err.zig");
@@ -16,15 +13,12 @@ const Value = value.Value;
 const E = err.Error;
 const B = str.Builder;
 
-/// Java's Double.toString: shortest digits, plain between 1e-3 and 1e7,
-/// else computerized scientific with E.
 pub fn javaDouble(b: *B, d: f64) E!void {
     if (std.math.isNan(d)) return b.append("NaN");
     if (std.math.isInf(d)) return b.append(if (d > 0) "Infinity" else "-Infinity");
     if (d == 0) return b.append(if (std.math.signbit(d)) "-0.0" else "0.0");
     var tmp: [64]u8 = undefined;
     const sci = std.fmt.bufPrint(&tmp, "{e}", .{d}) catch unreachable;
-    // sci is like -1.2345e-5 or 1e7
     var s = sci;
     var neg = false;
     if (s[0] == '-') {
@@ -64,7 +58,6 @@ pub fn javaDouble(b: *B, d: f64) E!void {
     try b.print("E{d}", .{exp});
 }
 
-/// The Java class name of a value, as error messages give it.
 pub fn className(b: *B, v: Value) E!void {
     const c = try rt.classOf(v);
     if (c == .nil) return b.append("nil");
@@ -76,26 +69,17 @@ const Ctx = struct {
     length: ?i64,
     level: ?i64,
     depth: u32 = 0,
-    /// The depth *print-level* counts from: a print-method call made from
-    /// a method starts where the method's value sat.
     base: u32 = 0,
-    /// *print-namespace-maps*: pr lifts a shared key namespace (#:a{:b 1}).
     ns_maps: bool = false,
-    /// *print-meta* (with *print-readably*): ^meta before a symbol or a
-    /// collection that has some, as Clojure's print-meta.
     meta: bool = false,
 };
 
 pub fn prStr(b: *B, v: Value, readably: bool) E!void {
-    // pr under (binding [*print-readably* nil] ...) prints as print does.
     const r = readably and (try eval.deref(rt.print_readably_var)).truthy();
     var ctx = Ctx{ .readably = r, .length = try rt.printLimit(.length), .level = try rt.printLimit(.level), .ns_maps = (try eval.deref(rt.print_ns_maps_var)).truthy(), .meta = r and (try eval.deref(rt.print_meta_var)).truthy() };
     return pr(b, v, &ctx);
 }
 
-/// print-method's default. Like bb 1.13.230 it reads the print vars when
-/// called, so a method that binds *print-length* or *print-level* is
-/// heard; inside a pr under way it keeps that pr's readability and depth.
 pub fn prMethod(b: *B, v: Value) E!void {
     const r = (try eval.deref(rt.print_readably_var)).truthy();
     var ctx = Ctx{ .readably = r, .length = try rt.printLimit(.length), .level = try rt.printLimit(.level), .ns_maps = (try eval.deref(rt.print_ns_maps_var)).truthy(), .meta = r and (try eval.deref(rt.print_meta_var)).truthy() };
@@ -112,7 +96,6 @@ pub fn prMethod(b: *B, v: Value) E!void {
     return pr(b, v, &ctx);
 }
 
-/// str of one value: like print, but nil is empty and doubles are Java's.
 pub fn strOf(b: *B, v: Value) E!void {
     if (v == .nil) return;
     if (v.is(.string)) return b.append(v.as(value.Str).bytes());
@@ -121,7 +104,6 @@ pub fn strOf(b: *B, v: Value) E!void {
     if (v.is(.regex)) return b.append(v.as(value.Regex).src.as(value.Str).bytes());
     if (v.is(.namespace)) return b.append(ns.nsName(v.as(value.Namespace)));
     if (v.is(.class)) {
-        // Class.toString: class java.lang.String
         try b.append("class ");
         return b.append(v.as(value.Class).name.as(value.Str).bytes());
     }
@@ -133,13 +115,10 @@ pub fn strOf(b: *B, v: Value) E!void {
     if (v.is(.bigint)) return b.print("{d}", .{v.as(value.BigInt).get()});
     if (v.is(.atom) and v.obj().aux == 1) return b.print("java.lang.Object@{x}", .{identity(v)});
     if (v.is(.lazy_seq)) {
-        // (str (map inc [1])) is "clojure.lang.LazySeq@hash".
         try b.append("clojure.lang.LazySeq@");
         const h = try @import("eq.zig").hasheq(v);
         return b.print("{x}", .{h});
     }
-    // A collection's toString prints readably, whatever the print vars say,
-    // as bb's: (str ["a"]) is ["a"], strings inside quoted.
     var ctx = Ctx{ .readably = @import("builtins.zig").isColl(v), .length = null, .level = null };
     return pr(b, v, &ctx);
 }
@@ -192,8 +171,6 @@ fn identity(v: Value) u32 {
     return @truncate(x ^ (x >> 29));
 }
 
-/// Clojure 1.12 prints an array class as its element type and rank:
-/// [J is long/1, [Ljava.lang.String; is java.lang.String/1.
 fn arrayClassName(b: *B, n: []const u8) E!void {
     var dims: usize = 0;
     while (dims < n.len and n[dims] == '[') dims += 1;
@@ -213,24 +190,17 @@ fn arrayClassName(b: *B, n: []const u8) E!void {
     return b.print("/{d}", .{dims});
 }
 
-/// Java's default toString of a deftype or reify instance: Class@hash.
 fn objectName(b: *B, v: Value) E!void {
     try b.append(v.as(value.Record).class.name.as(value.Str).bytes());
     try b.print("@{x}", .{identity(v)});
 }
 
 fn objectTag(b: *B, class: []const u8, v: Value) E!void {
-    // An array's class name, such as [B, is not a symbol, so Clojure prints
-    // it as a string.
     if (class.len > 0 and class[0] == '[') return b.print("#object[\"{s}\" 0x{x} ", .{ class, identity(v) });
     try b.print("#object[{s} 0x{x} ", .{ class, identity(v) });
 }
 
-/// A Clojure fn of a value that returns its printed text when a script's
-/// print-method has a method for it, else nil (core.clj, print-hook*). nil
-/// while print-method has only its default, so printing stays native.
 pub var print_hook: Value = .nil;
-/// The record classes print_hook is for, a vector; nil: every value.
 pub var print_hook_classes: Value = .nil;
 
 fn wantsHook(v: Value) bool {
@@ -244,16 +214,12 @@ fn wantsHook(v: Value) bool {
     return false;
 }
 
-/// The pr under way, if any: print-method calls made from a method go on
-/// at its depth.
 var active: ?*Ctx = null;
 
 fn hooked(b: *B, v: Value, ctx: *Ctx) E!bool {
     const saved = active;
     active = ctx;
     defer active = saved;
-    // As Clojure's printer binds it: the method sees *print-level* less
-    // the collections it sits in.
     const r = if (ctx.level) |l| blk: {
         const lvl = try num.makeLong(l - @as(i64, ctx.depth - ctx.base));
         try eval.pushBindings(try coll.mapFromKvs(&.{ Value.fromObj(rt.print_level_var), lvl }, false));
@@ -273,7 +239,6 @@ fn prMeta(b: *B, v: Value, ctx: *Ctx) E!void {
     const m = try rt.meta(v);
     if (m == .nil or !m.isObj() or coll.mapCount(m) == 0) return;
     try b.byte('^');
-    // A lone :tag prints as the tag itself, ^String x.
     const tag = try coll.mapGet(m, try ns.kw("tag"), .nil);
     try pr(b, if (coll.mapCount(m) == 1 and tag != .nil) tag else m, ctx);
     try b.byte(' ');
@@ -331,9 +296,7 @@ pub fn pr(b: *B, v: Value, ctx: *Ctx) E!void {
             const r = v.as(value.Record);
             if (try @import("lib_host.zig").pr(b, v)) return;
             if (!r.class.record) {
-                // A collection host class prints as the Clojure value of :snabb/as.
                 if (try @import("builtins.zig").hostEntry(r.class, "as")) |f| return pr(b, try eval.call(f, &.{v}), ctx);
-                // A host class that prints its own way (clj/host.clj, :snabb/pr).
                 if (try @import("builtins.zig").hostEntry(r.class, "pr")) |f| {
                     try objectTag(b, r.class.name.as(value.Str).bytes(), v);
                     try pr(b, try eval.call(f, &.{v}), ctx);
@@ -373,7 +336,6 @@ pub fn pr(b: *B, v: Value, ctx: *Ctx) E!void {
         },
         .atom => {
             if (v.obj().aux == 1) {
-                // (Object.): a plain object, used as a lock.
                 try objectTag(b, "java.lang.Object", v);
                 return b.print("\"java.lang.Object@{x}\"]", .{identity(v)});
             }
@@ -466,9 +428,6 @@ fn prException(b: *B, v: Value, ctx: *Ctx) E!void {
     try b.append("}]\n :trace\n []}");
 }
 
-/// A namespace's name as code in its sci.core context knows it: a
-/// context's namespaces are host namespaces named sci.c<n>.<name>
-/// (clj/sci_core.clj), and SCI prints their vars as #'<name>/x.
 fn sciName(n: []const u8) []const u8 {
     if (!std.mem.startsWith(u8, n, "sci.c")) return n;
     var i: usize = 5;
@@ -506,8 +465,6 @@ fn prSeq(b: *B, v: Value, open: []const u8, close: []const u8, ctx: *Ctx) E!void
     try b.append(close);
 }
 
-/// The namespace every key of map v shares, when each is a namespaced
-/// keyword or symbol, for #:ns{...}; else null.
 fn sharedKeyNs(v: Value) E!?[]const u8 {
     var s = try seq.seq(v);
     var shared: ?[]const u8 = null;

@@ -1,19 +1,6 @@
-//! Non-GC allocator wrapper: refuses at compile time to allocate any element
-//! type that recursively contains `value.Value` or `value.Obj` (including
-//! pointers/slices to them).
-//!
-//! The conservative Immix collector (gc.zig) only scans the Immix heap, the
-//! native stack/registers, writable static segments, and parked fibers; it
-//! never scans `page_allocator` or `smp_allocator` memory. Storing Values or
-//! heap object pointers there leaves them unrooted and prone to collection
-//! mid-operation. Keep Value containers in `coll.ValueList` or
-//! `heap.List` / `heap.slice` / `heap.bytes` instead.
 const std = @import("std");
 const value = @import("value.zig");
 
-/// True if `T` is `value.Value`, `value.Obj`, or recursively contains one
-/// through structs, unions, arrays, vectors, optionals, error unions, or
-/// pointers/slices. Cycle-safe via a comptime visited list.
 pub fn containsValue(comptime T: type) bool {
     return containsValueSeen(T, &.{});
 }
@@ -47,7 +34,6 @@ pub fn assertNoValue(comptime T: type) void {
     }
 }
 
-/// Comptime-checked wrapper around a non-GC `std.mem.Allocator`.
 pub const Allocator = struct {
     backing: std.mem.Allocator,
 
@@ -115,9 +101,6 @@ pub const Allocator = struct {
         return std.fmt.allocPrint(self.backing, fmt, args);
     }
 
-    /// Raw `std.mem.Allocator` escape hatch solely for external byte/non-Value
-    /// libraries (`std.http.Client`, `virke.facts`, `deflate`, `regex_engine`,
-    /// `sys.readToEndAlloc`). Never pass to a container holding `Value`.
     pub fn stdAlloc(self: Allocator) std.mem.Allocator {
         return self.backing;
     }
@@ -126,7 +109,6 @@ pub const Allocator = struct {
 pub const page: Allocator = .{ .backing = std.heap.page_allocator };
 pub const smp: Allocator = .{ .backing = std.heap.smp_allocator };
 
-/// Non-GC arena whose `allocator()` returns a comptime-checked `raw.Allocator`.
 pub const Arena = struct {
     inner: std.heap.ArenaAllocator,
 
@@ -143,7 +125,6 @@ pub const Arena = struct {
     }
 };
 
-/// Non-GC growable list that refuses `Value`/`Obj`-containing element types at compile time.
 pub fn List(comptime T: type) type {
     comptime assertNoValue(T);
     return struct {
@@ -209,7 +190,6 @@ pub fn List(comptime T: type) type {
     };
 }
 
-/// Non-GC AutoHashMap that refuses `Value`/`Obj`-containing keys or values at compile time.
 pub fn AutoHashMap(comptime K: type, comptime V: type) type {
     comptime assertNoValue(K);
     comptime assertNoValue(V);
@@ -230,7 +210,6 @@ pub fn AutoHashMap(comptime K: type, comptime V: type) type {
     };
 }
 
-/// Non-GC StringHashMap that refuses `Value`/`Obj`-containing values at compile time.
 pub fn StringHashMap(comptime V: type) type {
     comptime assertNoValue(V);
     return struct {

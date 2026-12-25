@@ -1,6 +1,3 @@
-//! Java arrays: make-array, the typed constructors, aget and aset, and the
-//! class names Java prints for them. An array is a fixed run of values
-//! with an element kind; aset coerces to the kind as Java would.
 const std = @import("std");
 const value = @import("value.zig");
 const heap = @import("heap.zig");
@@ -20,7 +17,6 @@ const E = err.Error;
 
 pub const Kind = enum(u8) { object = 0, long = 1, byte = 2, char = 3, double = 4, int = 5, boolean = 6, short = 7, float = 8, string = 9 };
 
-/// The JVM class name of an array of kind.
 pub fn className(kind: u8) []const u8 {
     return switch (@as(Kind, @fromBackingInt(@intCast(kind)))) {
         .object => "[Ljava.lang.Object;",
@@ -125,7 +121,6 @@ pub fn setElem(a: *Array, i: usize, x: Value) E!Value {
     };
 }
 
-/// Fill all elements of a with a single coerced value x.
 fn fillElem(a: *Array, x: Value) E!void {
     if (a.len == 0) return;
     _ = try setElem(a, 0, x);
@@ -142,7 +137,6 @@ fn fillElem(a: *Array, x: Value) E!void {
     }
 }
 
-/// x as an element of an array of kind, as Java's store would take it.
 fn coerce(kind: Kind, x: Value) E!Value {
     switch (kind) {
         .object => return x,
@@ -195,7 +189,6 @@ fn index(a: *Array, i: Value) E!usize {
     return @intCast(k);
 }
 
-/// An array of kind from a size, a seq, or a size and an init value or seq.
 fn typed(kind: Kind, args: []Value, name: []const u8) E!Value {
     try arity(args, 1, 2, name);
     if (args.len == 1 and !num.isNumber(args[0])) {
@@ -250,7 +243,6 @@ fn booleanArray(args: []Value) E!Value {
     return typed(.boolean, args, "boolean-array");
 }
 
-/// The array kind for a class given to make-array or into-array.
 fn kindOfClass(c: Value) Kind {
     const name: []const u8 = if (c.is(.class)) c.as(value.Class).name.as(value.Str).bytes() else if (c.is(.string)) str.bytesOf(c) else return .object;
     const table = [_]struct { n: []const u8, k: Kind }{
@@ -324,7 +316,6 @@ fn asetKind(args: []Value, kind: ?Kind, name: []const u8) E!Value {
     const k = try index(a, args[args.len - 2]);
     const ek: Kind = kind orelse @fromBackingInt(@intCast(a.kind));
     const v = args[args.len - 1];
-    // aset range-checks as Clojure's RT.aset does; the constructors truncate.
     if (num.isLong(v)) {
         const l = num.longOf(v);
         switch (ek) {
@@ -380,7 +371,6 @@ fn aclone(args: []Value) E!Value {
     return Value.fromObj(b);
 }
 
-/// ints, longs, doubles ...: casts that are the identity here.
 fn castArray(args: []Value) E!Value {
     try arity(args, 1, 1, "longs");
     _ = try arrayArg(args[0]);

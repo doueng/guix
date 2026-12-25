@@ -1,6 +1,3 @@
-//! The seq protocol: seq, first, next, rest over every seqable type, lazy
-//! realisation (lazy.qnt: memoOnce, rest realises one cell, next two) and
-//! chunks of 32 (chunked sources realise a whole chunk at a time).
 const std = @import("std");
 const value = @import("value.zig");
 const heap = @import("heap.zig");
@@ -21,7 +18,6 @@ pub fn arrSeq(items: []Value, owner: Value) E!Value {
     return Value.fromObj(s);
 }
 
-/// A seq over a fresh copy of items (apply's args, a map's entries).
 pub fn arrSeqCopy(items: []const Value) E!Value {
     if (items.len == 0) return .nil;
     const p: [*]Value = @ptrCast(@alignCast(try heap.bytes(items.len * 8)));
@@ -66,11 +62,6 @@ pub fn rangeOf(start: i64, step: i64, count: i64) E!Value {
     return Value.fromObj(r);
 }
 
-/// Realise a lazy seq once. A lazy-seq body that throws stays unrealised
-/// and runs again on the next access, as in bb 1.13.230 and Clojure (corpus
-/// core-lazy-throw-ends); a native step that throws is dropped, leaving an
-/// empty seq, as Clojure's compiled map does once locals clearing took its
-/// source (core-lazy-throw-chunk; model/quint/lazy.qnt).
 pub fn realize(ls: *value.LazySeq) E!Value {
     if (ls.realized) {
         if (ls.realizing) return awaitRealized(ls);
@@ -94,7 +85,6 @@ fn realizeBody(ls: *value.LazySeq) E!Value {
         };
         ls.fn_ = .nil;
     }
-    // A thunk returning another lazy seq: unwrap without recursion.
     var depth: u32 = 0;
     while (r.is(.lazy_seq)) : (depth += 1) {
         std.debug.assert(depth < 1 << 30);
@@ -105,10 +95,6 @@ fn realizeBody(ls: *value.LazySeq) E!Value {
     return ls.sv;
 }
 
-/// realize while other fibers run: one that needs ls meanwhile waits for
-/// it, as Clojure's LazySeq.sval is synchronized. Out of line, so a script
-/// of one fiber realises as before (bench :lazy, whose memory a larger
-/// frame of realize raised by a quarter: the stack is scanned conservatively).
 noinline fn realizeShared(ls: *value.LazySeq) E!Value {
     const fiber = @import("lib_fiber.zig");
     ls.realized = true;
@@ -124,8 +110,6 @@ noinline fn realizeShared(ls: *value.LazySeq) E!Value {
     return realizeBody(ls);
 }
 
-/// A lazy seq another fiber is realising: wait for it. The fiber realising
-/// it, re-entering, sees it empty, as before.
 fn awaitRealized(ls: *value.LazySeq) E!Value {
     const fiber = @import("lib_fiber.zig");
     if (ls.owner == fiber.current()) return ls.sv;
@@ -133,7 +117,6 @@ fn awaitRealized(ls: *value.LazySeq) E!Value {
         ls.waited = true;
         _ = try fiber.park(@intFromPtr(ls), -1, 0, -1);
     }
-    // Its body threw: run it again here.
     if (!ls.realized) return realize(ls);
     return ls.sv;
 }
@@ -156,7 +139,6 @@ pub fn chunkOf(items: []const Value) E!Value {
     return chunkOwned(p[0..items.len]);
 }
 
-/// A chunk over items the caller allocated and gives up.
 pub fn chunkOwned(items: []Value) E!Value {
     const c = try heap.alloc(value.Chunk, 0);
     c.items = items.ptr;
@@ -179,7 +161,6 @@ pub fn notSeqable(v: Value) E {
     return err.throwf(.IllegalArgumentException, "Don't know how to create ISeq from: {s}", .{b.slice()});
 }
 
-/// (seq v): nil for an empty collection, else a seq.
 pub fn seq(v: Value) E!Value {
     if (v == .nil) return .nil;
     if (!v.isObj()) return notSeqable(v);
@@ -258,7 +239,6 @@ fn concat2(a: Value, b: Value) E!Value {
     return r;
 }
 
-/// (first v) for any seqable.
 pub fn first(v: Value) E!Value {
     const s = if (isSeq(v)) v else try seq(v);
     if (s == .nil) return .nil;
@@ -285,7 +265,6 @@ pub fn first(v: Value) E!Value {
     };
 }
 
-/// Is v already a seq object (so seq(v) is v or a realisation of it)?
 pub inline fn isSeq(v: Value) bool {
     const t = v.tag() orelse return false;
     return switch (t) {
@@ -295,7 +274,6 @@ pub inline fn isSeq(v: Value) bool {
     };
 }
 
-/// (next v): the rest as a seq, or nil.
 pub fn next(v: Value) E!Value {
     const s = if (isSeq(v)) v else try seq(v);
     if (s == .nil) return .nil;
@@ -310,7 +288,6 @@ pub fn next(v: Value) E!Value {
     };
 }
 
-/// (rest v): never nil. For a chunked seq, drops one element of the chunk.
 pub fn rest(v: Value) E!Value {
     const s = if (isSeq(v)) v else try seq(v);
     if (s == .nil) return coll.empty_list;
@@ -364,7 +341,6 @@ fn more(s: Value) E!Value {
             const n: u32 = std.unicode.utf8ByteSequenceLength(b[a.byte]) catch 1;
             const r = try heap.alloc(value.StrSeq, 0);
             r.* = .{ .h = .{ .tag = .str_seq }, .s = a.s, .byte = a.byte, .unit = a.unit + 1, .meta = .nil };
-            // Inside a surrogate pair the byte offset stays on the pair.
             if (n == 4 and a.h.aux == 0) {
                 r.h.aux = 1;
             } else {
@@ -382,7 +358,6 @@ fn more(s: Value) E!Value {
     }
 }
 
-/// The char a StrSeq stands on, decoded at its byte offset.
 fn strSeqChar(a: *value.StrSeq) u21 {
     const b = a.s.bytes();
     const n = std.unicode.utf8ByteSequenceLength(b[a.byte]) catch return b[a.byte];
@@ -402,14 +377,11 @@ fn chunkView(ch: *value.Chunk, off: u32) E!Value {
     return Value.fromObj(c);
 }
 
-/// Is s a chunked seq (chunked-seq?): vector seqs, ranges, chunked conses.
 pub fn isChunked(s: Value) bool {
     const t = s.tag() orelse return false;
     return t == .chunked_cons or t == .vec_seq or t == .range;
 }
 
-/// chunk-first of a chunked seq: up to 32 values from here to the end of
-/// the current chunk.
 pub fn chunkFirst(s: Value) E!Value {
     switch (s.obj().tag) {
         .chunked_cons => return s.as(value.ChunkedCons).chunk,
@@ -436,7 +408,6 @@ pub fn chunkFirst(s: Value) E!Value {
     }
 }
 
-/// chunk-rest: the seq after the current chunk (never nil).
 pub fn chunkRest(s: Value) E!Value {
     switch (s.obj().tag) {
         .chunked_cons => {
@@ -461,8 +432,6 @@ pub fn chunkRest(s: Value) E!Value {
     }
 }
 
-/// Count by walking, for seqs that do not know their count. Bounded by
-/// the heap: an infinite seq runs until OutOfMemoryError, as in Clojure.
 pub fn countSeq(v: Value) E!u64 {
     var n: u64 = 0;
     var s = try seq(v);
@@ -495,7 +464,6 @@ pub fn countSeq(v: Value) E!u64 {
     return n;
 }
 
-/// What is left of a vector's seq, its leaves copied whole.
 fn vecSeqSlice(vs: *value.VecSeq) E![]Value {
     std.debug.assert(vs.i <= vs.end and vs.end <= vs.vec.count);
     const len: usize = vs.end - vs.i;
@@ -511,7 +479,6 @@ fn vecSeqSlice(vs: *value.VecSeq) E![]Value {
     return p[0..len];
 }
 
-/// Every element of a seqable, into a new array on the heap.
 pub fn toSlice(v: Value) E![]Value {
     if (v.is(.vector)) {
         const vec = v.as(value.Vector);
@@ -528,7 +495,6 @@ pub fn toSlice(v: Value) E![]Value {
     var p: [*]Value = @ptrCast(@alignCast(try heap.bytes(cap * 8)));
     var n: usize = 0;
     var s = try seq(v);
-    // A lazy seq that ends up a vector's seq (drop-while over a vector).
     if (s != .nil and s.is(.vec_seq)) return vecSeqSlice(s.as(value.VecSeq));
     while (s != .nil) {
         if (s.is(.chunked_cons)) {

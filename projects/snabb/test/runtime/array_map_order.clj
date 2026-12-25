@@ -1,9 +1,3 @@
-;; array-map keeps insertion order at any size, as Clojure's PersistentArrayMap
-;; does, and a repeated key keeps its first position with its last value.
-;; Property: for generated key/value sequences (up to 40 pairs, duplicates
-;; likely), keys, vals and seq of (apply array-map kvs) equal an ordered
-;; model. A fixed seed replays; pass another as the first argument.
-;;   build/snabb test/runtime/array_map_order.clj [SEED]
 (let [seed (parse-long (or (first *command-line-args*) "1"))
       rnd (java.util.Random. seed)
       model (fn [kvs]

@@ -26,8 +26,6 @@
             (str/includes? (str (:from c)) "test/sci/") :interop
             :else :builtins)))
 
-;; run.sh's /tmp, so this lasts one check: every runtime of that check is held
-;; to the same copy of the local sources, and the next check copies them anew.
 (def ^:private run-dir "/tmp/snabb-local")
 
 (defn- snapshot
@@ -114,7 +112,6 @@
           (fs/create-dirs run-dir)
           (let [{:keys [outcomes]} (record cs diff/run-all)
                 skipped (update-vals (filter (comp :skip val) outcomes) :skip)]
-            ;; A local source that no longer loads would else drop out unseen.
             (when (seq skipped) (println "local cases skipped:" (count skipped) "of" (count outcomes) (pr-str skipped)))
             (spit f (pr-str outcomes))
             {:golden outcomes :fresh? true}))))))
@@ -191,14 +188,11 @@
         {local-golden :golden fresh-local? :fresh?} (live-golden! local-cs)
         golden (merge repo-golden local-golden)
         gates (edn/read-string (slurp "corpus/gates.edn"))
-        ;; Avoid running bb a third time on local cases live-golden! just recorded.
         outcomes (if (and (= :bb runtime-id) fresh-local? (seq local-cs))
                    (merge local-golden (diff/run-all (diff/runtime runtime-id) repo-cs))
                    (diff/run-all (diff/runtime runtime-id) cs))
         r (report cs golden outcomes)
         mins (get-in gates [:min runtime-id] {})
-        ;; A layer with no cases here, such as :real without a local
-        ;; corpus, has nothing to hold to its gate.
         below (for [[layer pct] mins :when (get-in r [:layers layer]) :let [got (get-in r [:layers layer :pct])] :when (< got pct)]
                 (format "%s %s: %.1f%% compatible, gate is %s%%" (name runtime-id) (name layer) got pct))]
     (fs/create-dirs "results")
@@ -207,7 +201,6 @@
       (println (format "diff %-7s %-9s %4d/%-4d %5.1f%%" (name runtime-id) (name layer) same cases pct)))
     (doseq [b below] (println "diff FAIL" b))
     (when (seq (:failing r)) (println "failing:" (str/join " " (map name (take 20 (:failing r))))))
-    ;; The next run overwrites results/, and a rare failure may not come back.
     (when (seq below)
       (let [short-layer (set (for [[layer pct] mins :when (< (get-in r [:layers layer :pct] 100.0) pct)] layer))]
         (doseq [c cs :when (and (short-layer (:layer c)) (some #{(:id c)} (:failing r)))]

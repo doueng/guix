@@ -1,6 +1,3 @@
-//! The Java classes and Clojure interfaces a script can name: in catch,
-//! instance?, class and type. Each knows its superclass and interfaces, so
-//! catch matches subclasses as the JVM does.
 const std = @import("std");
 const value = @import("value.zig");
 const heap = @import("heap.zig");
@@ -92,7 +89,6 @@ pub const Id = enum(u16) {
     OverlappingFileLockException,
     CharacterCodingException,
     MalformedInputException,
-    // value classes
     Number,
     Long,
     Integer,
@@ -170,7 +166,6 @@ pub const Id = enum(u16) {
     LineNumberReader,
     TaggedLiteral,
     ReaderConditional,
-    // interfaces
     IFn,
     ISeq,
     Seqable,
@@ -234,7 +229,6 @@ const coll_ifaces = [_]Id{ .IPersistentCollection, .Seqable, .Counted, .IObj, .I
 const seq_ifaces = [_]Id{ .ISeq, .Sequential, .IPersistentCollection, .Seqable, .IObj, .IMeta, .IHashEq, .Collection, .List, .Iterable };
 const lazy_ifaces = [_]Id{ .ISeq, .Sequential, .IPersistentCollection, .Seqable, .IObj, .IMeta, .IHashEq, .IPending, .Collection, .List, .Iterable };
 const vec_ifaces = [_]Id{ .IPersistentVector, .Associative, .Sequential, .IPersistentCollection, .Seqable, .Counted, .Indexed, .ILookup, .IFn, .IObj, .IMeta, .IHashEq, .Reversible, .Comparable, .List, .RandomAccess, .Collection, .Iterable, .IEditableCollection, .IReduceInit, .IKVReduce };
-// Sorted maps and sets have no transients, as in Clojure.
 const sorted_map_ifaces = [_]Id{ .IPersistentMap, .Associative, .IPersistentCollection, .Seqable, .Counted, .ILookup, .IFn, .IObj, .IMeta, .IHashEq, .Map, .Iterable, .IKVReduce };
 const sorted_set_ifaces = [_]Id{ .IPersistentSet, .IPersistentCollection, .Seqable, .Counted, .IFn, .IObj, .IMeta, .IHashEq, .Set, .Collection, .Iterable };
 const map_ifaces = sorted_map_ifaces ++ [_]Id{.IEditableCollection};
@@ -359,7 +353,6 @@ const defs = [_]Def{
     .{ .id = .LongRange, .name = "clojure.lang.LongRange", .super = .Object, .ifaces = &(seq_ifaces ++ [_]Id{ .Counted, .IReduceInit }) },
     .{ .id = .Fn, .name = "clojure.lang.AFunction", .super = .Object, .ifaces = &.{ .IFn, .IObj, .IMeta, .Runnable, .Callable } },
     .{ .id = .Var, .name = "clojure.lang.Var", .super = .Object, .ifaces = &.{ .IFn, .IDeref, .IMeta, .IReference } },
-    // bb's vars: sci.lang.Var, a clojure.lang.Var and a sci.lang.IVar.
     .{ .id = .SciVar, .name = "sci.lang.Var", .super = .Var, .ifaces = &.{ .IFn, .IDeref, .IMeta, .IVar } },
     .{ .id = .IVar, .name = "sci.lang.IVar", .super = null },
     .{ .id = .Namespace, .name = "clojure.lang.Namespace", .super = .Object, .ifaces = &.{.IMeta} },
@@ -498,13 +491,8 @@ pub fn init() !void {
     }
 }
 
-/// Java classes written in Clojure (clj/host.clj): deftypes under their
-/// Java names, made by host-class*. byName finds them after the built-ins.
 pub var hosts: [limits.host_classes_max]*value.Class = undefined;
 pub var host_count: u32 = 0;
-/// Hashes of each host class's full and short name, beside hosts so that a
-/// lookup reads no class but the one it finds: the classes sit across the
-/// core image, and touching each would fault in its pages.
 pub var host_full_hash: [limits.host_classes_max]u64 = undefined;
 pub var host_short_hash: [limits.host_classes_max]u64 = undefined;
 
@@ -512,7 +500,6 @@ fn nameHash(s: []const u8) u64 {
     return std.hash.Wyhash.hash(0, s);
 }
 
-/// Add or, on reload, replace the host class of c's name.
 pub fn addHost(c: *value.Class) error{TooManyHostClasses}!void {
     const name = c.name.as(value.Str).bytes();
     const fh = nameHash(name);
@@ -534,7 +521,6 @@ fn shortOf(full: []const u8) []const u8 {
     return full[dot + 1 ..];
 }
 
-/// Find a class by its full name or its short name (catch Exception).
 pub fn byName(name: []const u8) ?*value.Class {
     for (defs, 0..) |d, i| {
         if (std.mem.eql(u8, d.name, name)) return table[i];
@@ -553,14 +539,12 @@ pub fn byName(name: []const u8) ?*value.Class {
     return null;
 }
 
-/// Is a a subclass of b, or b one of its interfaces, transitively?
 pub fn isa(a: *value.Class, b: *value.Class) bool {
     return isaDepth(a, b, 0);
 }
 
 fn isaDepth(a: *value.Class, b: *value.Class, level: u32) bool {
     if (a == b) return true;
-    // Interfaces extend interfaces; a chain deeper than this is a cycle.
     if (level > 16) return false;
     if (b == get(.Object)) return true;
     var c: ?*value.Class = a;

@@ -1,19 +1,11 @@
-;; Java classes written in Clojure: the part of the JDK scripts call, as
-;; deftype-like classes under their Java names (classes.hosts). A class
-;; resolves by its full name and, as snabb's built-in classes do, by its
-;; short name. System calls are the natives of lib_fs.zig.
 (ns snabb.host)
 
 (declare new-uri* new-url*)
 
 (defn- method-fns* [fields specs]
-  ;; {:name (fn ([this ...] body) ...)}, every arity of a name in one fn,
-  ;; with the fields bound as in deftype.
   (into {} (map (fn [[mname arities]]
                   [(keyword (name mname))
                    `(fn ~@(map (fn [[_ params & body]]
-                                 ;; A gensym for this: a method's params may
-                                 ;; reuse its name, as in [_ & _].
                                  (let [this (first params)
                                        t (gensym "this")]
                                    `([~t ~@(rest params)]
@@ -57,16 +49,12 @@
            :snabb/statics (assoc by-name#
                                   "valueOf" (fn [n#] (or (by-name# n#) (throw (IllegalArgumentException. (str "No enum constant " ~cname "." n#)))))
                                   "values" (fn [] (object-array consts#)))}))
-       ;; Separately, so the methods can name the enum's constants.
        (snabb.impl/host-methods!* ~vname ~extra-methods)))
-
-;; ---------------------------------------------------------------- paths
 
 (defn normalize-path*
   "Java's File normalization: no repeated or trailing separators."
   [^String p]
   (if (or (= "" p)
-          ;; the usual path, already normal: no regex
           (and (not (clojure.string/includes? p "//"))
                (or (= "/" p) (not (clojure.string/ends-with? p "/")))))
     p
@@ -100,14 +88,11 @@
 (defn canonical* [p]
   (let [a (absolute* p)]
     (or (snabb.impl/file-realpath* a)
-        ;; A missing file: its parent's real path, if that exists, then the name.
         (let [n (lexical-normalize* a)
               parent (path-parent* n)]
           (if-let [rp (and parent (snabb.impl/file-realpath* parent))]
             (str (if (= "/" rp) "" rp) "/" (path-name* n))
             n)))))
-
-;; ---------------------------------------------------------------- java.io.File
 
 (declare File Path)
 
@@ -137,8 +122,6 @@
 
 (def FileFilter (interface* "java.io.FileFilter"))
 (def FilenameFilter (interface* "java.io.FilenameFilter"))
-;; java.sql.Date, which nothing here makes: there for libraries that extend
-;; a protocol to it (clojure.data.json).
 (def SqlDate (snabb.impl/host-class* "java.sql.Date" java.util.Date [] [] {}))
 
 (defhost File "java.io.File" [path]
@@ -226,8 +209,6 @@
   (equals [_ other] (and (instance? File other) (= path (path-of other))))
   (hashCode [_] (bit-xor (java-string-hash path) 1234321)))
 
-;; ---------------------------------------------------------------- java.nio.file.Path
-
 (defn path* [p] (new* Path (normalize-path* p)))
 
 (defn- path-names [p] (remove #{""} (clojure.string/split p #"/")))
@@ -266,8 +247,6 @@
             :else (path* (str path "/" o)))))
   (resolveSibling [this other]
     (if-let [p (.getParent this)] (.resolve p other) (path* (path-of other))))
-  ;; As the JDK's since 9: when either path has a . or .. name, both are
-  ;; normalized first, so /a/./b relativizes against /a/b/c as c.
   (relativize [this other]
     (let [o (path-of other)
           dots? (fn [p] (some #{"." ".."} (path-names p)))
@@ -304,14 +283,11 @@
   (path* (clojure.string/join "/" (remove #(= "" %) (cons first-part more)))))
 
 (defn- paths-get [p & more]
-  ;; Java varargs: (Paths/get "a" (into-array String ["b"])) or plain strings.
   (let [more (if (and (= 1 (count more)) (not (string? (first more))) (not (instance? Path (first more)))) (seq (first more)) more)]
     (apply get-path* (path-of p) (map path-of more))))
 
 (defhost Paths "java.nio.file.Paths" []
   {:statics {"get" paths-get}})
-
-;; ---------------------------------------------------------------- java.net
 
 (def ^:private uri-re #"^(?:([a-zA-Z][a-zA-Z0-9+.-]*):)?(?://([^/?#]*))?([^?#]*)(?:\?([^#]*))?(?:#(.*))?$")
 
@@ -404,10 +380,6 @@
 
 (intern 'clojure.core 'uri? (fn uri? [x] (instance? URI x)))
 
-;; ---------------------------------------------------------------- clojure.lang.Ref
-
-;; snabb runs Clojure on one thread, so a transaction is a dynamic extent:
-;; dosync marks it, and alter, ref-set and commute check for it.
 (def ^:dynamic *in-tx* false)
 
 (defn- ref-validate [vf x]

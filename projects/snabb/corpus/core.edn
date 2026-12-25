@@ -1,6 +1,3 @@
-;; Layer (a), hand-written: one program per semantic point of SCI's core, chosen so
-;; the answer depends on that point (evaluation order, realisation counts, unwinding).
-;; bb's outcome is the oracle (corpus/golden.edn).
 [{:id :core-reader-literals,
   :layer :core,
   :tags #{:reader},

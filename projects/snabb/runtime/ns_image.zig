@@ -1,46 +1,3 @@
-//! Namespace images (docs/index.html#nsimages): the heap and code once a
-//! classpath's namespaces have loaded, saved under ~/.cache/snabb by a
-//! builder process, so a later start with the same binary, bb.edn and
-//! classpath maps them instead of reading and evaluating the source. The
-//! pages are clean and file backed, so every process that maps an image
-//! shares them, and loading a 1,400-line program takes about a millisecond instead of 50.
-//!
-//! Key: the binary (device, inode, size, mtime), the bb.edn's absolute path
-//! and bytes, the -cp string, and the working directory when an entry of it
-//! is relative. Inputs: what loading read, each recorded while the builder
-//! loads and checked at every start: every file read or tried (so a source
-//! file edited or a .bb put before a .clj both show), environment
-//! variables, the working directory, isatty. One that differs makes the
-//! start load from source, and that run asks for a new image.
-//!
-//! Effects: a namespace whose loading does what a mapped image cannot do
-//! again (output, time, randomness, processes, sockets, threads, FFI, file
-//! writes, stdin) is left out, with each namespace that requires it; they
-//! load from source on top of the image. The natives that count are the
-//! effect modules' and a few named ones (guarded); output and stdin are
-//! caught where they reach a descriptor.
-//!
-//! A run asks for an image when it loaded a namespace from source that the
-//! image lacks and does not exclude: at its first idle wait or its exit it
-//! starts a detached builder (`snabb --build-ns-image`) with the image's and
-//! its own namespaces, in the order they finished loading, so each one's
-//! dependencies come before it. The builder loads them with the collector
-//! off; when one is tainted it runs again without it (FBB_NS_EXCLUDE), and
-//! when none is, saves. A lock keeps builders of one key from overlapping.
-//!
-//! File: header | globals | inputs | pool | names | excluded | runs | pages.
-//! A run is a span of pages, heap or code, that differs from the core
-//! image: the rest maps from the binary as image.load maps it, and pages
-//! never touched stay zero.
-//!
-//! Its functions sit in a section of their own (.text.nsimage): mixed in
-//! with the rest they moved the hot start-up code onto ten more pages, and
-//! an idle script's private memory with them (bench :idle).
-//!
-//! FBB_NO_NS_IMAGE=1 turns it off; FBB_NS_IMAGE_DIR names the directory;
-//! FBB_NS_IMAGE_SYNC=1 makes a run wait for its builder (the tests);
-//! FBB_NS_IMAGE_DEBUG=1 says on stderr what a run mapped or why not, and
-//! what a builder excluded and why.
 const std = @import("std");
 const sys = @import("sys");
 const posix = std.posix;
@@ -55,20 +12,13 @@ const Value = value.Value;
 const E = err.Error;
 
 const magic = "FBBNSI01".*;
-/// Data starts on this boundary, a multiple of any page size in use.
 const alignment: u64 = 64 << 10;
-/// Images kept in the directory; the builder removes the oldest past it.
 const keep_images = 8;
-/// Builder rounds, each one excluding at least one more namespace.
 const max_rounds = 16;
-/// A builder whose heap passes this gives up: loading is not that big.
 const build_heap_max: usize = 1 << 30;
 
-/// This process builds an image (--build-ns-image).
 pub var building = false;
-/// Building, and past config!: effects taint, inputs are recorded.
 pub var tracking = false;
-/// A key was computed: this run may map an image and ask for one.
 var enabled = false;
 var mapped = false;
 var requested = false;
@@ -90,8 +40,6 @@ var img_path: []const u8 = "";
 var dir_buf: [posix.PATH_MAX]u8 = undefined;
 var dir: []const u8 = "";
 
-// ---------------------------------------------------------------- records
-
 pub const Stamp = extern struct {
     present: u64 = 0,
     size: u64 = 0,
@@ -99,7 +47,6 @@ pub const Stamp = extern struct {
     mtime_nsec: i64 = 0,
     ino: u64 = 0,
     dev: u64 = 0,
-    /// Type and permissions: file-access* answers from them.
     mode: u64 = 0,
 };
 
@@ -113,7 +60,6 @@ const Kind = enum(u32) { file = 1, file_nofollow, env, cwd, tty };
 
 const Input = extern struct {
     kind: Kind,
-    /// tty: the descriptor.
     arg: u32 = 0,
     name_off: u32 = 0,
     name_len: u32 = 0,
@@ -127,7 +73,6 @@ var inputs: [max_inputs]Input = undefined;
 var inputs_n: usize = 0;
 var pool: [256 << 10]u8 = undefined;
 var pool_len: usize = 0;
-/// An input did not fit: the build cannot be trusted, so it saves nothing.
 var overflow = false;
 
 fn poolAdd(b: []const u8) linksection(".text.nsimage") ?u32 {
@@ -162,7 +107,6 @@ fn record(kind: Kind, arg: u32, name: []const u8, val: []const u8, stamp: Stamp)
     inputs_n += 1;
 }
 
-/// Loading read or tried PATH (rt.readFile, file-stat* and the like).
 pub inline fn inputPath(path: []const u8, follow: bool) void {
     if (tracking) inputPathSlow(path, follow);
 }
@@ -173,7 +117,6 @@ fn inputPathSlow(path: []const u8, follow: bool) linksection(".text.nsimage") vo
     record(if (follow) .file else .file_nofollow, 0, path, "", stampAt(path, follow));
 }
 
-/// Loading read environment variable NAME.
 pub inline fn inputEnv(name: []const u8) void {
     if (tracking) inputEnvSlow(name);
 }
@@ -184,7 +127,6 @@ fn inputEnvSlow(name: []const u8) linksection(".text.nsimage") void {
     record(.env, 0, name, v orelse "", .{ .present = @intFromBool(v != null) });
 }
 
-/// Loading read the working directory (user.dir, a relative path).
 pub inline fn inputCwd() void {
     if (tracking) inputCwdSlow();
 }
@@ -193,7 +135,6 @@ fn inputCwdSlow() linksection(".text.nsimage") void {
     record(.cwd, 0, "", @import("lib_fs.zig").userDir() orelse "", .{});
 }
 
-/// Loading asked whether descriptor FD is a terminal.
 pub inline fn inputTty(fd: i32, tty: bool) void {
     if (tracking) inputTtySlow(fd, tty);
 }
@@ -216,9 +157,6 @@ fn inputHolds(in: Input) linksection(".text.nsimage") bool {
     };
 }
 
-// ---------------------------------------------------------------- names
-
-/// Namespace names, each followed by a space.
 const Names = struct {
     buf: [32 << 10]u8 = undefined,
     len: usize = 0,
@@ -250,25 +188,16 @@ const Names = struct {
     }
 };
 
-/// The image's namespaces, in the order they finished loading.
 var image_names: Names = .{};
-/// Namespaces the image leaves out, as tainted.
 var excluded: Names = .{};
-/// This run: namespaces it loaded from source. The builder: those loaded.
 var loaded_names: Names = .{};
-/// The builder: namespaces whose loading did an effect or failed.
 var tainted: Names = .{};
-/// Environment variables (and tty:FD) that differed once between an image
-/// and a run: reading one counts as an effect from then on, so a value that
-/// changes per run, a session's id say, does not rebuild the image each time.
 var volatile_inputs: Names = .{};
 
-/// The namespaces being loaded, innermost last: an effect taints them all.
 var stack: [64][]const u8 = undefined;
 var stack_bufs: [64][256]u8 = undefined;
 var depth: usize = 0;
 
-/// Loading did what an image cannot do again.
 pub inline fn effect() void {
     if (tracking) effectNamed("an effect");
 }
@@ -279,8 +208,6 @@ fn effectNamed(what: []const u8) linksection(".text.nsimage") void {
     for (stack[0..@min(depth, stack.len)]) |n| tainted.add(n);
 }
 
-/// Before loading namespace NAME from source. The builder refuses one the
-/// image excludes, so whatever requires it fails and is excluded too.
 pub inline fn enter(name: []const u8) E!void {
     if (building or enabled) try enterSlow(name);
 }
@@ -295,7 +222,6 @@ fn enterSlow(name: []const u8) linksection(".text.nsimage") E!void {
     depth += 1;
 }
 
-/// NAME loaded; ok false when its loading threw.
 pub inline fn leave(name: []const u8, ok: bool) void {
     if (building or enabled) leaveSlow(name, ok);
 }
@@ -314,11 +240,6 @@ fn leaveSlow(name: []const u8, ok: bool) linksection(".text.nsimage") void {
     loaded_names.add(name);
 }
 
-// ---------------------------------------------------------------- guards
-
-/// Which of a table's natives are effects: none, the listed ones, or all
-/// but the excepted ones (the effect modules, so a new native there counts
-/// until it is excepted).
 pub const Policy = enum { pure, listed, all };
 
 const listed_effects = [_][]const u8{
@@ -327,12 +248,10 @@ const listed_effects = [_][]const u8{
     "random-bytes*", "random-uuid",              "date-ms*",        "new-date*",
 };
 
-/// Pure, or recording their inputs themselves (inputPath, inputCwd).
 const all_exceptions = [_][]const u8{
     "classpath*",      "file-stat*",       "file-access*",        "file-realpath*",
     "file-readlink*",  "file-read-bytes*", "file-cwd*",           "fiber-current*",
     "monitor-enter*",  "monitor-exit*",    "fiber-interrupted?*", "fiber-alive?*",
-    // A global the image keeps (image.roots).
     "set-watch-hook*",
 };
 
@@ -358,9 +277,6 @@ fn Guard(comptime name: []const u8, comptime f: *const value.NativeFn) type {
     };
 }
 
-/// ENTRIES' functions, each effect behind a guard that taints the
-/// namespaces loading when it runs in a builder. Only effects pay for it:
-/// a check in every native call (Native.f) made loop-sum 30% slower.
 pub fn guarded(comptime policy: Policy, comptime entries: anytype) [entries.len]*const value.NativeFn {
     @setEvalBranchQuota(200_000);
     var out: [entries.len]*const value.NativeFn = undefined;
@@ -368,15 +284,11 @@ pub fn guarded(comptime policy: Policy, comptime entries: anytype) [entries.len]
     return out;
 }
 
-// ---------------------------------------------------------------- key
-
 fn hashBytes(h: *std.hash.Wyhash, b: []const u8) linksection(".text.nsimage") void {
     h.update(std.mem.asBytes(&b.len));
     h.update(b);
 }
 
-/// From the command line, before anything allocates: sets the key, the
-/// image's path, and whether this run may use images.
 pub fn init(argv: []const [:0]const u8) linksection(".text.nsimage") void {
     if (sys.getenv("FBB_NO_NS_IMAGE") != null or sys.getenv("FBB_NO_IMAGE") != null) return;
     var i: usize = 1;
@@ -447,8 +359,6 @@ pub fn init(argv: []const [:0]const u8) linksection(".text.nsimage") void {
     enabled = true;
 }
 
-// ---------------------------------------------------------------- file
-
 const Header = extern struct {
     magic: [8]u8,
     check: u64,
@@ -473,8 +383,6 @@ const max_runs = 16 << 10;
 var runs: [max_runs]Run = undefined;
 var runs_n: usize = 0;
 
-/// Map the image for this key over the core image when it holds; after
-/// image.load and before anything allocates.
 pub inline fn load() void {
     if (enabled and !building) loadSlow();
 }
@@ -494,7 +402,6 @@ fn loadSlow() linksection(".text.nsimage") void {
     if (!readAt(f, pool[0..h.pool_len], &off)) return;
     inputs_n = h.inputs_n;
     pool_len = h.pool_len;
-    // Names first: a run whose inputs changed still asks for all of them.
     if (!readAt(f, image_names.buf[0..h.names_len], &off)) return;
     image_names.len = h.names_len;
     if (!readAt(f, volatile_inputs.buf[0..h.volatile_len], &off)) return;
@@ -518,7 +425,6 @@ fn loadSlow() linksection(".text.nsimage") void {
             (r.addr >= heap.code_base and r.addr + r.len <= heap.code_base + heap.code_len);
         if (!inside or r.off + r.len > size or r.off % h.page != 0 or r.addr % h.page != 0) return;
     }
-    // From here the core image is overwritten: a failure cannot go back.
     for (runs[0..runs_n]) |r| {
         const p = posix.mmap(@ptrFromInt(r.addr), r.len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .FIXED = true }, f.handle, r.off) catch {
             std.debug.print("snabb: cannot map the namespace image {s}; remove it or set FBB_NO_NS_IMAGE=1\n", .{img_path});
@@ -530,7 +436,6 @@ fn loadSlow() linksection(".text.nsimage") void {
     heap.adoptImage(h.heap_end, h.code_end);
     mapped = true;
     debug("mapped {s}: {d} runs, excluded: {s}", .{ img_path, runs_n, excluded.slice() });
-    // The newest use keeps it from eviction.
     _ = linux.utimensat(f.handle, null, null, 0);
 }
 
@@ -540,8 +445,6 @@ fn readAt(f: std.Io.File, buf: []u8, off: *u64) linksection(".text.nsimage") boo
     return n == buf.len;
 }
 
-/// Spans of pages in [lo, hi) written since start, or never mapped from a
-/// file: what the image must hold.
 fn collectRuns(pm: std.Io.File, lo: usize, hi: usize, page: usize) linksection(".text.nsimage") bool {
     var entries: [512]u64 = undefined;
     var p = std.mem.alignBackward(usize, lo, page);
@@ -605,10 +508,7 @@ fn save() linksection(".text.nsimage") !void {
             const p: [*]const u8 = @ptrFromInt(r.addr);
             try f.writePositionalAll(sys.io(), p[0..r.len], r.off);
         }
-        // The last run may end short of a page in the file: give it its size.
         try f.setLength(sys.io(), off);
-        // On disk before it is named: a crash cannot leave a short image, and
-        // its pages are clean, not dirty page cache, for the first runs.
         try f.sync(sys.io());
     }
     try std.Io.Dir.renameAbsolute(tmp, img_path, sys.io());
@@ -620,7 +520,6 @@ fn writeAt(f: std.Io.File, b: []const u8, off: *u64) linksection(".text.nsimage"
     off.* += b.len;
 }
 
-/// Keep the newest keep_images images; drop builders' leftovers.
 fn evict() linksection(".text.nsimage") void {
     var d = std.Io.Dir.openDirAbsolute(sys.io(), dir, .{ .iterate = true }) catch return;
     defer d.close(sys.io());
@@ -653,9 +552,6 @@ fn evict() linksection(".text.nsimage") void {
     }
 }
 
-// ---------------------------------------------------------------- builder
-
-/// The builder, after config!: load FBB_NS_BUILD's namespaces in order.
 pub fn build(require: *const fn ([]const u8) void) linksection(".text.nsimage") void {
     std.Io.Dir.cwd().createDirPath(sys.io(), dir) catch {};
     var lock_buf: [posix.PATH_MAX]u8 = undefined;
@@ -681,8 +577,6 @@ pub fn build(require: *const fn ([]const u8) void) linksection(".text.nsimage") 
     debug("saved {s}: {s}; excluded: {s}", .{ img_path, loaded_names.slice(), excluded.slice() });
 }
 
-/// Run the builder again, the tainted namespaces excluded: this one's heap
-/// already holds what they did.
 fn again(lock: std.Io.File) linksection(".text.nsimage") void {
     const round = std.fmt.parseInt(u32, sys.getenv("FBB_NS_ROUND") orelse "0", 10) catch 0;
     if (round >= max_rounds) return;
@@ -693,21 +587,15 @@ fn again(lock: std.Io.File) linksection(".text.nsimage") void {
     exec("/proc/self/exe", @import("main.zig").commandLine(), &.{ .{ "FBB_NS_EXCLUDE", excluded.slice() }, .{ "FBB_NS_VOLATILE", volatile_inputs.slice() }, .{ "FBB_NS_ROUND", round_s } });
 }
 
-// ---------------------------------------------------------------- asking
-
-/// At the first idle wait and at exit: start a builder when this run
-/// loaded a namespace from source that the image lacks.
 pub inline fn request() void {
     if (enabled) requestSlow();
 }
 
 fn requestSlow() linksection(".text.nsimage") void {
-    // Once per process, and again only when more namespaces loaded since.
     if (!enabled or building or requested or loaded_names.len == checked_len) return;
     checked_len = loaded_names.len;
     var any = false;
     var it = std.mem.tokenizeScalar(u8, loaded_names.slice(), ' ');
-    // A stale image's names still give the order, but none counts as had.
     while (it.next()) |n| if (!mapped or (!image_names.contains(n) and !excluded.contains(n))) {
         any = true;
     };
@@ -743,7 +631,6 @@ var env_store: [256 << 10]u8 = undefined;
 var envp_buf: [1024:null]?[*:0]const u8 = undefined;
 var argvp_buf: [64:null]?[*:0]const u8 = undefined;
 
-/// envp: this process's environment with SETS replacing their names.
 fn buildEnv(sets: []const Env) linksection(".text.nsimage") ?[*:null]const ?[*:0]const u8 {
     var used: usize = 0;
     var n: usize = 0;
@@ -778,10 +665,6 @@ fn exec(path: [*:0]const u8, argv: []const [:0]const u8, sets: []const Env) link
     _ = linux.execve(path, av, envp);
 }
 
-/// A builder detached from this run: its own session, stdio on /dev/null
-/// (stderr kept when FBB_NS_IMAGE_SYNC is set), no other descriptor, and
-/// reparented at once, so a caller reading this run's output never waits
-/// for it and no zombie stays behind.
 fn spawn(argv: []const [:0]const u8, sets: []const Env) linksection(".text.nsimage") void {
     const envp = buildEnv(sets) orelse return;
     const av = buildArgv(argv) orelse return;

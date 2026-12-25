@@ -1,5 +1,3 @@
-;; clojure.tools.reader.reader-types over snabb's readers: every one is
-;; a pushback reader that knows its line.
 (ns clojure.tools.reader.reader-types)
 
 (defn string-reader [s] (java.io.StringReader. s))

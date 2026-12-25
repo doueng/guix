@@ -10,9 +10,6 @@
             [edamame.core :as e]
             [snabb.local :as local]))
 
-;; Checkouts of github.com/babashka/sci and github.com/babashka/babashka,
-;; at the versions bb bundles; config.edn's :sci-root and :bb-root in
-;; snabb.local override where they are.
 (def sci-root (local/config :sci-root (str (fs/path (fs/home) ".cache/checkouts/github.com/babashka/sci"))))
 (def bb-root (local/config :bb-root (str (fs/path (fs/home) ".cache/checkouts/github.com/babashka/babashka"))))
 

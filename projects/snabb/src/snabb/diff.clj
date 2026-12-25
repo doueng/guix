@@ -12,8 +12,6 @@
             [edamame.core :as e]
             [snabb.bench :as bench]))
 
-;; Ends a case that hangs. It is no limit on speed: a case that takes 1 s
-;; alone took over 10 s on a loaded machine and failed the check.
 (def hang-ms 120000)
 (def parallelism 4)
 (def out-max-chars 20000)

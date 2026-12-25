@@ -1,15 +1,9 @@
-;; java.nio buffers and channels as scripts use them: ByteBuffer over a
-;; byte[] (heap and "direct" alike), its typed views (IntBuffer,
-;; FloatBuffer...), ByteOrder, RandomAccessFile and FileChannel.map, whose
-;; mapped buffer is the file's bytes, written back on force.
 (ns snabb.nio
   (:require [snabb.host :refer [defhost new*]]))
 
 (def Buffer (snabb.host/interface* "java.nio.Buffer"))
 (def ByteBuffer (snabb.host/interface* "java.nio.ByteBuffer"))
 (def MappedByteBuffer (snabb.host/interface* "java.nio.MappedByteBuffer"))
-
-;; ---------------------------------------------------------------- ByteOrder
 
 (defhost ByteOrder "java.nio.ByteOrder" [nm]
   {}
@@ -23,10 +17,6 @@
  {"BIG_ENDIAN" big-endian
   "LITTLE_ENDIAN" little-endian
   "nativeOrder" (fn [] little-endian)})
-
-;; ---------------------------------------------------------------- state
-;; st is a volatile {:pos :lim :mark :order}; a is the shared byte[], off
-;; where this buffer starts in it.
 
 (defn- overflow [] (throw (java.nio.BufferOverflowException.)))
 (defn- underflow [] (throw (java.nio.BufferUnderflowException.)))
@@ -68,7 +58,6 @@
     8 bits))
 
 (def ^:private kinds
-  ;; kind -> [width bits->value value->bits]
   {:byte [1 #(signed % 1) long]
    :short [2 #(signed % 2) long]
    :char [2 #(char %) long]
@@ -112,8 +101,6 @@
     (mark [this] (vswap! st (fn [s] (assoc s :mark (:pos s)))) this)
     (reset [this] (let [m (:mark @st)] (when (neg? m) (throw (java.nio.InvalidMarkException.))) (vswap! st assoc :pos m)) this)
     (isReadOnly [_] (boolean ro))])
-
-;; ---------------------------------------------------------------- ByteBuffer
 
 (defmacro ^:private def-byte-buffer [vname cname ifaces & extra]
   `(defhost ~vname ~cname [~'a ~'off ~'cap ~'st ~'ro ~'direct ~'file]
@@ -208,8 +195,6 @@
   "wrap" (fn ([a] (byte-buffer a 0 (alength a) false false))
              ([a o n] (let [b (byte-buffer a 0 (alength a) false false)] (vswap! (snabb.impl/field* b 3) assoc :pos o :lim (+ o n)) b)))})
 
-;; ---------------------------------------------------------------- views
-
 (defmacro ^:private def-view [vname cname iface kind]
   (let [w (first (kinds kind))]
     `(do
@@ -252,8 +237,6 @@
   (let [c ({:short ShortView :char CharView :int IntView :long LongView :float FloatView :double DoubleView} kind)]
     (new* c a off n (new-state n) ro order)))
 
-;; ---------------------------------------------------------------- files
-
 (defhost MapMode "java.nio.channels.FileChannel$MapMode" [nm]
   {}
   (toString [_] nm))
@@ -266,11 +249,6 @@
 
 (defn- file-bytes [path] (or (snabb.impl/file-read-bytes* path) (byte-array 0)))
 
-;; File locks are POSIX record locks on a descriptor the channel opens for
-;; its first lock (snabb.impl/fd-lock*, fcntl as the JVM's), so they exclude
-;; bb's as well as other snabb processes. As in one JVM, a second lock on a
-;; file this process has locked throws OverlappingFileLockException, and
-;; closing the channel releases its lock.
 (defonce ^:private held-locks (atom #{}))
 
 (defhost FileLockImpl "sun.nio.ch.FileLockImpl" [ch path lk valid shared]
@@ -371,7 +349,6 @@
       nil))
   (setLength [_ n]
     (when-not writable (throw (java.io.IOException. "Bad file descriptor")))
-    ;; In place, as Java's: no array of the file's new length.
     (snabb.impl/file-truncate* path n)
     (when (> @pos n) (vreset! pos n))
     nil)

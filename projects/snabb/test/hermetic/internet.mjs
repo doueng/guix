@@ -1,8 +1,3 @@
-// The part of the internet the corpus names, on 127.0.0.1:443 inside run.sh's
-// own network: cases mined from bb's test suite call these hosts, and the real
-// ones change, throttle and go down (badssl.com's TLS did on 22 Dec 2026).
-// It is the name server too, and knows no name: silence would leave a
-// resolver waiting out its timeout, where the real one says NXDOMAIN.
 import { createSocket } from 'node:dgram';
 import { createServer } from 'node:https';
 import { readFileSync, writeFileSync } from 'node:fs';

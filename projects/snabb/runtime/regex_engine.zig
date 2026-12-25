@@ -1,15 +1,3 @@
-//! Pure-Zig regular expression engine with java.util.regex / PCRE2 semantics.
-//!
-//! Supports literals, `.`, anchors (`^`, `$`, `\A`, `\z`, `\Z`, `\G`, `\b`, `\B`),
-//! character classes (`[...]`, `[^...]`, ranges, nested unions `[a-c[x-z]]`,
-//! Java intersections `[a-z&&[^bc]]`, POSIX `[:alpha:]`, `\d`/`\w`/`\s`/`\h`/`\v`/`\R`,
-//! `\p{...}`/`\P{...}` Unicode & Java properties), greedy/lazy/possessive quantifiers
-//! (`*`, `+`, `?`, `{n,m}`), alternation `|`, capturing/non-capturing/named/atomic groups,
-//! inline flags `(?imsxduU-imsxduU)` and `(?flags:...)`, backreferences (`\1`..`\9`,
-//! `\k<name>`, `(?P=name)`), positive & negative lookahead and (fixed or variable length)
-//! lookbehind, `\Q...\E` quoting, `\uXXXX`/`\xHH`/`\x{H}`/`\0nnn`/`\o{n}` escapes,
-//! invalid UTF-8 byte tolerance, and an explicit step limit against catastrophic
-//! backtracking.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
@@ -48,8 +36,6 @@ pub const Flags = packed struct(u8) {
     unicode_char_class: bool = false,
     _pad: u1 = 0,
 };
-
-// ---------------------------------------------------------------- UTF-8 & Unicode
 
 const Decoded = struct {
     cp: u21,
@@ -196,7 +182,6 @@ fn isUnicodeLetter(cp: u21) bool {
     if ((cp >= 'A' and cp <= 'Z') or (cp >= 'a' and cp <= 'z')) return true;
     if (cp < 0x80) return false;
     if (isUnicodeLower(cp) or isUnicodeUpper(cp)) return true;
-    // Latin Extended, Greek, Cyrillic, Armenian, Hebrew, Arabic, Devanagari, Thai, CJK, Kana, Hangul
     return cp == 0xAA or cp == 0xBA or
         (cp >= 0x100 and cp <= 0x2AF) or
         (cp >= 0x370 and cp <= 0x3FF and cp != 0x37E and cp != 0x387) or
@@ -281,7 +266,6 @@ fn isWordChar(cp: u21, unicode: bool) bool {
 }
 
 const PropKind = enum(u8) {
-    // POSIX ASCII
     posix_lower,
     posix_upper,
     posix_ascii,
@@ -295,7 +279,6 @@ const PropKind = enum(u8) {
     posix_cntrl,
     posix_xdigit,
     posix_space,
-    // Unicode / Java
     letter,
     letter_lower,
     letter_upper,
@@ -311,7 +294,6 @@ const PropKind = enum(u8) {
     letter_or_digit,
     word_unicode,
     any_cp,
-    // Scripts
     script_latin,
     script_greek,
     script_cyrillic,
@@ -325,7 +307,6 @@ const PropKind = enum(u8) {
 };
 
 fn lookupProp(raw_name: []const u8) ?PropKind {
-    // Strip leading "Is" or "In" prefix for Unicode categories/scripts when present
     if (std.mem.eql(u8, raw_name, "Lower") or std.mem.eql(u8, raw_name, "lower")) return .posix_lower;
     if (std.mem.eql(u8, raw_name, "Upper") or std.mem.eql(u8, raw_name, "upper")) return .posix_upper;
     if (std.mem.eql(u8, raw_name, "ASCII") or std.mem.eql(u8, raw_name, "ascii")) return .posix_ascii;
@@ -342,7 +323,6 @@ fn lookupProp(raw_name: []const u8) ?PropKind {
     if (std.mem.eql(u8, raw_name, "Space") or std.mem.eql(u8, raw_name, "space")) return .posix_space;
     if (std.mem.eql(u8, raw_name, "word")) return .word_unicode;
 
-    // Java Character properties
     if (std.mem.eql(u8, raw_name, "javaLowerCase")) return .letter_lower;
     if (std.mem.eql(u8, raw_name, "javaUpperCase")) return .letter_upper;
     if (std.mem.eql(u8, raw_name, "javaWhitespace")) return .java_whitespace;
@@ -431,8 +411,6 @@ fn matchProp(kind: PropKind, cp: u21, icase: bool) bool {
         .script_devanagari => cp >= 0x900 and cp <= 0x97F,
     };
 }
-
-// ---------------------------------------------------------------- Bytecode & Classes
 
 const BuiltinClass = enum(u8) {
     digit,
@@ -631,8 +609,6 @@ pub const Compiled = struct {
     }
 };
 
-// ---------------------------------------------------------------- AST & Parser
-
 const NodeIdx = u32;
 const null_node: NodeIdx = std.math.maxInt(NodeIdx);
 
@@ -671,12 +647,10 @@ const Compiler = struct {
     max_groups: u32,
     err_out: ?*CompileError,
 
-    // AST arena (freed after compile)
     nodes: std.ArrayList(Node) = .empty,
     children: std.ArrayList(NodeIdx) = .empty,
     depth: u32 = 0,
 
-    // Output pools (transferred to Compiled on success)
     insts: std.ArrayList(Inst) = .empty,
     literals: std.ArrayList(u8) = .empty,
     classes: std.ArrayList(CharClass) = .empty,
@@ -747,7 +721,6 @@ const Compiler = struct {
         errdefer self.cleanupOwned();
 
         const root = if (self.literal_mode) try self.parseLiteralPattern() else blk: {
-            // Parse optional leading PCRE2 verbs (*LF), (*ANY), (*CRLF), (*CR), (*ANYCRLF), (*UTF), (*UCP)
             while (self.pos + 2 < self.src.len and self.src[self.pos] == '(' and self.src[self.pos + 1] == '*') {
                 if (std.mem.indexOfScalarPos(u8, self.src, self.pos + 2, ')')) |close| {
                     const verb = self.src[self.pos + 2 .. close];
@@ -778,7 +751,6 @@ const Compiler = struct {
             break :blk r;
         };
 
-        // Emit main program: save(0), body, save(1), match
         try self.insts.append(self.alloc, .{ .save = 0 });
         try self.emitNode(root);
         try self.insts.append(self.alloc, .{ .save = 1 });
@@ -797,7 +769,6 @@ const Compiler = struct {
             self.subprogs.items[sub_i].start_pc = start_pc;
         }
 
-        // Compute prefilter info
         const anchored_start = self.isAnchoredStart(root);
         const lit_pref = self.extractLiteralPrefix();
         const first_mask = if (lit_pref.len == 0 and !anchored_start) self.computeFirstByteMask(root) else null;
@@ -902,7 +873,6 @@ const Compiler = struct {
 
     fn parseQuantified(self: *Compiler) error{ PatternSyntax, OutOfMemory }!NodeIdx {
         var node = try self.parseAtom();
-        // Check if atom was an inline flag-only directive (empty) - cannot be quantified
         while (true) {
             self.skipComments();
             if (self.pos >= self.src.len) break;
@@ -1012,7 +982,7 @@ const Compiler = struct {
     }
 
     fn parseGroup(self: *Compiler) error{ PatternSyntax, OutOfMemory }!NodeIdx {
-        self.pos += 1; // consume '('
+        self.pos += 1;
         const saved_flags = self.flags;
 
         if (self.pos < self.src.len and self.src[self.pos] == '?') {
@@ -1053,7 +1023,6 @@ const Compiler = struct {
                     return self.addNode(.{ .atomic = .{ .child = inner } });
                 },
                 '#' => {
-                    // Comment (?#...)
                     self.pos += 1;
                     while (self.pos < self.src.len and self.src[self.pos] != ')') {
                         if (self.src[self.pos] == '\\' and self.pos + 1 < self.src.len) self.pos += 1;
@@ -1075,12 +1044,11 @@ const Compiler = struct {
                         self.pos += 1;
                         return self.addNode(.{ .lookaround = .{ .child = inner, .positive = positive, .behind = true } });
                     }
-                    // Named capturing group (?<name>...)
                     const name_start = self.pos;
                     while (self.pos < self.src.len and self.src[self.pos] != '>') self.pos += 1;
                     if (self.pos >= self.src.len or self.pos == name_start) return self.fail("invalid named group");
                     const name = self.src[name_start..self.pos];
-                    self.pos += 1; // consume '>'
+                    self.pos += 1;
                     return self.parseCapturingBody(name, saved_flags);
                 },
                 'P' => {
@@ -1106,7 +1074,6 @@ const Compiler = struct {
                     return self.fail("invalid (?P...) construct");
                 },
                 else => {
-                    // Inline flags (?imsxduU-imsxduU) or (?flags:...)
                     var adding = true;
                     var saw_flag = false;
                     while (self.pos < self.src.len) {
@@ -1133,11 +1100,9 @@ const Compiler = struct {
                     if (!saw_flag or self.pos >= self.src.len) return self.fail("invalid inline flag group");
                     if (self.src[self.pos] == ')') {
                         self.pos += 1;
-                        // Keep updated self.flags for the rest of the enclosing group!
                         return self.addNode(.empty);
                     }
-                    // Scoped flags (?flags:...)
-                    self.pos += 1; // consume ':'
+                    self.pos += 1;
                     const inner = try self.parseAlt(true);
                     self.flags = saved_flags;
                     if (self.pos >= self.src.len or self.src[self.pos] != ')') return self.fail("unclosed scoped flag group");
@@ -1165,13 +1130,12 @@ const Compiler = struct {
     }
 
     fn parseEscape(self: *Compiler) error{ PatternSyntax, OutOfMemory }!NodeIdx {
-        self.pos += 1; // consume '\'
+        self.pos += 1;
         if (self.pos >= self.src.len) return self.fail("trailing backslash");
         const ch = self.src[self.pos];
         self.pos += 1;
         switch (ch) {
             'Q' => {
-                // Literal quote until \E or end
                 const start = self.pos;
                 const end = std.mem.indexOfPos(u8, self.src, start, "\\E") orelse self.src.len;
                 const slice = self.src[start..end];
@@ -1212,7 +1176,6 @@ const Compiler = struct {
                 const negated = ch == 'P';
                 const prop = try self.parsePropName();
                 var cls = CharClass{ .negated = negated, .has_non_ascii_or_props = true };
-                // Fill ASCII bitmask for fast matching
                 for (0..128) |b| {
                     if (matchProp(prop, @intCast(b), self.flags.case_insensitive)) {
                         cls.ascii[b >> 6] |= @as(u64, 1) << @as(u6, @truncate(b));
@@ -1240,7 +1203,6 @@ const Compiler = struct {
             },
             '1'...'9' => {
                 var g: u32 = ch - '0';
-                // Java rule: consume extra digits while result <= num_groups
                 while (self.pos < self.src.len and std.ascii.isDigit(self.src[self.pos])) {
                     const ng = g * 10 + (self.src[self.pos] - '0');
                     if (ng > self.num_groups) break;
@@ -1285,7 +1247,7 @@ const Compiler = struct {
     }
 
     fn parseBracedHex(self: *Compiler) error{PatternSyntax}!u21 {
-        self.pos += 1; // consume '{'
+        self.pos += 1;
         const start = self.pos;
         var v: u32 = 0;
         while (self.pos < self.src.len and self.src[self.pos] != '}') : (self.pos += 1) {
@@ -1348,7 +1310,6 @@ const Compiler = struct {
                 return @as(u21, c ^ 64);
             },
             else => {
-                // Step back 1 byte if non-ASCII UTF-8 escaped
                 if (ch >= 0x80) {
                     self.pos -= 1;
                     const d = decodeUtf8(self.src, self.pos);
@@ -1409,17 +1370,15 @@ const Compiler = struct {
             has_non_ascii.* = true;
             const pk: PropKind = switch (kind) {
                 .digit => if (u) .digit_nd else .posix_digit,
-                .word => if (u) .word_unicode else .posix_alnum, // note '_' handled in ASCII; non-ASCII !u is false
+                .word => if (u) .word_unicode else .posix_alnum,
                 .space => if (u) .whitespace else .posix_space,
                 .horiz_space => .whitespace,
                 .vert_space => .whitespace,
             };
             if (!u and !negated and (kind == .digit or kind == .word or kind == .space)) {
-                // Non-ASCII never matches ASCII \d/\w/\s
                 return;
             }
             if (!u and negated and (kind == .digit or kind == .word or kind == .space)) {
-                // Non-ASCII ALWAYS matches ASCII \D/\W/\S!
                 try props.append(self.alloc, .{ .kind = .any_cp, .negated = false });
                 return;
             }
@@ -1511,11 +1470,10 @@ const Compiler = struct {
                     try props.append(self.alloc, .{ .kind = prop, .negated = neg });
                     return .multi;
                 },
-                'b' => return .{ .single = 0x08 }, // backspace inside [...]
+                'b' => return .{ .single = 0x08 },
                 else => return .{ .single = try self.parseCharEscapeBody(n) },
             }
         }
-        // POSIX [:name:] or [:^name:]
         if (ch == '[' and self.pos + 1 < self.src.len and self.src[self.pos + 1] == ':') {
             if (std.mem.indexOfPos(u8, self.src, self.pos + 2, ":]")) |close| {
                 var pname = self.src[self.pos + 2 .. close];
@@ -1546,7 +1504,7 @@ const Compiler = struct {
         self.depth += 1;
         defer self.depth -= 1;
 
-        self.pos += 1; // consume '['
+        self.pos += 1;
         var negated = false;
         if (self.pos < self.src.len and self.src[self.pos] == '^') {
             negated = true;
@@ -1579,7 +1537,6 @@ const Compiler = struct {
             }
             first = false;
 
-            // Java intersection: &&[...]
             if (self.pos + 2 < self.src.len and self.src[self.pos] == '&' and self.src[self.pos + 1] == '&' and self.src[self.pos + 2] == '[') {
                 self.pos += 2;
                 const sub_idx = try self.parseCharClass();
@@ -1587,7 +1544,6 @@ const Compiler = struct {
                 continue;
             }
 
-            // Java nested class union: [...] (not [:...:])
             if (self.src[self.pos] == '[' and !(self.pos + 1 < self.src.len and self.src[self.pos + 1] == ':')) {
                 const sub_idx = try self.parseCharClass();
                 const sub = self.classes.items[sub_idx];
@@ -1603,7 +1559,6 @@ const Compiler = struct {
                         try props.appendSlice(self.alloc, sub.props);
                     }
                 } else {
-                    // Fallback: treat sub-class via ASCII + ranges
                     for (0..128) |b| {
                         if (sub.matches(self.classes.items, @intCast(b), false, self.flags.case_insensitive)) {
                             ascii[b >> 6] |= @as(u64, 1) << @as(u6, @truncate(b));
@@ -1619,7 +1574,7 @@ const Compiler = struct {
                 .multi => {},
                 .single => |lo| {
                     if (self.pos + 1 < self.src.len and self.src[self.pos] == '-' and self.src[self.pos + 1] != ']') {
-                        self.pos += 1; // consume '-'
+                        self.pos += 1;
                         const hi_atom = try self.parseClassAtom(&ascii, &ranges, &props, &has_non_ascii);
                         switch (hi_atom) {
                             .single => |hi| {
@@ -1627,7 +1582,6 @@ const Compiler = struct {
                                 try self.addClassRange(&ascii, &ranges, lo, hi, &has_non_ascii);
                             },
                             .multi => {
-                                // '-' treated as literal
                                 try self.addClassRange(&ascii, &ranges, lo, lo, &has_non_ascii);
                                 try self.addClassRange(&ascii, &ranges, '-', '-', &has_non_ascii);
                             },
@@ -1640,8 +1594,6 @@ const Compiler = struct {
         }
         return self.fail("unclosed character class");
     }
-
-    // ---------------------------------------------------------------- Codegen
 
     fn astBounds(self: *const Compiler, idx: NodeIdx) Bounds {
         return switch (self.nodes.items[idx]) {
@@ -1706,7 +1658,7 @@ const Compiler = struct {
     }
 
     fn extractLiteralPrefix(self: *const Compiler) struct { start: u32, len: u16 } {
-        const start_inst: usize = 1; // right after save(0)
+        const start_inst: usize = 1;
         if (start_inst >= self.insts.items.len) return .{ .start = 0, .len = 0 };
         return switch (self.insts.items[start_inst]) {
             .ascii_lit => |lit| if (!lit.icase and lit.len >= 1) .{ .start = lit.start, .len = lit.len } else .{ .start = 0, .len = 0 },
@@ -1715,7 +1667,6 @@ const Compiler = struct {
     }
 
     fn addFirstBytes(self: *const Compiler, idx: NodeIdx, mask: *[4]u64) bool {
-        // Returns true if finite first-byte set was determined (and cannot match empty)
         return switch (self.nodes.items[idx]) {
             .char => |c| {
                 if (c.cp < 128) {
@@ -1752,7 +1703,6 @@ const Compiler = struct {
             .atomic => |a| self.addFirstBytes(a.child, mask),
             .concat => |c| {
                 if (c.len == 0) return false;
-                // Skip leading zero-width assertions if any
                 for (self.children.items[c.start .. c.start + c.len]) |ch| {
                     switch (self.nodes.items[ch]) {
                         .anchor, .lookaround, .empty => continue,
@@ -1846,7 +1796,6 @@ const Compiler = struct {
                 const slice = self.children.items[c.start .. c.start + c.len];
                 var i: usize = 0;
                 while (i < slice.len) {
-                    // Coalesce consecutive ASCII char literals with same icase flag into one ascii_lit!
                     if (self.nodes.items[slice[i]] == .char and self.nodes.items[slice[i]].char.cp < 128) {
                         const ic = self.nodes.items[slice[i]].char.icase;
                         const lit_start: u32 = @intCast(self.literals.items.len);
@@ -1919,9 +1868,7 @@ const Compiler = struct {
     fn emitRepeat(self: *Compiler, child: NodeIdx, min: u32, max: ?u32, lazy: bool) error{ PatternSyntax, OutOfMemory }!void {
         if (max != null and max.? == 0) return;
 
-        // Fast unrolled cases for common *, +, ?, and small {n,m}
         if (min == 0 and max == null) {
-            // e*
             const split_pc = self.insts.items.len;
             try self.insts.append(self.alloc, .{ .split = .{ .primary = 0, .secondary = 0 } });
             const body_pc: u32 = @intCast(self.insts.items.len);
@@ -1955,7 +1902,6 @@ const Compiler = struct {
         }
 
         if (min == 1 and max == null) {
-            // e+
             const body_pc: u32 = @intCast(self.insts.items.len);
             const need_guard = self.astCanMatchEmpty(child);
             const slot: u16 = if (need_guard) blk: {
@@ -1988,7 +1934,6 @@ const Compiler = struct {
         }
 
         if (min == 0 and max != null and max.? == 1) {
-            // e?
             const split_pc = self.insts.items.len;
             try self.insts.append(self.alloc, .{ .split = .{ .primary = 0, .secondary = 0 } });
             const body_pc: u32 = @intCast(self.insts.items.len);
@@ -2001,7 +1946,6 @@ const Compiler = struct {
             return;
         }
 
-        // Small bounded unroll
         const csize = self.astSimpleSize(child);
         if (max != null and max.? <= 16 and csize * max.? <= 64) {
             var k: u32 = 0;
@@ -2020,27 +1964,23 @@ const Compiler = struct {
             return;
         }
 
-        // General counter-based {min, max} loop
         const rslot = self.num_rep_slots;
         self.num_rep_slots +|= 1;
         try self.insts.append(self.alloc, .{ .rep_reset = rslot });
         const loop_pc: u32 = @intCast(self.insts.items.len);
 
-        // If count < min, jump directly to mandatory body
         var lt_pc: ?usize = null;
         if (min > 0) {
             lt_pc = self.insts.items.len;
             try self.insts.append(self.alloc, .{ .rep_lt = .{ .slot = rslot, .limit = min, .target = 0 } });
         }
 
-        // If max != null and count >= max, jump to exit
         var ge_pc: ?usize = null;
         if (max) |m| {
             ge_pc = self.insts.items.len;
             try self.insts.append(self.alloc, .{ .rep_ge = .{ .slot = rslot, .limit = m, .target = 0 } });
         }
 
-        // Optional iteration: split(opt_body, exit)
         const split_pc = self.insts.items.len;
         try self.insts.append(self.alloc, .{ .split = .{ .primary = 0, .secondary = 0 } });
         const opt_body_pc: u32 = @intCast(self.insts.items.len);
@@ -2060,7 +2000,6 @@ const Compiler = struct {
 
         var check_pc: ?usize = null;
         if (need_guard) {
-            // Only apply zero-width loop check after min iterations
             if (min > 0) {
                 try self.insts.append(self.alloc, .{ .rep_lt = .{ .slot = rslot, .limit = min + 1, .target = loop_pc } });
             }
@@ -2078,8 +2017,6 @@ const Compiler = struct {
             .{ .split = .{ .primary = opt_body_pc, .secondary = exit_pc } };
     }
 };
-
-// ---------------------------------------------------------------- VM Executor
 
 const Choice = struct {
     pc: u32,
@@ -2143,7 +2080,6 @@ const VM = struct {
     steps: u32 = 0,
     alloc: Allocator = std.heap.smp_allocator,
 
-    // Scratch state for captures, loops, reps
     caps: []usize = &.{},
     caps_inline: [130]usize = undefined,
     caps_heap: ?[]usize = null,
@@ -2214,7 +2150,6 @@ const VM = struct {
             return false;
         }
 
-        // Unanchored find
         var try_pos = self.match_start;
         if (self.prog.anchored_start) {
             if (try_pos != 0) return false;
@@ -2229,7 +2164,6 @@ const VM = struct {
         }
 
         while (try_pos <= s.len) {
-            // Fast prefilter skip
             if (self.prog.literal_prefix_len > 0) {
                 const prefix = self.prog.literals[self.prog.literal_prefix_start .. self.prog.literal_prefix_start + self.prog.literal_prefix_len];
                 const found = std.mem.indexOfPos(u8, s, try_pos, prefix) orelse return false;
@@ -2290,7 +2224,6 @@ const VM = struct {
                     if (!unix_lines and d.cp == '\n' and pos > 0 and s[pos - 1] == '\r') break :blk false;
                     break :blk isLineTerm(d.cp, unix_lines);
                 }
-                // Non-multiline $: matches before final line terminator (Java/PCRE default)
                 if (pos + d.len == s.len and isLineTerm(d.cp, unix_lines)) break :blk true;
                 if (!unix_lines and d.cp == '\r' and pos + 2 == s.len and s[pos + 1] == '\n') break :blk true;
                 break :blk false;
@@ -2510,7 +2443,6 @@ const VM = struct {
                 },
                 .lookaround => |la| {
                     const sub = self.prog.subprogs[la.sub_idx];
-                    // Save current captures in case subprogram modifies them and we backtrack or it's negative
                     var snap_inline: [130]usize = undefined;
                     const snap_heap: ?[]usize = if (self.caps.len > snap_inline.len) try self.alloc.alloc(usize, self.caps.len) else null;
                     defer if (snap_heap) |h| self.alloc.free(h);
@@ -2521,7 +2453,6 @@ const VM = struct {
                     if (!la.behind) {
                         sub_ok = try self.runFrom(sub.start_pc, pos, null);
                     } else {
-                        // Lookbehind: find candidate start positions backwards by codepoints
                         var cand = pos;
                         var chars: usize = 0;
                         var ok_min = true;
@@ -2553,7 +2484,6 @@ const VM = struct {
                     if (!passed or !la.positive) {
                         @memcpy(self.caps, snap);
                     } else {
-                        // Record undo entries for any captures changed by positive lookaround
                         for (self.caps, snap, 0..) |cur, old, si| {
                             if (cur != old) {
                                 try cap_undo.push(self.alloc, .{ .slot = @intCast(si), .prev = old });
@@ -2601,8 +2531,6 @@ const VM = struct {
     }
 };
 
-// ---------------------------------------------------------------- Tests
-
 test "regex_engine basics, groups, quantifiers, lazy, possessive, atomic" {
     const alloc = std.testing.allocator;
     var ov: [16]usize = undefined;
@@ -2621,7 +2549,6 @@ test "regex_engine basics, groups, quantifiers, lazy, possessive, atomic" {
         try std.testing.expectEqual(@as(usize, 2), ov[7]);
     }
 
-    // Lazy vs greedy
     {
         var re = try Compiled.compile(alloc, "a.+?b", .{}, 64, null);
         defer re.deinit(alloc);
@@ -2630,7 +2557,6 @@ test "regex_engine basics, groups, quantifiers, lazy, possessive, atomic" {
         try std.testing.expectEqual(@as(usize, 3), ov[1]);
     }
 
-    // Possessive & atomic group
     {
         var re = try Compiled.compile(alloc, "a++a", .{}, 64, null);
         defer re.deinit(alloc);
@@ -2647,7 +2573,6 @@ test "regex_engine backrefs, named groups, lookahead, variable lookbehind" {
     const alloc = std.testing.allocator;
     var ov: [16]usize = undefined;
 
-    // Named group + backref
     {
         var re = try Compiled.compile(alloc, "(?<word>\\w+)=\\k<word>", .{}, 64, null);
         defer re.deinit(alloc);
@@ -2656,7 +2581,6 @@ test "regex_engine backrefs, named groups, lookahead, variable lookbehind" {
         try std.testing.expect(!try re.match("foo=bar", 0, .full, &ov, 10000));
     }
 
-    // Variable-length lookbehind from tern/varv/md.clj!
     {
         var re = try Compiled.compile(alloc, "(?<=^|[\\s\\-('\"{])~[^~]+~(?=$|[\\s\\-.,;:!?')}\\[\"\\\\])", .{}, 64, null);
         defer re.deinit(alloc);
@@ -2669,7 +2593,6 @@ test "regex_engine backrefs, named groups, lookahead, variable lookbehind" {
         try std.testing.expect(!try re.match("a~code~b", 0, .find, &ov, 10000));
     }
 
-    // Backtick code span with backref + lookbehind + lookahead from tern/varv/md.clj!
     {
         var re = try Compiled.compile(alloc, "(?<!`)(`+)(?!`)(.+?)(?<!`)\\1(?!`)", .{}, 64, null);
         defer re.deinit(alloc);
@@ -2679,7 +2602,6 @@ test "regex_engine backrefs, named groups, lookahead, variable lookbehind" {
         try std.testing.expectEqualStrings("a`b", "see ``a`b`` end"[ov[4]..ov[5]]);
     }
 
-    // skal/errors.clj negative lookbehind + \Q...\E
     {
         var re = try Compiled.compile(alloc, "(?<![^\\s|(;&^])\\Qfoo\\E(?![^\\s|);&])", .{}, 64, null);
         defer re.deinit(alloc);
@@ -2693,7 +2615,6 @@ test "regex_engine unicode classes, nested class unions, inline flags, invalid u
     const alloc = std.testing.allocator;
     var ov: [8]usize = undefined;
 
-    // Unicode \p{L} + Vim word edge from tern/src/vim/search.zig
     {
         var re = try Compiled.compile(alloc, "(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_])caf\\x{e9}(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])", .{}, 64, null);
         defer re.deinit(alloc);
@@ -2702,7 +2623,6 @@ test "regex_engine unicode classes, nested class unions, inline flags, invalid u
         try std.testing.expectEqual(@as(usize, 8), ov[1]);
     }
 
-    // Nested class union [a-c[x-z]] and intersection [a-z&&[^bc]]
     {
         var re = try Compiled.compile(alloc, "[a-c[x-z]]+", .{}, 64, null);
         defer re.deinit(alloc);
@@ -2716,14 +2636,12 @@ test "regex_engine unicode classes, nested class unions, inline flags, invalid u
         try std.testing.expect(!try re.match("ab", 0, .full, &ov, 10000));
     }
 
-    // Inline flags (?i), (?m), (?s), (?x)
     {
         var re = try Compiled.compile(alloc, "(?ix) foo # comment\n bar", .{}, 64, null);
         defer re.deinit(alloc);
         try std.testing.expect(try re.match("FoObAr", 0, .full, &ov, 10000));
     }
 
-    // Invalid UTF-8 tolerance
     {
         var re = try Compiled.compile(alloc, "i.", .{}, 64, null);
         defer re.deinit(alloc);
@@ -2733,7 +2651,6 @@ test "regex_engine unicode classes, nested class unions, inline flags, invalid u
         try std.testing.expectEqual(@as(usize, 4), ov[1]);
     }
 
-    // Catastrophic backtracking step limit
     {
         var re = try Compiled.compile(alloc, "(a+)+b", .{}, 64, null);
         defer re.deinit(alloc);

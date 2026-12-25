@@ -1,16 +1,3 @@
-;; Benchmark budgets that snabb bench check enforces, per runtime and workload.
-;; Times are median ms and scale with the machine's load (hello on bb now
-;; over its baseline, never below 1); memory is peak RSS in MB, and :idle is
-;; the private memory of an idle process, started with its binary out of the
-;; page cache (snabb.bench/drop-cached!): warm, it read 4.0 MB for what reads
-;; 3.3 MB cold, and moved by 0.3 MB with the binary's layout alone. A runtime
-;; that is not built is skipped. Budgets for local workloads go in
-;; ~/.config/snabb/bench/budgets.edn (snabb.local).
-;;
-;; :bb is a guard on the harness and the machine: bb within 1.5x of its own
-;; baseline (bench/baseline-bb.edn, 2026-11-27). :snabb holds the targets of
-;; the current stage of the roadmap; stage 1 had no runtime, so they began
-;; as the stage 2 gate, written down so they could not drift.
 {:runtimes
  {:bb {:hello {:max-ms 14.5 :max-rss-mb 75}
        :libs {:max-ms 14.7 :max-rss-mb 75}
@@ -24,18 +11,7 @@
            :lazy {:max-ms 79}
            :maps {:max-ms 115}
            :vec {:max-ms 80}
-           ;; T261: 4 MB through byte-array streams; 2.1 s while they held
-           ;; boxed bytes in vectors, 35 ms as arrays.
            :bytes {:max-ms 120}
            :edn {:max-ms 205}
-           ;; Stage 4: requiring babashka.fs, babashka.process and cheshire.
            :libs {:max-ms 5.0 :max-rss-mb 15}
-           ;; 3.42 MB before namespace images, 3.55 after: the start-up
-           ;; code's layout, as above, not work at start, since a start with no
-           ;; bb.edn or -cp runs nothing of ns_image.zig past its first check.
-           ;; 3.67 to 3.69 before memcap, 3.77 to 3.78 after: the
-           ;; bss touches one 16 KB page more and the core image's start pages
-           ;; five more (its layout moved with file-truncate* and nio.clj),
-           ;; again layout, not work; the start does one getrlimit more. The
-           ;; design's target is 4 MB.
            :idle {:max-private-mb 3.85}}}}

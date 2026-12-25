@@ -1,11 +1,3 @@
-;; babashka.tasks and the task runner behind `bb TASK`, `bb run TASK` and
-;; `bb tasks`, as bb's babashka.impl.tasks does it: the top-level and every
-;; task's :requires in user, then :init, then each task of the target's
-;; :depends order (each once, dependencies first) def'd in user under its
-;; name, its body run with *task* bound to its map. Not here: :parallel
-;; (tasks run one after another), :enter and :leave, :extra-paths and
-;; :extra-deps, the `clojure` task (no JVM), and babashka.cli's :cmd and
-;; :exec-fn dispatch; exec parses `--key value` and `:key value` pairs only.
 (ns babashka.tasks
   (:require [babashka.process :as p]
             [clojure.string :as str]))
@@ -57,8 +49,6 @@
   [& _]
   (throw (ex-info "babashka.tasks/clojure is not supported by snabb (no JVM)" {:babashka/exit 1})))
 
-;; The bb.edn the runner read: {:tasks ... :order [the tasks map's keys]
-;; :path}. `tasks` lists them in the file's order, as bb does.
 (def ^:private config (atom nil))
 
 (defn- key-order
@@ -158,8 +148,6 @@
                (:exec-args *task*)
                (:exec-args extra)
                (parse-opts *command-line-args*))))))
-
-;; The runner, called by main.zig.
 
 (defn -config!
   "Notes the bb.edn at path for the runner. True when it has :tasks."

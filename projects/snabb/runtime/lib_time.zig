@@ -1,6 +1,3 @@
-//! The clock and time zones behind java.time (clj/time.clj): the wall
-//! clock to the microsecond, and a zone's UTC offset and abbreviation at
-//! an instant, parsed directly from TZif (v1/v2/v3) zoneinfo files in pure Zig.
 const std = @import("std");
 const sys = @import("sys");
 const value = @import("value.zig");
@@ -13,7 +10,6 @@ const arity = @import("builtins.zig").arity;
 const Value = value.Value;
 const E = err.Error;
 
-/// (time-now*): [epoch-second nano], the nano to the microsecond as Java's.
 fn timeNow(args: []Value) E!Value {
     try arity(args, 0, 0, "time-now*");
     const ns_now = sys.nanoTimestamp();
@@ -22,8 +18,6 @@ fn timeNow(args: []Value) E!Value {
     return coll.vectorFrom(&.{ try num.makeLong(sec), try num.makeLong(nano - @mod(nano, 1000)) });
 }
 
-/// The directory of the zone files: TZDIR, else the one /etc/localtime
-/// points into, else /usr/share/zoneinfo.
 fn zoneDir(buf: []u8) []const u8 {
     if (sys.getenv("TZDIR")) |d| return d;
     var link: [std.fs.max_path_bytes]u8 = undefined;
@@ -39,8 +33,6 @@ fn zoneDir(buf: []u8) []const u8 {
     } else |_| {}
     return "/usr/share/zoneinfo";
 }
-
-// ---------------------------------------------------------------- TZif parser
 
 const TzResult = struct {
     gmtoff: i64,
@@ -69,7 +61,6 @@ fn isLeapYear(y: i64) bool {
     return (@mod(y, 4) == 0 and @mod(y, 100) != 0) or @mod(y, 400) == 0;
 }
 
-/// Howard Hinnant's civil_from_days: days since 1970-01-01 -> year.
 fn yearFromEpochDays(z_in: i64) i64 {
     const z = z_in + 719468;
     const era = @divFloor(z, 146097);
@@ -82,17 +73,15 @@ fn yearFromEpochDays(z_in: i64) i64 {
     return y + @as(i64, @intFromBool(m <= 2));
 }
 
-/// Days since 1970-01-01 for YYYY-01-01.
 fn epochDaysOfYearStart(y_in: i64) i64 {
     const y = y_in - 1;
     const era = @divFloor(y, 400);
     const yoe: i64 = y - era * 400;
-    const doy: i64 = 306; // Jan 1 when m=1 is month 11 of previous civil year
+    const doy: i64 = 306;
     const doe = yoe * 365 + @divFloor(yoe, 4) - @divFloor(yoe, 100) + doy;
     return era * 146097 + doe - 719468;
 }
 
-/// Day of week (0=Sunday..6=Saturday) for days since 1970-01-01 (Thursday=4).
 fn dowFromEpochDays(days: i64) u32 {
     return @intCast(@mod(days + 4, 7));
 }
@@ -133,7 +122,6 @@ const PosixParser = struct {
         return v;
     }
 
-    /// Parses `[+|-]hh[:mm[:ss]]` in seconds.
     fn parseHms(self: *PosixParser) ?i64 {
         var sign: i64 = 1;
         if (self.i < self.s.len and (self.s[self.i] == '+' or self.s[self.i] == '-')) {
@@ -156,10 +144,10 @@ const PosixParser = struct {
 
     const Rule = struct {
         kind: enum { mwd, julian1, julian0 },
-        a: u32, // month (1..12) or day
-        b: u32 = 0, // week (1..5)
-        c: u32 = 0, // dow (0..6)
-        time_sec: i64 = 7200, // default 02:00:00
+        a: u32,
+        b: u32 = 0,
+        c: u32 = 0,
+        time_sec: i64 = 7200,
     };
 
     fn parseRule(self: *PosixParser) ?Rule {
@@ -215,7 +203,6 @@ fn ruleTransitionUtc(rule: PosixParser.Rule, year: i64, prev_utc_off: i64) i64 {
     return (ystart + day_of_year) * 86400 + rule.time_sec - prev_utc_off;
 }
 
-/// Evaluates an RFC 8536 POSIX TZ footer string (e.g. `GMT0BST,M3.5.0/1,M10.5.0`) at epoch `t`.
 fn evalPosixTz(tz: []const u8, t: i64) ?TzResult {
     var p = PosixParser{ .s = tz };
     const std_name = p.parseName() orelse return null;
@@ -238,7 +225,6 @@ fn evalPosixTz(tz: []const u8, t: i64) ?TzResult {
     p.i += 1;
     const end_rule = p.parseRule() orelse return null;
 
-    // Estimate civil year in standard time
     const year = yearFromEpochDays(@divFloor(t + std_off, 86400));
     const dst_start = ruleTransitionUtc(start_rule, year, std_off);
     const dst_end = ruleTransitionUtc(end_rule, year, dst_off);
@@ -256,7 +242,6 @@ fn lookupTzif(data: []const u8, t: i64) ?TzResult {
     var is64 = false;
 
     if (ver >= '2') {
-        // Skip v1 header + v1 body to reach v2/v3 64-bit block
         const isutcnt = readBe32(data[20..24]);
         const isstdcnt = readBe32(data[24..28]);
         const leapcnt = readBe32(data[28..32]);
@@ -303,7 +288,6 @@ fn lookupTzif(data: []const u8, t: i64) ?TzResult {
         }
     }.get;
 
-    // Extract optional POSIX TZ footer (v2+): "\n<tz>\n"
     var footer: []const u8 = "";
     if (is64 and end_off + 2 <= data.len and data[end_off] == '\n') {
         if (std.mem.indexOfScalarPos(u8, data, end_off + 1, '\n')) |nl| {
@@ -323,7 +307,6 @@ fn lookupTzif(data: []const u8, t: i64) ?TzResult {
     }.f;
 
     if (t < timeAt(data, times_off, is64, 0)) {
-        // Before first transition: first non-DST ttinfo, else 0.
         var ti: usize = 0;
         while (ti < typecnt) : (ti += 1) {
             if (data[ttinfo_off + ti * 6 + 4] == 0) return ttinfo(data, ttinfo_off, chars, ti);
@@ -338,7 +321,6 @@ fn lookupTzif(data: []const u8, t: i64) ?TzResult {
         return ttinfo(data, ttinfo_off, chars, idx);
     }
 
-    // Binary search for largest i with timeAt(i) <= t
     var lo: usize = 0;
     var hi: usize = timecnt;
     while (lo + 1 < hi) {
@@ -354,14 +336,11 @@ fn lookupTzif(data: []const u8, t: i64) ?TzResult {
     return ttinfo(data, ttinfo_off, chars, idx);
 }
 
-/// Cached last loaded zoneinfo file on this thread.
 threadlocal var last_id: [128]u8 = undefined;
 threadlocal var last_id_len: usize = 0;
 threadlocal var last_data: [65536]u8 = undefined;
 threadlocal var last_data_len: usize = 0;
 
-/// (tz-offset* "Europe/London" epoch-second): [offset-seconds abbreviation],
-/// or nil when there is no such zone.
 fn tzOffset(args: []Value) E!Value {
     try arity(args, 2, 2, "tz-offset*");
     const id = str.bytesOf(args[0]);
@@ -391,8 +370,6 @@ fn tzOffset(args: []Value) E!Value {
     return coll.vectorFrom(&.{ try num.makeLong(res.gmtoff), abbr });
 }
 
-/// (tz-default*): the system's zone id: TZ, else where /etc/localtime
-/// points, else UTC.
 fn tzDefault(args: []Value) E!Value {
     try arity(args, 0, 0, "tz-default*");
     if (sys.getenv("TZ")) |t| {
@@ -414,19 +391,16 @@ pub const entries = [_]Entry{
 };
 
 test "posix tz evaluation" {
-    // 2045-01-15 12:00:00 UTC (winter in London: GMT+0)
     const jan2045: i64 = 2368104000;
     const r1 = evalPosixTz("GMT0BST,M3.5.0/1,M10.5.0", jan2045).?;
     try std.testing.expectEqual(@as(i64, 0), r1.gmtoff);
     try std.testing.expectEqualStrings("GMT", r1.abbr);
 
-    // 2045-07-15 12:00:00 UTC (summer in London: BST+1)
     const jul2045: i64 = 2383742400;
     const r2 = evalPosixTz("GMT0BST,M3.5.0/1,M10.5.0", jul2045).?;
     try std.testing.expectEqual(@as(i64, 3600), r2.gmtoff);
     try std.testing.expectEqualStrings("BST", r2.abbr);
 
-    // Fixed half-hour offset (Asia/Kolkata: IST-5:30)
     const r3 = evalPosixTz("IST-5:30", jan2045).?;
     try std.testing.expectEqual(@as(i64, 19800), r3.gmtoff);
     try std.testing.expectEqualStrings("IST", r3.abbr);

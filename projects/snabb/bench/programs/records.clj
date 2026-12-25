@@ -1,4 +1,3 @@
-;; Protocols, records and multimethods dispatch.
 (defprotocol Area (area [s]))
 (defrecord Sq [a] Area (area [_] (* a a)))
 (defrecord Rect [a b] Area (area [_] (* a b)))

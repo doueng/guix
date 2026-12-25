@@ -1,9 +1,3 @@
-;; snabb.flat (runtime/lib_flat.zig): plain values round-trip through a
-;; file, equal, with equal hashes, keywords identical, sharing kept and
-;; the result usable as a value (assoc, conj, get). Values come from a
-;; fixed-seed generator. check.sh runs it plainly and with a 256 KB
-;; collection budget, so a mapped value that a collection breaks shows.
-;; Usage: build/snabb test/runtime/flat.clj [N]
 (def n (parse-long (or (first *command-line-args*) "300")))
 (def seed (atom 42))
 (defn rnd [k] (swap! seed #(unchecked-add (unchecked-multiply % 6364136223846793005) 1442695040888963407)) (mod (bit-and (bit-shift-right @seed 16) 0xffffffffffff) k))

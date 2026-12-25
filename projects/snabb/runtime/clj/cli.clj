@@ -1,8 +1,3 @@
-;; bb's command line, the parts written in Clojure: a bb.edn (--config, or
-;; bb.edn in the working directory) adds its :paths to the classpath, as
-;; bb's does, and -m calls a namespace's -main. main.zig parses the flags,
-;; sets babashka.file and babashka.config, and calls these only when needed,
-;; since a start that runs none stays small (bench :idle).
 (ns snabb.cli
   (:require [clojure.edn :as edn]))
 

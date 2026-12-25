@@ -6,7 +6,6 @@
   (:require [clojure.string :as str]
             [clojure.test.check.generators :as gen]))
 
-;; Argument kinds, each a generator of source text.
 (def small-int (gen/fmap str (gen/choose -20 20)))
 (def nat (gen/fmap str (gen/choose 0 12)))
 (def num (gen/one-of [small-int (gen/elements ["1.5" "-0.25" "1/3" "0" "100N" "2.0"])]))

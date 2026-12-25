@@ -1,7 +1,3 @@
-;; JLine as bb exposes it, written in Clojure: dumb terminals over streams,
-;; a line reader that reads plain lines, attributed strings and styles,
-;; JLine's colors, key maps and enums. Interactive line editing (vi and
-;; emacs keymaps, widgets, history) is stage 5's, for interactive shells.
 (ns snabb.jline
   (:require [snabb.host :refer [defhost defenum new*]]))
 
@@ -18,9 +14,6 @@
 (def ^:private Widget (iface "org.jline.reader.Widget"))
 (def ^:private Buffer (iface "org.jline.reader.Buffer"))
 
-;; ---------------------------------------------------------------- enums
-
-
 (defenum Signal "org.jline.terminal.Terminal$Signal"
   ["INT" "QUIT" "TSTP" "CONT" "INFO" "WINCH"])
 
@@ -35,10 +28,6 @@
 
 (defenum Capability "org.jline.utils.InfoCmp$Capability"
   ["auto_left_margin" "auto_right_margin" "back_color_erase" "can_change" "ceol_standout_glitch" "col_addr_glitch" "cpi_changes_res" "cr_cancels_micro_mode" "dest_tabs_magic_smso" "eat_newline_glitch" "erase_overstrike" "generic_type" "hard_copy" "hard_cursor" "has_meta_key" "has_print_wheel" "has_status_line" "hue_lightness_saturation" "insert_null_glitch" "lpi_changes_res" "memory_above" "memory_below" "move_insert_mode" "move_standout_mode" "needs_xon_xoff" "no_esc_ctlc" "no_pad_char" "non_dest_scroll_region" "non_rev_rmcup" "over_strike" "prtr_silent" "row_addr_glitch" "semi_auto_right_margin" "status_line_esc_ok" "tilde_glitch" "transparent_underline" "xon_xoff" "columns" "init_tabs" "label_height" "label_width" "lines" "lines_of_memory" "magic_cookie_glitch" "max_attributes" "max_colors" "max_pairs" "maximum_windows" "no_color_video" "num_labels" "padding_baud_rate" "virtual_terminal" "width_status_line" "bit_image_entwining" "bit_image_type" "buffer_capacity" "buttons" "dot_horz_spacing" "dot_vert_spacing" "max_micro_address" "max_micro_jump" "micro_col_size" "micro_line_size" "number_of_pins" "output_res_char" "output_res_horz_inch" "output_res_line" "output_res_vert_inch" "print_rate" "wide_char_size" "acs_chars" "back_tab" "bell" "carriage_return" "change_char_pitch" "change_line_pitch" "change_res_horz" "change_res_vert" "change_scroll_region" "char_padding" "clear_all_tabs" "clear_margins" "clear_screen" "clr_bol" "clr_eol" "clr_eos" "column_address" "command_character" "create_window" "cursor_address" "cursor_down" "cursor_home" "cursor_invisible" "cursor_left" "cursor_mem_address" "cursor_normal" "cursor_right" "cursor_to_ll" "cursor_up" "cursor_visible" "define_char" "delete_character" "delete_line" "dial_phone" "dis_status_line" "display_clock" "down_half_line" "ena_acs" "enter_alt_charset_mode" "enter_am_mode" "enter_blink_mode" "enter_bold_mode" "enter_ca_mode" "enter_delete_mode" "enter_dim_mode" "enter_doublewide_mode" "enter_draft_quality" "enter_insert_mode" "enter_italics_mode" "enter_leftward_mode" "enter_micro_mode" "enter_near_letter_quality" "enter_normal_quality" "enter_protected_mode" "enter_reverse_mode" "enter_secure_mode" "enter_shadow_mode" "enter_standout_mode" "enter_subscript_mode" "enter_superscript_mode" "enter_underline_mode" "enter_upward_mode" "enter_xon_mode" "erase_chars" "exit_alt_charset_mode" "exit_am_mode" "exit_attribute_mode" "exit_ca_mode" "exit_delete_mode" "exit_doublewide_mode" "exit_insert_mode" "exit_italics_mode" "exit_leftward_mode" "exit_micro_mode" "exit_shadow_mode" "exit_standout_mode" "exit_subscript_mode" "exit_superscript_mode" "exit_underline_mode" "exit_upward_mode" "exit_xon_mode" "fixed_pause" "flash_hook" "flash_screen" "form_feed" "from_status_line" "goto_window" "hangup" "init_1string" "init_2string" "init_3string" "init_file" "init_prog" "initialize_color" "initialize_pair" "insert_character" "insert_line" "insert_padding" "key_a1" "key_a3" "key_b2" "key_backspace" "key_beg" "key_btab" "key_c1" "key_c3" "key_cancel" "key_catab" "key_clear" "key_close" "key_command" "key_copy" "key_create" "key_ctab" "key_dc" "key_dl" "key_down" "key_eic" "key_end" "key_enter" "key_eol" "key_eos" "key_exit" "key_f0" "key_f1" "key_f10" "key_f11" "key_f12" "key_f13" "key_f14" "key_f15" "key_f16" "key_f17" "key_f18" "key_f19" "key_f2" "key_f20" "key_f21" "key_f22" "key_f23" "key_f24" "key_f25" "key_f26" "key_f27" "key_f28" "key_f29" "key_f3" "key_f30" "key_f31" "key_f32" "key_f33" "key_f34" "key_f35" "key_f36" "key_f37" "key_f38" "key_f39" "key_f4" "key_f40" "key_f41" "key_f42" "key_f43" "key_f44" "key_f45" "key_f46" "key_f47" "key_f48" "key_f49" "key_f5" "key_f50" "key_f51" "key_f52" "key_f53" "key_f54" "key_f55" "key_f56" "key_f57" "key_f58" "key_f59" "key_f6" "key_f60" "key_f61" "key_f62" "key_f63" "key_f7" "key_f8" "key_f9" "key_find" "key_help" "key_home" "key_ic" "key_il" "key_left" "key_ll" "key_mark" "key_message" "key_move" "key_next" "key_npage" "key_open" "key_options" "key_ppage" "key_previous" "key_print" "key_redo" "key_reference" "key_refresh" "key_replace" "key_restart" "key_resume" "key_right" "key_save" "key_sbeg" "key_scancel" "key_scommand" "key_scopy" "key_screate" "key_sdc" "key_sdl" "key_select" "key_send" "key_seol" "key_sexit" "key_sf" "key_sfind" "key_shelp" "key_shome" "key_sic" "key_sleft" "key_smessage" "key_smove" "key_snext" "key_soptions" "key_sprevious" "key_sprint" "key_sr" "key_sredo" "key_sreplace" "key_sright" "key_srsume" "key_ssave" "key_ssuspend" "key_stab" "key_sundo" "key_suspend" "key_undo" "key_up" "keypad_local" "keypad_xmit" "lab_f0" "lab_f1" "lab_f10" "lab_f2" "lab_f3" "lab_f4" "lab_f5" "lab_f6" "lab_f7" "lab_f8" "lab_f9" "label_format" "label_off" "label_on" "meta_off" "meta_on" "micro_column_address" "micro_down" "micro_left" "micro_right" "micro_row_address" "micro_up" "newline" "order_of_pins" "orig_colors" "orig_pair" "pad_char" "parm_dch" "parm_delete_line" "parm_down_cursor" "parm_down_micro" "parm_ich" "parm_index" "parm_insert_line" "parm_left_cursor" "parm_left_micro" "parm_right_cursor" "parm_right_micro" "parm_rindex" "parm_up_cursor" "parm_up_micro" "pkey_key" "pkey_local" "pkey_xmit" "plab_norm" "print_screen" "prtr_non" "prtr_off" "prtr_on" "pulse" "quick_dial" "remove_clock" "repeat_char" "req_for_input" "reset_1string" "reset_2string" "reset_3string" "reset_file" "restore_cursor" "row_address" "save_cursor" "scroll_forward" "scroll_reverse" "select_char_set" "set_attributes" "set_background" "set_bottom_margin" "set_bottom_margin_parm" "set_clock" "set_color_pair" "set_foreground" "set_left_margin" "set_left_margin_parm" "set_right_margin" "set_right_margin_parm" "set_tab" "set_top_margin" "set_top_margin_parm" "set_window" "start_bit_image" "start_char_set_def" "stop_bit_image" "stop_char_set_def" "subscript_characters" "superscript_characters" "tab" "these_cause_cr" "to_status_line" "tone" "underline_char" "up_half_line" "user0" "user1" "user2" "user3" "user4" "user5" "user6" "user7" "user8" "user9" "wait_tone" "xoff_character" "xon_character" "zero_motion" "alt_scancode_esc" "bit_image_carriage_return" "bit_image_newline" "bit_image_repeat" "char_set_names" "code_set_init" "color_names" "define_bit_image_region" "device_type" "display_pc_char" "end_bit_image_region" "enter_pc_charset_mode" "enter_scancode_mode" "exit_pc_charset_mode" "exit_scancode_mode" "get_mouse" "key_mouse" "mouse_info" "pc_term_options" "pkey_plab" "req_mouse_pos" "scancode_escape" "set0_des_seq" "set1_des_seq" "set2_des_seq" "set3_des_seq" "set_a_background" "set_a_foreground" "set_color_band" "set_lr_margin" "set_page_length" "set_tb_margin" "enter_horizontal_hl_mode" "enter_left_hl_mode" "enter_low_hl_mode" "enter_right_hl_mode" "enter_top_hl_mode" "enter_vertical_hl_mode" "set_a_attributes" "set_pglen_inch" "xm" "XM"])
-
-;; ---------------------------------------------------------------- Colors
-;; JLine's palettes and xterm color names (org/jline/utils/colors.txt), and
-;; its nearest-color search under the cie76 distance.
 
 (def ^:private colors-256 [0 8388608 32768 8421376 128 8388736 32896 12632256 8421504 16711680 65280 16776960 255 16711935 65535 16777215 0 95 135 175 215 255 24320 24415 24455 24495 24535 24575 34560 34655 34695 34735 34775 34815 44800 44895 44935 44975 45015 45055 55040 55135 55175 55215 55255 55295 65280 65375 65415 65455 65495 65535 6225920 6226015 6226055 6226095 6226135 6226175 6250240 6250335 6250375 6250415 6250455 6250495 6260480 6260575 6260615 6260655 6260695 6260735 6270720 6270815 6270855 6270895 6270935 6270975 6280960 6281055 6281095 6281135 6281175 6281215 6291200 6291295 6291335 6291375 6291415 6291455 8847360 8847455 8847495 8847535 8847575 8847615 8871680 8871775 8871815 8871855 8871895 8871935 8881920 8882015 8882055 8882095 8882135 8882175 8892160 8892255 8892295 8892335 8892375 8892415 8902400 8902495 8902535 8902575 8902615 8902655 8912640 8912735 8912775 8912815 8912855 8912895 11468800 11468895 11468935 11468975 11469015 11469055 11493120 11493215 11493255 11493295 11493335 11493375 11503360 11503455 11503495 11503535 11503575 11503615 11513600 11513695 11513735 11513775 11513815 11513855 11523840 11523935 11523975 11524015 11524055 11524095 11534080 11534175 11534215 11534255 11534295 11534335 14090240 14090335 14090375 14090415 14090455 14090495 14114560 14114655 14114695 14114735 14114775 14114815 14124800 14124895 14124935 14124975 14125015 14125055 14135040 14135135 14135175 14135215 14135255 14135295 14145280 14145375 14145415 14145455 14145495 14145535 14155520 14155615 14155655 14155695 14155735 14155775 16711680 16711775 16711815 16711855 16711895 16711935 16736000 16736095 16736135 16736175 16736215 16736255 16746240 16746335 16746375 16746415 16746455 16746495 16756480 16756575 16756615 16756655 16756695 16756735 16766720 16766815 16766855 16766895 16766935 16766975 16776960 16777055 16777095 16777135 16777175 16777215 526344 1184274 1842204 2500134 3158064 3815994 4473924 5131854 5789784 6447714 7105644 7763574 8421504 9079434 9737364 10395294 11053224 11711154 12369084 13027014 13684944 14342874 15000804 15658734])
 
@@ -57,7 +46,6 @@
         x (+ (* r 0.4124) (* g 0.3576) (* b 0.1805))
         y (+ (* r 0.2126) (* g 0.7152) (* b 0.0722))
         z (+ (* r 0.0193) (* g 0.1192) (* b 0.9505))
-        ;; As JLine: XYZ in 0..1 and no white point.
         fx (pivot-xyz x)
         fy (pivot-xyz y)
         fz (pivot-xyz z)]
@@ -85,8 +73,6 @@
              "roundRgbColor" (fn [r g b max] (round-rgb (+ (bit-shift-left r 16) (bit-shift-left g 8) b) max))
              "roundColor" (fn ([col max] (if (< col max) col (round-rgb (nth colors-256 col) max)))
                               ([col max _dist] (if (< col max) col (round-rgb (nth colors-256 col) max))))}})
-
-;; ---------------------------------------------------------------- styles
 
 (def ^:private sgr-attrs [[:bold 1] [:faint 2] [:italic 3] [:underline 4] [:blink 5] [:inverse 7] [:conceal 8] [:crossed-out 9]])
 
@@ -155,8 +141,6 @@
   "HIDDEN_OFF" default-style})
 
 (defn- style-map [s] (if s (snabb.impl/field* s 0) {}))
-
-;; ---------------------------------------------------------------- AttributedString
 
 (defn wcwidth*
   "Terminal columns of code point c: 0 for combining marks, 2 for wide
@@ -277,8 +261,6 @@
   (toAnsi [_] (ansi @text @styles))
   (toAnsi [_ _terminal] (ansi @text @styles))
   (toString [_] @text))
-
-;; ---------------------------------------------------------------- terminals
 
 (declare Size Attributes)
 
@@ -437,8 +419,6 @@
             (if size (size* (.getColumns size) (.getRows size)) (size* 160 50))
             (volatile! {})))))
 
-;; ---------------------------------------------------------------- line reader
-
 (defhost Candidate "org.jline.reader.Candidate" [value displ group descr suffix key complete sort]
   {:ifaces [Comparable]
    :new (fn ([v] (new* Candidate v v nil nil nil nil true 0))
@@ -530,8 +510,6 @@
             maps
             (java.util.HashMap.)))))
 
-;; ---------------------------------------------------------------- key maps
-
 (defn- key-str [k] (if (string? k) k (str k)))
 
 (defhost KeyMap "org.jline.keymap.KeyMap" [bindings extra]
@@ -582,8 +560,6 @@
                     :else (do (vreset! last buf)
                               (or (when (and (= 1 (count buf)) (>= c 32)) (.getUnicode km))
                                   (.getNomatch km)))))))))))
-
-;; ---------------------------------------------------------------- display
 
 (defhost Display "org.jline.utils.Display" [terminal fullscreen size lines]
   {:new (fn [t full] (new* Display t full (volatile! [0 0]) (volatile! [])))}

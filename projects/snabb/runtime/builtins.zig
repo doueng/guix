@@ -1,6 +1,3 @@
-//! Natives of clojure.core that are primitives or hot: arithmetic,
-//! predicates, collections. The rest of clojure.core is Clojure in
-//! core.clj. Every native checks its argument count with SCI's message.
 const std = @import("std");
 const sys = @import("sys");
 const value = @import("value.zig");
@@ -60,7 +57,6 @@ fn findEntry(name: []const u8) ?*const Entry {
 
 pub var impl_ns: *value.Namespace = undefined;
 
-/// Each table's effects (ns_image.zig): in all_tables' order.
 const policies = [_]@import("ns_image.zig").Policy{ .pure, .pure, .pure, .listed, .pure, .pure, .all, .all, .listed, .pure, .all, .all, .all, .pure, .all, .pure, .pure, .pure, .all, .all, .all, .all };
 
 pub fn init() !void {
@@ -108,8 +104,6 @@ pub fn builtinNs(name: []const u8) bool {
     return false;
 }
 
-// ---------------------------------------------------------------- numbers
-
 fn add(args: []Value) E!Value {
     if (args.len == 2) return num.arith(.add, args[0], args[1], false);
     if (args.len == 0) return Value.makeFix(0);
@@ -119,8 +113,6 @@ fn add(args: []Value) E!Value {
     return acc;
 }
 
-/// unchecked-add and friends: two longs wrap, as Java's long arithmetic
-/// does; any other number is the checked operation.
 fn unchecked(comptime op: num.Op, args: []Value, name: []const u8) E!Value {
     try arity(args, 2, 2, name);
     const a = args[0];
@@ -303,7 +295,6 @@ fn identical(args: []Value) E!Value {
     const a = args[0];
     const b = args[1];
     if (a == b) return .true;
-    // Small boxed longs are cached by the JVM (-128..127); fixnums cover them.
     return .false;
 }
 
@@ -479,8 +470,6 @@ fn intF(args: []Value) E!Value {
     if (l > std.math.maxInt(i32) or l < std.math.minInt(i32)) return err.throwf(.IllegalArgumentException, "Value out of range for int: {d}", .{l});
     return num.makeLong(l);
 }
-/// (byte x) and (short x): a Byte or Short, range-checked as Clojure's
-/// RT.byteCast; the unchecked ones truncate.
 fn byteF(args: []Value) E!Value {
     try arity(args, 1, 1, "byte");
     const l = if (args[0].isChar()) @as(i64, args[0].char()) else try num.toLong(args[0]);
@@ -581,8 +570,6 @@ pub fn shuffleSlice(items: []Value) void {
     random().shuffle(Value, items);
 }
 
-// ---------------------------------------------------------------- predicates
-
 fn pred1(args: []Value, name: []const u8) E!Value {
     try arity(args, 1, 1, name);
     return args[0];
@@ -645,8 +632,6 @@ fn rationalP(args: []Value) E!Value {
     const x = try pred1(args, "rational?");
     return Value.bool_(num.isLong(x) or x.is(.bigint) or x.is(.ratio) or x.is(.bigdec));
 }
-/// A defrecord, or a deftype or Java class written in Clojure that has the
-/// interface ID: as Clojure's map?, associative? and counted? see them.
 fn recordWith(x: Value, id: classes.Id) bool {
     if (!x.is(.record)) return false;
     const c = x.as(value.Record).class;
@@ -677,7 +662,6 @@ fn hashUnordered(args: []Value) E!Value {
     return num.makeLong(@as(i32, @bitCast(@import("hash.zig").mixCollHash(h, n))));
 }
 
-/// Util.hashCombine: seed ^ (hash + 0x9e3779b9 + (seed << 6) + (seed >> 2)).
 fn hashCombine(args: []Value) E!Value {
     try arity(args, 2, 2, "hash-combine");
     const seed: i32 = @truncate(try num.toLong(args[0]));
@@ -716,8 +700,6 @@ pub fn isColl(x: Value) bool {
     const t = x.tag() orelse return false;
     return switch (t) {
         .list, .cons, .lazy_seq, .chunked_cons, .arr_seq, .vec_seq, .str_seq, .range, .vector, .map_entry, .array_map, .shape_map, .hash_map, .sorted_map, .hash_set, .sorted_set, .iter_seq => true,
-        // A defrecord, or a deftype that is a persistent collection; not a
-        // Java class written in Clojure (clj/host.clj), such as FileTime.
         .record => recordWith(x, .IPersistentCollection),
         else => false,
     };
@@ -749,8 +731,6 @@ fn sortedP(args: []Value) E!Value {
     if (x.is(.record)) return Value.bool_(classes.isa(x.as(value.Record).class, classes.get(.Sorted)));
     return Value.bool_(x.is(.sorted_map) or x.is(.sorted_set));
 }
-/// (sorted-compare* sc a b): a and b compared as the sorted map or set sc
-/// orders its keys, for subseq and rsubseq.
 fn sortedCompare(args: []Value) E!Value {
     try arity(args, 3, 3, "sorted-compare*");
     const sc = args[0];
@@ -838,7 +818,6 @@ fn qualifiedIdentP(args: []Value) E!Value {
 fn instanceP(args: []Value) E!Value {
     try arity(args, 2, 2, "instance?");
     if (!args[0].is(.class)) {
-        // A protocol: true for the types that implement it inline.
         if (coll.isMap(args[0])) {
             if (try coll.mapFind(args[0], try ns.kw("inline"))) |a| {
                 if (!a.*.is(.atom)) return .false;
@@ -864,8 +843,6 @@ fn typeF(args: []Value) E!Value {
     }
     return rt.classOf(args[0]);
 }
-
-// ---------------------------------------------------------------- collections
 
 pub fn count(x: Value) E!u64 {
     if (x == .nil) return 0;
@@ -984,9 +961,6 @@ fn cantAssoc(c: Value) E {
     return err.throwf(.ClassCastException, "{s} cannot be cast to clojure.lang.Associative", .{try className(c)});
 }
 
-/// (update-in m ks f & args), natively: the path's maps read down with get,
-/// f called on the leaf, the results assoc'd back up, as clojure.core's
-/// recursion does; an empty path is the nil key, as there.
 fn updateInF(args: []Value) E!Value {
     try arity(args, 3, std.math.maxInt(usize), "update-in");
     // A path of up to 8 keys, nearly all of them, works in a small frame:
@@ -1004,7 +978,6 @@ fn updateInF(args: []Value) E!Value {
     return updateInLong(args, keys[0..n], s);
 }
 
-/// update-in past 8 keys: the keys read so far, then the rest of the path.
 noinline fn updateInLong(args: []Value, head: []const Value, rest: Value) E!Value {
     var keys: [limits.update_in_depth_max]Value = undefined;
     @memcpy(keys[0..head.len], head);
@@ -1018,7 +991,6 @@ noinline fn updateInLong(args: []Value, head: []const Value, rest: Value) E!Valu
     return updateInKeys(keys.len, args, keys[0..n]);
 }
 
-/// update-in over the path's keys, with room for cap maps.
 inline fn updateInKeys(comptime cap: usize, args: []Value, path: []const Value) E!Value {
     var keys: []const Value = path;
     const nil_path = [1]Value{.nil};
@@ -1101,8 +1073,6 @@ pub fn contains(c: Value, k: Value) E!bool {
             return i >= 0 and i < try count(c);
         },
         .record => {
-            // A java.util.Map or Set answers through its own method, as
-            // Clojure's contains? asks containsKey and contains.
             if (try rt.objMethod(c, "containsKey")) |m| return (try rt.callObjMethod(m, c, &.{k})).truthy();
             if (try rt.objMethod(c, "contains")) |m| return (try rt.callObjMethod(m, c, &.{k})).truthy();
             return (try rt.get(c, k, .unbound)) != .unbound;
@@ -1128,7 +1098,6 @@ fn findF(args: []Value) E!Value {
     if (c == .nil) return .nil;
     if (coll.isMap(c)) {
         if (try coll.mapFind(c, k)) |p| {
-            // The stored key, not the probe.
             const kvs_base = p;
             _ = kvs_base;
             return coll.mapEntry(k, p.*);
@@ -1173,8 +1142,6 @@ pub fn nth(c: Value, i: i64, nf: ?Value) E!Value {
             const ch = c.as(value.Chunk);
             if (i >= 0 and i < ch.count()) return ch.vals()[@intCast(i)];
         },
-        // A java.util.List written in Clojure (clj/jdk.clj): its get, as
-        // Clojure's nth on a RandomAccess list.
         .record => {
             if (try rt.objMethod(c, "subList") == null) return nthUnsupported(c);
             const size = try rt.callObjMethod((try rt.objMethod(c, "size")) orelse return nthUnsupported(c), c, &.{});
@@ -1415,8 +1382,6 @@ fn rseqF(args: []Value) E!Value {
     return seq.arrSeq(items, .nil);
 }
 
-// ---------------------------------------------------------------- records
-
 pub fn newRecord(class: Value, args: []Value) E!Value {
     const c = class.as(value.Class);
     const n = coll.vecCount(c.fields);
@@ -1460,7 +1425,6 @@ fn recordAssoc(c: Value, k: Value, x: Value) E!Value {
 fn recordDissoc(c: Value, k: Value) E!Value {
     const r = c.as(value.Record);
     if (fieldIndex(r, k) != null) {
-        // Dissoc of a field turns the record into a plain map.
         var m = coll.empty_map;
         var s = try seq.seq(c);
         while (s != .nil) {
@@ -1481,7 +1445,6 @@ fn recordDissoc(c: Value, k: Value) E!Value {
     return Value.fromObj(out);
 }
 
-/// (make-record-class* 'ns.Name [fields] record?) -> class
 fn makeRecordClass(args: []Value) E!Value {
     try arity(args, 3, 4, "make-record-class*");
     const name = if (args[0].is(.symbol)) ns.symName(args[0]) else str.bytesOf(args[0]);
@@ -1490,7 +1453,6 @@ fn makeRecordClass(args: []Value) E!Value {
     var ifs = [_]Value{ classes.val(.IRecord), classes.val(.IPersistentMap), classes.val(.Associative), classes.val(.ILookup), classes.val(.IPersistentCollection), classes.val(.Seqable), classes.val(.Counted), classes.val(.IObj), classes.val(.IMeta), classes.val(.Map), classes.val(.IHashEq) };
     var tifs = [_]Value{classes.val(.IType)};
     var ifaces = if (rec) try coll.vectorFrom(&ifs) else try coll.vectorFrom(&tifs);
-    // The interfaces the deftype or defrecord form names (IDeref, IAtom...).
     if (args.len == 4 and args[3] != .nil) {
         for (try seq.toSlice(args[3])) |i| ifaces = try coll.vecConj(ifaces, i);
     }
@@ -1507,11 +1469,6 @@ fn makeRecordClass(args: []Value) E!Value {
     return v;
 }
 
-/// (host-class* "java.io.File" super [iface ...] [field ...] {kw fn}): a
-/// Java class written in Clojure (clj/host.clj). The method map may hold
-/// :snabb/new, the constructor, which takes the call's arguments and makes
-/// the instance with host-new*, and :snabb/statics, a map of member name
-/// to value for Class/member.
 fn hostClassF(args: []Value) E!Value {
     try arity(args, 5, 5, "host-class*");
     const name_v = try str.fromBytes(str.bytesOf(args[0]));
@@ -1527,14 +1484,11 @@ fn hostClassF(args: []Value) E!Value {
     return Value.fromObj(c);
 }
 
-/// (host-new* class field ...): an instance with its fields, no constructor.
 fn hostNewF(args: []Value) E!Value {
     if (args.len < 1 or !args[0].is(.class)) return err.throwf(.IllegalArgumentException, "host-new* needs a class", .{});
     return newRecord(args[0], args[1..]);
 }
 
-/// A host class's :snabb/... entry (new, statics), or null. A built-in
-/// class (kind 0) has one once host-statics!* gives it statics.
 pub fn hostEntry(c: *value.Class, key: []const u8) E!?Value {
     if (c.kind > 1 or c.methods == .nil) return null;
     const k = try ns.keyword(try str.fromBytes("snabb"), try str.fromBytes(key));
@@ -1542,8 +1496,6 @@ pub fn hostEntry(c: *value.Class, key: []const u8) E!?Value {
     return if (f == .unbound) null else f;
 }
 
-/// (host-statics!* class {name value}): add statics to a host class after
-/// it exists, for statics that are its own instances (enum constants).
 fn hostStaticsF(args: []Value) E!Value {
     try arity(args, 2, 2, "host-statics!*");
     if (!args[0].is(.class)) return err.throwf(.IllegalArgumentException, "host-statics!* needs a class", .{});
@@ -1565,7 +1517,6 @@ fn hostStaticsF(args: []Value) E!Value {
     return args[0];
 }
 
-/// (host-methods!* class {kw fn}): merge methods into a host class.
 fn hostMethodsF(args: []Value) E!Value {
     try arity(args, 2, 2, "host-methods!*");
     if (!args[0].is(.class)) return err.throwf(.IllegalArgumentException, "host-methods!* needs a class", .{});
@@ -1585,7 +1536,6 @@ fn hostMethodsF(args: []Value) E!Value {
     return args[0];
 }
 
-/// (set-methods* class {kw fn}): the interface methods of a deftype or defrecord.
 fn setMethods(args: []Value) E!Value {
     try arity(args, 2, 2, "set-methods*");
     if (!args[0].is(.class)) return err.throwf(.IllegalArgumentException, "set-methods* needs a class", .{});
@@ -1596,8 +1546,6 @@ fn setMethods(args: []Value) E!Value {
     return args[0];
 }
 
-/// (make-reify-class* 'name [iface-class ...]): the class of one reify site.
-/// Its instances hold their method map in field 0 (kind 2).
 fn makeReifyClass(args: []Value) E!Value {
     try arity(args, 2, 2, "make-reify-class*");
     const name = if (args[0].is(.symbol)) ns.symName(args[0]) else str.bytesOf(args[0]);
@@ -1614,7 +1562,6 @@ fn makeReifyClass(args: []Value) E!Value {
     return Value.fromObj(c);
 }
 
-/// (reify* class {kw fn}): a reify instance.
 fn reifyInstance(args: []Value) E!Value {
     try arity(args, 2, 2, "reify*");
     const c = args[0].as(value.Class);
@@ -1628,7 +1575,6 @@ fn reifyInstance(args: []Value) E!Value {
     return Value.fromObj(r);
 }
 
-/// (set-field!* x i v): a deftype's mutable field i set to v, which it returns.
 fn setFieldOf(args: []Value) E!Value {
     try arity(args, 3, 3, "set-field!*");
     if (!args[0].is(.record)) return err.throwf(.IllegalArgumentException, "set-field!* of a {s}", .{try showValue(args[0])});
@@ -1640,7 +1586,6 @@ fn setFieldOf(args: []Value) E!Value {
     return args[2];
 }
 
-/// (field* x i): field i of a deftype or record instance, bypassing valAt.
 fn fieldOf(args: []Value) E!Value {
     try arity(args, 2, 2, "field*");
     if (!args[0].is(.record)) return err.throwf(.IllegalArgumentException, "field* of a {s}", .{try showValue(args[0])});
@@ -1650,14 +1595,6 @@ fn fieldOf(args: []Value) E!Value {
     return r.fields()[@intCast(i)];
 }
 
-/// (protocol-hit* proto mk x): the implementation of protocol method mk
-/// for x, when x has it as a method or protocol-cached* (core.clj) cached it
-/// for x's class under the protocol's current impls; else nil, and the
-/// protocol's Clojure path decides. Here, so a protocol call costs one
-/// native call when it hits.
-/// (multi-hit* state cache dv): the method a multimethod's lookup cached
-/// for dispatch value dv, while its state and hierarchy are the values it
-/// was cached under; else nil, and the lookup in core.clj decides.
 fn multiHit(args: []Value) E!Value {
     try arity(args, 3, 3, "multi-hit*");
     if (!args[0].is(.atom) or !args[1].is(.volatile_)) return .nil;
@@ -1697,7 +1634,6 @@ fn protocolHit(args: []Value) E!Value {
     return coll.mapGet(by_mk, try rt.classOf(args[2]), .nil);
 }
 
-/// (method* x :name): the fn of an interface or reify method of x, or nil.
 fn methodOf(args: []Value) E!Value {
     try arity(args, 2, 2, "method*");
     if (!args[1].is(.keyword)) return .nil;
@@ -1728,8 +1664,6 @@ fn recordFromMap(args: []Value) E!Value {
     return Value.fromObj(r);
 }
 
-/// (all-classes*): the built-in classes, then the host classes, for
-/// babashka.classes/all-classes.
 fn allClasses(args: []Value) E!Value {
     try arity(args, 0, 0, "all-classes*");
     var out = coll.empty_vector;
@@ -1740,7 +1674,6 @@ fn allClasses(args: []Value) E!Value {
 
 fn superClasses(args: []Value) E!Value {
     try arity(args, 1, 1, "class-supers*");
-    // The class, its superclasses, then interfaces: protocol dispatch order.
     var out = coll.empty_vector;
     var c: Value = args[0];
     var guard: u32 = 0;
@@ -1763,8 +1696,6 @@ fn superClasses(args: []Value) E!Value {
     return out;
 }
 
-// ---------------------------------------------------------------- exceptions
-
 pub fn exInfo(args: []Value) E!Value {
     try arity(args, 2, 3, "ex-info");
     const data = args[1];
@@ -1786,8 +1717,6 @@ fn exCause(args: []Value) E!Value {
     if (!args[0].is(.exception)) return .nil;
     return args[0].as(value.Exception).cause;
 }
-
-// ---------------------------------------------------------------- transients
 
 pub fn transientCount(t: Value) u64 {
     const x = t.as(value.Transient);

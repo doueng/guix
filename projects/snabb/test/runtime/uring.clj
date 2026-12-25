@@ -1,8 +1,3 @@
-;; Edge-case and stress tests for snabb's io_uring scheduler and proactive I/O
-;; (runtime/uring.zig, lib_proc.zig, lib_fiber.zig, lib_net.zig, lib_io.zig,
-;; lib_flat.zig). Run both with io_uring enabled and with FBB_NO_URING=1:
-;;   build/snabb test/runtime/uring.clj
-;;   FBB_NO_URING=1 build/snabb test/runtime/uring.clj
 (require '[babashka.process :as p]
          '[clojure.java.io :as io]
          '[clojure.string :as str]
@@ -10,8 +5,6 @@
 
 (def failures (atom 0))
 
-;; Ends a wait that would hang; how long a passing one takes is the machine's
-;; load, not a result.
 (def hang-ms 60000)
 
 (defn check [what ok? detail]
@@ -19,16 +12,12 @@
     (println "ok  " what)
     (do (swap! failures inc) (println "FAIL" what detail))))
 
-;; 1. Immediate port rebind after server-stop!: verifies unwatch-fd*/onCloseFd
-;;    flushes ASYNC_CANCEL under DEFER_TASKRUN so the kernel drops its file ref
-;;    before close(2).
 (let [rebind-ok
       (try
         (dotimes [_ 10]
           (let [srv (http/run-server (fn [_] {:status 200 :body "ok"})
                                      {:ip "127.0.0.1" :port 0 :legacy-return-value? false})
                 port (http/server-port srv)
-                ;; Arm and fire the watched listening socket at least once.
                 c (java.net.Socket. "127.0.0.1" port)]
             (let [out (.getOutputStream c)
                   in (.getInputStream c)]
@@ -38,7 +27,6 @@
                 (when-not (str/includes? resp "200 OK")
                   (throw (ex-info "unexpected response" {:resp resp})))))
             (.close c)
-            ;; Stop and IMMEDIATELY rebind the same port with zero sleep.
             @(http/server-stop! srv)
             (let [ss (java.net.ServerSocket. port 16 (java.net.InetAddress/getByName "127.0.0.1"))]
               (.close ss))))
@@ -46,11 +34,8 @@
         (catch Throwable e e))]
   (check "immediate port rebind after server-stop!" (true? rebind-ok) rebind-ok))
 
-;; 2. Small pump-feed* closes child stdin promptly even when parent polls
-;;    without parking in uringRound, and big bidirectional pipes transfer whole.
 (let [proc (p/process ["cat"] {:in "instant-eof\n" :out :string})
       deadline (+ (System/currentTimeMillis) hang-ms)]
-  ;; Busy poll .isAlive without calling Thread/sleep or waitFor first.
   (loop []
     (when (and (.isAlive ^java.lang.Process (:proc proc))
                (< (System/currentTimeMillis) deadline))
@@ -67,9 +52,6 @@
          (and (= 0 (:exit res)) (= (count big) (count (:out res))) (= big (:out res)))
          {:exit (:exit res) :len (count (:out res))}))
 
-;; 3. Proactive sock-read* timeout cancellation and lossless subsequent reads.
-;;    The writer waits for the timeout itself, not for a longer time: a process
-;;    stopped past both saw the bytes before its read could time out.
 (let [ss (java.net.ServerSocket. 0 16 (java.net.InetAddress/getByName "127.0.0.1"))
       port (.getLocalPort ss)
       timed-out-once (promise)
@@ -100,8 +82,6 @@
     (deref srv-f hang-ms :timeout)
     (finally (.close ss))))
 
-;; 4. Cancel race stress: writer sends right near the reader's timeout boundary;
-;;    every byte written must be received (zero lost bytes across timeouts).
 (let [ss (java.net.ServerSocket. 0 16 (java.net.InetAddress/getByName "127.0.0.1"))
       port (.getLocalPort ss)
       expected (apply str (for [i (range 40)] (format "%04d" i)))
@@ -136,7 +116,6 @@
     (deref srv-f hang-ms :timeout)
     (finally (.close ss))))
 
-;; 5. Closing socket from another fiber while a fiber is parked in sock-read*.
 (let [ss (java.net.ServerSocket. 0 16 (java.net.InetAddress/getByName "127.0.0.1"))
       port (.getLocalPort ss)
       hold (promise)
@@ -161,7 +140,6 @@
     (deref srv-f hang-ms :timeout)
     (finally (.close ss))))
 
-;; 6. Concurrent fibers echoing 64 KB over 16 TCP connections simultaneously.
 (defn- read-exact [^java.io.InputStream in n]
   (let [out (byte-array n)]
     (loop [off 0]
@@ -208,7 +186,6 @@
     (deref srv-f hang-ms :timeout)
     (finally (.close ss))))
 
-;; 7. BufferedReader (lib_io.pull) over a pipe with sibling fibers active.
 (let [proc (p/process ["sh" "-c" "for i in 1 2 3 4 5; do echo line-$i; done"])
       bg (future (Thread/sleep 10) :bg-done)
       lines (with-open [r (io/reader (:out proc))]

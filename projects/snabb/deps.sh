@@ -1,13 +1,10 @@
 #!/bin/sh
-# Downloads and unpacks the C sources snabb compiles in (PCRE2, SQLite and
-# zlib) where build.zig looks for them, ~/.cache/snabb/src, after checking
-# each tarball's SHA-256. Run it once before zig build -p build --release.
 set -eu
 dir="${SNABB_SRC:-$HOME/.cache/snabb/src}"
 mkdir -p "$dir"
 cd "$dir"
 
-fetch() { # name url sha256
+fetch() {
   if [ -d "$1" ]; then echo "have $1"; return; fi
   file=$(basename "$2")
   if command -v curl >/dev/null; then curl -fsSL -o "$file" "$2"; else wget -q -O "$file" "$2"; fi

@@ -1,21 +1,3 @@
-;; snabb-sim (zig build -Dsim=true): under snabb.sim a program's time and
-;; randomness come from the seed alone, and what the simulation cannot
-;; answer (a socket, a child process, a thread) throws instead of reaching
-;; the machine.
-;;
-;; Property: for random seeds and programs of clock moves, waits, wall-clock
-;; jumps, draws, hashes and forbidden calls,
-;;   - after every step each clock a program can read equals a model's;
-;;   - a forbidden call throws its :sim/... error;
-;;   - the same seed and program give the same trace, and another seed
-;;     another one;
-;;   - a forked stream's draws depend on the seed and its name, whatever else
-;;     the program does between them and whichever streams it forks.
-;;
-;;   build/snabb-sim test/runtime/sim.clj [SEED]
-;;
-;; A FAIL line has the seed and the shrunk program. With --reach, prints how
-;; many of 1000 runs' programs would miss each kind of step.
 (require '[babashka.http-client :as http]
          '[babashka.process :as p]
          '[clojure.string :as str]
@@ -28,8 +10,6 @@
 (def syscall ":sim/unmocked-syscall")
 (def thread ":sim/thread-forbidden")
 
-;; Were one let through, each fails or ends at once: nothing listens on
-;; port 1, and no such socket path exists.
 (def traps
   {:connect [syscall #(java.net.Socket. "127.0.0.1" 1)]
    :listen [syscall #(java.net.ServerSocket. 0)]
@@ -37,7 +17,6 @@
    :unix-connect [syscall #(java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of "/nonexistent/s"))]
    :unix-listen [syscall #(.bind (java.nio.channels.ServerSocketChannel/open java.net.StandardProtocolFamily/UNIX)
                                  (java.net.UnixDomainSocketAddress/of "/nonexistent/s"))]
-   ;; No pipes: a watched one never reports its end while time stands still.
    :process [syscall #(p/process {:in :inherit :out :inherit :err :inherit} "true")]
    :pty [syscall #(pty/close (pty/spawn ["true"]))]
    :thread [thread #(.start (Thread. (fn [])))]})
@@ -45,7 +24,6 @@
 (def trap-kinds (vec (sort (keys traps))))
 (def domains ["net" "disk" "é"])
 
-;; 2025-12-16T00:00:00Z, where virke.sim's wall clock starts.
 (def epoch-ms 1765843200000)
 
 (defn secure-bytes [n]
@@ -59,8 +37,6 @@
   [seed ops]
   (sim/with-sim seed
     (fn []
-      ;; Only the streams OPS draws from, so one drawn alone is also forked
-      ;; alone: its draws may not lean on which were forked before it.
       (let [rngs (into {} (comp (filter (comp #{:u64 :range} first)) (map second) (distinct)
                                 (map (fn [d] [d (sim/fork-rng d)])))
                        ops)]
@@ -130,8 +106,6 @@
 (defn problems [seed ops]
   (let [{:keys [trace bad]} (run-program seed ops)
         again (:trace (run-program seed ops))
-        ;; 64 bits or more drawn: another seed gives the same ones by
-        ;; chance once in 2^64.
         wide (filterv (fn [[op a]] (or (#{:u64 :uuid} op) (and (= op :secure) (>= a 8)))) ops)
         u64s (filterv (fn [[op]] (= op :u64)) ops)
         renamed (mapv (fn [[op d]] [op (str d "-renamed")]) u64s)

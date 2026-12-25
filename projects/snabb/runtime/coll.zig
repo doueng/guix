@@ -1,8 +1,3 @@
-//! Persistent collections, laid out as Clojure lays them out so that seq
-//! order matches bb: PersistentList, the 32-way PersistentVector,
-//! PersistentArrayMap up to 8 entries, PersistentHashMap as Clojure's HAMT
-//! walked in bit order, hash sets on hash maps, and sorted maps as sorted
-//! arrays (stage 2; a tree when a workload needs it).
 const std = @import("std");
 const value = @import("value.zig");
 const heap = @import("heap.zig");
@@ -17,7 +12,6 @@ pub var empty_map: Value = .nil;
 pub var empty_set: Value = .nil;
 pub var empty_hash_map: Value = .nil;
 pub var empty_vnode: *value.VNode = undefined;
-/// Monotonic owner token for transient map/set edits; saved in image.roots.
 pub var next_edit: u32 = 1;
 
 pub fn newEdit() u32 {
@@ -46,8 +40,6 @@ pub fn emptyMap() Value {
     return empty_map;
 }
 
-// ---------------------------------------------------------------- lists
-
 pub fn cons(x: Value, rest: Value) E!Value {
     if (rest.is(.list)) {
         const r = rest.as(value.List);
@@ -73,8 +65,6 @@ pub fn listFrom(items: []const Value) E!Value {
 pub fn listCount(v: Value) u64 {
     return v.as(value.List).count;
 }
-
-// ---------------------------------------------------------------- vectors
 
 fn vnode(len: u32) E!*value.VNode {
     const n = try heap.alloc(value.VNode, @as(usize, len) * 8);
@@ -109,7 +99,6 @@ pub fn vecCount(v: Value) u32 {
     return v.as(value.Vector).count;
 }
 
-/// The leaf array holding index i, and the offset of i in it.
 pub fn vecLeaf(vec: *value.Vector, i: u32) []Value {
     std.debug.assert(i < vec.count);
     if (i >= tailoff(vec.count)) return vec.tail.slots();
@@ -194,7 +183,6 @@ fn doAssoc(level: u32, node: *value.VNode, i: u32, x: Value) E!*value.VNode {
     return r;
 }
 
-/// assoc at i < count, or conj at i == count; the caller checks bounds.
 pub fn vecAssoc(v: Value, i: u32, x: Value) E!Value {
     if (v.is(.map_entry)) {
         const e = v.as(value.MapEntry);
@@ -255,11 +243,6 @@ fn withMetaVec(v: Value, meta: Value) E!Value {
     return newVector(vec.count, vec.shift, vec.root, vec.tail, meta);
 }
 
-/// A growable list of values for a native that gathers them while it
-/// allocates. It lives in the collected heap, where the conservative
-/// collector scans it: a page_allocator list is no root, so a collection
-/// in mid-gather freed what it already held (f117: snabb.facts/range of
-/// 490k datoms past the 128 MB budget).
 pub const ValueList = struct {
     p: [*]Value = undefined,
     len: usize = 0,
@@ -292,7 +275,6 @@ pub const ValueList = struct {
     }
 };
 
-/// A vector of items, built leaf by leaf without intermediate vectors.
 pub fn vectorFrom(items: []const Value) E!Value {
     if (items.len == 0) return empty_vector;
     if (items.len <= 32) {
@@ -300,10 +282,6 @@ pub fn vectorFrom(items: []const Value) E!Value {
         @memcpy(t.slots(), items);
         return newVector(@intCast(items.len), 5, empty_vnode, t, .nil);
     }
-    // Full leaves of 32 into the trie, the rest in the tail, then each
-    // level's nodes grouped 32 to a parent until one root holds them: the
-    // shape conj builds one element at a time (left-packed, the root at the
-    // lowest shift that fits), in one pass instead of a tail copy per item.
     const count: u32 = @intCast(items.len);
     const off = tailoff(count);
     const tail = try vnode(count - off);
@@ -343,8 +321,6 @@ pub fn mapEntry(k: Value, v: Value) E!Value {
     e.val = v;
     return Value.fromObj(e);
 }
-
-// ---------------------------------------------------------------- shape maps
 
 pub fn makeShape(keys: []const Value) E!*value.Shape {
     std.debug.assert(keys.len > 0 and keys.len <= array_map_entries_max);
@@ -444,8 +420,6 @@ fn shapeDissoc(v: Value, k: Value) E!Value {
     return Value.fromObj(r);
 }
 
-// ---------------------------------------------------------------- array maps
-
 pub const array_map_entries_max = 8;
 
 pub fn arrayMap(kvs: []const Value, meta: Value) E!Value {
@@ -471,8 +445,6 @@ fn amIndex(m: *value.ArrayMap, k: Value) E!?usize {
     return null;
 }
 
-/// An array map of any size, in insertion order (array-map's contract);
-/// later duplicate keys overwrite the earlier value in place.
 pub fn arrayMapFromKvs(kvs: []const Value) E!Value {
     const m = try heap.alloc(value.ArrayMap, kvs.len * 8);
     m.len = @intCast(kvs.len);
@@ -532,8 +504,6 @@ fn amDissoc(v: Value, k: Value) E!Value {
     return Value.fromObj(r);
 }
 
-// ---------------------------------------------------------------- hash maps
-
 inline fn mask(h: u32, shift: u32) u5 {
     return @intCast((h >> @intCast(shift)) & 31);
 }
@@ -569,7 +539,6 @@ fn createNode(shift: u32, k1: Value, v1: Value, h2: u32, k2: Value, v2: Value) E
     return nodeAssoc(a, shift, h2, k2, v2, &added);
 }
 
-/// The node for one entry one level down, as an array node's child.
 fn single(shift: u32, h: u32, k: Value, x: Value) E!Value {
     var added = false;
     return nodeAssoc(Value.fromObj(try hnode(0, 0)), shift, h, k, x, &added);
@@ -601,8 +570,6 @@ fn anodeAssoc(nv: Value, shift: u32, h: u32, k: Value, x: Value, added: *bool) E
     return Value.fromObj(r);
 }
 
-/// A bitmap node of 16 entries taking a 17th: every entry one level down,
-/// in an array node, as Clojure's BitmapIndexedNode.assoc does.
 fn toArrayNode(node: *value.HNode, shift: u32, h: u32, k: Value, x: Value) E!Value {
     std.debug.assert(@popCount(node.bitmap) >= 16);
     const r = try heap.alloc(value.ANode, 0);
@@ -696,7 +663,6 @@ fn cnodeAssoc(nv: Value, shift: u32, h: u32, k: Value, x: Value, added: *bool) E
     return nodeAssoc(Value.fromObj(wrap), shift, h, k, x, added);
 }
 
-/// The slot index of k's value in a leaf node, as node and index.
 const Found = struct { slots: []Value, i: usize };
 
 fn nodeFind(root: Value, h: u32, k: Value) E!?Found {
@@ -733,7 +699,6 @@ fn nodeFind(root: Value, h: u32, k: Value) E!?Found {
     }
 }
 
-/// The node without k, or nil when it is left empty.
 fn nodeDissoc(nv: Value, shift: u32, h: u32, k: Value) E!Value {
     if (nv.is(.cnode)) {
         const node = nv.as(value.CNode);
@@ -790,8 +755,6 @@ fn anodeDissoc(nv: Value, shift: u32, h: u32, k: Value) E!Value {
     return Value.fromObj(r);
 }
 
-/// An array node down to 8 children without the one at gone: a bitmap
-/// node holding the rest as children, as Clojure's ArrayNode.pack does.
 fn pack(node: *value.ANode, gone: usize) E!Value {
     var bitmap: u32 = 0;
     for (node.nodes, 0..) |c, b| {
@@ -859,8 +822,6 @@ fn hmFind(m: *value.HashMap, k: Value) E!?*Value {
     return &f.slots[f.i];
 }
 
-/// Visit every entry in Clojure's seq order: the nil key first, then the
-/// trie depth first in bit order.
 pub fn hmEach(v: Value, ctx: anytype, comptime f: fn (@TypeOf(ctx), Value, Value) E!void) E!void {
     const m = v.as(value.HashMap);
     if (m.has_nil) try f(ctx, .nil, m.nil_val);
@@ -885,8 +846,6 @@ fn nodeEach(nv: Value, ctx: anytype, comptime f: fn (@TypeOf(ctx), Value, Value)
         }
     }
 }
-
-// ---------------------------------------------------------------- transient map/set edits
 
 fn hnodeEdit(bitmap: u32, len: u32, edit: u32) E!*value.HNode {
     if (edit == 0) return hnode(bitmap, len);
@@ -1330,7 +1289,6 @@ pub fn mapDissocEdit(v: Value, k: Value, edit: u32) E!Value {
     }
 }
 
-/// Clear transient edit metadata on the root collection header when persistent! seals it.
 pub fn sealEdit(v: Value) void {
     if (!v.isObj()) return;
     switch (v.obj().tag) {
@@ -1378,8 +1336,6 @@ pub fn setDisjEdit(v: Value, x: Value, edit: u32) E!Value {
     return Value.fromObj(ns_);
 }
 
-// ---------------------------------------------------------------- maps, generic
-
 pub fn isMap(v: Value) bool {
     const t = v.tag() orelse return false;
     return t == .array_map or t == .shape_map or t == .hash_map or t == .sorted_map;
@@ -1395,7 +1351,6 @@ pub fn mapCount(v: Value) u64 {
     };
 }
 
-/// The value slot for k in map v, or null.
 pub fn mapFind(v: Value, k: Value) E!?*Value {
     switch (v.obj().tag) {
         .array_map => {
@@ -1474,7 +1429,6 @@ pub fn withMetaMap(v: Value, meta: Value) E!Value {
     }
 }
 
-/// Entries of a map as key,val slots in seq order, into a new array.
 pub fn mapKvs(v: Value) E![]Value {
     switch (v.obj().tag) {
         .array_map => return v.as(value.ArrayMap).kvs(),
@@ -1513,8 +1467,6 @@ const Fill = struct {
     }
 };
 
-/// A map from key,val slots, as {} and hash-map build them: an array map
-/// up to 8 entries unless hash is set. Later duplicates win.
 pub fn mapFromKvs(kvs: []const Value, hash: bool) E!Value {
     const edit = newEdit();
     var m = if (hash) empty_hash_map else empty_map;
@@ -1523,8 +1475,6 @@ pub fn mapFromKvs(kvs: []const Value, hash: bool) E!Value {
     sealEdit(m);
     return m;
 }
-
-// ---------------------------------------------------------------- sets
 
 pub fn setFromMap(map: Value, meta: Value) E!Value {
     const s = try heap.alloc(value.HashSet, 0);
@@ -1553,8 +1503,6 @@ pub fn setFrom(items: []const Value) E!Value {
     sealEdit(s);
     return s;
 }
-
-// ---------------------------------------------------------------- sorted maps
 
 fn newSorted(len: u32, cmp: Value, meta: Value) E!*value.SortedMap {
     const m = try heap.alloc(value.SortedMap, @as(usize, len) * 8);

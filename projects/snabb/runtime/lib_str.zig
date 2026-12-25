@@ -1,7 +1,3 @@
-//! Strings and printing: str, subs, format, the print family over *out*,
-//! clojure.string, and String and StringBuilder methods. Output to stdout
-//! goes through one buffer flushed when full, on flush and at exit
-//! (docs/style.md: the printer writes into one buffer and flushes once).
 const std = @import("std");
 const sys = @import("sys");
 const value = @import("value.zig");
@@ -24,16 +20,9 @@ const className = builtins.className;
 const Entry = builtins.Entry;
 const B = str.Builder;
 
-// ---------------------------------------------------------------- output
-
-/// bb's *out* over stdout holds 8 KB, written out when full, by flush, by
-/// println and prn under *flush-on-newline*, and at exit.
 var out_buf: [8192]u8 = undefined;
 var out_len: usize = 0;
 
-/// Writes buffered stdout up to its last newline, keeping the rest: what
-/// bb would have flushed already, since its println flushes and print does
-/// not. Before a child that shares stdout starts (lib_proc.zig).
 pub fn flushStdoutLines() void {
     const nl = std.mem.lastIndexOfScalar(u8, out_buf[0..out_len], '\n') orelse return;
     const keep = out_len - (nl + 1);
@@ -74,10 +63,6 @@ fn writeFd(fd: i32, b: []const u8) void {
     _ = sys.write(fd, b) catch {};
 }
 
-/// A writer value: a StringBuilder whose aux is 1 for stdout, 2 for
-/// stderr, 0 for an in-memory writer (with-out-str, StringWriter), and a
-/// file's descriptor (3 and up) for a file writer (io/writer), unbuffered;
-/// closed_writer once closed.
 pub fn makeWriter(fd: u16) E!Value {
     const sb = try heap.alloc(value.StringBuilder, 0);
     sb.buf = null;
@@ -91,7 +76,6 @@ pub const closed_writer: u16 = 0xffff;
 
 pub fn writeTo(w: Value, b: []const u8) E!void {
     if (w.is(.record)) {
-        // A proxy or reify of java.io.Writer (clojure.pprint's writers).
         if (try rt.objMethod(w, "write")) |f| {
             _ = try rt.callObjMethod(f, w, &.{try str.fromBytes(b)});
             return;
@@ -121,7 +105,6 @@ fn out() E!Value {
 }
 
 fn sbAppend(sb: *value.StringBuilder, b: []const u8) E!void {
-    // A fresh builder has no buffer yet: appending nothing leaves it so.
     if (b.len == 0) return;
     if (sb.len >= 3) if (str.joinSurrogates(sb.buf.?[0..sb.len], b)) |pair| {
         sb.len -= 3;
@@ -152,8 +135,6 @@ fn sbString(v: Value) []const u8 {
     return if (sb.buf) |p| p[0..sb.len] else &[_]u8{};
 }
 
-// ---------------------------------------------------------------- print family
-
 fn printArgs(b: *B, args: []Value, readably: bool) E!void {
     for (args, 0..) |x, i| {
         if (i > 0) try b.byte(' ');
@@ -172,8 +153,6 @@ fn emit(args: []Value, readably: bool, newline: bool) E!Value {
 fn printF(args: []Value) E!Value {
     return emit(args, false, false);
 }
-/// println and prn flush *out* when *flush-on-newline* is true, as
-/// Clojure's prn does; print, pr and newline leave it buffered.
 fn printlnF(args: []Value) E!Value {
     _ = try emit(args, false, true);
     return flushOnNewline();
@@ -229,7 +208,6 @@ fn writeOut(args: []Value) E!Value {
     try writeTo(args[0], b.slice());
     return .nil;
 }
-/// (print-default* x w): print-method's default, pr of x onto writer w.
 fn printDefault(args: []Value) E!Value {
     try arity(args, 2, 2, "print-default*");
     var b = B{};
@@ -238,8 +216,6 @@ fn printDefault(args: []Value) E!Value {
     return .nil;
 }
 
-/// (set-print-hook* f-or-nil classes): printer.print_hook, asked for every
-/// value, or only for records of CLASSES (a vector) when that is not nil.
 fn setPrintHook(args: []Value) E!Value {
     try arity(args, 2, 2, "set-print-hook*");
     printer.print_hook = args[0];
@@ -255,8 +231,6 @@ fn newWriter(args: []Value) E!Value {
     _ = args;
     return makeWriter(0);
 }
-
-// ---------------------------------------------------------------- str and friends
 
 fn strF(args: []Value) E!Value {
     if (args.len == 1 and args[0].is(.string)) return args[0];
@@ -335,11 +309,6 @@ fn gensymF(args: []Value) E!Value {
     return ns.sym(s);
 }
 
-// ---------------------------------------------------------------- format
-
-/// java.util.Formatter for the conversions scripts use: s d f x o c b e n
-/// and %%, with an argument index (%2$s, which leaves the ordinary index
-/// where it was, as Java's does), flags - 0 + , and width and precision.
 pub fn format(b: *B, fmt: []const u8, args: []Value) E!void {
     var i: usize = 0;
     var argi: usize = 0;
@@ -400,7 +369,6 @@ pub fn format(b: *B, fmt: []const u8, args: []Value) E!void {
         const a = args[ai];
         if (explicit == null) argi += 1;
         var tmp = B{};
-        // A BigInteger past 127 bits (clj/jdk.clj): its toString(radix).
         const wide = switch (conv) {
             'x', 'X', 'o', 'd' => std.mem.eql(u8, try className(a), "java.math.BigInteger$Wide"),
             else => false,
@@ -439,7 +407,6 @@ pub fn format(b: *B, fmt: []const u8, args: []Value) E!void {
                 } else try tmp.print("{d}", .{v});
             },
             'x', 'X', 'o' => if (a.is(.bigint)) {
-                // A BigInteger is signed in any radix, as Java's.
                 const v = a.as(value.BigInt).get();
                 if (v < 0) try tmp.byte('-') else if (plus) try tmp.byte('+');
                 const u: u128 = @abs(v);
@@ -449,8 +416,6 @@ pub fn format(b: *B, fmt: []const u8, args: []Value) E!void {
                     else => try tmp.print("{o}", .{u}),
                 }
             } else {
-                // A negative Byte or Short is its two's complement at its
-                // own width, as Java's Formatter writes it.
                 const v: u64 = @bitCast(try num.toLong(a));
                 const u = switch (num.widthOf(a)) {
                     .byte => v & 0xff,
@@ -505,12 +470,10 @@ pub fn format(b: *B, fmt: []const u8, args: []Value) E!void {
     }
 }
 
-/// %.Nf with Java's HALF_UP rounding of the decimal expansion.
 fn fixed(b: *B, d: f64, prec: usize, comma: bool) E!void {
     if (std.math.isNan(d)) return b.append("NaN");
     if (std.math.isInf(d)) return b.append(if (d > 0) "Infinity" else "-Infinity");
     var buf: [512]u8 = undefined;
-    // Java's Formatter rounds the exact decimal value half-up.
     const s = std.fmt.bufPrint(&buf, "{d:.[1]}", .{ d, prec }) catch return b.append("?");
     if (!comma) return b.append(s);
     var start: usize = 0;
@@ -553,8 +516,6 @@ fn printfF(args: []Value) E!Value {
     try writeTo(try out(), str.bytesOf(s));
     return .nil;
 }
-
-// ---------------------------------------------------------------- clojure.string
 
 fn strArg(v: Value, name: []const u8) E![]const u8 {
     _ = name;
@@ -656,7 +617,6 @@ fn lastIndexOf(args: []Value) E!Value {
         const n = str.encodeChar(args[1].char(), &cb);
         break :blk str.bytesOf(try str.fromBytes(cb[0..n]));
     } else try strArg(args[1], "");
-    // A match starts at or before from, as Java's lastIndexOf(s, from).
     var end = s.len;
     if (args.len == 3) {
         const f = try num.toLong(args[2]);
@@ -710,7 +670,6 @@ fn splitLines(args: []Value) E!Value {
         const l = if (line.len > 0 and line[line.len - 1] == '\r') line[0 .. line.len - 1] else line;
         try parts.push(try str.fromBytes(l));
     }
-    // Java's split drops trailing empty strings.
     var n = parts.len;
     while (n > 0 and parts.items[n - 1].as(value.Str).len == 0) n -= 1;
     return coll.vectorFrom(parts.items[0..n]);
@@ -726,8 +685,6 @@ fn escapeF(args: []Value) E!Value {
     }
     return b.toValue();
 }
-/// clojure.string/replace and replace-first with a string or char match;
-/// regex matches go through regex.zig.
 fn replaceImpl(args: []Value, first_only: bool) E!Value {
     try arity(args, 3, 3, "replace");
     const s = try strArg(args[0], "replace");
@@ -760,9 +717,6 @@ fn splitStr(args: []Value) E!Value {
     return err.throwf(.ClassCastException, "split needs a regex", .{});
 }
 
-// ---------------------------------------------------------------- String methods
-
-/// A charset named by a string or a java.nio.charset.Charset (clj/jdk.clj).
 pub const Charset = enum { utf8, latin1, ascii, utf16, utf16be, utf16le };
 
 pub fn charsetOf(v: Value) E!Charset {
@@ -783,8 +737,6 @@ pub fn charsetOf(v: Value) E!Charset {
     return err.throwf(.UnsupportedEncodingException, "{s}", .{name});
 }
 
-/// The bytes of s in charset cs, as a byte array; an unmappable code
-/// point becomes '?', as in Java.
 pub fn encode(s: []const u8, cs: Charset) E!Value {
     var b = B{};
     if (cs == .utf16 or cs == .utf16be or cs == .utf16le) {
@@ -822,7 +774,6 @@ pub fn encode(s: []const u8, cs: Charset) E!Value {
     return byteArray(b.slice());
 }
 
-/// A byte[] of bytes.
 pub fn byteArray(bytes: []const u8) E!Value {
     const a = try heap.alloc(value.Array, bytes.len);
     a.kind = 2;
@@ -831,7 +782,6 @@ pub fn byteArray(bytes: []const u8) E!Value {
     return Value.fromObj(a);
 }
 
-/// The bytes of a byte[] or the UTF-8 of a string.
 pub fn bytesArg(v: Value) E![]const u8 {
     if (v.is(.string)) return str.bytesOf(v);
     if (!v.is(.array)) return err.throwf(.ClassCastException, "{s} cannot be cast to [B", .{try builtins.showValue(v)});
@@ -843,7 +793,6 @@ pub fn bytesArg(v: Value) E![]const u8 {
     return buf[0..a.len];
 }
 
-/// (base64-encode* bytes url? pad?): java.util.Base64's encoders.
 fn base64Encode(args: []Value) E!Value {
     try arity(args, 3, 3, "base64-encode*");
     const src = try bytesArg(args[0]);
@@ -855,9 +804,6 @@ fn base64Encode(args: []Value) E!Value {
     return str.fromBytes(enc.encode(buf[0..n], src));
 }
 
-/// (base64-decode* bytes-or-string url? mime?): java.util.Base64's
-/// decoders; padding is optional, and MIME skips characters outside the
-/// alphabet.
 fn base64Decode(args: []Value) E!Value {
     try arity(args, 3, 3, "base64-decode*");
     const raw = try bytesArg(args[0]);
@@ -887,8 +833,6 @@ fn base64Decode(args: []Value) E!Value {
     return byteArray(buf[0..n]);
 }
 
-/// Bytes in charset cs as a string; a malformed byte becomes U+FFFD.
-/// A UTF-8 sequence's code point, or a WTF-8 surrogate's; null if malformed.
 fn wtf8Decode(s: []const u8) ?u21 {
     if (std.unicode.utf8Decode(s)) |cp| return cp else |_| {}
     if (s.len == 3 and s[0] == 0xED) return (@as(u21, s[0] & 0x0F) << 12) | (@as(u21, s[1] & 0x3F) << 6) | (s[2] & 0x3F);
@@ -899,7 +843,6 @@ fn decodeUtf16(bytes: []const u8, cs: Charset) E!Value {
     var b = B{};
     var le = cs == .utf16le;
     var i: usize = 0;
-    // UTF-16 reads a byte-order mark, big-endian without one.
     if (cs == .utf16 and bytes.len >= 2) {
         if (bytes[0] == 0xFE and bytes[1] == 0xFF) i = 2 else if (bytes[0] == 0xFF and bytes[1] == 0xFE) {
             le = true;
@@ -999,8 +942,6 @@ pub fn stringMethod(target: Value, method: []const u8, args: []Value) E!?Value {
             try writeTo(target, "\n");
             return .nil;
         }
-        // write(s, off, len) and append(char[], off, len) take a count;
-        // append(CharSequence, start, end) takes an end.
         if ((is(method, "write") or is(method, "append")) and args.len == 3) {
             const chars = args[0].is(.array);
             const text = if (args[0].is(.string)) args[0] else if (chars) try @import("interop.zig").newString(@constCast(&[_]Value{args[0]})) else try builtins.callNative("str", &.{args[0]});
@@ -1035,7 +976,6 @@ pub fn stringMethod(target: Value, method: []const u8, args: []Value) E!?Value {
             try sbAppend(sb, str.bytesOf(r));
             return target;
         }
-        // CharSequence's reads and StringBuilder's own, on its text
         const reads = [_][]const u8{ "charAt", "substring", "subSequence", "indexOf", "lastIndexOf", "isEmpty", "codePointAt", "getChars", "chars" };
         for (reads) |r| if (is(method, r)) return stringMethod(try str.fromBytes(sbString(target)), method, args);
         return null;
@@ -1059,7 +999,6 @@ pub fn stringMethod(target: Value, method: []const u8, args: []Value) E!?Value {
     if (is(method, "trim") or is(method, "strip")) return try str.fromBytes(std.mem.trim(u8, s, " \t\n\r\x0b\x0c"));
     if (is(method, "startsWith") and args.len == 1) return Value.bool_(std.mem.startsWith(u8, s, try strArg(args[0], "")));
     if (is(method, "startsWith") and args.len == 2) {
-        // startsWith(prefix, toffset): toffset in UTF-16 units; false outside.
         const off = try num.toLong(args[1]);
         if (off < 0 or off > sv.units) return .false;
         return Value.bool_(std.mem.startsWith(u8, s[str.byteOffset(sv, @intCast(off))..], try strArg(args[0], "")));
@@ -1067,7 +1006,6 @@ pub fn stringMethod(target: Value, method: []const u8, args: []Value) E!?Value {
     if (is(method, "endsWith") and args.len == 1) return Value.bool_(std.mem.endsWith(u8, s, try strArg(args[0], "")));
     if (is(method, "contains") and args.len == 1) return Value.bool_(@import("simd.zig").find(s, 0, try strArg(args[0], "")) != null);
     if (is(method, "indexOf")) {
-        // Java's indexOf(int ch) takes a character's code.
         const needle = if (num.isLong(args[0])) Value.makeChar(@intCast(num.longOf(args[0]))) else args[0];
         var a = [_]Value{ target, needle, if (args.len > 1) args[1] else Value.makeFix(0) };
         const r = try indexOf(a[0..]);
@@ -1103,7 +1041,6 @@ pub fn stringMethod(target: Value, method: []const u8, args: []Value) E!?Value {
         return Value.fromObj(a);
     }
     if (is(method, "getChars") and args.len == 4) {
-        // getChars(srcBegin, srcEnd, char[] dst, dstBegin), in UTF-16 units.
         const from = try num.toLong(args[0]);
         const to = try num.toLong(args[1]);
         const at = try num.toLong(args[3]);

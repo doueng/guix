@@ -1,15 +1,3 @@
-;; sci.core for snabb: SCI's API over snabb's own evaluator, for code
-;; that runs untrusted Clojure the way an agent's sandboxed evaluator
-;; does. bb bundles the real SCI; snabb does not run SCI's
-;; source. Instead each context's namespaces resolve only an allowlist
-;; (SCI's default clojure.core, less anything that reaches host
-;; namespaces, vars, files, streams or interop) and the context's own
-;; vars, and a check refuses what the reader produced that would reach
-;; past it. Divergences from SCI, all stricter: no interop at all (SCI
-;; allows instance methods), no deftype, defrecord, reify, protocols or
-;; ns forms, and read-string never evaluates #=. A context's vars live in
-;; host namespaces named sci.c<n>.<name>; their vars print as SCI's do,
-;; #'<name>/x (printer.zig, sciName).
 (ns sci.core
   (:refer-clojure :exclude [eval load-string read-string in-ns require resolve defmacro]))
 
@@ -73,15 +61,10 @@
    'clojure.walk '#{keywordize-keys macroexpand-all postwalk postwalk-replace prewalk
                     prewalk-replace stringify-keys walk}})
 
-;; set! on a field or a var's binding, monitors and the type forms; new is
-;; refused but for exceptions (check).
 (def ^:private refused-specials '#{. new set! monitor-enter monitor-exit import* deftype* reify*})
-
-;; ---------------------------------------------------------------- contexts
 
 (def ^:private ctx-count (atom 0))
 
-;; host namespace name -> context, for the shim's fns referred into them
 (def ^:private by-ns (atom {}))
 
 (defn- host-name [ctx sci-name] (symbol (str "sci.c" (:id ctx) "." sci-name)))
@@ -111,8 +94,6 @@
           (swap! (:nss ctx) conj h)
           (swap! by-ns assoc h ctx)
           (refer-all! n)
-          ;; An alias never shadows clojure.core or an allowlisted library:
-          ;; macro expansions name those in full.
           (doseq [o others :let [oname (symbol (subs (str (ns-name o)) (count (str "sci.c" (:id ctx) "."))))]]
             (when-not (host-lib? oname) (add-alias! n oname o))
             (when-not (host-lib? sci-name) (add-alias! o sci-name n)))
@@ -132,8 +113,6 @@
             [s v] m]
       (intern n (with-meta s (meta v)) v))
     ctx))
-
-;; ---------------------------------------------------------------- the check
 
 (defn- refuse [msg] (throw (ex-info msg {:type :sci/error})))
 
@@ -172,15 +151,12 @@
     (symbol? form) (check-symbol ctx form)
     (seq? form) (let [h (first form)]
                   (cond (= 'quote h) nil
-                        ;; (new Exception ...) as (Exception. ...)
                         (and (= 'new h) (symbol? (second form)) (throwable-class (name (second form))))
                         (run! #(check ctx %) (nnext form))
                         :else (run! #(check ctx %) form)))
     (map? form) (run! (fn [[k v]] (check ctx k) (check ctx v)) form)
     (coll? form) (run! #(check ctx %) form))
   form)
-
-;; ---------------------------------------------------------------- evaluation
 
 (defn- unprefix
   "FORM with CTX's host namespace prefix taken off keywords and symbols the
@@ -232,9 +208,6 @@
 
 (defn eval-form "Evaluate FORM in CTX's user namespace." [ctx form]
   (binding [*ns* (ensure-ns! ctx 'user)] (eval-in ctx form)))
-
-;; ---------------------------------------------------------------- inside a context
-;; What the sandbox gets in place of clojure.core's own.
 
 (defn- sb-eval [form] (eval-in (-current-ctx) form))
 

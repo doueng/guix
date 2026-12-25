@@ -1,8 +1,3 @@
-;; snabb.pty against sh and a few small programs (runtime/clj/pty.clj,
-;; lib_proc.zig's pty-spawn*, pty-read* and pty-resize*). Run with and
-;; without io_uring:
-;;   build/snabb test/runtime/pty.clj
-;;   FBB_NO_URING=1 build/snabb test/runtime/pty.clj
 (require '[snabb.pty :as pty]
          '[clojure.string :as str])
 
@@ -13,7 +8,6 @@
     (println "ok  " what)
     (do (swap! failures inc) (println "FAIL" what (pr-str detail)))))
 
-;; Ends a wait that would hang; load decides how long a passing one takes.
 (def hang-ms 60000)
 
 (defn read-until

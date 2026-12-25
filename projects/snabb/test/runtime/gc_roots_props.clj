@@ -1,28 +1,3 @@
-;; Values a native holds while it allocates survive a collection at every
-;; allocation. A native that gathered values in page_allocator
-;; memory, which the conservative collector never scans, lost them to a
-;; collection mid-gather: snabb.facts' result lists and lib_flat's
-;; cloneToHeap, which decodes snabb.facts' EDN values onto the heap.
-;; runtime/raw.zig now refuses such allocations at compile time; this
-;; property is the run-time side of the same promise.
-;;
-;; Property: for each case, a child snabb built with -Dgc-stress (it
-;; collects at every allocation) computes snabb.facts reads, snabb.flat
-;; and gzip round trips and core collection operations on generated
-;; values. The parent, collecting normally, checks them against what was
-;; written (facts: the [e a v] multiset; flat, zip: the input) and
-;; against its own answers (collections). Each case draws which of the
-;; four areas it exercises and how large its collections are (sizes from
-;; a menu at the growth points: ValueList 16, array map 8, vector tail
-;; 32). Zip inputs stay at 2 KB or less: gzip allocates about four times
-;; per byte, so a 32 KB input took minutes at every allocation, and
-;; lib_zip holds bytes, not Values. The child is gc_roots_child.clj.
-;;
-;;   build/snabb test/runtime/gc_roots_props.clj STRESS_SNABB [FACTD|-] [SEED] [CASES]
-;;
-;; A FAIL line names the seed and the case; the same SEED replays the run.
-;; Without SEED it is fixed, so one commit gives one answer; `snabb soak`
-;; draws new ones.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]
@@ -32,7 +7,6 @@
 (def child-file (str (fs/parent *file*) "/gc_roots_child.clj"))
 (load-file child-file)
 
-
 (defn rint [^java.util.Random r n] (.nextInt r (int n)))
 (defn pick [r xs] (nth xs (rint r (count xs))))
 (defn weighted [r pairs]
@@ -40,7 +14,6 @@
     (loop [x (rint r total) [[w v] & more] pairs]
       (if (< x w) v (recur (- x w) more)))))
 
-;; Collection sizes: each side of the growth points the natives cross.
 (def size-menu [0 1 2 7 8 9 15 16 17 31 32 33 64 65])
 
 (defn gen-size [r policy]
@@ -56,7 +29,6 @@
     0 nil
     1 (zero? (rint r 2))
     2 (- (rint r 2000) 1000)
-    ;; Past the fixnum range: a boxed long, its own heap object.
     3 (+ (bit-shift-left 1 61) (rint r 1000))
     4 (+ 0.5 (rint r 1000))
     5 (str "s" (rint r 100) (when (zero? (rint r 3)) "é☃"))
@@ -95,20 +67,15 @@
 (defn gen-case [seed facts-ok?]
   (let [r (java.util.Random. seed)
         avail (if facts-ok? areas (remove #{:facts} areas))
-        ;; Each area in 3 of 4 cases, so 12 cases reach every label; facts
-        ;; matter most, as compound facts values are the only path through
-        ;; lib_flat/cloneToHeap, the native that lost values before.
         active (loop [] (let [s (set (filter (fn [_] (< (rint r 4) 3)) avail))] (if (seq s) s (recur))))
         policy (weighted r [[1 :tiny] [3 :menu] [2 :wide]])]
     {:seed seed
      :policy policy
      :active active
      :coll (when (active :coll)
-             ;; Half the time past the vector tail (32), so a run reaches the tree.
              {:xs (vec (repeatedly (if (zero? (rint r 2)) (gen-size r policy) (+ 33 (rint r 40))) #(gen-leaf r)))
               :v (gen-value r policy 3 false)})
      :flat (when (active :flat) (gen-value r (if (= policy :tiny) :menu policy) 4 false))
-     ;; Up to 2 KB of bytes, compressible or not.
      :zip (when (active :zip)
             (let [n (weighted r [[1 0] [1 (rint r 300)] [3 (+ 301 (rint r 1700))]])
                   noisy (zero? (rint r 2))]
@@ -119,12 +86,10 @@
                                    (vec (for [_ (range (inc (rint r 10)))]
                                           {:e (pick r es)
                                            :a (keyword "test" (str "a" (rint r 4)))
-                                           :v ;; The outer collection takes the case's size and the inner ones
-                                           ;; stay tiny: one datom must fit a factd frame.
+                                           :v
                                            (if (zero? (rint r 3)) (gen-leaf r) (gen-value r policy 2 true))}))))
                     t (atom 1000)]
                 {:batches (mapv (fn [b] (mapv #(assoc % :t (swap! t inc)) b)) batches)
-                 ;; Mostly some sealed and some hot; sometimes none or all sealed.
                  :sealed (if (and (> (count batches) 1) (pos? (rint r 4)))
                            (inc (rint r (dec (count batches))))
                            (rint r (inc (count batches))))}))}))
@@ -132,9 +97,6 @@
 (defn zip-bytes [{:keys [n noisy seed]}]
   (let [r (java.util.Random. seed)]
     (byte-array (for [i (range n)] (unchecked-byte (if noisy (rint r 256) (mod (quot i 7) 13)))))))
-
-
-
 
 (def reached (atom #{}))
 (defn reached! [label] (swap! reached conj label))
@@ -196,8 +158,6 @@
         run (fn [extra]
               (spit case-file (binding [*print-meta* true] (pr-str (merge c extra))))
               (when-let [z (:zip c)] (fs/write-bytes (str root "/zip.in") (zip-bytes z)))
-              ;; A child whose heap a lost value corrupted can spin forever;
-              ;; past 600 s it counts as a failure (a passing case takes seconds).
               (let [pr (p/process [stress child-file "--child" case-file root]
                                   {:out :string :err :string :extra-env {"FBB_STATS" "1"}})]
                 (or (deref pr 600000 nil)

@@ -1,6 +1,3 @@
-;; babashka.classpath as bb has it: the classpath is the -cp entries, and
-;; add-classpath appends to it (lib_fs.zig), so a later require finds what
-;; it adds.
 (ns babashka.classpath
   (:require [clojure.string :as str]))
 

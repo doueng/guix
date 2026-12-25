@@ -1,22 +1,3 @@
-;; snabb.facts/q: joins and aggregates.
-;;
-;; The promise: a query answers the same whichever way its patterns are
-;; joined, and that answer is the one its clauses mean. For random stores
-;; (part sealed, part hot, with retractions, an entity forgotten, clocks that
-;; run backwards) and random queries:
-;;
-;; - :join :nested, :hash and :auto give the same multiset of rows;
-;; - that multiset is the one MODEL below gives: a query evaluated clause by
-;;   clause over a plain vector of datoms, with Clojure's own =, compare and +'.
-;;   The model leaves out :as-of and entities forgotten or tombstoned, which only the first
-;;   half covers.
-;;
-;;   snabb facts_query.clj [SNABB DAEMON [SEED [TRIALS]]]  the property
-;;   snabb facts_query.clj --reach                         the labels that 1000 runs miss
-;;   snabb facts_query.clj --bench SNABB DAEMON            hash join against nested loop
-;;
-;; DAEMON is build/facts-daemon. The seed is fixed, so one commit
-;; gives one answer; a soak passes a seed and more trials.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]
@@ -357,7 +338,6 @@
                                   (and (= 'sum op) (every? number? xs) (some int? xs) (some double? xs)) (conj :mixed-sum)
                                   (and (= 'sum op) (every? int? xs) (not (int? (total xs)))) (conj :sum-past-long)))))
                           aggs)))
-               ;; Without the model's answer, all three joins could be wrong alike.
                (or forget tombstone) (filter #{:joins-tombstoned :as-of-join}))))
          queries)))
 

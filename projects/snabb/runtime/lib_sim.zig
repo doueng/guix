@@ -1,9 +1,3 @@
-//! Deterministic simulation runtime bridge for snabb-sim (-Dsim=true),
-//! linking virke.sim into snabb so clocks, sleep, RNG, UUIDs, rolling hashes,
-//! reach assertions, and unmocked-syscall / thread guards are enforced in-process.
-//!
-//! When compiled with -Dsim=false (production snabb), `sim_compiled` is false
-//! and every guard compiles to a zero-cost comptime no-op.
 const std = @import("std");
 const build_options = @import("build_options");
 const sys = @import("sys");
@@ -39,7 +33,7 @@ pub inline fn isActive() bool {
 pub fn randFloat() f64 {
     if (comptime !sim_compiled) unreachable;
     const st = &(active.?);
-    const u = st.rand_rng.nextU64() >> 11; // 53 bits of precision
+    const u = st.rand_rng.nextU64() >> 11;
     return @as(f64, @floatFromInt(u)) * (1.0 / 9007199254740992.0);
 }
 
@@ -90,19 +84,16 @@ fn stopInternal() void {
     }
 }
 
-/// (sim-enabled?*) -> bool
 fn simEnabledF(args: []Value) E!Value {
     try arity(args, 0, 0, "sim-enabled?*");
     return Value.bool_(sim_compiled);
 }
 
-/// (sim-active?*) -> bool
 fn simActiveF(args: []Value) E!Value {
     try arity(args, 0, 0, "sim-active?*");
     return Value.bool_(isActive());
 }
 
-/// (sim-init!* seed) -> true
 fn simInitF(args: []Value) E!Value {
     try arity(args, 1, 1, "sim-init!*");
     if (comptime !sim_compiled) {
@@ -127,28 +118,24 @@ fn simInitF(args: []Value) E!Value {
     return Value.bool_(true);
 }
 
-/// (sim-stop!*) -> nil
 fn simStopF(args: []Value) E!Value {
     try arity(args, 0, 0, "sim-stop!*");
     stopInternal();
     return .nil;
 }
 
-/// (sim-now-ms*) -> long epoch ms
 fn simNowMsF(args: []Value) E!Value {
     try arity(args, 0, 0, "sim-now-ms*");
     const st = try requireActive();
     return num.makeLong(st.kernel.clock.milliTimestamp());
 }
 
-/// (sim-monotonic-ns*) -> long monotonic ns
 fn simMonotonicNsF(args: []Value) E!Value {
     try arity(args, 0, 0, "sim-monotonic-ns*");
     const st = try requireActive();
     return num.makeLong(@intCast(st.kernel.clock.monotonicNs()));
 }
 
-/// (sim-advance!* ms) -> new epoch ms
 fn simAdvanceF(args: []Value) E!Value {
     try arity(args, 1, 1, "sim-advance!*");
     const st = try requireActive();
@@ -159,7 +146,6 @@ fn simAdvanceF(args: []Value) E!Value {
     return num.makeLong(st.kernel.clock.milliTimestamp());
 }
 
-/// (sim-wall-jump!* delta-ms) -> new epoch ms
 fn simWallJumpF(args: []Value) E!Value {
     try arity(args, 1, 1, "sim-wall-jump!*");
     const st = try requireActive();
@@ -168,7 +154,6 @@ fn simWallJumpF(args: []Value) E!Value {
     return num.makeLong(st.kernel.clock.milliTimestamp());
 }
 
-/// (sim-fork-rng* domain-str) -> int handle
 fn simForkRngF(args: []Value) E!Value {
     try arity(args, 1, 1, "sim-fork-rng*");
     const st = try requireActive();
@@ -182,7 +167,6 @@ fn simForkRngF(args: []Value) E!Value {
     return num.makeLong(@intCast(id));
 }
 
-/// (sim-rng-u64* handle) -> signed i64 bitcast of u64
 fn simRngU64F(args: []Value) E!Value {
     try arity(args, 1, 1, "sim-rng-u64*");
     const st = try requireActive();
@@ -192,7 +176,6 @@ fn simRngU64F(args: []Value) E!Value {
     return num.makeLong(@bitCast(v));
 }
 
-/// (sim-rng-range* handle lo hi-excl) -> long in [lo, hi-excl)
 fn simRngRangeF(args: []Value) E!Value {
     try arity(args, 3, 3, "sim-rng-range*");
     const st = try requireActive();
@@ -205,7 +188,6 @@ fn simRngRangeF(args: []Value) E!Value {
     return num.makeLong(@intCast(v));
 }
 
-/// (sim-hash-update!* string) -> nil
 fn simHashUpdateF(args: []Value) E!Value {
     try arity(args, 1, 1, "sim-hash-update!*");
     const st = try requireActive();
@@ -214,7 +196,6 @@ fn simHashUpdateF(args: []Value) E!Value {
     return .nil;
 }
 
-/// (sim-state-hash*) -> signed i64 bitcast of xxHash64
 fn simStateHashF(args: []Value) E!Value {
     try arity(args, 0, 0, "sim-state-hash*");
     const st = try requireActive();

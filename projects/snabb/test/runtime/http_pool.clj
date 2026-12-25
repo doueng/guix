@@ -1,12 +1,3 @@
-;; A keep-alive connection whose server died must not be handed out again
-;; (T261). std's http.Client pooled a connection whose request failed
-;; before its response began, so once a GET hit a server killed under it,
-;; every later GET to that port, a new server's included, failed with
-;; WriteFailed: view's tests waited 30 s for a server that was up. Java's
-;; HttpClient also sends an idempotent request again, once, on a new
-;; connection. The race needs a real kill, so each round's servers are
-;; children; five rounds caught the bug in 99% of runs.
-;;   build/snabb test/runtime/http_pool.clj build/snabb
 (require '[babashka.process :as p]
          '[clojure.java.io :as io]
          '[org.httpkit.client :as c])

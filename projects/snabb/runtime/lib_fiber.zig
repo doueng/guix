@@ -1,15 +1,3 @@
-//! Green threads: a fixed table of fibers on the one OS thread (the shape
-//! in the run's shape.md; model/quint/fibers.qnt). A fiber has its own
-//! native stack, value stack and dynamic bindings (eval.State), and its
-//! pending exception. Fibers switch only where bb's threads would block:
-//! sleep, a wait on a descriptor, park on an object (a promise, a future, a
-//! monitor, a queue) until another fiber unparks it or a deadline passes.
-//! The one that blocks picks the next ready fiber, round robin; with none
-//! ready it drives every pump, watched descriptor and parked descriptor up
-//! to the nearest deadline (lib_proc.uringRound, or pollRound when io_uring
-//! is unavailable), then looks again. One
-//! core, no preemption: between two waits a fiber runs alone, so a check
-//! followed by a park loses no wakeup.
 const std = @import("std");
 const sys = @import("sys");
 const builtin = @import("builtin");
@@ -43,11 +31,8 @@ const Fiber = struct {
     status: Status = .free,
     daemon: bool = true,
     kind: Kind = .thunk,
-    /// The fn to call, the delay to force or the watched descriptor.
     arg: Value = .nil,
-    /// Bumped each time the slot is reused, so an id names one fiber.
     gen: u32 = 0,
-    /// The stack pointer while switched out.
     sp: usize = 0,
     stack_lo: usize = 0,
     stack_hi: usize = 0,
@@ -57,8 +42,6 @@ const Fiber = struct {
     ev: eval.State = undefined,
     an: analyze.State = undefined,
     thrown: Value = .nil,
-    /// A parked fiber's wait: the object (its address), the deadline
-    /// (ms since the epoch, -1 for none) and a descriptor (-1 for none).
     obj: usize = 0,
     deadline: i64 = -1,
     fd: posix.fd_t = -1,
@@ -70,32 +53,19 @@ const Fiber = struct {
     io_len: usize = 0,
     io_res: i32 = 0,
     woke: Wake = .none,
-    /// Thread.interrupt's flag, and whether the wait it is in is one an
-    /// interrupt ends (parkInterruptibly).
     interrupted: bool = false,
     interruptible: bool = false,
 };
 
-/// The table lives in zeroed .bss, not .data: Fiber's defaults are not all
-/// zero, and an initialized table would cost idle private memory. All zero
-/// is a free slot (spawn writes the whole struct).
 var fiber_bytes: [limits.fibers_max * @sizeOf(Fiber)]u8 align(@alignOf(Fiber)) = @splat(0);
 const fibers: *[limits.fibers_max]Fiber = @ptrCast(&fiber_bytes);
-/// One past the highest slot ever used: loops look no further, so the
-/// table's pages past it are never read.
 var high: usize = 1;
-/// Fibers spawned and not yet done, the main one aside: with none, nothing
-/// can see a lazy seq half realised (seq.realize).
 pub var live: usize = 0;
 var cur: usize = 0;
 var started = false;
-/// Non-daemon fibers that have not ended, besides the main one.
 var nondaemon: u32 = 0;
-/// Parked on by the main fiber at the script's end (awaitNonDaemon).
 var nondaemon_obj: u8 = 0;
 
-/// The main fiber is the evaluator thread itself; gc.stack_hi is its top
-/// and stack_lo the bottom of its memcap.sizes.eval_stack bytes.
 pub fn init(stack_lo: usize) void {
     std.debug.assert(stack_lo < gc.stack_hi and stack_lo + limits.stack_guard_bytes < gc.stack_hi);
     fibers[0] = .{ .status = .running, .daemon = false, .gen = 1, .stack_lo = stack_lo, .stack_hi = gc.stack_hi, .bindings = &main_saved };
@@ -103,7 +73,6 @@ pub fn init(stack_lo: usize) void {
     started = true;
 }
 
-/// Where the main fiber's bindings wait while another runs.
 var main_saved: [limits.binding_stack_max]eval.Binding = undefined;
 
 fn idOf(i: usize) i64 {
@@ -117,12 +86,6 @@ fn slotOf(id: i64) ?usize {
     return i;
 }
 
-// ---------------------------------------------------------------- switching
-
-// fbb_swap_context(from, to) saves the callee-saved registers on this
-// stack, stores its pointer in *from and resumes the fiber whose stack
-// pointer is to. A new fiber's first swap returns into fbb_fiber_start,
-// with its slot in x19 and the address of fiberMain in x20.
 comptime {
     if (builtin.cpu.arch != .aarch64) @compileError("fibers switch stacks on aarch64 only");
     asm (
@@ -186,10 +149,6 @@ fn switchTo(next: usize) void {
 }
 
 fn fiberMain(i: usize) callconv(.c) noreturn {
-    // A fiber that ended switched here and will never resume, so its reap
-    // in schedule never runs: free it now. A server whose main fiber parks
-    // forever runs only such chains, one hook fiber per connection, and
-    // filled the table in about 128 requests (view, bbh super).
     reap();
     const f = &fibers[i];
     switch (f.kind) {
@@ -211,8 +170,6 @@ fn fiberMain(i: usize) callconv(.c) noreturn {
     unreachable;
 }
 
-// ---------------------------------------------------------------- spawning
-
 fn mapStacks(f: *Fiber) E!void {
     if (f.mapped) return;
     const prot: posix.PROT = .{ .READ = true, .WRITE = true };
@@ -220,7 +177,6 @@ fn mapStacks(f: *Fiber) E!void {
     const stack_len = memcap.sizes.fiber_stack;
     std.debug.assert(stack_len > limits.stack_guard_bytes);
     const native = posix.mmap(null, stack_len, prot, flags, -1, 0) catch return err.throwf(.OutOfMemoryError, "no memory for a thread's stack", .{});
-    // The lowest page stays unmapped: a fiber that overflows faults.
     sys.mprotect(native[0..std.heap.pageSize()], .{}) catch {};
     const vlen = @as(usize, memcap.sizes.fiber_value_slots) * 8;
     const vs = posix.mmap(null, vlen, prot, flags, -1, 0) catch return err.throwf(.OutOfMemoryError, "no memory for a thread's stack", .{});
@@ -234,7 +190,6 @@ fn mapStacks(f: *Fiber) E!void {
     f.mapped = true;
 }
 
-/// Whether spawn would find a slot, reaping ended fibers if need be.
 pub fn canSpawn() bool {
     if (freeSlot() != null) return true;
     reap();
@@ -246,7 +201,6 @@ fn freeSlot() ?usize {
     return null;
 }
 
-/// A new ready fiber of kind running arg; its id.
 pub fn spawn(kind: Kind, arg: Value, daemon: bool, convey: bool) E!i64 {
     std.debug.assert(started);
     var slot = freeSlot();
@@ -262,8 +216,6 @@ pub fn spawn(kind: Kind, arg: Value, daemon: bool, convey: bool) E!i64 {
     f.* = .{ .status = .ready, .daemon = daemon, .kind = kind, .arg = arg, .gen = gen, .stack_lo = f.stack_lo, .stack_hi = f.stack_hi, .vstack = f.vstack, .bindings = f.bindings, .mapped = true };
     f.ev = eval.freshState(f.vstack, memcap.sizes.fiber_value_slots, f.bindings, convey);
     f.an = .{ .top = 0, .line = .nil, .col = .nil };
-    // The first switch pops this frame: x19 the slot, x20 fiberMain, x30
-    // the trampoline, x29 zero so a backtrace stops.
     const frame = (f.stack_hi - 160) & ~@as(usize, 15);
     const regs: [*]usize = @ptrFromInt(frame);
     @memset(regs[0..20], 0);
@@ -276,7 +228,6 @@ pub fn spawn(kind: Kind, arg: Value, daemon: bool, convey: bool) E!i64 {
     return idOf(i);
 }
 
-/// A slot that ended gives back the pages its stacks took.
 fn reap() void {
     for (fibers[1..high], 1..) |*f, i| {
         if (f.status != .done or i == cur) continue;
@@ -286,16 +237,11 @@ fn reap() void {
     }
 }
 
-// ---------------------------------------------------------------- waiting
-
-/// Whether another fiber could run, so a wait should switch.
 pub fn others() bool {
     for (fibers[0..high], 0..) |f, i| if (i != cur and (f.status == .ready or f.status == .parked)) return true;
     return false;
 }
 
-/// Whether a fiber besides the running one waits on descriptor fd, or has
-/// woken for it and not yet run (lib_proc's fd-drain* leaves fd to it).
 pub fn waitsOn(fd: posix.fd_t) bool {
     for (fibers[0..high], 0..) |f, i| {
         if (i == cur or f.fd != fd) continue;
@@ -304,7 +250,6 @@ pub fn waitsOn(fd: posix.fd_t) bool {
     return false;
 }
 
-/// Wakes every fiber parked on obj; how many.
 pub fn unpark(obj: usize) u32 {
     var n: u32 = 0;
     for (fibers[0..high]) |*f| if (f.status == .parked and f.obj == obj and obj != 0) {
@@ -324,9 +269,11 @@ fn pickReady() ?usize {
     return null;
 }
 
-/// Runs other fibers, and polls, until the current one is ready again
-/// (or, for one that ended, forever).
 fn schedule() E!void {
+    errdefer {
+        const f = &fibers[cur];
+        if (f.status == .parked or f.status == .ready) f.status = .running;
+    }
     var rounds: u64 = 0;
     while (rounds < std.math.maxInt(u64)) : (rounds += 1) {
         if (pickReady()) |n| {
@@ -339,33 +286,16 @@ fn schedule() E!void {
             if (fibers[cur].status == .running) return;
             continue;
         }
-        pollParked() catch |e| {
-            // The wait ends in an error (a hook fiber that could not be
-            // spawned, a failed poll): the caller runs on to throw it, so it
-            // must not stay marked parked or ready, or another fiber would
-            // switch into its stale stack (the corrupt-value panics).
-            const f = &fibers[cur];
-            if (f.status == .parked or f.status == .ready) f.status = .running;
-            return e;
-        };
+        try pollParked();
     }
 }
 
-/// One poll for the parked fibers' descriptors (with every pump and
-/// watched descriptor), up to the nearest deadline; marks the fibers it
-/// wakes ready. With nothing to wait for it reports a deadlock.
 fn pollParked() E!void {
     return pollParkedFor(false);
 }
 
-/// When the running fiber's slice began (its last switch in).
 var slice_start: i64 = 0;
 
-/// A slice that does not end until releaseSlice: lib_ffi holds one over a C
-/// call, so a callback from C into Clojure is never preempted and another
-/// fiber cannot enter the same library meanwhile. preempt's own test does
-/// it; a separate check there costs loop-sum 12% (it stops preempt being
-/// inlined into the evaluator).
 pub fn holdSlice() i64 {
     const s = slice_start;
     slice_start = std.math.maxInt(i64);
@@ -376,11 +306,6 @@ pub fn releaseSlice(s: i64) void {
     slice_start = s;
 }
 
-/// An embedder's limit on the code now running, as a millisecond
-/// timestamp (an editor may stop a config hook after 50 ms): past it, the next
-/// preempt throws InterruptedException with the message "deadline", once,
-/// and clears it. Zero: no limit. preempt runs every 4096 calls and loop
-/// turns, so the limit costs nothing until it is set.
 pub var deadline_ms: i64 = 0;
 
 fn checkDeadline() E!void {
@@ -389,23 +314,12 @@ fn checkDeadline() E!void {
     return err.throwf(.InterruptedException, "deadline", .{});
 }
 
-/// Namespaces being loaded now (rt.requireNs). A load runs to its end
-/// without a switch, as a macro does: the analyser keeps every fiber's
-/// locals on one stack, and two loads interleaved broke each other's
-/// (a line editor loading while its keymap thread loaded the key codec:
-/// Unable to resolve symbol: idx). Clojure's require holds a lock too.
 pub var loading: u32 = 0;
 
-/// Whether the running fiber must not switch: in a macro, or a load.
 fn pinned() bool {
     return analyze.expanding > 0 or loading > 0;
 }
 
-/// The evaluator calls this now and then (eval.tick). Once the running
-/// fiber has had limits.fiber_slice_ms, a poll that does not wait wakes the
-/// fibers whose descriptor or deadline is done, and the ready ones run
-/// before this one goes on. Never within analysis, and nothing to do while
-/// the main fiber is the only one there has been.
 pub fn preempt() E!void {
     if (deadline_ms != 0) try checkDeadline();
     if (high <= 1 or pinned()) return;
@@ -418,7 +332,6 @@ pub fn preempt() E!void {
     try schedule();
 }
 
-/// Wakes fiber i for a ready descriptor (called by lib_proc's io_uring loop).
 pub fn wakeFd(i: usize, revents: i16) bool {
     if (i >= high or fibers[i].status != .parked) return false;
     fibers[i].status = .ready;
@@ -427,9 +340,6 @@ pub fn wakeFd(i: usize, revents: i16) bool {
     return true;
 }
 
-/// Records the result of a fiber's proactive io_uring read/write CQE.
-/// If bytes were transferred (res >= 0) during a cancel race after a timeout
-/// or unpark, upgrades woke to .fd so those bytes are never lost.
 pub fn completeFdIo(i: usize, res: i32) bool {
     if (i >= high) return false;
     const f = &fibers[i];
@@ -499,12 +409,6 @@ fn pollParkedFor(now_only: bool) E!void {
     const now = sys.milliTimestamp();
     const ms: i32 = if (now_only) 0 else if (nearest < 0) -1 else @intCast(@min(std.math.maxInt(i32), @max(0, nearest - now)));
     if (n == 0 and ms < 0 and !lp.hasWork()) return deadlock();
-    // The idle collection is for a wait that will be long. A descriptor
-    // ready now is no wait: fd-write* parks on one, without a deadline,
-    // before each write, and collecting there made a write loop collect
-    // and hand its pages back each idle_gc_bytes_min it allocated. So a
-    // look without waiting comes first, and only when nothing was ready
-    // does the process collect and wait.
     const long = !now_only and (ms < 0 or ms >= limits.idle_gc_wait_ms);
     if (!long or !try lp.pollRound(fds[0..n], 0)) {
         if (long) gc.idle();
@@ -522,8 +426,6 @@ fn pollParkedFor(now_only: bool) E!void {
     };
 }
 
-/// Every fiber waits with nothing that could wake it, where the JVM would
-/// hang: the main fiber, or else the first parked one, wakes to an error.
 fn deadlock() void {
     var pick: ?usize = null;
     for (fibers[0..high], 0..) |*f, i| if (f.status == .parked) {
@@ -539,10 +441,6 @@ fn deadlockError() E {
     return err.throwf(.IllegalStateException, "every thread is waiting and nothing can wake one (deadlock)", .{});
 }
 
-/// Parks the current fiber until obj is unparked, fd is ready for events,
-/// or ms pass (negative: no limit); why it woke. Within a macro or a
-/// namespace's load (pinned), a wait polls without switching: only its own
-/// descriptor or deadline can end it.
 pub fn park(obj: usize, fd: posix.fd_t, events: i16, ms: i64) E!Wake {
     const f = &fibers[cur];
     f.obj = obj;
@@ -557,32 +455,7 @@ pub fn park(obj: usize, fd: posix.fd_t, events: i16, ms: i64) E!Wake {
     f.deadline = if (ms < 0) -1 else sys.milliTimestamp() + ms;
     f.woke = .none;
     f.status = .parked;
-    if (pinned()) {
-        // Poll in place: only this fiber's wait can end.
-        var rounds: u64 = 0;
-        while (f.status == .parked and rounds < std.math.maxInt(u64)) : (rounds += 1) {
-            pollOwn(f) catch |e| {
-                @import("lib_proc.zig").disarmFiber(cur);
-                f.status = .running;
-                f.obj = 0;
-                f.fd = -1;
-                f.io_op = .none;
-                return e;
-            };
-        }
-        f.status = .running;
-    } else {
-        schedule() catch |e| {
-            @import("lib_proc.zig").disarmFiber(cur);
-            f.obj = 0;
-            f.fd = -1;
-            f.io_op = .none;
-            return e;
-        };
-    }
-    @import("lib_proc.zig").disarmFiber(cur);
-    f.obj = 0;
-    f.fd = -1;
+    try waitParked(f);
     f.io_op = .none;
     if (f.woke == .deadlock) return deadlockError();
     return f.woke;
@@ -610,10 +483,6 @@ fn syncWrite(fd: posix.fd_t, data: []const u8) IoResult {
     }
 }
 
-/// Reads from fd into buf while letting other fibers, pumps and watched
-/// descriptors run. Under io_uring submits IORING_OP_READ directly (1 syscall),
-/// falling back cleanly to POLL_ADD + read on O_NONBLOCK fds or when io_uring
-/// is disabled. Guarantees the kernel no longer references buf before returning.
 pub fn parkRead(fd: posix.fd_t, buf: []u8, ms: i64) E!IoResult {
     if (buf.len == 0) return .{ .ok = 0 };
     const lp = @import("lib_proc.zig");
@@ -648,9 +517,6 @@ pub fn parkRead(fd: posix.fd_t, buf: []u8, ms: i64) E!IoResult {
     return .{ .ok = @intCast(res) };
 }
 
-/// Writes data to fd while letting other fibers, pumps and watched descriptors
-/// run. Under io_uring submits IORING_OP_WRITE directly (1 syscall), falling
-/// back cleanly on O_NONBLOCK fds or when io_uring is disabled.
 pub fn parkWrite(fd: posix.fd_t, data: []const u8, ms: i64) E!IoResult {
     if (data.len == 0) return .{ .ok = 0 };
     const lp = @import("lib_proc.zig");
@@ -686,41 +552,28 @@ pub fn parkWrite(fd: posix.fd_t, data: []const u8, ms: i64) E!IoResult {
 }
 
 fn waitParked(f: *Fiber) E!void {
+    errdefer {
+        f.status = .running;
+        f.io_op = .none;
+        f.io_ptr = null;
+        f.io_const_ptr = null;
+    }
+    defer {
+        @import("lib_proc.zig").disarmFiber(cur);
+        f.obj = 0;
+        f.fd = -1;
+    }
     if (pinned()) {
         var rounds: u64 = 0;
         while (f.status == .parked and rounds < std.math.maxInt(u64)) : (rounds += 1) {
-            pollOwn(f) catch |e| {
-                @import("lib_proc.zig").disarmFiber(cur);
-                f.status = .running;
-                f.obj = 0;
-                f.fd = -1;
-                f.io_op = .none;
-                f.io_ptr = null;
-                f.io_const_ptr = null;
-                return e;
-            };
+            try pollOwn(f);
         }
         f.status = .running;
     } else {
-        schedule() catch |e| {
-            @import("lib_proc.zig").disarmFiber(cur);
-            f.obj = 0;
-            f.fd = -1;
-            f.io_op = .none;
-            f.io_ptr = null;
-            f.io_const_ptr = null;
-            return e;
-        };
+        try schedule();
     }
-    @import("lib_proc.zig").disarmFiber(cur);
-    f.obj = 0;
-    f.fd = -1;
 }
 
-/// A wait Thread.interrupt ends, as Java's sleep, Object.wait and the
-/// blocking queues' are: InterruptedException (message msg, or none when
-/// empty), the flag cleared, when this fiber was interrupted before or
-/// while it waits.
 pub fn parkInterruptibly(obj: usize, ms: i64, comptime msg: []const u8) E!Wake {
     const f = &fibers[cur];
     if (f.interrupted) return interruptedError(f, msg);
@@ -734,9 +587,6 @@ pub fn parkInterruptibly(obj: usize, ms: i64, comptime msg: []const u8) E!Wake {
     return w;
 }
 
-/// InterruptedException, the flag cleared, when this fiber was interrupted:
-/// a wait that the JVM starts with that check even when it need not block
-/// (a delivered promise's deref awaits its latch).
 pub fn throwIfInterrupted() E!void {
     const f = &fibers[cur];
     if (f.interrupted) return interruptedError(f, "");
@@ -747,7 +597,6 @@ fn interruptedError(f: *Fiber, comptime msg: []const u8) E {
     return err.throwf(.InterruptedException, msg, .{});
 }
 
-/// Sets fiber i's interrupt flag, ending the interruptible wait it is in.
 pub fn interrupt(i: usize) void {
     const f = &fibers[i];
     if (f.status == .free or f.status == .done) return;
@@ -758,7 +607,6 @@ pub fn interrupt(i: usize) void {
     }
 }
 
-/// The fiber running future d, if one does.
 pub fn fiberOfDelay(d: *value.Delay) ?usize {
     for (fibers[0..high], 0..) |*f, i| {
         if (f.kind != .delay or !(f.status == .ready or f.status == .running or f.status == .parked)) continue;
@@ -793,15 +641,12 @@ fn pollOwn(f: *Fiber) E!void {
     }
 }
 
-/// Lets every ready fiber run once before this one goes on.
 pub fn yield() E!void {
     if (pinned() or pickReady() == null) return;
     fibers[cur].status = .ready;
     try schedule();
 }
 
-/// At the script's end: waits for every non-daemon fiber, as the JVM does
-/// for Threads (and not for futures).
 pub fn awaitNonDaemon() void {
     var rounds: u64 = 0;
     while (nondaemon > 0 and rounds < std.math.maxInt(u64)) : (rounds += 1) {
@@ -813,8 +658,6 @@ pub fn current() usize {
     return cur;
 }
 
-/// The collector's roots in fibers switched out: each one's native stack
-/// from its saved pointer, its value stack and its bindings.
 pub fn scanParked(scan: *const fn (usize, usize) void) void {
     for (fibers[0..high], 0..) |*f, i| {
         if (i == cur or !(f.status == .ready or f.status == .parked)) continue;
@@ -825,8 +668,6 @@ pub fn scanParked(scan: *const fn (usize, usize) void) void {
     }
 }
 
-// ---------------------------------------------------------------- natives
-
 fn arity(args: []Value, n: usize, name: []const u8) E!void {
     if (args.len != n) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: {s}", .{ args.len, name });
 }
@@ -835,16 +676,12 @@ fn objKey(v: Value) usize {
     return if (v.isObj()) @intFromPtr(v.obj()) else @as(usize, @bitCast(@as(u64, v.bits())));
 }
 
-/// (fiber-spawn* f daemon? convey?) -> the new fiber's id; f runs in it.
 fn spawnF(args: []Value) E!Value {
     try arity(args, 3, "fiber-spawn*");
     try @import("lib_sim.zig").guardThread();
     return num.makeLong(try spawn(.thunk, args[0], args[1].truthy(), args[2].truthy()));
 }
 
-/// (fiber-park* obj ms interruptible?) -> :unparked or :timeout; ms -1
-/// waits for ever. An interruptible wait throws InterruptedException at
-/// Thread.interrupt.
 fn parkF(args: []Value) E!Value {
     if (args.len != 2 and args.len != 3) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: fiber-park*", .{args.len});
     const ms = try num.toLong(args[1]);
@@ -857,7 +694,6 @@ fn parkF(args: []Value) E!Value {
     return @import("ns.zig").kw(if (w == .timeout) "timeout" else "unparked");
 }
 
-/// (fiber-unpark* obj) -> how many fibers it woke.
 fn unparkF(args: []Value) E!Value {
     try arity(args, 1, "fiber-unpark*");
     return num.makeLong(unpark(objKey(args[0])));
@@ -875,7 +711,6 @@ fn aliveF(args: []Value) E!Value {
     return Value.bool_(s == .ready or s == .running or s == .parked);
 }
 
-/// (fiber-join* id ms) -> true once the fiber has ended, false at ms.
 fn joinF(args: []Value) E!Value {
     try arity(args, 2, "fiber-join*");
     const ms = try num.toLong(args[1]);
@@ -893,9 +728,6 @@ fn joinF(args: []Value) E!Value {
     return Value.bool_(false);
 }
 
-// ---------------------------------------------------------------- monitors
-// locking: the object's monitor, held by one fiber at a time, reentrant.
-
 const Monitor = struct { obj: usize = 0, owner: usize = 0, holds: u32 = 0 };
 var monitors: [limits.monitors_max]Monitor = @splat(.{});
 
@@ -904,7 +736,6 @@ fn monitorOf(obj: usize) ?*Monitor {
     return null;
 }
 
-/// (monitor-enter* x): waits until no other fiber holds x's monitor.
 fn monitorEnter(args: []Value) E!Value {
     try arity(args, 1, "monitor-enter*");
     const obj = objKey(args[0]);
@@ -927,7 +758,6 @@ fn monitorEnter(args: []Value) E!Value {
     return .nil;
 }
 
-/// (monitor-exit* x): releases one hold; the last wakes the waiters.
 fn monitorExit(args: []Value) E!Value {
     try arity(args, 1, "monitor-exit*");
     const obj = objKey(args[0]);
@@ -938,15 +768,12 @@ fn monitorExit(args: []Value) E!Value {
     return .nil;
 }
 
-/// (fiber-interrupt* id): Thread.interrupt on fiber id.
 fn interruptF(args: []Value) E!Value {
     try arity(args, 1, "fiber-interrupt*");
     if (slotOf(try num.toLong(args[0]))) |i| interrupt(i);
     return .nil;
 }
 
-/// (fiber-interrupted?* id clear?) -> fiber id's interrupt flag, cleared
-/// when clear? (Thread/interrupted).
 fn interruptedF(args: []Value) E!Value {
     try arity(args, 2, "fiber-interrupted?*");
     const i = slotOf(try num.toLong(args[0])) orelse return Value.bool_(false);

@@ -1,8 +1,3 @@
-;; Pseudo-terminals (lib_proc.zig): run a program on a terminal of its own,
-;; as a terminal emulator does, and drive it: read what it draws, type into
-;; it, resize it, hang up. For tests of interactive programs (shells,
-;; editors, TUIs) and for tools that need a program to see a terminal.
-;; bb has no counterpart; this namespace is snabb's own.
 (ns snabb.pty
   (:refer-clojure :exclude [read]))
 

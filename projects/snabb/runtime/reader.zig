@@ -1,9 +1,3 @@
-//! The reader: Clojure source text to forms, as bb's reader (edamame)
-//! reads it: reader conditionals take :bb then :clj, syntax quote resolves
-//! symbols in the current namespace, #() becomes fn*.
-//! Nesting is bounded by limits.reader_depth_max; deeper is a reader error.
-//! Estimate: one pass over the bytes, a symbol intern per token; about
-//! 50 MB/s, so a 1,400-line namespace reads in about 1 ms.
 const std = @import("std");
 const value = @import("value.zig");
 const heap = @import("heap.zig");
@@ -24,33 +18,19 @@ pub const Reader = struct {
     src: []const u8,
     pos: usize = 0,
     depth: u32 = 0,
-    /// Arg symbols of the #() being read: index 0 is %&, 1..20 are %n.
     fn_args: ?*[21]Value = null,
-    /// Gensyms of the syntax quote being read (x# to one symbol).
     gensyms: ?*ns.SymTable = null,
     line: u32 = 1,
-    /// Tag each non-empty list with {:line :column}, as the reader that
-    /// loads code does (read-string does not).
     locs: bool = false,
-    /// Features #? matches besides bb, clj and default (read's :features).
     extra_features: Value = .nil,
-    /// clojure.edn's reader: tags resolve through tag_readers and
-    /// default_reader only, never *data-readers*.
     edn: bool = false,
-    /// A map of tag symbol to fn (read's and edn's :readers).
     tag_readers: Value = .nil,
-    /// clojure.edn's :default, called with the tag and the form.
     default_reader: Value = .nil,
-    /// Inside a #? branch that is not taken: tagged literals read as their
-    /// form, unresolved, as Clojure's *suppress-read* (a :cljs #js).
     suppress: u32 = 0,
 
-    /// Where locate last stopped: a position, its line and that line's start.
     loc_pos: usize = 0,
     loc_line_start: usize = 0,
 
-    /// The 1-based line and column of pos; pos never moves backwards
-    /// between calls, so the scan is linear over the whole source.
     fn locate(self: *Reader, pos: usize) struct { line: u32, col: u32 } {
         std.debug.assert(pos >= self.loc_pos);
         while (self.loc_pos < pos) : (self.loc_pos += 1) {
@@ -62,8 +42,6 @@ pub const Reader = struct {
         return .{ .line = self.line, .col = @intCast(pos - self.loc_line_start + 1) };
     }
 
-    /// A tagged literal's value: :readers, then #inst and #uuid, then
-    /// *data-readers*, then the default reader; else an error, as in bb.
     fn tagged(self: *Reader, tag: Value, form: Value) E!Value {
         const eval = @import("eval.zig");
         if (self.tag_readers != .nil) {
@@ -107,7 +85,6 @@ pub const Reader = struct {
         }
     }
 
-    /// The next form, or null at end of input.
     pub fn read(self: *Reader) E!?Value {
         const z = trace.zone(@src(), "read");
         defer z.end();
@@ -130,7 +107,6 @@ pub const Reader = struct {
         }
     }
 
-    /// One form, or null for a form that reads as nothing (#_, #? miss).
     fn readOne(self: *Reader) E!?Value {
         self.depth += 1;
         defer self.depth -= 1;
@@ -270,7 +246,6 @@ pub const Reader = struct {
                     if (self.pos + 4 > self.src.len) return self.fail("Invalid unicode escape", .{});
                     const cp = std.fmt.parseInt(u21, self.src[self.pos .. self.pos + 4], 16) catch return self.fail("Invalid unicode escape: \\u{s}", .{self.src[self.pos .. self.pos + 4]});
                     self.pos += 4;
-                    // A surrogate pair written as two escapes is one code point.
                     if (cp >= 0xD800 and cp <= 0xDBFF and self.pos + 6 <= self.src.len and self.src[self.pos] == '\\' and self.src[self.pos + 1] == 'u') {
                         const lo = std.fmt.parseInt(u21, self.src[self.pos + 2 .. self.pos + 6], 16) catch 0;
                         if (lo >= 0xDC00 and lo <= 0xDFFF) {
@@ -308,8 +283,6 @@ pub const Reader = struct {
         const start = self.pos;
         const n = std.unicode.utf8ByteSequenceLength(self.src[start]) catch 1;
         var end = start + n;
-        // A character's token ends where Clojure's does: at a delimiter or
-        // a terminating macro character, so \~\( is two characters.
         while (end < self.src.len and !isDelim(self.src[end]) and !isCharEnd(self.src[end])) end += 1;
         self.pos = end;
         const t = self.src[start..end];
@@ -356,8 +329,6 @@ pub const Reader = struct {
         return ns.symbolFromText(t);
     }
 
-    /// tools.reader's rule: ns/name with neither part empty and no slash in
-    /// the name, except the name / itself (clojure.core//).
     fn validSymbol(t: []const u8) bool {
         const i = std.mem.indexOfScalar(u8, t, '/') orelse return true;
         if (std.mem.eql(u8, t, "/")) return true;
@@ -379,7 +350,6 @@ pub const Reader = struct {
             }
         }
         if (args[idx] == .nil) {
-            // SCI's names, %1# and %&#: #() cannot nest, so they never clash.
             var buf: [64]u8 = undefined;
             const name = if (idx == 0)
                 std.fmt.bufPrint(&buf, "%&#", .{}) catch unreachable
@@ -409,8 +379,6 @@ pub const Reader = struct {
         self.pos += 1;
         if (self.pos >= self.src.len) return self.fail("EOF while reading dispatch", .{});
         const c = self.src[self.pos];
-        // clojure.edn reads only data: Clojure's EdnReader has no #', #",
-        // #(, #?, #= or #! (code, not data).
         if (self.edn) switch (c) {
             '\'', '"', '(', '?', '=', '!' => return err.throwf(.RuntimeException, "No dispatch macro for: {c}", .{c}),
             else => {},
@@ -427,9 +395,6 @@ pub const Reader = struct {
                 _ = try self.readForm();
                 return null;
             },
-            // A comment to the end of the line, on any line, as Clojure's
-            // reader takes it: a script that starts with a shebang, written
-            // after another (a stub made of #!bb and a .bb file), runs.
             '!' => {
                 while (self.pos < self.src.len and self.src[self.pos] != '\n') self.pos += 1;
                 return null;
@@ -461,13 +426,11 @@ pub const Reader = struct {
                 return try rt.varyMeta(try self.readForm(), m);
             },
             '=' => {
-                // #=: read-time eval, unless *read-eval* is false.
                 const v = ns.lookup(ns.core, try ns.intern(null, "*read-eval*")) orelse return self.fail("No dispatch macro for: =", .{});
                 if (self.edn or !(try @import("eval.zig").deref(v.as(value.Var))).truthy()) return self.fail("EvalReader not allowed when *read-eval* is false.", .{});
                 return try @import("analyze.zig").evalForm(try self.readForm());
             },
             else => {
-                // A tagged literal: #inst, #uuid or a user tag, read as its form.
                 const tag_ = try self.readForm();
                 const form = try self.readForm();
                 return try self.tagged(tag_, form);
@@ -524,8 +487,6 @@ pub const Reader = struct {
         self.skipWs();
         if (self.peek() != '(') return self.fail("read-cond body must be a list", .{});
         self.pos += 1;
-        // Feature and form pairs, read one at a time so that only the form
-        // taken resolves its tags; the others read suppressed.
         var chosen: ?Value = null;
         var pairs: u32 = 0;
         while (pairs < limits.reader_cond_pairs_max) : (pairs += 1) {
@@ -552,7 +513,6 @@ pub const Reader = struct {
         return v;
     }
 
-    /// Whether #? takes feature K: bb, clj, default, or one of read's :features.
     fn featureHit(self: *Reader, k: Value) E!bool {
         const features = [_][]const u8{ "bb", "clj", "default" };
         const name = ns.symName(Value.fromObj(k.as(value.Keyword).sym));
@@ -610,8 +570,6 @@ pub const Reader = struct {
         }
         return coll.mapFromKvs(kvs, kvs.len > 16);
     }
-
-    // ------------------------------------------------------------ syntax quote
 
     fn syntaxQuote(self: *Reader, form: Value) E!Value {
         self.depth += 1;
@@ -691,8 +649,6 @@ fn checkDuplicates(items: []const Value, stride: usize) E!void {
     }
 }
 
-/// Terminating macro characters that are not delimiters: they end a
-/// character literal's token, as in Clojure's reader.
 fn isCharEnd(c: u8) bool {
     return switch (c) {
         '\\', '@', '^', '`', '~' => true,
@@ -707,7 +663,6 @@ pub fn isDelim(c: u8) bool {
     };
 }
 
-/// A growable array of values on the heap, for the reader's collections.
 pub const Buf = struct {
     items: [*]Value = undefined,
     len: usize = 0,
@@ -730,8 +685,6 @@ pub const Buf = struct {
     }
 };
 
-/// A number token: long, bigint (N or too large), double, bigdec (M),
-/// ratio, hex, octal and radix forms.
 pub fn parseNumber(t0: []const u8) !Value {
     var t = t0;
     var neg = false;

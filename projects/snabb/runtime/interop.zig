@@ -1,6 +1,3 @@
-//! The Java shim: the methods, static members and constructors scripts
-//! call (usage/usage.edn lists them). Stage 2 covers the core's needs;
-//! stage 3 grows it to the hundred methods the user's code uses.
 const std = @import("std");
 const value = @import("value.zig");
 const heap = @import("heap.zig");
@@ -32,7 +29,6 @@ pub fn knownClassName(name: []const u8) bool {
     return false;
 }
 
-/// Class/member: a constant field or a native fn, or null if unknown.
 pub fn staticMember(class_name: []const u8, member: []const u8) E!?Value {
     if (classes.byName(class_name)) |hc| {
         if (try builtins.hostEntry(hc, "statics")) |m| {
@@ -42,7 +38,6 @@ pub fn staticMember(class_name: []const u8, member: []const u8) E!?Value {
     }
     const c = shortName(class_name);
     if (is(member, "TYPE")) {
-        // The primitive classes, which make-array and into-array take.
         const prims = [_][2][]const u8{ .{ "Long", "long" }, .{ "Integer", "int" }, .{ "Double", "double" }, .{ "Float", "float" }, .{ "Byte", "byte" }, .{ "Character", "char" }, .{ "Short", "short" }, .{ "Boolean", "boolean" }, .{ "Void", "void" } };
         for (prims) |p| if (is(c, p[0])) return try str.fromBytes(p[1]);
     }
@@ -136,7 +131,6 @@ pub fn staticMember(class_name: []const u8, member: []const u8) E!?Value {
     return null;
 }
 
-/// A path from a string or a java.io.File (clj/host.clj).
 pub fn pathArg(v: Value) E![]const u8 {
     if (v.is(.string)) return str.bytesOf(v);
     if (try rt.objMethod(v, "getPath")) |f| {
@@ -146,12 +140,8 @@ pub fn pathArg(v: Value) E![]const u8 {
     return err.throwf(.IllegalArgumentException, "Cannot open <{s}> as a Reader.", .{try builtins.showValue(v)});
 }
 
-/// new String of nothing, a string, a StringBuilder, or a byte or char
-/// array (bytes as UTF-8).
 pub fn newString(args: []Value) E!Value {
     if (args.len == 0) return str.fromBytes("");
-    // (bytes), (bytes cs), (bytes off len), (bytes off len cs) and (chars),
-    // (chars off len).
     if (args[0].is(.array) and args.len <= 4) {
         const lib_str = @import("lib_str.zig");
         const lib_arr = @import("lib_arr.zig");
@@ -172,8 +162,6 @@ pub fn newString(args: []Value) E!Value {
             if (args.len == 2 or args.len == 4) return err.throwf(.IllegalArgumentException, "No matching ctor found for class java.lang.String", .{});
             const chars = a.chars()[off_u .. off_u + len_u];
             var b = str.Builder{};
-            // A surrogate pair joins into its code point; a lone one stays
-            // a WTF-8 surrogate.
             var i: usize = 0;
             while (i < chars.len) : (i += 1) {
                 const c: u21 = chars[i];
@@ -238,15 +226,12 @@ pub fn construct(class: Value, args: []Value) E!Value {
         }
         if (c == classes.get(.String)) return newString(args);
         if (c == classes.get(.BigInteger) and args.len >= 1 and args.len <= 2 and args[0].is(.string)) {
-            // BigInteger(String[, radix]), as a BigInt; within 127 bits.
             const s = str.bytesOf(args[0]);
             const radix: u8 = if (args.len == 2) @intCast(std.math.clamp(try num.toLong(args[1]), 2, 36)) else 10;
             const i = std.fmt.parseInt(i128, s, radix) catch return err.throwf(.NumberFormatException, "For input string: \"{s}\"", .{s});
             return num.makeBig(i);
         }
         if (c == classes.get(.BigInteger) and args.len == 2 and num.isLong(args[0]) and !args[1].is(.string)) {
-            // BigInteger(signum, byte[]): snabb.jdk/big-integer-of-bytes, a
-            // BigInt or, past 127 bits, a wide one (clj/jdk.clj).
             const n = ns.findNs(try ns.intern(null, "snabb.jdk")).?;
             const v = ns.lookup(n, try ns.intern(null, "big-integer-of-bytes")).?;
             return eval.call(try eval.deref(v.as(value.Var)), args);
@@ -298,14 +283,12 @@ fn isSequential(v: Value) bool {
     return v.is(.vector) or v.is(.list) or v.is(.cons) or v.is(.lazy_seq) or v.is(.chunked_cons) or v.is(.arr_seq) or v.is(.vec_seq) or v.is(.range);
 }
 
-/// (.method target args): dispatch on the target's type, then the name.
 pub fn callMethod(target: Value, method: []const u8, args: []Value) E!Value {
     if (target == .nil) return err.throwValue(try err.make(.NullPointerException, .nil, .nil, .nil));
     if (try rt.objMethod(target, method)) |f| return rt.callObjMethod(f, target, args);
     if (try @import("regex.zig").method(target, method, args)) |r| return r;
     if (try @import("lib_io.zig").method(target, method, args)) |r| return r;
     if (@import("lib_host.zig").isHost(target, .Date) and is(method, "getTime")) return @import("lib_host.zig").payload(target);
-    // Methods every object has.
     if (is(method, "toString") and args.len == 0) {
         if (target.is(.exception)) return exceptionToString(target);
         return builtins.callNative("str", &.{target});
@@ -322,8 +305,6 @@ pub fn callMethod(target: Value, method: []const u8, args: []Value) E!Value {
             const n = c.name.as(value.Str).bytes();
             return Value.bool_(n.len > 0 and n[0] == '[');
         }
-        // An array class's element type: the primitive's name, as Byte/TYPE
-        // is here, or the element class; nil for a class that is no array.
         if (is(method, "getComponentType") and args.len == 0) {
             const n = c.name.as(value.Str).bytes();
             if (n.len < 2 or n[0] != '[') return .nil;
@@ -341,7 +322,6 @@ pub fn callMethod(target: Value, method: []const u8, args: []Value) E!Value {
         const e = target.as(value.Exception);
         if (is(method, "getMessage") or is(method, "getLocalizedMessage")) return e.msg;
         if (is(method, "getCause")) return e.cause;
-        // FileSystemException(file): the message is the file.
         if (is(method, "getFile") and classes.isa(e.class, classes.get(.FileSystemException))) return e.msg;
         if (is(method, "getData")) return e.data;
         if (is(method, "getStackTrace")) {
@@ -357,7 +337,6 @@ pub fn callMethod(target: Value, method: []const u8, args: []Value) E!Value {
         if (is(method, "printStackTrace")) return .nil;
     }
     if (target.is(.shape_map)) {
-        // StackTraceElement methods on captured trace frame maps {:ns :name :file :line :col}.
         if (is(method, "getClassName") and args.len == 0) {
             if (try coll.mapFind(target, try ns.kw("ns"))) |v| return v.*;
         }
@@ -386,7 +365,6 @@ pub fn callMethod(target: Value, method: []const u8, args: []Value) E!Value {
         }
         if (is(method, "shortValue")) return num.makeLong(@as(i16, @truncate(try num.toLong(target))));
         if (is(method, "byteValue")) return num.makeLong(@as(i8, @truncate(try num.toLong(target))));
-        // BigInteger's, on snabb's BigInt that stands for it
         if (target.is(.bigint) and args.len == 0) if (num.integerOf(target)) |i| {
             if (is(method, "bitLength")) return num.makeLong(128 - @as(i64, @clz(if (i < 0) ~i else i)));
             if (is(method, "negate")) return num.makeBig(-i);
@@ -408,7 +386,6 @@ pub fn callMethod(target: Value, method: []const u8, args: []Value) E!Value {
     if ((is(method, "count") or is(method, "size") or is(method, "length")) and args.len == 0) return builtins.callNative("count", &.{target});
     if (is(method, "containsKey") and args.len == 1) return builtins.callNative("contains?", &.{ target, args[0] });
     if (isSequential(target) and args.len == 1 and (is(method, "contains") or is(method, "indexOf") or is(method, "lastIndexOf"))) {
-        // java.util.List: by value, not by index as contains? is.
         var s = try seq.seq(target);
         var i: i64 = 0;
         var found: i64 = -1;
@@ -461,8 +438,6 @@ pub fn callMethod(target: Value, method: []const u8, args: []Value) E!Value {
         return err.throwf(.UnsupportedOperationException, "Method not implemented: {s}", .{method});
     }
     if (target.is(.record) and args.len == 0) {
-        // A record field by name: (.field rec) or (.-field rec), read in
-        // place, since a deftype's valAt may answer differently.
         const r = target.as(value.Record);
         const fname = if (method.len > 1 and method[0] == '-') method[1..] else method;
         if (r.class.fields.is(.vector)) {
@@ -485,8 +460,6 @@ pub fn callMethod(target: Value, method: []const u8, args: []Value) E!Value {
     return noMethod(target, method);
 }
 
-/// Methods of built-in classes written in Clojure (clj/jdk.clj):
-/// {class {"name" (fn [this & args])}}, set by builtin-methods!*.
 pub var builtin_methods: Value = .nil;
 
 fn builtinMethod(target: Value, method: []const u8) E!?Value {

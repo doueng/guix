@@ -1,13 +1,3 @@
-;; org.httpkit.server as bb has it, on one thread: run-server listens, and
-;; the script's waits (Thread/sleep, a promise's deref, a child's output or
-;; exit) accept and answer requests through snabb.watch, one at a time,
-;; which bb's server does on its own threads. Responses close their
-;; connection (Connection: close). An async channel (as-channel) stays open:
-;; send! with close? false streams its body chunked, as http-kit's does, and
-;; the client hanging up calls on-close. A WebSocket upgrade (RFC 6455) is
-;; an async channel too: send! writes a text or binary frame, on-receive
-;; gets each whole message (fragments joined), pings are answered, and a
-;; close frame or the client hanging up calls on-close.
 (ns org.httpkit.server
   (:require [clojure.string :as str]
             [snabb.watch :as watch]))
@@ -50,8 +40,6 @@
 
 (defn- write! [fd ^bytes bs]
   (when (pos? (alength bs)) (snabb.impl/sock-write* fd bs)))
-
-;; ---------------------------------------------------------------- channels
 
 (defrecord AsyncChannel [fd state])
 
@@ -184,8 +172,6 @@
   [request ch-name & body]
   `(as-channel ~request {:on-open (fn [~ch-name] ~@body)}))
 
-;; ---------------------------------------------------------------- requests
-
 (defn- index-of-crlf2 [^bytes bs]
   (let [n (alength bs)]
     (loop [i 0]
@@ -316,8 +302,6 @@
     (let [ch (->AsyncChannel fd (atom {:open true :buf (byte-array 0)}))]
       (swap! (:conns server) conj ch)
       (watch/watch! fd (fn [fd] (on-conn-ready server ch fd))))))
-
-;; ---------------------------------------------------------------- servers
 
 (defrecord HttpServer [lfd port state handler max-body conns])
 

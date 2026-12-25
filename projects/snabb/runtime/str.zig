@@ -1,4 +1,3 @@
-//! Strings: UTF-8 bytes with Java's UTF-16 length (docs/index.html#values). ASCII strings index directly; others walk to a unit offset.
 const std = @import("std");
 const value = @import("value.zig");
 const heap = @import("heap.zig");
@@ -6,7 +5,6 @@ const err = @import("err.zig");
 const Value = value.Value;
 const Str = value.Str;
 
-/// UTF-16 units of UTF-8 bytes; invalid bytes count one each.
 pub fn countUnits(b: []const u8) u32 {
     return @import("simd.zig").unitsSimd(b);
 }
@@ -41,7 +39,6 @@ pub fn fromBytes(b: []const u8) err.Error!Value {
     return Value.fromObj(s);
 }
 
-/// A string object whose bytes the caller fills, then calls finish.
 pub fn finish(s: *Str) Value {
     s.units = countUnits(s.bytes());
     return Value.fromObj(s);
@@ -51,8 +48,6 @@ pub inline fn bytesOf(v: Value) []u8 {
     return v.as(Str).bytes();
 }
 
-/// Byte offset of UTF-16 unit index u (u <= units). A unit inside a
-/// surrogate pair rounds to the pair's start.
 pub fn byteOffset(s: *Str, u: u32) usize {
     std.debug.assert(u <= s.units);
     if (s.ascii()) return u;
@@ -67,7 +62,6 @@ pub fn byteOffset(s: *Str, u: u32) usize {
     return i;
 }
 
-/// The UTF-16 unit at index u, as a char value.
 pub fn charAt(s: *Str, u: u32) u21 {
     std.debug.assert(u < s.units);
     const b = s.bytes();
@@ -91,10 +85,6 @@ pub fn charAt(s: *Str, u: u32) u21 {
     unreachable;
 }
 
-/// When text ending in a high surrogate (WTF-8) meets text starting with a
-/// low one, the pair as one 4-byte character, as a Java String holds the two
-/// chars: (str (char 0xD83D) (char 0xDE00)) is one emoji. Null when the
-/// boundary is not such a pair.
 pub fn joinSurrogates(tail: []const u8, head: []const u8) ?[4]u8 {
     if (tail.len < 3 or head.len < 3) return null;
     const t = tail[tail.len - 3 ..];
@@ -107,7 +97,6 @@ pub fn joinSurrogates(tail: []const u8, head: []const u8) ?[4]u8 {
     return b;
 }
 
-/// Encode a char (code point, or a lone surrogate as WTF-8) into buf.
 pub fn encodeChar(c: u21, buf: *[4]u8) usize {
     if (c >= 0xD800 and c <= 0xDFFF) {
         buf[0] = @intCast(0xE0 | (c >> 12));
@@ -121,8 +110,6 @@ pub fn encodeChar(c: u21, buf: *[4]u8) usize {
     };
 }
 
-/// A growable byte buffer for building strings, backed by the heap; the
-/// old buffer is abandoned on growth (stage 2 has no collector).
 pub const Builder = struct {
     buf: [*]u8 = undefined,
     len: usize = 0,
@@ -147,7 +134,6 @@ pub const Builder = struct {
         @memcpy(self.buf[self.len .. self.len + b.len], b);
         self.len += b.len;
     }
-    /// Bytes as they are, as byte() one at a time would (no surrogate join).
     pub fn raw(self: *Builder, b: []const u8) err.Error!void {
         try self.ensure(b.len);
         @memcpy(self.buf[self.len .. self.len + b.len], b);

@@ -1,13 +1,3 @@
-//! babashka.ffi's native half (clj/ffi.clj): C functions linked into the
-//! binary, found by name, called with the AAPCS64 convention; native memory
-//! read and written by address; and callbacks, a fixed pool of C entry points
-//! that call Clojure fns. snabb is static and cannot dlopen, so the libraries
-//! are the ones linked in: SQLite (build.zig) and libc.
-//!
-//! A call passes up to 8 integer or pointer arguments in x0-x7, up to 8
-//! doubles or floats in v0-v7, and integer arguments past 8 on the stack, in
-//! order; variadic calls pass the same way on Linux. The Clojure side turns
-//! every argument into a long or a double and narrows the return.
 const std = @import("std");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
@@ -30,10 +20,6 @@ const arity = builtins.implArity;
 const Value = value.Value;
 const E = err.Error;
 
-// ---------------------------------------------------------------- symbols
-
-/// SQLite's API as this build compiles it (THREADSAFE=0 leaves out the
-/// mutexes, OMIT_LOAD_EXTENSION the loader).
 const sqlite_names = [_][]const u8{
     "sqlite3_aggregate_context",
     "sqlite3_aggregate_count",
@@ -313,7 +299,6 @@ const sqlite_names = [_][]const u8{
     "sqlite3_wal_hook",
 };
 
-/// The libc calls scripts make through babashka.ffi (a job-control shell's).
 const libc_names = [_][]const u8{
     "getpid",                        "getppid",                          "getpgrp",                          "setpgid",                           "getuid",                           "geteuid",                              "isatty",                    "tcgetpgrp",                     "tcsetpgrp",
     "tcgetattr",                     "tcsetattr",                        "ioctl",                            "kill",                              "signal",                           "sigemptyset",                          "sigaddset",                 "sigprocmask",                   "waitpid",
@@ -326,7 +311,6 @@ const libc_names = [_][]const u8{
 
 const Sym = struct { name: []const u8, addr: *const anyopaque };
 
-/// snabb's own: posix_spawn with glibc's closefrom and tcsetpgrp actions.
 const own_syms = [_]Sym{
     .{ .name = "posix_spawn", .addr = @ptrCast(&spawn.spawn) },
     .{ .name = "posix_spawnp", .addr = @ptrCast(&spawn.spawnp) },
@@ -334,7 +318,6 @@ const own_syms = [_]Sym{
     .{ .name = "posix_spawn_file_actions_addtcsetpgrp_np", .addr = @ptrCast(&spawn.addtcsetpgrp) },
 };
 
-/// Pure-Zig aligned allocator for babashka.ffi when libc is not linked.
 const FfiAllocHdr = struct {
     base: usize,
     total: usize,
@@ -358,7 +341,6 @@ fn ffiFree(addr: usize) void {
     @import("raw.zig").smp.free(base[0..hdr.total]);
 }
 
-/// Pure-Zig POSIX shims for babashka.ffi when link_libc == false.
 const shims = struct {
     fn retI32(rc: usize) c_int {
         return if (linux.errno(rc) != .SUCCESS) -1 else @intCast(@as(isize, @bitCast(rc)));
@@ -650,7 +632,6 @@ const symbols = blk: {
     }
 };
 
-/// (ffi-sym* name) -> the address of a linked-in C function, or nil.
 fn sym(args: []Value) E!Value {
     try arity(args, 1, "ffi-sym*");
     const n = try strArg(args[0]);
@@ -666,8 +647,6 @@ fn strArg(v: Value) E![]const u8 {
 fn addrArg(v: Value) E!usize {
     return @bitCast(try num.toLong(v));
 }
-
-// ---------------------------------------------------------------- calls
 
 const X = [8]u64;
 const D = [8]f64;
@@ -705,10 +684,6 @@ fn callR(comptime R: type, addr: usize, x: X, d: D, s: []const u64) R {
     };
 }
 
-/// (ffi-call* addr kinds ret args) -> the raw return: a long for "i", a
-/// double for "d" and "f", nil for "v". kinds has one letter per
-/// argument, i (an integer or pointer, a long in args), d (a double) or f
-/// (a float, a double in args).
 fn call(args: []Value) E!Value {
     try arity(args, 4, "ffi-call*");
     const addr = try addrArg(args[0]);
@@ -738,7 +713,6 @@ fn call(args: []Value) E!Value {
             'd', 'f' => {
                 if (nd == 8) return err.throwf(.IllegalArgumentException, "babashka.ffi: more than 8 floating-point arguments", .{});
                 const f = try num.toDouble(a);
-                // A float travels in the low half of its register.
                 d[nd] = if (k == 'd') f else @bitCast(@as(u64, @as(u32, @bitCast(@as(f32, @floatCast(f))))));
                 nd += 1;
             },
@@ -747,7 +721,6 @@ fn call(args: []Value) E!Value {
     }
     const r: u8 = if (ret.len > 0) ret[0] else 'v';
     if (addr == @intFromPtr(waitpid_addr) and r == 'i' and kinds.len == 3) return waitpidAmongFibers(x);
-    // No fiber switch until C returns, callbacks included (lib_fiber.holdSlice).
     const held = fiber.holdSlice();
     defer fiber.releaseSlice(held);
     return switch (r) {
@@ -762,20 +735,11 @@ fn call(args: []Value) E!Value {
     };
 }
 
-/// waitpid as linked: a call to it goes through waitpidAmongFibers.
 const waitpid_addr = blk: {
     for (symbols) |s| if (std.mem.eql(u8, s.name, "waitpid")) break :blk s.addr;
     unreachable;
 };
 
-/// waitpid(pid, status, flags) for a script whose other threads must go on
-/// meanwhile. bb runs a Thread on an OS thread of its own, so its blocking
-/// waitpid stops only that one; here every fiber shares one OS thread, and
-/// a shell's wait for a pipeline starved the fiber writing a value into it
-/// (`(range 5) | head -n 1` hung). Without WNOHANG, and with another fiber
-/// alive, it looks with WNOHANG and parks between looks, 1 ms doubling to
-/// limits.ffi_waitpid_poll_ms; alone, it blocks in C as before. A pid
-/// stopping (WUNTRACED) wakes no descriptor, hence the polling.
 fn waitpidAmongFibers(x: X) E!Value {
     const pid: i32 = @truncate(@as(i64, @bitCast(x[0])));
     const status: ?*c_int = @ptrFromInt(x[1]);
@@ -793,9 +757,6 @@ fn waitpidAmongFibers(x: X) E!Value {
     return num.makeLong(shims.waitpid_(pid, status, flags));
 }
 
-// ---------------------------------------------------------------- memory
-
-/// (ffi-malloc* n align) -> the address of n zeroed bytes.
 fn malloc(args: []Value) E!Value {
     try arity(args, 2, "ffi-malloc*");
     const n: usize = @intCast(@max(1, try num.toLong(args[0])));
@@ -820,7 +781,6 @@ fn free(args: []Value) E!Value {
     return .nil;
 }
 
-/// Scalar codes shared with clj/ffi.clj.
 const Code = enum(u8) { i8, u8, i16, u16, i32, u32, i64, f32, f64, bool };
 
 fn codeArg(v: Value) E!Code {
@@ -860,21 +820,17 @@ fn nonNull(a: usize) E!usize {
     return a;
 }
 
-/// (ffi-read* addr code) -> the scalar there.
 fn read(args: []Value) E!Value {
     try arity(args, 2, "ffi-read*");
     return readAt(try nonNull(try addrArg(args[0])), try codeArg(args[1]));
 }
 
-/// (ffi-write* addr code v)
 fn write(args: []Value) E!Value {
     try arity(args, 3, "ffi-write*");
     try writeAt(try nonNull(try addrArg(args[0])), try codeArg(args[1]), args[2]);
     return .nil;
 }
 
-/// (ffi-read-vec* addr code n) -> n scalars as a vector (a byte[] for code
-/// i8, as read-array gives).
 fn readVec(args: []Value) E!Value {
     try arity(args, 3, "ffi-read-vec*");
     const n: usize = @intCast(@max(0, try num.toLong(args[2])));
@@ -889,8 +845,6 @@ fn readVec(args: []Value) E!Value {
     return v;
 }
 
-/// (ffi-write-seq* addr code xs) for write-array: xs a byte[] or any
-/// indexed collection of numbers.
 fn writeSeq(args: []Value) E!Value {
     try arity(args, 3, "ffi-write-seq*");
     const c = try codeArg(args[1]);
@@ -929,7 +883,6 @@ fn width(c: Code) usize {
     };
 }
 
-/// (ffi-cstr* s) -> a malloc'd NUL-terminated copy of s's UTF-8.
 fn cstr(args: []Value) E!Value {
     try arity(args, 1, "ffi-cstr*");
     const s = try strArg(args[0]);
@@ -942,9 +895,6 @@ fn cstr(args: []Value) E!Value {
     return num.makeLong(@bitCast(@intFromPtr(q)));
 }
 
-/// (ffi-string-at* addr limit) -> the UTF-8 string up to the first NUL, nil
-/// for address 0; limit < 0 reads to the NUL, else nil when no NUL comes
-/// within limit bytes.
 fn stringAt(args: []Value) E!Value {
     try arity(args, 2, "ffi-string-at*");
     const a = try addrArg(args[0]);
@@ -956,10 +906,6 @@ fn stringAt(args: []Value) E!Value {
     return str.fromBytes(p[0..n]);
 }
 
-// ---------------------------------------------------------------- callbacks
-
-/// Clojure fns behind the stubs, by slot; .nil is a free slot. In .data, so
-/// the collector scans them as roots.
 var cb_fns: [limits.ffi_callbacks_max]Value = @splat(.nil);
 var cb_kinds: [limits.ffi_callbacks_max][8]u8 = undefined;
 var cb_nargs: [limits.ffi_callbacks_max]u8 = @splat(0);
@@ -979,8 +925,6 @@ fn upcall(i: usize, x: X, d: D) Value {
             nd += 1;
         }
     }
-    // An exception cannot cross C: the Clojure side catches what it can,
-    // and anything left becomes a zero return.
     return eval.call(cb_fns[i], a[0..n]) catch .nil;
 }
 
@@ -1003,9 +947,6 @@ const stubs = blk: {
     break :blk t;
 };
 
-/// (ffi-callback* f kinds ret) -> the address of a C entry point that calls
-/// f with a long or double per kind (i or d) and returns f's value as ret
-/// (i or v: a long, d: a double).
 fn callback(args: []Value) E!Value {
     try arity(args, 3, "ffi-callback*");
     const kinds = try strArg(args[1]);
@@ -1029,7 +970,6 @@ fn callback(args: []Value) E!Value {
     return err.throwf(.OutOfMemoryError, "babashka.ffi: more than {d} callbacks at once (limits.ffi_callbacks_max)", .{limits.ffi_callbacks_max});
 }
 
-/// (ffi-callback-free* addr): the slot is free once its arena closes.
 fn callbackFree(args: []Value) E!Value {
     try arity(args, 1, "ffi-callback-free*");
     const a = try addrArg(args[0]);

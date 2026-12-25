@@ -1,4 +1,3 @@
-;; clojure.tools.reader.edn: clojure.edn's reader under tools.reader's name.
 (ns clojure.tools.reader.edn
   (:refer-clojure :exclude [read read-string])
   (:require [clojure.edn :as edn]))

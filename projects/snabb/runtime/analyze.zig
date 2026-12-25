@@ -1,8 +1,3 @@
-//! The analyser: forms to nodes, once per form (docs/index.html#interpreter:
-//! analyse once). It resolves locals to frame slots, captured locals to
-//! closure indexes, and globals to vars, expands macros (vars.qnt: a
-//! macro expands once, when its caller is analysed) and checks the special
-//! forms with SCI's messages.
 const std = @import("std");
 const value = @import("value.zig");
 const heap = @import("heap.zig");
@@ -24,12 +19,7 @@ const E = err.Error;
 
 const Bind = struct { sym: *value.Symbol, slot: u32 };
 
-/// Local bindings of every fn being analysed, innermost last: analysis of
-/// a fn nests inside its parent's, so one stack serves them all.
 var bind_stack: [limits.frame_locals_max * 4]Bind = undefined;
-/// One past the highest slot of bind_stack in use. A form evaluated while
-/// another is being analysed (a require that loads a namespace on first
-/// use) starts its root above it, so the outer analysis keeps its locals.
 var bind_top: u32 = 0;
 
 pub const FnCtx = struct {
@@ -42,7 +32,6 @@ pub const FnCtx = struct {
     cap_cap: u32 = 0,
     next_slot: u32 = 0,
     recur_slots: ?[]u32 = null,
-    /// Analysing a try's body or clauses: a recur there crosses the try.
     in_try: bool = false,
 
     pub fn new(parent: ?*FnCtx) E!*FnCtx {
@@ -97,15 +86,11 @@ pub const FnCtx = struct {
         self.raiseTop();
     }
 
-    /// Keep bind_top above this fn's locals, so a form evaluated during
-    /// analysis (a namespace loaded on first use) roots above them.
     fn raiseTop(self: *FnCtx) void {
         const top: u32 = @intCast((@intFromPtr(self.binds) - @intFromPtr(&bind_stack)) / @sizeOf(Bind) + self.nbinds);
         bind_top = @max(bind_top, top);
     }
 
-    /// &env for a macro: every local in scope, innermost fn first, each
-    /// mapped to its symbol (Clojure maps them to LocalBinding objects).
     fn envMap(self: *FnCtx) E!Value {
         var m = coll.empty_map;
         var c: ?*FnCtx = self;
@@ -213,7 +198,6 @@ fn showForm(v: Value) []const u8 {
     return b.slice();
 }
 
-/// Analyse a form in ctx.
 pub fn analyze(form: Value, ctx: *FnCtx) E!*Node {
     if (form.is(.symbol)) return analyzeSymbol(form, ctx);
     if (!form.isObj()) return constant(form);
@@ -224,7 +208,6 @@ pub fn analyze(form: Value, ctx: *FnCtx) E!*Node {
         },
         .cons, .lazy_seq, .chunked_cons, .arr_seq => {
             if (try seq.seq(form) == .nil) return constant(coll.empty_list);
-            // As a list, keeping the form's metadata (^{:m 1} on a macro's output).
             const l = try rt.seqToList(form);
             const m = try rt.meta(form);
             return analyzeList(if (m != .nil) try rt.withMeta(l, m) else l, ctx);
@@ -259,7 +242,6 @@ fn analyzeColl(form: Value, ctx: *FnCtx, kind: CollKind) E!*Node {
         nodes[i] = try analyze(x, ctx);
         if (nodes[i].* != .constant or nodes[i].constant != x) all_const = false;
     }
-    // Metadata on a literal is evaluated too: ^{:n (+ 1 2)} {} has {:n 3}.
     var meta_node: ?*Node = null;
     const meta = try rt.meta(form);
     if (meta != .nil) {
@@ -320,12 +302,9 @@ fn analyzeSymbol(form: Value, ctx: *FnCtx) E!*Node {
     if (g.is(.var_)) {
         const v = g.as(value.Var);
         if (v.macro) return err.throwf(.IllegalStateException, "Can't take value of a macro: #'{s}/{s}", .{ ns.nsName(v.ns), ns.symName(Value.fromObj(v.sym)) });
-        // A ^:const var's value is compiled in, as Clojure does.
         if (v.root != .unbound and v.meta != .nil and v.meta.isObj()) {
             if (try coll.mapFind(v.meta, try ns.kw("const"))) |c| if (c.*.truthy()) return constant(v.root);
         }
-        // bb's user/*input*: stdin read as EDN when first evaluated
-        // (snabb.cli/input), so a script that never names it reads nothing.
         if (std.mem.eql(u8, ns.symName(Value.fromObj(v.sym)), "*input*") and std.mem.eql(u8, ns.nsName(v.ns), "user")) {
             if (ns.findNs(try ns.intern(null, "snabb.cli"))) |cli| if (ns.lookup(cli, try ns.intern(null, "input"))) |f| if (f.is(.var_)) {
                 return node(.{ .invoke = .{ .f = try node(.{ .var_ref = f.as(value.Var) }), .args = &.{} } });
@@ -336,8 +315,6 @@ fn analyzeSymbol(form: Value, ctx: *FnCtx) E!*Node {
     return constant(g);
 }
 
-/// Clojure 1.12's class symbols: long/2 and String/1 name array classes,
-/// String/new a fn of the constructor, String/.length a fn of the method.
 fn classValueMember(nsname: []const u8, member: []const u8) E!?Value {
     const prims = [_][2][]const u8{ .{ "long", "J" }, .{ "int", "I" }, .{ "double", "D" }, .{ "float", "F" }, .{ "byte", "B" }, .{ "char", "C" }, .{ "short", "S" }, .{ "boolean", "Z" } };
     var prim: ?[]const u8 = null;
@@ -379,8 +356,6 @@ fn classValueMember(nsname: []const u8, member: []const u8) E!?Value {
     return try evalForm(f);
 }
 
-/// A global symbol's var, class or static member. With must, an
-/// unresolvable symbol is SCI's error; without, it is .unbound.
 pub fn resolveGlobal(form: Value, must: bool) E!Value {
     const s = form.as(value.Symbol);
     const cur = rt.currentNs();
@@ -406,15 +381,12 @@ pub fn resolveGlobal(form: Value, must: bool) E!Value {
     }
     if (ns.lookup(cur, s)) |m| return m;
     const name = ns.symName(form);
-    // ns-unmap of a default import (String, Object) hides it here.
     const hidden = ns.data(cur).excludes.get(s.base) != null;
     if (!hidden) {
         if (rt.recordClass(name)) |c| return c;
         if (classes.byName(name)) |c| return Value.fromObj(c);
     }
     if (!must) return .unbound;
-    // While clojure.core loads, a name used before its definition is a
-    // forward declaration, so core.clj can be ordered for reading.
     if (rt.booting) return Value.fromObj(try ns.internVar(cur, s));
     return err.exInfo("Unable to resolve symbol: {s}", .{name}, .nil);
 }
@@ -431,8 +403,6 @@ fn listItems(form: Value) E![]Value {
     return seq.toSlice(form);
 }
 
-/// The source location of the innermost form being analyzed that has
-/// one: a def inside a macro's expansion takes the macro call's line.
 var cur_line: Value = .nil;
 var cur_col: Value = .nil;
 
@@ -456,28 +426,21 @@ fn analyzeList(form: Value, ctx: *FnCtx) E!*Node {
     try noteLoc(form);
     const items = try listItems(form);
     const head = items[0];
-    // (#'m args), as eval of a built list can have: the var's macro expands.
     if (head.is(.var_) and head.as(value.Var).macro) {
         return analyze(try macroexpandWith(head.as(value.Var), form, items, ctx), ctx);
     }
     if (head.is(.symbol)) {
         const s = head.as(value.Symbol);
-        // A special form wins over a local of its name, as in Clojure.
-        // catch and finally are special only directly inside a try.
         if (s.ns == .nil and isSpecial(s) and s.base != syms.catch_ and s.base != syms.finally) return analyzeSpecial(s.base, items, form, ctx);
         const local = s.ns == .nil and (try ctx.resolve(s)) != null;
         if (!local) {
             const g = try resolveGlobal(head, false);
-            // (Integer/SIZE): a static field read, as Clojure allows.
             if (items.len == 1 and s.ns != .nil and g != .unbound and !g.is(.var_) and !g.is(.native) and !g.is(.fn_) and classes.byName(ns.symNs(head).?) != null) return constant(g);
             if (g.is(.var_) and g.as(value.Var).macro) {
                 return analyze(try macroexpandWith(g.as(value.Var), form, items, ctx), ctx);
             }
             if (g == .unbound and s.ns == .nil) {
                 const name = ns.symName(head);
-                // (.method target args) and (Class. args)
-                // A call is never a tail: recur in it is refused, as in
-                // Clojure and bb 1.13.230 (corpus core-recur-not-tail).
                 const saved_recur = ctx.recur_slots;
                 ctx.recur_slots = null;
                 defer ctx.recur_slots = saved_recur;
@@ -513,7 +476,6 @@ fn analyzeList(form: Value, ctx: *FnCtx) E!*Node {
     return node(.{ .invoke = .{ .f = f, .args = args } });
 }
 
-/// A call of a clojure.core primitive native as an inline node (eval.prims).
 fn primNode(v: *value.Var, args: []Value, ctx: *FnCtx) E!?*Node {
     if (v.ns != ns.core or !v.root.is(.native) or args.len == 0 or args.len > 2) return null;
     const name = ns.symName(Value.fromObj(v.sym));
@@ -528,7 +490,6 @@ fn primNode(v: *value.Var, args: []Value, ctx: *FnCtx) E!?*Node {
 }
 
 fn classValue(name: []const u8) E!Value {
-    // A class the namespace imported, as a deftype from another namespace.
     if (ns.lookup(rt.currentNs(), try ns.intern(null, name))) |m| if (m.is(.class)) return m;
     if (rt.recordClass(name)) |c| return c;
     if (classes.byName(name)) |c| return Value.fromObj(c);
@@ -544,7 +505,6 @@ fn newNode(cls: Value, args: []Value, ctx: *FnCtx) E!*Node {
 }
 
 fn hostCall(method: []const u8, target: Value, args: []Value, ctx: *FnCtx) E!*Node {
-    // (.method Class args) on a class name is a static call.
     if (target.is(.symbol) and target.as(value.Symbol).ns == .nil and (try ctx.resolve(target.as(value.Symbol))) == null) {
         const tn = ns.symName(target);
         if (try interop.staticMember(tn, method)) |m| {
@@ -566,11 +526,8 @@ fn hostCall(method: []const u8, target: Value, args: []Value, ctx: *FnCtx) E!*No
     return node(.{ .host_call = .{ .method = m, .kw = kw, .target = t, .args = a, .ic = ic } });
 }
 
-/// Macros running now. A fiber never switches inside one (lib_fiber.zig),
-/// so no fiber is left mid-analysis.
 pub var expanding: u32 = 0;
 
-/// What each fiber has of its own here.
 pub const State = struct { top: u32, line: Value, col: Value };
 
 pub fn saveState() State {
@@ -583,7 +540,6 @@ pub fn loadState(s: State) void {
     cur_col = s.col;
 }
 
-/// Expand a macro call once: the macro fn gets &form, &env, then the args.
 pub fn macroexpandWith(v: *value.Var, form: Value, items: []Value, ctx: ?*FnCtx) E!Value {
     expanding += 1;
     defer expanding -= 1;
@@ -596,14 +552,10 @@ pub fn macroexpandWith(v: *value.Var, form: Value, items: []Value, ctx: ?*FnCtx)
     return eval.call(f, args[0 .. items.len + 1]);
 }
 
-/// macroexpand-1 for evaluation: macros only.
 pub fn macroexpand1(form: Value) E!Value {
     return macroexpand1Env(form, .nil, false);
 }
 
-/// macroexpand-1 from Clojure code: env holds the locals that shadow a
-/// macro (and becomes &env); with interop, (.m x) becomes (. x m) and
-/// (C. args) (new C args), as SCI's macroexpand-1 shows them.
 pub fn macroexpand1Env(form: Value, env: Value, interop_: bool) E!Value {
     if (!isSeqForm(form)) return form;
     const z = trace.zone(@src(), "macroexpand");
@@ -732,7 +684,6 @@ fn analyzeSpecial(s: *value.Symbol, items: []Value, form: Value, ctx: *FnCtx) E!
         if (!m.is(.symbol)) return err.exInfo("Malformed member expression", .{}, .nil);
         var name = ns.symName(m);
         if (name.len > 1 and name[0] == '-') name = name[1..];
-        // (. Integer SIZE): a static field of a class named by a symbol.
         if (args.len == 0 and !isSeqForm(items[2]) and items[1].is(.symbol) and items[1].as(value.Symbol).ns == .nil and (try ctx.resolve(items[1].as(value.Symbol))) == null) {
             const cn = ns.symName(items[1]);
             if (classes.byName(cn) != null) {
@@ -890,7 +841,6 @@ fn analyzeArity(fctx: *FnCtx, name: Value, params: []Value, forms: []Value) E!ev
     }
     var self_slot: ?u32 = null;
     if (name != .nil) {
-        // The fn's own name, bound unless a param shadows it.
         const s = name.as(value.Symbol);
         var shadowed = false;
         for (params) |p| if (p.is(.symbol) and p.as(value.Symbol).base == s.base) {
@@ -899,7 +849,6 @@ fn analyzeArity(fctx: *FnCtx, name: Value, params: []Value, forms: []Value) E!ev
         if (!shadowed) {
             const sl = try fctx.slot();
             self_slot = sl;
-            // Bind below the params so params shadow it.
             if (fctx.nbinds + 1 >= fctx.room()) return err.exInfo("Too many locals in nested fns (limits.frame_locals_max)", .{}, .nil);
             var j = fctx.nbinds;
             while (j > 0) : (j -= 1) fctx.binds[j] = fctx.binds[j - 1];
@@ -940,8 +889,6 @@ fn analyzeDef(items: []Value, form: Value, ctx: *FnCtx) E!*Node {
             meta = try coll.mapAssoc(meta, try ns.kw("doc"), items[2]);
         }
     }
-    // The def form's source location, as SCI records it: :line and
-    // :column after the symbol's own metadata, then :file.
     _ = form;
     if (cur_line != .nil) {
         if (meta == .nil) meta = coll.empty_map;
@@ -951,7 +898,6 @@ fn analyzeDef(items: []Value, form: Value, ctx: *FnCtx) E!*Node {
         meta = try coll.mapAssoc(meta, try ns.kw("file"), if (file == .nil) try str.fromBytes("NO_SOURCE_PATH") else file);
     }
     if (meta != .nil) {
-        // Dynamic and macro flags take effect now, for the rest of this form.
         if (try coll.mapFind(meta, try ns.kw("dynamic"))) |p| {
             if (p.*.truthy()) eval.varChanged(v);
             v.dynamic = p.*.truthy();
@@ -978,7 +924,6 @@ fn analyzeTry(items: []Value, ctx: *FnCtx) E!*Node {
         ctx.recur_slots = saved_recur;
         ctx.in_try = saved_in_try;
     }
-    // The body first, so a def in it is interned before the clauses.
     for (items[1..], 1..) |x, i| {
         if (!isSeqForm(x)) continue;
         const parts = try listItems(x);
@@ -1021,8 +966,6 @@ fn analyzeTry(items: []Value, ctx: *FnCtx) E!*Node {
     return node(.{ .try_ = .{ .body = b, .catches = catches[0..ncatch], .finally = finally } });
 }
 
-/// (case* expr default-or-unbound k1 body1 k2 body2 ...), from the case
-/// macro in core.clj; a list key in the source was already spread.
 fn analyzeCase(items: []Value, ctx: *FnCtx) E!*Node {
     const expr = try analyzeNoRecur(items[1], ctx);
     const has_default = items[2] != .nil;
@@ -1054,8 +997,6 @@ fn analyzeCase(items: []Value, ctx: *FnCtx) E!*Node {
     return node(.{ .case_ = .{ .expr = expr, .keys = keys, .bodies = bodies, .default = if (has_default) try analyze(items[3], ctx) else null, .table = table } });
 }
 
-/// Analyse and run one top-level form; a top-level do runs its forms one
-/// by one, so an ns form inside it changes how the rest resolve.
 pub fn evalForm(form: Value) E!Value {
     const saved_line = cur_line;
     const saved_col = cur_col;

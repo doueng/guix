@@ -1,19 +1,8 @@
-;; java.lang.ProcessBuilder, Process, ProcessHandle and Runtime over
-;; lib_proc's natives (fork and exec, pipes, pumps). A child's pipes are
-;; descriptors; a stream over one reads or writes it directly, and the
-;; pumps run whenever such a call waits, so the copies Java does on pool
-;; threads never deadlock here (lib_proc.zig). Exit codes are Java's:
-;; the status, or 128 plus the signal.
 (ns snabb.process
   (:require [snabb.host :refer [defhost defenum new*]]))
 
-;; ---------------------------------------------------------------- ProcessHandle
-;; Any process, from /proc: its pid, parent and start time (clock ticks
-;; since boot, at Linux's 100 per second, after btime).
-
 (defn- proc-stat [pid]
   (when-let [s (try (slurp (str "/proc/" pid "/stat")) (catch Exception _ nil))]
-    ;; Fields after the command, which is in parentheses and may hold spaces.
     (let [rest-fields (clojure.string/split (clojure.string/trim (subs s (+ 2 (clojure.string/last-index-of s ")")))) #" ")]
       {:pid (parse-long (first (clojure.string/split s #" ")))
        :state (first rest-fields)
@@ -94,14 +83,9 @@
   "of" (fn [pid] (java.util.Optional/ofNullable (when (proc-stat pid) (handle pid))))
   "allProcesses" (fn [] (snabb.jdk/stream* (map handle (sort (keys (parents))))))})
 
-;; ---------------------------------------------------------------- streams
-
 (defn- slice [arr off len]
   (if (and (zero? off) (= len (alength arr))) arr (java.util.Arrays/copyOfRange arr off (+ off len))))
 
-;; A child's stdout or stderr. Reading past what has come waits, running
-;; the pumps; readAllBytes reads to the end through one. BUF holds what
-;; the pipe held when the child exited, once drain! closed it.
 (defhost PipeInputStream "java.lang.ProcessImpl$ProcessPipeInputStream" [fd buf]
   {:super java.io.InputStream
    :ifaces [java.io.Closeable]}
@@ -138,7 +122,6 @@
           (vreset! fd -1)
           (vreset! (snabb.impl/field* s 1) (java.io.ByteArrayInputStream. bs)))))))
 
-;; A child's stdin, unbuffered: each write goes to the pipe.
 (defhost PipeOutputStream "java.lang.ProcessImpl$ProcessPipeOutputStream" [fd]
   {:super java.io.OutputStream
    :ifaces [java.io.Closeable]}
@@ -183,8 +166,6 @@
     (let [v (snabb.impl/field* stream 0) fd @v] (vreset! v -1) fd)
     -1))
 
-;; ---------------------------------------------------------------- Process
-
 (def Process (snabb.host/interface* "java.lang.Process"))
 
 (declare ProcessImpl)
@@ -214,8 +195,6 @@
   (or @(snabb.impl/field* p 5)
       (some->> (snabb.impl/proc-wait* (snabb.impl/field* p 0) (snabb.impl/field* p 1) ms) (exited! p))))
 
-;; What onExit returns: a future of the process, completed at its exit. Its
-;; own class name, so it does not shadow snabb.jdk's CompletableFuture.
 (defhost ExitFuture "java.lang.ProcessImpl$ExitFuture" [p]
   {:ifaces [java.util.concurrent.Future]}
   (thenRun [this f] (.thenAccept this (fn [_] (if (fn? f) (f) (.run f)))))
@@ -249,13 +228,8 @@
   (onExit [this] (new* ExitFuture this))
   (toString [_] (str "Process[pid=" pid ", exitValue=" (if-let [e @exit] e "\"not exited\"") "]")))
 
-;; ---------------------------------------------------------------- ProcessBuilder
-
 (defenum RedirectType "java.lang.ProcessBuilder$Redirect$Type" ["PIPE" "INHERIT" "READ" "WRITE" "APPEND"])
 
-;; KIND is a Redirect$Type name, or FD: another child's pipe, for pipelines.
-;; FILE is the path as a string (a java.io.File made at boot would not
-;; survive the image), or the descriptor for FD.
 (defhost Redirect "java.lang.ProcessBuilder$Redirect" [kind file]
   {}
   (type [_] (java.lang.ProcessBuilder$Redirect$Type/valueOf (if (= kind "FD") "PIPE" kind)))
@@ -370,8 +344,6 @@
 
 (snabb.impl/host-statics!* ProcessBuilder {"startPipeline" start-pipeline})
 
-;; ---------------------------------------------------------------- Runtime
-
 (def ^:private hooks (volatile! []))
 
 (declare vm-signals!)
@@ -382,7 +354,6 @@
   []
   (let [hs @hooks]
     (vreset! hooks [])
-    ;; Started together and waited for, as the JVM does.
     (doseq [h hs] (try (.start h) (catch Throwable _ nil)))
     (doseq [h hs] (try (.join h) (catch Throwable _ nil)))))
 
@@ -402,9 +373,6 @@
 (def ^:private the-runtime (new* RuntimeImpl))
 
 (snabb.impl/host-statics!* RuntimeImpl {"getRuntime" (fn [] the-runtime)})
-
-
-;; ---------------------------------------------------------------- signals
 
 (def ^:private signal-numbers
   {"HUP" 1 "INT" 2 "QUIT" 3 "ILL" 4 "TRAP" 5 "ABRT" 6 "BUS" 7 "FPE" 8 "USR1" 10 "SEGV" 11
@@ -433,8 +401,6 @@
   (hashCode [_] number)
   (toString [_] (str "SIG" nm)))
 
-;; Each signal's handler. A caught signal's number comes down the
-;; self-pipe of lib_proc.zig, read at the script's next wait.
 (def ^:private signal-handlers (volatile! {}))
 
 (defn- signals-ready! [fd]
@@ -453,11 +419,6 @@
     (vswap! signal-handlers assoc n handler)
     old))
 
-;; The JVM's own handlers for HUP, INT and TERM: the shutdown hooks run and
-;; the process exits 128 plus the signal, unless the script handles the
-;; signal itself or it was ignored when the process started (nohup). Set
-;; when the first hook is added, so a script without hooks keeps the
-;; signals' default actions, which end it the same way.
 (defhost VmShutdown "java.lang.Terminator$1" []
   {:ifaces [SignalHandler]}
   (handle [_ sig] (System/exit (+ 128 (.getNumber sig))))
@@ -474,7 +435,6 @@
       (handle-signal (new* Signal (some (fn [[k v]] (when (= v n) k)) signal-numbers) n) (new* VmShutdown)))))
 
 (snabb.impl/host-statics!* Signal {"handle" handle-signal
-                                    ;; As Java, only a signal with a handler of its own can be raised.
                                     "raise" (fn [sig]
                                               (let [h (get @signal-handlers (.getNumber sig))]
                                                 (when (or (nil? h) (instance? NativeSignalHandler h))

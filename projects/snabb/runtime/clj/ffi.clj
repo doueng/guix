@@ -1,10 +1,3 @@
-;; babashka.ffi over lib_ffi.zig: C functions linked into snabb (SQLite and
-;; part of libc), called by name or by function pointer, native memory in
-;; arenas, and callbacks. snabb is a static binary and cannot dlopen, so
-;; load-library accepts the libraries it links and refuses the rest.
-;; A pointer is a java.lang.foreign.MemorySegment: an address, a size that
-;; read and write check, and the arena that owns it, if any. Struct and
-;; union layouts are not supported.
 (ns babashka.ffi
   (:refer-clojure :exclude [read with-open])
   (:require [clojure.string :as str]
@@ -67,7 +60,6 @@
         :else (throw (pointer-ex p))))
 
 (defn- accessible [p]
-  ;; as the JDK does for memory of a closed arena
   (when (and (instance? MemorySegment p) (not (native-segment? p)))
     (throw (IllegalStateException. "Already closed")))
   (let [p (as-pointer p)]
@@ -84,8 +76,6 @@
     (when (or (neg? off) (> (+ off n) size))
       (throw (IndexOutOfBoundsException.
               (str "Out of bound access on segment " p "; new offset = " off "; new length = " n))))))
-
-;; ---------------------------------------------------------------- pointers
 
 (defn segment
   "Returns a pointer to addr. The default size is zero.
@@ -141,10 +131,7 @@
                                 " bytes at address " (.address p))
                            {:limit limit})))))))
 
-;; ---------------------------------------------------------------- types
-
 (def ^:private scalars
-  ;; type -> [size code], codes as lib_ffi.Code: i8 u8 i16 u16 i32 u32 i64 f32 f64 bool
   {:int [4 4] :int32 [4 4] :uint [4 5] :uint32 [4 5]
    :long [8 6] :ulong [8 6] :int64 [8 6] :uint64 [8 6] :size_t [8 6] :ssize_t [8 6]
    :pointer [8 6] :string [8 6]
@@ -170,8 +157,6 @@
 (defn- code [t]
   (or (second (scalars t))
       (throw (ex-info (str "babashka.ffi: cannot read type " t) {:type t}))))
-
-;; ---------------------------------------------------------------- arenas
 
 (defn confined-arena "Returns an arena for one thread." [] (new* Arena :confined (volatile! {:open? true})))
 (defn shared-arena "Returns an arena for multiple threads." [] (new* Arena :shared (volatile! {:open? true})))
@@ -211,8 +196,6 @@
         n (inc (alength (.getBytes s "UTF-8")))]
     (own! arena :addrs a)
     (seg a n arena)))
-
-;; ---------------------------------------------------------------- memory
 
 (defn- array-read [p t n off]
   (let [elems (snabb.impl/ffi-read-vec* (+ (.address p) off) (code t) n)]
@@ -319,10 +302,7 @@
      (snabb.impl/ffi-write* (+ (.address p) offset n) 0 0)
      nil)))
 
-;; ---------------------------------------------------------------- libraries
-
 (def ^:private linked
-  ;; the libraries snabb links: a candidate naming one of them loads
   #"(?:^|/)(?:lib)?(?:sqlite3|c|m|pthread|dl)(?:[.-].*)?$")
 
 (defn load-library
@@ -351,8 +331,6 @@
   "Finds sym and returns a pointer to it. Returns nil for an unknown symbol."
   ([sym] (find-symbol nil sym))
   ([_lib sym] (some-> (snabb.impl/ffi-sym* (str sym)) (seg 0 nil))))
-
-;; ---------------------------------------------------------------- calls
 
 (def ^:private int-types
   #{:int :uint :long :ulong :int8 :uint8 :int16 :uint16 :int32 :uint32
@@ -479,8 +457,6 @@
         `(def ~(with-meta name m)
            (let [~raw ~binding] (fn ~@tail))))
       `(def ~(with-meta name m) ~binding))))
-
-;; ---------------------------------------------------------------- callbacks
 
 (defn- cb-arg [t x]
   (case t

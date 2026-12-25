@@ -1,8 +1,3 @@
-//! Single-threaded io_uring backend for snabb's fiber and pump scheduler
-//! (lib_proc.zig, lib_fiber.zig). Initialized once on the evaluator thread
-//! after boot (never during --dump-image) with SINGLE_ISSUER | DEFER_TASKRUN.
-//! Falls back cleanly to posix.poll when io_uring_setup or EXT_ARG is
-//! unavailable, or when FBB_NO_URING is set.
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
@@ -40,12 +35,9 @@ comptime {
     std.debug.assert(limits.watch_fds_max <= std.math.maxInt(u16));
 }
 
-/// Ring state in zeroed .bss so unused processes pay no private dirty pages.
 pub var ready: bool = false;
 pub var ring: linux.IoUring = undefined;
 
-/// Set up the evaluator thread's ring. No-op if already initialized or if the
-/// kernel/sandbox denies io_uring_setup or lacks IORING_FEAT_EXT_ARG.
 pub fn init() void {
     if (ready) return;
     if (sys.getenv("FBB_NO_URING") != null) return;
@@ -79,7 +71,6 @@ pub fn initRing(sq_entries: u16, cq_entries: u32) !linux.IoUring {
     return r;
 }
 
-/// Returns a free SQE, flushing pending SQEs to the kernel if the SQ is full.
 pub fn getSqe() !*linux.io_uring_sqe {
     std.debug.assert(ready);
     return ring.get_sqe() catch |e| switch (e) {
@@ -90,15 +81,12 @@ pub fn getSqe() !*linux.io_uring_sqe {
     };
 }
 
-/// True when deferred task_work or CQ overflow requires an enter(GETEVENTS).
 pub fn needsGetEvents(r: *linux.IoUring) bool {
     const IORING_SQ_TASKRUN: u32 = 1 << 2;
     const flags = @atomicLoad(u32, r.sq.flags, .acquire);
     return (flags & (linux.IORING_SQ_CQ_OVERFLOW | IORING_SQ_TASKRUN)) != 0;
 }
 
-/// Submit pending SQEs and optionally wait for at least `min_complete` CQEs,
-/// bounded by `timeout_ns` (0 = non-blocking peek, < 0 = wait forever).
 pub fn enterRing(r: *linux.IoUring, min_complete: u32, timeout_ns: i64) !void {
     const to_submit = r.flush_sq();
     const need_events = needsGetEvents(r);
@@ -139,21 +127,16 @@ pub fn enterRing(r: *linux.IoUring, min_complete: u32, timeout_ns: i64) !void {
     }
 }
 
-/// Enter the evaluator thread's ring.
 pub fn enter(min_complete: u32, timeout_ns: i64) !void {
     std.debug.assert(ready);
     return enterRing(&ring, min_complete, timeout_ns);
 }
 
-/// Submit queued SQEs and run deferred task_work without blocking, so
-/// cancellations release kernel file references before close(2).
 pub fn flush() void {
     if (!ready) return;
     enter(0, 0) catch {};
 }
 
-/// Queue an async cancel matching `target_user_data`. Returns whether an SQE
-/// was queued.
 pub fn cancel(target_user_data: u64) bool {
     if (!ready) return false;
     const sqe = getSqe() catch return false;
@@ -218,7 +201,6 @@ test "uring poll_add, cancel, and ext-arg timeout" {
         _ = linux.close(p[1]);
     }
 
-    // Arm poll_add on empty pipe; ext-arg timeout of 5 ms must return cleanly.
     const poll_tok = (Token{ .kind = .fiber, .idx = 3, .gen = 11 }).toU64();
     const sqe_p = try r.get_sqe();
     sqe_p.prep_poll_add(p[0], std.posix.POLL.IN);
@@ -227,7 +209,6 @@ test "uring poll_add, cancel, and ext-arg timeout" {
     try enterRing(&r, 1, 5 * std.time.ns_per_ms);
     try std.testing.expectEqual(@as(u32, 0), r.cq_ready());
 
-    // Cancel the armed poll_add and flush with enter(0, 0).
     const sqe_c = try r.get_sqe();
     sqe_c.prep_cancel(poll_tok, 0);
     sqe_c.user_data = (Token{ .kind = .cancel }).toU64();

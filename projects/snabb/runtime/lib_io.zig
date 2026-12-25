@@ -1,10 +1,3 @@
-//! java.io readers over strings and stdin: StringReader and the wrappers
-//! scripts put around it (BufferedReader, PushbackReader,
-//! LineNumberingPushbackReader, *in*), and read, read-line and the reader
-//! methods line-seq uses. A source reader is a host record of two fields,
-//! its text and a byte position; a wrapper's one field is the reader it
-//! wraps, so every wrapper of a source shares its position. Stdin is read
-//! whole on first use, into a string bounded by the heap.
 const std = @import("std");
 const value = @import("value.zig");
 const num = @import("num.zig");
@@ -46,12 +39,6 @@ fn alloc(id: classes.Id, nfields: u32) E!*value.Record {
     return r;
 }
 
-/// A source reader over text (a string), or over stdin when text is nil.
-/// Its fields: the text read in so far, the position in it, where more
-/// comes from (nil when the text is whole, 0 for stdin, else an
-/// InputStream written in Clojure), and the lines dropped with the text
-/// already read. A line or a character pulls only what it needs, so a
-/// reader over a socket or a pipe answers before the far end closes.
 pub fn source(id: classes.Id, body: Value) E!Value {
     const s = if (body == .nil) try str.fromBytes("") else body;
     const r = try alloc(id, 4);
@@ -68,12 +55,8 @@ fn streamSource(id: classes.Id, stream: Value) E!Value {
     return v;
 }
 
-/// A wrapper of class id around another reader.
 pub fn wrap(id: classes.Id, inner: Value) E!Value {
-    // An InputStream written in Clojure (clj/jdk.clj), read as UTF-8 as
-    // the reader needs it.
     if (!isReader(inner)) if (try rt.objMethod(inner, "readAllBytes")) |_| return streamSource(id, inner);
-    // A proxy of InputStream may define only read, as Java lets it.
     if (!isReader(inner)) if (try rt.objMethod(inner, "read")) |_| return streamSource(id, inner);
     if (!isReader(inner)) return err.throwf(.IllegalArgumentException, "No matching ctor found for class {s}", .{classes.get(id).name.as(value.Str).bytes()});
     const r = try alloc(id, 1);
@@ -81,7 +64,6 @@ pub fn wrap(id: classes.Id, inner: Value) E!Value {
     return Value.fromObj(r);
 }
 
-/// The source record under any wrappers, with its text read in.
 fn src(v: Value) E!*value.Record {
     var x = v;
     var depth: u32 = 0;
@@ -102,7 +84,6 @@ fn bytesOfArray(arr: Value, n: usize, b: *str.Builder) E!void {
     for (0..n) |i| try b.append(&.{@as(u8, @bitCast(@as(i8, @truncate(try num.toLong(try lib_arr.getElem(a, i))))))});
 }
 
-/// Unwrap BufferedInputStream/FileInputStream/StdinStream to its open OS fd, if any.
 fn nativeFdOf(stream: Value) ?std.posix.fd_t {
     var cur = stream;
     var depth: u32 = 0;
@@ -134,7 +115,6 @@ fn nativeFdOf(stream: Value) ?std.posix.fd_t {
     return null;
 }
 
-/// NEON/SIMD scan for '\n' in s starting at from.
 inline fn findNewline(s: []const u8, from: usize) ?usize {
     var i = from;
     const Vec = @Vector(16, u8);
@@ -151,9 +131,6 @@ inline fn findNewline(s: []const u8, from: usize) ?usize {
     return null;
 }
 
-/// Pull more text into source r: one chunk, or everything left when all.
-/// A chunk drops the text before the position, so a long stream read line
-/// by line stays small; false once nothing more will come.
 fn pull(r: *value.Record, all: bool) E!bool {
     const more = r.fields()[2];
     if (more == .nil) return false;
@@ -202,7 +179,6 @@ fn pull(r: *value.Record, all: bool) E!bool {
     } else {
         const f = (try rt.objMethod(more, "read")) orelse return err.throwf(.IllegalStateException, "stream has no read", .{});
         const arr = Value.fromObj(try @import("lib_arr.zig").alloc(.byte, 8192));
-        // read(b, off, len): every InputStream has it, a proxy's too.
         const n = @import("num.zig").longOf(try rt.callObjMethod(f, more, &.{ arr, Value.makeFix(0), Value.makeFix(8192) }));
         if (n < 0) {
             r.fields()[2] = .nil;
@@ -220,17 +196,14 @@ fn pull(r: *value.Record, all: bool) E!bool {
     return got or r.fields()[2] != .nil;
 }
 
-/// Source r with at least n bytes past its position, or all there is.
 fn need(r: *value.Record, n: usize) E!void {
     while (text(r).len < pos(r) + n) if (!try pull(r, false)) return;
 }
 
-/// Source r with a newline past its position, or all there is.
 fn needLine(r: *value.Record) E!void {
     while (findNewline(text(r), pos(r)) == null) if (!try pull(r, false)) return;
 }
 
-/// Source r with all its text read in.
 fn needAll(r: *value.Record) E!void {
     while (try pull(r, true)) {}
 }
@@ -247,7 +220,6 @@ fn setPos(r: *value.Record, p: usize) void {
     r.fields()[1] = Value.makeFix(@intCast(p));
 }
 
-/// The next line without its terminator, or nil at the end.
 pub fn readLine(v: Value) E!Value {
     const r = try src(v);
     try needLine(r);
@@ -261,7 +233,6 @@ pub fn readLine(v: Value) E!Value {
     return str.fromBytes(t[p..end]);
 }
 
-/// The next character's code, or -1 at the end.
 fn readChar(v: Value) E!Value {
     const r = try src(v);
     try need(r, 1);
@@ -286,12 +257,10 @@ fn unread(v: Value) E!void {
     setPos(r, p);
 }
 
-/// One form from the reader; eof (or an error when eof is unbound) at the end.
 fn readForm(v: Value, eof: Value, features: Value) E!Value {
     return readFormWith(v, eof, .{ .src = "", .extra_features = features });
 }
 
-/// One form from the reader with cfg's options (its src is replaced).
 fn readFormWith(v: Value, eof: Value, cfg: reader.Reader) E!Value {
     if (!isReader(v)) return err.throwf(.ClassCastException, "{s} cannot be cast to java.io.PushbackReader", .{"value"});
     const r = try src(v);
@@ -307,16 +276,12 @@ fn readFormWith(v: Value, eof: Value, cfg: reader.Reader) E!Value {
     return eof;
 }
 
-/// (.method reader args), or null when the method is not a reader's.
 pub fn method(target: Value, name: []const u8, args: []Value) E!?Value {
     if (!isReader(target)) return null;
     const eqs = std.mem.eql;
     if (eqs(u8, name, "readLine") and args.len == 0) return try readLine(target);
     if (eqs(u8, name, "read") and args.len == 0) return try readChar(target);
     if (eqs(u8, name, "read") and (args.len == 1 or args.len == 3) and args[0].is(.array)) {
-        // read(char[] buf[, off, len]): the count read, -1 at the end. Past
-        // the first char it takes only what is buffered, so it never waits
-        // to fill buf, as Java's does not.
         const arr = args[0].as(value.Array);
         const off: usize = if (args.len == 3) @intCast(@max(0, try num.toLong(args[1]))) else 0;
         const len: usize = if (args.len == 3) @intCast(@max(0, try num.toLong(args[2]))) else arr.len;
@@ -340,8 +305,6 @@ pub fn method(target: Value, name: []const u8, args: []Value) E!?Value {
         return if (k == 0) Value.makeFix(-1) else Value.makeFix(@intCast(k));
     }
     if (eqs(u8, name, "unread") and (args.len == 1 or args.len == 3)) {
-        // unread(c), or unread(char[] buf, off, len): the reader backs up
-        // over what it read, which is what those chars were.
         var n: i64 = 1;
         if (args.len == 3) n = try num.toLong(args[2]);
         while (n > 0) : (n -= 1) try unread(target);
@@ -350,13 +313,11 @@ pub fn method(target: Value, name: []const u8, args: []Value) E!?Value {
     if (eqs(u8, name, "close") and args.len == 0) return .nil;
     const lnpr = target.as(value.Record).class == classes.get(.LineNumberingPushbackReader);
     if (lnpr and eqs(u8, name, "getLineNumber") and args.len == 0) {
-        // Clojure's reader counts from 1: the line the next char is on.
         const r = try src(target);
         const p = pos(r);
         return Value.makeFix(@as(i64, @intCast(std.mem.count(u8, text(r)[0..p], "\n") + 1)) + r.fields()[3].fix());
     }
     if (lnpr and eqs(u8, name, "getColumnNumber") and args.len == 0) {
-        // The column of the next char, from 1, in chars (UTF-8 lead bytes).
         const r = try src(target);
         const t = text(r)[0..pos(r)];
         const start = if (std.mem.lastIndexOfScalar(u8, t, '\n')) |i| i + 1 else 0;
@@ -367,11 +328,9 @@ pub fn method(target: Value, name: []const u8, args: []Value) E!?Value {
         return Value.makeFix(n);
     }
     if (eqs(u8, name, "getLineNumber") and args.len == 0) {
-        // Lines read so far: the newlines before the shared position.
         const r = try src(target);
         const t = text(r);
         const p = pos(r);
-        // readLine also counts a last line that ends the text.
         const tail: usize = if (p > 0 and p == t.len and t[p - 1] != '\n' and r.fields()[2] == .nil) 1 else 0;
         return Value.makeFix(@as(i64, @intCast(std.mem.count(u8, t[0..p], "\n") + tail)) + r.fields()[3].fix());
     }
@@ -386,8 +345,6 @@ pub fn method(target: Value, name: []const u8, args: []Value) E!?Value {
     return null;
 }
 
-// ---------------------------------------------------------------- natives
-
 fn in() E!Value {
     const v = try eval.deref(in_var);
     if (!isReader(v)) return err.throwf(.ClassCastException, "*in* is not a reader", .{});
@@ -399,7 +356,6 @@ fn readLineF(args: []Value) E!Value {
     return readLine(try in());
 }
 
-/// The :eof and :features of a reader options map.
 const Opts = struct { eof: Value = .unbound, features: Value = .nil };
 
 pub fn readOpts(m: Value) E!Opts {
@@ -410,8 +366,6 @@ pub fn readOpts(m: Value) E!Opts {
     return o;
 }
 
-/// (read), (read stream), (read stream eof-error? eof-value [recursive?])
-/// and (read opts stream).
 fn readF(args: []Value) E!Value {
     try arity(args, 0, 4, "read");
     if (args.len == 0) return readForm(try in(), .unbound, .nil);
@@ -424,7 +378,6 @@ fn readF(args: []Value) E!Value {
     return readForm(args[0], eof, .nil);
 }
 
-/// (read+string ...): read's arguments, returns [form text-read].
 fn readPlusString(args: []Value) E!Value {
     try arity(args, 0, 4, "read+string");
     const rv = if (args.len == 0) try in() else if (args.len == 2) args[1] else args[0];
@@ -442,7 +395,6 @@ fn stringReaderF(args: []Value) E!Value {
     return wrap(.LineNumberingPushbackReader, try source(.StringReader, args[0]));
 }
 
-/// The reader options of clojure.edn: :eof, :readers and :default.
 fn ednCfg(opts: Value) E!struct { cfg: reader.Reader, eof: Value } {
     var cfg = reader.Reader{ .src = "", .edn = true };
     var eof: Value = .unbound;
@@ -454,7 +406,6 @@ fn ednCfg(opts: Value) E!struct { cfg: reader.Reader, eof: Value } {
     return .{ .cfg = cfg, .eof = eof };
 }
 
-/// (edn-read-string* opts s): nil at the end unless :eof says otherwise.
 fn ednReadString(args: []Value) E!Value {
     try arity(args, 2, 2, "edn-read-string*");
     if (args[1] == .nil) return .nil;
@@ -471,7 +422,6 @@ fn ednRead(args: []Value) E!Value {
     return readFormWith(args[1], o.eof, o.cfg);
 }
 
-/// (reader-rest* r): the text left in reader r, which is then at its end.
 fn readerRest(args: []Value) E!Value {
     try arity(args, 1, 1, "reader-rest*");
     if (!isReader(args[0])) return err.throwf(.IllegalArgumentException, "Cannot open <{s}> as a Reader.", .{"value"});

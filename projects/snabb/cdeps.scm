@@ -1,7 +1,3 @@
-;; SQLite compiled once for snabb's runtime, as Guix sees it:
-;; build.zig's cdeps step (lib/libsnabbc.a) from Guix's sqlite-next source,
-;; with build.zig's flags. snabb's package passes the archive as -Dcdeps
-;; instead of compiling sqlite3.c in every build.
 (use-modules (guix packages)
              (guix gexp)
              (guix build-system zig)
@@ -29,7 +25,6 @@
         #:zig-release-type "safe"
         #:install-source? #f
         #:tests? #f
-        ;; The cdeps step, not the default install of snabb.
         #:zig-build-flags
         #~(list #$@flags "-Dsqlite=/tmp/sqlite-src" "cdeps")
         #:phases
@@ -51,7 +46,6 @@
               (lambda _
                 (copy-recursively #$zig-cache "/tmp/zig-cache" #:log (%make-void-port "w"))
                 (for-each make-file-writable (find-files "/tmp/zig-cache" #:directories? #t))))
-            ;; An archive for a static link: its symbols stay.
             (delete 'strip))))
       (supported-systems '("aarch64-linux"))
       (home-page "https://github.com/doueng/snabb")

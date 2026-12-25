@@ -1,10 +1,3 @@
-//! ARM64 (aarch64) baseline JIT compiler for snabb's register bytecode (vm.Code).
-//!
-//! Compiles hot or looping bytecode functions directly into native aarch64
-//! machine code in W^X mmap slabs. Caches the hottest frame slots (r0..r4) in
-//! callee-saved registers x24..x28, keeps the fiber preemption countdown in x23,
-//! emits direct tagged-fixnum arithmetic with hardware overflow checks (b.vs),
-//! and emits direct native `bl` calls for self-recursion.
 const std = @import("std");
 const sys = @import("sys");
 const builtin = @import("builtin");
@@ -20,9 +13,6 @@ const Value = value.Value;
 
 pub const JitFn = *const fn (fr: [*]Value, cl: ?*value.Fn, code: *const vm.Code) callconv(.c) Value;
 
-/// Unique non-zero token per process; never stored in image.zig:roots, so any
-/// JitFn pointer left over in a mapped core or namespace image has
-/// jit_gen != process_gen and is safely recompiled in this process.
 pub var process_gen: u32 = 0;
 var disabled: ?bool = null;
 
@@ -40,9 +30,7 @@ pub fn enabled() bool {
     return !disabled.?;
 }
 
-// ---------------------------------------------------------------- W^X slab allocator
-
-const slab_bytes: usize = 256 << 10; // 256 KB per slab (memcap-friendly)
+const slab_bytes: usize = 256 << 10;
 const max_slabs = 32;
 
 var slabs: [max_slabs]?[]align(std.heap.page_size_min) u8 = @splat(null);
@@ -51,7 +39,6 @@ var cur_off: usize = 0;
 
 fn flushIcache(start: usize, len: usize) void {
     if (builtin.cpu.arch != .aarch64) return;
-    // Read minimum D-cache and I-cache line sizes from CTR_EL0.
     var ctr: u64 = 0;
     asm volatile ("mrs %[ctr], ctr_el0"
         : [ctr] "=r" (ctr),
@@ -97,7 +84,6 @@ fn installCode(words: []const u32) ?JitFn {
         cur_off = 0;
     }
     const slab = slabs[cur_slab].?;
-    // W^X: make RW while writing, then RX after icache flush.
     sys.mprotect(slab, .{ .READ = true, .WRITE = true }) catch return null;
     const dst = slab[cur_off .. cur_off + words.len * 4];
     @memcpy(dst, std.mem.sliceAsBytes(words));
@@ -106,8 +92,6 @@ fn installCode(words: []const u32) ?JitFn {
     cur_off += byte_len;
     return @ptrCast(@alignCast(dst.ptr));
 }
-
-// ---------------------------------------------------------------- C-ABI runtime stubs
 
 fn stubPrim1(v: *value.Var, a: Value) callconv(.c) Value {
     return eval.primSlowPub(v, &.{a}) catch return .thrown;
@@ -118,7 +102,7 @@ fn stubPrim2(v: *value.Var, a: Value, b: Value) callconv(.c) Value {
 }
 
 fn stubJmpCmp(v: *value.Var, a: Value, b: Value, want_kind: u32) callconv(.c) u64 {
-    const r = eval.primSlowPub(v, &.{ a, b }) catch return 2; // 2 = thrown
+    const r = eval.primSlowPub(v, &.{ a, b }) catch return 2;
     const orig_op = eval.primOpOfVar(v);
     const orig_kind: u32 = switch (orig_op) {
         .lt => 0,
@@ -191,8 +175,6 @@ fn stubOverflow() callconv(.c) Value {
     return .thrown;
 }
 
-// ---------------------------------------------------------------- ARM64 assembler
-
 const R = struct {
     const x0: u5 = 0;
     const x1: u5 = 1;
@@ -207,13 +189,11 @@ const R = struct {
     const x15: u5 = 15;
     const x16: u5 = 16;
     const x17: u5 = 17;
-    // Callee-saved pinned VM state:
-    const fr: u5 = 19; // [*]Value
-    const cl: u5 = 20; // ?*value.Fn
-    const code: u5 = 21; // *const vm.Code
-    const prims_ptr: u5 = 22; // *const bool (&eval.prims_intact)
-    const ticks: u5 = 23; // preemption countdown
-    // Cached frame slots r0..r4:
+    const fr: u5 = 19;
+    const cl: u5 = 20;
+    const code: u5 = 21;
+    const prims_ptr: u5 = 22;
+    const ticks: u5 = 23;
     const r0: u5 = 24;
     const r1: u5 = 25;
     const r2: u5 = 26;
@@ -272,7 +252,6 @@ const Asm = struct {
         const w1: u32 = @truncate((imm >> 16) & 0xFFFF);
         const w2: u32 = @truncate((imm >> 32) & 0xFFFF);
         const w3: u32 = @truncate((imm >> 48) & 0xFFFF);
-        // MOVZ rd, w0, lsl #0
         _ = self.emit(0xD280_0000 | (w0 << 5) | rd);
         if (w1 != 0) _ = self.emit(0xF2A0_0000 | (w1 << 5) | rd);
         if (w2 != 0) _ = self.emit(0xF2C0_0000 | (w2 << 5) | rd);
@@ -315,25 +294,19 @@ const Asm = struct {
         _ = self.emit(0xCA00_0000 | (@as(u32, rm) << 16) | (@as(u32, rn) << 5) | rd);
     }
 
-    /// AND rd, rn, #7
     fn andImm7(self: *Asm, rd: u5, rn: u5) void {
         _ = self.emit(0x9240_0800 | (@as(u32, rn) << 5) | rd);
     }
-    /// TST rn, #7 (ANDS xzr, rn, #7)
     fn tstImm7(self: *Asm, rn: u5) void {
         _ = self.emit(0xF240_081F | (@as(u32, rn) << 5));
     }
-    /// EOR rd, rn, #1
     fn eorImm1(self: *Asm, rd: u5, rn: u5) void {
         _ = self.emit(0xD240_0000 | (@as(u32, rn) << 5) | rd);
     }
-    /// ORR rd, rn, #1
     fn orrImm1(self: *Asm, rd: u5, rn: u5) void {
         _ = self.emit(0xB240_0000 | (@as(u32, rn) << 5) | rd);
     }
-    /// AND rd, rn, #~8 (clears bit 3; for Value.truthy: (v & ~8) != 3)
     fn andImmNot8(self: *Asm, rd: u5, rn: u5) void {
-        // N=1, immr=60 (0b111100), imms=62 (0b111110)
         _ = self.emit(0x927C_F800 | (@as(u32, rn) << 5) | rd);
     }
 
@@ -433,8 +406,6 @@ const Asm = struct {
     }
 };
 
-// ---------------------------------------------------------------- compiler
-
 const JitGen = struct {
     a: Asm = .{},
     code: *const vm.Code,
@@ -452,14 +423,12 @@ const JitGen = struct {
         return null;
     }
 
-    /// Read VM register `slot` into an ARM64 register (zero-cost if cached).
     fn readSlot(self: *JitGen, slot: u8, scratch: u5) u5 {
         if (self.slotReg(slot)) |r| return r;
         self.a.ldr64(scratch, R.fr, @as(u32, slot) * 8);
         return scratch;
     }
 
-    /// Copy VM register `slot` into a specific ARM64 register `dst`.
     fn loadSlotInto(self: *JitGen, dst: u5, slot: u8) void {
         if (self.slotReg(slot)) |r| {
             self.a.mov(dst, r);
@@ -468,7 +437,6 @@ const JitGen = struct {
         }
     }
 
-    /// Write ARM64 register `src` into VM register `slot`.
     fn writeSlot(self: *JitGen, slot: u8, src: u5) void {
         if (self.slotReg(slot)) |r| {
             self.a.mov(r, src);
@@ -513,7 +481,6 @@ const JitGen = struct {
         self.epilogue_len += 1;
     }
 
-    /// If x0 == Value.thrown, jump to epilogue returning Value.thrown.
     fn checkThrown(self: *JitGen) void {
         self.a.cmpImm(R.x0, @intCast(Value.thrown.bits()));
         const j_ok = self.a.bCond(.ne, 0);
@@ -530,9 +497,7 @@ const JitGen = struct {
         self.patches_len += 1;
     }
 
-    /// Emit fast direct native `bl` self-recursion for a fixed 1-arg arity.
     fn emitSelfCall1(self: *JitGen, dst_slot: u8, arg_slot: u8) void {
-        // Preemption countdown so tight self-recursion yields to other fibers.
         self.a.subsImm(R.ticks, R.ticks, 1);
         const j_tick_ok = self.a.bCond(.ne, 0);
         self.flushCached();
@@ -567,7 +532,6 @@ const JitGen = struct {
 
         self.a.str32(R.x12, R.x11, 0);
         self.a.str32(R.x15, R.x13, 0);
-        // Record active FnProto in call_frames[depth - 1] for stack traces.
         self.a.ldr64(R.x9, R.cl, @offsetOf(value.Fn, "proto"));
         self.a.subImm(R.x10, R.x12, 1);
         self.a.lslImm(R.x10, R.x10, 3);
@@ -612,7 +576,6 @@ const JitGen = struct {
         self.a.patchB(j_after, self.a.len);
     }
 
-    /// If may_redef_prims is true, emit a branch to `slow` if !eval.prims_intact.
     fn guardPrimsIntact(self: *JitGen) ?u32 {
         if (!self.may_redef_prims) return null;
         self.a.ldrb(R.x15, R.prims_ptr, 0);
@@ -623,7 +586,6 @@ const JitGen = struct {
         if (self.code.insns.len > self.bc_offs.len) return null;
         self.entry_idx = 0;
 
-        // Prologue: save fp, lr, x19..x28 (12 regs = 96 bytes, 16-byte aligned).
         self.a.stpPre(R.fp, R.lr, R.sp, -96);
         self.a.addImm(R.fp, R.sp, 0);
         self.a.stpOff(R.fr, R.cl, R.sp, 16);
@@ -640,7 +602,6 @@ const JitGen = struct {
         }
         self.a.movImm64(R.ticks, 4096);
 
-        // Load initial parameters (and self_slot if cached) into x24..x28.
         var ci: u32 = 0;
         while (ci < self.n_cached) : (ci += 1) {
             self.a.ldr64(@intCast(@as(u32, R.r0) + ci), R.fr, ci * 8);
@@ -652,7 +613,6 @@ const JitGen = struct {
             if (self.a.failed) return null;
         }
 
-        // Epilogue (return value already in x0):
         const epi = self.a.len;
         for (self.epilogue_patches[0..self.epilogue_len]) |p| self.a.patchB(p, epi);
         self.a.ldpOff(R.r3, R.r4, R.sp, 80);
@@ -663,7 +623,6 @@ const JitGen = struct {
         self.a.ldpPost(R.fp, R.lr, R.sp, 96);
         self.a.ret();
 
-        // Patch bytecode branch targets.
         for (self.patches[0..self.patches_len]) |p| {
             const target = self.bc_offs[p.target_bc];
             switch (p.kind) {
@@ -693,7 +652,6 @@ const JitGen = struct {
             },
             .load_closed => {
                 const dst = self.dstReg(inst.a, R.x9);
-                // closed() starts at @sizeOf(value.Fn)
                 self.a.ldr64(dst, R.cl, @sizeOf(value.Fn) + @as(u32, inst.b) * 8);
                 self.commitDst(inst.a, dst);
             },
@@ -922,7 +880,6 @@ const JitGen = struct {
                 self.a.andImm7(R.x10, ra);
                 self.a.cmpImm(R.x10, 1);
                 const j_slow = self.a.bCond(.ne, 0);
-                // fixnum 0 is 1: cmp ra, #1!
                 self.a.cmpImm(ra, 1);
                 const cond: Cond = switch (inst.op) {
                     .zero_p => .eq,
@@ -1028,7 +985,6 @@ const JitGen = struct {
                 self.a.patchB(j_done, self.a.len);
             },
             .eq_rr, .identical_rr => {
-                // Delegate general eq to stub, fast-path fixnum/identical.
                 const j_redef = self.guardPrimsIntact();
                 const ra = self.readSlot(inst.b, R.x9);
                 const rb = self.readSlot(inst.c, R.x10);
@@ -1216,9 +1172,7 @@ const JitGen = struct {
             },
             .call_var1 => {
                 const v = self.code.vars[@intCast(inst.d)];
-                // Fast native self-recursion path when calling our own fixed 1-arg arity!
                 if (self.code.nparams == 1 and !self.code.variadic) {
-                    // Check v.bound_count == 0 and v.root == Value.fromObj(cl)
                     self.a.movImm64(R.x9, @intFromPtr(v));
                     self.a.ldr32(R.x10, R.x9, @offsetOf(value.Var, "bound_count"));
                     const j_not_self1 = self.a.cbnz(R.x10, 0);
@@ -1293,9 +1247,6 @@ const JitGen = struct {
 };
 
 fn mayMutatePrims(code: *const vm.Code) bool {
-    // Only need per-op prims_intact guards if a call/eval_node appears
-    // before some subsequent primitive op (either earlier in linear order, or
-    // inside a loop that jumps back over it).
     var last_prim: i32 = -1;
     var max_back_src: i32 = -1;
     for (code.insns, 0..) |i, idx| {

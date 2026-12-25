@@ -1,16 +1,8 @@
-//! posix_spawn and posix_spawnp for babashka.ffi, over musl's attribute
-//! and file-action structs, with glibc's two extensions a shell needs:
-//! posix_spawn_file_actions_addclosefrom_np and addtcsetpgrp_np. musl has
-//! neither, and its own child skips an action it does not know, so the
-//! scripts that call them (a shell, through bb on glibc) get these instead.
-//! The child is a fork that makes only system calls until it execs, as
-//! lib_proc's is; an errno it hits travels back on a close-on-exec pipe.
 const std = @import("std");
 const builtin = @import("builtin");
 const linux = std.os.linux;
 const sys = @import("sys");
 
-// musl's src/process/fdop.h, and two commands of ours past its five.
 const fdop_close = 1;
 const fdop_dup2 = 2;
 const fdop_open = 3;
@@ -30,13 +22,11 @@ const Fdop = extern struct {
     path: [0]u8,
 };
 
-/// musl's posix_spawn_file_actions_t.
 const Actions = extern struct { pad0: [2]c_int, actions: ?*Fdop, pad: [16]c_int };
 
 /// musl's sigset_t: 1024 bits, of which the kernel reads the first 64.
 const Sigset = [16]c_ulong;
 
-/// musl's posix_spawnattr_t.
 const Attr = extern struct {
     flags: c_int,
     pgrp: c_int,
@@ -48,7 +38,6 @@ const Attr = extern struct {
     pad: [64 - @sizeOf(usize)]u8,
 };
 
-// <fcntl.h>, the same on every Linux.
 const f_getfd = 1;
 const f_setfd = 2;
 const f_dupfd_cloexec = 1030;
@@ -178,13 +167,10 @@ pub fn actionsAddChdir(fa: *Actions, path: [*:0]const u8) callconv(.c) c_int {
     return 0;
 }
 
-/// glibc's: closes every descriptor from fd up, in the child.
 pub fn addclosefrom(fa: *Actions, fd: c_int) callconv(.c) c_int {
     return add(fa, fdop_closefrom, fd);
 }
 
-/// glibc's: makes the child's process group the foreground one of the
-/// terminal on fd, in the child, after its setpgid.
 pub fn addtcsetpgrp(fa: *Actions, fd: c_int) callconv(.c) c_int {
     return add(fa, fdop_tcsetpgrp, fd);
 }
@@ -208,7 +194,6 @@ fn run(pidp: ?*c_int, path: [*:0]const u8, fa: ?*const Actions, attr_: ?*const A
     const envp: Argv = envp_ orelse &empty;
     const none = std.mem.zeroes(Attr);
     const attr = attr_ orelse &none;
-    // posix_spawnp searches the caller's PATH, as musl's execvpe does.
     const search_path: [:0]const u8 = sys.getenv("PATH") orelse "/usr/local/bin:/bin:/usr/bin";
     var all = linux.sigfillset();
     var old: linux.sigset_t = undefined;
@@ -246,9 +231,6 @@ fn isMember(set: *const Sigset, sig: usize) bool {
 fn child(path: [*:0]const u8, fa: ?*const Actions, attr: *const Attr, argv: Argv, envp: Argv, search: bool, search_path: [:0]const u8, old: *const linux.sigset_t, report_: [2]i32) noreturn {
     var p = report_[1];
     _ = linux.close(report_[0]);
-    // Every signal blocked since before the fork: a handler of the parent's
-    // goes back to the default (exec would do so anyway), and the defaults
-    // asked for are set, before the mask opens.
     var sig: u8 = 1;
     while (sig < linux.NSIG) : (sig += 1) {
         if (sig == @backingInt(linux.SIG.KILL) or sig == @backingInt(linux.SIG.STOP) or (sig >= 32 and sig <= 34)) continue;
@@ -274,14 +256,12 @@ fn child(path: [*:0]const u8, fa: ?*const Actions, attr: *const Attr, argv: Argv
         rc = linux.setuid(linux.getuid());
         if (errno(rc) != 0) fail(p, errno(rc));
     }
-    // The list is newest first: walk to its end, then back.
     var op: ?*Fdop = if (fa) |a| a.actions else null;
     while (op) |o| {
         if (o.next == null) break;
         op = o.next;
     }
     while (op) |o| : (op = o.prev) {
-        // An action on the report pipe's fd moves the pipe first.
         if (o.fd == p and o.cmd != fdop_closefrom) {
             rc = linux.fcntl(p, f_dupfd_cloexec, 0);
             if (errno(rc) != 0) fail(p, errno(rc));
@@ -320,15 +300,12 @@ fn child(path: [*:0]const u8, fa: ?*const Actions, attr: *const Attr, argv: Argv
                 rc = linux.fchdir(o.fd);
                 if (errno(rc) != 0) fail(p, errno(rc));
             },
-            // Around the report pipe, which closes on exec.
             fdop_closefrom => {
                 if (p >= o.fd) {
                     if (p > o.fd) closeRange(o.fd, p - 1);
                     closeRange(p + 1, std.math.maxInt(i32));
                 } else closeRange(o.fd, std.math.maxInt(i32));
             },
-            // Signals are blocked, so a background group may take the
-            // terminal without a SIGTTOU.
             fdop_tcsetpgrp => {
                 const pg: i32 = linux.getpid();
                 var me: i32 = pg;
@@ -347,7 +324,6 @@ fn child(path: [*:0]const u8, fa: ?*const Actions, attr: *const Attr, argv: Argv
     if (!search or std.mem.indexOfScalar(u8, name, '/') != null) {
         fail(p, errno(linux.execve(path, argv, envp)));
     }
-    // execvp's search: EACCES from any entry wins over a later ENOENT.
     var seen_eacces = false;
     var last: c_int = @backingInt(linux.E.NOENT);
     var buf: [4096]u8 = undefined;

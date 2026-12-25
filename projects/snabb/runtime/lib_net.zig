@@ -1,11 +1,3 @@
-//! The network calls behind java.net and java.net.http (clj/net.clj): name
-//! resolution and one HTTP/1.1 exchange on Zig's std.http.Client, TLS with
-//! the system CA bundle. Each native is one call, which parks its fiber
-//! while it waits (an exchange runs on a thread of its own); the classes
-//! around them (redirects, authenticators, cookies, body handlers) are
-//! Clojure. Network memory is the page allocator's, outside the value heap:
-//! an I/O path, not a hot one, and every allocation is freed by the call
-//! that made it except the client's CA bundle and connection pool.
 const std = @import("std");
 const sys = @import("sys");
 const value = @import("value.zig");
@@ -32,10 +24,6 @@ fn theClient() *std.http.Client {
     if (client == null) {
         const io = sys.threadedIo();
         client = .{ .allocator = gpa.stdAlloc(), .io = io };
-        // SSL_CERT_FILE names the bundle where the system's is elsewhere;
-        // a client with `now` set does not rescan the system's. Surface any
-        // load failure on TLS connections instead of silently falling back to
-        // system CAs.
         if (sys.getenv("SSL_CERT_FILE")) |p| {
             if (p.len > 0) {
                 const now = std.Io.Clock.real.now(io);
@@ -60,7 +48,6 @@ fn theClient() *std.http.Client {
     return &client.?;
 }
 
-/// A network error as the Java exception HttpClient throws for it.
 fn netError(e: anyerror, host: []const u8) E {
     return switch (e) {
         error.ConnectionRefused, error.NetworkUnreachable, error.ConnectionTimedOut, error.HostUnreachable => err.throwf(.ConnectException, "", .{}),
@@ -72,15 +59,6 @@ fn netError(e: anyerror, host: []const u8) E {
         else => err.throwf(.IOException, "{s}", .{@errorName(e)}),
     };
 }
-
-// ---------------------------------------------------------------- off thread
-// std.http.Client blocks in its reads and writes, so an exchange runs on an
-// OS thread of its own while the fiber that asked parks on a pipe the
-// thread writes when it is done: the other fibers run meanwhile, a server
-// in the same script included. The thread touches no value, only the
-// page allocator and the client, whose connection pool is thread-safe;
-// the client is made before any thread starts, and its certificate rescan
-// is locked as std's own is.
 
 fn offThread(comptime f: anytype, job: anytype) E!void {
     const fiber = @import("lib_fiber.zig");
@@ -98,8 +76,6 @@ fn offThread(comptime f: anytype, job: anytype) E!void {
         sys.close(fds[1]);
         return err.throwf(.OutOfMemoryError, "unable to create native thread", .{});
     };
-    // Parked until the thread is done; the exchange cannot be abandoned
-    // halfway, so a wait that fails still waits for it.
     var tries: u32 = 0;
     while (tries < std.math.maxInt(u32)) : (tries += 1) {
         const w = fiber.park(0, fds[0], posix.POLL.IN, -1) catch .none;
@@ -116,11 +92,9 @@ const Exchange = struct {
     user_agent: std.http.Client.Request.Headers.Value,
     content_type: std.http.Client.Request.Headers.Value,
     authorization: std.http.Client.Request.Headers.Value,
-    /// A Host the script set (http-kit's client allows it; HttpClient does not).
     host_header: std.http.Client.Request.Headers.Value = .default,
     hdrs: []std.http.Header,
     body: ?[]const u8,
-    // The response, in the arena.
     status: i64 = 0,
     version: std.http.Version = .@"HTTP/1.1",
     head: raw.List(std.http.Header) = .empty,
@@ -130,13 +104,6 @@ const Exchange = struct {
 
 fn exchange(j: *Exchange) void {
     exchangeOr(j) catch |e| {
-        // A pooled keep-alive connection the server has since closed (it
-        // was killed, or restarted on the port) fails at once. Java's
-        // HttpClient sends an idempotent request again on a new connection;
-        // so does this, once (T261: view's health checks failed for 30 s).
-        // The pool may hold several such connections (one per request that
-        // was in flight together), each now marked closing as it fails, so
-        // try past all of them: at most the pool's size, then a new one.
         var last = e;
         var tries: usize = 0;
         while (stale(last) and idempotent(j.method) and tries <= theClient().connection_pool.free_size) : (tries += 1) {
@@ -184,14 +151,7 @@ fn exchangeOr(j: *Exchange) !void {
         .extra_headers = j.hdrs,
     });
     defer req.deinit();
-    // A failed exchange leaves the connection unfit to reuse: std's deinit
-    // pools one whose request failed before the response began, so a dead
-    // keep-alive connection was handed out again for every later request.
     errdefer req.connection.?.closing = true;
-    // Nothing is decompressed, and no Accept-Encoding is sent of our own, as
-    // HttpClient sends none; a response in any encoding the script asked
-    // for comes back as its bytes, with its Content-Encoding, as Java's
-    // does (babashka.http-client asks for gzip and inflates it itself).
     req.accept_encoding = @splat(true);
     if (j.body) |b| {
         req.transfer_encoding = .{ .content_length = b.len };
@@ -203,7 +163,6 @@ fn exchangeOr(j: *Exchange) !void {
         try req.sendBodiless();
     }
     var response = try req.receiveHead(&.{});
-    // The head's bytes die when the body is read: copy the headers first.
     const a = j.arena.allocator();
     var it = response.head.iterateHeaders();
     while (it.next()) |h| {
@@ -239,17 +198,12 @@ fn oom() E {
     return err.throwf(.OutOfMemoryError, "no memory for an HTTP request", .{});
 }
 
-/// (http-send* method url headers body) -> [status version headers body],
-/// headers a flat vector of names and values as the server sent them,
-/// body a byte[]. headers in are flat too; body is a byte[] or nil. No
-/// redirects are followed and nothing is decompressed, as HttpClient does.
 fn httpSend(args: []Value) E!Value {
     try arity(args, 4, "http-send*");
     try @import("lib_sim.zig").guardSyscall("http-send*");
     const method_name = try strArg(args[0], "method");
     const method = std.meta.stringToEnum(std.http.Method, method_name) orelse
         return err.throwf(.IllegalArgumentException, "invalid method: {s}", .{method_name});
-    // Everything the thread reads is copied out of the heap first.
     var j: Exchange = .{
         .arena = raw.Arena.init(gpa),
         .method = method,
@@ -294,7 +248,6 @@ fn httpSend(args: []Value) E!Value {
         }
     }
     j.hdrs = hdrs[0..nh];
-    // A method that carries a body sends an empty one rather than none.
     j.body = if (args[3] != .nil) (a.dupe(u8, try lib_str.bytesArg(args[3])) catch return oom()) else if (method.requestHasBody()) "" else null;
 
     try offThread(exchange, &j);
@@ -312,10 +265,6 @@ fn httpSend(args: []Value) E!Value {
     return coll.vectorFrom(&.{ try num.makeLong(j.status), try str.fromBytes(version), hv, try lib_str.byteArray(j.resp) });
 }
 
-/// A connection to uri's host. std connects to each of the host's
-/// addresses at once and keeps the first to answer, so an unreachable IPv6
-/// address no longer hangs it. TLS verifies the certificate against the
-/// host name. On the exchange's thread, so its errors are plain.
 fn connect(c: *std.http.Client, uri: std.Uri, host: []const u8) !*std.http.Client.Connection {
     const protocol = std.http.Client.Protocol.fromUri(uri) orelse return error.UnsupportedUriScheme;
     if (protocol == .tls) {
@@ -330,8 +279,6 @@ fn connect(c: *std.http.Client, uri: std.Uri, host: []const u8) !*std.http.Clien
     return c.connectTcpOptions(.{ .host = name, .port = port, .protocol = protocol });
 }
 
-/// (net-resolve* host) -> the host's addresses as strings, IPv4 first, or
-/// UnknownHostException.
 fn resolve(args: []Value) E!Value {
     try arity(args, 1, "net-resolve*");
     const host = try strArg(args[0], "host");
@@ -346,7 +293,6 @@ fn resolve(args: []Value) E!Value {
             var w = std.Io.Writer.fixed(&buf);
             a.format(&w) catch continue;
             var s = w.buffered();
-            // Address.format writes the port; strip it, and IPv6's brackets.
             if (std.mem.lastIndexOfScalar(u8, s, ':')) |i| s = s[0..i];
             if (s.len > 1 and s[0] == '[') s = s[1 .. s.len - 1];
             out = try coll.vecConj(out, try str.fromBytes(s));
@@ -355,22 +301,15 @@ fn resolve(args: []Value) E!Value {
     return out;
 }
 
-/// (net-hostname*) -> this machine's name, from uname.
 fn hostname(args: []Value) E!Value {
     try arity(args, 0, "net-hostname*");
     const u = std.posix.uname();
     return str.fromBytes(std.mem.sliceTo(&u.nodename, 0));
 }
 
-// ---------------------------------------------------------------- sockets
-// java.net.Socket and ServerSocket, and the channels over them (clj/net.clj):
-// a socket is its descriptor, a long.
-
 const posix = std.posix;
 const IpAddress = std.Io.net.IpAddress;
 
-/// A socket address as the socket calls take it (Address before Zig
-/// 0.16 moved networking into std.Io).
 const Address = extern union {
     any: posix.sockaddr,
     in: posix.sockaddr.in,
@@ -427,7 +366,6 @@ const Address = extern union {
         };
     }
 
-    /// The address and port, [IPv6]:port as Java prints them.
     pub fn format(a: *const Address, w: *std.Io.Writer) std.Io.Writer.Error!void {
         try a.toIp().format(w);
     }
@@ -441,7 +379,6 @@ const AddressList = struct {
     }
 };
 
-/// The host's addresses with port, by std's resolver (/etc/hosts, then DNS).
 fn getAddressList(a: raw.Allocator, host: []const u8, port: u16) !AddressList {
     var out: raw.List(Address) = .empty;
     errdefer out.deinit(a);
@@ -476,9 +413,6 @@ fn msArg(v: Value) E!i32 {
     return if (n <= 0) -1 else @intCast(@min(n, std.math.maxInt(i32)));
 }
 
-/// Waits for fd to be ready for events; false on timeout (ms < 0 waits).
-/// The fiber parks meanwhile, so the others (a server in the same script)
-/// run; ms 0 only looks.
 fn waitFd(fd: posix.fd_t, events: i16, ms: i32) E!bool {
     if (ms == 0) {
         var fds = [_]posix.pollfd{.{ .fd = fd, .events = events, .revents = 0 }};
@@ -488,14 +422,10 @@ fn waitFd(fd: posix.fd_t, events: i16, ms: i32) E!bool {
     const rt = @import("rt.zig");
     const gen = rt.fdGen(fd);
     const woke = (try @import("lib_fiber.zig").park(0, fd, events, ms)) == .fd;
-    // Closed while this fiber waited: the number may name another socket now.
     if (rt.fdGen(fd) != gen) return err.throwf(.SocketException, "Socket closed", .{});
     return woke;
 }
 
-/// (sock-connect* host port timeout-ms) -> a connected descriptor, IPv4
-/// first; ConnectException when refused, SocketTimeoutException past the
-/// timeout (0 waits as long as the system does).
 fn sockConnect(args: []Value) E!Value {
     try arity(args, 3, "sock-connect*");
     try @import("lib_sim.zig").guardSyscall("sock-connect*");
@@ -542,7 +472,6 @@ fn sockConnect(args: []Value) E!Value {
                 continue;
             },
         };
-        // Blocking from here: reads and writes wait, with timeouts by poll.
         const fl = sys.fcntl(fd, posix.F.GETFL, 0) catch 0;
         _ = sys.fcntl(fd, posix.F.SETFL, fl & ~@as(usize, 1 << @bitOffsetOf(posix.O, "NONBLOCK"))) catch {};
         return num.makeLong(fd);
@@ -551,8 +480,6 @@ fn sockConnect(args: []Value) E!Value {
     return err.throwf(.ConnectException, "Network is unreachable", .{});
 }
 
-/// (sock-read* fd max timeout-ms) -> up to max bytes as a byte[], nil at
-/// end of stream; SocketTimeoutException when nothing came in time.
 fn sockRead(args: []Value) E!Value {
     try arity(args, 3, "sock-read*");
     const fd = try fdArg(args[0]);
@@ -574,7 +501,6 @@ fn sockRead(args: []Value) E!Value {
     };
 }
 
-/// (sock-write* fd bytes) -> nil once all are written.
 fn sockWrite(args: []Value) E!Value {
     try arity(args, 2, "sock-write*");
     @import("lib_proc.zig").ignoreSigpipe();
@@ -608,8 +534,6 @@ fn sockClose(args: []Value) E!Value {
     return .nil;
 }
 
-/// (sock-connect-unix* path) -> a descriptor connected to the Unix domain
-/// socket at path, blocking; SocketException when nothing listens there.
 fn sockConnectUnix(args: []Value) E!Value {
     try arity(args, 1, "sock-connect-unix*");
     try @import("lib_sim.zig").guardSyscall("sock-connect-unix*");
@@ -627,8 +551,6 @@ fn sockConnectUnix(args: []Value) E!Value {
     return num.makeLong(fd);
 }
 
-/// (sock-listen-unix* path backlog) -> a descriptor listening on a Unix
-/// domain socket made at path; BindException when path exists, as Java's.
 fn sockListenUnix(args: []Value) E!Value {
     try arity(args, 2, "sock-listen-unix*");
     try @import("lib_sim.zig").guardSyscall("sock-listen-unix*");
@@ -646,8 +568,6 @@ fn sockListenUnix(args: []Value) E!Value {
     return num.makeLong(fd);
 }
 
-/// (sock-listen* host port backlog) -> a listening descriptor, with
-/// SO_REUSEADDR as Java's ServerSocket sets it.
 fn sockListen(args: []Value) E!Value {
     try arity(args, 3, "sock-listen*");
     try @import("lib_sim.zig").guardSyscall("sock-listen*");
@@ -668,7 +588,6 @@ fn sockListen(args: []Value) E!Value {
     return num.makeLong(fd);
 }
 
-/// (sock-port* fd local?) -> the local or remote port.
 fn sockPort(args: []Value) E!Value {
     try arity(args, 2, "sock-port*");
     const fd = try fdArg(args[0]);
@@ -684,16 +603,11 @@ fn sockPort(args: []Value) E!Value {
     return num.makeLong(a.getPort());
 }
 
-/// (sock-accept* fd timeout-ms) -> a connected descriptor, or nil when
-/// none came in time (timeout 0 waits).
 fn sockAccept(args: []Value) E!Value {
     try arity(args, 2, "sock-accept*");
     const fd = try fdArg(args[0]);
     const ms = try msArg(args[1]);
     const linux = std.os.linux;
-    // The listening socket does not block: two fibers can wait on it (a
-    // watch and an accept loop) and wake for one connection, and the one
-    // that comes second must wait again, not block every fiber in accept.
     if (sys.fcntl(fd, posix.F.GETFL, 0)) |fl| {
         _ = sys.fcntl(fd, posix.F.SETFL, fl | @as(usize, 1 << @bitOffsetOf(posix.O, "NONBLOCK"))) catch {};
     } else |_| {}
@@ -716,7 +630,6 @@ fn sockAccept(args: []Value) E!Value {
     }
 }
 
-/// (sock-ready* fd read? timeout-ms) -> whether fd is ready, for Selector.
 fn sockReady(args: []Value) E!Value {
     try arity(args, 3, "sock-ready*");
     const fd = try fdArg(args[0]);
@@ -724,9 +637,6 @@ fn sockReady(args: []Value) E!Value {
     return Value.bool_(try waitFd(fd, if (args[1].truthy()) posix.POLL.IN else posix.POLL.OUT, ms));
 }
 
-/// (tls-handshake* host port) -> true once a TLS handshake with host
-/// verified its certificate: SSLSocket.startHandshake. The connection
-/// goes to the client's pool, as HttpClient's would.
 fn tlsHandshake(args: []Value) E!Value {
     try arity(args, 2, "tls-handshake*");
     const port = try num.toLong(args[1]);

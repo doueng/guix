@@ -1,23 +1,3 @@
-//! The value heap: one reserved address range in Immix blocks and lines
-//! (docs/index.html#memory), collected by gc.zig. Objects never move, so
-//! the collector scans the native stack conservatively, and a value's
-//! address is its identity for good.
-//!
-//! The heap's first part is permanent: the core image mapped from the
-//! binary, or what booting from source allocated. Past it, the collectable
-//! region is cut into 32 KB blocks of 128-byte lines. Small objects are
-//! bump allocated into holes, runs of free lines; one larger than
-//! large_bytes_min takes whole blocks of its own. Side bitmaps, one bit per
-//! 8-byte granule, mark where each object starts and where it ends, so the
-//! collector can find the object any word points into without knowing its
-//! type.
-//!
-//! Estimate: a bump allocation is an add, a compare and two bit sets, about
-//! 2 ns; a hole is found once per 128 bytes to 32 KB. The side tables cost
-//! 1/16 of the used heap (four bitmaps) plus 1/128 (line marks).
-//!
-//! The heap and the code arena sit at fixed addresses, so the core image
-//! (image.zig) maps back where it was saved with no pointer fix-ups.
 const std = @import("std");
 const sys = @import("sys");
 const limits = @import("limits.zig");
@@ -32,36 +12,24 @@ pub const block_bytes: usize = limits.heap_block_bytes;
 pub const line_bytes: usize = 128;
 pub const lines_per_block: usize = block_bytes / line_bytes;
 const granule_bytes: usize = 8;
-/// An object this big takes whole blocks: past a quarter block, a hole
-/// that fits it is rare and skipping holes would waste the block.
 pub const large_bytes_min: usize = 8 << 10;
 
 pub const BlockKind = enum(u8) {
-    /// Never used, or returned to the kernel: its pages read as zero.
     fresh,
-    /// Swept with no live line: reusable, its bytes are stale.
     free,
-    /// Small objects in lines; free lines are holes.
     small,
-    /// The first block of a large object, and the blocks after it.
     large_head,
     large_tail,
 };
 
-/// The current hole: small allocations bump top up to limit.
 pub var top: usize = 0;
 pub var limit: usize = 0;
-/// Blocks below the frontier have been handed out at least once.
 pub var frontier: usize = 0;
-/// The first collectable address; below it the permanent region.
 pub var coll_lo: usize = 0;
-/// Where the permanent region's image part ends, for its dirty pages.
 pub var image_end: usize = heap_base;
 var end: usize = 0;
 var heap_len: usize = 0;
 
-/// Held back from the heap until it first runs out, so the
-/// OutOfMemoryError's catch and the error report have room to run.
 const reserve_bytes: usize = 4 << 20;
 var reserve_spent = false;
 
@@ -72,39 +40,35 @@ pub var mark_end_bits: [*]u64 = undefined;
 pub var line_marks: [*]u8 = undefined;
 pub var young_blocks: [*]u8 = undefined;
 pub var block_kinds: [*]BlockKind = undefined;
-/// For a large object's blocks, the index of its first block.
 pub var block_heads: [*]u32 = undefined;
-/// For a large object's first block, the object's bytes.
 pub var large_sizes: [*]u64 = undefined;
-/// Blocks with holes after the last collection, lowest first.
 pub var reuse: [*]u32 = undefined;
 pub var reuse_len: u32 = 0;
 var reuse_next: u32 = 0;
-/// The block the current hole is in, and the next line to look at.
 var hole_block: u32 = 0;
 var hole_line: u32 = lines_per_block;
 var hole_block_stale = false;
 var hole_start: usize = 0;
 
-/// Bytes handed out since the last collection, against its budget.
 pub var allocated_bytes: usize = 0;
 
-/// Every allocation and its bytes, for benchmarks: counted only when the
-/// root file declares `pub const snabb_count_allocs = true` (bench/main.zig),
-/// so snabb itself pays nothing.
 pub const count_allocs = @hasDecl(@import("root"), "snabb_count_allocs");
 pub var alloc_count: u64 = 0;
 pub var alloc_total_bytes: u64 = 0;
 pub var budget_bytes: usize = limits.gc_budget_bytes_min;
 
-/// Reserve len bytes of address space at addr: reserved, not committed.
+threadlocal var heap_forbidden: bool = false;
+
+pub fn forbidHeapOnThisThread() void {
+    if (std.debug.runtime_safety) heap_forbidden = true;
+}
+
 fn reserveAt(addr: usize, len: usize) !void {
     const p = try std.posix.mmap(@ptrFromInt(addr), len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .NORESERVE = true, .FIXED_NOREPLACE = true }, -1, 0);
     if (@intFromPtr(p.ptr) != addr) return error.AddressInUse;
     noHugePages(p.ptr, len);
 }
 
-/// A side table anywhere: reserved, so only the part used costs memory.
 pub fn reserveTable(comptime T: type, n: usize) ![*]T {
     const len = std.mem.alignForward(usize, n * @sizeOf(T), std.heap.page_size_min);
     const p = try std.posix.mmap(null, len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .NORESERVE = true }, -1, 0);
@@ -119,14 +83,8 @@ pub fn noHugePages(p: [*]align(std.heap.page_size_min) u8, len: usize) void {
     std.posix.madvise(p, len, std.posix.MADV.NOHUGEPAGE) catch {};
 }
 
-/// The heap past its first huge_from bytes may use transparent huge pages:
-/// a script that allocates that much saves a page fault per 16K (about a
-/// third of the maps benchmark's time) for at most one part-used 32 MB page.
 const huge_from: usize = 32 << 20;
 
-/// The heap's size is memcap's: limits.heap_bytes_max, less under a memory
-/// cap, or FBB_HEAP_MB when set (as bb takes -Xmx), so a runaway script
-/// ends in OutOfMemoryError, not swap.
 pub fn init() !void {
     const len = memcap.sizes.heap;
     std.debug.assert(len % block_bytes == 0 and len > 2 * reserve_bytes);
@@ -161,8 +119,6 @@ pub fn blocksCount() usize {
     return heap_len / block_bytes;
 }
 
-/// Map an image's heap (used bytes at file offset off of fd) over the start
-/// of the reserved heap, copy on write; the rest stays fresh.
 pub fn mapImage(fd: std.posix.fd_t, off: u64, heap_used: usize, code_off: u64, code_used: usize) !void {
     std.debug.assert(heap_len > 0 and code_len > 0);
     if (heap_used > end - heap_base or code_used > code_len) return error.ImageTooBig;
@@ -176,8 +132,6 @@ pub fn mapImage(fd: std.posix.fd_t, off: u64, heap_used: usize, code_off: u64, c
     seal();
 }
 
-/// A namespace image (ns_image.zig) mapped over the core image: the
-/// permanent region and the code arena now end where its builder's did.
 pub fn adoptImage(heap_top: usize, code_hi: usize) void {
     image_end = heap_top;
     frontier = std.mem.alignForward(usize, image_end, block_bytes);
@@ -186,30 +140,22 @@ pub fn adoptImage(heap_top: usize, code_hi: usize) void {
     seal();
 }
 
-/// End the permanent region where allocation has reached: what booting
-/// allocated is never collected, and the collector reads it as roots.
 pub fn seal() void {
     frontier = std.mem.alignForward(usize, frontier, block_bytes);
     coll_lo = frontier;
     top = frontier;
     limit = frontier;
     hole_line = lines_per_block;
-    // The first hole's bytes count from here: left at its old value (0
-    // after an image maps), the first retireHole counted the whole address
-    // and every script collected once at its first 32 KB.
     hole_start = top;
     allocated_bytes = 0;
     std.debug.assert(coll_lo >= image_end and coll_lo % block_bytes == 0);
 }
 
-/// Bytes the heap has handed out at least once, for FBB_STATS.
 pub fn used() usize {
     if (arena) return std.mem.alignForward(usize, top, block_bytes) - heap_base;
     return frontier - heap_base;
 }
 
-/// The heap's used bytes, for the image: booting never collects, so they
-/// run from the base to the frontier.
 pub fn heapSlice() []const u8 {
     std.debug.assert(coll_lo == heap_base and gc.collections == 0);
     const p: [*]const u8 = @ptrFromInt(heap_base);
@@ -228,10 +174,8 @@ pub inline fn testBit(bits: [*]const u64, g: usize) bool {
     return bits[g / 64] & (@as(u64, 1) << @intCast(g % 64)) != 0;
 }
 
-/// Raw bytes, 8-aligned and zeroed. Every allocation of the runtime's
-/// values comes through here, so each call site shows that it allocates,
-/// and any of them may collect.
 pub fn bytes(n: usize) err.Error![*]u8 {
+    if (std.debug.runtime_safety) std.debug.assert(!heap_forbidden);
     const size = @max(std.mem.alignForward(usize, n, granule_bytes), granule_bytes);
     if (size > limit - top) return slowBytes(size);
     if (count_allocs) {
@@ -247,14 +191,8 @@ pub fn bytes(n: usize) err.Error![*]u8 {
     return @ptrFromInt(p);
 }
 
-/// Arena mode (FBB_ARENA=1, docs/index.html#memory): the heap past the
-/// permanent region is one hole to its end, so allocation is a bump with
-/// no side bits and no block to find, nothing is ever collected, and exit
-/// frees it all. For a short script that knows it allocates less than the
-/// heap (FBB_HEAP_MB); one that runs out ends in OutOfMemoryError.
 pub var arena = false;
 
-/// After seal, instead of gc.enable.
 pub fn enterArena() void {
     std.debug.assert(!gc.enabled() and top == frontier);
     arena = true;
@@ -262,7 +200,6 @@ pub fn enterArena() void {
     hole_start = top;
 }
 
-/// Out of line, so bytes stays a leaf that saves no registers.
 noinline fn slowBytes(size: usize) err.Error![*]u8 {
     if (arena) return arenaOut();
     if (size >= large_bytes_min) {
@@ -277,7 +214,6 @@ noinline fn slowBytes(size: usize) err.Error![*]u8 {
         retireHole();
         if (attempt > 0) gc.collectMajor() else if (gc.due() or gc.stress) gc.collect();
         if (nextHole(size)) {
-            // Stress: a hole of just this object, so the next one collects too.
             if (gc.stress) limit = top + size;
             return bytes(size);
         }
@@ -287,16 +223,12 @@ noinline fn slowBytes(size: usize) err.Error![*]u8 {
     return outOfMemory();
 }
 
-/// Count what the current hole handed out against the collection budget.
 pub fn retireHole() void {
     std.debug.assert(top >= hole_start and top <= limit);
     allocated_bytes += top - hole_start;
     hole_start = top;
 }
 
-/// Point top and limit at a hole of at least size bytes: the next run of
-/// free lines in the current block, then in the blocks the last
-/// collection left holes in, then a fresh block at the frontier.
 fn nextHole(size: usize) bool {
     std.debug.assert(size < large_bytes_min);
     var blocks_tried: usize = 0;
@@ -307,7 +239,6 @@ fn nextHole(size: usize) bool {
     unreachable;
 }
 
-/// The next run of free lines in hole_block from hole_line that fits size.
 fn holeInBlock(size: usize) bool {
     const base = heap_base + @as(usize, hole_block) * block_bytes;
     const marks = line_marks + @as(usize, hole_block) * lines_per_block;
@@ -330,7 +261,6 @@ fn holeInBlock(size: usize) bool {
     return false;
 }
 
-/// Move to the next block with holes, or a fresh one at the frontier.
 fn nextBlock() bool {
     while (reuse_next < reuse_len) {
         const b = reuse[reuse_next];
@@ -359,7 +289,6 @@ fn nextBlock() bool {
     return true;
 }
 
-/// After a collection: holes are found again from the lowest block.
 pub fn resetHoles(reuse_count: u32) void {
     reuse_len = reuse_count;
     reuse_next = 0;
@@ -370,8 +299,6 @@ pub fn resetHoles(reuse_count: u32) void {
     allocated_bytes = 0;
 }
 
-/// A large object: whole blocks, from a run the collector freed or the
-/// frontier.
 fn large(size: usize) err.Error![*]u8 {
     const n = std.math.divCeil(usize, size, block_bytes) catch unreachable;
     allocated_bytes += n * block_bytes;
@@ -398,7 +325,6 @@ fn large(size: usize) err.Error![*]u8 {
     return @ptrFromInt(base);
 }
 
-/// n free or fresh blocks in a row below the frontier.
 fn freeRun(n: usize) ?usize {
     const lo = (coll_lo - heap_base) / block_bytes;
     const hi = (frontier - heap_base) / block_bytes;
@@ -419,14 +345,7 @@ fn frontierRun(n: usize) ?usize {
     return first;
 }
 
-/// The first time the heap runs out the reserve is released and an
-/// OutOfMemoryError thrown; the second time nothing can report it, so the
-/// process says so on stderr and exits, as the JVM does past its last
-/// reserve.
 fn outOfMemory() err.Error {
-    // Only a heap that init reserved runs out: before it, end is 0 and the
-    // reserve would make room at address 0 (this was the integer overflow
-    // after a failed start under ulimit -v).
     std.debug.assert(heap_len > 0 and end > heap_base);
     if (!reserve_spent) {
         reserve_spent = true;
@@ -437,8 +356,6 @@ fn outOfMemory() err.Error {
     sys.exit(1);
 }
 
-/// The arena's one hole is spent: its reserve joins the hole once, for
-/// the error's report, as outOfMemory gives it to a collected heap.
 fn arenaOut() err.Error![*]u8 {
     if (!reserve_spent) {
         reserve_spent = true;
@@ -449,15 +366,12 @@ fn arenaOut() err.Error![*]u8 {
     return outOfMemory();
 }
 
-/// A new object of type T with extra trailing bytes, header set.
 pub fn alloc(comptime T: type, extra: usize) err.Error!*T {
     const p: *T = @ptrCast(@alignCast(try bytes(@sizeOf(T) + extra)));
     p.h = .{ .tag = T.tag };
     return p;
 }
 
-/// A slice of n zeroed T elements stored in the collected Immix heap.
-/// Call `gc.writeBarrier(@intFromPtr(s.ptr))` when storing into it across allocations.
 pub fn slice(comptime T: type, n: usize) err.Error![]T {
     comptime std.debug.assert(@alignOf(T) <= 8);
     if (n == 0) return &.{};
@@ -465,8 +379,6 @@ pub fn slice(comptime T: type, n: usize) err.Error![]T {
     return p[0..n];
 }
 
-/// A growable list stored in the collected Immix heap, for native structs
-/// containing Values (e.g. Datalog BindingRow) that must be traced by GC.
 pub fn List(comptime T: type) type {
     comptime std.debug.assert(@alignOf(T) <= 8);
     return struct {
@@ -506,12 +418,8 @@ pub fn List(comptime T: type) type {
     };
 }
 
-/// Values that outlive a script's heap pressure: the code arena for nodes.
-/// The collector reads it as roots: what the image holds by its dirty
-/// pages, the rest whole.
 pub var code_top: usize = 0;
 pub var code_image_end: usize = code_base;
-/// The code arena's size, memcap's; 0 until initCode.
 pub var code_len: usize = 0;
 var code_end: usize = code_base;
 
@@ -534,6 +442,7 @@ pub fn initCode() !void {
 }
 
 pub fn code(comptime T: type, n: usize) err.Error![]T {
+    if (std.debug.runtime_safety) std.debug.assert(!heap_forbidden);
     const size = std.mem.alignForward(usize, @sizeOf(T) * n, 16);
     // A node that fits in a cache line starts in one it fits: the
     // evaluator's speed then no longer depends on where the script's code

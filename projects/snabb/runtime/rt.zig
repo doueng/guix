@@ -1,5 +1,3 @@
-//! Runtime glue: metadata, invoking non-fn values, class-of, the current
-//! namespace, print limits, loading source and require.
 const std = @import("std");
 const sys = @import("sys");
 const value = @import("value.zig");
@@ -48,8 +46,6 @@ pub fn printLimit(which: Limit) E!?i64 {
     return try num.toLong(v);
 }
 
-// ---------------------------------------------------------------- metadata
-
 pub fn meta(v: Value) E!Value {
     if (!v.isObj()) return .nil;
     return switch (v.obj().tag) {
@@ -67,7 +63,6 @@ pub fn meta(v: Value) E!Value {
         .namespace => v.as(value.Namespace).meta,
         .atom => v.as(value.Atom).meta,
         .record => {
-            // A reify or proxy with a meta method answers for itself.
             if (!v.as(value.Record).class.record) if (try objMethod(v, "meta")) |f| return callObjMethod(f, v, &.{});
             return v.as(value.Record).meta;
         },
@@ -79,13 +74,9 @@ pub fn meta(v: Value) E!Value {
     };
 }
 
-/// bb's metadata for the public vars of its built-in namespaces
-/// (runtime/clj/meta.edn, from snabb gen-meta), read on first use.
 const builtin_meta_src = @embedFile("clj/meta.edn");
 pub var builtin_meta: Value = .unbound;
 
-/// A var's metadata. A built-in var's is bb's entry for it, with what the
-/// runtime set (core.clj's defn, alter-meta!) kept where bb has no key.
 fn varMeta(v: *value.Var) E!Value {
     if (v.meta_done) return v.meta;
     v.meta_done = true;
@@ -191,7 +182,6 @@ fn cantMeta(v: Value) E!Value {
     return err.throwf(.ClassCastException, "class {s} cannot be cast to class clojure.lang.IObj", .{b.slice()});
 }
 
-/// The reader's ^: merge m into x's metadata.
 pub fn varyMeta(x: Value, m: Value) E!Value {
     var cur = try meta(x);
     if (cur == .nil) return withMeta(x, m);
@@ -209,8 +199,6 @@ pub fn dissocLocation(m: Value) E!Value {
     return r;
 }
 
-// ---------------------------------------------------------------- reader support
-
 pub fn makeRegex(src: Value) E!Value {
     const r = try heap.alloc(value.Regex, 0);
     r.src = src;
@@ -221,7 +209,6 @@ pub fn makeRegex(src: Value) E!Value {
     return Value.fromObj(r);
 }
 
-/// #?@ splicing: a marker the enclosing collection reader spreads.
 pub fn markSplice(v: Value) E!Value {
     const r = try heap.alloc(value.Reduced, 0);
     r.h.aux = 1;
@@ -250,9 +237,6 @@ pub fn seqToList(v: Value) E!Value {
     return coll.listFrom(try seq.toSlice(v));
 }
 
-/// How syntax quote qualifies a symbol: specials and & stay bare, a
-/// class name becomes its full name, anything else is qualified by the
-/// var it resolves to, or by the current namespace.
 pub fn syntaxQuoteSymbol(form: Value) E!Value {
     const s = form.as(value.Symbol);
     const name = ns.symName(form);
@@ -260,7 +244,6 @@ pub fn syntaxQuoteSymbol(form: Value) E!Value {
         const nsname = ns.symNs(form).?;
         const target = ns.resolveNs(currentNs(), try ns.intern(null, nsname));
         if (target) |t| return Value.fromObj(try ns.intern(ns.nsName(t), name));
-        // An array class, String/1, names its component class in full.
         if (name.len == 1 and name[0] >= '1' and name[0] <= '9') {
             const c: ?Value = if (ns.lookup(currentNs(), try ns.intern(null, nsname))) |m| (if (m.is(.class)) m else null) else if (classes.byName(nsname)) |k| Value.fromObj(k) else null;
             if (c) |cv| return Value.fromObj(try ns.intern(cv.as(value.Class).name.as(value.Str).bytes(), name));
@@ -269,7 +252,6 @@ pub fn syntaxQuoteSymbol(form: Value) E!Value {
     }
     if (analyze.isSpecial(s) or std.mem.eql(u8, name, "&")) return Value.fromObj(s.base);
     if (name.len > 1 and name[name.len - 1] == '.') {
-        // (Foo.) of a class in scope names it in full: user.Foo.
         const cname = name[0 .. name.len - 1];
         const c: ?Value = if (ns.lookup(currentNs(), try ns.intern(null, cname))) |m| (if (m.is(.class)) m else null) else null;
         if (c) |cv| {
@@ -280,7 +262,6 @@ pub fn syntaxQuoteSymbol(form: Value) E!Value {
         return Value.fromObj(s.base);
     }
     if (name.len > 0 and name[0] == '.') return Value.fromObj(s.base);
-    // A dotted name is a class or namespace name: Clojure leaves it as is.
     if (std.mem.indexOfScalar(u8, name, '.')) |dot| if (dot > 0) {
         if (classes.byName(name)) |c| return Value.fromObj(try ns.intern(null, c.name.as(value.Str).bytes()));
         return Value.fromObj(s.base);
@@ -297,8 +278,6 @@ pub fn syntaxQuoteSymbol(form: Value) E!Value {
     }
     return Value.fromObj(try ns.intern(ns.nsName(currentNs()), name));
 }
-
-// ---------------------------------------------------------------- classes
 
 pub fn classOf(v: Value) E!Value {
     if (v == .nil) return .nil;
@@ -334,12 +313,11 @@ pub fn classOf(v: Value) E!Value {
         .arr_seq => .ArraySeq,
         .vec_seq => .VectorSeq,
         .str_seq => .StringSeq,
-        // An endless (range) is Clojure's (iterate inc' 0).
         .range => if (v.as(value.Range).count < 0) .Iterate else .LongRange,
         .fn_, .native => if (try isMultiFn(v)) .MultiFn else .Fn,
         .var_ => .SciVar,
         .namespace => .Namespace,
-        .atom => if (v.obj().aux == 1) .Object else .Atom, // aux 1: (Object.), a lock
+        .atom => if (v.obj().aux == 1) .Object else .Atom,
         .volatile_ => .Volatile,
         .delay => switch (v.as(value.Delay).kind) {
             0 => .Delay,
@@ -375,14 +353,11 @@ pub fn classOf(v: Value) E!Value {
     return classes.val(id);
 }
 
-/// The fn implementing interface method name on a deftype, defrecord or
-/// reify instance, or null when it has none.
 pub fn objMethod(x: Value, name: []const u8) E!?Value {
     if (!x.is(.record)) return null;
     return objMethodKw(x, try methodKeyword(name));
 }
 
-/// objMethod by the method's keyword, as protocol dispatch has it.
 pub fn objMethodKw(x: Value, kw: Value) E!?Value {
     if (!x.is(.record)) return null;
     std.debug.assert(kw.is(.keyword));
@@ -393,9 +368,6 @@ pub fn objMethodKw(x: Value, kw: Value) E!?Value {
     return if (f == .unbound) null else f;
 }
 
-/// Interned keywords of method names, so a lookup on the hot paths (get on
-/// a record asks for valAt) neither allocates nor interns. A slot is
-/// trusted only when its keyword's name is the name asked for.
 var method_kws: [64]Value = @splat(.nil);
 
 fn methodKeyword(name: []const u8) E!Value {
@@ -408,7 +380,6 @@ fn methodKeyword(name: []const u8) E!Value {
     return k;
 }
 
-/// Call an interface method fn with this before args.
 pub fn callObjMethod(f: Value, this: Value, args: []const Value) E!Value {
     var buf: [limits.method_args_max + 1]Value = undefined;
     if (args.len + 1 > buf.len) return err.throwf(.IllegalArgumentException, "too many arguments to a method ({d})", .{args.len});
@@ -417,7 +388,6 @@ pub fn callObjMethod(f: Value, this: Value, args: []const Value) E!Value {
     return eval.call(f, buf[0 .. args.len + 1]);
 }
 
-/// User classes from defrecord and deftype, by short or full name.
 pub var record_classes: [512]Value = undefined;
 pub var record_count: u32 = 0;
 
@@ -442,7 +412,6 @@ pub fn recordClass(name: []const u8) ?Value {
         const full = c.as(value.Class).name.as(value.Str).bytes();
         const dot = std.mem.lastIndexOfScalar(u8, full, '.') orelse continue;
         if (std.mem.eql(u8, full[dot + 1 ..], name)) {
-            // Only in the namespace that defined it.
             const nsn = ns.nsName(currentNs());
             if (full.len > nsn.len and std.mem.startsWith(u8, full, nsn) and full[nsn.len] == '.') return c;
             var munged: [256]u8 = undefined;
@@ -457,7 +426,6 @@ pub fn recordClass(name: []const u8) ?Value {
 
 var class_name_buf: [256]u8 = undefined;
 
-/// Clojure's munge of a name into a class name part (inc, even? -> even_QMARK_).
 fn munge(b: *str.Builder, name: []const u8) E!void {
     for (name) |ch| try b.append(switch (ch) {
         '-' => "_",
@@ -477,9 +445,6 @@ fn munge(b: *str.Builder, name: []const u8) E!void {
     });
 }
 
-/// The JVM class name bb prints for a fn: clojure.core$name for the core's
-/// own, SCI's arity classes for everything interpreted.
-/// A multimethod: core.clj's fn with its state under :snabb.impl/multifn.
 pub fn isMultiFn(v: Value) E!bool {
     if (!v.is(.fn_)) return false;
     const m = v.as(value.Fn).meta;
@@ -511,8 +476,6 @@ pub fn fnClassName(v: Value) E![]const u8 {
     return class_name_buf[0..n];
 }
 
-// ---------------------------------------------------------------- invoke
-
 pub var unbound_cls: ?*value.Class = null;
 
 fn unboundToString(args: []Value) E!Value {
@@ -528,8 +491,6 @@ fn unboundInvoke(args: []Value) E!Value {
     return err.throwf(.IllegalStateException, "Attempting to call unbound fn: {s}", .{b.slice()});
 }
 
-/// The value of a var with no root: a clojure.lang.Var$Unbound that prints
-/// as Unbound: #'ns/name and fails when called.
 pub fn unboundMarker(v: *value.Var) E!Value {
     const builtins = @import("builtins.zig");
     const cls = unbound_cls orelse blk: {
@@ -563,7 +524,6 @@ fn argCount(n: usize, what: []const u8) E {
     return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: {s}", .{ n, what });
 }
 
-/// Keywords, maps, sets, vectors, vars and symbols as functions.
 pub fn invokeOther(f: Value, args: []Value) E!Value {
     if (!f.isObj()) {
         if (f == .unbound) return err.throwf(.IllegalStateException, "Attempting to call unbound fn", .{});
@@ -592,7 +552,6 @@ pub fn invokeOther(f: Value, args: []Value) E!Value {
         },
         .var_ => return eval.call(try eval.deref(f.as(value.Var)), args),
         .record => {
-            // Past IFn's fixed arities (20), Clojure goes through applyTo.
             if (args.len >= 20) if (try objMethod(f, "applyTo")) |m| {
                 var l = coll.empty_list;
                 var i = args.len;
@@ -608,7 +567,6 @@ pub fn invokeOther(f: Value, args: []Value) E!Value {
             return get(f, args[0], if (args.len == 2) args[1] else .nil);
         },
         .delay => {
-            // A promise is callable: (p v) delivers.
             const d = f.as(value.Delay);
             if (d.kind == 2 and args.len == 1) {
                 if (!d.done) {
@@ -632,7 +590,6 @@ fn notFn(f: Value) E {
     return err.throwf(.ClassCastException, "{s} cannot be cast to clojure.lang.IFn", .{b.slice()});
 }
 
-/// (get coll k nf) over every lookup type.
 pub fn get(c: Value, k: Value, nf: Value) E!Value {
     if (!c.isObj()) return nf;
     switch (c.obj().tag) {
@@ -683,7 +640,6 @@ pub fn get(c: Value, k: Value, nf: Value) E!Value {
     }
 }
 
-/// A lazy seq of a's items followed by b (apply's spread rest).
 pub fn concatLazy(a: Value, b: Value) E!Value {
     const items = try seq.toSlice(a);
     var r = b;
@@ -695,12 +651,8 @@ pub fn concatLazy(a: Value, b: Value) E!Value {
     return r;
 }
 
-// ---------------------------------------------------------------- exit
-
 var hooks_ran = false;
 
-/// Runs Runtime.addShutdownHook's hooks (clj/process.clj), once: at the end
-/// of the script, uncaught exception or not, and from System/exit.
 pub fn runShutdownHooks() void {
     if (hooks_ran) return;
     hooks_ran = true;
@@ -711,22 +663,15 @@ pub fn runShutdownHooks() void {
     _ = eval.call(f, &.{}) catch {};
 }
 
-// ---------------------------------------------------------------- loading
-
 pub var classpath: [16][]const u8 = undefined;
 pub var classpath_len: u32 = 0;
 pub var loaded: ns.SymTable = .{};
 
-/// Read and evaluate every form of src; the value of the last.
 pub fn loadString(src: []const u8, file: Value) E!Value {
     var r = reader.Reader{ .src = src, .locs = !booting };
     var last: Value = .nil;
-    // As Clojure's load: *ns*, *file*, and the flags a file may set!.
     var kvs: [10]Value = undefined;
     var n: usize = 0;
-    // A file's ns form reads in the caller's namespace. When that cannot
-    // resolve ns (it excluded it, or is a sci.core sandbox), start in user,
-    // as Clojure's compiler resolves ns and in-ns to clojure.core's anyway.
     const caller = currentNs();
     const start = if (!booting and (ns.data(caller).sandbox or ns.lookup(caller, try ns.intern(null, "ns")) == null)) ns.user else caller;
     for ([_]Value{ Value.fromObj(ns_var), Value.fromObj(start), Value.fromObj(file_var), file }) |x| {
@@ -749,12 +694,6 @@ pub fn loadString(src: []const u8, file: Value) E!Value {
     return last;
 }
 
-/// A count per descriptor of the closes through closeFd, so a fiber that
-/// waited on fd knows when it was closed meanwhile, even if the kernel gave
-/// the number to a new socket: a ServerSocket closed while its accept
-/// waits, then another opened, must not hand the new one's connections to
-/// the old loop (Java's accept throws Socket closed). Descriptors past the
-/// table are not tracked.
 var fd_gens: [1 << 15]u32 = @splat(0);
 
 pub fn fdGen(fd: i32) u32 {
@@ -762,7 +701,6 @@ pub fn fdGen(fd: i32) u32 {
     return fd_gens[@intCast(fd)];
 }
 
-/// close(2) on fd, counted in fdGen.
 pub fn closeFd(fd: i32) void {
     if (fd >= 0 and fd < fd_gens.len) fd_gens[@intCast(fd)] +%= 1;
     @import("lib_proc.zig").onCloseFd(fd);
@@ -803,7 +741,6 @@ pub fn readFile(path: []const u8) ?[]u8 {
         const n = f.readPositionalAll(sys.io(), buf[0..size], 0) catch return null;
         return buf[0..n];
     }
-    // /proc files and pipes report size 0: read to the end, bounded by max.
     var b = str.Builder{};
     var chunk: [4096]u8 = undefined;
     while (b.slice().len < max) {
@@ -822,7 +759,6 @@ pub fn loadFile(path: []const u8) E!Value {
     return loadString(src, try str.fromBytes(path));
 }
 
-/// Load namespace s from the classpath once (require).
 pub fn requireNs(s: *value.Symbol, reload: bool) E!void {
     if (!reload and loaded.get(s) != null) return;
     if (!reload and ns.findNs(s) != null) {
@@ -855,8 +791,6 @@ pub fn requireNs(s: *value.Symbol, reload: bool) E!void {
     while (i < classpath_len) : (i += 1) {
         for (exts) |ext| {
             var path: [1024]u8 = undefined;
-            // A relative entry is under user.dir, and the entry normal, as
-            // bb's classpath is.
             var fba_buf: [2048]u8 = undefined;
             var fba = std.heap.FixedBufferAllocator.init(&fba_buf);
             const dir = @import("lib_fs.zig").userDir() orelse "/";
@@ -878,8 +812,6 @@ pub fn requireNs(s: *value.Symbol, reload: bool) E!void {
     return err.throwf(.FileNotFoundException, "Could not locate {s}.bb, {s}.clj or {s}.cljc on classpath.", .{ rel[0..name.len], rel[0..name.len], rel[0..name.len] });
 }
 
-/// Load an embedded library namespace on first use. Its namespace exists
-/// from boot, as bb's preloaded ones do, but is filled only when needed.
 pub fn ensureLoaded(n: *value.Namespace) E!void {
     if (ns.data(n).mappings.count != 0) return;
     if (loaded.get(n.name) != null) return;
@@ -887,7 +819,6 @@ pub fn ensureLoaded(n: *value.Namespace) E!void {
     try requireNs(n.name, false);
 }
 
-/// The namespace named s, loading it when it is an embedded library.
 pub fn findNsLoaded(s: *value.Symbol) E!?*value.Namespace {
     const n = ns.findNs(s) orelse return null;
     try ensureLoaded(n);

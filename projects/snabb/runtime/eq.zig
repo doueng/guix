@@ -1,5 +1,3 @@
-//! Clojure's = (Util.equiv), hash (Util.hasheq) and compare, exactly:
-//! hash order decides how maps and sets print (docs/index.html#values).
 const std = @import("std");
 const value = @import("value.zig");
 const err = @import("err.zig");
@@ -36,7 +34,6 @@ pub fn equiv(a: Value, b: Value) E!bool {
     if (a == .nil or b == .nil) return false;
     if (a.is(.record)) {
         if (try @import("rt.zig").objMethod(a, "equals")) |f| return (try @import("rt.zig").callObjMethod(f, a, &.{b})).truthy();
-        // A deftype or reify without equals is equal only to itself.
         const ac = a.as(value.Record).class;
         if (!ac.record and ac.kind != @import("lib_host.zig").kind_host) return false;
     }
@@ -45,9 +42,6 @@ pub fn equiv(a: Value, b: Value) E!bool {
         return num.equiv(a, b);
     }
     if (!a.isObj() or !b.isObj()) return false;
-    // A Clojure collection against a java.util one (clj/jdk.clj): compare
-    // with the Java collection's Clojure value, as APersistentSet.equiv
-    // takes any java.util.Set.
     if (b.is(.record) and !a.is(.record)) {
         if (try @import("builtins.zig").hostEntry(b.as(value.Record).class, "as")) |f| return equiv(a, try @import("eval.zig").call(f, &.{b}));
     }
@@ -133,7 +127,6 @@ fn seqEquiv(a: Value, b: Value) E!bool {
     return y == .nil;
 }
 
-/// Identity hash for values without value semantics (fns, atoms, vars).
 fn identityHash(v: Value) u32 {
     const x = v.bits() >> 3;
     return @truncate(x ^ (x >> 32));
@@ -213,7 +206,6 @@ fn setHash(v: Value) E!u32 {
 
 fn recordHash(v: Value) E!u32 {
     const r = v.as(value.Record);
-    // A deftype or reify: its hashCode method, else Java's identity hash.
     if (!r.class.record and r.class.kind != @import("lib_host.zig").kind_host) {
         const rt = @import("rt.zig");
         if (try rt.objMethod(v, "hashCode")) |f| return @truncate(@as(u64, @bitCast(try num.toLong(try rt.callObjMethod(f, v, &.{})))));
@@ -238,8 +230,6 @@ fn recordHash(v: Value) E!u32 {
     return th ^ hash.mixCollHash(h, n);
 }
 
-/// Java's String.compareTo over UTF-16 units: the first difference of
-/// units, or the difference of lengths.
 pub fn compareStrings(a: []const u8, b: []const u8) i32 {
     var ia = std.unicode.Utf8View.initUnchecked(a).iterator();
     var ib = std.unicode.Utf8View.initUnchecked(b).iterator();
@@ -335,7 +325,6 @@ pub fn compare(a: Value, b: Value) E!i32 {
             return 0;
         },
         .record => {
-            // A deftype, reify or host object: its compareTo method.
             const rt = @import("rt.zig");
             if (try rt.objMethod(a, "compareTo")) |f| return @truncate(try num.toLong(try rt.callObjMethod(f, a, &.{b})));
         },
@@ -350,8 +339,6 @@ fn castFail(v: Value, to: []const u8) E {
     return err.throwf(.ClassCastException, "{s} cannot be cast to {s}", .{ b.slice(), to });
 }
 
-/// Compare with a comparator fn (or compare when nil), as
-/// AFunction.compare does: a boolean result means less-than.
 pub fn compareWith(cmp: Value, a: Value, b: Value) E!i32 {
     if (cmp == .nil) return compare(a, b);
     const r = try eval.call(cmp, &.{ a, b });

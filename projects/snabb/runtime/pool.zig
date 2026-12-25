@@ -1,7 +1,3 @@
-//! Native OS thread pool for pure bulk I/O and filesystem work that never
-//! touches the Clojure heap on worker threads (parallel fstatat, directory
-//! tree du, parallel file reads). Workers spawn lazily on first use, so
-//! short scripts and :idle pay zero threads and zero memory.
 const std = @import("std");
 const sys = @import("sys");
 const posix = std.posix;
@@ -27,7 +23,6 @@ var cv_done: sys.Condition = .{};
 var started: bool = false;
 var num_workers: usize = 0;
 
-// Active job state, protected by mutex.
 var job_gen: u64 = 0;
 var job_fn: ?WorkFn = null;
 var job_ctx: *anyopaque = undefined;
@@ -37,6 +32,7 @@ var job_next: std.atomic.Value(usize) = std.atomic.Value(usize).init(0);
 var job_active: usize = 0;
 
 fn workerLoop() void {
+    heap.forbidHeapOnThisThread();
     var seen_gen: u64 = 0;
     while (true) {
         var f: WorkFn = undefined;
@@ -85,8 +81,6 @@ fn ensureStarted() void {
     }
 }
 
-/// Run f(ctx, start, end) over [0..total) in parallel across worker threads
-/// plus the calling thread. Must not touch the Clojure heap inside f!
 pub fn parallelFor(total: usize, chunk: usize, ctx: *anyopaque, f: WorkFn) void {
     if (total == 0) return;
     if (total <= chunk) {
@@ -118,11 +112,9 @@ pub fn parallelFor(total: usize, chunk: usize, ctx: *anyopaque, f: WorkFn) void 
     }
 }
 
-// ---------------------------------------------------------------- parallel dir stat
-
 pub const StatResult = struct {
     ok: bool = false,
-    kind: u8 = 0, // 0 file, 1 dir, 2 link, 3 other
+    kind: u8 = 0,
     size: i64 = 0,
     mtime_sec: i64 = 0,
     mtime_nsec: i64 = 0,
@@ -194,9 +186,6 @@ pub fn formatMode(mode: u32, buf: *[9]u8) void {
     for (0..9) |i| buf[i] = if (mode & bits[i] != 0) chars[i] else '-';
 }
 
-/// (snabb.parallel/dir-stat dir-path all?) -> vector of maps
-/// {:name :type :size :mtime-ms :mode-bits :uid :gid [:target]} sorted by name.
-/// All fstatat calls run in parallel across OS worker threads!
 fn dirStatF(args: []Value) E!Value {
     if (args.len < 1 or args.len > 2) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.parallel/dir-stat", .{args.len});
     if (!args[0].is(.string)) return err.throwf(.IllegalArgumentException, "dir-stat: path must be a string", .{});
@@ -249,7 +238,6 @@ fn dirStatF(args: []Value) E!Value {
     defer ctx.targets.deinit(gpa);
     parallelFor(n, 256, &ctx, dirStatWorker);
 
-    // Build ShapeMaps on the Clojure heap!
     const kw_name = try ns.kw("name");
     const kw_type = try ns.kw("type");
     const kw_size = try ns.kw("size");
@@ -294,12 +282,8 @@ fn dirStatF(args: []Value) E!Value {
     return coll.vectorFrom(out_buf[0..count]);
 }
 
-// ---------------------------------------------------------------- parallel du
-
 const DuTotals = struct { bytes: i64 = 0, files: i64 = 0 };
 
-/// Iterative directory walk using a single open FD at a time and an explicit
-/// path stack on the heap, avoiding 512 KB worker-stack overflow and EMFILE.
 fn walkDuDir(root_fd: posix.fd_t, start_rel: []const u8) DuTotals {
     const gpa = raw_alloc.page;
     var total = DuTotals{};
@@ -370,8 +354,6 @@ fn duWorker(raw: *anyopaque, start: usize, end: usize) void {
     }
 }
 
-/// (snabb.parallel/du path) -> [apparent-bytes file-count]
-/// Walks immediate children in parallel across OS worker threads.
 fn duF(args: []Value) E!Value {
     if (args.len != 1) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.parallel/du", .{args.len});
     if (!args[0].is(.string)) return err.throwf(.IllegalArgumentException, "du: path must be a string", .{});
@@ -425,8 +407,6 @@ fn duF(args: []Value) E!Value {
     return coll.vectorFrom(&.{ try num.makeLong(bytes), try num.makeLong(files) });
 }
 
-// ---------------------------------------------------------------- parallel file read
-
 const ReadFileCtx = struct {
     paths: [][]const u8,
     outs: []?[]u8,
@@ -442,8 +422,6 @@ fn readFilesWorker(raw: *anyopaque, start: usize, end: usize) void {
     }
 }
 
-/// (snabb.parallel/slurp-many paths) -> vector of strings (or nil on error),
-/// read in parallel across OS worker threads.
 fn slurpManyF(args: []Value) E!Value {
     if (args.len != 1) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.parallel/slurp-many", .{args.len});
     const items = try @import("seq.zig").toSlice(args[0]);

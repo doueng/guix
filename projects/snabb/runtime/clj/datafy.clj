@@ -1,4 +1,3 @@
-;; clojure.datafy, as Clojure's; a class datafies to bb's subset.
 (ns clojure.datafy
   (:require [clojure.core.protocols :as p]))
 

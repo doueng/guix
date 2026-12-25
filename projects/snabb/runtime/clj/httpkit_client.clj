@@ -1,7 +1,3 @@
-;; org.httpkit.client as bb has it, over babashka.http-client: a request
-;; runs when it is made, and its promise is delivered at once with
-;; http-kit's response map (keyword headers, :opts), or {:opts :error} when
-;; it failed. With a callback, the promise holds the callback's value.
 (ns org.httpkit.client
   (:refer-clojure :exclude [get])
   (:require [babashka.http-client :as http]

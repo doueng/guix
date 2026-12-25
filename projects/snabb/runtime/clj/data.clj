@@ -1,5 +1,3 @@
-;; clojure.data/diff, as Clojure's (clojure/data.clj) with the protocol
-;; dispatch on java.util.Set, List and Map written as predicates.
 (ns clojure.data
   (:require [clojure.set :as set]))
 

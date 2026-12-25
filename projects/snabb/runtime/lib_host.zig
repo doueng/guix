@@ -1,7 +1,3 @@
-//! Host value objects: java.util.UUID and java.util.Date (#uuid, #inst).
-//! Each is a record of a class of kind 3 whose one field holds the payload,
-//! the canonical string for a UUID and epoch milliseconds for a Date, so
-//! equality and hashing come from the record machinery.
 const std = @import("std");
 const sys = @import("sys");
 const lib_sim = @import("lib_sim.zig");
@@ -58,8 +54,6 @@ pub fn payload(v: Value) Value {
     return v.as(value.Record).fields()[0];
 }
 
-// ---------------------------------------------------------------- UUID
-
 fn hexVal(c: u8) ?u8 {
     return switch (c) {
         '0'...'9' => c - '0',
@@ -69,7 +63,6 @@ fn hexVal(c: u8) ?u8 {
     };
 }
 
-/// A UUID from its 8-4-4-4-12 text, or null when it is not one.
 pub fn parseUuid(s: []const u8) E!?Value {
     if (s.len != 36) return null;
     var out: [36]u8 = undefined;
@@ -97,7 +90,6 @@ pub fn randomUuid() E!Value {
     return uuidOfBytes(bytes);
 }
 
-/// (java.util.UUID. msb lsb): the UUID of those 128 bits, as given.
 pub fn newUuid(args: []Value) E!Value {
     if (args.len != 2) return err.throwf(.IllegalArgumentException, "No matching ctor found for class java.util.UUID", .{});
     var bytes: [16]u8 = undefined;
@@ -122,11 +114,8 @@ fn uuidOfBytes(bytes: [16]u8) E!Value {
     return make(.UUID, try str.fromBytes(&out));
 }
 
-// ---------------------------------------------------------------- Date
-
 const Civil = struct { y: i64, m: u32, d: u32 };
 
-/// Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's).
 fn daysFromCivil(y0: i64, m: u32, d: u32) i64 {
     const y = if (m <= 2) y0 - 1 else y0;
     const era = @divFloor(y, 400);
@@ -161,8 +150,6 @@ fn digits(s: []const u8, at: *usize, n: usize) ?u32 {
     return v;
 }
 
-/// Milliseconds of an RFC 3339 timestamp as #inst reads it: a year, then
-/// optional -MM, -DD, THH:mm, :ss, .fraction and Z or an offset.
 pub fn parseInst(s: []const u8) ?i64 {
     var i: usize = 0;
     const y = digits(s, &i, 4) orelse return null;
@@ -237,13 +224,11 @@ fn parts(millis: i64) Parts {
     };
 }
 
-/// #inst "2020-01-02T03:04:05.123-00:00"
 pub fn printInst(b: *B, millis: i64) E!void {
     const p = parts(millis);
     try b.print("#inst \"{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}.{d:0>3}-00:00\"", .{ @as(u64, @intCast(p.c.y)), p.c.m, p.c.d, p.h, p.mi, p.s, p.ms });
 }
 
-/// Date.toString in GMT: Wed Jan 01 00:00:00 GMT 2020
 pub fn dateString(b: *B, millis: i64) E!void {
     const p = parts(millis);
     const days = [_][]const u8{ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
@@ -251,13 +236,8 @@ pub fn dateString(b: *B, millis: i64) E!void {
     try b.print("{s} {s} {d:0>2} {d:0>2}:{d:0>2}:{d:0>2} GMT {d}", .{ days[p.wday], months[p.c.m - 1], p.c.d, p.h, p.mi, p.s, p.c.y });
 }
 
-/// pr of a host object; false when v is not one.
-// ---------------------------------------------------------------- tagged literals
-
 pub var tagged_fields: Value = .nil;
 
-/// (tagged-literal tag form): a host record with fields tag and form, so
-/// (:tag x) and (:form x) work; it prints as #tag form.
 fn taggedLiteralF(args: []Value) E!Value {
     try arity(args, 2, 2, "tagged-literal");
     const c = classes.get(.TaggedLiteral);
@@ -279,11 +259,8 @@ fn taggedLiteralF(args: []Value) E!Value {
 
 pub var conditional_fields: Value = .nil;
 
-/// (reader-conditional form splicing?): a host record with fields form and
-/// splicing?; it prints as #?form, or #?@form when splicing.
 fn readerConditionalF(args: []Value) E!Value {
     try arity(args, 2, 2, "reader-conditional");
-    // splicing? is a Boolean that Java unboxes
     if (args[1] == .nil) return err.throwValue(try err.make(.NullPointerException, .nil, .nil, .nil));
     const c = classes.get(.ReaderConditional);
     if (c.kind != kind_host) {
@@ -345,7 +322,6 @@ pub fn pr(b: *B, v: Value) E!bool {
     return false;
 }
 
-/// str of a host object; false when v is not one.
 pub fn strOf(b: *B, v: Value) E!bool {
     if (isHost(v, .UUID)) {
         try b.append(str.bytesOf(payload(v)));
@@ -358,8 +334,6 @@ pub fn strOf(b: *B, v: Value) E!bool {
     return false;
 }
 
-// ---------------------------------------------------------------- natives
-
 fn randomUuidF(args: []Value) E!Value {
     try arity(args, 0, 0, "random-uuid");
     return randomUuid();
@@ -371,7 +345,6 @@ fn parseUuidF(args: []Value) E!Value {
     return (try parseUuid(str.bytesOf(args[0]))) orelse .nil;
 }
 
-/// UUID/fromString: like parse-uuid but an invalid string is an error.
 fn uuidFromString(args: []Value) E!Value {
     try arity(args, 1, 1, "UUID/fromString");
     const s = str.bytesOf(args[0]);
@@ -389,13 +362,11 @@ fn instMs(args: []Value) E!Value {
     return payload(args[0]);
 }
 
-/// (java.util.Date.) or (java.util.Date. ms)
 pub fn newDate(args: []Value) E!Value {
     if (args.len == 0) return makeDate(sys.milliTimestamp());
     return makeDate(try num.toLong(args[0]));
 }
 
-/// The tagged literal reader for #uuid and #inst; null for other tags.
 pub fn readTagged(tag: []const u8, form: Value) E!?Value {
     if (std.mem.eql(u8, tag, "uuid")) {
         if (!form.is(.string)) return err.throwf(.RuntimeException, "UUID literal expects a string as its representation.", .{});
@@ -409,7 +380,6 @@ pub fn readTagged(tag: []const u8, form: Value) E!?Value {
     return null;
 }
 
-/// (random-bytes* n): n bytes from the kernel's CSPRNG, for SecureRandom.
 fn randomBytes(args: []Value) E!Value {
     try arity(args, 1, 1, "random-bytes*");
     const n = try num.toLong(args[0]);

@@ -1,6 +1,3 @@
-//! The file system calls behind java.io.File and java.nio.file (clj/host.clj):
-//! each native is one system call on a path string, and the classes around
-//! them are Clojure. Names are snabb.impl/file-*.
 const std = @import("std");
 const sys = @import("sys");
 const value = @import("value.zig");
@@ -17,7 +14,6 @@ const E = err.Error;
 const posix = std.posix;
 const regex = @import("regex.zig");
 
-/// A path argument as a NUL-terminated copy, for the C calls.
 fn cpath(v: Value, buf: *[posix.PATH_MAX + 1]u8) E![:0]const u8 {
     if (!v.is(.string)) return err.throwf(.IllegalArgumentException, "path must be a string", .{});
     const s = str.bytesOf(v);
@@ -27,8 +23,6 @@ fn cpath(v: Value, buf: *[posix.PATH_MAX + 1]u8) E![:0]const u8 {
     return buf[0..s.len :0];
 }
 
-/// (file-stat* path follow?) -> [type size mtime-ms mode uid gid atime-ms dev ino
-/// nlink] or nil, type :file, :dir, :link or :other.
 fn statF(args: []Value) E!Value {
     try arity(args, 2, "file-stat*");
     var buf: [posix.PATH_MAX + 1]u8 = undefined;
@@ -50,7 +44,6 @@ fn statF(args: []Value) E!Value {
     return coll.vectorFrom(&.{ try ns.kw(kind), try num.makeLong(st.size), try num.makeLong(ms), try num.makeLong(st.mode & 0o7777), try num.makeLong(st.uid), try num.makeLong(st.gid), try num.makeLong(ams), try num.makeLong(@bitCast(@as(u64, st.dev))), try num.makeLong(@bitCast(@as(u64, st.ino))), try num.makeLong(@intCast(st.nlink)) });
 }
 
-/// (file-access* path mode): access(2), mode 4 read, 2 write, 1 execute.
 fn accessF(args: []Value) E!Value {
     try arity(args, 2, "file-access*");
     var buf: [posix.PATH_MAX + 1]u8 = undefined;
@@ -61,7 +54,6 @@ fn accessF(args: []Value) E!Value {
     return .true;
 }
 
-/// (file-list* path) -> the names in a directory, unsorted, or nil.
 fn listF(args: []Value) E!Value {
     try arity(args, 1, "file-list*");
     const path = str.bytesOf(args[0]);
@@ -77,7 +69,6 @@ fn listF(args: []Value) E!Value {
     return out;
 }
 
-/// (file-mkdir* path) -> true when made.
 fn mkdirF(args: []Value) E!Value {
     try arity(args, 1, "file-mkdir*");
     var buf: [posix.PATH_MAX + 1]u8 = undefined;
@@ -86,7 +77,6 @@ fn mkdirF(args: []Value) E!Value {
     return .true;
 }
 
-/// (file-delete* path) -> true when the file or empty directory went.
 fn deleteF(args: []Value) E!Value {
     try arity(args, 1, "file-delete*");
     var buf: [posix.PATH_MAX + 1]u8 = undefined;
@@ -97,7 +87,6 @@ fn deleteF(args: []Value) E!Value {
     return .true;
 }
 
-/// (file-rename* from to) -> true when moved.
 fn renameF(args: []Value) E!Value {
     try arity(args, 2, "file-rename*");
     var a: [posix.PATH_MAX + 1]u8 = undefined;
@@ -106,7 +95,6 @@ fn renameF(args: []Value) E!Value {
     return .true;
 }
 
-/// (file-create* path) -> true when a new empty file was made (O_EXCL).
 fn createF(args: []Value) E!Value {
     try arity(args, 1, "file-create*");
     var buf: [posix.PATH_MAX + 1]u8 = undefined;
@@ -119,7 +107,6 @@ fn createF(args: []Value) E!Value {
     return .true;
 }
 
-/// (file-realpath* path) -> the canonical path, or nil when it does not exist.
 fn realpathF(args: []Value) E!Value {
     try arity(args, 1, "file-realpath*");
     var buf: [posix.PATH_MAX + 1]u8 = undefined;
@@ -130,7 +117,6 @@ fn realpathF(args: []Value) E!Value {
     return str.fromBytes(r);
 }
 
-/// (file-writer* path append?) -> a writer on the file (lib_str.writeTo).
 fn writerF(args: []Value) E!Value {
     try arity(args, 2, "file-writer*");
     var buf: [posix.PATH_MAX + 1]u8 = undefined;
@@ -151,7 +137,6 @@ fn writerF(args: []Value) E!Value {
     return @import("lib_str.zig").makeWriter(@intCast(fd));
 }
 
-/// (classpath*) -> the -cp entries, in order.
 fn classpathF(args: []Value) E!Value {
     try arity(args, 0, "classpath*");
     const rt = @import("rt.zig");
@@ -160,13 +145,9 @@ fn classpathF(args: []Value) E!Value {
     return out;
 }
 
-/// Paths added at run time (babashka.classpath/add-classpath) live here,
-/// since rt.classpath holds slices and a string on the heap can move away.
 var added_paths: [limits.classpath_added_bytes_max]u8 = undefined;
 var added_used: usize = 0;
 
-/// (add-classpath* path): path joins the classpath, after the -cp entries;
-/// "a:b" adds both.
 fn addClasspathF(args: []Value) E!Value {
     try arity(args, 1, "add-classpath*");
     const rt = @import("rt.zig");
@@ -188,15 +169,11 @@ fn addClasspathF(args: []Value) E!Value {
 var user_dir_buf: [posix.PATH_MAX]u8 = undefined;
 var user_dir: ?[]const u8 = null;
 
-/// Java's user.dir: the working directory snabb started in (main reads it
-/// first thing), fixed from then on as the JVM's is, so a chdir through
-/// babashka.ffi, or the directory's removal, leaves it be.
 pub fn userDir() ?[]const u8 {
     if (user_dir == null) user_dir = sys.getcwd(&user_dir_buf) catch null;
     return user_dir;
 }
 
-/// (file-cwd*) -> the working directory (Java's user.dir).
 fn cwdF(args: []Value) E!Value {
     try arity(args, 0, "file-cwd*");
     @import("ns_image.zig").inputCwd();
@@ -204,7 +181,6 @@ fn cwdF(args: []Value) E!Value {
     return str.fromBytes(r);
 }
 
-/// Linux struct statfs (aarch64/x86_64 64-bit ABI).
 const Statfs = extern struct {
     f_type: isize,
     f_bsize: isize,
@@ -220,9 +196,6 @@ const Statfs = extern struct {
     f_spare: [4]isize,
 };
 
-/// (file-space* path) -> [total free usable] bytes of the file system path
-/// is on, Java's File.getTotalSpace, getFreeSpace and getUsableSpace, or
-/// nil when path cannot be stat'ed (Java then answers 0).
 fn spaceF(args: []Value) E!Value {
     try arity(args, 1, "file-space*");
     var buf: [posix.PATH_MAX + 1]u8 = undefined;
@@ -234,7 +207,6 @@ fn spaceF(args: []Value) E!Value {
     return coll.vectorFrom(&.{ try num.makeLong(@bitCast(st.f_blocks *% f)), try num.makeLong(@bitCast(st.f_bfree *% f)), try num.makeLong(@bitCast(st.f_bavail *% f)) });
 }
 
-/// (file-set-mtime* path ms) -> true when set.
 fn setMtimeF(args: []Value) E!Value {
     try arity(args, 2, "file-set-mtime*");
     var buf: [posix.PATH_MAX + 1]u8 = undefined;
@@ -247,7 +219,6 @@ fn setMtimeF(args: []Value) E!Value {
     return .true;
 }
 
-/// (file-chmod* path mode) -> true when set.
 fn chmodF(args: []Value) E!Value {
     try arity(args, 2, "file-chmod*");
     var buf: [posix.PATH_MAX + 1]u8 = undefined;
@@ -258,7 +229,6 @@ fn chmodF(args: []Value) E!Value {
     return .true;
 }
 
-/// (file-read-bytes* path) -> the file's bytes as a byte[], or nil.
 fn readBytesF(args: []Value) E!Value {
     try arity(args, 1, "file-read-bytes*");
     if (!args[0].is(.string)) return err.throwf(.IllegalArgumentException, "path must be a string", .{});
@@ -266,8 +236,6 @@ fn readBytesF(args: []Value) E!Value {
     return @import("lib_str.zig").byteArray(text);
 }
 
-/// (file-write-bytes* path bytes append? [mode]) -> true; creates the file
-/// with mode, 0666 by default as Java's, less the umask.
 fn writeBytesF(args: []Value) E!Value {
     if (args.len != 3 and args.len != 4) try arity(args, 3, "file-write-bytes*");
     const mode: posix.mode_t = if (args.len == 4) @intCast(try num.toLong(args[3]) & 0o7777) else 0o666;
@@ -285,9 +253,6 @@ fn writeBytesF(args: []Value) E!Value {
     return .true;
 }
 
-/// (file-truncate* path len) -> true; creates the file. RandomAccessFile's
-/// setLength: a sparse 200 MB file costs no 200 MB array (1.6 GB of heap,
-/// 8 bytes an element), which no capped heap holds (memcap.zig).
 fn truncateF(args: []Value) E!Value {
     try arity(args, 2, "file-truncate*");
     var buf: [posix.PATH_MAX + 1]u8 = undefined;
@@ -300,7 +265,6 @@ fn truncateF(args: []Value) E!Value {
     return .true;
 }
 
-/// (file-symlink* target link) -> nil, or the errno name when it failed.
 fn symlinkF(args: []Value) E!Value {
     try arity(args, 2, "file-symlink*");
     var a: [posix.PATH_MAX + 1]u8 = undefined;
@@ -309,7 +273,6 @@ fn symlinkF(args: []Value) E!Value {
     return .nil;
 }
 
-/// (file-link* existing link) -> nil, or the errno name when it failed.
 fn linkF(args: []Value) E!Value {
     try arity(args, 2, "file-link*");
     var a: [posix.PATH_MAX + 1]u8 = undefined;
@@ -318,7 +281,6 @@ fn linkF(args: []Value) E!Value {
     return .nil;
 }
 
-/// (file-readlink* path) -> the link's target as written, or nil.
 fn readlinkF(args: []Value) E!Value {
     try arity(args, 1, "file-readlink*");
     var buf: [posix.PATH_MAX + 1]u8 = undefined;
@@ -329,8 +291,6 @@ fn readlinkF(args: []Value) E!Value {
     return str.fromBytes(r);
 }
 
-/// One walk of file-glob*: the pattern, babashka.fs/match's options, the
-/// matches so far and the path being visited, built in place.
 const Glob = struct {
     rx: *value.Regex,
     hidden: bool,
@@ -344,7 +304,6 @@ const Glob = struct {
         return g.buf[0..g.len];
     }
 
-    /// Files/isHidden on Linux: the name starts with a dot.
     fn hiddenName(p: []const u8) bool {
         const i = if (std.mem.lastIndexOfScalar(u8, p, '/')) |k| k + 1 else 0;
         return i < p.len and p[i] == '.';
@@ -352,15 +311,10 @@ const Glob = struct {
 
     fn match(g: *Glob) E!void {
         const p = g.path();
-        // A name that is not UTF-8 cannot be matched by the UTF pattern.
         if (!std.unicode.utf8ValidateSlice(p)) return;
         if ((try regex.exec(g.rx, p, 0, .full, true)) != null) g.out = try coll.vecConj(g.out, try str.fromBytes(p));
     }
 
-    /// Files/walkFileTree without FOLLOW_LINKS under match's visitor: a
-    /// directory at max-depth is visited as a file, one that cannot be
-    /// opened fails (and is not matched), and a hidden one below the root is
-    /// skipped unless hidden.
     fn walk(g: *Glob, depth: i64) E!void {
         if (depth > limits.fs_walk_depth_max) return err.throwf(.IOException, "directory tree deeper than {d} levels: {s}", .{ limits.fs_walk_depth_max, g.path() });
         g.buf[g.len] = 0;
@@ -400,10 +354,6 @@ const Glob = struct {
     }
 };
 
-/// (file-glob* root pattern hidden? max-depth) -> the paths under
-/// root, root itself never, whose whole text pattern matches, in walk order
-/// with each directory's names sorted: babashka.fs/match without
-/// :follow-links, in one call instead of a Clojure visitor per entry.
 fn globF(args: []Value) E!Value {
     try arity(args, 4, "file-glob*");
     if (!args[0].is(.string)) return err.throwf(.IllegalArgumentException, "path must be a string", .{});

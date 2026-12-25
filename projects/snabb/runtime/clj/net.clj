@@ -1,15 +1,8 @@
-;; java.net and java.net.http over lib_net.zig: addresses, proxies, cookies
-;; and authenticators as Java has them, and HttpClient on one blocking
-;; exchange per send (http-send*). Redirects, authentication retries and
-;; cookies are done here as the JDK's filters do them; sendAsync runs the
-;; send and returns a completed CompletableFuture.
 (ns snabb.net
   (:require [snabb.host :refer [defhost defenum new*]]))
 
 (defn- call-fn [f & args]
   (if (fn? f) (apply f args) (let [m (some #(snabb.impl/method* f %) [:apply :accept :get :test])] (apply m f args))))
-
-;; ---------------------------------------------------------------- addresses
 
 (defn- ipv4-bytes [s]
   (when-let [[_ & parts] (re-matches #"(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})" s)]
@@ -104,8 +97,6 @@
   (hashCode [_] (hash [host port]))
   (toString [_] (if addr (str (when host (if (literal-bytes host) "" host)) "/" (.getHostAddress addr) ":" port) (str host "/<unresolved>:" port))))
 
-;; ---------------------------------------------------------------- proxies
-
 (defenum ProxyType "java.net.Proxy$Type" ["DIRECT" "HTTP" "SOCKS"])
 
 (defhost Proxy "java.net.Proxy" [t addr]
@@ -133,8 +124,6 @@
   "setDefault" (fn [_] nil)
   "of" (fn [addr] (proxy [ProxySelector] [] (select [_] (java.util.ArrayList. [(new* Proxy (java.net.Proxy$Type/valueOf "HTTP") addr)]))))})
 
-;; ---------------------------------------------------------------- authentication
-
 (defhost PasswordAuthentication "java.net.PasswordAuthentication" [user pw]
   {:new (fn [u pw] (new* PasswordAuthentication u (char-array pw)))}
   (getUserName [_] user)
@@ -146,8 +135,6 @@
   (requestPasswordAuthenticationInstance [this & _] (.getPasswordAuthentication this)))
 
 (snabb.impl/host-statics!* Authenticator {"setDefault" (fn [_] nil)})
-
-;; ---------------------------------------------------------------- cookies
 
 (declare parse-set-cookie domain-matches?)
 
@@ -251,8 +238,6 @@
             (.add store uri c)))))
     nil))
 
-;; ---------------------------------------------------------------- java.net.http: headers
-
 (def ^:private ci-order (fn [a b] (compare (clojure.string/lower-case a) (clojure.string/lower-case b))))
 
 (defn- headers-map
@@ -273,11 +258,8 @@
   (hashCode [_] (hash m))
   (toString [_] (str "java.net.http.HttpHeaders@" (format "%x" (hash m)) " { " m " }")))
 
-;; ---------------------------------------------------------------- body publishers
-
 (def BodyPublisher (snabb.host/interface* "java.net.http.HttpRequest$BodyPublisher"))
 
-;; bytes-fn gives the body when the request is sent; len is -1 when unknown.
 (defhost Publisher "jdk.internal.net.http.RequestPublishers$ByteArrayPublisher" [bytes-fn len]
   {:ifaces [BodyPublisher]}
   (contentLength [_] len))
@@ -306,11 +288,8 @@
   "concat" (fn [& ps] (let [ps (if (and (= 1 (count ps)) (some-> (first ps) class .isArray)) (seq (first ps)) ps)]
                          (publisher #(concat-bytes (keep (fn [p] ((snabb.impl/field* p 0))) ps)) -1)))})
 
-;; ---------------------------------------------------------------- body handlers
-
 (def BodyHandler (snabb.host/interface* "java.net.http.HttpResponse$BodyHandler"))
 
-;; f takes the response's [status headers bytes] and gives the body.
 (defhost Handler "jdk.internal.net.http.ResponseBodyHandlers$Handler" [f]
   {:ifaces [BodyHandler]})
 
@@ -332,8 +311,6 @@
   "ofLines" (fn [] (handler (fn [_ h b] (snabb.jdk/stream* (clojure.string/split-lines (String. b (charset-of h)))))))
   "ofFile" (fn ([p] (handler (fn [_ _ b] (java.nio.file.Files/write p b (make-array java.nio.file.OpenOption 0)) p)))
                ([p _opts] (handler (fn [_ _ b] (java.nio.file.Files/write p b (make-array java.nio.file.OpenOption 0)) p))))})
-
-;; ---------------------------------------------------------------- requests
 
 (defenum Redirect "java.net.http.HttpClient$Redirect" ["NEVER" "ALWAYS" "NORMAL"])
 (defenum Version "java.net.http.HttpClient$Version" ["HTTP_1_1" "HTTP_2"])
@@ -405,8 +382,6 @@
                    ([u] (.uri (new* RequestBuilder (volatile! {:method "GET" :headers []})) u)))
   "BodyPublishers" BodyPublishers})
 
-;; ---------------------------------------------------------------- responses
-
 (def HttpResponse (snabb.host/interface* "java.net.http.HttpResponse"))
 
 (defhost Response "jdk.internal.net.http.HttpResponseImpl" [m]
@@ -421,8 +396,6 @@
   (sslSession [_] (java.util.Optional/empty))
   (toString [_] (str "(" (.method (:request m)) " " (.uri (:request m)) ") " (:status m))))
 
-;; ---------------------------------------------------------------- the client
-
 (defn- exchange
   "One request on the wire: the response as {:status :version :headers :bytes}."
   [method uri headers body-bytes]
@@ -430,8 +403,6 @@
     {:status status
      ;; Java has no HTTP_1_0 and reports a 1.0 reply as HTTP_1_1.
      :version (java.net.http.HttpClient$Version/valueOf (if (= version "HTTP_2") version "HTTP_1_1"))
-     ;; Names lower-cased, as bb sees them: its HttpClient speaks HTTP/2,
-     ;; whose header names are lower case, to the servers scripts call.
      :headers (new* HttpHeaders (headers-map (map (fn [[k v]] [(clojure.string/lower-case k) v]) (partition 2 hs))))
      :bytes bytes}))
 
@@ -534,15 +505,6 @@
  HttpClient
  {"newBuilder" new-builder
   "newHttpClient" (fn [] (.build (new-builder)))})
-
-;; ---------------------------------------------------------------- WebSocket
-;; java.net.http's WebSocket client (RFC 6455) over a plain socket: ws:// only,
-;; no TLS. buildAsync connects, sends the upgrade with a random key and checks
-;; the server's Sec-WebSocket-Accept; a fiber then reads frames and calls the
-;; listener: onText and onBinary with each whole message (last true), onPing
-;; after the pong Java sends by itself, onClose after echoing the close.
-;; Frames sent are masked, as a client's must be. request(n) is accepted and
-;; not counted: messages are delivered as they come.
 
 (def WebSocket (snabb.host/interface* "java.net.http.WebSocket"))
 (snabb.impl/host-statics!* WebSocket {"NORMAL_CLOSURE" 1000})
@@ -757,11 +719,6 @@
 
 (defn- websocket-builder [] (new* WebSocketBuilder (volatile! {})))
 
-;; ---------------------------------------------------------------- sockets
-;; java.net.Socket and ServerSocket, and the java.nio channels and Selector
-;; over lib_net's descriptors. Options are kept, as getOption reads them;
-;; the descriptor runs with the system's defaults.
-
 (defhost SocketOption "sun.nio.ch.ExtendedSocketOption" [nm t]
   {}
   (name [_] nm)
@@ -894,8 +851,6 @@
   (close [_] (when-let [fd (:fd @st)] (snabb.impl/sock-close* fd)) (vswap! st assoc :fd nil :closed true) nil)
   (toString [this] (str "ServerSocket[addr=0.0.0.0/0.0.0.0,localport=" (.getLocalPort this) "]")))
 
-;; ---------------------------------------------------------------- channels and selectors
-
 (def SelectionKey (snabb.host/interface* "java.nio.channels.SelectionKey"))
 (snabb.impl/host-statics!* SelectionKey {"OP_READ" 1 "OP_WRITE" 4 "OP_CONNECT" 8 "OP_ACCEPT" 16})
 
@@ -928,8 +883,6 @@
   {:ifaces [java.io.Closeable]}
   (select [this] (.select this 0))
   (select [this ms]
-    ;; One thread: poll the keys every few milliseconds until one is
-    ;; ready or the time is up (0 waits).
     (let [deadline (when (pos? ms) (+ (System/currentTimeMillis) ms))]
       (loop [i 0]
         (let [n (.selectNow this)]
@@ -983,7 +936,6 @@
   (isOpen [_] (not (:closed @st)))
   (close [_] (when-let [fd (:fd @st)] (snabb.impl/sock-close* fd)) (vswap! st assoc :fd nil :closed true) nil))
 
-;; A Unix domain socket's address: its path (Java 16).
 (defhost UnixDomainSocketAddress "java.net.UnixDomainSocketAddress" [path]
   {:statics {"of" (fn [p] (new* UnixDomainSocketAddress (if (string? p) (java.nio.file.Paths/get p (into-array String [])) p)))}}
   (getPath [_] path)
@@ -1022,13 +974,11 @@
   (isOpen [_] (not (:closed @st)))
   (close [_] (when-let [fd (:fd @st)] (snabb.impl/sock-close* fd)) (vswap! st assoc :fd nil :closed true) nil))
 
-;; Streams over a channel: its socket's (blocking reads and writes).
 (def Channels (snabb.impl/host-class* "java.nio.channels.Channels" nil [] [] {}))
 (snabb.impl/host-statics!* Channels {"newInputStream" (fn [ch] (new* SocketInputStream (snabb.impl/field* ch 0)))
                                       "newOutputStream" (fn [ch] (new* SocketOutputStream (snabb.impl/field* ch 0)))})
 
 (def ServerSocketChannel (snabb.host/interface* "java.nio.channels.ServerSocketChannel"))
-;; open takes a protocol family too (UNIX for a Unix domain socket).
 (snabb.impl/host-statics!* ServerSocketChannel {"open" (fn ([] (new* ServerSocketChannelImpl (volatile! {:blocking true})))
                                                            ([_family] (new* ServerSocketChannelImpl (volatile! {:blocking true}))))})
 (def SocketChannel (snabb.host/interface* "java.nio.channels.SocketChannel"))
@@ -1036,10 +986,6 @@
                                                      ([x] (if (instance? StandardProtocolFamily x)
                                                             (new* SocketChannelImpl (volatile! {:blocking true}))
                                                             (doto (new* SocketChannelImpl (volatile! {:blocking true})) (.connect x)))))})
-
-;; ---------------------------------------------------------------- javax.net.ssl
-;; An SSLSocket's handshake is a TLS connection of its own (tls-handshake*),
-;; made after the plain connect that createSocket does.
 
 (defhost SSLSocket "sun.security.ssl.SSLSocketImpl" [sock host port]
   {:ifaces [java.io.Closeable]}
@@ -1058,7 +1004,6 @@
 (def SSLSocketFactoryClass (snabb.impl/host-class* "javax.net.ssl.SSLSocketFactory" nil [] [] {}))
 (snabb.impl/host-statics!* SSLSocketFactoryClass {"getDefault" (fn [] default-ssl-factory)})
 
-;; SecureRandom on the kernel's CSPRNG (random-bytes*).
 (defn- random-long []
   (reduce (fn [acc b] (bit-or (bit-shift-left acc 8) (bit-and b 0xff))) 0 (snabb.impl/random-bytes* 8)))
 
@@ -1081,10 +1026,6 @@
 (snabb.impl/host-statics!* SecureRandom {"getInstanceStrong" (fn [] (new* SecureRandom))
                                           "getInstance" (fn [& _] (new* SecureRandom))})
 
-;; TLS here verifies servers against the system's CA certificates (lib_net.zig).
-;; The trust and key manager types exist so code that builds an SSLContext
-;; from them loads and runs; key and trust stores themselves cannot be
-;; loaded, so code that reads one fails there, where it reads the store.
 (def TrustManager (snabb.host/interface* "javax.net.ssl.TrustManager"))
 (def X509TrustManager (snabb.host/interface* "javax.net.ssl.X509TrustManager"))
 (def KeyManager (snabb.host/interface* "javax.net.ssl.KeyManager"))
@@ -1113,7 +1054,6 @@
 (snabb.impl/host-statics!* TrustManagerFactory {"getInstance" (fn [a] (new* TrustManagerFactory a))
                                                  "getDefaultAlgorithm" (fn [] "PKIX")})
 
-;; An SSLContext keeps what init was given; HttpClient's sslContext takes it.
 (defhost SSLContext "javax.net.ssl.SSLContext" [protocol st]
   {}
   (getProtocol [_] protocol)
@@ -1122,7 +1062,6 @@
 
 (def ^:private default-ssl-context (new* SSLContext "Default" (volatile! {})))
 
-;; Kept as given; the TLS handshake chooses its own suites and versions.
 (defhost SSLParameters "javax.net.ssl.SSLParameters" [st]
   {:new (fn ([] (new* SSLParameters (volatile! {})))
           ([ciphers] (new* SSLParameters (volatile! {:ciphers ciphers})))

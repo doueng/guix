@@ -1,5 +1,3 @@
-;; clojure.tools.reader as bb exposes it: its public vars, read by the core
-;; reader with these vars bound to the core ones.
 (ns clojure.tools.reader
   (:refer-clojure :exclude [read read-string *data-readers* *default-data-reader-fn*]))
 

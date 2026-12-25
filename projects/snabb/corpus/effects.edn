@@ -1,8 +1,3 @@
-;; Layer (c), the effect interface (model/quint/effects.qnt): files, streams and
-;; processes as scripts use them (usage/usage.edn: babashka.fs and
-;; babashka.process by use, clojure.java.io, java.nio.file, ProcessBuilder).
-;; Each case runs in its own empty temporary directory, its working
-;; directory, so relative paths stay inside it. bb's outcome is the oracle.
 [{:id :effects-fs-path,
   :layer :effects,
   :tags #{:fs},

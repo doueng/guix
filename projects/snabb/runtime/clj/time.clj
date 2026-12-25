@@ -1,11 +1,6 @@
-;; java.time as scripts use it, written in Clojure: instants, durations,
-;; local dates and times, zones (offsets from the zone files, by musl in
-;; lib_time.zig), formatters and adjusters. Calendar arithmetic is the
-;; proleptic Gregorian of Howard Hinnant's civil-date algorithms.
 (ns snabb.time
   (:require [snabb.host :refer [defhost defenum new*]]))
 
-;; The interfaces of the date-times, for instance?.
 (def TemporalAccessor (snabb.host/interface* "java.time.temporal.TemporalAccessor"))
 (def Temporal (snabb.host/interface* "java.time.temporal.Temporal"))
 
@@ -16,8 +11,6 @@
 (defn- fld [x i] (snabb.impl/field* x i))
 
 (defn- dt-ex [msg] (throw (java.time.DateTimeException. msg)))
-
-;; ---------------------------------------------------------------- calendar
 
 (defn- days-from-civil [y m d]
   (let [y (if (<= m 2) (dec y) y)
@@ -75,8 +68,6 @@
   [ed]
   (inc (mod (+ ed 3) 7)))
 
-;; ---------------------------------------------------------------- enums
-
 (defenum DayOfWeek "java.time.DayOfWeek" ["MONDAY" "TUESDAY" "WEDNESDAY" "THURSDAY" "FRIDAY" "SATURDAY" "SUNDAY"]
   {:getValue (fn [this] (inc (.ordinal this)))
    :plus (fn [this n] (aget (DayOfWeek/values) (mod (+ (.ordinal this) n) 7)))
@@ -113,8 +104,6 @@
    :between (fn [this a b] (.until a b this))
    :isDateBased (fn [this] (>= (.ordinal this) 7))
    :isTimeBased (fn [this] (< (.ordinal this) 7))})
-
-;; ---------------------------------------------------------------- zones
 
 (defn- region-offset
   "[offset-seconds abbreviation] of zone id at epoch second sec, or nil."
@@ -184,7 +173,6 @@
         (or (first (region-offset id sec)) 0)))))
 
 (defn- system-zone []
-  ;; user.timezone wins when set, as Java reads it for the default zone.
   (let [p (System/getProperty "user.timezone")]
     (zone-of (if (seq p) p (snabb.impl/tz-default*)))))
 
@@ -198,8 +186,6 @@
                                         "ofHours" (fn [h] (zone-offset* (* 3600 h)))
                                         "ofHoursMinutes" (fn [h m] (zone-offset* (+ (* 3600 h) (* 60 m))))
                                         "ofTotalSeconds" (fn [s] (zone-offset* s))})
-
-;; ---------------------------------------------------------------- Duration
 
 (defn- duration* [sec nano]
   (let [sec (+ sec (Math/floorDiv (long nano) 1000000000))
@@ -304,8 +290,6 @@
   "parse" parse-duration
   "between" (fn [a b] (duration-of-nanos (- (epoch-nanos b) (epoch-nanos a))))})
 
-;; ---------------------------------------------------------------- Instant
-
 (defn- instant* [sec nano]
   (new* Instant (+ sec (Math/floorDiv (long nano) 1000000000)) (Math/floorMod (long nano) 1000000000)))
 
@@ -360,8 +344,6 @@
   "parse" (fn [s] (parse-iso-instant s))
   "from" (fn [t] (.toInstant t))})
 
-;; ---------------------------------------------------------------- LocalDate
-
 (defn- month-num [m] (if (number? m) m (.getValue m)))
 
 (defn- local-date* [y m d]
@@ -411,11 +393,7 @@
 
 (declare format-temporal adjust)
 
-
-;; ---------------------------------------------------------------- ChronoField
-
 (def ^:private chrono-fields
-  ;; [constant toString getter-on-a-temporal]
   [["NANO_OF_SECOND" "NanoOfSecond" #(.getNano %)]
    ["NANO_OF_DAY" "NanoOfDay" #(.toNanoOfDay (.toLocalTime %))]
    ["MICRO_OF_SECOND" "MicroOfSecond" #(quot (.getNano %) 1000)]
@@ -520,8 +498,6 @@
   (hashCode [_] (hash [y m d]))
   (toString [_] (date-str y m d)))
 
-;; ---------------------------------------------------------------- LocalTime
-
 (defn- local-time* [h mi s n]
   (when-not (<= 0 h 23) (dt-ex (str "Invalid value for HourOfDay (valid values 0 - 23): " h)))
   (when-not (<= 0 mi 59) (dt-ex (str "Invalid value for MinuteOfHour (valid values 0 - 59): " mi)))
@@ -579,8 +555,6 @@
   (equals [this o] (and (instance? LocalTime o) (= (nano-of-day this) (nano-of-day o))))
   (hashCode [this] (hash (nano-of-day this)))
   (toString [_] (time-str h mi s n)))
-
-;; ---------------------------------------------------------------- LocalDateTime
 
 (defn- ldt* [date time] (new* LocalDateTime date time))
 
@@ -666,8 +640,6 @@
   (equals [this o] (and (instance? LocalDateTime o) (= (ldt-epoch-nanos this) (ldt-epoch-nanos o))))
   (hashCode [this] (hash (ldt-epoch-nanos this)))
   (toString [_] (str date "T" time)))
-
-;; ---------------------------------------------------------------- ZonedDateTime
 
 (defn- zdt* [ldt offset zone] (new* ZonedDateTime ldt offset zone))
 
@@ -770,10 +742,6 @@
   (hashCode [_] (hash [ldt off (str zone)]))
   (toString [_] (str ldt (offset-str off) (when-not (instance? ZoneOffset zone) (str "[" zone "]")))))
 
-;; ---------------------------------------------------------------- OffsetDateTime
-
-;; A ZonedDateTime whose zone is its offset, under its own class: reads go
-;; to it, and what returns a date-time returns an OffsetDateTime again.
 (declare OffsetDateTime)
 
 (defn- odt* [z] (new* OffsetDateTime (if (instance? ZoneOffset (fld z 2)) z (zdt* (fld z 0) (fld z 1) (zone-offset* (fld z 1))))))
@@ -790,14 +758,9 @@
         (instance? LocalTime t) (nano-of-day t)
         :else (dt-ex (str "Unable to obtain Instant from TemporalAccessor: " t))))
 
-;; ---------------------------------------------------------------- parsing
-
 (defn- parse-ex [s idx]
   (throw (java.time.format.DateTimeParseException. (str "Text '" s "' could not be parsed at index " idx))))
 
-;; ISO text as steps, matched in order as Java's parser does, so a parse
-;; error names the index where the failing field starts. [:g re] captures,
-;; [:l re] is a literal, and [:opt steps] backs off when its steps fail.
 (def ^:private date-steps [[:g "[+-]?\\d{4,9}"] [:l "-"] [:g "\\d{2}"] [:l "-"] [:g "\\d{2}"]])
 (def ^:private time-steps [[:g "\\d{2}"] [:l ":"] [:g "\\d{2}"]
                            [:opt [[:l ":"] [:g "\\d{2}"] [:opt [[:l "[.,]"] [:g "\\d{0,9}"]]]]]])
@@ -863,8 +826,6 @@
         days (days-from-civil (parse-long (clojure.string/replace y "+" "")) (parse-long m) (parse-long d))]
     (instant* (- (+ (* days 86400) (* 3600 (parse-long h)) (* 60 (parse-long mi)) (if sec (parse-long sec) 0)) (parse-offset off))
               (frac-nanos f))))
-
-;; ---------------------------------------------------------------- formatters
 
 (defn- pattern-tokens
   "DateTimeFormatter pattern p as [:field letter count] and [:lit text]."
@@ -1081,8 +1042,6 @@
 
 (defn- format-temporal [f t] (.format f t))
 
-;; ---------------------------------------------------------------- adjusters
-
 (defhost TemporalAdjuster "java.time.temporal.TemporalAdjuster" [f]
   {}
   (adjustInto [_ t] (.with t (new* TemporalAdjuster f))))
@@ -1118,8 +1077,6 @@
              "ofDateAdjuster" (fn [f] (adjuster #(call-op f %)))}})
 
 (defn- call-op [f x] (if (fn? f) (f x) (.apply f x)))
-
-;; ---------------------------------------------------------------- statics
 
 (defn- now-zdt ([] (now-zdt (system-zone))) ([zone] (zdt-of-instant (Instant/now) (if (instance? ZoneId zone) zone (if (instance? ZoneOffset zone) zone (system-zone))))))
 
@@ -1174,8 +1131,6 @@
   "ofLocal" (fn [ldt z _pref] (zdt-of-local ldt z))
   "parse" (fn ([s] (parse-zdt (str s))) ([s f] (parse-by (str s) f :zdt)))
   "from" (fn [t] t)})
-
-;; ---------------------------------------------------------------- OffsetDateTime, after the statics it parses with
 
 (defmacro ^:private odt-methods
   "Methods that hand the call to the ZonedDateTime, wrapping what it returns."

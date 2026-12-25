@@ -1,24 +1,4 @@
 #!/usr/bin/env bash
-# snabb's checks. Each step is a gate of the roadmap (docs/index.html):
-#   1. the Quint models (typecheck, tests, a seeded run, TLC with state counts)
-#   2. the core model computes bb's answer for every generated program
-#   3. the differential harness: bb against its golden outcomes, then every
-#      built runtime against them, held to corpus/gates.edn
-#   4. snabb-sim (zig build -Dsim=true): a simulated run depends on its seed
-#      alone (test/runtime/sim.clj)
-#   5. the microbenchmarks (bench/main.zig): no case allocates past its
-#      max (zig build check-allocations: counts, not times)
-# FAST=1 skips TLC and the collector stress runs.
-# --fast (Tier 1): implies FAST=1, Debug build + zig build test + core model +
-#   cached differential harness (skips TLC, ReleaseSafe, check-allocations,
-#   Tern guix_link, and GC stress).
-# --fresh / FRESH=1: bypass tool, cdeps, and oracle caches.
-# Timings are not gated here: a machine loaded by other work fails them
-# (T436). ./check.sh --perf runs them alone, by hand, on a quiet machine:
-#   snabb bench check   the benchmark budgets of bench/budgets.edn
-#   zig build perf      no microbenchmark regresses against
-#                       bench/baseline.json, and a frame loop with 20k maps
-#                       live keeps the collector's pause budget
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -38,7 +18,6 @@ for arg in "$@"; do
 done
 export FRESH
 
-# Link deps/virke from sibling checkouts (also from .jj-workspaces/*).
 if [ ! -e deps/virke ]; then
   for d in ../virke ../../../virke "$HOME/projects/virke"; do
     if [ -d "$d" ]; then mkdir -p deps && ln -sfn "$(cd "$d" && pwd)" deps/virke; break; fi
@@ -46,17 +25,12 @@ if [ ! -e deps/virke ]; then
 fi
 
 echo '== snabb only (snabb-only: no Python, no bb)'
-# snabb-only comes from ~/guix (desktop/bin); elsewhere this step is skipped.
 if command -v snabb-only >/dev/null; then snabb-only; else echo 'SKIPPED: no snabb-only on PATH'; fi
 
-# This machine's additions (src/snabb/local.clj): local corpus layers,
-# workloads, and an env.sh that may set SNABB_ORACLE.
 SNABB_LOCAL=${SNABB_LOCAL:-${XDG_CONFIG_HOME:-$HOME/.config}/snabb}
 if [ -f "$SNABB_LOCAL/env.sh" ]; then . "$SNABB_LOCAL/env.sh"; fi
 export SNABB_LOCAL
 
-# The oracle is Babashka: bb's answers are the golden ones. Where bb on PATH
-# is snabb itself, SNABB_ORACLE must name a real Babashka.
 oracle=${SNABB_ORACLE:-bb}
 if "$oracle" -e "(System/exit (if (or (find-ns 'snabb.impl) (find-ns 'fastbb.impl)) 0 1))"; then
   echo "the oracle ($oracle) is snabb: set SNABB_ORACLE to a real Babashka"; exit 1
@@ -101,9 +75,8 @@ resolve_zig() {
 resolve_zig "$PWD/zig.scm"
 zig() { "$ZIG_BIN" "$@"; }
 
-# Prebuilt C-deps (libsnabbc.a for sqlite3.c), cached by (arch, mode, sqlite3.c, zig, flags).
 ensure_cdeps() {
-  local mode="$1" # debug | release
+  local mode="$1"
   local sqlite_dir="${SNABB_SQLITE:-$HOME/.cache/snabb/src/sqlite-autoconf-3530400}"
   if [ ! -f "$sqlite_dir/sqlite3.c" ] || ! grep -q 'b\.option.*"cdeps"' build.zig; then
     return 0
@@ -147,9 +120,6 @@ if [ "$PERF_MODE" = 1 ]; then
   if [ -n "$CDEPS_REL" ]; then CDEPS_REL_ARG=("-Dcdeps=$CDEPS_REL"); fi
   echo '== benchmark budgets'
   snabb bench check
-  # Instructions and allocations per op against the baseline, on a P-core
-  # (~2 s), and gc/frame-pause's budget: CPU p90 under 1 ms, none over 4 ms.
-  # A deliberate change: zig build bench -- --save-baseline.
   echo '== zig build perf (microbenchmarks vs bench/baseline.json)'
   zig build perf "${CDEPS_REL_ARG[@]}"
   echo 'check.sh --perf: all perf gates hold'
@@ -159,8 +129,6 @@ fi
 echo '== zig build test (runtime invariants; virke-guard: no reach into another project)'
 zig build test "${CDEPS_DBG_ARG[@]}"
 
-# No other gate compiles or runs the -Dsim=true code. Debug, so its asserts
-# are on.
 echo '== build/snabb-sim (-Dsim=true): seeded clock and randomness, no real syscalls'
 zig build -Dsim=true -p build "${CDEPS_DBG_ARG[@]}"
 timeout -k 5 120 build/snabb-sim test/runtime/sim.clj
@@ -207,8 +175,6 @@ CDEPS_REL=$(ensure_cdeps release)
 CDEPS_REL_ARG=()
 if [ -n "$CDEPS_REL" ]; then CDEPS_REL_ARG=("-Dcdeps=$CDEPS_REL"); fi
 
-# Tern embeds snabb: its Guix build (Tern's test/guix_link.sh) against this
-# checkout, so a snabb change that breaks Tern's link fails here (T372, T400).
 TERN_DIR=${TERN_DIR:-../tern}
 echo "== Tern links against this snabb (TERN_DIR=$TERN_DIR)"
 if [ -x "$TERN_DIR/test/guix_link.sh" ]; then "$TERN_DIR/test/guix_link.sh" "$PWD"

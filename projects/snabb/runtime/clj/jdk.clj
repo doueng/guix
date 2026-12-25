@@ -1,6 +1,3 @@
-;; The mutable JDK classes scripts make: java.util collections and the
-;; java.io byte streams, as host classes (host.clj) over a volatile holding
-;; a Clojure value. Collections print as that value, as bb prints them.
 (ns snabb.jdk
   (:require [snabb.host :refer [defhost defenum new*]]))
 
@@ -27,11 +24,8 @@
 
 (defn- vec-insert [v i x] (into (conj (subvec v 0 i) x) (subvec v i)))
 
-;; ---------------------------------------------------------------- Iterator
-
 (defhost Iterator "java.util.Iterator" [s pos remove-fn]
   {}
-  ;; pos: [elements returned, elements removed, the last one or ::none]
   (hasNext [_] (some? (seq @s)))
   (next [_] (if-let [xs (seq @s)]
               (do (vreset! s (rest xs)) (vswap! pos (fn [[n r _]] [(inc n) r (first xs)])) (first xs))
@@ -48,8 +42,6 @@
   in the collection, makes Iterator.remove work."
   ([xs] (iterator* xs nil))
   ([xs remove-fn] (new* Iterator (volatile! (seq xs)) (volatile! [0 0 ::none]) remove-fn)))
-
-;; ---------------------------------------------------------------- lists
 
 (defmacro ^:private deflist
   "A list class over a volatile vector. as is how it prints: :vector,
@@ -135,10 +127,6 @@
   (removeFirst [_] (if (seq @a) (let [x (first @a)] (vswap! a subvec 1) x) (throw (java.util.NoSuchElementException.))))
   (removeLast [_] (if (seq @a) (let [x (peek @a)] (vswap! a pop) x) (throw (java.util.NoSuchElementException.)))))
 
-;; ---------------------------------------------------------------- maps
-;; State: {:m map, :ks key order or nil}. LinkedHashMap and TreeMap keep
-;; an order; HashMap iterates in the Clojure map's order.
-
 (defn- map-keys [{:keys [m ks]}] (or ks (keys m)))
 
 (defn- map-entries [st] (map (fn [k] (clojure.lang.MapEntry/create k (get (:m st) k))) (map-keys st)))
@@ -203,12 +191,9 @@
 
 (defmap HashMap "java.util.HashMap" false)
 (defmap ConcurrentHashMap "java.util.concurrent.ConcurrentHashMap" false)
-;; Its keys are held strongly: no collector here sees a weak reference.
 (defmap WeakHashMap "java.util.WeakHashMap" false)
 
 (def ^:private Comparator (snabb.host/interface* "java.util.Comparator"))
-
-;; ---------------------------------------------------------------- sets
 
 (defmacro ^:private defset [vname cname ordered?]
   `(defhost ~vname ~cname [~'st]
@@ -238,8 +223,6 @@
 (defset HashSet "java.util.HashSet" false)
 (defset LinkedHashSet "java.util.LinkedHashSet" true)
 
-;; ---------------------------------------------------------------- byte streams
-
 (defn- signed-byte [n] (let [b (bit-and (long n) 0xff)] (if (> b 127) (- b 256) b)))
 
 (defhost InputStream "java.io.InputStream" [] {:ifaces [java.io.Closeable]})
@@ -250,8 +233,6 @@
 
 (declare byte-range)
 
-;; Its bytes are a byte[] that doubles as it fills, as Java's: a 30 MB
-;; snapshot written whole costs 30 MB and a copy, not a vector of boxes.
 (defn- baos-room [st len]
   (let [{:keys [a n]} @st
         need (+ n len)]
@@ -329,7 +310,6 @@
 (definput ByteArrayInputStream "java.io.ByteArrayInputStream" [bs pos mark]
   {:super InputStream
    :ifaces [java.io.Closeable]
-   ;; Its bytes are a byte[], as Java's buf: a 30 MB stream is 30 MB.
    :new (fn ([arr] (new* ByteArrayInputStream (byte-range arr 0 (alength arr)) (volatile! 0) (volatile! 0)))
           ([arr off len] (let [end (min (alength arr) (+ off len))]
                            (new* ByteArrayInputStream (byte-range arr 0 end) (volatile! off) (volatile! off)))))}
@@ -338,7 +318,6 @@
   (mark [_ _limit] (vreset! mark @pos) nil)
   (reset [_] (vreset! pos @mark) nil))
 
-;; A pipe: the output stream's buffer, which the input stream reads.
 (defhost PipedOutputStream "java.io.PipedOutputStream" [buf]
   {:super OutputStream
    :ifaces [java.io.Closeable]
@@ -358,13 +337,6 @@
   (if-let [b @src] @b [])
   (connect [_ out] (vreset! src (snabb.impl/field* out 0)) nil))
 
-;; Files: a regular file's input stream holds its bytes from when it
-;; opened (up to whole-file-max; a larger one reads through its
-;; descriptor), and its output stream writes through, as Java's unbuffered one
-;; does. Anything else, a pipe, a FIFO, a device or /proc/self/fd/N, is
-;; opened once and read or written through that descriptor, as Java does
-;; every file: a stream that never ends reads in part, and the stream
-;; outlives the name it was opened by.
 (defn- path-of-file [f] (if (string? f) f (.getPath f)))
 
 (def ^:private whole-file-max
@@ -378,8 +350,6 @@
   (let [[kind size] (snabb.impl/file-stat* abs true)]
     (or (= :other kind) (and (= :file kind) (> size whole-file-max)))))
 
-;; An fd field: the descriptor, -2 once readAllBytes has read it to its end
-;; (and the pump closed it), -1 once closed.
 (defn- fd-read-into [fd arr off len]
   (cond (zero? len) 0
         (= -2 @fd) -1
@@ -438,8 +408,6 @@
       :new (fn [f#] (new-file-input f#))}
      ~@(for [[nm args body] (input-methods 'bs)]
          (if (= 'close nm)
-           ;; A closed file's reads throw, as Java's do: fd -1 sends them
-           ;; to the descriptor reads, which say Stream Closed.
            `(~nm ~args (fd-close ~'fd))
            `(~nm ~args (if @~'fd ~(fd-input-bodies [nm (count args)]) ~body))))))
 
@@ -483,7 +451,6 @@
       (do (snabb.impl/file-write-bytes* p (byte-array 0) (boolean append))
           (new* FileOutputStream p (volatile! nil))))))
 
-;; Buffered and filter streams pass through to the stream they wrap.
 (defmacro ^:private defwrap-in [vname cname]
   `(defhost ~vname ~cname [~'in]
      {:super InputStream
@@ -560,8 +527,6 @@
      (~'flush [~'_] (.flush ~'out) nil)
      (~'close [~'_] (.close ~'out) nil)))
 
-;; Writers over a byte stream and over another writer. Both pass every write
-;; through at once: flush and close reach what they wrap.
 (defn- chars-of [x off len]
   (if (string? x) (subs x off (+ off len)) (String. ^chars x (int off) (int len))))
 
@@ -594,8 +559,6 @@
 (defwrap-out BufferedOutputStream "java.io.BufferedOutputStream")
 (defwrap-out DataOutputStream "java.io.DataOutputStream")
 
-;; java.util.zip: the whole compressed stream is read when the stream
-;; opens and inflated at once; output collects and is framed on finish.
 (definput GZIPInputStream "java.util.zip.GZIPInputStream" [bs pos]
   {:super InputStream
    :ifaces [java.io.Closeable]
@@ -603,15 +566,10 @@
           ([in _size] (new* GZIPInputStream (vec (snabb.impl/zip-inflate* (.readAllBytes in) :gzip)) (volatile! 0))))}
   bs)
 
-;; An Inflater only says which framing to expect: zlib, or raw deflate
-;; when nowrap.
 (defhost Inflater "java.util.zip.Inflater" [nowrap]
   {:new (fn ([] (new* Inflater false)) ([nowrap] (new* Inflater (boolean nowrap))))}
   (end [_] nil))
 
-;; Unlike GZIPInputStream, which reads its header when it opens, this reads
-;; and inflates its stream at the first read, so bad data throws there, as
-;; Java's does (babashka.http-client tries zlib, then raw deflate).
 (definput InflaterInputStream "java.util.zip.InflaterInputStream" [src pos]
   {:super InputStream
    :ifaces [java.io.Closeable]
@@ -638,7 +596,6 @@
 (defzip-out GZIPOutputStream "java.util.zip.GZIPOutputStream" :gzip)
 (defzip-out DeflaterOutputStream "java.util.zip.DeflaterOutputStream" :zlib)
 
-;; java.util.zip.CRC32 (PNG chunks): the value goes on from update to update.
 (defhost CRC32 "java.util.zip.CRC32" [v]
   {:new (fn [] (new* CRC32 (volatile! 0)))}
   (update [_ b]
@@ -650,7 +607,6 @@
   (getValue [_] @v)
   (reset [_] (vreset! v 0) nil))
 
-;; Pushback over any InputStream: unread bytes come back first.
 (defhost PushbackInputStream "java.io.PushbackInputStream" [in back size]
   {:super InputStream
    :ifaces [java.io.Closeable]
@@ -683,7 +639,6 @@
   (markSupported [_] false)
   (close [_] (.close in)))
 
-;; Streams read one after another, each closed when it runs out, as Java's.
 (defhost SequenceInputStream "java.io.SequenceInputStream" [ins]
   {:super InputStream
    :ifaces [java.io.Closeable]
@@ -712,11 +667,6 @@
   (available [_] (if-let [in (first @ins)] (.available in) 0))
   (close [_] (run! #(.close %) @ins) (vreset! ins ()) nil))
 
-;; ---------------------------------------------------------------- threads
-;; snabb runs one thread (docs/index.html#threads): a Thread runs its body when
-;; started, an executor when a task is submitted, so join and get find the
-;; work done. Code that waits on a thread that never finishes cannot run.
-
 (defn- run-task
   "Run a Runnable, Callable or fn; its value."
   [t]
@@ -736,10 +686,8 @@
 
 (def ^:private main-thread (delay (new* Thread (volatile! {:name "main" :id 1 :state :runnable :daemon false :interrupted false}))))
 
-;; Each started Thread by the id of the fiber running it (lib_fiber.zig).
 (def ^:private by-fiber (volatile! {}))
 
-;; The main fiber's id (slot 0, generation 1: lib_fiber.zig's init).
 (def ^:private main-fiber (snabb.impl/fiber-current*))
 
 (declare adopt)
@@ -791,7 +739,6 @@
              "MIN_PRIORITY" 1
              "NORM_PRIORITY" 5
              "MAX_PRIORITY" 10}}
-  ;; A fiber of its own, without the starter's bindings, as in bb.
   (start [this]
     (when-not (= :new (:state @st)) (throw (IllegalStateException. "Thread already started")))
     (vswap! st assoc :state :runnable)
@@ -813,7 +760,6 @@
   (setName [_ n] (vswap! st assoc :name n) nil)
   (isDaemon [_] (:daemon @st))
   (setDaemon [_ b] (vswap! st assoc :daemon b) nil)
-  ;; A started thread's flag is its fiber's, which its waits see.
   (interrupt [this]
     (if-let [id (if (identical? this @main-thread) main-fiber (:fiber @st))]
       (snabb.impl/fiber-interrupt* id)
@@ -834,16 +780,10 @@
   (getContextClassLoader [_] nil)
   (toString [_] (str "Thread[#" (:id @st) "," (:name @st) ",5,main]")))
 
-;; ---------------------------------------------------------------- futures
-
 (def ^:private Future (snabb.impl/host-class* "java.util.concurrent.Future" nil [] [] {}))
 
 (declare time-unit-ms)
 
-;; Waits go through await!, which parks this fiber (lib_fiber.zig) until
-;; ready? holds or ms pass; whatever can make it hold calls wake!. It throws
-;; InterruptedException at Thread.interrupt, as Java's blocking calls do;
-;; await-u! does not, as a lock's lock and CompletableFuture's join.
 (defn- await-wait
   [obj ready? ms interruptible]
   (let [deadline (when ms (+ (System/currentTimeMillis) (long ms)))]
@@ -860,8 +800,6 @@
 
 (defn- task-done? [st] (not (contains? @st :task)))
 
-;; A task's state: {:task f} until it ends, then {:value v}, {:error e} or
-;; {:cancelled true}; a cancel while it runs keeps the cancel.
 (defn- run-task! [st]
   (when-let [t (:task @st)]
     (when-not (:running @st)
@@ -909,12 +847,6 @@
 (def Executor (snabb.host/interface* "java.util.concurrent.Executor"))
 (def ExecutorServiceIface (snabb.host/interface* "java.util.concurrent.ExecutorService"))
 
-;; A pool without :max runs each task in a fiber of its own. One with :max
-;; (newFixedThreadPool, newSingleThreadExecutor) queues its tasks and runs at
-;; most :max at once, in submission order, as Java's workers take them from
-;; their queue (a vector: snabb's PersistentQueue/EMPTY is the empty list):
-;; a fixed pool of 4 given 2000 tasks runs 4 children at a time,
-;; not 2000 fibers, and a single thread runs its tasks one after another.
 (defn- pool-take! [st]
   (let [q (:queue @st)]
     (when (seq q)
@@ -1080,8 +1012,6 @@
   (handle [_ f] (cf-then st (fn [v e] (call-fn f v e))))
   (whenComplete [_ f] (cf-then st (fn [v e] (call-fn f v e) (if e (throw e) v)))))
 
-;; ---------------------------------------------------------------- synchronizers
-
 (defn- time-unit-ms [unit n]
   (case (str unit)
     "NANOSECONDS" (quot n 1000000)
@@ -1129,7 +1059,6 @@
 
 (declare Condition)
 
-;; {:owner fiber :holds n}; free when :owner is nil.
 (defn- lock-take! [st]
   (let [me (snabb.impl/fiber-current*) {:keys [owner]} @st]
     (when (or (nil? owner) (= owner me))
@@ -1154,8 +1083,6 @@
   (getHoldCount [_] (if (= (:owner @st) (snabb.impl/fiber-current*)) (:holds @st) 0))
   (newCondition [_] (new* Condition st (volatile! 0))))
 
-;; await gives up the lock, parks until a signal comes after it began (or
-;; spuriously, as Java allows), then takes the lock back, an interrupt too.
 (defn- cond-await! [lock gen ms interruptible]
   (let [holds (:holds @lock) g @gen]
     (vswap! lock assoc :holds 1)
@@ -1175,7 +1102,6 @@
   (signal [_] (vswap! gen inc) (wake! gen) nil)
   (signalAll [_] (vswap! gen inc) (wake! gen) nil))
 
-;; park consumes the permit unpark gave, as Java's does.
 (def ^:private permits (volatile! #{}))
 
 (defn- park! [ms]
@@ -1189,7 +1115,6 @@
              "parkUntil" (fn [& args] (park! (max 1 (- (long (last args)) (System/currentTimeMillis)))))
              "unpark" (fn [t] (when t (vswap! permits conj t) (wake! t)) nil)}})
 
-;; One value per fiber.
 (defhost ThreadLocal "java.lang.ThreadLocal" [vs init]
   {:new (fn [] (new* ThreadLocal (volatile! {}) nil))
    :statics {"withInitial" (fn [f] (new* ThreadLocal (volatile! {}) f))}}
@@ -1212,9 +1137,6 @@
   (nextDouble [_ lo hi] (+ lo (rand (- hi lo))))
   (nextBoolean [_] (< (rand) 0.5)))
 
-;; java.util.Random as Java's: the 48-bit linear congruential generator, so a
-;; seeded Random gives the same sequence as on the JVM (tests that seed one
-;; expect Java's numbers).
 (def ^:private rnd-mult 0x5DEECE66D)
 (def ^:private rnd-mask (dec (bit-shift-left 1 48)))
 
@@ -1278,10 +1200,6 @@
           (recur (+ i 4)))))
     nil))
 
-;; java.math.BigInteger past snabb's BigInt (127 bits), as BigInteger(signum,
-;; byte[]) makes them from a digest: a magnitude of bytes, big-endian, and a
-;; sign. Printing and toString(radix), format's %x %d %s, testBit, bitLength,
-;; signum, toByteArray, equals; no arithmetic (no use needs it).
 (defn- mag-trim [mag] (vec (drop-while zero? mag)))
 
 (defn- mag-divmod
@@ -1302,15 +1220,12 @@
         (let [[q r] (mag-divmod m radix)]
           (recur q (cons (nth "0123456789abcdefghijklmnopqrstuvwxyz" r) ds)))))))
 
-;; Its own class name: the built-in java.math.BigInteger is snabb's BigInt.
 (defhost WideBigInteger "java.math.BigInteger$Wide" [sign mag]
   {:pr (fn [this w] (.write w (.toString this)))}
   (toString [this] (.toString this 10))
   (toString [_ radix] (str (when (neg? sign) "-") (mag-string mag radix)))
   (signum [_] sign)
   (bitLength [_]
-    ;; of the magnitude; a negative's is one less at a power of two, which
-    ;; a digest never is.
     (if (empty? mag) 0 (+ (* 8 (dec (count mag))) (loop [b (mag 0) n 0] (if (zero? b) n (recur (bit-shift-right b 1) (inc n)))))))
   (testBit [_ n]
     (let [i (- (count mag) 1 (quot n 8))]
@@ -1329,8 +1244,6 @@
       (let [v (reduce (fn [v b] (+' (*' v 256) b)) 0 mag)]
         (biginteger (if (neg? signum) (-' v) v)))
       (new* WideBigInteger signum mag))))
-
-;; ---------------------------------------------------------------- atomics
 
 (defmacro ^:private defatomic [vname cname wrap]
   `(defhost ~vname ~cname [~'v]
@@ -1366,12 +1279,8 @@
 (defatomic AtomicLong "java.util.concurrent.atomic.AtomicLong" unchecked-long)
 (defatomic AtomicReference "java.util.concurrent.atomic.AtomicReference" nil)
 
-;; ---------------------------------------------------------------- queues
-
 (defn- pop-head! [a] (let [x (first @a)] (vswap! a subvec 1) x))
 
-;; A blocking queue holds at most cap: put waits while it is full, as
-;; offer with a timeout does, and a take or poll wakes the waiters.
 (defn- queue-cap [n]
   (if (pos? n) (long n) (throw (IllegalArgumentException.))))
 
@@ -1405,11 +1314,6 @@
 (defqueue ArrayBlockingQueue "java.util.concurrent.ArrayBlockingQueue")
 (defqueue SynchronousQueue "java.util.concurrent.SynchronousQueue")
 
-;; ---------------------------------------------------------------- Collections
-;; The empty, singleton and unmodifiable ones are Clojure's persistent
-;; values, which refuse a change as Java's do; the synchronized ones are the
-;; collection itself, with one thread running at a time.
-
 (defn- cmp-of [c] (if c #(call-fn c %1 %2) compare))
 
 (defn- refill! [l xs] (.clear l) (doseq [x xs] (.add l x)) nil)
@@ -1435,7 +1339,6 @@
   "sort" (fn ([l] (refill! l (sort (vec l)))) ([l c] (refill! l (sort (cmp-of c) (vec l)))))
   "reverse" (fn [l] (refill! l (reverse (vec l))))
   "shuffle" (fn ([l] (refill! l (shuffle (vec l))))
-               ;; With a Random, Java's swaps, so a seed gives Java's order.
                ([l rnd] (refill! l (reduce (fn [v i] (let [j (.nextInt rnd i) x (v (dec i))]
                                                          (assoc v (dec i) (v j) j x)))
                                            (vec l) (range (count l) 1 -1)))))
@@ -1446,11 +1349,6 @@
   "addAll" (fn [c & xs] (let [xs (if (and (= 1 (count xs)) (some-> (first xs) class .isArray)) (seq (first xs)) xs)]
                           (boolean (reduce (fn [ch x] (or (.add c x) ch)) false xs))))
   "reverseOrder" (fn ([] (fn [a b] (compare b a))) ([c] (let [f (cmp-of c)] (fn [a b] (f b a)))))})
-
-;; ------------------------------------------------- clojure.lang statics
-;; Static methods of Clojure's runtime classes and java.lang.reflect that
-;; scripts call. Numbers' are the core fns they back; RT/iter and the like
-;; stay natives (interop.zig).
 
 (defn- dup-check [xs kf]
   (reduce (fn [seen x] (let [k (kf x)] (if (contains? seen k) (throw (IllegalArgumentException. (str "Duplicate key: " (pr-str k)))) (conj seen k)))) #{} xs))
@@ -1498,8 +1396,6 @@
                                 (throw (ClassNotFoundException. n))))})
 (statics-class "java.lang.reflect.Array" {"getLength" alength "get" aget "set" aset})
 
-;; ---------------------------------------------------------------- Locale
-
 (def ^:private language-names {"en" "English" "sv" "Swedish" "de" "German" "fr" "French" "es" "Spanish"})
 (def ^:private country-names {"US" "United States" "GB" "United Kingdom" "SE" "Sweden" "DE" "Germany" "FR" "France"})
 
@@ -1534,9 +1430,6 @@
   "forLanguageTag" locale-of-tag
   "of" (fn ([l] (Locale. l)) ([l c] (Locale. l c)))})
 
-;; ---------------------------------------------------------------- charsets
-;; The three charsets the String constructor and getBytes know (lib_str.zig).
-
 (def ^:private charset-names
   {"UTF-8" "UTF-8" "UTF8" "UTF-8"
    "ISO-8859-1" "ISO-8859-1" "ISO8859_1" "ISO-8859-1" "ISO8859-1" "ISO-8859-1" "ISO_8859_1" "ISO-8859-1"
@@ -1544,10 +1437,6 @@
    "US-ASCII" "US-ASCII" "ASCII" "US-ASCII" "US_ASCII" "US-ASCII"
    "UTF-16" "UTF-16" "UTF16" "UTF-16" "UTF-16BE" "UTF-16BE" "UTF-16LE" "UTF-16LE"})
 
-;; A CharsetDecoder decodes a ByteBuffer whole, as decode(ByteBuffer) does:
-;; with the default REPORT action, bytes the charset cannot decode throw
-;; MalformedInputException (a CharacterCodingException); with REPLACE they
-;; become U+FFFD. The result is the text's CharBuffer.
 (defhost CodingErrorAction "java.nio.charset.CodingErrorAction" [nm]
   {}
   (toString [_] nm))
@@ -1619,9 +1508,6 @@
   "ISO_8859_1" (charsets "ISO-8859-1")
   "US_ASCII" (charsets "US-ASCII")})
 
-;; ---------------------------------------------------------------- URL coding
-;; application/x-www-form-urlencoded, as java.net.URLEncoder and URLDecoder.
-
 (defn- url-encode
   ([s] (url-encode s "UTF-8"))
   ([s cs]
@@ -1664,8 +1550,6 @@
 (snabb.impl/host-statics!* URLEncoder {"encode" url-encode})
 (snabb.impl/host-statics!* URLDecoder {"decode" url-decode})
 
-;; ---------------------------------------------------------------- Base64
-
 (defhost Base64Encoder "java.util.Base64$Encoder" [url pad]
   {}
   (encodeToString [_ bs] (snabb.impl/base64-encode* bs url pad))
@@ -1687,8 +1571,6 @@
   "getUrlDecoder" (fn [] (new* Base64Decoder true false))
   "getMimeDecoder" (fn [] (new* Base64Decoder false true))})
 
-;; ---------------------------------------------------------------- Arrays
-
 (defn- array-kind [a] (subs (.getName (class a)) 1 2))
 
 (defn- array-of [a xs]
@@ -1702,7 +1584,6 @@
     (when (or (neg? from) (> from n)) (throw (ArrayIndexOutOfBoundsException. (str "Array index out of range: " from))))
     (when (> from to) (throw (IllegalArgumentException. (str from " > " to))))
     (if (#{"B" "I" "J" "D" "F" "C" "S" "Z"} (array-kind a))
-      ;; A primitive array: a zeroed one of the new length, and one copy.
       (let [r (array-of a (- to from))]
         (System/arraycopy a from r 0 (- (min to n) from))
         r)
@@ -1742,8 +1623,6 @@
              ([a c] (let [s (sort c (seq a))] (dorun (map-indexed (fn [i x] (aset a i x)) s)) nil)))
   "stream" (fn [a] (seq a))})
 
-;; ---------------------------------------------------------------- HexFormat
-
 (defhost HexFormat "java.util.HexFormat" [upper]
   {}
   (formatHex [_ bs] (apply str (map (fn [b] (let [s (format "%02x" (bit-and b 0xff))] (if upper (clojure.string/upper-case s) s))) bs)))
@@ -1759,10 +1638,6 @@
  HexFormat
  {"of" (fn [] (new* HexFormat false))
   "fromHexDigits" (fn [s] (Long/parseLong (str s) 16))})
-
-;; ---------------------------------------------------------------- reflection
-;; java.lang.reflect as far as scripts look: a class's methods are Object's,
-;; and String's constructors are the JDK's, by parameter count only.
 
 (def Executable (snabb.host/interface* "java.lang.reflect.Executable"))
 (def Member (snabb.host/interface* "java.lang.reflect.Member"))
@@ -1790,10 +1665,6 @@
 
 (defn- class-constructors [c]
   (to-array (map #(new* Constructor c %) (if (= c String) [1 4 2 2 3 1 1 3 1 1 0 4 2 4 3] [0]))))
-
-;; ---------------------------------------------------------------- built-in classes
-;; Methods of snabb's built-in classes that are simplest in Clojure, found
-;; by interop after its own (interop.zig, builtinMethod).
 
 (snabb.impl/builtin-methods!*
  {clojure.lang.MultiFn
@@ -1824,10 +1695,7 @@
    "values" (fn [m] (vec (vals m)))
    "getOrDefault" (fn [m k d] (get m k d))}})
 
-;; clojure.lang.RT/iter (interop.zig resolves RT/x to snabb.impl/rt-x).
 (intern 'snabb.impl 'rt-iter (fn [c] (iterator* (if (nil? c) () c))))
-
-;; ---------------------------------------------------------------- Optional
 
 (defhost Optional "java.util.Optional" [v]
   {}
@@ -1849,10 +1717,6 @@
  {"of" (fn [v] (when (nil? v) (throw (NullPointerException.))) (new* Optional v))
   "ofNullable" (fn [v] (new* Optional v))
   "empty" (fn [] (new* Optional nil))})
-
-;; ---------------------------------------------------------------- streams
-;; java.util.stream over a lazy seq: lazy until a terminal operation, like
-;; Java's, and run once.
 
 (def Stream (snabb.host/interface* "java.util.stream.Stream"))
 (def IntStream (snabb.host/interface* "java.util.stream.IntStream"))
@@ -1959,11 +1823,6 @@
 (intern 'clojure.core 'stream-seq!
         (fn stream-seq! [stream] (snabb.impl/field* stream 0)))
 
-;; ---------------------------------------------------------------- System
-;; System/x resolves to snabb.impl/system-x (interop.zig): properties set
-;; here shadow the native ones, and System/out, err and in are streams over
-;; the root *out*, *err* and *in*.
-
 (let [native-get snabb.impl/system-getProperty
       props (atom {})
       get-prop (fn ([k] (if (contains? @props k) (@props k) (native-get k)))
@@ -1972,8 +1831,6 @@
   (intern 'snabb.impl 'system-setProperty (fn [k v] (let [old (get-prop k)] (swap! props assoc k v) old)))
   (intern 'snabb.impl 'system-clearProperty (fn [k] (let [old (get-prop k)] (swap! props assoc k nil) old))))
 
-;; System/console: a Console when stdin and stdout are terminals, as Java's,
-;; else nil. Its reader and writer are *in* and *out*'s.
 (defhost Console "java.io.Console" []
   {}
   (readLine [_] (read-line))
@@ -1990,8 +1847,6 @@
 (intern 'snabb.impl 'system-console
         (fn [] (when (and (snabb.impl/isatty* 0) (snabb.impl/isatty* 1)) (new* Console))))
 
-;; bb's System.out is unbuffered: what it prints shows at once, so each
-;; write flushes the root *out* it goes through.
 (defn- ps-write [w s] (let [o (w)] (.write o s) (.flush o)))
 
 (defhost PrintStream "java.io.PrintStream" [w]
@@ -2008,8 +1863,6 @@
   (checkError [_] false)
   (close [_] nil))
 
-;; fd 0's bytes, as Java's System.in: not *in*, which decodes them, so a
-;; binary or binding'd *in* does not change what it reads.
 (defn- stdin-read-all [fd]
   (loop [chunks [] total 0]
     (let [a (byte-array 65536) k (fd-read-into fd a 0 65536)]
@@ -2030,13 +1883,7 @@
 
 (intern 'snabb.impl 'system-out (new* PrintStream #(.getRawRoot #'*out*)))
 (intern 'snabb.impl 'system-err (new* PrintStream #(.getRawRoot #'*err*)))
-;; Java's System/in is a BufferedInputStream over fd 0.
 (intern 'snabb.impl 'system-in (new* BufferedInputStream (new* StdinStream (volatile! 0))))
-
-;; ---------------------------------------------------------------- security
-;; MessageDigest, Mac, SecretKeyFactory (PBKDF2) on lib_crypto.zig. Both
-;; MessageDigest and Mac stream directly into std.crypto state stored in a
-;; fixed-size byte[] so hashing large inputs uses O(1) memory.
 
 (defn- bytes-of [x] (if (string? x) (.getBytes x) x))
 
@@ -2095,7 +1942,6 @@
 
 (defhost Mac "javax.crypto.Mac" [alg st]
   {}
-  ;; st: nil or {:init bytes :cur bytes}
   (init [_ key]
     (let [s (snabb.impl/hmac-init* alg (.getEncoded key))]
       (vreset! st {:init s :cur (aclone s)})
@@ -2145,8 +1991,6 @@
                       (throw (java.security.NoSuchAlgorithmException. (str alg " SecretKeyFactory not available"))))
                     (new* SecretKeyFactory alg))})
 
-;; Certificates are not parsed; getInstance exists so that a script fails
-;; where bb's would, reading the certificate.
 (defhost CertificateFactory "java.security.cert.CertificateFactory" [type]
   {}
   (getType [_] type)

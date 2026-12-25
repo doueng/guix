@@ -1,6 +1,3 @@
-;; cheshire.generate: custom encoders. An encoder here is (fn [obj opts])
-;; returning a value cheshire can encode, or the cheshire form (fn [obj
-;; generator]) writing through the generator's writeString and friends.
 (ns cheshire.generate
   (:require [cheshire.core :as core]))
 

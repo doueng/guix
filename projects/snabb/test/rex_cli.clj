@@ -25,7 +25,6 @@
    :steps [[:raw]
            [:type "$S -e '(println \"name?\") (println \"hi\" (read-line))'; echo code=$?"] [:key "enter"]
            [:screen "\nname?"] [:fg "snabb"] [:type "rex"] [:key "enter"] [:screen "\nhi rex\ncode=0"]
-           ;; bash drops the rest of a ; list whose job SIGINT ended, so $? on its own line.
            [:type "$S -e '(println :ready) (Thread/sleep 60000)'"] [:key "enter"]
            [:screen "\n:ready"] [:key "ctrl+c"] [:fg "bash"] [:type "echo code=$?"] [:key "enter"] [:screen "\ncode=130"]
            [:type "$S -e \"(require '[babashka.process :as p]) (p/shell \\\"cat\\\") (println :child-done)\"; echo code=$?"] [:key "enter"]

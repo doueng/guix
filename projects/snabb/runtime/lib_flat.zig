@@ -1,14 +1,3 @@
-//! Flat values (docs/index.html#memory): a value written to a file, memfd,
-//! or pipe in the heap's own object layout, so another snabb process maps it
-//! and reads the value in place, with no parsing.
-//!
-//! Layout (FBBFLAT1): header | data (nodes + page-aligned leaves) | relocations | symbols.
-//! Pointer-free leaves (strings, numbers) are segregated into a page-aligned
-//! trailing region of `data`, so relocation never dirties leaf pages via COW:
-//! multiple processes share 100% of string/number pages read-only.
-//!
-//! Also supports zero-copy IPC over pipes/memfds (write-fd, read-fd, memfd)
-//! and explicit unmapping (unmap!, mapped-bytes) for long-lived shells/daemons.
 const std = @import("std");
 const sys = @import("sys");
 const value = @import("value.zig");
@@ -41,7 +30,6 @@ const Header = extern struct {
 const kind_obj: u64 = 0;
 const kind_kw: u64 = 1;
 const kind_sym: u64 = 2;
-/// High bit on a queued object offset during writing means it lives in `leaves`.
 const leaf_tag: u64 = 1 << 63;
 
 const MappedRegion = struct {
@@ -108,7 +96,6 @@ const Writer = struct {
         return i;
     }
 
-    /// Fill one slot of the data with v.
     fn slot(w: *Writer, at: usize, v: Value) E!void {
         if (!v.isObj()) {
             std.mem.writeInt(u64, w.data.items()[at..][0..8], v.bits(), .little);
@@ -127,7 +114,6 @@ const Writer = struct {
         try w.put(at, off, kind_obj);
     }
 
-    /// Copy v's object to `leaves` (if pointer-free) or `data` (if container).
     fn copy(w: *Writer, v: Value) E!u64 {
         const o = v.obj();
         const base: [*]const u8 = @ptrCast(o);
@@ -250,8 +236,6 @@ const Writer = struct {
         try w.work_vals.append(v);
     }
 
-    /// Combine nodes + page-aligned leaves, fixing up leaf_tag offsets so leaf
-    /// pages have zero relocations and stay 100% COW-clean when mapped.
     fn encode(w: *Writer, v: Value) E!void {
         w.data.appendNTimes(gpa, 0, 8) catch return oom();
         try w.slot(0, v);
@@ -358,7 +342,6 @@ fn relocateAndReturn(mem: []align(std.heap.page_size_min) u8, len: usize, label:
     return Value.from(words[0]);
 }
 
-/// (snabb.flat/write path v): v written flat to path; its size in bytes.
 fn writeF(args: []Value) E!Value {
     if (args.len != 2) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.flat/write", .{args.len});
     var pbuf: [posix.PATH_MAX + 1]u8 = undefined;
@@ -371,7 +354,6 @@ fn writeF(args: []Value) E!Value {
     return num.makeLong(@intCast(try writeEncoded(fd, &w, false, p)));
 }
 
-/// (snabb.flat/read path): the value written there, mapped in place.
 fn readF(args: []Value) E!Value {
     if (args.len != 1) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.flat/read", .{args.len});
     var pbuf: [posix.PATH_MAX + 1]u8 = undefined;
@@ -389,8 +371,6 @@ fn readF(args: []Value) E!Value {
     return relocateAndReturn(mem, len, p);
 }
 
-/// (snabb.flat/memfd v [cloexec?]): writes v into an anonymous Linux memfd
-/// and returns its fd (inheritable across exec unless cloexec? is true).
 fn memfdF(args: []Value) E!Value {
     if (args.len < 1 or args.len > 2) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.flat/memfd", .{args.len});
     const cloexec = args.len == 2 and args[1].truthy();
@@ -415,7 +395,6 @@ fn fdOf(v: Value) E!posix.fd_t {
     return @intCast(n);
 }
 
-/// (snabb.flat/write-fd fd v): writes a length-prefixed flat frame to fd (pipe/socket).
 fn writeFdF(args: []Value) E!Value {
     if (args.len != 2) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.flat/write-fd", .{args.len});
     const fd = try fdOf(args[0]);
@@ -451,9 +430,6 @@ fn readExact(fd: posix.fd_t, dst: []u8) E!usize {
     return got;
 }
 
-/// (snabb.flat/read-fd fd): reads a flat value from a memfd/file (zero-copy mmap
-/// when unframed FBBFLAT1) or from a pipe/socket/framed file (length-prefixed frame).
-/// Returns nil on EOF.
 fn readFdF(args: []Value) E!Value {
     if (args.len != 1) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.flat/read-fd", .{args.len});
     const fd = try fdOf(args[0]);
@@ -481,8 +457,6 @@ fn readFdF(args: []Value) E!Value {
     return relocateAndReturn(mem, frame_len, "pipe");
 }
 
-/// (snabb.flat/unmap! v): releases the flat mapping holding v. Caller must not
-/// reference v or any sub-value inside that mapping afterwards.
 fn unmapF(args: []Value) E!Value {
     if (args.len != 1) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.flat/unmap!", .{args.len});
     if (!args[0].isObj()) return .false;
@@ -507,7 +481,6 @@ fn bad(p: []const u8) E {
     return err.throwf(.IOException, "{s}: not a snabb.flat file", .{p});
 }
 
-/// Encodes plain EDN value `v` into an owned FBBFLAT1 byte slice (for virke.facts flat_blob).
 pub fn encodeToAlloc(alloc: raw.Allocator, v: Value) E![]u8 {
     var w: Writer = .{};
     defer w.deinit();
@@ -533,8 +506,6 @@ pub fn encodeToAlloc(alloc: raw.Allocator, v: Value) E![]u8 {
     return out;
 }
 
-/// Decodes a self-contained FBBFLAT1 frame from a read-only segment slice into an
-/// 8-byte-aligned buffer allocated from `arena_alloc` (creating 0 kernel VMAs!).
 pub fn decodeFromSlice(arena_alloc: raw.Allocator, blob: []const u8) E!Value {
     if (blob.len < header_bytes + 8) return bad("facts-blob");
     const h = std.mem.bytesToValue(Header, blob[0..@sizeOf(Header)]);
@@ -577,13 +548,11 @@ pub fn decodeFromSlice(arena_alloc: raw.Allocator, blob: []const u8) E!Value {
     return Value.from(words[0]);
 }
 
-/// Deep-clones a plain EDN value onto snabb's GC-managed Immix heap so it
-/// outlives any temporary flat buffer or closed virke.facts segment mapping.
 pub fn cloneToHeap(v: Value) E!Value {
     if (!v.isObj()) return v;
     const seq = @import("seq.zig");
     switch (v.obj().tag) {
-        .keyword, .symbol => return v, // interned in permanent heap
+        .keyword, .symbol => return v,
         .long => return num.makeLong(v.as(value.Long).v),
         .double => return num.makeDouble(v.as(value.Double).v),
         .ratio => {
@@ -642,8 +611,6 @@ pub fn cloneToHeap(v: Value) E!Value {
     }
 }
 
-/// Decodes a self-contained FBBFLAT1 frame directly onto snabb's Immix heap
-/// (0 kernel VMAs, 100% GC-managed, survives facts/close!).
 pub fn decodeToHeap(blob: []const u8) E!Value {
     var tmp_arena = raw.Arena.init(gpa);
     defer tmp_arena.deinit();

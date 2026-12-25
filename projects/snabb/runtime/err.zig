@@ -1,6 +1,3 @@
-//! Exceptions as Zig errors. A Clojure throw sets `thrown` and returns
-//! error.Thrown, which every fallible function propagates to the nearest try
-//! (unwind.qnt: each finally runs once on every path out).
 const std = @import("std");
 const value = @import("value.zig");
 const heap = @import("heap.zig");
@@ -12,7 +9,6 @@ pub const Error = error{Thrown};
 
 pub var thrown: Value = .nil;
 
-/// Preallocated at start: the heap is full when this one is thrown.
 pub var oom_exception: Value = .nil;
 
 pub fn outOfMemory() Error {
@@ -36,10 +32,6 @@ pub fn make(cls: classes.Id, msg: Value, data: Value, cause: Value) Error!Value 
     return Value.fromObj(e);
 }
 
-/// Throw an exception of class cls with a formatted message.
-/// An empty fmt gives no message (nil), as Java's no-argument constructors.
-/// Cold and out of line: inlined, its 2 KB buffer sat in the frame of every
-/// caller, such as builtins.arity on each builtin call (T412).
 pub noinline fn throwf(cls: classes.Id, comptime fmt: []const u8, args: anytype) Error {
     @branchHint(.cold);
     if (fmt.len == 0) {
@@ -53,7 +45,6 @@ pub noinline fn throwf(cls: classes.Id, comptime fmt: []const u8, args: anytype)
     return error.Thrown;
 }
 
-/// An ex-info with message and data, the class SCI uses for analysis errors.
 pub noinline fn exInfo(comptime fmt: []const u8, args: anytype, data: Value) Error {
     @branchHint(.cold);
     var buf: [2048]u8 = undefined;

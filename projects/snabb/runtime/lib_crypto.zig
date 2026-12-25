@@ -1,10 +1,3 @@
-//! The digests, MACs and key derivation scripts reach through
-//! java.security and javax.crypto (clj/jdk.clj): MessageDigest, Mac with
-//! an HMAC, and SecretKeyFactory's PBKDF2, on std.crypto.
-//!
-//! Streaming MessageDigest and Mac keep their std.crypto state directly inside
-//! a GC-managed byte[] ([alg_tag] ++ state_bytes), so updates run in O(1)
-//! memory with no heap growth, no handle table, and no native cleanup.
 const std = @import("std");
 const value = @import("value.zig");
 const heap = @import("heap.zig");
@@ -45,8 +38,6 @@ fn HmacType(comptime a: Alg) type {
     };
 }
 
-/// Compile-time proof that a hash/HMAC state contains only plain data (no
-/// pointers), so storing its bytes inside a GC byte[] is always safe.
 fn assertPlainData(comptime T: type) void {
     switch (@typeInfo(T)) {
         .int, .float, .bool, .@"enum", .void => {},
@@ -67,8 +58,6 @@ comptime {
     }
 }
 
-/// A digest name as Java takes it: MD5, SHA-1, SHA1, SHA-256, SHA256 ...,
-/// in any case; HMAC names drop their Hmac prefix first.
 fn algOf(v: Value, hmac: bool) E!Alg {
     if (!v.is(.string)) return err.throwf(.ClassCastException, "algorithm must be a string", .{});
     var name = str.bytesOf(v);
@@ -183,7 +172,6 @@ fn resetHashState(comptime H: type, buf: []u8) void {
     @memcpy(buf, std.mem.asBytes(&init_state));
 }
 
-/// (digest-init* alg): new streaming hash state in a byte[].
 fn digestInit(args: []Value) E!Value {
     try arity(args, 1, 1, "digest-init*");
     return switch (try algOf(args[0], false)) {
@@ -191,7 +179,6 @@ fn digestInit(args: []Value) E!Value {
     };
 }
 
-/// (digest-update* state x) or (digest-update* state bytes off len).
 fn digestUpdate(args: []Value) E!Value {
     if (args.len != 2 and args.len != 4) {
         return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.impl/digest-update*", .{args.len});
@@ -205,7 +192,6 @@ fn digestUpdate(args: []Value) E!Value {
     return Value.nil;
 }
 
-/// (digest-final* state): finish digest, reset state, return digest byte[].
 fn digestFinal(args: []Value) E!Value {
     try arity(args, 1, 1, "digest-final*");
     const st = try stateBuf(args[0], false);
@@ -222,7 +208,6 @@ fn digestFinal(args: []Value) E!Value {
     };
 }
 
-/// (digest-reset* state): reset streaming hash state to initial.
 fn digestReset(args: []Value) E!Value {
     try arity(args, 1, 1, "digest-reset*");
     const st = try stateBuf(args[0], false);
@@ -248,7 +233,6 @@ fn hmacLen(args: []Value) E!Value {
     return Value.makeFix(n);
 }
 
-/// (hmac-init* alg key): new streaming HMAC state in a byte[].
 fn hmacInit(args: []Value) E!Value {
     try arity(args, 2, 2, "hmac-init*");
     const key = try lib_str.bytesArg(args[1]);
@@ -257,7 +241,6 @@ fn hmacInit(args: []Value) E!Value {
     };
 }
 
-/// (hmac-update* state x) or (hmac-update* state bytes off len).
 fn hmacUpdate(args: []Value) E!Value {
     if (args.len != 2 and args.len != 4) {
         return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.impl/hmac-update*", .{args.len});
@@ -271,7 +254,6 @@ fn hmacUpdate(args: []Value) E!Value {
     return Value.nil;
 }
 
-/// (hmac-final* state): finish HMAC and return tag byte[].
 fn hmacFinal(args: []Value) E!Value {
     try arity(args, 1, 1, "hmac-final*");
     const st = try stateBuf(args[0], true);
@@ -287,8 +269,6 @@ fn hmacFinal(args: []Value) E!Value {
     };
 }
 
-/// (pbkdf2* alg password salt iterations key-bits): PBKDF2 with the HMAC
-/// alg names (PBKDF2WithHmacSHA256 ...), the password as UTF-8.
 fn pbkdf2F(args: []Value) E!Value {
     try arity(args, 5, 5, "pbkdf2*");
     const pw = try lib_str.bytesArg(args[1]);

@@ -1,11 +1,3 @@
-;; A gzip or deflate HTTP response must come back as Java's HttpClient and
-;; babashka.http-client give it, whatever shape its deflate stream has
-;; (T316). Zig 0.15's flate decompressor panicked, reached unreachable code,
-;; on a fixed-Huffman block whose match crossed its window's end: Ashby's
-;; job boards sent such streams, and snabb died fetching them. Streams here
-;; are built by hand (fixed-Huffman and stored blocks, the shapes gzip -6
-;; never writes) and served from a local server, so no network is needed.
-;;   build/snabb test/runtime/http_gzip.clj      (bb, a real Babashka, agrees)
 (require '[babashka.http-client :as http]
          '[org.httpkit.server :as server]
          '[clojure.test.check :as tc]
@@ -13,10 +5,6 @@
          '[clojure.test.check.properties :as prop])
 (import '[java.io ByteArrayInputStream ByteArrayOutputStream]
         '[java.util.zip CRC32])
-
-;; ------------------------------------------------------------ a deflater
-;; RFC 1951 by hand: ops are [:lit byte] and [:match length distance],
-;; grouped in blocks, each :fixed (fixed Huffman codes) or :stored.
 
 (def len-base [3 4 5 6 7 8 9 10 11 13 15 17 19 23 27 31 35 43 51 59 67 83 99 115 131 163 195 227 258])
 (def len-extra [0 0 0 0 0 0 0 0 1 1 1 1 2 2 2 2 3 3 3 3 4 4 4 4 5 5 5 5 0])
@@ -110,8 +98,6 @@
              data "deflate"])
     :raw (let [[raw data] (deflate-raw (first members))] [raw data "deflate"])))
 
-;; ------------------------------------------------------------ the server
-
 (def responses (atom {}))
 
 (defn handler [{:keys [uri]}]
@@ -139,19 +125,12 @@
   (println (if ok? "ok  " "FAIL") what (if ok? "" detail))
   (when-not ok? (swap! failures inc)))
 
-;; ------------------------------------------------------------ cases
-
-;; The shape that panicked: in one fixed-Huffman block, a literal and then
-;; matches of 258 bytes, so one match crosses the 32 KB window's end.
 (let [[body data enc] (frame :gzip [[[:fixed (cons [:lit 97] (repeat 400 [:match 258 1]))]]])
       got (fetch body enc false)]
   (check "a fixed-Huffman gzip body whose match crosses the window inflates"
          (and (bytes? got) (= (seq data) (seq got)))
          (if (bytes? got) (str (count got) " bytes, not " (count data)) (pr-str got))))
 
-;; Any stream: random literals and matches in fixed and stored blocks,
-;; framed as gzip (one member or several), zlib or raw deflate, sent with a
-;; Content-Length or chunked.
 (def gen-blocks
   (gen/let [n-blocks (gen/choose 1 4)
             blocks (gen/vector

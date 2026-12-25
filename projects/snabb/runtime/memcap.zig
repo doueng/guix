@@ -1,19 +1,3 @@
-//! The memory the process may use, read once at start, and the sizes of
-//! the regions snabb reserves for it (limits.zig names the bounds).
-//!
-//! Two caps bound a process. RLIMIT_AS (ulimit -v, prlimit --as) counts
-//! address space, reserved or touched: a sandbox may run an editor and every
-//! bb it starts under 2 GB, and the unbounded sizes below reserve about
-//! 10 GB, so each reservation must be sized so that all of them fit at
-//! once, with room left for the fibers' stacks, which are reserved as
-//! fibers start. A cgroup's memory.max counts pages touched, not reserved:
-//! the heap is kept under it so a runaway script ends in OutOfMemoryError,
-//! not in the kernel's OOM kill, as the JVM sizes its heap to a container.
-//!
-//! Every size is computed with checked arithmetic: a cap too small to start
-//! in is error.CapTooSmall, which main reports naming the cap, never an
-//! overflow. Estimate: one getrlimit and two or three small file reads at
-//! start, about 20 us.
 const std = @import("std");
 const sys = @import("sys");
 const limits = @import("limits.zig");
@@ -23,15 +7,11 @@ pub const Sizes = struct {
     code: usize,
     eval_stack: usize,
     fiber_stack: usize,
-    /// Each fiber's value stack, in slots: an eighth of its native stack's
-    /// bytes (a call takes about 8 KB of native stack and a few slots).
     fiber_value_slots: u32,
 };
 
 pub const Caps = struct {
-    /// RLIMIT_AS's soft limit, when it is not unlimited.
     as_bytes: ?usize = null,
-    /// The lowest memory.max of this process's cgroup and its ancestors.
     mem_bytes: ?usize = null,
 };
 
@@ -61,16 +41,12 @@ fn pages(n: usize) Error!usize {
     return sum / page * page;
 }
 
-/// The address space heap.init reserves for a heap of len bytes: the heap,
-/// its four granule bitmaps, line marks, four per-block tables and the
-/// collector's mark stack (gc.markSlots).
 pub fn heapReservation(len: usize) Error!usize {
     std.debug.assert(len % limits.heap_block_bytes == 0);
     const blocks = len / limits.heap_block_bytes;
     var total = len;
     total = try std.math.add(usize, total, try std.math.mul(usize, 4, try pages(len / 64)));
     total = try std.math.add(usize, total, try pages(len / 128));
-    // block_kinds u8, block_heads u32, large_sizes u64, reuse u32.
     total = try std.math.add(usize, total, try pages(blocks));
     total = try std.math.add(usize, total, try std.math.mul(usize, 2, try pages(try std.math.mul(usize, blocks, 4))));
     total = try std.math.add(usize, total, try pages(try std.math.mul(usize, blocks, 8)));
@@ -79,16 +55,11 @@ pub fn heapReservation(len: usize) Error!usize {
     return total;
 }
 
-/// The collector's mark stack, in entries: one per 64 heap bytes. Full is
-/// not an error (gc.zig rescans the marked objects), so it need not cover
-/// every object.
 pub fn markSlots(heap_len: usize) usize {
     return @max(heap_len / limits.mark_stack_bytes_per_slot, 1);
 }
 
-/// The largest heap, a multiple of 1 MB, whose reservation fits in bytes.
 fn heapFitting(bytes: usize) Error!usize {
-    // The tables cost about 0.2 of the heap: start just under, step down.
     var len = std.mem.alignBackward(usize, bytes / 6 * 5, mb);
     var steps: u32 = 0;
     while (len > 0) : (steps += 1) {
@@ -99,8 +70,6 @@ fn heapFitting(bytes: usize) Error!usize {
     return 0;
 }
 
-/// The sizes for caps. With no cap, unbounded's. FBB_HEAP_MB (heap_mb)
-/// lowers the heap or, with no address-space cap, raises it.
 pub fn plan(c: Caps, heap_mb: ?usize) Error!Sizes {
     var s = unbounded;
     if (c.as_bytes) |as| {
@@ -127,7 +96,6 @@ pub fn plan(c: Caps, heap_mb: ?usize) Error!Sizes {
     return s;
 }
 
-/// The smallest address-space cap plan accepts, in MB, for the message.
 pub fn asBytesNeeded() usize {
     var as: usize = limits.as_overhead_bytes;
     var steps: u32 = 0;
@@ -144,9 +112,6 @@ fn asCap() ?usize {
     return @intCast(r.cur);
 }
 
-/// The lowest memory.max on the path from this process's cgroup (cgroup v2,
-/// the 0:: line of /proc/self/cgroup) to the root of the hierarchy at root,
-/// /sys/fs/cgroup or FBB_CGROUP_ROOT (a test's fake tree).
 fn memCap() ?usize {
     const root: []const u8 = sys.getenv("FBB_CGROUP_ROOT") orelse "/sys/fs/cgroup";
     var buf: [1024]u8 = undefined;
@@ -186,17 +151,11 @@ fn heapMbEnv() ?usize {
     return std.fmt.parseInt(usize, cs, 10) catch null;
 }
 
-/// Reads RLIMIT_AS and sets sizes, before the evaluator's thread starts:
-/// its stack is one of them.
 pub fn init() Error!void {
     caps = .{ .as_bytes = asCap() };
     sizes = try plan(caps, heapMbEnv());
 }
 
-/// Reads memory.max and sizes the heap again, before heap.init. On the
-/// evaluator's thread: the files' buffers on the process's own stack
-/// would touch a page of it that otherwise stays untouched (bench :idle).
-/// memory.max changes only the heap, never below heap_bytes_min.
 pub fn initMem() Error!void {
     caps.mem_bytes = memCap();
     if (caps.mem_bytes == null) return;
@@ -205,8 +164,6 @@ pub fn initMem() Error!void {
     sizes = s;
 }
 
-/// The report for a start that cannot fit: which cap, how big, how much
-/// snabb needs. Writes to stderr; the caller exits.
 pub fn reportTooSmall(what: []const u8) void {
     if (caps.as_bytes) |as| {
         std.debug.print("snabb: out of memory: the address-space limit (ulimit -v) is {d} MB and snabb needs at least {d} MB to start ({s})\n", .{ as / mb, asBytesNeeded() / mb, what });

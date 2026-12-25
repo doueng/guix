@@ -1,8 +1,3 @@
-//! JSON for cheshire.core (clj/cheshire.clj), as Jackson reads and writes
-//! it under cheshire's settings: objects become maps and arrays vectors,
-//! integers longs (bigints past 64 bits) and decimals doubles; output is
-//! compact or Jackson's default pretty printer, with Jackson's escapes and
-//! messages. Values JSON has no form for go to a Clojure fallback.
 const std = @import("std");
 const value = @import("value.zig");
 const heap = @import("heap.zig");
@@ -21,10 +16,7 @@ const Value = value.Value;
 const E = err.Error;
 const B = str.Builder;
 
-/// Jackson's StreamReadConstraints.getMaxNestingDepth().
 const max_depth = 1000;
-
-// ---------------------------------------------------------------- parsing
 
 const KeyMode = enum { string, keyword, call };
 
@@ -33,9 +25,7 @@ const Parser = struct {
     i: usize = 0,
     mode: KeyMode,
     key_fn: Value,
-    // Array elements in progress, nested arrays stacked on top.
     stack: [*]Value = undefined,
-    // Keyword keys by text, direct-mapped: JSON objects repeat their keys.
     kw_text: [64][]const u8 = @splat(""),
     kw_val: [64]Value = @splat(.nil),
     len: usize = 0,
@@ -61,7 +51,6 @@ const Parser = struct {
         };
     }
 
-    /// Line and 1-based column of byte offset at, counting characters.
     fn where(p: *Parser, b: *B, at: usize) E!void {
         var line: usize = 1;
         var col: usize = 1;
@@ -83,7 +72,6 @@ const Parser = struct {
         return err.throwf(cls, "{s}", .{b.slice()});
     }
 
-    /// Unexpected character ('c' (code n))<sep>: <what>, at byte at.
     fn unexpectedAt(p: *Parser, at: usize, sep: []const u8, what: []const u8) E {
         var b = B{};
         const c = p.s[at];
@@ -123,7 +111,6 @@ const Parser = struct {
         return p.fail(.JsonParseException, b.slice(), p.i);
     }
 
-    /// The value at p.i, which is not past the end. top: no container is open.
     fn value_(p: *Parser, depth: usize, top: bool) E!Value {
         const c = p.s[p.i];
         switch (c) {
@@ -153,7 +140,6 @@ const Parser = struct {
         }
     }
 
-    // Java identifier characters, as Jackson reads an unquoted token.
     fn tokenStart(c: u8) bool {
         return std.ascii.isAlphabetic(c) or c == '_' or c == '$' or c >= 0x80;
     }
@@ -287,12 +273,9 @@ const Parser = struct {
         return str.fromBytes(try p.stringBytes());
     }
 
-    /// The text of the string at p.i: a slice of the input when it has no
-    /// escapes, else a fresh buffer.
     fn stringBytes(p: *Parser) E![]const u8 {
         const start = p.i;
         p.i += 1;
-        // Fast path: no escapes.
         var k = p.i;
         while (k < p.s.len) : (k += 1) {
             const c = p.s[k];
@@ -405,8 +388,6 @@ fn keyMode(kf: Value) KeyMode {
     return .call;
 }
 
-/// (json-parse* s key-fn pos) is [value end] for the first value in s at
-/// or after pos, or nil when only whitespace is left.
 fn jsonParseAt(args: []Value) E!Value {
     try arity(args, 3, 3, "json-parse*");
     const s = str.bytesOf(args[0]);
@@ -418,7 +399,6 @@ fn jsonParseAt(args: []Value) E!Value {
     return coll.vectorFrom(&.{ v, try num.makeLong(@intCast(p.i)) });
 }
 
-/// (json-parse1* s key-fn): the first value in s, nil for blank s.
 fn jsonParse(args: []Value) E!Value {
     try arity(args, 2, 2, "json-parse1*");
     const s = str.bytesOf(args[0]);
@@ -427,8 +407,6 @@ fn jsonParse(args: []Value) E!Value {
     if (p.i >= s.len) return .nil;
     return p.value_(0, true);
 }
-
-// ---------------------------------------------------------------- generating
 
 const Gen = struct {
     b: B = .{},
@@ -482,8 +460,6 @@ const Gen = struct {
         try g.b.byte('"');
     }
 
-    /// A key or keyword as cheshire names it: a keyword without its colon,
-    /// namespace kept; nil as the empty string; anything else as str.
     fn name(g: *Gen, k: Value) E![]const u8 {
         _ = g;
         if (k.is(.string)) return str.bytesOf(k);
@@ -570,7 +546,6 @@ const Gen = struct {
         try g.b.byte('}');
     }
 
-    /// A key or keyword, quoted, as cheshire names it.
     fn named(g: *Gen, k: Value) E!void {
         if (k.is(.keyword)) {
             const sym = k.as(value.Keyword).sym;
@@ -611,7 +586,6 @@ const Gen = struct {
             .array => {
                 const a = v.as(value.Array);
                 if (a.kind == 2) {
-                    // byte[]: base64, as Jackson writes binary.
                     const raw = a.bytes();
                     const enc = std.base64.standard.Encoder;
                     const out = try heap.bytes(enc.calcSize(raw.len) + 1);
@@ -627,13 +601,11 @@ const Gen = struct {
         return g.other(v, depth);
     }
 
-    /// The fallback turns v into a value JSON has a form for, or throws.
     fn other(g: *Gen, v: Value, depth: usize) E!void {
         return g.gen(try eval.call(g.fallback, &.{v}), depth);
     }
 };
 
-/// (json-generate* x pretty escape-non-ascii key-fn fallback): x as JSON.
 fn jsonGenerate(args: []Value) E!Value {
     try arity(args, 5, 5, "json-generate*");
     var g = Gen{ .pretty = args[1].truthy(), .ascii = args[2].truthy(), .key_fn = args[3], .fallback = args[4] };

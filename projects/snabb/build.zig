@@ -1,19 +1,5 @@
 const std = @import("std");
 
-// snabb's runtime: one executable, build/snabb (bench/runtimes.edn).
-// zig build -p build --release  installs it as build/snabb, in ReleaseSafe,
-// which keeps assertions on; without --release it is a Debug build, 7x slower.
-//
-// Regex (runtime/regex_engine.zig) and deflate/inflate (runtime/lib_zip.zig)
-// are pure Zig. The only optional C library is SQLite (enabled by default;
-// disable with -Dsqlite_enabled=false for a completely libc-free build),
-// which babashka.ffi finds in the binary (runtime/lib_ffi.zig), since a
-// static snabb cannot dlopen libsqlite3; -Dsqlite=DIR names the unpacked
-// sqlite-autoconf source (`guix build --source sqlite`), by default
-// ~/.cache/snabb/src/sqlite-autoconf-3530400.
-//
-// zig build cdeps  installs lib/libsnabbc.a, SQLite compiled for the target
-// and mode; -Dcdeps=FILE links such an archive instead of compiling sqlite3.c.
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{ .default_target = .{ .abi = .musl, .cpu_model = .native } });
     const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .safe });
@@ -21,17 +7,10 @@ pub fn build(b: *std.Build) void {
     const enable_sqlite = b.option(bool, "sqlite_enabled", "compile SQLite into snabb (default true)") orelse true;
     const sqlite_dir = b.option([]const u8, "sqlite", "unpacked sqlite-autoconf source directory") orelse
         b.pathJoin(&.{ home, ".cache/snabb/src/sqlite-autoconf-3530400" });
-    // -Dprofile keeps symbols and frame pointers (perf, samply); -Dtracy
-    // turns on the Tracy zones (read, macroexpand, compile, gc) of virke's
-    // trace module. docs/zig-perf-tooling.html in ~/guix.
     const prof = @import("virke").profileOption(b);
     const tracy = b.option(bool, "tracy", "Tracy zones (virke's trace module)") orelse false;
     const sim_mode = b.option(bool, "sim", "Build snabb-sim linked with virke.sim and snabb.sim namespace (default false)") orelse false;
     const cdeps = b.option([]const u8, "cdeps", "prebuilt libsnabbc.a (zig build cdeps) to link instead of compiling SQLite");
-    // -Dgc-stress bakes FBB_GC_STRESS=1 and a 64 KB budget into the binary,
-    // so a child process a test spawns (snabb.facts' reader, a script's own
-    // snabb) collects at every allocation without the environment passing
-    // through (test/runtime/gc_roots_props.clj).
     const gc_stress = b.option(bool, "gc-stress", "collect at every allocation, 64 KB budget (tests; default false)") orelse false;
     const link_libc = enable_sqlite;
 
@@ -40,7 +19,6 @@ pub fn build(b: *std.Build) void {
     build_opts.addOption(bool, "sim", sim_mode);
     build_opts.addOption(bool, "gc_stress", gc_stress);
 
-    // Public pure-Zig regex engine module for embedders (Tern's search).
     const regex_engine_mod = b.addModule("regex_engine", .{
         .root_source_file = b.path("runtime/regex_engine.zig"),
         .target = target,
@@ -52,17 +30,10 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .link_libc = link_libc,
-        // The canary check costs every call of the evaluator about 5%; the
-        // runtime's own bounds checks (ReleaseSafe) stay on.
         .stack_protector = false,
-        // -Dstrip drops debug info before the image is appended; a strip
-        // afterwards would cut the image off (guix.scm).
         .strip = if (prof) |p| p.strip else b.option(bool, "strip", "strip debug info (default false)"),
         .omit_frame_pointer = if (prof) |p| p.omit_frame_pointer else null,
     });
-    // sys, the posix wrappers, is virke's (github.com/doueng/virke), shared
-    // with Tern, segel and skal; build.zig.zon pins it. trace is its Tracy
-    // toggle, empty without -Dtracy.
     const virke = b.dependency("virke", .{ .target = target, .optimize = optimize, .tracy = tracy, .sim = sim_mode });
     mod.addImport("sys", virke.module("sys"));
     mod.addImport("sim", virke.module("sim"));
@@ -73,10 +44,6 @@ pub fn build(b: *std.Build) void {
     if (enable_sqlite) addCDeps(b, mod, sqlite_dir, cdeps);
     const bin_name: []const u8 = if (sim_mode) "snabb-sim" else if (gc_stress) "snabb-gc-stress" else "snabb";
     const exe = b.addExecutable(.{ .name = bin_name, .root_module = mod, .linkage = .static });
-    // build/snabb is the runtime with its core image appended (runtime/image.zig):
-    // the raw binary boots from core.clj and saves the image, which then
-    // goes on the end of a copy, padded so it starts on a 64K boundary.
-    // -Dimage=false installs the raw binary.
     if (b.option(bool, "image", "append the core image (default true)") orelse true) {
         const dump = b.addRunArtifact(exe);
         dump.addArg("--dump-image");
@@ -92,8 +59,6 @@ pub fn build(b: *std.Build) void {
         b.getInstallStep().dependOn(&install.step);
     }
 
-    // The runtime as a module, for a program that embeds it (runtime/main.zig,
-    // Embed): b.dependency("snabb", .{ .target, .optimize }).module("snabb").
     const embed_mod = b.addModule("snabb", .{
         .root_source_file = b.path("runtime/main.zig"),
         .target = target,
@@ -109,7 +74,6 @@ pub fn build(b: *std.Build) void {
     embed_mod.addOptions("build_options", build_opts);
     if (enable_sqlite) addCDeps(b, embed_mod, sqlite_dir, cdeps);
 
-    // SQLite alone, as an archive for -Dcdeps.
     const croot = b.addWriteFiles().add("cdeps.zig", "");
     const cmod = b.createModule(.{ .root_source_file = croot, .target = target, .optimize = optimize, .link_libc = true, .stack_protector = false });
     addCDeps(b, cmod, sqlite_dir, null);
@@ -132,10 +96,6 @@ pub fn build(b: *std.Build) void {
     b.step("facts-daemon", "install facts-daemon, the store writer the facts tests talk to")
         .dependOn(&b.addInstallArtifact(daemon, .{ .dest_dir = .{ .override = .prefix } }).step);
 
-    // The benchmarks (bench/main.zig) on the runtime as snabb ships it,
-    // ReleaseSafe, with symbols and frame pointers: zig build bench, perf,
-    // check-allocations and profile (virke's benchSteps). bench/baseline.json
-    // is the baseline the perf gate compares with.
     const bench_mod = b.createModule(.{
         .root_source_file = b.path("runtime/main.zig"),
         .target = target,
@@ -145,8 +105,6 @@ pub fn build(b: *std.Build) void {
         .strip = false,
         .omit_frame_pointer = false,
     });
-    // sim imports alloc, and so does the harness: a file belongs to one
-    // module, so both get this one, in the bench's mode.
     const bench_opts: std.Build.Module.CreateOptions = .{
         .target = target,
         .optimize = .ReleaseSafe,
@@ -181,18 +139,12 @@ pub fn build(b: *std.Build) void {
     });
 }
 
-/// SQLite: its headers, and its code compiled here or, with LIB, linked from
-/// a prebuilt archive.
 fn addCDeps(b: *std.Build, mod: *std.Build.Module, sqlite_dir: []const u8, lib: ?[]const u8) void {
     const compile = lib == null;
     addSqlite(b, mod, sqlite_dir, compile);
     if (lib) |path| mod.addObjectFile(.{ .cwd_relative = path });
 }
 
-/// SQLite's amalgamation, with the options Guix's libsqlite3 has that change
-/// what SQL does (DQS=0, SECURE_DELETE, FTS, R-Tree, math functions), single
-/// threaded (fibers share the one OS thread, and a mutex held by a parked
-/// fiber would deadlock the next) and without extension loading.
 fn addSqlite(b: *std.Build, mod: *std.Build.Module, dir: []const u8, compile: bool) void {
     mod.addIncludePath(.{ .cwd_relative = dir });
     const flags = [_][]const u8{

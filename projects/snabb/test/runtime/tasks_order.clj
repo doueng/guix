@@ -1,7 +1,3 @@
-;; `snabb tasks` lists a bb.edn's tasks in the order written, as bb does:
-;; more than eight, so hash order would differ, with a private one and one
-;; starting with - left out.
-;;   build/snabb test/runtime/tasks_order.clj build/snabb
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 
 (let [snabb (str (fs/absolutize (or (first *command-line-args*) "build/snabb")))

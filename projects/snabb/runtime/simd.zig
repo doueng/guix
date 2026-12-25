@@ -1,5 +1,3 @@
-//! SIMD kernels for Tern and snabb, each beside the scalar code it replaces.
-//! Prototype for T392; property tests compare every kernel with its scalar twin.
 const std = @import("std");
 
 pub const V = @Vector(16, u8);
@@ -9,12 +7,9 @@ inline fn splat(c: u8) V {
 inline fn load(b: []const u8, i: usize) V {
     return b[i..][0..16].*;
 }
-/// One bit per lane, lane 0 lowest.
 inline fn mask16(m: @Vector(16, bool)) u16 {
     return @bitCast(m);
 }
-
-// ------------------------------------------------------------ newline / UTF-16 count (Tern piece.count)
 
 pub fn countScalar(bytes: []const u8) struct { nl: u32, u16s: u32 } {
     var nl: u32 = 0;
@@ -27,7 +22,6 @@ pub fn countScalar(bytes: []const u8) struct { nl: u32, u16s: u32 } {
     return .{ .nl = nl, .u16s = u16s };
 }
 
-/// Tern today: three horizontal sums per 16-byte block.
 pub fn countTern(bytes: []const u8) struct { nl: u32, u16s: u32 } {
     var nl: u32 = 0;
     var u16s: u32 = 0;
@@ -44,8 +38,6 @@ pub fn countTern(bytes: []const u8) struct { nl: u32, u16s: u32 } {
     return .{ .nl = nl + t.nl, .u16s = u16s + t.u16s };
 }
 
-/// Per-lane counters: a compare gives 0xFF (-1) per true lane, so
-/// subtracting it adds one. Lanes are summed across once per 255 blocks.
 pub fn countSimd(bytes: []const u8) struct { nl: u32, u16s: u32 } {
     var nl: u32 = 0;
     var u16s: u32 = 0;
@@ -71,9 +63,6 @@ pub fn countSimd(bytes: []const u8) struct { nl: u32, u16s: u32 } {
     return .{ .nl = nl + t.nl, .u16s = u16s + t.u16s };
 }
 
-// ------------------------------------------------------------ the k-th newline (Tern lineStart's leaf scan)
-
-/// Offset just past the need-th newline (need >= 1), or null.
 pub fn nthNewlineScalar(bytes: []const u8, need0: u64) ?usize {
     var need = need0;
     for (bytes, 0..) |c, off| if (c == '\n') {
@@ -99,8 +88,6 @@ pub fn nthNewlineSimd(bytes: []const u8, need0: u64) ?usize {
     return if (nthNewlineScalar(bytes[at..], need)) |o| at + o else null;
 }
 
-// ------------------------------------------------------------ UTF-16 units of a string (snabb str.countUnits)
-
 pub fn unitsScalar(b: []const u8) u32 {
     var units: u32 = 0;
     var i: usize = 0;
@@ -118,9 +105,6 @@ pub fn unitsScalar(b: []const u8) u32 {
     return units;
 }
 
-/// The same answer for any bytes, valid or not: all-ASCII blocks count 16
-/// at once, and a block with a high byte runs the scalar steps, which may
-/// carry past the block end exactly as the scalar loop would.
 pub fn unitsSimd(b: []const u8) u32 {
     var units: u32 = 0;
     var i: usize = 0;
@@ -158,16 +142,10 @@ pub fn unitsSimd(b: []const u8) u32 {
     return units;
 }
 
-/// For text already known to be UTF-8 (or WTF-8): units are the bytes that
-/// are not continuation bytes, plus one more per four-byte lead.
 pub fn unitsValid(b: []const u8) u32 {
     return countSimd(b).u16s;
 }
 
-// ------------------------------------------------------------ UTF-8 validation (std.unicode.utf8ValidateSlice)
-
-/// std's own check after an ASCII run: rejoin the 16-byte ASCII path after
-/// every multi-byte sequence instead of only before the first one.
 pub fn utf8Valid(input: []const u8) bool {
     var i: usize = 0;
     while (i + 32 <= input.len) {
@@ -175,9 +153,6 @@ pub fn utf8Valid(input: []const u8) bool {
             i += 32;
             continue;
         }
-        // A sequence never spans a byte that is not a continuation byte, so
-        // cutting just before one splits the input into parts that are
-        // each valid exactly when the whole is. std checks the part.
         var cut = @min(i + 64, input.len);
         while (cut < input.len and input[cut] & 0xC0 == 0x80 and cut < i + 68) cut += 1;
         if (!std.unicode.utf8ValidateSlice(input[i..cut])) return false;
@@ -186,10 +161,6 @@ pub fn utf8Valid(input: []const u8) bool {
     return std.unicode.utf8ValidateSlice(input[i..]);
 }
 
-// ------------------------------------------------------------ substring search (std.mem.indexOf / findPos)
-
-/// First and last byte of the needle compared in 16 positions at once
-/// (Wojciech Mula's generic SIMD strstr); candidates are checked with eql.
 pub fn find(h: []const u8, start: usize, n: []const u8) ?usize {
     if (n.len == 0) return if (start <= h.len) start else null;
     if (n.len > h.len or start > h.len - n.len) return null;
@@ -197,7 +168,7 @@ pub fn find(h: []const u8, start: usize, n: []const u8) ?usize {
     const f = splat(n[0]);
     const l = splat(n[n.len - 1]);
     var i = start;
-    const last = h.len - n.len; // last valid start
+    const last = h.len - n.len;
     while (i + 16 + n.len - 1 <= h.len) : (i += 16) {
         const e = (load(h, i) == f) & (load(h, i + n.len - 1) == l);
         if (!@reduce(.Or, e)) continue;
@@ -213,11 +184,6 @@ pub fn find(h: []const u8, start: usize, n: []const u8) ?usize {
     return null;
 }
 
-// ------------------------------------------------------------ string escapes (snabb printer / reader)
-
-/// Index of the first byte at or after i that pr-str escapes (" \\ and
-/// the control bytes \n \t \r \f \b), else s.len. Other control bytes
-/// print as themselves, so a hit below 0x20 is checked by the caller.
 pub fn nextSpecial(s: []const u8, from: usize) usize {
     var i = from;
     while (i + 16 <= s.len) : (i += 16) {
@@ -232,7 +198,6 @@ pub fn nextSpecial(s: []const u8, from: usize) usize {
     return s.len;
 }
 
-/// Index of the next " or \\ at or after i (the reader's string body).
 pub fn nextQuoteOrBackslash(s: []const u8, from: usize) usize {
     var i = from;
     while (i + 16 <= s.len) : (i += 16) {
@@ -244,12 +209,9 @@ pub fn nextQuoteOrBackslash(s: []const u8, from: usize) usize {
     return s.len;
 }
 
-// ------------------------------------------------------------ ASCII case (snabb lower-case)
-
 pub fn lowerAsciiScalar(dst: []u8, src: []const u8) void {
     for (src, dst) |c, *d| d.* = std.ascii.toLower(c);
 }
-/// ASCII letters to upper or lower case, other bytes kept (std.ascii's rule).
 pub fn caseAscii(dst: []u8, src: []const u8, upper: bool) void {
     const lo = splat(if (upper) 'a' else 'A');
     const hi = splat(if (upper) 'z' else 'Z');

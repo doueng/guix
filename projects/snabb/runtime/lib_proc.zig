@@ -1,13 +1,3 @@
-//! Child processes behind java.lang.Process and babashka.process
-//! (clj/process.clj): fork and exec, pipes, waiting, signals. snabb runs
-//! one thread, so the copies Java runs on pool threads (feeding :in,
-//! collecting :out :string) are pumps here: every call that blocks on a
-//! child (a read of its output, a write to its input, waiting for its exit)
-//! polls the pumps' descriptors too and services whichever is ready, so a
-//! child that fills one pipe while the script waits on another never
-//! deadlocks. Names are snabb.impl/proc-*, pump-* and fd-*. Pump buffers
-//! are the page allocator's, outside the value heap, each freed when its
-//! pump is taken.
 const std = @import("std");
 const sys = @import("sys");
 const value = @import("value.zig");
@@ -98,8 +88,6 @@ fn intArg(v: Value) E!i32 {
     return @intCast(n);
 }
 
-/// Java ignores SIGPIPE, so a write to a child that has gone is an
-/// IOException, not the end of the script. Children get the default back.
 var sigpipe_ignored = false;
 pub fn ignoreSigpipe() void {
     if (sigpipe_ignored) return;
@@ -113,19 +101,14 @@ fn setNonblock(fd: posix.fd_t) void {
     _ = sys.fcntl(fd, posix.F.SETFL, fl | @as(usize, 1 << @bitOffsetOf(posix.O, "NONBLOCK"))) catch {};
 }
 
-// ---------------------------------------------------------------- pumps
-
 const Pump = struct {
     used: bool = false,
     feed: bool = false,
     taking: bool = false,
-    /// -1 once the pump has finished and closed its descriptor.
     fd: posix.fd_t = -1,
     data: raw.List(u8) = .empty,
     off: usize = 0,
-    /// A capture that passed limits.capture_bytes_max.
     overflow: bool = false,
-    /// Generation and async op tracking for io_uring.
     gen: u32 = 0,
     inflight: bool = false,
     polling: bool = false,
@@ -135,9 +118,6 @@ var pumps: [limits.pumps_max]Pump = @splat(.{});
 var active_pumps: usize = 0;
 var pump_high: usize = 0;
 
-/// A free pump. With none, waits for another fiber's pump to be taken, as
-/// bb has no such limit (lint.bb runs every check's processes at once);
-/// gives up after limits.pump_wait_ms, or at once with no other fiber.
 fn pumpSlot() E!usize {
     const fiber = @import("lib_fiber.zig");
     const deadline = sys.milliTimestamp() + limits.pump_wait_ms;
@@ -149,9 +129,6 @@ fn pumpSlot() E!usize {
     return err.throwf(.IOException, "too many process streams pumped at once (limits.pumps_max {d})", .{limits.pumps_max});
 }
 
-/// A pump is done: its descriptor closes. A feed frees its slot at once,
-/// since nothing takes it; a capture keeps its bytes until taken.
-/// Returns whether any parked fiber was woken.
 fn finish(p: *Pump) bool {
     const next_gen = p.gen +% 1;
     if (p.fd >= 0) {
@@ -170,7 +147,6 @@ fn finish(p: *Pump) bool {
     return woke;
 }
 
-/// Queue an async IORING_OP_READ or IORING_OP_WRITE for pump I.
 fn armPump(i: usize) void {
     const p = &pumps[i];
     if (!p.used or p.fd < 0 or p.inflight or p.polling) return;
@@ -210,7 +186,6 @@ fn armPump(i: usize) void {
     }
 }
 
-/// Fallback for a pump fd that already had O_NONBLOCK set and returned -EAGAIN.
 fn armPumpPoll(i: usize) void {
     const p = &pumps[i];
     if (!p.used or p.fd < 0 or p.polling) return;
@@ -221,8 +196,6 @@ fn armPumpPoll(i: usize) void {
     p.polling = true;
 }
 
-/// One step of pump P whose descriptor is ready: a write or a read, as
-/// much as the pipe takes or gives without blocking.
 fn service(p: *Pump) void {
     if (p.feed) {
         if (p.off >= p.data.items().len) {
@@ -231,7 +204,6 @@ fn service(p: *Pump) void {
         }
         const n = sys.write(p.fd, p.data.items()[p.off..]) catch |e| switch (e) {
             error.WouldBlock => return,
-            // The child stopped reading: Java's copy fails and closes too.
             else => {
                 _ = finish(p);
                 return;
@@ -265,16 +237,6 @@ fn service(p: *Pump) void {
     }
 }
 
-// ---------------------------------------------------------------- watched descriptors
-// A server in Clojure (clj/httpkit_server.clj) watches its listening and
-// connected sockets here. Every wait of the one thread (a child's output or
-// exit, Thread/sleep, an undelivered promise: idle) polls them with the
-// pumps, and calls the watch hook with each that is ready, so the server
-// answers while the script waits, as its threads would in bb. Each ready
-// descriptor's hook runs in a fiber of its own, so a handler that waits
-// lets the other connections be served; a descriptor is not polled again
-// until its hook ends, so one connection's hooks never overlap.
-
 const WatchSlot = struct {
     fd: posix.fd_t = 0,
     used: bool = false,
@@ -286,9 +248,7 @@ var watched: [limits.watch_fds_max]WatchSlot = @splat(.{});
 var watch_count: usize = 0;
 var watch_high: usize = 0;
 var armed_watches: usize = 0;
-/// (fn [fd]) called for a watched descriptor that is ready to read.
 pub var watch_hook: Value = .nil;
-/// The watched descriptors whose hook is running.
 var hooked: [limits.watch_fds_max]posix.fd_t = undefined;
 var hooked_len: usize = 0;
 
@@ -364,8 +324,6 @@ pub fn armFiberWrite(slot: usize, fd: posix.fd_t, data: []const u8) void {
     if (slot + 1 > fiber_poll_high) fiber_poll_high = slot + 1;
 }
 
-/// Cancels an inflight proactive fiber_io read/write and waits until its CQE
-/// has been reaped so the kernel can no longer touch the fiber's stack buffer.
 fn cancelAndWaitFiberIo(slot: usize) void {
     const fp = &fiber_polls[slot];
     std.debug.assert(fp.armed and fp.op != .poll);
@@ -404,9 +362,6 @@ pub fn disarmFiber(slot: usize) void {
     }
 }
 
-/// Called by rt.closeFd before closing FD: cancels any armed io_uring ops
-/// on FD, flushes cancellations so kernel file references drop before close(2),
-/// and wakes parked fibers waiting on it (matching poll's POLLNVAL).
 pub fn onCloseFd(fd: posix.fd_t) void {
     if (!uring.ready) return;
     var needs_flush = false;
@@ -450,8 +405,6 @@ fn watching() bool {
     return false;
 }
 
-/// A watched descriptor's hook, run in a fiber of its own (lib_fiber.zig)
-/// so that it may wait.
 pub fn runHook(fd: Value) E!void {
     const d: posix.fd_t = @intCast(try num.toLong(fd));
     defer if (std.mem.indexOfScalar(posix.fd_t, hooked[0..hooked_len], d)) |i| {
@@ -461,8 +414,6 @@ pub fn runHook(fd: Value) E!void {
     _ = try @import("eval.zig").call(watch_hook, &.{fd});
 }
 
-/// Whether a poll has anything to serve: a live pump or a watched
-/// descriptor outside a hook.
 pub fn hasWork() bool {
     if (active_pumps > 0) return true;
     return watching();
@@ -528,8 +479,6 @@ fn handleFiberIoCqe(tok: uring.Token, res: i32) CqeEffect {
     const e: linux.E = @fromBackingInt(@intCast(-res));
     if (e == .CANCELED or canceling) return .{};
     if (e == .AGAIN or e == .INTR) {
-        // O_NONBLOCK fd or signal interrupt: fall back to POLL_ADD; when it
-        // fires, parkRead/parkWrite sees io_fallback_poll and performs read/write.
         _ = was_op;
         const sqe = uring.getSqe() catch {
             return .{ .woke_fiber = @import("lib_fiber.zig").wakeFd(tok.idx, was_events) };
@@ -671,9 +620,6 @@ fn drainUringCqes() E!CqeEffect {
     return eff;
 }
 
-/// Infallible CQE drain used while synchronously waiting for a cancelled
-/// fiber_io op: handles all fiber/pump completions and disarms watched fds
-/// without spawning (level-triggered watches re-arm on the next uringRound).
 fn drainUringCqesNoSpawn() void {
     var cqes: [64]linux.io_uring_cqe = undefined;
     var batches: u32 = 0;
@@ -695,9 +641,6 @@ fn drainUringCqesNoSpawn() void {
     }
 }
 
-/// One io_uring round for all armed fibers, pumps and watched sockets, up to
-/// MS (0 = peek without blocking, negative = no limit). Returns true when any
-/// fiber woke, pump made progress, or watch hook started.
 pub fn uringRound(ms: i32) E!bool {
     sweepChildren();
     defer sweepChildren();
@@ -739,11 +682,6 @@ pub fn uringRound(ms: i32) E!bool {
     return false;
 }
 
-/// One poll for the descriptors in waits (their revents set), every live
-/// pump and, outside a hook, every watched descriptor, for up to MS
-/// (negative: no limit). Ready pumps are serviced; the first ready
-/// watched descriptor gets a fiber running its hook. Whether anything was
-/// ready. Fallback when io_uring is unavailable.
 pub fn pollRound(waits: []posix.pollfd, ms: i32) E!bool {
     sweepChildren();
     defer sweepChildren();
@@ -758,10 +696,6 @@ pub fn pollRound(waits: []posix.pollfd, ms: i32) E!bool {
         n += 1;
     }
     const first_w = n;
-    // With every fiber slot taken, a ready socket's hook could not start:
-    // leave the sockets out until a fiber ends, as a server's accept waits
-    // for a free thread. Polling them would return at once, again and again,
-    // and spawning would fail into a fiber that cannot take the error.
     if (watch_count > 0 and watch_hook != .nil and @import("lib_fiber.zig").canSpawn()) {
         for (watched[0..watch_high]) |w| {
             if (!w.used or inHook(w.fd)) continue;
@@ -778,7 +712,6 @@ pub fn pollRound(waits: []posix.pollfd, ms: i32) E!bool {
         };
     }
     if (n == 0) {
-        // Nothing to poll: a timed wait still takes its time.
         if (ms > 0) sys.sleep(@as(u64, @intCast(ms)) * std.time.ns_per_ms);
         return false;
     }
@@ -801,28 +734,16 @@ pub fn pollRound(waits: []posix.pollfd, ms: i32) E!bool {
     return true;
 }
 
-/// Waits up to MS (negative: no limit) for EXTRA, while other fibers run
-/// and every pump and watched descriptor is served; true when EXTRA is
-/// ready, false on timeout. With no EXTRA and MS 0 it returns after one
-/// round; with no EXTRA and MS > 0, after MS.
 fn drive(extra: ?posix.pollfd, ms: i32) E!bool {
     const x = extra orelse posix.pollfd{ .fd = -1, .events = 0, .revents = 0 };
     const w = try @import("lib_fiber.zig").park(0, x.fd, x.events, ms);
     return w == .fd;
 }
 
-/// Waits MS milliseconds (Thread/sleep, a promise's deref), serving the
-/// pumps and the watched descriptors meanwhile.
 pub fn idle(ms: i64) E!void {
     if (ms <= 0) return;
     _ = try @import("lib_fiber.zig").park(0, -1, 0, ms);
 }
-
-// ---------------------------------------------------------------- signals
-// sun.misc.Signal/handle (clj/jdk.clj): the C handler writes the signal's
-// number to a self-pipe, which the script watches like a socket, so its
-// Clojure handler runs at the next wait, where bb's runs on a thread of its
-// own at once.
 
 var sig_pipe: [2]posix.fd_t = .{ -1, -1 };
 
@@ -831,8 +752,6 @@ fn onSignal(sig: posix.SIG) callconv(.c) void {
     _ = std.os.linux.write(sig_pipe[1], &b, 1);
 }
 
-/// (signal-catch* signum) -> the self-pipe's read end, after signum's
-/// handler is set to write to it.
 fn signalCatch(args: []Value) E!Value {
     try arity(args, 1, "signal-catch*");
     const sig = try intArg(args[0]);
@@ -846,8 +765,6 @@ fn signalCatch(args: []Value) E!Value {
     return num.makeLong(sig_pipe[0]);
 }
 
-/// (signal-ignored?* signum) -> whether signum is ignored now, as it is
-/// from launch under nohup: the JVM then sets no handler of its own.
 fn signalIgnored(args: []Value) E!Value {
     try arity(args, 1, "signal-ignored?*");
     const sig = try intArg(args[0]);
@@ -857,8 +774,6 @@ fn signalIgnored(args: []Value) E!Value {
     return Value.bool_(old.handler.handler == posix.SIG.IGN);
 }
 
-/// (signal-reset* signum ignore?): signum back to its default action, or
-/// ignored.
 fn signalReset(args: []Value) E!Value {
     try arity(args, 2, "signal-reset*");
     const sig = try intArg(args[0]);
@@ -869,7 +784,6 @@ fn signalReset(args: []Value) E!Value {
     return .nil;
 }
 
-/// (watch-fd* fd) and (unwatch-fd* fd): a server's sockets.
 fn watchFd(args: []Value) E!Value {
     try arity(args, 1, "watch-fd*");
     const fd = try fdArg(args[0]);
@@ -903,21 +817,18 @@ fn unwatchFd(args: []Value) E!Value {
     return .nil;
 }
 
-/// (set-watch-hook* f): the fn called with each ready watched descriptor.
 fn setWatchHook(args: []Value) E!Value {
     try arity(args, 1, "set-watch-hook*");
     watch_hook = args[0];
     return .nil;
 }
 
-/// (idle* ms): waits MS, serving what is watched.
 fn idleF(args: []Value) E!Value {
     try arity(args, 1, "idle*");
     try idle(try num.toLong(args[0]));
     return .nil;
 }
 
-/// Runs the pumps until pump I has finished.
 fn drain(i: usize) E!void {
     const p = &pumps[i];
     var rounds: u64 = 0;
@@ -934,8 +845,6 @@ fn drain(i: usize) E!void {
     }
 }
 
-/// (pump-feed* fd bytes) -> nil; a pump writes BYTES to FD, then closes
-/// it and frees itself.
 fn pumpFeed(args: []Value) E!Value {
     try arity(args, 2, "pump-feed*");
     ignoreSigpipe();
@@ -964,7 +873,6 @@ fn pumpFeed(args: []Value) E!Value {
     return .nil;
 }
 
-/// (pump-capture* fd) -> a pump reading FD to its end.
 fn pumpCapture(args: []Value) E!Value {
     try arity(args, 1, "pump-capture*");
     const fd = try fdArg(args[0]);
@@ -982,8 +890,6 @@ fn pumpCapture(args: []Value) E!Value {
     return num.makeLong(@intCast(i));
 }
 
-/// (pump-take* id) -> once capture ID has finished, what it read as a
-/// byte[]; frees the pump.
 fn pumpTake(args: []Value) E!Value {
     try arity(args, 1, "pump-take*");
     const id = try num.toLong(args[0]);
@@ -1002,10 +908,6 @@ fn pumpTake(args: []Value) E!Value {
     return lib_str.byteArray(p.data.items());
 }
 
-// ---------------------------------------------------------------- descriptors
-
-/// (fd-read* fd max) -> up to MAX bytes as a byte[] once some came, nil
-/// at end of stream; the pumps run while it waits.
 fn fdRead(args: []Value) E!Value {
     try arity(args, 2, "fd-read*");
     const fd = try fdArg(args[0]);
@@ -1025,7 +927,6 @@ fn fdRead(args: []Value) E!Value {
     }
 }
 
-/// (fd-available* fd) -> the bytes readable without blocking.
 fn fdAvailable(args: []Value) E!Value {
     try arity(args, 1, "fd-available*");
     const fd = try fdArg(args[0]);
@@ -1034,8 +935,6 @@ fn fdAvailable(args: []Value) E!Value {
     return num.makeLong(n);
 }
 
-/// (fd-write* fd bytes) -> nil once all are written; the pumps run while
-/// the pipe is full. IOException Broken pipe when the reader has gone.
 fn fdWrite(args: []Value) E!Value {
     try arity(args, 2, "fd-write*");
     ignoreSigpipe();
@@ -1058,8 +957,6 @@ fn fdWrite(args: []Value) E!Value {
     return .nil;
 }
 
-/// (fd-writer* fd) -> a java.io.Writer writing to FD unbuffered, as io/writer
-/// over a child's stdin (lib_str.makeWriter); closing it closes FD.
 fn fdWriter(args: []Value) E!Value {
     try arity(args, 1, "fd-writer*");
     ignoreSigpipe();
@@ -1068,11 +965,6 @@ fn fdWriter(args: []Value) E!Value {
     return lib_str.makeWriter(@intCast(fd));
 }
 
-/// (fd-drain* fd) -> what a pipe holds now, as a byte[], with fd closed,
-/// as Java's reaper drains a child's unread stdout and stderr when it
-/// exits (ProcessPipeInputStream.processExited). Reads only what FIONREAD
-/// reports, so it never waits. nil, and fd left open, while another fiber
-/// waits on fd or has woken for it: its read comes first.
 fn fdDrain(args: []Value) E!Value {
     try arity(args, 1, "fd-drain*");
     const fd = try fdArg(args[0]);
@@ -1100,8 +992,6 @@ fn fdClose(args: []Value) E!Value {
     return .nil;
 }
 
-/// (fd-open* path mode) -> a descriptor for a redirect: mode 0 reads, 1
-/// writes from the start, 2 appends. FileNotFoundException as Java's.
 fn fdOpen(args: []Value) E!Value {
     try arity(args, 2, "fd-open*");
     const path = try strArg(args[0], "path");
@@ -1127,16 +1017,10 @@ fn fdOpen(args: []Value) E!Value {
     return num.makeLong(fd);
 }
 
-/// (fd-lock* fd kind wait?) -> a POSIX record lock on all of fd's file, as
-/// the JVM's FileChannel.lock and tryLock take one (fcntl), so a bb and a
-/// snabb process exclude each other: kind 0 shared, 1 exclusive, 2
-/// unlocks. True once held; false when another process holds a conflicting
-/// lock and wait? is false. With wait? it blocks, as Java's lock does.
 fn fdLock(args: []Value) E!Value {
     try arity(args, 3, "fd-lock*");
     const fd = try fdArg(args[0]);
     const kind = try num.toLong(args[1]);
-    // <fcntl.h> on Linux: F_SETLK 6, F_SETLKW 7; F_RDLCK 0, F_WRLCK 1, F_UNLCK 2.
     var fl = std.mem.zeroes(linux.Flock);
     fl.type = switch (kind) {
         0 => 0,
@@ -1156,12 +1040,8 @@ fn fdLock(args: []Value) E!Value {
     }
 }
 
-// ---------------------------------------------------------------- processes
-
 var live_children: u32 = 0;
 
-/// The program to exec: PROG itself when it names a path, else the first
-/// executable of that name on the parent's PATH, as Java resolves it.
 fn resolve(prog: []const u8, out: *[posix.PATH_MAX + 1]u8) ?[:0]const u8 {
     if (prog.len == 0 or prog.len > posix.PATH_MAX) return null;
     if (std.mem.indexOfScalar(u8, prog, '/') != null) {
@@ -1201,8 +1081,6 @@ fn cStrings(a: raw.Allocator, v: Value) E![:null]?[*:0]const u8 {
     return out;
 }
 
-/// Redirect codes for proc-spawn*: a descriptor to dup (a file or another
-/// child's pipe), or one of these.
 const pipe_code: i64 = -1;
 const to_stdout_code: i64 = -3;
 
@@ -1212,10 +1090,6 @@ fn execFailed(prog: []const u8, dir: Value, code: i32) E {
     return err.throwf(.IOException, "Cannot run program \"{s}\": Exec failed, error: {d} ({s}) ", .{ prog, code, why });
 }
 
-/// (proc-spawn* argv env dir in out err) -> [pid stdin stdout stderr pidfd],
-/// a descriptor -1 where that stream is not a pipe. ENV is a seq of
-/// "K=V" or nil for this process's own; DIR a string or nil; IN, OUT and
-/// ERR are redirect codes. IOException Cannot run program, as Java's.
 fn procSpawn(args: []Value) E!Value {
     try arity(args, 6, "proc-spawn*");
     try @import("lib_sim.zig").guardSyscall("proc-spawn*");
@@ -1235,11 +1109,9 @@ fn procSpawn(args: []Value) E!Value {
         if (st.mode & posix.S.IFMT != posix.S.IFDIR) return execFailed(prog, args[2], 20);
     }
     var pathbuf: [posix.PATH_MAX + 1]u8 = undefined;
-    // A relative path with a slash is found from the child's directory.
     const exe: [:0]const u8 = resolve(prog, &pathbuf) orelse return execFailed(prog, args[2], 2);
     const codes = [3]i64{ try num.toLong(args[3]), try num.toLong(args[4]), try num.toLong(args[5]) };
 
-    // Parent ends: [0] writes the child's stdin, [1] and [2] read its output.
     var mine = [3]posix.fd_t{ -1, -1, -1 };
     var theirs = [3]posix.fd_t{ -1, -1, -1 };
     errdefer for (mine) |fd| if (fd >= 0) sys.close(fd);
@@ -1257,8 +1129,6 @@ fn procSpawn(args: []Value) E!Value {
         } else if (c >= 0) theirs[i] = @intCast(c);
     }
     const report = sys.pipe2(.{ .CLOEXEC = true }) catch return err.throwf(.IOException, "pipe failed", .{});
-    // *out* up to its last newline, as bb's println has flushed it: a
-    // child's output can still come before what print left unflushed.
     lib_str.flushStdoutLines();
     const pid = sys.fork() catch return err.throwf(.IOException, "Cannot run program \"{s}\": fork failed", .{prog});
     if (pid == 0) child(exe, argv.ptr, envp, dirz, theirs, codes, report[1]);
@@ -1272,7 +1142,6 @@ fn procSpawn(args: []Value) E!Value {
         return execFailed(prog, args[2], code);
     }
     live_children += 1;
-    // A recycled pid: an old child's code is not this one's.
     if (reapedEntry(pid)) |r| r.* = .{};
     const pidfd_rc = linux.pidfd_open(pid, 0);
     const pidfd: i64 = if (linux.errno(pidfd_rc) == .SUCCESS) @intCast(pidfd_rc) else -1;
@@ -1280,7 +1149,6 @@ fn procSpawn(args: []Value) E!Value {
     return coll.vectorFrom(&.{ try num.makeLong(pid), try num.makeLong(mine[0]), try num.makeLong(mine[1]), try num.makeLong(mine[2]), try num.makeLong(pidfd) });
 }
 
-/// After fork: only system calls, then exec or report errno and exit.
 fn child(exe: [:0]const u8, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8, dir: ?[:0]const u8, fds: [3]posix.fd_t, codes: [3]i64, report: posix.fd_t) noreturn {
     const dfl = posix.Sigaction{ .handler = .{ .handler = posix.SIG.DFL }, .mask = posix.sigemptyset(), .flags = 0 };
     posix.sigaction(posix.SIG.PIPE, &dfl, null);
@@ -1322,10 +1190,6 @@ fn reapedEntry(pid: posix.pid_t) ?*Reaped {
     return null;
 }
 
-/// Reaps every child that has exited, as the JVM's reaper thread does, so
-/// one nobody waits for (killed with its tree, or run and forgotten) does
-/// not stay a zombie; a later wait finds its code in reaped_tab. Each poll
-/// round runs it while children live.
 pub fn sweepChildren() void {
     while (live_children > 0) {
         var status: i32 = 0;
@@ -1338,8 +1202,6 @@ pub fn sweepChildren() void {
 }
 var reaped_next: usize = 0;
 
-/// The child's exit code once it has exited, reaping it, or null while it
-/// runs (only with W.NOHANG).
 fn reap(pid: posix.pid_t, flags: u32) ?i64 {
     while (true) {
         var status: i32 = 0;
@@ -1362,9 +1224,6 @@ fn reap(pid: posix.pid_t, flags: u32) ?i64 {
     }
 }
 
-/// (proc-wait* pid pidfd ms) -> the exit code once the child has exited
-/// (reaping it), or nil after MS (negative: no limit). The pumps run
-/// meanwhile. Call it at most until it has returned a code.
 fn procWait(args: []Value) E!Value {
     try arity(args, 3, "proc-wait*");
     const pid = try intArg(args[0]);
@@ -1376,7 +1235,6 @@ fn procWait(args: []Value) E!Value {
             if (!(try drive(.{ .fd = fd, .events = posix.POLL.IN, .revents = 0 }, ms))) return .nil;
             if (reapedEntry(pid) == null) _ = reap(pid, 0);
         }
-        // The first waiter to see the code closes the pidfd, once.
         const r = reapedEntry(pid) orelse return num.makeLong(0x80);
         if (!r.closed) {
             r.closed = true;
@@ -1384,7 +1242,6 @@ fn procWait(args: []Value) E!Value {
         }
         return num.makeLong(r.code);
     }
-    // No pidfd (an old kernel): poll for the exit every millisecond.
     const deadline: i64 = if (ms < 0) -1 else sys.milliTimestamp() + ms;
     var rounds: u64 = 0;
     while (rounds < std.math.maxInt(u32)) : (rounds += 1) {
@@ -1396,8 +1253,6 @@ fn procWait(args: []Value) E!Value {
     unreachable;
 }
 
-/// (proc-poll* pid pidfd) -> the exit code when the child has exited
-/// (reaping it), else nil, without waiting.
 fn procPoll(args: []Value) E!Value {
     try arity(args, 2, "proc-poll*");
     const pid = try intArg(args[0]);
@@ -1413,7 +1268,6 @@ fn procPoll(args: []Value) E!Value {
     return num.makeLong(r.code);
 }
 
-/// (proc-kill* pid signal) -> true when the signal was sent.
 fn procKill(args: []Value) E!Value {
     try arity(args, 2, "proc-kill*");
     const pid = try intArg(args[0]);
@@ -1422,8 +1276,6 @@ fn procKill(args: []Value) E!Value {
     return .true;
 }
 
-/// (proc-exec* path argv env) replaces this process, as bb's exec
-/// (GraalVM's ProcessProperties/exec); returns only by throwing.
 fn procExec(args: []Value) E!Value {
     try arity(args, 3, "proc-exec*");
     var arena = raw.Arena.init(gpa);
@@ -1438,15 +1290,11 @@ fn procExec(args: []Value) E!Value {
     return err.throwf(.IOException, "exec failed: {s}: {s}", .{ path, std.mem.span(errnoString(code)) });
 }
 
-/// (proc-self*) -> [pid ppid] of this process.
 fn procSelf(args: []Value) E!Value {
     try arity(args, 0, "proc-self*");
     return coll.vectorFrom(&.{ try num.makeLong(linux.getpid()), try num.makeLong(linux.getppid()) });
 }
 
-// ---------------------------------------------------------------- pseudo-terminals
-
-/// struct winsize of <sys/ioctl.h>.
 const Winsize = extern struct { row: u16, col: u16, xpixel: u16 = 0, ypixel: u16 = 0 };
 
 fn setWinsize(fd: posix.fd_t, rows: i32, cols: i32) bool {
@@ -1455,11 +1303,6 @@ fn setWinsize(fd: posix.fd_t, rows: i32, cols: i32) bool {
     return linux.errno(linux.ioctl(fd, linux.T.IOCSWINSZ, @intFromPtr(&ws))) == .SUCCESS;
 }
 
-/// (pty-spawn* argv env dir rows cols) -> [pid master pidfd]: a new
-/// pseudo-terminal of ROWS by COLS, and the program on it in a session of
-/// its own, the terminal its controlling one and its stdin, stdout and
-/// stderr. MASTER is the parent's end, close-on-exec. ENV and DIR as
-/// proc-spawn* takes them. IOException Cannot run program, as Java's.
 fn ptySpawn(args: []Value) E!Value {
     try arity(args, 5, "pty-spawn*");
     try @import("lib_sim.zig").guardSyscall("pty-spawn*");
@@ -1490,7 +1333,6 @@ fn ptySpawn(args: []Value) E!Value {
     var unlock: c_int = 0;
     if (linux.errno(linux.ioctl(master, linux.T.IOCSPTLCK, @intFromPtr(&unlock))) != .SUCCESS) return err.throwf(.IOException, "cannot unlock the pseudo-terminal", .{});
     if (!setWinsize(master, rows, cols)) return err.throwf(.IllegalArgumentException, "bad terminal size {d}x{d}", .{ rows, cols });
-    // O_RDWR | O_NOCTTY | O_CLOEXEC: the child makes it its terminal itself.
     const peer_flags: usize = @as(u32, @bitCast(linux.O{ .ACCMODE = .RDWR, .NOCTTY = true, .CLOEXEC = true }));
     const src = linux.ioctl(master, linux.T.IOCGPTPEER, peer_flags);
     if (linux.errno(src) != .SUCCESS) return err.throwf(.IOException, "cannot open the pseudo-terminal's peer", .{});
@@ -1518,8 +1360,6 @@ fn ptySpawn(args: []Value) E!Value {
     return coll.vectorFrom(&.{ try num.makeLong(pid), try num.makeLong(master), try num.makeLong(pidfd) });
 }
 
-/// After fork: a session of its own whose controlling terminal is the
-/// pseudo-terminal, which becomes fds 0-2; then exec, as child does.
 fn ptyChild(exe: [:0]const u8, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8, dir: ?[:0]const u8, slave: posix.fd_t, report: posix.fd_t) noreturn {
     const dfl = posix.Sigaction{ .handler = .{ .handler = posix.SIG.DFL }, .mask = posix.sigemptyset(), .flags = 0 };
     for ([_]posix.SIG{ .PIPE, .INT, .QUIT, .HUP, .TERM, .CHLD, .WINCH }) |s| posix.sigaction(s, &dfl, null);
@@ -1538,18 +1378,12 @@ fn ptyChild(exe: [:0]const u8, argv: [*:null]const ?[*:0]const u8, envp: [*:null
     fail(report, @backingInt(linux.errno(rc)));
 }
 
-/// (pty-resize* master rows cols) -> true once the terminal is ROWS by
-/// COLS; the kernel sends SIGWINCH to its foreground process group.
 fn ptyResize(args: []Value) E!Value {
     try arity(args, 3, "pty-resize*");
     if (!setWinsize(try fdArg(args[0]), try intArg(args[1]), try intArg(args[2]))) return .false;
     return .true;
 }
 
-/// (pty-read* master max ms) -> up to MAX bytes as a byte[] once some
-/// came, an empty one after MS (negative: no limit), nil once the terminal
-/// has hung up (every process holding it has gone: EIO on Linux). The
-/// pumps run while it waits.
 fn ptyRead(args: []Value) E!Value {
     try arity(args, 3, "pty-read*");
     const fd = try fdArg(args[0]);

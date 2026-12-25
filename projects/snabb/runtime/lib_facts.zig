@@ -1,15 +1,3 @@
-//! snabb.facts: Zero-deserialization read views and native Datalog query engine
-//! over virke.facts 16 KB page-aligned PROT_READ | MAP_SHARED segments.
-//!
-//! Scalar immediates and pre-hashed Str/Double/Long leaves are handed directly
-//! from PROT_READ mappings into snabb with 0% COW and 0 allocations. Compound
-//! EDN values (FBBFLAT1 blobs) are relocated into a handle-owned bump arena
-//! without creating per-blob kernel VMAs.
-//!
-//! A leaf points into its segment's mapping for as long as the program holds
-//! it, past the refresh! that drops the segment (sealed, compacted) and past
-//! close!: the reader hands such a mapping to gc.retireMapping, which unmaps
-//! it once nothing points into it.
 const std = @import("std");
 const sys = @import("sys");
 const facts = @import("facts");
@@ -37,7 +25,6 @@ const Value = value.Value;
 const E = err.Error;
 const gpa = raw.page;
 
-// Compile-time ABI parity proof between virke.facts and snabb/runtime/value.zig.
 comptime {
     std.debug.assert(@backingInt(value.Tag.long) == fmt.SNABB_TAG_LONG);
     std.debug.assert(@backingInt(value.Tag.double) == fmt.SNABB_TAG_DOUBLE);
@@ -62,7 +49,6 @@ const ReaderHandle = struct {
     rd: reader_mod.StoreReader = undefined,
 };
 
-/// The real file system, but for the unmaps (see the top of the file).
 const reader_fs: facts.fs.Fs = .{ .ctx = null, .vt = &reader_vt };
 const reader_vt: facts.fs.Fs.VTable = blk: {
     var vt = facts.fs.real.vt.*;
@@ -101,8 +87,6 @@ fn allocHandle(dir: []const u8) E!usize {
 
 fn closeHandle(h: *ReaderHandle) void {
     h.rd.close();
-    // The collector scans this table. Its freed memory's addresses may be a
-    // later segment's, which a stale pointer here would keep mapped.
     @memset(std.mem.asBytes(&h.rd), 0);
     h.in_use = false;
 }
@@ -153,8 +137,6 @@ fn entityArg(v: Value) E!u64 {
     return @bitCast(signed);
 }
 
-/// Zero-copy conversion of a ResolvedDatom's value to a first-class snabb.Value.
-/// Immediates and pre-hashed PROT_READ Str/Double/Long leaves allocate 0 bytes!
 fn resolvedValToSnabb(h: *ReaderHandle, rd: reader_mod.ResolvedDatom) E!Value {
     _ = h;
     const d = rd.datom;
@@ -168,7 +150,6 @@ fn resolvedValToSnabb(h: *ReaderHandle, rd: reader_mod.ResolvedDatom) E!Value {
         },
         .snabb_leaf => blk: {
             const ptr = rd.leafPtr() orelse break :blk .nil;
-            // Pre-hashed object living in PROT_READ | MAP_SHARED segment: 0 alloc, 0 COW!
             break :blk Value.from(@intFromPtr(ptr));
         },
         .flat_blob => blk: {
@@ -207,7 +188,6 @@ fn resolvedToMap(h: *ReaderHandle, rd: reader_mod.ResolvedDatom) E!Value {
     return coll.mapFromKvs(&kvs, false);
 }
 
-/// Parses duration string ("2h", "30m", "10s", "500ms") -> nanoseconds, or integer ns.
 fn parseDurationNs(v: Value) E!i64 {
     if (num.isNumber(v)) return num.toLong(v);
     if (!v.is(.string)) return err.throwf(.IllegalArgumentException, "snabb.facts: duration must be int ns or string like \"2h\"", .{});
@@ -244,7 +224,6 @@ fn parseDurationNs(v: Value) E!i64 {
     return n * mult;
 }
 
-/// Converts a snabb.Value into a virke.facts val_key for AVET range pruning.
 fn snabbValToKey(v: Value) E!u64 {
     if (v.isFix()) return fmt.valKeySigned(v.fix());
     if (v.is(.long)) return fmt.valKeySigned(v.as(value.Long).v);
@@ -255,10 +234,6 @@ fn snabbValToKey(v: Value) E!u64 {
     if (v == .nil) return fmt.SNABB_NIL;
     return err.throwf(.IllegalArgumentException, "snabb.facts: unsupported range key type", .{});
 }
-
-// ---------------------------------------------------------------------------
-// Native Datalog Query Engine (snabb.facts/q)
-// ---------------------------------------------------------------------------
 
 fn isLogicVar(v: Value) bool {
     if (!v.is(.symbol)) return false;
@@ -374,7 +349,6 @@ fn parseClauseList(vt: *VarTable, vec_v: Value) E![]Clause {
     return out;
 }
 
-/// The first `buf.len` items of a list form.
 fn listItems(form: Value, buf: []Value) []Value {
     var len: usize = 0;
     var cur = form;
@@ -400,7 +374,6 @@ fn parseClause(vt: *VarTable, c: Value) E!Clause {
     if (n == 0) return err.throwf(.IllegalArgumentException, "snabb.facts/q: empty clause", .{});
     const first = coll.vecNth(c, 0);
 
-    // Predicate / near? / optional clause: [(op ...)]
     if (first.is(.list) or first.is(.cons)) {
         var buf: [16]Value = undefined;
         const items = listItems(first, &buf);
@@ -447,7 +420,6 @@ fn parseClause(vt: *VarTable, c: Value) E!Clause {
         } };
     }
 
-    // Data pattern: [e a v] or [e a v t]
     if (n < 3 or n > 4) return err.throwf(.IllegalArgumentException, "snabb.facts/q: pattern clause expects 3 or 4 elements", .{});
     const e_term = try parseTerm(vt, first);
     const a_val = coll.vecNth(c, 1);
@@ -532,8 +504,6 @@ fn evalPred(row: *const BindingRow, p: PredClause) E!bool {
 
 const RowList = heap.List(BindingRow);
 
-/// How a pattern joins the rows bound so far. Each way gives the same rows;
-/// `auto` picks by cost, the others let a test or a benchmark hold one still.
 const JoinMode = enum { auto, hash, nested };
 
 const EvalCtx = struct {
@@ -548,13 +518,9 @@ const Window = struct { since: i64, until: i64 };
 
 const KeyRange = struct { lo: u64 = 0, hi: u64 = std.math.maxInt(u64) };
 
-/// The AVET keys of the datoms whose value can equal `v`, or null where a key
-/// does not tell: a keyword's is its segment's dictionary id, and a compound
-/// value's an arena offset.
 fn equalKeys(v: Value) ?KeyRange {
     if (v.is(.double)) {
         const d = v.as(value.Double).v;
-        // 0.0 and -0.0 are equal and have neighbouring keys.
         if (d == 0) return .{ .lo = fmt.valKeyFloat(-0.0), .hi = fmt.valKeyFloat(0.0) };
         return .{ .lo = fmt.valKeyFloat(d), .hi = fmt.valKeyFloat(d) };
     }
@@ -571,15 +537,11 @@ fn equalKeys(v: Value) ?KeyRange {
     return .{ .lo = k, .hi = k };
 }
 
-/// The AVET keys of the datoms that can satisfy `(op ?v c)`. Longs and doubles
-/// are keyed in two separate orders while predicates compare across them, so
-/// the range has to reach into both.
 fn predKeys(op: PredOp, c: Value) E!?KeyRange {
     if (!(c.isFix() or c.is(.long) or c.is(.double))) return null;
     if (op == .ne_op) return null;
     if (op == .eq_op) return equalKeys(c);
     const d = try num.toDouble(c);
-    // Past 2^53 the predicate's own rounding makes neighbours equal.
     if (!(@abs(d) < 1 << 53)) return null;
     return switch (op) {
         .gt, .ge => .{ .lo = @min(fmt.valKeySigned(@intFromFloat(@floor(d))), fmt.valKeyFloat(if (d == 0) -0.0 else d)) },
@@ -600,14 +562,11 @@ fn patTerm(pat: *const PatternClause, pos: Pos) Term {
     };
 }
 
-/// A scanned datom whose terms become Values when first asked for, so that a
-/// row rejected on its entity never decodes a compound value.
 const ScannedDatom = struct {
     h: *ReaderHandle,
     rd: reader_mod.ResolvedDatom,
     terms: [positions.len]?Value = @splat(null),
 
-    /// Null for an attribute the segment cannot name.
     fn term(self: *ScannedDatom, pos: Pos) E!?Value {
         const i = @backingInt(pos);
         if (self.terms[i]) |v| return v;
@@ -635,8 +594,6 @@ const ScannedDatom = struct {
     }
 };
 
-/// A pattern with what the clause after it lets a scan skip: that clause still
-/// runs, so these only have to keep every datom it would.
 const PatternScan = struct {
     ectx: *EvalCtx,
     pat: PatternClause,
@@ -676,8 +633,6 @@ const PatternScan = struct {
         return self.pat.attr_ns != null and self.pat.attr_name != null;
     }
 
-    /// Calls cb with every datom that can match the pattern for a row binding
-    /// these terms, from the narrowest index that has them all.
     fn scan(self: *const PatternScan, e: ?Value, v: ?Value, w: Window, ctx: anytype, comptime cb: fn (@TypeOf(ctx), reader_mod.ResolvedDatom) bool) E!void {
         const rd = &self.ectx.h.rd;
         const pat = &self.pat;
@@ -696,11 +651,9 @@ fn isAssertedIn(d: fmt.Datom, w: Window) bool {
     return d.op != .retract and d.op != .tombstone and d.tx_ns >= w.since and d.tx_ns <= w.until;
 }
 
-/// One index lookup per row.
 fn nestedJoin(ps: *const PatternScan, rows: *RowList) E!void {
     var arena = raw.Arena.init(gpa);
     defer arena.deinit();
-    // Many rows name few entities, and each as-of lookup walks the hot log.
     var latest: std.AutoHashMapUnmanaged(u64, ?reader_mod.ResolvedDatom) = .{};
 
     var next_rows: RowList = .{};
@@ -748,9 +701,6 @@ fn nestedJoin(ps: *const PatternScan, rows: *RowList) E!void {
     rows.* = next_rows;
 }
 
-/// When entities were first tombstoned. An entity lookup shows nothing of an
-/// entity tombstoned by then, a scan over values or times does not know; the
-/// hash join scans where the nested loop looked up, so it has to ask.
 const Tombstones = struct {
     rd: *const reader_mod.StoreReader,
     alloc: std.mem.Allocator,
@@ -789,7 +739,6 @@ const Tombstones = struct {
     }
 };
 
-/// The pattern's positions whose variable every row has bound.
 fn joinKeys(pat: *const PatternClause, bound_in_all: u32, buf: *[positions.len]Pos) []const Pos {
     var n: usize = 0;
     for (positions) |pos| switch (patTerm(pat, pos)) {
@@ -802,25 +751,19 @@ fn joinKeys(pat: *const PatternClause, bound_in_all: u32, buf: *[positions.len]P
     return buf[0..n];
 }
 
-/// Whether one scan of the pattern's datoms beats a lookup per row. False too
-/// where a single scan cannot give what the lookups would.
 fn hashJoinPays(ps: *const PatternScan, rows: []const BindingRow, keys: []const Pos, bound_in_some: u32) bool {
     if (keys.len == 0 or ps.ectx.join == .nested) return false;
     const pat = &ps.pat;
     const e_const = pat.e == .constant;
     const e_key = std.mem.indexOfScalar(Pos, keys, .e) != null;
-    // After an optional clause some rows would look the entity up, some scan.
     if (pat.e == .var_idx and !e_key and bound_in_some & (@as(u32, 1) << @intCast(pat.e.var_idx)) != 0) return false;
-    // As of a time, a known entity has one value per attribute.
     if (ps.ectx.as_of_ns != null and (e_const or e_key) and ps.attrKnown()) return false;
-    // Each row's window decides which tombstones its lookup sees.
     if (e_const and ps.near != null) return false;
     if (ps.ectx.join == .hash) return true;
     if (rows.len < 2) return false;
 
     const rd = &ps.ectx.h.rd;
     const until = ps.ectx.as_of_ns orelse ps.ectx.until_ns;
-    // A hot log has no index: every lookup walks it. Sealed ones are searched.
     const hot: u64 = if (rd.hot) |*h| h.watermark().datom_count else 0;
     var full = hot;
     for (rd.sealed.items) |*s| {
@@ -834,8 +777,6 @@ fn hashJoinPays(ps: *const PatternScan, rows: []const BindingRow, keys: []const 
     return lookup *| rows.len >= one_scan;
 }
 
-/// The rows of nestedJoin, in its order of rows, from one scan of the
-/// pattern's datoms against a hash table of the rows.
 fn hashJoin(ps: *const PatternScan, keys: []const Pos, rows: *RowList) E!void {
     const none = std.math.maxInt(u32);
     var arena = raw.Arena.init(gpa);
@@ -853,7 +794,6 @@ fn hashJoin(ps: *const PatternScan, keys: []const Pos, rows: *RowList) E!void {
         var h: u32 = 0;
         for (keys) |pos| {
             const v = evalTerm(row, patTerm(&ps.pat, pos)).?;
-            // An entity that is no number is an error, as in a lookup.
             if (pos == .e) _ = try entityArg(v);
             h = 31 *% h +% try eq.hasheq(v);
         }
@@ -879,7 +819,6 @@ fn hashJoin(ps: *const PatternScan, keys: []const Pos, rows: *RowList) E!void {
         tombs: ?Tombstones,
         alloc: std.mem.Allocator,
         out: *RowList,
-        /// out's rows, by the index of the row each extends.
         from: std.ArrayListUnmanaged(u32) = .empty,
         failed: ?E = null,
 
@@ -927,8 +866,6 @@ fn hashJoin(ps: *const PatternScan, keys: []const Pos, rows: *RowList) E!void {
     try ps.scan(evalTerm(&no_row, ps.pat.e), evalTerm(&no_row, ps.pat.v), all, &ctx, Ctx.onDatom);
     if (ctx.failed) |fe| return fe;
 
-    // Back to the order of the rows (a counting sort): the first clause's
-    // order, usually time, is what a reader of the results expects.
     const ends = alloc.alloc(usize, n) catch return oom();
     @memset(ends, 0);
     for (ctx.from.items) |i| ends[i] += 1;
@@ -1015,10 +952,6 @@ fn evalClauses(
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Clojure Native Builtins (snabb.facts/*)
-// ---------------------------------------------------------------------------
 
 fn openF(args: []Value) E!Value {
     if (args.len > 1) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.facts/open", .{args.len});
@@ -1219,13 +1152,11 @@ fn avetRangeF(args: []Value) E!Value {
 const AggOp = enum { count, min, max, sum };
 
 const FindItem = struct {
-    /// Null for a plain ?var, which the aggregates beside it are grouped by.
     agg: ?AggOp,
     var_idx: usize,
     key: Value,
 };
 
-/// Parses `?x` (key :x) or `(op ?x)` (key :op-x).
 fn parseFindItem(vt: *VarTable, form: Value) E!FindItem {
     if (isLogicVar(form)) {
         const name = form.as(value.Symbol).name.as(value.Str).bytes();
@@ -1239,8 +1170,6 @@ fn parseFindItem(vt: *VarTable, form: Value) E!FindItem {
     const op = std.meta.stringToEnum(AggOp, op_name) orelse
         return err.throwf(.IllegalArgumentException, "snabb.facts/q: unknown aggregate {s} (count, min, max or sum)", .{op_name});
     const name = items[1].as(value.Symbol).name.as(value.Str).bytes();
-    // A misspelt plain var shows as nil in every row; a misspelt aggregate
-    // would look like a real answer.
     const idx = vt.find(name) orelse
         return err.throwf(.IllegalArgumentException, "snabb.facts/q: {s} is in :find but not in :where", .{name});
     var kbuf: [256]u8 = undefined;
@@ -1249,13 +1178,9 @@ fn parseFindItem(vt: *VarTable, form: Value) E!FindItem {
     return .{ .agg = op, .var_idx = idx, .key = try makeKw("", key) };
 }
 
-/// One aggregate over one group. It holds no Value: `best` is a row's index,
-/// so the accumulators can live outside the collected heap.
 const Acc = struct {
     n: u64 = 0,
     best: ?u32 = null,
-    // Apart until the end, so that neither the order of the rows nor a sum
-    // passing beyond a long on its way changes an all-integer answer.
     ints: i128 = 0,
     floats: f64 = 0,
     any_float: bool = false,
@@ -1285,8 +1210,6 @@ const Acc = struct {
         }
     }
 
-    /// NaN beats every number, as in Clojure's min and max, and of two equal
-    /// numbers a long beats a double, so the order of the rows does not show.
     fn better(op: AggOp, v: Value, best: Value) E!bool {
         if (num.isNumber(v) and num.isNumber(best)) {
             if (std.math.isNan(try num.toDouble(best))) return false;
@@ -1313,9 +1236,6 @@ const Acc = struct {
     }
 };
 
-/// One map per distinct tuple of the plain ?vars, in order of first
-/// appearance. An aggregate skips rows where its variable is nil (an optional
-/// clause that found nothing); no rows at all make no group, so no result.
 fn aggregate(find: []const FindItem, rows: []const BindingRow) E!Value {
     const none = std.math.maxInt(u32);
     var arena = raw.Arena.init(gpa);
@@ -1368,11 +1288,6 @@ fn sameGroup(find: []const FindItem, a: *const BindingRow, b: *const BindingRow)
     return true;
 }
 
-/// (snabb.facts/q query-map) or (snabb.facts/q handle query-map).
-/// :find takes ?vars, giving a map per matching row keyed by the names without
-/// their `?`, and (count|min|max|sum ?var), keyed :count-var and so on, over
-/// the rows that agree on the plain ?vars.
-/// :join :hash or :nested fixes how patterns join, for tests and benchmarks.
 fn qF(args: []Value) E!Value {
     if (args.len < 1 or args.len > 2) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.facts/q", .{args.len});
     const h = if (args.len == 2) try getHandle(args[0]) else try getDefaultHandle();
@@ -1416,7 +1331,6 @@ fn qF(args: []Value) E!Value {
         aggregates = aggregates or find_buf[i].agg != null;
     }
     const find = find_buf[0..find_n];
-    // (min ?t) and a variable ?min-t would share a key, and one would vanish.
     if (aggregates) for (find, 0..) |f, i| for (find[0..i]) |g| {
         if (f.key == g.key) return err.throwf(.IllegalArgumentException, "snabb.facts/q: two :find items are named :{s}", .{(try kwParts(f.key)).name});
     };
@@ -1447,8 +1361,6 @@ fn qF(args: []Value) E!Value {
     return coll.vectorFrom(results.items());
 }
 
-/// Converts a Clojure map {:e :a :v :t :op :producer} into a store.InputDatom,
-/// serializing compound EDN values (maps/vectors/sets/lists) into FBBFLAT1 blobs.
 fn mapToInputDatom(alloc: raw.Allocator, m: Value) E!store_mod.InputDatom {
     if (!coll.isMap(m)) return err.throwf(.IllegalArgumentException, "snabb.facts/emit-sync!: datom must be a map", .{});
     const ev = try coll.mapGet(m, try makeKw("", "e"), .nil);
@@ -1503,7 +1415,6 @@ fn mapToInputDatom(alloc: raw.Allocator, m: Value) E!store_mod.InputDatom {
             payload = buf;
         },
         else => {
-            // Compound EDN value (vector, map, set, list) -> FBBFLAT1 blob!
             val_kind = .flat_blob;
             val_raw = 0;
             payload = try lib_flat.encodeToAlloc(alloc, vv);
@@ -1524,7 +1435,6 @@ fn mapToInputDatom(alloc: raw.Allocator, m: Value) E!store_mod.InputDatom {
     };
 }
 
-/// (snabb.facts/emit-sync! [sock-path] datoms-vec) -> assigned tx_seq
 fn emitSyncF(args: []Value) E!Value {
     if (args.len < 1 or args.len > 2) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.facts/emit-sync!", .{args.len});
     var sbuf: [sys.max_path_bytes]u8 = undefined;
@@ -1549,7 +1459,6 @@ fn emitSyncF(args: []Value) E!Value {
     return num.makeLong(@intCast(seq));
 }
 
-/// (snabb.facts/forget! [sock-path] entity-id) -> removed datoms count
 fn forgetF(args: []Value) E!Value {
     if (args.len < 1 or args.len > 2) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.facts/forget!", .{args.len});
     var sbuf: [sys.max_path_bytes]u8 = undefined;
@@ -1584,9 +1493,6 @@ fn statusF(args: []Value) E!Value {
     return coll.mapFromKvs(&kvs, false);
 }
 
-/// (snabb.facts/watch opts callback): subscribes to factd.sock notifications (zero polling)
-/// and invokes (callback {:e :a :v :t :tx}) for each new matching datom.
-/// opts: {:sock path :dir path :attrs #{:kw ...} :max-events N}
 fn watchF(args: []Value) E!Value {
     if (args.len != 2) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.facts/watch", .{args.len});
     const opts = args[0];
@@ -1624,9 +1530,6 @@ fn watchF(args: []Value) E!Value {
         if (note.magic != wire_mod.WIRE_MAGIC) break;
         h.rd.refresh() catch {};
 
-        // Emit all datoms with tx_seq > the floor seen before this note.
-        // Sealed T-logs are in time order, not tx_seq order, so the floor is
-        // fixed for the whole scan and the new maximum is kept aside.
         const EmitCtx = struct {
             h: *ReaderHandle,
             floor_seq: u64,
@@ -1674,7 +1577,6 @@ fn watchF(args: []Value) E!Value {
     return Value.makeFix(@intCast(delivered));
 }
 
-/// Tier A ring helpers for Clojure producers (segel/skal/tern/varv).
 fn ringOpenF(args: []Value) E!Value {
     if (args.len < 1 or args.len > 2) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.facts/ring-open", .{args.len});
     const name = if (args[0].is(.string)) str.bytesOf(args[0]) else return err.throwf(.IllegalArgumentException, "ring-open: name must be string", .{});
@@ -1772,9 +1674,6 @@ pub const entries = [_]Entry{
     .{ .name = "snabb.facts/allowed-env?", .f = allowedEnvF },
 };
 
-// ---------------------------------------------------------------------------
-// Gate 5 Unit Test: PROT_READ pre-hash safety (0 SIGSEGV on eq.hasheq)
-// ---------------------------------------------------------------------------
 test "snabb.facts PROT_READ pre-hashed Str/Double/Long hash parity & 0 SIGSEGV" {
     const linux = std.os.linux;
     var rnd: [8]u8 = undefined;
@@ -1813,9 +1712,6 @@ test "snabb.facts PROT_READ pre-hashed Str/Double/Long hash parity & 0 SIGSEGV" 
     var rd = try reader_mod.StoreReader.open(std.testing.allocator, dir);
     defer rd.close();
 
-    // Every mapped segment is PROT_READ | MAP_SHARED. Hashing every SnabbStr via
-    // snabb's real eq.hasheq MUST NOT write to the header (would SIGSEGV!) and
-    // MUST match Clojure's Murmur3 hash bit-for-bit!
     for (0..500) |i| {
         const s = try std.fmt.bufPrint(&sbuf, "chrome-tab-{d}-🚀", .{i});
         const eid = fmt.entityIdInt("test/ro", @intCast(i));

@@ -24,7 +24,6 @@
         (println "soak: missing required binaries:" (str/join ", " missing))
         (println "  build them with: zig build -p build --release && zig build facts-daemon -p build && zig build -Dgc-stress -p build --release"))
       (System/exit 1)))
-  ;; Fail fast if SNABB_ORACLE is missing or resolves to snabb (needed by snabb pbt).
   (diff/runtime :bb))
 
 (defn- commands [seed]

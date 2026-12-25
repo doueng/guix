@@ -1,8 +1,3 @@
-; clojure.core's Clojure part for snabb, loaded at start into clojure.core.
-; The natives (runtime/builtins.zig and lib_*.zig) are already defined; this
-; file adds the macros and the long tail. Until destructure is defined, the
-; code below uses only fn*, let* and loop*.
-
 (def defmacro
   (fn* defmacro [&form &env name & decl]
     (let* [doc (if (string? (first decl)) (first decl) nil)
@@ -167,8 +162,6 @@
   ([c1 c2] (lazy-seq (let [s1 (seq c1) s2 (seq c2)] (when (and s1 s2) (cons (first s1) (cons (first s2) (interleave (rest s1) (rest s2))))))))
   ([c1 c2 & colls] (lazy-seq (let [ss (map seq (conj colls c2 c1))] (when (every? identity ss) (concat (map first ss) (apply interleave (map rest ss))))))))
 
-;; ---------------------------------------------------------------- destructuring
-
 (def destructure-map*
   (fn* [x]
     (if (seq? x)
@@ -185,9 +178,6 @@
 
 (def seq-to-map-for-destructuring (fn* seq-to-map-for-destructuring [s] (destructure-map* s)))
 
-;; bb 1.13's map destructuring, ported from SCI's sci.impl.destructure
-;; (Clojure's destructure plus :keys!/:syms!/:strs! required keys, keys
-;; after & in a directive, :all, :select, :excess and :missing).
 (def req!
   (fn* [m k]
     (if (contains? m k) (get m k)
@@ -425,7 +415,6 @@
          new-sigs (map fn-arity* sigs)]
     (with-meta (if name (list* 'fn* name new-sigs) (cons 'fn* new-sigs)) (meta &form))))
 
-;; defmacro again, now that fn destructures its parameters.
 (def defmacro
   (fn* defmacro [&form &env name & decl]
     (let* [doc (if (string? (first decl)) (first decl) nil)
@@ -466,7 +455,6 @@
         fdecl (if (vector? (first fdecl)) (list fdecl) fdecl)
         attr2 (when (map? (last fdecl)) (last fdecl))
         fdecl (if attr2 (butlast fdecl) fdecl)
-        ;; Clojure's order: the name's metadata, :arglists, :doc, the attr maps.
         m (merge-meta* (merge-meta* (merge-meta* (assoc (or (meta name) {}) :arglists (list 'quote (map first fdecl))) (if doc {:doc doc} nil)) attr) attr2)]
     (list 'def (with-meta name m) (with-meta (cons 'clojure.core/fn (cons name fdecl)) (meta &form)))))
 
@@ -479,9 +467,6 @@
   [name & decl]
   (let [[pre [args expr]] (split-with (comp not vector?) decl)]
     (list* 'clojure.core/defn name (concat pre [args (apply (eval (list 'clojure.core/fn args expr)) args)]))))
-
-
-;; ---------------------------------------------------------------- control macros
 
 (defmacro if-let
   ([bindings then] (list 'clojure.core/if-let bindings then nil))
@@ -688,9 +673,6 @@
 
 (defn- sorted-key* [sc e] (if (map? sc) (key e) e))
 (defn- seq-from* [sc k asc]
-  ;; Clojure's Sorted.seqFrom: from the first entry at or past k, walking
-  ;; the order (asc) or against it. A linear walk: snabb's sorted
-  ;; collections are sorted arrays without a seek.
   (if asc
     (seq (drop-while #(neg? (snabb.impl/sorted-compare* sc (sorted-key* sc %) k)) (seq sc)))
     (seq (drop-while #(pos? (snabb.impl/sorted-compare* sc (sorted-key* sc %) k)) (rseq sc)))))
@@ -759,15 +741,12 @@
   `(letfn* ~(vec (mapcat (fn [spec] [(first spec) (cons 'clojure.core/fn spec)]) fnspecs)) ~@body))
 
 (defmacro future [& body] `(future-call (fn [] ~@body)))
-;; A future runs in a fiber of its own: cancelling one that has not ended
-;; interrupts it, as bb's thread; a java.util.concurrent.Future is asked.
 (defn- as-future* [f]
   (when-not (or (future? f) (instance? java.util.concurrent.Future f))
     (throw (ClassCastException. (str (.getName (class f)) " cannot be cast to java.util.concurrent.Future"))))
   f)
 (defn future-cancel [f] (if (future? (as-future* f)) (snabb.impl/future-cancel* f) (.cancel f true)))
 (defn future-cancelled? [f] (if (future? (as-future* f)) (snabb.impl/future-cancelled?* f) (.isCancelled f)))
-;; No agent threads run here, so there are none to stop.
 (defn shutdown-agents [] nil)
 (defmacro locking [x & body]
   `(let [lockee# ~x]
@@ -795,16 +774,12 @@
     (throw (ex-info "with-local-vars requires a vector for its bindings" {:type :sci/error})))
   (when-not (even? (count name-vals-vec))
     (throw (ex-info "with-local-vars requires an even number of forms in binding vector" {:type :sci/error})))
-  ;; Real vars, unnamed in a hidden namespace, bound for the body as
-  ;; Clojure's are, so var-get and var-set work.
   `(let [~@(interleave (take-nth 2 name-vals-vec)
                        (repeat '(.setDynamic (clojure.core/intern (clojure.core/create-ns 'snabb.locals) (gensym "local")))))]
      (push-thread-bindings (hash-map ~@(mapcat (fn [[n v]] [n v]) (partition 2 name-vals-vec))))
      (try ~@body (finally (pop-thread-bindings)))))
 (defmacro refer-clojure [& filters] `(snabb.impl/refer* 'clojure.core (hash-map ~@filters)))
 (defmacro trampoline* [& body] `(do ~@body))
-
-;; ---------------------------------------------------------------- seq library
 
 (defn second* [x] (first (next x)))
 (defn last* [x] (last x))
@@ -925,8 +900,6 @@
 (defn iteration [step & {:keys [somef vf kf initk] :or {vf identity kf identity somef some? initk nil}}]
   ((fn next [k] (lazy-seq (let [ret (step k)] (when (somef ret) (cons (vf ret) (when-some [k (kf ret)] (next k))))))) initk))
 
-;; ---------------------------------------------------------------- maps
-
 (defn merge [& maps]
   (when (some identity maps)
     (reduce (fn [m1 m2] (if m2 (if m1 (conj m1 m2) m2) m1)) maps)))
@@ -966,8 +939,6 @@
 (defn update-vals [m f] (with-meta (persistent! (reduce-kv (fn [acc k v] (assoc! acc k (f v))) (if (instance? clojure.lang.IEditableCollection m) (transient m) (transient {})) m)) (meta m)))
 (defn find-keyword* [x] x)
 
-;; ---------------------------------------------------------------- transducers
-
 (defn completing ([f] (completing f identity)) ([f cf] (fn ([] (f)) ([x] (cf x)) ([x y] (f x y)))))
 (defn map-xf [f]
   (fn [rf] (fn ([] (rf)) ([result] (rf result)) ([result input] (rf result (f input))) ([result input & inputs] (rf result (apply f input inputs))))))
@@ -999,7 +970,6 @@
   ([xform coll] (or (seq (into-xf* [] xform coll)) ()))
   ([xform coll & colls] (or (seq (into-xf* [] xform (apply map vector coll colls))) ())))
 (defn eduction [& xforms] (sequence (apply comp (butlast xforms)) (last xforms)))
-;; Clojure's Eduction constructor; snabb's eduction is a lazy sequence.
 (defn ->Eduction [xform coll] (sequence xform coll))
 (defn halt-when
   ([pred] (halt-when pred nil))
@@ -1012,8 +982,6 @@
 (defn range-generic* [start end step]
   (let [cmp (if (pos? step) < >)]
     ((fn r [x] (lazy-seq (when (cmp x end) (cons x (r (+ x step)))))) start)))
-
-;; ---------------------------------------------------------------- hierarchies
 
 (defn make-hierarchy [] {:parents {} :descendants {} :ancestors {}})
 (def global-hierarchy (atom (make-hierarchy)))
@@ -1044,8 +1012,6 @@
            (when (contains? (ta parent) tag) (throw (new Exception (str "Cyclic derivation:" (pr-str parent) "has" (pr-str tag) "as ancestor"))))
            {:parents (assoc (:parents h) tag (conj (get tp tag #{}) parent))
             :ancestors (tf (:ancestors h) tag td parent ta)
-            ;; SCI records a deftype or record class among descendants as
-            ;; its symbol, ns/Name.
             :descendants (tf (:descendants h) parent ta
                              (if (and (class? tag) (or (isa? tag clojure.lang.IRecord) (isa? tag clojure.lang.IType)))
                                (let [n (.getName tag) i (.lastIndexOf n ".")] (symbol (subs n 0 i) (subs n (inc i))))
@@ -1062,8 +1028,6 @@
      (if (contains? (parent-map tag) parent)
        (reduce (fn [h [a b]] (derive h a b)) (make-hierarchy) (partition 2 deriv-seq))
        h))))
-
-;; ---------------------------------------------------------------- multimethods
 
 (defn multifn-state* [mf] (:snabb.impl/multifn (meta mf)))
 (defn- dominates* [h prefers x y]
@@ -1090,9 +1054,6 @@
     (if (instance? clojure.lang.Atom h) @h h)))
 (defn make-multifn* [name dispatch-fn default hierarchy]
   (let [state (atom {:name name :dispatch-fn dispatch-fn :default default :hierarchy hierarchy :methods {} :prefers {}})
-        ;; The method found for each dispatch value, kept while the methods,
-        ;; prefers and hierarchy it was found under are the same values, as
-        ;; Clojure's MultiFn caches against its hierarchy.
         cache (volatile! [nil nil {}])
         lookup (fn [dv]
                  (let [s @state
@@ -1102,7 +1063,6 @@
                    (if (identical? hit ::none)
                      (let [m (find-method* state dv)
                            known (if (and (identical? (nth c 0) s) (identical? (nth c 1) h)) (nth c 2) {})]
-                       ;; Only methods found: multi-hit* reads nil as not cached.
                        (when m (vreset! cache [s h (assoc known dv m)]))
                        m)
                      hit)))
@@ -1129,9 +1089,6 @@
   `(do (swap! (multifn-state* ~multifn) assoc-in [:methods ~dispatch-val] (fn ~@fn-tail)) ~multifn))
 (defn methods [mf] (:methods @(multifn-state* mf)))
 
-;; print-method and print-dup. The printer is native; once a script adds a
-;; method to print-method, the watch below hands it print-hook*, which it
-;; asks for each value it prints.
 (defmulti print-method (fn [x writer] (let [t (get (meta x) :type)] (if (keyword? t) t (class x)))))
 (defmethod print-method :default [x w] (snabb.impl/print-default* x w))
 (defmulti print-dup (fn [x writer] (class x)))
@@ -1147,8 +1104,6 @@
 (add-watch (multifn-state* print-method) :snabb/print-hook
            (fn [_ _ _ s]
              (let [ks (keys (dissoc (:methods s) :default))]
-               ;; Methods only for record classes: the printer asks for those
-               ;; records alone, and prints everything else natively.
                (snabb.impl/set-print-hook* (when (seq ks) print-hook*)
                                            (when (every? #(and (class? %) (isa? % clojure.lang.IRecord)) ks) (vec ks))))))
 (defn get-method [mf dv] (find-method* (multifn-state* mf) dv))
@@ -1157,25 +1112,18 @@
 (defn prefer-method [mf x y] (swap! (multifn-state* mf) update-in [:prefers x] (fnil conj #{}) y) mf)
 (defn prefers [mf] (:prefers @(multifn-state* mf)))
 
-;; ---------------------------------------------------------------- protocols
-
 (defn- protocol-impl* [proto mk x]
   (let [impls @(:impls proto)
         c (class x)]
     (or (snabb.impl/method* x mk)
-        ;; An inline implementation (defrecord, deftype) wins over metadata.
         (when (contains? @(:inline proto) c) (get-in impls [c mk]))
         (when (:extend-via-metadata proto)
           (get (meta x) (symbol (str (:ns proto)) (name mk))))
         (when (nil? x) (get-in impls [nil mk]))
         (get-in impls [c mk])
-        ;; Superclasses, then interfaces; Object only when nothing else has
-        ;; it, as Clojure's protocol lookup goes.
         (some (fn [k] (when-not (identical? k java.lang.Object) (get-in impls [k mk]))) (snabb.impl/class-supers* c))
         (get-in impls [java.lang.Object mk]))))
 (defn- protocol-cached* [proto mk x]
-  ;; By class, while the protocol's impls and inline sets are the values it
-  ;; was found under, as Clojure's MethodImplCache keeps it per class.
   (let [c (class x)
         impls @(:impls proto)
         inl @(:inline proto)
@@ -1250,13 +1198,10 @@
 (declare satisfies?)
 (defn extends? [proto atype] (boolean (or (get @(:impls proto) atype) (some #(get @(:impls proto) %) (snabb.impl/class-supers* atype)))))
 
-;; clojure.core's Inst protocol; java.util.Date implements it.
 (defprotocol Inst (inst-ms* [inst]))
 (extend java.util.Date Inst {:inst-ms* (fn [d] (snabb.impl/date-ms* d))})
 (defn inst-ms [inst] (inst-ms* inst))
 (defn inst? [x] (satisfies? Inst x))
-
-;; ---------------------------------------------------------------- records and types
 
 (defn- munge-ns* [s] (apply str (map #(if (= % \-) \_ %) (str s))))
 (defn- field-binds* [this fields]
@@ -1264,16 +1209,12 @@
                       [(with-meta f nil) `(snabb.impl/field* ~this ~i)]))
           fields (range)))
 (defn- mutable-walk*
-  ;; A method body with a deftype's mutable fields read from, and set! into,
-  ;; the instance itself, so a set! is seen by the next read. A local that
-  ;; shadows a mutable field's name is not told apart.
   [this m form]
   (let [w #(mutable-walk* this m %)]
     (cond (and (seq? form) (= 'quote (first form))) form
           (and (seq? form) (= 'set! (first form)) (contains? m (second form)))
           `(snabb.impl/set-field!* ~this ~(m (second form)) ~(w (nth form 2)))
           (symbol? form) (if-let [i (m form)] `(snabb.impl/field* ~this ~i) form)
-          ;; a macro call is expanded first, so a set! it writes is seen
           (and (seq? form) (symbol? (first form)) (not (m (first form)))
                (let [v (resolve (first form))] (and (var? v) (.isMacro ^clojure.lang.Var v))))
           (let [e (macroexpand-1 form)] (if (identical? e form) form (w e)))
@@ -1304,8 +1245,6 @@
               []))
           (parse-impls* specs)))
 (defn- iface-methods* [fields specs]
-  ;; {:method (fn ([this ...] body) ...)} for the specs that are not protocols:
-  ;; Object, IFn, IDeref and the other interfaces, every arity in one fn.
   (let [ms (mapcat (fn [[p fs]] (when-not (protocol-sym?* p) fs)) (parse-impls* specs))]
     (into {} (map (fn [[mname arities]]
                     [(keyword (name mname))
@@ -1317,8 +1256,6 @@
                                  arities))])
                   (group-by first ms)))))
 (def ^:private map-inherent-ifaces*
-  ;; APersistentMap's interfaces and IObj's: bb's deftype allows these with
-  ;; IPersistentMap (babashka.impl.deftype).
   #{"clojure.lang.IPersistentMap" "java.util.Map" "java.lang.Iterable" "java.io.Serializable"
     "clojure.lang.MapEquivalence" "clojure.lang.IHashEq" "clojure.lang.IFn" "java.util.concurrent.Callable"
     "java.lang.Runnable" "clojure.lang.Associative" "clojure.lang.ILookup" "clojure.lang.IPersistentCollection"
@@ -1344,7 +1281,6 @@
         fields (vec (map #(with-meta % nil) fields))]
     `(do
        (snabb.impl/def-class* '~rname (snabb.impl/make-record-class* '~cname '~fields true ~(iface-classes* specs)))
-       ;; After the class, so a method can name its own type.
        (snabb.impl/set-methods* ~rname ~(iface-methods* fields specs))
        ~@(emit-type-impls* rname fields specs)
        (defn ~(symbol (str "->" rname)) [~@fields] (new ~rname ~@fields))
@@ -1362,12 +1298,8 @@
        (defn ~(symbol (str "->" tname)) [~@fields] (new ~tname ~@fields))
        ~tname)))
 (defmacro reify [& specs]
-  ;; One class per reify site, made at expansion; each instance holds its own
-  ;; methods, protocol and interface alike, since they close over locals.
   (let [impls (parse-impls* specs)
         ifaces (vec (keep (fn [p] (let [r (resolve p)] (when (class? r) r))) (keys impls)))
-        ;; bb's reify implements one Java interface; IDeref and IAtom are
-        ;; protocols in SCI, so they do not count.
         _ (when (< 1 (count (remove #{clojure.lang.IDeref clojure.lang.IAtom} ifaces)))
             (throw (UnsupportedOperationException. "babashka reify only supports implementing a single interface")))
         cls (snabb.impl/make-reify-class* (gensym (str (munge-ns* (ns-name *ns*)) "$reify__")) ifaces)
@@ -1403,7 +1335,6 @@
   (if (and (= 1 (count class-and-interfaces))
            (let [r (resolve (first class-and-interfaces))] (and (class? r) (= "java.lang.ThreadLocal" (.getName r))))
            (= '[initialValue] (map first fs)))
-    ;; The ThreadLocal idiom: a reify would lack ThreadLocal's own get and set.
     `(ThreadLocal/withInitial (fn [] ~@(drop 2 (first fs))))
     (let [named (map #(if (symbol? %) % (symbol (str %))) class-and-interfaces)
           ifaces (vec (keep (fn [p] (let [r (resolve p)] (when (class? r) r))) named))
@@ -1429,8 +1360,6 @@
                (.assoc this (nth x 0) (nth x 1))))
     (throw (UnsupportedOperationException. (str "proxy-super " meth)))))
 (defmacro proxy-super [meth & args] `(proxy-super* ~'this ~(name meth) [~@args]))
-
-;; ---------------------------------------------------------------- namespaces
 
 (defn refer [ns-sym & filters] (snabb.impl/refer* ns-sym (apply hash-map filters)))
 (defn- load-lib* [lib opts]
@@ -1496,8 +1425,6 @@
          ~@(map process references)
          nil)))
 
-;; ---------------------------------------------------------------- misc
-
 (defn print-method* [x w] (snabb.impl/write* w (pr-str x)))
 (defn printf* [fmt & args] (print (apply format fmt args)))
 (defn char-escape-string* [c] nil)
@@ -1509,8 +1436,6 @@
 (defn bound-fn* [f] (let [bs (get-thread-bindings)] (fn [& args] (push-thread-bindings bs) (try (apply f args) (finally (pop-thread-bindings))))))
 (defmacro bound-fn [& fntail] `(bound-fn* (fn ~@fntail)))
 (defn abs* [x] (abs x))
-
-;; ---------------------------------------------------------------- the long tail
 
 (defmacro lazy-cat [& colls] `(concat ~@(map (fn [c] `(lazy-seq ~c)) colls)))
 (defn some-vals [m]
@@ -1578,9 +1503,6 @@
 (defn add-tap [f] (swap! taps conj f) nil)
 (defn remove-tap [f] (swap! taps disj f) nil)
 (defn tap> [x] (doseq [f @taps] (try (f x) (catch Throwable _ nil))) true)
-;; Clojure's: futures kept ahead of the consumer by the processor count + 2.
-;; No regex literal: one compiled at load reads pcre2's Unicode tables, 128 KB
-;; of idle private memory.
 (def ^:private ncpu*
   (delay (let [s (str "\n" (slurp "/proc/cpuinfo"))]
            (loop [i 0 n 0]
@@ -1640,7 +1562,6 @@
 (def ^:dynamic *reader-resolver* nil)
 (def ^:dynamic *suppress-read* nil)
 (def default-data-readers
-  ;; bb's: the readers of #inst and #uuid, as vars in their namespaces
   {'inst (intern (create-ns 'clojure.instant) 'read-instant-date
                  (fn [s] (read-string (str "#inst " (pr-str s)))))
    'uuid (intern (create-ns 'clojure.uuid) (with-meta 'default-uuid-reader {:private true})
@@ -1652,7 +1573,6 @@
 (defn hash-ordered-coll [coll] (snabb.impl/hash-ordered* coll))
 (defn hash-unordered-coll [coll] (snabb.impl/hash-unordered* coll))
 
-;; clojure.pprint calls these private helpers of Clojure's core_print.clj.
 (defn- strip-ns [named]
   (if (symbol? named) (symbol nil (name named)) (keyword nil (name named))))
 (defn- lift-ns

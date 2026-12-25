@@ -1,6 +1,3 @@
-//! java.util.zip's streams (clj/jdk.clj) on whole byte arrays: inflate with
-//! Zig's std.compress.flate, deflate with zlib's algorithm (deflate.zig),
-//! gzip/zlib headers and trailers by hand, with Java's semantics and messages.
 const std = @import("std");
 const value = @import("value.zig");
 const err = @import("err.zig");
@@ -29,8 +26,6 @@ fn container(v: Value) E!Container {
     return err.throwf(.IllegalArgumentException, "container must be :gzip, :zlib or :raw", .{});
 }
 
-/// Why an inflate failed, as Java reports it: an EOFException with or
-/// without a message, or a ZipException with a diagnostic.
 pub const Fail = union(enum) {
     eof: ?[]const u8,
     zip: []const u8,
@@ -46,8 +41,6 @@ fn adler32(data: []const u8) u32 {
     return h.adler;
 }
 
-/// Inflates one raw deflate stream at input[pos..] onto out and advances pos
-/// past the end of the stream (byte-aligned).
 fn inflateRaw(input: []const u8, pos: *usize, out: *raw.List(u8), fail: *Fail) error{Failed}!void {
     const rest = input[pos.*..];
     var in_reader = std.Io.Reader.fixed(rest);
@@ -96,14 +89,12 @@ fn inflateRaw(input: []const u8, pos: *usize, out: *raw.List(u8), fail: *Fail) e
         }
         if (n < chunk_len) {
             if (dec.state == .end) return;
-            // EndOfStream reached before final block completed.
             fail.* = .{ .eof = unexpected_end };
             return error.Failed;
         }
     }
 }
 
-/// Inflates a zlib-framed stream (RFC 1950) at input[pos..].
 fn inflateZlib(input: []const u8, pos: *usize, out: *raw.List(u8), fail: *Fail) error{Failed}!void {
     const rest = input[pos.*..];
     if (rest.len == 0) {
@@ -134,7 +125,6 @@ fn inflateZlib(input: []const u8, pos: *usize, out: *raw.List(u8), fail: *Fail) 
     }
     pos.* += 2;
     if ((flg & 0x20) != 0) {
-        // FDICT: Java's InflaterInputStream ends where a preset dictionary is wanted.
         if (input.len - pos.* < 4) {
             fail.* = .{ .eof = unexpected_end };
             return error.Failed;
@@ -156,8 +146,6 @@ fn inflateZlib(input: []const u8, pos: *usize, out: *raw.List(u8), fail: *Fail) 
     pos.* += 4;
 }
 
-/// Moves pos past the gzip member header at input[pos..], checked as
-/// GZIPInputStream's readHeader checks it.
 fn gzipHeader(input: []const u8, pos: *usize, fail: *Fail) error{Failed}!void {
     const h = input[pos.*..];
     const eof: Fail = .{ .eof = null };
@@ -183,7 +171,7 @@ fn gzipHeader(input: []const u8, pos: *usize, fail: *Fail) error{Failed}!void {
     }
     const flg = h[3];
     var i: usize = 10;
-    if (flg & 4 != 0) { // FEXTRA
+    if (flg & 4 != 0) {
         if (h.len < i + 2) {
             fail.* = eof;
             return error.Failed;
@@ -194,7 +182,7 @@ fn gzipHeader(input: []const u8, pos: *usize, fail: *Fail) error{Failed}!void {
             return error.Failed;
         }
     }
-    inline for (.{ 8, 16 }) |bit| { // FNAME, FCOMMENT: zero-terminated
+    inline for (.{ 8, 16 }) |bit| {
         if (flg & bit != 0) {
             const nul = std.mem.indexOfScalarPos(u8, h, i, 0) orelse {
                 fail.* = eof;
@@ -203,7 +191,7 @@ fn gzipHeader(input: []const u8, pos: *usize, fail: *Fail) error{Failed}!void {
             i = nul + 1;
         }
     }
-    if (flg & 2 != 0) { // FHCRC
+    if (flg & 2 != 0) {
         if (h.len < i + 2) {
             fail.* = eof;
             return error.Failed;
@@ -217,9 +205,6 @@ fn gzipHeader(input: []const u8, pos: *usize, fail: *Fail) error{Failed}!void {
     pos.* += i;
 }
 
-/// Inflates input, framed as c, onto out with Java's semantics: a gzip
-/// stream's later members are read too, and bytes after its last member
-/// that are no member's header are ignored.
 pub fn inflateInto(input: []const u8, c: Container, out: *raw.List(u8), fail: *Fail) error{Failed}!void {
     var pos: usize = 0;
     switch (c) {
@@ -252,8 +237,6 @@ pub fn inflateInto(input: []const u8, c: Container, out: *raw.List(u8), fail: *F
     }
 }
 
-/// (zip-inflate* bytes container) -> the inflated bytes; ZipException on
-/// bad data, EOFException when it ends early, with Java's messages.
 fn inflate(args: []Value) E!Value {
     try arity(args, 2, "zip-inflate*");
     const input = try lib_str.bytesArg(args[0]);
@@ -270,14 +253,10 @@ fn inflate(args: []Value) E!Value {
     return lib_str.byteArray(out.items());
 }
 
-/// Raw deflate of input with zlib's default-level algorithm (deflate.zig),
-/// so the bytes are the ones Java's Deflater writes.
 fn deflateRaw(input: []const u8, out: *raw.List(u8)) E!void {
     @import("deflate.zig").deflateRaw(gpa.stdAlloc(), input, out.stdList()) catch return err.throwf(.OutOfMemoryError, "deflate", .{});
 }
 
-/// (zip-deflate* bytes container) -> the bytes deflated, framed as gzip,
-/// zlib or raw.
 fn deflate(args: []Value) E!Value {
     try arity(args, 2, "zip-deflate*");
     const input = try lib_str.bytesArg(args[0]);
@@ -291,7 +270,6 @@ fn deflate(args: []Value) E!Value {
         }
     }.f;
     switch (c) {
-        // GZIPOutputStream's header: no name, no mtime, OS 255 (unknown).
         .gzip => try put(a, &.{ 0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff }),
         .zlib => try put(a, &.{ 0x78, 0x9c }),
         .raw => {},
@@ -314,8 +292,6 @@ fn deflate(args: []Value) E!Value {
     return lib_str.byteArray(out.items());
 }
 
-/// (zip-crc32* crc bytes off len) -> crc, a CRC-32 value as
-/// java.util.zip.CRC32's getValue, continued over len bytes of bytes from off.
 fn crc32(args: []Value) E!Value {
     try arity(args, 4, "zip-crc32*");
     const seed = try @import("num.zig").toLong(args[0]);

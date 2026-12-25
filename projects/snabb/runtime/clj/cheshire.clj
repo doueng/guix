@@ -1,7 +1,3 @@
-;; cheshire.core: JSON in and out, on the parser and generator of
-;; lib_json.zig. Values JSON has no form for go through encode-other:
-;; dates, instants, UUIDs and the encoders added with
-;; cheshire.generate/add-encoder.
 (ns cheshire.core)
 
 (def ^:dynamic *date-format* "yyyy-MM-dd'T'HH:mm:ss'Z'")
