@@ -61,6 +61,10 @@
                "server=/tailscale.io/1.1.1.1\n"
                "server=/tailscale.io/9.9.9.9\n")))
 
+;; Raise NetworkManager's dnsmasq cache from its 400-entry default.
+(define %dnsmasq-cache
+  (plain-file "cache-size.conf" "cache-size=4096\n"))
+
 ;; Disable Wi-Fi power saving (brcmfmac) to avoid latency spikes and throughput caps.
 (define %wifi-powersave-off
   (plain-file "wifi-powersave-off.conf"
@@ -239,6 +243,18 @@ exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +
 ;; mode that reads them back instead.
 (define %ane-kernel-arguments '("ane.tq_bar_cache=1"))
 
+;; Let iwd own roaming decisions instead of brcmfmac's internal firmware roamer.
+(define %brcmfmac-kernel-arguments '("brcmfmac.roamoff=1"))
+
+;; Spread wlan0 RX softirqs across the four M1 P-cores (CPUs 4-7, mask 0xf0)
+;; instead of trapping them on E-core CPU 0 alongside brcmf_pcie_intr.
+(define %wlan-rps-service
+  (udev-rules-service 'wlan-rps
+                      (udev-rule "70-wlan-rps.rules"
+                                 (string-append
+                                  "ACTION==\"add\", SUBSYSTEM==\"net\", KERNEL==\"wlan0\", "
+                                  "ATTR{queues/rx-0/rps_cpus}=\"f0\"\n"))))
+
 ;; Move vkms off seat0 before elogind's 73-seat-late.rules so live wlroots ignores it.
 (define %vkms-seat-service
   (udev-rules-service 'vkms-seat
@@ -264,6 +280,7 @@ exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +
      (kernel-arguments (cons* "net.ifnames=0"
                               (append %vkms-kernel-arguments
                                       %ane-kernel-arguments
+                                      %brcmfmac-kernel-arguments
                                       (if (touchid-kernel?) %touchid-os-uuid-args '())
                                       %default-kernel-arguments)))
      (host-name %laptop-host)
@@ -324,6 +341,7 @@ exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +
              %mesa-calibration-activation
              %elogind-linger-activation
              %vkms-seat-service
+             %wlan-rps-service
              %bazel-sandbox-service
              (udev-rules-service 'ane-accel
                                  (udev-rule "70-ane-accel.rules"
@@ -338,6 +356,13 @@ exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +
              (simple-service 'familiar-zram-sysctl sysctl-service-type
                              '(("vm.swappiness" . "100")
                                ("vm.page-cluster" . "0")))
+             (simple-service 'familiar-net-sysctl sysctl-service-type
+                             '(("net.ipv4.tcp_slow_start_after_idle" . "0")
+                               ("net.ipv4.tcp_mtu_probing" . "1")
+                               ("net.core.rmem_max" . "16777216")
+                               ("net.core.wmem_max" . "16777216")
+                               ("net.ipv4.tcp_wmem" . "16384 131072 16777216")
+                               ("net.core.netdev_max_backlog" . "4096")))
              (service earlyoom-service-type
                       (earlyoom-configuration
                        (minimum-available-memory 10)
@@ -386,6 +411,12 @@ exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +
                                         (iwd-configuration
                                          (config
                                           (iwd-settings
+                                           (general
+                                            (iwd-general-settings
+                                             (extra-options
+                                              '(("RoamThreshold5G" . "-65")
+                                                ("RoamThreshold" . "-60")
+                                                ("RoamRetryInterval" . "30")))))
                                            (extra-config
                                             '("[Rank]"
                                               "BandModifier5GHz=2.0"
@@ -400,7 +431,8 @@ exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +
                                          (extra-configuration-files
                                           `(("wifi-powersave-off.conf" ,%wifi-powersave-off)))
                                          (dnsmasq-configuration-files
-                                          `(("tailscale-control.conf" ,%tailscale-control-dns)))))
+                                          `(("tailscale-control.conf" ,%tailscale-control-dns)
+                                            ("cache-size.conf" ,%dnsmasq-cache)))))
                                %base-services)
          (console-font-service-type config => (console-font-terminus config))
          (guix-service-type
