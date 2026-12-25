@@ -284,9 +284,11 @@
               ;; The turn may have ended since the plan; its end is the newer news.
               (when (get-in @(:state h) [:attached sid :turn])
                 (let [t (thread-of h tid)
-                      title (acp/stable-title (:title t) (fallback-titles sid t nil) (:title acc))]
+                      title (acp/stable-title (:title t) (fallback-titles sid t nil) (:title acc))
+                      live (acp/live-output acc)]
                   (commit! h :upsert-thread! (cond-> {:id tid :work-state :working}
                                                (acp/preview acc) (assoc :preview (acp/preview acc))
+                                               live (assoc :final live :final-from "agy (streaming)")
                                                (not= title (:title t)) (assoc :title title))))))
             (:at plan)
             (when-not (get-in @(:state h) [:attached sid :scheduled])
@@ -767,8 +769,9 @@
 
 
 (def config-options
-  "utkik new's flags and the session/set_config_option ids agy names them."
-  {:model "model" :effort "thought_level" :mode "mode"})
+  "utkik new's flags and the session/set_config_option ids agy names them,
+  ordered so :model is applied before :effort (thought_level)."
+  [[:model "model"] [:effort "thought_level"] [:mode "mode"]])
 
 (defn- open-session!
   "Starts a session through METHOD (session/new or session/fork) with PARAMS,

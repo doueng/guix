@@ -478,7 +478,15 @@
   (is (= :agent-view-search (v/agy-screen-state " ◆ Agent View  · ● server\n Search: Type to search…\n ↑/↓ move · esc clear")))
   (is (= :chat (v/agy-screen-state "? for shortcuts   Gemini Neon · high")))
   (is (= :chat (v/agy-screen-state "esc to cancel   auto · Gemini Neon · high")))
-  (is (= :other (v/agy-screen-state "λ guix\n"))))
+  (is (= :other (v/agy-screen-state "λ guix\n")))
+  (is (= "gemini-4-neon" (v/agy-model-id "Gemini Neon")))
+  (is (= "custom-model" (v/agy-model-id "custom-model")))
+  (is (nil? (v/agy-model-id "default")))
+  (let [ls (v/thread-lines {:id "agy:1" :source :agy :bucket :active :status :working :title "T"
+                            :final "hello\n\n> running: read_file" :final-from "agy (streaming)"}
+                           {:now 0 :cols 80})]
+    (is (some #(= "** Live output from agy" %) ls))
+    (is (some #(str/includes? % "hello") ls))))
 
 ;; The agy tag and where a new agy thread starts.
 

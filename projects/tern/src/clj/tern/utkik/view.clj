@@ -399,7 +399,10 @@
                  (mapcat #(card-lines % cols) (open-cards t))
                  (when-not (str/blank? (str note)) (cons "** Draft note" (map #(str "   " %) (str/split-lines note))))
                  (when-not (str/blank? (str text))
-                   (cons (str "** Last message" (when-not (str/blank? (str from)) (str " from " from))) (body-lines text 2 cols)))
+                   (cons (if (= "agy (streaming)" from)
+                           "** Live output from agy"
+                           (str "** Last message" (when-not (str/blank? (str from)) (str " from " from))))
+                         (body-lines text 2 cols)))
                  ;; utkik has no messages of a conversation only the search found.
                  (when-not (:unlisted t) (cons "** Progress" (or (progress-lines t progress) ["   …"])))))))
 
@@ -455,6 +458,26 @@
     (if (pos? (or hidden 0)) (assoc limits group (+ limit outline-page)) (dissoc limits group))))
 
 ;; RET: where a thread's :jump leads.
+
+(def agy-models
+  "Model choices for starting a new agy thread in Tern: [label acp-id]."
+  [["Gemini Neon" "gemini-4-neon"]
+   ["Gemini Carbon" "gemini-4-carbon"]
+   ["Gemini Hydrogen" "gemini-4-hydrogen"]
+   ["Orchestrator (Neon)" "gemini-pro-orchestrator-neon"]
+   ["Claude Opus 5.5" "claude-opus-5-5"]
+   ["Claude Sonnet 5.5" "claude-sonnet-5-5"]])
+
+(def agy-efforts
+  "Thinking-level choices for starting a new agy thread in Tern (ACP thought_level)."
+  ["medium" "high" "xhigh" "low"])
+
+(defn agy-model-id
+  "The ACP model id for a choice LABEL from `agy-models`, or LABEL itself
+  when custom, or nil for \"default\"."
+  [label]
+  (when-not (or (str/blank? (str label)) (= "default" label))
+    (or (some (fn [[l id]] (when (= l label) id)) agy-models) label)))
 
 (defn agy-dirs
   "Where a new agy thread may start, likeliest first: HERE, then the

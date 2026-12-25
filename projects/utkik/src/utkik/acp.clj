@@ -283,7 +283,14 @@
 (defn begin-turn
   "A fresh accumulator for a turn starting at NOW-MS."
   [now-ms]
-  {:text "" :dirty false :flushed-at now-ms :tool nil :title nil})
+  {:text "" :dirty false :flushed-at now-ms :tool nil :tools [] :title nil})
+
+(defn- add-tool [tools t]
+  (let [tools (vec tools)]
+    (if (= t (peek tools))
+      tools
+      (let [v (conj tools t)]
+        (if (> (count v) 12) (subvec v (- (count v) 12)) v)))))
 
 (defn fold-update
   "ACC after the session/update UPDATE (params :update). agent text
@@ -291,8 +298,10 @@
   carry a title."
   [acc {:keys [sessionUpdate content title] :as u}]
   (case sessionUpdate
-    "agent_message_chunk" (-> acc (update :text str (text-of content)) (assoc :dirty true))
-    ("tool_call" "tool_call_update") (cond-> acc (:title u) (assoc :tool (clip-line (:title u) 120) :dirty true))
+    "agent_message_chunk" (-> acc (update :text str (text-of content)) (assoc :tool nil :dirty true))
+    ("tool_call" "tool_call_update") (if-let [t (clip-line (:title u) 120)]
+                                       (-> acc (assoc :tool t :dirty true) (update :tools add-tool t))
+                                       acc)
     "session_info_update" (cond-> acc (not (str/blank? title)) (assoc :title title :dirty true))
     acc))
 
@@ -302,6 +311,18 @@
   [acc]
   (or (some-> (last (remove str/blank? (map str/trim (str/split-lines (:text acc))))) (clip-line 160))
       (some->> (:tool acc) (str "running: "))))
+
+(defn live-output
+  "The full Markdown output ACC has streamed so far for the detail pane,
+  combining accumulated agent text with the active or recent tool calls; nil
+  when nothing has arrived yet."
+  [{:keys [text tool tools]}]
+  (let [t (some-> text str/trim not-empty)]
+    (cond
+      (and t tool) (str t "\n\n> running: " tool)
+      t t
+      (seq tools) (str/join "\n" (map #(str "- running: " %) tools))
+      tool (str "- running: " tool))))
 
 (defn flush-plan
   "When ACC's news should reach the store at NOW-MS: {:flush true} at once,

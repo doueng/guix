@@ -746,17 +746,39 @@
       (some-> (t/read-line* "Directory: " (str home "/")) str/trim not-empty (str/replace-first #"^~(?=/|$)" home))
       w)))
 
-(defcommand utkik-new-thread "Start a new thread: local, or agy in a directory with an optional first prompt (c)." []
+(defn- ask-agy-model
+  "The model for a new agy thread: {:model id-or-nil}, or nil when cancelled."
+  []
+  (let [other "other…"
+        choices (conj (into (mapv first v/agy-models) ["default"]) other)]
+    (when-let [w (t/select "Model: " choices)]
+      (if (= other w)
+        (when-let [m (some-> (t/read-line* "Model id or label: ") str/trim not-empty)]
+          {:model m})
+        {:model (v/agy-model-id w)}))))
+
+(defn- ask-agy-effort
+  "The effort (thought_level) for a new agy thread: {:effort level-or-nil},
+  or nil when cancelled."
+  []
+  (when-let [w (t/select "Effort: " (conj v/agy-efforts "default"))]
+    {:effort (when-not (= "default" w) w)}))
+
+(defcommand utkik-new-thread "Start a new thread: local, or agy in a directory with model, effort and optional first prompt (c)." []
   (when-let [source (some-> (t/select "New thread: " ["local" "agy"]) keyword)]
     (when-let [cwd (if (= :agy source) (ask-dir) "")]
-      (when-let [title (some-> (t/read-line* (str "New " (name source) " thread: ")) str/trim not-empty)]
-        ;; Esc drops the thread; a blank prompt starts the session idle.
-        (when-let [body (if (= :agy source) (some-> (t/read-line* "First prompt (blank: none): ") str/trim) "")]
-          (when (= :agy source) (t/message (str "starting agy in " cwd "…")))
-          (async! #(call! :new-thread! (cond-> {:source source :title title}
-                                         (= :agy source) (assoc :cwd cwd)
-                                         (seq body) (assoc :body body)))
-                  (fn [id] (t/message (str "created " id)) (when (string? id) (swap! inbox assoc :goto id)) (refresh!))))))))
+      (when-let [{:keys [model]} (if (= :agy source) (ask-agy-model) {})]
+        (when-let [{:keys [effort]} (if (= :agy source) (ask-agy-effort) {})]
+          (when-let [title (some-> (t/read-line* (str "New " (name source) " thread: ")) str/trim not-empty)]
+            ;; Esc drops the thread; a blank prompt starts the session idle.
+            (when-let [body (if (= :agy source) (some-> (t/read-line* "First prompt (blank: none): ") str/trim) "")]
+              (when (= :agy source) (t/message (str "starting agy in " cwd "…")))
+              (async! #(call! :new-thread! (cond-> {:source source :title title}
+                                             (= :agy source) (assoc :cwd cwd)
+                                             model (assoc :model model)
+                                             effort (assoc :effort effort)
+                                             (seq body) (assoc :body body)))
+                      (fn [id] (t/message (str "created " id)) (when (string? id) (swap! inbox assoc :goto id)) (refresh!))))))))))
 
 (defn- fork!
   "Asks utkik to fork THREAD: {:id new-thread}, or {:message why} when it

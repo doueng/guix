@@ -230,6 +230,29 @@
                                  (recur more acc now last-flush (str said text)))
                              :else (throw (ex-info "news with no plan" {:acc acc})))))))))
 
+(deftest live-output-reflects-text-and-tools
+  (props/check "acp live-output" 200 #{:empty :tools-only :text-only :text-and-tool}
+               (prop/for-all [events (gen/vector
+                                      (gen/one-of
+                                       [(gen/fmap (fn [t] {:sessionUpdate "agent_message_chunk" :content {:type "text" :text t}})
+                                                  (gen/elements ["hello " "world\n" "more" ""]))
+                                        (gen/fmap (fn [t] {:sessionUpdate "tool_call" :title t})
+                                                  (gen/elements ["read_file" "run_command" "edit_file"]))])
+                                      0 20)]
+                 (let [acc (reduce acp/fold-update (acp/begin-turn 0) events)
+                       out (acp/live-output acc)
+                       trimmed (some-> (:text acc) str/trim not-empty)]
+                   (cond
+                     (and (nil? trimmed) (empty? (:tools acc))) (do (props/reached! :empty) (nil? out))
+                     (nil? trimmed) (do (props/reached! :tools-only)
+                                        (and (string? out)
+                                             (<= (count (:tools acc)) 12)
+                                             (every? #(str/includes? out %) (:tools acc))))
+                     (:tool acc) (do (props/reached! :text-and-tool)
+                                     (= out (str trimmed "\n\n> running: " (:tool acc))))
+                     :else (do (props/reached! :text-only)
+                               (= out trimmed)))))))
+
 (def ^:private g-file
   (gen/tuple (gen/elements ["/tmp/shot.png" "/tmp/my photo.JPG" "/srv/å#1.webp" "/tmp/say.mp3" "/tmp/notes.md" "/tmp/Makefile" "/tmp/a.b/core"])
              (gen/frequency [[3 (gen/fmap #(.getBytes ^String % "UTF-8") g-text)] [3 gen/bytes] [1 (gen/return nil)]])))
