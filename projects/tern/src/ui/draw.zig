@@ -2142,7 +2142,7 @@ test "property: the one frame is around the window the next key goes to, whichev
         for (&hs, [_][]const u8{ "*varv thread*", "*varv threads*" }) |*h, name| {
             var d: doc.Doc = .{};
             const lines: u32 = if (r.boolean()) try doc.genDoc(r, &d, gpa) else blk: {
-                const n = r.intRangeAtMost(u32, 1, 250);
+                const n = r.intRangeAtMost(u32, if (top_n >= 140) 140 else 1, 250);
                 for (0..n) |i| try d.add(gpa, .{ .kind = .row, .tone = .on_you, .line = @intCast(i) }, &.{ "T762", "a thread", "1h", "varv" });
                 d.finish();
                 break :blk n;

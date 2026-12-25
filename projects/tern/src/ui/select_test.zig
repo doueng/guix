@@ -287,10 +287,12 @@ test "property: a placed frame is the unplaced one moved in by the padding, and 
         const lines = try doc.genDoc(r, &d, t.allocator);
         // Half are the Inbox's shape, one window over the whole surface.
         const whole = r.boolean();
-        const x = if (whole or r.boolean()) 0 else r.uintLessThan(u16, cols - doc.min_cols);
-        const y = if (whole or r.boolean()) 0 else r.uintLessThan(u16, rows - 2);
+        // Most of the rest sit clear of the surface's top and left edges.
+        const inner = !whole and r.uintLessThan(u8, 4) != 0;
+        const x = if (whole or (!inner and r.boolean())) 0 else if (inner) r.intRangeAtMost(u16, 1, cols - doc.min_cols - 1) else r.uintLessThan(u16, cols - doc.min_cols);
+        const y = if (whole or (!inner and r.boolean())) 0 else if (inner) r.intRangeAtMost(u16, 1, rows - 3) else r.uintLessThan(u16, rows - 2);
         // A row under the window that its line takes in.
-        const foot = r.boolean();
+        const foot = if (whole) r.uintLessThan(u8, 3) != 0 else r.boolean();
         const view = [_]doc_sgtg2.View{.{
             .d = &d,
             .x = x,
