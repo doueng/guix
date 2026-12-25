@@ -14,7 +14,12 @@
 (defn- home [] (System/getProperty "user.home"))
 (defn- data-dir [] (or (System/getenv "XDG_DATA_HOME") (str (home) "/.local/share")))
 (defn db-path [] (str (span/state-dir) "/obs.db"))
-(defn- super-db [] (str (data-dir) "/varv/super/super.db"))
+(defn- super-db
+  "Same choice as varv.sysenv/app-dir: bbh while only that dir exists."
+  []
+  (let [d (data-dir)
+        base (if (and (not (fs/exists? (str d "/varv"))) (fs/exists? (str d "/bbh"))) "bbh" "varv")]
+    (str d "/" base "/super/super.db")))
 
 (defn since-ms [s now-ms]
   (when s
