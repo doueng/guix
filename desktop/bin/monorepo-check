@@ -87,14 +87,23 @@
                                     "none")))
         (when (:dry-run? opts)
           (System/exit 0))
-        ;; Run Bazel first (fast with remote+disk cache), then incremental lint only when needed.
-        (let [bazel-exit (if (seq (:bazel-targets plan))
+        ;; Run Bazel first (via the 2-slot fixed-path runner pool for warm JVMs),
+        ;; then incremental lint only when needed.
+        (let [runner-bin (str repo "/desktop/bin/bazel-runner")
+              use-runner? (and (not (:no-runner? opts))
+                               (not= "1" (System/getenv "BAZEL_NO_RUNNER"))
+                               (fs/executable? runner-bin))
+              bazel-exit (if (seq (:bazel-targets plan))
                            (let [cmd (if (:builder? opts)
                                        ;; The commit that @ is now goes to guix-builder; lint stays here.
                                        [(str repo "/desktop/bin/builder-ci") "run" (or (:rev opts) "@") "--if-room" "--wait"
                                         "--config" (:bazel-config plan) "--targets" (str/join "," (:bazel-targets plan))]
-                                       (into [(bazel-bin) "test" (str "--config=" (:bazel-config plan))
-                                              (str "--config=" (mc/cache-config opts #(mc/reachable? mc/grpc-cache mc/probe-timeout-ms)))]
+                                       (into (if use-runner?
+                                               [runner-bin "--repo" repo "--" "test"
+                                                (str "--config=" (:bazel-config plan))
+                                                (str "--config=" (mc/cache-config opts #(mc/reachable? mc/grpc-cache mc/probe-timeout-ms)))]
+                                               [(bazel-bin) "test" (str "--config=" (:bazel-config plan))
+                                                (str "--config=" (mc/cache-config opts #(mc/reachable? mc/grpc-cache mc/probe-timeout-ms)))])
                                              (:bazel-targets plan)))]
                              (run-step! repo "bazel" cmd))
                            0)

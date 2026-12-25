@@ -1,0 +1,43 @@
+#!/usr/bin/env snabb
+;; Run Bazel builds/tests through a 2-slot fixed-path jj runner pool so all
+;; Worker threads share at most 2 warm Bazel JVMs instead of spawning one JVM
+;; per Worker workspace.
+;;
+;; Usage:
+;;   bazel-runner [--repo DIR] [--slots N] [--pool-dir DIR] [--] <bazel-args...>
+(ns bazel-runner-cli
+  (:require [babashka.classpath :as classpath]
+            [babashka.fs :as fs]
+            [clojure.string :as str]))
+
+(def script-repo (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
+(classpath/add-classpath (str script-repo "/desktop/lib"))
+(require '[bazel-runner :as br])
+
+(defn- parse-args [args]
+  (loop [[a & more :as all] args opts {:slots br/default-slots}]
+    (cond
+      (empty? all) (assoc opts :bazel-args [])
+      (= a "--") (assoc opts :bazel-args (vec more))
+      (= a "--repo") (recur (rest more) (assoc opts :repo (first more)))
+      (= a "--slots") (recur (rest more) (assoc opts :slots (parse-long (first more))))
+      (= a "--pool-dir") (recur (rest more) (assoc opts :pool-dir (first more)))
+      (str/starts-with? a "--repo=") (recur more (assoc opts :repo (subs a 7)))
+      (str/starts-with? a "--slots=") (recur more (assoc opts :slots (parse-long (subs a 8))))
+      (str/starts-with? a "--pool-dir=") (recur more (assoc opts :pool-dir (subs a 11)))
+      :else (assoc opts :bazel-args (vec all)))))
+
+(defn -main [& args]
+  (when (or (empty? args) (some #{"-h" "--help"} (take-while #(not= "--" %) args)))
+    (println "Usage: bazel-runner [--repo DIR] [--slots N] [--pool-dir DIR] [--] <bazel-args...>")
+    (System/exit (if (empty? args) 2 0)))
+  (let [{:keys [repo slots pool-dir bazel-args]} (parse-args args)
+        worker-dir (or repo (str (fs/cwd)))
+        exit (br/run-in-pool! {:worker-dir worker-dir
+                               :bazel-args bazel-args
+                               :pool-dir pool-dir
+                               :num-slots slots})]
+    (System/exit exit)))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (apply -main *command-line-args*))

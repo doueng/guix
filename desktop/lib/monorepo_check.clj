@@ -177,6 +177,7 @@
       (= a "--dry-run") (recur more (assoc acc :dry-run? true))
       (= a "--local") (recur more (assoc acc :local? true))
       (= a "--builder") (recur more (assoc acc :builder? true))
+      (= a "--no-runner") (recur more (assoc acc :no-runner? true))
       (= a "--rev") (recur (rest more) (assoc acc :rev (first more)))
       (= a "--base") (recur (rest more) (assoc acc :base (first more)))
       (= a "--project") (recur (rest more) (assoc acc :project (first more)))

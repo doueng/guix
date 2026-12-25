@@ -152,7 +152,7 @@
     ;; iff PLAN has no lint files and its only Bazel target is that exact package.
     (and (not run-lint?) (= 1 (count bazel-targets)))
     (let [tgt (first bazel-targets)]
-      (boolean (and (re-find #"\bbazel\s+test\b" worker-check)
+      (boolean (and (re-find #"\bbazel(?:-runner)?\s+test\b" worker-check)
                     (re-find #"--config=fast\b" worker-check)
                     (str/includes? worker-check tgt))))
     :else false))

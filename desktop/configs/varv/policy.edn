@@ -5,27 +5,27 @@
  :worker-budget-tokens 10000000
  :projects {"guix" {:repo "~/guix" :check "desktop/bin/monorepo-check" :merge-check "desktop/bin/monorepo-check"
                     :about "this Guix system and Home config: desktop, Tern, Kaj, roder, Chrome extensions (vimium-cljs, cookie-autoaccept), and varv's wiring (its services, policy, popup and links)"}
-            "varv" {:repo "~/guix" :subdir "projects/varv" :check "bazel test --config=fast //projects/varv/..." :merge-check "desktop/bin/monorepo-check"
+            "varv" {:repo "~/guix" :subdir "projects/varv" :check "desktop/bin/bazel-runner test --config=fast //projects/varv/..." :merge-check "desktop/bin/monorepo-check"
                     :about "varv, the agent harness: sessions, the super-agent's controller, Router and Workers, wf workflows, the Inbox website and phone app"}
-            "segel" {:repo "~/guix" :subdir "projects/segel" :check "bazel test --config=fast //projects/segel/..." :merge-check "desktop/bin/monorepo-check"
+            "segel" {:repo "~/guix" :subdir "projects/segel" :check "desktop/bin/bazel-runner test --config=fast //projects/segel/..." :merge-check "desktop/bin/monorepo-check"
                      :about "segel, the Wayland compositor in Zig and Malm"}
-            "snabb" {:repo "~/guix" :subdir "projects/snabb" :check "bazel test --config=fast //projects/snabb/..." :merge-check "desktop/bin/monorepo-check"
+            "snabb" {:repo "~/guix" :subdir "projects/snabb" :check "desktop/bin/bazel-runner test --config=fast //projects/snabb/..." :merge-check "desktop/bin/monorepo-check"
                      :about "snabb, the fast Clojure/Babashka runtime in Zig"}
-            "tern" {:repo "~/guix" :subdir "projects/tern" :check "bazel test --config=fast //projects/tern/..." :merge-check "desktop/bin/monorepo-check"
+            "tern" {:repo "~/guix" :subdir "projects/tern" :check "desktop/bin/bazel-runner test --config=fast //projects/tern/..." :merge-check "desktop/bin/monorepo-check"
                     :about "tern, the modal editor in Zig and Malm"}
-            "kaj" {:repo "~/guix" :subdir "projects/kaj" :check "bazel test --config=fast //projects/kaj/..." :merge-check "desktop/bin/monorepo-check"
+            "kaj" {:repo "~/guix" :subdir "projects/kaj" :check "desktop/bin/bazel-runner test --config=fast //projects/kaj/..." :merge-check "desktop/bin/monorepo-check"
                    :about "kaj, the terminal multiplexer in Zig and Malm"}
-            "virke" {:repo "~/guix" :subdir "projects/virke" :check "bazel test --config=fast //projects/virke/..." :merge-check "desktop/bin/monorepo-check"
+            "virke" {:repo "~/guix" :subdir "projects/virke" :check "desktop/bin/bazel-runner test --config=fast //projects/virke/..." :merge-check "desktop/bin/monorepo-check"
                      :about "virke, the Zig deterministic simulation, facts and PBT library"}
-            "skal" {:repo "~/guix" :subdir "projects/skal" :check "bazel test --config=fast //projects/skal/..." :merge-check "desktop/bin/monorepo-check"
+            "skal" {:repo "~/guix" :subdir "projects/skal" :check "desktop/bin/bazel-runner test --config=fast //projects/skal/..." :merge-check "desktop/bin/monorepo-check"
                     :about "skal, the shell/launcher in Zig and Malm"}
-            "utkik" {:repo "~/guix" :subdir "projects/utkik" :check "bazel test --config=fast //projects/utkik/..." :merge-check "desktop/bin/monorepo-check"
+            "utkik" {:repo "~/guix" :subdir "projects/utkik" :check "desktop/bin/bazel-runner test --config=fast //projects/utkik/..." :merge-check "desktop/bin/monorepo-check"
                      :about "utkik, the standalone decision inbox: its Z3-verified Malm core, the utkik serve daemon and SQLite event log, the varv, agy and local connectors, and the CLI"}
-            "spejare" {:repo "~/guix" :subdir "projects/spejare" :check "bazel test --config=fast //projects/spejare/..." :merge-check "desktop/bin/monorepo-check"
+            "spejare" {:repo "~/guix" :subdir "projects/spejare" :check "desktop/bin/bazel-runner test --config=fast //projects/spejare/..." :merge-check "desktop/bin/monorepo-check"
                        :about "spejare, the computer-use agent: its Z3-verified Malm gate, the host broker and CLI, live-desktop annotations and voice steering"}
-            "eko" {:repo "~/guix" :subdir "projects/eko" :check "bazel test --config=fast //projects/eko/..." :merge-check "desktop/bin/monorepo-check"
+            "eko" {:repo "~/guix" :subdir "projects/eko" :check "desktop/bin/bazel-runner test --config=fast //projects/eko/..." :merge-check "desktop/bin/monorepo-check"
                    :about "eko, push-to-talk dictation in Zig: the Parakeet encoder and decoder on NEON and the Neural Engine, and the dictation CLI"}
-            "moonshine-mini" {:repo "~/guix" :subdir "projects/moonshine-mini" :check "bazel test --config=fast //projects/moonshine-mini/..." :merge-check "desktop/bin/monorepo-check"
+            "moonshine-mini" {:repo "~/guix" :subdir "projects/moonshine-mini" :check "desktop/bin/bazel-runner test --config=fast //projects/moonshine-mini/..." :merge-check "desktop/bin/monorepo-check"
                               :about "moonshine-mini, local Moonshine speech recognition on ONNX Runtime: the eko-compatible CLI, the bench against eko, and the Colab tuning notebook"}
             "cv" {:repo "~/projects/cv" :check "make"
                   :about "CV and cover letters, Org rendered to PDF with pandoc and Typst"}
