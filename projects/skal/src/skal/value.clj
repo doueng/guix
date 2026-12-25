@@ -1,7 +1,4 @@
 (ns skal.value
-  "Where values meet bytes. Bytes from a program become a lazy seq of lines;
-  values going to a program become text: a string as is, a seq of strings as
-  lines, maps as one JSON object per line. from and to convert formats."
   (:require [cheshire.core :as json]
             [clojure.data.csv :as csv]
             [clojure.edn :as edn]
@@ -41,18 +38,12 @@
   "Lazy seq of the lines of reader r. on-end runs once when the lines run
   out or reading fails; it may throw to report a failed program."
   [^BufferedReader r on-end]
-  ;; core's line-seq is compiled into bb; a lazy-seq written here is
-  ;; interpreted per line (9x slower) and concat for an end hook doubles the
-  ;; time. So on-end is nil for program output: skal.exec checks exit codes
-  ;; when the line is done instead.
   (if on-end
     (concat (line-seq r) (lazy-seq (try (.close r) (catch Exception _ nil)) (on-end) nil))
     (line-seq r)))
 
 (defn stream-reader ^BufferedReader [^java.io.InputStream in]
   (BufferedReader. (InputStreamReader. in StandardCharsets/UTF_8) 65536))
-
-;; ------------------------------------------------------------ formats
 
 (defn- text-of [x]
   (cond (string? x) x
@@ -67,7 +58,6 @@
     (map #(zipmap ks %) rows)))
 
 (defn- strip-toml-comment
-  "Removes a # comment outside single or double quotes."
   [^String line]
   (let [n (count line)]
     (loop [i 0 q nil]
@@ -83,8 +73,6 @@
             :else (recur (inc i) nil)))))))
 
 (defn- split-toml-array
-  "Splits the inside of a TOML [...] array on top-level commas, respecting
-  quotes and nested brackets. Throws ex-info on unclosed quote or bracket."
   [^String body]
   (let [n (count body)]
     (loop [i 0 start 0 depth 0 q nil acc []]

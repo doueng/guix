@@ -14,8 +14,6 @@
          (h/parse "1:rex server status\\n\n2:(+ 1\\n   2)\\n\n"))))
 
 (deftest suggestion-never-draws-a-newline
-  ;; A suggestion with a newline once moved the cursor a row the redraw did
-  ;; not count, so each key left the input line behind.
   (is (nil? (editor/suggestion "ls" ["ls\n"])))
   (let [{:keys [out row rows]} (screen/render {:prompt "$ " :buf "(+ " :cur 3 :suggestion "1\n   2)" :width 80})]
     (is (not (re-find #"\n" out)))

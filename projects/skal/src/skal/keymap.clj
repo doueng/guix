@@ -1,14 +1,10 @@
 (ns skal.keymap
-  "The keymap: src/skal/keymap.edn, with ~/.config/skal/keymap.edn merged
-  over it. A binding maps a key (skal.keys) to a skal action, a keyword,
-  or to a widget name, a string (skal.editor's named-widgets)."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [skal.keys :as keys]
             [skal.state :as st]))
 
 (def glue-actions
-  "Actions skal.repl does itself, outside skal.edit: they need the terminal."
   {:clear-screen "clear the screen and redraw the prompt"
    :edit-in-editor "edit the line in $VISUAL or $EDITOR"
    :nothing "do nothing (Alt+Space is the Rex prefix)"
@@ -27,7 +23,6 @@
          (@v)))))
 
 (defn merge-keymaps
-  "m2 over m1: the tables by key, a nil value removing the key."
   [m1 m2]
   (reduce-kv (fn [acc k v]
                (if (map? v)
@@ -52,7 +47,6 @@
              (get km tbl)))
 
 (defn load-keymap
-  "The defaults with the user's keymap file over them, and any problems reading it."
   []
   (let [f (io/file (user-file))]
     (if (.exists f)

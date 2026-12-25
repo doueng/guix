@@ -1,7 +1,4 @@
 (ns skal.table
-  "Draws values for the terminal. A seq of maps is a table, a map a
-  key/value table, a seq of other things a numbered list, anything else is
-  pprinted. Only max-rows items are realized, so endless seqs are safe."
   (:require [clojure.pprint :as pp]
             [clojure.string :as str]
             [skal.width :refer [display-width cut]]
@@ -22,7 +19,6 @@
 (def ^:private dt (DateTimeFormatter/ofPattern "yyyy-MM-dd HH:mm"))
 
 (defn cell
-  "Text of one table cell."
   [k v]
   (cond (nil? v) ""
         (and (number? v) (size-keys k)) (human-size v)
@@ -42,8 +38,6 @@
           :else (str s (apply str (repeat (- w n) \space))))))
 
 (defn- fit-widths
-  "Shrinks the widest columns until the row fits in width (water-filling in
-  O(cols^2) rather than O(max-cell-width))."
   [widths width]
   (if (empty? widths)
     []
@@ -72,8 +66,6 @@
 (def ^:private file-types #{:file :dir :link :fifo :socket :block :char})
 
 (defn- name-code
-  "The SGR code GNU ls draws row's :name in, when row is a file as ls
-  and the ls -l parser give it (a :type and a mode string), else nil."
   [tbl r]
   (let [{:keys [name type mode]} r]
     (when (and (string? name) (file-types type) (string? mode))
@@ -81,30 +73,22 @@
                           :exec? (and (= type :file) (boolean (re-find #"x" mode)))}))))
 
 (defn- ls-table
-  "The LS_COLORS table of skal's environment, the one its programs get:
-  setenv! LS_COLORS recolours ls as it does GNU ls."
   []
   (lscolors/table (get @st/env "LS_COLORS")))
 
 (defn- name-styles
-  "For each row, the code its :name cell is drawn in (or nil): none
-  without color or a :name column."
   [rows cols color]
   (when (and color (some #{:name} cols))
     (let [tbl (ls-table)]
       (mapv #(name-code tbl %) rows))))
 
 (defn- style-padded
-  "A padded left-aligned cell with only its text in code, so the padding
-  stays plain and the line's width does not change."
   [code s]
   (if code
     (let [t (str/trimr s)] (str "\u001b[" code "m" t "\u001b[0m" (subs s (count t))))
     s))
 
 (def column-order
-  "Columns that built-ins share come first, in this order; others follow
-  in the order they first appear."
   [:# :key :job :pid :ppid :name :kind :path :filesystem :type :state :user :group :size :mem :used :avail :use% :cpu-s :threads :modified :mode :mount :target :command :value])
 
 (defn columns [rows]
@@ -134,13 +118,10 @@
      :row (fn [i r] (line (if index (into [(str i)] (cells r)) (cells r)) (when tbl (name-code tbl r))))}))
 
 (defn item-line
-  "One item of a streamed seq that is not a map: strings as they are, others
-  numbered."
   [i x color]
   (if (string? x) x (str (style color "2" (pad (str i) 3 true)) "  " (cell nil x))))
 
 (defn table-rows
-  "Lines of a table of maps (already realized, at most max-rows)."
   [rows {:keys [width color index kv]}]
   (let [cols (vec (columns rows))
         cells (mapv (fn [r] (mapv #(if (and kv (= % :value)) (cell (:key r) (get r %)) (cell % (get r %))) cols)) rows)

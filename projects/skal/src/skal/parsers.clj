@@ -1,7 +1,4 @@
 (ns skal.parsers
-  "Turn the text output of common programs into data, in the spirit of jc.
-  (parse :df lines) or, in a pipeline, ^df -k | parse df. Input is a string
-  or a seq of lines. Numbers become numbers; headers become keywords."
   (:require [clojure.string :as str]))
 
 (defn- lines-of [in] (if (string? in) (str/split-lines in) (vec in)))
@@ -28,7 +25,6 @@
            (zipmap ks (map num-or-str (str/split (str/trim r) #"\s+" n)))))))))
 
 (defn df
-  "Output of df or df -k: the same keys as the df built-in, sizes in bytes."
   [in]
   (let [[hdr :as ls] (remove str/blank? (lines-of in))
         unit (if-let [k (some-> (re-find #"(?i)(\d+)K-blocks" (str hdr)) second parse-long)] (* 1024 k) 1)
@@ -41,7 +37,6 @@
          :mount (:mounted-on r)}))))
 
 (defn kv
-  "Lines of key: value or key=value into one map."
   [in]
   (into {} (for [l (lines-of in)
                  :let [[_ k v] (re-find #"^\s*([^:=]+?)\s*[:=]\s*(.*)$" l)]
@@ -49,7 +44,6 @@
              [(key-of k) (num-or-str (str/trim v))])))
 
 (defn ls-l
-  "Output of ls -l (without -h)."
   [in]
   (for [l (lines-of in)
         :let [m (re-matches #"^([-dlcbps][-rwxsStT]{9}[.+@]?)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\w{3}\s+\d+\s+[\d:]+)\s+(.*)$" l)]
@@ -61,7 +55,6 @@
       target (assoc :target target))))
 
 (defn git-status
-  "Output of git status --porcelain (v1)."
   [in]
   (for [l (lines-of in) :when (>= (count l) 4)
         :let [x (subs l 0 1) y (subs l 1 2) path (subs l 3)
@@ -71,14 +64,12 @@
       to (assoc :from from))))
 
 (defn passwd
-  "/etc/passwd lines."
   [in]
   (for [l (lines-of in) :when (not (str/blank? l))
         :let [[user _ uid gid gecos home shell] (str/split l #":" -1)]]
     {:user user :uid (some-> uid parse-long) :gid (some-> gid parse-long) :gecos gecos :home home :shell shell}))
 
 (defn mount
-  "Output of mount."
   [in]
   (for [l (lines-of in)
         :let [m (re-matches #"^(\S+) on (.+) type (\S+) \((.*)\)$" l)]
@@ -87,13 +78,10 @@
     {:filesystem dev :mount mnt :type type :options (str/split opts #",")}))
 
 (defn env
-  "KEY=VALUE lines (env, printenv)."
   [in]
   (for [l (lines-of in) :let [[k v] (str/split l #"=" 2)] :when v] {:name k :value v}))
 
 (defn jj-diff
-  "Output of jj diff --summary (or jj status's file lines): {:path :status},
-  :from for a rename or copy written as dir/{old => new}."
   [in]
   (for [l (lines-of in)
         :let [[_ c path] (re-matches #"^([MADRC]) (.+)$" (str/trim l))]
@@ -104,7 +92,6 @@
       new (assoc :from (str pre old post)))))
 
 (defn herd
-  "Output of herd status: {:service :state}."
   [in]
   (loop [[l & more] (lines-of in) state nil acc []]
     (if (nil? l)

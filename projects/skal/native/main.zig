@@ -1,20 +1,9 @@
-//! Native static binary entry point for skal embedded directly in snabb.
-//!
-//! Pre-loads all core skal namespaces into the appended core image at build
-//! time (--dump-image) and exposes direct Zig natives in `skal.native`
-//! (native/natives.zig) for /proc process inspection, terminal size ioctl,
-//! embedded keymap.edn, and skal.width's display-width and cut.
 const std = @import("std");
 const snabb = @import("snabb");
 const natives = @import("natives.zig");
 const api = snabb.api;
 const Value = api.value.Value;
 
-// ---------------------------------------------------------------- Embed hooks
-
-/// Hot startup namespaces pre-loaded into the static core image for ~1 ms
-/// prompt and `-c` startup; all other skal namespaces stay embedded in
-/// skal_libs (zero disk I/O) and load from memory on first use.
 const preload_nss = [_][]const u8{
     "skal.state",
     "skal.width-table",

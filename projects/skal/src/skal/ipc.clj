@@ -1,13 +1,4 @@
 (ns skal.ipc
-  "Content-negotiated zero-copy structured IPC between skal and snabb/skal
-  child processes using Linux memfd + snabb.flat (FBBFLAT1).
-
-  When skal pipes a structured value into a snabb-capable child process, it
-  passes a read-only memfd on fd 3 (SKAL_DATA_FD=3) alongside the normal UTF-8
-  stdin pipe, and an optional output pipe on fd 4 (SKAL_OUT_FD=4) when feeding
-  a downstream Clojure stage. Regular Unix programs ignore both fds and read/
-  write UTF-8 text/JSONL transparently; snabb scripts can call (read-input) /
-  (write-output! v) to transfer Clojure data graphs with zero serialization."
   (:require [clojure.string :as str]))
 
 (defonce ^:private flat-memfd
@@ -20,12 +11,10 @@
   (delay (when (find-ns 'snabb.flat) (resolve 'snabb.flat/write-fd))))
 
 (defn flat-available?
-  "True when running under snabb with snabb.flat support."
   []
   (boolean @flat-memfd))
 
 (defn flat-capable-cmd?
-  "True when argv invokes a snabb/skal process or SKAL_FLAT_IPC=1 is set."
   [argv env]
   (or (= "1" (get env "SKAL_FLAT_IPC"))
       (when-let [cmd (first argv)]
@@ -33,8 +22,6 @@
           (boolean (#{"snabb" "skal" "bb"} base))))))
 
 (defn- sanitize-flat
-  "Converts non-flat-native leaf values (like java.time.Instant) into plain
-  values so snabb.flat/memfd succeeds on table rows from ls/ps/history."
   [v]
   (cond
     (instance? java.time.Instant v) (str v)
@@ -63,7 +50,6 @@
       (catch Throwable _ nil))))
 
 (defn write-fd!
-  "Writes value v to integer fd using snabb.flat/write-fd. Returns bytes written."
   [fd v]
   (when-let [f @flat-write-fd]
     (f (long fd) (sanitize-flat v))))

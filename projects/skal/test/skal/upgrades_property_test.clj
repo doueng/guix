@@ -1,8 +1,4 @@
 (ns skal.upgrades-property-test
-  "Property-based tests covering transducer fusion equivalence, std/top
-  reference oracle, live preview safety (accept & reject), unit-literal & ?
-  rewriting, syntax highlighter totality/quotes/reject spans, and TUI explorer
-  state machine / access-path / TimSort / paging / filtering round-trips."
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
@@ -31,8 +27,6 @@
                                {:mode :capture :cmd cmd})]
     (try (if (seq? (:value res)) (vec (:value res)) (:value res))
          (finally (when-let [c (:cleanup res)] (c))))))
-
-;; ---------------------------------------------------------------- 1. Transducer fusion & std/top oracle
 
 (def ^:private gen-row
   (gen/let [n (gen/elements ["alpha" "beta" "gamma" "delta" "eps"])
@@ -105,7 +99,6 @@
            want (let [mid (reduce (fn [acc s] ((:fn s) acc)) rows stages)]
                   (if sink ((:fn sink) mid) mid))]
        (if (= :top (:kind sink))
-         ;; On equal :size ties, heap vs sort order of tied rows may differ; keys must match.
          (= (mapv :size want) (mapv :size got))
          (= want got))))
    {:trials 50 :max-size 25 :ns 'skal.upgrades-property-test
@@ -143,8 +136,6 @@
             (every? (fn [[r cnt]] (<= cnt (get row-freqs r 0))) (frequencies got)))))
    {:trials 150 :max-size 40 :ns 'skal.upgrades-property-test
     :reach #{:n-zero :n-gt-count :has-nil}}))
-
-;; ---------------------------------------------------------------- 2. Live preview safety (accept & reject)
 
 (def ^:private gen-safe-source
   (gen/elements ["ls" "ps" "df" "env" "jobs" "history" "alias" "sys" "which foo" "dirh"]))
@@ -251,8 +242,6 @@
       (finally
         (reset! st/aliases old)))))
 
-;; ---------------------------------------------------------------- 3. Unit-literal & ? rewriting
-
 (def ^:private gen-byte-unit
   (gen/let [n (gen/one-of [(gen/choose 1 999) (gen/elements [0.5 1.5 2.25 10.75])])
             u (gen/elements ["b" "kb" "mb" "gb" "tb" "kib" "mib" "gib" "tib" "KB" "MiB" "GiB" "TiB"])]
@@ -311,8 +300,6 @@
        (instance? java.time.Instant got)))
    {:trials 40 :max-size 20 :ns 'skal.upgrades-property-test
     :reach #{"ms" "s" "m" "h" "d" "w"}}))
-
-;; ---------------------------------------------------------------- 4. Highlighter totality, quotes, reject & spans
 
 (def ^:private gen-balanced-clj
   (gen/recursive-gen
@@ -375,15 +362,12 @@
      (let [sp (highlight/spans bad -1)]
        (boolean (some (fn [[_ _ sgr]] (= "\u001b[31;4m" sgr)) sp))))
    {:trials 40 :ns 'skal.upgrades-property-test})
-  ;; Exact token SGR checks on structured lines
   (let [sp (set (highlight/spans "ls | where :size > 10kb # note" -1))]
     (is (contains? sp [0 2 "\u001b[1;36m"]) "data command ls")
     (is (contains? sp [3 4 "\u001b[1;33m"]) "pipe operator")
     (is (contains? sp [11 16 "\u001b[36m"]) "keyword :size")
     (is (contains? sp [19 23 "\u001b[35m"]) "unit literal 10kb")
     (is (contains? sp [24 30 "\u001b[2m"]) "shell # comment")))
-
-;; ---------------------------------------------------------------- 5. Explorer state machine, TimSort & access-path
 
 (def ^:private gen-map-key
   (gen/elements [:name :size :meta "foo bar" "k-1" 0 nil 'sym-key]))
@@ -444,7 +428,6 @@
                        (intern *ns* (symbol root-name) v)
                        (eval (read-string path-str)))
            want (expected-focused-val st)
-           ;; Test y (yank) and q (quit) transitions when not filtering or done
            st-open (if (:filtering? st) (explore/step-key st :esc page-rows) st)
            st-y (explore/step-key (assoc st-open :done nil) "y" page-rows)
            st-q (explore/step-key (assoc st-open :done nil) "q" page-rows)]
@@ -475,8 +458,6 @@
             (every? (fn [[a b]] (>= (cmp (:val (:row a)) (:val (:row b))) 0)) (partition 2 1 v-desc))
             (string? (explore/render-frame st-desc 80 20)))))
    {:trials 40 :max-size 20 :ns 'skal.upgrades-property-test}))
-
-;; ---------------------------------------------------------------- 6. Flat IPC vs stdout race property
 
 (deftest flat-ipc-vs-stdout-race-free
   (when (ipc/flat-available?)

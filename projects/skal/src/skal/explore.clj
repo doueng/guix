@@ -1,26 +1,10 @@
 (ns skal.explore
-  "Interactive alternate-screen TUI Data Explorer for structured Clojure values.
-  Launch via `ls | explore`, `(explore *1)`, or `Alt+E` in the prompt.
-
-  Keys:
-    j/k or Down/Up     move row selection
-    h/l or Left/Right  move column selection
-    g/G                first / last row
-    Enter              drill down into selected row or cell
-    Backspace / u      go up one level
-    /                  live incremental filter (Esc clears)
-    s                  toggle sort asc/desc by selected column
-    y                  yank exact Clojure access path (e.g. (-> *1 (nth 3) :size))
-    q / Esc / Ctrl+C   quit"
   (:require [clojure.string :as str]
             [skal.table :as table]
             [skal.term :as term]
             [skal.width :as width]))
 
-;; ------------------------------------------------------------ pure model
-
 (defn- normalize-value
-  "Turns any Clojure value into {:kind :table|:map|:seq|:scalar :rows [...] :cols [...] :raw v}."
   [v]
   (cond
     (map? v)
@@ -51,8 +35,6 @@
     :else 6))
 
 (defn- safe-val-compare
-  "Total, strictly transitive comparator over arbitrary Clojure values so TimSort
-  never throws on heterogeneous columns."
   [a b]
   (let [ra (type-rank a)
         rb (type-rank b)]
@@ -78,7 +60,6 @@
                  (catch Exception _ (compare (pr-str a) (pr-str b))))))))))
 
 (defn- apply-view
-  "Computes visible rows after filter and optional sort."
   [{:keys [view filter-text sort-col sort-dir]}]
   (let [rows (:rows view)
         filtered (if (str/blank? filter-text)
@@ -96,7 +77,6 @@
       filtered)))
 
 (defn init-state
-  "Initial pure state for exploring value `v` (labeled `root-name`, default \"*1\")."
   ([v] (init-state v "*1"))
   ([v root-name]
    {:stack [{:label root-name :view (normalize-value v) :row 0 :col 0 :top 0
@@ -112,14 +92,12 @@
     (assoc st :stack (assoc s i (apply f (nth s i) args)))))
 
 (defn- quote-key-str
-  "Formats a map key as an evaluable Clojure literal."
   [k]
   (if (or (symbol? k) (seq? k))
     (str "'" (pr-str k))
     (pr-str k)))
 
 (defn- path-step-str
-  "Formats one tagged navigation step `[:nth i]`, `[:set-nth i]` or `[:key k]` for `->`."
   [[kind val]]
   (case kind
     :nth (str "(nth " val ")")
@@ -187,7 +165,6 @@
             (update st :stack into steps)))))))
 
 (defn step-key
-  "Pure transition for one key event (string char or keyword action)."
   [st key page-rows]
   (if (:filtering? st)
     (case key
@@ -235,8 +212,6 @@
                                  (assoc f :sort-col (when nd ck) :sort-dir nd :row 0 :top 0)))))
         st))))
 
-;; ------------------------------------------------------------ rendering
-
 (defn- cell-str [v max-w]
   (let [s (cond (nil? v) ""
                 (string? v) (str/replace v #"[\r\n\t]+" " ")
@@ -247,7 +222,6 @@
     (width/cut s max-w)))
 
 (defn render-frame
-  "Renders explorer state `st` for terminal dimensions `[w h]` into an ANSI string."
   [st w h]
   (let [w (max 20 w)
         h (max 8 h)
@@ -264,12 +238,8 @@
         vis-cols (vec (take (max 1 (quot (- w 2) (+ col-w 2)))
                             (drop (max 0 (- sel-col 3)) (map-indexed vector cols))))
         sb (StringBuilder.)]
-    ;; Home, then each line over the last frame's (ESC[K after it, ESC[J
-    ;; after the last): never a cleared screen between two frames.
     (.append sb "\u001b[H")
-    ;; Top breadcrumb bar
     (.append sb (str "\u001b[1;36m" (width/cut (str " explore: " crumbs "  (" nrows " rows)") (dec w)) "\u001b[0m\u001b[K\r\n"))
-    ;; Column header
     (doseq [[ci ck] vis-cols]
       (let [mark (when (= ck (:sort-col cur)) (if (= :desc (:sort-dir cur)) " ▼" " ▲"))
             hdr (width/cut (str (if (keyword? ck) (name ck) (str ck)) mark) col-w)
@@ -279,7 +249,6 @@
         (.append sb pad)
         (.append sb "\u001b[0m  ")))
     (.append sb "\u001b[K\r\n")
-    ;; Rows
     (doseq [ri (range top (min nrows (+ top body-rows)))]
       (let [{:keys [row]} (nth visible ri)
             row-sel? (= ri sel-row)]
@@ -294,10 +263,8 @@
             (.append sb pad)
             (.append sb "\u001b[0m  ")))
         (.append sb "\u001b[K\r\n")))
-    ;; The rows below the last, down to the footer, cleared one by one.
     (dotimes [_ (- body-rows (max 0 (- (min nrows (+ top body-rows)) top)))]
       (.append sb "\u001b[K\r\n"))
-    ;; Filter / path / help footer
     (.append sb (str "\u001b[" (dec h) ";1H\u001b[2m"
                      (width/cut (if (:filtering? st)
                                   (str " /" (:filter-text st) "_")
@@ -309,8 +276,6 @@
                      (width/cut " j/k:row  h/l:col  Enter:drill  u/BS:up  /:filter  s:sort  y:yank-path  q:quit" (dec w))
                      "\u001b[0m\u001b[J"))
     (str sb)))
-
-;; ------------------------------------------------------------ interactive loop
 
 (defn- read-utf8-char [^java.io.InputStream in b0]
   (let [need (cond (< b0 0x80) 1
@@ -331,8 +296,6 @@
         (String. bs "UTF-8")))))
 
 (defn- decode-csi [^java.io.InputStream in]
-  ;; Read full CSI parameter/intermediate bytes until final byte in 0x40..0x7E
-  ;; so multi-byte sequences never leave trailing bytes in stdin.
   (let [sb (StringBuilder.)]
     (loop [n 0]
       (if (>= n 32)
@@ -379,23 +342,26 @@
   "Interactive TUI explorer for value v (defaults to *1). Returns the yanked
   access path string when exiting with `y`, or nil on quit."
   ([] (explore (some-> (ns-resolve (the-ns 'user) '*1) deref)))
-  ([v]
+  ([v] (explore v {}))
+  ([v {:keys [emit! raw! restore! size read-key]
+       :or {emit! term/emit! raw! term/raw! restore! term/restore!
+            size term/size read-key #(decode-key System/in)}}]
    (if (nil? v)
      (do (println "explore: nothing to explore (*1 is nil)") nil)
      (do
-       (term/raw!)
-       (term/emit! "\u001b[?1049h\u001b[?25l")
+       (raw!)
+       (emit! "\u001b[?1049h\u001b[?25l")
        (try
          (loop [st (init-state v "*1")]
-           (let [[w h] (term/size)
+           (let [[w h] (size)
                  w (if (pos? w) w 100)
                  h (if (pos? h) h 30)]
-             (term/frame! (render-frame st w h))
-             (let [k (decode-key System/in)
+             (term/frame! (render-frame st w h) nil emit!)
+             (let [k (read-key)
                    nx (step-key st k (max 1 (- h 5)))]
                (if-let [[kind payload] (:done nx)]
                  (when (= kind :yank) payload)
                  (recur nx)))))
          (finally
-           (term/emit! "\u001b[?25h\u001b[?1049l")
-           (term/restore!)))))))
+           (emit! "\u001b[?25h\u001b[?1049l")
+           (restore!)))))))

@@ -1,7 +1,4 @@
 (ns skal.gens.pipeline
-  "Generators for two-stage pipelines across skal's value-to-bytes boundary
-  (test.check style; the properties are in skal.pipeline-property-test).
-  Constructs valid cross-boundary pairs directly without such-that."
   (:require [clojure.test.check.generators :as gen]))
 
 (def gen-program-producer

@@ -1,7 +1,4 @@
 (ns skal.help
-  "help and describe. help with no argument gives the rules and the
-  commands; help NAME the doc of a command, function, alias or program;
-  help commands a table of them all. describe says what a value is."
   (:require [clojure.string :as str]
             [skal.state :as st]))
 
@@ -68,7 +65,6 @@
 (defn- std-names [] @(requiring-resolve 'skal.std/names))
 
 (defn commands
-  "Every command and function with its kind and one line of doc."
   []
   (concat
    (for [n (sort (keys shell-docs))] {:name n :kind :shell :doc (first-line (shell-docs n))})
@@ -79,7 +75,6 @@
    (for [[n e] (sort @st/aliases)] {:name n :kind :alias :doc (str "→ " e)})))
 
 (defn keys-table
-  "Every bound key: its mode, the key, the action and what it does."
   []
   (let [km (:keymap ((requiring-resolve 'skal.keymap/load-keymap)))
         docs (merge @(requiring-resolve 'skal.edit/actions) @(requiring-resolve 'skal.keymap/glue-actions))]
@@ -111,8 +106,6 @@
               (str n " is a program: " p "\n  Try " n " --help, or man " n ".")
               (str "help: nothing called " n ". help commands lists them all.")))))
 
-;; ------------------------------------------------------------ describe
-
 (defn- type-name [x]
   (cond (nil? x) "nil" (string? x) "string" (keyword? x) "keyword" (symbol? x) "symbol"
         (boolean? x) "boolean" (integer? x) "integer" (ratio? x) "ratio" (number? x) "number"
@@ -122,7 +115,6 @@
         :else (.getSimpleName (class x))))
 
 (defn- key-types
-  "{key \"type\"} over maps, a type joined with | when it varies."
   [maps]
   (let [ks (into [] (comp (mapcat keys) (distinct)) maps)]
     (into (array-map)

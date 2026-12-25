@@ -1,10 +1,4 @@
 #!/usr/bin/env snabb
-;; Balanced typing and = at the prompt, read off the screen (test/vt.clj):
-;; typing a form with brackets in strings and comments, Backspace in an empty
-;; pair, a bracketed paste kept as pasted, Enter before the closers that typing
-;; left, and = in normal mode formatting a pasted form. Each case runs its line
-;; and checks the value too. Run from the project root by ./check.sh; SKAL_BB
-;; picks the runtime (default snabb).
 (ns paren-session
   (:require [babashka.fs :as fs]
             [clojure.string :as str]))
@@ -38,11 +32,7 @@
                        (doseq [ch (re-seq #"[\s\S]" text)]
                          (pty/send! s (b ch)) (sleep 0.05)))
                 paste (fn [text] (pty/send! s (b (str (first paste-brackets) text (second paste-brackets)))) (sleep 0.2))
-                ;; A fresh prompt: the row it starts on.
                 start (fn [] (:r (screen)))
-                ;; The input as drawn, from the prompt's row down, without the prompt.
-                ;; The prompt ends in a no-break space and two spaces; a continuation
-                ;; line starts with a no-break space, a dot and a space.
                 rows (fn [top]
                        (let [out (map-indexed (fn [i l]
                                                 (let [l (vt/rstrip l)]
@@ -61,29 +51,22 @@
                       (try (pty/wait-for s (b want) 10 0)
                            (catch Exception _ (swap! fails conj (format "%s: no %s after Enter" what (pr-str want)))))
                       (sleep 0.4))]
-            ;; Typed as keys: each opener brings its closer, each typed closer steps
-            ;; over it, and brackets in strings stay as typed.
             (let [top (start)] (keys "(str \"<\" (count \"a(b[c{\") \">\")")
               (check "typing" top ["(str \"<\" (count \"a(b[c{\") \">\")"])
               (run "typing" "<6>\r\n"))
-            ;; Backspace in an empty pair deletes both.
             (let [top (start)] (keys "(str \"<d\" (")
               (check "pair typed" top ["(str \"<d\" ())"])
               (keys "\u007f")
               (check "pair deleted" top ["(str \"<d\" )"])
               (keys "\">\")") (run "backspace" "<d>\r\n"))
-            ;; In a comment ( is plain; Enter before the closers starts a new line
-            ;; under the form, and the closers move down with the cursor.
             (let [top (start)] (keys "(str \"<c\" ; (")
               (check "comment" top ["(str \"<c\" ; ()"])
               (keys "\r")
               (check "enter before closers" top ["(str \"<c\" ; (" "     )"])
               (keys "\">\")") (run "comment" "<c>\r\n"))
-            ;; A bracketed paste is kept as pasted: no closers added.
             (let [top (start)] (paste "(str \"<q\" \"([\"")
               (check "paste" top ["(str \"<q\" \"([\""])
               (keys " \">\")") (run "paste" "<q([>\r\n"))
-            ;; = in normal mode: == formats the pasted form at the cursor.
             (let [top (start)] (paste "(let [x 1]\n        (str \"<f\"\nx \">\")\n)")
               (keys "\u001b") (sleep 0.5) (keys "==")
               (check "==" top ["(let [x 1]" "  (str \"<f\"" "       x \">\"))"])

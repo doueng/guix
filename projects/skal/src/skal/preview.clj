@@ -1,7 +1,4 @@
 (ns skal.preview
-  "Speculative live pipeline preview (Alt+P in the line editor).
-  Safely evaluates pure/read-only prefix stages with a strict timeout (30 ms)
-  and renders a compact 3-row mini-table below the prompt as you type."
   (:require [clojure.string :as str]
             [skal.complete :as complete]
             [skal.exec :as exec]
@@ -11,11 +8,9 @@
   (:import [java.nio.file Files LinkOption Paths]))
 
 (def ^:private safe-sources
-  "Read-only data commands safe to evaluate speculatively as you type."
   #{"ls" "ps" "df" "env" "jobs" "history" "alias" "sys" "which" "open" "dirh"})
 
 (def ^:private safe-transforms
-  "Pure table/seq transforms with no arbitrary code evaluation."
   #{"where" "select" "reject" "column" "columns" "sort-desc" "top"
     "uniq" "uniq-by" "count-by" "group-rows" "sum" "avg" "stats"
     "rename" "compact" "enumerate" "find-text"
@@ -25,8 +20,6 @@
 (def ^:private max-preview-file-bytes (* 10 1024 1024))
 
 (defn- safe-word-part?
-  "Only literal text, env vars, globs and tilde are allowed; reject $(...)
-  command substitutions and inline Clojure expressions."
   [part]
   (and (not (contains? part :sub))
        (not (contains? part :clj))))
@@ -42,12 +35,10 @@
            (catch Throwable _ false)))))
 
 (def ^:private safe-where-ops
-  "Built-in comparison operators accepted by `where` without invoking user functions."
   #{"=" "!=" ">" ">=" "<" "<=" "eq" "ne" "gt" "ge" "lt" "le"
     "like" "not-like" "=~" "!~" "in" "starts-with" "ends-with"})
 
 (defn- safe-where-args? [args]
-  ;; Only allow `:key` (1 arg) or `:key <known-op> <val>` (3 args), never arbitrary fns.
   (or (and (= 1 (count args))
            (= 1 (count (first args)))
            (some-> (:lit (ffirst args)) (str/starts-with? ":")))
@@ -83,7 +74,6 @@
                                         (and (not= cmd "open") (not= cmd "alias") (safe-sources cmd))
                                         (and (not= cmd "where") (safe-transforms cmd)))))))
                       stages)
-              ;; First stage must be a safe source (not a transform with no input)
               (let [cmd0 (get-in (first stages) [:words 0 0 :lit])]
                 (boolean (safe-sources cmd0)))))))
 
@@ -99,7 +89,6 @@
        (str/blank? trimmed) nil
        (= trimmed (:buf @last-preview)) (:lines @last-preview)
        :else
-       ;; If trailing pipe is incomplete, preview the prefix before it!
        (let [cand (str/trim (str/replace trimmed #"\|\s*$" ""))
              lines (try
                      (let [ast (parse/parse cand)]

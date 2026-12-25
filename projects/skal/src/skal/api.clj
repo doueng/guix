@@ -1,6 +1,4 @@
 (ns skal.api
-  "What the user namespace sees. Each function loads its implementation on
-  first use, so start-up stays small."
   (:require [skal.state :as st]))
 
 (defmacro ^:private lazy-fn [name sym doc]
@@ -26,8 +24,6 @@
 (lazy-fn table skal.table/render "(table v {:width 80}) renders v as the shell would.")
 
 (defmacro ^:private lazy-std
-  "Each name in skal.std/names as a fn that loads skal.std on first use;
-  :skal/impl names the real fn, whose doc help shows."
   [& names]
   `(do ~@(for [n names]
            `(defn ~(vary-meta n assoc :skal/impl (list 'quote (symbol "skal.std" (name n)))) [& args#]

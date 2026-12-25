@@ -1,8 +1,4 @@
 (ns skal.clipboard-test
-  "pbcopy and pbpaste against a stand-in wl-clipboard (two shell scripts that
-  keep the clipboard and the primary selection in files) and a stand-in
-  terminal for OSC 52. test/clipboard_session.clj runs them in a pty against
-  a real Wayland compositor."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [babashka.fs :as fs]
             [clojure.string :as str]
@@ -54,7 +50,6 @@ cat \"$f\"
   (into {} (remove #(#{"WAYLAND_DISPLAY" "SSH_CONNECTION" "SSH_TTY" "TMUX" "STY" "TERM_PROGRAM"} (key %))) (System/getenv)))
 
 (defn- desktop!
-  "A Wayland desktop with the stand-in wl-clipboard, plus extra env."
   ([] (desktop! {}))
   ([extra] (reset! st/env (merge base-env {"WAYLAND_DISPLAY" "wayland-test" "CLIP_DIR" @dir
                                            "PATH" (str @dir "/bin:" (get base-env "PATH"))} extra))))
@@ -66,8 +61,6 @@ cat \"$f\"
     [(ex/run-line (p/parse line) {:mode :capture-values :emit #(swap! out conj (if (seq? %) (doall %) %)) :src line}) @out]))
 
 (defn- terminal
-  "A stand-in terminal: what pbcopy wrote to it goes in sent; it answers an
-  OSC 52 read with reply, or not at all when reply is nil."
   [sent reply]
   {:write (fn [s] (swap! sent conj s) true)
    :query (fn [s] (swap! sent conj s) reply)})

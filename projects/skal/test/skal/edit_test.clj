@@ -1,5 +1,4 @@
 (ns skal.edit-test
-  "skal.edit against fish's behaviour for each default key."
   (:require [clojure.test :refer [deftest is]]
             [skal.edit :as e]))
 
@@ -23,7 +22,6 @@
   (is (= ["echo  b" 5] (bc (run (e/state "echo a b" 5) [:kill-word]))))
   (is (= ["b" 0] (bc (run (e/state "a b" 2) [:backward-kill-line]))))
   (is (= ["a " 2] (bc (run (e/state "a b" 2) [:kill-line]))))
-  ;; Kills in a row are one kill; Ctrl+Y brings it back; Alt+Y the one before.
   (let [st (run (e/state "one two three") [:backward-kill-word :backward-kill-word])]
     (is (= ["two three"] (:kill st)))
     (is (= ["one two three" 13] (bc (run st [:yank])))))
@@ -31,12 +29,9 @@
     (is (= ["aa" "bb"] (:kill st)))
     (is (= "aa " (:buf (run st [:yank]))))
     (is (= "bb " (:buf (run st [:yank :yank-pop]))))
-    ;; yank-pop only right after a yank
     (is (= " " (:buf (run st [:yank-pop]))))))
 
 (deftest an-empty-kill-starts-no-run
-  ;; Found by TLC (verify/quint/editor.qnt): Ctrl+K at the end of the line
-  ;; killed nothing but joined the next kill to an old ring entry.
   (let [st (run (e/state "ab cd") [:backward-kill-word])
         st (e/sync st "xy" 2)
         st (run st [:kill-line :backward-kill-line])]
@@ -52,7 +47,6 @@
     (is (= "git log" (:buf (run (e/state "git") [:up] h))))
     (is (= "git status" (:buf (run (e/state "git") [:up :up] h))))
     (is (= "git" (:buf (run (e/state "git") [:up :down] h))))
-    ;; in a multi-line buffer Up moves a line first
     (is (= ["ab\ncd" 1] (bc (run (e/state "ab\ncd" 4) [:up] h))))
     (is (= "/tmp/x" (:buf (run (e/state "") [:last-argument] h))))
     (is (= "-la" (:buf (run (e/state "") [:last-argument] ["ls -la" ""]))))

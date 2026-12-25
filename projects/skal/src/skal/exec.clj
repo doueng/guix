@@ -1,9 +1,4 @@
 (ns skal.exec
-  "Runs parsed command lines. Programs start through libc (skal.posix) in
-  one process group per pipeline; program-to-program joints are kernel pipes;
-  a Clojure stage reads a program as lazy lines and feeds one from a writer
-  thread. A pipeline whose last stage is a program owns the terminal while it
-  runs, so Ctrl+C and Ctrl+Z reach only it."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.edn :as edn]
@@ -17,10 +12,7 @@
             [skal.value :as value])
   (:import [java.io FileInputStream FileOutputStream]))
 
-;; ------------------------------------------------------------ evaluation
-
 (defn eval-form
-  "Evaluates form in the user namespace."
   [form]
   (binding [*ns* (the-ns 'user)] (eval form)))
 
@@ -34,7 +26,6 @@
   (let [v @cell] (vreset! cell nil) v))
 
 (defn- has-placeholder?
-  "True when form references the _ placeholder symbol (outside nested fn/let bindings)."
   [form]
   (cond
     (= '_ form) true
@@ -59,18 +50,12 @@
                                         (if (seq? form) (concat form [in]) (list form in)))))))
 
 (defn- apply-to-cell
-  "A stage fn of a cell for f with args before the input (none when the
-  cell is empty, as for a first stage). A command whose var has
-  :skal/input always gets the input last, nil when there is none, so it
-  can tell piped text from its arguments (pbcopy)."
   [f args]
   (let [always? (and (var? f) (:skal/input (meta f)))]
     (fn [cell]
       (cond (some? @cell) (if (seq args) (apply f (concat args [(take-input! cell)])) (f (take-input! cell)))
             always? (apply f (concat args [nil]))
             :else (apply f args)))))
-
-;; ------------------------------------------------------------ word expansion
 
 (defn- glob-quote [s] (str/replace s #"([*?\[\]{}\\])" "\\\\$1"))
 
@@ -103,7 +88,6 @@
       (throw (ex-info (str "no matches for " pattern) {:pattern pattern})))))
 
 (defn expand-word
-  "Expands one word (a vector of parts) into a vector of strings."
   [parts]
   (if (and (= 1 (count parts)) (:clj (first parts)))
     (clj-words (eval-form (:clj (first parts))))
@@ -121,8 +105,6 @@
 
 (defn expand-words [words] (into [] (mapcat expand-word) words))
 
-;; ------------------------------------------------------------ command lookup
-
 (defn which
   "Absolute path of an executable named cmd on PATH, or nil, from
   skal.programs' cache (T383); fresh reads the disk, as running does."
@@ -133,21 +115,16 @@
      (programs/lookup cmd fresh))))
 
 (def shell-builtins
-  "Commands that must run inside the shell itself."
   #{"cd" "exit" "jobs" "fg" "bg" "export" "unset" "pwd" "source" "alias" "history" "nrepl"
     "prevd" "nextd" "dirh" "z"})
 
 (defn- read-arg
-  "An argument for a Clojure function stage: a number, keyword or boolean
-  as itself, anything else as a string."
   [s]
   (if (re-matches #"-?\d+(\.\d+)?|:[\w.*+!?/<>=-]+|true|false|nil" s)
     (edn/read-string s)
     s))
 
 (defn- user-fn
-  "The function name names in the user namespace. With not-core, only one
-  that is not clojure.core's: skal's table functions and yours."
   ([name] (user-fn name false))
   ([name not-core]
    (let [v (try (ns-resolve (the-ns 'user) (symbol name)) (catch Exception _ nil))]
@@ -180,8 +157,6 @@
   (if (symbol? sym)
     (or (requiring-resolve sym) (throw (ex-info (str "cannot load " sym) {})))
     sym))
-
-;; ------------------------------------------------------------ jobs
 
 (defn- next-job-id [] (inc (or (last (keys @st/jobs)) 0)))
 
@@ -216,12 +191,7 @@
   (doseq [g @st/current-pgids] (px/kill (- g) px/SIGINT))
   (doseq [^Thread t @st/current-threads] (.interrupt t)))
 
-;; A Clojure job: a pipeline that ends in Clojure, run with a trailing &, on
-;; a thread of its own. It has no process group, so it can be interrupted
-;; (fg, then Ctrl+C) but not stopped (verify/quint/jobs.qnt, thread jobs).
-
 (defn- clj-job-done
-  "The finished Clojure job's outcome: {:exit :value} or {:exit :error}."
   [job]
   (try {:exit 0 :value @(:future job)}
        (catch java.util.concurrent.ExecutionException e
@@ -230,7 +200,6 @@
        (catch java.util.concurrent.CancellationException e {:exit 130 :error e})))
 
 (defn- start-clj-job!
-  "Runs f (the pipeline) on a thread as a background job; returns its id."
   [cmd f]
   (let [id (next-job-id)
         thread (promise)
@@ -240,8 +209,6 @@
     id))
 
 (defn- clj-job-report!
-  "The line reporting a finished Clojure job; its value goes in *1, an
-  error in *e."
   [job]
   (let [{:keys [exit value error]} (clj-job-done job)
         u (the-ns 'user)]
@@ -259,8 +226,6 @@
   (give-tty! (:pgid job))
   (let [job (wait-job! job)]
     (take-tty!)
-    ;; A job killed by a signal (Ctrl+C) leaves the cursor after ^C; start the
-    ;; prompt on a fresh line, as fish does.
     (when (and (= :done (:state job)) (> (:exit job) 128) (not= (:exit job) (+ 128 px/SIGPIPE)))
       (binding [*out* *err*] (println)))
     (if (= :stopped (:state job))
@@ -303,28 +268,23 @@
         (throw (ex-info (str "no such job" (when id (str " " id))) {})))))
 
 (defn- wait-future
-  "::pending while f runs; ::done once it ended, with a value or an error."
   [f ms]
   (try (if (= ::pending (deref f ms ::pending)) ::pending ::done)
        (catch java.util.concurrent.ExecutionException _ ::done)
        (catch java.util.concurrent.CancellationException _ ::done)))
 
 (defn- fg-clj!
-  "fg for a Clojure job: wait for its thread in the foreground, where Ctrl+C
-  interrupts it. Returns {:exit :value}."
   [job]
   (let [^Thread t @(:thread job)]
     (swap! st/current-threads conj t)
     (try
       (loop [] (when (= ::pending (wait-future (:future job) 50)) (recur)))
-      ;; Ctrl+C interrupts this thread too: let the job end, then report it.
       (catch InterruptedException _
         (.interrupt t)
         (loop [n 0]
           (when (and (< n 20) (= ::pending (try (wait-future (:future job) 50)
                                                 (catch InterruptedException _ ::pending))))
             (recur (inc n))))
-        ;; A flag left set would make the next wait throw at once.
         (Thread/interrupted))
       (finally (swap! st/current-threads disj t)
                (swap! st/jobs dissoc (:id job))))
@@ -354,8 +314,6 @@
     (binding [*out* *err*] (println (job-line job)))
     0))
 
-;; ------------------------------------------------------------ pipelines
-
 (defn- fd-stream [fd] (let [s (FileInputStream. (str "/proc/self/fd/" fd))] (px/close fd) s))
 (defn- fd-out [fd] (let [s (FileOutputStream. (str "/proc/self/fd/" fd))] (px/close fd) s))
 
@@ -375,16 +333,12 @@
     (doto (Thread. #(value/write-value! v out)) (.setDaemon true) (.start))))
 
 (defn- close-src!
-  "Closes any unconsumed file descriptors in src."
   [src]
   (when (= :fd (:kind src))
     (when-let [fd (:fd src)] (try (px/close fd) (catch Exception _ nil)))
     (when-let [ffd (:flat-fd src)] (try (px/close ffd) (catch Exception _ nil)))))
 
 (defn- source-value
-  "The input value of a Clojure stage given the previous stage's output.
-  Races :flat-fd (SKAL_OUT_FD) and :fd (stdout) concurrently so a child
-  writing >64 KB to stdout never deadlocks waiting for :flat-fd EOF."
   [src to-close]
   (case (:kind src)
     nil nil
@@ -427,10 +381,6 @@
 (declare run-shell-builtin)
 
 (defn- compile-q-clause
-  "Rewrites a `?` predicate clause like (> :size 10kb) or (= :type :file) into
-  an expression over row symbol `row-sym`. Keywords in value position of
-  comparison ops stay keywords if the first arg was already a keyword column;
-  quoted strings stay literal strings."
   [row-sym form]
   (let [unit-sym? (fn [x] (and (symbol? x) (nil? (namespace x))
                                (not (re-matches #"\d+(?:\.\d+)?M" (name x)))
@@ -452,11 +402,8 @@
                 std-arg (requiring-resolve 'skal.std/arg)
                 dur-ms ((requiring-resolve 'skal.std/parse-duration-ms) s)]
             (if dur-ms (list 'skal.std/ago s) (std-arg s)))
-          ;; In (= :type :file) or (not= :type :dir), the first keyword is a column
-          ;; lookup and the second keyword is a literal keyword value!
           (and ('#{= not=} op) (= 2 (count args)) (keyword? (first args)) (keyword? (second args)))
           (list op (list 'skal.std/get-path row-sym (first args)) (second args))
-          ;; In (> :size 10kb) etc., handle nil column values safely and parse units.
           (and ('#{> >= < <=} op) (= 2 (count args)))
           (let [x-sym (gensym "x__")
                 lhs (compile-q-clause row-sym (first args))
@@ -469,7 +416,6 @@
       :else form)))
 
 (defn- build-q-stage
-  "Builds a fusible filter stage for `ls | ? (> :size 10kb) (= :type :file)`."
   [word-parts redirs]
   (let [row-sym (gensym "row__")
         clauses (for [w (rest word-parts)]
@@ -500,7 +446,6 @@
 (def ^:private kw-word #":[\w.*+!?<>=-]+")
 
 (defn- select-stage
-  "ks of the map in, or of each map in a seq of them."
   [select ks in]
   (if (or (map? in) (nil? in) (and (sequential? in) (or (empty? in) (map? (first in)))))
     (apply select (conj ks in))
@@ -508,13 +453,9 @@
                     {:exit 2}))))
 
 (defn- classify-stage
-  "Expands a :cmd stage and decides how it runs. prev is the plan of the
-  stage before, or nil."
   [prev stage]
   (if (= :clj (:op stage))
     {:run :clj :f (stage-fn (:form stage)) :form (:form stage) :redirs (vec (:redirs stage))}
-    ;; `?` predicate shorthand: keep raw Clojure clauses unevaluated so keywords
-    ;; and size/duration literals compile into a row predicate transducer.
     (if (and (seq (:words stage)) (#{[{:lit "?"}] [{:glob "?"}]} (first (:words stage))) (empty? (:assigns stage)))
       (build-q-stage (:words stage) (vec (:redirs stage)))
       (let [argv (expand-words (:words stage))
@@ -528,10 +469,6 @@
         (if (empty? argv)
           (do (swap! st/env merge assigns) {:run :noop})
           (if-let [k (when (re-matches kw-word (first argv)) (keyword (subs (first argv) 1)))]
-            ;; ls | :name or ls | :a.b: a keyword is a stage too, nushell's get:
-            ;; the field of a map, or the column of a seq of maps. Two or more,
-            ;; ls | :name :size, keep those keys of each row, in that order, as
-            ;; select does.
             (if (next argv)
               (let [ks (mapv (fn [w] (if (re-matches kw-word w)
                                        (keyword (subs w 1))
@@ -574,7 +511,6 @@
   [{:keys [stages]} {:keys [mode bg? cmd plan]}]
   (let [plan (or plan (reduce (fn [plan s] (conj plan (classify-stage (peek plan) s))) [] stages))]
     (if (and bg? (not= :ext (:run (peek plan))))
-      ;; (form) &: a Clojure job on a thread of its own.
       (do (start-clj-job! cmd (fn []
                                 (let [{:keys [value cleanup]} (run-pipeline nil {:mode :capture :cmd cmd :plan plan})]
                                   (try (if (seq? value) (doall value) value)
@@ -582,11 +518,7 @@
           {:exit 0})
       (run-plan plan mode bg? cmd))))
 
-;; ------------------------------------------------------------ kaj native hand-off
-
-(def ^:const native-child-fd
-  "The fd a foreground program finds kaj's native socket on (KAJ_NATIVE_FD=3)."
-  3)
+(def ^:const native-child-fd 3)
 
 (defn native-fd
   "The live socket kaj handed skal as KAJ_NATIVE_FD: its number when the
@@ -602,18 +534,12 @@
       n)))
 
 (defn- native!
-  "Calls skal.native/sym when running as the native binary; nil elsewhere."
   [sym & args]
   (when-let [f (and (find-ns 'skal.native) (resolve (symbol "skal.native" (name sym))))]
     (apply f args)))
 
 (defn- hand-off-fd
-  "kaj's native socket fd when plan is one program run in the foreground
-  (a TUI such as tern may bind its own SGTG v2 surface), else nil. Pipelines,
-  captures and background jobs never get it: several processes on one
-  socketpair would fight over the pane."
   [plan mode bg?]
-  ;; Redirections name only fds 0-2 (skal.parse), so fd 3 is always free.
   (let [stg (first plan)]
     (when (and (= 1 (count plan)) (= :ext (:run stg)) (not bg?) (= mode :interactive))
       (native-fd))))
@@ -634,7 +560,6 @@
         fg-tty (when (and last-ext? (not bg?) (= mode :interactive)) @st/tty)]
     (loop [i 0 src nil]
       (if (= i n)
-        ;; done launching
         (cond
           (= :ext (:run (peek plan)))
           (let [jobv (assoc @job :pgid @pgid)]
@@ -649,8 +574,6 @@
               :else {:exit (:exit (wait-job! jobv))}))
           :else
           {:exit (or (:exit src) 0) :value (:value src)
-           ;; Programs feeding Clojure: stop the ones still running (the value
-           ;; did not need the rest), then report any that failed on their own.
            :cleanup (fn []
                       (doseq [^java.io.Closeable s @to-close] (try (.close s) (catch Exception _ nil)))
                       ;; A program that just closed its output may not have exited
@@ -682,10 +605,6 @@
                        (recur (inc i) {:kind :value :value nil :exit (::exit v)})
                        (recur (inc i) {:kind :value :value v})))
             :clj (let [in-file (first (filter #(= 0 (first %)) (redirect-opens (:redirs stg))))
-                       ;; Pipeline transducer fusion: when consecutive :clj stages
-                       ;; carry :xf transducers (and optional terminal :sink) with
-                       ;; no redirections and non-nil upstream input, compose them
-                       ;; into a single pass without intermediate lazy seqs!
                        fuse-xfs (when (and (some? src) (not in-file) (empty? (:redirs stg)) (:xf stg))
                                   (loop [j i xfs []]
                                     (if (< j n)
@@ -703,15 +622,13 @@
                      (let [in (source-value src to-close)
                            comp-xf (apply comp xfs)]
                        (if (map? in)
-                         ;; Single map input (e.g. (sys) | select :host): fall back to normal stage fn.
                          (let [cell (volatile! in)
                                v ((:f stg) cell)]
                            (recur (inc i) {:kind :value :value v}))
                          (if sink-stg
                            (recur (inc next-j) {:kind :value :value ((:sink sink-stg) comp-xf in)})
                            (recur next-j {:kind :value :value (sequence comp-xf in)}))))
-                     (let [;; The input goes into a cell, never a local (take-input!).
-                           cell (volatile! nil)
+                     (let [cell (volatile! nil)
                            _ (do (vreset! cell (if in-file
                                                  (do (close-src! src) (file-lines (second in-file)))
                                                  (source-value src to-close))) nil)
@@ -739,12 +656,10 @@
                        next-clj? (and (not last?) (= :clj (:run (nth plan (inc i)))))
                        [flat-r flat-w] (when (and flat-ok? next-clj? (not (user-fds 4))) (px/pipe))
                        opens (redirect-opens (:redirs stg))
-                       ;; Only a foreground hand-off sees KAJ_NATIVE_FD, at fd 3.
                        ipc-env (cond-> (assoc (or (:env stg) {}) "KAJ_NATIVE_FD" (when hand-fd (str native-child-fd)))
                                  data-memfd (assoc "SKAL_DATA_FD" "3")
                                  flat-w (assoc "SKAL_OUT_FD" "4"))
                        close-from (cond flat-w 5 (or data-memfd hand-fd) 4 :else 3)
-                       ;; Prevent dup2(data-memfd, 3) from clobbering flat-w when flat-w == 3.
                        flat-w-tmp (when (and data-memfd (= flat-w 3)) (px/dup-above flat-w 5))
                        flat-w-src (or flat-w-tmp flat-w)
                        pid (try
@@ -807,8 +722,6 @@
     (try (or (:out r) (value/value->string (:value r)))
          (finally (when-let [c (:cleanup r)] (c))))))
 
-;; ------------------------------------------------------------ shell built-ins
-
 (defonce ^:private exit-warned (atom false))
 
 (defn may-exit?
@@ -843,7 +756,6 @@
     (px/kill (- g) px/SIGCONT)))
 
 (defn- set-cwd!
-  "Makes target the shell's folder; nil."
   [target]
   (swap! st/env assoc "OLDPWD" @st/cwd "PWD" target)
   (reset! st/cwd target)
@@ -863,7 +775,6 @@
     (set-cwd! target)))
 
 (defn- walk-dirs!
-  "prevd and nextd: one folder back or forward in the folder history."
   [cmd f]
   (if-let [d (f (assoc @st/dirs :cwd @st/cwd))]
     (do (reset! st/dirs (dissoc d :cwd)) (set-cwd! (:cwd d)))
@@ -905,5 +816,4 @@
     "source" (do (load-file (st/resolve-path (first args))) nil)
     "history" ((requiring-resolve 'skal.repl/history-table))
     "nrepl" ((requiring-resolve 'skal.repl/start-nrepl!) (some-> (first args) parse-long))
-    ;; .. and ...: up one folder per dot after the first.
     (cd! cmd (dirs/dots cmd))))

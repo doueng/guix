@@ -1,10 +1,4 @@
 (ns skal.quint-traces
-  "Random traces of a Quint model, for model-based tests: quint run --mbt
-  writes each state with the action taken and its nondeterministic picks.
-  A state is {:action \"typeChar\" :picks {:c \"a\"} var value ...}, with
-  ITF values as Clojure data: ints, vectors for lists and tuples, sets,
-  maps, keyword-keyed records, and a variant as its tag keyword (or [tag
-  value] when it has one)."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -30,7 +24,6 @@
   (into {} (for [[k v] m :when (= "Some" (get v "tag"))] [(keyword k) (itf (get v "value"))])))
 
 (defn traces
-  "n random traces of module main in spec file, max-steps long, from seed."
   [file main n & {:keys [seed max-steps] :or {seed 1 max-steps 30}}]
   (let [dir (fs/create-temp-dir {:prefix "skal-mbt"})]
     (try

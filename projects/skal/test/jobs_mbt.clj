@@ -1,15 +1,4 @@
 (ns jobs-mbt
-  "Model-based test of job control: random traces of verify/quint/jobs.qnt
-  (module jobs) replayed on the real skal.exec (run-line, foreground!, fg!,
-  bg!, reap-jobs!) with real sleep processes. It must run on a terminal of
-  its own, so ./check.sh starts it in bench/pty.clj; it acts as the terminal
-  too, sending Ctrl+C and Ctrl+Z as the kernel would, SIGINT and SIGTSTP to
-  the terminal's foreground group. After each step it compares what the
-  shell can see: who owns the terminal (tcgetpgrp), the job table after a
-  prompt, the exit code of a foreground job, and the jobs reported finished.
-  Writes {:traces :steps :divergences} to $JOBS_MBT_OUT.
-
-  snabb -cp src:test test/jobs_mbt.clj (on a terminal)"
   (:require [clojure.string :as str]
             [skal.exec :as exec]
             [skal.parse :as parse]
@@ -20,9 +9,6 @@
 (def budget {:seeds [1 2] :traces 15 :max-steps 24 :hangup-traces 8})
 
 (defn setup!
-  "The shell's own setup (skal.main/interactive!): lead a process group,
-  own the terminal, ignore the stop signals. SIGINT is ignored too: at a
-  prompt JLine handles it, and the shell must survive it."
   []
   (doseq [s [px/SIGTSTP px/SIGTTOU px/SIGTTIN px/SIGQUIT px/SIGINT]] (px/ignore-signal! s))
   (px/setpgid 0 0)
@@ -33,7 +19,6 @@
 (defn owner [] (px/tcgetpgrp 0))
 
 (defn proc-state
-  "The kernel's state letter for pid (R, S, T, Z), or gone."
   [pid]
   ;; nio: slurp and readers fail on /proc files in bb (Invalid argument).
   (try (let [s (String. (java.nio.file.Files/readAllBytes (java.nio.file.Paths/get (str "/proc/" pid "/stat") (into-array String []))))]
@@ -44,19 +29,15 @@
   (loop [n 0] (cond (pred) true (> n ms) false :else (do (Thread/sleep 2) (recur (+ n 2))))))
 
 (defn real-id
-  "The real job id of a model job's group, or :clj for the Clojure job."
   [pgid]
   (some (fn [[id j]] (when (if (= :clj pgid) (= :clj (:kind j)) (= pgid (:pgid j))) id)) @st/jobs))
 
-;; The model's Clojure job (Threads in jobs.qnt) waits on this gate: a
-;; foreground Clojure line, or the same form with a trailing &.
 (def clj-form "(deref user/skal-gate)")
-(def threads #{3})                                ; Threads in module jobs
+(def threads #{3})
 (defn- new-gate! [] (intern (create-ns 'user) 'skal-gate (promise)))
 (defn- open-gate! [] (some-> (resolve 'user/skal-gate) deref (deliver :ok)))
 
 (defn table-view
-  "Each model job's place in the real table: :running, :stopped or :absent."
   [pg]
   (into (sorted-map) (for [[j g] pg] [j (if-let [id (real-id g)] (get-in @st/jobs [id :state]) :absent)])))
 
@@ -65,22 +46,18 @@
                        [j (if (get (:inTable s) j) (if (= :Stopped (get (:job s) j)) :stopped :running) :absent)])))
 
 (defn- fg-wait [r]
-  ;; The foreground job's group, once the shell has handed it the terminal.
   (wait-until #(not= (owner) @st/shell-pgid) 2000)
   (owner))
 
 (defn- clj-job [] (some (fn [[_ j]] (when (= :clj (:kind j)) j)) @st/jobs))
 
 (defn step!
-  "Performs the model's action on the real shell; returns the new driver state."
   [{:keys [pg fut] :as d} {:keys [action picks]} s]
   (let [j (:j picks)
         g (get pg j)
         thread? (contains? threads j)]
     (cond
       (and thread? (= action "launchFg"))
-      ;; A Clojure line in the foreground, on a worker thread as skal.repl
-      ;; runs it: Ctrl+C interrupts the thread (130).
       (do (new-gate!)
           (let [f (future (swap! st/current-threads conj (Thread/currentThread))
                           (try ((requiring-resolve 'skal.run/eval-line) clj-form (fn [_]))
@@ -118,18 +95,14 @@
      (case action
       "launchFg" (let [f (future (exec/run-line (parse/parse "sleep 300") {:mode :interactive :src "sleep 300"}))
                        g (fg-wait f)]
-                   ;; The child takes the terminal as it starts (posix_spawn), a
-                   ;; moment before the shell records its group: wait for both.
                    (wait-until #(contains? @st/current-pgids g) 1000)
                    (assoc d :fut f :pg (assoc pg j g)))
        "launchBg" (let [before (set (map :pgid (vals @st/jobs)))]
                     (binding [*err* (java.io.StringWriter.)]
                       (exec/run-line (parse/parse "sleep 300 &") {:mode :interactive :src "sleep 300 &"}))
-                    ;; As skal.repl does after each line.
                     (reset! st/current-pgids #{})
                     (assoc d :pg (assoc pg j (first (remove #(or (nil? %) (contains? before %)) (map :pgid (vals @st/jobs)))))))
        "ctrlC" (do (px/kill (- (owner)) px/SIGINT) d)
-       ;; The terminal's own group gets the signal, as the kernel sends it: here the shell's.
        "promptKey" (do (px/kill (- (owner)) (:sig picks)) d)
        "ctrlZ" (do (when (not= (owner) @st/shell-pgid)
                      (let [o (owner)] (px/kill (- o) px/SIGTSTP) (wait-until #(= "T" (proc-state o)) 1000)))
@@ -146,20 +119,16 @@
                 (update d :done into done))
        "fgCmd" (let [id (real-id g)
                      f (future (binding [*err* (java.io.StringWriter.)] (exec/fg! [(str id)])))]
-                 ;; fg! hands over the terminal, then sends SIGCONT: wait for both,
-                 ;; or a Ctrl+Z sent between them is undone by the SIGCONT.
                  (when-not (or (not (number? g)) (#{"Z" "gone"} (proc-state g)))
                    (wait-until #(and (= g (owner)) (not= "T" (proc-state g))) 2000))
                  (assoc d :fut f))
        "bgCmd" (do (binding [*err* (java.io.StringWriter.)] (exec/bg! [(str (real-id g))])) d)
-       ;; What the exit hook in skal.main runs on SIGHUP or SIGTERM.
        "hangup" (do (exec/hangup-all!)
                     (doseq [[_ g] pg :when (number? g)] (wait-until #(#{"Z" "gone"} (proc-state g)) 2000))
                     d)
        "ended" d))))
 
 (defn check
-  "What differs between model state s and the real shell after action, or nil."
   [d s action]
   (let [o (owner)
         want-owner (if (zero? (:tty s)) @st/shell-pgid (get (:pg d) (:tty s)))
@@ -195,7 +164,6 @@
       (do (cleanup! d) nil)
       (let [prev-phase (:fgJob s)
             d (step! d s s)
-            ;; a foreground job that finished counts as reported by its exit code
             d (if (and (= (:action s) "fgReturns") (not= 148 (:exit d)))
                 (let [j (some (fn [[j g]] (when (and (= :Gone (get (:job s) j)) (not (contains? (:fg-done d) j))
                                                     (not (some #{g} (:done d)))) j))
@@ -211,7 +179,6 @@
 (defn -main []
   (println "JOBS-MBT START")
   (setup!)
-  ;; As skal.repl preloads it: a Clojure line runs through skal.run.
   (require 'skal.run)
   (let [out (or (System/getenv "JOBS_MBT_OUT") "/dev/stdout")
         results (vec (for [seed (:seeds budget)

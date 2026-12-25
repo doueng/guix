@@ -1,10 +1,4 @@
 (ns skal.vi
-  "vi normal mode as pure steps over skal.edit's state, the keys JLine's
-  vicmd map gave: motions (h l w b e W B E 0 ^ $ f F t T ; ,), operators
-  with a motion or doubled (d c y), = to format Clojure (== the form at the
-  cursor, by skal.parinfer/reindent), x X D C s S r ~ p P, the ways back to
-  insert mode (i a I A o O) and counts. A key typed in normal mode goes to
-  step with the state; a half-typed command waits in :vi."
   (:require [clojure.string :as str]
             [skal.edit :as edit]
             [skal.parinfer :as pi]
@@ -13,8 +7,6 @@
 (defn- line-bounds [buf cur] [(edit/line-start buf cur) (edit/line-end buf cur)])
 
 (defn clamp
-  "The cursor where normal mode allows it: on a character of its line, not
-  past the last one."
   [{:keys [buf cur] :as st}]
   (let [[a b] (line-bounds buf cur)]
     (assoc st :cur (max a (min cur (dec b))))))
@@ -29,7 +21,6 @@
 (defn- at [^String s i] (.charAt s i))
 
 (defn next-start
-  "w (or W with big?): the start of the next word."
   [buf i big?]
   (let [k (if big? big-cls cls) n (count buf)]
     (if (>= i n)
@@ -39,7 +30,6 @@
         (loop [j j] (if (and (< j n) (= :space (k (at buf j)))) (recur (inc j)) j))))))
 
 (defn prev-start
-  "b (or B): the start of this or the previous word."
   [buf i big?]
   (let [k (if big? big-cls cls)
         j (loop [j (dec i)] (if (and (pos? j) (= :space (k (at buf j)))) (recur (dec j)) j))]
@@ -49,7 +39,6 @@
         (loop [j j] (if (and (pos? j) (= c0 (k (at buf (dec j))))) (recur (dec j)) j))))))
 
 (defn word-end
-  "e (or E): the end of this or the next word, on its last character."
   [buf i big?]
   (let [k (if big? big-cls cls) n (count buf)
         j (loop [j (inc i)] (if (and (< j n) (= :space (k (at buf j)))) (recur (inc j)) j))]
@@ -61,7 +50,6 @@
 (def ^:private max-count 10000)
 
 (defn- find-char
-  "f F t T: where the cursor lands looking for the nth c on its line, or nil."
   ([buf cur kind c] (find-char buf cur kind c 1 false))
   ([buf cur kind c n repeat?]
    (when-let [ch (cond (char? c) c
@@ -128,8 +116,6 @@
 (defn- line-no [^String buf i] (count (filter #(= \newline %) (subs buf 0 i))))
 
 (defn- reformat
-  "= over lines from..to of a Clojure line: skal.parinfer/reindent, the
-  cursor on the first non-blank of line from. A command line stays as it is."
   [st from to]
   (if-not (= :clj (parse/classify (:buf st)))
     st
@@ -139,7 +125,6 @@
       (clamp (assoc st :buf buf :cur (or code ls))))))
 
 (defn- operate
-  "Operator op (d c y) over the cursor to target, inclusive or not."
   [st op [target incl?]]
   (let [cur (:cur st)
         [a b] (if (< target cur) [target cur] [cur (if incl? (inc target) target)])]
@@ -167,8 +152,6 @@
     st))
 
 (defn- one
-  "One normal-mode command key (already past any operator), or nil when
-  the key starts a longer command."
   [st k]
   (let [{:keys [buf cur]} st
         [a b] (line-bounds buf cur)]

@@ -1,6 +1,4 @@
-(ns skal.state
-  "The shell's mutable state: environment, working directory, last exit
-  code, jobs, aliases and commands. One process, one shell.")
+(ns skal.state)
 
 (defonce env (atom (into (sorted-map) (System/getenv))))
 (defonce cwd (atom (System/getProperty "user.dir")))
@@ -8,8 +6,6 @@
 (defonce jobs (atom (sorted-map)))
 (defonce aliases (atom {}))
 (defonce commands
-  ;; name -> fully qualified symbol of a fn taking string args (and :in input).
-  ;; Built-ins resolve on first use so start-up loads none of them.
   (atom {"ls" 'skal.builtins/ls "ps" 'skal.builtins/ps "df" 'skal.builtins/df
          "find" 'skal.builtins/find-files "open" 'skal.builtins/open
          "http-get" 'skal.builtins/http-get "from" 'skal.value/from "to" 'skal.value/to
@@ -21,18 +17,18 @@
          "explore" 'skal.explore/explore
          "pbcopy" 'skal.clipboard/pbcopy "pbpaste" 'skal.clipboard/pbpaste
          "describe" 'skal.help/describe "help" 'skal.help/help}))
-(defonce tty (atom nil))          ; terminal fd when interactive, else nil
+(defonce tty (atom nil))
 (defonce shell-pgid (atom nil))
-(defonce interrupt-hook (atom nil)) ; fn called on Ctrl+C while evaluating
-(defonce current-pgids (atom #{}))  ; process groups of the line being run
-(defonce current-threads (atom #{})) ; threads running Clojure for the line in the foreground
-(defonce prompt-fn (atom nil))      ; user prompt: (fn [] string)
-(def default-prompt-symbol "λ")   ; built in; set-prompt-symbol! overrides it
-(defonce prompt-symbol (atom default-prompt-symbol)) ; the symbol that leads the default prompt
-(defonce balanced-parens? (atom true)) ; typing an opener or a double quote in Clojure inserts its pair (skal.parinfer/type-char)
-(defonce prompt-highlight? (atom false)) ; opt-in live syntax highlighting and schema hints (plain prompt by default)
-(defonce dirs (atom {:back [] :fwd []})) ; folder history (skal.dirs)
-(defonce keymap (atom nil))         ; a future of skal.keymap/prepare, started by main
+(defonce interrupt-hook (atom nil))
+(defonce current-pgids (atom #{}))
+(defonce current-threads (atom #{}))
+(defonce prompt-fn (atom nil))
+(def default-prompt-symbol "λ")
+(defonce prompt-symbol (atom default-prompt-symbol))
+(defonce balanced-parens? (atom true))
+(defonce prompt-highlight? (atom false))
+(defonce dirs (atom {:back [] :fwd []}))
+(defonce keymap (atom nil))
 
 (defn home [] (or (get @env "HOME") (System/getProperty "user.home")))
 
@@ -58,12 +54,10 @@
           :else (str new))))
 
 (defn history-file
-  "$XDG_DATA_HOME/skal/history, by default ~/.local/share/skal/history."
   []
   (str (xdg-dir "XDG_DATA_HOME" ".local/share" true) "/history"))
 
 (defn resolve-path
-  "Absolute path string of p against the shell's working directory."
   [p]
   (let [p (str p)
         p (cond (= p "~") (home)

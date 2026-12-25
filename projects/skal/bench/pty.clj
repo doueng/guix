@@ -1,16 +1,4 @@
 #!/usr/bin/env snabb
-;; Drive a shell in a pseudo-terminal, answering terminal queries the way
-;; Ghostty does, and time what the user feels.
-;;
-;;   pty.clj prompt MARKER -- CMD...   ms from exec to the first prompt (MARKER seen)
-;;   pty.clj ready MARKER -- CMD...    ms until the editor's own prompt, after skal's
-;;                                     instant prompt is erased (\r ESC[nA ESC[J)
-;;   pty.clj echo MARKER -- CMD...     ms from writing a key to seeing it echoed
-;;   pty.clj script MARKER FILE -- CMD...  run a scripted session (tests), print the screen bytes
-;;
-;; MARKER takes escapes such as '\u00a0  '. Output is JSON. The screen is
-;; kept as bytes, here a string of one char per byte (ISO-8859-1), so
-;; searching it is byte for byte.
 (ns pty
   (:require [cheshire.core :as json]
             [clojure.string :as str]
@@ -27,7 +15,6 @@
    [#"\x1b\[\?u" nil]])                ; kitty keyboard: not supported
 
 (defn session
-  "CMD on a 40 by 120 terminal. Options: :extra-env (a map) and :dir."
   ([cmd] (session cmd {}))
   ([cmd {:keys [extra-env dir]}]
    (let [t0 (now)
@@ -38,8 +25,6 @@
 (defn- send! [s ^String b] (pty/write (:p s) (.getBytes b latin1)))
 
 (defn pump
-  "Reads once, waiting up to TIMEOUT s: false when nothing came. Throws
-  ::eof once the program has gone."
   [{:keys [p ^StringBuilder buf answered] :as s} timeout]
   (let [data (pty/read p {:timeout-ms (max 0 (long (* timeout 1000)))})]
     (cond (nil? data) (throw (ex-info "eof" {::eof true}))
@@ -76,7 +61,6 @@
 (defn close! [s] (pty/close (:p s)))
 
 (defn marker-bytes
-  "MARKER's escapes (\\uXXXX, \\xXX, \\n, \\t, \\r, \\e, \\\\) decoded, as UTF-8 bytes."
   [m]
   (->b (str/replace m #"\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|[ntre\\])"
                     (fn [[_ e]]
@@ -112,7 +96,7 @@
             (println (json/generate-string {:ready_ms (ms t s)})))
           "prompt" (println (json/generate-string {:prompt_ms (ms t s)}))
           "echo"
-          (do (Thread/sleep 500)        ; let background loading finish
+          (do (Thread/sleep 500)
               (pump s 0.05)
               (send! s (->b "ls | (filter #(> (:size %) 10240)) | (sort-by :size) | reverse && echo "))
               (Thread/sleep 300) (pump s 0.2)
@@ -129,7 +113,6 @@
           "script"
           (do (doseq [st (json/parse-string (slurp script))]
                 (when (contains? st "send") (send! s (->b (st "send"))))
-                ;; TIOCSWINSZ on the master: the kernel sends SIGWINCH.
                 (when-let [[rows cols] (st "resize")] (pty/resize (:p s) rows cols))
                 (when-let [z (st "sleep")] (Thread/sleep (long (* z 1000))))
                 (when (contains? st "expect")

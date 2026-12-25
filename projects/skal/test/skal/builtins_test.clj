@@ -67,8 +67,6 @@
     (fs/create-sym-link (str d "/link") (str d "/sub"))
     (let [cwd @st/cwd]
       (try (reset! st/cwd d)
-           ;; A link counts as itself, never what it points to; a folder
-           ;; counts its own size too, as du -b does.
            (let [[c link sub] (b/du)]
              (is (= {:path "c" :size 1 :files 1} c))
              (is (= ["link" 1] [(:path link) (:files link)]))

@@ -1,7 +1,4 @@
 (ns skal.parinfer-test
-  "Enter on a blank line closes forms from their indentation: examples, and
-  properties over generated forms, body-forms, strings with parens/newlines,
-  char literals, sets, closer-only lines, tabs, partial ranges, and balanced typing."
   (:require [clojure.pprint :as pp]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
@@ -20,7 +17,6 @@
   (is (nil? (pi/close "(str \"abc")))
   (is (= "(str \"a\nb\" x)" (pi/close "(str \"a\nb\" x")))
   (is (= "(a\n  (b \"x\n(\" c))" (pi/close "(a\n  (b \"x\n(\" c")))
-  ;; Closers on their own indented lines stay valid without double-closing
   (is (= "(let [x 1]\n  (+ x 2)\n)" (pi/close "(let [x 1]\n  (+ x 2)\n)")))
   (is (= "(defn f [x]\n  (let [y 1]\n    (+ x y)\n  )\n)"
          (pi/close "(defn f [x]\n  (let [y 1]\n    (+ x y\n  )\n)"))))
@@ -48,7 +44,6 @@
   (is (= [2 3] (pi/form-lines "(a\n b)\n(c\n d" 2))))
 
 (defn- type-out
-  "Text typed one character at a time with balanced typing."
   [text]
   (:buf (reduce (fn [{:keys [buf cur]} c]
                   (or (pi/type-char buf cur c) {:buf (str (subs buf 0 cur) c (subs buf cur)) :cur (inc cur)}))
@@ -70,7 +65,6 @@
   (is (nil? (pi/delete-back "\"(\")" 3)))
   (is (nil? (pi/delete-back "(a)" 3))))
 
-;; Balanced text: forms holding atoms, strings (with parens/newlines), char literals, sets, body-forms, comments.
 (def text-gen
   (gen/recursive-gen
    (fn [inner]
@@ -109,8 +103,6 @@
    {:trials 120 :max-size 20 :ns 'skal.parinfer-test
     :reach #{\( \[ \{ \"}}))
 
-;; Always produces a collection form (no top-level atom discards!), including strings with parens/newlines,
-;; char literals, sets, and body-form symbols.
 (def ^:private atom-gen
   (gen/one-of [gen/symbol
                (gen/elements (map symbol ["let" "defn" "when" "for" "cond" "try" "do"]))
@@ -132,7 +124,6 @@
                  (gen/not-empty (gen/fmap #(into {} %) (gen/vector (gen/tuple gen/keyword inner-gen) 1 3)))])))
 
 (defn- strip-line-closers
-  "Drops trailing closing brackets on one line without stripping a char literal like \\)."
   [^String line]
   (loop [end (count line)]
     (if (and (pos? end)
@@ -142,7 +133,6 @@
       (subs line 0 end))))
 
 (defn- strip-trailing-closers
-  "Each line without the closers that end it (outside multiline strings)."
   [s]
   (let [lines (vec (str/split s #"\n" -1))]
     (str/join
@@ -209,7 +199,6 @@
      (let [form1 (str "(" bf " " arg "\n" body ")")
            form2 "(other\n   untouched)"
            combined (str form1 "\n" form2)
-           ;; Partial reindent of only lines 0..1 must leave lines 2..3 intact
            partial (pi/reindent combined 0 1)
            ls (str/split partial #"\n" -1)]
        (and (= 2 (pi/want-indent form1 (inc (str/index-of form1 "\n"))))

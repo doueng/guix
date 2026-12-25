@@ -1,14 +1,11 @@
 (ns skal.editor-mbt-test
-  "Model-based test: random traces of verify/quint/editor.qnt (module
-  editor) replayed on skal.edit, key by key, comparing the buffer, the
-  cursor and the kill ring after every step. Needs quint on PATH."
   (:require [clojure.test :refer [deftest is]]
             [skal.edit :as e]
             [skal.quint-traces :as q]))
 
 (def spec "verify/quint/editor.qnt")
-(def ring-size 2)                                ; RingSize in module editor
-(def history ["a b" "ab"])                     ; History in module editor
+(def ring-size 2)
+(def history ["a b" "ab"])
 (def budget {:seeds [1 2 3] :traces 40 :max-steps 25})
 
 (defn- text [cs] (apply str (map #(if (= % "NL") "\n" %) cs)))
@@ -25,7 +22,6 @@
    "bang" :bang "bangDollar" :bang-dollar})
 
 (defn real-step
-  "One model action on skal.edit: typeChar as JLine inserts a key, then sync."
   [st {:keys [action picks]}]
   (if (= action "typeChar")
     (let [c (text [(:c picks)]) {:keys [buf cur]} st]
@@ -37,7 +33,6 @@
 (defn model-view [s] {:buf (text (:buf s)) :cur (:cur s) :ring (mapv text (:ring s))})
 
 (defn replay-trace
-  "nil when the real editor agrees with the trace at every step, else the first divergence."
   [trace]
   (loop [st (e/state "") [s & more] (rest trace) i 1]
     (when s

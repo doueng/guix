@@ -1,7 +1,4 @@
 (ns skal.surface-property-test
-  "Property-based tests for uncovered skal surfaces (vi, std, sgtg2, value/TOML,
-  parsers, complete, screen/hit-line, prompt, table/row-format, errors/distance)
-  plus scale probes guarding algorithmic complexity and memory caps."
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
             [clojure.string :as str]
@@ -23,8 +20,6 @@
             [skal.vi :as vi]
             [skal.width :as width])
   (:import [java.time Instant]))
-
-;; ---------------------------------------------------------------- 1. skal.vi
 
 (def ^:private gen-vi-buf
   (gen/fmap #(apply str %)
@@ -51,7 +46,6 @@
        (every? edit/ok? states)))
    {:trials 200 :max-size 40 :ns 'skal.surface-property-test
     :reach #{:used-find :multiline :edited}})
-  ;; Huge counts (20 digits) must cap cleanly without Long overflow or CPU hang
   (pbt/check!
    (prop/for-all [buf gen-vi-buf
                   op (gen/elements ["l" "h" "w" "b" "x" "dd" "fa"])]
@@ -64,7 +58,6 @@
    {:trials 60 :ns 'skal.surface-property-test}))
 
 (deftest vi-find-char-dt-and-empty-line-dollar-oracles
-  ;; f/F/t/T actually find characters (char vs string bug) and dt handles adjacent target
   (pbt/check!
    (prop/for-all [pre (gen/fmap #(apply str %) (gen/vector (gen/elements (seq "abc")) 1 6))
                   mid (gen/fmap #(apply str %) (gen/vector (gen/elements (seq "abc")) 0 6))
@@ -82,7 +75,6 @@
             (= (str "z" post) (:buf st-dt))
             (if (> (dec (count buf)) z-idx) (= z-idx (:cur st-F)) true))))
    {:trials 150 :ns 'skal.surface-property-test :reach #{:adjacent :non-adjacent}})
-  ;; d$, c$, y$ on an empty line inside a multi-line buffer never delete/yank the newline
   (pbt/check!
    (prop/for-all [before (gen/elements ["" "foo\n" "a\nb\n"])
                   after (gen/elements ["\nbar" "\n" "\nx\ny"])
@@ -96,16 +88,12 @@
             (edit/ok? st))))
    {:trials 80 :ns 'skal.surface-property-test :reach #{"d" "c" "y"}}))
 
-;; ---------------------------------------------------------------- 2. skal.std
-
 (deftest std-rename-select-window-transpose-and-where-invariants
-  ;; (rename :a :a rows) == rows
   (pbt/check!
    (prop/for-all [rows (gen/vector (gen/map (gen/elements [:a :b :c]) (gen/one-of [gen/small-integer (gen/return nil)]) {:max-elements 3}) 0 15)
                   k (gen/elements [:a :b :c])]
      (= rows (vec (std/rename k k rows))))
    {:trials 120 :ns 'skal.surface-property-test})
-  ;; Dotted select preserves keys/paths whose value is nil, omits absent keys
   (pbt/check!
    (prop/for-all [b-present? gen/boolean
                   b-val (gen/one-of [gen/small-integer (gen/return nil)])
@@ -122,7 +110,6 @@
               (and (contains? got :a.b) (= b-val (:a.b got)))
               (not (contains? got :a.b))))))
    {:trials 100 :ns 'skal.surface-property-test :reach #{:dotted-nil :dotted-absent}})
-  ;; window rejects n <= 0 and partitions accurately for n > 0
   (pbt/check!
    (prop/for-all [n (gen/choose -5 0)
                   xs (gen/vector gen/small-integer 0 10)]
@@ -136,12 +123,10 @@
        (and (= xs (vec (apply concat ws)))
             (every? #(<= 1 (count %) n) ws))))
    {:trials 100 :ns 'skal.surface-property-test})
-  ;; transpose is an involution on maps
   (pbt/check!
    (prop/for-all [m (gen/map (gen/elements [:a :b :c :d]) (gen/one-of [gen/small-integer gen/string-ascii (gen/return nil)]) {:max-elements 5})]
      (= m (std/transpose (std/transpose m))))
    {:trials 120 :ns 'skal.surface-property-test})
-  ;; where handles mixed-type comparisons without ClassCastException and scalar/nil `in`
   (pbt/check!
    (prop/for-all [rows (gen/vector (gen/hash-map :v (gen/one-of [gen/small-integer (gen/elements ["a" "10" :k true nil])])) 0 20)
                   op (gen/elements [">" ">=" "<" "<=" "=" "!=" "in"])
@@ -149,8 +134,6 @@
      (pbt/reached! op)
      (vector? (vec (std/where :v op rhs rows))))
    {:trials 150 :ns 'skal.surface-property-test :reach #{">" ">=" "<" "<=" "=" "!=" "in"}}))
-
-;; ---------------------------------------------------------------- 3. skal.sgtg2
 
 (def ^:private gen-sgtg2-val
   (gen/one-of
@@ -184,7 +167,6 @@
                 (= v3 (:v3 restored))))
          (finally (fs/delete-if-exists tmp)))))
    {:trials 60 :ns 'skal.surface-property-test :reach #{:instant :regex :ratio :fn-val}})
-  ;; Infinite lazy seqs terminate quickly in both encode-value-snapshot and table->desc
   (let [inf-rows (repeat {:name "x" :size 42})
         desc (sgtg2/table->desc inf-rows {:max-rows 10})
         snap (sgtg2/encode-value-snapshot {:v1 inf-rows :v2 (range) :v3 :ok})
@@ -192,8 +174,6 @@
     (is (= 10 (get-in desc [:table :vis-rows])))
     (is (<= (count (.getBytes snap "UTF-8")) sgtg2/max-value-bytes))
     (is (= :ok (:v3 parsed)))))
-
-;; ---------------------------------------------------------------- 4. skal.value & skal.parsers
 
 (def ^:private gen-csv-token
   (gen/fmap #(apply str %) (gen/vector (gen/elements (seq "abcXYZ019_- ")) 1 8)))
@@ -213,7 +193,6 @@
   (gen/fmap #(apply str %) (gen/vector (gen/elements (seq "abc019 ,-_:/")) 0 10)))
 
 (deftest value-parse-toml-accept-and-reject
-  ;; Accept direction: valid TOML with strings, quoted commas in arrays, ints, bools, tables
   (pbt/check!
    (prop/for-all [title gen-toml-str
                   items (gen/vector gen-toml-str 0 4)
@@ -229,7 +208,6 @@
        (pbt/reached! (some #(str/includes? % ",") items) :quoted-comma)
        (= {:title title :server {:port port :enabled flag :items items}} got)))
    {:trials 120 :ns 'skal.surface-property-test :reach #{:quoted-comma}})
-  ;; Reject direction: malformed TOML throws ex-info (never StringIndexOutOfBounds / ClassCast)
   (pbt/check!
    (prop/for-all [bad (gen/elements ["a = [" "a = [1, 2" "a = [\"unclosed" "a = \"unclosed"
                                      "a = 'unclosed" "[]" "[[]]" "just-garbage"
@@ -248,8 +226,6 @@
                  (or (map? r) (vector? r) (seq? r) (doall r) true)))
              [parsers/columns parsers/df parsers/passwd parsers/pairs parsers/git-status]))
    {:trials 150 :max-size 40 :ns 'skal.surface-property-test}))
-
-;; ---------------------------------------------------------------- 5. complete, screen, prompt, table, errors
 
 (deftest complete-path-candidates-never-throws
   (pbt/check!
@@ -277,24 +253,19 @@
    {:trials 180 :max-size 30 :ns 'skal.surface-property-test :reach #{:cjk :emoji}}))
 
 (deftest prompt-cwd-respects-home-directory-boundary
-  (let [old-cwd @st/cwd
-        h (str/replace (st/home) #"/+$" "")]
-    (try
-      (pbt/check!
-       (prop/for-all [suffix (gen/elements ["" "/tmp-sub" "2" "2/proj" "-extra/a"])]
-         (let [dir (str h suffix)]
-           (reset! st/cwd dir)
-           ;; Ensure no .git ancestor intercepts by testing outside git or checking non-git behavior
-           (let [got (with-redefs [prompt/git-root (constantly nil)] (prompt/prompt-cwd))]
-             (pbt/reached! (= "" suffix) :exact-home)
-             (pbt/reached! (str/starts-with? suffix "/") :under-home)
-             (pbt/reached! (and (seq suffix) (not (str/starts-with? suffix "/"))) :sibling-prefix)
-             (cond
-               (= "" suffix) (= "~" got)
-               (str/starts-with? suffix "/") (= (str "~" suffix) got)
-               :else (= dir got)))))
-       {:trials 60 :ns 'skal.surface-property-test :reach #{:exact-home :under-home :sibling-prefix}})
-      (finally (reset! st/cwd old-cwd)))))
+  (let [h (str/replace (st/home) #"/+$" "")]
+    (pbt/check!
+     (prop/for-all [suffix (gen/elements ["" "/tmp-sub" "2" "2/proj" "-extra/a"])]
+       (let [dir (str h suffix)
+             got (prompt/prompt-cwd dir h nil)]
+         (pbt/reached! (= "" suffix) :exact-home)
+         (pbt/reached! (str/starts-with? suffix "/") :under-home)
+         (pbt/reached! (and (seq suffix) (not (str/starts-with? suffix "/"))) :sibling-prefix)
+         (cond
+           (= "" suffix) (= "~" got)
+           (str/starts-with? suffix "/") (= (str "~" suffix) got)
+           :else (= dir got))))
+     {:trials 60 :ns 'skal.surface-property-test :reach #{:exact-home :under-home :sibling-prefix}})))
 
 (deftest table-row-format-handles-non-keyword-keys
   (pbt/check!
@@ -307,7 +278,6 @@
    {:trials 80 :ns 'skal.surface-property-test}))
 
 (defn- naive-osa-distance
-  "Full n x m Optimal String Alignment reference for verifying banded errors/distance."
   [^String a ^String b limit]
   (let [n (count a) m (count b)]
     (if (> (Math/abs (- n m)) limit)
@@ -340,10 +310,7 @@
    {:trials 250 :max-size 20 :ns 'skal.surface-property-test
     :reach #{:within-limit :over-limit}}))
 
-;; ---------------------------------------------------------------- 6. Scale probes
-
 (deftest scale-probes
-  ;; 1) table/fit-widths & render on a 100 KB cell finishes fast without O(W) hang
   (let [big (apply str (repeat 100000 "x"))
         t0 (System/nanoTime)
         out (table/render [{:a big :b "ok"}] {:width 80})
@@ -351,7 +318,6 @@
     (is (< ms 2000) (str "table/render on 100 KB cell took " ms " ms"))
     (is (every? #(<= (width/display-width %) 80) (str/split-lines out))))
 
-  ;; 2) errors/distance with limit=2 on 20,000-char strings uses O(limit) memory and stays fast
   (let [s1 (apply str (repeat 20000 "a"))
         s2 (str s1 "b")
         s3 (apply str (repeat 20000 "b"))
@@ -363,7 +329,6 @@
     (is (= 3 d2))
     (is (< ms 2000) (str "errors/distance on 20k strings took " ms " ms")))
 
-  ;; 3) std/top across the n=4096 heap vs n=4097 sort boundary matches reference
   (let [rows (vec (for [i (range 4200)] {:id i :k (mod (* i 7919) 10000)}))
         top-4096 (std/top 4096 :k rows)
         top-4097 (std/top 4097 :k rows)
@@ -373,7 +338,6 @@
     (is (= (mapv :k (take 4096 ref)) (mapv :k top-4096)))
     (is (= (mapv :k (take 4097 ref)) (mapv :k top-4097))))
 
-  ;; 4) sgtg2 snapshot > 4 MiB truncates cleanly <= 4 MiB and preserves :v2/:v3
   (let [huge (apply str (repeat (* 5 1024 1024) "z"))
         edn-s (sgtg2/encode-value-snapshot {:v1 huge :v2 {:keep 42} :v3 [1 2 3]})
         parsed (edn/read-string edn-s)]

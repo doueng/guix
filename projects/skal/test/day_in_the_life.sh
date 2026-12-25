@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# A day in the life: common tasks in one interactive skal session, in a
-# pty, in a scratch project: find big files, git, read a log, JSON, ps, df,
-# environment, redirection, a multi-line defn, an alias from init.clj, a
-# typo, help, a job stopped with Ctrl+C, the folder history, history Up and
-# a pipeline into Clojure. Each step waits for its output
-# (test/session/day.json). Run from the project root by ./check.sh.
 set -euo pipefail
 root=$(pwd)
 tmp=$(mktemp -d)

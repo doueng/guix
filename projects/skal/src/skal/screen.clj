@@ -1,9 +1,4 @@
 (ns skal.screen
-  "Drawing the line being edited, as a pure function: from the prompt's last
-  line, the buffer, the cursor, colour spans, an autosuggestion and lines
-  below (a completion menu or a search) to the one string that redraws them
-  in place, and where it leaves the cursor. Rows count from the prompt's
-  last line, the first row the editor owns."
   (:require [clojure.string :as str]
             [skal.width :as width]))
 
@@ -12,15 +7,12 @@
 (def ^:private cols width/display-width)
 
 (defn- shown
-  "How a buffer character is drawn: a tab as a space, other controls as ^X."
   [c]
   (cond (= c \tab) " "
         (< (int c) 32) (str "^" (char (+ 64 (int c))))
         :else (str c)))
 
 (defn style-of
-  "A vector, one SGR string or nil per character of buf, from spans [start
-  end sgr]: the span starting first wins where two overlap."
   [buf spans]
   (let [n (count buf)]
     (loop [v (transient (vec (repeat n nil))) i 0 [[s e sgr] & more] (sort-by first spans)]
@@ -31,13 +23,10 @@
                 (recur (reduce #(assoc! %1 %2 sgr) v (range s e)) (max i e) more))))))
 
 (defn- shown-text
-  "s as drawn: tabs as spaces, other controls as ^X."
   [s]
   (str/replace s #"[\x00-\x1f]" #(shown (first %))))
 
 (defn- paint
-  "Characters a to b of buf with their styles, a run of one style at a time
-  (bb interprets each step, and a key redraws the line)."
   [^String buf styles a b]
   (let [sb (StringBuilder.)]
     (loop [i a]
@@ -51,37 +40,25 @@
           (recur j))))))
 
 (defn- text-cols
-  "Columns characters a to b of buf take as drawn: one pass, not a regex per
-  character (4 ms a key on bb for an 80-character line)."
   [buf a b]
   (width/display-width (shown-text (subs buf a b))))
 
 (defn- one-row
-  "What of a suggestion draws after the buffer: its first line with controls
-  as ^X, and … when more lines follow. Drawn raw, a newline in it moved the
-  cursor a row that the redraw did not count, so each key left a line."
   [s]
   (let [[l more] (str/split s #"\n" 2)]
     (not-empty (str (shown-text (str/trimr l)) (when (not (str/blank? more)) "…")))))
 
 (defn- rows-of
-  "Rows w columns take on a terminal width columns wide."
   [w width]
   (max 1 (quot (+ w (dec width)) width)))
 
 (def ^:private el (str esc "[K"))
 
 (defn- eol
-  "What ends a line w columns wide on a terminal width columns wide before
-  the next: ESC[K, which clears what the old frame left after it; nothing
-  when the line fills its last row, where ESC[K would erase the last
-  character (the cursor waits on it to wrap)."
   [w width]
   (if (and (pos? w) (zero? (mod w width))) "" el))
 
 (defn over
-  "Lines s (ending in newlines, as a prompt's head) drawn over what is
-  there: each line cleared after its text."
   [s width]
   (let [width (max 1 width)]
     (str/replace s #"([^\n]*)\n" #(str (%1 1) (eol (cols (%1 1)) width) "\n"))))
@@ -101,11 +78,7 @@
         ends (conj (mapv dec (rest starts)) (count buf))
         nlines (count starts)
         sb (StringBuilder.)
-        ;; Back to the first row and over the old frame in place: each line
-        ;; ends with ESC[K and one ESC[J follows the last, so no terminal
-        ;; frame ever shows the input erased (an ESC[J first did).
         _ (.append sb (str "\r" (when (pos? prev-row) (str esc "[" prev-row "A"))))
-        ;; Each logical line: its prefix and text; widths decide the rows.
         layout (loop [k 0 row 0 acc []]
                  (if (= k nlines)
                    acc
@@ -130,7 +103,6 @@
         _ (doseq [l below] (.append sb (str "\n" (width/cut (str l) (dec width)) esc "[0m" el)))
         _ (.append sb (str esc "[J"))
         end-row (+ (dec input-rows) (count below))
-        ;; The cursor: its logical line, and the columns before it there.
         k (or (last (keep-indexed (fn [i s] (when (<= s cur) i)) starts)) 0)
         {:keys [row pre a]} (layout k)
         cw (+ (cols pre) (text-cols buf a (min cur (count buf))))
@@ -142,13 +114,12 @@
     {:out (str sb) :row crow :rows (inc end-row)}))
 
 (defn- fit
-  "s cut to w columns, with … in the last when it is longer."
   [s w]
   (cond (<= (cols s) w) s
         (< w 1) ""
         :else (str (width/cut s (dec w)) "…")))
 
-(def desc-cap "Columns a description takes at most in the pager." 40)
+(def desc-cap 40)
 
 (defn pager-layout
   "How fish's pager lays out items ({:name :desc}) on a terminal width
@@ -200,9 +171,6 @@
         (conj (str esc "[2m" "rows " (inc top) " to " (last (map inc rows)) " of " nrow esc "[0m"))))))
 
 (defn- hit-line
-  "One Ctrl+R hit in cols columns: its line on one row (a newline as ↵),
-  the matched letters bold, scrolled so the last of them shows, … where it
-  is cut; in reverse video when chosen."
   [{:keys [line pos]} chosen? cols-room]
   (let [n (count line)
         hits (set pos)

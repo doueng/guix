@@ -1,17 +1,4 @@
 #!/usr/bin/env snabb
-;; Where the cursor lands after wide text, as Ghostty draws it.
-;;
-;;   snabb test/width_session.clj [-- CMD...]   (default: snabb -cp src -m skal.main)
-;;
-;; Runs skal in a pseudo-terminal (bench/pty.clj), types lines of the hard
-;; cases (CJK, emoji ZWJ sequences, flags, keycaps, skin tones, combining
-;; marks), and replays everything skal wrote through libghostty-vt, the library
-;; Ghostty draws with, grapheme clustering on (mode 2027), by build/ghostty-probe
-;; (test/ghostty/probe.zig; $GHOSTTY_PROBE names another). skal puts the
-;; cursor by its own measure of the text (skal.width); Ghostty puts the text by
-;; its own. They agree when the cursor sits just after the last character
-;; drawn, and on a character's first cell after each Left. Exit 2 without
-;; the probe.
 (ns width-session
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -30,8 +17,6 @@
 (defn- b [^String s] (String. (.getBytes s "UTF-8") "ISO-8859-1"))
 
 (defn screen
-  "What libghostty-vt shows after the bytes skal wrote: {:cursor [x y] :cells
-  [row [col [codepoint wide]]]}."
   [s]
   (let [r (p/sh {:in (java.io.ByteArrayInputStream. (.getBytes (str (:buf s)) "ISO-8859-1"))}
                 probe "screen" (str cols) (str rows))]
@@ -41,12 +26,10 @@
 (defn- cell [scr x y] (get-in scr [:cells y x]))
 
 (defn width
-  "Columns of s, as Ghostty measures it."
   [s]
   (parse-long (str/trim (:out (p/sh {:in (str (json/generate-string s) "\n")} probe "oracle")))))
 
 (defn settle
-  "Reads until skal has written nothing for quiet seconds."
   ([s] (settle s 0.4 10.0))
   ([s quiet] (settle s quiet 10.0))
   ([s quiet limit]
@@ -58,7 +41,6 @@
            (recur)))))))
 
 (defn starts-of
-  "Columns of row from after on where a drawn character begins."
   [scr row after]
   (for [x (range after cols)
         :let [[cp wide] (cell scr x row)]
@@ -80,12 +62,9 @@
       (settle s)
       (let [scr (screen s)
             [cx cy] (:cursor scr)
-            ;; The last x typed: the cursor must be just after it.
             last (last (filter #(= (int \x) (first (cell scr % cy))) (range cols)))]
         (when (or (nil? last) (not= cx (inc last)))
           (swap! fails conj (format "%s: cursor at column %d, the last x at %s" (pr-str text) cx (if last last "None"))))
-        ;; Each Left: the cursor on the first cell of a character (or the
-        ;; input's start), never inside one, and never moving right.
         (let [first-col (if last (inc (- last (width text))) 0)
               starts (conj (set (starts-of scr cy (max 0 first-col))) (max 0 first-col))]
           (loop [k 0 prev cx]
@@ -106,7 +85,6 @@
   (let [cmd (if-let [i (some #(when (= "--" (nth args %)) %) (range (count args)))]
               (vec (drop (inc i) args))
               ["snabb" "-cp" (str root "/src") "-m" "skal.main"])
-        ;; No init.clj and no history: the built-in λ prompt, no suggestions.
         env {"XDG_CONFIG_HOME" (str (fs/create-temp-dir)) "XDG_DATA_HOME" (str (fs/create-temp-dir))}
         fails (atom [])]
     (doseq [text lines] (check cmd env text fails))

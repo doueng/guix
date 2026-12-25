@@ -1,6 +1,4 @@
 (ns skal.facts
-  "Cross-system Datalog queries, reactive watches, and privacy-safe shell
-   telemetry/checkpoints over virke.facts (snabb.facts)."
   (:require [clojure.string :as str]))
 
 (defonce ^:private ring-handle (atom nil))
@@ -37,7 +35,6 @@
     (select-keys env ["PWD" "GUIX_ENVIRONMENT" "TERM" "EDITOR" "WAYLAND_DISPLAY" "SHELL" "LANG"])))
 
 (defn emit-cwd!
-  "Emit shell cwd + allowlisted env snapshot to virke.facts SPSC ring."
   [cwd env]
   (when-let [rh (ensure-ring!)]
     (when-let [push! (fvar 'ring-push!)]
@@ -50,7 +47,6 @@
           (catch Throwable _ nil))))))
 
 (defn emit-cmd!
-  "Emit command completion timing and exit code (never raw secret env) to SPSC ring."
   [cwd exit-code duration-ms]
   (when-let [rh (ensure-ring!)]
     (when-let [push! (fvar 'ring-push!)]

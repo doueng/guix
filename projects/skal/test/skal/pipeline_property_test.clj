@@ -1,10 +1,4 @@
 (ns skal.pipeline-property-test
-  "Real two-stage pipelines through skal -c, the property behind
-  verify/quint/pipeline.qnt: a consumer that stops early ends the pipeline,
-  whatever the producer (an endless program gets SIGPIPE or SIGTERM, an
-  endless value's writer thread stops), the line's exit code is the
-  consumer's, the consumer sees exactly the lines it asked for, and no
-  producer is left running. Generators in skal.gens.pipeline."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.string :as str]
@@ -35,10 +29,7 @@
                 :range-n (map str (range (second producer))))]
     (vec (take k items))))
 
-(def root
-  "The project root, taken as the namespace loads: other tests cd the shell
-  into temporary directories they then delete."
-  (str (fs/absolutize ".")))
+(def root (str (fs/absolutize ".")))
 
 (defn run [line]
   (let [proc (p/process {:out :string :err :string :in :inherit :dir root} "snabb" "-cp" "src" "-m" "skal.main" "-c" line)
@@ -60,8 +51,6 @@
 (def ^:private run-seq (atom 0))
 
 (defn check
-  "The line ends in time with exit 0, prints exactly the expected lines and
-  leaves no producer behind."
   [{:keys [producer consumer tag] :as case}]
   (let [marker (str "skalpbt" tag "x" (swap! run-seq inc))
         r (run (render case marker))

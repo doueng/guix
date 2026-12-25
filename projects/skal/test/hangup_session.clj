@@ -1,7 +1,4 @@
 #!/usr/bin/env snabb
-;; Closing the pane (SIGHUP) or SIGTERM ends skal and every job it started:
-;; a background job, a stopped one and the one in the foreground
-;; (verify/quint/jobs.qnt, hangup). Run from the project root by ./check.sh.
 (ns hangup-session
   (:require [babashka.process :as p]
             [clojure.string :as str]

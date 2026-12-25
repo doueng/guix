@@ -1,12 +1,4 @@
 #!/usr/bin/env snabb
-;; pbcopy and pbpaste typed in a pty, as a person would. With a headless
-;; Wayland compositor (segel --headless, or sway on the headless backend) in
-;; a runtime folder of its own, they go through the real wl-copy and
-;; wl-paste and the test reads and sets that clipboard from outside skal;
-;; without one that part is skipped. Then OSC 52: an SSH session with no
-;; display, where the copy is an escape sequence to the terminal and the
-;; paste is the terminal's answer to one, and a Rex pane, which sends both.
-;; Run from the project root by ./check.sh.
 (ns clipboard-session
   (:require [babashka.process :as p]
             [clojure.string :as str]
@@ -20,7 +12,6 @@
 (defn- fail! [msg] (binding [*out* *err*] (println msg)) (System/exit 1))
 
 (def queries
-  ;; What skal asks a terminal at start, answered as Ghostty does.
   [[#"\x1b\[0?c" "\u001b[?62;22c"] [#"\x1b\[6n" "\u001b[1;1R"]])
 
 (defn- fs-tmp [] (str (java.nio.file.Files/createTempDirectory "skal-clip-" (make-array java.nio.file.attribute.FileAttribute 0))))
@@ -46,7 +37,6 @@
         (vreset! answered (.length buf))))))
 
 (defn wait-for
-  "Waits up to 10 s for text after position from; returns where it ends."
   [s text from]
   (let [needle (->b text) end (+ (System/currentTimeMillis) 10000)]
     (loop []
@@ -57,40 +47,31 @@
               :else (do (pump s 100) (recur)))))))
 
 (defn type-line!
-  "Types line and waits for the next prompt; returns the output between."
   [s line]
   (let [from (.length ^StringBuilder (:buf s))]
     (send! s (str line "\r"))
-    ;; The line's last frame ends bracketed paste; the next prompt follows.
     (let [ran (wait-for s "\u001b[?2004l" from)
           end (wait-for s mark ran)]
       (subs (str (:buf s)) from end))))
 
 (defn- settle!
-  "Reads until nothing more comes for 300 ms."
   [{:keys [^StringBuilder buf] :as s}]
   (loop [n (.length buf)]
     (pump s 300)
     (when (> (.length buf) n) (recur (.length buf)))))
 
 (defn- start!
-  "skal on a pty with env, once its editor has drawn the prompt (the
-  instant prompt comes first and is redrawn)."
   [env]
   (let [s (session env)] (wait-for s "\u001b[?2004h" 0) (settle! s) s))
 
 (defn- check
-  "Reports what; fails with the output when out does not have want."
   [what out want]
   (if (str/includes? out (->b want)) (println "ok:" what) (fail! (str "FAILED: " what "; wanted " (pr-str want) " in " (pr-str out)))))
-
-;; ------------------------------------------------------------ a Wayland desktop
 
 (defn- which [n] (some #(let [f (java.io.File. ^String % ^String n)] (when (.canExecute f) (str f)))
                        (str/split (System/getenv "PATH") #":")))
 
 (defn compositor!
-  "A headless compositor in a fresh runtime folder: {:env :proc}, or nil."
   []
   (when (and (which "wl-copy") (which "wl-paste"))
     (let [rt (fs-tmp)
@@ -108,8 +89,6 @@
             {:proc proc :env {"XDG_RUNTIME_DIR" rt "WAYLAND_DISPLAY" sock} :name (first cmd)}))))))
 
 (defn- wl
-  "Runs wl-copy or wl-paste on env's display. wl-copy's child keeps its
-  output open, so nothing is read from it."
   [env & args]
   (let [env (merge (into {} (System/getenv)) env)]
     (if (= "wl-paste" (first args))
@@ -142,8 +121,6 @@
         (pty/close (:p s)))
       (finally (p/destroy-tree proc)))
     (println "skip: no headless Wayland compositor (segel or sway) or no wl-clipboard")))
-
-;; ------------------------------------------------------------ OSC 52
 
 (defn ssh []
   (println "== OSC 52, over SSH with no display")

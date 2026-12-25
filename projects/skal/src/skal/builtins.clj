@@ -1,6 +1,4 @@
 (ns skal.builtins
-  "Data commands. Each returns Clojure data, mostly a lazy seq of maps, and
-  takes string arguments so it works both as `ls -a /tmp` and as (ls \"-a\" \"/tmp\")."
   (:require [clojure.string :as str]
             [skal.state :as st]
             [skal.value :as value])
@@ -51,7 +49,6 @@
                     [(parse-long gid) n]))))
 
 (defn- parallel-ls-entries [abs prefix all? long?]
-  ;; snabb.parallel/dir-stat already returns entries sorted by :name.
   (let [raw (@snabb-dir-stat abs (boolean all?))
         u-map (when long? @uid-names)
         g-map (when long? @gid-names)]
@@ -96,11 +93,7 @@
                   :else (throw (ex-info (str "ls: no such file or directory: " p) {:path p})))))
             paths)))
 
-;; ------------------------------------------------------------ ps
-
-(def proc-reads
-  "How many /proc/PID entries ps has read; tests check that ps is lazy."
-  (atom 0))
+(def proc-reads (atom 0))
 
 (defonce ^:private users
   (delay (into {} (for [l (str/split-lines (try (pslurp "/etc/passwd") (catch Exception _ "")))
@@ -149,8 +142,6 @@
   (let [pids (->> (.list (File. "/proc")) (filter #(re-matches #"\d+" %)) (sort-by parse-long))]
     (keep proc-info pids)))
 
-;; ------------------------------------------------------------ df
-
 (defn df
   "Mounted file systems with a size: :filesystem :type :mount :size :used :avail :use%."
   [& _args]
@@ -167,8 +158,6 @@
                         :use% (Math/round (* 100.0 (/ (double (- total free)) total)))}))
                    (catch Exception _ nil))))
          (distinct))))
-
-;; ------------------------------------------------------------ find
 
 (defn find-files
   "Walks directories (default .) lazily, depth first, returning file maps
@@ -206,12 +195,7 @@
                         (sort (or (seq (.list dir)) [])))))]
     (mapcat (fn [root] (walk (File. ^String (st/resolve-path root)) root 1)) roots)))
 
-;; ------------------------------------------------------------ du
-
 (defn- walk-size
-  "Apparent bytes (files and folders, as du -b counts) and file count under
-  path, not following links; what it cannot read counts as nothing. The
-  walk is babashka.fs's, compiled, so only the callbacks are interpreted."
   [path]
   (let [size (volatile! 0) files (volatile! 0)]
     ((requiring-resolve 'babashka.fs/walk-file-tree) path
@@ -221,8 +205,6 @@
     [@size @files]))
 
 (defn- tree-size
-  "walk-size of f, with f's own entries walked on several threads.
-  Uses snabb.parallel/du native multi-core walk when running on snabb."
   [^File f]
   (if-let [native-du @snabb-du]
     (native-du (str f))
@@ -243,8 +225,6 @@
     (for [p paths
           :let [[size files] (tree-size (File. ^String (st/resolve-path p)))]]
       {:path p :size size :files files})))
-
-;; ------------------------------------------------------------ which
 
 (defn which
   "What each name runs, as maps {:name :kind :path}, in the order skal
@@ -273,11 +253,7 @@
          (if all? (distinct hits) (take 1 hits))))
      names)))
 
-;; ------------------------------------------------------------ git, jj, herd
-
 (defn- program-out
-  "stdout of argv run in the shell's folder and environment; throws with
-  its stderr when it fails."
   [& argv]
   (let [r @(apply babashka.process/process {:dir @st/cwd :env @st/env :out :string :err :string} argv)]
     (when-not (zero? (:exit r))
@@ -332,8 +308,6 @@
   [& _]
   ((requiring-resolve 'skal.parsers/herd) (program-out "herd" "status")))
 
-;; ------------------------------------------------------------ http
-
 (defn http
   "An HTTP request: http get URL, http post URL BODY, also put, patch,
   delete and head. A map or seq body is sent as JSON; piped input is the
@@ -351,8 +325,6 @@
     (cond (= :head (keyword (str/lower-case (name method)))) (:headers resp)
           (str/includes? ct "json") (value/from :json (:body resp))
           :else (:body resp))))
-
-;; ------------------------------------------------------------ open, http-get, env
 
 (defn open
   "Reads a file and parses it by extension: .json .jsonl .edn .csv .tsv

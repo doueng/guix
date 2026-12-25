@@ -1,22 +1,9 @@
 // -*- mode: quint; -*-
-// skal's line editor (src/skal/edit.clj): a buffer, a cursor, a kill ring
-// with yank and yank-pop, Up and Down prefix search in history and between
-// the lines of a multi-line buffer. Each action is one key from
-// src/skal/keymap.edn; typeChar is a key JLine inserts itself, after which
-// skal.edit/sync forgets any yank or search under way.
-//
-// The buffer is a list of one-character strings, NL standing for a newline:
-// Quint has no substring. a and b are word characters; a space and a slash
-// separate words, and Ctrl+W (killWordBack) stops at either, as fish's
-// backward-kill-path-component does.
-//
-// test/skal/editor_mbt_test.clj replays quint run --mbt traces of the
-// editor module below on skal.edit and compares buffer, cursor and ring.
 module editorModel {
-  const MaxLen: int        // the longest buffer the model types
-  const RingSize: int      // kill ring entries kept (skal keeps 10)
+  const MaxLen: int
+  const RingSize: int
   const History: List[List[str]]
-  const Chars: Set[str]   // what typeChar types, from a b space / NL
+  const Chars: Set[str]
 
   type Kill = KillNone | KillBack | KillFwd
   type Yank = { on: bool, start: int, end: int, idx: int }
@@ -27,7 +14,7 @@ module editorModel {
   var ring: List[List[str]]
   var yank: Yank
   var lastKill: Kill
-  var lastYank: bool       // the last action was yank or yankPop
+  var lastYank: bool
   var search: Search
 
   pure val noYank = { on: false, start: 0, end: 0, idx: 0 }
@@ -43,10 +30,8 @@ module editorModel {
   pure def cut(l: List[str], a: int, b: int): List[str] = l.slice(0, a).concat(l.slice(b, l.length()))
   pure def startsWith(l: List[str], p: List[str]): bool = p.length() <= l.length() and l.slice(0, p.length()) == p
 
-  // The least j <= i with every character in [j, i) satisfying p.
   pure def skipBack(l: List[str], i: int, p: (str) => bool): int =
     0.to(i).filter(j => j.to(i - 1).forall(k => k >= i or p(l[k]))).fold(i, (m, j) => if (j < m) j else m)
-  // The greatest j >= i with every character in [i, j) satisfying p.
   pure def skipFwd(l: List[str], i: int, p: (str) => bool): int =
     i.to(l.length()).filter(j => i.to(j - 1).forall(k => k >= j or p(l[k]))).fold(i, (m, j) => if (j > m) j else m)
 
@@ -59,7 +44,6 @@ module editorModel {
   pure def wordFwd(l: List[str], i: int): int = skipFwd(l, skipFwd(l, i, notWord), isWord)
   pure def pathBack(l: List[str], i: int): int = skipBack(l, skipBack(l, i, isPathSep), notPathSep)
 
-  // Add a kill to the ring; kills in a row join, by their direction.
   pure def pushKill(r: List[List[str]], text: List[str], dir: Kill, last: Kill): List[List[str]] =
     if (text.length() == 0) r
     else if (last != KillNone and r.length() > 0)
@@ -71,7 +55,6 @@ module editorModel {
 
   action unchanged = all { buf' = buf, cur' = cur, ring' = ring }
 
-  // Every action but yank and Up/Down ends those; kills remember their direction.
   action after(k: Kill, y: bool, s: Search): bool = all {
     lastKill' = k, lastYank' = y, search' = s,
   }
@@ -102,7 +85,6 @@ module editorModel {
     cur' = if (a < b) a else cur,
     ring' = if (a < b) pushKill(ring, buf.slice(a, b), dir, lastKill) else ring,
     yank' = noYank,
-    // A kill that kills nothing is no kill: the next one starts a new entry.
     after(if (a < b) dir else KillNone, false, noSearch),
   }
 
@@ -150,14 +132,10 @@ module editorModel {
     buf' = ins(buf, cur, ["NL"]), cur' = cur + 1, ring' = ring, yank' = noYank,
     after(KillNone, false, noSearch),
   }
-  // Ctrl+C: the line is dropped (and JLine starts a new one).
   action cancel = all {
     buf' = [], cur' = 0, ring' = ring, yank' = noYank, after(KillNone, false, noSearch),
   }
 
-  // Up and Down: inside a multi-line buffer, the same column a line up or
-  // down; on its first or last line, the next history line that starts with
-  // what was typed when the search began, skipping the one shown.
   pure def hits(prefix: List[str], skip: List[str]): Set[int] =
     0.to(History.length() - 1).filter(i => startsWith(History[i], prefix) and History[i] != skip)
 
@@ -195,9 +173,6 @@ module editorModel {
     } else historyStep(up)
   }
 
-  // ! and $ as fish's bind_bang and bind_dollar: where the token at
-  // the cursor is a lone !, ! puts the previous line in its place (!!) and $
-  // its last word (!$); anywhere else the key types itself.
   pure def notSpace(c: str): bool = not(isSpace(c))
   pure def lastWord(l: List[str]): List[str] = {
     val e = skipBack(l, l.length(), isSpace)
@@ -231,8 +206,6 @@ module editorModel {
     upAction, downAction, bang, bangDollar,
   }
 
-  // ---------------------------------------------------------------- invariants
-
   val cursorInBuffer = 0 <= cur and cur <= buf.length()
   val yankInBuffer = not(yank.on) or (0 <= yank.start and yank.start <= yank.end and yank.end <= buf.length())
   val yankShowsRing = not(yank.on) or (yank.idx < ring.length() and buf.slice(yank.start, yank.end) == ring[yank.idx])
@@ -245,16 +218,10 @@ module editorModel {
   val typeOK = cursorInBuffer and yankInBuffer and ringBounded
 }
 
-// For TLC, every state, and a test: three characters (a word letter, a slash, which
-// ends words for Alt+B and Ctrl+W alike, and a newline), a ring of one, two
-// history lines that share a prefix. A ring of two or a fourth character
-// passes millions of states; module editor's simulation covers those.
 module editorAll {
   import editorModel(MaxLen = 3, RingSize = 1, Chars = Set("a", "/", "NL"),
                      History = [["a", "a"], ["a", "/"]]).*
 
-  // A slash ends a word for Ctrl+W; the second Ctrl+W joins the first kill,
-  // and Ctrl+Y brings the whole line back.
   run slashKillsTest =
     init.then(typeChar("a")).then(typeChar("/")).then(typeChar("a"))
       .then(backwardKillWord).expect(buf == ["a", "/"])
@@ -262,13 +229,10 @@ module editorAll {
       .then(yankAction).expect(buf == ["a", "/", "a"] and cur == 3)
 }
 
-// For tests, simulation and the replay: four characters, a ring of two, and
-// two history lines that share a prefix.
 module editor {
   import editorModel(MaxLen = 4, RingSize = 2, Chars = Set("a", "b", " ", "/", "NL"),
                      History = [["a", " ", "b"], ["a", "b"]]).*
 
-  // Ctrl+W twice is one kill; Ctrl+Y brings both words back.
   run killsJoinTest =
     init.then(typeChar("a")).then(typeChar(" ")).then(typeChar("b"))
       .then(backwardKillWord).then(backwardKillWord)
@@ -276,21 +240,17 @@ module editor {
       .then(yankAction)
       .expect(buf == ["a", " ", "b"] and cur == 3)
 
-  // ! then ! is the previous line; ! then $ its last word; elsewhere they type.
   run bangTest =
     init.then(bang).expect(buf == ["!"])
       .then(bang).expect(buf == ["a", "b"] and cur == 2)
       .then(cancel).then(bang).then(bangDollar).expect(buf == ["a", "b"])
       .then(bangDollar).expect(buf == ["a", "b", "$"])
 
-  // Alt+Y after Ctrl+Y swaps in the kill before.
   run yankPopTest =
     init.then(typeChar("a")).then(backwardKillWord).then(typeChar("b")).then(backwardKillWord)
       .then(yankAction).expect(buf == ["b"])
       .then(yankPop).expect(buf == ["a"] and cur == 1)
 
-  // Up recalls the newest line starting with a; again, the older one; Down
-  // comes back, then to what was typed.
   run historyPrefixTest =
     init.then(typeChar("a"))
       .then(upAction).expect(buf == ["a", "b"])
@@ -298,7 +258,6 @@ module editor {
       .then(downAction).expect(buf == ["a", "b"])
       .then(downAction).expect(buf == ["a"])
 
-  // In a multi-line buffer Up moves a line before it searches.
   run multilineUpTest =
     init.then(typeChar("a")).then(insertNewline).then(typeChar("b"))
       .then(upAction).expect(cur == 1 and buf == ["a", "NL", "b"])

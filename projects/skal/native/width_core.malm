@@ -1,7 +1,3 @@
-;; Verified pure core of skal's Unicode display-width and grapheme-cluster engine.
-;; Emitted to native/width_core_malm.zig and delegated from native/width.zig.
-
-;; Grapheme classes packed in bits 2..5 of each width-table value.
 (defconst ^u16 class-other 0u16)
 (defconst ^u16 class-extend 1u16)
 (defconst ^u16 class-zwj 2u16)
@@ -14,11 +10,8 @@
 (defconst ^u16 class-control 9u16)
 (defconst ^u16 class-modifier 10u16)
 
-;; Upper bound on run-table length so midpoint arithmetic (lo + hi + 1) never overflows.
 (defconst ^usize max-table-len 2000000usize)
 
-;; Inductive binary search over the run-encoded Unicode width/grapheme table.
-;; Uses the 256-codepoint block index when available, clamped to valid table bounds.
 (defn ^:total ^u16 lookup-props
   [^(slice u32) starts ^(slice u16) values ^(slice u16) blocks ^u32 cp]
   {:requires {:non-empty (> (len starts) 0usize)
@@ -46,22 +39,18 @@
             (recur lo (- mid 1usize))))
         (aget values lo)))))
 
-;; Extract grapheme class (bits 2..5) from a packed property value.
 (defn ^:total ^:opaque ^u16 klass [^u16 v]
   {:ensures {:range (<= % 15u16)}}
   (bit-and (shr v 2u16) 15u16))
 
-;; Extract standalone display width (bits 0..1) from a packed property value.
 (defn ^:total ^:opaque ^u8 prop-width [^u16 v]
   {:ensures {:range (<= % 3u8)}}
   (as u8 (bit-and v 3u16)))
 
-;; Test bit b of a packed property value.
 (defn ^:total ^bool prop-bit [^u16 v ^u16 b]
   {:requires {:valid-bit (< b 16u16)}}
   (= (bit-and (shr v b) 1u16) 1u16))
 
-;; Named property bit predicates (matching src/skal/width_table.clj).
 (defn ^:total ^bool is-ext-pict [^u16 v]
   (prop-bit v 6u16))
 
@@ -77,19 +66,16 @@
 (defn ^:total ^bool is-modifier-base [^u16 v]
   (prop-bit v 10u16))
 
-;; Hangul LV syllable check with overflow-safe lower bound on U+AC00 (44032).
 (defn ^:total ^bool is-hangul-lv [^u32 pcp ^u16 pk]
   (and (= pk class-syllable)
        (>= pcp 0xAC00u32)
        (= (rem (- pcp 0xAC00u32) 28u32) 0u32)))
 
-;; Regional-indicator run counter (wrapping avoids overflow on pathological runs).
 (defn ^:total ^u32 next-ri [^u16 v ^u32 ri]
   (if (= (klass v) class-ri)
     (+% ri 1u32)
     0u32))
 
-;; Emoji ZWJ sequence automaton state: 0 = none, 1 = ExtPict/Extend, 2 = after ZWJ.
 (defn ^:total ^:opaque ^u8 next-emoji [^u16 v ^u8 emoji]
   {:ensures {:state-range (<= % 2u8)}}
   (let [^u16 k (klass v)]
@@ -99,7 +85,6 @@
       (and (= k class-zwj) (= emoji 1u8)) 2u8
       :else 0u8)))
 
-;; Indic Conjunct Break automaton state: 0 = none, 2 = seen Linker (+ Extend/ZWJ).
 (defn ^:total ^:opaque ^u8 next-incb [^u16 v ^u8 incb]
   {:ensures {:state-range (<= % 2u8)}}
   (let [^u16 k (klass v)]
@@ -108,7 +93,6 @@
       (and (or (= k class-extend) (= k class-zwj)) (= incb 2u8)) 2u8
       :else 0u8)))
 
-;; UAX #29 + Ghostty/skal grapheme-cluster join predicate.
 (defn ^:total ^bool joins [^u32 pcp ^u16 pv ^u16 v ^u32 ri ^u8 emoji ^u8 incb]
   (let [^u16 pk (klass pv)
         ^u16 k (klass v)
@@ -126,12 +110,10 @@
           (and (= pk class-ri) (= k class-ri) (= (rem ri 2u32) 1u32))
           (and (= k class-modifier) (is-modifier-base pv))))))
 
-;; Variation selectors FE0F/FE0E only affect width on emoji variation bases.
 (defn ^:total ^bool skip-variation-selector [^u32 cp ^u16 pv]
   (and (or (= cp 0xFE0Fu32) (= cp 0xFE0Eu32))
        (not (is-emoji-vs-base pv))))
 
-;; Updated cluster width when cp/v joins an active cluster.
 (defn ^:total ^:opaque ^u8 joined-width [^u8 cur-w ^u32 cp ^u16 v]
   {:requires {:valid-width (<= cur-w 3u8)}
    :ensures {:valid-width (<= % 3u8)}}
@@ -141,8 +123,6 @@
     (and (> (prop-width v) 0u8) (not= (klass v) class-modifier)) 2u8
     :else cur-w))
 
-;; End byte offset of a CSI, OSC, or 2-byte/nF escape sequence starting at ESC (b[i]).
-;; Proved total, strictly advancing (> i), and within (len b) by loop induction.
 (defn ^:total ^usize escape-end [^(slice u8) b ^usize i]
   {:requires {:in-bounds (< i (len b))}
    :ensures {:progress (> % i)
@@ -202,7 +182,6 @@
               (+ j2 1usize)
               (+ i 1usize))))))))
 
-;; Completed grapheme cluster span and terminal cell width.
 (defstruct Cluster
   [^usize start
    ^usize end
@@ -213,7 +192,6 @@
               :end 0usize
               :width 0u8}})
 
-;; Pure mutable grapheme-cluster accumulator state used by Walker.
 (defstruct ClusterState
   [^usize start
    ^u8 cw

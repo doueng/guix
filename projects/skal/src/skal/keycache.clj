@@ -1,8 +1,4 @@
 (ns skal.keycache
-  "The prepared keymap (skal.keymap/prepare) cached in
-  $XDG_CACHE_HOME/skal/keymap.edn, keyed by the default and user keymap files
-  and the key codec's source, so a start reads data instead of loading
-  skal.keys and making every key's byte sequences (14 ms)."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [skal.state :as st]))
@@ -21,7 +17,6 @@
            (stamp (io/resource "skal/keymap.clj")) (when (.exists u) (slurp u))])))
 
 (defn prepared
-  "skal.keymap/prepare's result, from the cache when it is current."
   []
   (let [k (cache-key)
         f (cache-file)

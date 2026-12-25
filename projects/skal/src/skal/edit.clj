@@ -1,11 +1,4 @@
 (ns skal.edit
-  "The line editor's logic as data: a state {:buf :cur :kill :yank :hist :tok
-  :arg :last}, and step, a pure function from a state and an action to the
-  next state. skal.editor reads keys, draws and completes around it. Actions follow fish's defaults:
-  line and word motion, kills that collect in a kill ring, yank and yank-pop,
-  Up and Down prefix search in history, Alt+Up and Alt+Down token search,
-  Alt+. for the last argument, and Ctrl+D, Ctrl+C and Enter. The Quint model
-  in verify/quint/editor.qnt describes the same machine."
   (:require [clojure.string :as str]
             [skal.parse :as parse]
             [skal.parinfer :as pi]
@@ -14,20 +7,15 @@
 (def kill-ring-size 10)
 
 (defn state
-  "A fresh state for buffer buf with the cursor at cur (the end by default)."
   ([] (state "" 0))
   ([buf] (state buf (count buf)))
   ([buf cur] {:buf buf :cur (max 0 (min cur (count buf))) :kill [] :yank nil :hist nil :tok nil :arg nil :last nil}))
 
 (defn sync
-  "st with buffer buf and cursor cur. An edit made outside step (typing a
-  letter) ends any yank, search or Alt+. cycle under way."
   [st buf cur]
   (if (and (= buf (:buf st)) (= cur (:cur st)))
     st
     (assoc st :buf buf :cur (max 0 (min cur (count buf))) :yank nil :hist nil :tok nil :arg nil :last nil)))
-
-;; ------------------------------------------------------------ text helpers
 
 (defn- word-char? [c] (or (Character/isLetterOrDigit (char c)) (= c \_)))
 (defn- space? [c] (Character/isWhitespace (char c)))
@@ -41,38 +29,28 @@
     (loop [i i] (if (and (< i (count s)) (pred (.charAt ^String s i))) (recur (inc i)) i))))
 
 (defn word-back
-  "Where Alt+B lands: the start of this or the previous word."
   [s i]
   (skip s (skip s i :back (complement word-char?)) :back word-char?))
 
 (defn word-forward
-  "Where Alt+F lands: the end of this or the next word."
   [s i]
   (skip s (skip s i :fwd (complement word-char?)) :fwd word-char?))
 
 (defn- path-sep? [c] (or (space? c) (= c \/)))
 
 (defn path-back
-  "Where Ctrl+W kills back to: over separators, then to a space or slash, as
-  fish's backward-kill-path-component."
   [s i]
   (skip s (skip s i :back path-sep?) :back (complement path-sep?)))
 
 (defn token-at
-  "[start end] of the whitespace-separated token at or before cursor i."
   [s i]
   [(skip s i :back (complement space?)) (skip s i :fwd (complement space?))])
 
 (defn tokens
-  "The whitespace-separated words of a line."
   [line]
   (remove str/blank? (str/split line #"\s+")))
 
-;; ------------------------------------------------------------ kill ring
-
 (defn- push-kill
-  "Adds text to the kill ring. Kills in a row join into one entry, appended
-  or prepended by their direction, as in Emacs and fish."
   [st text dir ring-size]
   (cond
     (empty? text) st
@@ -89,8 +67,6 @@
       (-> (push-kill st (subs buf a b) dir *ring-size*)
           (assoc :buf (str (subs buf 0 a) (subs buf b)) :cur a)))))
 
-;; ------------------------------------------------------------ history
-
 (defn search
   "The next history line from index idx going :up (older) or :down that
   starts with prefix and is not skip: [index line], or nil."
@@ -101,8 +77,6 @@
              [i e]))))
 
 (defn- history-step
-  "Up or Down: the next history line starting with what was typed when the
-  search began. Down past the newest brings that text back."
   [st hist dir]
   (let [n (count hist)
         s (:buf st)
@@ -114,8 +88,6 @@
       (assoc st :hist h))))
 
 (defn- line-move
-  "Up or Down inside a multi-line buffer: the same column on the line above or
-  below, or nil on the first or last line."
   [st dir]
   (let [{:keys [buf cur]} st
         ls (line-start buf cur)
@@ -128,8 +100,6 @@
           (let [ns (inc le) ne (line-end buf ns)] (+ ns (min col (- ne ns)))))))))
 
 (defn- token-step
-  "Alt+Up and Alt+Down: replace the token at the cursor with the next older
-  or newer history token containing it."
   [st hist dir]
   (let [{:keys [buf cur]} st
         t (or (:tok st)
@@ -149,9 +119,6 @@
         (assoc st :buf nb :cur (+ a (count shown)) :tok (assoc t :idx i))))))
 
 (defn- bang
-  "fish's !! and !$ as your bind_bang and bind_dollar: typing ! or $ where
-  the token at the cursor is a lone ! puts the previous line (for !) or its
-  last word (for $) in its place; anywhere else the key types itself."
   [st hist key]
   (let [{:keys [buf cur]} st
         [a b] (token-at buf cur)
@@ -163,7 +130,6 @@
       (assoc st :buf (str (subs buf 0 cur) key (subs buf cur)) :cur (inc cur)))))
 
 (defn- last-argument
-  "Alt+.: insert the last word of the previous line; again, of the one before."
   [st hist]
   (let [{:keys [buf cur]} st
         lines (vec (rseq (vec hist)))
@@ -177,10 +143,7 @@
             nb (str (subs buf 0 start) w (subs buf end))]
         (assoc st :buf nb :cur (+ start (count w)) :arg {:idx i :start start :end (+ start (count w))})))))
 
-;; ------------------------------------------------------------ step
-
 (def actions
-  "Every action step knows, with its doc for help and the keymap."
   {:beginning-of-line "to the start of the line"
    :end-of-line "to the end of the line"
    :backward-char "one character left"
@@ -292,8 +255,6 @@
   ([st action ctx]
    (let [st (dissoc st :signal)
          nx (binding [*ring-size* (:ring-size ctx kill-ring-size)] (step* st action ctx))]
-     ;; A kill that killed nothing starts no run of kills: the next kill
-     ;; must not join the ring's last entry, killed long before.
      (cond-> (assoc nx :last (if (and (kill-dir action) (not= (:buf nx) (:buf st))) (kill-dir action) action))
        (not (#{:yank :yank-pop} action)) (assoc :yank nil)
        (not (#{:up :down} action)) (assoc :hist nil)
@@ -308,8 +269,6 @@
        (<= (count kill) (max kill-ring-size *ring-size*)) (every? seq kill)
        (or (nil? yank) (<= 0 (:start yank) (:end yank) (count buf)))))
 
-;; ------------------------------------------------------------ Enter
-
 (declare enter*)
 
 (defn enter
@@ -323,8 +282,6 @@
   (let [tail (subs s cur)
         head (subs s 0 cur)]
     (if (and (seq tail) (re-matches #"[\s\)\]\}]*" tail) (= :clj (parse/classify s)) (parse/incomplete? head))
-      ;; Only closers after the cursor, as balanced typing leaves them: the
-      ;; text before the cursor decides, and the closers move with it.
       (enter* head cur)
       (enter* s cur))))
 

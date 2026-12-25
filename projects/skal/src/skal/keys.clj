@@ -1,18 +1,9 @@
 (ns skal.keys
-  "Keys by name, as Rex and fish name them (ctrl+a, alt+., shift+enter, ctrl+x
-  ctrl+e), and the bytes a terminal sends for them. Terminals disagree:
-  legacy xterm sends a control byte for Ctrl and ESC before the key for Alt,
-  xterm's modifyOtherKeys sends CSI 27;m;code~, and the kitty keyboard
-  protocol (CSI u) sends CSI code;m u. sequences gives every form, so one
-  binding works in all of them; decode reads one back. Rex in its default
-  mode sends Shift+Enter as CSI 27;2;13~ and Alt+Up as CSI 1;3A."
   (:require [clojure.string :as str]))
 
 (def ^:private esc "\u001b")
 (def ^:private csi (str esc "["))
 
-;; Named keys: their legacy bytes, their CSI u code, and for cursor keys the
-;; final byte (CSI 1;m A) or the number of a CSI n~ key.
 (def ^:private named
   {"enter" {:bytes "\r" :code 13}
    "tab" {:bytes "\t" :code 9}
@@ -56,12 +47,10 @@
     k))
 
 (defn parse
-  "The chords of a key sequence: ctrl+x ctrl+e is two."
   [s]
   (mapv parse-chord (str/split (str/trim s) #"\s+")))
 
 (defn chord-name
-  "The canonical name of a chord: modifiers in the order ctrl, alt, shift."
   [{:keys [key ctrl alt shift]}]
   (str (when ctrl "ctrl+") (when alt "alt+") (when shift "shift+") key))
 
@@ -69,7 +58,6 @@
   (+ 1 (if shift 1 0) (if alt 2 0) (if ctrl 4 0)))
 
 (defn- ctrl-byte
-  "The C0 byte Ctrl+c sends in legacy mode, or nil."
   [c]
   (let [c (Character/toLowerCase (char c))]
     (cond (<= (int \a) (int c) (int \z)) (str (char (- (int c) 96)))
@@ -83,7 +71,6 @@
           (= c \?) (str (char 127)))))
 
 (defn chord-sequences
-  "Every byte sequence a terminal may send for one chord."
   [{:keys [key ctrl alt shift] :as k}]
   (let [m (modifier k)
         n (named key)]
@@ -93,7 +80,6 @@
                (:final n) (concat [(when (= m 1) (str csi (:final n)))
                                    (when (= m 1) (str esc "O" (:final n)))
                                    (when (> m 1) (str csi "1;" m (:final n)))]
-                                  ;; Alt as an ESC prefix on the plain key
                                   (when (and alt (not ctrl) (not shift))
                                     [(str esc csi (:final n)) (str esc esc "O" (:final n))]))
                (:tilde n) [(str csi (:tilde n) (if (> m 1) (str ";" m) "") "~")]
@@ -118,7 +104,6 @@
                           (when (> m 1) (str csi "27;" m ";" code "~"))])))))))
 
 (defn sequences
-  "Every byte sequence for a key sequence such as ctrl+x ctrl+e."
   [s]
   (reduce (fn [acc chord] (set (for [a acc b (chord-sequences chord)] (str a b))))
           #{""} (parse s)))
@@ -183,6 +168,5 @@
               chord-name))))
 
 (defn canonical
-  "The canonical name of a key sequence written any way: Alt+Ctrl+X is ctrl+alt+x."
   [s]
   (str/join " " (map chord-name (parse s))))

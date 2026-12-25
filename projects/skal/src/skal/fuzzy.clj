@@ -1,21 +1,4 @@
 (ns skal.fuzzy
-  "fzf's matching for Ctrl+R: a query is terms apart by spaces, all of
-  which must match. A term is fuzzy (its letters in order, gaps allowed),
-  'exact, ^prefix, suffix$, ^equal$, or after ! one that must not match
-  (!text is exact; !'text fuzzy), and a | between words takes either,
-  matched ignoring case unless the term has a capital (fzf's smart case).
-  Not here: fzf's 'word-boundary' terms and its folding of accents.
-
-  Scores are fzf's (src/algo/algo.go, FuzzyMatchV1 and calculateScore):
-  16 a letter, -3 to open a gap and -1 to widen it, and a bonus for a
-  letter that starts a word (8), starts a camelCase hump or number (7),
-  is punctuation (8), or follows another match (4, or the bonus its run
-  began with); a term's first letter's bonus counts twice. These are
-  --scheme=history's: a space and / , : ; | are equal boundaries, and
-  equal scores keep the newer line first. fzf's default --algo=v2 finds
-  the best-scoring place for the letters; this is --algo=v1, the first
-  place shrunk to its shortest, which fzf also uses on long lines: v2's
-  table per line is too slow interpreted."
   (:require [clojure.string :as str]))
 
 (def ^:private score-match 16)
@@ -29,8 +12,6 @@
 (def ^:private bonus-boundary-delimiter bonus-boundary)
 
 (defn- char-class
-  "fzf's classes, in its order: :white :non-word :delimiter :lower :upper
-  :letter :number."
   [c]
   (let [c (char c)]
     (cond (Character/isWhitespace c) :white
@@ -42,7 +23,6 @@
           :else :non-word)))
 
 (defn- bonus
-  "The bonus for a letter of class cls after one of class prev."
   [prev cls]
   (cond
     (and (not= cls :white) (= prev :white)) bonus-boundary-white
@@ -54,8 +34,6 @@
     :else 0))
 
 (defn- score-span
-  "fzf's calculateScore: the score of pat matched in text (folded as pat
-  is) within [from, to), and the matched indices."
   [^String text ^String folded ^String pat from to]
   (let [m (count pat)]
     (loop [i from, pi 0, score 0, gap? false, run 0, first-bonus 0
@@ -76,8 +54,6 @@
                    true 0 0 cls pos)))))))
 
 (defn- fuzzy
-  "FuzzyMatchV1: the first place pat's letters appear in order, shrunk from
-  its end back to the shortest such run, scored; nil when they don't."
   [text ^String folded ^String pat]
   (let [m (count pat)]
     (if (zero? m)
@@ -93,15 +69,12 @@
           (score-span text folded pat start end))))))
 
 (defn fold
-  "s in lower case, letter for letter so indices stay the same."
   [^String s]
   (let [a (.toCharArray s)]
     (dotimes [i (alength a)] (aset a i (Character/toLowerCase (aget a i))))
     (String. a)))
 
 (defn- term
-  "A query word as fzf's parseTerms reads it, {:kind :fuzzy|:exact|:prefix
-  |:suffix|:equal :not? :pat :fold?}, or nil when nothing is left of it."
   [w]
   (let [fold? (= w (fold w))
         w (if fold? (fold w) w)
@@ -129,8 +102,6 @@
                 (recur more sets set new? false))))))
 
 (defn- exact-at
-  "Where pat is in hay as fzf's exact match takes it: the first place that
-  starts a word, else the first place at all; nil when it is not there."
   [^String text ^String hay ^String pat]
   (loop [i (.indexOf hay pat) best nil best-bonus -1]
     (if (neg? i)
@@ -140,7 +111,6 @@
         (if (>= b bonus-boundary) best (recur (.indexOf hay pat (int (inc i))) best best-bonus))))))
 
 (defn- match-term
-  "[score indices] where one term is in text, or nil; ! is not heeded here."
   [{:keys [kind pat fold?]} ^String text ^String lower]
   (let [^String hay (if fold? lower text)
         n (count pat)
@@ -160,8 +130,6 @@
   ([sets text lower]
    (loop [ss sets score 0 pos []]
      (if-let [s (first ss)]
-       ;; fzf's extendedMatch: the first term found counts; a ! term not
-       ;; found lets the set pass with 0 unless a later term is found.
        (when-let [[sc p] (reduce (fn [acc t]
                                    (let [m (match-term t text lower)]
                                      (cond (and m (:not? t)) acc
@@ -173,8 +141,6 @@
        {:score score :pos (vec (distinct (sort pos)))}))))
 
 (defn candidates
-  "History lines (oldest first) as Ctrl+R searches them: newest first, each
-  once, with its lower case."
   [lines]
   (let [seen (java.util.HashSet.)]
     (into [] (comp (filter #(.add seen %)) (map (fn [l] {:line l :lower (fold l)})))

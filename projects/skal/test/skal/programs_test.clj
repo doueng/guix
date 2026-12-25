@@ -1,6 +1,4 @@
 (ns skal.programs-test
-  "skal.programs: a command looked up through the cache is the one a fresh
-  scan of PATH finds, after PATH and the folders on it change (T383)."
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
@@ -13,15 +11,12 @@
   (:import [java.nio.file.attribute FileTime]))
 
 (defn- with-path
-  "Calls f with PATH set to path, in a folder that exists (other tests
-  leave the shell in one they deleted)."
   [path f]
   (let [old @st/env old-cwd @st/cwd]
     (try (swap! st/env assoc "PATH" path) (reset! st/cwd (System/getProperty "java.io.tmpdir")) (f)
          (finally (reset! st/env old) (reset! st/cwd old-cwd)))))
 
 (defn- touch-dir!
-  "Moves dir's mtime forward deterministically via monotonic clock atom `clock`."
   [clock dir]
   (let [t (swap! clock + 2000)]
     (fs/set-last-modified-time dir (FileTime/fromMillis t))))
@@ -31,8 +26,6 @@
   (fs/set-posix-file-permissions f (if (= mode :x) "rwxr-xr-x" "rw-r--r--")))
 
 (defn- guix-profile!
-  "A Guix-like profile: link points at the bin of a store folder whose mtime
-  is 1 s after the epoch, as in /gnu/store."
   [link store]
   (fs/delete-if-exists link)
   (fs/create-sym-link link store)
@@ -55,8 +48,6 @@
       (finally (fs/delete-tree root)))))
 
 (deftest a-run-sees-a-program-made-executable
-  ;; chmod +x changes no folder's mtime, so typing may still miss it, but
-  ;; running the line finds it.
   (let [dir (fs/create-temp-dir {:prefix "skal-prog-"})
         f (str (fs/path dir "skal-chmod-tool"))]
     (try
@@ -81,13 +72,10 @@
              (is (= [] (programs/hash-table)) "hash -r forgets")))
       (finally (fs/delete-tree dir)))))
 
-;; ------------------------------------------------------------ the cache equals a scan
-
 (def ^:private names ["a" "b" "c"])
 (def ^:private mutable ["d0" "d1" "d2"])
 
 (defn- gen-op
-  "Parameterized op generator (no such-that!): chmod-x only included when allow-chmod? is true."
   [allow-chmod?]
   (gen/one-of
    (cond-> [(gen/tuple (gen/return :add) (gen/elements mutable) (gen/elements names) (gen/elements [:x :plain]))
@@ -104,8 +92,6 @@
   (gen/vector (gen/tuple (gen/elements ["s0" "s1"]) (gen/elements names)) 0 4))
 
 (defn- apply-op!
-  "Does op to the tree at root and PATH. Adding or removing a file moves the
-  folder's mtime deterministically; chmod-x does not."
   [clock root [k a b c]]
   (let [p #(str (fs/path root %))]
     (pbt/reached! k)
@@ -125,16 +111,12 @@
       :run (ex/resolve-command a false true))))
 
 (defn- agrees?
-  "Whether each name's lookup equals a fresh scan, as typing sees it
-  (typing? true, and Tab's list too) or as running does."
   [typing?]
   (let [path (get @st/env "PATH")]
     (and (every? #(= (programs/scan path %) (:path (ex/resolve-command % false (not typing?)))) names)
          (or (not typing?) (= (programs/scan-names path) (programs/names))))))
 
 (defn- run-ops
-  "Builds the tree, then after each op checks agreement: as typing does
-  (rechecking every time) when typing? is true, else as running a line does."
   [store ops typing?]
   (let [root (fs/create-temp-dir {:prefix "skal-prop-"})
         clock (atom 1700000000000)

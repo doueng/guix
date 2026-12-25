@@ -1,15 +1,9 @@
 (ns skal.term
-  "The terminal the editor draws on, through libc (babashka.ffi), the same
-  on bb and snabb: its modes (raw while a line is edited, the ones main
-  found while a command runs), its size, and keys read from fd 0 as byte
-  sequences. Ctrl+C at the prompt arrives as a byte (ISIG is off while
-  editing); while a line runs it is SIGINT, handled by sun.misc.Signal."
   (:require [babashka.ffi :as ffi]
             [skal.state :as st]))
 
 (def ^:private cfns (atom {}))
 
-;; *out* as the runtime started; emit! writes to fd 1 only while it is.
 (def ^:private root-out *out*)
 
 (defn- c [sym args ret & xs]
@@ -43,7 +37,6 @@
       (c "tcsetattr" [:int :int :pointer] :int 0 0 t))))
 
 (defn restore!
-  "Restores the terminal attributes captured before raw!."
   []
   (when-let [s @saved-attrs]
     (c "tcsetattr" [:int :int :pointer] :int 0 0 s)))
@@ -54,7 +47,6 @@
   (delay (when (find-ns 'skal.native) (resolve 'skal.native/term-size))))
 
 (defn size
-  "[columns rows] of the terminal on fd 0, or of $COLUMNS and $LINES, or 80x24."
   []
   (let [env (fn [k d] (or (some-> (get @st/env k) parse-long) d))]
     (if-let [nts @native-term-size]
@@ -88,36 +80,28 @@
               (when (< off n)
                 (let [w (c "write" [:int :pointer :long] :long 1 (ffi/slice p off (- n off)) (- n off))]
                   (cond (pos? w) (recur (+ off w) 0)
-                        ;; EINTR (a signal) or EAGAIN: the rest again, a while;
-                        ;; a closed terminal (EIO, EBADF) gives up.
                         (< tries 100) (do (Thread/sleep 1) (recur off (inc tries)))))))))))))
 
-(def sync-on "Opens synchronized output (DEC mode 2026)." "\u001b[?2026h")
-(def sync-off "Closes synchronized output." "\u001b[?2026l")
+(def sync-on "\u001b[?2026h")
+(def sync-off "\u001b[?2026l")
 
 (defn frame!
   "Writes frame s as one write inside synchronized output, so a terminal
   shows the screen before it or after it, never part-way; then, in the same
   write, codes after it that draw nothing (a newline, modes, the cursor)."
-  ([^String s] (frame! s nil))
-  ([^String s after]
-   (emit! (str sync-on s sync-off after))))
-
-;; ------------------------------------------------------------ signals
+  ([^String s] (frame! s nil emit!))
+  ([^String s after] (frame! s after emit!))
+  ([^String s after write-fn]
+   (write-fn (str sync-on s sync-off after))))
 
 (defn on-signal!
-  "Runs f (on whatever thread the runtime gives) at each signal named sig,
-  such as \"INT\" or \"WINCH\"."
   [sig f]
   (try (sun.misc.Signal/handle (sun.misc.Signal. ^String sig)
                                (reify sun.misc.SignalHandler (handle [_ _] (f))))
        (catch Throwable _ nil)))
 
-;; ------------------------------------------------------------ keys
-
 (def ^:private ^java.io.InputStream in System/in)
 
-;; Bytes read past the end of a key, given back for the next one.
 (defonce ^:private pending (atom []))
 
 (defn- take-pending! []
@@ -125,12 +109,10 @@
     (first old)))
 
 (defn read-byte
-  "The next byte from the terminal, waiting for it; -1 at end of input."
   []
   (or (take-pending!) (.read in)))
 
 (defn byte-within
-  "The next byte if one comes within ms milliseconds, else nil."
   [ms]
   (or (take-pending!)
       (let [deadline (+ (System/currentTimeMillis) ms)]
@@ -140,7 +122,6 @@
                 :else (do (Thread/sleep 1) (recur)))))))
 
 (defn input-waiting?
-  "Whether a key is already there to read (typed ahead or pasted)."
   []
   (or (seq @pending) (pos? (.available in))))
 
@@ -156,7 +137,6 @@
    :prefixes (set (for [[s] (conj (vec bindings) [paste-start]) i (range 1 (count s))] (subs s 0 i)))})
 
 (defn- utf8-tail
-  "How many continuation bytes follow lead byte b."
   [b]
   (cond (= 0xC0 (bit-and b 0xE0)) 1
         (= 0xE0 (bit-and b 0xF0)) 2
@@ -166,13 +146,9 @@
 (defn- bytes->str [bs] (String. (byte-array (map unchecked-byte bs)) "UTF-8"))
 (defn- chars->str [bs] (apply str (map char bs)))
 
-(def ambiguous-ms
-  "How long a bound sequence that a longer one starts with waits for more
-  (Escape alone, or the first byte of Alt+key), as JLine's ambiguous-binding."
-  10)
+(def ambiguous-ms 10)
 
 (defn- read-paste
-  "The text of a bracketed paste, up to its end sequence."
   []
   (loop [acc []]
     (let [b (read-byte)]
@@ -184,7 +160,6 @@
             (recur acc)))))))
 
 (defn- csi-rest
-  "The rest of a CSI sequence after got (ESC [ ...), up to its final byte."
   [got]
   (loop [acc got]
     (if (or (and (> (count acc) 2) (<= 0x40 (peek acc) 0x7E)) (> (count acc) 32))
@@ -204,8 +179,6 @@
           (cond
             (= s paste-start) (read-paste)
             (contains? prefixes s)
-            ;; A bound sequence waits briefly for a longer one; an unbound
-            ;; prefix (the first key of a chord, or ESC [) waits for the next byte.
             (let [nb (if (contains? bound s) (byte-within ambiguous-ms) (read-byte))]
               (cond
                 (or (nil? nb) (neg? nb)) (if (contains? bound s) [:action (bound s)] [:ignore s])

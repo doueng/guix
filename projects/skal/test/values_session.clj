@@ -1,12 +1,4 @@
 #!/usr/bin/env snabb
-;; *1, *2 and *3 survive a restart of the shell in a kaj pane, and what is
-;; saved is what varv's phone page reads. Real skals in a pty, with a state
-;; folder of their own; the only stand-in is kaj, by the KAJ_PANE it sets.
-;; Each case types generated lines and holds the pane's file, after every
-;; line, against a model of the last three values; then a second skal, in
-;; another pane, gets the file by --restore-values as kaj starts it.
-;; Run from the project root by ./check.sh. PBT_SEED replays a failure;
-;; PBT_TRIALS=40 is the longer soak.
 (ns values-session
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
@@ -25,7 +17,6 @@
   (gen/one-of [gen/small-integer gen/boolean (gen/return nil)
                (gen/elements [:ok :a/b "" "two words" "q\"uote" "å∀" 'sym 1.5])]))
 
-;; A key EDN cannot spell, as (keyword "First Name") from a JSON header.
 (defn gen-row-with [odd-key?]
   (gen/let [size gen/small-integer, v gen-scalar, odd? odd-key?]
     (cond-> {:name "n" :size size :v v} odd? (assoc (keyword "First Name") v))))
@@ -46,7 +37,6 @@
                   [1 (gen/return [:program])]]))
 
 (defn code
-  "Source for value v. Keywords EDN cannot spell are made by a call."
   [v]
   (cond (map? v) (str "(hash-map " (str/join " " (mapcat (fn [[k x]] [(code k) (code x)]) v)) ")")
         (vector? v) (str "[" (str/join " " (map code v)) "]")
@@ -56,7 +46,6 @@
 
 (defn source [[op v]]
   (case op
-    ;; A bare 1 or :ok would be looked up as a program.
     :value (str "(do " (code v) ")")
     :lazy (str "(map identity " (code v) ")")
     :endless "(iterate inc 0)"
@@ -69,7 +58,6 @@
         :else v))
 
 (defn after
-  "The last three values, newest first, once a line has run."
   [slots [op v]]
   (case op
     (:value :lazy) (vec (take 3 (cons (as-saved v) slots)))
@@ -78,14 +66,12 @@
 
 (defn same? [want got]
   (if (= want ::endless)
-    ;; What was printed and no more: at least a screen of it, never the 10000 cap.
     (and (vector? got) (<= 20 (count got) 1000) (= got (vec (range (count got)))))
     (= want got)))
 
 (defn rows [v] (when (and (vector? v) (map? (first v))) v))
 
 (defn table-ok?
-  "The phone's table card: a column per key and a row per row of *1."
   [{:keys [v1 table]}]
   (if-let [rs (rows v1)]
     (and (= (set (:cols table)) (set (map #(if (keyword? %) (name %) %) (mapcat keys rs))))
@@ -100,8 +86,6 @@
 (defn values-file [dir pane] (str dir "/state/kaj/values/" pane ".edn"))
 
 (defn enter!
-  "Pastes line, which the editor takes as it is, runs it and waits for the
-  prompt after it: the marker that follows the echo of a line of its own."
   [s n line]
   (let [done (str "line-" n "-done")]
     (pty/send! s (String. (.getBytes (str "\u001b[200~" line "\u001b[201~\r") "UTF-8") "ISO-8859-1"))
@@ -116,8 +100,6 @@
 (def failed? (atom false))
 
 (defn read-saved
-  "The saved snapshot once ok? holds of it, or what was there after 10 s (1 s
-  when shrinking, where nearly every case waits it out)."
   [s file ok?]
   (let [end (+ (System/currentTimeMillis) (if @failed? 1000 10000))]
     (loop []
@@ -130,7 +112,6 @@
   (every? true? (map same? want ((juxt :v1 :v2 :v3) got))))
 
 (defn check-saved! [s file want at]
-  ;; Before the first value there is nothing to save.
   (let [ok? #(or (= want [nil nil nil]) (and (slots-ok? want %) (table-ok? %)))
         got (read-saved s file ok?)]
     (when-not (ok? got)
@@ -161,8 +142,6 @@
                 out (str dir "/seen.edn")]
             (try
               (pty/wait-for s mark 20.0 0)
-              ;; Saved again in the new pane before anything runs there, so
-              ;; an idle pane keeps its values through a second restart.
               (check-saved! s (values-file dir "8") want :restored)
               (enter! s 0 (str "(spit " (pr-str out) " (pr-str {:v1 *1 :v2 *2 :v3 *3}))"))
               (let [seen (edn/read-string (slurp out))]
@@ -199,9 +178,6 @@
 
 (def trials (or (some-> (System/getenv "PBT_TRIALS") parse-long) 5))
 
-;; Every case has the lines that reach what the promise is about, so no seed
-;; misses one: an endless seq and a lazy table still in *1..*3 at the restart,
-;; a key EDN cannot spell, a line without a value, and a value pushed out.
 (def gen-lines
   (gen/let [first-two (gen/vector (gen/fmap #(vector :value %) gen-value) 2)
             before (gen/vector gen-line 0 2)

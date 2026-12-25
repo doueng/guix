@@ -1,25 +1,14 @@
 (ns skal.history
-  "The lines you ran, oldest first, for Up and Down prefix search
-  (skal.edit), Ctrl+R, autosuggestions and the history built-in.
-
-  Keeps JLine's flat file format (millis:line) for compatibility and fast
-  startup, and when SQLite (statically linked in snabb) is available via
-  babashka.ffi, also maintains a rich SQLite+FTS5 database at <history>.db
-  recording {cmd, cwd, exit, duration_ms, started_at} for structured
-  `history` tables. Ctrl+R searches the flat lines (skal.fuzzy)."
   (:require [babashka.ffi :as ffi]
             [clojure.string :as str]
             [skal.state :as st]))
 
-(def max-lines "Lines kept, as JLine's HISTORY_SIZE was." 10000)
+(def max-lines 10000)
 
 (defn file [] (st/history-file))
 (defn db-file [] (str (file) ".db"))
 
-;; ------------------------------------------------------------ JLine flat file
-
 (defn- unescape
-  "JLine writes a newline as \\n and a backslash as \\\\."
   [^String s]
   (let [sb (StringBuilder.) n (count s)]
     (loop [i 0]
@@ -36,19 +25,15 @@
   (-> s (str/replace "\\" "\\\\") (str/replace "\n" "\\n") (str/replace "\r" "\\r")))
 
 (defn entry
-  "A history file line for line, run at millis."
   [millis line]
   (str millis ":" (escape line)))
 
 (defn parse
-  "The lines of a JLine history file's text: each is millis:line."
   [text]
   (vec (for [l (str/split-lines text)
              :let [[_ line] (re-matches #"(?s)\d+:(.*)" l)]
              :when line]
          (str/trimr (unescape line)))))
-
-;; ------------------------------------------------------------ SQLite + FTS5 (optional via FFI)
 
 (def ^:private SQLITE_OK 0)
 (def ^:private SQLITE_ROW 100)
@@ -83,8 +68,6 @@
       (try ((:close s) (:db cur)) (catch Throwable _ nil)))))
 
 (defn- ensure-db!
-  "Opens (and initializes schema/FTS5 in) <history>.db if SQLite is available.
-  Returns the sqlite3* handle or nil."
   []
   (when-let [s @sqlite-fns]
     (let [path (db-file)
@@ -161,8 +144,6 @@
                   (finally ((:finalize s) stmt)))))))
         (catch Throwable _ nil)))))
 
-;; ------------------------------------------------------------ public API
-
 (defonce ^:private entries (atom nil))
 
 (defn reset-cache! []
@@ -170,14 +151,12 @@
   (reset! entries nil))
 
 (defn lines
-  "Every line in the history, oldest first."
   []
   (or @entries
       (reset! entries (let [f (java.io.File. ^String (file))]
                         (if (.exists f)
                           (let [ls (parse (slurp f))]
                             (if (> (count ls) (+ max-lines (quot max-lines 5)))
-                              ;; Trimmed now and then, not at each line.
                               (let [kept (subvec ls (- (count ls) max-lines))]
                                 (spit f (str (str/join "\n" (map #(entry 0 %) kept)) "\n"))
                                 kept)
@@ -193,7 +172,6 @@
        (not= line prev) (not (#{"prevd" "nextd"} line))))
 
 (defn add!
-  "Records a line that ran, in memory and in the flat history file."
   [line]
   (let [line (str/trimr line)
         hist (lines)]

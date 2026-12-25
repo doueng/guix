@@ -1,9 +1,4 @@
 (ns skal.gens.editor
-  "Generators for the line editor and keys (test.check style: generators live apart
-  from the properties in skal.edit-property-test, which judge them).
-  gen-session yields {:buf :cur :history :steps :ring-size}, a starting line and
-  a run of steps, each [:type text] or [:act action]. gen-chord yields a key chord
-  map for skal.keys."
   (:require [clojure.test.check.generators :as gen]
             [skal.edit :as e]
             [skal.keys :as k]
@@ -23,7 +18,6 @@
   (gen/fmap #(apply str %) (gen/vector text-pieces 1 4)))
 
 (defn- boundaries
-  "Valid grapheme cluster boundaries in s (including 0 and (count s))."
   [^String s]
   (let [n (count s)]
     (loop [i 0 acc [0]]
@@ -53,7 +47,6 @@
     (cond-> {:key key} ctrl (assoc :ctrl true) alt (assoc :alt true) shift (assoc :shift true))))
 
 (def gen-csi-or-garbage
-  "Arbitrary terminal byte strings including valid, boundary, and malformed CSI sequences."
   (gen/one-of
    [(gen/elements ["" "\u001b" "\u001b[" "\u001b[9999999u" "\u001b[99999999999999999999999u"
                    "\u001b[1;0A" "\u001b[1;9A" "\u001b[97;0u" "\u001b[27;0;97~"

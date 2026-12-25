@@ -122,24 +122,18 @@
               {:name "beta" :size 500 :meta {:owner "bob"}}
               {:name "gamma" :size 250 :meta {:owner "carol"}}]
         s0 (explore/init-state data "*1")
-        ;; Move down to row 1 (beta), right to col 1 (:size)
         s1 (-> s0 (explore/step-key "j" 10) (explore/step-key "l" 10))]
     (is (= "(-> *1 (nth 1) :size)" (explore/access-path s1)))
-    ;; Sort desc on :size -> row 0 is beta (orig-idx 1)
     (let [s2 (explore/step-key s1 "s" 10)]
       (is (= "(-> *1 (nth 1) :size)" (explore/access-path s2))))
-    ;; Drill into :meta on row 1 (col 2)
     (let [s3 (-> s0 (explore/step-key "j" 10) (explore/step-key "l" 10) (explore/step-key "l" 10)
                  (explore/step-key :enter 10))
           yanked (:done (explore/step-key s3 "y" 10))]
       (is (= [:yank "(-> *1 (nth 1) :meta :owner)"] yanked))
-      ;; Go back up twice
       (is (= 1 (count (:stack (-> s3 (explore/step-key "u" 10) (explore/step-key :backspace 10)))))))
-    ;; Filter "/"
     (let [s4 (-> s0 (explore/step-key "/" 10) (explore/step-key "g" 10) (explore/step-key "a" 10)
                  (explore/step-key :enter 10))]
       (is (= "(-> *1 (nth 2) :name)" (explore/access-path s4))))
-    ;; Render produces ANSI frame
     (is (str/includes? (explore/render-frame s0 80 20) "alpha"))))
 
 (deftest sqlite-history-and-output-ring
@@ -157,7 +151,6 @@
         (reset! st/env old-env)
         (history/reset-cache!)
         (fs/delete-tree d))))
-  ;; Output ring buffer *1..*10
   (let [u (the-ns 'user)]
     (doseq [s '[*1 *2 *3 *4 *5 *6 *7 *8 *9 *10]] (intern u s nil))
     (doseq [i (range 1 12)] (run/print-value i false))
@@ -201,7 +194,6 @@
           fd (ipc/encode-memfd payload)]
       (is (integer? fd))
       (is (= payload (ipc/read-fd fd))))
-    ;; End-to-end zero-copy IPC across a child snabb process via SKAL_DATA_FD & SKAL_OUT_FD
     (let [snabb (or (System/getenv "SNABB_BIN")
                   (let [bb-path (some-> (fs/which "snabb") str)]
                     (when (and bb-path (find-ns 'snabb.flat)) bb-path)))]
@@ -210,6 +202,5 @@
                        " -e '(let [in (snabb.flat/read-fd (parse-long (System/getenv \"SKAL_DATA_FD\")))] (snabb.flat/write-fd (parse-long (System/getenv \"SKAL_OUT_FD\")) (mapv #(update % :x inc) in)) nil)'"
                        " | sum :x")]
           (is (= 63 (run-val cmd))))
-        ;; Large stdout (>64 KB) from a flat-capable child that ignores SKAL_OUT_FD must not deadlock
         (let [big-cmd (str snabb " -e '(dotimes [i 3000] (println (str \"line-\" i \"-\" (apply str (repeat 30 \"x\")))))' | count")]
           (is (= 3000 (run-val big-cmd))))))))

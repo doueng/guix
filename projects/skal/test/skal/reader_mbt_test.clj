@@ -1,8 +1,4 @@
 (ns skal.reader-mbt-test
-  "Model-based test: traces of verify/quint/reader.qnt (module reader)
-  replayed on the real Enter: skal.edit/enter, then, as JLine's parser does
-  for an accepted line, skal.parse/incomplete? continuing it. Lines that ran
-  and the buffer are compared without the indentation Enter adds."
   (:require [clojure.test :refer [deftest is]]
             [clojure.string :as str]
             [skal.edit :as e]
@@ -16,7 +12,6 @@
 (defn- squash [s] (str/replace s " " ""))
 
 (defn real-enter
-  "{:buf :ran} after Enter on the real code."
   [{:keys [buf ran]}]
   (let [d (e/enter buf (count buf))]
     (cond

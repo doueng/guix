@@ -1,17 +1,11 @@
 (ns skal.posix
-  "The libc calls a shell needs, through babashka.ffi: pipes, posix_spawnp
-  into a process group, waitpid, the terminal's foreground group and
-  signals. Linux constants (same on aarch64 and x86_64)."
   (:require [babashka.ffi :as ffi]))
-
 
 (def SIGINT 2) (def SIGQUIT 3) (def SIGKILL 9) (def SIGPIPE 13) (def SIGTERM 15)
 (def SIGCHLD 17) (def SIGCONT 18) (def SIGSTOP 19) (def SIGTSTP 20) (def SIGTTIN 21) (def SIGTTOU 22)
 (def WNOHANG 1) (def WUNTRACED 2) (def WCONTINUED 8)
 (def O_RDONLY 0) (def O_WRONLY 1) (def O_CREAT 0x40) (def O_TRUNC 0x200) (def O_APPEND 0x400) (def O_CLOEXEC 0x80000)
 
-;; Each C function is looked up on first call: binding them all eagerly
-;; (or through a macro per function) cost 3 to 4 ms of start-up.
 (def ^:private specs
   {:spawnp ["posix_spawnp" [:pointer :pointer :pointer :pointer :pointer :pointer] :int]
    :attr-init ["posix_spawnattr_init" [:pointer] :int]
@@ -66,14 +60,10 @@
 (defn chdir [& args] (apply c :chdir args))
 
 (defn ignore-signal!
-  "Sets signal sig to SIG_IGN in this process. Children get defaults back
-  (spawn! passes SETSIGDEF), so this only shapes the shell."
   [sig]
   (c :signal sig (ffi/segment 1)))
 
-
 (defn dup-above
-  "Duplicates fd to an unused fd >= min-fd using only POSIX dup/close."
   [fd min-fd]
   (loop [low []]
     (let [r (c :dup fd)]
@@ -84,7 +74,6 @@
         :else (recur (conj low r))))))
 
 (defn pipe
-  "Returns [read-fd write-fd], both close-on-exec."
   []
   (with-open [a (ffi/confined-arena)]
     (let [fds (ffi/alloc a 8)]

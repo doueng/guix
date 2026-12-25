@@ -1,18 +1,10 @@
 (ns skal.stream
-  "Printing a lazy seq whose items come slowly, such as a program's lines
-  as in tail -f log | (filter ...). A seq that fills a screen at once is
-  printed as one screen, as before; one that does not within 150 ms is
-  streamed: what came is printed, then each item as it comes, until the seq
-  ends or Ctrl+C. Items are realized on a second thread with back-pressure
-  (queue capacity 1) so waiting for the next one never blocks Ctrl+C and
-  stopping at max-rows never over-realizes thousands of extra items."
   (:require [skal.table :as table])
   (:import [java.util.concurrent LinkedBlockingQueue TimeUnit]))
 
-(def ^:dynamic *wait-ms* "How long a seq may take to fill a screen before it streams." 150)
+(def ^:dynamic *wait-ms* 150)
 
 (defn- producer
-  "Realizes v into q on a second thread, then [:end], or [:error e]."
   [v ^LinkedBlockingQueue q]
   (future (try (doseq [x v] (.put q [:item x]))
                (.put q [:end])
@@ -34,11 +26,9 @@
       (loop [items []]
         (let [m (when (<= (count items) max-rows) (next! q (- deadline (System/currentTimeMillis))))]
           (cond
-            ;; Ended, or a screen full and one more: one screen, as render does.
             (or (= :end (first m)) (> (count items) max-rows))
             (do (some-> (table/render items opts) print-text) :screen)
             (= :item (first m)) (recur (conj items (second m)))
-            ;; Slow: stream.
             :else
             (let [maps? (and (seq items) (every? map? items))
                   fmt (atom (when maps? (table/row-format items (assoc opts :index true))))

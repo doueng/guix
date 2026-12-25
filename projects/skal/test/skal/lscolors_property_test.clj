@@ -1,12 +1,4 @@
 (ns skal.lscolors-property-test
-  "skal's ls, drawn with colour, against GNU ls: a random directory of
-  files, executables, directories and links to files and directories,
-  named from a small pool of suffixes that overlap (.gz, .tar.gz) or
-  differ only in case, under a random LS_COLORS in skal's environment
-  (unset, GNU's default, or random kinds and suffixes). Each name's cell
-  is drawn in the code `ls --color=always` prints that name in, both as a
-  whole table (render) and streamed row by row (row-format), and taking
-  the colour out leaves the table drawn without colour, column for column."
   (:require [clojure.test :refer [deftest]]
             [clojure.string :as str]
             [clojure.test.check.generators :as gen]
@@ -60,8 +52,6 @@
 (def ^:private sgr #"\u001b\[[0-9;]*m")
 
 (defn- name-codes
-  "name -> the code its cell is drawn in, from lines of a coloured table
-  whose rows are rows (in order, after the header and rule)."
   [lines rows]
   (into {} (map (fn [line r]
                   (let [nm (:name r)

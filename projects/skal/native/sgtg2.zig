@@ -1,9 +1,3 @@
-//! Native SGTG v2 GPU surface publisher & structured value bridge for Skal.
-//!
-//! Activates when `KAJ_NATIVE_FD` or `SGTG2_SOCKET` is set (unless `SKAL_VT=1`).
-//! Writes native `TableDesc` + clipped column `TextSpan`s + prompt/overlay spans
-//! directly into a triple-buffered sealed `memfd` slab, and publishes bounded
-//! (<= 4 MiB) `*1..*3` structured value EDN snapshots to `kaj` via `native_value_put`.
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
@@ -24,7 +18,6 @@ pub const Client = struct {
     writer: proto.SlabWriter = undefined,
     surface_id: u64 = 0,
     req_seq: u64 = 1,
-    /// Detached for a foreground child (handOff); takeBack rebinds.
     handed_off: bool = false,
 
     pub fn probe(self: *Client) bool {
@@ -289,7 +282,6 @@ test "skal SGTG v2 writeFrame writes TableDesc and clipped column TextSpans" {
     try std.testing.expectEqual(@as(u32, 1), slot.meta.table_count);
     try std.testing.expectEqualStrings("name", proto.spanText(slot, &slot.meta, &slot.spans[0]).?);
     try std.testing.expectEqualStrings("size", proto.spanText(slot, &slot.meta, &slot.spans[1]).?);
-    // Click on header col 1 -> sort trigger
     const hit = slot.tables[0].hitTest(300, 50).?;
     try std.testing.expect(hit.in_header);
     try std.testing.expectEqual(@as(u16, 1), hit.col);
@@ -317,13 +309,11 @@ test "handOff detaches skal's surface over KAJ_NATIVE_FD and takeBack rebinds th
     try std.testing.expect(c.handOff());
     try std.testing.expect(!c.active);
     try expectOp(sv[0], .detach_surface, 0);
-    // A second handOff while the child runs sends nothing.
     try std.testing.expect(!c.handOff());
 
     try std.testing.expect(c.takeBack(sv[1]));
     try std.testing.expect(c.active);
     try expectOp(sv[0], .native_bind, 3);
-    // The slab survived the hand-off: skal can still publish frames.
     try std.testing.expect(c.publishSpansAndTables(0, 0, 0, &.{}, &.{}));
 }
 
@@ -338,7 +328,6 @@ test "putValueSnapshot reaches kaj from a shell that never bound a surface" {
     try std.testing.expect(c.putValueSnapshot(sv[1], edn));
     try std.testing.expect(!c.probed and !c.active);
 
-    // The first message is the value: no native_bind came before it.
     var fds: [proto.MAX_CTRL_FDS]i32 = @splat(-1);
     var buf: [64]u8 = undefined;
     const res = try proto.recvMsgWithFds(sv[0], &buf, &fds);

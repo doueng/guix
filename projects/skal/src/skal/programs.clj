@@ -1,24 +1,10 @@
 (ns skal.programs
-  "The programs on PATH, by name, remembered between lookups (T383).
-  Typing looks a command up on every key (highlighting) and Tab lists them
-  all; both read one cache instead of the disk. The cache holds while PATH
-  is the same and each of its folders has the same real path (a Guix
-  profile switch moves bin to a new store folder) and mtime (a file added
-  to or removed from ~/.local/bin). Typing checks that at most every
-  *recheck-ms*; running a command looks it up afresh, so a
-  program that just appeared runs at once. hash lists what is remembered,
-  hash -r forgets it all."
   (:require [clojure.string :as str]
             [skal.state :as st])
   (:import [java.io File]))
 
-(def ^:dynamic *recheck-ms*
-  "How stale the cache may be while typing. Checking costs a realpath and a
-  stat per PATH folder (about 50 us on 8), more than one uncached lookup."
-  500)
+(def ^:dynamic *recheck-ms* 500)
 
-;; {:path PATH :stamp [[real-dir mtime] | nil ...] :at nanoTime of the check
-;;  :hits {name path-or-nil} :names sorted-set or nil}
 (defonce ^:private cache (atom nil))
 
 (defn- dirs [path] (remove str/blank? (str/split path #":")))
@@ -31,21 +17,16 @@
 (defn- program? [^File f] (and (.canExecute f) (not (.isDirectory f))))
 
 (defn scan
-  "The first program named n on path, read from the disk: what lookup must
-  agree with."
   [path n]
   (some (fn [^String d] (let [f (File. d ^String n)] (when (program? f) (str f)))) (dirs path)))
 
 (defn scan-names
-  "The names of the programs on path, read from the disk."
   [path]
   (into (sorted-set)
         (mapcat (fn [^String d] (for [^File f (.listFiles (File. d)) :when (program? f)] (.getName f))))
         (dirs path)))
 
 (defn- current
-  "The cache for PATH now, checked against the disk if it is older than
-  *recheck-ms* and emptied if a folder changed."
   []
   (let [path (get @st/env "PATH" "")
         now (System/nanoTime)
@@ -58,7 +39,6 @@
                                {:path path :stamp s :at now :hits {}})))))))
 
 (defn- remember!
-  "Adds k v to the cache c was read from, unless it has since been replaced."
   [c k v]
   (swap! cache (fn [x] (if (and (= (:path x) (:path c)) (= (:stamp x) (:stamp c))) (assoc-in x k v) x)))
   v)
@@ -76,7 +56,6 @@
        (remember! c [:hits n] (scan (:path c) n))))))
 
 (defn names
-  "The names of the programs on PATH, for completion."
   []
   (let [c (current)]
     (or (:names c) (remember! c [:names] (scan-names (:path c))))))

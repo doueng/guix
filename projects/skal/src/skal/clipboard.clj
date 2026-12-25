@@ -1,10 +1,4 @@
 (ns skal.clipboard
-  "pbcopy and pbpaste, as on macOS: the system clipboard from the shell.
-  Two ways to reach it. A Wayland display (WAYLAND_DISPLAY) with wl-copy and
-  wl-paste (wl-clipboard) is the desktop's clipboard. A terminal takes a copy
-  by OSC 52 and puts it on the clipboard of the machine it runs on, which is
-  the only way to reach yours over SSH or from a Rex pane on another device;
-  some answer an OSC 52 read, most refuse or ask first."
   (:require [babashka.process :as p]
             [clojure.edn :as edn]
             [clojure.string :as str]
@@ -17,46 +11,32 @@
            [java.nio.charset StandardCharsets]
            [java.util Base64]))
 
-;; ------------------------------------------------------------ where the clipboard is
-
 (defn- program
-  "The file of program name on the shell's PATH, or nil."
   [name]
   (some (fn [d] (let [f (File. ^String d ^String name)] (when (and (.canExecute f) (not (.isDirectory f))) (str f))))
         (str/split (get @st/env "PATH" "") #":")))
 
 (defn- wayland
-  "{:copy path :paste path} of wl-clipboard when there is a Wayland display,
-  else nil."
   []
   (when-not (str/blank? (get @st/env "WAYLAND_DISPLAY"))
     {:copy (program "wl-copy") :paste (program "wl-paste")}))
 
 (defn- far-terminal?
-  "Whether the terminal may be on another machine than the display: an SSH
-  session, or a pane of a multiplexer that a remote client can attach to
-  (Rex, tmux, screen)."
   []
   (let [e @st/env]
     (boolean (or (some #(not (str/blank? (get e %))) ["SSH_CONNECTION" "SSH_TTY" "TMUX" "STY"])
                  (= "rex" (get e "TERM_PROGRAM"))))))
 
 (defn- tty-write!
-  "Writes s to the controlling terminal; false when there is none."
   [^String s]
   (try (with-open [o (FileOutputStream. "/dev/tty")]
          (.write o (.getBytes s StandardCharsets/UTF_8)) (.flush o))
        true
        (catch Exception _ false)))
 
-(def ^:private reply-ms
-  "How long pbpaste waits for a terminal to answer an OSC 52 read."
-  2000)
+(def ^:private reply-ms 2000)
 
 (defn- tty-query!
-  "Writes query to the terminal on fd 0 and reads its reply, up to BEL or
-  ST (ESC \\), raw meanwhile; nil when nothing comes within reply-ms or
-  the shell has no terminal."
   [^String query]
   (when @st/tty
     (term/raw!)
@@ -81,12 +61,7 @@
 
 (defn- b64 ^String [^String s] (.encodeToString (Base64/getEncoder) (.getBytes s StandardCharsets/UTF_8)))
 
-;; ------------------------------------------------------------ arguments
-
 (defn- split-args
-  "[options input]: pbcopy and pbpaste are :skal/input commands, so the
-  pipeline passes the input last, nil when nothing is piped in, and every
-  word before it is from the command line."
   [args]
   [(set (butlast args)) (last args)])
 
@@ -96,13 +71,9 @@
   (when-let [bad (first (remove known opts))]
     (throw (ex-info (str cmd ": unknown option " bad "; it takes " (str/join " " (sort known))) {:exit 2}))))
 
-;; ------------------------------------------------------------ pbcopy
-
 (defn- lines? [x] (and (sequential? x) (every? string? x)))
 
 (defn- readable
-  "v with times as #inst (java.util.Date) and other objects that print as
-  #object as their string, so the EDN it prints reads back."
   [v]
   (walk/postwalk (fn [x] (cond (instance? java.time.Instant x) (java.util.Date. (.toEpochMilli ^java.time.Instant x))
                                (instance? java.time.OffsetDateTime x) (java.util.Date. (.toEpochMilli (.toInstant ^java.time.OffsetDateTime x)))
@@ -161,8 +132,6 @@
           :else (fail! "pbcopy" "no clipboard: no Wayland display and no terminal"))
     nil))
 
-;; ------------------------------------------------------------ pbpaste
-
 (defn- wl-paste [path primary?]
   (let [run (fn [& more] @(apply p/process {:out :string :err :string :env @st/env}
                                            (into (cond-> [path] primary? (conj "--primary")) more)))
@@ -189,7 +158,6 @@
   {"--json" :json "--jsonl" :jsonl "--edn" :edn "--csv" :csv "--tsv" :tsv "--toml" :toml "--lines" :lines})
 
 (defn- guess
-  "Text read as JSON, else as EDN; throws when it is neither."
   [text]
   (first (or (try [(value/from :json text)] (catch Exception _ nil))
              (try (let [r (java.io.PushbackReader. (java.io.StringReader. text))

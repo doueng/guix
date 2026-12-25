@@ -1,9 +1,4 @@
 (ns skal.history-search-test
-  "Ctrl+R key by key through skal.editor/handle: it searches the history
-  fzf's way for what the line holds, newest first and each line once; the
-  chosen line shows in the buffer; Enter takes it to edit, not to run;
-  Escape, Ctrl+C and Ctrl+G give the line back; lines of several lines
-  come whole."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [skal.edit :as e]
@@ -11,7 +6,6 @@
             [skal.screen :as screen]))
 
 (def hist
-  "Oldest first."
   ["git status" "ls src" "(defn sq [x]\n  (* x x))" "git stash pop" "git status" "echo hi"])
 
 (def ctx
@@ -23,8 +17,6 @@
    :width 80 :height 24})
 
 (defn- keys->es
-  "The state after typing line then ks: a string is typed, a keyword a
-  bound action, a vector a raw key."
   [line ks]
   (reduce (fn [es k] (editor/handle es (cond (string? k) [:text k] (keyword? k) [:action k] :else k) ctx))
           (editor/fresh (e/state line))

@@ -3,15 +3,20 @@
             [clojure.string :as str]
             [skal.stream :as stream]))
 
-(defn- slow [n ms]
-  ;; Not chunked, as a program's lines are not.
-  (letfn [(step [i] (lazy-seq (when (< i n) (Thread/sleep ms) (cons (str "line-" i) (step (inc i))))))]
+(defn- gated-seq [n gate]
+  (letfn [(step [i]
+            (lazy-seq
+             (when (< i n)
+               (when (= i 1) @gate)
+               (cons (str "line-" i) (step (inc i))))))]
     (step 0)))
 
 (deftest slow-seqs-stream
   (let [out (atom [])
-        r (binding [stream/*wait-ms* 50]
-            (stream/print-seq! (slow 4 40) {:max-rows 20} #(swap! out conj %)))]
+        gate (promise)
+        r (binding [stream/*wait-ms* 15]
+            (stream/print-seq! (gated-seq 4 gate) {:max-rows 20}
+                               #(do (swap! out conj %) (deliver gate true))))]
     (is (= :streamed r))
     (is (= ["line-0" "line-1" "line-2" "line-3"] (mapcat str/split-lines @out)))
     (is (< 1 (count @out)) "printed in more than one piece")))
@@ -24,9 +29,11 @@
 
 (deftest streamed-maps-keep-one-header
   (let [out (atom [])
-        rows (map (fn [s] {:n (count s) :line s}) (slow 3 40))]
-    (binding [stream/*wait-ms* 30]
-      (stream/print-seq! rows {:max-rows 20} #(swap! out conj %)))
+        gate (promise)
+        rows (map (fn [s] {:n (count s) :line s}) (gated-seq 3 gate))]
+    (binding [stream/*wait-ms* 15]
+      (stream/print-seq! rows {:max-rows 20}
+                         #(do (swap! out conj %) (deliver gate true))))
     (let [lines (mapcat str/split-lines @out)]
       (is (= 1 (count (filter #(re-find #"line\s*$|n\s+line" %) (take 2 lines)))))
       (is (= 5 (count lines)) (pr-str lines)))))

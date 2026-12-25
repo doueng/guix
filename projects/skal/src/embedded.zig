@@ -1,4 +1,3 @@
-//! Embedded skal Clojure sources and keymap resource for the static binary.
 pub const keymap_edn = @embedFile("skal/keymap.edn");
 pub const width_table = @embedFile("skal/width_table.clj");
 

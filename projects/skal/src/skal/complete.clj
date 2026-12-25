@@ -1,28 +1,21 @@
 (ns skal.complete
-  "Tab completion. It offers commands in
-  command position, keywords of the last value after :, Clojure symbols
-  inside forms, and paths everywhere else."
   (:require [clojure.string :as str]
             [skal.exec :as exec]
             [skal.parse :as parse]
             [skal.programs :as programs]
             [skal.state :as st]))
 
-;; ------------------------------------------------------------ candidates
-
 (defn command-names []
   (concat (keys @st/commands) exec/shell-builtins (keys @st/aliases)
           (map str @(requiring-resolve 'skal.std/names)) (programs/names)))
 
 (defn- in-form?
-  "True when position i of line is inside a Clojure form."
   [^String line i]
   (or (= :clj (parse/classify line))
       (let [s (subs line 0 (min i (count line)))]
         (not (parse/clj-balanced? (str/replace s #"^[^(\[{]*" ""))))))
 
 (defn- command-position?
-  "True when word, which ends at i, starts a pipeline stage."
   [^String line i word]
   (let [before (subs line 0 (max 0 (- (min i (count line)) (count word))))]
     (or (str/blank? before) (re-find #"(\||&&|\|\||;)\s*$" before))))
@@ -36,11 +29,7 @@
                    :else [])]
     (distinct (mapcat keys maps))))
 
-;; ------------------------------------------------------------ keys of the value flowing in
-
 (def command-keys
-  "The keys of the maps each data command returns, so Tab after : knows
-  them before anything runs."
   {"ls" [:name :type :size :modified :mode :target :user :group]
    "find" [:path :name :type :size :modified :mode :target]
    "find-files" [:path :name :type :size :modified :mode :target]
@@ -63,7 +52,6 @@
    "help" [:name :kind :doc]})
 
 (def parse-keys
-  "Keys of what parse KIND returns, when they are fixed."
   {"df" [:filesystem :size :used :avail :use% :mount]
    "ls-l" [:name :type :mode :links :user :group :size :date :target]
    "git-status" [:path :staged :worktree :from]
@@ -74,7 +62,6 @@
    "env" [:name :value]})
 
 (def ^:private row-preserving
-  "Clojure stages that pass rows through with the same keys."
   #{"filter" "remove" "sort-by" "sort" "take" "drop" "take-while" "drop-while" "take-last"
     "drop-last" "reverse" "distinct" "dedupe" "shuffle" "first" "last" "second" "rand-nth"
     "where" "?" "sort-desc" "uniq" "uniq-by" "top" "find-text" "compact" "default"
@@ -83,8 +70,6 @@
 (defonce ^:private file-schema-cache (atom {}))
 
 (defn- peek-file-keys
-  "Peeks the first 4 KB of a .csv/.tsv/.json/.jsonl file to infer its schema
-  keys for Tab completion and live schema hints, cached by [path mtime]."
   [raw-path]
   (when (string? raw-path)
     (let [clean (str/replace raw-path #"^['\"]|['\"]$" "")
@@ -119,7 +104,6 @@
               res)))))))
 
 (defn- cmd-schema-meta
-  "Reads :skal/schema metadata from a user-defined defcmd if present."
   [name]
   (when-let [c (get @st/commands name)]
     (or (:skal/schema (meta c))
@@ -129,8 +113,6 @@
   (vec (keep #(when (re-matches #":[\w.*+!?<>=-]+" %) (keyword (subs % 1))) ws)))
 
 (defn- propagate-stage
-  "Algebraic schema transfer function: given the schema flowing into a stage
-  (a vector of keywords or nil), returns the schema flowing out of that stage."
   [in-schema ^String text]
   (let [t (str/trim text)
         [_ form-head] (re-find #"^#?\(\s*([^\s()\[\]{}]+)" t)
@@ -163,7 +145,6 @@
         (get command-keys head) (get command-keys head)
         (cmd-schema-meta head) (cmd-schema-meta head)
         (and (nil? form-head) w1 (str/starts-with? w1 ":"))
-        ;; :name :size keeps those columns; one keyword takes a column's values.
         (let [ks (extract-kws ws)] (when (and w2 (= (count ks) (count ws))) ks))
         :else nil))))
 
@@ -201,10 +182,7 @@
               stages (mapv (fn [[a b]] (subs line (inc a) b)) bounds)]
           (reduce propagate-stage nil (butlast stages)))))))
 
-;; ------------------------------------------------------------ arguments
-
 (defn- arg-candidates
-  "Completions for an argument of a command that knows its values, or nil."
   [^String line cursor word]
   (let [before (subs line 0 (min cursor (count line)))
         stage (str/triml (subs before (inc (or (last (top-level-pipes line cursor)) -1))))
@@ -227,7 +205,6 @@
             ["def" "if" "do" "let" "fn" "loop" "recur" "quote" "try" "catch" "finally" "throw"])))
 
 (defn- first-line
-  "The first sentence or line of a doc, for the pager's description."
   [s]
   (some-> s str/trim not-empty str/split-lines first str/trim (str/replace #"(?<=\.)\s.*" "")))
 
@@ -235,8 +212,6 @@
   (some-> (try (ns-resolve (the-ns 'user) (symbol s)) (catch Exception _ nil)) meta :doc first-line))
 
 (defn- command-docs
-  "{name one line of doc} for skal's commands, functions and aliases, as
-  help commands gives them; a shell builtin's usage is dropped."
   []
   (into {} (for [{:keys [name doc]} ((requiring-resolve 'skal.help/commands)) :when doc]
              [name (first-line (str/replace doc (re-pattern (str "^" (java.util.regex.Pattern/quote name) "\\b[^:]*: ")) ""))])))

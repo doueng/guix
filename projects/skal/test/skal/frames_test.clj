@@ -1,11 +1,4 @@
 (ns skal.frames-test
-  "Every redraw reaches the terminal as one write inside synchronized output
-  (DEC mode 2026), drawn over the old frame in place: no erase (ESC[J,
-  ESC[2J) before text that follows it, so a terminal that shows the screen
-  between two writes never shows the input blank. The editor's loop runs on
-  scripted keys with skal.term's output recorded: the instant prompt's
-  handoff, typing, the completion pager, Ctrl+R, a vi mode switch, Ctrl+L
-  and Enter; and Alt+E's explorer, key by key."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [skal.complete :as c]
@@ -13,15 +6,12 @@
             [skal.editor :as editor]
             [skal.explore :as explore]
             [skal.prompt :as prompt]
-            [skal.term :as term]
             [skal.vi :as vi]))
 
 (def ^:private sync-on "\u001b[?2026h")
 (def ^:private sync-off "\u001b[?2026l")
 
 (defn- visible
-  "s without its escape sequences, carriage returns and newlines: what of it
-  draws characters."
   [s]
   (-> s
       (str/replace #"\u001b\[[0-?]*[ -/]*[@-~]" "")
@@ -29,9 +19,6 @@
       (str/replace #"[\r\n]" "")))
 
 (defn- frame-problems
-  "What is wrong with the writes one step made, or nil: one write, wrapped in
-  2026, with no ESC[2J and no ESC[J before text drawn after it. clear? allows
-  the ESC[H ESC[2J that Ctrl+L asks for, first in its frame."
   [writes & [clear?]]
   (let [[w :as ws] writes]
     (cond
@@ -67,23 +54,20 @@
    :early early})
 
 (defn- run-editor
-  "Runs read-line! on keys, returning its line and the writes each step
-  made: the first before any key, then one entry per key."
   [keys & [early]]
-  (let [steps (atom [[]]) ks (atom keys)]
-    (with-redefs [term/emit! (fn [s] (swap! steps #(conj (pop %) (conj (peek %) s))))
-                  term/size (constantly [80 24])
-                  term/input-waiting? (constantly false)
-                  term/read-key (fn [_] (let [k (first @ks)] (swap! ks rest) (swap! steps conj []) (or k [:eof])))]
-      (let [line (editor/read-line! "λ\u00a0~/x\n\u00a0  " (ctx early))]
-        {:line line :steps @steps}))))
+  (let [steps (atom [[]])
+        ks (atom keys)
+        io {:emit! (fn [s] (swap! steps #(conj (pop %) (conj (peek %) s))))
+            :size (constantly [80 24])
+            :input-waiting? (constantly false)
+            :read-key (fn [_] (let [k (first @ks)] (swap! ks rest) (swap! steps conj []) (or k [:eof])))}
+        line (editor/read-line! "λ\u00a0~/x\n\u00a0  " (merge (ctx early) io))]
+    {:line line :steps @steps}))
 
 (defn- text [s] [:text s])
 (defn- act [a] [:action a])
 
 (def ^:private session
-  "A line typed, completed through the pager, searched with Ctrl+R, edited
-  in vi's normal mode, the screen cleared, and run."
   [["type" (text "echo b")]
    ["Tab: shares nothing more" (act :complete)]
    ["Tab: opens the pager" (act :complete)]
@@ -116,12 +100,12 @@
 
 (deftest explore-frames-are-atomic
   (let [writes (atom []) ks (atom [:down :down :right :up :q])]
-    (with-redefs-fn {#'term/emit! (fn [s] (swap! writes conj s))
-                     #'term/raw! (fn [])
-                     #'term/restore! (fn [])
-                     #'term/size (constantly [80 24])
-                     #'explore/decode-key (fn [_] (let [k (first @ks)] (swap! ks rest) (if (= k :q) "q" k)))}
-      #(explore/explore [{:a 1 :b 2} {:a 3 :b 4} {:a 5 :b 6}]))
+    (explore/explore [{:a 1 :b 2} {:a 3 :b 4} {:a 5 :b 6}]
+                     {:emit! (fn [s] (swap! writes conj s))
+                      :raw! (fn [])
+                      :restore! (fn [])
+                      :size (constantly [80 24])
+                      :read-key (fn [] (let [k (first @ks)] (swap! ks rest) (if (= k :q) "q" k)))})
     (let [frames (->> @writes (drop 1) butlast)]
       (is (= 5 (count frames)) "one write a key")
       (doseq [f frames] (is (nil? (frame-problems [f])))))))

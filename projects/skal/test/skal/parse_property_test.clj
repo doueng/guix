@@ -1,6 +1,4 @@
 (ns skal.parse-property-test
-  "Properties of skal.parse, skal.value, and skal.table (generators in
-  skal.gens.cmdline, shared harness in skal.pbt)."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest]]
             [clojure.test.check.generators :as gen]
@@ -22,9 +20,6 @@
     :glob (= {:glob s} parsed-part)))
 
 (defn- collapse-double-parts
-  "Our generator's :plain/:single/:double/:escaped/:glob/:var render into shell
-  words. Adjacent unquoted :plain and :glob merge into a single :glob run in
-  shell lexing; quoted/escaped parts must NEVER turn into :glob or :var."
   [gen-word parsed-word]
   (let [gen-tokens (reduce (fn [acc [k s]]
                              (let [prev (peek acc)]
@@ -41,7 +36,6 @@
                                           (and prev (= :plain (first prev)))
                                           (assoc acc (dec (count acc)) [:plain (str (second prev) s)])
                                           :else (conj acc [:plain s]))
-                                 ;; :single, :double, :escaped -> quoted text
                                  (if (and prev (= :q (first prev)))
                                    (assoc acc (dec (count acc)) [:q (str (second prev) s)])
                                    (conj acc [:q s])))))

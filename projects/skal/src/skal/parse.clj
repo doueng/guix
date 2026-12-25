@@ -1,16 +1,4 @@
-(ns skal.parse
-  "Pure parsing of what the user types. classify picks Clojure or a
-  command line by the first character; parse turns a command line into
-  data (see shape below); incomplete? says whether Enter should continue
-  the line instead of running it.
-
-  AST shape:
-    {:op :list :items [{:pipeline P :then :and|:or|:seq|:bg|nil} ...]}
-    P     = {:stages [S ...]}
-    S     = {:op :cmd :words [W ...] :redirs [R ...] :assigns [[name W] ...]}
-          | {:op :clj :form F :src s}        a parenthesised stage, threaded last
-    W     = [part ...], part = {:lit s} | {:q s} | {:var n} | {:glob s} | {:tilde true} | {:clj F :src s}
-    R     = {:fd 0|1|2 :op :<|:>|:>>|:dup :target W-or-fd}")
+(ns skal.parse)
 
 (def clj-starts #{\( \[ \{ \# \: \' \` \@ \\})
 
@@ -30,11 +18,8 @@
                     (scan-form t 0))
                 rest (when e (clojure.string/triml (subs t e)))]
             (if (and rest (re-find #"^(\||&>|&&|[0-2]?>|<|&\s*$)" rest)) :shell :clj))
-          ;; *1..*10 and *e alone: the REPL's output ring buffer and last error.
           (re-matches #"\*(?:10|[1-9]|e)" t) :clj
           :else :shell)))
-
-;; ---------------------------------------------------------------- scanning
 
 (defn scan-form
   "Index just past the Clojure form that starts at i in s (s[i] is an opening
@@ -62,9 +47,6 @@
 (def ^:private closer-of {\( \) \[ \] \{ \}})
 
 (defn- clj-balance-state
-  "Returns :balanced when every delimiter and string in Clojure source s is
-  closed and matched, :open when an opener or string is still open, or :broken
-  when a stray or mismatched closer appears."
   [^String s]
   (let [n (count s)]
     (loop [j 0 stack ()]
@@ -88,16 +70,12 @@
             (recur (inc j) stack)))))))
 
 (defn clj-balanced?
-  "True when every delimiter and string in Clojure source s is closed and matched."
   [^String s]
   (= :balanced (clj-balance-state s)))
 
 (defn- var-char? [c] (or (Character/isLetterOrDigit (char c)) (= c \_)))
 
 (defn- rewrite-unit-literals
-  "Rewrites bare byte/duration unit literals (e.g. 10kb, 1.5mib, 5m, 2h) inside
-  Clojure forms outside strings and comments into (skal.std/unit-literal \"...\")
-  so read-string accepts (> :size 10kb) without mangling quoted strings or BigDecimals."
   [^String src]
   (let [n (count src)
         sb (StringBuilder.)]
@@ -126,7 +104,6 @@
                                  (or (Character/isLetterOrDigit d) (= d \.))))
                         (recur (inc k)) k))
                   tok (subs src i e)]
-              ;; Exclude bare uppercase M (Clojure BigDecimal literal, e.g. 10M).
               (if (and (not (re-matches #"\d+(?:\.\d+)?M" tok))
                        (re-matches #"(?i)\d+(?:\.\d+)?(b|kb|mb|gb|tb|kib|mib|gib|tib|ms|s|m|h|d|w)" tok))
                 (do (.append sb "(skal.std/unit-literal \"") (.append sb tok) (.append sb "\")") (recur e false))
@@ -242,8 +219,6 @@
                     [w ws] (add (if (re-find #"[*?\[]" txt) {:glob txt} {:lit txt}))]
                 (recur e toks w ws)))))))))
 
-;; ---------------------------------------------------------------- parsing
-
 (def ^:private assign-re #"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 
 (defn- stage [toks]
@@ -254,9 +229,6 @@
       (loop [ts toks words [] redirs [] assigns []]
         (if-let [t (first ts)]
           (cond
-            ;; Context-sensitive comparison operators inside `where :key > val` / `>=` / `<` / `<=`:
-            ;; when the stage starts with `where` and we have [where <key>], treat > and <
-            ;; (plus adjacent `=` for >= and <=) as operator words rather than redirections.
             (and (#{:< :>} (:op t))
                  (= 2 (count words))
                  (empty? redirs)
@@ -299,7 +271,6 @@
               {:op :cmd :words words :redirs redirs :assigns assigns})))))))
 
 (defn parse
-  "Parses a command line into the AST described in the ns doc."
   [line]
   (let [toks (tokenize line)
         conn #{:and :or :seq :bg}]

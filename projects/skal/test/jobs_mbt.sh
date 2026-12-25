@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# The job-control model-based test (test/jobs_mbt.clj) on a terminal of its
-# own: bench/pty.clj gives it one. Fails on any divergence from
-# verify/quint/jobs.qnt.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
 out=$(mktemp)

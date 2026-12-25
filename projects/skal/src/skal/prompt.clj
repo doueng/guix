@@ -1,7 +1,4 @@
 (ns skal.prompt
-  "The prompt, and the instant prompt: main prints the default prompt as
-  soon as bb has started, before the editor loads, and the editor
-  erases and redraws it when it is ready."
   (:require [clojure.string :as str]
             [skal.state :as st]
             [skal.width :as width]))
@@ -12,42 +9,31 @@
       (if (.exists (java.io.File. f ".git")) (str f) (recur (.getParentFile f))))))
 
 (defn prompt-cwd
-  "The folder as fish's set_prompt_cwd shows it: repo name plus path inside
-  a git work tree, else the path with ~ for home."
-  []
-  (let [cwd @st/cwd]
-    (if-let [root (git-root cwd)]
-      (str/lower-case (str (.getName (java.io.File. ^String root)) (subs cwd (count root))))
-      (let [h (str/replace (or (st/home) "") #"/+$" "")]
-        (cond (empty? h) cwd
-              (= cwd h) "~"
-              (str/starts-with? cwd (str h "/")) (str "~" (subs cwd (count h)))
-              :else cwd)))))
+  ([] (let [cwd @st/cwd] (prompt-cwd cwd (st/home) (git-root cwd))))
+  ([cwd home root]
+   (if root
+     (str/lower-case (str (.getName (java.io.File. ^String root)) (subs cwd (count root))))
+     (let [h (str/replace (or home "") #"/+$" "")]
+       (cond (empty? h) cwd
+             (= cwd h) "~"
+             (str/starts-with? cwd (str h "/")) (str "~" (subs cwd (count h)))
+             :else cwd)))))
 
 (defn default-prompt
-  "Your fish-style prompt: the prompt symbol (λ by default;
-  set-prompt-symbol! sets it), a no-break-space cell marker, the folder in
-  bold bright magenta, and a second line with the marker and two blanks
-  before the input. No exit code: $? has it."
   []
   (str @st/prompt-symbol "\u00a0\u001b[1;95m" (prompt-cwd) "\u001b[0m" "\n\u00a0  "))
 
 (defn prompt-str []
   (or (when-let [f @st/prompt-fn] (try (f) (catch Throwable _ nil))) (default-prompt)))
 
-(defonce ^{:doc "The text the instant prompt printed, until the editor erases it."}
-  early (atom nil))
+(defonce early (atom nil))
 
 (defn print-early!
-  "Prints the default prompt and hides the cursor (insert mode), so
-  the user sees a prompt while the editor loads. Keys typed meanwhile wait
-  in the terminal's input queue for the editor."
   []
   (let [p (default-prompt)]
     (reset! early p)
     (print (str "\u001b[?25l" p))
     (flush)))
-
 
 (defn erase-code
   "The escape codes that move from the end of printed prompt p back to its
@@ -60,8 +46,7 @@
         up (dec rows)]
     (str "\r" (when (pos? up) (str "\u001b[" up "A")))))
 
-(defonce ^{:doc "Puts back the terminal modes main found (echo on); set by main."}
-  restore-tty (atom nil))
+(defonce restore-tty (atom nil))
 
 (defn restore-tty! [] (when-let [f @restore-tty] (f)))
 

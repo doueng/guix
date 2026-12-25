@@ -1,8 +1,4 @@
 (ns skal.aliases-test
-  "Every alias and command config/init.clj defines returns data, as skal's
-  own commands do: l and lla are ls's file maps, wa is which's, tree is
-  find's. A new alias in the config fails alias-coverage until it has a
-  check here."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [babashka.fs :as fs]
             [skal.exec :as ex]
@@ -10,16 +6,11 @@
             [skal.state :as st]))
 
 (def ^:private config
-  ;; From this file, not the working directory, which other tests move.
   (str (fs/path (fs/parent (fs/parent (fs/parent (fs/absolutize *file*)))) "config" "init.clj")))
 
-(def ^:private defined
-  "The aliases and defcmds loading the config added; other tests add their own."
-  (atom #{}))
+(def ^:private defined (atom #{}))
 
 (defn- with-config
-  "The user namespace as skal sets it up, the config loaded, a folder of
-  files to list; aliases, commands, env and cwd as they were afterwards."
   [f]
   (let [saved [@st/aliases @st/commands @st/env @st/cwd]
         dir (str (fs/create-temp-dir {:prefix "skal-alias-"}))]
@@ -47,13 +38,11 @@
 (use-fixtures :once with-config)
 
 (defn- run
-  "Runs line; returns [exit [values...]] with lazy values realized."
   [line]
   (let [out (atom [])]
     [(ex/run-line (p/parse line) {:mode :capture-values :emit #(swap! out conj (if (seq? %) (doall %) %)) :src line}) @out]))
 
 (defn- rows
-  "The one value line returns, which must be a non-empty seq of maps."
   [line]
   (let [[exit vs] (run line)
         v (first vs)]
@@ -63,7 +52,6 @@
     v))
 
 (def ^:private checked
-  "Each alias and defcmd of the config, and how its data is checked below."
   #{"l" "ll" "la" "lla" "sl" "wa" "tree" "week" "exe" "dc" "cdd" "vi" "iv" "vim" "gg" "battery"})
 
 (deftest alias-coverage
@@ -119,7 +107,6 @@
     (reset! st/cwd home)))
 
 (deftest editor-aliases
-  ;; nvim takes the terminal; there is no output to turn into data.
   (doseq [a ["vi" "iv" "vim"]]
     (is (= "nvim" (get @st/aliases a)))))
 

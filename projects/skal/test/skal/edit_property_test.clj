@@ -1,6 +1,4 @@
 (ns skal.edit-property-test
-  "Property tests for the editor and the key codec (test.check style: generators
-  live in skal.gens.editor, shared harness in skal.pbt)."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest]]
             [clojure.test.check.generators :as gen]
@@ -12,7 +10,6 @@
             [skal.width :as width]))
 
 (defn- valid-utf16?
-  "True when s contains no unpaired UTF-16 surrogates."
   [^String s]
   (let [n (count s)]
     (loop [i 0]
@@ -76,7 +73,6 @@
             (if (zero? killed-len)
               (and (= buf (:buf st)) (empty? (:kill st)))
               (let [top (first (:kill st))
-                    ;; Exact killed substring matches buffer delta
                     expected-killed (case kill
                                       (:backward-kill-word :backward-kill-bigword :backward-kill-line)
                                       (subs buf (:cur st) cur)
@@ -98,11 +94,9 @@
                   b (gen/fmap #(apply str %) (gen/vector (gen/elements (seq "def")) 1 6))
                   c (gen/fmap #(apply str %) (gen/vector (gen/elements (seq "ghi")) 1 6))]
      (let [buf (str a " " b " " c)
-           ;; Two consecutive backward kills join into one kill-ring entry
            st-joined (-> (e/state buf)
                          (e/step :backward-kill-word)
                          (e/step :backward-kill-word))
-           ;; Two separate kills (broken by :backward-char) produce two ring entries
            st-sep (-> (e/state (str a " " b))
                       (e/step :backward-kill-word)
                       (e/step :backward-char)
@@ -148,9 +142,6 @@
                       (when-let [d (k/decode s)]
                         (contains? (k/sequences d) s)))
                     seqs)
-            ;; Modern CSI sequences (CSI u, modifyOtherKeys, CSI 1;m F, CSI n;m~)
-            ;; decode back to the EXACT canonical chord name (except shift+tab CSI Z
-            ;; which also decodes to shift+tab!).
             (every? (fn [s] (= name (k/decode s))) csi-seqs))))
    {:trials 300 :max-size 60 :ns 'skal.edit-property-test
     :reach #{:named :plus :ctrl :alt :shift :csi}}))
@@ -167,7 +158,6 @@
                 (map? (k/parse-chord d))))))
    {:trials 300 :max-size 60 :ns 'skal.edit-property-test
     :reach #{:rejected :decoded}})
-  ;; Specific edge cases for parse-chord & decode
   (pbt/check!
    (prop/for-all [bad (gen/elements ["" "hyper+a" "ctrl+" "+a" "++" "ctrl+foo" "ctrl+++" "alt+ctrl+"])]
      (try (k/parse-chord bad) false

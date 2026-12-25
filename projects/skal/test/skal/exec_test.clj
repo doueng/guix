@@ -1,6 +1,4 @@
 (ns skal.exec-test
-  "Runs real pipelines: programs through libc, Clojure stages, redirection
-  and exit codes."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [babashka.fs :as fs]
             [skal.exec :as ex]
@@ -18,7 +16,6 @@
 (use-fixtures :once with-user-ns)
 
 (defn run
-  "Runs line; returns [exit [values...]] with lazy values realized."
   [line]
   (let [out (atom [])]
     [(ex/run-line (p/parse line) {:mode :capture-values :emit #(swap! out conj (if (seq? %) (doall %) %)) :src line}) @out]))
@@ -87,8 +84,6 @@
   (is (= "said hi\n" (ex/capture "say hi"))))
 
 (deftest values-in-prefer-functions
-  ;; top, sum, uniq and column are programs too: with values flowing in,
-  ;; skal's function runs; with bytes flowing in, or first, the program.
   (when (and (ex/which "sum") (ex/which "uniq"))
     (is (= [0 [[3 2]]] (run "(list {:n 1} {:n 3} {:n 2}) | top 2 :n | column :n | (vec)")))
     (is (= [0 [6]] (run "(list {:n 1} {:n 3} {:n 2}) | sum :n")))

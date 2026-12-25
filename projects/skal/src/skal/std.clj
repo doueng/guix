@@ -1,10 +1,4 @@
 (ns skal.std
-  "Nushell's table idioms as Clojure functions. Each takes the rows last,
-  so it threads with ->> and works as a pipeline stage: ls | where :size >
-  10kb | select :name :size | sort-desc :size. In a command line, :key is a
-  keyword (with dotted paths like :a.b for nested maps), numbers are numbers,
-  10kb/1.5mib are bytes, and 5m/2h/7d compare as durations against Instants.
-  None shadows a clojure.core name."
   (:require [clojure.string :as str])
   (:import [java.time Duration Instant]))
 
@@ -39,7 +33,6 @@
     x))
 
 (defn unit-literal
-  "Evaluates a bare byte or duration unit literal produced by skal.parse."
   [s]
   (if (parse-duration-ms s) (ago s) (arg s)))
 
@@ -61,8 +54,6 @@
     :else (fn [r] (get r k))))
 
 (defn- get-path-or
-  "Reads key k from map r, traversing dotted keyword paths like :a.b;
-  returns not-found when the key/path is absent."
   [r k not-found]
   (if (and (keyword? k) (str/includes? (name k) "."))
     (if (and (map? r) (contains? r k))
@@ -71,13 +62,10 @@
     (get r k not-found)))
 
 (defn get-path
-  "Reads key k from map r, traversing dotted keyword paths like :a.b."
   [r k]
   (get-path-or r k nil))
 
 (defn- cmp-value
-  "v made comparable with what is in the rows: a keyword for a keyword
-  column written as a word, or an Instant for a duration string."
   [v sample]
   (cond (and (keyword? sample) (string? v)) (keyword (str/replace v #"^:" ""))
         (and (instance? Instant sample) (string? v))
@@ -89,8 +77,6 @@
        (catch ClassCastException _ nil)))
 
 (defn- compile-op
-  "Compiles (op, raw-val) once per stage so regexes, sets and duration
-  instants are never re-built per row."
   [op raw-v]
   (let [v (arg raw-v)
         op (cond (= op >) ">" (= op >=) ">=" (= op <) "<" (= op <=) "<=" (= op =) "=" (= op not=) "!=" :else op)]
@@ -156,7 +142,6 @@
                         {:ops ["gt" "ge" "lt" "le" "eq" "ne" "like" "not-like" "in" "starts-with" "ends-with" "> >= < <= = != =~ !~"]}))))))
 
 (defn where-pred
-  "Predicate fn of a row for where."
   ([pred]
    (cond (map? pred) (let [pairs (mapv (fn [[k v]] [(key-getter k) v]) pred)]
                        (fn [r] (every? (fn [[g v]] (= v (g r))) pairs)))
@@ -211,8 +196,6 @@
   "Rows sorted by key (or fn), largest first: ls | sort-desc :size."
   [k rows]
   (sort-by (key-getter k) #(compare %2 %1) rows))
-
-;; ------------------------------------------------------------ O(N log k) top
 
 (defn- heap-sift-up! [^objects h ^objects keys-arr ^long idx]
   (loop [i idx]
@@ -419,8 +402,6 @@
       (throw (ex-info (str "window: size must be a positive integer, got " n) {:n n})))
     (partition-all n rows)))
 
-;; ------------------------------------------------------------ pipeline fusion helpers
-
 (defn stage-xf
   "Returns a transducer for a fusible skal.std / core stage given its
   command name and parsed args, or nil when the stage cannot fuse."
@@ -497,6 +478,5 @@
     nil))
 
 (def names
-  "The functions here, for skal.api and help."
   '[where select reject column columns sort-desc top uniq uniq-by count-by group-rows sum avg stats
     rename insert update-col compact enumerate find-text transpose length each default flatten-rows window ago])

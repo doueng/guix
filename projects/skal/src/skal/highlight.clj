@@ -1,12 +1,4 @@
 (ns skal.highlight
-  "Live syntax and semantic highlighting for skal's line editor.
-  Produces [start end sgr] spans consumed by skal.screen/render:
-  - Command validity: bold cyan for data commands, bold green for builtins/
-    executables, bold magenta for Clojure fns, red underline for unknown
-  - Pipes, redirects, &&/||/; in bold yellow
-  - Keywords in cyan, strings in green, numbers/sizes/durations in magenta,
-    $vars in yellow, comments in dim
-  - Rainbow delimiters with matching-paren highlight at cursor."
   (:require [clojure.string :as str]
             [skal.complete :as complete]
             [skal.exec :as exec]
@@ -45,8 +37,6 @@
   (boolean (re-matches #"(?i)-?\d+(?:\.\d+)?(b|kb|mb|gb|tb|kib|mib|gib|tib|ms|s|m|h|d|w)?" s)))
 
 (defn- delim-spans
-  "Computes rainbow delimiter spans and highlights the matching pair when
-  cursor is on or just after a delimiter."
   [^String buf cur clj-line?]
   (let [n (count buf)]
     (loop [i 0 stack [] spans [] pairs [] q nil]
@@ -109,14 +99,12 @@
                (Character/isWhitespace c)
                (recur (inc i) cmd-pos? values-in? out)
 
-               ;; Comment
                (or (and clj-line? (= c \;))
                    (and (not clj-line?) (= c \#) (not (#{\( \{} nxt))
                         (or (zero? i) (Character/isWhitespace (.charAt buf (dec i))))))
                (let [e (or (str/index-of buf "\n" i) n)]
                  (recur e cmd-pos? values-in? (conj! out [i e sgr-comment])))
 
-               ;; Clojure char literal or shell backslash escape
                (= c \\)
                (let [e (if (and clj-line? (< (inc i) n) (Character/isLetter (.charAt buf (inc i))))
                          (loop [k (+ i 2)]
@@ -125,7 +113,6 @@
                          (min n (+ i 2)))]
                  (recur e false values-in? out))
 
-               ;; Quoted strings
                (or (= c \") (and (not clj-line?) (= c \')))
                (let [e (loop [k (inc i)]
                          (cond (>= k n) n
@@ -134,7 +121,6 @@
                                :else (recur (inc k))))]
                  (recur e false values-in? (conj! out [i e sgr-str])))
 
-               ;; Shell operators
                (and (not clj-line?) (= c \|))
                (let [is-or? (= nxt \|)
                      e (if is-or? (+ i 2) (inc i))]
@@ -148,11 +134,9 @@
                (let [e (if (or (= nxt \>) (= nxt \=) (= nxt \&)) (+ i 2) (inc i))]
                  (recur e false values-in? (conj! out [i e sgr-op])))
 
-               ;; Delimiters (already colored by delim-spans)
                (#{\( \) \[ \] \{ \}} c)
                (recur (inc i) false values-in? out)
 
-               ;; Shell variable $FOO
                (and (not clj-line?) (= c \$))
                (let [e (loop [k (inc i)]
                          (if (and (< k n) (let [d (.charAt buf k)]
@@ -160,7 +144,6 @@
                            (recur (inc k)) k))]
                  (recur e false values-in? (conj! out [i e sgr-var])))
 
-               ;; Word / token
                :else
                (let [e (loop [k i]
                          (if (and (< k n)

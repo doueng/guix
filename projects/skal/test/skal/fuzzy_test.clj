@@ -1,7 +1,4 @@
 (ns skal.fuzzy-test
-  "Ctrl+R's matching (skal.fuzzy) is fzf's: the same lines in the same
-  order as `fzf --filter --scheme=history --algo=v1` for queries made from
-  the lines themselves, and the query syntax and smart case it documents."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.string :as str]
@@ -12,8 +9,6 @@
             [skal.pbt :as pbt]))
 
 (def corpus
-  "History, oldest first: paths, flags, camelCase, digits, punctuation,
-  capitals, a repeat and a line of two lines."
   ["git status" "git stash pop" "guix system reconfigure ~/guix/config.scm"
    "ls src/skal | where :size gt 10kb" "cd ~/projects/skal" "cd projects"
    "jj log -r 'ancestors(@,4)'" "jj git push --remote origin --bookmark main"
@@ -62,8 +57,6 @@
   (let [{:keys [pos]} (f/match (f/parse "x42") "(def x\n  42)")]
     (is (= [5 9 10] pos) "indices count the newline")))
 
-;; ------------------------------------------------------------ dynamic corpus & invariants
-
 (def ^:private gen-dyn-line
   (gen/fmap #(str/join " " %)
             (gen/vector (gen/elements ["git" "status" "café" "λ" "日本語" "fooBar" "src/a_b.clj"
@@ -107,14 +100,12 @@
        (pbt/reached! (str/includes? q "\\ ") :escaped-space)
        (pbt/reached! (str/includes? q " | ") :or-query)
        (and
-        ;; Every hit's :pos is strictly increasing and within [0, count(line))
         (every? (fn [{:keys [line pos score]}]
                   (and (integer? score)
                        (vector? pos)
                        (every? #(and (integer? %) (<= 0 % (dec (count line)))) pos)
                        (or (< (count pos) 2) (apply < pos))))
                 hits)
-        ;; Scores are non-increasing, and equal scores break ties by recency (smaller rank index first)
         (every? (fn [[a b]]
                   (or (> (:score a) (:score b))
                       (and (= (:score a) (:score b))
@@ -122,8 +113,6 @@
                 (partition 2 1 hits)))))
    {:trials 120 :max-size 25 :ns 'skal.fuzzy-test
     :reach #{:non-empty-hits :no-hits :escaped-space :or-query}}))
-
-;; ------------------------------------------------------------ against fzf
 
 (def ^:private fzf (some-> (fs/which "fzf") str))
 

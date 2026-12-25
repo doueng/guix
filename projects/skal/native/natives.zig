@@ -1,7 +1,3 @@
-//! skal's direct Zig natives in `skal.native`: /proc process inspection,
-//! the terminal size ioctl, the embedded keymap.edn, and skal.width's
-//! display-width and cut (native/width.zig). native/main.zig registers them
-//! for skal, bench/main.zig for the benchmarks.
 const std = @import("std");
 const sys = @import("sys");
 const posix = std.posix;
@@ -10,11 +6,8 @@ const embedded = @import("embedded");
 const api = snabb.api;
 const Value = api.value.Value;
 const E = api.err.Error;
-/// Display width as Ghostty draws it; bench/main.zig checks it against skal.width.
 pub const width = @import("width.zig");
 const sgtg2 = @import("sgtg2.zig");
-
-// ---------------------------------------------------------------- native functions
 
 fn keymapEdnF(args: []Value) E!Value {
     if (args.len != 0) return api.err.throwf(.ArityException, "Wrong number of args ({d}) passed to: skal.native/keymap-edn", .{args.len});
@@ -46,7 +39,6 @@ fn readProcFile(path: []const u8, buf: []u8) ?[]const u8 {
     return buf[0..total];
 }
 
-/// (skal.native/proc-info pid-str) -> ShapeMap {:pid :ppid :name :state :uid :cpu-s :mem :threads :command} or nil
 fn procInfoF(args: []Value) E!Value {
     if (args.len != 1) return api.err.throwf(.ArityException, "Wrong number of args ({d}) passed to: skal.native/proc-info", .{args.len});
     if (!args[0].is(.string)) return .nil;
@@ -91,7 +83,6 @@ fn procInfoF(args: []Value) E!Value {
     const stime = std.fmt.parseInt(i64, fields[12], 10) catch 0;
     const threads = std.fmt.parseInt(i64, fields[17], 10) catch 1;
 
-    // Parse Uid and VmRSS from /proc/<pid>/status
     var status_buf: [4096]u8 = undefined;
     const status_path = std.fmt.bufPrint(&path_buf, "/proc/{s}/status", .{pid_s}) catch return .nil;
     const status_txt = readProcFile(status_path, &status_buf) orelse "";
@@ -108,7 +99,6 @@ fn procInfoF(args: []Value) E!Value {
         }
     }
 
-    // Read /proc/<pid>/cmdline
     var cmd_buf: [4096]u8 = undefined;
     const cmd_path = std.fmt.bufPrint(&path_buf, "/proc/{s}/cmdline", .{pid_s}) catch return .nil;
     const cmd_raw = readProcFile(cmd_path, &cmd_buf) orelse "";
@@ -142,14 +132,12 @@ fn procInfoF(args: []Value) E!Value {
     }, false);
 }
 
-/// (skal.native/display-width s): columns s takes on a terminal (native/width.zig).
 fn displayWidthF(args: []Value) E!Value {
     if (args.len != 1) return api.err.throwf(.ArityException, "Wrong number of args ({d}) passed to: skal.native/display-width", .{args.len});
     if (!args[0].is(.string)) return api.err.throwf(.IllegalArgumentException, "display-width takes a string", .{});
     return Value.makeFix(@intCast(width.displayWidth(api.str.bytesOf(args[0]))));
 }
 
-/// (skal.native/cut s cols): the longest start of s that fits in cols columns.
 fn cutF(args: []Value) E!Value {
     if (args.len != 2) return api.err.throwf(.ArityException, "Wrong number of args ({d}) passed to: skal.native/cut", .{args.len});
     if (!args[0].is(.string) or !args[1].isFix()) return api.err.throwf(.IllegalArgumentException, "cut takes a string and a number", .{});
@@ -158,13 +146,11 @@ fn cutF(args: []Value) E!Value {
     return if (n == b.len) args[0] else api.str.fromBytes(b[0..n]);
 }
 
-/// (skal.native/sgtg2-active?): true when publishing natively over SGTG v2 SHM.
 fn sgtg2ActiveF(args: []Value) E!Value {
     if (args.len != 0) return api.err.throwf(.ArityException, "Wrong number of args ({d}) passed to: skal.native/sgtg2-active?", .{args.len});
     return if (sgtg2.global.isActive()) .true else .false;
 }
 
-/// (skal.native/sgtg2-put-value! edn-str fd): publish bounded *1..*3 EDN snapshot to kaj on fd.
 fn sgtg2PutValueF(args: []Value) E!Value {
     if (args.len != 2) return api.err.throwf(.ArityException, "Wrong number of args ({d}) passed to: skal.native/sgtg2-put-value!", .{args.len});
     if (!args[0].is(.string) or !args[1].isFix()) return api.err.throwf(.IllegalArgumentException, "sgtg2-put-value! takes an EDN string and an fd", .{});
@@ -172,15 +158,11 @@ fn sgtg2PutValueF(args: []Value) E!Value {
     return if (sgtg2.global.putValueSnapshot(if (fd >= 0 and fd <= std.math.maxInt(i32)) @intCast(fd) else -1, api.str.bytesOf(args[0]))) .true else .false;
 }
 
-/// (skal.native/sgtg2-hand-off!): detach skal's own SGTG v2 surface, if
-/// bound, before a foreground child gets KAJ_NATIVE_FD. True when it was.
 fn sgtg2HandOffF(args: []Value) E!Value {
     if (args.len != 0) return api.err.throwf(.ArityException, "Wrong number of args ({d}) passed to: skal.native/sgtg2-hand-off!", .{args.len});
     return if (sgtg2.global.handOff()) .true else .false;
 }
 
-/// (skal.native/sgtg2-take-back! fd): after the foreground child, rebind
-/// skal's surface, or detach whatever the child left bound on fd.
 fn sgtg2TakeBackF(args: []Value) E!Value {
     if (args.len != 1) return api.err.throwf(.ArityException, "Wrong number of args ({d}) passed to: skal.native/sgtg2-take-back!", .{args.len});
     if (!args[0].isFix()) return api.err.throwf(.IllegalArgumentException, "sgtg2-take-back! takes an fd", .{});
@@ -188,7 +170,6 @@ fn sgtg2TakeBackF(args: []Value) E!Value {
     return if (sgtg2.global.takeBack(if (fd >= 0 and fd <= std.math.maxInt(i32)) @intCast(fd) else -1)) .true else .false;
 }
 
-/// Defines the natives in the skal.native namespace.
 pub fn register() !void {
     const native_ns = try api.ns.findOrCreateNs(try api.ns.intern(null, "skal.native"));
     _ = try api.ns.defNative(native_ns, "keymap-edn", try api.builtins.makeNative("skal.native/keymap-edn", keymapEdnF));
@@ -202,7 +183,6 @@ pub fn register() !void {
     _ = try api.ns.defNative(native_ns, "sgtg2-take-back!", try api.builtins.makeNative("skal.native/sgtg2-take-back!", sgtg2TakeBackF));
 }
 
-/// Every embedded skal namespace, for snabb.embed's libs.
 pub const libs = blk: {
     var out: [embedded.libs.len]snabb.Lib = undefined;
     for (embedded.libs, 0..) |l, i| {

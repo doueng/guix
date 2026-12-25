@@ -1,7 +1,4 @@
 (ns skal.errors
-  "How an error reads: one line of what went wrong, the line you typed with
-  a caret under the part at fault when it is known, a did-you-mean for a
-  mistyped command or symbol, and the root cause of a wrapped exception."
   (:require [clojure.string :as str]
             [skal.state :as st]))
 
@@ -80,7 +77,6 @@
             (for [[a n] (ns-aliases u) s (keys (ns-publics n))] (str a "/" s)))))
 
 (defn- word-at
-  "Start of word in line as a whole word, or nil."
   [^String line ^String word]
   (when (and line word (seq word))
     (some (fn [m] (let [i (.start ^java.util.regex.Matcher m)] i))
@@ -91,8 +87,6 @@
   (loop [e e] (if-let [c (.getCause e)] (if (= c e) e (recur c)) e)))
 
 (defn- caret-lines
-  "The typed line and a caret under [start, start+len), when the line is
-  one line; nil otherwise."
   [^String line start len style]
   (when (and line start (not (str/includes? line "\n")) (<= 0 start (count line)))
     [(str "  " line)
@@ -105,9 +99,7 @@
   (let [style (fn [code s] (if color (str "\u001b[" code "m" s "\u001b[0m") s))
         d (ex-data e)
         msg (if (instance? InterruptedException e) "interrupted" (or (ex-message e) (str (class e))))
-        ;; A command line's word that is not a command.
         [_ missing] (re-find #"^(\S+): command not found$" msg)
-        ;; SCI: an unknown symbol, with its place in the form.
         [_ unresolved] (re-find #"(?:Unable to resolve symbol|Could not resolve symbol): (\S+)" msg)
         col (when (and (= :sci/error (:type d)) (= 1 (:line d))) (some-> (:column d) dec))
         start (cond missing (word-at line missing)

@@ -1,10 +1,7 @@
 (ns skal.main
-  "Entry point. skal starts the interactive shell; skal -c LINE runs one
-  line; skal FILE runs a file of lines."
   (:require [babashka.ffi :as ffi]
             [skal.state :as st]))
 
-;; skal.prompt loads in interactive!, after the terminal build has started.
 (defn- pv [sym] @(ns-resolve 'skal.prompt sym))
 
 (defn- libc [sym args ret & xs] (apply (ffi/cfn sym args ret) xs))
@@ -23,8 +20,6 @@
 (defn config-file [] (str (st/xdg-dir "XDG_CONFIG_HOME" ".config" false) "/init.clj"))
 
 (defn- complain!
-  "Prints msg below the instant prompt, which then stays: the editor draws a
-  fresh one under the message."
   [msg]
   (when-let [early (and (find-ns 'skal.prompt) (pv 'early))]
     (when (some? @early) (reset! early nil) (println)))
@@ -37,7 +32,6 @@
            (catch Throwable e (complain! (str "skal: error in " f ": " (ex-message e))))))))
 
 (defn- run-lines
-  "Runs lines without a terminal; prints values as plain tables."
   [lines]
   (let [eval-line (requiring-resolve 'skal.run/eval-line)
         print-value (requiring-resolve 'skal.run/print-value)]
@@ -57,10 +51,6 @@
                     :else (recur more "")))))))))
 
 (defn- echo-off!
-  "Turns off the terminal's echo until the editor is ready, so keys typed
-  under the instant prompt are drawn once, by the editor. Returns a fn that
-  puts the terminal's modes back: after each line the editor edits, and
-  at the end."
   []
   (let [arena (ffi/global-arena)
         saved (ffi/alloc arena 64)
@@ -73,52 +63,44 @@
       (fn [] (libc "tcsetattr" [:int :int :pointer] :int 0 0 saved)))))
 
 (defn- hangup-on-exit!
-  "skal.exec/hangup-all! when anything ran; after a normal exit there is
-  nothing left to hang up."
   []
   (when-let [f (and (find-ns 'skal.exec) (resolve 'skal.exec/hangup-all!))] (f)))
 
 (defn- restore-values!
-  "A file that cannot be read costs the old values, never the shell."
   [path]
   (try ((requiring-resolve 'skal.sgtg2/restore-values!) path)
        (catch Throwable e (complain! (str "skal: values not restored from " path ": " (ex-message e))))))
 
+(def ^:private SIGQUIT 3)
+(def ^:private SIGTSTP 20)
+(def ^:private SIGTTIN 21)
+(def ^:private SIGTTOU 22)
+
 (defn- interactive!
-  "Runs the shell on the terminal, with *1..*3 from the file values when given."
   [values]
-  ;; The keymap loads on a thread of its own, from its cache when current;
-  ;; only that thread loads skal.keys and skal.keymap, and the editor
-  ;; waits for it.
   (let [_ (reset! st/keymap (future (require 'skal.keycache) ((resolve 'skal.keycache/prepared))))
         restore (echo-off!)
         _ (require 'skal.prompt)
         _ (reset! (pv 'restore-tty) restore)
         _ ((pv 'print-early!))
-        ;; In a Rex pane, report skal for program resume while the
-        ;; terminal is still ours alone to write to.
         _ (when (get @st/env "OSC7577_TOKEN")
             (when-let [s ((requiring-resolve 'skal.resume/report) true)] (print s) (flush)))
         _ (setup-user-ns!)
         _ (when values (restore-values! values))
         _ (require 'skal.repl)]
     (reset! st/tty 0)
-    ;; Ignore SIGTSTP, SIGTTOU, SIGTTIN and SIGQUIT; lead our own process group
-    ;; and own the terminal. skal.posix would cost 4 ms to load here.
-    (doseq [s [20 22 21 3]] (libc "signal" [:int :pointer] :pointer s (ffi/segment 1)))
+    (let [sig-ign (ffi/segment 1)]
+      (doseq [s [SIGTSTP SIGTTOU SIGTTIN SIGQUIT]]
+        (libc "signal" [:int :pointer] :pointer s sig-ign)))
     (libc "setpgid" [:int :int] :int 0 0)
     (reset! st/shell-pgid (libc "getpgrp" [] :int))
     (libc "tcsetpgrp" [:int :int] :int 0 @st/shell-pgid)
-    ;; The pane closes (SIGHUP) or SIGTERM: bb runs its exit hooks, and this
-    ;; one hangs up every job, as bash does, so none outlives the shell.
     (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable hangup-on-exit!))
     (load-config!)
     (try ((requiring-resolve 'skal.repl/repl))
          (finally ((pv 'restore-tty!))))))
 
 (defn -main [& args]
-  ;; Refresh env and cwd from the live OS process (essential when skal
-  ;; namespaces were baked into a static snabb core image).
   (reset! st/env (into (sorted-map) (System/getenv)))
   (reset! st/cwd (System/getProperty "user.dir"))
   (when (seq args) (setup-user-ns!))

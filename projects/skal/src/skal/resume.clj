@@ -1,11 +1,4 @@
 (ns skal.resume
-  "The Program Resume Protocol (OSC 7577) of the Rex terminal multiplexer: a
-  skal in a Rex pane tells Rex to bring it back as skal, in its folder,
-  after the Rex server or the machine restarts, when Rex's config trusts the
-  command. Without OSC7577_TOKEN in the environment this does nothing. Like
-  fish, skal keeps the token in its environment, so a program it runs (nvim) can
-  report itself; skal reports again at the next prompt, after the program
-  ends, so the pane comes back as skal."
   (:require [clojure.string :as str]
             [skal.facts :as facts]
             [skal.state :as st])
@@ -13,7 +6,6 @@
            [java.util Base64]))
 
 (defn token
-  "The pane's token, or nil when it is missing or malformed."
   [env]
   (let [t (get env "OSC7577_TOKEN")]
     (when (and t (re-matches #"[A-Za-z0-9_-]{22,64}" t)) t)))

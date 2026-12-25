@@ -1,13 +1,8 @@
 (ns skal.gens.cmdline
-  "Generators for command lines (test.check style: generators live apart from the
-  properties in skal.parse-property-test, which judge them).
-  gen-case yields {:items [{:stages [stage ...] :then op} ...]} where each stage
-  is either {:op :cmd :assigns [...] :words [...] :redirs [...]} or {:op :clj :src s}."
   (:require [clojure.string :as str]
             [clojure.test.check.generators :as gen]))
 
 (def gen-plain
-  "A word part without any shell meaning (including UTF-8)."
   (gen/fmap #(apply str %)
             (gen/not-empty
              (gen/vector (gen/frequency
@@ -16,12 +11,10 @@
                          1 7))))
 
 (def gen-quoted-single
-  "Text safe inside single quotes (no ')."
   (gen/fmap #(apply str %)
             (gen/vector (gen/elements (seq "ab |&;<>()$*?#~\"\\ λ日")) 0 7)))
 
 (def gen-quoted-double
-  "Text that may appear inside double quotes (escaped by render)."
   (gen/fmap #(apply str %)
             (gen/vector (gen/elements (seq "ab |&;<>()$*?#~'\"\\ λ日")) 0 7)))
 
@@ -71,7 +64,6 @@
   (gen/frequency [[5 gen-cmd-stage] [1 gen-clj-stage]]))
 
 (def gen-pipeline
-  ;; Avoid leading Clojure stage followed by nothing (classify would treat as :clj)
   (gen/one-of
    [(gen/not-empty (gen/vector gen-cmd-stage 1 3))
     (gen/let [first-s gen-cmd-stage
@@ -115,7 +107,6 @@
                (for [r (:redirs st)] (render-redir r))))))
 
 (defn render
-  "Source text of a generated case."
   [{:keys [items]}]
   (str/join " "
             (for [{:keys [stages then]} items]
@@ -123,7 +114,6 @@
                    (case then :and " &&" :or " ||" :seq ";" :bg " &" nil "")))))
 
 (def gen-text
-  "Any text, including broken quotes, parens, newlines, and UTF-8, for totality checks."
   (gen/fmap #(apply str %)
             (gen/vector (gen/frequency
                          [[4 gen/char-ascii]
@@ -132,7 +122,6 @@
                         0 50)))
 
 (def gen-incomplete
-  "Lines that MUST be incomplete? = true."
   (gen/one-of
    [(gen/fmap #(str "echo '" %) (gen/fmap #(apply str %) (gen/vector (gen/elements (seq "abc ()|&")) 0 10)))
     (gen/fmap #(str "echo \"" %) (gen/fmap #(apply str %) (gen/vector (gen/elements (seq "abc ()|&'")) 0 10)))
@@ -140,7 +129,6 @@
     (gen/elements ["[1 2" "{:a 1" "(str \"unclosed" "echo ${FOO" "ls |" "ls | " "a &&" "a ||" "echo \\"])]))
 
 (def gen-complete-invalid-shell
-  "Shell lines that MUST be complete (incomplete? = false) yet fail parse with ex-info."
   (gen/elements ["| ls" "ls >" "ls >>" "ls <" "ls 2>" "ls &>" "&& ls" "|| ls" "; ls" "ls | | wc"]))
 
 (def gen-cell
@@ -153,11 +141,9 @@
     (gen/return nil)]))
 
 (def gen-rows
-  "Seqs of non-empty flat/nested maps with keyword keys."
   (gen/vector (gen/map (gen/elements [:name :size :type :pid :user :x-y]) gen-cell {:min-elements 1 :max-elements 5}) 0 30))
 
 (def gen-jsonl-cell
-  "JSON-roundtrippable scalar/map values (no floats with precision quirks vs int)."
   (gen/one-of
    [gen/small-integer
     gen/boolean
@@ -173,5 +159,4 @@
     [2 (gen/elements [\λ \日 \é \tab])]]))
 
 (def gen-lines
-  "Strings without newlines or carriage returns (constructed directly, no such-that)."
   (gen/vector (gen/fmap #(apply str %) (gen/vector gen-line-char 0 16)) 0 20))

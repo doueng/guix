@@ -1,14 +1,3 @@
-;; Speed budgets ./check.sh enforces. Times in ms.
-;; :prompt-ms is the median time to the first prompt, which skal paints
-;; before its editor loads; :ready-ms is the 25th percentile of 15 starts to
-;; the editor's own prompt, because background load stretches the median.
-;; :vs-nu means at most nu's median for the same pipeline.
-;; Both start budgets scale with the machine's load: by fish's prompt p25 in
-;; the same run over :fish-prompt-p25-idle, fish's on an idle laptop when the
-;; budgets were set, never below 1. Other work on the machine stretches
-;; every start alike, so this checks skal's own cost. fish draws the
-;; one-line prompt bench.clj gives it, not a config's (11 ms; 41 with
-;; the old fish config).
 {:fish-prompt-p25-idle 11
  :prompt-ms 30
  :ready-ms 30
@@ -16,6 +5,4 @@
  :start-c-ms 45
  :ls-pipeline :vs-nu
  :ps-take-5-reads 6
- ;; Budgets snabb misses, accepted: reported as gap, not failed,
- ;; when skal runs on snabb. bb still holds them.
  :snabb-gaps {:ls-pipeline "ls stats 47000 files: bb's pmap uses several cores, snabb's fibers one, and each interop call costs about 1 us"}}

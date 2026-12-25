@@ -1,10 +1,4 @@
 (ns skal.width-test
-  "skal.width against Ghostty: random text of the hard cases (emoji ZWJ
-  sequences, variation selectors, flags, skin tones, keycaps, Hangul jamo,
-  Indic conjuncts, combining marks, C0/C1 controls, valid & malformed escape
-  sequences, any code point) measures as libghostty-vt measures it
-  (build/ghostty-probe oracle, test/ghostty/probe.zig; $GHOSTTY_PROBE names
-  another). Skipped when there is no probe."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -19,14 +13,10 @@
 (defn- cp-str [cp] (String. (Character/toChars cp)))
 
 (defn- prepend?
-  "Prepend marks (Arabic number signs and a few more), which Ghostty joins
-  to the character after them. skal.width does not when that character is
-  printable ASCII, a gap it accepts for some thirty rare code points."
   [cp]
   (= 3 (bit-and (bit-shift-right (@#'w/props cp) 2) 15)))
 
 (def ^:private gen-plain-piece
-  "Pieces without escape sequences (for boundary & grapheme cluster tests)."
   (gen/frequency
    [[6 (gen/fmap str (gen/elements (map char (range 0x20 0x7f))))]
     [8 (gen/elements ["λ" "é" "\u0301" "\u093E" "日" "本" "ｱ" "한" "\u1100" "\u1161" "\u11A8"
@@ -38,7 +28,6 @@
                  (gen/such-that #(not (or (<= 0xD800 % 0xDFFF) (prepend? %))) (gen/choose 0xA0 0x10FFFF) 100))]]))
 
 (def ^:private gen-piece
-  "[text escape?]: a piece of text, or a valid escape sequence (no columns)."
   (gen/frequency
    [[16 (gen/fmap (fn [s] [s false]) gen-plain-piece)]
     [3 (gen/fmap (fn [s] [s true])
@@ -46,7 +35,6 @@
                                 "\u001b]133;A\u0007" "\u001b]7;file://h/日\u001b\\"]))]]))
 
 (def ^:private gen-malformed-esc
-  "Truncated or malformed escape sequences plus controls."
   (gen/elements ["\u001b" "\u001b[" "\u001b[1" "\u001b[1;3" "\u001b]133;A"
                  "\u001b(" "\u0000" "\u001f" "\u0080" "\u009b" "\u009b31m"]))
 
@@ -55,8 +43,6 @@
 
 (defn- text [pieces] (apply str (map first pieces)))
 (defn- segments
-  "The text of pieces between escape sequences: skal.width measures each on
-  its own (a cluster does not join across an escape)."
   [pieces]
   (map #(apply str (map first %)) (remove (comp second first) (partition-by second pieces))))
 
@@ -65,7 +51,6 @@
       (str (fs/path (fs/parent (fs/parent (fs/parent (fs/absolutize *file*)))) "build" "ghostty-probe"))))
 
 (defn- oracle
-  "A running ghostty-probe oracle, or nil without the probe."
   []
   (when (fs/executable? probe)
     (let [proc (p/process [probe "oracle"] {:err :inherit})
@@ -127,7 +112,6 @@
             (<= cw n)
             (if full?
               (= s c)
-              ;; Exact maximality: adding the next grapheme cluster would exceed n.
               (let [nxt-end (w/next-boundary s (count c))]
                 (> (w/display-width (subs s 0 nxt-end)) n))))))
    {:trials 250 :ns 'skal.width-test :reach #{:fits-all :trimmed :wide-boundary-gap}}))
@@ -153,8 +137,6 @@
    {:trials 250 :ns 'skal.width-test :reach #{:has-surrogate}}))
 
 (deftest repeated-and-cached-across-evictions
-  ;; Crosses the 64-slot hash cache with >80 distinct non-ASCII strings and verifies
-  ;; cached results always match fresh measurements.
   (pbt/check!
    (prop/for-all [xs (gen/vector (gen/fmap #(str "\u001b[1;36m" % "\u001b[0m λ") gen-plain-text) 80 96)]
      (let [first-pass (mapv w/display-width xs)

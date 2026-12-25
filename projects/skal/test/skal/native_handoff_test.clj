@@ -1,8 +1,4 @@
 (ns skal.native-handoff-test
-  "kaj hands skal a live socket as KAJ_NATIVE_FD. A program skal runs alone
-  in the foreground (tern, say) inherits it at fd 3 with KAJ_NATIVE_FD=3, so
-  it can bind its own SGTG v2 surface; pipelines, captures and background
-  jobs see neither the variable nor any fd beyond 0-2."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [babashka.fs :as fs]
@@ -21,7 +17,6 @@
 (use-fixtures :each with-dir)
 
 (defn- socket-pair
-  "Two connected Unix stream sockets [ours theirs], as kaj's socketpair."
   []
   (let [path (str @st/cwd "/kaj.sock")
         l (snabb.impl/sock-listen-unix* path 1)
@@ -30,9 +25,6 @@
     (snabb.impl/sock-close* l)
     [ours theirs]))
 
-;; What a child saw: its KAJ_NATIVE_FD, what fd 3 is, and its open fds.
-;; No $(...): sh would open a pipe of its own, on fd 3. ls and readlink look
-;; at sh's fds from outside, and the trailing true keeps sh from exec'ing ls.
 (def ^:private probe
   "echo \"env=${KAJ_NATIVE_FD-unset}\"; printf fd3=; readlink /proc/$$/fd/3; echo; ls /proc/$$/fd; true")
 

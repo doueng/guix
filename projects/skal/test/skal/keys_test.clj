@@ -9,14 +9,11 @@
 (def rex (edn/read-string (slurp "test/skal/rex_keys.edn")))
 
 (deftest rex-bytes-decode-to-their-keys
-  ;; Recorded from a real Rex pane: every key the keymap uses arrives as a
-  ;; sequence that skal binds, and decodes back to the key.
   (doseq [[key legacy kitty] (map vector (:keys rex) (:legacy rex) (:kitty rex))]
     (testing key
       (is (contains? (k/sequences key) legacy))
       (is (contains? (k/sequences key) kitty))
       (is (= key (k/decode kitty)))
-      ;; Legacy Ctrl+H and Ctrl+Backspace are the same byte.
       (when-not (= key "ctrl+h") (is (= key (k/decode legacy)))))))
 
 (deftest chord-names
@@ -39,9 +36,6 @@
     (is (= :yank (get-in m [:insert "ctrl+y"])))))
 
 (deftest a-chord-lead-waits-for-the-next-key
-  ;; Found in a Rex pane: Ctrl+X then Ctrl+E typed apart never matched,
-  ;; when Ctrl+X alone was bound and waited only 10 ms after it. An unbound
-  ;; lead is only a prefix, so read-key waits for the next byte.
   (let [t (term/trie [["\u0018\u0005" :edit-in-editor] ["\u0001" :beginning-of-line]])]
     (is (contains? (:prefixes t) "\u0018"))
     (is (not (contains? (:bound t) "\u0018")))

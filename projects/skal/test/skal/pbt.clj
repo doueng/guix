@@ -1,7 +1,4 @@
 (ns skal.pbt
-  "Shared property-based testing harness: seeded replay via PBT_SEED /
-  PBT_SEEDS / PBT_TRIALS / PROPS_SCALE, rich failure diagnostics with a replay
-  command, and live reach assertions so dead observers and vacuous passes fail."
   (:require [clojure.set :as set]
             [clojure.string :as str]
             [clojure.test :refer [is]]
@@ -10,8 +7,6 @@
 (def ^:dynamic *reached* nil)
 
 (defn reached!
-  "Records that a property exercised label k (always returns true for convenient
-  use inside `and`). With two args, records k only when pred is truthy."
   ([k]
    (when *reached* (swap! *reached* conj k))
    true)
@@ -20,7 +15,6 @@
    true))
 
 (defn record-all!
-  "Records every label in coll ks (always returns true)."
   [ks]
   (when (and *reached* (seq ks))
     (swap! *reached* into ks))
@@ -49,8 +43,6 @@
     (str "PBT failed: " (pr-str info) "\n  replay: " replay)))
 
 (defn check!
-  "Runs test.check property `prop` across seeds and asserts both that every
-  seed passes and that every label in `:reach` (or `:expect`) was recorded."
   ([prop] (check! prop {}))
   ([prop {:keys [trials max-size seeds reach expect ns]}]
    (let [seeds (env-seeds seeds)

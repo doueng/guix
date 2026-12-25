@@ -1,6 +1,4 @@
 #!/usr/bin/env snabb
-;; Reads the screen bytes of test/session/resize.json: the table printed
-;; before the window shrank fills 120 columns, the one after fits in 60.
 (require '[clojure.string :as str])
 
 (let [text (String. (.readAllBytes System/in) "UTF-8")

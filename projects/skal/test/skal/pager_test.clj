@@ -1,8 +1,4 @@
 (ns skal.pager-test
-  "The completion pager, key by key through skal.editor/handle, as fish's:
-  Tab inserts what the candidates share, a second Tab opens the pager, Tab,
-  Shift+Tab and the arrows choose with the choice shown in the line, typing
-  narrows, Enter takes, Escape and Ctrl+C give the word back, and it scrolls."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [skal.complete :as c]
@@ -14,8 +10,6 @@
 (def words ["bar" "baz" "buzz" "bin/" "bun"])
 
 (defn- ctx
-  "An editor context completing the word at the cursor from ws, by prefix;
-  a value ending in / is a folder, completed without a space."
   ([] (ctx words))
   ([ws]
    {:complete (fn [buf cur]
@@ -30,8 +24,6 @@
     :width 80 :height 24}))
 
 (defn- keys->es
-  "The editor state after typing line then the keys: a string is typed
-  text, a keyword a bound action, [:ignore s] an unbound sequence."
   [line ks & [cx]]
   (reduce (fn [es k] (editor/handle es (cond (string? k) [:text k] (keyword? k) [:action k] :else k) (or cx (ctx))))
           (editor/fresh (e/state line))

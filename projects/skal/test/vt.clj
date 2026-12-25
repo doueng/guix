@@ -1,11 +1,7 @@
-;; A small terminal emulator for tests: feeds the bytes a program wrote and
-;; keeps the screen they leave, for the escapes skal's editor writes (cursor
-;; moves, erase, SGR, modes, OSC). Every character takes one column.
 (ns vt
   (:require [clojure.string :as str]))
 
 (def ^:private token
-  ;; A CSI, an OSC, any other escape with the character after it, or one character.
   #"\x1b\[([0-9;?]*)([ -/]*)([@-~])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[\s\S]?|[\s\S]")
 
 (defn- blank [cols] (vec (repeat cols " ")))
@@ -14,7 +10,6 @@
   ([] (screen 40 120))
   ([rows cols]
    {:rows rows :cols cols :grid (vec (repeat rows (blank cols))) :r 0 :c 0
-    ;; the cursor sits past the last column
     :pending false}))
 
 (defn- lf [{:keys [r rows cols] :as s}]
@@ -58,11 +53,9 @@
             0 (update-in s [:grid r] erase-from c cols)
             2 (assoc-in s [:grid r] (blank cols))
             s)
-      ;; m, h, l, q, n, c, u and the rest change no cells.
       s)))
 
 (defn feed
-  "The screen after TEXT, a string, is written to it."
   [s text]
   (reduce (fn [{:keys [c cols] :as s} [tok params _ final]]
             (cond final (csi s params final)
@@ -78,13 +71,10 @@
           (re-seq token text)))
 
 (defn rstrip
-  "S without trailing whitespace as Python's str.rstrip counts it: with the
-  no-break space, which skal's prompt ends in."
   [s]
   (str/replace s #"[\s\x1c-\x1f\x85\xa0\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}]+$" ""))
 
 (defn lines
-  "The screen's rows, trailing blanks and blank rows at the end dropped."
   [s]
   (let [ls (mapv #(rstrip (apply str %)) (:grid s))]
     (loop [ls ls] (if (and (seq ls) (= "" (peek ls))) (recur (pop ls)) ls))))

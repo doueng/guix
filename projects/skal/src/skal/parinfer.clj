@@ -1,11 +1,4 @@
 (ns skal.parinfer
-  "Clojure at the prompt, the parinfer way, from one reader scan (scan):
-  indentation says where each form ends. Enter inside an open form starts a
-  new line indented under it (indent); Enter on a blank line closes every open
-  form where its indentation ends and runs the line (close). Unlike parinfer's
-  indent mode this only inserts closers, so it never drops one you typed. =
-  in normal mode formats lines (reindent) in Clojure's community style, as
-  Tern indents, and typing keeps brackets paired (type-char, delete-back)."
   (:require [clojure.string :as str]))
 
 (def ^:private closer {\( \) \[ \] \{ \}})
@@ -33,13 +26,11 @@
                                      (= \" (.charAt s j)) (inc j)
                                      :else (recur (inc j))))]
                         (if (or (nil? e) (>= e pos))
-                          ;; pos inside: after a backslash when an odd run of them ends there.
                           {:stack stack :in-string? (or (nil? e) (< pos e))
                            :escape? (and (or (nil? e) (< pos e))
                                          (odd? (count (take-while #(= \\ %) (reverse (subs s (inc i) pos))))))}
                           (recur e (add stack {:start i :end e :kind :string}))))
             (#{\( \[ \{} c) (recur (inc i) (conj stack {:open i :ch c :kids []}))
-            ;; A closer that does not match the open form is ignored.
             (#{\) \] \}} c) (if (and (seq stack) (= c (closer (:ch (peek stack)))))
                               (let [f (peek stack)]
                                 (recur (inc i) (add (pop stack) {:start (:open f) :end (inc i) :kind :coll})))
@@ -61,12 +52,10 @@
 (defn- indent-of [^String line] (count (take-while #(or (= \space %) (= \tab %)) line)))
 
 (defn- leading-closers
-  "Leading closing delimiters on line (after indentation), as a vector of chars."
   [^String line]
   (vec (take-while #(#{\) \] \}} %) (drop-while #(or (= \space %) (= \tab %)) line))))
 
 (defn- append-closers
-  "Line with closers added at the end of its code, before a comment."
   [^String line comment closers]
   (if (empty? closers)
     line
@@ -76,10 +65,6 @@
 (defn- line-offsets [lines] (vec (reductions + 0 (map #(inc (count %)) lines))))
 
 (defn- line-info
-  "Line i of lines, whose text is text: :comment, where a ; comment starts
-  in it; :closes?, whether it holds code and starts outside a string, so its
-  indentation closes forms; :code?, whether it holds code and ends outside a
-  string, so closers can go at its end."
   [text lines offs i]
   (let [line (nth lines i)
         start (scan text (offs i))
@@ -105,8 +90,6 @@
               (str/join "\n" (cond-> lines last-code (update (:i last-code) append-closers (:comment last-code) closers))))))
         (let [{:keys [start comment closes? code?]} (line-info text lines offs i)
               line (nth lines i)
-              ;; The forms opened at or right of this line's indentation end above it,
-              ;; except any forms that leading closers on this line close themselves.
               shut (when (and closes? last-code)
                      (let [k (indent-of line)
                            raw-shut (vec (drop-while #(< (col text (:open %)) k) (:stack start)))
@@ -129,10 +112,6 @@
                  (inc i)
                  (if code? {:i i :comment comment} last-code)))))))
 
-;; ------------------------------------------------------------ indentation
-
-;; Forms whose body is indented two spaces, as in Clojure's community style.
-;; The same table as Tern's (src/lisp/lisp.zig), so both indent alike.
 (def body-forms
   #{"def" "defn" "defn-" "defmacro" "defmethod" "defmulti" "defonce" "defprotocol"
     "defrecord" "deftype" "deftest" "defspec" "fn" "let" "letfn" "loop"
@@ -166,16 +145,10 @@
     0))
 
 (defn indent
-  "Spaces to start a new line after s, by want-indent."
   [s]
   (want-indent (str s "\n") (inc (count s))))
 
-
-;; ------------------------------------------------------------ = in normal mode
-
 (defn form-lines
-  "[from to], the lines of the top-level form that line l is in or starts,
-  or [l l] outside any form. An unclosed form runs to the last line."
   [s l]
   (let [lines (vec (str/split s #"\n" -1))
         offs (line-offsets lines)
@@ -187,8 +160,6 @@
     [from to]))
 
 (defn- join-closer-lines
-  "[lines to]: each line from..to that only closes forms joined to the code
-  line above it, when that is at or after from, as parinfer keeps closers."
   [lines from to]
   (loop [lines lines i 0 last-code nil dropped 0]
     (if (= i (count lines))
@@ -227,8 +198,6 @@
                          (str/blank? line) ""
                          :else (str (apply str (repeat (want-indent text (offs l)) \space)) (str/triml line)))]
           (recur (inc l) (assoc lines l line)))))))
-
-;; ------------------------------------------------------------ balanced typing
 
 (def ^:private opener-of {\) \( \] \[ \} \{})
 

@@ -23,9 +23,6 @@
   (is (every? #(.endsWith ^String % "/") (vals-at "cd " "")) "cd offers folders only"))
 
 (deftest programs-added-to-path-later
-  ;; A name looked up while missing, then added to a PATH directory, as when
-  ;; stow links a new script into ~/.local/bin, runs and completes (T376).
-  ;; Typing may see the cache up to *recheck-ms* stale; 0 checks every time.
   (binding [programs/*recheck-ms* 0]
    (let [dir (str (fs/create-temp-dir {:prefix "skal-path-"}))
          f (str dir "/skal-later-prog")
@@ -36,8 +33,6 @@
       (is (not (contains? (programs/names) "skal-later-prog")))
       (spit f "#!/bin/sh\n")
       (fs/set-posix-file-permissions f "rwxr-xr-x")
-      ;; A directory's mtime has a resolution of a second or finer; make the
-      ;; change visible however coarse it is.
       (fs/set-last-modified-time dir (java.nio.file.attribute.FileTime/fromMillis (+ 2000 (System/currentTimeMillis))))
       (is (= f (ex/which "skal-later-prog")))
       (is (contains? (programs/names) "skal-later-prog"))
