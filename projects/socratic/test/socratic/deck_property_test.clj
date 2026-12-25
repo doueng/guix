@@ -1,7 +1,4 @@
 (ns socratic.deck-property-test
-  "Property tests for socratic.deck: queue membership/ordering/caps/filtering,
-  day-start laws, new-today, forecast, true-retention, counts, reviews-per-day,
-  and add-logs."
   (:require [clojure.test :refer [deftest is]]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
@@ -10,7 +7,6 @@
             [socratic.spec :refer [defspec reached!]]))
 
 (defn- live?
-  "Independent oracle for active cards (does not call deck/active?)."
   [c]
   (and (not (:deleted c)) (not (:suspended c))))
 

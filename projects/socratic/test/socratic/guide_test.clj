@@ -47,7 +47,6 @@
 (def ^:private path-re #"/home/engstrand/[A-Za-z0-9_./-]+")
 
 (deftest every-file-it-names-exists
-  ;; The guide points at real files on this laptop; on another machine there is nothing to check.
   (when (fs/exists? "/home/engstrand/guix")
     (let [s @laptop
           texts (concat (map :text (:lines s)) (mapcat (juxt :front :back) (:cards s)))

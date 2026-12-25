@@ -1,7 +1,4 @@
 (ns socratic.gens.sync
-  "Generators for sync properties: varied cards across all vocab/card-kinds,
-  per-trial immutable log tables allowing :at ties, structural bad cards and
-  bad logs (including non-map JSON values), and flaky-network histories."
   (:require [clojure.string :as str]
             [clojure.test.check.generators :as gen]
             [socratic.vocab :as vocab]))
@@ -11,12 +8,10 @@
 (def all-card-kinds (vec (sort vocab/card-kinds)))
 
 (defn gen-good-card?
-  "Independent generator-level oracle: valid generated cards have id starting c-."
   [c]
   (and (map? c) (string? (:id c)) (str/starts-with? (:id c) "c-")))
 
 (defn gen-good-log?
-  "Independent generator-level oracle: valid generated logs have id starting l-."
   [l]
   (and (map? l) (string? (:id l)) (str/starts-with? (:id l) "l-")))
 
@@ -36,8 +31,6 @@
      :created-at created-at :updated-at updated-at :suspended suspended :deleted deleted}))
 
 (def gen-bad-card
-  "Structurally invalid cards: non-map JSON values, unknown kinds, blank
-  required fields, bad :refs, non-int timestamps."
   (gen/one-of
    [(gen/elements [nil 123 "bad" [1] true])
     (gen/let [base gen-card
@@ -64,8 +57,6 @@
       (mutation base))]))
 
 (def gen-log-table
-  "Per-trial immutable log table: distinct l-* ids, allowing :at ties and varied
-  optional fields (:duration-ms, :device)."
   (gen/let [entries (gen/vector
                      (gen/hash-map
                       :card (gen/elements card-ids)
@@ -77,8 +68,6 @@
     (vec (map-indexed (fn [i e] (assoc e :id (str "l-" (inc i)))) entries))))
 
 (def gen-bad-log
-  "Structurally invalid logs: non-maps, out-of-range ratings, non-positive :at,
-  blank/missing :id or :card, bad :duration-ms or :device."
   (gen/elements [nil
                  123
                  "bad"
@@ -114,7 +103,6 @@
     (gen-batch-from table)))
 
 (def gen-history
-  "Batches sharing one per-trial log table, with bounded repeats simulating retries."
   (gen/let [table gen-log-table
             batches (gen/vector (gen-batch-from table) 1 6)
             repeats (gen/vector (gen/choose 0 (dec (count batches))) 0 3)]

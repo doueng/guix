@@ -1,8 +1,4 @@
 (ns socratic.sync
-  "Merging the phone's changes into the store. Review logs are facts: a set
-  keyed by id, so a retried or duplicated upload changes nothing. Cards are
-  edited in place: the later :updated-at wins, and a tie keeps the stored one.
-  The phone applies the same rules to what the server sends back."
   (:require [clojure.string :as str]
             [socratic.vocab :as vocab]))
 
@@ -32,7 +28,6 @@
               (int? updated-at)))))
 
 (defn card-wins?
-  "Whether INCOMING should replace STORED (nil when absent)."
   [stored incoming]
   (or (nil? stored) (> (:updated-at incoming) (:updated-at stored))))
 
@@ -42,7 +37,6 @@
   [{:keys [stored-cards stored-log-ids]} {:keys [cards logs]}]
   (let [good-cards (filter valid-card? cards)
         good-logs (filter valid-log? logs)
-        ;; Within one batch, the latest edit of a card is the one that counts.
         latest (vals (reduce (fn [m c] (if (card-wins? (get m (:id c)) c) (assoc m (:id c) c) m)) {} good-cards))
         new-logs (vals (reduce (fn [m l] (if (or (contains? stored-log-ids (:id l)) (contains? m (:id l))) m (assoc m (:id l) l))) {} good-logs))]
     {:cards (vec (filter #(card-wins? (get stored-cards (:id %)) %) latest))

@@ -1,8 +1,4 @@
 (ns socratic.sync-property-test
-  "Property tests for socratic.sync: G-Set log convergence & commutativity,
-  LWW card merge with tie-keeps-stored, replay idempotence, merge-batch delta
-  minimality & exact rejection counts, card-wins? laws, and accept+reject
-  validation."
   (:require [clojure.string :as str]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
@@ -22,8 +18,6 @@
   (reduce apply-batch {:cards {} :logs {}} history))
 
 (defn- expected-cards
-  "Independent LWW oracle: fold valid cards in arrival order, strictly newer
-  :updated-at wins and a tie keeps the stored card."
   [cards]
   (reduce (fn [m c]
             (let [cur (get m (:id c))]

@@ -1,7 +1,4 @@
 (ns socratic.server
-  "HTTP on loopback, published on the tailnet by tailscale serve. Static
-  assets are gzipped once and served under content-hashed names; the API is
-  JSON, and a tutor turn streams as server-sent events."
   (:require [babashka.fs :as fs]
             [cheshire.core :as json]
             [clojure.java.io :as io]
@@ -15,8 +12,6 @@
   (:import [java.security MessageDigest]
            [java.util.zip GZIPOutputStream]
            [java.io ByteArrayOutputStream]))
-
-;; Static files
 
 (defn- gzip ^bytes [^bytes b]
   (let [out (ByteArrayOutputStream.)]
@@ -37,8 +32,6 @@
     {:type (get types ext "application/octet-stream") :raw b :gz (gzip b) :etag (str "\"" (sha b) "\"")}))
 
 (defn load-static
-  "Every file under DIR: hashed /assets/name.HASH.ext for assets, and the
-  index and service worker with the hashed names written into them."
   [dir]
   (let [files (for [f (fs/glob dir "**") :when (fs/regular-file? f)]
                 [(str "/" (str/replace (str (fs/relativize dir f)) "\\" "/")) (fs/read-all-bytes f)])
@@ -64,8 +57,6 @@
                 (gz? req) (assoc "Content-Encoding" "gzip"))
      :body (java.io.ByteArrayInputStream. (if (gz? req) gz raw))}))
 
-;; JSON
-
 (defn- json-response
   ([body] (json-response 200 body))
   ([status body]
@@ -73,13 +64,10 @@
     :body (json/generate-string body)}))
 
 (defn- cached-json
-  "A JSON body that rarely changes, gzipped and with an ETag."
   [req body]
   (serve-entry req (entry "x.json" (.getBytes ^String (json/generate-string body) "UTF-8"))))
 
 (defn- body [req] (some-> (:body req) slurp (json/parse-string true)))
-
-;; State
 
 (def default-settings {:model "FSRS-7" :retention 0.9})
 
@@ -93,8 +81,6 @@
      :min-reviews optimiser/min-reviews
      :optimiser-running @optimiser/running
      :history (vec (take 10 (db/params-history)))}))
-
-;; SSE
 
 (defn- sse [ch event data]
   (http/send! ch (str "event: " event "\ndata: " (json/generate-string data) "\n\n") false))
@@ -110,7 +96,6 @@
                       (let [last (atom 0) sent (atom 0)
                             r (sessions/turn! id text
                                               (fn [visible]
-                                                ;; At most every 50 ms, so a fast stream does not flood the phone.
                                                 (let [now (System/currentTimeMillis)]
                                                   (when (and (> (- now @last) 50) (> (count visible) @sent))
                                                     (reset! last now)
@@ -120,15 +105,11 @@
                       (catch Exception e (sse ch "error" {:error (ex-message e)}))
                       (finally (http/close ch)))))})))
 
-;; Routes
-
 (defn- query-param [req k]
   (some (fn [kv] (let [[a b] (str/split kv #"=" 2)] (when (= a k) (java.net.URLDecoder/decode (str b) "UTF-8"))))
         (str/split (or (:query-string req) "") #"&")))
 
 (defn- owner-ok?
-  "When SOCRATIC_OWNER is set, a request that came through tailscale serve
-  must be from that login."
   [req]
   (let [owner (System/getenv "SOCRATIC_OWNER")
         login (get-in req [:headers "tailscale-user-login"])]
@@ -198,7 +179,6 @@
         (json-response 500 {:error (ex-message e)})))))
 
 (defn start!
-  "Open the store and serve. Options: :port :static-dir :db."
   [{:keys [port static-dir db-path ip] :or {ip "127.0.0.1"}}]
   (db/open! db-path)
   (let [stop (http/run-server (handler (load-static static-dir)) {:ip ip :port port :legacy-return-value? false})

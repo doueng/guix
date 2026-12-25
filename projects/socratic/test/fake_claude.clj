@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; A stand-in for `claude -p --input-format stream-json --output-format
-;; stream-json`, for tests: it checks the flags the app must pass, then
-;; answers each user message with scripted text streamed as deltas.
-;; FAKE_CLAUDE_LOG names a file that gets one EDN line per start and turn.
 (require '[cheshire.core :as json] '[clojure.string :as str])
 
 (def args (vec *command-line-args*))

@@ -1,8 +1,4 @@
 (ns socratic.refs
-  "References into a subject's text. A line's ref is act.scene.line, such as
-  3.2.82; a stage direction's is SD 3.2.82.1. A range is 3.2.82-96,
-  3.2.82-3.2.96 or a single ref. Passages are always rendered from the
-  subject's own lines."
   (:require [clojure.string :as str]))
 
 (def ^:private ref-re #"(\d+)\.(\d+)\.(\d+)")
@@ -54,7 +50,6 @@
   #"\[\[[ \t]*(\d+\.\d+\.\d+(?:[ \t]*[-–][ \t]*\d+(?:\.\d+\.\d+)?)?)[ \t]*\]\]")
 
 (def ^:private cite-split-re
-  "cite-re without its group, for splitting text around citations."
   #"\[\[[ \t]*\d+\.\d+\.\d+(?:[ \t]*[-–][ \t]*\d+(?:\.\d+\.\d+)?)?[ \t]*\]\]")
 
 (defn split-citations
@@ -69,6 +64,5 @@
         (conj out rest)))))
 
 (defn citations
-  "Every range cited in TEXT, in order, as written."
   [text]
   (mapv second (re-seq cite-re (or text ""))))

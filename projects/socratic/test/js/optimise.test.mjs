@@ -1,4 +1,3 @@
-// The optimiser end to end on a synthetic learner, through the real fsrs-rs.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import * as F from '../../js/fsrs.mjs'
@@ -6,8 +5,6 @@ import { optimise, revlogCsv } from '../../js/optimise.mjs'
 
 const DAY = 86400000
 
-// A learner who forgets faster than the defaults expect: recall follows a
-// curve with half the default stability, sampled with a fixed seed.
 async function learner(model, nCards) {
   const s = await F.scheduler({ version: model, enableFuzz: false })
   let seed = 7

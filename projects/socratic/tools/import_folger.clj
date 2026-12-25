@@ -1,7 +1,4 @@
 (ns import-folger
-  "Build a subject from a Folger Shakespeare TEIsimple file:
-  bb tools/import_folger.clj IN.xml OUT.edn META.edn
-  META.edn holds what the XML lacks: id, scene titles and themes."
   (:require [clojure.edn :as edn]
             [clojure.pprint :as pp]
             [clojure.string :as str]))
@@ -14,7 +11,6 @@
       (str/replace "&apos;" "'") (str/replace "&amp;" "&")))
 
 (defn- tokens
-  "The XML as [:open name attrs] [:close name] [:text s], skipping the header."
   [xml]
   (let [body (subs xml (str/index-of xml "<body"))]
     (for [[_ close name rest text] (re-seq #"<(/?)([\w:]+)([^>]*)>|([^<]+)" body)
@@ -31,9 +27,6 @@
   (when n (str/replace n #"^SD " "")))
 
 (defn lines
-  "Every spoken line and stage direction in document order:
-  {:ref :act :scene :n :speaker :kind :text}. Verse lines are <l>, prose lines
-  start at <lb>, stage directions are <stage>."
   [xml]
   (let [out (transient [])
         st (volatile! {:speaker nil :kind nil :cur nil :in-speaker false :speaker-text "" :depth 0})
@@ -81,7 +74,6 @@
     (persistent! out)))
 
 (defn cast-list
-  "Characters from the castList: {:id :name :desc}."
   [xml]
   (let [cast (subs xml (str/index-of xml "<castList") (str/index-of xml "</castList>"))]
     (vec (for [[_ id body] (re-seq #"(?s)<castItem xml:id=\"([^\"]+)\"[^>]*>(.*?)</castItem>" cast)

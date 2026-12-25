@@ -1,8 +1,4 @@
 (ns socratic.gens.guide
-  "Generators for guide compiler properties: full valid .guide documents
-  (prose, questions, indented figures, anchors, starter cards, comments,
-  blank lines, Unicode) with pinned expected ASTs, plus an adversarial
-  invalid-guide generator covering every syntax and semantic error."
   (:require [clojure.string :as str]
             [clojure.test.check.generators :as gen]
             [socratic.vocab :as vocab]))
@@ -37,8 +33,6 @@
          {:kind :figure :raw (:raw fig) :text (:expected fig) :anchor? anchor?})]]))
 
 (def gen-valid-guide
-  "Generates a valid .guide document with full syntax and pinned expected
-  parts, units, lines, and cards."
   (gen/let [chapters (gen/vector
                       (gen/let [title gen-sentence
                                 sections (gen/vector
@@ -59,8 +53,7 @@
                          :front gen-sentence
                          :back gen-sentence)
                         0 6)]
-    (let [;; Assign refs and unique anchor names deterministically across chapters/sections.
-          {:keys [src-lines exp-parts exp-units exp-lines anchors]}
+    (let [{:keys [src-lines exp-parts exp-units exp-lines anchors]}
           (loop [[ch & more-ch] (map-indexed vector chapters)
                  acc {:src-lines [] :exp-parts [] :exp-units [] :exp-lines [] :anchors [] :a-seq 0}]
             (if-not ch
@@ -106,7 +99,6 @@
                                :lines (count sec-lines)})))
                   acc
                   (map-indexed vector sections))))))
-          ;; Build valid starter cards from the anchors that exist (guaranteed <= 80 lines apart).
           n-anch (count anchors)
           {:keys [card-lines card-modes]}
           (reduce
@@ -146,8 +138,6 @@
        :has-anchored-figure? (boolean (some #(str/starts-with? % "@figure {#") src-lines))})))
 
 (def gen-invalid-guide
-  "Injects every syntax and semantic error class that compile-guide must reject
-  with clojure.lang.ExceptionInfo."
   (gen/one-of
    [(gen/return {:kind :line-before-section :text "Orphan prose"})
     (gen/return {:kind :line-before-section :text "# C\nOrphan in chapter"})

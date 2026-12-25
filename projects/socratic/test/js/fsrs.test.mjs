@@ -1,6 +1,3 @@
-// The FSRS the app ships (js/fsrs.mjs over ts-fsrs) against independent
-// reference values: fsrs-rs and srs-benchmark for FSRS-7 (via ts-fsrs's own
-// spec), and py-fsrs's tests for FSRS-6.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -101,7 +98,6 @@ for (const model of F.MODELS) {
     for (let trial = 0; trial < 40; trial++) {
       const createdAt = Date.UTC(2025, 0, 1) + Math.floor(rnd() * 365 * DAY)
       const cardId = `prop-${model}-${trial}`
-      // New card has null retrievability.
       const fresh = F.newCard(sNoFuzz, cardId, createdAt)
       assert.equal(F.retrievability(sNoFuzz, fresh, createdAt), null)
 
@@ -118,14 +114,12 @@ for (const model of F.MODELS) {
       assert.equal(r1.states.length, logs.length)
       assert.equal(r1.states[0], 0)
 
-      // Preview grade monotonicity: due[1] <= due[2] <= due[3] <= due[4] and all >= now.
       const now = at
       const prev = F.preview(sNoFuzz, r1.card, now)
       assert.ok(prev[1] >= now, `trial ${trial}: Again due before now`)
       assert.ok(prev[1] <= prev[2] && prev[2] <= prev[3] && prev[3] <= prev[4],
         `trial ${trial}: preview grades not monotonic: ${JSON.stringify(prev)}`)
 
-      // Retrievability bounds and monotonic decay over elapsed time.
       const last = +new Date(r1.card.lastReviewAt)
       const r0 = F.retrievability(sNoFuzz, r1.card, last)
       const rShort = F.retrievability(sNoFuzz, r1.card, last + DAY)
@@ -138,7 +132,6 @@ for (const model of F.MODELS) {
       assert.ok(r0 >= rShort && rShort >= rMed && rMed >= rLong,
         `trial ${trial}: R did not decay monotonically: ${[r0, rShort, rMed, rLong]}`)
 
-      // Replay determinism across independent schedulers (including with fuzz enabled).
       const fa = F.replay(sFuzzA, cardId, createdAt, logs)
       const fb = F.replay(sFuzzB, cardId, createdAt, logs)
       assert.equal(F.due(fa.card), F.due(fb.card))

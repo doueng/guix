@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
-# Everything: Lisp layout, Clojure unit and property tests, FSRS against the
-# reference vectors and the optimiser, the release build, and the WebKit
-# end-to-end walk on a hidden test display.
 set -euo pipefail
 cd "$(dirname "$0")"
 echo '== snabb only (snabb-only: no Python, no bb)'
-# snabb-only comes from ~/guix (desktop/bin); elsewhere this step is skipped.
 if command -v snabb-only >/dev/null; then snabb-only; else echo 'SKIPPED: no snabb-only on PATH'; fi
 
 

@@ -1,6 +1,4 @@
 (ns socratic.app.core
-  "The phone app: state, actions, sync and the tutor stream. Views are in
-  socratic.app.views and dispatch actions as data."
   (:require [clojure.string :as str]
             [replicant.dom :as r]
             [socratic.app.fsrs :as fsrs]
@@ -18,17 +16,12 @@
 (defn new-id [] (str (random-uuid)))
 (defn offset-min [] (- (.getTimezoneOffset (js/Date.))))
 
-;; Persistence
-
 (defn- persist! []
   (let [{:keys [cards logs-by-card outbox cursor server subject]} @state]
     (store/put-key! "deck" {:cards cards :logs (vec (mapcat val logs-by-card)) :outbox outbox :cursor cursor
                              :server (select-keys server [:settings :params]) :subject subject})))
 
-;; FSRS
-
 (defn- recompute!
-  "Replay every card (or only IDS) with the current scheduler."
   ([] (recompute! nil))
   ([ids]
    (when-let [s (:sched @state)]
@@ -38,13 +31,10 @@
        (swap! state (fn [st] (-> st (update :mem merge mem) (update :states-before merge states-before))))))))
 
 (defn- reschedule!
-  "A new scheduler for the current settings and parameters, then replay all."
   []
   (let [{:keys [settings params]} (:server @state)]
     (-> (fsrs/scheduler (or settings {:model "FSRS-7" :retention 0.9}) params)
         (.then (fn [s] (swap! state assoc :sched s :sched-key [settings params]) (recompute!))))))
-
-;; Sync
 
 (declare sync!)
 
@@ -60,8 +50,6 @@
                                                           (if (.-ok resp) b (throw (ex-info (or (:error b) "request failed") b))))))))))))
 
 (defn- apply-changes!
-  "Merge what the server sent: logs are a set; a card replaces ours only when
-  newer and not waiting in our outbox with a newer edit."
   [{:keys [cards logs cursor] :as resp}]
   (let [before (:server @state)]
     (swap! state
@@ -82,7 +70,6 @@
 (defonce ^:private sync-timer (atom nil))
 
 (defn sync!
-  "Send the outbox and fetch changes. A failure keeps the outbox for later."
   []
   (let [{:keys [outbox cursor]} @state
         sent-cards (vals (:cards outbox))
@@ -102,7 +89,6 @@
   (reset! sync-timer (js/setTimeout sync! 800)))
 
 (defn- save-cards!
-  "Save CARDS here and queue them for the server, in one step."
   [cards]
   (let [t (now)
         cs (mapv #(assoc % :updated-at t) cards)]
@@ -114,8 +100,6 @@
     cs))
 
 (defn- save-card! [card] (first (save-cards! [card])))
-
-;; Review
 
 (defn queue []
   (let [st @state]
@@ -138,8 +122,6 @@
     (sync-soon!)
     (next-card!)))
 
-;; Tutor
-
 (defn- load-session! [id]
   (-> (api (str "/api/sessions/" id))
       (.then (fn [s] (swap! state assoc :session s)))
@@ -151,7 +133,6 @@
       (.catch (fn [_] nil))))
 
 (defn- read-sse
-  "Read a server-sent event stream from fetch RESP, calling (on-event name data)."
   [resp on-event]
   (let [reader (.getReader (.-body resp))
         decoder (js/TextDecoder.)
@@ -205,11 +186,7 @@
                (send-turn! nil)))
       (.catch (fn [e] (swap! state assoc :error (str "Could not start: " (ex-message e)))))))
 
-;; Subjects and texts
-
 (defn- load-text!
-  "The subject's text, from the device's copy unless the server's subject
-  list says the text has changed since (or there is no copy)."
   [subject]
   (let [want (:version (first (filter #(= subject (:id %)) (:subjects @state))))
         fresh? (fn [t] (or (nil? want) (= want (:version t))))]
@@ -225,8 +202,6 @@
                                     (store/put-key! (str "text:" subject) t)
                                     (swap! state #(-> % (assoc-in [:texts subject] (refs/index (:lines t)))
                                                       (assoc-in [:text-meta subject] {:version (:version t)}))))))))))))))
-
-;; Routing
 
 (defn- parse-route [hash]
   (let [[a b] (rest (str/split (str/replace (or hash "") #"^#" "") #"/"))]
@@ -246,8 +221,6 @@
       nil)))
 
 (defn go! [path] (set! (.-hash js/location) path))
-
-;; Actions
 
 (defn- settings-changed! [resp]
   (swap! state update :server merge (select-keys resp [:settings :params :reviews :min-reviews :history]))
@@ -308,8 +281,6 @@
     :sync (sync!)
     (js/console.warn "unknown action" (pr-str action))))
 
-;; Rendering
-
 (defonce ^:private root (atom nil))
 
 (defonce ^:private queued (atom false))
@@ -318,7 +289,6 @@
   (reset! queued false)
   (when @root
     (r/render @root (views/app @state (now)))
-    ;; When the home screen first shows the subject; the e2e reads it as the time to interactive.
     (when (and (not (.-socraticReady js/window)) (seq (:subjects @state)) (:sched @state))
       (set! (.-socraticReady js/window) (.now js/performance)))))
 

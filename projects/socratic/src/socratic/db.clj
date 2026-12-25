@@ -1,7 +1,4 @@
 (ns socratic.db
-  "The store: one SQLite file. Every write of a card or review log takes the
-  next value of a change counter, seq, so a client asks for everything after
-  the seq it last saw."
   (:require [cheshire.core :as json]
             [clojure.string :as str]
             [socratic.sqlite :as sq]
@@ -60,8 +57,6 @@
 (defn meta-get [k] (some-> (q ["select v from meta where k = ?" k]) first :v json/parse-string))
 (defn meta-set! [k v] (x! ["insert into meta(k, v) values (?, ?) on conflict(k) do update set v = excluded.v" k (json/generate-string v)]))
 
-;; Cards and logs
-
 (defn- row->card [r]
   {:id (:id r) :subject (:subject r) :kind (:kind r) :front (:front r) :back (:back r)
    :refs (json/parse-string (:refs r)) :origin (some-> (:origin r) (json/parse-string true))
@@ -100,7 +95,6 @@
           (:id r))))
 
 (defn apply-batch!
-  "Merge a batch {:cards :logs} from a client; returns the merge result."
   [{:keys [cards logs] :as batch}]
   (tx
    (let [card-ids (distinct (keep #(when (and (map? %) (string? (:id %))) (:id %)) cards))
@@ -113,7 +107,6 @@
      m)))
 
 (defn changes-since
-  "Cards and logs written after seq CURSOR, and the new cursor."
   [cursor]
   (tx
    {:cards (mapv row->card (q ["select * from cards where seq > ? order by seq" cursor]))
@@ -123,8 +116,6 @@
 (defn all-logs [] (mapv row->log (q ["select * from review_logs order by card, at"])))
 (defn review-count [] (:n (first (q ["select count(*) as n from review_logs"]))))
 (defn card [id] (some-> (q ["select * from cards where id = ?" id]) first row->card))
-
-;; Sessions and messages
 
 (defn- row->session [r]
   {:id (:id r) :subject (:subject r) :focus (json/parse-string (:focus r) true) :phase (:phase r)
@@ -157,8 +148,6 @@
                  :app (some-> (:app r) (json/parse-string true)) :at (:at r)})
         (q ["select * from messages where session = ? order by n" session])))
 
-;; Parameters
-
 (defn add-params! [{:keys [model w reviews loss-before loss-after accepted note]}]
   (x! ["insert into params(model, w, reviews, loss_before, loss_after, accepted, trained_at, note) values (?,?,?,?,?,?,?,?)"
        model (json/generate-string w) reviews loss-before loss-after (if accepted 1 0) (now) note]))
@@ -170,6 +159,5 @@
 (defn params-history [] (mapv row->params (q ["select * from params order by id desc limit 50"])))
 
 (defn current-params
-  "The newest accepted parameters for MODEL, or nil for the defaults."
   [model]
   (some-> (q ["select * from params where model = ? and accepted = 1 order by id desc limit 1" model]) first row->params))

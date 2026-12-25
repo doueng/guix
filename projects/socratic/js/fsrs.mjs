@@ -1,13 +1,7 @@
-// The app's only door to FSRS: ts-fsrs, the reference TypeScript
-// implementation (MIT, https://github.com/open-spaced-repetition/ts-fsrs).
-// The phone bundles this file for scheduling; the optimiser imports it to
-// replay history. A card's memory state is never stored as truth: it is the
-// replay of its review logs through these functions.
 import { DefaultScheduler, State } from 'ts-fsrs'
 
 export const MODELS = ['FSRS-7', 'FSRS-6']
 
-// Anki's defaults: learning steps 1m and 10m, one 10m relearning step, fuzz on.
 export const CONFIG = {
   learningSteps: ['1m', '10m'],
   relearningSteps: ['10m'],
@@ -39,7 +33,6 @@ export function replay(s, id, createdAt, logs) {
   return { card, states }
 }
 
-// The due time of each grade if the card were reviewed at NOW.
 export function preview(s, card, now) {
   const out = {}
   for (const p of s.preview({ card, now: new Date(now) })) out[p.grade] = +new Date(p.card.dueAt)

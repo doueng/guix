@@ -1,18 +1,11 @@
 (ns socratic.spec
-  "defspec for runtimes whose test.check lacks clojure-test: a deftest that
-  runs quick-check with seed/multiplier support, reachability claims, and full
-  failure reporting (including exceptions)."
   (:require [clojure.set :as set]
             [clojure.test :as t]
             [clojure.test.check :as tc]))
 
-(def ^:dynamic *reached*
-  "Atom of labels recorded by `reached!` during the current defspec, or nil."
-  nil)
+(def ^:dynamic *reached* nil)
 
 (defn reached!
-  "Record that LABEL occurred, or only when COND is truthy. Returns COND (true
-  when omitted) so it can sit inside a property's logic."
   ([label] (reached! label true))
   ([label cond]
    (when (and cond *reached*)

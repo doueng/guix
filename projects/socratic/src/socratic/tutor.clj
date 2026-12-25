@@ -1,7 +1,4 @@
 (ns socratic.tutor
-  "What the tutor is told, and what it tells the app. The method is Jane
-  Street's socratic-tutor skill, unchanged (resources/socratic-tutor, MIT).
-  Each reply ends with an <app>{json}</app> block that the phone never sees."
   (:require [cheshire.core :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -9,7 +6,6 @@
             [socratic.vocab :as vocab]))
 
 (defn skill-text
-  "The skill's body without its front matter."
   []
   (let [s (slurp (or (io/resource "socratic-tutor/SKILL.md")
                      (io/file "resources/socratic-tutor/SKILL.md")))]
@@ -27,7 +23,6 @@
   help, say which.")
 
 (defn protocol
-  "The app's rules, which sit after the skill in the system prompt."
   [subject]
   (let [v (vocab/of subject)]
    (str "# How this app works
@@ -79,7 +74,6 @@ to it:
     (str "## " (vocab/unit-heading subject act scene) (when (seq (:title u)) (str ": " (:title u))))))
 
 (defn text-block
-  "The whole text, one line per reference, speakers named once per speech."
   [subject]
   (let [sb (StringBuilder.)]
     (loop [[l & more] (:lines subject) prev nil]
@@ -114,8 +108,6 @@ to it:
     (str value)))
 
 (defn system-prompt
-  "The tutor's system prompt for SUBJECT. The focus goes in the first user
-  message, so every session of a subject shares one cached prefix."
   [subject]
   (str "# Method: the socratic-tutor skill\n\n"
        "(From Jane Street's agent_skills, https://github.com/janestreet/agent_skills, MIT licence.)\n\n"
@@ -125,12 +117,9 @@ to it:
        (text-block subject)))
 
 (defn opening-message
-  "The first user message of a session."
   [subject focus level]
   (str "Teach me " (:title subject) ". Focus: " (focus-label subject focus) "."
        (when (seq level) (str " About me: " level))))
-
-;; The reply
 
 (defn split-reply
   "[visible-text app-json-string-or-nil] for a whole reply. Anything after

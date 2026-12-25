@@ -1,18 +1,11 @@
 (ns socratic.app.views
-  "Pure views: (app state now) returns hiccup for Replicant. Event handlers
-  are action vectors, which socratic.app.core performs."
   (:require [clojure.string :as str]
             [socratic.app.fsrs :as fsrs]
             [socratic.deck :as deck]
             [socratic.refs :as refs]
             [socratic.vocab :as vocab]))
 
-;; Text and passages
-
 (defn line-view
-  "One line of a text: a stage direction, or a numbered line (prose, verse,
-  a question, a figure), with its speaker when it starts a speech. ATTRS go
-  on the numbered line."
   [l prev attrs]
   (if (= :stage (:kind l))
     [:div.stage {:replicant/key (:ref l)} (:text l)]
@@ -24,7 +17,6 @@
       (if (= :figure (:kind l)) [:pre.lt (:text l)] [:span.lt (:text l)])]]))
 
 (defn passage-view
-  "The lines of RANGE from the subject's own text, with references."
   [idx range]
   (if-let [ls (and idx (refs/passage idx range))]
     [:figure.passage {:replicant/key range}
@@ -41,7 +33,6 @@
             :else t))))
 
 (defn rich-text
-  "Tutor text: paragraphs, with each [[ref]] citation drawn as its passage."
   [idx text]
   (into [:div.rich]
         (mapcat (fn [i part]
@@ -52,8 +43,6 @@
                         [:pre.map p]
                         [:p (interpose [:br] (map emph (str/split-lines p)))]))))
                 (range) (refs/split-citations text))))
-
-;; Pieces
 
 (defn- bar [level]
   [:span.bar (for [i (range 5)] [:span {:class (if (< i level) "on" "off")}])])
@@ -80,11 +69,7 @@
 (defn- subject-of [st] (first (filter #(= (:subject st) (:id %)) (:subjects st))))
 (defn- idx-of [st] (get-in st [:texts (:subject st)]))
 
-;; Pages
-
 (defn starter-missing
-  "The subject's starter cards that are not in the deck yet (deleted ones
-  count as in it, so a removed card stays removed)."
   [st s]
   (remove #(contains? (:cards st) (:id %)) (:cards s)))
 
@@ -123,7 +108,6 @@
      (when-not (:online st) [:p.note "Offline: reviews are saved here and sent when you are back."])]))
 
 (defn focus-kinds
-  "[kind label] for the ways to focus a session in subject S."
   [s]
   (let [v (vocab/of s)]
     (cond-> [["scene" (:unit v)] ["act" (:part v)]]
@@ -131,7 +115,6 @@
       true (conj ["theme" "Theme"] ["whole" (:whole v)]))))
 
 (defn focus-options
-  "[value label] pairs for a focus KIND in subject S."
   [s kind]
   (case kind
     "scene" (for [u (:units s)] [(str (:act u) "." (:scene u)) (str (:act u) "." (:scene u) "  " (:title u))])

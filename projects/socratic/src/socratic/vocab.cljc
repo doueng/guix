@@ -1,9 +1,4 @@
-(ns socratic.vocab
-  "What a subject's parts are called, by its kind. A subject's text has two
-  levels of parts and numbered lines in them, so a reference is always
-  part.unit.line (3.2.82): an act and a scene in a play, a chapter and a
-  section in a guide. The lines keep :act and :scene as the two levels'
-  numbers whatever the kind.")
+(ns socratic.vocab)
 
 (def ^:private kinds
   {:play {:part "Act" :unit "Scene" :whole "Whole play" :read "Read the play"
@@ -25,7 +20,6 @@
            :passage-card "concept"}})
 
 (def card-kinds
-  "Every card kind any subject may hold, and manual for cards made by hand."
   (into #{"manual"} (mapcat (comp keys :card-kinds) (vals kinds))))
 
 (defn kind
@@ -46,7 +40,6 @@
   (kinds (kind subject)))
 
 (defn unit-heading
-  "Act 3, Scene 2 or Chapter 3, Section 2."
   [subject part unit]
   (let [v (of subject)]
     (str (:part v) " " part ", " (:unit v) " " unit)))

@@ -1,6 +1,4 @@
 (ns socratic.app.fsrs
-  "The phone's FSRS: js/fsrs.mjs over ts-fsrs, bundled as window.SocraticFSRS.
-  Every card's memory is the replay of its logs."
   (:require [socratic.deck :as deck]))
 
 (defn- lib [] (.-SocraticFSRS js/window))

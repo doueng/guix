@@ -1,7 +1,4 @@
 (ns socratic.extra-property-test
-  "Additional surface PBTs (vocab, optimiser/due?, db model-based sync & cursor
-  pagination) and scale probes (1,200-item SQLite batch, 1,000-card/5,000-log
-  deck, >80-line guide section, 100-citation split)."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [clojure.test.check.generators :as gen]
@@ -15,8 +12,6 @@
             [socratic.spec :refer [defspec reached!]]
             [socratic.sync :as sync]
             [socratic.vocab :as vocab]))
-
-;; --- socratic.vocab ---
 
 (defspec vocab-kind-of-and-unit-heading-resilience 200
   {:reach #{:play :guide :string-kind :symbol-kind :unknown-kind :non-named-kind :nil-subject}}
@@ -50,8 +45,6 @@
            (every? #(contains? vocab/card-kinds %) (keys (:card-kinds v)))
            (= h (str (:part v) " " part ", " (:unit v) " " unit))))))
 
-;; --- socratic.optimiser/due? ---
-
 (defspec optimiser-due-threshold-ratio-and-monotonicity 300
   {:reach #{:below-400 :exact-400-nil :odd-last-below :odd-last-at-ceil :exact-ratio}}
   (prop/for-all [[reviews last-fit]
@@ -83,8 +76,6 @@
       (reached! :exact-ratio (and (some? last-fit) (pos? last-fit)
                                   (>= reviews 400) (= (* 2 reviews) (* 3 last-fit))))
       (and (= res expected) mono-up mono-last))))
-
-;; --- socratic.db model-based PBT ---
 
 (defn- norm-card [c]
   (-> c
@@ -120,7 +111,6 @@
                 delta (db/changes-since cursor)
                 next-cursor (:cursor delta)
                 next-model (-> model
-                               ;; SQLite put-card! preserves the first-stored :created-at on update.
                                (update :cards (fn [cs]
                                                 (reduce (fn [acc c]
                                                           (let [nc (norm-card c)
@@ -159,8 +149,6 @@
       (finally
         (db/close!)))))
 
-;; --- Scale probes ---
-
 (deftest scale-db-batch-exceeds-sqlite-bind-limit
   (db/open! nil)
   (try
@@ -176,7 +164,6 @@
                      (range n))
           r1 (db/apply-batch! {:cards cards :logs logs})
           c1 (db/changes-since 0)
-          ;; Second batch updates half the cards and retries all 1,200 logs.
           cards2 (mapv #(assoc % :front (str (:front %) " v2") :updated-at 20) (take 600 cards))
           r2 (db/apply-batch! {:cards cards2 :logs logs})
           c2 (db/changes-since (:cursor c1))]

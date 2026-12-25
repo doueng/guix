@@ -1,11 +1,3 @@
-// Fit FSRS parameters to the learner's own review history with fsrs-rs, the
-// reference Rust implementation compiled to WebAssembly
-// (@open-spaced-repetition/binding, MIT). Reads JSON on stdin:
-//   {model, current: [w] | null, retention, tzOffsetMin, nextDayStartsAt,
-//    cards: [{id, createdAt, logs: [{rating, at}]}]}
-// and prints {model, w, reviews, lossBefore, lossAfter, accepted, note}.
-// New parameters are accepted only when they predict the history better than
-// the current ones, as Anki does.
 process.env.NAPI_RS_FORCE_WASI ??= '1'
 import * as F from './fsrs.mjs'
 

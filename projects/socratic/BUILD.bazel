@@ -42,7 +42,6 @@ SOCRATIC_FAST_NAMESPACES = [
     for ns in SOCRATIC_FAST_NAMESPACES
 ]
 
-# Audits live /home/engstrand/... file references in subjects/laptop/
 snabb_test(
     name = "guide_test",
     chdir = "projects/socratic",

@@ -1,6 +1,4 @@
 (ns socratic.sessions
-  "Tutor sessions: a focus in a subject, the conversation, the skill map, and
-  the cards the tutor adds."
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
             [socratic.claude :as claude]
@@ -9,14 +7,12 @@
             [socratic.subjects :as subjects]
             [socratic.tutor :as tutor]))
 
-(defonce ^{:doc "The data directory, when set in-process (tests)."} data-override (atom nil))
+(defonce data-override (atom nil))
 
 (defn data-dir [] (str (fs/absolutize (or @data-override (System/getenv "SOCRATIC_DATA") "data"))))
 (defn model [] (or (System/getenv "SOCRATIC_CLAUDE_MODEL") "sonnet"))
 
 (defn- system-file
-  "The subject's system prompt on disk, rewritten when it changes, so every
-  session of a subject shares one cached prompt prefix."
   [subject]
   (let [f (fs/path (data-dir) "prompts" (str (:id subject) ".md"))
         text (tutor/system-prompt subject)]
@@ -32,7 +28,6 @@
 (defn uuid [] (str (random-uuid)))
 
 (defn create!
-  "A new session; starts its Claude Code process so the first turn is warm."
   [{:keys [subject focus level]}]
   (let [s (subjects/subject subject)
         id (uuid)]
@@ -47,7 +42,6 @@
     (assoc s :messages (db/messages id))))
 
 (defn- add-cards!
-  "Store the tutor's cards for SESSION; returns them."
   [session message-id cards]
   (let [t (db/now)
         cs (vec (for [[i c] (map-indexed vector cards)]

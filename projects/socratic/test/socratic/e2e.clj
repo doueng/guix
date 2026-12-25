@@ -1,9 +1,4 @@
 (ns socratic.e2e
-  "The app in WebKit (WebKitWebDriver and MiniBrowser from Guix's
-  webkitgtk-for-gtk3) at phone size, on the hidden test display (T200),
-  against a throwaway server whose Claude is test/fake_claude.clj. It walks a
-  tutor session, the cards it makes, a review, offline review and sync, the
-  reader and progress. `bb e2e` runs it; it starts a display when not in one."
   (:require [babashka.fs :as fs]
             [babashka.http-client :as http]
             [babashka.process :as p]
@@ -23,8 +18,6 @@
       (throw (ex-info "No WebKitGTK: guix build webkitgtk-for-gtk3 failed" {}))))
 
 (defn webkit
-  "A WebKit driver: {:eval (fn [js]) :go (fn [url]) :shot (fn [file]) :close (fn [])}.
-  ENV is extra environment, such as a test display's."
   ([] (webkit {}))
   ([env]
    (let [root (webkit-root)
@@ -53,7 +46,6 @@
       :close (fn [] (try (call :delete s) (catch Exception _ nil)) (p/destroy-tree driver))})))
 
 (defn wait!
-  "Poll JS in D until it is truthy, for up to MS; its last value."
   [d js & [ms]]
   (let [deadline (+ (System/currentTimeMillis) (or ms 15000))]
     (loop []
@@ -68,7 +60,6 @@
   (str "(() => { const el = [...document.querySelectorAll(" (json/generate-string selector) ")]"
        ".find(e => e.textContent.trim().startsWith(" (json/generate-string text) ")); if (el) el.click(); return !!el; })()"))
 (defn- set-value-js
-  "Set a field's value the way typing would, so the app's input handler runs."
   [selector value]
   (str "(() => { const el = " (q selector) "; if (!el) return false; el.value = " (json/generate-string value) ";"
        "el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', {bubbles: true})); return true; })()"))
@@ -80,7 +71,6 @@
   (server/start! {:port port :static-dir "release/public" :db-path (str (fs/path data "socratic.db"))}))
 
 (defn walk
-  "Run the app through D; [[check passed? detail] ...]."
   [d shots env-data]
   (let [results (atom [])
         check! (fn [what v] (swap! results conj [what (boolean v) v]) v)
@@ -89,13 +79,11 @@
         url (str "http://127.0.0.1:" port "/")
         srv (atom (serve! env-data port))]
     (try
-      ;; Home, and the time until it is interactive.
       ((:go d) url)
       (check! "home shows the subject" (wait! d (str "(" (text-of "h1") "||'').includes('Julius Caesar')")))
       (check! "interactive within 1 s of navigation" (let [t (wait! d "window.socraticReady")] (when (and (number? t) (< t 1000)) t)))
       (shot! "1-home")
 
-      ;; A tutor session on 3.2.
       ((:go d) (str url "#/tutor"))
       (wait! d (q "select.pick"))
       ((:eval d) (set-value-js "select.pick" "3.2"))
@@ -122,7 +110,6 @@
       (check! "a command button sends the skill's command" (wait! d (str "(" (text-of ".chat") "||'').includes('third repetition')") 20000))
       (shot! "3-session-card")
 
-      ;; Review the tutor's card.
       ((:go d) (str url "#/review"))
       (check! "the card is due" (wait! d (str "(" (text-of ".front") "||'').includes('How does Antony turn')")))
       ((:eval d) (click-js "button" "Show answer"))
@@ -133,7 +120,6 @@
       (check! "the review reaches the server"
               (some (fn [_] (Thread/sleep 300) (pos? (db/review-count))) (range 30)))
 
-      ;; Offline: stop the server, reload from the service worker, review a hand-made card, then sync.
       (check! "the service worker controls the page" (wait! d "navigator.serviceWorker && navigator.serviceWorker.ready.then(r => !!r.active)" 10000))
       ((:stop @srv))
       ((:go d) (str url "#/cards"))
@@ -158,7 +144,6 @@
               (some (fn [_] (Thread/sleep 300) (= 2 (db/review-count))) (range 40)))
       (check! "and so does the hand-made card" (some #(str/includes? (:front %) "Et tu") (:cards (db/changes-since 0))))
 
-      ;; Reader and progress.
       ((:go d) (str url "#/read"))
       (wait! d (q "select.pick"))
       ((:eval d) (set-value-js "select.pick" "3.2"))
@@ -172,7 +157,6 @@
               (wait! d "document.querySelectorAll('svg.chart').length === 2 && document.body.textContent.includes('FSRS-7')"))
       (shot! "6-progress")
 
-      ;; A second subject: the guide to this laptop, with its starter deck, figures and a session.
       ((:go d) url)
       (wait! d (q ".subjects button"))
       ((:eval d) (click-js ".subjects button" "Your laptop"))
@@ -181,7 +165,6 @@
         (check! "it offers its starter deck" (wait! d (str "(" (text-of ".starter p") "||'').startsWith('" n " starter cards')")))
         (shot! "7-laptop-home")
         ((:eval d) (click-js ".starter button" "Add them"))
-        ;; The day's 20 new cards are shared by every subject, and the play's walk started 2 today.
         (check! "the starter cards are due, up to the day's new-card limit"
                 (wait! d (str "!" (q ".starter") " && (" (text-of ".big strong") "||'') === '18'")))
         (check! "and they reach the server"

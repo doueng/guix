@@ -1,8 +1,4 @@
 (ns socratic.gens.deck
-  "Generators for deck properties: wide timestamps (including near epoch 0 and
-  04:00 local boundaries), timezone offsets (including half-hour zones),
-  cards with ties, both suspended & deleted flags, omitted/nil mem entries,
-  multi-subject decks, and multi-log/unsorted/future-dated histories."
   (:require [clojure.test.check.generators :as gen]))
 
 (def day-ms 86400000)
@@ -10,7 +6,6 @@
 (def subjects ["julius-caesar" "laptop" "other"])
 
 (defn ref-day-start
-  "Independent reference for the study day start holding T at OFFSET-MIN."
   [t offset-min]
   (let [shift (- (* (or offset-min 0) 60000) (* 4 3600000))
         local (+ t shift)]
@@ -145,8 +140,6 @@
        :days days})))
 
 (def gen-log-batches
-  "Two batches of logs that share some card ids, timestamps (:at ties), and
-  duplicate log ids (sometimes with different payloads to test first-wins)."
   (let [gen-id (gen/elements ["l1" "l2" "l3" "l4" "l5" "l6"])
         gen-card (gen/elements ["c1" "c2" "c3"])
         gen-log (gen/hash-map :id gen-id

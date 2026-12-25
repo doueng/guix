@@ -1,6 +1,4 @@
 (ns socratic.app.store
-  "A key-value store in IndexedDB, so cards, logs and the outbox survive
-  offline and reloads. Values are EDN strings."
   (:require [cljs.reader :as reader]))
 
 (def ^:private db-name "socratic")
@@ -22,7 +20,6 @@
                  (set! (.-onerror req) (fn [_] (fail (.-error req)))))))
 
 (defn get-key
-  "A promise of the value at K, or nil."
   [k]
   (-> (open)
       (.then (fn [db] (req->promise (.get (.objectStore (.transaction db "kv" "readonly") "kv") (str k)))))
@@ -30,7 +27,6 @@
       (.catch (fn [_] nil))))
 
 (defn put-key!
-  "Store V at K; a promise."
   [k v]
   (-> (open)
       (.then (fn [db] (req->promise (.put (.objectStore (.transaction db "kv" "readwrite") "kv") (pr-str v) (str k)))))

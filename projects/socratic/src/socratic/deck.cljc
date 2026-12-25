@@ -1,8 +1,4 @@
-(ns socratic.deck
-  "The review queue and the progress numbers, from cards, logs and each
-  card's FSRS memory: {:due ms :state 0-3 :stability days :reps n}, which the
-  phone gets by replaying the logs through ts-fsrs. Pure, so the same code is
-  property-tested under bb.")
+(ns socratic.deck)
 
 (def day-ms 86400000)
 
@@ -21,7 +17,6 @@
     (- (* (floor-div local day-ms) day-ms) shift)))
 
 (defn new-today
-  "How many cards had their first review in the study day holding NOW."
   [logs-by-card now offset-min]
   (let [d (day-start now offset-min)
         end (+ d day-ms)]
@@ -74,7 +69,6 @@
     {:n n :passed passed :rate (when (pos? n) (/ passed n))}))
 
 (defn counts
-  "Cards by memory state: {:new :learning :review :suspended}."
   [{:keys [cards mem]}]
   (reduce (fn [m c]
             (cond (:deleted c) m

@@ -1,12 +1,9 @@
 (ns import-guide
-  "Build a subject from a guide (socratic.guide says the format):
-  snabb -cp src tools/import_guide.clj IN.guide META.edn OUT.edn"
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
             [socratic.guide :as guide]))
 
 (defn render
-  "The subject as EDN text, one line, unit and card per line, so diffs read."
   [s]
   (let [rows #(str "\n [" (str/join "\n  " (map pr-str %)) "]")]
     (str "{" (str/join "\n " (for [[k v] (dissoc s :lines :units :cards)] (str (pr-str k) " " (pr-str v))))

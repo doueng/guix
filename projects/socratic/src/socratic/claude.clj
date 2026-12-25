@@ -1,8 +1,4 @@
 (ns socratic.claude
-  "Claude Code as the tutor's model, run the way bbh runs it: one long-lived
-  `claude -p` per session with stream-json in and out, no tools, on the
-  user's own Claude login. A process idle for ten minutes is ended; the next
-  turn resumes its session from disk."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -14,7 +10,7 @@
 
 (def idle-ms (* 10 60 1000))
 
-(defonce ^{:doc "The command to run instead of claude, for tests: a vector."} program (atom nil))
+(defonce program (atom nil))
 
 (defn- command [{:keys [model system-file session-id resume?]}]
   (concat (or @program [(or (System/getenv "SOCRATIC_CLAUDE") "claude")])
@@ -94,7 +90,6 @@
               :else (recur))))))))
 
 (defn reap!
-  "End processes idle longer than idle-ms."
   []
   (let [now (System/currentTimeMillis)]
     (doseq [[sid {:keys [last]}] @procs

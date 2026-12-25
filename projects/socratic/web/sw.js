@@ -1,6 +1,3 @@
-// Offline shell: the app, its assets and each subject's text come from the
-// cache, refreshed in the background. The API is never cached here: the
-// app keeps its own data in IndexedDB.
 const CACHE = 'socratic-/assets/app.js-/assets/fsrs.js-/assets/app.css'
 const SHELL = ['/', '/assets/app.js', '/assets/fsrs.js', '/assets/app.css', '/assets/icon.svg', '/manifest.webmanifest']
 

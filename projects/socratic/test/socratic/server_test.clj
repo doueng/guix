@@ -1,5 +1,4 @@
 (ns socratic.server-test
-  "The server over HTTP, with a throwaway store and test/fake_claude.clj."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
