@@ -1,13 +1,4 @@
 (ns spejare.perceive
-  "Where on the screen a prompt points, cheapest tier first:
-    :local      a place given in numbers or by the cursor, or a window named by
-                its own words
-    :jev        TypeSafe Jev picks one of the listed windows; sees no pixels
-    :ocr        a local tesseract reads one cropped picture
-    :local-vlm  a vision model on this host looks at the picture
-    :vlm        a vision model in the cloud does
-  A tier needs its program, URL or API key in the environment. Without one, or
-  when it fails, the next answers, and the local matcher last."
   (:require [babashka.fs :as fs]
             [babashka.http-client :as http]
             [babashka.process :as process]
@@ -29,7 +20,6 @@
 (def jev-endpoint "https://api.typesafe.ai/v1/systemone")
 
 (def vlm-providers
-  "In the order tried; the first whose key is set is used."
   [{:provider :openrouter :env "OPENROUTER_API_KEY" :model "google/gemini-2.5-flash"
     :endpoint "https://openrouter.ai/api/v1/chat/completions"}
    {:provider :anthropic :env "ANTHROPIC_API_KEY" :model "claude-haiku-4-5"
@@ -38,7 +28,6 @@
     :endpoint "https://api.openai.com/v1/chat/completions"}])
 
 (defn loopback?
-  "Whether URL names this host itself, so that what is sent there stays here."
   [url]
   (try
     (let [uri (URI. (str url))]
@@ -50,7 +39,6 @@
 (defn- local-vlm [env]
   (when-let [url (not-empty (get env "SPEJARE_LOCAL_VLM_URL"))]
     (when-not (loopback? url)
-      ;; Not ignored: a cloud tier would then get the picture meant to stay here.
       (throw (ex-info "SPEJARE_LOCAL_VLM_URL must be on 127.0.0.1, localhost or [::1]" {:error :usage})))
     {:provider :local :endpoint url
      :model (or (not-empty (get env "SPEJARE_LOCAL_VLM_MODEL")) "gemma-4-E2B-it")}))
@@ -78,12 +66,9 @@
               vlm-providers)})
 
 (def ^:private stay-put
-  ;; A redirect would carry the picture on to wherever the local server says.
   (delay (http/client (assoc http/default-client-opts :follow-redirects :never))))
 
 (defn- post
-  "The parsed answer to BODY, or nil on any failure. The reason stays out: an
-  HTTP client's error text can quote the request's headers."
   [endpoint headers body & [client]]
   (try
     (let [{:keys [status body]} (http/post endpoint (cond-> {:headers (assoc headers "Content-Type" "application/json")
@@ -93,17 +78,12 @@
       (when (= 200 status) (json/parse-string body)))
     (catch Exception _ nil)))
 
-;; ---------------------------------------------------------------- tier 1
-
 (defn- in-order
-  "PAIRS as a map that keeps their order at any size, which `agreed-pick`
-  varies. A snabb array-map becomes a hash map past eight."
   [pairs]
   (let [place (zipmap (map first pairs) (range))]
     (into (sorted-map-by #(compare (place %1) (place %2))) pairs)))
 
 (defn- jev-pick
-  "The one of ELEMENTS Jev is confident PROMPT means, or nil."
   [{:keys [key endpoint]} secrets prompt elements]
   (when (seq elements)
     (let [answer (get-in (post endpoint {"Authorization" (str "Bearer " key)}
@@ -127,7 +107,6 @@
   [elements]
   (let [random (Random. (hash (mapv (juxt :id :label) elements)))]
     (reduce (fn [v i]
-              ;; Fisher-Yates would also draw j = i; Sattolo's variant does not.
               (let [j (.nextInt random (int i))]
                 (assoc v i (v j) j (v i))))
             (vec elements)
@@ -179,8 +158,6 @@
              (string? (get b "label")) (assoc :label (get b "label")))))))
 
 (defn- region-of
-  "What to photograph: the focused window, so other windows stay private, or
-  the whole output when nothing has the focus."
   [{:keys [output elements]}]
   (let [[ow oh] output
         f (some #(when (:focused %) %) elements)
@@ -214,23 +191,18 @@
 (def cache-cap 64)
 
 (defn cached
-  "The value CACHE has for K, or nil; it then counts as the newest."
   [cache k]
   (when-let [entry (some #(when (= k (first %)) %) @cache)]
     (swap! cache #(conj (filterv (fn [e] (not= k (first e))) %) entry))
     (second entry)))
 
 (defn remember!
-  "Keeps V for K in CACHE, dropping the oldest entries beyond the cap."
   [cache k v]
   (swap! cache (fn [entries]
                  (vec (take-last cache-cap (conj (filterv #(not= k (first %)) entries) [k v])))))
   v)
 
 (defn- shown
-  "What identifies the pixels of OBS, or nil: segel's hash of the window
-  photographed, else of the frame. The place belongs to it, as a window's hash
-  need not change when it moves."
   [obs]
   (let [f (some #(when (:focused %) %) (:elements obs))]
     (when-let [h (or (:hash f) (:hash obs))]
@@ -242,7 +214,6 @@
 (defn- same-words [prompt] (str/lower-case (str/replace (str/trim (str prompt)) #"\s+" " ")))
 
 (defn- look
-  "{:tier :rects} for PROMPT in PNG of REGION, or nil."
   [{:keys [ocr local-vlm vlm secrets]} prompt png region]
   (or (when ocr
         (when-let [r (some-> (ocr/read-tsv ocr png) ocr/parse-tsv (ocr/find-text prompt region))]
@@ -254,8 +225,6 @@
             [[:local-vlm local-vlm] [:vlm vlm]])))
 
 (defn- pixels-find
-  "`look` at the screen of OBS or at IMAGE, unless CACHE has what it found for
-  the same pixels. Finding nothing is not kept: a model may only have failed."
   [{:keys [cache observe! photograph ocr local-vlm vlm] :as tiers} prompt obs image]
   (let [given (when image (Files/readAllBytes (fs/path image)))
         pixels (if image [(digest given) (:output obs)] (shown obs))
@@ -266,14 +235,10 @@
                        {:x 0 :y 0 :w (first (:output obs)) :h (second (:output obs))}
                        (region-of obs))]
           (when-let [png (or given (photograph obs region))]
-            ;; The screen may have changed between OBS and the photograph, which
-            ;; would then be kept under the hash of another picture.
             (let [still? (or image (nil? observe!) (= pixels (shown (observe!))))
                   found (look tiers prompt png region)]
               (when (and k found still?) (remember! cache k found))
               found))))))
-
-;; ---------------------------------------------------------------- all tiers
 
 (defn locate
   "{:tier :rects} for PROMPT on OBS. IMAGE, a picture of the whole output,

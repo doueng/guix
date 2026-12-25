@@ -1,14 +1,9 @@
 (ns spejare.gate
-  "The verified policy core (malm/spejare_gate.malm), called from snabb.
-  spejare-gate runs once and answers one line per question. Any answer
-  but a known Decision code throws, so a broken gate stops the caller rather
-  than letting it act."
   (:require [babashka.process :as process]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [spejare.paths :as paths]))
 
-;; Declaration order in the .malm: the index is the wire code.
 (def modes [:read-only-annotate :assisted-control :caged-background])
 (def kinds [:annotate :clear-annotations
             :pointer-click :pointer-move :key-type :key-chord
@@ -32,7 +27,6 @@
 (def ^:private lock (Object.))
 
 (defn ask
-  "One request line to spejare-gate; its answer as a long."
   [line]
   (locking lock
     (let [{:keys [in out]} (or @core (reset! core (start)))]
@@ -43,7 +37,6 @@
               (throw (ex-info "spejare-gate gave no answer" {:error :unavailable})))))))
 
 (defn close!
-  "Stops spejare-gate; the next question starts it again."
   []
   (locking lock
     (when-let [{:keys [in proc]} @core]
@@ -65,8 +58,6 @@
         (throw (ex-info (str "spejare-gate answered " n) {:error :unavailable})))))
 
 (defn- code
-  "The wire code of X in TABLE; one past the end when absent, which the gate
-  refuses as an invalid action."
   [table x]
   (let [i (.indexOf ^java.util.List table x)]
     (if (neg? i) (count table) i)))
@@ -74,14 +65,11 @@
 (defn- flag [x] (if (true? x) 1 0))
 
 (defn hash-hex
-  "segel's frame hash as the 16 digits the gate compares, or nil when S is not
-  a 64-bit hex number."
   [s]
   (when-let [[_ digits] (re-matches #"(?:0x)?([0-9a-fA-F]{1,16})" (str s))]
     (str (subs "0000000000000000" (count digits)) (str/lower-case digits))))
 
 (defn enter-mode
-  "Whether a session may run in MODE, given whether its approval still holds."
   [mode valid-cap]
   (question "enter" (code modes mode) (flag valid-cap)))
 
@@ -95,9 +83,16 @@
       (throw (ex-info "no frame hash to compare" {:error :unavailable})))
     (question "decide" (code modes mode) (code kinds kind) e c (flag preempted) (flag valid-cap))))
 
+(def ^:private frame-independent-hash "0")
+
+(defn decide-draw
+  [kind]
+  (decide {:mode :read-only-annotate
+           :kind kind
+           :expected-hash frame-independent-hash
+           :current-hash frame-independent-hash}))
+
 (defn decide-mark
-  "Whether annotation OP, the INDEXth of its batch, may be drawn on an output
-  of OUT-W by OUT-H."
   [{:keys [kind x y r w h x1 y1 x2 y2]} [out-w out-h] index]
   (let [[a b c d] (case kind
                     :ring [x y r 0]

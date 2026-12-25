@@ -1,17 +1,11 @@
 (ns spejare.segel
-  "The compositor side of the broker, over segel ctl (its Clojure socket).
-  Forms are printed data: a label from a model travels as a quoted string and
-  can never become code."
   (:require [clojure.edn :as edn]
             [spejare.redact :as redact]
             [spejare.wire :as wire]))
 
-;; segel answers in one frame; one that takes this long is stuck.
 (def ^:private timeout-ms 5000)
 
 (defn ctl
-  "Evaluates FORM in the segel at SOCKET. Throws when segel is unreachable or
-  answers an error."
   [socket form]
   (let [reply (try
                 (wire/ask socket (pr-str form) timeout-ms)
@@ -25,8 +19,6 @@
       value)))
 
 (def ^:private observe-form
-  "One eval, so the frame hashes, the seat and the layout belong together.
-  resolve and try, because an older segel lacks some of these."
   '(let [st (deref segel.main/wm)
          call (fn [s] (when-let [f (resolve s)] (f)))
          window-hash (fn [id] (try (:frame-hash (segel.main/frame-state id)) (catch Throwable _ nil)))]
@@ -64,8 +56,6 @@
   (observation secrets (ctl socket observe-form)))
 
 (defn- call-if-there
-  "Calls segel.main's NAME with ARGS, or answers {:missing NAME} when this
-  segel build has no such function."
   [socket name & args]
   (let [v (ctl socket (list 'if-let ['f (list 'resolve (list 'quote name))]
                             (cons 'f (map #(list 'quote %) args))

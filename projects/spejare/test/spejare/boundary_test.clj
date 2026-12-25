@@ -1,7 +1,4 @@
 (ns spejare.boundary-test
-  "The broker against real sockets that misbehave: a biogate that lies, dies or
-  is not there, and model APIs that answer anything and must never be told a
-  secret. No live service is contacted."
   (:require [babashka.fs :as fs]
             [cheshire.core :as json]
             [clojure.java.io :as io]
@@ -27,11 +24,7 @@
   (let [dir (str (fs/create-temp-dir {:prefix "spejare-test-"}))]
     (try (f dir) (finally (fs/delete-tree dir)))))
 
-;; ---------------------------------------------------------------- biogate
-
 (defn- with-biogate
-  "Runs (F SOCKET REQUESTS) beside a UNIX server that reads each request and
-  sends CHUNKS, then closes."
   [chunks f]
   (with-dir
     (fn [dir]
@@ -57,7 +50,6 @@
 (def gen-token (gen/fmap #(apply str %) (gen/vector gen-hex 384)))
 
 (def gen-reply
-  "[valid? text]: a true approval, or something near one."
   (gen/let [token gen-token
             cut (gen/elements [0 1 383])
             i (gen/choose 0 383)]
@@ -116,14 +108,10 @@
                    (props/reached! (if drop-one :missing :complete))
                    (if drop-one
                      (nil? args)
-                     ;; No value may forge a second field or a second request line.
                      (= (map name (sort-by name bind))
                         (map #(first (str/split % #"=")) (str/split args #";" -1))))))))
 
-;; ---------------------------------------------------------------- model APIs
-
 (defn- read-request
-  "The body of the HTTP request on IN."
   [in]
   (let [line (fn [] (loop [sb (StringBuilder.)]
                       (let [c (.read in)]
@@ -141,8 +129,6 @@
     (String. body "UTF-8")))
 
 (defn- with-server
-  "Runs (F URL) beside an HTTP server that answers a request's body with what
-  ANSWER makes of it: {:status :body :location}."
   [answer f]
   (with-open [ss (ServerSocket. 0 50 (InetAddress/getByName "127.0.0.1"))]
     (let [serving (future
@@ -163,7 +149,6 @@
       r)))
 
 (defn- with-api
-  "`with-server` that answers REPLY to all, with the bodies it got as F's second."
   [status reply f]
   (let [bodies (atom [])]
     (with-server (fn [body] (swap! bodies conj body) {:status status :body reply}) #(f % bodies))))
@@ -171,7 +156,6 @@
 (def gen-secret (gen/fmap #(str "Zq" (apply str %)) (gen/vector gen/char-alphanumeric 10 40)))
 
 (def gen-shaped
-  "Credentials the environment does not know about."
   (gen/let [body (gen/fmap #(apply str %) (gen/vector gen/char-alphanumeric 24 40))
             prefix (gen/elements ["sk-" "ghp_" "xoxb-" "Bearer "])]
     (str prefix body)))
@@ -189,9 +173,7 @@
     [1 (gen/elements ["" "{" "[]" "{\"boxes\":7}" "{\"boxes\":[7,null]}" "I cannot help" "null"])]]))
 
 (def gen-answer
-  "Which API answers, and how: [tier probability choice status]."
   (gen/frequency
-   ;; A confident Jev needs four draws to agree, too rare to leave to chance.
    [[1 (gen/tuple (gen/return :jev) (gen/elements [0.75 0.99]) (gen/return "w1") (gen/return 200))]
     [4 (gen/tuple (gen/elements [:jev :openrouter :anthropic :openai])
                   (gen/elements [0.74 0.75 0.99 nil "1"])
@@ -243,8 +225,6 @@
                                                  (not (re-find #"\p{Cntrl}" (str label)))))
                                           (filter #(#{:box :label :ring} (:kind %)) @drawn))))))))))))
 
-;; ---------------------------------------------------------------- the test approval
-
 (deftest the-test-approval-never-reaches-the-session-desktop
   (props/check "isolated?" 100 #{:isolated :live}
                (prop/for-all [at (gen/elements [:scratch :scratch :live :link-to-live :dotted-live :missing :unnamed :runtime :link-to-runtime])
@@ -265,7 +245,6 @@
                                           {:segel-socket (path at)}))))))))
 
 (def programs
-  "Each program's variable, its place in the monorepo, and its fallback."
   [[paths/gate "SPEJARE_GATE_BIN" "bazel-bin/projects/spejare/spejare_gate" #(str % "/projects/spejare/build/spejare-gate")]
    [paths/moonshine "SPEJARE_MOONSHINE_BIN" "projects/moonshine-mini/bin/moonshine-mini" (constantly "moonshine-mini")]])
 
@@ -288,12 +267,9 @@
                        (props/reached! at)
                        (= got (case at :named named :built file (fallback root)))))))))
 
-;; ---------------------------------------------------------------- the command line
-
 (def gen-word (gen/such-that seq (gen/fmap #(apply str %) (gen/vector gen/char-alphanumeric 1 8))))
 
 (def gen-option
-  "[tokens parsed] of one option of annotate."
   (gen/one-of [(gen/return [["--dry-run"] {:dry-run true}])
                (gen/let [k (gen/elements [:segel-socket :image]) v gen-word]
                  [[(str "--" (name k)) v] {k v}])]))
@@ -314,8 +290,6 @@
                                :prompt (str/join " " (mapcat first (remove second parts)))}
                               (map second) parts)))))))
 
-;; ---------------------------------------------------------------- steps
-
 (def gen-printable (gen/fmap char (gen/choose 32 126)))
 
 (deftest every-character-has-its-own-key
@@ -326,7 +300,6 @@
                        typeable (every? #(<= 32 (int %) 126) s)]
                    (props/reached! (if typeable :typed :refused))
                    (and (= typeable (some? ks))
-                        ;; Enter is a submit, which text must never contain.
                         (not-any? keys/enter? ks)
                         (= (= s other) (= ks (keys/text other))))))))
 
@@ -362,23 +335,18 @@
                                      steps got)))))))
 
 (defn- picture
-  "What a camera of this world gives: bytes that say what is in REGION."
   [content region]
   (.getBytes (pr-str [content region]) "UTF-8"))
 
 (defn- box-for
-  "The box the model of this world sees for a request BODY: another one for
-  each picture, but the same for one picture."
   [body]
   (let [[_ png] (re-find #"base64,([A-Za-z0-9+/=]+)" body)
         n (mod (hash png) 900)]
     (json/generate-string {:choices [{:message {:content (json/generate-string {:boxes [{:x n :y 1 :w 10 :h 10}]})}}]})))
 
 (def gen-look
-  "A change of the desktop, or a prompt at it."
   (gen/frequency
    [[4 (gen/tuple (gen/return :ask) (gen/elements ["the red dot" " The  red DOT " "the blue dot"]))]
-    ;; The screen repaints as it is photographed.
     [1 (gen/tuple (gen/return :ask-racing) (gen/elements ["the red dot" "the blue dot"]))]
     [2 (gen/tuple (gen/return :show) (gen/choose 0 2))]
     [1 (gen/tuple (gen/return :slide) (gen/elements [9 40]))]
@@ -397,7 +365,6 @@
                                        (let [{:keys [content x hashes]} @world]
                                          {:output [1600 1000] :display "test" :hash (when (not= :none hashes) (str "f" content x))
                                           :elements [{:id "w1" :window 1 :focused true :x x :y 9 :w 700 :h 500 :label "Notes" :class "term"
-                                                      ;; As segel's, it does not tell where the window is.
                                                       :hash (when (= :window hashes) (str "w" content))}]}))
                              racing (atom false)
                              tiers {:secrets [] :vlm {:provider :openai :key "k" :model "m" :endpoint url} :observe! observe
@@ -405,7 +372,6 @@
                                                   (when @racing (swap! world update :content #(mod (inc %) 3)))
                                                   (picture (:content @world) region))}
                              cache (atom [])]
-                         ;; KEPT is what a twin remembers: the still pictures a working model answered for.
                          (loop [[[op arg] & more] looks kept #{}]
                            (let [{:keys [content x hashes]} @world
                                  seen [hashes content x (str/lower-case (str/join " " (re-seq #"\w+" (str arg))))]]
@@ -485,7 +451,6 @@
 (def gen-ocr-word (gen/elements ["save" "Save" "draft" "2026" "Årlig" "as," "quit"]))
 
 (def gen-page
-  "A picture W x H, the region of the screen it shows, and lines of words."
   (gen/let [[w h] (gen/tuple (gen/choose 700 1600) (gen/choose 400 1000))
             [x y] (gen/tuple (gen/choose 0 500) (gen/choose 0 500))
             scale (gen/elements [1 2 3/4])
@@ -496,7 +461,6 @@
                               lines))}))
 
 (defn- tsv-of
-  "PAGE as tesseract prints it, with JUNK rows between."
   [{:keys [size lines]} junk]
   (let [row (fn [& cells] (str/join "\t" cells))]
     (str/join "\n"
@@ -509,14 +473,12 @@
                               (range 1 100) lines)))))
 
 (def gen-junk
-  "Rows that are no word: cut short, blank, not a number, or off the page."
   (gen/vector (gen/elements ["" "5\t1" "5\t1\t1\t1\t1\t9\t1\t1\t9\t9\t95\t " "5\t1\t1\t1\t1\t9\tx\t1\t9\t9\t95\tsave"
                              "5\t1\t1\t1\t1\t9\t1\t1\t0\t9\t95\tsave" "5\t1\t1\t1\t1\t9\t-4\t1\t9\t9\t95\tsave"
                              "5\t1\t1\t1\t1\t9\t1\t1\t9000\t9\t95\tsave"])
               0 3))
 
 (def gen-asked
-  "[prompt words]: a prompt, and the words it wants found."
   (gen/let [ws (gen/not-empty (gen/vector gen-ocr-word 1 2))
             [before after] (gen/elements [["" ""] ["arrow to the " " button"] ["click on " " link please"] ["circle \"" "\""]])]
     [(str before (str/join " " ws) after) (map #(str/replace (str/lower-case %) "," "") ws)]))
@@ -532,7 +494,6 @@
                                     :when (= wanted (map (comp plain :text) boxes))]
                                 boxes)
                        got (ocr/find-text (ocr/parse-tsv (tsv-of page junk)) prompt region)
-                       ;; Within a pixel of the exact place, never smaller than it.
                        near (fn [exact edge up] (<= 0 (* up (- edge exact)) 1))
                        sx (/ (:w region) (first size)) sy (/ (:h region) (second size))]
                    (props/reached! (case (count places) 0 :absent 1 :unique :several))
@@ -574,7 +535,6 @@
                                (and (= :vlm tier) (= 1 @cloud))))))))))))
 
 (def gen-url
-  "[here? url], where HERE? says whether the host is this one."
   (gen/let [scheme (gen/elements ["http" "https" "HTTP"])
             [here host] (gen/elements [[true "127.0.0.1"] [true "localhost"] [true "[::1]"] [true "LOCALHOST"]
                                        [false "evil.example"] [false "localhost.evil.example"] [false "127.0.0.1.evil.example"]
@@ -590,7 +550,6 @@
                  (let [config (try (perceive/config {"SPEJARE_LOCAL_VLM_URL" url "OPENAI_API_KEY" "key-of-the-tier"})
                                    (catch clojure.lang.ExceptionInfo e (ex-data e)))]
                    (props/reached! (if here :here :elsewhere))
-                   ;; An error, and not a config without the local model: the cloud's key is there to be used.
                    (if here (= url (get-in config [:local-vlm :endpoint])) (= {:error :usage} config))))))
 
 (deftest the-local-model-comes-first-and-sends-nothing-on
@@ -650,7 +609,6 @@
                               (not (str/includes? @body secret))))))))))
 
 (def gen-span
-  "Where a window begins and how far it goes; half of them span the middle."
   (gen/one-of [(gen/tuple (gen/choose 0 60) (gen/choose 1 40))
                (gen/tuple (gen/choose 0 40) (gen/choose 21 60))]))
 
@@ -673,16 +631,12 @@
                      (not-any? :at rects))))))
 
 (def gen-said
-  "[kind said meant]: one step as spoken, and what it should come out as."
-  ;; A name that opens with `no wait` would be a slip of its own after another.
   (let [target (gen/elements ["budget" "\"X, actually Y\"" "what I actually said" "“um, I mean it”" "the no wait times" "Jo's notes"])
         change (gen/elements [", actually " ", no wait " ", no, wait, " ", I mean " ". Actually, " ", no wait, actually " "… I mean, um, "])]
     (gen/let [filler (gen/elements ["" "" "okay " "OK, " "um, " "uh " "hey spejare, " "Hey Spejare um " "Okay. Uh, "])
               control gen/boolean
               verbs (gen/vector (gen/elements (if control ["click " "Move " "press "] ["circle " "draw a box around " "arrow to " "label "])) 3)
-              ;; Whoever corrects a step seldom says the verb again.
               again (gen/vector gen/boolean 2)
-              ;; Names that begin like the other sort of step.
               targets (gen/vector (gen/one-of [target (gen/return (if control "box office" "press room"))]) 3)
               changes (gen/vector change 0 2)
               payload (gen/elements ["hello" "um, hello" "a, actually b" "ok" "\"x\", I mean y" "hey spejare" "x, no wait, type y" "type , actually"])
@@ -742,7 +696,6 @@
                                                          :slide [(update a :x inc) b]
                                                          :closed [b]
                                                          [a b]))))
-                           ;; Which windows still show as they were, by hand.
                            spot (cond (< (first cursor) 20) :w1 (< (first cursor) 25) :w2 :else :nothing)
                            same (case change
                                   :none true

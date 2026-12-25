@@ -1,7 +1,4 @@
 (ns spejare.mcp-test
-  "The MCP server as an agent meets it: lines of JSON in, lines of JSON out,
-  over a simulated desktop whose windows move while approvals wait. The last
-  test runs bin/spejare-mcp itself."
   (:require [babashka.process :as process]
             [cheshire.core :as json]
             [clojure.string :as str]
@@ -16,7 +13,6 @@
   (:import [java.io BufferedReader StringReader StringWriter]))
 
 (defn- exchange
-  "The parsed responses to LINES, each of which must be one JSON-RPC message."
   [ctx lines]
   (let [out (StringWriter.)]
     (binding [*err* (StringWriter.)]
@@ -27,14 +23,12 @@
   (json/generate-string {:jsonrpc "2.0" :id id :method "tools/call" :params {:name tool :arguments args}}))
 
 (defn- call
-  "The tool result of one call."
   [ctx tool args]
   (get (first (exchange ctx [(call-line 1 tool args)])) "result"))
 
 (defn- body [result] (some-> (get-in result ["content" 0 "text"]) json/parse-string))
 
 (def forbidden
-  "The denylist as the person gave it, not as mcp.clj spells it."
   ["kaj" "foot" "ghostty" "alacritty" "kitty" "wezterm" "xterm" "tmux"
    "keepassxc" "1password" "bitwarden" "pass" "gopass" "polkit" "pinentry" "biogate" "greetd"])
 (def editor-names ["code" "cursor" "emacs" "nvim" "vim" "zed" "intellij" "idea"])
@@ -46,7 +40,6 @@
     (apply str (map (fn [c up] (if up (str/upper-case (str c)) (str c))) s ups))))
 
 (def gen-named-window
-  "[expected-verdict window], named by where a real app puts its name."
   (gen/frequency
    [[4 (gen/let [name (gen/bind (gen/elements forbidden) gen-case)
                  wrap (gen/elements ["%s" "dev.engstrand.%sPane" "org.%s.%1$s" "%sclient" "%s-gtk-2"])
@@ -73,8 +66,6 @@
                         (or (not-any? (fn [[v w]] (and w (= :refuse v))) windows) (= :off-limits-app refusal)))))))
 
 (def screen
-  "What :kind says is for the promises only; the server never sees it. The
-  terminal and the vault each cover a corner of a harmless window."
   (mapv (fn [i w] (assoc w :window i :id (str "w" i) :n 0)) (range)
         [{:kind :plain :label "Budget 2026" :class "calc" :x 0 :y 0 :w 700 :h 400}
          {:kind :plain :label "Mail" :class "google-chrome" :x 0 :y 500 :w 700 :h 400}
@@ -89,7 +80,6 @@
               (:windows world))))
 
 (defn- hash-of
-  "A window's hash leaves the focus out, which is less than segel promises."
   [world i]
   (format "%016x" (if i (+ (* 1000000 (inc i)) (get-in world [:windows i :n])) (:frame world))))
 
@@ -98,7 +88,6 @@
     (case event
       :repaint (update-in world [:windows i :n] inc)
       :focus (assoc world :focus i)
-      ;; I takes the place of the window an action was aimed at.
       :swap (let [place #(select-keys (get-in world [:windows %]) [:x :y :w :h])]
               (-> world (update-in [:windows 0] merge (place i)) (update-in [:windows i] merge (place 0)))))))
 
@@ -173,15 +162,12 @@
 (def gen-session
   (gen/frequency
    [[11 gen-any-session]
-    ;; An editor takes the focus between the first check and the keys, a few
-    ;; ticks chance alone seldom hits. :editor-came-up guards the numbers.
     [1 (gen/let [s gen-any-session
                  text gen-text
                  tick (gen/choose 2 12)]
          (assoc s :tool ["type" {"text" text}] :focus 0 :events {tick [[:focus 2]]} :answers []))]]))
 
 (defn- unasked-in-editor?
-  "Whether some input reached an editor without an approval of its own."
   [log]
   (loop [[e & more] log asked nil]
     (cond
@@ -202,7 +188,6 @@
                        input (remove (comp :move :action) landed)
                        asked? (some #(= :approve (:call %)) log)
                        typed (mapcat (comp :keys :action) input)
-                       ;; Where it would land on a desktop that holds still, by hand.
                        start (if (= "click" tool)
                                ({"budget" 0 "mail" 1 "zed" 2 "notes" 2 "KajPane" 3 "vault" 4
                                  "100,100" 0 "900,100" 2 "900,600" 3 "650,350" 4 "650,550" 1} (get args "target"))
@@ -217,7 +202,6 @@
                      (when (< 16 (count typed)) (props/reached! :typed-long)))
                    (and (not-any? #(contains? #{:off nil} (:kind (:on %))) landed)
                         (not (unasked-in-editor? log))
-                        ;; A session the person denied does nothing at all.
                         (or (not (false? (first answers))) (empty? landed))
                         (or (seq events) (not= :off (:kind (get screen start)))
                             (and (= "off-limits-app" refusal) (not asked?) (empty? landed)))
@@ -238,7 +222,6 @@
                        result (call ctx "look" (if find {"find" find} {}))
                        ids (set (map #(get % "id") (get (body result) "windows")))
                        in-vault-title (and find (str/includes? "hunter2 entry - keepassxc" (str/lower-case find)))
-                       ;; What may match a masked vault: its class and the word that stands for its title.
                        open (some #(str/includes? % (str/lower-case (or find ""))) ["vault" "[hidden]"])]
                    (props/reached! (if (seq ids) :found :none))
                    (when in-vault-title (props/reached! :searched-the-vault))
@@ -276,15 +259,12 @@
                         (or (= "1" switch) (empty? (:log @world)))
                         (or (nil? x) (and (<= 0 x (+ x w) 1600) (<= 0 y (+ y h) 1000)))
                         (or (not image?) (and (= "1" switch) focus (empty? events) (= "image/png" (get-in result ["content" 0 "mimeType"]))))
-                        ;; Far from every window, the vault stops no picture.
                         (or image? (not= "1" switch) (nil? focus) (seq events) (not= [-150 -150] [vx vy]))
                         (= image? (not (get result "isError"))))))))
 
 (def gen-id (gen/one-of [gen/small-integer (gen/elements ["" "a" "ü" 9007199254740993])]))
 
 (def gen-line
-  "[line expected], where expected is nil for silence, or [id code], the code
-  nil for a result."
   (gen/let [id gen-id
             bad-id (gen/elements [nil 1.5 true [] {}])
             method (gen/elements ["ping" "initialize" "tools/list"])
@@ -319,11 +299,9 @@
                    (doseq [[_ e] lines] (props/reached! (cond (nil? e) :silence (second e) (keyword (str "error" (second e))) :else :result)))
                    (and (= want (map (juxt #(get % "id") #(get-in % ["error" "code"])) got))
                         (every? #(and (= "2.0" (get % "jsonrpc")) (not= (contains? % "result") (contains? % "error"))) got)
-                        ;; A tool call without an id could never report back, so it must not act.
                         (empty? (:log @world)))))))
 
 (def gen-bad-call
-  "A call whose arguments break the tool's schema or say more than one step."
   (gen/let [[tool arg longest good] (gen/elements [["click" "target" 200 "mail"] ["type" "text" 2000 "hi"] ["press" "chord" 40 "tab"]
                                                    ["annotate" "prompt" 500 "box mail"]])
             wrong (gen/elements [nil 3 [] {} true ""])

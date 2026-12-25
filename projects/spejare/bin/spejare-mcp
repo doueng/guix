@@ -1,5 +1,4 @@
 #!/usr/bin/env snabb
-;; spejare-mcp: spejare as an MCP server on stdio. See src/spejare/mcp.clj.
 (let [root (-> (java.io.File. *file*) .getCanonicalFile .getParentFile .getParentFile)]
   (babashka.classpath/add-classpath (str (java.io.File. root "src"))))
 (require 'spejare.mcp)

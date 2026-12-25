@@ -1,27 +1,19 @@
 (ns spejare.biogate
-  "Approval from biogate (/run/biogate/req.sock): a single-use CapTokenV1 bound
-  to the arguments the person sees. Anything but a well-formed token is a
-  refusal."
   (:require [clojure.string :as str]
             [spejare.wire :as wire]))
 
 (def socket "/run/biogate/req.sock")
 
 (def rules
-  "What each approval is bound to. The :cua.* rules of the design; biogate
-  denies an action name it does not know."
   {:cua.live_control {:action "cua_live_control" :bind [:task-id :ttl-s]}
    :cua.submit {:action "cua_submit" :bind [:action-label :host :state-hash :task-id]}
    :cua.credential {:action "cua_credential" :bind [:host :state-hash :task-id :vault-entry]}
    :cua.payment {:action "cua_payment" :bind [:amount :host :state-hash :task-id]}})
 
 (def ^:private token-ttl-s 10)
-;; Long enough for the laptop's prompt and then the phone's.
 (def ^:private answer-ms 90000)
 
 (defn canonical-args
-  "PAYLOAD's bound fields as k=v;k=v in name order, or nil when one is missing:
-  the person must see everything they approve."
   [{:keys [bind]} payload]
   (when (every? #(not (str/blank? (str (get payload %)))) bind)
     (str/join ";" (for [k (sort-by name bind)]

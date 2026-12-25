@@ -1,6 +1,4 @@
 (ns spejare.main
-  "The spejare command. One EDN map on stdout says what happened; a sentence
-  for people goes to stderr."
   (:require [babashka.fs :as fs]
             [babashka.process :as process]
             [clojure.edn :as edn]
@@ -37,7 +35,6 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
   (throw (ex-info (apply str msg) {:error :usage})))
 
 (defn parse-args
-  "ARGV as {:command :prompt} plus the options given, as keywords."
   [[command & argv]]
   (let [allowed (or (options command) (usage! "unknown command " (pr-str command)))]
     (loop [[a & more] argv opts {:command command} words []]
@@ -50,8 +47,6 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
                      (recur (rest more) (assoc opts (keyword (subs a 2)) (first more)) words)
                      (usage! a " needs a value"))
         :else (recur more opts (conj words a))))))
-
-;; ---------------------------------------------------------------- the real world
 
 (defn- session-socket [env] (or (not-empty (get env "SEGEL_SOCKET")) "/tmp/segel.sock"))
 
@@ -75,11 +70,9 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
     (fs/path "/tmp" (str "spejare-voice-" (System/getProperty "user.name") ".edn"))))
 
 (defn take-snapshot!
-  "The snapshot `save-snapshot!` left, or nil. It is gone afterwards."
   [env]
   (let [file (snapshot-file env)]
     (try
-      ;; Anyone can put a file in /tmp, and this one says where to click.
       (when (and (fs/regular-file? file {:nofollow-links true})
                  (= (System/getProperty "user.name") (str (fs/owner file {:nofollow-links true}))))
         (let [{:keys [cursor elements] :as then} (edn/read-string (slurp (str file)))]
@@ -89,8 +82,6 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
       (finally (try (fs/delete-if-exists file) (catch java.io.IOException _ nil))))))
 
 (defn save-snapshot!
-  "Keeps where OBS has the cursor and what shows, for `take-snapshot!`: no
-  titles, readable by the person alone. A failure leaves no snapshot."
   [env obs]
   (let [file (snapshot-file env)]
     (take-snapshot! env)
@@ -113,7 +104,6 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
     (if same? (assoc now :cursor (:cursor then)) now)))
 
 (defn- port
-  "The world of `spejare.broker` for TIERS (perceive/config)."
   [env {:keys [image allow-test-cap snapshot] :as opts} task tiers]
   (let [segel-socket (or (:segel-socket opts) (session-socket env))
         observe! #(segel/observe segel-socket (:secrets tiers))
@@ -133,8 +123,6 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
      :pause! #(Thread/sleep 30)
      :audit! #(facts/audit! task %1 %2)}))
 
-;; ---------------------------------------------------------------- commands
-
 (def ^:private exit-of
   {:drawn 0 :dry-run 0 :cleared 0 :done 0 :listening 0 :unsupported 1 :refused 3 :nothing-found 4 :nothing-said 4})
 
@@ -147,8 +135,6 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
     nil))
 
 (defn- listen
-  "Ends the running dictation and returns what was said, or nil. `eko dictation
-  start` on key press begins it."
   [env asr]
   (let [bin (case asr
               "eko" "eko"
@@ -163,9 +149,6 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
       (throw (ex-info (str bin " failed with exit " exit) {:error :unavailable})))))
 
 (defn- start-listening!
-  "Starts an eko dictation and says whether it did: not when one is running,
-  which a connection to eko's socket shows, as in `eko dictation toggle`. An
-  exit status would not do: `stop` answers silence and no dictation alike."
   [env]
   (let [socket (or (not-empty (get env "EKO_SOCKET")) (str (get env "XDG_RUNTIME_DIR" "/tmp") "/eko.sock"))]
     (when-not (wire/listening? socket)
@@ -175,16 +158,13 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
       true)))
 
 (defn- begin!
-  "`start-listening!`, and when it did, a snapshot of what the person points at."
   [env opts]
   (let [secrets (try
-                  ;; A wrong setting is told before anything is said, not after.
                   (let [{:keys [secrets]} (perceive/config env)]
                     (when (start-listening! env) secrets))
                   (catch Exception e (take-snapshot! env) (throw e)))]
     (when secrets
       (try (save-snapshot! env (segel/observe (or (:segel-socket opts) (session-socket env)) secrets))
-           ;; The dictation runs, and whoever ends it hears that segel is gone.
            (catch clojure.lang.ExceptionInfo _ (take-snapshot! env)))
       true)))
 
@@ -196,7 +176,6 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
                    (when-let [image (:image opts)]
                      (when-not (and (fs/regular-file? image) (fs/readable? image)) (usage! "cannot read the picture " image)))
                    (broker/annotate! (port env opts task (perceive/config env)) prompt opts))
-      ;; Marks must go even when the tiers are set up wrong.
       "clear" (broker/clear! (port env opts task nil))
       "control" (let [steps (or (local/steps prompt) (usage! "control takes " local/step-help))]
                   (when (and (:allow-test-cap opts) (not (isolated? env opts)))
@@ -209,7 +188,6 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
                   {:status :listening}
                   (let [then (take-snapshot! env)]
                     (if-let [said (listen env (:asr opts "eko"))]
-                      ;; Speech ends in a full stop, which no step or name wants.
                       (run env (assoc opts :command mode :prompt (local/spoken (str/replace said #"[.!?]+$" ""))
                                       :snapshot (when (:toggle opts) then)))
                       {:status :nothing-said})))))))

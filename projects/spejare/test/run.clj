@@ -1,5 +1,4 @@
 #!/usr/bin/env snabb
-;; snabb test/run.clj [NS...]: the property tests, through build/spejare-gate.
 (require '[clojure.test :as t])
 (let [root (-> (java.io.File. *file*) .getAbsoluteFile .getParentFile .getParentFile)]
   (doseq [d ["src" "test"]]

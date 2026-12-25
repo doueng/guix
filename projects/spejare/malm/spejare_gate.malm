@@ -1,10 +1,3 @@
-;; spejare_gate.malm: Spejare's verified policy gate.
-;; Pure total functions that say whether the host broker may do one thing now.
-;; malm verify proves every :ensures with Z3; malm emit-module lowers this file
-;; to zig/spejare_gate_malm.zig, which zig/main.zig serves as a line protocol.
-;; Enums travel as their u8 codes in declaration order, so append new variants
-;; at the end: src/spejare/gate.clj lists the same names in the same order.
-
 (defenum SessionMode u8 [:read-only-annotate :assisted-control :caged-background])
 (defenum ActionKind u8 [:annotate :clear-annotations
                         :pointer-click :pointer-move :key-type :key-chord
@@ -13,13 +6,8 @@
                       :approval-required :invalid-action])
 (defenum Shape u8 [:ring :box :arrow :label])
 
-;; segel draws at most this many annotations.
 (defconst ^u32 max-annotations 64u32)
 
-;; One proposed action. The hashes are segel's frame hash: expected is the
-;; frame the action was planned on, current the one read just before it runs.
-;; valid-cap-token says the broker holds an unexpired biogate approval for
-;; exactly this action.
 (defstruct Proposal
   [^SessionMode mode
    ^ActionKind kind
@@ -28,9 +16,6 @@
    ^bool human-preempted
    ^bool valid-cap-token])
 
-;; One annotation, in output pixels. The four numbers are x y r _ (ring),
-;; x y w h (box), x1 y1 x2 y2 (arrow) and x y _ _ (label); index is its place
-;; in the batch.
 (defstruct Mark
   [^Shape shape
    ^i64 a
@@ -70,8 +55,6 @@
     :credential-inject true
     :payment-confirm true))
 
-;; Whether a session may run in mode m. Nothing starts a caged desktop yet, so
-;; no session may claim to be in one and get its input rights.
 (defn ^:total ^Decision enter-mode [^SessionMode m ^bool valid-cap-token]
   {:ensures {:control-needs-approval (or (not= m :assisted-control)
                                          (= % (if valid-cap-token :ok :approval-required)))
@@ -82,8 +65,6 @@
     :assisted-control (if valid-cap-token :ok :approval-required)
     :caged-background :invalid-action))
 
-;; A missing approval is reported before a stale frame: the broker asks for it,
-;; then proposes again with the frame it reads after the answer.
 (defn ^:total ^Decision decide [^Proposal p]
   {:ensures {:read-only-only-draws (or (not= (. p :mode) :read-only-annotate)
                                        (= % (if (drawing (. p :kind)) :ok :read-only-violation)))
@@ -129,8 +110,6 @@
   {:ensures {:inside (= % (and (>= x 0i64) (< x out-w) (>= y 0i64) (< y out-h)))}}
   (and (>= x 0i64) (< x out-w) (>= y 0i64) (< y out-h)))
 
-;; Whether segel may draw m: the model that proposed it is not trusted to give
-;; a place on the screen. A ring may cross an edge; its centre may not.
 (defn ^:total ^Decision decide-mark [^Mark m]
   {:ensures {:ok-or-invalid (or (= % :ok) (= % :invalid-action))
              :anchored (or (not= % :ok)
@@ -162,9 +141,6 @@
             :arrow (if (on-output (. m :c) (. m :d) (. m :out-w) (. m :out-h)) :ok :invalid-action)
             :label :ok)))
 
-;; malm check and malm run need a program entry; a module keeps it private.
-;; It returns 0 when a read-only click, a stale click and an unapproved submit
-;; are each refused for their own reason.
 (defn- ^u8 main []
   (if (and (= (decide (Proposal :read-only-annotate :pointer-click 1u64 1u64 false true)) :read-only-violation)
            (= (decide (Proposal :assisted-control :pointer-click 1u64 2u64 false true)) :stale-version)

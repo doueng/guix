@@ -31,16 +31,16 @@ snabb_test(
     main = "test/run.clj",
     chdir = "projects/spejare",
     deps = [":spejare_lib"],
-    data = glob(["bin/*"]) + [":spejare_gate"],
+    data = glob(["bin/*"]) + [
+        "malm/spejare_gate.malm",
+        ":spejare_gate",
+    ],
     env = {
         "SPEJARE_GATE_BIN": "$RUNFILES_ROOT/$(rootpath :spejare_gate)",
         "PATH": GUIX_PATHS["snabb"].rsplit("/", 1)[0] + ":/run/current-system/profile/bin:/bin:/usr/bin",
     },
 )
 
-# The suite starts sway, foot and a D-Bus session from the person's Guix
-# profiles, and test-display and nested_segel.clj from desktop/. None of them
-# are Bazel inputs, so it runs in the source tree and is never cached.
 write_file(
     name = "e2e_sh",
     out = "e2e.sh",

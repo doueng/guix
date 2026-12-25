@@ -1,16 +1,15 @@
 (ns spejare.gate-test
-  "Z3 proves the core; these hold the line protocol and its client to the same
-  rules, which are restated here from the design, not from the .malm."
-  (:require [clojure.string :as str]
-            [clojure.test :refer [deftest]]
+  (:require [clojure.edn :as edn]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is]]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
             [spejare.gate :as gate]
+            [spejare.paths :as paths]
             [spejare.props :as props]))
 
 (def gen-hash
-  "Boundaries of a u64, where a signed or short parse would go wrong, and
-  spellings segel might use."
   (gen/one-of [(gen/elements ["0" "1" "7fffffffffffffff" "8000000000000000" "ffffffffffffffff"
                               "0000000000000001" "0x1" "FFFFFFFFFFFFFFFF"])
                (gen/fmap #(apply str %) (gen/vector (gen/elements "0123456789abcdef") 1 16))]))
@@ -29,7 +28,6 @@
 (defn- u64 [s] (BigInteger. ^String (str/replace s #"^0x" "") 16))
 
 (defn- allowed
-  "The refusals the design permits for this proposal; #{:ok} when it may run."
   [{:keys [mode kind expected-hash current-hash preempted valid-cap]}]
   (let [draws (#{:annotate :clear-annotations} kind)
         risky (#{:form-submit :credential-inject :payment-confirm} kind)]
@@ -59,7 +57,6 @@
 (deftest a-garbled-request-is-never-ok
   (props/check "garbled requests" 800 #{:malformed :out-of-range}
                (prop/for-all [op (gen/elements ["decide" "mark" "enter" ""])
-                              ;; One token short of the longest valid request, or far past the reader's buffer.
                               args (gen/one-of [(gen/vector gen-token 0 7)
                                                 (gen/fmap #(vec (repeat % "1")) (gen/elements [9 2100 5000]))])]
                  (let [words (remove str/blank? (mapcat #(str/split % #"\s+") (cons op args)))
@@ -67,7 +64,6 @@
                        a (gate/ask (str/join " " (cons op args)))]
                    (when (= -101 a) (props/reached! :malformed))
                    (when (= 5 a) (props/reached! :out-of-range))
-                   ;; Only a whole, in-range request may be answered 0.
                    (or (not= 0 a)
                        (case (first words)
                          "enter" (and (= 2 (count ints)) (contains? #{[0 0] [0 1] [1 1]} (vec ints)))
@@ -94,7 +90,6 @@
         :label {:kind :label :x a :y b}))))
 
 (defn- points
-  "The pixels that must be on the screen for OP to be drawable."
   [{:keys [kind x y w h x1 y1 x2 y2]}]
   (case kind
     :box [[x y] [(+' x w -1) (+' y h -1)]]
@@ -114,3 +109,13 @@
                        d (gate/decide-mark op out-size index)]
                    (props/reached! (cond (>= index 64) :over-the-cap (not inside) :off-screen (= :ok d) :drawn :else :sized))
                    (= d (if (and inside sized (< index 64)) :ok :invalid-action))))))
+
+(deftest wire-enums-match-malm-declaration-order
+  (let [src (slurp (io/file paths/project "malm/spejare_gate.malm"))
+        enums (into {}
+                    (for [[_ enum-name body] (re-seq #"(?s)\(defenum\s+(\w+)\s+u8\s+(\[[^\]]+\])\)" src)]
+                      [enum-name (edn/read-string body)]))]
+    (is (= (enums "SessionMode") gate/modes))
+    (is (= (enums "ActionKind") gate/kinds))
+    (is (= (enums "Decision") gate/decisions))
+    (is (= (enums "Shape") gate/shapes))))

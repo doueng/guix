@@ -1,17 +1,10 @@
 (ns spejare.props
-  "test.check runs with reach claims and replayable seeds. SPEJARE_PROP_SEED
-  replays a run; SPEJARE_PROPS_SCALE=20 snabb test/run.clj is the soak.
-  SPEJARE_REACH_RUNS=1000 snabb test/run.clj NS instead repeats each property
-  that often, seeds counted up from SPEJARE_PROP_SEED or 0, and counts the
-  runs that miss a claim."
   (:require [clojure.test :refer [is]]
             [clojure.test.check :as tc]))
 
 (defonce ^:private hits (atom #{}))
 
 (defn reached!
-  "Marks reach claim LABEL: the state it names happened. Returns true, so a
-  property can end in it."
   [label]
   (swap! hits conj label)
   true)
@@ -27,8 +20,6 @@
     (println name "misses in" runs "runs of" trials "trials:" (into (sorted-map) (map (juxt identity #(get missed % 0))) reach))))
 
 (defn check
-  "Runs PROP for TRIALS trials and asserts that it passed and that each label
-  in REACH fired. A failure prints the seed and the shrunk input."
   [name trials reach prop]
   (if-let [runs (env-long "SPEJARE_REACH_RUNS" nil)]
     (count-misses name trials reach prop runs)

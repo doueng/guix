@@ -1,5 +1,4 @@
 (ns spejare.ocr
-  "Finds words of a picture with a local tesseract. Nothing leaves the host."
   (:require [babashka.process :as process]
             [clojure.string :as str]
             [spejare.local :as local])
@@ -8,7 +7,6 @@
 (def ^:private timeout-ms 10000)
 
 (defn read-tsv
-  "What the tesseract at BIN reads in PNG, as its TSV, or nil on any failure."
   [bin ^bytes png]
   (try
     (let [proc (process/process {:in (ByteArrayInputStream. png) :out :string :err :string}
@@ -44,9 +42,6 @@
   #{"button" "link" "tab" "menu" "field" "icon" "checkbox" "text" "word" "heading" "please"})
 
 (defn- phrase
-  "The words PROMPT expects to read on the screen: the one it quotes, else all
-  but what it asks to be done and the kind of thing at its end. Empty when it
-  asks for several, which one match cannot answer."
   [prompt]
   (let [qs (local/quotes prompt)
         ws (local/words prompt)]
@@ -56,7 +51,6 @@
       :else (->> ws (drop-while local/filler) reverse (drop-while roles) reverse))))
 
 (defn- runs
-  "The stretches of LINE that read PHRASE, each as its word boxes."
   [phrase line]
   (->> (for [box line, w (local/words (:text box))] [w box])
        (partition (count phrase) 1)
@@ -64,7 +58,6 @@
        (map #(map second %))))
 
 (defn- on-screen
-  "The rect round BOXES of a picture IW x IH that shows REGION."
   [boxes [iw ih] {:keys [x y w h]}]
   (let [scale (fn [at n size] (/ (* at n) size))
         x1 (long (Math/floor (scale (apply min (map :x boxes)) w iw)))

@@ -1,6 +1,4 @@
 (ns spejare.redact
-  "Keeps secrets out of what leaves the host: model prompts, element labels,
-  error text."
   (:require [clojure.string :as str]))
 
 (def ^:private secret-name #"(?i)KEY|TOKEN|SECRET|PASSW|CREDENTIAL")
@@ -15,8 +13,6 @@
    #"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"])
 
 (defn env-secrets
-  "The values in ENV whose names say they are secret, longest first, so one
-  that contains another goes whole. Short ones would blank ordinary words."
   [env]
   (->> env
        (keep (fn [[k v]] (when (and (re-find secret-name k) (>= (count v) 8)) v)))
@@ -24,8 +20,6 @@
        vec))
 
 (defn scrub
-  "S with every value in SECRETS and everything shaped like a credential
-  replaced by [redacted]."
   [secrets s]
   (let [s (reduce #(str/replace %1 %2 "[redacted]") (str s) secrets)]
     (reduce #(str/replace %1 %2 "[redacted]") s secret-shapes)))

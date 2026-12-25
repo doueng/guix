@@ -21,8 +21,6 @@
 
 (def session-ttl-s 120)
 (def ^:private settle-polls 40)
-;; segel sends a chunk before it reads any device, so this many keys may still
-;; arrive after the person grabs the keyboard.
 (def ^:private type-chunk 16)
 (def ^:private left-button 272)
 
@@ -33,12 +31,10 @@
     (not-empty (subs s 0 (min 80 (count s))))))
 
 (defn mark
-  "The segel annotation of KIND around RECT, on an output of OUT-W x OUT-H."
   [kind {:keys [x y w h label]} [out-w out-h]]
   (let [text (label-text label)
         half 20
         [x y w h] (if (and w h) [x y w h] [(- x half) (- y half) (* 2 half) (* 2 half)])
-        ;; A window may hang over the edge; what is drawn is the part that shows.
         x1 (max 0 x)
         y1 (max 0 y)
         w (- (min out-w (+ x w)) x1)
@@ -55,14 +51,10 @@
               :label {:kind :label :x x1 :y y1})
       text (assoc :label text))))
 
-;; ---------------------------------------------------------------- annotate
-
 (defn- draw-decision
-  "The gate's answer for one drawing action and every op it would draw."
   [kind ops output]
   (let [session (gate/enter-mode :read-only-annotate false)
-        ;; Drawing is allowed on any frame; the zeroes only fill the request.
-        action (gate/decide {:mode :read-only-annotate :kind kind :expected-hash "0" :current-hash "0"})]
+        action (gate/decide-draw kind)]
     (or (some #(when (not= :ok %) %)
               (list* session action (map-indexed (fn [i op] (gate/decide-mark op output i)) ops)))
         :ok)))
@@ -98,13 +90,10 @@
         (if (:missing answer) {:status :unsupported :missing (:missing answer)} {:status :cleared}))
       {:status :refused :refusal decision})))
 
-;; ---------------------------------------------------------------- control
-
 (defn- refuse! [refusal & [reason]]
   (throw (ex-info (name refusal) {:refusal refusal :reason reason})))
 
 (defn- preempted?
-  "A seat that is not armed counts as taken back, whoever disarmed it."
   [{:keys [seat]}]
   (not (and (true? (:active seat)) (false? (:preempted seat)))))
 
@@ -113,23 +102,15 @@
 (defn- same-window [obs {:keys [id]}] (when id (some #(when (= id (:id %)) %) (:elements obs))))
 
 (defn- scope
-  "What an action aimed at element E of OBS is checked against: E's window, so
-  that nothing elsewhere on the screen makes it stale, or the whole frame when
-  there is no E or segel cannot hash one window."
   [obs e]
   (if (:hash e) {:window (:window e) :hash (:hash e)} {:window nil :hash (:hash obs)}))
 
 (defn- hash-now
-  "The hash OBS has for what PLANNED covers. For a window that is gone it is
-  the frame's, which is no window's, so the gate finds the plan stale."
   [obs {:keys [window]}]
   (or (when window (some #(when (= window (:window %)) (:hash %)) (:elements obs)))
       (:hash obs)))
 
 (defn- settle
-  "An observation in which the element AIM picks, or without one the frame, held
-  still over one pause, or the last one seen: if it never settles, the gate's
-  own check then refuses it."
   [{:keys [observe! pause!]} aim]
   (loop [obs (observe!) n settle-polls]
     (pause!)
@@ -143,10 +124,6 @@
   {:form-submit :cua.submit :payment-confirm :cua.payment :credential-inject :cua.credential})
 
 (defn- vet
-  "STEP on element ON of OBS as `attempt!` takes it. One the second opinion does
-  not call ordinary becomes a :form-submit, which the gate lets through only
-  with an approval of its own; one the rules already hold back is not asked
-  about, so no answer can loosen anything."
   [{:keys [second-opinion]} obs on {:keys [kind label] :as step}]
   (if (and second-opinion
            (#{:pointer-click :key-type :key-chord} kind)
@@ -156,13 +133,10 @@
     step))
 
 (defn- clip
-  "LABEL at a length that fits an approval request."
   [label]
   (if (< 80 (count label)) (str (subs label 0 79) "…") label))
 
 (defn- attempt!
-  "Runs one ACTION planned on PLANNED (scope), if the gate allows it on the
-  screen as it is now. Throws the refusal otherwise."
   [{:keys [observe! act! approve! now-ms audit!]} {:keys [task deadline n]} planned {:keys [kind action label amount escalated]}]
   (let [t0 (now-ms)
         ask (fn [cap]
@@ -193,15 +167,12 @@
 (defn- place [element] (select-keys element [:id :x :y :w :h]))
 
 (defn- reach!
-  "Moves the pointer onto TARGET and returns what a click there is planned on:
-  the observation :obs, the element :on there and their :scope."
   [{:keys [locate] :as port} session target]
   (let [start (settle port (constantly nil))
         {:keys [rects tier]} (locate target start)
         _ (when (not= 1 (count rects)) (refuse! :target-unclear (str (count rects) " places match: " target)))
         {:keys [x y w h at]} (first rects)
         [out-w out-h] (:output start)
-        ;; Whoever says "click this" means the spot, not the window's middle.
         [tx ty] (or at [(+ x (quot (or w 0) 2)) (+ y (quot (or h 0) 2))])
         under (local/window-at start [tx ty])]
     (when-not (and (< -1 tx out-w) (< -1 ty out-h)) (refuse! :invalid-action "the target is off the screen"))
@@ -209,7 +180,6 @@
     (attempt! port session (scope start under) {:kind :pointer-move :action {:move [tx ty]}})
     (let [there (settle port #(same-window % under))
           now-under (local/window-at there [tx ty])]
-      ;; Our own move may change the hash, so compare what the target was found by.
       (when (if under
               (not= (place under) (place now-under))
               (not= (map place (:elements start)) (map place (:elements there))))
@@ -217,15 +187,12 @@
       {:obs there :on now-under :scope (scope there now-under)})))
 
 (defn- key-aim
-  "As `reach!` returns, for keys, which go to the focused window."
   [port]
   (let [obs (settle port focused)
         on (focused obs)]
     {:obs obs :on on :scope (scope obs on)}))
 
 (defn- type!
-  "Types KEYS in chunks. The second opinion and the approval it may ask for are
-  on the whole text, so once is enough, until the focus goes elsewhere."
   [port session keys label]
   (reduce (fn [vetted chunk]
             (let [{:keys [obs on scope]} (key-aim port)
@@ -259,7 +226,6 @@
     (if-not (and (gate/hash-hex (:hash obs)) (:seat obs))
       (finish {:status :refused :refusal :unavailable
                :reason "this segel has no frame hash or agent seat, so control cannot be made safe"})
-      ;; Counted from the question: a stall after the answer must not buy time.
       (let [deadline (+ (now-ms) (* 1000 session-ttl-s))
             approval (approve! :cua.live_control {:task-id task :ttl-s session-ttl-s})
             decision (gate/enter-mode :assisted-control (:ok approval))]

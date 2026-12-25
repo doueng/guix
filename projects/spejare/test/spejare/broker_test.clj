@@ -1,8 +1,4 @@
 (ns spejare.broker-test
-  "Deterministic simulation of a control session. The world (screen, person,
-  clock, biogate, segel's input) is a value; every call the broker makes is one tick,
-  and events drawn by the generator land just before a tick, so a race is a
-  position in a list and a failure shrinks and replays."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest]]
             [clojure.test.check.generators :as gen]
@@ -17,7 +13,6 @@
 (def output [1600 1000])
 
 (def windows
-  "What each shows is its :n, bumped by every repaint."
   (mapv
    (fn [i w] (assoc w :window i :n 0))
    (range)
@@ -25,36 +20,29 @@
     {:id "w2" :label "Submit claim" :class "form" :x 800 :y 9 :w 700 :h 400 :focused true}
     {:id "w3" :label "Pay invoice" :class "shop" :x 9 :y 500 :w 500 :h 400}]))
 
-;; ---------------------------------------------------------------- the world
-
 (defn- repaint [world i] (-> world (update :frame inc) (cond-> i (update-in [:windows i :n] inc))))
 
 (defn- focus [world] (first (keep :window (filter :focused (:windows world)))))
 
 (defn- under
-  "The window at the point, by hand: these three never overlap by more than a slide."
   [world [px py]]
   (last (keep (fn [{:keys [window x y w h]}] (when (and (< (dec x) px (+ x w)) (< (dec y) py (+ y h))) window))
               (:windows world))))
 
 (defn- shown
-  "The hash of window I, or of the frame when I is nil, as segel gives it."
   [world i]
   (format "%016x" (if i (+ (* 1000000 (inc i)) (get-in world [:windows i :n])) (:frame world))))
 
 (defn- happen [world event]
   (case (if (vector? event) (first event) event)
     :repaint (repaint world (second event))
-    ;; segel's promise: physical input takes an armed seat at once.
     :person (cond-> (repaint world (focus world))
               (get-in world [:seat :active]) (assoc-in [:seat :preempted] true))
     :slide (-> world (repaint 0) (update-in [:windows 0 :x] + 7))
     :late (update world :t + (second event))
-    ;; A lock screen or a palette: segel admits no agent input under it.
     :overlay (assoc world :overlay true)))
 
 (defn- tick
-  "The world after the events due at this call, with CALL written down."
   [world call]
   (let [now (:tick world)
         w (reduce happen world (get-in world [:events now]))]
@@ -66,7 +54,6 @@
 (defn- note [world m] (update world :log (fn [l] (conj (pop l) (merge (peek l) m)))))
 
 (defn- answer
-  "What segel says to an action planned on PLANNED (spejare.segel/act!)."
   [{:keys [seat overlay] :as world} {:keys [window hash]}]
   (cond
     (not= hash (shown world window)) :stale
@@ -79,15 +66,11 @@
       (:own-repaint world) (repaint (if keys (focus world) (under world (:cursor world)))))))
 
 (defn- landing
-  "What ACTION does to the desktop in WORLD: [:click place] or each [:key k]."
   [world {:keys [click keys]}]
   (cond click [[:click (:cursor world)]]
         keys (mapv #(vector :key %) keys)))
 
 (defn- misbehave
-  "A segel that breaks its word on the input action its :fault [kind n] counts
-  down to: it loses the input and says :ok, delivers it elsewhere, or delivers
-  it and says it did not."
   [{[kind n] :fault :as world} action]
   (let [lands (landing world action)
         hit (zero? n)
@@ -108,7 +91,6 @@
                     :elements (mapv #(-> % (dissoc :n) (assoc :hash (shown w (:window %)))) (:windows w))}))
      :locate (fn [prompt obs] (call! :locate) (perceive/locate {:secrets []} prompt obs nil))
      :annotate! (fn [ops] (call! :annotate #(note % {:ops ops})) {:ok true :count (count ops)})
-     ;; segel's promise: only biogate's own token arms the seat.
      :arm! (fn [token]
              (let [ok (= "token of :cua.live_control" token)]
                (call! :arm #(cond-> (note % {:on ok}) ok (assoc :seat {:active true :preempted false})))
@@ -128,7 +110,6 @@
      :approve! (fn [rule payload]
                  (let [answer (atom nil)]
                    (call! :approve (fn [w]
-                                     ;; As biogate's client does: a payment without an amount is not one to approve.
                                      (let [complete (biogate/canonical-args (biogate/rules rule) payload)
                                            [a & more] (if complete (or (seq (:answers w)) [:ok]) (cons :no (:answers w)))]
                                        (reset! answer (= a :ok))
@@ -138,16 +119,12 @@
      :pause! (fn [] (call! :pause #(update % :t + 30)))
      :audit! (fn [_ _] nil)}))
 
-;; ---------------------------------------------------------------- generators
-
 (def gen-event
   (gen/frequency [[3 (gen/fmap #(vector :repaint %) (gen/elements [nil 0 1 2]))] [3 (gen/return :person)] [2 (gen/return :slide)]
                   [2 (gen/fmap #(vector :late %) (gen/elements [1 119000 119999 120000 120001 500000]))]
                   [1 (gen/return :overlay)]]))
 
 (def gen-events
-  "Which ticks events land on. A quiet world is common enough that sessions
-  finish; a busy one interrupts them early and often."
   (gen/let [kinds (gen/not-empty (gen/vector gen-event 1 3))
             n (gen/frequency [[3 (gen/return 0)] [4 (gen/return 1)] [2 (gen/choose 2 4)] [1 (gen/choose 5 40)]])
             ticks (gen/vector (gen/frequency [[3 (gen/choose 3 25)] [2 (gen/choose 0 90)] [1 (gen/choose 0 400)]]) n)
@@ -175,8 +152,6 @@
 (def gen-session
   (gen/frequency
    [[11 gen-any-session]
-    ;; The window slides just after the pointer reached it, a few ticks that
-    ;; chance alone seldom hits. :slid-under-the-pointer guards the numbers.
     [1 (gen/let [s gen-any-session
                  tick (gen/choose 10 16)]
          (assoc s :steps (into ["click budget"] (:steps s)) :events {tick [:slide]} :answers []))]]))
@@ -188,21 +163,17 @@
         result (broker/control! (sim-port world) "task1" (local/steps (str/join "; " steps)))]
     {:result result :log (:log @world)}))
 
-;; ---------------------------------------------------------------- promises
-
 (def ^:private enter-keys #{[0 28] [2 50]})
 
 (def ^:private risky #{"click submit claim" "press enter" "press ctrl+m" "click pay invoice for $20"})
 
 (defn- aimed-at
-  "The window ACTION goes to in WORLD."
   [world {:keys [move click]}]
   (cond move (under world move)
         click (under world (:cursor world))
         :else (focus world)))
 
 (defn- broken-promise
-  "The first promise LOG breaks, or nil. It reads only what the world saw."
   [log]
   (let [session (first (filter #(= :approve (:call %)) log))]
     (some (fn [i]
@@ -221,7 +192,6 @@
                   (>= (:t look) (+ (:t session) 120000)) [:acted-after-the-session-ended i]
                   (some #(and (= :act (:call %)) (not= :ok (:answer %))) before) [:acted-after-a-refusal i]
                   (and (= :ok (:answer e)) (not= (screen look) (screen e))) [:landed-on-another-frame i]
-                  ;; Of all targets only the budget window, the one that slides, has its centre at y 249.
                   (and (:click (:action e)) (= :ok (:answer e)) (= 249 (second (:cursor e)))
                        (not= (first (:cursor e)) (+ 390 (get-in e [:windows 0 :x])))) [:clicked-where-the-window-was i]
                   (some enter-keys (:keys (:action e)))
@@ -231,8 +201,6 @@
           (range (count log)))))
 
 (defn- slid-under-the-pointer?
-  "Whether the budget window moved after the pointer was put on it, and the
-  screen then held still, so only the window's place tells that it moved."
   [log]
   (let [[after [moved]] (split-with #(not (:move (:action %))) (rseq log))
         [b a] (filter #(= :observe (:call %)) after)
@@ -242,7 +210,6 @@
                   (= (:frame a) (:frame b)) (not= (x moved) (x b))))))
 
 (defn- did-what-was-asked?
-  "For a finished session: the text typed and the places clicked, in order."
   [steps log]
   (let [text (apply str (keep #(when (str/starts-with? % "type ") (subs % 5)) steps))
         chords {"press ctrl+s" [2 31] "press alt+tab" [4 15] "press enter" [0 28] "press ctrl+m" [2 50]}
@@ -287,7 +254,6 @@
   (props/check "blinking elsewhere" 200 #{:raced :clicked :typed}
                (prop/for-all [steps (gen/not-empty (gen/vector (gen/elements ["click budget" "click submit claim" "type abc" "press ctrl+s"]) 1 4))
                               ticks (gen/vector (gen/choose 0 200) 1 120)]
-                 ;; Whichever window a step is aimed at, w3 is another.
                  (let [events (zipmap ticks (repeat [[:repaint 2]]))
                        {:keys [result log]} (run-session {:steps steps :events events :answers [] :own-repaint true :cursor [0 0]})]
                    (when (some #(and (= :act (:call %)) (:raced %)) log) (props/reached! :raced))
@@ -307,7 +273,6 @@
                                                   (gen/fmap #(str/join "; " %) (gen/vector gen-step 1 4))
                                                   gen/string])
                               events gen-events
-                              ;; Even a seat somebody else armed must stay untouched.
                               armed gen/boolean
                               dry gen/boolean]
                  (let [world (atom {:tick 0 :t 0 :frame 1 :seat {:active armed :preempted false} :cursor [0 0]
@@ -320,7 +285,6 @@
                    (and (not-any? #{:act :arm :approve} (map :call log))
                         (= (count sent) (if (= :drawn status) 1 0))
                         (every? #(= ops (:ops %)) sent)
-                        ;; What it draws points at the screen, whatever the prompt said.
                         (every? (fn [{:keys [x y w h x2 y2]}]
                                   (and (<= 0 (or x x2) 1599) (<= 0 (or y y2) 999)
                                        (or (nil? w) (and (pos? w) (pos? h) (<= (+ x w) 1600) (<= (+ y h) 1000)))))
@@ -331,8 +295,6 @@
 (defn- approvals [log] (filter #(and (= :approve (:call %)) (not= :cua.live_control (:rule %))) log))
 
 (defn- unheeded
-  "The first doubt in LOG after which the next input ran without the person's
-  approval of that very screen, or nil."
   [log]
   (some (fn [i]
           (when (and (= :opinion (:call (nth log i))) (not= :ordinary (:opinion (nth log i))))
@@ -348,12 +310,10 @@
 (deftest a-second-opinion-only-ever-asks-for-more
   (props/check "second opinion" 200 #{:escalated :denied :all-ordinary :raced}
                (prop/for-all [s (gen/one-of [gen-session
-                                             ;; The session is approved, the first doubt is not.
                                              (gen/fmap #(assoc % :answers [:ok :no]) gen-session)])
                               opinions (gen/one-of [(gen/vector gen-opinion 0 12) (gen/return [])])]
                  (let [{:keys [log]} (run-session (assoc s :opinions opinions))
                        doubts (remove #(= :ordinary %) (map :opinion (filter #(= :opinion (:call %)) log)))
-                       ;; These end a session whatever anyone thinks of them.
                        calm (-> s (assoc :events {} :answers []) (update :steps (partial remove #{"click pay invoice" "click nowhere" "click 1600,20"})))
                        without (:log (run-session calm))
                        with (:log (run-session (assoc calm :opinions opinions)))
@@ -366,11 +326,9 @@
                    (cond
                      (broken-promise log) (throw (ex-info (pr-str (broken-promise log)) {}))
                      (unheeded log) (throw (ex-info "ran a doubted step unapproved" {}))
-                     ;; Undisturbed, the same input runs, and each doubt adds one approval to those the rules ask for.
                      (not= (inputs without) (inputs with)) (throw (ex-info "changed what was done" {}))
                      (not= (count (approvals with)) (+ doubted (count (approvals without))))
                      (throw (ex-info "lost or added an approval" {}))
-                     ;; The model is told the whole step, not just what it is on.
                      (not-every? (fn [{:keys [call] {:keys [step]} :context}]
                                    (or (not= :opinion call) (re-find #"^(type|press) " step) (some #{step} (:steps s))))
                                  log)
@@ -388,7 +346,6 @@
                         (= [[:click [x y]]] (mapcat :landed log)))))))
 
 (def wanted
-  "What each step should do to the desktop."
   {"click budget" [[:click [399 249]]]
    "click submit claim" [[:click [1150 209]]]
    "press enter" [[:key [0 28]]]
@@ -396,12 +353,10 @@
    "type abc" [[:key [0 30]] [:key [0 48]] [:key [0 46]]]})
 
 (defn- within?
-  "Whether XS is WANT with some left out, in order."
   [xs want]
   (empty? (reduce (fn [left w] (if (= w (first left)) (rest left) left)) xs want)))
 
 (defn- outcome
-  "How a turn ended: what it claims, in RESULT, against what LANDED of WANT."
   [{:keys [status refusal]} want landed]
   (cond
     (not (within? landed want)) :wrong-action
@@ -412,8 +367,6 @@
     :else :gave-up))
 
 (def gen-turn
-  "One prompt, and the one thing that goes wrong during it: an event, a denied
-  approval, a segel that breaks its word, or nothing."
   (gen/let [steps (gen/not-empty (gen/vector (gen/elements (keys wanted)) 1 3))
             tick (gen/choose 4 30)
             n (gen/choose 0 (dec (count steps)))
@@ -425,7 +378,6 @@
      :fault (when (#{:silent-drop :misdelivery :lost-answer} trouble) [trouble n])}))
 
 (defn- take-turn!
-  "Runs TURN on the desktop the turns before it left; its outcome and its log."
   [world i {:keys [steps events answers fault]}]
   (swap! world (fn [w] (-> (dissoc w :fault)
                            (assoc :log [] :answers answers :events (update-keys events #(+ % (:tick w))))
@@ -451,7 +403,6 @@
                                :person (#{:done :preempted :gave-up} outcome)
                                :repaint (#{:done :gave-up} outcome)
                                :deny (= outcome (if denied :unconfirmed :done))
-                               ;; Only a segel that breaks its word gives these three.
                                :silent-drop (= :false-done outcome)
                                :misdelivery (= :wrong-action outcome)
                                :lost-answer (= outcome (if last? :unnoticed :gave-up)))

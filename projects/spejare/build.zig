@@ -1,5 +1,3 @@
-//! zig build puts build/spejare-gate next to the sources. The default mode is
-//! safe, so Malm's runtime checks stay on.
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {

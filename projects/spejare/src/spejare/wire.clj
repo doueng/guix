@@ -1,6 +1,4 @@
 (ns spejare.wire
-  "One line out, the reply back, over a UNIX socket: how segel and
-  biogate are both asked."
   (:require [clojure.string :as str])
   (:import [java.io ByteArrayOutputStream]
            [java.net UnixDomainSocketAddress]
@@ -22,7 +20,6 @@
       (str/trim (String. (.toByteArray got) "UTF-8")))))
 
 (defn listening?
-  "Whether anything accepts a connection to the socket at PATH."
   [path]
   (try (with-open [_ (SocketChannel/open (UnixDomainSocketAddress/of (str path)))] true)
        (catch java.io.IOException _ false)))

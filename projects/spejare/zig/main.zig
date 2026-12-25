@@ -1,16 +1,3 @@
-//! spejare-gate: the Malm policy core as a line protocol, because snabb is a
-//! static binary and cannot load a shared library. One request a line on
-//! stdin, one decimal answer a line on stdout:
-//!
-//!   abi                                                -> abi version
-//!   enter MODE CAP                                     -> Decision code
-//!   decide MODE KIND EXPECTED CURRENT PREEMPTED CAP    -> Decision code
-//!   mark SHAPE A B C D OUT-W OUT-H INDEX               -> Decision code
-//!
-//! Enums are u8 codes in the order malm/spejare_gate.malm declares them, the
-//! frame hashes are 16 hex digits, flags are 0 or 1. An enum code out of range
-//! is InvalidAction; a line that does not parse answers err_malformed. Neither
-//! is ever Ok, so a client that garbles a request is refused.
 const std = @import("std");
 const core = @import("spejare_gate_malm");
 
@@ -32,7 +19,6 @@ const Args = struct {
 
     fn hash(self: *Args) Error!u64 {
         const tok = self.it.next() orelse return error.Malformed;
-        // Shorter or signed text would let a truncated hash compare equal.
         if (tok.len != 16) return error.Malformed;
         for (tok) |c| if (!std.ascii.isHex(c)) return error.Malformed;
         return std.fmt.parseInt(u64, tok, 16) catch error.Malformed;

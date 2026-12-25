@@ -1,12 +1,4 @@
 (ns spejare.mcp
-  "spejare for coding agents: an MCP server, JSON-RPC 2.0 as one line of JSON per
-  message on stdin and stdout. Logs go to stderr. It opens no socket of its own.
-
-  An agent is trusted less than the person at the CLI. On top of spejare-gate
-  and biogate, `policy` keeps it out of terminals, password managers and
-  approval prompts, and makes every step in a code editor ask. It is checked
-  before the broker starts, so a hopeless request never bothers the person, and
-  again at each action, since the desktop changes while an approval waits."
   (:require [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.walk :as walk]
@@ -22,8 +14,6 @@
   (:import [java.util Base64]))
 
 (def off-limits
-  "Names of the apps no agent may control. varvpopup is a Kaj window that has
-  Kaj in neither its class nor its title."
   {:terminal ["kaj" "varvpopup" "foot" "ghostty" "alacritty" "kitty" "wezterm" "xterm" "tmux"]
    :password-manager ["keepass" "keepassxc" "1password" "bitwarden" "pass" "gopass"]
    :system-prompt ["polkit" "pinentry" "biogate" "greetd"]})
@@ -34,9 +24,6 @@
   (boolean (re-find (re-pattern (str "(?<![\\p{L}\\p{N}])" word "(?![\\p{L}\\p{N}])")) s)))
 
 (defn off-limits-kind
-  "The off-limits kind of a window, or nil. A class matches on any part, since
-  Kaj's is dev.engstrand.KajPane; a title is prose, where only a whole word
-  counts, or a passport form would be a password manager."
   [{:keys [class label]}]
   (let [class (str/lower-case (str class))
         title (str/lower-case (str label))]
@@ -64,7 +51,6 @@
       :else {:verdict :allow})))
 
 (defn- private?
-  "Whether neither the title nor the pixels of a window may leave the host."
   [w]
   (or (:hidden w) (contains? #{:password-manager :system-prompt} (off-limits-kind w))))
 
@@ -76,7 +62,6 @@
   (last (filter (fn [{:keys [x y w h]}] (and (<= x px (+ x w -1)) (<= y py (+ y h -1)))) elements)))
 
 (defn- focused-region
-  "The part of the focused window that is on the output, or nil."
   [{[out-w out-h] :output :as obs}]
   (when-let [{:keys [x y w h]} (focused obs)]
     (let [x1 (max 0 x) y1 (max 0 y)
@@ -85,21 +70,16 @@
       (when (and (pos? w) (pos? h)) {:x x1 :y y1 :w w :h h}))))
 
 (defn- shows-private?
-  "Whether a picture of REGION could show a private window. One that is covered
-  counts too: a window may be translucent."
   [{:keys [elements]} {:keys [x y w h]}]
   (boolean (some #(and (private? %)
                        (< (:x %) (+ x w)) (< x (+ (:x %) (:w %)))
                        (< (:y %) (+ y h)) (< y (+ (:y %) (:h %))))
                  elements)))
 
-;; What biogate's prompt shows whole, and no more than the broker sends at once.
 (def ^:private chunk 16)
 (def ^:private frame-tries 5)
 
 (defn- escalate
-  "STEP as steps that each need an approval of their own. The broker types under
-  the session's approval alone, so text becomes chords that count as a submit."
   [{:keys [do kind text] :as step}]
   (if (= :type do)
     (for [part (partition-all chunk (map vector (:keys step) text))]
@@ -108,8 +88,6 @@
     [(cond-> step (not= :payment-confirm kind) (assoc :kind :form-submit))]))
 
 (defn- guard
-  "PORT with the policy checked on the very frame each action lands on.
-  CONFIRMED is the class of the editor whose steps all ask, or nil."
   [{:keys [observe! act! approve!] :as port} confirmed]
   (assoc port
          :approve! (fn [rule payload]
@@ -128,15 +106,12 @@
                        (and (= :confirm verdict) (not confirmed) (not (:move action)))
                        (throw (ex-info "approval-required" {:refusal :approval-required
                                                            :reason "a code editor came up; ask again"}))
-                       ;; The hash of the whole frame ties the action to the focus and layout just
-                       ;; checked. A video elsewhere changes it too, hence the tries.
                        :else (let [answer (act! {:window nil :hash (:hash obs)} action)]
                                (if (and (= :stale answer) (< 1 tries))
                                  (recur (dec tries))
                                  answer))))))))
 
 (defn- aim
-  "The windows STEP would touch on OBS, and how many places it could mean."
   [{:keys [locate]} obs {:keys [do target]}]
   (if (= :click do)
     (let [{:keys [rects]} (locate target obs)]
@@ -161,8 +136,6 @@
 (defn- invalid! [message] (throw (ex-info message {:rpc -32602})))
 
 (defn- only-step
-  "The one step PROMPT is. A target that reads as several would smuggle in steps
-  the policy has not seen."
   [prompt]
   (let [[step & more] (local/steps prompt)]
     (if (and step (not more)) step (invalid! "not a single target or chord"))))
@@ -171,7 +144,6 @@
   (let [{:keys [output elements]} (observe!)
         wanted (str/lower-case (or find ""))]
     {:output output
-     ;; Masked before the search, or find could spell out a hidden title.
      :windows (for [{:keys [id label class focused x y w h]} (map mask elements)
                     :when (some #(str/includes? (str/lower-case (str %)) wanted) [label class])]
                 {:id id :title label :class class :focused (boolean focused) :geometry {:x x :y y :w w :h h}})}))
@@ -227,8 +199,6 @@
     :inputSchema (schema [] {})}])
 
 (defn invalid-arguments
-  "Why ARGS do not fit INPUT-SCHEMA, or nil. Covers what `tools` uses of JSON
-  Schema: an object of bounded strings."
   [{:keys [properties required]} args]
   (if-not (map? args)
     "arguments must be an object"
@@ -313,25 +283,20 @@
                      (reply id :error {:code (or code -32603) :message (if code (ex-message e) "internal error")})))))))
 
 (defn serve
-  "Answers the lines of IN on OUT until IN ends, one at a time."
   [ctx ^java.io.BufferedReader in ^java.io.Writer out]
   (loop []
     (when-let [line (.readLine in)]
       (when-not (str/blank? line)
-        ;; A stray print from a tool would corrupt the protocol.
         (when-let [response (binding [*out* *err*] (answer ctx line))]
           (.write out (str (json/generate-string response) "\n"))
           (.flush out)))
       (recur))))
 
 (defn- locate-tiers
-  "TIERS as a locate may use them: with no pixel-reading tier when PRIVATE."
   [tiers private]
   (cond-> tiers private (dissoc :vlm :local-vlm :ocr)))
 
 (defn- live-port
-  "Real segel and biogate for TASK. The CLI's --allow-test-cap has no
-  counterpart here: an agent must not be able to approve itself."
   [env task]
   (let [socket (or (not-empty (get env "SEGEL_SOCKET")) "/tmp/segel.sock")
         tiers0 (perceive/config env)
@@ -340,7 +305,6 @@
     {:observe! observe!
      :second-opinion (when (:local-vlm tiers) #(perceive/second-opinion tiers %))
      :locate (fn [prompt obs]
-               ;; The vision tier sends a picture of the focused window, or of the whole output.
                (let [region (focused-region obs)
                      private (or (nil? region) (shows-private? obs region))]
                  (perceive/locate (locate-tiers tiers private) prompt obs nil)))

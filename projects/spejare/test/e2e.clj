@@ -1,9 +1,4 @@
 #!/usr/bin/env snabb
-;; snabb test/e2e.clj: bin/spejare against a real segel, headless and
-;; throwaway (nested_segel.clj). It never uses the session's sockets, and
-;; the command runs without any API key. SEGEL_BIN picks the segel, else the
-;; monorepo's Bazel build, else PATH; SPEJARE_GATE_BIN the gate, as in
-;; paths.clj; NESTED_SEGEL the harness.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]
@@ -34,7 +29,6 @@
 
 (defn spejare [v & args]
   (let [{:keys [exit out err]}
-        ;; A command that hangs is a failure, not a stuck check.
         (apply p/sh {:env (merge (into {} (filter #(#{"PATH" "HOME" "XDG_RUNTIME_DIR"} (key %)) (System/getenv)))
                                  {"VIRKE_FACTS_DISABLE" "1" "SPEJARE_GATE_BIN" gate-bin})}
                "timeout" "60" (str root "/bin/spejare") (first args) "--segel-socket" (:socket v) (rest args))]
@@ -46,8 +40,6 @@
   (when-not ok (throw (ex-info (str what ": " (pr-str seen)) {}))))
 
 (defn in-terminal
-  "Runs (F SAID) beside a terminal titled spejare-typing in segel V. SAID waits
-  for the line typed into it."
   [v f]
   (let [fifo (str dir "/said")]
     (p/check (p/sh "mkfifo" fifo))
@@ -62,8 +54,6 @@
 (defn has? [v sym] (true? (nested-segel/ctl v (list 'some? (list 'resolve (list 'quote sym))))))
 
 (defn voice-toggle
-  "Two presses of the leader chord, with a stand-in for eko on PATH and its
-  socket held here: the first starts a dictation, the second marks what was said."
   [v marks]
   (let [bin (str dir "/bin") calls (str dir "/eko.calls") sock (str dir "/eko.sock")
         press #(let [{:keys [exit out err]}
@@ -129,8 +119,6 @@
       (in-terminal v
         (fn [said]
           (let [text "The 7 quick (brown) foxes: 100% of ~them_ [x] {y} <z> \\ | `'\" ^&*#$@!?,./-=+"
-                ;; Until the terminal shows, there is no such window to click, and while it
-                ;; first paints the screen is stale. Only a run that did nothing is repeated.
                 r (loop [n 400]
                     (let [r (spejare v "control" "--allow-test-cap" (str "click spejare-typing; type " text "; press enter"))]
                       (if (and (#{:target-unclear :stale-version} (:refusal (:result r))) (= 0 (:actions (:result r))) (pos? n))
@@ -148,8 +136,6 @@
                 r)))))
 
 (defn refuse-unsigned
-  "V holds a biogate key whose private half nobody here has, as on the
-  person's desktop: neither ctl code nor spejare may arm its seat."
   [v]
   (doseq [[token why] {nil "needs a biogate token" "" "needs a biogate token"
                        "00" "malformed token" (apply str (repeat 384 "5")) "bad signature"}]
@@ -163,7 +149,6 @@
             r)))
 
 (defn start
-  "sway under test-display sometimes loses its start on a loaded machine."
   [tries dir env]
   (let [v (try (nested-segel/start! dir display nil env) (catch clojure.lang.ExceptionInfo e (if (= 1 tries) (throw e) nil)))]
     (or v (do (println "nested segel did not start; trying again") (recur (dec tries) dir env)))))
@@ -175,7 +160,6 @@
             with-segel (fn [dir env f]
                          (let [v (start 3 dir env)]
                            (try (f v) (finally (nested-segel/stop! v) (p/sh "test-display" "--name" display "stop")))))]
-        ;; Ed25519's base point: a valid key.
         (spit key-file (str "58" (apply str (repeat 31 "66")) " 0011223344556677\n"))
         (with-segel dir {} run)
         (with-segel (str dir "/keyed") {"SEGEL_BIOGATE_PUBKEY" key-file} refuse-unsigned)

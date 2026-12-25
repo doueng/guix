@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# spejare's checks. Each step is a gate:
-#   1. malm check: the policy core type-checks
-#   2. malm verify: Z3 proves every function's :ensures (all PROVED)
-#   3. zig/spejare_gate_malm.zig and zig/malm_rt.zig are what malm emits now
-#   4. zig build (build/spejare-gate)
-#   5. snabb test/run.clj: property tests of the gate, the broker in a
-#      simulated desktop, and biogate and model APIs that misbehave
-#   6. snabb test/e2e.clj: bin/spejare against a throwaway headless segel;
-#      `./check.sh core` leaves it out, for a machine without a desktop
-#   7. Lisp files stay parinfer-stable
-# Zig 0.17.1: MALM_ZIG=path, else zig on PATH, else the Guix store's 0.17.1,
-# else snabb's zig.scm (SNABB_DIR, default ../snabb) through guix shell.
-# Z3: MALM_Z3=path, else z3 on PATH, else guix shell z3.
-# malm: MALM=path, else malm on PATH, else ../malm/bin/malm.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -34,7 +20,6 @@ export MALM_ZIG
 ZIG_VERSION=$("$MALM_ZIG" version)
 echo "== zig: $MALM_ZIG ($ZIG_VERSION)"
 case "$ZIG_VERSION" in 0.17.1*) ;; *) echo "FAIL: need Zig 0.17.1"; exit 1 ;; esac
-# malm emit --fmt runs zig fmt from PATH
 export PATH="$(dirname "$MALM_ZIG"):$PATH"
 
 if [ -z "${MALM_Z3:-}" ]; then
@@ -77,7 +62,6 @@ export ZIG_GLOBAL_CACHE_DIR=${ZIG_GLOBAL_CACHE_DIR:-$HOME/.cache/zig}
 "$MALM_ZIG" build
 
 echo '== 5. snabb test/run.clj'
-# A bazel-bin gate would otherwise win over the one step 4 just built.
 export SPEJARE_GATE_BIN=$PWD/build/spejare-gate
 snabb test/run.clj
 
