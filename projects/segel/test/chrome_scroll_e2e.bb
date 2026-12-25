@@ -1,19 +1,4 @@
 #!/usr/bin/env snabb
-;; Real Google Chrome scroll + cursor-visibility E2E under headless native_full segel.
-;;
-;; Feeds raw Apple SPI Trackpad & Keyboard evdev frames via segel.core/inject-evdev!
-;; into real Google Chrome (Flatpak, --ozone-platform=wayland,
-;; --enable-features=TouchpadOverscrollHistoryNavigation) on an isolated throwaway
-;; profile, and asserts:
-;;   1. Chrome receives wl_pointer v9 finger-source scroll + axis_relative_direction + axis_stop
-;;   2. DOM window.scrollY advances smoothly on natural 2-finger upward glide
-;;   3. First wheel event has no slop velocity spike
-;;   4. Zero-mean lateral tremor produces zero horizontal drift (window.scrollX == 0)
-;;   5. Screenshots show the page pixels scrolled
-;;   6. Typing hides cursor over Chrome; 1-finger trackpad motion reveals it
-;;
-;; Usage: snabb test/chrome_scroll_e2e.bb  (SEGEL_BIN, default build-nf/segel)
-;; Exits 77 when com.google.Chrome flatpak is missing.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]

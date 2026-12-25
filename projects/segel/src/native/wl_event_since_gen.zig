@@ -1,4 +1,3 @@
-//! Protocol XML on stdin to wl_event_since.zig on stdout; wl_event_since.sh runs it.
 const std = @import("std");
 const wl_scanner = @import("wl_scanner.zig");
 const linux = std.os.linux;

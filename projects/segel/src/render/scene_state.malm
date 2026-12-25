@@ -1,7 +1,3 @@
-;; Full Scene state machine, atomic configure-serial barrier, damage-gated glass
-;; backdrop tracking, direct-scanout eligibility, and resize glide (Wave 2a).
-;; Zero heap allocation on the 60 Hz frame path; uses cross-module imports of
-;; limits.malm, scene.malm, ui.malm and ui_motion.malm.
 (use "../limits.malm" :as limits :zig "../limits.zig")
 (use "scene.malm" :as geo :zig "scene_malm.zig")
 (use "ui.malm" :as ui :zig "ui_malm.zig")
@@ -24,23 +20,14 @@
               :drop 0u8}
    :methods {:slot pw-slot}})
 
-;; A drop-down window's :drop: 0 is an ordinary window, drop-down one
-;; that slides down to its slot from above the screen, drop-up one that slides
-;; back up out of sight.
 (defconst ^u8 drop-down 1u8)
 (defconst ^u8 drop-up 2u8)
 
-;; Where a drop-down window with slot S draws when it is K of the way down:
-;; at K = 0 just above the screen's top edge (its bottom on y = 0), at K = 1
-;; its slot; past 1 (the spring's overshoot) a little below it.
 (defn ^:total ^geo/FRect drop-rect [^geo/FRect s ^f32 k]
   (geo/FRect (. s :x)
              (- (. s :y) (* (- 1.0f32 k) (+ (. s :y) (. s :h))))
              (. s :w) (. s :h)))
 
-;; How far down a drop-down is at time T in [0, 1] of a slide that began at
-;; FROM toward TARGET (1 down, 0 up): the spring, so it goes a little past
-;; and settles; FROM at T = 0, TARGET at T >= 1.
 (defn ^:total ^f32 drop-progress [^f32 from ^f32 target ^f32 t]
   (+ from (* (- target from) (uim/spring t))))
 
@@ -139,8 +126,6 @@
   (scene-mark-full-damage self)
   false)
 
-;; Counts every damage call: damage outlives a frame that could not be drawn,
-;; so the rects alone do not tell old damage from new.
 (defn- ^void scene-note-mark [^(&mut Scene) self]
   (set! (. self :damage-marks) (+% (. self :damage-marks) 1u64))
   false)
@@ -231,7 +216,6 @@
 
 (defn- ^void scene-drop-retarget [^(&mut Scene) self ^PlacedWindow w]
   (let [down (= (. w :drop) drop-down)]
-    ;; A drop-down that was not on screen starts out of sight, above it.
     (if (not= (. self :drop-win) (. w :win-id))
       (do (set! (. self :drop-win) (. w :win-id))
           (set! (. self :drop-k) 0.0f32)
@@ -239,7 +223,6 @@
           (set! (. self :dropping) false)
           false)
       false)
-    ;; Down or up from wherever it is now, so a toggle mid-slide turns back.
     (if (not= (. self :drop-down-to) down)
       (do (set! (. self :drop-down-to) down)
           (set! (. self :drop-from) (. self :drop-k))
@@ -265,7 +248,6 @@
             (set! (. nw :draw) to)
             (set! (. nw :from) to)
             (if (and (> (. w :drop) 0u8) (not seen-drop))
-              ;; A drop-down slides on its own spring (tickDrop), never glides.
               (do (scene-drop-retarget self w)
                   (set! (. nw :draw) (drop-rect to (. self :drop-k)))
                   (set! seen-drop true)
@@ -288,7 +270,6 @@
             (set! (aget next i) nw))
           (recur (+ i 1usize)))
         false))
-    ;; No drop-down in this layout: the next one starts out of sight again.
     (if (not seen-drop)
       (do (set! (. self :drop-win) 0u64)
           (set! (. self :drop-k) 0.0f32)
@@ -304,7 +285,6 @@
     false))
 
 (defn- ^void scene-activate-pending [^(&mut Scene) self]
-  ;; A copy: the slice must not borrow self, which activation changes.
   (let [pending (. self :pending-wins)
         n (. self :pending-len)]
     (scene-activate-slice self (zig-expr (slice PlacedWindow) "($0)[0..]" (addr pending)) n)))
@@ -459,8 +439,6 @@
         (scene-mark-full-damage self)
         (. self :moving)))))
 
-;; The drop-down's slide: drop-k springs from drop-from to 1 (down) or
-;; 0 (up) over drop-ms, and the drop-down draws at drop-rect of its slot.
 (defn- ^bool scene-tick-drop [^(&mut Scene) self ^i64 now-ms]
   (if (not (. self :dropping))
     false
@@ -472,7 +450,6 @@
             raw (/ (as f32 (as f64 (- now-ms (. self :drop-start-ms)))) dur)
             t (max 0.0f32 (min raw 1.0f32))
             target (if (. self :drop-down-to) 1.0f32 0.0f32)
-            ;; Settled, exactly at its end (the slot, or just out of sight).
             k (if (>= t 1.0f32) target (drop-progress (. self :drop-from) target t))]
         (set! (. self :drop-k) k)
         (loop [^usize i 0usize] {:bound (- (. self :active-len) i)}
@@ -490,8 +467,6 @@
         (scene-mark-full-damage self)
         (. self :dropping)))))
 
-;; One frame of motion: the resize glide and the drop-down's slide. True
-;; while either still moves.
 (defn- ^bool scene-tick-motion [^(&mut Scene) self ^i64 now-ms]
   (let [gliding (scene-tick-glide self now-ms)
         dropping (scene-tick-drop self now-ms)]
@@ -551,7 +526,6 @@
             fy (as f32 (. w :y))
             fw (as f32 (. w :w))
             fh (as f32 (. w :h))]
-        ;; A drop-down on its way up takes no clicks: it is leaving.
         (if (and (and (and (>= lx fx) (< lx (+ fx fw)))
                       (and (>= ly fy) (< ly (+ fy fh))))
                  (not= (. w :drop) drop-up))

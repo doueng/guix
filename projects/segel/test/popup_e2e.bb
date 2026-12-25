@@ -1,19 +1,4 @@
 #!/usr/bin/env snabb
-;; Right-click menus from the touchpad (T343). A two-finger tap and a
-;; two-finger press (clickfinger) are BTN_RIGHT; Chrome and GTK apps answer with
-;; an xdg_popup menu and a popup grab. segel must draw that menu, send it frame
-;; callbacks, and end the grab with the menu, so scrolling never sticks and
-;; Escape is never needed. Runs headless segel with test/popup_e2e.clj and
-;; judges what the two test/popup_client.c windows logged and what the
-;; screenshots show.
-;;
-;; Invariants over the whole run: every press a client gets has its release
-;; (and no release comes without a press), every menu that drew got a frame
-;; callback, every menu opened is closed by the end, and segel never holds a
-;; popup grab without a menu on screen.
-;;
-;; Usage: bb test/popup_e2e.bb  (SEGEL_BIN, default build/segel; POPUP_CLIENT,
-;; default build/popup_client)
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]
@@ -64,7 +49,6 @@
       lb (log :b)
       steps (:steps facts)
       step (fn [s] (some #(when (= s (:step %)) %) steps))
-      ;; What client K logged during step S.
       during (fn [k s]
                (let [i (.indexOf (mapv :step steps) s)
                      from (if (pos? i) (get-in steps [(dec i) k]) 0)
@@ -72,8 +56,6 @@
                      ls (if (= k :a) la lb)]
                  (if (and to (<= from to (count ls))) (subvec ls from to) [])))
       has? (fn [ls s] (boolean (some #(str/starts-with? % s) ls)))
-      ;; The menu's middle, in screenshot pixels, from where segel placed it
-      ;; (popup_configure is relative to the window's top-left).
       menu-px (fn [s]
                 (let [ls (during :a s)
                       cfg (some #(re-matches #"popup_configure (-?\d+) (-?\d+) (\d+) (\d+)" %) (reverse (subvec la 0 (get-in (step s) [:a] 0))))
@@ -128,8 +110,6 @@
 
   (println "invariants")
   (doseq [[k ls] [[:a la] [:b lb]]]
-    ;; Per surface: the release goes where the press went. A menu the client
-    ;; destroys while a button is down on it takes that press with it.
     (let [bad (reduce (fn [{:keys [down] :as acc} l]
                         (if-let [[_ b st s] (re-matches #"button (\d+) (\d) (\S+)" l)]
                           (let [k [b s]]

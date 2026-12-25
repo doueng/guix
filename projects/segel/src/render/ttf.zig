@@ -1,16 +1,3 @@
-//! Pure Zig + Malm TrueType / OpenType Font Parser, GSUB Emoji Shaper,
-//! CBDT/CBLC Colour Bitmap Strike Reader, and Analytic Quadratic-Bezier
-//! Glyph Rasterizer.
-//!
-//! Replaces freetype2, fontconfig, and harfbuzz with zero C dependencies:
-//!   - sfnt / TTC table directory (`head`, `maxp`, `hhea`, `hmtx`, `cmap`,
-//!     `loca`, `glyf`, `GSUB`, `CBLC`, `CBDT`)
-//!   - `cmap` format 4 (BMP) + format 12 (full Unicode U+0000..U+10FFFF)
-//!   - `glyf` simple + compound outlines -> normalized quadratic Bezier curves
-//!   - Exact analytic signed-area scanline coverage rasterizer (smooth AA)
-//!   - `GSUB` Lookup Type 1 (single) & Type 4 (ligature) shaper for ZWJ emoji,
-//!     flags, skin tones, keycaps, and programming ligatures
-//!   - `CBLC`/`CBDT` formats 17/18/19 embedded PNG decoding via `render/image.zig`
 const std = @import("std");
 const image = @import("image.zig");
 const tm = @import("ttf_math_malm");
@@ -40,7 +27,6 @@ pub const ColorGlyph = struct {
     bearing_y: i32,
     advance_x: f32,
     strike_ppem: u16,
-    /// Straight RGBA8 pixels (width * height * 4).
     pixels: []u8,
 };
 
@@ -101,7 +87,6 @@ pub const FontFace = struct {
         var sfnt_off: usize = 0;
         const magic = readU32(bytes, 0) orelse return null;
         if (magic == tagU32("ttcf")) {
-            // TrueType Collection: pick face 0
             const num_fonts = readU32(bytes, 8) orelse return null;
             if (num_fonts == 0) return null;
             sfnt_off = readU32(bytes, 12) orelse return null;
@@ -150,7 +135,6 @@ pub const FontFace = struct {
         f.is_scalable = f.t_glyf.valid() and f.t_loca.valid();
         f.is_color = f.t_cblc.valid() and f.t_cbdt.valid();
 
-        // Parse cmap subtables (prefer Unicode format 12, then format 4)
         const num_sub = readU16(bytes, f.t_cmap.off + 2) orelse 0;
         for (0..num_sub) |si| {
             const srec = f.t_cmap.off + 4 + si * 8;
@@ -167,7 +151,6 @@ pub const FontFace = struct {
         }
         if (f.cmap_fmt12_off == 0 and f.cmap_fmt4_off == 0) return null;
 
-        // If color bitmap font (CBLC/CBDT), find the largest available strike
         if (f.is_color) {
             f.selectBestStrike();
         }
@@ -199,8 +182,6 @@ pub const FontFace = struct {
         self.best_strike_idx = best_idx;
         self.best_strike_ppem = best_ppem;
     }
-
-    // -------------------------------------------------------------- cmap
 
     pub fn glyphIndex(self: *const FontFace, cp: u32) u16 {
         if (self.cmap_fmt12_off != 0) {
@@ -274,8 +255,6 @@ pub const FontFace = struct {
         return self.glyphIndex(cp) != 0;
     }
 
-    // -------------------------------------------------------------- hmtx
-
     pub fn advanceWidthUnits(self: *const FontFace, gid: u16) u16 {
         if (!self.t_hmtx.valid() or self.num_hmetrics == 0) return self.units_per_em / 2;
         if (gid < self.num_hmetrics) {
@@ -284,11 +263,6 @@ pub const FontFace = struct {
         return readU16(self.data, self.t_hmtx.off + @as(usize, self.num_hmetrics - 1) * 4) orelse (self.units_per_em / 2);
     }
 
-    // -------------------------------------------------------------- GSUB (Emoji ZWJ / Flags / Ligatures)
-
-    /// Shape a sequence of glyph IDs through the font's GSUB table (Lookup Type 1
-    /// single substitutions + Lookup Type 4 ligature substitutions — covers
-    /// NotoColorEmoji ZWJ, skin-tone, flag, keycap, and monospace ligatures).
     pub fn shapeGsub(self: *const FontFace, gids: []u16, len_in: usize) usize {
         if (!self.t_gsub.valid() or len_in == 0) return len_in;
         const gsub = self.t_gsub.off;
@@ -307,7 +281,7 @@ pub const FontFace = struct {
                 const srel = readU16(self.data, lookup + 6 + si * 2) orelse break;
                 var sub = lookup + srel;
                 var eff_type = ltype;
-                if (ltype == 7) { // Extension substitution
+                if (ltype == 7) {
                     eff_type = readU16(self.data, sub + 2) orelse continue;
                     const ext_off = readU32(self.data, sub + 4) orelse continue;
                     sub = sub + ext_off;
@@ -430,8 +404,6 @@ pub const FontFace = struct {
         return out_len;
     }
 
-    // -------------------------------------------------------------- CBLC / CBDT Color Emoji
-
     pub fn loadColorBitmap(self: *const FontFace, gpa: std.mem.Allocator, gid: u16) ?ColorGlyph {
         if (!self.is_color or self.best_strike_ppem == 0) return null;
         const cblc = self.t_cblc.off;
@@ -480,7 +452,6 @@ pub const FontFace = struct {
             var png_slice: []const u8 = &.{};
 
             if (img_fmt == 17 and rec.len >= 9) {
-                // SmallGlyphMetrics (5 bytes) + u32 dataLen + PNG
                 bearing_x = @as(i8, @bitCast(rec[2]));
                 bearing_y = @as(i8, @bitCast(rec[3]));
                 advance_x = @floatFromInt(rec[4]);
@@ -488,7 +459,6 @@ pub const FontFace = struct {
                 if (9 + plen > rec.len) return null;
                 png_slice = rec[9 .. 9 + plen];
             } else if (img_fmt == 18 and rec.len >= 12) {
-                // BigGlyphMetrics (8 bytes) + u32 dataLen + PNG
                 bearing_x = @as(i8, @bitCast(rec[2]));
                 bearing_y = @as(i8, @bitCast(rec[3]));
                 advance_x = @floatFromInt(rec[4]);
@@ -515,8 +485,6 @@ pub const FontFace = struct {
         return null;
     }
 
-    // -------------------------------------------------------------- glyf Quadratic Bezier Extraction
-
     fn glyfOffset(self: *const FontFace, gid: u16) ?struct { off: usize, len: usize } {
         if (!self.is_scalable or gid >= self.num_glyphs) return null;
         var o0: usize = 0;
@@ -532,8 +500,6 @@ pub const FontFace = struct {
         return .{ .off = self.t_glyf.off + o0, .len = o1 - o0 };
     }
 
-    /// Extract all quadratic Bezier curves of glyph `gid` (supporting simple and
-    /// compound glyphs), transformed by affine `(a,b,c,d,tx,ty)` into font units.
     pub fn extractCurves(
         self: *const FontFace,
         gpa: std.mem.Allocator,
@@ -615,7 +581,6 @@ pub const FontFace = struct {
                 ys[i] = @floatFromInt(cy_i);
             }
 
-            // Apply affine transform
             for (0..npts) |i| {
                 const ox = xs[i];
                 const oy = ys[i];
@@ -623,7 +588,6 @@ pub const FontFace = struct {
                 ys[i] = m_b * ox + m_d * oy + ty;
             }
 
-            // Convert each contour into explicit quadratic Bezier segments
             var start: usize = 0;
             for (0..nc) |ci| {
                 const end_pt: usize = readU16(g, 10 + ci * 2) orelse break;
@@ -691,7 +655,6 @@ pub const FontFace = struct {
                 start = end_pt + 1;
             }
         } else if (num_contours < 0) {
-            // Compound glyph
             var pos: usize = 10;
             while (pos + 4 <= g.len) {
                 const fl = readU16(g, pos) orelse break;
@@ -700,7 +663,6 @@ pub const FontFace = struct {
                 var dx: f32 = 0;
                 var dy: f32 = 0;
                 if ((fl & 0x0001) != 0) {
-                    // ARG_1_AND_2_ARE_WORDS
                     if ((fl & 0x0002) != 0) {
                         dx = @floatFromInt(readI16(g, pos) orelse break);
                         dy = @floatFromInt(readI16(g, pos + 2) orelse break);
@@ -740,19 +702,17 @@ pub const FontFace = struct {
                 const ntx = m_a * dx + m_c * dy + tx;
                 const nty = m_b * dx + m_d * dy + ty;
                 self.extractCurves(gpa, sub_gid, curves, depth + 1, na, nb, nc, nd, ntx, nty);
-                if ((fl & 0x0020) == 0) break; // MORE_COMPONENTS
+                if ((fl & 0x0020) == 0) break;
             }
         }
     }
-
-    // -------------------------------------------------------------- Analytic Area-Coverage Rasterizer
 
     const Edge = struct {
         x0: f32,
         y0: f32,
         x1: f32,
         y1: f32,
-        dir: f32, // +1 downward, -1 upward
+        dir: f32,
     };
 
     fn flattenCurve(gpa: std.mem.Allocator, edges: *std.ArrayList(Edge), x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32, depth: u8) void {
@@ -780,8 +740,6 @@ pub const FontFace = struct {
         flattenCurve(gpa, edges, mx, my, bx, by, x1, y1, depth + 1);
     }
 
-    /// Rasterize glyph `gid` at `px_size` using exact analytic signed-area coverage
-    /// directly from TrueType quadratic Bezier outlines (zero FreeType).
     pub fn rasterizeAlpha(self: *const FontFace, gpa: std.mem.Allocator, gid: u16, px_size: u16) ?AlphaGlyph {
         const scale: f32 = @as(f32, @floatFromInt(px_size)) / @as(f32, @floatFromInt(self.units_per_em));
         const advance_x: f32 = @as(f32, @floatFromInt(self.advanceWidthUnits(gid))) * scale;
@@ -791,7 +749,6 @@ pub const FontFace = struct {
         self.extractCurves(gpa, gid, &curves, 0, 1, 0, 0, 1, 0, 0);
 
         if (curves.items.len == 0) {
-            // Space or empty glyph: still return valid advance width
             return .{
                 .width = 0,
                 .height = 0,
@@ -802,7 +759,6 @@ pub const FontFace = struct {
             };
         }
 
-        // Compute tight scaled pixel bounding box (y flipped: top = -ymax, bottom = -ymin)
         var min_x: f32 = std.math.inf(f32);
         var max_x: f32 = -std.math.inf(f32);
         var min_y: f32 = std.math.inf(f32);
@@ -855,7 +811,6 @@ pub const FontFace = struct {
             );
         }
 
-        // Accumulate exact analytic signed coverage per pixel row
         const pixels = gpa.alloc(u8, w * h) catch return null;
         const cov = gpa.alloc(f32, w + 1) catch {
             gpa.free(pixels);

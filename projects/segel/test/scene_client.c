@@ -1,26 +1,3 @@
-/* A Wayland client for segel's day-in-the-life smoothness scenarios.
- *
- * Usage: scene_client <app_id> <title> <hex_rrggbb>
- *
- * One xdg toplevel that draws a solid SHM buffer at the size segel configures.
- * SCENE_RESIZE_MS=N makes it take N ms to draw a new size, as Ghostty or Chrome
- * do, so the layout barrier has something to wait for. SCENE_FIXED=WxH makes
- * it a fixed-size dialog, as GTK's: min and max size W x H, whatever segel
- * configures. It reports on stdout,
- * each line after its CLOCK_REALTIME time in us (segel.core/clock-us's clock):
- *   configure W H ACTIVATED FULLSCREEN   (every xdg_toplevel.configure)
- *   commit W H                           (every buffer it commits)
- *   kbd enter | kbd leave | key CODE STATE
- * and takes commands on stdin, one per line:
- *   title T | fs | unfs | quit | paint RRGGBB (redraw in place)
- *   size WxH (as SCENE_FIXED: draw at another fixed size)
- *   anim (draw on every frame callback, as a playing video does) | count
- *     (prints `frames N`, the frame callbacks it has had)
- *   token (an xdg-activation token tied to the last key, as a terminal gets
- *     for a clicked link) | token-bare (one without a serial, as a background
- *     app gets) | activate TOKEN (ask for this window to come forward);
- *     a token prints `token T`
- */
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <poll.h>
@@ -47,19 +24,19 @@ struct app {
     struct wl_keyboard *kbd;
     struct xdg_activation_v1 *activation;
     struct xdg_toplevel_tag_manager_v1 *tag_mgr;
-    uint32_t key_serial;        /* serial of the last key event, for tokens */
+    uint32_t key_serial;        
     struct wl_surface *surface;
     struct xdg_surface *xdg_surface;
     struct xdg_toplevel *toplevel;
-    int width, height;          /* last configured size */
-    int drawn_w, drawn_h;       /* size of the last committed buffer */
+    int width, height;          
+    int drawn_w, drawn_h;       
     uint32_t color;
     bool running;
-    bool activated, fullscreen; /* from the pending configure */
-    uint32_t pending_serial;    /* configure to ack once drawn, 0 if none */
-    long long due_ms;           /* when the pending draw is ready */
+    bool activated, fullscreen; 
+    uint32_t pending_serial;    
+    long long due_ms;           
     int resize_ms;
-    int fixed_w, fixed_h;       /* 0: takes the configured size */
+    int fixed_w, fixed_h;       
     bool anim;
     long frames;
 };
@@ -97,9 +74,6 @@ static void draw(struct app *a) {
     if (fd < 0 || ftruncate(fd, (off_t)size) < 0) return;
     uint32_t *px = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (px == MAP_FAILED) { close(fd); return; }
-    /* Drawn like a terminal at fixed pixel sizes: a light 6 px frame and
-     * text-like rows, so a buffer shown stretched or cropped is visible in a
-     * screenshot (a solid fill looks the same at any scale). */
     uint32_t c = 0xff000000u | (a->color & 0x00ffffffu);
     uint32_t light = 0xff000000u | ((a->color & 0x00fefefeu) >> 1) + 0x00808080u;
     for (int y = 0; y < h; y++) {
@@ -138,7 +112,6 @@ static void request_frame(struct app *a) {
     wl_callback_add_listener(cb, &frame_listener, a);
 }
 
-/* Ack and draw the pending configure once its simulated render time is up. */
 static void flush_pending(struct app *a) {
     if (a->pending_serial == 0 || now_ms() < a->due_ms) return;
     xdg_surface_ack_configure(a->xdg_surface, a->pending_serial);
@@ -289,7 +262,6 @@ int main(int argc, char **argv) {
     xdg_toplevel_set_app_id(a.toplevel, argv[1]);
     xdg_toplevel_set_title(a.toplevel, argv[2]);
     if (getenv("SCENE_FIXED")) fix_size(&a, getenv("SCENE_FIXED"));
-    /* SCENE_TAG=T: a stable xdg_toplevel_tag_v1 tag, as kaj sets its pane ids. */
     if (getenv("SCENE_TAG") && a.tag_mgr)
         xdg_toplevel_tag_manager_v1_set_toplevel_tag(a.tag_mgr, a.toplevel, getenv("SCENE_TAG"));
     wl_surface_commit(a.surface);

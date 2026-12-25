@@ -1,9 +1,3 @@
-//! Secure Attention Overlay (SAO) & native Touch ID lockscreen controller for segel-native.
-//!
-//! Renders strictly above every Wayland client (xdg_toplevel, zwlr_layer_shell OVERLAY,
-//! popups) and above ui_tree, while forcing OutputRenderer to drop the Apple DCP hardware
-//! overlay plane & direct scanout, blocking zwlr_screencopy_manager_v1, dropping BUS_VIRTUAL
-//! evdev devices (uinput/roder), and blocking Wayland virtual-keyboard/pointer injection.
 const std = @import("std");
 const linux = std.os.linux;
 const dl = @import("draw_list.zig");
@@ -14,16 +8,9 @@ const paths = @import("../paths.zig");
 
 pub const SaoState = core.SaoState;
 
-/// The biogate SAO socket a segel in MODE connects to: SEGEL_SAO_SOCKET (ENV) when
-/// set, else /run/biogate/sao.sock for the login-session compositor alone. The
-/// greeter never connects, since Touch ID prompts need a logged-in user. biogate
-/// hands its one SAO slot, with the trust phrase and every prompt, to the first
-/// live peer, so a test segel on that path whenever the session segel restarts
-/// would keep the user's prompts where nobody sees them.
 pub fn socketPath(buf: []u8, mode: types.BackendMode, greeter: bool, env: ?[]const u8) ?[]const u8 {
     if (greeter) return null;
     if (env) |path| return path;
-    // Exhaustive, so a new mode must decide whether it is the user's session.
     return switch (mode) {
         .auto => paths.run(buf, "biogate/sao.sock") catch null,
         .headless, .sim => null,
@@ -31,8 +18,6 @@ pub fn socketPath(buf: []u8, mode: types.BackendMode, greeter: bool, env: ?[]con
 }
 
 test "regression: a headless or sim segel with no SEGEL_SAO_SOCKET stays off the live SAO socket" {
-    // Workers' headless segels used to fall back to /run/biogate/sao.sock and took the
-    // user's Touch ID prompts from the session segel every few seconds.
     var buf: [std.posix.PATH_MAX]u8 = undefined;
     for (std.enums.values(types.BackendMode)) |mode| {
         if (mode == .auto) continue;
@@ -40,18 +25,12 @@ test "regression: a headless or sim segel with no SEGEL_SAO_SOCKET stays off the
     }
 }
 
-/// CLOCK_BOOTTIME, the clock biogate dates tokens by; 0 if it cannot be read,
-/// which is before every token was issued.
 pub fn boottimeNs() u64 {
     var ts: linux.timespec = undefined;
     if (linux.errno(linux.clock_gettime(linux.CLOCK.BOOTTIME, &ts)) != .SUCCESS) return 0;
     return @as(u64, @intCast(@max(ts.sec, 0))) * std.time.ns_per_s + @as(u64, @intCast(@max(ts.nsec, 0)));
 }
 
-/// What arms the co-pilot's seat: a biogate CapTokenV1 for cua_live_control
-/// (wire format: desktop/build/biogate/src/cap.zig). Any process of the user's
-/// can evaluate code over segel ctl, so only a signature it cannot make tells
-/// Touch ID was given.
 pub const SeatCap = struct {
     const action_id: u16 = 0x0404;
     const token_bytes = 192;
@@ -60,21 +39,13 @@ pub const SeatCap = struct {
     const body_bytes = 128;
     const max_ttl_ns = 15 * std.time.ns_per_s;
     const mock_method = @backingInt(AuthMethod.mock_test);
-    /// Not through paths.run: ctl code could point $VIRKE_SANDBOX at a key it made.
     const live_key = "/run/biogate/pubkey";
 
     const Used = struct { nonce: [16]u8 = @splat(0), expiry_ns: u64 = 0 };
 
-    /// Tokens that armed the seat and have not expired.
     used: [16]Used = @splat(.{}),
-    /// When this segel started. `used` starts empty, so older tokens are
-    /// refused: one may have armed the segel before a restart.
     since_ns: u64 = 0,
 
-    /// Why TOKEN, 384 hex digits, may not arm the seat at NOW_NS, or null
-    /// when it may, which uses it up. Only a headless or sim segel, which has
-    /// no person's input to take, heeds KEY_ENV (SEGEL_BIOGATE_PUBKEY): the
-    /// file of a test key, whose mock approvals count. Without one it arms freely.
     pub fn refusal(self: *SeatCap, mode: types.BackendMode, key_env: ?[]const u8, token: []const u8, now_ns: u64) ?[]const u8 {
         const live = switch (mode) {
             .auto => true,
@@ -117,7 +88,6 @@ pub const SeatCap = struct {
         return null;
     }
 
-    /// The key file holds 64 hex digits, then the key's id.
     fn readKey(path: []const u8) ?[32]u8 {
         var zbuf: [std.posix.PATH_MAX]u8 = undefined;
         const z = std.fmt.bufPrintSentinel(&zbuf, "{s}", .{path}, 0) catch return null;
@@ -152,7 +122,6 @@ pub const SaoRisk = enum(u8) {
         return .normal;
     }
 
-    /// Catppuccin / design-token border tint (tokens.edn: accent / warn / danger).
     pub fn borderColor(self: SaoRisk) dl.Color {
         return dl.Color.fromArgb(core.risk_border_argb(self.toCore()));
     }
@@ -179,9 +148,9 @@ pub const AuthMethod = enum(u8) {
 pub const SaoEvent = union(enum) {
     biogate_show: PromptPayload,
     biogate_match_ok: AuthMethod,
-    biogate_match_fail: u8, // remaining attempts before SEP lockout (0 => pw_fallback)
+    biogate_match_fail: u8,
     biogate_cancel,
-    physical_key: PhysicalKey, // filtered: bus != BUS_VIRTUAL and not Wayland virtual input
+    physical_key: PhysicalKey,
     lock_requested,
     settle_timer_done,
 
@@ -217,11 +186,6 @@ pub const PromptPayload = struct {
     }
 };
 
-/// Pure SAO state transition function (delegates to Z3-verified sao_core.malm).
-/// Guarantees:
-/// - Physical keyboard NEVER approves a biometric prompt (only Esc cancels, Tab switches to pw).
-/// - lock_requested ALWAYS preempts any active prompt.
-/// - Cold-boot lockscreen requires password once (boot_pw_cleared) before Touch ID unlocks.
 pub fn stepSao(state: SaoState, ev: SaoEvent, boot_pw_cleared: bool) SaoState {
     return core.step_sao(state, ev.toCore(), boot_pw_cleared);
 }
@@ -246,9 +210,6 @@ pub const SaoController = struct {
         return self.trust_phrase_buf[0..self.trust_phrase_len];
     }
 
-    /// True whenever SAO or native lockscreen is active:
-    /// forces Apple DCP overlay plane & direct scanout OFF, blocks screencopy,
-    /// drops BUS_VIRTUAL evdev devices, and drops Wayland virtual input.
     pub fn blocksUntrustedIo(self: *const SaoController) bool {
         return core.blocks_untrusted_io(self.state);
     }
@@ -343,10 +304,6 @@ pub const SaoController = struct {
         return false;
     }
 
-    /// Parse one line from /run/biogate/sao.sock:
-    ///   HELLO <trust_phrase>
-    ///   SHOW <req_id> <action> <risk> <hash8> <trust_phrase> <summary...>
-    ///   RESULT <req_id> OK|DENIED <detail>
     pub fn handleLine(self: *SaoController, line: []const u8) void {
         self.handleLineAt(line, 0);
     }
@@ -384,7 +341,7 @@ pub const SaoController = struct {
             self.applyEvent(.{ .biogate_show = p });
             if (self.state == .prompting) self.settle_until_ms = 0;
         } else if (std.mem.eql(u8, verb, "RESULT")) {
-            _ = it.next() orelse return; // req_id
+            _ = it.next() orelse return;
             const status = it.next() orelse return;
             const prev = self.state;
             if (std.mem.eql(u8, status, "OK")) {
@@ -405,7 +362,6 @@ pub const SaoController = struct {
             const rc = linux.read(self.sock_fd, self.rx_buf[self.rx_len..].ptr, self.rx_buf.len - self.rx_len);
             const s: isize = @bitCast(rc);
             if (s == 0) {
-                // biogate closed connection (e.g. daemon restart): close and clear any stale prompt.
                 _ = linux.close(self.sock_fd);
                 self.sock_fd = -1;
                 self.rx_len = 0;
@@ -474,14 +430,10 @@ pub const SaoController = struct {
         }
     }
 
-    /// Backwards-compatible SAO draw helper (no atlas / glass blur).
     pub fn renderIntoDrawList(self: *const SaoController, list: *dl.DrawList, scale: f32) void {
         self.renderIntoDrawListEx(list, null, null, scale);
     }
 
-    /// Render the top-most Liquid Glass SAO backdrop wash + top-right Touch ID pill
-    /// anchored near the J313 physical power button, strictly AFTER all Wayland
-    /// client surfaces and ui_tree so no client can occlude a single pixel.
     pub fn renderIntoDrawListEx(
         self: *const SaoController,
         list: *dl.DrawList,
@@ -493,7 +445,6 @@ pub const SaoController = struct {
         const out = list.output();
         const s: f32 = if (scale > 0) scale else 1.0;
 
-        // 1. Full-output backdrop wash (:color :bg-deep #11111b @ 0.55 alpha, opaque on lock)
         const wash_alpha: f32 = if (self.state == .locked) 1.0 else 0.55;
         list.addRect(.{
             .rect = out,
@@ -501,7 +452,6 @@ pub const SaoController = struct {
             .clip = out,
         });
 
-        // 2. Top-right Liquid Glass Touch ID pill anchored near the J313 power key
         const pill_w: f32 = @min(440.0 * s, out.w - 32.0 * s);
         const pill_h: f32 = @min(164.0 * s, out.h - 32.0 * s);
         const margin: f32 = 20.0 * s;
@@ -513,14 +463,12 @@ pub const SaoController = struct {
         };
         const radius: f32 = 12.0 * s;
 
-        // Border frame tinted by risk level (or green/red during settling)
         const border_col: dl.Color = switch (self.state) {
             .settling => if (self.last_ok) dl.Color.fromArgb(0xFFA6E3A1) else dl.Color.fromArgb(0xFFF38BA8),
             .locked => dl.Color.fromArgb(0xFF89B4FA),
             else => self.prompt.risk.borderColor(),
         };
 
-        // Liquid Glass Kawase blur backdrop when compositor supplies glass params
         const pane = if (glass) |base|
             list.addGlass(pill, radius, 1.0, dl.scaledGlass(base, s), out)
         else
@@ -537,7 +485,6 @@ pub const SaoController = struct {
         });
         list.addGlassRim(pane);
 
-        // Touch ID ring indicator in top-right corner of the pill pointing to the sensor
         const ring_sz: f32 = 30.0 * s;
         const ring_rect: dl.Rect = .{
             .x = pill.x + pill.w - ring_sz - 16.0 * s,
@@ -566,7 +513,6 @@ pub const SaoController = struct {
             .clip = out,
         });
 
-        // 3. Crisp compositor-rendered text (immune to client spoofing)
         const a = atlas orelse return;
         const pad_x = 18.0 * s;
         const tx = pill.x + pad_x;
@@ -617,14 +563,11 @@ pub const SaoController = struct {
     }
 };
 
-// ---- Unit & Adversarial Pixel Tests ----
-
 test "SAO state machine: keyboard never approves, lock preempts prompt, cold boot needs password" {
     const t = std.testing;
     var ctrl = SaoController{};
     try t.expect(!ctrl.blocksUntrustedIo());
 
-    // Show prompt via biogate protocol line
     ctrl.handleLine("HELLO amber-cedar");
     try t.expectEqualStrings("amber-cedar", ctrl.trustPhrase());
     ctrl.handleLine("SHOW 42 root_reboot danger deadbeef amber-cedar Reboot laptop");
@@ -632,26 +575,21 @@ test "SAO state machine: keyboard never approves, lock preempts prompt, cold boo
     try t.expect(ctrl.blocksUntrustedIo());
     try t.expectEqual(SaoRisk.danger, ctrl.prompt.risk);
 
-    // Arbitrary physical keys NEVER approve
     ctrl.applyEvent(.{ .physical_key = .other });
     try t.expectEqual(SaoState.prompting, ctrl.state);
 
-    // Lock ALWAYS preempts active prompt
     ctrl.applyEvent(.lock_requested);
     try t.expectEqual(SaoState.locked, ctrl.state);
     try t.expect(ctrl.blocksUntrustedIo());
 
-    // Cold boot: Touch ID alone cannot unlock before password clears boot flag
     ctrl.applyEvent(.{ .biogate_match_ok = .touchid_sep });
     try t.expectEqual(SaoState.locked, ctrl.state);
 
-    // Password clears cold boot and unlocks
     ctrl.applyEvent(.{ .biogate_match_ok = .pam_password });
     try t.expectEqual(SaoState.idle, ctrl.state);
     try t.expect(ctrl.boot_pw_cleared);
     try t.expect(!ctrl.blocksUntrustedIo());
 
-    // Subsequent lock CAN unlock via Touch ID
     ctrl.applyEvent(.lock_requested);
     ctrl.applyEvent(.{ .biogate_match_ok = .touchid_sep });
     try t.expectEqual(SaoState.idle, ctrl.state);
@@ -664,14 +602,12 @@ test "SAO adversarial spoof test: renders strictly above fullscreen solid-red cl
     var cmds: [32]dl.Cmd = undefined;
     var list = dl.DrawList.init(&cmds, w, h, dl.Color.fromArgb(0xFF000000));
 
-    // Malicious Wayland client covers the entire screen with bright solid red (#FF0000).
     list.addRect(.{
         .rect = .{ .x = 0, .y = 0, .w = @floatFromInt(w), .h = @floatFromInt(h) },
         .fill = dl.Color.fromArgb(0xFFFF0000),
         .clip = list.output(),
     });
 
-    // SAO activates and renders in final pass.
     var ctrl = SaoController{};
     ctrl.handleLine("SHOW 7 root_system_switch danger 12345678 quartz-fjord Switch system");
     ctrl.renderIntoDrawList(&list, 1.0);
@@ -681,12 +617,10 @@ test "SAO adversarial spoof test: renders strictly above fullscreen solid-red cl
     const no_tex: dl.SoftTextures = .{};
     _ = dl.rasterizeCached(&list, &target, no_tex, null, null);
 
-    // 1. Bottom-left pixel (outside pill) MUST be dimmed by #11111b @ 0.55 wash (not pure red 0xFFFF0000!).
     const bg_px = fb[(h - 20) * w + 20];
     const bg_r = (bg_px >> 16) & 0xFF;
-    try t.expect(bg_r < 140); // dimmed well below 255
+    try t.expect(bg_r < 140);
 
-    // 2. Top-right pill center MUST show dark glass pill surface (~#1e1e2e), NOT red spoof surface!
     const pill_px = fb[80 * w + (w - 180)];
     const pill_r = (pill_px >> 16) & 0xFF;
     const pill_b = pill_px & 0xFF;
@@ -702,7 +636,6 @@ test "SAO settle timer, Liquid Glass cmd, and Esc CANCEL wire-back" {
     defer _ = linux.close(fds[1]);
 
     var ctrl = SaoController{ .sock_fd = fds[0] };
-    // Avoid double-closing fds[0] on deinit by detaching at end.
     defer ctrl.sock_fd = -1;
 
     const show = "HELLO falcon-cobalt\nSHOW 19 root_herd_op warn 8f4a21c0 falcon-cobalt Shepherd service op: restart tailscaled\n";
@@ -712,7 +645,6 @@ test "SAO settle timer, Liquid Glass cmd, and Esc CANCEL wire-back" {
     try t.expectEqualStrings("falcon-cobalt", ctrl.trustPhrase());
     try t.expectEqualStrings("root_herd_op", ctrl.prompt.action());
 
-    // Render with Liquid Glass params emits a GlassCmd + rim
     var cmds: [64]dl.Cmd = undefined;
     var list = dl.DrawList.init(&cmds, 1280, 800, dl.Color.fromArgb(0xFF000000));
     ctrl.renderIntoDrawListEx(&list, null, .{}, 1.0);
@@ -722,14 +654,12 @@ test "SAO settle timer, Liquid Glass cmd, and Esc CANCEL wire-back" {
     }
     try t.expect(glass_count >= 1);
 
-    // Physical Esc cancels and writes CANCEL 19 back to biogate
     try t.expect(ctrl.handlePhysicalKey(.escape, 1200));
     try t.expectEqual(SaoState.settling, ctrl.state);
     var buf: [64]u8 = undefined;
     const n = linux.read(fds[1], &buf, buf.len);
     try t.expectEqualStrings("CANCEL 19\n", buf[0..n]);
 
-    // Settle timer completes after settle_duration_ms
     try t.expect(!ctrl.tick(1500));
     try t.expectEqual(SaoState.settling, ctrl.state);
     try t.expect(ctrl.tick(1200 + SaoController.settle_duration_ms));
@@ -740,22 +670,18 @@ test "SAO regression: back-to-back SHOW during settling never wedges settle time
     const t = std.testing;
     var ctrl = SaoController{};
 
-    // First prompt completes -> enters settling with deadline 1450.
     ctrl.handleLineAt("SHOW 1 root_herd_op warn 11111111 amber-cedar First prompt", 1000);
     try t.expectEqual(SaoState.prompting, ctrl.state);
     ctrl.handleLineAt("RESULT 1 OK touchid_sep", 1000);
     try t.expectEqual(SaoState.settling, ctrl.state);
     try t.expectEqual(@as(i64, 1000 + SaoController.settle_duration_ms), ctrl.settle_until_ms);
 
-    // Second SHOW arrives 50ms later while still in settling (biogate transitions immediately to idle).
-    // Previously this zeroed settle_until_ms while staying in .settling, freezing SAO forever.
     ctrl.handleLineAt("SHOW 2 ssh_sign normal 22222222 amber-cedar Second prompt", 1050);
     try t.expectEqual(SaoState.prompting, ctrl.state);
     try t.expectEqual(@as(u64, 2), ctrl.prompt.req_id);
     try t.expectEqualStrings("ssh_sign", ctrl.prompt.action());
     try t.expectEqual(@as(i64, 0), ctrl.settle_until_ms);
 
-    // Second RESULT enters settling with a fresh monotonic deadline and cleanly returns to idle.
     ctrl.handleLineAt("RESULT 2 DENIED attestation_failed", 1100);
     try t.expectEqual(SaoState.settling, ctrl.state);
     try t.expect(!ctrl.last_ok);
@@ -764,7 +690,6 @@ test "SAO regression: back-to-back SHOW during settling never wedges settle time
     try t.expect(ctrl.tick(1100 + SaoController.settle_duration_ms));
     try t.expectEqual(SaoState.idle, ctrl.state);
 
-    // Zero/invalid settle deadline in settling must expire immediately rather than wedging.
     ctrl.state = .settling;
     ctrl.settle_until_ms = 0;
     try t.expect(ctrl.tick(2000));

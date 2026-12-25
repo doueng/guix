@@ -1,29 +1,3 @@
-/* Wayland pointer + scroll + cursor-visibility probe client for segel E2E tests.
- *
- * Binds wl_seat v9 (wl_pointer v9 + wl_keyboard), zwp_pointer_gestures_v1 v3,
- * and wp_cursor_shape_manager_v1 v1 over a solid-color xdg_toplevel.
- *
- * Usage: pointer_probe <log_path> [title] [rrggbb]
- *
- * Logs one line per event to <log_path>:
- *   globals seat V gestures V cursor_shape V
- *   commit W H
- *   enter SERIAL X Y | leave SERIAL
- *   motion T X Y | button T CODE STATE | key T CODE STATE
- *   axis_source SRC | axis_relative_direction AXIS DIR
- *   axis_value120 AXIS V120 | axis_discrete AXIS DISC
- *   axis T AXIS VAL | axis_stop T AXIS | frame
- *   hold_begin FINGERS | hold_end CANCELLED
- *   swipe_begin FINGERS | swipe_update DX DY | swipe_end CANCELLED
- *   pinch_begin FINGERS | pinch_update DX DY SCALE ROT | pinch_end CANCELLED
- *   cmd ...
- *
- * Accepts line commands on stdin (polled alongside Wayland fd):
- *   cursor hide
- *   cursor shape <shape_enum>
- *   cursor surface <rrggbb> <w> <h> <hx> <hy>
- *   quit
- */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>

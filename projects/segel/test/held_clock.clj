@@ -1,8 +1,3 @@
-;; Animations drawn on a clock the test moves (core/advance-clock!). By the
-;; machine's clock a loaded machine draws a 150 ms glide in two frames, and a
-;; test that looks for the sizes in between fails with no bug present. Here a
-;; frame is a refresh apart however long it took to draw, and what waits for a
-;; client (a layout barrier) waits until the client answers.
 (ns segel.held-clock
   (:require [segel.core :as core]
             [segel.patience :as patience]))

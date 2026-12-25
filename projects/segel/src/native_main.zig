@@ -1,8 +1,3 @@
-//! Standalone Native Zig + Malm Compositor Executable (`segel-native`, `-Dbackend=native`).
-//!
-//! Built with ZERO C libraries (`link_libc = false`, zero wlroots, zero
-//! wayland-server, zero libinput, zero xkbcommon, zero pixman-1, zero libdrm,
-//! zero wayland-scanner).
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
@@ -56,7 +51,7 @@ fn runSelfTest() !void {
 
     var w: wl_server.WlWriter = .{};
     w.putU32(2);
-    const msg = w.finish(1, 1); // wl_display.get_registry(2)
+    const msg = w.finish(1, 1);
     _ = linux.write(sv[1], msg.ptr, msg.len);
 
     const st = comp.stepOnce(0);
@@ -69,9 +64,6 @@ fn runSelfTest() !void {
     writeStdout("segel-native self-test: OK (zero C libraries, pure Zig + Malm)\n");
 }
 
-/// Render the smoke scene (native/smoke.zig) offscreen with `mode`, print
-/// what came out, optionally write it as a binary PPM, and fail unless the
-/// pixels show both the SHM window and the SGTG v2 frame.
 fn runDrmProbe(card: []const u8, frames: u64) !void {
     if (!egl.enabled) {
         writeStdout("segel-native drm probe: needs a -Dnative_gpu=true build\n");
@@ -175,7 +167,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var max_frames: u64 = 0;
     var sock_path: ?[]const u8 = null;
     var sgtg2_path: ?[]const u8 = null;
-    var drm_card: ?[]const u8 = null; // auto-detect a KMS card
+    var drm_card: ?[]const u8 = null;
     var layout: keymap.Layout = .us;
     var render_smoke: ?native_comp.RenderMode = null;
     var dump_path: ?[]const u8 = null;

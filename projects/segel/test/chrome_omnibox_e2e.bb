@@ -1,30 +1,4 @@
 #!/usr/bin/env snabb
-;; Chrome's omnibox dropdown is drawn at the size Chrome asks for.
-;; Chrome draws the address bar's suggestions dropdown, which covers the bar
-;; itself, as a wl_subsurface of its window with a wp_viewport. While the list
-;; grows and shrinks it keeps a taller buffer and shows only a box of it
-;; (set_source(0, 0, 2030, 797) of a 2031x1280 buffer, set_destination(1269,
-;; 498)): only that box may fill the destination, or the bar and the list are
-;; squeezed to 797/1280 of their height.
-;;
-;; test/chrome_omnibox_e2e.clj types into the address bar of the real Google
-;; Chrome flatpak under headless native_full segel, a key at a time, and keeps
-;; a screenshot and Chrome's protocol log (WAYLAND_DEBUG) per step. This replays
-;; the log into each surface's committed state (buffer size, viewport source
-;; and destination, subsurface position, window geometry) and judges every step
-;; whose dropdown did not change while the frame was taken:
-;;
-;;   the dropdown's drawn bottom edge (last non-white pixel under it, on a white
-;;   page) is at most 32 logical px above where Chrome's destination box ends
-;;   (its own shadow margin is about 22 px; a squeezed one ends 58 px or more
-;;   short)
-;;   the drawn bottom edge is at most 8 px below where the box ends
-;;   reach: a judged step showed a box of a buffer at least 10% taller
-;;   reach: at least 8 steps were judged
-;;
-;; Usage: snabb test/chrome_omnibox_e2e.bb  (SEGEL_BIN, default build-nf/segel).
-;; Exits 77 without the com.google.Chrome flatpak. Chrome runs on a throwaway
-;; profile, never the user's.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]

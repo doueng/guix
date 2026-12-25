@@ -1,45 +1,3 @@
-;; Generative properties of segel's xdg_popup handling (T363), on a live
-;; headless segel with real Wayland clients (test/positioner_client.c).
-;;
-;; Each case is a random tree of 1-4 popups on window A, tiled beside window
-;; B: every popup has a random parent (A or an earlier popup), a random anchor
-;; rect inside its parent, size, anchor, gravity, constraint adjustment bits,
-;; offset and reactive flag. Either none grabs (a tooltip, a bubble) or each
-;; grabs with a click's serial, opening on the one before (a menu). Up to 3
-;; desync subsurfaces hang on A or a popup, above or below their parent (as
-;; Chrome's bubbles do, above). The client opens them one by one. Then:
-;;
-;;   mapped       every popup is configured and draws, and segel counts them all
-;;   placed       an axis with no adjustment bits keeps the position and size
-;;                the positioner asks for; an axis the popup already fits on
-;;                keeps its position; an axis that may slide or resize ends on
-;;                the output when the popup fits it; only a resize may change
-;;                the size
-;;   grab         segel holds a grab exactly while grabbing popups are up
-;;   reactive     when A moves and resizes, each reactive popup is configured
-;;                again and placed by the rules above in its new spot; others
-;;                are left alone
-;;   on top       each popup shows its own colour where no other popup covers
-;;                it, over its parent and over window B; each subsurface shows
-;;                its own, or its parent's where it is below its parent
-;;   frames       every visible surface's own redraw (the window's, each
-;;                popup's, each subsurface's) gets its frame callback, and
-;;                its wp_presentation feedback ends presented, not discarded:
-;;                Chrome hides its fullscreen bubble only once it was
-;;                presented (T396)
-;;   dismissed    the case ends by closing the popups (children first), by
-;;                focusing B or by clicking B, which dismisses every popup of A
-;;                (popup_done to each); either way segel holds no popup and no
-;;                grab after
-;;
-;; Then, once: unmapping A dismisses its popups.
-;;
-;;   segel --headless-eval '(load-file "test/popup_props.clj")'
-;;
-;; POSITIONER_CLIENT (default build/positioner_client), PROPS_N (default 40)
-;; cases, PROPS_SEED (default 363). Exits 1 on a failure, after test.check
-;; shrinks it to a smallest tree. PROPS_CASE='{:popups [...] :end :close}'
-;; replays one printed case and shows the client's log.
 (load-file "test/patience.clj")
 
 (ns popup-props
@@ -79,8 +37,6 @@
 
 (def env {"WAYLAND_DISPLAY" (core/socket-name) "SEGEL_SOCKET" (core/ipc-path)})
 
-;; ------------------------------------------------------------------ clients
-
 (defn spawn-client [title]
   (let [proc (p/process [client-bin title] {:extra-env env :err :inherit})
         lines (atom [])
@@ -110,13 +66,9 @@
 (def reach (atom {:grab 0 :no-grab 0 :relayout 0 :reposition 0
                   :flip-x 0 :flip-y 0 :subs 0 :ends #{}}))
 
-;; ------------------------------------------------------------------ positioner
-
 (defn axis-anchor [a [left? right?] pos len]
   (cond (left? a) pos (right? a) (+ pos len) :else (+ pos (quot len 2))))
 
-;; xdg_positioner anchor/gravity: 1 top 2 bottom 3 left 4 right 5 top_left
-;; 6 bottom_left 7 top_right 8 bottom_right, 0 none (centre).
 (def xs [#{3 5 6} #{4 7 8}])
 (def ys [#{1 5 7} #{2 6 8}])
 
@@ -148,8 +100,6 @@
         [px py] parent-abs]
     (if (= axis :x) (+ px ux) (+ py uy))))
 
-;; ------------------------------------------------------------------ generators
-
 (def gen-popup
   (gen/hash-map :parent-pick gen/nat
                 :fx (gen/choose 0 99) :fy (gen/choose 0 99)
@@ -164,8 +114,6 @@
                 :ox (gen/choose -40 40) :oy (gen/choose -40 40)
                 :reactive gen/boolean))
 
-;; A wl_subsurface of the window or of a popup, at a point inside its parent,
-;; maybe hanging past it, above its parent (as Chrome's bubbles) or below.
 (def gen-sub
   (gen/hash-map :parent-pick gen/nat
                 :fx (gen/choose 0 99) :fy (gen/choose 0 99)
@@ -174,20 +122,13 @@
 
 (def gen-case
   (gen/hash-map :popups (gen/vector gen-popup 1 4)
-                ;; Grabbing popups (a menu) or none grabbing (a tooltip, a
-                ;; bubble): with a grab each opens on the one before, as the
-                ;; protocol requires of a grab.
                 :grab gen/boolean
                 :subs (gen/vector gen-sub 0 3)
-                ;; Move and resize window A while the popups are up.
                 :relayout gen/boolean
-                ;; Reposition popup 1 via xdg_popup.reposition while open.
                 :reposition gen/boolean
                 :repos-spec gen-popup
                 :ratio (gen/choose 25 75)
                 :end (gen/elements [:close :focus-away :click-outside])))
-
-;; ------------------------------------------------------------------ one case
 
 (def a (atom nil))
 (def b (atom nil))
@@ -243,16 +184,12 @@
                [:moved-though-it-fit id axis info])
              (when (and (not (bit? adj rs)) (not= (abs size-i) len))
                [:resized-without-resize id axis info])
-             ;; Flip: when unconstrained overflows and flipped fits, positioner MUST flip.
              (when (and (bit? adj fl) (not fits-unconstrained?) flipped-fits?
                         (not= (abs pos-i) flipped))
                [:did-not-flip id axis info])
-             ;; Flip-only: if neither unconstrained nor flipped fits, keep unconstrained position.
              (when (and flip-only? (not fits-unconstrained?) (not flipped-fits?)
                         (not= (abs pos-i) start))
                [:moved-when-flip-did-not-fit id axis info])
-             ;; A slide always brings it on; a resize only when part of it is
-             ;; on already (wholly off, it would need a size below 1).
              (when (and (or (bit? adj sl) (and (bit? adj rs) (< start out-len) (> (+ start len) 0)))
                         (<= len out-len)
                         (not (and (>= (abs pos-i) 0) (<= (+ (abs pos-i) (abs size-i)) out-len))))
@@ -292,13 +229,12 @@
         [ow oh] out-size
         problems (atom [])
         bad! (fn [& xs] (swap! problems conj (vec xs)))
-        placed (atom (sorted-map)) ; id -> {:rel [x y w h] :pos .. :parent ..}
-        sub-specs (atom (sorted-map))] ; id -> {:parent :rel [x y w h] :below}
+        placed (atom (sorted-map)) 
+        sub-specs (atom (sorted-map))] 
     (swap! reach update (if grab :grab :no-grab) inc)
     (when (seq subs) (swap! reach update :subs inc))
     (vm/focus! (:id win))
     (pump! 60)
-    ;; A grab needs the serial of a button the client got.
     (when grab
       (let [from (count @(:lines c))]
         (click-at! [(+ (:x win) (quot (:w win) 2)) (+ (:y win) (quot (:h win) 2))])
@@ -320,7 +256,6 @@
             (when-not (wait-line c (re-pattern (str "mapped " id " .*")) from)
               (bad! :not-mapped id)))
         (bad! :not-configured id pos)))
-    ;; Subsurfaces: ids after the popups', so every colour differs.
     (doseq [[i spec] (map-indexed vector subs)
             :let [id (+ 5 i)
                   parents (into [0] (keys @placed))
@@ -337,9 +272,7 @@
           st (popup-state)]
       (when-not (= n (:popups st)) (bad! :popup-count n st))
       (when-not (= (boolean (and grab (pos? n))) (:grab st)) (bad! :grab-state {:grab grab :segel st}))
-      ;; placed
       (doseq [[id p] @placed, pr (placement-problems id p out-size)] (apply bad! pr))
-      ;; reposition (xdg_popup.reposition via client `move` command)
       (when (and reposition repos-spec (contains? @placed 1) (empty? @problems))
         (let [from (count @(:lines c))
               [pw ph] [(:w win) (:h win)]
@@ -359,7 +292,6 @@
                   (doseq [pr (placement-problems 1 (@placed 1) out-size)] (apply bad! :after-reposition pr)))
               (bad! :reposition-no-configure 1))
             (bad! :reposition-no-ack 1))))
-      ;; reactive: moving and resizing A places its reactive popups again
       (when (and relayout (pos? n) (empty? @problems))
         (swap! reach update :relayout inc)
         (let [from (count @(:lines c))
@@ -381,9 +313,6 @@
             (swap! placed absolutes win2)
             (doseq [[id p] @placed :when (:reactive (:pos p)), pr (placement-problems id p out-size)]
               (apply bad! :after-relayout pr)))))
-      ;; on top: each popup's own colour where no other popup covers it, and
-      ;; each subsurface's where nothing else is, or its parent's when it is
-      ;; below its parent
       (when (and (or (pos? n) (seq @sub-specs)) (empty? @problems))
         (let [shot (screenshot)
               scale (/ (double (:w shot)) ow)
@@ -413,8 +342,6 @@
                   :let [r (sub-abs id)
                         parent-abs (when (pos? parent) (:abs (@placed parent)))
                         others (concat (map :abs (vals (dissoc @placed parent))) (vals (dissoc sub-abs id)))
-                        ;; A window's subsurface is checked inside its window,
-                        ;; where window B never draws.
                         pt (first (filter #(and (clear? r % others) (or (pos? parent) (inside? win-rect %)))
                                           (grid r)))]
                   :when pt]
@@ -423,11 +350,6 @@
                           (zero? parent) grey
                           (inside? parent-abs pt) (colour-of parent)
                           :else (colour-of id))))))
-      ;; frames: each visible surface's own commit (a desync subsurface's
-      ;; too) gets its frame callback, so a bubble that animates keeps
-      ;; drawing (segel renders each output frame, so this guards the
-      ;; frame-done walk, not the commit listener), and its presentation
-      ;; feedback says presented (T396)
       (doseq [[cmd prefix id what] (concat [["topframe" "top" nil :window]]
                                            (for [id (keys @placed)] ["popframe" "pop" id :popup])
                                            (for [id (keys @sub-specs)] ["subframe" "" id :subsurface]))
@@ -439,7 +361,6 @@
         (let [fb (wait-line c (re-pattern (str prefix "(presented|discarded)" (when id (str " " id)))) from)]
           (when-not (= "presented" (second fb))
             (bad! :not-presented what id (or (second fb) :no-feedback)))))
-      ;; dismissed
       (let [from (count @(:lines c))
             ids (keys @placed)
             spot (when (= end :click-outside)
@@ -473,12 +394,9 @@
             (vm/set-layout! [:hsplit {:ratio 0.5} [:win (:id win)] [:win (:id (window-of @b))]])
             (wait-line c #"toplevel \d+ \d+" from)
             (pump! 300)))
-        ;; Scan ONLY this case's log lines so an earlier case's error never poisons shrinking!
         (when-let [e (some #(when (str/starts-with? % "error") %) (drop case-from @(:lines c)))]
           (bad! :client-error e))))
     {:problems @problems}))
-
-;; ------------------------------------------------------------------ run
 
 (defn up! [c]
   (or (wait-line c #"toplevel \d+ \d+" 0)
@@ -490,13 +408,11 @@
 (reset! b (spawn-client "props-b"))
 (up! @b)
 (pump! 300)
-;; A known layout: A left, B right, halves (a case that moves A puts it back).
 (vm/set-layout! [:hsplit {:ratio 0.5} [:win (:id (window-of @a))] [:win (:id (window-of @b))]])
 (pump! 500)
 (println "popup properties: seed" seed "cases" n-tests "windows" (window-of @a) (window-of @b) "output" (core/output-size))
 
 (when-let [cs (System/getenv "PROPS_CASE")]
-  ;; Replay one case (as printed by a failure) with the client's log.
   (let [from (count @(:lines @a))
         r (run-case (read-string cs))]
     (println "problems:" (pr-str (:problems r)))
@@ -521,7 +437,6 @@
       (println "       smallest:" (pr-str (get-in result [:shrunk :smallest])))
       (println "       problems:" (pr-str (:problems (run-case (first (get-in result [:shrunk :smallest]))))))))
 
-;; Unmapping the parent window dismisses its popups.
 (def unmap-ok
   (let [c @a
         from (count @(:lines c))]

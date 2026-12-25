@@ -1,21 +1,4 @@
 #!/usr/bin/env snabb
-;; segel reload and segel restart (T391, docs/upgrade.html), headless with
-;; two real clients (test/wl_client.c):
-;;   - reload from a checkout whose segel.main has a new function: it runs
-;;     at once, the clients and windows stay, the workspace stays, and the
-;;     scene still draws at tile sizes;
-;;   - a checkout whose segel.ui does not compile: reload says so and exits
-;;     1, and segel runs on with what it had;
-;;   - build ids (segel --build-info): the running segel reports the
-;;     binary's, a reload the id of the sources it loaded (a checkout of the
-;;     binary's own sources gives the binary's), a failed one a partial id;
-;;   - segel restart: segel ends with status 75, which segel-session takes
-;;     as "start segel again" (desktop/build/segel/segel-session.scm in ~/guix);
-;;     the segel it starts (SEGEL_RESTARTED=upgrade) relaunches init.clj's
-;;     relaunch-on-restart! programs, and puts each window that comes back on
-;;     its workspace, and the active workspace back.
-;;
-;; Usage: SEGEL_BIN=build/segel SEGEL_TEST_CLIENT=build/wl_client bb test/reload_e2e.bb
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
@@ -51,7 +34,6 @@
 (defn wait-until [f ms]
   (loop [t 0] (let [v (f)] (if (or v (>= t ms)) v (do (Thread/sleep 50) (recur (+ t 50)))))))
 
-;; A checkout copy with one namespace changed by f.
 (defn checkout [name ns-file f]
   (let [d (str dir "/" name)]
     (fs/copy-tree src-dir d)
@@ -64,8 +46,6 @@
   (fs/create-dirs (str dir "/config/segel"))
   (spit (str dir "/config/segel/init.clj")
         (pr-str `(segel.main/relaunch-on-restart! {"one" [~client-bin "one" "one" "f38ba8"]})))
-  ;; Locks on the first two names push this segel to wayland-2. They are gone before the
-  ;; restart, so a restarted segel that took the first free name would land below it.
   (def blockers (mapv #(p/process ["flock" (str dir "/wayland-" % ".lock") "sleep" "600"]) [0 1]))
   (def segel (p/process [segel-bin "--headless"] {:env env :out (str dir "/segel.out") :err (str dir "/segel.err")}))
   (def wd (wait-until #(some->> (slurp (str dir "/segel.err")) (re-find #"WAYLAND_DISPLAY=(\S+)") second) segel.patience/hang-ms))

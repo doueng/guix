@@ -22,7 +22,6 @@
            :text "#cdd6f4" :text-dim "#a6adc8" :text-faint "#6c7086"
            :accent "#cba6f7" :current "#89b4fa"
            :danger "#f38ba8" :warn "#f9e2af" :ok "#a6e3a1"}
-   ;; Logical px; :sm is the terminal's size.
    :font {:size {:xs 11 :sm 12.5 :md 14 :lg 18 :display 36}}
    :space {:1 2 :2 4 :3 6 :4 8 :6 12 :8 16 :tab 6 :card 12 :overlay 12}
    :radius {:lg 11 :md 7 :sm 4}
@@ -59,8 +58,6 @@
         rgb (if (= 8 (count h)) (subs h 0 6) h)
         byte-v (max 0 (min 255 (long (Math/round (* 255.0 (double a))))))]
     (format "#%s%02x" rgb byte-v)))
-
-;; ---------------------------- fuzzy palette ranking ----------------------------
 
 (defn subsequence? [item query]
   (loop [cs (seq query) from 0]
@@ -104,8 +101,6 @@
     (assoc launcher :items items :matches matches'
            :selected (or same (max 0 (min selected (dec (count matches'))))))))
 
-;; ---------------------------- UI tree builders ----------------------------
-
 (def tab-gap
   "Logical px between two tab pills (the :tab space token's default; the
   layout keeps the same distance above the window)."
@@ -123,7 +118,6 @@
    (fn [bar-idx {:keys [x y w h members active]}]
      (let [n (max 1 (count members))
            gap (space :tab)
-           ;; Fractional, so the last pill ends at the window's edge.
            pill-w (max 20 (/ (double (- w (* gap (dec n)))) n))
            act-idx (or (first (keep-indexed (fn [i m] (when (= m active) i)) members)) 0)
            act-left (* act-idx (+ pill-w gap))
@@ -142,17 +136,13 @@
                    (cond-> {:kind :row
                             :width pill-w :height h :padding [0 (quot h 2)] :radius (/ h 2.0) :align :center :justify :center
                             :bg (if act? "#00000000" (hex-alpha (color :bg) (alpha :wash)))
-                            ;; No border: the rim is the glass's own light catch, as on the panes.
                             :click-id (+ 10000 mid)
-                            ;; Springs to its new place when tabs come and go (T440).
                             :anim-id (+ 100 mid)
                             :children [{:kind :text
                                         :text title
                                         :font-size (size :xs)
                                         :bold true
                                         :color (if act? (color :bg-deep) (color :text))}]}
-                     ;; Inactive pills draw their own glass lens; the active tab sits
-                     ;; cleanly over the sliding indicator's glass pill.
                      (not act?) (assoc :blur (tok :glass :lens :pill))))]
        {:kind :row
         :position :absolute
@@ -188,7 +178,6 @@
                    (concat
                     (map-indexed
                      (fn [i line]
-                       ;; The first line names the notification: bold and a step up.
                        (let [title? (and (zero? i) (or (seq body-lines) (= 1 (count sum-lines))))]
                          {:kind :text
                           :width :full
@@ -345,7 +334,6 @@
                 :width :full :height 32 :padding [0 (space :card)] :radius (rad :md)
                 :bg (hex-alpha (color :raised) (alpha :card))
                 :text (if (str/blank? query) (or prompt "Search...")
-                          ;; Dots alone would not say which password they are.
                           (if secret (str (or prompt "Password") ": " (secret-dots query) "_") (str query "_")))
                 :font-size (size :md)
                 :color (if (str/blank? query) (color :text-dim) (color :text))}]
@@ -361,7 +349,6 @@
                                       [{:kind :text :grow true :text (or label "") :font-size (size :sm) :color fg}
                                        (when keys {:kind :text :width 110 :text keys :font-size (size :xs) :color dim})
                                        (when source {:kind :text :width 64 :text source :font-size (size :xs) :color dim})]))}))}
-            ;; The panes' clearer glass, as the HUD has.
             (if glass :pane :card)))))
 
 (defn- leader-panel-node [leader-info vw vh]
@@ -402,8 +389,6 @@
 (defn- hud-row [{:keys [label value meter tone note]}]
   {:kind :row :width :full :height 22 :gap (space :card) :align :center
    :children
-   ;; Fixed columns, a missing meter or note an empty slot, so every row's
-   ;; meter and note line up.
    [{:kind :text :width 110 :text (str label) :font-size (size :sm) :color (color :text-dim)}
     {:kind :text :grow true :text (str value) :font-size (size :sm) :bold (boolean tone)
      :color (tone-color tone (color :text))}
@@ -555,8 +540,6 @@
                 n-pinned (count (take-while (comp :pinned second) vis))
                 show-sep? (and (pos? n-pinned) (< n-pinned (count vis)))
                 y-of (fn [i] (+ (* i step) (if (and show-sep? (>= i n-pinned)) sep-h 0)))
-                ;; Each button has its own glass, and a rail of them is past the
-                ;; live blurs segel keeps: they read the wallpaper's blur.
                 button (fn [i m]
                          (merge {:position :absolute
                                  :left pad :top (y-of i)
@@ -569,7 +552,6 @@
                             (button act-vis-idx
                                     (merge glass
                                            {:kind :box
-                                            ;; :current itself glares as a disc on the bare wallpaper.
                                             :bg (hex-alpha (mix (color :current) (color :text-faint) 0.35) (alpha :card))
                                             :anim-id 9001})))
                 divider (when show-sep?

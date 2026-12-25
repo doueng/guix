@@ -1,16 +1,3 @@
-//! Pure Zig + Malm Native Compositor Runtime (`-Dbackend=native`).
-//!
-//! Unites the zero-C-library stack on a single Linux `epoll` loop:
-//!   - `native/wl_server.zig`     (Wayland wire server + SCM_RIGHTS + Phoenix)
-//!   - `native/drm_dcp.zig`       (Direct DRM/KMS atomic + Apple M1 DCP 2-plane)
-//!   - `native/session.zig`       (seatd or elogind session + netlink hotplug)
-//!   - `input/evdev.zig`          (Direct evdev + Force Touch + US/SE keymap)
-//!   - `render/sgtg2_pool.zig`    (SGTG v2 slabs via backend-neutral `FdWatcher`)
-//!   - `render/scene.zig` + `clip`(Window layout, configure barriers, partial damage)
-//!   - `hotswap.zig`              (Pure-Zig signal-safe rollback)
-//!
-//! Zero wlroots, zero libwayland-server, zero libinput, zero libxkbcommon,
-//! zero pixman-1, zero libdrm, zero C source files, and compiles with `link_libc = false`.
 const std = @import("std");
 const linux = std.os.linux;
 const sgtg2 = @import("sgtg2");
@@ -42,18 +29,13 @@ pub const Config = struct {
     wayland_sock_path: ?[]const u8 = null,
     sgtg2_sock_path: ?[]const u8 = null,
     seatd_sock_path: ?[]const u8 = null,
-    /// The system bus, for elogind when seatd does not answer.
     dbus_sock_path: ?[]const u8 = null,
-    /// null: the first KMS card with a connector (`session.detectKmsCard`).
     drm_card_path: ?[]const u8 = null,
     layout: keymap.Layout = .us,
     natural_scroll: bool = true,
     pointer_speed: f32 = 0.0,
-    /// How frames are composed (none: protocol only, as before).
     render: RenderMode = .none,
-    /// Load system fonts for SGTG v2 text (render != .none).
     text: bool = true,
-    /// Optional biogate SAO socket path (e.g. "/run/biogate/sao.sock").
     sao_sock_path: ?[]const u8 = null,
 };
 
@@ -66,7 +48,6 @@ pub const StepStats = struct {
     active_toplevels: usize = 0,
     frame_number: u64 = 0,
     frame: FrameReport = .{},
-    /// A flip this step showed a damaged frame, this long after the damage.
     present_lat_us: ?u32 = null,
 };
 
@@ -103,21 +84,12 @@ pub const EpollFdWatcher = struct {
     }
 };
 
-// ---------------------------------------------------------------------------
-// Output rendering: DrawList -> SoftRaster, GLES offscreen, or DRM scanout
-// ---------------------------------------------------------------------------
-
 pub const RenderMode = enum {
-    /// No composition (the default; tests that only exercise protocol).
     none,
-    /// Pure-Zig SoftRaster into a CPU framebuffer (no GPU, no libc).
     soft,
-    /// GLES2 through egl_gles.Gpu (-Dnative_gpu): offscreen when headless,
-    /// GBM scanout buffers + atomic page flips on DRM.
     gpu,
 };
 
-/// The draw list's capacity: commands past it are dropped and counted.
 pub const MAX_DRAW_CMDS = 16384;
 
 const SoftSurface = struct {
@@ -129,60 +101,40 @@ const SoftSurface = struct {
 
 pub const FrameReport = struct {
     rendered: bool = false,
-    /// Drawn only where `OutputRenderer.damage` said (else the whole output).
     partial: bool = false,
-    /// Pixels repainted (the damage, or the output).
     repaint_px: u64 = 0,
-    /// The wallpaper's glass blur was built this frame.
     bg_built: bool = false,
-    /// The damage check compared this frame with a full redraw; how many
-    /// pixels differed.
     checked: bool = false,
     mismatch_px: u64 = 0,
     cmds: usize = 0,
     dropped: usize = 0,
     skipped: usize = 0,
     committed: bool = false,
-    /// The committed frame waited on a GPU sync_file (IN_FENCE_FD).
     in_fence: bool = false,
-    /// The kernel returned an OUT_FENCE_PTR sync_file for the committed frame.
     out_fence: bool = false,
-    /// Client buffers went on planes: nothing was drawn for this frame.
     direct: bool = false,
-    /// A client's buffer is on the overlay plane.
     overlay: bool = false,
-    /// It is a video over the drawn frame.
     video: bool = false,
-    /// The kernel refused the planes this frame wanted.
     planes_refused: bool = false,
     /// Draw plus glFinish, in us, on a sampled frame (GL_TIME_ELAPSED is
     /// wrong on AGX, T405): perf's :gpu-p50-us and :gpu-p99-us.
     gpu_us: ?u32 = null,
 };
 
-/// Clients' dma-bufs on the display's planes: their framebuffers, which of
-/// them the planes read, and what the kernel said of each arrangement.
 pub const ClientPlanes = struct {
     const Fb = struct { serial: u64 = 0, fb_id: u32 = 0 };
     const Reject = struct { key: u64 = 0, until: u64 = 0 };
-    /// Frames before asking the kernel again about what it refused: the
-    /// refusal may have been for want of memory bandwidth.
     const reject_frames = 600;
 
-    /// Where the framebuffers live (DrmDevice.openSibling).
     dev: drm_dcp.DrmDevice = .{},
     fbs: [32]Fb = @splat(.{}),
     holds: plane.Holds = .{},
     accepted: u64 = 0,
     rejects: [8]Reject = @splat(.{}),
     reject_next: usize = 0,
-    /// What the drawn frame on screen shows, but for a video's own picture.
     base_hash: u64 = 0,
-    /// Frames went by undrawn, so no cached glass blur can be trusted.
     glass_stale: bool = false,
 
-    /// `keep` is another buffer of the same frame (0: none). A full table
-    /// drops one that is off screen: live clients can own more buffers than fit.
     fn fbFor(self: *ClientPlanes, buf: *const wl_server.Buffer, keep: u64) ?u32 {
         var free: ?*Fb = null;
         for (&self.fbs) |*f| {
@@ -198,8 +150,6 @@ pub const ClientPlanes = struct {
         return id;
     }
 
-    /// Drop the framebuffers of buffers their clients destroyed. Removing one
-    /// still on a plane would turn the plane off.
     pub fn purge(self: *ClientPlanes, wl: *const wl_server.NativeWaylandServer) void {
         for (&self.fbs) |*f| {
             if (f.serial == 0 or self.holds.held(f.serial)) continue;
@@ -223,16 +173,12 @@ pub const ClientPlanes = struct {
         self.reject_next = (self.reject_next + 1) % self.rejects.len;
     }
 
-    /// Something other than the drawn frame is on screen or about to be.
     pub fn active(self: *const ClientPlanes) bool {
         const h = &self.holds;
         return h.front_primary != 0 or h.front_overlay != 0 or (h.queued and (h.next_primary != 0 or h.next_overlay != 0));
     }
 };
 
-/// Composes one output: builds a DrawList from mapped surfaces and SGTG v2
-/// slabs, executes it on the CPU or the GPU, and on DRM queues the result
-/// with an atomic commit (modeset first, then page flips with fences).
 pub const OutputRenderer = struct {
     const DrawnWindow = struct { win_id: u64, rect: dl.Rect, first: usize };
 
@@ -243,35 +189,24 @@ pub const OutputRenderer = struct {
     atlas: ?*font.FontAtlas = null,
     cmds: []dl.Cmd = &.{},
     list: dl.DrawList = .{ .width = 0, .height = 0, .clear = .{}, .cmds = &.{} },
-    /// The windows of the last compose, bottom to top, and the draw commands
-    /// each owns: from its `first` to the next one's, the last one's to
-    /// `drawn_end`.
     drawn: [limits.layout_rects_max]DrawnWindow = undefined,
     drawn_len: usize = 0,
     drawn_end: usize = 0,
     dirty: bool = true,
     frames: u64 = 0,
-    /// When renderScanout next times a frame with glFinish (once a second,
-    /// so the CPU waits for the GPU on one frame in 60).
     gpu_sample_ns: u64 = 0,
 
-    // soft
     soft_fb: []u32 = &.{},
     soft_surfaces: [wl_server.MAX_SURFACES]SoftSurface = @splat(.{}),
-    /// The wallpaper's pixels (soft) or its size (gpu: the texture is egl's).
     wallpaper: SoftSurface = .{},
     has_wallpaper: bool = false,
-    /// The pointer's image (soft) or its size (gpu: the texture is egl's).
     cursor: SoftSurface = .{},
-    /// Uploaded UI icons (1-based slots 1..dl.MAX_UI_ICONS).
     ui_icons: [dl.MAX_UI_ICONS]SoftSurface = @splat(.{}),
 
-    // gpu
     gpu: egl.Gpu = .{},
     gpu_ready: bool = false,
     offscreen: egl.Target = .{},
 
-    // drm scanout
     pipe: ?drm_dcp.OutputPipe = null,
     mode_blob: u32 = 0,
     scanout: [drm_dcp.ScanoutState.SLOTS]egl.ScanoutBuffer = @splat(.{}),
@@ -279,57 +214,35 @@ pub const OutputRenderer = struct {
     out_fences: [drm_dcp.ScanoutState.SLOTS]i32 = @splat(-1),
     out_fence_slot: i32 = -1,
     state: drm_dcp.ScanoutState = .{},
-    /// Whose buffers the display's planes may show by themselves; null
-    /// (a mirror, a test) draws everything.
     wl: ?*const wl_server.NativeWaylandServer = null,
     planes: ClientPlanes = .{},
-    /// Every pixel is to be drawn: a screencopy waits for the drawn frame.
     draw_all: bool = false,
-    /// The same for the adapter's own screenshots.
     shot_due: bool = false,
-    /// No video on the overlay plane.
     video_plane_off: bool = false,
-    /// The window on top of the last compose, when it is fullscreen.
     fullscreen_surface: ?u16 = null,
-    /// The last compose was of a locked session: nothing but the lock
-    /// surface reaches the screen, not even a video on the overlay plane.
     locked: bool = false,
     /// True whenever biogate SAO is active: disables Apple DCP hardware overlay
     /// plane and direct scanout so no video subsurface can occlude SAO in hardware.
     sao_active: bool = false,
-    /// A mirror (hotplugged) output: it draws with this renderer's surfaces,
-    /// wallpaper, atlas and GPU context into its own framebuffer or target.
     share: ?*OutputRenderer = null,
 
-    /// Damage-limited redraws (the adapter's plan): repaint only this
-    /// physical-px region next render; null repaints the whole output.
     damage: ?dl.Rect = null,
-    /// Something but a surface commit changed since the last drawn frame: the
-    /// list's hash shows every commit, but not an upload (a new pointer image).
     unhashed_change: bool = true,
-    /// Keep glass blurs across frames (the wallpaper's and live ones by
-    /// key); mirrors and the standalone compositor rebuild them each frame.
     cache_glass: bool = false,
     soft_glass: dl.SoftGlassCache = .{},
-    /// Compare each damage-limited frame with a full redraw that rebuilds
-    /// every blur (set-damage-check!); headless targets only.
     damage_check: bool = false,
     check_fb: []u32 = &.{},
     check_px: []u32 = &.{},
     check_target: egl.Target = .{},
-    /// What each scanout buffer missed since it was last drawn into.
     slot_damage: [drm_dcp.ScanoutState.SLOTS]dl.Rect = @splat(.{}),
     slot_full: [drm_dcp.ScanoutState.SLOTS]bool = @splat(true),
 
     const gpa = std.heap.page_allocator;
 
-    /// The renderer that owns surfaces, wallpaper and the GPU context.
     fn res(self: *OutputRenderer) *OutputRenderer {
         return self.share orelse self;
     }
 
-    /// A `width` x `height` mirror of `primary`'s resources (initMirror's
-    /// output draws its own list; deinit leaves `primary` alone).
     pub fn initMirror(self: *OutputRenderer, primary: *OutputRenderer, width: u32, height: u32) !void {
         self.* = .{ .share = primary, .clear = primary.clear, .atlas = primary.atlas };
         self.mode = primary.mode;
@@ -359,8 +272,6 @@ pub const OutputRenderer = struct {
         self.* = .{};
     }
 
-    /// Allocate the draw list (and the soft framebuffer, or the GPU) for a
-    /// `width` x `height` output. `drm_fd` >= 0 creates GBM on that device.
     pub fn init(self: *OutputRenderer, mode: RenderMode, width: u32, height: u32, drm_fd: i32) !void {
         self.mode = mode;
         self.width = width;
@@ -427,7 +338,6 @@ pub const OutputRenderer = struct {
         s.* = .{};
     }
 
-    /// wl_server.CommitHook: copy or import what a surface committed.
     pub fn commitHook(self: *OutputRenderer) wl_server.CommitHook {
         return .{ .ctx = @ptrCast(self), .func = onCommit };
     }
@@ -465,7 +375,6 @@ pub const OutputRenderer = struct {
         }
     }
 
-    /// sgtg2_pool.TexOps for SGTG v2 images when the GPU is up.
     pub fn texOps(self: *const OutputRenderer) ?sgtg2_pool.TexOps {
         if (!self.gpu_ready or !egl.enabled) return null;
         return .{ .uploadRgba = egl.Gpu.uploadRgbaTex, .deleteTex = egl.Gpu.deleteTex };
@@ -504,8 +413,6 @@ pub const OutputRenderer = struct {
         };
     }
 
-    /// The pointer's image for the `.cursor` texture source: `argb`,
-    /// premultiplied rows of `width` x `height` (an XCursor image).
     pub fn setCursorImage(self: *OutputRenderer, argb: []const u32, width: u32, height: u32) bool {
         const n = @as(usize, width) * height;
         if (n == 0 or argb.len < n) return false;
@@ -527,7 +434,6 @@ pub const OutputRenderer = struct {
         return true;
     }
 
-    /// Upload a premultiplied ARGB icon into UI icon slot (1..dl.MAX_UI_ICONS).
     pub fn setUiIcon(self: *OutputRenderer, slot: u16, argb: []const u32, width: u32, height: u32) bool {
         if (slot == 0 or slot > dl.MAX_UI_ICONS) return false;
         const n = @as(usize, width) * height;
@@ -550,8 +456,6 @@ pub const OutputRenderer = struct {
         return true;
     }
 
-    /// Show `rgb` (packed rows of a `width` x `height` image) under every
-    /// window, covering the output as wlroots' renderer does (scene.coverRect).
     pub fn setWallpaper(self: *OutputRenderer, rgb: []const u8, width: u32, height: u32) bool {
         const n = @as(usize, width) * height;
         if (n == 0 or rgb.len < n * 3) return false;
@@ -574,28 +478,18 @@ pub const OutputRenderer = struct {
         return true;
     }
 
-    /// Liquid Glass for composeWith: the scene's look (render/scene.malm),
-    /// under :glass windows and under UI cards that ask for :blur.
     pub const GlassLook = struct {
         windows: ?dl.GlassParams = null,
         cards: ?dl.GlassParams = null,
-        /// segel's UiMotion shift (card glass keys).
         ui_shift: usize = 0,
     };
 
-    /// What a locked session shows where the lock surface has no buffer.
     pub const lock_clear: dl.Color = .{ .r = 0, .g = 0, .b = 0, .a = 1 };
 
-    /// Build this frame's draw list: each placed window (physical px) shows
-    /// its SGTG v2 slab when one is bound, else its surface's last buffer.
-    /// While the session is locked (ext-session-lock) it shows only the lock
-    /// surface over the whole output, or black, so no window's pixels leak.
     pub fn compose(self: *OutputRenderer, wl: *const wl_server.NativeWaylandServer, pool: *sgtg2_pool.Sgtg2Pool, wins: []const scene_mod.PlacedWindow, scale: i32) void {
         self.composeWith(wl, pool, wins, @floatFromInt(@max(scale, 1)), 0, .{}, null, .{});
     }
 
-    /// Which wl_server surface slot shows window `win_id` (null: none yet).
-    /// The default is the standalone compositor's: window id = toplevel slot + 1.
     pub const SurfaceOf = struct {
         ctx: ?*const anyopaque = null,
         func: ?*const fn (ctx: ?*const anyopaque, wl: *const wl_server.NativeWaylandServer, win_id: u64) ?u16 = null,
@@ -608,11 +502,6 @@ pub const OutputRenderer = struct {
         }
     };
 
-    /// compose at a fractional `scale` (logical to physical px) with windows'
-    /// corners rounded to `radius` logical px, finding each window's surface
-    /// with `surface_of`, then `ui_tree` (segel's tab bars, launcher,
-    /// notifications, hints) over the windows; the wallpaper under them all
-    /// and Liquid Glass under what `glass` says.
     pub fn composeWith(self: *OutputRenderer, wl: *const wl_server.NativeWaylandServer, pool: *sgtg2_pool.Sgtg2Pool, wins: []const scene_mod.PlacedWindow, scale: f32, radius: f32, surface_of: SurfaceOf, ui_tree: ?*const ui.UiTree, glass: GlassLook) void {
         self.locked = wl.seat.locked;
         self.fullscreen_surface = null;
@@ -635,7 +524,6 @@ pub const OutputRenderer = struct {
             self.list.wallpaper = wp;
             self.list.addTexture(wp);
         }
-        // Layer shells: background and bottom under the windows.
         self.addLayers(wl, s, 1);
         for (wins) |w| {
             self.fullscreen_surface = null;
@@ -650,15 +538,12 @@ pub const OutputRenderer = struct {
                 self.drawn_len += 1;
             }
             const r = if (w.fullscreen) 0 else radius * s;
-            // scene.glassy: glass on, the window asks for it, not fullscreen.
-            // Tiled windows only have the wallpaper behind them.
             const pane = if (glass.windows) |base| (if (w.glass and !w.fullscreen) self.list.addGlassKeyed(rect, r, w.opacity, dl.scaledGlass(w.glass_over.apply(base), s), self.list.output(), w.win_id, !w.floating) else null) else null;
             defer self.list.addGlassRim(pane);
             if (pool.snapshotFor(w.win_id)) |snap| {
                 const before = self.list.len;
                 self.list.addSgtg2(.{ .surface_id = snap.surface_id, .hdr = &snap.slab.hdr, .meta = snap.res.meta, .slot = snap.res.slot }, rect, 1.0, self.atlas, images);
                 if (!snap.stillValid()) {
-                    // Published during the read: drop the mixed frame, read again next frame.
                     self.list.len = before;
                     pool.markTorn(snap.surface_idx);
                 }
@@ -666,27 +551,18 @@ pub const OutputRenderer = struct {
             }
             const sidx = surface_of.get(wl, w.win_id) orelse continue;
             if (sidx >= wl.surfaces.len or !wl.surfaces[sidx].used) continue;
-            // Only the window's part of the surface fills the slot: a
-            // shadow a client draws around it (Chrome, GTK) stays outside,
-            // as pointer input maps it (native_adapter updatePointerFocus).
             const surf = &wl.surfaces[sidx];
             if (w.fullscreen) self.fullscreen_surface = sidx;
             const view = wl_server.windowView(surf.current, surf.buf_w, surf.buf_h);
-            // On whole output pixels, so a buffer drawn 1:1 at a fractional
-            // scale samples texel centres (1-px stripes stay sharp, as wlroots).
             const px = pixelSnap(rect);
             const f = surfaceFrame(rect, view, s);
             var tree: [48]wl_server.TreeSurface = undefined;
             const tn = wl.surfaceTree(sidx, &tree);
             for (tree[0..tn]) |t| if (t.below) self.list.addTexture(.{ .src = .{ .surface = t.surface_idx }, .rect = videoSnap(wl, t, treeRect(f, t)), .uv = t.uv, .has_alpha = true, .clip = rect });
             self.list.addTexture(.{ .src = .{ .surface = sidx }, .rect = px, .uv = if (view) |v| v.uv() else .{ 0, 0, 1, 1 }, .has_alpha = true, .radius = r, .clip = rect });
-            // Its subsurfaces (video, Chrome's bubbles), inside its box.
-            // Subsurfaces keep the exact frame: each is its own buffer, and
-            // the slot's rounding would shift or stretch a small one.
             for (tree[0..tn]) |t| if (!t.popup and !t.below) self.list.addTexture(.{ .src = .{ .surface = t.surface_idx }, .rect = videoSnap(wl, t, treeRect(f, t)), .uv = t.uv, .has_alpha = true, .clip = rect });
         }
         self.drawn_end = self.list.len;
-        // Popups (menus, dropdowns) above every window, clipped to the output.
         for (wins) |w| {
             if (pool.snapshotFor(w.win_id) != null) continue;
             const sidx = surface_of.get(wl, w.win_id) orelse continue;
@@ -698,16 +574,12 @@ pub const OutputRenderer = struct {
             const tn = wl.surfaceTree(sidx, &tree);
             for (tree[0..tn]) |t| if (t.popup) self.list.addTexture(.{ .src = .{ .surface = t.surface_idx }, .rect = treeRect(f, t), .uv = t.uv, .has_alpha = true, .clip = self.list.output() });
         }
-        // Top layer shells over the windows, under segel's UI; overlay over all.
         self.addLayers(wl, s, 2);
         self.list.ui_shift = glass.ui_shift;
         if (ui_tree) |t| self.list.addUiTree(t, s, self.atlas, glass.cards);
         self.addLayers(wl, s, 3);
     }
 
-    /// Add to `h` what the last compose drew of window WIN_ID and over it, in
-    /// the first `n` commands: not what lies under or beside it, nor its
-    /// blinking cursor. False when that frame did not show the window.
     pub fn hashWindow(self: *const OutputRenderer, h: *std.hash.Wyhash, win_id: u64, n: usize, commits: anytype) bool {
         const drawn = self.drawn[0..self.drawn_len];
         const at = for (drawn, 0..) |d, i| {
@@ -715,8 +587,6 @@ pub const OutputRenderer = struct {
         } else return false;
         const box = drawn[at].rect;
         for (drawn[at..], at..) |d, i| {
-            // By window, since a neighbour's glyphs can hang over its edge
-            // and only their clip, which hashes leave out, cuts them.
             if (i != at and !dl.DrawList.overlaps(d.rect, box)) continue;
             const end = if (i + 1 < drawn.len) drawn[i + 1].first else self.drawn_end;
             self.list.hashInto(h, d.first, end, commits, .{ .blinking = false });
@@ -725,11 +595,6 @@ pub const OutputRenderer = struct {
         return true;
     }
 
-    /// `r` with its corner and its size each rounded to whole output pixels,
-    /// as wlr_scene places a buffer. A client at a fractional scale crops its
-    /// buffer to round(logical size x scale) px, so only a slot of exactly
-    /// that size samples it 1:1; rounding both edges instead can make it a
-    /// pixel wider, and the 1-texel drift greys 1-px detail.
     fn pixelSnap(r: dl.Rect) dl.Rect {
         return .{ .x = @round(r.x), .y = @round(r.y), .w = @round(r.w), .h = @round(r.h) };
     }
@@ -746,9 +611,6 @@ pub const OutputRenderer = struct {
         return if (@abs(w - r.w) < near and @abs(h - r.h) < near) pixelSnap(r) else r;
     }
 
-    /// Draw the configured layer surfaces of zwlr layer LAYER (0 background,
-    /// 1 bottom, 2 top, 3 overlay; LAYER 1 takes 0 and 1) that have a
-    /// buffer, where wl_server.arrangeLayers places them, at scale S.
     fn addLayers(self: *OutputRenderer, wl: *const wl_server.NativeWaylandServer, s: f32, layer: u32) void {
         const out = self.list.output();
         const arr = wl_server.arrangeLayers(&wl.layer_surfaces, out.w / s, out.h / s);
@@ -761,9 +623,6 @@ pub const OutputRenderer = struct {
         }
     }
 
-    /// Where the toplevel surface of a window drawn in slot RECT (VIEW of it
-    /// shown) has its top-left, physical px, and the px per surface unit
-    /// across and down: the shadow the view leaves out lies left and up.
     fn surfaceFrame(rect: dl.Rect, view: ?wl_server.WindowView, s: f32) [4]f32 {
         const v = view orelse return .{ rect.x, rect.y, s, s };
         const kx = if (v.w > 0) rect.w / v.w else s;
@@ -771,13 +630,10 @@ pub const OutputRenderer = struct {
         return .{ rect.x - v.x * kx, rect.y - v.y * ky, kx, ky };
     }
 
-    /// Where tree surface `t` goes, physical px, given its toplevel's surfaceFrame F.
     fn treeRect(f: [4]f32, t: wl_server.TreeSurface) dl.Rect {
         return .{ .x = f[0] + @as(f32, @floatFromInt(t.x)) * f[2], .y = f[1] + @as(f32, @floatFromInt(t.y)) * f[3], .w = @as(f32, @floatFromInt(t.w)) * f[2], .h = @as(f32, @floatFromInt(t.h)) * f[3] };
     }
 
-    /// Render the Secure Attention Overlay in the final top-most compositor pass
-    /// and suppress Apple DCP hardware overlay plane + direct scanout while active.
     pub fn composeSao(self: *OutputRenderer, ctrl: *const sao_mod.SaoController, scale: f32, glass: ?dl.GlassParams) void {
         self.sao_active = ctrl.blocksUntrustedIo();
         if (self.sao_active) {
@@ -785,8 +641,6 @@ pub const OutputRenderer = struct {
         }
     }
 
-    /// Execute the draw list. On DRM (`drm` with a selected pipe) draw into a
-    /// free scanout buffer and queue it with an atomic commit.
     pub fn render(self: *OutputRenderer, drm: ?*const drm_dcp.DrmDevice) FrameReport {
         var rep: FrameReport = .{ .cmds = self.list.len, .dropped = self.list.dropped };
         switch (self.mode) {
@@ -836,8 +690,6 @@ pub const OutputRenderer = struct {
         return rep;
     }
 
-    /// Clip this frame's list to `damage` (null: the whole output) and count
-    /// what it repaints.
     fn limitList(self: *OutputRenderer, damage: ?dl.Rect, rep: *FrameReport) void {
         if (damage) |d| {
             self.list.limitTo(d);
@@ -847,7 +699,6 @@ pub const OutputRenderer = struct {
         } else rep.repaint_px = @as(u64, self.width) * self.height;
     }
 
-    /// The damage check's buffers: the reference frame and a readback.
     fn ensureCheckBuffers(self: *OutputRenderer) bool {
         const n = @as(usize, self.width) * self.height;
         if (self.check_fb.len != n) {
@@ -877,7 +728,6 @@ pub const OutputRenderer = struct {
         return n;
     }
 
-    /// Allocate GBM scanout buffers as DRM framebuffers for `pipe`'s mode.
     pub fn setupScanout(self: *OutputRenderer, drm: *const drm_dcp.DrmDevice, pipe: drm_dcp.OutputPipe) !void {
         if (!self.gpu_ready) return error.NoGpu;
         self.pipe = pipe;
@@ -891,8 +741,6 @@ pub const OutputRenderer = struct {
         }
     }
 
-    /// The planes this frame's list can use, their framebuffers made and the
-    /// arrangement known to the kernel; an empty plan draws everything.
     fn planPlanes(self: *OutputRenderer, drm: *const drm_dcp.DrmDevice, rep: *FrameReport) struct { sp.Plan, drm_dcp.FrameCommit } {
         const none: drm_dcp.FrameCommit = .{ .primary_fb_id = 0 };
         const wl = self.wl orelse return .{ .{}, none };
@@ -902,8 +750,6 @@ pub const OutputRenderer = struct {
         if (plan.primary == null and (plan.overlay == null or self.video_plane_off)) return .{ .{}, none };
         const key = plan.key();
         if (self.planes.rejected(key, self.frames)) return .{ .{}, none };
-        // The drawn frame's buffers are all alike, so any of them can stand in
-        // for the one this frame will use.
         var frame: drm_dcp.FrameCommit = .{ .primary_fb_id = self.fb_ids[0] };
         const ok = blk: {
             if (plan.primary) |u| {
@@ -938,7 +784,6 @@ pub const OutputRenderer = struct {
         return .{ .serial = b.serial, .slot = slot, .width = @intCast(b.width), .height = @intCast(b.height), .format = b.format, .modifier = b.dmabuf_planes[0].modifier };
     }
 
-    /// What the list draws, except the picture of the video at `video`.
     fn baseHash(self: *OutputRenderer, wl: *const wl_server.NativeWaylandServer, video: ?usize) u64 {
         const Commits = struct {
             wl: *const wl_server.NativeWaylandServer,
@@ -953,8 +798,6 @@ pub const OutputRenderer = struct {
         return self.list.contentHash(self.list.len, Commits{ .wl = wl });
     }
 
-    /// Put a frame on screen that needs no drawing: `slot` is DIRECT, or the
-    /// drawn frame already there with a new video picture over it.
     fn commitPlanes(self: *OutputRenderer, drm: *const drm_dcp.DrmDevice, plan: *const sp.Plan, frame: drm_dcp.FrameCommit, slot: u8, rep: *FrameReport) bool {
         var batch: drm_dcp.AtomicBatch = .{};
         var out_fence: i32 = -1;
@@ -979,8 +822,6 @@ pub const OutputRenderer = struct {
         return true;
     }
 
-    /// The drawn frame on screen leaves it when the commit behind
-    /// `out_fence` shows, unless that commit shows it again.
     fn leaveFront(self: *OutputRenderer, next: u8, out_fence: *i32) void {
         if (self.state.front) |f| if (f != drm_dcp.ScanoutState.DIRECT and f != next) {
             closeFd(&self.out_fences[f]);
@@ -1000,11 +841,9 @@ pub const OutputRenderer = struct {
         var rep = rep_in;
         const pipe = &self.pipe.?;
         const slot = self.state.acquire() orelse return rep;
-        // The buffer may still be on screen until its out-fence signals.
         if (!drm_dcp.fenceSignaled(self.out_fences[slot])) return rep;
         closeFd(&self.out_fences[slot]);
         var plan, const planes = self.planPlanes(drm, &rep);
-        // This buffer last showed some frames ago: repaint what changed since.
         for (&self.slot_damage, &self.slot_full) |*sd, *sf| {
             if (self.damage) |d| sd.* = sd.unite(d) else sf.* = true;
         }
@@ -1069,7 +908,6 @@ pub const OutputRenderer = struct {
             self.state.commitFailed();
             self.slot_full[slot] = true;
             if (plan.overlay != null) {
-                // Without the plane the same frame can still be shown.
                 self.planes.reject(plan.key(), self.frames);
                 rep.planes_refused = true;
                 return rep;
@@ -1103,7 +941,6 @@ pub const OutputRenderer = struct {
         return true;
     }
 
-    /// The composed pixels as 0xAARRGGBB (soft framebuffer, or read back from the GPU).
     pub fn readback(self: *OutputRenderer, out: []u32) bool {
         if (out.len < @as(usize, self.width) * self.height) return false;
         return switch (self.mode) {
@@ -1112,28 +949,20 @@ pub const OutputRenderer = struct {
                 @memcpy(out[0..self.soft_fb.len], self.soft_fb);
                 break :blk true;
             },
-            // Behind a client's buffer there is no drawn frame to read.
             .gpu => self.res().gpu_ready and self.state.front != drm_dcp.ScanoutState.DIRECT and self.res().gpu.readPixels(if (self.pipe != null) &self.scanout[self.state.front orelse 0].target else &self.offscreen, out),
         };
     }
 };
 
-/// Turns evdev's per-frame touchpad pinch/swipe deltas into
-/// zwp_pointer_gestures_v1 begin/update/end for the focused pointer client:
-/// a gesture begins on its first frame; a change of kind, finger count or
-/// client cancels it and begins the next; evdev's gesture_end ends it.
 pub const GestureTracker = struct {
     const Gesture = wl_server.NativeWaylandServer.Gesture;
-    /// Touchpad millimetres to surface-local units (as for 2-finger scroll).
     pub const mm_to_px: f32 = 8.0;
 
     active: ?Gesture = null,
     fingers: u8 = 0,
     client: usize = 0,
-    /// The pinch's scale relative to its begin (the product of frame ratios).
     scale: f32 = 1.0,
 
-    /// Feed one input event; events other than pinch, swipe, hold and gesture_end are ignored.
     pub fn feed(self: *GestureTracker, wl: *wl_server.NativeWaylandServer, target: ?usize, surface_obj_id: u32, time_ms: u32, ev: evdev.EmittedEvent) void {
         switch (ev) {
             .hold_begin => |h| _ = self.want(wl, target, surface_obj_id, time_ms, .hold, h.fingers),
@@ -1150,7 +979,6 @@ pub const GestureTracker = struct {
         }
     }
 
-    /// Make `g` with `fingers` to `target` the gesture in progress; false when there is no target.
     fn want(self: *GestureTracker, wl: *wl_server.NativeWaylandServer, target: ?usize, surface_obj_id: u32, time_ms: u32, g: Gesture, fingers: u8) bool {
         if (self.active) |a| {
             if (a == g and self.fingers == fingers and target != null and target.? == self.client) return true;
@@ -1169,15 +997,11 @@ pub const GestureTracker = struct {
     }
 };
 
-/// What drmSyncobjOps works on: the DRM device, and the event loop's epoll
-/// that acquire-point eventfds join (-1: none; held commits are polled per step).
 pub const DrmSyncobj = struct {
     drm: *const drm_dcp.DrmDevice,
     epoll_fd: i32 = -1,
 };
 
-/// linux-drm-syncobj-v1 on the DRM device's timeline syncobj ioctls. Nothing
-/// here blocks: acquire points are polled, and watched through eventfds in epoll.
 pub fn drmSyncobjOps(s: *const DrmSyncobj) wl_server.SyncobjOps {
     const S = struct {
         fn get(ctx: ?*anyopaque) *const DrmSyncobj {
@@ -1229,10 +1053,6 @@ fn dmabufDesc(b: *const wl_server.Buffer) egl.DmabufDesc {
     return d;
 }
 
-/// A window manager over the native stack (full segel, native_adapter.zig):
-/// it gets every input event instead of the focused client, places the
-/// windows itself, and composes the frame. Null keeps the standalone
-/// behaviour (focus the first toplevel, tile side by side, compose them).
 pub const Policy = struct {
     ctx: *anyopaque,
     input: *const fn (ctx: *anyopaque, events: []const evdev.EmittedEvent) void,
@@ -1277,16 +1097,10 @@ pub const NativeCompositor = struct {
     sao_path_len: usize = 0,
     sao_watched_fd: i32 = -1,
     sao_last_active: bool = false,
-    /// Hotplugged headless outputs by wl_server output slot (0, the primary,
-    /// is `out`): each mirrors the primary's layout at `mirror_scale`.
     mirrors: [wl_server.MAX_OUTPUTS]OutputRenderer = @splat(.{}),
     mirror_scale: [wl_server.MAX_OUTPUTS]f32 = @splat(1.0),
-    /// An SGTG v2 slab woke the loop: the adapter repaints the boxes of
-    /// the windows whose surfaces woke (damageSgtg2Wakes).
     sgtg2_dirty: bool = false,
-    /// drmSyncobjOps' context (points into this struct: the compositor stays put once initialised).
     syncobj: DrmSyncobj = .{ .drm = undefined },
-    /// Render node opened headless only for linux-drm-syncobj-v1 (-1 fd: none).
     syncobj_node: drm_dcp.DrmDevice = .{},
 
     pub fn syncSaoGuards(self: *NativeCompositor) void {
@@ -1304,9 +1118,6 @@ pub const NativeCompositor = struct {
         self.sao_watched_fd = want;
     }
 
-    /// Let clients' dma-bufs onto `pipe`'s planes, and learn the layouts to
-    /// offer the window covering the output. A card that cannot be opened
-    /// again leaves everything drawn.
     fn offerPlanes(self: *NativeCompositor, pipe: *const drm_dcp.OutputPipe) void {
         self.out.planes.dev = self.drm.openSibling();
         if (self.out.planes.dev.fd < 0) return;
@@ -1329,9 +1140,6 @@ pub const NativeCompositor = struct {
         return out.planes.holds.held(serial);
     }
 
-    /// Fill the screencopy frames waiting in copy() (grim, Cmd+Shift+I's
-    /// capture) from the output as it was last shown. What planes show was
-    /// never drawn, so a drawn frame goes on screen first.
     fn serviceScreencopy(self: *NativeCompositor) void {
         if (self.out.planes.active() and self.session_active and self.wl.outputPowerMode(0) != 0) {
             if (!self.out.draw_all) self.out.dirty = true;
@@ -1354,13 +1162,10 @@ pub const NativeCompositor = struct {
         }
         self.syncSaoWatch();
         var changed = self.sao.pollSocket(now_ms);
-        // pollSocket may close sock_fd on EOF; sync epoll state immediately.
         self.syncSaoWatch();
         if (self.sao.tick(now_ms)) changed = true;
         const active = self.sao.blocksUntrustedIo();
         self.syncSaoGuards();
-        // composeSao draws only while it blocks: a line biogate sends while the
-        // overlay is hidden (HELLO, a trust phrase) changes nothing on screen.
         if ((changed and active) or active != self.sao_last_active) {
             self.sao_last_active = active;
             self.scene.full_damage = true;
@@ -1382,7 +1187,6 @@ pub const NativeCompositor = struct {
         _ = linux.epoll_ctl(self.epoll_fd, linux.EPOLL.CTL_DEL, fd, null);
     }
 
-    /// Initialize headless native compositor (zero DRM/seatd required; full Wayland + SGTG v2 + epoll + evdev).
     pub fn initHeadless(self: *NativeCompositor, cfg: Config) !void {
         try self.initCore(cfg);
         errdefer self.deinit();
@@ -1390,7 +1194,6 @@ pub const NativeCompositor = struct {
         if (cfg.render != .none) self.enableHeadlessSyncobj();
     }
 
-    /// Headless has no KMS card, so explicit sync runs on the render node's syncobjs.
     fn enableHeadlessSyncobj(self: *NativeCompositor) void {
         const rc = linux.open("/dev/dri/renderD128", .{ .ACCMODE = .RDWR, .CLOEXEC = true }, 0);
         if (@as(isize, @bitCast(rc)) < 0) return;
@@ -1400,7 +1203,6 @@ pub const NativeCompositor = struct {
         self.wl.syncobj_ops = drmSyncobjOps(&self.syncobj);
     }
 
-    /// Compose frames with `cfg.render` into `fd`'s GBM device (or offscreen with -1).
     fn initRenderer(self: *NativeCompositor, cfg: Config, drm_fd: i32) !void {
         if (cfg.render == .none) return;
         try self.out.init(cfg.render, @intCast(self.wl.output_w), @intCast(self.wl.output_h), drm_fd);
@@ -1453,15 +1255,11 @@ pub const NativeCompositor = struct {
         }
     }
 
-    /// Initialize DRM/KMS + session (seatd, else elogind) + uevent hotplug
-    /// native compositor (bare-metal Apple M1 DCP). With SEGEL_DRM_CARD set, that
-    /// card alone, with no session.
     pub fn initDrm(self: *NativeCompositor, cfg: Config) !void {
         try self.initCore(cfg);
         errdefer self.deinit();
 
         if (try session.openNamedCard()) |fd| {
-            // No seat, so no input devices and no VT switches either.
             self.drm = drm_dcp.DrmDevice.init(fd);
         } else {
             self.seat = try session.Session.open(.{ .seatd_sock_path = cfg.seatd_sock_path, .dbus_sock_path = cfg.dbus_sock_path });
@@ -1498,14 +1296,10 @@ pub const NativeCompositor = struct {
         _ = self.scanInputDevices("/dev/input");
     }
 
-    /// Open a single `/dev/input/eventN` node through the active session (seatd/elogind)
-    /// and attach it to `evdev_mgr`. Deduplicates by path and skips real evdev devices
-    /// with no key/pointer/touchpad/switch capability.
     pub fn openInputDevice(self: *NativeCompositor, path: []const u8) bool {
         if (self.seat.fd() < 0) return false;
         if (self.evdev_mgr.findByPath(path) != null) return false;
         const opened = self.seat.openDevice(path) catch |err| {
-            // Silent, this left a restarted roder's keyboard unattached with nothing in the log.
             var lbuf: [256]u8 = undefined;
             if (std.fmt.bufPrint(&lbuf, "segel: input: cannot open {s}: {s}\n", .{ path, @errorName(err) })) |line| {
                 _ = linux.write(2, line.ptr, line.len);
@@ -1535,7 +1329,6 @@ pub const NativeCompositor = struct {
         return true;
     }
 
-    /// Enumerate all `eventN` nodes in `dir_path` (sorted ascending) and open each via the session.
     pub fn scanInputDevices(self: *NativeCompositor, dir_path: [*:0]const u8) usize {
         var nums: [evdev.EvdevManager.MAX_DEVICES * 2]u32 = undefined;
         const count = session.listInputEventNodes(dir_path, &nums);
@@ -1601,38 +1394,32 @@ pub const NativeCompositor = struct {
         }
     }
 
-    /// Attach an external seatd client fd (for deterministic VT-switch testing).
     pub fn attachSeatFd(self: *NativeCompositor, fd: i32) void {
         self.seat = .{ .seatd = session.SeatdClient.initFromFd(fd) };
         self.session_active = self.seat.isActive();
         self.epollAdd(self.seat.fd());
     }
 
-    /// Attach an external elogind D-Bus client fd (for deterministic VT-switch testing).
     pub fn attachElogindFd(self: *NativeCompositor, fd: i32) void {
         self.seat = .{ .elogind = session.ElogindClient.initFromFd(fd) };
         self.session_active = self.seat.isActive();
         self.epollAdd(self.seat.fd());
     }
 
-    /// Attach an external uevent datagram fd (for deterministic hotplug testing).
     pub fn attachHotplugFd(self: *NativeCompositor, fd: i32) void {
         self.hotplug = .{ .fd = fd };
         self.epollAdd(self.hotplug.fd);
     }
 
-    /// Attach an external DRM fd (or mock pipe fd in tests).
     pub fn attachDrmFd(self: *NativeCompositor, fd: i32) void {
         self.drm = drm_dcp.DrmDevice.init(fd);
         self.epollAdd(self.drm.fd);
     }
 
-    /// Snapshot live descriptors for zero-disconnect Phoenix upgrade.
     pub fn exportPhoenix(self: *const NativeCompositor) wl_server.PhoenixSnapshot {
         return self.wl.exportPhoenix(self.drm.fd);
     }
 
-    /// Rehydrate a `NativeCompositor` from a `PhoenixSnapshot` without closing client fds.
     pub fn importPhoenix(self: *NativeCompositor, snap: wl_server.PhoenixSnapshot) !void {
         self.* = .{};
         hotswap.initDefaults();
@@ -1652,7 +1439,6 @@ pub const NativeCompositor = struct {
         self.syncClientEpoll();
     }
 
-    /// Advertise wp_linux_drm_syncobj_manager_v1 when the DRM device has timeline syncobjs.
     fn enableSyncobj(self: *NativeCompositor) void {
         if (!self.drm.supportsSyncobjTimeline()) return;
         self.syncobj = .{ .drm = &self.drm, .epoll_fd = self.epoll_fd };
@@ -1682,14 +1468,12 @@ pub const NativeCompositor = struct {
         }
     }
 
-    /// Deliver input to the focused client (only the lock surface's while locked).
     pub fn routeInputEvents(self: *NativeCompositor, events: []const evdev.EmittedEvent) void {
         const log_w: f32 = @floatFromInt(@divTrunc(self.wl.output_w, @max(self.wl.output_scale, 1)));
         const log_h: f32 = @floatFromInt(@divTrunc(self.wl.output_h, @max(self.wl.output_scale, 1)));
         const time_ms: u32 = @truncate(self.frame_count * 16);
 
         self.wl.notifyActivity(monoMs());
-        // Locked: only the lock surface's client gets input (none if its locker died).
         if (!self.wl.seat.locked) self.ensureFocus() else if (self.wl.keyboardFocus() == null) return;
         const target_ci = self.wl.keyboardClient();
         const target_sid = if (self.wl.surface(self.wl.keyboardFocus())) |s| s.obj_id else 0;
@@ -1749,8 +1533,6 @@ pub const NativeCompositor = struct {
         if (self.policy) |p| p.input(p.ctx, events) else self.routeInputEvents(events);
     }
 
-    /// Lazily attach an in-memory virtual evdev device (with Apple SPI Trackpad
-    /// calibration defaults for `.touchpad`) for headless injection and trace replay.
     pub fn ensureVirtualEvdev(self: *NativeCompositor, kind: evdev.DeviceKind) ?usize {
         const path = switch (kind) {
             .touchpad => "virtual:touchpad",
@@ -1774,8 +1556,6 @@ pub const NativeCompositor = struct {
         return self.evdev_mgr.addVirtualDevice(dev, path);
     }
 
-    /// Inject raw Linux `InputEvent`s through the full production `EvdevManager ->
-    /// EvdevDevice -> gesture.malm -> deliverInput -> wl_server` pipeline.
     pub fn injectEvdevEvents(self: *NativeCompositor, kind: evdev.DeviceKind, raw_events: []const evdev.InputEvent) usize {
         const idx = self.ensureVirtualEvdev(kind) orelse return 0;
         var total: usize = 0;
@@ -1791,7 +1571,6 @@ pub const NativeCompositor = struct {
         return total;
     }
 
-    /// Tick touchpad deadlines (e.g. 3-finger drag clutch) at `now_ms` and deliver emitted events.
     pub fn tickInputDeadlines(self: *NativeCompositor, now_ms: i64) usize {
         var out: [32]evdev.EmittedEvent = undefined;
         const n = self.evdev_mgr.tickDeadlines(now_ms, &out);
@@ -1799,13 +1578,10 @@ pub const NativeCompositor = struct {
         return n;
     }
 
-    /// Dump the rolling privacy-safe evdev flight recorder to `path`.
     pub fn dumpInputTrace(self: *const NativeCompositor, path: []const u8) !usize {
         return self.evdev_mgr.dumpTrace(path);
     }
 
-    /// Replay a `.evtrace` file through the full `EvdevManager -> deliverInput` pipeline,
-    /// applying the trace header's touchpad calibration first.
     pub fn replayInputTrace(self: *NativeCompositor, path: []const u8) !usize {
         var hdr: evdev.TraceHeader = .{};
         const recs = try std.heap.page_allocator.alloc(evdev.TraceRecord, evdev.EvdevManager.TRACE_CAP);
@@ -1858,7 +1634,6 @@ pub const NativeCompositor = struct {
             count += 1;
         }
 
-        // Tile windows side-by-side cleanly inside output bounds
         if (count > 1) {
             const slot_w = @divTrunc(log_w, @as(i32, @intCast(count)));
             for (0..count) |i| {
@@ -1867,7 +1642,6 @@ pub const NativeCompositor = struct {
             }
         }
 
-        // Re-stage only when layout changes
         var h: u64 = count;
         for (wins[0..count]) |w| {
             h = h *% 1315423911 ^ w.win_id ^ (@as(u64, @intCast(@max(w.w, 0))) << 16) ^ (@as(u64, @intCast(@max(w.x, 0))) << 32);
@@ -1882,8 +1656,6 @@ pub const NativeCompositor = struct {
         return count;
     }
 
-    /// What clients asked of the compositor this step: virtual pointer input
-    /// (wlr-virtual-pointer), xdg-activation focus, DPMS coming back on.
     fn applyProtocolRequests(self: *NativeCompositor) void {
         var evs: [wl_server.MAX_VIRTUAL_INPUT]evdev.EmittedEvent = undefined;
         var n: usize = 0;
@@ -1894,7 +1666,6 @@ pub const NativeCompositor = struct {
                     n += 1;
                 },
                 .motion_absolute => |m| {
-                    // Absolute: move by the difference to the target point.
                     const log_w: f32 = @floatFromInt(@divTrunc(self.wl.output_w, @max(self.wl.output_scale, 1)));
                     const log_h: f32 = @floatFromInt(@divTrunc(self.wl.output_h, @max(self.wl.output_scale, 1)));
                     const tx = @as(f32, @floatFromInt(m.x)) * log_w / @as(f32, @floatFromInt(m.x_extent));
@@ -1920,7 +1691,6 @@ pub const NativeCompositor = struct {
         if (n > 0 and self.session_active) self.deliverInput(evs[0..n]);
         self.wl.flushDeferredSyncs();
 
-        // With a policy (segel's adapter) the activation is its to decide.
         if (self.policy == null) if (self.wl.takeActivation()) |act| {
             if (act.focus) if (self.wl.surfaceOf(act.client_idx, act.surface_obj_id)) |h| self.wl.claimKeyboard(.window, h);
         };
@@ -1933,7 +1703,6 @@ pub const NativeCompositor = struct {
             }
         }
 
-        // Locking and unlocking change everything on screen.
         if (self.wl.seat.locked != self.last_locked) {
             self.last_locked = self.wl.seat.locked;
             self.scene.full_damage = true;
@@ -1942,8 +1711,6 @@ pub const NativeCompositor = struct {
         }
     }
 
-    /// Plug in a headless output of `w` x `h` px mirroring the primary at
-    /// `scale` (its wl_output advertises the ceiling): its wl_server slot.
     pub fn addHeadlessOutput(self: *NativeCompositor, w: u32, h: u32, scale: f32, label: []const u8) ?usize {
         if (self.out.mode == .none or self.drm.fd >= 0 or w == 0 or h == 0) return null;
         const slot = self.wl.addOutput(@intCast(w), @intCast(h), @intFromFloat(@ceil(scale)), label) orelse return null;
@@ -1956,7 +1723,6 @@ pub const NativeCompositor = struct {
         return slot;
     }
 
-    /// Unplug hotplugged output `slot` (the primary stays).
     pub fn removeHeadlessOutput(self: *NativeCompositor, slot: usize) bool {
         if (slot == 0 or slot >= wl_server.MAX_OUTPUTS or !self.wl.removeOutput(slot)) return false;
         self.mirrors[slot].deinit(null);
@@ -1964,7 +1730,6 @@ pub const NativeCompositor = struct {
         return true;
     }
 
-    /// The renderers of every output in slot order (primary first), into `buf`.
     pub fn renderers(self: *NativeCompositor, buf: *[wl_server.MAX_OUTPUTS]*OutputRenderer) []*OutputRenderer {
         buf[0] = &self.out;
         var n: usize = 1;
@@ -1977,8 +1742,6 @@ pub const NativeCompositor = struct {
         return buf[0..n];
     }
 
-    /// Draw every mirror (after the primary): what each composed, else the
-    /// standalone layout at its scale.
     fn renderMirrors(self: *NativeCompositor) void {
         for (self.mirrors[1..], 1..) |*m, i| {
             if (m.share == null or !self.wl.outputActive(i)) continue;
@@ -1987,7 +1750,6 @@ pub const NativeCompositor = struct {
         }
     }
 
-    /// Execute one non-blocking or timed iteration of the native `epoll` event loop.
     pub fn stepOnce(self: *NativeCompositor, timeout_ms: i32) StepStats {
         var stats: StepStats = .{};
         self.syncClientEpoll();
@@ -2005,13 +1767,10 @@ pub const NativeCompositor = struct {
                 stats.epoll_events = @intCast(rc);
             }
         }
-        // Damage found this step arrived by now (input, a commit, a wake).
         const woke_ns = monoNs();
 
-        // 0. Secure Attention Overlay (biogate /run/biogate/sao.sock) before input/compose
         self.tickSao(monoMs());
 
-        // 1. Session VT switch events (suspend/resume) and elogind device fd swaps
         while (self.seat.pollEvent()) |sev| {
             switch (sev) {
                 .disable_seat => {
@@ -2047,7 +1806,6 @@ pub const NativeCompositor = struct {
             }
         }
 
-        // 2. Netlink hotplug events
         while (self.hotplug.pollEvent()) |uev| {
             if (std.mem.eql(u8, uev.subsystem(), "input")) {
                 const dn = uev.devname();
@@ -2074,7 +1832,6 @@ pub const NativeCompositor = struct {
             }
         }
 
-        // 3. Input events from evdev_mgr (only when session is active)
         if (self.session_active) {
             var in_buf: [64]evdev.EmittedEvent = undefined;
             var n_in = self.evdev_mgr.pollEvents(0, self.tp_cfg, self.user_speed, self.natural_scroll, &in_buf);
@@ -2085,21 +1842,17 @@ pub const NativeCompositor = struct {
             if (n_in > 0) self.deliverInput(in_buf[0..n_in]);
         }
 
-        // 4. Wayland client wire protocol dispatch
-        // The wait may have been long: a new idle notification counts from now.
         self.wl.now_ms = monoMs();
         self.wl.step();
         if (self.wl.screencopyPending()) self.serviceScreencopy() else self.out.draw_all = false;
         self.syncClientEpoll();
         self.applyProtocolRequests();
 
-        // 5. SGTG v2 slab pool step (via FdWatcher)
         stats.sgtg2_woke = self.sgtg2.step();
         if (stats.sgtg2_woke) {
             self.scene.full_damage = true;
         }
 
-        // 6. Scene sync + DRM page-flip event drain
         stats.active_toplevels = if (self.policy == null) self.syncSceneLayout() else self.placed_count;
         if (self.drm.fd >= 0) {
             var drm_evs: [8]drm_dcp.DrmEvent = undefined;
@@ -2114,7 +1867,6 @@ pub const NativeCompositor = struct {
                     self.out.planes.purge(&self.wl);
                     if (self.wl.screencopyPending()) self.serviceScreencopy();
                     if (self.present.presented(monoNs())) |us| stats.present_lat_us = us;
-                    // VSYNC | HW_COMPLETION: shown at this flip (our clock, not the hardware's).
                     _ = self.wl.presentFeedback(monoNs(), 16_666_666, fc.sequence, 0x1 | 0x4);
                 },
                 .vblank => |vb| self.last_page_flip_seq = vb.sequence,
@@ -2122,13 +1874,8 @@ pub const NativeCompositor = struct {
             };
         }
 
-        // DPMS: every step until the CRTC matches (a no-op then), after the flip
-        // drain so a commit put off by a pending flip, refused, or lost to a VT
-        // switch is retried as soon as it can be.
         if (self.drm.fd >= 0 and self.session_active) _ = self.out.setPower(&self.drm, self.wl.outputPowerMode(0) != 0);
 
-        // 7. Compose and present when anything changed.
-        // DPMS off (zwlr_output_power_v1): compose nothing until it is back on.
         if (self.out.mode != .none and self.session_active and self.wl.outputPowerMode(0) != 0) {
             if (stats.sgtg2_woke) {
                 self.out.dirty = true;
@@ -2144,7 +1891,6 @@ pub const NativeCompositor = struct {
                 stats.frame = self.out.render(if (self.drm.fd >= 0) &self.drm else null);
                 if (stats.frame.committed) self.present.committed();
                 if (stats.frame.rendered) self.renderMirrors();
-                // Without a KMS flip to wait for, the frame is shown once rendered.
                 if (self.drm.fd < 0) {
                     _ = self.wl.presentFeedback(monoNs(), 0, self.frame_count, 0);
                     if (stats.frame.rendered) {

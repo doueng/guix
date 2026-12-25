@@ -1,6 +1,3 @@
-;; Emoji segmentation predicates (Wave 2b, replaces pure core of src/render/emoji.zig).
-;; Z3-verified continuation & emoji-start rules over Unicode code points (u32).
-
 (defconst ^u32 zwj 0x200Du32)
 (defconst ^u32 vs15 0xFE0Eu32)
 (defconst ^u32 vs16 0xFE0Fu32)
@@ -16,7 +13,6 @@
       (or (and (>= cp 0x1F3FBu32) (<= cp 0x1F3FFu32))
           (and (>= cp 0xE0020u32) (<= cp 0xE007Fu32)))))
 
-;; Pure emoji start decision (Z3-verified: continuations and VS15-forced text never start emoji).
 (defn ^:total ^bool startsEmojiCore [^u32 cp ^u32 next ^bool emoji-has ^bool primary-has]
   {:ensures {:no-cont (if (isContinuation cp) (not %) true)
              :no-vs15 (if (= next vs15) (not %) true)

@@ -1,29 +1,3 @@
-;; Model-based test of idle notification and inhibition (T399): replays
-;; traces of specs/quint/idle.qnt (quint run --mbt --out-itf) against a
-;; headless segel with two real clients (test/presence_client.c), windows 1
-;; and 2 of the model.
-;;
-;; Each model tick is TICK ms of real time (IDLE_TICK_MS, default 500). The
-;; model's instant actions run at the start of their tick: input is a
-;; virtual pointer motion from client 1, inhibit and uninhibit create and
-;; destroy client W's zwp_idle_inhibitor_v1, switchWs and moveWin go through
-;; segel.main. Client 1 holds the model's three notifications (idle 3 ticks,
-;; input-idle 3 ticks, idle 5 ticks). A quarter tick before each tick ends,
-;; each notification's last idled or resumed must say what the model's
-;; does: the timers due by then have fired and none due later has. And
-;; after each instant action (a workspace change shows when its layout
-;; flips), segel's inhibited flag (core/idle-state) becomes the model's.
-;;
-;; That holds only while the replay keeps the model's time. When it ran a
-;; quarter tick late somewhere (a busy machine, a slow renderer) a
-;; disagreement says nothing about segel, so the trace runs again with ticks
-;; twice as long, up to MAX-TICK-MS, where a disagreement counts either way.
-;;
-;;   segel --headless-eval '(load-file "test/idle_mbt.clj")'
-;;
-;; IDLE_ITF_DIR holds the traces (*.itf.json); PRESENCE_CLIENT, default
-;; build/presence_client. Exits 1 on the first trace that disagrees, printing
-;; its actions and where they parted.
 (load-file "test/patience.clj")
 
 (ns idle-mbt
@@ -71,7 +45,6 @@
     (swap! clients assoc w c)
     (when-not (wait-line! c "ready")
       (println "idle mbt: client" w "never drew") (System/exit 1))
-    ;; segel.main learns of the window a little after it draws.
     (patience/until step! (fn [] (some #(= title (:title %)) (vm/windows))))
     c))
 
@@ -87,7 +60,6 @@
   (let [t (:title (@clients w))]
     (some #(when (= t (:title %)) (:id %)) (vm/windows))))
 
-;; ITF values: {"#bigint" "3"}, {"#map" [[k v] ...]}, {"#set" [...]}, records.
 (defn itf [v]
   (cond (map? v) (cond (contains? v "#bigint") (parse-long (v "#bigint"))
                        (contains? v "#map") (into {} (for [[k x] (v "#map")] [(itf k) (itf x)]))
@@ -120,7 +92,6 @@
     ((:send! c) (str "sync " n))
     (wait-line! c (str "synced " n))))
 
-;; The most the running trace was behind the model's time, in ms.
 (def lag (atom 0))
 (defn due! [t] (swap! lag max (- (now-ms) t)))
 
@@ -149,7 +120,6 @@
     (sync! c1)
     (let [t0 (now-ms)
           check (fn [s i]
-                  ;; A quarter tick before the boundary after model time (:now s).
                   (let [t (+ t0 (* tick-ms (inc (:now s))) (- (quot tick-ms 4)))]
                     (pump-until! t)
                     (sync! c1)
@@ -165,7 +135,6 @@
                   (do (pump-until! (+ t0 (* tick-ms (:now s))))
                       (recur (inc i) s)))
               (do (act! s)
-                  ;; A workspace change shows once its layout flips.
                   (let [_ (patience/until step! #(= (:inhibited (core/idle-state)) (:inhibited s)))
                         st (core/idle-state)]
                     (due! (+ t0 (* tick-ms (:now s))))
@@ -191,7 +160,6 @@
 (def files (sort (map str (fs/glob itf-dir (or (System/getenv "IDLE_ONLY") "*.itf.json")))))
 (when (empty? files) (println "idle mbt: no traces in" itf-dir) (System/exit 1))
 (println "idle mbt:" (count files) "traces, tick" tick-ms "ms")
-;; The traces must reach the states worth testing, or a green run means little.
 (let [all-states (mapcat read-trace files)
       seen {:idle (some #(some :idle (vals (:notes %))) all-states)
             :inhibited (some :inhibited all-states)

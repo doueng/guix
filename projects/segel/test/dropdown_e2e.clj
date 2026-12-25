@@ -1,12 +1,3 @@
-;; The drop-down terminal on a headless segel with real Wayland clients:
-;; toggle-dropdown! with none open launches one, which comes down from above
-;; the screen to the top half (top-aligned, the tiled width) with a spring
-;; that goes a little past and settles, and takes the focus; toggling again
-;; slides it back up out of sight, takes it out of the layout and gives the
-;; focus back; the same window (no relaunch) comes down again, over a
-;; fullscreen window too.
-;;   SEGEL_TEST_CLIENT=build/wl_client ./build/segel --headless-eval '(load-file "test/dropdown_e2e.clj")'
-;; DROP_OUT=dir also writes screenshots (.ppm) early, mid-way, settled and up.
 (load-file "test/patience.clj")
 (load-file "test/held_clock.clj")
 
@@ -21,7 +12,6 @@
 (def failures (atom []))
 (defn check! [ok msg] (println (if ok "  ok  " "  FAIL") msg) (when-not ok (swap! failures conj msg)))
 
-;; One step of segel.main/main's loop: events, then the drop-down's release.
 (defn step! [n] (doseq [ev (core/step! n)] (vm/handle-event! ev)) (vm/release-dropdown!))
 
 (defn pump! [ms] (patience/for-ms #(step! 2) ms))
@@ -46,7 +36,6 @@
             shots (if-let [k (and out w (some #(when (and (>= dt %) (not (shots %))) %) [40 120 220]))]
                     (do (core/screenshot! (str out "/drop-" tag "-" k "ms.ppm")) (conj shots k))
                     shots)]
-        ;; Past its overshoot (passing Y on the way does not end it).
         (if (or (nil? w) (> dt ms) (and (> dt 250) (= y (second sh))))
           (do (when out (core/screenshot! (str out "/drop-" tag "-end.ppm")))
               {:seen seen :ms dt})
@@ -75,7 +64,6 @@
                          :launch #(swap! launches conj (p/process [client "dev.engstrand.Kaj.drop" "drop" "f38ba8"] {:extra-env env}))})
       (check! (= a (focused)) "the ordinary window has the focus")
       (clock/hold!)
-      ;; Cmd+P with no drop-down: it launches one, which comes down as it maps.
       (vm/toggle-dropdown!)
       (check! (= 1 (count @launches)) "the first toggle launches the drop-down's program")
       (check! (pump-until! #(:shown (vm/dropdown))) "it maps and comes down")
@@ -96,7 +84,6 @@
         (check! (= (:shown w) [(:x w) (:y w) (:w w) (:h w)]) "it settles exactly in its slot")
         (check! (>= (count seen) 8) (str "a frame every refresh or so: " (count seen)))
         (check! (<= 250 ms (+ 360 (* 2 clock/refresh-ms))) (str "about :drop-ms (360) long: " ms " ms"))
-        ;; Cmd+P again: up and out of sight, then out of the layout, focus back.
         (vm/toggle-dropdown!)
         (check! (= a (focused)) "the focus goes back to the window it came down over")
         (let [{:keys [seen]} (follow! d (- slot-h) 1500 "up")
@@ -105,7 +92,6 @@
           (check! (<= (last ys) (- slot-h)) (str "it ends out of sight (y " (last ys) ")")))
         (check! (leaves! d) "then it leaves the layout")
         (check! (some #(= d (:id %)) (state/hidden-placements @vm/wm)) "and is sized ahead out of sight")
-        ;; Down again over a fullscreen window: the same window, no relaunch.
         (vm/toggle-fullscreen!)
         (check! (clock/flipped #(step! 2)) "the fullscreen layout shows")
         (vm/toggle-dropdown!)

@@ -1,7 +1,3 @@
-;; Verified pure SGTG v2 frame-helper & LRU GPU image-budget tracker.
-;; Migrated from src/render/sgtg2_core.zig with struct :invariant, (old self)
-;; postconditions, inductive loop :invariant/:variant, ^:opaque contracts,
-;; and ^:total guarantees.
 (use "../limits.malm" :as limits :zig "../limits.zig")
 
 (defconst ^u64 u64-max 0xFFFFFFFFFFFFFFFFu64)
@@ -14,7 +10,6 @@
 
 (defarray Rgba4 4 f32)
 
-;; Unpack packed little-endian RGBA u32 (R in low byte) into normalized [4]f32.
 (defn ^:total ^Rgba4 unpack-rgba [^u32 rgba]
   (let-mut [out (uninit Rgba4)]
     (set! (aget out 0usize) (/ (as f32 (bit-and rgba 0xFFu32)) 255.0f32))
@@ -23,13 +18,11 @@
     (set! (aget out 3usize) (/ (as f32 (bit-and (shr rgba 24u32) 0xFFu32)) 255.0f32))
     out))
 
-;; Clamp row cell count to u16 range before coalescing background runs.
 (defn ^:total ^:opaque ^usize coalesce-limit [^usize row-len]
   {:ensures {:fits-u16 (<= % u16-max-usize)
              :le-row (<= % row-len)}}
   (if (<= row-len u16-max-usize) row-len u16-max-usize))
 
-;; True when frame_gen advances prev_gen by exactly 1 without FLAG_FULL_DAMAGE.
 (defn ^:total ^bool is-incremental-frame [^u64 prev-gen ^u64 frame-gen ^u32 flags ^u32 full-damage-flag]
   {:ensures {:zero-prev-not-inc (if (= prev-gen 0u64) (not %) true)
              :max-prev-not-inc (if (= prev-gen u64-max) (not %) true)}}
@@ -52,7 +45,6 @@
 
 (defarray SlotArr limits/sgtg2-images-max Slot)
 
-;; Global 256-slot and 320 MiB budget accounting with Z3-enforced caps.
 (defstruct BudgetStats
   [^usize total-bytes
    ^usize used-count
@@ -67,14 +59,12 @@
   {:ensures {:within-cap (= % (<= bytes limits/sgtg2-image-bytes-max))}}
   (<= bytes limits/sgtg2-image-bytes-max))
 
-;; Overflow-safe check for whether acquiring `bytes` requires evicting a slot.
 (defn ^:total ^:opaque ^bool needs-eviction [^(& BudgetStats) stats ^usize bytes]
   {:ensures {:cap-exact (= % (or (> bytes (- limits/sgtg2-image-bytes-max (. stats :total-bytes)))
                                  (>= (. stats :used-count) limits/sgtg2-images-max)))}}
   (or (> bytes (- limits/sgtg2-image-bytes-max (. stats :total-bytes)))
       (>= (. stats :used-count) limits/sgtg2-images-max)))
 
-;; Find the slot index holding (surface-id, image-id), or nil if absent.
 (defn ^:total ^(? usize) find-slot [^(& SlotArr) slots ^u64 surface-id ^u32 image-id]
   {:ensures {:in-bounds (if-some [idx %] (< idx limits/sgtg2-images-max) true)}}
   (loop [^usize i 0usize]
@@ -89,7 +79,6 @@
           (recur (+ i 1usize))))
       nil)))
 
-;; Update last-used-frame on a used slot; out-of-range or unused indices are no-ops.
 (defn ^:total ^void touch-slot [^(&mut SlotArr) slots ^usize idx ^u64 frame-no]
   (if (< idx limits/sgtg2-images-max)
     (if (. (aget slots idx) :used)
@@ -98,7 +87,6 @@
       false)
     false))
 
-;; Pick the oldest LRU used slot to evict (returns index, or nil if all unused).
 (defn ^:total ^(? usize) pick-lru-victim [^(& SlotArr) slots]
   {:ensures {:in-bounds (if-some [idx %] (< idx limits/sgtg2-images-max) true)}}
   (loop [^usize i 0usize
@@ -114,7 +102,6 @@
           (recur (+ i 1usize) victim oldest)))
       victim)))
 
-;; Release one slot (saturating byte & count decrements; preserves BudgetStats invariant).
 (defn ^:total ^:opaque ^void release-slot [^(&mut SlotArr) slots ^(&mut BudgetStats) stats ^usize idx]
   {:ensures {:bytes-monotone-down (<= (. stats :total-bytes) (. (old stats) :total-bytes))
              :used-monotone-down (<= (. stats :used-count) (. (old stats) :used-count))
@@ -132,7 +119,6 @@
         false))
     false))
 
-;; Evict one LRU victim slot and increment eviction counter (saturating at u64-max).
 (defn ^:total ^(? usize) evict-one [^(&mut SlotArr) slots ^(&mut BudgetStats) stats]
   {:ensures {:in-bounds (if-some [idx %] (< idx limits/sgtg2-images-max) true)
              :bytes-monotone-down (<= (. stats :total-bytes) (. (old stats) :total-bytes))
@@ -147,8 +133,6 @@
         (some victim))
     nil))
 
-;; Find the first free slot and install (surface-id, image-id, bytes, frame-no).
-;; Precondition guarantees room in both byte budget and slot count.
 (defn ^:total ^(? usize) claim-free-slot
   [^(&mut SlotArr) slots
    ^(&mut BudgetStats) stats

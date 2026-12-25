@@ -1,8 +1,3 @@
-;; Volume and brightness levels as the system reports them, for the OSD.
-;; The hardware keys change a level, then read the result back and show it,
-;; so the pill always says what `wpctl get-volume @DEFAULT_AUDIO_SINK@` or
-;; the backlight says, clamped to 0-100%. Both calls run synchronously,
-;; about 10 ms each, so the reading is never older than the change.
 (ns segel.levels
   (:require [babashka.fs :as fs]
             [babashka.process :as p]

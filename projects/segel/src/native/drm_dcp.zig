@@ -1,16 +1,9 @@
-//! Direct Linux DRM/KMS Atomic + Apple M1 DCP 2-Plane Backend, EDID 1.4
-//! Parser, Hardware Gamma / Night-Shift LUT Builder, and Explicit Syncobj Ioctls.
-//!
-//! Replaces `libdrm`, `libliftoff`, `libdisplay-info`, and `liblcms2` for
-//! Apple M1 DCP's exact 2-plane display pipeline (Primary Plane 0 + Hardware
-//! NV12/P010 Overlay Plane 1), wired directly to Z3-verified `render/plane.malm`.
 const std = @import("std");
 const linux = std.os.linux;
 const egl = @import("egl_gles.zig");
 const clip = @import("clip_malm");
 const plane = @import("../render/plane.zig");
 
-// Linux DRM ioctl command numbers (aarch64/generic _IO/_IOW/_IOR/_IOWR 'd')
 pub const DRM_IOCTL_SET_CLIENT_CAP: u32 = 0x4010_640D;
 pub const DRM_IOCTL_PRIME_HANDLE_TO_FD: u32 = 0xC00C_642D;
 pub const DRM_IOCTL_PRIME_FD_TO_HANDLE: u32 = 0xC00C_642E;
@@ -212,14 +205,11 @@ pub const DrmSyncobjHandle = extern struct {
     pad: u32 = 0,
 };
 
-/// `struct drm_get_cap` (DRM_IOCTL_GET_CAP).
 pub const DrmGetCap = extern struct {
     capability: u64 = 0,
     value: u64 = 0,
 };
 
-/// `struct drm_syncobj_timeline_wait`: wait until every (handle, point) has
-/// signalled, or until the absolute CLOCK_MONOTONIC `timeout_nsec`.
 pub const DrmSyncobjTimelineWait = extern struct {
     handles: u64 = 0,
     points: u64 = 0,
@@ -231,7 +221,6 @@ pub const DrmSyncobjTimelineWait = extern struct {
     deadline_nsec: u64 = 0,
 };
 
-/// `struct drm_syncobj_timeline_array` (TIMELINE_SIGNAL and QUERY).
 pub const DrmSyncobjTimelineArray = extern struct {
     handles: u64 = 0,
     points: u64 = 0,
@@ -239,7 +228,6 @@ pub const DrmSyncobjTimelineArray = extern struct {
     flags: u32 = 0,
 };
 
-/// `struct drm_syncobj_transfer`: copy the fence at (src, src_point) to (dst, dst_point).
 pub const DrmSyncobjTransfer = extern struct {
     src_handle: u32 = 0,
     dst_handle: u32 = 0,
@@ -249,7 +237,6 @@ pub const DrmSyncobjTransfer = extern struct {
     pad: u32 = 0,
 };
 
-/// `struct drm_syncobj_eventfd`: bump eventfd `fd` once `point` on `handle` signals.
 pub const DrmSyncobjEventfd = extern struct {
     handle: u32 = 0,
     flags: u32 = 0,
@@ -260,7 +247,6 @@ pub const DrmSyncobjEventfd = extern struct {
 
 comptime {
     std.debug.assert(@sizeOf(DrmSyncobjEventfd) == (DRM_IOCTL_SYNCOBJ_EVENTFD >> 16) & 0x3FFF);
-    // The ioctl numbers encode these sizes (_IOC_SIZE, bits 16..29).
     std.debug.assert(@sizeOf(DrmGetCap) == (DRM_IOCTL_GET_CAP >> 16) & 0x3FFF);
     std.debug.assert(@sizeOf(DrmSyncobjTimelineWait) == (DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT >> 16) & 0x3FFF);
     std.debug.assert(@sizeOf(DrmSyncobjTimelineArray) == (DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL >> 16) & 0x3FFF);
@@ -306,7 +292,6 @@ pub const DrmEvent = union(enum) {
     unknown: struct { event_type: u32, length: u32 },
 };
 
-/// Parse one or more Linux kernel `drm_event` records from raw read bytes.
 pub fn parseDrmEvents(raw: []const u8, out: []DrmEvent) usize {
     var pos: usize = 0;
     var n: usize = 0;
@@ -378,9 +363,6 @@ pub const DrmGemClose = extern struct {
     pad: u32 = 0,
 };
 
-/// What a plane can scan out: its formats and, for each modifier, a bit per
-/// format it takes in that layout. Entries past the capacity are left out,
-/// which only means composing what a plane could have shown.
 pub const PlaneFormats = struct {
     formats: [64]u32 = @splat(0),
     format_len: usize = 0,
@@ -400,8 +382,6 @@ pub const PlaneFormats = struct {
         return false;
     }
 
-    /// The layouts it takes `format` in, as (format, modifier) pairs from
-    /// `n` on; how many are in `out` afterwards.
     pub fn append(self: *const PlaneFormats, format: u32, out: []Entry, n: usize) usize {
         var len = n;
         for (self.modifiers[0..self.modifier_len]) |m| {
@@ -413,7 +393,6 @@ pub const PlaneFormats = struct {
         return len;
     }
 
-    /// A plane without IN_FORMATS takes its listed formats in LINEAR.
     pub fn linear(list: []const u32) PlaneFormats {
         var r: PlaneFormats = .{ .modifier_len = 1 };
         r.modifiers[0] = egl.DRM_FORMAT_MOD_LINEAR;
@@ -423,8 +402,6 @@ pub const PlaneFormats = struct {
         return r;
     }
 
-    /// Parse an IN_FORMATS blob (struct drm_format_modifier_blob); null when
-    /// its counts or offsets do not fit in it.
     pub fn parse(blob: []const u8) ?PlaneFormats {
         const Header = extern struct { version: u32, flags: u32, count_formats: u32, formats_offset: u32, count_modifiers: u32, modifiers_offset: u32 };
         const Mod = extern struct { formats: u64 align(4), offset: u32, pad: u32, modifier: u64 align(4) };
@@ -492,7 +469,6 @@ pub const DrmConnectorInfo = struct {
     pref_w: u32 = 0,
     pref_h: u32 = 0,
     pref_vrefresh: u32 = 60,
-    /// The connector's first (preferred) mode, for the MODE_ID blob.
     pref_mode: DrmModeModeInfo = .{},
     prop_crtc_id: u32 = 0,
 };
@@ -508,7 +484,6 @@ pub const DrmTopology = struct {
     overlay_plane_idx: ?usize = null,
 };
 
-/// Fixed-capacity atomic property commit builder (zero heap allocations).
 pub const AtomicBatch = struct {
     objs: [8]u32 = @splat(0),
     prop_counts: [8]u32 = @splat(0),
@@ -535,7 +510,6 @@ pub const AtomicBatch = struct {
     }
 };
 
-/// Parsed EDID 1.4 summary (replaces `libdisplay-info` for Apple Retina + DP/HDMI).
 pub const EdidInfo = struct {
     valid: bool = false,
     manufacturer: [3]u8 = .{ 'A', 'P', 'P' },
@@ -552,7 +526,6 @@ pub const EdidInfo = struct {
     }
 };
 
-/// Parse a 128-byte EDID 1.4 base block with checksum verification.
 pub fn parseEdid(edid: []const u8) EdidInfo {
     if (edid.len < 128) return .{};
     const magic = [_]u8{ 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 };
@@ -569,7 +542,6 @@ pub fn parseEdid(edid: []const u8) EdidInfo {
     info.width_mm = @as(u32, edid[21]) * 10;
     info.height_mm = @as(u32, edid[22]) * 10;
 
-    // First Detailed Timing Descriptor at offset 54 -> preferred mode
     const pclk_10khz = std.mem.readInt(u16, edid[54..56], .little);
     if (pclk_10khz > 0) {
         const h_active = @as(u32, edid[56]) | (@as(u32, edid[58] >> 4) << 8);
@@ -590,7 +562,6 @@ pub fn parseEdid(edid: []const u8) EdidInfo {
         }
     }
 
-    // Monitor name descriptor (tag 0xFC) in descriptors 1..3
     for ([_]usize{ 72, 90, 108 }) |off| {
         if (edid[off] == 0 and edid[off + 1] == 0 and edid[off + 3] == 0xFC) {
             const raw = edid[off + 5 .. off + 18];
@@ -604,8 +575,6 @@ pub fn parseEdid(edid: []const u8) EdidInfo {
     return info;
 }
 
-/// Build an Apple DCP hardware gamma + Night Shift temperature LUT (zero shader cost!).
-/// `kelvin_warmth` in [0.0 = 6500K neutral .. 1.0 = warm 3400K Night Shift].
 pub fn buildHardwareGammaLut(out: []DrmColorLut, kelvin_warmth: f32, gamma: f32) void {
     const w = std.math.clamp(kelvin_warmth, 0.0, 1.0);
     const g_scale: f32 = 1.0 - 0.16 * w;
@@ -622,8 +591,6 @@ pub fn buildHardwareGammaLut(out: []DrmColorLut, kelvin_warmth: f32, gamma: f32)
     }
 }
 
-/// Direct Apple M1 DCP 2-plane atomic assignment (Primary Plane 0 + Overlay Plane 1).
-/// Replaces libliftoff's generic N-plane solver using Z3-verified `render/plane.malm`.
 pub const DcpPlanePlan = struct {
     primary_fb_id: u32 = 0,
     overlay_active: bool = false,
@@ -656,12 +623,6 @@ pub fn planAppleDcpPlanes(
     return plan;
 }
 
-// ---------------------------------------------------------------------------
-// One output's atomic pipeline: modeset, 2-plane page flip, fences
-// ---------------------------------------------------------------------------
-
-/// The connector, CRTC and planes one output's commits address, with the
-/// property ids each commit sets. Chosen from a DrmTopology by selectOutputPipe.
 pub const OutputPipe = struct {
     connector_id: u32 = 0,
     conn_prop_crtc_id: u32 = 0,
@@ -678,9 +639,6 @@ pub const OutputPipe = struct {
     }
 };
 
-/// The first connected connector with a mode, the first CRTC its primary
-/// plane can drive, and an overlay plane on that CRTC when there is one
-/// (the M1 DCP has exactly one). Null when a required property id is missing.
 pub fn selectOutputPipe(topo: *const DrmTopology) ?OutputPipe {
     const conn = for (topo.connectors[0..topo.connector_count]) |c| {
         if (c.connected and c.pref_mode.hdisplay > 0 and c.pref_mode.vdisplay > 0 and c.prop_crtc_id != 0) break c;
@@ -707,19 +665,11 @@ pub fn selectOutputPipe(topo: *const DrmTopology) ?OutputPipe {
     return null;
 }
 
-/// What one frame puts on screen: the composed primary buffer, optionally a
-/// client's buffer on the overlay plane, and its fences.
 pub const FrameCommit = struct {
     primary_fb_id: u32,
-    /// The part of the primary buffer the output shows; null for all of a
-    /// composed one. A client's buffer may have another size than the mode.
     primary_src: ?plane.FBox = null,
     plan: DcpPlanePlan = .{},
-    /// A sync_file that signals when the GPU finished drawing the primary
-    /// buffer (egl_gles.Gpu.createFenceFd), or -1 to scan out without waiting.
     in_fence_fd: i32 = -1,
-    /// Where the kernel writes a sync_file that signals when this frame
-    /// leaves the screen (the previous buffer may be reused), or null.
     out_fence: ?*i32 = null,
 };
 
@@ -730,7 +680,6 @@ fn fixed16(v: anytype) u64 {
     };
 }
 
-/// Put `fb_id` on plane `pl` at CRTC rect (x, y, w, h) from source rect `src` (pixels).
 fn addPlaneState(batch: *AtomicBatch, pl: DrmPlaneInfo, crtc_id: u32, fb_id: u32, src: plane.FBox, dst: clip.Box, in_fence_fd: i32) bool {
     if (!batch.beginObj(pl.plane_id)) return false;
     var ok = batch.addProp(pl.prop_fb_id, fb_id) and batch.addProp(pl.prop_crtc_id, crtc_id);
@@ -742,7 +691,6 @@ fn addPlaneState(batch: *AtomicBatch, pl: DrmPlaneInfo, crtc_id: u32, fb_id: u32
     return ok;
 }
 
-/// True when sync_file `fd` has signalled (or is -1): a non-blocking poll.
 pub fn fenceSignaled(fd: i32) bool {
     if (fd < 0) return true;
     var pfd = [1]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
@@ -775,15 +723,11 @@ fn addFramePlanes(batch: *AtomicBatch, pipe: *const OutputPipe, frame: FrameComm
     return !frame.plan.overlay_active;
 }
 
-/// The first commit on an output: route the connector to the CRTC, set its
-/// mode (`mode_blob_id` from DrmDevice.createModeBlob) and activate it, with
-/// the frame's planes. Commit with DRM_MODE_ATOMIC_ALLOW_MODESET.
 pub fn buildModeset(batch: *AtomicBatch, pipe: *const OutputPipe, mode_blob_id: u32, frame: FrameCommit) bool {
     batch.* = .{};
     if (mode_blob_id == 0) return false;
     if (!(batch.beginObj(pipe.connector_id) and batch.addProp(pipe.conn_prop_crtc_id, pipe.crtc.crtc_id))) return false;
     if (!(batch.beginObj(pipe.crtc.crtc_id) and batch.addProp(pipe.crtc.prop_mode_id, mode_blob_id) and batch.addProp(pipe.crtc.prop_active, 1))) return false;
-    // OUT_FENCE_PTR goes on the CRTC object begun above, not a second one.
     var f = frame;
     if (pipe.crtc.prop_out_fence_ptr != 0) if (f.out_fence) |p| {
         p.* = -1;
@@ -793,16 +737,11 @@ pub fn buildModeset(batch: *AtomicBatch, pipe: *const OutputPipe, mode_blob_id: 
     return addFramePlanes(batch, pipe, f);
 }
 
-/// Every later frame: swap the planes' buffers. Commit with
-/// DRM_MODE_PAGE_FLIP_EVENT | DRM_MODE_ATOMIC_NONBLOCK.
 pub fn buildPageFlip(batch: *AtomicBatch, pipe: *const OutputPipe, frame: FrameCommit) bool {
     batch.* = .{};
     return addFramePlanes(batch, pipe, frame);
 }
 
-/// DPMS through the CRTC's ACTIVE property (zwlr_output_power_v1): off sets
-/// ACTIVE=0 and keeps the mode and plane state, so on is ACTIVE=1 with the
-/// mode blob again. Commit with DRM_MODE_ATOMIC_ALLOW_MODESET (blocking, no event).
 pub fn buildCrtcPower(batch: *AtomicBatch, pipe: *const OutputPipe, on: bool, mode_blob_id: u32) bool {
     batch.* = .{};
     if (pipe.crtc.prop_active == 0 or !batch.beginObj(pipe.crtc.crtc_id)) return false;
@@ -813,32 +752,21 @@ pub fn buildCrtcPower(batch: *AtomicBatch, pipe: *const OutputPipe, on: bool, mo
     return batch.addProp(pipe.crtc.prop_active, if (on) 1 else 0);
 }
 
-/// The page-flip state of one output's swapchain: which buffer the display
-/// shows (front), which a commit has queued (pending, at most one), and
-/// whether the next commit must be a modeset. Pure, so its transitions are
-/// unit-tested without a display; NativeCompositor drives it from commits,
-/// DRM flip events and seatd enable/disable.
 pub const ScanoutState = struct {
     pub const SLOTS = 3;
-    /// Stands in for a slot while a client's buffer is on the primary plane:
-    /// none of segel's own buffers is on screen.
     pub const DIRECT: u8 = SLOTS;
 
     slot_count: u8 = 2,
     front: ?u8 = null,
     pending: ?u8 = null,
     needs_modeset: bool = true,
-    /// The seat is disabled (VT switched away): no commits until resume.
     paused: bool = false,
-    /// DPMS off: the CRTC is inactive (ACTIVE=0), so no frames until power on.
     dpms_off: bool = false,
     submitted: u64 = 0,
     completed: u64 = 0,
     failed: u64 = 0,
     last_sequence: u32 = 0,
 
-    /// A buffer to draw the next frame into: not on screen, not queued.
-    /// Null while a flip is pending (one in flight) or the seat is paused.
     pub fn acquire(self: *const ScanoutState) ?u8 {
         if (self.paused or self.dpms_off or self.pending != null) return null;
         var i: u8 = 0;
@@ -848,8 +776,6 @@ pub const ScanoutState = struct {
         return null;
     }
 
-    /// The atomic flags for the next commit. Both ask for a flip event, so
-    /// a modeset completes through flipComplete like any flip.
     pub fn commitFlags(self: *const ScanoutState) u32 {
         return if (self.needs_modeset)
             DRM_MODE_ATOMIC_ALLOW_MODESET | DRM_MODE_PAGE_FLIP_EVENT
@@ -857,7 +783,6 @@ pub const ScanoutState = struct {
             DRM_MODE_ATOMIC_NONBLOCK | DRM_MODE_PAGE_FLIP_EVENT;
     }
 
-    /// The commit carrying `slot` was accepted: it shows at the next vblank.
     pub fn committed(self: *ScanoutState, slot: u8) void {
         std.debug.assert(self.pending == null and (slot < self.slot_count or slot == DIRECT));
         self.pending = slot;
@@ -865,13 +790,10 @@ pub const ScanoutState = struct {
         self.submitted += 1;
     }
 
-    /// The kernel refused the commit; nothing changed on screen.
     pub fn commitFailed(self: *ScanoutState) void {
         self.failed += 1;
     }
 
-    /// A DRM_EVENT_FLIP_COMPLETE arrived: the pending buffer is on screen.
-    /// Returns the buffer that left the screen (free to draw into again).
     pub fn flipComplete(self: *ScanoutState, sequence: u32) ?u8 {
         const p = self.pending orelse return null;
         const old = self.front;
@@ -882,35 +804,25 @@ pub const ScanoutState = struct {
         return old;
     }
 
-    /// The atomic flags of a DPMS commit (buildCrtcPower): a blocking modeset.
     pub const power_flags: u32 = DRM_MODE_ATOMIC_ALLOW_MODESET;
 
-    /// What a DPMS change must commit (the seat must not be paused): null
-    /// when nothing (the state already matches), else the ACTIVE value to set.
-    /// Power on before the first modeset needs no commit: the modeset sets ACTIVE=1.
     pub fn powerCommit(self: *const ScanoutState, on: bool) ?bool {
         if (self.dpms_off == !on) return null;
         if (on and self.needs_modeset) return null;
         return on;
     }
 
-    /// The CRTC's ACTIVE now matches `on` (its commit succeeded, or none was needed).
     pub fn powered(self: *ScanoutState, on: bool) void {
         self.dpms_off = !on;
     }
 
-    /// seatd disabled the seat: DRM master is gone until resume.
     pub fn pause(self: *ScanoutState) void {
         self.paused = true;
     }
 
-    /// seatd enabled the seat again: another client may have changed the
-    /// mode, so the next commit is a full modeset, and a flip queued before
-    /// the switch will not complete.
     pub fn resumeSeat(self: *ScanoutState) void {
         self.paused = false;
         self.needs_modeset = true;
-        // Another DRM master may have powered the CRTC: re-apply DPMS after resume.
         self.dpms_off = false;
         self.pending = null;
     }
@@ -918,7 +830,6 @@ pub const ScanoutState = struct {
 
 pub const DrmDevice = struct {
     fd: i32 = -1,
-    /// The kernel, or a test's stand-in for it.
     ioctl: *const fn (fd: i32, request: u32, arg: usize) usize = linux.ioctl,
     atomic_enabled: bool = false,
     topology: DrmTopology = .{},
@@ -940,7 +851,6 @@ pub const DrmDevice = struct {
         self.atomic_enabled = false;
     }
 
-    /// Query a DRM object's atomic property ID and current value by name.
     pub fn findObjProp(self: *const DrmDevice, obj_id: u32, obj_type: u32, target_name: []const u8) ?struct { prop_id: u32, value: u64 } {
         if (self.fd < 0) return null;
         var prop_ids: [32]u32 = @splat(0);
@@ -965,12 +875,10 @@ pub const DrmDevice = struct {
         return null;
     }
 
-    /// Discover DRM connectors, CRTCs, planes, and atomic property IDs directly via kernel ioctls.
     pub fn discoverTopology(self: *DrmDevice) DrmTopology {
         var topo: DrmTopology = .{};
         if (self.fd < 0) return topo;
 
-        // 1. Card resources (connectors & CRTCs)
         var crtc_ids: [4]u32 = @splat(0);
         var conn_ids: [8]u32 = @splat(0);
         var res: DrmModeCardRes = .{
@@ -1013,7 +921,7 @@ pub const DrmDevice = struct {
                 var info: DrmConnectorInfo = .{
                     .connector_id = conn.connector_id,
                     .connector_type = conn.connector_type,
-                    .connected = conn.connection == 1, // DRM_MODE_CONNECTED = 1
+                    .connected = conn.connection == 1,
                     .mm_width = conn.mm_width,
                     .mm_height = conn.mm_height,
                 };
@@ -1029,7 +937,6 @@ pub const DrmDevice = struct {
             }
         }
 
-        // 2. Universal planes (Primary + Hardware Overlay for Apple M1 DCP)
         var plane_ids: [16]u32 = @splat(0);
         var pres: DrmModeGetPlaneRes = .{
             .plane_id_ptr = @intFromPtr(&plane_ids),
@@ -1070,7 +977,6 @@ pub const DrmDevice = struct {
         return topo;
     }
 
-    /// What plane `plane_id` scans out: IN_FORMATS, else GETPLANE's list.
     fn planeFormats(self: *const DrmDevice, plane_id: u32) PlaneFormats {
         if (self.findObjProp(plane_id, DRM_MODE_OBJECT_PLANE, "IN_FORMATS")) |p| {
             var blob: [4096]u8 align(8) = undefined;
@@ -1090,7 +996,6 @@ pub const DrmDevice = struct {
         return PlaneFormats.linear(list[0..pl.count_format_types]);
     }
 
-    /// The card's dev_t (glibc's makedev), as clients name devices; 0 when unknown.
     pub fn deviceNumber(self: *const DrmDevice) u64 {
         var st: linux.Statx = undefined;
         if (linux.errno(linux.statx(self.fd, "", linux.AT.EMPTY_PATH, .{ .TYPE = true }, &st)) != .SUCCESS) return 0;
@@ -1115,8 +1020,6 @@ pub const DrmDevice = struct {
         return .{ .fd = fd };
     }
 
-    /// A framebuffer over a client's dma-buf. It keeps the memory alive, so
-    /// the handles are closed again at once. For openSibling's device only.
     pub fn addClientFb(self: *const DrmDevice, d: *const egl.DmabufDesc) ?u32 {
         if (self.fd < 0 or d.plane_count == 0 or d.plane_count > 4 or d.width == 0 or d.height == 0) return null;
         const mod = d.planes[0].modifier;
@@ -1125,7 +1028,6 @@ pub const DrmDevice = struct {
         if (!explicit and mod != egl.DRM_FORMAT_MOD_LINEAR) return null;
         var req: DrmModeFbCmd2 = .{ .width = d.width, .height = d.height, .pixel_format = d.format, .flags = if (explicit) DRM_MODE_FB_MODIFIERS else 0 };
         defer for (req.handles, 0..) |h, i| {
-            // Two planes of one dma-buf share a handle.
             if (h == 0 or std.mem.indexOfScalar(u32, req.handles[0..i], h) != null) continue;
             var gc: DrmGemClose = .{ .handle = h };
             _ = self.ioctl(self.fd, DRM_IOCTL_GEM_CLOSE, @intFromPtr(&gc));
@@ -1256,7 +1158,6 @@ pub const DrmDevice = struct {
         return @as(isize, @bitCast(rc)) >= 0;
     }
 
-    /// commitBatch with `user_data` echoed back in the commit's flip event.
     pub fn commitBatchUser(self: *const DrmDevice, batch: *const AtomicBatch, flags: u32, user_data: u64) bool {
         if (self.fd < 0 or !self.atomic_enabled) return false;
         var req: DrmModeAtomic = .{
@@ -1272,7 +1173,6 @@ pub const DrmDevice = struct {
         return @as(isize, @bitCast(rc)) >= 0;
     }
 
-    /// A property blob holding `mode`, for a CRTC's MODE_ID.
     pub fn createModeBlob(self: *const DrmDevice, mode: *const DrmModeModeInfo) ?u32 {
         if (self.fd < 0) return null;
         var req: DrmCreateBlob = .{ .data = @intFromPtr(mode), .length = @sizeOf(DrmModeModeInfo) };
@@ -1281,14 +1181,12 @@ pub const DrmDevice = struct {
         return req.blob_id;
     }
 
-    /// Replace the fence in syncobj `handle` with sync_file `sync_fd` (explicit sync import).
     pub fn syncobjImportSyncFile(self: *const DrmDevice, handle: u32, sync_fd: i32) bool {
         if (self.fd < 0 or handle == 0 or sync_fd < 0) return false;
         var req: DrmSyncobjHandle = .{ .handle = handle, .flags = DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE, .fd = sync_fd };
         return @as(isize, @bitCast(self.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, @intFromPtr(&req)))) >= 0;
     }
 
-    /// A sync_file for the fence syncobj `handle` holds now (explicit sync export).
     pub fn syncobjExportSyncFile(self: *const DrmDevice, handle: u32) ?i32 {
         return self.syncobjHandleToFd(handle, DRM_SYNCOBJ_HANDLE_TO_FD_FLAGS_EXPORT_SYNC_FILE);
     }
@@ -1303,7 +1201,6 @@ pub const DrmDevice = struct {
         );
     }
 
-    /// DRM_IOCTL_GET_CAP: the device's value for `cap`, or null when unknown.
     pub fn getCap(self: *const DrmDevice, cap: u64) ?u64 {
         if (self.fd < 0) return null;
         var req: DrmGetCap = .{ .capability = cap };
@@ -1311,14 +1208,10 @@ pub const DrmDevice = struct {
         return req.value;
     }
 
-    /// Timeline syncobjs (linux-drm-syncobj-v1 needs them).
     pub fn supportsSyncobjTimeline(self: *const DrmDevice) bool {
         return (self.getCap(DRM_CAP_SYNCOBJ_TIMELINE) orelse 0) != 0;
     }
 
-    /// Wait until `point` on timeline `handle` signals, or until the absolute
-    /// CLOCK_MONOTONIC `deadline_ns`. True when it signalled. `flags`
-    /// DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT also waits for the point's fence to exist.
     pub fn syncobjTimelineWait(self: *const DrmDevice, handle: u32, point: u64, deadline_ns: i64, flags: u32) bool {
         if (self.fd < 0 or handle == 0) return false;
         var h = handle;
@@ -1333,7 +1226,6 @@ pub const DrmDevice = struct {
         return @as(isize, @bitCast(self.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, @intFromPtr(&req)))) >= 0;
     }
 
-    /// Signal `point` on timeline `handle` (a release point).
     pub fn syncobjTimelineSignal(self: *const DrmDevice, handle: u32, point: u64) bool {
         if (self.fd < 0 or handle == 0) return false;
         var h = handle;
@@ -1342,20 +1234,16 @@ pub const DrmDevice = struct {
         return @as(isize, @bitCast(self.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL, @intFromPtr(&req)))) >= 0;
     }
 
-    /// Has `point` on timeline `handle` signalled? Never blocks (a zero deadline);
-    /// a point with no fence submitted yet has not.
     pub fn syncobjSignaled(self: *const DrmDevice, handle: u32, point: u64) bool {
         return self.syncobjTimelineWait(handle, point, 0, 0);
     }
 
-    /// Make eventfd `event_fd` readable once `point` on `handle` signals (Linux 6.6+).
     pub fn syncobjEventfd(self: *const DrmDevice, handle: u32, point: u64, event_fd: i32) bool {
         if (self.fd < 0 or handle == 0 or event_fd < 0) return false;
         var req: DrmSyncobjEventfd = .{ .handle = handle, .point = point, .fd = event_fd };
         return @as(isize, @bitCast(self.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_EVENTFD, @intFromPtr(&req)))) >= 0;
     }
 
-    /// The last signalled point on timeline `handle`.
     pub fn syncobjQuery(self: *const DrmDevice, handle: u32) ?u64 {
         if (self.fd < 0 or handle == 0) return null;
         var h = handle;
@@ -1365,14 +1253,12 @@ pub const DrmDevice = struct {
         return p;
     }
 
-    /// Copy the fence at (`src`, `src_point`) to (`dst`, `dst_point`); point 0 is a binary syncobj.
     pub fn syncobjTransfer(self: *const DrmDevice, src: u32, src_point: u64, dst: u32, dst_point: u64) bool {
         if (self.fd < 0 or src == 0 or dst == 0) return false;
         var req: DrmSyncobjTransfer = .{ .src_handle = src, .dst_handle = dst, .src_point = src_point, .dst_point = dst_point };
         return @as(isize, @bitCast(self.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_TRANSFER, @intFromPtr(&req)))) >= 0;
     }
 
-    /// Non-blocking read of pending DRM page-flip / vblank completion events from `self.fd`.
     pub fn readEvents(self: *const DrmDevice, out: []DrmEvent) usize {
         if (self.fd < 0 or out.len == 0) return 0;
         var buf: [1024]u8 = undefined;
@@ -1382,17 +1268,12 @@ pub const DrmDevice = struct {
     }
 };
 
-// =========================================================================
-// Headless mock tests: DRM page-flip event reader + AtomicBatch + ioctl ABI
-// =========================================================================
-
 test "drm_dcp: headless mock DrmEvent page-flip/vblank reader and AtomicBatch" {
     var pfd: [2]i32 = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.pipe2(&pfd, .{ .NONBLOCK = true, .CLOEXEC = true }));
     defer _ = linux.close(pfd[0]);
     defer _ = linux.close(pfd[1]);
 
-    // Write a synthetic FLIP_COMPLETE and a VBLANK event into the pipe
     const flip_ev: DrmEventVblank = .{
         .base = .{ .type = DRM_EVENT_FLIP_COMPLETE, .length = @sizeOf(DrmEventVblank) },
         .user_data = 0xCAFEBABE,
@@ -1431,13 +1312,11 @@ test "drm_dcp: headless mock DrmEvent page-flip/vblank reader and AtomicBatch" {
         else => return error.TestUnexpectedResult,
     }
 
-    // Headless pipe fails ioctls cleanly without panicking
     try std.testing.expectEqual(@as(?u32, null), mock_dev.syncobjCreate(0));
     try std.testing.expectEqual(@as(?u32, null), mock_dev.primeFdToHandle(pfd[1]));
     const topo = mock_dev.discoverTopology();
     try std.testing.expectEqual(@as(usize, 0), topo.connector_count);
 
-    // AtomicBatch packs properties cleanly
     var batch: AtomicBatch = .{};
     try std.testing.expect(batch.beginObj(40));
     try std.testing.expect(batch.addProp(10, 55));

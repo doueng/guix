@@ -1,14 +1,3 @@
-//! Keyboard seat arbitration: decides which surface holds `wl_keyboard` focus
-//! and where keys from each input source route.
-//!
-//! Priority order (highest wins):
-//!   Lock > SAO > Overlay > PopupGrab > ExclusiveLayer > OnDemandLayer > Window
-//!
-//! Claims are updated atomically via `beginBatch()..commit()` or `syncClaims(...)`
-//! so multi-claim updates (such as `syncKeyboard`) emit at most one `leave` and
-//! one `enter`. `release` fires strictly on the `(!was_blocking and now_blocking)`
-//! edge when lock or SAO engages, even if no surface held focus (so active holds
-//! always end) and never spuriously when a lock surface maps while already locked.
 const std = @import("std");
 
 pub const Level = enum(u8) {
@@ -22,14 +11,12 @@ pub const Level = enum(u8) {
     lock,
 };
 
-/// Where a key comes from: hardware evdev, roder's uinput, or a client's virtual keyboard.
 pub const Source = enum(u8) {
     evdev,
     roder,
     virtual,
 };
 
-/// Where a key goes: dropped, straight to the focused surface, to the SAO, or through the router.
 pub const Route = enum(u8) {
     drop,
     focus,
@@ -37,10 +24,6 @@ pub const Route = enum(u8) {
     router,
 };
 
-/// Wire actions required by a seat state transition, in order:
-/// 1. If `release`, release held forwarded keys and end active router holds.
-/// 2. If `leave != 0`, send `wl_keyboard.leave` to `leave`.
-/// 3. If `enter != 0`, send `wl_keyboard.enter` to `enter`.
 pub const Transition = struct {
     release: bool = false,
     leave: u64 = 0,
@@ -95,7 +78,6 @@ pub const Seat = struct {
         return self.locked or self.sao;
     }
 
-    /// The highest active level.
     pub fn top(self: Seat) Level {
         if (self.locked) return .lock;
         if (self.sao) return .sao;
@@ -107,8 +89,6 @@ pub const Seat = struct {
         return .none;
     }
 
-    /// Surface that should hold `wl_keyboard` focus (0 for none).
-    /// Overlay grabs keys in the router without taking Wayland focus.
     pub fn target(self: Seat) u64 {
         if (self.locked) return self.lock_surface;
         if (self.sao) return 0;
@@ -118,9 +98,6 @@ pub const Seat = struct {
         return self.window;
     }
 
-    /// Where keys from `source` route. Lock > SAO precedence is consistent
-    /// across both `.evdev` and `.roder` (and `.virtual` is always dropped under
-    /// either lock or SAO).
     pub fn route(self: Seat, source: Source) Route {
         if (self.locked) return if (source == .virtual) .drop else .focus;
         if (self.sao) return if (source == .evdev) .sao else .drop;
@@ -152,7 +129,6 @@ pub const Seat = struct {
         return b.commit();
     }
 
-    /// Atomically update exclusive, on_demand, and window claims in one transition.
     pub fn syncClaims(self: *Seat, exclusive: u64, on_demand: u64, window: u64) Transition {
         var b = self.beginBatch();
         b.setClaim(.exclusive, exclusive);
@@ -200,7 +176,6 @@ pub const Seat = struct {
 test "Seat: batched syncClaims, release edge transitions, and consistent locked+sao routing" {
     var s: Seat = .{};
 
-    // 1. Batched syncClaims transitions directly from window A to exclusive B in one leave+enter.
     const t0 = s.syncClaims(0, 0, 10);
     try std.testing.expect(!t0.release);
     try std.testing.expectEqual(@as(u64, 0), t0.leave);
@@ -211,8 +186,6 @@ test "Seat: batched syncClaims, release edge transitions, and consistent locked+
     try std.testing.expectEqual(@as(u64, 30), t1.enter);
     try std.testing.expectEqual(@as(u64, 30), s.focus);
 
-    // 2. Release fires on !was_blocking -> now_blocking even with focus == 0,
-    //    and does NOT fire spuriously when lock_surface maps while already locked.
     var s2: Seat = .{};
     const lock_empty = s2.setLocked(true);
     try std.testing.expect(lock_empty.release);
@@ -228,17 +201,14 @@ test "Seat: batched syncClaims, release edge transitions, and consistent locked+
     try std.testing.expect(sao_empty.release);
     try std.testing.expectEqual(@as(u64, 0), sao_empty.leave);
     try std.testing.expectEqual(@as(u64, 0), sao_empty.enter);
-    // Already blocking (sao): engaging lock does not spuriously double-release.
     const lock_while_sao = s3.setLocked(true);
     try std.testing.expect(!lock_while_sao.release);
 
-    // 3. Consistent locked && sao precedence across .evdev and .roder.
     try std.testing.expectEqual(Level.lock, s3.top());
     try std.testing.expectEqual(Route.focus, s3.route(.evdev));
     try std.testing.expectEqual(Route.focus, s3.route(.roder));
     try std.testing.expectEqual(Route.drop, s3.route(.virtual));
 
-    // SAO alone: hardware only (.evdev -> .sao, .roder/.virtual -> .drop).
     _ = s3.setLocked(false);
     try std.testing.expectEqual(Level.sao, s3.top());
     try std.testing.expectEqual(Route.sao, s3.route(.evdev));

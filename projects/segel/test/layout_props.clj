@@ -1,15 +1,3 @@
-;; Generative properties of segel's pure window model (segel.state + segel.layout),
-;; in the style of xmonad's QuickCheck suite over its StackSet: random command
-;; sequences (map, unmap, focus, workspace switch and move, float, fullscreen,
-;; directional focus and swap, Kaj tab reconciles with :tab-layouts/:below/:active nil,
-;; awaiting/release-awaiting, 3-element split trees, title churn) on random outputs
-;; (landscape, portrait, square, small) and varied :opts, with invariants checked after
-;; every step, algebraic laws, direct layout/solve-node & neighbor-in-direction PBTs,
-;; reach assertions, and a 20-30 window scale probe on 640x400.
-;;
-;;   segel --eval '(load-file "test/layout_props.clj")'   (or snabb -cp src/clj test/layout_props.clj)
-;;
-;; PROPS_N (default 300) cases per property, PROPS_SEED (default 335) the seed.
 (load-file "test/fixtures.clj")
 
 (ns layout-props
@@ -22,8 +10,6 @@
 
 (def n-tests (parse-long (or (System/getenv "PROPS_N") "300")))
 (def seed (parse-long (or (System/getenv "PROPS_SEED") "335")))
-
-;; ------------------------------------------------------------------ commands
 
 (def ids (range 1 11))
 (def classes ["foot" "google-chrome" "jetbrains-idea" "dev.engstrand.VarvPopup" "dev.engstrand.KajPane"])
@@ -39,8 +25,6 @@
    :gaps-out (gen/elements [0 4 9 16])
    :smart-gaps gen/boolean
    :tab-bar-height (gen/elements [12 18 28])
-   ;; What layer surfaces' exclusive zones keep, [top right bottom left]: none,
-   ;; a top or bottom bar, side docks, or all four.
    :reserved (gen/frequency [[4 (gen/return [0 0 0 0])]
                              [1 (gen/elements [[30 0 0 0] [0 0 40 0] [0 24 0 16] [12 8 20 4]])]])))
 
@@ -48,8 +32,6 @@
   (gen/elements [[1600 1000] [2560 1440] [1280 800] [640 400]
                  [1000 1600] [800 800] [320 240]]))
 
-;; A dialog's own size: polkit's, 1, around the largest float (20 less than an
-;; output of gen-output) and far past it.
 (def gen-side (gen/frequency [[3 (gen/elements [1 203 237 300 301 380 381 620 1580 1581 5000])] [1 (gen/choose 1 1600)]]))
 
 (def gen-px (gen/elements [nil -50 0 40 120 200 5000]))
@@ -78,7 +60,6 @@
     [1 (gen/tuple (gen/return :title) gen-id gen/string-alphanumeric)]
     [2 (gen/tuple (gen/return :map-dialog) gen-id (gen/elements classes) gen-side gen-side)]
     [2 (gen/tuple (gen/return :draw) gen-id gen-side gen-side)]
-    ;; Cmd+I's popup started ahead: it maps stashed, and Cmd+I shows it.
     [2 (gen/tuple (gen/return :map-warm) gen-id)]
     [2 (gen/tuple (gen/return :unstash) gen-id)]]))
 
@@ -92,7 +73,6 @@
 
 (defn apply-cmd [st [op a b c d e f g h]]
   (case op
-    ;; Intentionally do NOT pre-check (contains? (:windows st) a): map-window itself must guard duplicate IDs.
     :map (state/map-window st {:id a :class b :title c :at 1000})
     :map-dialog (state/map-window st {:id a :class b :title "Authenticate" :at 1000 :dialog true :w c :h d})
     :draw (state/update-size st a b c)
@@ -146,8 +126,6 @@
 (defn run-cmds [output opts cmds]
   (reductions apply-cmd (make-initial output opts) cmds))
 
-;; ------------------------------------------------------------------ invariants
-
 (defn overlap? [a b]
   (and (< (:x a) (+ (:x b) (:w b))) (< (:x b) (+ (:x a) (:w a)))
        (< (:y a) (+ (:y b) (:h b))) (< (:y b) (+ (:y a) (:h a)))))
@@ -185,24 +163,20 @@
         solo-scanout? (and (get-in st [:opts :smart-gaps]) (nil? fs)
                            (empty? (filter :floating shown)) (empty? (:tab-bars solved))
                            (= 1 (count tiled)))
-        ;; Windows tile in what exclusive zones leave.
         [rt rr rb rl] (get-in st [:opts :reserved] [0 0 0 0])
         area {:x rl :y rt :w (- vw rl rr) :h (- vh rt rb)}
         inner (if solo-scanout?
                 area
                 {:x (+ rl out) :y (+ rt out) :w (- (:w area) (* 2 out)) :h (- (:h area) (* 2 out))})]
     (cond-> []
-      ;; Workspace bounds: active-ws and every window's :ws in 1..10.
       (not (<= 1 ws 10))
       (conj [:active-ws-out-of-bounds ws])
       (some (fn [[id w]] (not (<= 1 (:ws w) 10))) wins)
       (conj [:window-ws-out-of-bounds (keep (fn [[id w]] (when-not (<= 1 (:ws w) 10) [id (:ws w)])) wins)])
-      ;; Membership (xmonad's invariant): each window in exactly one workspace order, its own.
       (not= (sort (keys wins)) (sort (mapcat val orders)))
       (conj [:membership (sort (keys wins)) orders])
       (some (fn [[w ids]] (some #(not= w (get-in wins [% :ws])) ids)) orders)
       (conj [:order-on-wrong-ws orders])
-      ;; Focus is a window of the active workspace, and there is one when any shows.
       (and f (not= ws (get-in wins [f :ws])))
       (conj [:focus-off-workspace f ws])
       (and f (not= f (get-in st [:ws-focus ws])))
@@ -211,25 +185,20 @@
       (conj [:no-focus-but-windows-show shown-ids])
       (and f (not (some #{f} shown-ids)))
       (conj [:focus-not-shown f shown-ids])
-      ;; Explicitly hidden windows never show (unless fullscreen).
       (some #(and (not (:fullscreen %)) (contains? hidden-ws (:id %))) shown)
       (conj [:hidden-window-shown hidden-ws shown-ids])
-      ;; A stashed window is on no workspace: not a window, never shown or focused.
       (some #(contains? wins %) (keys (:stashed st)))
       (conj [:stashed-and-mapped (keys (:stashed st))])
       (some #(contains? (:stashed st) %) (concat shown-ids [f] (mapcat val orders) (mapcat val (:focus-history st))))
       (conj [:stashed-window-in-use (keys (:stashed st)) shown-ids f])
-      ;; Fullscreen belongs to a window of that workspace.
       (some (fn [[w id]] (and id (not= w (get-in wins [id :ws])))) (:ws-fullscreen st))
       (conj [:stale-fullscreen (:ws-fullscreen st)])
-      ;; Every window that should tile shows exactly once, and nothing else tiles.
       (not= (count shown-ids) (count (set shown-ids)))
       (conj [:shown-twice shown-ids])
       (and (nil? fs) (not (every? (set shown-ids) (tiled-shown st))))
       (conj [:not-tiled (remove (set shown-ids) (tiled-shown st))])
       (some #(not= ws (get-in wins [(:id %) :ws])) shown)
       (conj [:shows-other-workspace shown-ids])
-      ;; Geometry: positive sizes, inside the work area, no overlaps.
       (some #(or (< (:w %) 1) (< (:h %) 1)) shown)
       (conj [:empty-rect shown])
       (some #(or (< (:x %) (:x inner)) (< (:y %) (:y inner))
@@ -239,8 +208,6 @@
       (conj [:outside-work-area inner tiled])
       (some (fn [[a b]] (overlap? a b)) (for [a tiled b tiled :when (neg? (compare (:id a) (:id b)))] [a b]))
       (conj [:overlap tiled])
-      ;; Coverage: with tiles and no tab bars, every point of the work area lies in a
-      ;; tile or within one inner gap of one (no holes), when the gaps leave room.
       (and (seq tiled) (empty? (:tab-bars solved)) (nil? fs) (> (:w inner) (* 40 (max 1 gap) (count tiled)))
            (> (:h inner) (* 40 (max 1 gap) (count tiled)))
            (some (fn [[px py]]
@@ -250,15 +217,12 @@
                  (for [i (range 1 40) j (range 1 25)]
                    [(+ (:x inner) (quot (* i (:w inner)) 40)) (+ (:y inner) (quot (* j (:h inner)) 25))])))
       (conj [:hole tiled])
-      ;; Fullscreen covers the output, bottom-most, with only floats above it (T588).
       (and fs (some #{fs} shown-ids)
            (or (not= {:id fs :x 0 :y 0 :w vw :h vh} (select-keys (first shown) [:id :x :y :w :h]))
                (not-every? :floating (rest shown))))
       (conj [:fullscreen-not-alone shown]))))
 
 (def layout-of #(mapv (fn [w] (select-keys w [:id :x :y :w :h :floating :fullscreen])) (:windows (state/solve-active %))))
-
-;; ------------------------------------------------------------------ reach tracking
 
 (def reach (atom {:fullscreen 0 :floating 0 :tabs 0 :tab-layouts 0 :below 0
                   :awaiting 0 :hidden 0 :portrait 0 :small-out 0 :smart-gaps 0 :reserved 0
@@ -286,10 +250,6 @@
                (some #(and (vector? %) (#{:hsplit :vsplit} (first %)) (= 3 (count %))) (vals (:ws-trees st))) (update :split3 inc)
                true (update :workspaces conj ws))))))
 
-;; ------------------------------------------------------------------ properties
-
-;; Half the runs start with the first few windows open: a Kaj spec then names
-;; panes that exist, not mostly ids no window has.
 (def gen-start
   (gen/frequency [[1 (gen/return [])]
                   [1 (gen/fmap (fn [n] (mapv #(vector :map % "foot" "a") (take n ids)))
@@ -315,9 +275,6 @@
 (def dialog-reach (atom {:over-fullscreen 0 :beside-tiles 0 :larger-than-output 0 :redrawn 0 :ruled-tiled 0}))
 
 (def prop-dialog-shows-as-drawn
-  ;; A dialog opens focused and centred at the size it drew, as large as the
-  ;; output lets it be, follows its later sizes, and moves no other window. A rule
-  ;; that tiles it wins, and then what it draws moves nothing.
   (prop/for-all [[output opts cmds] gen-run
                  sizes (gen/vector (gen/tuple gen-side gen-side) 1 4)]
     (let [st (peek (vec (run-cmds output (assoc opts :smart-gaps false) cmds)))
@@ -347,34 +304,27 @@
            (= (layout-of tiled) (layout-of (state/update-size tiled fresh-id 300 301)))))))
 
 (def laws
-  {;; xmonad's prop_insert_delete: opening a window and closing it again restores
-   ;; the layout and the focus (unless a window was fullscreen: opening one ends it).
+  {
    :map-then-unmap-is-identity
    (law (fn [st] (let [st' (-> st (state/map-window {:id fresh-id :class "foot"}) (state/unmap-window fresh-id))]
                    (or (get-in st [:ws-fullscreen (:active-ws st)])
                        (and (= (layout-of st) (layout-of st')) (= (:focused st) (:focused st')))))))
-   ;; Duplicate map-window ID is a safe no-op (never duplicates in :ws-order).
    :duplicate-map-is-noop
    (law (fn [st] (every? (fn [id] (= st (state/map-window st {:id id :class "foot" :title "dup"})))
                          (concat (keys (:windows st)) (keys (:stashed st))))))
-   ;; Switching away and back shows the same layout with the same focus.
    :switch-and-back
    (law (fn [st] (let [ws (:active-ws st)
                        other (if (= ws 1) 2 1)
                        st' (-> st (state/switch-workspace other) (state/switch-workspace ws))]
                    (and (= (layout-of st) (layout-of st')) (= (:focused st) (:focused st'))))))
-   ;; Toggles undo themselves.
    :float-twice
    (law (fn [st] (let [f (:focused st)]
                    (or (nil? f) (= (layout-of st) (layout-of (-> st (state/toggle-float f) (state/toggle-float f))))))))
-   ;; A float focused above another window's fullscreen (T588) takes the fullscreen over
-   ;; on its first toggle, so the law holds where the focused window owns it or none does.
    :fullscreen-twice
    (law (fn [st] (let [f (:focused st)
                        fs (get-in st [:ws-fullscreen (:active-ws st)])]
                    (or (nil? f) (and fs (not= fs f))
                        (= (layout-of st) (layout-of (-> st (state/toggle-fullscreen f) (state/toggle-fullscreen f))))))))
-   ;; Idempotent: asking for what already holds changes nothing.
    :set-fullscreen-idempotent
    (law (fn [st] (let [f (:focused st)]
                    (or (nil? f) (let [once (state/set-fullscreen st f true)]
@@ -384,7 +334,6 @@
                    (or (nil? f) (= (layout-of st) (layout-of (state/focus-window st f)))))))
    :switch-to-current-idempotent
    (law (fn [st] (= st (state/switch-workspace st (:active-ws st)))))
-   ;; Unrelated events leave the layout and layout-key alone.
    :title-change-keeps-layout-and-key
    (law (fn [st] (every? (fn [id]
                            (let [st' (state/update-title st id "new title")]
@@ -395,18 +344,12 @@
    (law (fn [st] (or (= 4 (:active-ws st))
                      (let [st' (state/map-window st {:id fresh-id :class "jetbrains-idea"})]
                        (and (= (layout-of st) (layout-of st')) (= (:focused st) (:focused st')))))))
-   ;; The size a new window is told before it maps is the tile it then gets, so
-   ;; its first frame is final (no resize on open).
    :predicted-size-is-final
    (law (fn [st] (let [w {:id fresh-id :class "foot"}
                        p (state/predict-window st w)
                        st' (state/map-window st w)
                        r (some #(when (= fresh-id (:id %)) %) (:windows (state/solve-ws st' (get-in st' [:windows fresh-id :ws]))))]
                    (= (select-keys p [:w :h]) (select-keys r [:w :h])))))
-   ;; Non-vacuous hidden-placement oracle: every window in hidden-placements MUST
-   ;; actually show when focused, with the exact [w h] predicted!
-   ;; A stashed window shows by unstash, a fullscreen pane Kaj hides (focus-window
-   ;; leaves those hidden) by a switch to its workspace, the rest by focus.
    :hidden-placement-is-final
    (law (fn [st] (every? (fn [{:keys [id w h]}]
                            (let [ws (get-in st [:windows id :ws])
@@ -416,8 +359,6 @@
                                  r (some #(when (= id (:id %)) %) (:windows (state/solve-active st')))]
                              (and (some? r) (= [w h] [(:w r) (:h r)]))))
                          (state/hidden-placements st))))
-   ;; Under :smart-gaps true, a single tiled window with no floats or tab-bars
-   ;; fills the output with radius 0 (direct-scanout eligible) and never breaks bounds.
    :smart-gaps-solo-is-direct-scanout
    (law (fn [st]
           (let [st' (assoc-in st [:opts :smart-gaps] true)
@@ -437,9 +378,6 @@
                          [rt rr rb rl] (get-in st' [:opts :reserved] [0 0 0 0])]
                      (and (= rl (:x r)) (= rt (:y r)) (= (- vw rl rr) (:w r)) (= (- vh rt rb) (:h r)) (= 0 (:radius r))))
                    true)))))
-   ;; Cmd+I: a stashed popup shows at once on the workspace that shows,
-   ;; above all else and with the keys, even over a fullscreen window, and
-   ;; closing it gives the focus back to the window it opened over.
    :unstash-shows-focused-then-returns-focus
    (law (fn [st] (every? (fn [{:keys [id]}]
                            (let [st' (state/unstash st id)
@@ -447,18 +385,15 @@
                              (and (= id (:focused st'))
                                   (= id (:id (last shown)))
                                   (= (:active-ws st) (get-in st' [:windows id :ws]))
-                                  ;; The rest still show (where smart gaps allow; the focused float drew on top).
                                   (= (set (map :id (layout-of st))) (set (map :id (remove #(= id (:id %)) (layout-of st')))))
                                   (= (:focused st) (:focused (state/unmap-window st' id))))))
                          (state/stashed st))))
-   ;; Starting the popup ahead changes nothing that shows; closing it unseen neither.
    :stash-is-unseen
    (law (fn [st] (let [st' (state/map-window st {:id fresh-id :class "dev.engstrand.VarvPopup" :title "varv: warm popup"})]
                    (and (contains? (:stashed st') fresh-id)
                         (= (layout-of st) (layout-of st'))
                         (= (:focused st) (:focused st'))
                         (= st (state/unmap-window st' fresh-id))))))
-   ;; snapshot / take-restore round-trip preserves workspace and floating flags.
    :snapshot-restore-roundtrip
    (law (fn [st]
           (let [snap (state/snapshot st)
@@ -470,8 +405,6 @@
                  (= (frequencies (map (juxt :class :title :ws :floating) (vals (:windows st))))
                     (frequencies (map (juxt :class :title :ws :floating) (vals (:windows rebuilt)))))))))})
 
-;; Runs the properties above shrank to, each a bug fixed since: they run first,
-;; against the invariants and every law.
 (def shrunk-runs
   (let [term "foot"
         maps (fn [& ids] (mapv #(vector :map % term "a") ids))]
@@ -504,8 +437,6 @@
              :when (not (holds? run))]
          [k p])))
 
-;; ------------------------------------------------------------------ direct pure PBTs
-
 (def prop-heir
   (prop/for-all [old (gen/fmap vec (gen/set (gen/choose 1 12) {:min-elements 1 :max-elements 8}))
                  active (gen/choose 1 12)
@@ -527,7 +458,7 @@
   (gen/recursive-gen
    (fn [inner]
      (gen/one-of
-      [(gen/tuple (gen/elements [:hsplit :vsplit]) inner inner) ; 3-element without meta
+      [(gen/tuple (gen/elements [:hsplit :vsplit]) inner inner) 
        (gen/tuple (gen/elements [:hsplit :vsplit])
                   (gen/hash-map :ratio (gen/elements [-1.0 0.0 0.01 0.5 0.99 1.0 2.5]))
                   inner inner)
@@ -543,8 +474,6 @@
      (gen/tuple (gen/return :dwindle) (gen/vector (gen/choose 1 50) 0 8))])))
 
 (def prop-solve-node-bounds
-  ;; Direct layout/solve-node property over extreme sizes, unclamped ratios, negative :bottom-px,
-  ;; small :tabs heights, and 3-element splits: every output rect has w>=1, h>=1 and stays inside bounds!
   (prop/for-all [tree gen-direct-tree
                  bw (gen/elements [1 2 3 5 6 7 20 100 640])
                  bh (gen/elements [1 2 3 5 6 7 15 20 100 400])
@@ -560,7 +489,6 @@
            (every? in-bounds? tab-bars)))))
 
 (def prop-solve-workspace-tiny-and-zero
-  ;; Fullscreen on 0x0 and floats on tiny viewports must always produce w>=1, h>=1 and non-negative centered coords.
   (prop/for-all [vw (gen/elements [0 1 10 20 21 320])
                  vh (gen/elements [0 1 10 20 21 240])
                  fs? gen/boolean
@@ -571,8 +499,6 @@
       (every? (fn [{:keys [x y w h]}] (and (>= w 1) (>= h 1) (>= x 0) (>= y 0))) windows))))
 
 (def prop-neighbor-in-direction
-  ;; neighbor-in-direction never returns cur-id, always returns an existing rect id, and strictly
-  ;; respects the requested half-plane (> 5 px in direction).
   (prop/for-all [rects (gen/fmap (fn [rs] (vec (map-indexed (fn [i [x y w h]] {:id (inc i) :x x :y y :w w :h h}) rs)))
                                  (gen/vector (gen/tuple (gen/choose 0 1000) (gen/choose 0 1000)
                                                         (gen/choose 20 300) (gen/choose 20 300)) 1 12))
@@ -594,8 +520,6 @@
                  :down (> (- ry cy) 5))))))))
 
 (def prop-scale-dwindle-640x400
-  ;; Scale probe: 20-30 windows tiled on 640x400 (and 320x240) must NEVER overflow,
-  ;; overlap, or lose any window!
   (prop/for-all [n (gen/choose 20 30)
                  out (gen/elements [[640 400] [320 240]])]
     (let [st (reduce (fn [s id] (state/map-window s {:id id :class "foot" :title (str "w" id)}))
@@ -606,9 +530,6 @@
 (def focus-tab-reach (atom {:shared-pane 0 :floating-pane 0 :recent-non-floating 0}))
 
 (def prop-focus-tab-activates-and-picks-non-floating
-  ;; Switching to a Kaj tab via state/focus-tab ALWAYS activates that tab first
-  ;; (even if its most recently focused pane is floating or shared with the
-  ;; currently active tab) and focuses its most recent non-floating pane.
   (prop/for-all [share-pane? gen/boolean
                  float-pane? gen/boolean
                  focus-seq (gen/vector (gen/elements [1 2 3 4]) 1 8)]
@@ -629,9 +550,7 @@
                 :tab-layouts {1 {:tiled tab1-tiled}
                               2 {:tiled tab2-tiled}}})
           st3 (reduce state/focus-window st2 focus-seq)
-          ;; Ensure tab 1 is active before we switch to tab 2.
           st4 (state/focus-tab st3 1)
-          ;; Focus pane 4 (or shared pane 3) so it sits at the tip of focus-history.
           st5 (cond-> st4
                 float-pane? (state/focus-window 4)
                 (and share-pane? (not float-pane?)) (state/focus-window 3))
@@ -657,8 +576,6 @@
 (def pane-class "dev.engstrand.KajPane")
 
 (def gen-restore-case
-  ;; Panes of one class, each with its tag, from so few titles that most share
-  ;; one, beside windows of an app that reuses the panes' tags.
   (gen/let [n (gen/choose 1 8)
             foreign (gen/choose 0 3)
             wins (gen/vector (gen/hash-map :title (gen/elements ["agy" "zsh"])
@@ -674,10 +591,6 @@
                       wins))))
 
 (def prop-restore-by-tag
-  ;; Promise: across a restart every tagged window goes back to its own
-  ;; workspace and float, however many share its title, whatever order they
-  ;; return in and whatever their titles are by then. The oracle is the case
-  ;; itself, never the snapshot.
   (prop/for-all [windows gen-restore-case]
     (let [open (fn [st id {:keys [class tag announce?]} title]
                  (if announce?
@@ -706,8 +619,6 @@
                 (not-every? pane? windows) (update :other-app-same-tag inc)))
       (and (= (set (map place windows)) (set (map place (vals (:windows after)))))
            (empty? (:restore after))))))
-
-;; ------------------------------------------------------------------ runner
 
 (defn check [idx k p & {:keys [cases] :or {cases n-tests}}]
   (let [s (+ seed idx)

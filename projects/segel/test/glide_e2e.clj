@@ -1,9 +1,3 @@
-;; Resize glides (T447): with set-visuals! :resize-ms, a window whose slot
-;; changes is drawn on the way from where it was to its new slot, easing out,
-;; over that many ms, while its slot (input, configures) is the new one at
-;; once; :resize-ms 0 shows a layout at once. Two real clients, headless.
-;;   SEGEL_TEST_CLIENT=build/wl_client ./build/segel --headless-eval '(load-file "test/glide_e2e.clj")'
-;; GLIDE_OUT=dir also writes a screenshot early in a glide, mid-way and after.
 (load-file "test/patience.clj")
 (load-file "test/held_clock.clj")
 
@@ -69,9 +63,7 @@
         (check! (<= 120 ms (+ 150 (* 2 clock/refresh-ms))) (str "it takes about :resize-ms (150), took " ms " ms"))
         (check! (= target (:w (placed a))) "the slot was the new one throughout")
         (check! (>= (- (:frames (vm/perf)) f0) 5) "it drew a frame for each step")
-        ;; Ease-out itself: src/tests.zig (easeOut, tickMotion).
         (check! (>= (count seen) 6) (str "a frame every refresh or so, saw " (count seen))))
-      ;; :resize-ms 0, as :reduce in the motion token: at once.
       (core/set-visuals! {:resize-ms 0})
       (let [w0 (:w (placed a))
             _ (vm/set-layout! [:hsplit {:ratio 0.5} [:win a] [:win b]])

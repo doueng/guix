@@ -15,11 +15,8 @@ import time
 from . import wire
 from .wire import HANG_S
 
-
 def die_with_parent():
-    # PR_SET_PDEATHSIG: a killed harness takes its segel and relays with it.
     ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)
-
 
 def segel_binary():
     for c in (os.environ.get('SEGEL_BIN'), shutil.which('segel'),
@@ -28,10 +25,8 @@ def segel_binary():
             return c
     raise RuntimeError('no segel binary: set SEGEL_BIN')
 
-
 class CtlTimeout(Exception):
     pass
-
 
 def ctl(path, expr, timeout=HANG_S):
     """segel ctl, done in Python so a hang is a timeout and not a stuck
@@ -56,7 +51,6 @@ def ctl(path, expr, timeout=HANG_S):
         return out.decode(errors='replace').rstrip('\n')
     finally:
         s.close()
-
 
 class Sentinel:
     """A well-behaved client on a clean path that redraws on every frame
@@ -93,7 +87,6 @@ class Sentinel:
         self.stop_flag = True
         self.t.join(2)
         self.c.close()
-
 
 class Segel:
     def __init__(self, keep=False):
@@ -143,7 +136,6 @@ class Segel:
             raise RuntimeError(f'segel did not come up: {self.tail()}')
         self.pid = self.proc.pid
 
-    # -- probes -------------------------------------------------------------
     def alive(self):
         return self.proc.poll() is None
 

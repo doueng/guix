@@ -1,7 +1,3 @@
-;; Typed unified CPU+GPU shaders for segel's Apple M1 AGX TBDR renderer (Stage 2).
-;; Zero raw GLSL strings: ^:dual sd-round-box compiles to both native Zig (CPU hit
-;; testing / Z3 / differential checks) and GLSL ES 1.00/3.00 via defshader.
-
 (defn ^:dual ^f32 sd-round-box [^vec2 p ^vec2 b ^f32 r]
   (let [q (+ (- (abs p) b) (vec2 r r))
         outside (length (max q (vec2 0.0f32 0.0f32)))

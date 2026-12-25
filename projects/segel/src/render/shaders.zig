@@ -1,5 +1,3 @@
-//! GLES 2.0 / 3.0 shaders for segel's Apple M1 AGX TBDR renderer.
-//! Migrated to Malm (src/render/shaders.malm -> shaders_malm.zig).
 const m = @import("shaders_malm");
 
 pub const sd_round_box = m.sd_round_box;

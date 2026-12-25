@@ -1,160 +1,4 @@
 #!/usr/bin/env bash
-# segel verification gates:
-#   0. No test waits on a deadline of its own (test/patience.clj) or writes to a fixed
-#      /tmp path (test/scratch.clj)
-#   1. Zig unit & invariant tests (key router, atomic barrier, direct scanout, flexbox UI,
-#      60 real ChromiumOS touchpad logs on the M1 pad, as recorded and mutated: bounded
-#      deltas, every button released, scrolls and gestures closed, a clean slide after),
-#      then that each checked-in Malm module (src/**/*_malm.zig) is what malm emit-module
-#      makes of its .malm, that Z3 finds no counterexample in the verified ones and
-#      proves no less than specs/malm records (zig build malm-verify), then the
-#      microbenchmarks' allocation check (bench/main.zig), then glslangValidator
-#      on every GLSL ES shader the Malm modules emit (zig build glsl-check)
-#   2. ReleaseSafe build with appended pre-booted snabb core image, then the Guix recipe
-#      itself (guix build -f guix.scm: baseline aarch64-linux-gnu.<glibc>, vendored PCRE2,
-#      SQLite and zlib, Mesa its only library, sources as guix.scm selects them, the
-#      deps/snabb checkout), so green means make switch can build segel
-#   3. Clojure unit & integration tests (layout, Kaj tabs, rules, SQLite FTS5, hyprctl compat)
-#   4. Quint formal model check (2,000 traces x 40 steps, all safety invariants)
-#   5. Headless real-Wayland E2E (3 real xdg-shell SHM clients, 2560x1600@1.6, screenshots,
-#      Command Palette < 2 ms, hold-to-talk, leader trie, segel ctl IPC, perf & RSS)
-#  5e. A co-pilot's marks on the screen, frame hash and agent seat, over segel ctl
-#      (test/copilot_props.clj); the DST in gate 1 races the seat against the person
-#   6. Session regressions on a private D-Bus (test/session_repro.sh): Chrome-style early
-#      decoration/maximize, late pointer, spawn child exit, late and lost session bus
-#   7. Day-in-the-life smoothness (test/smooth_e2e.clj): opening windows, workspace and
-#      Kaj tab switches, leader/palette/hints, title churn, hidden animation, fullscreen
-#      requests, hotplug; gates on stretched frames, stray keys, focus and layout churn
-#   8. Proportions at 2560x1600 @ 1.6 (test/aspect_e2e.bb): the wallpaper covers the panel
-#      as Dusk's :fit :cover does under Hyprland, and a fractional-scale client's circle
-#      stays a circle, shown 1:1
-#   9. Touchpad gestures and taps (test/gesture_e2e.bb): a real client under the pointer
-#      gets zwp_pointer_gestures_v1 pinch, swipe and hold, as Chrome takes pinch to zoom,
-#      and tap clicks (two fingers right by default, :lrm; :lmr; tap off)
-#  10. Layout properties (test/layout_props.clj): xmonad-style generative invariants and
-#      laws over the pure model (segel.state, segel.layout), shrunk to minimal command lists;
-#      the drop-down terminal (test/dropdown_props.clj): down means focused, top-aligned
-#      at :drop-height, over fullscreen, focus back to the window it came down over
-#  11. Tiling latency (test/tiling_e2e.clj): map-to-tiled and close-to-retiled budgets with
-#      fast, Ghostty-, Chrome-speed and stuck clients, the screen checked against the model,
-#      no redundant configures, workspace, float and fullscreen requests over the IPC socket
-#  12. OSD levels (test/osd_e2e.bb): the default volume and brightness keys show the level
-#      wpctl reports on a private PipeWire with a dummy sink (and a fake backlight),
-#      clamped to 0-100%, Off when muted, in one pill
-#  13. Colour emoji in notifications (test/emoji_e2e.bb): emoji fall back to the colour
-#      emoji face, ZWJ sequences and keycaps shape to one glyph, plain text stays plain
-#  13b. Tab titles stay in their pills (test/tabbar_e2e.bb): titles far longer than a
-#      pill, with wide CJK and combining characters, end in an ellipsis inside it and
-#      draw nothing over the next pill, whose label stays whole
-#  13c. The HUD (test/hud_e2e.bb): open-hud! draws at once and starts its feed with
-#      --gen N, hud-update! takes the open generation's pushes (a section in place) and
-#      answers false to an older one or after a close; Esc, its chord or another
-#      overlay closes it, other keys go to :on-key
-#  14. segel under netem (test/netem): Hegel properties drive a headless segel through an
-#      impaired link to its Wayland and control sockets, 2 cases each, plus every repro.
-#      SEGEL_NETEM_CASES=N runs N cases per property instead (a long run)
-#  15. Right-click menus from the touchpad (test/popup_e2e.bb): a two-finger tap, a
-#      two-finger press (clickfinger) and a scroll then tap open a real client's
-#      xdg_popup menu, which segel configures, draws and sends frames; a click on it
-#      picks, a click elsewhere or a focus change dismisses it; every press has its
-#      release and no popup grab outlives its menu
-#  16. Layer-shell surfaces (test/layer_e2e.bb): slurp's full-screen overlay is
-#      configured, drawn over the screen and gone after, and a drag reaches it,
-#      so it prints the region, and to a later picker that took an earlier one's
-#      client slot and surface id (SKIPPED without slurp);
-#      Escape reaches slurp, which holds the keyboard
-#  17. Unified memory (test/unified_mem_e2e.clj): smart-gaps direct scanout, partial
-#      damage tracking, suspended hidden windows and wallpaper CPU buffer cleanup
-#  18. Real KMS on vkms (test/vkms_e2e.bb): a fullscreen dma-buf client gets scanout
-#      dmabuf feedback in the card's modifiers, is scanned out directly, and its cursor
-#      goes on the overlay plane; skipped, saying how to load vkms, without a vkms card.
-#      With one it fails for now: the native backend composes every frame, with no
-#      direct scanout, scanout feedback tranche or overlay plane yet
-#  19. Popup properties (test/popup_props.clj): random xdg_popup trees from
-#      test/positioner_client.c on random positioners and parents, grabbing or not, are
-#      configured and mapped, placed as the positioner and its constraint adjustments
-#      allow (reactive ones again when their window moves), drawn above their parents and
-#      other windows, with random subsurfaces drawn above or below their parent, and
-#      dismissed by closing, a focus change, a click outside or their window unmapping,
-#      leaving no popup or grab; every visible surface's own redraw gets its frame
-#      callback and a presented (not discarded) wp_presentation feedback
-#  20. Real Chrome menus and bubbles (test/chrome_popup_e2e.bb): the Google Chrome
-#      flatpak's three-dot menu, a submenu, right-click menus and a <select> list are
-#      configured, mapped, on the output and drawn, and Escape, an outside click or a pick
-#      closes them; its bubbles (subsurfaces: bookmark star, site info, profile menu,
-#      omnibox dropdown, download bubble) are drawn and Escape closes them; skipped
-#      without the flatpak
-#  20b. Chrome's fullscreen notice (test/chrome_fullscreen_e2e.bb): a page fullscreened
-#      by a click shows 'To exit full screen, press Esc', which segel draws and presents,
-#      and Chrome hides it within 7 s while the window stays fullscreen (T396); skipped
-#      without the flatpak
-#  21. Greeter properties (test/greeter_props.clj): segel.greeter's reducer against a
-#      pure model of greetd and PAM over random typing, Enter, Escape, Caps Lock, late
-#      replies and greetd restarts: one request in flight, greetd never refuses one, the
-#      password is never kept once sent, the right password always logs in, a wrong one never
-#  22. Greeter end to end (test/greeter_e2e.bb): segel --greeter --headless against
-#      test/fake_greetd.bb, typed into with wtype and seen with grim: wrong then right
-#      password, Caps Lock, 256-character cap, UTF-8, a 44-key burst, a session that cannot
-#      start, the fallback after segel exits at once, greetd restarting, and keypress-to-frame
-#      time; skipped without wtype or grim
-#  23. Live reload and restart (test/reload_e2e.bb): segel reload loads a checkout's
-#      segel.* namespaces into a headless segel with live clients, which stay, as do
-#      windows and workspace; a namespace that fails to compile is named and changes
-#      nothing it did not reach; segel restart ends segel with status 75, which
-#      segel-session takes as start-again, and the restarted segel takes back its display
-#      name (docs/upgrade.html)
-#  24. Outputs and idle (T399): test/presence_props.clj drives real clients
-#      (test/presence_client.c) through random windows, workspaces, output
-#      hotplug and the lid; every surface (and its subsurface) has entered
-#      exactly the outputs it overlaps while shown, with no doubled enter or
-#      stray leave. test/idle_mbt.clj replays specs/quint/idle.qnt's traces:
-#      ext-idle-notify-v1 idled/resumed and segel's idle inhibition (only
-#      inhibitors whose window shows count) agree with the model, tick by tick.
-#      test/input_props.clj: under random motion a locked pointer stays put and
-#      a confined one stays in its region while relative-pointer motion arrives
-#      whole; a persistent lock follows its window; a shortcut inhibitor gets
-#      Alt+2 instead of a workspace switch; xdg-system-bell marks a window
-#      urgent; wlr-output-power off disables an output and surfaces leave it;
-#      both foreign-toplevel lists show windows (activated, on an output) and a
-#      taskbar's activate and close reach segel; an activation token from a
-#      window the pointer is merely over only marks its target urgent.
-#      test/activation_mbt.clj replays specs/quint/activation.qnt's traces:
-#      focus and urgency after each focus, hover, token and activate agree.
-#  25. Liquid Glass and damage-limited redraws (test/glass_e2e.clj, T403), with
-#      real foot windows: every frame of random typing, menus, cards, floats,
-#      workspace switches and glass toggles equals a full redraw pixel for pixel;
-#      the glass rules (catch-all, Chrome opt-out, per-class map, never
-#      fullscreen); the wallpaper blur built once and the floating window's blur
-#      reused; the GPU budget (GL_EXT_disjoint_timer_query) and no frame when
-#      idle; the rim a light catch at the lit corner that fades along the
-#      edges, not a white outline; skipped without foot or wtype
-#  26. Explicit sync (test/syncobj_e2e.clj, T420): a client that commits a dma-buf
-#      with a linux-drm-syncobj-v1 acquire point its GPU has not reached yet
-#      (test/syncobj_client.c) is not sampled before the point signals: segel
-#      holds the commit and keeps the old buffer up, then shows the finished
-#      one. Without it, Vulkan clients such as oilfm showed half-drawn AGX
-#      tiles (magenta blocks) while they redrew quickly
-#  27. Notification history (test/notify_history_e2e.bb, T428): on a private D-Bus,
-#      notify-send's items are kept newest first, a replacement takes its old
-#      item's place, forget and clear drop them, and a restarted segel still has
-#      them (notifications.edn); Tern's SPC n reads it over segel ctl
-# Timing budgets do not gate ./check.sh: a machine loaded by other work misses them
-# (T436), so gates 5, 7, 11, 22 and 25 print a miss instead of failing. ./check.sh perf,
-# by hand on a quiet machine, runs every gate with SEGEL_PERF=1, which makes them fail:
-# the microbenchmarks against bench/baseline.json (zig build perf), Command Palette
-# open (5 ms median) and 2560x1600 render p99 (3 ms) in gate 5, late frames and
-# layouts that waited out the barrier in gate 7, map-to-tiled and close-to-retiled
-# budgets and layout timeouts in gate 11, the greeter's keypress-to-frame median
-# (two 60 Hz frames) in gate 22, and glass's GPU budget in gate 25.
-# --fast (Tier 1): snabb-only, parinfer, gate 0, wl_event_since, Malm freshness +
-#   cached malm-verify, zig build test (Debug), zig build native-test (Debug),
-#   and Clojure unit tests (Debug build-fast/segel). Skips ReleaseSafe,
-#   check-allocations, guix build, Quint TLC, and the 27 E2E suites.
-# --fresh / FRESH=1: bypass tool, guix-env, and Malm proof caches.
-# SEGEL_E2E_JOBS=N (default 3; forced to 1 when perf): concurrency for isolated
-#   headless E2E gates in full ./check.sh.
-# ./check.sh build only builds build/segel (gate 2), as test/netem/run.bb does when missing.
-# ./check.sh guix only runs gate 2's Guix recipe build.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -176,16 +20,12 @@ for arg in "$@"; do
 done
 
 echo '== snabb only (snabb-only: no Python, no bb)'
-# snabb-only comes from ~/guix (desktop/bin); elsewhere this step is skipped.
 if command -v snabb-only >/dev/null; then snabb-only; else echo 'SKIPPED: no snabb-only on PATH'; fi
 
-# Never touch the user's live Wayland session or live roder daemon!
 unset WAYLAND_DISPLAY SEGEL_SOCKET HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK
 export RODER_SOCKET="/tmp/segel-test-roder-$$.sock"
-# Nor your ~/.config/segel/init.clj: the gates run on segel's defaults.
 export XDG_CONFIG_HOME="/tmp/segel-check-config-$$"
 
-# deps/{snabb,virke} link sibling checkouts (also from .jj-workspaces/*).
 for dep in snabb virke; do
   if [ ! -e "deps/$dep" ]; then
     for d in "../$dep" "../../../$dep" "$HOME/projects/$dep"; do
@@ -226,9 +66,6 @@ resolve_zig() {
 resolve_zig "$PWD/deps/snabb/zig.scm"
 zig() { "$ZIG_BIN" "$@"; }
 
-# Zig 0.17.1 comes from snabb's zig.scm, since Guix packages Zig only up to 0.16.
-# Cache the guix shell --search-paths output so check.sh does not re-enter
-# Guile + guix-daemon 30+ times across gates.
 GUIX_PKGS=(glslang wayland wayland-protocols wlr-protocols libxkbcommon mesa freetype fontconfig harfbuzz font-google-noto-emoji libjpeg-turbo libdrm dbus libnotify pkg-config pipewire wireplumber)
 SEGEL_ENV_SH=""
 ensure_segel_env() {
@@ -384,9 +221,6 @@ run_malm_checks() {
     fi
   done < <(sed -n 's/^ *\.{ "\(src\/[^"]*\.malm\)", "\(src\/[^"]*\.zig\)" },$/\1 \2/p' build.zig)
 
-  # build.zig's verified_malm_modules: cached per-module Z3 verification
-  # (an :ensures Z3 refutes, or a cast or overflow trap it can reach).
-  # No function may prove less than its module's manifest in specs/malm records.
   echo "== 1b. Malm proofs hold and match specs/malm (cached per-module malm verify)"
   local verified
   verified=$(sed -n '/^pub const verified_malm_modules/,/^};/s/^ *"\(src\/[^"]*\.malm\)",$/\1/p' build.zig)
@@ -410,8 +244,6 @@ run_malm_checks() {
         echo "FAIL: $src: a counterexample, or a proof weaker than $want records"
         exit 1
       fi
-      # --expect-manifest passes a function the manifest lacks and a proof that
-      # came to lean on an assumption: unrecorded, either could rot unseen.
       if ! diff -u "$want" "$got"; then
         rm -f "$got"
         echo "FAIL: $want is stale; if the change above is meant, run $remake"
@@ -422,7 +254,6 @@ run_malm_checks() {
     fi
   done <<< "$verified"
 
-  # Dropping a module from the list would otherwise drop its proofs in silence.
   while IFS= read -r want; do
     src=src/${want#specs/malm/}
     if ! grep -qxF "${src%.edn}.malm" <<< "$verified"; then
@@ -440,8 +271,6 @@ run_malm_quint() {
   malm_cas="$VARV_CACHE/cas/malm"
   mkdir -p "$malm_cas"
   quint_real=$(command -v quint >/dev/null && realpath "$(command -v quint)" || echo "no-quint")
-  # Where a key goes: the router machine's invariants by induction in Z3, and
-  # quint and property runs over the same actions.
   echo "== 1b. Router machine holds (malm quint)"
   local m closure q_key out
   for m in src/input/router.malm; do
@@ -471,8 +300,6 @@ if [ "$SUBCMD" = build ]; then
   exit
 fi
 
-# The package make switch installs, built as Guix builds it (offloaded when the
-# daemon offloads). Unchanged sources hit the store, so a rerun costs seconds.
 guix_recipe_build() {
   if command -v guix >/dev/null; then
     guix build -f guix.scm
@@ -486,8 +313,6 @@ if [ "$SUBCMD" = guix ]; then
   exit
 fi
 
-# A deadline a test picks for itself passes on a quiet machine and fails on a
-# loaded one with no bug present, and the first failure hides every later gate.
 echo "== 0. Tests wait through test/patience.clj, not on deadlines of their own"
 if grep -nE '\(\+ \((System/(currentTimeMillis|nanoTime)|now|now-ms)\)' test/*.clj test/*.bb | grep -v '^test/patience\.clj:'; then
   echo 'FAIL: wait with segel.patience/until, or pump a fixed time with segel.patience/for-ms'
@@ -530,28 +355,21 @@ if [ "$FAST_MODE" = 1 ]; then
   exit 0
 fi
 
-# Screenshots and logs of the gates; kept when one fails.
 OUT=$(mktemp -d /tmp/segel-check-XXXXXX)
 trap '[ $? -ne 0 ] || rm -rf "$OUT"' EXIT
 export HEADLESS_OUT="$OUT/headless" TABMOTION_OUT="$OUT/tabmotion" GLASS_OUT="$OUT/glass"
 
 echo "== 1. Zig unit & invariant tests"
-# The touchpad corpus PBT replays real ChromiumOS touchpad logs (test/corpus)
-# rescaled to the M1 pad; test/touch_corpus.bb builds them into .evtrace files.
 SEGEL_TOUCH_CORPUS=$(mktemp -d /tmp/segel-touch-corpus-XXXXXX)
 export SEGEL_TOUCH_CORPUS
 snabb test/touch_corpus.bb build "$SEGEL_TOUCH_CORPUS"
 zig build test
-# test/sim_mutate.sh (about 10 min, by hand) reverts these landed fixes to prove
-# the DST catches them; a fix that no longer reverts cleanly would prove nothing.
 for m in test/sim_mutants/T*.diff; do
   patch -s -R -p1 --dry-run < "$m" > /dev/null || { echo "$m no longer reverts cleanly: refresh it from the fix"; exit 1; }
 done
 rm -rf "$SEGEL_TOUCH_CORPUS"
 unset SEGEL_TOUCH_CORPUS
 
-# The version gate's table (wl_server.eventSince) against the protocol XML of
-# the packages this environment brings.
 echo "== 1a. Event versions match the protocol XML (src/native/wl_event_since.sh)"
 run_in_env src/native/wl_event_since.sh | diff -u src/native/wl_event_since.zig - ||
   { echo "FAIL: src/native/wl_event_since.zig is stale; src/native/wl_event_since.sh says how to make it"; exit 1; }
@@ -559,10 +377,6 @@ run_in_env src/native/wl_event_since.sh | diff -u src/native/wl_event_since.zig 
 run_malm_checks
 run_malm_quint
 
-# bench/main.zig: the scene's frame path and the key router allocate
-# nothing (counts, not times). With perf, on a P-core, no case regresses
-# against bench/baseline.json (~1 s). A deliberate change: zig build bench --
-# --save-baseline.
 echo "== 1b. Microbenchmarks allocate nothing (zig build check-allocations)"
 zig build check-allocations
 if [ -n "$SEGEL_PERF" ]; then
@@ -570,9 +384,6 @@ if [ -n "$SEGEL_PERF" ]; then
   zig build perf
 fi
 
-# The GLES driver compiles segel's shaders only at its first frame, so a GLSL
-# error in a Malm module would pass every gate above; glslangValidator catches
-# it here, with no GPU.
 echo "== 1d. GLSL ES shaders compile offline (zig build glsl-check)"
 run_in_env zig build glsl-check
 
@@ -581,8 +392,6 @@ run_in_env zig build -p build --release -Dstrip=true
 echo "== 2b. Guix recipe build (guix build -f guix.scm)"
 guix_recipe_build
 
-# Build all Wayland protocol bindings and C test clients ONCE before E2E gates
-# (prevents redundant compilations and eliminates build/ file races during parallel E2E).
 echo "== 2b'. Build E2E protocol bindings & C test clients"
 run_in_env sh -c '
   set -e
@@ -656,8 +465,6 @@ run_in_env sh -c '
       SEGEL_SGTG2_MOCK=build/sgtg2_mock_inbox \
       "$out/segel" --headless-eval "(load-file \"test/sgtg2_damage_e2e.clj\")"
   done
-  # Render smoke with Liquid Glass: the Kawase blur flattens stripes under the pane,
-  # the rim lights its top-left, and the GLES pixels match SoftRaster drawing the same list.
   zig build build-native -p "$1/native" -Dnative_gpu=true
   "$1/native/segel-native" --headless-soft
   "$1/native/segel-native" --headless-egl
@@ -666,21 +473,15 @@ run_in_env sh -c '
 echo "== 4. Quint formal verification (2,000 traces x 40 steps)"
 if command -v quint >/dev/null; then
   quint run --max-samples=2000 --max-steps=40 --invariant=allInvariants specs/quint/segel.qnt | tail -n 6
-  # Idle notification with inhibitors (T399); test/idle_mbt.clj replays its traces (gate 24).
   quint test --main=idle specs/quint/idle.qnt | tail -n 3
   quint run --max-samples=2000 --max-steps=40 --invariant=allInvariants specs/quint/idle.qnt | tail -n 3
-  # xdg-activation focus rules (T399); test/activation_mbt.clj replays its traces (gate 24).
   quint test --main=activation specs/quint/activation.qnt | tail -n 3
   quint run --max-samples=2000 --max-steps=30 --invariant=allInvariants specs/quint/activation.qnt | tail -n 3
-  # SGTG v2 wait-free triple-buffered seqlock protocol (virke/src/sgtg2.zig, src/render/sgtg2_core.zig).
   quint run --max-samples=2000 --max-steps=40 --invariant=allInvariants specs/quint/sgtg2_triple.qnt | tail -n 6
 else
   echo "SKIPPED: quint not on PATH"
 fi
 
-# Independent headless E2E & Clojure gates: each runs in its own isolated
-# XDG_RUNTIME_DIR, XDG_CONFIG_HOME, and XDG_STATE_HOME. Bounded concurrency
-# (SEGEL_E2E_JOBS, default 3; forced to 1 when SEGEL_PERF=1).
 # shellcheck source=test/gates.sh
 . test/gates.sh
 
@@ -726,7 +527,6 @@ run_e2e_parallel() {
 
 run_e2e_parallel "${SEGEL_GATES[@]}"
 
-# Sequential exclusive-resource gates (Chrome flatpak, netem, vkms, foot GPU, syncobj GPU).
 echo "== 2d. Real Chrome scroll + cursor-visibility E2E (evdev injection, Google Chrome flatpak)"
 set +e
 run_in_env env SEGEL_BIN=build/segel snabb test/chrome_scroll_e2e.bb

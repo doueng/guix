@@ -1,25 +1,4 @@
 #!/usr/bin/env snabb
-;; Chrome's menus under segel (T363): the three-dot menu showed nothing. Runs
-;; headless segel with test/chrome_popup_e2e.clj, which drives the real Google
-;; Chrome flatpak, and judges Chrome's own Wayland protocol log (WAYLAND_DEBUG)
-;; and segel's screenshots:
-;;
-;;   every popup Chrome asks for is configured and mapped (it attaches a buffer)
-;;   it lies wholly on the output, flipped or slid as its positioner allows
-;;   it shows: the screenshot at its middle differs from before it opened
-;;   a submenu nests (a popup whose parent is a popup)
-;;   Escape, an outside click and picking an item close it
-;;
-;; and Chrome's bubbles, which it draws as wl_subsurfaces of its window, not
-;; popups: the bookmark star's, site info, the profile menu, the omnibox
-;; dropdown and the download bubble each show (screenshot changed at the
-;; middle of the subsurface) and Escape closes them. The extensions (puzzle)
-;; menu cannot be shown: branded Chrome ignores --load-extension, and a fresh
-;; profile has no extension to show it.
-;;
-;; Usage: bb test/chrome_popup_e2e.bb  (SEGEL_BIN, default build/segel; VKBD,
-;; default build/vkbd_hold). Exits 77 when the com.google.Chrome flatpak is
-;; missing. Chrome runs on its own throwaway profile, never the user's.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]
@@ -44,7 +23,6 @@
   (println (if ok? "  ok  " "  FAIL") what (if (and (not ok?) detail) (pr-str detail) ""))
   (when-not ok? (swap! failures conj what)))
 
-;; --- screenshots --------------------------------------------------------
 (defn read-ppm [path]
   (let [bs (fs/read-all-bytes path)
         [tokens end] (loop [i 0 toks [] cur (StringBuilder.)]
@@ -70,7 +48,6 @@
                             (bit-and 0xff (aget (:px b) (+ (:off b) i)))))))]
     (if (seq px) (/ (double (reduce + px)) (count px)) 0.0)))
 
-;; --- Chrome's protocol log ----------------------------------------------
 (defn parse-wl
   "Popups from a WAYLAND_DEBUG log: {popup-id {:surface :parent :at :configure
   [[line x y w h]] :mapped line :destroyed line :done line}} and the toplevel's
@@ -159,7 +136,6 @@
           [(+ px x) (+ py y) w h])
         [(+ (:x win) x) (+ (:y win) y) w h]))))
 
-;; --- run ----------------------------------------------------------------
 (let [home (str dir "/home")
       _ (fs/create-dirs home)
       r (p/shell {:out :string :err :string :continue true
@@ -205,8 +181,6 @@
                        (gate! (= n (:popups ps)) (str what ": segel's popup-state agrees") ps))))
       check-bubble (fn [s what]
                      (let [line (:wl (step s) 0)
-                           ;; The bubble is the largest subsurface made since
-                           ;; the step before and still up (a tooltip is smaller).
                            prev (:wl (last (take-while #(not= s (:step %)) steps)) 0)
                            made (filter (fn [[_ b]] (< prev (:at b) line)) (:subs sw))
                            up (filter (fn [[_ b]] (not (some-> (:destroyed b) (< line)))) made)

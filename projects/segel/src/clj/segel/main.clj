@@ -40,7 +40,6 @@
         dir (str xdg "/segel")
         db (str dir "/segel.db")
         old (str xdg "/vela")]
-    ;; vela's state folder moves to segel's, leaving a vela link.
     (when (and (not (fs/exists? dir)) (fs/directory? old) (not (fs/sym-link? old)))
       (try (fs/move old dir)
            (fs/create-sym-link old "segel")
@@ -53,12 +52,8 @@
              (catch Exception _ nil))))
     db))
 
-;; ---------------------------- scene & UI commit ----------------------------
-
 (defonce ^:private last-sync (atom {}))
 
-;; When the drop-down began to slide up (us, on the clock that draws the
-;; slide), until release-dropdown! takes it out of the layout.
 (defonce ^:private dropdown-leaving-at (atom nil))
 
 (defonce chrome-tabs (atom {:tabs [] :window-id nil}))
@@ -108,7 +103,6 @@
   layout (each commit redraws the screen and its blur), and windows that do
   not show are sized ahead for their workspace or tab."
   []
-  ;; The drop-down shows only while it has the focus (state/settle-dropdown).
   (let [st (swap! wm state/settle-dropdown)]
     (cond
       (not (get-in st [:dropdown :leaving])) (reset! dropdown-leaving-at nil)
@@ -116,8 +110,6 @@
   (let [st @wm
         solved (state/solve-active st)
         ui-s @ui-state
-        ;; The Kaj tab bar reads the labels of the reconcile that set its
-        ;; tabs, so its members, active tab and numbers change together.
         labels (apply merge (vals (:ws-tab-labels st)))
         tree (ui/build-ui-tree
               (assoc ui-s
@@ -145,15 +137,10 @@
   (reset! last-sync {})
   (sync-scene!))
 
-;; ---------------------------- public scripting API ----------------------------
-
 (defn windows [] (vec (vals (:windows @wm))))
 (defn active-workspace [] (:active-ws @wm))
 (defn focused [] (:focused @wm))
 (defn perf [] (core/perf))
-
-;; A co-pilot (Spejare): marks on the screen, whether the screen changed, and
-;; a seat for its input that the person's own input takes back.
 
 (defn set-annotations!
   "Replaces the marks drawn over every window, at most 64. An op is
@@ -412,17 +399,8 @@
    (sync-scene!)
    :ok))
 
-;; ---------------------------- notification history ----------------------------
-;; Toasts expire; the history keeps the last ones shown, newest first, in
-;; notifications.edn beside segel.db, so a restart keeps them. Tern's SPC n
-;; reads it over segel ctl. Items: {:id :summary :body :urgency :at :session}:
-;; :id is the D-Bus id, which starts again at each segel start, so :session
-;; (that start's time) tells a replacement from an old item with the same id.
-
 (def history-limit 100)
 
-;; A delay: segel's namespaces are compiled into its image, so a plain value
-;; would be the build's time, the same at every start.
 (defonce ^:private session (delay (System/currentTimeMillis)))
 
 (defn remember
@@ -469,9 +447,6 @@
   (sync-scene!)
   :ok)
 
-;; Local notification IDs stay in 5000..9999 so (+ 20000 nid) stays inside
-;; the 20000..29999 notification click-id band and never collides with D-Bus IDs
-;; (1..4999) or launcher/winhint/HUD click-id ranges (>= 30000).
 (defonce ^:private local-notif-id (atom 4999))
 
 (defn- next-local-notif-id []
@@ -502,8 +477,6 @@
          :osd-until (+ (System/currentTimeMillis) 1400))
   (sync-scene!))
 
-;; ---------------------------- overlays (Palette / Hints) ----------------------------
-
 (defn- finish-ipc-reply! [val]
   (let [[old _] (swap-vals! ui-state assoc :ipc-reply nil)]
     (when-let [client-idx (:ipc-reply old)]
@@ -518,8 +491,6 @@
 
 (defn default-palette-entries []
   (concat
-   ;; Windows that asked for attention (activation without the person's
-   ;; input) come first, marked, so they are one key away.
    (for [w (sort-by (comp not :urgent) (vals (:windows @wm)))]
      {:label (str (when (:urgent w) "● ") (:class w) " — " (:title w))
       :keys (str "ws " (:ws w) (when (:urgent w) " · wants attention"))
@@ -572,13 +543,7 @@
         true)
     false))
 
-;; ---------------------------- HUD ----------------------------
-;; A glanceable panel whose rows a feed process pushes (T462). segel only
-;; draws it and runs the feed while it shows: hidden, nothing runs.
-
 (defonce ^:private hud-session
-  ;; :gen counts the openings, so a feed from an earlier one stops; :data is
-  ;; the last data shown, kept across closes so the next open draws at once.
   (atom {:gen 0 :open? false :opts nil :data nil}))
 
 (defn- merge-hud-data
@@ -752,19 +717,15 @@
 
 (defn- handle-ui-click! [click-id button]
   (cond
-    ;; Chrome tab rail: 70000 + tab index
     (and (>= click-id 70000) (< click-id 80000))
     (when-let [tab (get (:tabs @chrome-tabs) (- click-id 70000))]
-      (if (= button 274) ; BTN_MIDDLE closes tab
+      (if (= button 274)
         (chrome-rail-cmd! "tab" "close" (str (:id tab)))
         (chrome-rail-cmd! "tab" "activate" (str (:id tab)))))
-    ;; Tab bar click: 10000 + win_id
     (and (>= click-id 10000) (< click-id 20000))
     (focus-tab-pane! (- click-id 10000))
-    ;; Notification dismiss: 20000 + notif_id
     (and (>= click-id 20000) (< click-id 30000))
     (dismiss-notification! (- click-id 20000))
-    ;; Launcher row click: 30000 + index
     (and (>= click-id 30000) (< click-id 40000))
     (let [{:keys [matches on-pick]} (:launcher @ui-state)
           choice (get matches (- click-id 30000))]
@@ -773,18 +734,15 @@
             (close-overlays!))
         (do (close-overlays!)
             (when-let [f (:on-select choice)] (f)))))
-    ;; Win-hint click by window id: 40000 + win_id
     (and (>= click-id 40000) (< click-id 50000))
     (do (close-overlays!)
         (focus! (- click-id 40000)))
-    ;; HUD key chip: 60000 + index, as if its key were pressed
     (>= click-id 60000)
     (let [[k] (get (:keys (:hud @ui-state)) (- click-id 60000))
           k (some-> k str str/lower-case)
           {:keys [on-key]} (:opts @hud-session)]
       (cond (#{"esc" "escape"} k) (close-hud!)
             (and k on-key) (on-key k)))
-    ;; Token/index hint click: 50000 + filtered index
     (>= click-id 50000)
     (let [{:keys [targets typed on-pick]} (:winhints @ui-state)
           vis (vec (filter (fn [{:keys [label x]}] (and x (str/starts-with? label typed))) targets))
@@ -794,8 +752,6 @@
             (close-overlays!))
         (do (close-overlays!)
             (when-let [id (:id target)] (focus! id)))))))
-
-;; ---------------------------- config loading & hot reload ----------------------------
 
 (defn reload-config!
   "Load defaults + optional ~/.config/segel/init.clj inside an error boundary.
@@ -832,11 +788,6 @@
         (sync-scene!)
         :error))))
 
-;; ---------------------------- live reload & restart ----------------------------
-;; segel reload loads segel's own namespaces into this runtime (Clojure
-;; changes, live); segel restart ends segel so segel-session starts the
-;; newest one (Zig changes; the login stays). docs/upgrade.html.
-
 (defn reload-ns!
   "Loads SRC, the source of segel namespace NS, over the running one; defonce
   state stays. :ok, or {:error msg}."
@@ -847,8 +798,6 @@
     (catch Exception e
       {:error (str ns-name ": " (or (ex-message e) (str e)))})))
 
-;; Which build this segel runs: {:core id :clj id}, set at start from the
-;; binary (segel --build-info) and :clj again by each segel reload.
 (defonce build (atom {}))
 
 (defn build-info [] @build)
@@ -883,13 +832,6 @@
 
 (defonce restart-requested (atom false))
 
-;; ---------------------------- restore after a restart ----------------------------
-;; segel keeps restore.edn beside segel.db: where every window is (state/snapshot),
-;; written when that changes, so a crash leaves it too. A segel that
-;; segel-session started again (SEGEL_RESTARTED) reads it: windows whose
-;; programs come back (Kaj panes via mux-terminal, Chrome via relaunch-on-restart!)
-;; go back to their workspaces, as long as they map within restore-ms.
-
 (def restore-ms 120000)
 
 (defn- restore-path []
@@ -900,8 +842,6 @@
 (defn save-snapshot!
   "Writes restore.edn and emits a virke.facts Desktop Time Machine keyframe when windows moved."
   []
-  ;; Windows still expected back stay in it, so a restart or crash before
-  ;; they return keeps them.
   (let [s (update (state/snapshot @wm) :windows into (:restore @wm))]
     (when (not= s @saved-snapshot)
       (reset! saved-snapshot s)
@@ -909,8 +849,6 @@
       (try (spit (restore-path) (pr-str s))
            (catch Exception _ nil)))))
 
-;; Window class -> argv that brings that program's windows back after a
-;; restart, for programs nothing else restarts. init.clj sets it.
 (defonce relaunch (atom {}))
 
 (defn relaunch-on-restart!
@@ -998,17 +936,13 @@
         (when (and @last-config-mtime (not= mt @last-config-mtime))
           (reload-config!))))))
 
-;; ---------------------------- event dispatch ----------------------------
-
 (defn- eval-ipc-expr [expr-str]
   (try
     (let [form (read-string expr-str)]
       (cond
-        ;; Fast shorthand for hyprctl compat shim: [:hyprctl "clients"]
         (and (vector? form) (= :hyprctl (first form)))
         (compat/hyprctl-json @wm (core/output-size) (second form))
 
-        ;; Desktop Time Machine IPC shorthands
         (= form [:state])
         (pr-str (sfacts/checkpoint-of @wm))
 
@@ -1094,9 +1028,6 @@
       (:output-change :lid-toggle)
       (let [[w h] (core/output-size)
             reserved (vec (core/layer-reserved))]
-        ;; The layout follows the primary output: the panel, or the monitor
-        ;; when the lid is closed, less what layer surfaces' exclusive zones
-        ;; (a bar) keep.
         (when (not= [w h] (:output @wm))
           (swap! wm assoc :output [w h]))
         (when (not= reserved (get-in @wm [:opts :reserved] [0 0 0 0]))
@@ -1108,7 +1039,6 @@
         (swap! wm state/map-window (cond-> {:id id :class text :title extra :at (System/currentTimeMillis)}
                                      (and (pos? a) (pos? b)) (assoc :dialog true :w a :h b)))
         (sync-scene!)
-        ;; A stashed window maps for the world when unstash! shows it.
         (when-let [{:keys [tag]} (get-in @wm [:windows id])]
           (core/ipc-broadcast! (str (pr-str {:event :window-map :id id :class text :title extra :tag tag}) "\n")))
         (broadcast-focus-if-changed! prev))
@@ -1126,8 +1056,6 @@
 
       :window-title
       (do (swap! wm state/update-title id text)
-          ;; When reconcile-kaj! owns this window's tab label, skip redundant
-          ;; UI rebuilds caused by async OSC-2 title updates.
           (when-not (some #(contains? % id) (vals (:ws-tab-labels @wm)))
             (sync-scene!)))
 
@@ -1140,10 +1068,6 @@
           (core/ipc-broadcast! (str (pr-str {:event :window-tag :id id :tag text}) "\n")))
 
       :window-urgent
-      ;; Activation the person caused (a link clicked in a terminal brings
-      ;; Chrome forward) focuses the window, on its workspace; any other
-      ;; request only marks it urgent, so nothing steals focus (the focused
-      ;; window has nothing to be urgent about).
       (cond (= 1 a) (focus! id)
             (= id (:focused @wm)) nil
             :else (do (swap! wm state/mark-urgent id true)
@@ -1228,12 +1152,10 @@
   (let [[vw vh _] (core/output-size)]
     (reset! wm (state/initial-state [vw vh])))
   (clip/init! (state-db-path))
-  ;; Load existing Dusk wallpaper if present on this machine.
   (let [wp (str (System/getenv "HOME") "/.config/dusk/wallpaper.jpg")]
     (when (fs/exists? wp)
       (core/load-wallpaper! wp)))
   (reload-config!)
-  ;; segel-session started this segel again: say why.
   (when (System/getenv "SEGEL_RESTARTED") (restore-session!))
   (case (System/getenv "SEGEL_RESTARTED")
     "upgrade" (notify! "segel restarted" "A new segel build took over; you are still logged in." :timeout-ms 5000)
@@ -1256,7 +1178,6 @@
       (let [events (core/step! 16)]
         (doseq [ev events]
           (handle-event! ev))
-        ;; Expire OSD popup & timed notifications cleanly
         (let [now (System/currentTimeMillis)
               {:keys [osd osd-until notifications]} @ui-state
               osd-expired? (and osd (>= now osd-until))
@@ -1271,7 +1192,6 @@
                        notif-expired? (update :notifications
                                               #(vec (remove (fn [n] (and (:expires-at n) (>= now (:expires-at n)))) %))))))
             (sync-scene!)))
-        ;; Poll config hot-reload every ~0.5 s (30 ticks)
         (when (zero? (mod tick 30))
           (maybe-hot-reload!)
           (save-snapshot!)

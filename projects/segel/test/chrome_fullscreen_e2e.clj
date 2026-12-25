@@ -1,14 +1,3 @@
-;; Chrome's fullscreen notice under headless segel (T396).
-;;
-;; Runs inside `segel --headless-eval`; test/chrome_fullscreen_e2e.bb drives it
-;; and judges the result. Starts the Google Chrome flatpak on segel's socket
-;; with its own throwaway profile and WAYLAND_DEBUG=1, clicks a page that calls
-;; the Fullscreen API on the click, as YouTube's fullscreen button does, then
-;; screenshots the screen every second for ten seconds. Chrome shows its
-;; 'To exit full screen, press Esc' bubble at the top of the screen and should
-;; fade it out after a few seconds. Writes CHROME_OUT/facts.edn.
-;;
-;; Chrome is killed by the pids that carry this run's profile dir, never by name.
 (load-file "test/patience.clj")
 (load-file "test/scratch.clj")
 
@@ -35,7 +24,6 @@
 (def profile (str (System/getenv "CHROME_PROFILE_ROOT") "/segel-fullscreen-e2e-" (System/currentTimeMillis)))
 (fs/create-dirs (str profile "/Default"))
 
-;; A dark page: a click anywhere fullscreens it, as YouTube's button does.
 (def page
   (str "data:text/html,<body style='margin:0;background:%23202020;height:100vh' "
        "onclick='document.documentElement.requestFullscreen()'></body>"))
@@ -71,7 +59,6 @@
 
 (when win
   (let [{:keys [x y w h]} win]
-    ;; Click the page, low in the middle, as on a video's fullscreen button.
     (move! (+ x (quot w 2)) (+ y h -100))
     (click! 272)
     (swap! facts assoc :clicked (System/currentTimeMillis))

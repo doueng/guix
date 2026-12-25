@@ -30,16 +30,12 @@
         wp-path (System/getenv "SEGEL_TEST_WALLPAPER")
         env {"WAYLAND_DISPLAY" wl-sock "SEGEL_SOCKET" ipc-sock}]
 
-    ;; 1. Wallpaper CPU copy freed on first GLES upload (or 0 when not loaded).
     (when (and wp-path (fs/exists? wp-path))
       (assert! (core/load-wallpaper! wp-path) "load-wallpaper! failed")
       (core/render-now!)
       (let [p (core/perf)]
-        ;; In Pixman headless mode renderGles does not run, so wp_rgb stays queued;
-        ;; in GLES mode uploadWallpaperIfNeeded frees wp_rgb right after glTexImage2D.
         (println "INFO wallpaper perf:" (pr-str (select-keys p [:wp-cpu-bytes :frames])))))
 
-    ;; 2. Enable :smart-gaps and spawn 1 client: must get full [0 0 1600 1000] radius 0.
     (swap! vm/wm assoc-in [:opts :smart-gaps] true)
     (let [c1 (p/process [client-bin "dev.engstrand.KajPane" "solo" "89b4fa"] {:extra-env env})]
       (try
@@ -52,10 +48,6 @@
           (assert! (= [0 0 1600 1000 0] [(:x w1) (:y w1) (:w w1) (:h w1) (:radius w1)])
                    (str "smart-gaps solo window expected [0 0 1600 1000 0], got " w1)))
 
-        ;; 3. Frames while the pointer moves (segel draws only when something
-        ;;    changes, so a still screen draws nothing; the solo window scans
-        ;;    out, so these are not composed partial frames, which
-        ;;    test/glass_e2e.clj covers).
         (let [p0 (core/perf)]
           (dotimes [i 8]
             (core/inject-pointer! (+ 200.0 (* 40 i)) 300.0)
@@ -68,7 +60,6 @@
             (assert! (pos? d-total) "expected rendered frames")
             (println "INFO damage counters:" (pr-str (select-keys p1 [:partial-damage :full-damage :direct-scanout :overlay-frames :dmabuf-feedback])))))
 
-        ;; 4. Spawn a second client: smart-gaps must restore normal gaps & radius.
         (let [c2 (p/process [client-bin "google-chrome" "second" "f38ba8"] {:extra-env env})]
           (try
             (assert! (pump-until! #(= 2 (count (vm/windows)))) "c2 did not map")
@@ -78,7 +69,6 @@
               (assert! (= 9 (:x (first solved))) (str "split should restore gaps-out 9, got " (first solved)))
               (assert! (= 11 (:radius (first solved))) (str "split should restore radius 11, got " (first solved))))
 
-            ;; 5. Switch to workspace 2 (suspends ws 1 windows) and back to ws 1 (resumes).
             (vm/switch-workspace! 2)
             (dotimes [_ 5]
               (doseq [ev (core/step! 10)] (vm/handle-event! ev))

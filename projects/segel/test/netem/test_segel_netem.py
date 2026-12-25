@@ -31,7 +31,6 @@ OUT = os.environ.get('SEGEL_NETEM_OUT', '/tmp/segel-netem-out')
 BACKEND = os.environ.get('SEGEL_NETEM_BACKEND', 'shaper')
 CASES = int(os.environ.get('SEGEL_NETEM_CASES', '30'))
 os.makedirs(OUT, exist_ok=True)
-# Every case boots a segel, so generation is slow by Hegel's measure.
 SLOW = [hegel.HealthCheck.too_slow]
 
 _pct_loss = gs.one_of(gs.just(0.0), gs.floats(0.1, 30.0, allow_nan=False, allow_infinity=False))
@@ -92,7 +91,6 @@ ipc_actions = gs.one_of(
     gs.tuples(gs.just('subscriber_overflow'), gs.integers(1, 30000), gs.one_of(gs.just(0), gs.integers(50, 500))),
 )
 
-
 def _record_profile_events(tc, profile):
     tc.event('profile:impaired' if (profile.delay_ms or profile.loss_pct or profile.rate_kbit or profile.fragment) else 'profile:clean')
     if profile.fragment:
@@ -101,7 +99,6 @@ def _record_profile_events(tc, profile):
         tc.event('profile:loss')
     if profile.rate_kbit > 0:
         tc.event('profile:rate_limited')
-
 
 def play(tc, name, actions_gen, max_actions):
     profile = tc.draw(profiles, name='profile')
@@ -125,8 +122,6 @@ def play(tc, name, actions_gen, max_actions):
 
     case()
 
-
-# Small, quick actions: the smoke property.
 smoke_actions = gs.one_of(
     gs.tuples(gs.just('connect'), gs.booleans(), gs.integers(0, 4)),
     gs.tuples(gs.just('resize_storm'), ci, gs.lists(size, min_size=1, max_size=10)),
@@ -140,23 +135,17 @@ smoke_actions = gs.one_of(
     network_actions,
 )
 
-
 @hegel.test(test_cases=CASES, suppress_health_check=SLOW)
 def test_smoke(tc):
     play(tc, 'smoke', smoke_actions, 6)
-
 
 @hegel.test(test_cases=CASES, suppress_health_check=SLOW)
 def test_wayland_clients_under_netem(tc):
     play(tc, 'wayland', gs.one_of(wayland_actions, network_actions), 14)
 
-
 @hegel.test(test_cases=CASES, suppress_health_check=SLOW)
 def test_ipc_under_netem(tc):
     play(tc, 'ipc', gs.one_of(ipc_actions, network_actions), 14)
-
-
-# -- focused IPC properties: one knob each, so Hegel shrinks to a threshold ----
 
 @hegel.test(test_cases=CASES, suppress_health_check=SLOW)
 def test_ipc_replies_arrive_whole(tc):
@@ -186,7 +175,6 @@ def test_ipc_replies_arrive_whole(tc):
 
     case()
 
-
 @hegel.test(test_cases=CASES, suppress_health_check=SLOW)
 def test_ipc_serves_with_idle_peers(tc):
     """k connections that never send (a stalled hub, remote panes behind a
@@ -208,7 +196,6 @@ def test_ipc_serves_with_idle_peers(tc):
             w.close()
 
     case()
-
 
 @hegel.test(test_cases=CASES, suppress_health_check=SLOW)
 def test_ipc_burst_is_served(tc):
@@ -257,7 +244,6 @@ def test_ipc_burst_is_served(tc):
 
     case()
 
-
 @hegel.test(test_cases=max(1, CASES // 2), suppress_health_check=SLOW)
 def test_mass_disconnect_converges(tc):
     """n clients with m windows each vanish together, as when a relay such
@@ -290,7 +276,6 @@ def test_mass_disconnect_converges(tc):
 
     case()
 
-
 @hegel.test(test_cases=max(1, CASES // 3), suppress_health_check=SLOW)
 def test_no_growth_over_laps(tc):
     """The same actions six times over: RSS and fds must level off."""
@@ -314,11 +299,7 @@ def test_no_growth_over_laps(tc):
 
     case()
 
-
-# -- regressions: every past finding (repros/), replayed ----------------
-
 REPROS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'repros')
-
 
 @pytest.mark.parametrize('case', sorted(os.listdir(REPROS)))
 def test_repro(case):
@@ -334,7 +315,6 @@ def test_repro(case):
             w.close()
 
     case()
-
 
 @hegel.test(test_cases=CASES, suppress_health_check=SLOW)
 def test_everything_under_netem(tc):

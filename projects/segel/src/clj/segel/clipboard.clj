@@ -35,7 +35,6 @@
       (core/db-exec! "DELETE FROM clipboard WHERE content = ?" [text])
       (core/db-exec! "INSERT INTO clipboard (ts, content) VALUES (?, ?)" [now text])
       (core/db-exec! "INSERT INTO clipboard_fts(clipboard_fts) VALUES('rebuild')")
-      ;; Cap history at 500 entries.
       (core/db-exec! "DELETE FROM clipboard WHERE id NOT IN (SELECT id FROM clipboard ORDER BY id DESC LIMIT 500)"))))
 
 (defn search

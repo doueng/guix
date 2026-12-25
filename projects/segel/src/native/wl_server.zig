@@ -1,11 +1,3 @@
-//! Native Zig + Malm Wayland Server Core (zero libwayland-server, zero wlroots,
-//! zero pixman, zero libffi).
-//!
-//! Speaks the Wayland binary wire protocol + `SCM_RIGHTS` ancillary file
-//! descriptor passing directly over Unix domain sockets, using Z3-verified
-//! framing bounds from `wl_wire.malm`, generational fixed-slot object tables
-//! (eliminating C `wl_list` UAF bugs), `render/clip.malm` for surface damage
-//! regions, and `input/evdev.zig` for XKB keymap memfd delivery.
 const std = @import("std");
 const linux = std.os.linux;
 const sgtg2 = @import("sgtg2");
@@ -21,7 +13,6 @@ const event_since = @import("wl_event_since.zig");
 pub const MAX_CLIENTS = 32;
 pub const MAX_OBJECTS = 256;
 pub const MAX_SURFACES = 128;
-/// Surface index of a role object whose wl_surface (or parent) is gone.
 const INERT_SURFACE: u16 = std.math.maxInt(u16);
 pub const MAX_TOPLEVELS = 64;
 pub const MAX_POPUPS = 32;
@@ -31,10 +22,7 @@ pub const MAX_LAYER_SURFACES = 32;
 pub const MAX_BUFFERS = 128;
 pub const MAX_POOLS = 64;
 pub const MAX_DATA_SOURCES = 16;
-/// Live selection offers. A device holds at most one per selection (a new
-/// one retires the last), so this bounds devices x selections, not history.
 pub const MAX_DATA_OFFERS = 128;
-/// slot_idx of an offer object whose table slot was retired: its requests are inert.
 const inert_slot: u16 = std.math.maxInt(u16);
 pub const MAX_DMABUF_PARAMS = 32;
 pub const MAX_SCREENCOPY_FRAMES = 16;
@@ -87,24 +75,18 @@ pub const ObjKind = enum(u8) {
     dmabuf_feedback,
     screencopy_manager,
     screencopy_frame,
-    // xdg-toplevel-tag-v1
     toplevel_tag_manager,
-    // linux-drm-syncobj-v1
     syncobj_manager,
     syncobj_timeline,
     syncobj_surface,
-    // presentation-time
     presentation,
     presentation_feedback,
-    // pointer-gestures-unstable-v1
     pointer_gestures,
     gesture_swipe,
     gesture_pinch,
     gesture_hold,
-    // cursor-shape-v1
     cursor_shape_manager,
     cursor_shape_device,
-    // wlr-data-control-unstable-v1, ext-data-control-v1, primary-selection-unstable-v1
     data_control_manager,
     data_control_device,
     data_control_source,
@@ -117,49 +99,37 @@ pub const ObjKind = enum(u8) {
     primary_selection_device,
     primary_selection_source,
     primary_selection_offer,
-    // virtual-keyboard-unstable-v1, wlr-virtual-pointer-unstable-v1
     virtual_keyboard_manager,
     virtual_keyboard,
     virtual_pointer_manager,
     virtual_pointer,
-    // ext-session-lock-v1
     session_lock_manager,
     session_lock,
     session_lock_surface,
-    // ext-idle-notify-v1, idle-inhibit-unstable-v1
     idle_notifier,
     idle_notification,
     idle_inhibit_manager,
     idle_inhibitor,
-    // wlr-output-power-management-unstable-v1
     output_power_manager,
     output_power,
-    // xdg-activation-v1
     activation,
     activation_token,
-    // relative-pointer-unstable-v1, pointer-constraints-unstable-v1
     relative_pointer_manager,
     relative_pointer,
     pointer_constraints,
     locked_pointer,
     confined_pointer,
-    // keyboard-shortcuts-inhibit-unstable-v1, xdg-system-bell-v1
     shortcuts_inhibit_manager,
     shortcuts_inhibitor,
     system_bell,
-    // wlr-foreign-toplevel-management-unstable-v1, ext-foreign-toplevel-list-v1
     ftl_manager,
     ftl_handle,
     ext_ftl_list,
     ext_ftl_handle,
-    // xdg-output-unstable-v1
     xdg_output_manager,
     xdg_output,
 };
 
-/// The version an event first appears in, from the protocol XML. An opcode
-/// the XML lacks exists at no version. Client.queueTx drops an event newer
-/// than the object's bound version.
 pub fn eventSince(kind: ObjKind, opcode: u16) u32 {
     const events: []const u8 = switch (kind) {
         .none => return 1,
@@ -257,21 +227,16 @@ pub fn eventSince(kind: ObjKind, opcode: u16) u32 {
     return if (opcode < events.len) events[opcode] else std.math.maxInt(u32);
 }
 
-/// XRGB8888, ARGB8888 and NV12, each with the linear modifier only.
 const dmabuf_formats = [_]u32{ 0x34325258, 0x34325241, 0x3231564E };
 
 pub const FormatModifier = struct { format: u32, modifier: u64 };
 
-/// What the display can show without segel drawing it, for the surface that
-/// covers the output (setScanoutSurface).
 pub const ScanoutFormats = struct {
     entries: [32]FormatModifier = undefined,
     len: usize = 0,
-    /// The display's device (dev_t).
     device: u64 = 0,
 };
 
-/// The id of the dma-buf a display plane reads, asked before its release.
 pub const ScanoutHook = struct {
     ctx: *anyopaque = undefined,
     func: ?*const fn (ctx: *anyopaque, serial: u64) bool = null,
@@ -282,13 +247,9 @@ pub const ScanoutHook = struct {
     }
 };
 
-/// A buffer its surface no longer shows but a display plane still reads:
-/// its client hears of the release once the plane has moved on.
 const Retired = struct {
-    /// 0: the entry is free.
     serial: u64 = 0,
     client_idx: u16 = 0,
-    /// Its wl_buffer, 0 when only `point` is owed.
     buffer: u32 = 0,
     point: ?SyncPoint = null,
 };
@@ -312,9 +273,6 @@ pub const ShmPool = struct {
     /// stays mapped for them (as the protocol says) until the last one goes.
     orphaned: bool = false,
 
-    /// The pool's bytes, mapped read-only on first use and again after a
-    /// resize. Null when the fd is shorter than the size the client claimed
-    /// (reading past its end would SIGBUS).
     pub fn view(self: *ShmPool) ?[]const u8 {
         if (self.fd < 0 or self.size == 0) return null;
         if (self.mapped) |m| {
@@ -377,7 +335,6 @@ pub const Buffer = struct {
     format: u32 = 0,
     dmabuf_planes: [4]DmabufPlane = @splat(.{}),
     dmabuf_plane_count: u8 = 0,
-    /// Names this dma-buf and no other, before or after it; 0 for shm.
     serial: u64 = 0,
 
     pub fn deinit(self: *Buffer) void {
@@ -390,18 +347,12 @@ pub const Buffer = struct {
     }
 };
 
-/// What a committed surface shows, for the renderer's texture cache.
 pub const CommittedBuffer = union(enum) {
-    /// The surface has no buffer now (attach(null) or destroyed): drop its texture.
     none,
-    /// wl_shm pixels, valid only during the hook (the buffer is released right after).
     shm: struct { pixels: []const u8, format: u32, width: i32, height: i32, stride: i32 },
-    /// A zwp_linux_dmabuf_v1 buffer; the fds stay owned by the server.
     dmabuf: *const Buffer,
 };
 
-/// Called on every wl_surface.commit that changes what the surface shows
-/// (and with `.none` when it is destroyed), before the buffer is released.
 pub const CommitHook = struct {
     ctx: ?*anyopaque = null,
     func: ?*const fn (ctx: ?*anyopaque, surface_idx: u16, buf: CommittedBuffer) void = null,
@@ -411,8 +362,6 @@ pub const CommitHook = struct {
     }
 };
 
-/// Client `ci` (null: nobody) loses the keyboard to the lock screen or the
-/// SAO: whoever forwards keys releases what it still holds down there.
 pub const ReleaseHook = struct {
     ctx: *anyopaque = undefined,
     func: ?*const fn (ctx: *anyopaque, ci: ?usize) void = null,
@@ -422,9 +371,6 @@ pub const ReleaseHook = struct {
     }
 };
 
-/// Where popups may go: the output's box (logical) in the coordinates of
-/// toplevel surface `root_surface_idx` (its buffer's top-left is 0,0), or
-/// null when the compositor does not know (no constraint then).
 pub const PopupBoundsHook = struct {
     ctx: ?*anyopaque = null,
     func: ?*const fn (ctx: ?*anyopaque, root_surface_idx: u16) ?PopupBox = null,
@@ -435,10 +381,8 @@ pub const PopupBoundsHook = struct {
     }
 };
 
-/// A popup's box, logical, relative to its parent's window geometry.
 pub const PopupBox = struct { x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0 };
 
-// xdg_positioner.anchor and .gravity share these values.
 fn edgeLeft(e: u32) bool {
     return e == 3 or e == 5 or e == 6;
 }
@@ -474,7 +418,6 @@ fn flipEdgeY(e: u32) u32 {
     };
 }
 
-/// The popup box positioner `ps` asks for before any constraint.
 fn positionerBox(ps: XdgPositioner) PopupBox {
     const w = @max(ps.width, 1);
     const h = @max(ps.height, 1);
@@ -485,10 +428,6 @@ fn positionerBox(ps: XdgPositioner) PopupBox {
     return .{ .x = x + ps.offset_x, .y = y + ps.offset_y, .w = w, .h = h };
 }
 
-/// xdg_positioner placement (as wlroots' unconstrain): the box `ps` asks
-/// for, then per axis, while it leaves `bounds`, its constraint
-/// adjustments in order: flip (when the flipped box fits), slide, resize.
-/// A flip inverts anchor and gravity only; the offset stays (xdg-shell).
 pub fn placePopup(ps: XdgPositioner, bounds: ?PopupBox) PopupBox {
     var b = positionerBox(ps);
     const o = bounds orelse return b;
@@ -544,55 +483,35 @@ pub fn placePopup(ps: XdgPositioner, bounds: ?PopupBox) PopupBox {
     return b;
 }
 
-/// A surface drawn with a toplevel: a subsurface or popup (and theirs),
-/// at (x, y) logical from the toplevel surface's top-left, w x h logical.
 pub const TreeSurface = struct {
     surface_idx: u16,
     x: i32,
     y: i32,
     w: i32,
     h: i32,
-    /// A popup or inside one: drawn above every window.
     popup: bool,
-    /// Its popup's index (popups only).
     popup_idx: u16 = 0,
-    /// Drawn under the toplevel's own surface (not popups).
     below: bool = false,
-    /// The part of its buffer it shows (surfaceView's texture coordinates).
     uv: [4]f32 = .{ 0, 0, 1, 1 },
 };
 
 pub const SurfaceState = struct {
     buffer_obj_id: u32 = 0,
-    /// Only when true may `buffer_obj_id` be released: a commit with no attach
-    /// keeps the last id, which the client may since have destroyed and given
-    /// to another buffer.
     attached: bool = false,
     frame_cb_id: u32 = 0,
     damage: clip.Box = .{},
     has_damage: bool = false,
-    viewport_src: [4]i32 = .{ -256, -256, -256, -256 }, // 24.8 fixed (-1.0 = unset)
+    viewport_src: [4]i32 = .{ -256, -256, -256, -256 },
     viewport_dst_w: i32 = -1,
     viewport_dst_h: i32 = -1,
     window_geom: clip.Box = .{},
     has_window_geom: bool = false,
     buffer_scale: i32 = 1,
-    /// xdg_toplevel.set_min_size and set_max_size, logical (0: no limit).
     min_size: [2]i32 = .{ 0, 0 },
     max_size: [2]i32 = .{ 0, 0 },
-    /// The configure serial its toplevel had acked when the client sent this
-    /// commit: the commit draws that configure. An explicit-sync commit
-    /// applies later, after acks the client sent since.
     acked_serial: u32 = 0,
 };
 
-/// The part of a surface that is its window, logical px within the surface
-/// (its xdg window geometry; GTK and Chrome draw a shadow around it), the
-/// surface's whole logical size SW x SH, and the part of the buffer the
-/// surface shows (its wp_viewport source as fractions of the buffer: U0, V0,
-/// DU, DV). The renderer shows only the window part in the window's slot and
-/// pointer input maps the slot back onto it, so a click lands on the pixel
-/// drawn under the pointer.
 pub const WindowView = struct {
     x: f32,
     y: f32,
@@ -605,7 +524,6 @@ pub const WindowView = struct {
     du: f32 = 1,
     dv: f32 = 1,
 
-    /// Texture coordinates of the view within the surface's buffer.
     pub fn uv(self: WindowView) [4]f32 {
         return .{
             self.u0 + self.x / self.sw * self.du,
@@ -615,15 +533,12 @@ pub const WindowView = struct {
         };
     }
 
-    /// Surface-local point for (DX, DY) logical from the top-left of a slot
-    /// SLOT_W x SLOT_H that shows this view.
     pub fn toSurface(self: WindowView, dx: f32, dy: f32, slot_w: f32, slot_h: f32) [2]f32 {
         const kx = if (slot_w > 0) self.w / slot_w else 1;
         const ky = if (slot_h > 0) self.h / slot_h else 1;
         return .{ self.x + dx * kx, self.y + dy * ky };
     }
 
-    /// toSurface's inverse: the offset from the slot's top-left of surface point (SX, SY).
     pub fn fromSurface(self: WindowView, sx: f32, sy: f32, slot_w: f32, slot_h: f32) [2]f32 {
         const kx = if (self.w > 0 and slot_w > 0) slot_w / self.w else 1;
         const ky = if (self.h > 0 and slot_h > 0) slot_h / self.h else 1;
@@ -631,17 +546,9 @@ pub const WindowView = struct {
     }
 };
 
-/// What a surface whose current state is ST shows of its BUF_W x BUF_H
-/// buffer, as a view of the whole surface: its logical size and its
-/// wp_viewport source box as texture coordinates. Null before it has a
-/// buffer. Every draw of a surface goes through this: Chrome shows a box of
-/// a larger buffer while it resizes (it keeps the old one), and its omnibox
-/// dropdown is a subsurface that does so as its list grows and shrinks.
 pub fn surfaceView(st: SurfaceState, buf_w: i32, buf_h: i32) ?WindowView {
     if (buf_w <= 0 or buf_h <= 0) return null;
     const bs: f32 = @floatFromInt(@max(st.buffer_scale, 1));
-    // The buffer in surface units before the viewport (wp_viewport: the
-    // source box is in these), and the source box, or all of it when unset.
     const lw = @as(f32, @floatFromInt(buf_w)) / bs;
     const lh = @as(f32, @floatFromInt(buf_h)) / bs;
     const has_src = st.viewport_src[2] > 0 and st.viewport_src[3] > 0 and st.viewport_src[0] >= 0 and st.viewport_src[1] >= 0;
@@ -650,20 +557,14 @@ pub fn surfaceView(st: SurfaceState, buf_w: i32, buf_h: i32) ?WindowView {
     const src_w: f32 = if (has_src) @min(@as(f32, @floatFromInt(st.viewport_src[2])) / 256.0, lw - src_x) else lw;
     const src_h: f32 = if (has_src) @min(@as(f32, @floatFromInt(st.viewport_src[3])) / 256.0, lh - src_y) else lh;
     if (src_w <= 0 or src_h <= 0) return null;
-    // No destination size: the surface is the source box's size.
     const sw: f32 = if (st.viewport_dst_w > 0) @floatFromInt(st.viewport_dst_w) else src_w;
     const sh: f32 = if (st.viewport_dst_h > 0) @floatFromInt(st.viewport_dst_h) else src_h;
     return .{ .x = 0, .y = 0, .w = sw, .h = sh, .sw = sw, .sh = sh, .u0 = src_x / lw, .v0 = src_y / lh, .du = src_w / lw, .dv = src_h / lh };
 }
 
-/// The WindowView of a surface whose current state is ST with a BUF_W x
-/// BUF_H buffer (its window geometry's part of surfaceView), or null before
-/// it has one.
 pub fn windowView(st: SurfaceState, buf_w: i32, buf_h: i32) ?WindowView {
     const full = surfaceView(st, buf_w, buf_h) orelse return null;
     if (!st.has_window_geom or st.window_geom.w <= 0 or st.window_geom.h <= 0) return full;
-    // The geometry is clipped to the surface (xdg-shell: it is the window's
-    // part of the surface; a larger one says nothing more).
     const sw = full.sw;
     const sh = full.sh;
     const x0 = std.math.clamp(@as(f32, @floatFromInt(st.window_geom.x)), 0, sw);
@@ -674,10 +575,6 @@ pub fn windowView(st: SurfaceState, buf_w: i32, buf_h: i32) ?WindowView {
     return .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0, .sw = sw, .sh = sh, .u0 = full.u0, .v0 = full.v0, .du = full.du, .dv = full.dv };
 }
 
-/// Names one occupant of a server slot: a slot is reused, its generation
-/// never is, so a handle kept past its object's life resolves to nothing
-/// rather than to whoever took the slot (and often the same object ids).
-/// The tag keeps kinds apart. Zero bits name nothing (generations start at 1).
 pub fn Handle(comptime tag: @EnumLiteral()) type {
     return packed struct(u64) {
         idx: u16,
@@ -706,23 +603,14 @@ pub const Surface = struct {
     obj_id: u32 = 0,
     pending: SurfaceState = .{},
     current: SurfaceState = .{},
-    /// The buffer shown and not yet released (a dmabuf; shm is copied on
-    /// commit), 0 if none.
     held_buffer: u32 = 0,
-    /// Its Buffer.serial, known even after the client destroys the wl_buffer.
     held_serial: u64 = 0,
     buf_w: i32 = 0,
     buf_h: i32 = 0,
     commit_count: u64 = 0,
-    /// The surface has committed and been entered on every output its
-    /// client bound (outputs mirror one layout: each shows every surface).
     entered_output: bool = false,
-    /// wl_output slots this surface was sent wl_surface.enter for (bit per slot).
     entered: u8 = 0,
-    /// The output slots this surface belongs on (bit per slot): every one
-    /// once shown, its own for a layer surface, none while hidden.
     out_mask: u8 = 0,
-    /// A frame callback held while the surface is hidden (sent once shown).
     held_frame_cb: u32 = 0,
 };
 
@@ -734,8 +622,6 @@ pub const Subsurface = struct {
     x: i32 = 0,
     y: i32 = 0,
     sync: bool = true,
-    /// Its place among its parent's subsurfaces: below 0 under the parent,
-    /// else over it; higher is nearer the viewer (ties by slot).
     z_order: i32 = 0,
 };
 
@@ -753,7 +639,6 @@ pub const XdgPositioner = struct {
     constraint_adjustment: u32 = 0,
     offset_x: i32 = 0,
     offset_y: i32 = 0,
-    /// set_reactive: the popup is placed again when its parent moves or resizes.
     reactive: bool = false,
 };
 
@@ -774,22 +659,16 @@ pub const Toplevel = struct {
     configured: bool = false,
     fullscreen: bool = false,
     maximized: bool = false,
-    decoration_mode: u32 = 2, // ZXD_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE
+    decoration_mode: u32 = 2,
     close_sent: bool = false,
-    /// xdg_toplevel_tag_v1: a stable tag (kaj's pane id) and a description.
     tag_buf: [64]u8 = @splat(0),
     tag_len: usize = 0,
     description_buf: [128]u8 = @splat(0),
     description_len: usize = 0,
-    /// Its first commit came while `defer_initial_configure` held its configure back.
     initial_committed: bool = false,
-    /// xdg_toplevel states the next configure carries besides fullscreen
-    /// and maximized: activated (keyboard focus shows) and tiled on all edges.
     activated: bool = true,
     tiled: bool = false,
     suspended: bool = false,
-    /// Foreign toplevel lists (ftlList): listed, and what the handles last
-    /// heard (activated, the output slots it is on, its title and app id).
     ftl_listed: bool = false,
     ftl_activated: bool = false,
     ftl_outputs: u8 = 0,
@@ -824,10 +703,7 @@ pub const XdgPopup = struct {
     acked_serial: u32 = 0,
     configured: bool = false,
     grabbed: bool = false,
-    /// popup_done went out; the client has yet to destroy it.
     done_sent: bool = false,
-    /// What it was placed with, and the bounds (relative to its parent) then:
-    /// a reactive popup is placed again when those bounds change.
     positioner: XdgPositioner = .{},
     placed_bounds: ?PopupBox = null,
 };
@@ -838,7 +714,7 @@ pub const LayerSurface = struct {
     client_idx: u16 = 0,
     surface_idx: u16 = 0,
     obj_id: u32 = 0,
-    layer: u32 = 2, // top
+    layer: u32 = 2,
     namespace_buf: [64]u8 = @splat(0),
     namespace_len: usize = 0,
     width: u32 = 0,
@@ -850,7 +726,6 @@ pub const LayerSurface = struct {
     margin_bottom: i32 = 0,
     margin_left: i32 = 0,
     keyboard_interactivity: u32 = 0,
-    /// The wl_output slot get_layer_surface named (0, the primary, when none).
     output_slot: u8 = 0,
     last_configure_serial: u32 = 0,
     acked_serial: u32 = 0,
@@ -861,24 +736,17 @@ pub const LayerSurface = struct {
     }
 };
 
-/// zwlr_layer_surface_v1.anchor bits.
 pub const layer_anchor_top: u32 = 1;
 pub const layer_anchor_bottom: u32 = 2;
 pub const layer_anchor_left: u32 = 4;
 pub const layer_anchor_right: u32 = 8;
 
-/// Where layer surface LS goes on an output BW x BH logical, as wlroots
-/// arranges it: {x, y, w, h} logical. A side it is anchored to alone holds
-/// it at that side's margin; anchored to both sides or neither it is centred
-/// (margins ignored); a size of 0 (only valid anchored to both sides)
-/// stretches it between the margins.
 pub fn layerBox(ls: LayerSurface, bw: f32, bh: f32) [4]f32 {
     const x = layerAxis(ls.anchor & layer_anchor_left != 0, ls.anchor & layer_anchor_right != 0, @floatFromInt(ls.width), @floatFromInt(ls.margin_left), @floatFromInt(ls.margin_right), bw);
     const y = layerAxis(ls.anchor & layer_anchor_top != 0, ls.anchor & layer_anchor_bottom != 0, @floatFromInt(ls.height), @floatFromInt(ls.margin_top), @floatFromInt(ls.margin_bottom), bh);
     return .{ x[0], y[0], x[1], y[1] };
 }
 
-/// layerBox along one axis: {start, size}.
 fn layerAxis(lo: bool, hi: bool, size: f32, m_lo: f32, m_hi: f32, extent: f32) [2]f32 {
     if (size <= 0) return .{ m_lo, @max(extent - m_lo - m_hi, 0) };
     if (lo and !hi) return .{ m_lo, size };
@@ -886,9 +754,6 @@ fn layerAxis(lo: bool, hi: bool, size: f32, m_lo: f32, m_hi: f32, extent: f32) [
     return .{ (extent - size) / 2, size };
 }
 
-/// The output edge a layer surface anchored to ANCHOR reserves its exclusive
-/// zone along (0 top, 1 right, 2 bottom, 3 left), as zwlr-layer-shell defines
-/// it: anchored to that edge alone, or to it and both perpendicular edges.
 pub fn exclusiveEdge(anchor: u32) ?u2 {
     const t = layer_anchor_top;
     const b = layer_anchor_bottom;
@@ -902,19 +767,10 @@ pub fn exclusiveEdge(anchor: u32) ?u2 {
     return null;
 }
 
-/// Where each layer surface goes and what is left for windows, as wlroots
-/// (sway) arranges them on an output BW x BH logical: every surface with an
-/// exclusive zone first, overlay to background, each placed in what the ones
-/// before it left (`usable`) and taking its zone plus its margin on its edge
-/// from it; then the rest, in what is left (a zone of -1: the whole output).
-/// Boxes are {x, y, w, h} logical, indexed as LAYERS; unused or unconfigured
-/// slots get none.
 pub const LayerArrangement = struct {
     boxes: [MAX_LAYER_SURFACES]?[4]f32 = @splat(null),
-    /// {x, y, w, h} logical.
     usable: [4]f32,
 
-    /// What exclusive zones take off each edge: {top, right, bottom, left}.
     pub fn reserved(self: LayerArrangement, bw: f32, bh: f32) [4]f32 {
         const u = self.usable;
         return .{ u[1], bw - u[0] - u[2], bh - u[1] - u[3], u[0] };
@@ -961,10 +817,6 @@ pub fn arrangeLayers(layers: []const LayerSurface, bw: f32, bh: f32) LayerArrang
     return arr;
 }
 
-/// The layer surface drawn on top at (X, Y) logical among LAYERS placed as
-/// ARR, drawn SIZES ({w, h} logical; null while it has no buffer), of the
-/// layers BANDS in that order (3 overlay, 2 top, 1 bottom and background,
-/// which draw together), each in slot order as they draw, the last on top.
 pub fn layerAt(layers: []const LayerSurface, arr: LayerArrangement, sizes: []const ?[2]f32, x: f32, y: f32, bands: []const u32) ?usize {
     for (bands) |band| {
         var i = @min(layers.len, sizes.len, MAX_LAYER_SURFACES);
@@ -1008,8 +860,6 @@ pub const DataOffer = struct {
     obj_id: u32 = 0,
     source_idx: u16 = 0,
     family: SelectionFamily = .core,
-    /// The device it was offered on, and for which selection: the next offer
-    /// of that selection on that device retires this one.
     dev_id: u32 = 0,
     which: Selection = .clipboard,
 };
@@ -1027,14 +877,11 @@ pub const ScreencopyFrame = struct {
     width: i32 = 0,
     height: i32 = 0,
     copied_buffer_id: u32 = 0,
-    /// copy() came and waits for the compositor's next completeScreencopy.
     copy_pending: bool = false,
     ready_sent: bool = false,
     failed_sent: bool = false,
 };
 
-/// Which protocol a selection source or offer speaks: its event and request
-/// opcodes differ (wl_data_* vs the primary/data-control families).
 pub const SelectionFamily = enum(u8) {
     core,
     primary,
@@ -1057,21 +904,16 @@ pub const SelectionFamily = enum(u8) {
             .ext_control => .ext_data_control_offer,
         };
     }
-    /// `send(mime, fd)` on the source.
     fn sendOpcode(self: SelectionFamily) u16 {
         return if (self == .core) 1 else 0;
     }
-    /// `cancelled` on the source.
     fn cancelledOpcode(self: SelectionFamily) u16 {
         return if (self == .core) 2 else 1;
     }
 };
 
-/// The two selections: the clipboard and the middle-click primary selection.
 pub const Selection = enum { clipboard, primary };
 
-/// A `wp_linux_drm_syncobj_timeline_v1`: the DRM syncobj handle the
-/// compositor's `SyncobjOps.import_timeline` made of the client's fd.
 pub const SyncTimeline = struct {
     used: bool = false,
     client_idx: u16 = 0,
@@ -1084,8 +926,6 @@ pub const SyncPoint = struct {
     point: u64 = 0,
 };
 
-/// A `wp_linux_drm_syncobj_surface_v1`: acquire/release points double-buffered
-/// with the surface; `held_release` is signalled when its buffer is released.
 pub const SyncSurface = struct {
     used: bool = false,
     client_idx: u16 = 0,
@@ -1094,36 +934,23 @@ pub const SyncSurface = struct {
     pending_acquire: ?SyncPoint = null,
     pending_release: ?SyncPoint = null,
     held_release: ?SyncPoint = null,
-    /// A buffer was attached since the last commit (points are required then).
     pending_attach: bool = false,
-    /// A commit whose acquire point has not signalled yet: the event loop never
-    /// waits for a client's GPU, so it is held here and applied by `step` once it has.
     held_commit: ?HeldCommit = null,
 };
 
-/// A wl_surface commit held back until its acquire point signals.
 pub const HeldCommit = struct {
     state: SurfaceState,
     acquire: SyncPoint,
     release: SyncPoint,
-    /// SyncobjOps.watch's fd (readable once `acquire` signals), or -1.
     watch_fd: i32 = -1,
 };
 
-/// The compositor's DRM syncobj operations (nothing advertised without them).
 pub const SyncobjOps = struct {
     ctx: ?*anyopaque = null,
-    /// A syncobj handle for the client's timeline fd (fd stays the caller's).
     import_timeline: ?*const fn (ctx: ?*anyopaque, fd: i32) ?u32 = null,
-    /// Non-blocking: has `point` on `handle` signalled (the acquire point)?
-    /// Null: every point counts as signalled.
     ready: ?*const fn (ctx: ?*anyopaque, handle: u32, point: u64) bool = null,
-    /// An fd the event loop watches that becomes readable once `point` signals,
-    /// so a held commit is applied on time (-1: none; held commits are re-checked every step).
     watch: ?*const fn (ctx: ?*anyopaque, handle: u32, point: u64) i32 = null,
-    /// Stop watching and close a `watch` fd.
     unwatch: ?*const fn (ctx: ?*anyopaque, fd: i32) void = null,
-    /// Signal `point` on `handle`: the release point.
     signal: ?*const fn (ctx: ?*anyopaque, handle: u32, point: u64) void = null,
     destroy_timeline: ?*const fn (ctx: ?*anyopaque, handle: u32) void = null,
 };
@@ -1133,7 +960,6 @@ pub const PresentationFeedback = struct {
     client_idx: u16 = 0,
     obj_id: u32 = 0,
     surface_idx: u16 = 0,
-    /// Latched by a surface commit: presented (or discarded) on the next frame.
     committed: bool = false,
 };
 
@@ -1143,43 +969,30 @@ pub const VirtualKeyboard = struct {
     obj_id: u32 = 0,
     keymap_fd: i32 = -1,
     keymap_size: u32 = 0,
-    /// Keys (below 256) whose press an overlay grab took; their release
-    /// goes to segel too, so the focused client sees neither half.
     grabbed: [4]u64 = @splat(0),
-    /// Each XKB keycode's keysym in the client's keymap (xkb_text.parse).
     syms: xkb_text.Keysyms = @splat(0),
-    /// The modifiers it last set, as keymap_malm's km_mod bits.
     mods: u8 = 0,
 };
 
-/// Virtual pointer requests, queued for the compositor that owns the cursor.
 pub const VirtualInput = union(enum) {
     motion: struct { dx: f32, dy: f32 },
     motion_absolute: struct { x: u32, y: u32, x_extent: u32, y_extent: u32 },
     button: struct { button: u32, pressed: bool },
     axis: struct { axis: u32, value: f32 },
     frame,
-    /// A virtual keyboard key an overlay grab takes, resolved through that
-    /// keyboard's own keymap: segel's router reads keysyms and text, which
-    /// its evdev code alone does not give.
     key: struct { evdev_code: u32, pressed: bool, keysym: u32, codepoint: u32, mods: u8 },
 };
 
-/// The keysyms of the XKB keymap a virtual keyboard sent as FD (SIZE bytes),
-/// all 0 when it cannot be read.
 fn readKeymapSyms(fd: i32, size: u32) xkb_text.Keysyms {
     if (size == 0 or size > 1 << 20) return @splat(0);
     const rc = linux.mmap(null, size, .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0);
     if (linux.errno(rc) != .SUCCESS) return @splat(0);
     const p: [*]const u8 = @ptrFromInt(rc);
     defer _ = linux.munmap(p, size);
-    // The text ends at its NUL (the protocol's size includes it).
     const text = p[0..size];
     return xkb_text.parse(text[0 .. std.mem.indexOfScalar(u8, text, 0) orelse size]);
 }
 
-/// keymap_malm's km_mod bits for XKB modifier mask M in the standard
-/// layout's order (Shift, Lock, Control, Mod1 alt, Mod4 super, Mod5 altgr).
 fn kmMods(m: u32) u8 {
     var k: u8 = 0;
     if (m & 1 != 0) k |= keymap.km_mod_shift;
@@ -1207,7 +1020,6 @@ pub const IdleNotification = struct {
     timeout_ms: u32 = 0,
     since_ms: i64 = 0,
     idled: bool = false,
-    /// ext_idle_notifier_v1.get_input_idle_notification: inhibitors do not count.
     input_only: bool = false,
 };
 
@@ -1218,9 +1030,6 @@ pub const IdleInhibitor = struct {
     surface_idx: u16 = 0,
 };
 
-/// An xdg_activation_v1 token: it outlives its token object (the string is
-/// handed to another client), and focuses only when made from input in the
-/// keyboard-focused window.
 pub const ActivationToken = struct {
     used: bool = false,
     client_idx: u16 = 0,
@@ -1230,10 +1039,7 @@ pub const ActivationToken = struct {
     surface_obj_id: u32 = 0,
     committed: bool = false,
     focus_ok: bool = false,
-    /// Made with an input serial by a surface with neither the keyboard nor
-    /// the pointer: it activates nothing (specs/quint/activation.qnt).
     invalid: bool = false,
-    /// activation_counter when it was made: the lowest is the oldest.
     seq: u32 = 0,
     token_buf: [40]u8 = @splat(0),
     token_len: usize = 0,
@@ -1246,11 +1052,8 @@ pub const ActivationToken = struct {
 pub const ActivationRequest = struct {
     client_idx: u16,
     surface_obj_id: u32,
-    /// false: not allowed to steal focus (mark urgent instead).
     focus: bool,
 };
-
-// ---- pointer-constraints-unstable-v1, relative-pointer-unstable-v1 (T568) ----
 
 pub const MAX_REGIONS = 32;
 pub const MAX_CONSTRAINTS = 16;
@@ -1258,9 +1061,6 @@ pub const MAX_SHORTCUT_INHIBITORS = 16;
 pub const MAX_BELLS = 8;
 pub const MAX_FTL_REQUESTS = 8;
 
-/// A wl_region: what its add and subtract requests leave, as disjoint boxes
-/// (surface-local logical px). Past clip.Boxes' 32 boxes an add or subtract
-/// is dropped rather than approximated.
 pub const Region = struct {
     used: bool = false,
     client_idx: u16 = 0,
@@ -1280,7 +1080,6 @@ pub fn regionAdd(boxes: *clip.Boxes, b: clip.Box) void {
     }
 }
 
-/// The box of `boxes` holding pixel (x, y), as pixman_region32_contains_point.
 pub fn regionBoxAt(boxes: *const clip.Boxes, x: i32, y: i32) ?clip.Box {
     for (boxes.items[0..boxes.len]) |b| {
         if (x >= b.x and x < b.x + b.w and y >= b.y and y < b.y + b.h) return b;
@@ -1288,9 +1087,6 @@ pub fn regionBoxAt(boxes: *const clip.Boxes, x: i32, y: i32) ?clip.Box {
     return null;
 }
 
-/// wlroots' wlr_region_confine (util/region.c): where motion from (x1, y1)
-/// to (x2, y2) ends when it may not leave `boxes`, sliding along edges into
-/// neighbouring boxes; null when (x1, y1) is outside the region.
 pub fn regionConfine(boxes: *const clip.Boxes, x1: f64, y1: f64, x2: f64, y2: f64) ?[2]f64 {
     const box = regionBoxAt(boxes, @intFromFloat(@floor(x1)), @intFromFloat(@floor(y1))) orelse return null;
     return confineIn(boxes, x1, y1, x2, y2, box, 0);
@@ -1304,7 +1100,6 @@ fn confineIn(boxes: *const clip.Boxes, x1: f64, y1: f64, x2: f64, y2: f64, box_i
     const by2: f64 = @floatFromInt(box.y + box.h);
     const xc = @max(@min(x2, bx2 - 1), bx1);
     const yc = @max(@min(y2, by2 - 1), by1);
-    // Past box.x2 - 1 but short of box.x2 is still inside the box.
     if (@floor(xc) == @floor(x2) and @floor(yc) == @floor(y2)) return .{ x2, y2 };
     const dx = x2 - x1;
     const dy = y2 - y1;
@@ -1312,7 +1107,6 @@ fn confineIn(boxes: *const clip.Boxes, x1: f64, y1: f64, x2: f64, y2: f64, box_i
     const x = @max(@min(delta * dx + x1, bx2 - 1), bx1);
     const y = @max(@min(delta * dy + y1, by2 - 1), by1);
     if (depth >= 16) return .{ x, y };
-    // One unit past the boundary: an adjacent box?
     const x_ext: i32 = @as(i32, @intFromFloat(@floor(x))) + (if (dx == 0) @as(i32, 0) else if (dx > 0) @as(i32, 1) else -1);
     const y_ext: i32 = @as(i32, @intFromFloat(@floor(y))) + (if (dy == 0) @as(i32, 0) else if (dy > 0) @as(i32, 1) else -1);
     if (regionBoxAt(boxes, x_ext, y_ext)) |next| {
@@ -1334,24 +1128,17 @@ fn confineIn(boxes: *const clip.Boxes, x1: f64, y1: f64, x2: f64, y2: f64, box_i
 
 pub const ConstraintKind = enum(u8) { lock, confine };
 
-/// A zwp_locked_pointer_v1 or zwp_confined_pointer_v1 on one surface. The
-/// compositor decides when it is active (setConstraintActive): the server
-/// keeps its region, its cursor hint and its lifetime.
 pub const PointerConstraint = struct {
     used: bool = false,
     client_idx: u16 = 0,
     obj_id: u32 = 0,
     surface_idx: u16 = 0,
     kind: ConstraintKind = .lock,
-    /// lifetime persistent: it may activate again after a deactivation.
     persistent: bool = false,
-    /// A oneshot constraint that was deactivated: inert until destroyed.
     spent: bool = false,
     active: bool = false,
-    /// No region: the whole surface.
     has_region: bool = false,
     region: clip.Boxes = .{ .items = undefined, .len = 0 },
-    /// set_region and set_cursor_position_hint wait for the surface's commit.
     pending_region_set: bool = false,
     pending_has_region: bool = false,
     pending_region: clip.Boxes = .{ .items = undefined, .len = 0 },
@@ -1362,8 +1149,6 @@ pub const PointerConstraint = struct {
     pending_hint_x: f32 = 0,
     pending_hint_y: f32 = 0,
 
-    /// Is surface-local pixel (x, y) inside the constraint's region (clipped
-    /// to the surface's `w` x `h`)?
     pub fn contains(self: *const PointerConstraint, w: i32, h: i32, x: f64, y: f64) bool {
         const px: i32 = @intFromFloat(@floor(x));
         const py: i32 = @intFromFloat(@floor(y));
@@ -1372,7 +1157,6 @@ pub const PointerConstraint = struct {
         return regionBoxAt(&self.region, px, py) != null;
     }
 
-    /// The region clipped to a `w` x `h` surface (what confinement keeps the pointer in).
     pub fn effectiveRegion(self: *const PointerConstraint, w: i32, h: i32) clip.Boxes {
         const surf: clip.Box = .{ .x = 0, .y = 0, .w = w, .h = h };
         var out: clip.Boxes = .{ .items = undefined, .len = 0 };
@@ -1388,7 +1172,6 @@ pub const PointerConstraint = struct {
     }
 };
 
-/// A zwp_keyboard_shortcuts_inhibitor_v1: active while its surface has the keyboard.
 pub const ShortcutsInhibitor = struct {
     used: bool = false,
     client_idx: u16 = 0,
@@ -1397,27 +1180,21 @@ pub const ShortcutsInhibitor = struct {
     active: bool = false,
 };
 
-/// xdg_system_bell_v1.ring: the client and its surface (0: none).
 pub const BellRing = struct {
     client_idx: u16,
     surface_obj_id: u32,
 };
 
-/// A taskbar's zwlr_foreign_toplevel_handle_v1 request for toplevel `tl`.
 pub const FtlRequest = struct {
     tl: ToplevelHandle,
     kind: enum(u8) { activate, close, fullscreen, unfullscreen },
 };
 
-/// wl_output globals: slot 0 is the primary (output_w/output_h/output_scale);
-/// slots 1.. come and go with hotplug, each with a fresh global name.
 pub const MAX_OUTPUTS: usize = 4;
-/// An output object whose global was removed: it gets no more events.
 pub const OUTPUT_GONE: u16 = 0xffff;
 
 pub const OutputHead = struct {
     used: bool = false,
-    /// Global name on wl_registry (GlobalId.output for slot 0).
     name: u32 = 0,
     w: i32 = 0,
     h: i32 = 0,
@@ -1430,7 +1207,6 @@ pub const OutputHead = struct {
     }
 };
 
-/// Global names announced on `wl_registry.global`.
 pub const GlobalId = struct {
     pub const compositor: u32 = 1;
     pub const subcompositor: u32 = 2;
@@ -1483,7 +1259,6 @@ pub const Client = struct {
     used: bool = false,
     gen: u48 = 0,
     fd: i32 = -1,
-    /// Sent wl_display.error no_memory: dropped once that is flushed.
     doomed: bool = false,
     objects: [MAX_OBJECTS]ObjEntry = @splat(.{}),
     next_server_id: u32 = wire.wl_server_id_min,
@@ -1496,16 +1271,11 @@ pub const Client = struct {
     tx_off: usize = 0,
     last_ping_serial: u32 = 0,
     last_pong_serial: u32 = 0,
-    /// Whose keymap this client's wl_keyboards hold: -1 the seat's, else a virtual keyboard slot.
     keymap_src: i16 = -1,
-    /// The connecting process (SO_PEERCRED at accept), 0 when the kernel gave none:
-    /// the pid wl_client_get_credentials gives the wlroots backend, which
-    /// j313_sched boosts while this client has the keyboard (hal/sched_focus.zig).
     pid: u32 = 0,
 
     pub fn init(fd: i32) Client {
         var cl: Client = .{ .used = true, .fd = fd, .pid = peerPid(fd) };
-        // Object ID 1 is always wl_display
         cl.objects[0] = .{ .used = true, .id = 1, .kind = .display, .version = 1 };
         return cl;
     }
@@ -1535,11 +1305,9 @@ pub const Client = struct {
         return null;
     }
 
-    /// False, with a protocol error queued, when `id` names a live object: an
-    /// event sent there would be decoded by that object's interface.
     fn newIdFree(self: *Client, id: u32) bool {
         if (id != 0 and self.findObj(id) == null) return true;
-        NativeWaylandServer.postError(self, 1, 0, "invalid new id"); // wl_display.invalid_object
+        NativeWaylandServer.postError(self, 1, 0, "invalid new id");
         return false;
     }
 
@@ -1598,16 +1366,12 @@ pub const Client = struct {
         }
     }
 
-    /// Bytes of the wire message at the head of `bytes` (all of them when
-    /// the header doesn't parse).
     fn msgLen(bytes: []const u8) usize {
         if (bytes.len < 8) return bytes.len;
         const size: usize = std.mem.readInt(u32, bytes[4..8], .little) >> 16;
         return if (size < 8 or size > bytes.len) bytes.len else size;
     }
 
-    /// Whether the event in `msg` exists at the version its object was bound
-    /// with. Objects segel doesn't know (or already dropped) pass.
     pub fn speaks(self: *Client, msg: []const u8) bool {
         if (msg.len < 8) return true;
         const id = std.mem.readInt(u32, msg[0..4], .little);
@@ -1644,7 +1408,7 @@ pub const Client = struct {
         const total = (aligned_hdr + @sizeOf(i32) + @sizeOf(usize) - 1) & ~@as(usize, @sizeOf(usize) - 1);
         var ctrl: [64]u8 align(@alignOf(usize)) = @splat(0);
         const chdr: *CmsgHdr = @ptrCast(&ctrl);
-        chdr.* = .{ .len = aligned_hdr + @sizeOf(i32), .level = linux.SOL.SOCKET, .type = 1 }; // SCM_RIGHTS = 1
+        chdr.* = .{ .len = aligned_hdr + @sizeOf(i32), .level = linux.SOL.SOCKET, .type = 1 };
         std.mem.writeInt(i32, ctrl[aligned_hdr..][0..4], fd, .little);
 
         var iov = [_]std.posix.iovec_const{.{ .base = bytes.ptr, .len = bytes.len }};
@@ -1680,7 +1444,6 @@ pub const Client = struct {
                 .SUCCESS => {
                     if (rc == 0) return false;
                     self.rx_len += rc;
-                    // Extract any received SCM_RIGHTS fds
                     var off: usize = 0;
                     const clen: usize = msg.controllen;
                     while (off + @sizeOf(CmsgHdr) <= clen) {
@@ -1711,7 +1474,6 @@ pub const Client = struct {
     }
 };
 
-// Wire builder helper for outgoing Wayland events
 pub const WlWriter = struct {
     buf: [wire.wl_max_msg_bytes]u8 = undefined,
     pos: usize = 8,
@@ -1771,10 +1533,8 @@ pub const WlWriter = struct {
     }
 };
 
-/// Zero-disconnect live upgrade snapshot header (Phoenix mode): captures every
-/// active Wayland client fd + output geometry across `execve()`.
 pub const PhoenixSnapshot = extern struct {
-    magic: u32 = 0x53475058, // "SGPX"
+    magic: u32 = 0x53475058,
     version: u32 = 1,
     listen_fd: i32 = -1,
     drm_fd: i32 = -1,
@@ -1790,9 +1550,7 @@ pub const PhoenixSnapshot = extern struct {
 pub const NativeWaylandServer = struct {
     listen_fd: i32 = -1,
     next_serial: u32 = 1,
-    /// The last generation given to a slot (nextGen).
     last_gen: u48 = 0,
-    /// Commits held back because their acquire point had not signalled (perf :acquire-waits).
     acquire_holds: u64 = 0,
     output_w: i32 = 2560,
     output_h: i32 = 1600,
@@ -1802,13 +1560,8 @@ pub const NativeWaylandServer = struct {
     repeat_delay: i32 = 250,
     layout: keymap.Layout = .us,
     commit_hook: CommitHook = .{},
-    /// Where popups may go (the compositor's output box per toplevel).
     popup_bounds: PopupBoundsHook = .{},
-    /// Bumped whenever a popup appears, moves or goes (the frame repaints).
     popup_gen: u32 = 0,
-    /// A window manager answers a toplevel's first commit (full segel's
-    /// initial-configure!, native_adapter.zig): the server then marks it
-    /// `initial_committed` instead of configuring it to the whole output.
     defer_initial_configure: bool = false,
 
     clients: [MAX_CLIENTS]Client = @splat(.{}),
@@ -1827,17 +1580,11 @@ pub const NativeWaylandServer = struct {
 
     selection_source_idx: ?u16 = null,
     primary_source_idx: ?u16 = null,
-    /// Who has the keyboard. Change it only through claimKeyboard, forget,
-    /// setLocked, setSao and setOverlay: they tell the clients.
     seat: seat_mod.Seat = .{},
-    /// Told when lock or SAO takes the keyboard, before the leave.
     release_hook: ReleaseHook = .{},
-    /// Modifiers the focused client last heard (a new focus hears them too).
     mods_depressed: u32 = 0,
     mods_locked: u32 = 0,
-    /// The surface last sent wl_pointer.enter, dead or alive.
     pointer_focus: ?SurfaceHandle = null,
-    /// zwp_linux_dmabuf_feedback_v1's main device (dev_t); 0 until first asked.
     dmabuf_device: u64 = 0,
     scanout_formats: ScanoutFormats = .{},
     scanout_surface: ?u16 = null,
@@ -1853,18 +1600,13 @@ pub const NativeWaylandServer = struct {
     virtual_input: [MAX_VIRTUAL_INPUT]VirtualInput = undefined,
     virtual_input_head: usize = 0,
     virtual_input_count: usize = 0,
-    /// wp_cursor_shape_device_v1.set_shape: the shape the pointer's client asked for.
-    cursor_shape: u32 = 1, // default
+    cursor_shape: u32 = 1,
     cursor_shape_client: ?u16 = null,
-    /// Client-supplied cursor surface from wl_pointer.set_cursor(serial, surface, hx, hy).
     cursor_mode: CursorMode = .shape,
     cursor_surface_idx: ?u16 = null,
     cursor_surface_client: ?u16 = null,
     cursor_hotspot_x: i32 = 0,
     cursor_hotspot_y: i32 = 0,
-    /// The client whose last wl_pointer.set_cursor had no surface: it hides
-    /// the pointer while it has pointer focus (mpv, games, typing in a
-    /// terminal); cleared by its next set_cursor or set_shape, or on enter.
     cursor_none_client: ?u16 = null,
     lock_client: ?u16 = null,
     lock_obj_id: u32 = 0,
@@ -1873,17 +1615,10 @@ pub const NativeWaylandServer = struct {
     idle_inhibitors: [MAX_IDLE_INHIBITORS]IdleInhibitor = @splat(.{}),
     now_ms: i64 = 0,
     last_activity_ms: i64 = 0,
-    /// Whether idle was inhibited at the last tickIdle.
     idle_was_inhibited: bool = false,
-    /// wl_output slots 1.. (hotplugged); slot 0 is output_w/output_h/output_scale.
     heads: [MAX_OUTPUTS]OutputHead = @splat(.{}),
-    /// The next hotplugged output's global name (never reused, as libwayland).
     next_output_name: u32 = 64,
-    /// The primary output's wl_output.name.
     primary_label: []const u8 = "HEADLESS-1",
-    /// The compositor says which surfaces are shown (setShown): they are on
-    /// every output, hidden ones on none. Otherwise a surface enters every
-    /// output on its first commit and stays.
     presence_managed: bool = false,
     activation_tokens: [MAX_ACTIVATION_TOKENS]ActivationToken = @splat(.{}),
     activation_counter: u32 = 0,
@@ -1895,13 +1630,9 @@ pub const NativeWaylandServer = struct {
     bell_count: usize = 0,
     ftl_requests: [MAX_FTL_REQUESTS]FtlRequest = undefined,
     ftl_request_count: usize = 0,
-    /// wl_display.sync callbacks held behind queued virtual input (flushDeferredSyncs).
     deferred_syncs: [8]struct { client_idx: u16, cb_id: u32, serial: u32 } = undefined,
     deferred_sync_count: usize = 0,
-    /// zwlr_output_power_v1: output slots switched off (bit per slot).
     power_off: u8 = 0,
-    /// Output slots segel itself shows nothing on (a shut lid's panel):
-    /// surfaces leave them, as for power_off, but DPMS clients see no change.
     dark: u8 = 0,
 
     pub fn deinit(self: *NativeWaylandServer) void {
@@ -1937,7 +1668,6 @@ pub const NativeWaylandServer = struct {
         self.listen_fd = fd;
     }
 
-    /// Attach an already-connected Wayland client socket fd (live accept OR test socketpair).
     pub fn addClientFd(self: *NativeWaylandServer, fd: i32) ?usize {
         for (&self.clients, 0..) |*cl, i| {
             if (!cl.used) {
@@ -1956,7 +1686,6 @@ pub const NativeWaylandServer = struct {
         return s;
     }
 
-    /// Snapshot live client + server descriptors for zero-disconnect Phoenix `execve()`.
     pub fn exportPhoenix(self: *const NativeWaylandServer, drm_fd: i32) PhoenixSnapshot {
         var snap: PhoenixSnapshot = .{
             .listen_fd = self.listen_fd,
@@ -1976,7 +1705,6 @@ pub const NativeWaylandServer = struct {
         return snap;
     }
 
-    /// Rehydrate a live Wayland server from a `PhoenixSnapshot` without dropping client fds.
     pub fn importPhoenix(snap: PhoenixSnapshot) !NativeWaylandServer {
         if (snap.magic != 0x53475058) return error.InvalidPhoenixMagic;
         if (snap.version != 1) return error.UnsupportedPhoenixVersion;
@@ -1997,8 +1725,6 @@ pub const NativeWaylandServer = struct {
         return srv;
     }
 
-    /// Release ownership of client/listen fds without closing them (used right after exportPhoenix
-    /// when handing live fds across execve or into an imported server instance).
     pub fn detachFdsWithoutClosing(self: *NativeWaylandServer) void {
         self.listen_fd = -1;
         for (&self.clients) |*cl| {
@@ -2095,7 +1821,6 @@ pub const NativeWaylandServer = struct {
         return handleAt(ToplevelHandle, &self.toplevels, idx);
     }
 
-    /// Surface `id` of client `ci`.
     pub fn surfaceOf(self: *NativeWaylandServer, ci: usize, id: u32) ?SurfaceHandle {
         return self.surfaceHandle(self.surfaceIdxFor(ci, id) orelse return null);
     }
@@ -2110,13 +1835,10 @@ pub const NativeWaylandServer = struct {
         return s.client_idx;
     }
 
-    /// `h` is what `level` wants focused from now on (null: nothing).
     pub fn claimKeyboard(self: *NativeWaylandServer, level: seat_mod.Level, h: ?SurfaceHandle) void {
         self.moveFocus(self.seat.claim(level, SurfaceHandle.bits(h)));
     }
 
-    /// Update exclusive layer, on-demand layer, and window claims in one atomic
-    /// transition (at most one `wl_keyboard.leave` and one `wl_keyboard.enter`).
     pub fn syncKeyboardClaims(self: *NativeWaylandServer, exclusive: ?SurfaceHandle, on_demand: ?SurfaceHandle, window: ?SurfaceHandle) void {
         self.moveFocus(self.seat.syncClaims(
             SurfaceHandle.bits(exclusive),
@@ -2125,7 +1847,6 @@ pub const NativeWaylandServer = struct {
         ));
     }
 
-    /// `h` lost the role it claimed the keyboard by.
     fn forgetClaims(self: *NativeWaylandServer, h: ?SurfaceHandle) void {
         self.moveFocus(self.seat.forget(SurfaceHandle.bits(h)));
     }
@@ -2151,9 +1872,6 @@ pub const NativeWaylandServer = struct {
         if (self.surface(@as(SurfaceHandle, @bitCast(t.enter)))) |s| self.emitKeyboardEnter(s.client_idx, s.obj_id);
     }
 
-    /// Withdraw the claims of freed surfaces and refresh the lock surface
-    /// atomically in one transition. If a dead grabbing popup is replaced by
-    /// `popup_fallback`, hand the popup claim to it in the same batch.
     fn dropDeadClaims(self: *NativeWaylandServer) void {
         self.dropDeadClaimsWithPopup(null, false);
     }
@@ -2173,16 +1891,13 @@ pub const NativeWaylandServer = struct {
         self.claimKeyboard(.lock, if (self.lockSurfaceIdx()) |si| self.surfaceHandle(si) else null);
     }
 
-    // ---- Server -> Client event emitters ----
-
     pub fn sendDeleteId(cl: *Client, id: u32) void {
         if (!wire.is_client_id(id)) return;
         var d: WlWriter = .{};
         d.putU32(id);
-        cl.queueTx(d.finish(1, 1)); // wl_display.delete_id = opcode 1
+        cl.queueTx(d.finish(1, 1));
     }
 
-    /// Free pool `pi` once wl_shm_pool.destroy came and no shm buffer uses it.
     fn releaseOrphanPool(self: *NativeWaylandServer, pi: u16) void {
         if (pi >= self.pools.len) return;
         const p = &self.pools[pi];
@@ -2191,7 +1906,6 @@ pub const NativeWaylandServer = struct {
         p.deinit();
     }
 
-    /// Hand the commit hook what `buffer_obj_id` shows on surface `surface_idx`.
     fn reportCommit(self: *NativeWaylandServer, cl: *Client, surface_idx: u16, buffer_obj_id: u32) void {
         if (buffer_obj_id == 0) {
             if (surface_idx < self.surfaces.len) {
@@ -2228,10 +1942,6 @@ pub const NativeWaylandServer = struct {
         }
     }
 
-    /// zwp_linux_dmabuf_feedback_v1's whole state for `fid`: the format table
-    /// (memfd of {format, pad, modifier}), the render node as main device, for
-    /// `scanout` first a tranche of what the display shows by itself, then one
-    /// of what segel can draw, then done.
     fn sendDmabufFeedback(self: *NativeWaylandServer, cl: *Client, fid: u32, scanout: bool) void {
         const Entry = extern struct { format: u32, pad: u32 = 0, modifier: u64 = 0 };
         const direct = if (scanout) self.scanout_formats.entries[0..self.scanout_formats.len] else &.{};
@@ -2244,17 +1954,17 @@ pub const NativeWaylandServer = struct {
         _ = linux.write(tfd, bytes.ptr, bytes.len);
         var tw: WlWriter = .{};
         tw.putU32(@intCast(bytes.len));
-        _ = cl.sendEventWithFd(tw.finish(fid, 1), tfd); // format_table(fd, size)
+        _ = cl.sendEventWithFd(tw.finish(fid, 1), tfd);
         const dev = self.dmabufDevice();
         var mw: WlWriter = .{};
         mw.putArray(std.mem.asBytes(&dev));
-        cl.queueTx(mw.finish(fid, 2)); // main_device
+        cl.queueTx(mw.finish(fid, 2));
         var idx: [table.len]u16 = undefined;
         for (&idx, 0..) |*x, i| x.* = @intCast(i);
         if (direct.len > 0) sendTranche(cl, fid, self.scanout_formats.device, idx[dmabuf_formats.len..][0..direct.len], tranche_flag_scanout);
         sendTranche(cl, fid, dev, idx[0..dmabuf_formats.len], 0);
         var dnw: WlWriter = .{};
-        cl.queueTx(dnw.finish(fid, 0)); // done
+        cl.queueTx(dnw.finish(fid, 0));
         _ = cl.flushTx();
     }
 
@@ -2263,20 +1973,17 @@ pub const NativeWaylandServer = struct {
     fn sendTranche(cl: *Client, fid: u32, device: u64, formats: []const u16, flags: u32) void {
         var dw: WlWriter = .{};
         dw.putArray(std.mem.asBytes(&device));
-        cl.queueTx(dw.finish(fid, 4)); // tranche_target_device
+        cl.queueTx(dw.finish(fid, 4));
         var fw: WlWriter = .{};
         fw.putArray(std.mem.sliceAsBytes(formats));
-        cl.queueTx(fw.finish(fid, 5)); // tranche_formats
+        cl.queueTx(fw.finish(fid, 5));
         var flw: WlWriter = .{};
         flw.putU32(flags);
-        cl.queueTx(flw.finish(fid, 6)); // tranche_flags
+        cl.queueTx(flw.finish(fid, 6));
         var tdw: WlWriter = .{};
-        cl.queueTx(tdw.finish(fid, 3)); // tranche_done
+        cl.queueTx(tdw.finish(fid, 3));
     }
 
-    /// Surface `si` covers the output (null: none does). It is told which
-    /// buffers the display shows by itself, and the one before it that it no
-    /// longer matters. How many feedback objects heard of it.
     pub fn setScanoutSurface(self: *NativeWaylandServer, si: ?u16) usize {
         const was = self.scanout_surface;
         if (was == si) return 0;
@@ -2296,9 +2003,6 @@ pub const NativeWaylandServer = struct {
         return n;
     }
 
-    /// The dev_t (glibc's makedev) of the render node clients allocate dma-bufs
-    /// on: the first render node, which is the GPU's (asahi) on the M1. Without
-    /// one (vkms, no GPU driver) Mesa allocates on the display card itself.
     fn dmabufDevice(self: *NativeWaylandServer) u64 {
         if (self.dmabuf_device == 0) {
             var st: linux.Statx = undefined;
@@ -2321,8 +2025,6 @@ pub const NativeWaylandServer = struct {
         return o.kind == .buffer and o.slot_idx < self.buffers.len and self.buffers[o.slot_idx].kind == .shm;
     }
 
-    /// The client destroyed `buffer_obj_id`: its id may name another buffer
-    /// next, so no surface may release or show it any more.
     fn forgetBuffer(self: *NativeWaylandServer, ci: usize, buffer_obj_id: u32) void {
         for (&self.surfaces) |*s| {
             if (!s.used or s.client_idx != ci) continue;
@@ -2338,8 +2040,6 @@ pub const NativeWaylandServer = struct {
         }
     }
 
-    /// wl_buffer `buffer_obj_id` is destroyed or attached again: what a plane
-    /// still reads of it is no longer its client's to hear about.
     fn oweNoRelease(self: *NativeWaylandServer, ci: usize, buffer_obj_id: u32) void {
         for (&self.retired) |*r| if (r.serial != 0 and r.client_idx == ci and r.buffer == buffer_obj_id) {
             r.buffer = 0;
@@ -2347,8 +2047,6 @@ pub const NativeWaylandServer = struct {
         };
     }
 
-    /// The dma-buf surface `si` shows; null for shm, nothing, or one whose
-    /// wl_buffer is gone.
     pub fn surfaceDmabuf(self: *const NativeWaylandServer, si: u16) ?u16 {
         if (si >= self.surfaces.len or !self.surfaces[si].used) return null;
         const s = &self.surfaces[si];
@@ -2357,27 +2055,22 @@ pub const NativeWaylandServer = struct {
         return null;
     }
 
-    /// Give a buffer back to its client: wl_buffer.release for `buffer_obj_id`
-    /// (0: none) and its release point, later when a plane still reads it.
     fn retireBuffer(self: *NativeWaylandServer, ci: usize, serial: u64, buffer_obj_id: u32, point: ?SyncPoint) void {
         if (buffer_obj_id == 0 and point == null) return;
         if (self.scanout_hook.onPlane(serial)) for (&self.retired) |*r| if (r.serial == 0) {
             r.* = .{ .serial = serial, .client_idx = @intCast(ci), .buffer = buffer_obj_id, .point = point };
             return;
         };
-        // With the list full too: a torn frame beats a client that waits for good.
         self.sendBufferRelease(ci, buffer_obj_id);
         if (point) |sp| self.signalRelease(sp);
     }
 
-    /// The planes changed: release what they no longer read.
     pub fn releaseRetired(self: *NativeWaylandServer) void {
         for (&self.retired) |*r| {
             if (r.serial == 0 or self.scanout_hook.onPlane(r.serial)) continue;
             const was = r.*;
             r.* = .{};
             self.sendBufferRelease(was.client_idx, was.buffer);
-            // The client may be waiting for this buffer and nothing else.
             _ = self.clients[was.client_idx].flushTx();
             if (was.point) |sp| self.signalRelease(sp);
         }
@@ -2391,10 +2084,9 @@ pub const NativeWaylandServer = struct {
         // wl_surface): a release there kills it ('message too short').
         if (o.kind != .buffer) return;
         var w: WlWriter = .{};
-        cl.queueTx(w.finish(buffer_obj_id, 0)); // wl_buffer.release = opcode 0
+        cl.queueTx(w.finish(buffer_obj_id, 0));
     }
 
-    /// wl_surface.enter for every live wl_output the client bound.
     pub fn sendSurfaceEnter(self: *NativeWaylandServer, ci: usize, surface_obj_id: u32) void {
         if (ci >= MAX_CLIENTS or !self.clients[ci].used) return;
         const cl = &self.clients[ci];
@@ -2404,7 +2096,6 @@ pub const NativeWaylandServer = struct {
         }
     }
 
-    /// wl_surface.leave for every live wl_output the client bound.
     pub fn sendSurfaceLeave(self: *NativeWaylandServer, ci: usize, surface_obj_id: u32) void {
         if (ci >= MAX_CLIENTS or !self.clients[ci].used) return;
         const cl = &self.clients[ci];
@@ -2414,29 +2105,22 @@ pub const NativeWaylandServer = struct {
         }
     }
 
-    /// wl_surface.enter (opcode 0) or leave (1) naming output object `out_id`.
     fn sendSurfaceOutput(cl: *Client, surface_obj_id: u32, out_id: u32, opcode: u16) void {
         var w: WlWriter = .{};
         w.putU32(out_id);
         cl.queueTx(w.finish(surface_obj_id, opcode));
     }
 
-    // ---- outputs: slot 0 the primary, 1.. hotplugged (all mirror one layout) ----
-
     pub fn outputActive(self: *const NativeWaylandServer, slot: usize) bool {
         return slot == 0 or (slot < MAX_OUTPUTS and self.heads[slot].used);
     }
 
-    /// Physical size and integer scale of output `slot`.
     pub fn outputGeom(self: *const NativeWaylandServer, slot: usize) [3]i32 {
         if (slot == 0 or slot >= MAX_OUTPUTS) return .{ self.output_w, self.output_h, self.output_scale };
         const hd = &self.heads[slot];
         return .{ hd.w, hd.h, hd.scale };
     }
 
-    /// Logical size of output `slot` (what layer and lock surfaces fill):
-    /// the primary at its fractional scale (output_scale_120, as segel lays
-    /// out and draws it), others at their integer one.
     pub fn outputLogical(self: *const NativeWaylandServer, slot: usize) [2]i32 {
         const sl = if (self.outputActive(slot)) slot else 0;
         const g = self.outputGeom(sl);
@@ -2464,77 +2148,71 @@ pub const NativeWaylandServer = struct {
         return null;
     }
 
-    /// wl_output's description of `slot` to a freshly bound object.
     fn sendOutputInfo(self: *const NativeWaylandServer, cl: *Client, obj_id: u32, slot: usize, ver: u32) void {
         const g = self.outputGeom(slot);
         var gw: WlWriter = .{};
-        gw.putI32(0); // x
-        gw.putI32(0); // y: every output mirrors the one layout
         gw.putI32(0);
-        gw.putI32(0); // physical size unknown
-        gw.putI32(0); // subpixel unknown
+        gw.putI32(0);
+        gw.putI32(0);
+        gw.putI32(0);
+        gw.putI32(0);
         gw.putString("segel");
         gw.putString("native");
-        gw.putI32(0); // transform normal
-        cl.queueTx(gw.finish(obj_id, 0)); // wl_output.geometry
+        gw.putI32(0);
+        cl.queueTx(gw.finish(obj_id, 0));
         var mw: WlWriter = .{};
-        mw.putU32(3); // CURRENT | PREFERRED
+        mw.putU32(3);
         mw.putI32(g[0]);
         mw.putI32(g[1]);
         mw.putI32(60000);
-        cl.queueTx(mw.finish(obj_id, 1)); // wl_output.mode
+        cl.queueTx(mw.finish(obj_id, 1));
         if (ver >= 2) {
             var sw: WlWriter = .{};
             sw.putI32(g[2]);
-            cl.queueTx(sw.finish(obj_id, 3)); // wl_output.scale
+            cl.queueTx(sw.finish(obj_id, 3));
         }
         if (ver >= 4) {
             var nw: WlWriter = .{};
             nw.putString(if (slot == 0) self.primary_label else self.heads[slot].label());
-            cl.queueTx(nw.finish(obj_id, 4)); // wl_output.name
+            cl.queueTx(nw.finish(obj_id, 4));
         }
         if (ver >= 2) {
             var dw: WlWriter = .{};
-            cl.queueTx(dw.finish(obj_id, 2)); // wl_output.done
+            cl.queueTx(dw.finish(obj_id, 2));
         }
     }
 
-    /// zxdg_output_v1's description of output `slot`: the logical box
-    /// (every output mirrors the one layout at 0,0) and its name, closed by
-    /// wl_output.done at v3 (xdg_output.done before). A gone output sends nothing.
     fn sendXdgOutputInfo(self: *const NativeWaylandServer, cl: *Client, xid: u32, ver: u32, out_id: u32, out_ver: u32, slot: u16) void {
         if (slot == OUTPUT_GONE or !self.outputActive(slot)) return;
         const lg = self.outputLogical(slot);
         var pw: WlWriter = .{};
         pw.putI32(0);
         pw.putI32(0);
-        cl.queueTx(pw.finish(xid, 0)); // logical_position
+        cl.queueTx(pw.finish(xid, 0));
         var sw: WlWriter = .{};
         sw.putI32(lg[0]);
         sw.putI32(lg[1]);
-        cl.queueTx(sw.finish(xid, 1)); // logical_size
+        cl.queueTx(sw.finish(xid, 1));
         if (ver >= 2) {
             const label = if (slot == 0) self.primary_label else self.heads[slot].label();
             var nw: WlWriter = .{};
             nw.putString(label);
-            cl.queueTx(nw.finish(xid, 3)); // name
+            cl.queueTx(nw.finish(xid, 3));
             var dw: WlWriter = .{};
             dw.putString(label);
-            cl.queueTx(dw.finish(xid, 4)); // description
+            cl.queueTx(dw.finish(xid, 4));
         }
         if (ver >= 3) {
             if (out_ver >= 2) {
                 var ow: WlWriter = .{};
-                cl.queueTx(ow.finish(out_id, 2)); // wl_output.done
+                cl.queueTx(ow.finish(out_id, 2));
             }
         } else {
             var xw: WlWriter = .{};
-            cl.queueTx(xw.finish(xid, 2)); // xdg_output.done
+            cl.queueTx(xw.finish(xid, 2));
         }
     }
 
-    /// wl_registry.bind of output `slot`: describe it, then enter the
-    /// client's shown surfaces on it.
     fn bindOutput(self: *NativeWaylandServer, ci: usize, new_id: u32, slot: u16, ver: u32) void {
         const cl = &self.clients[ci];
         const v = @min(ver, 4);
@@ -2543,7 +2221,6 @@ pub const NativeWaylandServer = struct {
         self.enterBoundOutput(ci, new_id, slot);
     }
 
-    /// A client bound output `slot`: its surfaces that belong there enter it.
     fn enterBoundOutput(self: *NativeWaylandServer, ci: usize, obj_id: u32, slot: u16) void {
         _ = obj_id;
         _ = slot;
@@ -2552,8 +2229,6 @@ pub const NativeWaylandServer = struct {
         }
     }
 
-    /// wl_surface.enter or leave to each output object of the surface's
-    /// client whose slot joins or leaves the surface's `out_mask`.
     fn applyPresence(self: *NativeWaylandServer, idx: u16) void {
         const s = &self.surfaces[idx];
         if (!s.used or s.client_idx >= MAX_CLIENTS) return;
@@ -2574,8 +2249,6 @@ pub const NativeWaylandServer = struct {
         s.entered = now;
     }
 
-    /// presence_managed: surface `idx` (and its subsurfaces) is shown on
-    /// every output, or on none.
     pub fn setShown(self: *NativeWaylandServer, idx: u16, on: bool) void {
         self.setShownDepth(idx, on, 0);
     }
@@ -2601,8 +2274,6 @@ pub const NativeWaylandServer = struct {
         }
     }
 
-    /// First commit: a layer surface enters its output, a lock surface (and,
-    /// unless presence_managed, any surface) every output.
     fn enterOnFirstCommit(self: *NativeWaylandServer, idx: u16) void {
         const s = &self.surfaces[idx];
         s.entered_output = true;
@@ -2612,7 +2283,6 @@ pub const NativeWaylandServer = struct {
                 return self.applyPresence(idx);
             }
         }
-        // A popup shows where its toplevel does.
         if (self.popupOfSurface(idx) != null) if (self.offsetInRoot(idx)) |off| {
             s.out_mask = self.surfaces[off.root].out_mask;
             if (s.out_mask != 0) return self.applyPresence(idx);
@@ -2623,8 +2293,6 @@ pub const NativeWaylandServer = struct {
         self.applyPresence(idx);
     }
 
-    /// Plug in an output of `w` x `h` physical px at integer `scale`: a new
-    /// wl_output global on every registry. Its slot, or null when full.
     pub fn addOutput(self: *NativeWaylandServer, w: i32, h: i32, scale: i32, label: []const u8) ?usize {
         const slot = for (self.heads[1..], 1..) |hd, i| {
             if (!hd.used) break i;
@@ -2643,17 +2311,12 @@ pub const NativeWaylandServer = struct {
         return slot;
     }
 
-    /// Unplug output `slot` (not the primary): wl_registry.global_remove,
-    /// wl_surface.leave for what showed on it, layer surfaces on it closed,
-    /// and its objects inert.
     pub fn removeOutput(self: *NativeWaylandServer, slot: usize) bool {
         if (slot == 0 or slot >= MAX_OUTPUTS or !self.heads[slot].used) return false;
         const name = self.heads[slot].name;
         const bit = @as(u8, 1) << @intCast(slot);
         for (&self.clients, 0..) |*cl, ci| {
             if (!cl.used) continue;
-            // Leave first, while the client still knows the output (wlroots
-            // tears the scene output down before the global).
             for (cl.objects) |o| {
                 if (!o.used or o.kind != .output or o.slot_idx != slot) continue;
                 for (&self.surfaces) |*s| {
@@ -2664,7 +2327,7 @@ pub const NativeWaylandServer = struct {
                 if (!o.used or o.kind != .registry) continue;
                 var w: WlWriter = .{};
                 w.putU32(name);
-                cl.queueTx(w.finish(o.id, 1)); // wl_registry.global_remove
+                cl.queueTx(w.finish(o.id, 1));
             }
             for (&cl.objects) |*o| {
                 if (o.used and o.kind == .output and o.slot_idx == slot) o.slot_idx = OUTPUT_GONE;
@@ -2676,7 +2339,7 @@ pub const NativeWaylandServer = struct {
             const cl = &self.clients[ls.client_idx];
             if (!cl.used) continue;
             var w: WlWriter = .{};
-            cl.queueTx(w.finish(ls.obj_id, 1)); // zwlr_layer_surface_v1.closed
+            cl.queueTx(w.finish(ls.obj_id, 1));
             ls.output_slot = 0;
             if (ls.surface_idx < self.surfaces.len) self.surfaces[ls.surface_idx].out_mask = 0;
         }
@@ -2692,7 +2355,7 @@ pub const NativeWaylandServer = struct {
         cl.last_ping_serial = ser;
         var w: WlWriter = .{};
         w.putU32(ser);
-        cl.queueTx(w.finish(wm_id, 0)); // xdg_wm_base.ping = opcode 0
+        cl.queueTx(w.finish(wm_id, 0));
         _ = cl.flushTx();
         return ser;
     }
@@ -2703,33 +2366,28 @@ pub const NativeWaylandServer = struct {
         const cl = &self.clients[tl.client_idx];
         if (!cl.used) return;
         var w: WlWriter = .{};
-        cl.queueTx(w.finish(tl.toplevel_id, 1)); // xdg_toplevel.close = opcode 1
+        cl.queueTx(w.finish(tl.toplevel_id, 1));
         tl.close_sent = true;
         _ = cl.flushTx();
     }
 
-    /// Surface `idx`'s surfaceView: null when it has no buffer.
     pub fn surfaceViewOf(self: *const NativeWaylandServer, idx: u16) ?WindowView {
         if (idx >= self.surfaces.len or !self.surfaces[idx].used) return null;
         const s = &self.surfaces[idx];
         return surfaceView(s.current, s.buf_w, s.buf_h);
     }
 
-    /// Surface `idx`'s size, logical: its viewport's destination, else its
-    /// source box, else its buffer over its scale.
     pub fn surfaceLogicalSize(self: *const NativeWaylandServer, idx: u16) [2]i32 {
         const v = self.surfaceViewOf(idx) orelse return .{ 0, 0 };
         return .{ @intFromFloat(@floor(v.sw)), @intFromFloat(@floor(v.sh)) };
     }
 
-    /// Surface `idx`'s xdg window geometry origin (0,0 when it set none).
     fn geomOrigin(self: *const NativeWaylandServer, idx: u16) [2]i32 {
         if (idx >= self.surfaces.len) return .{ 0, 0 };
         const cur = &self.surfaces[idx].current;
         return if (cur.has_window_geom) .{ cur.window_geom.x, cur.window_geom.y } else .{ 0, 0 };
     }
 
-    /// The popup (index) whose surface is `idx`.
     pub fn popupOfSurface(self: *const NativeWaylandServer, idx: u16) ?usize {
         for (self.popups, 0..) |pp, i| if (pp.used and pp.surface_idx == idx) return i;
         return null;
@@ -2740,9 +2398,6 @@ pub const NativeWaylandServer = struct {
         return null;
     }
 
-    /// Where surface `idx` sits from the top-left of the toplevel surface it
-    /// hangs off (through popups and subsurfaces), and that surface: null when
-    /// the chain is broken or too deep.
     pub fn offsetInRoot(self: *const NativeWaylandServer, idx: u16) ?struct { root: u16, x: i32, y: i32 } {
         var cur = idx;
         var x: i32 = 0;
@@ -2768,16 +2423,11 @@ pub const NativeWaylandServer = struct {
         return null;
     }
 
-    /// Everything drawn with toplevel surface `root` besides itself, in draw
-    /// order, into `out`: its subsurfaces (and theirs), then its popups, each
-    /// followed by its subsurfaces. Only surfaces with a buffer, and popups
-    /// once configured.
     pub fn surfaceTree(self: *const NativeWaylandServer, root: u16, out: []TreeSurface) usize {
         var n: usize = 0;
         n = self.appendSubsurfaces(root, root, false, 0, out, n, 0, .below);
         for (out[0..n]) |*t| t.below = true;
         n = self.appendSubsurfaces(root, root, false, 0, out, n, 0, .above);
-        // Popups in nesting order: a child popup after its parent.
         var depth: u8 = 0;
         while (depth < 8) : (depth += 1) {
             for (self.popups, 0..) |pp, pi| {
@@ -2788,7 +2438,6 @@ pub const NativeWaylandServer = struct {
                 const sz = self.surfaceLogicalSize(pp.surface_idx);
                 if (sz[0] <= 0 or sz[1] <= 0) continue;
                 const uv = self.surfaceViewOf(pp.surface_idx).?.uv();
-                // Subsurfaces placed below the popup go under it.
                 n = self.appendSubsurfaces(pp.surface_idx, root, true, @intCast(pi), out, n, 0, .below);
                 if (n >= out.len) return n;
                 out[n] = .{ .surface_idx = pp.surface_idx, .x = off.x, .y = off.y, .w = sz[0], .h = sz[1], .popup = true, .popup_idx = @intCast(pi), .uv = uv };
@@ -2810,16 +2459,12 @@ pub const NativeWaylandServer = struct {
         return d;
     }
 
-    /// wl_subsurface.place_above / place_below: move `ss` next to `sibling`
-    /// (another subsurface of its parent, or the parent itself). False when
-    /// `sibling` is neither, a protocol error.
     fn restack(self: *NativeWaylandServer, ss: *Subsurface, sibling: u16, above: bool) bool {
         if (ss.surface_idx == INERT_SURFACE) return true;
         if (sibling == ss.surface_idx) return false;
         const ref: ?i32 = if (sibling == ss.parent_surface_idx) null else for (&self.subsurfaces) |*o| {
             if (o.used and o.surface_idx == sibling and o.parent_surface_idx == ss.parent_surface_idx) break o.z_order;
         } else return false;
-        // Open a gap on ref's side of the parent, moving the others away from it.
         const over = if (ref) |z| z >= 0 else above;
         const place: i32 = if (over)
             (if (ref) |z| (if (above) z + 1 else z) else 0)
@@ -2835,8 +2480,6 @@ pub const NativeWaylandServer = struct {
         return true;
     }
 
-    /// `parent`'s subsurfaces on one side of it, bottom to top, each between
-    /// its own (theirs below it, then itself, then theirs above).
     fn appendSubsurfaces(self: *const NativeWaylandServer, parent: u16, root: u16, popup: bool, popup_idx: u16, out: []TreeSurface, n_in: usize, depth: u8, side: enum { below, above }) usize {
         var n = n_in;
         if (depth > 4) return n;
@@ -2867,7 +2510,6 @@ pub const NativeWaylandServer = struct {
         return n;
     }
 
-    /// The box popup `pp` is constrained to, relative to its parent's geometry.
     fn popupBounds(self: *NativeWaylandServer, pp: *const XdgPopup) ?PopupBox {
         const off = self.offsetInRoot(pp.parent_surface_idx) orelse return null;
         const rb = self.popup_bounds.call(off.root) orelse return null;
@@ -2875,8 +2517,6 @@ pub const NativeWaylandServer = struct {
         return .{ .x = rb.x - off.x - g[0], .y = rb.y - off.y - g[1], .w = rb.w, .h = rb.h };
     }
 
-    /// Place reactive popups again whose parent moved or resized (their
-    /// bounds changed), parents first, and configure them.
     pub fn replaceReactivePopups(self: *NativeWaylandServer) void {
         var d: u8 = 1;
         while (d <= 16) : (d += 1) {
@@ -2894,7 +2534,6 @@ pub const NativeWaylandServer = struct {
         }
     }
 
-    /// Place popup `pp` by positioner `ps` against the compositor's bounds.
     fn placePopupSlot(self: *NativeWaylandServer, pp: *XdgPopup, ps: XdgPositioner) void {
         const bounds = self.popupBounds(pp);
         pp.positioner = ps;
@@ -2907,7 +2546,6 @@ pub const NativeWaylandServer = struct {
         self.popup_gen +%= 1;
     }
 
-    /// Nearest live, undismissed grabbing popup at or above `start_surface_idx`.
     fn parentGrabbingPopup(self: *const NativeWaylandServer, start_surface_idx: u16) ?SurfaceHandle {
         var cur = start_surface_idx;
         var depth: u8 = 0;
@@ -2922,8 +2560,6 @@ pub const NativeWaylandServer = struct {
         return null;
     }
 
-    /// Popup `pp`'s grab is over (dismissed or destroyed): the grab it was
-    /// nested in, if any, holds the keyboard again.
     fn popupLetsGo(self: *NativeWaylandServer, pp: XdgPopup) void {
         if (!pp.grabbed) return;
         const h = self.surfaceHandle(pp.surface_idx) orelse return;
@@ -2931,13 +2567,11 @@ pub const NativeWaylandServer = struct {
         self.claimKeyboard(.popup, self.parentGrabbingPopup(pp.parent_surface_idx));
     }
 
-    /// xdg_popup.grab: the popup takes the keyboard from its client's surface.
     fn popupGrab(self: *NativeWaylandServer, ci: usize, pp: *XdgPopup) void {
         pp.grabbed = true;
         if (self.keyboardClient() == ci) self.claimKeyboard(.popup, self.surfaceHandle(pp.surface_idx));
     }
 
-    /// The topmost grabbing popup, if any.
     pub fn grabbedPopup(self: *const NativeWaylandServer) ?usize {
         var best: ?usize = null;
         var best_d: u8 = 0;
@@ -2952,7 +2586,6 @@ pub const NativeWaylandServer = struct {
         return best;
     }
 
-    /// Dismiss every popup of client `ci`, the most nested first.
     pub fn dismissPopups(self: *NativeWaylandServer, ci: usize) void {
         var d: u8 = 16;
         while (d > 0) : (d -= 1) {
@@ -2962,7 +2595,6 @@ pub const NativeWaylandServer = struct {
         }
     }
 
-    /// The surface a popup chain hangs from (the surface itself when not a popup).
     pub fn popupRoot(self: *const NativeWaylandServer, idx: u16) u16 {
         var cur = idx;
         var d: u8 = 0;
@@ -2973,7 +2605,6 @@ pub const NativeWaylandServer = struct {
         return cur;
     }
 
-    /// Dismiss every popup hanging from surface `root` (an unmapped window), the most nested first.
     pub fn dismissPopupsOf(self: *NativeWaylandServer, root: u16) void {
         var d: u8 = 16;
         while (d > 0) : (d -= 1) {
@@ -2990,7 +2621,7 @@ pub const NativeWaylandServer = struct {
         if (!cl.used or pp.done_sent) return;
         pp.done_sent = true;
         var w: WlWriter = .{};
-        cl.queueTx(w.finish(pp.popup_id, 1)); // xdg_popup.popup_done = opcode 1
+        cl.queueTx(w.finish(pp.popup_id, 1));
         _ = cl.flushTx();
         self.popupLetsGo(pp.*);
     }
@@ -3001,30 +2632,27 @@ pub const NativeWaylandServer = struct {
         const cl = &self.clients[ls.client_idx];
         if (!cl.used) return;
         var w: WlWriter = .{};
-        cl.queueTx(w.finish(ls.obj_id, 1)); // zwlr_layer_surface_v1.closed = opcode 1
+        cl.queueTx(w.finish(ls.obj_id, 1));
         _ = cl.flushTx();
     }
 
-    /// Who has the keyboard, as j313_sched's focus_map names it: 0 for nobody.
     pub fn focusedClientPid(self: *const NativeWaylandServer) u32 {
         return self.clients[self.keyboardClient() orelse return 0].pid;
     }
 
-    /// wl_keyboard.enter and the modifiers that must follow it. A client
-    /// without a keyboard hears them when it makes one (get_keyboard).
     fn emitKeyboardEnterObj(self: *NativeWaylandServer, cl: *Client, kbd_id: u32, surface_obj_id: u32) void {
         var w: WlWriter = .{};
         w.putU32(self.nextSerial());
         w.putU32(surface_obj_id);
         w.putU32Array(&.{});
-        cl.queueTx(w.finish(kbd_id, 1)); // wl_keyboard.enter = opcode 1
+        cl.queueTx(w.finish(kbd_id, 1));
         var mw: WlWriter = .{};
         mw.putU32(self.nextSerial());
         mw.putU32(self.mods_depressed);
         mw.putU32(0);
         mw.putU32(self.mods_locked);
         mw.putU32(0);
-        cl.queueTx(mw.finish(kbd_id, 4)); // wl_keyboard.modifiers = opcode 4
+        cl.queueTx(mw.finish(kbd_id, 4));
     }
 
     fn emitKeyboardEnter(self: *NativeWaylandServer, ci: usize, surface_obj_id: u32) void {
@@ -3036,7 +2664,7 @@ pub const NativeWaylandServer = struct {
             w.putU32(self.nextSerial());
             w.putU32(surface_obj_id);
             w.putU32Array(&.{});
-            cl.queueTx(w.finish(o.id, 1)); // wl_keyboard.enter = opcode 1
+            cl.queueTx(w.finish(o.id, 1));
             any = true;
         }
         if (any) self.sendKeyboardModifiers(ci, self.mods_depressed, 0, self.mods_locked, 0);
@@ -3050,7 +2678,7 @@ pub const NativeWaylandServer = struct {
             var w: WlWriter = .{};
             w.putU32(self.nextSerial());
             w.putU32(surface_obj_id);
-            cl.queueTx(w.finish(o.id, 2)); // wl_keyboard.leave = opcode 2
+            cl.queueTx(w.finish(o.id, 2));
             any = true;
         }
         if (any) _ = cl.flushTx();
@@ -3068,10 +2696,8 @@ pub const NativeWaylandServer = struct {
         self.emitKeyboardModifiers(ci, depressed, latched, locked, group);
     }
 
-    /// Active cursor visual mode for the pointer's client.
     pub const CursorMode = enum(u8) { shape, surface, hidden };
 
-    /// Resolved cursor representation for compositing.
     pub const ActiveCursor = union(enum) {
         hidden,
         shape: u32,
@@ -3081,19 +2707,16 @@ pub const NativeWaylandServer = struct {
             hotspot_y: i32,
             logical_w: f32,
             logical_h: f32,
-            /// The part of its buffer it shows (surfaceView).
             uv: [4]f32 = .{ 0, 0, 1, 1 },
             commit_count: u64,
         },
     };
 
-    /// Client `ci` hid the pointer (wl_pointer.set_cursor with no surface).
     pub fn cursorHiddenBy(self: *const NativeWaylandServer, ci: ?usize) bool {
         const c = ci orelse return false;
         return self.cursor_none_client != null and self.cursor_none_client.? == c;
     }
 
-    /// Resolve how the cursor should be drawn while client `ci` has pointer focus.
     pub fn activeCursor(self: *const NativeWaylandServer, ci: ?usize) ActiveCursor {
         const c = ci orelse return .{ .shape = 1 };
         if (self.cursorHiddenBy(c)) return .hidden;
@@ -3123,8 +2746,6 @@ pub const NativeWaylandServer = struct {
         return s.client_idx;
     }
 
-    /// The pointer is over `h` now, at surface-local (sx, sy): a leave to
-    /// where it was, if that is alive, and an enter.
     pub fn movePointerFocus(self: *NativeWaylandServer, h: ?SurfaceHandle, sx: f32, sy: f32) void {
         if (SurfaceHandle.eql(h, self.pointer_focus)) return;
         // A surface the client destroyed (a closed menu under the pointer)
@@ -3137,7 +2758,6 @@ pub const NativeWaylandServer = struct {
     fn emitPointerEnter(self: *NativeWaylandServer, ci: usize, surface_obj_id: u32, sx: f32, sy: f32) void {
         const cl = &self.clients[ci];
         const ptr_id = cl.findFirstObjOfKind(.pointer) orelse return;
-        // A client sets its cursor anew on every enter (wl_pointer.enter).
         if (self.cursorHiddenBy(ci)) self.cursor_none_client = null;
         if (self.cursor_surface_client == null or self.cursor_surface_client.? != ci) {
             self.cursor_mode = .shape;
@@ -3153,7 +2773,7 @@ pub const NativeWaylandServer = struct {
         w.putU32(surface_obj_id);
         w.putFixed(sx);
         w.putFixed(sy);
-        cl.queueTx(w.finish(ptr_id, 0)); // wl_pointer.enter = opcode 0
+        cl.queueTx(w.finish(ptr_id, 0));
         self.sendPointerFrame(ci);
     }
 
@@ -3163,7 +2783,7 @@ pub const NativeWaylandServer = struct {
         var w: WlWriter = .{};
         w.putU32(self.nextSerial());
         w.putU32(surface_obj_id);
-        cl.queueTx(w.finish(ptr_id, 1)); // wl_pointer.leave = opcode 1
+        cl.queueTx(w.finish(ptr_id, 1));
         self.sendPointerFrame(ci);
     }
 
@@ -3175,7 +2795,7 @@ pub const NativeWaylandServer = struct {
         w.putU32(time_ms);
         w.putFixed(sx);
         w.putFixed(sy);
-        cl.queueTx(w.finish(ptr_id, 2)); // wl_pointer.motion = opcode 2
+        cl.queueTx(w.finish(ptr_id, 2));
         self.sendPointerFrame(ci);
     }
 
@@ -3188,7 +2808,7 @@ pub const NativeWaylandServer = struct {
         w.putU32(time_ms);
         w.putU32(button);
         w.putU32(if (pressed) 1 else 0);
-        cl.queueTx(w.finish(ptr_id, 3)); // wl_pointer.button = opcode 3
+        cl.queueTx(w.finish(ptr_id, 3));
         self.sendPointerFrame(ci);
     }
 
@@ -3200,13 +2820,10 @@ pub const NativeWaylandServer = struct {
         w.putU32(time_ms);
         w.putU32(axis);
         w.putFixed(value);
-        cl.queueTx(w.finish(ptr_id, 4)); // wl_pointer.axis = opcode 4
+        cl.queueTx(w.finish(ptr_id, 4));
         self.sendPointerFrame(ci);
     }
 
-    /// Emit one atomic wl_pointer scroll frame (v5..v9): axis_source, optional
-    /// axis_relative_direction (v9), axis_value120 (v8+) / axis_discrete (v5..v7)
-    /// for wheel sources, vertical/horizontal axis deltas, and a single frame event.
     pub fn sendPointerAxisBundle(
         self: *NativeWaylandServer,
         ci: usize,
@@ -3228,72 +2845,70 @@ pub const NativeWaylandServer = struct {
         if (ptr.version >= 5) {
             var sw: WlWriter = .{};
             sw.putU32(source);
-            cl.queueTx(sw.finish(ptr.id, 6)); // wl_pointer.axis_source = opcode 6
+            cl.queueTx(sw.finish(ptr.id, 6));
         }
-        const rel_dir: u32 = if (natural) 1 else 0; // 0=identical, 1=inverted
+        const rel_dir: u32 = if (natural) 1 else 0;
         if (dy != 0 or v120_y != 0) {
             if (ptr.version >= 9) {
                 var dw: WlWriter = .{};
-                dw.putU32(0); // vertical
+                dw.putU32(0);
                 dw.putU32(rel_dir);
-                cl.queueTx(dw.finish(ptr.id, 10)); // wl_pointer.axis_relative_direction
+                cl.queueTx(dw.finish(ptr.id, 10));
             }
             if (source == 0 and v120_y != 0) {
                 if (ptr.version >= 8) {
                     var vw: WlWriter = .{};
                     vw.putU32(0);
                     vw.putI32(v120_y);
-                    cl.queueTx(vw.finish(ptr.id, 9)); // wl_pointer.axis_value120
+                    cl.queueTx(vw.finish(ptr.id, 9));
                 } else if (ptr.version >= 5) {
                     const disc = @divTrunc(v120_y, 120);
                     if (disc != 0) {
                         var dw: WlWriter = .{};
                         dw.putU32(0);
                         dw.putI32(disc);
-                        cl.queueTx(dw.finish(ptr.id, 8)); // wl_pointer.axis_discrete
+                        cl.queueTx(dw.finish(ptr.id, 8));
                     }
                 }
             }
             var aw: WlWriter = .{};
             aw.putU32(time_ms);
-            aw.putU32(0); // vertical
+            aw.putU32(0);
             aw.putFixed(dy);
-            cl.queueTx(aw.finish(ptr.id, 4)); // wl_pointer.axis
+            cl.queueTx(aw.finish(ptr.id, 4));
         }
         if (dx != 0 or v120_x != 0) {
             if (ptr.version >= 9) {
                 var dw: WlWriter = .{};
-                dw.putU32(1); // horizontal
+                dw.putU32(1);
                 dw.putU32(rel_dir);
-                cl.queueTx(dw.finish(ptr.id, 10)); // wl_pointer.axis_relative_direction
+                cl.queueTx(dw.finish(ptr.id, 10));
             }
             if (source == 0 and v120_x != 0) {
                 if (ptr.version >= 8) {
                     var vw: WlWriter = .{};
                     vw.putU32(1);
                     vw.putI32(v120_x);
-                    cl.queueTx(vw.finish(ptr.id, 9)); // wl_pointer.axis_value120
+                    cl.queueTx(vw.finish(ptr.id, 9));
                 } else if (ptr.version >= 5) {
                     const disc = @divTrunc(v120_x, 120);
                     if (disc != 0) {
                         var dw: WlWriter = .{};
                         dw.putU32(1);
                         dw.putI32(disc);
-                        cl.queueTx(dw.finish(ptr.id, 8)); // wl_pointer.axis_discrete
+                        cl.queueTx(dw.finish(ptr.id, 8));
                     }
                 }
             }
             var aw: WlWriter = .{};
             aw.putU32(time_ms);
-            aw.putU32(1); // horizontal
+            aw.putU32(1);
             aw.putFixed(dx);
-            cl.queueTx(aw.finish(ptr.id, 4)); // wl_pointer.axis
+            cl.queueTx(aw.finish(ptr.id, 4));
         }
         self.sendPointerFrame(ci);
     }
 
-    /// Emit one atomic wl_pointer scroll-stop frame (v5+): axis_source + axis_stop(V/H) + frame.
-    /// Signals finger lift so Chromium/GTK/Firefox/kaj can trigger kinetic fling or snap-back.
     pub fn sendPointerAxisStopBundle(
         self: *NativeWaylandServer,
         ci: usize,
@@ -3312,18 +2927,18 @@ pub const NativeWaylandServer = struct {
 
         var sw: WlWriter = .{};
         sw.putU32(source);
-        cl.queueTx(sw.finish(ptr.id, 6)); // wl_pointer.axis_source
+        cl.queueTx(sw.finish(ptr.id, 6));
         if (vertical) {
             var w: WlWriter = .{};
             w.putU32(time_ms);
-            w.putU32(0); // vertical
-            cl.queueTx(w.finish(ptr.id, 7)); // wl_pointer.axis_stop
+            w.putU32(0);
+            cl.queueTx(w.finish(ptr.id, 7));
         }
         if (horizontal) {
             var w: WlWriter = .{};
             w.putU32(time_ms);
-            w.putU32(1); // horizontal
-            cl.queueTx(w.finish(ptr.id, 7)); // wl_pointer.axis_stop
+            w.putU32(1);
+            cl.queueTx(w.finish(ptr.id, 7));
         }
         self.sendPointerFrame(ci);
     }
@@ -3342,7 +2957,6 @@ pub const NativeWaylandServer = struct {
         _ = cl.flushTx();
     }
 
-    /// Broadcast the active clipboard `DataSource` to a client's `wl_data_device`.
     pub fn sendSelectionToClient(self: *NativeWaylandServer, ci: usize) void {
         if (ci >= MAX_CLIENTS or !self.clients[ci].used) return;
         const cl = &self.clients[ci];
@@ -3351,8 +2965,6 @@ pub const NativeWaylandServer = struct {
         _ = cl.flushTx();
     }
 
-    // ---- Daily-driver protocol state (selections, sync, presentation, idle, lock, activation) ----
-
     fn selectionPtr(self: *NativeWaylandServer, which: Selection) *?u16 {
         return switch (which) {
             .clipboard => &self.selection_source_idx,
@@ -3360,8 +2972,6 @@ pub const NativeWaylandServer = struct {
         };
     }
 
-    /// Point `which` at source `src_idx` (null clears it), cancel the source it
-    /// replaces, and tell every device of every family.
     pub fn setSelection(self: *NativeWaylandServer, which: Selection, src_idx: ?u16) void {
         const slot = self.selectionPtr(which);
         if (slot.*) |old| {
@@ -3381,7 +2991,6 @@ pub const NativeWaylandServer = struct {
         _ = owner.flushTx();
     }
 
-    /// A destroyed source leaves every selection it held empty.
     fn forgetSource(self: *NativeWaylandServer, idx: u16) void {
         inline for (.{ Selection.clipboard, Selection.primary }) |which| {
             if (self.selectionPtr(which).* == idx) {
@@ -3413,13 +3022,7 @@ pub const NativeWaylandServer = struct {
         }
     }
 
-    /// Offer selection `which` on device `dev_id` (a new offer of `family`,
-    /// its mime types, then the device's selection event `sel_opcode`).
-    /// Every device's selection event ends the life of the offer it last got
-    /// for that selection (wl_data_device.selection, the data-control
-    /// selection events), so this always sends one: with an offer when the
-    /// selection has a source and an offer fits, a null offer otherwise. A
-    /// fresh device that got nothing would wait forever (wl-paste hung so).
+    /// Always sends a selection event (or null offer): a fresh device waiting for one hangs (wl-paste).
     fn sendOffer(self: *NativeWaylandServer, ci: usize, dev_id: u32, family: SelectionFamily, which: Selection, sel_opcode: u16) void {
         const cl = &self.clients[ci];
         self.retireOffers(ci, dev_id, which);
@@ -3436,18 +3039,18 @@ pub const NativeWaylandServer = struct {
             }
         }
         const os = offer_slot orelse return sendNullSelection(cl, dev_id, sel_opcode);
-        const dev_ver = if (cl.findObj(dev_id)) |o| o.version else 1; // an offer speaks its device's version
+        const dev_ver = if (cl.findObj(dev_id)) |o| o.version else 1;
         if (!cl.addObj(offer_id, family.offerKind(), dev_ver, os)) {
             self.data_offers[os] = .{};
             return sendNullSelection(cl, dev_id, sel_opcode);
         }
         var dw: WlWriter = .{};
         dw.putU32(offer_id);
-        cl.queueTx(dw.finish(dev_id, 0)); // data_offer(new id) is opcode 0 in every family
+        cl.queueTx(dw.finish(dev_id, 0));
         for (0..src.?.mime_count) |mi| {
             var ow: WlWriter = .{};
             ow.putString(src.?.mimeAt(mi));
-            cl.queueTx(ow.finish(offer_id, 0)); // offer(mime)
+            cl.queueTx(ow.finish(offer_id, 0));
         }
         var sw: WlWriter = .{};
         sw.putU32(offer_id);
@@ -3456,13 +3059,10 @@ pub const NativeWaylandServer = struct {
 
     fn sendNullSelection(cl: *Client, dev_id: u32, sel_opcode: u16) void {
         var nw: WlWriter = .{};
-        nw.putU32(0); // null offer clears the selection
+        nw.putU32(0);
         cl.queueTx(nw.finish(dev_id, sel_opcode));
     }
 
-    /// Free the table slot of the offer device `dev_id` last got for `which`.
-    /// The client's object stays (the client destroys it) but goes inert, so
-    /// a client that never destroys superseded offers cannot fill the table.
     fn retireOffers(self: *NativeWaylandServer, ci: usize, dev_id: u32, which: Selection) void {
         const cl = &self.clients[ci];
         for (&self.data_offers) |*do| if (do.used and do.client_idx == ci and do.dev_id == dev_id and do.which == which) {
@@ -3471,8 +3071,6 @@ pub const NativeWaylandServer = struct {
         };
     }
 
-    /// A request on a retired offer: receive's fd is closed (so later fds stay
-    /// matched to their requests), destroy frees the id, the rest do nothing.
     fn inertOfferRequest(cl: *Client, obj_id: u32, receive: bool, destroy: bool) void {
         if (receive) if (cl.takeRxFd()) |fd| {
             _ = linux.close(fd);
@@ -3480,17 +3078,11 @@ pub const NativeWaylandServer = struct {
         if (destroy) destroyObj(cl, obj_id);
     }
 
-    /// A screencopy frame waits for the compositor's pixels.
     pub fn screencopyPending(self: *const NativeWaylandServer) bool {
         for (&self.screencopy_frames) |*sf| if (sf.used and sf.copy_pending) return true;
         return false;
     }
 
-    /// Answer every frame waiting in copy(): fill its wl_shm buffer from `px`
-    /// (the output's composed pixels, 0xAARRGGBB rows `w` wide and `h` tall,
-    /// top row first) and send flags + ready; a frame whose buffer is not a
-    /// wl_shm buffer of the advertised size and format, or with no pixels to
-    /// give (null), gets failed.
     pub fn completeScreencopy(self: *NativeWaylandServer, px: ?[]const u32, w: u32, h: u32, ts_ns: u64) void {
         for (&self.screencopy_frames) |*sf| {
             if (!sf.used or !sf.copy_pending) continue;
@@ -3503,18 +3095,18 @@ pub const NativeWaylandServer = struct {
             const filled = if (px) |p| self.fillScreencopy(sf, p, w, h) else false;
             if (filled) {
                 var fw: WlWriter = .{};
-                fw.putU32(0); // flags: not y-inverted
+                fw.putU32(0);
                 cl.queueTx(fw.finish(sf.obj_id, 1));
                 const secs = ts_ns / std.time.ns_per_s;
                 var rw: WlWriter = .{};
                 rw.putU32(@truncate(secs >> 32));
                 rw.putU32(@truncate(secs));
                 rw.putU32(@intCast(ts_ns % std.time.ns_per_s));
-                cl.queueTx(rw.finish(sf.obj_id, 2)); // ready
+                cl.queueTx(rw.finish(sf.obj_id, 2));
                 sf.ready_sent = true;
             } else {
                 var fw: WlWriter = .{};
-                cl.queueTx(fw.finish(sf.obj_id, 3)); // failed
+                cl.queueTx(fw.finish(sf.obj_id, 3));
                 sf.failed_sent = true;
             }
             _ = cl.flushTx();
@@ -3528,7 +3120,7 @@ pub const NativeWaylandServer = struct {
         if (o.kind != .buffer or o.slot_idx >= self.buffers.len) return false;
         const b = &self.buffers[o.slot_idx];
         if (!b.used or b.kind != .shm or b.width != sf.width or b.height != sf.height) return false;
-        if (b.format != 0 and b.format != 1) return false; // ARGB8888 / XRGB8888
+        if (b.format != 0 and b.format != 1) return false;
         if (b.stride < b.width * 4 or b.pool_idx >= self.pools.len) return false;
         const pool = &self.pools[b.pool_idx];
         if (!pool.used or pool.fd < 0) return false;
@@ -3556,7 +3148,6 @@ pub const NativeWaylandServer = struct {
         return true;
     }
 
-    /// offer.receive(mime, fd): the source's owner gets send(mime, fd).
     fn forwardReceive(self: *NativeWaylandServer, offer_idx: u16, mime: []const u8, fd: i32) void {
         const do = &self.data_offers[offer_idx];
         if (do.source_idx >= self.data_sources.len or !self.data_sources[do.source_idx].used) return;
@@ -3587,8 +3178,6 @@ pub const NativeWaylandServer = struct {
         };
     }
 
-    /// The server cannot hold what the client asked for: wl_display.error
-    /// no_memory, then the client is dropped (libwayland's wl_client_post_no_memory).
     fn noMemory(cl: *Client, msg: []const u8) void {
         postError(cl, 1, 2, msg);
         cl.doomed = true;
@@ -3596,9 +3185,6 @@ pub const NativeWaylandServer = struct {
 
     const Share = enum { surface, toplevel };
 
-    /// Client CI may not take another KIND slot: none is free, or it holds
-    /// a quarter of them and only the reserve is left. One client opening
-    /// windows without end then cannot keep every other client from mapping one.
     fn overShare(self: *const NativeWaylandServer, ci: usize, kind: Share) bool {
         var held: usize = 0;
         var used: usize = 0;
@@ -3622,7 +3208,6 @@ pub const NativeWaylandServer = struct {
         return total - used <= reserve and held >= total / 4;
     }
 
-    /// Send `wl_display.error` (the client is expected to disconnect).
     pub fn postError(cl: *Client, obj_id: u32, code: u32, msg: []const u8) void {
         var w: WlWriter = .{};
         w.putU32(obj_id);
@@ -3641,7 +3226,6 @@ pub const NativeWaylandServer = struct {
         if (self.syncobj_ops.signal) |f| f(self.syncobj_ops.ctx, self.sync_timelines[sp.timeline_idx].handle, sp.point);
     }
 
-    /// Has acquire point `sp` signalled? (A destroyed timeline: yes, nothing to wait for.)
     fn acquireReady(self: *NativeWaylandServer, sp: SyncPoint) bool {
         if (sp.timeline_idx >= self.sync_timelines.len or !self.sync_timelines[sp.timeline_idx].used) return true;
         const f = self.syncobj_ops.ready orelse return true;
@@ -3653,8 +3237,6 @@ pub const NativeWaylandServer = struct {
         if (self.syncobj_ops.unwatch) |f| f(self.syncobj_ops.ctx, h.watch_fd);
     }
 
-    /// Drop a held commit that will never be shown (superseded, or its surface
-    /// gone): its buffer is released at once.
     fn dropHeld(self: *NativeWaylandServer, ss: *SyncSurface) void {
         const h = ss.held_commit orelse return;
         ss.held_commit = null;
@@ -3664,7 +3246,6 @@ pub const NativeWaylandServer = struct {
             self.sendBufferRelease(ss.client_idx, h.state.buffer_obj_id);
     }
 
-    /// A sync surface going away: release what it holds.
     fn resetSyncSurface(self: *NativeWaylandServer, ss: *SyncSurface) void {
         self.dropHeld(ss);
         const serial = if (ss.surface_idx < self.surfaces.len) self.surfaces[ss.surface_idx].held_serial else 0;
@@ -3672,7 +3253,6 @@ pub const NativeWaylandServer = struct {
         ss.* = .{};
     }
 
-    /// The surface's pending state, latched by a commit (frame callback and damage are per commit).
     fn takePending(surf: *Surface) SurfaceState {
         const s = surf.pending;
         surf.pending.frame_cb_id = 0;
@@ -3681,7 +3261,6 @@ pub const NativeWaylandServer = struct {
         return s;
     }
 
-    /// Apply the held commits whose acquire points have signalled.
     fn applyReadyCommits(self: *NativeWaylandServer) void {
         for (&self.sync_surfaces) |*ss| {
             const h = ss.held_commit orelse continue;
@@ -3693,8 +3272,6 @@ pub const NativeWaylandServer = struct {
         }
     }
 
-    /// Surfaces with a commit waiting for its acquire point; `unwatched_only`:
-    /// just those with no watch fd, which only a step re-checks.
     pub fn heldCommits(self: *const NativeWaylandServer, unwatched_only: bool) usize {
         var n: usize = 0;
         for (self.sync_surfaces) |ss| {
@@ -3704,7 +3281,6 @@ pub const NativeWaylandServer = struct {
         return n;
     }
 
-    /// presented (or discarded) for every feedback a commit latched.
     pub fn presentFeedback(self: *NativeWaylandServer, ts_ns: u64, refresh_ns: u32, seq: u64, flags: u32) usize {
         var n: usize = 0;
         for (&self.feedbacks) |*fb| {
@@ -3714,7 +3290,7 @@ pub const NativeWaylandServer = struct {
                 if (cl.findFirstObjOfKind(.output)) |out_id| {
                     var ow: WlWriter = .{};
                     ow.putU32(out_id);
-                    cl.queueTx(ow.finish(fb.obj_id, 0)); // sync_output
+                    cl.queueTx(ow.finish(fb.obj_id, 0));
                 }
                 const sec = ts_ns / std.time.ns_per_s;
                 var w: WlWriter = .{};
@@ -3725,7 +3301,7 @@ pub const NativeWaylandServer = struct {
                 w.putU32(@truncate(seq >> 32));
                 w.putU32(@truncate(seq));
                 w.putU32(flags);
-                cl.queueTx(w.finish(fb.obj_id, 1)); // presented
+                cl.queueTx(w.finish(fb.obj_id, 1));
                 cl.removeObj(fb.obj_id);
                 sendDeleteId(cl, fb.obj_id);
                 _ = cl.flushTx();
@@ -3740,15 +3316,13 @@ pub const NativeWaylandServer = struct {
         const cl = &self.clients[fb.client_idx];
         if (cl.used) {
             var w: WlWriter = .{};
-            cl.queueTx(w.finish(fb.obj_id, 2)); // discarded
+            cl.queueTx(w.finish(fb.obj_id, 2));
             cl.removeObj(fb.obj_id);
             sendDeleteId(cl, fb.obj_id);
         }
         fb.* = .{};
     }
 
-    /// A surface commit: feedback still waiting from the previous commit was
-    /// never shown (discarded); the new ones wait for the next frame.
     fn latchFeedback(self: *NativeWaylandServer, surface_idx: u16) void {
         for (&self.feedbacks) |*fb| {
             if (fb.used and fb.surface_idx == surface_idx and fb.committed) self.discardFeedback(fb);
@@ -3758,8 +3332,6 @@ pub const NativeWaylandServer = struct {
         }
     }
 
-    /// Release surface slot `si`: clear the slot, detach roles/protocol state,
-    /// and notify `commit_hook` (.none) so GPU/CPU buffers are freed and outputs dirty.
     fn freeSurface(self: *NativeWaylandServer, si: u16) void {
         if (si >= self.surfaces.len or !self.surfaces[si].used) return;
         if (self.syncSurfaceFor(si)) |ss| if (ss.held_release) |sp| {
@@ -3771,12 +3343,8 @@ pub const NativeWaylandServer = struct {
         self.commit_hook.call(si, .none);
     }
 
-    /// A destroyed wl_surface takes its sync surface, feedback, inhibitors
-    /// and lock surfaces with it.
     fn forgetSurface(self: *NativeWaylandServer, surface_idx: u16) void {
         if (self.scanout_surface == surface_idx) self.scanout_surface = null;
-        // A role object whose surface or parent goes is inert until it is
-        // destroyed: it must not hang off whatever surface reuses the slot.
         for (&self.subsurfaces) |*ss| if (ss.used and (ss.surface_idx == surface_idx or ss.parent_surface_idx == surface_idx)) {
             ss.surface_idx = INERT_SURFACE;
             ss.parent_surface_idx = INERT_SURFACE;
@@ -3819,11 +3387,6 @@ pub const NativeWaylandServer = struct {
         self.dropDeadClaimsWithPopup(popup_fallback, replace_popup);
     }
 
-    /// linux-drm-syncobj on commit: a newly attached buffer needs both points
-    /// (protocol errors otherwise). Never waits: a commit whose acquire point
-    /// has not signalled is held (later commits queue behind it).
-    /// .apply: apply the commit now, holding `release` (if any) for its buffer;
-    /// .hold: commitSync held it (applyReadyCommits applies it); .reject: a protocol error.
     const SyncDecision = union(enum) { reject, apply: ?SyncPoint, hold };
 
     fn commitSync(self: *NativeWaylandServer, cl: *Client, surface_idx: u16) SyncDecision {
@@ -3836,10 +3399,9 @@ pub const NativeWaylandServer = struct {
         }
         if (!ss.pending_attach) {
             if (ss.pending_acquire != null or ss.pending_release != null) {
-                postError(cl, ss.obj_id, 3, "sync points without a buffer"); // no_buffer
+                postError(cl, ss.obj_id, 3, "sync points without a buffer");
                 return .reject;
             }
-            // No new buffer: queue behind a held commit (merged into it), else apply.
             if (ss.held_commit == null) return .{ .apply = null };
             const h = &ss.held_commit.?;
             var next = takePending(surf);
@@ -3855,18 +3417,17 @@ pub const NativeWaylandServer = struct {
             return .hold;
         }
         const acq = ss.pending_acquire orelse {
-            postError(cl, ss.obj_id, 4, "no acquire point"); // no_acquire_point
+            postError(cl, ss.obj_id, 4, "no acquire point");
             return .reject;
         };
         const rel = ss.pending_release orelse {
-            postError(cl, ss.obj_id, 5, "no release point"); // no_release_point
+            postError(cl, ss.obj_id, 5, "no release point");
             return .reject;
         };
         if (acq.timeline_idx == rel.timeline_idx and rel.point <= acq.point) {
-            postError(cl, ss.obj_id, 6, "release point not after acquire point"); // conflicting_points
+            postError(cl, ss.obj_id, 6, "release point not after acquire point");
             return .reject;
         }
-        // A newer buffer supersedes a held one, which is never shown.
         if (ss.held_commit) |old| {
             if (old.state.frame_cb_id != 0) sendCallbackDone(cl, old.state.frame_cb_id, @truncate(surf.commit_count * 16));
             self.dropHeld(ss);
@@ -3879,8 +3440,6 @@ pub const NativeWaylandServer = struct {
         return .hold;
     }
 
-    /// Make `state` (a commit's latched pending state) current on surface
-    /// `slot_idx`: the commit hook, buffer releases, frame callbacks, first configures.
     fn applyCommit(self: *NativeWaylandServer, ci: usize, slot_idx: u16, state: SurfaceState, release: ?SyncPoint) void {
         const cl = &self.clients[ci];
         const surf = &self.surfaces[slot_idx];
@@ -3890,14 +3449,11 @@ pub const NativeWaylandServer = struct {
                 old_point = ss.held_release;
                 ss.held_release = release;
             }
-        } else if (release) |rel| self.signalRelease(rel); // its buffer was destroyed while the commit waited
+        } else if (release) |rel| self.signalRelease(rel);
         self.latchFeedback(slot_idx);
         self.latchConstraint(slot_idx);
         surf.current = state;
         surf.commit_count += 1;
-        // Only an attach changes what the surface shows. Each attached buffer is
-        // released once: shm at once (the commit hook copied it), a dmabuf when
-        // another replaces it.
         if (state.attached) {
             self.reportCommit(cl, slot_idx, state.buffer_obj_id);
             const replaced = if (surf.held_buffer != state.buffer_obj_id) surf.held_buffer else 0;
@@ -3911,20 +3467,15 @@ pub const NativeWaylandServer = struct {
             }
         }
 
-        // First commit: wl_surface.enter on every output the client bound
-        // (outputs bound later are entered as they are bound).
         if (!surf.entered_output) self.enterOnFirstCommit(slot_idx);
 
         if (surf.current.frame_cb_id != 0) {
             if (self.holdsFrameCallbacks(slot_idx)) {
-                // Hidden windows get no frame callbacks, as on sway: a video or
-                // animation on another workspace must not run unseen.
                 if (surf.held_frame_cb != 0) sendCallbackDone(cl, surf.held_frame_cb, @truncate(surf.commit_count * 16));
                 surf.held_frame_cb = surf.current.frame_cb_id;
             } else sendCallbackDone(cl, surf.current.frame_cb_id, @truncate(surf.commit_count * 16));
             surf.current.frame_cb_id = 0;
         }
-        // Send initial xdg configure on first commit of any toplevel/popup/layer on this surface
         const log_w = @divTrunc(self.output_w, @max(self.output_scale, 1));
         const log_h = @divTrunc(self.output_h, @max(self.output_scale, 1));
         for (&self.toplevels) |*tl| {
@@ -3953,7 +3504,6 @@ pub const NativeWaylandServer = struct {
         return .{ .timeline_idx = o.slot_idx, .point = (@as(u64, hi) << 32) | lo };
     }
 
-    /// Everything of the daily-driver protocols that client `ci16` owns.
     fn cleanupProtocolState(self: *NativeWaylandServer, ci16: u16) void {
         for (&self.sync_surfaces) |*ss| if (ss.used and ss.client_idx == ci16) self.resetSyncSurface(ss);
         for (&self.sync_timelines) |*t| if (t.used and t.client_idx == ci16) {
@@ -3969,7 +3519,6 @@ pub const NativeWaylandServer = struct {
         for (&self.lock_surfaces) |*ls| if (ls.used and ls.client_idx == ci16) {
             ls.* = .{};
         };
-        // A dead locker leaves the session locked (fail closed).
         if (self.lock_client == ci16) {
             self.lock_client = null;
             self.lock_obj_id = 0;
@@ -3989,7 +3538,6 @@ pub const NativeWaylandServer = struct {
         for (&self.shortcut_inhibitors) |*ih| if (ih.used and ih.client_idx == ci16) {
             ih.* = .{};
         };
-        // Tokens outlive their maker (a launcher hands them on), but not its objects.
         for (&self.activation_tokens) |*t| if (t.used and t.client_idx == ci16) {
             if (!t.committed) t.* = .{} else t.obj_id = 0;
         };
@@ -4005,7 +3553,6 @@ pub const NativeWaylandServer = struct {
         };
     }
 
-    /// Free virtual keyboard `vi`; clients holding its keymap get the seat's back.
     fn dropVirtualKeyboard(self: *NativeWaylandServer, vi: u16) void {
         const vk = &self.virtual_keyboards[vi];
         if (vk.keymap_fd >= 0) _ = linux.close(vk.keymap_fd);
@@ -4015,8 +3562,6 @@ pub const NativeWaylandServer = struct {
         }
     }
 
-
-    /// Answer the syncs that waited for virtual input, once it was delivered.
     pub fn flushDeferredSyncs(self: *NativeWaylandServer) void {
         for (self.deferred_syncs[0..self.deferred_sync_count]) |d| {
             if (d.client_idx >= MAX_CLIENTS or !self.clients[d.client_idx].used) continue;
@@ -4042,7 +3587,6 @@ pub const NativeWaylandServer = struct {
         self.virtual_input_count += 1;
     }
 
-    /// Queue virtual keyboard VK's KEY (evdev code) for segel's router.
     fn pushVirtualKey(self: *NativeWaylandServer, vk: *const VirtualKeyboard, key: u32, pressed: bool) void {
         const sym = if (key + 8 < vk.syms.len) vk.syms[key + 8] else 0;
         self.pushVirtualInput(.{ .key = .{ .evdev_code = key, .pressed = pressed, .keysym = sym, .codepoint = xkb_text.codepointOf(sym), .mods = vk.mods } });
@@ -4056,14 +3600,12 @@ pub const NativeWaylandServer = struct {
             var nul = [_]u8{0};
             _ = linux.write(kfd, &nul, 1);
             var w: WlWriter = .{};
-            w.putU32(1); // WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1
+            w.putU32(1);
             w.putU32(@intCast(km_txt.len + 1));
             _ = cl.sendEventWithFd(w.finish(kid, 0), kfd);
         } else |_| {}
     }
 
-    /// Give client `ci`'s keyboards keymap `src` (-1 the seat's, else virtual
-    /// keyboard slot `src`) unless they already hold it.
     fn ensureKeymap(self: *NativeWaylandServer, ci: usize, src: i16) void {
         const cl = &self.clients[ci];
         if (cl.keymap_src == src) return;
@@ -4093,13 +3635,12 @@ pub const NativeWaylandServer = struct {
             w.putU32(time_ms);
             w.putU32(key);
             w.putU32(if (pressed) 1 else 0);
-            cl.queueTx(w.finish(o.id, 3)); // wl_keyboard.key = opcode 3
+            cl.queueTx(w.finish(o.id, 3));
             any = true;
         }
         if (any) _ = cl.flushTx();
     }
 
-    /// The surface the locked session shows: a live locker's lock surface.
     pub fn lockSurfaceIdx(self: *const NativeWaylandServer) ?u16 {
         for (self.lock_surfaces) |ls| {
             if (!ls.used or !self.clients[ls.client_idx].used or ls.surface_idx >= self.surfaces.len) continue;
@@ -4108,9 +3649,6 @@ pub const NativeWaylandServer = struct {
         return null;
     }
 
-    /// Idle is held off: an inhibitor's surface is mapped and shown (on no
-    /// output while its window is on a hidden workspace), or, locked, is a
-    /// lock surface (presence.inhibitorActive).
     pub fn idleInhibited(self: *const NativeWaylandServer) bool {
         const lock = self.lockSurfaceIdx();
         for (self.idle_inhibitors) |ih| {
@@ -4122,14 +3660,12 @@ pub const NativeWaylandServer = struct {
         return false;
     }
 
-    /// Idle inhibitors that exist, shown or not.
     pub fn idleInhibitorCount(self: *const NativeWaylandServer) usize {
         var n: usize = 0;
         for (self.idle_inhibitors) |ih| n += @intFromBool(ih.used);
         return n;
     }
 
-    /// User input happened: idled notifications resume and every timer restarts.
     pub fn notifyActivity(self: *NativeWaylandServer, now_ms: i64) void {
         self.now_ms = now_ms;
         self.last_activity_ms = now_ms;
@@ -4139,26 +3675,19 @@ pub const NativeWaylandServer = struct {
             const cl = &self.clients[n.client_idx];
             if (!cl.used) continue;
             var w: WlWriter = .{};
-            cl.queueTx(w.finish(n.obj_id, 1)); // resumed
+            cl.queueTx(w.finish(n.obj_id, 1));
             _ = cl.flushTx();
         }
     }
 
-    /// Send `idled` to each notification whose timeout passed without input
-    /// (an idle inhibitor holds back all but input-idle ones). Returns how many.
     pub fn tickIdle(self: *NativeWaylandServer, now_ms: i64) usize {
         self.now_ms = now_ms;
         const inhibited = self.idleInhibited();
-        // The loop may have slept since the last tick, so the end of inhibition
-        // counts from the tick that sees it, not from the last one held.
         const held = inhibited or self.idle_was_inhibited;
         self.idle_was_inhibited = inhibited;
         var n_sent: usize = 0;
         for (&self.idle_notifications) |*n| {
             if (!n.used) continue;
-            // An inhibitor holds the timer, so it counts from when the last one
-            // goes, and resumes a notification that had idled (wlroots resets
-            // the timer when inhibition starts).
             if (held and !n.input_only) {
                 n.since_ms = now_ms;
                 if (inhibited and n.idled) {
@@ -4166,7 +3695,7 @@ pub const NativeWaylandServer = struct {
                     const cl = &self.clients[n.client_idx];
                     if (cl.used) {
                         var w: WlWriter = .{};
-                        cl.queueTx(w.finish(n.obj_id, 1)); // resumed
+                        cl.queueTx(w.finish(n.obj_id, 1));
                         _ = cl.flushTx();
                     }
                 }
@@ -4179,21 +3708,18 @@ pub const NativeWaylandServer = struct {
             const cl = &self.clients[n.client_idx];
             if (!cl.used) continue;
             var w: WlWriter = .{};
-            cl.queueTx(w.finish(n.obj_id, 0)); // idled
+            cl.queueTx(w.finish(n.obj_id, 0));
             _ = cl.flushTx();
             n_sent += 1;
         }
         return n_sent;
     }
 
-    /// zwlr_output_power_v1 mode of output `slot`: 1 on, 0 off (DPMS).
     pub fn outputPowerMode(self: *const NativeWaylandServer, slot: usize) u32 {
         if (slot >= MAX_OUTPUTS) return 1;
         return if ((self.power_off & (@as(u8, 1) << @intCast(slot))) != 0) 0 else 1;
     }
 
-    /// Switch output `slot` on or off: every zwlr_output_power_v1 of it hears
-    /// the mode, and surfaces leave an output that is off (enter it again on).
     pub fn setOutputPower(self: *NativeWaylandServer, slot: usize, on: bool) void {
         if (slot >= MAX_OUTPUTS or self.outputPowerMode(slot) == @intFromBool(on)) return;
         const bit = @as(u8, 1) << @intCast(slot);
@@ -4204,7 +3730,7 @@ pub const NativeWaylandServer = struct {
                 if (!o.used or o.kind != .output_power or o.slot_idx != slot) continue;
                 var w: WlWriter = .{};
                 w.putU32(@intFromBool(on));
-                cl.queueTx(w.finish(o.id, 0)); // mode
+                cl.queueTx(w.finish(o.id, 0));
             }
         }
         for (self.surfaces, 0..) |s, i| if (s.used and s.out_mask != 0) self.applyPresence(@intCast(i));
@@ -4213,7 +3739,6 @@ pub const NativeWaylandServer = struct {
         };
     }
 
-    /// Output `slot` dark or lit (see `dark`): its surfaces leave or enter it.
     pub fn setOutputDark(self: *NativeWaylandServer, slot: usize, on: bool) void {
         if (slot >= MAX_OUTPUTS) return;
         const bit = @as(u8, 1) << @intCast(slot);
@@ -4226,7 +3751,6 @@ pub const NativeWaylandServer = struct {
         };
     }
 
-    /// The compositor's xdg_activation_v1 decision, once.
     pub fn takeActivation(self: *NativeWaylandServer) ?ActivationRequest {
         const r = self.pending_activation;
         self.pending_activation = null;
@@ -4244,13 +3768,12 @@ pub const NativeWaylandServer = struct {
             w.putU32(latched);
             w.putU32(locked);
             w.putU32(group);
-            cl.queueTx(w.finish(o.id, 4)); // wl_keyboard.modifiers = opcode 4
+            cl.queueTx(w.finish(o.id, 4));
             any = true;
         }
         if (any) _ = cl.flushTx();
     }
 
-    /// zwp_pointer_gestures_v1: which gesture object a begin/update/end goes to.
     pub const Gesture = enum { swipe, pinch, hold };
 
     fn gestureKind(g: Gesture) ObjKind {
@@ -4261,7 +3784,6 @@ pub const NativeWaylandServer = struct {
         };
     }
 
-    /// `begin(serial, time, surface, fingers)` on each of client `ci`'s `g` objects.
     pub fn sendGestureBegin(self: *NativeWaylandServer, ci: usize, g: Gesture, time_ms: u32, surface_obj_id: u32, fingers: u32) void {
         if (ci >= MAX_CLIENTS or !self.clients[ci].used) return;
         const cl = &self.clients[ci];
@@ -4278,7 +3800,6 @@ pub const NativeWaylandServer = struct {
         _ = cl.flushTx();
     }
 
-    /// Swipe `update(time, dx, dy)`, or pinch `update(time, dx, dy, scale, rotation)`.
     pub fn sendGestureUpdate(self: *NativeWaylandServer, ci: usize, g: Gesture, time_ms: u32, dx: f32, dy: f32, scale: f32, rotation: f32) void {
         if (ci >= MAX_CLIENTS or !self.clients[ci].used or g == .hold) return;
         const cl = &self.clients[ci];
@@ -4297,7 +3818,6 @@ pub const NativeWaylandServer = struct {
         _ = cl.flushTx();
     }
 
-    /// `end(serial, time, cancelled)`: opcode 2 for swipe/pinch, 1 for hold.
     pub fn sendGestureEnd(self: *NativeWaylandServer, ci: usize, g: Gesture, time_ms: u32, cancelled: bool) void {
         if (ci >= MAX_CLIENTS or !self.clients[ci].used) return;
         const cl = &self.clients[ci];
@@ -4320,10 +3840,6 @@ pub const NativeWaylandServer = struct {
         return if (tl.used and tl.gen == o.surface_gen) tl else null;
     }
 
-    /// Hold surface `idx`'s frame callbacks: presence_managed and a hidden
-    /// window's, unless it has a configure to draw (one sized while hidden
-    /// gets them until it has drawn that size: until a commit sent after the
-    /// client acked it applies, not just the ack).
     fn holdsFrameCallbacks(self: *const NativeWaylandServer, idx: u16) bool {
         const s = &self.surfaces[idx];
         if (!self.presence_managed or s.out_mask != 0) return false;
@@ -4333,7 +3849,6 @@ pub const NativeWaylandServer = struct {
         return false;
     }
 
-    /// Surface `id` of client `ci`, as a surfaces index.
     pub fn surfaceIdxFor(self: *NativeWaylandServer, ci: usize, id: u32) ?u16 {
         if (ci >= MAX_CLIENTS or !self.clients[ci].used) return null;
         return self.surfaceIdxOf(&self.clients[ci], id);
@@ -4346,8 +3861,6 @@ pub const NativeWaylandServer = struct {
         return if (s.used and s.gen == o.surface_gen) o.slot_idx else null;
     }
 
-    /// Resolve `obj_id` on client `ci` as an object of `kind` referencing a live
-    /// surface owned by `ci` with matching generation.
     fn resolveSurface(self: *NativeWaylandServer, ci: usize, obj_id: u32, kind: ObjKind) ?u16 {
         const cl = &self.clients[ci];
         const o = cl.findObj(obj_id) orelse return null;
@@ -4357,8 +3870,6 @@ pub const NativeWaylandServer = struct {
         return o.slot_idx;
     }
 
-    /// Resolve `obj_id` on client `ci` as an object of `kind` referencing a live
-    /// toplevel owned by `ci` with matching generation.
     fn resolveToplevel(self: *NativeWaylandServer, ci: usize, obj_id: u32, kind: ObjKind) ?u16 {
         const cl = &self.clients[ci];
         const o = cl.findObj(obj_id) orelse return null;
@@ -4368,7 +3879,6 @@ pub const NativeWaylandServer = struct {
         return o.slot_idx;
     }
 
-    /// Find the toplevel tagged `tag` (kaj's pane id), if any.
     pub fn findToplevelByTag(self: *NativeWaylandServer, tag: []const u8) ?*Toplevel {
         for (&self.toplevels) |*tl| if (tl.used and tl.tag_len > 0 and std.mem.eql(u8, tl.tag(), tag)) return tl;
         return null;
@@ -4381,12 +3891,10 @@ pub const NativeWaylandServer = struct {
         w.putU32(ser);
         w.putU32(@intCast(@divTrunc(self.output_w, @max(self.output_scale, 1))));
         w.putU32(@intCast(@divTrunc(self.output_h, @max(self.output_scale, 1))));
-        cl.queueTx(w.finish(ls.obj_id, 0)); // configure
+        cl.queueTx(w.finish(ls.obj_id, 0));
     }
 
     fn newActivationToken(self: *NativeWaylandServer, ci: usize, id: u32) ?u16 {
-        // Reuse a slot that is free or holds a token that activates nothing
-        // (its object is gone), else evict the oldest.
         var slot: usize = 0;
         for (self.activation_tokens, 0..) |t, i| {
             if (!t.used or (t.invalid and t.obj_id == 0)) {
@@ -4408,7 +3916,6 @@ pub const NativeWaylandServer = struct {
         return null;
     }
 
-    /// Non-blocking tick: accept new clients, drain messages, dispatch protocol requests.
     pub fn step(self: *NativeWaylandServer) void {
         if (self.listen_fd >= 0) {
             while (true) {
@@ -4472,7 +3979,7 @@ pub const NativeWaylandServer = struct {
         if (slen == 0) return "";
         const next = wire.next_after_array(pos.*, body.len, slen);
         if (next == 0) return null;
-        const s = body[pos.* .. pos.* + slen - 1]; // strip trailing NUL
+        const s = body[pos.* .. pos.* + slen - 1];
         pos.* = next;
         return s;
     }
@@ -4482,18 +3989,16 @@ pub const NativeWaylandServer = struct {
         w.putU32(name);
         w.putString(iface);
         w.putU32(version);
-        cl.queueTx(w.finish(reg_id, 0)); // wl_registry.global = opcode 0
+        cl.queueTx(w.finish(reg_id, 0));
     }
 
     fn sendCallbackDone(cl: *Client, cb_id: u32, data: u32) void {
         var w: WlWriter = .{};
         w.putU32(data);
-        cl.queueTx(w.finish(cb_id, 0)); // wl_callback.done = opcode 0
+        cl.queueTx(w.finish(cb_id, 0));
         sendDeleteId(cl, cb_id);
     }
 
-    /// Whether TL is a dialog: it has a parent window, or a fixed size (its
-    /// min and max size agree), as sway tells the windows it floats.
     pub fn isDialog(self: *const NativeWaylandServer, tl: *const Toplevel) bool {
         if (tl.parent_toplevel_id != 0) return true;
         if (tl.surface_idx >= self.surfaces.len) return false;
@@ -4501,9 +4006,6 @@ pub const NativeWaylandServer = struct {
         return st.min_size[0] > 0 and st.min_size[1] > 0 and std.mem.eql(i32, &st.min_size, &st.max_size);
     }
 
-    /// Configure toplevel slot `tl_idx` to W x H logical (0 lets the client
-    /// pick) with its `fullscreen`, `tiled`, `activated` and `suspended`
-    /// states; the serial its ack carries, or 0 when there is no such toplevel.
     pub fn configureToplevel(self: *NativeWaylandServer, tl_idx: usize, width: i32, height: i32) u32 {
         if (tl_idx >= self.toplevels.len) return 0;
         const tl = &self.toplevels[tl_idx];
@@ -4516,18 +4018,18 @@ pub const NativeWaylandServer = struct {
         var states_buf: [9]u32 = undefined;
         var states_len: usize = 0;
         if (tl.maximized) {
-            states_buf[states_len] = 1; // XDG_TOPLEVEL_STATE_MAXIMIZED
+            states_buf[states_len] = 1;
             states_len += 1;
         }
         if (tl.fullscreen) {
-            states_buf[states_len] = 2; // XDG_TOPLEVEL_STATE_FULLSCREEN
+            states_buf[states_len] = 2;
             states_len += 1;
         }
         if (tl.activated) {
-            states_buf[states_len] = 4; // XDG_TOPLEVEL_STATE_ACTIVATED
+            states_buf[states_len] = 4;
             states_len += 1;
         }
-        if (tl.tiled) for ([_]u32{ 5, 6, 7, 8 }) |s| { // TILED_LEFT, _RIGHT, _TOP, _BOTTOM
+        if (tl.tiled) for ([_]u32{ 5, 6, 7, 8 }) |s| {
             states_buf[states_len] = s;
             states_len += 1;
         };
@@ -4541,18 +4043,15 @@ pub const NativeWaylandServer = struct {
         tw.putI32(width);
         tw.putI32(height);
         tw.putU32Array(states_buf[0..states_len]);
-        cl.queueTx(tw.finish(tl.toplevel_id, 0)); // xdg_toplevel.configure = 0
+        cl.queueTx(tw.finish(tl.toplevel_id, 0));
 
         const ser = self.nextSerial();
         tl.last_configure_serial = ser;
         tl.configured = true;
         var sw: WlWriter = .{};
         sw.putU32(ser);
-        cl.queueTx(sw.finish(tl.xdg_surface_id, 0)); // xdg_surface.configure = 0
+        cl.queueTx(sw.finish(tl.xdg_surface_id, 0));
 
-        // A hidden window waits on its held frame callback before it draws
-        // anything new, so a size given ahead (preconfigure, Cmd+I's stashed
-        // popup) would never be drawn until it shows: let it draw this one.
         if (tl.surface_idx < self.surfaces.len) {
             const s = &self.surfaces[tl.surface_idx];
             if (s.used and s.held_frame_cb != 0) {
@@ -4568,14 +4067,14 @@ pub const NativeWaylandServer = struct {
         pw.putI32(pp.y);
         pw.putI32(pp.width);
         pw.putI32(pp.height);
-        cl.queueTx(pw.finish(pp.popup_id, 0)); // xdg_popup.configure = 0
+        cl.queueTx(pw.finish(pp.popup_id, 0));
 
         const ser = self.nextSerial();
         pp.last_configure_serial = ser;
         pp.configured = true;
         var sw: WlWriter = .{};
         sw.putU32(ser);
-        cl.queueTx(sw.finish(pp.xdg_surface_id, 0)); // xdg_surface.configure = 0
+        cl.queueTx(sw.finish(pp.xdg_surface_id, 0));
     }
 
     fn sendLayerConfigure(self: *NativeWaylandServer, cl: *Client, ls: *LayerSurface) void {
@@ -4583,8 +4082,6 @@ pub const NativeWaylandServer = struct {
         const ser = self.nextSerial();
         ls.last_configure_serial = ser;
         ls.configured = true;
-        // A size of 0 spans what the arrangement gives it (between its
-        // margins, inside the other surfaces' exclusive zones).
         const box = arrangeLayers(&self.layer_surfaces, @floatFromInt(log[0]), @floatFromInt(log[1])).boxes[(@intFromPtr(ls) - @intFromPtr(&self.layer_surfaces)) / @sizeOf(LayerSurface)];
         const lw: u32 = if (ls.width > 0) ls.width else if (box) |b| @intFromFloat(@max(b[2], 1)) else @intCast(log[0]);
         const lh: u32 = if (ls.height > 0) ls.height else if (box) |b| @intFromFloat(@max(b[3], 1)) else @intCast(log[1]);
@@ -4592,7 +4089,7 @@ pub const NativeWaylandServer = struct {
         w.putU32(ser);
         w.putU32(lw);
         w.putU32(lh);
-        cl.queueTx(w.finish(ls.obj_id, 0)); // zwlr_layer_surface_v1.configure = 0
+        cl.queueTx(w.finish(ls.obj_id, 0));
     }
 
     fn destroyObj(cl: *Client, obj_id: u32) void {
@@ -4611,18 +4108,16 @@ pub const NativeWaylandServer = struct {
 
         switch (kind) {
             .display => switch (opcode) {
-                0 => { // wl_display.sync(callback: new_id)
+                0 => {
                     const cb_id = readU32(body, &pos) orelse return;
                     if (!cl.newIdFree(cb_id)) return;
                     const ser = self.nextSerial();
-                    // Virtual input waits for the compositor's step: the sync
-                    // answers after it, as wlroots handles that input at once.
                     if (self.virtual_input_count > 0 and self.deferred_sync_count < self.deferred_syncs.len) {
                         self.deferred_syncs[self.deferred_sync_count] = .{ .client_idx = @intCast(ci), .cb_id = cb_id, .serial = ser };
                         self.deferred_sync_count += 1;
                     } else sendCallbackDone(cl, cb_id, ser);
                 },
-                1 => { // wl_display.get_registry(registry: new_id)
+                1 => {
                     const reg_id = readU32(body, &pos) orelse return;
                     if (!cl.addObj(reg_id, .registry, 1, 0)) return;
                     sendRegistryGlobal(cl, reg_id, GlobalId.compositor, "wl_compositor", 6);
@@ -4669,7 +4164,7 @@ pub const NativeWaylandServer = struct {
                 else => {},
             },
             .registry => {
-                if (opcode == 0) { // wl_registry.bind(name, iface, ver, new_id)
+                if (opcode == 0) {
                     const gname = readU32(body, &pos) orelse return;
                     _ = readString(body, &pos) orelse return;
                     const ver = readU32(body, &pos) orelse return;
@@ -4689,9 +4184,9 @@ pub const NativeWaylandServer = struct {
                         GlobalId.seat => {
                             _ = cl.addObj(new_id, .seat, ver, 0);
                             var w: WlWriter = .{};
-                            w.putU32(3); // WL_SEAT_CAPABILITY_POINTER | KEYBOARD
+                            w.putU32(3);
                             cl.queueTx(w.finish(new_id, 0));
-                            if (ver >= 2) { // wl_seat.name = opcode 1, since v2 (slurp binds v1)
+                            if (ver >= 2) {
                                 var nw: WlWriter = .{};
                                 nw.putString("seat0");
                                 cl.queueTx(nw.finish(new_id, 1));
@@ -4710,12 +4205,12 @@ pub const NativeWaylandServer = struct {
                             if (ver < 4) for (dmabuf_formats) |fmt| {
                                 var fw: WlWriter = .{};
                                 fw.putU32(fmt);
-                                cl.queueTx(fw.finish(new_id, 0)); // format
+                                cl.queueTx(fw.finish(new_id, 0));
                                 var modw: WlWriter = .{};
                                 modw.putU32(fmt);
-                                modw.putU32(0); // modifier_hi (linear = 0)
-                                modw.putU32(0); // modifier_lo
-                                cl.queueTx(modw.finish(new_id, 1)); // modifier
+                                modw.putU32(0);
+                                modw.putU32(0);
+                                cl.queueTx(modw.finish(new_id, 1));
                             };
                         },
                         GlobalId.screencopy_manager => _ = cl.addObj(new_id, .screencopy_manager, ver, 0),
@@ -4726,8 +4221,8 @@ pub const NativeWaylandServer = struct {
                         GlobalId.presentation => {
                             if (!cl.addObj(new_id, .presentation, @min(ver, 1), 0)) return;
                             var w: WlWriter = .{};
-                            w.putU32(1); // CLOCK_MONOTONIC
-                            cl.queueTx(w.finish(new_id, 0)); // clock_id
+                            w.putU32(1);
+                            cl.queueTx(w.finish(new_id, 0));
                         },
                         GlobalId.pointer_gestures => _ = cl.addObj(new_id, .pointer_gestures, @min(ver, 3), 0),
                         GlobalId.cursor_shape_manager => _ = cl.addObj(new_id, .cursor_shape_manager, @min(ver, 1), 0),
@@ -4755,14 +4250,13 @@ pub const NativeWaylandServer = struct {
                         else => if (self.outputSlotOfName(gname)) |slot| {
                             self.bindOutput(ci, new_id, slot, ver);
                         } else if (gname >= 64) {
-                            // A wl_output removed before the bind arrived: inert.
                             _ = cl.addObj(new_id, .output, @min(ver, 4), OUTPUT_GONE);
                         },
                     }
                 }
             },
             .compositor => switch (opcode) {
-                0 => { // create_surface(id)
+                0 => {
                     const sid = readU32(body, &pos) orelse return;
                     if (self.overShare(ci, .surface)) return noMemory(cl, "no surface slot left for this client");
                     for (&self.surfaces, 0..) |*s, si| {
@@ -4773,27 +4267,25 @@ pub const NativeWaylandServer = struct {
                         }
                     }
                 },
-                1 => { // create_region(id)
+                1 => {
                     const rid = readU32(body, &pos) orelse return;
                     for (&self.regions, 0..) |*r, ri| if (!r.used) {
                         if (!cl.addObj(rid, .region, 1, @intCast(ri))) return;
                         r.* = .{ .used = true, .client_idx = @intCast(ci) };
                         return;
                     };
-                    // No slot left: an object whose adds go nowhere.
                     _ = cl.addObj(rid, .region, 1, MAX_REGIONS);
                 },
                 else => {},
             },
             .subcompositor => switch (opcode) {
                 0 => destroyObj(cl, obj_id),
-                1 => { // get_subsurface(id, surface, parent)
+                1 => {
                     const ssid = readU32(body, &pos) orelse return;
                     const surf_id = readU32(body, &pos) orelse return;
                     const parent_id = readU32(body, &pos) orelse return;
                     const s_idx = self.resolveSurface(ci, surf_id, .surface) orelse return;
                     const p_idx = self.resolveSurface(ci, parent_id, .surface) orelse return;
-                    // A new subsurface goes on top of its siblings.
                     var top: i32 = 0;
                     for (self.subsurfaces) |o| if (o.used and o.parent_surface_idx == p_idx) {
                         top = @max(top, o.z_order + 1);
@@ -4818,31 +4310,31 @@ pub const NativeWaylandServer = struct {
                 if (slot_idx >= self.subsurfaces.len) return;
                 const ss = &self.subsurfaces[slot_idx];
                 switch (opcode) {
-                    0 => { // destroy
+                    0 => {
                         ss.* = .{};
                         destroyObj(cl, obj_id);
                     },
-                    1 => { // set_position(x, y)
+                    1 => {
                         ss.x = readI32(body, &pos) orelse return;
                         ss.y = readI32(body, &pos) orelse return;
                     },
-                    2, 3 => { // place_above / place_below(sibling)
+                    2, 3 => {
                         const sib = self.surfaceIdxOf(cl, readU32(body, &pos) orelse return);
-                        if (sib == null or !self.restack(ss, sib.?, opcode == 2)) postError(cl, obj_id, 0, "not a sibling or the parent"); // bad_surface
+                        if (sib == null or !self.restack(ss, sib.?, opcode == 2)) postError(cl, obj_id, 0, "not a sibling or the parent");
                     },
-                    4 => ss.sync = true, // set_sync
-                    5 => ss.sync = false, // set_desync
+                    4 => ss.sync = true,
+                    5 => ss.sync = false,
                     else => {},
                 }
             },
             .region => {
                 const r: ?*Region = if (slot_idx < self.regions.len) &self.regions[slot_idx] else null;
                 switch (opcode) {
-                    0 => { // destroy
+                    0 => {
                         if (r) |rg| rg.* = .{};
                         destroyObj(cl, obj_id);
                     },
-                    1, 2 => { // add / subtract(x, y, w, h)
+                    1, 2 => {
                         const b: clip.Box = .{
                             .x = readI32(body, &pos) orelse return,
                             .y = readI32(body, &pos) orelse return,
@@ -4856,7 +4348,7 @@ pub const NativeWaylandServer = struct {
                 }
             },
             .shm => {
-                if (opcode == 0) { // create_pool(id, fd, size)
+                if (opcode == 0) {
                     const pid = readU32(body, &pos) orelse return;
                     const size = readI32(body, &pos) orelse return;
                     const fd = cl.takeRxFd() orelse return;
@@ -4875,7 +4367,7 @@ pub const NativeWaylandServer = struct {
                 }
             },
             .shm_pool => switch (opcode) {
-                0 => { // create_buffer(id, offset, w, h, stride, format)
+                0 => {
                     const bid = readU32(body, &pos) orelse return;
                     const offset = readI32(body, &pos) orelse return;
                     const bw = readI32(body, &pos) orelse return;
@@ -4901,21 +4393,21 @@ pub const NativeWaylandServer = struct {
                         }
                     }
                 },
-                1 => { // destroy: buffers made from the pool keep it alive
+                1 => {
                     if (slot_idx < self.pools.len) {
                         self.pools[slot_idx].orphaned = true;
                         self.releaseOrphanPool(slot_idx);
                     }
                     destroyObj(cl, obj_id);
                 },
-                2 => { // resize(size)
+                2 => {
                     const sz = readI32(body, &pos) orelse return;
                     if (slot_idx < self.pools.len and sz > 0) self.pools[slot_idx].size = @intCast(sz);
                 },
                 else => {},
             },
             .buffer => {
-                if (opcode == 0) { // wl_buffer.destroy
+                if (opcode == 0) {
                     if (slot_idx < self.buffers.len) {
                         const b = &self.buffers[slot_idx];
                         const pool: ?u16 = if (b.used and b.kind == .shm) b.pool_idx else null;
@@ -4933,17 +4425,17 @@ pub const NativeWaylandServer = struct {
                 };
                 const surf = &self.surfaces[si];
                 switch (opcode) {
-                    0 => { // destroy
+                    0 => {
                         self.retireBuffer(ci, surf.held_serial, surf.held_buffer, null);
                         self.freeSurface(si);
                         destroyObj(cl, obj_id);
                     },
-                    1 => { // attach(buffer, x, y)
+                    1 => {
                         surf.pending.buffer_obj_id = readU32(body, &pos) orelse return;
                         surf.pending.attached = true;
                         if (self.syncSurfaceFor(si)) |ss| ss.pending_attach = surf.pending.buffer_obj_id != 0;
                     },
-                    2, 9 => { // damage / damage_buffer(x, y, w, h)
+                    2, 9 => {
                         const dx = readI32(body, &pos) orelse return;
                         const dy = readI32(body, &pos) orelse return;
                         const dw = readI32(body, &pos) orelse return;
@@ -4960,7 +4452,7 @@ pub const NativeWaylandServer = struct {
                         }
                         surf.pending.has_damage = true;
                     },
-                    3 => { // frame(callback)
+                    3 => {
                         const cb_id = readU32(body, &pos) orelse return;
                         if (!cl.newIdFree(cb_id)) return;
                         surf.pending.frame_cb_id = cb_id;
@@ -4970,11 +4462,11 @@ pub const NativeWaylandServer = struct {
                             if (tl.used and tl.surface_idx == si) surf.pending.acked_serial = tl.acked_serial;
                         }
                         break :blk self.commitSync(cl, si);
-                    }) { // commit
+                    }) {
                         .reject, .hold => {},
                         .apply => |rel| self.applyCommit(ci, si, takePending(surf), rel),
                     },
-                    8 => { // set_buffer_scale(scale)
+                    8 => {
                         surf.pending.buffer_scale = @max(readI32(body, &pos) orelse 1, 1);
                     },
                     else => {},
@@ -4982,7 +4474,7 @@ pub const NativeWaylandServer = struct {
             },
             .xdg_wm_base => switch (opcode) {
                 0 => destroyObj(cl, obj_id),
-                1 => { // create_positioner(id)
+                1 => {
                     const pid = readU32(body, &pos) orelse return;
                     for (&self.positioners, 0..) |*ps, psi| {
                         if (!ps.used) {
@@ -4992,13 +4484,13 @@ pub const NativeWaylandServer = struct {
                         }
                     }
                 },
-                2 => { // get_xdg_surface(id, surface)
+                2 => {
                     const xsid = readU32(body, &pos) orelse return;
                     const surf_obj_id = readU32(body, &pos) orelse return;
                     const si = self.resolveSurface(ci, surf_obj_id, .surface) orelse return;
                     _ = cl.addObjGen(xsid, .xdg_surface, obj_ver, si, self.surfaces[si].gen);
                 },
-                3 => { // pong(serial)
+                3 => {
                     cl.last_pong_serial = readU32(body, &pos) orelse return;
                 },
                 else => {},
@@ -5007,15 +4499,15 @@ pub const NativeWaylandServer = struct {
                 if (slot_idx >= self.positioners.len) return;
                 const ps = &self.positioners[slot_idx];
                 switch (opcode) {
-                    0 => { // destroy
+                    0 => {
                         ps.* = .{};
                         destroyObj(cl, obj_id);
                     },
-                    1 => { // set_size(w, h)
+                    1 => {
                         ps.width = readI32(body, &pos) orelse return;
                         ps.height = readI32(body, &pos) orelse return;
                     },
-                    2 => { // set_anchor_rect(x, y, w, h)
+                    2 => {
                         ps.anchor_x = readI32(body, &pos) orelse return;
                         ps.anchor_y = readI32(body, &pos) orelse return;
                         ps.anchor_w = readI32(body, &pos) orelse return;
@@ -5024,7 +4516,7 @@ pub const NativeWaylandServer = struct {
                     3 => ps.anchor = readU32(body, &pos) orelse return,
                     4 => ps.gravity = readU32(body, &pos) orelse return,
                     5 => ps.constraint_adjustment = readU32(body, &pos) orelse return,
-                    6 => { // set_offset(x, y)
+                    6 => {
                         ps.offset_x = readI32(body, &pos) orelse return;
                         ps.offset_y = readI32(body, &pos) orelse return;
                     },
@@ -5034,7 +4526,7 @@ pub const NativeWaylandServer = struct {
             },
             .xdg_surface => switch (opcode) {
                 0 => destroyObj(cl, obj_id),
-                1 => { // get_toplevel(id)
+                1 => {
                     const tid = readU32(body, &pos) orelse return;
                     const si = self.resolveSurface(ci, obj_id, .xdg_surface) orelse return;
                     if (self.overShare(ci, .toplevel)) return noMemory(cl, "no toplevel slot left for this client");
@@ -5053,7 +4545,7 @@ pub const NativeWaylandServer = struct {
                         }
                     }
                 },
-                2 => { // get_popup(id, parent, positioner)
+                2 => {
                     const ppid = readU32(body, &pos) orelse return;
                     const parent_xs_id = readU32(body, &pos) orelse return;
                     const pos_id = readU32(body, &pos) orelse return;
@@ -5081,7 +4573,7 @@ pub const NativeWaylandServer = struct {
                         }
                     }
                 },
-                3 => { // set_window_geometry(x, y, w, h)
+                3 => {
                     const si = self.resolveSurface(ci, obj_id, .xdg_surface) orelse return;
                     const gx = readI32(body, &pos) orelse return;
                     const gy = readI32(body, &pos) orelse return;
@@ -5090,10 +4582,8 @@ pub const NativeWaylandServer = struct {
                     self.surfaces[si].pending.window_geom = .{ .x = gx, .y = gy, .w = gw, .h = gh };
                     self.surfaces[si].pending.has_window_geom = true;
                 },
-                4 => { // ack_configure(serial)
+                4 => {
                     const ser = readU32(body, &pos) orelse return;
-                    // Object ids are per client: two runs of one program give
-                    // their windows the same xdg_surface id.
                     for (&self.toplevels) |*tl| {
                         if (tl.used and tl.client_idx == ci and tl.xdg_surface_id == obj_id) tl.acked_serial = ser;
                     }
@@ -5112,44 +4602,44 @@ pub const NativeWaylandServer = struct {
                 const log_w = @divTrunc(self.output_w, @max(self.output_scale, 1));
                 const log_h = @divTrunc(self.output_h, @max(self.output_scale, 1));
                 switch (opcode) {
-                    0 => { // destroy
+                    0 => {
                         if (tl.ftl_listed) self.ftlUnlist(ti);
                         tl.* = .{};
                         destroyObj(cl, obj_id);
                     },
                     1 => tl.parent_toplevel_id = readU32(body, &pos) orelse return,
-                    2 => { // set_title(string)
+                    2 => {
                         const s = readString(body, &pos) orelse return;
                         const n = @min(s.len, tl.title_buf.len);
                         @memcpy(tl.title_buf[0..n], s[0..n]);
                         tl.title_len = n;
                     },
-                    3 => { // set_app_id(string)
+                    3 => {
                         const s = readString(body, &pos) orelse return;
                         const n = @min(s.len, tl.app_id_buf.len);
                         @memcpy(tl.app_id_buf[0..n], s[0..n]);
                         tl.app_id_len = n;
                     },
-                    7, 8 => { // set_max_size(w, h), set_min_size(w, h): from the next commit
+                    7, 8 => {
                         const mw = readI32(body, &pos) orelse return;
                         const mh = readI32(body, &pos) orelse return;
                         if (tl.surface_idx >= self.surfaces.len) return;
                         const pending = &self.surfaces[tl.surface_idx].pending;
                         if (opcode == 7) pending.max_size = .{ mw, mh } else pending.min_size = .{ mw, mh };
                     },
-                    9 => { // set_maximized
+                    9 => {
                         tl.maximized = true;
                         self.sendXdgConfigure(cl, tl, log_w, log_h);
                     },
-                    10 => { // unset_maximized
+                    10 => {
                         tl.maximized = false;
                         self.sendXdgConfigure(cl, tl, log_w, log_h);
                     },
-                    11 => { // set_fullscreen(output)
+                    11 => {
                         tl.fullscreen = true;
                         self.sendXdgConfigure(cl, tl, log_w, log_h);
                     },
-                    12 => { // unset_fullscreen
+                    12 => {
                         tl.fullscreen = false;
                         self.sendXdgConfigure(cl, tl, log_w, log_h);
                     },
@@ -5160,15 +4650,15 @@ pub const NativeWaylandServer = struct {
                 if (slot_idx >= self.popups.len) return;
                 const pp = &self.popups[slot_idx];
                 switch (opcode) {
-                    0 => { // destroy
+                    0 => {
                         const old = pp.*;
                         pp.* = .{};
                         destroyObj(cl, obj_id);
                         self.popup_gen +%= 1;
                         self.popupLetsGo(old);
                     },
-                    1 => self.popupGrab(ci, pp), // grab(seat, serial)
-                    2 => { // reposition(positioner, token)
+                    1 => self.popupGrab(ci, pp),
+                    2 => {
                         const pos_id = readU32(body, &pos) orelse return;
                         const token = readU32(body, &pos) orelse return;
                         const pos_obj = cl.findObj(pos_id) orelse return;
@@ -5176,19 +4666,18 @@ pub const NativeWaylandServer = struct {
                         self.placePopupSlot(pp, self.positioners[pos_obj.slot_idx]);
                         var rw: WlWriter = .{};
                         rw.putU32(token);
-                        cl.queueTx(rw.finish(pp.popup_id, 2)); // xdg_popup.repositioned = 2
+                        cl.queueTx(rw.finish(pp.popup_id, 2));
                         self.sendPopupConfigure(cl, pp);
                     },
                     else => {},
                 }
             },
             .seat => switch (opcode) {
-                0 => { // get_pointer(id)
+                0 => {
                     const pid = readU32(body, &pos) orelse return;
-                    // wl_pointer and wl_keyboard speak their seat's version.
                     _ = cl.addObj(pid, .pointer, obj_ver, 0);
                 },
-                1 => { // get_keyboard(id) -> send minimal XKB keymap memfd via SCM_RIGHTS + repeat_info!
+                1 => {
                     const kid = readU32(body, &pos) orelse return;
                     _ = cl.addObj(kid, .keyboard, obj_ver, 0);
                     const km_txt = evdev.minimalXkbKeymapText(self.layout);
@@ -5198,28 +4687,28 @@ pub const NativeWaylandServer = struct {
                         var nul = [_]u8{0};
                         _ = linux.write(kfd, &nul, 1);
                         var w: WlWriter = .{};
-                        w.putU32(1); // WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1
+                        w.putU32(1);
                         w.putU32(@intCast(km_txt.len + 1));
                         _ = cl.sendEventWithFd(w.finish(kid, 0), kfd);
                     } else |_| {}
                     var rw: WlWriter = .{};
                     rw.putI32(self.repeat_rate);
                     rw.putI32(self.repeat_delay);
-                    cl.queueTx(rw.finish(kid, 5)); // wl_keyboard.repeat_info = opcode 5
+                    cl.queueTx(rw.finish(kid, 5));
                     if (self.surface(self.keyboardFocus())) |s| if (s.client_idx == ci) {
                         self.emitKeyboardEnterObj(cl, kid, s.obj_id);
                         _ = cl.flushTx();
                     };
                 },
-                3 => destroyObj(cl, obj_id), // release
+                3 => destroyObj(cl, obj_id),
                 else => {},
             },
             .keyboard => {
-                if (opcode == 0) destroyObj(cl, obj_id); // release
+                if (opcode == 0) destroyObj(cl, obj_id);
             },
             .pointer => switch (opcode) {
-                0 => { // set_cursor(serial, surface, hotspot_x, hotspot_y)
-                    _ = readU32(body, &pos) orelse return; // serial
+                0 => {
+                    _ = readU32(body, &pos) orelse return;
                     const surf = readU32(body, &pos) orelse return;
                     const hx = readI32(body, &pos) orelse 0;
                     const hy = readI32(body, &pos) orelse 0;
@@ -5241,15 +4730,15 @@ pub const NativeWaylandServer = struct {
                         }
                     }
                 },
-                1 => destroyObj(cl, obj_id), // release
+                1 => destroyObj(cl, obj_id),
                 else => {},
             },
             .output => {
-                if (opcode == 0) destroyObj(cl, obj_id); // release
+                if (opcode == 0) destroyObj(cl, obj_id);
             },
             .xdg_output_manager => switch (opcode) {
                 0 => destroyObj(cl, obj_id),
-                1 => { // get_xdg_output(id, output)
+                1 => {
                     const xid = readU32(body, &pos) orelse return;
                     const out_id = readU32(body, &pos) orelse return;
                     const out = cl.findObj(out_id) orelse return;
@@ -5270,7 +4759,7 @@ pub const NativeWaylandServer = struct {
             },
             .viewporter => switch (opcode) {
                 0 => destroyObj(cl, obj_id),
-                1 => { // get_viewport(id, surface)
+                1 => {
                     const vid = readU32(body, &pos) orelse return;
                     const surf_id = readU32(body, &pos) orelse return;
                     const si = self.resolveSurface(ci, surf_id, .surface) orelse return;
@@ -5281,14 +4770,14 @@ pub const NativeWaylandServer = struct {
             .viewport => {
                 switch (opcode) {
                     0 => destroyObj(cl, obj_id),
-                    1 => { // set_source(x, y, w, h: fixed)
+                    1 => {
                         const si = self.resolveSurface(ci, obj_id, .viewport) orelse return;
                         self.surfaces[si].pending.viewport_src[0] = readI32(body, &pos) orelse return;
                         self.surfaces[si].pending.viewport_src[1] = readI32(body, &pos) orelse return;
                         self.surfaces[si].pending.viewport_src[2] = readI32(body, &pos) orelse return;
                         self.surfaces[si].pending.viewport_src[3] = readI32(body, &pos) orelse return;
                     },
-                    2 => { // set_destination(w, h)
+                    2 => {
                         const si = self.resolveSurface(ci, obj_id, .viewport) orelse return;
                         self.surfaces[si].pending.viewport_dst_w = readI32(body, &pos) orelse return;
                         self.surfaces[si].pending.viewport_dst_h = readI32(body, &pos) orelse return;
@@ -5298,14 +4787,14 @@ pub const NativeWaylandServer = struct {
             },
             .fractional_scale_manager => switch (opcode) {
                 0 => destroyObj(cl, obj_id),
-                1 => { // get_fractional_scale(id, surface)
+                1 => {
                     const fid = readU32(body, &pos) orelse return;
                     const surf_id = readU32(body, &pos) orelse return;
                     const si = self.resolveSurface(ci, surf_id, .surface) orelse return;
                     if (!cl.addObjGen(fid, .fractional_scale, 1, si, self.surfaces[si].gen)) return;
                     var w: WlWriter = .{};
                     w.putU32(self.output_scale_120);
-                    cl.queueTx(w.finish(fid, 0)); // preferred_scale = opcode 0
+                    cl.queueTx(w.finish(fid, 0));
                 },
                 else => {},
             },
@@ -5314,20 +4803,20 @@ pub const NativeWaylandServer = struct {
             },
             .xdg_decoration_manager => switch (opcode) {
                 0 => destroyObj(cl, obj_id),
-                1 => { // get_toplevel_decoration(id, toplevel)
+                1 => {
                     const did = readU32(body, &pos) orelse return;
                     const tid = readU32(body, &pos) orelse return;
                     const ti = self.resolveToplevel(ci, tid, .xdg_toplevel) orelse return;
                     if (!cl.addObjGen(did, .xdg_toplevel_decoration, 1, ti, self.toplevels[ti].gen)) return;
                     var w: WlWriter = .{};
-                    w.putU32(2); // SERVER_SIDE
-                    cl.queueTx(w.finish(did, 0)); // configure = opcode 0
+                    w.putU32(2);
+                    cl.queueTx(w.finish(did, 0));
                 },
                 else => {},
             },
             .xdg_toplevel_decoration => switch (opcode) {
                 0 => destroyObj(cl, obj_id),
-                1, 2 => { // set_mode / unset_mode -> always enforce SSD (mode = 2)
+                1, 2 => {
                     if (self.resolveToplevel(ci, obj_id, .xdg_toplevel_decoration) == null) return;
                     var w: WlWriter = .{};
                     w.putU32(2);
@@ -5336,10 +4825,10 @@ pub const NativeWaylandServer = struct {
                 else => {},
             },
             .layer_shell => switch (opcode) {
-                0 => { // get_layer_surface(id, surface, output, layer, namespace)
+                0 => {
                     const lsid = readU32(body, &pos) orelse return;
                     const surf_id = readU32(body, &pos) orelse return;
-                    const out_obj = readU32(body, &pos) orelse return; // output (optional)
+                    const out_obj = readU32(body, &pos) orelse return;
                     const on_layer = readU32(body, &pos) orelse return;
                     const out_slot: u8 = if (cl.findObj(out_obj)) |o| (if (o.kind == .output and self.outputActive(o.slot_idx)) @intCast(o.slot_idx) else 0) else 0;
                     const ns = readString(body, &pos) orelse return;
@@ -5370,13 +4859,13 @@ pub const NativeWaylandServer = struct {
                 if (slot_idx >= self.layer_surfaces.len) return;
                 const ls = &self.layer_surfaces[slot_idx];
                 switch (opcode) {
-                    0 => { // set_size(w, h)
+                    0 => {
                         ls.width = readU32(body, &pos) orelse return;
                         ls.height = readU32(body, &pos) orelse return;
                     },
                     1 => ls.anchor = readU32(body, &pos) orelse return,
                     2 => ls.exclusive_zone = readI32(body, &pos) orelse return,
-                    3 => { // set_margin(top, right, bottom, left)
+                    3 => {
                         ls.margin_top = readI32(body, &pos) orelse return;
                         ls.margin_right = readI32(body, &pos) orelse return;
                         ls.margin_bottom = readI32(body, &pos) orelse return;
@@ -5384,7 +4873,7 @@ pub const NativeWaylandServer = struct {
                     },
                     4 => ls.keyboard_interactivity = readU32(body, &pos) orelse return,
                     6 => ls.acked_serial = readU32(body, &pos) orelse return,
-                    7 => { // destroy
+                    7 => {
                         const h = self.surfaceHandle(ls.surface_idx);
                         ls.* = .{};
                         destroyObj(cl, obj_id);
@@ -5395,13 +4884,13 @@ pub const NativeWaylandServer = struct {
                 }
             },
             .data_device_manager => switch (opcode) {
-                0 => { // create_data_source(id)
+                0 => {
                     const dsid = readU32(body, &pos) orelse return;
                     self.createSource(cl, ci, dsid, obj_ver, .core);
                 },
-                1 => { // get_data_device(id, seat)
+                1 => {
                     const ddid = readU32(body, &pos) orelse return;
-                    _ = readU32(body, &pos) orelse return; // seat
+                    _ = readU32(body, &pos) orelse return;
                     if (!cl.addObj(ddid, .data_device, obj_ver, 0)) return;
                     if (self.selection_source_idx != null) self.sendOffer(ci, ddid, .core, .clipboard, 5);
                 },
@@ -5411,11 +4900,11 @@ pub const NativeWaylandServer = struct {
                 if (slot_idx >= self.data_sources.len) return;
                 const ds = &self.data_sources[slot_idx];
                 switch (opcode) {
-                    0 => { // offer(mime_type)
+                    0 => {
                         const mime = readString(body, &pos) orelse return;
                         ds.addMime(mime);
                     },
-                    1 => { // destroy
+                    1 => {
                         ds.* = .{};
                         self.forgetSource(slot_idx);
                         destroyObj(cl, obj_id);
@@ -5424,27 +4913,27 @@ pub const NativeWaylandServer = struct {
                 }
             },
             .data_device => switch (opcode) {
-                1 => { // set_selection(source_id, serial)
+                1 => {
                     const src_id = readU32(body, &pos) orelse return;
-                    _ = readU32(body, &pos) orelse return; // serial
+                    _ = readU32(body, &pos) orelse return;
                     const src = sourceFromId(cl, src_id);
                     if (src_id != 0 and (src == null or self.data_sources[src.?].family != .core)) return;
                     self.setSelection(.clipboard, src);
                 },
-                2 => destroyObj(cl, obj_id), // release
+                2 => destroyObj(cl, obj_id),
                 else => {},
             },
             .data_offer => {
                 if (slot_idx >= self.data_offers.len) return inertOfferRequest(cl, obj_id, opcode == 1, opcode == 2);
                 const do = &self.data_offers[slot_idx];
                 switch (opcode) {
-                    1 => { // receive(mime_type, fd) -> forward wl_data_source.send(mime_type, fd) to owner
+                    1 => {
                         const mime = readString(body, &pos) orelse return;
                         const fd = cl.takeRxFd() orelse return;
                         defer _ = linux.close(fd);
                         self.forwardReceive(slot_idx, mime, fd);
                     },
-                    2 => { // destroy
+                    2 => {
                         do.* = .{};
                         destroyObj(cl, obj_id);
                     },
@@ -5453,7 +4942,7 @@ pub const NativeWaylandServer = struct {
             },
             .linux_dmabuf => switch (opcode) {
                 0 => destroyObj(cl, obj_id),
-                1 => { // create_params(params_id)
+                1 => {
                     const pid = readU32(body, &pos) orelse return;
                     for (&self.dmabuf_params, 0..) |*dp, dpi| {
                         if (!dp.used) {
@@ -5463,7 +4952,6 @@ pub const NativeWaylandServer = struct {
                         }
                     }
                 },
-                // get_default_feedback(id), get_surface_feedback(id, surface)
                 2, 3 => {
                     const fid = readU32(body, &pos) orelse return;
                     const si: ?u16 = if (opcode == 3) self.resolveSurface(ci, readU32(body, &pos) orelse return, .surface) else null;
@@ -5478,11 +4966,11 @@ pub const NativeWaylandServer = struct {
                 if (slot_idx >= self.dmabuf_params.len) return;
                 const dp = &self.dmabuf_params[slot_idx];
                 switch (opcode) {
-                    0 => { // destroy
+                    0 => {
                         dp.deinit();
                         destroyObj(cl, obj_id);
                     },
-                    1 => { // add(fd, plane_idx, offset, stride, modifier_hi, modifier_lo)
+                    1 => {
                         const plane_idx = readU32(body, &pos) orelse return;
                         const offset = readU32(body, &pos) orelse return;
                         const stride = readU32(body, &pos) orelse return;
@@ -5502,13 +4990,13 @@ pub const NativeWaylandServer = struct {
                             _ = linux.close(fd);
                         }
                     },
-                    2, 3 => { // create(w, h, fmt, flags) | create_immed(buf_id, w, h, fmt, flags)
+                    2, 3 => {
                         const is_immed = (opcode == 3);
                         const bid = if (is_immed) (readU32(body, &pos) orelse return) else cl.allocServerId();
                         const bw = readI32(body, &pos) orelse return;
                         const bh = readI32(body, &pos) orelse return;
                         const fmt = readU32(body, &pos) orelse return;
-                        _ = readU32(body, &pos) orelse return; // flags
+                        _ = readU32(body, &pos) orelse return;
                         for (&self.buffers, 0..) |*b, bi| {
                             if (!b.used) {
                                 self.buffer_serial += 1;
@@ -5525,14 +5013,13 @@ pub const NativeWaylandServer = struct {
                                     .dmabuf_planes = dp.planes,
                                     .dmabuf_plane_count = dp.plane_count,
                                 };
-                                // Transfer plane fd ownership from params to buffer
                                 for (&dp.planes) |*p| p.fd = -1;
                                 dp.plane_count = 0;
                                 _ = cl.addObj(bid, .buffer, 1, @intCast(bi));
                                 if (!is_immed) {
                                     var cw: WlWriter = .{};
                                     cw.putU32(bid);
-                                    cl.queueTx(cw.finish(obj_id, 0)); // created(buffer) = opcode 0
+                                    cl.queueTx(cw.finish(obj_id, 0));
                                 }
                                 break;
                             }
@@ -5542,10 +5029,10 @@ pub const NativeWaylandServer = struct {
                 }
             },
             .screencopy_manager => switch (opcode) {
-                0, 1 => { // capture_output / capture_output_region
+                0, 1 => {
                     const fid = readU32(body, &pos) orelse return;
                     const ov_cur = (readI32(body, &pos) orelse return) != 0;
-                    _ = readU32(body, &pos) orelse return; // output
+                    _ = readU32(body, &pos) orelse return;
                     var rx: i32 = 0;
                     var ry: i32 = 0;
                     var rw: i32 = self.output_w;
@@ -5556,7 +5043,7 @@ pub const NativeWaylandServer = struct {
                         rw = readI32(body, &pos) orelse return;
                         rh = readI32(body, &pos) orelse return;
                     }
-                    if (opcode == 1) { // the region is in logical px, the buffer in physical
+                    if (opcode == 1) {
                         const s120: i32 = @intCast(@max(self.output_scale_120, 120));
                         rx = @divTrunc(rx * s120, 120);
                         ry = @divTrunc(ry * s120, 120);
@@ -5586,15 +5073,13 @@ pub const NativeWaylandServer = struct {
                                 .version = obj.version,
                             };
                             _ = cl.addObj(fid, .screencopy_frame, obj.version, @intCast(sfi));
-                            // buffer(format=XRGB8888, w, h, stride) = opcode 0: the
-                            // composed frame's alpha means nothing in a screenshot.
                             var bw: WlWriter = .{};
-                            bw.putU32(1); // WL_SHM_FORMAT_XRGB8888
+                            bw.putU32(1);
                             bw.putU32(@intCast(sf.width));
                             bw.putU32(@intCast(sf.height));
                             bw.putU32(@intCast(sf.width * 4));
                             cl.queueTx(bw.finish(fid, 0));
-                            if (obj.version >= 3) { // buffer_done = opcode 6, since v3
+                            if (obj.version >= 3) {
                                 var dw: WlWriter = .{};
                                 cl.queueTx(dw.finish(fid, 6));
                             }
@@ -5607,30 +5092,27 @@ pub const NativeWaylandServer = struct {
             },
             .screencopy_frame => {
                 if (slot_idx >= self.screencopy_frames.len) {
-                    if (opcode == 1) destroyObj(cl, obj_id); // a refused frame
+                    if (opcode == 1) destroyObj(cl, obj_id);
                     return;
                 }
                 const sf = &self.screencopy_frames[slot_idx];
                 switch (opcode) {
-                    0, 2 => { // copy(buffer) | copy_with_damage(buffer)
+                    0, 2 => {
                         const bid = readU32(body, &pos) orelse return;
-                        if (sf.copy_pending or sf.ready_sent or sf.failed_sent) return; // one copy per frame
-                        // The compositor fills it from the composed output
-                        // (completeScreencopy), then flags + ready go out.
+                        if (sf.copy_pending or sf.ready_sent or sf.failed_sent) return;
                         sf.copied_buffer_id = bid;
                         sf.copy_pending = true;
                     },
-                    1 => { // destroy
+                    1 => {
                         sf.* = .{};
                         destroyObj(cl, obj_id);
                     },
                     else => {},
                 }
             },
-            // ---- xdg-toplevel-tag-v1 ----
             .toplevel_tag_manager => switch (opcode) {
                 0 => destroyObj(cl, obj_id),
-                1, 2 => { // set_toplevel_tag / set_toplevel_description(toplevel, string)
+                1, 2 => {
                     const tl_id = readU32(body, &pos) orelse return;
                     const s = readString(body, &pos) orelse return;
                     const tl = self.findToplevelByObj(cl, tl_id) orelse return;
@@ -5646,10 +5128,9 @@ pub const NativeWaylandServer = struct {
                 },
                 else => {},
             },
-            // ---- linux-drm-syncobj-v1 ----
             .syncobj_manager => switch (opcode) {
                 0 => destroyObj(cl, obj_id),
-                1 => { // get_surface(id, surface)
+                1 => {
                     const id = readU32(body, &pos) orelse return;
                     const sid = readU32(body, &pos) orelse return;
                     const si = self.surfaceIdxOf(cl, sid) orelse return;
@@ -5660,7 +5141,7 @@ pub const NativeWaylandServer = struct {
                         return;
                     };
                 },
-                2 => { // import_timeline(id, fd)
+                2 => {
                     const id = readU32(body, &pos) orelse return;
                     const fd = cl.takeRxFd() orelse return;
                     defer _ = linux.close(fd);
@@ -5677,7 +5158,6 @@ pub const NativeWaylandServer = struct {
             },
             .syncobj_timeline => if (opcode == 0) {
                 if (slot_idx < self.sync_timelines.len and self.sync_timelines[slot_idx].used) {
-                    // Points already set keep the timeline alive until signalled.
                     var referenced = false;
                     for (self.sync_surfaces) |ss| if (ss.used) {
                         if (ss.held_release) |sp| if (sp.timeline_idx == slot_idx) {
@@ -5702,18 +5182,17 @@ pub const NativeWaylandServer = struct {
                         self.resetSyncSurface(ss);
                         destroyObj(cl, obj_id);
                     },
-                    1, 2 => { // set_acquire_point / set_release_point(timeline, hi, lo)
-                        if (!ss.used) return postError(cl, obj_id, 1, "surface destroyed"); // no_surface
+                    1, 2 => {
+                        if (!ss.used) return postError(cl, obj_id, 1, "surface destroyed");
                         const sp = self.timelinePoint(cl, body, &pos) orelse return;
                         if (opcode == 1) ss.pending_acquire = sp else ss.pending_release = sp;
                     },
                     else => {},
                 }
             },
-            // ---- presentation-time ----
             .presentation => switch (opcode) {
                 0 => destroyObj(cl, obj_id),
-                1 => { // feedback(surface, callback)
+                1 => {
                     const sid = readU32(body, &pos) orelse return;
                     const id = readU32(body, &pos) orelse return;
                     const si = self.surfaceIdxOf(cl, sid) orelse return;
@@ -5722,19 +5201,17 @@ pub const NativeWaylandServer = struct {
                         fb.* = .{ .used = true, .client_idx = @intCast(ci), .obj_id = id, .surface_idx = si };
                         return;
                     };
-                    // No room: tell the client at once rather than never.
                     if (!cl.newIdFree(id)) return;
                     var w: WlWriter = .{};
-                    cl.queueTx(w.finish(id, 2)); // discarded
+                    cl.queueTx(w.finish(id, 2));
                     sendDeleteId(cl, id);
                 },
                 else => {},
             },
-            // ---- pointer-gestures-unstable-v1 ----
             .pointer_gestures => switch (opcode) {
-                0, 1, 3 => { // get_swipe / get_pinch / get_hold(id, pointer)
+                0, 1, 3 => {
                     const id = readU32(body, &pos) orelse return;
-                    _ = readU32(body, &pos) orelse return; // pointer
+                    _ = readU32(body, &pos) orelse return;
                     const k: ObjKind = switch (opcode) {
                         0 => .gesture_swipe,
                         1 => .gesture_pinch,
@@ -5742,14 +5219,13 @@ pub const NativeWaylandServer = struct {
                     };
                     _ = cl.addObj(id, k, obj.version, 0);
                 },
-                2 => destroyObj(cl, obj_id), // release
+                2 => destroyObj(cl, obj_id),
                 else => {},
             },
             .gesture_swipe, .gesture_pinch, .gesture_hold => if (opcode == 0) destroyObj(cl, obj_id),
-            // ---- cursor-shape-v1 ----
             .cursor_shape_manager => switch (opcode) {
                 0 => destroyObj(cl, obj_id),
-                1, 2 => { // get_pointer / get_tablet_tool_v2(id, pointer|tool)
+                1, 2 => {
                     const id = readU32(body, &pos) orelse return;
                     _ = readU32(body, &pos) orelse return;
                     _ = cl.addObj(id, .cursor_shape_device, obj.version, 0);
@@ -5758,8 +5234,8 @@ pub const NativeWaylandServer = struct {
             },
             .cursor_shape_device => switch (opcode) {
                 0 => destroyObj(cl, obj_id),
-                1 => { // set_shape(serial, shape)
-                    _ = readU32(body, &pos) orelse return; // serial
+                1 => {
+                    _ = readU32(body, &pos) orelse return;
                     const shape = readU32(body, &pos) orelse return;
                     if (shape < 1 or shape > 34) return postError(cl, obj_id, 1, "invalid shape");
                     self.cursor_shape = shape;
@@ -5773,7 +5249,6 @@ pub const NativeWaylandServer = struct {
                 },
                 else => {},
             },
-            // ---- primary selection / wlr + ext data control ----
             .primary_selection_manager, .data_control_manager, .ext_data_control_manager => {
                 const fam: SelectionFamily = switch (kind) {
                     .primary_selection_manager => .primary,
@@ -5782,9 +5257,9 @@ pub const NativeWaylandServer = struct {
                 };
                 switch (opcode) {
                     0 => self.createSource(cl, ci, readU32(body, &pos) orelse return, obj.version, fam),
-                    1 => { // get_device(id, seat)
+                    1 => {
                         const id = readU32(body, &pos) orelse return;
-                        _ = readU32(body, &pos) orelse return; // seat
+                        _ = readU32(body, &pos) orelse return;
                         const dk: ObjKind = switch (fam) {
                             .primary => .primary_selection_device,
                             .wlr_control => .data_control_device,
@@ -5808,7 +5283,7 @@ pub const NativeWaylandServer = struct {
                 }
             },
             .primary_selection_device, .data_control_device, .ext_data_control_device => switch (opcode) {
-                0, 2 => { // set_selection(source[, serial]) / set_primary_selection(source)
+                0, 2 => {
                     if (kind == .primary_selection_device and opcode == 2) return;
                     const src_id = readU32(body, &pos) orelse return;
                     const want: SelectionFamily = switch (kind) {
@@ -5840,7 +5315,7 @@ pub const NativeWaylandServer = struct {
             .primary_selection_offer, .data_control_offer, .ext_data_control_offer => {
                 if (slot_idx >= self.data_offers.len) return inertOfferRequest(cl, obj_id, opcode == 0, opcode == 1);
                 switch (opcode) {
-                    0 => { // receive(mime, fd)
+                    0 => {
                         const mime = readString(body, &pos) orelse return;
                         const fd = cl.takeRxFd() orelse return;
                         defer _ = linux.close(fd);
@@ -5853,9 +5328,8 @@ pub const NativeWaylandServer = struct {
                     else => {},
                 }
             },
-            // ---- virtual-keyboard-unstable-v1 ----
-            .virtual_keyboard_manager => if (opcode == 0) { // create_virtual_keyboard(seat, id)
-                _ = readU32(body, &pos) orelse return; // seat
+            .virtual_keyboard_manager => if (opcode == 0) {
+                _ = readU32(body, &pos) orelse return;
                 const id = readU32(body, &pos) orelse return;
                 for (&self.virtual_keyboards, 0..) |*vk, i| if (!vk.used) {
                     if (!cl.addObj(id, .virtual_keyboard, 1, @intCast(i))) return;
@@ -5867,20 +5341,19 @@ pub const NativeWaylandServer = struct {
                 if (slot_idx >= self.virtual_keyboards.len) return;
                 const vk = &self.virtual_keyboards[slot_idx];
                 switch (opcode) {
-                    0 => { // keymap(format, fd, size)
-                        _ = readU32(body, &pos) orelse return; // format
+                    0 => {
+                        _ = readU32(body, &pos) orelse return;
                         const size = readU32(body, &pos) orelse return;
                         const fd = cl.takeRxFd() orelse return;
                         if (vk.keymap_fd >= 0) _ = linux.close(vk.keymap_fd);
                         vk.keymap_fd = fd;
                         vk.keymap_size = size;
                         vk.syms = readKeymapSyms(fd, size);
-                        // Clients holding the old map must fetch the new one.
                         for (&self.clients) |*c| if (c.used and c.keymap_src == @as(i16, @intCast(slot_idx))) {
                             c.keymap_src = -2;
                         };
                     },
-                    1 => { // key(time, key, state)
+                    1 => {
                         const time_ms = readU32(body, &pos) orelse return;
                         const key = readU32(body, &pos) orelse return;
                         const state = readU32(body, &pos) orelse return;
@@ -5904,7 +5377,7 @@ pub const NativeWaylandServer = struct {
                         self.ensureKeymap(target, @intCast(slot_idx));
                         self.emitKeyboardKey(target, time_ms, key, state != 0);
                     },
-                    2 => { // modifiers(depressed, latched, locked, group)
+                    2 => {
                         if (self.seat.route(.virtual) == .drop) return;
                         const d = readU32(body, &pos) orelse return;
                         const la = readU32(body, &pos) orelse return;
@@ -5923,11 +5396,10 @@ pub const NativeWaylandServer = struct {
                     else => {},
                 }
             },
-            // ---- wlr-virtual-pointer-unstable-v1 ----
             .virtual_pointer_manager => switch (opcode) {
-                0, 2 => { // create_virtual_pointer(seat, id) / _with_output(seat, output, id)
-                    _ = readU32(body, &pos) orelse return; // seat
-                    if (opcode == 2) _ = readU32(body, &pos) orelse return; // output
+                0, 2 => {
+                    _ = readU32(body, &pos) orelse return;
+                    if (opcode == 2) _ = readU32(body, &pos) orelse return;
                     const id = readU32(body, &pos) orelse return;
                     _ = cl.addObj(id, .virtual_pointer, 1, 0);
                 },
@@ -5935,13 +5407,13 @@ pub const NativeWaylandServer = struct {
                 else => {},
             },
             .virtual_pointer => switch (opcode) {
-                0 => { // motion(time, dx, dy)
+                0 => {
                     _ = readU32(body, &pos) orelse return;
                     const dx = readI32(body, &pos) orelse return;
                     const dy = readI32(body, &pos) orelse return;
                     self.pushVirtualInput(.{ .motion = .{ .dx = fixedToF32(dx), .dy = fixedToF32(dy) } });
                 },
-                1 => { // motion_absolute(time, x, y, x_extent, y_extent)
+                1 => {
                     _ = readU32(body, &pos) orelse return;
                     const x = readU32(body, &pos) orelse return;
                     const y = readU32(body, &pos) orelse return;
@@ -5950,13 +5422,13 @@ pub const NativeWaylandServer = struct {
                     if (xe == 0 or ye == 0) return;
                     self.pushVirtualInput(.{ .motion_absolute = .{ .x = x, .y = y, .x_extent = xe, .y_extent = ye } });
                 },
-                2 => { // button(time, button, state)
+                2 => {
                     _ = readU32(body, &pos) orelse return;
                     const b = readU32(body, &pos) orelse return;
                     const st = readU32(body, &pos) orelse return;
                     self.pushVirtualInput(.{ .button = .{ .button = b, .pressed = st != 0 } });
                 },
-                3 => { // axis(time, axis, value)
+                3 => {
                     _ = readU32(body, &pos) orelse return;
                     const ax = readU32(body, &pos) orelse return;
                     const v = readI32(body, &pos) orelse return;
@@ -5964,40 +5436,39 @@ pub const NativeWaylandServer = struct {
                 },
                 4 => self.pushVirtualInput(.frame),
                 8 => destroyObj(cl, obj_id),
-                else => {}, // axis_source / axis_stop / axis_discrete
+                else => {},
             },
-            // ---- ext-session-lock-v1 ----
             .session_lock_manager => switch (opcode) {
                 0 => destroyObj(cl, obj_id),
-                1 => { // lock(id)
+                1 => {
                     const id = readU32(body, &pos) orelse return;
                     if (!cl.addObj(id, .session_lock, 1, 0)) return;
                     var w: WlWriter = .{};
                     if (self.lock_client != null) {
-                        cl.queueTx(w.finish(id, 1)); // finished: someone else holds the lock
+                        cl.queueTx(w.finish(id, 1));
                         return;
                     }
                     self.lock_client = @intCast(ci);
                     self.lock_obj_id = id;
                     self.setLocked(true);
-                    cl.queueTx(w.finish(id, 0)); // locked
+                    cl.queueTx(w.finish(id, 0));
                 },
                 else => {},
             },
             .session_lock => {
                 const owner = self.lock_client == @as(u16, @intCast(ci)) and self.lock_obj_id == obj_id;
                 switch (opcode) {
-                    0 => { // destroy: the session stays locked
+                    0 => {
                         if (owner) {
                             self.lock_client = null;
                             self.lock_obj_id = 0;
                         }
                         destroyObj(cl, obj_id);
                     },
-                    1 => { // get_lock_surface(id, surface, output)
+                    1 => {
                         const id = readU32(body, &pos) orelse return;
                         const sid = readU32(body, &pos) orelse return;
-                        _ = readU32(body, &pos) orelse return; // output
+                        _ = readU32(body, &pos) orelse return;
                         if (!owner) return;
                         const si = self.surfaceIdxOf(cl, sid) orelse return;
                         for (&self.lock_surfaces, 0..) |*ls, i| if (!ls.used) {
@@ -6008,7 +5479,7 @@ pub const NativeWaylandServer = struct {
                             return;
                         };
                     },
-                    2 => { // unlock_and_destroy
+                    2 => {
                         if (owner) {
                             self.lock_client = null;
                             self.lock_obj_id = 0;
@@ -6035,13 +5506,12 @@ pub const NativeWaylandServer = struct {
                     else => {},
                 }
             },
-            // ---- ext-idle-notify-v1 / idle-inhibit-unstable-v1 ----
             .idle_notifier => switch (opcode) {
                 0 => destroyObj(cl, obj_id),
-                1, 2 => { // get_(input_)idle_notification(id, timeout, seat)
+                1, 2 => {
                     const id = readU32(body, &pos) orelse return;
                     const timeout = readU32(body, &pos) orelse return;
-                    _ = readU32(body, &pos) orelse return; // seat
+                    _ = readU32(body, &pos) orelse return;
                     for (&self.idle_notifications, 0..) |*n, i| if (!n.used) {
                         if (!cl.addObj(id, .idle_notification, 1, @intCast(i))) return;
                         n.* = .{ .used = true, .client_idx = @intCast(ci), .obj_id = id, .timeout_ms = timeout, .since_ms = self.now_ms, .input_only = opcode == 2 };
@@ -6056,7 +5526,7 @@ pub const NativeWaylandServer = struct {
             },
             .idle_inhibit_manager => switch (opcode) {
                 0 => destroyObj(cl, obj_id),
-                1 => { // create_inhibitor(id, surface)
+                1 => {
                     const id = readU32(body, &pos) orelse return;
                     const sid = readU32(body, &pos) orelse return;
                     const si = self.surfaceIdxOf(cl, sid) orelse return;
@@ -6072,9 +5542,8 @@ pub const NativeWaylandServer = struct {
                 if (slot_idx < self.idle_inhibitors.len) self.idle_inhibitors[slot_idx] = .{};
                 destroyObj(cl, obj_id);
             },
-            // ---- wlr-output-power-management-unstable-v1 ----
             .output_power_manager => switch (opcode) {
-                0 => { // get_output_power(id, output)
+                0 => {
                     const id = readU32(body, &pos) orelse return;
                     const out_id = readU32(body, &pos) orelse return;
                     const o = cl.findObj(out_id) orelse return;
@@ -6083,17 +5552,17 @@ pub const NativeWaylandServer = struct {
                     if (!cl.addObj(id, .output_power, 1, slot)) return;
                     var w: WlWriter = .{};
                     if (slot == OUTPUT_GONE or !self.outputActive(slot)) {
-                        cl.queueTx(w.finish(id, 1)); // failed
+                        cl.queueTx(w.finish(id, 1));
                         return;
                     }
                     w.putU32(self.outputPowerMode(slot));
-                    cl.queueTx(w.finish(id, 0)); // mode
+                    cl.queueTx(w.finish(id, 0));
                 },
                 1 => destroyObj(cl, obj_id),
                 else => {},
             },
             .output_power => switch (opcode) {
-                0 => { // set_mode(mode)
+                0 => {
                     const mode = readU32(body, &pos) orelse return;
                     if (mode > 1) return postError(cl, obj_id, 1, "invalid mode");
                     if (slot_idx == OUTPUT_GONE or !self.outputActive(slot_idx)) return;
@@ -6102,21 +5571,20 @@ pub const NativeWaylandServer = struct {
                 1 => destroyObj(cl, obj_id),
                 else => {},
             },
-            // ---- xdg-activation-v1 ----
             .activation => switch (opcode) {
                 0 => destroyObj(cl, obj_id),
-                1 => { // get_activation_token(id)
+                1 => {
                     const id = readU32(body, &pos) orelse return;
                     const slot = self.newActivationToken(ci, id) orelse return;
                     if (!cl.addObj(id, .activation_token, 1, slot)) self.activation_tokens[slot] = .{};
                 },
-                2 => { // activate(token, surface)
+                2 => {
                     const tok = readString(body, &pos) orelse return;
                     const sid = readU32(body, &pos) orelse return;
                     if (self.surfaceIdxOf(cl, sid) == null) return;
-                    const at = self.findActivationToken(tok) orelse return; // unknown or used: ignore
+                    const at = self.findActivationToken(tok) orelse return;
                     self.pending_activation = .{ .client_idx = @intCast(ci), .surface_obj_id = sid, .focus = at.focus_ok };
-                    at.* = .{}; // one use
+                    at.* = .{};
                 },
                 else => {},
             },
@@ -6128,17 +5596,15 @@ pub const NativeWaylandServer = struct {
                     return;
                 }
                 switch (opcode) {
-                    0 => { // set_serial(serial, seat)
+                    0 => {
                         at.serial = readU32(body, &pos) orelse return;
                         at.has_seat = true;
                     },
-                    1 => _ = readString(body, &pos) orelse return, // set_app_id
+                    1 => _ = readString(body, &pos) orelse return,
                     2 => at.surface_obj_id = readU32(body, &pos) orelse return,
-                    3 => { // commit -> done(token)
+                    3 => {
                         if (at.committed) return postError(cl, obj_id, 0, "token already used");
                         at.committed = true;
-                        // Focus may move only on input to the surface with the keyboard
-                        // (presence.activation: a seat and from the focused surface).
                         const from = self.surfaceOf(ci, at.surface_obj_id);
                         const has_kb = from != null and SurfaceHandle.eql(from, self.keyboardFocus());
                         at.focus_ok = at.has_seat and has_kb;
@@ -6154,32 +5620,29 @@ pub const NativeWaylandServer = struct {
                     else => {},
                 }
             },
-            // ---- relative-pointer-unstable-v1 ----
             .relative_pointer_manager => switch (opcode) {
                 0 => destroyObj(cl, obj_id),
-                1 => { // get_relative_pointer(id, pointer)
+                1 => {
                     const id = readU32(body, &pos) orelse return;
                     _ = cl.addObj(id, .relative_pointer, 1, 0);
                 },
                 else => {},
             },
             .relative_pointer => if (opcode == 0) destroyObj(cl, obj_id),
-            // ---- pointer-constraints-unstable-v1 ----
             .pointer_constraints => switch (opcode) {
                 0 => destroyObj(cl, obj_id),
-                1, 2 => { // lock_pointer / confine_pointer(id, surface, pointer, region, lifetime)
+                1, 2 => {
                     const id = readU32(body, &pos) orelse return;
                     const sid = readU32(body, &pos) orelse return;
-                    _ = readU32(body, &pos) orelse return; // pointer (one seat)
+                    _ = readU32(body, &pos) orelse return;
                     const rid = readU32(body, &pos) orelse return;
                     const lifetime = readU32(body, &pos) orelse return;
                     const si = self.surfaceIdxOf(cl, sid) orelse return;
                     if (lifetime != 1 and lifetime != 2) return postError(cl, obj_id, 0, "invalid lifetime");
-                    // A spent oneshot is gone, as wlroots destroys it: its object stays inert.
                     if (self.constraintOn(si)) |old| if (self.constraints[old].spent) {
                         self.constraints[old] = .{};
                     };
-                    if (self.constraintOn(si) != null) return postError(cl, obj_id, 1, "surface already constrained"); // already_constrained
+                    if (self.constraintOn(si) != null) return postError(cl, obj_id, 1, "surface already constrained");
                     const okind: ObjKind = if (opcode == 1) .locked_pointer else .confined_pointer;
                     for (&self.constraints, 0..) |*pc, i| if (!pc.used) {
                         if (!cl.addObj(id, okind, 1, @intCast(i))) return;
@@ -6191,7 +5654,6 @@ pub const NativeWaylandServer = struct {
                             .kind = if (opcode == 1) .lock else .confine,
                             .persistent = lifetime == 2,
                         };
-                        // The region given here applies at once (as wlroots).
                         if (self.regionOf(cl, rid)) |rg| {
                             pc.has_region = true;
                             pc.region = rg.boxes;
@@ -6205,10 +5667,10 @@ pub const NativeWaylandServer = struct {
                 const pc: ?*PointerConstraint = if (slot_idx < self.constraints.len and self.constraints[slot_idx].used and
                     self.constraints[slot_idx].obj_id == obj_id and self.constraints[slot_idx].client_idx == ci) &self.constraints[slot_idx] else null;
                 const set_region_op: u16 = if (kind == .locked_pointer) 2 else 1;
-                if (opcode == 0) { // destroy
+                if (opcode == 0) {
                     if (pc) |p| p.* = .{};
                     destroyObj(cl, obj_id);
-                } else if (opcode == set_region_op) { // set_region(region), on the next commit
+                } else if (opcode == set_region_op) {
                     const rid = readU32(body, &pos) orelse return;
                     const p = pc orelse return;
                     p.pending_region_set = true;
@@ -6217,7 +5679,7 @@ pub const NativeWaylandServer = struct {
                         p.pending_has_region = true;
                         p.pending_region = rg.boxes;
                     }
-                } else if (kind == .locked_pointer and opcode == 1) { // set_cursor_position_hint(x, y)
+                } else if (kind == .locked_pointer and opcode == 1) {
                     const x = readI32(body, &pos) orelse return;
                     const y = readI32(body, &pos) orelse return;
                     const p = pc orelse return;
@@ -6226,16 +5688,15 @@ pub const NativeWaylandServer = struct {
                     p.pending_hint_y = fixedToF32(y);
                 }
             },
-            // ---- keyboard-shortcuts-inhibit-unstable-v1 ----
             .shortcuts_inhibit_manager => switch (opcode) {
                 0 => destroyObj(cl, obj_id),
-                1 => { // inhibit_shortcuts(id, surface, seat)
+                1 => {
                     const id = readU32(body, &pos) orelse return;
                     const sid = readU32(body, &pos) orelse return;
-                    _ = readU32(body, &pos) orelse return; // seat
+                    _ = readU32(body, &pos) orelse return;
                     const si = self.surfaceIdxOf(cl, sid) orelse return;
                     for (self.shortcut_inhibitors) |ih| if (ih.used and ih.surface_idx == si)
-                        return postError(cl, obj_id, 0, "already inhibited"); // already_inhibited
+                        return postError(cl, obj_id, 0, "already inhibited");
                     for (&self.shortcut_inhibitors, 0..) |*ih, i| if (!ih.used) {
                         if (!cl.addObj(id, .shortcuts_inhibitor, 1, @intCast(i))) return;
                         ih.* = .{ .used = true, .client_idx = @intCast(ci), .obj_id = id, .surface_idx = si };
@@ -6252,10 +5713,9 @@ pub const NativeWaylandServer = struct {
                     self.shortcut_inhibitors[slot_idx] = .{};
                 destroyObj(cl, obj_id);
             },
-            // ---- xdg-system-bell-v1 ----
             .system_bell => switch (opcode) {
                 0 => destroyObj(cl, obj_id),
-                1 => { // ring(surface or null)
+                1 => {
                     const sid = readU32(body, &pos) orelse return;
                     if (self.bell_count < self.bells.len) {
                         self.bells[self.bell_count] = .{ .client_idx = @intCast(ci), .surface_obj_id = sid };
@@ -6264,8 +5724,7 @@ pub const NativeWaylandServer = struct {
                 },
                 else => {},
             },
-            // ---- wlr-foreign-toplevel-management-unstable-v1, ext-foreign-toplevel-list-v1 ----
-            .ftl_manager, .ext_ftl_list => if (opcode == 0) { // stop -> finished, then the object is gone
+            .ftl_manager, .ext_ftl_list => if (opcode == 0) {
                 var w: WlWriter = .{};
                 cl.queueTx(w.finish(obj_id, 1));
                 destroyObj(cl, obj_id);
@@ -6273,7 +5732,7 @@ pub const NativeWaylandServer = struct {
             .ext_ftl_handle => if (opcode == 0) destroyObj(cl, obj_id),
             .ftl_handle => switch (opcode) {
                 7 => destroyObj(cl, obj_id),
-                4, 5, 8, 9 => { // activate(seat), close, set_fullscreen(output), unset_fullscreen
+                4, 5, 8, 9 => {
                     const h = self.toplevelHandle(slot_idx) orelse return;
                     if (h.gen != obj_gen) return;
                     if (self.ftl_request_count == self.ftl_requests.len) return;
@@ -6285,13 +5744,11 @@ pub const NativeWaylandServer = struct {
                     } };
                     self.ftl_request_count += 1;
                 },
-                else => {}, // (un)set_maximized/minimized, set_rectangle: segel tiles
+                else => {},
             },
             else => {},
         }
     }
-
-    // ---- pointer constraints, relative motion, shortcut inhibitors, bell (T568) ----
 
     fn regionOf(self: *NativeWaylandServer, cl: *Client, id: u32) ?*Region {
         if (id == 0) return null;
@@ -6300,26 +5757,21 @@ pub const NativeWaylandServer = struct {
         return &self.regions[o.slot_idx];
     }
 
-    /// The live constraint on surface `surface_idx` (spent oneshots included), if any.
     pub fn constraintOn(self: *const NativeWaylandServer, surface_idx: u16) ?u16 {
         for (self.constraints, 0..) |pc, i| if (pc.used and pc.surface_idx == surface_idx) return @intCast(i);
         return null;
     }
 
-    /// The constraint that may activate on surface `surface_idx`: one not spent.
     pub fn constraintFor(self: *const NativeWaylandServer, surface_idx: u16) ?u16 {
         const i = self.constraintOn(surface_idx) orelse return null;
         return if (self.constraints[i].spent) null else i;
     }
 
-    /// The active constraint, if any.
     pub fn activeConstraint(self: *const NativeWaylandServer) ?u16 {
         for (self.constraints, 0..) |pc, i| if (pc.used and pc.active) return @intCast(i);
         return null;
     }
 
-    /// Activate or deactivate constraint `idx`: locked/unlocked or
-    /// confined/unconfined. A oneshot one is spent once deactivated.
     pub fn setConstraintActive(self: *NativeWaylandServer, idx: u16, on: bool) void {
         if (idx >= self.constraints.len) return;
         const pc = &self.constraints[idx];
@@ -6333,7 +5785,6 @@ pub const NativeWaylandServer = struct {
         _ = cl.flushTx();
     }
 
-    /// set_region and set_cursor_position_hint take effect on their surface's commit.
     fn latchConstraint(self: *NativeWaylandServer, surface_idx: u16) void {
         const i = self.constraintOn(surface_idx) orelse return;
         const pc = &self.constraints[i];
@@ -6350,9 +5801,6 @@ pub const NativeWaylandServer = struct {
         }
     }
 
-    /// zwp_relative_pointer_v1.relative_motion to each relative pointer of
-    /// client `ci`: the whole motion, whatever a lock or confinement lets the
-    /// cursor do. `utime_us` is microseconds on the input clock.
     pub fn sendRelativeMotion(self: *NativeWaylandServer, ci: usize, utime_us: u64, dx: f64, dy: f64, dx_unaccel: f64, dy_unaccel: f64) void {
         if (ci >= MAX_CLIENTS or !self.clients[ci].used) return;
         const cl = &self.clients[ci];
@@ -6370,7 +5818,6 @@ pub const NativeWaylandServer = struct {
         _ = cl.flushTx();
     }
 
-    /// Each shortcut inhibitor is active exactly while its surface has the keyboard.
     pub fn syncShortcutsInhibit(self: *NativeWaylandServer) void {
         const kb = self.keyboardFocus();
         for (&self.shortcut_inhibitors) |*ih| {
@@ -6381,18 +5828,16 @@ pub const NativeWaylandServer = struct {
             const cl = &self.clients[ih.client_idx];
             if (!cl.used) continue;
             var w: WlWriter = .{};
-            cl.queueTx(w.finish(ih.obj_id, if (want) 0 else 1)); // active / inactive
+            cl.queueTx(w.finish(ih.obj_id, if (want) 0 else 1));
             _ = cl.flushTx();
         }
     }
 
-    /// An active shortcut inhibitor holds the keyboard's surface.
     pub fn shortcutsInhibited(self: *const NativeWaylandServer) bool {
         for (self.shortcut_inhibitors) |ih| if (ih.used and ih.active) return true;
         return false;
     }
 
-    /// The next xdg_system_bell_v1.ring, once.
     pub fn takeBell(self: *NativeWaylandServer) ?BellRing {
         if (self.bell_count == 0) return null;
         const r = self.bells[0];
@@ -6401,7 +5846,6 @@ pub const NativeWaylandServer = struct {
         return r;
     }
 
-    /// The next taskbar request (activate, close, fullscreen), once.
     pub fn takeFtlRequest(self: *NativeWaylandServer) ?FtlRequest {
         if (self.ftl_request_count == 0) return null;
         const r = self.ftl_requests[0];
@@ -6409,8 +5853,6 @@ pub const NativeWaylandServer = struct {
         self.ftl_request_count -= 1;
         return r;
     }
-
-    // ---- foreign toplevel lists ----
 
     fn ftlNamesHash(tl: *const Toplevel) u64 {
         var h = std.hash.Wyhash.init(0);
@@ -6420,50 +5862,44 @@ pub const NativeWaylandServer = struct {
         return h.final();
     }
 
-    /// A new handle for toplevel `ti` on client `ci`'s manager or list
-    /// `mgr_id`, with everything it shows and done.
     fn ftlAnnounceTo(self: *NativeWaylandServer, ci: usize, mgr_id: u32, kind: ObjKind, ti: u16) void {
         const cl = &self.clients[ci];
         const hid = cl.allocServerId();
-        // A handle speaks its manager's version (parent, v3, only from 3).
         const mgr_ver = if (cl.findObj(mgr_id)) |o| o.version else 1;
         if (!cl.addObjGen(hid, kind, mgr_ver, ti, self.toplevels[ti].gen)) return;
         var w: WlWriter = .{};
         w.putU32(hid);
-        cl.queueTx(w.finish(mgr_id, 0)); // toplevel(new_id)
-        self.ftlSendState(cl, hid, kind, &self.toplevels[ti], true, true, true, 0);
+        cl.queueTx(w.finish(mgr_id, 0));
+        self.ftlSendState(cl, hid, kind, &self.toplevels[ti], true, true, true, true, 0);
     }
 
-    /// Title and app id (names), state and the outputs it entered and left
-    /// (`was_outputs` -> tl.ftl_outputs), then done.
-    fn ftlSendState(self: *NativeWaylandServer, cl: *Client, hid: u32, kind: ObjKind, tl: *const Toplevel, names: bool, state: bool, outputs: bool, was_outputs: u8) void {
+    fn ftlSendState(self: *NativeWaylandServer, cl: *Client, hid: u32, kind: ObjKind, tl: *const Toplevel, initial: bool, names: bool, state: bool, outputs: bool, was_outputs: u8) void {
         _ = self;
         if (kind == .ext_ftl_handle) {
             if (!names) return;
-            // identifier once, on the new handle (was_outputs 0xff marks an update).
-            if (was_outputs != 0xff) {
+            if (initial) {
                 var iw: WlWriter = .{};
                 var ibuf: [24]u8 = undefined;
                 iw.putString(std.fmt.bufPrint(&ibuf, "segel-{d}-{d}", .{ tl.client_idx, tl.toplevel_id }) catch "segel");
-                cl.queueTx(iw.finish(hid, 4)); // identifier
+                cl.queueTx(iw.finish(hid, 4));
             }
             var tw: WlWriter = .{};
             tw.putString(tl.title());
-            cl.queueTx(tw.finish(hid, 2)); // title
+            cl.queueTx(tw.finish(hid, 2));
             var aw: WlWriter = .{};
             aw.putString(tl.appId());
-            cl.queueTx(aw.finish(hid, 3)); // app_id
+            cl.queueTx(aw.finish(hid, 3));
             var dw: WlWriter = .{};
-            cl.queueTx(dw.finish(hid, 1)); // done
+            cl.queueTx(dw.finish(hid, 1));
             return;
         }
         if (names) {
             var tw: WlWriter = .{};
             tw.putString(tl.title());
-            cl.queueTx(tw.finish(hid, 0)); // title
+            cl.queueTx(tw.finish(hid, 0));
             var aw: WlWriter = .{};
             aw.putString(tl.appId());
-            cl.queueTx(aw.finish(hid, 1)); // app_id
+            cl.queueTx(aw.finish(hid, 1));
         }
         if (outputs) {
             for (cl.objects) |o| {
@@ -6474,11 +5910,10 @@ pub const NativeWaylandServer = struct {
                 if (was == now) continue;
                 var ow: WlWriter = .{};
                 ow.putU32(o.id);
-                cl.queueTx(ow.finish(hid, if (now) 2 else 3)); // output_enter / output_leave
+                cl.queueTx(ow.finish(hid, if (now) 2 else 3));
             }
         }
         if (state) {
-            // zwlr_foreign_toplevel_handle_v1.state: activated = 2, fullscreen = 3.
             var states: [2]u32 = undefined;
             var n: usize = 0;
             if (tl.ftl_activated) {
@@ -6491,14 +5926,12 @@ pub const NativeWaylandServer = struct {
             }
             var sw: WlWriter = .{};
             sw.putU32Array(states[0..n]);
-            cl.queueTx(sw.finish(hid, 4)); // state
+            cl.queueTx(sw.finish(hid, 4));
         }
         var dw: WlWriter = .{};
-        cl.queueTx(dw.finish(hid, 5)); // done
+        cl.queueTx(dw.finish(hid, 5));
     }
 
-    /// Toplevel `ti` is on the taskbars (`listed`), activated or not, on the
-    /// output slots `outputs`: new handles, changes and closed go out.
     pub fn ftlSync(self: *NativeWaylandServer, ti: usize, listed: bool, activated: bool, outputs: u8) void {
         if (ti >= self.toplevels.len) return;
         const tl = &self.toplevels[ti];
@@ -6536,14 +5969,13 @@ pub const NativeWaylandServer = struct {
             if (!cl.used) continue;
             for (cl.objects) |o| {
                 if (!o.used or o.slot_idx != t16 or o.surface_gen != tl.gen) continue;
-                if (o.kind == .ftl_handle) self.ftlSendState(cl, o.id, .ftl_handle, tl, names, state, outputs != was_outputs, was_outputs);
-                if (o.kind == .ext_ftl_handle and names) self.ftlSendState(cl, o.id, .ext_ftl_handle, tl, true, false, false, 0xff);
+                if (o.kind == .ftl_handle) self.ftlSendState(cl, o.id, .ftl_handle, tl, false, names, state, outputs != was_outputs, was_outputs);
+                if (o.kind == .ext_ftl_handle and names) self.ftlSendState(cl, o.id, .ext_ftl_handle, tl, false, true, false, false, 0);
             }
             _ = cl.flushTx();
         }
     }
 
-    /// Toplevel `ti` leaves the taskbars: closed on each handle, which goes inert.
     fn ftlUnlist(self: *NativeWaylandServer, ti: u16) void {
         if (ti < self.toplevels.len) self.toplevels[ti].ftl_listed = false;
         for (&self.clients) |*cl| {
@@ -6551,7 +5983,7 @@ pub const NativeWaylandServer = struct {
             for (&cl.objects) |*o| {
                 if (!o.used or o.slot_idx != ti or (o.kind != .ftl_handle and o.kind != .ext_ftl_handle)) continue;
                 var w: WlWriter = .{};
-                cl.queueTx(w.finish(o.id, if (o.kind == .ftl_handle) 6 else 0)); // closed
+                cl.queueTx(w.finish(o.id, if (o.kind == .ftl_handle) 6 else 0));
                 o.slot_idx = FTL_INERT;
                 o.surface_gen = 0;
             }
@@ -6560,5 +5992,4 @@ pub const NativeWaylandServer = struct {
     }
 };
 
-/// A foreign toplevel handle whose window is gone: its requests do nothing.
 const FTL_INERT: u16 = 0xffff;

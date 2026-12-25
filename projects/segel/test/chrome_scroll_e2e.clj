@@ -1,11 +1,3 @@
-;; Real Google Chrome scroll + cursor-visibility E2E under headless native_full segel.
-;;
-;; Runs inside `segel --headless-eval`; test/chrome_scroll_e2e.bb drives it and
-;; judges Chrome's DOM scroll telemetry (reported via document.title -> xdg_toplevel.title),
-;; Chrome's WAYLAND_DEBUG protocol log, and segel's cursor-info + screenshots.
-;;
-;; Chrome runs on its own throwaway profile dir and is killed only by pids carrying
-;; that profile dir, never by name.
 (load-file "test/patience.clj")
 (load-file "test/scratch.clj")
 
@@ -28,7 +20,6 @@
 
 (defn pump-until! [pred] (patience/until step! pred))
 
-;; Linux evdev constants
 (def EV_SYN 0)
 (def EV_KEY 1)
 (def EV_ABS 3)
@@ -78,8 +69,6 @@
 (def profile (str (System/getenv "CHROME_PROFILE_ROOT") "/segel-scroll-e2e-" (System/currentTimeMillis)))
 (fs/create-dirs (str profile "/Default"))
 
-;; Scrollable page with high-contrast color bands, a big link and textarea for cursor shapes,
-;; and live DOM wheel/scroll/scrollend telemetry pushed via document.title.
 (def html
   (str "<!doctype html><html><head><title>READY</title></head>"
        "<body style='margin:0;width:4000px;height:8000px;"
@@ -135,14 +124,11 @@
   (let [{:keys [x y w h]} win
         cx (+ x (quot w 2))
         cy (+ y (quot h 2))]
-    ;; 1. Move cursor into page center & focus Chrome
     (core/inject-pointer! (double cx) (double cy))
     (pump! 150)
     (core/inject-button! 272 true) (pump! 40) (core/inject-button! 272 false) (pump! 200)
     (record! :focused)
 
-    ;; 2. Slow gradual 2-finger natural scroll DOWN page (fingers slide UP: -Y) with lateral tremor
-    ;;    On natural scroll, fingers moving UP (-Y) scrolls page DOWN (positive scrollY / positive wheel deltaY).
     (let [base-t 1000
           frames (concat
                   [(mt-frame base-t [{:slot 0 :id 10 :x -800 :y -2000}
@@ -158,7 +144,6 @@
     (pump! 800)
     (record! :after-vscroll)
 
-    ;; 3. Cursor visibility over real Chrome: type KEY_A -> hides; glide 1f -> reveals
     (core/inject-evdev! :keyboard [[3000 EV_KEY KEY_A 1] [3020 EV_KEY KEY_A 0]])
     (pump! 150)
     (record! :after-type)
@@ -172,7 +157,6 @@
     (pump! 150)
     (record! :after-reveal)
 
-    ;; 4. Hover the link (top-left of page, below Chrome's ~90px tab/toolbar chrome)
     (core/inject-pointer! (double (+ x 120)) (double (+ y 150)))
     (pump! 250)
     (record! :hover-link)))

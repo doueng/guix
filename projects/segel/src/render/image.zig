@@ -1,7 +1,3 @@
-//! Pure Zig image decoder (Baseline + Progressive JPEG and PNG).
-//! Replaces libjpeg-turbo (for wallpapers) and libpng (for CBDT colour emoji
-//! strikes and SGTG v2 inline images) with zero C dependencies and bounded
-//! error handling (no libjpeg `exit()` crash hazards on corrupt files).
 const std = @import("std");
 
 pub const MAX_DIM: u32 = 8192;
@@ -9,7 +5,6 @@ pub const MAX_DIM: u32 = 8192;
 pub const DecodedImage = struct {
     width: u32,
     height: u32,
-    /// 3 for RGB, 4 for RGBA.
     channels: u8,
     pixels: []u8,
 
@@ -27,7 +22,6 @@ pub const DecodeError = error{
     OutOfMemory,
 };
 
-/// Auto-detect JPEG or PNG and decode to packed 8-bit RGB (3 bytes/px).
 pub fn decodeRgb(gpa: std.mem.Allocator, data: []const u8) DecodeError!DecodedImage {
     if (data.len >= 2 and data[0] == 0xFF and data[1] == 0xD8) {
         return decodeJpegRgb(gpa, data);
@@ -47,7 +41,6 @@ pub fn decodeRgb(gpa: std.mem.Allocator, data: []const u8) DecodeError!DecodedIm
     return error.InvalidHeader;
 }
 
-/// Auto-detect PNG or JPEG and decode to packed 8-bit RGBA (4 bytes/px).
 pub fn decodeRgba(gpa: std.mem.Allocator, data: []const u8) DecodeError!DecodedImage {
     if (data.len >= 8 and std.mem.eql(u8, data[0..8], "\x89PNG\r\n\x1a\n")) {
         return decodePngRgba(gpa, data);
@@ -67,10 +60,6 @@ pub fn decodeRgba(gpa: std.mem.Allocator, data: []const u8) DecodeError!DecodedI
     }
     return error.InvalidHeader;
 }
-
-// =========================================================================
-// PNG Decoder (RFC 2083: Gray/RGB/Palette/GrayA/RGBA, 1/2/4/8/16-bit, tRNS)
-// =========================================================================
 
 fn paethPredictor(a: u8, b: u8, c: u8) u8 {
     const ai: i32 = a;
@@ -113,7 +102,7 @@ pub fn decodePngRgba(gpa: std.mem.Allocator, data: []const u8) DecodeError!Decod
         const body_start = pos + 8;
         if (body_start + chunk_len + 4 > data.len) return error.CorruptData;
         const body = data[body_start .. body_start + chunk_len];
-        pos = body_start + chunk_len + 4; // skip CRC
+        pos = body_start + chunk_len + 4;
 
         if (std.mem.eql(u8, chunk_type, "IHDR")) {
             if (body.len != 13) return error.InvalidHeader;
@@ -169,7 +158,6 @@ pub fn decodePngRgba(gpa: std.mem.Allocator, data: []const u8) DecodeError!Decod
     const filter_bpp: usize = @max(1, bits_per_px / 8);
     const expected_raw = (row_bytes + 1) * @as(usize, height);
 
-    // Inflate zlib stream using Zig's std.compress.flate
     var in_reader = std.Io.Reader.fixed(idat.items);
     const window = gpa.alloc(u8, std.compress.flate.max_window_len) catch return error.OutOfMemory;
     defer gpa.free(window);
@@ -178,7 +166,6 @@ pub fn decodePngRgba(gpa: std.mem.Allocator, data: []const u8) DecodeError!Decod
     defer gpa.free(raw);
     decomp.reader.readSliceAll(raw) catch return error.CorruptData;
 
-    // Unfilter scanlines in place
     for (0..height) |y| {
         const line_off = y * (row_bytes + 1);
         const ftype = raw[line_off];
@@ -221,7 +208,7 @@ pub fn decodePngRgba(gpa: std.mem.Allocator, data: []const u8) DecodeError!Decod
         for (0..width) |x| {
             const dst = (y * @as(usize, width) + x) * 4;
             switch (color_type) {
-                6 => { // RGBA
+                6 => {
                     if (bit_depth == 8) {
                         @memcpy(out[dst .. dst + 4], cur[x * 4 .. x * 4 + 4]);
                     } else if (bit_depth == 16) {
@@ -231,7 +218,7 @@ pub fn decodePngRgba(gpa: std.mem.Allocator, data: []const u8) DecodeError!Decod
                         out[dst + 3] = cur[x * 8 + 6];
                     }
                 },
-                2 => { // RGB
+                2 => {
                     if (bit_depth == 8) {
                         const r = cur[x * 3 + 0];
                         const g = cur[x * 3 + 1];
@@ -245,13 +232,13 @@ pub fn decodePngRgba(gpa: std.mem.Allocator, data: []const u8) DecodeError!Decod
                         out[dst..][0..4].* = .{ cur[x * 6], cur[x * 6 + 2], cur[x * 6 + 4], 255 };
                     }
                 },
-                3 => { // Indexed palette
+                3 => {
                     const idx = readSubByteSample(cur, x, bit_depth);
                     const rgb = if (idx < palette_len) palette[idx] else .{ 0, 0, 0 };
                     const a: u8 = if (idx < trns_len) trns[idx] else 255;
                     out[dst..][0..4].* = .{ rgb[0], rgb[1], rgb[2], a };
                 },
-                0 => { // Grayscale
+                0 => {
                     const g = if (bit_depth == 16) cur[x * 2] else scaleSampleTo8(readSubByteSample(cur, x, bit_depth), bit_depth);
                     var a: u8 = 255;
                     if (trns_gray) |tg| {
@@ -259,7 +246,7 @@ pub fn decodePngRgba(gpa: std.mem.Allocator, data: []const u8) DecodeError!Decod
                     }
                     out[dst..][0..4].* = .{ g, g, g, a };
                 },
-                4 => { // Grayscale + Alpha
+                4 => {
                     if (bit_depth == 8) {
                         const g = cur[x * 2];
                         out[dst..][0..4].* = .{ g, g, g, cur[x * 2 + 1] };
@@ -305,10 +292,6 @@ fn scaleSampleTo8(v: u8, bit_depth: u8) u8 {
     };
 }
 
-// =========================================================================
-// JPEG Decoder (Baseline SOF0 + Progressive SOF2, YCbCr 4:4:4/4:2:2/4:2:0/Gray)
-// =========================================================================
-
 const zigzag = [64]u8{
     0,  1,  8,  16, 9,  2,  3,  10,
     17, 24, 32, 25, 18, 11, 4,  5,
@@ -326,7 +309,7 @@ const HuffTable = struct {
     symbols: [256]u8 = @splat(0),
     max_code: [17]i32 = @splat(-1),
     val_offset: [17]i32 = @splat(0),
-    fast: [256]u16 = @splat(0), // (len << 8) | sym, 0 = slow path
+    fast: [256]u16 = @splat(0),
 
     fn build(self: *HuffTable) void {
         self.fast = @splat(0);
@@ -376,9 +359,8 @@ const BitReader = struct {
             self.pos += 1;
             if (b == 0xFF) {
                 if (self.pos < self.data.len and self.data[self.pos] == 0x00) {
-                    self.pos += 1; // byte-stuffed 0xFF
+                    self.pos += 1;
                 } else {
-                    // Marker encountered: back up so caller sees it
                     self.pos -= 1;
                     self.eof = true;
                     break;
@@ -446,7 +428,6 @@ const BitReader = struct {
         self.buf = 0;
         self.bits = 0;
         self.eof = false;
-        // Skip RSTm marker (0xFF 0xD0..0xD7) if present
         while (self.pos + 1 < self.data.len) {
             if (self.data[self.pos] == 0xFF) {
                 const m = self.data[self.pos + 1];
@@ -471,15 +452,12 @@ const JpegComp = struct {
     dc_pred: i32 = 0,
     blocks_w: usize = 0,
     blocks_h: usize = 0,
-    /// Full coefficient blocks ([64]i16 per 8x8 block) for progressive & baseline.
     coeffs: []i16 = &.{},
-    /// Decoded spatial samples (8x8 pixels per block).
     pixels: []u8 = &.{},
 };
 
 fn idct8x8(block: *const [64]i16, qt: *const [64]u16, out: *[64]u8) void {
     var tmp: [64]f32 = undefined;
-    // Dequantize + 1D row IDCT
     for (0..8) |r| {
         var s: [8]f32 = undefined;
         for (0..8) |k| {
@@ -487,7 +465,6 @@ fn idct8x8(block: *const [64]i16, qt: *const [64]u16, out: *[64]u8) void {
         }
         idct1d(&s, tmp[r * 8 ..][0..8]);
     }
-    // 1D col IDCT
     for (0..8) |c| {
         var col: [8]f32 = undefined;
         for (0..8) |k| col[k] = tmp[k * 8 + c];
@@ -558,7 +535,7 @@ pub fn decodeJpegRgb(gpa: std.mem.Allocator, data: []const u8) DecodeError!Decod
         const marker = data[pos];
         pos += 1;
 
-        if (marker == 0xD9) break; // EOI
+        if (marker == 0xD9) break;
         if (marker == 0x00 or (marker >= 0xD0 and marker <= 0xD7)) continue;
         if (pos + 2 > data.len) return error.CorruptData;
         const seg_len = std.mem.readInt(u16, data[pos..][0..2], .big);
@@ -567,7 +544,7 @@ pub fn decodeJpegRgb(gpa: std.mem.Allocator, data: []const u8) DecodeError!Decod
         pos += seg_len;
 
         switch (marker) {
-            0xDB => { // DQT
+            0xDB => {
                 var i: usize = 0;
                 while (i < seg.len) {
                     const pq_tq = seg[i];
@@ -586,7 +563,7 @@ pub fn decodeJpegRgb(gpa: std.mem.Allocator, data: []const u8) DecodeError!Decod
                     } else return error.UnsupportedFormat;
                 }
             },
-            0xC4 => { // DHT
+            0xC4 => {
                 var i: usize = 0;
                 while (i < seg.len) {
                     if (i + 17 > seg.len) return error.CorruptData;
@@ -608,10 +585,10 @@ pub fn decodeJpegRgb(gpa: std.mem.Allocator, data: []const u8) DecodeError!Decod
                     ht.build();
                 }
             },
-            0xDD => { // DRI
+            0xDD => {
                 if (seg.len >= 2) restart_interval = std.mem.readInt(u16, seg[0..2], .big);
             },
-            0xC0, 0xC2 => { // SOF0 (baseline) / SOF2 (progressive)
+            0xC0, 0xC2 => {
                 if (seg.len < 6) return error.InvalidHeader;
                 progressive = (marker == 0xC2);
                 const prec = seg[0];
@@ -646,7 +623,7 @@ pub fn decodeJpegRgb(gpa: std.mem.Allocator, data: []const u8) DecodeError!Decod
                     @memset(comps[ci].coeffs, 0);
                 }
             },
-            0xDA => { // SOS
+            0xDA => {
                 if (num_comps == 0 or seg.len < 4) return error.CorruptData;
                 const ns = seg[0];
                 if (ns == 0 or ns > num_comps or seg.len < 1 + ns * 2 + 3) return error.CorruptData;
@@ -689,7 +666,6 @@ pub fn decodeJpegRgb(gpa: std.mem.Allocator, data: []const u8) DecodeError!Decod
 
     if (num_comps == 0 or width == 0 or height == 0) return error.InvalidHeader;
 
-    // Run IDCT for every 8x8 block in each component
     for (0..num_comps) |ci| {
         const cw = comps[ci].blocks_w * 8;
         const ch = comps[ci].blocks_h * 8;
@@ -708,7 +684,6 @@ pub fn decodeJpegRgb(gpa: std.mem.Allocator, data: []const u8) DecodeError!Decod
         }
     }
 
-    // Upsample + YCbCr -> RGB
     const out = gpa.alloc(u8, @as(usize, width) * @as(usize, height) * 3) catch return error.OutOfMemory;
     if (num_comps == 1) {
         const cw = comps[0].blocks_w * 8;
@@ -754,7 +729,7 @@ fn decodeBaselineBlock(br: *BitReader, coeff: *[64]i16, dc_pred: *i32, dc_ht: *c
     var k: usize = 1;
     while (k < 64) {
         const rs = br.decodeHuff(ac_ht) orelse return error.CorruptData;
-        if (rs == 0x00) break; // EOB
+        if (rs == 0x00) break;
         const run: usize = rs >> 4;
         const size: u5 = @intCast(rs & 0x0F);
         if (rs == 0xF0) {
@@ -821,7 +796,6 @@ fn decodeProgressiveScan(
     max_v: u8,
 ) DecodeError!void {
     if (ss == 0 and se == 0) {
-        // DC scan (interleaved or single)
         var mcu_idx: usize = 0;
         for (0..mcu_h) |my| {
             for (0..mcu_w) |mx| {
@@ -853,7 +827,6 @@ fn decodeProgressiveScan(
             }
         }
     } else {
-        // AC scan (single component)
         const ci = scan_comps[0];
         const c = &comps[ci];
         const comp_w = (width * c.h_samp + max_h - 1) / max_h;
@@ -897,7 +870,6 @@ fn decodeProgressiveScan(
                         }
                     }
                 } else {
-                    // AC refinement scan
                     const p1: i16 = @as(i16, 1) << @intCast(al);
                     const m1: i16 = -p1;
                     var k: usize = ss;

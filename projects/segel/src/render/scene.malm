@@ -1,24 +1,10 @@
-;; The scene's geometry, in Malm (T503): damage rects, where a window's
-;; buffer and its popups go, texture coordinates, the wallpaper's cover and
-;; the resize glide's easing. build.zig compiles it with malm emit-module
-;; into scene_malm.zig, which render/scene.zig re-exports under the old
-;; names; Scene itself (damage, layout barriers, motion) stays Zig.
-;; render/scene_ref.zig keeps the hand Zig this replaced, the oracle of
-;; tests.zig's differential test. Each formula keeps the hand Zig's operand
-;; order, so results agree to the bit, and its traps (an i32 sum that
-;; overflows) come at the same steps; a float too big for i32, or NaN,
-;; saturates (clip/sat-i32) where the hand Zig trapped.
-
-;; The scene's geometry, glass parameters and telemetry, in Malm.
 (use "../limits.malm" :as limits :zig "../limits.zig")
 (use "clip.malm" :as clip :zig "clip_malm.zig")
 
-;; A damage rect in physical pixels.
 (defstruct Rect [^i32 x ^i32 y ^i32 w ^i32 h]
   {:defaults {:x 0 :y 0 :w 0 :h 0}
    :methods {:intersects rect-intersects :covers rect-covers :unionWith rect-union}})
 
-;; They share a pixel; an empty rect meets nothing.
 (defn ^:total ^bool rect-intersects [^Rect a ^Rect b]
   (if (or (or (<= (. a :w) 0) (<= (. a :h) 0)) (or (<= (. b :w) 0) (<= (. b :h) 0)))
     false
@@ -27,13 +13,11 @@
          (and (< (as i64 (. a :y)) (+ (as i64 (. b :y)) (as i64 (. b :h))))
               (< (as i64 (. b :y)) (+ (as i64 (. a :y)) (as i64 (. a :h))))))))
 
-;; A holds all of B.
 (defn ^:total ^bool rect-covers [^Rect a ^Rect b]
   (and (and (<= (. a :x) (. b :x)) (<= (. a :y) (. b :y)))
        (and (>= (+ (as i64 (. a :x)) (as i64 (. a :w))) (+ (as i64 (. b :x)) (as i64 (. b :w))))
             (>= (+ (as i64 (. a :y)) (as i64 (. a :h))) (+ (as i64 (. b :y)) (as i64 (. b :h)))))))
 
-;; The smallest rect around both; an empty one adds nothing.
 (defn ^:total ^Rect rect-union [^Rect a ^Rect b]
   (if (or (<= (. a :w) 0) (<= (. a :h) 0))
     b
@@ -47,25 +31,13 @@
             h (min (- y2 y1) 2147483647i64)]
         (Rect (as i32 x1) (as i32 y1) (as i32 w) (as i32 h))))))
 
-;; Snap a logical coordinate to exact physical pixels for M1's 1.6x (8/5)
-;; scale: halves away from zero. NaN or a product past i32 saturates
-;; (clip/sat-i32) where the hand Zig trapped.
 (defn ^:total ^i32 to-physical [^f32 logical ^f32 scale]
   (clip/sat-i32 (round (* logical scale))))
 
 (defstruct FRect [^f32 x ^f32 y ^f32 w ^f32 h])
 
-;; Where a window's buffer goes for its slot PX,PY,PW,PH (physical px).
-;; The slot is the window's xdg geometry: a client that draws a shadow or
-;; other margin around it (GTK and Chrome with client-side decorations) has a
-;; buffer larger than its geometry, offset by geometry.x/y. Pointer input
-;; already maps the slot to the geometry (updatePointerFocus), so the picture
-;; must too. CLIP when the buffer is not exactly the slot; BACKDROP when the
-;; geometry is smaller than the slot (the client has not drawn its new size).
 (defstruct Placement [^f32 x ^f32 y ^f32 w ^f32 h ^bool clip ^bool backdrop])
 
-;; D is -1, 0 or 1: the hand Zig's @abs(d) <= 1. D is an i64 difference
-;; of two i32s, so it never overflows where the hand Zig's i32 one trapped.
 (defn- ^:total ^bool within-one [^i64 d]
   (and (<= d 1i64) (>= d -1i64)))
 
@@ -91,18 +63,12 @@
                      (or (< (as i64 geo-w) (- (as i64 slot-w) 1i64))
                          (< (as i64 geo-h) (- (as i64 slot-h) 1i64)))))))))
 
-;; Where a popup surface (a right-click menu, a dropdown) goes, in physical
-;; px: SX,SY is its offset from its window's buffer origin and SW x SH its
-;; size, both logical, as wlr_xdg_surface_for_each_popup_surface gives them;
-;; OX,OY is the buffer origin place-buffer chose. Popups are never clipped to
-;; the window's slot: a menu may hang over its edge, as on Hyprland and sway.
 (defn ^FRect popup-rect [^f32 ox ^f32 oy ^i32 sx ^i32 sy ^i32 sw ^i32 sh ^f32 scale]
   (FRect (+ ox (as f32 (to-physical (as f32 sx) scale)))
          (+ oy (as f32 (to-physical (as f32 sy) scale)))
          (as f32 (to-physical (as f32 (max sw 0)) scale))
          (as f32 (to-physical (as f32 (max sh 0)) scale))))
 
-;; Texture coordinates (u0, v0, du, dv).
 (defarray Uv 4 f32)
 
 ;; The texture coordinates that sample a client's wp_viewport source box
@@ -124,10 +90,6 @@
         (set! (aget uv 3) (as f32 (/ sh fh)))
         uv))))
 
-;; Where an IW x IH image goes to cover an OW x OH output without changing
-;; its shape, as Dusk's :fit :cover draws the wallpaper under Hyprland: one
-;; scale factor, the larger of the two that fill each side, centred, with the
-;; overflow off-screen.
 (defn ^:total ^FRect cover-rect [^i32 iw ^i32 ih ^f32 ow ^f32 oh]
   (if (or (<= iw 0) (<= ih 0))
     (FRect 0.0f32 0.0f32 ow oh)
@@ -138,7 +100,6 @@
           h (* fh k)]
       (FRect (/ (- ow w) 2.0f32) (/ (- oh h) 2.0f32) w h))))
 
-;; Cubic ease-out: fast at first, settling gently.
 (defn ^:total ^f32 ease-out [^f32 t]
   (let [u (- 1.0f32 (max 0.0f32 (min t 1.0f32)))]
     (- 1.0f32 (* (* u u) u))))
@@ -149,12 +110,9 @@
          (+ (. a :w) (* (- (. b :w) (. a :w)) k))
          (+ (. a :h) (* (- (. b :h) (. a :h)) k))))
 
-;; Within a hundredth of a pixel on every side.
 (defn ^:total ^bool same-rect [^FRect a ^FRect b]
   (and (and (< (abs (- (. a :x) (. b :x))) 0.01f32) (< (abs (- (. a :y) (. b :y))) 0.01f32))
        (and (< (abs (- (. a :w) (. b :w))) 0.01f32) (< (abs (- (. a :h) (. b :h))) 0.01f32))))
-
-;; ---- Liquid Glass parameters & per-window NaN-sentinel overrides ----
 
 (defarray TintVec 4 f32)
 (defarray LightVec 2 f32)
@@ -188,15 +146,11 @@
     (if (not (nan? (. self :tint-a))) (set! (aget (. p :tint) 3u32) (. self :tint-a)) 0.0f32)
     p))
 
-;; ---- Atomic barrier & own-damage entries ----
-
 (defstruct BarrierEntry [^u64 win-id ^u32 serial ^bool acked]
   {:defaults {:win-id 0u64 :serial 0u32 :acked false}})
 
 (defstruct OwnDamage [^u64 win-id ^Rect rect]
   {:defaults {:win-id 0u64 :rect (Rect 0i32 0i32 0i32 0i32)}})
-
-;; ---- Frame-time & GPU telemetry ring buffers ----
 
 (defarray PerfU32Ring limits/perf-ring-max u32)
 (defarray PerfI64Ring limits/perf-ring-max i64)

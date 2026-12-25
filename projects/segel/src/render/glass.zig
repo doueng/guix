@@ -1,5 +1,3 @@
-//! Liquid Glass renderer: 100% migrated to Malm (src/render/glass.malm -> glass_malm.zig)
-//! using Phase-2 defcomptime `defshader` for zero-drift GLSL + Prog + uniform linking.
 const m = @import("glass_malm");
 
 pub const Params = @import("scene.zig").GlassParams;

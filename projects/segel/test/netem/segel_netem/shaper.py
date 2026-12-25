@@ -32,7 +32,6 @@ from dataclasses import dataclass, field
 from .segel import die_with_parent
 from .wire import wait_for
 
-
 @dataclass
 class Profile:
     delay_ms: int = 0
@@ -41,8 +40,8 @@ class Profile:
     reorder_pct: float = 0.0
     dup_pct: float = 0.0
     corrupt_pct: float = 0.0
-    rate_kbit: int = 0          # 0 = unlimited
-    fragment: bool = False      # cut writes at random byte boundaries
+    rate_kbit: int = 0
+    fragment: bool = False
 
     def tc_args(self):
         a = ['netem']
@@ -66,9 +65,7 @@ class Profile:
     def short(self):
         return ' '.join(self.tc_args()[1:]) or 'clean'
 
-
 CLEAN = Profile()
-
 
 def kernel_netem_available():
     """True when this kernel can attach a netem qdisc in a fresh netns."""
@@ -77,18 +74,16 @@ def kernel_netem_available():
                        capture_output=True, text=True)
     return r.returncode == 0
 
-
 class _Pipe:
     """One direction of a shaped connection."""
 
     def __init__(self, shaper, src, dst):
         self.shaper = shaper
         self.src, self.dst = src, dst
-        self.queue = []         # (due, bytes, fds)
+        self.queue = []
         self.eof = False
-        self.next_free = 0.0    # rate limiter: when the link is free again
+        self.next_free = 0.0
         self.bytes = 0
-
 
 class Shaper:
     """Userspace netem between clients and one Unix socket of segel's.
@@ -104,10 +99,10 @@ class Shaper:
         self.rng = random.Random(seed)
         self.partitioned_until = 0.0
         self.pipes = []
-        self.conns = []         # (client_sock, segel_sock)
+        self.conns = []
         self.lock = threading.Lock()
         self.stop_flag = False
-        self.truncate_next = 0  # bytes after which to cut the next client->segel chunk
+        self.truncate_next = 0
         try:
             os.unlink(listen_path)
         except FileNotFoundError:
@@ -166,11 +161,8 @@ class Shaper:
         except FileNotFoundError:
             pass
 
-    # -- the loop ---------------------------------------------------------
     def _delay(self, p):
         d = p.delay_ms + (self.rng.gauss(0, p.jitter_ms) if p.jitter_ms else 0)
-        # A lost segment costs TCP one retransmission timeout (200 ms minimum);
-        # each further loss of the retransmission doubles it.
         rto = 0.0
         while p.loss_pct and self.rng.random() * 100 < p.loss_pct and rto < 3.2:
             rto = 0.2 if rto == 0 else rto * 2
@@ -228,7 +220,6 @@ class Shaper:
                 start = max(now, pipe.next_free)
                 pipe.next_free = start + tx
                 d += pipe.next_free - now
-            # TCP preserves order: a chunk never overtakes the one before it.
             due = max(due, now + d)
             pipe.queue.append((due, ch, fds if i == 0 else []))
         pipe.bytes += len(data)
@@ -301,7 +292,6 @@ class Shaper:
                 if self.lsock in r:
                     self._accept()
 
-
 class KernelNetem:
     """tc netem on a veth pair between this netns and a child netns.
 
@@ -313,7 +303,6 @@ class KernelNetem:
     def __init__(self, listen_path, target_path, profile=CLEAN, port=7701):
         self.listen_path, self.target_path, self.port = listen_path, target_path, port
         sh = lambda *a: subprocess.run(a, check=True, capture_output=True)
-        # A child netns, held open by a sleeping process we can nsenter.
         self.holder = subprocess.Popen(['unshare', '-n', 'sleep', 'infinity'], preexec_fn=die_with_parent)
         self.client = self.server = self._timer = self.profile = None
         self._closed = False
@@ -326,8 +315,6 @@ class KernelNetem:
 
     def _link(self, sh, profile):
         listen_path, port = self.listen_path, self.port
-        # Before unshare has run, the holder's netns is still this one, and
-        # moving vn1 there leaves both ends on this side.
         here_ns = os.stat('/proc/self/ns/net').st_ino
         wait_for(lambda: os.stat(f'/proc/{self.holder.pid}/ns/net').st_ino != here_ns)
         self.ns = ['nsenter', '-t', str(self.holder.pid), '-n']

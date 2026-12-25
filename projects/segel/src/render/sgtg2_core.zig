@@ -1,8 +1,3 @@
-//! Pure, zero-allocation SGTG v2 frame processing and LRU image-budget tracking.
-//!
-//! Separated from GLES/Wayland/socket edges (`sgtg2_pool.zig`) so unit tests,
-//! fuzzers, and `virke` 0-allocation benchmarks (`zig build check-allocations`)
-//! run cleanly without a display server.
 const std = @import("std");
 const sgtg2 = @import("sgtg2");
 const limits = @import("limits");
@@ -14,7 +9,6 @@ pub fn unpackRgba(rgba: u32) [4]f32 {
     return m.unpack_rgba(rgba);
 }
 
-/// Coalesce adjacent custom-background cells in one row into runs (zero alloc).
 pub fn coalesceRowBg(row_cells: []const sgtg2.TermCell, out: []BgRun) usize {
     const len = m.coalesce_limit(row_cells.len);
     var n: usize = 0;
@@ -44,9 +38,6 @@ pub fn coalesceRowBg(row_cells: []const sgtg2.TermCell, out: []BgRun) usize {
     return n;
 }
 
-/// Pure LRU tracker for GPU image slots enforcing global 256-slot and 320 MiB caps.
-/// Delegates all slot lookup, LRU victim selection, release, and capacity accounting
-/// to Z3-verified `sgtg2_core.malm`; keeps mutable `evicted_out` slice glue in Zig.
 pub const ImageBudget = struct {
     pub const Slot = m.Slot;
 
@@ -79,7 +70,6 @@ pub const ImageBudget = struct {
         m.touch_slot(&self.slots, idx, frame_no);
     }
 
-    /// Pick the oldest LRU slot to evict (returns index, or null if empty).
     pub fn pickLruVictim(self: *const ImageBudget) ?usize {
         return m.pick_lru_victim(&self.slots);
     }
@@ -90,7 +80,6 @@ pub const ImageBudget = struct {
         self.storeStats(st);
     }
 
-    /// Reserve a slot for (surface_id, image_id, bytes), recording evicted indices in `evicted_out`.
     pub fn acquire(
         self: *ImageBudget,
         surface_id: u64,
@@ -103,7 +92,6 @@ pub const ImageBudget = struct {
         var st = self.loadStats();
         var ev_len: usize = 0;
 
-        // Replace existing image with same (surface_id, image_id) first
         if (m.find_slot(&self.slots, surface_id, image_id)) |existing| {
             m.release_slot(&self.slots, &st, existing);
             if (ev_len < evicted_out.len) {
@@ -112,7 +100,6 @@ pub const ImageBudget = struct {
             }
         }
 
-        // Evict LRU entries until byte cap and slot count have room
         while (m.needs_eviction(&st, bytes)) {
             const victim = m.evict_one(&self.slots, &st) orelse {
                 self.storeStats(st);
@@ -135,7 +122,6 @@ pub const ImageBudget = struct {
     }
 };
 
-/// Result of scanning and validating one SGTG v2 frame slot (zero allocation).
 pub const FrameScanSummary = struct {
     valid: bool = false,
     frame_gen: u64 = 0,
@@ -148,9 +134,6 @@ pub const FrameScanSummary = struct {
     tables: u32 = 0,
 };
 
-/// Perform a wait-free seqlock read + incremental row-dirty scan + span bounds audit
-/// on `slab` with strictly zero heap allocations. Used by both unit tests and `virke`
-/// `check-allocations` benchmarks.
 pub fn scanFrameZeroAlloc(slab: *const sgtg2.Sgtg2Slab, prev_gen: u64) FrameScanSummary {
     const res = sgtg2.beginRead(slab) orelse return .{};
     const meta = res.meta;

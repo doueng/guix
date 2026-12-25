@@ -1,26 +1,3 @@
-//! Stage 2 deterministic simulation of segel (docs/deterministic-sim-design.html).
-//!
-//! Drives segel's real native compositor: native_adapter.Compositor and the
-//! NativeWaylandServer under it, stepped as segel steps them, with synthetic
-//! Wayland wire clients whose bytes cross virke.sim SimTransport. Each seed
-//! is a swarm of clients (toplevels, Kaj-style 1x1 SGTG windows, slurp-style
-//! layer pickers that reconnect into the slot they left, bars with exclusive
-//! zones, popups, a session locker, virtual keyboards, old protocol
-//! versions) against overlay grabs, SAO prompts and lock. Invariants are
-//! judged on the wire the server actually wrote; reach counts real server
-//! transitions. test/sim_mutate.sh proves the oracle catches regressions in
-//! surface-slot reuse, virtual keys under a grab, SGTG pointer mapping,
-//! idle-wake repaint and IPC drop accounting by reverting landed fixes in
-//! production source.
-//!
-//! A status-bar-style subscriber on the compositor's real IPC socket reads
-//! as slowly as the seed says while the policy broadcasts events; every
-//! event must arrive in order or be counted in an :overflow notice, and the
-//! server's queue must stay bounded.
-//!
-//! Also here: segel's IPC OutBuf backpressure and roder focus socket over
-//! SimTransport, in their own tests.
-
 const std = @import("std");
 const sim = @import("sim");
 const sys = @import("sys");
@@ -65,14 +42,11 @@ pub const Violation = enum {
     ipc_subscriber_closed,
 };
 
-/// Real server state transitions the seeds must reach (counted from the
-/// wire the server emits and the adapter's own counters, not from the harness).
 pub const Reach = struct {
     slot_reused_surface_id: u64 = 0,
     old_seat_bind: u64 = 0,
     layer_overlay_entered: u64 = 0,
     layer_kb_exclusive_enter: u64 = 0,
-    /// An on-demand layer surface in the slot and id of one that had been clicked.
     clicked_layer_replaced: u64 = 0,
     popup_kb_enter: u64 = 0,
     exclusive_zone_reserved: u64 = 0,
@@ -97,20 +71,16 @@ pub const Reach = struct {
 
 const Role = enum { toplevel, sgtg, layer, locker };
 
-/// A `segel ctl subscribe` client (a status bar) on the compositor's IPC
-/// socket. `slow` shrinks its receive buffer and stops it reading.
 const Sub = struct {
     fd: sys.fd_t = -1,
     slow: bool = false,
     buf: [4096]u8 = undefined,
     len: usize = 0,
-    /// The event number the wire owes next (null until the first arrives).
     next: ?u64 = null,
 };
 
 const Obj = struct { id: u32 = 0, kind: wls.ObjKind = .none, ver: u32 = 0 };
 
-/// One synthetic Wayland client and its relay.
 const Wc = struct {
     used: bool = false,
     role: Role = .toplevel,
@@ -128,15 +98,12 @@ const Wc = struct {
     s2c_len: usize = 0,
     in: [65536]u8 = undefined,
     in_len: usize = 0,
-    // Object ids.
     surface: u32 = 0,
     xdg: u32 = 0,
     top: u32 = 0,
     layer: u32 = 0,
     on_layer: u32 = 0,
-    /// zwlr_layer_surface_v1.keyboard_interactivity: 0 none, 1 exclusive, 2 on demand.
     kb_mode: u32 = 0,
-    /// A button press reached this client.
     clicked: bool = false,
     pointer: u32 = 0,
     keyboard: u32 = 0,
@@ -151,17 +118,12 @@ const Wc = struct {
     popup_surface: u32 = 0,
     popup_xdg: u32 = 0,
     popup_grabs: bool = false,
-    // What the wire told this client (checked at emission).
     ptr_focus: u32 = 0,
     kb_focus: u32 = 0,
     ack_serial: u32 = 0,
-    /// A slow client answers a window's configure only after 1 to 23 ticks of
-    /// 8 ms, which passes the 80 ms a layout waits about half the time.
     slow: bool = false,
     held_serial: u32 = 0,
     held_ticks: u64 = 0,
-    /// The last configure serials the server sent this client. An ack trails
-    /// its configure by a few steps, so 64 covers every one it may still name.
     sent_serials: [64]u32 = @splat(0),
     sent_n: usize = 0,
     want_w: i32 = 0,
@@ -171,7 +133,6 @@ const Wc = struct {
     title_len: usize = 0,
     bar: bool = false,
     bar_ticks: u32 = 0,
-    // SGTG v2 producer.
     sg_fd: i32 = -1,
     sg_wake: i32 = -1,
     sg_slab: ?*sgtg2.Sgtg2Slab = null,
@@ -213,7 +174,7 @@ const Wc = struct {
         w.putString(iface);
         w.putU32(ver);
         w.putU32(id);
-        self.send(w.finish(2, 0)); // wl_registry.bind
+        self.send(w.finish(2, 0));
         return id;
     }
 
@@ -239,23 +200,16 @@ pub const Sim = struct {
     wcs: [max_wc]Wc = @splat(.{}),
     violation: Violation = .none,
     reach: Reach = .{},
-    /// Presses clients were sent, by evdev code.
     presses: [256]u32 = @splat(0),
     blocked_ticks: u32 = 0,
-    /// True only while pumping what one pointer move sent: the layout and
-    /// cursor it was mapped against are still the ones the oracle reads.
     map_live: bool = false,
     wire_hash: u64 = 0,
     focus_win: u64 = 0,
     slot_ids: [wls.MAX_CLIENTS]u32 = @splat(0),
-    /// connect(.layer) makes an on-demand full-screen picker over everything.
     pick_on_demand: bool = false,
-    /// Whether the slot's last client was a clicked on-demand layer surface.
     slot_clicked: [wls.MAX_CLIENTS]bool = @splat(false),
-    /// Steps in a row the keyboard has been where it should not (checkKeyboard).
     kb_wrong: u32 = 0,
     sub: Sub = .{},
-    /// Events broadcast so far; each line carries its number.
     ipc_seq: u64 = 0,
 
     fn fail(self: *Sim, v: Violation) void {
@@ -288,11 +242,10 @@ pub const Sim = struct {
         wc.* = .{ .used = true, .role = role, .ci = ci, .cli = pair[0], .rel = pair[1], .knl = sv[1], .slow = self.rng.range(0, 3) == 0 };
         wc.objs[0] = .{ .id = 1, .kind = .display, .ver = 1 };
         _ = wc.newObj(.registry, 1);
-        wc.req(1, 1, &.{2}); // wl_display.get_registry -> 2
+        wc.req(1, 1, &.{2});
         const comp_ver: u32 = @intCast(self.rng.range(4, 7));
         const c = wc.bind(wls.GlobalId.compositor, "wl_compositor", comp_ver, .compositor);
         wc.shm = wc.bind(wls.GlobalId.shm, "wl_shm", 1, .shm);
-        // Old clients (slurp, Kaj on an old libwayland) bind below the server's version.
         const seat_ver: u32 = @intCast(self.rng.range(1, 10));
         if (seat_ver < 5) self.reach.old_seat_bind += 1;
         const seat = wc.bind(wls.GlobalId.seat, "wl_seat", seat_ver, .seat);
@@ -309,7 +262,7 @@ pub const Sim = struct {
             var w: wls.WlWriter = .{};
             w.putU32(wc.pool);
             w.putU32(@intCast(pool_size));
-            wc.sendFd(w.finish(wc.shm, 0), wc.pool_fd); // wl_shm.create_pool(id, fd, size)
+            wc.sendFd(w.finish(wc.shm, 0), wc.pool_fd);
         }
         const n = self.rng.range(0, 1000);
         const tl = std.fmt.bufPrint(&wc.title, "sim-{d}", .{n}) catch "sim";
@@ -324,14 +277,14 @@ pub const Sim = struct {
                 wc.req(wc.xdg, 1, &.{wc.top});
                 var w: wls.WlWriter = .{};
                 w.putString(wc.title[0..wc.title_len]);
-                wc.send(w.finish(wc.top, 2)); // set_title: the SGTG tag binds by it
-                wc.req(wc.surface, 6, &.{}); // initial commit
+                wc.send(w.finish(wc.top, 2));
+                wc.req(wc.surface, 6, &.{});
             },
             .layer => {
                 const ls_ver: u32 = @intCast(self.rng.range(1, 5));
                 const ls = wc.bind(wls.GlobalId.layer_shell, "zwlr_layer_shell_v1", ls_ver, .layer_shell);
                 wc.layer = wc.newObj(.layer_surface, ls_ver);
-                wc.on_layer = if (self.pick_on_demand) 3 else @intCast(self.rng.range(0, 4)); // background..overlay
+                wc.on_layer = if (self.pick_on_demand) 3 else @intCast(self.rng.range(0, 4));
                 var w: wls.WlWriter = .{};
                 w.putU32(wc.layer);
                 w.putU32(wc.surface);
@@ -342,11 +295,11 @@ pub const Sim = struct {
                 const bar = !self.pick_on_demand and self.rng.range(0, 2) == 0;
                 wc.bar = bar;
                 if (bar) {
-                    wc.req(wc.layer, 0, &.{ 0, 20 }); // set_size(0, 20)
-                    wc.req(wc.layer, 1, &.{1 | 4 | 8}); // anchor top|left|right
-                    wc.req(wc.layer, 2, &.{20}); // exclusive zone
+                    wc.req(wc.layer, 0, &.{ 0, 20 });
+                    wc.req(wc.layer, 1, &.{1 | 4 | 8});
+                    wc.req(wc.layer, 2, &.{20});
                 } else {
-                    wc.req(wc.layer, 1, &.{15}); // anchored to all edges: slurp's full-screen picker
+                    wc.req(wc.layer, 1, &.{15});
                     wc.req(wc.layer, 2, &.{@bitCast(@as(i32, -1))});
                 }
                 wc.kb_mode = if (self.pick_on_demand) 2 else @intCast(self.rng.range(0, if (ls_ver >= 3) 3 else 2));
@@ -382,7 +335,6 @@ pub const Sim = struct {
         wc.* = .{};
     }
 
-    /// Kaj's shape: a 1x1 buffer on the wl_surface, its pixels on SGTG v2.
     fn startSgtg(self: *Sim, wc: *Wc) void {
         if (wc.sg_fd >= 0) return;
         const rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
@@ -428,8 +380,6 @@ pub const Sim = struct {
             _ = wr.commitFrame();
             wc.sg_writer = wr.*;
         }
-        // Unchanged content: Kaj's cursor blink or a redundant publish wakes
-        // the compositor with nothing new to draw.
         sgtg2.signalWake(wc.sg_wake);
     }
 
@@ -448,7 +398,6 @@ pub const Sim = struct {
             var buf: [8192]u8 = undefined;
             const n = self.k.transport.recv(wc.rel, &buf) catch 0;
             if (n == 0) continue;
-            // The fds ride with the first bytes that follow them, as SCM_RIGHTS would.
             const CmsgHdr = extern struct { len: usize, level: i32, type: i32 };
             const hdr_len = (@sizeOf(CmsgHdr) + @sizeOf(usize) - 1) & ~@as(usize, @sizeOf(usize) - 1);
             var ctrl: [128]u8 align(@alignOf(usize)) = @splat(0);
@@ -479,7 +428,6 @@ pub const Sim = struct {
                 const rc = linux.recvmsg(wc.knl, &msg, linux.MSG.DONTWAIT | linux.MSG.CMSG_CLOEXEC);
                 if (linux.errno(rc) != .SUCCESS or rc == 0) break;
                 wc.s2c_len += rc;
-                // Keymap memfds: the client has no use for them.
                 if (msg.controllen >= 20) {
                     var p: usize = 16;
                     while (p + 4 <= msg.controllen) : (p += 4) _ = linux.close(std.mem.readInt(i32, ctrl[p..][0..4], .little));
@@ -510,7 +458,6 @@ pub const Sim = struct {
         return @as(f32, @floatFromInt(@as(i32, @bitCast(arg(body, i))))) / 256.0;
     }
 
-    /// The server's events as it sent them, judged against the state they left in.
     fn onEmitted(self: *Sim, wc: *Wc, oid: u32, op: u16, body: []const u8, still_blocked: bool) void {
         self.wire_hash = std.hash.Wyhash.hash(self.wire_hash ^ (@as(u64, wc.ci) << 48 | @as(u64, oid) << 16 | op), body);
         const o = wc.kindOf(oid) orelse return;
@@ -561,8 +508,6 @@ pub const Sim = struct {
         };
     }
 
-    /// Surface-local pointer coordinates are the cursor minus the window's
-    /// slot, whatever buffer the surface holds (Kaj attaches a 1x1 one).
     fn checkMapping(self: *Sim, wc: *Wc, sid: u32, sx: f32, sy: f32) void {
         if (sid != wc.surface or (wc.role != .toplevel and wc.role != .sgtg)) return;
         const c = self.comp;
@@ -573,8 +518,6 @@ pub const Sim = struct {
         var buf_h = wc.buf_h;
         const win = for (c.windows) |w| {
             if (w.used) if (c.nc.wl.toplevel(w.tl)) |tl| if (tl.client_idx == wc.ci) {
-                // The client's attach may still be in flight: the pointer maps
-                // onto the buffer the server holds, not the one just sent.
                 if (tl.surface_idx < c.nc.wl.surfaces.len) {
                     const s = &c.nc.wl.surfaces[tl.surface_idx];
                     buf_w = s.buf_w;
@@ -589,9 +532,6 @@ pub const Sim = struct {
         if (wc.role == .sgtg and c.nc.sgtg2.hasReadySurface(win.id)) self.reach.sgtg_ready_motion += 1;
         const dx: f32 = @as(f32, @floatCast(cur[0])) - @as(f32, @floatFromInt(pw.x));
         const dy: f32 = @as(f32, @floatCast(cur[1])) - @as(f32, @floatFromInt(pw.y));
-        // An SGTG-drawn window is one surface unit per slot px (Kaj's 1x1
-        // buffer must not scale the pointer); any other surface shows its
-        // whole buffer stretched over the slot.
         const grid = wc.role == .sgtg and c.nc.sgtg2.hasReadySurface(win.id);
         if (!grid and (buf_w <= 0 or pw.w <= 0 or pw.h <= 0)) return;
         const ex: f32 = if (grid) dx else dx * @as(f32, @floatFromInt(buf_w)) / @as(f32, @floatFromInt(pw.w));
@@ -639,8 +579,6 @@ pub const Sim = struct {
                 self.reach.popup_configured += 1;
             },
             .xdg_surface => if (op == 0) {
-                // Its first configure is answered at once: only a window that
-                // already shows has a layout waiting for it.
                 if (wc.slow and oid == wc.xdg and wc.ack_serial != 0) {
                     if (wc.held_serial == 0) wc.held_ticks = self.rng.range(1, 24);
                     wc.held_serial = arg(body, 0);
@@ -662,9 +600,8 @@ pub const Sim = struct {
         }
     }
 
-    /// Ack configure `serial` of xdg_surface `oid` and draw at the size it asked for.
     fn answerConfigure(self: *Sim, wc: *Wc, oid: u32, serial: u32) void {
-        wc.req(oid, 4, &.{serial}); // ack_configure
+        wc.req(oid, 4, &.{serial});
         for (&self.wcs) |*other| {
             if (other != wc and other.used and other.xdg == oid) self.reach.ack_id_shared += 1;
         }
@@ -711,7 +648,7 @@ pub const Sim = struct {
         wc.req(wc.popup_xdg, 2, &.{ pp, wc.xdg, pos });
         if (self.rng.range(0, 2) == 0) for (wc.objs) |o| if (o.kind == .seat) {
             wc.popup_grabs = true;
-            wc.req(pp, 1, &.{ o.id, 1 }); // grab(seat, serial)
+            wc.req(pp, 1, &.{ o.id, 1 });
         };
         wc.req(wc.popup_surface, 6, &.{});
     }
@@ -738,9 +675,6 @@ pub const Sim = struct {
         if (self.blocked()) self.reach.vkbd_key_blocked += 1;
     }
 
-    /// A tiling WM's answers to the adapter's events, as segel's Malm policy
-    /// gives them: configure new windows, tile mapped ones in the area the
-    /// layer shell leaves free, focus the newest.
     fn policy(self: *Sim) void {
         const c = self.comp;
         var relayout = false;
@@ -786,15 +720,10 @@ pub const Sim = struct {
         self.checkAcks();
         self.policy();
         self.ipcRead();
-        // A key the server wrote before a grab began may still be in flight;
-        // one sent while the grab held across two whole steps may not.
         self.pumpS2c(self.blocked_ticks >= 2 and self.blocked());
         self.clientsReact();
         self.checkLayers();
         self.checkKeyboard();
-        // A staged layout waits for acks only until its deadline; a step
-        // past it, the scene must have committed whatever acked or not.
-        // Read on the compositor's own clock (nanoTimestamp, not now_ns).
         const comp_ms: i64 = @intCast(@divTrunc(sys.nanoTimestamp(), std.time.ns_per_ms));
         if (self.comp.scene.has_pending and comp_ms > self.comp.scene.barrier_deadline_ms + 8) self.fail(.barrier_stuck);
         self.k.clock.advanceBy(8 * std.time.ns_per_ms);
@@ -804,9 +733,6 @@ pub const Sim = struct {
         for (0..n) |_| self.tick();
     }
 
-    /// A window's acked serial is one its own client was sent. Another
-    /// client's ack on it leaves a layout barrier or a dialog's size waiting
-    /// for an ack that already came.
     fn checkAcks(self: *Sim) void {
         const wl = &self.comp.nc.wl;
         for (&self.wcs) |*wc| {
@@ -820,8 +746,6 @@ pub const Sim = struct {
         }
     }
 
-    /// A configured, committed bar's exclusive zone must reach the layout
-    /// within a few steps.
     fn checkLayers(self: *Sim) void {
         for (&self.wcs) |*wc| {
             if (!wc.used or wc.role != .layer or !wc.bar or wc.ack_serial == 0 or wc.bar_ticks >= 1000) continue;
@@ -833,11 +757,6 @@ pub const Sim = struct {
         }
     }
 
-    /// Who the clients were told has the keyboard, against what they asked for
-    /// and the clicks they saw: at most one, nobody under the lock or the SAO
-    /// (these lockers show no lock surface), an exclusive layer surface over
-    /// the windows if there is one, and an on-demand one only once clicked.
-    /// A client takes a few steps to map, so only a lasting fault counts.
     fn checkKeyboard(self: *Sim) void {
         const top = self.comp.nc.wl.seat.top();
         var holder: ?*Wc = null;
@@ -893,26 +812,17 @@ pub const Sim = struct {
         self.comp.nc.syncSaoGuards();
     }
 
-    /// SGTG's idle wake: the producer signals with nothing new; the frame
-    /// it causes (if any) must not repaint the whole output. Lock,
-    /// SAO and glides repaint everything by design, so the phase waits them out.
     fn idleWake(self: *Sim) void {
         const wc = self.pick(.sgtg) orelse return;
         if (wc.sg_writer == null or self.blocked()) return;
         self.settle(24);
-        // A client can lock the session while it settles.
         if (self.blocked()) return;
         const c = self.comp;
-        // A glide or drop-down ends on a full repaint (scene_state.malm), and a
-        // flip can start one before any frame has told the adapter it glides.
         if (!wc.used or c.animating or c.gliding or c.was_gliding or c.scene.has_pending or c.scene.moving or c.scene.dropping) return;
         const win = for (c.windows) |w| {
             if (w.used) if (c.nc.wl.toplevel(w.tl)) |tl| if (tl.client_idx == wc.ci) break w;
         } else return;
         if (!c.nc.sgtg2.hasReadySurface(win.id) or c.scene.placed(win.id) == null) return;
-        // A surface destroyed with no frame since still owes damageCommits a
-        // full repaint, which the next frame pays whatever woke it; pay it
-        // here so the count below holds only what the wake itself costs.
         c.nc.out.dirty = true;
         c.step(0);
         self.k.clock.advanceBy(8 * std.time.ns_per_ms);
@@ -927,7 +837,6 @@ pub const Sim = struct {
         if (c.scene.perf.full_damage_frames != full0) self.fail(.full_repaint_on_idle_wake);
     }
 
-    /// What Malm policy's ipc-broadcast! does: one EDN line to every subscriber.
     fn ipcBroadcast(self: *Sim) void {
         var b: [160]u8 = undefined;
         const line = std.fmt.bufPrint(&b, "{{:event :sim :n {d} :title \"sim-burst-0123456789abcdef-0123456789abcdef\"}}\n", .{self.ipc_seq}) catch unreachable;
@@ -935,8 +844,6 @@ pub const Sim = struct {
         self.comp.ipc.broadcastEvent(line);
     }
 
-    /// A burst (a workspace storm, a title spinner) big enough to fill a
-    /// stalled subscriber's 256 KB queue.
     fn ipcBurst(self: *Sim) void {
         for (0..self.rng.range(500, 4000)) |_| self.ipcBroadcast();
         for (self.comp.ipc.clients) |cl| {
@@ -944,7 +851,6 @@ pub const Sim = struct {
         }
     }
 
-    /// Connect and subscribe, or flip the subscriber between stalled and reading.
     fn ipcSubscribe(self: *Sim) void {
         const s = &self.sub;
         if (s.fd >= 0) {
@@ -966,8 +872,6 @@ pub const Sim = struct {
         _ = sys.write(fd, ":subscribe\n") catch {};
     }
 
-    /// Read what the subscriber may and judge each line: events in order,
-    /// a gap only where an :overflow notice counts it.
     fn ipcRead(self: *Sim) void {
         for (self.comp.ipc.clients) |cl| {
             if (cl.fd >= 0 and cl.out.pending() > limits.ipc_subscriber_out_bytes_max) self.fail(.ipc_out_unbounded);
@@ -1015,8 +919,6 @@ pub const Sim = struct {
         return null;
     }
 
-    /// A picker is clicked, so it has the keyboard, and dies; the next one
-    /// gets its slots and ids but not its click.
     fn replaceClickedPicker(self: *Sim) void {
         if (self.blocked()) return;
         self.pick_on_demand = true;
@@ -1041,8 +943,6 @@ pub const Sim = struct {
             4 => if (self.pick(.locker) == null) {
                 _ = self.connect(.locker);
             },
-            // slurp: a full-screen picker that comes and goes in one breath,
-            // its successor landing in the slot (and ids) it left.
             5 => if (self.pick(.layer)) |wc| {
                 self.disconnect(wc);
                 self.settle(1);
@@ -1059,11 +959,10 @@ pub const Sim = struct {
                 0 => self.comp.setOverlayGrab(!self.comp.nc.wl.seat.overlay),
                 1 => if (self.comp.nc.wl.seat.sao) self.saoEnd() else self.saoShow(),
                 else => if (self.pick(.locker)) |wc| if (wc.lock != 0) {
-                    wc.req(wc.lock, 2, &.{}); // unlock_and_destroy
+                    wc.req(wc.lock, 2, &.{});
                     wc.lock = 0;
                 },
             },
-            // A grab counts only from the client with the keyboard.
             12 => if (self.typing() orelse self.pick(.toplevel)) |wc| self.openPopup(wc),
             13 => self.ipcSubscribe(),
             14 => self.ipcBurst(),
@@ -1093,8 +992,6 @@ pub const Sim = struct {
         }
     }
 
-    /// What a replay must reproduce: every byte the server sent and the
-    /// compositor's damage history.
     pub fn digest(self: *const Sim) u64 {
         var h = std.hash.Wyhash.init(0);
         h.update(std.mem.asBytes(&self.reach));
@@ -1106,9 +1003,6 @@ pub const Sim = struct {
     }
 };
 
-/// The compositor claims a socket and its SGTG and IPC paths under
-/// XDG_RUNTIME_DIR: a private directory keeps a test from taking a live
-/// session's wayland-N.
 fn privateRuntimeDir() void {
     const S = struct {
         var done = false;
@@ -1145,30 +1039,20 @@ pub fn runSeed(seed: u64, steps: u32) !SeedResult {
     return .{ .violation = s.violation, .reach = s.reach, .digest = s.digest() };
 }
 
-// -Dsim-seeds (default 16) and -Dsim-seed-base choose the seeds, so guix's
-// sim-hunter sweeps fresh ones nightly and one flag pair replays a failure.
-// Each seed runs the whole compositor for 160 steps: the gate's 16 hit every
-// reach target and catch every test/sim_mutants regression.
 const dst_seed0: u64 = 0x5e6e1;
 const dst_steps: u32 = 160;
-/// Fewer seeds (a replay) cannot promise every transition.
 const dst_reach_min_seeds: u32 = 16;
-/// A seed costs seconds, so sim-hunter's -Dsim-seeds=200000 would outlive its
-/// 5400 s kill and report nothing: a sweep stops at this wall-clock budget
-/// instead, and the seeds it did run (each one deterministic) still replay.
 const dst_sweep_budget_ns: u64 = 3000 * std.time.ns_per_s;
 
 test "real compositor DST: seeds hold every wire invariant and reach each server transition" {
     var reach: Reach = .{};
     const base = sim_options.seed_base;
-    // Real time: runSeed binds the simulated clock only while a seed runs.
     const t0 = sys.monotonicNs();
     var ran: u32 = 0;
     for (0..sim_options.seeds) |i| {
         if (sys.monotonicNs() - t0 > dst_sweep_budget_ns) break;
         ran += 1;
         const seed: u64 = dst_seed0 + base + i;
-        // sim-hunter's parse-failure reads these two lines' shape.
         const r = runSeed(seed, dst_steps) catch |e| {
             std.debug.print("sim-hunter: segel seed {d} (seed-base {d}) failed: {s}\n", .{ seed, base, @errorName(e) });
             return e;
@@ -1209,10 +1093,6 @@ const CursorReach = struct {
     timeout_off_long_wait: u64 = 0,
 };
 
-/// One random session of motion, clicks, typing, locking and waiting on the
-/// real compositor. The model knows only the promise: the cursor hides once
-/// nothing moved it for the timeout, or on typing; any motion ends an idle
-/// hide, 1.5 px of travel ends a typing one, and a click ends either.
 fn cursorSeed(seed: u64, reach: *CursorReach) !void {
     privateRuntimeDir();
     const k = try sim.SimKernel.init(std.testing.allocator, .{ .root_seed = seed, .profile = sim.FaultProfile.clean(), .trace_capacity = 64 });
@@ -1226,7 +1106,6 @@ fn cursorSeed(seed: u64, reach: *CursorReach) !void {
     defer std.heap.page_allocator.destroy(s);
     try s.init(k, comp, seed);
     defer s.deinit();
-    // A focused window, so typing has a client to go to.
     _ = s.connect(.toplevel);
     s.settle(40);
 
@@ -1242,7 +1121,7 @@ fn cursorSeed(seed: u64, reach: *CursorReach) !void {
     var last: i64 = simMs();
     var weights: [5]u64 = undefined;
     for (&weights) |*w| w.* = rng.range(0, 6);
-    weights[0] += 1; // waiting is what the timeout is about
+    weights[0] += 1;
     var total: u64 = 0;
     for (weights) |w| total += w;
     const lens = [_]u64{ 8, 40, 200 };
@@ -1256,7 +1135,6 @@ fn cursorSeed(seed: u64, reach: *CursorReach) !void {
         const ctx = comp.nc.policy.?.ctx;
         switch (op) {
             0 => {
-                // Up to the timeout's edge from the last motion, or a menu entry.
                 const waits = [_]i64{ 0, 1, 8, 500, 2999, 3000, 3001, 10000 };
                 const edge = last + timeout - simMs() + @as(i64, @intCast(rng.range(0, 3))) - 1;
                 const ms = if (rng.range(0, 2) == 0 and edge > 0) edge else waits[@intCast(rng.range(0, waits.len))];
@@ -1264,7 +1142,6 @@ fn cursorSeed(seed: u64, reach: *CursorReach) !void {
                 if (timeout == 0 and ms == 10000) reach.timeout_off_long_wait += 1;
             },
             1 => {
-                // Dyadic, so the model and the compositor add travel exactly.
                 const dists = [_]f32{ 0, 0.25, 0.5, 1, 1.5, 2, 40 };
                 const d = dists[@intCast(rng.range(0, dists.len))];
                 const sign: f32 = if (comp.nc.cursor_x > 160) -1 else 1;
@@ -1324,7 +1201,6 @@ const SeatReach = struct {
     preempted_by_pointer: u64 = 0,
     preempted_by_still_finger: u64 = 0,
     preempted_while_blocked: u64 = 0,
-    /// The agent acted right after the person, with no step between them.
     raced_same_step: u64 = 0,
     sync_ignored: u64 = 0,
     virtual_ignored: u64 = 0,
@@ -1338,11 +1214,6 @@ const code_person: u16 = 31;
 const code_virtual: u16 = 48;
 const code_esc: u16 = 1;
 
-/// One random race for the seat on the real compositor: the person's raw
-/// evdev events, the agent's calls, a client's virtual keyboard, a grab and
-/// marks, with zero or more steps between them. The model knows the promise:
-/// the agent's input lands exactly while the seat is armed, untouched since,
-/// and no grab is up.
 fn seatSeed(seed: u64, reach: *SeatReach) !void {
     privateRuntimeDir();
     const k = try sim.SimKernel.init(std.testing.allocator, .{ .root_seed = seed, .profile = sim.FaultProfile.clean(), .trace_capacity = 64 });
@@ -1380,8 +1251,6 @@ fn seatSeed(seed: u64, reach: *SeatReach) !void {
         const seat = comp.nc.wl.seat;
         const blocked = seat.locked or seat.sao or seat.overlay;
         const lands = active and !preempted and !blocked;
-        // tick only samples the grab, so one that ends and is retaken between
-        // two ticks would look unbroken, and a key let through in the gap a leak.
         if (!s.blocked()) s.blocked_ticks = 0;
         var ok = true;
         switch (op) {
@@ -1404,7 +1273,6 @@ fn seatSeed(seed: u64, reach: *SeatReach) !void {
                 const up: E = .{ .tv_usec = ms, .type = evdev.EV_KEY, .code = code, .value = 0 };
                 const syn: E = .{ .tv_usec = ms, .type = evdev.EV_SYN };
                 const rel: E = .{ .tv_usec = ms, .type = evdev.EV_REL, .code = evdev.REL_X, .value = 1 };
-                // ABS_MT_SLOT: a finger the decoder has nothing to say about.
                 const still: E = .{ .tv_usec = ms, .type = evdev.EV_ABS, .code = 0x2f, .value = 0 };
                 switch (what) {
                     0 => _ = comp.injectEvdevEvents(.keyboard, &.{ down, syn, up, syn }),
@@ -1490,7 +1358,6 @@ fn seatSeed(seed: u64, reach: *SeatReach) !void {
 }
 
 test "agent seat: any evdev event preempts it at once and only an armed, untouched seat's input lands (T820)" {
-    // -Dsim-seed-base=N -Dsim-seeds=1 replays the seed a failure prints.
     var reach: SeatReach = .{};
     const n = @as(u64, sim_options.seeds) * 8;
     for (0..n) |i| try seatSeed(sim_options.seed_base + i, &reach);
@@ -1504,13 +1371,11 @@ test "agent seat: any evdev event preempts it at once and only an armed, untouch
     }
 }
 
-/// The compositor's own clock, as it reads it.
 fn simMs() i64 {
     return @intCast(@divTrunc(sys.nanoTimestamp(), std.time.ns_per_ms));
 }
 
 test "cursor: hides after the idle timeout or on typing, and motion shows it again, locked or not (T755)" {
-    // -Dsim-seed-base=N -Dsim-seeds=1 replays the seed a failure prints.
     var reach: CursorReach = .{};
     const n = @as(u64, sim_options.seeds) * 8;
     for (0..n) |i| try cursorSeed(sim_options.seed_base + i, &reach);
@@ -1535,12 +1400,10 @@ test "Stage 2: ipc.zig OutBuf backpressure & :overflow recovery over virke.sys S
     k.bind();
     defer k.unbind();
 
-    // Start real segel IpcServer on simulated AF_UNIX path!
     var srv = ipc_mod.IpcServer{};
     try srv.start("/sim/segel.sock");
     defer srv.stop();
 
-    // Connect a slow subscriber over SimTransport with tight 512B receive cap.
     const cli = try sys.socket(std.os.linux.AF.UNIX, std.os.linux.SOCK.STREAM | std.os.linux.SOCK.NONBLOCK, 0);
     defer sys.close(cli);
     var addr: std.posix.sockaddr.un = .{ .family = std.posix.AF.UNIX, .path = @splat(0) };
@@ -1553,7 +1416,6 @@ test "Stage 2: ipc.zig OutBuf backpressure & :overflow recovery over virke.sys S
     try std.testing.expect(srv.clients[0].fd >= sim.SimTransport.sim_fd_base);
     srv.clients[0].subscriber = true;
 
-    // Blast events until OutBuf hits ipc_subscriber_out_bytes_max -> drops count rises.
     const line = "{:event :window-focus :id 42 :app \"foot\" :title \"sim-burst-0123456789abcdef\"}\n";
     var i: usize = 0;
     while (i < 5000 and srv.clients[0].dropped_events == 0) : (i += 1) {
@@ -1562,7 +1424,6 @@ test "Stage 2: ipc.zig OutBuf backpressure & :overflow recovery over virke.sys S
     }
     try std.testing.expect(srv.clients[0].dropped_events > 0);
 
-    // Subscriber wakes up and drains its socket -> server flushes and emits {:event :overflow :dropped N}.
     k.transport.setRecvCapacity(cli, 65536);
     var saw_overflow = false;
     var buf: [16384]u8 = undefined;
@@ -1578,7 +1439,6 @@ test "Stage 2: ipc.zig OutBuf backpressure & :overflow recovery over virke.sys S
             break;
         }
         _ = srv.clients[0].out.flush(srv.clients[0].fd) catch {};
-        // Once OutBuf has space, trigger a broadcast so queueEvent emits {:event :overflow :dropped N}.
         if (srv.clients[0].dropped_events > 0 and srv.clients[0].out.pending() + 64 < limits.ipc_subscriber_out_bytes_max) {
             srv.broadcastEvent("{:event :ping}\n");
         }
@@ -1606,12 +1466,10 @@ test "Stage 2: roder.malm focus socket handles EPIPE disconnect & reconnect via 
     k.bind();
     defer k.unbind();
 
-    // Simulated roder server (actor 1).
     const roder_srv = try k.transport.socket(1, std.os.linux.AF.UNIX, std.os.linux.SOCK.STREAM | std.os.linux.SOCK.NONBLOCK);
     try k.transport.bindPath(roder_srv, "/sim/roder.sock");
     try k.transport.listen(roder_srv, 4);
 
-    // Real Malm-compiled RoderClient (actor 2) writes focus updates through virke.sys!
     k.transport.active_actor = 2;
     var rc = roder_mod.RoderClient.init("/sim/roder.sock");
     rc.pushFocus("foot");
@@ -1624,12 +1482,10 @@ test "Stage 2: roder.malm focus socket handles EPIPE disconnect & reconnect via 
     const n1 = try k.transport.recv(acc1, &buf);
     try std.testing.expectEqualStrings("focus foot\n", buf[0..n1]);
 
-    // Simulated roder daemon crash (kills server listener -> connect fails -> pushes_err increments).
     k.transport.killActor(1);
     rc.pushFocus("chrome");
     try std.testing.expectEqual(@as(u64, 1), rc.pushes_err);
 
-    // Roder daemon restarts on the same socket path -> next focus push succeeds cleanly!
     const roder_srv2 = try k.transport.socket(1, std.os.linux.AF.UNIX, std.os.linux.SOCK.STREAM | std.os.linux.SOCK.NONBLOCK);
     try k.transport.bindPath(roder_srv2, "/sim/roder.sock");
     try k.transport.listen(roder_srv2, 4);
@@ -1640,7 +1496,6 @@ test "Stage 2: roder.malm focus socket handles EPIPE disconnect & reconnect via 
     const n2 = try k.transport.recv(acc2, &buf);
     try std.testing.expectEqualStrings("focus tern\n", buf[0..n2]);
 
-    // SAO ungrab/grab control commands reach roder cleanly over the same socket.
     rc.setGrab(false);
     const acc3 = try k.transport.accept(roder_srv2, true);
     k.clock.advanceBy(5 * std.time.ns_per_ms);
@@ -1655,7 +1510,6 @@ test "Stage 2: roder.malm focus socket handles EPIPE disconnect & reconnect via 
 }
 
 test "T748: wrapping serialPending and dialog resize reporting across activation configures and late dialog constraints" {
-    // 1. Wrapping serialPending handles u32 wrap-around cleanly.
     try std.testing.expect(!na.Compositor.serialPending(0, 0));
     try std.testing.expect(na.Compositor.serialPending(1, 0));
     try std.testing.expect(!na.Compositor.serialPending(1, 1));
@@ -1663,8 +1517,6 @@ test "T748: wrapping serialPending and dialog resize reporting across activation
     try std.testing.expect(na.Compositor.serialPending(1, 0xffff_ffff));
     try std.testing.expect(!na.Compositor.serialPending(0xffff_ffff, 1));
 
-    // 2. Late set_parent / min==max re-evaluates w.dialog on commit, and drawn-size changes
-    //    report :window_size even when an activation-only configure is in flight.
     const alloc = std.testing.allocator;
     const k = try sim.SimKernel.init(alloc, .{
         .root_seed = 0x748,
@@ -1721,7 +1573,7 @@ test "T748: wrapping serialPending and dialog resize reporting across activation
         }
     };
 
-    sendReq.raw(sv[1], 1, 1, &.{2}); // get_registry(2)
+    sendReq.raw(sv[1], 1, 1, &.{2});
     sendReq.bindGlobal(sv[1], 2, wls.GlobalId.compositor, "wl_compositor", 4, 3);
     sendReq.bindGlobal(sv[1], 2, wls.GlobalId.xdg_wm_base, "xdg_wm_base", 2, 4);
     sendReq.bindGlobal(sv[1], 2, wls.GlobalId.shm, "wl_shm", 1, 5);
@@ -1731,14 +1583,14 @@ test "T748: wrapping serialPending and dialog resize reporting across activation
         var w: wls.WlWriter = .{};
         w.putU32(6);
         w.putU32(600 * 600 * 4);
-        sendReq.sendFd(sv[1], w.finish(5, 0), pool_fd); // create_pool(6)
+        sendReq.sendFd(sv[1], w.finish(5, 0), pool_fd);
     }
-    sendReq.raw(sv[1], 6, 0, &.{ 7, 0, 200, 150, 200 * 4, 0 }); // buffer(7): 200x150
-    sendReq.raw(sv[1], 6, 0, &.{ 8, 0, 320, 240, 320 * 4, 0 }); // buffer(8): 320x240
-    sendReq.raw(sv[1], 3, 0, &.{10}); // surface(10)
-    sendReq.raw(sv[1], 4, 2, &.{ 11, 10 }); // xdg_surface(11)
-    sendReq.raw(sv[1], 11, 1, &.{12}); // xdg_toplevel(12)
-    sendReq.raw(sv[1], 10, 6, &.{}); // initial commit
+    sendReq.raw(sv[1], 6, 0, &.{ 7, 0, 200, 150, 200 * 4, 0 });
+    sendReq.raw(sv[1], 6, 0, &.{ 8, 0, 320, 240, 320 * 4, 0 });
+    sendReq.raw(sv[1], 3, 0, &.{10});
+    sendReq.raw(sv[1], 4, 2, &.{ 11, 10 });
+    sendReq.raw(sv[1], 11, 1, &.{12});
+    sendReq.raw(sv[1], 10, 6, &.{});
     comp.step(0);
     var wid: u64 = 0;
     while (comp.events.pop()) |ev| if (ev.kind == .window_new) {
@@ -1747,26 +1599,22 @@ test "T748: wrapping serialPending and dialog resize reporting across activation
     try std.testing.expect(wid != 0);
     comp.initialConfigure(wid, 0, 0, false, false);
     const tl0 = &comp.nc.wl.toplevels[0];
-    // Map without set_parent or min/max (not a dialog at map time).
-    sendReq.raw(sv[1], 11, 4, &.{tl0.last_configure_serial}); // ack_configure
-    sendReq.raw(sv[1], 10, 1, &.{ 7, 0, 0 }); // attach 200x150
-    sendReq.raw(sv[1], 10, 6, &.{}); // commit
+    sendReq.raw(sv[1], 11, 4, &.{tl0.last_configure_serial});
+    sendReq.raw(sv[1], 10, 1, &.{ 7, 0, 0 });
+    sendReq.raw(sv[1], 10, 6, &.{});
     comp.step(0);
     while (comp.events.pop()) |_| {}
-    // Set parent after first map and commit -> w.dialog becomes true and reports 200x150!
-    sendReq.raw(sv[1], 12, 1, &.{99}); // xdg_toplevel.set_parent(99)
-    sendReq.raw(sv[1], 10, 6, &.{}); // commit
+    sendReq.raw(sv[1], 12, 1, &.{99});
+    sendReq.raw(sv[1], 10, 6, &.{});
     comp.step(0);
     var saw_200 = false;
     while (comp.events.pop()) |ev| if (ev.kind == .window_size and ev.id == wid and ev.a == 200 and ev.b == 150) {
         saw_200 = true;
     };
     try std.testing.expect(saw_200);
-    // Trigger an unrelated activation configure (leaves resize_serial untouched) and DO NOT ack it.
     comp.focusWindow(wid);
     try std.testing.expect(na.Compositor.configureInFlight(&comp.windows[0], tl0));
     try std.testing.expect(!na.Compositor.resizeInFlight(&comp.windows[0], tl0));
-    // Client draws new size 320x240 while activation configure is still in flight -> must report :window_size!
     sendReq.raw(sv[1], 10, 1, &.{ 8, 0, 0 });
     sendReq.raw(sv[1], 10, 6, &.{});
     comp.step(0);
@@ -1776,7 +1624,6 @@ test "T748: wrapping serialPending and dialog resize reporting across activation
     };
     try std.testing.expect(saw_320);
 
-    // 3. held_us is owned per Compositor (not process-global) and resets cleanly on deinit.
     comp.advanceClock(250);
     try std.testing.expect(comp.held_us != null);
     const other = try alloc.create(na.Compositor);
@@ -1785,6 +1632,5 @@ test "T748: wrapping serialPending and dialog resize reporting across activation
     try std.testing.expect(other.held_us == null);
     comp.deinit();
     try std.testing.expect(comp.held_us == null);
-    // Re-init for outer defer comp.deinit() to be a safe no-op.
     try comp.init(.sim, 1600, 1000, 1.0);
 }

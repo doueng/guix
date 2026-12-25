@@ -1,12 +1,3 @@
-//! segel.core: Zig natives exposed to the embedded snabb Clojure runtime.
-//!
-//! Follows Tern's bridge discipline (editor/src/natives.zig):
-//!   - Every Wayland window, output, binding, or click target crosses the
-//!     boundary as an integer handle, never a raw C pointer.
-//!   - The compositor instance is one static global so snabb's GC scans its
-//!     writable segment without extra root registration.
-//!   - Zero Clojure callbacks execute inside protocol handlers; step! returns
-//!     queued events as a Clojure vector of maps cleanly on the main fiber.
 const std = @import("std");
 const sys = @import("sys");
 const snabb = @import("snabb");
@@ -107,14 +98,11 @@ fn eventToMap(ev: *const comp_mod.Event) E!Value {
     }, false);
 }
 
-// ------------------------------- native functions -------------------------------
-
 fn stepF(args: []Value) E!Value {
     try arity(args, 1, "step!");
     const ms: i32 = @intCast(std.math.clamp(try asInt(args[0], "step!"), 0, 1000));
     comp.step(ms);
 
-    // At most step_events_max per step; the rest stay queued for the next.
     var out: [limits.step_events_max]Value = undefined;
     var n: usize = 0;
     while (comp.events.pop()) |ev| {
@@ -151,7 +139,6 @@ fn outputSizeF(args: []Value) E!Value {
     var lw: i32 = limits.m1_logical_width;
     var lh: i32 = limits.m1_logical_height;
     var sc: f32 = limits.m1_scale;
-    // The primary output's: the panel, or the monitor when the lid is closed.
     if (comp.primaryOutput()) |o| {
         sc = o.scale;
         lw, lh = o.logical();
@@ -163,15 +150,12 @@ fn outputSizeF(args: []Value) E!Value {
     });
 }
 
-/// (layer-reserved): [top right bottom left], what layer surfaces' exclusive
-/// zones keep from the layout, logical px.
 fn layerReservedF(args: []Value) E!Value {
     try arity(args, 0, "layer-reserved");
     const r = comp.layerReserved();
     return api.coll.vectorFrom(&.{ Value.makeFix(r[0]), Value.makeFix(r[1]), Value.makeFix(r[2]), Value.makeFix(r[3]) });
 }
 
-/// (outputs): [{:name :enabled :internal :primary :w :h :scale} ...].
 fn outputsF(args: []Value) E!Value {
     try arity(args, 0, "outputs");
     var items: [limits.outputs_max]Value = undefined;
@@ -192,23 +176,18 @@ fn outputsF(args: []Value) E!Value {
     return api.coll.vectorFrom(items[0..n]);
 }
 
-/// (set-lid! closed?): what the lid switch does, for tests and scripts.
 fn setLidF(args: []Value) E!Value {
     try arity(args, 1, "set-lid!");
     comp.setLid(asBool(args[0]));
     return .nil;
 }
 
-/// (render-now!) draws a frame now; (render-now! :full) repaints all of it,
-/// as the GPU budget's full-frame measure does.
 fn renderNowF(args: []Value) E!Value {
     if (args.len > 1) try arity(args, 1, "render-now!");
     if (args.len == 1 and asBool(args[0])) comp.scene.markFullDamage();
     return if (comp.renderNow()) .true else .false;
 }
 
-/// Plug in a headless output of W x H pixels, as a monitor that appears (the
-/// Bombadil harness tests hotplug with it). False outside --headless.
 fn addHeadlessOutputF(args: []Value) E!Value {
     try arity(args, 2, "add-headless-output!");
     const w: c_uint = @intCast(std.math.clamp(try asInt(args[0], "add-headless-output!"), 1, 8192));
@@ -216,10 +195,6 @@ fn addHeadlessOutputF(args: []Value) E!Value {
     return if (comp.addHeadlessOutput(w, h)) .true else .false;
 }
 
-/// (gesture! kind phase fingers dx dy scale rotation): a touchpad gesture as if
-/// libinput had sent it (kind :swipe, :pinch or :hold; phase :begin, :update,
-/// :end or :cancel). Update takes dx, dy, scale and rotation, the others ignore
-/// what they lack. True when it went out to the seat's gesture path.
 fn gestureF(args: []Value) E!Value {
     try arity(args, 7, "gesture!");
     const kind = std.meta.stringToEnum(comp_mod.Compositor.GestureKind, try asBytes(args[0], "gesture!")) orelse
@@ -231,12 +206,6 @@ fn gestureF(args: []Value) E!Value {
     return if (ok) .true else .false;
 }
 
-/// (set-touchpad! {:tap true :tap-button-map :lrm :tap-drag true :drag-lock :off
-/// :dwt true}): touchpad settings, each key falling back to that default (so a
-/// key removed from init.clj reverts on reload). :tap-button-map :lrm taps one
-/// finger left, two right, three middle; :lmr swaps right and middle.
-/// :drag-lock is :off, :timeout or :sticky. Applies to every touchpad now and
-/// later; returns how many attached touchpads it updated.
 fn setTouchpadF(args: []Value) E!Value {
     try arity(args, 1, "set-touchpad!");
     const t = codecs.decodeTouchpadConfig(args[0]) catch |e| switch (e) {
@@ -247,8 +216,6 @@ fn setTouchpadF(args: []Value) E!Value {
     return Value.makeFix(@intCast(comp.setTouchpad(t)));
 }
 
-/// (set-cursor! {:size 20 :hide-on-type true :hide-idle-ms 0}): cursor size
-/// (logical pt) and macOS hide-on-type / idle-hide settings.
 fn setCursorF(args: []Value) E!Value {
     try arity(args, 1, "set-cursor!");
     const c = codecs.decodeCursorConfig(args[0]) catch return fail("segel.core/set-cursor!: invalid config", .{});
@@ -256,10 +223,6 @@ fn setCursorF(args: []Value) E!Value {
     return .true;
 }
 
-/// (tap! fingers): a FINGERS-finger touchpad tap as libinput sends it under the
-/// current settings, a press and release of the mapped button on the cursor's
-/// signals (for tests and scripts). Returns the button code (272 left, 273
-/// right, 274 middle), or nil when such a tap does not click.
 fn tapF(args: []Value) E!Value {
     try arity(args, 1, "tap!");
     const fingers: u32 = @intCast(std.math.clamp(try asInt(args[0], "tap!"), 1, 5));
@@ -267,17 +230,11 @@ fn tapF(args: []Value) E!Value {
     return Value.makeFix(@intCast(b));
 }
 
-/// (scroll! dy): one step of a two-finger scroll as libinput sends it, a
-/// vertical finger-source axis event and a frame on the cursor's signals (0 is
-/// the stop that ends a scroll). For tests and scripts.
 fn scrollF(args: []Value) E!Value {
     try arity(args, 1, "scroll!");
     return if (comp.injectScroll(try asFloat(args[0], "scroll!"))) .true else .false;
 }
 
-/// (popup-state): {:popups n :grab bool}, the popups (menus) mapped now and
-/// whether a popup grab holds the pointer. For tests: no grab outlives its
-/// popup.
 fn popupStateF(args: []Value) E!Value {
     try arity(args, 0, "popup-state");
     const st = comp.popupState();
@@ -287,9 +244,6 @@ fn popupStateF(args: []Value) E!Value {
     }, false);
 }
 
-/// (idle-state): {:inhibited bool :inhibitors n}, whether segel holds idle
-/// off for an inhibitor whose window shows, and how many inhibitors exist.
-/// For tests (test/idle_mbt.clj).
 fn idleStateF(args: []Value) E!Value {
     try arity(args, 0, "idle-state");
     const n: i64 = @intCast(comp.nc.wl.idleInhibitorCount());
@@ -299,8 +253,6 @@ fn idleStateF(args: []Value) E!Value {
     }, false);
 }
 
-/// Unplug output slot I (negative counts from the last one in use), as a
-/// monitor that goes away. False outside --headless or when no such output.
 fn removeOutputF(args: []Value) E!Value {
     try arity(args, 1, "remove-output!");
     return if (comp.removeOutput(try asInt(args[0], "remove-output!"))) .true else .false;
@@ -339,12 +291,6 @@ fn windowsRawF(args: []Value) E!Value {
     return api.coll.vectorFrom(items[0..n]);
 }
 
-/// (scene-windows): the layout on screen now, as [{:id :x :y :w :h :floating
-/// :fullscreen :drawn-w :drawn-h :shown}], where drawn is the size the client drew its
-/// window at (its xdg geometry, else its buffer), and shown is where this
-/// frame draws it, [x y w h] logical: the slot, or on the way there while a
-/// resize glides (set-visuals! :resize-ms).
-/// What the person sees, for tests that compare it with the pure model.
 fn sceneWindowsF(args: []Value) E!Value {
     try arity(args, 0, "scene-windows");
     var items: [limits.layout_rects_max]Value = undefined;
@@ -412,12 +358,9 @@ fn commitLayoutF(args: []Value) E!Value {
             .chromeless = asBool(cl_v),
             .opaque_surface = true,
         };
-        // :glass is true or a map of this window's own glass parameters.
         const glass_v = try mapGet(item, "glass");
         placed[n].glass = asBool(glass_v);
         if (glass_v.is(.array_map) or glass_v.is(.hash_map)) placed[n].glass_over = try glassOverride(glass_v);
-        // The drop-down: :drop 1 slides it down, 2 back up, over
-        // :drop-ms (0 shows and hides it at once).
         const drop_v = try mapGet(item, "drop");
         if (drop_v != .nil) {
             placed[n].drop = @intCast(std.math.clamp(try asInt(drop_v, "commit-layout!"), 0, 2));
@@ -432,13 +375,10 @@ fn commitLayoutF(args: []Value) E!Value {
     return Value.makeFix(@intCast(n));
 }
 
-/// A :glass rule map's own parameters ({:tint \"#rrggbb\" :tint-alpha 0.2
-/// :bezel 30 :refraction 12 :sharp 0.5 :highlight 0.8}); the rest stay global.
 fn glassOverride(m: Value) E!scene_mod.GlassOverride {
     return codecs.decodeGlassOverride(m) catch return fail("segel.core/glass rule: expected number", .{});
 }
 
-/// (initial-configure! id w h tiled? fullscreen?): a new window's first size.
 fn initialConfigureF(args: []Value) E!Value {
     try arity(args, 5, "initial-configure!");
     const id: u64 = @intCast(@max(0, try asInt(args[0], "initial-configure!")));
@@ -448,8 +388,6 @@ fn initialConfigureF(args: []Value) E!Value {
     return .nil;
 }
 
-/// (preconfigure! [{:id :w :h :fullscreen} ...]): size windows that do not show
-/// yet to where they will.
 fn preconfigureF(args: []Value) E!Value {
     try arity(args, 1, "preconfigure!");
     var n: i64 = 0;
@@ -468,7 +406,6 @@ fn preconfigureF(args: []Value) E!Value {
     return Value.makeFix(n);
 }
 
-/// (set-layout-wait! ms): how long a layout change waits for its clients.
 fn setLayoutWaitF(args: []Value) E!Value {
     try arity(args, 1, "set-layout-wait!");
     comp.scene.barrier_timeout_ms = std.math.clamp(try asInt(args[0], "set-layout-wait!"), 0, 1000);
@@ -589,7 +526,6 @@ fn injectButtonF(args: []Value) E!Value {
     return .nil;
 }
 
-/// "#rrggbb", "#rrggbbaa" or a u32 ARGB, where one without alpha is opaque.
 fn annotationColor(v: Value) ?u32 {
     if (v == .nil) return annotations_mod.default_color;
     if (v.isFix()) {
@@ -631,8 +567,6 @@ fn parseAnnotation(m: Value) E!annotations_mod.Annotation {
     return a;
 }
 
-/// (set-annotations! ops): replaces the marks on the screen, all or, when an
-/// op is bad, none. Returns how many show.
 fn setAnnotationsF(args: []Value) E!Value {
     try arity(args, 1, "set-annotations!");
     var list: [limits.annotations_max]annotations_mod.Annotation = undefined;
@@ -674,7 +608,6 @@ fn annotationsF(args: []Value) E!Value {
 
 fn frameStateF(args: []Value) E!Value {
     if (args.len > 1) try arity(args, 1, "frame-state");
-    // An id no window can have, not the whole scene.
     const win: ?u64 = if (args.len == 0) null else std.math.cast(u64, try asInt(args[0], "frame-state")) orelse 0;
     var buf: [16]u8 = undefined;
     const hash = if (comp.frameHash(win)) |h| try strV(std.fmt.bufPrint(&buf, "{x:0>16}", .{h}) catch unreachable) else .nil;
@@ -724,9 +657,6 @@ fn agentClickF(args: []Value) E!Value {
     return if (comp.agentClick(button)) .true else .false;
 }
 
-/// (inject-evdev! dev-kind [[ms type code value] ...]): feed raw Linux
-/// input_event tuples through the full EvdevManager -> gesture.malm -> onInput
-/// -> wl_server pipeline (headless/sim only). Returns emitted event count or nil.
 fn injectEvdevF(args: []Value) E!Value {
     try arity(args, 2, "inject-evdev!");
     const kname = try asBytes(args[0], "inject-evdev!");
@@ -770,8 +700,6 @@ fn injectEvdevF(args: []Value) E!Value {
     return Value.makeFix(@intCast(emitted));
 }
 
-/// (tick-input-deadlines! now-ms): expire touchpad deadlines (e.g. 3-finger drag clutch)
-/// at NOW-MS in headless/sim mode; returns emitted event count or nil.
 fn tickInputDeadlinesF(args: []Value) E!Value {
     try arity(args, 1, "tick-input-deadlines!");
     const ms = try asInt(args[0], "tick-input-deadlines!");
@@ -779,8 +707,6 @@ fn tickInputDeadlinesF(args: []Value) E!Value {
     return Value.makeFix(@intCast(emitted));
 }
 
-/// (dump-input-trace! path): dump the rolling privacy-safe evdev flight recorder
-/// to PATH; returns record count or nil on error/unsupported backend.
 fn dumpInputTraceF(args: []Value) E!Value {
     try arity(args, 1, "dump-input-trace!");
     const path = try asBytes(args[0], "dump-input-trace!");
@@ -788,8 +714,6 @@ fn dumpInputTraceF(args: []Value) E!Value {
     return Value.makeFix(@intCast(n));
 }
 
-/// (replay-input-trace! path): replay a `.evtrace` file through EvdevManager -> onInput
-/// -> wl_server (headless/sim only); returns emitted event count or nil.
 fn replayInputTraceF(args: []Value) E!Value {
     try arity(args, 1, "replay-input-trace!");
     const path = try asBytes(args[0], "replay-input-trace!");
@@ -853,7 +777,6 @@ fn lockSoftwareCursorsF(args: []Value) E!Value {
     return .nil;
 }
 
-/// Strings of a Clojure seq into SLOTS, for greetd's cmd and env lists.
 fn stringList(v: Value, slots: [][]const u8, name: []const u8) E![]const []const u8 {
     var n: usize = 0;
     var seq = try api.seq.seq(v);
@@ -865,8 +788,6 @@ fn stringList(v: Value, slots: [][]const u8, name: []const u8) E![]const []const
     return slots[0..n];
 }
 
-/// (greetd-connect!) connects to $GREETD_SOCK; true, or false when greetd
-/// is not there (yet).
 fn greetdConnectF(args: []Value) E!Value {
     try arity(args, 0, "greetd-connect!");
     const path = sys.getenv("GREETD_SOCK") orelse return .false;
@@ -879,9 +800,6 @@ fn greetdConnectedF(args: []Value) E!Value {
     return if (comp.greetd.connected()) .true else .false;
 }
 
-/// (greetd-send! :create-session user), (greetd-send! :post-auth-message-response
-/// text-or-nil), (greetd-send! :start-session cmd env), (greetd-send! :cancel-session).
-/// False when greetd is gone; its `:greetd` lost event follows.
 fn greetdSendF(args: []Value) E!Value {
     if (args.len < 1) return fail("segel.core/greetd-send!: needs a request", .{});
     const kind = try asBytes(args[0], "greetd-send!");
@@ -911,22 +829,15 @@ fn greetdSendF(args: []Value) E!Value {
     return .true;
 }
 
-/// _exit(2): leave without the parent's atexit handlers.
 fn exitNow(status: u8) noreturn {
     std.os.linux.exit_group(status);
 }
 
-/// The $PATH of a process that has none: Guix's system profile, then /bin and /usr/bin.
 fn defaultPath(buf: []u8) []const u8 {
     const fhs = "/bin:/usr/bin";
     return std.fmt.bufPrint(buf, "{s}:" ++ fhs, .{paths.system_bin}) catch fhs;
 }
 
-/// execvp(3) in system calls: FILE as a path when it has a slash, else the
-/// first $PATH directory where execve(2) runs it; the errno it failed with
-/// (EACCES when some match was not executable, as execvp reports). A file
-/// execve(2) rejects as ENOEXEC (a script with no #! line) runs under /bin/sh,
-/// as execvp does.
 fn execvp(file: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) std.posix.E {
     const envp = sys.environZ();
     const name = std.mem.span(file);
@@ -995,10 +906,6 @@ fn spawnDetachedF(args: []Value) E!Value {
     // The forked children are copies of the compositor: they leave with _exit so
     // they never run its atexit handlers (Mesa's tear down GPU state shared with
     // the parent through the DRM file description).
-    //
-    // A close-on-exec pipe carries exec's errno back: it closes empty when
-    // the command starts, so a launcher typo or a missing binary is reported to
-    // the caller instead of vanishing in the grandchild.
     const pipe = sys.pipe2(.{ .CLOEXEC = true }) catch return .false;
     const pid1 = sys.fork() catch {
         sys.close(pipe[0]);
@@ -1023,7 +930,6 @@ fn spawnDetachedF(args: []Value) E!Value {
     sys.close(pipe[1]);
     defer sys.close(pipe[0]);
     const res = sys.waitpid(pid1, 0);
-    // Status 0: the intermediate child forked the command and left cleanly.
     if (res.status != 0) return .false;
     var err: i32 = 0;
     const n = std.posix.read(pipe[0], std.mem.asBytes(&err)) catch 0;
@@ -1139,15 +1045,11 @@ fn buildUiNode(tree: *ui_mod.UiTree, parent: i16, m: Value, depth: usize) E!void
             node.shadow_sigma = try asFloat(sh_v, "commit-ui!");
         }
     }
-    // :blur true, or a map of glass parameters as a window rule's :glass
-    // (T440: a tab pill's lens fits its height).
     const blur_v = try mapGet(m, "blur");
     if (blur_v.is(.array_map) or blur_v.is(.hash_map)) {
         node.blur = true;
         node.glass = try glassOverride(blur_v);
     } else node.blur = asBool(blur_v);
-    // Only glass_live_max live blurs are kept, and past that every one is
-    // rebuilt each frame; the wallpaper's one blur serves any number.
     const back_v = try mapGet(m, "backdrop");
     node.glass_bg = back_v.is(.keyword) and std.mem.eql(u8, kwBytes(back_v), "wallpaper");
 
@@ -1190,7 +1092,6 @@ fn buildUiNode(tree: *ui_mod.UiTree, parent: i16, m: Value, depth: usize) E!void
 
 var measure_scale: f32 = 1.0;
 
-/// ui.zig's text measure: the run as the renderer will lay it out at the output's scale.
 fn measureText(ctx: *anyopaque, text: []const u8, font_size: f32, bold: bool) f32 {
     const atlas: *@TypeOf(comp.gpu.atlas) = @ptrCast(@alignCast(ctx));
     const px: u16 = @intFromFloat(@max(8.0, @round(font_size * measure_scale)));
@@ -1200,13 +1101,10 @@ fn measureText(ctx: *anyopaque, text: []const u8, font_size: f32, bold: bool) f3
     return w / measure_scale;
 }
 
-/// The logical box the UI tree draws in (cards with their shadows, and text),
-/// padded for glyphs that hang past their run; null when it draws nothing.
 fn uiBounds(tree: *const ui_mod.UiTree) ?scene_mod.FRect {
     return codecs.uiBounds(tree);
 }
 
-/// Damage the UI tree's box at the output's scale (physical px).
 fn damageUi(b: scene_mod.FRect, scale: f32) void {
     const x0: i32 = @intFromFloat(@floor(b.x * scale));
     const y0: i32 = @intFromFloat(@floor(b.y * scale));
@@ -1228,10 +1126,6 @@ fn commitUiF(args: []Value) E!Value {
         measure_scale = o.scale;
         scale = o.scale;
     }
-    // Atomic SceneTransaction: while a layout barrier is pending, stage the
-    // new UI tree separately so the active frame never renders the new tab bar
-    // or pills ahead of the windows they belong to. applyStagedTransaction()
-    // commits it and starts ui_motion on the exact barrier-flip frame.
     if (comp.scene.has_pending) {
         comp.staged_ui_tree.reset();
         if (args[0] != .nil) {
@@ -1243,9 +1137,7 @@ fn commitUiF(args: []Value) E!Value {
         return Value.makeFix(@intCast(comp.staged_ui_tree.quads_len));
     }
     comp.has_staged_ui = false;
-    // Only what the old and the new tree cover changes on screen.
     const before = uiBounds(&comp.scene.ui_tree);
-    // Where each tab pill is drawn now, mid-spring too (T440).
     comp.scene.ui_motion.capture(&comp.scene.ui_tree);
     comp.scene.ui_tree.reset();
     if (args[0] != .nil) {
@@ -1253,7 +1145,6 @@ fn commitUiF(args: []Value) E!Value {
         if (comp.gpu.atlas.isReady()) comp.scene.ui_tree.measure = .{ .ctx = &comp.gpu.atlas, .width = measureText };
         comp.scene.ui_tree.solve(lw, lh);
     }
-    // Pills that moved spring from where they were (drawn so already).
     comp.scene.ui_motion.start(&comp.scene.ui_tree);
     if (scale) |s| {
         if (before) |b| damageUi(b, s);
@@ -1294,15 +1185,12 @@ fn setVisualsF(args: []Value) E!Value {
     if (lv_v != .nil) g.levels = @intCast(std.math.clamp(try asInt(lv_v, "set-visuals!"), 1, 3));
     const tint_a_v = try mapGet(m, "glass-tint-alpha");
     if (tint_a_v != .nil) g.tint[3] = std.math.clamp(try asFloat(tint_a_v, "set-visuals!"), 0.0, 1.0);
-    // :glass false turns every glass off at once, whatever the rules say.
     const glass_v = try mapGet(m, "glass");
     if (glass_v != .nil) comp.scene.glass_enabled = asBool(glass_v);
     const layers_v = try mapGet(m, "glass-layers");
     if (layers_v != .nil) comp.scene.glass_layers = asBool(layers_v);
-    // :resize-ms glides window and pane resizes over that many ms; 0 is instant.
     const motion_v = try mapGet(m, "resize-ms");
     if (motion_v != .nil) comp.scene.motion_ms = @intCast(std.math.clamp(try asInt(motion_v, "set-visuals!"), 0, 1000));
-    // :tab-ms springs tab pills to their new places (T440); 0 is instant.
     const tab_v = try mapGet(m, "tab-ms");
     if (tab_v != .nil) comp.scene.ui_motion.ms = @intCast(std.math.clamp(try asInt(tab_v, "set-visuals!"), 0, 1000));
     comp.gpu.glass.invalidateAll();
@@ -1320,7 +1208,6 @@ fn loadWallpaperF(args: []Value) E!Value {
     return if (ok) .true else .false;
 }
 
-/// (upload-icon! slot b64-png): decode a base64 PNG/JPEG into UI icon SLOT (1..64).
 fn uploadIconF(args: []Value) E!Value {
     try arity(args, 2, "upload-icon!");
     const slot_i = try asInt(args[0], "upload-icon!");
@@ -1335,30 +1222,24 @@ fn uploadIconF(args: []Value) E!Value {
     return if (comp.setUiIcon(@intCast(slot_i), buf)) .true else .false;
 }
 
-/// (set-damage-check! on?): compare every composed frame with a full redraw
-/// that rebuilds every glass blur, counting frames that differ in perf
-/// (:damage-checked, :damage-mismatch). For tests: it doubles each frame.
 fn setDamageCheckF(args: []Value) E!Value {
     try arity(args, 1, "set-damage-check!");
     comp.gpu.damage_check = asBool(args[0]);
     return .nil;
 }
 
-/// (set-frame-audit! on?): enable/disable compositor-internal flicker & pixel oracle.
 fn setFrameAuditF(args: []Value) E!Value {
     try arity(args, 1, "set-frame-audit!");
     comp.gpu.audit.enabled = asBool(args[0]);
     return .nil;
 }
 
-/// (reset-frame-audit!): zero all frame-audit counters while keeping enabled state.
 fn resetFrameAuditF(args: []Value) E!Value {
     try arity(args, 0, "reset-frame-audit!");
     comp.gpu.audit.reset(comp.scene.perf.mismatch_frames, comp.scene.perf.gap_frames);
     return .nil;
 }
 
-/// (frame-audit): return flicker & invariant oracle counters.
 fn frameAuditF(args: []Value) E!Value {
     try arity(args, 0, "frame-audit");
     const a = &comp.gpu.audit;
@@ -1379,9 +1260,6 @@ fn frameAuditF(args: []Value) E!Value {
     }, false);
 }
 
-/// (set-video-plane! on?): whether a video subsurface may go on the overlay
-/// plane (T477, render/plane.zig); off composes every video as before, for
-/// comparing the two (test/video_power.bb). On by default.
 fn setVideoPlaneF(args: []Value) E!Value {
     try arity(args, 1, "set-video-plane!");
     comp.gpu.video_plane_off = !asBool(args[0]);
@@ -1389,8 +1267,6 @@ fn setVideoPlaneF(args: []Value) E!Value {
     return .nil;
 }
 
-/// Reset the GPU-time ring, so perf's :gpu-p50-us and :gpu-p99-us cover
-/// only frames from now on.
 fn resetGpuTimesF(args: []Value) E!Value {
     try arity(args, 0, "reset-gpu-times!");
     comp.scene.perf.gpu_count = 0;
@@ -1475,14 +1351,11 @@ fn perfF(args: []Value) E!Value {
     }, false);
 }
 
-/// The clock frame-times and perf use, in us, so tests can line them up.
 fn clockUsF(args: []Value) E!Value {
     try arity(args, 0, "clock-us");
     return Value.makeFix(@intCast(comp.nowUs()));
 }
 
-/// (advance-clock! ms): from the first call that clock stands still, and each
-/// call moves it ms on. Headless only: a session would freeze.
 fn advanceClockF(args: []Value) E!Value {
     try arity(args, 1, "advance-clock!");
     if (comp.mode != .headless) return fail("advance-clock!: only with --headless", .{});
@@ -1491,7 +1364,6 @@ fn advanceClockF(args: []Value) E!Value {
     return .nil;
 }
 
-/// Start times (us, oldest first) of the last frames, for pacing checks.
 fn frameTimesF(args: []Value) E!Value {
     try arity(args, 0, "frame-times");
     const p = &comp.scene.perf;

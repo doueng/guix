@@ -1,7 +1,3 @@
-//! Pure Zig + Malm non-blocking D-Bus org.freedesktop.Notifications server.
-//! Zero libdbus-1 dependency: speaks D-Bus SASL EXTERNAL + binary wire protocol
-//! directly over a non-blocking Unix domain socket, using Z3-verified framing
-//! bounds from `dbus_wire.malm` (`dbus_wire_malm.zig`).
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
@@ -15,7 +11,7 @@ pub const Notification = struct {
     summary_len: usize = 0,
     body_buf: [512]u8 = @splat(0),
     body_len: usize = 0,
-    urgency: u8 = 1, // 0=low, 1=normal, 2=critical
+    urgency: u8 = 1,
     timeout_ms: i32 = 5000,
 
     pub fn appSlice(self: *const Notification) []const u8 {
@@ -64,13 +60,10 @@ pub const DbusNotifications = struct {
     tx_len: usize = 0,
     tx_off: usize = 0,
 
-    /// Expose socket fd for epoll registration when connected.
     pub fn socketFd(self: *const DbusNotifications) i32 {
         return if (self.connected) self.fd else -1;
     }
 
-    /// One non-blocking step: connect while down (at most once a second), advance
-    /// SASL handshake, flush queued replies, and serve incoming D-Bus frames.
     pub fn tick(self: *DbusNotifications, now_ms: i64, ctx: *anyopaque, cb: NotifCallback, close_cb: CloseNotifCallback) void {
         if (!self.connected) {
             if (now_ms < self.retry_at_ms) return;
@@ -95,7 +88,6 @@ pub const DbusNotifications = struct {
                 self.drop(now_ms, "write error");
                 return;
             }
-            // Also try immediate read in case Hello/RequestName reply arrived fast
             if (!self.pumpRx()) {
                 self.drop(now_ms, "disconnected");
                 return;
@@ -149,7 +141,6 @@ pub const DbusNotifications = struct {
 
     fn parseSessionAddress(addr_buf: *[108]u8) ?struct { len: usize, abstract: bool } {
         if (sys.getenv("DBUS_SESSION_BUS_ADDRESS")) |raw| {
-            // Take first address before ';'
             const first = if (std.mem.indexOfScalar(u8, raw, ';')) |i| raw[0..i] else raw;
             if (std.mem.startsWith(u8, first, "unix:")) {
                 var it = std.mem.splitScalar(u8, first["unix:".len..], ',');
@@ -226,7 +217,6 @@ pub const DbusNotifications = struct {
         self.tx_off = 0;
         self.next_serial = 1;
 
-        // Send NUL credentials byte + AUTH EXTERNAL <hex(uid)>\r\n
         const uid = linux.getuid();
         var uid_dec_buf: [24]u8 = undefined;
         const uid_dec = std.fmt.bufPrint(&uid_dec_buf, "{d}", .{uid}) catch "0";
@@ -287,7 +277,7 @@ pub const DbusNotifications = struct {
             const rc = linux.read(self.fd, self.rx_buf[self.rx_len..].ptr, self.rx_buf.len - self.rx_len);
             switch (linux.errno(rc)) {
                 .SUCCESS => {
-                    if (rc == 0) return false; // EOF
+                    if (rc == 0) return false;
                     self.rx_len += rc;
                 },
                 .AGAIN => break,
@@ -329,8 +319,6 @@ pub const DbusNotifications = struct {
             .down => {},
         }
     }
-
-    // --------------------------------------------------------- wire encoder
 
     const Writer = struct {
         buf: []u8,
@@ -411,11 +399,11 @@ pub const DbusNotifications = struct {
         var w: Writer = .{ .buf = &msg_buf };
         w.putU8(wire.dbus_endian_le);
         w.putU8(msg_type);
-        w.putU8(0); // flags
+        w.putU8(0);
         w.putU8(wire.dbus_proto_ver);
         w.putU32(@intCast(body.len));
         w.putU32(serial);
-        w.putU32(0); // placeholder for header fields array byte length
+        w.putU32(0);
         const fields_start = w.pos;
         if (path) |p| w.putHdrString(wire.dbus_hdr_path, "o", p);
         if (iface) |i| w.putHdrString(wire.dbus_hdr_interface, "s", i);
@@ -454,7 +442,7 @@ pub const DbusNotifications = struct {
         var body_buf: [128]u8 = undefined;
         var bw: Writer = .{ .buf = &body_buf };
         bw.putString(bus_name);
-        bw.putU32(2); // DBUS_NAME_FLAG_REPLACE_EXISTING
+        bw.putU32(2);
         const ser = self.allocSerial();
         self.req_name_serial = ser;
         self.sendMessage(
@@ -475,8 +463,6 @@ pub const DbusNotifications = struct {
         const dest: ?[]const u8 = if (req.sender.len > 0) req.sender else null;
         self.sendMessage(wire.dbus_msg_method_return, ser, null, null, null, dest, req.serial, sig, body);
     }
-
-    // --------------------------------------------------------- wire decoder
 
     fn readU32(buf: []const u8, pos: *usize) ?u32 {
         const aligned = wire.align4(pos.*);
@@ -566,7 +552,6 @@ pub const DbusNotifications = struct {
                 const aligned = if (elem_align == 8) wire.align8(pos.*) else if (elem_align == 4) wire.align4(pos.*) else pos.*;
                 if (aligned + arr_len > buf.len) return false;
                 pos.* = aligned + arr_len;
-                // Advance si past the element complete type
                 skipSigType(sig, si, 0);
                 return true;
             },
@@ -673,7 +658,7 @@ pub const DbusNotifications = struct {
         if (std.mem.eql(u8, hdr.member, "GetCapabilities")) {
             var b: [128]u8 = undefined;
             var bw: Writer = .{ .buf = &b };
-            bw.putU32(0); // array byte len placeholder
+            bw.putU32(0);
             const start = bw.pos;
             bw.putString("body");
             bw.putString("actions");
@@ -711,7 +696,7 @@ pub const DbusNotifications = struct {
             notif.app_len = app_n;
 
             const replaces_id = readU32(body, &pos) orelse return;
-            _ = readString(body, &pos) orelse return; // app_icon
+            _ = readString(body, &pos) orelse return;
 
             const sum = readString(body, &pos) orelse return;
             const sum_n = @min(sum.len, notif.summary_buf.len);
@@ -723,13 +708,11 @@ pub const DbusNotifications = struct {
             @memcpy(notif.body_buf[0..bdy_n], bdy[0..bdy_n]);
             notif.body_len = bdy_n;
 
-            // actions: as
             const actions_len = readU32(body, &pos) orelse return;
             pos = wire.align4(pos);
             if (pos + actions_len > body.len) return;
             pos += actions_len;
 
-            // hints: a{sv}
             const hints_len = readU32(body, &pos) orelse return;
             pos = wire.align8(pos);
             if (pos + hints_len > body.len) return;

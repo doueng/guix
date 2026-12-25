@@ -1,12 +1,3 @@
-/* Minimal real Wayland xdg-shell + wl_shm test client for segel headless E2E.
- * Usage: wl_client <app_id> <title> <hex_rrggbb>
- *
- * Prints one line per wl_pointer event on stdout ("pointer enter X Y",
- * "pointer motion X Y", "pointer button CODE STATE", "pointer leave").
- * SEGEL_TEST_MAXIMIZE_EARLY=1 asks for maximize, and SEGEL_TEST_DECORATION_EARLY=1
- * creates an xdg-decoration object, before the first commit, as Chrome does.
- * Neither may make segel configure an uninitialized xdg_surface.
- */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>

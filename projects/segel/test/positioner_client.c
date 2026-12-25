@@ -1,49 +1,3 @@
-/* A Wayland client that opens xdg_popups on command, for test/popup_props.clj
- * (T363): one grey toplevel; each popup is a solid colour from its id, so a
- * screenshot shows which one segel drew on top.
- *
- * Usage: positioner_client [app_id]
- *
- * Reads one command per line on stdin:
- *   popup ID PARENT AX AY AW AH W H ANCHOR GRAVITY ADJ OX OY [GRAB REACTIVE]
- *       open popup ID (1..63) on PARENT (0 the toplevel, else a popup id) with
- *       that positioner (anchor rect, size, anchor, gravity, constraint
- *       adjustment bits, offset); it acks each configure and draws at the
- *       configured size. GRAB 1 grabs the seat with the last pointer button's
- *       serial (as a menu does); REACTIVE 1 makes the positioner reactive
- *   move ID AX AY AW AH W H ANCHOR GRAVITY ADJ OX OY
- *       xdg_popup.reposition popup ID with a new positioner (keeping its
- *       reactive flag); segel answers with repositioned and a configure
- *   close ID      destroy popup ID and its subsurfaces (children first)
- *   sub ID PARENT X Y W H BELOW
- *       a desync wl_subsurface ID (1..63) of PARENT (0 the toplevel, else a
- *       popup id) at X,Y in its parent's surface, solid colour of ID, stacked
- *       below its parent when BELOW is 1 (as Chrome's bubbles are, above)
- *   subframe ID   redraw subsurface ID alone (its own commit, as a desync
- *                 subsurface does) and ask for a frame callback and
- *                 wp_presentation feedback
- *   popframe ID   the same for popup ID
- *   topframe      the same for the toplevel
- *   unsub ID      destroy subsurface ID
- *   unmap         unmap the toplevel (attach no buffer), popups still open
- *   quit
- * Writes one line per event on stdout:
- *   toplevel W H                 the window drew
- *   configure ID X Y W H         where segel placed popup ID (parent geometry coords)
- *   mapped ID W H                popup ID drew
- *   repositioned ID TOKEN        segel took popup ID's reposition
- *   sub ID                       subsurface ID drew (its parent committed)
- *   frame ID                     subsurface ID's frame callback came
- *   presented ID | discarded ID  how its presentation feedback ended (T396)
- *   popframe ID, poppresented ID, popdiscarded ID   the same for popup ID
- *   topframe, toppresented, topdiscarded            the same for the toplevel
- *   unsubbed ID
- *   button SERIAL                the toplevel got a pointer button
- *   done ID                      segel dismissed popup ID (popup_done); the
- *                                client destroys it, as clients do
- *   closed ID
- *   error MESSAGE
- */
 #define _GNU_SOURCE
 #include <poll.h>
 #include <stdarg.h>
@@ -74,7 +28,7 @@ struct popup {
 struct sub {
     bool used;
     int id;
-    int parent; /* 0 the toplevel, else a popup id */
+    int parent; 
     struct wl_surface *surface;
     struct wl_subsurface *sub;
     int w, h;
@@ -107,7 +61,6 @@ static void out(const char *fmt, ...) {
 }
 
 static uint32_t colour_of(int id) {
-    /* Distinct, saturated, never grey: hue steps of 7/64 of the wheel. */
     static const uint32_t base[] = {0xffff0000, 0xff00ff00, 0xff0000ff, 0xffffff00, 0xffff00ff, 0xff00ffff,
                                     0xffff8000, 0xff8000ff, 0xff00ff80, 0xff0080ff, 0xffff0080, 0xff80ff00};
     return base[id % 12];
@@ -167,7 +120,6 @@ static void destroy_popup(struct popup *p) {
     memset(p, 0, sizeof *p);
 }
 
-/* --- popups --- */
 static void popup_xdg_configure(void *d, struct xdg_surface *xs, uint32_t serial) {
     struct popup *p = d;
     xdg_surface_ack_configure(xs, serial);
@@ -248,7 +200,6 @@ static void move_popup(int id, int ax, int ay, int aw, int ah, int w, int h,
     xdg_positioner_destroy(pos);
 }
 
-/* --- subsurfaces --- */
 static void open_sub(int id, int parent, int x, int y, int w, int h, bool below) {
     if (id <= 0 || id >= MAXP || find_sub(id) || w <= 0 || h <= 0) { out("error bad sub %d", id); return; }
     struct wl_surface *ps = top_surface;
@@ -267,13 +218,10 @@ static void open_sub(int id, int parent, int x, int y, int w, int h, bool below)
     if (below) wl_subsurface_place_below(s->sub, ps);
     wl_subsurface_set_desync(s->sub);
     draw(s->surface, w, h, colour_of(id));
-    /* Position and stacking apply on the parent's next commit. */
     wl_surface_commit(ps);
     out("sub %d", id);
 }
 
-/* A redraw that asks for a frame callback and presentation feedback, and
- * reports both as PREFIX frame / PREFIX presented | discarded, then ID. */
 struct probe { const char *prefix; int id; };
 static void probe_out(struct probe *pr, const char *what) {
     if (pr->id) out("%s%s %d", pr->prefix, what, pr->id);
@@ -310,8 +258,6 @@ static struct probe *probe_new(const char *prefix, int id) {
     return pr;
 }
 
-/* Ask for SURFACE's next frame callback and presentation feedback; the
- * caller's commit follows. */
 static void probe(struct wl_surface *surface, const char *prefix, int id) {
     struct wl_callback *cb = wl_surface_frame(surface);
     wl_callback_add_listener(cb, &probe_frame_listener, probe_new(prefix, id));
@@ -342,7 +288,6 @@ static void top_frame(void) {
     draw(top_surface, top_w, top_h, 0xff606060);
 }
 
-/* --- seat: the last button's serial, for a popup grab --- */
 static void ptr_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s, wl_fixed_t x, wl_fixed_t y) {
     (void)d; (void)p; (void)serial; (void)s; (void)x; (void)y;
 }
@@ -366,7 +311,6 @@ static void seat_caps(void *d, struct wl_seat *s, uint32_t caps) {
 static void seat_name(void *d, struct wl_seat *s, const char *n) { (void)d; (void)s; (void)n; }
 static const struct wl_seat_listener seat_listener = { .capabilities = seat_caps, .name = seat_name };
 
-/* --- toplevel --- */
 static void top_xdg_configure(void *d, struct xdg_surface *xs, uint32_t serial) {
     (void)d;
     xdg_surface_ack_configure(xs, serial);
@@ -449,7 +393,7 @@ int main(int argc, char **argv) {
     wl_registry_add_listener(reg, &reg_listener, NULL);
     wl_display_roundtrip(dpy);
     if (!compositor || !subcompositor || !seat || !shm || !wm_base) { out("error globals"); return 2; }
-    wl_display_roundtrip(dpy); /* the seat's capabilities */
+    wl_display_roundtrip(dpy); 
     top_surface = wl_compositor_create_surface(compositor);
     top_xdg = xdg_wm_base_get_xdg_surface(wm_base, top_surface);
     xdg_surface_add_listener(top_xdg, &top_xdg_listener, NULL);

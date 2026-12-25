@@ -14,36 +14,24 @@ from .shaper import CLEAN, KernelNetem, Profile, Shaper
 from .segel import CtlTimeout, Sentinel, Segel, ctl
 from .wire import HANG_S, wait_for
 
-RESPONSIVE_S = 1.0      # a clean-path segel ctl must answer within this
-FRAME_GAP_S = 1.0       # the shown sentinel must get a frame callback at least this often
+RESPONSIVE_S = 1.0
+FRAME_GAP_S = 1.0
 
-# Bring the sentinel on screen the way a user would: focus it (which
-# switches to its workspace, its tab, and ends a fullscreen that covers it).
 REVEAL_SENTINEL = ('(let [s (some #(when (= "netem.sentinel" (:class %)) %) (segel.main/windows))]'
                    ' (when s (segel.main/focus! (:id s))) :ok)')
 
-FD_SLACK = 6            # fds segel may keep above its baseline after everything heals
-# One run's high-water mark; growth across laps is checked by laps(). segel's
-# snabb heap grows to 128 MB under a burst of window maps (132 windows: 86 ->
-# 287 MB RSS, 225 MB after they close) and keeps it, so this allows that.
+FD_SLACK = 6
 RSS_SLACK_KB = 192 * 1024
-# RSS growth allowed between lap 2 and the last lap. segel's RSS climbs about
-# 130 KB per window opened and closed until it levels off some 135 MB up
-# (a past finding), so a tighter bound flags that every time.
 LAP_GROWTH_KB = int(os.environ.get('SEGEL_NETEM_LAP_GROWTH_MB', '32')) * 1024
-
 
 _soft, _hard = resource.getrlimit(resource.RLIMIT_NOFILE)
 resource.setrlimit(resource.RLIMIT_NOFILE, (_hard, _hard))
 
-
 class InvariantBroken(AssertionError):
     pass
 
-
 class TooSlow(InvariantBroken):
     """segel answered, but later than it promises."""
-
 
 def read_to_eof(s, timeout):
     """Bytes read from s until EOF or timeout seconds in all, and whether
@@ -62,7 +50,6 @@ def read_to_eof(s, timeout):
             out += d
     except (socket.timeout, OSError):
         return out, False
-
 
 def malformed_bytes(kind, rng):
     """Bytes to send right after a valid get_registry, by kind."""
@@ -84,7 +71,6 @@ def malformed_bytes(kind, rng):
         return bytes(rng.getrandbits(8) for _ in range(rng.randint(1, 512)))
     raise ValueError(kind)
 
-
 MALFORMED = ['truncated_header', 'short_size', 'huge_size', 'bad_object', 'bad_opcode',
              'unterminated_string', 'new_id_reuse', 'random_bytes', 'missing_fd',
              'pool_shrink', 'pool_oversize', 'buffer_past_pool']
@@ -100,18 +86,16 @@ SEGEL_OPS = ['(segel.main/toggle-fullscreen!)', '(segel.main/toggle-float!)',
             '(segel.main/close-overlays!)', '(segel.main/set-layout! {:type :tabs})',
             '(segel.main/set-layout! {:type :dwindle})', '(segel.main/close-focused!)']
 
-
 class World:
     def __init__(self, backend='shaper', seed=0, keep=False):
         self.rng = random.Random(seed)
         self.clients = []
-        self.raw = []           # raw sockets we hold open on purpose
+        self.raw = []
         self.sentinel = self.wl_shaper = self.ipc_shaper = None
         self.segel = Segel(keep=keep)
         try:
             self._set_up(backend, seed)
         except BaseException:
-            # Hegel retries a failed case, and each try would leave a segel behind.
             self.close()
             raise
 
@@ -140,7 +124,6 @@ class World:
         except Exception as e:
             raise InvariantBroken(f'failed to read :dropped-events from segel perf: {e}') from e
 
-    # -- invariants checked after every action ------------------------------
     def probe(self, where):
         if not self.segel.alive():
             raise InvariantBroken(f'segel died after {where}: {self.segel.exit_status()}\n{self.segel.tail()}')
@@ -168,13 +151,10 @@ class World:
         live = [c for c in self.clients if c and not c.closed]
         return live[i % len(live)] if live else None
 
-    # -- actions --------------------------------------------------------------
     def run(self, profile, actions):
         self.wl_shaper.set_profile(profile)
         self.ipc_shaper.set_profile(profile)
         if not any(c and not c.closed for c in self.clients):
-            # The cast: one client with two windows behind the shaped path,
-            # so actions that name a client have one to act on.
             self.do_connect(True, 2)
         for a in actions:
             self.log.append(a)
@@ -354,7 +334,7 @@ class World:
         c.flush()
         if kind == 'pool_shrink':
             c.pump(0.05)
-            os.ftruncate(fd, 0)   # the compositor's mapping now faults (SIGBUS) past 0
+            os.ftruncate(fd, 0)
             c.send(wire.message(w['surface'], wire.SURFACE_DAMAGE, struct.pack('<iiii', 0, 0, 64, 64)))
             c.send(wire.message(w['surface'], wire.SURFACE_COMMIT))
             c.flush()
@@ -375,7 +355,6 @@ class World:
                 s.sendall(b'(segel.main/windows')
                 s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
             elif kind == 'long_line':
-                # Probe exact 65536 (Client.buf.len) boundary (65534..65538) and >64KB rejection.
                 line_len = 65534 + (n % 5) if n < 20 else 70000 + n
                 inner_len = line_len - len('(count "")')
                 s.sendall(b'(count "' + b'x' * inner_len + b'")\n')
@@ -388,7 +367,6 @@ class World:
                     if out != f'{inner_len}\n'.encode():
                         raise InvariantBroken(f'boundary IPC line ({line_len}B) replied {out[:200]!r}, expected {inner_len}')
             elif kind == 'idle_hold':
-                # n connections that never send: a stalled hub or remote pane
                 for _ in range(n):
                     t = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                     try:
@@ -420,7 +398,6 @@ class World:
                 s.shutdown(socket.SHUT_WR)
                 keep = True
             elif kind == 'burst_with_long':
-                # more short requests than the event queue holds, then long ones
                 s.sendall(b'(+ 1 1)\n' * 260 + (b'(count "' + b'z' * 700 + b'")\n') * 8)
                 s.shutdown(socket.SHUT_WR)
                 keep = True
@@ -490,7 +467,6 @@ class World:
         ({:event :overflow :dropped k}), so it knows to re-sync."""
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
-        # Straight to segel: a relay would read for it and hide the backlog.
         s.connect(self.segel.ipc_path)
         s.sendall(b':subscribe\n')
         s.settimeout(HANG_S)
@@ -525,8 +501,6 @@ class World:
                 elif ln.startswith(b'{:event :overflow :dropped '):
                     dropped += int(ln[len(b'{:event :overflow :dropped '):-1])
         s.close()
-        # The notices also count other events dropped meanwhile (window map
-        # and focus), so they may cover more than the missing netem events.
         if seen + dropped < n:
             raise InvariantBroken(f'a slow subscriber got {seen} of {n} events and was told of '
                                   f'{dropped} dropped: {n - seen - dropped} vanished unannounced')
@@ -548,7 +522,6 @@ class World:
             c.reset()
         self.pump(0.5)
 
-    # -- heal and converge ----------------------------------------------------
     def heal_and_check(self):
         self.wl_shaper.heal()
         self.ipc_shaper.heal()
@@ -558,10 +531,6 @@ class World:
                 c.auto = True
         self.pump(0.5)
         problems, slow = [], None
-        # segel sends no frame callbacks to a window it does not show (a
-        # workspace away, a background tab, under a fullscreen window), as
-        # other compositors do. So show the sentinel, then its frames must
-        # flow again.
         try:
             r = self.segel.ctl(REVEAL_SENTINEL, timeout=HANG_S)
             if r != ':ok':
@@ -577,8 +546,6 @@ class World:
             except (CtlTimeout, OSError) as e:
                 st = f'<ctl failed: {e}>'
             slow = (f'frames stalled: the shown sentinel waited {gap:.2f}s for a frame callback; segel [workspace focused fullscreen shown]: {st[:300]}')
-        # A fresh client through the healed shaped path must map a window,
-        # and a fresh shaped ctl must answer.
         try:
             fresh = wire.Client(self.wl_shaped).setup(timeout=HANG_S)
             w = fresh.toplevel('netem.fresh', 'fresh')
@@ -596,7 +563,6 @@ class World:
                 problems.append(f'after healing, a 700-byte ctl request answered {r[:120]!r}')
         except (CtlTimeout, OSError) as e:
             problems.append(f'after healing, shaped ctl failed: {e}')
-        # Everyone leaves; state must converge back to the sentinel alone.
         for c in self.clients:
             if c:
                 c.close()
@@ -662,7 +628,6 @@ class World:
             while time.monotonic() < end and self.segel.windows() != '[[1 "netem.sentinel"]]':
                 time.sleep(0.1)
             time.sleep(0.5)
-            # Outside snabb's heap, which grows to a high-water mark and keeps it.
             rss.append(self.segel.rss_kb() - self.segel.heap_rss_kb())
             fds.append(self.segel.fds())
             self.probe(f'lap {lap}')
@@ -692,7 +657,6 @@ class World:
         finally:
             self.segel.stop()
 
-
 def dump_case(path, profile, actions, error, seed=0):
     """Write a test case as JSON so repro.py can replay it."""
     def enc(x):
@@ -703,7 +667,6 @@ def dump_case(path, profile, actions, error, seed=0):
         return x
     with open(path, 'w') as f:
         json.dump({'profile': profile.__dict__, 'actions': enc(actions), 'seed': seed, 'error': str(error)}, f, indent=1)
-
 
 def load_case(path):
     d = json.load(open(path))

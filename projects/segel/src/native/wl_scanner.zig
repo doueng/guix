@@ -1,8 +1,3 @@
-//! Pure Zig Wayland XML Protocol Scanner & Code Generator.
-//! Replaces `wayland-scanner`, `libwayland-server` marshaling, and `libffi`:
-//! parses standard Wayland protocol XML (`wayland.xml`, `xdg-shell.xml`,
-//! `wlr-layer-shell-unstable-v1.xml`, etc.) directly into typed interface,
-//! request, event, and enum tables and emits zero-alloc Zig protocol bindings.
 const std = @import("std");
 
 pub const ArgType = enum {
@@ -27,7 +22,6 @@ pub const Message = struct {
     name: []const u8,
     opcode: u16,
     is_destructor: bool = false,
-    /// The interface version it first appears in.
     since: u32 = 1,
     args: []const Arg = &.{},
 };
@@ -89,7 +83,6 @@ fn parseArgType(s: []const u8) ArgType {
     return .fd;
 }
 
-/// Parse a Wayland protocol XML document into a `Protocol` tree (arena-allocated).
 pub fn parseProtocolXml(arena: std.mem.Allocator, xml: []const u8) !Protocol {
     var proto: Protocol = .{};
     var interfaces: std.ArrayList(Interface) = .empty;
@@ -247,8 +240,6 @@ fn appendMsgArgStructs(gpa: std.mem.Allocator, out: *std.ArrayList(u8), containe
     try out.appendSlice(gpa, "    };\n");
 }
 
-/// Emit a zero-dependency Zig protocol module (opcodes, enums, and typed
-/// RequestArgs/EventArgs structs) from `proto`.
 pub fn emitZigProtocol(gpa: std.mem.Allocator, proto: Protocol) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);

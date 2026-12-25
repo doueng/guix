@@ -1,13 +1,9 @@
-;; Declarative malm.snabb EDN <-> struct/enum codecs for segel's snabb bridge (Stage 3).
-;; Zero hand-written zig-expr snabb.api.value blocks: defcodec generates bidirectional
-;; decoders & encoders backed by a pre-interned keyword cache (initKeywordCache).
 (use "../render/scene.malm" :as scene :zig "../render/scene_malm.zig")
 (use "../render/ui.malm" :as ui :zig "../render/ui_malm.zig")
 (use "../input/touchpad.malm" :as touchpad :zig "../input/touchpad_malm.zig")
 (use "../input/router.malm" :as router :zig "../input/router_malm.zig")
 (zig-import "snabb" :as snabb)
 
-;; Compositor -> Clojure event kinds (single source of truth shared with hal/types.zig).
 (defenum EventKind u8
   [:window-map :window-unmap :window-destroy :window-title :window-class
    :window-tag :window-urgent :window-fullscreen-req :window-focus
@@ -18,8 +14,6 @@
    :window-new :output-change :greetd :window-size])
 
 (deferror CodecError [:InvalidTapButtonMap :InvalidDragLock :ExpectedNumber :ExpectedEnum :ApiError])
-
-;; ---- Phase-2 comptime enum name & parser generators ----
 
 (defcomptime gen-enum-name-fn [enum-sym fn-sym]
   (let [info (type-info enum-sym)
@@ -49,8 +43,6 @@
 (comptime (gen-enum-parser 'touchpad/TapButtonMap 'parseTapButtonMap))
 (comptime (gen-enum-parser 'touchpad/DragLock 'parseDragLock))
 
-;; ---- Declarative bidirectional EDN codecs (pre-interned keyword cache) ----
-
 (defcodec touchpad/Config
   {:decode decodeTouchpadConfig
    :encode encodeTouchpadConfig
@@ -74,13 +66,11 @@
    :aliases {:tint-a :tint-alpha}
    :custom {:tint ui/color-parse-hex}})
 
-;; Align parser supporting :right alias for :end (matching natives.zig parseAlign).
 (defn ^ui/Align parseAlign [^(slice u8) s]
   (if (= s "right")
     :end
     (or-else (parseAlignRaw s) :start)))
 
-;; Pure Malm UI tree bounding-box computation (replaces uiBounds in natives.zig).
 (defn ^(? scene/FRect) uiBounds [^(& ui/UiTree) tree]
   (let-mut [x0 (zig-expr f32 "std.math.inf(f32)")
             y0 (zig-expr f32 "std.math.inf(f32)")

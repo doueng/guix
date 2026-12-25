@@ -1,28 +1,4 @@
 #!/usr/bin/env snabb
-;; Proportions at the panel's scale: does segel show things at the size and
-;; shape Hyprland does? Runs headless segel at 2560x1600 @ 1.6 and measures its
-;; screenshots, so it never touches a live session.
-;;
-;; 1. Wallpaper. Under Hyprland the wallpaper is Dusk's, drawn with
-;;    :fit :cover (desktop/configs/dusk/config.clj in ~/guix): scaled by one
-;;    factor until it covers the panel, centred and cropped. The test
-;;    wallpaper has the person's wallpaper's size (1672x941, 16:9 on a 16:10
-;;    panel) and a white circle in its centre, which must come out a circle
-;;    of the cover size, centred.
-;;
-;; 2. Windows. A client that draws at the fractional scale, as Chrome and GTK
-;;    do (test/pattern_client.c: wp_fractional_scale_v1 and wp_viewporter),
-;;    draws a disc; on screen it must stay round and keep its buffer size, one
-;;    buffer pixel per panel pixel, as on Hyprland.
-;;
-;; 3. Viewport source. A client that rounds its buffer up, as Chrome does
-;;    (pattern_client stripes: a 2532 px buffer for a 2531 px window, cropped
-;;    with wp_viewport.set_source), draws 1-px black and white stripes; they
-;;    must stay black and white across the whole window, not melt into grey
-;;    where a squeezed buffer samples between pixels.
-;;
-;; Usage: bb test/aspect_e2e.bb  (SEGEL_BIN, default build/segel; PATTERN_CLIENT,
-;; default build/pattern_client; needs cjpeg)
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
@@ -60,7 +36,6 @@
   "{:w :h :px bytes} of a binary PPM (P6, maxval 255)."
   [path]
   (let [bs (fs/read-all-bytes path)
-        ;; header: four whitespace-separated tokens, then one whitespace byte
         [tokens end] (loop [i 0 toks [] cur (StringBuilder.)]
                        (let [ch (char (bit-and 0xff (aget bs i)))]
                          (if (Character/isWhitespace ch)
@@ -100,7 +75,6 @@
         (throw (ex-info "segel did not produce a screenshot" {:exit (:exit r)}))))
     (read-ppm path)))
 
-;; 1. Wallpaper: cover, not stretch.
 (let [ww 1672 wh 941 r 250
       ppm (str dir "/wp.ppm") jpg (str dir "/wp.jpg")
       _ (write-ppm! ppm ww wh (/ ww 2.0) (/ wh 2.0) r)
@@ -125,7 +99,6 @@
       (gate! (and (< (Math/abs (- (/ (+ x0 x1) 2.0) cx)) 4) (< (Math/abs (- (/ (+ y0 y1) 2.0) cy)) 4))
              "the wallpaper is centred"))))
 
-;; 2. A fractional-scale client's disc.
 (let [log (str dir "/pattern.log")
       shot (segel-shot! (str dir "/window.ppm")
                        (str "(babashka.process/process [\"" pattern-bin "\" \"" log "\"]"
@@ -134,7 +107,6 @@
       lines (when (fs/exists? log) (str/split-lines (slurp log)))
       commit (some->> lines (filter #(str/starts-with? % "commit")) last (re-seq #"\d+") (mapv parse-long))
       [lw lh pw ph s120 r] commit
-      ;; the disc's bounding box, then its exact extent through its centre
       white? #(> (luma shot %1 %2) 200)
       rows (for [y (range 0 phys-h 2)
                  :let [run (bright-run phys-w #(if (white? % y) 255 0))]
@@ -157,7 +129,6 @@
       (gate! (and (<= (Math/abs (- w (* 2 r))) 3) (<= (Math/abs (- h (* 2 r))) 3))
              (format "the client's buffer is shown 1:1, disc %d px as drawn (%d x %d)" (* 2 r) w h)))))
 
-;; 3. A rounded-up buffer cropped by wp_viewport.set_source stays 1:1.
 (let [log (str dir "/stripes.log")
       shot (segel-shot! (str dir "/stripes.ppm")
                        (str "(babashka.process/process [\"" pattern-bin "\" \"" log "\" \"stripes\"]"
@@ -165,8 +136,6 @@
                             " (pump 1500)"))
       lines (when (fs/exists? log) (str/split-lines (slurp log)))
       [lw lh pw ph] (some->> lines (filter #(str/starts-with? % "commit")) last (re-seq #"\d+") (mapv parse-long))
-      ;; Columns along a row in the window's top half, rows down a column in
-      ;; its bottom half, well inside its border and corners.
       row (mapv #(luma shot % 480) (range 160 2400))
       col (mapv #(luma shot 1280 %) (range 960 1440))
       grey (fn [xs] (count (remove #(or (<= % 16) (>= % 239)) xs)))

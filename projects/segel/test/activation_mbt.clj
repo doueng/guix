@@ -1,21 +1,3 @@
-;; Model-based test of xdg-activation focus rules (T399): replays traces of
-;; specs/quint/activation.qnt (quint run --mbt --out-itf) against a headless
-;; segel with three real clients (test/presence_client.c), windows 1 to 3 of
-;; the model, tiled on one workspace.
-;;
-;; The model's actions map to: focus, segel.main's focus!; hover, the
-;; pointer moved to the window's centre; token, the client's "token" (its
-;; last input serial) or "token bare"; activate, the target client's
-;; xdg_activation_v1.activate with that token. After each action, segel's
-;; focused window and its urgent windows must be the model's (kb, urgent)
-;; within 300 ms.
-;;
-;;   segel --headless-eval '(load-file "test/activation_mbt.clj")'
-;;
-;; ACTIVATION_ITF_DIR holds the traces (*.itf.json); PRESENCE_CLIENT, default
-;; build/presence_client; VKBD, default build/vkbd_hold (a keyboard, so the
-;; clients get wl_keyboard and its serials). Exits 1 if any trace disagrees,
-;; printing its actions and where they parted.
 (load-file "test/patience.clj")
 
 (ns activation-mbt
@@ -81,7 +63,6 @@
     (core/inject-pointer! (+ (:x r) (/ (:w r) 2.0)) (+ (:y r) (/ (:h r) 2.0)))
     (sync! (@clients w))))
 
-;; ITF values: {"#bigint" "3"}, {"#map" [[k v] ...]}, {"#set" [...]}, records.
 (defn itf [v]
   (cond (map? v) (cond (contains? v "#bigint") (parse-long (v "#bigint"))
                        (contains? v "#map") (into {} (for [[k x] (v "#map")] [(itf k) (itf x)]))
@@ -146,7 +127,6 @@
 (def files (sort (map str (fs/glob itf-dir (or (System/getenv "ACTIVATION_ONLY") "*.itf.json")))))
 (when (empty? files) (println "activation mbt: no traces in" itf-dir) (System/exit 1))
 (println "activation mbt:" (count files) "traces")
-;; The traces must reach the cases worth testing, or a green run means little.
 (let [traces (map read-trace files)
       all-states (apply concat traces)
       seen {:focused-by-token (some #(not (:person (:cause %))) all-states)

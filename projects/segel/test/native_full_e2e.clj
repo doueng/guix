@@ -126,8 +126,6 @@
         (assert! (not= h0 (core/last-pixel-hash)) "the launcher overlay (UI tree) changes the frame")
         (vm/close-overlays!)
         (pump! 50))
-      ;; T593 + macOS cursor: segel draws the built-in Retina SDF pointer (black body,
-      ;; crisp white outline, soft shadow) over pane-a, gone where it left.
       (let [{:keys [x y w h]} (get (into {} (for [w (:windows (state/solve-active @vm/wm))] [(:id w) w])) wa)
             [_ _ s] (core/output-size)
             px (fn [lx ly] [(Math/round (* lx s)) (Math/round (* ly s))])
@@ -151,7 +149,6 @@
       (vm/close-focused!)
       (assert! (pump-until! #(nil? (by-title "pane-b"))) "close-focused! closes pane-b; unmap comes back through step!")
       (assert! (= 1 (count (vm/windows))) "one window left")
-      ;; Polkit's dialog takes no size but its own: in a tile its buffer would stretch.
       (let [d (p/process [client-bin "polkit-agent" "dialog" "a6e3a1"]
                          {:extra-env (assoc env "SCENE_FIXED" "700x200") :in :pipe :out :discard :err :inherit})
             [vw vh] (core/output-size)
@@ -172,15 +169,12 @@
       (p/destroy-tree a)
       (p/destroy-tree b))))
 
-;; spawn-detached! (pure-syscall execvp): a $PATH name, a script without #!
-;; (run by /bin/sh, as execvp does) and a missing command.
 (let [dir (str (fs/create-temp-dir)) script (str dir "/noshebang") out (str dir "/out")]
   (spit script (str "echo ran \"$1\" > " out "\n"))
   (fs/set-posix-file-permissions script "rwx------")
   (assert! (true? (core/spawn-detached! ["touch" (str dir "/touched")])) "spawn-detached! finds a command on $PATH")
   (assert! (true? (core/spawn-detached! [script "x"])) "spawn-detached! starts a script without #!")
   (assert! (= "command not found" (core/spawn-detached! ["no-such-command-native-full"])) "spawn-detached! reports a missing command")
-  ;; sh creates out empty before echo writes it.
   (pump-until! #(and (fs/exists? (str dir "/touched")) (fs/exists? out) (pos? (fs/size out))))
   (assert! (fs/exists? (str dir "/touched")) "the $PATH command ran")
   (assert! (= "ran x" (some-> out (#(when (fs/exists? %) (str/trim (slurp %)))))) "/bin/sh ran the script with its argument"))

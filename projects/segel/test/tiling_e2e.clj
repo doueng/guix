@@ -1,23 +1,3 @@
-;; Tiling latency and correctness on real Wayland clients, headless.
-;;
-;; Runs inside `segel --headless-eval` with test/scene_client.c clients that take
-;; 0 ms (fast), 25 ms (Ghostty), 60 ms (Chrome) or 1 s (stuck) to draw a new size.
-;; In the spirit of sway's and Hyprland's suites, it drives segel the way the
-;; person does (clients opening and closing, and requests over the IPC socket as
-;; `segel ctl` sends them) and reads back what is on screen (core/scene-windows),
-;; then checks it against the pure model (segel.state/solve-active):
-;;
-;;   - map-to-tiled: a window's map to the first frame that shows it in its tile
-;;   - close-to-retiled: a close to the first frame that shows the others retiled
-;;   - first frame at its final size, and no layout waiting out its timeout
-;;   - redundant configures: ones that change nothing for the client (each makes
-;;     Chrome or Ghostty redraw for nothing)
-;;   - the screen matches the model: every tiled window once, no overlaps, all
-;;     inside the work area, focus on a window that shows
-;;
-;; TILING_OUT (default: a fresh directory) gets metrics.edn. TILING_GATE=1 asserts
-;; the gates at the end and exits 1 on a failure; the time budgets among them
-;; only with SEGEL_PERF=1 (./check.sh perf), else a miss is printed.
 (load-file "test/patience.clj")
 (load-file "test/scratch.clj")
 
@@ -37,18 +17,13 @@
 (def client-bin (or (System/getenv "SEGEL_SCENE_CLIENT") "build/scene_client"))
 (def segel-bin (or (System/getenv "SEGEL_BIN") "build/segel"))
 
-;; Budgets (ms). A frame at 60 Hz is 16.7 ms; the layout may also wait for the
-;; frame it was committed in, so two frames plus scheduling slack.
 (def budget {:map-to-tiled-ms 40
              :close-to-retiled-fast-ms 40
-             ;; A close waits for the neighbours that grow, up to the layout timeout.
              :close-to-retiled-max-ms 120})
 
 (def metrics (atom {}))
 (def failures (atom []))
 (defn check! [ok? msg] (when-not ok? (swap! failures conj msg)) ok?)
-;; Timing budgets fail on a machine loaded by other work (T436), so they gate
-;; only under SEGEL_PERF=1 (./check.sh perf); otherwise a miss is printed.
 (defn timing! [ok? msg]
   (if (= "1" (System/getenv "SEGEL_PERF"))
     (check! ok? msg)
@@ -62,8 +37,6 @@
 (defn pump! [ms] (patience/for-ms step! ms))
 
 (defn pump-until! [pred] (patience/until step! pred))
-
-;; ------------------------------------------------------------------ clients
 
 (def env {"WAYLAND_DISPLAY" (core/socket-name) "SEGEL_SOCKET" (core/ipc-path)})
 (def client-n (atom 0))
@@ -109,8 +82,6 @@
                     xs (cons prev (configures-since c t0))]
                 (count (filter (fn [[a b]] (and a (= a b))) (partition 2 1 xs)))))))
 
-;; ------------------------------------------------------------------ screen vs model
-
 (defn model-rects []
   (into {} (for [w (:windows (state/solve-active @vm/wm))] [(:id w) (select-keys w [:x :y :w :h])])))
 
@@ -148,8 +119,6 @@
        (every? window-of cs)))
 
 (defn frame-after [t] (first (filter #(>= % t) (core/frame-times))))
-
-;; ------------------------------------------------------------------ actions
 
 (defn open! [cs resize-ms]
   (let [t0 (core/clock-us)
@@ -206,8 +175,6 @@
 (defn summary [xs]
   (let [xs (sort (remove nil? xs)) n (count xs)]
     (when (pos? n) {:p50 (nth xs (quot n 2)) :max (last xs) :n n})))
-
-;; ------------------------------------------------------------------ scenarios
 
 (defn scenario!
   "Open four windows whose clients redraw in RESIZE-MS, then close them."

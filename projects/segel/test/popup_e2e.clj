@@ -1,20 +1,3 @@
-;; Right-click menus (xdg_popup with a grab) from a touchpad, headless.
-;;
-;; Runs inside `segel --headless-eval` (test/popup_e2e.bb drives it and judges
-;; the result). Two test/popup_client.c windows, A and B, tile side by side;
-;; each opens a red 200x120 menu with a popup grab on a right-button press over
-;; it, as Chrome and GTK apps do. libinput's output is stood in for on the
-;; cursor's signals, the path wlroots' libinput backend feeds:
-;;
-;;   :tap      a two-finger tap (segel.core/tap! 2: BTN_RIGHT down and up)
-;;   :press    a two-finger physical press with clickfinger (BTN_RIGHT down,
-;;             held, then up), dismissed by clicking the other window
-;;   :scroll   a two-finger scroll, a two-finger tap, a scroll beside the menu,
-;;             then focus moves to B (as segel's keys or a click do)
-;;
-;; After each step it records the client logs' lengths, the cursor, segel's
-;; popup and grab state and, while a menu should show, a screenshot. Writes
-;; POPUP_OUT/facts.edn.
 (load-file "test/patience.clj")
 (load-file "test/scratch.clj")
 
@@ -115,7 +98,6 @@
 (swap! facts assoc :a ra :b rb :output (core/output-size))
 (record! :setup false {})
 
-;; :tap - a two-finger tap opens the menu; a left click on it picks an item.
 (move! (centre ra))
 (core/tap! 2)
 (record! :tap-open true {:a ["button 273 0" "popup_frame"]})
@@ -123,8 +105,6 @@
 (click! 272)
 (record! :tap-picked false {:a ["menu_activate" "popup_closed"]})
 
-;; :press - a two-finger physical press (clickfinger) held, then released; a
-;; click on window B dismisses the menu.
 (move! (centre ra))
 (core/inject-button! 273 true)
 (pump! 120)
@@ -135,8 +115,6 @@
 (click! 272)
 (record! :press-dismissed false {:a ["popup_closed"] :b ["button 272 0"]})
 
-;; :scroll - scroll, tap, scroll beside the menu, then focus moves to B and
-;; the menu goes, as on sway; scrolling A after needs no Escape.
 (move! (centre ra))
 (doseq [dy [-3 -3 -3 0]] (scroll! dy))
 (core/tap! 2)

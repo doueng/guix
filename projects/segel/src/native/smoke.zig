@@ -1,13 +1,3 @@
-//! The native render smoke: a real wl_shm client (over a socketpair, the
-//! same wire path as any app) and a real SGTG v2 slab frame, composed by
-//! NativeCompositor's OutputRenderer and read back. `segel-native
-//! --headless-egl` runs it on the GPU (-Dnative_gpu), `--headless-soft` and
-//! src/tests.zig on SoftRaster.
-//!
-//! Layout on a W x H output: the SHM window (solid `shm_argb`) is the only
-//! toplevel, so it covers the output; the SGTG v2 frame is drawn over the
-//! right half: background `sgtg_bg`, a 3x1 row of cells "SG2" (white text
-//! when system fonts load) on `cell_bg`, and a rounded LayerRect of `rect_fill`.
 const std = @import("std");
 const linux = std.os.linux;
 const sgtg2 = @import("sgtg2");
@@ -16,36 +6,26 @@ const wl_server = @import("wl_server.zig");
 const session = @import("session.zig");
 
 pub const shm_argb: u32 = 0xFFE04030;
-/// SGTG colours are 0xAABBGGRR (red in the low byte).
-pub const sgtg_bg: u32 = 0xFF603010; // rgb(16, 48, 96)
-pub const cell_bg: u32 = 0xFF20A020; // rgb(32, 160, 32)
-pub const rect_fill: u32 = 0xFF00D0F0; // rgb(240, 208, 0)
+pub const sgtg_bg: u32 = 0xFF603010;
+pub const cell_bg: u32 = 0xFF20A020;
+pub const rect_fill: u32 = 0xFF00D0F0;
 
 pub const BUF_W = 64;
 pub const BUF_H = 64;
-/// Smallest output the scene fits in: the rect sits at (half + 40..80, 60..90) and
-/// the SGTG background is sampled 8 px above the bottom edge.
 pub const MIN_W = 200;
 pub const MIN_H = 100;
 
 pub const Result = struct {
     width: u32,
     height: u32,
-    /// Pixels that are not the clear colour's black (any composed content).
     nonblack: usize,
-    /// Output pixel inside the SHM window (left half).
     shm_px: u32,
-    /// Output pixel on the SGTG v2 frame background (right half, below the cells).
     sgtg_bg_px: u32,
-    /// Output pixel on the first SGTG v2 cell background (its top-left corner, clear of the glyph).
     cell_px: u32,
-    /// Output pixel at the centre of the SGTG v2 LayerRect.
     rect_px: u32,
     frame: native_comp.FrameReport,
-    /// How many wl_buffer.release the client got (the SHM commit round trip).
     buffer_releases: usize,
 
-    /// The scene's colours, compared on RGB (a GPU may round by one).
     pub fn ok(self: Result) bool {
         return self.frame.rendered and self.nonblack > 0 and
             near(self.shm_px, shm_argb) and near(self.sgtg_bg_px, argbOf(sgtg_bg)) and
@@ -53,7 +33,6 @@ pub const Result = struct {
     }
 };
 
-/// 0xAABBGGRR -> 0xAARRGGBB.
 pub fn argbOf(rgba: u32) u32 {
     return (rgba & 0xFF00FF00) | ((rgba & 0xFF) << 16) | ((rgba >> 16) & 0xFF);
 }
@@ -80,7 +59,6 @@ fn bind(fd: i32, name: u32, iface: []const u8, ver: u32, new_id: u32) void {
     send(fd, w.finish(2, 0));
 }
 
-/// Read and count wl_buffer.release events for object `buffer_id` (fds the server sends are closed).
 fn drain(fd: i32, buffer_id: u32) usize {
     var releases: usize = 0;
     var raw: [16384]u8 = undefined;
@@ -92,7 +70,6 @@ fn drain(fd: i32, buffer_id: u32) usize {
         const rc = linux.recvmsg(fd, &msg, linux.MSG.DONTWAIT | linux.MSG.CMSG_CLOEXEC);
         if (linux.errno(rc) != .SUCCESS or rc == 0) break;
         len += rc;
-        // SCM_RIGHTS fds (keymaps) are not needed here.
         var off: usize = 0;
         while (off + 16 <= msg.controllen) {
             const clen = std.mem.readInt(usize, ctrl[off..][0..8], .little);
@@ -114,21 +91,12 @@ fn drain(fd: i32, buffer_id: u32) usize {
     return releases;
 }
 
-/// What the Liquid Glass scene (runGlass) measured.
 pub const GlassResult = struct {
-    /// Green spread across one 8 px stripe period: outside the pane, and
-    /// inside it (past the bezel), where the Kawase blur must flatten it.
     contrast_out: u32,
     contrast_in: u32,
-    /// Brightness mid-pane: the blurred half-white stripes read mid-grey
-    /// (an empty or unblurred backdrop reads near black or white).
     mid_in: u32,
-    /// Rim light: brightness just inside the top edge near the top-left
-    /// corner, and just inside the bottom edge near the bottom-right one.
     rim_tl: u32,
     rim_br: u32,
-    /// Largest and mean per-channel difference from SoftRaster's pixels of
-    /// the same draw list (zero when the output is SoftRaster itself).
     max_diff: u32,
     mean_diff: f32,
 
@@ -143,10 +111,6 @@ fn luma(p: u32) u32 {
     return (((p >> 16) & 0xFF) * 2 + ((p >> 8) & 0xFF) * 7 + (p & 0xFF)) / 10;
 }
 
-/// Liquid Glass on `out` (soft or gpu): black and white 4 px stripes over the
-/// whole output, a rounded glass pane (default look) over the middle half
-/// with a translucent card and the rim over it; read back into `pixels` and
-/// compared with SoftRaster drawing the same list into `oracle`.
 pub fn runGlass(out: *native_comp.OutputRenderer, pixels: []u32, oracle: []u32) !GlassResult {
     const dl = @import("draw_list.zig");
     const W = out.width;
@@ -204,8 +168,6 @@ pub fn runGlass(out: *native_comp.OutputRenderer, pixels: []u32, oracle: []u32) 
     };
 }
 
-/// Run the scene on `comp` (initHeadless'd with a render mode) and read the
-/// output back into `pixels` (at least output_w * output_h).
 pub fn run(comp: *native_comp.NativeCompositor, pixels: []u32) !Result {
     const W: u32 = comp.out.width;
     const H: u32 = comp.out.height;
@@ -218,7 +180,7 @@ pub fn run(comp: *native_comp.NativeCompositor, pixels: []u32) !Result {
 
     var w: wl_server.WlWriter = .{};
     w.putU32(2);
-    send(sv[1], w.finish(1, 1)); // wl_display.get_registry(2)
+    send(sv[1], w.finish(1, 1));
     _ = comp.stepOnce(0);
     _ = drain(sv[1], 0);
     bind(sv[1], wl_server.GlobalId.compositor, "wl_compositor", 6, 3);
@@ -227,19 +189,18 @@ pub fn run(comp: *native_comp.NativeCompositor, pixels: []u32) !Result {
 
     w = .{};
     w.putU32(20);
-    send(sv[1], w.finish(3, 0)); // wl_compositor.create_surface(20)
+    send(sv[1], w.finish(3, 0));
     w = .{};
     w.putU32(21);
     w.putU32(20);
-    send(sv[1], w.finish(6, 2)); // xdg_wm_base.get_xdg_surface(21, 20)
+    send(sv[1], w.finish(6, 2));
     w = .{};
     w.putU32(22);
-    send(sv[1], w.finish(21, 1)); // xdg_surface.get_toplevel(22)
+    send(sv[1], w.finish(21, 1));
     w = .{};
     w.putString("smoke");
-    send(sv[1], w.finish(22, 2)); // set_title
+    send(sv[1], w.finish(22, 2));
 
-    // A solid ARGB8888 buffer in a memfd pool.
     const size = BUF_W * BUF_H * 4;
     const shm_fd = try sgtg2.createSealedMemfd("segel-smoke-shm", size);
     defer _ = linux.close(shm_fd);
@@ -248,27 +209,25 @@ pub fn run(comp: *native_comp.NativeCompositor, pixels: []u32) !Result {
     w = .{};
     w.putU32(25);
     w.putI32(size);
-    if (!session.sendWithOptionalFd(sv[1], w.finish(5, 0), shm_fd)) return error.SendFdFailed; // wl_shm.create_pool(25, fd, size)
+    if (!session.sendWithOptionalFd(sv[1], w.finish(5, 0), shm_fd)) return error.SendFdFailed;
     w = .{};
     w.putU32(26);
     w.putI32(0);
     w.putI32(BUF_W);
     w.putI32(BUF_H);
     w.putI32(BUF_W * 4);
-    w.putU32(0); // ARGB8888
-    send(sv[1], w.finish(25, 0)); // create_buffer(26, ...)
+    w.putU32(0);
+    send(sv[1], w.finish(25, 0));
     w = .{};
     w.putU32(26);
     w.putI32(0);
     w.putI32(0);
-    send(sv[1], w.finish(20, 1)); // attach(26, 0, 0)
+    send(sv[1], w.finish(20, 1));
     w = .{};
-    send(sv[1], w.finish(20, 6)); // commit
-    // Commits are dispatched and the frame composed by the compositor's own loop.
+    send(sv[1], w.finish(20, 6));
     _ = comp.stepOnce(0);
     const releases = drain(sv[1], 26);
 
-    // An SGTG v2 frame, written with the client-side SlabWriter.
     const slab = try std.heap.page_allocator.create(sgtg2.Sgtg2Slab);
     defer std.heap.page_allocator.destroy(slab);
     var sw = sgtg2.SlabWriter.init(slab, 7);
@@ -286,7 +245,6 @@ pub fn run(comp: *native_comp.NativeCompositor, pixels: []u32) !Result {
     _ = sw.commitFrame();
     const res = sgtg2.beginRead(slab) orelse return error.SlabUnreadable;
 
-    // Compose the compositor's windows, then the SGTG v2 frame over the right half.
     comp.out.compose(&comp.wl, &comp.sgtg2, comp.placed[0..comp.placed_count], comp.wl.output_scale);
     const half: f32 = @floatFromInt(W / 2);
     const win: @import("draw_list.zig").Rect = .{ .x = half, .y = 0, .w = half, .h = @floatFromInt(H) };

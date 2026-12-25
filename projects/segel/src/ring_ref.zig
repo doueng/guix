@@ -1,12 +1,3 @@
-//! The hand-written Zig that ring.malm replaced (T511), kept as the oracle
-//! of tests.zig's differential test. Not used by segel itself. Its one
-//! change: the allocator is a parameter of push and deinit (it was
-//! std.heap.c_allocator), as the Malm ring's is, so the test can make both
-//! run out of memory at the same allocation.
-//!
-//! A FIFO ring that grows on the heap, doubling from `initial` up to `max`
-//! items. A push past `max` is refused and counted in `dropped`, never lost
-//! unseen.
 const std = @import("std");
 
 pub fn Ring(comptime T: type, comptime initial: usize, comptime max: usize) type {
@@ -17,10 +8,8 @@ pub fn Ring(comptime T: type, comptime initial: usize, comptime max: usize) type
         items: []T = &.{},
         head: usize = 0,
         count: usize = 0,
-        /// Pushes refused because the ring was at `max` or out of memory.
         dropped: u64 = 0,
 
-        /// Append `item`; false (and `dropped` counts it) when full.
         pub fn push(self: *Self, item: T, alloc: std.mem.Allocator) bool {
             if (self.count == self.items.len) {
                 self.grow(alloc) catch {

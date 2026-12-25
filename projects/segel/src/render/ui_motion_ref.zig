@@ -1,7 +1,3 @@
-//! The hand-written Zig that render/ui_motion.malm replaced (T503): the
-//! pill's Rect, the spring and the easing, kept as the oracle of tests.zig's
-//! differential test. Not imported by segel.
-
 pub const Rect = struct {
     x: f32 = 0,
     y: f32 = 0,
@@ -45,7 +41,6 @@ pub fn spring(t: f32) f32 {
 
 pub const Kind = enum { move, enter, exit };
 
-/// UiMotion.apply's k: a closed pill eases out, the others spring.
 pub fn ease(kind: Kind, t: f32) f32 {
     return if (kind == .exit) 1 - (1 - t) * (1 - t) * (1 - t) else spring(t);
 }

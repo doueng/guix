@@ -1,8 +1,4 @@
 # shellcheck shell=bash
-# The headless end-to-end gates, each a function run from projects/segel with segel and
-# its test clients in build/. ./check.sh runs them all after building (gate 2); Bazel
-# runs one per target (test/gate.sh; list a new gate in SEGEL_E2E_GATES in BUILD.bazel
-# too). The caller defines run_in_env and sets OUT and malm_cmd.
 gate3_clj_tests() {
   echo "== 3. Clojure unit, layout, FTS5 & compat tests"
   run_in_env ./build/segel --eval '(load-file "test/clj_tests.clj")'

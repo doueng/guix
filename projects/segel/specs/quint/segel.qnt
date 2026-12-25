@@ -1,24 +1,20 @@
-// Formal state-machine specification for segel (Wayland compositor + key router).
-// Checked with `quint run` and `quint verify` inside check.sh.
 module segel {
   pure val WS_IDS = Set(1, 2, 3, 4)
   pure val WIN_IDS = Set(1, 2, 3, 4)
-  pure val HOLD_KEYS = Set(1, 2) // 1 = SUPER+SHIFT+M, 2 = SUPER+M
+  pure val HOLD_KEYS = Set(1, 2)
 
   var activeWs: int
-  var focused: int                    // 0 = none
-  var winWs: int -> int               // win_id -> ws (only for mapped windows)
-  var fullscreenWs: int -> int        // ws -> win_id (0 = none)
+  var focused: int
+  var winWs: int -> int
+  var fullscreenWs: int -> int
 
-  // Declarative Kaj tab group on workspace 1
   var kajTabs: Set[int]
-  var kajActiveTab: int               // 0 = none
+  var kajActiveTab: int
 
-  // Key router state (mirrors src/input/router.malm)
-  var activeHold: int                 // 0 = none, else hold binding id
+  var activeHold: int
   var holdStarts: int
   var holdEnds: int
-  var activeLeader: int               // 0 = none, 1 = root, 2 = sub-prefix
+  var activeLeader: int
   var overlayOpen: bool
 
   action init = all {
@@ -182,7 +178,6 @@ module segel {
     overlayOpen' = overlayOpen,
   }
 
-  // Pressing a bare modifier key (Shift/Alt) inside leader mode NEVER cancels leader!
   action leaderModifierPress = all {
     activeLeader > 0,
     activeLeader' = activeLeader,
@@ -198,7 +193,6 @@ module segel {
     overlayOpen' = overlayOpen,
   }
 
-  // A fired leaf ends the leader, or stays in its repeat mode (a sub-prefix).
   action leaderAdvanceOrFire(repeats: bool): bool = all {
     activeLeader > 0,
     activeLeader' = if (activeLeader == 1 or repeats) 2 else 0,
@@ -248,8 +242,6 @@ module segel {
     leaderAdvanceOrFire(repeats),
     toggleOverlay,
   }
-
-  // ---------------------- Safety Invariants ----------------------
 
   val focusValid: bool =
     if (focused == 0)

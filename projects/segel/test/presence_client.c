@@ -1,51 +1,3 @@
-/* A Wayland client for segel's protocol tests (T399: outputs, idle, pointer
- * constraints, shortcut inhibitors, bell, output power): one toplevel
- * (title from argv[1]) with a 50x50 subsurface at 10,10. It logs which
- * outputs each surface is on and the idle events it gets. It can hold an
- * idle inhibitor and send virtual pointer motion (activity).
- *
- * Usage: presence_client TITLE
- *
- * Commands on stdin, one per line:
- *   inhibit | uninhibit      create or destroy a zwp_idle_inhibitor_v1 on the toplevel
- *   notify K MS OBEY         ext_idle_notification_v1 K (0..7) with timeout MS;
- *                            OBEY 1 get_idle_notification (inhibitors hold it
- *                            off), 0 get_input_idle_notification (they don't)
- *   move                     one virtual pointer motion (zwlr_virtual_pointer_v1)
- *   sync N                   a roundtrip, then print synced N
- *   move DX DY               virtual pointer motion by DX, DY (default 1 0)
- *   lock | confine X Y W H   a persistent zwp_pointer_constraints_v1 lock, or
- *                            confinement to that rect of the toplevel
- *   unconstrain              destroy it
- *   kbinhibit | unkbinhibit  a zwp_keyboard_shortcuts_inhibitor_v1 on the toplevel
- *   bell                     xdg_system_bell_v1.ring for the toplevel
- *   power NAME 0|1           zwlr_output_power_v1.set_mode off or on for output NAME
- *   ftlactivate TITLE | ftlclose TITLE   ask segel to focus or close the
- *                            toplevel called TITLE (wlr-foreign-toplevel-management)
- *   token | token bare       an xdg-activation token with the last input serial,
- *                            or without a serial
- *   activate TOKEN           xdg_activation_v1.activate the toplevel with TOKEN
- *   quit
- * Writes, one per line:
- *   output ID NAME           wl_output global ID is called NAME
- *   gone ID                  wl_output global ID went away
- *   enter main|sub NAME      wl_surface.enter for that surface
- *   leave main|sub NAME
- *   idled K | resumed K
- *   ready                    the toplevel drew its first configured size
- *   penter SX SY | pleave | pmotion SX SY   wl_pointer on the toplevel (integers)
- *   rel DX DY                relative-pointer-v1 motion (integers, rounded)
- *   locked | unlocked | confined | unconfined
- *   kbactive | kbinactive    the shortcuts inhibitor's state
- *   key CODE 1|0             a wl_keyboard key on the toplevel
- *   power NAME MODE | powerfailed NAME   the output's power mode, or failed
- *   ftl TITLE ACTIVATED OUTPUTS   a wlr foreign toplevel's state at each done
- *   ftlclosed TITLE
- *   ext TITLE APPID | extclosed TITLE    ext-foreign-toplevel-list handles
- *   token TOKEN              the token's done
- *   synced N
- *   error MESSAGE
- */
 #define _GNU_SOURCE
 #include <poll.h>
 #include <stdarg.h>
@@ -160,7 +112,6 @@ static const char *output_name(struct wl_output *wl) {
     return "?";
 }
 
-/* wl_output: only the name matters (v4). */
 static void o_geometry(void *d, struct wl_output *o, int32_t x, int32_t y, int32_t pw, int32_t ph, int32_t sp, const char *mk, const char *md, int32_t t) {
     (void)d; (void)o; (void)x; (void)y; (void)pw; (void)ph; (void)sp; (void)mk; (void)md; (void)t;
 }

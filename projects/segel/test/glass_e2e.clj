@@ -1,27 +1,3 @@
-;; Liquid Glass and damage-limited redraws (T403), headless at 2560x1600 @ 1.6
-;; with real foot windows (skipped without foot) and test/popup_client.c.
-;;
-;; 1. The damage property: from a seed, random actions (type into a window,
-;;    move the pointer, the palette, notifications, the OSD, float toggles,
-;;    workspace switches, a right-click menu on a glass window, a floating
-;;    glass window typed into, glass turned off and on) while every composed
-;;    frame is compared with a full redraw that rebuilds every glass blur
-;;    (set-damage-check!). No frame may differ by a single pixel. A failure
-;;    prints the seed and the actions so far; SEGEL_DAMAGE_DUMP=dir keeps the
-;;    two pictures. GLASS_SEEDS (default 3) runs, GLASS_STEPS (60) actions each.
-;; 2. The rules: a catch-all {:glass true}, the Chrome opt-out after it and a
-;;    per-class map; a fullscreen window never gets glass.
-;; 3. The caches and the budget: the wallpaper blur is built once; typing in
-;;    the floating glass window reuses its live blur; typing into four glass
-;;    windows and the floating one at a 60 Hz pace stays within 2 ms of GPU
-;;    at the median, and glass adds at most 1 ms to a typing frame or a full
-;;    redraw (GL_EXT_disjoint_timer_query); idle, segel draws no frame at all.
-;;    A Chrome tab rail of more glass buttons than segel keeps live blurs
-;;    builds none for them.
-;; 4. The rim is a light catch: it peaks at the top-left corner and fades
-;;    along the top and left edges, not a white outline.
-;;
-;;   SEGEL_BIN=build/segel ./build/segel --headless-eval '(load-file "test/glass_e2e.clj")'
 (load-file "test/patience.clj")
 (load-file "test/scratch.clj")
 
@@ -50,8 +26,6 @@
   (System/exit 1))
 
 (defn assert! [ok & msg] (when-not ok (apply fail! msg)))
-;; Timing budgets fail on a machine loaded by other work (T436), so they gate
-;; only under SEGEL_PERF=1 (./check.sh perf); otherwise a miss is printed.
 (defn budget! [ok & msg]
   (if (= "1" (System/getenv "SEGEL_PERF"))
     (apply assert! ok msg)
@@ -61,8 +35,6 @@
   (println "SKIPPED: foot or wtype not on PATH")
   (System/exit 0))
 
-;; A hermetic wallpaper with detail at every scale, so a blur that is wrong
-;; anywhere shows.
 (def wallpaper
   (let [ppm (str out-dir "/wp.ppm") jpg (str out-dir "/wp.jpg") w 1280 h 800
         px (byte-array (* w h 3))]
@@ -87,7 +59,6 @@
     (swap! procs conj
            (p/process ["foot" "--config=/dev/null" "--override=csd.preferred=none" "--override=resize-by-cells=no"
                        "--override=colors-dark.alpha=0.55"
-                       ;; A blinking cursor is real damage; idle must be still.
                        "--override=cursor.blink=no"
                        "--override=colors-dark.background=1e1e2e" "--override=colors-dark.foreground=cdd6f4"
                        "--font=monospace:size=11"
@@ -129,12 +100,9 @@
       (when (and (< i 500) (p/alive? pr)) (recur (inc i))))
     (pump! 60)))
 
-;; ---------------------------------------------------------------------------
-;; 2. The rules, as in ~/.config/segel/init.clj.
 (core/set-visuals! {:blur true :radius 11.0 :glass true :glass-layers true})
 (assert! (core/load-wallpaper! wallpaper) "load-wallpaper! failed")
 (vm/set-rule! {:name "glass-all" :glass true})
-;; Chrome opts out by class, as in init.clj.
 (vm/set-rule! {:name "chrome-opaque" :class "^google-chrome" :glass false :chromeless true :chrome-rail-width 40})
 
 (defn rail!
@@ -158,8 +126,6 @@
 (def menu-win (popup-client!))
 (println "windows" {:a a :b b :chrome chrome :pop pop :menu menu-win})
 
-;; ---------------------------------------------------------------------------
-;; 3. Caches and budget, before the damage check doubles every frame.
 (vm/focus! a)
 (pump! 400)
 (let [p0 (vm/perf)]
@@ -170,10 +136,6 @@
     (shot! "tiled-typed")
     (println "TILED TYPING" {:frames frames :repaint-px-per-frame px-per :glass-bg (d :glass-bg)})
     (assert! (zero? (d :glass-bg)) "typing rebuilt the wallpaper blur")
-    ;; foot damages only the cells it drew, but segel's native adapter damages
-    ;; a committing window's whole slot, and a frame repaints one box around
-    ;; what its buffer missed (2-3 frames), so a typing frame repaints about
-    ;; that window, not the screen.
     (assert! (< px-per (* 0.8 2560 1600)) "a typing frame repainted " px-per " px, near the whole screen")))
 (assert! (<= 1 (:glass-bg (vm/perf)) 3) "wallpaper blur built " (:glass-bg (vm/perf)) " times")
 
@@ -189,7 +151,6 @@
     (println "RAIL TYPING" {:buttons (count (filter :blur buttons)) :frames (d :frames) :blurs (d :blur-run)})
     (assert! (pos? (d :frames)) "typing beside the rail drew nothing")
     (assert! (zero? (d :blur-run)) "typing beside the rail blurred " (d :blur-run) " times for the buttons in " (d :frames) " frames")))
-;; The budgets below compare glass on and off without a rail.
 (rail! 0 0)
 (pump! 300)
 
@@ -202,13 +163,9 @@
   (let [p1 (vm/perf) d (fn [k] (- (k p1) (k p0)))]
     (println "POPUP TYPING" {:frames (d :frames) :live-builds (d :glass-live) :reused (d :glass-reused)
                               :full (d :full-damage) :partial (d :partial-damage) :px (d :repaint-px)})
-    ;; Its own frames never rebuild it; only the windows under it redrawing do.
     (assert! (>= (d :glass-reused) (* 3 (d :glass-live))) "typing in the floating glass window rebuilt its blur "
              (d :glass-live) " times and reused it " (d :glass-reused))))
 
-;; Idle: segel draws no frame without a cause. foot commits nothing while
-;; idle, but a client may still redraw on its own and segel must draw that, so
-;; the gate is that frames never outnumber the clients' damaging commits.
 (pump! 3000)
 (let [p0 (vm/perf)]
   (pump! 3000)
@@ -216,7 +173,6 @@
     (println "IDLE" {:frames frames :client-commits commits})
     (assert! (<= frames commits) "idle segel drew " frames " frames for " commits " client commits")))
 
-;; Four tiled glass windows and the floating one, typed into at 60 Hz.
 (def c (term! "term c" "foot"))
 (def d (term! "term d" "foot"))
 (defn typing-gpu
@@ -241,15 +197,6 @@
   (pump! 100)
   (select-keys (vm/perf) [:gpu-p50-us :gpu-p99-us]))
 
-;; The budget. A full redraw of these five windows costs this M1 about 1.8 ms
-;; of GPU with glass off, so glass is held to what it adds: at most 1 ms at
-;; the median, on typing frames and on full redraws, and a typing frame stays
-;; within 2 ms at the median. The p99s are printed, not gated: they move with
-;; whatever else the GPU runs (the live session shares it).
-;; Gated: typing into the four tiled glass windows (the popup is a passing
-;; thing, and typing into it reuses its blur). Printed: typing while the
-;; popup floats over the windows typed into, which rebuilds its blur on
-;; every frame (each commit damages its window's whole slot).
 (vm/focus! pop)
 (vm/move-to-workspace! 3)
 (pump! 500)
@@ -278,11 +225,6 @@
     (println "SKIPPED budget: no GL_EXT_disjoint_timer_query on this renderer")))
 (core/set-visuals! {:glass true})
 
-;; ---------------------------------------------------------------------------
-;; 4. The rim is a light catch, not a white outline: what :glass-highlight 1
-;; adds over 0 peaks at the corner the light comes from (top left) and has
-;; faded to at most a third of that peak at the far end of the top and left
-;; edges. The old rim added near white along every lit edge.
 (defn ppm-lum
   "Luminance at (x, y) of the screenshot NAME.ppm, as a function."
   [name]
@@ -317,8 +259,6 @@
   (assert! (> (:left-near rim) (:left-far rim)) "the rim does not fade down the left edge: " rim)
   (assert! (<= (max (:top-far rim) (:left-far rim)) (/ (:corner rim) 3.0)) "the rim is an outline, not a light catch: " rim))
 
-;; ---------------------------------------------------------------------------
-;; 1. The damage property.
 (defn lcg [seed] (atom (long seed)))
 (defn rnd! [st n] (int (mod (quot (swap! st #(unchecked-add (unchecked-multiply % 6364136223846793005) 1442695040888963407)) 65536) n)))
 

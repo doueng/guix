@@ -1,7 +1,3 @@
-;; Direct non-blocking client for roder (/run/roder.sock) (Wave 4).
-;; Migrated from src/hal/roder.zig (64 LOC): deduplicates consecutive focus
-;; classes in pure Malm and uses defer + zig-import "sys" for non-blocking
-;; AF_UNIX socket writes.
 (zig-import "sys" :as sys)
 
 (defarray PathBuf 128 u8)
@@ -64,9 +60,6 @@
               (set! (. self :pushes-err) (+ (. self :pushes-err) 1u64)))
             false))))))
 
-;; Release (grab=false) or restore (grab=true) roder's EVIOCGRAB on physical
-;; keyboards. Used while SAO is active so BUS_VIRTUAL uinput stays dropped
-;; while raw physical Esc reaches segel directly.
 (defn ^void roder-set-grab [^(&mut RoderClient) self ^bool grab]
   (if (= (. self :sock-path-len) 0usize)
     false

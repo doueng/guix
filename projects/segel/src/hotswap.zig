@@ -1,11 +1,3 @@
-//! Frame-boundary live native hot-swap host runtime (Stage 1).
-//!
-//! Static .bss `hot_slots` keeps fixed addresses inside non-PIE `segel` so
-//! `snabb`'s `--dump-image` heap never captures pointers into `dlopen`'d .so
-//! modules. Every swapped call executes inside pure-Zig `HotGuard`
-//! (`saveCtx`/`restoreCtx` + `SIGSEGV`/`SIGBUS`/`SIGILL`/`SIGTRAP` +
-//! `malmHostTrapUnwind`), rolling back `active_vtable = prev_vtable` within a
-//! single frame on fault. Zero `.c` source files.
 const std = @import("std");
 const builtin = @import("builtin");
 const linux = std.os.linux;
@@ -34,10 +26,6 @@ pub const SwapError = error{
     VTableSizeMismatch,
     NullVTable,
 };
-
-// =========================================================================
-// Pure-Zig dlopen / dlsym / dlclose (libc when linked, stubs otherwise)
-// =========================================================================
 
 const RTLD_LOCAL: c_int = 0;
 const RTLD_NOW: c_int = 2;
@@ -70,10 +58,6 @@ fn dlClose(handle: *anyopaque) c_int {
     return dl_c.dlclose(handle);
 }
 
-// =========================================================================
-// Pure-Zig `/proc/self/maps` scanner via Linux syscalls (zero libc FILE*)
-// =========================================================================
-
 pub fn soIsMapped(path: []const u8) i32 {
     if (path.len == 0) return 0;
     const fd_rc = linux.open("/proc/self/maps", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
@@ -105,10 +89,6 @@ pub fn soIsMapped(path: []const u8) i32 {
     }
     return 0;
 }
-
-// =========================================================================
-// Pure-Zig signal-safe saveCtx / restoreCtx (aarch64 + x86_64) & HotGuard
-// =========================================================================
 
 const JmpBuf = extern struct {
     regs: [22]u64 = @splat(0),
@@ -283,7 +263,6 @@ noinline fn hotGuardCall(
     @as(*volatile usize, &tls_err_cap).* = err_cap;
     if (err_cap > 0) err_buf[0] = 0;
 
-    // Volatile indirection prevents LLVM from assuming saveCtx returns once.
     const save_fn = @as(*volatile SaveCtxFn, &save_ctx_ptr).*;
     const code = save_fn(&tls_jmp);
     if (code == 0) {
@@ -334,7 +313,6 @@ pub const HotSlot = struct {
     }
 };
 
-/// Static .bss slot table — fixed address in non-PIE segel (`--dump-image` safe).
 pub var hot_slots: [max_hot_mods]HotSlot = @splat(.{});
 
 var initialized_defaults: bool = false;
@@ -349,7 +327,6 @@ pub fn initDefaults() void {
         @sizeOf(UiMotionVTable),
         @ptrCast(&ui_motion_malm.UiMotionVTable_default),
     );
-    // UiMotion.apply eases through this hook on every frame a pill moves.
     ui_motion_ease.ease = &uiMotionEaseHook;
     initialized_defaults = true;
 }
@@ -390,8 +367,6 @@ fn copyPath(dst: *[256]u8, src: []const u8) void {
     @memcpy(dst[0..n], src[0..n]);
 }
 
-/// Frame-boundary fence: closes epoch - 2 handle via strict `dlclose` and
-/// checks `/proc/self/maps` to track whether glibc unmapped the old .so.
 pub fn frameFence() void {
     for (&hot_slots) |*slot| {
         if (slot.retiring_handle) |h| {
@@ -406,9 +381,6 @@ pub fn frameFence() void {
     }
 }
 
-/// Atomically installs a pre-flighted .so into `slot_id` at a frame boundary.
-/// Rejects invalid magic, ABI version, vtable size, or schema_hash mismatch
-/// before touching `active_vtable`.
 pub fn loadSlot(slot_id: usize, so_path: []const u8) SwapError!u64 {
     initDefaults();
     if (slot_id >= max_hot_mods or !hot_slots[slot_id].initialized) return error.InvalidSlot;
@@ -417,7 +389,6 @@ pub fn loadSlot(slot_id: usize, so_path: []const u8) SwapError!u64 {
     // Fallback dev-session cap when glibc refuses to unmap older epochs.
     if (slot.unmap_failures >= max_swaps_cap) return error.SwapCapReached;
 
-    // Retire epoch - 2 before opening a new epoch.
     frameFence();
 
     var path_z: [256]u8 = @splat(0);
@@ -436,13 +407,11 @@ pub fn loadSlot(slot_id: usize, so_path: []const u8) SwapError!u64 {
     if (hdr.schema_hash != slot.expected_schema_hash) return error.SchemaHashMismatch;
     if (hdr.vtable_size != slot.vtable_size) return error.VTableSizeMismatch;
 
-    // Register host panic unwind hook so Malm safety panics roll back instead of abort().
     if (dlSym(handle, "malm_hotswap_set_trap_v1")) |set_raw| {
         const set_fn: SetTrapFn = @ptrCast(@alignCast(set_raw));
         set_fn(&malmHostTrapUnwind);
     }
 
-    // Shift 2-slot epoch ring: prev -> retiring (closed on next frameFence).
     slot.retiring_handle = slot.prev_handle;
     slot.retiring_path = slot.prev_path;
     slot.prev_handle = slot.active_handle;
@@ -458,8 +427,6 @@ pub fn loadSlot(slot_id: usize, so_path: []const u8) SwapError!u64 {
     return hdr.build_seq;
 }
 
-/// Rolls `slot_id` back to `prev_vtable` (or `static_vtable` if prev == active),
-/// records fault details, and optionally flags `needs_reapply` for large Scene recovery.
 pub fn rollbackSlot(slot_id: usize, fault_msg: []const u8, mark_reapply: bool) void {
     const slot = &hot_slots[slot_id];
     slot.quarantined_seq = slot.active_seq;
@@ -500,9 +467,6 @@ fn uiMotionEaseHook(kind: u8, t: f32) f32 {
     return uiMotionEase(@enumFromInt(kind), t);
 }
 
-/// UiMotion's ease, through the ui-motion slot. The static ease runs
-/// unguarded; a swapped-in .so runs under the trap guard, and a panic or
-/// signal rolls back to `prev_vtable` and reruns it in the same frame.
 pub fn uiMotionEase(kind: ui_motion_malm.Kind, t: f32) f32 {
     initDefaults();
     if (hot_slots[slot_ui_motion].active_vtable == hot_slots[slot_ui_motion].static_vtable)
@@ -521,13 +485,10 @@ pub fn uiMotionEase(kind: ui_motion_malm.Kind, t: f32) f32 {
         }
     }.f, false);
     if (ok) return ctx.out;
-    // Same-frame recovery: run rolled-back vtable immediately.
     const fb: *const UiMotionVTable = @ptrCast(@alignCast(hot_slots[slot_ui_motion].active_vtable.?));
     return fb.ease(kind, t);
 }
 
-/// Guarded dispatch for small-POD state mutation (<= 32 KiB) with full
-/// transactional shadow-copy rollback on trap/signal.
 pub fn runWithPodRollback(
     comptime State: type,
     slot_id: usize,
@@ -551,13 +512,10 @@ pub fn runWithPodRollback(
     }.f, false);
     if (!ok) {
         state.* = shadow;
-        // Re-execute on rolled-back vtable so the frame completes cleanly.
         op(hot_slots[slot_id].active_vtable.?, state);
     }
     return ok;
 }
-
-// ---- Unit tests: HotGuard panic + SIGSEGV rollback, shadow restore, schema reject ----
 
 test "hotswap HotGuard catches panic unwind and SIGSEGV with same-frame POD rollback" {
     const SmallPod = extern struct { val: i32 };
@@ -571,14 +529,14 @@ test "hotswap HotGuard catches panic unwind and SIGSEGV with same-frame POD roll
     }.f;
     const panic_step = struct {
         fn f(s: *SmallPod) callconv(.c) void {
-            s.val = 9999; // corrupt state before panicking
+            s.val = 9999;
             const m = "planted malm trap";
             malmHostTrapUnwind(m.ptr, m.len);
         }
     }.f;
     const segv_step = struct {
         fn f(s: *SmallPod) callconv(.c) void {
-            s.val = -9999; // corrupt state before SIGSEGV
+            s.val = -9999;
             const bad: *volatile u8 = @ptrFromInt(0x10);
             bad.* = 1;
         }
@@ -591,7 +549,6 @@ test "hotswap HotGuard catches panic unwind and SIGSEGV with same-frame POD roll
     const test_slot: usize = 7;
     registerSlot(test_slot, "test-pod", 0x1122334455667788, 1, @sizeOf(TestVT), @ptrCast(&good_vt));
 
-    // 1. Panic unwind rolls back vtable + restores POD snapshot + re-runs good_vt
     hot_slots[test_slot].prev_vtable = @ptrCast(&good_vt);
     hot_slots[test_slot].active_vtable = @ptrCast(&panic_vt);
     hot_slots[test_slot].active_seq = 42;
@@ -604,12 +561,11 @@ test "hotswap HotGuard catches panic unwind and SIGSEGV with same-frame POD roll
         }
     }.run);
     try std.testing.expect(!ok1);
-    try std.testing.expectEqual(@as(i32, 15), st.val); // 5 restored + 10 from good_vt!
+    try std.testing.expectEqual(@as(i32, 15), st.val);
     try std.testing.expectEqual(@as(u32, 1), hot_slots[test_slot].rollback_count);
     try std.testing.expectEqual(@as(u64, 42), hot_slots[test_slot].quarantined_seq);
     try std.testing.expectEqualStrings("planted malm trap", hot_slots[test_slot].lastFaultSlice());
 
-    // 2. Hardware SIGSEGV rolls back vtable + restores POD snapshot + re-runs good_vt
     hot_slots[test_slot].prev_vtable = @ptrCast(&good_vt);
     hot_slots[test_slot].active_vtable = @ptrCast(&segv_vt);
     hot_slots[test_slot].active_seq = 43;
@@ -621,7 +577,7 @@ test "hotswap HotGuard catches panic unwind and SIGSEGV with same-frame POD roll
         }
     }.run);
     try std.testing.expect(!ok2);
-    try std.testing.expectEqual(@as(i32, 25), st.val); // 15 restored + 10 from good_vt!
+    try std.testing.expectEqual(@as(i32, 25), st.val);
     try std.testing.expectEqual(@as(u32, 2), hot_slots[test_slot].rollback_count);
     try std.testing.expectEqualStrings("SIGSEGV", hot_slots[test_slot].lastFaultSlice());
 }

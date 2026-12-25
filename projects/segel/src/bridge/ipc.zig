@@ -1,19 +1,3 @@
-//! Unix domain control socket ($XDG_RUNTIME_DIR/segel.sock) for `segel ctl`,
-//! live EDN/Clojure evaluation, and streaming event subscriptions.
-//!
-//! Wire framing: newline-delimited UTF-8 EDN/Clojure forms.
-//!   - Request:  `(segel/windows)\n`  or  `:subscribe\n`
-//!   - Response: `<printed EDN result>\n`
-//!   - Events, to subscribers: `{:event ...}\n`. A subscriber that reads too
-//!     slowly loses events, and once its queue has room again it gets
-//!     `{:event :overflow :dropped N}\n`: re-read the state, e.g. (segel.main/windows).
-//!
-//! Nothing is lost silently. Each client has an output queue that is written
-//! as the socket takes it, so a reply arrives whole however late its reader
-//! starts. A client stops being read while its replies are unread or while
-//! the compositor's event queue has no room (`handler` returns false), and
-//! the line waits in its buffer. A full client table evicts its longest-idle
-//! client, else leaves the connection in the listen backlog.
 const std = @import("std");
 const sys = @import("sys");
 const posix = std.posix;
@@ -22,8 +6,6 @@ const core = @import("ipc_core_malm");
 
 const alloc = if (@import("builtin").link_libc) std.heap.c_allocator else std.heap.page_allocator;
 
-/// Bytes queued for one client and not yet written. Grows on the heap; a
-/// message goes in whole or not at all.
 pub const OutBuf = struct {
     data: []u8 = &.{},
     head: usize = 0,
@@ -33,8 +15,6 @@ pub const OutBuf = struct {
         return core.outbuf_pending(self.head, self.tail);
     }
 
-    /// Queue `a` then `b` together, or return error.Full (over `cap`
-    /// bytes queued) or error.OutOfMemory and queue nothing.
     pub fn append2(self: *OutBuf, a: []const u8, b: []const u8, cap: usize) !void {
         const n = self.pending();
         if (!core.can_append(n, a.len, b.len, cap)) return error.Full;
@@ -59,8 +39,6 @@ pub const OutBuf = struct {
         return self.append2(a, "", cap);
     }
 
-    /// Write what the socket takes now. Returns the bytes written, or the
-    /// error of a dead peer.
     pub fn flush(self: *OutBuf, fd: posix.fd_t) !usize {
         var wrote: usize = 0;
         while (self.head < self.tail) {
@@ -74,7 +52,6 @@ pub const OutBuf = struct {
         }
         self.head = 0;
         self.tail = 0;
-        // Give a large reply's buffer back once it is written.
         if (core.should_free_outbuf(self.data.len)) self.deinit();
         return wrote;
     }
@@ -87,17 +64,12 @@ pub const OutBuf = struct {
 
 pub const Client = struct {
     fd: posix.fd_t = -1,
-    /// Bumped each time the slot takes a connection, so a reply meant for a
-    /// client that left never reaches the next one in its slot.
     gen: u32 = 0,
     subscriber: bool = false,
-    /// The peer shut down its write end: answer what it sent, then close.
     eof: bool = false,
-    /// Read no more; close once `out` is written.
     closing: bool = false,
     pending_replies: u32 = 0,
     last_active_ms: i64 = 0,
-    /// Subscriber events dropped since the last overflow notice.
     dropped_events: u64 = 0,
     buf: [65536]u8 = undefined,
     len: usize = 0,
@@ -110,7 +82,6 @@ pub const Client = struct {
     }
 };
 
-/// The id a request carries through the event queue to `reply`.
 pub fn ticket(idx: usize, gen: u32) u64 {
     return core.pack_ticket(idx, gen);
 }
@@ -124,10 +95,7 @@ pub const IpcServer = struct {
     path_buf: [256]u8 = @splat(0),
     path_len: usize = 0,
     clients: [limits.ipc_clients_max]Client = @splat(.{}),
-    /// Set by `drainClients` when work is left for the next step: a request
-    /// waiting for room, or a reply part-written to a reader that is keeping up.
     busy: bool = false,
-    /// Connections closed to make room (for `perf`).
     evicted: u64 = 0,
 
     pub fn start(self: *IpcServer, path: []const u8) !void {
@@ -136,7 +104,6 @@ pub const IpcServer = struct {
         self.path_buf[n] = 0;
         self.path_len = n;
 
-        // Remove stale socket file if present.
         sys.unlink(self.path_buf[0..n]) catch {};
 
         const fd = try sys.socket(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.NONBLOCK | posix.SOCK.CLOEXEC, 0);
@@ -181,7 +148,6 @@ pub const IpcServer = struct {
         cl.len = 0;
     }
 
-    /// Close a client once it has nothing left to say or hear.
     fn closeIfDone(self: *IpcServer, cl: *Client) void {
         if (cl.fd < 0) return;
         if (cl.closing and cl.out.pending() == 0) return self.closeClient(cl);
@@ -196,8 +162,6 @@ pub const IpcServer = struct {
         return null;
     }
 
-    /// Close the client that has been idle longest, if any has been idle
-    /// `ipc_evict_idle_ms`, and return its slot.
     fn evictIdle(self: *IpcServer, now_ms: i64) ?*Client {
         var victim: ?*Client = null;
         for (&self.clients) |*cl| {
@@ -222,9 +186,7 @@ pub const IpcServer = struct {
         var guard: usize = 0;
         while (guard < limits.ipc_listen_backlog) : (guard += 1) {
             const slot = self.freeSlot() orelse blk: {
-                // Full: make room only for a connection that is waiting.
                 if (!self.listenReadable()) return;
-                // Else it waits in the backlog until a client leaves.
                 break :blk self.evictIdle(now_ms) orelse return;
             };
             const cfd = sys.accept(self.listen_fd, null, null, posix.SOCK.NONBLOCK | posix.SOCK.CLOEXEC) catch return;
@@ -233,7 +195,6 @@ pub const IpcServer = struct {
         }
     }
 
-    /// Queue an event line for a subscriber, or count it as dropped.
     fn queueEvent(cl: *Client, line: []const u8) void {
         const cap = limits.ipc_subscriber_out_bytes_max;
         if (cl.dropped_events > 0) {
@@ -251,7 +212,6 @@ pub const IpcServer = struct {
         };
     }
 
-    /// Broadcast an EDN event line to every subscribed IPC client.
     pub fn broadcastEvent(self: *IpcServer, edn_line: []const u8) void {
         for (&self.clients) |*cl| {
             if (cl.fd < 0 or !cl.subscriber) continue;
@@ -262,7 +222,6 @@ pub const IpcServer = struct {
         }
     }
 
-    /// Hand one complete request to `handler`. False: no room; try again later.
     fn takeLine(
         self: *IpcServer,
         cl: *Client,
@@ -290,8 +249,6 @@ pub const IpcServer = struct {
         cl.len = rest;
     }
 
-    /// Write queued output, then read and hand on complete requests while
-    /// `handler` takes them (it returns false when the compositor has no room).
     pub fn drainClients(
         self: *IpcServer,
         ctx: anytype,
@@ -321,7 +278,6 @@ pub const IpcServer = struct {
                     consume(cl, nl + 1);
                 }
                 if (cl.eof) {
-                    // A last request without a newline (`segel ctl` half-closes).
                     const line = std.mem.trim(u8, cl.buf[0..cl.len], " \r\n\t");
                     if (!self.takeLine(cl, idx, line, ctx, handler)) {
                         self.busy = true;
@@ -330,7 +286,6 @@ pub const IpcServer = struct {
                     cl.len = 0;
                     break :serve;
                 }
-                // Backpressure: answer what it asked before reading more.
                 if (cl.out.pending() >= limits.ipc_read_pause_bytes) break :serve;
                 if (cl.len >= cl.buf.len) {
                     cl.out.append("{:error \"request longer than 64 KB\"}\n", limits.ipc_reply_out_bytes_max) catch {};
@@ -361,8 +316,6 @@ pub const IpcServer = struct {
         }
     }
 
-    /// Queue a reply for the request `tk` (from `ticket`). A client that has
-    /// left, or whose slot now holds another client, gets nothing.
     pub fn reply(self: *IpcServer, tk: u64, payload: []const u8) void {
         if (!core.ticket_slot_valid(tk)) return;
         const parts = core.unpack_ticket(tk);
@@ -378,8 +331,6 @@ pub const IpcServer = struct {
                 return self.closeClient(cl);
             };
         } else {
-            // Over the cap with unread replies: the reader is gone in all but
-            // name, so close rather than send part of a reply.
             cl.out.append2(payload, nl, cap) catch {
                 return self.closeClient(cl);
             };
@@ -392,7 +343,6 @@ pub const IpcServer = struct {
     }
 };
 
-/// Synchronous `segel ctl` client: sends `expr` to `sock_path` and writes reply to stdout.
 pub fn runCtlClient(sock_path: []const u8, expr: []const u8) !void {
     const fd = try sys.socket(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.CLOEXEC, 0);
     defer sys.close(fd);
@@ -414,7 +364,6 @@ pub fn runCtlClient(sock_path: []const u8, expr: []const u8) !void {
     }
 }
 
-/// One request to the running segel at sock_path, its reply in out.
 pub fn ctlRequest(sock_path: []const u8, expr: []const u8, out: []u8) ![]const u8 {
     const fd = try sys.socket(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.CLOEXEC, 0);
     defer sys.close(fd);
@@ -434,7 +383,6 @@ pub fn ctlRequest(sock_path: []const u8, expr: []const u8, out: []u8) ![]const u
     return std.mem.trimEnd(u8, out[0..n], "\n");
 }
 
-/// Blocking write of all of `data`.
 fn writeAll(fd: posix.fd_t, data: []const u8) !void {
     var off: usize = 0;
     while (off < data.len) off += try sys.write(fd, data[off..]);

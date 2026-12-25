@@ -1,6 +1,3 @@
-;; Where a test leaves its screenshots and logs. Two checks run at once here
-;; (other checkouts, other agents), and with a fixed /tmp path one reads or
-;; deletes the other's files. check.sh's gate 0 keeps such paths out.
 (ns segel.scratch
   (:require [babashka.fs :as fs]))
 

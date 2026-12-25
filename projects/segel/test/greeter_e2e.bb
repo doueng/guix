@@ -1,14 +1,4 @@
 #!/usr/bin/env snabb
-;; The greeter end to end: `segel --greeter CONFIG --headless`, talking to
-;; test/fake_greetd.bb over a real greetd socket, typed into through a real
-;; Wayland virtual keyboard (wtype, its own keymap, so xkb's text path is the
-;; one tested) and looked at with grim. Each scenario starts a fresh greeter
-;; and greetd; what greetd was sent is read back from its log.
-;;
-;;   bb test/greeter_e2e.bb [build/segel]
-;;
-;; Prints startup and keypress-to-echo timings; exits non-zero on a failure.
-;; Skipped (exit 77) without wtype or grim.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]
@@ -30,8 +20,6 @@
   (when-not ok? (swap! failures conj what))
   ok?)
 
-;; Timing budgets fail on a machine loaded by other work (T436), so they gate
-;; only under SEGEL_PERF=1 (./check.sh perf); otherwise a miss is printed.
 (defn budget! [ok? what]
   (if (= "1" (System/getenv "SEGEL_PERF"))
     (check! ok? what)
@@ -44,8 +32,6 @@
   (let [end (segel.patience/deadline)]
     (loop []
       (or (f) (when (< (now) end) (Thread/sleep 20) (recur))))))
-
-;; ------------------------------------------------------------------ setup
 
 (defn make-dir [{:keys [last tokens]}]
   (let [d (str (fs/create-temp-dir {:prefix "segel-greeter-e2e-"}))]
@@ -85,8 +71,6 @@
     (->> (str/split-lines (slurp (str d "/greetd.log"))) (map edn/read-string) (filter :violation) vec)
     []))
 
-;; The greeter's socket in its private runtime dir: a headless segel takes
-;; the first free name from wayland-33 up (native/wayland_socket.zig).
 (defn display [d]
   (some->> (fs/glob (str d "/run") "wayland-*")
            (map fs/file-name)
@@ -115,12 +99,9 @@
                   :out :string :err :string :continue true}
          args))
 
-;; 1 ms between keys, a thousand a second (wtype refuses -d 0).
 (defn type! [d s] (wl d "wtype" "-d" "1" "--" s))
 (defn key! [d k] (wl d "wtype" "-k" k))
 
-;; The panel in logical px: segel.greeter/card-box, centred on the 1600x1000
-;; output with its bottom at 670, tall enough for a message and a chip.
 (def card "600,230 400x440")
 
 (defn region-bytes [d geom]
@@ -136,7 +117,6 @@
   (let [f (str d "/count.ppm")]
     (wl d "grim" "-t" "ppm" "-g" geom f)
     (let [bs (fs/read-all-bytes f)
-          ;; P6\nW H\n255\n then RGB
           hdr-end (loop [i 0 nl 0] (if (= nl 3) i (recur (inc i) (if (= 10 (aget bs i)) (inc nl) nl))))
           px (fn [i] (bit-and 0xff (aget bs i)))]
       (loop [i hdr-end n 0]
@@ -159,11 +139,8 @@
 (defn exits? [{:keys [proc]} ms]
   (let [r (deref proc ms nil)] (when r (:exit r))))
 
-;; The :danger and :warn tokens: an error, and the Caps Lock chip.
 (def danger [243 139 168])
 (def warn [249 226 175])
-
-;; -------------------------------------------------------------- scenarios
 
 (println "greeter: wrong password, then the right one")
 (def startup
@@ -227,8 +204,6 @@
                          t0 (now)
                          shown? (wait-until #(not= h0 (region-bytes d card)))]
                      [(boolean shown?) (- (now) t0)]))
-            ;; Typed and then deleted: the field is full at 16 dots, and a key
-            ;; after that changes no pixel.
             echoes (vec (concat (for [i (range 10)] (echo #(type! d (str (char (+ 97 i))))))
                                 (for [_ (range 10)] (echo #(key! d "BackSpace")))))
             samples (mapv second echoes)]

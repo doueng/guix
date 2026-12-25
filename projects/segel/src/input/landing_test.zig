@@ -1,12 +1,9 @@
-//! A finger landing on the touchpad never moves the pointer; only a finger that
-//! moves does. A landing above a resting thumb once threw the pointer up the screen.
 const std = @import("std");
 const sys = @import("sys");
 const evdev = @import("evdev.zig");
 const gesture = @import("gesture_malm");
 const landings = @import("touch_landings.zig");
 
-/// The most accel_gain can return: the curve's top (2.4 + 27.6) times its largest base.
 const max_px_per_mm: f32 = 30.0 * 2.2;
 
 const Contact = struct {
@@ -15,8 +12,6 @@ const Contact = struct {
     dx: i32,
     dy: i32,
 
-    /// The raw frame AGE frames after touch-down. A contact older than its
-    /// recording trembles by one unit, as a resting finger does.
     fn at(c: Contact, age: usize) landings.Frame {
         var f = c.land[@min(age, c.land.len - 1)];
         f[1] = std.math.clamp(f[1] + c.dx, landings.x_min, landings.x_max);
@@ -25,7 +20,6 @@ const Contact = struct {
     }
 };
 
-/// Contact I is down in frames [from, to) on slot SLOT.
 const Span = struct { c: Contact, slot: i32, from: usize, to: usize };
 
 const Rig = struct {
@@ -65,9 +59,6 @@ const Rig = struct {
 };
 
 test "pbt: a finger landing on the touchpad never moves the pointer (recorded M1 landings)" {
-    // Promise: in one frame the pointer moves no further than a finger did, at the
-    // highest gain; a finger's own travel is the only source of motion. The bound comes
-    // from the contacts sent, by tracking id, not from what segel makes of them.
     const Relation = enum { alone, over_resting, swap_slot, swap_id, together };
     var seed: u64 = 0x899;
     if (sys.getenv("SEGEL_TEST_SEED")) |v| seed = std.fmt.parseInt(u64, v, 0) catch seed;
@@ -76,7 +67,6 @@ test "pbt: a finger landing on the touchpad never moves the pointer (recorded M1
     var reach = struct { alone: usize = 0, over_resting: usize = 0, swap_slot: usize = 0, swap_id: usize = 0, together: usize = 0, handover: usize = 0, thumb: usize = 0, typed: usize = 0, moved: usize = 0 }{};
 
     for (0..landings.all.len + 4000) |case| {
-        // The first cases replay every landing as recorded.
         const as_recorded = case < landings.all.len;
         const rel: Relation = if (as_recorded) .alone else rnd.enumValue(Relation);
         const a: Contact = .{
@@ -123,7 +113,6 @@ test "pbt: a finger landing on the touchpad never moves the pointer (recorded M1
             var travel_mm: f32 = 0;
             for (spans) |s| {
                 if (i == s.to) {
-                    // A slot taken over in the same frame may skip its -1.
                     if (rel == .swap_id and s.c.id == a.id) continue;
                     rig.send(ms, evdev.EV_ABS, evdev.ABS_MT_SLOT, s.slot);
                     rig.send(ms, evdev.EV_ABS, evdev.ABS_MT_TRACKING_ID, -1);

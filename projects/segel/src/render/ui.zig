@@ -1,6 +1,3 @@
-//! Declarative Flexbox-lite UI layout engine (replaces Dusk/GPUI).
-//! Migrated to Malm (src/render/ui.malm -> ui_malm.zig); fixed capacities from
-//! limits.zig, zero heap allocation per frame.
 const m = @import("ui_malm");
 pub const Measure = @import("ui_measure").Measure;
 
@@ -20,8 +17,6 @@ pub const text_arena_max = m.text_arena_max;
 pub const InternResult = m.InternResult;
 pub const UiTree = m.UiTree;
 
-/// Returns a slice into tree.text_arena (kept in Zig because Malm forbids
-/// returning slices borrowing a struct's internal array).
 pub fn textSlice(tree: *const UiTree, off: u32, len: u16) []const u8 {
     const start: usize = off;
     const end: usize = @min(start + len, tree.text_len);

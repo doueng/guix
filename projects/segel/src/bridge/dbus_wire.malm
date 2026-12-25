@@ -1,8 +1,5 @@
-;; Verified D-Bus binary wire-protocol framing and alignment math for segel.
-;; Replaces libdbus-1's framing bounds checks with Z3-proven arithmetic.
-
 (defconst ^usize dbus-max-msg-bytes 65536usize)
-(defconst ^u8 dbus-endian-le 0x6Cu8) ;; 'l'
+(defconst ^u8 dbus-endian-le 0x6Cu8)
 (defconst ^u8 dbus-proto-ver 1u8)
 
 (defconst ^u8 dbus-msg-method-call 1u8)
@@ -46,8 +43,6 @@
               :body-start 0usize
               :total-len 0usize}})
 
-;; Given the fixed 16-byte prefix's fields_len and body_len plus currently
-;; buffered byte count `avail`, compute exact verified message boundaries.
 (defn ^:total ^FrameBounds frame-bounds [^u8 endian ^u8 ver ^u32 fields-len ^u32 body-len ^usize avail]
   (if (or (not= endian dbus-endian-le) (not= ver dbus-proto-ver))
     (FrameBounds false false 0usize 0usize 0usize)
@@ -62,8 +57,6 @@
             (FrameBounds false false 0usize 0usize 0usize)
             (FrameBounds true (>= avail tot) fe bs tot)))))))
 
-;; Safe cursor advance for a length-prefixed D-Bus string (u32 len + bytes + NUL).
-;; Returns 0 when out of bounds, else the offset immediately after the NUL byte.
 (defn ^:total ^usize next-after-string [^usize pos ^usize limit ^u32 str-len]
   {:requires {:pos-valid (<= pos limit) :limit-valid (<= limit dbus-max-msg-bytes)}
    :ensures {:advances-or-zero (or (= % 0usize) (and (> % pos) (<= % limit)))}}

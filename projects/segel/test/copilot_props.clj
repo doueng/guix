@@ -1,24 +1,3 @@
-;; The co-pilot primitives as Spejare calls them: every call goes
-;; through `segel ctl` to a live headless segel with a real client.
-;;
-;; Generative (test.check):
-;;   marks  set-annotations! takes all of a valid list and none of a bad one
-;;          (over 64, an unknown kind, no size, a bad colour, a long label);
-;;          annotations reads back what is up; clear-annotations! and a
-;;          physical Escape empty it, and any other key leaves it
-;;   drawn  each mark puts its colour where its geometry says, and once
-;;          cleared the screen is pixel for pixel what it was
-;;   frame  marks and pointer motion leave :frame-hash alone; a new layout or
-;;          focus, a client redrawing in place and segel's own UI change it, and
-;;          :damage-seq never goes back; repainting one window moves its own hash
-;;          and not its neighbour's
-;;   seat   agent-seat-state follows arming and the person's keys, and
-;;          agent-*! answer true exactly while the seat is armed and untouched
-;;
-;;   segel --headless-eval '(load-file "test/copilot_props.clj")'
-;;
-;; SEGEL_BIN, SEGEL_SCENE_CLIENT (default build/...), PROPS_N (default 30),
-;; PROPS_SEED (default 820), COPILOT_OUT=dir keeps the screenshots.
 (load-file "test/patience.clj")
 (load-file "test/scratch.clj")
 
@@ -202,7 +181,6 @@
                                :ring [(- x a) (max 0 (- y a 28))]
                                :box [x (- y 28)]
                                [x y]))
-      ;; The pill sits on the arrow's tail.
       (and labelled? (= :arrow kind)) (update :on subvec 1))))
 
 (defn pill-drawn?
@@ -278,8 +256,6 @@
                            :content (paint! painted color)
                            :ui (vm/open-palette!))
                          (patience/until step! #(not= (:frame-hash before) (hash-now)))
-                         ;; The hash moves when a client commits, the frame
-                         ;; count once that is drawn.
                          (patience/until step! #(< (:damage-seq before) (:damage-seq (core/frame-state))))
                          (hit! change)
                          (vm/close-overlays!)

@@ -1,23 +1,4 @@
 #!/usr/bin/env snabb
-;; A stand-in for greetd for the greeter tests (test/greeter_e2e.bb): it
-;; serves greetd's IPC (u32 native-endian length + JSON) on FAKE_GREETD_SOCK
-;; with greetd's rules for one session at a time, and PAM's for one user:
-;;
-;;   create_session        -> auth_message secret "Password: " (an error while a
-;;                            session is already being set up)
-;;   post_auth_message_response
-;;                         -> success for FAKE_PASSWORD (default hunter2), else
-;;                            error auth_error after FAKE_AUTH_DELAY_MS (300),
-;;                            as pam_faildelay holds a wrong password back;
-;;                            with FAKE_EXTRA_PROMPT, a right password is asked
-;;                            that prompt next and wants FAKE_EXTRA_ANSWER
-;;   start_session         -> success, or error when FAKE_FAIL_START=1 or the
-;;                            user is not authenticated yet
-;;   cancel_session        -> success
-;;
-;; Every request goes to FAKE_GREETD_LOG as one EDN line {:t ms :req {...}};
-;; a request out of order also logs :violation. A response is written whole
-;; only after the request is read whole. FAKE_GREETD_PID gets the pid.
 (import '[java.net UnixDomainSocketAddress StandardProtocolFamily]
         '[java.nio.channels ServerSocketChannel SocketChannel]
         '[java.nio ByteBuffer ByteOrder])

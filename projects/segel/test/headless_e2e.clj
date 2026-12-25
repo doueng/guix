@@ -29,8 +29,6 @@
   (when-not cond
     (throw (ex-info (str "E2E ASSERTION FAILED: " msg) {}))))
 
-;; Timing budgets fail on a machine loaded by other work (T436), so they gate
-;; only under SEGEL_PERF=1 (./check.sh perf); otherwise a miss is printed.
 (defn budget! [cond msg]
   (if (= "1" (System/getenv "SEGEL_PERF"))
     (assert! cond msg)
@@ -64,17 +62,14 @@
     (assert! (not (str/blank? wl-sock)) "WAYLAND_DISPLAY empty")
     (assert! (not (str/blank? ipc-sock)) "SEGEL_SOCKET empty")
 
-    ;; 1. Spawn 3 real Wayland clients (2 Kaj panes + Chrome)
     (let [c1 (p/process [client-bin "dev.engstrand.KajPane" "tab-1" "89b4fa"] {:extra-env env})
           c2 (p/process [client-bin "dev.engstrand.KajPane" "tab-2" "a6e3a1"] {:extra-env env})
           c3 (p/process [client-bin "google-chrome" "GitHub" "f38ba8"] {:extra-env env})]
       (try
         (assert! (pump-until! #(= 3 (count (vm/windows))))
                  (str "timed out waiting for 3 Wayland clients, got " (count (vm/windows))))
-        ;; Wait for initial configure-serial barrier to commit atomically!
         (pump-until! #(pos? (:barriers (vm/perf))))
 
-        ;; Render tiled frame and capture screenshot 1
         (core/screenshot! (str out-dir "/tiled.ppm"))
         (assert! (core/render-now!) "tiled render-now! failed")
         (let [h-tiled (core/last-pixel-hash)
@@ -82,7 +77,6 @@
               [w1 w2 w3] (map :id ws)
               b-before (:barriers (vm/perf))]
 
-          ;; 2. Reconcile declarative Kaj tabs (2 tabs + 1 tiled window beside them)
           (vm/reconcile-kaj! {:workspace 1 :tabs [w1 w2] :active w1 :tiled [w3] :focus w1})
           (pump-until! #(> (:barriers (vm/perf)) b-before))
           (core/screenshot! (str out-dir "/tabs.ppm"))
@@ -91,7 +85,6 @@
             (when (and (pos? h-tiled) (pos? h-tabs))
               (assert! (not= h-tiled h-tabs) "tiled and tabbed screenshots must differ"))
 
-            ;; 3. Benchmark Command Palette open + UI solve (budget: 5 ms median)
             (let [times-ms
                   (vec
                    (for [_ (range 20)]
@@ -108,21 +101,16 @@
               (let [h-pal (core/last-pixel-hash)]
                 (when (and (pos? h-tabs) (pos? h-pal))
                   (assert! (not= h-tabs h-pal) "palette screenshot must differ from tabs")))
-              ;; 3b. The palette's glass is cached: 10 frames with nothing
-              ;; changing under it rebuild no blur (with damage-limited
-              ;; redraws they need not even reach the card).
               (pump! 200)
               (let [b0 (:blur-run (vm/perf))]
                 (dotimes [_ 10] (core/render-now!))
                 (assert! (= b0 (:blur-run (vm/perf)))
                          (str "the palette's glass blur was rebuilt " (- (:blur-run (vm/perf)) b0) " times with nothing under it changing")))
 
-              ;; Press Escape via real Zig router injection to close palette
               (core/inject-key! 0 1 true)
               (pump-until! #(nil? (:launcher @vm/ui-state)))
               (assert! (nil? (:launcher @vm/ui-state)) "Escape did not close palette")
 
-              ;; 4. Hold-to-talk release-once verification through real Zig router
               (let [presses (atom 0)
                     releases (atom [])]
                 (swap! vm/keyreg keys/register-bind "SUPER+SHIFT+F12"
@@ -130,28 +118,26 @@
                         :on-press #(do (swap! presses inc) :take-42)
                         :on-release #(swap! releases conj %)})
                 (keys/sync-to-zig! @vm/keyreg)
-                (core/inject-key! 9 88 true)   ;; SUPER+SHIFT+F12 down
+                (core/inject-key! 9 88 true)   
                 (pump-until! #(= 1 @presses))
-                (core/inject-key! 1 125 false) ;; Super_L up -> must release ONCE!
-                (core/inject-key! 0 88 false)  ;; F12 up -> must NOT double-release!
+                (core/inject-key! 1 125 false) 
+                (core/inject-key! 0 88 false)  
                 (pump-until! #(= 1 (count @releases)))
                 (assert! (= 1 @presses) "hold press count != 1")
                 (assert! (= [:take-42] @releases) (str "hold release mismatch: " @releases)))
 
-              ;; 5. Leader trie + bare modifier safety (Shift_L never cancels!)
               (fx/install-term-leader! vm/keyreg)
-              (vm/focus! w1) ;; dev.engstrand.KajPane
-              (core/inject-key! 4 57 true)   ;; Alt+Space -> enter :local-kaj
+              (vm/focus! w1) 
+              (core/inject-key! 4 57 true)   
               (pump-until! #(some? (:leader-panel @vm/ui-state)))
               (assert! (= "Kaj" (:title (:leader-panel @vm/ui-state))) "leader panel did not open for KajPane")
-              (core/inject-key! 1 42 true)   ;; Bare Shift_L press -> MUST NOT cancel!
+              (core/inject-key! 1 42 true)   
               (pump! 20)
               (assert! (= "Kaj" (:title (:leader-panel @vm/ui-state))) "bare Shift cancelled leader panel!")
-              (core/inject-key! 0 1 true)    ;; Escape -> cancel cleanly
+              (core/inject-key! 0 1 true)    
               (pump-until! #(nil? (:leader-panel @vm/ui-state)))
               (assert! (nil? (:leader-panel @vm/ui-state)) "Escape did not cancel leader panel")
 
-              ;; 6. Live `segel ctl` IPC round-trip (native Clojure + hyprctl JSON compat)
               (let [proc (p/process [segel-bin "ctl" "(count (segel.main/windows))"] {:extra-env env :out :string :err :string})]
                 (assert! (pump-until! #(not (.isAlive (:proc proc)))) "segel ctl timed out")
                 (let [res @proc]
@@ -164,11 +150,6 @@
                       parsed (json/parse-string (:out res) true)]
                   (assert! (= 3 (count parsed)) "hyprctl compat clients count != 3")))
 
-              ;; 6a. A request wakes the loop (T421): the control socket's fds are
-              ;; on the event loop, so a round trip never waits out a step's
-              ;; timeout (100 ms here; segel.main's loop uses 16 ms). The client,
-              ;; test/ctl_rtt.c, times its own round trips while the loop pumps
-              ;; with that long timeout.
               (let [proc (p/process ["build/ctl_rtt" ipc-sock "10"] {:out :string :err :string})]
                 (assert! (patience/until #(doseq [ev (core/step! 100)] (vm/handle-event! ev)) (fn [] (not (.isAlive (:proc proc)))))
                          "ctl round trips timed out")
@@ -179,7 +160,6 @@
                   (println (format "  ctl round trip p50 %.2f ms (loop timeout 100 ms)" p50))
                   (assert! (< p50 20.0) (str "ctl round trip waited for the step timeout: " (pr-str rtts)))))
 
-              ;; 6b. Pointer motion, click-to-focus, and tab-bar click
               (vm/focus! w1)
               (let [solved (segel.state/solve-active @vm/wm)
                     r3 (some #(when (= w3 (:id %)) %) (:windows solved))
@@ -189,12 +169,10 @@
                 (let [[cx cy] (core/cursor-pos)]
                   (assert! (< (Math/abs (- cx (+ (:x r3) (/ (:w r3) 2.0)))) 2.0) (str "cursor x mismatch: " cx))
                   (assert! (< (Math/abs (- cy (+ (:y r3) (/ (:h r3) 2.0)))) 2.0) (str "cursor y mismatch: " cy)))
-                ;; BTN_LEFT = 272 -> clicking w3 must focus w3!
                 (core/inject-button! 272 true)
                 (core/inject-button! 272 false)
                 (pump-until! #(= w3 (vm/focused)))
                 (assert! (= w3 (vm/focused)) (str "pointer click did not focus w3, focused=" (vm/focused)))
-                ;; Clicking tab 2 pill in the tab bar must switch active tab to w2 and focus w2!
                 (assert! (some? tb) "tab bar missing")
                 (let [pill2-x (+ (:x tb) (* 0.75 (:w tb)))
                       pill2-y (+ (:y tb) (/ (:h tb) 2.0))]
@@ -204,28 +182,26 @@
                   (pump-until! #(= w2 (vm/focused)))
                   (assert! (= w2 (vm/focused)) (str "tab bar click did not focus w2, focused=" (vm/focused)))))
 
-              ;; 6c. Interactive IPC overlay requests (Kaj palette + token hints)
               (let [req (pr-str [:request {:op :request :name :palette
                                            :args {:prompt "Tab:" :free false :source "Kaj"
                                                   :entries [{:label "1 shell" :value "0"}
                                                             {:label "2 varv" :value "1"}]}}])
                     proc (p/process [segel-bin "ctl" req] {:extra-env env :out :string :err :string})]
                 (assert! (pump-until! #(some? (:launcher @vm/ui-state))) "IPC palette request did not open")
-                (core/inject-key! 0 108 true) ;; Down -> select "2 varv"
-                (core/inject-key! 0 28 true)  ;; Enter -> accept
+                (core/inject-key! 0 108 true) 
+                (core/inject-key! 0 28 true)  
                 (assert! (pump-until! #(not (.isAlive (:proc proc)))) "IPC palette reply timed out")
                 (let [res @proc]
                   (assert! (= 0 (:exit res)) (str "IPC palette failed: " (:err res)))
                   (assert! (= "{:ok true, :value \"1\"}" (str/trim (:out res)))
                            (str "IPC palette reply mismatch: " (pr-str (:out res))))))
 
-              ;; 6d. A secret, free-text palette whose rows are replaced while it shows.
               (let [req (pr-str [:request {:op :request :name :palette
                                            :args {:prompt "Password" :free true :secret true :id "e2e" :entries []}}])
                     proc (p/process [segel-bin "ctl" req] {:extra-env env :out :string :err :string})]
                 (assert! (pump-until! #(some? (:launcher @vm/ui-state))) "IPC secret palette did not open")
-                (core/inject-key! 0 30 true) ;; a
-                (core/inject-key! 0 48 true) ;; b
+                (core/inject-key! 0 30 true) 
+                (core/inject-key! 0 48 true) 
                 (assert! (pump-until! #(= "ab" (:query (:launcher @vm/ui-state)))) "typed text did not reach the palette")
                 (assert! (false? (vm/update-palette! "other" [{:label "x"}])) "update-palette! took another palette's id")
                 (assert! (true? (vm/update-palette! "e2e" [])) "update-palette! missed the open palette")
@@ -241,14 +217,13 @@
                                                             {:label "s" :x 200 :y 100 :w 40 :h 18 :cw 8.0}]}}])
                     proc (p/process [segel-bin "ctl" req] {:extra-env env :out :string :err :string})]
                 (assert! (pump-until! #(some? (:winhints @vm/ui-state))) "IPC hints request did not open")
-                (core/inject-key! 0 31 true) ;; 's' key (evdev 31)
+                (core/inject-key! 0 31 true) 
                 (assert! (pump-until! #(not (.isAlive (:proc proc)))) "IPC hints reply timed out")
                 (let [res @proc]
                   (assert! (= 0 (:exit res)) (str "IPC hints failed: " (:err res)))
                   (assert! (= "{:ok true, :value \"s\"}" (str/trim (:out res)))
                            (str "IPC hints reply mismatch: " (pr-str (:out res))))))
 
-              ;; 7. Benchmark 120 steady-state 2560x1600 frames (excluding glReadPixels shots)
               (let [frame-us (vec (for [_ (range 120)]
                                     (let [t0 (System/nanoTime)]
                                       (core/render-now!)

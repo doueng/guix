@@ -1,15 +1,5 @@
-//! greetd IPC client for `segel --greeter` (https://man.sr.ht/~kennylevinsen/greetd/).
-//!
-//! Wire framing: a u32 length in native byte order, then that many bytes of
-//! JSON, in both directions on the unix socket named by $GREETD_SOCK. segel
-//! sends one request and waits for its one response before the next
-//! (segel.greeter keeps that rule); the socket is non-blocking and its fd is
-//! on the Wayland event loop, so a slow PAM check (a wrong password waits
-//! about 2 s) never stalls a frame.
-//!
-//! A response becomes one `Reply`: success, error (auth_error or error, with
-//! a description) or auth_message (visible, secret, info or error, with its
-//! text). A closed or broken socket is `lost`.
+//! greetd IPC client (https://man.sr.ht/~kennylevinsen/greetd/).
+//! Wire framing: native-endian u32 length followed by JSON on $GREETD_SOCK.
 const std = @import("std");
 const sys = @import("sys");
 const posix = std.posix;
@@ -18,15 +8,12 @@ const ipc_core = @import("ipc_core_malm");
 pub const Reply = struct {
     pub const Kind = enum(u8) { success, @"error", auth_message, lost };
     kind: Kind,
-    /// error_type for an error, auth_message_type for an auth message.
     subtype: []const u8 = "",
-    /// description for an error, auth_message for an auth message.
     text: []const u8 = "",
 };
 
 pub const Request = union(enum) {
     create_session: []const u8,
-    /// null answers an info or error message, which has nothing to answer.
     post_auth_message_response: ?[]const u8,
     start_session: struct { cmd: []const []const u8, env: []const []const u8 },
     cancel_session,
@@ -62,8 +49,6 @@ pub const Client = struct {
         self.len = 0;
     }
 
-    /// Send one request whole. The frame, which may hold a password, is
-    /// zeroed after it is written.
     pub fn send(self: *Client, req: Request) !void {
         if (self.fd < 0) return error.SocketNotConnected;
         var frame: [frame_max + 4]u8 = undefined;
@@ -78,8 +63,6 @@ pub const Client = struct {
         }
         const n = w.end;
         std.mem.writeInt(u32, frame[0..4], @intCast(n), .native);
-        // A local socket takes a frame this small at once; wait for room
-        // rather than drop part of a request.
         var off: usize = 0;
         while (off < n + 4) {
             off += sys.send(self.fd, frame[off .. n + 4]) catch |e| switch (e) {
@@ -93,8 +76,6 @@ pub const Client = struct {
         }
     }
 
-    /// Read what has arrived and return the next whole reply, if any. Call
-    /// until null. `scratch` holds the reply's strings until the next call.
     pub fn next(self: *Client, scratch: []u8) ?Reply {
         if (self.fd < 0) return null;
         const pre = self.checkFrame();
@@ -141,8 +122,6 @@ const Wire = struct {
     auth_message: ?[]const u8 = null,
 };
 
-/// One response frame as a Reply; JSON segel cannot read is an error reply,
-/// so the greeter shows it and starts over instead of waiting forever.
 pub fn parse(json: []const u8, scratch: []u8) Reply {
     var fba = std.heap.FixedBufferAllocator.init(scratch);
     const w = std.json.parseFromSliceLeaky(Wire, fba.allocator(), json, .{ .ignore_unknown_fields = true }) catch

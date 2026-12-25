@@ -1,27 +1,3 @@
-/* A Wayland client with a right-click menu, the way Chrome and GTK apps open
- * one: on a right-button press over its window it opens an xdg_popup at the
- * pointer and takes a popup grab with that press's serial. The menu is solid
- * red (0xffff0000) over a grey window, so a screenshot shows whether the
- * compositor drew it. A left press on the menu picks an item and closes it;
- * popup_done (the compositor dismissing it) closes it too.
- *
- * Usage: popup_client <log_path> [app_id]
- *
- * Appends one line per event to log_path:
- *   commit W H                  the window drew
- *   enter toplevel|popup        the pointer entered a surface
- *   leave toplevel|popup
- *   button CODE STATE SURFACE   a button (272 left, 273 right; 1 down, 0 up)
- *   axis SURFACE VALUE          a scroll step (vertical)
- *   kbd_enter toplevel|popup    keyboard focus
- *   popup_open X Y              the menu was asked for at window coords X,Y
- *   popup_configure X Y W H     where the compositor placed it (parent coords)
- *   popup_commit W H            the menu drew
- *   popup_frame                 the compositor sent the menu a frame callback
- *   popup_done                  the compositor dismissed the menu
- *   menu_activate               a left press on the menu
- *   popup_closed                the client destroyed the menu
- */
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <stdarg.h>

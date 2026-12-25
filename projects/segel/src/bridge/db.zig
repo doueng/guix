@@ -1,5 +1,3 @@
-//! Direct SQLite 3.53 (with FTS5 + WAL) bridge using the sqlite3 amalgamation
-//! already compiled into snabb. Used for zero-fork keylog and clipboard history.
 const std = @import("std");
 const snabb = @import("snabb");
 const api = snabb.api;

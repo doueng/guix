@@ -111,7 +111,6 @@
           m (mock! 80)]
       (swap! mocks conj m)
       (assert! (pump-until! #(near? inbox-bg (centre-rgb wa))) "the producer's frames draw in its window")
-      ;; The attach repaints the whole output once (bindSgtg2): let that frame land.
       (settle!)
       (let [p0 (vm/perf)
             _ (go! m)
@@ -137,7 +136,6 @@
       (let [f0 (:frames (vm/perf))
             m2 (mock! 80)]
         (swap! mocks conj m2)
-        ;; Its attach and images repaint the output (bindSgtg2) before the burst counts.
         (assert! (pump-until! #(> (:frames (vm/perf)) f0)) "the hidden producer attaches")
         (settle!)
         (let [p0 (vm/perf)

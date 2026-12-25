@@ -1,32 +1,12 @@
-//! Native GPU backend: EGL + GLES2 (+ GBM) for `-Dbackend=native`.
-//!
-//! Two halves. The pure half (formats, dma-buf EGLImage attribute lists,
-//! SHM upload plans, projection, extension matching) always compiles and is
-//! tested by `zig build native-test` with link_libc = false. The GPU half
-//! (`Gpu`) declares the EGL, GLES2 and GBM entry points itself (no headers,
-//! no translate-c) and only exists with `-Dnative_gpu=true`, which links
-//! exactly libEGL, libGLESv2 and libgbm: no wlroots, wayland-server,
-//! libinput, xkbcommon, pixman or libdrm. Without the option `Gpu` is a stub
-//! whose init fails with error.NativeGpuDisabled, so callers need no comptime
-//! switches of their own.
-//!
-//! Extension entry points (EGLImage, dma-buf import, native fence sync,
-//! platform displays) come from eglGetProcAddress at init.
 const std = @import("std");
 const builtin = @import("builtin");
 const options = @import("native_options");
 const shaders = @import("shaders_malm");
-/// Only its GLSL strings: the Liquid Glass shaders.
 const glass_glsl = @import("glass_malm");
 const dl = @import("draw_list.zig");
 const font = @import("../render/font.zig");
 
-/// True when built with `-Dnative_gpu=true` (EGL/GLES2/GBM linked).
 pub const enabled: bool = options.native_gpu;
-
-// ---------------------------------------------------------------------------
-// DRM fourcc formats and modifiers (drm_fourcc.h)
-// ---------------------------------------------------------------------------
 
 pub fn fourcc(comptime s: *const [4]u8) u32 {
     return @as(u32, s[0]) | (@as(u32, s[1]) << 8) | (@as(u32, s[2]) << 16) | (@as(u32, s[3]) << 24);
@@ -46,7 +26,6 @@ pub const DRM_FORMAT_YUV420 = fourcc("YU12");
 pub const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 pub const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
-/// wl_shm.format: 0 and 1 are ARGB8888 and XRGB8888; every other value is its DRM fourcc.
 pub fn shmFormatToFourcc(wl_format: u32) u32 {
     return switch (wl_format) {
         0 => DRM_FORMAT_ARGB8888,
@@ -55,7 +34,6 @@ pub fn shmFormatToFourcc(wl_format: u32) u32 {
     };
 }
 
-/// Planes a dma-buf of `format` carries, or null for a format segel does not import.
 pub fn formatPlaneCount(format: u32) ?u8 {
     return switch (format) {
         DRM_FORMAT_ARGB8888, DRM_FORMAT_XRGB8888, DRM_FORMAT_ABGR8888, DRM_FORMAT_XBGR8888, DRM_FORMAT_ARGB2101010, DRM_FORMAT_XRGB2101010, DRM_FORMAT_RGB565 => 1,
@@ -72,17 +50,12 @@ pub fn formatHasAlpha(format: u32) bool {
     };
 }
 
-/// YUV formats sample through GL_TEXTURE_EXTERNAL_OES; RGB ones through GL_TEXTURE_2D.
 pub fn formatIsYuv(format: u32) bool {
     return switch (format) {
         DRM_FORMAT_NV12, DRM_FORMAT_P010, DRM_FORMAT_YUV420 => true,
         else => false,
     };
 }
-
-// ---------------------------------------------------------------------------
-// EGL / GL enums (only those segel uses)
-// ---------------------------------------------------------------------------
 
 pub const EGL_NONE: i32 = 0x3038;
 pub const EGL_TRUE: u32 = 1;
@@ -105,7 +78,6 @@ pub const EGL_SYNC_FLUSH_COMMANDS_BIT_KHR: i32 = 0x0001;
 pub const EGL_FOREVER_KHR: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 pub const EGL_CONDITION_SATISFIED_KHR: i32 = 0x30F6;
 
-/// Per-plane fd, offset, pitch, modifier-lo and modifier-hi attribute names (EGL_EXT_image_dma_buf_import(_modifiers)).
 pub const dmabuf_plane_attrs = [4][5]i32{
     .{ 0x3272, 0x3273, 0x3274, 0x3443, 0x3444 },
     .{ 0x3275, 0x3276, 0x3277, 0x3445, 0x3446 },
@@ -120,10 +92,6 @@ pub const GL_ALPHA: u32 = 0x1906;
 pub const GL_BGRA_EXT: u32 = 0x80E1;
 pub const GL_UNSIGNED_BYTE: u32 = 0x1401;
 
-// ---------------------------------------------------------------------------
-// Pure planning: dma-buf import, SHM upload, projection, extensions
-// ---------------------------------------------------------------------------
-
 pub const DmabufPlane = struct {
     fd: i32 = -1,
     offset: u32 = 0,
@@ -131,7 +99,6 @@ pub const DmabufPlane = struct {
     modifier: u64 = DRM_FORMAT_MOD_INVALID,
 };
 
-/// What a linux-dmabuf wl_buffer (or a GBM scanout buffer) is, for EGLImage import.
 pub const DmabufDesc = struct {
     width: u32,
     height: u32,
@@ -140,15 +107,10 @@ pub const DmabufDesc = struct {
     plane_count: u8 = 0,
 };
 
-/// Room for every attribute buildDmabufAttribs writes (7 + 4 planes x 10 + EGL_NONE).
 pub const DMABUF_ATTRIBS_MAX = 7 + 4 * 10 + 1;
 
 pub const DmabufError = error{ EmptySize, UnsupportedFormat, PlaneCountMismatch, BadPlane, MixedModifiers };
 
-/// The EGL_LINUX_DMA_BUF_EXT attribute list for eglCreateImageKHR: size,
-/// fourcc, then per plane fd/offset/pitch and (unless the modifier is
-/// DRM_FORMAT_MOD_INVALID, the implicit one) modifier lo/hi, then EGL_NONE.
-/// The linux-dmabuf protocol requires one modifier for all planes.
 pub fn buildDmabufAttribs(desc: *const DmabufDesc, out: *[DMABUF_ATTRIBS_MAX]i32) DmabufError![]const i32 {
     if (desc.width == 0 or desc.height == 0 or desc.width > std.math.maxInt(i32) or desc.height > std.math.maxInt(i32)) return error.EmptySize;
     const want = formatPlaneCount(desc.format) orelse return error.UnsupportedFormat;
@@ -182,21 +144,16 @@ pub fn buildDmabufAttribs(desc: *const DmabufDesc, out: *[DMABUF_ATTRIBS_MAX]i32
     return out[0 .. n + 1];
 }
 
-/// How one SHM buffer reaches a GL_TEXTURE_2D.
 pub const ShmUpload = struct {
     /// glTexImage2D's internalformat and format (GLES2 wants them equal).
     gl_format: u32,
-    /// Swap the R and B bytes on the CPU first (BGRA without EXT_texture_format_BGRA8888).
     swizzle: bool,
-    /// GL_UNPACK_ROW_LENGTH in pixels, 0 when rows are packed.
     row_length_px: u32,
-    /// Upload row by row (padded rows and no EXT_unpack_subimage / ES3).
     per_row: bool,
     has_alpha: bool,
     bytes: usize,
 };
 
-/// Plan a wl_shm buffer's upload, or null when its format or geometry cannot be one.
 pub fn planShmUpload(wl_format: u32, width: i32, height: i32, stride: i32, pool_size: usize, offset: u32, has_bgra: bool, has_row_length: bool) ?ShmUpload {
     if (width <= 0 or height <= 0 or stride <= 0) return null;
     const fmt = shmFormatToFourcc(wl_format);
@@ -222,22 +179,16 @@ pub fn planShmUpload(wl_format: u32, width: i32, height: i32, stride: i32, pool_
     };
 }
 
-/// u_proj for render/shaders.malm's vertex shaders: physical pixels (origin
-/// top-left, y down) to clip space, with pixel row 0 landing in the target's
-/// first row in memory, so a GBM scanout buffer and glReadPixels both read
-/// top-down.
 pub fn projection(width: u32, height: u32) [4]f32 {
     return .{ 2.0 / @as(f32, @floatFromInt(@max(width, 1))), 2.0 / @as(f32, @floatFromInt(@max(height, 1))), -1.0, -1.0 };
 }
 
-/// Whether the space-separated extension string `list` names `ext` exactly.
 pub fn hasExtension(list: []const u8, ext: []const u8) bool {
     var it = std.mem.tokenizeScalar(u8, list, ' ');
     while (it.next()) |tok| if (std.mem.eql(u8, tok, ext)) return true;
     return false;
 }
 
-/// glReadPixels' RGBA bytes to 0xAARRGGBB words (the DRM ARGB8888 layout SoftRaster draws).
 pub fn rgbaBytesToArgb(rgba: []const u8, out: []u32) void {
     const n = @min(rgba.len / 4, out.len);
     for (0..n) |i| {
@@ -246,9 +197,6 @@ pub fn rgbaBytesToArgb(rgba: []const u8, out: []u32) void {
     }
 }
 
-/// Copy `upload.bytes` of SHM pixels into packed 0xAARRGGBB words (what
-/// SoftRaster samples), swapping R and B for the ABGR/XBGR formats and
-/// forcing alpha opaque for X formats.
 pub fn copyShmToArgb(src: []const u8, wl_format: u32, width: u32, height: u32, stride: u32, out: []u32) bool {
     const fmt = shmFormatToFourcc(wl_format);
     if (out.len < @as(usize, width) * height) return false;
@@ -269,10 +217,6 @@ pub fn copyShmToArgb(src: []const u8, wl_format: u32, width: u32, height: u32, s
     return true;
 }
 
-// ---------------------------------------------------------------------------
-// GPU half: `Gpu` is RealGpu with -Dnative_gpu=true, else the NoGpu stub
-// ---------------------------------------------------------------------------
-
 pub const GpuError = error{
     NativeGpuDisabled,
     NoDisplay,
@@ -289,8 +233,6 @@ pub const GpuError = error{
 
 pub const Platform = enum { gbm, surfaceless };
 
-/// Where a frame is drawn: a framebuffer over a texture (offscreen) or over
-/// an EGLImage of a dma-buf (a GBM scanout buffer).
 pub const Target = struct {
     fbo: u32 = 0,
     tex: u32 = 0,
@@ -300,12 +242,9 @@ pub const Target = struct {
     height: u32 = 0,
 };
 
-/// A GBM buffer the display can scan out and GLES can draw into.
 pub const ScanoutBuffer = struct {
     bo: ?*anyopaque = null,
-    /// plane 0's fd is ours (gbm_bo_get_fd), closed by freeScanout.
     desc: DmabufDesc = .{ .width = 0, .height = 0, .format = 0 },
-    /// GEM handle on the device GBM was created on, for DRM_IOCTL_MODE_ADDFB2.
     handle: u32 = 0,
     target: Target = .{},
 };
@@ -314,23 +253,18 @@ pub const DrawStats = struct {
     cmds: usize = 0,
     draw_calls: usize = 0,
     skipped: usize = 0,
-    /// The wallpaper's blur was (re)built this frame.
     bg_built: bool = false,
 };
 
 pub const InitOptions = struct {
-    /// A DRM device fd (KMS card or render node) to create the GBM device on; -1 for none.
     drm_fd: i32 = -1,
-    /// Fall back to EGL_PLATFORM_SURFACELESS_MESA when GBM is unavailable.
     surfaceless_fallback: bool = true,
 };
 
-/// The surface texture cache's size: wl_server.MAX_SURFACES.
 pub const MAX_SURFACES = 128;
 
 pub const Gpu = if (enabled) RealGpu else NoGpu;
 
-/// Stands in for RealGpu without -Dnative_gpu: init fails, so nothing else is called.
 const NoGpu = struct {
     platform: Platform = .surfaceless,
 
@@ -387,7 +321,6 @@ const NoGpu = struct {
     pub fn finish(_: *NoGpu) void {}
 };
 
-/// GLES2 entry points and enums by their C names (font.FontAtlas.syncGpu takes this too).
 pub const gl = if (enabled) GlApi else struct {};
 
 const GlApi = struct {
@@ -567,7 +500,6 @@ const Prog = struct {
         return sh;
     }
 
-    /// Attributes a_pos, a_uv and a_col at locations 0, 1 and 2; uniforms in `names` order.
     fn build(vs: [:0]const u8, fs: [:0]const u8, comptime names: []const [:0]const u8) GpuError!Prog {
         const g = GlApi;
         const v = try compile(g.GL_VERTEX_SHADER, vs);
@@ -599,11 +531,8 @@ const glyph_uniforms = [_][:0]const u8{ "u_proj", "u_clip_rect", "u_clip_radius"
 const edge_uniforms = [_][:0]const u8{ "u_proj", "u_rect", "u_size", "u_radius", "u_bezel", "u_refr", "u_sharp_k", "u_spec", "u_opacity", "u_mode", "u_blur_rect", "u_sharp_rect", "u_tint", "u_light", "u_blur", "u_sharp" };
 const kawase_uniforms = [_][:0]const u8{ "u_proj", "u_rect", "u_halfpixel", "u_uvxf", "u_tex" };
 
-/// A render-to-texture level of a glass blur chain (LINEAR, CLAMP_TO_EDGE).
 const BlurLevel = struct { fb: u32 = 0, tex: u32 = 0, w: i32 = 0, h: i32 = 0 };
 
-/// One glass pane's textures, kept across frames and resized as boxes change:
-/// the copied backdrop (the sharp source) and the Kawase chain over it.
 const GlassPane = struct {
     src: u32 = 0,
     src_w: i32 = 0,
@@ -613,9 +542,7 @@ const GlassPane = struct {
     valid: bool = false,
 };
 
-/// A live blur kept across frames for one glass key (glass.malm's Live).
 const LivePane = struct { key: u64 = 0, pane: GlassPane = .{}, used: u64 = 0 };
-/// Frames an unused live blur is kept (glass.malm's live-keep-frames).
 const live_keep_frames: u64 = 600;
 
 const SurfTex = struct {
@@ -648,36 +575,25 @@ const RealGpu = struct {
     p_down: Prog = .{},
     p_up: Prog = .{},
     panes: [dl.GLASS_SLOTS]GlassPane = @splat(.{}),
-    /// The pane each slot's backdrop drew from this frame (its rim reads it).
     slot_pane: [dl.GLASS_SLOTS]?*GlassPane = @splat(null),
-    /// Blurs kept across frames: the wallpaper's (tiled windows read it,
-    /// valid while `bg_levels` and its size hold) and live ones by key.
     bg: GlassPane = .{},
     bg_levels: u8 = 0,
-    /// A draw without the cache builds the wallpaper's blur here, once.
     bg_scratch: GlassPane = .{},
     bg_scratch_levels: u8 = 0,
     live: [dl.GLASS_LIVE_MAX]LivePane = @splat(.{}),
     glass_frame: u64 = 0,
-    /// This draw keeps and reuses blurs (drawCached); off rebuilds them all.
     use_cache: bool = false,
     bg_built: bool = false,
-    /// This draw's wallpaper placement and clear (the bg blur draws them alone).
     wallpaper_cmd: ?dl.TexCmd = null,
     clear_col: dl.Color = .{},
     wp_tex: u32 = 0,
-    /// The pointer's image (setCursorImage), the `.cursor` texture source.
     cursor_tex: u32 = 0,
-    /// Built-in macOS SDF cursor atlas (ensureCursorAtlas), the `.cursor_atlas` texture source.
     cursor_atlas_tex: u32 = 0,
-    /// Uploaded UI icon textures (1-based slots 1..dl.MAX_UI_ICONS).
     ui_icon_tex: [dl.MAX_UI_ICONS]u32 = @splat(0),
     surfaces: [MAX_SURFACES]SurfTex = @splat(.{}),
     glyph_verts: [GLYPH_BATCH * 6 * 8]f32 = undefined,
     scratch: ?[]u8 = null,
 
-    /// Create the EGL display (GBM on `opts.drm_fd`, else surfaceless), a
-    /// GLES2 context with no surface, and the shader programs; leave it current.
     pub fn init(self: *RealGpu, opts: InitOptions) GpuError!void {
         const E = EglApi;
         self.* = .{};
@@ -737,7 +653,6 @@ const RealGpu = struct {
         self.p_tex = try Prog.build(shaders.window_vert, shaders.window_2d_frag, &tex_uniforms);
         if (self.has_external) self.p_ext = Prog.build(shaders.window_vert, shaders.window_ext_frag, &tex_uniforms) catch .{};
         self.p_glyph = try Prog.build(shaders.term_glyph_vert, shaders.term_glyph_frag, &glyph_uniforms);
-        // No glass without its programs: a :glass pane then draws as its fill.
         self.p_edge = Prog.build(shaders.quad_vert, glass_glsl.edge_frag, &edge_uniforms) catch .{};
         self.p_down = Prog.build(shaders.quad_vert, glass_glsl.down_frag, &kawase_uniforms) catch .{};
         self.p_up = Prog.build(shaders.quad_vert, glass_glsl.up_frag, &kawase_uniforms) catch .{};
@@ -799,8 +714,6 @@ const RealGpu = struct {
         st.* = .{};
     }
 
-    /// Copy one SHM buffer (`pixels` from its offset) into surface `idx`'s
-    /// GL_TEXTURE_2D: copy-on-commit, so the client may reuse the buffer at once.
     pub fn uploadShm(self: *RealGpu, idx: u16, pixels: []const u8, wl_format: u32, width: i32, height: i32, stride: i32) bool {
         const G = GlApi;
         const plan = planShmUpload(wl_format, width, height, stride, pixels.len, 0, self.has_bgra, self.has_row_length) orelse return false;
@@ -867,8 +780,6 @@ const RealGpu = struct {
         return create(self.dpy, null, EGL_LINUX_DMA_BUF_EXT, null, list.ptr);
     }
 
-    /// Import a linux-dmabuf wl_buffer as surface `idx`'s texture (zero copy:
-    /// EGLImageKHR + glEGLImageTargetTexture2DOES); YUV through GL_TEXTURE_EXTERNAL_OES.
     pub fn importDmabuf(self: *RealGpu, idx: u16, desc: *const DmabufDesc) bool {
         const G = GlApi;
         const bind = self.procs.imageTargetTexture orelse return false;
@@ -913,7 +824,6 @@ const RealGpu = struct {
         if (G.glCheckFramebufferStatus(G.GL_FRAMEBUFFER) != G.GL_FRAMEBUFFER_COMPLETE) return error.FramebufferIncomplete;
     }
 
-    /// An RGBA texture-backed framebuffer of `width` x `height` (headless frames).
     pub fn createOffscreenTarget(self: *RealGpu, width: u32, height: u32) GpuError!Target {
         const G = GlApi;
         var t: Target = .{ .width = width, .height = height };
@@ -927,7 +837,6 @@ const RealGpu = struct {
         return t;
     }
 
-    /// A framebuffer over an EGLImage of `desc` (glEGLImageTargetRenderbufferStorageOES).
     pub fn createDmabufTarget(self: *RealGpu, desc: *const DmabufDesc) GpuError!Target {
         const G = GlApi;
         const bind = self.procs.imageTargetRenderbuffer orelse return error.MissingExtension;
@@ -952,7 +861,6 @@ const RealGpu = struct {
         t.* = .{};
     }
 
-    /// A `format` buffer GBM allocates for scanout and rendering, with a framebuffer over it.
     pub fn allocScanout(self: *RealGpu, width: u32, height: u32, format: u32) GpuError!ScanoutBuffer {
         const B = GbmApi;
         const dev = self.gbm orelse return error.GbmFailed;
@@ -975,15 +883,10 @@ const RealGpu = struct {
         sb.* = .{};
     }
 
-    /// Execute `list` into `target`: rects through ui_sdf, textures through
-    /// window_2d / window_ext, glyphs batched through term_glyph (render/shaders.malm).
     pub fn draw(self: *RealGpu, list: *const dl.DrawList, target: *const Target, atlas: ?*font.FontAtlas) DrawStats {
         return self.drawCached(list, target, atlas, false);
     }
 
-    /// draw, keeping glass blurs across frames when `cache`: a `bg` command
-    /// reads the wallpaper's blur, a keyed one that need not `rebuild` reuses
-    /// its live blur. A `list.damage` repaints only that region.
     pub fn drawCached(self: *RealGpu, list: *const dl.DrawList, target: *const Target, atlas: ?*font.FontAtlas, cache: bool) DrawStats {
         self.use_cache = cache;
         self.bg_built = false;
@@ -1176,7 +1079,6 @@ const RealGpu = struct {
         pn.* = .{};
     }
 
-    /// Size pane `pn` for a W x H box: the backdrop copy and three chain levels.
     fn ensurePane(pn: *GlassPane, w: i32, h: i32) bool {
         const G = GlApi;
         if (pn.src != 0 and pn.src_w == w and pn.src_h == h) return true;
@@ -1214,8 +1116,6 @@ const RealGpu = struct {
         G.glDrawArrays(G.GL_TRIANGLE_STRIP, 0, 4);
     }
 
-    /// Blur `box` of the bound framebuffer into `pn` (glass.malm's
-    /// glass-build-live): copy it, then Kawase down and up `levels` steps.
     fn buildPane(self: *RealGpu, pn: *GlassPane, box: [4]i32, levels: u8, out: dl.Rect) bool {
         const G = GlApi;
         pn.valid = false;
@@ -1234,7 +1134,6 @@ const RealGpu = struct {
         return true;
     }
 
-    /// The Kawase chain over `pn.src`; leaves blending and scissoring on.
     fn runChain(self: *RealGpu, pn: *GlassPane, levels: u8) void {
         const G = GlApi;
         G.glDisable(G.GL_SCISSOR_TEST);
@@ -1256,10 +1155,6 @@ const RealGpu = struct {
         G.glEnable(G.GL_SCISSOR_TEST);
     }
 
-    /// The wallpaper's blur over the whole output: the wallpaper alone over the clear colour, drawn
-    /// into the pane's source, then blurred. Kept while the levels, the
-    /// output size and the wallpaper hold; a draw without the cache builds
-    /// it into a scratch pane instead.
     fn backgroundPane(self: *RealGpu, levels: u8, proj: [4]f32, out: dl.Rect) ?*GlassPane {
         const G = GlApi;
         const w: i32 = @intFromFloat(out.w);
@@ -1300,7 +1195,6 @@ const RealGpu = struct {
         return pn;
     }
 
-    /// The kept live blur of `key` over exactly `box` (the adapter's plan).
     pub fn glassCached(self: *const RealGpu, key: u64, box: [4]i32) bool {
         for (&self.live) |*l| {
             if (l.key == key and l.pane.valid) return std.mem.eql(i32, &l.pane.box, &box);
@@ -1308,7 +1202,6 @@ const RealGpu = struct {
         return false;
     }
 
-    /// Drop every kept blur (the wallpaper changed, or the GPU goes).
     pub fn invalidateGlass(self: *RealGpu) void {
         freePane(&self.bg);
         freePane(&self.bg_scratch);
@@ -1328,8 +1221,6 @@ const RealGpu = struct {
         }
     }
 
-    /// Where `key` keeps its live blur: its own entry, a free one, or the one
-    /// unused longest (never one used this frame).
     fn liveFor(self: *RealGpu, key: u64) ?*LivePane {
         var free: ?*LivePane = null;
         var oldest: ?*LivePane = null;
@@ -1342,9 +1233,6 @@ const RealGpu = struct {
         return free orelse oldest;
     }
 
-    /// render/glass.malm's drawBackdrop / drawRim for one GlassCmd, into the
-    /// framebuffer `draw` has bound, building its blur first when the
-    /// backdrop asks (or reading the wallpaper's, or the kept one).
     fn drawGlass(self: *RealGpu, gc: dl.GlassCmd, proj: [4]f32, out: dl.Rect) bool {
         const G = GlApi;
         if (self.p_edge.id == 0 or self.p_down.id == 0 or self.p_up.id == 0) return false;
@@ -1405,7 +1293,6 @@ const RealGpu = struct {
         return true;
     }
 
-    /// The wallpaper (packed RGB rows) as the `.wallpaper` texture source.
     pub fn setWallpaper(self: *RealGpu, rgb: []const u8, width: u32, height: u32) bool {
         const n = @as(usize, width) * height;
         if (width == 0 or height == 0 or rgb.len < n * 3) return false;
@@ -1423,8 +1310,6 @@ const RealGpu = struct {
         return self.wp_tex != 0;
     }
 
-    /// The pointer's image (premultiplied ARGB rows, as an XCursor file
-    /// holds them) as the `.cursor` texture source.
     pub fn setCursorImage(self: *RealGpu, argb: []const u32, width: u32, height: u32) bool {
         const n = @as(usize, width) * height;
         if (width == 0 or height == 0 or argb.len < n) return false;
@@ -1441,7 +1326,6 @@ const RealGpu = struct {
         return self.cursor_tex != 0;
     }
 
-    /// Upload a premultiplied ARGB icon into UI icon slot (1..dl.MAX_UI_ICONS).
     pub fn setUiIcon(self: *RealGpu, slot: u16, argb: []const u32, width: u32, height: u32) bool {
         if (slot == 0 or slot > dl.MAX_UI_ICONS) return false;
         const n = @as(usize, width) * height;
@@ -1512,14 +1396,12 @@ const RealGpu = struct {
         stats.draw_calls += 1;
     }
 
-    /// Read `target` back as 0xAARRGGBB words, top row first (as SoftRaster writes them).
     pub fn readPixels(_: *RealGpu, target: *const Target, out: []u32) bool {
         const G = GlApi;
         const n = @as(usize, target.width) * target.height;
         if (out.len < n) return false;
         G.glBindFramebuffer(G.GL_FRAMEBUFFER, target.fbo);
         G.glPixelStorei(G.GL_PACK_ALIGNMENT, 4);
-        // RGBA bytes land in `out` in place, then become ARGB words.
         G.glReadPixels(0, 0, @intCast(target.width), @intCast(target.height), G.GL_RGBA, G.GL_UNSIGNED_BYTE, out.ptr);
         const bytes = std.mem.sliceAsBytes(out[0..n]);
         for (out[0..n], 0..) |*w, i| {
@@ -1529,9 +1411,6 @@ const RealGpu = struct {
         return G.glGetError() == 0;
     }
 
-    /// A sync_file fd that signals when the GPU finishes what was submitted so
-    /// far (EGL_ANDROID_native_fence_sync), for the plane's IN_FENCE_FD; -1 when
-    /// unsupported, after a glFinish so the buffer is complete anyway.
     pub fn createFenceFd(self: *RealGpu) i32 {
         if (!self.has_fence) {
             GlApi.glFinish();
@@ -1552,7 +1431,6 @@ const RealGpu = struct {
         GlApi.glFinish();
     }
 
-    /// sgtg2_pool.TexOps.uploadRgba: an SGTG v2 GPU image as a GL_TEXTURE_2D.
     pub fn uploadRgbaTex(width: u32, height: u32, pixels: [*]const u8) u32 {
         const G = GlApi;
         var tex: u32 = 0;
@@ -1567,7 +1445,6 @@ const RealGpu = struct {
         return tex;
     }
 
-    /// sgtg2_pool.TexOps.deleteTex.
     pub fn deleteTex(tex: u32) void {
         if (tex != 0) GlApi.glDeleteTextures(1, &tex);
     }

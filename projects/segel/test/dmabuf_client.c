@@ -1,21 +1,3 @@
-/* A fullscreen Wayland client that draws with dma-bufs, for segel's DRM tests
- * on vkms (test/vkms_e2e.bb).  It asks for per-surface zwp_linux_dmabuf_v1
- * feedback, allocates its buffers with gbm on the feedback's main device in
- * the format and modifier of the first scanout tranche (else the main one),
- * and sets a 64x64 ARGB8888 LINEAR dma-buf cursor when the pointer enters,
- * so segel can scan the window out directly and put the cursor on an overlay
- * plane.  Buffers are in the display's own pixels at any fractional scale, as
- * Chrome's and mpv's are: vkms planes cannot scale.
- *
- * Usage: dmabuf_client [hex_rrggbb]
- *
- * Prints one line per fact on stdout:
- *   feedback main=MAJ:MIN tranches=N scanout=K
- *   scanout-tranche device=MAJ:MIN xrgb8888=MOD,MOD,...
- *   buffer WxH format=XR24 modifier=0xMOD planes=N scanout=0|1
- *   cursor set
- *   frame N        (every 30 frames)
- */
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <gbm.h>
@@ -69,7 +51,6 @@ struct app {
     bool configured, running, frame_pending, refullscreened;
     unsigned frames;
 
-    /* feedback being received */
     struct fmt_entry *table;
     size_t table_len;
     dev_t main_dev, tranche_dev;
@@ -78,12 +59,10 @@ struct app {
     int tranche_nmods;
     int ntranches, nscanout;
 
-    /* this round's pick: the first scanout tranche, else the first tranche */
     uint64_t pick_mods[MAX_MODS];
     int pick_nmods;
     bool pick_scanout;
 
-    /* chosen from the last complete feedback */
     uint64_t mods[MAX_MODS];
     int nmods;
     bool mods_scanout;
@@ -171,8 +150,6 @@ static void frame_done(void *data, struct wl_callback *cb, uint32_t t) {
     wl_callback_destroy(cb);
     struct app *a = data;
     a->frame_pending = false;
-    /* segel drops a fullscreen request made before the window maps, so ask
-     * again once it shows. */
     if (!a->refullscreened) {
         a->refullscreened = true;
         xdg_toplevel_set_fullscreen(a->toplevel, NULL);
@@ -216,8 +193,6 @@ static void draw(struct app *a) {
     wl_surface_commit(a->surface);
     if (++a->frames % 30 == 0) say("frame %u", a->frames);
 }
-
-/* Feedback */
 
 static void fb_done(void *data, struct zwp_linux_dmabuf_feedback_v1 *f) {
     (void)f;
@@ -301,8 +276,6 @@ static const struct zwp_linux_dmabuf_feedback_v1_listener feedback_listener = {
     .tranche_flags = fb_tranche_flags,
 };
 
-/* Pointer: a dma-buf cursor, so it can go on an overlay plane. */
-
 static void ptr_enter(void *data, struct wl_pointer *p, uint32_t serial, struct wl_surface *s, wl_fixed_t x, wl_fixed_t y) {
     (void)s; (void)x; (void)y;
     struct app *a = data;
@@ -346,8 +319,6 @@ static void preferred_scale(void *data, struct wp_fractional_scale_v1 *f, uint32
     ((struct app *)data)->scale120 = scale120;
 }
 static const struct wp_fractional_scale_v1_listener scale_listener = { .preferred_scale = preferred_scale };
-
-/* xdg-shell */
 
 static void wm_ping(void *d, struct xdg_wm_base *b, uint32_t serial) { (void)d; xdg_wm_base_pong(b, serial); }
 static const struct xdg_wm_base_listener wm_listener = { .ping = wm_ping };

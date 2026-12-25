@@ -1,10 +1,3 @@
-;; Tab pills spring (T440): with set-visuals! :tab-ms, a tab bar whose pills
-;; change (a tab closes, the others grow) draws each pill on its way from
-;; where it was to its new rect, a little past it and back, then stops
-;; drawing; :tab-ms 0 shows the new bar at once. Headless, no clients: the
-;; bar alone, its active pill tinted, read from screenshots.
-;;   ./build/segel --headless-eval '(load-file "test/tabmotion_e2e.clj")'
-;; TABMOTION_OUT=dir keeps the frames (PPM).
 (load-file "test/patience.clj")
 (load-file "test/scratch.clj")
 (load-file "test/held_clock.clj")
@@ -78,7 +71,6 @@
   (let [f0 (:frames (vm/perf))]
     (pump! 300)
     (check! (<= (- (:frames (vm/perf)) f0) 1) "settled, it draws no more frames")))
-;; :tab-ms 0, as :reduce: at once.
 (core/set-visuals! {:tab-ms 0})
 (bar! [1 2 3] 1)
 (pump! 100)

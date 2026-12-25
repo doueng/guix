@@ -1,6 +1,3 @@
-//! The hand-written Zig that render/clip.malm replaced (T503), kept as the
-//! oracle of tests.zig's differential test against the Malm-generated module.
-
 pub const Box = struct {
     x: i32 = 0,
     y: i32 = 0,
@@ -23,7 +20,6 @@ pub const Box = struct {
         return b.empty() or (a.x <= b.x and a.y <= b.y and a.x + a.w >= b.x + b.w and a.y + a.h >= b.y + b.h);
     }
 
-    /// The whole pixels a float rect touches.
     pub fn around(x: f32, y: f32, w: f32, h: f32) Box {
         const x0: i32 = @intFromFloat(@floor(x));
         const y0: i32 = @intFromFloat(@floor(y));
@@ -33,9 +29,6 @@ pub const Box = struct {
     }
 };
 
-/// A region as disjoint boxes: what is left of a box after cutting others
-/// out of it (the wallpaper not hidden under opaque glass). Past its capacity
-/// it stops cutting, so it only ever errs towards covering too much.
 pub const Boxes = struct {
     items: [32]Box = undefined,
     len: usize = 0,
@@ -53,8 +46,6 @@ pub const Boxes = struct {
         return self.items[0..self.len];
     }
 
-    /// Remove CUT: each box it meets splits into the bands above and below
-    /// it and the pieces left and right of it.
     pub fn subtract(self: *Boxes, cut: Box) void {
         if (cut.empty()) return;
         var out: Boxes = .{};

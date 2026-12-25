@@ -1,10 +1,3 @@
-;; Layer-shell surfaces (T353): slurp's region picker over headless segel.
-;;
-;; Runs inside `segel --headless-eval` (test/layer_e2e.bb drives it and judges
-;; the result). slurp maps a full-screen overlay layer surface; segel must
-;; configure it, draw it over the screen, and give it the pointer, so a drag
-;; on the cursor's signals selects a region and slurp prints it. Writes
-;; LAYER_OUT/facts.edn and two screenshots, before and during.
 (load-file "test/patience.clj")
 (load-file "test/scratch.clj")
 
@@ -35,7 +28,6 @@
 
 (pump! 200)
 (def before (shot! "before"))
-;; slurp reads boxes from stdin first: give it none.
 (def proc (p/process [slurp-bin] {:in "" :out :string :err :string
                                   :extra-env {"WAYLAND_DISPLAY" (core/socket-name)}}))
 (pump! 800)
@@ -53,8 +45,6 @@
 (def r (deref proc 2000 nil))
 (pump! 300)
 (def after (shot! "after"))
-;; slurp asks for the keyboard exclusively: Escape, sent with no click, must
-;; reach it and cancel the selection.
 (def esc-proc (p/process [slurp-bin] {:in "" :out :string :err :string
                                       :extra-env {"WAYLAND_DISPLAY" (core/socket-name)}}))
 (pump! 800)
@@ -66,9 +56,6 @@
 (when esc-alive (p/destroy esc-proc))
 (def esc (deref esc-proc 2000 nil))
 (pump! 200)
-;; A picker after others exit takes their client slot and wl_surface id:
-;; it must still get wl_pointer.enter before motion, or slurp crashes on
-;; the output it records on enter.
 (def again-proc (p/process [slurp-bin] {:in "" :out :string :err :string
                                         :extra-env {"WAYLAND_DISPLAY" (core/socket-name)}}))
 (pump! 800)

@@ -28,7 +28,6 @@
 
 (defn pump-ms! [ms] (pump! ms))
 
-;; Linux evdev constants
 (def EV_SYN 0)
 (def EV_KEY 1)
 (def EV_ABS 3)
@@ -143,14 +142,12 @@
   (assert! (core/render-now!) "render-now! succeeds")
   (pump-ms! 30))
 
-;; Configure macOS touchpad & cursor defaults matching user's init.clj
 (core/set-damage-check! true)
 (core/set-touchpad! {:tap true :tap-button-map :lrm :tap-drag false :drag-lock :off
                      :three-finger-drag true :natural-scroll true :pointer-speed 0.55
                      :scroll-speed 1.0 :scroll-axis-lock true :dwt true :dwt-ms 180})
 (core/set-cursor! {:size 20.0 :hide-on-type true :hide-idle-ms 0})
 
-;; Bind Super+h so we can verify compositor shortcuts do NOT hide the cursor
 (def bind-fired (atom 0))
 (swap! vm/keyreg keys/register-bind "SUPER+H" {:label "Test Super+h" :on-press #(swap! bind-fired inc)})
 (keys/sync-to-zig! @vm/keyreg)
@@ -179,15 +176,11 @@
         (assert! (some #{"globals seat 9 gestures 3 cursor_shape 1"} lines-a)
                  "probe-a bound wl_seat v9, gestures v3, cursor_shape v1"))
 
-      ;; --- 1. Slow 2f vertical scroll onset + lateral tremor (rail stability) ---
-      ;; Apple SPI trackpad: 95 units/mm; 0.2mm = 19 units, 0.35mm wobble = 33 units.
       (let [base-t 1000
             x0 -800 x1 800 y0 -4000
             frames (concat
                     [(mt-frame base-t [{:slot 0 :id 10 :x x0 :y y0}
                                        {:slot 1 :id 11 :x x1 :y y0}])]
-                    ;; 50 frames @ 8ms: steady +19 Y/frame (0.2mm/f -> 25mm/s slow scroll)
-                    ;; with alternating +/-35 X/frame (+/-0.37mm tremor = 18.4mm unsigned!)
                     (for [i (range 1 51)
                           :let [t (+ base-t (* i 8))
                                 wobble (if (even? i) 35 -35)
@@ -219,16 +212,13 @@
           (assert! (not (:compositor-hidden (core/cursor-info)))
                    "touchpad BTN_TOUCH/BTN_TOOL_* events never trigger hide-on-type")))
 
-      ;; --- 2. Deliberate horizontal breakout past 7mm ---
       (let [before-h (count (filter #(= 1 (:axis %)) (parse-axes (read-lines log-a))))
             base-t 2000
             frames (concat
                     [(mt-frame base-t [{:slot 0 :id 20 :x -800 :y -4000}
                                        {:slot 1 :id 21 :x 800 :y -4000}])]
-                    ;; Lock vertical rail first (+3mm Y)
                     [(mt-frame (+ base-t 16) [{:slot 0 :id 20 :x -800 :y -3700}
                                               {:slot 1 :id 21 :x 800 :y -3700}])]
-                    ;; Deliberately sweep +10mm X across 8 frames (+120 units/frame)
                     (for [i (range 1 9)
                           :let [t (+ base-t 16 (* i 16))
                                 dx (* i 120)]]
@@ -241,20 +231,14 @@
           (assert! (> after-h before-h)
                    (str "deliberate +10mm horizontal sweep breaks out of vertical rail (" (- after-h before-h) " h-axes)"))))
 
-      ;; --- 3. Atomic 2-finger DWT breakout (zero 1-finger cursor jump) ---
       (let [before-motion (count (filter #(str/starts-with? % "motion ") (read-lines log-a)))
             before-v (count (filter #(= 0 (:axis %)) (parse-axes (read-lines log-a))))]
-        ;; Type KEY_S at t=5000ms (also verifies keycode anonymization in trace later!)
         (inject-kb! [[5000 EV_KEY KEY_S 1] [5020 EV_KEY KEY_S 0]])
         (pump-ms! 30)
-        ;; Land 2 fingers inside 180ms DWT (t=5060ms), nudge slightly while in DWT,
-        ;; then after DWT expires (t=5220ms) glide both fingers down together (finger 0 slightly ahead).
         (inject-tp!
          [(mt-frame 5060 [{:slot 0 :id 30 :x -800 :y -4000} {:slot 1 :id 31 :x 800 :y -4000}])
           (mt-frame 5100 [{:slot 0 :id 30 :x -800 :y -3900} {:slot 1 :id 31 :x 800 :y -3920}])
-          ;; Still in DWT (5140 - 5000 = 140 < 180): suppressed
           (mt-frame 5140 [{:slot 0 :id 30 :x -800 :y -3800} {:slot 1 :id 31 :x 800 :y -3840}])
-          ;; DWT expired (5220 - 5000 = 220 >= 180); both moved > 2.5mm (> 238 units) -> atomic breakout!
           (mt-frame 5220 [{:slot 0 :id 30 :x -800 :y -3700} {:slot 1 :id 31 :x 800 :y -3720}])
           (mt-frame 5236 [{:slot 0 :id 30 :x -800 :y -3500} {:slot 1 :id 31 :x 800 :y -3520}])
           (mt-frame 5252 [{:slot 0 :id 30 :x -800 :y -3300} {:slot 1 :id 31 :x 800 :y -3320}])
@@ -267,8 +251,6 @@
           (assert! (> after-v before-v)
                    (str "atomic 2f DWT breakout resumes 2f scrolling immediately (v-axes: +" (- after-v before-v) ")"))))
 
-      ;; --- 4. Cursor visibility matrix (pixels + cursor-info + damage-check) ---
-      ;; Move pointer (> 1.5px from previous position after Test 3's KEY_S) back to center of pane-a
       (core/inject-pointer! (double (+ cx 10)) (double cy))
       (core/inject-pointer! (double cx) (double cy))
       (shoot!)
@@ -282,12 +264,10 @@
         (assert! (:present arr)
                  (str "visible macOS Retina pointer drawn (black body + white outline): " arr))
 
-        ;; 4a. Bare modifier key does NOT hide cursor
         (inject-kb! [[6000 EV_KEY KEY_LEFTSHIFT 1] [6020 EV_KEY KEY_LEFTSHIFT 0]])
         (shoot!)
         (assert! (not (:compositor-hidden (core/cursor-info))) "bare Shift modifier does not hide cursor")
 
-        ;; 4b. Compositor keybinding (Super+h) does NOT hide cursor
         (inject-kb! [[6100 EV_KEY KEY_LEFTMETA 1]
                      [6110 EV_KEY KEY_H 1]
                      [6120 EV_KEY KEY_H 0]
@@ -297,7 +277,6 @@
         (assert! (pos? @bind-fired) "Super+h binding fired through evdev")
         (assert! (not (:compositor-hidden (core/cursor-info))) "compositor shortcut Super+h does not hide cursor")
 
-        ;; 4c. Real typing (KEY_A forwarded to client) hides cursor AND erases pixels
         (inject-kb! [[6200 EV_KEY KEY_A 1] [6220 EV_KEY KEY_A 0]])
         (pump-ms! 30)
         (shoot!)
@@ -307,13 +286,11 @@
           (assert! (near-rgb? (apply rgb-at shot-path body) [0x89 0xb4 0xfa] 24)
                    (str "hidden cursor pixels erased back to pane-a blue: " (apply rgb-at shot-path body))))
 
-        ;; 4d. Sub-threshold micro-jitter (< 1.5 logical px, finger still down — not a tap!) keeps cursor hidden
         (inject-tp! [(mt-frame 6500 [{:slot 0 :id 40 :x 0 :y -3600}])
-                     (mt-frame 6516 [{:slot 0 :id 40 :x 10 :y -3600}])]) ; ~0.10mm -> ~0.3px < 1.5px
+                     (mt-frame 6516 [{:slot 0 :id 40 :x 10 :y -3600}])]) 
         (shoot!)
         (assert! (:compositor-hidden (core/cursor-info)) "sub-threshold micro-jitter keeps cursor hidden")
 
-        ;; 4e. Deliberate 1-finger touchpad move reveals cursor AND repaints pixels
         (inject-tp! [(mt-frame 6600 [{:slot 0 :id 40 :x 300 :y -3600}])
                      (mt-frame 6616 [{:slot 0 :id 40 :x 600 :y -3600}])
                      (mt-frame 6850 [{:slot 0 :id -1}])])
@@ -325,11 +302,9 @@
           (assert! (:present arr-r)
                    (str "revealed pointer black body + white outline drawn at new position: " arr-r)))
 
-        ;; Move back to center for client cursor tests
         (core/inject-pointer! (double cx) (double cy))
         (shoot!)
 
-        ;; 4f. Client wl_pointer.set_cursor(NULL) hides cursor pixels
         (send-cmd! pa "cursor hide")
         (assert! (pump-until! #(:client-hidden (core/cursor-info)))
                  "client wl_pointer.set_cursor(NULL) sets :client-hidden true")
@@ -341,7 +316,6 @@
           (assert! (near-rgb? (apply rgb-at shot-path body) [0x89 0xb4 0xfa] 24)
                    "client-hidden cursor pixels erased back to pane-a blue"))
 
-        ;; 4g. Client custom cursor surface (solid bright green 18x18 at hotspot 0,0)
         (send-cmd! pa "cursor surface 00ff00 18 18 0 0")
         (assert! (pump-until! #(= :surface (:mode (core/cursor-info))))
                  "client wl_pointer.set_cursor(surface) switches to :mode :surface")
@@ -353,22 +327,17 @@
           (assert! (near-rgb? (apply rgb-at shot-path spx) [0 255 0] 24)
                    (str "custom green cursor surface pixels drawn: " (apply rgb-at shot-path spx))))
 
-        ;; 4h. Client wp_cursor_shape_v1.set_shape(9 = text I-beam)
         (send-cmd! pa "cursor shape 9")
         (assert! (pump-until! #(and (= :shape (:mode (core/cursor-info))) (= 9 (:shape (core/cursor-info)))))
                  "wp_cursor_shape_v1.set_shape(9) switches to :mode :shape :shape 9")
         (shoot!)
         (assert! (:visible (first (:cursors (core/cursor-info)))) "text shape cursor visible"))
 
-      ;; --- 5. Pointer focus + cursor sync when window closes under stationary cursor ---
-      ;; Hide cursor from probe-a first, then close probe-a WITHOUT moving cursor!
       (send-cmd! pa "cursor hide")
       (assert! (pump-until! #(:client-hidden (core/cursor-info))) "probe-a hides cursor before closing")
       (vm/focus! wa)
       (vm/close-focused!)
       (assert! (pump-until! #(nil? (by-title "probe-a"))) "probe-a closes")
-      ;; probe-b expands under stationary cursor -> ptr-win must immediately become wb,
-      ;; client-hidden must clear, and immediate 2f scroll must reach probe-b!
       (assert! (pump-until! #(= wb (:ptr-win (core/cursor-info))))
                (str "stationary cursor immediately transfers :ptr-win to probe-b: " (:ptr-win (core/cursor-info))))
       (let [ci-b (core/cursor-info)]
@@ -376,14 +345,12 @@
                  "closing client that hid cursor restores cursor visibility on probe-b immediately"))
       (assert! (pump-until! #(some (fn [l] (str/starts-with? l "enter ")) (read-lines log-b)))
                "probe-b receives wl_pointer.enter without moving cursor")
-      ;; Immediate 2f scroll reaches probe-b!
       (inject-tp! [(mt-frame 8000 [{:slot 0 :id 50 :x -800 :y -4000} {:slot 1 :id 51 :x 800 :y -4000}])
                    (mt-frame 8016 [{:slot 0 :id 50 :x -800 :y -3600} {:slot 1 :id 51 :x 800 :y -3600}])
                    (mt-frame 8032 [{:slot 0 :id -1} {:slot 1 :id -1}])])
       (assert! (pump-until! #(seq (parse-axes (read-lines log-b))))
                "immediate 2f scroll after layout flip reaches probe-b without moving cursor")
 
-      ;; --- 6. Privacy-safe flight recorder dump + anonymization + deterministic replay ---
       (let [dumped (core/dump-input-trace! trace-path)]
         (assert! (and (number? dumped) (> dumped 50)) (str "dump-input-trace! wrote " dumped " records"))
         (let [bs (fs/read-all-bytes trace-path)
@@ -408,7 +375,6 @@
           (assert! (pump-until! #(> (count (parse-axes (read-lines log-b))) before-b))
                    "replayed trace delivers scroll events through full pipeline to probe-b")))
 
-      ;; --- 7. Partial-damage integrity across all cursor/window redraws ---
       (shoot!)
       (let [{:keys [damage-checked damage-mismatch damage-mismatch-px]} (vm/perf)]
         (assert! (pos? damage-checked) (str "damage-check ran on " damage-checked " frames"))

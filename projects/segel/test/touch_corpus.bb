@@ -1,34 +1,17 @@
 #!/usr/bin/env snabb
-;; Touchpad replay corpus: real human evdev logs from ChromiumOS touchpad-tests
-;; (BSD, test/corpus/LICENSE.chromiumos), rescaled onto the M1 Apple SPI
-;; trackpad and written as segel .evtrace files (SGLEVTR1, src/input/evdev.zig
-;; TraceHeader/TraceRecord) for the Zig corpus PBT (src/tests.zig, "pbt: touchpad
-;; corpus") and the Bombadil harness's replay action.
-;;
-;;   snabb test/touch_corpus.bb build OUT_DIR
-;;       test/corpus/chromeos_touchpad.txt.gz -> OUT_DIR/NN.evtrace + OUT_DIR/manifest.tsv
-;;   snabb test/touch_corpus.bb import CHECKOUT
-;;       re-curate the vendored subset from a touchpad-tests checkout
-;;
-;; Rescaling: each platform's observed position box maps affinely onto the M1
-;; range; touch size and pressure scale with it (the source pads' size in mm is
-;; unknown, so palm sizes are approximate and nothing gates on them). Every trace
-;; ends with all fingers and buttons up, as a real one does.
+;; Touchpad corpus from ChromiumOS touchpad-tests (BSD, test/corpus/LICENSE.chromiumos).
 (require '[babashka.fs :as fs]
          '[clojure.java.io :as io]
          '[clojure.string :as str])
 
 (def corpus "test/corpus/chromeos_touchpad.txt.gz")
 
-;; M1 Apple SPI trackpad (evdev.zig TraceHeader defaults).
 (def m1 {:x0 -5600 :x1 5705 :y0 -7400 :y1 200 :res 95.0 :major-res (/ 1600.0 22.0)})
 (def m1-width-mm (/ (- (:x1 m1) (:x0 m1)) (:res m1)))
-(def pressure-top 150) ; below segel's Force Touch deep-press threshold (180)
+(def pressure-top 150) 
 
 (def categories ["palm" "thumb" "pinch" "scroll" "swipe" "fling" "click" "tap" "drag"])
 (def mice #{"magicmouse" "ms-precision-mouse-1.0" "logitech-m650-1.0" "logitech-t620"})
-
-;; ---------------------------------------------------------------- import
 
 (defn category [name]
   (some #(when (str/includes? (str/lower-case name) %) %) categories))
@@ -63,7 +46,6 @@
         cand (filter #(and (not (mice (plat %))) (category (fs/file-name %))
                            (<= (events %) 2500) (mt-b? %))
                      logs)
-        ;; Up to 7 per category, round-robin over platforms for variety.
         sel (distinct
              (for [c categories
                    f (let [by-plat (vals (group-by plat (sort (filter #(= c (category (fs/file-name %))) cand))))]
@@ -82,8 +64,6 @@
         (doseq [l (str/split-lines (slurp f)) :when (str/starts-with? l "E: ")]
           (.write w (str l "\n")))))
     (println "wrote" corpus (count sel) "traces from" commit)))
-
-;; ---------------------------------------------------------------- build
 
 (defn parse-corpus
   "[{:name :cat :box {...} :expect [..] :unexpect [..] :events [[sec usec type code value] ...]}]"
@@ -119,7 +99,6 @@
   (let [{:keys [x0 x1 y0 y1 pmax]} box
         sx (/ (- (:x1 m1) (:x0 m1)) (double (max 1 (- x1 x0))))
         sy (/ (- (:y1 m1) (:y0 m1)) (double (max 1 (- y1 y0))))
-        ;; size: source units -> mm as if the pad were M1-wide -> M1 major units
         size-k (* (/ m1-width-mm (max 1 (- x1 x0))) (:major-res m1))
         [s0 u0] (first events)
         t0 (+ (* s0 1000000) u0)
@@ -139,7 +118,6 @@
                           v)])
                    nil)))
         out (vec (keep conv events))
-        ;; what is still down at the end
         st (reduce (fn [st [_ _ ty co v]]
                      (cond (and (= ty 3) (= co 0x2f)) (assoc st :slot v)
                            (and (= ty 3) (= co 0x39)) (update st :ids (if (neg? v) disj conj) (:slot st))
@@ -175,7 +153,6 @@
                           evs (rescale t)]]
                 (do (with-open [o (io/output-stream (str (fs/path out-dir file)))]
                       (.write o ^bytes (evtrace-bytes evs)))
-                    ;; file, name, category, records, forbidden validators
                     (str/join "\t" [file (:name t) (:cat t) (count evs) (str/join "," (:unexpect t))])))]
     (spit (str (fs/path out-dir "manifest.tsv")) (str (str/join "\n" lines) "\n"))
     (println "built" (count traces) "traces in" out-dir)))

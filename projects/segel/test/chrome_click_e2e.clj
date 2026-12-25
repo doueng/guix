@@ -1,15 +1,3 @@
-;; Real Google Chrome pointer accuracy under headless native_full segel (T615).
-;;
-;; Runs inside `segel --headless-eval`; test/chrome_click_e2e.bb drives it and
-;; judges the facts it writes. The page paints one red target at a time, at
-;; client positions the .bb passes in the URL hash, and reports in its title
-;; where each click landed (clientX/Y) and where the target was. The scenario
-;; finds the target in segel's own screenshot (what the person sees), moves
-;; the pointer onto its middle, clicks, and records the screenshot point, the
-;; cursor segel drew and what Chrome reported, windowed and then fullscreen.
-;;
-;; Chrome runs on its own throwaway profile and is killed only by pids
-;; carrying that profile dir, never by name.
 (load-file "test/patience.clj")
 (load-file "test/scratch.clj")
 
@@ -34,20 +22,15 @@
 
 (defn pump-until! [pred] (patience/until step! pred))
 
-;; segel runs in a scratch XDG_RUNTIME_DIR (the .bb's), but flatpak must see
-;; the session's: it records the sandbox in $XDG_RUNTIME_DIR/.flatpak, where
-;; the session's flatpak-portal looks it up when Chrome's preload zygote calls
-;; Spawn. Under the scratch dir the portal cannot find the requesting pid and
-;; Chrome never maps a window. So Chrome gets the session dir and segel's
-;; socket as an absolute WAYLAND_DISPLAY.
+;; Flatpak requires the session XDG_RUNTIME_DIR ($XDG_RUNTIME_DIR/.flatpak) so
+;; flatpak-portal can resolve Chrome's zygote pid on Spawn; pass segel's socket
+;; as an absolute WAYLAND_DISPLAY instead.
 (def env {"WAYLAND_DISPLAY" (str (System/getenv "XDG_RUNTIME_DIR") "/" (core/socket-name))
           "XDG_RUNTIME_DIR" (System/getenv "CHROME_XDG_RUNTIME_DIR")
           "SEGEL_SOCKET" (core/ipc-path) "DISPLAY" ""})
 (def profile (str (System/getenv "CHROME_PROFILE_ROOT") "/segel-click-e2e-" (System/currentTimeMillis)))
 (fs/create-dirs (str profile "/Default"))
 
-;; One 24x24 red target at a time on white; each mousedown reports its
-;; client point and button, then the next target shows.
 (def html
   (str "<!doctype html><html><head><title>READY</title></head>"
        "<body style='margin:0;background:#fff;overflow:hidden;height:100vh'>"
@@ -95,8 +78,6 @@
         box (fn [ps] (when (seq ps)
                        [(apply min (map first ps)) (apply min (map second ps))
                         (apply max (map first ps)) (apply max (map second ps))]))]
-    ;; Every pixel of the output takes the interpreter seconds. The 24 px target
-    ;; cannot slip through an 8 px grid; then only its surroundings are read whole.
     (when-let [[x0 y0 x1 y1] (box (hits 0 0 w h 8))]
       (box (hits (- x0 8) (- y0 8) (+ x1 9) (+ y1 9) 1)))))
 
@@ -119,12 +100,9 @@
             win (first (core/scene-windows))
             {:keys [x y w h]} win
             area [(long (* x scale)) (long (* y scale)) (long (* w scale)) (long (* h scale))]
-            ;; Settled: two screenshots 150 ms apart show the target alike
-            ;; (Chrome redraws for a while after going fullscreen).
             box (loop [i 0 prev nil]
                   (let [b (red-box (shoot! (str (name mode) "-" k)) area)]
                     (if (or (and b (= b prev)) (>= i 20)) b (do (pump! 150) (recur (inc i) b)))))
-            ;; middle of the drawn target, logical
             [lx ly] (when box [(/ (+ (box 0) (box 2) 1) 2.0 scale) (/ (+ (box 1) (box 3) 1) 2.0 scale)])]
         (when lx
           (core/inject-pointer! lx ly)

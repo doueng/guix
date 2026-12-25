@@ -1,24 +1,4 @@
 #!/usr/bin/env snabb
-;; Chrome's fullscreen notice under segel (T396): 'To exit full screen, press
-;; Esc' showed when a page went fullscreen and never went away. Runs headless
-;; segel with test/chrome_fullscreen_e2e.clj, which drives the real Google
-;; Chrome flatpak: a click on a page that calls the Fullscreen API, as
-;; YouTube's fullscreen button does. Judges Chrome's own Wayland protocol log
-;; (WAYLAND_DEBUG) and segel's screenshots:
-;;
-;;   Chrome asks for fullscreen and segel makes the window fullscreen
-;;   Chrome shows its bubble (a wl_subsurface of the window) and segel draws it
-;;   segel answers the bubble's wp_presentation feedback with presented: Chrome
-;;     starts the bubble's hide timer only once the bubble was presented
-;;   Chrome destroys the bubble within 7 s of showing it (about 4.5 s under
-;;     sway), and the screen there is the page again
-;;   the window is still fullscreen at the end (Chrome's presentation
-;;     watchdog did not throw it out)
-;;   no frame callback of Chrome's was left waiting more than a second
-;;
-;; Usage: bb test/chrome_fullscreen_e2e.bb  (SEGEL_BIN, default build/segel;
-;; VKBD, default build/vkbd_hold). Exits 77 when the com.google.Chrome flatpak
-;; is missing. Chrome runs on its own throwaway profile, never the user's.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]
@@ -43,7 +23,6 @@
   (println (if ok? "  ok  " "  FAIL") what (if (and (not ok?) detail) (pr-str detail) ""))
   (when-not ok? (swap! failures conj what)))
 
-;; --- screenshots --------------------------------------------------------
 (defn read-ppm [path]
   (let [bs (fs/read-all-bytes path)
         [tokens end] (loop [i 0 toks [] cur (StringBuilder.)]
@@ -67,7 +46,6 @@
             (bit-and 0xff (aget (:px img) (+ (:off img) ch (* 3 (+ X (* Y (:w img))))))))]
     (if (seq v) (/ (double (reduce + v)) (count v)) 0.0)))
 
-;; --- Chrome's protocol log ----------------------------------------------
 (defn secs
   "Seconds since midnight of a WAYLAND_DEBUG line's [HH:MM:SS.micro] stamp."
   [l]
@@ -95,8 +73,6 @@
         (when-let [x (@fb f)]
           (swap! fb dissoc f)
           (swap! fb assoc (str f "@" n) (assoc x :outcome (keyword what)))))
-      ;; A surface unmaps on a nil buffer or its destruction; a frame callback
-      ;; it asked for since need not come (it is not drawn).
       (when-let [[_ w b] (re-find #"-> wl_surface#(\d+)\.attach\((nil|wl_buffer)" l)]
         (swap! unmapped (if (= b "nil") conj disj) w))
       (when-let [[_ w] (re-find #"-> wl_surface#(\d+)\.destroy\(\)" l)]
@@ -108,7 +84,6 @@
     {:fullscreen-at fs-at :subs @subs :feedback (vals @fb) :end-t @last-t
      :waiting (into {} (remove (fn [[_ [w]]] (@unmapped w)) @cbs))}))
 
-;; --- run ----------------------------------------------------------------
 (let [r (p/shell {:out :string :err :string :continue true
                   :extra-env {"WAYLAND_DISPLAY" "" "SEGEL_SOCKET" "" "HYPRLAND_INSTANCE_SIGNATURE" ""
                               "RODER_SOCKET" (str dir "/roder.sock")
@@ -123,7 +98,6 @@
       shot (fn [s] (some-> (step s) :shot read-ppm))
       start (shot :start)
       scale (when (and start ow) (/ (double (:w start)) ow))
-      ;; The bubble: the largest subsurface Chrome made after asking for fullscreen.
       [bid bubble] (last (sort-by (fn [[_ b]] (:at b)) subs))
       at (fn [n re] (some (fn [l] (when-let [[_ x y] (re-find re l)] [(parse-long x) (parse-long y)]))
                           (drop n lines)))
@@ -132,9 +106,7 @@
       vp (when wl (some (fn [l] (second (re-find (re-pattern (str "-> wp_viewporter#\\d+\\.get_viewport\\(new id wp_viewport#(\\d+), wl_surface#" wl "\\)")) l))) lines))
       size (when vp (at (:at bubble) (re-pattern (str "-> wp_viewport#" vp "\\.set_destination\\((-?\\d+), (-?\\d+)\\)"))))
       mid (when (and pos size) [(+ (first pos) (quot (first size) 2)) (+ (second pos) (quot (second size) 2))])
-      ;; The page's own colour, beside the bubble at the same height.
       page-pt (when mid [(max 20 (- (first pos) 100)) (second mid)])
-      ;; The scenario's last step, on the log's clock (local time of day).
       end-t (or (some-> (last steps) :t java.time.Instant/ofEpochMilli
                         (.atZone (java.time.ZoneId/systemDefault)) .toLocalTime .toNanoOfDay (/ 1e9))
                 end-t)

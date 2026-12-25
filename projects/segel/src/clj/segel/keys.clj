@@ -15,7 +15,6 @@
    "META"  8
    "LOGO"  8})
 
-;; Linux evdev keycodes (linux/input-event-codes.h)
 (def keycodes
   {"ESCAPE" 1 "ESC" 1
    "1" 2 "2" 3 "3" 4 "4" 5 "5" 6 "6" 7 "7" 8 "8" 9 "9" 10 "0" 11
@@ -98,11 +97,11 @@
 (defn make-registry []
   {:next-id 1
    :next-node-id 1
-   :bindings []          ;; [{:id :chord :mods :keycode :kind :locked :repeating :on-press :on-release :label}]
-   :actions {}           ;; id -> {:on-press fn :on-release fn :chord str :label str}
-   :hold-values {}       ;; id -> return value of :on-press passed to :on-release
-   :leader-nodes {}      ;; node-id -> {:id :parent :key-label :title :rows [[k label] ...] :kind :action-id}
-   :leader-roots {}      ;; keyword name -> root node-id
+   :bindings []
+   :actions {}
+   :hold-values {}
+   :leader-nodes {}
+   :leader-roots {}
    :app-routes []})
 
 (defn- same-chord? [mods keycode x]
@@ -154,7 +153,6 @@
               (let [nid (:next-node-id r)]
                 [(-> r
                      (update :next-node-id inc)
-                     ;; Parent 0 is no node, so only a fired leaf enters the mode.
                      (assoc-in [:leader-nodes nid]
                                {:id nid :parent 0 :mods 0 :keycode 0 :kind :prefix :title title
                                 :rows (mapv (fn [[k v]] [k (:label v)]) items)}))
@@ -257,7 +255,6 @@
   "Push the compiled binding, leader trie, and app-route tables into Zig."
   [reg]
   (core/clear-bindings!)
-  ;; Sort global bindings with more modifier bits first so SUPER+SHIFT+M checks before SUPER+M.
   (doseq [b (sort-by #(- (popcount (:mods %))) (:bindings reg))]
     (core/add-binding! (:id b) (:mods b) (:keycode b) (:kind b) (:locked b) (:repeating b)))
   (doseq [n (sort-by :id (vals (:leader-nodes reg)))]

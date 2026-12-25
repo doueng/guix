@@ -1,10 +1,3 @@
-//! BPF_F_MMAPABLE focus_map writer for j313_sched.
-//!
-//! Writes segel's compositor PID, focused Wayland client PID, and vblank
-//! deadline into j313-schedd's focus_map via 3 atomic stores (~15 ns) on the
-//! 60/120 Hz render thread, watching the daemon's map socket via virke's
-//! non-blocking `j313_handoff` module. Degrades to a no-op if j313-schedd is
-//! not running and attaches when it starts.
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
@@ -12,7 +5,6 @@ const sys = @import("sys");
 pub const page_size: usize = 16384;
 pub const focus_flag_animating: u32 = 1 << 0;
 
-/// Matches desktop/build/j313-sched/src/j313_abi.h struct j313_focus byte-for-byte.
 pub const FocusMap = extern struct {
     seq: u32 = 0,
     compositor_tgid: u32 = 0,
@@ -77,20 +69,8 @@ fn roleOf(cmdline: []const u8) Role {
     return if (chromium) .other_chromium else .unrelated;
 }
 
-/// The process beside a focused client that draws for it.
-///
-/// Only Chromium (Chrome, Electron) has one the compositor can name: its
-/// browser process holds the Wayland connection while its GPU process
-/// rasterizes and composites. The rest have none, and publish 0:
-///   - A single-process client is its own renderer. So is an SGTG v2 producer:
-///     its slab binds to a window only when the pid that attached it is the
-///     Wayland client's (sgtg2_pool.surfaceKey), so Kaj's panes are Kaj's pid,
-///     and the program inside a pane is known to Kaj alone.
-///   - Chrome's active-tab renderer: no protocol says which of the renderers
-///     it is, and boosting a background tab's would be worse than none.
 pub const Helper = union(enum) {
     none,
-    /// A Chromium client whose GPU process is not up (yet, or after a crash).
     starting,
     pid: u32,
 
@@ -101,9 +81,6 @@ pub const Helper = union(enum) {
         };
     }
 
-    /// Looks for CLIENT's helper under PROC. The GPU process is the browser's
-    /// child, or its unsandboxed zygote's; the sandboxed zygote, parent of
-    /// every tab's renderer, is not descended into.
     fn find(proc: []const u8, client: u32) Helper {
         if (client == 0) return .none;
         const own = Children.scan(proc, client);
@@ -115,7 +92,6 @@ pub const Helper = union(enum) {
         return if (own.chromium) .starting else .none;
     }
 
-    /// A pid that exited or was reused fails its own cmdline.
     fn alive(self: Helper, proc: []const u8) bool {
         return switch (self) {
             .pid => |p| roleAt(proc, p) == .gpu,
@@ -124,7 +100,6 @@ pub const Helper = union(enum) {
     }
 };
 
-/// The Chromium processes among one process's children, 0 for none.
 const Children = struct {
     gpu: u32 = 0,
     gpu_zygote: u32 = 0,
@@ -175,7 +150,6 @@ const Children = struct {
 
 const path_max = 256;
 
-/// Chromium's --type comes within the first arguments, so a prefix will do.
 fn roleAt(proc: []const u8, pid: u32) Role {
     var buf: [1024]u8 = undefined;
     return roleOf(readProc(&buf, "{s}/{d}/cmdline", .{ proc, pid }));
@@ -192,10 +166,6 @@ fn readProc(buf: []u8, comptime fmt: []const u8, args: anytype) []const u8 {
 }
 
 pub const SchedFocus = struct {
-    /// focus_map's fd, handed over by j313-schedd's map socket. The daemon's
-    /// connection closing is how a respawn shows, so no pin path or inode is
-    /// compared (a re-pinned map can reuse the old inode number).
-    /// Non-blocking (`wait_ms = 0`): never stall the 120 Hz render thread.
     maps: handoff.Client = .{ .want = handoff.Slot.focus_map.bit(), .wait_ms = 0 },
     ptr: ?*volatile FocusMap = null,
     compositor_tgid: u32 = 0,
@@ -206,11 +176,8 @@ pub const SchedFocus = struct {
     proc: []const u8 = "/proc",
     last_refresh_mhz: u32 = 60000,
     last_flags: u32 = 0,
-    /// Headless, sim and SEGEL_DRM_CARD segels (tests) leave the live scheduler's focus_map alone.
     disabled: bool = false,
 
-    /// segel's writer for the running j313-schedd, disabled when its socket's
-    /// path cannot be resolved.
     pub fn live() SchedFocus {
         var self: SchedFocus = .{};
         if (handoff.Client.initCtx(runtime_ctx.Ctx.fromEnv(), handoff.Slot.focus_map.bit())) |client| {
@@ -221,8 +188,6 @@ pub const SchedFocus = struct {
         return self;
     }
 
-    /// Drive a pending non-blocking handshake or disconnect wakeup from epoll,
-    /// republishing the current focus if a new generation just attached.
     pub fn poll(self: *SchedFocus) void {
         if (self.disabled) return;
         const had_ptr = self.ptr != null;
@@ -231,8 +196,6 @@ pub const SchedFocus = struct {
         if (!had_ptr and self.ptr != null) self.publishCurrent(now);
     }
 
-    /// Advances the non-blocking handoff client; steady-state epoll wakeups
-    /// call poll() only when the socket becomes readable/closed.
     fn ensureMapped(self: *SchedFocus, now_ns: u64) void {
         if (self.disabled) return;
         if (self.compositor_tgid == 0) {
@@ -242,14 +205,10 @@ pub const SchedFocus = struct {
         switch (self.maps.refresh(now_ns)) {
             .none => {},
             .lost => self.unmap(),
-            // A run's fds replace whatever was mapped. Callers publish right after
-            // this, which republishes the whole focus state (compositor, focused
-            // and aux tgids) into the new run's zeroed map.
             .attached, .new_generation => {
                 self.unmap();
-                const prot: u32 = 0x1 | 0x2; // PROT_READ | PROT_WRITE
+                const prot: u32 = 0x1 | 0x2;
                 const mrc = linux.mmap(null, page_size, @bitCast(prot), .{ .TYPE = .SHARED }, self.maps.mapFd(.focus_map), 0);
-                // Not mappable: drop the fds and try again after a probe interval.
                 if (linux.errno(mrc) != .SUCCESS) return self.maps.reset();
                 self.ptr = @ptrFromInt(mrc);
             },
@@ -271,12 +230,8 @@ pub const SchedFocus = struct {
         });
     }
 
-    /// How long a crashed GPU process, or one that started after its browser
-    /// took the focus, goes unnoticed.
     const helper_recheck_ns: u64 = 1_000_000_000;
 
-    /// Publish CLIENT (0: nobody) as the focused process, with its helper.
-    /// Cheap when nothing changed: every event-loop turn and frame calls it.
     pub fn follow(self: *SchedFocus, client: u32) void {
         self.followAt(client, monoNs());
     }
@@ -371,15 +326,10 @@ test "FocusMap ABI layout and seqlock publish" {
     try t.expectEqual(@as(u64, 26_666_666), page.next_vblank_ns);
     try t.expectEqual(focus_flag_animating, page.flags);
 
-    // SchedFocus must never stall the render thread with a blocking wait_ms.
     const sf_default: SchedFocus = .{};
     try t.expectEqual(@as(i32, 0), sf_default.maps.wait_ms);
 }
 
-// Promise: the published aux is the focused client's own GPU process, whatever
-// starts, crashes and takes the focus: right at once when the focus moves, within
-// helper_recheck_ns when the process changes under it, and never another
-// client's. The oracle is the generated process table, written as a /proc tree.
 test "focused_aux_tgid follows the focused client's GPU process (seeded process tables)" {
     const t = std.testing;
     const Client = struct {
@@ -410,7 +360,6 @@ test "focused_aux_tgid follows the focused client's GPU process (seeded process 
             try self.dir.createDirPath(t.io, std.fs.path.dirname(path).?);
             try self.dir.writeFile(t.io, .{ .sub_path = path, .data = data });
         }
-        /// PID with ARGV, and KIDS under its thread THREAD of THREADS.
         fn process(self: @This(), pid: u32, argv: []const u8, threads: u32, thread: u32, kids: []const u32) !void {
             var b: [128]u8 = undefined;
             const joined = b[0..argv.len];
@@ -478,7 +427,6 @@ test "focused_aux_tgid follows the focused client's GPU process (seeded process 
         sf.maps.path = try std.fmt.bufPrintSentinel(&sock_buf, "{s}/no-daemon", .{sf.proc}, 0);
         defer sf.deinit();
 
-        // Swarm: per-seed weights over {GPU starts, GPU exits, focus moves, time passes}.
         var w: [4]u32 = undefined;
         for (&w) |*x| x.* = r.uintLessThan(u32, 6);
         w[2] += 1;
@@ -539,12 +487,6 @@ test "focused_aux_tgid follows the focused client's GPU process (seeded process 
     }
 }
 
-// Map-following DST against a real handoff socket and real files.
-// Promise: whatever page segel writes is the live j313-schedd run's focus_map
-// (never a dead run's, even when the new run's map reuses the old inode); a
-// tick after attaching leaves that map holding segel's whole focus state; a
-// daemon exit unmaps at the next tick; a live daemon is reattached within one
-// probe interval.
 test "focus_map writes follow j313-schedd respawns and republish the focus (seeded DST on a real handoff socket)" {
     const t = std.testing;
     const marker_off: u64 = 8192;
@@ -646,8 +588,6 @@ test "focus_map writes follow j313-schedd respawns and republish the focus (seed
         sf.maps.path = &d.sock;
         sf.maps.wait_ms = 0;
         defer sf.deinit();
-        // Swarm: per-seed weights over {fresh respawn, same-identity respawn, exit, pump, advance,
-        // setFocus tick, publishFrame tick}.
         var w: [7]u32 = undefined;
         for (&w) |*x| x.* = r.uintLessThan(u32, 6);
         w[3] += 1;
@@ -681,14 +621,12 @@ test "focus_map writes follow j313-schedd respawns and republish the focus (seed
                     else
                         sf.publishFrameAt(([_]u32{ 0, 60000, 120000 })[r.uintLessThan(usize, 3)], r.boolean(), now);
                     if (sf.ptr) |p| {
-                        // Safety: the mapped page is the live run's focus_map.
                         try t.expect(d.up());
                         try t.expectEqual(d.generation, sf.maps.generation);
                         const page: [*]const volatile u8 = @ptrCast(p);
                         var g: u64 = 0;
                         for (std.mem.asBytes(&g), 0..) |*b, i| b.* = page[marker_off + i];
                         try t.expectEqual(d.generation, g);
-                        // Republish: the live map holds the whole focus state.
                         var bytes: [@sizeOf(FocusMap)]u8 = undefined;
                         try t.expectEqual(bytes.len, linux.pread(d.liveFd(.focus_map), &bytes, bytes.len, 0));
                         const live = std.mem.bytesToValue(FocusMap, &bytes);
@@ -710,7 +648,6 @@ test "focus_map writes follow j313-schedd respawns and republish the focus (seed
                     } else {
                         for (sf.maps.fds) |f| try t.expectEqual(@as(i32, -1), f);
                         if (was_mapped) reach_exit_unmapped += 1;
-                        // Bounded latency: a live daemon is retried within one probe.
                         const c = &sf.maps;
                         if (d.up()) try t.expect(c.pending or (c.last_probe_ns != null and now - c.last_probe_ns.? < c.probe_ns));
                     }
@@ -718,7 +655,6 @@ test "focus_map writes follow j313-schedd respawns and republish the focus (seed
             }
         }
     }
-    // Reach: respawns of both kinds were followed, exits unmapped.
     try t.expect(reach_respawn_followed > 0);
     try t.expect(reach_same_identity_followed > 0);
     try t.expect(reach_exit_unmapped > 0);

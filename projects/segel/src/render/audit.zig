@@ -1,14 +1,3 @@
-//! Compositor-internal frame-audit oracle (SEGEL_FRAME_AUDIT=1 / set-frame-audit!).
-//!
-//! Runs zero-allocation invariant and pixel checks inside segel on every
-//! presented frame when enabled:
-//!   - `ui_desync_frames`: UI tab bar disagrees with committed active_wins
-//!   - `blank_pane_frames`: a newly mapped or resumed terminal pane rendered as a
-//!     solid uniform blank rectangle (0 interior pixel variance)
-//!   - `hole_frames`: closing a tiled window exposed an uncovered wallpaper hole
-//!     instead of gliding neighbors over a close-ghost snapshot
-//!   - `reversal_frames`: committed layout bounced A -> B -> A within 250 ms
-//!   - `grid_frames`: window draws rendered via the SGTG v1 AGX GPU cell-grid path
 const std = @import("std");
 const sys = @import("sys");
 const scene_mod = @import("scene.zig");
@@ -30,12 +19,10 @@ pub const FrameAudit = struct {
     base_mismatch_frames: u64 = 0,
     base_gap_frames: u64 = 0,
 
-    // Previous frame visible window tracking (for newly-appeared / resumed detection & hole check)
     tracked: core.TrackedWins = .{},
     prev_tiled_area: i64 = 0,
     prev_tiled_count: usize = 0,
 
-    // Recent distinct layout signatures for A -> B -> A reversal detection
     sig_history: core.SigHistory = .{},
 
     pub fn init(self: *FrameAudit) void {
@@ -54,7 +41,6 @@ pub const FrameAudit = struct {
         };
     }
 
-    /// Pure-logic layout invariants checked on every committed frame (both GLES and Pixman).
     pub fn recordSceneFrame(
         self: *FrameAudit,
         scene: *const scene_mod.Scene,
@@ -66,9 +52,6 @@ pub const FrameAudit = struct {
         if (!self.enabled) return;
         self.frames_audited += 1;
 
-        // 1. UI / layout synchronization check: when UI motion has settled and no
-        //    layout barrier is in flight, every active sliding tab indicator must
-        //    align with a pill whose win_id is in active_wins.
         if (!scene.has_pending and !scene.ui_motion.active() and scene.active_len > 0) {
             for (scene.ui_tree.quads[0..scene.ui_tree.quads_len]) |ind| {
                 if (ind.anim_id == 0 or ind.anim_id >= 100 or ind.opacity < 0.95) continue;
@@ -91,9 +74,6 @@ pub const FrameAudit = struct {
             }
         }
 
-        // 1b. Tab-indicator containment check: on EVERY frame (including mid-spring),
-        //     every sliding tab indicator must stay horizontally within its bar's pill groups
-        //     (uses `groups` rather than `quads` because the active pill itself is transparent).
         for (scene.ui_tree.quads[0..scene.ui_tree.quads_len]) |ind| {
             if (ind.anim_id == 0 or ind.anim_id >= 100 or ind.opacity <= 0.05) continue;
             var min_x: f32 = 1e9;
@@ -112,9 +92,6 @@ pub const FrameAudit = struct {
             }
         }
 
-        // 2. Wallpaper hole check: when a tiled window disappears while tiled
-        //    neighbors remain, total covered area (active tiled windows + active
-        //    close/fade ghosts) must not abruptly drop by > 15% of output area.
         var cur_tiled_count: usize = 0;
         var cur_tiled_area: i64 = 0;
         for (scene.active_wins[0..scene.active_len]) |pw| {
@@ -137,20 +114,16 @@ pub const FrameAudit = struct {
         self.prev_tiled_count = cur_tiled_count;
         self.prev_tiled_area = cur_tiled_area;
 
-        // 3. Reversal check (A -> B -> A within 250 ms where B lasted <= 3 frames).
         const sig = layoutSignature(scene.active_wins[0..scene.active_len]);
         if (self.sig_history.record(sig, now_ms)) {
             self.reversal_frames += 1;
         }
     }
 
-    /// Check whether `win_id` was absent on the previous audited frame
-    /// (newly mapped, switched to, or resumed from another workspace).
     pub fn isNewlyVisible(self: *const FrameAudit, win_id: u64) bool {
         return self.tracked.isNewlyVisible(win_id);
     }
 
-    /// Snapshot current visible window IDs at end of frame.
     pub fn commitVisibleIds(self: *FrameAudit, wins: []const scene_mod.PlacedWindow) void {
         if (!self.enabled) return;
         self.tracked.clear();
@@ -158,7 +131,6 @@ pub const FrameAudit = struct {
         for (wins[0..n]) |pw| _ = self.tracked.push(pw.win_id);
     }
 
-    /// Record a blank-pane violation (called by GLES pixel variance sampler).
     pub fn recordBlankPane(self: *FrameAudit) void {
         if (!self.enabled) return;
         self.blank_pane_frames += 1;
@@ -176,7 +148,6 @@ fn layoutSignature(wins: []const scene_mod.PlacedWindow) u64 {
     var ids: [MAX_TRACKED_WINS]u64 = undefined;
     const n = @min(wins.len, MAX_TRACKED_WINS);
     for (0..n) |i| ids[i] = wins[i].win_id;
-    // Insertion sort so signature is order-independent.
     var i: usize = 1;
     while (i < n) : (i += 1) {
         const key = ids[i];

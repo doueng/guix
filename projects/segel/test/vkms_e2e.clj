@@ -51,13 +51,10 @@
         (fail! "the dmabuf client did not map; its output:" (pr-str (lines))))
       (when-let [err (line #"^error")] (fail! "dmabuf client:" err))
 
-      ;; 1. dmabuf feedback with a scanout tranche, and a buffer in its modifier.
       (when-not (pump-until! #(pos? (counter :dmabuf-feedback)))
         (fail! "segel sent no scanout feedback to the fullscreen window"))
       (when-not (pump-until! #(line #"^scanout-tranche"))
         (fail! "the client got no scanout tranche:" (pr-str (lines))))
-      ;; The card's primary plane modifiers (drm_info, via test/vkms_e2e.bb), else
-      ;; LINEAR, the only one vkms planes take.
       (let [mods (some-> (line #"^scanout-tranche") (->> (re-find #"xrgb8888=(\S*)")) second (str/split #",") set)
             want (set (str/split (or (not-empty (System/getenv "VKMS_PRIMARY_MODIFIERS")) "0x0") #","))]
         (when-not (and (seq mods) (every? want mods))
@@ -69,10 +66,8 @@
             (fail! "the client's buffer modifier" m "is not in the scanout tranche" (pr-str mods)))))
       (println "INFO" (line #"^scanout-tranche") "|" (last (filter #(str/starts-with? % "buffer") (lines))))
 
-      ;; 2. Direct scanout: the client's frames reach the primary plane uncomposited.
       (grows! :direct-scanout 20 "direct scanout did not engage for the fullscreen dma-buf window")
 
-      ;; 3. The dma-buf cursor on the overlay plane, scanout kept.
       (if (or (not overlay?) (= "1" (System/getenv "VKMS_SKIP_CURSOR")))
         (println "SKIPPED overlay: vkms was loaded without enable_overlay=1 or with a cursor plane, or VKMS_SKIP_CURSOR=1")
         (let [[w h] (core/output-size)]
@@ -86,9 +81,6 @@
             (when-not (patience/until move! #(>= (counter :overlay-frames) (+ o0 10)))
               (fail! "the cursor did not go on the overlay plane (overlay-frames went from" o0 "to" (str (counter :overlay-frames) ")"))))))
 
-      ;; 4. A video subsurface (T477): mpv --vo=dmabuf-wayland hands its NV12
-      ;; dma-buf to segel in a subsurface, which goes on the overlay plane with
-      ;; the rest composed on the primary; its frames then update only the plane.
       (if-let [cmd (and overlay? (not-empty (System/getenv "VKMS_VIDEO_CMD")))]
         (do (p/destroy-tree proc)
             (when-not (pump-until! #(empty? (vm/windows))) (fail! "the dmabuf client did not go away"))
@@ -98,7 +90,6 @@
                 (when-not (pump-until! #(= 1 (count (vm/windows))))
                   (fail! "the video player did not map; its output:" (slurp vlog)))
                 (grows! :video-plane 20 (str "the NV12 video subsurface did not go on the overlay plane; the player said: " (slurp vlog)))
-                ;; Video-only frames are plane updates: no composed frame each.
                 (let [f0 (counter :frames) v0 (counter :video-plane) d0 (counter :direct-scanout)]
                   (pump! 2000)
                   (println "INFO video: frames" (- (counter :frames) f0) "on the plane" (- (counter :video-plane) v0)

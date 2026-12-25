@@ -1,21 +1,3 @@
-/* A test-pattern Wayland client that draws as Chrome and GTK do at a fractional
- * scale: it takes wp_fractional_scale_v1's preferred scale, draws its buffer at
- * logical size x scale, and maps it back to the logical size with wp_viewporter.
- *
- * Usage: pattern_client <log_path> [stripes]
- *
- * With stripes it draws as Chrome does: the buffer is ceil(logical x scale),
- * one pixel larger than the window when that is fractional, and
- * wp_viewport.set_source names the round(logical x scale) part to show. The top
- * half is 1-px black and white columns, the bottom half 1-px rows, so a
- * compositor that squeezes the whole buffer into the window turns them grey.
- *
- * Draws a grey buffer with a white disc in its centre, radius a quarter of the
- * buffer's shorter side, so a screenshot shows whether the compositor kept the
- * disc round and at one buffer pixel per output pixel. Appends to log_path, after
- * each commit: commit W H PW PH SCALE120 RADIUS (logical size, buffer size,
- * preferred scale in 120ths, disc radius in buffer pixels).
- */
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <math.h>
@@ -58,7 +40,6 @@ static void draw(struct app *a) {
     int w = a->width > 0 ? a->width : 640;
     int h = a->height > 0 ? a->height : 480;
     uint32_t s120 = a->scale120 ? a->scale120 : 120;
-    /* The protocol's rounding: buffer = round(logical * scale). */
     int pw = (int)((w * s120 + 60) / 120);
     int ph = (int)((h * s120 + 60) / 120);
     int sw = pw, sh = ph;

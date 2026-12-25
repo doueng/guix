@@ -1,13 +1,4 @@
 #!/usr/bin/env snabb
-;; Does each tab pill keep its title inside it (T365), centred (T440)? Boots
-;; headless segel (GLES, 2560x1600 @ 1.6) and draws a tab bar of four glass
-;; pills: a short active one, then two titles far longer than a pill (one with
-;; ● and ·, one with wide CJK and combining characters), then a short one. It
-;; reads the frame: the gap after each pill and the next pill's padding hold
-;; no glyph ink, every label draws, the long ones end in an ellipsis inside
-;; their pill, and the short one sits in the middle of its pill.
-;;
-;; Usage: SEGEL_BIN=build/segel bb test/tabbar_e2e.bb
 (require '[babashka.fs :as fs]
          '[babashka.process :as p])
 
@@ -24,8 +15,6 @@
               4 {:title "5 agy"}})
 (def shot (str out-dir "/tabbar.ppm"))
 
-;; The pills as segel.ui lays them out: equal widths, segel.ui/tab-gap (6)
-;; apart, padded half their height on each side.
 (def gap 6)
 (def pad (/ (:h bar) 2))
 (def n (count (:members bar)))
@@ -33,7 +22,6 @@
 (defn pill-x [i] (* i (+ pill-w gap)))
 
 (defn segel-expr []
-  ;; Glass off: its rim at a pill's ends would read as ink; this is about text.
   (str "(segel.core/set-visuals! {:glass false})"
        "(segel.core/commit-ui! (segel.ui/build-ui-tree {:tab-bars [" (pr-str bar) "] :windows " (pr-str windows) "} [1600 1000]))"
        "(segel.core/screenshot! " (pr-str shot) ")"
@@ -89,7 +77,6 @@
           (gate! (pos? label) (str "pill " (inc i) "'s label draws"))
           (when (< i (dec n))
             (gate! (pos? tail) (str "pill " (inc i) "'s long title fills its pill to the ellipsis"))))
-        ;; The short title is centred: its ink's middle is the pill's.
         (let [i (dec n)
               cols (ink-cols img (pill-x i) (+ (pill-x i) pill-w))
               mid (when (seq cols) (/ (+ (apply min cols) (apply max cols)) 2.0 scale))
@@ -101,10 +88,6 @@
           (gate! (zero? spill) (str "nothing draws past pill " (inc i) " (" spill " px of ink in its padding, the gap and the next one's)"))))))
   (catch Exception e (gate! false (str "tab bar: " (ex-message e)))))
 
-;; 2. The glass (T440): over a wallpaper of fine checks, a tab pill's own
-;; lens (segel.ui/tab-glass) keeps its face smooth, where the same pill on
-;; the panes' lens (:blur true) refracts the sharp backdrop into speckles.
-;; Compared on the label-free left part of each face.
 (def glass-shot (str dir "/tabbar-glass.ppm"))
 
 (defn wallpaper! []
@@ -131,8 +114,6 @@
         n (count vs) m (/ (reduce + vs) (double n))]
     (Math/sqrt (/ (reduce + (map #(let [d (- % m)] (* d d)) vs)) n))))
 
-;; One tab, as segel.ui draws it at the session's 18 px, at the top; below
-;; it the same pill with :blur true.
 (def glass-expr
   (str "(segel.core/set-visuals! {:blur true :glass true})"
        "(segel.core/load-wallpaper! " (pr-str (str dir "/wp.jpg")) ")"
@@ -154,7 +135,6 @@
       (gate! (and (zero? (:exit r)) (fs/exists? glass-shot)) "headless segel drew the glass pills")
       (when (fs/exists? glass-shot)
         (let [img (read-ppm glass-shot)
-              ;; The face between the round end and the centred label.
               tab (spread img 115 103 90 12)
               plain (spread img 115 203 90 12)]
           (println "  pill face spread: tab lens" (format "%.1f" tab) "panes' lens" (format "%.1f" plain))

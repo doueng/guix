@@ -1,23 +1,3 @@
-;; segel --greeter CONFIG: the login screen greetd runs (Liquid Glass over the
-;; desktop's wallpaper, drawn from the design tokens). It speaks greetd's IPC
-;; (create_session, post_auth_message_response, start_session,
-;; cancel_session) and exits once greetd has the session to start.
-;;
-;; Every rule lives in one pure reducer, `step`: state x event ->
-;; [state effects]. The phase is one field, so a request in flight, a prompt
-;; waiting for an answer and a session starting cannot be mixed up:
-;;
-;;   :typing          no greetd session; Enter sends create_session
-;;   :authenticating  a request is in flight; keys only update Caps Lock
-;;   :answer          PAM asked something segel cannot answer by itself
-;;                    (a second prompt, a new password): Enter answers it
-;;   :starting        start_session is in flight
-;;   :cancelling      cancel_session is in flight after an error
-;;   :done            greetd starts the session once segel exits
-;;
-;; The password is held only until it is sent, and is cleared on any error,
-;; on Escape and when greetd goes away. `run!` performs the effects;
-;; `main` is the loop.
 (ns segel.greeter
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
@@ -34,8 +14,6 @@
   "A session that ended this soon after starting is taken to have failed:
   the next greeter preselects the next session."
   20000)
-
-;; ---------------------------------------------------------------- sessions
 
 (defn parse-desktop
   "{:name :exec :desktop} from a wayland-sessions .desktop file's text, or nil
@@ -72,8 +50,6 @@
   ["XDG_SESSION_TYPE=wayland"
    (str "XDG_SESSION_DESKTOP=" desktop)
    (str "XDG_CURRENT_DESKTOP=" desktop)])
-
-;; ------------------------------------------------------------------- model
 
 (defn initial-state
   "The greeter's state for CFG (:user, :layout), SESSIONS and LAST, the
@@ -184,7 +160,6 @@
           [(assoc st :phase :answer :password "" :focus :password
                   :prompt {:text (str/trim text) :secret? (= subtype "secret")} :message nil)
            []])
-        ;; info and error messages need an empty answer to go on.
         [(assoc st :message {:kind (if (= subtype "error") :error :info) :text (str/trim text)})
          [[:send :post-auth-message-response nil]]])
       :success (start-session (assoc st :pending nil) now)
@@ -237,14 +212,6 @@
     [(cond-> st'
        (and (:confirm st') (>= now (:until (:confirm st')))) (assoc :confirm nil))
      fx]))
-
-;; -------------------------------------------------------------------- view
-;; Liquid Glass, as the desktop is (T370 after T403, T440 and T447): the
-;; desktop's wallpaper, and over it one translucent glass panel in the
-;; centre and glass pills around the edges, on the panes' glass and rim.
-;; Every colour, size, radius and alpha is a design token (segel.ui/tokens,
-;; which the config's :tokens file sets), by the role it has on the desktop:
-;; :accent where you are typing, :danger an error, :warn Caps Lock.
 
 (defn- tok [& path] (get-in (ui/tokens) path))
 (defn- color [role] (tok :color role))
@@ -347,18 +314,15 @@
      [{:kind :row :position :absolute :left 16 :top 14
        :children [(assoc (pill [(txt date :color (color :text-dim)) (txt (or time "") :bold true)]) :gap 8)]}
       {:kind :row :position :absolute :left (- vw 16 470) :top 14 :width 470 :justify :end
-       ;; No pill at all without Wi-Fi or a battery, rather than an empty one.
        :children (if (or wifi battery)
                    [(pill (cond-> []
                             wifi (conj (txt (str "Wi-Fi " (:ssid wifi))))
                             battery (conj (txt (str (when (:charging? battery) "⚡") (:pct battery) " %")))))]
                    [])}
-      ;; The panel hangs from its bottom edge, so a message or a chip grows it upwards.
       {:kind :column :position :absolute :left card-left :top card-top :width card-w
        :height (- card-bottom card-top) :justify :end
        :children
        [{:kind :column :width :full :padding [28 28 22 28] :gap 14 :align :center
-         ;; The panes' glass (:blur true: their lens and rim) at their alpha.
          :radius (* 2 (tok :radius :lg)) :blur true :shadow :lg
          :bg (glaze :bg :pane)
          :children
@@ -369,15 +333,12 @@
                   (if editing-user?
                     (glass-field user {:focused? true :caret? true})
                     (txt user :font-size (size :lg) :bold true :click-id 4))
-                  ;; An info message (Checking…) takes the greeting's line.
                   (txt (or (:text prompt) (when (and message (not error?)) (:text message)) (greeting (or hour 12)))
                        :color (color :text-dim))
                   (glass-field secret-text
                                {:focused? (and (= :password focus) (not editing-user?)) :error? error? :warn? caps?
                                 :caret? (not (or busy? editing-user?))
                                 :end (go-button (and (seq password) (not busy?)))})]
-           ;; One status line, so the panel keeps its height: an error, else
-           ;; Caps Lock, else the keyboard layout.
            true (conj {:kind :row :height 28 :justify :center
                        :children [(cond error? (chip (:text message) :danger)
                                         caps? (chip "⇪ Caps Lock is on" :warn)
@@ -393,8 +354,6 @@
       {:kind :row :position :absolute :left (- vw 16 280) :top (- vh 16 44) :width 280 :gap 10 :justify :end
        :children [(round-button (if (= :reboot (:action confirm)) "Restart?" "↻") 3 (= :reboot (:action confirm)))
                   (round-button (if (= :poweroff (:action confirm)) "Shut down?" "⏻") 2 (= :poweroff (:action confirm)))]}]}))
-
-;; ---------------------------------------------------------------- effects
 
 (defn load-config
   "The greeter config (EDN) at PATH, with defaults for what it leaves out."

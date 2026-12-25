@@ -1,23 +1,3 @@
-;; Generative properties of wl_surface.enter and leave (T399), on a live
-;; headless segel with real Wayland clients (test/presence_client.c: a
-;; toplevel with a 50x50 subsurface at 10,10, logging every enter and leave).
-;;
-;; Each case is a random list of up to 12 steps: open a client (at most 3),
-;; close one, switch workspace, move a window to a workspace, plug in an
-;; output of random size, unplug the last one, open or shut the lid. After
-;; every step, for every client and both its surfaces:
-;;
-;;   geometry   the outputs it has entered (enter minus leave, minus outputs
-;;              whose global went away) are exactly the enabled outputs whose
-;;              logical box its box overlaps while segel shows its window, and
-;;              none while the window is hidden
-;;   stream     it never gets enter for an output it is on, nor leave for one
-;;              it is not on
-;;
-;;   segel --headless-eval '(load-file "test/presence_props.clj")'
-;;
-;; PRESENCE_CLIENT (default build/presence_client), PROPS_N (default 25) cases,
-;; PROPS_SEED (default 399). Exits 1 on a failure, after shrinking it.
 (load-file "test/patience.clj")
 
 (ns presence-props
@@ -77,8 +57,6 @@
 (defn win-id [c]
   (some #(when (= (:title c) (:title %)) (:id %)) (vm/windows)))
 
-;; ------------------------------------------------------------------ the model
-
 (defn overlaps? [[ax ay aw ah] [bx by bw bh]]
   (and (pos? aw) (pos? ah) (pos? bw) (pos? bh)
        (< ax (+ bx bw)) (< bx (+ ax aw)) (< ay (+ by bh)) (< by (+ ay ah))))
@@ -132,8 +110,6 @@
   (patience/until step! #(empty? (mismatches)))
   (mismatches))
 
-;; ------------------------------------------------------------------ steps
-
 (def reach (atom {:spawns 0 :closes 0 :ws 0 :moves 0 :adds 0
                   :removes 0 :non-last-removes 0 :max-outputs-4 0 :lids 0}))
 
@@ -162,8 +138,6 @@
              (when (= (inc n) 4) (swap! reach update :max-outputs-4 inc))))
     :remove (let [n (count (core/outputs))]
               (when (> n 1)
-                ;; Keep slot 0 (internal panel) intact; pick any external output 1..(n-1),
-                ;; exercising non-last output removal whenever n >= 3!
                 (let [idx (+ 1 (mod a (dec n)))]
                   (swap! reach update :removes inc)
                   (when (< idx (dec n)) (swap! reach update :non-last-removes inc))

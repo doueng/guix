@@ -1,11 +1,3 @@
-//! The native backend's frame model: what one composed output frame draws,
-//! as a flat list of commands in physical output pixels (origin top-left,
-//! y down), built from mapped Wayland surfaces and SGTG v2 slab snapshots.
-//!
-//! Two executors take a DrawList: the GLES2 backend (native/egl_gles.zig,
-//! `-Dnative_gpu=true`) and `SoftRaster` below, pure Zig with no GPU and no
-//! libc. SoftRaster is how `zig build native-test` sees real pixels from the
-//! native pipeline, and the oracle the GPU path's pixels are checked against.
 const std = @import("std");
 const sgtg2 = @import("sgtg2");
 const sgtg2_core = @import("../render/sgtg2_core.zig");
@@ -15,42 +7,25 @@ const annotations = @import("../render/annotations.zig");
 const geo = @import("scene_malm");
 const limits = @import("limits");
 const math = @import("draw_list_math_malm");
-// The ^:dual sd_round_box the GLES shaders also compile, so the SoftRaster
-// edge and the GPU edge stay one function.
 const shaders = @import("shaders_malm");
 pub const cursor_atlas = @import("cursor_atlas.zig");
 
-/// Liquid Glass look (render/scene.malm).
 pub const GlassParams = geo.GlassParams;
-/// Glass panes one frame can blur (backdrops; their rims reuse the blur).
 pub const GLASS_SLOTS = math.GLASS_SLOTS;
-/// Live blurs kept across frames (limits.glass_live_max).
 pub const GLASS_LIVE_MAX = limits.glass_live_max;
-/// Glass keys of segel's cards: stable by anim_id, else by unshifted quad
-/// index.
 pub const card_key: u64 = 1 << 63;
 
-/// Straight (non-premultiplied) RGBA in 0..1 (Z3-verified draw_list_math.malm).
 pub const Color = math.Color;
 
 pub const Rect = math.Rect;
 pub const MAX_UI_ICONS: usize = 64;
 
-/// Where a textured quad's pixels come from.
 pub const TexSource = union(enum) {
-    /// A wl_server surface slot: the executor's texture cache holds what the
-    /// surface's last committed buffer showed (SHM copied on commit, dma-buf imported).
     surface: u16,
-    /// A GL texture name that already exists (an SGTG v2 GPU image).
     gl: struct { name: u32, external: bool = false },
-    /// The output's wallpaper, as the executor holds it (setWallpaper).
     wallpaper,
-    /// The pointer's image (premultiplied ARGB), as the executor holds it
-    /// (OutputRenderer.setCursorImage): the XCursor theme's `default`.
     cursor,
-    /// Built-in high-DPI macOS cursor atlas (cursor_atlas.zig, 384x256 ARGB8888).
     cursor_atlas,
-    /// Uploaded UI icon slot (1..MAX_UI_ICONS), premultiplied ARGB/RGBA.
     ui_icon: u16,
 };
 
@@ -61,15 +36,12 @@ pub const RectCmd = struct {
     fill: Color,
     border: Color = .{},
     clip: Rect,
-    /// A terminal's cursor: it comes and goes on a timer, so a window's hash
-    /// (hashInto) skips it.
     blinks: bool = false,
 };
 
 pub const TexCmd = struct {
     src: TexSource,
     rect: Rect,
-    /// u0, v0, u1, v1 in texture space, v down (row 0 is the first row in memory).
     uv: [4]f32 = .{ 0, 0, 1, 1 },
     radius: f32 = 0,
     opacity: f32 = 1,
@@ -81,39 +53,22 @@ pub const GlyphCmd = struct {
     rect: Rect,
     uv: [4]f32,
     color: Color,
-    /// From the RGBA colour atlas (premultiplied) rather than the alpha atlas.
     color_glyph: bool = false,
     clip: Rect,
 };
 
-/// Liquid Glass over `rect`, as render/glass.malm draws it: what the frame
-/// shows so far around `rect` is copied and blurred with dual Kawase (down
-/// then up through `prm.levels` half-size steps), then drawn back through
-/// the edge shader (the bezel refracts and sharpens, the inside is graded and
-/// tinted). With `rim` the light catch along the edge is added instead,
-/// reading the blur its backdrop (same `slot`) made earlier in the frame.
 pub const GlassCmd = struct {
     rect: Rect,
     radius: f32 = 0,
     opacity: f32 = 1,
-    /// Bezel and refraction in physical px (scaledGlass).
     prm: GlassParams = .{},
     slot: u8 = 0,
     rim: bool = false,
     clip: Rect,
-    /// The live blur cache's key (a window id, or `card_key` for segel's
-    /// cards); 0 keeps nothing across frames.
     key: u64 = 0,
-    /// Read the wallpaper's blur over the whole output (built once) instead
-    /// of blurring what the frame shows so far: tiled windows, which only
-    /// have the wallpaper behind them.
     bg: bool = false,
-    /// Build the blur this frame; false reuses the cache's for `key` (the
-    /// adapter plans this from the scene's backdrop damage).
     rebuild: bool = true,
 
-    /// The integer box the blur covers: `rect` grown by the refraction's
-    /// reach, within the output; null when it is too small to blur.
     pub fn blurBox(self: GlassCmd, out_w: u32, out_h: u32) ?[4]i32 {
         const reach = @min(self.prm.refraction, 0.45 * self.prm.bezel) + 8;
         const x0 = @max(@floor(self.rect.x - reach), 0);
@@ -127,7 +82,6 @@ pub const GlassCmd = struct {
     }
 };
 
-/// `prm` (logical px) at `scale`: bezel and refraction in physical px.
 pub fn scaledGlass(prm: GlassParams, scale: f32) GlassParams {
     var p = prm;
     p.bezel = @max(1, prm.bezel * scale);
@@ -135,14 +89,10 @@ pub fn scaledGlass(prm: GlassParams, scale: f32) GlassParams {
     return p;
 }
 
-/// The blur chain's level sizes for a W x H box: a quarter, an eighth and a
-/// sixteenth, never under 8 px (render/glass.malm's chain-ensure).
 pub fn blurLevelSize(w: i32, h: i32, level: usize) [2]i32 {
     return math.blur_level_size(w, h, level);
 }
 
-/// The pointer's bitmap (addArrowCursor): X outline, . fill, space clear;
-/// the tip is the top-left cell.
 pub const arrow_rows = [_][]const u8{
     "X",
     "XX",
@@ -167,19 +117,12 @@ pub const arrow_rows = [_][]const u8{
 pub const arrow_w: f32 = 12;
 pub const arrow_h: f32 = arrow_rows.len;
 
-/// Physical px per arrow cell for a pointer of `target_px` (XCURSOR_SIZE x
-/// scale), when no XCursor theme is installed: whole pixels, so the arrow
-/// stays crisp, about as tall as the theme's arrow (some 0.8 of its size).
 pub fn arrowUnit(target_px: f32) f32 {
     return @max(1, @floor(target_px * 0.8 / arrow_h));
 }
 
-/// Dots in one straight piece of an annotation arrow.
 const arrow_dots_max = 128;
-/// Commands the marks leave free: the biogate prompt and the pointer are
-/// drawn after them, and a full list would drop those instead.
 pub const annotation_reserve = 4096;
-/// An annotation label's height and its gap to the mark, in logical px.
 const annotation_label_h = 28;
 
 pub const Cmd = union(enum) {
@@ -189,7 +132,6 @@ pub const Cmd = union(enum) {
     glass: GlassCmd,
 };
 
-/// Finds an SGTG v2 image's GL texture (sgtg2_pool.findImageTex), or nothing.
 pub const ImageLookup = struct {
     ctx: ?*anyopaque = null,
     find: ?*const fn (ctx: ?*anyopaque, surface_id: u64, image_id: u32) ?TexSource = null,
@@ -200,7 +142,6 @@ pub const ImageLookup = struct {
     }
 };
 
-/// One SGTG v2 frame as sgtg2.beginRead returned it.
 pub const Sgtg2Frame = struct {
     surface_id: u64,
     hdr: *const sgtg2.Sgtg2SlabHeader,
@@ -214,15 +155,10 @@ pub const DrawList = struct {
     clear: Color,
     cmds: []Cmd,
     len: usize = 0,
-    /// Commands that did not fit in `cmds` (the frame drew without them).
     dropped: usize = 0,
-    /// Glass backdrops so far this frame (their blur slots).
     glass_n: u8 = 0,
-    /// The region this frame repaints (limitTo); null repaints everything.
     damage: ?Rect = null,
-    /// segel's UiMotion shift, so card glass keys stay put (addUiTree).
     ui_shift: usize = 0,
-    /// How the wallpaper covers the output (bg glass blurs it alone).
     wallpaper: ?TexCmd = null,
 
     pub fn init(buf: []Cmd, width: u32, height: u32, clear: Color) DrawList {
@@ -240,8 +176,6 @@ pub const DrawList = struct {
         self.wallpaper = null;
     }
 
-    /// Repaint only `damage` (physical px): every command is clipped to it
-    /// and the clear covers only it; the rest keeps what the target showed.
     pub fn limitTo(self: *DrawList, damage: Rect) void {
         const d = damage.intersect(self.output());
         self.damage = d;
@@ -258,7 +192,6 @@ pub const DrawList = struct {
         return .{ .w = @floatFromInt(self.width), .h = @floatFromInt(self.height) };
     }
 
-    /// Append `cmd` unless nothing of it can show (outside its clip or the output).
     fn push(self: *DrawList, cmd: Cmd) void {
         const r, const clip = switch (cmd) {
             inline else => |c| .{ c.rect, c.clip },
@@ -290,14 +223,10 @@ pub const DrawList = struct {
         self.push(.{ .glyph = cmd });
     }
 
-    /// Glass under `rect` (physical px, `prm` already scaled): its index in
-    /// the list for addGlassRim, or null when none is drawn.
     pub fn addGlass(self: *DrawList, rect: Rect, radius: f32, opacity: f32, prm: GlassParams, clip: Rect) ?usize {
         return self.addGlassKeyed(rect, radius, opacity, prm, clip, 0, false);
     }
 
-    /// addGlass with the live cache's `key` (0: none) and `bg` (blur the
-    /// wallpaper, not the frame).
     pub fn addGlassKeyed(self: *DrawList, rect: Rect, radius: f32, opacity: f32, prm: GlassParams, clip: Rect, key: u64, bg: bool) ?usize {
         if (opacity <= 0.001) return null;
         if (self.glass_n >= GLASS_SLOTS) {
@@ -315,7 +244,6 @@ pub const DrawList = struct {
         return before;
     }
 
-    /// The light catch of the glass at `idx` (addGlass), over what was drawn since.
     pub fn addGlassRim(self: *DrawList, idx: ?usize) void {
         const i = idx orelse return;
         std.debug.assert(i < self.len);
@@ -327,14 +255,10 @@ pub const DrawList = struct {
         self.push(.{ .glass = g });
     }
 
-    /// The part `uv` of a mapped Wayland surface's last committed buffer
-    /// (wl_server.surfaceView), scaled into `win`.
     pub fn addSurface(self: *DrawList, surface_idx: u16, win: Rect, uv: [4]f32, has_alpha: bool, radius: f32) void {
         self.addTexture(.{ .src = .{ .surface = surface_idx }, .rect = win, .uv = uv, .has_alpha = has_alpha, .radius = radius, .clip = win });
     }
 
-    /// Built-in macOS Retina cursor shape (`wp_cursor_shape_v1` 1..34) centered on
-    /// its hotspot at logical `(cx, cy)`, logical size `size_pt`, at `scale`.
     pub fn addCursorShape(self: *DrawList, shape: u32, cx: f32, cy: f32, size_pt: f32, scale: f32) void {
         const sp = cursor_atlas.specForShape(shape);
         const r = cursor_atlas.shapeRect(shape, cx, cy, size_pt, scale);
@@ -347,9 +271,6 @@ pub const DrawList = struct {
         });
     }
 
-    /// Client-supplied cursor surface (`wl_pointer.set_cursor`), already positioned
-    /// in physical pixels with its hotspot aligned to the pointer, showing
-    /// part `uv` of its buffer (wl_server.surfaceView).
     pub fn addCursorSurface(self: *DrawList, surface_idx: u16, rect: Rect, uv: [4]f32) void {
         self.addTexture(.{
             .src = .{ .surface = surface_idx },
@@ -360,9 +281,6 @@ pub const DrawList = struct {
         });
     }
 
-    /// segel's pointer at (x, y) physical px, its tip there: the arrow,
-    /// `unit` physical px per bitmap cell, as rect runs (no texture, so both
-    /// executors draw it), black outline and white fill.
     pub fn addArrowCursor(self: *DrawList, x: f32, y: f32, unit: f32) void {
         const outline: Color = .{ .r = 0, .g = 0, .b = 0, .a = 1 };
         const fill: Color = .{ .r = 1, .g = 1, .b = 1, .a = 1 };
@@ -383,16 +301,9 @@ pub const DrawList = struct {
         }
     }
 
-    /// One SGTG v2 frame inside `win` (physical px), in this
-    /// order: background, below-bg images, layer-0 rects and tables, cell
-    /// backgrounds and decorations, cursor, below-text images, cell glyphs,
-    /// text spans, above-text images. `atlas` null leaves the text out.
     pub fn addSgtg2(self: *DrawList, frame: Sgtg2Frame, win: Rect, opacity: f32, atlas: ?*font.FontAtlas, images: ImageLookup) void {
         const meta = frame.meta;
         const slot = frame.slot;
-        // Cell and font metrics are per frame (FrameMeta, inside the seqlock);
-        // the slab header keeps only the producer's initial defaults, so read
-        // them from the frame, falling back to it for legacy producers.
         const mt = meta.resolveMetrics(frame.hdr);
         self.addRect(.{ .rect = win, .fill = Color.fromSgtg(meta.bg_rgba, opacity), .clip = win });
 
@@ -451,7 +362,6 @@ pub const DrawList = struct {
             }
         }
 
-        // Cell backgrounds (coalesced runs) and decorations.
         var runs: [512]sgtg2_core.BgRun = undefined;
         for (0..rows) |y| {
             const row_off = y * cols;
@@ -543,11 +453,6 @@ pub const DrawList = struct {
         self.addSgtg2Images(frame.surface_id, imgs, 2, win, scroll_x, scroll_y, opacity, images);
     }
 
-    /// segel's own UI (tab bars, launcher, notifications, which-key, hints),
-    /// a flexbox tree solved in logical px, drawn at `scale` over the windows:
-    /// each card a rounded rect with its border (no drop shadow), on Liquid Glass when it asks for :blur and `glass` (the scene's
-    /// look) is given, then each text run on one baseline, clipped to its box.
-    /// `atlas` null leaves the text out.
     pub fn addUiTree(self: *DrawList, tree: *const ui.UiTree, scale: f32, atlas: ?*font.FontAtlas, glass: ?GlassParams) void {
         const out = self.output();
         for (tree.quads[0..tree.quads_len], 0..) |q, i| {
@@ -613,8 +518,6 @@ pub const DrawList = struct {
         });
     }
 
-    /// A co-pilot's marks over everything drawn so far. Each costs a bounded
-    /// number of commands: at most arrow_dots_max dots a segment and a label.
     pub fn addAnnotations(self: *DrawList, list: []const annotations.Annotation, scale: f32, atlas: ?*font.FontAtlas) void {
         const all = self.cmds;
         self.cmds = all[0..@max(self.len, all.len -| annotation_reserve)];
@@ -645,8 +548,6 @@ pub const DrawList = struct {
                         const dot = 5 * scale;
                         self.addDots(at, tip, dot, dot, color);
                         for ([_]f32{ 1, -1 }) |side| {
-                            // 30 degrees off the shaft: at 45 a diagonal arrow's
-                            // head is level and plumb, and reads as a corner.
                             const bx = ux * 0.866 - side * uy * 0.5;
                             const by = uy * 0.866 + side * ux * 0.5;
                             self.addDots(.{ tip[0] - bx * barb, tip[1] - by * barb }, tip, dot / 2, dot, color);
@@ -659,9 +560,6 @@ pub const DrawList = struct {
         }
     }
 
-    /// Dots of diameter `d` from `from` up to and including `to`, `gap` apart
-    /// or as far as arrow_dots_max of them must be. The list has no slanted
-    /// line, and a shader for one would serve only arrows.
     fn addDots(self: *DrawList, from: [2]f32, to: [2]f32, gap: f32, d: f32, color: Color) void {
         const len = std.math.hypot(to[0] - from[0], to[1] - from[1]);
         const n: usize = @intFromFloat(std.math.clamp(@floor(len / gap), 1, arrow_dots_max));
@@ -676,7 +574,6 @@ pub const DrawList = struct {
         }
     }
 
-    /// `text` in a dark pill with its top left at `at`, moved to stay on the output.
     fn addAnnotationLabel(self: *DrawList, text: []const u8, at: [2]f32, scale: f32, color: Color, atlas: ?*font.FontAtlas) void {
         const a = atlas orelse return;
         const out = self.output();
@@ -707,10 +604,6 @@ pub const DrawList = struct {
         }
     }
 
-    /// A hash of what the first `n` commands draw. `commits` maps a surface
-    /// index to its commit count: a client's pixels may be in GPU memory, so
-    /// a new commit is what says they changed. Clips are left out, because
-    /// limitTo cuts them to each frame's damage.
     pub fn contentHash(self: *const DrawList, n: usize, commits: anytype) u64 {
         var h = std.hash.Wyhash.init(0);
         h.update(std.mem.asBytes(&[_]u32{ self.width, self.height }));
@@ -719,12 +612,10 @@ pub const DrawList = struct {
     }
 
     pub const HashScope = struct {
-        /// Only commands that overlap this box count.
         within: ?Rect = null,
         blinking: bool = true,
     };
 
-    /// Add what commands `from`..`to` draw to `h`, as contentHash does.
     pub fn hashInto(self: *const DrawList, h: *std.hash.Wyhash, from: usize, to: usize, commits: anytype, scope: HashScope) void {
         const end = @min(to, self.len);
         for (self.cmds[@min(from, end)..end]) |cmd| {
@@ -754,8 +645,6 @@ pub const DrawList = struct {
         }
     }
 
-    /// Whether A and B share more than the pixel that rounding a tiled
-    /// window's edges to the output can make neighbours share.
     pub fn overlaps(a: Rect, b: Rect) bool {
         return a.x + 1 < b.x + b.w and b.x + 1 < a.x + a.w and a.y + 1 < b.y + b.h and b.y + 1 < a.y + a.h;
     }
@@ -789,12 +678,6 @@ pub const DrawList = struct {
     }
 };
 
-// ---------------------------------------------------------------------------
-// SoftRaster: the CPU executor
-// ---------------------------------------------------------------------------
-
-/// Pixels a texture command samples on the CPU: 32-bit little-endian words
-/// of `format` (ARGB8888/XRGB8888 as 0xAARRGGBB, premultiplied as wl_shm's are).
 pub const SoftImage = struct {
     pixels: []const u32,
     width: u32,
@@ -813,7 +696,6 @@ pub const SoftTextures = struct {
     }
 };
 
-/// An ARGB8888 render target (0xAARRGGBB, premultiplied), as a DRM XRGB8888/ARGB8888 buffer holds it.
 pub const SoftTarget = struct {
     pixels: []u32,
     width: u32,
@@ -828,7 +710,6 @@ pub const SoftTarget = struct {
 pub const SoftStats = struct {
     cmds: usize = 0,
     skipped: usize = 0,
-    /// The wallpaper's blur was (re)built this frame.
     bg_built: bool = false,
 };
 
@@ -841,7 +722,6 @@ fn smoothstep(e0: f32, e1: f32, x: f32) f32 {
     return t * t * (3 - 2 * t);
 }
 
-/// Premultiplied src-over of (r, g, b, a) in 0..1 onto one 0xAARRGGBB pixel.
 fn blend(dst: *u32, r: f32, g: f32, b: f32, a: f32) void {
     if (a <= 0.001) return;
     const d = dst.*;
@@ -858,9 +738,6 @@ fn blend(dst: *u32, r: f32, g: f32, b: f32, a: f32) void {
     dst.* = (to8(a * 255 + da * inv) << 24) | (to8(r * 255 + dr * inv) << 16) | (to8(g * 255 + dg * inv) << 8) | to8(b * 255 + db * inv);
 }
 
-// ---- SoftRaster Liquid Glass: render/glass.malm's shaders on the CPU ----
-
-/// A premultiplied RGBA float image, as the GL blur chain's RGBA8 textures.
 const FImg = struct {
     w: usize = 0,
     h: usize = 0,
@@ -882,7 +759,6 @@ const FImg = struct {
         return self.px[cy * self.w + cx];
     }
 
-    /// texture2D with GL_LINEAR and GL_CLAMP_TO_EDGE at (u, v).
     fn sample(self: *const FImg, u: f32, v: f32) [4]f32 {
         const fx = u * @as(f32, @floatFromInt(self.w)) - 0.5;
         const fy = v * @as(f32, @floatFromInt(self.h)) - 0.5;
@@ -901,7 +777,6 @@ const FImg = struct {
         return o;
     }
 
-    /// What an RGBA8 render target keeps of each pixel.
     fn quantize(self: *FImg) void {
         for (self.px) |*p| {
             for (p) |*c| c.* = @round(std.math.clamp(c.*, 0, 1) * 255) / 255;
@@ -913,7 +788,6 @@ fn add4(a: [4]f32, b: [4]f32, k: f32) [4]f32 {
     return .{ a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k, a[3] + b[3] * k };
 }
 
-/// glass.malm's down_frag into `dst` (half-pixel offsets of the destination).
 fn kawaseDown(src: *const FImg, dst: *FImg) void {
     const ox = 0.5 / @as(f32, @floatFromInt(dst.w));
     const oy = 0.5 / @as(f32, @floatFromInt(dst.h));
@@ -930,7 +804,6 @@ fn kawaseDown(src: *const FImg, dst: *FImg) void {
     dst.quantize();
 }
 
-/// glass.malm's up_frag into `dst` (half-pixel offsets of the source).
 fn kawaseUp(src: *const FImg, dst: *FImg) void {
     const ox = 0.5 / @as(f32, @floatFromInt(src.w));
     const oy = 0.5 / @as(f32, @floatFromInt(src.h));
@@ -950,7 +823,6 @@ fn kawaseUp(src: *const FImg, dst: *FImg) void {
     dst.quantize();
 }
 
-/// One glass pane's backdrop: the copied box (the sharp source) and its blur.
 const SoftGlass = struct {
     box: [4]i32 = .{ 0, 0, 0, 0 },
     src: FImg = .{},
@@ -961,7 +833,6 @@ const SoftGlass = struct {
         self.blur.deinit();
     }
 
-    /// Copy `box` of `t` and blur it through `levels` (1..3) Kawase steps.
     fn build(t: *const SoftTarget, box: [4]i32, levels: u8) ?SoftGlass {
         const bw: usize = @intCast(box[2]);
         const bh: usize = @intCast(box[3]);
@@ -994,8 +865,6 @@ const SoftGlass = struct {
         return g;
     }
 
-    /// The blur of the wallpaper alone over the whole `w` x `h` output, as
-    /// `list` places it (its `wallpaper` command over its clear colour).
     fn buildBackground(list: *const DrawList, textures: SoftTextures, w: u32, h: u32, levels: u8) ?SoftGlass {
         const px = std.heap.page_allocator.alloc(u32, @as(usize, w) * h) catch return null;
         defer std.heap.page_allocator.free(px);
@@ -1016,8 +885,6 @@ const SoftGlass = struct {
     }
 };
 
-/// glass.malm's grade: more saturation, the tint, bright parts dimmed and
-/// dark parts lifted so text on glass reads.
 pub fn gradeGlass(col: [3]f32, tint: [4]f32) [3]f32 {
     const lum = col[0] * 0.2126 + col[1] * 0.7152 + col[2] * 0.0722;
     const dim = 1 - 0.25 * smoothstep(0.55, 0.95, lum);
@@ -1031,7 +898,6 @@ pub fn gradeGlass(col: [3]f32, tint: [4]f32) [3]f32 {
     return o;
 }
 
-/// glass.malm's edge_frag at every pixel of `gc` (mode 0: backdrop, 1: rim).
 fn shadeGlass(gc: GlassCmd, g: *const SoftGlass, t: *const SoftTarget) void {
     const b = pixelBounds(gc.rect.intersect(gc.clip), t) orelse return;
     const hx = gc.rect.w * 0.5;
@@ -1092,10 +958,6 @@ fn shadeGlass(gc: GlassCmd, g: *const SoftGlass, t: *const SoftTarget) void {
     };
 }
 
-/// SoftRaster's glass blurs kept across frames (render/glass.malm's Glass):
-/// the wallpaper's, which tiled windows read, and up to GLASS_LIVE_MAX live
-/// ones by key, which the adapter reuses while nothing under them changed.
-/// Pure LRU slot selection & expiry delegate to Z3-verified `draw_list_math.malm`.
 pub const SoftGlassCache = struct {
     bg: ?SoftGlass = null,
     bg_levels: u8 = 0,
@@ -1107,7 +969,6 @@ pub const SoftGlassCache = struct {
         self.invalidateAll();
     }
 
-    /// The wallpaper or the output changed: build its blur again.
     pub fn invalidateBackground(self: *SoftGlassCache) void {
         if (self.bg) |*g| g.deinit();
         self.bg = null;
@@ -1122,7 +983,6 @@ pub const SoftGlassCache = struct {
         }
     }
 
-    /// A live blur for `key` over exactly `box` is kept.
     pub fn has(self: *const SoftGlassCache, key: u64, box: [4]i32) bool {
         const idx = math.glass_find_key(&self.meta, key) orelse return false;
         if (self.imgs[idx]) |g| return std.mem.eql(i32, &g.box, &box);
@@ -1141,14 +1001,11 @@ pub const SoftGlassCache = struct {
         }
     }
 
-    /// The slot index `key` keeps its blur in: its own, a free one, or the one
-    /// unused longest (never one used this frame).
     fn pickSlot(self: *const SoftGlassCache, key: u64) ?usize {
         return math.glass_pick_slot(&self.meta, key);
     }
 };
 
-/// Additive blending (glBlendFunc(GL_ONE, GL_ONE)) of RGB onto one pixel.
 fn addPx(dst: *u32, rgb: [3]f32) void {
     const d = dst.*;
     var o: u32 = d & 0xFF000000;
@@ -1160,8 +1017,6 @@ fn addPx(dst: *u32, rgb: [3]f32) void {
     dst.* = o;
 }
 
-/// The wallpaper's blur for `list`: the cache's, built when missing or
-/// stale, else one for this frame alone in `local`.
 fn backgroundBlur(list: *const DrawList, textures: SoftTextures, target: *const SoftTarget, cache: ?*SoftGlassCache, local: *?SoftGlass, levels: u8, stats: *SoftStats) ?*const SoftGlass {
     if (cache) |c| {
         if (c.bg == null or c.bg_levels != levels or c.bg_size[0] != target.width or c.bg_size[1] != target.height) {
@@ -1177,7 +1032,6 @@ fn backgroundBlur(list: *const DrawList, textures: SoftTextures, target: *const 
     return if (local.*) |*g| g else null;
 }
 
-/// Integer pixel bounds [x0, x1) x [y0, y1) of `r` within the target.
 fn pixelBounds(r: Rect, t: *const SoftTarget) ?[4]u32 {
     const full: Rect = .{ .w = @floatFromInt(t.width), .h = @floatFromInt(t.height) };
     const c = r.intersect(full);
@@ -1190,16 +1044,10 @@ fn pixelBounds(r: Rect, t: *const SoftTarget) ?[4]u32 {
     return .{ x0, y0, x1, y1 };
 }
 
-/// Draw `list` into `target` on the CPU: the same SDF coverage as the
-/// GLES shaders (render/shaders.malm), nearest-texel sampling.
 pub fn rasterize(list: *const DrawList, target: *const SoftTarget, textures: SoftTextures, atlas: ?*const font.FontAtlas) SoftStats {
     return rasterizeCached(list, target, textures, atlas, null);
 }
 
-/// rasterize, keeping glass blurs in `cache` across frames: a command with
-/// `bg` reads the wallpaper's blur, one with a `key` and not `rebuild`
-/// reuses its live blur. Without a cache every blur is built (the reference
-/// a damage check compares with). A `list.damage` repaints only that region.
 pub fn rasterizeCached(list: *const DrawList, target: *const SoftTarget, textures: SoftTextures, atlas: ?*const font.FontAtlas, cache: ?*SoftGlassCache) SoftStats {
     var stats: SoftStats = .{};
     const cl = list.clear;
@@ -1213,8 +1061,6 @@ pub fn rasterizeCached(list: *const DrawList, target: *const SoftTarget, texture
             for (b[1]..b[3]) |y| @memset(target.pixels[y * target.stride_px ..][b[0]..b[2]], clear_px);
         }
     } else for (0..target.height) |y| @memset(target.pixels[y * target.stride_px ..][0..target.width], clear_px);
-    // The blur each slot's backdrop made (its rim reads it too), and those
-    // built for this frame alone.
     var panes: [GLASS_SLOTS]?*const SoftGlass = @splat(null);
     var owned: [GLASS_SLOTS]?SoftGlass = @splat(null);
     defer for (&owned) |*p| if (p.*) |*g| g.deinit();

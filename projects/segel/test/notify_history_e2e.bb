@@ -1,11 +1,4 @@
 #!/usr/bin/env snabb
-;; Notification history (T428), headless on a private D-Bus: notify-send
-;; reaches segel's daemon, (notification-history) lists the items newest
-;; first, a replacing notification (-r) takes its old item's place,
-;; forget-notification! and clear-notification-history! drop items, and a
-;; restarted segel still has them (notifications.edn).
-;;
-;; Usage: SEGEL_BIN=build/segel snabb test/notify_history_e2e.bb
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
@@ -81,7 +74,6 @@
     (stop-segel! s1))
   (let [s2 (start-segel! 2)]
     (gate! (= ["second, replaced" "first"] (summaries)) "a restarted segel still has them")
-    ;; D-Bus ids start at 1 again: this one has "first"'s id.
     (gate! (= "1" (notify! "after restart" "new session")) "the new segel reuses id 1")
     (gate! (wait-until #(= ["after restart" "second, replaced" "first"] (summaries)) segel.patience/hang-ms)
            "a reused id after the restart does not replace the old item")

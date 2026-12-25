@@ -1,6 +1,3 @@
-;; Verified Wayland binary wire framing, padding, and object-ID bounds in Malm.
-;; Replaces libwayland-server's wire framing math with Z3-proven bounds.
-
 (defconst ^usize wl-hdr-bytes 8usize)
 (defconst ^usize wl-max-msg-bytes 4096usize)
 (defconst ^u32 wl-server-id-min 0xFF000000u32)
@@ -19,7 +16,6 @@
               :opcode 0u16
               :msg-bytes 0usize}})
 
-;; Decode the 8-byte Wayland wire header (obj_id, (size << 16) | opcode).
 (defn ^:total ^WlHeader parse-header [^u32 obj-id ^u32 size-opcode ^usize avail]
   (let [^u16 opcode (as u16 (bit-and size-opcode 0xFFFFu32))
         ^usize sz (as usize (quot size-opcode 65536u32))]
@@ -30,21 +26,18 @@
       (WlHeader false false 0u32 0u16 0usize)
       (WlHeader true (>= avail sz) obj-id opcode sz))))
 
-;; Pack Wayland size|opcode word for outgoing events.
 (defn ^:total ^u32 pack-size-opcode [^usize msg-bytes ^u16 opcode]
   {:requires {:min-hdr (>= msg-bytes wl-hdr-bytes)
               :max-msg (<= msg-bytes wl-max-msg-bytes)
               :word-aligned (= (rem msg-bytes 4usize) 0usize)}}
   (bit-or (* (as u32 msg-bytes) 65536u32) (as u32 opcode)))
 
-;; 4-byte padded payload size for a Wayland string/array of length `raw-len`.
 (defn ^:total ^:opaque ^usize wl-padded-len [^usize raw-len]
   {:requires {:bounded (<= raw-len wl-max-msg-bytes)}
    :ensures {:ge (>= % raw-len) :pad-max (<= % (+ raw-len 3usize)) :aligned (= (rem % 4usize) 0usize)}}
   (let [^usize r (rem raw-len 4usize)]
     (if (= r 0usize) raw-len (+ raw-len (- 4usize r)))))
 
-;; Safe string/array advance inside a Wayland message body.
 (defn ^:total ^usize next-after-array [^usize pos ^usize msg-end ^u32 byte-len]
   {:requires {:pos-valid (<= pos msg-end) :end-valid (<= msg-end wl-max-msg-bytes)}
    :ensures {:advances-or-zero (or (= % 0usize) (and (>= % pos) (<= % msg-end)))}}

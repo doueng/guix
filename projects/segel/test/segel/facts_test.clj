@@ -15,12 +15,10 @@
       (is (= 2 (count (:windows ckpt))))
       (is (= "slot:pane-1" (:slot (first (:windows ckpt)))))
 
-      ;; Mutate live state: move both windows to ws 3 and switch active-ws to 3.
       (let [st1 (-> st0
                     (state/move-to-workspace 10 3)
                     (state/move-to-workspace 20 3)
                     (assoc :active-ws 3))
-            ;; Scrub back to historical checkpoint via pure declarative diff!
             st2 (sfacts/apply-checkpoint-diff st1 ckpt)]
         (is (= 2 (:active-ws st2)))
         (is (= 1 (get-in st2 [:windows 10 :ws])))

@@ -1,11 +1,3 @@
-;; Takes the screenshots on docs/index.html from a headless segel with real
-;; foot windows. Run from the repo root after a build:
-;;
-;;   SHOTS_OUT=/tmp/segel-shots ./build/segel --headless-eval '(load-file "docs/shots.clj")'
-;;
-;; It writes one PPM per scene to SHOTS_OUT; convert them to WebP or PNG for
-;; the page. SHOTS_WALLPAPER names an optional JPEG wallpaper. Set
-;; XDG_CONFIG_HOME to an empty folder so your own init.clj stays out of it.
 (ns shots
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -56,7 +48,6 @@
 
 (def segel-bin (str (fs/absolutize "build/segel")))
 
-;; 1. Three windows, tiled.
 (def a (term! "init.clj" "cat docs/init.example.clj"))
 (defn ctl-line
   "Shell that shows `segel ctl 'FORM'` and runs it."
@@ -69,17 +60,14 @@
 (def c (term! "src" "printf '$ wc -l src/*/*.zig src/clj/segel/*.clj | tail -n 1\\n'; wc -l src/*/*.zig src/clj/segel/*.clj | tail -n 1"))
 (shot! "tiled")
 
-;; 2. A tab group beside a tiled window.
 (def d (term! "notes" "printf 'A second tab in the same group.\\n'"))
 (vm/reconcile-kaj! {:workspace 1 :tabs [a d] :active a :tiled [b c] :focus a})
 (shot! "tabs")
 
-;; 3. The Command Palette.
 (vm/open-palette!)
 (shot! "palette")
 (vm/close-overlays!)
 
-;; 4. A leader menu with its which-key card.
 (swap! vm/keyreg
        #(-> %
             (keys/register-leader-tree
@@ -103,11 +91,9 @@
 (core/inject-key! 0 1 false)
 (pump! 200)
 
-;; 5. A notification.
 (vm/notify! "Build finished" "zig build: 0 errors, 2.1 s" :timeout-ms 60000)
 (shot! "notify")
 
-;; 6. Window hints.
 (vm/open-winhints!)
 (shot! "hints")
 (vm/close-overlays!)

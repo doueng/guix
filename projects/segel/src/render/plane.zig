@@ -1,5 +1,3 @@
-//! Video on the display's overlay plane (T477).
-//!
 //! The Apple DCP has a primary plane and one overlay plane, fixed above it
 //! (zpos 0 and 1), and both convert NV12/P010 to RGB and scale in hardware
 //! (COLOR_ENCODING BT.709, COLOR_RANGE limited by default). A video subsurface
@@ -7,10 +5,6 @@
 //! overlay plane instead of being sampled by the AGX into the composed frame,
 //! but only where nothing that segel composes would show above it: the plane
 //! hides whatever the primary has there. No underlay is possible.
-//!
-//! The pure part of that decision lives here; native/drm_dcp.zig gathers the
-//! frame's surfaces and rectangles, and an atomic test-only commit has the
-//! last word (a rejected configuration is composed as before).
 const std = @import("std");
 const Box = @import("clip.zig").Box;
 const m = @import("plane_malm");
@@ -29,17 +23,11 @@ pub const insideRim = m.insideRim;
 pub const configKey = m.configKey;
 pub const Holds = m.Holds;
 
-/// State kept per output (its overlay plane), N outputs at most. Each output
-/// has its own overlay layer, and a layer keeps its buffer until a commit to
-/// that output sets it again, so one output's commit must not clear another's
-/// record. Past N outputs, `of` answers null: the caller composes that
-/// output's video and clears its layer every commit.
 pub fn PerOutput(comptime T: type, comptime n: usize) type {
     return struct {
         keys: [n]?*const anyopaque = @splat(null),
         vals: [n]T = @splat(.{}),
 
-        /// KEY's state, taking a fresh slot for a new key; null when full.
         pub fn of(self: *@This(), key: *const anyopaque) ?*T {
             for (&self.keys, &self.vals) |k, *v| if (k == key) return v;
             for (&self.keys, &self.vals) |*k, *v| if (k.* == null) {
@@ -50,7 +38,6 @@ pub fn PerOutput(comptime T: type, comptime n: usize) type {
             return null;
         }
 
-        /// KEY is gone: its slot is free.
         pub fn drop(self: *@This(), key: *const anyopaque) void {
             for (&self.keys, &self.vals) |*k, *v| if (k.* == key) {
                 k.* = null;
@@ -58,7 +45,6 @@ pub fn PerOutput(comptime T: type, comptime n: usize) type {
             };
         }
 
-        /// Every slot in use, to update them all.
         pub fn each(self: *@This()) []T {
             return &self.vals;
         }
@@ -68,14 +54,14 @@ pub fn PerOutput(comptime T: type, comptime n: usize) type {
 test "video formats are the YCbCr ones the planes convert" {
     try std.testing.expect(isVideoFormat(fourcc_nv12));
     try std.testing.expect(isVideoFormat(fourcc_p010));
-    try std.testing.expect(!isVideoFormat(0x34325241)); // AR24
+    try std.testing.expect(!isVideoFormat(0x34325241));
 }
 
 test "only BT.709 limited (or unset) matches the plane defaults" {
     try std.testing.expect(planeColourMatches(0, 0));
     try std.testing.expect(planeColourMatches(coeffs_bt709, range_limited));
-    try std.testing.expect(!planeColourMatches(6, 0)); // BT.2020
-    try std.testing.expect(!planeColourMatches(0, 1)); // full range
+    try std.testing.expect(!planeColourMatches(6, 0));
+    try std.testing.expect(!planeColourMatches(0, 1));
 }
 
 test "a video hanging off the output is cropped with its source" {
@@ -126,13 +112,11 @@ test "each output keeps its own plane record, and a fifth is refused" {
     var outs: [5]u8 = undefined;
     per.of(&outs[0]).?.busy = true;
     per.of(&outs[1]).?.busy = true;
-    // Output 0 clears its layer: output 1 still has to clear its own.
     per.of(&outs[0]).?.busy = false;
     try std.testing.expect(per.of(&outs[1]).?.busy);
     _ = per.of(&outs[2]).?;
     _ = per.of(&outs[3]).?;
     try std.testing.expect(per.of(&outs[4]) == null);
-    // A gone output frees its slot, and a new one starts clean.
     per.drop(&outs[1]);
     try std.testing.expect(!per.of(&outs[4]).?.busy);
 }

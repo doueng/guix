@@ -1,24 +1,3 @@
-;; Pointer locks and confinement, relative motion, shortcut inhibitors, the
-;; system bell and output power (T399), on a live headless segel with a real
-;; client (test/presence_client.c) that drives segel's own virtual-pointer
-;; path (zwlr_virtual_pointer_v1, as a trackpad's motion takes).
-;;
-;; Generative (test.check, random motion sequences including 0, fractional,
-;; and ±1000 jumps, and random confinement regions):
-;;   lock       while the pointer is locked, relative motion arrives whole and
-;;              the cursor does not move
-;;   confine    while confined, relative motion arrives whole, the compositor
-;;              cursor stays inside the region (matching exact deltas when
-;;              interior), pmotion arrives whenever the cursor moves and stays
-;;              inside the region, and edge clamping is verified
-;; Scenarios:
-;;   persistent lock, keyboard shortcuts inhibitor, xdg-system-bell, foreign
-;;   toplevels, xdg-activation, wlr-output-power
-;;
-;;   segel --headless-eval '(load-file "test/input_props.clj")'
-;;
-;; PRESENCE_CLIENT (default build/presence_client), VKBD (build/vkbd_hold),
-;; PROPS_N (default 30), PROPS_SEED (default 399).
 (load-file "test/patience.clj")
 
 (ns input-props
@@ -78,8 +57,6 @@
   (swap! results conj (boolean ok))
   (println (if ok "  ok  " "  FAIL") what (if ok "" (pr-str detail))))
 
-;; ------------------------------------------------------------------ setup
-
 (def vkbd (p/process [vkbd-bin] {:extra-env env :err :inherit}))
 (pump! 300)
 (def a (spawn! "input-a"))
@@ -96,8 +73,6 @@
 (defn move! [dx dy] ((:send! a) (str "move " dx " " dy)) (sync! a))
 
 (defn wait-line! [c re from] (patience/until step! #(some (fn [l] (re-matches re l)) (since c from))))
-
-;; ------------------------------------------------------------------ properties
 
 (def gen-delta
   (gen/frequency
@@ -141,7 +116,6 @@
 
 (defn run-confine [[[x y w h] moves]]
   (centre!)
-  ;; Put the pointer inside the region first: a confinement starts there.
   (core/inject-pointer! (+ (:x pa) x (quot w 2) 0.0) (+ (:y pa) y (quot h 2) 0.0))
   (pump! 30)
   (let [from (count @(:lines a))]
@@ -178,20 +152,15 @@
                             (when would-escape? (swap! confine-reach update :clamped inc))
                             (when (and interior? moved?) (swap! confine-reach update :interior-exact inc))
                             (cond
-                              ;; 1. Relative motion must ALWAYS arrive whole.
                               (not= [want-rel] (map ints rels))
                               {:why :missing-rel :move [dx dy] :want want-rel :rels (vec rels)}
-                              ;; 2. Compositor cursor must stay strictly inside [x, x+w] x [y, y+h].
                               (not (and (>= sx1 (- x 0.01)) (<= sx1 (+ x w 0.01))
                                         (>= sy1 (- y 0.01)) (<= sy1 (+ y h 0.01))))
                               {:why :cursor-escaped :rect [x y w h] :move [dx dy] :at [sx1 sy1]}
-                              ;; 3. Interior move must land at exact target (no spurious clamping).
                               (and interior? (not (and (approx= sx1 tx 0.05) (approx= sy1 ty 0.05))))
                               {:why :interior-mismatch :rect [x y w h] :move [dx dy] :want [tx ty] :got [sx1 sy1]}
-                              ;; 4. When cursor actually moved, client MUST receive pmotion!
                               (and moved? (empty? pmots))
                               {:why :no-pmotion-on-move :rect [x y w h] :from [sx0 sy0] :to [sx1 sy1] :move [dx dy]}
-                              ;; 5. Every pmotion reported must stay inside [x, x+w-1] x [y, y+h-1].
                               :else
                               (some (fn [l]
                                       (let [[psx psy] (ints l)]
@@ -235,7 +204,6 @@
                " fracs=" (:fracs r) " jumps=" (:big-jumps r))
           r))
 
-;; Unconstrained relative motion: the same deltas, and the cursor moves.
 (centre!)
 (let [pos (core/cursor-pos) from (count @(:lines a))]
   (move! 7 -5)
@@ -243,7 +211,6 @@
                (not= pos (core/cursor-pos)))
           "unconstrained: relative motion arrives and the cursor moves" {:pos pos :now (core/cursor-pos) :log (since a from)}))
 
-;; A persistent lock follows its window's visibility.
 (centre!)
 (let [from (count @(:lines a))]
   ((:send! a) "lock")
@@ -262,14 +229,13 @@
     (check! (and locked unlocked relocked) "a persistent lock ends when its window hides and comes back with it"
             {:locked locked :unlocked unlocked :relocked relocked :log (since a from)})))
 
-;; Keyboard shortcuts inhibit.
 (core/focus! (win-id a))
 (pump! 100)
 (let [from (count @(:lines a))]
   ((:send! a) "kbinhibit")
   (let [active (wait-line! a #"kbactive" from)
         f2 (count @(:lines a))]
-    (core/inject-key! 4 3 true)   ; Alt+2 (router Mod.alt is 4, KEY_2 is 3)
+    (core/inject-key! 4 3 true)   
     (core/inject-key! 4 3 false)
     (pump! 150)
     (sync! a)
@@ -287,7 +253,6 @@
                 "a shortcut inhibitor sends Alt+2 to its window; without it Alt+2 switches workspace"
                 {:active active :client-got-key got :ws-while-inhibited ws :ws-after ws-after})))))
 
-;; System bell from an unfocused window.
 (def b (spawn! "input-b"))
 (pump! 200)
 (vm/focus! (win-id a))
@@ -298,9 +263,6 @@
 (check! (get-in @vm/wm [:windows (win-id b) :urgent]) "xdg-system-bell marks an unfocused window urgent"
         (get-in @vm/wm [:windows (win-id b)]))
 
-;; Foreign toplevels: a taskbar (client b's lists) sees both windows in both
-;; lists, on an output when shown, activated when focused; its activate
-;; focuses a window, its close closes one.
 (defn ftl-state [c title]
   (some #(when-let [[_ t act outs] (re-matches #"ftl (\S+) (\d) (-?\d+)" %)]
            (when (= t title) {:activated (= act "1") :outputs (parse-long outs)}))
@@ -321,7 +283,6 @@
 (sync! b)
 (check! (and (= (win-id b) (:focused @vm/wm)) (:activated (ftl-state b "input-b")))
         "a taskbar's activate focuses the window" {:focused (:focused @vm/wm) :b (ftl-state b "input-b")})
-;; xdg-activation
 (defn token-of [c]
   (let [from (count @(:lines c))]
     ((:send! c) "token")
@@ -361,7 +322,6 @@
 (check! (and (nil? (win-id c3)) (some #{"ftlclosed input-c"} @(:lines b)) (some #{"extclosed input-c"} @(:lines b)))
         "a taskbar's close closes the window, and both lists drop it" {:still (win-id c3)})
 
-;; Output power: off disables the output, its surfaces leave it; on enables it.
 (core/add-headless-output! 1920 1080)
 (pump! 300)
 (sync! a)

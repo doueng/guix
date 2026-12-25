@@ -13,11 +13,6 @@ load("//tools/wayland:defs.bzl", "wayland_client_binary", "wayland_protocol")
 
 package(default_visibility = ["//visibility:public"])
 
-# ---------------------------------------------------------------------------
-# 1. All 26 Malm modules (emitted fresh + Z3 verified + router Quint proof)
-# ---------------------------------------------------------------------------
-
-# (name, source, verify, quint). Zig imports each as <name>_malm, except limits.
 SEGEL_MALM_MODULES = [
     ("limits", "src/limits.malm", False, False),
     ("ring", "src/ring.malm", False, False),
@@ -47,10 +42,6 @@ SEGEL_MALM_MODULES = [
     ("draw_list_math", "src/native/draw_list_math.malm", True, False),
 ]
 
-# The modules each one names in its (use ...) forms and the :zig path it gives them, so
-# editing a module reruns only the proofs that read it. The sandbox fails a module whose
-# entry misses a use. The paths stay relative because malm swap stages the emitted files
-# side by side to build a .so.
 SEGEL_MALM_USES = {
     "codecs": {
         "router": "../input/router_malm.zig",
@@ -83,7 +74,6 @@ SEGEL_MALM_USES = {
     },
 }
 
-# The handwritten Zig a module names in its (zig-import ...) forms.
 SEGEL_MALM_ZIG_IMPORTS = {
     "ui": {"ui_measure": "ui_measure.zig"},
     "ui_motion": {"ui_motion_ease": "ui_motion_ease.zig"},
@@ -131,7 +121,6 @@ SEGEL_MALM_ZIG_IMPORTS = {
     for (name, src, verify, quint) in SEGEL_MALM_MODULES
 ]
 
-# Turning a module's verify flag off would otherwise drop its proofs in silence.
 [
     fail(manifest + " records proofs of a module that SEGEL_MALM_MODULES does not verify")
     for manifest in glob(["specs/malm/**/*.edn"])
@@ -142,8 +131,6 @@ SEGEL_MALM_ZIG_IMPORTS = {
     ]
 ]
 
-# codecs imports snabb, which only the full segel has: segel-native and the tests must
-# not link snabb's C libraries, and they never reach the codecs that need it.
 zig_library(
     name = "codecs_snabb",
     import_name = "codecs_malm",
@@ -155,7 +142,6 @@ zig_library(
     ],
 )
 
-# roder on the simulated sys, since one binary cannot hold sys twice.
 zig_library(
     name = "roder_sim",
     import_name = "roder_malm",
@@ -166,10 +152,6 @@ zig_library(
     ],
 )
 
-# ---------------------------------------------------------------------------
-# 2. Handwritten Zig, embedded Clojure and the named modules they import
-# ---------------------------------------------------------------------------
-
 SEGEL_COMMON_ZIG = glob(
     ["src/**/*.zig"],
     exclude = [
@@ -177,7 +159,6 @@ SEGEL_COMMON_ZIG = glob(
         "src/native_main.zig",
         "src/sim_harness.zig",
         "src/tests.zig",
-        # Modules of their own; Zig rejects one file in two modules.
         "src/limits.zig",
         "src/**/*_malm.zig",
         "src/render/ui_measure.zig",
@@ -211,10 +192,6 @@ SEGEL_SIM_MODULES = SEGEL_SHARED_MODULES + [
     ":roder_sim",
 ]
 
-# ---------------------------------------------------------------------------
-# 3. Build option modules
-# ---------------------------------------------------------------------------
-
 write_file(
     name = "native_options_soft_zig",
     out = "native_options_soft.zig",
@@ -227,7 +204,6 @@ zig_library(
     main = ":native_options_soft_zig",
 )
 
-# The native core's id: 16 hex digits over its sources, as build.zig's core_id_sh makes one.
 genrule(
     name = "build_info_zig",
     srcs = [
@@ -259,10 +235,6 @@ zig_library(
     name = "sim_options",
     main = ":sim_options_zig",
 )
-
-# ---------------------------------------------------------------------------
-# 4. Binaries: segel-native (zero C libs) & segel_soft (full embedded snabb)
-# ---------------------------------------------------------------------------
 
 zig_binary(
     name = "segel_native",
@@ -305,7 +277,6 @@ snabb_image_binary(
     raw_binary = ":segel_soft_raw",
 )
 
-# The segel other projects' tests run, at the path a person would guess.
 copy_file(
     name = "segel",
     src = ":segel_soft",
@@ -327,8 +298,6 @@ snabb_image_binary(
     tags = ["manual"],
 )
 
-# segel for the end-to-end gates: on glibc, as Guix ships it, since the static musl one
-# cannot dlopen the ease that gate 05c-hotswap swaps in.
 zig_configure_binary(
     name = "segel_soft_raw_gnu",
     actual = ":segel_soft_raw",
@@ -346,9 +315,6 @@ snabb_image_binary(
     tags = ["manual"],
 )
 
-# Profile-guided optimization (FDO/PGO) and BOLT binary layout optimization for segel.
-# Build FDO:  bazel build --config=split //projects/segel:segel_soft_fdo
-# Build BOLT: bazel build --config=bolt //projects/segel:segel_soft_bolt
 llvm_workload(
     name = "segel_fdo_workload",
     args = [
@@ -424,10 +390,6 @@ snabb_image_binary(
     tags = ["manual"],
 )
 
-# ---------------------------------------------------------------------------
-# 5. Zig unit, native zero-libc, and Stage 2 DST tests
-# ---------------------------------------------------------------------------
-
 zig_test(
     name = "segel_native_test_bin",
     main = "src/tests.zig",
@@ -490,8 +452,6 @@ zig_test(
     ]
 ]
 
-# Debug takes about 420 s on a loaded laptop, over the 300 s timeout, so it runs
-# in Tier 2; the gate runs the same tests ReleaseSafe, the mode build.zig prefers.
 zig_test(
     name = "segel_sim_debug_test",
     size = "large",
@@ -520,10 +480,6 @@ zig_configure_test(
     mode = "release_safe",
     tags = ["dst"],
 )
-
-# ---------------------------------------------------------------------------
-# 6. Clojure unit & property tests executed inside segel_soft --eval
-# ---------------------------------------------------------------------------
 
 SEGEL_CLJ_TEST_DATA = glob([
     "test/**/*.clj",
@@ -576,9 +532,6 @@ snabb_library(
     classpath_roots = ["src/clj"],
 )
 
-# The window model is pure Clojure, so the gate runs its properties on the pinned
-# release snabb. Tier 2 repeats them in segel_soft (layout_props_embedded_test),
-# whose Debug interpreter takes about 420 s on a loaded laptop.
 snabb_test(
     name = "layout_props_test",
     main = "test/layout_props.clj",
@@ -586,10 +539,6 @@ snabb_test(
     data = ["test/fixtures.clj"],
     deps = [":segel_clj_lib"],
 )
-
-# ---------------------------------------------------------------------------
-# 7. Quint formal models & ITF trace generation
-# ---------------------------------------------------------------------------
 
 quint_test(
     name = "quint_segel_test",
@@ -649,10 +598,6 @@ quint_itf_traces(
     prefix = "activation",
 )
 
-# ---------------------------------------------------------------------------
-# 8. Wayland protocol codegen & test helpers
-# ---------------------------------------------------------------------------
-
 SEGEL_PROTOCOLS = {
     "cursor_shape": ("@guix_tools//:wayland-protocols/staging/cursor-shape/cursor-shape-v1.xml", "cursor-shape-v1"),
     "ext_foreign_toplevel_list": ("@guix_tools//:wayland-protocols/staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml", "ext-foreign-toplevel-list-v1"),
@@ -695,7 +640,6 @@ zig_binary(
     ],
 )
 
-# The gates' test clients (test/<name>.c) and the protocols each speaks.
 SEGEL_E2E_CLIENTS = {
     "ctl_rtt": [],
     "gesture_client": ["xdg_shell", "pointer_gestures"],
@@ -734,11 +678,6 @@ SEGEL_E2E_CLIENTS = {
     for name, protocols in SEGEL_E2E_CLIENTS.items()
 ]
 
-# ---------------------------------------------------------------------------
-# 8b. End-to-end gates: test/gates.sh, as ./check.sh runs them, on segel's software renderer
-# ---------------------------------------------------------------------------
-
-# Gates 03, 10 and 21 need no Wayland socket: section 6 runs their files.
 SEGEL_E2E_GATES = [
     "05-headless",
     "05b-glide",
@@ -780,8 +719,6 @@ SEGEL_E2E_TOOLS = [
     "notify_send",
 ]
 
-# Exclusive: the gates time animations and idle ticks, which a busy machine stretches past
-# what they can see (vent v105).
 [
     sh_test(
         name = "segel_e2e_" + gate.replace("-", "_"),
@@ -812,10 +749,6 @@ SEGEL_E2E_TOOLS = [
     )
     for gate in SEGEL_E2E_GATES
 ]
-
-# ---------------------------------------------------------------------------
-# 9. GLSL ES shader validation via glslangValidator
-# ---------------------------------------------------------------------------
 
 write_file(
     name = "glsl_check_sh",

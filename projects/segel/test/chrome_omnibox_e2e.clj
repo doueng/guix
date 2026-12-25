@@ -1,13 +1,3 @@
-;; Chrome's omnibox dropdown under headless native_full segel.
-;;
-;; Runs inside `segel --headless-eval`; test/chrome_omnibox_e2e.bb drives it
-;; and judges the result. Starts the Google Chrome flatpak on segel's socket
-;; with a throwaway profile and WAYLAND_DEBUG=1, clicks the address bar and
-;; types, a letter at a time, so the suggestions dropdown opens, grows and
-;; shrinks, recording a screenshot and segel's draw of every surface after
-;; each key. Writes CHROME_OUT/facts.edn.
-;;
-;; Chrome is killed by the pids that carry this run's profile dir, never by name.
 (load-file "test/patience.clj")
 (load-file "test/scratch.clj")
 
@@ -48,8 +38,6 @@
 (def facts (atom {:steps []}))
 (defn record! [what]
   (pump! 500)
-  ;; Chrome's protocol log before the frame and after the screenshot: the
-  ;; .bb judges a step only when its dropdown did not change between them.
   (let [path (str out "/" (name what) ".ppm")
         wl0 (wl-lines)]
     (core/render-now!)
@@ -73,7 +61,6 @@
 
 (when win
   (let [{:keys [x y]} win
-        ;; t h e   s e g e l   w a y l a n d   then backspaces (the list shrinks)
         typed [20 35 18 57 31 18 34 18 38 57 17 30 21 38 30 49 32]]
     (move! (+ x 600) (+ y 72)) (click! 272) (pump! 800)
     (record! :focus)

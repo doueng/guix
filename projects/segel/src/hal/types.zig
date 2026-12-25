@@ -1,8 +1,3 @@
-//! What the compositor hands segel's runtime (main.zig,
-//! bridge/natives.zig): its event queue, IPC payload slots and the plain
-//! views of outputs, windows and cursors that natives reads. The
-//! compositor is hal/native_adapter.zig.
-
 const std = @import("std");
 const limits = @import("limits");
 const ring_mod = @import("../ring.zig");
@@ -10,8 +5,6 @@ const ring_mod = @import("../ring.zig");
 pub const BackendMode = enum {
     auto,
     headless,
-    /// Single-process deterministic simulation mode (Stage 2 of virke.sim).
-    /// Zero GPU, DRM, or real Wayland display server; driven by SimCompositor.
     sim,
 };
 
@@ -19,9 +12,9 @@ pub const EventKind = @import("codecs_malm").EventKind;
 
 pub const Event = struct {
     kind: EventKind = .window_map,
-    id: u64 = 0, // win_id, binding_id, leader_node_id, click_id, client_idx
-    a: u32 = 0, // keycode, urgency, lid_closed, etc.
-    b: u32 = 0, // mods, pressed, etc.
+    id: u64 = 0,
+    a: u32 = 0,
+    b: u32 = 0,
     text_buf: [512]u8 = @splat(0),
     text_len: usize = 0,
     extra_buf: [256]u8 = @splat(0),
@@ -57,9 +50,6 @@ pub const IpcPayloadSlot = struct {
     buf: [ipc_payload_cap]u8 = undefined,
 };
 
-/// Grows to `limits.event_queue_max` events, so a burst of window or input
-/// events (128 windows closing at once is 384 of them) is never cut short.
-/// IPC requests are held back at `limits.ipc_events_max` (see onIpcLine).
 pub const EventQueue = struct {
     ring: ring_mod.Ring(Event, limits.event_queue_initial, limits.event_queue_max) = .{},
     dropped: u64 = 0,
@@ -80,18 +70,15 @@ pub const EventQueue = struct {
     }
 };
 
-/// One output as natives reports it (outputs, output-size, commit-ui!).
 pub const OutputInfo = struct {
     name: []const u8 = "",
     enabled: bool = true,
     internal: bool = false,
     primary: bool = false,
-    /// Physical pixels.
     w: i32 = 0,
     h: i32 = 0,
     scale: f32 = limits.m1_scale,
 
-    /// Logical size, rounded.
     pub fn logical(self: OutputInfo) [2]i32 {
         return .{
             @intFromFloat(@round(@as(f32, @floatFromInt(self.w)) / self.scale)),
@@ -100,7 +87,6 @@ pub const OutputInfo = struct {
     }
 };
 
-/// One output cursor plane (cursor-info), as tests read it.
 pub const CursorInfo = struct {
     enabled: bool = false,
     visible: bool = false,
@@ -112,7 +98,6 @@ pub const CursorInfo = struct {
     y: f64 = 0,
 };
 
-/// Detailed cursor visibility & visual state breakdown for `segel.core/cursor-info`.
 pub const CursorDetail = struct {
     compositor_hidden: bool = false,
     client_hidden: bool = false,

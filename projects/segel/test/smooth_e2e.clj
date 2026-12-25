@@ -1,25 +1,3 @@
-;; Day-in-the-life smoothness scenarios for segel.
-;;
-;; Runs inside `segel --headless-eval` with real Wayland clients (test/scene_client.c)
-;; that take as long to redraw at a new size as Ghostty (25 ms) and Chrome (60 ms).
-;; Each scenario drives segel through its real key router or its IPC entry points,
-;; the way the person does on the laptop, and measures what they would feel:
-;;
-;;   - input-to-frame: key press to the first frame that shows the result
-;;   - settle: key press until every visible window shows a buffer of its new size
-;;   - mismatch frames: frames that showed a window stretched or cropped to a rect
-;;     it had not drawn yet (reads as flicker or wobble)
-;;   - configures: xdg configures sent to clients per action; one a window did not
-;;     need makes it redraw for nothing, and a size it then loses again is a flap
-;;   - intermediate layouts: layouts committed between the start and the end state
-;;     of one action (each can show for a frame: the flicker through tab 1)
-;;   - focus: segel's focus, the Zig seat's and the client's keyboard focus agree
-;;   - frame pacing while a client animates, and hidden clients' frame callbacks
-;;
-;; SMOOTH_OUT (default: a fresh directory) gets metrics.edn and screenshots.
-;; SMOOTH_GATE=1 also asserts the regression gates at the end; the timed ones
-;; (late frames, layouts that waited out the barrier) only with SEGEL_PERF=1
-;; (./check.sh perf), else a miss is printed.
 (load-file "test/fixtures.clj")
 (load-file "test/patience.clj")
 (load-file "test/scratch.clj")
@@ -40,7 +18,6 @@
 (def gate? (= "1" (System/getenv "SMOOTH_GATE")))
 (def client-bin (or (System/getenv "SEGEL_SCENE_CLIENT") "build/scene_client"))
 
-;; Natives older segel builds lack (resolved late so they can still be measured).
 (def set-lid! (some-> (resolve 'segel.core/set-lid!) deref))
 (def outputs-of (some-> (resolve 'segel.core/outputs) deref))
 
@@ -48,20 +25,15 @@
 (def failures (atom []))
 (defn record! [k v] (swap! metrics assoc k v) v)
 (defn check! [ok? msg] (when-not ok? (swap! failures conj msg)) ok?)
-;; Timing budgets fail on a machine loaded by other work (T436), so they gate
-;; only under SEGEL_PERF=1 (./check.sh perf); otherwise a miss is printed.
 (defn timing! [ok? msg]
   (if (= "1" (System/getenv "SEGEL_PERF"))
     (check! ok? msg)
     (when-not ok? (println "over budget, not gated (./check.sh perf gates it):" msg)))
   ok?)
 
-;; Every spawn! a binding makes is recorded instead of run: no real mux-tab,
-;; kaj, wpctl or Chrome may start from a test (they would reach the live session).
 (def spawned (atom []))
 (alter-var-root #'defaults/spawn! (constantly (fn [& cmd] (swap! spawned conj (vec cmd)) nil)))
 
-;; Every layout segel commits, with the ids it shows, for intermediate-layout counts.
 (def layouts (atom []))
 (let [orig core/commit-layout!]
   (alter-var-root #'core/commit-layout!
@@ -74,8 +46,6 @@
 (defn pump! [ms] (patience/for-ms step! ms))
 
 (defn pump-until! [pred] (patience/until step! pred))
-
-;; ------------------------------------------------------------------ clients
 
 (def env {"WAYLAND_DISPLAY" (core/socket-name) "SEGEL_SOCKET" (core/ipc-path)})
 
@@ -129,8 +99,6 @@
       (when-not id
         (when-let [found (some #(when (and (= (:app-id c) (:class %)) (= (:title c) (:title %))) (:id %)) (vm/windows))]
           (reset! (:id c) found))))))
-
-;; ------------------------------------------------------------------ probes
 
 (defn visible-rects []
   (into {} (for [w (:windows (state/solve-active @vm/wm))] [(:id w) w])))
@@ -228,8 +196,6 @@
   (core/screenshot! (str out-dir "/" name ".ppm"))
   (core/render-now!))
 
-;; ------------------------------------------------------------------ scenarios
-
 (defn open-window!
   "Open a client the way Super+Enter or the launcher does; time map and settle."
   [all app-id title color resize-ms]
@@ -268,8 +234,6 @@
   [m]
   (let [ok? #(get-in % [:focus :ok])]
     (doseq [[i o] (map-indexed vector (:open m))]
-      ;; A new window shows at once and its neighbours, clipped to their new
-      ;; tiles, catch up (:mismatch-frames); nothing may show a gap.
       (check! (zero? (:gap-frames o)) (str "open " i ": frames with a gap beside a window while opening: " (:gap-frames o)))
       (check! (apply = (map #(re-find #"\d+ \d+" %) (take 2 (:first-sizes o))))
               (str "open " i ": first frame not at its final size: " (:first-sizes o)))
@@ -330,7 +294,6 @@
 (defn run! []
   (println "smooth: segel" (core/output-size))
   (def kbd (attach-keyboard!))
-  ;; 1. Morning: a terminal, Chrome, a second terminal (open time, first frame size).
   (let [[t1 o1] (open-window! [] "dev.engstrand.KajPane" "tab-1" "89b4fa" 25)
         [ch o2] (open-window! [t1] "google-chrome" "Inbox - Chrome" "f38ba8" 60)
         [t2 o3] (open-window! [t1 ch] "dev.engstrand.KajPane" "tab-2" "a6e3a1" 25)
@@ -338,15 +301,12 @@
     (record! :open [o1 o2 o3])
     (shot! "01-three-windows")
 
-    ;; 2. Move Chrome to workspace 2 (Alt+Shift+2), then hop between 1 and 2 with
-    ;;    Alt+1 / Alt+2 twenty times (windows used to flap on a switch).
     (vm/focus! (window-of ch))
     (pump! 30)
     (record! :move-chrome (measure! all #(press! 5 3)))
     (let [t-phase (core/clock-us)
           runs (vec (for [i (range 20)]
                       (measure! all #(press! 4 (if (even? i) 3 2)))))
-          ;; A flap: a configure whose size differs from the one before it.
           sizes (fn [c] (let [ss (keep (fn [[_ l]] (second (re-matches #"configure (\d+ \d+) .*" l)))
                                        (lines-since c t-phase "configure"))]
                           (count (filter (fn [[a b]] (not= a b)) (partition 2 1 ss)))))
@@ -361,9 +321,6 @@
                            :focus (focus-agrees? all)}))
     (press! 4 2) (pump! 50)
 
-    ;; 3. Kaj tabs: put both terminals in one tab group, then switch tabs the way
-    ;;    brygga does (one reconcile per switch), and with Super+Enter's
-    ;;    focus-then-reconcile.
     (let [a (window-of t1) b (window-of t2)]
       (vm/reconcile-kaj! {:workspace 1 :tabs [a b] :active a :tiled [] :focus a})
       (pump-until! #(settled? all))
@@ -388,7 +345,6 @@
                                (count (filter (fn [r] (some #(and (= 1 (count %)) (not= % (last (:layout-ids r)))) (butlast (:layout-ids r))))
                                               via-focus))})))
 
-    ;; 4. Leader, palette and hints: overlays must not touch windows.
     (fx/install-term-leader! vm/keyreg)
     (vm/focus! (window-of t1))
     (pump! 30)
@@ -417,14 +373,12 @@
                           :close-configures (+ (:configures esc) (:configures esc2) (:configures esc3))
                           :focus (focus-agrees? all)}))
 
-    ;; 5. Title churn: a busy terminal retitles itself 100 times (prompt, progress).
     (let [t0 (core/clock-us) l0 (count @layouts) f0 (count (core/frame-times))]
       (dotimes [i 100] (send! t1 (str "title build " i "%")))
       (pump! 600)
       (record! :title-churn {:configures (configures-since all t0)
                              :layouts (- (count @layouts) l0)}))
 
-    ;; 6. Hidden work: Chrome animates on workspace 2 while the person is on 1.
     (send! ch "anim")
     (pump! 100)
     (let [count-of (fn []
@@ -436,7 +390,6 @@
       (pump! 1000)
       (record! :hidden-anim {:frame-callbacks-per-s (- (count-of) n0)}))
 
-    ;; 7. Frame pacing while a visible client animates (Chrome on screen, video).
     (press! 4 3)
     (pump! 300)
     (let [t0 (core/clock-us)]
@@ -458,7 +411,6 @@
     (press! 4 2)
     (pump! 100)
 
-    ;; 8. A client asks for fullscreen twice (a video player does) and once to leave.
     (let [a (window-of t1)]
       (vm/focus! a)
       (pump! 30)
@@ -469,15 +421,11 @@
         (record! :fullscreen-requests {:fullscreen-after-two-requests fs-after-two
                                        :windowed-after-leave (nil? (get-in @vm/wm [:ws-fullscreen 1]))})))
 
-    ;; 9. A monitor (USB-C, 27\" 1440p) comes, the lid closes and opens on it,
-    ;;    it goes, and the lid closes with no monitor.
     (if-not (and set-lid! outputs-of)
       (record! :hotplug {:skipped "this segel has no set-lid! or outputs"})
      (let [fits? (fn [[w h]] (every? (fn [r] (and (<= (+ (:x r) (:w r)) w) (<= (+ (:y r) (:h r)) h)))
                                      (vals (visible-rects))))
            on? (fn [pred] (boolean (some #(and (pred %) (:enabled %)) (outputs-of))))
-           ;; Something must change to draw: segel repaints only damage, so a
-           ;; key that changes nothing draws no frame.
            frames-run? (fn [] (let [f0 (:frames (core/perf))]
                                 (vm/open-palette!)
                                 (let [drew (pump-until! #(> (:frames (core/perf)) f0))]
@@ -519,7 +467,6 @@
                           :running (core/running?)
                           :focus (focus-agrees? all)})))
 
-    ;; 10. Close windows: focus goes to the previous one, no window is left blank.
     (vm/focus! (window-of t2))
     (pump! 30)
     (let [runs (vec (for [c [t2]]
@@ -530,8 +477,6 @@
       (record! :close {:settle-ms (summary runs :settle-ms)
                        :focus (focus-agrees? [t1 ch])}))
 
-    ;; 12. Activation: a link clicked in a terminal brings Chrome (on another
-    ;; workspace) forward; a request without the person's input only marks it.
     (let [token-of (fn [c t0]
                      (some-> (wait-line! c t0 "token ") (subs 6)))
           home-ws (:active-ws @vm/wm)
@@ -547,7 +492,6 @@
                   :palette-first (some #(when (= "win" (:source %)) (:label %)) (vm/default-palette-entries))}
           t1-0 (core/clock-us)
           _ (press! 0 30)
-          ;; The token carries the key press's serial, so the client must have it.
           _ (wait-line! t1 t1-0 "key 30 0")
           _ (send! t1 "token")
           tok (token-of t1 t1-0)
@@ -561,7 +505,6 @@
                                      :mismatch-frames (:mismatch-frames r)
                                      :focus (focus-agrees? [t1 ch])}}))
 
-    ;; 11. Launching: how long segel's loop stops per launch (it forks itself).
     (let [ts (vec (for [_ (range 20)]
                     (let [t0 (core/clock-us)]
                       (core/spawn-detached! ["true"])

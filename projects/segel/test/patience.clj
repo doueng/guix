@@ -1,8 +1,3 @@
-;; How long a test waits for something segel, a client or a helper must do.
-;; A wait checks (pred) before stepping and returns as soon as it holds; on
-;; timeout it throws instead of returning nil so callers can never mask hangs.
-;; Override the 10 s default via SEGEL_PATIENCE_MS. check.sh's gate 0 keeps
-;; ad-hoc deadlines out of other test files.
 (ns segel.patience)
 
 (def hang-ms

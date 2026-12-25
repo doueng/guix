@@ -1,19 +1,4 @@
 #!/usr/bin/env snabb
-;; Touchpad gestures reach the client under the pointer, as on Hyprland: pinch
-;; is how Chrome (Ozone Wayland), Tern and image or PDF viewers zoom, and they
-;; take it from zwp_pointer_gestures_v1. Taps click: with the default :lrm map a
-;; two-finger tap is a right click, one finger left and three middle. Runs
-;; headless segel, so it never touches a live session; libinput's gestures and
-;; taps are stood in for by segel.core/gesture! and segel.core/tap!, which emit
-;; them on the cursor's signals, the path wlroots' libinput backend feeds (tap!
-;; sends the button set-touchpad!'s map gives, as libinput would).
-;;
-;; A real client (test/gesture_client.c) binds zwp_pointer_gestures_v1, opens a
-;; window, and logs every swipe, pinch and hold event it is sent; the virtual
-;; pointer puts the cursor over it first.
-;;
-;; Usage: bb test/gesture_e2e.bb  (SEGEL_BIN, default build/segel; GESTURE_CLIENT,
-;; default build/gesture_client; VPTR_CLIENT, default build/vptr_client)
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
@@ -32,9 +17,6 @@
   (println (if ok? "  ok  " "  FAIL") what)
   (when-not ok? (swap! failures conj what)))
 
-;; The gestures, as libinput sends them for: a two-finger pinch out to 1.5x
-;; with a little rotation; a pinch that is cancelled; a three-finger swipe; and
-;; a two-finger hold (fingers resting, as before a kinetic scroll stops).
 (def gestures
   [[:pinch :begin 2 0 0 1 0]
    [:pinch :update 2 1 -1 1.25 2]
@@ -63,8 +45,6 @@
    "hold_begin 2"
    "hold_end 0"])
 
-;; Taps after the gestures: [settings fingers] and the buttons the client must
-;; get, down then up. nil settings keeps the current ones.
 (def taps
   [[nil 2] [nil 1] [nil 3]
    [{:tap-button-map :lmr} 2] [{:tap-button-map :lmr} 3]

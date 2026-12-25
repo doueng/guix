@@ -1,14 +1,4 @@
 #!/usr/bin/env snabb
-;; The HUD (T462): a glass panel whose rows a feed pushes while it shows.
-;; Boots headless segel (2560x1600 @ 1.6) on its defaults and drives
-;; segel.main as the config and the feed would: open-hud! draws at once and
-;; starts the feed with --gen N; hud-update! shows data for the open
-;; generation and answers false to an older one and after a close, which is
-;; the feed's cue to exit; Esc, the HUD's own chord and another overlay close
-;; it; any other key goes to :on-key; reopening draws the last data before the
-;; feed's first push. Saves the frame as $HUD_OUT/hud.ppm when HUD_OUT is set.
-;;
-;; Usage: SEGEL_BIN=build/segel bb test/hud_e2e.bb
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]
@@ -31,7 +21,6 @@
                :rows [{:label "/" :value "4 GiB free" :meter 0.97 :tone :danger :note "of 108 GiB"}]}]
    :keys [["C" "Cap at 80 %"] ["Esc" "Close"]]})
 
-;; Overlay keys as the router sends them: keycode, then mods << 1 | pressed.
 (def esc [1 1])
 (def super-d [32 (bit-or (bit-shift-left 8 1) 1)])
 (def key-c [46 1])
@@ -109,8 +98,6 @@
       (gate! (= (inc (:gen r)) (:gen2 r)) "each opening is a new generation")
       (gate! (false? (:chord-open r)) "the HUD's own chord closes it")
       (gate! (and (false? (:palette-open r)) (false? (:after-palette r))) "another overlay opening closes it and stops its feed")
-      ;; Each opening starts its own feed; they run at once, so each
-      ;; appends its line and their order is free.
       (let [lines (when (fs/exists? fed) (str/split-lines (str/trim (slurp fed))))
             want (map #(str "--gen " (% r)) [:gen :gen2 :gen3])]
         (gate! (= (sort want) (sort lines)) (str "each opening started its feed with its --gen N (" (pr-str lines) ")")))

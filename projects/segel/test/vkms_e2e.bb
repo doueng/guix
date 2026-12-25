@@ -1,24 +1,4 @@
 #!/usr/bin/env snabb
-;; segel on vkms, a virtual DRM/KMS card: dmabuf feedback, direct scanout and
-;; overlay-plane frames on real atomic KMS, without touching the panel.
-;;
-;; Finds the vkms card (/sys/class/drm/cardN under /sys/devices/faux/vkms),
-;; reads its planes with drm_info when it is on PATH, and runs
-;; segel --drm-eval test/vkms_e2e.clj on it with
-;;   SEGEL_DRM_CARD=/dev/dri/cardN  open() that card alone; no logind, no VT, no input
-;; and its own runtime directory, away from the live session's sockets and roder.
-;; The first process to open a card with no DRM master becomes its master, so
-;; this needs read and write access to the card (group video) and nothing else
-;; holding it. Keep the card off seat0 (a udev rule setting ID_SEAT), or the
-;; logged-in compositor opens it on hotplug and holds it.
-;;
-;; Without a vkms card it prints SKIPPED and how to load one, and exits 0.
-;; Load it with: sudo modprobe vkms enable_overlay=1 enable_cursor=0 enable_writeback=0
-;; (a primary plane, eight overlay planes and no cursor plane, as the Apple DCP has a
-;; primary, one overlay and no cursor plane).
-;;
-;; Env: SEGEL_BIN (build/segel), DMABUF_CLIENT (build/dmabuf_client),
-;;      VKMS_REQUIRED=1 fails instead of skipping.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json]

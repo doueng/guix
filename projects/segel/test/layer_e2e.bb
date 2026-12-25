@@ -1,13 +1,4 @@
 #!/usr/bin/env snabb
-;; Layer-shell surfaces (T353): slurp, the region picker grim's region shots
-;; and varv's Cmd+Shift+I use, waits for a configure segel never sent while it
-;; only advertised zwlr_layer_shell_v1. Runs headless segel with
-;; test/layer_e2e.clj and judges: slurp's overlay is drawn over the screen
-;; while it is up and gone after, and a drag on the cursor's signals reaches
-;; it, so it prints the region dragged.
-;;
-;; Usage: bb test/layer_e2e.bb  (SEGEL_BIN, default build/segel; SLURP, else
-;; slurp on PATH, else the system's; without one it says SKIPPED)
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]
@@ -62,10 +53,6 @@
     (System/exit 1))
   (let [{:keys [before during after exit out err esc-alive esc-exit esc-err again-exit again-out]} (edn/read-string (slurp facts-file))
         [b d a] (map read-ppm [before during after])
-        ;; A point seven eighths down and across, away from the drag and
-        ;; from the cursor (which segel-native draws into screenshots) at the
-        ;; centre; outside the output's top-left 1280x800 logical, so it also
-        ;; fails when the overlay is configured at the integer scale's size.
         at (fn [img] (rgb img (quot (* 7 (:w img)) 8) (quot (* 7 (:h img)) 8)))]
     (println "  slurp:" (pr-str out) "exit" exit (str/trim (str err)))
     (println "  pixel before" (at b) "during" (at d) "after" (at a))

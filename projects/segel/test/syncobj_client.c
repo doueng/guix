@@ -1,29 +1,3 @@
-/* An explicit-sync Wayland client for segel's T420 gate (test/syncobj_e2e.bb).
- *
- * It renders with GLES into gbm dma-bufs and hands segel the GPU fence as a
- * wp_linux_drm_syncobj_v1 acquire point, as Mesa's Vulkan WSI does for oilfm
- * or Zed, so it never waits for its own GPU work before committing:
- *
- *   1. buffer A cleared red and finished, acquire point 1 signalled on the CPU;
- *   2. buffer B cleared blue and finished, then painted green after a slow
- *      compute pass (ITERATIONS per invocation), committed at once with the
- *      GPU fence as acquire point 3.
- *
- * A compositor must not sample buffer B before acquire point 3 signals. Mesa's
- * GL driver also attaches an implicit fence to the shared dma-buf, so B shows
- * green even in a compositor that ignores the acquire point; Vulkan's WSI
- * attaches none, and there the buffer showed half-drawn. The gate therefore
- * checks that A, the only red buffer, is still shown while the shader runs.
- *
- * Usage: syncobj_client [ITERATIONS]   (default 200000)
- * Prints one line per step on stdout, and waits for a line on stdin (go)
- * between the two buffers:
- *   device MAJ:MIN size WxH
- *   red shown
- *   green committed
- *   green done MS      (the shader's time after the commit, measured on the CPU)
- *   error ...
- */
 #define _GNU_SOURCE
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -97,7 +71,6 @@ static double now_ms(void) {
     return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
 }
 
-/* Default dma-buf feedback: only the main device matters here. */
 static void fb_done(void *d, struct zwp_linux_dmabuf_feedback_v1 *f) { (void)f; ((struct app *)d)->feedback_done = true; }
 static void fb_format_table(void *d, struct zwp_linux_dmabuf_feedback_v1 *f, int32_t fd, uint32_t size) { (void)d; (void)f; (void)size; close(fd); }
 static void fb_main_device(void *d, struct zwp_linux_dmabuf_feedback_v1 *f, struct wl_array *dev) {
@@ -213,10 +186,6 @@ static GLuint link_program(GLuint a, GLuint b) {
     return prog;
 }
 
-/* The slow part is a compute pass (ITERATIONS rounds per invocation that the
- * compiler cannot drop) writing a 256x256 R32F texture; the green paint
- * samples it, so it waits for the compute pass, as a Vulkan frame's render
- * pass waits for its uploads and copies. */
 static GLuint slow_compute_program(void) {
     const char *cs = "#version 310 es\nlayout(local_size_x = 8, local_size_y = 8) in;\n"
         "layout(r32f, binding = 0) writeonly uniform highp image2D busy;\nuniform int n;\n"
@@ -310,7 +279,6 @@ int main(int argc, char **argv) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 
-    /* 1. Red, finished on the GPU, its point signalled on the CPU. */
     glBindFramebuffer(GL_FRAMEBUFFER, a.a.fbo);
     glViewport(0, 0, a.width, a.height);
     glClearColor(1, 0, 0, 1);
@@ -321,12 +289,10 @@ int main(int argc, char **argv) {
     present(&a, &a.a, 1);
     while (!a.frame_done && wl_display_dispatch(a.display) != -1) {}
     say("red shown");
-    /* The test screenshots the red buffer, then says go. */
     char go[16];
     if (!fgets(go, sizeof go, stdin)) die("stdin closed before go");
     wl_display_roundtrip(a.display);
 
-    /* 2. Buffer B: blue, finished; then green by a slow shader, not waited for. */
     glBindFramebuffer(GL_FRAMEBUFFER, a.b.fbo);
     glClearColor(0, 0, 1, 1);
     glClear(GL_COLOR_BUFFER_BIT);

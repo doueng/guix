@@ -1,19 +1,4 @@
 #!/usr/bin/env snabb
-;; Do the default volume and brightness keys show the real level in the OSD?
-;; Runs a private PipeWire and WirePlumber in a temp runtime dir with one
-;; dummy (null) sink and no device monitors, so nothing reaches the session's
-;; audio, and puts a fake brightnessctl, backed by a fake backlight in the
-;; temp dir, first on PATH. Then boots headless segel with only segel.default
-;; (an empty config dir, or $SEGEL_INIT, to check a config keeps the keys
-;; working) and presses each key's action. After each press the
-;; OSD's percent and mute state must equal `wpctl get-volume
-;; @DEFAULT_AUDIO_SINK@` (or the fake backlight) and the expected level,
-;; clamped to 0-100%, Off when muted, in one pill with one progress bar,
-;; labelled by an icon for the level (:volume-muted, -low, -medium, -high;
-;; :brightness-low, -high).
-;; Saves the last frame as $OSD_OUT/osd.ppm when OSD_OUT is set.
-;;
-;; Usage: SEGEL_BIN=build/segel [SEGEL_INIT=path/to/init.clj] bb test/osd_e2e.bb
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]
@@ -63,7 +48,6 @@
        "      media.class = Audio/Sink audio.position = [ FL FR ]\n"
        "      monitor.channel-volumes = true } } ]\n"))
 
-;; No device monitors: the private WirePlumber must never open the real card.
 (def wireplumber-conf
   (str "wireplumber.profiles = { main = {\n"
        "  monitor.alsa = disabled monitor.alsa-midi = disabled monitor.bluez = disabled\n"
@@ -71,9 +55,6 @@
        "  support.dbus = disabled support.reserve-device = disabled\n"
        "  support.portal-permissionstore = disabled support.logind = disabled } }\n"))
 
-
-;; brightnessctl -m set +N% | N%- against $FAKE_BACKLIGHT, as the real one
-;; does against sysfs: steps of N% of max, clamped, one machine-readable line.
 (def fake-brightnessctl
   (str "#!/usr/bin/env snabb\n"
        "(let [d (System/getenv \"FAKE_BACKLIGHT\")\n"
@@ -115,7 +96,6 @@
             (> (* 100 n) segel.patience/hang-ms) false
             :else (do (Thread/sleep 100) (recur (inc n)))))))
 
-;; Each step: a key and the level it must leave, or a level set from outside.
 (def steps
   [["XF86AudioRaiseVolume" 95 false]
    ["XF86AudioRaiseVolume" 100 false]
@@ -129,7 +109,6 @@
    ["XF86AudioLowerVolume" 0 false]
    ["XF86AudioLowerVolume" 0 false]
    ["XF86AudioRaiseVolume" 5 false]
-   ;; above 100% (set by another tool): the pill says 100%, not 150%
    [:set-volume "1.5"]
    ["XF86AudioMute" 100 true]
    ["XF86AudioMute" 100 false]

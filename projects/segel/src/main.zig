@@ -1,23 +1,3 @@
-//! segel: bespoke Wayland compositor for the M1 MacBook Air (Asahi Linux)
-//! written in Zig 0.15 with snabb embedded in-process.
-//!
-//! Usage:
-//!   segel                     bare-metal DRM/KMS; refuses to start inside a Wayland session
-//!   segel --headless          2560x1600@1.6 headless session (CI & screenshot tests)
-//!   segel --eval EXPR         evaluate Clojure inside segel (with all namespaces pre-loaded)
-//!   segel --headless-eval EX  boot headless compositor, evaluate EXPR, and exit cleanly
-//!   segel --drm-eval EXPR     the same on the real display (DRM/KMS)
-//!                             (no option picks the card, so it takes the panel)
-//!   segel ctl EXPR            send EDN/Clojure expression to running $SEGEL_SOCKET
-//!   segel reload [DIR]        load this binary's segel.* namespaces (or DIR/segel/*.clj)
-//!                             into the running segel, live (docs/upgrade.html)
-//!   segel restart             restart the running segel in place: the login stays
-//!                             (segel-session starts the newest segel)
-//!   segel --build-info        {:core ID :clj ID}: two builds with one :core differ
-//!                             only in Clojure, which segel reload applies live;
-//!                             a running segel answers (segel.main/build-info)
-//!   segel --greeter CONFIG    the login screen greetd runs (segel.greeter); with
-//!                             --headless for tests
 const std = @import("std");
 const sys = @import("sys");
 const snabb = @import("snabb");
@@ -43,9 +23,6 @@ const libs = [_]snabb.Lib{
     .{ .name = "segel.greeter", .src = @embedFile("clj/segel/greeter.clj") },
 };
 
-/// vela is segel's old name. When DIR (.../segel) is missing and its sibling
-/// .../vela is a real folder, the folder moves to the new name and a vela link
-/// stays behind for one cycle, so the log, segel.db and core files carry over.
 fn migrateVelaDir(dir: []const u8) void {
     if (!std.mem.endsWith(u8, dir, "/segel")) return;
     if (std.Io.Dir.cwd().statFile(sys.io(), dir, .{})) |_| return else |_| {}
@@ -57,10 +34,6 @@ fn migrateVelaDir(dir: []const u8) void {
     std.Io.Dir.cwd().symLink(sys.io(), "segel", old, .{ .is_directory = true }) catch {};
 }
 
-/// In a login session (backend auto, no outer compositor) sddm discards stderr,
-/// so a crash leaves no trace. Point fd 2 at $XDG_STATE_HOME/segel/segel.log
-/// (append; the previous log moves to segel.log.1 once it passes 4 MiB).
-/// SEGEL_LOG=1 does the same in headless runs.
 fn openSessionLog() void {
     var dir_buf: [512]u8 = undefined;
     const dir = if (sys.getenv("XDG_STATE_HOME")) |s|
@@ -89,8 +62,6 @@ fn evalStr(src: []const u8) !api.value.Value {
     return api.rt.loadString(src, .nil);
 }
 
-/// Runs once at build time (`--dump-image`): defines all Zig natives and
-/// compiles every segel.* namespace directly into the appended core image.
 fn initImage() anyerror!void {
     try natives.define();
     _ = try evalStr(
@@ -100,10 +71,6 @@ fn initImage() anyerror!void {
     );
 }
 
-/// `segel reload [DIR]`: segel's own namespaces, in load order, into the
-/// running segel: this binary's, or DIR/segel/NAME.clj for a checkout's
-/// src/clj. Then segel re-reads init.clj and redraws. Zig changes need
-/// `segel restart`.
 fn runReload(args: []const [:0]const u8) !void {
     const sock = sys.getenv("SEGEL_SOCKET") orelse "/tmp/segel.sock";
     var reply: [4096]u8 = undefined;
@@ -134,7 +101,6 @@ fn runReload(args: []const [:0]const u8) !void {
         if (!std.mem.eql(u8, r, ":ok")) failed = true;
         std.debug.print("{s}: {s}\n", .{ l.name, r });
     }
-    // A reload that failed part way runs a mix: its id matches no build.
     var id_buf: [32]u8 = undefined;
     var after_buf: [96]u8 = undefined;
     const after = try std.fmt.bufPrint(&after_buf, "(segel.main/after-reload! \"{s}{s}\")", .{
@@ -146,8 +112,6 @@ fn runReload(args: []const [:0]const u8) !void {
     if (failed) std.process.exit(1);
 }
 
-/// The id of segel's Clojure sources LS: 16 hex digits of SHA-256 over each
-/// namespace's name and source, in load order.
 fn cljId(ls: []const snabb.Lib, out: *[32]u8) []const u8 {
     var h = std.crypto.hash.sha2.Sha256.init(.{});
     for (ls) |l| {
@@ -162,13 +126,11 @@ fn cljId(ls: []const snabb.Lib, out: *[32]u8) []const u8 {
     return out[0..16];
 }
 
-/// {:core ID :clj ID} of this binary (segel --build-info).
 fn buildInfo(out: []u8) []const u8 {
     var id_buf: [32]u8 = undefined;
     return std.fmt.bufPrint(out, "{{:core \"{s}\" :clj \"{s}\"}}", .{ build_info.core_id, cljId(&libs, &id_buf) }) catch unreachable;
 }
 
-/// Tells the Clojure side which build it runs: (segel.main/build-info).
 fn setBuild() void {
     var info_buf: [96]u8 = undefined;
     var form_buf: [160]u8 = undefined;
@@ -177,7 +139,6 @@ fn setBuild() void {
 }
 
 fn entry(args: []const [:0]const u8) anyerror!void {
-    // Subcommand: `segel ctl EXPR` (zero compositor boot, talks straight to socket)
     if (args.len >= 2 and std.mem.eql(u8, args[0], "ctl")) {
         const sock = sys.getenv("SEGEL_SOCKET") orelse "/tmp/segel.sock";
         return ipc.runCtlClient(sock, args[1]);
@@ -193,16 +154,11 @@ fn entry(args: []const [:0]const u8) anyerror!void {
         return ipc.runCtlClient(sock, "(segel.main/restart!)");
     }
 
-    // Pure Clojure eval mode (unit tests & scripting without starting the compositor)
     if (args.len >= 2 and std.mem.eql(u8, args[0], "--eval")) {
         _ = try evalStr(args[1]);
         return;
     }
 
-    // Headless E2E evaluation mode: boots the real headless compositor,
-    // initializes segel.main, evaluates the test script, and tears down cleanly.
-    // --drm-eval does the same on the real display through seatd,
-    // so a test can assert direct scanout, dmabuf feedback and overlay planes.
     const headless_eval = args.len >= 1 and std.mem.eql(u8, args[0], "--headless-eval");
     if (args.len >= 2 and (headless_eval or std.mem.eql(u8, args[0], "--drm-eval"))) {
         try natives.comp.init(if (headless_eval) .headless else .auto, limits.m1_phys_width, limits.m1_phys_height, limits.m1_scale);
@@ -260,7 +216,6 @@ fn entry(args: []const [:0]const u8) anyerror!void {
     setBuild();
     if (login_session) _ = try evalStr("(segel.facts/live-session!)");
     _ = try evalStr("(segel.main/main)");
-    // (segel.main/restart!): segel-session starts segel again, the login stays.
     if (try evalStr("@segel.main/restart-requested") == .true) {
         db.closeDb();
         natives.comp.deinit();
@@ -269,12 +224,8 @@ fn entry(args: []const [:0]const u8) anyerror!void {
     }
 }
 
-/// The exit status that asks segel-session to start segel again.
 const restart_exit: u8 = 75;
 
-/// The greeter: no control socket, D-Bus, user config or database; its
-/// launcher keeps its stderr. segel.greeter/main returns when the session is
-/// started (exit 0, greetd runs it next) or segel is told to quit.
 fn runGreeter(mode: comp_mod.BackendMode, config: []const u8) anyerror!void {
     natives.comp.greeter = true;
     try natives.comp.init(mode, limits.m1_phys_width, limits.m1_phys_height, limits.m1_scale);

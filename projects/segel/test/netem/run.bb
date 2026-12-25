@@ -1,12 +1,4 @@
 #!/usr/bin/env snabb
-;; segel under netem, driven by Hegel properties. See README.md.
-;;   bb run.bb [--cases N] [-k EXPR] [--backend shaper|kernel|auto] [--out DIR]
-;;   bb run.bb repro CASE.json [--times N] [--keep]
-;;   bb run.bb self-test        every property, 2 cases each, and every repro in repros/
-;; Everything runs in a fresh user and network namespace (unshare -rn), with a
-;; headless segel in a scratch directory; nothing reaches the session.
-;; segel is the repo's build/segel (built with ../../check.sh build when
-;; missing) unless SEGEL_BIN names another one.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
@@ -54,7 +46,6 @@
            "SEGEL_NETEM_OUT" (opt args "--out" "/tmp/segel-netem-out")
            "SEGEL_NETEM_CASES" (opt args "--cases" "30")
            "PYTHONDONTWRITEBYTECODE" "1"
-           ;; Hegel keeps failing examples for replay; keep them out of the repo.
            "HEGEL_DATABASE" (str cache "/hegel-db")}]
   (ensure-venv!)
   (binding [*out* *err*] (println "segel-netem: backend" backend))

@@ -1,8 +1,3 @@
-//! segel's microbenchmarks: the frame path's pure Zig (render/scene.zig),
-//! which promises no allocation at 60 Hz, on a P-core with counters
-//! (virke's bench harness; docs/zig-perf-tooling.html in ~/guix).
-//!
-//!   zig build bench [-- --long]   zig build perf   zig build check-allocations
 const std = @import("std");
 const bench = @import("bench");
 const api = @import("segel");
@@ -10,7 +5,6 @@ const scene = api.scene;
 
 const n_windows = 24;
 
-/// A desktop: a tiled grid of windows and a few floating on top.
 fn layout(out: []scene.PlacedWindow, shift: i32) void {
     for (out, 0..) |*w, i| {
         const col: i32 = @intCast(i % 6);
@@ -26,7 +20,6 @@ const Frame = struct {
     now: i64 = 1000,
     i: u32 = 0,
 
-    /// A layout change: stage it, every client acks its serial, it commits.
     fn relayout(f: *Frame) void {
         f.i +%= 1;
         layout(&f.wins, @intCast(f.i % 7));
@@ -35,8 +28,6 @@ const Frame = struct {
         for (f.barriers) |b| bench.keep(f.s.onClientCommit(b.win_id, b.serial));
     }
 
-    /// One frame's bookkeeping: damage from a few surfaces, the blur
-    /// check, occlusion and scanout gates, then clearing.
     fn frame(f: *Frame) void {
         f.i +%= 1;
         const k: i32 = @intCast(f.i % 20);
@@ -48,7 +39,6 @@ const Frame = struct {
         f.s.clearDamage();
     }
 
-    /// Pointer motion: which window is under the cursor.
     fn hit(f: *Frame) void {
         f.i +%= 1;
         const x: f32 = @floatFromInt((f.i * 37) % 1920);
@@ -63,10 +53,6 @@ const Frame = struct {
     }
 };
 
-/// A keystroke into a client with the user's full table: 80 binds and
-/// 20 app routes to search, press then release. Every key takes this path:
-/// in the Malm router segel ships (input/router.malm, T513) and in the hand
-/// Zig it replaced (-zig).
 fn Keys(comptime R: type) type {
     return struct {
         r: R.Router = .{},
@@ -93,10 +79,6 @@ fn Keys(comptime R: type) type {
     };
 }
 
-/// The bare wallpaper under opaque glass (native/draw_list.zig):
-/// a damaged region of the output minus PANELS glass panels, then a walk over
-/// the boxes left, as the frame clears each, in the Malm module segel ships
-/// (render/clip.malm) and the hand Zig it replaced.
 fn Cut(comptime M: type, comptime panels: usize) type {
     return struct {
         i: u32 = 0,
@@ -136,13 +118,6 @@ pub fn main(init: std.process.Init) !u8 {
         try k.setup();
         try h.run(rk[1], .{ .max_allocs = 0 }, k, K.key);
     }
-    // 3 panels (a few glass windows: few, large boxes) and 12 (many, small).
-    // Compare Malm with Zig on insn/op, which is exact run to run. Cycles are
-    // not: glass-cut-12-zig runs at ~2063 or ~2170 cycles/op (692 or 727 ns at
-    // 3 GHz), flipping between runs of one binary (within one under load),
-    // with or without ASLR, so neither a rebuild's code alignment nor the
-    // timer. The fast gate (zig build perf) fails only on instructions;
-    // cycles warn past 10%, so this 5% step can't flake it (T515).
     inline for (.{ 3, 12 }) |panels| {
         const name = std.fmt.comptimePrint("clip/glass-cut-{d}", .{panels});
         var cut_malm: Cut(api.clip, panels) = .{};
@@ -150,7 +125,6 @@ pub fn main(init: std.process.Init) !u8 {
         var cut_ref: Cut(api.clip_ref, panels) = .{};
         try h.run(name ++ "-zig", .{ .max_allocs = 0 }, &cut_ref, Cut(api.clip_ref, panels).run);
     }
-    // SGTG v2 frame scan: wait-free seqlock + incremental row_dirty + span audit = 0 allocs.
     {
         const sgtg2 = api.sgtg2;
         const sgtg2_core = api.sgtg2_core;

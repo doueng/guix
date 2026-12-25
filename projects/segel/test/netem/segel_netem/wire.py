@@ -10,7 +10,6 @@ import socket
 import struct
 import time
 
-# Request opcodes, by interface.
 DISPLAY_SYNC, DISPLAY_GET_REGISTRY = 0, 1
 REGISTRY_BIND = 0
 COMPOSITOR_CREATE_SURFACE = 0
@@ -33,9 +32,7 @@ DC_OFFER_RECEIVE = 0
 
 ARGB8888 = 0
 
-# What must happen but has no promised speed waits this long: only a hang does.
 HANG_S = 30.0
-
 
 def wait_for(pred):
     """Poll pred() until it holds, at most HANG_S; what it gave last."""
@@ -44,21 +41,17 @@ def wait_for(pred):
         time.sleep(0.05)
     return got
 
-
 class ProtocolError(Exception):
     pass
-
 
 def _string(s):
     b = s.encode() + b'\0'
     pad = (-len(b)) % 4
     return struct.pack('<I', len(b)) + b + b'\0' * pad
 
-
 def message(obj, opcode, payload=b''):
     size = 8 + len(payload)
     return struct.pack('<IHH', obj, opcode, size) + payload
-
 
 class Client:
     """One Wayland connection. `sock` may be a socket to segel or to a shaper
@@ -77,20 +70,19 @@ class Client:
         self.bound = {}
         self.inbuf = b''
         self.infds = []
-        self.outq = []          # (bytes, fds)
-        self.auto = auto        # answer pings and configures
-        self.frozen = False     # stop reading entirely
+        self.outq = []
+        self.auto = auto
+        self.frozen = False
         self.closed = False
         self.error = None
-        self.configures = {}    # xdg_surface id -> last serial
-        self.wins_by_xdg = {}   # xdg_surface id -> the window toplevel() made
-        self.toplevel_size = {} # toplevel id -> (w, h)
+        self.configures = {}
+        self.wins_by_xdg = {}
+        self.toplevel_size = {}
         self.done_callbacks = set()
         self.sends = 0
         self.pings = 0
         self.offers = []
 
-    # -- plumbing ---------------------------------------------------------
     def new_id(self, iface):
         i = self.next_id
         self.next_id += 1
@@ -195,8 +187,6 @@ class Client:
             self.configures[obj] = serial
             if self.auto:
                 self.send(message(obj, XDG_SURFACE_ACK, struct.pack('<I', serial)))
-                # A real client commits right after acking (an ack applies on
-                # the next commit), so segel's configure barrier can complete.
                 win = self.wins_by_xdg.get(obj)
                 if win and win.get('bufs'):
                     self.send(message(win['surface'], SURFACE_COMMIT))
@@ -204,7 +194,6 @@ class Client:
             w, h = struct.unpack_from('<ii', body)
             self.toplevel_size[obj] = (w, h)
         elif iface in ('wl_data_source', 'zwlr_data_control_source_v1') and op == (1 if iface == 'wl_data_source' else 0):
-            # send(mime, fd): the fd is ours to write and close
             if self.infds:
                 fd = self.infds.pop(0)
                 self.sends += 1
@@ -261,7 +250,6 @@ class Client:
             pass
         self.close()
 
-    # -- setup ------------------------------------------------------------
     def setup(self, timeout=HANG_S):
         reg = self.new_id('wl_registry')
         self.send(message(1, DISPLAY_GET_REGISTRY, struct.pack('<I', reg)))
@@ -282,7 +270,6 @@ class Client:
                           struct.pack('<I', name) + _string(iface) + struct.pack('<II', ver, oid)))
         return oid
 
-    # -- surfaces ---------------------------------------------------------
     def shm_buffer(self, w, h, color=0xff336699):
         stride = w * 4
         size = max(stride * h, 4)
@@ -333,8 +320,6 @@ class Client:
             self.send(message(win['surface'], SURFACE_FRAME, struct.pack('<I', cb)))
         self.send(message(win['surface'], SURFACE_COMMIT))
         while len(win['bufs']) > 3:
-            # Older buffers are released by now; destroying them lets segel
-            # drop its mapping, as a real client does.
             self.send(message(win['bufs'].pop(0), BUFFER_DESTROY))
         return cb
 
@@ -361,7 +346,6 @@ class Client:
         self.send(message(win['xdg'], XDG_SURFACE_DESTROY))
         self.send(message(win['surface'], SURFACE_DESTROY))
 
-    # -- clipboard and drag -------------------------------------------------
     def seat(self):
         return self.bound.get('wl_seat')
 

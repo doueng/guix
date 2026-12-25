@@ -1,30 +1,17 @@
-// Formal model of the SGTG v2 optimistic triple-buffered seqlock protocol.
-// Writer and reader each split into non-atomic phases so concurrent slot wrap
-// and mid-read overwrites (torn reads) are genuinely reachable in the state space.
-// Proves:
-//   1. NoTornFrame: any committed reader observation sees a single atomic frame_gen
-//      (never a mix of two frames or an odd in-progress write).
-//   2. NoAbaOverwrite: when a reader validates seq1 == seq0 after reading meta
-//      and payload in separate steps, the slot was not mutated during the read.
-//   3. WriterProgress: the writer can always pick a free slot != published_slot
-//      without blocking on any PROT_READ reader.
 module sgtg2_triple {
   pure val SLOTS = Set(0, 1, 2)
   pure val MAX_GEN = 8
 
-  // Shared memory slab state
   var published_slot: int
   var pub_gen: int
-  var slot_seq: int -> int       // slot -> seqlock (odd = writing, even = stable)
-  var slot_gen: int -> int       // slot -> committed/writing frame_gen
-  var slot_payload: int -> int   // slot -> payload checksum (equals frame_gen when clean, -1 when torn)
+  var slot_seq: int -> int
+  var slot_gen: int -> int
+  var slot_payload: int -> int
 
-  // Writer state: "idle" | "seq_odd" | "writing"
   var writer_phase: str
   var writer_slot: int
   var writer_next: int
 
-  // Reader state: "idle" | "read_meta" | "read_payload" | "validating"
   var reader_phase: str
   var reader_slot: int
   var reader_seq0: int
@@ -51,7 +38,6 @@ module sgtg2_triple {
     reader_committed_ok' = false,
   }
 
-  // Step W1: Writer picks slot != published_slot and stores odd slot_seq + smpWriteBarrier (dmb ishst)
   action writerBegin = {
     val candidate = if (writer_next == published_slot) (writer_next + 1) % 3 else writer_next
     val next_after = (candidate + 1) % 3
@@ -77,7 +63,6 @@ module sgtg2_triple {
     }
   }
 
-  // Step W2: Writer mutates slot metadata/payload (observable as torn if a reader is scanning this slot)
   action writerWritePayload = {
     val w = writer_slot
     all {
@@ -100,7 +85,6 @@ module sgtg2_triple {
     }
   }
 
-  // Step W3: Writer finishes payload and commits (release store of even seq + publish)
   action writerCommit = {
     val w = writer_slot
     val new_gen = pub_gen + 1
@@ -125,7 +109,6 @@ module sgtg2_triple {
     }
   }
 
-  // Step R1: Reader loads published_slot and acquires even seq0
   action readerStart = {
     val s = published_slot
     val seq0 = slot_seq.get(s)
@@ -150,7 +133,6 @@ module sgtg2_triple {
     }
   }
 
-  // Step R2: Reader reads FrameMeta in a separate step (writer may interleave before/after!)
   action readerReadMeta = {
     val s = reader_slot
     all {
@@ -173,7 +155,6 @@ module sgtg2_triple {
     }
   }
 
-  // Step R3: Reader reads slot payload in a separate step (may see torn -1 or newer frame_gen!)
   action readerReadPayload = {
     val s = reader_slot
     all {
@@ -196,7 +177,6 @@ module sgtg2_triple {
     }
   }
 
-  // Step R4: smpReadBarrier (dmb ishld) + closing seq1 == seq0 validation
   action readerValidate = {
     val seq1 = slot_seq.get(reader_slot)
     val ok = (seq1 == reader_seq0) and (seq1 % 2 == 0)
@@ -230,7 +210,6 @@ module sgtg2_triple {
     readerValidate,
   }
 
-  // Safety invariants
   val publishedSlotIsEven = (pub_gen == 0) or (slot_seq.get(published_slot) % 2 == 0)
   val writerNeverOverwritesPublished = (writer_phase == "idle") or (writer_slot != published_slot)
   val noTornCommittedRead =

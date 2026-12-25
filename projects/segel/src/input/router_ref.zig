@@ -1,20 +1,6 @@
-//! The hand-written Zig key router that input/router.malm replaced (T513),
-//! kept as the oracle of tests.zig's differential test and of bench
-//! router/keystroke-zig. Pure, bounded, zero-allocation key routing engine
-//! for segel. Specified formally by specs/quint/segel.qnt.
-//!
-//! Processing order on every hardware/virtual key event:
-//!   0. Hardwired Zig escape hatch (VT switch, emergency exit/reload)
-//!   1. Active overlay exclusive grab (launcher, winhint, region-select)
-//!   2. Active hold-to-talk release tracking (guaranteed release-once)
-//!   3. Active Doom-style leader prefix trie (modifier presses never cancel)
-//!   4. App-scoped overrides (Chrome Vimium remaps, Alt+Space routing)
-//!   5. Global binding table (supports press, hold, locked, repeating)
-//!   6. Forward raw key to focused Wayland client
 const std = @import("std");
 const limits = @import("limits");
 
-/// Evdev key codes the router pairs presses and releases for (KEY_MAX is 0x2ff).
 const keys_tracked: usize = 768;
 
 pub const Mod = struct {
@@ -24,7 +10,6 @@ pub const Mod = struct {
     pub const super: u8 = 1 << 3;
 };
 
-// Linux evdev keycodes (matching linux/input-event-codes.h; xkb = evdev + 8).
 pub const Key = struct {
     pub const esc: u32 = 1;
     pub const backspace: u32 = 14;
@@ -149,10 +134,6 @@ pub const Router = struct {
     overlay_grab: bool = false,
     session_locked: bool = false,
 
-    /// Keys whose press segel kept (a bind, leader, overlay or remap): their
-    /// release is segel's too, never a stray release in the newly focused
-    /// window. Keys whose press went to a client: their release goes
-    /// to it, even when an overlay grabbed the keyboard in between.
     consumed: std.StaticBitSet(keys_tracked) = .empty,
     forwarded: std.StaticBitSet(keys_tracked) = .empty,
 
@@ -214,8 +195,6 @@ pub const Router = struct {
         return count;
     }
 
-    /// Release all currently active holds (e.g., on VT switch or session lock).
-    /// Returns the binding_id of the next ended hold, or null when none remain.
     pub fn drainActiveHold(self: *Router) ?u32 {
         for (&self.holds) |*h| {
             if (h.active) {
@@ -227,11 +206,6 @@ pub const Router = struct {
         return null;
     }
 
-    /// While the focused client inhibits shortcuts
-    /// (keyboard-shortcuts-inhibit: a remote desktop, a VM), its keys reach
-    /// it, bound ones included. The escape hatch (VT switch, emergency exit
-    /// and reload) still works, and a hold begun before still ends on its
-    /// release.
     pub fn processInhibited(self: *Router, mods: u8, keycode: u32, pressed: bool) Decision {
         if (checkEscapeHatch(mods, keycode, pressed)) |d| return d;
         if (!pressed) {
@@ -326,7 +300,6 @@ pub const Router = struct {
         for (self.app_routes[0..self.app_routes_len]) |*r| {
             if (r.keycode != keycode or r.mods != mods) continue;
             const cls = r.classSlice();
-            // Empty class matches as wildcard fallback (e.g. Alt+Space in unknown apps -> palette).
             if (cls.len == 0 or std.mem.eql(u8, cls, focused_class)) {
                 return switch (r.kind) {
                     .pass => .forward,
@@ -342,7 +315,6 @@ pub const Router = struct {
         return null;
     }
 
-    /// Route one key event, pairing each release with its press (see `consumed`).
     pub fn process(
         self: *Router,
         focused_class: []const u8,
@@ -376,7 +348,6 @@ pub const Router = struct {
         return d;
     }
 
-    /// Route one key event. Zero heap allocation, O(N) over tiny fixed tables (< 5 us).
     fn decide(
         self: *Router,
         focused_class: []const u8,
@@ -385,20 +356,16 @@ pub const Router = struct {
         pressed: bool,
         is_repeat: bool,
     ) Decision {
-        // 0. Hardwired Zig escape hatch (always active, even if Clojure crashed or locked).
         if (checkEscapeHatch(mods, keycode, pressed)) |d| return d;
 
-        // 1. Hold-to-talk release runs BEFORE everything else so a release is never lost.
         if (!pressed) {
             if (self.checkHoldRelease(keycode)) |id| return .{ .hold_end = id };
         }
 
-        // 2. Exclusive overlay grab (launcher, winhint, region selector).
         if (self.overlay_grab and !self.session_locked) {
             return .{ .overlay_key = .{ .mods = mods, .keycode = keycode, .pressed = pressed } };
         }
 
-        // 3. Active leader prefix trie.
         if (self.active_leader) |cur| {
             if (!self.session_locked) {
                 return self.handleLeader(cur, mods, keycode, pressed);
@@ -406,21 +373,17 @@ pub const Router = struct {
             self.active_leader = null;
         }
 
-        // 4. Only key presses trigger app routes and global bindings.
         if (!pressed) return .forward;
 
-        // 5. App-scoped routes (ignored when locked; repeats pass through :pass and swallow others).
         if (!self.session_locked) {
             if (self.handleAppRoute(focused_class, mods, keycode, is_repeat)) |d| return d;
         }
 
-        // 6. Global bindings. Prefer exact modifier matches (more modifiers first if registered that way).
         for (self.bindings[0..self.bindings_len]) |b| {
             if (b.keycode != keycode or b.mods != mods) continue;
             if (self.session_locked and !b.locked) continue;
             if (is_repeat and !b.repeating) return .swallow;
             if (b.kind == .hold) {
-                // Never double-start a hold on the same physical key (prevents SUPER+M while SUPER+SHIFT+M held).
                 if (self.hasHoldForKey(keycode)) return .swallow;
                 if (self.recordHold(b)) return .{ .hold_start = b.id };
                 return .swallow;

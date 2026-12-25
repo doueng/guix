@@ -1,20 +1,3 @@
-;; Explicit sync (linux-drm-syncobj-v1): segel must not show a client's buffer
-;; before its acquire point signals (T420). segel advertises the protocol, so
-;; Mesa's Vulkan WSI (oilfm, Zed) commits while its GPU is still drawing; segel
-;; sampled such buffers straight away, and on the M1 half-drawn AGX tiles
-;; showed as magenta blocks and streaks while oilfm's cursor moved.
-;;
-;; Runs inside `segel --headless-eval`. build/syncobj_client (test/syncobj_client.c)
-;; shows a finished red buffer, then commits a buffer that stays blue until slow
-;; GPU work paints it green, with that work's fence as the acquire point. segel
-;; holds such a commit until the point signals, so a screenshot while the work
-;; runs must still show the red buffer, and one after it ends the green one.
-;; Green while the work runs is a failure too: Mesa's GL driver also fences the
-;; dma-buf implicitly, so a buffer sampled too early comes out green here;
-;; Vulkan clients (oilfm) have no such fence, and there it shows half-drawn tiles.
-;;
-;; Usage: SYNCOBJ_CLIENT=build/syncobj_client ./build/segel --headless-eval '(load-file "test/syncobj_e2e.clj")'
-;; SYNCOBJ_OUT keeps the screenshots; SYNCOBJ_ITERATIONS sets the shader's work.
 (load-file "test/patience.clj")
 
 (ns syncobj-e2e
@@ -42,7 +25,6 @@
              {:extra-env {"WAYLAND_DISPLAY" (core/socket-name) "SEGEL_SOCKET" (core/ipc-path) "DISPLAY" ""}
               :out client-out :err :inherit}))
 
-;; The client's lines, each with the time this script first saw it.
 (def lines (atom []))
 (defn read-lines! []
   (let [ls (if (fs/exists? client-out) (str/split-lines (slurp client-out)) [])
@@ -95,7 +77,6 @@
 (let [red (await-line "red shown")]
   (gate! (some? red) (str "the client showed its red buffer " (pr-str (mapv second @lines))))
   (when red
-    ;; Keep segel's cursor off the sampled grid.
     (core/inject-pointer! 0.0 0.0)
     (pump! 300)
     (let [win (first (core/scene-windows))
@@ -107,7 +88,6 @@
       (gate! (= {:red 49} (colours red-shot win scale)) "the finished red buffer shows red")
       (gate! (some? committed) "the client committed the slow green buffer")
       (when committed
-        ;; Let segel take the commit, then capture at once, well before the shader ends.
         (pump! 30)
         (let [shot-at (System/currentTimeMillis)
               green-shot (shot! "green")

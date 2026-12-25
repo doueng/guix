@@ -1,11 +1,3 @@
-//! `segel-native --drm-probe [CARD]`: prove the scanout path on real KMS
-//! hardware (the Apple DCP is /dev/dri/card2 on the M1). It opens the card
-//! directly, with no seatd or Wayland, so run it from a free VT while no
-//! compositor holds DRM master. It does one atomic modeset, then N page flips
-//! of two GBM buffers through OutputRenderer (GPU IN_FENCE_FD, CRTC
-//! OUT_FENCE_PTR). When the CRTC has an overlay plane, a moving square on it
-//! makes every flip a 2-plane commit. It prints a report and fails unless
-//! every frame flipped.
 const std = @import("std");
 const linux = std.os.linux;
 const native_comp = @import("../hal/native_compositor.zig");
@@ -28,7 +20,6 @@ pub const Report = struct {
     failed: u64 = 0,
     in_fences: u64 = 0,
     out_fences: u64 = 0,
-    /// Out-fences of buffers that left the screen, signalled after their flip event.
     out_fences_signaled: u64 = 0,
     overlay_frames: u64 = 0,
     first_seq: u32 = 0,
@@ -47,7 +38,6 @@ fn nowMs() u64 {
     return @as(u64, @intCast(ts.sec)) * 1000 + @as(u64, @intCast(ts.nsec)) / 1_000_000;
 }
 
-/// Wait up to `ms` for DRM events and feed flip completions to `out`.
 fn drainFlips(drm: *const drm_dcp.DrmDevice, out: *native_comp.OutputRenderer, rep: *Report, ms: i32) void {
     var pfd = [1]linux.pollfd{.{ .fd = drm.fd, .events = linux.POLL.IN, .revents = 0 }};
     if (linux.poll(&pfd, 1, ms) == 0) return;
@@ -58,7 +48,6 @@ fn drainFlips(drm: *const drm_dcp.DrmDevice, out: *native_comp.OutputRenderer, r
             if (rep.completed == 0) rep.first_seq = fc.sequence;
             rep.last_seq = fc.sequence;
             if (out.state.flipComplete(fc.sequence)) |old| {
-                // This flip's out-fence was stored on the buffer that just left the screen.
                 const f = out.out_fences[old];
                 var tries: u32 = 0;
                 while (f >= 0 and !drm_dcp.fenceSignaled(f) and tries < 50) : (tries += 1) {
@@ -100,7 +89,6 @@ pub fn run(card_path: []const u8, frames: u64) !Report {
     defer out.deinit(&drm);
     try out.setupScanout(&drm, pipe);
 
-    // The overlay buffer lives in the spare third slot so deinit frees it.
     const ov_size: u32 = @max(@min(rep.width, rep.height) / 4, 16);
     if (pipe.overlay != null) {
         const slot = drm_dcp.ScanoutState.SLOTS - 1;
@@ -126,7 +114,6 @@ pub fn run(card_path: []const u8, frames: u64) !Report {
             const span = rep.width - ov_size;
             out.plan.overlay_dst = .{ .x = @intCast((i * 8) % @max(span, 1)), .y = @intCast((rep.height - ov_size) / 2), .w = @intCast(ov_size), .h = @intCast(ov_size) };
         }
-        // A frame needs a free buffer: wait for the previous flip first.
         var waits: u32 = 0;
         while (out.state.acquire() == null and waits < 20) : (waits += 1) drainFlips(&drm, &out, &rep, 50);
         out.dirty = true;

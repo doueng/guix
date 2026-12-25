@@ -1,9 +1,3 @@
-;; Verified pure layout-audit core for segel's frame-audit oracle.
-;; Migrated from src/render/audit.zig:
-;; - sig_hist[3] A -> B -> A reversal detector (within 250 ms, B <= 3 frames)
-;; - wallpaper hole area-drop predicate (> 15% output area drop on tiled close)
-;; - tracked window ID set (64-entry lookup & insertion)
-
 (defconst ^usize MAX_TRACKED_WINS 64usize)
 (defconst ^i64 reversal-window-ms 250i64)
 (defconst ^u32 reversal-max-frames 3u32)
@@ -11,7 +5,6 @@
 (defconst ^i32 logical-dim-max 1000000i32)
 (defconst ^i64 area-bound 1000000000000i64)
 
-;; Overflow-safe check for (now-ms - prev-ms) <= 250.
 (defn ^:total ^:opaque ^bool within-reversal-window [^i64 prev-ms ^i64 now-ms]
   (if (<= now-ms prev-ms)
     true
@@ -26,7 +19,6 @@
 (defarray SigMsArr 3 i64)
 (defarray SigFramesArr 3 u32)
 
-;; Recent distinct layout signatures for A -> B -> A reversal detection.
 (defstruct SigHistory
   [^SigHistArr hist
    ^SigMsArr ms
@@ -39,8 +31,6 @@
               :len 0usize}
    :methods {:record sig-history-record}})
 
-;; Record one committed layout signature at `now-ms`; returns true iff an
-;; A -> B -> A reversal occurred (B lasted <= 3 frames, within 250 ms).
 (defn ^:total ^bool sig-history-record [^(&mut SigHistory) self ^u64 sig ^i64 now-ms]
   {:ensures {:non-empty (>= (. self :len) 1usize)
              :len-monotone (>= (. self :len) (. (old self) :len))
@@ -84,7 +74,6 @@
               (set! (aget (. self :frames) 2usize) 1u32)
               reversed))))))
 
-;; Clamp a screen dimension to [1, logical-dim-max] so out_area * 15 never overflows i64.
 (defn ^:total ^:opaque ^i64 clamp-dim [^i32 d]
   {:ensures {:range (and (>= % 1i64) (<= % (as i64 logical-dim-max)))}}
   (if (<= d 1i32)
@@ -99,9 +88,6 @@
     0i64
     (if (> a area-bound) area-bound a)))
 
-;; Wallpaper hole check: when a tiled window disappears while tiled neighbors
-;; remain, total covered area (active tiled + close/fade ghosts) must not drop
-;; by more than 15% of output area.
 (defn ^:total ^bool is-wallpaper-hole
   [^usize prev-tiled-count
    ^i64 prev-tiled-area
@@ -127,7 +113,6 @@
 
 (defarray WinIdArr MAX_TRACKED_WINS u64)
 
-;; Fixed-capacity tracked window ID set for newly-visible / resumed detection.
 (defstruct TrackedWins
   [^WinIdArr ids
    ^usize len]

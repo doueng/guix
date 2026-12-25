@@ -41,7 +41,6 @@
   (let [bind (fn [r chord f & {:as opts}]
                (keys/register-bind r chord (merge {:on-press f} opts)))
         r reg
-        ;; Directional focus & move (CTRL+ALT+HJKL)
         r (-> r
               (bind "CTRL+ALT+H" #(focus-dir! :left) :label "Focus left")
               (bind "CTRL+ALT+J" #(focus-dir! :down) :label "Focus down")
@@ -54,7 +53,6 @@
               (bind "CTRL+ALT+F" toggle-fullscreen! :label "Fullscreen")
               (bind "CTRL+ALT+V" toggle-float! :label "Toggle floating")
               (bind "ALT+W" close-focused! :label "Close window"))
-        ;; Workspaces 1..10 (ALT+N, CTRL+ALT+N, +SHIFT to move)
         r (reduce
            (fn [acc [k ws]]
              (-> acc
@@ -70,7 +68,6 @@
               (bind "SUPER+F" open-winhints! :label "Window hints")
               (bind "SUPER+CTRL+V" open-clipboard! :label "Clipboard history")
               (bind "SUPER+RETURN" #(spawn! (terminal)) :label "Terminal")
-              ;; Hardware keys (work even when locked)
               (bind "XF86AudioRaiseVolume" #(levels/volume-up! show-osd!)
                     :locked true :repeating true :label "Volume up")
               (bind "XF86AudioLowerVolume" #(levels/volume-down! show-osd!)
@@ -85,6 +82,5 @@
                     :label "Screenshot")
               (bind "SHIFT+PRINT" #(spawn! "sh" "-c" "region=$(slurp) && grim -g \"$region\" - | wl-copy --type image/png")
                     :label "Region screenshot")
-              ;; Alt+Space opens the Command Palette in any app without its own route.
               (keys/register-app-route {:class "" :chord "ALT+SPACE" :fn open-palette! :label "Command Palette"}))]
     r))

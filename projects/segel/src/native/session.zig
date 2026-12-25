@@ -1,18 +1,8 @@
-//! Session management (direct `seatd` Unix socket client, or elogind /
-//! systemd-logind over a pure-Zig D-Bus client with `SCM_RIGHTS`), KMS card
-//! auto-detection, and Linux `NETLINK_KOBJECT_UEVENT` hotplug.
-//!
-//! Replaces `libseat` (+ `libelogind`) and `libudev` with pure Linux syscalls
-//! (zero C session or udev libraries).
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
 const paths = @import("../paths.zig");
 const dbus_wire = @import("dbus_wire_malm");
-
-// =========================================================================
-// Direct seatd binary protocol client (replaces libseat + libelogind)
-// =========================================================================
 
 pub const SeatOpcode = enum(u16) {
     client_open_device = 1,
@@ -69,7 +59,6 @@ fn cmsgAlign(n: usize) usize {
     return (n + @sizeOf(usize) - 1) & ~@as(usize, @sizeOf(usize) - 1);
 }
 
-/// Send raw bytes with an optional `SCM_RIGHTS` file descriptor over a Unix socket.
 pub fn sendWithOptionalFd(sock_fd: i32, bytes: []const u8, pass_fd: ?i32) bool {
     var iov = [_]std.posix.iovec_const{.{ .base = bytes.ptr, .len = bytes.len }};
     if (pass_fd) |pfd| {
@@ -77,7 +66,7 @@ pub fn sendWithOptionalFd(sock_fd: i32, bytes: []const u8, pass_fd: ?i32) bool {
         const total = cmsgAlign(hdr_aligned + @sizeOf(i32));
         var ctrl: [64]u8 align(@alignOf(usize)) = @splat(0);
         const chdr: *CmsgHdr = @ptrCast(&ctrl);
-        chdr.* = .{ .len = hdr_aligned + @sizeOf(i32), .level = linux.SOL.SOCKET, .type = 1 }; // SCM_RIGHTS = 1
+        chdr.* = .{ .len = hdr_aligned + @sizeOf(i32), .level = linux.SOL.SOCKET, .type = 1 };
         std.mem.writeInt(i32, ctrl[hdr_aligned..][0..4], pfd, .little);
         const msg: linux.msghdr_const = .{
             .name = null,
@@ -210,7 +199,6 @@ pub const SeatdClient = struct {
                 return null;
             }
         }
-        // Drain any excess payload beyond 256 bytes safely
         var rem: usize = @as(usize, hdr.size) - plen;
         while (rem > 0) {
             var discard: [64]u8 = undefined;
@@ -259,14 +247,11 @@ pub const SeatdClient = struct {
         }
     }
 
-    /// Non-blocking poll for seatd VT-switch (`enable_seat`/`disable_seat`) and async events.
     pub fn pollEvent(self: *SeatdClient) ?SeatEvent {
         if (self.popPending()) |ev| return ev;
         return self.readOneEvent(false);
     }
 
-    /// Open a privileged device (`/dev/dri/card*`, `/dev/input/event*`) via seatd
-    /// and receive its kernel fd over `SCM_RIGHTS`.
     pub fn openDevice(self: *SeatdClient, path: []const u8) !OpenedDevice {
         if (self.fd < 0 or path.len == 0 or path.len >= 240) return error.InvalidPath;
         var buf: [256]u8 = @splat(0);
@@ -296,7 +281,6 @@ pub const SeatdClient = struct {
         return error.ProtocolTimeout;
     }
 
-    /// Close a previously opened seatd device by its `device_id`.
     pub fn closeDevice(self: *SeatdClient, device_id: i32) bool {
         if (self.fd < 0 or device_id < 0) return false;
         const Req = extern struct { hdr: SeatMsgHdr, device_id: i32 };
@@ -318,7 +302,6 @@ pub const SeatdClient = struct {
         return false;
     }
 
-    /// Acknowledge a `server_disable_seat` event so seatd can complete the VT switch.
     pub fn disableSeatAck(self: *const SeatdClient) bool {
         if (self.fd < 0) return false;
         const hdr: SeatMsgHdr = .{
@@ -328,7 +311,6 @@ pub const SeatdClient = struct {
         return sendWithOptionalFd(self.fd, std.mem.asBytes(&hdr), null);
     }
 
-    /// Synchronous health-check round-trip against seatd.
     pub fn ping(self: *SeatdClient) bool {
         if (self.fd < 0) return false;
         const hdr: SeatMsgHdr = .{
@@ -360,14 +342,6 @@ pub const SeatdClient = struct {
     }
 };
 
-// =========================================================================
-// elogind / systemd-logind D-Bus session client (replaces libseat's logind
-// backend + libelogind): SASL EXTERNAL, NEGOTIATE_UNIX_FD and the
-// org.freedesktop.login1 Session calls over the system bus socket.
-// =========================================================================
-
-/// The DRM character device major: PauseDevice/ResumeDevice on it is the
-/// session going away and coming back (VT switch).
 pub const DRM_MAJOR: u32 = 226;
 pub const INPUT_MAJOR: u32 = 13;
 
@@ -379,8 +353,6 @@ const login1_seat_iface = "org.freedesktop.login1.Seat";
 const dbus_flag_no_reply_expected: u8 = 0x1;
 const dbus_hdr_unix_fds: u8 = 9;
 
-/// Little-endian D-Bus marshaller: alignment is relative to `buf[0]`, which
-/// is the message start (header) or the 8-aligned body start (body).
 pub const DbusWriter = struct {
     buf: []u8,
     pos: usize = 0,
@@ -409,13 +381,11 @@ pub const DbusWriter = struct {
     pub fn putBool(self: *DbusWriter, v: bool) void {
         self.putU32(@intFromBool(v));
     }
-    /// `s` or `o`.
     pub fn putString(self: *DbusWriter, s: []const u8) void {
         self.putU32(@intCast(s.len));
         self.putBytes(s);
         self.putByte(0);
     }
-    /// `g`.
     pub fn putSig(self: *DbusWriter, s: []const u8) void {
         self.putByte(@intCast(s.len));
         self.putBytes(s);
@@ -426,7 +396,6 @@ pub const DbusWriter = struct {
     }
 };
 
-/// Little-endian D-Bus unmarshaller over one message body (or header).
 pub const DbusReader = struct {
     buf: []const u8,
     pos: usize = 0,
@@ -451,7 +420,6 @@ pub const DbusReader = struct {
     pub fn boolean(self: *DbusReader) ?bool {
         return (self.u32_() orelse return null) != 0;
     }
-    /// `s` or `o`.
     pub fn string(self: *DbusReader) ?[]const u8 {
         const n = self.u32_() orelse return null;
         const next = dbus_wire.next_after_string(self.pos, self.buf.len, n);
@@ -460,7 +428,6 @@ pub const DbusReader = struct {
         self.pos = next;
         return s;
     }
-    /// `g`.
     pub fn signature(self: *DbusReader) ?[]const u8 {
         const n = self.byte() orelse return null;
         if (self.pos + n + 1 > self.buf.len) return null;
@@ -496,7 +463,6 @@ fn putHdrU32(w: *DbusWriter, code: u8, v: u32) void {
     w.putU32(v);
 }
 
-/// Encode one complete D-Bus message into `out` (null when it does not fit).
 pub fn encodeDbusMessage(out: []u8, msg_type: u8, flags: u8, serial: u32, f: DbusFields, body: []const u8) ?[]const u8 {
     var w: DbusWriter = .{ .buf = out };
     w.putByte(dbus_wire.dbus_endian_le);
@@ -505,7 +471,7 @@ pub fn encodeDbusMessage(out: []u8, msg_type: u8, flags: u8, serial: u32, f: Dbu
     w.putByte(dbus_wire.dbus_proto_ver);
     w.putU32(@intCast(body.len));
     w.putU32(serial);
-    w.putU32(0); // header fields array length, patched below
+    w.putU32(0);
     const fields_start = w.pos;
     if (f.path) |v| putHdrStr(&w, dbus_wire.dbus_hdr_path, 'o', v);
     if (f.iface) |v| putHdrStr(&w, dbus_wire.dbus_hdr_interface, 's', v);
@@ -534,7 +500,6 @@ pub const DbusMessage = struct {
 
 pub const FrameStatus = union(enum) { need_more, invalid, len: usize };
 
-/// How long the message at the start of `buf` is, using Malm's verified bounds.
 pub fn dbusFrameStatus(buf: []const u8) FrameStatus {
     if (buf.len < 16) return .need_more;
     const body_len = std.mem.readInt(u32, buf[4..8], .little);
@@ -545,7 +510,6 @@ pub fn dbusFrameStatus(buf: []const u8) FrameStatus {
     return .{ .len = fb.total_len };
 }
 
-/// Parse one complete frame (see `dbusFrameStatus`); slices point into `frame`.
 pub fn parseDbusMessage(frame: []const u8) ?DbusMessage {
     if (frame.len < 16 or frame[0] != dbus_wire.dbus_endian_le) return null;
     const body_len = std.mem.readInt(u32, frame[4..8], .little);
@@ -600,7 +564,6 @@ pub const PauseKind = enum { pause, force, gone, unknown };
 
 pub const LogindSignal = union(enum) {
     pause_device: struct { major: u32, minor: u32, kind: PauseKind },
-    /// `fd` is the device's new fd, owned by whoever pops the signal.
     resume_device: struct { major: u32, minor: u32, fd: i32 },
 };
 
@@ -611,7 +574,6 @@ pub const TakenDevice = struct {
     inactive: bool,
 };
 
-/// Major and minor of a character device node (statx, no libc).
 pub fn deviceNumber(path: []const u8) !struct { major: u32, minor: u32 } {
     var z: [256]u8 = @splat(0);
     if (path.len == 0 or path.len >= z.len) return error.InvalidPath;
@@ -636,8 +598,6 @@ pub const ElogindClient = struct {
     signals: [32]LogindSignal = undefined,
     sig_head: usize = 0,
     sig_count: usize = 0,
-    /// A DRM PauseDevice("pause") waits for `ackPause` (PauseDeviceComplete)
-    /// until the compositor has stopped touching the card.
     drm_pause_pending: ?[2]u32 = null,
     /// Devices we released whose PauseDevice("gone") has not come yet. logind
     /// names devices by major:minor, which a recreated node reuses (a restarted
@@ -661,7 +621,6 @@ pub const ElogindClient = struct {
         pub fn sig(self: *const Reply) []const u8 {
             return self.sig_buf[0..self.sig_len];
         }
-        /// Take ownership of fd `idx` (an `h` value); the rest are closed by `deinit`.
         pub fn takeFd(self: *Reply, idx: u32) ?i32 {
             if (idx >= self.fd_count) return null;
             const fd = self.fds[idx];
@@ -676,7 +635,6 @@ pub const ElogindClient = struct {
         }
     };
 
-    /// Calls block at most `call_timeout_s` waiting for the bus (SO_RCVTIMEO).
     pub const call_timeout_s = 5;
 
     pub fn initFromFd(fd: i32) ElogindClient {
@@ -685,9 +643,6 @@ pub const ElogindClient = struct {
         return .{ .fd = fd };
     }
 
-    /// Connect to the system bus (`/run/dbus/system_bus_socket` unless
-    /// `DBUS_SYSTEM_BUS_ADDRESS`-style override `sock_path_opt`), authenticate
-    /// and say Hello.
     pub fn connect(sock_path_opt: ?[]const u8) !ElogindClient {
         var pbuf: [std.posix.PATH_MAX]u8 = undefined;
         const path = sock_path_opt orelse try paths.run(&pbuf, "dbus/system_bus_socket");
@@ -755,7 +710,6 @@ pub const ElogindClient = struct {
         return error.AuthLineTooLong;
     }
 
-    /// SASL EXTERNAL with our uid, NEGOTIATE_UNIX_FD, BEGIN.
     pub fn authenticate(self: *ElogindClient) !void {
         var uid_buf: [16]u8 = undefined;
         const uid_txt = std.fmt.bufPrint(&uid_buf, "{d}", .{linux.getuid()}) catch unreachable;
@@ -779,7 +733,6 @@ pub const ElogindClient = struct {
         if (!self.sendAll("BEGIN\r\n")) return error.SendFailed;
     }
 
-    /// authenticate + org.freedesktop.DBus.Hello.
     pub fn handshake(self: *ElogindClient) !void {
         try self.authenticate();
         var r = try self.call("/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", "org.freedesktop.DBus", "", &.{});
@@ -807,7 +760,6 @@ pub const ElogindClient = struct {
         return ser;
     }
 
-    /// One blocking method call; signals that arrive meanwhile are queued.
     pub fn call(self: *ElogindClient, path: []const u8, iface: []const u8, member: []const u8, dest: []const u8, sig: []const u8, body: []const u8) !Reply {
         const ser = try self.send(0, path, iface, member, dest, sig, body);
         var guard: usize = 0;
@@ -824,7 +776,7 @@ pub const ElogindClient = struct {
 
     fn fillRx(self: *ElogindClient, blocking: bool) enum { ok, would_block, closed } {
         if (self.fd < 0) return .closed;
-        if (self.rx_len >= self.rx.len) return .closed; // a frame larger than rx: give up
+        if (self.rx_len >= self.rx.len) return .closed;
         var ctrl: [256]u8 align(@alignOf(usize)) = @splat(0);
         var iov = [_]std.posix.iovec{.{ .base = self.rx[self.rx_len..].ptr, .len = self.rx.len - self.rx_len }};
         var msg: linux.msghdr = .{
@@ -894,15 +846,13 @@ pub const ElogindClient = struct {
         return s;
     }
 
-    /// Consume one buffered frame: the reply to `want_serial` is returned,
-    /// login1 Session signals are queued, everything else is dropped.
     fn processOne(self: *ElogindClient, want_serial: ?u32) ?Reply {
         while (true) {
             const st = dbusFrameStatus(self.rx[0..self.rx_len]);
             const len = switch (st) {
                 .need_more => return null,
                 .invalid => {
-                    self.rx_len = 0; // resync impossible: drop the buffer
+                    self.rx_len = 0;
                     return null;
                 },
                 .len => |l| l,
@@ -955,8 +905,6 @@ pub const ElogindClient = struct {
             const ty = r.string() orelse return;
             const kind: PauseKind = if (std.mem.eql(u8, ty, "pause")) .pause else if (std.mem.eql(u8, ty, "force")) .force else if (std.mem.eql(u8, ty, "gone")) .gone else .unknown;
             if (kind == .pause) {
-                // Input devices need no draining: acknowledge at once. The card
-                // waits for ackPause, after the compositor stopped flipping.
                 if (major == DRM_MAJOR) self.drm_pause_pending = .{ major, minor } else self.pauseDeviceComplete(major, minor);
             }
             if (major == DRM_MAJOR) self.active = false;
@@ -973,7 +921,6 @@ pub const ElogindClient = struct {
         }
     }
 
-    /// Non-blocking: the next queued PauseDevice/ResumeDevice.
     pub fn pollSignal(self: *ElogindClient) ?LogindSignal {
         if (self.popSignal()) |s| return s;
         var guard: usize = 0;
@@ -1011,7 +958,6 @@ pub const ElogindClient = struct {
         return true;
     }
 
-    /// TakeControl(false) on the session, then subscribe to its signals.
     pub fn takeControl(self: *ElogindClient) !void {
         if (self.session_path_len == 0) try self.resolveSession();
         var body: [8]u8 = undefined;
@@ -1031,14 +977,12 @@ pub const ElogindClient = struct {
         if (mr.is_error) return error.AddMatchFailed;
     }
 
-    /// Fire-and-forget (no reply expected), so shutdown never waits on the bus.
     pub fn releaseControl(self: *ElogindClient) bool {
         if (self.fd < 0 or self.session_path_len == 0) return false;
         _ = self.send(dbus_flag_no_reply_expected, self.sessionPath(), login1_session_iface, "ReleaseControl", login1_dest, "", &.{}) catch return false;
         return true;
     }
 
-    /// TakeDevice(major, minor): logind opens the node and passes its fd.
     pub fn takeDevice(self: *ElogindClient, major: u32, minor: u32) !TakenDevice {
         var body: [8]u8 = undefined;
         var w: DbusWriter = .{ .buf = &body };
@@ -1065,7 +1009,6 @@ pub const ElogindClient = struct {
         var w: DbusWriter = .{ .buf = &body };
         w.putU32(major);
         w.putU32(minor);
-        // Fire-and-forget, as releaseControl.
         _ = self.send(dbus_flag_no_reply_expected, self.sessionPath(), login1_session_iface, "ReleaseDevice", login1_dest, "uu", w.written()) catch return false;
         if (self.released_count == self.released.len) {
             std.mem.copyForwards(u32, self.released[0 .. self.released.len - 1], self.released[1..]);
@@ -1080,7 +1023,6 @@ pub const ElogindClient = struct {
         return (major << 20) | (minor & 0xfffff);
     }
 
-    /// True (and forgotten) when a "gone" for major:minor answers our own ReleaseDevice.
     pub fn consumeReleased(self: *ElogindClient, major: u32, minor: u32) bool {
         const key = devKey(major, minor);
         for (self.released[0..self.released_count], 0..) |k, i| {
@@ -1092,7 +1034,6 @@ pub const ElogindClient = struct {
         return false;
     }
 
-    /// Tell logind we stopped using a paused device (no reply expected).
     pub fn pauseDeviceComplete(self: *ElogindClient, major: u32, minor: u32) void {
         var body: [8]u8 = undefined;
         var w: DbusWriter = .{ .buf = &body };
@@ -1101,7 +1042,6 @@ pub const ElogindClient = struct {
         _ = self.send(dbus_flag_no_reply_expected, self.sessionPath(), login1_session_iface, "PauseDeviceComplete", login1_dest, "uu", w.written()) catch {};
     }
 
-    /// Acknowledge a pending DRM pause; true when one was pending.
     pub fn ackPause(self: *ElogindClient) bool {
         const p = self.drm_pause_pending orelse return false;
         self.drm_pause_pending = null;
@@ -1117,10 +1057,6 @@ pub const ElogindClient = struct {
         return true;
     }
 };
-
-// =========================================================================
-// Session: seatd when its socket answers, else elogind over the system bus
-// =========================================================================
 
 pub const SessionKind = enum { none, seatd, elogind };
 
@@ -1138,8 +1074,6 @@ pub const Session = union(SessionKind) {
     seatd: SeatdClient,
     elogind: ElogindClient,
 
-    /// seatd when `SEATD_SOCK` / `/run/seatd.sock` is reachable, else take
-    /// control of our logind session on `/run/dbus/system_bus_socket`.
     pub fn open(opts: SessionOptions) !Session {
         if (SeatdClient.connect(opts.seatd_sock_path)) |s| {
             return .{ .seatd = s };
@@ -1194,9 +1128,6 @@ pub const Session = union(SessionKind) {
         };
     }
 
-    /// seatd's events as they are; logind's DRM PauseDevice/ResumeDevice as
-    /// disable_seat/enable_seat, and non-DRM (evdev) PauseDevice/ResumeDevice
-    /// as device_paused/device_resumed (passing ownership of the new fd on resume).
     pub fn pollEvent(self: *Session) ?SeatEvent {
         switch (self.*) {
             .none => return null,
@@ -1213,12 +1144,9 @@ pub const Session = union(SessionKind) {
                     },
                     .resume_device => |r| {
                         if (r.major == DRM_MAJOR) {
-                            // logind gave master back on the fd we hold; the new one is a dup.
                             _ = linux.close(r.fd);
                             return .enable_seat;
                         }
-                        // Non-DRM devices (evdev): logind revoked the old fd on pause and
-                        // sends a brand-new live fd here; caller takes ownership.
                         return .{ .device_resumed = .{
                             .device_id = encodeLogindDevId(r.major, r.minor),
                             .fd = r.fd,
@@ -1230,7 +1158,6 @@ pub const Session = union(SessionKind) {
         }
     }
 
-    /// The compositor stopped scanning out: let the VT switch proceed.
     pub fn disableSeatAck(self: *Session) bool {
         return switch (self.*) {
             .none => false,
@@ -1260,12 +1187,6 @@ pub const Session = union(SessionKind) {
     }
 };
 
-// =========================================================================
-// KMS card auto-detection (/sys/class/drm/cardN-<connector>)
-// =========================================================================
-
-/// The first `cardN` among sysfs DRM entry names that has a connector
-/// (`cardN-eDP-1`): a display controller, not a render-only GPU.
 pub fn pickKmsCard(names: []const []const u8) ?u32 {
     var best: ?u32 = null;
     for (names) |n| {
@@ -1278,11 +1199,6 @@ pub fn pickKmsCard(names: []const []const u8) ?u32 {
     return best;
 }
 
-/// The one card SEGEL_DRM_CARD (`/dev/dri/cardN`) names, opened here rather
-/// than through seatd or logind: a test on a vkms card runs beside the live
-/// session, which holds the seat. The first to open a card with no DRM master
-/// becomes its master. Nonblocking, as seatd opens it: the page-flip events are
-/// read until EAGAIN. Null when the variable is unset.
 pub fn openNamedCard() !?i32 {
     const path = sys.getenv("SEGEL_DRM_CARD") orelse return null;
     const rc = linux.open(&(try std.posix.toPosixPath(path)), .{ .ACCMODE = .RDWR, .CLOEXEC = true, .NONBLOCK = true }, 0);
@@ -1290,7 +1206,6 @@ pub fn openNamedCard() !?i32 {
     return @intCast(rc);
 }
 
-/// `/dev/dri/cardN` of the first KMS card with a connector, else `/dev/dri/card0`.
 pub fn detectKmsCard(out: *[32]u8) []const u8 {
     const fallback = "/dev/dri/card0";
     const rc = linux.open("/sys/class/drm", .{ .DIRECTORY = true, .CLOEXEC = true }, 0);
@@ -1320,7 +1235,6 @@ pub fn detectKmsCard(out: *[32]u8) []const u8 {
     return std.fmt.bufPrint(out, "/dev/dri/card{d}", .{num}) catch fallback;
 }
 
-/// True iff `name` is an evdev event node basename (`event0`, `event12`, ...).
 pub fn isEventNodeName(name: []const u8) bool {
     if (!std.mem.startsWith(u8, name, "event") or name.len <= "event".len) return false;
     for (name["event".len..]) |ch| {
@@ -1329,8 +1243,6 @@ pub fn isEventNodeName(name: []const u8) bool {
     return true;
 }
 
-/// Scan `dir_path` (e.g., `/dev/input`) for `eventN` device nodes and write
-/// their numbers sorted ascending into `out_nums`.
 pub fn listInputEventNodes(dir_path: [*:0]const u8, out_nums: []u32) usize {
     if (out_nums.len == 0) return 0;
     const rc = linux.open(dir_path, .{ .DIRECTORY = true, .CLOEXEC = true }, 0);
@@ -1360,10 +1272,6 @@ pub fn listInputEventNodes(dir_path: [*:0]const u8, out_nums: []u32) usize {
     return count;
 }
 
-// =========================================================================
-// Direct Linux NETLINK_KOBJECT_UEVENT hotplug monitor (replaces libudev)
-// =========================================================================
-
 pub const UeventAction = enum(u8) { unknown, add, remove, change };
 
 pub const Uevent = struct {
@@ -1381,14 +1289,8 @@ pub const Uevent = struct {
     }
 };
 
-/// udevd's monitor datagrams: "libudev\0", magic 0xfeedcafe (big-endian), then
-/// header_size, properties_off and properties_len (host order) before the
-/// NUL-separated properties.
 const udev_monitor_magic: u32 = 0xfeedcafe;
 
-/// The NUL-separated `KEY=value` part of a uevent datagram: a kernel one
-/// (`add@/devpath\0ACTION=...`) as it is, a udevd one from its properties offset;
-/// empty for a udevd datagram whose header does not check out.
 fn ueventProperties(pkt: []const u8) []const u8 {
     if (!std.mem.startsWith(u8, pkt, "libudev\x00")) return pkt;
     if (pkt.len < 24) return pkt[0..0];
@@ -1399,8 +1301,6 @@ fn ueventProperties(pkt: []const u8) []const u8 {
     return pkt[off .. off + len];
 }
 
-/// Parse a kernel or udevd uevent datagram (`ACTION=...\0SUBSYSTEM=...\0DEVNAME=...\0`).
-/// DEVNAME comes out relative to /dev (`input/event4`) for both: udevd sends it absolute.
 pub fn parseUevent(pkt: []const u8) Uevent {
     var ev: Uevent = .{};
     var it = std.mem.splitScalar(u8, ueventProperties(pkt), 0);
@@ -1463,10 +1363,6 @@ pub const HotplugMonitor = struct {
     }
 };
 
-// =========================================================================
-// Unit test: mock Unix socketpair seatd server
-// =========================================================================
-
 test "seatd client: openDevice SCM_RIGHTS, closeDevice, ping, and VT-switch enable/disable" {
     var sv: [2]i32 = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &sv));
@@ -1475,7 +1371,6 @@ test "seatd client: openDevice SCM_RIGHTS, closeDevice, ping, and VT-switch enab
     var client = SeatdClient.initFromFd(sv[0]);
     defer client.close();
 
-    // 1. Async VT switch events: server sends disable_seat, then enable_seat
     const dis_hdr: SeatMsgHdr = .{ .opcode = @intFromEnum(SeatOpcode.server_disable_seat), .size = 0 };
     try std.testing.expect(sendWithOptionalFd(sv[1], std.mem.asBytes(&dis_hdr), null));
     try std.testing.expectEqual(SeatEvent.disable_seat, client.pollEvent().?);
@@ -1490,7 +1385,6 @@ test "seatd client: openDevice SCM_RIGHTS, closeDevice, ping, and VT-switch enab
     try std.testing.expectEqual(SeatEvent.enable_seat, client.pollEvent().?);
     try std.testing.expect(client.active);
 
-    // 2. openDevice: pre-queue server reply with SCM_RIGHTS pipe fd, then verify client request + received fd
     var pfd: [2]i32 = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.pipe2(&pfd, .{ .CLOEXEC = true }));
     defer _ = linux.close(pfd[0]);
@@ -1506,14 +1400,12 @@ test "seatd client: openDevice SCM_RIGHTS, closeDevice, ping, and VT-switch enab
     try std.testing.expectEqual(@as(i32, 77), opened.device_id);
     try std.testing.expect(opened.fd >= 0);
 
-    // Verify writing to pfd[1] is readable from the transferred opened.fd!
     const marker = "dcp-ok";
     _ = linux.write(pfd[1], marker.ptr, marker.len);
     var rbuf: [16]u8 = @splat(0);
     const rn = linux.read(opened.fd, &rbuf, marker.len);
     try std.testing.expectEqualStrings(marker, rbuf[0..rn]);
 
-    // Drain the client_open_device request sent to mock server
     var req_hdr: SeatMsgHdr = undefined;
     try std.testing.expectEqual(@as(usize, @sizeOf(SeatMsgHdr)), linux.read(sv[1], std.mem.asBytes(&req_hdr).ptr, @sizeOf(SeatMsgHdr)));
     try std.testing.expectEqual(@intFromEnum(SeatOpcode.client_open_device), req_hdr.opcode);
@@ -1521,7 +1413,6 @@ test "seatd client: openDevice SCM_RIGHTS, closeDevice, ping, and VT-switch enab
     _ = linux.read(sv[1], &req_path, req_hdr.size);
     try std.testing.expectEqualStrings("/dev/dri/card0", std.mem.sliceTo(req_path[0..req_hdr.size], 0));
 
-    // 3. closeDevice round-trip
     const closed_hdr: SeatMsgHdr = .{ .opcode = @intFromEnum(SeatOpcode.server_device_closed), .size = 0 };
     try std.testing.expect(sendWithOptionalFd(sv[1], std.mem.asBytes(&closed_hdr), null));
     try std.testing.expect(client.closeDevice(77));
@@ -1530,18 +1421,12 @@ test "seatd client: openDevice SCM_RIGHTS, closeDevice, ping, and VT-switch enab
     try std.testing.expectEqual(@intFromEnum(SeatOpcode.client_close_device), creq.hdr.opcode);
     try std.testing.expectEqual(@as(i32, 77), creq.dev_id);
 
-    // 4. ping / pong round-trip (with interleaved async disable_seat queued cleanly!)
     try std.testing.expect(sendWithOptionalFd(sv[1], std.mem.asBytes(&dis_hdr), null));
     const pong_hdr: SeatMsgHdr = .{ .opcode = @intFromEnum(SeatOpcode.server_pong), .size = 0 };
     try std.testing.expect(sendWithOptionalFd(sv[1], std.mem.asBytes(&pong_hdr), null));
     try std.testing.expect(client.ping());
-    // Interleaved disable_seat must be preserved in pending queue for next pollEvent()!
     try std.testing.expectEqual(SeatEvent.disable_seat, client.pollEvent().?);
 }
-
-// =========================================================================
-// Unit test: mock Unix socketpair D-Bus (org.freedesktop.login1) server
-// =========================================================================
 
 const MockBus = struct {
     fd: i32,
@@ -1556,7 +1441,6 @@ const MockBus = struct {
         }
     }
 
-    /// Read one request frame into `buf` and parse it.
     fn request(self: *const MockBus, buf: []u8) !DbusMessage {
         try self.readExact(buf[0..16]);
         var have: usize = 16;
@@ -1634,7 +1518,6 @@ test "D-Bus message encode/parse roundtrip keeps every header field and the body
     try std.testing.expectEqual(@as(u32, 226), r.u32_().?);
     try std.testing.expectEqual(@as(u32, 2), r.u32_().?);
     try std.testing.expectEqual(@as(?u32, null), r.u32_());
-    // A wrong endianness byte is invalid, not incomplete.
     var bad = buf;
     bad[0] = 'B';
     try std.testing.expectEqual(FrameStatus.invalid, dbusFrameStatus(bad[0..bytes.len]));
@@ -1652,8 +1535,6 @@ test "elogind client: EXTERNAL auth, session lookup, TakeControl, TakeDevice SCM
     defer sess.close();
     const lc = &sess.elogind;
 
-    // 1. SASL: the server's lines are queued first; the client must send
-    //    \0AUTH EXTERNAL <hex(uid)>, NEGOTIATE_UNIX_FD and BEGIN, in order.
     const sasl = "OK 1234deadbeef1234deadbeef123456\r\nAGREE_UNIX_FD\r\n";
     try std.testing.expect(sendWithOptionalFd(sv[1], sasl, null));
     var hello_body: [32]u8 = undefined;
@@ -1678,7 +1559,6 @@ test "elogind client: EXTERNAL auth, session lookup, TakeControl, TakeDevice SCM
     try std.testing.expectEqualStrings(ww.written(), got[0..ww.pos]);
     try expectCall(try bus.request(&rq), 1, "Hello", "");
 
-    // 2. GetSessionByPID(getpid()) -> our session path.
     var sp_body: [64]u8 = undefined;
     var spw: DbusWriter = .{ .buf = &sp_body };
     spw.putString(session_path);
@@ -1693,7 +1573,6 @@ test "elogind client: EXTERNAL auth, session lookup, TakeControl, TakeDevice SCM
         try std.testing.expectEqual(@as(u32, @intCast(linux.getpid())), r.u32_().?);
     }
 
-    // 3. TakeControl(false) on the session, then AddMatch for its signals.
     try bus.reply(3, "", &.{}, null);
     try bus.reply(4, "", &.{}, null);
     try lc.takeControl();
@@ -1709,8 +1588,6 @@ test "elogind client: EXTERNAL auth, session lookup, TakeControl, TakeDevice SCM
         try std.testing.expect(std.mem.indexOf(u8, ar.string().?, session_path) != null);
     }
 
-    // 4. TakeDevice(226, 2): an input PauseDevice arrives before the reply;
-    //    it is acknowledged at once, and the card's fd comes over SCM_RIGHTS.
     var pause_body: [32]u8 = undefined;
     var pw: DbusWriter = .{ .buf = &pause_body };
     pw.putU32(13);
@@ -1722,8 +1599,8 @@ test "elogind client: EXTERNAL auth, session lookup, TakeControl, TakeDevice SCM
     defer _ = linux.close(pfd[1]);
     var tb: [16]u8 = undefined;
     var tw: DbusWriter = .{ .buf = &tb };
-    tw.putU32(0); // h: fd index 0
-    tw.putBool(false); // inactive
+    tw.putU32(0);
+    tw.putBool(false);
     try bus.reply(5, "hb", tw.written(), pfd[0]);
     _ = linux.close(pfd[0]);
     const dev = try lc.takeDevice(DRM_MAJOR, 2);
@@ -1747,7 +1624,6 @@ test "elogind client: EXTERNAL auth, session lookup, TakeControl, TakeDevice SCM
         try std.testing.expectEqual(@as(u32, 13), ar.u32_().?);
         try std.testing.expectEqual(@as(u32, 64), ar.u32_().?);
     }
-    // The input pause was queued and surfaces as a device_paused event (not a seat disable).
     try std.testing.expectEqual(
         SeatEvent{ .device_paused = .{ .device_id = encodeLogindDevId(INPUT_MAJOR, 64), .gone = false } },
         sess.pollEvent().?,
@@ -1755,20 +1631,17 @@ test "elogind client: EXTERNAL auth, session lookup, TakeControl, TakeDevice SCM
     try std.testing.expectEqual(@as(?SeatEvent, null), sess.pollEvent());
     try std.testing.expect(sess.isActive());
 
-    // 5. The card pauses (VT switch away): disable_seat, and only the
-    //    compositor's ack sends PauseDeviceComplete(226, 2).
     pw = .{ .buf = &pause_body };
     pw.putU32(DRM_MAJOR);
     pw.putU32(2);
     pw.putString("pause");
     try bus.signal(session_path, "PauseDevice", "uus", pw.written(), null);
-    // A signal for another session is ignored.
     try bus.signal("/org/freedesktop/login1/session/c9", "PauseDevice", "uus", pw.written(), null);
     try std.testing.expectEqual(SeatEvent.disable_seat, sess.pollEvent().?);
     try std.testing.expectEqual(@as(?SeatEvent, null), sess.pollEvent());
     try std.testing.expect(!sess.isActive());
     try std.testing.expect(sess.disableSeatAck());
-    try std.testing.expect(!sess.disableSeatAck()); // acked once
+    try std.testing.expect(!sess.disableSeatAck());
     {
         const ack = try bus.request(&rq);
         try expectCall(ack, 7, "PauseDeviceComplete", "uu");
@@ -1777,7 +1650,6 @@ test "elogind client: EXTERNAL auth, session lookup, TakeControl, TakeDevice SCM
         try std.testing.expectEqual(@as(u32, 2), ar.u32_().?);
     }
 
-    // 6. ResumeDevice(226, 2, fd): enable_seat, the dup fd is not leaked.
     var rfd: [2]i32 = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.pipe2(&rfd, .{ .CLOEXEC = true }));
     defer _ = linux.close(rfd[0]);
@@ -1790,11 +1662,9 @@ test "elogind client: EXTERNAL auth, session lookup, TakeControl, TakeDevice SCM
     _ = linux.close(rfd[1]);
     try std.testing.expectEqual(SeatEvent.enable_seat, sess.pollEvent().?);
     try std.testing.expect(sess.isActive());
-    // Every write end is closed now, so the read end sees EOF.
     var eof: [1]u8 = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.read(rfd[0], &eof, 1));
 
-    // 7. ReleaseDevice through the Session's device id, then ReleaseControl.
     try std.testing.expect(sess.closeDevice(encodeLogindDevId(DRM_MAJOR, 2)));
     {
         const m = try bus.request(&rq);
@@ -1806,7 +1676,6 @@ test "elogind client: EXTERNAL auth, session lookup, TakeControl, TakeDevice SCM
     }
     try std.testing.expect(lc.releaseControl());
     try expectCall(try bus.request(&rq), 9, "ReleaseControl", "");
-    // A call the bus never answers times out instead of hanging (100 ms here).
     const short: linux.timeval = .{ .sec = 0, .usec = 100_000 };
     _ = linux.setsockopt(sv[0], linux.SOL.SOCKET, linux.SO.RCVTIMEO, std.mem.asBytes(&short), @sizeOf(linux.timeval));
     try std.testing.expectError(error.Timeout, lc.call(session_path, login1_session_iface, "Activate", login1_dest, "", &.{}));
@@ -1833,7 +1702,7 @@ test "elogind client: no session for our PID resolves GetSession(auto) to the re
     try bus.reply(2, "o", pw.written(), null);
     try lc.resolveSession();
     try std.testing.expectEqualStrings(real, lc.sessionPath());
-    _ = try bus.request(&rq); // GetSessionByPID
+    _ = try bus.request(&rq);
     {
         const m = try bus.request(&rq);
         try expectCall(m, 2, "GetSession", "s");
@@ -1841,7 +1710,6 @@ test "elogind client: no session for our PID resolves GetSession(auto) to the re
         try std.testing.expectEqualStrings("auto", r.string().?);
     }
 
-    // TakeControl and AddMatch name the real path, and its PauseDevice reaches us.
     try bus.reply(3, "", &.{}, null);
     try bus.reply(4, "", &.{}, null);
     try lc.takeControl();
@@ -1945,9 +1813,6 @@ test "elogind: the gone answering our ReleaseDevice spares the device reopened u
     defer sess.close();
     try sess.elogind.setSessionPath(session_path);
 
-    // roder restarts: its keyboard 13:68 goes, and its successor is 13:68 again.
-    // segel releases the old one and takes the new one in the same step; logind
-    // answers ReleaseDevice with PauseDevice("gone") before the TakeDevice reply.
     try std.testing.expect(sess.closeDevice(encodeLogindDevId(INPUT_MAJOR, 68)));
     var gb: [32]u8 = undefined;
     var gw: DbusWriter = .{ .buf = &gb };
@@ -1968,7 +1833,6 @@ test "elogind: the gone answering our ReleaseDevice spares the device reopened u
     defer _ = linux.close(dev.fd);
     try std.testing.expectEqual(@as(?SeatEvent, null), sess.pollEvent());
 
-    // A gone logind sends unasked (the held device was unplugged) still reaches the compositor.
     try bus.signal(session_path, "PauseDevice", "uus", gw.written(), null);
     try std.testing.expectEqual(
         SeatEvent{ .device_paused = .{ .device_id = encodeLogindDevId(INPUT_MAJOR, 68), .gone = true } },
@@ -1996,7 +1860,6 @@ test "parseUevent reads udevd monitor datagrams like kernel ones, DEVNAME relati
     try std.testing.expectEqual(kernel.action, udev.action);
     try std.testing.expectEqualStrings(kernel.subsystem(), udev.subsystem());
     try std.testing.expectEqualStrings(kernel.devname(), udev.devname());
-    // A wrong magic or a properties range past the datagram is no event, not a misparse.
     var bad = pkt;
     std.mem.writeInt(u32, bad[8..12], 0xcafefeed, .big);
     try std.testing.expectEqual(UeventAction.unknown, parseUevent(&bad).action);

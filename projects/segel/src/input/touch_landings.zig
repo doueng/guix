@@ -1,7 +1,3 @@
-//! 26 finger landings from the M1's Apple SPI trackpad, out of segel's flight
-//! recorder (dump-input-trace!): the first 16 frames of each contact, raw evdev units.
-//! Each frame is { ms since touch-down, x, y, touch major, touch minor, pressure }.
-
 pub const x_min = -5318;
 pub const x_max = 5787;
 pub const y_min = -7102;

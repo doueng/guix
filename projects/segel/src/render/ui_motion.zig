@@ -1,4 +1,3 @@
-//! Tab pills that bubble (T440): 100% migrated to Malm (render/ui_motion.malm).
 const m = @import("ui_motion_malm");
 
 pub const max_groups = m.max_groups;

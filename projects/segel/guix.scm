@@ -1,9 +1,3 @@
-;; segel for Guix: `guix build -f guix.scm` builds bin/segel from this checkout
-;; and a snabb checkout, on segel's own Wayland server, DRM and evdev stack. It
-;; links only libc and Mesa's EGL, GLESv2 and gbm, so Mesa is its one input,
-;; with snabb's pre-booted core image appended for ~1 ms Clojure startup.
-;; Text, images and D-Bus are pure Zig, so no FreeType, fontconfig, HarfBuzz,
-;; libjpeg-turbo or libdbus is linked.
 (use-modules (guix packages)
              (guix gexp)
              (guix git-download)
@@ -24,12 +18,9 @@
            ((getenv "SNABB_DIR") => identity)
            (else (string-append (dirname %source-dir) "/snabb"))))))
 
-;; Zig 0.17.1, which Guix does not package yet: snabb's zig.scm, and its
-;; build runner compiled once (snabb's zig-cache.scm).
 (define zig-0.17 (primitive-load (string-append %snabb-dir "/zig.scm")))
 (define zig-cache (primitive-load (string-append %snabb-dir "/zig-cache.scm")))
 
-;; virke: deps/virke when the checkout links one, else VIRKE_DIR, else ../virke.
 (define %virke-dir
   (canonicalize-path
    (let ((linked (string-append %source-dir "/deps/virke")))
@@ -48,8 +39,6 @@
 (define virke-src
   (local-file %virke-dir "virke-checkout" #:recursive? #t #:select? virke-file?))
 
-;; What the build reads from a checkout, and nothing else, so a commit to
-;; the docs, tests or specs rebuilds nothing.
 (define (checkout-files dir names)
   (lambda (file stat)
     (or (string=? file dir)
@@ -82,8 +71,6 @@
       #:zig-build-target (string-append "aarch64-linux-gnu."
                                         (version-major+minor (package-version glibc)))
       #:zig-release-type "safe"
-      ;; check.sh's gate 1 runs the Zig tests. Here `zig build test` would
-      ;; target the container's guess at the host (musl, /lib's linker).
       #:tests? #f
       #:install-source? #f
       #:zig-build-flags
@@ -128,10 +115,6 @@
                     (substitute* file
                       (("^gcc_dir=.*$")
                        (string-append "cc_dir=" (dirname crt) "\ndarwin_sdk_dir=\n"))))))))
-          ;; The store's dynamic linker, not /lib's, and a RUNPATH of the
-          ;; inputs' libraries, so the build can run segel to dump its core
-          ;; image and the installed segel runs on Guix. The phase is
-          ;; 'build+install since Guix merged build and install (3 Nov 2026).
           (replace (if (assq 'build+install %standard-phases) 'build+install 'build)
             (lambda* (#:key inputs zig-build-flags #:allow-other-keys #:rest args)
               (let loop ((rest args) (kept '()))
@@ -153,7 +136,6 @@
                           (reverse kept)))))))
           ;; Core image is appended to the ELF; strip after install would cut it off.
           (delete 'strip)
-          ;; patch-shebangs follows the install in both zig-build-systems.
           (add-before 'patch-shebangs 'move-to-bin
             (lambda _
               (let ((bin (string-append #$output "/bin"))

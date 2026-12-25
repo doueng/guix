@@ -1,8 +1,3 @@
-;; Direct Apple M1 SPI Force Touch trackpad multitouch, palm & thumb rejection,
-;; clickfinger button mapping, Force Click hysteresis, adaptive pointer
-;; acceleration, and 1:1 mm gesture classifier in Malm (replaces libinput + 7
-;; transitive libraries).
-
 (defconst ^usize max-slots 10usize)
 (defconst ^f32 palm-major-mm 22.0f32)
 (defconst ^f32 palm-area-mm2 440.0f32)
@@ -30,7 +25,6 @@
 (defconst ^i32 force-deep-thresh 180i32)
 (defconst ^i32 force-hysteresis 20i32)
 
-;; linux/input-event-codes.h
 (defconst ^u32 btn-left 0x110u32)
 (defconst ^u32 btn-right 0x111u32)
 (defconst ^u32 btn-middle 0x112u32)
@@ -177,7 +171,6 @@
               :force-click-edge false
               :tap-fingers 0u8}})
 
-;; True iff contact ellipse geometry or full-pad DWT window identifies a palm.
 (defn ^:total ^bool is-palm [^f32 x-mm ^f32 width-mm ^f32 major-mm ^f32 minor-mm ^i64 now-ms ^i64 last-key-ms ^bool dwt]
   {:requires {:nonneg-times (and (>= now-ms 0i64) (>= last-key-ms 0i64))}}
   (let [^bool big-ellipse (or (> major-mm palm-major-mm) (> (* major-mm minor-mm) palm-area-mm2))
@@ -185,7 +178,6 @@
                                    (and (>= now-ms last-key-ms) (< (- now-ms last-key-ms) dwt-window-ms))))]
     (or big-ellipse typing)))
 
-;; Parameterized DWT window variant used by commit-frame-ex.
 (defn ^:total ^bool is-palm-ms [^f32 major-mm ^f32 minor-mm ^i64 now-ms ^i64 last-key-ms ^bool dwt ^i64 dwt-ms]
   {:requires {:nonneg-times (and (>= now-ms 0i64) (>= last-key-ms 0i64))}}
   (let [^bool big-ellipse (or (> major-mm palm-major-mm) (> (* major-mm minor-mm) palm-area-mm2))
@@ -194,11 +186,9 @@
                                         (and (>= now-ms last-key-ms) (< (- now-ms last-key-ms) dwt-ms)))))]
     (or big-ellipse typing)))
 
-;; True iff contact starts in the left/right edge palm guard zone.
 (defn ^:total ^bool is-edge-zone [^f32 x-mm ^f32 width-mm]
   (or (< x-mm edge-zone-mm) (> x-mm (- width-mm edge-zone-mm))))
 
-;; Clickfinger button mapping (macOS: 1f=left, 2f=right, 3f=middle; :lmr swaps 2/3).
 (defn ^:total ^u32 clickfinger-button [^u8 fingers ^bool lmr]
   (if (= fingers 2u8)
     (if lmr btn-middle btn-right)
@@ -206,14 +196,11 @@
       (if lmr btn-right btn-middle)
       btn-left)))
 
-;; Force Touch deep-press detector with hysteresis to prevent chatter.
 (defn ^:total ^:opaque ^bool next-force-deep [^bool was-deep ^i32 max-pressure]
   (if was-deep
     (> max-pressure (- force-deep-thresh force-hysteresis))
     (>= max-pressure force-deep-thresh)))
 
-;; C-infinity smooth macOS parametric S-curve pointer acceleration (mm -> logical px).
-;; speed-mm-s is causal-smoothed finger speed in mm/s; user-speed is macOS tracking speed (0..1, default 0.55).
 (defn ^:total ^:opaque ^f32 accel-gain [^f32 speed-mm-s ^f32 user-speed]
   (let [^f32 base (+ 0.55f32 (* user-speed 1.15f32))
         ^f32 clamped-base (if (< base 0.35f32) 0.35f32 (if (> base 2.2f32) 2.2f32 base))
@@ -223,16 +210,12 @@
         ^f32 curve (+ 2.4f32 (* 27.6f32 (/ v2 (+ v2 0.85f32))))]
     (* curve clamped-base)))
 
-;; C-infinity smooth macOS non-linear 2-finger scroll gain (mm -> logical px).
-;; Slow reading is 1:1 fine (~3.8 px/mm); brisk flicks ramp smoothly up to ~22 px/mm.
 (defn ^:total ^:opaque ^f32 scroll-gain [^f32 speed-mm-s]
   (let [^f32 v (if (< speed-mm-s 0.0f32) 0.0f32 (if (> speed-mm-s 1200.0f32) 1200.0f32 speed-mm-s))
         ^f32 vn (/ v 130.0f32)
         ^f32 v2 (* vn vn)]
     (+ 3.8f32 (* 20.0f32 (/ v2 (+ v2 1.0f32))))))
 
-;; Push one (dist-mm, dt-s) sample into the 4-sample causal velocity window and return smoothed mm/s.
-;; Resets cleanly on sharp direction reversal (> 90 deg) so velocity never lags across corners.
 (defn ^:total ^:opaque ^f32 push-velocity [^(&mut TouchpadState) st ^f32 dx-mm ^f32 dy-mm ^f32 dist-mm ^f32 dt-s]
   (let [^f32 safe-dt (if (> dt-s 0.002f32) dt-s 0.008f32)
         ^f32 dot-prev (+ (* dx-mm (. st :vel-prev-dx)) (* dy-mm (. st :vel-prev-dy)))
@@ -265,7 +248,6 @@
                   (/ (+ (* 0.45f32 (. st :vel-d0)) (+ (* 0.30f32 (. st :vel-d1)) (+ (* 0.15f32 (. st :vel-d2)) (* 0.10f32 (. st :vel-d3)))))
                      (+ (* 0.45f32 (. st :vel-dt0)) (+ (* 0.30f32 (. st :vel-dt1)) (+ (* 0.15f32 (. st :vel-dt2)) (* 0.10f32 (. st :vel-dt3))))))))))))))
 
-;; Recompute active non-palm, non-thumb finger count and centroid/span on SYN_REPORT.
 (defn ^:total ^FrameDelta commit-frame-ex
   [^(&mut TouchpadState) st ^i64 now-ms ^f32 dt-s ^f32 user-speed ^f32 scroll-speed ^bool dwt ^i64 dwt-ms ^bool natural-scroll ^bool scroll-axis-lock ^bool three-finger-drag]
   {:requires {:nonneg-times (and (>= now-ms 0i64) (>= (. st :tap-start-ms) 0i64))}}
@@ -288,8 +270,6 @@
                                 (or (<= dwt-ms 0i64)
                                     (or (<= (. st :last-key-ms) 0i64)
                                         (>= (- now-ms (. st :last-key-ms)) dwt-ms))))]
-      ;; Pass 1: finalize newly landed slots (after ABS_MT_POSITION_{X,Y} arrived)
-      ;; and evaluate sticky palm, edge-palm, and DWT breakout conditions.
       (for-range [i 0usize max-slots] {:max 10 :invariant [(<= i max-slots) (<= n-active i)]}
         (let-mut [c (aget (. st :slots) i)]
           (if (. c :active)
@@ -339,9 +319,6 @@
                 (set! (aget (. st :slots) i) c)
                 false)
             false)))
-      ;; Pass 1b: if DWT expired and either a center contact broke out or 2+ center
-      ;; contacts moved together (> 2.5mm), clear dwt-palm atomically across all
-      ;; non-palm, non-edge contacts so a 2-finger scroll never splits into a 1f jump.
       (let [^bool release-all-dwt (and dwt-expired (or any-dwt-broke (>= n-dwt-2f-moved 2usize)))]
         (for-range [i 0usize max-slots] {:max 10 :invariant [(<= i max-slots) (<= n-nonpalm i)]}
           (let-mut [c (aget (. st :slots) i)]
@@ -359,8 +336,6 @@
               false)))))
     (set! (. st :active-count) n-active)
 
-    ;; Pass 2: aggregate valid fingers, excluding resting thumbs in the bottom zone
-    ;; when another finger is active above them.
     (let [^f32 thumb-y (- (. st :height-mm) thumb-bottom-mm)]
       (for-range [i 0usize max-slots] {:max 10 :invariant [(<= i max-slots) (<= n-valid i)]}
         (let-mut [c (aget (. st :slots) i)
@@ -399,7 +374,6 @@
       (set! (. st :deep-clicked) now-deep)
 
       (if (= n-valid 0usize)
-        ;; All fingers lifted: check if this completes a tap-to-click
         (let [^u8 tapped (if (and (> (. st :tap-max-fingers) 0u8)
                                   (and (not (. st :tap-moved))
                                        (and (not (. st :tap-cancelled))
@@ -426,7 +400,6 @@
               ^u8 prev-nf (. st :prev-n-valid)
               ^bool fingers-changed (or contacts-changed (not= nf prev-nf))
               ^GestureKind prev-g (. st :gesture)]
-          ;; Track tap onset (only when starting fresh from 0 fingers)
           (if (= (. st :tap-max-fingers) 0u8)
             (do (set! (. st :tap-start-ms) now-ms)
                 (set! (. st :tap-max-fingers) nf)
@@ -442,7 +415,6 @@
 
           (if any-moved (set! (. st :tap-moved) true) false)
 
-          ;; Arm post-multitouch pointer suppression when dropping from 2+ fingers down to 1
           (if (and (= nf 1u8)
                    (or (>= prev-nf 2u8)
                        (or (= prev-g :scroll-2f)
@@ -454,9 +426,6 @@
                 false)
             false)
 
-          ;; Re-anchor the centroid whenever the counted fingers change, by contact and not
-          ;; by number: a finger landing above a resting thumb takes over from it at the
-          ;; same count of 1, and the gap between them must not reach the pointer.
           (if fingers-changed
             (do (set! (. st :prev-cx-mm) cx)
                 (set! (. st :prev-cy-mm) cy)
@@ -487,8 +456,6 @@
             (set! (. st :prev-cy-mm) cy)
 
             (if (= n-valid 1usize)
-              ;; Suppress stray pointer motion briefly after lifting from a 2+ finger gesture
-              ;; or during physical click press/release stabilization.
               (let [^f32 gdx (- cx (. st :guard-x-mm))
                     ^f32 gdy (- cy (. st :guard-y-mm))
                     ^f32 gdist (sqrt (+ (* gdx gdx) (* gdy gdy)))
@@ -533,9 +500,6 @@
                             ^f32 abs-dy (if (< raw-dy 0.0f32) (- 0.0f32 raw-dy) raw-dy)
                             ^f32 abs-tdx (if (< tdx 0.0f32) (- 0.0f32 tdx) tdx)
                             ^f32 abs-tdy (if (< tdy 0.0f32) (- 0.0f32 tdy) tdy)]
-                        ;; Dominant-axis scroll rail: lock on cumulative slop direction (>= 2:1 ratio),
-                        ;; accumulate signed lateral drift (with decay on primary-axis motion so zero-mean
-                        ;; hand tremor never unlocks the rail), and unlock smoothly past 7.0 mm.
                         (if first-scroll
                           (do (set! (. st :scroll-started) true)
                               (set! (. st :scroll-lat-acc) 0.0f32)
@@ -597,7 +561,6 @@
                   (do (set! (. st :gesture) :swipe-4f)
                       (FrameDelta :swipe-4f dx-mm dy-mm 1.0f32 nf deep-edge 0u8)))))))))))
 
-;; Backwards-compatible wrapper with default scroll-speed, dwt-ms, axis-lock, and 3f-drag=false.
 (defn ^:total ^FrameDelta commit-frame [^(&mut TouchpadState) st ^i64 now-ms ^f32 dt-s ^f32 user-speed ^bool dwt ^bool natural-scroll]
   {:requires {:nonneg-times (and (>= now-ms 0i64) (>= (. st :tap-start-ms) 0i64))}}
   (commit-frame-ex st now-ms dt-s user-speed 1.0f32 dwt dwt-window-ms natural-scroll true false))

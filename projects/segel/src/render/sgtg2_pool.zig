@@ -1,9 +1,3 @@
-//! SGTG v2 Compositor Server, Surface Pool, and Direct GPU Image Texture Pool.
-//!
-//! Listens on `$XDG_RUNTIME_DIR/segel-sgtg2-<WAYLAND_DISPLAY>.sock` (SO_PEERCRED
-//! uid-verified), accepts sealed-memfd slabs + wake eventfds + optional SPSC input
-//! rings via SCM_RIGHTS, and uploads GPU image textures on demand within the 320 MiB
-//! LRU cap. Zero heap allocations on the 60 Hz frame path.
 const std = @import("std");
 const builtin = @import("builtin");
 const linux = std.os.linux;
@@ -18,16 +12,12 @@ pub const GL_TEXTURE_2D: u32 = 0x0DE1;
 
 pub const WatchHandle = ?*anyopaque;
 
-/// Backend-neutral file-descriptor readability watcher.
-/// Implemented via Linux `epoll`
-/// in `native_compositor.zig`, decoupling SGTG v2 completely from `wayland-server`.
 pub const FdWatcher = struct {
     ctx: ?*anyopaque = null,
     addFd: *const fn (ctx: ?*anyopaque, fd: i32) WatchHandle,
     removeFd: *const fn (ctx: ?*anyopaque, fd: i32, handle: WatchHandle) void,
 };
 
-/// Optional GPU texture upload/delete hooks (GLES2 in `egl_gles.zig`, null in headless/native core).
 pub const TexOps = struct {
     uploadRgba: *const fn (width: u32, height: u32, pixels: [*]const u8) u32,
     deleteTex: *const fn (tex: u32) void,
@@ -66,9 +56,6 @@ pub const SurfaceEntry = struct {
     wake_watch: WatchHandle = null,
     last_gen: u64 = 0,
     needs_repaint: bool = false,
-    /// Its window was drawn on the last composed frame (true until a policy
-    /// says otherwise): a wake while hidden keeps needs_repaint for when it
-    /// shows but does not wake the output, which has nothing to repaint.
     shown: bool = true,
 };
 
@@ -100,9 +87,6 @@ pub const V2Snapshot = struct {
     slab: *const sgtg2.Sgtg2Slab,
     res: sgtg2.ReadResult,
 
-    /// False when the program published into this slot while the frame was
-    /// read: what was drawn mixes two frames (slab contract: validateSeq
-    /// after the read).
     pub fn stillValid(self: V2Snapshot) bool {
         return sgtg2.validateSeq(self.slab, self.res.slot_idx, self.res.seq);
     }
@@ -159,7 +143,6 @@ pub const Sgtg2Pool = struct {
         self.sock_path[path.len] = 0;
         self.sock_path_len = path.len;
 
-        // Remove stale socket if any
         _ = linux.unlink(@ptrCast(&self.sock_path));
 
         const sfd_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0);
@@ -186,7 +169,6 @@ pub const Sgtg2Pool = struct {
         if (self.watcher) |w| {
             self.listen_watch = w.addFd(w.ctx, sfd);
         }
-        // Export SGTG2_SOCKET for child processes (tern, skal, kaj)
         _ = env_c.setenv("SGTG2_SOCKET", @ptrCast(&self.sock_path), 1);
     }
 
@@ -214,7 +196,6 @@ pub const Sgtg2Pool = struct {
             _ = linux.close(self.clients[idx].fd);
         }
         self.clients[idx] = .{};
-        // Detach any surfaces owned by this disconnected client
         for (&self.surfaces, 0..) |*s, si| {
             if (s.used and s.owner_client == idx) {
                 self.releaseSurface(si);
@@ -236,7 +217,6 @@ pub const Sgtg2Pool = struct {
         if (s.wake_efd >= 0) _ = linux.close(s.wake_efd);
         if (s.input_fd >= 0) _ = linux.close(s.input_fd);
         s.* = .{};
-        // Free images belonging to this surface
         for (&self.images, 0..) |*im, ii| {
             if (im.used and im.surface_id == sid) {
                 self.budget.releaseSlot(ii);
@@ -256,13 +236,10 @@ pub const Sgtg2Pool = struct {
         im.* = .{};
     }
 
-    /// Non-blocking accept + control message dispatch + wake_efd drain.
-    /// Returns true if any surface published a new frame and needs repaint.
     pub fn step(self: *Sgtg2Pool) bool {
         if (!self.enabled or self.listen_fd < 0) return false;
         var woke = false;
 
-        // 1. Accept pending client connections
         while (true) {
             const cfd_rc = linux.accept4(self.listen_fd, null, null, linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC);
             if (@as(isize, @bitCast(cfd_rc)) < 0) break;
@@ -287,7 +264,6 @@ pub const Sgtg2Pool = struct {
             if (!placed) _ = linux.close(cfd);
         }
 
-        // 2. Drain control messages from connected clients
         var payload_buf: [512]u8 = undefined;
         var fds: [sgtg2.MAX_CTRL_FDS]i32 = undefined;
         for (0..MAX_CLIENTS) |ci| {
@@ -298,8 +274,6 @@ pub const Sgtg2Pool = struct {
                 const res = sgtg2.recvMsgWithFds(cfd, &payload_buf, &fds) catch |err| switch (err) {
                     error.WouldBlock => break,
                     else => {
-                        // A hang-up detaches the client's surfaces: their windows
-                        // show their Wayland buffers again, so repaint as a detach does.
                         self.closeClient(ci);
                         self.topology_changed = true;
                         woke = true;
@@ -313,7 +287,6 @@ pub const Sgtg2Pool = struct {
             }
         }
 
-        // 3. Drain wake_efds on attached surfaces
         for (&self.surfaces) |*s| {
             if (!s.used or s.wake_efd < 0) continue;
             if (sgtg2.drainWake(s.wake_efd) > 0) {
@@ -343,7 +316,6 @@ pub const Sgtg2Pool = struct {
                 const wake_efd = fds[1];
                 const input_fd: i32 = if (fds.len >= 3) fds[2] else -1;
 
-                // Strictly verify sealed memfd (zero SIGBUS guarantee)
                 const slab = sgtg2.mmapSlabReadOnly(slab_fd) catch return false;
                 var input_ring: ?*sgtg2.InputRing = null;
                 if (input_fd >= 0) {
@@ -353,7 +325,6 @@ pub const Sgtg2Pool = struct {
                     };
                 }
 
-                // Replace existing surface with same surface_id, or find free slot
                 var slot_idx: ?usize = null;
                 for (&self.surfaces, 0..) |*s, i| {
                     if (s.used and s.surface_id == p.surface_id) {
@@ -462,8 +433,6 @@ pub const Sgtg2Pool = struct {
         }
     }
 
-    /// Upload any pending sealed-memfd images via `tex_ops` (GLES2 in `egl_gles.zig`,
-    /// no-op when `tex_ops` is null in headless/native core).
     pub fn uploadPendingImages(self: *Sgtg2Pool) void {
         self.frame_counter += 1;
         const ops = self.tex_ops orelse return;
@@ -487,9 +456,6 @@ pub const Sgtg2Pool = struct {
         }
     }
 
-    /// Bind a Wayland window to an attached SGTG v2 surface by surfaceKey (0: unknown) or tag string.
-    /// An already-bound surface (or one whose producer named a wl_surface_key) cannot be hijacked
-    /// via title/tag match from a different PID.
     pub fn bindWindow(self: *Sgtg2Pool, win_id: u64, wl_surface_key: u64, tag: []const u8) void {
         const win_pid: u32 = @truncate(wl_surface_key >> 32);
         for (&self.surfaces) |*s| {
@@ -543,8 +509,6 @@ pub const Sgtg2Pool = struct {
         return false;
     }
 
-    /// Mark a surface dirty so the compositor repaints on the next vblank
-    /// (e.g., if a mid-draw seqlock mismatch occurred on a translucent pane).
     pub fn requestRepaint(self: *Sgtg2Pool, surface_idx: usize) void {
         if (surface_idx >= self.surfaces.len) return;
         if (!self.surfaces[surface_idx].used) return;
@@ -552,8 +516,6 @@ pub const Sgtg2Pool = struct {
         self.any_wake = true;
     }
 
-    /// Which windows a frame drew: a surface bound to none of SHOWN stops
-    /// waking the output until it is drawn again (an unbound one still wakes it).
     pub fn noteShown(self: *Sgtg2Pool, shown: []const u64) void {
         for (&self.surfaces) |*s| {
             if (!s.used or s.win_id == 0) continue;
@@ -596,7 +558,6 @@ pub const Sgtg2Pool = struct {
         return null;
     }
 
-    /// A torn read was drawn and dropped: repaint from the next frame.
     pub fn markTorn(self: *Sgtg2Pool, surface_idx: usize) void {
         self.surfaces[surface_idx].needs_repaint = true;
     }
@@ -609,7 +570,6 @@ pub const Sgtg2Pool = struct {
         return &self.images[idx];
     }
 
-    /// Push a structured input event into the window's MPSC InputRing (if attached).
     pub fn forwardInput(self: *Sgtg2Pool, win_id: u64, ev: sgtg2.InputEvent) bool {
         for (self.surfaces) |s| {
             if (s.used and s.win_id == win_id) {

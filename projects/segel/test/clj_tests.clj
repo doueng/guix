@@ -54,12 +54,10 @@
       (is (= [1 2 3] (:members (first tab-bars))))
       (is (= 2 (:active (first tab-bars))))
       (is (= 18 (:h (first tab-bars))))
-      ;; Focusing tab 3 switches active tab automatically!
       (let [st2 (state/focus-window st 3)
             solved2 (state/solve-active st2)]
         (is (= #{3 4} (set (map :id (:windows solved2)))))
         (is (= 3 (:active (first (:tab-bars solved2))))))
-      ;; A non-Kaj window mapped onto the same workspace tiles beside Kaj, while hidden panes stay hidden!
       (let [st3 (-> st
                     (state/map-window {:id 5 :class "dev.engstrand.KajPane" :title "hidden-pane"})
                     (state/reconcile-kaj-tabs {:workspace 1 :tabs [1 2 3] :active 2 :tiled [4] :hidden [5] :focus 2})
@@ -112,7 +110,6 @@
       (is (= (select-keys (first (:windows (state/solve-active base))) [:x :y :w :h])
              (select-keys (state/predict-window base {:id 3 :class "dev.engstrand.KajPane" :title "kaj-slot 77"}) [:x :y :w :h]))
           "it draws its first frame at the tab group's size")
-      ;; A reconcile made before the hub knew it keeps it waiting.
       (let [st' (state/reconcile-kaj-tabs st {:workspace 1 :tabs [1 2] :active 2 :focus 2 :tab-layouts {1 {:tiled []} 2 {:tiled []}}})]
         (is (= [2] (mapv :id (:windows (state/solve-active st'))))))
       (let [st' (state/reconcile-kaj-tabs st {:workspace 1 :tabs [1 2 3] :active 3 :focus 3
@@ -121,7 +118,6 @@
         (is (= [3] (mapv :id (:windows (state/solve-active st')))))
         (is (= [1 2 3] (:members (first (:tab-bars (state/solve-active st'))))))
         (is (empty? (:awaiting st'))))
-      ;; No hub: it shows after the wait.
       (is (= [1 3] (mapv :id (:windows (state/solve-active (state/release-awaiting st 2600 1500))))))
       (is (= [1] (mapv :id (:windows (state/solve-active (state/release-awaiting st 2000 1500))))))))
   (testing "T440: a spec without an active tab (sent as the active one closed) shows its right neighbour"
@@ -137,7 +133,6 @@
       (is (= [3] (mapv :id (:windows (state/solve-active st')))))
       (is (= 3 (:focused st')))
       (is (= {1 "1 a" 3 "2 c"} (get-in st' [:ws-tab-labels 1])) "the bar's numbers change with it")
-      ;; Its window going later changes nothing that shows.
       (is (= [3] (mapv :id (:windows (state/solve-active (state/unmap-window st' 2))))))))
   (testing "T440: heir is the right neighbour, else the left"
     (is (= 3 (state/heir [1 2 3] 2 [1 3])))
@@ -161,16 +156,12 @@
                                  4 {:tiled [5]}}}))
           vis2 (into {} (map (juxt :id identity)) (:windows (state/solve-active st)))
           hid2 (into {} (map (juxt :id identity)) (state/hidden-placements st))]
-      ;; Tab 2 is active with its Tern pair (2 over 3); hidden Tab 1 keeps FULL height,
-      ;; and hidden Tab 4 keeps its split widths!
       (is (= #{2 3} (set (keys vis2))))
       (is (= #{1 4 5} (set (keys hid2))))
       (is (> (:h (hid2 1)) (:h (vis2 2))) "single tab 1 stays full height while pair tab 2 is active")
       (is (< (:w (hid2 4)) (:w (hid2 1))) "split tab 4 left pane keeps split width")
       (is (= (:h (hid2 4)) (:h (hid2 1))) "split tab 4 left keeps full tab height")
       (is (> (:h (hid2 5)) (:h (hid2 4))) "split tab 4 right pane fills workspace height beside the tab bar")
-      ;; Switching to Tab 1 via focus-window alone hides Tab 2's bottom pane atomically,
-      ;; with ZERO height change for Tab 1 (matches its hidden-placement!).
       (let [st1 (state/focus-window st 1)
             vis1 (into {} (map (juxt :id identity)) (:windows (state/solve-active st1)))
             hid1 (into {} (map (juxt :id identity)) (state/hidden-placements st1))]
@@ -178,14 +169,12 @@
         (is (= (select-keys (hid2 1) [:w :h]) (select-keys (vis1 1) [:w :h])) "Tab 1 needs zero resize")
         (is (= (select-keys (vis2 2) [:w :h]) (select-keys (hid1 2) [:w :h])) "Tab 2 stays at pair height while hidden")
         (is (= (select-keys (vis2 3) [:w :h]) (select-keys (hid1 3) [:w :h])) "Tab 2's bottom pane stays preconfigured"))
-      ;; Focusing a hidden split pane (5) activates Tab 4 atomically and focuses 5!
       (let [st4 (state/focus-window st 5)
             vis4 (into {} (map (juxt :id identity)) (:windows (state/solve-active st4)))]
         (is (= 5 (:focused st4)) "hidden secondary pane of another tab can take focus directly")
         (is (= #{4 5} (set (keys vis4))) "Tab 4's full split layout activates atomically")
         (is (= (select-keys (hid2 4) [:w :h]) (select-keys (vis4 4) [:w :h])) "Tab 4 left needs zero resize")
         (is (= (select-keys (hid2 5) [:w :h]) (select-keys (vis4 5) [:w :h])) "Tab 4 right needs zero resize"))
-      ;; Unmapping a pair bottom pane cleans :ws-kaj-tabs cleanly.
       (let [st-u (state/unmap-window st 3)
             st-u2 (state/focus-window (state/focus-window st-u 1) 2)]
         (is (= #{2} (set (map :id (:windows (state/solve-active st-u2))))))))))
@@ -235,7 +224,6 @@
       (is (= 1 (:focused st)))
       (let [st2 (state/reconcile-kaj-tabs st {:workspace 1 :tabs [2] :active 2 :hidden [3] :focus 2 :ours? false})]
         (is (= 1 (:focused st2)))
-        ;; Chrome (1) stays visible beside Kaj tab (2), while hidden Kaj pane (3) stays hidden.
         (is (= #{1 2} (set (map :id (:windows (state/solve-active st2)))))))
       (let [st3 (state/reconcile-kaj-tabs st {:workspace 1 :tabs [2] :active 2 :hidden [3] :focus 2 :ours? false :raise? true})]
         (is (= 2 (:focused st3)))))))
@@ -295,13 +283,11 @@
         gen-char* (gen/frequency [[8 (gen/elements (seq "abAB 19:\\'\""))] [1 (gen/elements [\å \é \● \_])]])
         gen-text (gen/let [n (gen/frequency [[3 (gen/elements [0 1 23 24 25 63])] [2 (gen/choose 2 12)]])]
                    (gen/fmap #(apply str %) (gen/vector gen-char* n)))
-        ;; Few labels and values, so lists before and after a refresh overlap.
         gen-items (gen/let [n (gen/elements [0 1 2 7 8 9 30])
                             vs (gen/vector (gen/one-of [(gen/choose 0 12) (gen/return nil)]) n)]
                     (gen/return (vec (for [v (distinct vs)] {:label (str "net" v) :value v}))))
         texts (fn texts [node] (concat (when (:text node) [(:text node)]) (mapcat texts (:children node))))
         drawn (fn [launcher] (texts (ui/build-ui-tree {:launcher launcher} [1600 1000])))
-        ;; Same-length secrets draw the same, so nothing drawn tells them apart.
         p-secret (prop/for-all [a gen-text pad gen-char* prompt (gen/elements [nil "Password"])]
                    (let [b (apply str (repeat (count a) pad))
                          launcher (fn [q secret] {:query q :matches [] :selected 0 :prompt prompt :free true :secret secret})
@@ -336,9 +322,6 @@
       (is (= #{:long-secret :differs :selection-moved :selection-gone :emptied} @reached)))))
 
 (deftest overlays-do-not-overlap-test
-  ;; T447: the OSD sat on the first notification (both at the top right).
-  ;; It goes to the bottom centre, clear of the notifications and the tab
-  ;; bars along the top, and to the top centre while the palette is there.
   (let [notif [{:id 1 :summary "Build finished" :body "make lint: 0 problems" :urgency 1}]
         osd {:label "Vol" :percent 62 :muted? false}
         launcher {:query "" :matches [{:label "a"} {:label "b"}] :selected 0}
@@ -383,8 +366,6 @@
     (finally (ui/set-tokens! nil))))
 
 (deftest hud-panel-test
-  ;; T462: the HUD is one glass panel in the middle, its rows in fixed
-  ;; columns (a missing meter or note keeps its slot) and coloured by tone.
   (let [hud {:title "System" :note "now"
              :sections [{:id :a :title "Power"
                          :rows [{:label "Draw" :value "12 W" :meter 0.4 :tone :warn :note "discharging"}
@@ -407,7 +388,6 @@
   (is (nil? (ui/build-ui-tree {:hud nil} [1600 1000])) "no HUD, no tree"))
 
 (deftest token-hints-sit-on-their-cells-test
-  ;; T272: tiny fingers label a token in place, in the terminal's size.
   (let [tree (ui/build-ui-tree
               {:tab-bars [] :windows {} :notifications [] :osd nil :launcher nil :leader-panel nil :error-msg nil
                :winhints {:style :token :typed ""
@@ -456,7 +436,6 @@
     (is (= "0x5" (:address (first clients))))
     (is (= "google-chrome" (:class active)))))
 
-;; Found by the Bombadil harness (see docs/index.html, Testing).
 (deftest bombadil-regressions-test
   (testing "A fullscreen window moved away no longer covers its old workspace"
     (let [st (-> (fx/rules-state)
@@ -484,7 +463,6 @@
       (is (= 1 (count (filter #{2} ids)))))))
 
 (deftest smoothness-regressions-test
-  ;; Found by test/smooth_e2e.clj (day-in-the-life scenarios).
   (let [st (-> (fx/rules-state)
                (state/map-window {:id 1 :class "dev.engstrand.KajPane" :title "tab-1"})
                (state/map-window {:id 2 :class "google-chrome" :title "Inbox"}))]
@@ -529,7 +507,6 @@
         (is (= 2 (get-in f2 [:ws-fullscreen 1])) "focusing the fullscreen window keeps it")))))
 
 (deftest focus-and-stacking-regressions-test
-  ;; Minimal cases test/layout_props.clj shrinks these bugs to.
   (let [st (-> (fx/rules-state)
                (state/map-window {:id 1 :class "foot"})
                (state/map-window {:id 2 :class "foot"}))
@@ -739,7 +716,6 @@
       (is (nil? (get-in st [:pending-tags 42])))
       (is (contains? (:awaiting st) 42))
       (is (empty? (:windows (state/solve-active st))))
-      ;; Reconciling places the window and clears :awaiting.
       (let [st2 (state/reconcile-kaj-tabs st {:workspace 1 :tabs [42] :active 42 :tiled [] :hidden [] :focus 42 :ours? true})]
         (is (not (contains? (:awaiting st2) 42)))
         (is (= [42] (mapv :id (:windows (state/solve-active st2)))))))))
@@ -845,8 +821,6 @@
           (is (not (:chromeless (first (:windows s-off))))))))))
 
 (deftest chrome-rail-buttons-properties-test
-  ;; The rail is its tabs' glass buttons and nothing else. The model is the
-  ;; tab list and the rail's rectangle.
   (let [seed (or (some-> (System/getenv "PROP_SEED") parse-long) (System/currentTimeMillis))
         reached (atom #{})
         reach! (fn [k v] (when v (swap! reached conj k)) true)
@@ -855,20 +829,17 @@
                               :named (gen/elements [{:host "" :title "" :letter "•"} {:host "" :title "tab" :letter "T"}
                                                     {:host "www.a.example" :title "x" :letter "A"}
                                                     {:host "b.example" :title "" :letter "B"}]))
-        ;; As Chrome sends them: pinned tabs first, at most one active.
         gen-tabs (gen/let [ts (gen/one-of [(gen/vector gen-tab 0 12) (gen/vector gen-tab 12 60)])
                            pins (gen/frequency [[1 (gen/return 0)] [2 (gen/choose 0 3)] [1 (gen/choose 0 60)]])
                            act (gen/choose 0 64)]
                    (vec (map-indexed #(assoc (merge (dissoc %2 :named) (:named %2)) :id %1 :pinned (< %1 pins) :active (= %1 act)) ts)))
         glass? #(and (:blur %) (= :wallpaper (:backdrop %)))
         spot (juxt :left :top :width :height)
-        ;; What a button shows: the tab's icon, else its letter, and a dot when it plays sound.
         face (fn [b] {:icon (:icon b) :text (keep :text (:children b)) :dots (count (remove :text (:children b)))})
         tab-face (fn [t]
                    (let [icon? (pos? (or (:icon t) 0))]
                      {:icon (when icon? (:icon t)) :text (if icon? [] [(:letter t)]) :dots (if (:audible t) 1 0)}))
         p (prop/for-all [tabs gen-tabs
-                         ;; Room for a button at least: a shorter window has no rail to speak of.
                          [w h] (gen/let [w (gen/choose 32 64) h (gen/choose w 1400)] [w h])]
             (let [[rail :as rails] (ui/chrome-rail-nodes [{:x 9 :y 9 :w w :h h :win-id 1}] {:tabs tabs})
                   kids (:children rail)
@@ -887,22 +858,18 @@
               (reach! :over-live-blurs (> (count buttons) 8))
               (and (= 1 (count rails))
                    (not-any? rail [:bg :blur :border :shadow :click-id])
-                   ;; Every click is on a tab that exists, in Chrome's order.
                    (every? #(contains? tabs %) shown)
                    (or (empty? shown) (apply < shown))
                    (or (nil? active) (some #{active} shown))
                    (= (map face buttons) (map (comp tab-face tabs) shown))
-                   ;; Besides the buttons: the active tab's fill and a line after the pinned ones.
                    (= (count indicators) (if active 1 0))
                    (= (count dividers) (if (and (seq pinned-shown) (seq others-shown)) 1 0))
                    (every? #(< (last (map (fn [b] (+ (:top b) (:height b))) pinned-shown)) (:top %)
                                (+ (:top %) (:height %)) (:top (first others-shown))) dividers)
                    (not-any? #(some % [:text :icon :children]) (concat indicators dividers))
-                   ;; One glass under each button, round, and none elsewhere.
                    (= (sort (map spot (filter :blur kids))) (sort (map spot buttons)))
                    (every? glass? (filter :blur kids))
                    (every? #(== (:width %) (:height %) (* 2 (:radius %))) (filter :blur kids))
-                   ;; Inside the rail, apart, and full before any tab is left out.
                    (every? #(<= 0 (:left %) (+ (:left %) (:width %)) w) buttons)
                    (every? #(<= % h) ends)
                    (every? true? (map #(< %1 (:top %2)) ends (rest buttons)))

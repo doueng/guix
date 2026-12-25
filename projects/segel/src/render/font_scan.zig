@@ -1,6 +1,3 @@
-//! Font file loading and the deterministic font directory fallback scanner
-//! (replaces fontconfig). Pure: no GL, so `zig build test` can run it against
-//! the host's real font directories.
 const std = @import("std");
 const sys = @import("sys");
 const ttf = @import("ttf.zig");
@@ -42,8 +39,6 @@ pub fn destroy(f: *ttf.FontFace) void {
     gpa.destroy(f);
 }
 
-/// The directories `findFontInDirs` scans: `$GUIX_ENVIRONMENT/share/fonts`,
-/// `$HOME/.guix-home/profile/share/fonts`, Guix's system profile, then `/usr/share/fonts`.
 pub const Dirs = struct {
     bufs: [2][256]u8 = undefined,
     list: [5][]const u8 = undefined,
@@ -76,8 +71,6 @@ pub const Dirs = struct {
     }
 };
 
-/// Deterministic directory scanner replacing fontconfig: finds either the
-/// colour emoji face or any non-colour face whose `cmap` covers `need_cp`.
 pub fn findFontInDirs(dirs: []const []const u8, need_cp: ?u21, want_color: bool) ?*ttf.FontFace {
     const gpa = std.heap.page_allocator;
     for (dirs) |dir_path| {

@@ -1,16 +1,3 @@
-//! Pure Zig + Malm glyph rasterizer & GSUB emoji shaper with two shelf-packed
-//! texture atlases shared by tab bars, notification toasts, OSD, launcher,
-//! which-key leader hints, SGTG v2 terminals, and window/token hints:
-//! a 2048x2048 alpha atlas for text glyphs and a 1024x1024 RGBA atlas for
-//! colour emoji.
-//!
-//! Zero C typography dependencies (replaces FreeType 2, fontconfig, and HarfBuzz):
-//!   - TrueType/OpenType `cmap`/`hmtx`/`loca`/`glyf` parsing + analytic signed-area
-//!     quadratic Bezier rasterizer (`render/ttf.zig` + `render/ttf_math.malm`)
-//!   - OpenType `GSUB` Type 1/4 shaper for emoji ZWJ, skin-tone, flag, and keycap
-//!     sequences on `NotoColorEmoji.ttf`
-//!   - `CBLC`/`CBDT` embedded PNG colour emoji decoding via `render/image.zig`
-//!   - Deterministic font directory fallback scanner (no fontconfig / libexpat)
 const std = @import("std");
 const sys = @import("sys");
 const limits = @import("limits");
@@ -21,12 +8,9 @@ const font_scan = @import("font_scan.zig");
 const paths = @import("../paths.zig");
 
 pub const GlyphKey = packed struct(u64) {
-    /// A Unicode code point, or for shaped glyphs `glyph_index_bit | index`.
     codepoint: u32,
     px_size: u16,
-    /// FontFaceId (0..8) or legacy bold flag (0/1).
     bold: u8,
-    /// Index into FontAtlas.faces.
     face: u8 = 0,
 };
 
@@ -35,7 +19,6 @@ const glyph_index_bit: u32 = 0x8000_0000;
 pub const GlyphInfo = struct {
     key: GlyphKey = .{ .codepoint = 0, .px_size = 0, .bold = 0 },
     used: bool = false,
-    /// In the RGBA colour atlas (premultiplied) rather than the alpha atlas.
     color: bool = false,
     u0: f32 = 0,
     v0: f32 = 0,
@@ -48,14 +31,11 @@ pub const GlyphInfo = struct {
     advance_x: f32 = 0,
 };
 
-/// A glyph and its pen position from the start of its run.
 pub const Placed = struct {
     g: GlyphInfo,
     pen_x: f32,
 };
 
-/// Font files to try in order: names in the Guix system profile's font
-/// directory, then paths on distributions with /usr/share/fonts.
 const Candidates = struct {
     guix: []const []const u8,
     fhs: []const []const u8,
@@ -140,7 +120,6 @@ const missing_max = 64;
 const color_atlas_w: u32 = 1024;
 const color_atlas_h: u32 = 1024;
 
-/// A shelf-packed atlas: CPU pixels, the dirty row band, the GL texture.
 const Shelf = struct {
     width: u32,
     height: u32,
@@ -207,9 +186,6 @@ const Shelf = struct {
         info.h = @intCast(h);
     }
 
-    /// Upload the dirty rows through `gl`, a namespace with the GLES2 entry
-    /// points and enums by their C names
-    /// (native/egl_gles.zig's `gl`).
     fn sync(self: *Shelf, comptime gl: type, format: u32) void {
         const pixels = self.pixels orelse return;
         gl.glPixelStorei(gl.GL_UNPACK_ALIGNMENT, 1);
@@ -240,7 +216,6 @@ const Shelf = struct {
 };
 
 pub const FontAtlas = struct {
-    /// Owned font faces (null when slot unused); aliased styles point to an existing index.
     faces: [faces_max]?*ttf.FontFace = @splat(null),
     faces_len: usize = face_fallback0,
     fallback_ready: bool = false,
@@ -252,7 +227,6 @@ pub const FontAtlas = struct {
     gl_tex: u32 = 0,
     gl_tex_color: u32 = 0,
 
-    // Open-addressed fixed glyph cache
     cache: [limits.glyph_cache_max]GlyphInfo = @splat(.{}),
 
     pub fn isReady(self: *const FontAtlas) bool {
@@ -276,7 +250,6 @@ pub const FontAtlas = struct {
         self.faces[face_bold] = openEnvFont("SEGEL_FONT_BOLD") orelse openFirstFontStrict(bold_candidates) orelse self.faces[face_regular];
         self.faces[face_italic] = openFirstFontStrict(italic_candidates) orelse self.faces[face_regular];
         self.faces[face_bold_italic] = openFirstFontStrict(bold_italic_candidates) orelse self.faces[face_bold];
-        // Prose spans keep their own face ids on the wire but share the mono files.
         @memcpy(self.faces[face_prose_regular..face_emoji], self.faces[face_regular..face_prose_regular]);
     }
 
@@ -339,8 +312,6 @@ pub const FontAtlas = struct {
         return font_scan.findFontInDirs(dirs.fromEnv(), need_cp, want_color);
     }
 
-    // ------------------------------------------------------------ fallback
-
     fn ensureFallback(self: *FontAtlas) void {
         if (self.fallback_ready) return;
         self.fallback_ready = true;
@@ -395,8 +366,6 @@ pub const FontAtlas = struct {
         self.missing_next = (self.missing_next + 1) % missing_max;
         return primary;
     }
-
-    // --------------------------------------------------------------- cache
 
     fn hashKey(k: GlyphKey) usize {
         const raw: u64 = @bitCast(k);
@@ -489,7 +458,6 @@ pub const FontAtlas = struct {
         return info;
     }
 
-    /// Straight RGBA8 CBDT PNG strike -> premultiplied RGBA8 box-filtered into the colour atlas.
     fn placeColor(self: *FontAtlas, key: GlyphKey, cg: ttf.ColorGlyph) ?GlyphInfo {
         if (!self.rgba.alloc()) return null;
         const sw = cg.width;
@@ -514,7 +482,6 @@ pub const FontAtlas = struct {
                         while (x < sx1) : (x += 1) {
                             const p = cg.pixels[(@as(usize, y) * sw + x) * 4 ..][0..4];
                             const a: u32 = p[3];
-                            // Premultiply straight RGBA from PNG
                             sum[0] += (p[0] * a + 127) / 255;
                             sum[1] += (p[1] * a + 127) / 255;
                             sum[2] += (p[2] * a + 127) / 255;
@@ -538,8 +505,6 @@ pub const FontAtlas = struct {
         self.rgba.uv(at.x, at.y, dw, dh, &info);
         return info;
     }
-
-    // -------------------------------------------------------------- layout
 
     pub fn layout(self: *FontAtlas, text: []const u8, px_size: u16, bold: bool) RunIter {
         return self.layoutStyled(text, px_size, if (bold) face_bold else face_regular);
@@ -618,7 +583,6 @@ pub const FontAtlas = struct {
         }
     };
 
-    /// Upload dirty atlas rows through `gl` (see Shelf.sync).
     pub fn syncGpu(self: *FontAtlas, comptime gl: type) void {
         self.alpha.sync(gl, gl.GL_ALPHA);
         self.rgba.sync(gl, gl.GL_RGBA);

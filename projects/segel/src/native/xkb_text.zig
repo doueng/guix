@@ -1,16 +1,7 @@
-//! The keysyms of an XKB keymap a client uploads as text (wtype and other
-//! zwp_virtual_keyboard_v1 clients), read without libxkbcommon: each key's
-//! first-level keysym, by keycode. A virtual keyboard's keycodes mean only
-//! what its own keymap says (wtype numbers the characters it types from 1),
-//! so segel's router and overlays, which read keysyms and text, need this to
-//! see what was typed. Levels, types and includes are not interpreted.
-
 const std = @import("std");
 
-/// XKB keycodes 0-255 (evdev code + 8).
 pub const Keysyms = [256]u32;
 
-/// Named keysyms a typing client uses, as xkb_keysym_get_name spells them.
 pub const named = [_]struct { []const u8, u32 }{
     .{ "space", 0x20 },         .{ "exclam", 0x21 },       .{ "quotedbl", 0x22 },    .{ "numbersign", 0x23 },
     .{ "dollar", 0x24 },        .{ "percent", 0x25 },      .{ "ampersand", 0x26 },   .{ "apostrophe", 0x27 },
@@ -30,33 +21,26 @@ pub const named = [_]struct { []const u8, u32 }{
     .{ "Adiaeresis", 0xc4 },    .{ "Odiaeresis", 0xd6 },   .{ "Aring", 0xc5 },       .{ "eacute", 0xe9 },
 };
 
-/// The keysym NAME spells: a named one, a single printable ASCII character,
-/// U<hex> for a Unicode one, 0x<hex> for a raw one; null for any other.
 pub fn keysymOf(name: []const u8) ?u32 {
     for (named) |n| if (std.mem.eql(u8, n[0], name)) return n[1];
     if (name.len == 1 and name[0] > 0x20 and name[0] < 0x7f) return name[0];
     if (name.len > 1 and name[0] == 'U') {
         const cp = std.fmt.parseInt(u32, name[1..], 16) catch return null;
         if (cp > 0x10ffff) return null;
-        // Latin-1 has its own keysyms; xkb names them U00xx only for clarity.
         return if ((cp >= 0x20 and cp < 0x7f) or (cp >= 0xa0 and cp <= 0xff)) cp else 0x1000000 + cp;
     }
     if (name.len > 2 and name[0] == '0' and name[1] == 'x') return std.fmt.parseInt(u32, name[2..], 16) catch null;
     return null;
 }
 
-/// The character KEYSYM types, 0 for none (an editing or modifier key).
 pub fn codepointOf(keysym: u32) u32 {
     if ((keysym >= 0x20 and keysym < 0x7f) or (keysym >= 0xa0 and keysym <= 0xff)) return keysym;
     if (keysym >= 0x1000100 and keysym <= 0x110ffff) return keysym - 0x1000000;
     return 0;
 }
 
-/// The first-level keysym of each keycode TEXT's xkb_keycodes and
-/// xkb_symbols sections give one (0 elsewhere).
 pub fn parse(text: []const u8) Keysyms {
     var out: Keysyms = @splat(0);
-    // <NAME> = code; in xkb_keycodes, then key <NAME> { [ sym, ... ] }; in xkb_symbols.
     var names: [256][8]u8 = undefined;
     var name_len: [256]u8 = @splat(0);
     const kc = section(text, "xkb_keycodes") orelse return out;
@@ -94,8 +78,6 @@ pub fn parse(text: []const u8) Keysyms {
     return out;
 }
 
-/// The body of the section TEXT opens with KEYWORD: from its { to the
-/// matching }.
 fn section(text: []const u8, keyword: []const u8) ?[]const u8 {
     const at = std.mem.indexOf(u8, text, keyword) orelse return null;
     const open = std.mem.indexOfScalarPos(u8, text, at, '{') orelse return null;

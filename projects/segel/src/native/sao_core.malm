@@ -1,9 +1,3 @@
-;; Verified Secure Attention Overlay (SAO) & Touch ID lockscreen state machine.
-;; Migrated from src/native/sao.zig into pure total Malm with Z3-proved security
-;; invariants (non-idle blocks untrusted IO & DCP overlay, physical keys never
-;; approve, lock_requested always preempts, cold-boot lockscreen requires PAM
-;; password once before Touch ID unlocks).
-
 (defconst ^usize action-buf-max 48usize)
 (defconst ^usize hash8-buf-max 8usize)
 (defconst ^usize summary-buf-max 160usize)
@@ -43,7 +37,6 @@
   [:lock-requested]
   [:settle-timer-done])
 
-;; Single-use linear authorization grant token (E236 enforces consume-once).
 (defstruct ApprovalGrant
   [^u64 req-id
    ^AuthMethod method]
@@ -53,38 +46,25 @@
   (consume! grant)
   true)
 
-;; True whenever SAO or native lockscreen is active:
-;; forces Apple DCP overlay plane & direct scanout OFF, blocks screencopy,
-;; drops BUS_VIRTUAL evdev devices, and drops Wayland virtual input.
 (defn ^:total ^bool blocks-untrusted-io [^SaoState st]
   {:ensures {:non-idle (= % (not= st :idle))}}
   (not= st :idle))
 
-;; Screencopy is permitted strictly in :idle and blocked in every active state.
 (defn ^:total ^bool allows-screencopy [^SaoState st]
   {:ensures {:only-idle (= % (= st :idle))
              :disjoint-from-blocked (= % (not (blocks-untrusted-io st)))}}
   (= st :idle))
 
-;; Apple DCP hardware overlay plane & direct scanout must be dropped whenever
-;; SAO or lockscreen is active so no hardware plane can occlude the overlay.
 (defn ^:total ^bool blocks-dcp-overlay [^SaoState st]
   {:ensures {:matches-untrusted-io (= % (blocks-untrusted-io st))}}
   (not= st :idle))
 
-;; Catppuccin / design-token ARGB border color per risk level.
 (defn ^:total ^u32 risk-border-argb [^SaoRisk risk]
   (match risk
     :normal 0xFF89B4FAu32
     :warn 0xFFF9E2AFu32
     :danger 0xFFF38BA8u32))
 
-;; Pure SAO state transition function with Z3-verified security guarantees:
-;; - Physical keyboard NEVER approves a biometric prompt (only Esc cancels, Tab -> pw).
-;; - lock_requested ALWAYS preempts any active state.
-;; - Cold-boot lockscreen requires PAM password once (boot-pw-cleared) before Touch ID unlocks.
-;; - SEP lockout (remaining == 0) forces password fallback.
-;; - Locked state can only exit via :biogate-match-ok.
 (defn ^:total ^SaoState step-sao [^SaoState state ^SaoEvent ev ^bool boot-pw-cleared]
   {:ensures {:lock-always-preempts
              (match ev
@@ -225,7 +205,6 @@
       :biogate-cancel :settling
       :physical-key :settling)))
 
-;; Stateful core of SaoController: tracks state, cold-boot password latch, and last_ok.
 (defstruct SaoMachine
   [^SaoState state
    ^bool boot-pw-cleared
@@ -284,7 +263,6 @@
   (set! (. m :state) (step-sao (. m :state) ev (. m :boot-pw-cleared)))
   false)
 
-;; Opaque payload-length clamping helper for fixed-capacity SAO buffers.
 (defn ^:total ^:opaque ^usize clamp-len [^usize raw-len ^usize cap]
   {:ensures {:le-raw (<= % raw-len)
              :le-cap (<= % cap)}}
@@ -306,12 +284,10 @@
   {:ensures {:bounded (<= % trust-phrase-max)}}
   (clamp-len raw-len trust-phrase-max))
 
-;; True when the settling visual confirmation timer has elapsed (or has no valid deadline).
 (defn ^:total ^bool settle-expired [^SaoState state ^i64 settle-until-ms ^i64 now-ms]
   {:ensures {:only-settling (if (not= state :settling) (not %) true)}}
   (and (= state :settling) (or (<= settle-until-ms 0i64) (>= now-ms settle-until-ms))))
 
-;; Overflow-safe check for whether reconnect_backoff_ms has elapsed since last_attempt_ms.
 (defn ^:total ^bool reconnect-allowed [^i64 last-attempt-ms ^i64 now-ms]
   (if (< now-ms last-attempt-ms)
     false

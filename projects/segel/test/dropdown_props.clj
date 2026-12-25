@@ -1,22 +1,3 @@
-;; Generative properties of the drop-down terminal in segel's pure window model:
-;; random command sequences (map and unmap of ordinary and drop-down
-;; windows, focus, workspace switches, fullscreen, Cmd+P toggles, hides,
-;; the end of the slide up) on random outputs and gaps, each followed by
-;; settle-dropdown as segel.main/sync-scene! does, checked after every step:
-;;   - down means focused: the drop-down shows only while it has the focus,
-;;     and a drop-down window never has it otherwise;
-;;   - geometry: top-aligned (y 0), :drop-height of the output's height, the
-;;     tiled area's width, drawn last (over a fullscreen window too), :drop 1
-;;     coming down and 2 going up, and in no layout once it is up;
-;;   - focus restore: sent up (Cmd+P, hide-dropdown), the focus goes back to the
-;;     window it came down over when that still shows, else to a window;
-;;   - a drop-down window is on no workspace, and out of sight it is sized
-;;     ahead at its drop-down size (hidden-placements);
-;; plus the law that two toggles with nothing between leave focus as it was.
-;;
-;;   segel --eval '(load-file "test/dropdown_props.clj")'
-;;
-;; PROPS_N (default 300) cases per property, PROPS_SEED (default 641) the seed.
 (ns dropdown-props
   (:require [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
@@ -67,8 +48,6 @@
      :hide (state/hide-dropdown st)
      :release (state/release-dropdown st))))
 
-;; ------------------------------------------------------------------ reach
-
 (def reach (atom {:down 0 :over-fullscreen 0 :restored 0 :return-gone 0 :stolen 0
                   :map-while-wanted 0 :next-comes-down 0 :released 0 :portrait 0}))
 
@@ -86,8 +65,6 @@
     (when (and (:shown p) (= op :unmap) shown) (note! :next-comes-down))
     (when (and (:leaving p) (= op :release) (not leaving)) (note! :released))
     (when (and shown (let [[w h] (:output st)] (> h w))) (note! :portrait))))
-
-;; ------------------------------------------------------------------ checks
 
 (defn problems
   "What is wrong with ST after CMD from PREV (both settled)."
@@ -128,8 +105,6 @@
       (and (not shown) (not leaving) (seq drops))
       (conj :in-the-layout-while-up)
 
-      ;; Sent up (Cmd+P, hide-dropdown): the focus goes back to the window it came
-      ;; down over when that still shows.
       (and p-shown (#{:toggle :hide} op) p-ret
            (contains? (:windows st) p-ret)
            (= (:active-ws st) (get-in st [:windows p-ret :ws]))
@@ -140,7 +115,6 @@
       (and p-shown (#{:toggle :hide} op) (not shown) f (not (contains? (:windows st) f)))
       (conj [:focus-on-nothing f])
 
-      ;; Out of sight, a drop-down window is sized ahead at its drop-down size.
       (not-every? (fn [id]
                     (or (and (or shown leaving) (= id cur))
                         (let [a (ahead id)] (and a (= want-w (:w a)) (= want-h (long (:h a)))))))
@@ -160,8 +134,6 @@
             (do (println "   " (pr-str c) bad) false)
             (recur st' more)))))))
 
-;; Cmd+P twice with nothing between: the focus is where it was, and the
-;; drop-down is up again (or down again) as before.
 (def round-trip
   (prop/for-all [setup gen-setup
                  cmds (gen/vector gen-cmd 0 30)]

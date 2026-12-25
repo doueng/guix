@@ -1,18 +1,3 @@
-/* A Wayland client that logs the touchpad gestures and buttons it is sent, the
- * way Chrome and image viewers take pinch to zoom: zwp_pointer_gestures_v1
- * swipe, pinch and hold objects on its wl_pointer, over one grey xdg_toplevel.
- *
- * Usage: gesture_client <log_path>
- *
- * Appends one line per event to log_path:
- *   globals gestures VERSION      (0 when the compositor has no such global)
- *   commit W H                    a buffer went up
- *   enter                         the pointer entered the window
- *   button CODE STATE             a button (272 left, 273 right, 274 middle; 1 down, 0 up)
- *   swipe_begin FINGERS | swipe_update DX DY | swipe_end CANCELLED
- *   pinch_begin FINGERS | pinch_update DX DY SCALE ROTATION | pinch_end CANCELLED
- *   hold_begin FINGERS | hold_end CANCELLED
- */
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <stdarg.h>
@@ -81,7 +66,6 @@ static void draw(struct app *a) {
     logf_(a, "commit %d %d", w, h);
 }
 
-/* wl_pointer: enter and buttons matter here. */
 static void p_enter(void *data, struct wl_pointer *p, uint32_t serial, struct wl_surface *s, wl_fixed_t x, wl_fixed_t y) {
     (void)p; (void)serial; (void)x; (void)y;
     struct app *a = data;

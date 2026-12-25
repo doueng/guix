@@ -1,6 +1,3 @@
-//! The hand-written geometry of render/scene.zig that render/scene.malm
-//! replaced (T503), kept as the oracle of tests.zig's differential test.
-//! Not imported by segel.
 const std = @import("std");
 
 pub const Rect = struct {
@@ -29,20 +26,12 @@ pub const Rect = struct {
     }
 };
 
-/// Snap a logical coordinate to exact physical pixels for M1's 1.6x (8/5) scale.
 pub fn toPhysical(logical: f32, scale: f32) i32 {
     return @intFromFloat(@round(logical * scale));
 }
 
 pub const FRect = struct { x: f32, y: f32, w: f32, h: f32 };
 
-/// Where a window's buffer goes for its slot PX,PY,PW,PH (physical px).
-/// The slot is the window's xdg geometry: a client that draws a shadow or
-/// other margin around it (GTK and Chrome with client-side decorations) has a
-/// buffer larger than its geometry, offset by geometry.x/y. Pointer input
-/// already maps the slot to the geometry (updatePointerFocus), so the picture must
-/// too. CLIP when the buffer is not exactly the slot; BACKDROP when the
-/// geometry is smaller than the slot (the client has not drawn its new size).
 pub const Placement = struct { x: f32, y: f32, w: f32, h: f32, clip: bool, backdrop: bool };
 
 pub fn placeBuffer(sw: i32, sh: i32, gx: i32, gy: i32, gw: i32, gh: i32, slot_w: i32, slot_h: i32, px: f32, py: f32, pw: f32, ph: f32, scale: f32) Placement {
@@ -64,11 +53,6 @@ pub fn placeBuffer(sw: i32, sh: i32, gx: i32, gy: i32, gw: i32, gh: i32, slot_w:
     };
 }
 
-/// Where a popup surface (a right-click menu, a dropdown) goes, in physical
-/// px: SX,SY is its offset from its window's buffer origin and SW x SH its
-/// size, both logical, as wlr_xdg_surface_for_each_popup_surface gives them;
-/// OX,OY is the buffer origin placeBuffer chose. Popups are never clipped to
-/// the window's slot: a menu may hang over its edge, as on Hyprland and sway.
 pub fn popupRect(ox: f32, oy: f32, sx: i32, sy: i32, sw: i32, sh: i32, scale: f32) FRect {
     return .{
         .x = ox + @as(f32, @floatFromInt(toPhysical(@floatFromInt(sx), scale))),
@@ -78,11 +62,6 @@ pub fn popupRect(ox: f32, oy: f32, sx: i32, sy: i32, sw: i32, sh: i32, scale: f3
     };
 }
 
-/// The texture coordinates (u0, v0, du, dv) that sample a client's
-/// wp_viewport source box SX,SY,SW,SH out of its BW x BH buffer. A client
-/// such as Chrome rounds its buffer up (2532 px for a 2531 px window) and
-/// names the part to show with set_source; drawing the whole buffer into the
-/// window would squeeze it by a pixel and blur it most at the middle.
 pub fn sourceUv(sx: f64, sy: f64, sw: f64, sh: f64, bw: i32, bh: i32) [4]f32 {
     if (bw <= 0 or bh <= 0 or sw <= 0 or sh <= 0) return .{ 0, 0, 1, 1 };
     const fw: f64 = @floatFromInt(bw);
@@ -90,10 +69,6 @@ pub fn sourceUv(sx: f64, sy: f64, sw: f64, sh: f64, bw: i32, bh: i32) [4]f32 {
     return .{ @floatCast(sx / fw), @floatCast(sy / fh), @floatCast(sw / fw), @floatCast(sh / fh) };
 }
 
-/// Where an IW x IH image goes to cover an OW x OH output without changing its
-/// shape, as Dusk's `:fit :cover` draws the wallpaper under Hyprland: one
-/// scale factor, the larger of the two that fill each side, centred, with the
-/// overflow off-screen.
 pub fn coverRect(iw: i32, ih: i32, ow: f32, oh: f32) FRect {
     if (iw <= 0 or ih <= 0) return .{ .x = 0, .y = 0, .w = ow, .h = oh };
     const fw: f32 = @floatFromInt(iw);
@@ -104,7 +79,6 @@ pub fn coverRect(iw: i32, ih: i32, ow: f32, oh: f32) FRect {
     return .{ .x = (ow - w) / 2.0, .y = (oh - h) / 2.0, .w = w, .h = h };
 }
 
-/// Cubic ease-out: fast at first, settling gently.
 pub fn easeOut(t: f32) f32 {
     const u = 1.0 - std.math.clamp(t, 0.0, 1.0);
     return 1.0 - u * u * u;

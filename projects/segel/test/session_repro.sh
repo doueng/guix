@@ -1,17 +1,4 @@
 #!/usr/bin/env bash
-# Session-level regressions that the headless E2E cannot see on its own.
-#   early    A client creating an xdg-decoration or asking for maximize before its
-#            first commit (Chrome does the first) must not abort segel
-#            (wlr_xdg_surface_schedule_configure on an uninitialized surface).
-#   pointer  A pointer added after start (a virtual pointer) must give the seat
-#            the pointer capability, so motion and clicks reach the client.
-#   spawn    spawn-detached! must not run the compositor's atexit handlers in the
-#            forked child (Mesa teardown segfaulted there).
-#   notify   Notifications work when the session bus appears after segel starts.
-#   bus      segel survives its session bus going away.
-#   log      SEGEL_LOG=1 (and a login session) writes stderr to $XDG_STATE_HOME/segel/segel.log.
-# usage: test/session_repro.sh [--only early|pointer|spawn|notify|bus|log]...
-# Runs on a private D-Bus and a headless segel; never touches the user's session.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 SEGEL=${SEGEL_BIN:-build/segel}
@@ -61,7 +48,6 @@ client() { # client OUT ENV... -- ARGS: start a test client, remember it
   pids+=($!)
 }
 
-# segel starts before the session bus exists.
 start_segel
 start_bus
 
@@ -88,7 +74,6 @@ if want early; then
   else
     fail "early-decoration window still maps (windows: $(ctl '(mapv :class (segel.main/windows))'))"
   fi
-  # zxdg_toplevel_decoration_v1 mode 2 is server_side.
   if grep -q '^decoration mode 2' "$T/deco.out"; then pass "early decoration gets server-side mode"; else fail "early decoration gets server-side mode (client saw: $(tr '\n' ';' < "$T/deco.out"))"; fi
 fi
 
@@ -113,7 +98,6 @@ if want spawn; then
   sleep 0.5
   after=$(grep -c 'Segmentation fault' "$T/segel.log")
   if [ "$r" = "true" ] && [ "$before" = "$after" ]; then pass "spawn child exits cleanly"; else fail "spawn child exits cleanly (returned $r, segfaults $before -> $after)"; fi
-  # A missing command is reported, not swallowed.
   r=$(ctl '(segel.core/spawn-detached! ["segel-no-such-command"])')
   if [ "$r" = '"command not found"' ]; then pass "spawn reports a missing command"; else fail "spawn reports a missing command (returned $r)"; fi
   r=$(ctl '(segel.default/spawn! "segel-no-such-command")')

@@ -19,12 +19,8 @@
    :radius 11
    :smart-gaps false
    :tab-bar-height 18
-   ;; As far from its windows as its pills are apart (segel.ui/tab-gap).
    :tab-bar-gap 6
    :scale 1.6
-   ;; The drop-down terminal: the share of the output's height it
-   ;; covers from the top edge, and how long its spring slide takes (0: at
-   ;; once).
    :drop-height 0.5
    :drop-ms 360})
 
@@ -62,7 +58,6 @@
        :else
        (let [depth (quot (dec n) 2)
              g (max 0 gap)
-             ;; Each halving on an axis consumes g plus half the remainder.
              spiral-ok? (and (>= w 4) (>= h 4)
                              (< depth 20)
                              (>= (min w h) (* (+ 2 g) (bit-shift-left 1 depth))))
@@ -146,8 +141,6 @@
                :tab-bars (into (:tab-bars tres) (:tab-bars bres))})
             (let [eff-gap (min (max 0 gap) (- h 2))
                   avail (- h eff-gap)
-                  ;; A fixed bottom (a terminal pane sized in rows, T415) keeps
-                  ;; its height while the top takes the rest, at least a third.
                   bottom-px (when has-meta? (:bottom-px meta-or-a))
                   th (max 1 (min (dec avail)
                                  (if bottom-px

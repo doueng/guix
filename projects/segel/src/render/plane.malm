@@ -1,9 +1,3 @@
-;; Video on the display's overlay plane (T477), migrated to Malm (Wave 2a).
-;; Uses cross-module (use "clip.malm" :as clip) for Box, &T const borrows
-;; for Above.meets, and zig-expr for std.hash.Wyhash in configKey.
-;; build.zig compiles this with malm emit-module into plane_malm.zig;
-;; plane.zig re-exports it and keeps PerOutput(T, n) (which returns a slice
-;; into its own fixed array, outside Malm's no-escaping-slice rule).
 (use "clip.malm" :as clip)
 
 (defconst ^u32 fourcc_nv12 0x3231564eu32)
@@ -30,8 +24,6 @@
 
 (defstruct Cropped [^clip/Box dst ^FBox src])
 
-;; DST (physical px) with its buffer source SRC cut to the output OUT:
-;; the plane cannot start off-screen. Nil when nothing is left on screen.
 (defn ^:total ^(? Cropped) cropToOutput [^clip/Box dst ^FBox src ^clip/Box out]
   (let [vis (clip/box-intersect dst out)]
     (if (or (clip/box-empty vis) (or (<= (. dst :w) 0i32) (<= (. dst :h) 0i32)))
@@ -46,8 +38,6 @@
                              (* (as f64 (. vis :w)) kx)
                              (* (as f64 (. vis :h)) ky))))))))
 
-;; What the frame draws above a video candidate. Past its capacity (64)
-;; it answers that everything is covered: composing is always correct.
 (defconst ^usize ABOVE_MAX 64usize)
 (defarray AboveBoxes ABOVE_MAX clip/Box)
 
@@ -67,8 +57,6 @@
           (set! (. self :len) (+ (. self :len) 1usize))
           false))))
 
-;; R's four rounded corners of RADIUS physical px: the window's corner
-;; mask cuts them, which the plane cannot.
 (defn- ^:total ^void above-add-corners [^(&mut Above) self ^clip/Box r ^f32 radius]
   (if (or (not (> radius 0.0f32)) (clip/box-empty r))
     false
@@ -96,7 +84,6 @@
           (recur (+ i 1usize)))
         false))))
 
-;; Pure integer inset helper (Z3-verified: never negative dimensions, always inside r).
 (defn ^:total ^clip/Box insetBox [^clip/Box r ^i32 px]
   {:requires [(>= (. r :w) 0i32) (>= (. r :h) 0i32) (>= px 0i32)
               (<= (. r :x) 1000000i32) (>= (. r :x) -1000000i32)
@@ -109,7 +96,6 @@
   (let [b (min px (quot (min (. r :w) (. r :h)) 2i32))]
     (clip/Box (+ (. r :x) b) (+ (. r :y) b) (- (. r :w) (* 2i32 b)) (- (. r :h) (* 2i32 b)))))
 
-;; R inside its glass rim: 4 logical px inward feather.
 (defn ^:total ^clip/Box insideRim [^clip/Box r ^f32 scale]
   (if (or (clip/box-empty r) (not (> scale 0.0f32)))
     r
@@ -122,20 +108,14 @@
         (clip/Box (as i32 nx) (as i32 ny) (- (. r :w) (* 2i32 b)) (- (. r :h) (* 2i32 b)))
         r))))
 
-;; Config cache key for atomic test-only commits (Wyhash over buffer geometry + fourcc + modifier).
 (defn ^u64 configKey [^i32 buf_w ^i32 buf_h ^u32 fourcc ^u64 modifier ^clip/Box dst]
   (zig-expr u64 "blk_h: { var h = std.hash.Wyhash.init(0x7477); h.update(std.mem.asBytes(&[_]i64{ $0, $1, $2, @bitCast($3), $4, $5 })); break :blk_h h.final(); }"
             buf_w buf_h fourcc modifier (. dst :w) (. dst :h)))
 
-;; The client buffers one output's planes read, by their serials (0: none).
-;; A flip can be queued but not shown yet, so the buffers of both the shown
-;; and the queued frame are held: releasing either to its client, or removing
-;; its framebuffer, would change what is on screen.
 (defstruct Holds [^u64 front-primary ^u64 front-overlay ^u64 next-primary ^u64 next-overlay ^bool queued]
   {:defaults {:front-primary 0u64 :front-overlay 0u64 :next-primary 0u64 :next-overlay 0u64 :queued false}
    :methods {:queue holds-queue :flipped holds-flipped :held holds-held}})
 
-;; A commit with these client buffers was accepted (0: a buffer of segel's own).
 (defn- ^:total ^void holds-queue [^(&mut Holds) self ^u64 primary ^u64 overlay]
   {:ensures {:queued (. self :queued)
              :next (and (= (. self :next-primary) primary) (= (. self :next-overlay) overlay))
@@ -145,7 +125,6 @@
   (set! (. self :next-overlay) overlay)
   (set! (. self :queued) true))
 
-;; The queued frame is on screen: what it replaced is free.
 (defn- ^:total ^void holds-flipped [^(&mut Holds) self]
   {:ensures {:idle (not (. self :queued))
              :shown (or (not (. (old self) :queued))

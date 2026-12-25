@@ -1,4 +1,3 @@
-//! The planes' framebuffers and refusals against a stand-in kernel.
 const std = @import("std");
 const sys = @import("sys");
 const dl = @import("../native/draw_list.zig");
@@ -13,7 +12,6 @@ const TILED = 7;
 const UNSUPPORTED = 9;
 const PRIMARY = 31;
 const OVERLAY = 41;
-/// The property ids of plane `id` are `id * 100` and up, FB_ID first.
 const N_PROPS = 10;
 
 fn planeInfo(id: u32) drm.DrmPlaneInfo {
@@ -25,12 +23,10 @@ fn planeInfo(id: u32) drm.DrmPlaneInfo {
     return .{ .plane_id = id, .formats = f, .prop_fb_id = p, .prop_crtc_id = p + 1, .prop_src_x = p + 2, .prop_src_y = p + 3, .prop_src_w = p + 4, .prop_src_h = p + 5, .prop_crtc_x = p + 6, .prop_crtc_y = p + 7, .prop_crtc_w = p + 8, .prop_crtc_h = p + 9 };
 }
 
-/// KMS as segel sees it: framebuffers, GEM handles, and what the planes read.
 const Kernel = struct {
     const Fb = struct { id: u32 = 0, token: u32 = 0, w: u32 = 0, h: u32 = 0, format: u32 = 0, modifier: u64 = 0 };
     const Planes = struct { primary: u32 = 0, overlay: u32 = 0 };
     const Refusal = struct { key: u64, frame: u64, nth: usize };
-    /// How many refusals segel remembers (ClientPlanes.rejects).
     const REMEMBERED = 8;
 
     rnd: std.Random,
@@ -43,7 +39,6 @@ const Kernel = struct {
     queued: ?Planes = null,
     refusals: [32]Refusal = undefined,
     n_refusals: usize = 0,
-    /// The renderer's frame count, by which refusals age.
     frame: u64 = 0,
     wrong: ?[]const u8 = null,
     refused_tests: usize = 0,
@@ -160,7 +155,6 @@ const Kernel = struct {
     }
 };
 
-/// What the client side wants on screen: the window's and the video's buffer.
 const Scene = struct {
     win: u32 = 0,
     video: u32 = 0,
@@ -175,7 +169,6 @@ const Rig = struct {
     k: *Kernel,
     cmds: [8]dl.Cmd,
     scene: Scene = .{},
-    /// The scene drawn into each of segel's own buffers.
     drawn: [drm.ScanoutState.SLOTS]Scene = @splat(.{}),
     next: u32 = 1000,
 
@@ -238,7 +231,6 @@ const Rig = struct {
         return rep;
     }
 
-    /// The frame just queued shows the scene as it is now.
     fn fresh(r: *Rig) !void {
         const q = r.k.queued.?;
         const s = r.scene;
@@ -249,7 +241,6 @@ const Rig = struct {
             return std.testing.expectEqual(.none, s.cover);
         }
         var d = r.drawn[q.primary - 1];
-        // The plane hides whatever picture was drawn under it.
         if (over != 0) d.video = over;
         try std.testing.expectEqual(s, d);
     }
@@ -305,7 +296,6 @@ test "pbt: whatever the kernel refuses, the next frame shows the scene and no pl
         const slots = ([_]usize{ 3, n_slots, n_slots })[rnd.uintLessThan(usize, 3)];
         for (0..([_]usize{ 10, 60, 300, 300 })[rnd.uintLessThan(usize, 4)]) |_| {
             const si = rnd.uintLessThan(usize, 2);
-            // The window's buffers are the even slots, the video's the odd ones.
             const slot = rnd.uintLessThan(usize, slots) * 2 + si;
             const b = &wl.buffers[slot];
             switch (rnd.weightedIndex(u32, &weight)) {
@@ -318,7 +308,7 @@ test "pbt: whatever the kernel refuses, the next frame shows the scene and no pl
                     r.scene.shade = if (r.scene.cover == .none) 0 else rnd.int(u8);
                 },
                 3 => r.scene.x = rnd.uintLessThan(u8, W - 16),
-                4 => { // the video goes
+                4 => {
                     wl.surfaces[1] = .{ .commit_count = wl.surfaces[1].commit_count };
                     r.scene.video = 0;
                 },
@@ -332,7 +322,6 @@ test "pbt: whatever the kernel refuses, the next frame shows the scene and no pl
             if (rnd.uintLessThan(u8, 4) != 0) r.flip();
             const idle = r.out.state.pending == null;
             var rep = try r.render();
-            // A refusal may cost one frame, never more.
             if (idle and !rep.committed) rep = try r.render();
             try std.testing.expectEqual(idle, rep.committed);
             if (!rep.committed) continue;
@@ -344,7 +333,6 @@ test "pbt: whatever the kernel refuses, the next frame shows the scene and no pl
             if (live == r.out.planes.fbs.len) reach.getPtr(.full_table).* += 1;
         }
 
-        // Clients gone and segel's own frames on screen: nothing is left behind.
         r.scene = .{};
         for (&wl.buffers) |*b| b.* = .{};
         for (wl.surfaces[0..2]) |*s| s.* = .{};

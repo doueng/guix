@@ -1,15 +1,3 @@
-//! Stage 0 Standalone SGTG v2 Mock *varv inbox* Client.
-//!
-//! Connects to `$SGTG2_SOCKET`, allocates a sealed memfd slab + wake eventfd +
-//! 2 sealed RGBA8888 image memfds, attaches them via SCM_RIGHTS, and animates
-//! 60 Hz fractional smooth scroll across proportional headings, monospace code,
-//! a structured TableDesc, and 2 GPU-composited images.
-//!
-//! SGTG2_FRAMES (60) frames, SGTG2_INTERVAL_MS (0) apart, tagged SGTG2_TAG
-//! (sgtg2-mock-inbox). With SGTG2_HOLD=1 it waits for a line on stdin after
-//! the first frame, so a test starts the burst when it is ready to count it,
-//! and stays attached after the last until stdin closes, so the test can watch
-//! an idle attached surface and then a detach.
 const std = @import("std");
 const linux = std.os.linux;
 const sgtg2 = @import("sgtg2");
@@ -65,7 +53,6 @@ pub fn main() !void {
     @memcpy(attach.tag[0..tag.len], tag);
     try sgtg2.sendMsgWithFds(sfd, .{ .opcode = @intFromEnum(sgtg2.KajOp.attach_surface), .req_id = 1 }, std.mem.asBytes(&attach), &.{ slab_fd, wake_fd });
 
-    // Attach 2 inline 256x256 RGBA images (simulating varv-images PNG decode)
     const img1 = try createGradientImage(256, 256, 40, 80, 180);
     defer _ = linux.close(img1);
     const img2 = try createGradientImage(256, 256, 180, 90, 60);
@@ -100,7 +87,6 @@ pub fn main() !void {
     const interval_ms = envInt("SGTG2_INTERVAL_MS", 0);
     const hold = sys.getenv("SGTG2_HOLD") != null;
     var stdin_buf: [64]u8 = undefined;
-    // Smooth fractional scroll, 0.5 px per frame.
     for (0..frames) |f| {
         if (f == 1 and hold and @as(isize, @bitCast(linux.read(0, &stdin_buf, stdin_buf.len))) <= 0) return;
         if (f > 0 and interval_ms > 0) sleepMs(interval_ms);

@@ -1,12 +1,3 @@
-// Drives segel's real pointer path through zwlr_virtual_pointer_v1, the same
-// wlr_cursor motion/button/axis handlers a trackpad reaches.
-//
-// usage: vptr_client CMD...   where CMD is one of
-//   move DX DY          relative motion
-//   abs X Y W H         absolute motion to (X, Y) in a W x H extent
-//   button CODE 1|0     press (1) or release (0) a linux BTN_* code
-//   click CODE          press then release
-//   sleep MS
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

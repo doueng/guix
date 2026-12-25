@@ -1,11 +1,3 @@
-//! Direct Linux `evdev` input reader & Apple M1 SPI Force Touch trackpad
-//! driver + minimal XKB keymap emitter for Wayland clients.
-//!
-//! Replaces `libinput` (+ `libevdev`, `libmtdev`, `libwacom`, `libgudev`,
-//! `libgobject`, `libglib`, 2nd `libpcre2`) and `xkbcommon` with zero C input
-//! libraries. Feeds raw `input_event` streams directly into Z3-verified
-//! `gesture_malm.zig` and `keymap_malm.zig`, with deterministic bit-exact
-//! replay support for tests.
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
@@ -13,7 +5,6 @@ const gesture = @import("gesture_malm");
 const keymap = @import("keymap_malm");
 const touchpad = @import("touchpad.zig");
 
-/// Linux `struct input_event` (64-bit kernel ABI: 24 bytes).
 pub const InputEvent = extern struct {
     tv_sec: i64 = 0,
     tv_usec: i64 = 0,
@@ -26,14 +17,13 @@ pub const InputEvent = extern struct {
     }
 };
 
-/// Linux `struct input_absinfo` (24 bytes, returned by EVIOCGABS(axis)).
 pub const InputAbsInfo = extern struct {
     value: i32 = 0,
     minimum: i32 = 0,
     maximum: i32 = 0,
     fuzz: i32 = 0,
     flat: i32 = 0,
-    resolution: i32 = 0, // units per mm for ABS_MT_POSITION_{X,Y}
+    resolution: i32 = 0,
 };
 
 pub const EV_SYN: u16 = 0x00;
@@ -80,8 +70,8 @@ pub const BTN_TOOL_QUADTAP: u16 = 0x14f;
 
 pub const SW_LID: u16 = 0x00;
 pub const BUS_VIRTUAL: u16 = 0x06;
-pub const EVIOCGID: u32 = 0x8008_4502; // _IOR('E', 0x02, struct input_id)
-pub const EVIOCSCLOCKID: u32 = 0x4004_45a0; // _IOW('E', 0xa0, int)
+pub const EVIOCGID: u32 = 0x8008_4502;
+pub const EVIOCSCLOCKID: u32 = 0x4004_45a0;
 pub const CLOCK_MONOTONIC_ID: i32 = 1;
 
 /// Request CLOCK_MONOTONIC timestamps from Linux evdev so input_event times
@@ -121,7 +111,7 @@ pub const DeviceKind = enum(u8) {
 pub const AxisCalibration = struct {
     min: i32 = 0,
     max: i32 = 10000,
-    res_per_mm: f32 = 90.0, // Apple M1 SPI trackpad default (~90 units/mm)
+    res_per_mm: f32 = 90.0,
 
     pub fn toMm(self: AxisCalibration, raw: i32) f32 {
         const res = if (self.res_per_mm > 1.0) self.res_per_mm else 90.0;
@@ -140,21 +130,16 @@ pub const EmittedEvent = union(enum) {
     pointer_motion: struct { dx: f32, dy: f32 },
     pointer_button: struct { button: u32, pressed: bool },
     scroll: struct { dx: f32, dy: f32, source: ScrollSource = .finger, natural: bool = true, v120_x: i32 = 0, v120_y: i32 = 0 },
-    /// Fingers lifted from a 2-finger scroll: emits wl_pointer.axis_stop so clients can trigger native fling/snap-back.
     scroll_stop: struct { vertical: bool = false, horizontal: bool = false, source: ScrollSource = .finger },
-    /// Two fingers landed on the touchpad before crossing scroll slop: lets clients cancel an in-flight fling immediately.
     hold_begin: struct { fingers: u8 },
     hold_end: struct { cancelled: bool = false },
-    /// One touchpad frame of a 2-finger pinch: the span ratio to the last frame, centroid move, and rotation (degrees).
     pinch: struct { scale_delta: f32, fingers: u8, dx_mm: f32 = 0, dy_mm: f32 = 0, rotation_deg: f32 = 0 },
     swipe: struct { dx_mm: f32, dy_mm: f32, fingers: u8 },
-    /// The pinch or swipe in progress ended: its fingers lifted or became a pointer or scroll.
     gesture_end: struct { cancelled: bool = false },
     force_click: struct { fingers: u8 },
     lid: struct { closed: bool },
 };
 
-/// Pinch and swipe: the touchpad gestures zwp_pointer_gestures_v1 carries.
 fn isMultiFinger(g: gesture.GestureKind) bool {
     return switch (g) {
         .pinch_2f, .swipe_3f, .swipe_4f => true,
@@ -162,7 +147,6 @@ fn isMultiFinger(g: gesture.GestureKind) bool {
     };
 }
 
-/// Ensure `fd` has `O_NONBLOCK` set so non-blocking evdev drains never stall.
 pub fn setNonBlock(fd: i32) void {
     if (fd < 0) return;
     const fl = linux.fcntl(fd, linux.F.GETFL, 0);
@@ -182,7 +166,6 @@ pub const EvdevDevice = struct {
     name_buf: [128]u8 = @splat(0),
     name_len: usize = 0,
 
-    // Touchpad multitouch state
     cal_x: AxisCalibration = .{},
     cal_y: AxisCalibration = .{},
     cal_major_res: f32 = 90.0,
@@ -200,7 +183,6 @@ pub const EvdevDevice = struct {
     has_hi_res_wheel: bool = false,
     last_mouse_ms: i64 = 0,
 
-    // Keyboard state
     km: keymap.ModState = .{},
 
     pub fn name(self: *const EvdevDevice) []const u8 {
@@ -214,7 +196,6 @@ pub const EvdevDevice = struct {
         }
     }
 
-    /// Classify a newly opened `/dev/input/eventN` fd via EVIOCGBIT/EVIOCGABS ioctls.
     pub fn initFromFd(fd: i32) EvdevDevice {
         setNonBlock(fd);
         setMonotonicClock(fd);
@@ -224,14 +205,12 @@ pub const EvdevDevice = struct {
             dev.bus_type = id.bustype;
             dev.is_virtual = (id.bustype == BUS_VIRTUAL);
         }
-        // EVIOCGNAME(128) = _IOC(_IOC_READ, 'E', 0x06, 128) = 0x80804506
         const EVIOCGNAME_128: u32 = 0x8080_4506;
         const nrc = linux.ioctl(fd, EVIOCGNAME_128, @intFromPtr(&dev.name_buf));
         if (@as(isize, @bitCast(nrc)) > 0) {
             dev.name_len = std.mem.indexOfScalar(u8, &dev.name_buf, 0) orelse @min(@as(usize, @intCast(nrc)), dev.name_buf.len);
         }
 
-        // EVIOCGBIT(0, 8) = _IOC(_IOC_READ, 'E', 0x20, 8) = 0x80084520
         var ev_bits: [8]u8 = @splat(0);
         const bit_rc = linux.ioctl(fd, 0x8008_4520, @intFromPtr(&ev_bits));
         if (@as(isize, @bitCast(bit_rc)) < 0) return dev;
@@ -242,7 +221,6 @@ pub const EvdevDevice = struct {
         const has_sw = (ev_bits[0] & (1 << EV_SW)) != 0;
 
         if (has_abs) {
-            // Query ABS_MT_POSITION_X (0x35) & Y (0x36): EVIOCGABS(n) = 0x80184540 + n
             var ax: InputAbsInfo = .{};
             var ay: InputAbsInfo = .{};
             const rx = linux.ioctl(fd, @as(u32, 0x8018_4540) + ABS_MT_POSITION_X, @intFromPtr(&ax));
@@ -280,8 +258,6 @@ pub const EvdevDevice = struct {
         return dev;
     }
 
-    /// Feed a single Linux `InputEvent` (live from kernel OR deterministic replay).
-    /// Writes zero or more high-level semantic events into `out` and returns count.
     pub fn processEvent(
         self: *EvdevDevice,
         ev: InputEvent,
@@ -295,14 +271,12 @@ pub const EvdevDevice = struct {
 
         switch (ev.type) {
             EV_KEY => {
-                // Mouse/touchpad buttons (0x110..0x11F) vs keyboard keys
                 if (ev.code >= 0x110 and ev.code <= 0x11F) {
                     if (n < out.len and (ev.value == 0 or ev.value == 1)) {
                         const pressed = (ev.value == 1);
                         var btn: u32 = ev.code;
                         if (self.kind == .touchpad and ev.code == gesture.btn_left) {
                             if (pressed) {
-                                // Cancel any active 3-finger drag clutch before handling a physical click.
                                 if (self.drag3_down) {
                                     self.drag3_down = false;
                                     self.drag3_clutch_deadline_ms = 0;
@@ -311,7 +285,6 @@ pub const EvdevDevice = struct {
                                         n += 1;
                                     }
                                 }
-                                // Physical click overrides DWT on non-ellipse contacts and cancels any pending tap.
                                 self.tp.tap_cancelled = true;
                                 self.tp.click_guard_until_ms = now_ms + gesture.click_guard_ms;
                                 self.tp.click_x_mm = self.tp.prev_cx_mm;
@@ -371,7 +344,6 @@ pub const EvdevDevice = struct {
                     if (user_speed > 0.0) {
                         const dt_ms = if (self.last_mouse_ms > 0 and now_ms > self.last_mouse_ms) @min(now_ms - self.last_mouse_ms, 50) else 8;
                         self.last_mouse_ms = now_ms;
-                        // Approximate 1000 CPI mouse: counts/ms -> smooth macOS S-curve gain
                         const v_cps = @abs(raw) / (@as(f32, @floatFromInt(@max(dt_ms, 1))) / 1000.0);
                         const vn = v_cps / 1400.0;
                         const v2 = vn * vn;
@@ -486,9 +458,6 @@ pub const EvdevDevice = struct {
                         tp_cfg.scroll_axis_lock,
                         tp_cfg.three_finger_drag,
                     );
-                    // 3-finger drag clutch management:
-                    // - Lifting all fingers from drag_3f arms a 300ms clutch so the user can reposition.
-                    // - Touching down with 1/2/4 fingers or switching gesture releases BTN_LEFT immediately.
                     if (self.drag3_down and delta.gesture != .drag_3f) {
                         if (was == .drag_3f and delta.fingers == 0 and self.drag3_clutch_deadline_ms == 0) {
                             self.drag3_clutch_deadline_ms = now_ms + gesture.drag_3f_clutch_ms;
@@ -613,7 +582,6 @@ pub const EvdevDevice = struct {
         return n;
     }
 
-    /// Expire any timed touchpad state (e.g. 3-finger drag 300ms clutch) at `now_ms`.
     pub fn tickDeadlines(self: *EvdevDevice, now_ms: i64, out: []EmittedEvent) usize {
         if (self.drag3_down and self.drag3_clutch_deadline_ms > 0 and now_ms >= self.drag3_clutch_deadline_ms) {
             self.drag3_down = false;
@@ -626,7 +594,6 @@ pub const EvdevDevice = struct {
         return 0;
     }
 
-    /// Milliseconds until this device's next active deadline, or null if none.
     pub fn nextDeadlineMs(self: *const EvdevDevice, now_ms: i64) ?i32 {
         if (self.drag3_down and self.drag3_clutch_deadline_ms > 0) {
             const rem = self.drag3_clutch_deadline_ms - now_ms;
@@ -636,7 +603,6 @@ pub const EvdevDevice = struct {
         return null;
     }
 
-    /// Non-blocking drain of pending `InputEvent`s from `self.fd`.
     pub fn readEvents(self: *EvdevDevice, buf: []InputEvent) usize {
         if (self.fd < 0) return 0;
         const raw = std.mem.sliceAsBytes(buf);
@@ -646,11 +612,6 @@ pub const EvdevDevice = struct {
     }
 };
 
-/// Privacy-safe evdev flight-recorder entry (32 bytes).
-/// Touchpad and mouse events preserve raw `InputEvent` values; keyboard events
-/// are anonymized to placeholder keycodes (`KEY_A`=30 non-mod, `KEY_LEFTSHIFT`=42 mod)
-/// so traces never store typed text/passwords while preserving exact DWT and
-/// hide-on-type timing.
 pub const TraceRecord = extern struct {
     tv_sec: i64 = 0,
     tv_usec: i64 = 0,
@@ -658,7 +619,7 @@ pub const TraceRecord = extern struct {
     code: u16 = 0,
     value: i32 = 0,
     dev_kind: u8 = 0,
-    flags: u8 = 0, // bit 0 = is_virtual
+    flags: u8 = 0,
     _pad: [6]u8 = @splat(0),
 
     pub fn toInputEvent(self: TraceRecord) InputEvent {
@@ -672,7 +633,6 @@ pub const TraceRecord = extern struct {
     }
 };
 
-/// Binary header for dumped `.evtrace` files (`dump-input-trace!` / `replay-input-trace!`).
 pub const TraceHeader = extern struct {
     pub const MAGIC: [8]u8 = "SGLEVTR1".*;
     magic: [8]u8 = MAGIC,
@@ -688,8 +648,6 @@ pub const TraceHeader = extern struct {
     cal_minor_res: f32 = 1600.0 / gesture.palm_major_mm,
 };
 
-/// Multi-device Linux `evdev` manager backed by a single `epoll` fd with
-/// hotplug add/remove hooks (zero libinput / libudev).
 pub const EvdevManager = struct {
     pub const MAX_DEVICES: usize = 32;
     pub const TRACE_CAP: usize = 8192;
@@ -711,20 +669,15 @@ pub const EvdevManager = struct {
     pub const HotplugHook = *const fn (ctx: ?*anyopaque, slot_idx: usize, kind: DeviceKind, path: []const u8) void;
 
     epoll_fd: i32 = -1,
-    /// When true (SAO or lockscreen active), drain and drop all BUS_VIRTUAL (uinput/roder) events.
     drop_virtual: bool = false,
-    /// Cross-device DWT timestamp (ms): last non-modifier key press across all keyboards (including roder uinput).
     last_typing_key_ms: i64 = 0,
     slots: [MAX_DEVICES]Slot = @splat(.{}),
     on_add_ctx: ?*anyopaque = null,
     on_add: ?HotplugHook = null,
     on_remove_ctx: ?*anyopaque = null,
     on_remove: ?HotplugHook = null,
-    /// Hears each raw key, relative or absolute event before it is decoded.
-    /// A finger that moves nothing emits no event but is still the person's.
     on_physical_ctx: ?*anyopaque = null,
     on_physical: ?*const fn (ctx: ?*anyopaque, ie: InputEvent) void = null,
-    /// Rolling flight-recorder ring buffer (page-allocated lazily; zero stack bloat).
     trace_ring: ?*[TRACE_CAP]TraceRecord = null,
     trace_head: usize = 0,
     trace_count: usize = 0,
@@ -787,7 +740,6 @@ pub const EvdevManager = struct {
         return null;
     }
 
-    /// Add an already-configured `EvdevDevice` (supports both live evdev fds and test pipes/socketpairs).
     pub fn addDevice(self: *EvdevManager, dev: EvdevDevice, dev_id: i32, path: []const u8) ?usize {
         if (dev.fd < 0) return null;
         setNonBlock(dev.fd);
@@ -814,14 +766,11 @@ pub const EvdevManager = struct {
         return null;
     }
 
-    /// Classify and attach a freshly opened `/dev/input/eventN` fd.
     pub fn addDeviceFd(self: *EvdevManager, fd: i32, dev_id: i32, path: []const u8) ?usize {
         const dev = EvdevDevice.initFromFd(fd);
         return self.addDevice(dev, dev_id, path);
     }
 
-    /// Attach an in-memory (fd = -1) device slot for deterministic headless injection
-    /// and `.evtrace` replay through the full `EvdevManager` pipeline.
     pub fn addVirtualDevice(self: *EvdevManager, dev: EvdevDevice, path: []const u8) ?usize {
         if (path.len > 0) {
             if (self.findByPath(path)) |existing| return existing;
@@ -840,7 +789,6 @@ pub const EvdevManager = struct {
         return null;
     }
 
-    /// Append one raw evdev event to the rolling privacy-safe flight recorder.
     pub fn recordTrace(self: *EvdevManager, kind: DeviceKind, is_virtual: bool, ie: InputEvent) void {
         if (kind == .unknown or kind == .lid_switch) return;
         const ring = self.trace_ring orelse blk: {
@@ -859,7 +807,6 @@ pub const EvdevManager = struct {
         };
         if (kind == .keyboard) {
             if (ie.type != EV_KEY or (ie.value != 0 and ie.value != 1)) return;
-            // Anonymize keycodes so traces never contain typed text or passwords.
             rec.code = if (isModifierKey(ie.code)) 42 else 30;
         }
         ring[self.trace_head] = rec;
@@ -867,7 +814,6 @@ pub const EvdevManager = struct {
         if (self.trace_count < TRACE_CAP) self.trace_count += 1;
     }
 
-    /// Snapshot touchpad calibration from the first active touchpad slot (or Apple SPI defaults).
     pub fn traceHeader(self: *const EvdevManager) TraceHeader {
         var hdr: TraceHeader = .{ .count = @intCast(self.trace_count) };
         for (self.slots) |s| {
@@ -896,8 +842,6 @@ pub const EvdevManager = struct {
         return true;
     }
 
-    /// Dump the rolling flight recorder (`TraceHeader` + oldest-to-newest `TraceRecord`s)
-    /// to `path` using pure Linux syscalls. Returns number of records written.
     pub fn dumpTrace(self: *const EvdevManager, path: []const u8) !usize {
         if (path.len == 0 or path.len >= 512) return error.InvalidPath;
         var zpath: [513]u8 = @splat(0);
@@ -923,7 +867,6 @@ pub const EvdevManager = struct {
         return self.trace_count;
     }
 
-    /// Load a `.evtrace` binary file written by `dumpTrace` into `hdr_out` and `recs_out`.
     pub fn loadTraceFile(path: []const u8, hdr_out: *TraceHeader, recs_out: []TraceRecord) !usize {
         if (path.len == 0 or path.len >= 512) return error.InvalidPath;
         var zpath: [513]u8 = @splat(0);
@@ -953,8 +896,6 @@ pub const EvdevManager = struct {
         return r_off / @sizeOf(TraceRecord);
     }
 
-    /// Feed raw `InputEvent`s through slot `idx` using the exact same cross-device DWT,
-    /// flight-recorder, and `EvdevDevice.processEvent` path as live `pollEvents`.
     pub fn feedDeviceEvents(
         self: *EvdevManager,
         idx: usize,
@@ -965,8 +906,6 @@ pub const EvdevManager = struct {
         out: []EmittedEvent,
     ) usize {
         if (idx >= MAX_DEVICES or !self.slots[idx].used) return 0;
-        // Before drop_virtual: roder grabs the real keyboard, so the person's
-        // keys may arrive only on its uinput device.
         if (self.on_physical) |hook| for (raw_events) |ie| {
             if (ie.type == EV_KEY or ie.type == EV_REL or ie.type == EV_ABS) hook(self.on_physical_ctx, ie);
         };
@@ -980,8 +919,6 @@ pub const EvdevManager = struct {
         for (raw_events) |ie| {
             self.recordTrace(kind, is_virt, ie);
             if (total >= out.len) break;
-            // Cross-device DWT: propagate non-modifier typing timestamps from any keyboard
-            // (physical Apple SPI Keyboard or roder's uinput virtual keyboard) to every touchpad.
             if (kind == .keyboard and ie.type == EV_KEY and ie.value == 1 and ie.code < 0x100 and !isModifierKey(ie.code)) {
                 const tms = ie.timeMs();
                 if (tms > self.last_typing_key_ms) {
@@ -996,8 +933,6 @@ pub const EvdevManager = struct {
         return total;
     }
 
-    /// Detach and close a slot's revoked fd while keeping its `dev_id`, path, and layout
-    /// so elogind's `ResumeDevice` (or seatd reopen) can swap in a fresh fd after VT switch.
     pub fn suspendDevice(self: *EvdevManager, slot_idx: usize) void {
         if (slot_idx >= MAX_DEVICES or !self.slots[slot_idx].used) return;
         const s = &self.slots[slot_idx];
@@ -1015,8 +950,6 @@ pub const EvdevManager = struct {
         return true;
     }
 
-    /// Swap a freshly granted fd into a tracked slot (after elogind `ResumeDevice` or reopen).
-    /// Returns false if `dev_id` is unknown (caller keeps ownership and must close `new_fd`).
     pub fn resumeDeviceByDevId(self: *EvdevManager, dev_id: i32, new_fd: i32) bool {
         if (new_fd < 0) return false;
         const idx = self.findByDevId(dev_id) orelse return false;
@@ -1066,8 +999,6 @@ pub const EvdevManager = struct {
         return true;
     }
 
-    /// Poll all registered evdev fds via `epoll_wait`, decode raw `InputEvent`s,
-    /// and append semantic `EmittedEvent`s into `out`.
     pub fn pollEvents(
         self: *EvdevManager,
         timeout_ms: i32,
@@ -1106,7 +1037,6 @@ pub const EvdevManager = struct {
         return total;
     }
 
-    /// Earliest active touchpad deadline across all slots (ms), for epoll_wait timeout capping.
     pub fn nextDeadlineMs(self: *const EvdevManager, now_ms: i64) ?i32 {
         var best: ?i32 = null;
         for (self.slots) |s| {
@@ -1118,7 +1048,6 @@ pub const EvdevManager = struct {
         return best;
     }
 
-    /// Emit any expired deadline events (e.g. 3-finger drag clutch release) across all slots.
     pub fn tickDeadlines(self: *EvdevManager, now_ms: i64, out: []EmittedEvent) usize {
         var total: usize = 0;
         for (&self.slots) |*s| {
@@ -1129,9 +1058,6 @@ pub const EvdevManager = struct {
     }
 };
 
-/// Minimal self-contained XKB v1 keymap text blob sent to Wayland clients over
-/// `wl_keyboard.keymap` so legacy Wayland apps decode keycodes without linking
-/// libxkbcommon in the compositor.
 pub fn minimalXkbKeymapText(layout: keymap.Layout) []const u8 {
     return switch (layout) {
         .us => xkb_keymap_us,

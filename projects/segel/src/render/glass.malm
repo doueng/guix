@@ -1,8 +1,4 @@
-;; Liquid Glass shaders (GLSL via `defshader`), which native/egl_gles.zig
-;; links and native/draw_list.zig's SoftRaster mirrors on the CPU.
 (use "shaders.malm" :as shaders :zig "shaders_malm.zig")
-
-;; ---- Typed unified CPU+GPU Liquid Glass shaders (Stage 2, zero raw GLSL) ----
 
 (defuniform GlassEdgeUniforms
   {:layout :std140 :binding 0}

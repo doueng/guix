@@ -1,5 +1,3 @@
-//! Emoji segmentation: pure Z3-verified predicates live in src/render/emoji.malm;
-//! this thin adapter bridges Zig's duck-typed `ctx: anytype` and UTF-8 iteration.
 const std = @import("std");
 const m = @import("emoji_malm");
 

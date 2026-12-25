@@ -1,4 +1,3 @@
-//! A frame shown by the display's planes looks like the same frame drawn.
 const std = @import("std");
 const sys = @import("sys");
 const dl = @import("draw_list.zig");
@@ -11,7 +10,6 @@ const W = 48;
 const H = 40;
 const BUF = 64;
 const N = 5;
-/// The surface whose picture is the one the drawn frame was left with.
 const OLD: u16 = N;
 
 const Surf = struct {
@@ -22,7 +20,6 @@ const Surf = struct {
 
 const World = struct {
     surfs: [N]Surf = @splat(.{}),
-    /// Stands in for the video in the drawn frame, whose picture is stale.
     old_of: u16 = 0,
     old: [BUF * BUF]u32 = undefined,
 
@@ -75,12 +72,10 @@ fn over(dst: *u32, s: u32, alpha: bool) void {
     dst.* = p;
 }
 
-/// What the display's scaler makes of one plane, nearest sampled.
 fn showPlane(w: *const World, list: *const dl.DrawList, u: sp.Use, fb: *[W * H]u32) !void {
     const i = list.cmds[u.cmd].texture.src.surface;
     const bw: f64 = @floatFromInt(u.buf.width);
     const bh: f64 = @floatFromInt(u.buf.height);
-    // The kernel refuses a source outside the buffer or a place off the output.
     try std.testing.expect(u.src.x >= 0 and u.src.y >= 0 and u.src.w > 0 and u.src.h > 0);
     try std.testing.expect(u.src.x + u.src.w <= bw + 1e-6 and u.src.y + u.src.h <= bh + 1e-6);
     try std.testing.expect(u.dst.x >= 0 and u.dst.y >= 0 and u.dst.w > 0 and u.dst.h > 0);
@@ -110,8 +105,6 @@ fn near(a: u32, b: u32) bool {
     return true;
 }
 
-/// Pixel (x, y) is on an edge of `r` that falls inside a pixel, which a
-/// video's plane takes whole.
 fn onSplitEdge(r: dl.Rect, x: usize, y: usize) bool {
     const px: dl.Rect = .{ .x = @floatFromInt(x), .y = @floatFromInt(y), .w = 1, .h = 1 };
     return !px.intersect(r).isEmpty() and !whole(r, x, y);
@@ -125,7 +118,6 @@ fn whole(r: dl.Rect, x: usize, y: usize) bool {
 
 const Gen = struct {
     rnd: std.Random,
-    /// This case's odds of each trait, so some cases are plain and some mixed.
     alpha: u8,
     video: u8,
     odd: u8,
@@ -177,7 +169,6 @@ const Gen = struct {
         const bw: f32 = @floatFromInt(if (s.buf) |b| b.width else BUF);
         const bh: f32 = @floatFromInt(if (s.buf) |b| b.height else BUF);
         var c: dl.TexCmd = .{ .src = .{ .surface = i }, .rect = undefined, .clip = cut, .has_alpha = w.hasAlpha(i) };
-        // Noise is only told apart texel by texel, so it is shown 1:1.
         if (s.solid == null) {
             c.rect = .{ .x = 0, .y = 0, .w = bw, .h = bh };
             if (!first) {
@@ -196,10 +187,6 @@ const Gen = struct {
 };
 
 test "pbt: planes show what drawing the frame would have shown" {
-    // Promise: whatever the planner puts on planes, the screen looks as if
-    // segel had drawn every command, and a video on the overlay hides every
-    // trace of the older picture in the drawn frame. The rasterizer, which
-    // knows nothing of planes, is the oracle.
     var seed: u64 = 0x923;
     if (sys.getenv("SEGEL_TEST_SEED")) |v| seed = std.fmt.parseInt(u64, v, 0) catch seed;
     var scale: usize = 1;
@@ -239,7 +226,6 @@ test "pbt: planes show what drawing the frame would have shown" {
         draw(w, &list, &want);
 
         if (p.primary) |u| {
-            // Magenta where no plane shows anything.
             var got: [W * H]u32 = @splat(0xffff00ff);
             try showPlane(w, &list, u, &got);
             if (p.overlay) |o| try showPlane(w, &list, o, &got);
@@ -332,7 +318,6 @@ test "pbt: a plane takes exactly the format and modifier pairs its IN_FORMATS bl
             var pairs: [16]drm.PlaneFormats.Entry = undefined;
             const got = pairs[0..p.append(f, &pairs, 0)];
             for (modifier[0..nm], taken[0..nm]) |m, t| {
-                // Past the 64th, a format is left out: drawing it is always right.
                 const want = fi < 64 and t >> @intCast(fi) & 1 != 0;
                 try std.testing.expectEqual(want, p.supports(f, m));
                 const listed = for (got) |e| {

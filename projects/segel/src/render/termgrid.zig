@@ -1,14 +1,7 @@
-//! Compositor-direct lock-free shared-memory terminal cell-grid protocol (SGTG v1).
-//!
-//! brygga-panes writes the visible terminal cell grid into a double-buffered
-//! shared-memory file (`$XDG_RUNTIME_DIR/segel-grid-<WAYLAND_DISPLAY>/slot-<slot>.shm`).
-//! segel maps it read-only and renders the terminal directly on the Apple M1 AGX GPU
-//! via batched SDF-clipped shaders, eliminating 16+ MB dma-buf allocations and CPU
-//! glyph blitting while enabling 0ms instant tab & workspace resumes.
 const std = @import("std");
 const sys = @import("sys");
 
-pub const MAGIC: u32 = 0x53475447; // "SGTG"
+pub const MAGIC: u32 = 0x53475447;
 pub const VERSION: u32 = 1;
 pub const MAX_CELLS: usize = 32768;
 
@@ -120,7 +113,6 @@ pub const Snapshot = struct {
     }
 };
 
-/// Wait-free, tear-free snapshot read of a mapped SGTG v1 shared-memory grid.
 pub fn readSnapshot(shm: *const TermGridShm) ?Snapshot {
     const magic = @atomicLoad(u32, &shm.hdr.magic, .acquire);
     const version = @atomicLoad(u32, &shm.hdr.version, .acquire);
@@ -149,14 +141,12 @@ pub fn readSnapshot(shm: *const TermGridShm) ?Snapshot {
     };
 }
 
-/// Coalesced horizontal run of adjacent cells sharing the same non-default background.
 pub const BgRun = struct {
     x0: u16,
-    x1: u16, // exclusive
+    x1: u16,
     rgba: u32,
 };
 
-/// Emit coalesced horizontal background runs for one terminal row into `out`.
 pub fn coalesceRowBg(row_cells: []const TermCell, out: []BgRun) usize {
     var n: usize = 0;
     var x: usize = 0;
@@ -181,7 +171,6 @@ pub fn coalesceRowBg(row_cells: []const TermCell, out: []BgRun) usize {
     return n;
 }
 
-/// Unpack 0xRRGGBBAA into linear float4 [r, g, b, a].
 pub inline fn unpackRgba(rgba: u32) [4]f32 {
     return .{
         @as(f32, @floatFromInt((rgba >> 24) & 0xFF)) / 255.0,
@@ -191,7 +180,6 @@ pub inline fn unpackRgba(rgba: u32) [4]f32 {
     };
 }
 
-/// Extract `<slot>` from a `"brygga-slot <slot>"` tag or title.
 pub fn parseSlotName(tag: []const u8) ?[]const u8 {
     const prefix = "brygga-slot ";
     if (!std.mem.startsWith(u8, tag, prefix)) return null;
@@ -203,8 +191,6 @@ pub fn parseSlotName(tag: []const u8) ?[]const u8 {
     return rest;
 }
 
-/// Fixed-capacity pool of read-only mapped SGTG v1 shared-memory grids.
-/// Zero heap allocations after init (passes zig build check-allocations).
 pub const POOL_MAX: usize = 32;
 
 pub const GridEntry = struct {
@@ -265,8 +251,6 @@ pub const TermGridPool = struct {
         }
     }
 
-    /// Register or update `win_id` with a `"brygga-slot <slot>"` tag/title and
-    /// attempt to map its shm grid file if present.
     pub fn bindTag(self: *TermGridPool, win_id: u32, tag: []const u8) void {
         if (!self.enabled or win_id == 0) return;
         const slot = parseSlotName(tag) orelse return;
@@ -331,8 +315,6 @@ pub const TermGridPool = struct {
         entry.mapping = aligned[0..@sizeOf(TermGridShm)];
     }
 
-    /// Look up a ready, image-free SGTG snapshot for `win_id`.
-    /// Lazily opens the shm file if brygga-panes created it after the tag arrived.
     pub fn snapshotFor(self: *TermGridPool, win_id: u32) ?Snapshot {
         if (!self.enabled or win_id == 0) return null;
         for (&self.entries) |*e| {
@@ -346,8 +328,6 @@ pub const TermGridPool = struct {
         return null;
     }
 
-    /// Returns true if `win_id` has a new grid generation since last checked
-    /// (updating `last_gen`). Used on surface commits to trigger redraw damage.
     pub fn checkUpdated(self: *TermGridPool, win_id: u32) bool {
         if (!self.enabled or win_id == 0) return false;
         for (&self.entries) |*e| {
@@ -368,8 +348,6 @@ pub const TermGridPool = struct {
         return self.snapshotFor(win_id) != null;
     }
 
-    /// True if `win_id` was tagged as a brygga-panes terminal slot (regardless of
-    /// whether SGTG rendering is active or dmabuf fallback is in use).
     pub fn isKnownSlot(self: *const TermGridPool, win_id: u32) bool {
         if (win_id == 0) return false;
         for (self.entries) |e| {

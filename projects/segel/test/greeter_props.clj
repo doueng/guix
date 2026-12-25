@@ -1,14 +1,3 @@
-;; Generative properties of the greeter's reducer (segel.greeter/step) against
-;; a pure model of greetd and PAM: random sequences of typing (including >256
-;; chars and control chars), Enter, Escape, Tab, arrows, Caps Lock, clicks,
-;; boundary wait times (0, 3999, 4000, 4001 ms), multi-prompt PAM flows
-;; (secret, visible, info, error reaching all 6 phases), unexpected greetd
-;; replies, varied initial-state, effect verification (:power, :save-last,
-;; :connect), and pure PBTs for parse-desktop, order-sessions, and parse-wifi.
-;;
-;;   segel --eval '(load-file "test/greeter_props.clj")'
-;;
-;; PROPS_N (default 400) cases per property, PROPS_SEED (default 370) the seed.
 (ns greeter-props
   (:require [clojure.string :as str]
             [clojure.test.check :as tc]
@@ -23,8 +12,6 @@
 (def otp-code "123456")
 (def default-sessions [{:name "segel" :exec ["segel-session"] :desktop "segel"}
                        {:name "Sway" :exec ["sway"] :desktop "sway"}])
-
-;; ------------------------------------------------------------ greetd model
 
 (defn greetd-reply
   "[greetd' reply] for request REQ, by greetd's rules (one session at a time,
@@ -79,8 +66,6 @@
       :cancel-session
       [(assoc gd :session nil) ok])))
 
-;; ---------------------------------------------------------------- the world
-
 (def phases-seen (atom #{}))
 
 (defn world
@@ -91,9 +76,9 @@
      {:st st
       :gd {:session nil :fail-start? fail-start? :pam-mode pam-mode}
       :sessions sessions
-      :inbox []        ; replies greetd has sent and the greeter has not read
-      :sent []         ; every request, in order
-      :effects []      ; all non-:send effects recorded
+      :inbox []        
+      :sent []         
+      :effects []      
       :caps false
       :now now0
       :exited 0
@@ -133,7 +118,6 @@
     :deliver (if-let [r (first (:inbox w))]
                (feed (update w :inbox (comp vec rest)) [:greetd r])
                w)
-    ;; A greetd that dies starts nothing, not even a session it said yes to.
     :lose (-> w (assoc :inbox [] :gd (assoc (:gd w) :session nil :started nil))
               (feed [:greetd {:kind :lost}]))
     :click (feed w [:click x])
@@ -207,8 +191,6 @@
 (defn passwords-sent [w]
   (keep (fn [[k x]] (when (and (= k :post-auth-message-response) (some? x)) x)) (:sent w)))
 
-;; ---------------------------------------------------------------- properties
-
 (def prop-protocol
   (prop/for-all [fail-start? gen/boolean
                  pam-mode gen-pam-mode
@@ -217,25 +199,18 @@
                  ops (gen/vector gen-op 0 60)]
     (let [w (drain (run-ops (world fail-start? pam-mode cfg sessions nil 1000) ops))]
       (and (empty? (:errors w))
-           ;; Nothing is left waiting: the greeter is back at the card, answering a prompt, or done.
            (#{:typing :answer :done} (:phase (:st w)))
-           ;; Only a start_session that succeeded ends the greeter.
            (= (= :done (:phase (:st w))) (boolean (:started (:gd w))))
            (or (not fail-start?) (not= :done (:phase (:st w))))
-           ;; :done implies :save-last was emitted.
            (if (= :done (:phase (:st w)))
              (boolean (some #(= :save-last (first %)) (:effects w)))
              true)
-           ;; Every :lose emitted :connect.
            (= (count (filter #(= :lose (first %)) ops))
-              ;; (up to :done, after which ops are ignored)
               (if (= :done (:phase (:st w)))
                 (count (filter #(= :lose (first %)) ops))
                 (count (filter #(= :connect (first %)) (:effects w)))))))))
 
 (def prop-login-after-anything
-  ;; Whatever happened before (across all PAM modes, including 2-prompt :answer!),
-  ;; resetting, typing credentials, and answering any OTP prompt logs in.
   (prop/for-all [pam-mode gen-pam-mode
                  ops (gen/vector gen-op 0 40)]
     (let [w (drain (run-ops (world false pam-mode {:user "engstrand" :layout "English (US)"} default-sessions nil 0) ops))
@@ -264,12 +239,10 @@
            (not= :done (:phase (:st w)))
            (= :typing (:phase (:st w)))
            (= "" (:password (:st w)))
-           ;; Each attempt sent exactly the printable chars (capped at max-input), once.
            (= (vec (keep #(let [p (printable %)] (when (seq p) (subs p 0 (min (count p) g/max-input)))) attempts))
               (vec (passwords-sent w)))))))
 
 (def prop-power-confirm-boundary
-  ;; Poweroff / reboot requires two clicks strictly within 4000 ms (< 4000 triggers :power; >= 4000 re-arms).
   (prop/for-all [action (gen/elements [:poweroff :reboot])
                  dt (gen/elements [0 1 3999 4000 4001 10000])]
     (let [st0 (:st (world false))
@@ -281,7 +254,6 @@
              (and (empty? fx2) (= action (:action (:confirm st2)))))))))
 
 (def prop-initial-state-fast-exit
-  ;; A previous session ending in 0..20000 ms advances to the next session when >1 sessions exist.
   (prop/for-all [ran (gen/elements [-100 0 1 19999 20000 20001 60000])
                  sessions gen-sessions]
     (let [last-info (when (seq sessions) {:session (:name (first sessions)) :started-at 100000})
@@ -292,7 +264,6 @@
         (and (= 0 (:session st)) (nil? (:message st)))))))
 
 (def prop-unexpected-greetd-never-wedges
-  ;; An unexpected :greetd reply in :answer, :starting, or :cancelling must NEVER wedge the greeter!
   (prop/for-all [phase (gen/elements [:answer :starting :cancelling])
                  reply (gen/elements [{:kind :auth-message :subtype "secret" :text "x"}
                                       {:kind :auth-message :subtype "info" :text "i"}
@@ -300,14 +271,12 @@
                                       {:kind :success}])]
     (let [base (assoc (:st (world false)) :phase phase :password "" :pending nil)
           [st1 fx1] (g/step base [:greetd reply] 1000)
-          ;; If it emitted :cancel-session or :start-session, simulate greetd's :success reply.
           [st2 _] (if (some #(= :send (first %)) fx1)
                     (g/step st1 [:greetd {:kind :success}] 1001)
                     [st1 []])]
       (#{:typing :done} (:phase st2)))))
 
 (def prop-status-pill
-  ;; The top-right pill is drawn only when there is Wi-Fi or a battery to show.
   (prop/for-all [wifi (gen/one-of [(gen/return nil) (gen/hash-map :ssid gen-text :signal gen/nat)])
                  battery (gen/one-of [(gen/return nil) (gen/hash-map :pct gen/nat :charging? gen/boolean)])]
     (let [st (assoc (:st (world false)) :status {:date "tisdag 8 december" :time "17:42" :hour 17
@@ -316,7 +285,6 @@
       (= (boolean (or wifi battery)) (boolean (seq (:children right)))))))
 
 (def prop-parse-desktop
-  ;; parse-desktop strips %U/%f codes and ignores [Desktop Action ...] sections!
   (prop/for-all [nm (gen/not-empty gen/string-alphanumeric)
                  cmd (gen/not-empty gen/string-alphanumeric)
                  act-nm (gen/not-empty gen/string-alphanumeric)
@@ -331,8 +299,6 @@
            (= nm (:desktop parsed))))))
 
 (def prop-order-sessions
-  ;; order-sessions is a permutation, puts ordered items first in order (case-insensitively),
-  ;; and sorts the rest by name.
   (prop/for-all [names (gen/fmap vec (gen/set (gen/not-empty gen/string-alphanumeric) {:min-elements 0 :max-elements 8}))
                  order (gen/vector (gen/not-empty gen/string-alphanumeric) 0 4)]
     (let [sessions (mapv (fn [n] {:name n :exec [n] :desktop n}) names)
@@ -341,7 +307,6 @@
            (= (count sessions) (count res))))))
 
 (def prop-parse-wifi
-  ;; parse-wifi unescapes \: in SSID and returns signal as long, or nil when no active line.
   (prop/for-all [ssid (gen/fmap #(str/join ":" %) (gen/vector (gen/not-empty gen/string-alphanumeric) 1 3))
                  sig (gen/choose 0 100)
                  active? gen/boolean]
@@ -351,8 +316,6 @@
       (if active?
         (= {:ssid ssid :signal sig} res)
         (nil? res)))))
-
-;; ---------------------------------------------------------------- runner
 
 (def all-props
   [["protocol and invariants" prop-protocol n-tests]

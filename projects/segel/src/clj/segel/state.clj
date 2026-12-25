@@ -21,25 +21,19 @@
     :active-ws 1
     :last-ws 1
     :focused nil
-    :windows {}          ;; id -> {:id :class :title :tag :ws :floating :urgent :rect ...}
+    :windows {}
     :ws-order (into {} (for [i (range 1 11)] [i []]))
-    :ws-trees {}         ;; optional explicit declarative tree per workspace (e.g., Kaj tabs!)
-    :ws-hidden {}        ;; ws -> #{win-id} explicitly hidden (e.g., inactive Kaj tab panes)
-    :ws-kaj-tabs {}      ;; ws -> {:tabs [w ...] :layouts {w {:tiled [...] :below ...}}} for atomic tab switches
-    :ws-tab-labels {}    ;; ws -> {w label}: the Kaj tab bar's labels, from the reconcile that set its tabs
-    :awaiting {}         ;; win id -> ms it mapped: held hidden until a reconcile places it (:await-place)
-    :pending-tags {}     ;; win id -> tag announced before the window maps
-    :stashed {}          ;; win id -> window a :stash rule keeps off every workspace until unstash
-    :ws-focus {}         ;; ws -> last focused win id
-    :focus-history {}    ;; ws -> win ids in the order they had focus, most recent last
-    :ws-fullscreen {}    ;; ws -> win id or nil
+    :ws-trees {}
+    :ws-hidden {}
+    :ws-kaj-tabs {}
+    :ws-tab-labels {}
+    :awaiting {}
+    :pending-tags {}
+    :stashed {}
+    :ws-focus {}
+    :focus-history {}
+    :ws-fullscreen {}
     :rules default-rules
-    ;; The drop-down terminal: windows a :dropdown rule claims live
-    ;; here, on no workspace. :ids oldest first, the last one is the one that
-    ;; shows; :wins their attributes; :shown it is down (and has the focus);
-    ;; :leaving it slides up and still draws until release-dropdown;
-    ;; :want a toggle asked for one before any mapped; :return the window
-    ;; that had the focus before it came down.
     :dropdown {:ids [] :wins {} :shown false :leaving false :want false :return nil}
     :opts layout/default-opts}))
 
@@ -89,9 +83,6 @@
   Kaj tab groups) with any other non-floating, non-hidden tiled windows on WS."
   [st ws]
   (let [tree (get-in st [:ws-trees ws])
-        ;; A tree may name windows that are gone, elsewhere or floating (a
-        ;; stale Kaj reconcile, a nil id, a tab made to float): they get no
-        ;; tiled rect.
         tree (when tree
                (reduce prune-tree tree (remove #(let [w (get-in st [:windows %])]
                                                    (and (= ws (:ws w)) (not (:floating w))))
@@ -216,13 +207,10 @@
         ws (get-in st' [:windows id :ws])
         solved (solve-ws st' ws)]
     (or (when (dropdown? st' id)
-          ;; Down or not, its first frame is at its own size.
           (assoc (layout/dropdown-rect (:output st') (:opts st')) :id id))
         (when-let [r (some #(when (= id (:id %)) %) (:windows solved))]
           (let [{:keys [own-size w]} (get-in st' [:windows id])]
             (if (and (:floating r) own-size (nil? w)) (assoc r :w 0 :h 0) r)))
-        ;; One that waits for the hub will most likely be a new tab: the
-        ;; tab group's rect, so it draws its first frame at that size.
         (when (contains? (:awaiting st') id)
           (when-let [bar (some #(when (= :kaj-tabs (:id %)) %) (:tab-bars solved))]
             (some #(when (= (:active bar) (:id %)) (assoc % :id id)) (:windows solved)))))))
@@ -258,10 +246,7 @@
   (if-let [{:keys [tabs layouts]} (get-in st [:ws-kaj-tabs ws])]
     (let [{:keys [tiled below]} (get layouts tab-primary)
           tiled (vec (or tiled []))
-          ;; The other tabs' panes, and what was hidden for other reasons
-          ;; (a window waiting for its place, one about to close, T440).
           ours (into (set tabs) (mapcat :tiled (vals layouts)))
-          ;; A pane two tabs share shows with either.
           hidden (into (set (remove (set tiled) (mapcat :tiled (vals (dissoc layouts tab-primary)))))
                        (remove ours (get-in st [:ws-hidden ws])))
           tree (build-kaj-tree tabs tab-primary tiled below)]
@@ -346,12 +331,10 @@
                      :when (not (and (= ws active) (contains? shown (:id r))))]
                  (select-keys r [:id :w :h :fullscreen])))
           (concat
-           ;; Drop-down windows out of sight, at the size they come down at.
            (let [{:keys [w h]} (layout/dropdown-rect (:output st) (:opts st))]
              (for [id (get-in st [:dropdown :ids])
                    :when (not (contains? shown id))]
                {:id id :w w :h h :fullscreen false}))
-           ;; A stashed float at the size it will show at: no resize then.
            (for [w (stashed st)
                  :when (:floating w)
                  r (:windows (layout/solve-workspace [:dwindle []] [w] nil (:output st) (:opts st)))]
@@ -373,7 +356,6 @@
   window that shows can have the focus, else keys go to one the person can't see."
   [st ws]
   (let [shows (set (map :id (:windows (solve-ws st ws))))
-        ;; The drop-down is on no workspace: never a workspace's pick.
         ok? #(and % (shows %) (not (dropdown? st %)))]
     (some #(when (ok? %) %)
           (concat [(get-in st [:ws-focus ws])]
@@ -489,12 +471,10 @@
                :floating floating?
                :w (if own-size? w (:w rule))
                :h (if own-size? h (:h rule))
-               ;; While it floats, its slot follows the size it draws (update-size).
                :own-size own-size?
                :center (:center rule)
                :border-w (:border-w rule 0)
                :border-color (:border-color rule)
-               ;; true, false or a map of this window's own glass parameters.
                :glass (:glass rule false)
                :chromeless (boolean (:chromeless rule))
                :chrome-rail-width (:chrome-rail-width rule)
@@ -510,10 +490,6 @@
               st (cond
                    await? st
                    (and (= ws (:active-ws st)) (not (:no-focus rule)))
-                   ;; A tiled window opened over a fullscreen one would take the keys
-                   ;; unseen: the fullscreen ends, as when focusing a window under it.
-                   ;; A float shows above the fullscreen, which stays (Cmd+I's popup
-                   ;; over the YouTube workspace, T588).
                    (cond-> (-> st
                                (assoc :focused id)
                                (note-focus ws id))
@@ -675,7 +651,7 @@
         ws (:ws w0)
         tab-owner (when w0 (kaj-tab-owner st ws id))]
     (if-let [w (when (and w0 (or tab-owner (not (get-in st [:ws-hidden ws id])))) w0)]
-      (let [;; If ID is inside a :tabs node on WS, automatically activate that tab!
+      (let [
             activate-in-tree
             (fn rec [node]
               (when node
@@ -687,8 +663,6 @@
                   (:hsplit :vsplit)
                   (let [[tag m a b] (split-parts node)] (make-split tag m (rec a) (rec b)))
                   node)))
-            ;; What shows already (a float, the tab that stands in for a
-            ;; floated active one, a pane two tabs share) switches no tab.
             shows? (some #(= id (:id %)) (:windows (solve-ws st ws)))
             st' (-> st
                     (assoc :last-ws (if (= ws (:active-ws st)) (:last-ws st) (:active-ws st)))
@@ -702,8 +676,6 @@
                         tab-owner (activate-kaj-tab s ws tab-owner)
                         :else (update-in s [:ws-trees ws] activate-in-tree))))
             fs (get-in st' [:ws-fullscreen ws])]
-        ;; A window focused under another's fullscreen would take the keys
-        ;; unseen: that fullscreen ends instead.
         (if (and fs (not= fs id)
                  (not-any? #(= id (:id %)) (:windows (solve-active st'))))
           (update st' :ws-fullscreen dissoc ws)
@@ -759,7 +731,6 @@
                        (assoc-in [:windows id :ws] ws)
                        (update-in [:ws-order old-ws] #(vec (remove #{id} %)))
                        (leave-tree old-ws id)
-                       ;; Its fullscreen stays behind, else it covers the old workspace.
                        (update :ws-fullscreen #(if (= (get % old-ws) id) (dissoc % old-ws) %))
                        (forget-focus old-ws id)
                        (update-in [:ws-order ws] (fnil conj []) id))
@@ -769,11 +740,8 @@
               (let [st (note-focus st ws id)
                     nf (pick-focus st (:active-ws st))]
                 (cond-> (assoc st :focused nf) nf (note-focus (:active-ws st) nf)))
-              ;; Moved onto the workspace that shows, with nothing focused there.
               (and active? (nil? (:focused st))) (-> st (note-focus ws id) (assoc :focused id))
-              ;; Onto the workspace that shows, beside the focused window: focus stays.
               active? st
-              ;; Elsewhere: it has the focus there when that workspace shows.
               :else (note-focus st ws id)))))
       st)))
 
@@ -921,7 +889,6 @@
   (let [ws (:active-ws st)
         cur (:focused st)
         solved (solve-active st)
-        ;; Tiles swap places; a float holds none.
         target (layout/neighbor-in-direction (remove :floating (:windows solved)) cur dir)]
     (if (and cur target)
       (let [swap #(cond (= % cur) target (= % target) cur :else %)
@@ -934,8 +901,6 @@
                                :tabs (let [[_ m xs] node] [:tabs (update m :active swap) (swap-in-vec xs)])
                                (:hsplit :vsplit) (let [[t m a b] (split-parts node)] (make-split t m (rec a) (rec b)))
                                node)))
-            ;; Each takes the other's place in every tab, so a tab switch or a
-            ;; focus rebuilds the tree as swapped.
             swap-in-tabs (fn [{:keys [tabs layouts]}]
                            {:tabs (swap-in-vec tabs)
                             :layouts (into {} (for [[t {:keys [tiled below]}] layouts]
@@ -961,13 +926,10 @@
   [st {:keys [workspace tabs active tiled hidden focus ours? raise? below tab-layouts labels] :or {ours? true}}]
   (let [ws (clamp-ws (or workspace (:active-ws st)))
         valid? #(contains? (:windows st) %)
-        ;; What shows now, so a spec without a valid :active (sent while
-        ;; Kaj's view still had the closed tab) keeps it, or its heir.
         shown-tab (shown-kaj-tab st ws)
         old-tabs (or (get-in st [:ws-kaj-tabs ws :tabs])
                      (some (fn [n] (when (and (vector? n) (= :tabs (first n))) (nth n 2)))
                            (tree-seq vector? seq (get-in st [:ws-trees ws]))))
-        ;; Each window goes in one place: a tab, else tiled, else hidden.
         tabs (vec (distinct (filter valid? tabs)))
         tab-set (set tabs)
         norm-layouts (when (and (map? tab-layouts) (seq tabs))
@@ -991,8 +953,6 @@
         tree (build-kaj-tree tabs active tiled below)
         all-ids (into (into tabs tiled) hidden)
         st (reduce (fn [s id] (move-to-workspace s id ws)) st all-ids)
-        ;; Windows still waiting for their place stay hidden: this spec
-        ;; was made before the hub knew them.
         st (update st :awaiting #(apply dissoc % all-ids))
         waiting (set (filter #(= ws (get-in st [:windows % :ws])) (keys (:awaiting st))))
         st (if (and (map? labels) (seq tabs))
@@ -1015,16 +975,12 @@
                st)
           vis (visible-ids st)]
       (cond
-        ;; The focused window became an inactive tab or a hidden pane: keys go to
-        ;; what shows in its place (the group's active tab, or pick-focus, else nil).
         (and (:focused st) (not (contains? vis (:focused st))))
         (let [f (:focused st)
               nf (or (when (and (= ws (:active-ws st)) (some #{f} tabs) (contains? vis active)) active)
                      (pick-focus st (:active-ws st)))]
           (if nf (focus-window st nf) (assoc st :focused nil)))
 
-        ;; Nothing was focused (e.g. workspace only had hidden/awaiting windows)
-        ;; and now at least one window shows on the active workspace.
         (and (nil? (:focused st)) (seq vis))
         (if-let [nf (pick-focus st (:active-ws st))]
           (focus-window st nf)

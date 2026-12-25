@@ -1,40 +1,22 @@
-;; The tab pills' motion math, in Malm (T503): a pill's rect and its blends,
-;; the spring and the easing. build.zig compiles it with malm emit-module
-;; into ui_motion_malm.zig, which render/ui_motion.zig re-exports; UiMotion
-;; (what moves, drawing it into the UI tree's quads and runs) stays Zig, as
-;; it works on ui.zig's types. render/ui_motion_ref.zig keeps the hand Zig
-;; this replaced, the oracle of tests.zig's differential test. Each formula
-;; keeps the hand Zig's operand order, so results agree to the bit.
-
-;; The tab pills' motion math and UiMotion state machine, in Malm (Wave 2a).
-;; Imports ui.malm for Quad, TextRun, Group and UiTree.
 (use "ui.malm" :as ui)
 (use "../limits.malm" :as limits :zig "../limits.zig")
-;; motion-apply eases through ui_motion_ease.zig's hook, which hotswap.zig
-;; points at its ui-motion slot, so a pill's easing swaps live.
 (zig-import "ui_motion_ease.zig" :as ease_hook)
 
-;; A pill's rect in logical pixels. :methods make Rect.lerp(a, b, k) and
-;; friends Zig methods.
 (defstruct Rect [^f32 x ^f32 y ^f32 w ^f32 h]
   {:extern true
    :defaults {:x 0.0 :y 0.0 :w 0.0 :h 0.0}
    :methods {:lerp rect-lerp :same rect-same :join rect-join :seed rect-seed :dot rect-dot}})
 
-;; A at k = 0, B at k = 1; past 1 (the spring's overshoot) the size never
-;; goes below nothing.
 (defn ^:total ^Rect rect-lerp [^Rect a ^Rect b ^f32 k]
   (Rect (+ (. a :x) (* (- (. b :x) (. a :x)) k))
         (+ (. a :y) (* (- (. b :y) (. a :y)) k))
         (max 0.0f32 (+ (. a :w) (* (- (. b :w) (. a :w)) k)))
         (max 0.0f32 (+ (. a :h) (* (- (. b :h) (. a :h)) k)))))
 
-;; Within a twentieth of a pixel on every side: no motion worth drawing.
 (defn ^:total ^bool rect-same [^Rect a ^Rect b]
   (and (and (< (abs (- (. a :x) (. b :x))) 0.05f32) (< (abs (- (. a :y) (. b :y))) 0.05f32))
        (and (< (abs (- (. a :w) (. b :w))) 0.05f32) (< (abs (- (. a :h) (. b :h))) 0.05f32))))
 
-;; The smallest rect around both; an empty one adds nothing.
 (defn ^:total ^Rect rect-join [^Rect a ^Rect b]
   (if (or (<= (. a :w) 0.0f32) (<= (. a :h) 0.0f32))
     b
@@ -46,19 +28,15 @@
               (- (max (+ (. a :x) (. a :w)) (+ (. b :x) (. b :w))) x0)
               (- (max (+ (. a :y) (. a :h)) (+ (. b :y) (. b :h))) y0))))))
 
-;; A small round pill at R's centre, what a new pill grows from.
 (defn ^:total ^Rect rect-seed [^Rect r]
   (let [d (* (. r :h) 0.5f32)]
     (Rect (+ (. r :x) (/ (- (. r :w) d) 2.0f32))
           (+ (. r :y) (/ (- (. r :h) d) 2.0f32))
           d d)))
 
-;; Nothing, at R's centre: where a closed pill shrinks to.
 (defn ^:total ^Rect rect-dot [^Rect r]
   (Rect (+ (. r :x) (/ (. r :w) 2.0f32)) (+ (. r :y) (/ (. r :h) 2.0f32)) 0.0f32 0.0f32))
 
-;; A damped spring from 0 to 1 over t in [0, 1]: past 1 by about 5 % near
-;; t = 0.42, then settled (within 0.2 %) by t = 1.
 (defn ^:total ^:verify-pbt ^f32 spring [^f32 t]
   (if (<= t 0.0f32)
     0.0f32
@@ -70,18 +48,13 @@
         (- 1.0f32 (* (exp (* (* (- 0.0f32 zeta) w) t))
                      (+ (cos (* wd t)) (* (/ (* zeta w) wd) (sin (* wd t))))))))))
 
-;; How a pill moves: to a new place, in as a new pill, or out as a closed one.
 (defenum Kind u8 [:move :enter :exit])
 
-;; How far along a pill of KIND is at time t in [0, 1]: a closed one eases
-;; out (1 - (1 - t)^3), the others spring.
 (defn ^:total ^f32 ease [^Kind kind ^f32 t]
   (match kind
     :exit (let [u (- 1.0f32 t)] (- 1.0f32 (* (* u u) u)))
     :move (spring t)
     :enter (spring t)))
-
-;; ---- UiMotion: pill bubbling state machine over ui/UiTree ----
 
 (defconst ^usize max-groups 32usize)
 (defconst ^usize max-parts 4usize)
@@ -382,10 +355,6 @@
                 (if (not skip)
                   (let [from (if-some [pi prev-idx] (. (aget (. self :seen) pi) :drawn) (rect-seed to))
                         ^Kind kind (if-some [_ prev-idx] :move :enter)]
-                    ;; Compute horizontal track bounds [tx0, tx1] from all groups on this bar row.
-                    ;; For a sliding active indicator (id < 100) paired with pill groups (id >= 100),
-                    ;; strictly clamp to the current bar's pill groups so blue never leaks outside
-                    ;; the bar (even during bar resizes). Otherwise include `from` so frame 0 starts at `from`.
                     (let-mut [tx0 (min (. to :x) (. from :x))
                               tx1 (max (+ (. to :x) (. to :w)) (+ (. from :x) (. from :w)))
                               pill-x0 1.0e9f32

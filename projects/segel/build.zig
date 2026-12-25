@@ -1,24 +1,7 @@
 const std = @import("std");
 
-// segel: a bespoke Wayland compositor for the M1 MacBook Air (Asahi Linux),
-// written in Zig 0.17 with snabb embedded in-process so policy, layouts,
-// tabs, Dusk-style UI overlays, launcher, notifications, and clipboard share
-// one heap and one epoll loop.
-//
-//   zig build -p build --release      build/segel (ReleaseSafe, with core image)
-//   zig build test                    Zig unit + invariant tests
-//
-// Dynamic glibc linkage is required for Mesa (asahi_dri.so).
-// pie = false fixes the main executable's addresses so snabb's pre-booted
-// core image (--dump-image) maps in ~1 ms without pointer fix-ups.
-// Full segel (main.zig, snabb, natives, IPC, UI) always runs over
-// NativeCompositor (hal/native_adapter.zig): libc, sqlite (snabb's) and, with
-// -Dnative_gpu, EGL + GLESv2 + gbm.
-// -Dbackend=native leaves it out and builds only the standalone segel-native.
 const Backend = enum {
-    /// Only the standalone segel-native binary, and libc-free tests.
     native,
-    /// Full segel on the native stack: the default, so naming it changes nothing.
     native_full,
 };
 
@@ -38,23 +21,12 @@ pub fn build(b: *std.Build) void {
     const cdeps = b.option([]const u8, "cdeps", "prebuilt libsnabbc.a (snabb's zig build cdeps)");
     const tracy = b.option(bool, "tracy", "Tracy zones (virke's trace module)") orelse false;
     const sim = b.option(bool, "sim", "Deterministic simulation hooks via virke.sim (default false)") orelse false;
-    // -Dnative_gpu links segel-native against exactly libEGL, libGLESv2 and
-    // libgbm (Mesa) for src/native/egl_gles.zig; without it the native binary
-    // and both test suites stay libc-free and GPU calls fail with
-    // error.NativeGpuDisabled.
-    // native_full defaults to it on, since segel draws its windows with GLES2.
     const native_gpu = b.option(bool, "native_gpu", "link EGL + GLESv2 + GBM for GPU composition (default true for native_full, false for native)") orelse (backend == .native_full);
     const native_opts = b.addOptions();
     native_opts.addOption(bool, "native_gpu", native_gpu);
-    // The test suites never link a GPU library.
     const test_native_opts = b.addOptions();
     test_native_opts.addOption(bool, "native_gpu", false);
 
-    // sys, the posix wrappers, is virke's (github.com/doueng/virke), shared
-    // with snabb, Tern and skal; build.zig.zon pins it.
-    // -Dprofile keeps symbols and frame pointers (perf, samply); -Dtracy
-    // turns on the Tracy zone and frame mark of each output's render
-    // (virke's trace module). docs/zig-perf-tooling.html in ~/guix.
     const prof = @import("virke").profileOption(b);
     const virke = b.dependency("virke", .{ .target = target, .optimize = optimize, .tracy = tracy, .sim = sim });
     const virke_sgtg2 = b.dependency("virke_sgtg2", .{ .target = target, .optimize = optimize, .sim = sim });
@@ -64,9 +36,6 @@ pub fn build(b: *std.Build) void {
     const trace = virke.module("trace");
     const sgtg2 = virke_sgtg2.module("sgtg2");
 
-    // Standalone pure-Zig + Malm compositor binary (`segel-native`, zero C libs,
-    // link_libc = false). Installed by default when `-Dbackend=native` or built
-    // on demand via `zig build build-native`.
     const native_mod = b.createModule(.{
         .root_source_file = b.path("src/native_main.zig"),
         .target = target,
@@ -100,7 +69,6 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .release = optimize != .debug,
             .sqlite = sqlite_dir,
-            // The same virke as segel's below, or sys exists twice.
             .tracy = tracy,
             .cdeps = cdeps,
         });
@@ -118,14 +86,12 @@ pub fn build(b: *std.Build) void {
         mod.addImport("trace", snabb.import_table.get("trace").?);
         mod.addImport("snabb", snabb);
         mod.addImport("sys", snabb.import_table.get("sys").?);
-        // virke.facts' ring, which native_adapter.zig reports frame times into.
         mod.addImport("facts", snabb.import_table.get("facts").?);
         mod.addImport("sgtg2", sgtg2);
         addVirkeShared(b, mod, virke);
         addMalmImports(b, mod);
         mod.addOptions("native_options", native_opts);
 
-        // GPU composition through src/native/egl_gles.zig; nothing else.
         if (native_gpu) {
             for ([_][]const u8{ "EGL", "GLESv2", "gbm" }) |lib| mod.linkSystemLibrary(lib, .{});
         }
@@ -137,17 +103,10 @@ pub fn build(b: *std.Build) void {
             var dirs = std.mem.tokenizeScalar(u8, rpath, ':');
             while (dirs.next()) |dir| {
                 mod.addRPath(.{ .cwd_relative = dir });
-                // EGL, GLESv2 and gbm are found here: no pkg-config.
                 mod.addLibraryPath(.{ .cwd_relative = dir });
             }
         }
 
-        // The core id names everything compiled into segel's executable except its
-        // own Clojure (src/clj), which segel reload can swap into a running segel:
-        // two builds with one core id differ only there (segel --build-info). A
-        // step that always runs hashes each tree's files by their relative paths,
-        // so a checkout and its Guix store copy get the same id. The libraries'
-        // directories (-Drpath, the inputs' store paths in a Guix build) count too.
         const core_id = b.addSystemCommand(&.{ "sh", "-c", core_id_sh, "_" });
         core_id.has_side_effects = true;
         const core_id_zig = core_id.addOutputFileArg("build_info.zig");
@@ -163,8 +122,6 @@ pub fn build(b: *std.Build) void {
             .name = "segel",
             .root_module = mod,
         });
-        // Fix executable load address so snabb's --dump-image native pointers
-        // remain valid across launches while still dynamically linking Mesa.
         exe.pie = false;
 
         if (with_image) {
@@ -186,8 +143,6 @@ pub fn build(b: *std.Build) void {
         }
     }
 
-    // Zig unit and invariant tests (pure modules: key router, scene, flexbox UI,
-    // native Wayland/DRM/seatd/evdev/SGTG v2/hotswap — zero display server required).
     const tmod = b.createModule(.{
         .root_source_file = b.path("src/tests.zig"),
         .target = target,
@@ -202,15 +157,11 @@ pub fn build(b: *std.Build) void {
     tmod.addOptions("native_options", test_native_opts);
     const tests = b.addTest(.{ .root_module = tmod });
     const run_tests = b.addRunArtifact(tests);
-    // The touchpad corpus test reads SEGEL_TOUCH_CORPUS, which the cache does not
-    // hash: with it set, always run, so a cached skip never stands in for it.
     if (b.graph.environ_map.get("SEGEL_TOUCH_CORPUS") != null) run_tests.has_side_effects = true;
     const test_step = b.step("test", "Zig unit and invariant tests, and that segel reaches into no other project");
     test_step.dependOn(&run_tests.step);
-    // deps/snabb and deps/virke until pinned packages are pushed.
     test_step.dependOn(@import("virke").guard(b, virke, &.{ "deps/snabb", "deps/virke" }));
 
-    // Zero-libc native test suite (verifies pure Zig+Malm core without libc or C libs).
     const native_tmod = b.createModule(.{
         .root_source_file = b.path("src/tests.zig"),
         .target = target,
@@ -228,15 +179,10 @@ pub fn build(b: *std.Build) void {
     const native_test_step = b.step("native-test", "Pure Zig+Malm unit and E2E tests with link_libc = false (zero C libraries)");
     native_test_step.dependOn(&run_native_tests.step);
 
-    // Stage 2 DST harness: synthetic Wayland clients drive the real
-    // NativeWaylandServer and Compositor; roder.malm's focus socket and
-    // ipc.zig's OutBuf run over virke.sim's SimTransport.
     const sim_tmod = b.createModule(.{
         .root_source_file = b.path("src/sim_harness.zig"),
         .target = target,
         .optimize = optimize,
-        // native_adapter's event queue and environment use libc, and the
-        // harness drives that adapter itself, not a model of it.
         .link_libc = true,
     });
     sim_tmod.addImport("sys", virke_sim.module("sys"));
@@ -249,7 +195,6 @@ pub fn build(b: *std.Build) void {
     addMalmImports(b, sim_tmod);
     sim_tmod.addOptions("native_options", test_native_opts);
     const sim_opts = b.addOptions();
-    // guix's sim-hunter nightly sweeps fresh seeds: -Dsim-seed-base=<dated offset> -Dsim-seeds=N.
     sim_opts.addOption(u64, "seed_base", b.option(u64, "sim-seed-base", "Offset added to the compositor DST's seeds (default 0)") orelse 0);
     sim_opts.addOption(u32, "seeds", b.option(u32, "sim-seeds", "Seeds in the compositor DST (default 16, the gate's; a sweep stops after 3000 s)") orelse 16);
     sim_tmod.addOptions("sim_options", sim_opts);
@@ -259,10 +204,6 @@ pub fn build(b: *std.Build) void {
     sim_test_step.dependOn(&run_sim_tests.step);
     test_step.dependOn(&run_sim_tests.step);
 
-    // zig build glsl-check: glslangValidator compiles every GLSL ES string the
-    // Malm modules emit, so a shader that the driver would reject fails here
-    // instead of at segel's first frame on the AGX. The strings come
-    // from the modules themselves (comptime imports), so none can be missed.
     const glsl_step = b.step("glsl-check", "Compile every emitted GLSL ES shader offline with glslangValidator");
     const glsl_bin = b.option([]const u8, "glslang", "the glslangValidator command (default: on PATH)") orelse "glslangValidator";
     const glsl_files = b.addWriteFiles();
@@ -281,9 +222,6 @@ pub fn build(b: *std.Build) void {
         }
     }
 
-    // The benchmarks (bench/main.zig) on the scene's frame path as segel
-    // ships it: zig build bench, perf, check-allocations and profile
-    // (virke's benchSteps); bench/baseline.json is the gate's baseline.
     const bench_segel_mod = b.createModule(.{
         .root_source_file = b.path("src/bench_api.zig"),
         .target = target,
@@ -292,8 +230,6 @@ pub fn build(b: *std.Build) void {
         .omit_frame_pointer = false,
     });
     bench_segel_mod.addImport("sgtg2", virke_sgtg2.module("sgtg2"));
-    // Not virke.module("malm_rt"): that one has the project's mode, and the
-    // router would then be timed with Debug helpers.
     bench_segel_mod.addImport("malm_rt", b.createModule(.{ .root_source_file = virke.path("src/malm_rt.zig") }));
     addMalmImports(b, bench_segel_mod);
     @import("virke").benchSteps(b, virke, .{
@@ -304,11 +240,6 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "segel", .module = bench_segel_mod }},
     });
 
-    // The Malm modules (T503): malm emit-module compiles each .malm to the
-    // Zig module beside it, which stays checked in so a build (Guix's too)
-    // needs no malm. zig build malm regenerates them, with malm on PATH or
-    // -Dmalm=path/to/malm; check.sh gate 1a fails when one is stale, and
-    // gate 1b runs zig build malm-verify.
     const malm_bin = b.option([]const u8, "malm", "the malm command (default: malm on PATH)") orelse "malm";
     const proved_elide = b.option(bool, "proved-elide", "elide ReleaseSafe runtime checks inside unconditionally Z3-proved Malm functions") orelse false;
     const malm_step = b.step("malm", "Regenerate the Zig modules of segel's Malm sources");
@@ -332,11 +263,6 @@ pub fn build(b: *std.Build) void {
     }
 }
 
-/// Gives `mod`, whose "sys" import is already set, virke's malm_rt (the
-/// generated Malm modules' runtime), runtime_ctx (src/paths.zig), and
-/// j313_handoff (src/hal/sched_focus.zig).
-/// runtime_ctx is built on that same sys, because snabb brings its own
-/// instance and one binary cannot hold sys twice.
 fn addVirkeShared(b: *std.Build, mod: *std.Build.Module, virke: *std.Build.Dependency) void {
     mod.addImport("malm_rt", virke.module("malm_rt"));
     const rctx = b.createModule(.{
@@ -350,9 +276,6 @@ fn addVirkeShared(b: *std.Build, mod: *std.Build.Module, virke: *std.Build.Depen
     }));
 }
 
-/// Gives `mod`, whose "malm_rt", "sys" and "snabb" imports are already set, every
-/// malm_modules output and the two Zig files those import, under the names
-/// BUILD.bazel gives them. Each root module gets its own instances, on its own sys.
 fn addMalmImports(b: *std.Build, mod: *std.Build.Module) void {
     const imports = &mod.import_table;
     for ([_][]const u8{ "ui_measure", "ui_motion_ease" }) |name| {
@@ -365,23 +288,17 @@ fn addMalmImports(b: *std.Build, mod: *std.Build.Module) void {
         }));
     }
     for (malm_uses) |use| {
-        // Malm emits relative imports; one left unmapped would put its file in two
-        // modules, which Zig rejects.
         for (use[1]) |path| imports.get(use[0]).?.addImport(path, imports.get(std.fs.path.stem(path)).?);
     }
-    // The bench has no sys, and only the full segel has snabb.
     if (imports.get("sys")) |sys| imports.get("roder_malm").?.addImport("sys", sys);
     if (imports.get("snabb")) |snabb| imports.get("codecs_malm").?.addImport("snabb", snabb);
 }
 
-/// The Malm modules that emit GLSL, checked by zig build glsl-check.
 const glsl_modules = .{
     .{ "shaders", @import("src/render/shaders_malm.zig") },
     .{ "glass", @import("src/render/glass_malm.zig") },
 };
 
-/// Core pure/verified Malm modules gated by `zig build malm-verify` (0 counterexamples,
-/// nothing weaker than specs/malm/<path>.edn records; check.sh gate 1b checks the same).
 pub const verified_malm_modules = [_][]const u8{
     "src/input/touchpad.malm",
     "src/input/keymap.malm",
@@ -404,7 +321,6 @@ pub const verified_malm_modules = [_][]const u8{
     "src/render/glass.malm",
 };
 
-/// Each Malm source and the Zig module malm emit-module makes of it.
 pub const malm_modules = [_][2][]const u8{
     .{ "src/render/clip.malm", "src/render/clip_malm.zig" },
     .{ "src/input/touchpad.malm", "src/input/touchpad_malm.zig" },
@@ -434,8 +350,6 @@ pub const malm_modules = [_][2][]const u8{
     .{ "src/native/draw_list_math.malm", "src/native/draw_list_math_malm.zig" },
 };
 
-/// The files each Malm module imports, by the relative paths malm emits
-/// (BUILD.bazel's SEGEL_MALM_USES and SEGEL_MALM_ZIG_IMPORTS).
 const malm_uses = [_]struct { []const u8, []const []const u8 }{
     .{ "codecs_malm", &.{ "../input/router_malm.zig", "../render/scene_malm.zig", "../input/touchpad_malm.zig", "../render/ui_malm.zig" } },
     .{ "draw_list_math_malm", &.{"../limits.zig"} },
@@ -449,15 +363,10 @@ const malm_uses = [_]struct { []const u8, []const []const u8 }{
     .{ "ui_motion_malm", &.{ "../limits.zig", "ui_malm.zig", "ui_motion_ease.zig" } },
 };
 
-/// DIR:PATHS for core_id_sh.
 fn treeArg(b: *std.Build, root: std.Build.Cache.Path, paths: []const u8) []const u8 {
     return b.fmt("{s}:{s}", .{ root.toString(b.allocator) catch @panic("OOM"), paths });
 }
 
-/// $1 the output .zig, $2 the library directories, then DIR:PATHS per
-/// tree: SHA-256 over $2 and the sorted relative paths and contents of the
-/// files under each DIR's PATHS (but not src/clj or build caches), its first
-/// 16 hex digits as core_id.
 const core_id_sh =
     \\out=$1; libs=$2; shift 2
     \\id=$({ printf '%s\n' "$libs"; for t in "$@"; do

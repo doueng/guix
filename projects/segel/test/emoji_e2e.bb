@@ -1,13 +1,4 @@
 #!/usr/bin/env snabb
-;; Do notifications draw emoji in colour, ZWJ sequences as one glyph?
-;; Boots headless segel (GLES, 2560x1600 @ 1.6) and shows one notification at
-;; a time, saving each frame, then measures the toast's colourful pixels:
-;; plain text has none, emoji have many, and the family emoji written with
-;; ZWJs (one glyph) is far narrower than the same three people without them.
-;; Saves sample.ppm, a notification with several emoji, ZWJ sequences and λ,
-;; in $EMOJI_OUT when set.
-;;
-;; Usage: SEGEL_BIN=build/segel bb test/emoji_e2e.bb
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
@@ -33,7 +24,6 @@
 (defn shot-path [k] (str out-dir "/" (name k) ".ppm"))
 
 (defn segel-expr []
-  ;; Plain cards: a glass card's bright rim would count as glyph ink.
   (str "(segel.core/set-visuals! {:blur false}) (doseq [[k [s b]] '" (pr-str (into [] (map (fn [[k v]] [(shot-path k) v]) cases))) "]"
        "  (swap! segel.main/ui-state assoc :notifications [])"
        "  (segel.main/notify! s b :timeout-ms 0 :id 1)"
@@ -102,7 +92,6 @@
         (gate! (< (:n (:plain m)) 50) "plain text draws no colour")
         (gate! (> (:n (:family-apart m)) 300) "man, woman and girl draw in colour")
         (gate! (> (:n (:sample m)) 1500) "the sample's emoji draw in colour")
-        ;; Noto draws the family as one grey tile, so measure its ink, not colour.
         (gate! (> (:n (:family-zwj i)) 150) "the ZWJ family draws")
         (gate! (> (:width (:family-apart i)) (* 2.2 (:width (:family-zwj i))))
                (format "the ZWJ family is one glyph: %d px wide, three apart %d px"

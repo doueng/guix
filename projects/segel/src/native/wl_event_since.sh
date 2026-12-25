@@ -1,8 +1,4 @@
 #!/bin/sh
-# Prints wl_event_since.zig, made from the XML of every protocol segel speaks:
-#   src/native/wl_event_since.sh > /tmp/since.zig && mv /tmp/since.zig src/native/wl_event_since.zig
-# Needs zig, pkg-config and the protocol packages (check.sh's environment, whose
-# gate 1a fails when the checked-in copy is stale).
 set -e
 cd "$(dirname "$0")/../.."
 wl=$(pkg-config --variable=pkgdatadir wayland-scanner)

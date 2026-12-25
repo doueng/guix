@@ -6,9 +6,6 @@
 
 (defonce ^:private ring-handle (atom nil))
 (defonce ^:private ring-tried? (atom false))
-;; Only the login session's segel writes facts. Headless, nested and eval
-;; runs are tests, and their layouts would otherwise become the newest
-;; :segel/checkpoint on desktop/session main, which a restore replays.
 (defonce ^:private live-session? (atom false))
 
 (defn live-session!
@@ -83,9 +80,6 @@
      :windows windows
      :ts-ms (System/currentTimeMillis)}))
 
-;; :segel/frame-draw-us and :segel/frame-miss? come from the render loop
-;; itself (src/hal/frame_facts.zig, pushed by native_adapter.zig).
-
 (defn emit-state-checkpoint!
   "Emit active workspace, focus class, and full stable-slot keyframe to virke.facts."
   [st & {:keys [durable?]}]
@@ -152,7 +146,6 @@
   (if-not (map? ckpt)
     st
     (let [live-wins (:windows st)
-          ;; Match each checkpoint window slot to an existing live window ID if present.
           [matched unmatched]
           (reduce
            (fn [[acc rem-ckpt] [idx slot-w]]

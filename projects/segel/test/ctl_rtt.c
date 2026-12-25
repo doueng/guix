@@ -1,7 +1,3 @@
-// ctl_rtt SOCKET N: N round trips of one request on segel's control socket,
-// a new connection each, as segel ctl makes them; prints each in ms on one
-// line. test/headless_e2e.clj runs it while the loop waits with a long
-// timeout, to check a request wakes the loop (T421).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
