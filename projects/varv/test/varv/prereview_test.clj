@@ -126,7 +126,7 @@
   (let [script (str (fs/path (fs/create-temp-dir {:prefix "prereview-script"}) "script.edn"))]
     (spit script (pr-str ["VERDICT: pass\nThe mechanism explains the grep result."]))
     (props/check
-     "wf review refuses a flagged evidence diff" 6
+     "wf review refuses a flagged evidence diff" 16
      (prop/for-all [files gen-review-case]
        (let [id (diagnose-run!)
              ev (:evidence (wf/status id))
