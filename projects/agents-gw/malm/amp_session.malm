@@ -1,0 +1,254 @@
+;; The decisions of an AMP/1 session, with no I/O: who may talk, what a packet
+;; may change, what may be in flight, and which command has already run.
+;; The transport asks these before it acts, so each rule is proved once here.
+
+(defconst ^u64 max-skew-ms 60000u64)
+(defconst ^u32 max-term-in-flight 2u32)
+(defconst ^usize dedup-cap 16usize)
+
+(defconst ^u8 hello-reject 0u8)
+(defconst ^u8 hello-new 1u8)
+(defconst ^u8 hello-resume 2u8)
+;; The WELCOME was lost and the phone sent the same HELLO again.
+(defconst ^u8 hello-repeat 3u8)
+
+(defconst ^u8 packet-drop 0u8)
+(defconst ^u8 packet-accept 1u8)
+(defconst ^u8 packet-migrate 2u8)
+
+;; ---- Peer: one pinned phone key ----
+
+(defstruct Peer
+  [^bool authed
+   ^u64 conn-id
+   ^u64 last-ts
+   ^u64 nonce-lo
+   ^u64 nonce-hi
+   ^u32 top-seq]
+  {:invariant [(or (not authed) (> conn-id 0u64))]
+   :defaults {:authed false
+              :conn-id 0u64
+              :last-ts 0u64
+              :nonce-lo 0u64
+              :nonce-hi 0u64
+              :top-seq 0u32}})
+
+(defn ^:total ^:opaque ^bool within-skew [^u64 a ^u64 b]
+  {:ensures {:window (= % (if (>= a b) (<= (- a b) max-skew-ms) (<= (- b a) max-skew-ms)))}}
+  (if (>= a b) (<= (- a b) max-skew-ms) (<= (- b a) max-skew-ms)))
+
+;; Cheap enough to run before the signature check, so a replayed HELLO never
+;; costs an Ed25519 verification.
+(defn ^:total ^bool hello-worth-verifying [^(& Peer) p ^u64 now-ms ^u64 ts ^u64 nonce-lo ^u64 nonce-hi]
+  (and (within-skew now-ms ts)
+       (or (> ts (. p :last-ts))
+           (and (. p :authed)
+                (= ts (. p :last-ts))
+                (= nonce-lo (. p :nonce-lo))
+                (= nonce-hi (. p :nonce-hi))))))
+
+;; asked-conn is the conn_id in the HELLO's header: the live one resumes the
+;; session's streams, any other value starts over under fresh-conn.
+(defn ^:total ^u8 on-hello
+  [^(&mut Peer) p ^bool sig-ok ^u64 now-ms ^u64 ts ^u64 nonce-lo ^u64 nonce-hi
+   ^u64 asked-conn ^u64 fresh-conn ^u32 seq]
+  {:ensures {:signed (or sig-ok (= % hello-reject))
+             :reject-is-inert (or (not (= % hello-reject))
+                                  (and (= (. p :authed) (. (old p) :authed))
+                                       (= (. p :conn-id) (. (old p) :conn-id))
+                                       (= (. p :last-ts) (. (old p) :last-ts))
+                                       (= (. p :top-seq) (. (old p) :top-seq))))
+             :never-replayed (or (= % hello-reject) (= % hello-repeat)
+                                 (and (> ts (. (old p) :last-ts)) (= (. p :last-ts) ts)))
+             :repeat-is-inert (or (not (= % hello-repeat))
+                                  (and (. (old p) :authed)
+                                       (= (. p :conn-id) (. (old p) :conn-id))
+                                       (= (. p :last-ts) (. (old p) :last-ts))
+                                       (= (. p :top-seq) (. (old p) :top-seq))))
+             :resume-keeps-conn (or (not (= % hello-resume))
+                                    (and (. (old p) :authed)
+                                         (= (. p :conn-id) (. (old p) :conn-id))))
+             :new-binds-fresh (or (not (= % hello-new)) (= (. p :conn-id) fresh-conn))
+             :accept-authenticates (or (= % hello-reject) (. p :authed))
+             :clock-monotone (>= (. p :last-ts) (. (old p) :last-ts))}}
+  (cond
+    (or (not sig-ok) (= fresh-conn 0u64)) hello-reject
+    (not (hello-worth-verifying p now-ms ts nonce-lo nonce-hi)) hello-reject
+    (= ts (. p :last-ts)) hello-repeat
+    :else
+    (let [^bool resume (and (. p :authed) (= asked-conn (. p :conn-id)))]
+      (set! (. p :last-ts) ts)
+      (set! (. p :nonce-lo) nonce-lo)
+      (set! (. p :nonce-hi) nonce-hi)
+      (set! (. p :top-seq) seq)
+      (if resume
+        hello-resume
+        (do (set! (. p :conn-id) fresh-conn)
+            (set! (. p :authed) true)
+            hello-new)))))
+
+;; Every packet but HELLO. Only a packet newer than all before it may move the
+;; session to its source address, so a late packet from the old network cannot
+;; pull it back.
+(defn ^:total ^u8 on-packet [^(&mut Peer) p ^u64 conn ^u32 seq]
+  {:ensures {:auth-required (or (= % packet-drop) (and (. (old p) :authed) (= conn (. (old p) :conn-id))))
+             :migrate-only-newer (= (= % packet-migrate)
+                                    (and (. (old p) :authed)
+                                         (= conn (. (old p) :conn-id))
+                                         (> seq (. (old p) :top-seq))))
+             :seq-monotone (>= (. p :top-seq) (. (old p) :top-seq))
+             :binding-kept (and (= (. p :conn-id) (. (old p) :conn-id))
+                                (= (. p :authed) (. (old p) :authed))
+                                (= (. p :last-ts) (. (old p) :last-ts)))}}
+  (cond
+    (not (and (. p :authed) (= conn (. p :conn-id)))) packet-drop
+    (> seq (. p :top-seq)) (do (set! (. p :top-seq) seq) packet-migrate)
+    :else packet-accept))
+
+;; ---- Term frames ----
+
+;; Each frame carries every row changed since acked, so a lost frame costs
+;; nothing but its slot: the next one covers it.
+(defstruct TermWindow
+  [^u64 acked
+   ^u64 older
+   ^u64 newer
+   ^u32 in-flight]
+  {:invariant [(<= in-flight max-term-in-flight)
+               (<= acked newer)
+               (or (< in-flight 1u32) (> newer acked))
+               (or (< in-flight 2u32) (and (> older acked) (> newer older)))]
+   :defaults {:acked 0u64 :older 0u64 :newer 0u64 :in-flight 0u32}})
+
+(defn ^:total ^bool term-can-send [^(& TermWindow) w ^u64 gen]
+  (and (< (. w :in-flight) max-term-in-flight) (> gen (. w :newer))))
+
+(defn ^:total ^bool term-sent [^(&mut TermWindow) w ^u64 gen]
+  {:ensures {:bounded (<= (. w :in-flight) max-term-in-flight)
+             :full-refuses (or (< (. (old w) :in-flight) max-term-in-flight) (not %))
+             :ack-kept (= (. w :acked) (. (old w) :acked))}}
+  (if (term-can-send w gen)
+    (do (set! (. w :older) (. w :newer))
+        (set! (. w :newer) gen)
+        (set! (. w :in-flight) (+ (. w :in-flight) 1u32))
+        true)
+    false))
+
+(defn ^:total ^bool term-acked [^(&mut TermWindow) w ^u64 gen]
+  {:ensures {:monotone (>= (. w :acked) (. (old w) :acked))
+             :only-sent (or (not %) (<= gen (. (old w) :newer)))
+             :never-grows (<= (. w :in-flight) (. (old w) :in-flight))}}
+  (if (and (> gen (. w :acked)) (<= gen (. w :newer)))
+    (do (set! (. w :acked) gen)
+        (set! (. w :in-flight)
+              (cond (= gen (. w :newer)) 0u32
+                    (= (. w :in-flight) 0u32) 0u32
+                    :else 1u32))
+        true)
+    false))
+
+;; No ACK came in time: the window opens again and the rows since acked go out
+;; under the next generation or, when the pane is quiet, the same one.
+(defn ^:total ^void term-lost [^(&mut TermWindow) w]
+  {:ensures {:opens (= (. w :in-flight) 0u32)
+             :ack-kept (= (. w :acked) (. (old w) :acked))}}
+  (set! (. w :in-flight) 0u32)
+  (set! (. w :older) (. w :acked))
+  (set! (. w :newer) (. w :acked)))
+
+;; ---- Reliable streams: byte offsets ----
+
+(defstruct SendSpan
+  [^u32 una
+   ^u32 nxt]
+  {:invariant [(<= una nxt)]
+   :defaults {:una 0u32 :nxt 0u32}})
+
+;; False when the offset would wrap: the session must start over.
+(defn ^:total ^bool span-send [^(&mut SendSpan) s ^u32 n]
+  {:ensures {:advances (or (not %) (= (. s :nxt) (+% (. (old s) :nxt) n)))
+             :never-wraps (>= (. s :nxt) (. (old s) :nxt))
+             :una-kept (= (. s :una) (. (old s) :una))}}
+  (if (> n (- 4294967295u32 (. s :nxt)))
+    false
+    (do (set! (. s :nxt) (+ (. s :nxt) n)) true)))
+
+;; The number of bytes the peer newly holds; an ACK for bytes never sent is 0.
+(defn ^:total ^u32 span-ack [^(&mut SendSpan) s ^u32 cum]
+  {:ensures {:monotone (>= (. s :una) (. (old s) :una))
+             :only-sent (<= (. s :una) (. (old s) :nxt))
+             :freed (= % (- (. s :una) (. (old s) :una)))
+             :nxt-kept (= (. s :nxt) (. (old s) :nxt))}}
+  (if (and (> cum (. s :una)) (<= cum (. s :nxt)))
+    (let [^u32 freed (- cum (. s :una))]
+      (set! (. s :una) cum)
+      freed)
+    0u32))
+
+(defstruct RecvSpan
+  [^u32 nxt]
+  {:defaults {:nxt 0u32}})
+
+;; Bytes [off, off+n) arrived and everything before nxt was delivered: how many
+;; of them, from the end, are new and in order. 0 is a duplicate or a gap.
+(defn ^:total ^u32 recv-advance [^(&mut RecvSpan) r ^u32 off ^u32 n]
+  {:ensures {:monotone (>= (. r :nxt) (. (old r) :nxt))
+             :exactly-once (= % (- (. r :nxt) (. (old r) :nxt)))
+             :no-gap (or (= % 0u32) (<= off (. (old r) :nxt)))
+             :within-packet (<= % n)}}
+  (cond
+    (> n (- 4294967295u32 off)) 0u32
+    (> off (. r :nxt)) 0u32
+    (<= (+ off n) (. r :nxt)) 0u32
+    :else
+    (let [^u32 fresh (- (+ off n) (. r :nxt))]
+      (set! (. r :nxt) (+ off n))
+      fresh)))
+
+;; ---- Commands run at most once ----
+
+(defarray IdHalves dedup-cap u64)
+
+;; 128-bit command ids, newest overwriting oldest. (0, 0) marks an empty slot.
+(defstruct DedupRing
+  [^IdHalves lo
+   ^IdHalves hi
+   ^usize next]
+  {:invariant [(< next dedup-cap)]
+   :defaults {:lo (zeroes IdHalves) :hi (zeroes IdHalves) :next 0usize}})
+
+;; The slot holding the id, or dedup-cap.
+(defn ^:total ^usize dedup-find [^(& DedupRing) r ^u64 lo ^u64 hi]
+  {:ensures {:found (or (= % dedup-cap)
+                        (and (< % dedup-cap)
+                             (= (aget (. r :lo) %) lo)
+                             (= (aget (. r :hi) %) hi)))}}
+  (loop [^usize i 0usize] {:max 17}
+    (cond
+      (>= i dedup-cap) dedup-cap
+      (and (= (aget (. r :lo) i) lo) (= (aget (. r :hi) i) hi)) i
+      :else (recur (+ i 1usize)))))
+
+;; The slot now owned by a command that has not run, or dedup-cap when it has
+;; (or carries no id) and must not run again.
+(defn ^:total ^usize dedup-claim [^(&mut DedupRing) r ^u64 lo ^u64 hi]
+  {:ensures {:recorded (or (= % dedup-cap)
+                           (and (< % dedup-cap)
+                                (= (aget (. r :lo) %) lo)
+                                (= (aget (. r :hi) %) hi)))}}
+  (if (or (and (= lo 0u64) (= hi 0u64)) (< (dedup-find r lo hi) dedup-cap))
+    dedup-cap
+    (let [^usize slot (. r :next)]
+      (set! (aget (. r :lo) slot) lo)
+      (set! (aget (. r :hi) slot) hi)
+      (set! (. r :next) (if (= (+ slot 1usize) dedup-cap) 0usize (+ slot 1usize)))
+      slot)))
+
+;; With :recorded above, this is "never twice": an id in any slot is found, so a
+;; second claim of it is refused until 16 later commands of its ring push it out.
+;; The transport keeps several rings and picks one by id, which 16 slots allow
+;; and Z3 needs: it does not finish the scan of a larger ring.
+(defn ^:total ^bool dedup-recorded-is-found [^(& DedupRing) r ^usize slot]
+  {:requires {:in-ring (< slot dedup-cap)}
+   :ensures {:found %}}
+  (< (dedup-find r (aget (. r :lo) slot) (aget (. r :hi) slot)) dedup-cap))

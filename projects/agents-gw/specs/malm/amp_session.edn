@@ -1,0 +1,117 @@
+{:counts
+ {:proved 14,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 14,
+  :proved-unconditional 14},
+ :proved-unconditional
+ #{"dedup-claim"
+   "dedup-find"
+   "dedup-recorded-is-found"
+   "hello-worth-verifying"
+   "on-hello"
+   "on-packet"
+   "recv-advance"
+   "span-ack"
+   "span-send"
+   "term-acked"
+   "term-can-send"
+   "term-lost"
+   "term-sent"
+   "within-skew"},
+ :assumptions
+ [{:kind :opaque-call,
+   :fn "within-skew",
+   :mode :opaque,
+   :caller "hello-worth-verifying",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "within-skew",
+   :mode :opaque,
+   :caller "on-hello",
+   :callee-status :proved}],
+ :contracts
+ {"DedupRing" {:invariant #{"(< next dedup-cap)"}},
+  "Peer" {:invariant #{"(or (not authed) (> conn-id 0u64))"}},
+  "SendSpan" {:invariant #{"(<= una nxt)"}},
+  "TermWindow"
+  {:invariant
+   #{"(<= acked newer)"
+     "(<= in-flight max-term-in-flight)"
+     "(or (< in-flight 1u32) (> newer acked))"
+     "(or (< in-flight 2u32) (and (> older acked) (> newer older)))"}},
+  "dedup-claim"
+  {:ensures
+   #{":recorded (or (= % dedup-cap) (and (< % dedup-cap) (and (= (aget (. r :lo) %) lo) (= (aget (. r :hi) %) hi))))"}},
+  "dedup-find"
+  {:ensures
+   #{":found (or (= % dedup-cap) (and (< % dedup-cap) (and (= (aget (. r :lo) %) lo) (= (aget (. r :hi) %) hi))))"}},
+  "dedup-recorded-is-found"
+  {:ensures #{":found %"}, :requires #{":in-ring (< slot dedup-cap)"}},
+  "on-hello"
+  {:ensures
+   #{":accept-authenticates (or (= % hello-reject) (. p :authed))"
+     ":clock-monotone (>= (. p :last-ts) (. (old p) :last-ts))"
+     ":never-replayed (or (= % hello-reject) (or (= % hello-repeat) (and (> ts (. (old p) :last-ts)) (= (. p :last-ts) ts))))"
+     ":new-binds-fresh (or (not (= % hello-new)) (= (. p :conn-id) fresh-conn))"
+     ":reject-is-inert (or (not (= % hello-reject)) (and (= (. p :authed) (. (old p) :authed)) (and (= (. p :conn-id) (. (old p) :conn-id)) (and (= (. p :last-ts) (. (old p) :last-ts)) (= (. p :top-seq) (. (old p) :top-seq))))))"
+     ":repeat-is-inert (or (not (= % hello-repeat)) (and (. (old p) :authed) (and (= (. p :conn-id) (. (old p) :conn-id)) (and (= (. p :last-ts) (. (old p) :last-ts)) (= (. p :top-seq) (. (old p) :top-seq))))))"
+     ":resume-keeps-conn (or (not (= % hello-resume)) (and (. (old p) :authed) (= (. p :conn-id) (. (old p) :conn-id))))"
+     ":signed (or sig-ok (= % hello-reject))"}},
+  "on-packet"
+  {:ensures
+   #{":auth-required (or (= % packet-drop) (and (. (old p) :authed) (= conn (. (old p) :conn-id))))"
+     ":binding-kept (and (= (. p :conn-id) (. (old p) :conn-id)) (and (= (. p :authed) (. (old p) :authed)) (= (. p :last-ts) (. (old p) :last-ts))))"
+     ":migrate-only-newer (= (= % packet-migrate) (and (. (old p) :authed) (and (= conn (. (old p) :conn-id)) (> seq (. (old p) :top-seq)))))"
+     ":seq-monotone (>= (. p :top-seq) (. (old p) :top-seq))"}},
+  "recv-advance"
+  {:ensures
+   #{":exactly-once (= % (- (. r :nxt) (. (old r) :nxt)))"
+     ":monotone (>= (. r :nxt) (. (old r) :nxt))"
+     ":no-gap (or (= % 0u32) (<= off (. (old r) :nxt)))"
+     ":within-packet (<= % n)"}},
+  "span-ack"
+  {:ensures
+   #{":freed (= % (- (. s :una) (. (old s) :una)))"
+     ":monotone (>= (. s :una) (. (old s) :una))"
+     ":nxt-kept (= (. s :nxt) (. (old s) :nxt))"
+     ":only-sent (<= (. s :una) (. (old s) :nxt))"}},
+  "span-send"
+  {:ensures
+   #{":advances (or (not %) (= (. s :nxt) (+% (. (old s) :nxt) n)))"
+     ":never-wraps (>= (. s :nxt) (. (old s) :nxt))"
+     ":una-kept (= (. s :una) (. (old s) :una))"}},
+  "term-acked"
+  {:ensures
+   #{":monotone (>= (. w :acked) (. (old w) :acked))"
+     ":never-grows (<= (. w :in-flight) (. (old w) :in-flight))"
+     ":only-sent (or (not %) (<= gen (. (old w) :newer)))"}},
+  "term-lost"
+  {:ensures
+   #{":ack-kept (= (. w :acked) (. (old w) :acked))"
+     ":opens (= (. w :in-flight) 0u32)"}},
+  "term-sent"
+  {:ensures
+   #{":ack-kept (= (. w :acked) (. (old w) :acked))"
+     ":bounded (<= (. w :in-flight) max-term-in-flight)"
+     ":full-refuses (or (< (. (old w) :in-flight) max-term-in-flight) (not %))"}},
+  "within-skew"
+  {:ensures
+   #{":window (= % (if (>= a b) (<= (- a b) max-skew-ms) (<= (- b a) max-skew-ms)))"}}},
+ :rlimit 40000000,
+ :verdicts
+ {"dedup-claim" :proved,
+  "dedup-find" :proved,
+  "dedup-recorded-is-found" :proved,
+  "hello-worth-verifying" :proved,
+  "on-hello" :proved,
+  "on-packet" :proved,
+  "recv-advance" :proved,
+  "span-ack" :proved,
+  "span-send" :proved,
+  "term-acked" :proved,
+  "term-can-send" :proved,
+  "term-lost" :proved,
+  "term-sent" :proved,
+  "within-skew" :proved}}
