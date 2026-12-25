@@ -22,8 +22,18 @@ cf r2 buckets lifecycle replace bazel-remote-cache --rules '[{"id":"expire-30d",
 # 2. Deploy the read-only Worker, then set a secret path token
 #    (openssl is not in PATH on Guix; use node)
 infra/cloudflare/guix-substitutes/deploy.bb
-SECRET=$(node -e 'process.stdout.write(require("crypto").randomBytes(32).toString("hex"))')
-cf workers secrets update SUBSTITUTE_SECRET --worker guix-substitutes --type secret_text --text "$SECRET"
+#    The secret never appears in argv (visible in /proc/<pid>/cmdline), so it
+#    goes through a 0600 temp file and stdin. This also writes the laptop URL
+#    file used in step 2 of "Wiring credentials"; replace <subdomain>.
+(
+  umask 077
+  tmp=$(mktemp)
+  trap 'rm -f "$tmp"' EXIT
+  node -e 'process.stdout.write(require("crypto").randomBytes(32).toString("hex"))' > "$tmp"
+  cf workers secrets update SUBSTITUTE_SECRET --worker guix-substitutes --type secret_text < "$tmp"
+  mkdir -p local
+  printf 'https://guix-substitutes.<subdomain>.workers.dev/%s\n' "$(cat "$tmp")" > local/r2-substitutes-url
+)
 ```
 
 Every command above except `cf auth login` takes `--dry-run`. `deploy.bb` holds
@@ -59,11 +69,6 @@ wrangler or Vite in `node_modules`. A later deploy keeps the secret.
      tailscale ssh root@guix-builder su -s /bin/sh prebuild -c '/var/lib/prebuild/git-shell-commands/prebuild r2-sync'
      ```
 2. **Enable R2 substitutes on the laptop (`asahi-guix`):**
-   Write the Worker URL + secret (single line, no trailing slash) to gitignored `local/r2-substitutes-url`:
-   ```sh
-   mkdir -p local
-   printf 'https://guix-substitutes.<subdomain>.workers.dev/%s\n' "$SECRET" > local/r2-substitutes-url
-   chmod 600 local/r2-substitutes-url
-   ```
+   The step 1 snippet already wrote the Worker URL + secret (single line, no trailing slash) to gitignored `local/r2-substitutes-url` (mode 600).
    Then run `make switch` — `asahi.scm` automatically places R2 first in `substitute-urls` (ahead of `guix-builder:8080` and upstream Guix).
 3. **Reclaim `guix-builder` disk:** once `make builder` confirms R2 substitutes are live, lower `%publish-cache-ttl` in `modules/engstrand/system/builder.scm` from 3 days to `(* 2 3600)` and run `make builder ACTION=deploy`.
