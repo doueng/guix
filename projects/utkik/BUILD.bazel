@@ -42,6 +42,8 @@ UTKIK_SIM_TESTS = glob(["test/utkik/sim*_test.clj"])
 
 snabb_test(
     name = "utkik_test",
+    # Passes in ~1 min idle but hit the 300 s medium timeout at load ~22 (v151).
+    size = "large",
     shard_count = 4,
     test_namespaces = [
         "utkik." + f.removeprefix("test/utkik/").removesuffix(".clj").replace("_", "-")
@@ -60,6 +62,7 @@ snabb_test(
 # cannot miss by chance. The soak draws new ones and plants the known bugs.
 snabb_test(
     name = "utkik_sim_test",
+    size = "large",
     chdir = "projects/utkik",
     data = [":utkik_core"],
     env = UTKIK_ENV | {"UTKIK_PROP_SEED": "1"},
