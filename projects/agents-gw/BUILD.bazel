@@ -1,0 +1,26 @@
+load("@rules_zig//zig:defs.bzl", "zig_test")
+load("//tools/malm:defs.bzl", "malm_zig_module")
+
+package(default_visibility = ["//visibility:public"])
+
+malm_zig_module(
+    name = "amp_session",
+    src = "malm/amp_session.malm",
+    expect_manifest = "specs/malm/amp_session.edn",
+    import_name = "amp_session_malm",
+)
+
+GW_SRCS = glob(
+    ["src/**/*.zig"],
+    exclude = [
+        "src/main.zig",
+        "src/tests.zig",
+    ],
+)
+
+zig_test(
+    name = "agents_gw_test",
+    main = "src/tests.zig",
+    srcs = GW_SRCS,
+    deps = [":amp_session"],
+)

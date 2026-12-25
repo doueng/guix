@@ -595,3 +595,43 @@ test "LZ4 gives back every input and never reads or grows past its bounds" {
     }
     try std.testing.expect(shrunk > 100 and refused > 100);
 }
+
+test "a stream is delivered whole however the sender cuts, repeats and reorders it" {
+    const Link = @import("transport.zig").Link;
+    var rng: std.Random.DefaultPrng = .init(11);
+    const r = rng.random();
+    var straddled: u32 = 0;
+    var sacked: u32 = 0;
+    for (0..300) |_| {
+        const text = try gpa.alloc(u8, r.intRangeAtMost(usize, 1, 40_000));
+        defer gpa.free(text);
+        r.bytes(text);
+        const have = try gpa.alloc(bool, text.len);
+        defer gpa.free(have);
+        @memset(have, false);
+        var link: Link = .{ .gpa = gpa };
+        defer link.deinit();
+        const x = &link.streams[1].rx;
+        const reach_ahead = r.intRangeAtMost(usize, 1, 70_000);
+        const longest = r.intRangeAtMost(usize, 1, amp.max_segment);
+        while (x.span.nxt < text.len) {
+            const back = r.uintAtMost(usize, @min(x.span.nxt, 2000));
+            const off = if (r.uintLessThan(u8, 4) == 0) x.span.nxt - back else @min(x.span.nxt + r.uintLessThan(usize, reach_ahead), text.len - 1);
+            const len = r.intRangeAtMost(usize, 1, @min(longest, text.len - off));
+            const nxt = x.span.nxt;
+            if (off < nxt and off + len > nxt) straddled += 1;
+            try link.onData(.{ .stream = 1, .off = @intCast(off), .bytes = text[off..][0..len] });
+            @memset(have[off..][0..len], true);
+            const ack = link.poll(0).?.stream_ack;
+            try std.testing.expectEqualSlices(u8, text[0..ack.cum], x.ready.items);
+            // The ACK claims nothing that never arrived.
+            for (have[0..ack.cum]) |h| try std.testing.expect(h);
+            for (0..64) |bit| if (ack.sack >> @intCast(bit) & 1 != 0) {
+                sacked += 1;
+                const from = ack.cum + bit * amp.max_segment;
+                for (have[from..][0..amp.max_segment]) |h| try std.testing.expect(h);
+            };
+        }
+    }
+    try std.testing.expect(straddled > 1000 and sacked > 1000);
+}
