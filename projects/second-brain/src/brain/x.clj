@@ -48,24 +48,18 @@
     (for [post posts :when (re-matches #"\d+" (str (:id post)))]
       (post-save source (update post :handle #(when (and % (re-matches #"\w+" %)) %))))))
 
-(defn- link-saves
-  "One save for each distinct web address in LINKS, sharing the keys of SAVE."
-  [save links]
+(defn- link-saves [save links]
   (for [[norm link] (into {} (keep #(when-let [norm (url/normalize %)] [norm %])) links)]
     (merge {:norm-url norm :url link :site (url/site link) :kind (url/kind link)} save)))
 
 (defn- x-host? [link]
   (boolean (some->> (url/raw-host link) (re-find #"(^|\.)(x\.com|twitter\.com|t\.co|twimg\.com)$"))))
 
-(defn- api-post
-  "The full text of an API v2 post with its t.co links written out, and those links."
-  [{:keys [text note_tweet entities]}]
+(defn- api-post [{:keys [text note_tweet entities]}]
   (let [urls (->> (concat (get-in note_tweet [:entities :urls]) (:urls entities))
                   (filter #(and (seq (:url %)) (seq (:expanded_url %))))
-                  ;; Longest first, so that no short link is replaced inside a longer one.
                   (sort-by (comp - count :url)))
         plain (-> (str (or (not-empty (:text note_tweet)) text))
-                  ;; X escapes these three; &amp; goes last so that &amp;lt; stays &lt;.
                   (str/replace "&lt;" "<") (str/replace "&gt;" ">") (str/replace "&amp;" "&"))]
     {:text (reduce (fn [s {:keys [url expanded_url]}] (str/replace s url expanded_url)) plain urls)
      :links (map :expanded_url urls)}))
@@ -155,10 +149,7 @@
                 (link-saves base links))))
       entries))))
 
-(defn- like-js
-  "The path of like.js for PATH, which may be the archive zip. The member is
-  written beside the db, and nothing else in the zip is read."
-  [path]
+(defn- like-js [path]
   (if (str/ends-with? (str/lower-case path) ".zip")
     (let [out (str (fs/create-temp-file {:prefix "like" :suffix ".js"}))
           r @(p/process {:out (fs/file out) :err :string} "unzip" "-p" path "data/like.js")]

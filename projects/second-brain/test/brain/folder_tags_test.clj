@@ -13,7 +13,6 @@
                  "Other Bookmarks" "Other bookmarks" "Mobile Bookmarks"]))
 
 (def gen-path
-  "Folders from the root down, each marked true when the browser made it."
   (gen/vector (gen/one-of [(gen/tuple (gen/return false) gen-own) (gen/tuple (gen/return true) gen-browser)]) 0 5))
 
 (defn- chrome-save [names]

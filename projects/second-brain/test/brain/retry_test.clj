@@ -1,5 +1,4 @@
 (ns brain.retry-test
-  "The fetcher against a scripted site on loopback and a clock the test moves."
   (:require [brain.db :as db]
             [brain.db-test :refer [with-db]]
             [brain.enrich :as enrich]
@@ -15,8 +14,7 @@
   (gen/frequency [[8 (gen/elements [429 503 522])] [2 (gen/elements [200 404 500 403])]]))
 
 (def gen-case
-  (gen/let [;; One answer for good lets a case reach the last try; mixed scripts end sooner.
-            scripts (gen/vector (gen/frequency [[1 (gen/vector gen-answer 8)]
+  (gen/let [scripts (gen/vector (gen/frequency [[1 (gen/vector gen-answer 8)]
                                                 [2 (gen/fmap #(vec (repeat 8 %)) (gen/elements [429 503 522]))]
                                                 [2 (gen/fmap #(into (vec (repeat % 503)) (repeat 8 200)) (gen/choose 1 5))]])
                                 2 4)
@@ -29,9 +27,7 @@
 (defn- due? [{:keys [state tries due]} now]
   (case state :new true :waiting (and (< tries 5) (<= due now)) :done false))
 
-(defn- fetched
-  "The model of one item after a fetch at NOW: the wait doubles from six hours."
-  [{:keys [script tries] :as item} now]
+(defn- fetched [{:keys [script tries] :as item} now]
   (let [answer (first script)
         tries (if (#{429 503 522} answer) (inc tries) tries)]
     (props/reached! answer)
@@ -42,9 +38,7 @@
              {:state :waiting :due (+ now (* hour (nth [6 12 24 48 96] (dec tries))))}
              {:state :done}))))
 
-(defn- site
-  "Answers /N with the next entry of script N, counting each request in HITS."
-  [scripts hits]
+(defn- site [scripts hits]
   (fn [{:keys [uri]}]
     (let [n (parse-long (subs uri 1))
           answer (get-in scripts [n (dec (get (swap! hits update n (fnil inc 0)) n))])]

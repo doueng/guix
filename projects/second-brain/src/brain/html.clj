@@ -32,7 +32,6 @@
     (cond
       (and (nil? folder) (nil? attrs) (nil? open) (nil? close)) out
       folder (recur more path (str/trim (unescape folder)) depth out)
-      ;; A list opens: it belongs to the heading before it, if any.
       open (recur more (if pending (conj path pending) path) nil (conj depth (boolean pending)) out)
       close (recur more (if (peek depth) (pop path) path) nil (if (seq depth) (pop depth) depth) out)
       :else

@@ -46,9 +46,7 @@
 
 (defn- present [s] (when-not (str/blank? s) s))
 
-(defn- step
-  "The model: what each repo should hold after one more export."
-  [model {:keys [n description readme topics language stars archived homepage address?]}]
+(defn- step [model {:keys [n description readme topics language stars archived homepage address?]}]
   (if-not address?
     model
     (let [old (model n)

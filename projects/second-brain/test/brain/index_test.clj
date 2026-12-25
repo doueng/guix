@@ -1,6 +1,4 @@
 (ns brain.index-test
-  "The full-text index holds exactly what the items and tags say after every
-  write, though only the written items are indexed again."
   (:require [brain.db :as db]
             [brain.db-test :refer [with-db]]
             [brain.props :as props]
@@ -21,7 +19,6 @@
 (def command-gens
   {:save (gen/tuple (gen/return :save) gen-save)
    :import (gen/tuple (gen/return :import) (gen/vector gen-save 0 6))
-   ;; Ids up to 8 when at most 6 exist: refreshing an absent item must add no row.
    :update (gen/tuple (gen/return :update) (gen/vector (gen/choose 1 8) 0 3) gen-text)})
 
 (def gen-commands

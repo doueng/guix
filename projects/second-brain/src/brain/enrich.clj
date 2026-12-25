@@ -14,16 +14,12 @@
 (def ^:dynamic *allow-private* false)
 (def ^:dynamic *timeout-ms* 30000)
 
-;; --- extraction
-
 (defn- strip-blocks [page]
   (-> page
       (str/replace #"(?is)<!--.*?-->" " ")
       (str/replace #"(?is)<(script|style|noscript|svg|template|iframe|nav|header|footer|aside|form)\b.*?</\1\s*>" " ")))
 
-(defn- innermost
-  "The longest element named TAG in PAGE, or nil."
-  [page tag]
+(defn- innermost [page tag]
   (->> (re-seq (re-pattern (str "(?is)<" tag "\\b[^>]*>(.*?)</" tag "\\s*>")) page)
        (map second) (sort-by count >) first))
 
@@ -55,8 +51,6 @@
                 (some-> (re-find #"(?is)<title[^>]*>(.*?)</title>" page) second text-of not-empty))
      :description (or (meta-content page "description") (meta-content page "og:description"))
      :body (not-empty (subs text 0 (min max-text (count text))))}))
-
-;; --- fetching
 
 (defn private-host?
   "True when HOST resolves inside this machine or its private networks, which
@@ -96,11 +90,7 @@
   (when-let [host (url/raw-host link)]
     (or *allow-private* (not (private-host? host)))))
 
-(defn- get-following
-  "GET LINK, following up to max-hops redirects and checking each address on
-  the way, so a public page cannot send the fetcher inside. Returns the last
-  response, or :refused."
-  [link]
+(defn- get-following [link]
   (loop [link link hops 0]
     (if-not (allowed? link)
       :refused
@@ -142,22 +132,15 @@
   {:status ok|dead|skipped|error ...} with :title :description :body when the
   page is HTML."
   [link]
-  ;; snabb's HTTP client ignores :timeout, and one silent site would stop the whole run.
   (let [page (future (fetch-now link))
         result (deref page *timeout-ms* nil)]
     (or result
         (do (future-cancel page) {:status "error Timeout"}))))
 
-;; --- applying
-
 (def max-tries 5)
-
-;; The nightly run is the usual caller, so waits shorter than a night would all mean the next night.
 (def first-wait (* 6 3600))
 
-(defn- transient?
-  "True for a failure the site may recover from: it was busy or too slow."
-  [status]
+(defn- transient? [status]
   (boolean (re-matches #"error (429|503|522|\w*Timeout\w*)" (str status))))
 
 (defn- result-sql [id {:keys [status title description body]} now]

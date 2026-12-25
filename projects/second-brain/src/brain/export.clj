@@ -20,7 +20,6 @@
   "TAG as a file name that cannot leave its directory."
   [tag]
   (let [s (-> tag (str/replace #"[^\p{L}\p{N}-]+" "-") (str/replace #"^-+|-+$" ""))]
-    ;; A tag that had to be rewritten gets a mark of its own, so c++ and c# keep separate pages.
     (if (= s tag) s (str (if (seq s) s "topic") "-" (format "%06x" (bit-and (hash tag) 0xffffff))))))
 
 (defn- one-line [s] (-> (str s) (str/replace #"[\[\]\r\n]+" " ") str/trim))
@@ -63,10 +62,7 @@
                               (str/join ", " (remove nil? [status kind target_project varv_thread])) ")")))
        "\n"))
 
-(defn- write-ideas!
-  "One page per proposal of IDEAS that is not dismissed. A page goes away when
-  its proposal is dismissed; any other file in the directory is left alone."
-  [dir ideas]
+(defn- write-ideas! [dir ideas]
   (let [page #(fs/path dir (str (slug %) ".md"))
         {gone true kept false} (group-by #(= "dismissed" (:status %)) ideas)]
     (doseq [idea gone] (fs/delete-if-exists (page (:slug idea))))
@@ -107,9 +103,7 @@
           "\n"))
     {:dir dir :ideas idea-count :maps (count topics) :log (count days)}))
 
-(defn- with-items
-  "ROW, a topic or a day, with the items that match WHERE."
-  [row where]
+(defn- with-items [row where]
   (assoc row :items (db/query (str item-select "WHERE " where))))
 
 (defn export!

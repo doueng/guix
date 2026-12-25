@@ -23,7 +23,6 @@
     (let [f (fs/path (System/getProperty "user.home") ".env" "open_router")]
       (when (fs/exists? f)
         (let [text (str/trim (slurp (str f)))]
-          ;; The file holds the bare key or a KEY=value line.
           (not-empty (str/replace (last (str/split text #"=" 2)) #"^[\"']|[\"']$" "")))))))
 
 (def base-url (or (System/getenv "OPENROUTER_BASE_URL") "https://openrouter.ai/api/v1"))

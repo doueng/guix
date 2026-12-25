@@ -17,7 +17,6 @@
   (gen/hash-map :word (gen/elements words) :tags (gen/set (gen/elements tags)) :source (gen/elements sources)
                 :site (gen/elements ["a.com" "b.com"]) :at (gen/choose 1 50)))
 
-;; 21 items pass the default limit of 20 and 201 the cap of 200.
 (def gen-items (gen/bind (gen/frequency [[6 (gen/choose 0 8)] [2 (gen/elements [20 21])] [1 (gen/elements [200 201])]])
                          #(gen/vector gen-item %)))
 

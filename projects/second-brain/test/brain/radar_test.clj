@@ -25,17 +25,12 @@
           :kind "page" :source "chrome" :saved-at i :tags []}
          m))
 
-(defn- with-file
-  "Call F with the path of a file holding VALUE as JSON, as the builder hands imports over."
-  [value f]
+(defn- with-file [value f]
   (fs/with-temp-dir [dir {}]
     (let [path (str (fs/path dir "in.json"))]
       (spit path (json/generate-string value))
       (f path))))
 
-;; --- the life of a proposal
-
-;; The first two are one idea typed twice; the two long ones differ only at the end.
 (def long-title (str "Move " (str/join " " (repeat 14 "every")) " timer to"))
 (def titles [[:a "Use C++ modules!"] [:a "use c modules"] [:b "H\u00e4mta <b>loggar</b>"]
              [:c (str long-title " one")] [:d (str long-title " two")]])
@@ -60,7 +55,6 @@
               [:promote id thread])})
 
 (def decided-then-proposed-again
-  "The opening a random mix seldom makes: two long ideas, one of them dismissed and then proposed again."
   (let [propose (fn [[idea title]] [:propose idea {:title title :kind "project" :rationale "Less to run." :source_item_ids [1]
                                                    :target_project "kaj"} false])
         [c d] (drop 3 titles)]
@@ -75,9 +69,7 @@
             more (gen/vector (gen/frequency (mapv (fn [w k] [w (commands k)]) weights (sort active))) n)]
     (-> opening (into start) (into more))))
 
-(defn- step
-  "The proposals after COMMAND: a vector in order of id."
-  [ideas [op a b c]]
+(defn- step [ideas [op a b c]]
   (let [there? (and (pos-int? a) (<= a (count ideas)))]
     (case op
       :propose (if c
@@ -112,9 +104,7 @@
           {nil #{"new" "saved"} "status=all" #{"new" "saved" "dismissed" "promoted"}
            "status=dismissed" #{"dismissed"} "status=promoted" #{"promoted"} "status=nonsense" #{"new" "saved"}}))
 
-(defn- tree-agrees?
-  "The exported pages are the ideas not dismissed, and files that are the person's stay."
-  [ideas]
+(defn- tree-agrees? [ideas]
   (let [dir (str (fs/path (fs/parent db/*db*) "brain"))
         mine (map #(str (fs/path dir %)) ["inbox/note.md" "atoms/claim.md" "ideas/mine.md"])
         kept (remove #(= "dismissed" (:status %)) ideas)]
@@ -130,9 +120,7 @@
                            pages))
                    kept)))))
 
-(defn- page-agrees?
-  "The page offers each idea its buttons and links its saves, and titles are text."
-  [ideas]
+(defn- page-agrees? [ideas]
   (let [body (:body (request :get "/ideas" "status=all" {"host" "localhost"} nil))
         buttons (for [[_ id to] (re-seq #"(?s)action=\"/ideas/(\d+)/status\".*?value=\"(saved|dismissed|new)\"" body)] [(parse-long id) to])]
     (and (not (str/includes? body "<b>"))
@@ -156,17 +144,13 @@
                    (props/reached! :again-after-decision))
                  (when (and (= :press op) (#{"null" "https://evil.test"} c)) (props/reached! :cross-site))
                  (when (= 2 (count (filter (comp #{:c :d} :idea) after))) (props/reached! :two-long-titles))
-                 ;; A page written while the idea was open must go once it is dismissed.
                  (when (= :press op) (export/export!))
                  (run-command! cmd)
                  (and (agrees? after) (recur after more)))
                (do (when (some #(= "dismissed" (:status %)) ideas) (props/reached! :dismissed-page))
                    (and (page-agrees? ideas) (tree-agrees? ideas))))))))))
 
-;; --- replies
-
 (def gen-record
-  "[RECORD VALID?]. Titles are numbered, so a repeated one is a repeated idea."
   (gen/let [n (gen/choose 0 9)
             flaw (gen/frequency [[4 (gen/return nil)]
                                  [1 (gen/elements [{:kind "Improvement"} {:kind nil} {:title ""} {:title 7} {:rationale "\n"}
@@ -188,7 +172,6 @@
   (is (every? #(empty? (radar/parse-reply #{1} %)) [nil "" "No." "][" "[1" "[]" "[[1]]"])))
 
 (def gen-uses
-  "Up to five [PROJECT SAVES], what each proposal puts to use and where."
   (gen/vector (gen/tuple (gen/elements [nil "kaj" "segel"]) (gen/not-empty (gen/vector (gen/choose 1 6) 1 3))) 0 5))
 
 (deftest a-reworded-idea-is-dropped
@@ -225,7 +208,6 @@
 (def long-readme (str "# T\n" (str/join (repeat 5000 "long "))))
 
 (def gen-readmes
-  "READMEs of every shape, or enough long ones to fill the profile, which a plain mix hardly ever has."
   (gen/one-of [(gen/vector (gen/elements [nil "" "# Only a title\n" "# T\n\n![shot](a.webp)\n\nDoes one thing.\nAnd more." long-readme]) 0 16)
                (gen/vector (gen/return long-readme) 8 16)]))
 
@@ -255,8 +237,6 @@
                           (map-indexed vector readmes))
                   (or (nil? agents) (str/includes? text "## Setup"))
                   (or (nil? focus) (str/starts-with? text "## Focus")))))))))
-
-;; --- what the laptop reads and writes back
 
 (def gen-item
   (gen/hash-map :kind (gen/elements ["post" "repo" "page" nil])
@@ -293,7 +273,6 @@
                                         (not= "archive" seen)
                                         (or (#{"post" "repo"} kind) (act? seen)))))
                                numbered)
-                 ;; Judging a save makes it recent, whenever it was saved.
                  ranked (sort-by (fn [{:keys [id age judged]}]
                                    (let [judged (when (some #{id} (map :id waiting)) judged)]
                                      [(if (act? judged) 0 1) (if judged 0 age) (- id)]))

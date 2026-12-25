@@ -6,9 +6,7 @@
 
 (def ^:dynamic *reached* nil)
 
-(defn reached!
-  "Record that the state LABEL occurred."
-  [label]
+(defn reached! [label]
   (some-> *reached* (swap! conj label)))
 
 (defn check

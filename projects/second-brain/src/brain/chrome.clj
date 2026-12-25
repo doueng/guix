@@ -23,18 +23,13 @@
   (when-let [us (some-> date-added str parse-long)]
     (when (pos? us) (- (quot us 1000000) 11644473600))))
 
-(defn tag
-  "A folder name as a tag."
-  [folder]
+(defn tag [folder]
   (-> folder str/trim str/lower-case (str/replace #"\s+" "-")))
 
-;; Browsers make these folders themselves, so their names say nothing about a save.
 (def ^:private boilerplate-tags
   #{"bokmärkesfältet" "imported" "bookmarks-bar" "other-bookmarks" "mobile-bookmarks"})
 
-(defn folder-tags
-  "The tags for a save under the folders PATH."
-  [path]
+(defn folder-tags [path]
   (->> path (map tag) (remove str/blank?) (remove boilerplate-tags)))
 
 (defn- walk [source path node]

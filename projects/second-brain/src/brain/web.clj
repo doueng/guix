@@ -15,8 +15,6 @@
 
 (def page-size 50)
 
-;; --- queries
-
 (defn fts-query
   "The user's words as an FTS5 query: every word must match, the last as a prefix."
   [q]
@@ -81,8 +79,6 @@
 (defn sources []
   (db/query "SELECT source, count(DISTINCT item_id) AS n FROM saves GROUP BY source ORDER BY n DESC"))
 
-;; --- pages
-
 (def css
   "body{font:17px/1.45 Georgia,serif;background:#fff1e5;color:#33302e;max-width:44rem;margin:0 auto;padding:.6rem .9rem 3rem}
 a{color:#0d7680;text-decoration:none}h1{font-size:1.3rem;margin:.3rem 0 .6rem}h1 a{color:inherit}
@@ -113,9 +109,7 @@ form.act{display:inline-block;margin:.5rem .4rem 0 0}form.act button{padding:.55
 
 (defn enc [s] (URLEncoder/encode (str s) "UTF-8"))
 
-(defn href
-  "A link to PATH carrying the non-blank PARAMS."
-  [path params]
+(defn href [path params]
   (let [qs (for [[k v] params :when (and v (not= "" (str v)))] (str (name k) "=" (enc v)))]
     (str path (when (seq qs) (str "?" (str/join "&" qs))))))
 
@@ -197,7 +191,6 @@ form.act{display:inline-block;margin:.5rem .4rem 0 0}form.act button{padding:.55
     (db/proposals (case view "active" db/active "all" db/statuses #{view}))))
 
 (def ^:private idea-actions
-  "What the person can press on a proposal, by its status."
   {"new" [["saved" "Save"] ["dismissed" "Dismiss"]]
    "saved" [["dismissed" "Dismiss"] ["new" "Reopen"]]
    "dismissed" [["new" "Reopen"]]
@@ -244,21 +237,15 @@ form.act{display:inline-block;margin:.5rem .4rem 0 0}form.act button{padding:.55
              [:dd (date (:saved_at s)) " · " (:source s) (when (seq (:folder s)) (str " · " (:folder s)))])]
           (when-not (str/blank? (:body it)) [:div.body (:body it)])))
 
-;; --- api
-
 (defn- api-item [it]
   (-> it
       (update :sources #(if % (str/split % #",") []))
       (update :tags #(if % (str/split % #" ") []))))
 
-(defn- whole
-  "The number in S from 1 to MOST, or OTHERWISE when it is unreadable."
-  [s otherwise most]
+(defn- whole [s otherwise most]
   (-> (or (some-> s parse-long) otherwise) (max 1) (min most)))
 
-(defn- api-items
-  "The items for the request's PARAMS. An absent or unreadable limit is 20."
-  [params]
+(defn- api-items [params]
   (let [size (whole (:limit params) 20 200)
         rows (items (assoc (select-keys params [:q :tag :source :site]) :size size))]
     {:items (map api-item (take size rows)) :more (> (count rows) size)}))
@@ -269,9 +256,7 @@ form.act{display:inline-block;margin:.5rem .4rem 0 0}form.act button{padding:.55
         (assoc :meta (some-> (:meta_json it) json/parse-string))
         (dissoc :meta_json))))
 
-(defn- api-answer
-  "The data for an /api/ address, or nil when there is none."
-  [uri params]
+(defn- api-answer [uri params]
   (case uri
     "/api/search" (api-items params)
     "/api/recent" (api-items (select-keys params [:limit]))
@@ -280,8 +265,6 @@ form.act{display:inline-block;margin:.5rem .4rem 0 0}form.act button{padding:.55
     "/api/pending-summaries" {:items (summarize/pending (whole (:limit params) 20 200)) :tags (summarize/known-tags)}
     "/api/radar-input" (radar/input {:days (whole (:days params) 14 3650) :limit (whole (:limit params) 60 200)})
     (api-item-by-id (second (re-matches #"/api/item/(\d+)" uri)))))
-
-;; --- http
 
 (defn parse-params [query-string]
   (let [decode #(try (URLDecoder/decode % "UTF-8") (catch IllegalArgumentException _ nil))]
@@ -311,24 +294,16 @@ form.act{display:inline-block;margin:.5rem .4rem 0 0}form.act button{padding:.55
   the caller in a header; a request without it did not come through serve."
   (System/getenv "BRAIN_OWNER"))
 
-(defn- known-host?
-  "True when the request names this page by loopback or a tailnet name. A page
-  on another site that points its own name at this port names itself instead."
-  [headers]
+(defn- known-host? [headers]
   (boolean (re-matches #"(?i)(127\.0\.0\.1|localhost|\[::1\]|[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net)(:\d+)?"
                        (str (get headers "host")))))
 
-(defn- same-origin?
-  "False when a browser says the request comes from another site."
-  [headers]
+(defn- same-origin? [headers]
   (let [origin (get headers "origin")]
     (or (nil? origin) (= (str/replace origin #"^https?://" "") (get headers "host")))))
 
-(defn- decide
-  "Answer the ideas page's buttons: set the status of proposal ID from FORM."
-  [id {:keys [status view]}]
+(defn- decide [id {:keys [status view]}]
   (cond
-    ;; Promoting needs a thread, so it comes from the laptop and not from here.
     (not (#{"new" "saved" "dismissed"} status)) (html 400 "Unknown status.")
     (not (some-> id parse-long (db/set-proposal-status! status))) (html 404 "No such idea.")
     :else {:status 303 :headers {"Location" (href "/ideas" (when (not= "active" (idea-view view)) {:status (idea-view view)}))} :body ""}))

@@ -25,13 +25,10 @@
   (doseq [[expires-at stale] [[1059 true] [1060 true] [1061 false] [nil true]]]
     (is (= stale (x-api/stale? {:expires_at expires-at} 1000)) (pr-str expires-at))))
 
-;; PROPS_N cases (default 300) from PROPS_SEED (default 933).
 (def props-n (parse-long (or (System/getenv "PROPS_N") "300")))
 (def props-seed (parse-long (or (System/getenv "PROPS_SEED") "933")))
 
-(defn- pager
-  "X's side: serves TIMELINE (ids, newest first) SIZE at a time and counts reads."
-  [timeline size reads]
+(defn- pager [timeline size reads]
   (fn [token]
     (swap! reads inc)
     (let [from (if token (parse-long token) 0)
@@ -85,11 +82,7 @@
   (into {} (for [pair (str/split (str s) #"&") :let [[k v] (str/split pair #"=" 2)]]
              [k (URLDecoder/decode (str v) "UTF-8")])))
 
-(defn- fake-x
-  "X as the RFCs and its docs describe it: a code works once and only with the
-  verifier behind its challenge, and a refresh token works once. STATE holds
-  :expires-in, :status (to fail bookmark reads) and the ids in :timeline."
-  [state]
+(defn- fake-x [state]
   (fn [{:keys [uri query-string headers body]}]
     (let [query (form query-string)
           json-answer (fn [status data] {:status status :headers {"Content-Type" "application/json"}

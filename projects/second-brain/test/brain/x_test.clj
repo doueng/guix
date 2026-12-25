@@ -69,14 +69,12 @@
     (is (= [0 0] ((juxt :new-items :new-saves) (x/import-api! "test/brain/fixtures/x-api.json"))))
     (is (= 1 (count (db/query "SELECT rowid FROM items_fts WHERE items_fts MATCH 'body:quoted_one'"))))))
 
-;; PROPS_N cases (default 100) from PROPS_SEED (default 933).
 (def props-n (parse-long (or (System/getenv "PROPS_N") "100")))
 (def props-seed (parse-long (or (System/getenv "PROPS_SEED") "933")))
 
 (def gen-link (gen/fmap #(str "https://example.com/p" %) (gen/choose 0 30)))
 
 (def gen-body-line
-  "Lines a post may hold, most of them close to the headings around it."
   (gen/elements ["plain words" "" "1. first point" "3. at month end (3 invoices)" "Quoted @someone:"
                  "@someone is right" "@someone (2026)" "- Topic: https://example.com/in-body"
                  "see https://example.com/inline" "│  ├─ notes.md   # aligned" "→ faster 🦀"]))
@@ -97,9 +95,7 @@
             deeper (gen/choose 0 3)]
     {:topics topics :sections sections :deeper deeper}))
 
-(defn- render
-  "The issue as Linear copies it: every line indented a little deeper than the last."
-  [{:keys [topics sections deeper]}]
+(defn- render [{:keys [topics sections deeper]}]
   (->> (concat ["[DOU-37: Twitter Research](https://linear.app/x)" "" "- Section 1: Job-Hunt Agent (13 posts)"
                 "Open-Internet Further Reading" ""]
                (for [[topic links] topics] (str "- " topic ": " (str/join " | " links)))

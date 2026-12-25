@@ -9,7 +9,6 @@
 (defn- tracking? [host k]
   (or (str/starts-with? k "utm_")
       (tracking-params k)
-      ;; x.com share links carry ?s=20&t=...
       (and (= host "x.com") (#{"s" "t" "lang"} k))))
 
 (defn- canon-host [host]
@@ -49,13 +48,11 @@
                                           (filter #(= "list" (first %)) query))]
             (and (= host "youtube.com") (= path "/watch"))
             [host path (filter #(#{"v" "list"} (first %)) query)]
-            ;; One post has many addresses: /user/status/ID, /i/web/status/ID, /ID/photo/1.
             (and (= host "x.com") (re-find #"/status(?:es)?/\d+" path))
             [host (str "/i/status/" (second (re-find #"/status(?:es)?/(\d+)" path))) nil]
             :else [host path query])
           path (str/replace path #"/+$" "")
           query (->> query (remove #(tracking? host (first %))) (sort-by (juxt first (comp str second))))
-          ;; Keep only fragments that route a single-page app.
           fragment (when (and fragment (re-find #"^[!/]" fragment)) fragment)]
       (str "https://" host path
            (when (seq query)
@@ -69,14 +66,10 @@
   (some-> (re-matches #"(?i)https?://([^/?#]+).*" (str/trim (str url))) second
           (str/replace #"^[^@]*@" "") (str/replace #":\d+$" "") str/lower-case))
 
-(defn site
-  "The host to show and filter by."
-  [url]
+(defn site [url]
   (:host (parse url)))
 
-(defn kind
-  "A coarse type from the URL alone."
-  [url]
+(defn kind [url]
   (let [{:keys [host path]} (parse url)]
     (cond
       (nil? host) "page"

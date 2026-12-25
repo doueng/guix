@@ -46,19 +46,11 @@
                  :let [[k v] (str/split pair #"=" 2)]]
              [(URLDecoder/decode k "UTF-8") (URLDecoder/decode (str v) "UTF-8")])))
 
-;; State files
-
 (defn- state-file [{:keys [state-dir]} file] (str state-dir "/" file))
 
-(defn- write-private!
-  "Replace FILE with DATA as JSON. The temporary file is private from its
-  creation, so a token is never readable by others, and a crash leaves the old
-  file whole: X accepts each refresh token once, so a torn file means signing
-  in again."
-  [{:keys [state-dir] :as cfg} file data]
+(defn- write-private! [{:keys [state-dir] :as cfg} file data]
   (fs/create-dirs state-dir {:posix-file-permissions "rwx------"})
   (let [tmp (fs/create-file (state-file cfg (str file "." (random-uuid)))
-                            ;; Not create-temp-file until the deployed snabb has the 0600 fix.
                             {:posix-file-permissions "rw-------"})]
     (spit (str tmp) (json/generate-string data))
     (fs/move tmp (state-file cfg file) {:replace-existing true :atomic-move true})))
@@ -71,8 +63,6 @@
 (defn seen-ids [cfg] (set (read-state cfg "seen-ids.json")))
 (defn mark-seen! [cfg ids]
   (write-private! cfg "seen-ids.json" (sort (into (seen-ids cfg) ids))))
-
-;; Requests
 
 (defn- answer [what {:keys [status body]}]
   (if (= 200 status)
@@ -88,10 +78,7 @@
 
 (defn- now [] (quot (System/currentTimeMillis) 1000))
 
-(defn- request-tokens!
-  "POST FORM to the token endpoint. An app with a secret proves itself with
-  it; one without only names itself."
-  [{:keys [api client-id client-secret]} form]
+(defn- request-tokens! [{:keys [api client-id client-secret]} form]
   (when-not client-id
     (throw (ex-info "no X client id: set X_CLIENT_ID or write X_CLIENT_ID=... to ~/.env/x_api" {})))
   (let [basic (when client-secret
@@ -119,8 +106,6 @@
       (write-private! cfg "tokens.json" renewed)
       renewed)))
 
-;; Signing in
-
 (defn- url64 [bytes] (.encodeToString (.withoutPadding (Base64/getUrlEncoder)) bytes))
 (defn- random-text [] (url64 (let [b (byte-array 32)] (.nextBytes (SecureRandom.) b) b)))
 
@@ -129,10 +114,7 @@
   [verifier]
   (url64 (.digest (MessageDigest/getInstance "SHA-256") (.getBytes ^String verifier "US-ASCII"))))
 
-(defn- callback-handler
-  "Deliver the query of the one callback that carries STATE to RESULT. Any
-  other request is refused and the wait goes on, so a stray page cannot end it."
-  [path state result]
+(defn- callback-handler [path state result]
   (fn [{:keys [uri query-string]}]
     (let [params (parse-query query-string)]
       (if (and (= uri path) (= state (get params "state")))
@@ -170,10 +152,7 @@
                 tokens (assoc tokens :user_id (:id me) :username (:username me))]
             (write-private! cfg "tokens.json" tokens)
             tokens))
-        ;; The grace period lets the browser receive its page.
         (finally (stop :timeout 500))))))
-
-;; Bookmarks
 
 (def ^:private bookmark-params
   {"max_results" 100

@@ -63,9 +63,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
   title, tags, summary, url, body, tokenize='unicode61 remove_diacritics 2');
 ")
 
-(defn lit
-  "X as an SQL literal."
-  [x]
+(defn lit [x]
   (cond (nil? x) "NULL"
         (number? x) (str x)
         :else (str "'" (str/replace (str/replace (str x) "\u0000" "") "'" "''") "'")))
@@ -87,7 +85,6 @@ CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
     (if (str/blank? (:out r)) [] (json/parse-string (:out r) true))))
 
 (def added-columns
-  "Columns added after the first schema, as [table column type]."
   [["items" "fetch_status" "TEXT"]
    ["items" "description" "TEXT"]
    ["items" "summarized_at" "INTEGER"]
@@ -123,14 +120,10 @@ SELECT i.id, i.title,
        coalesce(i.summary, i.description), i.url, i.body
 FROM items i")
 
-(defn reindex!
-  "Rebuild the full-text index from the items and tags."
-  []
+(defn reindex! []
   (exec! (str "BEGIN;\nDELETE FROM items_fts;\n" index-items-sql ";\nCOMMIT;\n")))
 
-(defn- reindex-sql
-  "Statements that refresh the index rows of the items in IDS, an SQL list or subquery."
-  [ids]
+(defn- reindex-sql [ids]
   (str "DELETE FROM items_fts WHERE rowid IN (" ids ");\n"
        index-items-sql " WHERE i.id IN (" ids ");\n"))
 
@@ -174,8 +167,6 @@ FROM items i")
     (when (seq found)
       (reindex-items! (distinct (map :id found)) (str/join (map summary-sql found))))
     {:applied (count found) :skipped (- (count records) (count found))}))
-
-;; --- proposals
 
 (def statuses #{"new" "saved" "dismissed" "promoted"})
 (def active #{"new" "saved"})
@@ -221,6 +212,13 @@ FROM items i")
 (defn- item-id-sql [norm-url]
   (str "(SELECT id FROM items WHERE norm_url = " (lit norm-url) ")"))
 
+(def ^:private preserve-judged-meta-sql
+  (str "CASE WHEN excluded.meta_json IS NULL THEN items.meta_json"
+       " WHEN json_valid(items.meta_json) THEN json_patch(excluded.meta_json, json_object("
+       "'actionability', json_extract(items.meta_json, '$.actionability'),"
+       " 'related_projects', json(json_extract(items.meta_json, '$.related_projects'))))"
+       " ELSE excluded.meta_json END"))
+
 (defn save-sql
   "Statements that record one save. SAVE has :norm-url :url :title :site :kind
   :source :folder :saved-at (epoch seconds), :tags and, when the source carries
@@ -241,12 +239,7 @@ FROM items i")
        " body = coalesce(excluded.body, items.body),"
        " body = coalesce(items.body, excluded.body),")
      " description = coalesce(excluded.description, items.description),"
-     ;; The model's two keys outlive a new import; json_patch drops the ones that are null.
-     " meta_json = CASE WHEN excluded.meta_json IS NULL THEN items.meta_json"
-     " WHEN json_valid(items.meta_json) THEN json_patch(excluded.meta_json, json_object("
-     "'actionability', json_extract(items.meta_json, '$.actionability'),"
-     " 'related_projects', json(json_extract(items.meta_json, '$.related_projects'))))"
-     " ELSE excluded.meta_json END,"
+     " meta_json = " preserve-judged-meta-sql ","
      " added_at = min(coalesce(items.added_at, excluded.added_at), coalesce(excluded.added_at, items.added_at));\n"
      "INSERT INTO saves (item_id, source, folder, title, saved_at) VALUES ("
      item ", " (str/join ", " (map lit [source folder title saved-at]))
