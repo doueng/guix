@@ -300,6 +300,9 @@
                        "--webauthn-rp-id" #$%biogate-rp-id
                        "--webauthn-origin" #$%biogate-origin
                        "--passkey-path" "/var/lib/touchid/passkey"
+                       ;; Hex Ed25519 public key of the phone (agents-gw phones[].approval);
+                       ;; without it /api/approve-signed answers 403.
+                       "--approval-key" "/var/lib/touchid/approval-key"
                        ;; Only these segels get the trust phrase and prompts. biogate
                        ;; hashes what each path points to when a peer connects, so the
                        ;; current system's segel (where segel-session restarts onto after
