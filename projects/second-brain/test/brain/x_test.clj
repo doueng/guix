@@ -86,7 +86,7 @@
             day (gen/choose 1 28)
             title (gen/elements [nil nil "A Title: With (Parens) — and a dash"])
             body (gen/vector gen-body-line 0 8)
-            links (gen/vector gen-link 0 3)]
+            links (gen/fmap (comp vec distinct) (gen/vector gen-link 0 3))]
     {:handle handle :date (format "2026-07-%02d" day) :title title :body body :links links}))
 
 (def gen-issue
@@ -136,6 +136,16 @@
     (is (:pass? result) (pr-str (select-keys result [:seed :shrunk :fail])))
     (is (= #{:several-sections :numbered-line-in-post :topic-line-in-post :links-and-title} (set (keys @reached)))
         "the generator reached every case the parser could confuse")))
+
+(deftest linear-markdown-export
+  (let [text (str/join "\n" ["## 2. Agent Harness (36 Bookmarks) (Part 2.1)" "" "### @tabsopen\\_ (2026-12-14) — A title" ""
+                              "body" "" "**Open-web links:** [https://a.dev/x](<https://a.dev/x>)" "" "---" ""
+                              "## 2. Agent Harness (36 Bookmarks) (Part 2.2)" "" "### @b (2026-12-13)" "" "hi" "" "---"
+                              "## 10. Extra (17 Posts)" "### @c (2026-12-12)" "x"])]
+    (is (= [{:section "Agent Harness" :handle "tabsopen_" :date "2026-12-14" :title "A title" :text "body" :links ["https://a.dev/x"]}
+            {:section "Agent Harness" :handle "b" :date "2026-12-13" :title nil :text "hi" :links []}
+            {:section "Extra" :handle "c" :date "2026-12-12" :title nil :text "x" :links []}]
+           (:entries (x/parse-linear text))))))
 
 (deftest linear-import-is-idempotent
   (with-db

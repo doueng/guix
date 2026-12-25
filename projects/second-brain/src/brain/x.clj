@@ -110,25 +110,26 @@
   a heading that ends in a bookmark count opens a section, and only a handle
   followed by a date opens an entry: posts hold numbered lists and handles too."
   [text]
-  (let [links #(vec (re-seq #"https?://[^\s|]+" %))]
-    (loop [[line & more :as lines] (map str/trim (str/split-lines text)), section nil, entry nil
+  (let [links #(vec (re-seq #"https?://[^\s|<>()\[\]]+" %))]
+    (loop [[line & more :as lines] (map #(str/replace (str/trim %) #"^#{1,6}\s+" "") (str/split-lines text)), section nil, entry nil
            found {:topics [] :entries []}]
       (let [close #(cond-> found
                      entry (update :entries conj
                                    (update entry :text (fn [ls] (str/trim (str/join "\n" ls))))))]
         (if (empty? lines)
           (close)
-          (let [[_ heading] (re-matches #"\d+\.\s+(.+?)\s+\(\d+ (?:Bookmark|Post)s?\)" line)
-                [_ handle date title] (re-matches #"@(\w+) \((\d{4}-\d\d-\d\d)\)(?:\s+—\s+(.+))?" line)
-                [_ entry-links] (when entry (re-matches #"Open-web links:\s*(.+)" line))
+          (let [[_ heading] (re-matches #"\d+\.\s+(.+?)\s+\(\d+ (?:Bookmark|Post)s?\)(?:\s+\(Part [^)]*\))*" line)
+                [_ handle date title] (re-matches #"@((?:\w|\\_)+) \((\d{4}-\d\d-\d\d)\)(?:\s+—\s+(.+))?" line)
+                [_ entry-links] (when entry (re-matches #"(?:\*\*)?Open-web links:(?:\*\*)?\s*(.+)" line))
                 [_ topic topic-links] (when-not entry
                                         (re-matches #"- (.+?): (https?://\S+(?: \| https?://\S+)*)" line))]
             (cond
               heading (recur more heading nil (close))
-              handle (recur more section {:section section :handle handle :date date :title title
+              handle (recur more section {:section section :handle (str/replace handle "\\_" "_") :date date :title title
                                           :text [] :links []}
                             (close))
-              entry-links (recur more section (update entry :links into (links entry-links)) found)
+              entry-links (recur more section (update entry :links #(vec (distinct (into % (links entry-links))))) found)
+              (and entry (= line "---")) (recur more section entry found)
               entry (recur more section (update entry :text conj line) found)
               topic (recur more section nil (update found :topics conj {:name topic :links (links topic-links)}))
               :else (recur more section nil found))))))))
