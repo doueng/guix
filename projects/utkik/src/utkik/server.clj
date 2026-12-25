@@ -273,6 +273,12 @@
   (let [mode (:accept-mode @(:state ctx))]
     (cond-> (:policy ctx) mode (policy/with-accept-mode mode))))
 
+(defn- governed-policy
+  "policy-of with the :live-quota the budget governor weighs."
+  [ctx]
+  (let [quota (connector/quota (:conn-ctx ctx))]
+    (cond-> (policy-of ctx) quota (assoc :live-quota quota))))
+
 (defn- read-command [ctx command args]
   (let [st @(:state ctx)
         now (now-ms ctx)]
@@ -284,7 +290,7 @@
       :events (:events (events-after ctx {:after (:after args 0) :thread (:thread args) :limit (:limit args 20)}))
       :outbox (locking (:lock ctx) (store/outbox-rows (:db ctx) args))
       :policy (policy-of ctx)
-      :budget (model/budget-status st (policy-of ctx) now)
+      :budget (model/budget-status st (governed-policy ctx) now)
       :tickets (vec (sort-by :id (vals (:tickets st))))
       :ticket (model/resolve-ticket st (or (:id args) (:ticket args)))
       :assignments (vec (sort-by :seq (vals (:assignments st))))
@@ -298,7 +304,7 @@
   "Runs Jev tier classification outside the store lock when an explicit
   trigger has no inline override tag, and attaches the current policy."
   [ctx args]
-  (let [pol (policy-of ctx)
+  (let [pol (governed-policy ctx)
         text (str (or (:text args) (:title args) ""))
         tags (jev/parse-inline-tags text)
         explicit? (not= :inferred (some-> (:kind args) keyword))
@@ -338,7 +344,7 @@
                  (let [args' (prepare-ingest ctx args)]
                    (run-commands! ctx id (constantly [{:command :ingest! :args args'}])))
                  (:propose-plan! :approve-design! :dispatch-assignment! :escalate-design! :approve! :triage!)
-                 (let [args' (assoc args :policy (policy-of ctx))]
+                 (let [args' (assoc args :policy (governed-policy ctx))]
                    (run-commands! ctx id (constantly [{:command command :args args'}])))
                  :new-thread!
                  (let [source (keyword (or (:source args) :local))

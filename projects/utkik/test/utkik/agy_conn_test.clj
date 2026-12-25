@@ -25,12 +25,14 @@
 (def fake-server (str (fs/path root "test" "utkik" "fake_acp_server.clj")))
 
 (defn fake-acp-opts
-  "agy connector options that run the fake agy acp on state dir DIR."
+  "agy connector options that run the fake agy acp on state dir DIR, with no
+  shared agy server and no quota to read."
   [dir]
   {:summaries-db (str (fs/path dir "summaries.db"))
    :acp-argv ["snabb" fake-server] :acp-env {"FAKE_ACP_DIR" dir} :backoff-base-ms 50 :backoff-max-ms 200
    ;; the fake is a snabb process: under heavy load it starts slower than the 10 s default
-   :client-wait-ms 60000})
+   :client-wait-ms 60000
+   :server (constantly {:error :no-server}) :usage (constantly {:error :usage-failed :message "no agy here"})})
 
 (defn fake-log
   "The messages the fake agy acp under DIR read, in order."

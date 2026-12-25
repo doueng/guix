@@ -35,7 +35,7 @@
   read ID...|all | unread ID...
   register PORT                 reload the view on PORT after each change
   policy                        show current policy version, accept-mode and spec-dir
-  budget                        show rolling 24h Claude/Gemini usage and throttle flags
+  budget                        show rolling 24h Claude/Gemini usage, agy's live quota and throttle flags
   mode off|observe|auto         change inferred-work accept-mode; it outlives restarts and
                                 overrides policy.edn
   ingest [--source S] [--inferred] [--project P] [--severity S] [--signature SIG] [--evidence F] TEXT
@@ -103,6 +103,23 @@
                                                 (when (and all (:preview t)) [(str "             " (:preview t))])))]
                           row)))
               sections)))))
+
+(defn budget-text
+  "What `utkik budget` prints for the daemon's :budget answer at NOW-MS."
+  [{:keys [claude-teq daily-claude-teq claude-ratio agy-tokens daily-agy-tokens agy-ratio
+           downgrade-varv? downgrade-agy? pause-inferred?] {:keys [at pools error]} :live-quota} now-ms]
+  (let [window (fn [label {:keys [disabled remaining-pct]}]
+                 (str label " " (cond disabled "off" remaining-pct (format "%.0f%% left" remaining-pct) :else "unknown")))
+        pool (fn [label {:keys [five-hour weekly]}] (str label ": " (window "5h" five-hour) ", " (window "week" weekly)))]
+    (str (format "claude: %d / %d teq (%.0f%%)  agy: %d / %d tok (%.0f%%)  downgrade-varv=%s  downgrade-agy=%s  pause-inferred=%s"
+                 claude-teq daily-claude-teq (* 100.0 claude-ratio)
+                 agy-tokens daily-agy-tokens (* 100.0 agy-ratio)
+                 downgrade-varv? downgrade-agy? pause-inferred?)
+         "\nagy quota  "
+         (if pools
+           (format "%s  %s  (read %d min ago)" (pool "gemini" (:gemini pools)) (pool "claude/gpt" (:claude-gpt pools))
+                   (quot (- now-ms at) 60000))
+           (str "unknown: " (or error "not read yet"))))))
 
 (defn show-text [t]
   (str/join
@@ -228,12 +245,7 @@
       "register" (do (need 1) (prn (req! :register-view! {:port a})))
       "policy" (let [{:keys [policy-ver accept-mode spec-dir]} (req! :policy {})]
                  (println (format "policy %s  accept-mode=%s  spec-dir=%s" policy-ver (name accept-mode) spec-dir)))
-      "budget" (let [{:keys [claude-teq daily-claude-teq claude-ratio agy-tokens daily-agy-tokens agy-ratio
-                             downgrade-varv? downgrade-agy? pause-inferred?]} (req! :budget {})]
-                 (println (format "claude: %d / %d teq (%.0f%%)  agy: %d / %d tok (%.0f%%)  downgrade-varv=%s  downgrade-agy=%s  pause-inferred=%s"
-                                  claude-teq daily-claude-teq (* 100.0 claude-ratio)
-                                  agy-tokens daily-agy-tokens (* 100.0 agy-ratio)
-                                  downgrade-varv? downgrade-agy? pause-inferred?)))
+      "budget" (println (budget-text (req! :budget {}) (System/currentTimeMillis)))
       "mode" (do (need 1) (prn (req! :set-accept-mode! {:mode (keyword a)})))
       "ingest" (do (need 1) (prn (req! :ingest! (ingest-args args))))
       "tickets" (doseq [{:keys [id phase title mandate]} (req! :tickets {})]

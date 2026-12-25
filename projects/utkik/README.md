@@ -79,7 +79,11 @@ unchanged, and the Clojure API uses the brief's names.
 - src/utkik/conn/agy_server.clj: a standalone client for the
   ConversationService of the shared `agy server` (the agy-server Shepherd
   service), and `usage!`, which reads the Gemini and Claude/GPT quota left from
-  `agy usage --json`. No connector uses it yet.
+  `agy usage --json`. While that server runs, the agy connector archives and
+  reopens a conversation and its thread together, believes the server's run
+  state over the transcript, and leaves out subagents' conversations.
+  `utkik budget` shows the live quota, and the governor steps agy down or
+  pauses inferred work on it as on the token counts.
 - `utkik help` lists the subcommands. A thread can be named by its canonical
   id (local:L1) or by a handle that matches one thread (L1).
 

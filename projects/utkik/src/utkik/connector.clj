@@ -14,8 +14,11 @@
                 any other connector gets their paths at the end of :text
     :start      (fn [ctx] handle) starts a background connector
     :stop       (fn [handle]) stops it
+    :quota      (fn [handle]) the provider's live quota as last read, without
+                asking now: {:at epoch-ms :pools utkik.conn.agy-server/parse-usage's}
+                or {:at epoch-ms :error text}, nil before the first reading
 
-  A decision is {:action :send|:approve|:accept|:defer|:dismiss|:note|:cancel|:archive|:open
+  A decision is {:action :send|:approve|:accept|:defer|:dismiss|:note|:cancel|:archive|:reopen|:open
   :thread id :card card :text str :attachments [absolute path] :draft map
   :jump map :request-id str}. A decision whose outcome utkik does not know,
   after a crash or a timeout, is dispatched again with the same :request-id, by
@@ -114,6 +117,11 @@
                               ::failed))]
                :when (not= ::failed h)]
            [source h]))))
+
+(defn quota
+  "The live quota a running connector of CTX last read, or nil."
+  [ctx]
+  (some (fn [[source h]] (when-let [f (:quota (connector source))] (f h))) @(:handles ctx)))
 
 (defn stop-connectors!
   "Stops the connectors HANDLES (from start-connectors!) names. Returns nil."

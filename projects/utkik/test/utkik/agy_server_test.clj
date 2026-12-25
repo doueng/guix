@@ -18,7 +18,7 @@
 
 (def token "tok-1")
 
-(defn- with-stub
+(defn with-stub
   "Calls F with the endpoint of a loopback server answering with HANDLER."
   [handler f]
   (let [s (httpkit/run-server handler {:ip "127.0.0.1" :port 0 :legacy-return-value? false})]
@@ -79,7 +79,9 @@
                                            (empty? (annotations "tags")) (dissoc "tags")))
                                   [:convs conversationId])))))))
 
-(defn- stub-agy [state]
+(defn stub-agy
+  "The handler of a stub agy whose conversations are STATE."
+  [state]
   (fn [{:keys [uri headers body request-method]}]
     (let [method (second (re-matches #"/product\.v1\.ConversationService/(\w+)" uri))]
       (cond

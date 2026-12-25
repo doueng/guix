@@ -8,6 +8,10 @@
   of interactive agy in Kaj, and for a session ACP does not hold, the poller
   tails its transcript.jsonl from the byte offset it reached last.
 
+  While the shared agy server runs (utkik.conn.agy-server), archiving goes
+  both ways, its run state comes before the transcript's, and subagents'
+  conversations are left out. Without it everything else works the same.
+
   One conversation has one writer: two lose turns (antigravity-cli #1884).
   Text for a conversation whose interactive agy lives in a Kaj pane is pasted
   into that pane, and ACP never loads it; :open closes the ACP session before
@@ -21,7 +25,11 @@
   session/list polls (5000), :limit sessions kept (30), :idle-ms before an
   idle session is closed (600000), :debounce-ms between streamed previews
   (750), :backoff-base-ms and :backoff-max-ms (1000, 30000), :background
-  (true; false runs no poll loop, for poll-once! by hand)."
+  (true; false runs no poll loop, for poll-once! and poll-usage! by hand),
+  :server (fn [] {:ok endpoint}) finding the shared agy server
+  (agy-server/discover), :scan-ms between readings of its whole list (60000),
+  :usage (fn [] {:ok pools}) reading the live quota (agy-server/usage!) every
+  :usage-interval-ms (600000)."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -29,6 +37,7 @@
             [utkik.acp :as acp]
             [utkik.conn.agy-acp :as agy-acp]
             [utkik.conn.agy-hook :as hook]
+            [utkik.conn.agy-server :as agy-server]
             [utkik.connector :as connector]
             [utkik.sqlite :as sqlite])
   (:import [java.io RandomAccessFile]
@@ -461,12 +470,129 @@
         (recur (:nextCursor r) acc (inc pages))
         (->> acc (sort-by #(str (:updatedAt %)) #(compare %2 %1)) (take limit) vec)))))
 
+(defn- endpoint
+  "The shared agy server's endpoint, or nil when none runs."
+  [h]
+  (some-> (:ok ((get-in h [:opts :server] agy-server/discover)))
+          (update :timeout-ms #(or % 5000))))
+
+(defn- server-failed!
+  "Logs what the agy server answered, once per distinct error, and returns nil."
+  [h {:keys [message]}]
+  (when-not (= message (:server-error @(:status h)))
+    (log! "agy server:" message)
+    (swap! (:status h) assoc :server-error message))
+  nil)
+
+(defn- list-conversations
+  "{:ok {:conversations :whole}}: the newest page, or every page when WHOLE."
+  [ep whole]
+  (loop [token nil acc []]
+    (let [{:keys [ok] :as r} (agy-server/list-conversations ep (cond-> {:page-size 50 :include-archived true}
+                                                                 token (assoc :page-token token)))
+          acc (into acc (:conversations ok))
+          token (:next-page-token ok)]
+      (cond (:error r) r
+            (and whole token) (recur token acc)
+            :else {:ok {:conversations acc :whole whole}}))))
+
+(defn- server-snapshot
+  "What the shared agy server says now of SESSIONS and its newest
+  conversations: {:conversations {id conversation} :undecided #{id} :whole :pushes},
+  nil when it does not answer; :undecided may be subagents'. The whole list is read only every :scan-ms, since archiving
+  a conversation does not move it up."
+  [{:keys [opts state status] :as h} sessions]
+  (when-let [ep (endpoint h)]
+    (let [{:keys [pushes scanned-at subagents]} @state
+          {:keys [ok] :as r} (list-conversations ep (or (nil? scanned-at) (<= (:scan-ms opts 60000) (- (now-ms) scanned-at))))]
+      (if-not ok
+        (server-failed! h r)
+        (let [listed (into {} (map (juxt :id identity)) (:conversations ok))
+              ;; The list leaves out subagents' conversations without saying so.
+              asked (into {} (for [{id :sessionId} sessions
+                                   :when (not (or (listed id) (contains? subagents id)))]
+                               [id (agy-server/get-conversation ep id)]))
+              found (into listed (keep (fn [[id {c :ok}]] (when c [id c]))) asked)
+              failed (into {} (remove #(contains? #{nil :not-found} (:error (val %)))) asked)]
+          (if (seq failed)
+            (server-failed! h (val (first failed)))
+            (swap! status dissoc :server-error))
+          (swap! state update :subagents into (keep (fn [[id c]] (when (:parent-id c) id))) found)
+          {:conversations found :undecided (set (keys failed)) :whole (:whole ok) :pushes pushes})))))
+
+(defn- server-turn
+  "[SEEN' MID-TURN] for a conversation the agy server says is RUN-STATE, whose
+  transcript is read up to OFFSET; MID-TURN is nil when the transcript must
+  tell. The server also calls idle a turn that another agy process runs, so
+  idle counts only for a turn SEEN running there, and until the transcript
+  grows again."
+  [seen run-state offset]
+  (case run-state
+    (:running :cancelling) [:running true]
+    :idle (if (contains? #{:running {:ended offset}} seen) [{:ended offset} false] [nil nil])
+    [seen nil]))
+
+(defn- hear-run-state!
+  "Whether session ID is inside a turn by the agy server's RUN-STATE, or nil
+  when its transcript must tell."
+  [{:keys [state]} id run-state]
+  (let [{:keys [turns tails]} @state
+        [seen mid-turn] (server-turn (turns id) run-state (get-in tails [id :offset]))]
+    (swap! state assoc-in [:turns id] seen)
+    mid-turn))
+
+(defn- agree-archived!
+  "Records that utkik and agy last agreed on conversation ID being ARCHIVED."
+  [h id archived]
+  (let [tid (thread-id id)]
+    (when-not (= archived (boolean (get-in (thread-of h tid) [:meta :agy :archived])))
+      (commit! h :upsert-thread! {:id tid :meta (meta-with h tid {:archived archived})}))
+    (swap! (:state h) assoc-in [:archived id] archived)))
+
+(defn- mirror-archived!
+  "Archives and reopens threads as agy did. Only a change since the two last
+  agreed is agy's doing: a mere difference is the owner's, made here while no
+  server ran. A snapshot from before an owner's own change went out is stale."
+  [{:keys [state] :as h} {:keys [conversations whole pushes]}]
+  (locking (:archive-lock h)
+    (when (= pushes (:pushes @state))
+      (doseq [[id {:keys [parent-id annotations]}] conversations
+              :let [archived (boolean (:archived annotations))]
+              :when (and (not parent-id) (not= archived (get-in @state [:archived id])))
+              :let [tid (thread-id id)
+                    t (thread-of h tid)]
+              :when t]
+        ;; Without :from-source it would wait for a dispatch, which may be waiting for this lock.
+        (when-not (and (not= archived (boolean (get-in t [:meta :agy :archived])))
+                       (not= archived (some? (:archived-at t)))
+                       (:error (commit! h (if archived :archive! :reopen!) {:thread tid :from-source true})))
+          (agree-archived! h id archived)))
+      (when whole (swap! state assoc :scanned-at (now-ms))))))
+
+(defn- push-archived!
+  "Makes agy's conversation ID archived or not, as its thread is now: a retry
+  must not undo what the owner has done since. Nothing happens when no server
+  runs or it does not know the conversation."
+  [h id]
+  (locking (:archive-lock h)
+    (when-let [ep (endpoint h)]
+      (let [t (or (thread-of h (thread-id id)) (throw (ex-info "its thread cannot be read" {:error :unavailable})))
+            archived (some? (:archived-at t))
+            _ (swap! (:state h) update :pushes inc)
+            {:keys [error message]} (agy-server/update-conversation! ep id {:archived archived})]
+        (case error
+          nil (agree-archived! h id archived)
+          (:unreachable :not-found) nil
+          (throw (ex-info message {:error (if (= :invalid-argument error) :failed :unavailable)})))))))
+
 (defn- poll-session!
   "Upserts session S, whose thread is now T (nil when new), when it says
-  something new. A later :updated-at alone is not news: a working session's
-  moves at every poll, and each write is an event kept forever."
-  [{:keys [state] :as h} {:keys [sessionId] :as s} t attached]
+  something new. MID-TURN, unless nil, comes before the transcript's. A later
+  :updated-at alone is not news: a working session's moves at every poll, and
+  each write is an event kept forever."
+  [{:keys [state] :as h} {:keys [sessionId] :as s} t attached mid-turn]
   (let [{:keys [summary offset]} (get-in @state [:tails sessionId])
+        summary (cond-> summary (some? mid-turn) (assoc :mid-turn mid-turn))
         args (thread-args s summary t attached)
         ;; A whole turn can pass between two polls and end as the last one did.
         ;; Where the transcript ended tells them apart, or the thread stays
@@ -521,10 +647,13 @@
 
 (defn- reconcile!
   "Marks idle the working threads that neither SESSIONS (session/list's, only
-  the newest) nor an attached session speaks for, once agy's list says their
-  turn is over: the hook that would have said so never ran."
-  [{:keys [opts state status] :as h} sessions]
-  (let [seen (into (set (map :sessionId sessions)) (keys (:attached @state)))
+  the newest), an attached session nor the agy server's CONVERSATIONS speaks
+  for, once agy's list says their turn is over: the hook that would have said
+  so never ran."
+  [{:keys [opts state status] :as h} sessions conversations]
+  (let [seen (-> (set (map :sessionId sessions))
+                 (into (keys (:attached @state)))
+                 (into (keep (fn [[id c]] (when (#{:running :cancelling} (:run-state c)) id))) conversations))
         working (for [s (:sections (:ok ((:call (:ctx h)) :sections {:source :agy :include-archived true})))
                       t (:threads s)
                       :let [id (conversation-id (:id t))]
@@ -544,24 +673,40 @@
 
 (defn poll-once!
   "One poll of connector handle H: list sessions through ACP, tail the
-  transcripts of those ACP does not hold, upsert what changed, and settle the
-  working threads the list left out. Returns the sessions seen."
+  transcripts of those ACP does not hold, upsert what changed, mirror what agy
+  archived, and settle the working threads the list left out. Returns the
+  sessions seen, without subagents'."
   [h]
   (let [{:keys [opts state]} h
         brain (or (:brain-dir opts) (brain-dir))
-        sessions (list-sessions (client! h) (:limit opts 30))]
-    (doseq [{:keys [sessionId] :as s} sessions
-            :let [id sessionId
-                  attached (contains? (:attached @state) id)]]
-      (when-not attached (swap! state update :tails tail! brain id))
+        attached? #(contains? (:attached @state) %)
+        listed (mapv #(assoc % :attached (attached? (:sessionId %))) (list-sessions (client! h) (:limit opts 30)))
+        _ (doseq [{id :sessionId :keys [attached]} listed :when (not attached)]
+            (swap! state update :tails tail! brain id))
+        ;; After the transcripts, so that what it says of a turn is the newer news.
+        server (server-snapshot h listed)
+        subagents (:subagents @state)
+        sessions (into [] (remove #(subagents (:sessionId %))) listed)]
+    (doseq [{id :sessionId :keys [attached] :as s} sessions
+            ;; ACP took or gave it up meanwhile: what was read is of the wrong kind.
+            :when (= attached (attached? id))
+            :let [mid-turn (hear-run-state! h id (get-in server [:conversations id :run-state]))]]
       (let [{:keys [ok error message]} ((:call (:ctx h)) :thread {:id (thread-id id)})]
         ;; A read that failed is not a new thread: taken for one, the upsert
         ;; would replace the jump and lose the pane token the hook put there.
-        (if (contains? #{nil :not-found} error)
-          (poll-session! h s ok attached)
-          (log! "reading" (thread-id id) "failed:" message))))
-    (reconcile! h sessions)
+        (cond (not (contains? #{nil :not-found} error)) (log! "reading" (thread-id id) "failed:" message)
+              (or ok (not (contains? (:undecided server) id))) (poll-session! h s ok attached mid-turn))))
+    (when server (mirror-archived! h server))
+    (reconcile! h sessions (:conversations server))
     sessions))
+
+(defn poll-usage!
+  "Reads the live quota into connector handle H. When agy cannot tell, the
+  quota is unknown, not the last one known."
+  [{:keys [opts quota]}]
+  (let [{:keys [ok message]} (try ((:usage opts agy-server/usage!))
+                                  (catch Exception e {:message (ex-message e)}))]
+    (reset! quota (if ok {:at (now-ms) :pools ok} {:at (now-ms) :error (or message "agy usage failed")}))))
 
 (defn start
   "Starts the agy acp supervisor and the poller. Returns the handle. Cards
@@ -570,11 +715,13 @@
   (let [opts (get-in ctx [:options :agy])
         run-base (str (random-uuid))
         h {:ctx ctx :opts opts :run-base run-base
-           :state (atom {:tails {} :sent {} :attached {}})
+           :state (atom {:tails {} :sent {} :attached {} :turns {} :subagents #{} :archived {} :pushes 0})
+           :quota (atom nil)
            :status (atom {:polls 0})
            :stopped (atom false)
            :sched (Executors/newSingleThreadScheduledExecutor)
-           :turn-lock (Object.)}
+           :turn-lock (Object.)
+           :archive-lock (Object.)}
         _ (sweep! h nil)
         sup (agy-acp/supervise! run-base {:argv (:acp-argv opts) :env (:acp-env opts)
                                           :backoff-base-ms (:backoff-base-ms opts) :backoff-max-ms (:backoff-max-ms opts)
@@ -603,13 +750,19 @@
                        (while (and (not @(:stopped h)) (< (now-ms) deadline)) (Thread/sleep 50)))
                      (recur (if auth? (inc auth-attempt) 0))))))]
     (cond-> h
+      (:background opts true) (assoc :usage-sched
+                                     ;; Its own thread, since agy usage can take its whole timeout.
+                                     (doto (Executors/newSingleThreadScheduledExecutor)
+                                       (.scheduleWithFixedDelay ^Runnable (fn [] (poll-usage! h)) 0
+                                                                (long (:usage-interval-ms opts 600000)) TimeUnit/MILLISECONDS)))
       (:background opts true) (assoc :thread (doto (Thread. ^Runnable body "utkik-agy") (.setDaemon true) (.start))))))
 
-(defn stop [{:keys [stopped ^Thread thread sup sched]}]
+(defn stop [{:keys [stopped ^Thread thread sup sched usage-sched]}]
   (reset! stopped true)
   (when thread (.join thread 3000))
   (agy-acp/stop-supervisor! sup)
   (.shutdownNow ^ScheduledExecutorService sched)
+  (when usage-sched (.shutdownNow ^ScheduledExecutorService usage-sched))
   nil)
 
 
@@ -809,8 +962,15 @@
           (cancel-turn! h client id)
           [])
 
+        (:archive :reopen)
+        (do (when h (push-archived! h id))
+            ;; The outbox reported the attempts that failed before this one.
+            (if (re-find #"^(archive|reopen) failed: " (str (:trouble t)))
+              [{:command :upsert-thread! :args {:id thread :trouble nil}}]
+              []))
+
         []))))
 
-(connector/register! {:source :agy :start start :stop stop :dispatch dispatch
+(connector/register! {:source :agy :start start :stop stop :dispatch dispatch :quota #(deref (:quota %))
                       :prepare-thread prepare-thread :new-thread new-thread
                       :fork-thread fork-thread :attachments true})

@@ -572,7 +572,9 @@
                  :result {:thread tid}
                  :outbound (when-not (:from-source args) (decision :archive tid nil))}
 
-      :reopen! {:events [(event :reopened tid {:thread-fields {:archived-at nil :snoozed-until nil}})] :result {:thread tid}}
+      :reopen! {:events [(event :reopened tid {:thread-fields {:archived-at nil :snoozed-until nil}})]
+                :result {:thread tid}
+                :outbound (when (and (:archived-at t) (not (:from-source args))) (decision :reopen tid nil))}
 
       :unread!
       {:events [(event :unread tid (if (pos? (:milestone-seq t 0))
@@ -667,9 +669,21 @@
 
 (def ^:private day-ms (* 24 60 60 1000))
 
+(defn- used-share
+  "The used share, 0.0 to 1.0, of the tightest window of quota POOL at NOW-MS,
+  or nil when unknown. A window that has reset since it was read says nothing."
+  [pool now-ms]
+  (->> (vals pool)
+       (filter #(and (:remaining-pct %) (or (nil? (:resets-at %)) (< now-ms (:resets-at %)))))
+       (map #(/ (- 100.0 (:remaining-pct %)) 100.0))
+       (reduce (fn [a b] (if a (max a b) b)) nil)))
+
 (defn budget-status
   "Rolling 24-hour token usage across Claude (varv) and Gemini (agy) against
-  POLICY's :budget thresholds, returning downgrade and inferred-pause flags."
+  POLICY's :budget thresholds, returning downgrade and inferred-pause flags.
+  POLICY's :live-quota (utkik.connector/quota), when known, counts for agy as
+  its tokens do: whichever is nearer its limit decides. Its :claude-gpt pool is
+  shown only, since varv's Claude is not paid from agy's quota."
   [state pol now-ms]
   (let [b (:budget pol)
         cutoff (- (long now-ms) day-ms)
@@ -681,17 +695,22 @@
         c-ratio (if (pos? claude-cap) (/ claude-teq claude-cap) 0.0)
         a-ratio (if (pos? agy-cap) (/ agy-tokens agy-cap) 0.0)
         down-at (double (or (:downgrade-at b) 0.70))
-        pause-at (double (or (:pause-inferred-at b) 0.85))]
+        pause-at (double (or (:pause-inferred-at b) 0.85))
+        live (used-share (get-in pol [:live-quota :pools :gemini]) now-ms)
+        live>= #(and (some? live) (>= live %))]
     {:claude-teq (long claude-teq)
      :agy-tokens (long agy-tokens)
      :daily-claude-teq (long claude-cap)
      :daily-agy-tokens (long agy-cap)
      :claude-ratio c-ratio
      :agy-ratio a-ratio
+     :agy-live-ratio live
+     :live-quota (:live-quota pol)
      :downgrade-varv? (and (pos? claude-cap) (>= c-ratio down-at))
-     :downgrade-agy? (and (pos? agy-cap) (>= a-ratio down-at))
+     :downgrade-agy? (or (and (pos? agy-cap) (>= a-ratio down-at)) (live>= down-at))
      :pause-inferred? (or (and (pos? claude-cap) (>= c-ratio pause-at))
-                          (and (pos? agy-cap) (>= a-ratio pause-at)))}))
+                          (and (pos? agy-cap) (>= a-ratio pause-at))
+                          (live>= pause-at))}))
 
 (defn- inferred-throttle-reason
   "Why an inferred trigger with SIGNATURE under RULE should be throttled at
