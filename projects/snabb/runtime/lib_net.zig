@@ -60,9 +60,49 @@ fn netError(e: anyerror, host: []const u8) E {
     };
 }
 
-fn offThread(comptime f: anytype, job: anytype) E!void {
+fn monoMs() i64 {
+    return @intCast(sys.monotonicNs() / std.time.ns_per_ms);
+}
+
+/// How long an exchange may take, in ms (0: no limit), and the limit it passed.
+/// connect_ms bounds each time it connects, request_ms the whole of it.
+const Watch = struct {
+    connect_ms: i64,
+    request_ms: i64,
+    start: i64,
+    /// When it began to connect; 0 once it has a connection.
+    connecting_since: std.atomic.Value(i64),
+    expired: std.atomic.Value(Expired) = .init(.none),
+
+    const Expired = enum(u8) { none, connect, request };
+
+    fn init(connect_ms: i64, request_ms: i64) Watch {
+        const now = monoMs();
+        return .{ .connect_ms = connect_ms, .request_ms = request_ms, .start = now, .connecting_since = .init(now) };
+    }
+
+    /// The ms to wait before looking again, or -1 for no limit; 0 when a
+    /// limit has passed.
+    fn left(w: *Watch) i64 {
+        const now = monoMs();
+        const since = w.connecting_since.load(.acquire);
+        var ms: i64 = std.math.maxInt(i64);
+        if (w.request_ms > 0) ms = w.start + w.request_ms - now;
+        // A retry connects again without waking the waiter, so it never
+        // sleeps past the earliest time such a connect could run out.
+        if (w.connect_ms > 0) ms = @min(ms, if (since == 0) w.connect_ms else since + w.connect_ms - now);
+        if (ms == std.math.maxInt(i64)) return -1;
+        if (ms > 0) return ms;
+        w.expired.store(if (since == 0) .request else .connect, .release);
+        return 0;
+    }
+};
+
+/// Runs f(job) on a thread while other fibers go on. When WATCH runs out,
+/// the job is cancelled: the call it blocks in fails with error.Canceled.
+fn offThread(comptime f: anytype, job: anytype, watch: ?*Watch) E!void {
     const fiber = @import("lib_fiber.zig");
-    _ = theClient();
+    const io = theClient().io;
     const fds = sys.pipe2(.{ .CLOEXEC = true }) catch return err.throwf(.IOException, "pipe failed", .{});
     defer sys.close(fds[0]);
     const Run = struct {
@@ -72,16 +112,18 @@ fn offThread(comptime f: anytype, job: anytype) E!void {
             sys.close(w);
         }
     };
-    const t = std.Thread.spawn(.{}, Run.run, .{ job, fds[1] }) catch {
+    var task = io.concurrent(Run.run, .{ job, fds[1] }) catch {
         sys.close(fds[1]);
         return err.throwf(.OutOfMemoryError, "unable to create native thread", .{});
     };
     var tries: u32 = 0;
     while (tries < std.math.maxInt(u32)) : (tries += 1) {
-        const w = fiber.park(0, fds[0], posix.POLL.IN, -1) catch .none;
-        if (w == .fd) break;
+        const ms = if (watch) |w| w.left() else -1;
+        if (ms == 0) return task.cancel(io);
+        const woke = fiber.park(0, fds[0], posix.POLL.IN, ms) catch .none;
+        if (woke == .fd) break;
     }
-    t.join();
+    task.await(io);
 }
 
 const Exchange = struct {
@@ -100,6 +142,7 @@ const Exchange = struct {
     head: raw.List(std.http.Header) = .empty,
     resp: []u8 = &.{},
     fail: ?anyerror = null,
+    watch: Watch,
 };
 
 fn exchange(j: *Exchange) void {
@@ -107,6 +150,9 @@ fn exchange(j: *Exchange) void {
         var last = e;
         var tries: usize = 0;
         while (stale(last) and idempotent(j.method) and tries <= theClient().connection_pool.free_size) : (tries += 1) {
+            // Only the first call after a cancel fails: a retry would run on.
+            if (j.watch.expired.load(.acquire) != .none) break;
+            j.watch.connecting_since.store(monoMs(), .release);
             j.head = .empty;
             j.status = 0;
             j.resp = &.{};
@@ -137,6 +183,7 @@ fn idempotent(m: std.http.Method) bool {
 fn exchangeOr(j: *Exchange) !void {
     const c = theClient();
     const conn = try connect(c, j.uri, j.host);
+    j.watch.connecting_since.store(0, .release);
     var req = try c.request(j.method, j.uri, .{
         .connection = conn,
         .redirect_behavior = .unhandled,
@@ -199,7 +246,7 @@ fn oom() E {
 }
 
 fn httpSend(args: []Value) E!Value {
-    try arity(args, 4, "http-send*");
+    try arity(args, 6, "http-send*");
     try @import("lib_sim.zig").guardSyscall("http-send*");
     const method_name = try strArg(args[0], "method");
     const method = std.meta.stringToEnum(std.http.Method, method_name) orelse
@@ -214,6 +261,7 @@ fn httpSend(args: []Value) E!Value {
         .authorization = .default,
         .hdrs = &.{},
         .body = null,
+        .watch = undefined,
     };
     defer j.arena.deinit();
     const a = j.arena.allocator();
@@ -250,8 +298,13 @@ fn httpSend(args: []Value) E!Value {
     j.hdrs = hdrs[0..nh];
     j.body = if (args[3] != .nil) (a.dupe(u8, try lib_str.bytesArg(args[3])) catch return oom()) else if (method.requestHasBody()) "" else null;
 
-    try offThread(exchange, &j);
-    if (j.fail) |e| return netError(e, j.host);
+    j.watch = .init(@max(0, try msArg(args[4])), @max(0, try msArg(args[5])));
+    try offThread(exchange, &j, &j.watch);
+    if (j.fail) |e| return switch (j.watch.expired.load(.acquire)) {
+        .none => netError(e, j.host),
+        .connect => err.throwf(.HttpConnectTimeoutException, "HTTP connect timed out", .{}),
+        .request => err.throwf(.HttpTimeoutException, "request timed out", .{}),
+    };
 
     var hv = coll.empty_vector;
     for (j.head.items()) |h| {
@@ -663,7 +716,7 @@ fn tlsHandshake(args: []Value) E!Value {
     j.host = j.host_buf[0..host.len];
     const url = std.fmt.bufPrint(&j.url_buf, "https://{s}:{d}/", .{ j.host, port }) catch return err.throwf(.IllegalArgumentException, "host too long", .{});
     j.uri = std.Uri.parse(url) catch return err.throwf(.IllegalArgumentException, "invalid host: {s}", .{j.host});
-    try offThread(Job.run, &j);
+    try offThread(Job.run, &j, null);
     if (j.fail) |e| return netError(e, j.host);
     return .true;
 }

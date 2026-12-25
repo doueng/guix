@@ -90,11 +90,12 @@
   (when-let [host (url/raw-host link)]
     (or *allow-private* (not (private-host? host)))))
 
-(defn- get-following [link]
+(defn- get-following [link deadline]
   (loop [link link hops 0]
     (if-not (allowed? link)
       :refused
       (let [r (http/get link {:client @client :as :stream :throw false
+                              :timeout (max 1 (quot (- deadline (System/nanoTime)) 1000000))
                               :headers {"User-Agent" "Mozilla/5.0 (X11; Linux) second-brain/1 (personal bookmark archiver)"
                                         "Accept" "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5"}})
             location (get-in r [:headers "location"])]
@@ -103,11 +104,15 @@
               (recur (str (.resolve (java.net.URI. link) (str/replace location " " "%20"))) (inc hops)))
           r)))))
 
-(defn- fetch-now [link]
+(defn fetch
+  "Fetch LINK within *timeout-ms*, redirects and body included, and return
+  {:status ok|dead|skipped|error ...} with :title :description :body when the
+  page is HTML."
+  [link]
   (if-not (allowed? link)
     {:status "skipped"}
     (try
-      (let [r (get-following link)
+      (let [r (get-following link (+ (System/nanoTime) (* 1000000 *timeout-ms*)))
             ctype (when (map? r) (get-in r [:headers "content-type"]))]
         (cond
           (= :refused r) {:status "skipped"}
@@ -126,16 +131,6 @@
         (if (instance? java.net.UnknownHostException (ex-cause e))
           {:status "dead"}
           {:status (str "error " (.getSimpleName (class e)))})))))
-
-(defn fetch
-  "Fetch LINK within *timeout-ms*, redirects and body included, and return
-  {:status ok|dead|skipped|error ...} with :title :description :body when the
-  page is HTML."
-  [link]
-  (let [page (future (fetch-now link))
-        result (deref page *timeout-ms* nil)]
-    (or result
-        (do (future-cancel page) {:status "error Timeout"}))))
 
 (def max-tries 5)
 (def first-wait (* 6 3600))

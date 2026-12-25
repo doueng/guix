@@ -120,16 +120,36 @@
               (< i 100) (recur (inc i))
               :else (throw (java.io.IOException. "Could not create a temp file")))))))
 
+(declare new-uri* URI uri-path)
+
+(defn- escape-uri [s unsafe]
+  (clojure.string/replace s unsafe #(apply str (map (fn [b] (format "%%%02X" (bit-and b 0xff))) (.getBytes ^String % "UTF-8")))))
+
+(defn uri-decode
+  "S with its %XX escapes read as UTF-8. An escape Java's URI parser would
+  have refused stays as it is, since snabb's parser lets it through."
+  [s]
+  (if (and s (clojure.string/includes? s "%"))
+    (clojure.string/replace s #"(?:%[0-9a-fA-F]{2})+"
+                            (fn [run] (String. (byte-array (map #(unchecked-byte (Integer/parseInt % 16)) (re-seq #"[0-9a-fA-F]{2}" run))) "UTF-8")))
+    s))
+
 (def FileFilter (interface* "java.io.FileFilter"))
 (def FilenameFilter (interface* "java.io.FilenameFilter"))
 (def SqlDate (snabb.impl/host-class* "java.sql.Date" java.util.Date [] [] {}))
+
+(defn- uri-text
+  "The absolute path of file F, with the / at its end that marks a directory in a URI."
+  [f]
+  (let [p (.getAbsolutePath f)]
+    (if (and (.isDirectory f) (not (clojure.string/ends-with? p "/"))) (str p "/") p)))
 
 (defhost File "java.io.File" [path]
   {:ifaces [Comparable]
    :new (fn
           ([p] (if (nil? p)
                  (throw (NullPointerException.))
-                 (file* (path-of p))))
+                 (file* (if (instance? URI p) (uri-path p) (path-of p)))))
           ([parent child]
            (cond (nil? parent) (file* (path-of child))
                  :else (child-file* (path-of parent) (path-of child)))))
@@ -204,7 +224,8 @@
   (renameTo [_ dest] (snabb.impl/file-rename* (absolute* path) (absolute* (path-of dest))))
   (createNewFile [_] (snabb.impl/file-create* (absolute* path)))
   (toPath [_] (new* Path path))
-  (toURI [this] (new-uri* (str "file:" (.getAbsolutePath this) (when (.isDirectory this) "/"))))
+  ;; Java leaves non-ASCII text alone here but not in Path.toUri.
+  (toURI [this] (new-uri* (str "file:" (escape-uri (uri-text this) #"[\x00-\x20\"#%<>?\[\\\]^`{|}\x7f-\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+"))))
   (compareTo [_ other] (compare path (path-of other)))
   (equals [_ other] (and (instance? File other) (= path (path-of other))))
   (hashCode [_] (bit-xor (java-string-hash path) 1234321)))
@@ -274,7 +295,7 @@
   (subpath [_ i j] (path* (clojure.string/join "/" (subvec (vec (path-names path)) i j))))
   (iterator [_] (.iterator ^Iterable (map path* (path-names path))))
   (seq [_] (seq (map path* (path-names path))))
-  (toUri [this] (.toURI (.toFile this)))
+  (toUri [this] (new-uri* (str "file://" (escape-uri (uri-text (.toFile this)) #"[\x00-\x20\"#%<>?\[\\\]^`{|}\x7f]+|[^\x00-\x7f]+"))))
   (compareTo [_ other] (compare path (path-of other)))
   (equals [_ other] (and (instance? Path other) (= path (path-of other))))
   (hashCode [_] (java-string-hash path)))
@@ -284,7 +305,13 @@
 
 (defn- paths-get [p & more]
   (let [more (if (and (= 1 (count more)) (not (string? (first more))) (not (instance? Path (first more)))) (seq (first more)) more)]
-    (apply get-path* (path-of p) (map path-of more))))
+    (if (and (instance? URI p) (empty? more))
+      (let [scheme (.getScheme p)]
+        (when-not scheme (throw (IllegalArgumentException. "Missing scheme")))
+        (when-not (= "file" (clojure.string/lower-case scheme))
+          (throw (java.nio.file.FileSystemNotFoundException. (str "Provider \"" scheme "\" not installed"))))
+        (path* (uri-path p)))
+      (apply get-path* (path-of p) (map path-of more)))))
 
 (defhost Paths "java.nio.file.Paths" []
   {:statics {"get" paths-get}})
@@ -331,7 +358,7 @@
   (getUserInfo [_] (nth parts 1))
   (getHost [_] (nth parts 2))
   (getPort [_] (nth parts 3))
-  (getPath [_] (nth parts 4))
+  (getPath [_] (uri-decode (nth parts 4)))
   (getRawPath [_] (nth parts 4))
   (getQuery [_] (nth parts 5))
   (getRawQuery [_] (nth parts 5))
@@ -352,6 +379,19 @@
   (compareTo [_ other] (compare s (str other)))
   (equals [_ other] (and (instance? URI other) (= s (str other))))
   (hashCode [_] (java-string-hash s)))
+
+(defn- uri-path
+  "The path file URI U names."
+  [u]
+  (let [bad (fn [why] (throw (IllegalArgumentException. why)))
+        path (.getPath u)]
+    (cond (not (.isAbsolute u)) (bad "URI is not absolute")
+          (not (clojure.string/starts-with? path "/")) (bad "URI is not hierarchical")
+          (not= "file" (clojure.string/lower-case (.getScheme u))) (bad "URI scheme is not \"file\"")
+          (seq (.getAuthority u)) (bad "URI has an authority component")
+          (.getFragment u) (bad "URI has a fragment component")
+          (.getQuery u) (bad "URI has a query component")
+          :else path)))
 
 (defhost URL "java.net.URL" [s parts]
   {:new (fn [s]

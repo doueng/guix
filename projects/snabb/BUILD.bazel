@@ -443,6 +443,8 @@ snabb_image_binary(
         ("tasks_order_test", "test/runtime/tasks_order.clj", ["$(rootpath :snabb)"], [":snabb"], {}, []),
         ("array_map_order_test", "test/runtime/array_map_order.clj", [], [], {}, []),
         ("mkdirs_race_test", "test/runtime/mkdirs_race.clj", ["$(rootpath :snabb)"], [":snabb"], {}, []),
+        ("file_uri_test", "test/runtime/file_uri.clj", [], [], {}, []),
+        ("http_timeout_test", "test/runtime/http_timeout.clj", [], [], {}, []),
         ("flat_test", "test/runtime/flat.clj", [], [], {}, []),
         ("flat_gc_test", "test/runtime/flat.clj", [], [], {"FBB_GC_BUDGET_KB": "256"}, []),
         ("flat_unmap_props_test", "test/runtime/flat_unmap_props.clj", ["$(rootpath :snabb)"], [":snabb", "test/runtime/flat_unmap_child.clj"], {}, []),

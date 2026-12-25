@@ -2,6 +2,7 @@
 ;; (src/babashka/sqlite.clj), MIT License, Copyright (c) 2026 Michiel Borkent.
 ;; Changes: the namespace is utkik.sqlite (adapted from varv.sqlite), and the
 ;; library path honors UTKIK_SQLITE_LIB and the Guix Home profile before the soname.
+;; A closed connection refuses use, and closing it again does nothing.
 (ns utkik.sqlite
   "Use SQLite from babashka through babashka.ffi. Pass SQL as a string or
   as a [sql & params] vector:
@@ -112,14 +113,21 @@
            (throw (ex-info (str "sqlite3: " msg) {:path path :vfs vfs :rc rc}))))
        (c-busy-timeout db (int (if (some? busy-timeout-ms) busy-timeout-ms 5000)))
        ;; Shared, not confined, arena: sqlite calls callbacks on whichever thread runs the statement.
-       {:db db :arenas (atom [])}))))
+       {:db db :arenas (atom []) :closed (atom false)}))))
+
+(defn- open-db
+  "The handle of conn. sqlite frees it on close and reads freed memory if
+  given it again, which can kill the process."
+  [{:keys [db closed]}]
+  (when @closed (throw (ex-info "sqlite3: the connection is closed" {:closed true})))
+  db)
 
 (defn close!
   "Closes a connection from open and releases its registered functions.
-  Returns nil."
-  [{:keys [db arenas]}]
-  (c-close db)
-  (when arenas
+  Closing it again does nothing. Returns nil."
+  [{:keys [db arenas closed]}]
+  (when (compare-and-set! closed false true)
+    (c-close db)
     (doseq [a @arenas] (.close ^java.lang.AutoCloseable a))
     (reset! arenas []))
   nil)
@@ -177,7 +185,7 @@
 (defn- run* [conn q collect-rows?]
   (with-open [arena (ffi/confined-arena)]
     (let [[sql & params] (if (string? q) [q] q)
-          db (:db conn)
+          db (open-db conn)
           pstmt (ffi/alloc arena :pointer)]
       (try
         (when-not (zero? (c-prepare db sql -1 pstmt ffi/null))
@@ -233,8 +241,12 @@
     (mapv (fn [i] (decode-value (ffi/read argv :pointer (* 8 i))))
           (range argc))))
 
-(defn- register! [{:keys [db arenas] :as conn} arena name nargs deterministic xfunc xstep xfinal]
-  (let [rc (c-create-function db name nargs
+(defn- register! [{:keys [arenas] :as conn} arena name nargs deterministic xfunc xstep xfinal]
+  (let [db (try (open-db conn)
+                (catch Throwable e
+                  (.close ^java.lang.AutoCloseable arena)
+                  (throw e)))
+        rc (c-create-function db name nargs
                               (cond-> SQLITE-UTF8 deterministic (bit-or SQLITE-DETERMINISTIC))
                               ffi/null
                               (or xfunc ffi/null)
@@ -384,6 +396,6 @@
   The interrupted query throws an exception. Returns nil."
   "sqlite3_interrupt" [:pointer] :void
   interrupt-native
-  [{:keys [db]}]
-  (interrupt-native db)
+  [conn]
+  (interrupt-native (open-db conn))
   nil)

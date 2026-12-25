@@ -43,6 +43,8 @@ BRAIN_TEST_NAMESPACES = [
 [
     snabb_test(
         name = ns,
+        # The pinned snabb may predate the :timeout that ends a fetch.
+        snabb = "//projects/snabb:snabb_release" if ns in ["enrich_test", "retry_test"] else None,
         chdir = "projects/second-brain",
         deps = [":second_brain_lib"],
         data = BRAIN_DATA,

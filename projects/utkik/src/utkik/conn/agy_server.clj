@@ -7,6 +7,7 @@
             [clojure.string :as str])
   (:import [java.io IOException]
            [java.net ConnectException]
+           [java.net.http HttpTimeoutException]
            [java.time OffsetDateTime]))
 
 (defn- fail [code & message] {:error code :message (apply str message)})
@@ -87,21 +88,18 @@
       :else (fail :bad-response "HTTP " status " without a Connect JSON body"))))
 
 (defn- call! [{:keys [address token timeout-ms] :or {timeout-ms 10000}} method body]
-  ;; snabb's HttpClient ignores :timeout.
-  (let [f (future
-            (try
-              (decode-response
-               (http/post (str "http://" address "/product.v1.ConversationService/" method)
-                          {:headers {"Content-Type" "application/json"
-                                     "Connect-Protocol-Version" "1"
-                                     "x-antigravity-csrf-token" token}
-                           :body (json/generate-string body)
-                           :throw false}))
-              (catch ConnectException _ (fail :unreachable "nothing listens on " address))
-              (catch IOException e (fail :disconnected method ": " (ex-message e)))))]
-    (or (deref f timeout-ms nil)
-        (do (future-cancel f)
-            (fail :timeout method " had no answer in " timeout-ms " ms")))))
+  (try
+    (decode-response
+     (http/post (str "http://" address "/product.v1.ConversationService/" method)
+                {:headers {"Content-Type" "application/json"
+                           "Connect-Protocol-Version" "1"
+                           "x-antigravity-csrf-token" token}
+                 :body (json/generate-string body)
+                 :timeout timeout-ms
+                 :throw false}))
+    (catch HttpTimeoutException _ (fail :timeout method " had no answer in " timeout-ms " ms"))
+    (catch ConnectException _ (fail :unreachable "nothing listens on " address))
+    (catch IOException e (fail :disconnected method ": " (ex-message e)))))
 
 (defn- then [r f] (if (:error r) r (f (:ok r))))
 

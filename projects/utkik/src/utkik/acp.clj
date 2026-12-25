@@ -108,8 +108,7 @@
 
 (defn- file-uri
   [path]
-  (str "file://" (str/join "/" (map #(str/replace (java.net.URLEncoder/encode ^String % "UTF-8") "+" "%20")
-                                    (str/split path #"/" -1)))))
+  (str (.toUri (.toPath (java.io.File. ^String path)))))
 
 (defn content-block
   "The prompt block for the file at absolute PATH with content BUF (nil when it

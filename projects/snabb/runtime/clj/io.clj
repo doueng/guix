@@ -19,7 +19,7 @@
   (as-url [u] u)
   (as-file [u]
     (if (= "file" (.getProtocol u))
-      (java.io.File. (.getPath u))
+      (java.io.File. (snabb.host/uri-decode (.getPath u)))
       (throw (IllegalArgumentException. (str "Not a file: " u)))))
   java.net.URI
   (as-url [u] (.toURL u))
@@ -44,6 +44,11 @@
 (defn- reader? [x] (instance? java.io.Reader x))
 (defn- writer? [x] (instance? StringBuilder x))
 (defn- url-string? [x] (and (string? x) (re-find #"^(https?|jar|file):" x)))
+
+(defn- local-path
+  "The path of a file: URL string; any other string is a path as it is."
+  [s]
+  (if (str/starts-with? s "file:") (snabb.host/uri-decode (subs s 5)) s))
 
 (defn- http-stream
   "The body of a GET of an http(s) URL as an input stream, as a
@@ -70,7 +75,7 @@
         (snabb.impl/method* x :getInputStream) (reader (.getInputStream x))
         (string? x) (cond (re-find #"^https?:" x) (java.io.BufferedReader. (java.io.InputStreamReader. (http-stream x)))
                           (re-find #"^jar:" x) (throw (java.io.IOException. (str "snabb cannot open jar URLs: " x)))
-                          :else (java.io.BufferedReader. (java.io.FileReader. (if (str/starts-with? x "file:") (subs x 5) x))))
+                          :else (java.io.BufferedReader. (java.io.FileReader. (local-path x))))
         (instance? java.net.URL x) (reader (str x))
         (instance? java.net.URI x) (reader (str x))
         :else (throw (IllegalArgumentException. (str "Cannot open <" (pr-str x) "> as a Reader.")))))
@@ -93,7 +98,7 @@
   (cond (instance? java.io.InputStream x) x
         (bytes? x) (java.io.ByteArrayInputStream. x)
         (instance? java.io.File x) (java.io.BufferedInputStream. (java.io.FileInputStream. x))
-        (url-string? x) (if (re-find #"^https?:" x) (http-stream x) (input-stream (java.io.File. (subs x 5))))
+        (url-string? x) (if (re-find #"^https?:" x) (http-stream x) (input-stream (java.io.File. (local-path x))))
         (string? x) (java.io.BufferedInputStream. (java.io.FileInputStream. x))
         (instance? java.net.URL x) (input-stream (str x))
         (instance? java.net.URI x) (input-stream (str x))
@@ -106,8 +111,8 @@
   (let [{:keys [append]} (apply hash-map opts)]
     (cond (instance? java.io.OutputStream x) x
           (instance? java.io.File x) (java.io.BufferedOutputStream. (java.io.FileOutputStream. x (boolean append)))
-          (string? x) (java.io.BufferedOutputStream. (java.io.FileOutputStream. (if (str/starts-with? x "file:") (subs x 5) x) (boolean append)))
-          (instance? java.net.URL x) (output-stream (.getPath x) :append append)
+          (string? x) (java.io.BufferedOutputStream. (java.io.FileOutputStream. (local-path x) (boolean append)))
+          (instance? java.net.URL x) (output-stream (as-file x) :append append)
           (snabb.impl/method* x :getOutputStream) (.getOutputStream x)
           :else (throw (IllegalArgumentException. (str "Cannot open <" (pr-str x) "> as an OutputStream."))))))
 

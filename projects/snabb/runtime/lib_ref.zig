@@ -863,10 +863,21 @@ fn slurpF(args: []Value) E!Value {
     if (@import("lib_io.zig").isReader(args[0])) return builtins.callNative("reader-rest*", &.{args[0]});
     if ((try rt.objMethod(args[0], "readAllBytes")) != null)
         return builtins.callNative("reader-rest*", &.{try @import("lib_io.zig").wrap(.InputStreamReader, args[0])});
-    const path = try @import("interop.zig").pathArg(args[0]);
+    var buf: [std.posix.PATH_MAX]u8 = undefined;
+    const path = try openPath(args[0], &buf);
     const src = rt.readFile(path) orelse return openError(path);
     if (@import("simd.zig").utf8Valid(src)) return str.fromBytes(src);
     return @import("lib_str.zig").decode(src, .utf8);
+}
+
+/// The file V names for slurp and spit, whose file: URLs escape the path.
+fn openPath(v: Value, buf: *[std.posix.PATH_MAX]u8) E![]const u8 {
+    const path = try @import("interop.zig").pathArg(v);
+    const text = if (v.is(.string))
+        (if (std.mem.startsWith(u8, path, "file:")) path[5..] else return path)
+    else if ((try rt.objMethod(v, "getProtocol")) != null) path else return path;
+    if (text.len > buf.len) return path;
+    return std.Uri.percentDecodeBackwards(buf, text);
 }
 
 fn openError(path: []const u8) E {
@@ -889,7 +900,8 @@ fn spitF(args: []Value) E!Value {
         _ = try @import("lib_str.zig").stringMethod(args[0], "close", &.{});
         return .nil;
     }
-    const path = try @import("interop.zig").pathArg(args[0]);
+    var buf: [std.posix.PATH_MAX]u8 = undefined;
+    const path = try openPath(args[0], &buf);
     var append = false;
     var i: usize = 2;
     while (i + 1 < args.len) : (i += 2) {

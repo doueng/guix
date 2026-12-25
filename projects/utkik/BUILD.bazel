@@ -51,6 +51,8 @@ UTKIK_SIM_TESTS = glob(["test/utkik/sim*_test.clj"])
 
 snabb_test(
     name = "utkik_test",
+    # The pinned snabb may predate the :timeout and Path.toUri that utkik needs.
+    snabb = "//projects/snabb:snabb_release",
     size = "large",
     shard_count = 4,
     test_namespaces = [

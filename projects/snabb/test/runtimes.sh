@@ -95,6 +95,8 @@ build/snabb test/runtime/array_map_order.clj
 build/snabb test/runtime/http_pool.clj build/snabb
 build/snabb test/runtime/http_gzip.clj
 build/snabb test/runtime/mkdirs_race.clj build/snabb
+build/snabb test/runtime/file_uri.clj
+build/snabb test/runtime/http_timeout.clj
 if [ "${FAST:-}" != 1 ]; then
   FBB_GC_BUDGET_KB=256 snabb diff snabb > /tmp/diff-gc.txt
   if ! diff <(grep -E '^(diff|failing)' /tmp/diff.txt) <(grep -E '^(diff|failing)' /tmp/diff-gc.txt); then

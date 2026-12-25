@@ -330,6 +330,10 @@
   (when (re-find #"[\r\n]" (str v))
     (throw (IllegalArgumentException. (str "invalid header value for header '" n "'")))))
 
+(defn- check-duration [d]
+  (when (or (.isNegative d) (.isZero d)) (throw (IllegalArgumentException. (str "Invalid duration: " d))))
+  d)
+
 (def HttpRequest (snabb.host/interface* "java.net.http.HttpRequest"))
 
 (defhost Request "jdk.internal.net.http.ImmutableHttpRequest" [m]
@@ -359,7 +363,7 @@
       (when (odd? (count kvs)) (throw (IllegalArgumentException. "wrong number, 1, of parameters")))
       (doseq [[n v] (partition 2 kvs)] (.header this n v))
       this))
-  (timeout [this d] (vswap! st assoc :timeout d) this)
+  (timeout [this d] (vswap! st assoc :timeout (check-duration d)) this)
   (version [this v] (vswap! st assoc :version v) this)
   (expectContinue [this b] (vswap! st assoc :expect-continue b) this)
   (GET [this] (vswap! st assoc :method "GET" :body nil) this)
@@ -396,10 +400,17 @@
   (sslSession [_] (java.util.Optional/empty))
   (toString [_] (str "(" (.method (:request m)) " " (.uri (:request m)) ") " (:status m))))
 
+(defn- limit-ms
+  "The ms of Duration D, rounded up so that a shorter one is not taken for none; 0 for nil."
+  [d]
+  (if d (max 1 (.toMillis d)) 0))
+
 (defn- exchange
-  "One request on the wire: the response as {:status :version :headers :bytes}."
-  [method uri headers body-bytes]
-  (let [[status version hs bytes] (snabb.impl/http-send* method (str uri) (vec (mapcat identity headers)) body-bytes)]
+  "One request on the wire: the response as {:status :version :headers :bytes}.
+  REQUEST-MS covers its body too, as Java's does since JDK 26: snabb reads
+  the body before it returns, so a stalled one would hang here."
+  [method uri headers body-bytes connect-ms request-ms]
+  (let [[status version hs bytes] (snabb.impl/http-send* method (str uri) (vec (mapcat identity headers)) body-bytes connect-ms request-ms)]
     {:status status
      ;; Java has no HTTP_1_0 and reports a 1.0 reply as HTTP_1_1.
      :version (java.net.http.HttpClient$Version/valueOf (if (= version "HTTP_2") version "HTTP_1_1"))
@@ -429,7 +440,8 @@
             hs (:headers (snabb.impl/field* req 0))
             cookie-hs (when cookies (for [[k vs] (.get cookies uri {}) v vs] [k v]))
             auth-hs (when auth [["Authorization" auth]])
-            r (exchange method uri (concat hs cookie-hs auth-hs) body)
+            r (exchange method uri (concat hs cookie-hs auth-hs) body
+                        (limit-ms (:connect-timeout cfg)) (limit-ms (:timeout (snabb.impl/field* req 0))))
             resp-headers (:headers r)
             status (:status r)]
         (when cookies (.put cookies uri (.map resp-headers)))
@@ -485,7 +497,7 @@
 (defhost ClientBuilder "jdk.internal.net.http.HttpClientBuilderImpl" [st]
   {}
   (followRedirects [this r] (vswap! st assoc :redirect r) this)
-  (connectTimeout [this d] (vswap! st assoc :connect-timeout d) this)
+  (connectTimeout [this d] (vswap! st assoc :connect-timeout (check-duration d)) this)
   (proxy [this p] (vswap! st assoc :proxy p) this)
   (authenticator [this a] (vswap! st assoc :authenticator a) this)
   (cookieHandler [this c] (vswap! st assoc :cookies c) this)

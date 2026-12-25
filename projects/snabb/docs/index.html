@@ -240,7 +240,7 @@ got:hello</code></pre>
 <li><b>One core.</b> Futures, threads and pmap work, but take turns on one CPU core (step 13). CPU-heavy parallel work does not get faster.</li>
 <li><b>Memory in long loops over big lazy seqs</b> can be higher than bb's: the collector is conservative, so a stale pointer on the stack can keep a seq's head alive.</li>
 <li><b>sci.core is a sandbox shim:</b> it evaluates code against an allowlist and is stricter than real SCI (no interop, records or #= inside it).</li>
-<li>Smaller things: no <code>with-precision</code>, <code>clojure.repl/source</code> cannot show clojure.core's own source, the names of compiled function objects differ, and a few TLS certificate checks differ.</li>
+<li>Smaller things: no <code>with-precision</code>, <code>clojure.repl/source</code> cannot show clojure.core's own source, the names of compiled function objects differ, a few TLS certificate checks differ, and an HTTP client's <code>:timeout</code> limits the whole answer, body included, where Java's stops at the headers.</li>
 </ul>
 <p class=so><b>So:</b> scripts that use clojure.core, fs, process, JSON, HTTP and tests usually just work; scripts that need deps, pods, core.async or arbitrary Java classes do not, yet.</p>
 </section>

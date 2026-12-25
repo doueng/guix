@@ -1,8 +1,12 @@
 (ns utkik.store-test
   (:require [babashka.fs :as fs]
             [clojure.test :refer [deftest is testing]]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]
             [utkik.conn.local]
             [utkik.model :as m]
+            [utkik.props :as props]
+            [utkik.sqlite :as sq]
             [utkik.store :as s])
   (:import [java.time ZoneId]))
 
@@ -23,6 +27,36 @@
 (def ask {:command :upsert-thread!
           :args {:source :varv :external-id "T7" :title "Deploy?"
                  :cards [{:kind :choice :text "which branch" :options ["main" "next"] :recommended 2}]}})
+
+(defn- use-conn
+  "What OP answers on conn, or :closed when the connection refuses it."
+  [conn op]
+  (try (case op
+         :insert (:rows-changed (sq/execute! conn "insert into t values (1)"))
+         :count (:n (first (sq/query conn "select count(*) n from t")))
+         :function (do (sq/create-function! conn "f" (fn [& _] 1)) :ok)
+         :aggregate (do (sq/create-aggregate! conn "g" {:init 0 :step +}) :ok)
+         :interrupt (sq/interrupt! conn)
+         :close (sq/close! conn))
+       (catch clojure.lang.ExceptionInfo e (if (:closed (ex-data e)) :closed (throw e)))))
+
+(deftest a-closed-connection-refuses-use-and-closes-again-in-peace
+  (props/check "sqlite connection lifecycle" 100 #{:used-after-close :closed-twice}
+               (prop/for-all [ops (gen/vector (gen/frequency [[6 (gen/elements [:insert :count :function :aggregate :interrupt])] [1 (gen/return :close)]]) 1 25)]
+                 (let [conn (sq/open nil)]
+                   (sq/execute! conn "create table t (x)")
+                   (try
+                     (loop [[op & more] ops rows 0 closed? false]
+                       (when closed? (props/reached! (if (= :close op) :closed-twice :used-after-close)))
+                       (let [rows (if (and (= :insert op) (not closed?)) (inc rows) rows)
+                             expected (cond (= :close op) nil
+                                            closed? :closed
+                                            :else ({:insert 1 :count rows :function :ok :aggregate :ok} op))
+                             got (use-conn conn op)]
+                         (cond (not= expected got) (throw (ex-info (str op " gave " (pr-str got) ", not " (pr-str expected)) {}))
+                               more (recur more rows (or closed? (= :close op)))
+                               :else true)))
+                     (finally (sq/close! conn)))))))
 
 (deftest replay-is-the-state
   (let [db (s/open nil)
